@@ -4,7 +4,8 @@
 # device tree of its own boot partition, and the tree that QEMU's raspi4b
 # hands that kernel with the command line of the boot (RF8 loads it as it
 # is): the console on the PL011 and the root of the image's cmdline.txt,
-# without its `resize` (the first boot's resize of the root partition). Nothing here is committed: the files go to
+# without its `resize` (the first boot's resize of the root partition),
+# and the Bluetooth node disabled. Nothing here is committed: the files go to
 # the directory given, which is a cache.
 #
 # Usage: scripts/raspi-sd-inputs.sh <directory>
@@ -57,4 +58,8 @@ if [ ! -s "$dir/raspi4b.dtb" ]; then
 	echo "raspi-sd: QEMU dumped no device tree" >&2
 	exit 1
 fi
+# The board has no radio. The Bluetooth child of the PL011 takes the port as
+# a serdev and leaves no tty for a getty on the console; the tree that the
+# test hands over disables it, as the firmware stage does (RF6, card RC3).
+fdtput -t s "$dir/raspi4b.dtb" /soc/serial@7e201000/bluetooth status disabled
 echo "$dir"
