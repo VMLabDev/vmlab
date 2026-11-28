@@ -38,7 +38,7 @@ pub fn generate(platform: &Platform) -> Result<AcpiTables, String> {
 
     let mut entries = vec![fadt];
     let pptt = pptt(platform.vcpus);
-    for (index, body) in [madt(platform), pptt, gtdt(), mcfg(), spcr(), dbg2(), iort()]
+    for (index, body) in [madt(platform), pptt, gtdt(), mcfg(), spcr(), dbg2(), iort(platform)]
         .iter()
         .enumerate()
     {
@@ -197,6 +197,13 @@ fn madt(platform: &Platform) -> Vec<u8> {
         put(&mut gicr, 4, map::GICR_BASE, 8);
         put(&mut gicr, 12, map::GICR_SIZE, 4);
         b.extend(gicr);
+        if platform.its {
+            // GIC ITS: type 0x0f, length 20, ITS ID 0.
+            let mut its = vec![0u8; 20];
+            its[..2].copy_from_slice(&[0x0f, 20]);
+            put(&mut its, 8, map::ITS_BASE, 8);
+            b.extend(its);
+        }
         return finish(b);
     }
     // GIC MSI frame: type 0x0d, length 24. Flag 1: the SPI range below
@@ -302,21 +309,43 @@ fn dbg2() -> Vec<u8> {
     finish(b)
 }
 
-/// IORT revision E.b: one PCI root complex node, with no ID mapping because
-/// the machine has neither an ITS nor an SMMU: a GICv2m machine, and a GICv3
-/// machine in the shape of QEMU's `its=off`.
-fn iort() -> Vec<u8> {
+/// IORT revision E.b: one PCI root complex node. Without an ITS (a GICv2m
+/// machine, and a GICv3 machine in the shape of QEMU's `its=off`) it has no
+/// ID mapping, as the machine has no SMMU either. With an ITS an ITS group
+/// node comes first, and the root complex maps every requester ID to the
+/// same DeviceID of that ITS.
+fn iort(platform: &Platform) -> Vec<u8> {
+    let its = platform.gicv3 && platform.its;
     let mut b = table(*b"IORT", 5, 12);
-    put(&mut b, 36, 1, 4); // one node
+    put(&mut b, 36, if its { 2 } else { 1 }, 4); // nodes
     put(&mut b, 40, 48, 4); // offset of the node array
+    if its {
+        // ITS group: type 0, length 24, revision 1, one ITS of ID 0.
+        let mut group = vec![0u8; 24];
+        group[0] = 0;
+        put(&mut group, 1, 24, 2);
+        group[3] = 1;
+        put(&mut group, 16, 1, 4);
+        b.extend(group);
+    }
+    let mappings = if its { 1 } else { 0 };
     let mut node = vec![0u8; 36];
     node[0] = 2; // root complex
-    put(&mut node, 1, 36, 2);
+    put(&mut node, 1, 36 + 20 * mappings, 2);
     node[3] = 3; // node revision
-    put(&mut node, 12, 36, 4); // offset of the (empty) ID mapping array
+    put(&mut node, 8, mappings, 4); // ID mappings
+    put(&mut node, 12, 36, 4); // offset of the ID mapping array
     put(&mut node, 16, 1, 4); // cache coherent
     node[23] = 3; // memory access flags: coherent path, DACS
     node[32] = 64; // memory address size limit in bits
+    if its {
+        // Requester IDs 0 to 0xffff to DeviceIDs 0 to 0xffff of the group
+        // at offset 48.
+        let mut mapping = vec![0u8; 20];
+        put(&mut mapping, 4, 0xffff, 4); // number of IDs, less one
+        put(&mut mapping, 12, 48, 4); // output reference
+        node.extend(mapping);
+    }
     b.extend(node);
     finish(b)
 }

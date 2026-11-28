@@ -7,6 +7,7 @@
 //! Sources read (phase 3d DESIGN.md, "Sources"): S7, the Devicetree
 //! Specification 0.4 and the binding documents of the Linux kernel tree
 //! for each node (`arm,gic`, `arm,gic-v2m-frame`, `arm,gic-v3`,
+//! `arm,gic-v3-its`, the `msi-map` of `pci-msi.txt`,
 //! `arm,armv8-timer`,
 //! `arm,pl011`, `arm,pl031`, `arm,psci`, `qemu,fw-cfg-mmio`, `cfi-flash`,
 //! `virtio,mmio`, `pci-host-ecam-generic`), and S6, the tree that a running
@@ -19,6 +20,7 @@ use super::map;
 const PHANDLE_CLOCK: u32 = 1;
 const PHANDLE_GIC: u32 = 2;
 const PHANDLE_V2M: u32 = 3;
+const PHANDLE_ITS: u32 = 4;
 
 const SPI: u32 = 0;
 const PPI: u32 = 1;
@@ -35,10 +37,13 @@ pub struct Tree {
     pub bootargs: Option<String>,
     /// The first and the last address of an initial RAM disk.
     pub initrd: Option<(u64, u64)>,
-    /// A GICv3 without an ITS in place of the GICv2 and its v2m frame, as
-    /// QEMU's `gic-version=3,its=off` (phase-aarch64-v8x DESIGN.md V6): no
-    /// MSI controller, so PCI functions use INTx.
+    /// A GICv3 in place of the GICv2 and its v2m frame (phase-aarch64-v8x
+    /// DESIGN.md V6).
     pub gicv3: bool,
+    /// The ITS of the GICv3, the MSI controller of the PCI host (V7). A
+    /// GICv3 without it is QEMU's `gic-version=3,its=off`: no MSI
+    /// controller, so PCI functions use INTx.
+    pub its: bool,
 }
 
 fn reg(fdt: &mut Fdt, base: u64, size: u64) {
@@ -144,6 +149,9 @@ pub fn build(tree: &Tree) -> Vec<u8> {
     reg(&mut fdt, map::ECAM_BASE, map::ECAM_SIZE);
     if !tree.gicv3 {
         fdt.cells("msi-map", &[0, PHANDLE_V2M, 0, 0x1_0000]);
+    } else if tree.its {
+        // The requester ID of a function is its DeviceID at the ITS.
+        fdt.cells("msi-map", &[0, PHANDLE_ITS, 0, 0x1_0000]);
     }
     fdt.flag("dma-coherent");
     fdt.cells("bus-range", &[0, 0xff]);
@@ -199,6 +207,14 @@ pub fn build(tree: &Tree) -> Vec<u8> {
         reg(&mut fdt, map::V2M_BASE, vmlab_hv_devices::gic::V2M_SIZE);
         fdt.flag("msi-controller");
         fdt.string("compatible", "arm,gic-v2m-frame");
+        fdt.end();
+    } else if tree.its {
+        fdt.begin(&format!("its@{:x}", map::ITS_BASE));
+        fdt.cells("phandle", &[PHANDLE_ITS]);
+        reg(&mut fdt, map::ITS_BASE, vmlab_hv_devices::gicv3_its::SIZE);
+        fdt.cells("#msi-cells", &[1]);
+        fdt.flag("msi-controller");
+        fdt.string("compatible", "arm,gic-v3-its");
         fdt.end();
     }
     fdt.end();
@@ -305,6 +321,7 @@ mod tests {
             bootargs: Some("console=ttyAMA0".into()),
             initrd: Some((0x4800_0000, 0x4800_1000)),
             gicv3: false,
+            its: false,
         });
         assert_eq!(
             cells(&property(&blob, "/memory@40000000", "reg").unwrap()),
@@ -413,6 +430,7 @@ mod tests {
         );
         assert_eq!(property(&blob, "/intc@8000000/v2m@8020000", "reg"), None);
         assert_eq!(property(&blob, "/pcie@10000000", "msi-map"), None);
+        assert_eq!(property(&blob, "/intc@8000000/its@8080000", "reg"), None);
         assert_eq!(
             cells(&property(&blob, "/cpus/cpu@15", "reg").unwrap()),
             [0xf]
@@ -423,6 +441,33 @@ mod tests {
         );
         let timer = cells(&property(&blob, "/timer", "interrupts").unwrap());
         assert_eq!(timer[6..9], [1, 11, 4]);
+    }
+
+    #[test]
+    fn a_gicv3_tree_with_its_its_names_it_the_msi_controller_of_the_pci_host() {
+        let blob = build(&Tree {
+            vcpus: 16,
+            ram_size: 1 << 30,
+            gicv3: true,
+            its: true,
+            ..Tree::default()
+        });
+        let its = "/intc@8000000/its@8080000";
+        assert_eq!(
+            cells(&property(&blob, its, "reg").unwrap()),
+            [0, 0x0808_0000, 0, 0x2_0000]
+        );
+        assert_eq!(
+            property(&blob, its, "compatible").unwrap(),
+            b"arm,gic-v3-its\0"
+        );
+        assert_eq!(cells(&property(&blob, its, "#msi-cells").unwrap()), [1]);
+        assert!(property(&blob, its, "msi-controller").is_some());
+        let phandle = cells(&property(&blob, its, "phandle").unwrap())[0];
+        assert_eq!(
+            cells(&property(&blob, "/pcie@10000000", "msi-map").unwrap()),
+            [0, phandle, 0, 0x1_0000]
+        );
     }
 
     #[test]

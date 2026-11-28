@@ -1,7 +1,8 @@
-//! The Arm GICv3 interrupt controller without an ITS, as a device model in
-//! the process (phase-aarch64-v8x DESIGN.md V2 to V5): the distributor, one
-//! redistributor per CPU and the CPU interface of each CPU, whose registers
-//! are system registers that the machine adds to the core (V3).
+//! The Arm GICv3 interrupt controller as a device model in the process
+//! (phase-aarch64-v8x DESIGN.md V2 to V5): the distributor, one
+//! redistributor per CPU with its LPIs, and the CPU interface of each CPU,
+//! whose registers are system registers that the machine adds to the core
+//! (V3). The ITS that makes LPIs pending is `gicv3_its.rs` (V7).
 //!
 //! Sources: the Arm Generic Interrupt Controller Architecture Specification,
 //! GIC architecture version 3 and version 4 (Arm IHI 0069), chapters 2 to 4,
@@ -22,8 +23,18 @@
 //! - The distributor says LPIs (`GICD_TYPER.LPIS`) and each redistributor
 //!   physical LPIs (`GICR_TYPER.PLPIS`), and `GICR_CTLR.EnableLPIs`,
 //!   `GICR_PROPBASER` and `GICR_PENDBASER` keep what a write gives them.
-//!   With no ITS nothing makes an LPI pending. `GICD_TYPER.MBIS` is 0, so
+//!   Only an ITS makes an LPI pending (`set_lpi`), and only on a controller
+//!   that has the guest memory of its tables (`attach_memory`): without it,
+//!   QEMU's `its=off`, no LPI is ever pending. `GICD_TYPER.MBIS` is 0, so
 //!   `GICD_SETSPI_NSR` and `GICD_CLRSPI_NSR` ignore a write.
+//! - LPIs (INTID 8192 to 65535) are of group 1. Their configuration byte is
+//!   read from the table of `GICR_PROPBASER` each time the candidate of the
+//!   CPU is chosen, so an invalidation (`INV`, `INVALL`) only asks for that
+//!   choice again. The pending LPIs of a redistributor are kept in the
+//!   model: its pending table is read once, when `EnableLPIs` turns on
+//!   without `GICR_PENDBASER.PTZ`, and written back when it turns off. An
+//!   LPI has no active state: an acknowledge takes its pending state, and
+//!   the end of interrupt drops the running priority only.
 //! - `GICD_IROUTER` keeps all 64 bits that a write gives it.
 //! - A redistributor wakes at a write of 0 to `GICR_WAKER.ProcessorSleep`,
 //!   and `ChildrenAsleep` follows that bit at once.
@@ -64,15 +75,17 @@
 //!   `ICC_SRE_EL1` reads 7 and ignores a write.
 //!
 //! The model keeps one lock for the whole controller, as the GICv2 does:
-//! the split of DESIGN.md V4 is not built.
+//! the split of DESIGN.md V4 is not built. The ITS takes it after its own.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use vm_memory::{Bytes, GuestAddress};
 
 pub use crate::gic::CpuLines;
-use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
+use crate::{BusDevice, DeviceError, GuestMemory, IrqLine, Resettable, Snapshot};
 
 /// The size of the distributor block.
 pub const DISTRIBUTOR_SIZE: u64 = 0x1_0000;
@@ -87,6 +100,19 @@ pub const MAX_CPUS: usize = 123;
 pub const PRIVATE: usize = 32;
 const SGIS: usize = 16;
 const SPURIOUS: u16 = 1023;
+/// The first LPI.
+pub const LPI_BASE: u32 = 8192;
+/// The interrupt ID bits of the distributor (`GICD_TYPER.IDbits` + 1) and of
+/// the ITS: the LPIs end below this.
+pub const ID_BITS: u32 = 16;
+/// The address bits of `GICR_PROPBASER` (51:12) and `GICR_PENDBASER` (51:16).
+const PROPBASER_ADDRESS: u64 = 0x000f_ffff_ffff_f000;
+const PENDBASER_ADDRESS: u64 = 0x000f_ffff_ffff_0000;
+/// `GICR_PENDBASER.PTZ`: the pending table is zero. It reads back as
+/// written, as QEMU's does.
+const PENDBASER_PTZ: u64 = 1 << 62;
+/// The bytes of a pending table that cover the INTIDs below the LPIs.
+const PENDING_SKIP: u64 = (LPI_BASE / 8) as u64;
 /// No priority is running: what `ICC_RPR_EL1` reads.
 const IDLE: u16 = 0xff;
 /// The priority bits that the CPU interface implements.
@@ -190,6 +216,15 @@ struct Cpu {
     apr: [u32; 2],
     /// The candidate interrupt, kept by `update_cpu`.
     candidate: u16,
+    /// The pending LPIs of the redistributor.
+    #[serde(default)]
+    lpis: BTreeSet<u16>,
+    /// `GICR_PENDBASER.PTZ` as the last write gave it.
+    #[serde(default)]
+    ptz: bool,
+    /// The priority of the candidate where it is an LPI.
+    #[serde(skip)]
+    lpi_priority: u8,
 }
 
 impl Cpu {
@@ -211,6 +246,9 @@ impl Cpu {
             igrpen: [false; 2],
             apr: [0; 2],
             candidate: SPURIOUS,
+            lpis: BTreeSet::new(),
+            ptz: false,
+            lpi_priority: 0,
         }
     }
 
@@ -275,6 +313,9 @@ pub struct Gicv3 {
     state: State,
     lines: Vec<CpuLines>,
     levels: Vec<[Option<bool>; 2]>,
+    /// The guest memory of the LPI tables: `None` on a machine without an
+    /// ITS.
+    memory: Option<GuestMemory>,
 }
 
 impl Gicv3 {
@@ -299,6 +340,7 @@ impl Gicv3 {
             },
             levels: vec![[None; 2]; cpus],
             lines,
+            memory: None,
         };
         gic.update();
         Arc::new(Mutex::new(gic))
@@ -307,6 +349,136 @@ impl Gicv3 {
     /// The CPUs of the controller.
     pub fn cpus(&self) -> usize {
         self.state.cpus.len()
+    }
+
+    /// Give the controller the guest memory that its LPI tables are in: the
+    /// machine has an ITS.
+    pub fn attach_memory(&mut self, memory: GuestMemory) {
+        self.memory = Some(memory);
+    }
+
+    /// The configuration byte of the LPI `intid` of `cpu`, from its table:
+    /// `None` where the table does not reach it or there is no memory.
+    fn lpi_config(&self, cpu: usize, intid: u16) -> Option<u8> {
+        let memory = self.memory.as_ref()?;
+        let propbaser = self.state.cpus[cpu].propbaser;
+        let bits = ((propbaser & 0x1f) as u32 + 1).min(ID_BITS);
+        if u32::from(intid) >= 1 << bits {
+            return None;
+        }
+        let at = (propbaser & PROPBASER_ADDRESS) + u64::from(u32::from(intid) - LPI_BASE);
+        memory.read_obj::<u8>(GuestAddress(at)).ok()
+    }
+
+    /// Make the LPI `intid` pending in the redistributor of `cpu`, or take
+    /// its pending state: the ITS (`INT`, `CLEAR`, a translated message).
+    pub fn set_lpi(&mut self, cpu: usize, intid: u32, pending: bool) {
+        if cpu >= self.cpus() || !(LPI_BASE..1 << ID_BITS).contains(&intid) {
+            return;
+        }
+        let lpis = &mut self.state.cpus[cpu].lpis;
+        let changed = if pending {
+            lpis.insert(intid as u16)
+        } else {
+            lpis.remove(&(intid as u16))
+        };
+        if changed {
+            self.update_cpu(cpu);
+        }
+    }
+
+    /// Move the pending state of the LPI `intid` from the redistributor of
+    /// `from` to that of `to` (`MOVI`).
+    pub fn move_lpi(&mut self, from: usize, to: usize, intid: u32) {
+        if from >= self.cpus() || to >= self.cpus() || from == to || intid >= 1 << ID_BITS {
+            return;
+        }
+        if self.state.cpus[from].lpis.remove(&(intid as u16)) {
+            self.update_cpu(from);
+            self.set_lpi(to, intid, true);
+        }
+    }
+
+    /// Move every pending LPI of `from` to `to` (`MOVALL`).
+    pub fn move_all_lpis(&mut self, from: usize, to: usize) {
+        if from >= self.cpus() || to >= self.cpus() || from == to {
+            return;
+        }
+        let moved = std::mem::take(&mut self.state.cpus[from].lpis);
+        if moved.is_empty() {
+            return;
+        }
+        self.state.cpus[to].lpis.extend(moved);
+        self.update_cpu(from);
+        self.update_cpu(to);
+    }
+
+    /// Choose the candidate of `cpu` again after its LPI configuration may
+    /// have changed (`INV`, `INVALL`).
+    pub fn invalidate(&mut self, cpu: usize) {
+        if cpu < self.cpus() {
+            self.update_cpu(cpu);
+        }
+    }
+
+    /// Whether the LPI `intid` is pending in the redistributor of `cpu`.
+    pub fn lpi_pending(&self, cpu: usize, intid: u32) -> bool {
+        intid < 1 << ID_BITS
+            && self
+                .state
+                .cpus
+                .get(cpu)
+                .is_some_and(|state| state.lpis.contains(&(intid as u16)))
+    }
+
+    /// The pending table of `cpu` as far as its LPI ID bits reach: the
+    /// address of its first LPI byte and how many bytes.
+    fn pending_table(&self, cpu: usize) -> (u64, u64) {
+        let state = &self.state.cpus[cpu];
+        let bits = ((state.propbaser & 0x1f) as u32 + 1).min(ID_BITS);
+        let bytes = (1u64 << bits) / 8;
+        (
+            (state.pendbaser & PENDBASER_ADDRESS) + PENDING_SKIP,
+            bytes.saturating_sub(PENDING_SKIP),
+        )
+    }
+
+    /// `GICR_CTLR.EnableLPIs` turns on: read the pending table unless the
+    /// guest said it is zero.
+    fn load_pending(&mut self, cpu: usize) {
+        let Some(memory) = &self.memory else { return };
+        if self.state.cpus[cpu].ptz {
+            return;
+        }
+        let (at, bytes) = self.pending_table(cpu);
+        let mut table = vec![0u8; bytes as usize];
+        if memory.read_slice(&mut table, GuestAddress(at)).is_err() {
+            return;
+        }
+        let lpis = &mut self.state.cpus[cpu].lpis;
+        for (index, byte) in table.iter().enumerate() {
+            for bit in 0..8 {
+                if byte & (1 << bit) != 0 {
+                    lpis.insert((LPI_BASE as usize + index * 8 + bit) as u16);
+                }
+            }
+        }
+    }
+
+    /// `GICR_CTLR.EnableLPIs` turns off: write the pending LPIs to the
+    /// table, and the redistributor keeps none.
+    fn store_pending(&mut self, cpu: usize) {
+        let lpis = std::mem::take(&mut self.state.cpus[cpu].lpis);
+        let Some(memory) = &self.memory else { return };
+        let (at, bytes) = self.pending_table(cpu);
+        let mut table = vec![0u8; bytes as usize];
+        for lpi in lpis {
+            let index = (u32::from(lpi) - LPI_BASE) as usize;
+            if let Some(byte) = table.get_mut(index / 8) {
+                *byte |= 1 << (index % 8);
+            }
+        }
+        let _ = memory.write_slice(&table, GuestAddress(at));
     }
 
     fn interrupts(&self) -> usize {
@@ -373,12 +545,28 @@ impl Gicv3 {
                     best = (u16::from(irq.priority), n as u16);
                 }
             }
+            // LPIs are of group 1, and the lowest INTID wins a tie, so an
+            // LPI wins only by a lower priority.
+            if self.state.ctlr & 2 != 0 && self.state.cpus[cpu].enable_lpis {
+                for &lpi in &self.state.cpus[cpu].lpis {
+                    let Some(config) = self.lpi_config(cpu, lpi) else {
+                        continue;
+                    };
+                    let priority = u16::from(config & 0xfc);
+                    if config & 1 != 0 && priority < best.0 {
+                        best = (priority, lpi);
+                    }
+                }
+            }
         }
         let candidate = best.1;
-        self.state.cpus[cpu].candidate = candidate;
+        let state = &mut self.state.cpus[cpu];
+        state.candidate = candidate;
+        if u32::from(candidate) >= LPI_BASE {
+            state.lpi_priority = best.0 as u8;
+        }
         let (mut irq_level, mut fiq_level) = (false, false);
-        if candidate != SPURIOUS {
-            let irq = *self.irq(cpu, usize::from(candidate));
+        if let Some(irq) = self.candidate_irq(cpu) {
             if self.signalled(cpu, &irq) {
                 if irq.group1 {
                     irq_level = true;
@@ -402,6 +590,24 @@ impl Gicv3 {
     fn update(&mut self) {
         for cpu in 0..self.cpus() {
             self.update_cpu(cpu);
+        }
+    }
+
+    /// The candidate of `cpu` as an interrupt: an LPI is an enabled edge of
+    /// group 1 with the priority of its configuration.
+    fn candidate_irq(&self, cpu: usize) -> Option<Irq> {
+        let state = &self.state.cpus[cpu];
+        match state.candidate {
+            SPURIOUS => None,
+            lpi if u32::from(lpi) >= LPI_BASE => Some(Irq {
+                enabled: true,
+                latch: true,
+                group1: true,
+                edge: true,
+                priority: state.lpi_priority,
+                ..Irq::default()
+            }),
+            n => Some(*self.irq(cpu, usize::from(n))),
         }
     }
 
@@ -527,17 +733,21 @@ impl Gicv3 {
 
     fn acknowledge(&mut self, cpu: usize, group1: bool) -> u64 {
         let candidate = self.state.cpus[cpu].candidate;
-        if candidate == SPURIOUS {
+        let Some(irq) = self.candidate_irq(cpu) else {
             return u64::from(SPURIOUS);
-        }
-        let n = usize::from(candidate);
-        let irq = *self.irq(cpu, n);
+        };
         if irq.group1 != group1 || !self.signalled(cpu, &irq) {
             return u64::from(SPURIOUS);
         }
         let state = &mut self.state.cpus[cpu];
         let level = (u16::from(irq.priority) & state.group_mask(irq.group1)) >> 3;
         state.apr[usize::from(group1)] |= 1 << level;
+        if u32::from(candidate) >= LPI_BASE {
+            state.lpis.remove(&candidate);
+            self.update_cpu(cpu);
+            return u64::from(candidate);
+        }
+        let n = usize::from(candidate);
         let irq = self.irq_mut(cpu, n);
         irq.latch = false;
         irq.active = true;
@@ -549,10 +759,9 @@ impl Gicv3 {
     fn highest_pending(&self, cpu: usize, group1: bool) -> u64 {
         let state = &self.state.cpus[cpu];
         let candidate = state.candidate;
-        if candidate == SPURIOUS {
+        let Some(irq) = self.candidate_irq(cpu) else {
             return u64::from(SPURIOUS);
-        }
-        let irq = self.irq(cpu, usize::from(candidate));
+        };
         if !state.igrpen[usize::from(irq.group1)] || irq.group1 != group1 {
             return u64::from(SPURIOUS);
         }
@@ -561,7 +770,8 @@ impl Gicv3 {
 
     fn end_of_interrupt(&mut self, cpu: usize, group1: bool, value: u64) {
         let n = (value & 0xff_ffff) as usize;
-        if n >= self.interrupts() {
+        let lpi = (LPI_BASE as usize..1 << ID_BITS).contains(&n);
+        if n >= self.interrupts() && !lpi {
             return;
         }
         let state = &mut self.state.cpus[cpu];
@@ -570,7 +780,8 @@ impl Gicv3 {
             return;
         }
         state.apr[group] &= state.apr[group] - 1;
-        if state.ctlr & ICC_CTLR_EOIMODE == 0 {
+        // An LPI has no active state to take.
+        if !lpi && state.ctlr & ICC_CTLR_EOIMODE == 0 {
             self.irq_mut(cpu, n).active = false;
             self.update_for(cpu, n);
         }
@@ -791,12 +1002,26 @@ impl Gicv3 {
         let low = |old: u64| (old & !0xffff_ffff) | u64::from(value);
         let high = |old: u64| (old & 0xffff_ffff) | u64::from(value) << 32;
         match offset {
-            0x0000 => state.enable_lpis = value & 1 != 0,
+            0x0000 => {
+                let enable = value & 1 != 0;
+                if enable != state.enable_lpis {
+                    state.enable_lpis = enable;
+                    if enable {
+                        self.load_pending(cpu);
+                    } else {
+                        self.store_pending(cpu);
+                    }
+                    self.update_cpu(cpu);
+                }
+            }
             0x0014 => state.asleep = value & 2 != 0,
             0x0070 => state.propbaser = low(state.propbaser),
             0x0074 => state.propbaser = high(state.propbaser),
             0x0078 => state.pendbaser = low(state.pendbaser),
-            0x007c => state.pendbaser = high(state.pendbaser),
+            0x007c => {
+                state.pendbaser = high(state.pendbaser);
+                state.ptz = state.pendbaser & PENDBASER_PTZ != 0;
+            }
             0x1_0080 | 0x1_0100 | 0x1_0180 | 0x1_0200 | 0x1_0280 | 0x1_0300 | 0x1_0380 => {
                 self.write_bits(cpu, offset - SGI_FRAME, 0, value);
                 self.update_cpu(cpu);
@@ -995,6 +1220,13 @@ impl Snapshot for Gicv3 {
                 || cpu.ctlr & !ICC_CTLR_MASK != 0
         }) {
             return Err(invalid("a register of a CPU interface is out of range"));
+        }
+        if state
+            .cpus
+            .iter()
+            .any(|cpu| cpu.lpis.iter().any(|lpi| u32::from(*lpi) < LPI_BASE))
+        {
+            return Err(invalid("a pending LPI is below the LPIs"));
         }
         self.state = state;
         self.levels.fill([None; 2]);
