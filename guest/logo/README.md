@@ -9,7 +9,8 @@ changing the SVG. Commit both generated assets with the source:
 
 - `Logo.bmp` is a 193 by 58 pixel, uncompressed, 24-bit Windows BMP. It matches
   the dimensions of edk2's `MdeModulePkg/Logo/Logo.bmp`, which is originally 8-bit.
-  `guest/build-ovmf.sh` replaces that file before building LogoDxe.
+  `guest/build-ovmf.sh` and `guest/build-aavmf.sh` replace that file before
+  building LogoDxe.
 - `bootsplash.jpg` is a 640 by 480 pixel baseline JPEG. The CLI embeds it and
   stages it beside each QEMU SeaBIOS VM's disk at start. QEMU passes it to
   SeaBIOS through `-boot menu=on,splash=...,splash-time=1000`. SeaBIOS displays
