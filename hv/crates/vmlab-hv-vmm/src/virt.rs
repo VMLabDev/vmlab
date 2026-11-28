@@ -1255,6 +1255,10 @@ impl Virt {
         state.set_x(0, x0);
         // Affinity level 0 is the number of the CPU.
         state.system.regs[vmlab_hv_tcg_aarch64::sysreg::reg::MPIDR_EL1] |= id as u64;
+        // What the firmware of the board writes into CNTFRQ_EL0 (V4 of 3d,
+        // RK5 of phase raspi): the frequency of the system counter.
+        state.system.regs[vmlab_hv_tcg_aarch64::sysreg::position("CNTFRQ_EL0")] =
+            self.clock.frequency;
         state
     }
 
