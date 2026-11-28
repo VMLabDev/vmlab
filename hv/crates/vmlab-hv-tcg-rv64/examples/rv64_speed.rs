@@ -31,27 +31,41 @@ fn main() {
     let seconds = started.elapsed().as_secs_f64();
     assert_eq!(exit, Exit::Stop(vmlab_hv_tcg_rv64::Stop::Ecall));
     let instructions = cpu.state.instret;
-    println!("core loop: {instructions} instructions in {seconds:.3} s, {:.1} MIPS", instructions as f64 / seconds / 1e6);
+    println!(
+        "core loop: {instructions} instructions in {seconds:.3} s, {:.1} MIPS",
+        instructions as f64 / seconds / 1e6
+    );
 
     // The core: the streams, each run once (translation included).
-    let streams: Vec<_> = (0..2000u64).map(|seed| stream::stream(Group::Integer, 0x5eed_0000 + seed, 512)).collect();
-    let steps: Vec<u64> = streams.iter().map(|s| executed(s, 1 << 20).unwrap().steps).collect();
+    let streams: Vec<_> = (0..2000u64)
+        .map(|seed| stream::stream(Group::Integer, 0x5eed_0000 + seed, 512))
+        .collect();
+    let steps: Vec<u64> = streams
+        .iter()
+        .map(|s| executed(s, 1 << 20).unwrap().steps)
+        .collect();
     let total: u64 = steps.iter().sum();
     let started = Instant::now();
     for (s, n) in streams.iter().zip(&steps) {
         let mut cpu = Rv64::new(s.memory.clone());
         cpu.reset(&s.initial, &s.memory).unwrap();
-        let mut core = Cpu::new(vmlab_hv_tcg_rv64::oracle::OracleMemory::new(s.memory.clone()));
+        let mut core = Cpu::new(vmlab_hv_tcg_rv64::oracle::OracleMemory::new(
+            s.memory.clone(),
+        ));
         core.state = cpu.cpu().state.clone();
         core.run(*n).unwrap();
     }
     let seconds = started.elapsed().as_secs_f64();
-    println!("core streams: {total} instructions in {seconds:.3} s, {:.1} MIPS (each block translated once)", total as f64 / seconds / 1e6);
+    println!(
+        "core streams: {total} instructions in {seconds:.3} s, {:.1} MIPS (each block translated once)",
+        total as f64 / seconds / 1e6
+    );
 
     // The Sail C model: the loop, shorter, then the streams.
     let library = std::env::var_os("VMLAB_SAIL_ORACLE").expect("VMLAB_SAIL_ORACLE");
     let config = std::env::var_os("VMLAB_SAIL_CONFIG").expect("VMLAB_SAIL_CONFIG");
-    let mut sail = Compared::new(Sail::open(library.as_ref(), config.as_ref(), memory.clone()).unwrap());
+    let mut sail =
+        Compared::new(Sail::open(library.as_ref(), config.as_ref(), memory.clone()).unwrap());
     let sail_iterations = 1_000_000u64;
     let mut state = sail.state().unwrap();
     state.pc = stream::BASE;
@@ -62,7 +76,11 @@ fn main() {
         sail.step().unwrap();
     }
     let seconds = started.elapsed().as_secs_f64();
-    println!("sail loop: {} instructions in {seconds:.3} s, {:.3} MIPS", sail_iterations * 3, (sail_iterations * 3) as f64 / seconds / 1e6);
+    println!(
+        "sail loop: {} instructions in {seconds:.3} s, {:.3} MIPS",
+        sail_iterations * 3,
+        (sail_iterations * 3) as f64 / seconds / 1e6
+    );
     let started = Instant::now();
     for (s, n) in streams.iter().zip(&steps) {
         sail.reset(&s.initial, &s.memory).unwrap();
@@ -71,5 +89,8 @@ fn main() {
         }
     }
     let seconds = started.elapsed().as_secs_f64();
-    println!("sail streams: {total} instructions in {seconds:.3} s, {:.3} MIPS", total as f64 / seconds / 1e6);
+    println!(
+        "sail streams: {total} instructions in {seconds:.3} s, {:.3} MIPS",
+        total as f64 / seconds / 1e6
+    );
 }

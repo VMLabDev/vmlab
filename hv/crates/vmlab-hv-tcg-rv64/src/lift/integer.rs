@@ -106,8 +106,16 @@ pub fn lift(b: &mut Builder, insn: &Instruction) {
             b.sext32(product)
         }
         Mulh | Mulhsu | Mulhu => {
-            let wide_x = if m == Mulhu { zext128(b, x) } else { sext128(b, x) };
-            let wide_y = if m == Mulh { sext128(b, y) } else { zext128(b, y) };
+            let wide_x = if m == Mulhu {
+                zext128(b, x)
+            } else {
+                sext128(b, x)
+            };
+            let wide_y = if m == Mulh {
+                sext128(b, y)
+            } else {
+                zext128(b, y)
+            };
             let product = b.bin_ty(B128, Binary::Mul, wide_x, wide_y);
             b.block.graph.slice(product, 64, 64)
         }
@@ -287,7 +295,13 @@ fn zext128(b: &mut Builder, value: ScalarId) -> ScalarId {
 /// number or zero. The division runs on 128 bits, where the overflow does
 /// not happen, and with the divisor 1 in place of 0, which it does not
 /// define.
-fn divide_signed(b: &mut Builder, x: ScalarId, y: ScalarId, quotient: bool, width: u16) -> ScalarId {
+fn divide_signed(
+    b: &mut Builder,
+    x: ScalarId,
+    y: ScalarId,
+    quotient: bool,
+    width: u16,
+) -> ScalarId {
     let wide_x = b.unary_ty(B128, Unary::SignExtend(width), x);
     let wide_y = b.unary_ty(B128, Unary::SignExtend(width), y);
     let zero = b.block.graph.constant(B128, 0);

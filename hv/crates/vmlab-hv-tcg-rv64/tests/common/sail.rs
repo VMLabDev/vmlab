@@ -42,7 +42,10 @@ impl SailDecoder {
         } else {
             self.cpu
                 .interpreter
-                .call("zext_decode_compressed", vec![Value::bits(16, word & 0xffff)])
+                .call(
+                    "zext_decode_compressed",
+                    vec![Value::bits(16, word & 0xffff)],
+                )
                 .unwrap()
         }
     }
@@ -56,7 +59,9 @@ fn fields(value: &Value) -> Vec<&Value> {
 }
 
 fn u(value: &Value) -> u64 {
-    value.u64().unwrap_or_else(|_| panic!("not a number: {value:?}"))
+    value
+        .u64()
+        .unwrap_or_else(|_| panic!("not a number: {value:?}"))
 }
 
 fn r(value: &Value) -> u8 {
@@ -154,7 +159,10 @@ pub fn expected(value: &Value) -> Option<Instruction> {
         "ITYPE" => make(named(3)?, r(f[2]), r(f[1]), 0, sx(u(f[0]), 12), 4),
         "ZICBOP" => {
             // (op, rs1, offset[11:5]): `ori x0, rs1, offset`.
-            let offset = f.iter().rev().find(|v| matches!(v, Value::Bits { width: 12 | 7, .. }));
+            let offset = f
+                .iter()
+                .rev()
+                .find(|v| matches!(v, Value::Bits { width: 12 | 7, .. }));
             let (rs1, imm) = match offset {
                 Some(Value::Bits { width: 7, .. }) => (r(f[1]), sx(u(offset.unwrap()) << 5, 12)),
                 Some(v) => (r(f[1]), sx(u(v), 12)),
@@ -162,7 +170,9 @@ pub fn expected(value: &Value) -> Option<Instruction> {
             };
             make(Ori, 0, rs1, 0, imm, 4)
         }
-        "SHIFTIOP" | "SHIFTIWOP" | "ZBS_IOP" => make(named(3)?, r(f[2]), r(f[1]), 0, u(f[0]) as i64, 4),
+        "SHIFTIOP" | "SHIFTIWOP" | "ZBS_IOP" => {
+            make(named(3)?, r(f[2]), r(f[1]), 0, u(f[0]) as i64, 4)
+        }
         "RTYPE" | "RTYPEW" | "ZBB_RTYPE" | "ZBB_RTYPEW" | "ZBS_RTYPE" => {
             make(named(3)?, r(f[2]), r(f[1]), r(f[0]), 0, 4)
         }
@@ -210,7 +220,11 @@ pub fn expected(value: &Value) -> Option<Instruction> {
         "FENCE_TSO" => {
             let mut insn = make(FenceTso, 0, 0, 0, 0, 4);
             // The model keeps rs1 and rd of the TSO fence as fields.
-            let regs: Vec<u8> = f.iter().filter(|v| matches!(v, Value::Bits { width: 5, .. })).map(|v| r(v)).collect();
+            let regs: Vec<u8> = f
+                .iter()
+                .filter(|v| matches!(v, Value::Bits { width: 5, .. }))
+                .map(|v| r(v))
+                .collect();
             if let [rs1, rd] = regs[..] {
                 insn.rs1 = rs1;
                 insn.rd = rd;
@@ -231,9 +245,16 @@ pub fn expected(value: &Value) -> Option<Instruction> {
         "WFI" => make(Wfi, 0, 0, 0, 0, 4),
         "SFENCE_VMA" => make(SfenceVma, 0, r(f[0]), r(f[1]), 0, 4),
         "MUL" => {
-            let Value::Struct(op) = f[3] else { panic!("mul_op {f:?}") };
-            let get = |name: &str| op_name(op.get(name).unwrap_or_else(|| panic!("{name} in {op:?}")));
-            let m = match (get("zresult_part").as_str(), get("zsigned_rs1").as_str(), get("zsigned_rs2").as_str()) {
+            let Value::Struct(op) = f[3] else {
+                panic!("mul_op {f:?}")
+            };
+            let get =
+                |name: &str| op_name(op.get(name).unwrap_or_else(|| panic!("{name} in {op:?}")));
+            let m = match (
+                get("zresult_part").as_str(),
+                get("zsigned_rs1").as_str(),
+                get("zsigned_rs2").as_str(),
+            ) {
                 ("low", _, _) => Mul,
                 ("high", "signed", "signed") => Mulh,
                 ("high", "signed", "unsigned") => Mulhsu,
@@ -243,9 +264,24 @@ pub fn expected(value: &Value) -> Option<Instruction> {
             make(m, r(f[2]), r(f[1]), r(f[0]), 0, 4)
         }
         "DIV" | "REM" | "DIVW" | "REMW" => {
-            let name = format!("{}{}", tag.to_lowercase().trim_end_matches('w'), if flag(f[3]) { "u" } else { "" });
-            let name = if tag.ends_with('W') { format!("{name}w") } else { name };
-            make(mnemonic(&name).expect("div"), r(f[2]), r(f[1]), r(f[0]), 0, 4)
+            let name = format!(
+                "{}{}",
+                tag.to_lowercase().trim_end_matches('w'),
+                if flag(f[3]) { "u" } else { "" }
+            );
+            let name = if tag.ends_with('W') {
+                format!("{name}w")
+            } else {
+                name
+            };
+            make(
+                mnemonic(&name).expect("div"),
+                r(f[2]),
+                r(f[1]),
+                r(f[0]),
+                0,
+                4,
+            )
         }
         "MULW" => make(Mulw, r(f[2]), r(f[1]), r(f[0]), 0, 4),
         "ZBA_RTYPE" => {
@@ -394,9 +430,14 @@ fn expected_compressed(tag: &str, f: &[&Value]) -> Option<Instruction> {
         "SRAI" => make(Srai, c(f[1]), c(f[1]), 0, u(f[0]) as i64, 2),
         "ANDI" => make(Andi, c(f[1]), c(f[1]), 0, sx(u(f[0]), 6), 2),
         // (rsdc, rs2c)
-        "SUB" | "XOR" | "OR" | "AND" | "SUBW" | "ADDW" => {
-            make(mnemonic(&tag.to_lowercase())?, c(f[0]), c(f[0]), c(f[1]), 0, 2)
-        }
+        "SUB" | "XOR" | "OR" | "AND" | "SUBW" | "ADDW" => make(
+            mnemonic(&tag.to_lowercase())?,
+            c(f[0]),
+            c(f[0]),
+            c(f[1]),
+            0,
+            2,
+        ),
         "J" => make(Jal, 0, 0, 0, sx(u(f[0]) << 1, 12), 2),
         // (imm, rs1c)
         "BEQZ" => make(Beq, 0, c(f[1]), 0, sx(u(f[0]) << 1, 9), 2),

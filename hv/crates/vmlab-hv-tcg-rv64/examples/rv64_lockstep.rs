@@ -92,13 +92,21 @@ fn main() {
             *forms.entry(form).or_insert(0) += count;
         }
         if streams % 200 == 0 {
-            let least = forms.iter().min_by_key(|(_, c)| **c).map(|(n, c)| format!("{n} {c}"));
+            let least = forms
+                .iter()
+                .min_by_key(|(_, c)| **c)
+                .map(|(n, c)| format!("{n} {c}"));
             eprintln!("{streams} streams, {steps} instructions, least: {least:?}");
         }
     }
     let seconds = started.elapsed().as_secs_f64();
-    println!("group integer seed {seed} per-form {per_form}: {streams} streams, {steps} instructions, no difference, {seconds:.1} s");
-    println!("lockstep rate: {:.0} instructions/s (both sides and the comparison)", steps as f64 / seconds);
+    println!(
+        "group integer seed {seed} per-form {per_form}: {streams} streams, {steps} instructions, no difference, {seconds:.1} s"
+    );
+    println!(
+        "lockstep rate: {:.0} instructions/s (both sides and the comparison)",
+        steps as f64 / seconds
+    );
     for (form, count) in &forms {
         println!("  {form} {count}");
     }
@@ -116,24 +124,33 @@ fn main() {
 /// streams of 400 from random registers, each jump and branch as one step
 /// from random registers (its target is not fetched in one step).
 fn boot_encodings(oracle: &mut impl StepCpu, path: &str, seed: u64) {
+    use vmlab_hv_lockstep::State;
     use vmlab_hv_tcg_rv64::decode::{Format, Mnemonic, decode};
     use vmlab_hv_tcg_rv64::oracle::{COMPARED_CSRS, Rv64};
-    use vmlab_hv_lockstep::State;
     let text = std::fs::read_to_string(path).expect("read the encodings");
-    let names: std::collections::BTreeSet<Mnemonic> = stream::mnemonics(Group::Integer).into_iter().collect();
+    let names: std::collections::BTreeSet<Mnemonic> =
+        stream::mnemonics(Group::Integer).into_iter().collect();
     let (mut straight, mut control) = (Vec::new(), Vec::new());
     let mut forms: BTreeMap<String, u64> = BTreeMap::new();
     let mut outside = 0u64;
     for line in text.lines() {
-        let Ok(word) = u32::from_str_radix(line.trim(), 16) else { continue };
+        let Ok(word) = u32::from_str_radix(line.trim(), 16) else {
+            continue;
+        };
         let insn = decode(word as u16, (word >> 16) as u16);
         if !names.contains(&insn.mnemonic) {
             outside += 1;
             continue;
         }
         *forms.entry(stream::form(&insn)).or_insert(0) += 1;
-        let bytes = if insn.len == 2 { (word as u16).to_le_bytes().to_vec() } else { word.to_le_bytes().to_vec() };
-        if matches!(insn.mnemonic.format(), Format::B | Format::J) || insn.mnemonic == Mnemonic::Jalr {
+        let bytes = if insn.len == 2 {
+            (word as u16).to_le_bytes().to_vec()
+        } else {
+            word.to_le_bytes().to_vec()
+        };
+        if matches!(insn.mnemonic.format(), Format::B | Format::J)
+            || insn.mnemonic == Mnemonic::Jalr
+        {
             control.push(bytes);
         } else {
             straight.push(bytes);
@@ -141,7 +158,10 @@ fn boot_encodings(oracle: &mut impl StepCpu, path: &str, seed: u64) {
     }
     let mut rng = stream::Rng::new(seed);
     let random_state = |rng: &mut stream::Rng| {
-        let mut state = State { pc: stream::BASE, ..State::default() };
+        let mut state = State {
+            pc: stream::BASE,
+            ..State::default()
+        };
         for r in 1..32 {
             state.gpr[r] = stream::value(rng);
         }

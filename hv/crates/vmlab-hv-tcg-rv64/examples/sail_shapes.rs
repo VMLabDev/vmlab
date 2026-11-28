@@ -31,7 +31,10 @@ fn main() {
             continue;
         }
         cpu.interpreter.arm_operation_budget(10_000_000);
-        let v = cpu.interpreter.call("zext_decode_compressed", vec![Value::bits(16, word)]).unwrap();
+        let v = cpu
+            .interpreter
+            .call("zext_decode_compressed", vec![Value::bits(16, word)])
+            .unwrap();
         count += 1;
         seen.entry(format!("C {}", shape(&v))).or_insert((word, v));
     }
@@ -42,9 +45,18 @@ fn main() {
         for funct3 in 0..8u32 {
             for funct7 in 0..128u32 {
                 for rs2 in [0u32, 1, 2, 3, 4, 5, 6, 8, 16, 24, 31] {
-                    let word = (funct7 << 25) | (rs2 << 20) | (5 << 15) | (funct3 << 12) | (1 << 7) | (opcode << 2) | 3;
+                    let word = (funct7 << 25)
+                        | (rs2 << 20)
+                        | (5 << 15)
+                        | (funct3 << 12)
+                        | (1 << 7)
+                        | (opcode << 2)
+                        | 3;
                     cpu.interpreter.arm_operation_budget(10_000_000);
-                    let v = cpu.interpreter.call("zext_decode", vec![Value::bits(32, word)]).unwrap();
+                    let v = cpu
+                        .interpreter
+                        .call("zext_decode", vec![Value::bits(32, word)])
+                        .unwrap();
                     count += 1;
                     seen.entry(shape(&v)).or_insert((word, v));
                 }

@@ -94,7 +94,9 @@ pub fn parse(text: &str) -> Result<Vec<Case>, String> {
         let head = head.strip_prefix("case ").ok_or("want a case line")?;
         let (name, steps) = head.split_once(' ').ok_or("case <name> <steps>")?;
         let steps = u64::from_str_radix(steps, 16).map_err(|e| e.to_string())?;
-        let (base, hex) = next("image ")?.split_once(' ').ok_or("image <base> <bytes>")?;
+        let (base, hex) = next("image ")?
+            .split_once(' ')
+            .ok_or("image <base> <bytes>")?;
         let base = u64::from_str_radix(base, 16).map_err(|e| e.to_string())?;
         let mut bytes = vec![0u8; super::stream::IMAGE];
         if hex.len() % 2 != 0 || hex.len() / 2 > bytes.len() {
@@ -133,14 +135,24 @@ pub fn replay(case: &Case) -> Result<(), String> {
     let mut differences = String::new();
     for i in 1..32 {
         if got.gpr[i] != case.end.gpr[i] {
-            write!(differences, " x{i}={:#x} want {:#x}", got.gpr[i], case.end.gpr[i]).expect("String write");
+            write!(
+                differences,
+                " x{i}={:#x} want {:#x}",
+                got.gpr[i], case.end.gpr[i]
+            )
+            .expect("String write");
         }
     }
     if got.pc != case.end.pc {
         write!(differences, " pc={:#x} want {:#x}", got.pc, case.end.pc).expect("String write");
     }
     if got.csrs != case.end.csrs {
-        write!(differences, " csrs={:x?} want {:x?}", got.csrs, case.end.csrs).expect("String write");
+        write!(
+            differences,
+            " csrs={:x?} want {:x?}",
+            got.csrs, case.end.csrs
+        )
+        .expect("String write");
     }
     Err(format!("case {}:{differences}", case.name))
 }

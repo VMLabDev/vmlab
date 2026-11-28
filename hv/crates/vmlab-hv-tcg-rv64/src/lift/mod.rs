@@ -4,8 +4,8 @@
 //! branches, `loadstore.rs` for the loads and stores of the flat address
 //! space.
 
-pub mod builder;
 mod branch;
+pub mod builder;
 mod integer;
 mod loadstore;
 

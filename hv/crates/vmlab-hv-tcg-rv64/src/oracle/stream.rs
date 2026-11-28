@@ -190,8 +190,9 @@ pub fn encode(m: Mnemonic, rd: u8, rs1: u8, rs2: u8, imm: i64) -> Option<u32> {
         Format::System | Format::Csr | Format::R4 => {}
     }
     let decoded = decode::decode32(word);
-    (decoded.mnemonic == m && (format == Format::System || decoded.imm == imm || shamt_bits(m).is_some()))
-        .then_some(word)
+    (decoded.mnemonic == m
+        && (format == Format::System || decoded.imm == imm || shamt_bits(m).is_some()))
+    .then_some(word)
 }
 
 /// A 12-bit immediate, biased to its boundaries.
@@ -248,7 +249,11 @@ pub struct Stream {
 /// `c.` before it for a 16-bit one.
 pub fn form(insn: &Instruction) -> String {
     let name = format!("{:?}", insn.mnemonic).to_lowercase();
-    if insn.len == 2 { format!("c.{name}") } else { name }
+    if insn.len == 2 {
+        format!("c.{name}")
+    } else {
+        name
+    }
 }
 
 fn register(rng: &mut Rng) -> u8 {
@@ -344,9 +349,18 @@ pub fn stream(group: Group, seed: u64, count: usize) -> Stream {
                     // auipc t, 0; addi t, t, off; c.jr t or c.jalr t.
                     let t = 1 + rng.below(31) as u8;
                     let mut words = Vec::new();
-                    words.extend(encode(Mnemonic::Auipc, t, 0, 0, 0).expect("auipc").to_le_bytes());
-                    words.extend(encode(Mnemonic::Addi, t, t, 0, 0).expect("addi").to_le_bytes());
-                    let jump = if rng.below(2) == 0 { 0x8002 } else { 0x9002 } | (u16::from(t) << 7);
+                    words.extend(
+                        encode(Mnemonic::Auipc, t, 0, 0, 0)
+                            .expect("auipc")
+                            .to_le_bytes(),
+                    );
+                    words.extend(
+                        encode(Mnemonic::Addi, t, t, 0, 0)
+                            .expect("addi")
+                            .to_le_bytes(),
+                    );
+                    let jump =
+                        if rng.below(2) == 0 { 0x8002 } else { 0x9002 } | (u16::from(t) << 7);
                     words.extend(jump.to_le_bytes());
                     items.push(Item {
                         words,
@@ -377,9 +391,21 @@ pub fn stream(group: Group, seed: u64, count: usize) -> Stream {
                 let imm = rng.pick(&[0i64, 1, -2, 2, 2047, -2048]);
                 let odd = rng.below(2) as i64;
                 let mut words = Vec::new();
-                words.extend(encode(Mnemonic::Auipc, t, 0, 0, 0).expect("auipc").to_le_bytes());
-                words.extend(encode(Mnemonic::Addi, t, t, 0, 0).expect("addi").to_le_bytes());
-                words.extend(encode(Mnemonic::Jalr, rd, t, 0, imm).expect("jalr").to_le_bytes());
+                words.extend(
+                    encode(Mnemonic::Auipc, t, 0, 0, 0)
+                        .expect("auipc")
+                        .to_le_bytes(),
+                );
+                words.extend(
+                    encode(Mnemonic::Addi, t, t, 0, 0)
+                        .expect("addi")
+                        .to_le_bytes(),
+                );
+                words.extend(
+                    encode(Mnemonic::Jalr, rd, t, 0, imm)
+                        .expect("jalr")
+                        .to_le_bytes(),
+                );
                 Item {
                     words,
                     skip: Some((Patch::Add(t, 4, 0, odd - imm), 1 + rng.below(3) as usize)),
@@ -389,7 +415,10 @@ pub fn stream(group: Group, seed: u64, count: usize) -> Stream {
                 let imm = (value(&mut rng) as i64) & !0xfff;
                 let imm = i64::from(imm as i32);
                 Item {
-                    words: encode(m, rd, 0, 0, imm).expect("u-type").to_le_bytes().to_vec(),
+                    words: encode(m, rd, 0, 0, imm)
+                        .expect("u-type")
+                        .to_le_bytes()
+                        .to_vec(),
                     skip: None,
                 }
             }
@@ -400,7 +429,10 @@ pub fn stream(group: Group, seed: u64, count: usize) -> Stream {
                     None => imm12(&mut rng),
                 };
                 Item {
-                    words: encode(m, rd, rs1, 0, imm).expect("i-type").to_le_bytes().to_vec(),
+                    words: encode(m, rd, rs1, 0, imm)
+                        .expect("i-type")
+                        .to_le_bytes()
+                        .to_vec(),
                     skip: None,
                 }
             }
@@ -409,7 +441,10 @@ pub fn stream(group: Group, seed: u64, count: usize) -> Stream {
                 skip: None,
             },
             _ => Item {
-                words: encode(m, rd, rs1, rs2, 0).expect("r-type").to_le_bytes().to_vec(),
+                words: encode(m, rd, rs1, rs2, 0)
+                    .expect("r-type")
+                    .to_le_bytes()
+                    .to_vec(),
                 skip: None,
             },
         };
@@ -433,7 +468,8 @@ pub fn stream(group: Group, seed: u64, count: usize) -> Stream {
         let here = offsets[index];
         match patch {
             Patch::Wide(m, rd, rs1, rs2, at) => {
-                let word = encode(m, rd, rs1, rs2, (target - here - at) as i64).expect("forward branch");
+                let word =
+                    encode(m, rd, rs1, rs2, (target - here - at) as i64).expect("forward branch");
                 item.words[at..at + 4].copy_from_slice(&word.to_le_bytes());
             }
             Patch::Narrow(kind, reg, at) => {
@@ -522,7 +558,10 @@ mod tests {
             }
         }
         for offset in [-2048i64, -2, 2, 2046] {
-            assert_eq!(compressed::expand(compressed_branch(0, 0, offset)).imm, offset);
+            assert_eq!(
+                compressed::expand(compressed_branch(0, 0, offset)).imm,
+                offset
+            );
         }
     }
 

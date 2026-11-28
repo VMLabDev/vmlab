@@ -25,7 +25,9 @@ fn compare(sail: &mut SailDecoder, words: impl IntoIterator<Item = u32>) -> (usi
             Some(want) => *want == got,
         };
         if !agrees && differences.len() < 40 {
-            differences.push(format!("{word:#010x}: core {got:?}\n    want {want:?}\n    sail {value:?}"));
+            differences.push(format!(
+                "{word:#010x}: core {got:?}\n    want {want:?}\n    sail {value:?}"
+            ));
         }
     }
     (checked, differences)
@@ -40,7 +42,13 @@ pub fn fixed_set() -> Vec<u32> {
     for &template in templates().values() {
         words.push(template);
         words.push(template | OPERANDS);
-        for field in [0x0000_0f80u32, 0x000f_8000, 0x01f0_0000, 0xfe00_0000, 0x8000_0000] {
+        for field in [
+            0x0000_0f80u32,
+            0x000f_8000,
+            0x01f0_0000,
+            0xfe00_0000,
+            0x8000_0000,
+        ] {
             words.push(template | field);
         }
         for _ in 0..4 {
@@ -51,7 +59,15 @@ pub fn fixed_set() -> Vec<u32> {
         for funct3 in 0..8u32 {
             for funct7 in [0u32, 1, 0x20, 0x7f, rng.below(128) as u32] {
                 let rs2 = rng.below(32) as u32;
-                words.push((funct7 << 25) | (rs2 << 20) | (rng.below(32) as u32) << 15 | (funct3 << 12) | (rng.below(32) as u32) << 7 | (opcode << 2) | 3);
+                words.push(
+                    (funct7 << 25)
+                        | (rs2 << 20)
+                        | (rng.below(32) as u32) << 15
+                        | (funct3 << 12)
+                        | (rng.below(32) as u32) << 7
+                        | (opcode << 2)
+                        | 3,
+                );
             }
         }
     }
@@ -68,7 +84,12 @@ fn every_16_bit_word_agrees_with_the_sail_decoder() {
     let mut sail = SailDecoder::new();
     let (checked, differences) = compare(&mut sail, (0..=0xffffu32).filter(|w| w & 3 != 3));
     assert_eq!(checked, 49152);
-    assert!(differences.is_empty(), "{} differences:\n{}", differences.len(), differences.join("\n"));
+    assert!(
+        differences.is_empty(),
+        "{} differences:\n{}",
+        differences.len(),
+        differences.join("\n")
+    );
 }
 
 #[test]
@@ -77,5 +98,10 @@ fn the_fixed_32_bit_set_agrees_with_the_sail_decoder() {
     let words = fixed_set();
     let (checked, differences) = compare(&mut sail, words.iter().copied());
     eprintln!("{checked} 32-bit words");
-    assert!(differences.is_empty(), "{} differences:\n{}", differences.len(), differences.join("\n"));
+    assert!(
+        differences.is_empty(),
+        "{} differences:\n{}",
+        differences.len(),
+        differences.join("\n")
+    );
 }

@@ -227,12 +227,18 @@ mod tests {
     fn known_expansions() {
         assert_eq!(expand(0x0000).mnemonic, Mnemonic::Illegal);
         let li = expand(0x4515); // c.li a0, 5
-        assert_eq!((li.mnemonic, li.rd, li.rs1, li.imm), (Mnemonic::Addi, 10, 0, 5));
+        assert_eq!(
+            (li.mnemonic, li.rd, li.rs1, li.imm),
+            (Mnemonic::Addi, 10, 0, 5)
+        );
         let ret = expand(0x8082); // ret
         assert_eq!((ret.mnemonic, ret.rd, ret.rs1), (Mnemonic::Jalr, 0, 1));
         assert_eq!(expand(0x9002).mnemonic, Mnemonic::Ebreak);
         let mv = expand(0x852e); // c.mv a0, a1
-        assert_eq!((mv.mnemonic, mv.rd, mv.rs1, mv.rs2), (Mnemonic::Add, 10, 0, 11));
+        assert_eq!(
+            (mv.mnemonic, mv.rd, mv.rs1, mv.rs2),
+            (Mnemonic::Add, 10, 0, 11)
+        );
         let j = expand(0xbff5); // c.j -4
         assert_eq!((j.mnemonic, j.imm), (Mnemonic::Jal, -4));
         let sp = expand(0x1141); // c.addi sp, -16

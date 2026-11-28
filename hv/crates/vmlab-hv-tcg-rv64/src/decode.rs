@@ -309,16 +309,15 @@ impl Mnemonic {
             | Roriw | SlliUw | Bclri | Bexti | Binvi | Bseti => Format::I,
             Csrrw | Csrrs | Csrrc | Csrrwi | Csrrsi | Csrrci => Format::Csr,
             LrW | ScW | AmoswapW | AmoaddW | AmoxorW | AmoandW | AmoorW | AmominW | AmomaxW
-            | AmominuW | AmomaxuW | LrD | ScD | AmoswapD | AmoaddD | AmoxorD | AmoandD
-            | AmoorD | AmominD | AmomaxD | AmominuD | AmomaxuD => Format::Atomic,
-            FmaddS | FmsubS | FnmsubS | FnmaddS | FmaddD | FmsubD | FnmsubD | FnmaddD => {
-                Format::R4
-            }
+            | AmominuW | AmomaxuW | LrD | ScD | AmoswapD | AmoaddD | AmoxorD | AmoandD | AmoorD
+            | AmominD | AmomaxD | AmominuD | AmomaxuD => Format::Atomic,
+            FmaddS | FmsubS | FnmsubS | FnmaddS | FmaddD | FmsubD | FnmsubD | FnmaddD => Format::R4,
             Clz | Ctz | Cpop | Clzw | Ctzw | Cpopw | SextB | SextH | ZextH | OrcB | Rev8
-            | FsqrtS | FsqrtD | FcvtWS | FcvtWuS | FcvtLS | FcvtLuS | FmvXW | FclassS
-            | FcvtSW | FcvtSWu | FcvtSL | FcvtSLu | FmvWX | FcvtSD | FcvtDS | FclassD
-            | FcvtWD | FcvtWuD | FcvtLD | FcvtLuD | FmvXD | FcvtDW | FcvtDWu | FcvtDL
-            | FcvtDLu | FmvDX => Format::Unary,
+            | FsqrtS | FsqrtD | FcvtWS | FcvtWuS | FcvtLS | FcvtLuS | FmvXW | FclassS | FcvtSW
+            | FcvtSWu | FcvtSL | FcvtSLu | FmvWX | FcvtSD | FcvtDS | FclassD | FcvtWD | FcvtWuD
+            | FcvtLD | FcvtLuD | FmvXD | FcvtDW | FcvtDWu | FcvtDL | FcvtDLu | FmvDX => {
+                Format::Unary
+            }
             Illegal | Fence | FenceTso | Pause | Ecall | Ebreak | FenceI | Sret | Mret | Wfi => {
                 Format::System
             }
@@ -913,9 +912,28 @@ fn op_fp(word: u32, out: &mut Instruction) -> Mnemonic {
     // The rounding mode, for the operations that have one.
     out.extra = if matches!(
         mnemonic,
-        FsgnjS | FsgnjnS | FsgnjxS | FsgnjD | FsgnjnD | FsgnjxD | FminS | FmaxS | FminD
-            | FmaxD | FeqS | FltS | FleS | FeqD | FltD | FleD | FmvXW | FmvXD | FclassS
-            | FclassD | FmvWX | FmvDX
+        FsgnjS
+            | FsgnjnS
+            | FsgnjxS
+            | FsgnjD
+            | FsgnjnD
+            | FsgnjxD
+            | FminS
+            | FmaxS
+            | FminD
+            | FmaxD
+            | FeqS
+            | FltS
+            | FleS
+            | FeqD
+            | FltD
+            | FleD
+            | FmvXW
+            | FmvXD
+            | FclassS
+            | FclassD
+            | FmvWX
+            | FmvDX
     ) {
         0
     } else {

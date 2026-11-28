@@ -24,7 +24,9 @@ pub enum Stop {
     Unsupported(u32),
     /// A load or a store that the memory refused, with the address that the
     /// exit carries.
-    AccessFault { store: bool },
+    AccessFault {
+        store: bool,
+    },
 }
 
 /// Where a block goes when it leaves through an exit.
@@ -121,17 +123,25 @@ impl Builder {
     }
 
     pub fn bool_constant(&mut self, value: bool) -> ScalarId {
-        self.block.graph.constant(ScalarType::Bool, u128::from(value))
+        self.block
+            .graph
+            .constant(ScalarType::Bool, u128::from(value))
     }
 
     /// A 64-bit binary operation.
     pub fn bin(&mut self, op: Binary, a: ScalarId, b: ScalarId) -> ScalarId {
-        self.block.graph.binary(B64, op, a, b).expect("64-bit binary operation")
+        self.block
+            .graph
+            .binary(B64, op, a, b)
+            .expect("64-bit binary operation")
     }
 
     /// A binary operation of the type `ty`.
     pub fn bin_ty(&mut self, ty: ScalarType, op: Binary, a: ScalarId, b: ScalarId) -> ScalarId {
-        self.block.graph.binary(ty, op, a, b).expect("binary operation")
+        self.block
+            .graph
+            .binary(ty, op, a, b)
+            .expect("binary operation")
     }
 
     /// A comparison: a Bool.
@@ -152,11 +162,17 @@ impl Builder {
     }
 
     pub fn unary(&mut self, op: Unary, value: ScalarId) -> ScalarId {
-        self.block.graph.unary(B64, op, value).expect("64-bit unary operation")
+        self.block
+            .graph
+            .unary(B64, op, value)
+            .expect("64-bit unary operation")
     }
 
     pub fn unary_ty(&mut self, ty: ScalarType, op: Unary, value: ScalarId) -> ScalarId {
-        self.block.graph.unary(ty, op, value).expect("unary operation")
+        self.block
+            .graph
+            .unary(ty, op, value)
+            .expect("unary operation")
     }
 
     /// The low 32 bits of `value`, sign-extended to 64.
@@ -172,7 +188,12 @@ impl Builder {
 
     /// A 64-bit `when_true` where the Bool `condition` holds, else
     /// `when_false`.
-    pub fn select(&mut self, condition: ScalarId, when_true: ScalarId, when_false: ScalarId) -> ScalarId {
+    pub fn select(
+        &mut self,
+        condition: ScalarId,
+        when_true: ScalarId,
+        when_false: ScalarId,
+    ) -> ScalarId {
         self.block
             .graph
             .select(B64, condition, when_true, when_false)

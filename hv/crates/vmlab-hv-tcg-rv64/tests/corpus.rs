@@ -32,6 +32,13 @@ fn the_regression_corpus_of_the_sail_model_replays() {
         let name = format!("{m:?}").to_lowercase();
         assert!(held.contains(&name), "the corpus holds no {name}");
     }
-    assert!(held.iter().filter(|name| name.starts_with("c.")).count() >= 17, "{held:?}");
-    eprintln!("{} cases, {steps} instructions, {} forms", cases.len(), held.len());
+    assert!(
+        held.iter().filter(|name| name.starts_with("c.")).count() >= 17,
+        "{held:?}"
+    );
+    eprintln!(
+        "{} cases, {steps} instructions, {} forms",
+        cases.len(),
+        held.len()
+    );
 }

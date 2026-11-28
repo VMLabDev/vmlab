@@ -154,7 +154,9 @@ impl StepCpu for Rv64 {
             return Err(CpuError("the core of C1 has no FP registers".into()));
         }
         if let Some(csr) = state.csrs.keys().find(|csr| !COMPARED_CSRS.contains(csr)) {
-            return Err(CpuError(format!("the core of C1 does not hold CSR {csr:#x}")));
+            return Err(CpuError(format!(
+                "the core of C1 does not hold CSR {csr:#x}"
+            )));
         }
         self.cpu = Cpu::new(OracleMemory::new(memory.clone()));
         self.cpu.state = State {
@@ -239,11 +241,14 @@ pub struct Executed {
 /// core stops first, or when `cap` instructions do not reach the end.
 pub fn executed(stream: &stream::Stream, cap: u64) -> Result<Executed, String> {
     let mut cpu = Rv64::new(stream.memory.clone());
-    cpu.reset(&stream.initial, &stream.memory).map_err(|e| e.0)?;
+    cpu.reset(&stream.initial, &stream.memory)
+        .map_err(|e| e.0)?;
     let mut result = Executed::default();
     while cpu.cpu.state.pc != stream.end {
         if result.steps == cap {
-            return Err(format!("the stream does not reach its end in {cap} instructions"));
+            return Err(format!(
+                "the stream does not reach its end in {cap} instructions"
+            ));
         }
         let pc = cpu.cpu.state.pc;
         let memory = cpu.cpu.memory.inner();
@@ -265,7 +270,10 @@ pub fn executed(stream: &stream::Stream, cap: u64) -> Result<Executed, String> {
 
 /// Run `stream` on this core and on `oracle` in lockstep along its whole
 /// path, and return what it ran.
-pub fn lockstep_stream(oracle: &mut impl StepCpu, stream: &stream::Stream) -> Result<Executed, String> {
+pub fn lockstep_stream(
+    oracle: &mut impl StepCpu,
+    stream: &stream::Stream,
+) -> Result<Executed, String> {
     let executed = executed(stream, 1 << 20)?;
     let mut core = Rv64::new(stream.memory.clone());
     vmlab_hv_lockstep::run(

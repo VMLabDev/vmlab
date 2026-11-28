@@ -36,14 +36,23 @@ fn main() {
                 let mut rng = Rng::new(seed.wrapping_mul(0x1_0000).wrapping_add(thread));
                 let words: Box<dyn Iterator<Item = u32>> = if fields {
                     // Opcode, funct3, funct7, rs2: 2^20 words, split by thread.
-                    Box::new((0..1u32 << 20).filter(move |i| u64::from(*i) % threads == thread).map(move |i| {
-                        let opcode = i & 0x1f;
-                        let funct3 = (i >> 5) & 7;
-                        let funct7 = (i >> 8) & 0x7f;
-                        let rs2 = (i >> 15) & 0x1f;
-                        (funct7 << 25) | (rs2 << 20) | ((i.wrapping_mul(2654435761) >> 7) & 0x1f) << 15
-                            | (funct3 << 12) | ((i.wrapping_mul(40503) >> 3) & 0x1f) << 7 | (opcode << 2) | 3
-                    }))
+                    Box::new(
+                        (0..1u32 << 20)
+                            .filter(move |i| u64::from(*i) % threads == thread)
+                            .map(move |i| {
+                                let opcode = i & 0x1f;
+                                let funct3 = (i >> 5) & 7;
+                                let funct7 = (i >> 8) & 0x7f;
+                                let rs2 = (i >> 15) & 0x1f;
+                                (funct7 << 25)
+                                    | (rs2 << 20)
+                                    | ((i.wrapping_mul(2654435761) >> 7) & 0x1f) << 15
+                                    | (funct3 << 12)
+                                    | ((i.wrapping_mul(40503) >> 3) & 0x1f) << 7
+                                    | (opcode << 2)
+                                    | 3
+                            }),
+                    )
                 } else {
                     let share = count / threads + u64::from(thread < count % threads);
                     Box::new((0..share).map(move |_| rng.next_u64() as u32 | 3))
@@ -57,7 +66,9 @@ fn main() {
                         Some(want) => *want == got,
                     };
                     if !agrees && differences.fetch_add(1, Ordering::Relaxed) < 20 {
-                        println!("{word:#010x}: core {got:?}\n    want {want:?}\n    sail {value:?}");
+                        println!(
+                            "{word:#010x}: core {got:?}\n    want {want:?}\n    sail {value:?}"
+                        );
                     }
                     checked.fetch_add(1, Ordering::Relaxed);
                 }

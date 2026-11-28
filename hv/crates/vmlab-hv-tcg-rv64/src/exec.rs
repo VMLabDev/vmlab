@@ -137,7 +137,8 @@ impl<M: Memory> Cpu<M> {
     fn run_block(&mut self, limit: u32) -> Result<(u32, Option<Stop>), FetchFault> {
         let pc = self.state.pc;
         let valid = self.blocks.get(&(pc, limit)).is_some_and(|block| {
-            block.stamp.is_some() && block.stamp == self.memory.code_stamp(block.start, block.len as usize)
+            block.stamp.is_some()
+                && block.stamp == self.memory.code_stamp(block.start, block.len as usize)
         });
         if !valid {
             let block = self.translate(pc, limit)?;
@@ -156,7 +157,10 @@ impl<M: Memory> Cpu<M> {
                 // SAFETY: `translate` checked every word and generic index
                 // that the operation names against this frame.
                 let done = unsafe { block::step_unchecked(op, frame, &block.generics) };
-                assert!(done, "an operation of the block outside its domain at {pc:#x}");
+                assert!(
+                    done,
+                    "an operation of the block outside its domain at {pc:#x}"
+                );
                 continue;
             }
             let address = frame[usize::from(op.a)];
@@ -167,7 +171,10 @@ impl<M: Memory> Cpu<M> {
                 Code::Load8 | Code::Store8 => 8,
                 other => unreachable!("not an effect of this core: {other:?}"),
             };
-            let ok = if matches!(op.code, Code::Load1 | Code::Load2 | Code::Load4 | Code::Load8) {
+            let ok = if matches!(
+                op.code,
+                Code::Load1 | Code::Load2 | Code::Load4 | Code::Load8
+            ) {
                 let mut buffer = [0u8; 8];
                 let ok = self.memory.read(address, &mut buffer[..bytes]).is_ok();
                 if ok {
@@ -256,7 +263,12 @@ impl<M: Memory> Cpu<M> {
         let mut block = builder.block;
         dce::prune_scalars(&mut block);
         let len = end.wrapping_sub(entry).max(2);
-        Ok(lower(&block, entry, len, self.memory.code_stamp(entry, len as usize)))
+        Ok(lower(
+            &block,
+            entry,
+            len,
+            self.memory.code_stamp(entry, len as usize),
+        ))
     }
 }
 
@@ -297,9 +309,7 @@ fn lower(
     for event in &block.events {
         roots.clear();
         match event {
-            Event::ReadMemory {
-                address, error, ..
-            } => {
+            Event::ReadMemory { address, error, .. } => {
                 roots.push(*address);
                 exit_roots(&block.exits[*error], &mut roots);
             }
