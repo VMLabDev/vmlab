@@ -1,19 +1,105 @@
-# Which instruction sets the generator emits (DESIGN.md G1c, G2).
+# Which instruction sets the generator emits (DESIGN.md G1c, G2, and E1 to E3
+# of hv/docs/plans/phase-aarch64-v8x/DESIGN.md).
 #
-# A record of the LLVM tables is selected when each of its predicates holds
-# with the features of the selected sets turned on and every other feature
-# off. A record without a predicate is the A64 base and is always selected.
-# An encoding that no selected record matches decodes to Undefined.
+# The generator emits the union of the selected sets: a record is selected
+# when each of its predicates holds with the features of every selected set
+# turned on and every other feature off. A record without a predicate is the
+# A64 base and is always selected. An encoding that no selected record matches
+# decodes to Undefined.
 #
-# Feature names are the LLVM record names without the prefix `Feature`.
+# A CPU model holds the features that it has (`CpuModel::features`), and the
+# decoder takes them: a record whose features the model lacks does not match,
+# and the decode goes on to the next candidate (E2). The base set is in every
+# model, so its records decode with no feature test.
+#
+# Feature names are the LLVM record names without the prefix `Feature`. A
+# selected set gets the constant `Features::SET_<NAME>` in the generated
+# decoder.
 
-selected = ["3d"]
+base = "3d"
+selected = [
+    "3d",
+    "lse",
+    "rdm",
+    "lor",
+    "fp16",
+    "fhm",
+    "dotprod",
+    "sha3",
+    "jscvt",
+    "fcma",
+    "rcpc",
+    "rcpc2",
+    "flagm",
+    "flagm2",
+    "frint",
+    "sb",
+]
 
 # Armv8.0-A as QEMU's cortex-a53 has it: the base, FP, AdvSIMD, AES and PMULL,
 # SHA1 and SHA-256 (LLVM puts both under SHA2), and CRC32.
 [set.3d]
 features = ["FPARMv8", "NEON", "AES", "SHA2", "CRC"]
 
-# Later sets, each a card of its own (DESIGN.md A1). Not selected.
+# The sets of Armv8.1 to v8.5, one per row of M1 (I1 to I15). Each lifts to
+# Undefined until the card of its lifter group.
+
+# I1: the atomics of v8.1.
 [set.lse]
 features = ["LSE"]
+
+# I2: SQRDMLAH and SQRDMLSH, v8.1.
+[set.rdm]
+features = ["RDM"]
+
+# I3: LDLAR and STLLR, v8.1.
+[set.lor]
+features = ["LOR"]
+
+# I4: half-precision arithmetic, v8.2.
+[set.fp16]
+features = ["FullFP16"]
+
+# I5: FMLAL and FMLSL, v8.2.
+[set.fhm]
+features = ["FP16FML"]
+
+# I6: SDOT and UDOT, v8.2.
+[set.dotprod]
+features = ["DotProd"]
+
+# I7: SHA3 and SHA512 (LLVM has no feature SHA512), v8.2.
+[set.sha3]
+features = ["SHA3"]
+
+# I8: FJCVTZS, v8.3.
+[set.jscvt]
+features = ["JS"]
+
+# I9: FCADD and FCMLA, v8.3.
+[set.fcma]
+features = ["ComplxNum"]
+
+# I10: LDAPR, v8.3.
+[set.rcpc]
+features = ["RCPC"]
+
+# I11: LDAPUR and STLUR, v8.4.
+[set.rcpc2]
+features = ["RCPC_IMMO"]
+
+# I12: CFINV, RMIF, SETF8 and SETF16, v8.4.
+[set.flagm]
+features = ["FlagM"]
+
+# I13: AXFLAG and XAFLAG, v8.5.
+[set.flagm2]
+features = ["AltFPCmp"]
+
+# I14: FRINT32Z, FRINT32X, FRINT64Z and FRINT64X, v8.5.
+[set.frint]
+features = ["FRInt3264"]
+
+# I15: the speculation barrier, v8.5.
+[set.sb]
+features = ["SB"]
