@@ -88,9 +88,11 @@
 //! and QEMU's counter of 62.5 MHz. QEMU starts its CPU 0 in a stub of its
 //! own, and ours enters the kernel: the compare starts at the kernel's
 //! first instruction, where our CPU takes the registers of the leader that
-//! the boot protocol leaves open. Give the command line `maxcpus=1`: the
-//! stream is the one of CPU 0, and the other CPUs of the leader would
-//! write RAM that ours reads. The run ends at the first read of the leader
+//! the boot protocol leaves open. Give a tree with one CPU node: the
+//! stream is the one of CPU 0, and the kernel releases every CPU of the
+//! tree from the spin table, even with `maxcpus=1`, after which the stream
+//! of the leader carried the state of its CPU 1 (`just raspi-lockstep`
+//! removes the others with `fdtput`). The run ends at the first read of the leader
 //! from a device that our machine does not have (`raspi::models`), or when
 //! our serial log holds `--until`.
 //!
