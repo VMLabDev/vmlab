@@ -213,6 +213,10 @@ impl ControlHandler {
                 Ok(()) => Outcome::Ok { status: None },
                 Err((code, message)) => Outcome::Error { code, message },
             },
+            Command::ChangeMedia { id, path } => match self.vm.change_media(&id, &path) {
+                Ok(()) => Outcome::Ok { status: None },
+                Err((code, message)) => Outcome::Error { code, message },
+            },
             Command::SnapshotSave { name } => {
                 snapshot_outcome(self.vm.status(), crate::snapshot::save(&self.vm, &name))
             }
@@ -645,6 +649,33 @@ mod usb_tests {
         assert!(matches!(
             eject("disk0"),
             Outcome::Error { code: ErrorCode::DeviceNotFound, ref message } if message.contains("disk0")
+        ));
+        // `change_media` fills either drive with a new medium, and leaves
+        // a drive as it was when the image is no CD-ROM medium.
+        let change = |id: &str, name: &str| {
+            f.handler.handle(Command::ChangeMedia {
+                id: id.into(),
+                path: dir.path().join(name),
+            })
+        };
+        std::fs::write(dir.path().join("c.iso"), vec![0x33; 4096]).unwrap();
+        std::fs::write(dir.path().join("odd.iso"), vec![0x33; 1000]).unwrap();
+        let present = vmlab_hv_devices::ahci::MediaState {
+            present: true,
+            ..empty
+        };
+        assert!(matches!(change("cd0", "c.iso"), Outcome::Ok { .. }));
+        assert_eq!(ahci.lock().media_state(2).unwrap(), present);
+        assert!(matches!(change("cd1", "c.iso"), Outcome::Ok { .. }));
+        assert_eq!(ide.lock().media_state(1, 0).unwrap(), present);
+        assert!(matches!(
+            change("cd0", "odd.iso"),
+            Outcome::Error { code: ErrorCode::InvalidArgument, .. }
+        ));
+        assert_eq!(ahci.lock().media_state(2).unwrap(), present);
+        assert!(matches!(
+            change("cd2", "c.iso"),
+            Outcome::Error { code: ErrorCode::DeviceNotFound, .. }
         ));
     }
 
