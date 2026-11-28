@@ -255,20 +255,35 @@ fn register(rng: &mut Rng) -> u8 {
     rng.below(32) as u8
 }
 
-/// A random 16-bit instruction whose expansion is in the integer group
-/// and is no load, store, jump or branch.
+/// The expansions of the 16-bit instructions of the integer group that are
+/// no load, store, jump or branch, each with its own share of a stream.
+const COMPRESSED: &[Mnemonic] = &[
+    Mnemonic::Addi,
+    Mnemonic::Addiw,
+    Mnemonic::Lui,
+    Mnemonic::Srli,
+    Mnemonic::Srai,
+    Mnemonic::Andi,
+    Mnemonic::Sub,
+    Mnemonic::Xor,
+    Mnemonic::Or,
+    Mnemonic::And,
+    Mnemonic::Subw,
+    Mnemonic::Addw,
+    Mnemonic::Slli,
+    Mnemonic::Add,
+];
+
+/// A random 16-bit instruction that expands to one of `COMPRESSED`, the
+/// expansion picked first so that each has the same share.
 fn compressed_integer(rng: &mut Rng) -> u16 {
+    let want = rng.pick(COMPRESSED);
     loop {
         let word = rng.next() as u16;
         if word & 3 == 3 {
             continue;
         }
-        let insn = compressed::expand(word);
-        let m = insn.mnemonic;
-        if m.is_integer()
-            && !matches!(m.format(), Format::S | Format::B | Format::J)
-            && !matches!(m, Mnemonic::Lw | Mnemonic::Ld | Mnemonic::Jalr)
-        {
+        if compressed::expand(word).mnemonic == want {
             return word;
         }
     }
@@ -314,16 +329,18 @@ pub fn stream(group: Group, seed: u64, count: usize) -> Stream {
     while items.len() < count {
         // One in four is a 16-bit instruction (M2: nearly half of a boot).
         if rng.below(4) == 0 {
-            match rng.below(6) {
-                0 => {
-                    let kind = rng.below(3) as u8;
+            // c.j, c.beqz and c.bnez, c.jr and c.jalr (one form), and the
+            // fourteen forms of `COMPRESSED`: one share each.
+            match rng.below(19) {
+                kind @ 0..=2 => {
+                    let kind = kind as u8;
                     let reg = 8 + rng.below(8) as u8;
                     items.push(Item {
                         words: compressed_branch(kind, reg, 0).to_le_bytes().to_vec(),
                         skip: Some((Patch::Narrow(kind, reg, 0), 1 + rng.below(3) as usize)),
                     });
                 }
-                1 => {
+                3 | 4 => {
                     // auipc t, 0; addi t, t, off; c.jr t or c.jalr t.
                     let t = 1 + rng.below(31) as u8;
                     let mut words = Vec::new();
