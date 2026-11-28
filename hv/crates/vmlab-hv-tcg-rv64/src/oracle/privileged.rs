@@ -800,6 +800,7 @@ pub fn stream(seed: u64, items: usize) -> Stream {
         initial.csrs.insert(csr, 0);
     }
     initial.csrs.insert(n::MSTATUS, crate::state::MSTATUS_RESET);
+    let initial = super::legalized(&initial);
     Stream {
         memory: Memory::new(BASE, image).expect("stream image"),
         initial,
@@ -933,6 +934,7 @@ pub fn probe(probe: Probe) -> (Memory, State, u64) {
     let enable = if probe.counters { 0xffff_ffff } else { 0 };
     initial.csrs.insert(0x306, enable);
     initial.csrs.insert(0x106, enable);
+    let initial = super::legalized(&initial);
     (Memory::new(BASE, image).expect("probe image"), initial, end)
 }
 

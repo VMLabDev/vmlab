@@ -32,6 +32,7 @@ fn main() {
         initial.csrs.insert(*csr, 0);
     }
     initial.csrs.insert(MSTATUS, MSTATUS_RESET | 1 << 13);
+    let initial = vmlab_hv_tcg_rv64::oracle::legalized(&initial);
     let (mut passed, mut failed, mut total) = (0, 0, 0u64);
     for path in std::env::args().skip(1) {
         let name = std::path::Path::new(&path)

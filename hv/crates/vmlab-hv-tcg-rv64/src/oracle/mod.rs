@@ -367,6 +367,17 @@ fn from_lockstep(state: &vmlab_hv_lockstep::State) -> Result<State, CpuError> {
     Ok(core)
 }
 
+/// `state` with each CSR as it reads after the writes of a reset: the
+/// initial state of a run must name the values that both sides then show
+/// (`sstatus` and `misa` read what the writes of the others leave).
+pub fn legalized(state: &vmlab_hv_lockstep::State) -> vmlab_hv_lockstep::State {
+    let core = from_lockstep(state).expect("a state of this core");
+    let mut legal = to_lockstep(&core);
+    legal.csrs.retain(|csr, _| state.csrs.contains_key(csr));
+    legal.privilege = state.privilege;
+    legal
+}
+
 impl StepCpu for Rv64 {
     fn reset(&mut self, state: &vmlab_hv_lockstep::State, memory: &Memory) -> Result<(), CpuError> {
         if state.virtualized {
