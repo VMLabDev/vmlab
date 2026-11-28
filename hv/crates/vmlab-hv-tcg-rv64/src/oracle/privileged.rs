@@ -458,7 +458,7 @@ fn setup(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, body: Body, l
         code.op(Mnemonic::Ori, t0, t0, 0, mode as i64);
     }
     code.csrw(n::MTVEC, t0);
-    if rng.below(2) == 0 {
+    if rng.below(3) == 0 {
         code.address(t0, BASE + STUB);
         let mode = rng.pick(&[0i64, 1, 3]);
         if mode != 0 {
@@ -466,12 +466,14 @@ fn setup(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, body: Body, l
         }
         code.csrw(n::STVEC, t0);
     }
-    if rng.below(2) == 0 {
+    if rng.below(3) == 0 {
         code.constant(t0, satp(rng, space));
         code.csrw(n::SATP, t0);
     }
-    code.word(0x1200_0073); // sfence.vma x0, x0
-    if rng.below(4) == 0 {
+    if rng.below(8) == 0 {
+        code.word(0x1200_0073); // sfence.vma x0, x0
+    }
+    if rng.below(8) == 0 {
         for _ in 0..1 + rng.below(4) {
             let entry = rng.below(16) as u16;
             code.constant(t0, pmp_addr(rng));
@@ -490,41 +492,42 @@ fn setup(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, body: Body, l
         code.constant(t0, cfg2);
         code.csrw(n::PMPCFG2, t0);
     }
-    if rng.below(2) == 0 {
+    if rng.below(5) == 0 {
         // Never the breakpoint or the fetch faults: the stub's way to M.
         let medeleg = value(rng) & !(1 << 1 | 1 << 3 | 1 << 12);
         code.constant(t0, medeleg);
         code.csrw(n::MEDELEG, t0);
     }
-    if rng.below(2) == 0 {
+    if rng.below(5) == 0 {
         code.constant(t0, value(rng));
         code.csrw(n::MIDELEG, t0);
     }
-    let mut mie = if rng.below(2) == 0 { value(rng) } else { 0 };
-    if body.waits {
-        mie |= 1 << 7;
+    let write_mie = rng.below(3) == 0;
+    let mie = if rng.below(2) == 0 { value(rng) } else { 0 };
+    if write_mie || body.waits {
+        code.constant(t0, if body.waits { mie | 1 << 7 } else { mie });
+        code.csrw(n::MIE, t0);
     }
-    code.constant(t0, mie);
-    code.csrw(n::MIE, t0);
-    if rng.below(2) == 0 {
+    if rng.below(5) == 0 {
         code.constant(t0, value(rng));
         code.csrw(n::MIP, t0);
     }
     // The timer: due a few steps into the body, or never.
-    // The size of a setup and what it draws do not depend on its body, so
-    // that the setups can be laid out before the bodies.
-    code.constant(t0, super::MTIMECMP);
-    let coin = rng.below(2) == 0;
-    let delay = 20 + rng.below(80) as i64;
-    if body.waits || coin {
+    // The timer: due a few steps into a body that waits, sometimes into
+    // another, or never.
+    let timer = rng.below(8);
+    let delay = 5 + rng.below(40) as i64;
+    if body.waits || timer < 2 {
+        code.constant(t0, super::MTIMECMP);
         code.csr(2, n::TIME, 0, t1);
         code.op(Mnemonic::Addi, t1, t1, 0, delay);
-    } else {
+        code.op(Mnemonic::Sd, 0, t0, t1, 0);
+    } else if timer == 2 {
+        code.constant(t0, super::MTIMECMP);
         code.op(Mnemonic::Addi, t1, 0, 0, -1);
-        code.op(Mnemonic::Addi, t1, t1, 0, 0);
+        code.op(Mnemonic::Sd, 0, t0, t1, 0);
     }
-    code.op(Mnemonic::Sd, 0, t0, t1, 0);
-    if rng.below(3) == 0 {
+    if rng.below(7) == 0 {
         // The interrupt generator: raise or lower MEIP, SEIP, MSIP, SSIP.
         let mask = rng.pick(&[1u64 << 11, 1 << 9, 1 << 3, 1 << 1, 0xa0a]) & {
             let pick = rng.below(16);
@@ -535,7 +538,7 @@ fn setup(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, body: Body, l
         code.constant(t1, level | mask);
         code.op(Mnemonic::Sw, 0, t0, t1, 0);
     }
-    if rng.below(6) == 0 {
+    if rng.below(10) == 0 {
         let counter = rng.pick(&[0x306u16, 0x106, 0x320]);
         code.constant(t0, value(rng));
         code.csrw(counter, t0);
@@ -546,8 +549,6 @@ fn setup(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, body: Body, l
     code.csrw(n::MEPC, t0);
     code.address(t0, next);
     code.csrw(n::SEPC, t0);
-    code.address(t0, next);
-    code.csrw(n::MSCRATCH, t0);
     code.word(MRET);
 }
 
@@ -565,19 +566,21 @@ fn safe_value(rng: &mut Rng, csr: u16, space: &Space, next: u64, body: u64) -> O
     })
 }
 
-/// Emit a body at `code`, in `mode`, ending with `ecall`.
-fn body(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, length: u64) {
+/// Emit a body at `code`, ending with `ecall`: whether it holds a `wfi`.
+fn body(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, length: u64) -> bool {
     let start = code.here();
+    let mut waits = false;
     for _ in 0..length {
         let t = 1 + rng.below(31) as u8;
-        match rng.below(20) {
-            0..=6 => {
+        match rng.below(24) {
+            0..=7 => {
                 let csr = rng.pick(BODY_CSRS);
                 let funct3 = rng.pick(&[1u32, 2, 3, 5, 6, 7]);
                 let rd = rng.below(32) as u8;
-                if csr == n::MTVEC {
-                    // `mtvec` is read only: a write would break the chain.
-                    code.csr(2, csr, 0, rd);
+                if csr == n::MTVEC || csr == n::MIE {
+                    // Read only: a write of `mtvec` would break the chain,
+                    // and one of `mie` could leave a `wfi` with no timer.
+                    code.csr(rng.pick(&[2, 3]), csr, 0, rd);
                     continue;
                 }
                 let writes_value = matches!(funct3, 1 | 2);
@@ -591,8 +594,8 @@ fn body(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, length: u64) {
                     }
                     Some(_) => {
                         // An immediate, or a clear: safe for every one of
-                        // these but `medeleg` and `pmpcfg`, whose low bits
-                        // an immediate may set.
+                        // these but `medeleg` and `satp`, whose low bits an
+                        // immediate may set.
                         let mut imm = rng.below(32) as u8;
                         if csr == n::MEDELEG || csr == n::SATP {
                             imm &= !0b1010;
@@ -609,18 +612,21 @@ fn body(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, length: u64) {
                     }
                 }
             }
-            7 => code.word(ECALL),
-            8 => code.word(EBREAK),
-            9 => code.half(C_EBREAK),
-            10 => code.word(MRET),
-            11 => code.word(SRET),
-            12 => code.word(WFI),
-            13 => {
+            8 => code.word(ECALL),
+            9 => code.word(EBREAK),
+            10 => code.half(C_EBREAK),
+            11 | 12 => code.word(MRET),
+            13..=15 => code.word(SRET),
+            16 | 17 => {
+                code.word(WFI);
+                waits = true;
+            }
+            18 | 19 => {
                 let (rs1, rs2) = (rng.below(32) as u32, rng.below(32) as u32);
                 code.word(0x1200_0073 | rs2 << 20 | rs1 << 15);
             }
-            14..=17 => access(code, rng),
-            18 => {
+            20 | 21 => access(code, rng),
+            22 => {
                 // An instruction of no extension of G2.
                 code.word(rng.pick(&[0u32, 0xffff_ffff, 0x0000_707f, 0x7020_0073]));
             }
@@ -628,6 +634,7 @@ fn body(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, length: u64) {
         }
     }
     code.word(ECALL);
+    waits
 }
 
 /// A load, store or AMO at a data window, through the 2 MiB mapping, or
@@ -682,37 +689,23 @@ pub fn stream(seed: u64, items: usize) -> Stream {
         let at = (STUB + 4 * i) as usize;
         image[at..at + 4].copy_from_slice(&EBREAK.to_le_bytes());
     }
-    // Each item draws its setup and its body from its own generator, so
-    // that the setups can be measured before the bodies know where the
-    // next setup is.
+    // Each item draws its setup and its body from its own generator. A
+    // body's size and contents do not depend on the address of the next
+    // setup that it names, so the bodies are laid out first, then the
+    // setups, and then the bodies are made again with those addresses.
     let mut setup_rngs: Vec<Rng> = (0..items).map(|_| Rng::new(rng.next_u64())).collect();
     let body_rngs: Vec<Rng> = (0..items).map(|_| Rng::new(rng.next_u64())).collect();
-    let mut setup_at = Vec::with_capacity(items + 1);
-    let mut at = BASE + SETUPS;
-    for (k, setup_rng) in setup_rngs.iter().enumerate() {
-        setup_at.push(at);
-        let mut probe = Code::new(at);
-        let dummy = Body {
-            va: BASE + CODE,
-            mode: 0,
-            waits: true,
-        };
-        setup(&mut probe, &mut setup_rng.clone(), &space, at, dummy, k + 1 == items);
-        at = probe.here();
-    }
-    let end = at;
-    setup_at.push(end);
-    assert!(end + 4 <= BASE + SETUPS_END, "the setups need more room");
+    let lengths: Vec<u64> = (0..items).map(|_| 1 + rng.below(6)).collect();
     // The bodies, one after the other in the code pages; some start just
     // before a page boundary, and a 2-byte gap puts a 32-bit instruction
     // across one.
-    let mut bodies = Vec::new();
+    let mut starts = Vec::with_capacity(items);
+    let mut waiting = Vec::with_capacity(items);
     let mut code = Code::new(BASE + CODE);
-    for (k, body_rng) in body_rngs.into_iter().enumerate() {
-        let mut body_rng = body_rng;
+    for (k, body_rng) in body_rngs.iter().enumerate() {
         let boundary = (code.here() / 0x1000 + 1) * 0x1000;
         let before = rng.pick(&[2u64, 4, 6, 10, 14]);
-        if boundary - code.here() < 0x180 && boundary - code.here() > before {
+        if boundary - code.here() < 0x100 && boundary - code.here() > before {
             while code.here() < boundary - before {
                 code.half(0);
             }
@@ -720,23 +713,23 @@ pub fn stream(seed: u64, items: usize) -> Stream {
         if rng.below(3) == 0 {
             code.half(0x0001);
         }
-        let va = code.here();
-        let length = 2 + body_rng.below(10);
-        body(&mut code, &mut body_rng, &space, setup_at[k + 1], length);
-        bodies.push(Body {
-            va,
-            mode: 0,
-            waits: false,
-        });
+        starts.push(code.here());
+        waiting.push(body(&mut code, &mut body_rng.clone(), &space, 0, lengths[k]));
     }
     assert!(
         code.here() <= BASE + CODE + CODE_PAGES * 0x1000,
         "the bodies need more room"
     );
     place(&mut image, &code);
-    for body in &mut bodies {
-        body.waits = waits(&image, body.va);
-    }
+    let mut bodies: Vec<Body> = starts
+        .iter()
+        .zip(&waiting)
+        .map(|(&va, &waits)| Body {
+            va,
+            mode: 0,
+            waits,
+        })
+        .collect();
     // The mode of each body: mostly the one its page is for.
     for body in &mut bodies {
         let page = ((body.va - BASE - CODE) / 0x1000) as usize;
@@ -749,7 +742,18 @@ pub fn stream(seed: u64, items: usize) -> Stream {
             (_, false) => 1,
         };
     }
-    // The setups for real.
+    // The setups: measured, then made with the addresses they name.
+    let mut setup_at = Vec::with_capacity(items + 1);
+    let mut at = BASE + SETUPS;
+    for (k, setup_rng) in setup_rngs.iter().enumerate() {
+        setup_at.push(at);
+        let mut probe = Code::new(at);
+        setup(&mut probe, &mut setup_rng.clone(), &space, at, bodies[k], k + 1 == items);
+        at = probe.here();
+    }
+    let end = at;
+    setup_at.push(end);
+    assert!(end + 4 <= BASE + SETUPS_END, "the setups need more room");
     let mut setups = Code::new(BASE + SETUPS);
     for k in 0..items {
         assert_eq!(setups.here(), setup_at[k]);
@@ -765,6 +769,13 @@ pub fn stream(seed: u64, items: usize) -> Stream {
     assert_eq!(setups.here(), end);
     setups.op(Mnemonic::Jal, 0, 0, 0, 0);
     place(&mut image, &setups);
+    // The bodies again, with the next setup of each.
+    for (k, body_rng) in body_rngs.into_iter().enumerate() {
+        let mut code = Code::new(starts[k]);
+        let mut body_rng = body_rng;
+        body(&mut code, &mut body_rng, &space, setup_at[k + 1], lengths[k]);
+        place(&mut image, &code);
+    }
     for (va, pa) in copies {
         let from = (va - BASE) as usize;
         let to = (pa - BASE) as usize;
@@ -813,129 +824,6 @@ pub fn stream(seed: u64, items: usize) -> Stream {
 fn place(image: &mut [u8], code: &Code) {
     let at = (code.at - BASE) as usize;
     image[at..at + code.bytes.len()].copy_from_slice(&code.bytes);
-}
-
-/// Whether the code from `start` up to its first `ecall` holds a `wfi`.
-fn waits(image: &[u8], start: u64) -> bool {
-    let mut at = (start - BASE) as usize;
-    while at + 4 <= image.len() {
-        let low = u16::from_le_bytes([image[at], image[at + 1]]);
-        let high = u16::from_le_bytes([image[at + 2], image[at + 3]]);
-        let word = u32::from(low) | u32::from(high) << 16;
-        if word == WFI {
-            return true;
-        }
-        if word == ECALL {
-            return false;
-        }
-        at += usize::from(decode::decode(low, high).len);
-    }
-    false
-}
-
-/// One probe of the CSR table (`tests/csrs.rs`): every one of the 4096 CSR
-/// numbers read at `privilege`, with every counter enabled for it or none,
-/// or every CSR of the table and of the boots' probes written with four
-/// patterns, read back and restored. Traps go to a handler in M that adds
-/// the cause and the trap count to the result and steps over the
-/// instruction. The result is `x5`, folded from every value read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Probe {
-    pub privilege: u8,
-    pub counters: bool,
-    pub writes: bool,
-}
-
-/// The probes that the regression file holds.
-pub const PROBES: &[Probe] = &[
-    Probe { privilege: 3, counters: true, writes: false },
-    Probe { privilege: 1, counters: true, writes: false },
-    Probe { privilege: 1, counters: false, writes: false },
-    Probe { privilege: 0, counters: true, writes: false },
-    Probe { privilege: 0, counters: false, writes: false },
-    Probe { privilege: 3, counters: true, writes: true },
-    Probe { privilege: 1, counters: true, writes: true },
-    Probe { privilege: 0, counters: true, writes: true },
-];
-
-/// The size of a probe's image.
-pub const PROBE_IMAGE: usize = 128 * 1024;
-const PROBE_HANDLER: u64 = 0x100;
-const PROBE_CODE: u64 = 0x200;
-
-/// The CSRs that a write probe writes: every row of the table and the
-/// numbers of `BODY_CSRS` that no row has.
-pub fn probe_writes() -> Vec<u16> {
-    let mut csrs: Vec<u16> = (0..4096u16)
-        .filter(|&csr| crate::csr::lookup(csr).is_some())
-        .chain(BODY_CSRS.iter().copied())
-        .collect();
-    csrs.sort_unstable();
-    csrs.dedup();
-    csrs
-}
-
-/// The image, the initial state and the end of a probe.
-pub fn probe(probe: Probe) -> (Memory, State, u64) {
-    let mut image = vec![0u8; PROBE_IMAGE];
-    // The handler: x6 counts the traps, x5 takes the cause, the PC steps
-    // over the 4-byte instruction.
-    let mut h = Code::new(BASE + PROBE_HANDLER);
-    h.op(Mnemonic::Addi, 6, 6, 0, 1);
-    h.csr(2, 0x342, 0, 7);
-    h.op(Mnemonic::Xor, 5, 5, 7, 0);
-    h.op(Mnemonic::Add, 5, 5, 6, 0);
-    h.csr(2, 0x341, 0, 7);
-    h.op(Mnemonic::Addi, 7, 7, 0, 4);
-    h.csrw(0x341, 7);
-    h.word(MRET);
-    place(&mut image, &h);
-    let mut c = Code::new(BASE + PROBE_CODE);
-    let fold = |c: &mut Code, register: u8| {
-        c.op(Mnemonic::Xor, 5, 5, register, 0);
-        c.op(Mnemonic::Rori, 5, 5, 0, 7);
-    };
-    if probe.writes {
-        for csr in probe_writes() {
-            for pattern in [u64::MAX, 0, 0x5555_5555_5555_5555, 0xaaaa_aaaa_aaaa_aaaa] {
-                // x11 = the pattern, from a constant that a jump passes.
-                c.constant(11, pattern);
-                c.csr(1, csr, 11, 10);
-                c.csr(2, csr, 0, 12);
-                c.csr(1, csr, 10, 0);
-                fold(&mut c, 12);
-            }
-        }
-    } else {
-        for csr in 0..4096u16 {
-            c.csr(2, csr, 0, 10);
-            fold(&mut c, 10);
-        }
-    }
-    let end = c.here();
-    c.op(Mnemonic::Jal, 0, 0, 0, 0);
-    place(&mut image, &c);
-    let mut initial = State {
-        pc: BASE + PROBE_CODE,
-        privilege: probe.privilege,
-        ..State::default()
-    };
-    for &csr in super::PRIVILEGED_CSRS {
-        initial.csrs.insert(csr, 0);
-    }
-    // FS Initial, and MPP at the probe's privilege, which every trap sets
-    // again; `mtvec` at the handler; PMP open to S and U.
-    initial
-        .csrs
-        .insert(0x300, crate::state::MSTATUS_RESET | 1 << 13 | u64::from(probe.privilege) << 11);
-    initial.csrs.insert(0x305, BASE + PROBE_HANDLER);
-    initial.csrs.insert(0x3a2, 0x1f << 56);
-    initial.csrs.insert(0x3bf, (1 << 54) - 1);
-    let enable = if probe.counters { 0xffff_ffff } else { 0 };
-    initial.csrs.insert(0x306, enable);
-    initial.csrs.insert(0x106, enable);
-    let initial = super::legalized(&initial);
-    (Memory::new(BASE, image).expect("probe image"), initial, end)
 }
 
 #[cfg(test)]
