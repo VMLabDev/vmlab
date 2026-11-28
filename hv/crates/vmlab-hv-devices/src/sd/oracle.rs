@@ -72,7 +72,13 @@ const ALLOWED: &[(&str, &str, u64, usize, &str)] = &[
         0,
         "the response register still holds the OCR, whose window differs",
     ),
-    ("*", "CMD2: the CID", 0x10, 0, "the CID names vmlab's card, QEMU's its own"),
+    (
+        "*",
+        "CMD2: the CID",
+        0x10,
+        0,
+        "the CID names vmlab's card, QEMU's its own",
+    ),
     ("*", "CMD2: the CID", 0x14, 0, "the CID"),
     ("*", "CMD2: the CID", 0x18, 0, "the CID"),
     ("*", "CMD2: the CID", 0x1c, 0, "the CID"),
@@ -111,7 +117,13 @@ const ALLOWED: &[(&str, &str, u64, usize, &str)] = &[
          group asked for 15, 100 mA, group 2 offering its default only; \
          QEMU answers 15, 1 mA and functions 0, 1 and 6 of group 2",
     ),
-    ("*", "CMD6: switch to high speed", 0x20, 0, "the switch status"),
+    (
+        "*",
+        "CMD6: switch to high speed",
+        0x20,
+        0,
+        "the switch status",
+    ),
     (
         "sdsc",
         "a misaligned address",
@@ -121,7 +133,13 @@ const ALLOWED: &[(&str, &str, u64, usize, &str)] = &[
          CSD has no READ_BLK_MISALIGN must (ADDRESS_ERROR, no data); QEMU's \
          card reads from any byte",
     ),
-    ("sdsc", "a misaligned address", 0x10, 0, "ADDRESS_ERROR in the response"),
+    (
+        "sdsc",
+        "a misaligned address",
+        0x10,
+        0,
+        "ADDRESS_ERROR in the response",
+    ),
     ("sdsc", "a misaligned address", 0x24, 0, "no transfer"),
     ("sdsc", "a misaligned address", 0x20, 0, "no data"),
     (
@@ -149,7 +167,10 @@ impl IrqLine for Quiet {
 
 fn replay(configuration: &str) -> usize {
     let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
-    assert!(oracle.get("error").is_none(), "the oracle recorded an error");
+    assert!(
+        oracle.get("error").is_none(),
+        "the oracle recorded an error"
+    );
     let run = oracle["runs"]
         .as_array()
         .unwrap()
@@ -178,9 +199,7 @@ fn replay(configuration: &str) -> usize {
         .find(|step| step["op"] == "rca")
         .map(|step| step["value"].as_u64().unwrap() as u32);
     let ours = |value: u64, qemu_rca: Option<u32>| match qemu_rca {
-        Some(rca) if (value >> 16) as u32 == rca => {
-            u64::from(RCA) << 16 | (value & 0xffff)
-        }
+        Some(rca) if (value >> 16) as u32 == rca => u64::from(RCA) << 16 | (value & 0xffff),
         _ => value,
     };
     for step in run["steps"].as_array().unwrap() {

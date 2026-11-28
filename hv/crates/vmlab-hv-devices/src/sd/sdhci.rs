@@ -363,7 +363,9 @@ impl Sdhci {
     fn write32(&mut self, offset: u64, value: u32, mask: u8) {
         let low = |old: u16| merge(u32::from(old), value, mask & 3) as u16;
         let high = |old: u16| (merge(u32::from(old) << 16, value, mask & 0xc) >> 16) as u16;
-        let byte = |old: u8, index: u32| (merge(u32::from(old) << (8 * index), value, mask & (1 << index)) >> (8 * index)) as u8;
+        let byte = |old: u8, index: u32| {
+            (merge(u32::from(old) << (8 * index), value, mask & (1 << index)) >> (8 * index)) as u8
+        };
         match offset {
             0x00 => {
                 self.s.sdma_address = merge(self.s.sdma_address, value, mask);
@@ -445,8 +447,8 @@ impl Sdhci {
             }
             0x5c => {
                 let old = (self.s.adma_address >> 32) as u32;
-                self.s.adma_address = (self.s.adma_address & 0xffff_ffff)
-                    | u64::from(merge(old, value, mask)) << 32;
+                self.s.adma_address =
+                    (self.s.adma_address & 0xffff_ffff) | u64::from(merge(old, value, mask)) << 32;
             }
             _ => {}
         }
@@ -486,11 +488,11 @@ impl Sdhci {
         let abort = command & CMD_ABORT == CMD_ABORT;
         // A command that needs the data lines (data, or a busy response)
         // is not sent while a transfer holds them, unless it aborts it.
-        if self.s.transfer.is_some()
-            && !abort
-            && (data || response_type == CMD_RESPONSE_BUSY)
-        {
-            log::debug!("{}: CMD{index} dropped while the data lines are busy", self.id);
+        if self.s.transfer.is_some() && !abort && (data || response_type == CMD_RESPONSE_BUSY) {
+            log::debug!(
+                "{}: CMD{index} dropped while the data lines are busy",
+                self.id
+            );
             return;
         }
         if abort {
@@ -605,7 +607,10 @@ impl Sdhci {
     fn fill(&mut self) {
         let size = self.block_bytes();
         let mut block = vec![0u8; size];
-        let got = self.card.as_mut().map_or(0, |card| card.read_data(&mut block));
+        let got = self
+            .card
+            .as_mut()
+            .map_or(0, |card| card.read_data(&mut block));
         if got < size {
             self.raise_error(error::DATA_TIMEOUT);
             self.end_transfer();
@@ -652,11 +657,7 @@ impl Sdhci {
     }
 
     fn data_port_read(&mut self, data: &mut [u8]) {
-        let reading = self
-            .s
-            .transfer
-            .as_ref()
-            .is_some_and(|t| t.read && !t.dma);
+        let reading = self.s.transfer.as_ref().is_some_and(|t| t.read && !t.dma);
         if !reading || self.s.position >= self.s.buffer.len() {
             data.fill(0);
             return;
@@ -675,11 +676,7 @@ impl Sdhci {
     }
 
     fn data_port_write(&mut self, data: &[u8]) {
-        let writing = self
-            .s
-            .transfer
-            .as_ref()
-            .is_some_and(|t| !t.read && !t.dma);
+        let writing = self.s.transfer.as_ref().is_some_and(|t| !t.read && !t.dma);
         if !writing {
             return;
         }

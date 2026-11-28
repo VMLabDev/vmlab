@@ -7,6 +7,6 @@ pub mod card;
 pub mod sdhci;
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod oracle;
+#[cfg(test)]
+mod tests;

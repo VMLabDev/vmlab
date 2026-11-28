@@ -42,9 +42,9 @@ use vmlab_hv_devices::bcm2835::{
     systimer::{self, SystemTimer},
 };
 use vmlab_hv_devices::gic::{self, Gic};
+use vmlab_hv_devices::pl011::{self, Pl011};
 use vmlab_hv_devices::sd::card::SdCard;
 use vmlab_hv_devices::sd::sdhci::{self, DmaWindow, Sdhci};
-use vmlab_hv_devices::pl011::{self, Pl011};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
 use vmlab_hv_devices::{BusDevice, IrqLine, Resettable};
 use vmlab_hv_proto::machine::{
@@ -657,17 +657,17 @@ pub fn assemble(
     let mut disks = Vec::new();
     let card = match desc.disks.first() {
         Some(disk) => {
-            let image = crate::factory::open_image(disk).map_err(|e| {
-                VmmError::DeviceUnavailable {
+            let image =
+                crate::factory::open_image(disk).map_err(|e| VmmError::DeviceUnavailable {
                     device: "sd",
                     reason: e.reason,
-                }
-            })?;
-            let card = SdCard::new(Box::new(crate::factory::SharedDisk(image.clone())))
-                .map_err(|reason| VmmError::DeviceUnavailable {
+                })?;
+            let card = SdCard::new(Box::new(crate::factory::SharedDisk(image.clone()))).map_err(
+                |reason| VmmError::DeviceUnavailable {
                     device: "sd",
                     reason: format!("disk `{}`: {reason}", disk.id),
-                })?;
+                },
+            )?;
             disks.push(DiskNode {
                 id: disk.id.clone(),
                 writable: !disk.read_only,

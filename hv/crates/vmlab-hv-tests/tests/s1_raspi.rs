@@ -262,16 +262,13 @@ fn raspberry_pi_os_lite_boots_from_its_sd_card_to_the_login() {
         std::thread::sleep(Duration::from_millis(25));
     };
     let log = loop {
-        let log = String::from_utf8_lossy(&std::fs::read(&serial_log).unwrap_or_default())
-            .into_owned();
+        let log =
+            String::from_utf8_lossy(&std::fs::read(&serial_log).unwrap_or_default()).into_owned();
         if log.contains(LOGIN) {
             break log;
         }
         if child.0.try_wait().unwrap().is_some() {
-            panic!(
-                "the machine ended before the login\n{}",
-                diagnostics()
-            );
+            panic!("the machine ended before the login\n{}", diagnostics());
         }
         std::thread::sleep(Duration::from_millis(500));
     };

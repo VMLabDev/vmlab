@@ -110,10 +110,16 @@ enum Lines {
     None,
     /// A memory read from the byte address `at` (of the next block that
     /// the card fetches), one block or until `CMD12`.
-    Read { at: u64, single: bool },
+    Read {
+        at: u64,
+        single: bool,
+    },
     /// A memory write to the byte address `at` (of the block being
     /// filled), one block or until `CMD12`.
-    Write { at: u64, single: bool },
+    Write {
+        at: u64,
+        single: bool,
+    },
     /// A register or status block (SCR, SD status, the switch status, the
     /// count of written blocks), read once.
     Register,
@@ -900,7 +906,10 @@ pub(crate) mod tests {
 
     /// A raw image in a temporary file, filled with a pattern for its
     /// first MiB, and the file.
-    pub(crate) fn image(size: u64, read_only: bool) -> (Box<dyn DiskImage>, tempfile::NamedTempFile) {
+    pub(crate) fn image(
+        size: u64,
+        read_only: bool,
+    ) -> (Box<dyn DiskImage>, tempfile::NamedTempFile) {
         use std::io::Write;
         let mut file = tempfile::NamedTempFile::new().unwrap();
         let pattern: Vec<u8> = (0..size.min(1 << 20) as usize)
@@ -943,10 +952,7 @@ pub(crate) mod tests {
             panic!("no RCA");
         };
         assert_eq!(r6 >> 16, u32::from(RCA));
-        assert_eq!(
-            card.command(7, u32::from(RCA) << 16),
-            Response::R1b(0x700)
-        );
+        assert_eq!(card.command(7, u32::from(RCA) << 16), Response::R1b(0x700));
         assert_eq!(card.state(), State::Tran);
     }
 
@@ -1009,7 +1015,10 @@ pub(crate) mod tests {
             card.command(55, 0),
             Response::R1(status::ILLEGAL_COMMAND | status::READY_FOR_DATA | status::APP_CMD)
         );
-        assert_eq!(card.command(41, 0x00ff_8000), Response::R3(OCR_BUSY | OCR_WINDOW));
+        assert_eq!(
+            card.command(41, 0x00ff_8000),
+            Response::R3(OCR_BUSY | OCR_WINDOW)
+        );
         assert_eq!(card.state(), State::Ready);
         assert!(matches!(card.command(2, 0), Response::R2(_)));
         assert_eq!(card.state(), State::Ident);
@@ -1151,14 +1160,20 @@ pub(crate) mod tests {
         assert_eq!(block, [0; 512]);
         card.command(24, 1010 * 512);
         assert_eq!(card.write_data(&[0; 512]), 0);
-        assert_eq!(card.command(12, 0), Response::R1b(status::OUT_OF_RANGE | 0xd00));
+        assert_eq!(
+            card.command(12, 0),
+            Response::R1b(status::OUT_OF_RANGE | 0xd00)
+        );
     }
 
     #[test]
     fn erase_zeroes_the_range() {
         let (mut card, bytes) = card(1 << 20);
         selected(&mut card);
-        assert_eq!(card.command(38, 0), Response::R1b(status::ERASE_SEQ_ERROR | 0x900));
+        assert_eq!(
+            card.command(38, 0),
+            Response::R1b(status::ERASE_SEQ_ERROR | 0x900)
+        );
         card.command(32, 1024);
         card.command(33, 2048);
         assert_eq!(card.command(38, 0), Response::R1b(0x900));

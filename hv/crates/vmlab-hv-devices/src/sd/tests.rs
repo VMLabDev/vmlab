@@ -236,8 +236,19 @@ fn an_adma2_read_through_the_bus_window_with_a_link() {
     rig.bring_up();
     // 3 blocks: 1000 bytes, then a link, then 536 bytes, the descriptors
     // and the buffers given as bus addresses.
-    table(&rig, 0x1000, &[(TRAN, 1000, (BUS + 0x10000) as u32), (LINK, 0, (BUS + 0x2000) as u32)]);
-    table(&rig, 0x2000, &[(TRAN | END, 536, (BUS + 0x10000 + 1000) as u32)]);
+    table(
+        &rig,
+        0x1000,
+        &[
+            (TRAN, 1000, (BUS + 0x10000) as u32),
+            (LINK, 0, (BUS + 0x2000) as u32),
+        ],
+    );
+    table(
+        &rig,
+        0x2000,
+        &[(TRAN | END, 536, (BUS + 0x10000 + 1000) as u32)],
+    );
     rig.w32(0x58, (BUS + 0x1000) as u32);
     rig.w8(0x28, 2 << 3);
     rig.w32(0x04, 512 | 3 << 16);
@@ -258,7 +269,9 @@ fn an_adma2_write_then_its_read_back() {
     let mut rig = rig_with(1 << 20);
     rig.bring_up();
     let data: Vec<u8> = (0..2048).map(|i| (i % 251) as u8).collect();
-    rig.memory.write_slice(&data, GuestAddress(0x20000)).unwrap();
+    rig.memory
+        .write_slice(&data, GuestAddress(0x20000))
+        .unwrap();
     table(&rig, 0x1000, &[(TRAN | END, 2048, (BUS + 0x20000) as u32)]);
     rig.w32(0x58, (BUS + 0x1000) as u32);
     rig.w8(0x28, 2 << 3);
@@ -325,7 +338,10 @@ fn iproc_writes_the_mode_and_the_command_as_one_word() {
     rig.bring_up();
     rig.w32(0x04, 512 | 1 << 16);
     rig.w32(0x08, 0);
-    rig.w32(0x0c, u32::from(TM_READ) | u32::from(17 << 8 | R48 | DATA) << 16);
+    rig.w32(
+        0x0c,
+        u32::from(TM_READ) | u32::from(17 << 8 | R48 | DATA) << 16,
+    );
     assert_eq!(rig.status() & 0xffff, 0x21);
 }
 
@@ -370,7 +386,10 @@ fn a_snapshot_in_the_middle_of_a_pio_read_continues_on_a_new_controller() {
     assert_eq!(all, file_bytes(&rig.file, 0x1000, 2048));
     let mut status = [0u8; 4];
     restored.read(0x30, &mut status);
-    assert_ne!(u32::from_le_bytes(status) & u32::from(normal::TRANSFER_COMPLETE), 0);
+    assert_ne!(
+        u32::from_le_bytes(status) & u32::from(normal::TRANSFER_COMPLETE),
+        0
+    );
     // A state of another kind of machine is refused.
     let mut empty = Sdhci::new("emmc2", rig.memory.clone(), line, None, None);
     assert!(empty.restore_state(&state).is_err());
@@ -383,7 +402,12 @@ fn a_snapshot_while_sdma_waits_at_its_boundary() {
     rig.bring_up();
     rig.w32(0x00, (BUS + 0x3000) as u32);
     rig.w32(0x04, 512 | 10 << 16);
-    rig.command(25, 0x10000, R48 | DATA, TM_DMA | TM_MULTI | TM_COUNT | TM_ACMD12);
+    rig.command(
+        25,
+        0x10000,
+        R48 | DATA,
+        TM_DMA | TM_MULTI | TM_COUNT | TM_ACMD12,
+    );
     let state = rig.host.save_state().unwrap();
     rig.host.restore_state(&state).unwrap();
     rig.w32(0x00, (BUS + 0x3000) as u32);

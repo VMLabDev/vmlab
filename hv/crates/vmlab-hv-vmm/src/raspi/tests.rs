@@ -399,7 +399,11 @@ fn the_disk_of_a_pi_4b_is_one_sd_card() {
     let mut desc = description(dir.path(), 1, 1024, &words);
     with_card(&mut desc, dir.path(), 1 << 20);
     desc.disks[0].bus = vmlab_hv_proto::machine::DiskBus::Virtio;
-    assert!(refused(&desc).contains("is its SD card"), "{}", refused(&desc));
+    assert!(
+        refused(&desc).contains("is its SD card"),
+        "{}",
+        refused(&desc)
+    );
     desc.disks[0].bus = vmlab_hv_proto::machine::DiskBus::Sd;
     desc.disks.push(desc.disks[0].clone());
     assert!(refused(&desc).contains("one disk"));
