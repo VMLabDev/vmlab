@@ -148,7 +148,7 @@ fn a_virt_machine_runs_without_kvm_and_powers_off() {
     assert_eq!(machine.serial(), "S1\n");
 }
 
-/// The AAVMF images of `guest/fetch-firmware.sh aarch64`.
+/// The AAVMF images of `guest/build-firmware.sh aarch64`.
 fn aavmf() -> Option<(PathBuf, PathBuf)> {
     let root = std::env::var_os("VMLAB_HV_FIRMWARE_DIR_AARCH64")
         .map(PathBuf::from)
@@ -178,7 +178,7 @@ const TO_THE_SHELL: [(&str, &[u8]); 4] = [
 fn aavmf_reaches_the_shell(vcpus: u32) {
     let Some((code, pristine)) = aavmf() else {
         eprintln!(
-            "skipping: AAVMF is absent; run guest/fetch-firmware.sh aarch64 or set VMLAB_HV_FIRMWARE_DIR_AARCH64"
+            "skipping: AAVMF is absent; run guest/build-firmware.sh aarch64 or set VMLAB_HV_FIRMWARE_DIR_AARCH64"
         );
         return;
     };
@@ -265,7 +265,7 @@ fn aavmf_reaches_the_shell(vcpus: u32) {
 #[test]
 #[cfg_attr(
     vmlab_ci_no_host_assets,
-    ignore = "requires the AAVMF images of guest/fetch-firmware.sh"
+    ignore = "requires the AAVMF images of guest/build-firmware.sh"
 )]
 fn aavmf_reaches_the_uefi_shell() {
     aavmf_reaches_the_shell(1);
@@ -274,7 +274,7 @@ fn aavmf_reaches_the_uefi_shell() {
 #[test]
 #[cfg_attr(
     vmlab_ci_no_host_assets,
-    ignore = "requires the AAVMF images of guest/fetch-firmware.sh"
+    ignore = "requires the AAVMF images of guest/build-firmware.sh"
 )]
 fn aavmf_reaches_the_uefi_shell_with_two_cpus() {
     aavmf_reaches_the_shell(2);
@@ -597,13 +597,13 @@ const TO_THE_SHELL_ON_USB: [(&str, &str); 4] = [
 #[test]
 #[cfg_attr(
     vmlab_ci_no_host_assets,
-    ignore = "requires the AAVMF images of guest/fetch-firmware.sh"
+    ignore = "requires the AAVMF images of guest/build-firmware.sh"
 )]
 fn aavmf_shows_its_console_on_the_virtio_gpu_and_reads_the_usb_keyboard() {
     use vmlab_hv_display::FrameFlags;
     let Some((code, pristine)) = aavmf() else {
         eprintln!(
-            "skipping: AAVMF is absent; run guest/fetch-firmware.sh aarch64 or set VMLAB_HV_FIRMWARE_DIR_AARCH64"
+            "skipping: AAVMF is absent; run guest/build-firmware.sh aarch64 or set VMLAB_HV_FIRMWARE_DIR_AARCH64"
         );
         return;
     };

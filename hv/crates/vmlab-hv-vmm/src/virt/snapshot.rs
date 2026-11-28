@@ -1,7 +1,7 @@
 //! The machine state of the `virt` machine in a snapshot (phase 3d, F6 and
 //! D13): each emulated CPU with its system registers and its generic
 //! timers, which CPUs are on, the system counter, and the devices that are
-//! no PCI function: the GICv2, the PL011, the PL031, the GED, fw_cfg, the
+//! no PCI function: the GICv2 or the GICv3, the PL011, the PL031, the GED, fw_cfg, the
 //! flash bank of the variables and the host bridge. The virtio functions,
 //! the BARs of the PCI root and RAM go through the common path of
 //! `snapshot.rs`.
@@ -185,13 +185,17 @@ impl Virt {
     /// The devices of the machine that are no PCI function, in the order of
     /// a restore.
     fn devices(&self) -> Vec<&parking_lot::Mutex<dyn Snapshot>> {
-        let mut devices: Vec<&parking_lot::Mutex<dyn Snapshot>> = vec![
-            &*self.gic,
-            &*self.uart,
-            &*self.rtc,
-            &*self.ged,
-            &*self.fw_cfg,
-        ];
+        let mut devices: Vec<&parking_lot::Mutex<dyn Snapshot>> =
+            vec![self.gic.snapshot(), &*self.uart];
+        if let Some(rtc) = &self.rtc {
+            devices.push(&**rtc);
+        }
+        if let Some(ged) = &self.ged {
+            devices.push(&**ged);
+        }
+        if let Some(fw_cfg) = &self.fw_cfg {
+            devices.push(&**fw_cfg);
+        }
         if let Some(flash) = &self.flash {
             devices.push(&**flash);
         }
@@ -203,6 +207,15 @@ impl Virt {
         &self,
         sections: &mut Vec<(String, Vec<u8>)>,
     ) -> Result<(), String> {
+        // The devices of a Raspberry Pi keep no snapshot yet: RC7 of phase
+        // raspi brings them (RG7).
+        if self.raspi.is_some() {
+            return Err("a Raspberry Pi machine takes no snapshot yet".into());
+        }
+        let bridge = self
+            .bridge
+            .as_ref()
+            .ok_or("the machine has no PCI host bridge")?;
         for (id, vcpu) in self.vcpus.iter().enumerate() {
             let VcpuState::Aarch64(state) = vcpu.lock().state()? else {
                 return Err(format!("vcpu {id} is no aarch64 CPU"));
@@ -211,7 +224,7 @@ impl Virt {
         }
         sections.push((POWERED.into(), json(&*self.powered.lock(), POWERED)?));
         sections.push((CLOCK.into(), json(&self.clock.now_ns(), CLOCK)?));
-        sections.push((BRIDGE.into(), json(&self.bridge.lock().registers, BRIDGE)?));
+        sections.push((BRIDGE.into(), json(&bridge.lock().registers, BRIDGE)?));
         for device in self.devices() {
             let device = device.lock();
             let id = device.state_id();
@@ -224,6 +237,13 @@ impl Virt {
     /// Put the machine into the state of `sections`. Every vCPU thread is
     /// parked. Nothing is changed when a section of a CPU cannot be read.
     pub(crate) fn restore_sections(&self, sections: &SavedSections) -> Result<(), String> {
+        if self.raspi.is_some() {
+            return Err("a Raspberry Pi machine takes no snapshot yet".into());
+        }
+        let bridge_device = self
+            .bridge
+            .as_ref()
+            .ok_or("the machine has no PCI host bridge")?;
         let mut states = Vec::with_capacity(self.vcpus.len());
         for id in 0..self.vcpus.len() {
             let key = cpu_key(id);
@@ -243,7 +263,7 @@ impl Virt {
         self.clock.set_now_ns(clock);
         // The sound card goes on from the restored time.
         *self.audio_ns.lock() = None;
-        self.bridge.lock().registers = bridge;
+        bridge_device.lock().registers = bridge;
         for device in self.devices() {
             let mut device = device.lock();
             let id = device.state_id();

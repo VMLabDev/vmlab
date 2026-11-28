@@ -20,8 +20,12 @@ pub mod smbios;
 /// Guest-physical addresses and interrupts of `virt` that the tables name.
 /// The machine model must place its devices at the same values.
 pub mod map {
-    /// GICv2 distributor.
+    /// The distributor of the GICv2 or of the GICv3.
     pub const GICD_BASE: u64 = 0x0800_0000;
+    /// The redistributor region of a GICv3: two 64 KiB frames per CPU, room
+    /// for 123 CPUs.
+    pub const GICR_BASE: u64 = 0x080a_0000;
+    pub const GICR_SIZE: u64 = 0x00f6_0000;
     /// GICv2 CPU interface.
     pub const GICC_BASE: u64 = 0x0801_0000;
     /// GICv2m MSI frame, with its shared peripheral interrupts.
@@ -52,8 +56,24 @@ pub mod map {
     pub const QEMU_PMU_GSIV: u32 = 23;
 }
 
-/// The GICv2 limits a `virt` machine to eight CPUs.
-pub const MAX_VCPUS: u8 = 8;
+/// The most CPUs of a `virt` machine with a GICv2 (`gicv3` false) or a
+/// GICv3 (phase-aarch64-v8x DESIGN.md V9). The GICv2 has eight CPU
+/// interfaces. The redistributor region of the GICv3 has room for 123, and
+/// vmlab-hv takes 32: the host threads of the machine that measures it.
+pub const fn max_vcpus(gicv3: bool) -> u8 {
+    if gicv3 { 32 } else { 8 }
+}
+
+/// The affinity of CPU `cpu` (its `MPIDR_EL1` without the fixed bits): the
+/// index at affinity level 0 under a GICv2, and 16 CPUs to a cluster at
+/// level 1 under a GICv3, as QEMU's `virt` numbers them (DESIGN.md V5).
+pub const fn cpu_affinity(cpu: u64, gicv3: bool) -> u64 {
+    if gicv3 {
+        ((cpu / 16) << 8) | (cpu % 16)
+    } else {
+        cpu
+    }
+}
 /// The largest RAM below the high memory regions of `virt`.
 pub const MAX_RAM: u64 = 255 << 30;
 
@@ -70,6 +90,8 @@ pub struct Platform {
     pub performance_interrupt: Option<u32>,
     /// OpenFirmware device paths in boot order, for the `bootorder` file.
     pub bootorder: Vec<String>,
+    /// A GICv3 without an ITS in place of the GICv2 and its v2m frame.
+    pub gicv3: bool,
 }
 
 impl Default for Platform {
@@ -80,14 +102,17 @@ impl Default for Platform {
             uuid: [0; 16],
             performance_interrupt: None,
             bootorder: Vec::new(),
+            gicv3: false,
         }
     }
 }
 
 impl Platform {
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if self.vcpus == 0 || self.vcpus > MAX_VCPUS {
-            return Err(format!("virt requires 1 <= vcpus <= {MAX_VCPUS}"));
+        let most = max_vcpus(self.gicv3);
+        if self.vcpus == 0 || self.vcpus > most {
+            let gic = if self.gicv3 { "GICv3" } else { "GICv2" };
+            return Err(format!("virt with a {gic} requires 1 <= vcpus <= {most}"));
         }
         if self.ram_size == 0 || !self.ram_size.is_multiple_of(1 << 20) || self.ram_size > MAX_RAM {
             return Err("virt RAM must be a whole number of MiB up to 255 GiB".into());

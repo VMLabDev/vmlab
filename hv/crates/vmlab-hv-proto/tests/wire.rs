@@ -210,6 +210,7 @@ fn sample_machine() -> MachineDescription {
         vfio: vec![],
         machine: Default::default(),
         cpu: Default::default(),
+        gic: None,
         cpu_model: None,
         invtsc: false,
         tsc_khz: None,
@@ -237,6 +238,7 @@ fn sample_machine() -> MachineDescription {
             kernel: PathBuf::from("/boot/vmlinuz"),
             initrd: Some(PathBuf::from("/boot/initramfs")),
             cmdline: "console=ttyS0 quiet".to_owned(),
+            dtb: None,
         },
         disks: vec![
             Disk {

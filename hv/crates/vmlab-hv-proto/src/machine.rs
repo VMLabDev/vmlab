@@ -8,6 +8,17 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// The architecture version of the interrupt controller of an aarch64
+/// `virt` machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GicVersion {
+    /// A GICv2 with its GICv2m MSI frame: 1 to 8 vCPUs.
+    V2,
+    /// A GICv3 with affinity routing and no ITS: PCI functions use INTx.
+    V3,
+}
+
 /// One machine, fully resolved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +39,11 @@ pub struct MachineDescription {
     /// the default, or `vmlab-v8.5` (phase-aarch64-v8x B3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_model: Option<String>,
+    /// The interrupt controller of an aarch64 `virt` machine
+    /// (phase-aarch64-v8x DESIGN.md V8). `None` chooses by the vCPU count:
+    /// a GICv2 up to 8 vCPUs and a GICv3 above. Another machine refuses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gic: Option<GicVersion>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub invtsc: bool,
     /// Per-vCPU KVM TSC frequency, also recorded in online snapshots.
@@ -254,6 +270,11 @@ pub enum Boot {
         kernel: PathBuf,
         initrd: Option<PathBuf>,
         cmdline: String,
+        /// The device tree that the kernel gets, loaded as it is: nothing
+        /// in it is edited (phase raspi, RF8). Only a `raspi` machine takes
+        /// one. Without it the machine builds its own tree.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dtb: Option<PathBuf>,
     },
     Firmware {
         /// Enable the firmware boot menu, including SeaBIOS's splash delay.
@@ -413,6 +434,18 @@ pub enum Machine {
     /// The aarch64 `virt` machine: a GICv2, a PL011, fw_cfg over MMIO, two
     /// flash banks and a generic PCIe host.
     Virt,
+    /// A Raspberry Pi board as its own machine (phase raspi, RG1): the map,
+    /// the devices and the CPU of the board.
+    Raspi(RaspiBoard),
+}
+
+/// The Raspberry Pi boards that the `raspi` machine models (phase raspi,
+/// RQ2). Group B2 comes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RaspiBoard {
+    /// The Raspberry Pi 4 Model B: a BCM2711 with four Cortex-A72.
+    Pi4b,
 }
 
 impl Machine {

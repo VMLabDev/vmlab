@@ -135,15 +135,25 @@ fn each_of_the_101_measured_registers_has_a_row_and_answers_at_el1() {
 
 /// The probe file of QEMU's `cortex-a53`.
 fn probe() -> Probe {
-    probe::parse(include_str!("../../tests/qemu-cortex-a53-sysregs.txt"))
+    probe_of(include_str!("../../tests/qemu-cortex-a53-sysregs.txt"))
+}
+
+/// The file of a probe of `just tcg-a64-sysprobe`, by encoding.
+fn probe_of(text: &str) -> Probe {
+    probe::parse(text)
 }
 
 /// The names of the encodings where our CPU as `model` answers something
 /// else than the probe file of `cortex-a53` says.
 fn differences(model: &'static CpuModel) -> BTreeSet<String> {
-    let probe = probe();
+    differences_from(&probe(), model)
+}
+
+/// The names of the encodings where `model` answers something else than
+/// the probe `probe`.
+fn differences_from(probe: &Probe, model: &'static CpuModel) -> BTreeSet<String> {
     assert!(probe.len() > 150);
-    probe::difference_names(model, &[], &probe, &|_| None)
+    probe::difference_names(model, &[], probe, &|_| None)
 }
 
 #[test]
@@ -477,4 +487,51 @@ fn the_pstate_forms_of_msr() {
     user.cpu.state.system.regs[reg::SCTLR_EL1] |= sctlr::UMA;
     assert_eq!(user.run(daifclr | 0xf << 8, 0), Answer::Ran(0));
     assert_eq!(user.cpu.state.daif, 0);
+}
+
+#[test]
+fn the_cortex_a72_is_qemus_outside_what_the_emulator_leaves_out() {
+    // Phase raspi RK1 and RK2: the identity of QEMU's `cortex-a72`, and
+    // every difference one that the 3d CPU has against QEMU's cortex-a53.
+    let text = include_str!("../../tests/qemu-cortex-a72-sysregs.txt");
+    let found = differences_from(&probe_of(text), &CORTEX_A72);
+    let allowed: BTreeSet<String> = QEMU_DIFFERENCES
+        .iter()
+        .map(|difference| difference.name.to_string())
+        .collect();
+    assert!(
+        found.is_subset(&allowed),
+        "{:?}",
+        found.difference(&allowed).collect::<Vec<_>>()
+    );
+    for name in ["MIDR_EL1", "REVIDR_EL1", "AIDR_EL1", "CTR_EL0", "CLIDR_EL1"] {
+        assert!(!found.contains(name), "{name}");
+    }
+    for line in text.lines().filter(|line| line.starts_with("ccsidr")) {
+        let field = |key: &str| {
+            let value = line
+                .split_whitespace()
+                .find_map(|part| part.strip_prefix(key))
+                .unwrap();
+            u64::from_str_radix(value, 16).unwrap()
+        };
+        let select = field("select=") as usize;
+        assert_eq!(CORTEX_A72.ccsidr[select], field("value="), "{line}");
+    }
+    // The model of the lockstep has the ID values of QEMU's.
+    let probe = probe_of(text);
+    for (name, value) in QEMU_CORTEX_A72.resets {
+        let (_, columns) = probe
+            .values()
+            .find(|(probed, _)| probed == name)
+            .unwrap_or_else(|| panic!("the probe has no {name}"));
+        assert_eq!(columns["el1r"], format!("{value:x}"), "{name}");
+    }
+    let a72 = System::reset(&CORTEX_A72);
+    assert_eq!(a72.regs[index("MIDR_EL1")], 0x410f_d083);
+    // 44 bits of physical address, as the A72's.
+    assert_eq!(a72.regs[index("ID_AA64MMFR0_EL1")] & 0xff, 0x24);
+    // No EL2, no EL3, no AArch32, no PMU (RK2).
+    assert_eq!(a72.regs[index("ID_AA64PFR0_EL1")], 0x11);
+    assert_eq!(a72.regs[index("ID_AA64DFR0_EL1")] >> 8 & 0xf, 0);
 }

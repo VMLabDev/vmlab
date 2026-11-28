@@ -24,12 +24,17 @@
 #           $VMLAB_MSVCRT_PREFIX already holds it (a CI cache hit)
 #   watcom  OpenWatcom v2, the pinned snapshot below, unpacked into $WATCOM
 #           (default ~/.local/opt/open-watcom-v2); skipped when present
+#   aarch64 the pinned ARM GNU toolchain (x86_64 host, aarch64-none-linux-gnu
+#           GCC) into $AARCH64_GCC_DIR (default ~/.local/opt/arm-gnu-toolchain),
+#           which guest/build-aavmf.sh cross-builds AAVMF with; Ubuntu's own
+#           gcc-aarch64-linux-gnu conflicts with gcc-multilib. Skipped when
+#           present
 #   just    the `just` runner, into $VMLAB_BIN_DIR (default ~/.local/bin),
 #           when not already on PATH
 #   ebpf    bpf-linker, built against the nightly ebpf/rust-toolchain.toml
 #           pins (`just ebpf-tools`) — not a bundle toolchain, so not in the
 #           default set; CI's ebpf-verify job and build/Dockerfile run it
-# No stage given: apt, uv, rust, zig, msvcrt, watcom, just.
+# No stage given: apt, uv, rust, zig, msvcrt, watcom, aarch64, just.
 #
 # Runs as root or as a user with passwordless sudo (apt only).
 
@@ -67,7 +72,13 @@ RCODESIGN_VERSION="0.29.0"
 RCODESIGN_SHA256="dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002"
 RCODESIGN_URL="https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$RCODESIGN_VERSION/apple-codesign-$RCODESIGN_VERSION-x86_64-unknown-linux-musl.tar.gz"
 
+# The AAVMF cross compiler: Arm's release build, digest from its .sha256asc.
+AARCH64_GCC_VERSION="14.3.rel1"
+AARCH64_GCC_SHA256="ddeaff1ea60d4135acba271b0143d9f5add02b68ab9e9be39672d1965c12e82f"
+AARCH64_GCC_URL="https://developer.arm.com/-/media/Files/downloads/gnu/$AARCH64_GCC_VERSION/binrel/arm-gnu-toolchain-$AARCH64_GCC_VERSION-x86_64-aarch64-none-linux-gnu.tar.xz"
+
 WATCOM="${WATCOM:-$HOME/.local/opt/open-watcom-v2}"
+AARCH64_GCC_DIR="${AARCH64_GCC_DIR:-$HOME/.local/opt/arm-gnu-toolchain}"
 ZIG_DIR="${ZIG_DIR:-$HOME/.local/opt/zig}"
 MSVCRT_PREFIX="${VMLAB_MSVCRT_PREFIX:-$HOME/.local/share/vmlab/toolchains/mingw-msvcrt}"
 
@@ -251,6 +262,28 @@ stage_just() {
   rm -rf "$tmp"
 }
 
+stage_aarch64() {
+  if [[ -x "$AARCH64_GCC_DIR/bin/aarch64-none-linux-gnu-gcc" ]] &&
+    grep -qx "$AARCH64_GCC_VERSION" "$AARCH64_GCC_DIR/VMLAB_VERSION" 2>/dev/null; then
+    log "aarch64: ARM GNU toolchain $AARCH64_GCC_VERSION present at $AARCH64_GCC_DIR"
+    return
+  fi
+  log "aarch64: fetching ARM GNU toolchain $AARCH64_GCC_VERSION"
+  local tmp
+  tmp="$(mktemp -d)"
+  [ -n "$tmp" ] && [ -d "$tmp" ] || { echo "VML-88: tmp is empty or missing" >&2; exit 1; }
+  fetch_pinned "$AARCH64_GCC_URL" "$tmp/gcc.tar.xz" "$AARCH64_GCC_SHA256"
+  [ -n "$AARCH64_GCC_DIR" ] && [ "$AARCH64_GCC_DIR" != / ] || { echo "VML-88: AARCH64_GCC_DIR is empty or /" >&2; exit 1; }
+  rm -rf "$AARCH64_GCC_DIR"
+  mkdir -p "$AARCH64_GCC_DIR"
+  tar -xJf "$tmp/gcc.tar.xz" -C "$AARCH64_GCC_DIR" --strip-components=1
+  rm -rf "$tmp"
+  [[ -x "$AARCH64_GCC_DIR/bin/aarch64-none-linux-gnu-gcc" ]] ||
+    die "aarch64: no bin/aarch64-none-linux-gnu-gcc in the toolchain"
+  echo "$AARCH64_GCC_VERSION" >"$AARCH64_GCC_DIR/VMLAB_VERSION"
+  log "aarch64: unpacked into $AARCH64_GCC_DIR"
+}
+
 stage_uv() {
   if command -v uv >/dev/null 2>&1 && [[ "$(uv --version)" == "uv $UV_VERSION" ]]; then
     log "uv: $UV_VERSION already on PATH"
@@ -268,12 +301,12 @@ stage_uv() {
 
 main() {
   local -a stages=("$@")
-  [[ ${#stages[@]} -gt 0 ]] || stages=(apt uv rust zig msvcrt watcom just)
+  [[ ${#stages[@]} -gt 0 ]] || stages=(apt uv rust zig msvcrt watcom aarch64 just)
   local s
   for s in "${stages[@]}"; do
     case "$s" in
-      apt | uv | rust | zig | msvcrt | watcom | just | ebpf) "stage_$s" ;;
-      *) die "unknown stage '$s' (known: apt uv rust zig msvcrt watcom just ebpf)" ;;
+      apt | uv | rust | zig | msvcrt | watcom | aarch64 | just | ebpf) "stage_$s" ;;
+      *) die "unknown stage '$s' (known: apt uv rust zig msvcrt watcom aarch64 just ebpf)" ;;
     esac
   done
 }

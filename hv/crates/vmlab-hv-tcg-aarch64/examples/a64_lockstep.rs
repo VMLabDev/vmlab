@@ -620,6 +620,7 @@ fn main() -> Result<(), Failure> {
             } else {
                 lead.cpu().map(str::to_string)
             },
+            machine: None,
         };
         let mut leader = Leader::start_options(&qemu, &plugin, &directory, RAM_MIB, &options)?;
         // The streams have their own vector table.

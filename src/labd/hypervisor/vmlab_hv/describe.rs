@@ -122,6 +122,7 @@ pub(crate) fn container(
         // A guest reset happens in place, as under QEMU.
         exit_on_reset: false,
         machine: Machine::Microvm,
+        gic: None,
         cpu_model: None,
         invtsc: false,
         tsc_khz: None,
@@ -149,6 +150,7 @@ pub(crate) fn container(
             kernel: paths.kernel.clone(),
             initrd: Some(paths.initrd.clone()),
             cmdline: kernel_cmdline(&resolved.arch),
+            dtb: None,
         },
         // vda then vdb: the order `vmlab.root=`/`vmlab.scratch=` name.
         disks: vec![
@@ -741,6 +743,7 @@ pub(crate) fn vm(
         machine: if pc { Machine::Pc } else { Machine::Q35 },
         // vmlab-hv names the macos profile's QEMU CPU string by its base
         // model; every other declared model passes as written.
+        gic: None,
         cpu_model: if macos {
             Some(MACOS_HV_CPU_MODEL.to_string())
         } else {
@@ -1026,6 +1029,7 @@ fn virt(
         fw_cfg: Vec::new(),
         exit_on_reset: false,
         machine: Machine::Virt,
+        gic: None,
         cpu_model: None,
         invtsc: false,
         tsc_khz: None,
@@ -1118,6 +1122,7 @@ mod tests {
             kernel,
             initrd,
             cmdline,
+            ..
         } = &d.boot
         else {
             panic!("a container boots its kernel: {:?}", d.boot)

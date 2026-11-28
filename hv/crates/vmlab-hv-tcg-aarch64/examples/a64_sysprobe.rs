@@ -13,8 +13,11 @@
 //!   a64_sysprobe --plugin <a64lock.so> --dir <scratch directory>
 //!       [--qemu <binary>] [--out <file>] [--names-out <file>] [--cpu <model>]
 //!
-//! `--cpu` probes another CPU of QEMU (card Y2 of phase-aarch64-v8x:
-//! `neoverse-n1`, and `max,sve=off,sme=off,pauth=off`).
+//! `--cpu cortex-a72,pmu=off` reads the core of the Pi 4B (phase raspi
+//! RK1), into `tests/qemu-cortex-a72-sysregs.txt`.
+//! `--cpu neoverse-n1` and `--cpu max,sve=off,sme=off,pauth=off` read the
+//! two leaders of card Y2 of phase-aarch64-v8x, into
+//! `tests/qemu-neoverse-n1-sysregs.txt` and `tests/qemu-max-sysregs.txt`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -253,7 +256,7 @@ struct Arguments {
     qemu: String,
     plugin: PathBuf,
     directory: PathBuf,
-    /// QEMU's `-cpu`: `cortex-a53` when `None`.
+    /// The `-cpu` of QEMU: `cortex-a53` when it is not given.
     cpu: Option<String>,
 }
 
@@ -400,8 +403,9 @@ fn main() -> Result<(), Failure> {
     with_setup.extend(&body);
     let masks = phase(&arguments, false, true, &with_setup, None)?;
 
+    let cpu = arguments.cpu.as_deref().unwrap_or("cortex-a53");
     let mut text = format!(
-        "# What QEMU's {} on virt answers to MRS and MSR of each register encoding after\n\
+        "# What QEMU's {cpu} on virt answers to MRS and MSR of each register encoding after\n\
          # its reset: el1r and el0r are the value read at EL1 and EL0, el1w and el0w whether a\n\
          # write of that value (or of zero where no read works) runs. u: the Undefined Instruction\n\
          # exception (ESR 0x02000000). t<esr>: another exception. fp: el1r with CPACR_EL1.FPEN\n\
@@ -410,7 +414,6 @@ fn main() -> Result<(), Failure> {
          # count, which is another one at every read. probe: an exception register that\n\
          # the probe itself had written by then.\n\
          # Made by `just tcg-a64-sysprobe` (examples/a64_sysprobe.rs).\n",
-        arguments.cpu.as_deref().unwrap_or("cortex-a53")
     );
     for (index, encoding) in encodings.iter().enumerate() {
         let name = name(*encoding);

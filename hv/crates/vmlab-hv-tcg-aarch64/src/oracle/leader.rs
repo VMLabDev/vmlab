@@ -37,6 +37,10 @@ pub struct Options {
     /// The CPU model of QEMU. `None`: `cortex-a53`, the CPU of the lockstep.
     /// The walk test of the 16K granule asks for `max` (card C8).
     pub cpu: Option<String>,
+    /// The machine of QEMU. `None`: `virt`. The lockstep of the CPU
+    /// interface of a GICv3 asks for `virt,gic-version=3,its=off`
+    /// (phase-aarch64-v8x DESIGN.md V11).
+    pub machine: Option<String>,
 }
 
 pub struct Leader {
@@ -119,7 +123,9 @@ impl Leader {
             .custom_flags(O_NONBLOCK)
             .open(&fifo)?;
         let child = Command::new(qemu)
-            .args(["-machine", "virt", "-cpu"])
+            .arg("-machine")
+            .arg(options.machine.as_deref().unwrap_or("virt"))
+            .arg("-cpu")
             .arg(options.cpu.as_deref().unwrap_or("cortex-a53"))
             .args(["-accel", "tcg"])
             .args(["-smp", "1", "-m", &ram_mib.to_string()])

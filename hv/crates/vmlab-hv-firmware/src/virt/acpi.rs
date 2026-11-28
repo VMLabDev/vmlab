@@ -158,14 +158,16 @@ fn fadt() -> Vec<u8> {
     b
 }
 
-/// MADT: the GICv2 distributor, one GICC per CPU, and the GICv2m frame.
+/// MADT: the distributor and one GICC per CPU, then the GICv2m frame of a
+/// GICv2 or the redistributor region of a GICv3. The GICC of a GICv3 names
+/// no memory-mapped CPU interface: its CPU interface is system registers.
 fn madt(platform: &Platform) -> Vec<u8> {
     let mut b = table(*b"APIC", 4, 8);
     // GICD: type 0x0c, length 24.
     let mut gicd = vec![0u8; 24];
     gicd[..2].copy_from_slice(&[0x0c, 24]);
     put(&mut gicd, 8, map::GICD_BASE, 8);
-    gicd[20] = 2;
+    gicd[20] = if platform.gicv3 { 3 } else { 2 };
     b.extend(gicd);
     for cpu in 0..u64::from(platform.vcpus) {
         // GICC: type 0x0b, length 80.
@@ -180,11 +182,22 @@ fn madt(platform: &Platform) -> Vec<u8> {
             platform.performance_interrupt.unwrap_or(0).into(),
             4,
         );
-        put(&mut gicc, 32, map::GICC_BASE, 8);
-        put(&mut gicc, 40, map::GICV_BASE, 8);
-        put(&mut gicc, 48, map::GICH_BASE, 8);
-        put(&mut gicc, 68, cpu, 8); // MPIDR: affinity level 0 is the index
+        if !platform.gicv3 {
+            put(&mut gicc, 32, map::GICC_BASE, 8);
+            put(&mut gicc, 40, map::GICV_BASE, 8);
+            put(&mut gicc, 48, map::GICH_BASE, 8);
+        }
+        put(&mut gicc, 68, super::cpu_affinity(cpu, platform.gicv3), 8);
         b.extend(gicc);
+    }
+    if platform.gicv3 {
+        // GICR: type 0x0e, length 16, the one discovery range.
+        let mut gicr = vec![0u8; 16];
+        gicr[..2].copy_from_slice(&[0x0e, 16]);
+        put(&mut gicr, 4, map::GICR_BASE, 8);
+        put(&mut gicr, 12, map::GICR_SIZE, 4);
+        b.extend(gicr);
+        return finish(b);
     }
     // GIC MSI frame: type 0x0d, length 24. Flag 1: the SPI range below
     // replaces what the frame's MSI_TYPER says.
@@ -290,7 +303,8 @@ fn dbg2() -> Vec<u8> {
 }
 
 /// IORT revision E.b: one PCI root complex node, with no ID mapping because
-/// a GICv2m machine has neither an ITS nor an SMMU.
+/// the machine has neither an ITS nor an SMMU: a GICv2m machine, and a GICv3
+/// machine in the shape of QEMU's `its=off`.
 fn iort() -> Vec<u8> {
     let mut b = table(*b"IORT", 5, 12);
     put(&mut b, 36, 1, 4); // one node

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use vmlab_hv_proto::control::ShutdownReason;
 use vmlab_hv_proto::machine::{
-    Accel, Arch, Boot, DisplayDevice, FirmwareKind, Machine, MachineDescription,
+    Accel, Arch, Boot, DisplayDevice, FirmwareKind, GicVersion, Machine, MachineDescription,
 };
 use vmlab_hv_tcg_aarch64::oracle::asm;
 
@@ -119,6 +119,7 @@ fn kernel(dir: &Path, words: &[u32]) -> Boot {
         kernel: path,
         initrd: None,
         cmdline: "test".into(),
+        dtb: None,
     }
 }
 
@@ -258,6 +259,90 @@ fn psci_turns_a_second_cpu_on_and_it_turns_itself_off() {
     assert_eq!(reason, OFF);
 }
 
+/// A machine of 17 CPUs has a GICv3 (phase-aarch64-v8x DESIGN.md V8): the
+/// first CPU sees the system register interface, turns on CPU 16 by its
+/// affinity (cluster 1, CPU 0) and sends it an SGI through
+/// `ICC_SGI1R_EL1`, which CPU 16 acknowledges and ends through its own CPU
+/// interface.
+#[test]
+fn a_gicv3_machine_carries_an_sgi_to_a_cpu_of_the_second_cluster() {
+    for jit in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (reason, log, _) = run_with(&gicv3_sgi(dir.path(), 17), jit);
+        assert_eq!(log, "S1A\n", "jit {jit}");
+        assert_eq!(reason, OFF, "jit {jit}");
+    }
+}
+
+fn gicv3_sgi(dir: &Path, vcpus: u32) -> MachineDescription {
+    use vmlab_hv_devices::gicv3::{REDISTRIBUTOR_STRIDE, icc};
+    const SECONDARY: usize = 0x100;
+    let redistributor = map::GICR_BASE + 16 * REDISTRIBUTOR_STRIDE;
+    let mut program = Program::default();
+    // ID_AA64PFR0_EL1.GIC is 1, ICC_SRE_EL1 reads 7, and this CPU is
+    // cluster 0, CPU 0.
+    program.push([asm::mrs(3, 0xc020)]);
+    program.expect(3, 0x0100_0011);
+    program.push([asm::mrs(3, icc::SRE)]);
+    program.expect(3, 7);
+    program.push([asm::mrs(3, 0xc005)]);
+    program.expect(3, 0x8000_0000);
+    // Group 1 on in the distributor; the redistributor of CPU 16 awake,
+    // with SGI 1 in group 1 and enabled.
+    program.push(asm::load(1, map::GICD_BASE));
+    program.push(asm::load(2, 2));
+    program.push([str32(2, 1)]);
+    program.push(asm::load(1, redistributor + 0x14));
+    program.push([str32(31, 1)]);
+    program.push(asm::load(1, redistributor + 0x1_0080));
+    program.push([str32(2, 1)]);
+    program.push(asm::load(1, redistributor + 0x1_0100));
+    program.push([str32(2, 1)]);
+    // CPU_ON of MPIDR 0x100.
+    program.push(asm::load(1, 0x100));
+    program.push(asm::load(2, KERNEL + 4 * SECONDARY as u64));
+    program.push(asm::load(3, 0));
+    program.psci(psci::CPU_ON64);
+    program.expect(0, 0);
+    // SGI 1 to Aff1 1, target list bit 0.
+    program.push(asm::load(4, 1 << 24 | 1 << 16 | 1));
+    program.push([asm::msr(icc::SGI1R, 4)]);
+    let wait = program.words.len();
+    program.push(asm::load(1, 0x100));
+    program.push(asm::load(2, 0));
+    program.psci(psci::AFFINITY_INFO64);
+    program.push(asm::load(5, 1));
+    program.push([asm::eor(0, 0, 5)]);
+    let back = wait as i32 - program.words.len() as i32;
+    program.push([asm::cbnz(0, back)]);
+    program.push(asm::load(1, map::UART_BASE));
+    program.print("A\n");
+    let mut words = program.finish();
+    assert!(words.len() <= SECONDARY);
+    words.resize(SECONDARY, asm::NOP);
+    // CPU 16 opens its CPU interface and waits for SGI 1, with IRQ masked.
+    words.extend(asm::load(4, 0xf0));
+    words.push(asm::msr(icc::PMR, 4));
+    words.extend(asm::load(4, 1));
+    words.push(asm::msr(icc::IGRPEN1, 4));
+    words.extend(asm::load(7, 1));
+    words.push(asm::mrs(5, icc::IAR1));
+    words.push(asm::eor(6, 5, 7));
+    words.push(asm::cbnz(6, -2));
+    words.push(asm::msr(icc::EOIR1, 5));
+    words.extend(asm::load(1, map::UART_BASE));
+    words.extend([asm::movz(2, u16::from(b'S'), 0), strb(2, 1)]);
+    // Its cluster, from its MPIDR.
+    words.push(asm::mrs(3, 0xc005));
+    words.push(asm::lsr(3, 3, 8));
+    words.push(0x9240_1c63); // and x3, x3, #0xff
+    words.push(asm::add(3, 3, u32::from(b'0')));
+    words.push(strb(3, 1));
+    words.extend(asm::load(0, u64::from(psci::CPU_OFF)));
+    words.extend([asm::hvc(0), asm::b(0)]);
+    description(dir, vcpus, kernel(dir, &words))
+}
+
 fn reset_once() -> Vec<u32> {
     // A word of RAM that neither boot image covers tells the two boots
     // apart: a reset keeps the RAM.
@@ -369,7 +454,19 @@ fn a_description_that_is_not_a_virt_machine_is_refused_by_name() {
     refused(&|d| d.accel = Accel::Kvm, "tcg");
     refused(&|d| d.machine = Machine::Q35, "virt");
     refused(&|d| d.arch = Arch::Riscv64, "virt");
-    refused(&|d| d.vcpus = 9, "1..=8");
+    refused(
+        &|d| {
+            d.vcpus = 9;
+            d.gic = Some(GicVersion::V2);
+        },
+        "GICv2 requires vcpus in 1..=8",
+    );
+    refused(&|d| d.vcpus = 33, "GICv3 requires vcpus in 1..=32");
+    let mut more = good.clone();
+    more.vcpus = 9;
+    assert!(crate::validate(&more).is_ok());
+    assert_eq!(super::gic_version(&more), GicVersion::V3);
+    assert_eq!(super::gic_version(&good), GicVersion::V2);
     refused(&|d| d.memory_mib = 32, "memory_mib");
     refused(&|d| d.cpu_model = Some("max".into()), "cpu_model");
     for name in ["vmlab-v8.0", "vmlab-v8.5"] {
@@ -396,6 +493,7 @@ fn a_description_that_is_not_a_virt_machine_is_refused_by_name() {
                 kernel: dir.path().join("none"),
                 initrd: None,
                 cmdline: String::new(),
+                dtb: None,
             }
         },
         "does not exist",
@@ -565,6 +663,18 @@ fn counting(
     crate::vm::Vm,
     Vec<std::sync::Arc<parking_lot::Mutex<crate::vcpu::emulated::EmulatedVcpu>>>,
 ) {
+    counting_on(dir, jit, None)
+}
+
+/// `counting` on the controller `gic`.
+fn counting_on(
+    dir: &Path,
+    jit: bool,
+    gic: Option<GicVersion>,
+) -> (
+    crate::vm::Vm,
+    Vec<std::sync::Arc<parking_lot::Mutex<crate::vcpu::emulated::EmulatedVcpu>>>,
+) {
     let mut words = asm::load(1, COUNTER).to_vec();
     words.extend(asm::load(4, 1));
     words.extend([asm::msr(CNTV_CVAL_EL0, 4), asm::msr(CNTV_CTL_EL0, 4)]);
@@ -575,7 +685,8 @@ fn counting(
         asm::msr(TPIDR_EL1, 3),
         asm::b(-4),
     ]);
-    let desc = description(dir, 1, kernel(dir, &words));
+    let mut desc = description(dir, 1, kernel(dir, &words));
+    desc.gic = gic;
     let parts = super::assemble(&desc, &NoDevices, super::Options::default()).unwrap();
     for vcpu in &parts.vcpus {
         vcpu.lock().cpu().set_jit(jit).unwrap();
@@ -644,13 +755,13 @@ fn cpu_state(
 }
 
 fn gic_state(handle: &crate::vm::VmHandle) -> Vec<u8> {
-    use vmlab_hv_devices::Snapshot;
     handle
         .shared()
         .virt
         .get()
         .unwrap()
         .gic
+        .snapshot()
         .lock()
         .save_state()
         .unwrap()
@@ -664,14 +775,24 @@ fn gic_state(handle: &crate::vm::VmHandle) -> Vec<u8> {
 #[test]
 fn a_snapshot_of_an_emulated_machine_brings_its_cpu_gic_timer_and_ram_back() {
     for jit in [true, false] {
-        a_snapshot_brings_the_machine_back(jit);
+        a_snapshot_brings_the_machine_back(jit, None);
     }
 }
 
-fn a_snapshot_brings_the_machine_back(jit: bool) {
+/// The same on a GICv3 (phase-aarch64-v8x DESIGN.md V8, V13): the state of
+/// the controller of the save comes back, and the CPU keeps its affinity
+/// and the GIC field of its ID register.
+#[test]
+fn a_snapshot_of_a_gicv3_machine_brings_its_controller_back() {
+    for jit in [true, false] {
+        a_snapshot_brings_the_machine_back(jit, Some(GicVersion::V3));
+    }
+}
+
+fn a_snapshot_brings_the_machine_back(jit: bool, gic: Option<GicVersion>) {
     use vmlab_hv_proto::control::RunState;
     let dir = tempfile::tempdir().unwrap();
-    let (mut vm, vcpus) = counting(dir.path(), jit);
+    let (mut vm, vcpus) = counting_on(dir.path(), jit, gic);
     let handle = vm.handle();
     vm.start();
     counted_past(&handle, 1000);
@@ -701,6 +822,12 @@ fn a_snapshot_brings_the_machine_back(jit: bool) {
         super::snapshot::SavedCpu::of(&cpu_at_save)
     );
     assert_eq!(gic_state(&handle), gic_at_save);
+    let magic: &[u8] = if gic == Some(GicVersion::V3) {
+        b"GIC3"
+    } else {
+        b"GIC2"
+    };
+    assert_eq!(&gic_at_save[..4], magic);
     assert_eq!(vcpus[0].lock().cpu().tlb_entries(), 0);
     let compiled_at_load = compiled_runs(&vcpus);
     assert_eq!(
@@ -856,6 +983,7 @@ fn a_zboot_kernel_is_unpacked_and_boots() {
         kernel: path.clone(),
         initrd: None,
         cmdline: String::new(),
+        dtb: None,
     };
     let (reason, log) = run(&description(dir.path(), 1, boot));
     assert_eq!(log, "z\n");
@@ -867,6 +995,7 @@ fn a_zboot_kernel_is_unpacked_and_boots() {
         kernel: path,
         initrd: None,
         cmdline: String::new(),
+        dtb: None,
     };
     let error = crate::build(&description(dir.path(), 1, boot), &NoDevices, true)
         .err()

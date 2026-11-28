@@ -310,11 +310,13 @@ fn run_window(
             .iter()
             .map(|register| register.qemu.to_string())
             .collect(),
+        gicv3: false,
         window: Some(WindowImage {
             ram: high.clone(),
             prelude,
         }),
         guest: None,
+        raspi: None,
     };
     let state = start.state().ok_or("the window has no state of our CPU")?;
     let mut cpu = Cpu::new(FlatMemory::new(RAM_BASE, data), state);
