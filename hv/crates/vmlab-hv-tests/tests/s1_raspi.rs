@@ -229,7 +229,10 @@ fn raspberry_pi_os_lite_boots_from_its_sd_card_to_the_login() {
     let mut child = Machine(
         Command::new(hv_binary())
             .env("VMLAB_HV_BOOT_INSTRUCTIONS", "1")
-            .env("RUST_LOG", "info")
+            .env(
+                "RUST_LOG",
+                std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()),
+            )
             .arg("--machine")
             .arg(&machine)
             .arg("--control")
