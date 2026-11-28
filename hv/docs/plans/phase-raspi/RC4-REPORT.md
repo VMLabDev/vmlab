@@ -190,12 +190,39 @@ The answer to RU1:
   node for the images of RQ1. Leave it out, or add it only for a kernel
   that has `simpledrm`. The console and fbdev are served by `bcm2708_fb`
   through the mailbox, which this card proves. The desktop of RQ3 needs
-  either an X11 session on `fbdev` or the KMS phase. This is a question
-  for the operator: see the last line of this report.
+  either an X11 session on `fbdev` or the KMS phase. Which of the two
+  is a decision for the operator (see "Left for later cards").
 
 ## Speed (the bench pin of #1205)
 
-BENCH-PLACEHOLDER
+The aarch64 boot row of RC1 (`bench/run.py --backend vmlab-hv --arch
+aarch64 --vcpus 1 --suite boot --guest debian-13 --repeats 3 --cpus
+14-15,30-31`, release builds, governor `performance`, the AAVMF pair of
+`/usr/share/AAVMF`). "Before" is `9e74a42e` (`next` at the start) and
+"after" is `e1a86429` (this card). Each was built in its own worktree and
+target directory under `b1278`. Two pairs ran, before then after, on the
+same binaries. The eight rows are in `hv/bench/history/aarch64.jsonl`.
+
+| Pair | Workload | Before | After |
+|---|---|---|---|
+| 1 (during this card's `just ci::check`) | `boot_to_agent_ready` (s, median of 3) | 47.18 (47.18, 42.05, 49.38) | 40.43 (40.43, 38.18, 40.53) |
+| 1 | `boot_mips` | 384.52 | 452.96 |
+| 2 (after it) | `boot_to_agent_ready` (s) | 45.13 (45.13, 44.76, 53.92) | 42.18 (48.57, 42.18, 37.38) |
+| 2 | `boot_mips` | 402.23 | 427.20 |
+
+The host was loaded the whole time: load average 8.6 to 15, 0.8 to 2.0
+busy CPUs inside the pin and 4.9 to 10.3 of the other 28. Other cards ran
+a riscv64 QEMU bench, an rv64 lockstep and builds. The spread within one
+row is 9 to 11 s, more than the difference between the rows. So these
+rows show no slowdown of the `virt` path, and they cannot show a gain:
+RC1's rows on a quieter host were 33.00 and 32.76 s. The `virt` path
+changes only by one more arm in the matches of `Video`, and the range
+check in `Property::answer` is never reached from `virt`. The emulator core is
+unchanged.
+
+The Pi 4B's own times, from the S1 runs above (debug builds): the root
+panic in 14.6 s without a display, and on the screen 20.0 s after the
+start with the display.
 
 ## Status of the proofs of RC4
 
@@ -205,6 +232,8 @@ BENCH-PLACEHOLDER
 | S1: a screenshot of the text console matches the text | Holds (`just raspi-s1`, outside `just ci::check`: its inputs are fetched). |
 | S1: a mode change resizes the frame stream | Holds, inside `just ci::check`. |
 | The answer to RU1 | From the kernel configurations (above). The desktop boot itself waits for RC2, RC3 and RC5. |
+| Speed before and after (#1205) | No slowdown seen: 45.13 s before and 42.18 s after, on a loaded host with a spread of 9 to 11 s (above). |
+| `just ci::check` | Exit 0 on `f988543d` (5393 passed, 0 failed, 260 ignored). |
 
 ## Left for later cards
 
