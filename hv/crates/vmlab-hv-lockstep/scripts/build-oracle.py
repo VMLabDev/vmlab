@@ -10,6 +10,7 @@ import subprocess
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("build", type=pathlib.Path)
 parser.add_argument("output", type=pathlib.Path)
+parser.add_argument("--opt", default="-O0", help="optimisation flag of the model and the adapter")
 args = parser.parse_args()
 build = args.build.resolve()
 output = args.output.resolve()
@@ -21,8 +22,14 @@ for entry in entries:
     if (name in {"sail_riscv_model.cpp", "riscv_platform_if.cpp", "riscv_softfloat.cpp"}
             or "/softfloat.dir/" in entry["command"]):
         selected.append(entry)
+def output_of(entry):
+    # Older CMake writes no "output" key: the object is the argument of -o.
+    if "output" in entry:
+        return entry["output"]
+    command = shlex.split(entry["command"])
+    return command[command.index("-o") + 1]
 for entry in entries:
-    if entry["output"].startswith("sail_runtime/") and entry not in selected:
+    if output_of(entry).startswith("sail_runtime/") and entry not in selected:
         selected.append(entry)
 
 def compile_one(pair):
@@ -31,7 +38,7 @@ def compile_one(pair):
     dest = output / f"{index}.o"
     command[command.index("-o") + 1] = str(dest)
     command = [arg for arg in command if not arg.startswith("-O")]
-    command += ["-O0", "-fPIC"]
+    command += [args.opt, "-fPIC"]
     subprocess.run(command, cwd=entry["directory"], check=True)
     return dest
 
@@ -46,7 +53,7 @@ for index, flag in enumerate(flags):
     elif flag == "-isystem":
         includes.extend([flag, flags[index + 1]])
 adapter = pathlib.Path(__file__).resolve().parents[1] / "native/oracle.cpp"
-subprocess.run(["c++", "-std=c++17", "-fPIC", "-O0", *includes, "-c", str(adapter),
+subprocess.run(["c++", "-std=c++17", "-fPIC", args.opt, *includes, "-c", str(adapter),
                 "-o", str(output / "adapter.o")], check=True)
 wraps = ["emulator_read_mem", "emulator_read_mem_ifetch", "emulator_read_mem_exclusive",
          "emulator_write_mem", "emulator_write_mem_exclusive"]
