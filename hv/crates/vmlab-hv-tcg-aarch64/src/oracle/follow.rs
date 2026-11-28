@@ -1587,6 +1587,22 @@ impl Follower {
                         self.interrupt(&[])?;
                         break Ok(End::OutsideMemory);
                     };
+                    // A reset of QEMU writes its device tree into the start
+                    // of the RAM again, with other seeds in it, and our copy
+                    // of that RAM is from the first reset. A branch of the
+                    // stream that lands there runs data on both sides: the
+                    // round ends, as at a PC outside the mirrored memory.
+                    if core.pc & 3 == 0
+                        && word != encoding
+                        && round.reset
+                        && !self.translated
+                        && !round.memory.iter().any(|(address, bytes)| {
+                            core.pc.wrapping_sub(*address) < bytes.len() as u64
+                        })
+                    {
+                        self.interrupt(&[])?;
+                        break Ok(End::OutsideMemory);
+                    }
                     if core.pc & 3 == 0 && word != encoding {
                         break Err(differed(
                             format!(
