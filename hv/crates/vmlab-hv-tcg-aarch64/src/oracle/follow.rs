@@ -839,10 +839,13 @@ impl Follower {
             match self.leader.next_record(RECORD_TIMEOUT)? {
                 Trace::Instruction {
                     encoding,
-                    core,
+                    mut core,
                     vectors,
                     ..
                 } => {
+                    // The bits of PSTATE that our CPU does not have: a later
+                    // leader sets BTYPE at a branch (T4).
+                    core.cpsr &= self.pstate_mask;
                     match expect {
                         Expect::Instruction => {}
                         Expect::Exception(pc, End::Undefined)
