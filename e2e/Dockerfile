@@ -10,12 +10,13 @@ ARG VMLAB_BUILD_IMAGE=vmlab-build
 # from the release toolchains, so no nested Docker invocation is needed.
 FROM ${VMLAB_BUILD_IMAGE} AS firmware
 WORKDIR /src
-COPY guest/build-firmware.sh guest/build-ovmf.sh guest/build-secureboot.sh \
+COPY guest/build-firmware.sh guest/build-ovmf.sh guest/build-aavmf.sh guest/build-secureboot.sh \
      guest/fetch-firmware.sh guest/build-seabios.sh \
      guest/enroll-secureboot.py guest/enroll-secureboot.py.lock guest/
 COPY guest/ovmf/boot-without-waits.patch guest/ovmf/host-resolution.patch \
      guest/ovmf/reproducible-iscsi-pcd.patch guest/ovmf/reproducible-debug-path.patch \
      guest/ovmf/reproducible-source-path.patch guest/ovmf/test-genfw-reproducible.py guest/ovmf/
+COPY guest/aavmf/reproducible-source-path.patch guest/aavmf/
 COPY guest/secureboot/microsoft-2023.json guest/secureboot/
 COPY guest/logo/Logo.bmp guest/logo/
 COPY guest/seabios/* guest/seabios/

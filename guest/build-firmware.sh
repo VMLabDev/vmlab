@@ -19,5 +19,7 @@ for arch in "${arches[@]}"; do
     "$SCRIPT_DIR/build-ovmf.sh"
     python3 "$SCRIPT_DIR/ipxe/build.py"
     bash "$SCRIPT_DIR/build-seabios.sh"
+  elif [[ "$arch" == aarch64 ]]; then
+    "$SCRIPT_DIR/build-aavmf.sh"
   fi
 done

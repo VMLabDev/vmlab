@@ -24,7 +24,7 @@ class FirmwareBuildTests(unittest.TestCase):
         self.env.pop("VMLAB_BUILD_ENV", None)
         self.env.pop("VMLAB_BUILD_IMAGE", None)
         shutil.copy(ROOT / "guest/build-firmware.sh", self.root / "guest")
-        for name in ("fetch-firmware.sh", "build-ovmf.sh", "build-seabios.sh"):
+        for name in ("fetch-firmware.sh", "build-ovmf.sh", "build-seabios.sh", "build-aavmf.sh"):
             self.script(
                 "guest/" + name,
                 'printf "%s\\n" "$(basename "$0") $*" >> "$BUILD_TEST_LOG"\n',
@@ -60,7 +60,7 @@ class FirmwareBuildTests(unittest.TestCase):
         self.run_firmware("aarch64", "x86_64")
         self.assertEqual(self.calls(), [
             "container", "fetch-firmware.sh aarch64 x86_64",
-            "build-ovmf.sh ", "ipxe", "build-seabios.sh ",
+            "build-aavmf.sh ", "build-ovmf.sh ", "ipxe", "build-seabios.sh ",
         ])
 
     def test_provisioned_environment_does_not_nest_container(self):
@@ -68,12 +68,14 @@ class FirmwareBuildTests(unittest.TestCase):
         self.run_firmware()
         self.assertEqual(self.calls(), [
             "fetch-firmware.sh x86_64 aarch64",
-            "build-ovmf.sh ", "ipxe", "build-seabios.sh ",
+            "build-ovmf.sh ", "ipxe", "build-seabios.sh ", "build-aavmf.sh ",
         ])
 
-    def test_aarch64_does_not_build_x86_firmware(self):
+    def test_aarch64_builds_aavmf_and_no_x86_firmware(self):
         self.run_firmware("aarch64")
-        self.assertEqual(self.calls(), ["container", "fetch-firmware.sh aarch64"])
+        self.assertEqual(self.calls(), [
+            "container", "fetch-firmware.sh aarch64", "build-aavmf.sh ",
+        ])
 
     def test_failure_stops_remaining_firmware_builds(self):
         self.script("guest/build-ovmf.sh", "exit 23\n")
