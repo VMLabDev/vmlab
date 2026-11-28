@@ -106,7 +106,7 @@ pub enum State {
 
 /// What the data lines carry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum Data {
+enum Lines {
     None,
     /// A memory read from the byte address `at` (of the next block that
     /// the card fetches), one block or until `CMD12`.
@@ -136,7 +136,7 @@ pub struct CardState {
     erase_end: Option<u64>,
     /// The blocks that the last write put on the card (`ACMD22`).
     written: u32,
-    data: Data,
+    data: Lines,
     /// The block in flight: a read's block and how much of it went out, a
     /// write's block as far as it came in, a register's bytes.
     buffer: Vec<u8>,
@@ -156,7 +156,7 @@ impl CardState {
             erase_start: None,
             erase_end: None,
             written: 0,
-            data: Data::None,
+            data: Lines::None,
             buffer: Vec::new(),
             position: 0,
         }
@@ -354,7 +354,7 @@ impl SdCard {
         }
         let beyond = |at: &u64| *at > self.capacity;
         match &state.data {
-            Data::Read { at, .. } | Data::Write { at, .. } if beyond(at) => {
+            Lines::Read { at, .. } | Lines::Write { at, .. } if beyond(at) => {
                 return Err("the SD card's transfer is beyond the card".into());
             }
             _ => {}
@@ -392,7 +392,7 @@ impl SdCard {
     }
 
     fn end_data(&mut self) {
-        self.s.data = Data::None;
+        self.s.data = Lines::None;
         self.s.buffer.clear();
         self.s.position = 0;
     }
@@ -401,7 +401,7 @@ impl SdCard {
     fn send_register(&mut self, bytes: Vec<u8>) {
         self.s.buffer = bytes;
         self.s.position = 0;
-        self.s.data = Data::Register;
+        self.s.data = Lines::Register;
         self.s.state = State::Data;
     }
 
@@ -596,7 +596,7 @@ impl SdCard {
                     let response = self.r1(at, false, 0);
                     self.s.buffer.clear();
                     self.s.position = 0;
-                    self.s.data = Data::Read {
+                    self.s.data = Lines::Read {
                         at: address,
                         single: index == 17,
                     };
@@ -619,7 +619,7 @@ impl SdCard {
                         self.s.buffer.clear();
                         self.s.position = 0;
                         self.s.written = 0;
-                        self.s.data = Data::Write {
+                        self.s.data = Lines::Write {
                             at: address,
                             single: index == 24,
                         };
@@ -669,6 +669,7 @@ impl SdCard {
     /// An application command, or `None` when the index is no application
     /// command and is taken as a plain one.
     fn app_command(&mut self, index: u8, argument: u32) -> Option<Response> {
+        use State::*;
         let at = self.s.state;
         Some(match index {
             6 if at == Tran => {
@@ -758,7 +759,7 @@ impl SdCard {
         let mut given = 0;
         while given < out.len() {
             match self.s.data.clone() {
-                Data::Register => {
+                Lines::Register => {
                     let rest = &self.s.buffer[self.s.position..];
                     let count = rest.len().min(out.len() - given);
                     out[given..given + count].copy_from_slice(&rest[..count]);
@@ -770,7 +771,7 @@ impl SdCard {
                         break;
                     }
                 }
-                Data::Read { at, single } => {
+                Lines::Read { at, single } => {
                     if self.s.position < self.s.buffer.len() {
                         let rest = &self.s.buffer[self.s.position..];
                         let count = rest.len().min(out.len() - given);
@@ -793,7 +794,7 @@ impl SdCard {
                             break;
                         }
                         given += bytes;
-                        self.s.data = Data::Read {
+                        self.s.data = Lines::Read {
                             at: at + bytes as u64,
                             single,
                         };
@@ -807,12 +808,12 @@ impl SdCard {
                     if !self.fetch(at) {
                         break;
                     }
-                    self.s.data = Data::Read {
+                    self.s.data = Lines::Read {
                         at: at + BLOCK as u64,
                         single,
                     };
                 }
-                Data::Write { .. } | Data::None => break,
+                Lines::Write { .. } | Lines::None => break,
             }
         }
         given
@@ -841,7 +842,7 @@ impl SdCard {
         }
         let mut taken = 0;
         while taken < data.len() {
-            let Data::Write { at, single } = self.s.data.clone() else {
+            let Lines::Write { at, single } = self.s.data.clone() else {
                 break;
             };
             if self.s.buffer.is_empty() && data.len() - taken >= BLOCK {
@@ -852,7 +853,7 @@ impl SdCard {
                     break;
                 }
                 taken += bytes;
-                self.s.data = Data::Write {
+                self.s.data = Lines::Write {
                     at: at + bytes as u64,
                     single,
                 };
@@ -867,7 +868,7 @@ impl SdCard {
                 if !self.store(at, &block) {
                     break;
                 }
-                self.s.data = Data::Write {
+                self.s.data = Lines::Write {
                     at: at + BLOCK as u64,
                     single,
                 };
