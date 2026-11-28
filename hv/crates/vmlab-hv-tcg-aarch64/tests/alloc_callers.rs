@@ -157,6 +157,13 @@ fn second_run(chaining: bool) {
 
 #[test]
 fn heap_calls_by_caller() {
-    second_run(false);
-    second_run(true);
+    std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(|| {
+            second_run(false);
+            second_run(true);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
