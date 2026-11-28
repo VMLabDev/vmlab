@@ -13,10 +13,12 @@
 //! given, loaded as it is (RF8): the kernel at 0x20_0000 and the tree at
 //! 0x0800_0000, where QEMU's `raspi4b` puts them, so that the boot lockstep
 //! compares the same addresses. The first CPU enters the kernel at EL1
-//! (RK2). The others wait in a stub of the machine's own at address 0, each
-//! on its release address of the spin table of the tree (`0xd8 + 8 * n`),
-//! and jump to what the kernel writes there (RK6). The tree reserves that
-//! page (`/memreserve/`).
+//! (RK2). The others start in a stub of the machine's own at address 0,
+//! which reads the CPU's release address of the spin table of the tree
+//! (`0xd8 + 8 * n`) and jumps to what the kernel wrote there (RK6). The
+//! wait before it is the machine's: a CPU stays parked until its release
+//! address is not 0, as `WFE` is a `NOP` on the emulator and a loop of it
+//! would take a host core. The tree reserves that page (`/memreserve/`).
 //!
 //! Sources read: RS1 (the BCM2711 map and its GIC interrupt numbers), RS3
 //! (the device tree `bcm2711-rpi-4-b.dtb`), RS6 (QEMU's `raspi4b`: where it

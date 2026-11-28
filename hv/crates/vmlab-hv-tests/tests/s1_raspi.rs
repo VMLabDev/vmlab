@@ -140,5 +140,7 @@ fn the_raspberry_pi_os_kernel_logs_to_its_root_on_the_pi_4b() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!(status.success(), "quit must exit 0: {status}\n{}", diagnostics());
-    eprintln!("{}", std::fs::read_to_string(&hv_log).unwrap_or_default());
+    // The log of the boot, and the instruction counts of each vCPU that
+    // VMLAB_HV_BOOT_INSTRUCTIONS asks vmlab-hv for at its end.
+    eprintln!("{}\n{}", log, std::fs::read_to_string(&hv_log).unwrap_or_default());
 }

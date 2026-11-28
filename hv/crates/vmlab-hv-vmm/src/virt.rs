@@ -1283,7 +1283,9 @@ impl Virt {
                 (_, None) => self.start_state(id, 0, 0),
             };
             vcpu.lock().reset(state);
-            powered[id] = id == 0 || self.images.secondary.is_some();
+            // A secondary CPU of a spin table waits parked until its
+            // release address is written (`release_secondaries`).
+            powered[id] = id == 0;
         }
         Ok(())
     }
@@ -1334,6 +1336,37 @@ impl Virt {
         }
     }
 
+    /// Start each secondary CPU of a spin table whose release address is
+    /// no longer 0. It starts in the stub, which reads the address and goes
+    /// there: the wait of the stub is done here, parked, and not as a loop
+    /// of `WFE` that the emulator would run without end (`WFE` is a `NOP`).
+    fn release_secondaries(&self, shared: &VmShared) {
+        let Some(secondary) = &self.images.secondary else {
+            return;
+        };
+        let Some(ram) = shared.ram() else {
+            return;
+        };
+        let mut powered = self.powered.lock();
+        let mut woke = false;
+        for (id, address) in secondary.release.iter().enumerate().skip(1) {
+            if powered.get(id) != Some(&false) {
+                continue;
+            }
+            let mut entry = [0u8; 8];
+            if ram.mem.read_slice(&mut entry, GuestAddress(*address)).is_ok()
+                && u64::from_le_bytes(entry) != 0
+            {
+                powered[id] = true;
+                woke = true;
+            }
+        }
+        drop(powered);
+        if woke {
+            shared.wake_parked();
+        }
+    }
+
     /// Give the sound card the time of the machine since the last call.
     /// The clock stands still while the machine is paused, and a snapshot
     /// load puts it back: then the card waits for the next call.
@@ -1363,6 +1396,7 @@ impl Virt {
         if let Some(rtc) = &self.rtc {
             rtc.lock().tick();
         }
+        self.release_secondaries(shared);
         if let Some(raspi) = &self.raspi {
             match raspi.poll() {
                 Some(vmlab_hv_devices::bcm2835::pm::Action::Reset) => shared.request_reset(),
