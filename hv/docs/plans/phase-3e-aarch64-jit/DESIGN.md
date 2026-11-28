@@ -3367,6 +3367,98 @@ average (1 min) at the start of the run:
 | `xz`, 4 vCPUs, rounds 1 to 3 | | 2.32, 2.31, 2.31 | 2.30, 2.28, 2.27 | |
 | Boot MIPS, 4 vCPUs, rounds 1 to 3 | | 662.7, 664.8, 654.5 | 678.4, 500.5, 621.5 | |
 
+### Exclusives without the lock, measured by card #1232
+
+Operator decision, 2026-11-28 (thread 1, post 66, option O1): the exclusive
+loads and stores of a machine take no lock of the machine, and the ABA case
+is accepted. Helios, 2026-11-28, *measured*. Before is `e4bf61c5` (`next`),
+after is `008597aa`, whose code is that of the card. One worktree and one
+target directory a side, release builds, Debian 13 `--suite boot`, the
+reserved-core pin of card #1205 (no `--cpus`), the sides in turn, one VM at
+a time, eight rounds of one boot a side at each vCPU count. Other cards ran
+builds and VMs at the same time: the load average at the start of a boot
+was 7.2 to 23.7, and other work kept 3.6 to 13.1 CPUs busy
+(`other_busy_cpus`). The rows are in `bench/history/aarch64.jsonl` with the
+note "card #1232", each with its host load. Sources read: this document,
+3d DESIGN.md U1 and U3, `VERIFICATION.md` of `vmlab-hv-tcg-aarch64`, the code
+of `exec.rs`, `memory.rs` of `vmlab-hv-tcg` and `guest_bus.rs` of
+`vmlab-hv-vmm`. No QEMU source was read (X1 to X3).
+
+- **X1232a. What changed.** Before, an exclusive load (`load_reserved`), an
+  exclusive store, and every store of a CPU while it held a mark took the
+  transaction lock of the machine (a `ReentrantMutex` that every stamped
+  write of a machine with more than one CPU also takes). An exclusive store
+  read the memory under the lock, compared it with the value of the load,
+  checked the write generation of the granules of the load, and then made a
+  compare and exchange of the host. Now none of the three takes the lock.
+  The load reads the generation and then the bytes: a stamped write moves
+  its stamp after its bytes, so a write that the read may have seen fails
+  the store. The store checks the generation and makes one compare and
+  exchange of the host (`lock cmpxchg`, `cmpxchg16b` for a pair) against
+  the value of the load, at the size of the store. `compare_and_store`
+  takes the lock itself only where the host has no exchange for the access
+  (a ROM, the bus, a host without `cmpxchg16b`), where every write takes it
+  too. The monitor is kept as before: an exception keeps the mark, an
+  exception return and `CLREX` end it, a context switch of the guest is an
+  exception and its return.
+- **X1232b. The accepted difference (ABA).** The check of the generation
+  and the exchange are two steps. A write of another CPU that leaves the
+  reserved bytes as they were makes the store succeed: a straight write
+  (card S3) at any time after the load, as before, and now also a stamped
+  write (a device, or a write into a page of translated code) that lands
+  between the check and the exchange. The architecture fails an exclusive
+  store after any write of another observer to the reserved granule; vmlab-hv
+  does not when the value changed and changed back. QEMU's exclusive store,
+  a compare and exchange, behaves the same way as seen from the guest. A
+  lock-free algorithm that relies on the
+  monitor to see an A-B-A of a pointer (a guest that uses `LDXR`/`STXR` for
+  a lock-free stack without a counter) can therefore lose an update. Linux
+  uses the exclusives for counters, spin locks and `cmpxchg`, where the
+  value decides and ABA is harmless. This is a known difference, the same
+  as U3 of 3d ("exact failure of exclusive accesses").
+- **X1232c. One vCPU.** With one CPU, `GuestBus` has no transaction lock
+  (`serialize` is false), so before the card no lock was taken there
+  either. The estimate of 2 to 3 % at one vCPU had no lock to remove; what
+  changed at one vCPU is one read of the memory less in each exclusive
+  store.
+- **X1232d. Tests.** `four_cpus_count_under_a_spinlock_and_with_exclusives_and_lose_nothing`
+  (the stress test of card C3 at four CPUs, the old one at two still runs)
+  and `four_cpus_count_with_exclusive_words_and_pairs_to_the_exact_count`
+  (four CPUs count 200,000 times each with `LDAXR`/`STLXR` on a 64-bit word
+  and with `LDXP`/`STXP` on a pair) give the exact counts on the
+  interpreter and with the JIT and chaining. The three multi-CPU tests
+  passed 50 of 50 runs in a loop on helios.
+- **X1232e. The replay check (J2).** K3 on a Debian 13 boot at two vCPUs
+  on the after build (`VMLAB_HV_JIT_CHECK=1`, `VMLAB_HV_JIT_CHECK_RUNS=1000`,
+  `--timeout-scale 4`): agent ready after 54.1 s, no difference. vCPU 0
+  checked 28.9 million blocks (209.1 million instructions), vCPU 1 28.0
+  million blocks (206.1 million instructions).
+
+**X1232f. The boot rows**, seconds to agent ready, each round before then
+after, and the median over the eight rounds:
+
+| vCPUs | Side | Rounds 1 to 8 | Median | Fastest | Boot MIPS, median |
+|---|---|---|---|---|---|
+| 1 | before | 44.5, 37.8, 45.6, 44.5, 89.6, 51.1, 36.7, 34.6 | 44.5 | 34.6 | 409.5 |
+| 1 | after | 40.2, 42.3, 50.3, 36.3, 104.4, 58.6, 36.2, 42.5 | 42.4 | 36.2 | 425.2 |
+| 4 | before | 28.6, 37.1, 54.2, 30.6, 84.7, 40.9, 30.9, 44.6 | 39.0 | 28.6 | 507.1 |
+| 4 | after | 29.1, 36.3, 31.1, 34.4, 33.5, 30.9, 32.3, 65.3 | 32.9 | 29.1 | 601.9 |
+
+- **X1232g. Verdict.** The medians are 1.05 times at one vCPU and 1.18
+  times at four, but the after side was faster in only 3 of the 8 pairs at
+  one vCPU and 4 of 8 at four, and the fastest boot of each side is within
+  2 s of the other. The spread of the host (28.6 to 84.7 s for the same
+  build) is larger than the 3 to 6 % that the card estimated, so these rows
+  neither confirm nor refute it. The 1.05 at one vCPU is noise, as X1232c
+  explains. The share of the lock (0.9 to 1.1 % of a boot at four vCPUs,
+  P5a) is gone by construction.
+- **X1232h. The exclusives at four vCPUs**, summed over the vCPUs, median
+  of the eight boots: exclusive stores 2.98 million before and 2.94 million
+  after, exclusive loads 6.04 million before and 9.91 million after. The
+  extra loads are the spins of a waiter (`LDAXR` until a lock is free, J7g),
+  which now spins without taking the lock and so runs more of them in the
+  same wait.
+
 ## 8. The cards
 
 The order is the number. "With" names the cards that can run at the same
@@ -3657,3 +3749,17 @@ The boot MIPS of E2 are the differences of the instruction counter that the
 vCPU writes to the debug log (`set_log_filter` with
 `vmlab_hv_vmm::vcpu::emulated=debug`), as card #1048 read them. Every VM ran
 under a memory cap, and the bench refuses a third VM on the host.
+
+Card #1232, one worktree and one target directory a side, the firmware of
+J12, the reserved cores of #1205 (no `--cpus`), one VM at a time:
+
+```sh
+# X1232f: the boot rows, before and after in turn, eight rounds of one boot a side
+python3 bench/run.py --backend vmlab-hv --arch aarch64 --vcpus 1 --repeats 1 --guest debian-13 \
+  --suite boot --keep --hv-bin <side>/release/vmlab-hv          # and --vcpus 4
+# X1232h: exclusive_loads and exclusive_stores in env.jit_reports of each boot_mips row
+# X1232d and X1232e: the tests and K3 at two vCPUs
+cargo test --release -p vmlab-hv-vmm --lib -- cpus_count an_exclusive
+VMLAB_HV_JIT_CHECK=1 VMLAB_HV_JIT_CHECK_RUNS=1000 python3 bench/run.py --backend vmlab-hv --arch aarch64 \
+  --vcpus 2 --repeats 1 --guest debian-13 --suite boot --keep --timeout-scale 4 --hv-bin <after>
+```
