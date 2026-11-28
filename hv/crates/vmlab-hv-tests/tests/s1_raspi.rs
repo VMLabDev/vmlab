@@ -206,7 +206,9 @@ fn raspberry_pi_os_lite_boots_from_its_sd_card_to_the_login() {
         .tempdir()
         .unwrap();
     let card = dir.path().join("sd.qcow2");
-    vmlab_disk::ops::create_linked_clone(&image, &card).expect("an overlay on the image");
+    let size = std::fs::metadata(&image).unwrap().len();
+    vmlab_disk::ops::create_qcow2(&card, size, Some(&image), Some("raw"))
+        .expect("an overlay on the image");
     let serial_log = dir.path().join("serial.log");
     let desc = serde_json::json!({
         "name": "pi4b", "arch": "aarch64", "accel": "tcg", "machine": {"raspi": "pi4b"},
