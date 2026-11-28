@@ -670,12 +670,18 @@ mod usb_tests {
         assert_eq!(ide.lock().media_state(1, 0).unwrap(), present);
         assert!(matches!(
             change("cd0", "odd.iso"),
-            Outcome::Error { code: ErrorCode::InvalidArgument, .. }
+            Outcome::Error {
+                code: ErrorCode::InvalidArgument,
+                ..
+            }
         ));
         assert_eq!(ahci.lock().media_state(2).unwrap(), present);
         assert!(matches!(
             change("cd2", "c.iso"),
-            Outcome::Error { code: ErrorCode::DeviceNotFound, .. }
+            Outcome::Error {
+                code: ErrorCode::DeviceNotFound,
+                ..
+            }
         ));
     }
 

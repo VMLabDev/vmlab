@@ -213,7 +213,11 @@ fn program() -> Vec<u8> {
     words.push(Plain(add(4, 4, 32)));
     words.push(B("op"));
     words.push(Label("end"));
-    words.extend(plain(vec![str_w(2, 1, 4), movz(11, u16::from(b'.'), 0), strb(11, 9)]));
+    words.extend(plain(vec![
+        str_w(2, 1, 4),
+        movz(11, u16::from(b'.'), 0),
+        strb(11, 9),
+    ]));
     words.push(B("wait"));
 
     let mut labels = std::collections::HashMap::new();
@@ -495,7 +499,10 @@ fn enable(guest: &mut Guest, slot: u8, base: u64) -> Function {
         let wide = (original >> 1) & 3 == 2;
         let size = u64::from(!(sized & !0xf)) + 1;
         next = next.next_multiple_of(size.max(0x1000));
-        assign.push(Op::Store32(config(slot, 0x10 + bar as u64 * 4), next as u32));
+        assign.push(Op::Store32(
+            config(slot, 0x10 + bar as u64 * 4),
+            next as u32,
+        ));
         if wide {
             assign.push(Op::Store32(config(slot, 0x14 + bar as u64 * 4), 0));
         }
@@ -563,7 +570,13 @@ impl Xhci {
     }
 
     /// Run a command and give back its completion event.
-    fn command(&mut self, guest: &mut Guest, kind: u32, parameter: u64, flags: u32) -> (u64, u32, u32) {
+    fn command(
+        &mut self,
+        guest: &mut Guest,
+        kind: u32,
+        parameter: u64,
+        flags: u32,
+    ) -> (u64, u32, u32) {
         Xhci::trb(
             guest,
             self.command,
@@ -772,7 +785,11 @@ fn snd_control(guest: &mut Guest, queue: &mut Queue, request: &[u8]) -> u32 {
     let (at, reply) = (DMA + 0x8000, DMA + 0x8100);
     guest.write(at, request);
     guest.write(reply, &[0; 16]);
-    let count = queue.submit(guest, 0, &[(at, request.len() as u32, false), (reply, 4, true)]);
+    let count = queue.submit(
+        guest,
+        0,
+        &[(at, request.len() as u32, false), (reply, 4, true)],
+    );
     queue.wait(guest, count);
     guest.read32(reply)
 }
@@ -817,7 +834,11 @@ fn a_virt_guest_plays_a_tone_that_the_host_receives() {
     assert_eq!(identity, 0x1059_1af4, "a modern virtio-snd: {identity:#x}");
     let function = enable(&mut guest, SND_SLOT, MMIO32 + (16 << 20));
     // The vendor capabilities name the common, notify and device windows.
-    let space = guest.run(&(0..64).map(|reg| Op::Load32(config(SND_SLOT, reg * 4))).collect::<Vec<_>>());
+    let space = guest.run(
+        &(0..64)
+            .map(|reg| Op::Load32(config(SND_SLOT, reg * 4)))
+            .collect::<Vec<_>>(),
+    );
     let byte = |offset: usize| (space[offset / 4] >> ((offset % 4) * 8)) as u8;
     let word = |offset: usize| space[offset / 4] as u32;
     let (mut common, mut notify, mut multiplier) = (None, None, 0);
@@ -861,7 +882,11 @@ fn a_virt_guest_plays_a_tone_that_the_host_receives() {
             Op::Load16(common + 0x18),
             Op::Load16(common + 0x1e),
         ]);
-        assert!(values[0] >= u64::from(Q_SIZE), "queue {index} size {}", values[0]);
+        assert!(
+            values[0] >= u64::from(Q_SIZE),
+            "queue {index} size {}",
+            values[0]
+        );
         guest.run(&[
             Op::Store16(common + 0x18, Q_SIZE),
             Op::Store32(common + 0x20, desc as u32),
@@ -892,7 +917,11 @@ fn a_virt_guest_plays_a_tone_that_the_host_receives() {
     params.extend(PERIOD.to_le_bytes());
     params.extend(0u32.to_le_bytes());
     params.extend([2, 5, 7, 0]);
-    assert_eq!(snd_control(&mut guest, control, &params), 0x8000, "SET_PARAMS");
+    assert_eq!(
+        snd_control(&mut guest, control, &params),
+        0x8000,
+        "SET_PARAMS"
+    );
     assert_eq!(
         snd_control(&mut guest, control, &pcm_request(0x0102, 0)),
         0x8000,
@@ -944,13 +973,24 @@ fn a_virt_guest_plays_a_tone_that_the_host_receives() {
     guest.quit();
     let heard = std::fs::read(&playback).unwrap_or_default();
     assert!(
-        heard.windows(pcm.len()).any(|window| window == pcm.as_slice()),
+        heard
+            .windows(pcm.len())
+            .any(|window| window == pcm.as_slice()),
         "the host did not receive the tone: {} bytes recorded",
         heard.len()
     );
-    let events = std::fs::read_to_string(dir.path().join("playback.pcm.events")).unwrap_or_default();
-    assert!(events.lines().any(|line| line.starts_with("playback 48000 2")), "{events}");
-    assert!(!events.contains("capture"), "the microphone is off: {events}");
+    let events =
+        std::fs::read_to_string(dir.path().join("playback.pcm.events")).unwrap_or_default();
+    assert!(
+        events
+            .lines()
+            .any(|line| line.starts_with("playback 48000 2")),
+        "{events}"
+    );
+    assert!(
+        !events.contains("capture"),
+        "the microphone is off: {events}"
+    );
 }
 
 // ---------------------------------------------------------- AHCI CD-ROM
@@ -1114,7 +1154,11 @@ fn a_virt_guest_ejects_and_changes_a_cdrom() {
     let task = ahci.packet(&mut guest, [0x1b, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0], 0);
     assert_eq!(task & 1, 0, "START STOP UNIT (eject) fails: {task:#x}");
     let error = ahci.ready(&mut guest);
-    let error = if error == sense(6) { ahci.ready(&mut guest) } else { error };
+    let error = if error == sense(6) {
+        ahci.ready(&mut guest)
+    } else {
+        error
+    };
     assert_eq!(error, sense(2), "no medium after the guest's eject");
     // The host changes the medium: the guest hears of it, then reads it.
     guest.ok(Control::ChangeMedia {
@@ -1161,7 +1205,11 @@ fn a_virt_guest_ejects_and_changes_a_cdrom() {
     // The host ejects it: the guest sees no medium.
     guest.ok(Control::EjectMedia { id: "cd0".into() });
     assert_eq!(ahci.ready(&mut guest), sense(6), "a unit attention");
-    assert_eq!(ahci.ready(&mut guest), sense(2), "no medium after the host's eject");
+    assert_eq!(
+        ahci.ready(&mut guest),
+        sense(2),
+        "no medium after the host's eject"
+    );
     // The empty drive takes a medium too.
     guest.ok(Control::ChangeMedia {
         id: "cd1".into(),
@@ -1169,4 +1217,3 @@ fn a_virt_guest_ejects_and_changes_a_cdrom() {
     });
     guest.quit();
 }
-

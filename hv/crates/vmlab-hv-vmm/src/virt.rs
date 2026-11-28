@@ -456,7 +456,12 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             }
             DiskBus::Ide => false,
         };
-        if !fits || disk.path.as_ref().is_some_and(|path| path.as_os_str().is_empty()) {
+        if !fits
+            || disk
+                .path
+                .as_ref()
+                .is_some_and(|path| path.as_os_str().is_empty())
+        {
             return Err(invalid(format!(
                 "disk `{}`: a virt disk is a virtio-blk disk with an image, or a read-only \
                  CD-ROM on a unique AHCI port in 0..6, with or without a medium",
