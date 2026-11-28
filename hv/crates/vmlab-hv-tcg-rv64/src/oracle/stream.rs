@@ -826,13 +826,19 @@ fn fp_csr(rng: &mut Rng, words: &mut Vec<u8>) {
     match (m, csr) {
         // Any value of `fflags`; clearing bits of `frm` leaves a mode.
         (_, 1) | (Mnemonic::Csrrc | Mnemonic::Csrrci, _) => {}
-        (Mnemonic::Csrrw, 2) => source = set_value(rng, words, rng.below(5) as i64),
+        (Mnemonic::Csrrw, 2) => {
+            let value = rng.below(5) as i64;
+            source = set_value(rng, words, value);
+        }
         (Mnemonic::Csrrw, _) => {
             let value = (rng.below(5) << 5 | rng.below(32)) as i64;
             source = set_value(rng, words, value);
         }
         (Mnemonic::Csrrs, 2) => source = 0,
-        (Mnemonic::Csrrs, _) => source = set_value(rng, words, rng.below(32) as i64),
+        (Mnemonic::Csrrs, _) => {
+            let value = rng.below(32) as i64;
+            source = set_value(rng, words, value);
+        }
         (Mnemonic::Csrrwi, 2) => source = rng.below(5) as u32,
         (Mnemonic::Csrrsi, 2) => source = 0,
         // The immediate is 5 bits: `fflags` alone.
@@ -855,7 +861,8 @@ pub fn fp_stream(seed: u64, count: usize) -> Stream {
     for _ in 0..count {
         match rng.below(24) {
             0..=2 => {
-                let word = compressed_fp(&mut rng, rng.below(4));
+                let kind = rng.below(4);
+                let word = compressed_fp(&mut rng, kind);
                 image.extend(word.to_le_bytes());
             }
             3 | 4 => fp_csr(&mut rng, &mut image),
