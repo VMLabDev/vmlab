@@ -411,10 +411,12 @@ size, or crosses its page, misses.
   `STTR`), an exclusive access and 16-byte accesses call the existing Rust
   path (`Side::load`, `Side::store`), which also fills the fast TLB.
 - **H7b.** Every flush of the architectural TLB flushes the fast TLB the same
-  way: TLBI, a write of `TTBR`, `TCR` or `SCTLR`, a change of ASID. A
+  way: TLBI, a write of `TCR` or `SCTLR`. A
   flush clears the places filled since the last flush, while they are at
   most a quarter of a table, and sweeps the four tables only past that
-  (J12c).
+  (J12c). A new ASID changes the set of tables that compiled code reads and
+  flushes nothing (card V6, below): the fast TLB keeps a set for each of the
+  last four ASIDs, as the architectural TLB keeps its tagged entries.
 - **H7c.** A miss is a call that keeps the host registers, in a cold stub
   after the block. It can come back with a fault. Then the block leaves
   through the exit of that instruction (H9).
@@ -3313,6 +3315,105 @@ The QEMU baselines are those of the history (card #1208): boot 41.6 and
 20.18 s, `sha256` 2.12 and 2.11 s, `xz` 2.89 and 2.81 s.
 
 
+### V6, measured by card #1218
+
+Proposal V6 of the review (thread 1, posts 28 and 33): keep the fast TLB
+across a context switch, tagged by ASID or split by `TTBR0` and `TTBR1`
+(N11 of J12e). Helios, 2026-11-28, *measured*, the release build, the full
+suite (`--suite full`, Debian 13) and the flat rows, with the pin of card
+#1205. Before is `next` at `c89d95f1`. After is `e8cc0281`. Each side ran
+in a clone of its own, one VM at a time, the sides in turn. The rows are in
+`bench/history/aarch64.jsonl` with the note "card #1218 V6", each repeat
+with its host load. The flat rows of each run are marked dirty: the rows
+of the VM were written into the same checkout first. Other cards ran builds
+and VMs at the same time. No QEMU source was read (X1).
+
+- **V6a. The global entries only: little.** A first build (`c63f069a`)
+  kept the entries of global mappings across a new ASID and dropped the
+  others. In two rounds against `next` at one vCPU, the flushes of the
+  fast TLB in a run fell from 3.55 million to 5,800, its misses did not
+  fall beyond the noise (269.7 and 305.8 million, 1.32 and 1.48 % of the
+  inlined accesses, against 280.5 and 275.0 million, 1.36 and 1.34 %), and
+  the time of the flushes rose from 251 to 254 ms to 585 to 594 ms: once the
+  kept places pass `TRACKED`, every drop sweeps the four tables. The guest
+  kernel has few global entries. It maps itself non-global, as Linux does
+  under KPTI, which it turns on for a CPU that does not report CSV3
+  (`ID_AA64PFR0_EL1` resets to `0x11` here). That is an inference from the
+  counts, not read in the guest log. Under KPTI the kernel's entries carry
+  an ASID of their own, and each entry and exit of the kernel changes the
+  ASID. The rows of V6a are in the history with the note "card #1218 V6a".
+- **V6b. What was built.** The fast TLB keeps `SETS` = 4 sets of its four
+  tables (`tlb::FastTlb::switch`), one for each of the last four ASIDs, 32
+  KiB each, and compiled code reads the set of the ASID of now. A new ASID
+  takes the set that the ASID kept, or the set used longest ago with only
+  its global entries. `Mmu::sync` switches the set at a new ASID, and
+  flushes nothing. Only an `MSR` changes the ASID, and an `MSR` of a
+  system register ends its block (`Trap::Msr`): the thunk's next block
+  (`serve_next`, card T3-D2) and every run read the tables again, so no
+  inlined access runs between a switch and the new tables. 4 was not
+  measured against 2 or 8: KPTI gives a process two ASIDs, one for its
+  kernel half, so 4 keeps two processes.
+- **V6c. TLBI semantics.** `TLBI VMALLE1` and every change of `TCR`,
+  `SCTLR`, `MAIR` or the PA size drop every set. A TLBI by address drops
+  its place in every set, without the ASID: more than must go, as before.
+  `TLBI ASIDE1` drops the entries of that ASID that are not global, in the
+  set that holds them, also while another ASID runs; before, it dropped
+  everything. A new table base under the same ASID drops the entries of
+  that ASID that are not global, which is more than the TLB drops. A set
+  holds only the global entries and those of its ASID, and every
+  invalidation reaches every set, so a kept set holds no entry that the
+  architectural TLB dropped.
+- **V6d. The counts.** The fast TLB counts the switches to a kept set and
+  to a taken one (`kept`, `taken`) and the drops of the entries that are
+  not global (`local_drops`). They are not in the JIT line of the debug
+  log, whose format `bench/lib.py` reads.
+- **V6e. The proof.**
+
+| Proof | Result |
+|---|---|
+| Unit tests of the sets (`a_switch_keeps_the_set_of_each_space_used_last`, `a_drop_of_a_space_keeps_its_global_entries_only`) and of the ASIDs in the MMU (`the_fast_tlb_keeps_the_entries_of_each_asid_used_last`) | Pass. A switch back finds the entries, every invalidation reaches the sets of other ASIDs, a TLBI by ASID drops only what it names, eight bits of it unless `TCR.AS`. |
+| Compiled code, two processes that map one address to two pages (`compiled_code_reads_the_entries_of_its_asid_and_keeps_those_of_the_last`) | Each load after an `MSR` of `TTBR0_EL1` reads the page of its ASID, the load after the switch back hits the set that ASID 1 kept (2 misses in the first run, none in the second). The cases of `every_flush_of_the_tlb_empties_the_fast_tlb` for a TLBI by ASID now name the ASID: another ASID keeps the entry. |
+| K3 on a Debian 13 boot at 2 vCPUs (`VMLAB_HV_JIT_CHECK=1`, `VMLAB_HV_JIT_CHECK_RUNS=1000`) | Agent ready after 46.3 s at a load of 4.3, no difference: 53.4 million checked runs (388.0 million instructions) over both vCPUs up to their last JIT lines, at 12.0e9 and 5.0e9 instructions. |
+
+The rows, the median of 3, in the order they ran (after, before, before,
+after). s, but MIPS for the boot MIPS. The flat CoreMark mix is in s too
+(lower is better), one vCPU:
+
+| Row | After 3 | Before 3 | Before 4 | After 4 | QEMU |
+|---|---|---|---|---|---|
+| Boot to agent ready, 1 vCPU | 36.34 | 41.07 | 37.72 | 38.05 | 28.32 |
+| Boot to agent ready, 4 vCPUs | 28.78 | 40.53 | 29.33 | 26.50 | 17.51 |
+| Boot MIPS, 1 vCPU | 500.4 | 438.1 | 476.6 | 471.8 | |
+| Boot MIPS, 4 vCPUs | 667.9 | 475.7 | 654.6 | 725.1 | |
+| `sha256`, 1 vCPU | 2.08 | 1.83 | 2.16 | 2.12 | 2.12 |
+| `sha256`, 4 vCPUs | 1.71 | 1.81 | 1.78 | 1.67 | 2.12 |
+| `xz`, 1 vCPU | 2.28 | 2.26 | 2.23 | 2.25 | 2.79 |
+| `xz`, 4 vCPUs | 2.24 | 2.26 | 2.35 | 2.23 | 2.80 |
+| CoreMark, flat, 1 vCPU | 0.0814 | 0.0835 | 0.0830 | 0.0802 | 0.0973 |
+| Fast TLB misses, 1 vCPU, of the inlined accesses | 0.90 % | 1.33 % | 1.34 % | 0.89 % | |
+| Fast TLB misses, 4 vCPUs | 0.73 % | 1.15 % | 1.20 % | 0.92 % | |
+| Load (1 min) at the starts, 1 vCPU | 5.3 to 7.6 | 5.8 to 6.4 | 7.7 to 10.8 | 5.7 to 7.3 | |
+| Load (1 min) at the starts, 4 vCPUs | 5.6 to 7.2 | 6.4 to 12.8 | 6.5 to 6.7 | 4.6 to 4.8 | |
+| Busy CPUs on the reserved cores, 4 vCPUs | 1.94 to 2.08 | 2.33 to 2.98 | 2.76 to 2.99 | 1.84 to 1.94 | |
+
+The misses are those of the last JIT report of each run: at one vCPU 183.2
+and 181.7 million against 272.6 and 273.9 million in 78.0e9 instructions,
+with 297 flushes against 3.5 million, and 170 to 180 ms of flushes and
+drops against 241 ms.
+
+- **V6f. The verdict.** The change removes a third of the misses of the
+  fast TLB at one vCPU, and a quarter to a third at four: about half of the
+  misses that J12b found on entries emptied by a flush. The boot rows move
+  by less than the noise of the host at one vCPU (0.88 in the third pair,
+  1.01 in the fourth) and by 0.90 at four vCPUs in the fourth pair, the
+  pair at the closest load (before 3 at four vCPUs had a repeat of 57.7
+  s). That is the gain that N11 estimated, a few per cent at most.
+  `sha256`, `xz` and CoreMark do not change beyond the noise: a workload
+  inside one process changes its ASID only at the kernel's entries and
+  exits, and the flat images run with the MMU off. Of QEMU, from the after
+  rows: the boot at 74 to 78 % at one vCPU and 61 to 66 % at four. Q4 has
+  its answer (no strict bar), so these are recorded, not gated.
+
 ## 8. The cards
 
 The order is the number. "With" names the cards that can run at the same
@@ -3597,6 +3698,22 @@ cp /tmp/perf-<pid>.map out/perf.map
 python3 measure/ipcost.py <W1 binary> out --perf-map out/perf.map --libc-names libc-names.txt \
   --window <from> <to> --top 40                       # unix seconds, fractions allowed
 python3 measure/ipcost.py ... --callers 'Side>::write_at'          # who calls a function
+```
+
+Card #1218 (V6), one clone and one target directory a side, the firmware of
+`guest/fetch-firmware.sh aarch64`, the reserved cores of #1205 (no `--cpus`):
+
+```sh
+# V6: the full suite and the flat rows in each clone, the sides in turn, a round each order
+python3 bench/run.py --backend vmlab-hv --arch aarch64 --vcpus 1,4 --repeats 3 --guest debian-13 \
+  --suite full --keep --hv-bin <side>/release/vmlab-hv
+python3 bench/run.py --backend jit --arch aarch64 --vcpus 1 --repeats 3
+# the misses: tlb_accesses and tlb_misses in env.jit_reports of the boot rows
+# V6e: the unit tests, and K3 at 2 vCPUs
+cargo test --release -p vmlab-hv-tcg-jit tlb
+cargo test --release -p vmlab-hv-tcg-aarch64 --lib fast_tlb && cargo test --release -p vmlab-hv-tcg-aarch64 --test fasttlb
+VMLAB_HV_JIT_CHECK=1 VMLAB_HV_JIT_CHECK_RUNS=1000 python3 bench/run.py --backend vmlab-hv --arch aarch64 \
+  --vcpus 2 --repeats 1 --guest debian-13 --suite boot --keep --timeout-scale 4 --hv-bin <after>
 ```
 
 The boot MIPS of E2 are the differences of the instruction counter that the
