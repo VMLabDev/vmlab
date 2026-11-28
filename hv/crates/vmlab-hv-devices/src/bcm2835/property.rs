@@ -52,6 +52,7 @@ pub struct BoardInfo {
     pub vc_memory: (u32, u32),
     pub cmdline: String,
     pub clocks: &'static [ClockInfo],
+    pub dma_channels: u32,
     /// For each pin of the firmware GPIO expander (128 and on): whether it
     /// is an output.
     pub expander_outputs: &'static [bool],
@@ -322,6 +323,9 @@ impl Property {
                 values.extend(std::iter::repeat_n(0, count as usize));
                 words(&values)
             }
+            // The DMA channels that the ARM may use: the mask of the
+            // board's device tree (`brcm,dma-channel-mask`).
+            0x0006_0001 => words(&[self.board.dma_channels]),
             // The command line, with its terminating zero.
             0x0005_0001 => {
                 let mut bytes = self.board.cmdline.clone().into_bytes();
@@ -415,6 +419,7 @@ mod tests {
             vc_memory: (0x3c00_0000, 0x0400_0000),
             cmdline: "console=ttyAMA0".into(),
             clocks: PI4B_CLOCKS,
+            dma_channels: 0x7f5,
             expander_outputs: PI4B_EXPANDER,
         }
     }

@@ -404,6 +404,8 @@ fn board_info(desc: &MachineDescription) -> BoardInfo {
         vc_memory: (below_1g - GPU_MEM, GPU_MEM),
         cmdline: String::new(),
         clocks: property::PI4B_CLOCKS,
+        // `brcm,dma-channel-mask` of the board's tree.
+        dma_channels: 0x7f5,
         expander_outputs: property::PI4B_EXPANDER,
     }
 }
@@ -519,7 +521,7 @@ pub fn assemble(desc: &MachineDescription, options: Options) -> Result<crate::vi
     let mut files = Vec::new();
     for (base, size, kind, reset) in [
         (map::CPRMAN, 0x2000, Kind::Cprman, regfile::CPRMAN_RESET),
-        (map::GPIO, 0x100, Kind::Gpio, &[][..]),
+        (map::GPIO, 0x100, Kind::Gpio, regfile::GPIO_RESET),
         (map::DMA, 0x1000, Kind::Dma, &[][..]),
         (map::MMCNR, 0x100, Kind::SdhciNoCard, &[][..]),
         (map::AVS, 0xf00, Kind::Avs, &[][..]),

@@ -4,8 +4,9 @@
 //! reads as done.
 //!
 //! - `Cprman`, the clock manager: every write carries the password, which a
-//!   read does not give back. The PLLs read as locked (`CM_LOCK`), and no
-//!   clock is ever busy. The power-on values are the ones that QEMU's
+//!   read does not give back. The PLLs read as locked (`CM_LOCK`), and a
+//!   clock is busy exactly while it is enabled, so a driver that turns one
+//!   off and waits for it to stop never waits. The power-on values are the ones that QEMU's
 //!   `raspi4b` reads, so that the kernel computes the same rates (RS6, the
 //!   oracle file).
 //! - `Gpio`: the function selects and the pulls are kept. A pin that is an
@@ -33,8 +34,9 @@ pub enum Kind {
 /// `CM_LOCK` and its lock bits of PLLA to PLLH.
 const CM_LOCK: u64 = 0x114;
 const CM_LOCK_ALL: u32 = 0x1f00;
-/// The busy bit of a clock's control register.
+/// The busy bit and the enable bit of a clock's control register.
 const CM_BUSY: u32 = 1 << 7;
+const CM_ENAB: u32 = 1 << 4;
 /// What the temperature register of the AVS monitor reads: valid (bits 16
 /// and 10) and the raw value of 45 degrees, as the BCM2711 thermal driver
 /// computes it (slope -487, offset 410040).
@@ -43,7 +45,76 @@ const AVS_TEMPERATURE: (u64, u32) = (0x200, 1 << 16 | 1 << 10 | 749);
 /// The power-on values of the clock manager of QEMU's `raspi4b` (the reads
 /// at reset of `docs/hwref/raspi4b-devices-oracle.json`, the run `cprman`):
 /// offset and value, for each register that does not read 0.
-pub const CPRMAN_RESET: &[(u64, u32)] = &[];
+pub const CPRMAN_RESET: &[(u64, u32)] = &[
+    (0x0008, 0x245),
+    (0x000c, 0x3000),
+    (0x0028, 0x244),
+    (0x002c, 0x3000),
+    (0x0030, 0x244),
+    (0x0034, 0x3000),
+    (0x0070, 0x200),
+    (0x0078, 0x96),
+    (0x007c, 0x14000),
+    (0x0080, 0x291),
+    (0x0084, 0x249f00),
+    (0x0090, 0x91),
+    (0x0094, 0x4000),
+    (0x0098, 0x200),
+    (0x00a0, 0x200),
+    (0x00a8, 0x200),
+    (0x00e0, 0x91),
+    (0x00e4, 0xa000),
+    (0x00e8, 0x291),
+    (0x00ec, 0x13333),
+    (0x00f0, 0x296),
+    (0x00f4, 0xa6ab),
+    (0x00f8, 0x97),
+    (0x00fc, 0x2000),
+    (0x0104, 0x8a),
+    (0x0108, 0x228),
+    (0x010c, 0x20a),
+    (0x0114, 0x1f00),
+    (0x01a8, 0x4006),
+    (0x01ac, 0x3000),
+    (0x01c0, 0x295),
+    (0x01c4, 0x6000),
+    (0x1014, 0x144000),
+    (0x101c, 0x100),
+    (0x1034, 0x144000),
+    (0x103c, 0x100),
+    (0x1054, 0x144000),
+    (0x105c, 0x100),
+    (0x1070, 0x900000),
+    (0x1074, 0xc),
+    (0x1100, 0x2103a),
+    (0x1120, 0x2103e),
+    (0x1140, 0x21034),
+    (0x1160, 0x2102d),
+    (0x1200, 0x98000),
+    (0x1220, 0x80000),
+    (0x1240, 0x15556),
+    (0x1300, 0x100),
+    (0x1320, 0x100),
+    (0x1340, 0x100),
+    (0x1360, 0x4),
+    (0x1400, 0x3),
+    (0x1420, 0x100),
+    (0x1440, 0x4),
+    (0x1520, 0x2),
+    (0x1540, 0x4),
+    (0x1600, 0x100),
+    (0x1620, 0x2),
+    (0x1640, 0x100),
+];
+
+/// The power-on pulls of the GPIO block of QEMU's `raspi4b` (the run
+/// `gpio`): the pull-up and pull-down registers of the BCM2711.
+pub const GPIO_RESET: &[(u64, u32)] = &[
+    (0xe4, 0xaaa9_5555),
+    (0xe8, 0xa0aa_aaaa),
+    (0xec, 0x50aa_a95a),
+    (0xf0, 0x0005_5555),
+];
 
 pub struct RegisterFile {
     kind: Kind,
@@ -85,8 +156,10 @@ impl RegisterFile {
             Kind::Cprman => {
                 if offset == CM_LOCK {
                     value | CM_LOCK_ALL
-                } else if offset < 0x200 && offset % 8 == 0 {
-                    value & !CM_BUSY
+                } else if offset < 0x200 && offset.is_multiple_of(8) {
+                    // A clock is busy while it is enabled, and stops at
+                    // once (`ENAB` is bit 4).
+                    (value & !CM_BUSY) | (value & CM_ENAB) << 3
                 } else {
                     value
                 }
@@ -100,7 +173,7 @@ impl RegisterFile {
                 }
                 _ => value,
             },
-            Kind::Dma if offset < 0xf00 && offset % 0x100 == 0 => value & !(3 << 30),
+            Kind::Dma if offset < 0xf00 && offset.is_multiple_of(0x100) => value & !(3 << 30),
             Kind::Dma => value,
             Kind::Avs if offset == AVS_TEMPERATURE.0 => AVS_TEMPERATURE.1,
             Kind::Avs => value,
@@ -214,7 +287,9 @@ mod tests {
         write(&mut file, 0xf0, 0x91);
         assert_eq!(read(&mut file, 0xf0), 0);
         write(&mut file, 0xf0, PASSWORD | 0x91);
-        assert_eq!(read(&mut file, 0xf0), 0x11);
+        assert_eq!(read(&mut file, 0xf0), 0x91);
+        write(&mut file, 0xf0, PASSWORD | 0x81);
+        assert_eq!(read(&mut file, 0xf0), 0x01);
         write(&mut file, 0xf4, PASSWORD | 0x1_2080);
         assert_eq!(read(&mut file, 0xf4), 0x1_2080);
         assert_eq!(read(&mut file, CM_LOCK) & CM_LOCK_ALL, CM_LOCK_ALL);

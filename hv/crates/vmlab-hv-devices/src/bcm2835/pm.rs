@@ -55,9 +55,14 @@ pub struct PowerManager {
 
 impl PowerManager {
     pub fn new(clock: Arc<dyn Clock>) -> Self {
+        let mut registers = [0; (SIZE / 4) as usize];
+        // What QEMU's `raspi4b` reads at power-on (the oracle's run `pm`):
+        // the watchdog off, and the power-on reset flag in `RSTS`.
+        registers[(RSTC / 4) as usize] = 0x102;
+        registers[(RSTS / 4) as usize] = 0x1000;
         Self {
             clock,
-            registers: [0; (SIZE / 4) as usize],
+            registers,
             deadline: None,
             action: None,
         }
@@ -142,6 +147,7 @@ impl Resettable for PowerManager {
     fn reset(&mut self) -> Result<(), DeviceError> {
         let rsts = self.registers[(RSTS / 4) as usize];
         self.registers = [0; (SIZE / 4) as usize];
+        self.registers[(RSTC / 4) as usize] = 0x102;
         self.registers[(RSTS / 4) as usize] = rsts;
         self.deadline = None;
         self.action = None;

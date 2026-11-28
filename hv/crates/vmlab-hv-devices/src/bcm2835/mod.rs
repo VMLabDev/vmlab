@@ -22,6 +22,9 @@ pub mod regfile;
 pub mod rng200;
 pub mod systimer;
 
+#[cfg(test)]
+mod oracle;
+
 /// The value of a 32-bit register as the bytes of an access of any width
 /// at `offset`: a narrower access reads the bytes of the register that it
 /// covers.

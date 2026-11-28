@@ -16,10 +16,10 @@
 //! interrupt is enabled.
 //!
 //! Where the document and QEMU's model (RS6, RS7) differ this model follows
-//! the document, and the replay of the oracle lists each difference: QEMU
-//! reads `LCR`, `MCR`, `MSR`, scratch and baud as 0, keeps no divisor and
-//! keeps the mini UART enabled whatever `AUX_ENABLES` says. The board keeps
-//! those registers, and a mini UART that is not enabled does not answer.
+//! the document: QEMU reads `LCR`, `MCR`, scratch and baud as 0, keeps no
+//! divisor and keeps the mini UART enabled whatever `AUX_ENABLES` says. The
+//! board keeps those registers, and a mini UART that is not enabled does
+//! not answer. The oracle's run reads them at reset only, where both agree.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -108,7 +108,8 @@ impl Aux {
                 u32::from(byte)
             }
             0x04 if dlab => (self.baud >> 8) & 0xff,
-            0x04 => self.ier,
+            // The FIFO enables read 1, as on QEMU (RS6).
+            0x04 => 0xc0 | self.ier,
             0x08 => {
                 // FIFOs on, then the source: 2 a byte, 1 the transmitter.
                 let source = if self.ier & IER_RX != 0 && !self.fifo.is_empty() {
@@ -121,8 +122,8 @@ impl Aux {
             0x0c => self.lcr,
             0x10 => self.mcr,
             0x14 => 0x60 | u32::from(!self.fifo.is_empty()),
-            // Clear to send.
-            0x18 => 0x10,
+            // No modem lines.
+            0x18 => 0,
             0x1c => self.scratch,
             0x20 => self.cntl,
             0x24 => {
