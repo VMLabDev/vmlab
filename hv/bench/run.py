@@ -60,7 +60,7 @@ IDLE_SETTLE = 600.0
 
 def parse_args(argv):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--backend", choices=("qemu", "vmlab-hv", "interpreter", "interpreter-reference", "interpreter-specialized", "jit"), default="qemu")
+    p.add_argument("--backend", choices=("qemu", "vmlab-hv", "interpreter", "interpreter-reference", "interpreter-specialized", "interpreter-block", "jit"), default="qemu")
     p.add_argument("--arch", default="all", help="all, or x86_64,aarch64,riscv64")
     p.add_argument("--vcpus", default=None,
                    help="comma-separated vCPU counts (default: 1,4 TCG, "
@@ -78,8 +78,8 @@ def parse_args(argv):
                         "(no hv-avic), as a nested host such as WSL2 must")
     p.add_argument("--cpus", default=None, help="taskset window override (e.g. 16-19)")
     p.add_argument("--qemu-cpu", default=None,
-                   help="aarch64 qemu: the -cpu model, with optional ,property=value "
-                        "pairs (default max for a template, "
+                   help="aarch64 or riscv64 qemu: the -cpu model, with optional "
+                        ",property=value pairs (default max for a template, "
                         "cortex-a53 for flat-a64); rows of another model are kept "
                         "apart from the default's")
     p.add_argument("--gic", choices=("v2", "v3", "v3-noits"), default=None,
@@ -133,17 +133,22 @@ def make_backend(args, run_dir, arch, smp, pin, overlay, code_fd, vars_fd):
 
 
 def qemu_cpu(args, arch):
-    """The -cpu model of a QEMU TCG VM: `--qemu-cpu` on aarch64, else max."""
-    return (args.qemu_cpu if arch == "aarch64" and args.qemu_cpu
+    """The -cpu model of a QEMU TCG VM: `--qemu-cpu` on aarch64 and riscv64,
+    else max."""
+    return (args.qemu_cpu if arch in ("aarch64", "riscv64") and args.qemu_cpu
             else lib.QEMU_CPU_VM_DEFAULT)
 
 
 def check_qemu_cpu(args, arches):
-    """`--qemu-cpu` is for the aarch64 QEMU rows (3e DESIGN.md P6) only."""
+    """`--qemu-cpu` is for the QEMU rows of one TCG arch: the aarch64 ones
+    (3e DESIGN.md P6), and the riscv64 VM templates, whose baseline 3b card
+    C5 takes on the CPU of 3b DESIGN.md M2 beside `max`."""
     if args.qemu_cpu is None:
         return
-    if args.backend != "qemu" or arches != ["aarch64"]:
-        raise lib.BenchError("--qemu-cpu needs --backend qemu --arch aarch64")
+    if args.backend != "qemu" or arches not in (["aarch64"], ["riscv64"]):
+        raise lib.BenchError("--qemu-cpu needs --backend qemu and --arch aarch64 or riscv64")
+    if arches == ["riscv64"] and args.guest == "flat-rv64gc":
+        raise lib.BenchError("--qemu-cpu is for a riscv64 VM template, not flat-rv64gc")
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*(,[a-z0-9-]+=[a-z0-9]+)*", args.qemu_cpu):
         raise lib.BenchError(f"--qemu-cpu {args.qemu_cpu!r} is not a CPU model name"
                              " with optional ,property=value pairs")
@@ -345,7 +350,7 @@ def run_config(args, arch, smp, pin, version, commit, dirty, host, cores=None):
     if cores is not None:
         env["cores"] = cores
         env["repeat_host_load"] = []
-    if args.backend == "qemu" and arch == "aarch64":
+    if args.backend == "qemu" and arch in ("aarch64", "riscv64"):
         env["qemu_cpu"] = qemu_cpu(args, arch)
     if args.backend == "vmlab-hv" and arch == "aarch64":
         # The JIT of 3e is on unless VMLAB_HV_JIT=0 turns it off (DESIGN.md T1, J8).
@@ -1331,6 +1336,15 @@ def main(argv=None):
         import micro_a64
         commit, dirty = git_commit()
         return micro_a64.run(args, commit, dirty, os.uname().nodename, log)
+    if args.backend == "interpreter-block":
+        # The flat rv64gc images on the run loop of the new core (3b C5).
+        if args.suite == "boot":
+            raise lib.BenchError("--suite boot requires a TCG VM template")
+        if args.qemu_cpu is not None:
+            raise lib.BenchError("--qemu-cpu needs --backend qemu")
+        import micro_rv64
+        commit, dirty = git_commit()
+        return micro_rv64.run(args, commit, dirty, os.uname().nodename, log)
     if args.backend == "jit":
         raise lib.BenchError("the jit backend runs the flat aarch64 images: --arch aarch64")
     if args.backend in ("interpreter", "interpreter-reference", "interpreter-specialized") or (
