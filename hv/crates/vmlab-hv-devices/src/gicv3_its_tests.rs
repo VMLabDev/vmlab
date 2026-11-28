@@ -7,9 +7,9 @@ use parking_lot::Mutex;
 use vm_memory::{Bytes, GuestAddress};
 
 use super::*;
+use crate::IrqLine;
 use crate::gic::CpuLines;
 use crate::gicv3::{Distributor, Redistributors, icc};
-use crate::IrqLine;
 
 const CPUS: usize = 4;
 const MEMORY: u64 = 0x100_0000;
@@ -76,7 +76,10 @@ impl Guest {
         for cpu in 0..CPUS {
             let redistributor = cpu as u64 * 0x2_0000;
             guest.redistributor(redistributor + 0x70, PROPERTIES | 15);
-            guest.redistributor(redistributor + 0x78, PENDING + cpu as u64 * 0x1_0000 | 1 << 62);
+            guest.redistributor(
+                redistributor + 0x78,
+                PENDING + cpu as u64 * 0x1_0000 | 1 << 62,
+            );
             guest.redistributor(redistributor, 1);
             let mut gic = guest.gic.lock();
             gic.system_register(cpu, 1, icc::PMR, Some(0xf0));
@@ -86,7 +89,10 @@ impl Guest {
         // The device table: flat, one 4 KiB page (512 devices), or
         // two-level with the page of devices 0 to 511 at its first entry.
         if indirect {
-            guest.memory.write_obj(1u64 << 63 | 0x3_0000, GuestAddress(DEVICES)).unwrap();
+            guest
+                .memory
+                .write_obj(1u64 << 63 | 0x3_0000, GuestAddress(DEVICES))
+                .unwrap();
             guest.register(0x100, 1 << 63 | 1 << 62 | DEVICES);
         } else {
             guest.register(0x100, 1 << 63 | DEVICES);
@@ -131,11 +137,21 @@ impl Guest {
     }
 
     fn mapd(&mut self, device: u32, itt: u64, valid: bool) {
-        self.command([0x08 | u64::from(device) << 32, 7, u64::from(valid) << 63 | itt, 0]);
+        self.command([
+            0x08 | u64::from(device) << 32,
+            7,
+            u64::from(valid) << 63 | itt,
+            0,
+        ]);
     }
 
     fn mapc(&mut self, collection: u16, cpu: usize) {
-        self.command([0x09, 0, 1 << 63 | (cpu as u64) << 16 | u64::from(collection), 0]);
+        self.command([
+            0x09,
+            0,
+            1 << 63 | (cpu as u64) << 16 | u64::from(collection),
+            0,
+        ]);
     }
 
     fn mapti(&mut self, device: u32, event: u32, intid: u32, collection: u16) {
@@ -204,7 +220,10 @@ fn an_int_reaches_the_cpu_of_its_collection_once() {
     assert!(!guest.irq(3));
     assert_eq!(guest.acknowledge(3), 1023);
     // The running priority dropped with the end of interrupt.
-    assert_eq!(guest.gic.lock().system_register(3, 1, icc::RPR, None), Some(0xff));
+    assert_eq!(
+        guest.gic.lock().system_register(3, 1, icc::RPR, None),
+        Some(0xff)
+    );
 }
 
 #[test]
@@ -346,7 +365,10 @@ fn the_pending_table_is_read_when_lpis_turn_on_and_written_when_they_turn_off() 
     let redistributor = 3 * 0x2_0000;
     guest.redistributor(redistributor, 0);
     let table = PENDING + 3 * 0x1_0000;
-    let byte: u8 = guest.memory.read_obj(GuestAddress(table + 8195 / 8)).unwrap();
+    let byte: u8 = guest
+        .memory
+        .read_obj(GuestAddress(table + 8195 / 8))
+        .unwrap();
     assert_eq!(byte, 1 << (8195 % 8));
     assert!(!guest.gic.lock().lpi_pending(3, 8195));
     // Without PTZ the table is read back.

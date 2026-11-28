@@ -185,8 +185,7 @@ impl Virt {
     /// The devices of the machine that are no PCI function, in the order of
     /// a restore.
     fn devices(&self) -> Vec<&parking_lot::Mutex<dyn Snapshot>> {
-        let mut devices: Vec<&parking_lot::Mutex<dyn Snapshot>> =
-            vec![self.gic.snapshot()];
+        let mut devices: Vec<&parking_lot::Mutex<dyn Snapshot>> = vec![self.gic.snapshot()];
         if let Some(its) = self.gic.its() {
             devices.push(&**its);
         }

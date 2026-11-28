@@ -351,8 +351,7 @@ impl Its {
                 ) else {
                     return;
                 };
-                let entry =
-                    VALID | u64::from(translation.intid) << 8 | u64::from(collection) << 32;
+                let entry = VALID | u64::from(translation.intid) << 8 | u64::from(collection) << 32;
                 self.store(at, entry);
                 self.0.gic.lock().move_lpi(from, to, translation.intid);
             }
@@ -462,8 +461,9 @@ impl Its {
 impl BusDevice for Its {
     fn read(&mut self, offset: u64, data: &mut [u8]) {
         let value = match data.len() {
-            8 if offset & 7 == 0 => self.read_register(offset) & 0xffff_ffff
-                | self.read_register(offset + 4) << 32,
+            8 if offset & 7 == 0 => {
+                self.read_register(offset) & 0xffff_ffff | self.read_register(offset + 4) << 32
+            }
             4 if offset & 3 == 0 => self.read_register(offset) & 0xffff_ffff,
             _ => 0,
         };
