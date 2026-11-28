@@ -366,7 +366,22 @@ class HistoryTests(unittest.TestCase):
                          "cortex-a53")
         self.assertEqual(lib.qemu_cpu(self.record(guest="flat-a64")), "cortex-a53")
         self.assertEqual(lib.qemu_cpu(self.record(backend="vmlab-hv")), "")
-        self.assertEqual(lib.qemu_cpu(self.record(arch="riscv64")), "")
+        self.assertEqual(lib.qemu_cpu(self.record(arch="riscv64")), "max")
+        self.assertEqual(lib.qemu_cpu(self.record(arch="riscv64", guest="flat-rv64gc",
+                                                  env={"qemu": {"cpu": "rv64"}})), "rv64")
+        self.assertEqual(lib.qemu_cpu(self.record(arch="x86_64")), "")
+
+    def test_riscv64_baseline_is_max_not_the_isa_of_m2(self):
+        # 3b C5: the rows on the CPU of M2 are beside the max baseline.
+        lib.append_history("riscv64", self.record(arch="riscv64", median=52.0,
+                                                  recorded="t1"))
+        lib.append_history("riscv64", self.record(arch="riscv64", median=24.0,
+                                                  recorded="t2",
+                                                  env={"qemu_cpu": "rv64,h=off"}))
+        base = lib.latest_baseline(
+            lib.read_history("riscv64"), "riscv64", "debian-13", 1, "boot_to_agent_ready"
+        )
+        self.assertEqual(base["recorded"], "t1")
 
     def test_latest_baseline_none_when_only_hv(self):
         lib.append_history(

@@ -211,8 +211,10 @@ def run_qemu(args, commit, dirty, host, log):
         raise lib.BenchError("qemu micro-benchmarks support riscv64 and one hart")
     if args.repeats < 1:
         raise lib.BenchError("repeats must be positive")
-    pin = lib.pin_cpus(1, args.cpus)
-    log(f"qemu TCG micro-benchmarks: flat-rv64gc, pin={pin}")
+    # The bench's reserved whole core (card #1205), as the rows of the new
+    # core's backend take it (micro_rv64.py, 3b card C5).
+    pin, cores = lib.reserve_cores(1, args.cpus)
+    log(f"qemu TCG micro-benchmarks: flat-rv64gc, pin={pin} chosen={cores['chosen']}")
     if args.dry_run:
         return 0
     subprocess.run(["cargo", "build", "--release", "-p", "vmlab-hv-tcg", "--example", "micro"],
@@ -257,7 +259,8 @@ def run_qemu(args, commit, dirty, host, log):
         samples = []
         raw = []
         noise = {"governor": lib.read_governor(), "loadavg_start": lib.read_loadavg(),
-                 "pin": pin, "memory_max": QEMU_MEMORY_MAX, "host_cpus": os.cpu_count(),
+                 "pin": pin, "cores": cores, "memory_max": QEMU_MEMORY_MAX,
+                 "host_cpus": os.cpu_count(),
                  "coremark_revision": COREMARK_REVISION, "backend_version": qemu_version(),
                  "warmup_excluded": False,
                  "qemu": {"machine": "spike", "cpu": "rv64", "accel": "tcg", "memory": "128M",
