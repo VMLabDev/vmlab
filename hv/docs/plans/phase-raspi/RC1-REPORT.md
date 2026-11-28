@@ -218,8 +218,9 @@ kernel reads and does not act on at EL1.
   Host load: the load average was 8.6 at the start of the before row and
   5.8 at the end of the after row (32 CPUs). Inside the pin 0.5 to 0.9 busy
   CPUs per repeat (the VM), outside it 2.8 to 5.1 of 28. The first repeat of
-  the before row took 64.77 s; it is the first boot after the template was
-  copied in, and the other five repeats lie within 0.71 s of each other.
+  the before row took 64.77 s, the first boot of the session (the cause was
+  not looked into; a cold page cache of the template is likely), and the
+  other five repeats lie within 0.71 s of each other.
   The rows do not move: the `virt` path did not get slower. The change on
   that path is a branch per poll (`release_secondaries` returns at once
   without a spin table), the `CNTFRQ_EL0` write at a CPU start, and
