@@ -452,9 +452,19 @@ fn every_flush_of_the_tlb_empties_the_fast_tlb() {
             (VA >> 12) + 1,
             false,
         ),
-        // A fast entry has no ASID: an ASID that is not the entry's drops
-        // it all the same, which is more than must go.
-        ("TLBI ASIDE1", asm::sys(0x043a, 3), 2 << 48, true),
+        // The fast TLB holds the entries of the ASID of now only (card V6).
+        (
+            "TLBI ASIDE1 of another ASID",
+            asm::sys(0x043a, 3),
+            2 << 48,
+            false,
+        ),
+        (
+            "TLBI ASIDE1 of the ASID of now",
+            asm::sys(0x043a, 3),
+            1 << 48,
+            true,
+        ),
         (
             "TTBR0_EL1 with another ASID",
             asm::msr(asm::reg::TTBR0_EL1, 3),
@@ -482,9 +492,41 @@ fn every_flush_of_the_tlb_empties_the_fast_tlb() {
         tcr & !(1 << 36),
         true,
     ));
-    for (name, operation, argument, flushed) in cases {
+    let mut cases: Vec<_> = cases
+        .into_iter()
+        .map(|(name, operation, argument, flushed)| {
+            (name, operation, argument, flushed, false)
+        })
+        .collect();
+    // A global entry stays across a new address space and a TLBI of the
+    // ASID of now, as in the TLB (card V6), and goes with a TLBI of all.
+    cases.extend([
+        (
+            "TTBR0_EL1 with another ASID, a global entry",
+            asm::msr(asm::reg::TTBR0_EL1, 3),
+            ROOT | 2 << 48,
+            false,
+            true,
+        ),
+        (
+            "TLBI ASIDE1 of the ASID of now, a global entry",
+            asm::sys(0x043a, 3),
+            1 << 48,
+            false,
+            true,
+        ),
+        (
+            "TLBI VMALLE1, a global entry",
+            asm::sys(op::TLBI_VMALLE1, 3),
+            0,
+            true,
+            true,
+        ),
+    ]);
+    for (name, operation, argument, flushed, global) in cases {
         let mut machine = Machine::new(&[ldr(1, 0), operation, asm::ISB, HVC]);
-        machine.map(VA, DATA | AF | NOT_GLOBAL | NO_EXECUTE);
+        let scope = if global { 0 } else { NOT_GLOBAL };
+        machine.map(VA, DATA | AF | scope | NO_EXECUTE);
         machine.cpu.state.set_x(0, VA);
         machine.cpu.state.set_x(3, argument);
         machine.cpu.state.set_pc(CODE);
