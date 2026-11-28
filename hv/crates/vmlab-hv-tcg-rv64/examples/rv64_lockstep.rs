@@ -66,6 +66,7 @@ fn main() {
         match group {
             Group::Integer => boot_encodings(&mut oracle, &path, seed),
             Group::Fp => fp_boot_encodings(&mut oracle, &path, seed),
+            Group::Privileged => privileged_boot_encodings(&mut oracle, &path, seed),
             _ => boot_encodings_memory(&mut oracle, &path, seed),
         }
         return;
@@ -473,6 +474,82 @@ fn fp_boot_encodings(oracle: &mut impl StepCpu, path: &str, seed: u64) {
     }
     println!(
         "boot encodings {path}: {steps} of the FP group, {outside} outside it; {steps} instructions in lockstep, no difference, {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    for (form, count) in &forms {
+        println!("  {form} {count}");
+    }
+}
+
+/// The executed encodings of the template boots that fall in the
+/// privileged group (card C4): every SYSTEM instruction but the accesses of
+/// the FP CSRs (card C3's), each run one step in M, S and U from random
+/// registers and random legal CSRs, with PMP open and `satp` Bare so that
+/// the fetch succeeds, and no interrupt enabled.
+fn privileged_boot_encodings(oracle: &mut impl StepCpu, path: &str, seed: u64) {
+    use vmlab_hv_lockstep::State;
+    use vmlab_hv_tcg_rv64::decode::decode;
+    use vmlab_hv_tcg_rv64::oracle::{PRIVILEGED_CSRS, Rv64, legalized};
+    let text = std::fs::read_to_string(path).expect("read the encodings");
+    let mut rng = stream::Rng::new(seed);
+    let mut forms: BTreeMap<String, u64> = BTreeMap::new();
+    let (mut steps, mut outside, mut encodings) = (0u64, 0u64, 0u64);
+    let started = Instant::now();
+    let at = 0x1000usize;
+    for line in text.lines() {
+        let Ok(word) = u32::from_str_radix(line.trim(), 16) else {
+            continue;
+        };
+        let compressed = word & 3 != 3;
+        let fp_csr = word & 0x7f == 0x73 && (word >> 12) & 3 != 0 && matches!(word >> 20, 1..=3);
+        if (compressed && word as u16 != 0x9002) || (!compressed && word & 0x7f != 0x73) || fp_csr {
+            outside += 1;
+            continue;
+        }
+        encodings += 1;
+        let insn = decode(word as u16, (word >> 16) as u16);
+        *forms.entry(stream::form(&insn)).or_insert(0) += 1;
+        let mut image = vec![0u8; stream::IMAGE];
+        let bytes = if compressed {
+            (word as u16).to_le_bytes().to_vec()
+        } else {
+            word.to_le_bytes().to_vec()
+        };
+        image[at..at + bytes.len()].copy_from_slice(&bytes);
+        let memory = Memory::new(stream::BASE, image).unwrap();
+        for privilege in [3u8, 1, 0] {
+            let mut state = State {
+                pc: stream::BASE + at as u64,
+                privilege,
+                ..State::default()
+            };
+            for r in 1..32 {
+                state.gpr[r] = stream::value(&mut rng);
+            }
+            for &csr in PRIVILEGED_CSRS {
+                state.csrs.insert(csr, stream::value(&mut rng));
+            }
+            // PMP open to S and U through entry 0 alone, `satp` Bare, no
+            // interrupt enabled, MPRV off.
+            state.csrs.insert(0x3a0, 0x1f);
+            state.csrs.insert(0x3a2, 0);
+            state.csrs.insert(0x3b0, (1 << 54) - 1);
+            state.csrs.insert(0x180, rng.below(0x10000) << 44);
+            state.csrs.insert(0x304, 0);
+            let status = state.csrs[&0x300] & !(1 << 17);
+            state.csrs.insert(0x300, status);
+            state.csrs.insert(0x100, status);
+            let state = legalized(&state);
+            let mut core = Rv64::new(memory.clone());
+            if let Err(error) = vmlab_hv_lockstep::run(&mut core, oracle, &state, &memory, 1) {
+                eprintln!("boot encoding {word:08x} at privilege {privilege}: {error}");
+                std::process::exit(1);
+            }
+            steps += 1;
+        }
+    }
+    println!(
+        "boot encodings {path}: {encodings} of the privileged group, {outside} outside it; {steps} steps in lockstep (M, S and U each), no difference, {:.1} s",
         started.elapsed().as_secs_f64()
     );
     for (form, count) in &forms {
