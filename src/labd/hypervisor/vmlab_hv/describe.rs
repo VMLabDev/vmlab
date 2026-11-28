@@ -149,6 +149,7 @@ pub(crate) fn container(
             kernel: paths.kernel.clone(),
             initrd: Some(paths.initrd.clone()),
             cmdline: kernel_cmdline(&resolved.arch),
+            dtb: None,
         },
         // vda then vdb: the order `vmlab.root=`/`vmlab.scratch=` name.
         disks: vec![
@@ -1118,6 +1119,7 @@ mod tests {
             kernel,
             initrd,
             cmdline,
+            ..
         } = &d.boot
         else {
             panic!("a container boots its kernel: {:?}", d.boot)

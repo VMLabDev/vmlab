@@ -1,0 +1,333 @@
+//! The Pi 4B machine without host assets: small kernels, written here as
+//! words with the header of an arm64 image, booted with a device tree file
+//! as RF8 boots one.
+
+use std::path::Path;
+
+use vmlab_hv_proto::control::ShutdownReason;
+use vmlab_hv_proto::machine::{Boot, MachineDescription};
+use vmlab_hv_tcg_aarch64::oracle::asm;
+
+use super::map;
+use crate::factory::NoDevices;
+use crate::vm::ExitReason;
+
+const OFF: ExitReason = ExitReason::Shutdown(ShutdownReason::GuestShutdown);
+const PASSWORD: u64 = 0x5a00_0000;
+/// Free RAM for the test's own data.
+const DATA: u64 = 0x0400_0000;
+const SEV: u32 = 0xd503_209f;
+const WFE: u32 = 0xd503_205f;
+const MIDR_EL1: u16 = 0xc000;
+const CURRENT_EL: u16 = 0xc212;
+const CNTFRQ_EL0: u16 = 0xdf00;
+
+fn strb(rt: u32, rn: u32) -> u32 {
+    0x3900_0000 | rn << 5 | rt
+}
+
+fn ldr32(rt: u32, rn: u32) -> u32 {
+    0xb940_0000 | rn << 5 | rt
+}
+
+fn str32(rt: u32, rn: u32) -> u32 {
+    0xb900_0000 | rn << 5 | rt
+}
+
+fn str64(rt: u32, rn: u32) -> u32 {
+    0xf900_0000 | rn << 5 | rt
+}
+
+/// `CBZ Xt` to an offset in instructions.
+fn cbz(rt: u32, offset: i32) -> u32 {
+    0xb400_0000 | (offset as u32 & 0x7_ffff) << 5 | rt
+}
+
+/// A kernel: the arm64 image header, then code at offset 0x40.
+#[derive(Default)]
+struct Program {
+    words: Vec<u32>,
+    failures: Vec<usize>,
+}
+
+impl Program {
+    fn new() -> Self {
+        let mut words = vec![asm::b(16), asm::NOP, 0, 0, 0x10_0000, 0, 0, 0];
+        words.extend([0; 6]);
+        words.extend([0x644d_5241, 0]);
+        Self {
+            words,
+            failures: Vec::new(),
+        }
+    }
+
+    /// The address of the next word, as the machine loads the kernel.
+    fn here(&self) -> u64 {
+        map::KERNEL + 4 * self.words.len() as u64
+    }
+
+    fn push(&mut self, words: impl IntoIterator<Item = u32>) -> &mut Self {
+        self.words.extend(words);
+        self
+    }
+
+    /// Write `text` to the PL011. X1 and X2 are used.
+    fn print(&mut self, text: &str) -> &mut Self {
+        self.push(asm::load(1, map::UART0));
+        for byte in text.bytes() {
+            self.push([asm::movz(2, u16::from(byte), 0), strb(2, 1)]);
+        }
+        self
+    }
+
+    /// Write the 32-bit `value` at `address`. X3 and X4 are used.
+    fn store(&mut self, address: u64, value: u64) -> &mut Self {
+        self.push(asm::load(3, address));
+        self.push(asm::load(4, value));
+        self.push([str32(4, 3)])
+    }
+
+    /// Read the 32-bit word at `address` into X`rt`. X3 is used.
+    fn load(&mut self, rt: u32, address: u64) -> &mut Self {
+        self.push(asm::load(3, address));
+        self.push([ldr32(rt, 3)])
+    }
+
+    /// Go to the failure exit unless X`rt` is `value`. X9 is used.
+    fn expect(&mut self, rt: u32, value: u64) -> &mut Self {
+        self.push(asm::load(9, value));
+        self.push([asm::eor(rt, rt, 9)]);
+        self.failures.push(self.words.len());
+        self.push([0]);
+        self
+    }
+
+    /// End the machine through the power manager: a halt (partition 63)
+    /// is a power-off, else a reset.
+    fn power(&mut self, halt: bool) -> &mut Self {
+        if halt {
+            self.store(map::PM + 0x20, PASSWORD | 0x555);
+        }
+        self.store(map::PM + 0x24, PASSWORD | 10);
+        self.store(map::PM + 0x1c, PASSWORD | 0x20);
+        let at = self.words.len() as i32;
+        self.push([WFE, asm::b(at - self.words.len() as i32 - 1)])
+    }
+
+    fn finish(mut self) -> Vec<u32> {
+        self.power(true);
+        let failure = self.words.len();
+        self.print("!");
+        self.power(true);
+        for at in std::mem::take(&mut self.failures) {
+            let rt = self.words[at - 1] & 31;
+            self.words[at] = asm::cbnz(rt, (failure - at) as i32);
+        }
+        self.words
+    }
+}
+
+fn description(dir: &Path, vcpus: u32, memory_mib: u64, words: &[u32]) -> MachineDescription {
+    let kernel = dir.join("kernel8.img");
+    std::fs::write(&kernel, asm::bytes(words)).unwrap();
+    let dtb = dir.join("tree.dtb");
+    // The machine reads only the magic of the tree: the kernel parses it.
+    std::fs::write(&dtb, [0xd0, 0x0d, 0xfe, 0xed, 0, 0, 0, 0x40]).unwrap();
+    serde_json::from_value(serde_json::json!({
+        "name": "pi", "arch": "aarch64", "accel": "tcg", "machine": {"raspi": "pi4b"},
+        "vcpus": vcpus, "memory_mib": memory_mib,
+        "boot": {"kind": "kernel", "kernel": kernel, "initrd": null, "cmdline": "",
+                 "dtb": dtb},
+        "disks": [], "nics": [], "ports": [],
+        "serial_log": dir.join("serial.log"),
+    }))
+    .unwrap()
+}
+
+/// Run the machine to its end: why it ended, and its serial log.
+fn run(desc: &MachineDescription) -> (ExitReason, String) {
+    let vm = crate::build(desc, &NoDevices, false).unwrap();
+    let reason = vm.wait();
+    let log = std::fs::read(&desc.serial_log).unwrap();
+    (reason, String::from_utf8_lossy(&log).into_owned())
+}
+
+#[test]
+fn the_kernel_starts_at_el1_on_a_cortex_a72_with_the_tree_in_x0() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::new();
+    program.push([asm::add(19, 0, 0)]);
+    program.expect(19, map::DTB);
+    program.push(asm::load(19, map::DTB));
+    program.push([ldr32(5, 19)]);
+    program.expect(5, 0xedfe_0dd0);
+    program.push([asm::mrs(5, CURRENT_EL)]);
+    program.expect(5, 4);
+    program.push([asm::mrs(5, MIDR_EL1)]);
+    program.expect(5, 0x410f_d083);
+    program.push([asm::mrs(5, CNTFRQ_EL0)]);
+    program.expect(5, super::COUNTER_FREQUENCY);
+    // A peripheral that the machine does not model reads 0 (T3): the
+    // DWC2 of the USB-C port.
+    program.load(5, 0xfe98_0040);
+    program.expect(5, 0);
+    program.print("pi4b\n");
+    let desc = description(dir.path(), 1, 1024, &program.finish());
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "pi4b\n");
+    assert_eq!(reason, OFF);
+}
+
+#[test]
+fn the_mailbox_answers_the_board_revision_through_guest_ram() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::new();
+    // A buffer of one tag: GET_BOARD_REVISION.
+    for (index, word) in [32u64, 0, 0x0001_0002, 4, 0, 0, 0, 0].iter().enumerate() {
+        program.store(DATA + 4 * index as u64, *word);
+    }
+    let message = 0xc000_0000 | DATA | 8;
+    program.load(5, map::MAILBOX + 0x38);
+    program.expect(5, 0x4000_0000);
+    program.store(map::MAILBOX + 0x20, message);
+    program.load(5, map::MAILBOX + 0x18);
+    program.expect(5, 0);
+    program.load(5, map::MAILBOX);
+    program.expect(5, message);
+    program.load(5, map::MAILBOX + 0x18);
+    program.expect(5, 0x4000_0000);
+    program.load(5, DATA + 4);
+    program.expect(5, 0x8000_0000);
+    program.load(5, DATA + 16);
+    program.expect(5, 0x8000_0004);
+    // A Pi 4B 1.5 with 2 GiB, Sony UK.
+    program.load(5, DATA + 20);
+    program.expect(5, 0x00b0_3115);
+    program.print("mailbox\n");
+    let desc = description(dir.path(), 1, 2048, &program.finish());
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "mailbox\n");
+    assert_eq!(reason, OFF);
+}
+
+#[test]
+fn a_secondary_cpu_leaves_the_stub_at_its_release_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::new();
+    // CPU 2's entry, put in its release address; CPU 1 stays in the stub.
+    let entry_load = program.words.len();
+    program.push(asm::load(5, 0));
+    program.push(asm::load(6, map::RELEASE + 16));
+    program.push([str64(5, 6), SEV]);
+    // Wait for CPU 2's flag.
+    program.push(asm::load(6, DATA));
+    let wait = program.words.len();
+    program.push([ldr32(7, 6)]);
+    program.push([cbz(7, wait as i32 - program.words.len() as i32)]);
+    program.print("cpu0\n");
+    let mut words = program.finish();
+    // CPU 2: X0 and X1 are 0, then print and raise the flag.
+    let entry = map::KERNEL + 4 * words.len() as u64;
+    words[entry_load..entry_load + 4].copy_from_slice(&asm::load(5, entry));
+    let mut secondary = Program {
+        words: Vec::new(),
+        failures: Vec::new(),
+    };
+    secondary.push([asm::add(20, 0, 0)]);
+    secondary.expect(20, 0);
+    secondary.push([asm::add(20, 1, 0)]);
+    secondary.expect(20, 0);
+    secondary.print("cpu2\n");
+    secondary.store(DATA, 1);
+    let at = secondary.words.len() as i32;
+    secondary.push([WFE, asm::b(at - secondary.words.len() as i32 - 1)]);
+    let base = words.len();
+    let failure = secondary.words.len();
+    secondary.print("?");
+    let at = secondary.words.len() as i32;
+    secondary.push([WFE, asm::b(at - secondary.words.len() as i32 - 1)]);
+    for at in std::mem::take(&mut secondary.failures) {
+        let rt = secondary.words[at - 1] & 31;
+        secondary.words[at] = asm::cbnz(rt, (failure - at) as i32);
+    }
+    words.extend(&secondary.words);
+    assert_eq!(map::KERNEL + 4 * base as u64, entry);
+    let desc = description(dir.path(), 4, 1024, &words);
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "cpu2\ncpu0\n");
+    assert_eq!(reason, OFF);
+}
+
+#[test]
+fn a_reset_through_the_power_manager_boots_the_machine_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::new();
+    // RAM keeps its contents across the reset: the second boot finds the
+    // mark of the first.
+    program.load(5, DATA);
+    let branch = program.words.len();
+    program.push([0]);
+    program.print("first\n");
+    program.store(DATA, 1);
+    program.power(false);
+    let second = program.words.len();
+    program.words[branch] = asm::cbnz(5, (second - branch) as i32);
+    program.print("second\n");
+    let desc = description(dir.path(), 1, 1024, &program.finish());
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "first\nsecond\n");
+    assert_eq!(reason, OFF);
+}
+
+#[test]
+fn what_a_pi_4b_does_not_have_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let words = Program::new().finish();
+    let refused = |desc: &MachineDescription| {
+        crate::build(desc, &NoDevices, true)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    };
+    let desc = description(dir.path(), 1, 3072, &words);
+    assert!(refused(&desc).contains("no size of a Pi 4B"), "{}", refused(&desc));
+    let desc = description(dir.path(), 5, 1024, &words);
+    assert!(refused(&desc).contains("1 to 4 vCPUs"));
+    let mut desc = description(dir.path(), 1, 1024, &words);
+    if let Boot::Kernel { dtb, .. } = &mut desc.boot {
+        *dtb = None;
+    }
+    assert!(refused(&desc).contains("needs `dtb`"));
+    let mut desc = description(dir.path(), 1, 1024, &words);
+    if let Boot::Kernel { cmdline, .. } = &mut desc.boot {
+        *cmdline = "console=ttyAMA0".into();
+    }
+    assert!(refused(&desc).contains("loads the tree as it is"));
+    // A 32-bit kernel.
+    let mut desc = description(dir.path(), 1, 1024, &words);
+    std::fs::write(dir.path().join("kernel8.img"), [0u8; 256]).unwrap();
+    assert!(refused(&desc).contains("no arm64 image"));
+    // A dtb on another machine.
+    desc.machine = vmlab_hv_proto::machine::Machine::Virt;
+    desc.memory_mib = 64;
+    assert!(refused(&desc).contains("takes no dtb"));
+}
+
+#[test]
+fn a_gzip_kernel_is_unpacked() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::new();
+    program.print("gzip\n");
+    let desc = description(dir.path(), 1, 1024, &program.finish());
+    let Boot::Kernel { kernel, .. } = &desc.boot else {
+        unreachable!()
+    };
+    let raw = std::fs::read(kernel).unwrap();
+    let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    packed.write_all(&raw).unwrap();
+    std::fs::write(kernel, packed.finish().unwrap()).unwrap();
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "gzip\n");
+    assert_eq!(reason, OFF);
+}

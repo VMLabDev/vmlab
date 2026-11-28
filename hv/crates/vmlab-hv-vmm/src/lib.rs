@@ -37,6 +37,7 @@ pub mod snapshot;
 pub mod vcpu;
 mod vdisplay;
 mod vfio;
+pub mod raspi;
 pub mod virt;
 pub mod vm;
 

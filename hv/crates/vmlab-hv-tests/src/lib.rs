@@ -504,6 +504,7 @@ pub fn launch(spec: &MachineSpec, assets: &Assets) -> Guest {
                 CMDLINE
             }
             .to_string(),
+            dtb: None,
         },
         disks: vec![
             Disk {

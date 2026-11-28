@@ -119,6 +119,7 @@ fn kernel(dir: &Path, words: &[u32]) -> Boot {
         kernel: path,
         initrd: None,
         cmdline: "test".into(),
+        dtb: None,
     }
 }
 
@@ -391,6 +392,7 @@ fn a_description_that_is_not_a_virt_machine_is_refused_by_name() {
                 kernel: dir.path().join("none"),
                 initrd: None,
                 cmdline: String::new(),
+                dtb: None,
             }
         },
         "does not exist",
@@ -851,6 +853,7 @@ fn a_zboot_kernel_is_unpacked_and_boots() {
         kernel: path.clone(),
         initrd: None,
         cmdline: String::new(),
+        dtb: None,
     };
     let (reason, log) = run(&description(dir.path(), 1, boot));
     assert_eq!(log, "z\n");
@@ -862,6 +865,7 @@ fn a_zboot_kernel_is_unpacked_and_boots() {
         kernel: path,
         initrd: None,
         cmdline: String::new(),
+        dtb: None,
     };
     let error = crate::build(&description(dir.path(), 1, boot), &NoDevices, true)
         .err()

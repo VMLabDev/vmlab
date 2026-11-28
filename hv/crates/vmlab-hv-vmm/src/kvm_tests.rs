@@ -1064,6 +1064,7 @@ fn real_kernel_boots_and_resets() {
             kernel: KERNEL.into(),
             initrd: None,
             cmdline: "console=ttyS0 panic=-1 reboot=t".into(),
+            dtb: None,
         },
         disks: vec![],
         nics: vec![],

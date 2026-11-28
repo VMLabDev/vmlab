@@ -1,0 +1,51 @@
+//! The peripherals of the Broadcom SoCs of the Raspberry Pi boards (phase
+//! raspi, `hv/docs/plans/phase-raspi/DESIGN.md`, RD1 and RD2): the system
+//! timer, the VideoCore mailbox with its property channel, the power
+//! manager and its watchdog, the aux block with the mini UART, the RNG200 of
+//! the BCM2711, and the register files of tier T2.
+//!
+//! Sources read (DESIGN.md "Sources"): RS1, the public "BCM2835 ARM
+//! Peripherals" and "BCM2711 ARM Peripherals" documents; RS3, the device
+//! tree `bcm2711-rpi-4-b.dtb` of `raspberrypi/firmware` and the wiki of the
+//! mailbox property interface; RS6, a running QEMU 11.1.3 `raspi4b`
+//! through qtest (`docs/hwref/raspi4b-devices-oracle.json`, recorded by
+//! `scripts/raspi-devices-oracle.py`); RS7, QEMU's `hw/char/bcm2835_aux.c`,
+//! `hw/misc/bcm2835_mbox.c`, `hw/misc/bcm2835_powermgt.c` and
+//! `hw/timer/bcm2835_systmr.c`, read to settle behaviour and not copied.
+//! Each file names where it follows QEMU and where the documents.
+
+pub mod aux;
+pub mod mailbox;
+pub mod pm;
+pub mod property;
+pub mod regfile;
+pub mod rng200;
+pub mod systimer;
+
+/// The value of a 32-bit register as the bytes of an access of any width
+/// at `offset`: a narrower access reads the bytes of the register that it
+/// covers.
+pub(crate) fn put(offset: u64, value: u32, data: &mut [u8]) {
+    let bytes = value.to_le_bytes();
+    let start = (offset & 3) as usize;
+    for (index, byte) in data.iter_mut().enumerate() {
+        *byte = bytes.get(start + index).copied().unwrap_or(0);
+    }
+}
+
+/// The 32-bit value of a write of any width. A narrower write puts its
+/// bytes at their place and zero elsewhere.
+pub(crate) fn take(offset: u64, data: &[u8]) -> u32 {
+    let mut bytes = [0u8; 4];
+    let start = (offset & 3) as usize;
+    for (index, byte) in data.iter().enumerate() {
+        if let Some(slot) = bytes.get_mut(start + index) {
+            *slot = *byte;
+        }
+    }
+    u32::from_le_bytes(bytes)
+}
+
+/// The password that the power manager and the clock manager want in the
+/// top byte of every write.
+pub const PASSWORD: u32 = 0x5a00_0000;

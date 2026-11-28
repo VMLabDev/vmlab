@@ -237,6 +237,7 @@ fn sample_machine() -> MachineDescription {
             kernel: PathBuf::from("/boot/vmlinuz"),
             initrd: Some(PathBuf::from("/boot/initramfs")),
             cmdline: "console=ttyS0 quiet".to_owned(),
+            dtb: None,
         },
         disks: vec![
             Disk {

@@ -1079,6 +1079,33 @@ pub const QEMU_DIFFERENCES: &[Difference] = &[
     },
 ];
 
+/// The cache geometry of QEMU's `cortex-a72` (`tests/qemu-cortex-a72-sysregs.txt`).
+const CCSIDR_A72: [u64; 16] = {
+    let mut values = [0; 16];
+    values[0] = 0x700f_e01a;
+    values[1] = 0x201f_e012;
+    values[2] = 0x707f_e07a;
+    values
+};
+
+/// The Cortex-A72 of the Raspberry Pi 4B (phase raspi RK1, RK2): the
+/// identity that QEMU's `cortex-a72` reports (`MIDR_EL1`, `REVIDR_EL1`,
+/// `CTR_EL0`, the cache geometry, and 44 bits of physical address in
+/// `ID_AA64MMFR0_EL1`, measured with `just tcg-a64-sysprobe` into
+/// `tests/qemu-cortex-a72-sysregs.txt`), and the features of the 3d CPU,
+/// which are an A72's but for what the emulator leaves out: EL2, EL3,
+/// AArch32, the PMU, the 64K granule and big-endian data. The A72 is
+/// Armv8.0-A with the same CRC32 and cryptography as the A53 (RK3).
+pub static CORTEX_A72: CpuModel = CpuModel {
+    name: "cortex-a72",
+    resets: &[
+        ("MIDR_EL1", 0x410f_d083),
+        ("ID_AA64MMFR0_EL1", 0x0f00_0024),
+        ("CTR_EL0", 0x8444_c004),
+    ],
+    ccsidr: CCSIDR_A72,
+};
+
 /// QEMU's `cortex-a53` as a CPU model: the 3d CPU with the ID values of the
 /// allow-list put back. The lockstep runs our core as this CPU, so that an
 /// `MRS` of an ID register agrees with the leader.

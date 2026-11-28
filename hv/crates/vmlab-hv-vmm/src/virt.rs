@@ -109,18 +109,21 @@ const BOOT_DATA_OFFSET: u64 = 128 << 20;
 const MIN_RAM_MIB: u64 = 64;
 
 /// The time of the machine: it stands still while the machine is paused.
-struct MachineClock {
+pub(crate) struct MachineClock {
     state: Mutex<(bool, u64, Instant)>,
+    /// The counts of the system counter in a second.
+    frequency: u64,
 }
 
 impl MachineClock {
-    fn new() -> Self {
+    pub(crate) fn new(frequency: u64) -> Self {
         Self {
             state: Mutex::new((false, 0, Instant::now())),
+            frequency,
         }
     }
 
-    fn now_ns(&self) -> u64 {
+    pub(crate) fn now_ns(&self) -> u64 {
         let (running, base, origin) = *self.state.lock();
         if running {
             base.saturating_add(origin.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64)
@@ -152,8 +155,8 @@ impl MachineClock {
     }
 
     /// The system counter.
-    fn count(&self) -> u64 {
-        (u128::from(self.now_ns()) * u128::from(COUNTER_FREQUENCY) / 1_000_000_000) as u64
+    pub(crate) fn count(&self) -> u64 {
+        (u128::from(self.now_ns()) * u128::from(self.frequency) / 1_000_000_000) as u64
     }
 }
 
@@ -165,7 +168,7 @@ impl pl031::Clock for MachineClock {
 
 /// Every byte to each of the writers: the serial log, and the socket of
 /// the console.
-struct Tee(Vec<Box<dyn std::io::Write + Send>>);
+pub(crate) struct Tee(pub(crate) Vec<Box<dyn std::io::Write + Send>>);
 
 impl std::io::Write for Tee {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -194,7 +197,7 @@ impl std::io::Write for Tee {
 /// An interrupt line whose far end is made after its near end: the GIC is
 /// on the bus before the CPUs exist.
 #[derive(Default)]
-struct LateLine(OnceLock<Arc<dyn IrqLine>>);
+pub(crate) struct LateLine(pub(crate) OnceLock<Arc<dyn IrqLine>>);
 
 impl IrqLine for LateLine {
     fn set_level(&self, high: bool) {
@@ -233,8 +236,8 @@ impl BusDevice for EmptyTransports {
 /// identity and what a guest can write of it are what QEMU's `virt` shows
 /// over qtest: the command bits 0x507, the cache line size and the
 /// interrupt line.
-struct HostBridge {
-    registers: [u32; 16],
+pub(crate) struct HostBridge {
+    pub(crate) registers: [u32; 16],
 }
 
 impl HostBridge {
@@ -289,13 +292,24 @@ impl Resettable for HostBridge {
 }
 
 /// What the machine puts into RAM at power-on and at each reset.
-struct Images {
+pub(crate) struct Images {
     /// (address, bytes): the device tree, and the kernel and the initial
     /// RAM disk of a boot without firmware.
-    loads: Vec<(u64, Vec<u8>)>,
+    pub(crate) loads: Vec<(u64, Vec<u8>)>,
     /// Where the first CPU starts, and what it finds in X0.
-    entry: u64,
-    x0: u64,
+    pub(crate) entry: u64,
+    pub(crate) x0: u64,
+    /// Where the other CPUs wait at power-on, when they do not start off:
+    /// the spin table of a Raspberry Pi (phase raspi, RK6).
+    pub(crate) secondary: Option<Secondary>,
+}
+
+/// The other CPUs of a machine whose firmware leaves them in a loop of its
+/// own: each starts at `entry` with X1 at its release address.
+pub(crate) struct Secondary {
+    pub(crate) entry: u64,
+    /// The release address of each CPU, by its number.
+    pub(crate) release: Vec<u64>,
 }
 
 /// What a caller may replace in a machine: the boot lockstep runs our
@@ -340,31 +354,35 @@ impl Assembled {
     }
 }
 
-/// The `virt` half of a machine: what `VmShared` asks it for.
+/// The emulated aarch64 half of a machine: what `VmShared` asks it for.
+/// The `virt` machine fills every part. A Raspberry Pi (`raspi.rs`) has no
+/// RTC, GED, fw_cfg or PCI bridge, and brings its own peripherals.
 pub struct Virt {
-    vcpus: Vec<Arc<Mutex<EmulatedVcpu>>>,
+    pub(crate) vcpus: Vec<Arc<Mutex<EmulatedVcpu>>>,
     /// For each CPU, whether it is on.
-    powered: Mutex<Vec<bool>>,
-    clock: Arc<MachineClock>,
-    gic: Arc<Mutex<Gic>>,
-    ged: Arc<Mutex<ged::Ged>>,
-    rtc: Arc<Mutex<Pl031>>,
-    uart: Arc<Mutex<Pl011>>,
+    pub(crate) powered: Mutex<Vec<bool>>,
+    pub(crate) clock: Arc<MachineClock>,
+    pub(crate) gic: Arc<Mutex<Gic>>,
+    pub(crate) ged: Option<Arc<Mutex<ged::Ged>>>,
+    pub(crate) rtc: Option<Arc<Mutex<Pl031>>>,
+    pub(crate) uart: Arc<Mutex<Pl011>>,
     /// The host end of the PL011 as a socket, when the machine has one.
-    console: Option<HostSocket>,
-    fw_cfg: Arc<Mutex<FwCfgMmio>>,
+    pub(crate) console: Option<HostSocket>,
+    pub(crate) fw_cfg: Option<Arc<Mutex<FwCfgMmio>>>,
     /// The bank of the firmware variables.
-    flash: Option<Arc<Mutex<CfiFlash>>>,
-    bridge: Arc<Mutex<HostBridge>>,
-    functions: Vec<Arc<Mutex<dyn PciSnapshot>>>,
+    pub(crate) flash: Option<Arc<Mutex<CfiFlash>>>,
+    pub(crate) bridge: Option<Arc<Mutex<HostBridge>>>,
+    pub(crate) functions: Vec<Arc<Mutex<dyn PciSnapshot>>>,
     /// The BARs of the PCI root at power-on.
-    bars: Vec<(u8, Vec<(u64, bool)>)>,
-    images: Images,
+    pub(crate) bars: Vec<(u8, Vec<(u64, bool)>)>,
+    pub(crate) images: Images,
     /// The sound card, which the poll advances by the time of the machine.
-    audio: Option<Arc<Mutex<dyn vmlab_hv_devices::audio::AudioClock>>>,
+    pub(crate) audio: Option<Arc<Mutex<dyn vmlab_hv_devices::audio::AudioClock>>>,
     /// The time of the machine at the last advance of the sound card.
-    audio_ns: Mutex<Option<u64>>,
-    model: &'static CpuModel,
+    pub(crate) audio_ns: Mutex<Option<u64>>,
+    pub(crate) model: &'static CpuModel,
+    /// The peripherals of a Raspberry Pi board. Such a machine has no PSCI.
+    pub(crate) raspi: Option<crate::raspi::Peripherals>,
 }
 
 fn invalid(message: impl Into<String>) -> VmmError {
@@ -506,7 +524,15 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         ));
     }
     let image = match &desc.boot {
-        Boot::Kernel { kernel, initrd, .. } => {
+        Boot::Kernel {
+            kernel,
+            initrd,
+            dtb,
+            ..
+        } => {
+            if dtb.is_some() {
+                return Err(invalid("a virt kernel boot takes no dtb: the machine makes its tree"));
+            }
             if !desc.fw_cfg.is_empty() {
                 return Err(invalid("fw_cfg files require firmware boot"));
             }
@@ -633,6 +659,7 @@ fn images(desc: &MachineDescription, dtb: Option<Vec<u8>>) -> Result<Images, Vmm
         kernel,
         initrd,
         cmdline,
+        ..
     } = &desc.boot
     else {
         // The firmware finds the tree at the base of RAM.
@@ -641,6 +668,7 @@ fn images(desc: &MachineDescription, dtb: Option<Vec<u8>>) -> Result<Images, Vmm
             loads: vec![(map::RAM_BASE, dtb)],
             entry: map::FLASH_BASE,
             x0: 0,
+            secondary: None,
         });
     };
     let kernel = unpack_zboot(read_image(kernel, "kernel", ram_size)?, ram_size)?;
@@ -668,6 +696,7 @@ fn images(desc: &MachineDescription, dtb: Option<Vec<u8>>) -> Result<Images, Vmm
         loads,
         entry: kernel_at,
         x0: next,
+        secondary: None,
     })
 }
 
@@ -795,7 +824,7 @@ pub fn assemble(
     )));
     on_bus(map::UART_BASE, pl011::SIZE, uart.clone())?;
 
-    let clock = Arc::new(MachineClock::new());
+    let clock = Arc::new(MachineClock::new(COUNTER_FREQUENCY));
     let rtc = Arc::new(Mutex::new(Pl031::new(
         "pl031",
         crate::clock::rtc_base(desc.rtc_base.as_deref())? as u32,
@@ -1165,19 +1194,20 @@ pub fn assemble(
         powered: Mutex::new(vec![false; cpus]),
         clock,
         gic,
-        ged,
-        rtc,
+        ged: Some(ged),
+        rtc: Some(rtc),
         uart,
         console,
-        fw_cfg,
+        fw_cfg: Some(fw_cfg),
         flash,
-        bridge,
+        bridge: Some(bridge),
         functions,
         bars,
         images,
         audio,
         audio_ns: Mutex::new(None),
         model: model.unwrap_or(&vmlab_hv_tcg_aarch64::sysreg::V8_0),
+        raspi: None,
     });
     virt.power_on(&ram)?;
     shared
@@ -1231,7 +1261,7 @@ impl Virt {
     /// Put the RAM contents of the boot in place, the first CPU at its
     /// entry and every other CPU off. The threads of the vCPUs are parked,
     /// or do not run yet.
-    fn power_on(&self, ram: &GuestRam) -> Result<(), VmmError> {
+    pub(crate) fn power_on(&self, ram: &GuestRam) -> Result<(), VmmError> {
         for (address, bytes) in &self.images.loads {
             ram.mem
                 .write_slice(bytes, GuestAddress(*address))
@@ -1239,13 +1269,17 @@ impl Virt {
         }
         let mut powered = self.powered.lock();
         for (id, vcpu) in self.vcpus.iter().enumerate() {
-            let (entry, x0) = if id == 0 {
-                (self.images.entry, self.images.x0)
-            } else {
-                (0, 0)
+            let state = match (id, &self.images.secondary) {
+                (0, _) => self.start_state(id, self.images.entry, self.images.x0),
+                (_, Some(secondary)) => {
+                    let mut state = self.start_state(id, secondary.entry, 0);
+                    state.set_x(1, secondary.release.get(id).copied().unwrap_or(0));
+                    state
+                }
+                (_, None) => self.start_state(id, 0, 0),
             };
-            vcpu.lock().reset(self.start_state(id, entry, x0));
-            powered[id] = id == 0;
+            vcpu.lock().reset(state);
+            powered[id] = id == 0 || self.images.secondary.is_some();
         }
         Ok(())
     }
@@ -1260,13 +1294,24 @@ impl Virt {
         let device = |e: vmlab_hv_devices::DeviceError| e.to_string();
         self.gic.lock().reset().map_err(device)?;
         self.uart.lock().reset().map_err(device)?;
-        self.rtc.lock().reset().map_err(device)?;
-        self.ged.lock().reset().map_err(device)?;
-        self.fw_cfg.lock().rewind();
+        if let Some(rtc) = &self.rtc {
+            rtc.lock().reset().map_err(device)?;
+        }
+        if let Some(ged) = &self.ged {
+            ged.lock().reset().map_err(device)?;
+        }
+        if let Some(fw_cfg) = &self.fw_cfg {
+            fw_cfg.lock().rewind();
+        }
         if let Some(flash) = &self.flash {
             flash.lock().reset().map_err(device)?;
         }
-        self.bridge.lock().reset().map_err(device)?;
+        if let Some(bridge) = &self.bridge {
+            bridge.lock().reset().map_err(device)?;
+        }
+        if let Some(raspi) = &self.raspi {
+            raspi.reset()?;
+        }
         for function in &self.functions {
             function.lock().reset().map_err(device)?;
         }
@@ -1310,8 +1355,19 @@ impl Virt {
     }
 
     /// What the events thread of the machine does each millisecond.
-    pub(crate) fn poll(&self) -> Result<(), String> {
-        self.rtc.lock().tick();
+    pub(crate) fn poll(&self, shared: &VmShared) -> Result<(), String> {
+        if let Some(rtc) = &self.rtc {
+            rtc.lock().tick();
+        }
+        if let Some(raspi) = &self.raspi {
+            match raspi.poll() {
+                Some(vmlab_hv_devices::bcm2835::pm::Action::Reset) => shared.request_reset(),
+                Some(vmlab_hv_devices::bcm2835::pm::Action::PowerOff) => {
+                    shared.request_exit(ExitReason::Shutdown(ShutdownReason::GuestShutdown))
+                }
+                None => {}
+            }
+        }
         self.advance_audio();
         if let Some(console) = &self.console {
             // What the receive FIFO has room for. The rest waits in the
@@ -1338,9 +1394,13 @@ impl Virt {
         }
     }
 
-    /// Press the power button: the guest hears of it through the GED.
+    /// Press the power button: the guest hears of it through the GED. A
+    /// Raspberry Pi has no power button.
     pub(crate) fn power_button(&self) {
-        self.ged.lock().power_down();
+        match &self.ged {
+            Some(ged) => ged.lock().power_down(),
+            None => log::warn!("vmlab-hv: this machine has no power button"),
+        }
     }
 
     /// The offset of `address` in the I/O port window of the PCI host.
@@ -1371,7 +1431,11 @@ impl Virt {
             return true;
         }
         data.fill(0);
-        false
+        // A peripheral of a Raspberry Pi that is not modelled (tier T3)
+        // reads 0.
+        self.raspi
+            .as_ref()
+            .is_some_and(|raspi| raspi.absent(address, false))
     }
 
     pub(crate) fn mmio_write(&self, shared: &VmShared, address: u64, data: &[u8]) -> bool {
@@ -1387,7 +1451,9 @@ impl Virt {
             shared.mmio_bus().write(address, data);
             return true;
         }
-        false
+        self.raspi
+            .as_ref()
+            .is_some_and(|raspi| raspi.absent(address, true))
     }
 
     /// Serve a call of the guest: PSCI, on both conduits.
@@ -1397,6 +1463,11 @@ impl Virt {
         id: u8,
         call: &Hypercall,
     ) -> HypercallOutcome {
+        // A Raspberry Pi of groups B1 and B2 has no PSCI, and no EL2 or EL3
+        // to take a call: `HVC` and `SMC` are undefined.
+        if self.raspi.is_some() {
+            return HypercallOutcome::Refused;
+        }
         let function = call.arguments[0] as u32;
         let arguments = [call.arguments[1], call.arguments[2], call.arguments[3]];
         // The call returns in X0 and keeps X1 to X3.
