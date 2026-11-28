@@ -160,6 +160,20 @@ pub struct XhciController {
     /// `ENDPOINTS`. It moves only when a poll runs out of reads, so that an
     /// endpoint whose ring never runs dry cannot starve the ones behind it.
     first: usize,
+    /// The PCI identity in place of qemu-xhci's, kept across a reset.
+    identity: Option<PciIdentity>,
+}
+
+/// A PCI identity that an xHCI presents in place of qemu-xhci's: the VL805
+/// of the Raspberry Pi 4B (phase raspi, card RC5) is the same controller
+/// with the IDs that the guest's quirks look for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PciIdentity {
+    /// The device ID in the upper half, the vendor ID in the lower.
+    pub id: u32,
+    pub revision: u8,
+    /// The subsystem ID in the upper half, its vendor in the lower.
+    pub subsystem: u32,
 }
 
 impl XhciController {
@@ -184,9 +198,25 @@ impl XhciController {
             interrupter: 0,
             reads: 0,
             first: 0,
+            identity: None,
         };
         this.reset_ports();
         this
+    }
+
+    /// Present `identity` in config space from now on, a reset included.
+    pub fn present_as(&mut self, identity: PciIdentity) {
+        self.identity = Some(identity);
+        self.apply_identity();
+    }
+
+    fn apply_identity(&mut self) {
+        if let Some(identity) = self.identity {
+            let pci = &mut self.state.pci;
+            pci[0..4].copy_from_slice(&identity.id.to_le_bytes());
+            pci[8] = identity.revision;
+            pci[0x2c..0x30].copy_from_slice(&identity.subsystem.to_le_bytes());
+        }
     }
     fn initial_state() -> ControllerState {
         let mut pci = [0u8; 256];
@@ -1706,6 +1736,7 @@ impl crate::Resettable for XhciController {
             self.drop_endpoints(port, 1..32);
         }
         self.state = Self::initial_state();
+        self.apply_identity();
         self.interrupter = 0;
         self.reset_ports();
         self.clock = Instant::now();

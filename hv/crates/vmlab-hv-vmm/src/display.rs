@@ -642,7 +642,10 @@ impl InputSink for Input {
 }
 
 pub(crate) fn serve(shared: &Arc<VmShared>, native: &Path, rfb: &Path) -> Result<(), VmmError> {
-    if shared.vga.lock().is_none() {
+    // A Raspberry Pi serves its sockets without a video device too: its
+    // input is the VL805's keyboard and tablet, and the screen is the
+    // placeholder until the framebuffer of the mailbox comes (RC4).
+    if shared.vga.lock().is_none() && !shared.is_raspi() {
         return Ok(());
     }
     if native == rfb {

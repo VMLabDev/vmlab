@@ -3,14 +3,15 @@
 //! with four Cortex-A72 cores, its GIC-400, its PL011, the aux block with
 //! the mini UART, the system timer, the VideoCore mailbox, the power
 //! manager, the RNG200, the EMMC2 with the machine's SD card and the
-//! radio's SDHCI without one (card RC2), and the register files of tier
-//! T2 (RD2). Every
+//! radio's SDHCI without one (card RC2), the PCIe host with the VL805
+//! xHCI behind it, which carries a USB keyboard and tablet (card RC5),
+//! and the register files of tier T2 (RD2). Every
 //! other address of the peripheral range reads 0 and ignores a write (tier
 //! T3); the first access to each page of it is logged.
 //!
 //! The vCPUs run on the emulator, as on `virt`, and the machine is a
-//! `Virt` with a board of its own: no RTC, no GED, no fw_cfg, no PCI host
-//! yet (RC5), no PSCI. The firmware stage (RF, card RC3) does not exist
+//! `Virt` with a board of its own: no RTC, no GED, no fw_cfg, no PSCI, and
+//! its one PCI host is the BCM2711's (`pcie.rs`), not an ECAM. The firmware stage (RF, card RC3) does not exist
 //! yet, so the machine boots a kernel with the device tree that it is
 //! given, loaded as it is (RF8): the kernel at 0x20_0000 and the tree at
 //! 0x0800_0000, where QEMU's `raspi4b` puts them, so that the boot lockstep
@@ -46,6 +47,7 @@ use vmlab_hv_devices::pl011::{self, Pl011};
 use vmlab_hv_devices::sd::card::SdCard;
 use vmlab_hv_devices::sd::sdhci::{self, DmaWindow, Sdhci};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
+use vmlab_hv_devices::usb::{PciIdentity, XhciController};
 use vmlab_hv_devices::{BusDevice, IrqLine, Resettable};
 use vmlab_hv_proto::machine::{
     Accel, Arch, Boot, DiskBus, Machine, MachineDescription, RaspiBoard,
@@ -89,6 +91,11 @@ pub mod map {
     /// The EMMC2, the SDHCI of the SD card slot (RD2, card RC2).
     pub const EMMC2: u64 = 0xfe34_0000;
     pub const AVS: u64 = 0xfd5d_2000;
+    /// The PCIe host's registers, and the CPU's side of its outbound
+    /// window (the `ranges` of `pcie@7d500000`: 1 GiB at PCI 0xc000_0000).
+    pub const PCIE: u64 = 0xfd50_0000;
+    pub const PCIE_WINDOW: u64 = 0x6_0000_0000;
+    pub const PCIE_WINDOW_SIZE: u64 = 1 << 30;
     pub const ARM_LOCAL: u64 = 0xff80_0000;
     pub const GICD: u64 = 0xff84_1000;
     pub const GICC: u64 = 0xff84_2000;
@@ -100,6 +107,10 @@ pub mod map {
     /// The line of the EMMC2 and of the radio's SDHCI: the tree gives both
     /// the same.
     pub const EMMC2_SPI: u32 = 126;
+    /// INTA of the functions behind the PCIe host (its `interrupt-map`),
+    /// and the line of its MSI controller.
+    pub const PCIE_INTA_SPI: u32 = 143;
+    pub const PCIE_MSI_SPI: u32 = 148;
     /// The `dma-ranges` of `emmc2bus` in the tree of the Pi 4B: the EMMC2
     /// sees the first GiB of RAM at bus address 0xc000_0000.
     pub const EMMC2_DMA_BUS: u64 = 0xc000_0000;
@@ -136,6 +147,8 @@ pub const DEVICES: &[(u64, u64)] = &[
     (map::MMCNR, sdhci::SIZE),
     (map::EMMC2, sdhci::SIZE),
     (map::AVS, 0xf00),
+    (map::PCIE, pcie::SIZE),
+    (map::PCIE_WINDOW, map::PCIE_WINDOW_SIZE),
     (map::ARM_LOCAL, 0x100),
     (map::GICD, gic::DISTRIBUTOR_SIZE),
     (map::GICC, gic::CPU_INTERFACE_SIZE),
@@ -192,6 +205,7 @@ pub struct Peripherals {
     rng: Arc<Mutex<Rng200>>,
     emmc2: Arc<Mutex<Sdhci>>,
     mmcnr: Arc<Mutex<Sdhci>>,
+    pcie: Arc<Mutex<pcie::Bcm2711Pcie>>,
     files: Vec<Arc<Mutex<RegisterFile>>>,
     /// The host end of the mini UART, the agent's port.
     agent: Option<HostSocket>,
@@ -210,6 +224,7 @@ impl Peripherals {
         self.rng.lock().reset().map_err(device)?;
         self.emmc2.lock().reset().map_err(device)?;
         self.mmcnr.lock().reset().map_err(device)?;
+        self.pcie.lock().reset();
         for file in &self.files {
             file.lock().reset().map_err(device)?;
         }
@@ -541,6 +556,31 @@ fn board_info(desc: &MachineDescription) -> BoardInfo {
     }
 }
 
+/// The VL805 of the Pi 4B: the xHCI with the VL805's IDs, a USB keyboard
+/// on its first port and the tablet on its second, as on `virt` (RD2, RD7:
+/// the input of the board's desktop).
+fn vl805(
+    mem: vmlab_hv_devices::GuestMemory,
+    msi: Arc<pcie::Msi>,
+    inta: Arc<dyn IrqLine>,
+) -> Result<Arc<Mutex<XhciController>>, VmmError> {
+    let address = vmlab_hv_proto::machine::PciAddress {
+        bus: 1,
+        device: 0,
+        function: 0,
+    };
+    let controller = crate::builder::input_xhci(address, mem, msi, Some(inta), true)?;
+    controller.lock().present_as(VL805);
+    Ok(controller)
+}
+
+/// The IDs of the VL805: VIA Labs' 3483, its subsystem the same.
+pub const VL805: PciIdentity = PciIdentity {
+    id: 0x3483_1106,
+    revision: 1,
+    subsystem: 0x3483_1106,
+};
+
 /// Build the machine without its vCPU threads.
 pub fn assemble(
     desc: &MachineDescription,
@@ -715,13 +755,35 @@ pub fn assemble(
         files.push(file);
     }
 
-    // No PCI host yet (RC5): an empty root with no window.
-    let shared = VmShared::emulated(
-        IoBus::new(),
-        mmio_bus,
-        Arc::new(Mutex::new(PciRoot::virt(0))),
-        ((0, 0), (0, 0)),
-    );
+    // The PCIe host and the VL805 behind it (RC5). The root's bus 0 is
+    // the root port's secondary bus; the CPU reaches it through the
+    // host's outbound window, which is no window of `VmShared`.
+    let pci_root = Arc::new(Mutex::new(PciRoot::virt(0)));
+    let msi = Arc::new(pcie::Msi::new(spi(map::PCIE_MSI_SPI)));
+    let outbound = Arc::new(Mutex::new(pcie::Outbound::default()));
+    let host = Arc::new(Mutex::new(pcie::Bcm2711Pcie::new(
+        pci_root.clone(),
+        msi.clone(),
+        outbound.clone(),
+    )));
+    on_bus(map::PCIE, pcie::SIZE, host.clone())?;
+    on_bus(
+        map::PCIE_WINDOW,
+        map::PCIE_WINDOW_SIZE,
+        Arc::new(Mutex::new(pcie::Window::new(
+            pci_root.clone(),
+            outbound,
+            map::PCIE_WINDOW,
+        ))),
+    )?;
+    let xhci = vl805(ram.device_mem.clone(), msi, spi(map::PCIE_INTA_SPI))?;
+    pci_root
+        .lock()
+        .add_device_at(0, 0, xhci.clone())
+        .map_err(VmmError::Other)?;
+    let bars = pci_root.lock().save_bar_states();
+    let shared = VmShared::emulated(IoBus::new(), mmio_bus, pci_root, ((0, 0), (0, 0)));
+    *shared.xhci.lock() = Some(xhci.clone());
     shared.set_reset_description(desc.clone());
     shared.set_snapshot_registry(Arc::new(SnapshotRegistry {
         digest: crate::builder::machine_digest(desc),
@@ -771,8 +833,8 @@ pub fn assemble(
         fw_cfg: None,
         flash: None,
         bridge: None,
-        functions: Vec::new(),
-        bars: Vec::new(),
+        functions: vec![xhci],
+        bars,
         images,
         audio: None,
         audio_ns: Mutex::new(None),
@@ -785,6 +847,7 @@ pub fn assemble(
             rng,
             emmc2,
             mmcnr,
+            pcie: host,
             files,
             agent,
             absent: Mutex::new(BTreeSet::new()),
@@ -797,6 +860,8 @@ pub fn assemble(
         .map_err(|_| VmmError::Other("the machine has a virt half already".into()))?;
     Ok(crate::virt::Assembled { shared, vcpus, ram })
 }
+
+pub mod pcie;
 
 #[cfg(test)]
 mod tests;

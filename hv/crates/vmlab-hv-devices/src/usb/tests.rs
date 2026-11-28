@@ -1765,3 +1765,26 @@ fn a_streams_endpoint_is_refused() {
         assert_eq!(u32::from_le(state) & 7, 0, "the endpoint stays disabled");
     }
 }
+
+/// The VL805 of the Pi 4B (raspi RC5) is this controller with its own IDs,
+/// and a reset of the controller keeps them.
+#[test]
+fn a_controller_presented_as_another_keeps_that_identity_across_a_reset() {
+    use crate::Resettable;
+    let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
+    let mut hc = XhciController::new("vl805", mem, Arc::new(Interrupts::default()), None);
+    assert_eq!(hc.config_read(0), 0x000d_1b36);
+    hc.present_as(super::PciIdentity {
+        id: 0x3483_1106,
+        revision: 1,
+        subsystem: 0x3483_1106,
+    });
+    for _ in 0..2 {
+        assert_eq!(hc.config_read(0), 0x3483_1106);
+        assert_eq!(hc.config_read(2), 0x0c03_3001, "class 0c0330, revision 1");
+        assert_eq!(hc.config_read(11), 0x3483_1106);
+        // A write to the IDs is ignored.
+        hc.config_write(0, 0, &0xffff_ffffu32.to_le_bytes());
+        hc.reset().unwrap();
+    }
+}

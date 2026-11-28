@@ -504,6 +504,11 @@ impl VmShared {
 
     // ---- host USB passthrough ------------------------------------------
 
+    /// Whether the machine is a Raspberry Pi (phase raspi).
+    pub(crate) fn is_raspi(&self) -> bool {
+        self.virt.get().is_some_and(|virt| virt.raspi.is_some())
+    }
+
     /// Whether hot-plug commands may run: the description asked for the
     /// `usbx` controller.
     pub(crate) fn usb_hotplug(&self) -> bool {
