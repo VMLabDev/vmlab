@@ -90,7 +90,12 @@ build differs from Debian only in the vmlab logo, the vendor, version and date
 strings (`vmlab`, `2026.08+ds-2-vmlab`, `08/12/2026`, as for OVMF) and three
 reproducibility patches: the shared iSCSI array-size pin and GenFw debug path,
 and `aavmf/reproducible-source-path.patch`, which maps the build directory out
-of ArmVirtPkg's compiler paths. The x86 boot patches (boot hints, no waits,
+of ArmVirtPkg's compiler paths. ArmVirtPkg modules compile in a stack-protector
+cookie that edk2's `build` draws from random lists
+(`StackCookieValues32.json`, `StackCookieValues64.json`) unless they already
+exist in the build directory. The script writes both lists first, from SHA-256
+of fixed labels, so two builds give the same bytes. A cookie compiled into a
+published image can be read from it, so a random list protects no more. The x86 boot patches (boot hints, no waits,
 GOP size) are not applied, so aarch64 has no `features.json`, and there are no
 DEBUG or native-network variants.
 
@@ -107,7 +112,11 @@ with Debian's `AAVMF_VARS.fd` and refuses a mismatch. It ships Debian's
 `AAVMF_VARS.fd` and `AAVMF_VARS.ms.fd` unchanged, so existing per-VM stores keep
 their layout and keys. `BUILDINFO` in `guest/dist/firmware/aarch64/` records
 the source pins, the full build command of each image, the compiler versions,
-the input digests and the SHA256 of all four images.
+the input digests and the SHA256 of all four images. Two builds in a fresh
+`ubuntu:24.04` container with these pins gave the same images:
+
+- `AAVMF_CODE.fd`: `e3393a7e8c0554b26fa4fa051c851defd4e8c7265938e88d8a8a5e446d41e2a1`
+- `AAVMF_CODE.secboot.fd`: `e1febd47a625f85b078afc353baf0ff6fd6437c1098f52badefc565f79243536`
 
 ## Diagnose firmware hangs
 

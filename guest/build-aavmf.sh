@@ -133,6 +133,22 @@ main() {
         printf ' %q' "${flags[@]}" "${extra[@]}"
         printf '\n'
       } >>"$work/flags.txt"
+      # ArmVirtPkg links edk2's StackCheckLib, whose per-module cookie
+      # comes from two lists build.py fills from `secrets` unless they exist.
+      # Seed them from fixed labels: the build repeats, and the cookies of a
+      # shipped image are readable from its bytes either way.
+      mkdir -p Build/ArmVirtQemu-AArch64/RELEASE_GCC
+      python3 - Build/ArmVirtQemu-AArch64/RELEASE_GCC <<'PY'
+import hashlib, json, os, sys
+for bits in (32, 64):
+    values = [
+        int.from_bytes(hashlib.sha256(f"vmlab-aavmf-stack-cookie-{bits}-{i}".encode()).digest(), "little")
+        % ((1 << bits) - 1)
+        for i in range(100)
+    ]
+    with open(os.path.join(sys.argv[1], f"StackCookieValues{bits}.json"), "w") as out:
+        json.dump(values, out)
+PY
       build "${flags[@]}" "${extra[@]}"
       local fv="Build/ArmVirtQemu-AArch64/RELEASE_GCC/FV" dest=AAVMF_CODE.fd
       [[ "$mode" == plain ]] || dest=AAVMF_CODE.secboot.fd
