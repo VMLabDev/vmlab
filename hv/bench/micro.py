@@ -217,7 +217,9 @@ def run_qemu(args, commit, dirty, host, log):
     QEMU teardown. A one-iteration loop image measures spawn-plus-teardown
     separately; its median is subtracted from every workload sample and
     both numbers are recorded. MIPS uses the instruction count of the same
-    flat image measured under the interpreter once per run."""
+    flat image measured once per run on the new core's interpreter of the
+    block form (`interpreter-block`): the 3a interpreter takes minutes over
+    CoreMark."""
     if args.arch not in ("all", "riscv64") or (args.vcpus or "1,4") not in ("1", "1,4"):
         raise lib.BenchError("qemu micro-benchmarks support riscv64 and one hart")
     if args.repeats < 1:
@@ -228,8 +230,12 @@ def run_qemu(args, commit, dirty, host, log):
     log(f"qemu TCG micro-benchmarks: flat-rv64gc, pin={pin} chosen={cores['chosen']}")
     if args.dry_run:
         return 0
-    binary = example_binary("vmlab-hv-tcg", "micro")
-    count_environment = execution_environment("interpreter-specialized", os.environ)
+    # The count of each image comes from the run loop of the new core, the
+    # interpreter of the block form (micro_rv64.py, 3b card C5), which runs
+    # CoreMark in seconds; the guest's verdict is checked on that run.
+    import micro_rv64
+    binary = micro_rv64.core_binary()
+    count_environment = dict(os.environ)
     qemu_environment = execution_environment("qemu", os.environ)
     loop_elf, loop_image = build_loop(LOOP_ITERATIONS)
     startup_elf, _ = build_loop(STARTUP_ITERATIONS)
@@ -239,9 +245,9 @@ def run_qemu(args, commit, dirty, host, log):
     elf_loads_image(loop_elf, loop_image)
     workloads = {"scalar_loop_30000000_warm":
                      (loop_elf, loop_image, loop_expected_instructions(LOOP_ITERATIONS),
-                      str(loop_expected_instructions(LOOP_ITERATIONS) + 1024)),
+                      str(loop_expected_instructions(LOOP_ITERATIONS))),
                  "coremark_algorithms_1000_warm":
-                     (coremark_elf, coremark_image, None, "400000000")}
+                     (coremark_elf, coremark_image, None, str(micro_rv64.COREMARK_LIMIT))}
     startup_samples = []
     # One unrecorded run of each image first: the recorded walls then miss
     # the host's cold page-cache cost of QEMU's own binary and the ELF,
@@ -261,7 +267,8 @@ def run_qemu(args, commit, dirty, host, log):
         measure_qemu([*lib.systemd_run_prefix(QEMU_MEMORY_MAX),
                       *lib.taskset_prefix(pin), *qemu_argv(elf)], qemu_environment)
         counted = measure([*lib.systemd_run_prefix(), *lib.taskset_prefix(pin), binary,
-                           "image", str(image), "80001000", limit], count_environment)
+                           str(image), limit], count_environment)
+        micro_rv64.check_guest(name, counted, expected)
         instructions = counted["instructions"]
         if expected is not None and instructions != expected:
             raise lib.BenchError(f"{name}: interpreter count {instructions} != {expected}")
@@ -276,7 +283,7 @@ def run_qemu(args, commit, dirty, host, log):
                           "kernel": "elf with HTIF tohost exit"},
                  "startup_samples": startup_samples, "startup_median": startup,
                  "instruction_count": instructions,
-                 "instruction_count_source": "interpreter-specialized run of the same flat image",
+                 "instruction_count_source": "interpreter-block run of the same flat image",
                  "instruction_count_seconds": counted["seconds"]}
         for repeat in range(repeats):
             wall, _, _ = measure_qemu([*lib.systemd_run_prefix(QEMU_MEMORY_MAX),
