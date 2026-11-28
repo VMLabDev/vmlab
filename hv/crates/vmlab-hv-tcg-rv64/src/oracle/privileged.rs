@@ -15,8 +15,9 @@
 //! reaches the stub at `stvec` (which a body moves only inside the stub), a
 //! run of `ebreak` that never delegates
 //! (`medeleg` keeps the breakpoint and the fetch faults in M); `mepc` and
-//! `sepc` hold the next setup or the body; and every body ends with
-//! `ecall`. A body that waits in `wfi` has the timer armed with MTIE on.
+//! `sepc` hold the body, the stub or an address outside the memory map,
+//! never a setup, which S or U would run with its stores; and every body
+//! ends with `ecall`. A body that waits in `wfi` has the timer armed with MTIE on.
 //!
 //! What the streams keep away from, because the model would read outside
 //! the image or keep a stale translation that this core does not: no access
@@ -569,7 +570,8 @@ fn setup(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, body: Body, l
     code.csrw(n::MSTATUS, t0);
     code.address(t0, body.va);
     code.csrw(n::MEPC, t0);
-    code.address(t0, next);
+    // `sret` from a body goes to the stub, and from there to M.
+    code.address(t0, BASE + STUB);
     code.csrw(n::SEPC, t0);
     code.word(MRET);
 }
@@ -579,7 +581,12 @@ fn setup(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, body: Body, l
 fn safe_value(rng: &mut Rng, csr: u16, space: &Space, next: u64, body: u64) -> Option<u64> {
     Some(match csr {
         n::STVEC => (BASE + STUB) | rng.pick(&[0, 1, 2]),
-        n::MEPC | n::SEPC => rng.pick(&[next, body, BASE + STUB, 4]),
+        // Never the setups: a body runs them in S or U, where a store of
+        // theirs could write over the next setup.
+        n::MEPC | n::SEPC => {
+            let _ = next;
+            rng.pick(&[body, BASE + STUB, 4])
+        }
         n::MSCRATCH => next,
         n::SATP => satp(rng, space),
         n::MEDELEG => value(rng) & !(1 << 1 | 1 << 3 | 1 << 12),
@@ -613,7 +620,11 @@ fn body(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, length: u64) -
             0..=7 => {
                 let csr = rng.pick(BODY_CSRS);
                 let rd = rng.below(32) as u8;
-                if csr == n::MTVEC || csr == n::MIE {
+                // `mepc` and `sepc` take whole values only: a set or a clear
+                // of bits could point them into a setup or into the middle
+                // of an instruction.
+                let whole_only = csr == n::MEPC || csr == n::SEPC;
+                if csr == n::MTVEC || csr == n::MIE || (whole_only && funct3 != 1) {
                     // Read only: a write of `mtvec` would break the chain,
                     // and one of `mie` could leave a `wfi` with no timer.
                     code.csr(rng.pick(&[2, 3]), csr, 0, rd);
