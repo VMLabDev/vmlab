@@ -9,7 +9,7 @@ pub mod corpus;
 pub mod stream;
 
 use crate::exec::Cpu;
-use crate::state::{MCYCLE, MINSTRET, Privilege, State};
+use crate::state::{FCSR, FFLAGS, FRM, MCYCLE, MINSTRET, MSTATUS, Privilege, State};
 use std::collections::BTreeMap;
 use vmlab_hv_lockstep::{CpuError, Memory, MemoryWrite, StepCpu};
 use vmlab_hv_tcg::CodeStamp;
@@ -17,6 +17,10 @@ use vmlab_hv_tcg::CodeStamp;
 /// The CSRs that a lockstep of card C1 compares: the two counters, which the
 /// core keeps. The CSR store comes with card C4.
 pub const COMPARED_CSRS: &[u16] = &[MCYCLE, MINSTRET];
+
+/// The CSRs that a lockstep of the FP group (card C3) compares: the
+/// counters, the three views of `fcsr`, and `mstatus` for FS and SD (R7).
+pub const FP_CSRS: &[u16] = &[FFLAGS, FRM, FCSR, MSTATUS, MCYCLE, MINSTRET];
 
 /// The memory of a lockstep run under this core: the lockstep's own memory,
 /// which records the ordered physical writes, with the write generations
@@ -114,15 +118,18 @@ impl vmlab_hv_tcg::Memory for OracleMemory {
     }
 }
 
-/// This core behind the `StepCpu` seam: the left side of a lockstep.
+/// This core behind the `StepCpu` seam: the left side of a lockstep. Its
+/// state holds the CSRs that the state of its last reset names.
 pub struct Rv64 {
     cpu: Cpu<OracleMemory>,
+    csrs: Vec<u16>,
 }
 
 impl Rv64 {
     pub fn new(memory: Memory) -> Self {
         Self {
             cpu: Cpu::new(OracleMemory::new(memory)),
+            csrs: COMPARED_CSRS.to_vec(),
         }
     }
 
@@ -131,17 +138,52 @@ impl Rv64 {
     }
 }
 
-/// The lockstep state of a core state, with the CSRs of `COMPARED_CSRS`.
+/// The lockstep state of a core state, with every CSR of `FP_CSRS`.
 pub fn to_lockstep(state: &State) -> vmlab_hv_lockstep::State {
     vmlab_hv_lockstep::State {
         gpr: state.x,
-        fpr: [0; 32],
+        fpr: state.f,
         pc: state.pc,
         privilege: state.privilege as u8,
         virtualized: false,
-        csrs: [(MCYCLE, state.cycle), (MINSTRET, state.instret)]
-            .into_iter()
-            .collect(),
+        csrs: [
+            (FFLAGS, state.fcsr & 0x1f),
+            (FRM, state.fcsr >> 5 & 7),
+            (FCSR, state.fcsr),
+            (MSTATUS, state.mstatus),
+            (MCYCLE, state.cycle),
+            (MINSTRET, state.instret),
+        ]
+        .into_iter()
+        .collect(),
+    }
+}
+
+/// The core state that the lockstep state `state` names: its FP CSRs as the
+/// model writes them, in the order of their numbers, so `fcsr` wins over
+/// `fflags` and `frm`; `mstatus` as given, which the stream gives legal, and
+/// at its reset value where `state` does not name it.
+fn from_lockstep(state: &vmlab_hv_lockstep::State) -> State {
+    let csr = |id: u16| state.csrs.get(&id).copied();
+    let mut fcsr = 0;
+    if let Some(flags) = csr(FFLAGS) {
+        fcsr = (fcsr & 0xe0) | (flags & 0x1f);
+    }
+    if let Some(mode) = csr(FRM) {
+        fcsr = (fcsr & 0x1f) | (mode & 7) << 5;
+    }
+    if let Some(value) = csr(FCSR) {
+        fcsr = value & 0xff;
+    }
+    State {
+        x: state.gpr,
+        pc: state.pc,
+        privilege: Privilege::Machine,
+        cycle: csr(MCYCLE).unwrap_or(0),
+        instret: csr(MINSTRET).unwrap_or(0),
+        f: state.fpr,
+        fcsr,
+        mstatus: csr(MSTATUS).unwrap_or(crate::state::MSTATUS_RESET),
     }
 }
 
@@ -150,28 +192,18 @@ impl StepCpu for Rv64 {
         if state.privilege != 3 || state.virtualized {
             return Err(CpuError("the core of C1 runs in M-mode only".into()));
         }
-        if state.fpr.iter().any(|f| *f != 0) {
-            return Err(CpuError("the core of C1 has no FP registers".into()));
-        }
-        if let Some(csr) = state.csrs.keys().find(|csr| !COMPARED_CSRS.contains(csr)) {
-            return Err(CpuError(format!(
-                "the core of C1 does not hold CSR {csr:#x}"
-            )));
+        if let Some(csr) = state.csrs.keys().find(|csr| !FP_CSRS.contains(csr)) {
+            return Err(CpuError(format!("the core does not hold CSR {csr:#x}")));
         }
         self.cpu = Cpu::new(OracleMemory::new(memory.clone()));
-        self.cpu.state = State {
-            x: state.gpr,
-            pc: state.pc,
-            privilege: Privilege::Machine,
-            cycle: state.csrs.get(&MCYCLE).copied().unwrap_or(0),
-            instret: state.csrs.get(&MINSTRET).copied().unwrap_or(0),
-        };
+        self.cpu.state = from_lockstep(state);
+        self.csrs = state.csrs.keys().copied().collect();
         Ok(())
     }
 
     fn state(&mut self) -> Result<vmlab_hv_lockstep::State, CpuError> {
         let mut state = to_lockstep(&self.cpu.state);
-        state.csrs.retain(|csr, _| COMPARED_CSRS.contains(csr));
+        state.csrs.retain(|csr, _| self.csrs.contains(csr));
         Ok(state)
     }
 
@@ -192,8 +224,8 @@ impl StepCpu for Rv64 {
 }
 
 /// A CPU of the lockstep whose state holds only the CSRs that the initial
-/// state of the run names: the Sail adapter reports a fixed set, and the
-/// core of C1 compares `COMPARED_CSRS`.
+/// state of the run names: the Sail adapter reports a fixed set, and this
+/// core the set of `FP_CSRS`.
 pub struct Compared<C> {
     pub inner: C,
     csrs: Vec<u16>,
@@ -229,11 +261,14 @@ impl<C: StepCpu> StepCpu for Compared<C> {
     }
 }
 
-/// What a stream ran: the instructions on its path and their forms.
+/// What a stream ran: the instructions on its path, their forms, and the
+/// instructions that round by the mode they rounded in: 0 to 4 for a mode
+/// in the field, 8 to 12 for the dynamic mode and that value of `frm`.
 #[derive(Clone, Debug, Default)]
 pub struct Executed {
     pub steps: u64,
     pub forms: BTreeMap<String, u64>,
+    pub modes: BTreeMap<u8, u64>,
 }
 
 /// Run `stream` on this core alone until its PC reaches the end of the
@@ -258,10 +293,12 @@ pub fn executed(stream: &stream::Stream, cap: u64) -> Result<Executed, String> {
             .read(pc + 2, 2)
             .map(|b| u16::from_le_bytes([b[0], b[1]]))
             .unwrap_or(0);
-        *result
-            .forms
-            .entry(stream::form(&crate::decode::decode(low, high)))
-            .or_insert(0) += 1;
+        let insn = crate::decode::decode(low, high);
+        *result.forms.entry(stream::form(&insn)).or_insert(0) += 1;
+        if let Some(mode) = stream::rounding_mode(&insn, cpu.cpu.state.fcsr) {
+            let dynamic = if insn.extra == 7 { 8 } else { 0 };
+            *result.modes.entry(dynamic + mode).or_insert(0) += 1;
+        }
         cpu.step().map_err(|e| e.0)?;
         result.steps += 1;
     }

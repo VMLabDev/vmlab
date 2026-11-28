@@ -2734,3 +2734,177 @@ once (E5).
 - The JSON dump of the pinned LLVM tables (S1), the design of this card and
   this crate. No QEMU source, no Arm ASL, XML or pseudocode, no Unicorn (X1
   to X3). QEMU did not run for this card.
+
+## Card Y2, #1252 (2026-11-28): the model vmlab-v8.5, the two leaders and the masked compare
+
+Scope: B2, B3, T1 to T5 and R1 of `hv/docs/plans/phase-aarch64-v8x/DESIGN.md`.
+
+### What changed
+
+- **B2.** `sysreg::V8_5` is the model `vmlab-v8.5` at its first state: the
+  3d sets (`Features::SET_3D`), no ID field of a later set, the reset values
+  of the table. `sysreg::MODELS` and `sysreg::model_named` name the two
+  models of the product.
+- **B3.** The `virt` machine takes `cpu_model` = `vmlab-v8.0` or
+  `vmlab-v8.5` from the machine description and refuses any other name
+  (`virt.rs`, test `virt::tests`). The lockstep's `Options::model` still wins.
+  A snapshot already records the model by name, and a restore under the other
+  model refuses, both ways (`virt::snapshot` test). vmlab writes no
+  `cpu_model` for an aarch64 machine: who does is Q1, card Y9.
+- **R1.** `just tcg-a64-sysprobe` has a `cpu` argument. The probe files of
+  `neoverse-n1` and of `max,sve=off,sme=off,pauth=off` are
+  `tests/qemu-neoverse-n1-sysregs.txt` and `tests/qemu-max-sysregs.txt`
+  (QEMU 11.1.3 on helios). `neoverse-n1` reads `ID_AA64ISAR0_EL1 =
+  0x100010211120` (Atomic 2, RDM 1, DP 1, AES 2, SHA1, SHA2, CRC32) and
+  `ID_AA64PFR0_EL1 = 0x1100000010110012` (FP 1, AdvSIMD 1: half precision).
+  M2d holds, and no set moves to the leader `max`.
+- **T1.** `sysreg::QEMU_NEOVERSE_N1`: the 3d CPU with the 30 ID values that
+  QEMU's `neoverse-n1` reads in the rows of our table, and its cache
+  geometry. A test holds each value equal to the probe file.
+- **T2.** `oracle::lead::Lead` names the leader (`cortex-a53`, `neoverse-n1`,
+  `max`), its `-cpu`, the CPU that our side runs as (`QEMU_CORTEX_A53`,
+  `QEMU_NEOVERSE_N1`, `V8_5`), its probe file and the rules below.
+  `just tcg-a64-lockstep` has a `leader` argument. `cortex-a53` keeps every
+  stream and every rule of phase 3d.
+- **T3.** `Lead::outside`: against `max`, a word that our side decodes to
+  Undefined and the leader runs ends the round (`End::Outside`) when the
+  union decoder gives it a record of a set the model lacks or it matches a
+  line of `tests/outside.txt`. The report counts these by record. Against
+  `neoverse-n1` only the first half holds, for the sets that later cards
+  turn on. No round against `neoverse-n1` ended so.
+- **T4.** `Lead::write_mask` is the mask of the model for each register: the
+  row mask of our table, and for FPCR `FPCR_MASK`. For SCTLR_EL1 and
+  SPSR_EL1 the row mask is QEMU's `cortex-a53` mask, wider than what the model
+  gives a meaning, so the mask is cut to the Armv8.0 fields
+  (`lead::MEANING`, general knowledge of the register layout). The bits
+  that v8.0 calls RES1 and later versions give a meaning (SPAN, EIS, EOS,
+  TSCXT, nTLSMD, LSMAOE) keep the value of our reset. The compare masks
+  PSTATE and SPSR_EL1 with `PSTATE_V8_0`, the compared registers and FPCR
+  with the mask, and an `MRS` of a masked register is compared under the
+  mask and then takes the leader's value (`Adopt::Masked`). The system
+  stream puts an `AND` with the mask (in X17) and an `ORR` with the fixed
+  bits in front of every `MSR` of a masked register. A write with a bit
+  outside the mask at run time (a branch that lands on the `MSR`) ends the
+  round as not followed.
+- **T5.** `probe::differences` (moved from the tests of `sysreg.rs` into the
+  library) runs `MRS` and `MSR` of every encoding on our CPU and compares
+  them with a probe file, under the mask. `Lead::excluded` is that set for a
+  leader, the system streams name none of it, and `Lead::why` gives each a
+  reason. A test pins the counts:
+
+| Leader | Left out by decision (the PMU) | The leader has, the model does not | An identification value |
+|---|---|---|---|
+| `neoverse-n1` as `qemu-neoverse-n1` | 28 | 22 | 0 |
+| `max` as `vmlab-v8.5` | 28 | 163 | 68 |
+
+  Our side starts with CNTFRQ_EL0 at 1 GHz against `max`, the frequency of
+  that machine's timer (`Lead::resets`).
+
+The mask of T4 as the report prints it, the same for both leaders:
+
+```
+T4: PSTATE and SPSR_EL1 compared under 0xf01003cf
+T4: DBGWVR0_EL1 to DBGWVR3_EL1 compared and written under 0xfffffffffffffffc, the other bits 0x0
+T4: OSDLR_EL1 compared and written under 0x0000000000000001, the other bits 0x0
+T4: SCTLR_EL1 compared and written under 0x00000000070dd3bf, the other bits 0xc00800
+T4: SPSR_EL1 compared and written under 0x00000000f03003df, the other bits 0x0
+T4: VBAR_EL1 compared and written under 0xffffffffffffffe0, the other bits 0x0
+T4: CSSELR_EL1 compared and written under 0x000000000000000f, the other bits 0x0
+T4: FPCR compared and written under 0x0000000007f70000, the other bits 0x0
+```
+
+### What the lockstep found, and what was changed for it
+
+- `max` sets PSTATE.BTYPE at `BLR` and `BR` (BTI cannot be turned off,
+  M2b). The plain rounds compared PSTATE whole: they now use the mask of
+  the leader, as the system rounds did.
+- `max` saves BTYPE in SPSR_EL1 when an indirect branch lands on an
+  instruction that faults, and the handler reads it with `MRS`: hence
+  `Adopt::Masked`.
+- With TCR_EL1.IPS of 42 to 48 bits `max` takes an output address above 40
+  bits, where `vmlab-v8.5` (40 bits) has an address size fault. A strict
+  walk stream now keeps IPS inside the PA size of its profile. The profiles
+  of the two leaders run the 3d group's walks: 4K and 64K at 40 bits against
+  `neoverse-n1`, 4K at 40 bits against `max` (the granules of
+  `vmlab-v8.0`).
+- An exception return to an illegal state at an address without memory:
+  QEMU takes the instruction abort, our core took the Illegal Execution
+  State exception first. The core now takes a failed fetch (PC alignment,
+  instruction abort) before the illegal state (`exec.rs`, with a test).
+  This is a change of the product CPU.
+- An EL0 access to the IMPLEMENTATION DEFINED space trapped on `max` after
+  a branch landed on an `MSR SCTLR_EL1` past its `AND`, with TIDCP set:
+  hence the run-time check of T4.
+- A stray branch of a system round ran the device tree that QEMU writes at
+  the start of its RAM at every reset, with other seeds, while our copy of
+  that RAM is from the first reset. Such a round now ends as at a PC outside
+  the mirrored memory. This holds for the leader of phase 3d too.
+- `max` returns to AArch32 at EL1, which the model does not have: such a
+  return is not followed (2,043 of 18,335 system rounds).
+
+### The proof
+
+`just tcg-a64-lockstep <group> 100000 1 "" "" 3 <leader>` on helios, seed 1,
+100,000 instructions per format class, every record of the group verified,
+no difference. The group `mmu` counts system operations.
+
+| Group | `neoverse-n1`: verified instructions, rounds | `max`: verified instructions, rounds | T3 rounds against `max` |
+|---|---|---|---|
+| `c1` | 1,439,552 in 71,359 | 1,439,552 in 71,359 | 15: ADDG, SUBG (MTE), SMAX, SMIN, UMAX, UMIN (CSSC) |
+| `c2` | 1,901,403 in 4,600 | 1,901,403 in 4,600 | 0 |
+| `fp` | 1,600,956 in 133,413 | 1,600,956 in 133,413 | 0 |
+| `c7` | 5,403,024 in 450,252 | 5,403,024 in 450,252 | 0 |
+| `loadstore` | 5,227,714 in 2,981,103 | 5,227,877 in 2,981,116 | 0 |
+| `system` | 14,397,142 in 16,148 | 14,498,789 in 18,335 | 7: CBLO (CMPBR), STLURB (RCPC_IMMO) |
+| `mmu` | 4,439,701 in 1,093 | 4,497,634 in 1,101 | 0 |
+
+The runs of `c1`, `c2`, `fp`, `c7` and `loadstore` were on the commits
+from a3d29f95 to d6e6d7a7 (`c1` against `max` on fa24139f, after the BTYPE
+finding). The later commits touch only system rounds, walk streams and the
+core's order of a fetch abort and the illegal state, which a plain round
+never reaches: it ends at its first exception. `system` and `mmu` ran on cf118010, and
+`system` against `neoverse-n1` on 32d78aba. No `--corpus-out`: a corpus
+replays as `cortex-a53`.
+
+### What this card does not do
+
+- No set is turned on: `vmlab-v8.5` decodes and runs what `vmlab-v8.0` does.
+- The 16K granule and 48 bits of physical address against `neoverse-n1`
+  are card Y7. A first run at 48 bits with the 4K granule found an `LDP`
+  that loads other data on the two sides (seed 1, group `mmu`, on
+  d6e6d7a7); it is not looked at here.
+- The walk test of card C8 keeps its own CPU (`QEMU_MAX_WALK`).
+
+### The speed
+
+The flat rows of the bench with the pin of #1205 (`just bench-run
+interpreter aarch64 1 5 flat-a64` and `just bench-run jit aarch64 1 5
+flat-a64`, pin `16-19`), before on b784e5ff (`next`) and after on 32d78aba,
+medians of five repeats in seconds. The before tree was a `git archive` of
+b784e5ff, which `bench/run.py` cannot name a commit for: its rows carry that
+commit, set by hand. The `jit` rows of the after side say `dirty` because
+the `interpreter` rows were written to the history file just before them.
+The eight rows are in `hv/bench/history/aarch64.jsonl`.
+
+| Backend | Workload | Before | After | Spread before / after |
+|---|---|---|---|---|
+| interpreter | `scalar_loop_300000000` | 2.395 | 2.349 | 0.722 / 0.160 |
+| interpreter | `coremark_algorithms_1000` | 1.917 | 1.868 | 0.364 / 0.112 |
+| jit | `scalar_loop_300000000` | 0.02772 | 0.02735 | 0.0206 / 0.0036 |
+| jit | `coremark_algorithms_1000` | 0.08527 | 0.08951 | 0.0061 / 0.0121 |
+
+Each change is inside the spread of the repeats of its side: the rows do
+not move. The host ran the lockstep of another card at the same time, which
+the spreads show. The one change of this card on a hot path is where the
+check of the illegal state sits in `run_block_within`: one test of a flag
+per block, as before.
+
+### Sources read for this card
+
+- The design of this card, this crate and its probe files; QEMU as a
+  running program only (its ID registers, its answers to `MRS` and `MSR`,
+  its instruction records). The layout of SCTLR_EL1 and SPSR_EL1 in Armv8.0
+  and the order of a fetch abort before the Illegal Execution State
+  exception as general knowledge of the architecture, the latter confirmed
+  against the leader. No QEMU source, no Arm ASL, XML or pseudocode, no
+  Unicorn (X1 to X3).

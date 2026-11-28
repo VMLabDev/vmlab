@@ -473,6 +473,11 @@ fn a_description_that_is_not_a_virt_machine_is_refused_by_name() {
     assert_eq!(super::gic_version(&good), GicVersion::V2);
     refused(&|d| d.memory_mib = 32, "memory_mib");
     refused(&|d| d.cpu_model = Some("max".into()), "cpu_model");
+    for name in ["vmlab-v8.0", "vmlab-v8.5"] {
+        let mut desc = good.clone();
+        desc.cpu_model = Some(name.into());
+        assert!(crate::validate(&desc).is_ok(), "{name}");
+    }
     refused(
         &|d| {
             d.boot = Boot::Firmware {

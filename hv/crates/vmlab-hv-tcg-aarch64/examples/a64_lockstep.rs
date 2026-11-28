@@ -7,6 +7,7 @@
 //!       [--qemu <binary>] [--seed S] [--per-class N] [--group NAME]
 //!       [--encodings <trace.txt>]... [--corpus-out <file>] [--samples N]
 //!       [--probe <hex word>,<hex word>...] [--probe-offset <hex>]
+//!       [--leader cortex-a53|neoverse-n1|max]
 //!
 //! Two phases. The random phase runs rounds of random instructions until
 //! each format class of the group has `--per-class` instructions that both
@@ -46,6 +47,17 @@
 //! the 64K granule against QEMU's `-cpu max`, inside what an Armv8.0 walk
 //! and the walk of that CPU agree on.
 //!
+//! `--leader` picks the CPU of QEMU (card Y2 of phase-aarch64-v8x, T1 and
+//! T2): `cortex-a53`, the leader of phase 3d and the default, `neoverse-n1`,
+//! which our core follows as `QEMU_NEOVERSE_N1`, or `max` without SVE, SME
+//! and pointer authentication, which our core follows as the model
+//! `vmlab-v8.5`. Against the two later CPUs the system registers, PSTATE and
+//! FPCR are compared under the mask of the model, and the streams write
+//! inside it (T4). The registers where the leader and the model answer
+//! otherwise stay out of the streams (T5), and against `max` a word of a
+//! feature outside the model may be undefined on our side only (T3). The
+//! report prints the mask, the registers left out and those words.
+//!
 //! `--probe` runs each given word alone, as the executed phase of the group
 //! does, and prints how its round ended. Words joined by `+` run one after
 //! the other in one round, with the registers made for the first of them.
@@ -63,6 +75,7 @@ use vmlab_hv_tcg_aarch64::lift::{
 };
 use vmlab_hv_tcg_aarch64::oracle::corpus::Entry;
 use vmlab_hv_tcg_aarch64::oracle::follow::{End, Follower, Outcome, Round, Verified};
+use vmlab_hv_tcg_aarch64::oracle::lead::Lead;
 use vmlab_hv_tcg_aarch64::oracle::leader::{Leader, Options, RAM_BASE};
 use vmlab_hv_tcg_aarch64::oracle::stream::{Generator, Rng, executed_encodings, records_of};
 use vmlab_hv_tcg_aarch64::oracle::system::{
@@ -395,6 +408,9 @@ impl Counts {
             End::Unfollowed(why) => format!("not followed: {why}"),
             End::UnliftedException(record) => format!("exception at {} (no lifter)", record.name()),
             End::Unlifted(record) => format!("QEMU ran {} (no lifter)", record.name()),
+            End::Outside => {
+                "undefined on our side only, a feature outside the model (T3)".to_string()
+            }
         };
         *self.ends.entry(name).or_default() += 1;
         self.rounds += 1;
@@ -494,6 +510,7 @@ fn main() -> Result<(), Failure> {
     let mut probe: Vec<Vec<u32>> = Vec::new();
     let mut probe_offset = 0u64;
     let mut traces = Vec::new();
+    let mut lead = Lead::CortexA53;
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
         let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
@@ -507,6 +524,12 @@ fn main() -> Result<(), Failure> {
             "--encodings" => traces.push(value()?),
             "--corpus-out" => corpus_out = Some(value()?),
             "--samples" => samples = value()?.parse()?,
+            "--leader" => {
+                let name = value()?;
+                lead = Lead::named(&name).ok_or(format!(
+                    "the leader {name} is not known: cortex-a53, neoverse-n1 or max"
+                ))?;
+            }
             "--probe-offset" => {
                 probe_offset = u64::from_str_radix(value()?.trim_start_matches("0x"), 16)?;
             }
@@ -521,6 +544,11 @@ fn main() -> Result<(), Failure> {
             }
             other => return Err(format!("unknown argument {other}").into()),
         }
+    }
+    if lead != Lead::CortexA53 && corpus_out.is_some() {
+        return Err(
+            "a corpus replays as QEMU's cortex-a53: no --corpus-out with another leader".into(),
+        );
     }
     let plugin = plugin.ok_or("give --plugin <a64lock.so>")?;
     let directory = directory.ok_or("give --dir <scratch directory>")?;
@@ -548,6 +576,9 @@ fn main() -> Result<(), Failure> {
     // A group with the MMU on runs as a group of system instructions, with
     // its own streams. The walk test runs against another CPU of QEMU.
     let walk = group_name == "walk";
+    if walk && lead != Lead::CortexA53 {
+        return Err("the group walk has its own leader, max with the CPU of card C8".into());
+    }
     let translated = walk || matches!(group_name.as_str(), "mmu" | "c8");
     // A group of system instructions also compares the system registers, and
     // its streams hold FP instructions too.
@@ -584,7 +615,11 @@ fn main() -> Result<(), Failure> {
             names: None,
             // Without SVE and SME the plugin API offers V0 to V31 by the
             // names that the plugin asks for.
-            cpu: walk.then(|| "max,sve=off,sme=off".to_string()),
+            cpu: if walk {
+                Some("max,sve=off,sme=off".to_string())
+            } else {
+                lead.cpu().map(str::to_string)
+            },
             machine: None,
         };
         let mut leader = Leader::start_options(&qemu, &plugin, &directory, RAM_MIB, &options)?;
@@ -592,7 +627,12 @@ fn main() -> Result<(), Failure> {
         leader.clear_vector_break()?;
         leader
     } else {
-        Leader::start_with(&qemu, &plugin, &directory, RAM_MIB, vectors || memory_group)?
+        let options = Options {
+            vectors: vectors || memory_group,
+            cpu: lead.cpu().map(str::to_string),
+            ..Options::default()
+        };
+        Leader::start_options(&qemu, &plugin, &directory, RAM_MIB, &options)?
     };
     if memory_group {
         leader.prelude(IMAGE_BASE, &PRELUDE)?;
@@ -610,6 +650,9 @@ fn main() -> Result<(), Failure> {
     let mut follower = Follower::new(leader, cpu);
     follower.compared = compared.clone();
     follower.translated = translated;
+    follower.model = lead.model();
+    follower.lead = lead;
+    follower.pstate_mask = lead.pstate_mask();
     if walk {
         follower.model = &sysreg::QEMU_MAX_WALK;
         // N, Z, C and V, IL, D, A, I and F, the level and the stack
@@ -638,6 +681,11 @@ fn main() -> Result<(), Failure> {
         rng: Rng(seed ^ 0x5eed),
     };
     let mut generator = Generator::new(seed);
+    generator.lead = lead;
+    println!("leader: {} as {}", lead.name(), run.follower.model.name);
+    if lead.masked() {
+        print_mask(lead);
+    }
     if !probe.is_empty() {
         return probe_rounds(&mut run, &mut generator, &probe, probe_offset, memory_group);
     }
@@ -645,7 +693,7 @@ fn main() -> Result<(), Failure> {
         let profile = if walk {
             translate::MAX_WALK
         } else {
-            translate::CORTEX_A53
+            lead.profile()
         };
         return translated_rounds(
             &mut run,
@@ -653,7 +701,9 @@ fn main() -> Result<(), Failure> {
             profile,
             per_class,
             // A corpus entry replays as QEMU's `cortex-a53`.
-            corpus_out.as_deref().filter(|_| !walk),
+            corpus_out
+                .as_deref()
+                .filter(|_| !walk && lead == Lead::CortexA53),
             &Header {
                 group: &group_name,
                 seed,
@@ -957,7 +1007,45 @@ fn main() -> Result<(), Failure> {
             jit.tlb_flushes
         );
     }
-    finish(&run.counts, &formats, corpus_out.as_deref(), &header)
+    finish(
+        &run.counts,
+        &run.follower.outside,
+        &formats,
+        corpus_out.as_deref(),
+        &header,
+    )
+}
+
+/// The mask of T4 and the registers of T5 against a leader that is a later
+/// CPU than the model.
+fn print_mask(lead: Lead) {
+    println!(
+        "T4: PSTATE and SPSR_EL1 compared under {:#x}",
+        lead.pstate_mask()
+    );
+    for (row, info) in sysreg::ROWS.iter().enumerate() {
+        if let Some((mask, fixed)) = lead.write_mask(row) {
+            println!(
+                "T4: {} compared and written under {mask:#018x}, the other bits {fixed:#x}",
+                info.name
+            );
+        }
+    }
+    let excluded = lead.excluded();
+    let mut reasons: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (encoding, name) in excluded {
+        reasons
+            .entry(lead.why(*encoding).unwrap_or("no reason"))
+            .or_default()
+            .push(name);
+    }
+    println!(
+        "T5: {} encodings answer otherwise on the leader and stay out of the streams",
+        excluded.len()
+    );
+    for (why, names) in reasons {
+        println!("T5: {} {why}: {}", names.len(), names.join(" "));
+    }
 }
 
 struct Header<'a> {
@@ -1001,6 +1089,7 @@ fn print_formats(counts: &Counts, formats: &[FormatClass]) {
 /// corpus file.
 fn finish(
     counts: &Counts,
+    outside: &BTreeMap<String, u64>,
     formats: &[FormatClass],
     corpus_out: Option<&str>,
     header: &Header<'_>,
@@ -1008,6 +1097,12 @@ fn finish(
     println!("rounds ended by:");
     for (end, count) in &counts.ends {
         println!("  {count:>9} {end}");
+    }
+    if !outside.is_empty() {
+        println!("words undefined on our side only that the leader ran (T3), by record:");
+        for (record, count) in outside {
+            println!("  {count:>9} {record}");
+        }
     }
     let total: u64 = counts.verified.values().sum();
     println!(
@@ -1146,7 +1241,7 @@ fn translated_rounds(
     for (syndrome, count) in &run.counts.syndromes {
         println!("  {count:>9} {syndrome:#010x}");
     }
-    finish(&run.counts, &[], corpus_out, header)
+    finish(&run.counts, &run.follower.outside, &[], corpus_out, header)
 }
 
 /// Move the base register of `word`, or the stack pointer when that is its
@@ -1374,5 +1469,11 @@ fn memory_rounds(
         "stores of several parts that failed after a different count of parts on the two sides: {}",
         run.follower.partial_stores
     );
-    finish(&run.counts, formats, corpus_out, header)
+    finish(
+        &run.counts,
+        &run.follower.outside,
+        formats,
+        corpus_out,
+        header,
+    )
 }

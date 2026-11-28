@@ -521,12 +521,19 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         (desc.floppy.is_some(), "floppy"),
         (desc.applesmc.is_some(), "applesmc"),
         (!desc.hyperv.is_empty(), "hyperv"),
-        (desc.cpu_model.is_some(), "cpu_model"),
         (!desc.serial_log_port.is_com1(), "serial_log_port"),
     ];
     if let Some((_, name)) = unsupported.iter().find(|(set, _)| *set) {
         return Err(invalid(format!(
             "`{name}` is not a part of the aarch64 virt machine yet"
+        )));
+    }
+    // The CPU model by its name (B3 of phase-aarch64-v8x).
+    if let Some(name) = desc.cpu_model.as_deref()
+        && vmlab_hv_tcg_aarch64::sysreg::model_named(name).is_none()
+    {
+        return Err(invalid(format!(
+            "cpu_model {name} is not a CPU of the aarch64 virt machine: vmlab-v8.0 or vmlab-v8.5"
         )));
     }
     // The display is a 2D virtio-gpu without VGA, as QEMU's
@@ -862,7 +869,13 @@ pub fn assemble(
         mmio64_size: map::PCI_MMIO64_SIZE,
     };
     let ram = GuestRam::anonymous(layout)?;
-    let model = options.model;
+    // The lockstep's CPU, else the model that the description names, else
+    // the CPU of the product (`vmlab-v8.0`).
+    let model = options.model.or_else(|| {
+        desc.cpu_model
+            .as_deref()
+            .and_then(vmlab_hv_tcg_aarch64::sysreg::model_named)
+    });
     let images = images(desc, options.dtb)?;
 
     let mut mmio_bus = MmioBus::new();

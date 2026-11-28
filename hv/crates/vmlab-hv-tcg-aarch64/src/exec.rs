@@ -6019,16 +6019,11 @@ impl<M: Memory> Cpu<M> {
     }
 
     /// Take what does not wait for an instruction: an interrupt whose line
-    /// is high and not masked, then the illegal state. `true`: the CPU is at
-    /// a vector now.
+    /// is high and not masked. `true`: the CPU is at a vector now.
     fn asynchronous(&mut self) -> bool {
         let pc = self.state.pc();
         if let Some(interrupt) = exception::pending(&self.state, self.irq, self.fiq) {
             self.take(Cause::Interrupt(interrupt), pc);
-            return true;
-        }
-        if self.state.il {
-            self.raise(Exception::IllegalState, pc);
             return true;
         }
         false
@@ -6036,8 +6031,11 @@ impl<M: Memory> Cpu<M> {
 
     /// Run the block at the PC: one instruction when `single`, else a whole
     /// block, with the last instruction that the loop runs itself. An
-    /// interrupt, the illegal state and a fetch that fails come before the
-    /// block. `Err`: no block could be made.
+    /// interrupt, a fetch that fails and then the illegal state come before
+    /// the block: a PC alignment fault or an instruction abort is taken in
+    /// preference to the Illegal Execution State exception, as QEMU does
+    /// (its `neoverse-n1` in the lockstep of card Y2). `Err`: no block could
+    /// be made.
     fn run_block(&mut self, single: bool) -> Result<(u32, Option<Halt>), Stop> {
         self.run_block_within(single, 1, None)
     }
@@ -6050,7 +6048,7 @@ impl<M: Memory> Cpu<M> {
         budget: u64,
         pending: Option<Pending>,
     ) -> Result<(u32, Option<Halt>), Stop> {
-        if (self.irq || self.fiq || self.state.il) && self.asynchronous() {
+        if (self.irq || self.fiq) && self.asynchronous() {
             return Ok((0, Some(Halt::Taken)));
         }
         let pc = self.state.pc();
@@ -6109,6 +6107,11 @@ impl<M: Memory> Cpu<M> {
                 &mut self.blocks
             };
             cache.put(index, compiled);
+        }
+        // The first instruction can be fetched: now the illegal state.
+        if self.state.il {
+            self.raise(Exception::IllegalState, pc);
+            return Ok((0, Some(Halt::Taken)));
         }
         self.unlink_dropped();
         let cache = if single {
@@ -7335,6 +7338,27 @@ mod tests {
         assert_eq!(cpu.state.system.regs[reg::ESR_EL1], 0x3a00_0000);
         assert_eq!(cpu.state.system.regs[reg::SPSR_EL1], 0x0010_03c5);
         assert_eq!(cpu.state.cpsr(), 0x3c5);
+        // A fetch that fails comes first: a PC that is not a multiple of
+        // four, and then an address without memory.
+        for (target, exception) in [
+            (BASE + 6, Exception::PcAlignment),
+            (
+                0x7000_03c4,
+                Exception::InstructionAbort(exception::EXTERNAL),
+            ),
+        ] {
+            let mut cpu = with_vectors(&[ERET]);
+            cpu.state.system.regs[reg::SPSR_EL1] = 0x3c9;
+            cpu.state.system.regs[reg::ELR_EL1] = target;
+            cpu.step().unwrap();
+            assert!(cpu.state.il);
+            cpu.step().unwrap();
+            assert_eq!(
+                cpu.taken,
+                sync(exception, target, VECTORS + 0x200),
+                "{target:#x}"
+            );
+        }
     }
 
     /// A CPU for the tests of card T3-D2: the interpreter, or the JIT with

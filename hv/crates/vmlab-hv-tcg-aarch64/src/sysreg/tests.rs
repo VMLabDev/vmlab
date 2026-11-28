@@ -4,15 +4,10 @@
 //! (`tests/qemu-cortex-a53-sysregs.txt`).
 
 use super::*;
-use crate::exception::Cause;
-use crate::exec::Cpu;
 use crate::generated::sysreg::SYSREGS;
+use crate::oracle::probe::{self, Answer, Bench, Probe};
 use crate::timer::Clock;
-use std::collections::{BTreeMap, BTreeSet};
-use vmlab_hv_tcg::{FlatMemory, Memory};
-
-const BASE: u64 = 0x4000_0000;
-const VECTORS: u64 = BASE + 0x800;
+use std::collections::BTreeSet;
 
 /// The 101 registers that the four template boots touch (DESIGN.md, "System
 /// registers the templates touch").
@@ -34,101 +29,6 @@ const MEASURED: &str = "AIDR_EL1 CLIDR_EL1 CNTFRQ_EL0 CNTKCTL_EL1 CNTVCT_EL0 CNT
     PMCNTENCLR_EL0 PMCR_EL0 PMINTENCLR_EL1 PMOVSCLR_EL0 PMUSERENR_EL0 \
     REVIDR_EL1 SCTLR_EL1 SPSR_EL1 SP_EL0 TCR_EL1 TPIDRRO_EL0 TPIDR_EL0 \
     TPIDR_EL1 TTBR0_EL1 TTBR1_EL1 VBAR_EL1";
-
-/// What one `MRS` or `MSR` did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Answer {
-    /// It ran. X0 after it.
-    Ran(u64),
-    /// It took an exception with this syndrome.
-    Fault(u64),
-}
-
-impl Answer {
-    /// As the probe writes a read.
-    fn read(self) -> String {
-        match self {
-            Self::Ran(value) => format!("{value:x}"),
-            other => other.wrote(),
-        }
-    }
-
-    /// As the probe writes a write.
-    fn wrote(self) -> String {
-        match self {
-            Self::Ran(_) => "ok".into(),
-            Self::Fault(0x0200_0000) => "u".into(),
-            Self::Fault(esr) => format!("t{esr:x}"),
-        }
-    }
-}
-
-/// One CPU that runs single system instructions from a fixed start.
-struct Bench {
-    cpu: Cpu<FlatMemory>,
-    start: State,
-}
-
-impl Bench {
-    fn new(model: &'static CpuModel, el0: bool, fp: bool) -> Self {
-        let mut state = State::reset_as(BASE, model);
-        state.system.regs[reg::VBAR_EL1] = VECTORS;
-        if fp {
-            state.enable_fp();
-        }
-        if el0 {
-            assert!(state.set_cpsr(0x3c0));
-        }
-        let cpu = Cpu::new(FlatMemory::new(BASE, vec![0; 0x1000]), state.clone());
-        Self { cpu, start: state }
-    }
-
-    /// Run `word` with `x` in X0, and go on from the state after it unless
-    /// it took an exception.
-    fn run(&mut self, word: u32, x: u64) -> Answer {
-        self.cpu.memory.write(BASE, &word.to_le_bytes()).unwrap();
-        self.cpu.state.set_pc(BASE);
-        self.cpu.state.set_x(0, x);
-        self.cpu.step().unwrap();
-        match self.cpu.taken {
-            None => Answer::Ran(self.cpu.state.x(0)),
-            Some(taken) => {
-                assert!(matches!(taken.cause, Cause::Exception(_)));
-                let esr = self.cpu.state.system.regs[reg::ESR_EL1];
-                // Back to the level of the bench, with what was written.
-                let mut state = self.start.clone();
-                state.system = self.cpu.state.system.clone();
-                state.system.regs[reg::ESR_EL1] = self.start.system.regs[reg::ESR_EL1];
-                state.system.regs[reg::ELR_EL1] = self.start.system.regs[reg::ELR_EL1];
-                state.system.regs[reg::SPSR_EL1] = self.start.system.regs[reg::SPSR_EL1];
-                state.slots = self.cpu.state.slots;
-                state.refresh();
-                self.cpu.state = state;
-                Answer::Fault(esr)
-            }
-        }
-    }
-
-    fn fresh(&mut self) {
-        self.cpu.state = self.start.clone();
-    }
-
-    fn mrs(&mut self, encoding: u16) -> Answer {
-        self.run(0xd520_0000 | u32::from(encoding) << 5, 0)
-    }
-
-    fn msr(&mut self, encoding: u16, value: u64) -> Answer {
-        self.run(0xd500_0000 | u32::from(encoding) << 5, value)
-    }
-
-    fn named(&mut self, name: &str) -> Answer {
-        self.mrs(ROWS[index(name)].encoding)
-    }
-
-    fn set(&mut self, name: &str, value: u64) -> Answer {
-        self.msr(ROWS[index(name)].encoding, value)
-    }
-}
 
 #[test]
 fn every_row_has_the_name_and_the_encoding_of_the_llvm_tables() {
@@ -233,104 +133,27 @@ fn each_of_the_101_measured_registers_has_a_row_and_answers_at_el1() {
     assert_eq!(bench.cpu.unknown.len(), 14);
 }
 
-/// One line of the probe file: the columns by name.
-fn probe() -> BTreeMap<u16, (String, BTreeMap<String, String>)> {
+/// The probe file of QEMU's `cortex-a53`.
+fn probe() -> Probe {
     probe_of(include_str!("../../tests/qemu-cortex-a53-sysregs.txt"))
 }
 
 /// The file of a probe of `just tcg-a64-sysprobe`, by encoding.
-fn probe_of(text: &str) -> BTreeMap<u16, (String, BTreeMap<String, String>)> {
-    let mut lines = BTreeMap::new();
-    for line in text.lines().filter(|line| {
-        !line.starts_with('#') && !line.starts_with("pstate") && !line.starts_with("ccsidr")
-    }) {
-        let mut parts = line.split_whitespace();
-        let encoding = u16::from_str_radix(parts.next().unwrap(), 16).unwrap();
-        let name = parts.next().unwrap().split('/').next().unwrap().to_string();
-        let columns = parts
-            .map(|part| {
-                let (key, value) = part.split_once('=').unwrap();
-                (key.to_string(), value.to_string())
-            })
-            .collect();
-        assert!(lines.insert(encoding, (name, columns)).is_none());
-    }
-    lines
+fn probe_of(text: &str) -> Probe {
+    probe::parse(text)
 }
 
 /// The names of the encodings where our CPU as `model` answers something
-/// else than the probe file says.
+/// else than the probe file of `cortex-a53` says.
 fn differences(model: &'static CpuModel) -> BTreeSet<String> {
     differences_from(&probe(), model)
 }
 
 /// The names of the encodings where `model` answers something else than
 /// the probe `probe`.
-fn differences_from(
-    probe: &BTreeMap<u16, (String, BTreeMap<String, String>)>,
-    model: &'static CpuModel,
-) -> BTreeSet<String> {
+fn differences_from(probe: &Probe, model: &'static CpuModel) -> BTreeSet<String> {
     assert!(probe.len() > 150);
-    let mut el1 = Bench::new(model, false, false);
-    let mut el0 = Bench::new(model, true, false);
-    let mut fp = Bench::new(model, false, true);
-    let mut found = BTreeSet::new();
-    for encoding in 0x8000..=0xffffu16 {
-        let mut ours = BTreeMap::new();
-        for (bench, read, wrote) in [(&mut el1, "el1r", "el1w"), (&mut el0, "el0r", "el0w")] {
-            bench.fresh();
-            let value = bench.mrs(encoding);
-            let back = match value {
-                Answer::Ran(value) => value,
-                Answer::Fault(_) => 0,
-            };
-            ours.insert(read, value.read());
-            ours.insert(wrote, bench.msr(encoding, back).wrote());
-        }
-        fp.fresh();
-        let value = fp.mrs(encoding);
-        let back = match value {
-            Answer::Ran(value) => value,
-            Answer::Fault(_) => 0,
-        };
-        let with_fp = (value.read(), fp.msr(encoding, back).wrote());
-        let all_undefined = ours.values().all(|column| column == "u") && with_fp.0 == "u";
-        let Some((name, theirs)) = probe.get(&encoding) else {
-            if !all_undefined {
-                found.insert(super::name(encoding));
-            }
-            continue;
-        };
-        let mut same = true;
-        for (key, value) in &ours {
-            let expected = &theirs[*key];
-            // A counter, and a register that the probe itself had set.
-            let any = (expected == "time" || expected == "probe") && value.len() < 17;
-            same &=
-                any || expected == value || (value != "u" && value != "ok" && expected == "probe");
-        }
-        // With FP enabled, where the file gives it.
-        let expected_fp = theirs.get("fp").unwrap_or(&theirs["el1r"]);
-        let expected_fpw = theirs.get("fpw").unwrap_or(&theirs["el1w"]);
-        if expected_fp != "time" && expected_fp != "probe" {
-            same &= *expected_fp == with_fp.0;
-        }
-        same &= *expected_fpw == with_fp.1;
-        // What a write of all ones and of zero leaves, where the probe
-        // tried: all ones, but never SCTLR_EL1.M.
-        if let (Some(ones), Some(zeros)) = (theirs.get("ones"), theirs.get("zeros")) {
-            fp.fresh();
-            let pattern = if encoding == 0xc080 { !1 } else { u64::MAX };
-            fp.msr(encoding, pattern);
-            same &= fp.mrs(encoding).read() == *ones;
-            fp.msr(encoding, 0);
-            same &= fp.mrs(encoding).read() == *zeros;
-        }
-        if !same {
-            found.insert(name.clone());
-        }
-    }
-    found
+    probe::difference_names(model, &[], probe, &|_| None)
 }
 
 #[test]
