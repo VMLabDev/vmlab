@@ -599,7 +599,18 @@ impl<M: Memory> Cpu<M> {
                     .reservation
                     .filter(|held| held.set() == address & !(RESERVATION_SET - 1));
                 let stored = match held {
-                    None => false,
+                    // Without a reservation the model still checks the
+                    // access (`phys_access_check`): memory that is not RAM
+                    // reserves nothing, and the `sc` faults.
+                    None => {
+                        let ram = self.memory.ram_bounds(address).is_some_and(|(low, high)| {
+                            low <= address && address + len as u64 - 1 <= high
+                        });
+                        if !ram {
+                            return Err(fault);
+                        }
+                        false
+                    }
                     Some(held) => self
                         .memory
                         .store_conditional(address, &bytes[..len], held.generation)

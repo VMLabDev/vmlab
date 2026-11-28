@@ -148,6 +148,13 @@ impl vmlab_hv_tcg::Memory for OracleMemory {
         None
     }
 
+    fn ram_bounds(&self, address: u64) -> Option<(u64, u64)> {
+        let last = self.memory.base + self.memory.bytes().len() as u64 - 1;
+        (self.memory.base..=last)
+            .contains(&address)
+            .then_some((self.memory.base, last))
+    }
+
     fn compare_and_store(
         &mut self,
         address: u64,
