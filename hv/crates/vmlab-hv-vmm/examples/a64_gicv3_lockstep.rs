@@ -5,6 +5,12 @@
 //! Usage:
 //!   a64_gicv3_lockstep --plugin <a64lock.so> --dir <scratch directory>
 //!       [--qemu <binary>] [--rounds N] [--ops N] [--seed S]
+//!       [--from N] [--cut N]
+//!
+//! `--from` makes the rounds before that one and runs none of them, and
+//! `--cut` runs only the first that many operations of each round: the
+//! two find the operation of a round that a difference or a failure of
+//! QEMU follows.
 //!
 //! QEMU runs `-machine virt,gic-version=3,its=off -cpu cortex-a53` with the
 //! plugin, and our CPU follows its stream with the CPU interface of our
@@ -164,9 +170,11 @@ enum Op {
 /// The stream of a round: `ops` operations. X2 holds the last acknowledge
 /// of group 0 and X3 that of group 1, which the ends and the deactivations
 /// write back.
-fn stream(rng: &mut Rng, ops: usize) -> (Vec<u32>, Vec<Op>) {
+/// Also the end of each operation in the words.
+fn stream(rng: &mut Rng, ops: usize) -> (Vec<u32>, Vec<Op>, Vec<usize>) {
     let mut words = Vec::new();
     let mut kinds = Vec::new();
+    let mut boundaries = Vec::new();
     let reads = [
         icc::PMR,
         icc::BPR0,
@@ -279,8 +287,9 @@ fn stream(rng: &mut Rng, ops: usize) -> (Vec<u32>, Vec<Op>) {
             }
         };
         kinds.push(op);
+        boundaries.push(words.len());
     }
-    (words, kinds)
+    (words, kinds, boundaries)
 }
 
 fn bytes(words: &[u32]) -> Vec<u8> {
@@ -301,6 +310,8 @@ fn main() -> Result<(), Failure> {
     let mut rounds = 200u64;
     let mut ops = 60usize;
     let mut seed = 1u64;
+    let mut from = 0u64;
+    let mut cut = usize::MAX;
     let mut args = std::env::args().skip(1);
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -311,6 +322,8 @@ fn main() -> Result<(), Failure> {
             "--rounds" => rounds = value.parse()?,
             "--ops" => ops = value.parse()?,
             "--seed" => seed = value.parse()?,
+            "--from" => from = value.parse()?,
+            "--cut" => cut = value.parse()?,
             other => return Err(format!("unknown argument {other}").into()),
         }
     }
@@ -349,11 +362,23 @@ fn main() -> Result<(), Failure> {
     let mut ends: BTreeMap<String, u64> = BTreeMap::new();
     for round in 0..rounds {
         let writes = configuration(&mut rng);
+        if round < from {
+            stream(&mut rng, ops);
+            continue;
+        }
         follower.leader.reset()?;
         follower.leader.prelude(PRELUDE, &prelude(&writes))?;
         gic.lock().reset()?;
         configure(&gic, &writes);
-        let (words, kinds) = stream(&mut rng, ops);
+        let (mut words, kinds, boundaries) = stream(&mut rng, ops);
+        if let Some(end) = boundaries.get(cut.saturating_sub(1)).filter(|_| cut > 0) {
+            words.truncate(*end);
+        } else if cut == 0 {
+            words.clear();
+        }
+        if words.is_empty() {
+            continue;
+        }
         for kind in &kinds {
             *ops_total.entry(*kind).or_default() += 1;
         }
