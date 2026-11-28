@@ -12,7 +12,7 @@ vmlab-hv. The guest software is open software only: m1n1, U-Boot and Linux.
 Nothing in the repo models Apple silicon today. It is a design: it adds no
 feature code and creates no card.
 
-The codes of this document (`D`, `W`, `M`, `B`, `H`, `A`, `E`, `T`, `K`, `C`,
+The codes of this document (`D`, `W`, `M`, `B`, `H`, `A`, `E`, `V`, `K`, `C`,
 `P`, `G`, `N`, `U`, `R`, `Z`, `Q`) are stable. `S1` to `S8` are the questions
 of the card, and each has a section. A code with a prefix is a row of another
 design: `3d:` of `../phase-3d-aarch64/DESIGN.md`, `3e:` of
@@ -75,7 +75,7 @@ a part compare the model with our reading of a document, not with a chip.
 - **S3.** m1n1 expects a Mach-O loaded in RAM, the MMU off, and in `x0` the
   address of a boot arguments structure that points to a device tree in
   Apple's binary format (ADT). We write an ADT builder. The node and property
-  names are an interface. The values are ours (T1 to T7).
+  names are an interface. The values are ours (V1 to V7).
 - **S4.** The real paths are the plan: DART, the mailbox and RTKit protocol,
   SART and the ANS2 NVMe controller, then USB. virtio devices beside the
   Apple ones are possible and cheap, because a development build of m1n1
@@ -113,7 +113,7 @@ a part compare the model with our reading of a document, not with a chip.
 
 Not a source: any Apple binary, any Apple device tree, XNU source, and QEMU
 source under `target/arm`, `fpu`, `tcg` and `accel/tcg` (`3d:X1`). No card
-reads a dump of an Apple device tree to get a value (T3).
+reads a dump of an Apple device tree to get a value (V3).
 
 Each device file names in its header the sources that its author read. A fact
 that a later card needs goes into factory memory, not into git.
@@ -456,7 +456,7 @@ further (P4).
 
 ## S3. The device tree that m1n1 expects
 
-- **T1. The handover is two structures** (W1 "MachO Boot Protocol", "ADT").
+- **V1. The handover is two structures** (W1 "MachO Boot Protocol", "ADT").
   The boot arguments: a revision and a version, the virtual and physical
   base, the memory size, the top of the loaded data, a video record (base,
   stride, width, height, depth), a machine type, the address and size of the
@@ -465,11 +465,11 @@ further (P4).
   of children, then the properties, then the children. A property is a name
   of 32 bytes, a size of 32 bits, and the value padded to 4 bytes. Values
   are little-endian and have no type.
-- **T2. We write a builder**, `adt.rs` in the firmware crate, beside the
+- **V2. We write a builder**, `adt.rs` in the firmware crate, beside the
   flattened-tree builder of `virt`, and a table of nodes in the machine
   module. A test reads every tree that the builder writes with a reader of
   our own and compares it with the table.
-- **T3. Names are an interface, values are ours.** A node path such as
+- **V3. Names are an interface, values are ours.** A node path such as
   `/arm-io/uart0` and a property name such as `reg` are what m1n1 asks for
   by name (M5). We use those names. Every value comes from one of four
   places, and the table in the code says which:
@@ -481,26 +481,26 @@ further (P4).
      implementation registers is one).
 
   No value is taken from an Apple device tree, from a dump of one, or from a
-  real machine. A property whose content only Apple has is left out (T5).
-- **T4. The tree of G1**: the root (`model`, `target-type`, `compatible`),
+  real machine. A property whose content only Apple has is left out (V5).
+- **V4. The tree of G1**: the root (`model`, `target-type`, `compatible`),
   `/chosen` (board and chip number, the firmware version string, the base
   and size of RAM, a random seed from the host, the memory map with the
   regions of B4), `/cpus` with one node per vCPU (number, `reg`, state, the
   implementation registers), `/arm-io` with its address ranges, and the
   nodes of H3, H4, H6 and H7. About 20 nodes (*est.*) against the hundreds
   of a real tree.
-- **T5. Left out, with what follows.** No serial number of Apple's form: a
+- **V5. Left out, with what follows.** No serial number of Apple's form: a
   value made from the machine's identity in the lab. MAC addresses from the
   lab. No calibration data for radios, keyboard or display: m1n1 then leaves
   those properties out of the Linux tree, and the machine has none of those
   devices. No SEP node and no SEP firmware region. No boot policy nodes.
-- **T6. Three strings name Apple things**, because the open software selects
+- **V6. Three strings name Apple things**, because the open software selects
   by them: `target-type` `J274` and the `model` of the machine (m1n1 picks
   the Linux tree and tests for "Mac"), and the firmware version string in
   `/chosen`, which m1n1 parses and which the display driver of W5 uses to
-  pick its protocol version (K8). They are identifiers. Q5 asks the operator
+  pick its protocol version (U5). They are identifiers. Q5 asks the operator
   to confirm their use.
-- **T7. The tree grows with the stages.** A node is added with its device.
+- **V7. The tree grows with the stages.** A node is added with its device.
   m1n1 disables some nodes of the Linux tree whose ADT node is missing (USB
   and I2C among them, M4). For the others the kernel configuration of the
   stage decides (S1).
@@ -657,7 +657,7 @@ gets.
 | EL2 with VHE | yes | | m1n1, Linux | E |
 | Stage 2 and traps | yes | | KVM, the m1n1 hypervisor | E |
 | Pointer authentication, instructions and keys | yes, with QARMA5 | | Linux | E. The function: X1 |
-| The boot stage and the ADT | | T2 | m1n1 | E |
+| The boot stage and the ADT | | V2 | m1n1 | E |
 | AIC, FIQ sources, fast IPI | | P2, P3, P4 | m1n1, Linux | E |
 | Serial port, watchdog, power manager, CPU start | | P3, P4 | m1n1, U-Boot, Linux | E |
 | The stored register rows (A1) | | P2 (access only) | none | D |
@@ -699,7 +699,7 @@ is the size in this design. A dash means the part is not needed.
 
 | Code | Feature | Stage | Linux only | Faithful | Mark | Depends on |
 |---|---|---|---|---|---|---|
-| N1 | The machine `apple-m1` (J274): the map, the boot stage, the Mach-O loader, the ADT builder (H1, H2, B, T) | G1 | M | M | E | |
+| N1 | The machine `apple-m1` (J274): the map, the boot stage, the Mach-O loader, the ADT builder (H1, H2, B, V) | G1 | M | M | E | |
 | N2 | The CPU model `apple-m1`, two core types, a model per vCPU, the 364 rows (C1, C2, A1, A2) | G1 | S (one type, the rows a boot touches) | M | E, and D for most rows | `v8x:Y9` |
 | N3 | EL2 with VHE for a host kernel (E3 to E8) | G1 | - | L | E | `v8x:Y2`, `v8x:Y6` |
 | N4 | Stage 2 and the traps (E9) | G4 | - | L | E | N3 |
@@ -785,7 +785,7 @@ D2 asks that the design stops where only an Apple binary could answer.
 
 ### Unknowns, and the card that settles each
 
-- **U1.** Whether m1n1 reaches its proxy with the ADT of T4, and which
+- **U1.** Whether m1n1 reaches its proxy with the ADT of V4, and which
   missing node it stops at. Z1.
 - **U2.** The exact Apple registers that a Linux boot at EL2 touches. Z3,
   from the loud log.
@@ -808,33 +808,35 @@ D2 asks that the design stops where only an Apple binary could answer.
 
 Every card ends with `just ci::check` at exit 0, lists the sources that it
 read (W1 to W9), keeps D1 to D3 and `3d:X1` to `3d:X3`, and gives each part
-it builds the mark E or D with the guest that exercises it. "With" names the
-cards that can run at the same time. A card of #1235 is named `v8x:Yn`.
+it builds the mark E or D with the guest that exercises it. "Seam" is a test
+at the control socket of `vmlab-hv`, which the hv specification calls seam
+S1. "With" names the cards that can run at the same time. A card of #1235 is
+named `v8x:Yn`.
 
 | Card | Title | What to do | Proof | After | With |
 |---|---|---|---|---|---|
-| Z1 | asahi: the machine, the boot stage and the serial port, to the m1n1 banner | N1 and N5: `Machine` gains a value, the map, the Mach-O loader, the boot arguments, the ADT builder with the tree of T4, the serial port, the P7 build of m1n1. The CPU is `vmlab-v8.0` at EL1 (E2), where m1n1 writes no Apple register on its way to the proxy (M4). U1. | T2. S1: m1n1 prints its banner and "Running proxy" on the serial socket. A P4 script reads and writes memory through the proxy. | none | Z4, `v8x:Y1` to `v8x:Y9` |
-| Z2 | asahi: the AIC, the FIQ sources, the power manager and the watchdog, to a Linux shell at EL1 | N6 and N7. The CPU of E2: the M1 part number and the stored rows of M2. The P7 build of a 4K kernel and the initramfs. U8. | P3 for the AIC and the watchdog. P4: an IPI and a timer FIQ through the proxy. S1: m1n1 starts the vCPUs, and Linux reaches the initramfs shell at 1, 2 and 8 vCPUs. P6 for `/proc/interrupts`. A watchdog reboot comes back to the shell. | Z1 | Z3, Z4 |
-| Z3 | asahi: the CPU model `apple-m1` | N2: a model per vCPU, the two core types, `MIDR_EL1`, `MPIDR_EL1`, `AIDR_EL1`, the 364 rows from a table, A2, the Undefined hook with A5c. U2 and U3. | P2 for the rows and the fast IPI. S1: m1n1 names both core types and writes its per-core setup with no unknown-register line in the log. Linux prints the feature line of C2. | Z1, `v8x:Y9` | Z2, Z4 |
+| Z1 | asahi: the machine, the boot stage and the serial port, to the m1n1 banner | N1 and N5: `Machine` gains a value, the map, the Mach-O loader, the boot arguments, the ADT builder with the tree of V4, the serial port, the P7 build of m1n1. The CPU is `vmlab-v8.0` at EL1 (E2), where m1n1 writes no Apple register on its way to the proxy (M4). U1. | V2. Seam: m1n1 prints its banner and "Running proxy" on the serial socket. A P4 script reads and writes memory through the proxy. | none | Z4, `v8x:Y1` to `v8x:Y9` |
+| Z2 | asahi: the AIC, the FIQ sources, the power manager and the watchdog, to a Linux shell at EL1 | N6 and N7. The CPU of E2: the M1 part number and the stored rows of M2. The P7 build of a 4K kernel and the initramfs. U8. | P3 for the AIC and the watchdog. P4: an IPI and a timer FIQ through the proxy. Seam: m1n1 starts the vCPUs, and Linux reaches the initramfs shell at 1, 2 and 8 vCPUs. P6 for `/proc/interrupts`. A watchdog reboot comes back to the shell. | Z1 | Z3, Z4 |
+| Z3 | asahi: the CPU model `apple-m1` | N2: a model per vCPU, the two core types, `MIDR_EL1`, `MPIDR_EL1`, `AIDR_EL1`, the 364 rows from a table, A2, the Undefined hook with A5c. U2 and U3. | P2 for the rows and the fast IPI. Seam: m1n1 names both core types and writes its per-core setup with no unknown-register line in the log. Linux prints the feature line of C2. | Z1, `v8x:Y9` | Z2, Z4 |
 | Z4 | EL2 with VHE in the aarch64 core | E3 to E8. No machine uses it yet. | E8: the group `el2`, 100,000 instructions per stream kind without a difference. `3e:K1` and `3e:K2` for the changed TLB keys. The rows of the bench do not move for `vmlab-v8.0`. | `v8x:Y2`, `v8x:Y6` | Z1 to Z3 |
-| Z5 | asahi G1: m1n1, U-Boot and a 16K Linux at EL2 | The entry at EL2 with E2H fixed (E1), A2b, the 16K kernel, U-Boot as payload, snapshots and reset of the machine, the `ci::hv-gate` recipe of P7. | S1: Linux at EL2 to the shell at 8 vCPUs, with `CurrentEL` and the page size read in the guest. The U-Boot prompt. The S1 snapshot tests. P6. | Z2, Z3, Z4, `v8x:Y7` | Z6, Z7 |
+| Z5 | asahi G1: m1n1, U-Boot and a 16K Linux at EL2 | The entry at EL2 with E2H fixed (E1), A2b, the 16K kernel, U-Boot as payload, snapshots and reset of the machine, the `ci::hv-gate` recipe of P7. | Seam: Linux at EL2 to the shell at 8 vCPUs, with `CurrentEL` and the page size read in the guest. The U-Boot prompt. The snapshot tests at the seam. P6. | Z2, Z3, Z4, `v8x:Y7` | Z6, Z7 |
 | Z6 | asahi: the Apple PMU | N13. | P2. `perf stat` in the guest counts instructions and takes an overflow interrupt. | Z5 | Z7 to Z11 |
-| Z7 | asahi: virtio-mmio beside the Apple devices | N26, only by the answer to Q3. U6. | S1: Linux mounts a root from virtio-blk and gets a lease on virtio-net. | Z2 | Z3 to Z6 |
-| Z8 | asahi: the ASC mailbox and the RTKit protocol | N9 and N10: the mailbox, and a coprocessor as a state machine with the service endpoints. One test coprocessor with no function. | P3 with the conversation as a script, with shutdown and restart (R5). S1: the Linux RTKit driver boots the test coprocessor, named in a test tree. | Z5 | Z9, Z10 |
-| Z9 | asahi: DART | N8 and the memory wrapper of K1. | P3. S1: a virtio-mmio test device placed behind a DART in a test tree does DMA through it. | Z5 | Z8, Z10 |
-| Z10 | An NVMe core model | The part of N12 that is standard NVMe, on `DiskImage`, as a PCI function on `virt` first, where QEMU's `nvme` device is the oracle through qtest. | The register oracle. S1: Debian on `virt` boots from it. | none | any |
-| Z11 | asahi: SART and the ANS2 front, to a root on NVMe | N11 and the Apple front of N12. `DiskBus` gains a value. | P3. S1: U-Boot lists the disk, Linux mounts its root, a checksum survives a reboot, a snapshot under load restores. | Z8, Z10 | Z12, Z13 |
-| Z12 | asahi: SPMI and the SMC | N14 and N15. | P3. S1: `reboot` and `poweroff` in the guest do that to the machine, and the guest clock is the host clock. | Z8 | Z11, Z13 |
-| Z13 | asahi: I2C, the port controller and the PHY | N16 and N17. | P3. S1: Linux reports a device on each type C port. | Z5 | Z11, Z12 |
-| Z14 | asahi: the DWC3 host and a USB network function | N18 and N20. U4 and U7. | S1: a lease from the lab's DHCP and a 100 MiB transfer with a checksum in both directions. | Z9, Z13, the xHCI core split of `raspi:RC7` | Z12 |
+| Z7 | asahi: virtio-mmio beside the Apple devices | N26, only by the answer to Q3. U6. | Seam: Linux mounts a root from virtio-blk and gets a lease on virtio-net. | Z2 | Z3 to Z6 |
+| Z8 | asahi: the ASC mailbox and the RTKit protocol | N9 and N10: the mailbox, and a coprocessor as a state machine with the service endpoints. One test coprocessor with no function. | P3 with the conversation as a script, with shutdown and restart (R5). Seam: the Linux RTKit driver boots the test coprocessor, named in a test tree. | Z5 | Z9, Z10 |
+| Z9 | asahi: DART | N8 and the memory wrapper of K1. | P3. Seam: a virtio-mmio test device placed behind a DART in a test tree does DMA through it. | Z5 | Z8, Z10 |
+| Z10 | An NVMe core model | The part of N12 that is standard NVMe, on `DiskImage`, as a PCI function on `virt` first, where QEMU's `nvme` device is the oracle through qtest. | The register oracle. Seam: Debian on `virt` boots from it. | none | any |
+| Z11 | asahi: SART and the ANS2 front, to a root on NVMe | N11 and the Apple front of N12. `DiskBus` gains a value. | P3. Seam: U-Boot lists the disk, Linux mounts its root, a checksum survives a reboot, a snapshot under load restores. | Z8, Z10 | Z12, Z13 |
+| Z12 | asahi: SPMI and the SMC | N14 and N15. | P3. Seam: `reboot` and `poweroff` in the guest do that to the machine, and the guest clock is the host clock. | Z8 | Z11, Z13 |
+| Z13 | asahi: I2C, the port controller and the PHY | N16 and N17. | P3. Seam: Linux reports a device on each type C port. | Z5 | Z11, Z12 |
+| Z14 | asahi: the DWC3 host and a USB network function | N18 and N20. U4 and U7. | Seam: a lease from the lab's DHCP and a 100 MiB transfer with a checksum in both directions. | Z9, Z13, the xHCI core split of `raspi:RC7` | Z12 |
 | Z15 | vmlab: declare, describe and reach an Apple M1 machine | N27. | An e2e scenario: a lab with the machine reaches agent ready and `vmlab exec` runs. | Z11, Z12 | Z14 |
 | Z16 | asahi G2: acceptance | What the boots still miss. A distribution from the NVMe disk through U-Boot (U7). | P6 in full. The manual checklist of `raspi:RO7`, without its line 6. `ci::hv-gate` green. | Z14, Z15 | Z17 |
-| Z17 | asahi: the boot framebuffer, keyboard and tablet | N23 and N19. | S1: a screenshot of the text console matches the text, and keys typed through the control socket arrive. | Z5 for N23, Z14 for N19 | Z16 |
-| Z18 | asahi: SPRR and GXF | N21, then N22. `AIDR_EL1` gets the GXF bit. | P2. P4: guarded calls through the proxy. S1: m1n1 starts GXF at boot, and the boots of G1 pass unchanged. | Z5 | any |
+| Z17 | asahi: the boot framebuffer, keyboard and tablet | N23 and N19. | Seam: a screenshot of the text console matches the text, and keys typed through the control socket arrive. | Z5 for N23, Z14 for N19 | Z16 |
+| Z18 | asahi: SPRR and GXF | N21, then N22. `AIDR_EL1` gets the GXF bit. | P2. P4: guarded calls through the proxy. Seam: m1n1 starts GXF at boot, and the boots of G1 pass unchanged. | Z5 | any |
 | Z19 | asahi: the display coprocessor, a paper spike | U5: read W5, choose the protocol version, list the endpoints and calls that a console and a desktop use, size N25 in cards. No feature code. The result is an addition to this document. | The addition, with its sources. | Z8, Q2 | any |
-| Z20 | asahi: stage 2 and the traps | N4. | The lockstep of E9. S1: KVM in the guest starts a small guest. | Z5 | any |
-| Z21 | asahi: the PCIe host and the Broadcom network function | N24, only by the answer to Q6. | P3. S1: the lease and the transfer of Z14 on the wired port. | Z9 | any |
-| Z22 | asahi: a second guest, deep WFI, the SError | OpenBSD to a shell on the serial port (P8), N28, N29, N30 when `v8x:Y13` exists. Each difference that OpenBSD finds is a finding with its fix. | S1: the OpenBSD boot. P2 for N28 and N29. | Z16 | any |
+| Z20 | asahi: stage 2 and the traps | N4. | The lockstep of E9. Seam: KVM in the guest starts a small guest. | Z5 | any |
+| Z21 | asahi: the PCIe host and the Broadcom network function | N24, only by the answer to Q6. | P3. Seam: the lease and the transfer of Z14 on the wired port. | Z9 | any |
+| Z22 | asahi: a second guest, deep WFI, the SError | OpenBSD to a shell on the serial port (P8), N28, N29, N30 when `v8x:Y13` exists. Each difference that OpenBSD finds is a finding with its fix. | Seam: the OpenBSD boot. P2 for N28 and N29. | Z16 | any |
 
 Z1 and Z4 have no dependency on each other, and Z4 waits only for cards of
 #1235. So two agents start at once, beside the cards of #1235. Z10 can start
@@ -868,7 +870,7 @@ operator answers.
   The parts where the documentation is thinnest are the first to ask for it:
   the display protocol (U5), the ID registers (U3), the rows marked D.
   Recommended: decide when Z19 reports, not before.
-- **Q5. The three identifying strings of T6** (`J274`, the model name, a
+- **Q5. The three identifying strings of V6** (`J274`, the model name, a
   firmware version string of the form that m1n1 parses). The open software
   selects by them. Recommended: accept. They are names, not Apple data.
 - **Q6. The wired network port (N24, Z21)?** It is what the real board has,
