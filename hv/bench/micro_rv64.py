@@ -19,11 +19,8 @@ inside the process, with the translation of the blocks in it: nothing is
 warmed first. The pin is the bench's reserved whole core (lib.reserve_cores,
 card #1205), with the host load of each repeat in `env`."""
 import datetime
-import json
 import os
 import statistics
-import subprocess
-from pathlib import Path
 
 import lib
 import micro
@@ -39,12 +36,7 @@ BACKEND_VERSION = "vmlab-hv-tcg-rv64 block-form interpreter (card C2/C3 loop)"
 
 
 def core_binary():
-    subprocess.run(["cargo", "build", "--release", "-p", "vmlab-hv-tcg-rv64",
-                    "--example", "rv64_flat"], cwd=lib.REPO_DIR, check=True)
-    # The target directory is where cargo says it is (CARGO_TARGET_DIR).
-    metadata = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=lib.REPO_DIR, text=True))
-    return str(Path(metadata["target_directory"]) / "release/examples/rv64_flat")
+    return micro.example_binary("vmlab-hv-tcg-rv64", "rv64_flat")
 
 
 def build_workloads():

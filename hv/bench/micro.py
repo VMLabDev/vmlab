@@ -61,6 +61,17 @@ def measure(command, environment, timeout=7200):
     return result
 
 
+def example_binary(package, example):
+    """Build a release example and give its path in the target directory that
+    cargo names: a build host can move it out of the checkout
+    (CARGO_TARGET_DIR, a cargo config)."""
+    subprocess.run(["cargo", "build", "--release", "-p", package, "--example", example],
+                   cwd=lib.REPO_DIR, check=True)
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=lib.REPO_DIR, text=True))
+    return str(Path(metadata["target_directory"]) / "release/examples" / example)
+
+
 def coremark_source():
     """The upstream CoreMark sources, clean at the pinned revision."""
     source = Path(lib.REPO_DIR) / "target/tcg/coremark"
@@ -217,9 +228,7 @@ def run_qemu(args, commit, dirty, host, log):
     log(f"qemu TCG micro-benchmarks: flat-rv64gc, pin={pin} chosen={cores['chosen']}")
     if args.dry_run:
         return 0
-    subprocess.run(["cargo", "build", "--release", "-p", "vmlab-hv-tcg", "--example", "micro"],
-                   cwd=lib.REPO_DIR, check=True)
-    binary = str(Path(lib.REPO_DIR) / "target/release/examples/micro")
+    binary = example_binary("vmlab-hv-tcg", "micro")
     count_environment = execution_environment("interpreter-specialized", os.environ)
     qemu_environment = execution_environment("qemu", os.environ)
     loop_elf, loop_image = build_loop(LOOP_ITERATIONS)
@@ -308,10 +317,9 @@ def run(args, commit, dirty, host, log):
     log(f"interpreter micro-benchmarks: {args.backend}, riscv64, pin={pin}")
     if args.dry_run:
         return 0
-    subprocess.run(["cargo", "build", "--release", "-p", "vmlab-hv-tcg", "--example", "micro"], cwd=lib.REPO_DIR, check=True)
+    binary = example_binary("vmlab-hv-tcg", "micro")
     specialized = args.backend == "interpreter-specialized"
     image = build_coremark(1000 if specialized else 1)
-    binary = str(Path(lib.REPO_DIR) / "target/release/examples/micro")
     workloads = {"scalar_loop_3000": ["loop", "1000"],
                  "coremark_algorithms_1": ["image", str(image), "80001000", "10000000"]}
     if specialized:
