@@ -88,6 +88,7 @@ fn main() {
         _ => &[],
     };
     let mut cases = Vec::new();
+    let mut seed_cases = Vec::new();
     let mut steps = 0u64;
     let mut streams = 0u64;
     let started = Instant::now();
@@ -103,7 +104,7 @@ fn main() {
             && modes_wanted
                 .iter()
                 .all(|mode| modes.get(mode).copied().unwrap_or(0) >= per_form);
-        if done && (corpus_out.is_none() || cases.len() >= corpus_cases) {
+        if done && (corpus_out.is_none() || cases.len().max(seed_cases.len()) >= corpus_cases) {
             break;
         }
         let stream_seed = seed.wrapping_mul(1_000_003).wrapping_add(streams);
@@ -115,7 +116,20 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        if cases.len() < corpus_cases {
+        if group == Group::Privileged && seed_cases.len() < corpus_cases && corpus_out.is_some() {
+            oracle.reset(&stream.initial, &stream.memory).unwrap();
+            let mut writes = Vec::new();
+            for _ in 0..executed.steps {
+                writes.extend(oracle.step().unwrap());
+            }
+            seed_cases.push(corpus::SeedCase {
+                seed: stream_seed,
+                items: length,
+                steps: executed.steps,
+                end: oracle.state().unwrap(),
+                writes,
+            });
+        } else if group != Group::Privileged && cases.len() < corpus_cases {
             oracle.reset(&stream.initial, &stream.memory).unwrap();
             let mut writes = Vec::new();
             for _ in 0..executed.steps {
@@ -172,8 +186,13 @@ fn main() {
         let header = format!(
             "# The regression corpus of the {name} group (card {card}), made by\n# `just tcg-rv64-lockstep` against the Sail C model with rv64-3b.json, seed {seed}.\n"
         );
-        std::fs::write(&path, header + &corpus::render(&cases)).expect("write the corpus");
-        println!("wrote {} cases to {path}", cases.len());
+        let body = if group == Group::Privileged {
+            corpus::render_seeds(&seed_cases)
+        } else {
+            corpus::render(&cases)
+        };
+        std::fs::write(&path, header + &body).expect("write the corpus");
+        println!("wrote {} cases to {path}", cases.len().max(seed_cases.len()));
     }
 }
 

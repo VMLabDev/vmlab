@@ -402,6 +402,97 @@ pub fn replay_probe(case: &ProbeCase) -> Result<(), String> {
     })
 }
 
+/// A case of the privileged group (card C4): a stream that the generator
+/// makes again from its seed and its count of items (its image is 128 KiB,
+/// too large to keep as text), with the end state and the ordered writes of
+/// the Sail C model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeedCase {
+    pub seed: u64,
+    pub items: usize,
+    pub steps: u64,
+    pub end: State,
+    pub writes: Vec<MemoryWrite>,
+}
+
+/// The text of the seed cases: `stream <seed> <items> <steps>`, then the
+/// `end`, `end-csrs` and `writes` lines of a case.
+pub fn render_seeds(cases: &[SeedCase]) -> String {
+    let mut text = String::new();
+    for case in cases {
+        writeln!(text, "stream {:x} {:x} {:x}", case.seed, case.items, case.steps)
+            .expect("String write");
+        writeln!(text, "end {}", registers(&case.end)).expect("String write");
+        if let Some(line) = csr_line(&case.end) {
+            writeln!(text, "end-csrs {line}").expect("String write");
+        }
+        if !case.writes.is_empty() {
+            text.push_str("writes");
+            for write in &case.writes {
+                write!(text, " {:x}:", write.address).expect("String write");
+                for byte in &write.bytes {
+                    write!(text, "{byte:02x}").expect("String write");
+                }
+            }
+            text.push('\n');
+        }
+    }
+    text
+}
+
+/// The seed cases of `text`.
+pub fn parse_seeds(text: &str) -> Result<Vec<SeedCase>, String> {
+    let mut lines = text
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .peekable();
+    let mut cases = Vec::new();
+    while let Some(head) = lines.next() {
+        let numbers = head
+            .strip_prefix("stream ")
+            .ok_or("want a stream line")?
+            .split_whitespace()
+            .map(|n| u64::from_str_radix(n, 16).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let [seed, items, steps] = numbers[..] else {
+            return Err(format!("bad stream line: {head}"));
+        };
+        let line = lines.next().ok_or("a stream ends early")?;
+        let mut end = parse_registers(line.strip_prefix("end ").ok_or("want \"end \"")?)?;
+        if let Some(line) = lines.peek().and_then(|line| line.strip_prefix("end-csrs ")) {
+            parse_csr_line(line, &mut end)?;
+            lines.next();
+        }
+        let writes = match lines.peek() {
+            Some(line) if line.starts_with("writes") => {
+                parse_writes(&lines.next().expect("peeked")["writes".len()..])?
+            }
+            _ => Vec::new(),
+        };
+        cases.push(SeedCase {
+            seed,
+            items: items as usize,
+            steps,
+            end,
+            writes,
+        });
+    }
+    Ok(cases)
+}
+
+/// Run the stream of `case` on this core.
+pub fn replay_seed(case: &SeedCase) -> Result<(), String> {
+    let stream = super::privileged::stream(case.seed, case.items);
+    replay(&Case {
+        name: format!("privileged-{}", case.seed),
+        steps: case.steps,
+        memory: stream.memory,
+        start: stream.initial,
+        end: case.end.clone(),
+        writes: case.writes.clone(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
