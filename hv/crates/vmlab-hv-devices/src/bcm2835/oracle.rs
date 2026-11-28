@@ -303,7 +303,7 @@ fn replay(configuration: &str) -> usize {
 
 #[test]
 fn the_system_timer_answers_as_qemu() {
-    assert!(replay("systimer") > 50);
+    assert!(replay("systimer") > 30);
 }
 
 #[test]

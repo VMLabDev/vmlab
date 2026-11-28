@@ -61,11 +61,6 @@ impl Program {
         }
     }
 
-    /// The address of the next word, as the machine loads the kernel.
-    fn here(&self) -> u64 {
-        map::KERNEL + 4 * self.words.len() as u64
-    }
-
     fn push(&mut self, words: impl IntoIterator<Item = u32>) -> &mut Self {
         self.words.extend(words);
         self
