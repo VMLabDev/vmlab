@@ -226,11 +226,13 @@ pub struct Builder {
 
 /// The lists of the exits of a block that its translator keeps for the
 /// exits of the next one (3e DESIGN.md J11): the writes of each exit and
-/// the syndrome of an exception, empty, with their memory.
+/// the syndrome of an exception, empty, with their memory, and the list of
+/// the aligned addresses of an instruction (card #1282).
 #[derive(Default)]
 pub struct Spare {
     writes: Vec<Vec<(usize, ScalarId)>>,
     syndromes: Vec<Vec<ScalarId>>,
+    aligned: Vec<(ScalarId, u8)>,
 }
 
 impl Spare {
@@ -268,7 +270,12 @@ impl Builder {
     /// A builder that fills `block`, which is empty: the block of an earlier
     /// translation, cleared, whose lists keep their memory, and that takes
     /// the lists of its exits from `spare` (3e DESIGN.md J11).
-    pub fn with_block(block: BlockOf<A64Exit>, spare: Spare, context: Context, pc: u64) -> Self {
+    pub fn with_block(
+        block: BlockOf<A64Exit>,
+        mut spare: Spare,
+        context: Context,
+        pc: u64,
+    ) -> Self {
         debug_assert!(block.events.is_empty() && block.graph.scalars.is_empty());
         Self {
             block,
@@ -287,7 +294,7 @@ impl Builder {
             abort: None,
             device: 1,
             effects: 0,
-            aligned: Vec::new(),
+            aligned: std::mem::take(&mut spare.aligned),
             unprivileged: false,
             flags: None,
             spare,
@@ -1455,6 +1462,8 @@ impl Builder {
             completed,
         });
         self.block.events.push(Event::Exit(exit));
+        self.aligned.clear();
+        self.spare.aligned = self.aligned;
         (self.block, self.spare)
     }
 }

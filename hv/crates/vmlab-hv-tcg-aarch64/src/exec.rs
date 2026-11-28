@@ -1155,14 +1155,18 @@ struct Leave {
     /// The operations that compute what `outputs` needs and the block has
     /// not computed when it leaves here. They run only when it does: the
     /// path on which every access succeeds computes nothing for an exit
-    /// (card S4). Pure operations and helper calls.
-    ops: Vec<Op>,
+    /// (card S4). Pure operations and helper calls. A range of
+    /// `Compiled::leave_ops`: the lists of the leaves of a block are lists
+    /// of the block, so that a translation makes no heap call for each
+    /// leave (card #1282).
+    ops: std::ops::Range<u32>,
     /// Words of the frame, register slot: the inputs that only `ops` read,
-    /// copied in from the state, which a block changes only at its end.
-    inputs: Vec<(Place, u32)>,
+    /// copied in from the state, which a block changes only at its end. A
+    /// range of `Compiled::leave_inputs`.
+    inputs: std::ops::Range<u32>,
     /// Register slot, words of the frame: copied out when the block leaves
-    /// here.
-    outputs: Vec<(u32, Place)>,
+    /// here. A range of `Compiled::leave_outputs`.
+    outputs: std::ops::Range<u32>,
     /// The distance in bytes from the entry of the block to the instruction
     /// that did not complete: the PC when the block leaves here.
     at: u64,
@@ -1177,6 +1181,12 @@ struct Leave {
     /// it, and `at` is the other target of the branch. It ends the block as
     /// its end does, with no exception.
     side: bool,
+}
+
+/// The items of `list` in `range`, a range of a leave (`Leave::ops`).
+#[inline]
+fn part<T>(list: &[T], range: &std::ops::Range<u32>) -> &[T] {
+    &list[range.start as usize..range.end as usize]
 }
 
 /// Why an effect did not complete.
@@ -1251,6 +1261,11 @@ struct Compiled {
     generics: Vec<Generic>,
     accesses: Vec<Access16>,
     leaves: Vec<Leave>,
+    /// The operations, the inputs and the outputs of the leaves, each leave
+    /// a range of them (`Leave::ops`).
+    leave_ops: Vec<Op>,
+    leave_inputs: Vec<(Place, u32)>,
+    leave_outputs: Vec<(u32, Place)>,
     /// The side exits of a superblock (3e DESIGN.md J14), by their leave.
     sides: Vec<jit::Side>,
     /// The words of the scalars. The constants are in place.
@@ -1301,6 +1316,54 @@ enum Origin {
 
 /// The most arguments of a helper.
 const CALL_ARGUMENTS: usize = 8;
+/// The most results of a helper call. The lifter makes calls of one.
+const CALL_RESULTS: usize = 2;
+
+/// A list of at most `N` items, held in place: the arguments and the
+/// results of a helper call take no heap call (card #1282).
+#[derive(Clone, Copy, Debug)]
+struct Inline<T: Copy + Default, const N: usize> {
+    items: [T; N],
+    len: u8,
+}
+
+impl<T: Copy + Default, const N: usize> Inline<T, N> {
+    fn as_slice(&self) -> &[T] {
+        &self.items[..usize::from(self.len)]
+    }
+}
+
+impl<T: Copy + Default, const N: usize> std::ops::Deref for Inline<T, N> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+impl<'a, T: Copy + Default, const N: usize> IntoIterator for &'a Inline<T, N> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
+/// The caller checked the count: more than `N` items is a defect.
+impl<T: Copy + Default, const N: usize> FromIterator<T> for Inline<T, N> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        let mut list = Self {
+            items: [T::default(); N],
+            len: 0,
+        };
+        for item in iter {
+            list.items[usize::from(list.len)] = item;
+            list.len += 1;
+        }
+        list
+    }
+}
 
 /// One helper call of a block. Its place among the operations is that of
 /// its `Code::Call`.
@@ -1313,9 +1376,9 @@ struct Call {
     /// arguments in registers, for a helper that has one (3e DESIGN.md J13).
     registers: Option<jit::RegisterFn>,
     /// The words of the arguments.
-    args: Vec<Place>,
+    args: Inline<Place, CALL_ARGUMENTS>,
     /// The words of each result, with the mask of its type.
-    results: Vec<(Place, u128)>,
+    results: Inline<(Place, u128), CALL_RESULTS>,
 }
 
 fn host(message: &str) -> Stop {
@@ -1335,9 +1398,9 @@ fn result_mask(graph: &Graph, id: ScalarId) -> u128 {
     }
 }
 
-/// The cold path of an exit: its operations and the inputs only they read
-/// (`Leave::ops`, `Leave::inputs`).
-type ColdPath = (Vec<Op>, Vec<(Place, u32)>);
+/// The cold path of an exit: its operations and the inputs only they read,
+/// as ranges of the lists of the leaves (`Leave::ops`, `Leave::inputs`).
+type ColdPath = (std::ops::Range<u32>, std::ops::Range<u32>);
 
 /// What `compile` gathers beside the operations of the block. The block
 /// takes a copy of each list of its own size.
@@ -1345,21 +1408,26 @@ type ColdPath = (Vec<Op>, Vec<(Place, u32)>);
 struct Parts {
     accesses: Vec<Access16>,
     leaves: Vec<Leave>,
+    /// The lists that the leaves of the block take ranges of.
+    leave_ops: Vec<Op>,
+    leave_inputs: Vec<(Place, u32)>,
+    leave_outputs: Vec<(u32, Place)>,
     /// The side exits of a superblock, as the emitter takes them (J14).
     sides: Vec<jit::Side>,
     calls: Vec<Call>,
     inputs: Vec<(Place, u32)>,
     op_counts: Option<Vec<usize>>,
-    /// The scalars that one `emit` or `emit_cold` schedules, and the inputs
-    /// of a cold path while they are gathered.
+    /// The scalars that one `emit` or `emit_cold` schedules.
     scheduled: Vec<ScalarId>,
-    cold_inputs: Vec<(Place, u32)>,
 }
 
 impl Parts {
     fn clear(&mut self) {
         self.accesses.clear();
         self.leaves.clear();
+        self.leave_ops.clear();
+        self.leave_inputs.clear();
+        self.leave_outputs.clear();
         self.sides.clear();
         self.calls.clear();
         self.inputs.clear();
@@ -1436,7 +1504,7 @@ impl Parts {
                         condition: std::ptr::eq(helper.0, &crate::flags::CONDITION),
                         registers: crate::helpers::in_registers_of(helper.0),
                         args: args.iter().map(|arg| lowering.place(*arg)).collect(),
-                        results: vec![(lowering.place(id), result_mask(graph, id))],
+                        results: std::iter::once((lowering.place(id), result_mask(graph, id))).collect(),
                     };
                     self.call(lowering, call)?;
                 }
@@ -1463,11 +1531,10 @@ impl Parts {
         let mut scheduled = std::mem::take(&mut self.scheduled);
         scheduled.clear();
         schedule::scalars_into(graph, roots, seen, &mut scheduled);
-        // The cold operations go after those of the block, and then into a
-        // list of their own size.
+        // The cold operations go after those of the block, and then into
+        // the list of the leaves.
         let main = lowering.ops.len();
-        let mut inputs = std::mem::take(&mut self.cold_inputs);
-        inputs.clear();
+        let inputs_from = self.leave_inputs.len();
         let mut done = Ok(());
         for &id in &scheduled {
             match &graph.scalars[id].operation {
@@ -1477,7 +1544,7 @@ impl Parts {
                     continue;
                 }
                 Operation::Input(register) => match narrow(*register) {
-                    Ok(register) => inputs.push((lowering.place(id), register)),
+                    Ok(register) => self.leave_inputs.push((lowering.place(id), register)),
                     Err(stop) => done = Err(stop),
                 },
                 Operation::Effect(_) => {}
@@ -1490,7 +1557,7 @@ impl Parts {
                             condition: std::ptr::eq(helper.0, &crate::flags::CONDITION),
                             registers: crate::helpers::in_registers_of(helper.0),
                             args: args.iter().map(|arg| lowering.place(*arg)).collect(),
-                            results: vec![(lowering.place(id), result_mask(graph, id))],
+                            results: std::iter::once((lowering.place(id), result_mask(graph, id))).collect(),
                         };
                         if let Err(stop) = self.call(lowering, call) {
                             done = Err(stop);
@@ -1504,11 +1571,14 @@ impl Parts {
             }
             seen[id] = false;
         }
-        let cold = lowering.ops.split_off(main);
-        let cold_inputs = inputs.clone();
-        self.cold_inputs = inputs;
+        let ops_from = self.leave_ops.len();
+        self.leave_ops.extend(lowering.ops.drain(main..));
         self.scheduled = scheduled;
-        done.map(|()| (cold, cold_inputs))
+        done?;
+        Ok((
+            narrow(ops_from)?..narrow(self.leave_ops.len())?,
+            narrow(inputs_from)?..narrow(self.leave_inputs.len())?,
+        ))
     }
 }
 
@@ -1750,7 +1820,7 @@ fn compile_with(
             } => {
                 if !matches!(helper.0.function, HelperFn::Ordered(_))
                     || args.len() > CALL_ARGUMENTS
-                    || results.len() > CALL_ARGUMENTS
+                    || results.len() > CALL_RESULTS
                 {
                     return Err(host("an ordered call of a helper that is not one"));
                 }
@@ -1808,11 +1878,17 @@ fn compile_with(
             push_exit_roots(payload, roots);
         }
         parts.emit(lowering, graph, seen, roots)?;
-        let mut outputs = Vec::with_capacity(payload.writeback.writes.len());
-        for (register, scalar) in &payload.writeback.writes {
-            outputs.push((narrow(*register)?, lowering.place(*scalar)));
-        }
+        // The outputs of the exit, into `list`: made only where a list
+        // takes them, not for each event of an exit that has its leave.
+        let outputs_into = |list: &mut Vec<(u32, Place)>| -> Result<(), Stop> {
+            for (register, scalar) in &payload.writeback.writes {
+                list.push((narrow(*register)?, lowering.place(*scalar)));
+            }
+            Ok(())
+        };
         if is_end {
+            let mut outputs = Vec::with_capacity(payload.writeback.writes.len());
+            outputs_into(&mut outputs)?;
             match payload.next {
                 A64Next::Pc(next) => next_pc = Some((lowering.place(next), false)),
                 A64Next::Relative(next) => next_pc = Some((lowering.place(next), true)),
@@ -1838,15 +1914,20 @@ fn compile_with(
                 let skipped = instructions
                     .checked_sub(payload.completed)
                     .ok_or_else(|| host("a side exit after the end of its block"))?;
+                let from = parts.leave_outputs.len();
+                outputs_into(&mut parts.leave_outputs)?;
+                let outputs = narrow(from)?..narrow(parts.leave_outputs.len())?;
                 parts.sides.push(jit::Side {
                     leave,
-                    outputs: outputs.clone(),
+                    outputs: part(&parts.leave_outputs, &outputs).to_vec(),
                     distance: distance as u64,
                     skipped,
                 });
+                let (ops, inputs) = (parts.leave_ops.len(), parts.leave_inputs.len());
+                let (ops, inputs) = (narrow(ops)?, narrow(inputs)?);
                 parts.leaves.push(Leave {
-                    ops: Vec::new(),
-                    inputs: Vec::new(),
+                    ops: ops..ops,
+                    inputs: inputs..inputs,
                     outputs,
                     at: distance as u64,
                     completed: payload.completed,
@@ -1867,6 +1948,9 @@ fn compile_with(
                     return Err(host("an event that leaves a block without an exception"));
                 };
                 let leave = narrow(parts.leaves.len())?;
+                let from = parts.leave_outputs.len();
+                outputs_into(&mut parts.leave_outputs)?;
+                let outputs = narrow(from)?..narrow(parts.leave_outputs.len())?;
                 roots.clear();
                 push_exit_roots(payload, roots);
                 let (ops, inputs) = parts.emit_cold(lowering, graph, seen, roots)?;
@@ -2006,12 +2090,7 @@ fn compile_with(
     let words = lowering.frame.len();
     let generics = lowering.generics.len();
     let in_frame = |op: &Op| block::op_in_frame(op, words, generics);
-    if !lowering.ops.iter().all(in_frame)
-        || !parts
-            .leaves
-            .iter()
-            .all(|leave| leave.ops.iter().all(in_frame))
-    {
+    if !lowering.ops.iter().all(in_frame) || !parts.leave_ops.iter().all(in_frame) {
         return Err(host(
             "an operation of a block names a word outside its frame",
         ));
@@ -2027,6 +2106,9 @@ fn compile_with(
         generics: lowering.generics.clone(),
         accesses: parts.accesses.clone(),
         leaves: moved(&mut parts.leaves),
+        leave_ops: parts.leave_ops.clone(),
+        leave_inputs: parts.leave_inputs.clone(),
+        leave_outputs: parts.leave_outputs.clone(),
         sides: moved(&mut parts.sides),
         frame: lowering.frame.clone(),
         calls: moved(&mut parts.calls),
@@ -2391,26 +2473,12 @@ impl Compiled {
             + self.ops.capacity() * size_of::<Op>()
             + self.generics.capacity() * size_of::<Generic>()
             + self.accesses.capacity() * size_of::<Access16>()
-            + self
-                .leaves
-                .iter()
-                .map(|leave| {
-                    size_of::<Leave>()
-                        + leave.ops.capacity() * size_of::<Op>()
-                        + leave.inputs.capacity() * size_of::<(Place, u32)>()
-                        + leave.outputs.capacity() * size_of::<(u32, Place)>()
-                })
-                .sum::<usize>()
+            + self.leaves.capacity() * size_of::<Leave>()
+            + self.leave_ops.capacity() * size_of::<Op>()
+            + self.leave_inputs.capacity() * size_of::<(Place, u32)>()
+            + self.leave_outputs.capacity() * size_of::<(u32, Place)>()
             + self.frame.capacity() * size_of::<u64>()
-            + self
-                .calls
-                .iter()
-                .map(|call| {
-                    size_of::<Call>()
-                        + call.args.capacity() * size_of::<Place>()
-                        + call.results.capacity() * size_of::<(Place, u128)>()
-                })
-                .sum::<usize>()
+            + self.calls.capacity() * size_of::<Call>()
             + self.inputs.capacity() * size_of::<(Place, u32)>()
             + self.outputs.capacity() * size_of::<(u32, Place)>()
             + self.written.capacity()
@@ -2582,10 +2650,10 @@ impl Compiled {
         let entry = state.pc();
         let leave = &self.leaves[exit as usize];
         let frame = &mut self.frame;
-        for (place, register) in &leave.inputs {
+        for (place, register) in part(&self.leave_inputs, &leave.inputs) {
             place.write(frame, state.slots[*register as usize]);
         }
-        for op in &leave.ops {
+        for op in part(&self.leave_ops, &leave.ops) {
             if op.code == Code::Call {
                 Self::call(&self.calls[op.imm as usize], frame, state);
             // SAFETY: `compile` checked the operations of every exit as it
@@ -2599,7 +2667,7 @@ impl Compiled {
                 );
             }
         }
-        for (register, place) in &leave.outputs {
+        for (register, place) in part(&self.leave_outputs, &leave.outputs) {
             state.slots[*register as usize] = place.read(frame);
         }
         state.set_pc(entry.wrapping_add(leave.at));
@@ -3692,11 +3760,11 @@ impl Compiled {
         let calls_of = &self.calls;
         let leaves = refill(&mut buffers.leaves, self.leaves.len());
         for (leave, words) in self.leaves.iter().zip(leaves.iter_mut()) {
-            for (_, place) in &leave.outputs {
+            for (_, place) in part(&self.leave_outputs, &leave.outputs) {
                 words.extend(place_words(*place));
             }
             words.extend(leave.address);
-            for op in &leave.ops {
+            for op in part(&self.leave_ops, &leave.ops) {
                 match op.code {
                     Code::Generic => {
                         for place in generics[op.imm as usize].args() {
