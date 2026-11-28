@@ -81,6 +81,11 @@ require = "rt & 1 == 0"
 why = "MRRS and MSRR take a pair of registers that starts at an even one. LLVM's DecodeGPRSeqPairsClassRegisterClass refuses an odd number."
 
 [[constraint]]
+format = "BaseCASP"
+require = "rs & 1 == 0 && rt & 1 == 0"
+why = "CASP takes two pairs of registers, each starting at an even one (E4 of phase-aarch64-v8x). LLVM's DecodeGPRSeqPairsClassRegisterClass refuses an odd number. tcg-a64-decode-check on the union found the words, for example 0866ff5d and 48337dd4 (card #1248)."
+
+[[constraint]]
 format = "SystemPXtI"
 require = "rt & 1 == 0"
 why = "SYSP takes a pair of registers that starts at an even one (31 is SYSPxt_XZR, a record of its own). LLVM's DecodeGPRSeqPairsClassRegisterClass refuses an odd number."
@@ -97,8 +102,9 @@ why = "As MSRpstateImm0_15, for the PStateImm0_1 table: LLVM's DecodeSystemPStat
 
 [[constraint]]
 format = "PstateWriteSimple"
+records = ["MSRpstatesvcrImm1"]
 require = "crate::fields::svcr_is_known(pstatefield)"
-why = "The operand is an entry of the SVCR table. LLVM's DecodeSVCROp refuses the other values and does not ask for the feature of the entry (SME), so neither does this. The system card (C6) decides what the CPU of the 3d set does with the record."
+why = "The operand is an entry of the SVCR table. LLVM's DecodeSVCROp refuses the other values and does not ask for the feature of the entry (SME), so neither does this. The system card (C6) decides what the CPU of the 3d set does with the record. The other records of the class (CFINV, XAFLAG, AXFLAG) have no operand."
 
 [[constraint]]
 format = "BasePrefetchRO"
