@@ -164,7 +164,8 @@ fn a_misaligned_atomic_is_an_access_fault_at_its_instruction() {
 fn two_harts_lose_no_update_through_lr_sc_and_the_amos() {
     use Line::*;
     const ITERATIONS: u64 = 20_000;
-    let (amo, lrsc, lock, plain, flags) = (DATA, DATA + 0x1000, DATA + 0x80, DATA + 0xc0, DATA + 0x100);
+    let (amo, lrsc, lock, plain, flags) =
+        (DATA, DATA + 0x1000, DATA + 0x80, DATA + 0xc0, DATA + 0x100);
     // x5 = 1, x8 = the count, x10..x14 the addresses, x15 the bit of the
     // hart.
     let program = assemble(&[

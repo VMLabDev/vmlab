@@ -615,8 +615,16 @@ fn window_offset(rng: &mut Rng, bytes: u64, aligned: bool) -> u64 {
 /// of the window into `t`.
 fn address_prefix(t: u8) -> Vec<u8> {
     let mut words = Vec::new();
-    words.extend(encode(Mnemonic::Auipc, t, 0, 0, 0).expect("auipc").to_le_bytes());
-    words.extend(encode(Mnemonic::Addi, t, t, 0, 0).expect("addi").to_le_bytes());
+    words.extend(
+        encode(Mnemonic::Auipc, t, 0, 0, 0)
+            .expect("auipc")
+            .to_le_bytes(),
+    );
+    words.extend(
+        encode(Mnemonic::Addi, t, t, 0, 0)
+            .expect("addi")
+            .to_le_bytes(),
+    );
     words
 }
 
@@ -651,8 +659,8 @@ fn code_store(rng: &mut Rng) -> MemoryItem {
             break r;
         }
     };
-    let new = encode(Mnemonic::Addi, register(rng), register(rng), 0, imm12(rng))
-        .expect("addi") as i32 as i64;
+    let new = encode(Mnemonic::Addi, register(rng), register(rng), 0, imm12(rng)).expect("addi")
+        as i32 as i64;
     let high = (new + 0x800) >> 12;
     let low = new - (high << 12);
     let upper = ((high << 12) as u32 as i32) as i64;
@@ -770,7 +778,10 @@ fn memory_stream(exact: bool, seed: u64, count: usize) -> Stream {
     }
     let end_offset = at;
     let window = (end_offset as u64 + 4).next_multiple_of(16);
-    assert!(window + WINDOW <= IMAGE as u64, "a memory stream of {count} is too long");
+    assert!(
+        window + WINDOW <= IMAGE as u64,
+        "a memory stream of {count} is too long"
+    );
     for (item, here) in items.iter_mut().zip(&offsets) {
         let Some((t, offset)) = item.data else {
             continue;

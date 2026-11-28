@@ -413,7 +413,13 @@ fn extend(value: u64, len: usize) -> u64 {
 /// compare-and-store against the writes of every other hart, again until
 /// no write came between the read and it. `None` when the memory refuses
 /// the access.
-fn amo<M: Memory>(memory: &mut M, m: Mnemonic, address: u64, source: u64, len: usize) -> Option<u64> {
+fn amo<M: Memory>(
+    memory: &mut M,
+    m: Mnemonic,
+    address: u64,
+    source: u64,
+    len: usize,
+) -> Option<u64> {
     use Mnemonic::*;
     let mask = if len == 4 { 0xffff_ffff } else { u64::MAX };
     let signed = |value: u64| extend(value, len) as i64;
