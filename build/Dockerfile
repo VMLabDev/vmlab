@@ -23,6 +23,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     RUSTUP_HOME=/opt/rust/rustup \
     CARGO_HOME=/opt/rust/cargo \
     WATCOM=/opt/open-watcom-v2 \
+    AARCH64_GCC_DIR=/opt/arm-gnu-toolchain \
     ZIG_DIR=/opt/zig \
     VMLAB_MSVCRT_PREFIX=/opt/mingw-msvcrt \
     PATH=/opt/rust/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -65,6 +66,9 @@ RUN ./scripts/guest-toolchains.sh ebpf \
  && rm -rf "$CARGO_HOME/registry" "$CARGO_HOME/git"
 
 RUN ./scripts/guest-toolchains.sh watcom
+
+# AAVMF's cross compiler (guest/build-aavmf.sh), Arm's pinned release.
+RUN ./scripts/guest-toolchains.sh aarch64
 
 RUN VMLAB_BIN_DIR=/usr/local/bin ./scripts/guest-toolchains.sh just
 
