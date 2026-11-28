@@ -11,7 +11,10 @@
 //!
 //! Usage:
 //!   a64_sysprobe --plugin <a64lock.so> --dir <scratch directory>
-//!       [--qemu <binary>] [--out <file>] [--names-out <file>]
+//!       [--qemu <binary>] [--out <file>] [--names-out <file>] [--cpu <model>]
+//!
+//! `--cpu` probes another CPU of QEMU (card Y2 of phase-aarch64-v8x:
+//! `neoverse-n1`, and `max,sve=off,sme=off,pauth=off`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -150,7 +153,7 @@ fn phase_with(
 ) -> Result<HashMap<usize, Outcome>, Failure> {
     let options = Options {
         names: names.map(Path::to_path_buf),
-        cpu: None,
+        cpu: arguments.cpu.clone(),
         ..Options::default()
     };
     let mut leader = Leader::start_options(
@@ -250,6 +253,8 @@ struct Arguments {
     qemu: String,
     plugin: PathBuf,
     directory: PathBuf,
+    /// QEMU's `-cpu`: `cortex-a53` when `None`.
+    cpu: Option<String>,
 }
 
 /// The LLVM names of an encoding, or its generic name.
@@ -314,6 +319,7 @@ fn wrote(outcome: &Outcome) -> String {
 fn main() -> Result<(), Failure> {
     let mut qemu = String::from("qemu-system-aarch64");
     let (mut plugin, mut directory, mut out, mut names_out) = (None, None, None, None);
+    let mut cpu = None;
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
         let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
@@ -323,6 +329,7 @@ fn main() -> Result<(), Failure> {
             "--dir" => directory = Some(PathBuf::from(value()?)),
             "--out" => out = Some(value()?),
             "--names-out" => names_out = Some(PathBuf::from(value()?)),
+            "--cpu" => cpu = Some(value()?),
             other => return Err(format!("unknown argument {other}").into()),
         }
     }
@@ -330,6 +337,7 @@ fn main() -> Result<(), Failure> {
         qemu,
         plugin: plugin.ok_or("give --plugin <a64lock.so>")?,
         directory: directory.ok_or("give --dir <scratch directory>")?,
+        cpu,
     };
     let encodings: Vec<u16> = (FIRST..FIRST + COUNT).map(|value| value as u16).collect();
 
@@ -392,8 +400,8 @@ fn main() -> Result<(), Failure> {
     with_setup.extend(&body);
     let masks = phase(&arguments, false, true, &with_setup, None)?;
 
-    let mut text = String::from(
-        "# What QEMU's cortex-a53 on virt answers to MRS and MSR of each register encoding after\n\
+    let mut text = format!(
+        "# What QEMU's {} on virt answers to MRS and MSR of each register encoding after\n\
          # its reset: el1r and el0r are the value read at EL1 and EL0, el1w and el0w whether a\n\
          # write of that value (or of zero where no read works) runs. u: the Undefined Instruction\n\
          # exception (ESR 0x02000000). t<esr>: another exception. fp: el1r with CPACR_EL1.FPEN\n\
@@ -402,6 +410,7 @@ fn main() -> Result<(), Failure> {
          # count, which is another one at every read. probe: an exception register that\n\
          # the probe itself had written by then.\n\
          # Made by `just tcg-a64-sysprobe` (examples/a64_sysprobe.rs).\n",
+        arguments.cpu.as_deref().unwrap_or("cortex-a53")
     );
     for (index, encoding) in encodings.iter().enumerate() {
         let name = name(*encoding);

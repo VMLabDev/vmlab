@@ -215,15 +215,16 @@ tcg-a64-kvm-unit-tests tests='' timeout='120':
 	cargo build --release -p vmlab-hv
 	python3 scripts/a64-kvm-unit-tests.py --work target/kvm-unit-tests --vmlab-hv "$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')/release/vmlab-hv" --timeout {{timeout}} {{tests}}
 
-# Probe every system register encoding on QEMU's cortex-a53 (card C6) and write tests/qemu-cortex-a53-sysregs.txt
+# Probe every system register encoding on QEMU's cortex-a53 (card C6) and write tests/qemu-cortex-a53-sysregs.txt; cpu probes another QEMU CPU (card Y2: neoverse-n1, max,sve=off,sme=off,pauth=off)
 [group('tcg')]
-tcg-a64-sysprobe out='crates/vmlab-hv-tcg-aarch64/tests/qemu-cortex-a53-sysregs.txt' names='': tcg-a64-plugin-build
+tcg-a64-sysprobe out='crates/vmlab-hv-tcg-aarch64/tests/qemu-cortex-a53-sysregs.txt' names='' cpu='': tcg-a64-plugin-build
 	#!/usr/bin/env bash
 	set -euo pipefail
 	dir=$(mktemp -d "${TMPDIR:-/tmp}/a64probe.XXXXXX")
 	trap '[ -n "$dir" ] && [ -d "$dir" ] && rm -rf -- "$dir"' EXIT
 	args=(--plugin "$PWD/target/tcg/a64lock.so" --dir "$dir" --out "{{out}}")
 	if [ -n "{{names}}" ]; then args+=(--names-out "{{names}}"); fi
+	if [ -n "{{cpu}}" ]; then args+=(--cpu "{{cpu}}"); fi
 	cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_sysprobe -- "${args[@]}"
 
 # Run Berkeley TestFloat against the FP helpers of the aarch64 emulator (DESIGN.md O5); it fetches and builds the pinned generator of toolchain/testfloat/pins.env, and sample is a file that takes test cases for tests/testfloat.rs
