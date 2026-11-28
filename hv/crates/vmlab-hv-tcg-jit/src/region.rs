@@ -225,12 +225,14 @@ impl Region {
     /// code, of its cold stubs, and the end of the window that holds them.
     fn place(&self, hot: usize, cold: usize) -> Option<(usize, usize, usize)> {
         let index = self.current;
-        let fits = |start: usize, limit: usize| {
+        // The hot code from `start`, the stubs below `top`, in the window
+        // that ends at `limit`.
+        let fits = |start: usize, top: usize, limit: usize| {
             let start = start.next_multiple_of(16);
-            let below = limit.checked_sub(cold)? & !3;
+            let below = top.checked_sub(cold)? & !3;
             (start + hot <= below).then_some((start, below, limit))
         };
-        fits(self.ends[index], self.limits[index]).or_else(|| {
+        fits(self.ends[index], self.colds[index], self.limits[index]).or_else(|| {
             // The next window, or this one again when it is empty, as long
             // as the code needs.
             let empty =
@@ -241,7 +243,8 @@ impl Region {
                 self.limits[index]
             };
             let needs = (hot + cold + 16).next_multiple_of(WINDOW);
-            fits(open, (open + needs).min(self.part_end(index)))
+            let limit = (open + needs).min(self.part_end(index));
+            fits(open, limit, limit)
         })
     }
 
