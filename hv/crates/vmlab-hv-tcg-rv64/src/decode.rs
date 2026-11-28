@@ -480,7 +480,7 @@ pub fn decode32(word: u32) -> Instruction {
                 let fm = bits(word, 28, 4);
                 let pred = bits(word, 24, 4);
                 let succ = bits(word, 20, 4);
-                if fm == 0b1000 && pred == 0b0011 && succ == 0b0011 {
+                if fm == 0b1000 && pred == 0b0011 && succ == 0b0011 && rs1 == 0 && rd == 0 {
                     FenceTso
                 } else if fm == 0 && pred == 0b0001 && succ == 0 && rs1 == 0 && rd == 0 {
                     Pause
