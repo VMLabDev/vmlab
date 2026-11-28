@@ -68,7 +68,10 @@ fn names_the_record_that_llvm_names(
         .filter(|name| !named.contains(name))
         .collect();
     assert!(missing.is_empty(), "no vector decodes to {missing:?}");
-    println!("{} vectors, {refused} refused by a constraint", vectors.len());
+    println!(
+        "{} vectors, {refused} refused by a constraint",
+        vectors.len()
+    );
 }
 
 /// E2: the union decoder with the features of the base set names the record

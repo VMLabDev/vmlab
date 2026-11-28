@@ -93,7 +93,9 @@ fn requirement(
         results.push(requirement(&argument[0], selected, mentioned)?);
     }
     Ok(match operator {
-        "all_of" => results.iter().fold(vec![0], |terms, next| both(&terms, next)),
+        "all_of" => results
+            .iter()
+            .fold(vec![0], |terms, next| both(&terms, next)),
         "any_of" => minimal(results.concat()),
         other => bail!("the predicate operator {other} is not known to the generator"),
     })
@@ -101,7 +103,11 @@ fn requirement(
 
 /// The conjunction of two requirements.
 fn both(a: &[u32], b: &[u32]) -> Vec<u32> {
-    minimal(a.iter().flat_map(|x| b.iter().map(move |y| x | y)).collect())
+    minimal(
+        a.iter()
+            .flat_map(|x| b.iter().map(move |y| x | y))
+            .collect(),
+    )
 }
 
 /// A requirement without a mask that another mask of it already implies.

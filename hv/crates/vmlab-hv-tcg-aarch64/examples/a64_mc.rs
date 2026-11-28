@@ -218,12 +218,9 @@ fn vector_words(seed: u64, features: Features, records: &[usize]) -> Vec<u32> {
         words.push(of_record(&mut rng, index));
         // One word that decodes to the record, where the constraints allow
         // one: random free bits rarely satisfy a narrow constraint.
-        if let Some(word) = (0..5000)
-            .map(|_| of_record(&mut rng, index))
-            .find(|word| {
-                decode_for(*word, features).is_some_and(|decoded| decoded.record as usize == index)
-            })
-        {
+        if let Some(word) = (0..5000).map(|_| of_record(&mut rng, index)).find(|word| {
+            decode_for(*word, features).is_some_and(|decoded| decoded.record as usize == index)
+        }) {
             words.push(word);
         }
     }

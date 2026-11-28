@@ -84,7 +84,10 @@ impl Config {
             let Some(set) = sets.set.get(name) else {
                 bail!("sets.toml selects the set {name:?}, which it does not define");
             };
-            if selected.iter().any(|(have, _): &(String, Vec<String>)| have == name) {
+            if selected
+                .iter()
+                .any(|(have, _): &(String, Vec<String>)| have == name)
+            {
                 bail!("sets.toml selects the set {name:?} twice");
             }
             for feature in &set.features {
