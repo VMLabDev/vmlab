@@ -424,9 +424,15 @@ pub fn stream(group: Group, seed: u64, count: usize) -> Stream {
                 item.words[at..at + 2].copy_from_slice(&word.to_le_bytes());
             }
             Patch::Add(t, at, from, low) => {
-                let offset = (target - here - from) as i64 + low;
-                let word = encode(Mnemonic::Addi, t, t, 0, offset).expect("short forward jump");
-                item.words[at..at + 4].copy_from_slice(&word.to_le_bytes());
+                // The `auipc` takes the high part and the `addi` the rest,
+                // a 12-bit signed number.
+                let full = (target - here - from) as i64 + low;
+                let high = (full + 0x800) >> 12;
+                let rest = full - (high << 12);
+                let auipc = encode(Mnemonic::Auipc, t, 0, 0, high << 12).expect("auipc");
+                let addi = encode(Mnemonic::Addi, t, t, 0, rest).expect("addi");
+                item.words[from..from + 4].copy_from_slice(&auipc.to_le_bytes());
+                item.words[at..at + 4].copy_from_slice(&addi.to_le_bytes());
             }
         }
     }
