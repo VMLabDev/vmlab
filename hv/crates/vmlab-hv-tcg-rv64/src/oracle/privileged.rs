@@ -832,6 +832,110 @@ fn waits(image: &[u8], start: u64) -> bool {
     false
 }
 
+/// One probe of the CSR table (`tests/csrs.rs`): every one of the 4096 CSR
+/// numbers read at `privilege`, with every counter enabled for it or none,
+/// or every CSR of the table and of the boots' probes written with four
+/// patterns, read back and restored. Traps go to a handler in M that adds
+/// the cause and the trap count to the result and steps over the
+/// instruction. The result is `x5`, folded from every value read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Probe {
+    pub privilege: u8,
+    pub counters: bool,
+    pub writes: bool,
+}
+
+/// The probes that the regression file holds.
+pub const PROBES: &[Probe] = &[
+    Probe { privilege: 3, counters: true, writes: false },
+    Probe { privilege: 1, counters: true, writes: false },
+    Probe { privilege: 1, counters: false, writes: false },
+    Probe { privilege: 0, counters: true, writes: false },
+    Probe { privilege: 0, counters: false, writes: false },
+    Probe { privilege: 3, counters: true, writes: true },
+    Probe { privilege: 1, counters: true, writes: true },
+    Probe { privilege: 0, counters: true, writes: true },
+];
+
+/// The size of a probe's image.
+pub const PROBE_IMAGE: usize = 128 * 1024;
+const PROBE_HANDLER: u64 = 0x100;
+const PROBE_CODE: u64 = 0x200;
+
+/// The CSRs that a write probe writes: every row of the table and the
+/// numbers of `BODY_CSRS` that no row has.
+pub fn probe_writes() -> Vec<u16> {
+    let mut csrs: Vec<u16> = (0..4096u16)
+        .filter(|&csr| crate::csr::lookup(csr).is_some())
+        .chain(BODY_CSRS.iter().copied())
+        .collect();
+    csrs.sort_unstable();
+    csrs.dedup();
+    csrs
+}
+
+/// The image, the initial state and the end of a probe.
+pub fn probe(probe: Probe) -> (Memory, State, u64) {
+    let mut image = vec![0u8; PROBE_IMAGE];
+    // The handler: x6 counts the traps, x5 takes the cause, the PC steps
+    // over the 4-byte instruction.
+    let mut h = Code::new(BASE + PROBE_HANDLER);
+    h.op(Mnemonic::Addi, 6, 6, 0, 1);
+    h.csr(2, 0x342, 0, 7);
+    h.op(Mnemonic::Xor, 5, 5, 7, 0);
+    h.op(Mnemonic::Add, 5, 5, 6, 0);
+    h.csr(2, 0x341, 0, 7);
+    h.op(Mnemonic::Addi, 7, 7, 0, 4);
+    h.csrw(0x341, 7);
+    h.word(MRET);
+    place(&mut image, &h);
+    let mut c = Code::new(BASE + PROBE_CODE);
+    let fold = |c: &mut Code, register: u8| {
+        c.op(Mnemonic::Xor, 5, 5, register, 0);
+        c.op(Mnemonic::Rori, 5, 5, 0, 7);
+    };
+    if probe.writes {
+        for csr in probe_writes() {
+            for pattern in [u64::MAX, 0, 0x5555_5555_5555_5555, 0xaaaa_aaaa_aaaa_aaaa] {
+                // x11 = the pattern, from a constant that a jump passes.
+                c.constant(11, pattern);
+                c.csr(1, csr, 11, 10);
+                c.csr(2, csr, 0, 12);
+                c.csr(1, csr, 10, 0);
+                fold(&mut c, 12);
+            }
+        }
+    } else {
+        for csr in 0..4096u16 {
+            c.csr(2, csr, 0, 10);
+            fold(&mut c, 10);
+        }
+    }
+    let end = c.here();
+    c.op(Mnemonic::Jal, 0, 0, 0, 0);
+    place(&mut image, &c);
+    let mut initial = State {
+        pc: BASE + PROBE_CODE,
+        privilege: probe.privilege,
+        ..State::default()
+    };
+    for &csr in super::PRIVILEGED_CSRS {
+        initial.csrs.insert(csr, 0);
+    }
+    // FS Initial, and MPP at the probe's privilege, which every trap sets
+    // again; `mtvec` at the handler; PMP open to S and U.
+    initial
+        .csrs
+        .insert(0x300, crate::state::MSTATUS_RESET | 1 << 13 | u64::from(probe.privilege) << 11);
+    initial.csrs.insert(0x305, BASE + PROBE_HANDLER);
+    initial.csrs.insert(0x3a2, 0x1f << 56);
+    initial.csrs.insert(0x3bf, (1 << 54) - 1);
+    let enable = if probe.counters { 0xffff_ffff } else { 0 };
+    initial.csrs.insert(0x306, enable);
+    initial.csrs.insert(0x106, enable);
+    (Memory::new(BASE, image).expect("probe image"), initial, end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -853,6 +957,20 @@ mod tests {
             assert!(forms.contains_key(*form), "no {form}: {forms:?}");
         }
         assert!(steps > 1000);
+    }
+
+    #[test]
+    fn every_probe_reaches_its_end() {
+        for p in PROBES {
+            let (memory, initial, end) = probe(*p);
+            let s = Stream {
+                memory,
+                initial,
+                end,
+                forms: BTreeMap::new(),
+            };
+            crate::oracle::executed(&s, 1 << 20).unwrap_or_else(|error| panic!("{p:?}: {error}"));
+        }
     }
 
     #[test]

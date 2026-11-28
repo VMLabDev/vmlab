@@ -380,6 +380,13 @@ tcg-rv64-lockstep group='integer' per_form='100000' seed='1' corpus_out='': tcg-
 		cargo run --release -p vmlab-hv-tcg-rv64 --features sail --example rv64_lockstep -- \
 		--group {{group}} --per-form {{per_form}} --seed {{seed}} {{ if corpus_out == '' { '' } else { '--corpus-out ' + quote(corpus_out) } }}
 
+# Run the probes of the CSR table of the riscv64 core (card C4) in lockstep against the Sail C model and write their end states to crates/vmlab-hv-tcg-rv64/oracle/csrs.txt, which ci::check replays
+[group('tcg')]
+tcg-rv64-csr-probe: tcg-lockstep-oracle-build
+	VMLAB_SAIL_ORACLE="$PWD/target/tcg/lockstep-oracle/libvmlab_sail_oracle.so" \
+		VMLAB_SAIL_CONFIG="$PWD/crates/vmlab-hv-tcg-rv64/oracle/rv64-3b.json" \
+		cargo run --release -p vmlab-hv-tcg-rv64 --features sail --example rv64_csr_probe -- crates/vmlab-hv-tcg-rv64/oracle/csrs.txt
+
 # Build riscv-tests (rv64ui, rv64um, rv64ua, rv64uc, rv64uf, rv64ud) and riscv-arch-test (I, M, A, C, B, F, D) for the riscv64 core of phase 3b and run each in lockstep against the Sail C model
 [group('tcg')]
 tcg-rv64-corpus: tcg-lockstep-oracle-build

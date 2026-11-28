@@ -323,6 +323,85 @@ pub fn replay(case: &Case) -> Result<(), String> {
     Err(format!("case {}:{differences}", case.name))
 }
 
+/// The end state that the Sail C model reached in a probe of the CSR table
+/// (`privileged::Probe`), whose program the probe makes again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProbeCase {
+    pub probe: super::privileged::Probe,
+    pub steps: u64,
+    pub end: State,
+}
+
+/// The text of the probe cases: a line `probe <privilege> <counters>
+/// <writes> <steps>`, then the `end` and `end-csrs` lines of a case.
+pub fn render_probes(cases: &[ProbeCase]) -> String {
+    let mut text = String::new();
+    for case in cases {
+        let p = case.probe;
+        writeln!(
+            text,
+            "probe {} {} {} {:x}",
+            p.privilege,
+            u8::from(p.counters),
+            u8::from(p.writes),
+            case.steps
+        )
+        .expect("String write");
+        writeln!(text, "end {}", registers(&case.end)).expect("String write");
+        if let Some(line) = csr_line(&case.end) {
+            writeln!(text, "end-csrs {line}").expect("String write");
+        }
+    }
+    text
+}
+
+/// The probe cases of `text`.
+pub fn parse_probes(text: &str) -> Result<Vec<ProbeCase>, String> {
+    let mut lines = text
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .peekable();
+    let mut cases = Vec::new();
+    while let Some(head) = lines.next() {
+        let words: Vec<&str> = head
+            .strip_prefix("probe ")
+            .ok_or("want a probe line")?
+            .split_whitespace()
+            .collect();
+        let [privilege, counters, writes, steps] = words[..] else {
+            return Err(format!("bad probe line: {head}"));
+        };
+        let probe = super::privileged::Probe {
+            privilege: privilege.parse().map_err(|_| "a privilege")?,
+            counters: counters == "1",
+            writes: writes == "1",
+        };
+        let steps = u64::from_str_radix(steps, 16).map_err(|e| e.to_string())?;
+        let line = lines.next().ok_or("a probe ends early")?;
+        let mut end = parse_registers(line.strip_prefix("end ").ok_or("want \"end \"")?)?;
+        if let Some(line) = lines.peek().and_then(|line| line.strip_prefix("end-csrs ")) {
+            parse_csr_line(line, &mut end)?;
+            lines.next();
+        }
+        cases.push(ProbeCase { probe, steps, end });
+    }
+    Ok(cases)
+}
+
+/// Run the probe of `case` on this core: `Err` with the differences when it
+/// does not end where the Sail model ended.
+pub fn replay_probe(case: &ProbeCase) -> Result<(), String> {
+    let (memory, start, _) = super::privileged::probe(case.probe);
+    replay(&Case {
+        name: format!("{:?}", case.probe),
+        steps: case.steps,
+        memory,
+        start,
+        end: case.end.clone(),
+        writes: Vec::new(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
