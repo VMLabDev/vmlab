@@ -515,7 +515,10 @@ mod tests {
     fn a_pitch_past_a_row_of_the_widest_mode_is_not_taken() {
         let mut fb = framebuffer();
         for pitch in [u32::MAX, MAX_PITCH + 4] {
-            assert_eq!(read(&fb.answer(0x0004_8008, &words(&[pitch])).unwrap(), 0), 2048);
+            assert_eq!(
+                read(&fb.answer(0x0004_8008, &words(&[pitch])).unwrap(), 0),
+                2048
+            );
         }
         assert_eq!(
             read(&fb.answer(0x0004_8008, &words(&[MAX_PITCH])).unwrap(), 0),
@@ -529,7 +532,10 @@ mod tests {
         fb.answer(0x0004_8008, &words(&[MAX_PITCH])).unwrap();
         assert_eq!(fb.config().size(), 64 << 20);
         let answer = fb.answer(0x0004_0001, &words(&[16, 0])).unwrap();
-        assert_eq!((read(&answer, 0), read(&answer, 1)), (0xfc00_0000, 64 << 20));
+        assert_eq!(
+            (read(&answer, 0), read(&answer, 1)),
+            (0xfc00_0000, 64 << 20)
+        );
         assert_eq!(fb.frame().mode.width, 4096);
     }
 
