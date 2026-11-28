@@ -1148,11 +1148,13 @@ const CCSIDR_NEOVERSE_N1: [u64; 16] = {
 };
 
 /// QEMU's `neoverse-n1` as a CPU model (T1 of phase-aarch64-v8x): the 3d
-/// CPU with the values that QEMU's CPU reads in the rows of our table,
+/// CPU with the ID values that QEMU's CPU reads in the rows of our table,
 /// row by row from `just tcg-a64-sysprobe` with `cpu=neoverse-n1`
-/// (`tests/qemu-neoverse-n1-sysregs.txt`). The lockstep against that
-/// leader runs our core as this CPU, so that an `MRS` of an ID register
-/// agrees. Its `features` grow with the sets of `V8_5` that this leader
+/// (`tests/qemu-neoverse-n1-sysregs.txt`). QEMU's SCTLR_EL1 resets to
+/// 0x30c50838, with nTLSMD and LSMAOE, which the model does not have: it
+/// is compared under the mask of the model (T4) and keeps our reset. The
+/// lockstep against that leader runs our core as this CPU, so that an
+/// `MRS` of an ID register agrees. Its `features` grow with the sets of `V8_5` that this leader
 /// has (M2d): none yet.
 pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
     name: "qemu-neoverse-n1",
@@ -1185,7 +1187,6 @@ pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
         ("ID_AA64MMFR0_EL1", 0x10_1125),
         ("ID_AA64MMFR1_EL1", 0x1021_2122),
         ("ID_AA64MMFR2_EL1", 0x1011),
-        ("SCTLR_EL1", 0x30c5_0838),
         ("CLIDR_EL1", 0x8200_0023),
         ("CTR_EL0", 0x8444_c004),
     ],
