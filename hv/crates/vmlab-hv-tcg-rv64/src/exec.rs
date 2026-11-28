@@ -888,26 +888,21 @@ fn own_write<M: Memory, T>(
     result
 }
 
-/// The bytes of a misaligned access that the model of `rv64-3b.json` makes
-/// as one access: 16, its `misaligned_atomicity_granule_size_exp` of 4.
-const GRANULE: u64 = 16;
-
 /// Store `value` at `address` as the Sail model does: an aligned store, or a
 /// misaligned one inside one granule, is one write. A misaligned store that
 /// crosses a granule is made of aligned pieces of the size that the address
 /// is aligned to, in increasing order (`order_decreasing` false), each its
-/// own physical write. `false` when the memory refuses a piece.
+/// own physical write (`mmu::pieces`). `false` when the memory refuses a
+/// piece.
 fn store<M: Memory>(memory: &mut M, address: u64, value: &[u8]) -> bool {
-    let len = value.len() as u64;
-    let crosses = address / GRANULE != (address + len - 1) / GRANULE;
-    if address.is_multiple_of(len) || !crosses {
+    let (count, piece) = mmu::pieces(address, value.len() as u64);
+    if count == 1 {
         return memory.write(address, value).is_ok();
     }
-    let piece = 1usize << address.trailing_zeros().min(len.trailing_zeros());
     value
-        .chunks(piece)
+        .chunks(piece as usize)
         .enumerate()
-        .all(|(i, part)| memory.write(address + (i * piece) as u64, part).is_ok())
+        .all(|(i, part)| memory.write(address + i as u64 * piece, part).is_ok())
 }
 
 fn lower(

@@ -197,6 +197,33 @@ pub fn walk<M: Memory>(
     unreachable!("a walk ends at a leaf or a fault")
 }
 
+/// The bytes of a misaligned access that the model of `rv64-3b.json`
+/// makes as one access: 16, its `misaligned_atomicity_granule_size_exp`.
+pub const GRANULE: u64 = 16;
+
+/// The pieces of an access of `width` bytes at `address` as the model makes
+/// them (`split_misaligned`): one, when it is aligned or inside a granule,
+/// else aligned pieces of the size that the address and the width are
+/// both aligned to, in increasing order.
+pub fn pieces(address: u64, width: u64) -> (u64, u64) {
+    let crosses = address / GRANULE != (address + width - 1) / GRANULE;
+    if address.is_multiple_of(width) || !crosses {
+        return (1, width);
+    }
+    let piece = 1u64 << address.trailing_zeros().min(width.trailing_zeros());
+    (width / piece, piece)
+}
+
+/// The offset of the first piece of the access that PMP refuses, or
+/// `None`: the model checks PMP piece by piece (`checked_mem_read`,
+/// `mem_write_ea`), so the fault names the first piece that it refuses.
+fn pmp_refuses(csrs: &Csrs, address: u64, width: u64, kind: Kind, machine: bool) -> Option<u64> {
+    let (count, piece) = pieces(address, width);
+    (0..count)
+        .map(|i| i * piece)
+        .find(|offset| !pmp::check(csrs, address.wrapping_add(*offset), piece, kind, machine))
+}
+
 /// The two TLBs of a hart and the walk count.
 #[derive(Clone, Debug)]
 pub struct Mmu {
@@ -335,14 +362,14 @@ impl Mmu {
         }
         let address = entry.phys | (vaddr & ((1 << PAGE_BITS) - 1));
         let uniform = entry.flags & PMP_UNIFORM != 0;
-        let allowed = if uniform {
+        let within = (vaddr & ((1 << PAGE_BITS) - 1)) + width <= 1 << PAGE_BITS;
+        if uniform && within {
             let needs = kind.needs();
-            (entry.flags >> PMP_SHIFT) as u8 & needs == needs
-        } else {
-            pmp::check(&state.csr, address, width, kind, machine)
-        };
-        if !allowed {
-            return Err(access_fault(kind, vaddr));
+            if (entry.flags >> PMP_SHIFT) as u8 & needs != needs {
+                return Err(access_fault(kind, vaddr));
+            }
+        } else if let Some(offset) = pmp_refuses(&state.csr, address, width, kind, machine) {
+            return Err(access_fault(kind, vaddr.wrapping_add(offset)));
         }
         Ok(Translated {
             address,
