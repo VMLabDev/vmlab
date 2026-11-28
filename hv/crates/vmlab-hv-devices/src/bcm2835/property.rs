@@ -509,4 +509,18 @@ mod tests {
         assert_eq!(&bytes[20..28], b"console=");
         assert_eq!(read(&bytes, 7), 0);
     }
+
+    /// RC5: `NOTIFY_XHCI_RESET` with the VL805's address (bus 1, device 0,
+    /// function 0) succeeds, its value as it came: the quirk of the
+    /// guest's `xhci-pci` and the `raspberrypi,firmware-reset` line of the
+    /// `usb@0,0` node both send it before the xHCI driver binds.
+    #[test]
+    fn the_xhci_reset_notification_succeeds() {
+        let mut property = Property::new(board());
+        let mut bytes = buffer(0x0003_0058, 4, &[1 << 20]);
+        assert!(property.process(&mut bytes));
+        assert_eq!(read(&bytes, 1), PROCESSED);
+        assert_eq!(read(&bytes, 4), PROCESSED | 4);
+        assert_eq!(read(&bytes, 5), 1 << 20);
+    }
 }

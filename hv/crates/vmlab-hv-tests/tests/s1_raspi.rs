@@ -313,3 +313,223 @@ fn raspberry_pi_os_lite_boots_from_its_sd_card_to_the_login() {
         std::fs::read_to_string(&hv_log).unwrap_or_default()
     );
 }
+
+/// What the kernel prints of the PCIe host, the VL805 and the devices on
+/// it (card RC5), as the log of a real Pi 4B prints it.
+const USB_ON_THE_WAY: &[&str] = &[
+    "brcm-pcie fd500000.pcie: link up, 5.0 GT/s PCIe x1 (SSC)",
+    "pci 0000:00:00.0: [14e4:2711] type 01 class 0x060400 PCIe Root Port",
+    "pci 0000:01:00.0: [1106:3483] type 00 class 0x0c0330",
+    "xhci_hcd 0000:01:00.0: xHCI Host Controller",
+    "[QEMU QEMU USB Keyboard] on usb-0000:01:00.0",
+    "[QEMU QEMU USB Tablet] on usb-0000:01:00.0",
+];
+
+/// Words that a line of the host, the xHCI or the USB core must not hold
+/// (RO3: a device of tier T1 has no probe error).
+const PROBE_ERRORS: &[&str] = &["error", "fail", "timeout", "timed out", "not found"];
+
+/// The drivers of the lines that [`PROBE_ERRORS`] applies to.
+const USB_DRIVERS: &[&str] = &["brcm-pcie", "pcieport", "0000:01:00.0", "xhci", "usb 1-", "usb 2-"];
+
+/// Lines of those drivers that name an error and are expected, each with
+/// its reason.
+const USB_ALLOWED: &[(&str, &str)] = &[(
+    "supply vpcie",
+    "the tree gives the PCIe host no regulators: the log of a real Pi 4B has the same lines",
+)];
+
+/// Where the help of SysRq starts in the kernel's log.
+const SYSRQ_HELP: &str = "sysrq: HELP";
+
+/// S1 of card RC5: Raspberry Pi OS Lite boots from its SD card with the
+/// image's own tree, which keeps the PCIe host (QEMU's `raspi4b` deletes
+/// it from its tree), to the serial login. On the way the kernel brings
+/// the link up, finds the VL805 behind the root port and binds the xHCI,
+/// and the keyboard and the tablet on it. Then Alt+SysRq+H, typed on that
+/// keyboard over the display socket, reaches the kernel's console, which
+/// prints the help of SysRq to the serial log. `just raspi-usb-s1` in
+/// `hv/` fetches the inputs and sets `VMLAB_HV_TEST_RASPI_SD_IMAGE`,
+/// `VMLAB_HV_TEST_RASPI_SD_KERNEL` and `VMLAB_HV_TEST_RASPI_USB_DTB`;
+/// without them it skips with a printed reason. It waits with no time
+/// limit of its own.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires Raspberry Pi OS Lite (just raspi-usb-s1)"
+)]
+fn the_vl805_lists_its_xhci_and_carries_keys_to_the_console() {
+    use vmlab_hv_display::{Capabilities, Client as Display, Message};
+    use vmlab_hv_proto::control::Capability;
+    let (Some(image), Some(kernel), Some(dtb)) = (
+        input("VMLAB_HV_TEST_RASPI_SD_IMAGE"),
+        input("VMLAB_HV_TEST_RASPI_SD_KERNEL"),
+        input("VMLAB_HV_TEST_RASPI_USB_DTB"),
+    ) else {
+        eprintln!(
+            "skipping S1 raspi USB: set VMLAB_HV_TEST_RASPI_SD_IMAGE, \
+             VMLAB_HV_TEST_RASPI_SD_KERNEL and VMLAB_HV_TEST_RASPI_USB_DTB (just raspi-usb-s1)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-raspi-usb-")
+        .tempdir()
+        .unwrap();
+    let card = dir.path().join("sd.qcow2");
+    let size = std::fs::metadata(&image).unwrap().len();
+    vmlab_disk::ops::create_qcow2(&card, size, Some(&image), Some("raw"))
+        .expect("an overlay on the image");
+    let serial_log = dir.path().join("serial.log");
+    let desc = serde_json::json!({
+        "name": "pi4b", "arch": "aarch64", "accel": "tcg", "machine": {"raspi": "pi4b"},
+        "vcpus": 4, "memory_mib": 2048,
+        "boot": {"kind": "kernel", "kernel": kernel, "initrd": null, "cmdline": "",
+                 "dtb": dtb},
+        "disks": [{"bus": "sd", "id": "sd0", "path": card, "format": "qcow2",
+                   "read_only": false}],
+        "nics": [], "ports": [],
+        "serial_log": serial_log,
+    });
+    let machine = dir.path().join("machine.json");
+    std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
+    let control_path = dir.path().join("control.sock");
+    let hv_log = dir.path().join("hv.log");
+    let log_file = std::fs::File::create(&hv_log).unwrap();
+    let started = Instant::now();
+    let mut child = Machine(
+        Command::new(hv_binary())
+            .env(
+                "RUST_LOG",
+                std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()),
+            )
+            .arg("--machine")
+            .arg(&machine)
+            .arg("--control")
+            .arg(&control_path)
+            .stdout(Stdio::from(log_file.try_clone().unwrap()))
+            .stderr(Stdio::from(log_file))
+            .spawn()
+            .expect("spawn vmlab-hv"),
+    );
+    let serial = || String::from_utf8_lossy(&std::fs::read(&serial_log).unwrap_or_default())
+        .into_owned();
+    let diagnostics = || {
+        format!(
+            "== serial ==\n{}\n== vmlab-hv ==\n{}",
+            serial(),
+            std::fs::read_to_string(&hv_log).unwrap_or_default()
+        )
+    };
+    let mut control = loop {
+        if let Ok(client) = Client::connect(&control_path) {
+            break client;
+        }
+        if child.0.try_wait().unwrap().is_some() {
+            panic!(
+                "vmlab-hv ended before it served its control socket\n{}",
+                diagnostics()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    // The keyboard's input arrives over the display socket beside the
+    // control socket, which says so.
+    assert!(
+        control.has_capability(Capability::Input),
+        "{:?}",
+        control.capabilities()
+    );
+    let keys = Display::connect(dir.path().join("display.sock"), Capabilities(Capabilities::INPUT))
+        .expect("the display socket");
+    let log = loop {
+        let log = serial();
+        if log.contains(LOGIN) {
+            break log;
+        }
+        if child.0.try_wait().unwrap().is_some() {
+            panic!("the machine ended before the login\n{}", diagnostics());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    eprintln!(
+        "the login came after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    for line in USB_ON_THE_WAY {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            diagnostics()
+        );
+    }
+    let errors: Vec<&str> = log
+        .lines()
+        .filter(|line| USB_DRIVERS.iter().any(|driver| line.contains(driver)))
+        .filter(|line| {
+            let lower = line.to_lowercase();
+            PROBE_ERRORS.iter().any(|word| lower.contains(word))
+        })
+        .filter(|line| !USB_ALLOWED.iter().any(|(part, _)| line.contains(part)))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "probe errors of the host or the xHCI: {errors:#?}\n{}",
+        diagnostics()
+    );
+    // Alt+SysRq+H on the USB keyboard: SysRq is Alt with Print Screen.
+    for (qcode, down) in [
+        ("alt", true),
+        ("print", true),
+        ("h", true),
+        ("h", false),
+        ("print", false),
+        ("alt", false),
+    ] {
+        keys.send(&Message::Key {
+            qcode: qcode.into(),
+            down,
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let typed = Instant::now();
+    loop {
+        if serial().contains(SYSRQ_HELP) {
+            break;
+        }
+        if child.0.try_wait().unwrap().is_some() {
+            panic!(
+                "the machine ended before the SysRq reached the console\n{}",
+                diagnostics()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    eprintln!(
+        "the SysRq reached the console {:.1} s after it was typed",
+        typed.elapsed().as_secs_f64()
+    );
+    drop(keys);
+    let outcome = control.call(Ctrl::Quit).expect("quit");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    let status = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(
+        status.success(),
+        "quit must exit 0: {status}\n{}",
+        diagnostics()
+    );
+    std::fs::write(
+        std::env::var_os("VMLAB_HV_TEST_RASPI_USB_LOG_OUT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dir.path().join("kept.log")),
+        serial(),
+    )
+    .unwrap();
+    eprintln!("{}", serial());
+}
