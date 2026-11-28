@@ -188,12 +188,14 @@ fn stream(rng: &mut Rng, ops: usize) -> (Vec<u32>, Vec<Op>) {
                 Op::Mask
             }
             3 | 4 => {
-                let register = if rng.below(2) == 0 {
-                    icc::BPR0
+                // BPR1 takes 0 to 7: QEMU stops on an assertion at a group 1
+                // binary point of 0, which a write of 8 leaves.
+                let (register, most) = if rng.below(2) == 0 {
+                    (icc::BPR0, 16)
                 } else {
-                    icc::BPR1
+                    (icc::BPR1, 8)
                 };
-                words.extend(asm::load(1, rng.below(16)));
+                words.extend(asm::load(1, rng.below(most)));
                 words.push(asm::msr(register, 1));
                 Op::BinaryPoint
             }

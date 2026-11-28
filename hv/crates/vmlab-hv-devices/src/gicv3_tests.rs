@@ -207,7 +207,18 @@ fn the_cpu_interface_resets_as_the_specification_and_the_model_say() {
     write(&gic, 0, icc::BPR1, 0);
     assert_eq!(read(&gic, 0, icc::BPR1), 3);
     write(&gic, 0, icc::CTLR, u64::MAX);
-    assert_eq!(read(&gic, 0, icc::CTLR), 0x8c43);
+    assert_eq!(read(&gic, 0, icc::CTLR), 0x8c03);
+    // With CBPR, BPR1 reads BPR0 + 1 and ignores a write.
+    write(&gic, 0, icc::BPR0, 6);
+    assert_eq!(read(&gic, 0, icc::BPR1), 7);
+    write(&gic, 0, icc::BPR1, 5);
+    write(&gic, 0, icc::CTLR, 0);
+    assert_eq!(read(&gic, 0, icc::BPR1), 3);
+    // A binary point keeps the low three bits of what a write leaves.
+    write(&gic, 0, icc::BPR0, 9);
+    assert_eq!(read(&gic, 0, icc::BPR0), 1);
+    // Five preemption bits: one active priority register a group.
+    assert_eq!(gic.lock().system_register(0, 1, icc::AP1R0 + 1, None), None);
     // EL0 has no CPU interface, and an MRS of a register that only an MSR
     // reaches is undefined.
     assert_eq!(gic.lock().system_register(0, 0, icc::PMR, None), None);
@@ -320,28 +331,78 @@ fn an_sgi_reaches_the_cpus_that_its_affinity_and_target_list_name() {
         assert_eq!(read(&gic, cpu as usize, icc::IAR1), 6);
         write(&gic, cpu as usize, icc::EOIR1, 6);
     }
+    // The range selector is not used: bit 0 of the list is CPU 0 of the
+    // cluster, as QEMU has it.
     write(&gic, 0, icc::SGI1R, 7 << 24 | 1 << 44 | 1);
-    assert!(levels.0.lock().is_empty());
+    assert_eq!(*levels.0.lock(), [0]);
 }
 
 #[test]
-fn an_spi_routed_one_of_n_is_offered_to_every_cpu_and_taken_once() {
+fn an_spi_goes_to_the_cpu_of_its_affinity_whatever_the_routing_mode() {
     let (gic, levels) = controller(3);
     open(&gic);
     mmio(&gic, GICD + 0x84, 1 << 1);
-    mmio(&gic, GICD + 0x6000 + 33 * 8, 1 << 31);
     mmio(&gic, GICD + 0x104, 1 << 1);
+    // 1 of N is not built: affinity 0.0.0.2 decides.
+    mmio(&gic, GICD + 0x6000 + 33 * 8, 1 << 31 | 2);
     gic.lock().set_spi(1, true);
-    assert_eq!(*levels.0.lock(), [0, 1, 2]);
+    assert_eq!(*levels.0.lock(), [2]);
     assert_eq!(read(&gic, 2, icc::IAR1), 33);
     assert!(levels.0.lock().is_empty());
-    assert_eq!(read(&gic, 0, icc::IAR1), 1023);
     // A route to an affinity that no CPU has leaves the SPI with none.
     gic.lock().set_spi(1, false);
     write(&gic, 2, icc::EOIR1, 33);
     mmio(&gic, GICD + 0x6000 + 33 * 8, 7);
     gic.lock().set_spi(1, true);
     assert!(levels.0.lock().is_empty());
+}
+
+#[test]
+fn an_sgi_register_reaches_only_the_sgis_of_its_group() {
+    let (gic, _) = controller(1);
+    open(&gic);
+    mmio(&gic, sgi_frame(0, 0x80), 1 << 4);
+    mmio(&gic, sgi_frame(0, 0x100), 1 << 4 | 1 << 5);
+    let pending = |gic: &Arc<Mutex<Gicv3>>| access(gic, 1, sgi_frame(0, 0x200), 4, None);
+    write(&gic, 0, icc::SGI0R, 4 << 24 | 1);
+    write(&gic, 0, icc::SGI1R, 5 << 24 | 1);
+    assert_eq!(pending(&gic), 0);
+    write(&gic, 0, icc::ASGI1R, 5 << 24 | 1);
+    write(&gic, 0, icc::SGI1R, 4 << 24 | 1);
+    assert_eq!(pending(&gic), 1 << 4 | 1 << 5);
+}
+
+#[test]
+fn an_end_drops_only_a_priority_of_its_own_group() {
+    let (gic, _) = controller(1);
+    open(&gic);
+    mmio(&gic, sgi_frame(0, 0x80), 1 << 1);
+    mmio(&gic, sgi_frame(0, 0x100), 1 << 1 | 1 << 2);
+    mmio(&gic, sgi_frame(0, 0x400), 0x40 << 8 | 0x20 << 16);
+    write(&gic, 0, icc::SGI1R, 1 << 24 | 1);
+    assert_eq!(read(&gic, 0, icc::IAR1), 1);
+    write(&gic, 0, icc::SGI0R, 2 << 24 | 1);
+    assert_eq!(read(&gic, 0, icc::IAR0), 2);
+    assert_eq!(read(&gic, 0, icc::RPR), 0x20);
+    // Group 0 runs highest: an end of group 1 does nothing.
+    write(&gic, 0, icc::EOIR1, 1);
+    assert_eq!(read(&gic, 0, icc::RPR), 0x20);
+    write(&gic, 0, icc::EOIR0, 2);
+    assert_eq!(read(&gic, 0, icc::RPR), 0x40);
+    write(&gic, 0, icc::EOIR1, 1);
+    assert_eq!(read(&gic, 0, icc::RPR), 0xff);
+    // Group 1 takes BPR1 - 1: priorities 0x40 and 0x44 are two group
+    // priorities at BPR1 3, one at BPR0 3 with CBPR.
+    mmio(&gic, sgi_frame(0, 0x400), 0x40 << 8 | 0x44 << 16);
+    mmio(&gic, sgi_frame(0, 0x80), 1 << 1 | 1 << 2);
+    write(&gic, 0, icc::SGI1R, 1 << 24 | 1);
+    assert_eq!(read(&gic, 0, icc::IAR1), 1);
+    write(&gic, 0, icc::SGI1R, 2 << 24 | 1);
+    assert_eq!(read(&gic, 0, icc::HPPIR1), 2);
+    assert_eq!(read(&gic, 0, icc::IAR1), 1023);
+    write(&gic, 0, icc::BPR1, 7);
+    write(&gic, 0, icc::IGRPEN1, 0);
+    assert_eq!(read(&gic, 0, icc::HPPIR1), 1023);
 }
 
 #[test]
@@ -365,7 +426,7 @@ fn state_survives_a_snapshot_and_a_reset_clears_it() {
     assert!(small.lock().restore_state(&saved).is_err());
     assert!(copy.lock().restore_state(b"GIC2\x01{}").is_err());
     let text = String::from_utf8(saved[5..].to_vec()).unwrap();
-    let broken = format!("GIC3\x01{}", text.replacen("\"bpr0\":2", "\"bpr0\":1", 1));
+    let broken = format!("GIC3\x01{}", text.replacen("\"bpr0\":2", "\"bpr0\":8", 1));
     assert!(copy.lock().restore_state(broken.as_bytes()).is_err());
 
     gic.lock().reset().unwrap();

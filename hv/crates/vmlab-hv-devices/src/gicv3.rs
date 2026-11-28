@@ -31,10 +31,36 @@
 //!   can be written.
 //! - A byte access reaches the priority registers only: elsewhere a byte
 //!   read gives 0 and a byte write does nothing.
+//! - An SPI goes to the CPU whose affinity its `GICD_IROUTER` names. The
+//!   routing mode 1 of N is not built: the affinity decides there too.
 //! - The CPU interface has 5 bits of priority and 5 of preemption: the
 //!   priority mask keeps the top 5 bits, the binary points start at 2 and
-//!   3, and the active priorities are `ICC_AP0R0_EL1` and `ICC_AP1R0_EL1`.
-//!   `ICC_CTLR_EL1` says 24-bit INTIDs.
+//!   3, and the active priorities are `ICC_AP0R0_EL1` and `ICC_AP1R0_EL1`
+//!   (the others are undefined). `ICC_CTLR_EL1` says 24-bit INTIDs, and a
+//!   write changes `CBPR` and `EOImode` only.
+//! - Group 1 is the Non-secure group 1 of a CPU without EL3: its group
+//!   priority keeps the bits above `ICC_BPR1_EL1 - 1`, and with `CBPR` it
+//!   takes that of group 0, `ICC_BPR1_EL1` reads `ICC_BPR0_EL1 + 1` (at
+//!   most 7) and ignores a write. A binary point takes its least value for
+//!   a smaller write, and then the low three bits of what it holds.
+//! - An interrupt of priority 0xff is never the candidate. Of two of the
+//!   same priority the one with the lower INTID is. `ICC_HPPIR0_EL1` and
+//!   `ICC_HPPIR1_EL1` read 1023 while the group of the candidate is
+//!   disabled in the CPU interface. An interrupt preempts when its group
+//!   priority is below the running priority under the same mask.
+//! - A write of `ICC_EOIR0_EL1` or `ICC_EOIR1_EL1` drops the priority only
+//!   when the highest active priority is of that group (group 0 where both
+//!   are), and then deactivates the interrupt it names unless `EOImode`.
+//! - `ICC_SGI0R_EL1` and `ICC_ASGI1R_EL1` make an SGI pending only where
+//!   it is of group 0, `ICC_SGI1R_EL1` only where it is of group 1. The
+//!   range selector of the value is not used: bit `n` of the target list
+//!   is the CPU of affinity level 0 `n` in the cluster that it names.
+//!
+//! What QEMU's CPU interface does was settled from its device source
+//! (`hw/intc/arm_gicv3_cpuif.c`, which the rules of the repository allow
+//! for a device), from the boot lockstep and from the lockstep of the CPU
+//! interface (`examples/a64_gicv3_lockstep.rs` of `vmlab-hv-vmm`, DESIGN.md
+//! V11). This file is written from the specification and those findings.
 //!   `ICC_SRE_EL1` reads 7 and ignores a write.
 //!
 //! The model keeps one lock for the whole controller, as the GICv2 does:
@@ -61,8 +87,8 @@ pub const MAX_CPUS: usize = 123;
 pub const PRIVATE: usize = 32;
 const SGIS: usize = 16;
 const SPURIOUS: u16 = 1023;
-/// No priority is running. `ICC_RPR_EL1` reads it as 0xff.
-const IDLE: u16 = 0x100;
+/// No priority is running: what `ICC_RPR_EL1` reads.
+const IDLE: u16 = 0xff;
 /// The priority bits that the CPU interface implements.
 const PRIORITY_MASK: u8 = 0xf8;
 /// The least binary points of group 0 and group 1.
@@ -84,7 +110,7 @@ const GICR_CTLR_CES: u32 = 1 << 1;
 const ICC_CTLR_FIXED: u64 = 4 << 8 | 1 << 11 | 1 << 15;
 const ICC_CTLR_CBPR: u64 = 1 << 0;
 const ICC_CTLR_EOIMODE: u64 = 1 << 1;
-const ICC_CTLR_MASK: u64 = 0x43;
+const ICC_CTLR_MASK: u64 = 0x3;
 /// `ICC_SRE_EL1`: SRE, DFB and DIB.
 const ICC_SRE: u64 = 7;
 
@@ -188,7 +214,7 @@ impl Cpu {
         }
     }
 
-    /// The group priority that runs, or `IDLE`.
+    /// The priority that runs: the highest active priority, or `IDLE`.
     fn running(&self) -> u16 {
         match self.apr[0] | self.apr[1] {
             0 => IDLE,
@@ -196,24 +222,42 @@ impl Cpu {
         }
     }
 
-    fn drop_running(&mut self) {
-        let bits = self.apr[0] | self.apr[1];
-        if bits != 0 {
-            let lowest = bits.isolate_lowest_one();
-            self.apr[0] &= !lowest;
-            self.apr[1] &= !lowest;
+    /// The group with the highest active priority: group 0 where both have
+    /// it, `None` where nothing is active.
+    fn active_group(&self) -> Option<usize> {
+        let [group0, group1] = self.apr.map(u32::trailing_zeros);
+        if group1 < group0 {
+            Some(1)
+        } else if group0 < 32 {
+            Some(0)
+        } else {
+            None
         }
     }
 
-    fn group_priority(&self, irq: &Irq) -> u16 {
-        let bpr = if irq.group1 && self.ctlr & ICC_CTLR_CBPR == 0 {
-            self.bpr1
+    /// The mask of the group priority of an interrupt of `group1`.
+    fn group_mask(&self, group1: bool) -> u16 {
+        let mask = if group1 && self.ctlr & ICC_CTLR_CBPR == 0 {
+            0xffu16 << self.bpr1
         } else {
-            self.bpr0
+            0xffu16 << (self.bpr0 + 1)
         };
-        let low = (1u16 << (bpr + 1)) - 1;
-        u16::from(irq.priority & PRIORITY_MASK) & !low
+        mask & 0xff
     }
+
+    /// What `ICC_BPR1_EL1` reads.
+    fn bpr1_read(&self) -> u8 {
+        if self.ctlr & ICC_CTLR_CBPR != 0 {
+            (self.bpr0 + 1).min(7)
+        } else {
+            self.bpr1
+        }
+    }
+}
+
+/// The binary point that a write of `value` leaves, with its least value.
+fn binary_point(value: u64, least: u8) -> u8 {
+    (value.max(u64::from(least)) & 7) as u8
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -289,44 +333,33 @@ impl Gicv3 {
         irq.latch || (!irq.edge && irq.line)
     }
 
-    /// The CPU that the route of an SPI names. `None` with the routing mode
-    /// 1 of N, which offers it to every CPU, and when no CPU has the
-    /// affinity: `Some(usize::MAX)`.
+    /// The CPU whose affinity the route of an SPI names, if any.
     fn target(&self, route: u64) -> Option<usize> {
-        if route & 1 << 31 != 0 {
-            return None;
-        }
-        let wanted = route & 0xff_00ff_ffff;
+        let wanted = (route & 0xff_ffff) | ((route >> 32) & 0xff) << 24;
         let cpu = ((wanted >> 8) as usize) * 16 + (wanted & 0xff) as usize;
-        Some(
-            if wanted & 0xff_00ff_0000 == 0 && wanted & 0xf0 == 0 && cpu < self.cpus() {
-                cpu
-            } else {
-                usize::MAX
-            },
-        )
+        (wanted & !0xffff == 0 && wanted & 0xf0 == 0 && cpu < self.cpus()).then_some(cpu)
     }
 
     fn routed(&self, cpu: usize, n: usize) -> bool {
-        n < PRIVATE
-            || self
-                .target(self.state.spis[n - PRIVATE].route)
-                .is_none_or(|t| t == cpu)
+        n < PRIVATE || self.target(self.state.spis[n - PRIVATE].route) == Some(cpu)
     }
 
-    /// Whether the candidate `irq` of `cpu` is signalled: its group is
-    /// enabled in the CPU interface, its priority is under the mask and its
-    /// group priority above the running one.
+    /// Whether the candidate `irq` of `cpu` can preempt: its group is
+    /// enabled in the CPU interface, its priority is under the mask, and
+    /// its group priority is above the running priority.
     fn signalled(&self, cpu: usize, irq: &Irq) -> bool {
         let state = &self.state.cpus[cpu];
-        state.igrpen[usize::from(irq.group1)]
-            && irq.priority & PRIORITY_MASK < state.pmr
-            && state.group_priority(irq) < state.running()
+        if !state.igrpen[usize::from(irq.group1)] || irq.priority >= state.pmr {
+            return false;
+        }
+        let running = state.running();
+        let mask = state.group_mask(irq.group1);
+        running == IDLE || u16::from(irq.priority) & mask < running & mask
     }
 
     /// Find the candidate of `cpu` again and drive its lines.
     fn update_cpu(&mut self, cpu: usize) {
-        let mut best = (0x100u16, SPURIOUS);
+        let mut best = (0xffu16, SPURIOUS);
         if self.state.ctlr & 3 != 0 {
             for n in 0..self.interrupts() {
                 let irq = self.irq(cpu, n);
@@ -377,10 +410,8 @@ impl Gicv3 {
         if n < PRIVATE {
             return self.update_cpu(cpu);
         }
-        match self.target(self.state.spis[n - PRIVATE].route) {
-            None => self.update(),
-            Some(target) if target < self.cpus() => self.update_cpu(target),
-            Some(_) => {}
+        if let Some(target) = self.target(self.state.spis[n - PRIVATE].route) {
+            self.update_cpu(target);
         }
     }
 
@@ -457,11 +488,10 @@ impl Gicv3 {
             icc::HPPIR0 => self.highest_pending(cpu, false),
             icc::HPPIR1 => self.highest_pending(cpu, true),
             icc::BPR0 => u64::from(state.bpr0),
-            icc::BPR1 => u64::from(state.bpr1),
+            icc::BPR1 => u64::from(state.bpr1_read()),
             icc::AP0R0 => u64::from(state.apr[0]),
             icc::AP1R0 => u64::from(state.apr[1]),
-            0xc645..=icc::AP0R3 | 0xc649..=icc::AP1R3 => 0,
-            icc::RPR => u64::from(state.running().min(0xff)),
+            icc::RPR => u64::from(state.running()),
             icc::CTLR => state.ctlr | ICC_CTLR_FIXED,
             icc::SRE => ICC_SRE,
             icc::IGRPEN0 => u64::from(state.igrpen[0]),
@@ -474,18 +504,21 @@ impl Gicv3 {
         let state = &mut self.state.cpus[cpu];
         match encoding {
             icc::PMR => state.pmr = value as u8 & PRIORITY_MASK,
-            icc::BPR0 => state.bpr0 = (value as u8 & 7).max(MIN_BPR0),
-            icc::BPR1 => state.bpr1 = (value as u8 & 7).max(MIN_BPR1),
+            icc::BPR0 => state.bpr0 = binary_point(value, MIN_BPR0),
+            icc::BPR1 if state.ctlr & ICC_CTLR_CBPR != 0 => {}
+            icc::BPR1 => state.bpr1 = binary_point(value, MIN_BPR1),
             icc::AP0R0 => state.apr[0] = value as u32,
             icc::AP1R0 => state.apr[1] = value as u32,
-            0xc645..=icc::AP0R3 | 0xc649..=icc::AP1R3 => {}
             icc::CTLR => state.ctlr = value & ICC_CTLR_MASK,
             icc::SRE => {}
             icc::IGRPEN0 => state.igrpen[0] = value & 1 != 0,
             icc::IGRPEN1 => state.igrpen[1] = value & 1 != 0,
-            icc::EOIR0 | icc::EOIR1 => self.end_of_interrupt(cpu, value),
+            icc::EOIR0 => self.end_of_interrupt(cpu, false, value),
+            icc::EOIR1 => self.end_of_interrupt(cpu, true, value),
             icc::DIR => self.deactivate(cpu, value),
-            icc::SGI0R | icc::SGI1R | icc::ASGI1R => self.software_interrupt(cpu, value),
+            // With one security state ASGI1R asks for group 0.
+            icc::SGI0R | icc::ASGI1R => self.software_interrupt(cpu, false, value),
+            icc::SGI1R => self.software_interrupt(cpu, true, value),
             _ => return false,
         }
         self.update_cpu(cpu);
@@ -503,7 +536,7 @@ impl Gicv3 {
             return u64::from(SPURIOUS);
         }
         let state = &mut self.state.cpus[cpu];
-        let level = state.group_priority(&irq) >> 3;
+        let level = (u16::from(irq.priority) & state.group_mask(irq.group1)) >> 3;
         state.apr[usize::from(group1)] |= 1 << level;
         let irq = self.irq_mut(cpu, n);
         irq.latch = false;
@@ -514,22 +547,30 @@ impl Gicv3 {
     }
 
     fn highest_pending(&self, cpu: usize, group1: bool) -> u64 {
-        let candidate = self.state.cpus[cpu].candidate;
-        if candidate != SPURIOUS && self.irq(cpu, usize::from(candidate)).group1 == group1 {
-            u64::from(candidate)
-        } else {
-            u64::from(SPURIOUS)
+        let state = &self.state.cpus[cpu];
+        let candidate = state.candidate;
+        if candidate == SPURIOUS {
+            return u64::from(SPURIOUS);
         }
+        let irq = self.irq(cpu, usize::from(candidate));
+        if !state.igrpen[usize::from(irq.group1)] || irq.group1 != group1 {
+            return u64::from(SPURIOUS);
+        }
+        u64::from(candidate)
     }
 
-    fn end_of_interrupt(&mut self, cpu: usize, value: u64) {
+    fn end_of_interrupt(&mut self, cpu: usize, group1: bool, value: u64) {
         let n = (value & 0xff_ffff) as usize;
-        let state = &mut self.state.cpus[cpu];
-        if state.running() == IDLE {
+        if n >= self.interrupts() {
             return;
         }
-        state.drop_running();
-        if state.ctlr & ICC_CTLR_EOIMODE == 0 && n < self.interrupts() {
+        let state = &mut self.state.cpus[cpu];
+        let group = usize::from(group1);
+        if state.active_group() != Some(group) {
+            return;
+        }
+        state.apr[group] &= state.apr[group] - 1;
+        if state.ctlr & ICC_CTLR_EOIMODE == 0 {
             self.irq_mut(cpu, n).active = false;
             self.update_for(cpu, n);
         }
@@ -544,30 +585,23 @@ impl Gicv3 {
     }
 
     /// `ICC_SGI0R_EL1`, `ICC_SGI1R_EL1` and `ICC_ASGI1R_EL1`: the SGI goes
-    /// pending in each CPU that the value names, whatever its group, as in
-    /// a GIC with one security state.
-    fn software_interrupt(&mut self, from: usize, value: u64) {
+    /// pending in each CPU that the value names where it is of `group1`.
+    fn software_interrupt(&mut self, from: usize, group1: bool, value: u64) {
         let id = ((value >> 24) & 0xf) as usize;
         let all_others = value & 1 << 40 != 0;
-        let aff1 = (value >> 16) & 0xff;
-        let aff2 = (value >> 32) & 0xff;
-        let aff3 = (value >> 48) & 0xff;
-        let range = ((value >> 44) & 0xf) * 16;
+        let cluster =
+            (value >> 16) & 0xff | ((value >> 32) & 0xff) << 8 | ((value >> 48) & 0xff) << 16;
         let list = value & 0xffff;
         for target in 0..self.cpus() {
             let affinity = affinity(target);
-            let aff0 = affinity & 0xff;
             let named = if all_others {
                 target != from
             } else {
-                aff3 == 0
-                    && aff2 == 0
-                    && aff1 == affinity >> 8
-                    && (range..range + 16).contains(&aff0)
-                    && list & 1 << (aff0 - range) != 0
+                cluster == affinity >> 8 && list & 1 << (affinity & 0xff) != 0
             };
-            if named {
-                self.state.cpus[target].private[id].latch = true;
+            let sgi = &mut self.state.cpus[target].private[id];
+            if named && sgi.group1 == group1 {
+                sgi.latch = true;
                 if target != from {
                     self.update_cpu(target);
                 }
@@ -955,8 +989,8 @@ impl Snapshot for Gicv3 {
             return Err(invalid("the state is of a GICv3 of another size"));
         }
         if state.cpus.iter().any(|cpu| {
-            !(MIN_BPR0..=7).contains(&cpu.bpr0)
-                || !(MIN_BPR1..=7).contains(&cpu.bpr1)
+            cpu.bpr0 > 7
+                || cpu.bpr1 > 7
                 || cpu.pmr & !PRIORITY_MASK != 0
                 || cpu.ctlr & !ICC_CTLR_MASK != 0
         }) {
