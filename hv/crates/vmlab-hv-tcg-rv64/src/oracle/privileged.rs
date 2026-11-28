@@ -27,7 +27,9 @@
 //! PMP refuses after the write, as the architecture allows until the
 //! fence), no PMP entry is locked,
 //! and the CSRs whose value is an address (`mtvec`, `stvec`, `mepc`,
-//! `sepc`, `satp`, `mscratch`) take only the values of the stream.
+//! `sepc`, `satp`, `mscratch`) take only the values of the stream, and a
+//! body never sets MPP to M or SPP to S, so an `mret` or `sret` back to its
+//! start runs it in a lower mode, where it traps.
 //!
 //! Sources read: none beyond the encodings of L2 that `decode.rs` names.
 
@@ -88,6 +90,7 @@ const D: u64 = 128;
 
 /// The CSR numbers.
 mod n {
+    pub const SSTATUS: u16 = 0x100;
     pub const STVEC: u16 = 0x105;
     pub const SEPC: u16 = 0x141;
     pub const SATP: u16 = 0x180;
@@ -568,6 +571,10 @@ fn safe_value(rng: &mut Rng, csr: u16, space: &Space, next: u64, body: u64) -> O
         n::MSCRATCH => next,
         n::SATP => satp(rng, space),
         n::MEDELEG => value(rng) & !(1 << 1 | 1 << 3 | 1 << 12),
+        // Never MPP of M or SPP of S from a body: with `mepc` or `sepc` at
+        // the body's start, an `mret` or `sret` would run the body again in
+        // the same mode, and again.
+        n::MSTATUS | n::SSTATUS => value(rng) & !(3 << 11 | 1 << 8),
         n::PMPCFG0 | n::PMPCFG2 => value(rng) & 0x7f7f_7f7f_7f7f_7f7f,
         _ => return None,
     })
