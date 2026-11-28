@@ -892,6 +892,10 @@ C1 is done (card #1251): its proof, with the counts, the seeds, the
 measured speeds and what it left to C2 and C4, is in
 `crates/vmlab-hv-tcg-rv64/VERIFICATION.md`.
 
+C3 is done (card #1257): its proof, with the counts per form and per
+rounding mode, the seeds, the suites, the speeds before and after and what
+it left to C4, is in the second part of the same file.
+
 Side by side: after C1, two agents (C2, C3). After C2, three (C3, C4, C5),
 and C6 as soon as C4 gives it a test VM. C7 and C8 run together. The longest
 chain is C1, C2, C4, C7, C10, C11, C12.

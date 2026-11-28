@@ -1,4 +1,6 @@
-# Verification of the riscv64 core, card C1 (#1251)
+# Verification of the riscv64 core, cards C1 (#1251) and C3 (#1257)
+
+Card C3 (F and D) is the second part of this file, after the sources of C1.
 
 The proof of row C1 of `hv/docs/plans/phase-3b-riscv64/DESIGN.md`: the
 decoder against the Sail decoder, O1 for the integer group against the Sail
@@ -162,3 +164,134 @@ L1 (the `ast` clauses and the configuration of the pinned sail-riscv), L2
 Instruction Set Manual, volumes I and II), L6 and L7 (built at test time,
 never committed). Not read: QEMU (X1), Unicorn or any GPL emulator (X2).
 QEMU ran only as a program, for the boot encodings of M2.
+
+# Card C3 (#1257): F and D
+
+The proof of row C3 of the design: O1 for the FP group with `fcsr` and
+`mstatus` compared, in all five rounding modes, `rv64uf` and `rv64ud`, and
+riscv-arch-test for F and D. All numbers come from helios on 2026-11-28,
+under the load of other cards.
+
+## What C3 holds
+
+- `state.rs`: `f0` to `f31` (raw, a single NaN-boxed), `fcsr` (`frm` and
+  `fflags`) and `mstatus` as register slots 32 to 65 of the blocks, so the
+  lifters read and write them as they do the integer registers. `mstatus`
+  is one stored value that the core of C3 only reads and sets FS and SD in.
+  Its reset value is the model's (SXL and UXL of RV64, FS Off).
+- `helpers/fp.rs`: one pure helper for every SoftFloat operation (the
+  RISC-V specialisation that `vmlab-hv-tcg` vendors and the Sail model of
+  3a calls, picked by the index of the model's `riscv_*` name, which
+  `vmlab-hv-tcg` now exports), and `fmin`/`fmax` and `fclass` as the model
+  writes them. The rounding mode is an argument and the flags are bits of
+  the result (G3c).
+- `lift/fp.rs`: the lifters of all of F and D, the compressed FP loads and
+  stores (`c.fld`, `c.fsd`, `c.fldsp`, `c.fsdsp`, expanded to `fld` and
+  `fsd`), and `csrrw`, `csrrs`, `csrrc` and their immediate forms on
+  `fflags`, `frm` and `fcsr`, which end their block (G3d). The accrual of
+  the flags and FS are pure IR: FS becomes Dirty on a write of an FP
+  register, on an accrual that changes `fflags` (the `Fflags_Dirty_Precise`
+  policy of `rv64-3b.json`), and on every write of an FP CSR, as the
+  model's `dirty_fd_context` does (R7). Two guards stop at the instruction
+  with Illegal: FS Off (checked once per block, because nothing inside a
+  block can turn it off), and the dynamic rounding mode with a reserved
+  `frm`.
+- `exec.rs`: the block form's `Call` and `Guard` operations in the loop.
+- `oracle/`: the FP group of the stream generator (below), the FP state in
+  the `StepCpu` seam, the FP fields of the regression corpus, and the
+  rounding modes counted on the path of each stream.
+
+What C3 leaves to C4: the trap entry (an FP instruction while FS is Off,
+and a reserved `frm` under the dynamic mode, stop the loop as Illegal
+instead of trapping), CSR accesses to `mstatus` itself, and the CSR store
+that `mstatus` and `fcsr` move into.
+
+## O1: the FP group against the Sail C model
+
+The streams (`oracle::stream::fp_stream`): 512 instructions of F and D,
+one in eight a compressed load or store and one in twelve an access of
+`fflags`, `frm` or `fcsr`; every rounding mode field (the five modes and
+the dynamic one) at random; the FP registers and a data window of 1 KiB
+after the code filled with boundary values of singles and doubles (zeros,
+infinities, quiet and signalling NaNs, subnormals, the greatest finite,
+the powers of two at the integer bounds), boxed singles and singles under
+a wrong box; `frm` one of the five modes and FS Initial, Clean or Dirty at
+the start. No CSR access leaves a reserved value in `frm`. Compared after
+every instruction: the PC, `x1` to `x31`, `f0` to `f31`, `fflags`, `frm`,
+`fcsr`, `mstatus`, `mcycle`, `minstret` and the ordered physical writes.
+
+- `just tcg-rv64-lockstep group=fp per_form=100000 seed=1`: 22,538 streams,
+  11,699,174 instructions, no difference, 426.3 s. Every one of the 70
+  forms (62 mnemonics of F and D, the six CSR forms, `c.fld` and `c.fsd`)
+  ran at least 100,000 times, the least `flw` 145,807; `c.fld` 721,376 and `c.fsd` 720,399.
+  The rounding modes, in the field: RNE 884,391, RTZ 884,100, RDN 883,516,
+  RUP 883,862, RMM 885,057; dynamic under `frm`: RNE 446,360, RTZ 114,492,
+  RDN 114,693, RUP 100,006, RMM 107,383.
+- seed 2, 2,000 per form: 478 streams, 248,207 instructions, no
+  difference.
+- The executed encodings of the three boots (the list of C1, M2): 856 are
+  in the FP group, each run one step from random registers, FP registers
+  and `fcsr` with FS on, the base register of a load or a store set so that
+  the access lands in the image: no difference. They are 39 forms: the
+  boots execute D far more than F (`fld` 197, `fsd` 118, `c.fsd` 100,
+  `c.fld` 86), and no `fsqrt`, fused multiply-add of F, `fmax`, `fsgnjn` or
+  `fclass`; those are covered by the streams above.
+
+`oracle/corpus-fp.txt` holds 48 streams of seed 1 with the state the Sail C
+model ended in, the FP registers, `fcsr` and `mstatus` included.
+`tests/corpus.rs` replays them in `just ci::check` (48 cases, 24,921
+instructions, 71 forms) and checks that they hold every form of the group.
+`tests/lockstep_model.rs` runs four FP streams in lockstep against the
+model as the 3a interpreter runs it, live in `just ci::check`. The model
+of 3a, built with more extensions, agrees on all of them.
+
+No difference was found while this card was written: the first lockstep
+run of the group, 121,522 instructions, had none. The two sides share
+SoftFloat 3e with the RISC-V specialisation, so the lockstep tests the
+lifters, the NaN boxing, FS and `fcsr`, and not SoftFloat itself.
+
+## The test suites
+
+`just tcg-rv64-corpus` builds and runs `rv64uf` and `rv64ud` of
+riscv-tests under `corpus/env/riscv_test.h`, whose `RVTEST_RV64UF` now
+does nothing, and riscv-arch-test F and D from copies of their sources
+without `RVTEST_FP_ENABLE()`. Both set FS with a CSR access to `mstatus`,
+which is C4's; the lockstep starts every ELF with FS Initial and `fcsr`
+zero instead, and compares `fflags`, `frm`, `fcsr` and `mstatus` after each
+instruction.
+
+- 274 ELFs, 274 pass, 663,675 instructions in lockstep, no difference. The
+  68 of C3: `rv64uf` 11 (1,702 instructions), `rv64ud` 12 (2,706),
+  riscv-arch-test F 18 (9,610) and D 27 (13,199).
+- riscv-arch-test at `eb66181d` has in `rv64i_m/F` and `rv64i_m/D` only the
+  instructions that RV64 adds (`fcvt.l`, `fcvt.lu`, the conversions from
+  64-bit integers, `fmv.x.d`, `fmv.d.x`). The tests of the other F and D
+  instructions are under `rv32i_m` with RV32 signatures and are not built.
+
+## Speed
+
+`examples/rv64_speed.rs` under `scripts/pinned.py` (the reserved-core pin
+of #1205), three runs each of the base commit (`10042c7e`) and of C3,
+alternating, the host busy with 7.6 to 12.4 other CPUs. The pin was
+`free` in four runs and `loaded` in two (before 3, after 2):
+
+| Workload | Before (3 runs) | After (3 runs) |
+|---|---|---|
+| Core, three-instruction loop | 79.8, 76.0, 81.1 MIPS | 85.3, 86.7, 91.3 MIPS |
+| Core, 2,000 integer streams, each once | 1.3, 1.4, 1.4 MIPS | 1.3, 1.4, 1.4 MIPS |
+| Core, 2,000 FP streams, each once | (none) | 0.4, 0.5, 0.5 MIPS |
+| Sail C model, FP streams | (none) | 0.044, 0.046, 0.046 MIPS |
+
+The integer paths did not slow down: the new slots are inputs of a block
+only where it reads them. The FP streams run once each, so their speed is
+that of the translation, with a helper call for every operation.
+
+## Sources
+
+L1 (`fext_insts.sail`, `dext_insts.sail`, `fdext_regs.sail`,
+`fdext_control.sail`, `zcd_insts.sail`, `float_classify.sail`,
+`softfloat_interface.sail` and `mstatus` in `sys_regs.sail` of the pinned
+sail-riscv), L2 (volume I, the F and D extensions and Zicsr; volume II,
+`mstatus`), L6 and L7 (built at test time, never committed), L9 (the
+vendored SoftFloat, unchanged). Not read: QEMU (X1), Unicorn or any GPL
+emulator (X2).
