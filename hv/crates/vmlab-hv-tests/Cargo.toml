@@ -24,6 +24,7 @@ vmlab-cinit-proto = { workspace = true }
 vmlab-agent-proto = { workspace = true }
 
 parking_lot = { workspace = true }
+sha2 = { workspace = true }
 tempfile = "3"
 [lints]
 workspace = true

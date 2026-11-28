@@ -313,3 +313,275 @@ fn raspberry_pi_os_lite_boots_from_its_sd_card_to_the_login() {
         std::fs::read_to_string(&hv_log).unwrap_or_default()
     );
 }
+
+/// The MAC of the GENET in the network S1: the OUI of Raspberry Pi
+/// Trading, a host part of vmlab's own.
+const NET_MAC: &str = "dc:a6:32:76:6d:01";
+/// The length of each transfer: 100 MiB.
+const TRANSFER: usize = 100 << 20;
+
+/// A whole serial log, as text.
+fn serial_text(path: &std::path::Path) -> String {
+    String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned()
+}
+
+/// The 64 hex digits that follow `tag` in `log`, from its last occurrence
+/// that has them (the echo of a typed command line has the tag too).
+fn tagged_sha256(log: &str, tag: &str) -> Option<String> {
+    log.match_indices(tag).rev().find_map(|(at, _)| {
+        let digits = log.get(at + tag.len()..at + tag.len() + 64)?;
+        digits
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit())
+            .then(|| digits.to_string())
+    })
+}
+
+/// S1 of card RC6: Raspberry Pi OS Lite on the Pi 4B gets a DHCP lease
+/// through the GENET and moves 100 MiB to the host and 100 MiB back over
+/// TCP, each checked by its SHA-256 on both ends. The machine's one NIC is
+/// a GENET on the stream attachment, and the test hosts the switch socket:
+/// a DHCP server and a TCP peer (`vmlab_hv_tests::tcp_peer`) whose sink
+/// takes the upload and whose source sends the download. The guest is the
+/// image's own NetworkManager for the lease, and bash's `/dev/tcp` with
+/// `head`, `cat` and `sha256sum` for the transfers, typed at a root shell on
+/// the serial console (`systemd.debug_shell`). `just raspi-net-s1` in `hv/`
+/// makes the inputs: those of `raspi-sd-s1` with the GENET node, which
+/// QEMU's `raspi4b` removes from its tree because it has no GENET, put back
+/// as the image's tree has it. Without them it skips with a printed reason.
+/// It waits with no time limit of its own.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires Raspberry Pi OS Lite (just raspi-net-s1)"
+)]
+fn raspberry_pi_os_lite_gets_a_lease_and_moves_100_mib_each_way_through_the_genet() {
+    use std::io::Write;
+    use vmlab_hv_tests::tcp_peer::TcpPeer;
+
+    let (Some(image), Some(kernel), Some(dtb)) = (
+        input("VMLAB_HV_TEST_RASPI_SD_IMAGE"),
+        input("VMLAB_HV_TEST_RASPI_SD_KERNEL"),
+        input("VMLAB_HV_TEST_RASPI_NET_DTB"),
+    ) else {
+        eprintln!(
+            "skipping S1 raspi net: set VMLAB_HV_TEST_RASPI_SD_IMAGE, \
+             VMLAB_HV_TEST_RASPI_SD_KERNEL and VMLAB_HV_TEST_RASPI_NET_DTB (just raspi-net-s1)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-raspi-net-")
+        .tempdir()
+        .unwrap();
+    let card = dir.path().join("sd.qcow2");
+    let size = std::fs::metadata(&image).unwrap().len();
+    vmlab_disk::ops::create_qcow2(&card, size, Some(&image), Some("raw"))
+        .expect("an overlay on the image");
+    let switch = dir.path().join("switch.sock");
+    let peer = TcpPeer::bind(&switch, TRANSFER).expect("the test peer");
+    let serial_log = dir.path().join("serial.log");
+    let console = dir.path().join("console.sock");
+    let desc = serde_json::json!({
+        "name": "pi4b", "arch": "aarch64", "accel": "tcg", "machine": {"raspi": "pi4b"},
+        "vcpus": 4, "memory_mib": 2048,
+        "boot": {"kind": "kernel", "kernel": kernel, "initrd": null, "cmdline": "",
+                 "dtb": dtb},
+        "disks": [{"bus": "sd", "id": "sd0", "path": card, "format": "qcow2",
+                   "read_only": false}],
+        "nics": [{"model": "genet", "mac": NET_MAC,
+                  "attachment": {"kind": "stream", "socket": switch}}],
+        "ports": [{"transport": "com1", "name": "console", "socket": console}],
+        "serial_log": serial_log,
+    });
+    let machine = dir.path().join("machine.json");
+    std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
+    let control_path = dir.path().join("control.sock");
+    let hv_log = dir.path().join("hv.log");
+    let log_file = std::fs::File::create(&hv_log).unwrap();
+    let started = Instant::now();
+    let mut child = Machine(
+        Command::new(hv_binary())
+            .env(
+                "RUST_LOG",
+                std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()),
+            )
+            .arg("--machine")
+            .arg(&machine)
+            .arg("--control")
+            .arg(&control_path)
+            .stdout(Stdio::from(log_file.try_clone().unwrap()))
+            .stderr(Stdio::from(log_file))
+            .spawn()
+            .expect("spawn vmlab-hv"),
+    );
+    let diagnostics = || {
+        format!(
+            "== serial ==\n{}\n== vmlab-hv ==\n{}\n== peer ==\n{:?}",
+            serial_text(&serial_log),
+            std::fs::read_to_string(&hv_log).unwrap_or_default(),
+            peer.report()
+        )
+    };
+    let mut control = loop {
+        if let Ok(client) = Client::connect(&control_path) {
+            break client;
+        }
+        if child.0.try_wait().unwrap().is_some() {
+            panic!(
+                "vmlab-hv ended before it served its control socket\n{}",
+                diagnostics()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    let mut shell = std::os::unix::net::UnixStream::connect(&console).expect("the console");
+    let alive = |child: &mut Machine| {
+        if child.0.try_wait().unwrap().is_some() {
+            panic!("the machine ended\n{}", diagnostics());
+        }
+    };
+    // Each command ends by printing a marker that its own echo does not
+    // contain: the shell computes it.
+    let wait_for = |shell: &mut std::os::unix::net::UnixStream,
+                    child: &mut Machine,
+                    marker: &str,
+                    every: Option<&str>|
+     -> Instant {
+        let mut typed = Instant::now() - Duration::from_secs(60);
+        loop {
+            if serial_text(&serial_log).contains(marker) {
+                return Instant::now();
+            }
+            alive(child);
+            if let Some(line) = every
+                && typed.elapsed() > Duration::from_secs(5)
+            {
+                shell.write_all(line.as_bytes()).unwrap();
+                typed = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    };
+
+    // The root shell of systemd's debug-shell on the PL011.
+    wait_for(&mut shell, &mut child, "READY-42", Some("\recho READY-$((6*7))\r"));
+    eprintln!("the shell after {:.1} s", started.elapsed().as_secs_f64());
+    // NetworkManager asks the peer for a lease.
+    wait_for(
+        &mut shell,
+        &mut child,
+        "LEASE-3",
+        Some(
+            "\rip -4 addr show | grep -q 'inet 10.42.0.50/24' && echo LEASE-$((1+2))\r",
+        ),
+    );
+    let leased = started.elapsed();
+    let report = peer.report();
+    let mac: Vec<u8> = NET_MAC
+        .split(':')
+        .map(|part| u8::from_str_radix(part, 16).unwrap())
+        .collect();
+    assert_eq!(
+        report.leased_to.map(|m| m.to_vec()),
+        Some(mac),
+        "the lease went to the GENET's MAC\n{}",
+        diagnostics()
+    );
+    eprintln!("the lease after {:.1} s", leased.as_secs_f64());
+
+    // Up: 100 MiB of the guest's randomness to the sink.
+    shell
+        .write_all(
+            format!(
+                "head -c {TRANSFER} /dev/urandom > /dev/shm/up; \
+                 echo UPSUM=$(sha256sum /dev/shm/up | cut -c1-64); \
+                 cat /dev/shm/up > /dev/tcp/10.42.0.1/{}; echo UP-$((2+2))DONE\r",
+                vmlab_hv_tests::tcp_peer::SINK_PORT
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    // The transfer starts when the guest has its sum.
+    let up_start = loop {
+        if tagged_sha256(&serial_text(&serial_log), "UPSUM=").is_some() {
+            break Instant::now();
+        }
+        alive(&mut child);
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    let up_end = wait_for(&mut shell, &mut child, "UP-4DONE", None);
+    let up_sum = tagged_sha256(&serial_text(&serial_log), "UPSUM=").expect("the guest's sum");
+    while peer.report().sunk.is_empty() {
+        alive(&mut child);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (up_len, up_peer_sum) = peer.report().sunk[0].clone();
+    assert_eq!(up_len, TRANSFER as u64, "{}", diagnostics());
+    assert_eq!(up_peer_sum, up_sum, "the upload arrived intact");
+    let up_secs = up_end.duration_since(up_start).as_secs_f64();
+    eprintln!(
+        "up: {TRANSFER} bytes in {up_secs:.1} s ({:.1} MiB/s), sha256 {up_sum}",
+        100.0 / up_secs
+    );
+
+    // Down: the peer's source stream to the guest.
+    let down_start = Instant::now();
+    shell
+        .write_all(
+            format!(
+                "echo DOWNSUM=$(cat < /dev/tcp/10.42.0.1/{} | sha256sum | cut -c1-64); \
+                 echo DOWN-$((2+3))DONE\r",
+                vmlab_hv_tests::tcp_peer::SOURCE_PORT
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let down_end = wait_for(&mut shell, &mut child, "DOWN-5DONE", None);
+    let down_sum =
+        tagged_sha256(&serial_text(&serial_log), "DOWNSUM=").expect("the guest's sum");
+    assert_eq!(
+        down_sum,
+        peer.source_sha256(),
+        "the download arrived intact\n{}",
+        diagnostics()
+    );
+    let down_secs = down_end.duration_since(down_start).as_secs_f64();
+    eprintln!(
+        "down: {TRANSFER} bytes in {down_secs:.1} s ({:.1} MiB/s), sha256 {down_sum}",
+        100.0 / down_secs
+    );
+
+    // What the kernel said of the device, for the report.
+    shell
+        .write_all(
+            b"dmesg | grep -i -E 'genet|mdio|end0|eth0' | sed 's/^/KLOG /'; \
+              ip -s link show end0 || ip -s link show eth0; echo KLOG-$((3+3))END\r",
+        )
+        .unwrap();
+    wait_for(&mut shell, &mut child, "KLOG-6END", None);
+    let log = serial_text(&serial_log);
+    assert!(
+        log.contains("bcmgenet fd580000.ethernet: GENET 5.0 EPHY: 0x0000"),
+        "{}",
+        diagnostics()
+    );
+    let report = peer.report();
+    assert_eq!(report.bad_checksums, 0, "{report:?}");
+    eprintln!("the peer: {report:?}");
+
+    let outcome = control.call(Ctrl::Quit).expect("quit");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    let status = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "quit must exit 0: {status}");
+    let tail = log.len().saturating_sub(6000);
+    eprintln!("{}", String::from_utf8_lossy(&log.as_bytes()[tail..]));
+    if let Some(out) = std::env::var_os("VMLAB_HV_TEST_RASPI_NET_LOG_OUT") {
+        std::fs::write(out, &log).unwrap();
+    }
+}
