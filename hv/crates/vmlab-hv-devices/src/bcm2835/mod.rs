@@ -4,8 +4,9 @@
 //! manager and its watchdog, the aux block with the mini UART, the RNG200 of
 //! the BCM2711, and the register files of tier T2.
 //!
-//! Sources read (DESIGN.md "Sources"): RS1, the public "BCM2835 ARM
-//! Peripherals" and "BCM2711 ARM Peripherals" documents; RS3, the device
+//! Sources (DESIGN.md "Sources"): RS1, the public "BCM2835 ARM
+//! Peripherals" and "BCM2711 ARM Peripherals" documents, *from memory*,
+//! where QEMU's answers below did not settle a register; RS3, the device
 //! tree `bcm2711-rpi-4-b.dtb` of `raspberrypi/firmware` and the wiki of the
 //! mailbox property interface; RS6, a running QEMU 11.1.3 `raspi4b`
 //! through qtest (`docs/hwref/raspi4b-devices-oracle.json`, recorded by

@@ -1,7 +1,9 @@
 //! The RNG200 random number generator of the BCM2711 (DESIGN.md RD2):
-//! the hardware behind `brcm,bcm2711-rng200`. QEMU has no model of it, so
-//! its source is the register layout that the BSD driver of the same block
-//! reads (RS5, FreeBSD `bcm2838_rng.c`):
+//! the hardware behind `brcm,bcm2711-rng200`. QEMU has no model of it. The
+//! register layout below is the one that the BSD driver of the same block
+//! (RS5, FreeBSD `bcm2838_rng.c`) uses, *from memory*: the file was not
+//! read in card RC1, and the card that next touches this model checks it
+//! (DESIGN.md, "from memory").
 //!
 //! - 0x00 control: bit 0 runs the generator, the divider above it is kept.
 //! - 0x04 and 0x08: the soft resets of the RNG and of the bit generator.

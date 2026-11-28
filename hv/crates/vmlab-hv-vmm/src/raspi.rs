@@ -20,8 +20,9 @@
 //! address is not 0, as `WFE` is a `NOP` on the emulator and a loop of it
 //! would take a host core. The tree reserves that page (`/memreserve/`).
 //!
-//! Sources read: RS1 (the BCM2711 map and its GIC interrupt numbers), RS3
-//! (the device tree `bcm2711-rpi-4-b.dtb`), RS6 (QEMU's `raspi4b`: where it
+//! Sources read: RS3 (the device tree `bcm2711-rpi-4-b.dtb`: the map, its
+//! `ranges` and the GIC interrupt numbers), RS1 *from memory* (the low
+//! peripheral mode of the BCM2711), RS6 (QEMU's `raspi4b`: where it
 //! loads a kernel and a tree, and its EL1 boot with `has_el2=off`), the
 //! Linux arm64 boot protocol for the entry state and the spin table.
 
