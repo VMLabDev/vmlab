@@ -29,5 +29,9 @@ vmlab-hv-tcg-riscv64 = { path = "../vmlab-hv-tcg-riscv64" }
 name = "rv64_lockstep"
 required-features = ["sail"]
 
+[[example]]
+name = "rv64_corpus"
+required-features = ["sail"]
+
 [lints]
 workspace = true

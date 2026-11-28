@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Build the test corpus of card C1 (DESIGN.md O1): riscv-tests rv64ui, rv64um
+and rv64uc under the environment of C1 (corpus/env: no CSR, no trap), and
+riscv-arch-test I, M, C and B (Zba, Zbb, Zbs) without a trap handler.
+
+The checkouts come from crates/vmlab-hv-lockstep/scripts/corpus.py
+--fetch-only, pinned by commit (L6, L7). They and the binaries stay under
+target/ and are never committed."""
+import argparse
+import json
+import pathlib
+import shutil
+import subprocess
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("target", type=pathlib.Path, help="the directory of the two checkouts, under target/")
+args = parser.parse_args()
+root = args.target.resolve()
+if "target" not in root.parts:
+    parser.error("corpus artifacts must be under target/")
+crate = pathlib.Path(__file__).resolve().parents[1]
+lockstep = crate.parent / "vmlab-hv-lockstep"
+clang = shutil.which("clang")
+if not clang or not shutil.which("ld.lld"):
+    raise SystemExit("needs clang and ld.lld for --target=riscv64-unknown-elf")
+compiler = [clang, "--target=riscv64-unknown-elf", "-fuse-ld=lld", "-Wno-unused-command-line-argument",
+            "-mabi=lp64", "-mcmodel=medany", "-nostdlib", "-static", "-Wl,--no-relax"]
+output = root / "bin-c1"
+output.mkdir(exist_ok=True)
+manifest = []
+tests = root / "riscv-tests"
+arch = root / "riscv-arch-test" / "riscv-test-suite"
+jobs = []
+for group, march in [("rv64ui", "rv64g"), ("rv64um", "rv64g"), ("rv64uc", "rv64gc")]:
+    for source in sorted((tests / "isa" / group).glob("*.S")):
+        flags = ["-march=" + march, "-I" + str(crate / "corpus/env"), "-I" + str(tests / "isa/macros/scalar"),
+                 "-T" + str(tests / "env/p/link.ld")]
+        jobs.append(("riscv-tests", group, source, flags))
+for group in ["I", "M", "C", "B"]:
+    for source in sorted((arch / "rv64i_m" / group / "src").glob("*.S")):
+        flags = ["-march=rv64gc_zba_zbb_zbs", "-I" + str(arch / "env"), "-I" + str(lockstep / "corpus"),
+                 "-T" + str(lockstep / "corpus/link.ld"), "-DTEST_CASE_1", "-DXLEN=64", "-DFLEN=64"]
+        jobs.append(("riscv-arch-test", group, source, flags))
+for suite, group, source, flags in jobs:
+    dest = output / f"{suite}-{group}-{source.stem}.elf"
+    subprocess.run([*compiler, *flags, str(source), "-o", str(dest)], check=True)
+    manifest.append({"path": str(dest), "suite": suite, "group": group, "source": str(source)})
+(output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+print(f"built {len(manifest)} ELFs into {output}")
