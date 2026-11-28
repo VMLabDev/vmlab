@@ -8,6 +8,17 @@ hv/crates/vmlab-hv-tcg-riscv64/src/lib.rs and src/model.json.gz
   and Sail 0.20.3, emitted through rems-project/isla
   e9b5d945394277656593a0d429466d7fa0a2b4b3. BSD-2-Clause.
 
+hv/crates/vmlab-hv-tcg-rv64/
+  The riscv64 core of phase 3b. Its lifters follow the semantics of the
+  RISC-V model riscv/sail-riscv fc074f99f578954376214c4ca9490152d35d0ec2,
+  read as the specification (phase 3b DESIGN.md L1), so they are a
+  derivative of it under the BSD-2-Clause licence below, with the Sail
+  RISC-V model licence text that follows. oracle/rv64-3b.json is derived
+  from that model's configuration file config/rv64d_v128_e64.json by
+  scripts/oracle-config.py. The opcode tables of decode.rs and
+  compressed.rs come from The RISC-V Instruction Set Manual
+  (riscv/riscv-isa-manual), CC-BY-4.0, named in the file headers (L2).
+
 hv/crates/vmlab-hv-tcg/vendor/softfloat/
   Berkeley SoftFloat 3e, ucb-bar/berkeley-softfloat-3
   0a5ad290c6b287f6605bb99a35ad0842c1e61aa5. BSD-3-Clause.
@@ -395,14 +406,15 @@ Shared virglrenderer patches (patches/virglrenderer/)
   e2e/Dockerfile. virglrenderer is MIT-licensed; the hypervisor bundle
   includes its COPYING text and a BUILDINFO identifying the applied patches.
 
-hv/crates/vmlab-hv-tcg-aarch64/src/generated/decode.rs, src/generated/sysreg.rs
-and tests/vectors.txt
+hv/crates/vmlab-hv-tcg-aarch64/src/generated/decode.rs, src/generated/sysreg.rs,
+tests/vectors.txt, tests/vectors-v8x.txt and tests/outside.txt
   Generated from the AArch64 TableGen records of the LLVM Project
   (llvm/lib/Target/AArch64/*.td and the files they include) at llvmorg-23.1.4,
   commit 7a941dfb2877a0b8cf30323fefa85ad019e0b0f5: the encodings, fields,
   format classes and names of the instruction records, and the system
-  register and system operation tables. tests/vectors.txt holds the record
-  names that llvm-mc of the same commit prints. Made by
+  register and system operation tables. tests/vectors.txt and
+  tests/vectors-v8x.txt hold the record names that llvm-mc of the same commit
+  prints, and tests/outside.txt the records that no selected set reaches. Made by
   hv/crates/vmlab-hv-tcg-a64gen from the pins in
   hv/toolchain/llvm/. Apache-2.0 WITH LLVM-exception.
 

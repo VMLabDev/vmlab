@@ -80,19 +80,21 @@ tcg-a64-llvm-mc llvm:
 [group('tcg')]
 tcg-a64-generate llvm='container': (tcg-a64-dump llvm)
 	cargo run --release -p vmlab-hv-tcg-a64gen -- target/tcg/aarch64.json {{a64_crate}}
-	A64_LLVM_IMAGE={{a64_image}} cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_mc -- --llvm-mc "$(just tcg-a64-llvm-mc {{llvm}})" --vectors-out {{a64_crate}}/tests/vectors.txt
+	A64_LLVM_IMAGE={{a64_image}} cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_mc -- --llvm-mc "$(just tcg-a64-llvm-mc {{llvm}})" --set 3d --vectors-out {{a64_crate}}/tests/vectors.txt
+	A64_LLVM_IMAGE={{a64_image}} cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_mc -- --llvm-mc "$(just tcg-a64-llvm-mc {{llvm}})" --set all --vectors-out {{a64_crate}}/tests/vectors-v8x.txt
 
-# Regenerate in memory and compare the three committed aarch64 decoder artifacts
+# Regenerate in memory and compare the five committed aarch64 decoder artifacts
 [group('tcg')]
 tcg-a64-generate-check llvm='container': (tcg-a64-dump llvm)
 	cargo run --release -p vmlab-hv-tcg-a64gen -- target/tcg/aarch64.json {{a64_crate}} --check
-	A64_LLVM_IMAGE={{a64_image}} cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_mc -- --llvm-mc "$(just tcg-a64-llvm-mc {{llvm}})" --vectors-check {{a64_crate}}/tests/vectors.txt
+	A64_LLVM_IMAGE={{a64_image}} cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_mc -- --llvm-mc "$(just tcg-a64-llvm-mc {{llvm}})" --set 3d --vectors-check {{a64_crate}}/tests/vectors.txt
+	A64_LLVM_IMAGE={{a64_image}} cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_mc -- --llvm-mc "$(just tcg-a64-llvm-mc {{llvm}})" --set all --vectors-check {{a64_crate}}/tests/vectors-v8x.txt
 
-# Compare the aarch64 decoder with `llvm-mc --show-inst` on random words of the selected sets
+# Compare the aarch64 decoder with `llvm-mc --show-inst` on random words of a set of tables/sets.toml (all: their union)
 [group('tcg')]
-tcg-a64-decode-check count='10000000' seed='1' llvm='container' jobs='8':
+tcg-a64-decode-check count='10000000' seed='1' llvm='container' jobs='8' set='all':
 	if [ "{{llvm}}" = container ]; then just tcg-a64-image-build; fi
-	A64_LLVM_IMAGE={{a64_image}} cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_mc -- --llvm-mc "$(just tcg-a64-llvm-mc {{llvm}})" --count {{count}} --seed {{seed}} --jobs {{jobs}}
+	A64_LLVM_IMAGE={{a64_image}} cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_mc -- --llvm-mc "$(just tcg-a64-llvm-mc {{llvm}})" --set {{set}} --count {{count}} --seed {{seed}} --jobs {{jobs}}
 
 # Build the QEMU plugin of the aarch64 lockstep into target/tcg/ (needs gcc, glib and qemu-plugin.h)
 [private]
@@ -352,6 +354,36 @@ tcg-oracle-build: tcg-image-build
 [group('tcg')]
 tcg-oracle-test: tcg-oracle-build
 	cargo test --manifest-path toolchain/sail/oracle-test/Cargo.toml
+
+# Build the Sail adapter library of the instruction lockstep into target/tcg/lockstep-oracle/ in the toolchain container (phase 3b DESIGN.md O1)
+[group('tcg')]
+tcg-lockstep-oracle-build: tcg-image-build
+	@mkdir -p target/tcg/lockstep-oracle
+	docker run --rm --memory 16g --memory-swap 16g --user "$(id -u):$(id -g)" \
+		-v "$PWD/crates/vmlab-hv-lockstep":/lockstep:ro -v "$PWD/target/tcg/lockstep-oracle":/out {{tcg_image}} \
+		python3 /lockstep/scripts/build-oracle.py --opt=-O2 /work/build /out
+
+# Run the riscv64 instruction lockstep of phase 3b against the Sail C model (DESIGN.md O1): streams of a group until every form has run per_form times; corpus_out writes the regression corpus that ci::check replays
+[group('tcg')]
+tcg-rv64-lockstep group='integer' per_form='100000' seed='1' corpus_out='': tcg-lockstep-oracle-build
+	VMLAB_SAIL_ORACLE="$PWD/target/tcg/lockstep-oracle/libvmlab_sail_oracle.so" \
+		VMLAB_SAIL_CONFIG="$PWD/crates/vmlab-hv-tcg-rv64/oracle/rv64-3b.json" \
+		cargo run --release -p vmlab-hv-tcg-rv64 --features sail --example rv64_lockstep -- \
+		--group {{group}} --per-form {{per_form}} --seed {{seed}} {{ if corpus_out == '' { '' } else { '--corpus-out ' + quote(corpus_out) } }}
+
+# Build riscv-tests (rv64ui, rv64um, rv64uc) and riscv-arch-test (I, M, C, B) for the riscv64 core of phase 3b and run each in lockstep against the Sail C model
+[group('tcg')]
+tcg-rv64-corpus: tcg-lockstep-oracle-build
+	python3 crates/vmlab-hv-lockstep/scripts/corpus.py target/tcg/corpus --fetch-only
+	python3 crates/vmlab-hv-tcg-rv64/scripts/corpus.py target/tcg/corpus
+	VMLAB_SAIL_ORACLE="$PWD/target/tcg/lockstep-oracle/libvmlab_sail_oracle.so" \
+		VMLAB_SAIL_CONFIG="$PWD/crates/vmlab-hv-tcg-rv64/oracle/rv64-3b.json" \
+		cargo run --release -p vmlab-hv-tcg-rv64 --features sail --example rv64_corpus -- target/tcg/corpus/bin-c1/*.elf
+
+# Compare the riscv64 decoder of phase 3b with the Sail decoder of 3a beyond the merge bar: fields=true sweeps opcode, funct3, funct7 and rs2 of the whole 32-bit map, else count random words
+[group('tcg')]
+tcg-rv64-decode-sweep fields='true' count='1000000' seed='1' threads='8':
+	cargo run --release -p vmlab-hv-tcg-rv64 --example decode_sweep -- --threads {{threads}} --seed {{seed}} {{ if fields == 'true' { '--fields' } else { '--count ' + count } }}
 
 # Run the D2 TCG benchmark suite (bench/README.md); backend qemu|vmlab-hv,
 # or the interpreter backends and the flat qemu TCG baseline with guest=flat-rv64gc or flat-a64

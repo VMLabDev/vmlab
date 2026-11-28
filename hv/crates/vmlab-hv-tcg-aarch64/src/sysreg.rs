@@ -16,6 +16,7 @@
 //!   register is for is general knowledge of the architecture's public
 //!   register names. QEMU's source was not read (X1).
 
+use crate::generated::decode::Features;
 use crate::state::State;
 use crate::timer::Timer;
 
@@ -518,6 +519,9 @@ pub struct CpuModel {
     pub resets: &'static [(&'static str, u64)],
     /// CCSIDR_EL1 by the value of CSSELR_EL1.
     pub ccsidr: [u64; 16],
+    /// The instruction sets that the decoder matches for this CPU (E1 of
+    /// phase-aarch64-v8x). They hold the base set, `Features::SET_3D`.
+    pub features: Features,
 }
 
 /// The cache geometry that QEMU's `cortex-a53` reports (the `ccsidr` lines
@@ -538,6 +542,7 @@ pub static V8_0: CpuModel = CpuModel {
     name: "vmlab-v8.0",
     resets: &[],
     ccsidr: CCSIDR,
+    features: Features::SET_3D,
 };
 
 /// The system registers of one CPU.
@@ -1167,6 +1172,7 @@ pub static QEMU_CORTEX_A53: CpuModel = CpuModel {
         ("ID_AA64MMFR0_EL1", 0x1122),
     ],
     ccsidr: CCSIDR,
+    features: Features::SET_3D,
 };
 
 /// The CPU of the walk test against QEMU's `-cpu max` (card C8): QEMU's
@@ -1183,6 +1189,7 @@ pub static QEMU_MAX_WALK: CpuModel = CpuModel {
         ("ID_AA64MMFR0_EL1", 0x0010_1125),
     ],
     ccsidr: CCSIDR,
+    features: Features::SET_3D,
 };
 
 #[cfg(test)]

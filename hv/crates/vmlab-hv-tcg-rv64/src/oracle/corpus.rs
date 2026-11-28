@@ -1,0 +1,177 @@
+//! The regression corpus of the instruction lockstep (DESIGN.md O1): cases
+//! that the Sail C model ran, with the state it ended in, committed as text
+//! so that `just ci::check` replays them on this core without the oracle
+//! library, as 3d does.
+//!
+//! One case is four lines:
+//!
+//! ```text
+//! case <name> <steps>
+//! image <base hex> <hex bytes>
+//! start <pc> <x1> ... <x31> <mcycle> <minstret>
+//! end <pc> <x1> ... <x31> <mcycle> <minstret>
+//! ```
+//!
+//! Every number is hexadecimal. The image is the code: the rest of the
+//! 64 KiB of RAM is zero.
+//!
+//! Sources read: none.
+
+use super::{Rv64, to_lockstep};
+use crate::state::{MCYCLE, MINSTRET};
+use std::fmt::Write;
+use vmlab_hv_lockstep::{Memory, State, StepCpu};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Case {
+    pub name: String,
+    pub steps: u64,
+    pub memory: Memory,
+    pub start: State,
+    pub end: State,
+}
+
+fn registers(state: &State) -> String {
+    let mut line = format!("{:x}", state.pc);
+    for x in &state.gpr[1..] {
+        write!(line, " {x:x}").expect("String write");
+    }
+    for csr in [MCYCLE, MINSTRET] {
+        write!(line, " {:x}", state.csrs.get(&csr).copied().unwrap_or(0)).expect("String write");
+    }
+    line
+}
+
+fn parse_registers(text: &str) -> Result<State, String> {
+    let numbers = text
+        .split_whitespace()
+        .map(|n| u64::from_str_radix(n, 16).map_err(|e| format!("{n}: {e}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    if numbers.len() != 34 {
+        return Err(format!("{} numbers, want 34", numbers.len()));
+    }
+    let mut state = State {
+        pc: numbers[0],
+        ..State::default()
+    };
+    state.gpr[1..].copy_from_slice(&numbers[1..32]);
+    state.csrs.insert(MCYCLE, numbers[32]);
+    state.csrs.insert(MINSTRET, numbers[33]);
+    Ok(state)
+}
+
+/// The text of `cases`. The image of each holds its bytes up to the last
+/// that is not zero.
+pub fn render(cases: &[Case]) -> String {
+    let mut text = String::new();
+    for case in cases {
+        let bytes = case.memory.bytes();
+        let used = bytes.iter().rposition(|b| *b != 0).map_or(0, |n| n + 1);
+        writeln!(text, "case {} {:x}", case.name, case.steps).expect("String write");
+        write!(text, "image {:x} ", case.memory.base).expect("String write");
+        for byte in &bytes[..used] {
+            write!(text, "{byte:02x}").expect("String write");
+        }
+        text.push('\n');
+        writeln!(text, "start {}", registers(&case.start)).expect("String write");
+        writeln!(text, "end {}", registers(&case.end)).expect("String write");
+    }
+    text
+}
+
+/// The cases of `text`. Lines that start with `#` are comments.
+pub fn parse(text: &str) -> Result<Vec<Case>, String> {
+    let mut lines = text
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty());
+    let mut cases = Vec::new();
+    while let Some(head) = lines.next() {
+        let mut next = |tag: &str| -> Result<&str, String> {
+            let line = lines.next().ok_or("a case ends early")?;
+            line.strip_prefix(tag)
+                .ok_or_else(|| format!("want {tag:?}: {line:.40}"))
+        };
+        let head = head.strip_prefix("case ").ok_or("want a case line")?;
+        let (name, steps) = head.split_once(' ').ok_or("case <name> <steps>")?;
+        let steps = u64::from_str_radix(steps, 16).map_err(|e| e.to_string())?;
+        let (base, hex) = next("image ")?
+            .split_once(' ')
+            .ok_or("image <base> <bytes>")?;
+        let base = u64::from_str_radix(base, 16).map_err(|e| e.to_string())?;
+        let mut bytes = vec![0u8; super::stream::IMAGE];
+        if hex.len() % 2 != 0 || hex.len() / 2 > bytes.len() {
+            return Err(format!("case {name}: bad image"));
+        }
+        for (i, pair) in hex.as_bytes().chunks(2).enumerate() {
+            let pair = std::str::from_utf8(pair).map_err(|e| e.to_string())?;
+            bytes[i] = u8::from_str_radix(pair, 16).map_err(|e| e.to_string())?;
+        }
+        let start = parse_registers(next("start ")?)?;
+        let end = parse_registers(next("end ")?)?;
+        cases.push(Case {
+            name: name.to_owned(),
+            steps,
+            memory: Memory::new(base, bytes).map_err(|e| e.0)?,
+            start,
+            end,
+        });
+    }
+    Ok(cases)
+}
+
+/// Run `case` on this core: `Err` with the differences when it does not end
+/// in the state that the Sail model ended in.
+pub fn replay(case: &Case) -> Result<(), String> {
+    let mut cpu = Rv64::new(case.memory.clone());
+    cpu.reset(&case.start, &case.memory).map_err(|e| e.0)?;
+    for step in 0..case.steps {
+        cpu.step()
+            .map_err(|e| format!("case {}: step {}: {}", case.name, step + 1, e.0))?;
+    }
+    let got = to_lockstep(&cpu.cpu().state);
+    if got == case.end {
+        return Ok(());
+    }
+    let mut differences = String::new();
+    for i in 1..32 {
+        if got.gpr[i] != case.end.gpr[i] {
+            write!(
+                differences,
+                " x{i}={:#x} want {:#x}",
+                got.gpr[i], case.end.gpr[i]
+            )
+            .expect("String write");
+        }
+    }
+    if got.pc != case.end.pc {
+        write!(differences, " pc={:#x} want {:#x}", got.pc, case.end.pc).expect("String write");
+    }
+    if got.csrs != case.end.csrs {
+        write!(
+            differences,
+            " csrs={:x?} want {:x?}",
+            got.csrs, case.end.csrs
+        )
+        .expect("String write");
+    }
+    Err(format!("case {}:{differences}", case.name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_and_parse_are_inverse() {
+        let stream = super::super::stream::stream(super::super::stream::Group::Integer, 3, 50);
+        let case = Case {
+            name: "s3".into(),
+            steps: 10,
+            memory: stream.memory.clone(),
+            start: stream.initial.clone(),
+            end: stream.initial.clone(),
+        };
+        let text = render(std::slice::from_ref(&case));
+        assert_eq!(parse(&text).unwrap(), vec![case]);
+    }
+}

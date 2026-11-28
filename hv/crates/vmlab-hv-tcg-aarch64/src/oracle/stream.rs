@@ -34,12 +34,15 @@ impl Rng {
     }
 }
 
-/// The selected records of a format class.
+/// The records of a format class that the base set holds: the streams
+/// run the CPU of phase 3d.
 pub fn records_of(format: FormatClass) -> Vec<Record> {
     RECORDS
         .iter()
         .enumerate()
-        .filter(|(_, info)| info.format == format)
+        .filter(|(_, info)| {
+            info.format == format && crate::Features::SET_3D.contains(info.features)
+        })
         .filter_map(|(index, _)| Record::from_index(index))
         .collect()
 }
