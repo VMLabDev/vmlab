@@ -49,7 +49,8 @@ for group in ["I", "M", "C", "B", "F", "D"]:
             text = source.read_text()
             if "RVTEST_FP_ENABLE()" not in text:
                 raise SystemExit(f"{source}: no RVTEST_FP_ENABLE()")
-            copy = copies / f"{group}-{source.name}"
+            copy = copies / group / source.name
+            copy.parent.mkdir(exist_ok=True)
             copy.write_text(text.replace("RVTEST_FP_ENABLE()", ""))
             source = copy
         flags = ["-march=rv64gc_zba_zbb_zbs", "-I" + str(arch / "env"), "-I" + str(crate / "corpus/arch"),
