@@ -1,13 +1,18 @@
-//! O1 of card C1 on the test suites (`just tcg-rv64-corpus`): each ELF of
-//! `scripts/corpus.py` in lockstep against the Sail C model from its entry
-//! until it writes `tohost`, which must be 1.
+//! O1 of cards C1 and C3 on the test suites (`just tcg-rv64-corpus`): each
+//! ELF of `scripts/corpus.py` in lockstep against the Sail C model from its
+//! entry until it writes `tohost`, which must be 1. Every run starts with
+//! FS Initial and `fcsr` zero, which the environments of riscv-tests and
+//! riscv-arch-test set with CSR accesses to `mstatus` that card C4 brings,
+//! and compares `fflags`, `frm`, `fcsr` and `mstatus` after each
+//! instruction.
 //!
 //! Environment: VMLAB_SAIL_ORACLE and VMLAB_SAIL_CONFIG, as for
 //! `rv64_lockstep`.
 use vmlab_hv_lockstep::corpus::TestImage;
 use vmlab_hv_lockstep::sail::Sail;
 use vmlab_hv_lockstep::{Memory, State};
-use vmlab_hv_tcg_rv64::oracle::{COMPARED_CSRS, Compared, Rv64};
+use vmlab_hv_tcg_rv64::oracle::{Compared, FP_CSRS, Rv64};
+use vmlab_hv_tcg_rv64::state::{MSTATUS, MSTATUS_RESET};
 
 fn main() {
     let library = std::env::var_os("VMLAB_SAIL_ORACLE").expect("VMLAB_SAIL_ORACLE");
@@ -23,9 +28,10 @@ fn main() {
     );
     let mut core = Rv64::new(Memory::new(0x8000_0000, vec![0; 16]).unwrap());
     let mut initial = State::default();
-    for csr in COMPARED_CSRS {
+    for csr in FP_CSRS {
         initial.csrs.insert(*csr, 0);
     }
+    initial.csrs.insert(MSTATUS, MSTATUS_RESET | 1 << 13);
     let (mut passed, mut failed, mut total) = (0, 0, 0u64);
     for path in std::env::args().skip(1) {
         let name = std::path::Path::new(&path)

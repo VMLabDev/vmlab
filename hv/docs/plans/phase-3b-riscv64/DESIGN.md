@@ -898,6 +898,10 @@ of the group, rv64ua and the arch tests of A, and the stress test on two
 threads, with what it left to C4 and C8, are in the same report. It fixed
 the Sail C oracle, which held no reservation.
 
+C3 is done (card #1257): its proof, with the counts per form and per
+rounding mode, the seeds, the suites, the speeds before and after and what
+it left to C4, is in its own part of the same report.
+
 Side by side: after C1, two agents (C2, C3). After C2, three (C3, C4, C5),
 and C6 as soon as C4 gives it a test VM. C7 and C8 run together. The longest
 chain is C1, C2, C4, C7, C10, C11, C12.

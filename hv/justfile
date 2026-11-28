@@ -372,7 +372,7 @@ tcg-lockstep-oracle-build: tcg-image-build
 		-v "$PWD/crates/vmlab-hv-lockstep":/lockstep:ro -v "$PWD/target/tcg/lockstep-oracle":/out {{tcg_image}} \
 		python3 /lockstep/scripts/build-oracle.py --opt=-O2 /work/build /out
 
-# Run the riscv64 instruction lockstep of phase 3b against the Sail C model (DESIGN.md O1): streams of a group (integer or memory) until every form has run per_form times; corpus_out writes the regression corpus that ci::check replays
+# Run the riscv64 instruction lockstep of phase 3b against the Sail C model (DESIGN.md O1): streams of a group (integer, memory, or fp, which also runs each rounding mode per_form times) until every form has run per_form times; corpus_out writes the regression corpus that ci::check replays
 [group('tcg')]
 tcg-rv64-lockstep group='integer' per_form='100000' seed='1' corpus_out='': tcg-lockstep-oracle-build
 	VMLAB_SAIL_ORACLE="$PWD/target/tcg/lockstep-oracle/libvmlab_sail_oracle.so" \
@@ -380,7 +380,7 @@ tcg-rv64-lockstep group='integer' per_form='100000' seed='1' corpus_out='': tcg-
 		cargo run --release -p vmlab-hv-tcg-rv64 --features sail --example rv64_lockstep -- \
 		--group {{group}} --per-form {{per_form}} --seed {{seed}} {{ if corpus_out == '' { '' } else { '--corpus-out ' + quote(corpus_out) } }}
 
-# Build riscv-tests (rv64ui, rv64um, rv64ua, rv64uc) and riscv-arch-test (I, M, A, C, B) for the riscv64 core of phase 3b and run each in lockstep against the Sail C model
+# Build riscv-tests (rv64ui, rv64um, rv64ua, rv64uc, rv64uf, rv64ud) and riscv-arch-test (I, M, A, C, B, F, D) for the riscv64 core of phase 3b and run each in lockstep against the Sail C model
 [group('tcg')]
 tcg-rv64-corpus: tcg-lockstep-oracle-build
 	python3 crates/vmlab-hv-lockstep/scripts/corpus.py target/tcg/corpus --fetch-only

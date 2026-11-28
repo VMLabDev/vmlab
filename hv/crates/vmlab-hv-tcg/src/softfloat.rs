@@ -10,7 +10,7 @@ unsafe extern "C" {
 }
 
 /// The dispatch index of a Sail SoftFloat primitive.
-pub(crate) fn index(name: &str) -> Option<u32> {
+pub fn index(name: &str) -> Option<u32> {
     NAMES
         .binary_search(&name)
         .ok()
@@ -18,8 +18,10 @@ pub(crate) fn index(name: &str) -> Option<u32> {
 }
 
 /// Runs one operation and returns its result and exception flags, or `None`
-/// for an index outside the table.
-pub(crate) fn raw(operation: u32, inputs: [u64; 4]) -> Option<(u64, u8)> {
+/// for an index outside the table. `inputs[0]` is the rounding mode, and the
+/// operands follow it, from `inputs[1]` for an operation that rounds and
+/// from `inputs[0]` for a comparison (`build.rs`).
+pub fn raw(operation: u32, inputs: [u64; 4]) -> Option<(u64, u8)> {
     let mut flags = 0;
     // SAFETY: flags points to a writable byte, and the wrapper bounds the index
     // itself. SoftFloat's rounding mode and exception flags are thread-local

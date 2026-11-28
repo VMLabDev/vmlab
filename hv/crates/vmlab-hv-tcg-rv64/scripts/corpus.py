@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Build the test corpus of cards C1 and C2 (DESIGN.md O1): riscv-tests rv64ui,
-rv64um, rv64ua and rv64uc under the environment of C1 (corpus/env: no CSR, no
-trap), and riscv-arch-test I, M, A, C and B (Zba, Zbb, Zbs) without a trap
-handler.
+"""Build the test corpus of cards C1, C2 and C3 (DESIGN.md O1): riscv-tests
+rv64ui, rv64um, rv64ua, rv64uc, rv64uf and rv64ud under the environment of C1
+(corpus/env: no CSR beyond the FP ones, no trap), and riscv-arch-test I, M,
+A, C, B (Zba, Zbb, Zbs), F and D without a trap handler. The F and D tests of
+riscv-arch-test enable the FP unit with `RVTEST_FP_ENABLE()`, a CSR access to
+`mstatus` that card C4 brings: the build takes that line out of a copy of the
+source, and the lockstep starts them with FS on.
 
 The checkouts come from crates/vmlab-hv-lockstep/scripts/corpus.py
 --fetch-only, pinned by commit (L6, L7). They and the binaries stay under
@@ -32,13 +35,24 @@ manifest = []
 tests = root / "riscv-tests"
 arch = root / "riscv-arch-test" / "riscv-test-suite"
 jobs = []
-for group, march in [("rv64ui", "rv64g"), ("rv64um", "rv64g"), ("rv64ua", "rv64g"), ("rv64uc", "rv64gc")]:
+for group, march in [("rv64ui", "rv64g"), ("rv64um", "rv64g"), ("rv64ua", "rv64g"), ("rv64uc", "rv64gc"),
+                     ("rv64uf", "rv64g"), ("rv64ud", "rv64g")]:
     for source in sorted((tests / "isa" / group).glob("*.S")):
         flags = ["-march=" + march, "-I" + str(crate / "corpus/env"), "-I" + str(tests / "isa/macros/scalar"),
                  "-T" + str(tests / "env/p/link.ld")]
         jobs.append(("riscv-tests", group, source, flags))
-for group in ["I", "M", "A", "C", "B"]:
+copies = root / "src-c3"
+copies.mkdir(exist_ok=True)
+for group in ["I", "M", "A", "C", "B", "F", "D"]:
     for source in sorted((arch / "rv64i_m" / group / "src").glob("*.S")):
+        if group in ("F", "D"):
+            text = source.read_text()
+            if "RVTEST_FP_ENABLE()" not in text:
+                raise SystemExit(f"{source}: no RVTEST_FP_ENABLE()")
+            copy = copies / group / source.name
+            copy.parent.mkdir(exist_ok=True)
+            copy.write_text(text.replace("RVTEST_FP_ENABLE()", ""))
+            source = copy
         flags = ["-march=rv64gc_zba_zbb_zbs", "-I" + str(arch / "env"), "-I" + str(crate / "corpus/arch"),
                  "-T" + str(lockstep / "corpus/link.ld"), "-DTEST_CASE_1", "-DXLEN=64", "-DFLEN=64"]
         jobs.append(("riscv-arch-test", group, source, flags))

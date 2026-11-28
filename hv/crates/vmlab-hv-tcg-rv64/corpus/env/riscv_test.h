@@ -3,12 +3,16 @@
  * vector, no privilege change, no ecall. The core of C1 runs in M-mode from
  * the reset. A test ends by writing `tohost`: 1 for a pass, and
  * (n << 1) | 1 for a failure of test n, the codes of the `p` environment of
- * riscv-tests, and then jumps to itself. */
+ * riscv-tests, and then jumps to itself. The F and D tests (card C3) run
+ * with FS on from the start of the lockstep: their `init` does not write
+ * `mstatus`, a CSR of card C4. */
 #ifndef VMLAB_C1_RISCV_TEST_H
 #define VMLAB_C1_RISCV_TEST_H
 
 #define RVTEST_RV64U .macro init; .endm
 #define RVTEST_RV32U .macro init; .endm
+#define RVTEST_RV64UF .macro init; .endm
+#define RVTEST_RV32UF .macro init; .endm
 #define TESTNUM gp
 
 #define RVTEST_CODE_BEGIN \

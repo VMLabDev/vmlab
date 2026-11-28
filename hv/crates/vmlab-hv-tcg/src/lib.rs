@@ -14,6 +14,10 @@ pub use globals::Globals;
 pub mod lockstep;
 mod memory;
 mod softfloat;
+/// Berkeley SoftFloat 3e with its RISC-V specialisation (L9 of the phase 3b
+/// design), by the Sail names of its operations: the FP helpers of the
+/// riscv64 core of phase 3b call it, the operation picked by its index.
+pub use softfloat::{index as softfloat_index, raw as softfloat_raw};
 pub mod tlb;
 mod value;
 pub use cpu::{Privilege, Riscv64, SpecializationStats, TRACE_CACHE_BYTES, TraceProfile};
