@@ -333,6 +333,7 @@ fn iort(platform: &Platform) -> Vec<u8> {
     node[0] = 2; // root complex
     put(&mut node, 1, 36 + 20 * mappings, 2);
     node[3] = 3; // node revision
+    put(&mut node, 4, mappings, 4); // identifier: 1 after the ITS group's 0
     put(&mut node, 8, mappings, 4); // ID mappings
     put(&mut node, 12, 36, 4); // offset of the ID mapping array
     put(&mut node, 16, 1, 4); // cache coherent
