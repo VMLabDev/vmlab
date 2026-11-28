@@ -232,12 +232,12 @@ pub fn expected(value: &Value) -> Option<Instruction> {
         "SFENCE_VMA" => make(SfenceVma, 0, r(f[0]), r(f[1]), 0, 4),
         "MUL" => {
             let Value::Struct(op) = f[3] else { panic!("mul_op {f:?}") };
-            let get = |name: &str| flag(op.get(name).unwrap_or_else(|| panic!("{name} in {op:?}")));
-            let m = match (get("zhigh"), get("zsigned_rs1"), get("zsigned_rs2")) {
-                (false, _, _) => Mul,
-                (true, true, true) => Mulh,
-                (true, true, false) => Mulhsu,
-                (true, false, false) => Mulhu,
+            let get = |name: &str| op_name(op.get(name).unwrap_or_else(|| panic!("{name} in {op:?}")));
+            let m = match (get("zresult_part").as_str(), get("zsigned_rs1").as_str(), get("zsigned_rs2").as_str()) {
+                ("low", _, _) => Mul,
+                ("high", "signed", "signed") => Mulh,
+                ("high", "signed", "unsigned") => Mulhsu,
+                ("high", "unsigned", "unsigned") => Mulhu,
                 other => panic!("mul_op {other:?}"),
             };
             make(m, r(f[2]), r(f[1]), r(f[0]), 0, 4)
