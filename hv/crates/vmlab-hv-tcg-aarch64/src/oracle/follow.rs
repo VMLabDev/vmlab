@@ -332,6 +332,11 @@ enum Adopt {
     Counter(usize, bool),
     /// X0 to X3 after a host call.
     Call,
+    /// The value that an `MRS` read into this register, which is compared
+    /// under this mask and then taken: a register that the model has under
+    /// a mask, of which a later leader sets other bits (T4), for example
+    /// BTYPE in SPSR_EL1 after an indirect branch.
+    Masked(usize, u64),
 }
 
 /// What a step of our side led to.
@@ -1253,6 +1258,20 @@ impl Follower {
         Ok(Ok((kind, to)))
     }
 
+    /// `Adopt::Masked` for an `MRS` of a register that the lockstep
+    /// compares under the mask of the model (T4), else `Adopt::Nothing`.
+    fn masked_read(&self, word: u32) -> Adopt {
+        if word & 0xfff0_0000 != 0xd530_0000 || word & 31 == 31 {
+            return Adopt::Nothing;
+        }
+        match crate::sysreg::find((word >> 5) as u16)
+            .and_then(|row| self.lead.write_mask(row))
+        {
+            Some((mask, _)) => Adopt::Masked((word & 31) as usize, mask),
+            None => Adopt::Nothing,
+        }
+    }
+
     /// Bring QEMU's reaction to the step of our side together with ours.
     /// `seen`: a discontinuity of QEMU that came before our step, as kind,
     /// source and target.
@@ -1265,7 +1284,12 @@ impl Follower {
         match stepped {
             Ok(()) => match self.cpu.taken {
                 None => match seen {
-                    None => Ok(Stepped::On(encoding.map_or(Adopt::Nothing, counter_read))),
+                    None => Ok(Stepped::On(encoding.map_or(Adopt::Nothing, |word| {
+                        match counter_read(word) {
+                            Adopt::Nothing => self.masked_read(word),
+                            adopt => adopt,
+                        }
+                    }))),
                     Some((kind, from, to)) => Ok(Stepped::Differ(format!(
                         "QEMU took a discontinuity of the kind {kind} from {from:#x} to {to:#x} where we run on"
                     ))),
@@ -1432,6 +1456,11 @@ impl Follower {
                         Adopt::Call => {
                             for n in 0..4 {
                                 self.cpu.state.set_x(n, core.x[n]);
+                            }
+                        }
+                        Adopt::Masked(rt, mask) => {
+                            if (self.cpu.state.x(rt) ^ core.x[rt]) & mask == 0 {
+                                self.cpu.state.set_x(rt, core.x[rt]);
                             }
                         }
                     }
