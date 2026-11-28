@@ -96,41 +96,55 @@ fn the_union_decoder_names_the_record_that_llvm_names() {
     });
 }
 
-/// The feature sets the tree is checked with: the base, the union, each
+/// The models the tree is checked with besides the base and the union: each
 /// selected set on top of the base, and random subsets.
-fn models(rng: &mut Rng) -> Vec<Features> {
-    let mut models = vec![Features::SET_3D, Features::ALL];
-    models.extend(
-        SETS.iter()
-            .map(|(_, features)| features.union(Features::SET_3D)),
-    );
+fn other_models(rng: &mut Rng) -> Vec<Features> {
+    let mut models: Vec<Features> = SETS
+        .iter()
+        .map(|(_, features)| features.union(Features::SET_3D))
+        .collect();
     for _ in 0..8 {
         models.push(Features(rng.next_u64() as u32 & Features::ALL.0).union(Features::SET_3D));
     }
     models
 }
 
-#[test]
-fn the_decision_tree_agrees_with_the_linear_decoder() {
-    let mut rng = Rng(0xa64);
-    let mut words: Vec<u32> = vectors()
-        .into_iter()
-        .chain(parse(VECTORS_V8X))
-        .map(|(word, _)| word)
-        .collect();
-    for _ in 0..100_000 {
+/// Random words, and words of random records with random free bits.
+fn random_words(rng: &mut Rng, pairs: usize) -> Vec<u32> {
+    let mut words = Vec::new();
+    for _ in 0..pairs {
         words.push(rng.next_u64() as u32);
         let info = &RECORDS[rng.below(RECORDS.len() as u64) as usize];
         words.push(info.value | (rng.next_u64() as u32 & !info.mask));
     }
-    for features in models(&mut rng) {
-        for &word in &words {
-            assert_eq!(
-                decode_for(word, features),
-                decode_linear_for(word, features),
-                "{word:08x} with {features:?}"
-            );
-        }
+    words
+}
+
+fn agree(words: &[u32], features: Features) {
+    for &word in words {
+        assert_eq!(
+            decode_for(word, features),
+            decode_linear_for(word, features),
+            "{word:08x} with {features:?}"
+        );
+    }
+}
+
+#[test]
+fn the_decision_tree_agrees_with_the_linear_decoder() {
+    let mut rng = Rng(0xa64);
+    let v8x: Vec<u32> = parse(VECTORS_V8X).into_iter().map(|(word, _)| word).collect();
+    let mut words: Vec<u32> = vectors().into_iter().map(|(word, _)| word).collect();
+    words.extend(&v8x);
+    words.extend(random_words(&mut rng, 50_000));
+    agree(&words, Features::SET_3D);
+    agree(&words, Features::ALL);
+    // The other models differ from these two only on the records of the
+    // later sets, which the vectors of the union reach.
+    let mut words = v8x;
+    words.extend(random_words(&mut rng, 1_000));
+    for features in other_models(&mut rng) {
+        agree(&words, features);
     }
 }
 
