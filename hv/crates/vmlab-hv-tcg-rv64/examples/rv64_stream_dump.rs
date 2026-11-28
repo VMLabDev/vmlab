@@ -1,6 +1,8 @@
 //! Print the instructions of a privileged stream around an address: a tool
 //! for a stream that the lockstep reports (`--seed`, `--items`, `--at`).
 use vmlab_hv_tcg_rv64::decode::decode;
+use vmlab_hv_lockstep::StepCpu;
+use vmlab_hv_tcg_rv64::oracle::Rv64;
 use vmlab_hv_tcg_rv64::oracle::privileged::stream;
 
 fn main() {
@@ -11,6 +13,21 @@ fn main() {
         .expect("an address");
     let s = stream(seed, items);
     println!("end {:#x}", s.end);
+    // Every write that touches the address, with the step that made it.
+    let mut core = Rv64::new(s.memory.clone());
+    core.reset(&s.initial, &s.memory).unwrap();
+    for step in 0..200_000u64 {
+        let before = core.cpu().state.clone();
+        let Ok(writes) = core.step() else { break };
+        for w in writes {
+            if w.address <= at + 8 && at < w.address + w.bytes.len() as u64 {
+                println!(
+                    "step {step}: pc {:#x} {:?} mstatus {:#x} satp {:#x} writes {:#x} {:x?}",
+                    before.pc, before.privilege, before.mstatus, before.csr.satp, w.address, w.bytes
+                );
+            }
+        }
+    }
     let bytes = s.memory.bytes();
     let mut pc = at.saturating_sub(0x60) & !1;
     while pc < at + 0x40 {
