@@ -545,8 +545,17 @@ pub fn context(stream: &stream::Stream, steps: u64) -> String {
         crate::pmp::Kind::Fetch,
         s.privilege,
     );
+    let platform = cpu.cpu.memory.platform.clone();
+    let code: Vec<u8> = (0..16)
+        .map(|i| {
+            let mut b = [0u8];
+            let _ = vmlab_hv_tcg::Memory::read(&mut cpu.cpu.memory, s.pc.wrapping_add(i), &mut b);
+            b[0]
+        })
+        .collect();
     format!(
-        "core after {steps} steps: walk of the PC {walk}, TLB {tlb:x?}; pc={:#x} privilege={:?} mstatus={:#x} satp={:#x} medeleg={:#x} mideleg={:#x} mie={:#x} mip={:#x} lines={:#x} pmpcfg={:x?} pmpaddr={:x?} x={:x?}",
+        "core after {steps} steps: waiting {}, platform {platform:x?}, code at the PC {code:02x?}, walk of the PC {walk}, TLB {tlb:x?}; pc={:#x} privilege={:?} mstatus={:#x} satp={:#x} medeleg={:#x} mideleg={:#x} mie={:#x} mip={:#x} lines={:#x} pmpcfg={:x?} pmpaddr={:x?} x={:x?}",
+        cpu.cpu.waiting,
         s.pc,
         s.privilege,
         s.mstatus,
