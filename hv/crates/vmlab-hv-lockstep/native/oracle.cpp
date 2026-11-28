@@ -12,8 +12,42 @@
 using Read = bool (*)(void *, uint64_t, uint8_t *, size_t);
 using Write = bool (*)(void *, uint64_t, const uint8_t *, size_t);
 
+// The reservation of the platform, as the C emulator of sail-riscv serves
+// it (`ModelImpl` of `c_emulator/riscv_model_impl.cpp`, L1), configured from
+// the `platform.reservation` object of the model's configuration. The
+// default `PlatformInterface` holds no reservation, and every
+// store-conditional of the model fails under it.
+struct Model : hart::Model {
+    uint64_t set_mask = ~UINT64_C(0);
+    bool exact = false;
+    bool invalidate_on_same_hart_store = false;
+    uint64_t reservation = 0;
+    uint64_t reservation_address = 0;
+    bool reservation_valid = false;
+
+    unit load_reservation(sbits address, uint64_t) override {
+        reservation_address = address.bits;
+        reservation = address.bits & set_mask;
+        reservation_valid = true;
+        return UNIT;
+    }
+    bool match_reservation(sbits address) override {
+        return reservation_valid && (exact ? address.bits == reservation_address
+                                           : (address.bits & set_mask) == reservation);
+    }
+    unit cancel_reservation(unit) override {
+        reservation_valid = false;
+        return UNIT;
+    }
+    bool valid_reservation(unit) override { return reservation_valid; }
+    unit mem_write_callback(const char *, sbits address, int64_t, lbits) override {
+        if (invalidate_on_same_hart_store && match_reservation(address)) reservation_valid = false;
+        return UNIT;
+    }
+};
+
 struct Oracle {
-    hart::Model model;
+    Model model;
     void *memory;
     Read read;
     Write write;
@@ -67,6 +101,12 @@ extern "C" void *vmlab_oracle_new(const char *config, uint64_t pc, void *memory,
         sail_config_set_string(text.c_str());
         auto oracle = std::make_unique<Oracle>();
         oracle->memory = memory; oracle->read = read; oracle->write = write;
+        const auto &reservation = json["platform"]["reservation"];
+        const auto set_exp = reservation["reservation_set_size_exp"].as<uint64_t>();
+        if (set_exp > 12) throw std::runtime_error("reservation set larger than a page");
+        oracle->model.set_mask = ~((UINT64_C(1) << set_exp) - 1);
+        oracle->model.exact = reservation["require_exact_reservation_addr"].as<bool>();
+        oracle->model.invalidate_on_same_hart_store = reservation["invalidate_on_same_hart_store"].as<bool>();
         active = oracle.get();
         oracle->model.model_init();
         oracle->initialized = true;
