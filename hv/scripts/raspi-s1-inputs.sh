@@ -40,5 +40,7 @@ if [ ! -s "$dir/raspi4b.dtb" ]; then
 	exit 1
 fi
 cp -- "$dir/raspi4b.dtb" "$dir/raspi4b-tty.dtb"
-fdtput -t s "$dir/raspi4b-tty.dtb" /chosen bootargs "$bootargs console=tty1"
+# tty1 first: the last console is the one that ends the early console, and
+# the PL011 registers only when its driver binds.
+fdtput -t s "$dir/raspi4b-tty.dtb" /chosen bootargs "console=tty1 $bootargs"
 echo "$dir"

@@ -526,7 +526,41 @@ fn the_text_console_of_the_raspberry_pi_os_kernel_shows_what_it_printed() {
         "serial_log": serial_log,
     });
     let started = Instant::now();
-    let (child, control) = launch(dir.path(), &desc);
+    let (mut child, control) = launch(dir.path(), &desc);
+    // The last lines of the log, as the console shows them. A new
+    // connection starts with the whole screen: one is made for each look,
+    // as the stream sends nothing once the screen stops changing.
+    let expected = [
+        words_of(ROOT_PANIC),
+        words_of("Kernel panic - not syncing"),
+    ];
+    let mut last = String::new();
+    let shown = loop {
+        if child.0.try_wait().unwrap().is_some() {
+            panic!(
+                "the machine ended before its console showed the root panic\n{}",
+                std::fs::read_to_string(&serial_log).unwrap_or_default()
+            );
+        }
+        let shown = Frames::connect(&dir.path().join("display.sock")).next();
+        if !shown.placeholder {
+            let text = words_of(&recognize(&shown));
+            if expected.iter().all(|line| text.contains(line.as_str())) {
+                break shown;
+            }
+            if text != last {
+                eprintln!(
+                    "the console at {:.1} s, {}x{}: {text}",
+                    started.elapsed().as_secs_f64(),
+                    shown.width,
+                    shown.height
+                );
+                last = text;
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    };
+    assert_eq!((shown.width, shown.height), (1024, 768));
     let log = loop {
         let log = std::fs::read_to_string(&serial_log).unwrap_or_default();
         if log.contains(ROOT_PANIC) {
@@ -534,39 +568,12 @@ fn the_text_console_of_the_raspberry_pi_os_kernel_shows_what_it_printed() {
         }
         std::thread::sleep(Duration::from_millis(200));
     };
-    eprintln!(
-        "the kernel reached its root in {:.1} s",
-        started.elapsed().as_secs_f64()
-    );
     for line in [
         "bcm2708_fb soc:fb: FB found 1 display(s)",
         "Registered framebuffer for display 0, size 1024x768",
     ] {
         assert!(log.contains(line), "the log lacks {line:?}\n{log}");
     }
-    // The last lines of the log, as the console shows them. The console
-    // draws behind the log: the frames are read until it is there.
-    let expected = [
-        words_of(ROOT_PANIC),
-        words_of("Kernel panic - not syncing"),
-    ];
-    // A new connection starts with the whole screen: one is made for each
-    // look, as the stream sends nothing once the screen stops changing.
-    let mut last = String::new();
-    let shown = loop {
-        let shown = Frames::connect(&dir.path().join("display.sock")).next();
-        if !shown.placeholder && (shown.width, shown.height) == (1024, 768) {
-            let text = words_of(&recognize(&shown));
-            if expected.iter().all(|line| text.contains(line.as_str())) {
-                break shown;
-            }
-            if text != last {
-                eprintln!("the console so far: {text}");
-                last = text;
-            }
-        }
-        std::thread::sleep(Duration::from_secs(1));
-    };
     eprintln!(
         "the console after {:.1} s:\n{}",
         started.elapsed().as_secs_f64(),
