@@ -12,7 +12,8 @@ use vmlab_hv_tcg_ir::native::{Binary, Helper, ScalarId, ScalarType, Unary};
 const B64: ScalarType = ScalarType::Bits(64);
 
 /// Why a block leaves to the loop instead of to the next PC: what the core
-/// of C1 does not run in the graph (G3d).
+/// does not run in the graph (G3d). The loop takes the trap of `Ecall`,
+/// `Ebreak`, `Illegal` and `AccessFault`, and runs `System` and `Atomic`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
     Ecall,
@@ -22,16 +23,16 @@ pub enum Stop {
     /// mode is `frm` with a reserved value, which the model makes an
     /// Illegal Instruction too.
     Illegal(u32),
-    /// An instruction of G2 that this core does not run yet (a CSR access
-    /// other than to `fflags`, `frm` and `fcsr`, `mret`, `sret`, `wfi`,
-    /// `sfence.vma`), with its bits.
-    Unsupported(u32),
+    /// A CSR access other than to `fflags`, `frm` and `fcsr`, `mret`,
+    /// `sret`, `wfi` or `sfence.vma`, with its bits: the loop runs it as
+    /// one step in Rust (card C4).
+    System(u32),
     /// An instruction of A (`lr`, `sc`, an AMO), with its bits. The block
     /// ends before it, and the run loop runs it as one step in Rust (G9):
     /// the loop never returns this stop.
     Atomic(u32),
-    /// A load or a store that the memory refused, with the address that the
-    /// exit carries.
+    /// A load or a store that the translation, PMP or the memory refused.
+    /// The loop holds the exception, with its `xtval`.
     AccessFault {
         store: bool,
     },

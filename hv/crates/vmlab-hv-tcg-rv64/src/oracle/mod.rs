@@ -10,6 +10,7 @@ pub mod stream;
 
 use crate::exec::Cpu;
 use crate::state::{FCSR, FFLAGS, FRM, MCYCLE, MINSTRET, MSTATUS, Privilege, State};
+pub mod privileged;
 use std::collections::BTreeMap;
 use vmlab_hv_lockstep::{CpuError, Memory, MemoryWrite, StepCpu};
 use vmlab_hv_tcg::CodeStamp;
@@ -30,6 +31,8 @@ pub struct OracleMemory {
     identity: u64,
     generation: u64,
     pages: BTreeMap<u64, u64>,
+    /// The CLINT and the interrupt generator of the model's platform.
+    pub platform: Platform,
 }
 
 impl OracleMemory {
@@ -40,6 +43,7 @@ impl OracleMemory {
             identity: vmlab_hv_tcg::next_identity(),
             generation: 0,
             pages: BTreeMap::new(),
+            platform: Platform::default(),
         }
     }
 
@@ -54,6 +58,14 @@ fn refused(error: CpuError) -> vmlab_hv_tcg::Error {
 
 impl vmlab_hv_tcg::Memory for OracleMemory {
     fn read(&mut self, address: u64, bytes: &mut [u8]) -> vmlab_hv_tcg::Result<()> {
+        if Platform::device(address) {
+            let value = self
+                .platform
+                .read(address, bytes.len())
+                .ok_or(vmlab_hv_tcg::Error::Memory(address))?;
+            bytes.copy_from_slice(&value.to_le_bytes()[..bytes.len()]);
+            return Ok(());
+        }
         bytes.copy_from_slice(
             self.memory
                 .read(address, bytes.len())
@@ -63,6 +75,18 @@ impl vmlab_hv_tcg::Memory for OracleMemory {
     }
 
     fn write(&mut self, address: u64, bytes: &[u8]) -> vmlab_hv_tcg::Result<()> {
+        if Platform::device(address) {
+            let mut value = [0u8; 8];
+            value[..bytes.len().min(8)].copy_from_slice(&bytes[..bytes.len().min(8)]);
+            return if self
+                .platform
+                .write(address, u64::from_le_bytes(value), bytes.len())
+            {
+                Ok(())
+            } else {
+                Err(vmlab_hv_tcg::Error::Memory(address))
+            };
+        }
         self.memory
             .read(address, bytes.len())
             .map_err(|_| vmlab_hv_tcg::Error::Memory(address))?;
@@ -96,6 +120,10 @@ impl vmlab_hv_tcg::Memory for OracleMemory {
     }
 
     fn load_reserved(&mut self, address: u64, bytes: &mut [u8]) -> vmlab_hv_tcg::Result<u64> {
+        // The I/O region of the model reserves nothing and runs no AMO.
+        if Platform::device(address) {
+            return Err(vmlab_hv_tcg::Error::Memory(address));
+        }
         self.read(address, bytes)?;
         Ok(self.generation)
     }
@@ -106,6 +134,9 @@ impl vmlab_hv_tcg::Memory for OracleMemory {
         bytes: &[u8],
         generation: u64,
     ) -> vmlab_hv_tcg::Result<bool> {
+        if Platform::device(address) {
+            return Err(vmlab_hv_tcg::Error::Memory(address));
+        }
         if generation != self.generation {
             return Ok(false);
         }
@@ -115,6 +146,140 @@ impl vmlab_hv_tcg::Memory for OracleMemory {
 
     fn transaction_lock(&self) -> Option<std::sync::Arc<parking_lot::ReentrantMutex<()>>> {
         None
+    }
+
+    fn compare_and_store(
+        &mut self,
+        address: u64,
+        expected: &[u8],
+        new: &[u8],
+    ) -> vmlab_hv_tcg::Result<bool> {
+        if Platform::device(address) {
+            return Err(vmlab_hv_tcg::Error::Memory(address));
+        }
+        let mut now = [0u8; 16];
+        let now = &mut now[..expected.len()];
+        self.read(address, now)?;
+        if now != expected {
+            return Ok(false);
+        }
+        self.write(address, new)?;
+        Ok(true)
+    }
+}
+
+/// The devices of the Sail model that a privileged stream reaches, as this
+/// side keeps them: the CLINT (`msip`, `mtimecmp`, `mtime`) and the simple
+/// interrupt generator of `rv64-3b.json` (the model's `sig_store`), whose
+/// levels become the lines of the core. `mtime` moves once per step, after
+/// it, as the model's `tick_clock` does, and `mtimecmp` starts at zero as
+/// the model's does, so MTIP is high until a stream moves it.
+#[derive(Clone, Debug, Default)]
+pub struct Platform {
+    pub msip: bool,
+    pub mtimecmp: u64,
+    pub mtime: u64,
+    /// MEIP, SEIP, MSIP and SSIP of the interrupt generator, as `mip` bits.
+    pub sig: u64,
+}
+
+/// The CLINT of the model's platform.
+pub const CLINT: u64 = 0x200_0000;
+pub const CLINT_SIZE: u64 = 0xc000;
+pub const MTIMECMP: u64 = CLINT + 0x4000;
+pub const MTIME: u64 = CLINT + 0xbff8;
+/// The simple interrupt generator of the model's platform.
+pub const SIG: u64 = 0xc00_0000;
+
+impl Platform {
+    /// The lines that the devices drive now.
+    pub fn lines(&self) -> u64 {
+        use crate::csr::{MSI, MTI};
+        let mut lines = self.sig;
+        if self.msip {
+            lines |= MSI;
+        }
+        if self.mtimecmp <= self.mtime {
+            lines |= MTI;
+        }
+        lines
+    }
+
+    fn device(address: u64) -> bool {
+        (CLINT..CLINT + CLINT_SIZE).contains(&address) || (SIG..SIG + 12).contains(&address)
+    }
+
+    fn read(&self, address: u64, len: usize) -> Option<u64> {
+        let fit = |value: u64, low: u64| -> Option<u64> {
+            match (len, address - low) {
+                (8, 0) => Some(value),
+                (4, 0) => Some(value & 0xffff_ffff),
+                (4, 4) => Some(value >> 32),
+                _ => None,
+            }
+        };
+        match address {
+            CLINT if len == 4 || len == 8 => Some(u64::from(self.msip)),
+            a if (MTIMECMP..MTIMECMP + 8).contains(&a) => fit(self.mtimecmp, MTIMECMP),
+            a if (MTIME..MTIME + 8).contains(&a) => fit(self.mtime, MTIME),
+            SIG if len == 4 => Some(0x0001_0001),
+            a if a == SIG + 4 && len == 4 => Some(0),
+            _ => None,
+        }
+    }
+
+    fn write(&mut self, address: u64, value: u64, len: usize) -> bool {
+        use crate::csr::{MEI, MSI, SEI, SSI};
+        let set = |old: u64, low: u64| -> Option<u64> {
+            match (len, address - low) {
+                (8, 0) => Some(value),
+                (4, 0) => Some((old & !0xffff_ffff) | (value & 0xffff_ffff)),
+                (4, 4) => Some((old & 0xffff_ffff) | value << 32),
+                _ => None,
+            }
+        };
+        match address {
+            CLINT if len == 4 || len == 8 => {
+                self.msip = value & 1 == 1;
+                true
+            }
+            a if (MTIMECMP..MTIMECMP + 8).contains(&a) && (len == 8 || a % 8 == 0) => {
+                // The model's `clint_store` takes `mtimecmp` whole or by its
+                // low word, and the high word at `MTIMECMP + 4`.
+                match set(self.mtimecmp, MTIMECMP) {
+                    Some(new) => {
+                        self.mtimecmp = new;
+                        true
+                    }
+                    None => false,
+                }
+            }
+            a if a == MTIMECMP + 4 && len == 4 => {
+                self.mtimecmp = (self.mtimecmp & 0xffff_ffff) | value << 32;
+                true
+            }
+            a if (MTIME..MTIME + 8).contains(&a) => match set(self.mtime, MTIME) {
+                Some(new) => {
+                    self.mtime = new;
+                    true
+                }
+                None => false,
+            },
+            SIG if len == 4 => true,
+            a if a == SIG + 4 && len == 4 => {
+                let mask = value & 0x7fff_ffff;
+                if mask & !(MEI | SEI | MSI | SSI) != 0 {
+                    return false;
+                }
+                if value >> 31 & 1 == 1 {
+                    self.sig |= mask;
+                } else {
+                    self.sig &= !mask;
+                }
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -136,9 +301,32 @@ impl Rv64 {
     pub fn cpu(&self) -> &Cpu<OracleMemory> {
         &self.cpu
     }
+
+    /// Give the lines and the clock of the platform to the core.
+    fn drive(&mut self) {
+        let platform = &self.cpu.memory.platform;
+        let lines = platform.lines();
+        let time = platform.mtime;
+        let pins = &self.cpu.lines;
+        pins.set(u64::MAX, false);
+        pins.set(lines, true);
+        pins.set_time(time);
+    }
 }
 
-/// The lockstep state of a core state, with every CSR of `FP_CSRS`.
+/// The CSRs that a lockstep of the privileged group (card C4) compares:
+/// every machine and supervisor CSR that the adapter of the Sail C model
+/// reads and writes, and the FP ones. The read-only identity CSRs and the
+/// counters are covered by the probes of `tests/csrs.rs`.
+pub const PRIVILEGED_CSRS: &[u16] = &[
+    0x001, 0x002, 0x003, 0x100, 0x104, 0x105, 0x106, 0x10a, 0x140, 0x141, 0x142, 0x143, 0x144,
+    0x180, 0x300, 0x301, 0x302, 0x303, 0x304, 0x305, 0x306, 0x30a, 0x320, 0x323, 0x340, 0x341,
+    0x342, 0x343, 0x344, 0x3a0, 0x3a2, 0x3b0, 0x3b1, 0x3b2, 0x3b3, 0x3b4, 0x3b5, 0x3b6, 0x3b7,
+    0x3b8, 0x3b9, 0x3ba, 0x3bb, 0x3bc, 0x3bd, 0x3be, 0x3bf, 0xb00, 0xb02, 0xb03,
+];
+
+/// The lockstep state of a core state, with every CSR of
+/// `PRIVILEGED_CSRS` as the model's `read_CSR` gives it.
 pub fn to_lockstep(state: &State) -> vmlab_hv_lockstep::State {
     vmlab_hv_lockstep::State {
         gpr: state.x,
@@ -146,58 +334,48 @@ pub fn to_lockstep(state: &State) -> vmlab_hv_lockstep::State {
         pc: state.pc,
         privilege: state.privilege as u8,
         virtualized: false,
-        csrs: [
-            (FFLAGS, state.fcsr & 0x1f),
-            (FRM, state.fcsr >> 5 & 7),
-            (FCSR, state.fcsr),
-            (MSTATUS, state.mstatus),
-            (MCYCLE, state.cycle),
-            (MINSTRET, state.instret),
-        ]
-        .into_iter()
-        .collect(),
+        csrs: PRIVILEGED_CSRS
+            .iter()
+            .map(|&csr| (csr, crate::csr::read(state, csr, 0)))
+            .collect(),
     }
 }
 
-/// The core state that the lockstep state `state` names: its FP CSRs as the
-/// model writes them, in the order of their numbers, so `fcsr` wins over
-/// `fflags` and `frm`; `mstatus` as given, which the stream gives legal, and
-/// at its reset value where `state` does not name it.
-fn from_lockstep(state: &vmlab_hv_lockstep::State) -> State {
-    let csr = |id: u16| state.csrs.get(&id).copied();
-    let mut fcsr = 0;
-    if let Some(flags) = csr(FFLAGS) {
-        fcsr = (fcsr & 0xe0) | (flags & 0x1f);
-    }
-    if let Some(mode) = csr(FRM) {
-        fcsr = (fcsr & 0x1f) | (mode & 7) << 5;
-    }
-    if let Some(value) = csr(FCSR) {
-        fcsr = value & 0xff;
-    }
-    State {
+/// The core state that the lockstep state `state` names. Its CSRs are
+/// written as the adapter of the model writes them, through `write_CSR`
+/// in the order of their numbers, so the WARL rules apply to both sides
+/// alike; a CSR that `state` does not name keeps its reset value.
+fn from_lockstep(state: &vmlab_hv_lockstep::State) -> Result<State, CpuError> {
+    let mut core = State {
         x: state.gpr,
         pc: state.pc,
-        privilege: Privilege::Machine,
-        cycle: csr(MCYCLE).unwrap_or(0),
-        instret: csr(MINSTRET).unwrap_or(0),
+        privilege: match state.privilege {
+            0 => Privilege::User,
+            1 => Privilege::Supervisor,
+            3 => Privilege::Machine,
+            other => return Err(CpuError(format!("no privilege {other}"))),
+        },
         f: state.fpr,
-        fcsr,
-        mstatus: csr(MSTATUS).unwrap_or(crate::state::MSTATUS_RESET),
+        ..State::default()
+    };
+    for (&csr, &value) in &state.csrs {
+        if crate::csr::lookup(csr).is_none() || csr >> 10 == 3 {
+            return Err(CpuError(format!("the core does not write CSR {csr:#x}")));
+        }
+        crate::csr::write(&mut core, csr, value);
     }
+    Ok(core)
 }
 
 impl StepCpu for Rv64 {
     fn reset(&mut self, state: &vmlab_hv_lockstep::State, memory: &Memory) -> Result<(), CpuError> {
-        if state.privilege != 3 || state.virtualized {
-            return Err(CpuError("the core of C1 runs in M-mode only".into()));
-        }
-        if let Some(csr) = state.csrs.keys().find(|csr| !FP_CSRS.contains(csr)) {
-            return Err(CpuError(format!("the core does not hold CSR {csr:#x}")));
+        if state.virtualized {
+            return Err(CpuError("the core has no H".into()));
         }
         self.cpu = Cpu::new(OracleMemory::new(memory.clone()));
-        self.cpu.state = from_lockstep(state);
+        self.cpu.state = from_lockstep(state)?;
         self.csrs = state.csrs.keys().copied().collect();
+        self.drive();
         Ok(())
     }
 
@@ -212,14 +390,17 @@ impl StepCpu for Rv64 {
     }
 
     fn step(&mut self) -> Result<Vec<MemoryWrite>, CpuError> {
-        match self.cpu.step() {
-            Ok(None) => Ok(self.cpu.memory.memory.take_writes()),
-            Ok(Some(stop)) => Err(CpuError(format!(
-                "the core stops at {:#x}: {stop:?}",
+        self.drive();
+        if let Some(trap) = self.cpu.step() {
+            return Err(CpuError(format!(
+                "the core stops at {:#x}: {trap:?}",
                 self.cpu.state.pc
-            ))),
-            Err(fault) => Err(CpuError(fault.to_string())),
+            )));
         }
+        let platform = &mut self.cpu.memory.platform;
+        platform.mtime = platform.mtime.wrapping_add(1);
+        self.drive();
+        Ok(self.cpu.memory.memory.take_writes())
     }
 }
 
@@ -279,28 +460,38 @@ pub fn executed(stream: &stream::Stream, cap: u64) -> Result<Executed, String> {
     cpu.reset(&stream.initial, &stream.memory)
         .map_err(|e| e.0)?;
     let mut result = Executed::default();
-    while cpu.cpu.state.pc != stream.end {
+    while cpu.cpu.state.pc != stream.end || cpu.cpu.waiting {
         if result.steps == cap {
             return Err(format!(
                 "the stream does not reach its end in {cap} instructions"
             ));
         }
+        // The rounding mode of an FP instruction, read before it runs, from
+        // the image where the PC is in it (the FP streams run untranslated).
         let pc = cpu.cpu.state.pc;
         let memory = cpu.cpu.memory.inner();
-        let low = memory.read(pc, 2).map_err(|e| e.0)?;
-        let low = u16::from_le_bytes([low[0], low[1]]);
-        let high = memory
-            .read(pc + 2, 2)
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
-            .unwrap_or(0);
-        let insn = crate::decode::decode(low, high);
-        *result.forms.entry(stream::form(&insn)).or_insert(0) += 1;
-        if let Some(mode) = stream::rounding_mode(&insn, cpu.cpu.state.fcsr) {
-            let dynamic = if insn.extra == 7 { 8 } else { 0 };
-            *result.modes.entry(dynamic + mode).or_insert(0) += 1;
+        if let Ok(low) = memory.read(pc, 2) {
+            let low = u16::from_le_bytes([low[0], low[1]]);
+            let high = memory
+                .read(pc + 2, 2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                .unwrap_or(0);
+            let insn = crate::decode::decode(low, high);
+            if let Some(mode) = stream::rounding_mode(&insn, cpu.cpu.state.fcsr) {
+                let dynamic = if insn.extra == 7 { 8 } else { 0 };
+                *result.modes.entry(dynamic + mode).or_insert(0) += 1;
+            }
         }
         cpu.step().map_err(|e| e.0)?;
         result.steps += 1;
+        // The form of the instruction that the step ran or trapped on; a
+        // step that took an interrupt, waited or failed its fetch has none.
+        let form = match cpu.cpu.fetched {
+            Some(raw) => stream::form(&crate::decode::decode(raw as u16, (raw >> 16) as u16)),
+            None if cpu.cpu.waiting => "<wait>".to_string(),
+            None => "<trap>".to_string(),
+        };
+        *result.forms.entry(form).or_insert(0) += 1;
     }
     Ok(result)
 }

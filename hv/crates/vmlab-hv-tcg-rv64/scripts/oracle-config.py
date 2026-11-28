@@ -22,6 +22,10 @@ base = config["base"]
 base["privileged_isa_version"] = "Privileged_ISA_1_12"
 base["medeleg"]["delegatable_bits"]["value"] = "0x0000_0000_0000_b3ff"
 base["mideleg"]["delegatable_bits"]["value"] = "0x0000_0000_0000_0222"
+# Card C4: `mstatus.VS` read-only zero (no V, as QEMU without V), and `misa`
+# read-only: a write changes no extension, as QEMU's `misa` without
+# `misa-w` (DESIGN.md G2).
+base["mstatus"]["vs_legal_states"] = "ExtContext_Off"
 ext = config["extensions"]
 ext["V"]["support_level"] = "Disabled"
 on = {"M", "A", "F", "D", "B", "S", "U", "Zicntr", "Zicsr", "Zifencei", "Zihintpause", "Zihpm",
@@ -38,6 +42,8 @@ def walk(name, node):
             node["supported"] = want
 for name, node in ext.items():
     walk(name, node)
+    if isinstance(node, dict) and "mutable_misa" in node:
+        node["mutable_misa"] = False
     if name == "Stateen":
         for sub in ("Smstateen", "Ssstateen"):
             walk(sub, node[sub])

@@ -17,8 +17,18 @@
 //! `end` lines: `f0` to `f31`, `fcsr` and `mstatus`. Its states name
 //! `fflags`, `frm`, `fcsr` and `mstatus` as CSRs.
 //!
+//! A case of the privileged group (card C4) has a size of RAM as a third
+//! number on its `case` line, and a line after each of `start` and `end`:
+//!
+//! ```text
+//! start-csrs <privilege> <csr>=<value> ...
+//! end-csrs <privilege> <csr>=<value> ...
+//! ```
+//!
+//! naming the privilege and every CSR that the case compares.
+//!
 //! Every number is hexadecimal. The image is the code and the data: the
-//! rest of the 64 KiB of RAM is zero. `writes` are the physical writes of
+//! rest of the RAM (64 KiB unless the `case` line names a size) is zero. `writes` are the physical writes of
 //! the model in their order (card C2), which the core must make the same.
 //!
 //! Sources read: none.
@@ -83,6 +93,34 @@ fn parse_registers(text: &str) -> Result<State, String> {
     Ok(state)
 }
 
+/// The line that names the privilege and the CSRs of a privileged case,
+/// or `None` for a case of the earlier groups.
+fn csr_line(state: &State) -> Option<String> {
+    let plain = [FFLAGS, FRM, FCSR, MSTATUS, MCYCLE, MINSTRET];
+    if state.privilege == 3 && state.csrs.keys().all(|csr| plain.contains(csr)) {
+        return None;
+    }
+    let mut line = format!("{:x}", state.privilege);
+    for (csr, value) in &state.csrs {
+        write!(line, " {csr:x}={value:x}").expect("String write");
+    }
+    Some(line)
+}
+
+fn parse_csr_line(text: &str, state: &mut State) -> Result<(), String> {
+    let mut words = text.split_whitespace();
+    let privilege = words.next().ok_or("a privilege")?;
+    state.privilege = u8::from_str_radix(privilege, 16).map_err(|e| e.to_string())?;
+    for word in words {
+        let (csr, value) = word.split_once('=').ok_or("<csr>=<value>")?;
+        state.csrs.insert(
+            u16::from_str_radix(csr, 16).map_err(|e| e.to_string())?,
+            u64::from_str_radix(value, 16).map_err(|e| e.to_string())?,
+        );
+    }
+    Ok(())
+}
+
 /// The text of `cases`. The image of each holds its bytes up to the last
 /// that is not zero.
 pub fn render(cases: &[Case]) -> String {
@@ -90,14 +128,25 @@ pub fn render(cases: &[Case]) -> String {
     for case in cases {
         let bytes = case.memory.bytes();
         let used = bytes.iter().rposition(|b| *b != 0).map_or(0, |n| n + 1);
-        writeln!(text, "case {} {:x}", case.name, case.steps).expect("String write");
+        if bytes.len() == super::stream::IMAGE {
+            writeln!(text, "case {} {:x}", case.name, case.steps).expect("String write");
+        } else {
+            writeln!(text, "case {} {:x} {:x}", case.name, case.steps, bytes.len())
+                .expect("String write");
+        }
         write!(text, "image {:x} ", case.memory.base).expect("String write");
         for byte in &bytes[..used] {
             write!(text, "{byte:02x}").expect("String write");
         }
         text.push('\n');
         writeln!(text, "start {}", registers(&case.start)).expect("String write");
+        if let Some(line) = csr_line(&case.start) {
+            writeln!(text, "start-csrs {line}").expect("String write");
+        }
         writeln!(text, "end {}", registers(&case.end)).expect("String write");
+        if let Some(line) = csr_line(&case.end) {
+            writeln!(text, "end-csrs {line}").expect("String write");
+        }
         if !case.writes.is_empty() {
             text.push_str("writes");
             for write in &case.writes {
@@ -151,13 +200,19 @@ pub fn parse(text: &str) -> Result<Vec<Case>, String> {
                 .ok_or_else(|| format!("want {tag:?}: {line:.40}"))
         };
         let head = head.strip_prefix("case ").ok_or("want a case line")?;
-        let (name, steps) = head.split_once(' ').ok_or("case <name> <steps>")?;
+        let mut words = head.split_whitespace();
+        let name = words.next().ok_or("case <name> <steps>")?;
+        let steps = words.next().ok_or("case <name> <steps>")?;
         let steps = u64::from_str_radix(steps, 16).map_err(|e| e.to_string())?;
+        let size = match words.next() {
+            Some(size) => usize::from_str_radix(size, 16).map_err(|e| e.to_string())?,
+            None => super::stream::IMAGE,
+        };
         let (base, hex) = next("image ")?
             .split_once(' ')
             .ok_or("image <base> <bytes>")?;
         let base = u64::from_str_radix(base, 16).map_err(|e| e.to_string())?;
-        let mut bytes = vec![0u8; super::stream::IMAGE];
+        let mut bytes = vec![0u8; size];
         if hex.len() % 2 != 0 || hex.len() / 2 > bytes.len() {
             return Err(format!("case {name}: bad image"));
         }
@@ -165,8 +220,17 @@ pub fn parse(text: &str) -> Result<Vec<Case>, String> {
             let pair = std::str::from_utf8(pair).map_err(|e| e.to_string())?;
             bytes[i] = u8::from_str_radix(pair, 16).map_err(|e| e.to_string())?;
         }
-        let start = parse_registers(next("start ")?)?;
-        let end = parse_registers(next("end ")?)?;
+        let mut start = parse_registers(next("start ")?)?;
+        if let Some(line) = lines.peek().and_then(|line| line.strip_prefix("start-csrs ")) {
+            parse_csr_line(line, &mut start)?;
+            lines.next();
+        }
+        let line = lines.next().ok_or("a case ends early")?;
+        let mut end = parse_registers(line.strip_prefix("end ").ok_or("want \"end \"")?)?;
+        if let Some(line) = lines.peek().and_then(|line| line.strip_prefix("end-csrs ")) {
+            parse_csr_line(line, &mut end)?;
+            lines.next();
+        }
         let writes = match lines.peek() {
             Some(line) if line.starts_with("writes") => {
                 parse_writes(&lines.next().expect("peeked")["writes".len()..])?
@@ -242,13 +306,19 @@ pub fn replay(case: &Case) -> Result<(), String> {
     if got.pc != case.end.pc {
         write!(differences, " pc={:#x} want {:#x}", got.pc, case.end.pc).expect("String write");
     }
-    if got.csrs != case.end.csrs {
+    if got.privilege != case.end.privilege {
         write!(
             differences,
-            " csrs={:x?} want {:x?}",
-            got.csrs, case.end.csrs
+            " privilege={} want {}",
+            got.privilege, case.end.privilege
         )
         .expect("String write");
+    }
+    for (csr, want) in &case.end.csrs {
+        let have = got.csrs.get(csr).copied().unwrap_or(0);
+        if have != *want {
+            write!(differences, " csr {csr:#x}={have:#x} want {want:#x}").expect("String write");
+        }
     }
     Err(format!("case {}:{differences}", case.name))
 }

@@ -35,13 +35,14 @@ pub fn lift(builder: &mut Builder, insn: &Instruction, raw: u32) {
         }
         Jal | Jalr | Beq | Bne | Blt | Bge | Bltu | Bgeu => branch::lift(builder, insn),
         Lb | Lh | Lw | Ld | Lbu | Lhu | Lwu | Sb | Sh | Sw | Sd => loadstore::lift(builder, insn),
-        // `fflags`, `frm` and `fcsr`. The other CSRs are card C4's.
+        // `fflags`, `frm` and `fcsr` in the block; the other CSRs end it
+        // (`Stop::System`).
         Csrrw | Csrrs | Csrrc | Csrrwi | Csrrsi | Csrrci if matches!(insn.extra, 1..=3) => {
             fp::csr(builder, insn, raw)
         }
         m if m.is_fp() => fp::lift(builder, insn, raw),
         m if m.format() == crate::decode::Format::Atomic => builder.stop(Stop::Atomic(raw)),
         m if m.is_integer() => integer::lift(builder, insn),
-        _ => builder.stop(Stop::Unsupported(raw)),
+        _ => builder.stop(Stop::System(raw)),
     }
 }
