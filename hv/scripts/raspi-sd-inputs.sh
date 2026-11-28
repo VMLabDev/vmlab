@@ -4,7 +4,7 @@
 # device tree of its own boot partition, and the tree that QEMU's raspi4b
 # hands that kernel with the command line of the boot (RF8 loads it as it
 # is): the console on the PL011 and the root of the image's cmdline.txt,
-# without the first-boot init. Nothing here is committed: the files go to
+# without its `resize` (the first boot's resize of the root partition). Nothing here is committed: the files go to
 # the directory given, which is a cache.
 #
 # Usage: scripts/raspi-sd-inputs.sh <directory>
@@ -37,7 +37,9 @@ for file in kernel8.img bcm2711-rpi-4-b.dtb cmdline.txt; do
 	mcopy -o -i "$image@@$((start * 512))" "::$file" "$dir/$file"
 done
 root=$(tr ' ' '\n' < "$dir/cmdline.txt" | grep '^root=')
-bootargs="console=ttyAMA0,115200 $root rootfstype=ext4 fsck.repair=yes rootwait ignore_loglevel"
+# In the base tree the PL011 is serial1, so its tty is ttyAMA1 (the
+# firmware's disable-bt swap, RF6, makes it serial0 and ttyAMA0).
+bootargs="console=ttyAMA1,115200 earlycon=pl011,mmio32,0xfe201000 $root rootfstype=ext4 fsck.repair=yes rootwait ignore_loglevel"
 if gzip -t "$dir/kernel8.img" 2>/dev/null; then
 	gzip -dc "$dir/kernel8.img" > "$dir/Image"
 else
