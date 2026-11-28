@@ -8,6 +8,17 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// The architecture version of the interrupt controller of an aarch64
+/// `virt` machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GicVersion {
+    /// A GICv2 with its GICv2m MSI frame: 1 to 8 vCPUs.
+    V2,
+    /// A GICv3 with affinity routing and no ITS: PCI functions use INTx.
+    V3,
+}
+
 /// One machine, fully resolved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +37,11 @@ pub struct MachineDescription {
     pub cpu: CpuPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_model: Option<String>,
+    /// The interrupt controller of an aarch64 `virt` machine
+    /// (phase-aarch64-v8x DESIGN.md V8). `None` chooses by the vCPU count:
+    /// a GICv2 up to 8 vCPUs and a GICv3 above. Another machine refuses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gic: Option<GicVersion>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub invtsc: bool,
     /// Per-vCPU KVM TSC frequency, also recorded in online snapshots.

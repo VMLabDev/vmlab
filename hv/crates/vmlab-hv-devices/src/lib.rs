@@ -18,6 +18,7 @@ pub mod display;
 pub mod floppy;
 pub mod ged;
 pub mod gic;
+pub mod gicv3;
 pub mod hda;
 pub mod ide;
 pub mod nic;
