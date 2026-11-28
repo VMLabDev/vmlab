@@ -34,6 +34,12 @@
 //! interface would deliver. The first difference stops the run with exit
 //! code 1.
 //!
+//! QEMU 11.1.3 can end on an assertion of its own CPU interface (a group 1
+//! binary point of 0 in `icc_gprio_mask`), after a state that its
+//! `system_reset` keeps from earlier rounds: the round where it does is
+//! named, a new QEMU starts, and the run goes on. More than 1 % of such
+//! rounds fails the run.
+//!
 //! QEMU is the test oracle only (S6). Nothing here is a product path.
 
 use std::collections::BTreeMap;
@@ -360,6 +366,7 @@ fn main() -> Result<(), Failure> {
     let mut ops_total: BTreeMap<Op, u64> = BTreeMap::new();
     let mut acknowledged = [0u64; 2];
     let mut ends: BTreeMap<String, u64> = BTreeMap::new();
+    let mut qemu_failures = Vec::new();
     for round in 0..rounds {
         let writes = configuration(&mut rng);
         if round < from {
@@ -403,11 +410,21 @@ fn main() -> Result<(), Failure> {
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(error) => {
-                // QEMU ended: say what the round ran.
-                println!("round {round} (seed {seed}): the leader failed: {error}");
+                // QEMU ended, on an assertion of its own CPU interface
+                // that needs state which its reset leaves (a group 1
+                // binary point of 0). Nothing of the round is compared:
+                // name it, start a new QEMU and go on.
+                println!("round {round} (seed {seed}): QEMU failed: {error}");
                 println!("  configuration: {writes:x?}");
                 println!("  stream: {:08x?}", words);
-                std::process::exit(1);
+                qemu_failures.push(round);
+                if qemu_failures.len() as u64 > rounds / 100 + 1 {
+                    println!("QEMU failed in more than 1 % of the rounds: {qemu_failures:?}");
+                    std::process::exit(1);
+                }
+                follower.leader =
+                    Leader::start_options(&qemu, &plugin, &directory, RAM_MIB, &options)?;
+                continue;
             }
         };
         let verified = match outcome {
@@ -461,5 +478,8 @@ fn main() -> Result<(), Failure> {
         acknowledged[0], acknowledged[1]
     );
     println!("round ends: {ends:?}");
+    println!(
+        "rounds where QEMU failed on its own assertion and nothing was compared: {qemu_failures:?}"
+    );
     Ok(())
 }
