@@ -472,12 +472,15 @@ fn setup(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, body: Body, l
         }
         code.csrw(n::STVEC, t0);
     }
+    // A change of `satp` is followed by `sfence.vma`: the model's TLB keeps
+    // the translations of the old tree, whose tables PMP may allow where
+    // it refuses the new tree's.
     if rng.below(3) == 0 {
         code.constant(t0, satp(rng, space));
         code.csrw(n::SATP, t0);
-    }
-    if rng.below(8) == 0 {
         code.word(0x1200_0073); // sfence.vma x0, x0
+    } else if rng.below(8) == 0 {
+        code.word(0x1200_0073);
     }
     if rng.below(8) == 0 {
         for _ in 0..1 + rng.below(4) {
