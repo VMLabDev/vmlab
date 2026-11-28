@@ -519,7 +519,9 @@ x86_64 host.
 ## 8. Unknowns, and the card that settles each (RU)
 
 - **RU1.** Whether the desktop of each image comes up on the firmware
-  framebuffer alone, and whether its kernel has `simpledrm`. RC4.
+  framebuffer alone, and whether its kernel has `simpledrm`. RC4. Answered
+  from the kernel configurations in `RC4-REPORT.md`: the Raspberry Pi OS
+  kernel has no `simpledrm`.
 - **RU2.** The first-boot mechanism of the current Raspberry Pi OS image. RC8.
 - **RU3.** The instruction count of each image to agent ready, and the boot
   time on the emulator. Not measured here: no image was fetched. RC1 counts
