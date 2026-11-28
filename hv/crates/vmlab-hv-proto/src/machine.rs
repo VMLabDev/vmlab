@@ -511,6 +511,8 @@ pub enum DiskBus {
     Virtio,
     Ahci,
     Ide,
+    /// The SD card of a Raspberry Pi machine (phase raspi, RD5).
+    Sd,
 }
 
 impl DiskBus {

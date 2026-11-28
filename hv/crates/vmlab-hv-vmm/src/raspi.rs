@@ -40,10 +40,14 @@ use vmlab_hv_devices::bcm2835::{
     systimer::{self, SystemTimer},
 };
 use vmlab_hv_devices::gic::{self, Gic};
+use vmlab_hv_devices::sd::card::SdCard;
+use vmlab_hv_devices::sd::sdhci::{self, DmaWindow, Sdhci};
 use vmlab_hv_devices::pl011::{self, Pl011};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
 use vmlab_hv_devices::{BusDevice, IrqLine, Resettable};
-use vmlab_hv_proto::machine::{Accel, Arch, Boot, Machine, MachineDescription, RaspiBoard};
+use vmlab_hv_proto::machine::{
+    Accel, Arch, Boot, DiskBus, Machine, MachineDescription, RaspiBoard,
+};
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::sysreg::CpuModel;
 use vmlab_hv_tcg_aarch64::timer::Clock;
@@ -53,7 +57,7 @@ use crate::error::VmmError;
 use crate::layout::MemLayout;
 use crate::memory::GuestRam;
 use crate::pci::PciRoot;
-use crate::snapshot::SnapshotRegistry;
+use crate::snapshot::{DiskNode, SnapshotRegistry};
 use crate::vcpu::VcpuHost;
 use crate::vcpu::emulated::{EmulatedVcpu, TimerLines};
 use crate::vcpu::guest_bus::GuestBus;
@@ -80,6 +84,8 @@ pub mod map {
     pub const UART0: u64 = 0xfe20_1000;
     pub const AUX: u64 = 0xfe21_5000;
     pub const MMCNR: u64 = 0xfe30_0000;
+    /// The EMMC2, the SDHCI of the SD card slot (RD2, card RC2).
+    pub const EMMC2: u64 = 0xfe34_0000;
     pub const AVS: u64 = 0xfd5d_2000;
     pub const ARM_LOCAL: u64 = 0xff80_0000;
     pub const GICD: u64 = 0xff84_1000;
@@ -89,6 +95,13 @@ pub mod map {
     pub const MAILBOX_SPI: u32 = 33;
     pub const AUX_SPI: u32 = 93;
     pub const UART0_SPI: u32 = 121;
+    /// The EMMC2's line, which the tree gives the radio's SDHCI too (that
+    /// one, of tier T2, never raises it).
+    pub const EMMC2_SPI: u32 = 126;
+    /// The `dma-ranges` of `emmc2bus` in the tree of the Pi 4B: the EMMC2
+    /// sees the first GiB of RAM at bus address 0xc000_0000.
+    pub const EMMC2_DMA_BUS: u64 = 0xc000_0000;
+    pub const EMMC2_DMA_SIZE: u64 = 1 << 30;
     /// The GIC-400 of the BCM2711 has 192 SPIs: `GICD_TYPER` of QEMU's
     /// `raspi4b` says 224 interrupt IDs (a finding of the boot lockstep).
     pub const SPIS: usize = 192;
@@ -119,6 +132,7 @@ pub const DEVICES: &[(u64, u64)] = &[
     (map::UART0, pl011::SIZE),
     (map::AUX, aux::SIZE),
     (map::MMCNR, 0x100),
+    (map::EMMC2, sdhci::SIZE),
     (map::AVS, 0xf00),
     (map::ARM_LOCAL, 0x100),
     (map::GICD, gic::DISTRIBUTOR_SIZE),
@@ -174,6 +188,7 @@ pub struct Peripherals {
     pm: Arc<Mutex<PowerManager>>,
     aux: Arc<Mutex<Aux>>,
     rng: Arc<Mutex<Rng200>>,
+    emmc2: Arc<Mutex<Sdhci>>,
     files: Vec<Arc<Mutex<RegisterFile>>>,
     /// The host end of the mini UART, the agent's port.
     agent: Option<HostSocket>,
@@ -190,6 +205,7 @@ impl Peripherals {
         self.pm.lock().reset().map_err(device)?;
         self.aux.lock().reset().map_err(device)?;
         self.rng.lock().reset().map_err(device)?;
+        self.emmc2.lock().reset().map_err(device)?;
         for file in &self.files {
             file.lock().reset().map_err(device)?;
         }
@@ -263,8 +279,33 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             desc.memory_mib
         )));
     }
+    // One disk, the SD card in the EMMC2's slot (RD5).
+    match desc.disks.as_slice() {
+        [] => {}
+        [disk] => {
+            if disk.bus != DiskBus::Sd
+                || disk.cdrom
+                || disk.path.is_none()
+                || disk.pci.is_some()
+                || disk.port.is_some()
+                || disk.channel.is_some()
+                || disk.unit.is_some()
+            {
+                return Err(invalid(format!(
+                    "disk `{}`: the disk of a Pi 4B is its SD card, `bus = \"sd\"` with an \
+                     image and no CD-ROM, PCI address, port, channel or unit",
+                    disk.id
+                )));
+            }
+            if disk.vmstate {
+                return Err(invalid(
+                    "a Raspberry Pi machine takes no snapshot yet (RC7): no disk carries `vmstate`",
+                ));
+            }
+        }
+        _ => return Err(invalid("a Pi 4B has one disk, its SD card")),
+    }
     let unsupported = [
-        (!desc.disks.is_empty(), "disks"),
         (!desc.nics.is_empty(), "nics"),
         (!desc.shares.is_empty(), "shares"),
         (desc.display.is_some(), "display"),
@@ -568,6 +609,43 @@ pub fn assemble(
     let rng = Arc::new(Mutex::new(Rng200::new()));
     on_bus(map::RNG, rng200::SIZE, rng.clone())?;
 
+    // The EMMC2, with the SD card when the machine has one.
+    let mut disks = Vec::new();
+    let card = match desc.disks.first() {
+        Some(disk) => {
+            let image = crate::factory::open_image(disk).map_err(|e| {
+                VmmError::DeviceUnavailable {
+                    device: "sd",
+                    reason: e.reason,
+                }
+            })?;
+            let card = SdCard::new(Box::new(crate::factory::SharedDisk(image.clone())))
+                .map_err(|reason| VmmError::DeviceUnavailable {
+                    device: "sd",
+                    reason: format!("disk `{}`: {reason}", disk.id),
+                })?;
+            disks.push(DiskNode {
+                id: disk.id.clone(),
+                writable: !disk.read_only,
+                vmstate: false,
+                image,
+            });
+            Some(card)
+        }
+        None => None,
+    };
+    let emmc2 = Arc::new(Mutex::new(Sdhci::new(
+        "emmc2",
+        ram.device_mem.clone(),
+        spi(map::EMMC2_SPI),
+        Some(DmaWindow {
+            bus: map::EMMC2_DMA_BUS,
+            size: map::EMMC2_DMA_SIZE,
+        }),
+        card,
+    )));
+    on_bus(map::EMMC2, sdhci::SIZE, emmc2.clone())?;
+
     let mut files = Vec::new();
     for (base, size, kind, reset) in [
         (map::CPRMAN, 0x2000, Kind::Cprman, regfile::CPRMAN_RESET),
@@ -592,7 +670,7 @@ pub fn assemble(
     shared.set_reset_description(desc.clone());
     shared.set_snapshot_registry(Arc::new(SnapshotRegistry {
         digest: crate::builder::machine_digest(desc),
-        disks: Vec::new(),
+        disks,
         nodes: Vec::new(),
     }));
 
@@ -650,6 +728,7 @@ pub fn assemble(
             pm,
             aux,
             rng,
+            emmc2,
             files,
             agent,
             absent: Mutex::new(BTreeSet::new()),
