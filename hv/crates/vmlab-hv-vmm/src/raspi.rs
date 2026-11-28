@@ -2,7 +2,9 @@
 //! DESIGN.md`, RG1). The first board is the Pi 4B of group B2: a BCM2711
 //! with four Cortex-A72 cores, its GIC-400, its PL011, the aux block with
 //! the mini UART, the system timer, the VideoCore mailbox, the power
-//! manager, the RNG200, and the register files of tier T2 (RD2). Every
+//! manager, the RNG200, the EMMC2 with the machine's SD card and the
+//! radio's SDHCI without one (card RC2), and the register files of tier
+//! T2 (RD2). Every
 //! other address of the peripheral range reads 0 and ignores a write (tier
 //! T3); the first access to each page of it is logged.
 //!
@@ -95,8 +97,8 @@ pub mod map {
     pub const MAILBOX_SPI: u32 = 33;
     pub const AUX_SPI: u32 = 93;
     pub const UART0_SPI: u32 = 121;
-    /// The EMMC2's line, which the tree gives the radio's SDHCI too (that
-    /// one, of tier T2, never raises it).
+    /// The line of the EMMC2 and of the radio's SDHCI: the tree gives both
+    /// the same.
     pub const EMMC2_SPI: u32 = 126;
     /// The `dma-ranges` of `emmc2bus` in the tree of the Pi 4B: the EMMC2
     /// sees the first GiB of RAM at bus address 0xc000_0000.
@@ -131,7 +133,7 @@ pub const DEVICES: &[(u64, u64)] = &[
     (map::GPIO, 0x100),
     (map::UART0, pl011::SIZE),
     (map::AUX, aux::SIZE),
-    (map::MMCNR, 0x100),
+    (map::MMCNR, sdhci::SIZE),
     (map::EMMC2, sdhci::SIZE),
     (map::AVS, 0xf00),
     (map::ARM_LOCAL, 0x100),
@@ -189,6 +191,7 @@ pub struct Peripherals {
     aux: Arc<Mutex<Aux>>,
     rng: Arc<Mutex<Rng200>>,
     emmc2: Arc<Mutex<Sdhci>>,
+    mmcnr: Arc<Mutex<Sdhci>>,
     files: Vec<Arc<Mutex<RegisterFile>>>,
     /// The host end of the mini UART, the agent's port.
     agent: Option<HostSocket>,
@@ -206,6 +209,7 @@ impl Peripherals {
         self.aux.lock().reset().map_err(device)?;
         self.rng.lock().reset().map_err(device)?;
         self.emmc2.lock().reset().map_err(device)?;
+        self.mmcnr.lock().reset().map_err(device)?;
         for file in &self.files {
             file.lock().reset().map_err(device)?;
         }
@@ -251,6 +255,46 @@ impl Peripherals {
             .copied()
             .collect()
     }
+}
+
+/// One interrupt input that several devices drive: high while any is.
+struct SharedLine {
+    output: Arc<dyn IrqLine>,
+    levels: Mutex<u32>,
+}
+
+/// The part of a [`SharedLine`] that one device drives.
+struct SharedInput {
+    line: Arc<SharedLine>,
+    bit: u32,
+}
+
+impl IrqLine for SharedInput {
+    fn set_level(&self, high: bool) {
+        let mut levels = self.line.levels.lock();
+        if high {
+            *levels |= self.bit;
+        } else {
+            *levels &= !self.bit;
+        }
+        self.line.output.set_level(*levels != 0);
+    }
+}
+
+/// `count` inputs onto `output`.
+fn shared(output: Arc<dyn IrqLine>, count: u32) -> Vec<Arc<dyn IrqLine>> {
+    let line = Arc::new(SharedLine {
+        output,
+        levels: Mutex::new(0),
+    });
+    (0..count)
+        .map(|index| {
+            Arc::new(SharedInput {
+                line: line.clone(),
+                bit: 1 << index,
+            }) as Arc<dyn IrqLine>
+        })
+        .collect()
 }
 
 fn invalid(message: impl Into<String>) -> VmmError {
@@ -634,10 +678,22 @@ pub fn assemble(
         }
         None => None,
     };
+    // The radio's SDHCI has no card and no radio behind it: its commands
+    // time out at once (RU4: as a register file that never interrupts,
+    // each command of Linux's `mmc-bcm2835` waited 10 s).
+    let lines = shared(spi(map::EMMC2_SPI), 2);
+    let mmcnr = Arc::new(Mutex::new(Sdhci::new(
+        "mmcnr",
+        ram.device_mem.clone(),
+        lines[1].clone(),
+        None,
+        None,
+    )));
+    on_bus(map::MMCNR, sdhci::SIZE, mmcnr.clone())?;
     let emmc2 = Arc::new(Mutex::new(Sdhci::new(
         "emmc2",
         ram.device_mem.clone(),
-        spi(map::EMMC2_SPI),
+        lines[0].clone(),
         Some(DmaWindow {
             bus: map::EMMC2_DMA_BUS,
             size: map::EMMC2_DMA_SIZE,
@@ -651,7 +707,6 @@ pub fn assemble(
         (map::CPRMAN, 0x2000, Kind::Cprman, regfile::CPRMAN_RESET),
         (map::GPIO, 0x100, Kind::Gpio, regfile::GPIO_RESET),
         (map::DMA, 0x1000, Kind::Dma, &[][..]),
-        (map::MMCNR, 0x100, Kind::SdhciNoCard, &[][..]),
         (map::AVS, 0xf00, Kind::Avs, &[][..]),
         (map::ARM_LOCAL, 0x100, Kind::Plain, &[][..]),
     ] {
@@ -729,6 +784,7 @@ pub fn assemble(
             aux,
             rng,
             emmc2,
+            mmcnr,
             files,
             agent,
             absent: Mutex::new(BTreeSet::new()),

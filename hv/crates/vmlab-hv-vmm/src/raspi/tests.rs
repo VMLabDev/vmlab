@@ -425,3 +425,24 @@ fn the_disk_of_a_pi_4b_is_one_sd_card() {
         .unwrap();
     assert!(refused(&desc).contains("0 bytes"), "{}", refused(&desc));
 }
+
+#[test]
+fn a_shared_line_is_high_while_any_input_is() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use vmlab_hv_devices::IrqLine;
+    #[derive(Default)]
+    struct Level(AtomicBool);
+    impl IrqLine for Level {
+        fn set_level(&self, high: bool) {
+            self.0.store(high, Ordering::SeqCst);
+        }
+    }
+    let output = std::sync::Arc::new(Level::default());
+    let inputs = super::shared(output.clone(), 2);
+    inputs[0].set_level(true);
+    inputs[1].set_level(true);
+    inputs[0].set_level(false);
+    assert!(output.0.load(Ordering::SeqCst));
+    inputs[1].set_level(false);
+    assert!(!output.0.load(Ordering::SeqCst));
+}
