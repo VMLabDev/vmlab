@@ -160,8 +160,13 @@ Three runs, each a finding:
    network initcalls. The run did not reach the first read of a device
    that this machine lacks, so RO2 holds from the kernel entry for those
    1.27 billion instructions, and not to its end point. Why the leader's
-   kernel goes silent there under the plugin and `-icount` is open: it is
-   the first question of the next lockstep run (`just raspi-lockstep`).
+   kernel goes silent there under the plugin and `-icount` is open.
+
+The lead of the board accepted RO2 as far as run 3 reached for RC1, and
+files a follow-up card for the open question: QEMU's `raspi4b` goes silent
+under the lockstep plugin after `clocksource: Switched to clocksource
+arch_sys_counter`. That card runs `just raspi-lockstep` on to the first
+device that this machine lacks.
 
 Before these, a run stopped after 8,883,321 instructions and 279 bytes of
 log: the harness emptied the leader's serial socket only between two
@@ -197,26 +202,42 @@ kernel reads and does not act on at EL1.
   of 3d (`measure/a64trace.c`) was not built for this card, and QEMU's own
   `libinsn` is not installed on helios. The count to agent ready needs the SD card (RC2)
   and the firmware stage (RC3); RC9 sets the time limit of RO4 from it.
-- **Speed (the bench pin of #1205).** Not measured: the aarch64 boot row
-  (`bench/run.py --backend vmlab-hv --arch aarch64 --vcpus 1 --suite boot
-  --guest debian-13`) of the base commit `ed8c53a7` of `next` hung twice in
-  its guest at about 113 and 138 s, in `apparmor_parser`, while another
-  card's bench and this card's lockstep ran on helios, so no row of either
-  side is comparable. The change on the path of `virt` is a branch per poll
-  (`release_secondaries` returns at once without a spin table), the
-  `CNTFRQ_EL0` write at a CPU start, and optional fields in `Virt`; the
-  emulator core and the JIT are unchanged. The Pi 4B's own boot to the root
-  panic takes 15 to 24 s (debug build).
+- **Speed (the bench pin of #1205).** The aarch64 boot row (`bench/run.py
+  --backend vmlab-hv --arch aarch64 --vcpus 1 --suite boot --guest
+  debian-13 --repeats 3`, release build, pin `14-15,30-31`, governor
+  `performance`), before on `b784e5ff` (`next`) and after on `77abb490`
+  (this card merged with it), one after the other on helios with the same
+  AAVMF pair (`VMLAB_HV_FIRMWARE_DIR_AARCH64`, `guest/fetch-firmware.sh
+  aarch64`). The four rows are in `hv/bench/history/aarch64.jsonl`.
+
+  | Workload | Before | After |
+  |---|---|---|
+  | `boot_to_agent_ready` (s, median of 3) | 33.00 (64.77, 32.88, 33.00) | 32.76 (32.76, 33.39, 32.68) |
+  | `boot_mips` (median of 3) | 543.89 | 548.08 |
+
+  Host load: the load average was 8.6 at the start of the before row and
+  5.8 at the end of the after row (32 CPUs). Inside the pin 0.5 to 0.9 busy
+  CPUs per repeat (the VM), outside it 2.8 to 5.1 of 28. The first repeat of
+  the before row took 64.77 s; it is the first boot after the template was
+  copied in, and the other five repeats lie within 0.71 s of each other.
+  The rows do not move: the `virt` path did not get slower. The change on
+  that path is a branch per poll (`release_secondaries` returns at once
+  without a spin table), the `CNTFRQ_EL0` write at a CPU start, and
+  optional fields in `Virt`; the emulator core and the JIT are unchanged.
+  An earlier try on `ed8c53a7` hung twice in its guest in
+  `apparmor_parser` while another card's bench and this card's lockstep
+  shared helios. The Pi 4B's own boot to the root panic takes 15 to 24 s
+  (debug build).
 
 ## Status of the proofs of RC1
 
 | Proof | Status |
 |---|---|
 | RO1 for each device that QEMU has | Holds: six replays in `just ci::check`, nine allowed differences with reasons. |
-| RO2 from the kernel entry to the first access to a device that RC1 lacks | Holds for 1.27 billion instructions from the entry with no CPU difference; the end point was not reached (above). |
+| RO2 from the kernel entry to the first access to a device that RC1 lacks | Holds for 1.27 billion instructions from the entry with no CPU difference; the end point was not reached (above). Accepted for RC1 by the lead; the silent leader goes to a follow-up card. |
 | S1, the kernel to "no root device" | Holds (`just raspi-s1`, outside `just ci::check`: its inputs are fetched). |
 | RU3, RU5 | Measured for Raspberry Pi OS on QEMU and on our machine; Ubuntu with RC3. |
-| Speed before and after (#1205) | Not measured: the base commit's aarch64 boot row hung under the shared load. |
+| Speed before and after (#1205) | The aarch64 boot row does not move: 33.00 s before, 32.76 s after (above). |
 
 ## Left for later cards
 
