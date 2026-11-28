@@ -33,5 +33,9 @@ required-features = ["sail"]
 name = "rv64_corpus"
 required-features = ["sail"]
 
+[[example]]
+name = "rv64_speed"
+required-features = ["sail"]
+
 [lints]
 workspace = true
