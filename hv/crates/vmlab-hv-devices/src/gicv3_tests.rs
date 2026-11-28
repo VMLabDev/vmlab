@@ -196,7 +196,7 @@ fn sgi_frame(cpu: usize, offset: u64) -> u64 {
 fn the_cpu_interface_resets_as_the_specification_and_the_model_say() {
     let (gic, _) = controller(1);
     assert_eq!(read(&gic, 0, icc::SRE), 7);
-    assert_eq!(read(&gic, 0, icc::CTLR), 0x8400);
+    assert_eq!(read(&gic, 0, icc::CTLR), 0x8c00);
     assert_eq!(read(&gic, 0, icc::PMR), 0);
     assert_eq!(read(&gic, 0, icc::BPR0), 2);
     assert_eq!(read(&gic, 0, icc::BPR1), 3);
@@ -207,7 +207,7 @@ fn the_cpu_interface_resets_as_the_specification_and_the_model_say() {
     write(&gic, 0, icc::BPR1, 0);
     assert_eq!(read(&gic, 0, icc::BPR1), 3);
     write(&gic, 0, icc::CTLR, u64::MAX);
-    assert_eq!(read(&gic, 0, icc::CTLR), 0x8443);
+    assert_eq!(read(&gic, 0, icc::CTLR), 0x8c43);
     // EL0 has no CPU interface, and an MRS of a register that only an MSR
     // reaches is undefined.
     assert_eq!(gic.lock().system_register(0, 0, icc::PMR, None), None);

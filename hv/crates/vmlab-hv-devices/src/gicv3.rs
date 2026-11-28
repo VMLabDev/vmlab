@@ -34,6 +34,7 @@
 //! - The CPU interface has 5 bits of priority and 5 of preemption: the
 //!   priority mask keeps the top 5 bits, the binary points start at 2 and
 //!   3, and the active priorities are `ICC_AP0R0_EL1` and `ICC_AP1R0_EL1`.
+//!   `ICC_CTLR_EL1` says 24-bit INTIDs.
 //!   `ICC_SRE_EL1` reads 7 and ignores a write.
 //!
 //! The model keeps one lock for the whole controller, as the GICv2 does:
@@ -77,9 +78,10 @@ const GICD_TYPER: u32 = 0x037a_0000;
 const IIDR: u32 = 0x43b;
 /// `GICR_CTLR.CES`.
 const GICR_CTLR_CES: u32 = 1 << 1;
-/// `ICC_CTLR_EL1`: PRIbits 4 (five bits) and A3V. The bits that a write
-/// changes: CBPR, EOImode and PMHE.
-const ICC_CTLR_FIXED: u64 = 4 << 8 | 1 << 15;
+/// `ICC_CTLR_EL1`: PRIbits 4 (five bits), IDbits 1 (24-bit INTIDs, as
+/// QEMU's CPU interface reads, found by the boot lockstep) and A3V. The
+/// bits that a write changes: CBPR, EOImode and PMHE.
+const ICC_CTLR_FIXED: u64 = 4 << 8 | 1 << 11 | 1 << 15;
 const ICC_CTLR_CBPR: u64 = 1 << 0;
 const ICC_CTLR_EOIMODE: u64 = 1 << 1;
 const ICC_CTLR_MASK: u64 = 0x43;
