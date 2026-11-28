@@ -19,9 +19,13 @@ pub enum Stop {
     /// An encoding outside G2 (G3e), with its bits: 16 or 32 of them.
     Illegal(u32),
     /// An instruction of G2 that this core does not run yet (a CSR access,
-    /// `mret`, `sret`, `wfi`, `sfence.vma`, an atomic or an FP
-    /// instruction), with its bits.
+    /// `mret`, `sret`, `wfi`, `sfence.vma` or an FP instruction), with its
+    /// bits.
     Unsupported(u32),
+    /// An instruction of A (`lr`, `sc`, an AMO), with its bits. The block
+    /// ends before it, and the run loop runs it as one step in Rust (G9):
+    /// the loop never returns this stop.
+    Atomic(u32),
     /// A load or a store that the memory refused, with the address that the
     /// exit carries.
     AccessFault {

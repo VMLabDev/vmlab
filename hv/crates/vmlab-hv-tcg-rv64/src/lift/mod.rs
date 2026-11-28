@@ -22,8 +22,9 @@ pub fn lift(builder: &mut Builder, insn: &Instruction, raw: u32) {
         Illegal => builder.stop(Stop::Illegal(raw)),
         Ecall => builder.stop(Stop::Ecall),
         Ebreak => builder.stop(Stop::Ebreak),
-        // A single hart with one ordering of its accesses: a fence and the
-        // pause hint change nothing that the core holds.
+        // The loop makes each access as one call of the memory, in program
+        // order, which orders them more strongly than RVWMO asks (G9): a
+        // fence and the pause hint change nothing that the core holds.
         Fence | FenceTso | Pause => {}
         // The block ends, and the code stamps of the next block decide
         // whether a translation is still valid (G6).
@@ -33,6 +34,7 @@ pub fn lift(builder: &mut Builder, insn: &Instruction, raw: u32) {
         }
         Jal | Jalr | Beq | Bne | Blt | Bge | Bltu | Bgeu => branch::lift(builder, insn),
         Lb | Lh | Lw | Ld | Lbu | Lhu | Lwu | Sb | Sh | Sw | Sd => loadstore::lift(builder, insn),
+        m if m.format() == crate::decode::Format::Atomic => builder.stop(Stop::Atomic(raw)),
         m if m.is_integer() => integer::lift(builder, insn),
         _ => builder.stop(Stop::Unsupported(raw)),
     }
