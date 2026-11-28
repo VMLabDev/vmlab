@@ -58,7 +58,8 @@ class MicroTests(unittest.TestCase):
     def test_specialized_backend_routes_without_template_lookup(self):
         self.assertEqual(run.main(["--backend", "interpreter-specialized", "--arch", "riscv64", "--vcpus", "1", "--dry-run"]), 0)
 
-    def test_qemu_flat_backend_routes_without_template_lookup(self):
+    @mock.patch.object(lib, "reserve_cores", return_value=("15,31", {"chosen": "free"}))
+    def test_qemu_flat_backend_routes_without_template_lookup(self, _):
         self.assertEqual(run.main(["--backend", "qemu", "--arch", "riscv64", "--vcpus", "1",
                                    "--guest", "flat-rv64gc", "--dry-run"]), 0)
 

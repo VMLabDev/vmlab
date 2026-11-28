@@ -18,6 +18,7 @@ regression check (D2). TCG baseline method and first numbers:
 | `just bench-run-kvm backend='qemu' guest='ubuntu-26.04' repeats='3'` | run the x86_64 KVM suite (guest `ubuntu-26.04` or `windows-10`; vcpus defaults to the template's) |
 | `just bench-run-g2g backend='qemu'` | the x86_64 guest-to-guest net pair (two VMs at once) |
 | `just bench-run qemu riscv64 1 3 flat-rv64gc` | run the flat-image QEMU TCG baseline for the two warm interpreter workloads |
+| `just bench-run interpreter-block riscv64 1 3` | run the flat rv64gc images on the run loop of the new core (`vmlab-hv-tcg-rv64`, 3b card C5), CoreMark checked by its own checksums |
 | `just bench-run interpreter aarch64 1 3` and `just bench-run qemu aarch64 1 3 flat-a64` | run the flat aarch64 images on the aarch64 interpreter and on QEMU TCG |
 | `just bench-report` | print the per-workload trend, and hv-vs-qemu against the phase's bar |
 | `just bench-check` | fail (exit 1) if the latest run of a backend regressed beyond measured noise |
@@ -28,7 +29,8 @@ regression check (D2). TCG baseline method and first numbers:
 ceiling for a slow backend, `--keep` preserves per-run scratch, `--dry-run`
 prints the plan without booting anything.
 
-`--qemu-cpu MODEL` (aarch64 and `--backend qemu` only) sets QEMU's `-cpu`,
+`--qemu-cpu MODEL` (aarch64, or a riscv64 VM template, and `--backend qemu`
+only) sets QEMU's `-cpu`,
 with optional `,property=value` pairs, for example `cortex-a53` or
 `max,pauth=off`. The defaults are `max` for a VM template (vmlab's argv) and
 `cortex-a53` for `flat-a64`. A row records its model in `env.qemu_cpu` (a
