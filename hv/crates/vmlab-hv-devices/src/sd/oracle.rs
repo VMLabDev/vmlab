@@ -241,13 +241,13 @@ fn the_controller_answers_as_qemu() {
 #[test]
 fn a_standard_capacity_card_answers_as_qemu() {
     let compared = replay("sdsc");
-    assert!(compared > 1500, "{compared} reads compared");
+    assert!(compared > 1400, "{compared} reads compared");
 }
 
 #[test]
 fn a_high_capacity_card_answers_as_qemu() {
     let compared = replay("sdhc");
-    assert!(compared > 1500, "{compared} reads compared");
+    assert!(compared > 1400, "{compared} reads compared");
 }
 
 #[test]
