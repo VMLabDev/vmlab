@@ -2400,6 +2400,84 @@ host, as in the I/O stall above.
   quieter host than this one, which gave each variant boots up to 2.5
   times apart.
 
+### Cold stubs in their own area, measured by card #1222
+
+The proposal (thread 1 post 42): put the cold stubs of each block (side
+exits, slow paths, the stubs of exits that chain) in an area of the code
+region apart from the hot code, so that hot code is denser and the region
+drops less often. Estimate: the boot 2 to 4 % faster. Two layouts were
+built and measured, and neither is merged.
+
+- **T3-Sa. What was built.** `Asm::finish_apart` places the cold section
+  of a block at another address than its hot one. *Part-wide*
+  (`1de8546b`): in each part of the region the hot code grows up from the
+  start and the stubs grow down from the end, and the part is full where
+  they meet, so a block's stubs are up to 64 MiB from its hot code.
+  *Windowed* (`49381c8a`): the same inside windows of `WINDOW` bytes of a
+  part, one window after another, so a block's stubs are within a window
+  of its hot code (64 KiB, and 4 KiB in a build with only the constant
+  changed). In both, a block's stubs are in the part of its hot code and
+  are dropped with it. The unit tests of the crate and of
+  `vmlab-hv-tcg-aarch64` passed on both. The commits stay in the history of
+  the branch `card-1222`, and its last commit reverts them.
+
+Helios, 2026-11-28, *measured*. One release build of `vmlab-hv` per
+layout: `next` at `15098fc0` (before), part-wide, windowed at 64 KiB and
+at 4 KiB. Debian 13, `--suite boot --repeats 1`, the reserved-core pin of
+#1205 (no `--cpus`), the layouts in turn with the order changed each round,
+one VM of this card at a time. Round 1: before and part-wide, three rounds
+at 1 and 4 vCPUs. Round 2: the four layouts, three rounds at 1 and 4
+vCPUs. Round 3: before, part-wide and windowed at 64 KiB, three rounds at
+1 vCPU. The load average at the start of a boot was 4.4 to 15.3, and other
+work kept 2.9 to 9.5 CPUs busy (`other_busy_cpus`). The rows are in
+`bench/history/aarch64.jsonl` with the note "card #1222 cold stubs". The
+counters are summed over the vCPUs. No QEMU source was read.
+
+**T3-Sb. The boot to agent ready**, s, the median of the boots (the boots
+on cores chosen free in brackets), with the drops of a part and the code
+written:
+
+| vCPUs | Layout | Boots | Median | Range | Free cores | Drops of a part | Code written, MB |
+|---|---|---|---|---|---|---|---|
+| 1 | Before (`next`) | 9 | 38.37 | 36.47 to 42.79 | 38.37 (9) | 0 | 198 to 216 |
+| 1 | Part-wide | 9 | 43.10 | 36.50 to 53.68 | 41.76 (7) | 0 | 198 to 216 |
+| 1 | Windowed, 64 KiB | 6 | 40.76 | 37.21 to 46.17 | 40.76 (6) | 0 | 197 to 217 |
+| 1 | Windowed, 4 KiB | 3 | 44.29 | 37.89 to 45.44 | 41.09 (2) | 0 | 197 to 213 |
+| 4 | Before (`next`) | 6 | 32.32 | 28.87 to 37.26 | 32.21 (5) | 0 | 104 to 161 |
+| 4 | Part-wide | 6 | 33.48 | 30.34 to 57.40 | 31.72 (4) | 0 | 103 to 147 |
+| 4 | Windowed, 64 KiB | 3 | 32.74 | 29.40 to 50.38 | 39.89 (2) | 0 | 92 to 143 |
+| 4 | Windowed, 4 KiB | 3 | 30.38 | 29.35 to 30.68 | 30.38 (3) | 0 | 91 to 137 |
+
+The replay check (K3, `VMLAB_HV_JIT_CHECK_RUNS=1000`) on the part-wide
+build, a Debian 13 boot at 2 vCPUs: agent ready at 71.1 s, 29,039,031 and
+28,493,919 blocks checked on vCPU 0 and 1, no difference.
+
+- **T3-Sc. No drop to save.** Since T3-D3 a part is 64 MiB (256 MiB a
+  CPU), and no boot of any layout dropped a part, nor compiled a block
+  again after a drop. The layout does not change the bytes of code, only
+  where they are (the stubs are aligned to 4 bytes instead of following
+  the hot code). So the second half of the proposal has nothing to act on.
+- **T3-Sd. At one vCPU the apart layouts are not faster.** In the rounds,
+  where each layout ran beside before, the part-wide boot was slower than
+  the boot of before in 8 of 9 pairs, and the windowed boot at 64 KiB in 5
+  of 6. The medians are 1.12 times (part-wide) and 1.06 times (64 KiB)
+  those of before. The 4 KiB window ran three boots, slower than before in
+  two. The one-vCPU boot writes the same 198 to 216 MB of code in every
+  layout, so these boots do the same work. A likely cause: a superblock's
+  side exits are in its cold section (J14), and many of them run often, so
+  a block whose exit runs through a stub far away touches a second page,
+  and hot code that is denser does not pay for it.
+- **T3-Se. At four vCPUs the rows do not tell the layouts apart.** The code
+  written varies from 91 to 161 MB between boots of one layout, so the
+  boots do different work, and the range of a layout (up to 29 to 57 s)
+  covers the others.
+- **T3-Sf. Not merged.** The proposal assumed drops that T3-D3 removed, and
+  the hot code that it makes denser did not make the one-vCPU boot faster.
+  A stub layout that keeps the side exits that run with the hot code, and
+  moves only the stubs that seldom run (the call of a miss, the stub of a
+  chain exit that is linked), needs a count of how often each stub runs,
+  which the JIT does not keep. Not built here.
+
 ### T3-D2, measured by card #1209
 
 What card #1209 built:
