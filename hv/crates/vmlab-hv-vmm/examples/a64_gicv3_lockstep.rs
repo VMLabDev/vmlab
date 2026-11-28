@@ -374,7 +374,17 @@ fn main() -> Result<(), Failure> {
             visits: 2,
             exempt: (0, 0),
             reset: false,
-        })?;
+        });
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                // QEMU ended: say what the round ran.
+                println!("round {round} (seed {seed}): the leader failed: {error}");
+                println!("  configuration: {writes:x?}");
+                println!("  stream: {:08x?}", words);
+                std::process::exit(1);
+            }
+        };
         let verified = match outcome {
             Outcome::Agreed { end, verified } => {
                 *ends.entry(format!("{end:?}")).or_default() += 1;
