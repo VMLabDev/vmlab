@@ -407,11 +407,12 @@ pub fn stream(group: Group, seed: u64, count: usize) -> Stream {
     }
     offsets.push(at);
     let end_offset = at;
+    let total = items.len();
     for (index, item) in items.iter_mut().enumerate() {
         let Some((patch, skip)) = item.skip else {
             continue;
         };
-        let target = offsets[(index + 1 + skip).min(items.len())];
+        let target = offsets[(index + 1 + skip).min(total)];
         let here = offsets[index];
         match patch {
             Patch::Wide(m, rd, rs1, rs2, at) => {

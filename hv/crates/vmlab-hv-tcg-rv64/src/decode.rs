@@ -830,13 +830,10 @@ fn op_fp(word: u32, out: &mut Instruction) -> Mnemonic {
     let funct7 = bits(word, 25, 7);
     let rm = bits(word, 12, 3);
     let rs2 = bits(word, 20, 5);
-    out.extra = rm;
     let rounded = |s: Mnemonic| if valid_rm(rm) { s } else { Illegal };
-    let fixed = |s: Mnemonic, want: u32| {
-        out.extra = 0;
-        if rm == want { s } else { Illegal }
-    };
-    match funct7 {
+    let fixed = |s: Mnemonic, want: u32| if rm == want { s } else { Illegal };
+    let double = funct7 & 1 == 1;
+    let mnemonic = match funct7 {
         0b0000000 => rounded(FaddS),
         0b0000100 => rounded(FsubS),
         0b0001000 => rounded(FmulS),
@@ -847,48 +844,33 @@ fn op_fp(word: u32, out: &mut Instruction) -> Mnemonic {
         0b0001101 => rounded(FdivD),
         0b0101100 if rs2 == 0 => rounded(FsqrtS),
         0b0101101 if rs2 == 0 => rounded(FsqrtD),
-        0b0010000 | 0b0010001 => {
-            let double = funct7 & 1 == 1;
-            let s = match (rm, double) {
-                (0, false) => FsgnjS,
-                (1, false) => FsgnjnS,
-                (2, false) => FsgnjxS,
-                (0, true) => FsgnjD,
-                (1, true) => FsgnjnD,
-                (2, true) => FsgnjxD,
-                _ => Illegal,
-            };
-            out.extra = 0;
-            s
-        }
-        0b0010100 | 0b0010101 => {
-            let double = funct7 & 1 == 1;
-            let s = match (rm, double) {
-                (0, false) => FminS,
-                (1, false) => FmaxS,
-                (0, true) => FminD,
-                (1, true) => FmaxD,
-                _ => Illegal,
-            };
-            out.extra = 0;
-            s
-        }
+        0b0010000 | 0b0010001 => match (rm, double) {
+            (0, false) => FsgnjS,
+            (1, false) => FsgnjnS,
+            (2, false) => FsgnjxS,
+            (0, true) => FsgnjD,
+            (1, true) => FsgnjnD,
+            (2, true) => FsgnjxD,
+            _ => Illegal,
+        },
+        0b0010100 | 0b0010101 => match (rm, double) {
+            (0, false) => FminS,
+            (1, false) => FmaxS,
+            (0, true) => FminD,
+            (1, true) => FmaxD,
+            _ => Illegal,
+        },
         0b0100000 if rs2 == 1 => rounded(FcvtSD),
         0b0100001 if rs2 == 0 => rounded(FcvtDS),
-        0b1010000 | 0b1010001 => {
-            let double = funct7 & 1 == 1;
-            let s = match (rm, double) {
-                (2, false) => FeqS,
-                (1, false) => FltS,
-                (0, false) => FleS,
-                (2, true) => FeqD,
-                (1, true) => FltD,
-                (0, true) => FleD,
-                _ => Illegal,
-            };
-            out.extra = 0;
-            s
-        }
+        0b1010000 | 0b1010001 => match (rm, double) {
+            (2, false) => FeqS,
+            (1, false) => FltS,
+            (0, false) => FleS,
+            (2, true) => FeqD,
+            (1, true) => FltD,
+            (0, true) => FleD,
+            _ => Illegal,
+        },
         0b1100000 => rounded(match rs2 {
             0 => FcvtWS,
             1 => FcvtWuS,
@@ -917,20 +899,26 @@ fn op_fp(word: u32, out: &mut Instruction) -> Mnemonic {
             3 => FcvtDLu,
             _ => Illegal,
         }),
-        0b1110000 if rs2 == 0 => match rm {
-            0 => fixed(FmvXW, 0),
-            1 => fixed(FclassS, 1),
-            _ => Illegal,
-        },
-        0b1110001 if rs2 == 0 => match rm {
-            0 => fixed(FmvXD, 0),
-            1 => fixed(FclassD, 1),
-            _ => Illegal,
-        },
+        0b1110000 if rs2 == 0 && rm == 0 => FmvXW,
+        0b1110000 if rs2 == 0 => fixed(FclassS, 1),
+        0b1110001 if rs2 == 0 && rm == 0 => FmvXD,
+        0b1110001 if rs2 == 0 => fixed(FclassD, 1),
         0b1111000 if rs2 == 0 => fixed(FmvWX, 0),
         0b1111001 if rs2 == 0 => fixed(FmvDX, 0),
         _ => Illegal,
-    }
+    };
+    // The rounding mode, for the operations that have one.
+    out.extra = if matches!(
+        mnemonic,
+        FsgnjS | FsgnjnS | FsgnjxS | FsgnjD | FsgnjnD | FsgnjxD | FminS | FmaxS | FminD
+            | FmaxD | FeqS | FltS | FleS | FeqD | FltD | FleD | FmvXW | FmvXD | FclassS
+            | FclassD | FmvWX | FmvDX
+    ) {
+        0
+    } else {
+        rm
+    };
+    mnemonic
 }
 
 /// Decode the instruction that starts with the 16-bit parcel `low`; `high`
