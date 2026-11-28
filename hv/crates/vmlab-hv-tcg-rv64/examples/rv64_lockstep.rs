@@ -1,5 +1,6 @@
-//! O1 of cards C1, C2 and C3 against the Sail C model (`just
-//! tcg-rv64-lockstep`): streams of a group (`integer`, `memory` or `fp`)
+//! O1 of cards C1 to C4 against the Sail C model (`just
+//! tcg-rv64-lockstep`): streams of a group (`integer`, `memory`, `fp` or
+//! `privileged`, whose `--length` counts items)
 //! until every form has run `--per-form` times, in lockstep with the
 //! physical writes compared, and optionally the cases of the regression
 //! corpus that `just ci::check` replays. For `fp` every one of the five
@@ -21,7 +22,7 @@ fn main() {
     let mut seed = 1u64;
     let mut corpus_out = None;
     let mut corpus_cases = 64usize;
-    let mut length = 512usize;
+    let mut length = 0usize;
     let mut encodings = None;
     let mut group = Group::Integer;
     let mut args = std::env::args().skip(1);
@@ -39,7 +40,8 @@ fn main() {
                     "integer" => Group::Integer,
                     "memory" => Group::Memory,
                     "fp" => Group::Fp,
-                    other => panic!("no group {other}: integer, memory or fp"),
+                    "privileged" => Group::Privileged,
+                    other => panic!("no group {other}: integer, memory, fp or privileged"),
                 }
             }
             other => panic!("unknown argument {other}"),
@@ -54,8 +56,12 @@ fn main() {
     let name = match group {
         Group::Integer => "integer",
         Group::Fp => "fp",
+        Group::Privileged => "privileged",
         _ => "memory",
     };
+    if length == 0 {
+        length = if group == Group::Privileged { 24 } else { 512 };
+    }
     if let Some(path) = encodings {
         match group {
             Group::Integer => boot_encodings(&mut oracle, &path, seed),
@@ -64,10 +70,17 @@ fn main() {
         }
         return;
     }
-    let forms_wanted: Vec<String> = stream::mnemonics(group)
-        .iter()
-        .map(|m| format!("{m:?}").to_lowercase())
-        .collect();
+    let forms_wanted: Vec<String> = if group == Group::Privileged {
+        vmlab_hv_tcg_rv64::oracle::privileged::FORMS
+            .iter()
+            .map(|form| form.to_string())
+            .collect()
+    } else {
+        stream::mnemonics(group)
+            .iter()
+            .map(|m| format!("{m:?}").to_lowercase())
+            .collect()
+    };
     let mut forms: BTreeMap<String, u64> = BTreeMap::new();
     let mut modes: BTreeMap<u8, u64> = BTreeMap::new();
     let modes_wanted: &[u8] = match group {
@@ -82,10 +95,11 @@ fn main() {
         let done = forms_wanted
             .iter()
             .all(|form| forms.get(form).copied().unwrap_or(0) >= per_form)
-            && forms
-                .iter()
-                .filter(|(name, _)| name.starts_with("c."))
-                .all(|(_, count)| *count >= per_form)
+            && (group == Group::Privileged
+                || forms
+                    .iter()
+                    .filter(|(name, _)| name.starts_with("c."))
+                    .all(|(_, count)| *count >= per_form))
             && modes_wanted
                 .iter()
                 .all(|mode| modes.get(mode).copied().unwrap_or(0) >= per_form);
@@ -127,6 +141,7 @@ fn main() {
         if streams.is_multiple_of(200) {
             let least = forms
                 .iter()
+                .filter(|(n, _)| forms_wanted.contains(n) || group != Group::Privileged)
                 .min_by_key(|(_, c)| **c)
                 .map(|(n, c)| format!("{n} {c}"));
             eprintln!("{streams} streams, {steps} instructions, least: {least:?}");
@@ -151,6 +166,7 @@ fn main() {
         let card = match group {
             Group::Integer => "C1",
             Group::Fp => "C3",
+            Group::Privileged => "C4",
             _ => "C2",
         };
         let header = format!(
