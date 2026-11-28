@@ -310,6 +310,7 @@ fn run_window(
             .iter()
             .map(|register| register.qemu.to_string())
             .collect(),
+        gicv3: false,
         window: Some(WindowImage {
             ram: high.clone(),
             prelude,
