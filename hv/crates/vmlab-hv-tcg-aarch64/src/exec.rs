@@ -7339,7 +7339,10 @@ mod tests {
         // four, and then an address without memory.
         for (target, exception) in [
             (BASE + 6, Exception::PcAlignment),
-            (0x7000_03c4, Exception::InstructionAbort(exception::EXTERNAL)),
+            (
+                0x7000_03c4,
+                Exception::InstructionAbort(exception::EXTERNAL),
+            ),
         ] {
             let mut cpu = with_vectors(&[ERET]);
             cpu.state.system.regs[reg::SPSR_EL1] = 0x3c9;
@@ -7347,7 +7350,11 @@ mod tests {
             cpu.step().unwrap();
             assert!(cpu.state.il);
             cpu.step().unwrap();
-            assert_eq!(cpu.taken, sync(exception, target, VECTORS + 0x200), "{target:#x}");
+            assert_eq!(
+                cpu.taken,
+                sync(exception, target, VECTORS + 0x200),
+                "{target:#x}"
+            );
         }
     }
 

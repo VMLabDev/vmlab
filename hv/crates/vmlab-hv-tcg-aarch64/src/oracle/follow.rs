@@ -1264,9 +1264,7 @@ impl Follower {
         if word & 0xfff0_0000 != 0xd530_0000 || word & 31 == 31 {
             return Adopt::Nothing;
         }
-        match crate::sysreg::find((word >> 5) as u16)
-            .and_then(|row| self.lead.write_mask(row))
-        {
+        match crate::sysreg::find((word >> 5) as u16).and_then(|row| self.lead.write_mask(row)) {
             Some((mask, _)) => Adopt::Masked((word & 31) as usize, mask),
             None => Adopt::Nothing,
         }
@@ -1284,12 +1282,13 @@ impl Follower {
         match stepped {
             Ok(()) => match self.cpu.taken {
                 None => match seen {
-                    None => Ok(Stepped::On(encoding.map_or(Adopt::Nothing, |word| {
-                        match counter_read(word) {
+                    None => Ok(Stepped::On(encoding.map_or(
+                        Adopt::Nothing,
+                        |word| match counter_read(word) {
                             Adopt::Nothing => self.masked_read(word),
                             adopt => adopt,
-                        }
-                    }))),
+                        },
+                    ))),
                     Some((kind, from, to)) => Ok(Stepped::Differ(format!(
                         "QEMU took a discontinuity of the kind {kind} from {from:#x} to {to:#x} where we run on"
                     ))),
