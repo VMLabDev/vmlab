@@ -133,7 +133,10 @@ fn agree(words: &[u32], features: Features) {
 #[test]
 fn the_decision_tree_agrees_with_the_linear_decoder() {
     let mut rng = Rng(0xa64);
-    let v8x: Vec<u32> = parse(VECTORS_V8X).into_iter().map(|(word, _)| word).collect();
+    let v8x: Vec<u32> = parse(VECTORS_V8X)
+        .into_iter()
+        .map(|(word, _)| word)
+        .collect();
     let mut words: Vec<u32> = vectors().into_iter().map(|(word, _)| word).collect();
     words.extend(&v8x);
     words.extend(random_words(&mut rng, 50_000));
