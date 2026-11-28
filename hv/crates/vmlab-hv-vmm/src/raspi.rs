@@ -761,12 +761,12 @@ pub fn assemble(
     let pci_root = Arc::new(Mutex::new(PciRoot::virt(0)));
     let msi = Arc::new(pcie::Msi::new(spi(map::PCIE_MSI_SPI)));
     let outbound = Arc::new(Mutex::new(pcie::Outbound::default()));
-    let host = Arc::new(Mutex::new(pcie::Bcm2711Pcie::new(
+    let pcie_host = Arc::new(Mutex::new(pcie::Bcm2711Pcie::new(
         pci_root.clone(),
         msi.clone(),
         outbound.clone(),
     )));
-    on_bus(map::PCIE, pcie::SIZE, host.clone())?;
+    on_bus(map::PCIE, pcie::SIZE, pcie_host.clone())?;
     on_bus(
         map::PCIE_WINDOW,
         map::PCIE_WINDOW_SIZE,
@@ -847,7 +847,7 @@ pub fn assemble(
             rng,
             emmc2,
             mmcnr,
-            pcie: host,
+            pcie: pcie_host,
             files,
             agent,
             absent: Mutex::new(BTreeSet::new()),
