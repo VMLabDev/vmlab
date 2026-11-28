@@ -12,7 +12,8 @@
 //! timer, the interrupt generator, `mstatus`) and leaves with `mret` into
 //! its body, in M, S or U. Every way out of a body leads to the next setup:
 //! a trap into M is taken at it (`mtvec`, vectored or not); a trap into S
-//! reaches the stub at `stvec`, a run of `ebreak` that never delegates
+//! reaches the stub at `stvec` (which a body moves only inside the stub), a
+//! run of `ebreak` that never delegates
 //! (`medeleg` keeps the breakpoint and the fetch faults in M); `mepc` and
 //! `sepc` hold the next setup or the body; and every body ends with
 //! `ecall`. A body that waits in `wfi` has the timer armed with MTIE on.
@@ -44,7 +45,7 @@ const BASE: u64 = super::stream::BASE;
 /// Where the setups are, from the start of the image.
 const SETUPS: u64 = 0;
 const SETUPS_END: u64 = 0x6000;
-/// The stub of S-mode traps: 16 `ebreak`.
+/// The stub of S-mode traps: 32 `ebreak`.
 const STUB: u64 = 0x6000;
 /// The code of the bodies: four pages, the same virtual and physical
 /// address untranslated.
@@ -638,7 +639,13 @@ fn body(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, length: u64) -
                                 imm = 0;
                             }
                         }
-                        let source = if funct3 == 3 { t } else { imm };
+                        // A clear of `stvec` by a register could move it
+                        // off the stub, onto code that traps into S again.
+                        let source = match funct3 {
+                            3 if csr == n::STVEC => 0,
+                            3 => t,
+                            _ => imm,
+                        };
                         code.csr(funct3, csr, source, rd);
                         if csr == n::PMPCFG0 || csr == n::PMPCFG2 {
                             code.word(0x1200_0073);
@@ -725,8 +732,8 @@ pub fn stream(seed: u64, items: usize) -> Stream {
     let mut rng = Rng::new(seed);
     let mut image = vec![0u8; IMAGE];
     let (space, copies) = space(&mut rng, &mut image);
-    // The stub: 16 `ebreak`, for a vectored `stvec` too.
-    for i in 0..16 {
+    // The stub: 32 `ebreak`, for a vectored `stvec` with low bits set too.
+    for i in 0..32 {
         let at = (STUB + 4 * i) as usize;
         image[at..at + 4].copy_from_slice(&EBREAK.to_le_bytes());
     }
