@@ -9,6 +9,12 @@
 //! of that part moves on, and a block whose code is of an older generation
 //! has none (H13c). The code of the other parts stays (card J11).
 //!
+//! Each part has two areas (card #1222): the hot code of its blocks grows
+//! up from its start, and their cold stubs (side exits, slow paths, the
+//! stubs of exits that chain) grow down from its end. The part is full
+//! where the two meet. So the hot code of the blocks lies together, and a
+//! block's stubs are dropped with its hot code, in the same part.
+//!
 //! Sources read: the Linux man pages of `memfd_create(2)`, `mmap(2)` and
 //! `ftruncate(2)`.
 
@@ -41,10 +47,11 @@ pub struct Region {
     len: usize,
     /// The first byte after the code that lives for the whole region.
     floor: usize,
-    /// The first byte of each part, and the first after the code in it.
-    /// The last part ends at `len`.
+    /// The first byte of each part, the first after the hot code in it,
+    /// and the first of the cold stubs in it. The last part ends at `len`.
     starts: [usize; PARTS],
     ends: [usize; PARTS],
+    colds: [usize; PARTS],
     /// The generation of the code in each part.
     generations: [u64; PARTS],
     /// The part that code is written into.
@@ -116,6 +123,7 @@ impl Region {
             floor: 0,
             starts: [0; PARTS],
             ends: [0; PARTS],
+            colds: [0; PARTS],
             generations: [0; PARTS],
             current: 0,
         };
@@ -140,6 +148,9 @@ impl Region {
             };
             self.ends[index] = self.starts[index];
             self.generations[index] = new_generation();
+        }
+        for index in 0..PARTS {
+            self.colds[index] = self.part_end(index);
         }
         self.current = 0;
     }
@@ -181,15 +192,23 @@ impl Region {
     pub fn used(&self) -> usize {
         self.floor
             + (0..PARTS)
-                .map(|index| self.ends[index] - self.starts[index].max(self.floor))
+                .map(|index| {
+                    let start = self.starts[index].max(self.floor);
+                    self.ends[index] - start + self.part_end(index).max(start) - self.colds[index]
+                })
                 .sum::<usize>()
     }
 
-    /// The address at which the next code of `len` bytes runs, when it fits
-    /// into the current part.
-    pub fn next(&self, len: usize) -> Option<u64> {
+    /// The addresses at which the next code runs, when it fits into the
+    /// current part: `hot` bytes after the hot code, at a multiple of 16,
+    /// and `cold` bytes before the cold stubs, at a multiple of 4.
+    pub fn next(&self, hot: usize, cold: usize) -> Option<(u64, u64)> {
         let start = self.ends[self.current].next_multiple_of(16);
-        (start + len <= self.part_end(self.current)).then(|| self.exec as u64 + start as u64)
+        let below = self.colds[self.current].checked_sub(cold)? & !3;
+        (start + hot <= below).then(|| {
+            let base = self.exec as u64;
+            (base + start as u64, base + below as u64)
+        })
     }
 
     /// Drop every block of the region: the code after the floor is of an
@@ -204,8 +223,10 @@ impl Region {
     pub fn advance(&mut self) -> Option<(u64, u64)> {
         self.current = (self.current + 1) % PARTS;
         let index = self.current;
-        let held = self.ends[index] > self.starts[index];
+        let held =
+            self.ends[index] > self.starts[index] || self.colds[index] < self.part_end(index);
         self.ends[index] = self.starts[index];
+        self.colds[index] = self.part_end(index);
         self.generations[index] = new_generation();
         let base = self.exec as u64;
         held.then(|| {
@@ -216,26 +237,29 @@ impl Region {
         })
     }
 
-    /// Copy `code` to `address`, which `next` gave for its length, and take
-    /// its bytes.
+    /// Copy `hot` and `cold` to the addresses `at` that `next` gave for
+    /// their lengths, and take their bytes.
     ///
     /// # Panics
-    /// When `address` is not what `next` gives for that length.
-    pub fn put(&mut self, address: u64, code: &[u8]) {
+    /// When `at` is not what `next` gives for those lengths.
+    pub fn put(&mut self, at: (u64, u64), hot: &[u8], cold: &[u8]) {
         assert_eq!(
-            self.next(code.len()),
-            Some(address),
+            self.next(hot.len(), cold.len()),
+            Some(at),
             "the place of the code"
         );
-        let offset = (address - self.exec as u64) as usize;
+        let base = self.exec as u64;
+        let (hot_offset, cold_offset) = ((at.0 - base) as usize, (at.1 - base) as usize);
         // SAFETY: `next` checked that the bytes are inside the writable
         // view, and no executable code of the current generation is there:
-        // the bump pointer only moves forward inside a generation of a
-        // part.
+        // the two areas of a part only grow, toward each other, inside a
+        // generation of the part.
         unsafe {
-            std::ptr::copy_nonoverlapping(code.as_ptr(), self.write.add(offset), code.len());
+            std::ptr::copy_nonoverlapping(hot.as_ptr(), self.write.add(hot_offset), hot.len());
+            std::ptr::copy_nonoverlapping(cold.as_ptr(), self.write.add(cold_offset), cold.len());
         }
-        self.ends[self.current] = offset + code.len();
+        self.ends[self.current] = hot_offset + hot.len();
+        self.colds[self.current] = cold_offset;
     }
 
     /// Write `bytes` over code of the region at `address`: a jump that is
@@ -248,7 +272,9 @@ impl Region {
         let start = self.exec as u64;
         let offset = address.wrapping_sub(start) as usize;
         let inside = self.part_of(offset).is_some_and(|index| {
-            offset + bytes.len() <= self.ends[index] && offset >= self.starts[index]
+            let end = offset + bytes.len();
+            (offset >= self.starts[index] && end <= self.ends[index])
+                || (offset >= self.colds[index] && end <= self.part_end(index))
         });
         assert!(inside, "a patch outside the code in use");
         // SAFETY: the bytes are inside the writable view (checked above),
@@ -296,37 +322,36 @@ mod tests {
     #[test]
     fn the_views_alias_and_a_reset_moves_the_generation() {
         let mut region = Region::new(8192).expect("a memfd region");
-        let at = region.next(4).expect("room");
-        region.put(at, &[1, 2, 3, 4]);
+        let (at, cold) = region.next(4, 0).expect("room");
+        region.put((at, cold), &[1, 2, 3, 4], &[]);
         // SAFETY: `at` is inside the readable executable view.
         let read = unsafe { std::slice::from_raw_parts(at as *const u8, 4) };
         assert_eq!(read, [1, 2, 3, 4]);
         region.seal_floor();
         let generation = region.generation();
-        assert!(region.next(8192).is_none());
-        let next = region.next(16).expect("room");
-        region.put(next, &[0; 16]);
+        assert!(region.next(8192, 0).is_none());
+        let next = region.next(16, 8).expect("room");
+        region.put(next, &[0; 16], &[0; 8]);
         region.reset();
         assert_ne!(region.generation(), generation);
-        assert_eq!(region.next(16), Some(next));
+        assert_eq!(region.next(16, 8), Some(next));
     }
 
     #[test]
     fn a_full_part_drops_only_the_part_written_longest_ago() {
         let mut region = Region::new(4 * 4096 + 64).expect("a memfd region");
-        let at = region.next(64).expect("room");
-        region.put(at, &[0xc3; 64]);
+        let (at, cold) = region.next(64, 0).expect("room");
+        region.put((at, cold), &[0xc3; 64], &[]);
         region.seal_floor();
         // One block of 1 KiB in each part, the first one twice.
         let mut blocks = Vec::new();
         for _ in 0..PARTS {
-            let at = region.next(1024).expect("room in the part");
-            region.put(at, &[0x90; 1024]);
-            blocks.push((at, region.generation()));
-            assert!(region.next(5000).is_none(), "more than is left of the part");
-            while region.next(1024).is_some() {
-                let at = region.next(1024).expect("room");
-                region.put(at, &[0x90; 1024]);
+            let at = region.next(1024, 0).expect("room in the part");
+            region.put(at, &[0x90; 1024], &[]);
+            blocks.push((at.0, region.generation()));
+            assert!(region.next(5000, 0).is_none(), "more than is left of the part");
+            while let Some(at) = region.next(1024, 0) {
+                region.put(at, &[0x90; 1024], &[]);
             }
             let dropped = region.advance();
             assert_eq!(dropped.is_some(), blocks.len() == PARTS);
@@ -335,12 +360,50 @@ mod tests {
         // whose code it dropped. The others keep theirs.
         let (first, generation) = blocks[0];
         assert_ne!(region.generation_of(first), Some(generation));
-        assert_eq!(region.next(1024), Some(first));
+        assert_eq!(region.next(1024, 0).map(|at| at.0), Some(first));
         for (at, generation) in &blocks[1..] {
             assert_eq!(region.generation_of(*at), Some(*generation));
             region.patch(*at, &[0xcc]);
         }
         // The trampoline is of no part.
         assert_eq!(region.generation_of(at), None);
+    }
+
+    #[test]
+    fn the_cold_stubs_grow_down_from_the_end_of_the_part() {
+        let mut region = Region::new(4 * 4096 + 64).expect("a memfd region");
+        let trampoline = region.next(64, 0).expect("room");
+        region.put(trampoline, &[0xc3; 64], &[]);
+        region.seal_floor();
+        let used = region.used();
+        // Two blocks: their hot code lies together, their stubs at the end
+        // of the part, the first stubs last.
+        let first = region.next(20, 10).expect("room");
+        region.put(first, &[0x90; 20], &[0xcc; 10]);
+        let second = region.next(20, 6).expect("room");
+        region.put(second, &[0x90; 20], &[0xcc; 6]);
+        assert_eq!(second.0, first.0 + 32, "the hot code at a multiple of 16");
+        assert!(first.1 > second.1 && first.1 + 10 <= first.0 + 4096);
+        assert_eq!(second.1 % 4, 0);
+        assert_eq!(first.1 - second.1, 8, "6 bytes, at a multiple of 4");
+        // The hot code with the padding before the second, and the stubs
+        // with theirs: 10 and 6 bytes at multiples of 4.
+        assert_eq!(region.used(), used + 52 + 20);
+        // A stub of a block can be patched, as its hot code can.
+        region.patch(first.1 + 1, &[0, 0, 0, 0]);
+        region.patch(second.0 + 1, &[0, 0, 0, 0]);
+        let generation = region.generation();
+        assert_eq!(region.generation_of(second.1), Some(generation));
+        // The part is full where the two areas meet.
+        let left = (second.1 - (second.0 + 20)) as usize;
+        assert!(region.next(left - 12, 12).is_none());
+        let fill = region.next(left - 28, 12).expect("the rest of the part");
+        region.put(fill, &vec![0x90; left - 28], &[0xcc; 12]);
+        // Going on drops the part's stubs with its hot code.
+        for _ in 0..PARTS {
+            region.advance();
+        }
+        assert_ne!(region.generation_of(first.1), Some(generation));
+        assert_eq!(region.next(20, 10), Some(first));
     }
 }

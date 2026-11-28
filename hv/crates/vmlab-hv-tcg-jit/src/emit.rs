@@ -2791,8 +2791,10 @@ pub struct Scratch {
     /// and of their stubs, in the order of their exit indices.
     pub(crate) asm: Asm,
     pub(crate) sites: Vec<(Label, Label)>,
-    /// The finished code of the last block.
+    /// The finished code of the last block: its hot code and its cold
+    /// stubs (card #1222).
     pub(crate) code: Vec<u8>,
+    pub(crate) cold: Vec<u8>,
     /// The positions at which each word is read, in order. Only the first
     /// entries, one for each word of the block, are of the block.
     uses: Vec<Vec<u32>>,

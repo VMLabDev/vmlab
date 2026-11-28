@@ -265,12 +265,16 @@ impl Features {
 
 /// The code of one block: where it runs, the generation of the region
 /// that it belongs to, and its exits that can be linked: the offset of the
-/// jump and of its stub from `address`.
+/// jump and of its stub from `address`. Its hot code is the `hot` bytes at
+/// `address`, and its cold stubs the rest of `bytes`, at `cold` bytes after
+/// `address`, in the cold area of the same part (card #1222).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub address: u64,
     pub generation: u64,
     pub bytes: u32,
+    pub hot: u32,
+    pub cold: u32,
     pub sites: [(u32, u32); SITES],
     pub site_count: u8,
 }
@@ -379,13 +383,14 @@ impl Jit {
         }
         asm.ret();
         let len = asm.len();
-        let base = region
-            .next(len)
+        let at = region
+            .next(len, 0)
             .ok_or_else(|| std::io::Error::other("the code region has no room"))?;
+        let base = at.0;
         let code = asm
             .finish(base)
             .ok_or_else(|| std::io::Error::other("the trampoline does not assemble"))?;
-        region.put(base, &code);
+        region.put(at, &code, &[]);
         region.seal_floor();
         // SAFETY: `base` is the start of the code just written to the
         // executable view: a function of the System V ABI with the
@@ -668,7 +673,15 @@ impl Jit {
         if !self.perf_map {
             return Ok(());
         }
-        let written = perf::name(entry.address, u64::from(entry.bytes), label);
+        let mut written = perf::name(entry.address, u64::from(entry.hot), label);
+        let stubs = entry.bytes - entry.hot;
+        if written.is_ok() && stubs > 0 {
+            written = perf::name(
+                entry.address + u64::from(entry.cold),
+                u64::from(stubs),
+                &format!("{label} cold"),
+            );
+        }
         if written.is_err() {
             self.perf_map = false;
         }
@@ -720,37 +733,37 @@ impl Jit {
         )?;
         let asm = &scratch.asm;
         let labels = &scratch.sites;
-        let mut sites = [(0, 0); SITES];
-        for (n, (jump, stub)) in labels.iter().enumerate() {
-            let position = |label| {
-                asm.position(label)
-                    .and_then(|at| u32::try_from(at).ok())
-                    .ok_or(Refused::Size)
-            };
-            sites[n] = (position(*jump)?, position(*stub)?);
-        }
-        let len = asm.len();
-        let base = match self.region.next(len) {
-            Some(base) => base,
+        let (hot, cold) = (asm.hot_len(), asm.cold_len());
+        let at = match self.region.next(hot, cold) {
+            Some(at) => at,
             None => {
                 // H13c: the code of the next part goes.
                 if let Some((start, end)) = self.region.advance() {
                     self.drop_code(start, end);
                     self.stats.resets += 1;
                 }
-                self.region.next(len).ok_or(Refused::Size)?
+                self.region.next(hot, cold).ok_or(Refused::Size)?
             }
         };
-        asm.finish_into(base, &mut scratch.code)
+        let (base, stubs) = at;
+        // The stubs are after the hot code, in the cold area of the part.
+        let offset = |address: u64| u32::try_from(address - base).map_err(|_| Refused::Size);
+        let mut sites = [(0, 0); SITES];
+        for (n, (jump, stub)) in labels.iter().enumerate() {
+            let address = |label| asm.address(label, base, stubs).ok_or(Refused::Size);
+            sites[n] = (offset(address(*jump)?)?, offset(address(*stub)?)?);
+        }
+        asm.finish_apart(base, stubs, &mut scratch.code, &mut scratch.cold)
             .ok_or(Refused::Size)?;
-        let code = &scratch.code;
-        self.region.put(base, code);
+        self.region.put(at, &scratch.code, &scratch.cold);
         self.stats.fused += fused;
         self.stats.lazy += lazy;
         Ok(Entry {
             address: base,
             generation: self.region.generation(),
-            bytes: u32::try_from(code.len()).map_err(|_| Refused::Size)?,
+            bytes: u32::try_from(hot + cold).map_err(|_| Refused::Size)?,
+            hot: u32::try_from(hot).map_err(|_| Refused::Size)?,
+            cold: offset(stubs)?,
             sites,
             site_count: labels.len() as u8,
         })
