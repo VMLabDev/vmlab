@@ -494,9 +494,7 @@ fn every_flush_of_the_tlb_empties_the_fast_tlb() {
     ));
     let mut cases: Vec<_> = cases
         .into_iter()
-        .map(|(name, operation, argument, flushed)| {
-            (name, operation, argument, flushed, false)
-        })
+        .map(|(name, operation, argument, flushed)| (name, operation, argument, flushed, false))
         .collect();
     // A global entry stays across a new address space and a TLBI of the
     // ASID of now, as in the TLB (card V6), and goes with a TLBI of all.
