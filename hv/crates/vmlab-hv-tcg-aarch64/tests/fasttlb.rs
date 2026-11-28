@@ -83,10 +83,7 @@ impl Machine {
         let root = self.next_table;
         self.next_table += 0x1000;
         let first = self.word(ROOT);
-        self.cpu
-            .memory
-            .write(root, &first.to_le_bytes())
-            .unwrap();
+        self.cpu.memory.write(root, &first.to_le_bytes()).unwrap();
         root
     }
 
@@ -471,8 +468,16 @@ fn compiled_code_reads_the_entries_of_its_asid_and_keeps_those_of_the_last() {
     machine.map(VA, DATA | AF | NOT_GLOBAL | NO_EXECUTE);
     let other = machine.root();
     machine.map_in(other, VA, OTHER | AF | NOT_GLOBAL | NO_EXECUTE);
-    machine.cpu.memory.write(DATA, &0x1111u64.to_le_bytes()).unwrap();
-    machine.cpu.memory.write(OTHER, &0x2222u64.to_le_bytes()).unwrap();
+    machine
+        .cpu
+        .memory
+        .write(DATA, &0x1111u64.to_le_bytes())
+        .unwrap();
+    machine
+        .cpu
+        .memory
+        .write(OTHER, &0x2222u64.to_le_bytes())
+        .unwrap();
     machine.cpu.state.set_x(0, VA);
     machine.cpu.state.set_x(3, other | 2 << 48);
     machine.cpu.state.set_x(4, ROOT | 1 << 48);
@@ -483,7 +488,10 @@ fn compiled_code_reads_the_entries_of_its_asid_and_keeps_those_of_the_last() {
         machine.run();
         assert_eq!(machine.cpu.taken, None);
         let state = &machine.cpu.state;
-        assert_eq!((state.x(1), state.x(2), state.x(5)), (0x1111, 0x2222, 0x1111));
+        assert_eq!(
+            (state.x(1), state.x(2), state.x(5)),
+            (0x1111, 0x2222, 0x1111)
+        );
         // The load after the switch back hits the set that ASID 1 kept,
         // and the second run misses nowhere.
         assert_eq!(machine.misses(), misses);
