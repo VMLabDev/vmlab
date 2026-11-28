@@ -114,9 +114,9 @@ tcg-a64-lockstep group='c1' per_class='100000' seed='1' traces='' corpus='' samp
 	if [ -n "{{corpus}}" ]; then args+=(--corpus-out "{{corpus}}"); fi
 	cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_lockstep -- "${args[@]}"
 
-# Run the aarch64 boot lockstep against QEMU (DESIGN.md O4): AAVMF on our virt machine beside QEMU's, from the reset until the serial log holds `until`; firmware is the directory of guest/fetch-firmware.sh aarch64, resync is how many CPU differences the run goes past, max ends it after that many instructions (0: no limit), and keep is a directory that takes the logs of the run
+# Run the aarch64 boot lockstep against QEMU (DESIGN.md O4): AAVMF on our virt machine beside QEMU's, from the reset until the serial log holds `until`; firmware is the directory of guest/fetch-firmware.sh aarch64, resync is how many CPU differences the run goes past, max ends it after that many instructions (0: no limit), keep is a directory that takes the logs of the run, and gic is 2, or 3 for a GICv3 without an ITS on both sides (phase-aarch64-v8x V13)
 [group('tcg')]
-tcg-a64-boot-lockstep firmware='../guest/dist/firmware/aarch64' until='Shell>' resync='0' max='0' keep='': tcg-a64-plugin-build
+tcg-a64-boot-lockstep firmware='../guest/dist/firmware/aarch64' until='Shell>' resync='0' max='0' keep='' gic='2': tcg-a64-plugin-build
 	#!/usr/bin/env bash
 	set -euo pipefail
 	dir=$(mktemp -d "${TMPDIR:-/tmp}/a64boot.XXXXXX")
@@ -130,9 +130,18 @@ tcg-a64-boot-lockstep firmware='../guest/dist/firmware/aarch64' until='Shell>' r
 		rm -rf -- "$dir"
 	}
 	trap finish EXIT
-	args=(--plugin "$PWD/target/tcg/a64lock.so" --dir "$dir" --code "{{firmware}}/AAVMF_CODE.fd" --vars "{{firmware}}/AAVMF_VARS.fd" --until "{{until}}" --resync "{{resync}}")
+	args=(--plugin "$PWD/target/tcg/a64lock.so" --dir "$dir" --code "{{firmware}}/AAVMF_CODE.fd" --vars "{{firmware}}/AAVMF_VARS.fd" --until "{{until}}" --resync "{{resync}}" --gic "{{gic}}")
 	if [ "{{max}}" != 0 ]; then args+=(--max-instructions "{{max}}"); fi
 	cargo run --release -p vmlab-hv-vmm --example a64_boot_lockstep -- "${args[@]}"
+
+# Run the lockstep of the CPU interface of a GICv3 against QEMU (phase-aarch64-v8x DESIGN.md V11): rounds of random ICC_ register streams over interrupts made pending by the same random configuration on QEMU's virt,gic-version=3,its=off and on our controller; ops is the operations of a round
+[group('tcg')]
+tcg-a64-gicv3-lockstep rounds='200' ops='60' seed='1': tcg-a64-plugin-build
+	#!/usr/bin/env bash
+	set -euo pipefail
+	dir=$(mktemp -d "${TMPDIR:-/tmp}/a64gic.XXXXXX")
+	trap '[ -n "$dir" ] && [ -d "$dir" ] && rm -rf -- "$dir"' EXIT
+	cargo run --release -p vmlab-hv-vmm --example a64_gicv3_lockstep -- --plugin "$PWD/target/tcg/a64lock.so" --dir "$dir" --rounds "{{rounds}}" --ops "{{ops}}" --seed "{{seed}}"
 
 # Run K4 of 3e (card #1187): the boot lockstep of an aarch64 template against QEMU from the reset to agent ready, the follower taking from the stream what the leader's disk and agent port wrote into RAM; keep is the directory that takes run.log, summary.txt (the first CPU difference: instruction, PC, registers) and the serial logs, template the disk.qcow2 (empty: the newest debian-13 of the template store), max ends the run after that many instructions (0: no limit), resync is how many CPU differences the run goes past. It runs about ten hours, off the merge bar: scripts/k4-nightly.sh is the nightly job
 [group('tcg')]
@@ -323,6 +332,36 @@ tcg-oracle-build: tcg-image-build
 [group('tcg')]
 tcg-oracle-test: tcg-oracle-build
 	cargo test --manifest-path toolchain/sail/oracle-test/Cargo.toml
+
+# Build the Sail adapter library of the instruction lockstep into target/tcg/lockstep-oracle/ in the toolchain container (phase 3b DESIGN.md O1)
+[group('tcg')]
+tcg-lockstep-oracle-build: tcg-image-build
+	@mkdir -p target/tcg/lockstep-oracle
+	docker run --rm --memory 16g --memory-swap 16g --user "$(id -u):$(id -g)" \
+		-v "$PWD/crates/vmlab-hv-lockstep":/lockstep:ro -v "$PWD/target/tcg/lockstep-oracle":/out {{tcg_image}} \
+		python3 /lockstep/scripts/build-oracle.py --opt=-O2 /work/build /out
+
+# Run the riscv64 instruction lockstep of phase 3b against the Sail C model (DESIGN.md O1): streams of a group until every form has run per_form times; corpus_out writes the regression corpus that ci::check replays
+[group('tcg')]
+tcg-rv64-lockstep group='integer' per_form='100000' seed='1' corpus_out='': tcg-lockstep-oracle-build
+	VMLAB_SAIL_ORACLE="$PWD/target/tcg/lockstep-oracle/libvmlab_sail_oracle.so" \
+		VMLAB_SAIL_CONFIG="$PWD/crates/vmlab-hv-tcg-rv64/oracle/rv64-3b.json" \
+		cargo run --release -p vmlab-hv-tcg-rv64 --features sail --example rv64_lockstep -- \
+		--group {{group}} --per-form {{per_form}} --seed {{seed}} {{ if corpus_out == '' { '' } else { '--corpus-out ' + quote(corpus_out) } }}
+
+# Build riscv-tests (rv64ui, rv64um, rv64uc) and riscv-arch-test (I, M, C, B) for the riscv64 core of phase 3b and run each in lockstep against the Sail C model
+[group('tcg')]
+tcg-rv64-corpus: tcg-lockstep-oracle-build
+	python3 crates/vmlab-hv-lockstep/scripts/corpus.py target/tcg/corpus --fetch-only
+	python3 crates/vmlab-hv-tcg-rv64/scripts/corpus.py target/tcg/corpus
+	VMLAB_SAIL_ORACLE="$PWD/target/tcg/lockstep-oracle/libvmlab_sail_oracle.so" \
+		VMLAB_SAIL_CONFIG="$PWD/crates/vmlab-hv-tcg-rv64/oracle/rv64-3b.json" \
+		cargo run --release -p vmlab-hv-tcg-rv64 --features sail --example rv64_corpus -- target/tcg/corpus/bin-c1/*.elf
+
+# Compare the riscv64 decoder of phase 3b with the Sail decoder of 3a beyond the merge bar: fields=true sweeps opcode, funct3, funct7 and rs2 of the whole 32-bit map, else count random words
+[group('tcg')]
+tcg-rv64-decode-sweep fields='true' count='1000000' seed='1' threads='8':
+	cargo run --release -p vmlab-hv-tcg-rv64 --example decode_sweep -- --threads {{threads}} --seed {{seed}} {{ if fields == 'true' { '--fields' } else { '--count ' + count } }}
 
 # Run the D2 TCG benchmark suite (bench/README.md); backend qemu|vmlab-hv,
 # or the interpreter backends and the flat qemu TCG baseline with guest=flat-rv64gc or flat-a64

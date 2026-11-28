@@ -4355,6 +4355,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "vmlab-hv-tcg-rv64"
+version = "0.1.0"
+dependencies = [
+ "parking_lot",
+ "vmlab-hv-lockstep",
+ "vmlab-hv-tcg",
+ "vmlab-hv-tcg-ir",
+ "vmlab-hv-tcg-riscv64",
+]
+
+[[package]]
 name = "vmlab-hv-tests"
 version = "0.1.0"
 dependencies = [

@@ -454,6 +454,8 @@ Not in F4: 64K as a product granule (the walk has it, no model says it),
 
 ### The test plan of F6
 
+Card Y10 reports its runs of V10 to V13 in `verification-y10.md`.
+
 - **V10. The MMIO registers** against a running QEMU: `virt-devices-oracle.py`
   records the answers of QEMU's distributor and redistributors to a list of
   reads and writes (through qtest, as it does for the GICv2 today), and the

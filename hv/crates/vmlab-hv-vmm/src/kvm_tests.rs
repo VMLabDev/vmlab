@@ -1037,6 +1037,7 @@ fn real_kernel_boots_and_resets() {
         vfio: vec![],
         machine: Default::default(),
         cpu: Default::default(),
+        gic: None,
         cpu_model: None,
         invtsc: false,
         tsc_khz: None,

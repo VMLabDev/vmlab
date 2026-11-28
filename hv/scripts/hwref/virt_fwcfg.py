@@ -95,6 +95,11 @@ CONFIGS = {
     "smp2-32g": ("max", 2, 32768),
     "smp2-64g": ("max", 2, 65536),
     "smp2-2g-uuid": ("max", 2, 2048, ["-uuid", "00112233-4455-6677-8899-aabbccddeeff"]),
+    # A GICv3 without an ITS (phase-aarch64-v8x DESIGN.md V6), which a
+    # machine of more than 8 vCPUs has.
+    "gicv3-smp4-2g": ("max", 4, 2048, ["-machine", "gic-version=3,its=off"]),
+    "gicv3-smp16-4g": ("max", 16, 4096, ["-machine", "gic-version=3,its=off"]),
+    "gicv3-smp32-4g": ("max", 32, 4096, ["-machine", "gic-version=3,its=off"]),
 }
 
 

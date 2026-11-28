@@ -236,8 +236,11 @@ pub fn operation_name(encoding: u16) -> String {
 
 /// The hook for a register without a row. `write`: the value of an `MSR`.
 /// `Some`: the machine has the register, and the value is what an `MRS`
-/// reads.
-pub type RegisterHook = fn(state: &mut State, encoding: u16, write: Option<u64>) -> Option<u64>;
+/// reads. A closure, so that it holds the device that answers and the
+/// number of its CPU: the CPU interface of a GICv3 (phase-aarch64-v8x
+/// DESIGN.md V3).
+pub type RegisterHook =
+    std::sync::Arc<dyn Fn(&mut State, u16, Option<u64>) -> Option<u64> + Send + Sync>;
 
 /// The hook for a word that no selected record matches. `true`: the machine
 /// ran it, and the CPU goes on at the next instruction.
@@ -246,7 +249,7 @@ pub type InstructionHook = fn(state: &mut State, word: u32) -> bool;
 /// What a machine adds to the core (DESIGN.md G3e, A5): registers of the
 /// IMPLEMENTATION DEFINED space and instructions of its own. Each hook is
 /// asked before the Undefined Instruction exception is taken.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct Hooks {
     pub register: Option<RegisterHook>,
     pub instruction: Option<InstructionHook>,
@@ -5570,7 +5573,7 @@ impl<M: Memory> Cpu<M> {
             n => self.state.x(usize::from(n)),
         };
         let Some(row) = sysreg::find(encoding) else {
-            if let Some(hook) = self.hooks.register
+            if let Some(hook) = &self.hooks.register
                 && let Some(read) = hook(&mut self.state, encoding, write.then_some(value))
             {
                 if !write && rt != 31 {
@@ -7700,7 +7703,7 @@ mod tests {
         let other = read + (1 << 5);
         let words = [read, write, 0x0020_1234, other, 0x0020_9999];
         let mut cpu = with_vectors(&words);
-        cpu.hooks.register = Some(register);
+        cpu.hooks.register = Some(std::sync::Arc::new(register));
         cpu.hooks.instruction = Some(instruction);
         cpu.state.set_x(4, 41);
         assert_eq!(cpu.run(3), Stop::Budget);
