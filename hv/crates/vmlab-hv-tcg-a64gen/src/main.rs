@@ -5,7 +5,8 @@
 //!
 //! The crate directory is `crates/vmlab-hv-tcg-aarch64`. The tool reads
 //! `tables/sets.toml`, `tables/overrides.toml` and `tables/constraints.toml`
-//! there and writes `src/generated/decode.rs` and `src/generated/sysreg.rs`.
+//! there and writes `src/generated/decode.rs`, `src/generated/sysreg.rs` and
+//! `tests/outside.txt`, the records that no selected set reaches.
 //! With `--check` it writes nothing and fails when a committed file differs.
 //!
 //! Source read for this file: the JSON that `llvm-tblgen --dump-json` writes
@@ -65,11 +66,13 @@ fn main() -> Result<()> {
     let generated = crate_dir.join("src/generated");
     write_or_check(&generated.join("decode.rs"), &decode.source, check)?;
     write_or_check(&generated.join("sysreg.rs"), &sysreg, check)?;
+    write_or_check(&crate_dir.join("tests/outside.txt"), &decode.outside, check)?;
     eprintln!(
-        "a64gen: {} records in {} format classes, {} constraints, tables sha256 {}{}",
+        "a64gen: {} records in {} format classes, {} constraints, {} records outside the sets, tables sha256 {}{}",
         decode.records,
         decode.formats,
         decode.constraints,
+        decode.outside_records,
         sha256,
         if check { " (checked)" } else { "" }
     );

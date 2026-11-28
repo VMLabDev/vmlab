@@ -45,6 +45,9 @@ pub(crate) const VM_VMSTATE_DISK: &str = "disk0";
 /// control protocol's `eject_media`.
 pub(crate) const INSTALL_CDROM_ID: &str = "cd0";
 
+/// The ports of the AHCI function that holds the CD-ROMs of an aarch64 VM.
+const VIRT_AHCI_PORTS: usize = 6;
+
 /// The host files a VM's description names beyond its own disks: firmware
 /// and option ROMs, found by [`super::HostRoms::probe`] — a host probe, so
 /// [`vm`] stays a function of what it is handed.
@@ -839,12 +842,15 @@ pub(crate) fn vm(
 /// machine on AAVMF (§22, phase 3d). Its template was built under QEMU's
 /// `virt`, so each PCI function takes the slot QEMU's argv gave it
 /// ([`crate::qemu::build_args`]): the agent's virtio-serial controller, the
-/// disks, the CD-ROMs as read-only virtio-blk, the NICs, the display — a 2D
-/// virtio-gpu, QEMU's `virtio-gpu-pci`, when the VM names one — and the
-/// xHCI of the tablet. `virt` has no PS/2 controller, so the xHCI always
-/// carries a USB keyboard too, where QEMU adds `usb-kbd` under
-/// `input = "usb"` only. A VM with no display device runs headless on its
-/// PL011 serial console. What [`vmlab_refusals`] refuses (any other display
+/// disks, the CD-ROMs, the NICs, the display — a 2D virtio-gpu, QEMU's
+/// `virtio-gpu-pci`, when the VM names one — and the xHCI of the tablet,
+/// which `usb = true` makes the passthrough controller too. The CD-ROMs are
+/// drives of one AHCI function in the slot of the first, where QEMU has
+/// read-only virtio-blk, so that they eject (#1226). `virt` has no PS/2
+/// controller, so the xHCI always carries a USB keyboard too, where QEMU
+/// adds `usb-kbd` under `input = "usb"` only. `audio` is a virtio-snd after
+/// the shares. A VM with no display device runs headless on its PL011
+/// serial console. What [`vmlab_refusals`] refuses (any other display
 /// device among it) is refused again here, as the last word before a spawn.
 ///
 /// [`vmlab_refusals`]: crate::config::hypervisor::vmlab_refusals
@@ -911,14 +917,28 @@ fn virt(
             read_only: false,
         });
     }
+    // The CD-ROMs are ATAPI drives on the ports of one AHCI function, which
+    // eject and change their media (#1226). The function takes the slot of
+    // the first, and each further one keeps its slot empty, so that every
+    // function after them sits where QEMU's argv put it.
+    if paths.cdroms.len() > VIRT_AHCI_PORTS {
+        bail!(
+            "vm \"{name}\": {} CD-ROMs, and the AHCI of vmlab-hv's `virt` machine has \
+             {VIRT_AHCI_PORTS} ports",
+            paths.cdroms.len()
+        );
+    }
+    let mut ahci_pci = None;
     for (i, iso) in paths.cdroms.iter().enumerate() {
+        let slot = slots.next();
+        ahci_pci.get_or_insert(slot);
         disks.push(Disk {
             channel: None,
             unit: None,
-            pci: Some(slots.next()),
-            bus: DiskBus::Virtio,
-            port: None,
-            cdrom: false,
+            pci: None,
+            bus: DiskBus::Ahci,
+            port: Some(i as u8),
+            cdrom: true,
             id: format!("cd{i}"),
             path: Some(iso.clone()),
             format: DiskFormat::Raw,
@@ -975,6 +995,9 @@ fn virt(
         vnc_socket: Some(paths.vnc_sock.clone()),
     });
     let tablet = Some(slots.next());
+    // `usb = true` makes the xHCI of the tablet the controller of USB
+    // passthrough too, `usbx`, as on q35.
+    let usb = tablet.filter(|_| resolved.usb);
     // virtio-fs shares last, as the argv's `vhost-user-fs-pci` devices, but
     // served by vmlab-hv's own device on the host directory (#1227).
     let shares = paths
@@ -987,7 +1010,16 @@ fn virt(
             path: Some(share.host.clone()),
             read_only: share.readonly,
         })
-        .collect();
+        .collect::<Vec<_>>();
+    // The sound card is virtio-snd, in the slot after the shares: QEMU runs
+    // no sound card on `virt`, so no template knows another slot.
+    let audio = resolved.audio.then(|| Audio {
+        pci: Some(slots.next()),
+        device: AudioDevice::VirtioSnd,
+        microphone: resolved.microphone,
+        node_name: audio_node_name(lab, name),
+        node_description: format!("vmlab {lab}/{name}"),
+    });
     if slots.0 > 32 {
         bail!("vm \"{name}\": more PCI devices than `virt`'s bus 0 has slots for under vmlab-hv");
     }
@@ -1013,7 +1045,7 @@ fn virt(
         tablet,
         tpm: None,
         console_pci,
-        ahci_pci: None,
+        ahci_pci,
         name: format!("vmlab:{lab}/{name}"),
         arch: Arch::Aarch64,
         accel: Accel::Tcg,
@@ -1034,9 +1066,9 @@ fn virt(
         serial_log_port: ComPort::Com1,
         ports,
         shares,
-        audio: None,
+        audio,
         vfio: Vec::new(),
-        usb: None,
+        usb,
         rtc_base: rtc_base("vm", name, &resolved.rtc_base)?,
         floppy: None,
     })
@@ -1296,14 +1328,20 @@ mod tests {
             .iter()
             .map(|disk| (disk.id.as_str(), disk.pci))
             .collect();
-        assert_eq!(slots, [("disk0", at(2)), ("disk1", at(3)), ("cd0", at(4))]);
+        assert_eq!(slots, [("disk0", at(2)), ("disk1", at(3)), ("cd0", None)]);
         assert!(
-            d.disks
+            d.disks[..2]
                 .iter()
                 .all(|disk| disk.bus == DiskBus::Virtio && !disk.cdrom)
         );
         assert!(d.disks[0].vmstate && !d.disks[0].read_only);
-        assert!(d.disks[2].read_only && d.disks[2].format == DiskFormat::Raw);
+        // The CD-ROM is an AHCI drive in the slot QEMU gave its virtio-blk
+        // disk, which ejects (#1226).
+        let cd = &d.disks[2];
+        assert!(cd.read_only && cd.cdrom && !cd.vmstate && cd.format == DiskFormat::Raw);
+        assert_eq!((cd.bus, cd.port), (DiskBus::Ahci, Some(0)));
+        assert_eq!(d.ahci_pci, at(4));
+        assert_eq!(d.audio, None);
         assert_eq!(d.nics[0].pci, at(5));
         assert!(matches!(
             d.nics[0].attachment,
@@ -1355,6 +1393,32 @@ mod tests {
             a.nics[0].attachment,
             NicAttachment::TapRaw { queue_pairs: 2 }
         );
+        // `usb = true` makes the tablet's xHCI the passthrough controller,
+        // and `audio` is a virtio-snd after the shares on the VM's own host
+        // node (#1226).
+        let mut sound = r.clone();
+        sound.usb = true;
+        sound.audio = true;
+        sound.microphone = true;
+        let s = vm("l", &sound, &attached, QemuAccel::Tcg, &roms()).unwrap();
+        assert_eq!((s.tablet, s.usb), (at(7), at(7)));
+        let audio = s.audio.expect("audio");
+        assert_eq!(
+            (audio.pci, audio.device, audio.microphone),
+            (at(9), AudioDevice::VirtioSnd, true)
+        );
+        assert_eq!(audio.node_name, "vmlab.l.t");
+        // A second CD-ROM is the next port of the same AHCI, and keeps its
+        // slot empty: the NIC stays where QEMU put it.
+        let mut two = aavmf_paths();
+        two.cdroms.push("/lab/seed.iso".into());
+        let t = vm("l", &r, &two, QemuAccel::Tcg, &roms()).unwrap();
+        assert_eq!(t.ahci_pci, at(4));
+        assert_eq!(t.disks[3].port, Some(1));
+        assert_eq!(t.nics[0].pci, at(6));
+        two.cdroms = (0..7).map(|i| format!("/lab/{i}.iso").into()).collect();
+        let error = vm("l", &r, &two, QemuAccel::Tcg, &roms()).unwrap_err();
+        assert!(format!("{error}").contains("6 ports"), "{error}");
         assert_eq!(d.ports[0].name, vmlab_agent_proto::PORT_NAME);
         let Boot::Firmware {
             firmware,

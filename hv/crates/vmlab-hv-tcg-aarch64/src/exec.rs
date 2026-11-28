@@ -92,7 +92,7 @@
 //! This file holds no other instruction semantics.
 
 use crate::exception::{self, Cause, Exception};
-use crate::generated::decode::{Record, decode};
+use crate::generated::decode::{Record, decode_for};
 use crate::lift::{A64Exit, A64Next, Builder, ExceptionClass, Lifted, PstateField, Trap, lift};
 use crate::mmu::{self, Kind, Miss, Mmu, Regime};
 use crate::shootdown::Invalidation;
@@ -5772,6 +5772,9 @@ impl<M: Memory> Cpu<M> {
     fn translate(&mut self, phys: u64, limit: u32) -> Result<Compiled, Refused> {
         let pc = self.state.pc();
         let context = self.state.context;
+        // The sets that the decoder matches. The model of a CPU never
+        // changes, so a block needs no key for it (phase-aarch64-v8x, E5).
+        let features = self.state.system.model.features;
         // The page is watched before its stamp is taken, and the stamp is
         // taken before the code is read: a write that lands after the read
         // moves a stamp that is newer than the one of the block.
@@ -5820,7 +5823,7 @@ impl<M: Memory> Cpu<M> {
             }
             let word = u32::from_le_bytes(bytes);
             builder.begin(at);
-            let lifted = match decode(word) {
+            let lifted = match decode_for(word, features) {
                 Some(decoded) => {
                     let lifted = lift(&mut builder, &decoded);
                     if self.block_counts.is_some() && !matches!(lifted, Lifted::Unsupported) {
@@ -5870,7 +5873,7 @@ impl<M: Memory> Cpu<M> {
                     }
                 }
                 Lifted::Unsupported if count == 0 => {
-                    let record = decode(word).map(|decoded| decoded.record);
+                    let record = decode_for(word, features).map(|decoded| decoded.record);
                     return Err(Refused::Stop(match record {
                         Some(record) => Stop::Unimplemented { pc, record },
                         None => host("a word without a record has no lifter"),

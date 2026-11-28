@@ -241,6 +241,8 @@ impl Virt {
         let bridge: [u32; 16] = parse(sections, BRIDGE)?;
 
         self.clock.set_now_ns(clock);
+        // The sound card goes on from the restored time.
+        *self.audio_ns.lock() = None;
         self.bridge.lock().registers = bridge;
         for device in self.devices() {
             let mut device = device.lock();

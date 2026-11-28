@@ -5564,20 +5564,21 @@ lab "l" {
 
     /// An aarch64 VM vmlab-hv refuses is an error at `up` naming each
     /// device the `virt` machine lacks, with no QEMU fallback (§22.5); one
-    /// whose only gap is the display validates, and an explicit QEMU stays.
+    /// with USB passthrough and a sound card validates (#1226), and an
+    /// explicit QEMU stays.
     #[test]
     fn an_aarch64_vm_vmlab_hv_refuses_is_an_error_naming_the_device() {
         let base = r#"template = "scratch" arch = "aarch64" profile = "linux-modern" disk = 10GiB"#;
         let es = hv_errs(
             &HvHost::kvm(),
             &format!(
-                r#"vm "arm" {{ {base} usb = true tpm = true }}
-  vm "plain" {{ {base} }}
-  vm "pinned" {{ {base} hypervisor = "qemu" usb = true }}"#
+                r#"vm "arm" {{ {base} cpu_model = "cortex-a72" tpm = true }}
+  vm "plain" {{ {base} usb = true audio = true }}
+  vm "pinned" {{ {base} hypervisor = "qemu" cpu_model = "cortex-a72" }}"#
             ),
         );
         assert_eq!(es.len(), 2, "{es:#?}");
-        for word in ["`usb = true`", "a TPM"] {
+        for word in ["a `cpu_model`", "a TPM"] {
             assert!(
                 es.iter()
                     .any(|e| e.contains("vm \"arm\"") && e.contains(word) && e.contains("`virt`")),

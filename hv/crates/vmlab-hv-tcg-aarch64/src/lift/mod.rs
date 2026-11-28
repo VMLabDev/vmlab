@@ -14,7 +14,7 @@ pub mod system;
 
 pub use builder::{A64Exit, A64Next, Builder, ExceptionClass, Flags, PstateField, Trap};
 
-use crate::generated::decode::{Decoded, Fields};
+use crate::generated::decode::{Decoded, Features, Fields};
 use loadstore::Index;
 
 /// The instruction word of `record` with the raw fields of its class put
@@ -46,6 +46,12 @@ pub enum Lifted {
 /// Lift one decoded instruction at the PC that `builder.begin` set.
 pub fn lift(builder: &mut Builder, decoded: &Decoded) -> Lifted {
     let record = decoded.record;
+    // A record of a set after Armv8.0 decodes only for a model that has
+    // the set, and has no lifter until the card of its group
+    // (phase-aarch64-v8x, Y1): it takes the Undefined Instruction exception.
+    if !Features::SET_3D.contains(record.info().features) {
+        return system::undefined(builder);
+    }
     // An FP or AdvSIMD instruction while CPACR_EL1.FPEN disables them.
     if !builder.context().fp && needs_fp(record.info().format) {
         builder.trap(Trap::Exception(crate::exception::Exception::FpAccess));

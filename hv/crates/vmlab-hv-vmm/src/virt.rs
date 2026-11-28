@@ -1,9 +1,11 @@
 //! The aarch64 `virt` machine (phase 3d, F4): the memory map, the device
 //! tree, fw_cfg over MMIO, the two flash banks, the GICv2 with its v2m
 //! frame or a GICv3 without an ITS (phase-aarch64-v8x DESIGN.md V8), the
-//! PL011, the PL031, the GED, the PCI host with its ECAM and the
-//! virtio functions, the display (a 2D virtio-gpu) and the xHCI of the USB
-//! tablet and keyboard (#1225), PSCI on `HVC` and `SMC`, reset and
+//! PL011, the PL031, the GED, the PCI host with its ECAM and the virtio
+//! functions, the display (a 2D virtio-gpu), the xHCI of the USB tablet and
+//! keyboard (#1225), which is the controller of USB passthrough too, a
+//! virtio-snd and the CD-ROMs on an AHCI function (#1226), PSCI on `HVC` and
+//! `SMC`, reset and
 //! power-off. Its vCPUs run on the emulator (`vcpu::emulated`), so the
 //! machine needs no KVM.
 //!
@@ -40,8 +42,8 @@ use vmlab_hv_devices::{
 use vmlab_hv_firmware::fw_cfg::{self, FwCfgMmio};
 use vmlab_hv_proto::control::ShutdownReason;
 use vmlab_hv_proto::machine::{
-    Accel, Arch, Boot, DiskBus, DisplayDevice, FirmwareKind, FsBacking, GicVersion, Machine,
-    MachineDescription, NicModel,
+    Accel, Arch, AudioDevice, Boot, DiskBus, DisplayDevice, FirmwareKind, FsBacking, GicVersion,
+    Machine, MachineDescription, NicModel,
 };
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::sysreg::CpuModel;
@@ -427,6 +429,10 @@ pub struct Virt {
     /// The BARs of the PCI root at power-on.
     bars: Vec<(u8, Vec<(u64, bool)>)>,
     images: Images,
+    /// The sound card, which the poll advances by the time of the machine.
+    audio: Option<Arc<Mutex<dyn vmlab_hv_devices::audio::AudioClock>>>,
+    /// The time of the machine at the last advance of the sound card.
+    audio_ns: Mutex<Option<u64>>,
     model: &'static CpuModel,
 }
 
@@ -464,10 +470,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     let unsupported = [
         (!desc.vfio.is_empty(), "vfio"),
         (desc.virtual_display.is_some(), "virtual_display"),
-        (desc.usb.is_some(), "usb"),
         (desc.tpm.is_some(), "tpm"),
-        (desc.ahci_pci.is_some(), "ahci_pci"),
-        (desc.audio.is_some(), "audio"),
         (desc.floppy.is_some(), "floppy"),
         (desc.applesmc.is_some(), "applesmc"),
         (!desc.hyperv.is_empty(), "hyperv"),
@@ -493,18 +496,55 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             "the display of virt is a 2D virtio-gpu, with no ROM and no GPU acceleration",
         ));
     }
-    // There is no PS/2 controller: a keyboard is a USB one on the xHCI
-    // of the tablet.
-    if desc.usb_keyboard && desc.tablet.is_none() {
-        return Err(invalid("usb_keyboard requires the xHCI of the tablet"));
+    // One xHCI carries the tablet, the keyboard and the ports of USB
+    // passthrough, as on q35.
+    if let (Some(tablet), Some(usb)) = (desc.tablet, desc.usb)
+        && tablet != usb
+    {
+        return Err(invalid(
+            "the tablet and usb functions must share one xHCI controller",
+        ));
     }
+    // There is no PS/2 controller: a keyboard is a USB one on the xHCI.
+    if desc.usb_keyboard && desc.tablet.or(desc.usb).is_none() {
+        return Err(invalid("usb_keyboard requires an xHCI in tablet or usb"));
+    }
+    // The sound of virt is virtio-snd: an HDA is a chipset function of q35.
+    if let Some(audio) = &desc.audio
+        && audio.device != AudioDevice::VirtioSnd
+    {
+        return Err(invalid("the sound card of virt is virtio-snd"));
+    }
+    // A CD-ROM is an ATAPI drive on a port of the AHCI function, which
+    // ejects and changes its medium. Every other disk is virtio-blk.
+    let mut ports = std::collections::BTreeSet::new();
     for disk in &desc.disks {
-        if disk.bus != DiskBus::Virtio || disk.cdrom || disk.path.is_none() {
+        let fits = match disk.bus {
+            DiskBus::Virtio => !disk.cdrom && disk.path.is_some() && disk.port.is_none(),
+            DiskBus::Ahci => {
+                disk.cdrom
+                    && disk.read_only
+                    && !disk.vmstate
+                    && disk.pci.is_none()
+                    && disk.port.is_some_and(|port| port < 6 && ports.insert(port))
+            }
+            DiskBus::Ide => false,
+        };
+        if !fits
+            || disk
+                .path
+                .as_ref()
+                .is_some_and(|path| path.as_os_str().is_empty())
+        {
             return Err(invalid(format!(
-                "disk `{}`: a virt disk is a virtio-blk disk with an image",
+                "disk `{}`: a virt disk is a virtio-blk disk with an image, or a read-only \
+                 CD-ROM on a unique AHCI port in 0..6, with or without a medium",
                 disk.id
             )));
         }
+    }
+    if !ports.is_empty() && desc.ahci_pci.is_none() {
+        return Err(invalid("an AHCI CD-ROM requires ahci_pci"));
     }
     for nic in &desc.nics {
         if nic.model != NicModel::Virtio {
@@ -960,7 +1000,7 @@ pub fn assemble(
         }
     };
     let mut disks = Vec::new();
-    for disk in &desc.disks {
+    for disk in desc.disks.iter().filter(|disk| disk.bus == DiskBus::Virtio) {
         let (slot, function, wiring) = place(disk.pci, (desc.vcpus + 1) as u16)?;
         let built = factory
             .virtio_blk(disk, &ram.device_mem, wiring)
@@ -976,6 +1016,57 @@ pub fn assemble(
             vmstate: disk.vmstate,
             image: built.disk,
         });
+    }
+    // The CD-ROMs: ATAPI drives on the ports of one AHCI function, in the
+    // slot of the first, which eject and change their media.
+    let mut optical = Vec::new();
+    if let Some(address) = desc.ahci_pci {
+        let (slot, function, wiring) = place(Some(address), 1)?;
+        let intx = wiring.intx.expect("a virt function has its INTx line");
+        let ahci = Arc::new(Mutex::new(vmlab_hv_devices::ahci::Ahci::new(
+            "ahci",
+            ram.device_mem.clone(),
+            intx,
+            wiring.msi,
+        )));
+        for disk in desc.disks.iter().filter(|disk| disk.bus == DiskBus::Ahci) {
+            let port = usize::from(disk.port.expect("validated"));
+            let image = disk
+                .path
+                .as_ref()
+                .map(|_| crate::factory::open_image(disk))
+                .transpose()
+                .map_err(unavailable(format!("CD-ROM `{}`", disk.id)))?;
+            ahci.lock()
+                .attach_cdrom(
+                    port,
+                    image.as_ref().map(|image| {
+                        Box::new(crate::factory::SharedDisk(image.clone()))
+                            as Box<dyn vmlab_disk::DiskImage>
+                    }),
+                )
+                .map_err(|e| VmmError::Other(format!("CD-ROM `{}`: {e}", disk.id)))?;
+            optical.push((
+                disk.id.clone(),
+                crate::vm::OpticalSlot::Ahci {
+                    controller: ahci.clone(),
+                    port,
+                },
+            ));
+            if let Some(image) = image {
+                disks.push(DiskNode {
+                    id: disk.id.clone(),
+                    writable: false,
+                    vmstate: false,
+                    image,
+                });
+            }
+        }
+        pci_root
+            .lock()
+            .add_device_at(slot, function, ahci.clone())
+            .map_err(VmmError::Other)?;
+        functions.push(ahci);
     }
     let virtio_ports: Vec<_> = desc
         .ports
@@ -1029,8 +1120,10 @@ pub fn assemble(
         functions.push(gpu.clone());
         video = Some(crate::display::Video::Gpu(gpu));
     }
+    // One xHCI carries the tablet, the keyboard and the ports that USB
+    // passthrough plugs host devices into.
     let mut xhci = None;
-    if let Some(address) = desc.tablet {
+    if let Some(address) = desc.tablet.or(desc.usb) {
         let (slot, function, wiring) = place(Some(address), 1)?;
         let controller = crate::builder::input_xhci(
             address,
@@ -1045,6 +1138,33 @@ pub fn assemble(
             .map_err(VmmError::Other)?;
         functions.push(controller.clone());
         xhci = Some(controller);
+    }
+    // virtio-snd, a modern virtio function (virtio-snd has no transitional
+    // identity), paced by the clock of the machine in `Virt::poll`.
+    let mut audio = None;
+    if let Some(section) = &desc.audio {
+        let (slot, function, wiring) = place(section.pci, 5)?;
+        let (snd, device) = vmlab_hv_devices::virtio::sound::VirtioSnd::new_shared(
+            "virtio-snd",
+            crate::audio::host(section),
+            section.microphone,
+        );
+        let snd_function = Arc::new(Mutex::new(
+            vmlab_hv_devices::virtio::pci::VirtioPciDevice::new(
+                "virtio-snd",
+                Box::new(device),
+                ram.device_mem.clone(),
+                Some(wiring.msi),
+                wiring.intx,
+            ),
+        ));
+        pci_root
+            .lock()
+            .add_device_at(slot, function, snd_function.clone())
+            .map_err(VmmError::Other)?;
+        functions.push(snd_function);
+        let clock: Arc<Mutex<dyn vmlab_hv_devices::audio::AudioClock>> = snd;
+        audio = Some(clock);
     }
     // The virtio-fs shares come last, as they do in QEMU's argv. virtio-fs
     // has no transitional identity: the function is a modern one, as QEMU's
@@ -1081,6 +1201,10 @@ pub fn assemble(
     );
     *shared.vga.lock() = video;
     *shared.xhci.lock() = xhci;
+    shared
+        .usb_hotplug
+        .store(desc.usb.is_some(), std::sync::atomic::Ordering::SeqCst);
+    *shared.optical.lock() = optical;
     shared.set_reset_description(desc.clone());
     crate::snapshot::remove_stale_checkpoints(&disks).map_err(|error| {
         VmmError::Other(format!("cleaning stale rollback checkpoints: {error}"))
@@ -1152,6 +1276,8 @@ pub fn assemble(
         functions,
         bars,
         images,
+        audio,
+        audio_ns: Mutex::new(None),
         model: model.unwrap_or(&vmlab_hv_tcg_aarch64::sysreg::V8_0),
     });
     virt.power_on(&ram)?;
@@ -1262,11 +1388,39 @@ impl Virt {
 
     pub(crate) fn clock_running(&self, running: bool) {
         self.clock.set_running(running);
+        if let Some(audio) = &self.audio {
+            audio.lock().set_paused(!running);
+        }
+    }
+
+    /// Give the sound card the time of the machine since the last call.
+    /// The clock stands still while the machine is paused, and a snapshot
+    /// load puts it back: then the card waits for the next call.
+    fn advance_audio(&self) {
+        let Some(audio) = &self.audio else {
+            return;
+        };
+        let now = self.clock.now_ns();
+        let mut last = self.audio_ns.lock();
+        let elapsed = last.map_or(0, |last| now.saturating_sub(last));
+        *last = Some(now);
+        if elapsed == 0 {
+            return;
+        }
+        // A host stream that fails stops that stream, and the device tells
+        // the guest. It never stops the machine.
+        if let Err(e) = audio
+            .lock()
+            .advance(std::time::Duration::from_nanos(elapsed))
+        {
+            log::warn!("vmlab-hv: audio stream error: {e}");
+        }
     }
 
     /// What the events thread of the machine does each millisecond.
     pub(crate) fn poll(&self) -> Result<(), String> {
         self.rtc.lock().tick();
+        self.advance_audio();
         if let Some(console) = &self.console {
             // What the receive FIFO has room for. The rest waits in the
             // socket.

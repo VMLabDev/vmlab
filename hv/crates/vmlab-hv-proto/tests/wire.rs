@@ -747,6 +747,16 @@ fn every_command_round_trips() {
         },
         r#"{"type":"request","id":9,"command":{"command":"eject_media","id":"cd0"}}"#,
     );
+    wire(
+        &ClientMsg::Request {
+            id: 10,
+            command: Command::ChangeMedia {
+                id: "cd0".to_owned(),
+                path: "/isos/next.iso".into(),
+            },
+        },
+        r#"{"type":"request","id":10,"command":{"command":"change_media","id":"cd0","path":"/isos/next.iso"}}"#,
+    );
     wire(&Capability::Media, r#""media""#);
     round_trip(&Command::Status);
     round_trip(&Command::Resume);
