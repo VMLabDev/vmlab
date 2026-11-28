@@ -176,7 +176,7 @@ impl<M: Memory> Cpu<M> {
                 ok
             } else {
                 let value = frame[usize::from(op.b)].to_le_bytes();
-                self.memory.write(address, &value[..bytes]).is_ok()
+                store(&mut self.memory, address, &value[..bytes])
             };
             if !ok {
                 exit = op.imm as usize;
@@ -258,6 +258,28 @@ impl<M: Memory> Cpu<M> {
         let len = end.wrapping_sub(entry).max(2);
         Ok(lower(&block, entry, len, self.memory.code_stamp(entry, len as usize)))
     }
+}
+
+/// The bytes of a misaligned access that the model of `rv64-3b.json` makes
+/// as one access: 16, its `misaligned_atomicity_granule_size_exp` of 4.
+const GRANULE: u64 = 16;
+
+/// Store `value` at `address` as the Sail model does: an aligned store, or a
+/// misaligned one inside one granule, is one write. A misaligned store that
+/// crosses a granule is made of aligned pieces of the size that the address
+/// is aligned to, in increasing order (`order_decreasing` false), each its
+/// own physical write. `false` when the memory refuses a piece.
+fn store<M: Memory>(memory: &mut M, address: u64, value: &[u8]) -> bool {
+    let len = value.len() as u64;
+    let crosses = address / GRANULE != (address + len - 1) / GRANULE;
+    if address % len == 0 || !crosses {
+        return memory.write(address, value).is_ok();
+    }
+    let piece = 1usize << address.trailing_zeros().min(len.trailing_zeros());
+    value
+        .chunks(piece)
+        .enumerate()
+        .all(|(i, part)| memory.write(address + (i * piece) as u64, part).is_ok())
 }
 
 fn lower(
