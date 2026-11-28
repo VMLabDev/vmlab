@@ -514,6 +514,36 @@ pub fn executed(stream: &stream::Stream, cap: u64) -> Result<Executed, String> {
     Ok(result)
 }
 
+/// The state of this core after `steps` steps of `stream`, in words: for
+/// the report of a divergence.
+pub fn context(stream: &stream::Stream, steps: u64) -> String {
+    let mut cpu = Rv64::new(stream.memory.clone());
+    if let Err(error) = cpu.reset(&stream.initial, &stream.memory) {
+        return error.0;
+    }
+    for _ in 0..steps {
+        if cpu.step().is_err() {
+            break;
+        }
+    }
+    let s = &cpu.cpu.state;
+    format!(
+        "core after {steps} steps: pc={:#x} privilege={:?} mstatus={:#x} satp={:#x} medeleg={:#x} mideleg={:#x} mie={:#x} mip={:#x} lines={:#x} pmpcfg={:x?} pmpaddr={:x?} x={:x?}",
+        s.pc,
+        s.privilege,
+        s.mstatus,
+        s.csr.satp,
+        s.csr.medeleg,
+        s.csr.mideleg,
+        s.csr.mie,
+        s.csr.mip,
+        cpu.cpu.lines.pending(),
+        s.csr.pmpcfg,
+        s.csr.pmpaddr,
+        s.x
+    )
+}
+
 /// Run `stream` on this core and on `oracle` in lockstep along its whole
 /// path, and return what it ran.
 pub fn lockstep_stream(
@@ -529,6 +559,12 @@ pub fn lockstep_stream(
         &stream.memory,
         executed.steps,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| {
+        let step = match &e {
+            vmlab_hv_lockstep::RunError::Divergence(d) => d.step.saturating_sub(1),
+            vmlab_hv_lockstep::RunError::Cpu { step, .. } => step.saturating_sub(1),
+        };
+        format!("{e}\n  {}", context(stream, step))
+    })?;
     Ok(executed)
 }
