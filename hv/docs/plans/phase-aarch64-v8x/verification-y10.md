@@ -134,7 +134,7 @@ pending interrupts led by the leader as the timer reads are, and counted
 where they differ. The first run (the host's `/usr/share/AAVMF`) found the
 IDbits of `ICC_CTLR_EL1` after 326,233,608 instructions.
 
-The run after the fixes, at commit `4dfda248` with the firmware of
+The run after the fixes, at commit `1f1ed18f` with the firmware of
 `guest/fetch-firmware.sh aarch64` (Debian's AAVMF, as card C10 ran it):
 
 | | |
