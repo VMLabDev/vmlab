@@ -403,10 +403,11 @@ mod tests {
     }
 
     #[test]
-    fn a_2d_block_copies_rows_upwards_with_a_negative_stride() {
+    fn a_2d_block_copies_rows_from_the_bottom_with_a_negative_stride() {
         let (mut dma, _) = dma();
-        // Four rows of 8 bytes, 16 bytes apart: move rows 1 to 3 up by one,
-        // as a console scroll does, from the bottom row upwards.
+        // Four rows of 8 bytes, 16 bytes apart: move rows 0 to 2 down by
+        // one, from the bottom row upwards, as `bcm2708_fb` copies an area
+        // to a lower place.
         let screen = RAM + 0x4000;
         for row in 0..4u8 {
             dma.memory
@@ -416,8 +417,8 @@ mod tests {
         let pitch = 16i32;
         let width = 8i32;
         let stride = (((-pitch - width) as u32) << 16) | ((-pitch - width) as u16 as u32);
-        let source = BUS | (screen + 16 * 3) as u32;
-        let destination = BUS | (screen + 16 * 2) as u32;
+        let source = BUS | (screen + 16 * 2) as u32;
+        let destination = BUS | (screen + 16 * 3) as u32;
         let length = (2 << 16) | 8;
         block(&dma, RAM, [TI_S_INC | TI_D_INC | TI_TDMODE, source, destination, length, stride, 0, 0, 0]);
         write(&mut dma, 0x04, BUS | RAM as u32);
@@ -426,7 +427,7 @@ mod tests {
         dma.memory
             .read_slice(&mut screen_bytes, GuestAddress(screen))
             .unwrap();
-        for (row, value) in [2u8, 3, 4, 4].iter().enumerate() {
+        for (row, value) in [1u8, 1, 2, 3].iter().enumerate() {
             assert_eq!(&screen_bytes[row * 16..row * 16 + 8], &[*value; 8], "row {row}");
         }
     }

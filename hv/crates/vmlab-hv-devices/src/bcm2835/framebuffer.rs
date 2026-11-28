@@ -481,6 +481,7 @@ mod tests {
         assert_eq!(read(&answer, 1), 2048 * 768);
         assert!(fb.scanout_active());
         // A mode larger than gpu_mem gets no buffer.
+        fb.gpu_mem.1 = 0x0200_0000;
         fb.answer(0x0004_8003, &words(&[4096, 4096])).unwrap();
         fb.answer(0x0004_8004, &words(&[4096, 4096])).unwrap();
         fb.answer(0x0004_8005, &words(&[32])).unwrap();
