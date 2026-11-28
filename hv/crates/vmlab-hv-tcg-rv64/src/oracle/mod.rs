@@ -532,7 +532,13 @@ pub fn context(stream: &stream::Stream, steps: u64) -> String {
     let walk = if levels > 0 {
         format!(
             "{:x?}",
-            crate::mmu::walk(&mut cpu.cpu.memory, &s.csr, levels, s.pc, crate::pmp::Kind::Fetch)
+            crate::mmu::walk(
+                &mut cpu.cpu.memory,
+                &s.csr,
+                levels,
+                s.pc,
+                crate::pmp::Kind::Fetch
+            )
         )
     } else {
         "bare".to_string()

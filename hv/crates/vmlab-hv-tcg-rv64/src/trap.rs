@@ -284,7 +284,10 @@ mod tests {
         s.csr.mtvec = 0x8000_0100;
         take_exception(&mut s, Trap::illegal(0x1234));
         assert_eq!(s.privilege, Privilege::Machine);
-        assert_eq!((s.csr.mcause, s.csr.mtval, s.csr.mepc), (2, 0x1234, 0x8000_1000));
+        assert_eq!(
+            (s.csr.mcause, s.csr.mtval, s.csr.mepc),
+            (2, 0x1234, 0x8000_1000)
+        );
         assert_eq!(s.pc, 0x8000_0100);
         assert_eq!(s.mstatus & mstatus::MPP, 3 << 11);
     }
@@ -300,7 +303,10 @@ mod tests {
         assert_eq!((s.csr.scause, s.csr.stval), (8, 0));
         // An exception goes to the base, also in vectored mode.
         assert_eq!(s.pc, 0x8000_0200);
-        assert_eq!(s.mstatus & (mstatus::SIE | mstatus::SPIE | mstatus::SPP), mstatus::SPIE);
+        assert_eq!(
+            s.mstatus & (mstatus::SIE | mstatus::SPIE | mstatus::SPP),
+            mstatus::SPIE
+        );
     }
 
     #[test]
@@ -325,7 +331,10 @@ mod tests {
         // taken in M-mode at all.
         assert_eq!(pending_interrupt(&s, MEI), None);
         s.mstatus |= mstatus::MIE;
-        assert_eq!(pending_interrupt(&s, MEI | MTI), Some((11, Privilege::Machine)));
+        assert_eq!(
+            pending_interrupt(&s, MEI | MTI),
+            Some((11, Privilege::Machine))
+        );
         s.privilege = Privilege::User;
         s.csr.mideleg = SSI | STI;
         assert_eq!(pending_interrupt(&s, 0), Some((1, Privilege::Supervisor)));
@@ -340,7 +349,10 @@ mod tests {
         assert!(mret(&mut s));
         assert_eq!(s.privilege, Privilege::Supervisor);
         assert_eq!(s.pc, 0x8000_0042);
-        assert_eq!(s.mstatus & (mstatus::MIE | mstatus::MPIE | mstatus::MPP | mstatus::MPRV), mstatus::MIE | mstatus::MPIE);
+        assert_eq!(
+            s.mstatus & (mstatus::MIE | mstatus::MPIE | mstatus::MPP | mstatus::MPRV),
+            mstatus::MIE | mstatus::MPIE
+        );
         s.mstatus |= mstatus::TSR;
         assert!(!sret(&mut s));
         assert!(!mret(&mut s));

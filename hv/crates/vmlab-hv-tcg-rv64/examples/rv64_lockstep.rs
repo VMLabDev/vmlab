@@ -193,7 +193,10 @@ fn main() {
             corpus::render(&cases)
         };
         std::fs::write(&path, header + &body).expect("write the corpus");
-        println!("wrote {} cases to {path}", cases.len().max(seed_cases.len()));
+        println!(
+            "wrote {} cases to {path}",
+            cases.len().max(seed_cases.len())
+        );
     }
 }
 

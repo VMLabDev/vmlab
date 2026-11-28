@@ -131,8 +131,14 @@ pub fn render(cases: &[Case]) -> String {
         if bytes.len() == super::stream::IMAGE {
             writeln!(text, "case {} {:x}", case.name, case.steps).expect("String write");
         } else {
-            writeln!(text, "case {} {:x} {:x}", case.name, case.steps, bytes.len())
-                .expect("String write");
+            writeln!(
+                text,
+                "case {} {:x} {:x}",
+                case.name,
+                case.steps,
+                bytes.len()
+            )
+            .expect("String write");
         }
         write!(text, "image {:x} ", case.memory.base).expect("String write");
         for byte in &bytes[..used] {
@@ -221,7 +227,10 @@ pub fn parse(text: &str) -> Result<Vec<Case>, String> {
             bytes[i] = u8::from_str_radix(pair, 16).map_err(|e| e.to_string())?;
         }
         let mut start = parse_registers(next("start ")?)?;
-        if let Some(line) = lines.peek().and_then(|line| line.strip_prefix("start-csrs ")) {
+        if let Some(line) = lines
+            .peek()
+            .and_then(|line| line.strip_prefix("start-csrs "))
+        {
             parse_csr_line(line, &mut start)?;
             lines.next();
         }
@@ -420,8 +429,12 @@ pub struct SeedCase {
 pub fn render_seeds(cases: &[SeedCase]) -> String {
     let mut text = String::new();
     for case in cases {
-        writeln!(text, "stream {:x} {:x} {:x}", case.seed, case.items, case.steps)
-            .expect("String write");
+        writeln!(
+            text,
+            "stream {:x} {:x} {:x}",
+            case.seed, case.items, case.steps
+        )
+        .expect("String write");
         writeln!(text, "end {}", registers(&case.end)).expect("String write");
         if let Some(line) = csr_line(&case.end) {
             writeln!(text, "end-csrs {line}").expect("String write");

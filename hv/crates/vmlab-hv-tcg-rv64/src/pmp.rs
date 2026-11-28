@@ -150,7 +150,10 @@ mod tests {
     fn a_partial_match_refuses_even_m_and_a_page_has_no_single_answer() {
         // TOR [0x8000_0000, 0x8000_0804): an 8-byte access at 0x8000_0800
         // matches only in part.
-        let c = csrs(&[(0, 0x8000_0000 >> 2), (TOR << 3 | RWX | pmpcfg::L, 0x8000_0804 >> 2)]);
+        let c = csrs(&[
+            (0, 0x8000_0000 >> 2),
+            (TOR << 3 | RWX | pmpcfg::L, 0x8000_0804 >> 2),
+        ]);
         assert!(!check(&c, 0x8000_0800, 8, Kind::Load, true));
         assert!(check(&c, 0x8000_0800, 4, Kind::Load, false));
         assert_eq!(page_rights(&c, 0x8000_0000, false), None);

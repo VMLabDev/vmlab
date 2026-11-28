@@ -113,8 +113,7 @@ pub fn pte_allows(flags: u64, privilege: Privilege, status: u64, kind: Kind) -> 
     if !privilege_ok {
         return false;
     }
-    let readable =
-        flags & pte::R != 0 || (flags & pte::X != 0 && status & mstatus::MXR != 0);
+    let readable = flags & pte::R != 0 || (flags & pte::X != 0 && status & mstatus::MXR != 0);
     let allowed = match kind {
         Kind::Load => readable,
         Kind::Store => flags & pte::W != 0,
@@ -401,7 +400,12 @@ impl Mmu {
             }
         };
         if entry.flags & BARE == 0
-            && !pte_allows(u64::from(entry.flags & 0xff), privilege, state.mstatus, kind)
+            && !pte_allows(
+                u64::from(entry.flags & 0xff),
+                privilege,
+                state.mstatus,
+                kind,
+            )
         {
             return Err(page_fault(kind, vaddr));
         }
@@ -481,10 +485,13 @@ mod tests {
         map(&mut m, 0x4000, BASE + 0x5000, LEAF);
         let s = state(1);
         let mut mmu = Mmu::new();
-        let t = mmu.translate(&mut m, &s, 0x4123, 4, Kind::Load, Privilege::Supervisor).unwrap();
+        let t = mmu
+            .translate(&mut m, &s, 0x4123, 4, Kind::Load, Privilege::Supervisor)
+            .unwrap();
         assert_eq!(t.address, BASE + 0x5123);
         assert!(t.page_uniform);
-        mmu.translate(&mut m, &s, 0x4ff8, 8, Kind::Store, Privilege::Supervisor).unwrap();
+        mmu.translate(&mut m, &s, 0x4ff8, 8, Kind::Store, Privilege::Supervisor)
+            .unwrap();
         assert_eq!(mmu.walks, 1);
     }
 
@@ -495,21 +502,28 @@ mod tests {
         map(&mut m, 0x6000, BASE + 0x7000, LEAF | pte::G);
         let mut mmu = Mmu::new();
         let one = state(1);
-        mmu.translate(&mut m, &one, 0x4000, 4, Kind::Load, Privilege::Supervisor).unwrap();
-        mmu.translate(&mut m, &one, 0x6000, 4, Kind::Load, Privilege::Supervisor).unwrap();
+        mmu.translate(&mut m, &one, 0x4000, 4, Kind::Load, Privilege::Supervisor)
+            .unwrap();
+        mmu.translate(&mut m, &one, 0x6000, 4, Kind::Load, Privilege::Supervisor)
+            .unwrap();
         let two = state(2);
         // Another ASID misses the first entry and hits the global one.
-        mmu.translate(&mut m, &two, 0x6000, 4, Kind::Load, Privilege::Supervisor).unwrap();
+        mmu.translate(&mut m, &two, 0x6000, 4, Kind::Load, Privilege::Supervisor)
+            .unwrap();
         assert_eq!(mmu.walks, 2);
-        mmu.translate(&mut m, &two, 0x4000, 4, Kind::Load, Privilege::Supervisor).unwrap();
+        mmu.translate(&mut m, &two, 0x4000, 4, Kind::Load, Privilege::Supervisor)
+            .unwrap();
         assert_eq!(mmu.walks, 3);
         mmu.sfence(None, Some(1));
-        mmu.translate(&mut m, &one, 0x6000, 4, Kind::Load, Privilege::Supervisor).unwrap();
+        mmu.translate(&mut m, &one, 0x6000, 4, Kind::Load, Privilege::Supervisor)
+            .unwrap();
         assert_eq!(mmu.walks, 3, "a global entry outlives sfence by ASID");
-        mmu.translate(&mut m, &one, 0x4000, 4, Kind::Load, Privilege::Supervisor).unwrap();
+        mmu.translate(&mut m, &one, 0x4000, 4, Kind::Load, Privilege::Supervisor)
+            .unwrap();
         assert_eq!(mmu.walks, 4);
         mmu.sfence(Some(0x4abc), None);
-        mmu.translate(&mut m, &two, 0x4000, 4, Kind::Load, Privilege::Supervisor).unwrap();
+        mmu.translate(&mut m, &two, 0x4000, 4, Kind::Load, Privilege::Supervisor)
+            .unwrap();
         assert_eq!(mmu.walks, 5, "sfence by address drops every ASID's entry");
         mmu.sfence(None, None);
         assert_eq!(mmu.len().0, 0);
@@ -521,39 +535,61 @@ mod tests {
         map(&mut m, 0x4000, BASE + 0x5000, LEAF);
         let s = state(1);
         let mut mmu = Mmu::new();
-        mmu.translate(&mut m, &s, 0x4000, 4, Kind::Load, Privilege::Supervisor).unwrap();
+        mmu.translate(&mut m, &s, 0x4000, 4, Kind::Load, Privilege::Supervisor)
+            .unwrap();
         map(&mut m, 0x4000, BASE + 0x9000, LEAF);
-        let t = mmu.translate(&mut m, &s, 0x4000, 4, Kind::Load, Privilege::Supervisor).unwrap();
+        let t = mmu
+            .translate(&mut m, &s, 0x4000, 4, Kind::Load, Privilege::Supervisor)
+            .unwrap();
         assert_eq!(t.address, BASE + 0x5000);
         mmu.sfence(Some(0x4000), Some(1));
-        let t = mmu.translate(&mut m, &s, 0x4000, 4, Kind::Load, Privilege::Supervisor).unwrap();
+        let t = mmu
+            .translate(&mut m, &s, 0x4000, 4, Kind::Load, Privilege::Supervisor)
+            .unwrap();
         assert_eq!(t.address, BASE + 0x9000);
     }
 
     #[test]
     fn sum_mxr_user_pages_and_the_accessed_and_dirty_bits() {
         let mut m = memory();
-        map(&mut m, 0x4000, BASE + 0x5000, pte::V | pte::R | pte::U | pte::A);
+        map(
+            &mut m,
+            0x4000,
+            BASE + 0x5000,
+            pte::V | pte::R | pte::U | pte::A,
+        );
         map(&mut m, 0x6000, BASE + 0x7000, pte::V | pte::X | pte::A);
         map(&mut m, 0x8000, BASE + 0x9000, pte::V | pte::R | pte::W);
         let mut s = state(1);
         let mut mmu = Mmu::new();
         let sup = Privilege::Supervisor;
         let fault = |address| page_fault(Kind::Load, address);
-        assert_eq!(mmu.translate(&mut m, &s, 0x4000, 4, Kind::Load, sup), Err(fault(0x4000)));
+        assert_eq!(
+            mmu.translate(&mut m, &s, 0x4000, 4, Kind::Load, sup),
+            Err(fault(0x4000))
+        );
         s.mstatus |= mstatus::SUM;
-        mmu.translate(&mut m, &s, 0x4000, 4, Kind::Load, sup).unwrap();
+        mmu.translate(&mut m, &s, 0x4000, 4, Kind::Load, sup)
+            .unwrap();
         // SUM never allows a fetch of a user page.
         assert_eq!(
             mmu.translate(&mut m, &s, 0x4000, 4, Kind::Fetch, sup),
             Err(page_fault(Kind::Fetch, 0x4000))
         );
-        mmu.translate(&mut m, &s, 0x4000, 4, Kind::Load, Privilege::User).unwrap();
-        assert_eq!(mmu.translate(&mut m, &s, 0x6000, 4, Kind::Load, sup), Err(fault(0x6000)));
+        mmu.translate(&mut m, &s, 0x4000, 4, Kind::Load, Privilege::User)
+            .unwrap();
+        assert_eq!(
+            mmu.translate(&mut m, &s, 0x6000, 4, Kind::Load, sup),
+            Err(fault(0x6000))
+        );
         s.mstatus |= mstatus::MXR;
-        mmu.translate(&mut m, &s, 0x6000, 4, Kind::Load, sup).unwrap();
+        mmu.translate(&mut m, &s, 0x6000, 4, Kind::Load, sup)
+            .unwrap();
         // A clear accessed bit is a page fault (Svade), and no entry.
-        assert_eq!(mmu.translate(&mut m, &s, 0x8000, 4, Kind::Load, sup), Err(fault(0x8000)));
+        assert_eq!(
+            mmu.translate(&mut m, &s, 0x8000, 4, Kind::Load, sup),
+            Err(fault(0x8000))
+        );
         let (entries, _) = mmu.len();
         assert_eq!(entries, 2);
     }
@@ -574,15 +610,26 @@ mod tests {
         let mut m = memory();
         // A 2 MiB leaf at level 1.
         put(&mut m, ROOT, (ROOT + 0x1000) >> 12 << 10 | pte::V);
-        put(&mut m, ROOT + 0x1000 + 8, (BASE + 0x20_0000) >> 12 << 10 | LEAF);
+        put(
+            &mut m,
+            ROOT + 0x1000 + 8,
+            (BASE + 0x20_0000) >> 12 << 10 | LEAF,
+        );
         // A misaligned 2 MiB leaf.
-        put(&mut m, ROOT + 0x1000 + 16, (BASE + 0x1000) >> 12 << 10 | LEAF);
+        put(
+            &mut m,
+            ROOT + 0x1000 + 16,
+            (BASE + 0x1000) >> 12 << 10 | LEAF,
+        );
         let s = state(3);
         let mut mmu = Mmu::new();
         let sup = Privilege::Supervisor;
-        let t = mmu.translate(&mut m, &s, 0x20_1234, 4, Kind::Load, sup).unwrap();
+        let t = mmu
+            .translate(&mut m, &s, 0x20_1234, 4, Kind::Load, sup)
+            .unwrap();
         assert_eq!(t.address, BASE + 0x20_1234);
-        mmu.translate(&mut m, &s, 0x3f_f000, 4, Kind::Load, sup).unwrap();
+        mmu.translate(&mut m, &s, 0x3f_f000, 4, Kind::Load, sup)
+            .unwrap();
         assert_eq!(mmu.walks, 2, "one entry per 4 KiB page used");
         mmu.sfence(Some(0x20_0000), None);
         assert_eq!(mmu.len().0, 0, "an address names the whole mapping");
@@ -604,7 +651,8 @@ mod tests {
         let mut s = state(1);
         let mut mmu = Mmu::new();
         let sup = Privilege::Supervisor;
-        mmu.translate(&mut m, &s, 0x4000, 4, Kind::Store, sup).unwrap();
+        mmu.translate(&mut m, &s, 0x4000, 4, Kind::Store, sup)
+            .unwrap();
         // Read-only for S and U from here: the entry keeps the old rights
         // until the PMP write flushes it.
         s.csr.pmpcfg[0] = 3 << 3 | pmp::R | pmp::X;

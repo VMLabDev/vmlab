@@ -428,14 +428,8 @@ impl<M: Memory> Cpu<M> {
                 op.code,
                 Code::Load1 | Code::Load2 | Code::Load4 | Code::Load8
             ) {
-                load(
-                    &mut self.memory,
-                    &mut self.mmu,
-                    &self.state,
-                    address,
-                    bytes,
-                )
-                .map(|value| frame[usize::from(op.dst)] = value)
+                load(&mut self.memory, &mut self.mmu, &self.state, address, bytes)
+                    .map(|value| frame[usize::from(op.dst)] = value)
             } else {
                 let value = frame[usize::from(op.b)].to_le_bytes();
                 store_data(
@@ -475,9 +469,7 @@ impl<M: Memory> Cpu<M> {
                 let result = match stop {
                     Stop::Atomic(raw) => self.atomic(raw),
                     Stop::System(raw) => self.system(raw),
-                    Stop::AccessFault { .. } => {
-                        Err(self.pending.take().expect("a refused access"))
-                    }
+                    Stop::AccessFault { .. } => Err(self.pending.take().expect("a refused access")),
                     Stop::Ecall => Err(Trap::new(trap::ecall(self.state.privilege), 0)),
                     Stop::Ebreak => Err(Trap::new(Exception::Breakpoint, pc)),
                     Stop::Illegal(raw) => {
@@ -641,7 +633,14 @@ impl<M: Memory> Cpu<M> {
         let privilege = mmu::data_privilege(&self.state);
         let address = self
             .mmu
-            .translate(&mut self.memory, &self.state, vaddr, len as u64, kind, privilege)?
+            .translate(
+                &mut self.memory,
+                &self.state,
+                vaddr,
+                len as u64,
+                kind,
+                privilege,
+            )?
             .address;
         if misaligned {
             return Err(mmu::access_fault(kind, vaddr));
@@ -815,14 +814,18 @@ fn load<M: Memory>(
     let privilege = mmu::data_privilege(state);
     let in_page = (PAGE - vaddr % PAGE) as usize;
     let parts: &[(u64, usize)] = if mmu::levels(&state.csr, privilege) > 0 && in_page < bytes {
-        &[(vaddr, in_page), (vaddr.wrapping_add(in_page as u64), bytes - in_page)]
+        &[
+            (vaddr, in_page),
+            (vaddr.wrapping_add(in_page as u64), bytes - in_page),
+        ]
     } else {
         &[(vaddr, bytes)]
     };
     let mut buffer = [0u8; 8];
     let mut offset = 0;
     for &(address, len) in parts {
-        let translated = mmu.translate(memory, state, address, len as u64, Kind::Load, privilege)?;
+        let translated =
+            mmu.translate(memory, state, address, len as u64, Kind::Load, privilege)?;
         memory
             .read(translated.address, &mut buffer[offset..offset + len])
             .map_err(|_| mmu::access_fault(Kind::Load, address))?;
@@ -846,7 +849,10 @@ fn store_data<M: Memory>(
     let bytes = value.len();
     let in_page = (PAGE - vaddr % PAGE) as usize;
     let parts: &[(u64, usize)] = if mmu::levels(&state.csr, privilege) > 0 && in_page < bytes {
-        &[(vaddr, in_page), (vaddr.wrapping_add(in_page as u64), bytes - in_page)]
+        &[
+            (vaddr, in_page),
+            (vaddr.wrapping_add(in_page as u64), bytes - in_page),
+        ]
     } else {
         &[(vaddr, bytes)]
     };

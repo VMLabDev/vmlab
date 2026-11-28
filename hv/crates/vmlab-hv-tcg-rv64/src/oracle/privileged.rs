@@ -123,8 +123,19 @@ const BODY_CSRS: &[u16] = &[
 
 /// The forms of the group, whose counts a run must reach.
 pub const FORMS: &[&str] = &[
-    "csrrw", "csrrs", "csrrc", "csrrwi", "csrrsi", "csrrci", "ecall", "ebreak", "mret", "sret",
-    "wfi", "sfencevma", "c.ebreak",
+    "csrrw",
+    "csrrs",
+    "csrrc",
+    "csrrwi",
+    "csrrsi",
+    "csrrci",
+    "ecall",
+    "ebreak",
+    "mret",
+    "sret",
+    "wfi",
+    "sfencevma",
+    "c.ebreak",
 ];
 
 /// A growing piece of code at a known address.
@@ -411,17 +422,17 @@ fn pmp_addr(rng: &mut Rng) -> u64 {
 fn mstatus(rng: &mut Rng, mode: u64) -> u64 {
     let mut value = mode << 11;
     for (bit, odds) in [
-        (1u64 << 1, 2),   // SIE
-        (1 << 5, 2),      // SPIE
-        (1 << 7, 2),      // MPIE
-        (1 << 8, 2),      // SPP
-        (1 << 18, 2),     // SUM
-        (1 << 19, 3),     // MXR
-        (1 << 20, 8),     // TVM
-        (1 << 21, 6),     // TW
-        (1 << 22, 6),     // TSR
-        (1 << 13, 3),     // FS
-        (1 << 14, 3),     // FS
+        (1u64 << 1, 2), // SIE
+        (1 << 5, 2),    // SPIE
+        (1 << 7, 2),    // MPIE
+        (1 << 8, 2),    // SPP
+        (1 << 18, 2),   // SUM
+        (1 << 19, 3),   // MXR
+        (1 << 20, 8),   // TVM
+        (1 << 21, 6),   // TW
+        (1 << 22, 6),   // TSR
+        (1 << 13, 3),   // FS
+        (1 << 14, 3),   // FS
     ] {
         if rng.below(odds) == 0 {
             value |= bit;
@@ -689,7 +700,13 @@ fn body(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, length: u64) -
                 // An instruction of no extension of G2.
                 code.word(rng.pick(&[0u32, 0xffff_ffff, 0x0000_707f, 0x7020_0073]));
             }
-            _ => code.op(Mnemonic::Addi, t, rng.below(32) as u8, 0, rng.below(4096) as i64 - 2048),
+            _ => code.op(
+                Mnemonic::Addi,
+                t,
+                rng.below(32) as u8,
+                0,
+                rng.below(4096) as i64 - 2048,
+            ),
         }
     }
     code.word(ECALL);
@@ -773,7 +790,13 @@ pub fn stream(seed: u64, items: usize) -> Stream {
             code.half(0x0001);
         }
         starts.push(code.here());
-        waiting.push(body(&mut code, &mut body_rng.clone(), &space, 0, lengths[k]));
+        waiting.push(body(
+            &mut code,
+            &mut body_rng.clone(),
+            &space,
+            0,
+            lengths[k],
+        ));
     }
     assert!(
         code.here() <= BASE + CODE + CODE_PAGES * 0x1000,
@@ -783,11 +806,7 @@ pub fn stream(seed: u64, items: usize) -> Stream {
     let mut bodies: Vec<Body> = starts
         .iter()
         .zip(&waiting)
-        .map(|(&va, &waits)| Body {
-            va,
-            mode: 0,
-            waits,
-        })
+        .map(|(&va, &waits)| Body { va, mode: 0, waits })
         .collect();
     // The mode of each body: mostly the one its page is for.
     for body in &mut bodies {
@@ -807,7 +826,14 @@ pub fn stream(seed: u64, items: usize) -> Stream {
     for (k, setup_rng) in setup_rngs.iter().enumerate() {
         setup_at.push(at);
         let mut probe = Code::new(at);
-        setup(&mut probe, &mut setup_rng.clone(), &space, at, bodies[k], k + 1 == items);
+        setup(
+            &mut probe,
+            &mut setup_rng.clone(),
+            &space,
+            at,
+            bodies[k],
+            k + 1 == items,
+        );
         at = probe.here();
     }
     let end = at;
@@ -832,7 +858,13 @@ pub fn stream(seed: u64, items: usize) -> Stream {
     for (k, body_rng) in body_rngs.into_iter().enumerate() {
         let mut code = Code::new(starts[k]);
         let mut body_rng = body_rng;
-        body(&mut code, &mut body_rng, &space, setup_at[k + 1], lengths[k]);
+        body(
+            &mut code,
+            &mut body_rng,
+            &space,
+            setup_at[k + 1],
+            lengths[k],
+        );
         place(&mut image, &code);
     }
     for (va, pa) in copies {
@@ -900,14 +932,46 @@ pub struct Probe {
 
 /// The probes that the regression file holds.
 pub const PROBES: &[Probe] = &[
-    Probe { privilege: 3, counters: true, writes: false },
-    Probe { privilege: 1, counters: true, writes: false },
-    Probe { privilege: 1, counters: false, writes: false },
-    Probe { privilege: 0, counters: true, writes: false },
-    Probe { privilege: 0, counters: false, writes: false },
-    Probe { privilege: 3, counters: true, writes: true },
-    Probe { privilege: 1, counters: true, writes: true },
-    Probe { privilege: 0, counters: true, writes: true },
+    Probe {
+        privilege: 3,
+        counters: true,
+        writes: false,
+    },
+    Probe {
+        privilege: 1,
+        counters: true,
+        writes: false,
+    },
+    Probe {
+        privilege: 1,
+        counters: false,
+        writes: false,
+    },
+    Probe {
+        privilege: 0,
+        counters: true,
+        writes: false,
+    },
+    Probe {
+        privilege: 0,
+        counters: false,
+        writes: false,
+    },
+    Probe {
+        privilege: 3,
+        counters: true,
+        writes: true,
+    },
+    Probe {
+        privilege: 1,
+        counters: true,
+        writes: true,
+    },
+    Probe {
+        privilege: 0,
+        counters: true,
+        writes: true,
+    },
 ];
 
 /// The size of a probe's image.
@@ -977,9 +1041,10 @@ pub fn probe(probe: Probe) -> (Memory, State, u64) {
     }
     // FS Initial, and MPP at the probe's privilege, which every trap sets
     // again; `mtvec` at the handler; PMP open to S and U.
-    initial
-        .csrs
-        .insert(0x300, crate::state::MSTATUS_RESET | 1 << 13 | u64::from(probe.privilege) << 11);
+    initial.csrs.insert(
+        0x300,
+        crate::state::MSTATUS_RESET | 1 << 13 | u64::from(probe.privilege) << 11,
+    );
     initial.csrs.insert(0x305, BASE + PROBE_HANDLER);
     initial.csrs.insert(0x3a2, 0x1f << 56);
     initial.csrs.insert(0x3bf, (1 << 54) - 1);

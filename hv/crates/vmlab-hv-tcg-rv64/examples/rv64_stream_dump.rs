@@ -1,7 +1,7 @@
 //! Print the instructions of a privileged stream around an address: a tool
 //! for a stream that the lockstep reports (`--seed`, `--items`, `--at`).
-use vmlab_hv_tcg_rv64::decode::decode;
 use vmlab_hv_lockstep::StepCpu;
+use vmlab_hv_tcg_rv64::decode::decode;
 use vmlab_hv_tcg_rv64::oracle::Rv64;
 use vmlab_hv_tcg_rv64::oracle::privileged::stream;
 
@@ -23,7 +23,12 @@ fn main() {
             if w.address <= at + 8 && at < w.address + w.bytes.len() as u64 {
                 println!(
                     "step {step}: pc {:#x} {:?} mstatus {:#x} satp {:#x} writes {:#x} {:x?}",
-                    before.pc, before.privilege, before.mstatus, before.csr.satp, w.address, w.bytes
+                    before.pc,
+                    before.privilege,
+                    before.mstatus,
+                    before.csr.satp,
+                    w.address,
+                    w.bytes
                 );
             }
         }
@@ -35,7 +40,16 @@ fn main() {
         let low = u16::from_le_bytes([bytes[i], bytes[i + 1]]);
         let high = u16::from_le_bytes([bytes[i + 2], bytes[i + 3]]);
         let insn = decode(low, high);
-        println!("{pc:#x}: {:08x} {:?} rd={} rs1={} rs2={} imm={} extra={:#x}", u32::from(low) | u32::from(high) << 16, insn.mnemonic, insn.rd, insn.rs1, insn.rs2, insn.imm, insn.extra);
+        println!(
+            "{pc:#x}: {:08x} {:?} rd={} rs1={} rs2={} imm={} extra={:#x}",
+            u32::from(low) | u32::from(high) << 16,
+            insn.mnemonic,
+            insn.rd,
+            insn.rs1,
+            insn.rs2,
+            insn.imm,
+            insn.extra
+        );
         pc += u64::from(insn.len);
     }
 }

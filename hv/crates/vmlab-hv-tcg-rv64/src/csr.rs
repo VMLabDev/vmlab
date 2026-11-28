@@ -457,8 +457,8 @@ pub fn write(state: &mut State, csr: u16, value: u64) -> Written {
         FRM => state.fcsr = (state.fcsr & 0x1f) | (value & 7) << 5,
         FCSR => state.fcsr = value & 0xff,
         SSTATUS => {
-            let lifted = (state.mstatus & !mstatus::SSTATUS_WRITABLE)
-                | (value & mstatus::SSTATUS_WRITABLE);
+            let lifted =
+                (state.mstatus & !mstatus::SSTATUS_WRITABLE) | (value & mstatus::SSTATUS_WRITABLE);
             state.mstatus = legalize_mstatus(state.mstatus, lifted);
         }
         SIE => {
