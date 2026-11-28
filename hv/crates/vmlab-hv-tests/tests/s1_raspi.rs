@@ -328,7 +328,7 @@ fn serial_text(path: &std::path::Path) -> String {
 /// The 64 hex digits that follow `tag` in `log`, from its last occurrence
 /// that has them (the echo of a typed command line has the tag too).
 fn tagged_sha256(log: &str, tag: &str) -> Option<String> {
-    log.match_indices(tag).rev().find_map(|(at, _)| {
+    log.rmatch_indices(tag).find_map(|(at, _)| {
         let digits = log.get(at + tag.len()..at + tag.len() + 64)?;
         digits
             .bytes()
