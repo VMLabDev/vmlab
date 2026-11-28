@@ -62,6 +62,8 @@ const RAM_MIB: u32 = 64;
 const PRELUDE: u64 = RAM_BASE + 0x100_0000;
 const IMAGE: u64 = RAM_BASE + 0x200_0000;
 const STACK: u64 = RAM_BASE + 0x300_0000;
+/// The bytes from `IMAGE` that a stream can fill.
+const IMAGE_AREA: usize = 0x1_0000;
 const GICD: u64 = 0x0800_0000;
 const GICR: u64 = 0x080a_0000;
 const SGI_FRAME: u64 = 0x1_0000;
@@ -424,6 +426,9 @@ fn main() -> Result<(), Failure> {
                 }
                 follower.leader =
                     Leader::start_options(&qemu, &plugin, &directory, RAM_MIB, &options)?;
+                // The new QEMU has none of the words that the rounds left
+                // behind their images: clear them on both sides.
+                follower.load_memory(IMAGE, &vec![0; IMAGE_AREA])?;
                 continue;
             }
         };
