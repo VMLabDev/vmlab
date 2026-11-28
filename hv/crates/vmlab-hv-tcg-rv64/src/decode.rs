@@ -516,7 +516,7 @@ pub fn decode32(word: u32) -> Instruction {
             }
         }
         // MADD, MSUB, NMSUB, NMADD
-        0b10000 | 0b10001 | 0b10010 | 0b10011 => fused(word, &mut out),
+        0b10000..=0b10011 => fused(word, &mut out),
         // OP-FP
         0b10100 => op_fp(word, &mut out),
         _ => Illegal,

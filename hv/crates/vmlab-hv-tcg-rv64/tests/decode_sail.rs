@@ -44,7 +44,7 @@ pub fn fixed_set() -> Vec<u32> {
             words.push(template | field);
         }
         for _ in 0..4 {
-            words.push(template | (rng.next() as u32 & OPERANDS));
+            words.push(template | (rng.next_u64() as u32 & OPERANDS));
         }
     }
     for opcode in 0..32u32 {
@@ -56,7 +56,7 @@ pub fn fixed_set() -> Vec<u32> {
         }
     }
     for _ in 0..1000 {
-        words.push(rng.next() as u32 | 3);
+        words.push(rng.next_u64() as u32 | 3);
     }
     words.sort();
     words.dedup();

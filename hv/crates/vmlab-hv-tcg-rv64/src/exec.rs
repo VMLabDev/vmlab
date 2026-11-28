@@ -272,7 +272,7 @@ const GRANULE: u64 = 16;
 fn store<M: Memory>(memory: &mut M, address: u64, value: &[u8]) -> bool {
     let len = value.len() as u64;
     let crosses = address / GRANULE != (address + len - 1) / GRANULE;
-    if address % len == 0 || !crosses {
+    if address.is_multiple_of(len) || !crosses {
         return memory.write(address, value).is_ok();
     }
     let piece = 1usize << address.trailing_zeros().min(len.trailing_zeros());

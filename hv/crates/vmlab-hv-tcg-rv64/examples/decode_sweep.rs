@@ -46,7 +46,7 @@ fn main() {
                     }))
                 } else {
                     let share = count / threads + u64::from(thread < count % threads);
-                    Box::new((0..share).map(move |_| rng.next() as u32 | 3))
+                    Box::new((0..share).map(move |_| rng.next_u64() as u32 | 3))
                 };
                 for word in words {
                     let value = sail.decode(word);

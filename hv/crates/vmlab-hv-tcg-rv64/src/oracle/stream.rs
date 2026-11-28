@@ -33,7 +33,7 @@ impl Rng {
         Self(seed)
     }
 
-    pub fn next(&mut self) -> u64 {
+    pub fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -42,7 +42,7 @@ impl Rng {
     }
 
     pub fn below(&mut self, n: u64) -> u64 {
-        self.next() % n
+        self.next_u64() % n
     }
 
     pub fn pick<T: Copy>(&mut self, items: &[T]) -> T {
@@ -74,7 +74,7 @@ pub const BOUNDARY: &[u64] = &[
 /// A register value: a boundary value most of the time, else random.
 pub fn value(rng: &mut Rng) -> u64 {
     if rng.below(3) == 0 {
-        rng.next()
+        rng.next_u64()
     } else {
         rng.pick(BOUNDARY)
     }
@@ -279,7 +279,7 @@ const COMPRESSED: &[Mnemonic] = &[
 fn compressed_integer(rng: &mut Rng) -> u16 {
     let want = rng.pick(COMPRESSED);
     loop {
-        let word = rng.next() as u16;
+        let word = rng.next_u64() as u16;
         if word & 3 == 3 {
             continue;
         }
