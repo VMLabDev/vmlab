@@ -530,9 +530,12 @@ fn the_text_console_of_the_raspberry_pi_os_kernel_shows_what_it_printed() {
     // The last lines of the log, as the console shows them. A new
     // connection starts with the whole screen: one is made for each look,
     // as the stream sends nothing once the screen stops changing.
+    // `tesseract` reads the "VFS" of the panic line as "ufs" in the 8 x 16
+    // font: the words after it are compared.
     let expected = [
-        words_of(ROOT_PANIC),
         words_of("Kernel panic - not syncing"),
+        words_of("Unable to mount root fs on unknown-block(0,0)"),
+        words_of("end Kernel panic"),
     ];
     let mut last = String::new();
     let shown = loop {
