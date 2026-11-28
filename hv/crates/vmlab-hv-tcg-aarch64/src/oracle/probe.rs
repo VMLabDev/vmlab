@@ -59,12 +59,7 @@ impl Bench {
 
     /// As `new`, with the rows of `resets` put to these values after the
     /// reset: the values that a leader's machine gives (`lead.rs`).
-    pub fn with(
-        model: &'static CpuModel,
-        resets: &[(&str, u64)],
-        el0: bool,
-        fp: bool,
-    ) -> Self {
+    pub fn with(model: &'static CpuModel, resets: &[(&str, u64)], el0: bool, fp: bool) -> Self {
         let mut state = State::reset_as(BASE, model);
         for (name, value) in resets {
             state.system.regs[sysreg::index(name)] = *value;

@@ -264,7 +264,9 @@ impl Generator {
     /// leader does not act on a bit that our CPU does not have (T4). X17
     /// holds the mask: the handlers of the vector table use it too.
     fn write(&self, words: &mut Vec<u32>, encoding: u16, rt: u32) {
-        if let Some((mask, fixed)) = sysreg::find(encoding).and_then(|row| self.lead.write_mask(row)) {
+        if let Some((mask, fixed)) =
+            sysreg::find(encoding).and_then(|row| self.lead.write_mask(row))
+        {
             words.extend(asm::load(17, mask));
             words.push(asm::and(rt, rt, 17));
             if fixed != 0 {

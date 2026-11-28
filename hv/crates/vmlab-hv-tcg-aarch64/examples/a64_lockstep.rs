@@ -74,8 +74,8 @@ use vmlab_hv_tcg_aarch64::lift::{
     LOAD_STORE_FORMATS, REGISTER_FORMATS, SIMD_FORMATS,
 };
 use vmlab_hv_tcg_aarch64::oracle::corpus::Entry;
-use vmlab_hv_tcg_aarch64::oracle::lead::Lead;
 use vmlab_hv_tcg_aarch64::oracle::follow::{End, Follower, Outcome, Round, Verified};
+use vmlab_hv_tcg_aarch64::oracle::lead::Lead;
 use vmlab_hv_tcg_aarch64::oracle::leader::{Leader, Options, RAM_BASE};
 use vmlab_hv_tcg_aarch64::oracle::stream::{Generator, Rng, executed_encodings, records_of};
 use vmlab_hv_tcg_aarch64::oracle::system::{
@@ -408,7 +408,9 @@ impl Counts {
             End::Unfollowed(why) => format!("not followed: {why}"),
             End::UnliftedException(record) => format!("exception at {} (no lifter)", record.name()),
             End::Unlifted(record) => format!("QEMU ran {} (no lifter)", record.name()),
-            End::Outside => "undefined on our side only, a feature outside the model (T3)".to_string(),
+            End::Outside => {
+                "undefined on our side only, a feature outside the model (T3)".to_string()
+            }
         };
         *self.ends.entry(name).or_default() += 1;
         self.rounds += 1;
@@ -544,7 +546,9 @@ fn main() -> Result<(), Failure> {
         }
     }
     if lead != Lead::CortexA53 && corpus_out.is_some() {
-        return Err("a corpus replays as QEMU's cortex-a53: no --corpus-out with another leader".into());
+        return Err(
+            "a corpus replays as QEMU's cortex-a53: no --corpus-out with another leader".into(),
+        );
     }
     let plugin = plugin.ok_or("give --plugin <a64lock.so>")?;
     let directory = directory.ok_or("give --dir <scratch directory>")?;
@@ -1002,7 +1006,13 @@ fn main() -> Result<(), Failure> {
             jit.tlb_flushes
         );
     }
-    finish(&run.counts, &run.follower.outside, &formats, corpus_out.as_deref(), &header)
+    finish(
+        &run.counts,
+        &run.follower.outside,
+        &formats,
+        corpus_out.as_deref(),
+        &header,
+    )
 }
 
 /// The mask of T4 and the registers of T5 against a leader that is a later
@@ -1458,5 +1468,11 @@ fn memory_rounds(
         "stores of several parts that failed after a different count of parts on the two sides: {}",
         run.follower.partial_stores
     );
-    finish(&run.counts, &run.follower.outside, formats, corpus_out, header)
+    finish(
+        &run.counts,
+        &run.follower.outside,
+        formats,
+        corpus_out,
+        header,
+    )
 }

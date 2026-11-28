@@ -138,8 +138,8 @@ impl Lead {
             return None;
         }
         let name = ROWS[row].name;
-        let mut mask = probe::model_mask(row)
-            .or_else(|| (name == "SPSR_EL1").then_some(u64::MAX))?;
+        let mut mask =
+            probe::model_mask(row).or_else(|| (name == "SPSR_EL1").then_some(u64::MAX))?;
         if let Some((_, meaning)) = MEANING.iter().find(|(named, _)| *named == name) {
             mask &= meaning;
         }
@@ -327,11 +327,18 @@ mod tests {
         for (name, value) in sysreg::QEMU_NEOVERSE_N1.resets {
             let row = &ROWS[sysreg::index(name)];
             assert_ne!(row.reset, *value, "{name}");
-            assert_eq!(probe[&row.encoding].1["el1r"], format!("{value:x}"), "{name}");
+            assert_eq!(
+                probe[&row.encoding].1["el1r"],
+                format!("{value:x}"),
+                "{name}"
+            );
         }
         // R1: LSE, RDM, DotProd and FP16 in the ID registers of the leader.
         let isar0 = 0x1000_1021_1120u64;
-        assert_eq!(((isar0 >> 20) & 15, (isar0 >> 28) & 15, (isar0 >> 44) & 15), (2, 1, 1));
+        assert_eq!(
+            ((isar0 >> 20) & 15, (isar0 >> 28) & 15, (isar0 >> 44) & 15),
+            (2, 1, 1)
+        );
         let pfr0 = 0x1100_0000_1011_0012u64;
         assert_eq!(((pfr0 >> 16) & 15, (pfr0 >> 20) & 15), (1, 1));
         assert_eq!(probe[&0xc030].1["el1r"], format!("{isar0:x}"));
@@ -349,11 +356,11 @@ mod tests {
             // SPAN, EIS and EOS keep the value of our reset: one.
             let (mask, fixed) = lead.write_mask(row("SCTLR_EL1")).unwrap();
             assert_eq!(mask, 0x070d_d3bf);
-            assert_eq!(fixed & (1 << 23 | 1 << 22 | 1 << 11), 1 << 23 | 1 << 22 | 1 << 11);
             assert_eq!(
-                lead.write_mask(row("FPCR")),
-                Some((sysreg::FPCR_MASK, 0))
+                fixed & (1 << 23 | 1 << 22 | 1 << 11),
+                1 << 23 | 1 << 22 | 1 << 11
             );
+            assert_eq!(lead.write_mask(row("FPCR")), Some((sysreg::FPCR_MASK, 0)));
             assert_eq!(lead.write_mask(row("SPSR_EL1")), Some((0xf030_03df, 0)));
             // A register that the model stores whole is not masked.
             assert_eq!(lead.write_mask(row("TPIDR_EL1")), None);
