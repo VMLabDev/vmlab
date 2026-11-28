@@ -692,7 +692,7 @@ fn a_virt_guest_sees_a_usb_device_on_the_passthrough_xhci() {
     input[4..8].copy_from_slice(&3u32.to_le_bytes());
     input[0x20..0x24].copy_from_slice(&((speed as u32) << 20 | 1 << 27).to_le_bytes());
     input[0x24..0x28].copy_from_slice(&((tablet_port as u32) << 16).to_le_bytes());
-    input[0x44..0x48].copy_from_slice(&(3 << 1 | 4 << 3 | 64 << 16u32).to_le_bytes());
+    input[0x44..0x48].copy_from_slice(&(3u32 << 1 | 4 << 3 | 64 << 16).to_le_bytes());
     input[0x48..0x50].copy_from_slice(&(X_EP0 | 1).to_le_bytes());
     guest.write(X_INPUT, &input);
     let (_, status, _) = xhci.command(&mut guest, 11, X_INPUT, slot << 24);
