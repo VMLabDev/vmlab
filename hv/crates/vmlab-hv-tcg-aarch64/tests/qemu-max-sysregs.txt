@@ -1,0 +1,367 @@
+# What QEMU's max,sve=off,sme=off,pauth=off on virt answers to MRS and MSR of each register encoding after
+# its reset: el1r and el0r are the value read at EL1 and EL0, el1w and el0w whether a
+# write of that value (or of zero where no read works) runs. u: the Undefined Instruction
+# exception (ESR 0x02000000). t<esr>: another exception. fp: el1r with CPACR_EL1.FPEN
+# set, where it differs. ones and zeros: the value read back after a write of all ones
+# and of zero at EL1. An encoding that is not listed is u in all four. time: a
+# count, which is another one at every read. probe: an exception register that
+# the probe itself had written by then.
+# Made by `just tcg-a64-sysprobe` (examples/a64_sysprobe.rs).
+8002 OSDTRRX_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=0 zeros=0
+8004 DBGBVR0_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+8005 DBGBCR0_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+8006 DBGWVR0_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=fffffffffffffffc zeros=0
+8007 DBGWCR0_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+800c DBGBVR1_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+800d DBGBCR1_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+800e DBGWVR1_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=fffffffffffffffc zeros=0
+800f DBGWCR1_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+8010 MDCCINT_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=0 zeros=0
+8012 MDSCR_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+8014 DBGBVR2_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+8015 DBGBCR2_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+8016 DBGWVR2_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=fffffffffffffffc zeros=0
+8017 DBGWCR2_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+801a OSDTRTX_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=0 zeros=0
+801c DBGBVR3_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+801d DBGBCR3_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+801e DBGWVR3_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=fffffffffffffffc zeros=0
+801f DBGWCR3_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+8024 DBGBVR4_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+8025 DBGBCR4_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+802c DBGBVR5_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+802d DBGBCR5_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+8032 OSECCR_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=0 zeros=0
+8080 MDRAR_EL1 el1r=0 el1w=u el0r=u el0w=u
+8084 OSLAR_EL1 el1r=u el1w=ok el0r=u el0w=u
+808c OSLSR_EL1 el1r=a el1w=u el0r=u el0w=u
+809c OSDLR_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=1 zeros=0
+83c6 DBGCLAIMSET_EL1 el1r=ff el1w=ok el0r=u el0w=u ones=ff zeros=ff
+83ce DBGCLAIMCLR_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=0 zeros=0
+9808 MDCCSR_EL0 el1r=0 el1w=u el0r=0 el0w=u
+9820 DBGDTR_EL0 el1r=0 el1w=ok el0r=0 el0w=ok
+9828 DBGDTRRX_EL0/DBGDTRTX_EL0 el1r=0 el1w=ok el0r=0 el0w=ok
+c000 MIDR_EL1 el1r=f0510 el1w=u el0r=t62300001 el0w=u
+c001 S3_0_C0_C0_1 el1r=t62320001 el1w=u el0r=t62320001 el0w=u
+c002 S3_0_C0_C0_2 el1r=t62340001 el1w=u el0r=t62340001 el0w=u
+c003 S3_0_C0_C0_3 el1r=t62360001 el1w=u el0r=t62360001 el0w=u
+c004 MPUIR_EL1 el1r=t62380001 el1w=u el0r=t62380001 el0w=u
+c005 MPIDR_EL1 el1r=80000000 el1w=u el0r=t623a0001 el0w=u
+c006 REVIDR_EL1 el1r=0 el1w=u el0r=t623c0001 el0w=u
+c007 S3_0_C0_C0_7 el1r=t623e0001 el1w=u el0r=t623e0001 el0w=u
+c008 ID_PFR0_EL1 el1r=11020131 el1w=u el0r=t62300003 el0w=u
+c009 ID_PFR1_EL1 el1r=10001 el1w=u el0r=t62320003 el0w=u
+c00a ID_DFR0_EL1 el1r=600000a el1w=u el0r=t62340003 el0w=u
+c00b ID_AFR0_EL1 el1r=0 el1w=u el0r=t62360003 el0w=u
+c00c ID_MMFR0_EL1 el1r=10101105 el1w=u el0r=t62380003 el0w=u
+c00d ID_MMFR1_EL1 el1r=40000000 el1w=u el0r=t623a0003 el0w=u
+c00e ID_MMFR2_EL1 el1r=1260000 el1w=u el0r=t623c0003 el0w=u
+c00f ID_MMFR3_EL1 el1r=2122211 el1w=u el0r=t623e0003 el0w=u
+c010 ID_ISAR0_EL1 el1r=2101110 el1w=u el0r=t62300005 el0w=u
+c011 ID_ISAR1_EL1 el1r=13112111 el1w=u el0r=t62320005 el0w=u
+c012 ID_ISAR2_EL1 el1r=21232042 el1w=u el0r=t62340005 el0w=u
+c013 ID_ISAR3_EL1 el1r=1112131 el1w=u el0r=t62360005 el0w=u
+c014 ID_ISAR4_EL1 el1r=11142 el1w=u el0r=t62380005 el0w=u
+c015 ID_ISAR5_EL1 el1r=11011121 el1w=u el0r=t623a0005 el0w=u
+c016 ID_MMFR4_EL1 el1r=20021110 el1w=u el0r=t623c0005 el0w=u
+c017 ID_ISAR6_EL1 el1r=1111111 el1w=u el0r=t623e0005 el0w=u
+c018 MVFR0_EL1 el1r=10110222 el1w=u el0r=t62300007 el0w=u
+c019 MVFR1_EL1 el1r=13211111 el1w=u el0r=t62320007 el0w=u
+c01a MVFR2_EL1 el1r=43 el1w=u el0r=t62340007 el0w=u
+c01b S3_0_C0_C3_3 el1r=0 el1w=u el0r=t62360007 el0w=u
+c01c ID_PFR2_EL1 el1r=11 el1w=u el0r=t62380007 el0w=u
+c01d ID_DFR1_EL1 el1r=10 el1w=u el0r=t623a0007 el0w=u
+c01e ID_MMFR5_EL1 el1r=2 el1w=u el0r=t623c0007 el0w=u
+c01f S3_0_C0_C3_7 el1r=0 el1w=u el0r=t623e0007 el0w=u
+c020 ID_AA64PFR0_EL1 el1r=1301001020110022 el1w=u el0r=t62300009 el0w=u
+c021 ID_AA64PFR1_EL1 el1r=10101010000121 el1w=u el0r=t62320009 el0w=u
+c022 ID_AA64PFR2_EL1 el1r=100000111 el1w=u el0r=t62340009 el0w=u
+c023 S3_0_C0_C4_3 el1r=0 el1w=u el0r=t62360009 el0w=u
+c024 ID_AA64ZFR0_EL1 el1r=0 el1w=u el0r=t62380009 el0w=u
+c025 ID_AA64SMFR0_EL1 el1r=0 el1w=u el0r=t623a0009 el0w=u
+c026 S3_0_C0_C4_6 el1r=0 el1w=u el0r=t623c0009 el0w=u
+c027 ID_AA64FPFR0_EL1 el1r=fc000003 el1w=u el0r=t623e0009 el0w=u
+c028 ID_AA64DFR0_EL1 el1r=100000001030560a el1w=u el0r=t6230000b el0w=u
+c029 ID_AA64DFR1_EL1 el1r=0 el1w=u el0r=t6232000b el0w=u
+c02a ID_AA64DFR2_EL1 el1r=0 el1w=u el0r=t6234000b el0w=u
+c02b S3_0_C0_C5_3 el1r=0 el1w=u el0r=t6236000b el0w=u
+c02c ID_AA64AFR0_EL1 el1r=0 el1w=u el0r=t6238000b el0w=u
+c02d ID_AA64AFR1_EL1 el1r=0 el1w=u el0r=t623a000b el0w=u
+c02e S3_0_C0_C5_6 el1r=0 el1w=u el0r=t623c000b el0w=u
+c02f S3_0_C0_C5_7 el1r=0 el1w=u el0r=t623e000b el0w=u
+c030 ID_AA64ISAR0_EL1 el1r=1221111110312120 el1w=u el0r=t6230000d el0w=u
+c031 ID_AA64ISAR1_EL1 el1r=111211100211002 el1w=u el0r=t6232000d el0w=u
+c032 ID_AA64ISAR2_EL1 el1r=1120000000110012 el1w=u el0r=t6234000d el0w=u
+c033 ID_AA64ISAR3_EL1 el1r=10000010 el1w=u el0r=t6236000d el0w=u
+c034 S3_0_C0_C6_4 el1r=0 el1w=u el0r=t6238000d el0w=u
+c035 S3_0_C0_C6_5 el1r=0 el1w=u el0r=t623a000d el0w=u
+c036 S3_0_C0_C6_6 el1r=0 el1w=u el0r=t623c000d el0w=u
+c037 S3_0_C0_C6_7 el1r=0 el1w=u el0r=t623e000d el0w=u
+c038 ID_AA64MMFR0_EL1 el1r=2100032310201126 el1w=u el0r=t6230000f el0w=u
+c039 ID_AA64MMFR1_EL1 el1r=110112010312122 el1w=u el0r=t6232000f el0w=u
+c03a ID_AA64MMFR2_EL1 el1r=1221011112011011 el1w=u el0r=t6234000f el0w=u
+c03b ID_AA64MMFR3_EL1 el1r=1000000011001111 el1w=u el0r=t6236000f el0w=u
+c03c ID_AA64MMFR4_EL1 el1r=100 el1w=u el0r=t6238000f el0w=u
+c03d S3_0_C0_C7_5 el1r=0 el1w=u el0r=t623a000f el0w=u
+c03e S3_0_C0_C7_6 el1r=0 el1w=u el0r=t623c000f el0w=u
+c03f S3_0_C0_C7_7 el1r=0 el1w=u el0r=t623e000f el0w=u
+c080 SCTLR_EL1 el1r=c50838 el1w=ok el0r=u el0w=u ones=f3fff01ffffffffe zeros=0
+c081 ACTLR_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=0 zeros=0
+c082 CPACR_EL1 el1r=0 el1w=ok el0r=u el0w=u fp=300000 fpw=ok ones=ffffffffffffffff zeros=0
+c083 SCTLR2_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=0 zeros=0
+c100 TTBR0_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c101 TTBR1_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c102 TCR_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c103 TCR2_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=70012 zeros=0
+c128 GCSCR_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c129 GCSPR_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=fffffffffffffff8 zeros=0
+c12a GCSCRE0_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c200 SPSR_EL1 el1r=probe el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c201 ELR_EL1 el1r=probe el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c208 SP_EL0 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c210 SPSel el1r=1 el1w=ok el0r=u el0w=u ones=1 zeros=0
+c212 CurrentEL el1r=4 el1w=u el0r=u el0w=u
+c213 PAN el1r=0 el1w=ok el0r=u el0w=u ones=400000 zeros=0
+c214 UAO el1r=0 el1w=ok el0r=u el0w=u ones=800000 zeros=0
+c218 ALLINT el1r=0 el1w=ok el0r=u el0w=u ones=2000 zeros=0
+c288 AFSR0_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=0 zeros=0
+c289 AFSR1_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=0 zeros=0
+c290 ESR_EL1 el1r=probe el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c298 ERRIDR_EL1 el1r=0 el1w=u el0r=u el0w=u
+c300 FAR_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c3a0 PAR_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c4f1 PMINTENSET_EL1 el1r=0 el1w=ok el0r=u el0w=u
+c4f2 PMINTENCLR_EL1 el1r=0 el1w=ok el0r=u el0w=u
+c4f6 PMMIR_EL1 el1r=0 el1w=u el0r=u el0w=u
+c510 MAIR_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c511 MAIR2_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c512 PIRE0_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c513 PIR_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c518 AMAIR_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=0 zeros=0
+c519 AMAIR2_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=0 zeros=0
+c520 LORSA_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=0 zeros=0
+c521 LOREA_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=0 zeros=0
+c522 LORN_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=0 zeros=0
+c523 LORC_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=0 zeros=0
+c527 LORID_EL1 el1r=0 el1w=u el0r=u el0w=u
+c600 VBAR_EL1 el1r=probe el1w=ok el0r=u el0w=u ones=ffffffffffffffe0 zeros=0
+c601 RVBAR_EL1 el1r=0 el1w=u el0r=u el0w=u
+c602 RMR_EL1 el1r=1 el1w=ok el0r=u el0w=u
+c608 ISR_EL1 el1r=0 el1w=u el0r=u el0w=u
+c609 DISR_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c681 CONTEXTIDR_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c684 TPIDR_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c687 SCXTNUM_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c708 CNTKCTL_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=ffffffffffffffff zeros=0
+c800 CCSIDR_EL1 el1r=701fe01a el1w=u el0r=t62304001 el0w=u
+c801 CLIDR_EL1 el1r=123 el1w=u el0r=t62324001 el0w=u
+c802 CCSIDR2_EL1 el1r=t62344001 el1w=u el0r=t62344001 el0w=u
+c803 S3_1_C0_C0_3 el1r=t62364001 el1w=u el0r=t62364001 el0w=u
+c804 GMID_EL1 el1r=t62384001 el1w=u el0r=t62384001 el0w=u
+c805 S3_1_C0_C0_5 el1r=t623a4001 el1w=u el0r=t623a4001 el0w=u
+c806 SMIDR_EL1 el1r=t623c4001 el1w=u el0r=t623c4001 el0w=u
+c807 AIDR_EL1 el1r=0 el1w=u el0r=t623e4001 el0w=u
+c808 S3_1_C0_C1_0 el1r=t62304003 el1w=u el0r=t62304003 el0w=u
+c809 S3_1_C0_C1_1 el1r=t62324003 el1w=u el0r=t62324003 el0w=u
+c80a S3_1_C0_C1_2 el1r=t62344003 el1w=u el0r=t62344003 el0w=u
+c80b S3_1_C0_C1_3 el1r=t62364003 el1w=u el0r=t62364003 el0w=u
+c80c S3_1_C0_C1_4 el1r=t62384003 el1w=u el0r=t62384003 el0w=u
+c80d S3_1_C0_C1_5 el1r=t623a4003 el1w=u el0r=t623a4003 el0w=u
+c80e S3_1_C0_C1_6 el1r=t623c4003 el1w=u el0r=t623c4003 el0w=u
+c80f S3_1_C0_C1_7 el1r=t623e4003 el1w=u el0r=t623e4003 el0w=u
+c810 S3_1_C0_C2_0 el1r=t62304005 el1w=u el0r=t62304005 el0w=u
+c811 S3_1_C0_C2_1 el1r=t62324005 el1w=u el0r=t62324005 el0w=u
+c812 S3_1_C0_C2_2 el1r=t62344005 el1w=u el0r=t62344005 el0w=u
+c813 S3_1_C0_C2_3 el1r=t62364005 el1w=u el0r=t62364005 el0w=u
+c814 S3_1_C0_C2_4 el1r=t62384005 el1w=u el0r=t62384005 el0w=u
+c815 S3_1_C0_C2_5 el1r=t623a4005 el1w=u el0r=t623a4005 el0w=u
+c816 S3_1_C0_C2_6 el1r=t623c4005 el1w=u el0r=t623c4005 el0w=u
+c817 S3_1_C0_C2_7 el1r=t623e4005 el1w=u el0r=t623e4005 el0w=u
+c818 S3_1_C0_C3_0 el1r=t62304007 el1w=u el0r=t62304007 el0w=u
+c819 S3_1_C0_C3_1 el1r=t62324007 el1w=u el0r=t62324007 el0w=u
+c81a S3_1_C0_C3_2 el1r=t62344007 el1w=u el0r=t62344007 el0w=u
+c81b S3_1_C0_C3_3 el1r=t62364007 el1w=u el0r=t62364007 el0w=u
+c81c S3_1_C0_C3_4 el1r=t62384007 el1w=u el0r=t62384007 el0w=u
+c81d S3_1_C0_C3_5 el1r=t623a4007 el1w=u el0r=t623a4007 el0w=u
+c81e S3_1_C0_C3_6 el1r=t623c4007 el1w=u el0r=t623c4007 el0w=u
+c81f S3_1_C0_C3_7 el1r=t623e4007 el1w=u el0r=t623e4007 el0w=u
+c820 S3_1_C0_C4_0 el1r=t62304009 el1w=u el0r=t62304009 el0w=u
+c821 S3_1_C0_C4_1 el1r=t62324009 el1w=u el0r=t62324009 el0w=u
+c822 S3_1_C0_C4_2 el1r=t62344009 el1w=u el0r=t62344009 el0w=u
+c823 S3_1_C0_C4_3 el1r=t62364009 el1w=u el0r=t62364009 el0w=u
+c824 S3_1_C0_C4_4 el1r=t62384009 el1w=u el0r=t62384009 el0w=u
+c825 S3_1_C0_C4_5 el1r=t623a4009 el1w=u el0r=t623a4009 el0w=u
+c826 S3_1_C0_C4_6 el1r=t623c4009 el1w=u el0r=t623c4009 el0w=u
+c827 S3_1_C0_C4_7 el1r=t623e4009 el1w=u el0r=t623e4009 el0w=u
+c828 S3_1_C0_C5_0 el1r=t6230400b el1w=u el0r=t6230400b el0w=u
+c829 S3_1_C0_C5_1 el1r=t6232400b el1w=u el0r=t6232400b el0w=u
+c82a S3_1_C0_C5_2 el1r=t6234400b el1w=u el0r=t6234400b el0w=u
+c82b S3_1_C0_C5_3 el1r=t6236400b el1w=u el0r=t6236400b el0w=u
+c82c S3_1_C0_C5_4 el1r=t6238400b el1w=u el0r=t6238400b el0w=u
+c82d S3_1_C0_C5_5 el1r=t623a400b el1w=u el0r=t623a400b el0w=u
+c82e S3_1_C0_C5_6 el1r=t623c400b el1w=u el0r=t623c400b el0w=u
+c82f S3_1_C0_C5_7 el1r=t623e400b el1w=u el0r=t623e400b el0w=u
+c830 S3_1_C0_C6_0 el1r=t6230400d el1w=u el0r=t6230400d el0w=u
+c831 S3_1_C0_C6_1 el1r=t6232400d el1w=u el0r=t6232400d el0w=u
+c832 S3_1_C0_C6_2 el1r=t6234400d el1w=u el0r=t6234400d el0w=u
+c833 S3_1_C0_C6_3 el1r=t6236400d el1w=u el0r=t6236400d el0w=u
+c834 S3_1_C0_C6_4 el1r=t6238400d el1w=u el0r=t6238400d el0w=u
+c835 S3_1_C0_C6_5 el1r=t623a400d el1w=u el0r=t623a400d el0w=u
+c836 S3_1_C0_C6_6 el1r=t623c400d el1w=u el0r=t623c400d el0w=u
+c837 S3_1_C0_C6_7 el1r=t623e400d el1w=u el0r=t623e400d el0w=u
+c838 S3_1_C0_C7_0 el1r=t6230400f el1w=u el0r=t6230400f el0w=u
+c839 S3_1_C0_C7_1 el1r=t6232400f el1w=u el0r=t6232400f el0w=u
+c83a S3_1_C0_C7_2 el1r=t6234400f el1w=u el0r=t6234400f el0w=u
+c83b S3_1_C0_C7_3 el1r=t6236400f el1w=u el0r=t6236400f el0w=u
+c83c S3_1_C0_C7_4 el1r=t6238400f el1w=u el0r=t6238400f el0w=u
+c83d S3_1_C0_C7_5 el1r=t623a400f el1w=u el0r=t623a400f el0w=u
+c83e S3_1_C0_C7_6 el1r=t623c400f el1w=u el0r=t623c400f el0w=u
+c83f S3_1_C0_C7_7 el1r=t623e400f el1w=u el0r=t623e400f el0w=u
+cd82 S3_1_C11_C0_2 el1r=0 el1w=ok el0r=u el0w=u
+cd83 S3_1_C11_C0_3 el1r=0 el1w=ok el0r=u el0w=u
+cf80 S3_1_C15_C0_0 el1r=0 el1w=ok el0r=u el0w=u
+cf90 S3_1_C15_C2_0 el1r=0 el1w=ok el0r=u el0w=u
+cf91 S3_1_C15_C2_1 el1r=0 el1w=ok el0r=u el0w=u
+cf92 S3_1_C15_C2_2 el1r=0 el1w=ok el0r=u el0w=u
+cf93 S3_1_C15_C2_3 el1r=0 el1w=ok el0r=u el0w=u
+cf98 S3_1_C15_C3_0 el1r=8000000 el1w=u el0r=u el0w=u
+d000 CSSELR_EL1 el1r=0 el1w=ok el0r=u el0w=u ones=f zeros=0
+d800 S3_3_C0_C0_0 el1r=t6230c001 el1w=u el0r=t6230c001 el0w=u
+d801 CTR_EL0 el1r=b444c004 el1w=u el0r=t6232c001 el0w=u
+d802 S3_3_C0_C0_2 el1r=t6234c001 el1w=u el0r=t6234c001 el0w=u
+d803 S3_3_C0_C0_3 el1r=t6236c001 el1w=u el0r=t6236c001 el0w=u
+d804 S3_3_C0_C0_4 el1r=t6238c001 el1w=u el0r=t6238c001 el0w=u
+d805 S3_3_C0_C0_5 el1r=t623ac001 el1w=u el0r=t623ac001 el0w=u
+d806 S3_3_C0_C0_6 el1r=t623cc001 el1w=u el0r=t623cc001 el0w=u
+d807 DCZID_EL0 el1r=4 el1w=u el0r=14 el0w=u
+d808 S3_3_C0_C1_0 el1r=t6230c003 el1w=u el0r=t6230c003 el0w=u
+d809 S3_3_C0_C1_1 el1r=t6232c003 el1w=u el0r=t6232c003 el0w=u
+d80a S3_3_C0_C1_2 el1r=t6234c003 el1w=u el0r=t6234c003 el0w=u
+d80b S3_3_C0_C1_3 el1r=t6236c003 el1w=u el0r=t6236c003 el0w=u
+d80c S3_3_C0_C1_4 el1r=t6238c003 el1w=u el0r=t6238c003 el0w=u
+d80d S3_3_C0_C1_5 el1r=t623ac003 el1w=u el0r=t623ac003 el0w=u
+d80e S3_3_C0_C1_6 el1r=t623cc003 el1w=u el0r=t623cc003 el0w=u
+d80f S3_3_C0_C1_7 el1r=t623ec003 el1w=u el0r=t623ec003 el0w=u
+d810 S3_3_C0_C2_0 el1r=t6230c005 el1w=u el0r=t6230c005 el0w=u
+d811 S3_3_C0_C2_1 el1r=t6232c005 el1w=u el0r=t6232c005 el0w=u
+d812 S3_3_C0_C2_2 el1r=t6234c005 el1w=u el0r=t6234c005 el0w=u
+d813 S3_3_C0_C2_3 el1r=t6236c005 el1w=u el0r=t6236c005 el0w=u
+d814 S3_3_C0_C2_4 el1r=t6238c005 el1w=u el0r=t6238c005 el0w=u
+d815 S3_3_C0_C2_5 el1r=t623ac005 el1w=u el0r=t623ac005 el0w=u
+d816 S3_3_C0_C2_6 el1r=t623cc005 el1w=u el0r=t623cc005 el0w=u
+d817 S3_3_C0_C2_7 el1r=t623ec005 el1w=u el0r=t623ec005 el0w=u
+d818 S3_3_C0_C3_0 el1r=t6230c007 el1w=u el0r=t6230c007 el0w=u
+d819 S3_3_C0_C3_1 el1r=t6232c007 el1w=u el0r=t6232c007 el0w=u
+d81a S3_3_C0_C3_2 el1r=t6234c007 el1w=u el0r=t6234c007 el0w=u
+d81b S3_3_C0_C3_3 el1r=t6236c007 el1w=u el0r=t6236c007 el0w=u
+d81c S3_3_C0_C3_4 el1r=t6238c007 el1w=u el0r=t6238c007 el0w=u
+d81d S3_3_C0_C3_5 el1r=t623ac007 el1w=u el0r=t623ac007 el0w=u
+d81e S3_3_C0_C3_6 el1r=t623cc007 el1w=u el0r=t623cc007 el0w=u
+d81f S3_3_C0_C3_7 el1r=t623ec007 el1w=u el0r=t623ec007 el0w=u
+d820 S3_3_C0_C4_0 el1r=t6230c009 el1w=u el0r=t6230c009 el0w=u
+d821 S3_3_C0_C4_1 el1r=t6232c009 el1w=u el0r=t6232c009 el0w=u
+d822 S3_3_C0_C4_2 el1r=t6234c009 el1w=u el0r=t6234c009 el0w=u
+d823 S3_3_C0_C4_3 el1r=t6236c009 el1w=u el0r=t6236c009 el0w=u
+d824 S3_3_C0_C4_4 el1r=t6238c009 el1w=u el0r=t6238c009 el0w=u
+d825 S3_3_C0_C4_5 el1r=t623ac009 el1w=u el0r=t623ac009 el0w=u
+d826 S3_3_C0_C4_6 el1r=t623cc009 el1w=u el0r=t623cc009 el0w=u
+d827 S3_3_C0_C4_7 el1r=t623ec009 el1w=u el0r=t623ec009 el0w=u
+d828 S3_3_C0_C5_0 el1r=t6230c00b el1w=u el0r=t6230c00b el0w=u
+d829 S3_3_C0_C5_1 el1r=t6232c00b el1w=u el0r=t6232c00b el0w=u
+d82a S3_3_C0_C5_2 el1r=t6234c00b el1w=u el0r=t6234c00b el0w=u
+d82b S3_3_C0_C5_3 el1r=t6236c00b el1w=u el0r=t6236c00b el0w=u
+d82c S3_3_C0_C5_4 el1r=t6238c00b el1w=u el0r=t6238c00b el0w=u
+d82d S3_3_C0_C5_5 el1r=t623ac00b el1w=u el0r=t623ac00b el0w=u
+d82e S3_3_C0_C5_6 el1r=t623cc00b el1w=u el0r=t623cc00b el0w=u
+d82f S3_3_C0_C5_7 el1r=t623ec00b el1w=u el0r=t623ec00b el0w=u
+d830 S3_3_C0_C6_0 el1r=t6230c00d el1w=u el0r=t6230c00d el0w=u
+d831 S3_3_C0_C6_1 el1r=t6232c00d el1w=u el0r=t6232c00d el0w=u
+d832 S3_3_C0_C6_2 el1r=t6234c00d el1w=u el0r=t6234c00d el0w=u
+d833 S3_3_C0_C6_3 el1r=t6236c00d el1w=u el0r=t6236c00d el0w=u
+d834 S3_3_C0_C6_4 el1r=t6238c00d el1w=u el0r=t6238c00d el0w=u
+d835 S3_3_C0_C6_5 el1r=t623ac00d el1w=u el0r=t623ac00d el0w=u
+d836 S3_3_C0_C6_6 el1r=t623cc00d el1w=u el0r=t623cc00d el0w=u
+d837 S3_3_C0_C6_7 el1r=t623ec00d el1w=u el0r=t623ec00d el0w=u
+d838 S3_3_C0_C7_0 el1r=t6230c00f el1w=u el0r=t6230c00f el0w=u
+d839 S3_3_C0_C7_1 el1r=t6232c00f el1w=u el0r=t6232c00f el0w=u
+d83a S3_3_C0_C7_2 el1r=t6234c00f el1w=u el0r=t6234c00f el0w=u
+d83b S3_3_C0_C7_3 el1r=t6236c00f el1w=u el0r=t6236c00f el0w=u
+d83c S3_3_C0_C7_4 el1r=t6238c00f el1w=u el0r=t6238c00f el0w=u
+d83d S3_3_C0_C7_5 el1r=t623ac00f el1w=u el0r=t623ac00f el0w=u
+d83e S3_3_C0_C7_6 el1r=t623cc00f el1w=u el0r=t623cc00f el0w=u
+d83f S3_3_C0_C7_7 el1r=t623ec00f el1w=u el0r=t623ec00f el0w=u
+d920 RNDR el1r=75daad69132d6a2a el1w=u el0r=63947f3c88aedca4 el0w=u fp=6cab216447fea949 fpw=u
+d921 RNDRRS el1r=fd60cb8bb47e77a1 el1w=u el0r=c689305b1c8231c3 el0w=u fp=c30aa4ebef436d21 fpw=u
+d929 GCSPR_EL0 el1r=0 el1w=ok el0r=t6232c80b el0w=u ones=fffffffffffffff8 zeros=0
+da10 NZCV el1r=0 el1w=ok el0r=0 el0w=ok ones=f0000000 zeros=0
+da11 DAIF el1r=3c0 el1w=ok el0r=t6232d005 el0w=t6232d004 ones=3c0 zeros=0
+da15 DIT el1r=0 el1w=ok el0r=0 el0w=ok ones=1000000 zeros=0
+da16 SSBS el1r=0 el1w=ok el0r=0 el0w=ok ones=1000 zeros=0
+da17 TCO el1r=0 el1w=ok el0r=0 el0w=ok ones=0 zeros=0
+da20 FPCR el1r=t1fe00000 el1w=t1fe00000 el0r=t1fe00000 el0w=t1fe00000 fp=0 fpw=ok ones=7ff2007 zeros=0
+da21 FPSR el1r=t1fe00000 el1w=t1fe00000 el0r=t1fe00000 el0w=t1fe00000 fp=0 fpw=ok ones=f800009f zeros=0
+da22 FPMR el1r=t1fe00000 el1w=t1fe00000 el0r=t6234d009 el0w=t6234d008 fp=0 fpw=ok ones=ffffffffffffffff zeros=0
+dce0 PMCR_EL0 el1r=41013000 el1w=ok el0r=t6230e419 el0w=t6230e418
+dce1 PMCNTENSET_EL0 el1r=0 el1w=ok el0r=t6232e419 el0w=t6232e418
+dce2 PMCNTENCLR_EL0 el1r=0 el1w=ok el0r=t6234e419 el0w=t6234e418
+dce3 PMOVSCLR_EL0 el1r=0 el1w=ok el0r=t6236e419 el0w=t6236e418
+dce4 PMSWINC_EL0 el1r=u el1w=ok el0r=u el0w=t6238e418
+dce5 PMSELR_EL0 el1r=0 el1w=ok el0r=t623ae419 el0w=t623ae418
+dce6 PMCEID0_EL0 el1r=20001 el1w=u el0r=t623ce419 el0w=u
+dce7 PMCEID1_EL0 el1r=10000018 el1w=u el0r=t623ee419 el0w=u
+dce8 PMCCNTR_EL0 el1r=0 el1w=ok el0r=t6230e41b el0w=t6230e41a
+dce9 PMXEVTYPER_EL0 el1r=0 el1w=ok el0r=t6232e41b el0w=t6232e41a
+dcea PMXEVCNTR_EL0 el1r=0 el1w=ok el0r=t6234e41b el0w=t6234e41a
+dcf0 PMUSERENR_EL0 el1r=0 el1w=ok el0r=0 el0w=u
+dcf3 PMOVSSET_EL0 el1r=0 el1w=ok el0r=t6236e41d el0w=t6236e41c
+de82 TPIDR_EL0 el1r=0 el1w=ok el0r=0 el0w=ok ones=ffffffffffffffff zeros=0
+de83 TPIDRRO_EL0 el1r=0 el1w=ok el0r=0 el0w=u ones=ffffffffffffffff zeros=0
+de87 SCXTNUM_EL0 el1r=0 el1w=ok el0r=0 el0w=ok ones=ffffffffffffffff zeros=0
+df00 CNTFRQ_EL0 el1r=3b9aca00 el1w=ok el0r=t6230f801 el0w=u ones=ffffffffffffffff zeros=0
+df01 CNTPCT_EL0 el1r=time el1w=u el0r=t6232f801 el0w=u
+df02 CNTVCT_EL0 el1r=time el1w=u el0r=t6234f801 el0w=u
+df05 CNTPCTSS_EL0 el1r=bb1b615 el1w=u el0r=t623af801 el0w=u fp=d09bf51 fpw=u
+df06 CNTVCTSS_EL0 el1r=bb1c396 el1w=u el0r=t623cf801 el0w=u fp=d09cec7 fpw=u
+df10 CNTP_TVAL_EL0 el1r=time el1w=ok el0r=t6230f805 el0w=t6230f804
+df11 CNTP_CTL_EL0 el1r=0 el1w=ok el0r=t6232f805 el0w=t6232f804 ones=7 zeros=0
+df12 CNTP_CVAL_EL0 el1r=0 el1w=ok el0r=t6234f805 el0w=t6234f804 ones=ffffffffffffffff zeros=0
+df18 CNTV_TVAL_EL0 el1r=time el1w=ok el0r=t6230f807 el0w=t6230f806
+df19 CNTV_CTL_EL0 el1r=0 el1w=ok el0r=t6232f807 el0w=t6232f806 ones=7 zeros=0
+df1a CNTV_CVAL_EL0 el1r=0 el1w=ok el0r=t6234f807 el0w=t6234f806 ones=ffffffffffffffff zeros=0
+df40 PMEVCNTR0_EL0 el1r=0 el1w=ok el0r=t6230f811 el0w=t6230f810
+df41 PMEVCNTR1_EL0 el1r=0 el1w=ok el0r=t6232f811 el0w=t6232f810
+df42 PMEVCNTR2_EL0 el1r=0 el1w=ok el0r=t6234f811 el0w=t6234f810
+df43 PMEVCNTR3_EL0 el1r=0 el1w=ok el0r=t6236f811 el0w=t6236f810
+df44 PMEVCNTR4_EL0 el1r=0 el1w=ok el0r=t6238f811 el0w=t6238f810
+df45 PMEVCNTR5_EL0 el1r=0 el1w=ok el0r=t623af811 el0w=t623af810
+df60 PMEVTYPER0_EL0 el1r=0 el1w=ok el0r=t6230f819 el0w=t6230f818
+df61 PMEVTYPER1_EL0 el1r=0 el1w=ok el0r=t6232f819 el0w=t6232f818
+df62 PMEVTYPER2_EL0 el1r=0 el1w=ok el0r=t6234f819 el0w=t6234f818
+df63 PMEVTYPER3_EL0 el1r=0 el1w=ok el0r=t6236f819 el0w=t6236f818
+df64 PMEVTYPER4_EL0 el1r=0 el1w=ok el0r=t6238f819 el0w=t6238f818
+df65 PMEVTYPER5_EL0 el1r=0 el1w=ok el0r=t623af819 el0w=t623af818
+df7f PMCCFILTR_EL0 el1r=0 el1w=ok el0r=t623ef81f el0w=t623ef81e
+# Which bits of PSTATE an exception return takes from SPSR_EL1: for a return to EL1
+# with SP_EL1, to EL0, and for a saved state of EL2, which is illegal. follows: the
+# bits from 5 up whose value in PSTATE after the return is their value in SPSR_EL1.
+# extra: bits that are set after the return and were clear in SPSR_EL1.
+pstate return=el1h spsr=3c5 follows=f1d03fc0 extra=0
+pstate return=el0t spsr=3c0 follows=f1d03fc0 extra=0
+pstate return=illegal spsr=3c9 follows=f01023c0 extra=100000
+# CCSIDR_EL1 for each value of CSSELR_EL1.
+ccsidr select=0 value=701fe01a
+ccsidr select=1 value=201fe01a
+ccsidr select=2 value=70ffe03a
+ccsidr select=3 value=0
+ccsidr select=4 value=71ffe03a
+ccsidr select=5 value=0
+ccsidr select=6 value=0
+ccsidr select=7 value=0
+ccsidr select=8 value=0
+ccsidr select=9 value=0
+ccsidr select=a value=0
+ccsidr select=b value=0
+ccsidr select=c value=0
+ccsidr select=d value=0
+ccsidr select=e value=0
+ccsidr select=f value=0
