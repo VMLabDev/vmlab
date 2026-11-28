@@ -168,7 +168,28 @@ through `ICC_SGI1R_EL1`.
 
 - **V4.** One lock for the controller. Each interrupt takes it for the
   line, the acknowledge and the end, from any of up to 32 vCPU threads.
-- **Speed.** The card asks for the speed before and after with the pin of
-  #1205. The GICv2 path did not change, except that the register hook of
-  the core is a closure (reached only for registers without a row). See
-  "Speed" below for what was measured.
+
+## Speed
+
+The card asks for the speed before and after with the pin of #1205. A
+machine of up to 8 vCPUs keeps its GICv2 and its interrupt path. What
+changed on that path is that the register hook of the core is a closure,
+reached only for a register without a row, and that the machine builds its
+lines through an enum at assembly.
+
+`bench/run.py --backend vmlab-hv --arch aarch64 --vcpus 4 --repeats 3
+--suite boot --guest debian-13` with the pin of #1205 (no `--cpus`), the
+`next` base (`e687e7ca`) and this branch (`0e98940c`) in turn, twice each,
+on 2026-11-29 between 02:35 and 02:44:
+
+| Build | Boot to agent ready (s) | Median |
+|---|---|---|
+| base | 30.62, 36.32, 37.82, 59.08, 53.60, 40.37 | 39.10 |
+| branch | 40.86, 42.88, 48.37, 38.83, 37.91, 52.15 | 41.87 |
+
+Helios had a load average of 13 to 18 from other cards' builds and VMs
+during the run, and the boot MIPS of one build alone moved from 338 to 643
+between repeats. The two medians are 7 % apart inside a spread of 93 %
+(base) and 38 % (branch): the run shows no difference that the noise does
+not explain, and it is not a measurement to hold a regression against. A
+quiet host is needed for one.
