@@ -41,9 +41,20 @@ for group in ["I", "M", "C", "B"]:
         flags = ["-march=rv64gc_zba_zbb_zbs", "-I" + str(arch / "env"), "-I" + str(lockstep / "corpus"),
                  "-T" + str(lockstep / "corpus/link.ld"), "-DTEST_CASE_1", "-DXLEN=64", "-DFLEN=64"]
         jobs.append(("riscv-arch-test", group, source, flags))
+skipped = []
 for suite, group, source, flags in jobs:
     dest = output / f"{suite}-{group}-{source.stem}.elf"
-    subprocess.run([*compiler, *flags, str(source), "-o", str(dest)], check=True)
+    built = subprocess.run([*compiler, *flags, str(source), "-o", str(dest)], capture_output=True, text=True)
+    if built.returncode != 0:
+        # A test that needs what this environment leaves out (a trap
+        # handler, the model's string output) does not build: it belongs to
+        # a later card and is listed here.
+        first = next((line for line in built.stderr.splitlines() if "error" in line), built.stderr[:200])
+        skipped.append({"source": str(source), "error": first.strip()})
+        dest.unlink(missing_ok=True)
+        continue
     manifest.append({"path": str(dest), "suite": suite, "group": group, "source": str(source)})
-(output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-print(f"built {len(manifest)} ELFs into {output}")
+(output / "manifest.json").write_text(json.dumps({"built": manifest, "skipped": skipped}, indent=2) + "\n")
+for entry in skipped:
+    print(f"not built: {pathlib.Path(entry['source']).name}: {entry['error']}")
+print(f"built {len(manifest)} ELFs into {output}, {len(skipped)} not built")

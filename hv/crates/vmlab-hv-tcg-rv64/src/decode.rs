@@ -541,9 +541,12 @@ fn clear_unused(out: &mut Instruction) {
         Format::B | Format::S => out.rd = 0,
         Format::I => out.rs2 = 0,
         Format::Unary => out.rs2 = 0,
-        Format::Csr | Format::R | Format::R4 | Format::Atomic => {}
+        // The rs2 field of a CSR instruction is part of the CSR number.
+        Format::Csr => out.rs2 = 0,
+        Format::R | Format::R4 | Format::Atomic => {}
+        // The rs2 field of a fence holds the successor set or the immediate.
         Format::System => match out.mnemonic {
-            Fence | FenceTso | FenceI => {}
+            Fence | FenceTso | FenceI => out.rs2 = 0,
             _ => {
                 out.rd = 0;
                 out.rs1 = 0;
