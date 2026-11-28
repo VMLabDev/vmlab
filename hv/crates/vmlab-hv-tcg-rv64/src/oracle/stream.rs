@@ -86,11 +86,50 @@ pub enum Group {
     /// RV64I arithmetic, M, Zba, Zbb, Zbs, the branches and the jumps: the
     /// group of card C1.
     Integer,
+    /// The loads and stores of every width, 32-bit and 16-bit, aligned and
+    /// misaligned, `lr`, `sc` and the AMOs, the fences and `fence.i` after
+    /// a store into the code: the group of card C2.
+    Memory,
+    /// `Memory` without an `sc` to another address in the reservation set
+    /// of its `lr`: the 3a interpreter matches a reservation by its exact
+    /// address, where the model of `rv64-3b.json` matches the set.
+    MemoryExact,
 }
+
+/// The loads and stores of RV64I.
+pub const LOADS_AND_STORES: &[Mnemonic] = &[
+    Mnemonic::Lb,
+    Mnemonic::Lh,
+    Mnemonic::Lw,
+    Mnemonic::Ld,
+    Mnemonic::Lbu,
+    Mnemonic::Lhu,
+    Mnemonic::Lwu,
+    Mnemonic::Sb,
+    Mnemonic::Sh,
+    Mnemonic::Sw,
+    Mnemonic::Sd,
+];
 
 /// The mnemonics of a group that a stream holds.
 pub fn mnemonics(group: Group) -> Vec<Mnemonic> {
     match group {
+        Group::Memory | Group::MemoryExact => LOADS_AND_STORES
+            .iter()
+            .copied()
+            .chain(
+                templates()
+                    .keys()
+                    .copied()
+                    .filter(|m| m.format() == Format::Atomic),
+            )
+            .chain([
+                Mnemonic::Fence,
+                Mnemonic::FenceTso,
+                Mnemonic::Pause,
+                Mnemonic::FenceI,
+            ])
+            .collect(),
         Group::Integer => templates()
             .keys()
             .copied()
@@ -246,13 +285,18 @@ pub struct Stream {
 }
 
 /// The name of the form of an instruction for the counts: the mnemonic, and
-/// `c.` before it for a 16-bit one.
+/// `c.` before it for a 16-bit one. A 16-bit load or store through `sp`
+/// (`c.lwsp`, `c.ldsp`, `c.swsp`, `c.sdsp`) has a form of its own: its base
+/// is `x2`, which the other 16-bit loads and stores cannot name.
 pub fn form(insn: &Instruction) -> String {
     let name = format!("{:?}", insn.mnemonic).to_lowercase();
-    if insn.len == 2 {
-        format!("c.{name}")
+    if insn.len != 2 {
+        return name;
+    }
+    if insn.rs1 == 2 && LOADS_AND_STORES.contains(&insn.mnemonic) {
+        format!("c.{name}sp")
     } else {
-        name
+        format!("c.{name}")
     }
 }
 
@@ -328,6 +372,9 @@ pub fn compressed_branch(kind: u8, register: u8, offset: i64) -> u16 {
 
 /// Make a stream of about `count` instructions of `group` from `seed`.
 pub fn stream(group: Group, seed: u64, count: usize) -> Stream {
+    if group != Group::Integer {
+        return memory_stream(group == Group::MemoryExact, seed, count);
+    }
     let mut rng = Rng::new(seed);
     let names = mnemonics(group);
     let mut items: Vec<Item> = Vec::new();
@@ -524,6 +571,249 @@ pub fn stream(group: Group, seed: u64, count: usize) -> Stream {
     }
 }
 
+/// The bytes of the data window of a memory stream: after its code, at an
+/// address aligned to 16, so that its accesses take every offset in a
+/// granule of 16 (`exec.rs`, `GRANULE`) and cross one.
+pub const WINDOW: u64 = 256;
+
+/// A 16-bit load or store of the memory group: c.lw, c.ld, c.sw, c.sd and
+/// their four `sp` forms.
+const COMPRESSED_MEMORY: &[(Mnemonic, bool)] = &[
+    (Mnemonic::Lw, false),
+    (Mnemonic::Ld, false),
+    (Mnemonic::Sw, false),
+    (Mnemonic::Sd, false),
+    (Mnemonic::Lw, true),
+    (Mnemonic::Ld, true),
+    (Mnemonic::Sw, true),
+    (Mnemonic::Sd, true),
+];
+
+/// The bytes that `m` accesses.
+pub fn access_bytes(m: Mnemonic) -> u64 {
+    use Mnemonic::*;
+    match m {
+        Lb | Lbu | Sb => 1,
+        Lh | Lhu | Sh => 2,
+        Lw | Lwu | Sw | LrW | ScW | AmoswapW | AmoaddW | AmoxorW | AmoandW | AmoorW | AmominW
+        | AmomaxW | AmominuW | AmomaxuW => 4,
+        _ => 8,
+    }
+}
+
+/// An offset into the window for an access of `bytes`: aligned to it half
+/// of the time, else any offset that keeps the access inside the window.
+fn window_offset(rng: &mut Rng, bytes: u64, aligned: bool) -> u64 {
+    if aligned || rng.below(2) == 0 {
+        rng.below(WINDOW / bytes) * bytes
+    } else {
+        rng.below(WINDOW - bytes + 1)
+    }
+}
+
+/// `auipc t, 0; addi t, t, 0`, which the layout patches to put an address
+/// of the window into `t`.
+fn address_prefix(t: u8) -> Vec<u8> {
+    let mut words = Vec::new();
+    words.extend(encode(Mnemonic::Auipc, t, 0, 0, 0).expect("auipc").to_le_bytes());
+    words.extend(encode(Mnemonic::Addi, t, t, 0, 0).expect("addi").to_le_bytes());
+    words
+}
+
+/// A memory item: `t` loaded with the window's address `offset - imm`,
+/// then `access`.
+fn memory_item(t: u8, offset: u64, imm: i64, access: &[u8]) -> MemoryItem {
+    let mut words = address_prefix(t);
+    words.extend_from_slice(access);
+    MemoryItem {
+        words,
+        data: Some((t, offset as i64 - imm)),
+    }
+}
+
+/// One item of a memory stream: its bytes, and for an access the register
+/// of its address prefix and the offset into the window that the prefix
+/// puts into it.
+struct MemoryItem {
+    words: Vec<u8>,
+    data: Option<(u8, i64)>,
+}
+
+/// A store into the code of the stream and the `fence.i` that makes the
+/// hart fetch it: `auipc t, 0; addi t, t, 24; lui r; addiw r` (the new
+/// instruction, an `addi`), `sw r, 0(t); fence.i`, and the `nop` that the
+/// store replaces.
+fn code_store(rng: &mut Rng) -> MemoryItem {
+    let t = 1 + rng.below(31) as u8;
+    let r = loop {
+        let r = 1 + rng.below(31) as u8;
+        if r != t {
+            break r;
+        }
+    };
+    let new = encode(Mnemonic::Addi, register(rng), register(rng), 0, imm12(rng))
+        .expect("addi") as i32 as i64;
+    let high = (new + 0x800) >> 12;
+    let low = new - (high << 12);
+    let upper = ((high << 12) as u32 as i32) as i64;
+    let mut words = Vec::new();
+    for word in [
+        encode(Mnemonic::Auipc, t, 0, 0, 0).expect("auipc"),
+        encode(Mnemonic::Addi, t, t, 0, 24).expect("addi"),
+        encode(Mnemonic::Lui, r, 0, 0, upper).expect("lui"),
+        encode(Mnemonic::Addiw, r, r, 0, low).expect("addiw"),
+        encode(Mnemonic::Sw, 0, t, r, 0).expect("sw"),
+        encode(Mnemonic::FenceI, 0, 0, 0, 0).expect("fence.i"),
+        encode(Mnemonic::Addi, 0, 0, 0, 0).expect("nop"),
+    ] {
+        words.extend(word.to_le_bytes());
+    }
+    MemoryItem { words, data: None }
+}
+
+/// A random 16-bit load or store of the kind `(m, sp)`.
+fn compressed_memory(rng: &mut Rng, m: Mnemonic, sp: bool) -> (u16, Instruction) {
+    loop {
+        let word = rng.next_u64() as u16;
+        if word & 3 == 3 {
+            continue;
+        }
+        let insn = compressed::expand(word);
+        if insn.mnemonic == m && (insn.rs1 == 2) == sp {
+            return (word, insn);
+        }
+    }
+}
+
+/// Make a stream of the memory group: each access after an address prefix
+/// that points it into the data window, `sc` mostly a few items after an
+/// `lr`, at its address, at another address of its reservation set (not
+/// with `exact`), or at another set.
+fn memory_stream(exact: bool, seed: u64, count: usize) -> Stream {
+    use Mnemonic::*;
+    let mut rng = Rng::new(seed);
+    let names = mnemonics(Group::Memory);
+    let mut items: Vec<MemoryItem> = Vec::new();
+    // The offset and the size of the last `lr`, and the items until its
+    // `sc`.
+    let mut reserved: Option<(u64, u64)> = None;
+    let mut pending: Option<usize> = None;
+    let mut instructions = 0;
+    while instructions < count {
+        instructions += 1;
+        if let Some(0) = pending {
+            pending = None;
+            let (lr_offset, lr_bytes) = reserved.expect("an lr before its sc");
+            // `exact`: the width of the lr, so that the sc names its address.
+            let m = match (exact, lr_bytes, rng.below(2)) {
+                (true, 4, _) | (false, _, 0) => ScW,
+                _ => ScD,
+            };
+            let bytes = access_bytes(m);
+            let offset = match rng.below(20) {
+                // Another address of the set of the lr: a word of it.
+                0..=2 if !exact && bytes == 4 => (lr_offset & !7) | (!lr_offset & 4),
+                // Another set.
+                3..=5 => window_offset(&mut rng, bytes, true),
+                // The address of the lr, which an sc.d needs aligned.
+                _ if bytes == 8 && lr_bytes == 4 => lr_offset & !7,
+                _ => lr_offset,
+            };
+            let t = 1 + rng.below(31) as u8;
+            let word = encode(m, register(&mut rng), t, register(&mut rng), 0).expect("sc");
+            items.push(memory_item(t, offset, 0, &word.to_le_bytes()));
+            continue;
+        }
+        pending = pending.map(|n| n - 1);
+        if rng.below(4) == 0 {
+            let (m, sp) = rng.pick(COMPRESSED_MEMORY);
+            let (word, insn) = compressed_memory(&mut rng, m, sp);
+            let offset = window_offset(&mut rng, access_bytes(m), false);
+            items.push(memory_item(insn.rs1, offset, insn.imm, &word.to_le_bytes()));
+            continue;
+        }
+        let m = rng.pick(&names);
+        let item = match m {
+            Fence | FenceTso | Pause => MemoryItem {
+                words: encode(m, 0, 0, 0, 0).expect("fence").to_le_bytes().to_vec(),
+                data: None,
+            },
+            FenceI => code_store(&mut rng),
+            _ => {
+                let bytes = access_bytes(m);
+                let atomic = m.format() == Format::Atomic;
+                let offset = window_offset(&mut rng, bytes, atomic);
+                let t = 1 + rng.below(31) as u8;
+                let (rd, rs2) = (register(&mut rng), register(&mut rng));
+                let imm = if atomic { 0 } else { imm12(&mut rng) };
+                if matches!(m, LrW | LrD) {
+                    reserved = Some((offset, bytes));
+                    if rng.below(4) != 0 {
+                        pending = Some(rng.below(3) as usize);
+                    }
+                }
+                let word = encode(m, rd, t, rs2, imm).expect("memory access");
+                memory_item(t, offset, imm, &word.to_le_bytes())
+            }
+        };
+        items.push(item);
+    }
+    let mut offsets = Vec::with_capacity(items.len());
+    let mut at = 0usize;
+    for item in &items {
+        offsets.push(at);
+        at += item.words.len();
+    }
+    let end_offset = at;
+    let window = (end_offset as u64 + 4).next_multiple_of(16);
+    assert!(window + WINDOW <= IMAGE as u64, "a memory stream of {count} is too long");
+    for (item, here) in items.iter_mut().zip(&offsets) {
+        let Some((t, offset)) = item.data else {
+            continue;
+        };
+        let full = window as i64 + offset - *here as i64;
+        let high = (full + 0x800) >> 12;
+        let rest = full - (high << 12);
+        let auipc = encode(Auipc, t, 0, 0, high << 12).expect("auipc");
+        let addi = encode(Addi, t, t, 0, rest).expect("addi");
+        item.words[0..4].copy_from_slice(&auipc.to_le_bytes());
+        item.words[4..8].copy_from_slice(&addi.to_le_bytes());
+    }
+    let mut image = vec![0u8; IMAGE];
+    for (item, here) in items.iter().zip(&offsets) {
+        image[*here..*here + item.words.len()].copy_from_slice(&item.words);
+    }
+    image[end_offset..end_offset + 4].copy_from_slice(&0x0000_006fu32.to_le_bytes());
+    for byte in &mut image[window as usize..(window + WINDOW) as usize] {
+        *byte = rng.next_u64() as u8;
+    }
+    let mut forms = BTreeMap::new();
+    let mut at = 0;
+    while at < end_offset {
+        let low = u16::from_le_bytes([image[at], image[at + 1]]);
+        let high = u16::from_le_bytes([image[at + 2], image[at + 3]]);
+        let insn = decode::decode(low, high);
+        *forms.entry(form(&insn)).or_insert(0) += 1;
+        at += usize::from(insn.len);
+    }
+    let mut initial = State {
+        pc: BASE,
+        ..State::default()
+    };
+    for register in 1..32 {
+        initial.gpr[register] = value(&mut rng);
+    }
+    for csr in super::COMPARED_CSRS {
+        initial.csrs.insert(*csr, 0);
+    }
+    Stream {
+        memory: Memory::new(BASE, image).expect("stream image"),
+        initial,
+        end: BASE + end_offset as u64,
+        forms,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -562,6 +852,28 @@ mod tests {
                 compressed::expand(compressed_branch(0, 0, offset)).imm,
                 offset
             );
+        }
+    }
+
+    #[test]
+    fn a_memory_stream_holds_every_form_of_the_group_and_stays_in_its_image() {
+        let mut forms: BTreeMap<String, u64> = BTreeMap::new();
+        for seed in 0..8 {
+            let s = stream(Group::Memory, seed, 400);
+            let executed = crate::oracle::executed(&s, 1 << 16)
+                .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
+            for (form, count) in executed.forms {
+                *forms.entry(form).or_insert(0) += count;
+            }
+        }
+        for m in mnemonics(Group::Memory) {
+            let name = format!("{m:?}").to_lowercase();
+            assert!(forms.contains_key(&name), "no {name}: {forms:?}");
+        }
+        for name in [
+            "c.lw", "c.ld", "c.sw", "c.sd", "c.lwsp", "c.ldsp", "c.swsp", "c.sdsp",
+        ] {
+            assert!(forms.contains_key(name), "no {name}: {forms:?}");
         }
     }
 
