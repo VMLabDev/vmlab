@@ -35,6 +35,7 @@ use crate::pmp::Kind;
 use crate::state::{Privilege, State};
 use crate::trap::{self, Exception, Lines, Trap};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 use vmlab_hv_tcg::{CodeStamp, Memory};
 use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Place};
@@ -141,6 +142,32 @@ impl Reservation {
     }
 }
 
+/// The hasher of the block keys: the keys are addresses, so a multiply and
+/// a fold mix them well enough, and far faster than SipHash.
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.write_u64(u64::from(*byte));
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        let mixed = (self.0 ^ value).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0 = mixed ^ (mixed >> 29);
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.write_u64(u64::from(value));
+    }
+}
+
 /// What the guest asked for that this hart does not have (DESIGN.md G3e):
 /// it took the Illegal Instruction exception, as the architecture says, and
 /// the VMM logs each kind once.
@@ -190,7 +217,7 @@ pub struct Cpu<M> {
     /// Return an exception from `run` and `step` instead of taking it: for
     /// flat programs that end at an `ecall`.
     pub trap_exits: bool,
-    blocks: HashMap<(u64, u64, u32), Translated>,
+    blocks: HashMap<(u64, u64, u32), Translated, BuildHasherDefault<KeyHasher>>,
     frame: Vec<u64>,
     /// Blocks translated since the CPU was made.
     pub translations: u64,
@@ -213,7 +240,7 @@ impl<M: Memory> Cpu<M> {
             lines: Lines::new(),
             waiting: false,
             trap_exits: false,
-            blocks: HashMap::new(),
+            blocks: HashMap::default(),
             frame: Vec::new(),
             translations: 0,
             pending: None,
@@ -292,6 +319,10 @@ impl<M: Memory> Cpu<M> {
         self.fetched = None;
         let lines = self.lines.pending();
         trap::update_mip(&mut self.state, lines);
+        // The common case: nothing pending that is enabled, no wait.
+        if !self.waiting && csr::mip_with_platform(&self.state, lines) & self.state.csr.mie == 0 {
+            return self.run_block(limit);
+        }
         if self.waiting {
             if trap::wakes(&self.state, lines) {
                 // The `wfi` retires; the interrupt is taken at the next step.
