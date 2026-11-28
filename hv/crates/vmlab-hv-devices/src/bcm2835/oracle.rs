@@ -231,7 +231,10 @@ impl Machine {
 
 fn replay(configuration: &str) -> usize {
     let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
-    assert!(oracle.get("error").is_none(), "the oracle recorded an error");
+    assert!(
+        oracle.get("error").is_none(),
+        "the oracle recorded an error"
+    );
     let run = oracle["runs"]
         .as_array()
         .unwrap()

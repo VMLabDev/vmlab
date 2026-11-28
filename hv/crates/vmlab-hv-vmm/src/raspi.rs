@@ -248,7 +248,9 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         return Err(invalid("a raspi machine is aarch64"));
     }
     if desc.accel != Accel::Tcg {
-        return Err(invalid("a raspi machine runs on the emulator: accel must be tcg"));
+        return Err(invalid(
+            "a raspi machine runs on the emulator: accel must be tcg",
+        ));
     }
     if desc.vcpus == 0 || desc.vcpus > 4 {
         return Err(invalid("a Pi 4B has 1 to 4 vCPUs"));
@@ -287,7 +289,9 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     let mut seen = BTreeSet::new();
     for port in &desc.ports {
         let Some(com) = port.transport.com_port() else {
-            return Err(invalid("a raspi port is `com1` (PL011) or `com2` (mini UART)"));
+            return Err(invalid(
+                "a raspi port is `com1` (PL011) or `com2` (mini UART)",
+            ));
         };
         if !seen.insert(com.io_base()) {
             return Err(invalid("a raspi machine has one com1 and one com2"));
@@ -327,8 +331,8 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
 /// The kernel image: a gzip file is unpacked (RF4), and it must be an arm64
 /// image, whose header gives its load offset.
 fn kernel_image(path: &std::path::Path) -> Result<(Vec<u8>, u64), VmmError> {
-    let raw = std::fs::read(path)
-        .map_err(|e| invalid(format!("kernel {}: {e}", path.display())))?;
+    let raw =
+        std::fs::read(path).map_err(|e| invalid(format!("kernel {}: {e}", path.display())))?;
     let image = if raw.starts_with(&[0x1f, 0x8b]) {
         use std::io::Read;
         let mut unpacked = Vec::new();
@@ -364,18 +368,25 @@ fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
         ..
     } = &desc.boot
     else {
-        return Err(invalid("a raspi machine boots a kernel with its device tree"));
+        return Err(invalid(
+            "a raspi machine boots a kernel with its device tree",
+        ));
     };
     let (kernel, offset) = kernel_image(kernel)?;
     let dtb = std::fs::read(dtb).map_err(|e| invalid(format!("dtb {}: {e}", dtb.display())))?;
     if dtb.len() as u64 > MAX_DTB || dtb.get(..4) != Some(&[0xd0, 0x0d, 0xfe, 0xed]) {
-        return Err(invalid("the dtb is no flattened device tree of at most 2 MiB"));
+        return Err(invalid(
+            "the dtb is no flattened device tree of at most 2 MiB",
+        ));
     }
     let kernel_at = map::KERNEL + offset;
     if kernel_at + kernel.len() as u64 > map::DTB {
         return Err(invalid("the kernel reaches the device tree at 0x0800_0000"));
     }
-    let stub: Vec<u8> = STUB_CODE.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let stub: Vec<u8> = STUB_CODE
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
     Ok(Images {
         loads: vec![
             (map::STUB, stub),
@@ -444,7 +455,10 @@ fn board_info(desc: &MachineDescription) -> BoardInfo {
 }
 
 /// Build the machine without its vCPU threads.
-pub fn assemble(desc: &MachineDescription, options: Options) -> Result<crate::virt::Assembled, VmmError> {
+pub fn assemble(
+    desc: &MachineDescription,
+    options: Options,
+) -> Result<crate::virt::Assembled, VmmError> {
     validate(desc)?;
     let cpus = desc.vcpus as usize;
     let ram_size = desc.memory_mib << 20;

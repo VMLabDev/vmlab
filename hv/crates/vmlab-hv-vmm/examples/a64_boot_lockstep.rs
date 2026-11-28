@@ -115,8 +115,8 @@ use vmlab_hv_tcg_aarch64::timer::Clock;
 use vmlab_hv_tcg_aarch64::{Cpu, Stop, decode, sysreg};
 use vmlab_hv_vmm::NoDevices;
 use vmlab_hv_vmm::vcpu::{Conduit, Hypercall, HypercallOutcome, Kick, VcpuHost};
-use vmlab_hv_vmm::{raspi, virt};
 use vmlab_hv_vmm::vm::ExitReason;
+use vmlab_hv_vmm::{raspi, virt};
 
 type Error = Box<dyn std::error::Error>;
 
@@ -395,8 +395,7 @@ fn arguments() -> Result<Arguments, Error> {
             parsed.until = "VFS: Unable to mount root fs".into();
         }
         // The kernel needs no key, and no firmware.
-        return if parsed.plugin.as_os_str().is_empty() || parsed.directory.as_os_str().is_empty()
-        {
+        return if parsed.plugin.as_os_str().is_empty() || parsed.directory.as_os_str().is_empty() {
             Err("give --plugin and --dir".into())
         } else {
             Ok(parsed)
@@ -691,10 +690,26 @@ fn run(arguments: &Arguments) -> Result<bool, Error> {
             )?;
             (description, parts)
         }
-        None => virt_follower(arguments, &options, &dtb, &serial, &our_vars, Box::new(wrap))?,
+        None => virt_follower(
+            arguments,
+            &options,
+            &dtb,
+            &serial,
+            &our_vars,
+            Box::new(wrap),
+        )?,
     };
     let host = host.lock().clone().expect("the machine wrapped its host");
-    run_with(arguments, options, description, parts, host, guest, ram_bytes, compared)
+    run_with(
+        arguments,
+        options,
+        description,
+        parts,
+        host,
+        guest,
+        ram_bytes,
+        compared,
+    )
 }
 
 /// The `virt` machine of a firmware boot, on the firmware inputs of the
@@ -893,7 +908,9 @@ fn run_with(
             .ok_or("the leader never reached the kernel entry")?;
             skipped += 1;
         }
-        println!("the leader reached the kernel entry {entry:#x} after {skipped} instructions of its stub");
+        println!(
+            "the leader reached the kernel entry {entry:#x} after {skipped} instructions of its stub"
+        );
         let mut found = Core::of(&vcpu.cpu().state).difference(&current.core);
         let mut theirs = current.system.clone();
         normalise(&mut theirs, &compared, &current.core);
@@ -907,7 +924,9 @@ fn run_with(
         }
         let state = &mut vcpu.cpu().state;
         if !current.core.apply(state) {
-            return Err("a PSTATE of the leader at the kernel entry that our CPU does not have".into());
+            return Err(
+                "a PSTATE of the leader at the kernel entry that our CPU does not have".into(),
+            );
         }
         current.vectors.apply(state);
         apply_system(state, &compared, &theirs);

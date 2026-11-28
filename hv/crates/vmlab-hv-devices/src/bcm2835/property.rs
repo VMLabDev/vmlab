@@ -240,9 +240,7 @@ impl Property {
                     words(&[id, value & 1])
                 }
             }
-            0x0003_0002 | 0x0003_0047 => {
-                words(&[id, self.rates.get(&id).copied().unwrap_or(0)])
-            }
+            0x0003_0002 | 0x0003_0047 => words(&[id, self.rates.get(&id).copied().unwrap_or(0)]),
             0x0003_8002 => match self.clock(id).copied() {
                 Some(clock) => {
                     let rate = value.clamp(clock.min, clock.max);

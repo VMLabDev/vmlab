@@ -285,7 +285,11 @@ fn what_a_pi_4b_does_not_have_is_refused() {
             .unwrap_or_default()
     };
     let desc = description(dir.path(), 1, 3072, &words);
-    assert!(refused(&desc).contains("no size of a Pi 4B"), "{}", refused(&desc));
+    assert!(
+        refused(&desc).contains("no size of a Pi 4B"),
+        "{}",
+        refused(&desc)
+    );
     let desc = description(dir.path(), 5, 1024, &words);
     assert!(refused(&desc).contains("1 to 4 vCPUs"));
     let mut desc = description(dir.path(), 1, 1024, &words);

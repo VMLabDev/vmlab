@@ -30,6 +30,7 @@ pub mod pc;
 pub mod pci;
 pub mod pm;
 pub mod q35;
+pub mod raspi;
 mod reset;
 pub mod serial_log;
 pub mod smm;
@@ -37,7 +38,6 @@ pub mod snapshot;
 pub mod vcpu;
 mod vdisplay;
 mod vfio;
-pub mod raspi;
 pub mod virt;
 pub mod vm;
 

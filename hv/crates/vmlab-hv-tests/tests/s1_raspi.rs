@@ -110,7 +110,10 @@ fn the_raspberry_pi_os_kernel_logs_to_its_root_on_the_pi_4b() {
             break client;
         }
         if child.0.try_wait().unwrap().is_some() {
-            panic!("vmlab-hv ended before it served its control socket\n{}", diagnostics());
+            panic!(
+                "vmlab-hv ended before it served its control socket\n{}",
+                diagnostics()
+            );
         }
         std::thread::sleep(Duration::from_millis(25));
     };
@@ -120,7 +123,10 @@ fn the_raspberry_pi_os_kernel_logs_to_its_root_on_the_pi_4b() {
             break log;
         }
         if child.0.try_wait().unwrap().is_some() {
-            panic!("the machine ended before the kernel reached its root\n{}", diagnostics());
+            panic!(
+                "the machine ended before the kernel reached its root\n{}",
+                diagnostics()
+            );
         }
         std::thread::sleep(Duration::from_millis(200));
     };
@@ -129,7 +135,11 @@ fn the_raspberry_pi_os_kernel_logs_to_its_root_on_the_pi_4b() {
         started.elapsed().as_secs_f64()
     );
     for line in ON_THE_WAY {
-        assert!(log.contains(line), "the log lacks {line:?}\n{}", diagnostics());
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            diagnostics()
+        );
     }
     let outcome = control.call(Ctrl::Quit).expect("quit");
     assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
@@ -139,8 +149,16 @@ fn the_raspberry_pi_os_kernel_logs_to_its_root_on_the_pi_4b() {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    assert!(status.success(), "quit must exit 0: {status}\n{}", diagnostics());
+    assert!(
+        status.success(),
+        "quit must exit 0: {status}\n{}",
+        diagnostics()
+    );
     // The log of the boot, and the instruction counts of each vCPU that
     // VMLAB_HV_BOOT_INSTRUCTIONS asks vmlab-hv for at its end.
-    eprintln!("{}\n{}", log, std::fs::read_to_string(&hv_log).unwrap_or_default());
+    eprintln!(
+        "{}\n{}",
+        log,
+        std::fs::read_to_string(&hv_log).unwrap_or_default()
+    );
 }

@@ -531,7 +531,9 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             ..
         } => {
             if dtb.is_some() {
-                return Err(invalid("a virt kernel boot takes no dtb: the machine makes its tree"));
+                return Err(invalid(
+                    "a virt kernel boot takes no dtb: the machine makes its tree",
+                ));
             }
             if !desc.fw_cfg.is_empty() {
                 return Err(invalid("fw_cfg files require firmware boot"));
@@ -1354,7 +1356,10 @@ impl Virt {
                 continue;
             }
             let mut entry = [0u8; 8];
-            if ram.mem.read_slice(&mut entry, GuestAddress(*address)).is_ok()
+            if ram
+                .mem
+                .read_slice(&mut entry, GuestAddress(*address))
+                .is_ok()
                 && u64::from_le_bytes(entry) != 0
             {
                 powered[id] = true;
