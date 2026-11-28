@@ -234,17 +234,20 @@ fn replay(configuration: &str) -> usize {
 
 #[test]
 fn the_controller_answers_as_qemu() {
-    assert!(replay("registers") > 80);
+    let compared = replay("registers");
+    assert!(compared > 80, "{compared} reads compared");
 }
 
 #[test]
 fn a_standard_capacity_card_answers_as_qemu() {
-    assert!(replay("sdsc") > 1500);
+    let compared = replay("sdsc");
+    assert!(compared > 1500, "{compared} reads compared");
 }
 
 #[test]
 fn a_high_capacity_card_answers_as_qemu() {
-    assert!(replay("sdhc") > 1500);
+    let compared = replay("sdhc");
+    assert!(compared > 1500, "{compared} reads compared");
 }
 
 #[test]
