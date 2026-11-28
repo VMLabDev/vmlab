@@ -217,10 +217,10 @@ pub fn ecall(privilege: Privilege) -> Exception {
     }
 }
 
-/// `mret`: `Err` when the privilege may not run it.
-pub fn mret(state: &mut State) -> Result<(), ()> {
+/// `mret`: `false`, and no change, when the privilege may not run it.
+pub fn mret(state: &mut State) -> bool {
     if state.privilege != Privilege::Machine {
-        return Err(());
+        return false;
     }
     let mut status = state.mstatus;
     let target = match (status & mstatus::MPP) >> mstatus::MPP_SHIFT {
@@ -237,15 +237,15 @@ pub fn mret(state: &mut State) -> Result<(), ()> {
     state.mstatus = status;
     state.privilege = target;
     state.pc = state.csr.mepc & !1;
-    Ok(())
+    true
 }
 
-/// `sret`: `Err` when the privilege may not run it (U-mode, or S-mode
-/// under TSR).
-pub fn sret(state: &mut State) -> Result<(), ()> {
+/// `sret`: `false`, and no change, when the privilege may not run it
+/// (U-mode, or S-mode under TSR).
+pub fn sret(state: &mut State) -> bool {
     match state.privilege {
-        Privilege::User => return Err(()),
-        Privilege::Supervisor if state.mstatus & mstatus::TSR != 0 => return Err(()),
+        Privilege::User => return false,
+        Privilege::Supervisor if state.mstatus & mstatus::TSR != 0 => return false,
         _ => {}
     }
     let mut status = state.mstatus;
@@ -262,7 +262,7 @@ pub fn sret(state: &mut State) -> Result<(), ()> {
     state.mstatus = status;
     state.privilege = target;
     state.pc = state.csr.sepc & !1;
-    Ok(())
+    true
 }
 
 #[cfg(test)]
@@ -337,12 +337,12 @@ mod tests {
         let mut s = state(Privilege::Machine);
         s.mstatus |= mstatus::MPIE | 1 << 11 | mstatus::MPRV;
         s.csr.mepc = 0x8000_0042;
-        mret(&mut s).unwrap();
+        assert!(mret(&mut s));
         assert_eq!(s.privilege, Privilege::Supervisor);
         assert_eq!(s.pc, 0x8000_0042);
         assert_eq!(s.mstatus & (mstatus::MIE | mstatus::MPIE | mstatus::MPP | mstatus::MPRV), mstatus::MIE | mstatus::MPIE);
         s.mstatus |= mstatus::TSR;
-        assert!(sret(&mut s).is_err());
-        assert!(mret(&mut s).is_err());
+        assert!(!sret(&mut s));
+        assert!(!mret(&mut s));
     }
 }

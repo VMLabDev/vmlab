@@ -441,13 +441,15 @@ impl<M: Memory> Cpu<M> {
         let privilege = self.state.privilege;
         match insn.mnemonic {
             Csrrw | Csrrs | Csrrc | Csrrwi | Csrrsi | Csrrci => self.csr(&insn, raw),
-            Mret => {
-                trap::mret(&mut self.state).map_err(|()| illegal)?;
-                self.retire(1);
-                Ok(())
-            }
-            Sret => {
-                trap::sret(&mut self.state).map_err(|()| illegal)?;
+            Mret | Sret => {
+                let returned = if insn.mnemonic == Mret {
+                    trap::mret(&mut self.state)
+                } else {
+                    trap::sret(&mut self.state)
+                };
+                if !returned {
+                    return Err(illegal);
+                }
                 self.retire(1);
                 Ok(())
             }
@@ -629,7 +631,7 @@ impl<M: Memory> Cpu<M> {
             return Ok((u32::from(low), decode::decode(low, 0), false));
         }
         let second = pc.wrapping_add(2);
-        let crosses = second % PAGE == 0;
+        let crosses = second.is_multiple_of(PAGE);
         // The model fetches 4 bytes at a PC aligned to 4 and two halves
         // otherwise, each translated and checked by PMP (`fetch.sail`).
         let high_address = if pc % 4 == 2 {

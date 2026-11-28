@@ -375,7 +375,7 @@ mod tests {
             ..State::default()
         };
         state.csr.satp = 8 << 60 | asid << 44 | ROOT >> 12;
-        state.csr.pmpcfg[0] = 3 << 3 | pmp::RWX as u8;
+        state.csr.pmpcfg[0] = 3 << 3 | pmp::RWX;
         state.csr.pmpaddr[0] = u64::MAX >> 10;
         state
     }

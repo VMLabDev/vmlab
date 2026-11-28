@@ -419,9 +419,9 @@ fn mstatus(rng: &mut Rng, mode: u64) -> u64 {
             value |= bit;
         }
     }
-    if mode == 3 && rng.below(4) == 0 {
-        // MPRV with MPP of S or U for the loads of an M-mode body comes
-        // from a body's own write of `mstatus`.
+    // MPRV for an M-mode body: its loads and stores take the translation
+    // of the MPP that its own writes of `mstatus` leave.
+    if rng.below(4) == 0 && mode == 3 {
         value |= 1 << 17;
     }
     value
@@ -511,13 +511,17 @@ fn setup(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, body: Body, l
         code.csrw(n::MIP, t0);
     }
     // The timer: due a few steps into the body, or never.
+    // The size of a setup and what it draws do not depend on its body, so
+    // that the setups can be laid out before the bodies.
     code.constant(t0, super::MTIMECMP);
-    if body.waits || rng.below(2) == 0 {
+    let coin = rng.below(2) == 0;
+    let delay = 20 + rng.below(80) as i64;
+    if body.waits || coin {
         code.csr(2, n::TIME, 0, t1);
-        let delay = 20 + rng.below(80) as i64;
         code.op(Mnemonic::Addi, t1, t1, 0, delay);
     } else {
         code.op(Mnemonic::Addi, t1, 0, 0, -1);
+        code.op(Mnemonic::Addi, t1, t1, 0, 0);
     }
     code.op(Mnemonic::Sd, 0, t0, t1, 0);
     if rng.below(3) == 0 {
@@ -706,10 +710,10 @@ pub fn stream(seed: u64, items: usize) -> Stream {
     let mut code = Code::new(BASE + CODE);
     for (k, body_rng) in body_rngs.into_iter().enumerate() {
         let mut body_rng = body_rng;
-        if rng.below(6) == 0 {
-            let boundary = (code.here() / 0x1000 + 1) * 0x1000;
-            let target = boundary - rng.pick(&[2u64, 4, 6, 10, 14]);
-            while code.here() < target {
+        let boundary = (code.here() / 0x1000 + 1) * 0x1000;
+        let before = rng.pick(&[2u64, 4, 6, 10, 14]);
+        if boundary - code.here() < 0x180 && boundary - code.here() > before {
+            while code.here() < boundary - before {
                 code.half(0);
             }
         }
