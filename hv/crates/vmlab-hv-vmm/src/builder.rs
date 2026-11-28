@@ -31,6 +31,11 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     if desc.arch == Arch::Aarch64 || desc.machine == Machine::Virt {
         return crate::virt::validate(desc);
     }
+    if desc.gic.is_some() {
+        return Err(VmmError::InvalidMachine(
+            "`gic` is a setting of the aarch64 virt machine".into(),
+        ));
+    }
     validate_fw_cfg(desc)?;
     if let Some(display) = &desc.virtual_display
         && (desc.machine != Machine::Q35
