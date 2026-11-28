@@ -9,8 +9,10 @@
 //! the flags of its leaf PTE, so the rights of S and U, `SUM` and `MXR` are
 //! applied at each lookup and a change of mode or of `mstatus` flushes
 //! nothing. The ASID of `satp` is the identifier of an entry, and a change
-//! of the ASID or of the root flushes nothing: the architecture asks for a
-//! `sfence.vma` before stale entries must go, as the model's own TLB does.
+//! of the ASID, of the root or of the mode flushes nothing: the
+//! architecture asks for a `sfence.vma` before stale entries must go, as
+//! the model's own TLB does. An entry made in Bare serves only in Bare, so
+//! a change between Bare and a translation takes effect at once.
 //!
 //! The accessed and dirty bits are handled as the Sail model does for a
 //! hart with Svade and without Svadu: a page fault when a bit is clear.
@@ -274,12 +276,6 @@ impl Mmu {
         self.flush();
     }
 
-    /// The mode of `satp` changed: the entries of S and U were made under
-    /// another translation, or none.
-    pub fn satp_mode_changed(&mut self) {
-        self.lower.flush();
-    }
-
     /// `sfence.vma`: every entry of S and U, those of one address, of one
     /// address space (not the global ones), or of both. An address names
     /// the whole mapping that holds it. With an address and an ASID the
@@ -323,8 +319,15 @@ impl Mmu {
         } else {
             &mut self.lower
         };
-        let entry = match tlb.lookup(page, asid) {
-            Some(entry) => *entry,
+        // An entry made without translation serves only without it, and
+        // one of a walk only with it: a change of the mode between Bare and
+        // Sv39 or Sv48 takes effect at once, and flushes nothing.
+        let hit = tlb
+            .lookup(page, asid)
+            .filter(|entry| (entry.flags & BARE != 0) == (levels == 0))
+            .copied();
+        let entry = match hit {
+            Some(entry) => entry,
             None => {
                 let (phys, flags, span, global) = if levels == 0 {
                     (page << PAGE_BITS, BARE, PAGE_BITS as u8, true)
@@ -580,7 +583,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mode_change_flushes_the_lower_regime() {
+    fn a_change_between_bare_and_a_translation_takes_effect_at_once() {
         let mut m = memory();
         map(&mut m, BASE, BASE + 0x5000, LEAF);
         let mut s = state(1);
@@ -590,10 +593,10 @@ mod tests {
         let t = mmu.translate(&mut m, &s, BASE, 4, Kind::Load, sup).unwrap();
         assert_eq!(t.address, BASE, "bare");
         s.csr.satp |= 8 << 60;
-        mmu.satp_mode_changed();
-        // VA 0x8000_0000 is not canonical-mapped by `map` at this root? It
-        // is: Sv39 reaches 0x8000_0000 with index 2 at the root.
         let t = mmu.translate(&mut m, &s, BASE, 4, Kind::Load, sup).unwrap();
-        assert_eq!(t.address, BASE + 0x5000);
+        assert_eq!(t.address, BASE + 0x5000, "Sv39, with no flush");
+        s.csr.satp &= !(0xf << 60);
+        let t = mmu.translate(&mut m, &s, BASE, 4, Kind::Load, sup).unwrap();
+        assert_eq!(t.address, BASE, "bare again");
     }
 }

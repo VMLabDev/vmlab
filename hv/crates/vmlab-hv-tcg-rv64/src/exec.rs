@@ -524,9 +524,6 @@ impl<M: Memory> Cpu<M> {
             if written.pmp {
                 self.mmu.pmp_changed();
             }
-            if written.satp_mode {
-                self.mmu.satp_mode_changed();
-            }
         }
         if insn.rd != 0 {
             self.state.x[usize::from(insn.rd)] = dest;

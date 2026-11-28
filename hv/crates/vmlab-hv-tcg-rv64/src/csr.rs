@@ -400,8 +400,6 @@ pub fn read(state: &State, csr: u16, time: u64) -> u64 {
 pub struct Written {
     /// The PMP entries changed: every TLB entry holds stale rights.
     pub pmp: bool,
-    /// The translation mode of `satp` changed.
-    pub satp_mode: bool,
     /// `minstret` was written: the instruction does not count itself.
     pub minstret: bool,
 }
@@ -485,7 +483,6 @@ pub fn write(state: &mut State, csr: u16, value: u64) -> Written {
             // The ASID keeps its 16 bits (`asidlen`) and the PPN its 44
             // (56 bits of physical address less 12): the whole value.
             if matches!(mode, 0 | 8 | 9) {
-                written.satp_mode = c.satp >> 60 != mode;
                 c.satp = value;
             }
         }
