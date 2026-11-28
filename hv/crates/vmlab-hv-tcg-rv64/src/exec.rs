@@ -141,6 +141,30 @@ impl Reservation {
     }
 }
 
+/// What the guest asked for that this hart does not have (DESIGN.md G3e):
+/// it took the Illegal Instruction exception, as the architecture says, and
+/// the VMM logs each kind once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Unknown {
+    /// An encoding outside G2, 16 or 32 bits.
+    Encoding(u32),
+    /// An access of a CSR number without a row in `csr::TABLE`.
+    Csr { number: u16, write: bool },
+}
+
+impl std::fmt::Display for Unknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Encoding(word) => write!(f, "illegal instruction {word:08x}"),
+            Self::Csr { number, write } => write!(
+                f,
+                "{} of CSR {number:#05x}, which this hart does not have",
+                if *write { "write" } else { "read" }
+            ),
+        }
+    }
+}
+
 /// What one step or one block did.
 enum Outcome {
     /// Steps of the model: instructions retired, a trap or an interrupt
@@ -175,6 +199,8 @@ pub struct Cpu<M> {
     /// The bits of the first instruction of the last block run, or `None`
     /// when the last step took an interrupt, waited, or failed its fetch.
     pub fetched: Option<u32>,
+    /// Everything that the guest asked for and the hart does not have.
+    pub unknown: std::collections::BTreeSet<Unknown>,
 }
 
 impl<M: Memory> Cpu<M> {
@@ -192,6 +218,7 @@ impl<M: Memory> Cpu<M> {
             translations: 0,
             pending: None,
             fetched: None,
+            unknown: std::collections::BTreeSet::new(),
         }
     }
 
@@ -422,7 +449,14 @@ impl<M: Memory> Cpu<M> {
                     }
                     Stop::Ecall => Err(Trap::new(trap::ecall(self.state.privilege), 0)),
                     Stop::Ebreak => Err(Trap::new(Exception::Breakpoint, pc)),
-                    Stop::Illegal(raw) => Err(Trap::illegal(raw)),
+                    Stop::Illegal(raw) => {
+                        if decode::decode(raw as u16, (raw >> 16) as u16).mnemonic
+                            == Mnemonic::Illegal
+                        {
+                            self.unknown.insert(Unknown::Encoding(raw));
+                        }
+                        Err(Trap::illegal(raw))
+                    }
                 };
                 match result {
                     Ok(()) => Outcome::Steps(completed + 1),
@@ -496,6 +530,12 @@ impl<M: Memory> Cpu<M> {
         let reads = !swap || insn.rd != 0;
         let writes = swap || !source_zero;
         if !csr::accessible(&self.state, number, self.state.privilege, writes) {
+            if csr::lookup(number).is_none() {
+                self.unknown.insert(Unknown::Csr {
+                    number,
+                    write: writes,
+                });
+            }
             return Err(Trap::illegal(raw));
         }
         // `minstret` counts this instruction under the inhibit of the start

@@ -28,7 +28,7 @@ pub mod pmp;
 pub mod state;
 pub mod trap;
 
-pub use exec::{Cpu, Exit};
+pub use exec::{Cpu, Exit, Unknown};
 pub use lift::Stop;
 pub use state::{Privilege, State};
 pub use trap::{Exception, Lines, Trap};

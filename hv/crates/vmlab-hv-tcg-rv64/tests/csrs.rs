@@ -98,3 +98,43 @@ fn every_csr_number_answers_as_the_sail_model_does() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Unknown is loud (DESIGN.md G3e): an access of a CSR without a row, and
+/// an encoding outside G2, trap and are kept for the log once.
+#[test]
+fn a_csr_without_a_row_traps_and_is_logged_once() {
+    use vmlab_hv_tcg::FlatMemory;
+    use vmlab_hv_tcg_rv64::{Cpu, Exception, Exit, Trap, Unknown};
+    // csrr x5, sstateen0; csrr x5, sstateen0; an all-ones word.
+    let words: [u32; 3] = [0x10c0_22f3, 0x10c0_22f3, 0xffff_ffff];
+    let mut code = vec![0u8; 0x1000];
+    for (i, word) in words.iter().enumerate() {
+        code[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    let mut cpu = Cpu::new(FlatMemory::new(0x8000_0000, code));
+    cpu.trap_exits = true;
+    for at in [0x8000_0000u64, 0x8000_0004] {
+        cpu.state.pc = at;
+        assert_eq!(
+            cpu.run(1),
+            Exit::Trap(Trap::new(Exception::Illegal, 0x10c0_22f3))
+        );
+    }
+    cpu.state.pc = 0x8000_0008;
+    assert_eq!(cpu.run(1), Exit::Trap(Trap::illegal(0xffff_ffff)));
+    let unknown: Vec<Unknown> = cpu.unknown.iter().copied().collect();
+    assert_eq!(
+        unknown,
+        [
+            Unknown::Encoding(0xffff_ffff),
+            Unknown::Csr {
+                number: 0x10c,
+                write: false
+            }
+        ]
+    );
+    assert_eq!(
+        unknown[1].to_string(),
+        "read of CSR 0x10c, which this hart does not have"
+    );
+}
