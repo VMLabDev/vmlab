@@ -39,7 +39,11 @@ done
 root=$(tr ' ' '\n' < "$dir/cmdline.txt" | grep '^root=')
 # In the base tree the PL011 is serial1, so its tty is ttyAMA1 (the
 # firmware's disable-bt swap, RF6, makes it serial0 and ttyAMA0).
-bootargs="console=ttyAMA1,115200 earlycon=pl011,mmio32,0xfe201000 $root rootfstype=ext4 fsck.repair=yes rootwait ignore_loglevel"
+# The image waits at its first boot, with no time limit, for a user made
+# through its wizard (userconfig.service, which Raspberry Pi Imager's
+# userconf.txt answers); the command line masks that unit, and the image
+# stays as it is.
+bootargs="console=ttyAMA1,115200 earlycon=pl011,mmio32,0xfe201000 $root rootfstype=ext4 fsck.repair=yes rootwait ignore_loglevel systemd.mask=userconfig.service"
 if gzip -t "$dir/kernel8.img" 2>/dev/null; then
 	gzip -dc "$dir/kernel8.img" > "$dir/Image"
 else
