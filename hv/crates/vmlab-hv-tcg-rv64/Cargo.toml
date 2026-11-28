@@ -1,0 +1,25 @@
+[package]
+name = "vmlab-hv-tcg-rv64"
+description = "The riscv64 CPU core of vmlab-hv: decoder, lifters into the typed IR, the run loop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# The O1 lockstep against the Sail C model (VMLAB_SAIL_ORACLE, VMLAB_SAIL_CONFIG).
+sail = ["vmlab-hv-lockstep/sail"]
+
+[dependencies]
+vmlab-hv-tcg-ir = { path = "../vmlab-hv-tcg-ir" }
+vmlab-hv-lockstep = { path = "../vmlab-hv-lockstep" }
+
+[dev-dependencies]
+# The 3a interpreter of the Sail model: the oracle of the decoder (G2b) and
+# the in-process model of the lockstep tests that run in `just ci::check`.
+vmlab-hv-tcg = { path = "../vmlab-hv-tcg", features = ["lockstep"] }
+vmlab-hv-tcg-riscv64 = { path = "../vmlab-hv-tcg-riscv64" }
+
+[lints]
+workspace = true
