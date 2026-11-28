@@ -1106,6 +1106,38 @@ pub static CORTEX_A72: CpuModel = CpuModel {
     ccsidr: CCSIDR_A72,
 };
 
+/// QEMU's `cortex-a72,pmu=off` as a CPU model: `CORTEX_A72` with the ID
+/// values that the emulator leaves out put back (its AArch32 registers, EL0
+/// and EL1 in AArch32 too, 44 bits and big-endian in `ID_AA64MMFR0_EL1`).
+/// The boot lockstep of the Pi 4B runs our core as this CPU (phase raspi
+/// RO2), so that an `MRS` of an ID register agrees with the leader.
+pub static QEMU_CORTEX_A72: CpuModel = CpuModel {
+    name: "qemu-cortex-a72",
+    resets: &[
+        ("MIDR_EL1", 0x410f_d083),
+        ("ID_PFR0_EL1", 0x131),
+        ("ID_PFR1_EL1", 0x1_0001),
+        ("ID_DFR0_EL1", 0x6),
+        ("ID_MMFR0_EL1", 0x1020_1105),
+        ("ID_MMFR1_EL1", 0x4000_0000),
+        ("ID_MMFR2_EL1", 0x0126_0000),
+        ("ID_MMFR3_EL1", 0x0210_2211),
+        ("ID_ISAR0_EL1", 0x0210_1110),
+        ("ID_ISAR1_EL1", 0x1311_2111),
+        ("ID_ISAR2_EL1", 0x2123_2042),
+        ("ID_ISAR3_EL1", 0x0111_2131),
+        ("ID_ISAR4_EL1", 0x1_1142),
+        ("ID_ISAR5_EL1", 0x1_1121),
+        ("MVFR0_EL1", 0x1011_0222),
+        ("MVFR1_EL1", 0x1211_1111),
+        ("MVFR2_EL1", 0x43),
+        ("ID_AA64PFR0_EL1", 0x22),
+        ("ID_AA64MMFR0_EL1", 0x1124),
+        ("CTR_EL0", 0x8444_c004),
+    ],
+    ccsidr: CCSIDR_A72,
+};
+
 /// QEMU's `cortex-a53` as a CPU model: the 3d CPU with the ID values of the
 /// allow-list put back. The lockstep runs our core as this CPU, so that an
 /// `MRS` of an ID register agrees with the leader.

@@ -315,6 +315,7 @@ fn run_window(
             prelude,
         }),
         guest: None,
+        raspi: None,
     };
     let state = start.state().ok_or("the window has no state of our CPU")?;
     let mut cpu = Cpu::new(FlatMemory::new(RAM_BASE, data), state);

@@ -80,6 +80,20 @@
 //! socket of the leader, and the run ends when the agent answers it: agent
 //! ready. `--until` is then not used unless it is given.
 //!
+//! With `--raspi-kernel` (phase raspi RO2, card RC1) the run is a kernel
+//! boot of the Pi 4B: QEMU's `raspi4b` boots the kernel with `--raspi-dtb`
+//! (the tree of the firmware) and `--append` (its command line), held at
+//! EL1 with no PMU, and our Pi 4B machine follows with the tree that QEMU
+//! hands its guest, loaded as it is (RF8), on QEMU's CPU (`QEMU_CORTEX_A72`)
+//! and QEMU's counter of 62.5 MHz. QEMU starts its CPU 0 in a stub of its
+//! own, and ours enters the kernel: the compare starts at the kernel's
+//! first instruction, where our CPU takes the registers of the leader that
+//! the boot protocol leaves open. Give the command line `maxcpus=1`: the
+//! stream is the one of CPU 0, and the other CPUs of the leader would
+//! write RAM that ours reads. The run ends at the first read of the leader
+//! from a device that our machine does not have (`raspi::models`), or when
+//! our serial log holds `--until`.
+//!
 //! QEMU is the test oracle only (S6). Nothing here is a product path.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -101,7 +115,7 @@ use vmlab_hv_tcg_aarch64::timer::Clock;
 use vmlab_hv_tcg_aarch64::{Cpu, Stop, decode, sysreg};
 use vmlab_hv_vmm::NoDevices;
 use vmlab_hv_vmm::vcpu::{Conduit, Hypercall, HypercallOutcome, Kick, VcpuHost};
-use vmlab_hv_vmm::virt;
+use vmlab_hv_vmm::{raspi, virt};
 use vmlab_hv_vmm::vm::ExitReason;
 
 type Error = Box<dyn std::error::Error>;
@@ -287,6 +301,9 @@ struct Arguments {
     disk: Option<PathBuf>,
     /// How long the leader may write nothing (`--silence`).
     silence: Duration,
+    /// A kernel boot of the Pi 4B (`--raspi-kernel`, `--raspi-dtb`,
+    /// `--append`).
+    raspi: Option<boot::RaspiKernel>,
 }
 
 /// Why the stream of the leader ended: its QEMU exited, or it still runs
@@ -325,7 +342,9 @@ fn arguments() -> Result<Arguments, Error> {
         keys: Vec::new(),
         disk: None,
         silence: SILENCE,
+        raspi: None,
     };
+    let (mut raspi_kernel, mut raspi_dtb, mut append) = (None, None, String::new());
     let mut keys_given = false;
     let mut until_given = false;
     let mut args = std::env::args().skip(1);
@@ -343,6 +362,9 @@ fn arguments() -> Result<Arguments, Error> {
                 parsed.until = value;
             }
             "--disk" => parsed.disk = Some(value.into()),
+            "--raspi-kernel" => raspi_kernel = Some(PathBuf::from(value)),
+            "--raspi-dtb" => raspi_dtb = Some(PathBuf::from(value)),
+            "--append" => append = value,
             "--max-instructions" => parsed.max_instructions = value.parse()?,
             "--resync" => parsed.resync = value.parse()?,
             "--silence" => parsed.silence = Duration::from_secs(value.parse()?),
@@ -361,6 +383,24 @@ fn arguments() -> Result<Arguments, Error> {
     }
     if parsed.disk.is_some() && !until_given {
         parsed.until = String::new();
+    }
+    if let Some(kernel) = raspi_kernel {
+        parsed.raspi = Some(boot::RaspiKernel {
+            kernel,
+            dtb: raspi_dtb.ok_or("--raspi-kernel needs --raspi-dtb")?,
+            append,
+        });
+        parsed.ram_mib = 2048;
+        if !until_given {
+            parsed.until = "VFS: Unable to mount root fs".into();
+        }
+        // The kernel needs no key, and no firmware.
+        return if parsed.plugin.as_os_str().is_empty() || parsed.directory.as_os_str().is_empty()
+        {
+            Err("give --plugin and --dir".into())
+        } else {
+            Ok(parsed)
+        };
     }
     if !keys_given && parsed.disk.is_none() {
         parsed.keys = TO_THE_SHELL
@@ -568,8 +608,10 @@ fn run(arguments: &Arguments) -> Result<bool, Error> {
     // Each side writes its own copy of the variables.
     let leader_vars = directory.join("leader-vars.fd");
     let our_vars = directory.join("follower-vars.fd");
-    std::fs::copy(&arguments.vars, &leader_vars)?;
-    std::fs::copy(&arguments.vars, &our_vars)?;
+    if arguments.raspi.is_none() {
+        std::fs::copy(&arguments.vars, &leader_vars)?;
+        std::fs::copy(&arguments.vars, &our_vars)?;
+    }
     let serial = directory.join("follower-serial.log");
     let _ = std::fs::remove_file(&serial);
     // The leader writes an overlay over the template, never the template.
@@ -610,10 +652,62 @@ fn run(arguments: &Arguments) -> Result<bool, Error> {
             .collect(),
         window: None,
         guest: guest.clone(),
+        raspi: arguments.raspi.clone(),
     };
     let dtb = boot::dump_device_tree(&options)?;
-    let fw_cfg_files = boot::capture_fw_cfg(&options)?;
+    let host: Arc<Mutex<Option<Arc<LockHost>>>> = Arc::default();
+    let slot = host.clone();
+    let wrap = move |inner: Arc<dyn VcpuHost>| -> Arc<dyn VcpuHost> {
+        let lock = Arc::new(LockHost {
+            inner,
+            reads: Mutex::default(),
+            findings: Mutex::default(),
+            exit: Mutex::default(),
+            reset: AtomicBool::new(false),
+        });
+        *slot.lock() = Some(lock.clone());
+        lock
+    };
+    let (description, parts) = match &arguments.raspi {
+        Some(kernel) => {
+            let tree = directory.join("follower.dtb");
+            std::fs::write(&tree, &dtb)?;
+            let description: MachineDescription = serde_json::from_value(serde_json::json!({
+                "name": "lockstep", "arch": "aarch64", "accel": "tcg",
+                "machine": {"raspi": "pi4b"}, "vcpus": 1, "memory_mib": arguments.ram_mib,
+                "boot": {"kind": "kernel", "kernel": kernel.kernel, "initrd": null,
+                         "cmdline": "", "dtb": tree},
+                "disks": [], "nics": [], "ports": [],
+                "serial_log": serial,
+            }))?;
+            let parts = raspi::assemble(
+                &description,
+                raspi::Options {
+                    host: Some(Box::new(wrap)),
+                    // The CPU and the counter of the leader.
+                    model: Some(&sysreg::QEMU_CORTEX_A72),
+                    counter_frequency: Some(62_500_000),
+                },
+            )?;
+            (description, parts)
+        }
+        None => virt_follower(arguments, &options, &dtb, &serial, &our_vars, Box::new(wrap))?,
+    };
+    let host = host.lock().clone().expect("the machine wrapped its host");
+    run_with(arguments, options, description, parts, host, guest, ram_bytes, compared)
+}
 
+/// The `virt` machine of a firmware boot, on the firmware inputs of the
+/// leader.
+fn virt_follower(
+    arguments: &Arguments,
+    options: &boot::Options,
+    dtb: &[u8],
+    serial: &std::path::Path,
+    our_vars: &std::path::Path,
+    wrap: virt::HostWrapper,
+) -> Result<(MachineDescription, virt::Assembled), Error> {
+    let fw_cfg_files = boot::capture_fw_cfg(options)?;
     let description: MachineDescription = serde_json::from_value(serde_json::json!({
         "name": "lockstep", "arch": "aarch64", "accel": "tcg", "machine": "virt",
         "vcpus": 1, "memory_mib": arguments.ram_mib,
@@ -624,24 +718,12 @@ fn run(arguments: &Arguments) -> Result<bool, Error> {
         // the device, so the value of the leader is what the guest sees.
         "rtc_base": "2020-01-01T00:00:00Z",
     }))?;
-    let host: Arc<Mutex<Option<Arc<LockHost>>>> = Arc::default();
-    let slot = host.clone();
     let parts = virt::assemble(
         &description,
         &NoDevices,
         virt::Options {
-            dtb: Some(dtb),
-            host: Some(Box::new(move |inner| {
-                let lock = Arc::new(LockHost {
-                    inner,
-                    reads: Mutex::default(),
-                    findings: Mutex::default(),
-                    exit: Mutex::default(),
-                    reset: AtomicBool::new(false),
-                });
-                *slot.lock() = Some(lock.clone());
-                lock
-            })),
+            dtb: Some(dtb.to_vec()),
+            host: Some(wrap),
             // The CPU of the leader, with its PMU in the ACPI tables.
             model: Some(&sysreg::QEMU_CORTEX_A53),
             performance_interrupt: Some(virt::map::QEMU_PMU_GSIV),
@@ -649,7 +731,22 @@ fn run(arguments: &Arguments) -> Result<bool, Error> {
             fw_cfg_files: Some(fw_cfg_files),
         },
     )?;
-    let host = host.lock().clone().expect("the machine wrapped its host");
+    Ok((description, parts))
+}
+
+/// The lockstep of the leader of `options` and our machine `parts`.
+#[allow(clippy::too_many_arguments)]
+fn run_with(
+    arguments: &Arguments,
+    options: boot::Options,
+    description: MachineDescription,
+    parts: virt::Assembled,
+    host: Arc<LockHost>,
+    guest: Option<boot::GuestDisk>,
+    ram_bytes: u64,
+    compared: Vec<vmlab_hv_tcg_aarch64::oracle::Compared>,
+) -> Result<bool, Error> {
+    let directory = &arguments.directory;
     // The registers of the interrupt controller that this thread sees are
     // those of the CPU 0.
     gic::set_current_cpu(0);
@@ -762,6 +859,46 @@ fn run(arguments: &Arguments) -> Result<bool, Error> {
     else {
         return Err("the leader wrote no instruction".into());
     };
+    // A raspi leader runs its own stub first: the runs meet at the kernel's
+    // first instruction, where our CPU takes what the boot protocol leaves
+    // open (X4, the return address, the flags) from the leader.
+    if arguments.raspi.is_some() {
+        let entry = vcpu.cpu().state.pc();
+        let mut skipped = 0u64;
+        while current.core.pc != entry {
+            reads.clear();
+            loads.clear();
+            writes.clear();
+            discontinuities.clear();
+            current = next_instruction(
+                &mut leader,
+                &mut reads,
+                &mut loads,
+                &mut writes,
+                &mut discontinuities,
+            )?
+            .ok_or("the leader never reached the kernel entry")?;
+            skipped += 1;
+        }
+        println!("the leader reached the kernel entry {entry:#x} after {skipped} instructions of its stub");
+        let mut found = Core::of(&vcpu.cpu().state).difference(&current.core);
+        let mut theirs = current.system.clone();
+        normalise(&mut theirs, &compared, &current.core);
+        found.extend(system_difference(
+            &compared,
+            &system_of(&vcpu.cpu().state, &compared),
+            &theirs,
+        ));
+        for line in &found {
+            println!("  at the entry, taken from the leader: {line}");
+        }
+        let state = &mut vcpu.cpu().state;
+        if !current.core.apply(state) {
+            return Err("a PSTATE of the leader at the kernel entry that our CPU does not have".into());
+        }
+        current.vectors.apply(state);
+        apply_system(state, &compared, &theirs);
+    }
 
     let start = Instant::now();
     let mut instructions = 0u64;
@@ -875,6 +1012,19 @@ fn run(arguments: &Arguments) -> Result<bool, Error> {
         )?;
         if !reads.is_empty() {
             *host.reads.lock() = reads.iter().copied().collect();
+        }
+        // RO2 of phase raspi ends at the first device that this machine
+        // does not have.
+        if arguments.raspi.is_some()
+            && let Some(read) = reads.iter().find(|read| !raspi::models(read.address))
+        {
+            println!(
+                "the leader reads {:#x} at {:#x}, a device that this machine lacks",
+                read.address, current.core.pc
+            );
+            reached = true;
+            ended = "the first read of a device that this machine lacks";
+            break 'run;
         }
 
         // What a device of the leader wrote into RAM, as far as this

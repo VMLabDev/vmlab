@@ -695,6 +695,15 @@ fn the_cortex_a72_is_qemus_outside_what_the_emulator_leaves_out() {
         let select = field("select=") as usize;
         assert_eq!(CORTEX_A72.ccsidr[select], field("value="), "{line}");
     }
+    // The model of the lockstep has the ID values of QEMU's.
+    let probe = probe_of(text);
+    for (name, value) in QEMU_CORTEX_A72.resets {
+        let (_, columns) = probe
+            .values()
+            .find(|(probed, _)| probed == name)
+            .unwrap_or_else(|| panic!("the probe has no {name}"));
+        assert_eq!(columns["el1r"], format!("{value:x}"), "{name}");
+    }
     let a72 = System::reset(&CORTEX_A72);
     assert_eq!(a72.regs[index("MIDR_EL1")], 0x410f_d083);
     // 44 bits of physical address, as the A72's.

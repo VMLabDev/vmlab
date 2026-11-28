@@ -326,3 +326,14 @@ fn a_gzip_kernel_is_unpacked() {
     assert_eq!(log, "gzip\n");
     assert_eq!(reason, OFF);
 }
+
+#[test]
+fn the_map_says_which_devices_the_machine_has() {
+    assert!(super::models(map::UART0 + 0x18));
+    assert!(super::models(map::MAILBOX + 0x38));
+    assert!(super::models(map::GICC + 0x1000));
+    // The EMMC2 and the DWC2 come with later cards; RAM is no device.
+    assert!(!super::models(0xfe34_0000));
+    assert!(!super::models(0xfe98_0000));
+    assert!(!super::models(0x1000));
+}

@@ -118,6 +118,53 @@ pub struct Options {
     pub window: Option<WindowImage>,
     /// The disk of a guest that the leader boots to agent ready (K4).
     pub guest: Option<GuestDisk>,
+    /// A kernel that QEMU's `raspi4b` boots in place of the firmware of
+    /// `virt` (phase raspi RO2). `cpu`, `ram_mib`, `code` and `vars` are
+    /// then not used: the board fixes them.
+    pub raspi: Option<RaspiKernel>,
+}
+
+/// The direct kernel boot of a raspi leader: the kernel, the device tree of
+/// the firmware that QEMU edits, and the command line. The CPU is held at
+/// EL1 with no PMU (`has_el2=off`, `pmu=off`), as vmlab-hv enters the
+/// kernel (phase raspi RK2), so the two runs meet at the kernel's first
+/// instruction.
+#[derive(Clone, Debug)]
+pub struct RaspiKernel {
+    pub kernel: PathBuf,
+    pub dtb: PathBuf,
+    pub append: String,
+}
+
+impl RaspiKernel {
+    /// The machine of the leader, and the kernel of the boot.
+    fn machine(&self, machine: &str) -> Vec<String> {
+        [
+            "-machine",
+            machine,
+            "-global",
+            "cortex-a72-arm-cpu.has_el2=off",
+            "-global",
+            "cortex-a72-arm-cpu.pmu=off",
+            "-accel",
+            "tcg",
+            "-icount",
+            "shift=0,sleep=off",
+            "-display",
+            "none",
+            "-monitor",
+            "none",
+            "-kernel",
+            &self.kernel.display().to_string(),
+            "-dtb",
+            &self.dtb.display().to_string(),
+            "-append",
+            &self.append,
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect()
+    }
 }
 
 /// The guest of a K4 run: a qcow2 disk that the leader may write (an
@@ -150,6 +197,9 @@ impl Options {
     /// dump of the device tree, the fw_cfg files) opens the disk read-only
     /// and its agent port on no socket.
     fn machine_with(&self, leader: bool) -> Vec<String> {
+        if let Some(raspi) = &self.raspi {
+            return raspi.machine("raspi4b");
+        }
         // A window starts the CPU at EL2, so that its prelude can write every
         // register of EL1 and leave with `ERET` (`oracle::window`).
         // A guest boot waits for its disk, which QEMU serves in host time.
@@ -297,6 +347,9 @@ impl Options {
     /// The argv of a QEMU that writes the device tree of the same machine
     /// to `path` and ends.
     pub fn dump_argv(&self, path: &Path) -> Vec<String> {
+        if let Some(raspi) = &self.raspi {
+            return raspi.machine(&format!("raspi4b,dumpdtb={}", path.display()));
+        }
         let mut argv = self.machine();
         argv[1] = format!("virt,dtb-randomness=off,dumpdtb={}", path.display());
         argv
@@ -765,6 +818,7 @@ mod tests {
             guest: Some(GuestDisk {
                 disk: "/d/disk.qcow2".into(),
             }),
+            raspi: None,
         };
         let argv = options.argv().join(" ");
         assert!(argv.contains("-icount shift=0,sleep=on"));
@@ -859,6 +913,7 @@ mod tests {
             guest: Some(GuestDisk {
                 disk: "/d/disk.qcow2".into(),
             }),
+            raspi: None,
         };
         let argv = options.argv().join(" ");
         assert!(argv.contains(" -cpu cortex-a53,pmu=off "));
@@ -879,6 +934,7 @@ mod tests {
             system: vec!["ESR_EL1".into(), "FAR_EL1".into()],
             window: None,
             guest: None,
+            raspi: None,
         };
         let argv = options.argv().join(" ");
         assert!(argv.starts_with(
@@ -899,6 +955,37 @@ mod tests {
     }
 
     #[test]
+    fn a_raspi_leader_boots_its_kernel_at_el1_with_no_pmu() {
+        let options = Options {
+            qemu: "qemu-system-aarch64".into(),
+            plugin: "/p/a64lock.so".into(),
+            directory: "/d".into(),
+            cpu: String::new(),
+            ram_mib: 0,
+            code: PathBuf::new(),
+            vars: PathBuf::new(),
+            system: vec![],
+            window: None,
+            guest: None,
+            raspi: Some(RaspiKernel {
+                kernel: "/k/Image".into(),
+                dtb: "/k/fw.dtb".into(),
+                append: "console=ttyAMA0".into(),
+            }),
+        };
+        let argv = options.argv().join(" ");
+        assert!(argv.starts_with(
+            "-machine raspi4b -global cortex-a72-arm-cpu.has_el2=off \
+             -global cortex-a72-arm-cpu.pmu=off -accel tcg -icount shift=0,sleep=off"
+        ));
+        assert!(argv.contains("-kernel /k/Image -dtb /k/fw.dtb -append console=ttyAMA0 -chardev"));
+        assert!(argv.contains(",reads=io,"));
+        let dump = options.dump_argv(Path::new("/d/x.dtb")).join(" ");
+        assert!(dump.starts_with("-machine raspi4b,dumpdtb=/d/x.dtb -global"));
+        assert!(!dump.contains("-plugin"));
+    }
+
+    #[test]
     fn the_leader_of_a_window_starts_at_el2_from_the_prelude_with_our_ram() {
         let options = Options {
             qemu: "qemu-system-aarch64".into(),
@@ -914,6 +1001,7 @@ mod tests {
                 prelude: "/d/prelude.bin".into(),
             }),
             guest: None,
+            raspi: None,
         };
         let argv = options.argv().join(" ");
         assert!(argv.starts_with(

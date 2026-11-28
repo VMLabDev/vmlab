@@ -103,6 +103,33 @@ pub mod map {
     pub const BUS_RAM_MASK: u32 = 0x3fff_ffff;
 }
 
+/// Each block of the map that a device of this machine decodes: base and
+/// size. The rest of the peripheral range is tier T3.
+pub const DEVICES: &[(u64, u64)] = &[
+    (map::SYSTEM_TIMER, systimer::SIZE),
+    (map::DMA, 0x1000),
+    (map::MAILBOX, mailbox::SIZE),
+    (map::PM, pm::SIZE),
+    (map::CPRMAN, 0x2000),
+    (map::RNG, rng200::SIZE),
+    (map::GPIO, 0x100),
+    (map::UART0, pl011::SIZE),
+    (map::AUX, aux::SIZE),
+    (map::MMCNR, 0x100),
+    (map::AVS, 0xf00),
+    (map::ARM_LOCAL, 0x100),
+    (map::GICD, gic::DISTRIBUTOR_SIZE),
+    (map::GICC, gic::CPU_INTERFACE_SIZE),
+];
+
+/// Whether a device of this machine decodes `address`: the boot lockstep
+/// ends where the leader reads a device that this machine lacks (RO2).
+pub fn models(address: u64) -> bool {
+    DEVICES
+        .iter()
+        .any(|(base, size)| (*base..base + size).contains(&address))
+}
+
 /// What `CNTFRQ_EL0` reads on group B2: the 54 MHz crystal (RK5). QEMU's
 /// `raspi4b` reads 62.5 MHz; the board 54 MHz.
 pub const COUNTER_FREQUENCY: u64 = 54_000_000;
@@ -373,6 +400,9 @@ fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
 pub struct Options {
     pub host: Option<crate::virt::HostWrapper>,
     pub model: Option<&'static CpuModel>,
+    /// The frequency of the counter, in place of the board's 54 MHz: the
+    /// leader of the lockstep, QEMU's `raspi4b`, counts at 62.5 MHz.
+    pub counter_frequency: Option<u64>,
 }
 
 /// Build the machine and its vCPU threads.
@@ -500,7 +530,8 @@ pub fn assemble(desc: &MachineDescription, options: Options) -> Result<crate::vi
     )));
     on_bus(map::AUX, aux::SIZE, aux.clone())?;
 
-    let clock = Arc::new(MachineClock::new(COUNTER_FREQUENCY));
+    let frequency = options.counter_frequency.unwrap_or(COUNTER_FREQUENCY);
+    let clock = Arc::new(MachineClock::new(frequency));
     let timer_lines: [Arc<dyn IrqLine>; 4] =
         std::array::from_fn(|index| spi(map::SYSTEM_TIMER_SPI + index as u32));
     let systimer = Arc::new(Mutex::new(SystemTimer::new(clock.clone(), timer_lines)));
@@ -561,13 +592,13 @@ pub fn assemble(desc: &MachineDescription, options: Options) -> Result<crate::vi
             id as u8,
             bus.clone(),
             State::reset(0),
-            Clock::host(0, COUNTER_FREQUENCY),
+            Clock::host(0, frequency),
         );
         if cpus > 1 {
             vcpu.set_shootdown(shootdown.clone());
         }
         let counter = clock.clone();
-        vcpu.set_counter(Arc::new(move || counter.count()), COUNTER_FREQUENCY);
+        vcpu.set_counter(Arc::new(move || counter.count()), frequency);
         vcpu.set_timer_lines(TimerLines {
             physical: Gic::ppi_line(&gic, id, map::TIMER_PHYSICAL_INTID),
             virtual_: Gic::ppi_line(&gic, id, map::TIMER_VIRTUAL_INTID),
