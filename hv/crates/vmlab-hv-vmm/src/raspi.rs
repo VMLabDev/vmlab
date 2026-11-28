@@ -89,7 +89,9 @@ pub mod map {
     pub const MAILBOX_SPI: u32 = 33;
     pub const AUX_SPI: u32 = 93;
     pub const UART0_SPI: u32 = 121;
-    pub const SPIS: usize = 256;
+    /// The GIC-400 of the BCM2711 has 192 SPIs: `GICD_TYPER` of QEMU's
+    /// `raspi4b` says 224 interrupt IDs (a finding of the boot lockstep).
+    pub const SPIS: usize = 192;
     pub const TIMER_PHYSICAL_INTID: usize = 30;
     pub const TIMER_VIRTUAL_INTID: usize = 27;
     /// Where a direct boot loads the kernel and the device tree.

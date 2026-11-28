@@ -333,7 +333,13 @@ impl Options {
                 "{},out={},vectors=on,reads={},pipe=1048576{}",
                 self.plugin.display(),
                 self.fifo().display(),
-                if self.guest.is_some() { "all" } else { "io" },
+                // A guest's disk and a raspi's mailbox write RAM that the
+                // follower takes from the loads of the leader.
+                if self.guest.is_some() || self.raspi.is_some() {
+                    "all"
+                } else {
+                    "io"
+                },
                 if self.system.is_empty() {
                     String::new()
                 } else {
@@ -979,7 +985,7 @@ mod tests {
              -global cortex-a72-arm-cpu.pmu=off -accel tcg -icount shift=0,sleep=off"
         ));
         assert!(argv.contains("-kernel /k/Image -dtb /k/fw.dtb -append console=ttyAMA0 -chardev"));
-        assert!(argv.contains(",reads=io,"));
+        assert!(argv.contains(",reads=all,"));
         let dump = options.dump_argv(Path::new("/d/x.dtb")).join(" ");
         assert!(dump.starts_with("-machine raspi4b,dumpdtb=/d/x.dtb -global"));
         assert!(!dump.contains("-plugin"));

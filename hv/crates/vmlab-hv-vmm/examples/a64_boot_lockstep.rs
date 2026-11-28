@@ -92,7 +92,10 @@
 //! stream is the one of CPU 0, and the kernel releases every CPU of the
 //! tree from the spin table, even with `maxcpus=1`, after which the stream
 //! of the leader carried the state of its CPU 1 (`just raspi-lockstep`
-//! removes the others with `fdtput`). The run ends at the first read of the leader
+//! removes the others with `fdtput`). As with `--disk`, the follower takes
+//! from the stream what the leader's devices wrote into RAM: the answers
+//! of the mailbox, whose values differ by design (the firmware date, the
+//! clocks of a Pi 4B, `docs/hwref/raspi4b-devices-oracle.json`). The run ends at the first read of the leader
 //! from a device that our machine does not have (`raspi::models`), or when
 //! our serial log holds `--until`.
 //!
@@ -475,11 +478,12 @@ fn is_tlbi(word: u32) -> bool {
 }
 
 /// The RAM of our machine.
-fn in_ram(address: u64, size: u64, ram_bytes: u64) -> bool {
-    address >= virt::map::RAM_BASE
+/// Whether `size` bytes at `address` are in the RAM `(base, bytes)`.
+fn in_ram(address: u64, size: u64, ram: (u64, u64)) -> bool {
+    address >= ram.0
         && address
             .checked_add(size)
-            .is_some_and(|end| end <= virt::map::RAM_BASE + ram_bytes)
+            .is_some_and(|end| end <= ram.0 + ram.1)
 }
 
 /// Write the bytes of each RAM load of the leader into our RAM where ours
@@ -487,7 +491,7 @@ fn in_ram(address: u64, size: u64, ram_bytes: u64) -> bool {
 fn adopt_loads<M: Memory>(
     cpu: &mut Cpu<M>,
     loads: &[DeviceRead],
-    ram_bytes: u64,
+    ram_bytes: (u64, u64),
     adopted: &mut RamAdoptions,
 ) {
     for load in loads {
@@ -514,7 +518,7 @@ fn adopt_fetch<M: Memory>(
     cpu: &mut Cpu<M>,
     before: &Before,
     page: &mut FetchPage,
-    ram_bytes: u64,
+    ram_bytes: (u64, u64),
     adopted: &mut RamAdoptions,
 ) {
     let pc = before.core.pc;
@@ -632,7 +636,14 @@ fn run(arguments: &Arguments) -> Result<bool, Error> {
         }
         None => None,
     };
-    let ram_bytes = u64::from(arguments.ram_mib) << 20;
+    // The RAM of the machine: at 0 on a Raspberry Pi, above the flash on
+    // `virt`.
+    let ram_base = if arguments.raspi.is_some() {
+        0
+    } else {
+        virt::map::RAM_BASE
+    };
+    let ram_bytes = (ram_base, u64::from(arguments.ram_mib) << 20);
 
     let compared: Vec<_> = compared()
         .into_iter()
@@ -760,7 +771,7 @@ fn run_with(
     parts: virt::Assembled,
     host: Arc<LockHost>,
     guest: Option<boot::GuestDisk>,
-    ram_bytes: u64,
+    ram_bytes: (u64, u64),
     compared: Vec<vmlab_hv_tcg_aarch64::oracle::Compared>,
 ) -> Result<bool, Error> {
     let directory = &arguments.directory;
@@ -1063,7 +1074,7 @@ fn run_with(
 
         // What a device of the leader wrote into RAM, as far as this
         // instruction reads it.
-        if guest.is_some() {
+        if guest.is_some() || arguments.raspi.is_some() {
             let cpu = vcpu.cpu();
             adopt_fetch(cpu, &current, &mut fetch_page, ram_bytes, &mut adopted);
             adopt_loads(cpu, &loads, ram_bytes, &mut adopted);
@@ -1362,7 +1373,7 @@ fn run_with(
     println!(
         "Adopted from the leader: {counters} counter reads, {timed} timer and interrupt status reads that differed."
     );
-    if guest.is_some() {
+    if guest.is_some() || arguments.raspi.is_some() {
         println!(
             "RAM adopted from the leader (what its devices wrote): {} loads ({} bytes) and {} fetches, in {} pages.",
             adopted.loads,
@@ -1372,7 +1383,8 @@ fn run_with(
         );
         match &agent_answer {
             Some(answer) => println!("The agent answered: {answer}"),
-            None => println!("The agent did not answer."),
+            None if guest.is_some() => println!("The agent did not answer."),
+            None => {}
         }
     }
     println!("ID registers that differ from the leader (the allow-list):");
