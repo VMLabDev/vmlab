@@ -468,7 +468,6 @@ fn config(slot: u8, reg: u64) -> u64 {
 
 /// A PCI function the guest has found and given its BARs.
 struct Function {
-    slot: u8,
     /// The memory BARs, by index: their guest-physical addresses.
     bars: [Option<u64>; 6],
 }
@@ -506,7 +505,7 @@ fn enable(guest: &mut Guest, slot: u8, base: u64) -> Function {
     }
     assign.push(Op::Store16(config(slot, 4), 0x6));
     guest.run(&assign);
-    Function { slot, bars }
+    Function { bars }
 }
 
 fn pci_address(slot: u8) -> serde_json::Value {
@@ -992,16 +991,42 @@ impl Ahci {
         }
         guest.write(A_TABLE, &table);
         let port = self.port;
-        guest.run(&[
+        // The port says the command is over with a D2H register FIS
+        // (PxIS.DHRS), whether it succeeded or not.
+        let done = guest.run(&[
             Op::Store32(port + 0x10, !0),
             Op::Store32(port + 0x38, 1),
             Op::Poll32 {
+                address: port + 0x10,
+                mask: 1,
+                expected: 1,
+            },
+            Op::Load32(port + 0x20),
+            Op::Load32(port + 0x10),
+        ]);
+        let (task, status) = (done[0] as u32, done[1] as u32);
+        if task & 1 != 0 || status & (1 << 30) != 0 {
+            // A task file error halts the command list: stop the port, as
+            // AHCI 1.3.1 6.2.2 has a driver do, and start it again.
+            guest.run(&[
+                Op::Store32(port + 0x18, 1 << 4 | 1 << 2 | 1 << 1),
+                Op::Poll32 {
+                    address: port + 0x18,
+                    mask: 1 << 15,
+                    expected: 0,
+                },
+                Op::Store32(port + 0x30, !0),
+                Op::Store32(port + 0x10, !0),
+                Op::Store32(port + 0x18, 1 << 4 | 1 << 2 | 1 << 1 | 1),
+            ]);
+        } else {
+            guest.run(&[Op::Poll32 {
                 address: port + 0x38,
                 mask: 1,
                 expected: 0,
-            },
-        ]);
-        guest.load32(port + 0x20)
+            }]);
+        }
+        task
     }
 
     /// TEST UNIT READY: the error register, 0 when the drive is ready.
