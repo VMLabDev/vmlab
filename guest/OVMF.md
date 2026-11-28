@@ -67,8 +67,56 @@ the same layout. `SECUREBOOT-BUILDINFO.json` records the default template's
 inputs, output hash, complete inventory and Microsoft license. See
 `secureboot/README.md`. Existing per-VM VARS retain their keys and boot entries.
 
-AAVMF remains Debian's pinned build. The owner deferred ARM branding and speed
-work (FW7) until phase 3 resumes; this branch does not build ARM firmware.
+## Build branded AAVMF
+
+`build-aavmf.sh` builds the aarch64 CODE images from the same pinned source as
+`build-ovmf.sh`: Debian's `edk2` `2026.08+ds-2` archives, upstream
+`edk2-stable202608` at commit `2970e5699ba6267f3384ffab20f96647578aebc8`,
+with Debian's patch series. `build-firmware.sh aarch64` runs it after
+`fetch-firmware.sh aarch64`, which now fetches only Debian's two AAVMF VARS
+stores and the `COPYRIGHT` file. To build only AAVMF in the release toolchain
+container, run:
+
+```sh
+./build/run.sh bash -c './guest/fetch-firmware.sh aarch64 && ./guest/build-aavmf.sh'
+```
+
+The build follows Debian's `debian/rules` for `ArmVirtPkg/ArmVirtQemu.dsc`,
+AARCH64, GCC and RELEASE. Both images take Debian's common flags (CC
+measurement, HTTP boot, IPv6, TLS) and `PcdUninstallMemAttrProtocol=TRUE`.
+The secure-boot image adds TPM2 with its configuration page, the Cavium
+erratum 27456 workaround and secure boot, and excludes the UEFI shell. The
+build differs from Debian only in the vmlab logo, the vendor, version and date
+strings (`vmlab`, `2026.08+ds-2-vmlab`, `08/12/2026`, as for OVMF) and three
+reproducibility patches: the shared iSCSI array-size pin and GenFw debug path,
+and `aavmf/reproducible-source-path.patch`, which maps the build directory out
+of ArmVirtPkg's compiler paths. ArmVirtPkg modules compile in a stack-protector
+cookie that edk2's `build` draws from random lists
+(`StackCookieValues32.json`, `StackCookieValues64.json`) unless they already
+exist in the build directory. The script writes both lists first, from SHA-256
+of fixed labels, so two builds give the same bytes. A cookie compiled into a
+published image can be read from it, so a random list protects no more. The x86 boot patches (boot hints, no waits,
+GOP size) are not applied, so aarch64 has no `features.json`, and there are no
+DEBUG or native-network variants.
+
+The cross compiler is Arm's GNU toolchain `14.3.rel1`
+(`aarch64-none-linux-gnu`), pinned by sha256 in
+`scripts/guest-toolchains.sh` (stage `aarch64`) and unpacked under `/opt` in
+the build image. Ubuntu's `gcc-aarch64-linux-gnu` cannot be installed beside
+`gcc-multilib`, which the guest agents need. `GCC_AARCH64_PREFIX` overrides the
+choice, and a distro `aarch64-linux-gnu-gcc` on `PATH` is the last fallback.
+
+Each CODE image is padded to 64 MiB, as Debian ships it, and copied sparse. The
+build pads its generated blank VARS to the same size, compares it byte for byte
+with Debian's `AAVMF_VARS.fd` and refuses a mismatch. It ships Debian's
+`AAVMF_VARS.fd` and `AAVMF_VARS.ms.fd` unchanged, so existing per-VM stores keep
+their layout and keys. `BUILDINFO` in `guest/dist/firmware/aarch64/` records
+the source pins, the full build command of each image, the compiler versions,
+the input digests and the SHA256 of all four images. Two builds in a fresh
+`ubuntu:24.04` container with these pins gave the same images:
+
+- `AAVMF_CODE.fd`: `e3393a7e8c0554b26fa4fa051c851defd4e8c7265938e88d8a8a5e446d41e2a1`
+- `AAVMF_CODE.secboot.fd`: `e1febd47a625f85b078afc353baf0ff6fd6437c1098f52badefc565f79243536`
 
 ## Diagnose firmware hangs
 

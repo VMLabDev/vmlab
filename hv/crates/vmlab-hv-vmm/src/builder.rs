@@ -26,10 +26,19 @@ use crate::vm::{Vm, VmShared};
 
 /// Static checks that do not need KVM; each error names what is wrong.
 pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
+    if matches!(desc.machine, Machine::Raspi(_)) {
+        return crate::raspi::validate(desc);
+    }
     // The aarch64 machine has its own checks: nothing of an x86 chipset
     // applies to it.
     if desc.arch == Arch::Aarch64 || desc.machine == Machine::Virt {
         return crate::virt::validate(desc);
+    }
+    // A device tree is a part of a Raspberry Pi's direct boot alone.
+    if matches!(desc.boot, Boot::Kernel { dtb: Some(_), .. }) {
+        return Err(VmmError::InvalidMachine(
+            "a kernel boot takes a dtb on a raspi machine only".into(),
+        ));
     }
     if desc.gic.is_some() {
         return Err(VmmError::InvalidMachine(
@@ -596,6 +605,9 @@ pub fn build(
     factory: &dyn DeviceFactory,
     paused: bool,
 ) -> Result<Vm, VmmError> {
+    if matches!(desc.machine, Machine::Raspi(_)) {
+        return crate::raspi::build(desc, paused);
+    }
     if desc.arch == Arch::Aarch64 || desc.machine == Machine::Virt {
         return crate::virt::build(desc, factory, paused);
     }
@@ -695,6 +707,7 @@ pub fn build(
         kernel,
         initrd,
         cmdline,
+        ..
     } = &desc.boot
     {
         let e820_map = e820::build_e820(&layout);
@@ -2101,6 +2114,7 @@ mod tests {
                 kernel: "/kernel".into(),
                 initrd: None,
                 cmdline: "console=ttyS0".into(),
+                dtb: None,
             },
             disks: vec![],
             nics: vec![],
@@ -2444,6 +2458,7 @@ mod tests {
             kernel: dir.path().join("broken-vmlinuz"),
             initrd: None,
             cmdline: String::new(),
+            dtb: None,
         };
         d.serial_log = dir.path().join("serial.log");
         std::fs::write(dir.path().join("broken-vmlinuz"), b"not a bzImage").unwrap();
@@ -2475,6 +2490,7 @@ mod tests {
             kernel: tiny_bzimage(dir.path()),
             initrd: None,
             cmdline: String::new(),
+            dtb: None,
         };
         let Err(err) = build(&d, &crate::factory::NoDevices, true) else {
             panic!("building without device models must fail");

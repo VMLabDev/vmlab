@@ -30,6 +30,7 @@ pub mod pc;
 pub mod pci;
 pub mod pm;
 pub mod q35;
+pub mod raspi;
 mod reset;
 pub mod serial_log;
 pub mod smm;

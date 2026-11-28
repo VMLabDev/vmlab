@@ -123,6 +123,7 @@ impl ResetState {
                     kernel,
                     initrd,
                     cmdline,
+                    ..
                 },
             vcpus,
             ..

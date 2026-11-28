@@ -268,6 +268,11 @@ pub enum Boot {
         kernel: PathBuf,
         initrd: Option<PathBuf>,
         cmdline: String,
+        /// The device tree that the kernel gets, loaded as it is: nothing
+        /// in it is edited (phase raspi, RF8). Only a `raspi` machine takes
+        /// one. Without it the machine builds its own tree.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dtb: Option<PathBuf>,
     },
     Firmware {
         /// Enable the firmware boot menu, including SeaBIOS's splash delay.
@@ -427,6 +432,18 @@ pub enum Machine {
     /// The aarch64 `virt` machine: a GICv2, a PL011, fw_cfg over MMIO, two
     /// flash banks and a generic PCIe host.
     Virt,
+    /// A Raspberry Pi board as its own machine (phase raspi, RG1): the map,
+    /// the devices and the CPU of the board.
+    Raspi(RaspiBoard),
+}
+
+/// The Raspberry Pi boards that the `raspi` machine models (phase raspi,
+/// RQ2). Group B2 comes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RaspiBoard {
+    /// The Raspberry Pi 4 Model B: a BCM2711 with four Cortex-A72.
+    Pi4b,
 }
 
 impl Machine {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetch Debian's UEFI variable stores and AAVMF, then refresh the pristine
+# Fetch Debian's UEFI variable stores, then refresh the pristine
 # x86_64 Microsoft template from pinned official inputs (PRD §5.2), into
 # guest/dist/firmware/<arch>/, beside the micro-VM asset, so a host needs no
 # OVMF package and every host boots the same bytes. src/qemu/firmware.rs looks
@@ -10,9 +10,11 @@
 #              OVMF_VARS_4M.ms.debian.fd  original Microsoft + distro keys
 #            build-secureboot.sh supplies OVMF_VARS_4M.ms.fd with current dbx.
 #            build-ovmf.sh supplies the two branded CODE images.
-#   aarch64  Debian `qemu-efi-aarch64`:
-#              AAVMF_CODE.fd            + AAVMF_VARS.fd        plain UEFI
-#              AAVMF_CODE.secboot.fd    + AAVMF_VARS.ms.fd     secure boot
+#   aarch64  Debian `qemu-efi-aarch64` VARS only:
+#              AAVMF_VARS.fd            plain UEFI / setup mode
+#              AAVMF_VARS.ms.fd         Microsoft + distro keys
+#            build-aavmf.sh supplies the two branded CODE images,
+#            AAVMF_CODE.fd and AAVMF_CODE.secboot.fd.
 #
 # `secure_boot_keys = "setup"` pairs each secboot CODE with the blank VARS
 # above (setup mode), and `secure_boot_vars` boots a user file under it, so
@@ -21,7 +23,7 @@
 # Each .deb is pinned by exact version + sha256 and fetched from
 # deb.debian.org, falling back to snapshot.debian.org once the pool has
 # dropped the version (a stable point release supersedes it). A .deb is an ar
-# archive; its data.tar.xz is unpacked without root. The AAVMF images are
+# archive; its data.tar.xz is unpacked without root. The AAVMF stores are
 # 64 MiB of mostly zero padding, so they are copied sparse.
 #
 # Usage: guest/fetch-firmware.sh [arch...]   (default: x86_64 aarch64)
@@ -53,9 +55,7 @@ files_for() {
       echo "COPYRIGHT|usr/share/doc/ovmf-generic/copyright"
       ;;
     aarch64)
-      echo "AAVMF_CODE.fd|usr/share/AAVMF/AAVMF_CODE.no-secboot.fd"
       echo "AAVMF_VARS.fd|usr/share/AAVMF/AAVMF_VARS.fd"
-      echo "AAVMF_CODE.secboot.fd|usr/share/AAVMF/AAVMF_CODE.secboot.fd"
       echo "AAVMF_VARS.ms.fd|usr/share/AAVMF/AAVMF_VARS.ms.fd"
       echo "COPYRIGHT|usr/share/doc/qemu-efi-aarch64/copyright"
       ;;
