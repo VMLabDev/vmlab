@@ -1,0 +1,14 @@
+Normalize compiler source paths in ArmVirtPkg as reproducible-source-path.patch
+does for OvmfPkgX64.dsc, so the build directory leaves no trace in the image.
+
+--- a/ArmVirtPkg/ArmVirt.dsc.inc
++++ b/ArmVirtPkg/ArmVirt.dsc.inc
+@@ -304,7 +304,7 @@
+   #
+   # Disable deprecated APIs.
+   #
+-  GCC:*_*_*_CC_FLAGS = -DDISABLE_NEW_DEPRECATED_INTERFACES
++  GCC:*_*_*_CC_FLAGS = -DDISABLE_NEW_DEPRECATED_INTERFACES -ffile-prefix-map=$(WORKSPACE)/=
+ 
+ ################################################################################
+ #

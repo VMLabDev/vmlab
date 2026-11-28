@@ -238,8 +238,10 @@ Module map under `src/`:
   `vmlab-cinit` (guest PID 1), `cinit-proto` (host↔init contract, shared
   crate), `build-asset.sh` (pinned Alpine, rootless build).
 - `guest/fetch-firmware.sh` — the UEFI firmware vmlab ships (§5.2): Debian's
-  OVMF/AAVMF, plain and secure-boot with keys enrolled, pinned by version and
-  sha256 into `guest/dist/firmware/<arch>/`. `qemu/firmware.rs` prefers the
+  OVMF/AAVMF variable stores, plain and with keys enrolled, pinned by version
+  and sha256 into `guest/dist/firmware/<arch>/`; `build-ovmf.sh` and
+  `build-aavmf.sh` build the branded CODE images beside them from one pinned
+  edk2 source. `qemu/firmware.rs` prefers the
   host config's `firmware_dir`, then these, then the host distro's.
 - `guest/agent-legacy` + `guest/build-agent-legacy.sh` — `vmlab-agent-legacy`,
   the C89 agent for guests with no virtio-serial (§7.4's legacy tier: NT4
