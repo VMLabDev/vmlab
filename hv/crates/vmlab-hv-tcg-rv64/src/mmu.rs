@@ -232,11 +232,28 @@ fn pmp_refuses(csrs: &Csrs, address: u64, width: u64, kind: Kind, machine: bool)
         .find(|offset| !pmp::check(csrs, address.wrapping_add(*offset), piece, kind, machine))
 }
 
+/// The last translation of each kind of access: one page, with what it
+/// was checked under. It holds until a flush moves `Mmu::epoch`.
+#[derive(Clone, Copy, Debug, Default)]
+struct Last {
+    epoch: u64,
+    page: u64,
+    privilege: u8,
+    satp: u64,
+    status: u64,
+    phys: u64,
+}
+
 /// The two TLBs of a hart and the walk count.
 #[derive(Clone, Debug)]
 pub struct Mmu {
     machine: Tlb,
     lower: Tlb,
+    /// The last translation of a fetch, a load, a store and an AMO, each
+    /// of a page that PMP gives one answer.
+    last: [Last; 4],
+    /// Moves at every flush and `sfence.vma`, which drops `last`.
+    epoch: u64,
     /// Page-table walks made since the hart was made.
     pub walks: u64,
 }
@@ -261,6 +278,8 @@ impl Mmu {
         Self {
             machine: Tlb::new(8),
             lower: Tlb::new(10),
+            last: [Last::default(); 4],
+            epoch: 1,
             walks: 0,
         }
     }
@@ -269,6 +288,7 @@ impl Mmu {
     pub fn flush(&mut self) {
         self.machine.flush();
         self.lower.flush();
+        self.epoch += 1;
     }
 
     /// A PMP register changed: the rights in every entry are stale.
@@ -282,6 +302,7 @@ impl Mmu {
     /// global entries of that address go too, which asks the model for
     /// nothing that it keeps.
     pub fn sfence(&mut self, vaddr: Option<u64>, asid: Option<u16>) {
+        self.epoch += 1;
         match (vaddr, asid) {
             (None, None) => self.lower.flush(),
             (None, Some(asid)) => self.lower.flush_asid(asid),
@@ -310,9 +331,24 @@ impl Mmu {
         kind: Kind,
         privilege: Privilege,
     ) -> Result<Translated, Trap> {
+        let page = vaddr >> PAGE_BITS;
+        let offset = vaddr & ((1 << PAGE_BITS) - 1);
+        let status = state.mstatus & (mstatus::SUM | mstatus::MXR);
+        let last = &self.last[kind as usize];
+        if last.epoch == self.epoch
+            && last.page == page
+            && last.privilege == privilege as u8
+            && last.satp == state.csr.satp
+            && last.status == status
+            && offset + width <= 1 << PAGE_BITS
+        {
+            return Ok(Translated {
+                address: last.phys | offset,
+                page_uniform: true,
+            });
+        }
         let machine = privilege == Privilege::Machine;
         let levels = levels(&state.csr, privilege);
-        let page = vaddr >> PAGE_BITS;
         let asid = (state.csr.satp >> 44) as u16;
         let tlb = if machine {
             &mut self.machine
@@ -379,6 +415,16 @@ impl Mmu {
             }
         } else if let Some(offset) = pmp_refuses(&state.csr, address, width, kind, machine) {
             return Err(access_fault(kind, vaddr.wrapping_add(offset)));
+        }
+        if uniform && within {
+            self.last[kind as usize] = Last {
+                epoch: self.epoch,
+                page,
+                privilege: privilege as u8,
+                satp: state.csr.satp,
+                status,
+                phys: entry.phys,
+            };
         }
         Ok(Translated {
             address,
