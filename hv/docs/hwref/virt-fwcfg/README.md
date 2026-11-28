@@ -34,6 +34,8 @@ source is read.
 | `smp2-2g-uuid` | `max` | 2 | 2 GiB | `-uuid`, for the byte order in SMBIOS and in the numeric item. |
 | `a53-smp2-2g` | `cortex-a53` | 2 | 2 GiB | Another CPU model with a PMU. |
 | `a53-nopmu-smp1-2g`, `a53-nopmu-smp2-2g`, `a53-nopmu-smp4-2g` | `cortex-a53,pmu=off` | 1, 2, 4 | 2 GiB | QEMU's own tables for a CPU without a PMU. |
+| `gicv3-smp4-2g`, `gicv3-smp16-4g`, `gicv3-smp32-4g` | `max` | 4, 16, 32 | 2 GiB, 4 GiB | `-machine gic-version=3,its=off`: a GICv3 without an ITS (phase-aarch64-v8x V6). |
+| `gicv3-its-smp4-2g`, `gicv3-its-smp16-4g`, `gicv3-its-smp32-4g` | `max` | 4, 16, 32 | 2 GiB, 4 GiB | `-machine gic-version=3`: the GICv3 with its ITS, the ITS structure of the MADT and the ITS group of the IORT (V7). |
 
 `-cpu max` is what vmlab's QEMU path passes. The devices are those of a
 `linux-modern` VM: virtio-serial, virtio-blk, virtio-gpu and xHCI on PCI.
