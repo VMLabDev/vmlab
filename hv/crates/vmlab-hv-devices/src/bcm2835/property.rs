@@ -1,0 +1,512 @@
+//! The property channel of the VideoCore mailbox (channel 8; DESIGN.md
+//! RD1): the tags that the firmware answers, as the wiki of the mailbox
+//! property interface of `raspberrypi/firmware` describes them (RS3), with
+//! the values of the board.
+//!
+//! A buffer is: its size in bytes, a code (0 in a request, `0x8000_0000`
+//! when the firmware processed it), then tags, then a tag of 0. A tag is
+//! its id, the size of its value buffer, a request and response code, and
+//! the value buffer. The firmware writes the response into the value
+//! buffer and sets the code to `0x8000_0000` with the length of the
+//! response. A tag that it does not know keeps its code: it is not
+//! processed.
+//!
+//! The framebuffer tags (`0x0004_xxxx`) are not answered yet: RC4 brings
+//! them. Until then the number of displays is 0. `VCHIQ_INIT` fails, so
+//! that no VCHIQ service starts.
+//!
+//! The tags that the Raspberry Pi OS kernel 6.18.65-v8+ sends while it
+//! boots to its root device on QEMU's `raspi4b` (RU5, measured on helios
+//! with the trace event `bcm2835_mbox_property`, 2026-11-28): 0x1, 0x2,
+//! 0x3, 0x10006, 0x10007, 0x30002, 0x30004, 0x30007, 0x30030, 0x30043,
+//! 0x30046, 0x38001, and the framebuffer tags 0x40001, 0x40008, 0x40013,
+//! 0x40014, 0x48003, 0x48004, 0x48005, 0x48008, 0x48009, 0x48013, and
+//! 0x48010 (`VCHIQ_INIT`). Every tag of that list but the framebuffer ones
+//! is in `answer` below, with the tags that the same drivers send once a
+//! first answer succeeds.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+/// One clock of the firmware: its id (the wiki's numbering), its rate and
+/// its range in Hz.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockInfo {
+    pub id: u32,
+    pub rate: u32,
+    pub min: u32,
+    pub max: u32,
+}
+
+/// What the firmware knows of the board.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoardInfo {
+    /// The date of the firmware, as seconds since 1970.
+    pub firmware_revision: u32,
+    /// The revision code (the new style of the documentation: memory size,
+    /// manufacturer, processor, type, revision).
+    pub revision: u32,
+    pub serial: u64,
+    pub mac: [u8; 6],
+    /// Base and size of the RAM of the ARM and of the VideoCore, below the
+    /// first gigabyte.
+    pub arm_memory: (u32, u32),
+    pub vc_memory: (u32, u32),
+    pub cmdline: String,
+    pub clocks: &'static [ClockInfo],
+    pub dma_channels: u32,
+    /// For each pin of the firmware GPIO expander (128 and on): whether it
+    /// is an output.
+    pub expander_outputs: &'static [bool],
+}
+
+/// The clocks of the Pi 4B (*from memory*, the `vcgencmd measure_clock`
+/// values of a board at rest, DESIGN.md RD1).
+pub const PI4B_CLOCKS: &[ClockInfo] = &[
+    clock(1, 250_000_000, 250_000_000, 250_000_000), // EMMC
+    clock(2, 48_000_000, 48_000_000, 48_000_000),    // UART
+    clock(3, 1_500_000_000, 600_000_000, 1_500_000_000), // ARM
+    clock(4, 500_000_000, 200_000_000, 500_000_000), // CORE
+    clock(5, 500_000_000, 250_000_000, 500_000_000), // V3D
+    clock(6, 500_000_000, 250_000_000, 500_000_000), // H264
+    clock(7, 500_000_000, 250_000_000, 500_000_000), // ISP
+    clock(8, 3_200_000_000, 3_200_000_000, 3_200_000_000), // SDRAM
+    clock(11, 500_000_000, 250_000_000, 500_000_000), // HEVC
+    clock(12, 100_000_000, 100_000_000, 100_000_000), // EMMC2
+];
+
+/// The eight pins of the expander of the Pi 4B: BT_ON, WL_ON, PWR_LED,
+/// GLOBAL_RESET, VDD_SD_IO_SEL, CAM_GPIO and SD_PWR_ON are outputs, the
+/// last pin an input.
+pub const PI4B_EXPANDER: &[bool] = &[true, true, true, true, true, true, true, false];
+
+const fn clock(id: u32, rate: u32, min: u32, max: u32) -> ClockInfo {
+    ClockInfo { id, rate, min, max }
+}
+
+/// The base of the pins of the expander.
+const EXPANDER_BASE: u32 = 128;
+
+/// The code of a buffer or of a tag that was processed.
+pub const PROCESSED: u32 = 0x8000_0000;
+
+/// The largest buffer that the channel reads.
+pub const MAX_BUFFER: usize = 64 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ExpanderPin {
+    output: bool,
+    polarity: u32,
+    term_en: u32,
+    term_pull_up: u32,
+    state: u32,
+}
+
+/// The state behind the tags: what the guest set and reads back.
+pub struct Property {
+    board: BoardInfo,
+    rates: BTreeMap<u32, u32>,
+    clock_on: BTreeMap<u32, bool>,
+    turbo: BTreeMap<u32, u32>,
+    power: BTreeMap<u32, u32>,
+    domains: BTreeMap<u32, u32>,
+    expander: Vec<ExpanderPin>,
+    /// Every tag that a buffer carried, for the log of RU5.
+    seen: BTreeSet<u32>,
+}
+
+/// The words of a value buffer as little-endian bytes.
+fn words(values: &[u32]) -> Vec<u8> {
+    values.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+impl Property {
+    pub fn new(board: BoardInfo) -> Self {
+        let mut property = Self {
+            board,
+            rates: BTreeMap::new(),
+            clock_on: BTreeMap::new(),
+            turbo: BTreeMap::new(),
+            power: BTreeMap::new(),
+            domains: BTreeMap::new(),
+            expander: Vec::new(),
+            seen: BTreeSet::new(),
+        };
+        property.reset();
+        property
+    }
+
+    pub fn reset(&mut self) {
+        self.rates = self
+            .board
+            .clocks
+            .iter()
+            .map(|clock| (clock.id, clock.rate))
+            .collect();
+        self.clock_on = self
+            .board
+            .clocks
+            .iter()
+            .map(|clock| (clock.id, true))
+            .collect();
+        self.turbo.clear();
+        self.power.clear();
+        self.domains.clear();
+        self.expander = self
+            .board
+            .expander_outputs
+            .iter()
+            .map(|output| ExpanderPin {
+                output: *output,
+                ..ExpanderPin::default()
+            })
+            .collect();
+    }
+
+    /// The tags that the guest sent since the machine was built.
+    pub fn seen(&self) -> &BTreeSet<u32> {
+        &self.seen
+    }
+
+    fn clock(&self, id: u32) -> Option<&ClockInfo> {
+        self.board.clocks.iter().find(|clock| clock.id == id)
+    }
+
+    fn pin(&mut self, gpio: u32) -> Option<&mut ExpanderPin> {
+        gpio.checked_sub(EXPANDER_BASE)
+            .and_then(|index| self.expander.get_mut(index as usize))
+    }
+
+    /// The response to one tag, or `None` when it is not processed.
+    /// `request` is the value buffer as the guest wrote it.
+    pub fn answer(&mut self, tag: u32, request: &[u8]) -> Option<Vec<u8>> {
+        let word = |index: usize| {
+            request
+                .get(index * 4..index * 4 + 4)
+                .map_or(0, |bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+        };
+        let (id, value) = (word(0), word(1));
+        Some(match tag {
+            // Firmware revision, variant ("start") and hash.
+            0x0000_0001 => words(&[self.board.firmware_revision]),
+            0x0000_0002 => words(&[1]),
+            0x0000_0003 => vec![0; 20],
+            // Board model, revision, MAC address, serial number.
+            0x0001_0001 => words(&[0]),
+            0x0001_0002 => words(&[self.board.revision]),
+            0x0001_0003 => self.board.mac.to_vec(),
+            0x0001_0004 => self.board.serial.to_le_bytes().to_vec(),
+            0x0001_0005 => words(&[self.board.arm_memory.0, self.board.arm_memory.1]),
+            0x0001_0006 => words(&[self.board.vc_memory.0, self.board.vc_memory.1]),
+            // The clocks: (parent, id), the parent 0.
+            0x0001_0007 => words(
+                &self
+                    .board
+                    .clocks
+                    .iter()
+                    .flat_map(|clock| [0, clock.id])
+                    .collect::<Vec<_>>(),
+            ),
+            // Power of a device: bit 0 on, bit 1 "no such device".
+            0x0002_0001 => {
+                let state = if id <= 8 {
+                    self.power.get(&id).copied().unwrap_or(0)
+                } else {
+                    2
+                };
+                words(&[id, state])
+            }
+            0x0002_0002 => words(&[id, 0]),
+            0x0002_8001 => {
+                if id > 8 {
+                    words(&[id, 2])
+                } else {
+                    self.power.insert(id, value & 1);
+                    words(&[id, value & 1])
+                }
+            }
+            // Clocks: state, rate, range, turbo.
+            0x0003_0001 => {
+                let state = match self.clock(id) {
+                    Some(_) => u32::from(self.clock_on.get(&id).copied().unwrap_or(true)),
+                    None => 2,
+                };
+                words(&[id, state])
+            }
+            0x0003_8001 => {
+                if self.clock(id).is_none() {
+                    words(&[id, 2])
+                } else {
+                    self.clock_on.insert(id, value & 1 != 0);
+                    words(&[id, value & 1])
+                }
+            }
+            0x0003_0002 | 0x0003_0047 => words(&[id, self.rates.get(&id).copied().unwrap_or(0)]),
+            0x0003_8002 => match self.clock(id).copied() {
+                Some(clock) => {
+                    let rate = value.clamp(clock.min, clock.max);
+                    self.rates.insert(id, rate);
+                    words(&[id, rate])
+                }
+                None => words(&[id, 0]),
+            },
+            0x0003_0004 => words(&[id, self.clock(id).map_or(0, |clock| clock.max)]),
+            0x0003_0007 => words(&[id, self.clock(id).map_or(0, |clock| clock.min)]),
+            0x0003_0009 => words(&[id, self.turbo.get(&id).copied().unwrap_or(0)]),
+            0x0003_8009 => {
+                self.turbo.insert(id, value & 1);
+                words(&[id, value & 1])
+            }
+            // Voltages in microvolts: the core, then the SDRAM rails.
+            0x0003_0003 | 0x0003_0005 | 0x0003_0008 | 0x0003_8003 => {
+                let microvolts = match id {
+                    1 => 850_000,
+                    2..=4 => 1_100_000,
+                    _ => 0,
+                };
+                words(&[id, microvolts])
+            }
+            // Temperature in millidegrees, and the limit.
+            0x0003_0006 => words(&[id, 45_000]),
+            0x0003_000a => words(&[id, 85_000]),
+            // Throttled: never.
+            0x0003_0046 => words(&[0]),
+            // The power domains of `raspberrypi,bcm2835-power`.
+            0x0003_0030 => words(&[id, self.domains.get(&id).copied().unwrap_or(0)]),
+            0x0003_8030 => {
+                self.domains.insert(id, value & 1);
+                words(&[id, value & 1])
+            }
+            // The firmware GPIO expander: the first word of a response is
+            // the status, 0 for success.
+            0x0003_0041 => match self.pin(id) {
+                Some(pin) => words(&[0, pin.state]),
+                None => words(&[1, 0]),
+            },
+            0x0003_8041 => match self.pin(id) {
+                Some(pin) => {
+                    pin.state = value & 1;
+                    words(&[0, value & 1])
+                }
+                None => words(&[1, 0]),
+            },
+            0x0003_0043 => match self.pin(id) {
+                Some(pin) => words(&[
+                    0,
+                    u32::from(pin.output),
+                    pin.polarity,
+                    pin.term_en,
+                    pin.term_pull_up,
+                ]),
+                None => words(&[1, 0, 0, 0, 0]),
+            },
+            0x0003_8043 => {
+                let (polarity, term_en, term_pull_up, state) = (word(2), word(3), word(4), word(5));
+                match self.pin(id) {
+                    Some(pin) => {
+                        *pin = ExpanderPin {
+                            output: value != 0,
+                            polarity,
+                            term_en,
+                            term_pull_up,
+                            state: state & 1,
+                        };
+                        words(&[0, value, polarity, term_en, term_pull_up, state & 1])
+                    }
+                    None => words(&[1, value, polarity, term_en, term_pull_up, state]),
+                }
+            }
+            // OTP: the customer rows read 0, and a write is not processed.
+            0x0003_0021 => {
+                let count = word(1).min(8);
+                let mut values = vec![word(0), count];
+                values.extend(std::iter::repeat_n(0, count as usize));
+                words(&values)
+            }
+            // The DMA channels that the ARM may use: the mask of the
+            // board's device tree (`brcm,dma-channel-mask`).
+            0x0006_0001 => words(&[self.board.dma_channels]),
+            // The command line, with its terminating zero.
+            0x0005_0001 => {
+                let mut bytes = self.board.cmdline.clone().into_bytes();
+                bytes.push(0);
+                bytes
+            }
+            // The xHCI reset and the reboot notifications are accepted.
+            0x0003_0058 => request.get(..4).unwrap_or_default().to_vec(),
+            0x0003_0048 => Vec::new(),
+            // The number of displays: none until the framebuffer comes
+            // (RC4). Unanswered, `bcm2708_fb` takes what its buffer held
+            // as the count, and draws through buffers that were never
+            // allocated.
+            0x0004_0013 => words(&[0]),
+            // VCHIQ_INIT: the slot address stays in the answer, which the
+            // driver reads as a failure.
+            0x0004_8010 => request.get(..4).unwrap_or_default().to_vec(),
+            _ => return None,
+        })
+    }
+
+    /// Process the buffer `bytes` in place. `false`: the buffer is not a
+    /// request.
+    pub fn process(&mut self, bytes: &mut [u8]) -> bool {
+        let word = |bytes: &[u8], at: usize| {
+            bytes
+                .get(at..at + 4)
+                .map(|slice| u32::from_le_bytes(slice.try_into().unwrap()))
+        };
+        if bytes.len() < 12 || word(bytes, 4) != Some(0) {
+            return false;
+        }
+        let mut at = 8;
+        while let Some(tag) = word(bytes, at) {
+            if tag == 0 {
+                break;
+            }
+            let (Some(size), Some(_code)) = (word(bytes, at + 4), word(bytes, at + 8)) else {
+                break;
+            };
+            let value = at + 12;
+            let Some(end) = value
+                .checked_add(size as usize)
+                .filter(|end| *end <= bytes.len())
+            else {
+                break;
+            };
+            if self.seen.insert(tag) {
+                log::debug!("raspi mailbox: the guest sent the tag {tag:#010x}");
+            }
+            match self.answer(tag, &bytes[value..end]) {
+                Some(response) => {
+                    let count = response.len().min(size as usize);
+                    bytes[value..value + count].copy_from_slice(&response[..count]);
+                    let code = PROCESSED | response.len() as u32;
+                    bytes[at + 8..at + 12].copy_from_slice(&code.to_le_bytes());
+                }
+                None => {
+                    log::info!("raspi mailbox: tag {tag:#010x} is not processed");
+                }
+            }
+            at = value + (size as usize).next_multiple_of(4);
+        }
+        bytes[4..8].copy_from_slice(&PROCESSED.to_le_bytes());
+        true
+    }
+}
+
+/// The revision code of a board (the new style of the Raspberry Pi
+/// documentation of revision codes, RS3): bit 23 says new style, then the
+/// memory size, the manufacturer, the processor, the type and the revision.
+pub fn revision_code(memory_mib: u64, processor: u32, board_type: u32, revision: u32) -> u32 {
+    let size = match memory_mib {
+        0..=256 => 0,
+        257..=512 => 1,
+        513..=1024 => 2,
+        1025..=2048 => 3,
+        2049..=4096 => 4,
+        4097..=8192 => 5,
+        _ => 6,
+    };
+    1 << 23 | size << 20 | processor << 12 | board_type << 4 | revision
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn board() -> BoardInfo {
+        BoardInfo {
+            firmware_revision: 1_795_632_315,
+            revision: revision_code(4096, 3, 0x11, 5),
+            serial: 0x1000_0000_cafe_f00d,
+            mac: [0xdc, 0xa6, 0x32, 1, 2, 3],
+            arm_memory: (0, 0x3c00_0000),
+            vc_memory: (0x3c00_0000, 0x0400_0000),
+            cmdline: "console=ttyAMA0".into(),
+            clocks: PI4B_CLOCKS,
+            dma_channels: 0x7f5,
+            expander_outputs: PI4B_EXPANDER,
+        }
+    }
+
+    /// A buffer of one tag with a value buffer of `size` bytes.
+    fn buffer(tag: u32, size: u32, values: &[u32]) -> Vec<u8> {
+        let mut words = vec![0, 0, tag, size, (values.len() * 4) as u32];
+        let mut value = values.to_vec();
+        value.resize(size as usize / 4, 0);
+        words.extend(value);
+        words.push(0);
+        words[0] = (words.len() * 4) as u32;
+        super::words(&words)
+    }
+
+    fn read(bytes: &[u8], word: usize) -> u32 {
+        u32::from_le_bytes(bytes[word * 4..word * 4 + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn the_revision_code_of_a_4b_with_4_gib() {
+        assert_eq!(revision_code(4096, 3, 0x11, 5), 0x00c0_3115);
+        assert_eq!(revision_code(1024, 3, 0x11, 4), 0x00a0_3114);
+    }
+
+    #[test]
+    fn a_known_tag_is_answered_and_an_unknown_one_is_not_processed() {
+        let mut property = Property::new(board());
+        let mut bytes = buffer(0x0001_0002, 4, &[]);
+        assert!(property.process(&mut bytes));
+        assert_eq!(read(&bytes, 1), PROCESSED);
+        assert_eq!(read(&bytes, 4), PROCESSED | 4);
+        assert_eq!(read(&bytes, 5), 0x00c0_3115);
+        let mut bytes = buffer(0x0004_0001, 8, &[16]);
+        assert!(property.process(&mut bytes));
+        assert_eq!(read(&bytes, 1), PROCESSED);
+        assert_eq!(read(&bytes, 4), 4);
+        assert_eq!(read(&bytes, 5), 16);
+        // A response buffer is never a request.
+        assert!(!property.process(&mut bytes));
+        assert!(property.seen().contains(&0x0004_0001));
+    }
+
+    #[test]
+    fn the_clocks_and_the_expander_keep_what_the_guest_sets() {
+        let mut property = Property::new(board());
+        let mut bytes = buffer(0x0003_8002, 12, &[3, 900_000_000, 0]);
+        property.process(&mut bytes);
+        assert_eq!(read(&bytes, 6), 900_000_000);
+        let mut bytes = buffer(0x0003_0002, 8, &[3]);
+        property.process(&mut bytes);
+        assert_eq!(read(&bytes, 6), 900_000_000);
+        // Above the range is the top of the range.
+        let mut bytes = buffer(0x0003_8002, 12, &[3, 4_000_000_000, 0]);
+        property.process(&mut bytes);
+        assert_eq!(read(&bytes, 6), 1_500_000_000);
+
+        let mut bytes = buffer(0x0003_0043, 20, &[130]);
+        property.process(&mut bytes);
+        assert_eq!((read(&bytes, 5), read(&bytes, 6)), (0, 1));
+        let mut bytes = buffer(0x0003_8041, 8, &[130, 1]);
+        property.process(&mut bytes);
+        assert_eq!(read(&bytes, 5), 0);
+        let mut bytes = buffer(0x0003_0041, 8, &[130]);
+        property.process(&mut bytes);
+        assert_eq!((read(&bytes, 5), read(&bytes, 6)), (0, 1));
+        // A pin that the expander does not have fails.
+        let mut bytes = buffer(0x0003_0041, 8, &[140]);
+        property.process(&mut bytes);
+        assert_eq!(read(&bytes, 5), 1);
+        property.reset();
+        let mut bytes = buffer(0x0003_0041, 8, &[130]);
+        property.process(&mut bytes);
+        assert_eq!(read(&bytes, 6), 0);
+    }
+
+    #[test]
+    fn a_short_value_buffer_takes_what_fits_and_the_full_length_is_reported() {
+        let mut property = Property::new(board());
+        let mut bytes = buffer(0x0005_0001, 8, &[]);
+        property.process(&mut bytes);
+        assert_eq!(read(&bytes, 4), PROCESSED | 16);
+        assert_eq!(&bytes[20..28], b"console=");
+        assert_eq!(read(&bytes, 7), 0);
+    }
+}

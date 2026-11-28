@@ -479,6 +479,7 @@ fn machine(dir: &Dir, socket: &Path, initrd: &Path) -> MachineDescription {
             initrd: Some(initrd.to_path_buf()),
             // Loud enough for the virtio-fs probe to reach the log.
             cmdline: "console=ttyS0 loglevel=7 panic=-1 reboot=t".into(),
+            dtb: None,
         },
         disks: vec![],
         nics: vec![],
