@@ -273,10 +273,7 @@ mod tests {
         assert_eq!(min(0x7f80_0001, s(5.0)), (5f32.to_bits().into(), NV));
         assert_eq!(max(0x7f80_0001, 0xffc0_0000), (0x7fc0_0000, NV));
         let d = |x: f64| u128::from(x.to_bits());
-        assert_eq!(
-            flagged(min_max(&[3, d(1.0), d(-1.0)])),
-            (1f64.to_bits(), 0)
-        );
+        assert_eq!(flagged(min_max(&[3, d(1.0), d(-1.0)])), (1f64.to_bits(), 0));
         assert_eq!(
             flagged(min_max(&[2, 0x7ff8_0000_0000_0000, 0x7ff0_0000_0000_0001])),
             (0x7ff8_0000_0000_0000, NV)

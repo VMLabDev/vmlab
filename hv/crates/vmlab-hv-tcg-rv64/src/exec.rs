@@ -464,8 +464,12 @@ fn lower(
             assert!(generic.args().into_iter().all(in_frame) && in_frame(generic.dst()));
         }
     }
-    let in_frame_call = |call: &Call| call.args.iter().copied().all(in_frame) && in_frame(call.result);
-    assert!(calls.iter().all(in_frame_call), "a helper call outside its frame");
+    let in_frame_call =
+        |call: &Call| call.args.iter().copied().all(in_frame) && in_frame(call.result);
+    assert!(
+        calls.iter().all(in_frame_call),
+        "a helper call outside its frame"
+    );
     Translated {
         frame: lowering.frame,
         ops: lowering.ops,
@@ -506,7 +510,10 @@ fn emit(
                 let HelperFn::Pure(function) = helper.0.function else {
                     unreachable!("the lifters call pure helpers only");
                 };
-                assert!(args.len() <= CALL_ARGUMENTS, "a helper with too many arguments");
+                assert!(
+                    args.len() <= CALL_ARGUMENTS,
+                    "a helper with too many arguments"
+                );
                 let mask = match graph.scalars[id].ty {
                     ScalarType::Bits(width) if width < 128 => (1u128 << width) - 1,
                     ScalarType::Bool => 1,

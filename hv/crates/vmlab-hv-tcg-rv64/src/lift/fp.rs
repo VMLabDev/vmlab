@@ -209,7 +209,8 @@ pub fn lift(b: &mut Builder, insn: &Instruction, raw: u32) {
             let a = operand(b, insn.rs1);
             let c = operand(b, insn.rs2);
             let rm = rounding(b, insn, raw);
-            let (value, flags) = softfloat(b, &format!("zriscv_{width}{operation}"), [rm, a, c, zero]);
+            let (value, flags) =
+                softfloat(b, &format!("zriscv_{width}{operation}"), [rm, a, c, zero]);
             accrue(b, flags);
             set(b, insn.rd, value);
         }
@@ -244,7 +245,8 @@ pub fn lift(b: &mut Builder, insn: &Instruction, raw: u32) {
             };
             let a = operand(b, insn.rs1);
             let rm = rounding(b, insn, raw);
-            let (value, flags) = softfloat(b, &format!("zriscv_{width}To{to}"), [rm, a, zero, zero]);
+            let (value, flags) =
+                softfloat(b, &format!("zriscv_{width}To{to}"), [rm, a, zero, zero]);
             accrue(b, flags);
             // The 32-bit results, unsigned ones too, are sign-extended.
             let value = if word { b.sext32(value) } else { value };
@@ -287,7 +289,8 @@ pub fn lift(b: &mut Builder, insn: &Instruction, raw: u32) {
             };
             let a = operand(b, insn.rs1);
             let c = operand(b, insn.rs2);
-            let (value, flags) = softfloat(b, &format!("zriscv_{width}{operation}"), [a, c, zero, zero]);
+            let (value, flags) =
+                softfloat(b, &format!("zriscv_{width}{operation}"), [a, c, zero, zero]);
             accrue(b, flags);
             b.set_x(insn.rd, value);
         }

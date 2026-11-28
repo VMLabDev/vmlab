@@ -875,7 +875,10 @@ pub fn fp_stream(seed: u64, count: usize) -> Stream {
     let end_offset = image.len();
     image.extend(0x0000_006fu32.to_le_bytes());
     let data = (image.len() + 15) & !15;
-    assert!(data + FP_WINDOW <= IMAGE, "an FP stream larger than its image");
+    assert!(
+        data + FP_WINDOW <= IMAGE,
+        "an FP stream larger than its image"
+    );
     image.resize(IMAGE, 0);
     for at in (data..data + FP_WINDOW).step_by(8) {
         image[at..at + 8].copy_from_slice(&fp_value(&mut rng).to_le_bytes());
@@ -904,8 +907,7 @@ pub fn fp_stream(seed: u64, count: usize) -> Stream {
     }
     let fcsr = rng.below(5) << 5 | rng.below(32);
     let fs = 1 + rng.below(3);
-    let mstatus =
-        crate::state::MSTATUS_RESET | fs << 13 | if fs == 3 { 1 << 63 } else { 0 };
+    let mstatus = crate::state::MSTATUS_RESET | fs << 13 | if fs == 3 { 1 << 63 } else { 0 };
     for (csr, value) in [
         (crate::state::FFLAGS, fcsr & 0x1f),
         (crate::state::FRM, fcsr >> 5),
