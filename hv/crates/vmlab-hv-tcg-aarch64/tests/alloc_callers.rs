@@ -20,6 +20,11 @@ fn record(kind: &str) {
         return;
     }
     IN.with(|on| on.set(true));
+    record_inner(kind);
+    IN.with(|on| on.set(false));
+}
+
+fn record_inner(kind: &str) {
     let trace = std::backtrace::Backtrace::force_capture().to_string();
     let mut frames = Vec::new();
     for line in trace.lines() {
@@ -51,7 +56,6 @@ fn record(kind: &str) {
     }
     let entry = format!("{kind} {}", frames.join(" <- "));
     SEEN.with(|seen| seen.borrow_mut().push(entry));
-    IN.with(|on| on.set(false));
 }
 
 // SAFETY: every call goes to the system allocator unchanged.
