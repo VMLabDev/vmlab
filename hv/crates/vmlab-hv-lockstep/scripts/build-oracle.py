@@ -29,7 +29,7 @@ def output_of(entry):
     command = shlex.split(entry["command"])
     return command[command.index("-o") + 1]
 for entry in entries:
-    if output_of(entry).startswith("sail_runtime/") and entry not in selected:
+    if "sail_runtime" in output_of(entry).split("/")[0 if "output" in entry else 1] and entry not in selected:
         selected.append(entry)
 
 def compile_one(pair):
