@@ -9,11 +9,13 @@
 //! of that part moves on, and a block whose code is of an older generation
 //! has none (H13c). The code of the other parts stays (card J11).
 //!
-//! Each part has two areas (card #1222): the hot code of its blocks grows
-//! up from its start, and their cold stubs (side exits, slow paths, the
-//! stubs of exits that chain) grow down from its end. The part is full
-//! where the two meet. So the hot code of the blocks lies together, and a
-//! block's stubs are dropped with its hot code, in the same part.
+//! A part is written in windows of `WINDOW` bytes, one after another (card
+//! #1222). In a window the hot code of the blocks grows up from its start,
+//! and their cold stubs (side exits, slow paths, the stubs of exits that
+//! chain) grow down from its end. The window is full where the two meet,
+//! and the next code opens the next window. So the hot code of the blocks
+//! lies together, a block's stubs stay within a window of its hot code,
+//! and are dropped with it, in the same part.
 //!
 //! Sources read: the Linux man pages of `memfd_create(2)`, `mmap(2)` and
 //! `ftruncate(2)`.
@@ -40,6 +42,11 @@ fn new_generation() -> u64 {
 /// it writes into next, the one written longest ago.
 pub const PARTS: usize = 4;
 
+/// The bytes of a window of a part (card #1222): the farthest that the
+/// stubs of a block are from its hot code. Code that is longer opens a
+/// window as long as it needs.
+pub const WINDOW: usize = 64 << 10;
+
 pub struct Region {
     fd: libc::c_int,
     write: *mut u8,
@@ -47,11 +54,15 @@ pub struct Region {
     len: usize,
     /// The first byte after the code that lives for the whole region.
     floor: usize,
-    /// The first byte of each part, the first after the hot code in it,
-    /// and the first of the cold stubs in it. The last part ends at `len`.
+    /// The first byte of each part. The last part ends at `len`.
     starts: [usize; PARTS],
+    /// The window of each part that code is written into: its first byte,
+    /// the first after the hot code in it, the first of the cold stubs in
+    /// it, and the first byte after it.
+    opens: [usize; PARTS],
     ends: [usize; PARTS],
     colds: [usize; PARTS],
+    limits: [usize; PARTS],
     /// The generation of the code in each part.
     generations: [u64; PARTS],
     /// The part that code is written into.
@@ -122,8 +133,10 @@ impl Region {
             len,
             floor: 0,
             starts: [0; PARTS],
+            opens: [0; PARTS],
             ends: [0; PARTS],
             colds: [0; PARTS],
+            limits: [0; PARTS],
             generations: [0; PARTS],
             current: 0,
         };
@@ -146,13 +159,21 @@ impl Region {
             } else {
                 self.floor + index * part
             };
-            self.ends[index] = self.starts[index];
             self.generations[index] = new_generation();
         }
         for index in 0..PARTS {
-            self.colds[index] = self.part_end(index);
+            self.empty(index);
         }
         self.current = 0;
+    }
+
+    /// Drop the code of the part `index`: its first window is empty.
+    fn empty(&mut self, index: usize) {
+        let start = self.starts[index];
+        self.opens[index] = start;
+        self.ends[index] = start;
+        self.limits[index] = (start + WINDOW).min(self.part_end(index));
+        self.colds[index] = self.limits[index];
     }
 
     /// The first byte after the part `index`.
@@ -194,21 +215,44 @@ impl Region {
             + (0..PARTS)
                 .map(|index| {
                     let start = self.starts[index].max(self.floor);
-                    self.ends[index] - start + self.part_end(index).max(start) - self.colds[index]
+                    let gap = self.colds[index] - self.ends[index];
+                    self.limits[index].max(start) - start - gap
                 })
                 .sum::<usize>()
     }
 
-    /// The addresses at which the next code runs, when it fits into the
-    /// current part: `hot` bytes after the hot code, at a multiple of 16,
-    /// and `cold` bytes before the cold stubs, at a multiple of 4.
-    pub fn next(&self, hot: usize, cold: usize) -> Option<(u64, u64)> {
-        let start = self.ends[self.current].next_multiple_of(16);
-        let below = self.colds[self.current].checked_sub(cold)? & !3;
-        (start + hot <= below).then(|| {
-            let base = self.exec as u64;
-            (base + start as u64, base + below as u64)
+    /// Where the next code goes in the current part: the offset of its hot
+    /// code, of its cold stubs, and the end of the window that holds them.
+    fn place(&self, hot: usize, cold: usize) -> Option<(usize, usize, usize)> {
+        let index = self.current;
+        let fits = |start: usize, limit: usize| {
+            let start = start.next_multiple_of(16);
+            let below = limit.checked_sub(cold)? & !3;
+            (start + hot <= below).then_some((start, below, limit))
+        };
+        fits(self.ends[index], self.limits[index]).or_else(|| {
+            // The next window, or this one again when it is empty, as long
+            // as the code needs.
+            let empty =
+                self.ends[index] == self.opens[index] && self.colds[index] == self.limits[index];
+            let open = if empty {
+                self.opens[index]
+            } else {
+                self.limits[index]
+            };
+            let needs = (hot + cold + 16).next_multiple_of(WINDOW);
+            fits(open, (open + needs).min(self.part_end(index)))
         })
+    }
+
+    /// The addresses at which the next code runs, when it fits into the
+    /// current part: `hot` bytes after the hot code of its window, at a
+    /// multiple of 16, and `cold` bytes before the cold stubs of that
+    /// window, at a multiple of 4.
+    pub fn next(&self, hot: usize, cold: usize) -> Option<(u64, u64)> {
+        let (start, below, _) = self.place(hot, cold)?;
+        let base = self.exec as u64;
+        Some((base + start as u64, base + below as u64))
     }
 
     /// Drop every block of the region: the code after the floor is of an
@@ -223,10 +267,10 @@ impl Region {
     pub fn advance(&mut self) -> Option<(u64, u64)> {
         self.current = (self.current + 1) % PARTS;
         let index = self.current;
-        let held =
-            self.ends[index] > self.starts[index] || self.colds[index] < self.part_end(index);
-        self.ends[index] = self.starts[index];
-        self.colds[index] = self.part_end(index);
+        let held = self.opens[index] > self.starts[index]
+            || self.ends[index] > self.opens[index]
+            || self.colds[index] < self.limits[index];
+        self.empty(index);
         self.generations[index] = new_generation();
         let base = self.exec as u64;
         held.then(|| {
@@ -248,18 +292,24 @@ impl Region {
             Some(at),
             "the place of the code"
         );
-        let base = self.exec as u64;
-        let (hot_offset, cold_offset) = ((at.0 - base) as usize, (at.1 - base) as usize);
+        let (hot_offset, cold_offset, limit) = self
+            .place(hot.len(), cold.len())
+            .expect("the place of the code");
         // SAFETY: `next` checked that the bytes are inside the writable
         // view, and no executable code of the current generation is there:
-        // the two areas of a part only grow, toward each other, inside a
-        // generation of the part.
+        // the two areas of a window only grow, toward each other, and the
+        // windows only go forward, inside a generation of the part.
         unsafe {
             std::ptr::copy_nonoverlapping(hot.as_ptr(), self.write.add(hot_offset), hot.len());
             std::ptr::copy_nonoverlapping(cold.as_ptr(), self.write.add(cold_offset), cold.len());
         }
-        self.ends[self.current] = hot_offset + hot.len();
-        self.colds[self.current] = cold_offset;
+        let index = self.current;
+        if limit != self.limits[index] || hot_offset < self.ends[index] {
+            self.opens[index] = hot_offset;
+            self.limits[index] = limit;
+        }
+        self.ends[index] = hot_offset + hot.len();
+        self.colds[index] = cold_offset;
     }
 
     /// Write `bytes` over code of the region at `address`: a jump that is
@@ -272,9 +322,11 @@ impl Region {
         let start = self.exec as u64;
         let offset = address.wrapping_sub(start) as usize;
         let inside = self.part_of(offset).is_some_and(|index| {
+            // Code of the part, not in the room left of its window.
             let end = offset + bytes.len();
-            (offset >= self.starts[index] && end <= self.ends[index])
-                || (offset >= self.colds[index] && end <= self.part_end(index))
+            offset >= self.starts[index]
+                && end <= self.limits[index]
+                && (end <= self.ends[index] || offset >= self.colds[index])
         });
         assert!(inside, "a patch outside the code in use");
         // SAFETY: the bytes are inside the writable view (checked above),
@@ -406,4 +458,53 @@ mod tests {
         assert_ne!(region.generation_of(first.1), Some(generation));
         assert_eq!(region.next(20, 10), Some(first));
     }
+
+    #[test]
+    fn a_block_keeps_its_stubs_within_a_window_of_its_hot_code() {
+        let mut region = Region::new(64 + PARTS * 4 * WINDOW).expect("a memfd region");
+        let trampoline = region.next(64, 0).expect("room");
+        region.put(trampoline, &[0xc3; 64], &[]);
+        region.seal_floor();
+        let first = region.next(1000, 200).expect("room");
+        region.put(first, &[0x90; 1000], &[0xcc; 200]);
+        let open = first.0;
+        assert_eq!(first.1, open + WINDOW as u64 - 200);
+        // Fill the first window, and go on into the second.
+        let mut last = first;
+        loop {
+            let at = region.next(1000, 200).expect("room in the part");
+            region.put(at, &[0x90; 1000], &[0xcc; 200]);
+            assert!(at.1 > at.0 && at.1 - at.0 < WINDOW as u64, "stubs within the window");
+            if at.0 >= open + WINDOW as u64 {
+                assert_eq!(at.0, open + WINDOW as u64, "the next window");
+                assert_eq!(at.1, open + 2 * WINDOW as u64 - 200);
+                break;
+            }
+            last = at;
+        }
+        // Code of the first window can still be patched, hot and cold.
+        region.patch(last.0, &[0x90]);
+        region.patch(last.1, &[0xcc]);
+        // Code longer than a window opens one as long as it needs.
+        let long = region.next(WINDOW, 100).expect("room");
+        region.put(long, &vec![0x90; WINDOW], &[0xcc; 100]);
+        assert_eq!(long.0, open + 2 * WINDOW as u64);
+        assert_eq!(long.1, open + 4 * WINDOW as u64 - 100);
+        // The rest of that window holds the next code.
+        let after = region.next(16, 4).expect("room");
+        assert_eq!(after, (open + 3 * WINDOW as u64, long.1 - 4));
+    }
+
+    #[test]
+    #[should_panic(expected = "a patch outside the code in use")]
+    fn the_room_left_of_a_window_is_no_code() {
+        let mut region = Region::new(64 + PARTS * 4 * WINDOW).expect("a memfd region");
+        let trampoline = region.next(64, 0).expect("room");
+        region.put(trampoline, &[0xc3; 64], &[]);
+        region.seal_floor();
+        let at = region.next(1000, 200).expect("room");
+        region.put(at, &[0x90; 1000], &[0xcc; 200]);
+        region.patch(at.0 + 2000, &[0x90]);
+    }
 }
+
