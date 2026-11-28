@@ -2,13 +2,20 @@
 //! the record name of an encoding, so it is an exact oracle for the decoder.
 //!
 //! Usage:
-//!   a64_mc --llvm-mc <bin> [--count N] [--seed S] [--jobs J]
-//!       compare `--count` random words of the selected sets.
-//!   a64_mc --llvm-mc <bin> --vectors-out <file>
-//!       write the committed vector file: words of every selected record,
+//!   a64_mc --llvm-mc <bin> [--set S] [--count N] [--seed S] [--jobs J]
+//!       compare `--count` random words of the records of the set.
+//!   a64_mc --llvm-mc <bin> [--set S] --vectors-out <file>
+//!       write a committed vector file: words of every record of the set,
 //!       and random words, each with the name that LLVM gives.
-//!   a64_mc --llvm-mc <bin> --vectors-check <file>
+//!   a64_mc --llvm-mc <bin> [--set S] --vectors-check <file>
 //!       make the vector file again in memory and compare.
+//!
+//! `--set` names a selected set of `tables/sets.toml`, or `all` (the
+//! default) for the union of them. Both sides then have the features of that
+//! set alone: `llvm-mc` its `-mattr`, and our decoder `decode_for` with them
+//! (phase-aarch64-v8x, E1 and E2). The vector file of the base set
+//! (`tests/vectors.txt`) holds the records of the base set. The file of
+//! `all` (`tests/vectors-v8x.txt`) holds the records of the other sets.
 //!
 //! A word where LLVM names a record and our decoder says Undefined is
 //! allowed only where an entry of `tables/constraints.toml` refuses that
@@ -17,15 +24,19 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use vmlab_hv_tcg_aarch64::generated::decode::{FEATURE_ATTRIBUTES, RECORDS};
+use vmlab_hv_tcg_aarch64::generated::decode::{FEATURE_ATTRIBUTES, RECORDS, SETS};
 use vmlab_hv_tcg_aarch64::oracle::stream::Rng;
-use vmlab_hv_tcg_aarch64::{decode, decode_unconstrained};
+use vmlab_hv_tcg_aarch64::{Features, decode_for, decode_unconstrained_for};
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 /// The record names that `llvm-mc` gives for `words`. `None`: LLVM calls the
 /// encoding invalid.
-fn llvm_names(llvm_mc: &str, words: &[u32]) -> Result<Vec<Option<String>>, Failure> {
+fn llvm_names(
+    llvm_mc: &str,
+    features: Features,
+    words: &[u32],
+) -> Result<Vec<Option<String>>, Failure> {
     let mut input = String::with_capacity(words.len() * 20);
     for word in words {
         let [a, b, c, d] = word.to_le_bytes();
@@ -33,7 +44,9 @@ fn llvm_names(llvm_mc: &str, words: &[u32]) -> Result<Vec<Option<String>>, Failu
     }
     let attributes: Vec<String> = FEATURE_ATTRIBUTES
         .iter()
-        .map(|name| format!("+{name}"))
+        .enumerate()
+        .filter(|(bit, _)| features.contains(Features(1 << bit)))
+        .map(|(_, name)| format!("+{name}"))
         .collect();
     let mut child = Command::new(llvm_mc)
         .args(["--disassemble", "--show-inst", "--triple=aarch64"])
@@ -103,6 +116,24 @@ fn of_record(rng: &mut Rng, index: usize) -> u32 {
     info.value | (rng.next_u64() as u32 & !info.mask)
 }
 
+/// The features of `--set`.
+fn set_features(name: &str) -> Result<Features, Failure> {
+    if name == "all" {
+        return Ok(Features::ALL);
+    }
+    SETS.iter()
+        .find(|(set, _)| *set == name)
+        .map(|(_, features)| features.union(Features::SET_3D))
+        .ok_or_else(|| format!("sets.toml selects no set {name:?}").into())
+}
+
+/// The records that a model with `features` decodes.
+fn records_for(features: Features) -> Vec<usize> {
+    (0..RECORDS.len())
+        .filter(|index| features.contains(RECORDS[*index].features))
+        .collect()
+}
+
 #[derive(Default)]
 struct Tally {
     words: u64,
@@ -116,15 +147,15 @@ struct Tally {
 }
 
 impl Tally {
-    fn add(&mut self, word: u32, llvm: Option<&str>) {
+    fn add(&mut self, features: Features, word: u32, llvm: Option<&str>) {
         self.words += 1;
-        let ours = decode(word).map(|decoded| decoded.record.name());
+        let ours = decode_for(word, features).map(|decoded| decoded.record.name());
         match (ours, llvm) {
             (Some(a), Some(b)) if a == b => self.same_record += 1,
             (None, None) => self.both_undefined += 1,
             _ => {
                 // LLVM names a record that one of our constraints refuses.
-                let refused = decode_unconstrained(word)
+                let refused = decode_unconstrained_for(word, features)
                     .filter(|record| record.info().constrained && Some(record.name()) == llvm);
                 if let (None, Some(record)) = (ours, refused) {
                     *self.constrained.entry(record.name()).or_default() += 1;
@@ -173,13 +204,14 @@ impl Tally {
     }
 }
 
-/// The words of the vector file: for each selected record its fixed bits
-/// with the free bits zero, all ones, and twice random, and one word that
-/// decodes to it. Then random words.
-fn vector_words(seed: u64) -> Vec<u32> {
+/// The words of a vector file: for each of `records` its fixed bits with
+/// the free bits zero, all ones, and twice random, and one word that decodes
+/// to it with `features`. Then random words.
+fn vector_words(seed: u64, features: Features, records: &[usize]) -> Vec<u32> {
     let mut rng = Rng(seed);
     let mut words = Vec::new();
-    for (index, info) in RECORDS.iter().enumerate() {
+    for &index in records {
+        let info = &RECORDS[index];
         words.push(info.value);
         words.push(info.value | !info.mask);
         words.push(of_record(&mut rng, index));
@@ -188,7 +220,9 @@ fn vector_words(seed: u64) -> Vec<u32> {
         // one: random free bits rarely satisfy a narrow constraint.
         if let Some(word) = (0..5000)
             .map(|_| of_record(&mut rng, index))
-            .find(|word| decode(*word).is_some_and(|decoded| decoded.record as usize == index))
+            .find(|word| {
+                decode_for(*word, features).is_some_and(|decoded| decoded.record as usize == index)
+            })
         {
             words.push(word);
         }
@@ -199,14 +233,33 @@ fn vector_words(seed: u64) -> Vec<u32> {
     words
 }
 
-fn vector_file(llvm_mc: &str) -> Result<String, Failure> {
-    let words = vector_words(VECTOR_SEED);
-    let names = llvm_names(llvm_mc, &words)?;
-    let mut text = String::from(
+fn vector_file(llvm_mc: &str, features: Features) -> Result<String, Failure> {
+    // The file of the base set keeps the words, the seed and the header that
+    // the decoder of phase 3d made, so the base decodes unchanged (E2). The
+    // file of a larger model holds the records that the base lacks.
+    let base = features == Features::SET_3D;
+    let records: Vec<usize> = records_for(features)
+        .into_iter()
+        .filter(|index| base || !Features::SET_3D.contains(RECORDS[*index].features))
+        .collect();
+    let words = vector_words(
+        if base { VECTOR_SEED } else { VECTOR_SEED_V8X },
+        features,
+        &records,
+    );
+    let names = llvm_names(llvm_mc, features, &words)?;
+    let mut text = String::from(if base {
         "# Encodings with the record name that `llvm-mc --show-inst` of the pinned LLVM\n\
          # gives, or `-` for an encoding that it calls invalid. Made by\n\
-         # `just tcg-a64-generate` (examples/a64_mc.rs). Do not edit.\n\
-         #\n\
+         # `just tcg-a64-generate` (examples/a64_mc.rs). Do not edit.\n"
+    } else {
+        "# Encodings of the records outside the base set, with the record name that\n\
+         # `llvm-mc --show-inst` of the pinned LLVM gives with every selected set on,\n\
+         # or `-` for an encoding that it calls invalid. Made by\n\
+         # `just tcg-a64-generate` (examples/a64_mc.rs --set all). Do not edit.\n"
+    });
+    text.push_str(
+        "#\n\
          # Derived from the LLVM Project, under the Apache License v2.0 with LLVM\n\
          # Exceptions. SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception\n",
     );
@@ -219,7 +272,17 @@ fn vector_file(llvm_mc: &str) -> Result<String, Failure> {
 /// The seed of the vector file. A change of it changes the committed file.
 const VECTOR_SEED: u64 = 0x6136_3476_6563;
 
-fn compare(llvm_mc: &str, count: u64, seed: u64, jobs: u64) -> Result<Tally, Failure> {
+/// The seed of the vector file of the sets after the base.
+const VECTOR_SEED_V8X: u64 = 0x6136_3476_3878;
+
+fn compare(
+    llvm_mc: &str,
+    features: Features,
+    count: u64,
+    seed: u64,
+    jobs: u64,
+) -> Result<Tally, Failure> {
+    let records = records_for(features);
     const CHUNK: u64 = 250_000;
     let chunks = count.div_ceil(CHUNK);
     let next = std::sync::atomic::AtomicU64::new(0);
@@ -239,20 +302,20 @@ fn compare(llvm_mc: &str, count: u64, seed: u64, jobs: u64) -> Result<Tally, Fai
                     let size = CHUNK.min(count - chunk * CHUNK);
                     let words: Vec<u32> = (0..size)
                         .map(|_| {
-                            // Nine words in ten are of a selected record.
+                            // Nine words in ten are of a record of the set.
                             if rng.below(10) == 0 {
                                 rng.next_u64() as u32
                             } else {
-                                let index = rng.below(RECORDS.len() as u64) as usize;
+                                let index = records[rng.below(records.len() as u64) as usize];
                                 of_record(&mut rng, index)
                             }
                         })
                         .collect();
-                    match llvm_names(llvm_mc, &words) {
+                    match llvm_names(llvm_mc, features, &words) {
                         Ok(names) => {
                             let mut tally = Tally::default();
                             for (word, name) in words.iter().zip(&names) {
-                                tally.add(*word, name.as_deref());
+                                tally.add(features, *word, name.as_deref());
                             }
                             if let Ok(mut total) = total.lock() {
                                 total.merge(tally);
@@ -279,11 +342,13 @@ fn main() -> Result<(), Failure> {
     let mut llvm_mc = String::from("llvm-mc");
     let (mut count, mut seed, mut jobs) = (10_000_000u64, 1u64, 8u64);
     let (mut vectors_out, mut vectors_check) = (None, None);
+    let mut set = String::from("all");
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
         let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
         match argument.as_str() {
             "--llvm-mc" => llvm_mc = value()?,
+            "--set" => set = value()?,
             "--count" => count = value()?.parse()?,
             "--seed" => seed = value()?.parse()?,
             "--jobs" => jobs = value()?.parse()?,
@@ -292,14 +357,16 @@ fn main() -> Result<(), Failure> {
             other => return Err(format!("unknown argument {other}").into()),
         }
     }
+    let features = set_features(&set)?;
     if let Some(path) = vectors_out {
-        let text = vector_file(&llvm_mc)?;
+        let text = vector_file(&llvm_mc, features)?;
         std::fs::write(&path, &text)?;
-        println!("wrote {} vectors to {path}", text.lines().count() - 6);
+        let count = text.lines().filter(|line| !line.starts_with('#')).count();
+        println!("wrote {count} vectors to {path}");
         return Ok(());
     }
     if let Some(path) = vectors_check {
-        if std::fs::read_to_string(&path)? != vector_file(&llvm_mc)? {
+        if std::fs::read_to_string(&path)? != vector_file(&llvm_mc, features)? {
             return Err(format!(
                 "{path} differs from what llvm-mc gives: run `just tcg-a64-generate`"
             )
@@ -308,8 +375,11 @@ fn main() -> Result<(), Failure> {
         println!("{path} is what llvm-mc gives");
         return Ok(());
     }
-    let tally = compare(&llvm_mc, count, seed, jobs)?;
-    println!("seed={seed} records={}", RECORDS.len());
+    let tally = compare(&llvm_mc, features, count, seed, jobs)?;
+    println!(
+        "set={set} seed={seed} records={}",
+        records_for(features).len()
+    );
     tally.report();
     if tally.different != 0 {
         return Err(format!(

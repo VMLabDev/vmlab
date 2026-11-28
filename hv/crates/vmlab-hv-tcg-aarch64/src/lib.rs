@@ -30,17 +30,24 @@ pub mod sysreg;
 pub mod timer;
 
 pub use exec::{Conduit, Cpu, Stop, Taken};
-pub use generated::decode::{Decoded, Fields, FormatClass, Record, decode};
+pub use generated::decode::{Decoded, Features, Fields, FormatClass, Record, decode, decode_for};
 pub use state::State;
 
 use generated::decode::RECORDS;
 
 /// The reference decoder: every record in the order of its priority, by
-/// mask and value alone. The generated decision tree must agree with it.
+/// mask and value alone, with the features of the base set. The generated
+/// decision tree must agree with it.
 pub fn decode_linear(word: u32) -> Option<Decoded> {
+    decode_linear_for(word, Features::SET_3D)
+}
+
+/// `decode_linear` for a CPU model with the features `features`: a record
+/// whose features the model lacks is left out.
+pub fn decode_linear_for(word: u32, features: Features) -> Option<Decoded> {
     let mut best: Option<(u16, Decoded)> = None;
     for (index, info) in RECORDS.iter().enumerate() {
-        if word & info.mask != info.value {
+        if word & info.mask != info.value || !features.contains(info.features) {
             continue;
         }
         if best.is_some_and(|(priority, _)| priority < info.priority) {
@@ -61,10 +68,15 @@ pub fn decode_linear(word: u32) -> Option<Decoded> {
 /// The decoder check uses it to tell a word that a constraint refused from a
 /// word that no record matches.
 pub fn decode_unconstrained(word: u32) -> Option<Record> {
+    decode_unconstrained_for(word, Features::SET_3D)
+}
+
+/// `decode_unconstrained` for a CPU model with the features `features`.
+pub fn decode_unconstrained_for(word: u32, features: Features) -> Option<Record> {
     RECORDS
         .iter()
         .enumerate()
-        .filter(|(_, info)| word & info.mask == info.value)
+        .filter(|(_, info)| word & info.mask == info.value && features.contains(info.features))
         .min_by_key(|(_, info)| info.priority)
         .and_then(|(index, _)| Record::from_index(index))
 }

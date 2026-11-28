@@ -30,7 +30,8 @@ struct Record {
     mask: u32,
     value: u32,
     fallback: bool,
-    features: u16,
+    /// The selected features that the record needs, as bits of `Features`.
+    features: u32,
     format: String,
     /// Field name in snake case, to its parts (word bit, field bit, length).
     fields: BTreeMap<String, Parts>,
@@ -41,6 +42,10 @@ struct Record {
 
 pub struct Output {
     pub source: String,
+    /// `tests/outside.txt`: the records of features outside the selected
+    /// sets (T3 of phase-aarch64-v8x).
+    pub outside: String,
+    pub outside_records: usize,
     pub records: usize,
     pub formats: usize,
     pub constraints: usize,
@@ -56,30 +61,60 @@ fn flag(value: &Value, key: &str) -> bool {
     value[key].as_i64() == Some(1)
 }
 
-/// Evaluate an `AssemblerCondDag` with the selected features on and every
-/// other feature (also `FeatureAll`) off. `mentioned` collects the features.
-fn predicate(dag: &Value, selected: &[String], mentioned: &mut BTreeSet<String>) -> Result<bool> {
+/// An `AssemblerCondDag` as the ways in which the selected features make it
+/// hold: each mask is a conjunction of selected features (bits in the order
+/// of `selected`), and the predicate holds when the features of one mask are
+/// all on. Every other feature (also `FeatureAll`) is off, so an empty list
+/// is a predicate that never holds. `mentioned` collects every feature that
+/// the predicate names.
+fn requirement(
+    dag: &Value,
+    selected: &[String],
+    mentioned: &mut BTreeSet<String>,
+) -> Result<Vec<u32>> {
     if dag["kind"] == "def" {
         let name = text(dag, "def")?;
         let Some(feature) = name.strip_prefix("Feature") else {
             bail!("the predicate operand {name} is not a feature");
         };
         if feature == "All" {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         mentioned.insert(feature.to_string());
-        return Ok(selected.iter().any(|have| have == feature));
+        return Ok(selected
+            .iter()
+            .position(|have| have == feature)
+            .map(|index| vec![1u32 << index])
+            .unwrap_or_default());
     }
     let operator = text(&dag["operator"], "def")?;
     let mut results = Vec::new();
     for argument in dag["args"].as_array().context("dag without args")? {
-        results.push(predicate(&argument[0], selected, mentioned)?);
+        results.push(requirement(&argument[0], selected, mentioned)?);
     }
     Ok(match operator {
-        "all_of" => results.iter().all(|value| *value),
-        "any_of" => results.iter().any(|value| *value),
+        "all_of" => results.iter().fold(vec![0], |terms, next| both(&terms, next)),
+        "any_of" => minimal(results.concat()),
         other => bail!("the predicate operator {other} is not known to the generator"),
     })
+}
+
+/// The conjunction of two requirements.
+fn both(a: &[u32], b: &[u32]) -> Vec<u32> {
+    minimal(a.iter().flat_map(|x| b.iter().map(move |y| x | y)).collect())
+}
+
+/// A requirement without a mask that another mask of it already implies.
+fn minimal(mut terms: Vec<u32>) -> Vec<u32> {
+    terms.sort_by_key(|term| (term.count_ones(), *term));
+    terms.dedup();
+    let mut kept: Vec<u32> = Vec::new();
+    for term in terms {
+        if !kept.iter().any(|have| have & term == *have) {
+            kept.push(term);
+        }
+    }
+    kept
 }
 
 fn snake(field: &str) -> String {
@@ -92,11 +127,20 @@ fn snake(field: &str) -> String {
     }
 }
 
+/// A record of the tables that no selected set reaches: its fixed bits, and
+/// the features that its predicates name.
+struct Outside {
+    name: String,
+    mask: u32,
+    value: u32,
+    features: BTreeSet<String>,
+}
+
 fn parse_record(
     json: &Value,
     name: &str,
     config: &Config,
-    unselected: &mut usize,
+    outside: &mut Vec<Outside>,
 ) -> Result<Option<Record>> {
     let record = &json[name];
     if flag(record, "isPseudo") || flag(record, "isCodeGenOnly") {
@@ -147,7 +191,7 @@ fn parse_record(
     if mask == 0 {
         return Ok(None);
     }
-    let mut holds = true;
+    let mut terms = vec![0u32];
     let mut mentioned = BTreeSet::new();
     for item in record["Predicates"].as_array().context("Predicates")? {
         let predicate_name = text(item, "def")?;
@@ -155,18 +199,25 @@ fn parse_record(
         if dag.is_null() {
             bail!("{name}: the predicate {predicate_name} has no AssemblerCondDag");
         }
-        holds &= predicate(dag, &config.features, &mut mentioned)?;
+        terms = both(&terms, &requirement(dag, &config.features, &mut mentioned)?);
     }
-    if !holds {
-        *unselected += 1;
-        return Ok(None);
-    }
-    let mut features = 0u16;
-    for feature in &mentioned {
-        if let Some(index) = config.features.iter().position(|have| have == feature) {
-            features |= 1 << index;
+    let features = match terms.as_slice() {
+        [] => {
+            outside.push(Outside {
+                name: name.to_string(),
+                mask,
+                value,
+                features: mentioned,
+            });
+            return Ok(None);
         }
-    }
+        [features] => *features,
+        // The feature test of the decoder is one mask per record.
+        _ => bail!(
+            "{name}: its predicates hold for {} different sets of the selected features",
+            terms.len()
+        ),
+    };
     let fallback = match text(record, "DecoderNamespace")? {
         "" => false,
         "Fallback" => true,
@@ -285,12 +336,25 @@ fn prioritise(records: &mut [Record], config: &Config) -> Result<Vec<usize>> {
 
 struct Tree<'a> {
     records: &'a [Record],
+    /// The features of the base set: a record that needs no other feature
+    /// matches in every CPU model and has no feature test.
+    base: u32,
     functions: Vec<String>,
 }
 
 impl Tree<'_> {
+    /// Whether the record matches only in a model that has a feature
+    /// outside the base set (E2).
+    fn gated(&self, id: usize) -> bool {
+        self.records[id].features & !self.base != 0
+    }
+
     fn leaf(&self, id: usize) -> String {
-        format!("leaf(Record::{}, w)", self.records[id].name)
+        if self.gated(id) {
+            format!("gate(Record::{}, w, f)", self.records[id].name)
+        } else {
+            format!("leaf(Record::{}, w)", self.records[id].name)
+        }
     }
 
     /// An expression of type `Option<Decoded>` for the candidates, which are
@@ -301,8 +365,8 @@ impl Tree<'_> {
             let id = self.functions.len();
             self.functions.push(String::new());
             self.functions[id] =
-                format!("fn t{id}(w: u32) -> Option<Decoded> {{\n    {body}\n}}\n");
-            return format!("t{id}(w)");
+                format!("fn t{id}(w: u32, f: Features) -> Option<Decoded> {{\n    {body}\n}}\n");
+            return format!("t{id}(w, f)");
         }
         let pad = "    ".repeat(depth);
         let remaining = |id: usize| self.records[id].mask & !tested;
@@ -311,7 +375,9 @@ impl Tree<'_> {
         }
         if candidates.iter().all(|id| remaining(*id) == 0) {
             // Every candidate matches the fixed bits. A candidate without a
-            // constraint always decodes, so nothing after it is reachable.
+            // constraint and without a feature test always decodes, so
+            // nothing after it is reachable. A candidate whose feature the
+            // model lacks falls through to the next (E2).
             let mut expression = String::new();
             for (position, id) in candidates.iter().enumerate() {
                 if position > 0 {
@@ -321,7 +387,7 @@ impl Tree<'_> {
                 if position > 0 {
                     expression.push(')');
                 }
-                if self.records[*id].constraint.is_none() {
+                if self.records[*id].constraint.is_none() && !self.gated(*id) {
                     break;
                 }
             }
@@ -378,6 +444,18 @@ impl Tree<'_> {
     }
 }
 
+/// The name of the constant of a set in `Features`.
+fn set_constant(name: &str) -> Result<String> {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    {
+        bail!("sets.toml: the set name {name:?} is not lower case letters, digits and `_`");
+    }
+    Ok(format!("SET_{}", name.to_ascii_uppercase()))
+}
+
 fn extraction(parts: &Parts) -> String {
     let terms: Vec<String> = parts
         .iter()
@@ -402,15 +480,16 @@ pub fn generate(json: &Value, config: &Config, sha256: &str) -> Result<Output> {
         .as_array()
         .context("the dump has no EncodedI records")?;
     let mut records = Vec::new();
-    let mut unselected = 0;
+    let mut outside = Vec::new();
     for name in names {
         let name = name.as_str().context("record name")?;
         if let Some(record) =
-            parse_record(json, name, config, &mut unselected).with_context(|| name.to_string())?
+            parse_record(json, name, config, &mut outside).with_context(|| name.to_string())?
         {
             records.push(record);
         }
     }
+    outside.sort_by(|a, b| a.name.cmp(&b.name));
     records.sort_by(|a, b| a.name.cmp(&b.name));
     if records.len() > usize::from(u16::MAX) {
         bail!("more records than a u16 record id holds");
@@ -489,7 +568,7 @@ pub fn generate(json: &Value, config: &Config, sha256: &str) -> Result<Output> {
     out.push_str(
         "//\n// Input: the JSON dump of AArch64.td by the pinned llvm-tblgen\n\
          // (hv/toolchain/llvm/pins.env), and tables/{sets,overrides,constraints}.toml.\n\n\
-         #![allow(non_camel_case_types, unused_parens, clippy::all)]\n\n",
+         #![allow(non_camel_case_types, unused_parens, unused_variables, clippy::all)]\n\n",
     );
     let _ = writeln!(
         out,
@@ -499,17 +578,50 @@ pub fn generate(json: &Value, config: &Config, sha256: &str) -> Result<Output> {
     out.push_str(
         "/// The features of the selected sets (tables/sets.toml) as a bit set.\n\
          #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]\n\
-         pub struct Features(pub u16);\n\nimpl Features {\n    pub const BASE: Self = Self(0);\n",
+         pub struct Features(pub u32);\n\nimpl Features {\n    /// No feature.\n    pub const BASE: Self = Self(0);\n",
     );
     for (index, feature) in config.features.iter().enumerate() {
         let _ = writeln!(
             out,
             "    pub const {}: Self = Self({:#x});",
             feature.to_ascii_uppercase(),
-            1u16 << index
+            1u32 << index
         );
     }
-    out.push_str("}\n\n/// The LLVM names of the selected features, in bit order.\n");
+    let mask_of = |features: &[String]| -> u32 {
+        features
+            .iter()
+            .filter_map(|feature| config.features.iter().position(|have| have == feature))
+            .fold(0, |mask, index| mask | 1 << index)
+    };
+    for (name, features) in &config.sets {
+        let _ = writeln!(
+            out,
+            "    /// The features of the set `{name}` of tables/sets.toml.\n    \
+             pub const {}: Self = Self({:#x});",
+            set_constant(name)?,
+            mask_of(features)
+        );
+    }
+    let _ = writeln!(
+        out,
+        "    /// Every selected feature.\n    pub const ALL: Self = Self({:#x});\n\n    \
+         /// Whether every feature of `other` is in `self`.\n    \
+         pub const fn contains(self, other: Self) -> bool {{\n        self.0 & other.0 == other.0\n    }}\n\n    \
+         pub const fn union(self, other: Self) -> Self {{\n        Self(self.0 | other.0)\n    }}",
+        mask_of(&config.features)
+    );
+    out.push_str("}\n\n");
+    let _ = writeln!(
+        out,
+        "/// The selected sets of tables/sets.toml by name, with their features.\n\
+         pub const SETS: [(&str, Features); {}] = [",
+        config.sets.len()
+    );
+    for (name, _) in &config.sets {
+        let _ = writeln!(out, "    ({name:?}, Features::{}),", set_constant(name)?);
+    }
+    out.push_str("];\n\n/// The LLVM names of the selected features, in bit order.\n");
     let _ = writeln!(
         out,
         "pub const FEATURE_NAMES: [&str; {}] = {:?};\n",
@@ -701,20 +813,38 @@ pub fn generate(json: &Value, config: &Config, sha256: &str) -> Result<Output> {
     out.push_str(
         "        _ => unreachable!(\"a layout id from the generated table\"),\n    })\n}\n\n\
          #[inline]\nfn leaf(record: Record, w: u32) -> Option<Decoded> {\n    \
-         extract(record, w).map(|fields| Decoded { record, fields })\n}\n\n",
+         extract(record, w).map(|fields| Decoded { record, fields })\n}\n\n\
+         /// `leaf` for a record that needs a feature outside the base set: it\n\
+         /// matches only when the model `f` has every feature of the record.\n\
+         #[inline]\nfn gate(record: Record, w: u32, f: Features) -> Option<Decoded> {\n    \
+         if f.contains(RECORDS[record as usize].features) {\n        leaf(record, w)\n    } else {\n        None\n    }\n}\n\n",
     );
 
     // The decision tree.
+    let base = config
+        .sets
+        .iter()
+        .find(|(name, _)| *name == config.base)
+        .map(|(_, features)| mask_of(features))
+        .context("the base set")?;
     let mut tree = Tree {
         records: &records,
+        base,
         functions: Vec::new(),
     };
     let root = tree.node(&order, 0, 1, true);
+    let base_constant = set_constant(&config.base)?;
     let _ = writeln!(
         out,
-        "/// Decode one A64 word. `None` is an encoding that no selected record\n\
-         /// matches: it takes the Undefined Instruction exception.\n\
-         pub fn decode(w: u32) -> Option<Decoded> {{\n    {root}\n}}\n"
+        "/// Decode one A64 word for a CPU model with the features `f`, which\n\
+         /// hold those of the base set (`Features::{base_constant}`). `None` is an\n\
+         /// encoding that no record of the model matches: it takes the Undefined\n\
+         /// Instruction exception. A record whose features the model lacks does\n\
+         /// not match, and the next candidate is tried.\n\
+         pub fn decode_for(w: u32, f: Features) -> Option<Decoded> {{\n    {root}\n}}\n\n\
+         /// Decode one A64 word with the features of the base set alone, as\n\
+         /// the CPU model `vmlab-v8.0` does.\n\
+         pub fn decode(w: u32) -> Option<Decoded> {{\n    decode_for(w, Features::{base_constant})\n}}\n"
     );
     for function in &tree.functions {
         out.push_str(function);
@@ -724,10 +854,57 @@ pub fn generate(json: &Value, config: &Config, sha256: &str) -> Result<Output> {
         out.pop();
     }
 
+    // T3 of phase-aarch64-v8x: the fixed bits of every record that the
+    // selected sets do not reach, for the lockstep against a leader that has
+    // more than the model.
+    let mut list = String::from(
+        "# The records of the pinned LLVM tables that no selected set of\n\
+         # tables/sets.toml reaches: the mask and the value of the fixed bits, the\n\
+         # record, and the features that its predicates name. A word that matches\n\
+         # one is an instruction of a feature outside every CPU model of the\n\
+         # decoder (T3 of hv/docs/plans/phase-aarch64-v8x/DESIGN.md). A record of\n\
+         # a selected set that a model lacks is in the decoder itself: its\n\
+         # `RecordInfo::features`. Made by `just tcg-a64-generate`. Do not edit.\n\
+         #\n\
+         # Derived from the LLVM Project, under the Apache License v2.0 with LLVM\n\
+         # Exceptions. SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception\n",
+    );
+    for record in &outside {
+        let features: Vec<&str> = record.features.iter().map(String::as_str).collect();
+        let _ = writeln!(
+            list,
+            "{:08x} {:08x} {} {}",
+            record.mask,
+            record.value,
+            record.name,
+            if features.is_empty() {
+                "-".to_string()
+            } else {
+                features.join(",")
+            }
+        );
+    }
+
     Ok(Output {
         source: out,
+        outside: list,
+        outside_records: outside.len(),
         records: records.len(),
         formats: formats.len(),
         constraints: config.constraints.len(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{both, minimal};
+
+    #[test]
+    fn a_requirement_keeps_only_its_smallest_masks() {
+        assert_eq!(minimal(vec![0b11, 0b1, 0b1, 0b110]), vec![0b1, 0b110]);
+        assert_eq!(minimal(vec![0b101, 0]), vec![0]);
+        // (A or B) and C, and a predicate that never holds.
+        assert_eq!(both(&[0b1, 0b10], &[0b100]), vec![0b101, 0b110]);
+        assert_eq!(both(&[0b1], &[]), Vec::<u32>::new());
+    }
 }
