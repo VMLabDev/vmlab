@@ -34,6 +34,11 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     if desc.arch == Arch::Aarch64 || desc.machine == Machine::Virt {
         return crate::virt::validate(desc);
     }
+    if matches!(desc.boot, Boot::BoardFirmware {}) {
+        return Err(VmmError::InvalidMachine(
+            "board_firmware is the boot of a raspi machine only".into(),
+        ));
+    }
     // A device tree is a part of a Raspberry Pi's direct boot alone.
     if matches!(desc.boot, Boot::Kernel { dtb: Some(_), .. }) {
         return Err(VmmError::InvalidMachine(
