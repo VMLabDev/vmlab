@@ -775,7 +775,20 @@ fn run_with(
             }
         }
     };
-    keyboard.set_nonblocking(true)?;
+    // What the leader writes to its serial port is in its log file. A
+    // thread empties the socket, so that the leader never waits for a
+    // reader: it waits in the middle of a write once the socket is full,
+    // and then writes no record while the follower waits for one (the
+    // kernel of the Pi 4B, whose early console writes from the start,
+    // stopped after 279 bytes).
+    {
+        use std::io::Read;
+        let mut drain = keyboard.try_clone()?;
+        std::thread::spawn(move || {
+            let mut sink = [0u8; 4096];
+            while matches!(drain.read(&mut sink), Ok(count) if count > 0) {}
+        });
+    }
     let mut key = 0;
     let mut key_at = 0u64;
     let next_instruction = |leader: &mut Leader,
@@ -1234,14 +1247,6 @@ fn run_with(
         current = next;
 
         if instructions.is_multiple_of(1 << 16) {
-            // What the leader writes to its serial port is in its log
-            // file. The socket is emptied, so that the leader never waits
-            // for a reader.
-            {
-                use std::io::Read;
-                let mut sink = [0u8; 4096];
-                while matches!(keyboard.read(&mut sink), Ok(count) if count > 0) {}
-            }
             if let Some((text, bytes)) = arguments.keys.get(key)
                 && instructions >= key_at + KEY_GAP
                 && String::from_utf8_lossy(&std::fs::read(options.serial()).unwrap_or_default())
