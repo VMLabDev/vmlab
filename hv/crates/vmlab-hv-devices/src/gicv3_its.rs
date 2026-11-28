@@ -180,11 +180,11 @@ impl Its {
 
     // ---- the tables in guest memory -------------------------------------
 
-    fn read(&self, at: u64) -> Option<u64> {
+    fn load(&self, at: u64) -> Option<u64> {
         self.0.memory.read_obj::<u64>(GuestAddress(at)).ok()
     }
 
-    fn write(&self, at: u64, value: u64) {
+    fn store(&self, at: u64, value: u64) {
         let _ = self.0.memory.write_obj(value, GuestAddress(at));
     }
 
@@ -215,7 +215,7 @@ impl Its {
         if index * 8 >= bytes {
             return None;
         }
-        let level1 = self.read(base + index * 8)?;
+        let level1 = self.load(base + index * 8)?;
         if level1 & BASER_VALID == 0 {
             return None;
         }
@@ -236,7 +236,7 @@ impl Its {
 
     /// The ITT address and the EventID bits of a mapped device.
     fn device(&self, state: &State, device: u32) -> Option<(u64, u32)> {
-        let entry = self.read(self.device_entry(state, device)?)?;
+        let entry = self.load(self.device_entry(state, device)?)?;
         (entry & VALID != 0).then(|| (entry & ITT_ADDRESS, ((entry >> 1) & 0x1f) as u32 + 1))
     }
 
@@ -247,7 +247,7 @@ impl Its {
     }
 
     fn translation(&self, state: &State, device: u32, event: u32) -> Option<Translation> {
-        let entry = self.read(self.translation_entry(state, device, event)?)?;
+        let entry = self.load(self.translation_entry(state, device, event)?)?;
         (entry & VALID != 0).then_some(Translation {
             intid: ((entry >> 8) & 0xff_ffff) as u32,
             collection: (entry >> 32) as u16,
@@ -256,7 +256,7 @@ impl Its {
 
     /// The processor number that a mapped collection targets.
     fn target(&self, state: &State, collection: u16) -> Option<usize> {
-        let entry = self.read(self.collection_entry(state, collection)?)?;
+        let entry = self.load(self.collection_entry(state, collection)?)?;
         (entry & VALID != 0).then_some(((entry >> 16) & 0xffff) as usize)
     }
 
@@ -282,7 +282,7 @@ impl Its {
             let at = base + state.creadr;
             let mut words = [0u64; 4];
             for (index, word) in words.iter_mut().enumerate() {
-                *word = self.read(at + index as u64 * 8).unwrap_or(0);
+                *word = self.load(at + index as u64 * 8).unwrap_or(0);
             }
             self.execute(state, words);
             state.creadr = (state.creadr + 32) % size;
@@ -309,7 +309,7 @@ impl Its {
                 } else {
                     0
                 };
-                self.write(at, entry);
+                self.store(at, entry);
             }
             command::MAPC => {
                 let collection = words[2] as u16;
@@ -325,7 +325,7 @@ impl Its {
                 } else {
                     0
                 };
-                self.write(at, entry);
+                self.store(at, entry);
             }
             code @ (command::MAPTI | command::MAPI) => {
                 let intid = if code == command::MAPTI {
@@ -339,7 +339,7 @@ impl Its {
                 }
                 if let Some(at) = self.translation_entry(state, device, event) {
                     let entry = VALID | u64::from(intid) << 8 | u64::from(collection) << 32;
-                    self.write(at, entry);
+                    self.store(at, entry);
                 }
             }
             command::MOVI => {
@@ -353,7 +353,7 @@ impl Its {
                 };
                 let entry =
                     VALID | u64::from(translation.intid) << 8 | u64::from(collection) << 32;
-                self.write(at, entry);
+                self.store(at, entry);
                 self.0.gic.lock().move_lpi(from, to, translation.intid);
             }
             command::DISCARD => {
@@ -363,7 +363,7 @@ impl Its {
                 if let Some((cpu, translation)) = self.route(state, device, event) {
                     self.0.gic.lock().set_lpi(cpu, translation.intid, false);
                 }
-                self.write(at, 0);
+                self.store(at, 0);
             }
             code @ (command::INT | command::CLEAR) => {
                 if let Some((cpu, translation)) = self.route(state, device, event) {
