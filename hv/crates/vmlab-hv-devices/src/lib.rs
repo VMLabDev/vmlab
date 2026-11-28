@@ -26,6 +26,7 @@ pub mod nic;
 pub mod pflash;
 pub mod pl011;
 pub mod pl031;
+pub mod sd;
 pub mod serial;
 pub mod tpm;
 pub mod usb;
