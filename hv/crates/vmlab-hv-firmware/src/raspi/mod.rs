@@ -511,11 +511,15 @@ fn edit(
     for path in others {
         tree.remove(&path);
     }
-    // One size cell holds no more than 2 GiB a region, as the trees of an
-    // 8 GiB board have them.
-    let chunk = if size_cells == 1 { 0x8000_0000 } else { u64::MAX };
+    // A region larger than one size cell holds is cut into pieces of 2
+    // GiB, as the trees of an 8 GiB board have them.
     let mut split = Vec::new();
     for (base, size) in memory {
+        let chunk = if size_cells == 1 && *size > u64::from(u32::MAX) {
+            0x8000_0000
+        } else {
+            u64::MAX
+        };
         let (mut base, mut left) = (*base, *size);
         while left > 0 {
             let size = left.min(chunk);
