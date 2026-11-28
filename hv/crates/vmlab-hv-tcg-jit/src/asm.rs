@@ -167,9 +167,8 @@ struct Fixup {
 }
 
 /// The code of one unit, in two sections: the hot one runs in order, the
-/// cold one holds the stubs that the hot one jumps to. `finish` puts the
-/// cold section after the hot one, and `finish_apart` anywhere else, so
-/// that the hot code of the blocks lies together (card #1222).
+/// cold one holds the stubs that the hot one jumps to. The cold section
+/// follows the hot one in the finished code.
 #[derive(Default)]
 pub struct Asm {
     hot: Vec<u8>,
@@ -231,26 +230,9 @@ impl Asm {
         Some(offset + if cold { self.hot.len() } else { 0 })
     }
 
-    /// The address of `label` when the hot section is placed at `hot` and
-    /// the cold one at `cold`. `None`: a label that is not bound.
-    pub fn address(&self, label: Label, hot: u64, cold: u64) -> Option<u64> {
-        let (in_cold, offset) = self.labels[label.0]?;
-        Some(if in_cold { cold } else { hot } + offset as u64)
-    }
-
     /// The bytes of both sections, for the size of the finished code.
     pub fn len(&self) -> usize {
         self.hot.len() + self.cold.len()
-    }
-
-    /// The bytes of the hot section.
-    pub fn hot_len(&self) -> usize {
-        self.hot.len()
-    }
-
-    /// The bytes of the cold section.
-    pub fn cold_len(&self) -> usize {
-        self.cold.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -277,40 +259,22 @@ impl Asm {
 
     /// `finish` into `code`, which is cleared first and keeps its memory.
     pub fn finish_into(&self, base: u64, code: &mut Vec<u8>) -> Option<()> {
-        let mut cold = Vec::new();
-        self.finish_apart(base, base + self.hot.len() as u64, code, &mut cold)?;
-        code.extend_from_slice(&cold);
-        Some(())
-    }
-
-    /// The finished code of the hot section placed at `hot` into
-    /// `hot_code`, and of the cold section placed at `cold` into
-    /// `cold_code`, with every jump resolved. Both are cleared first and
-    /// keep their memory. `None`: as `finish`.
-    pub fn finish_apart(
-        &self,
-        hot: u64,
-        cold: u64,
-        hot_code: &mut Vec<u8>,
-        cold_code: &mut Vec<u8>,
-    ) -> Option<()> {
-        hot_code.clear();
-        hot_code.extend_from_slice(&self.hot);
-        cold_code.clear();
-        cold_code.extend_from_slice(&self.cold);
+        let hot = self.hot.len();
+        code.clear();
+        code.extend_from_slice(&self.hot);
+        code.extend_from_slice(&self.cold);
         for fixup in &self.fixups {
+            let at = fixup.at + if fixup.cold { hot } else { 0 };
             let target = match fixup.target {
-                Target::Label(label) => self.address(label, hot, cold)?,
+                Target::Label(label) => {
+                    let (cold, offset) = self.labels[label.0]?;
+                    base + (offset + if cold { hot } else { 0 }) as u64
+                }
                 Target::Absolute(address) => address,
             };
-            let (code, base) = if fixup.cold {
-                (&mut *cold_code, cold)
-            } else {
-                (&mut *hot_code, hot)
-            };
-            let next = base + fixup.at as u64 + 4;
+            let next = base + at as u64 + 4;
             let displacement = i32::try_from(target.wrapping_sub(next) as i64).ok()?;
-            code[fixup.at..fixup.at + 4].copy_from_slice(&displacement.to_le_bytes());
+            code[at..at + 4].copy_from_slice(&displacement.to_le_bytes());
         }
         Some(())
     }
@@ -1174,34 +1138,5 @@ mod tests {
                 0x0f, 0x84, 0x01, 0, 0, 0, 0xc3, 0xe9, 0xfa, 0xff, 0xff, 0xff
             ]
         );
-    }
-
-    #[test]
-    fn the_cold_section_resolves_where_it_is_placed_apart() {
-        let mut asm = Asm::new();
-        let stub = asm.label();
-        let back = asm.label();
-        asm.jcc(Cond::E, stub);
-        asm.bind(back);
-        asm.ret();
-        asm.cold(true);
-        asm.bind(stub);
-        asm.jmp(back);
-        assert_eq!((asm.hot_len(), asm.cold_len()), (7, 5));
-        assert_eq!(asm.address(stub, 0x1000, 0x9000), Some(0x9000));
-        assert_eq!(asm.address(back, 0x1000, 0x9000), Some(0x1006));
-        let (mut hot, mut cold) = (Vec::new(), Vec::new());
-        asm.finish_apart(0x1000, 0x9000, &mut hot, &mut cold)
-            .expect("bound labels");
-        // je 0x9000 from 0x1006, ret; jmp 0x1006 from 0x9005.
-        assert_eq!(hot, [0x0f, 0x84, 0xfa, 0x7f, 0, 0, 0xc3]);
-        assert_eq!(cold, [0xe9, 0x01, 0x80, 0xff, 0xff]);
-        // Placed together, it is the code of `finish`.
-        let mut together = Vec::new();
-        asm.finish_into(0x1000, &mut together).expect("bound labels");
-        asm.finish_apart(0x1000, 0x1007, &mut hot, &mut cold)
-            .expect("bound labels");
-        hot.extend_from_slice(&cold);
-        assert_eq!(hot, together);
     }
 }

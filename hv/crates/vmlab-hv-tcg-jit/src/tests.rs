@@ -1521,41 +1521,6 @@ fn a_full_region_starts_a_new_generation() {
 }
 
 #[test]
-fn the_hot_code_of_blocks_lies_together_and_their_stubs_apart() {
-    // Card #1222: each block's hot code follows the last one's, and its
-    // cold stubs are at the end of the part, below the last one's.
-    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
-    let mut random = Random(5);
-    let block = random_block(&mut random, 20);
-    let shape = Shape {
-        ops: &block.ops,
-        generics: &block.generics,
-        frame: &block.frame,
-        accesses: &[],
-        calls: &block.calls,
-        leaves: &block.leaves,
-        inputs: &block.inputs,
-        outputs: &block.outputs,
-        instructions: 1,
-        chain: None,
-        next: None,
-        memory: Memory::Thunk,
-        sides: &[],
-        narrow: 0,
-    };
-    let first = jit.compile(&shape).expect("a block");
-    let second = jit.compile(&shape).expect("a block");
-    assert!(first.bytes > first.hot, "a block with stubs");
-    assert_eq!(
-        second.address,
-        (first.address + u64::from(first.hot)).next_multiple_of(16)
-    );
-    let stubs = |entry: &Entry| entry.address + u64::from(entry.cold);
-    assert!(stubs(&first) >= first.address + u64::from(first.hot) * 2 + 4096);
-    assert!(stubs(&second) + u64::from(second.bytes - second.hot) <= stubs(&first));
-}
-
-#[test]
 fn the_perf_map_names_the_trampoline_and_each_block() {
     assert_eq!(
         crate::perf::line(0x7f00_1000, 0x40, "a\nb"),
@@ -1590,15 +1555,7 @@ fn the_perf_map_names_the_trampoline_and_each_block() {
     let map = std::fs::read_to_string(crate::perf::path()).expect("the perf map");
     let line = format!(
         "{:x} {:x} a64 0x1000 test block",
-        entry.address, entry.hot
-    );
-    assert!(map.lines().any(|l| l == line), "{map}");
-    // Its stubs, apart in the cold area of the part (card #1222).
-    assert!(entry.bytes > entry.hot, "a block with stubs");
-    let line = format!(
-        "{:x} {:x} a64 0x1000 test block cold",
-        entry.address + u64::from(entry.cold),
-        entry.bytes - entry.hot
+        entry.address, entry.bytes
     );
     assert!(map.lines().any(|l| l == line), "{map}");
     assert!(
