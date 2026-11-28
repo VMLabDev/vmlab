@@ -383,7 +383,7 @@ mod tests {
     /// a reason, and the counts are pinned, so that a change shows.
     #[test]
     fn every_register_that_answers_otherwise_has_its_reason() {
-        for (lead, expected) in [(Lead::NeoverseN1, None), (Lead::Max, None::<[usize; 3]>)] {
+        for (lead, expected) in [(Lead::NeoverseN1, [28, 22, 0]), (Lead::Max, [28, 163, 68])] {
             let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
             for (encoding, name) in lead.excluded() {
                 let why = lead
@@ -391,13 +391,12 @@ mod tests {
                     .unwrap_or_else(|| panic!("{}: no reason for {name}", lead.name()));
                 *counts.entry(why).or_default() += 1;
             }
-            println!("{}: {counts:?}", lead.name());
-            if let Some(expected) = expected {
-                assert_eq!(
-                    [WHY_LEFT_OUT, WHY_LATER, WHY_ID].map(|why| counts.get(why).copied().unwrap_or(0)),
-                    expected
-                );
-            }
+            assert_eq!(
+                [WHY_LEFT_OUT, WHY_LATER, WHY_ID].map(|why| counts.get(why).copied().unwrap_or(0)),
+                expected,
+                "{}",
+                lead.name()
+            );
         }
     }
 
