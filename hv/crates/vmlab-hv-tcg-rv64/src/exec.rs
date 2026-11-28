@@ -542,10 +542,10 @@ impl<M: Memory> Cpu<M> {
     /// Run the instruction of A at the PC, whose bits are `raw`, as one step:
     /// `Err` with the exception that it raises.
     ///
-    /// The order of the model: the alignment first (a misaligned `lr`, `sc`
-    /// or AMO is an access fault, `misaligned.lrsc` and the `amo` of the
-    /// RAM region of `rv64-3b.json`), then the translation and PMP, then
-    /// the access. An `sc` that does not match the reservation writes
+    /// The order of the model: for `lr` and `sc` the alignment first (a
+    /// misaligned one is an access fault, `misaligned.lrsc`), then the
+    /// translation and PMP; for an AMO the translation, then the alignment
+    /// (the `amo` of the RAM region of `rv64-3b.json`); then the access. An `sc` that does not match the reservation writes
     /// nothing and gives 1, and every `sc` that retires ends the
     /// reservation.
     fn atomic(&mut self, raw: u32) -> Result<(), Trap> {
@@ -563,7 +563,11 @@ impl<M: Memory> Cpu<M> {
             ScW | ScD => Kind::Store,
             _ => Kind::Amo,
         };
-        if !vaddr.is_multiple_of(len as u64) {
+        // A misaligned `lr` or `sc` faults before its translation
+        // (`misaligned.lrsc`); a misaligned AMO is translated first, and then
+        // the RAM region refuses it (its `amo` of `misaligned_exceptions`).
+        let misaligned = !vaddr.is_multiple_of(len as u64);
+        if misaligned && kind != Kind::Amo {
             return Err(mmu::access_fault(kind, vaddr));
         }
         let privilege = mmu::data_privilege(&self.state);
@@ -571,6 +575,9 @@ impl<M: Memory> Cpu<M> {
             .mmu
             .translate(&mut self.memory, &self.state, vaddr, len as u64, kind, privilege)?
             .address;
+        if misaligned {
+            return Err(mmu::access_fault(kind, vaddr));
+        }
         let fault = mmu::access_fault(kind, vaddr);
         let result = match insn.mnemonic {
             LrW | LrD => {
