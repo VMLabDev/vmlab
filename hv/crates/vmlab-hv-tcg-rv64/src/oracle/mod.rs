@@ -188,3 +188,93 @@ impl StepCpu for Rv64 {
         }
     }
 }
+
+/// A CPU of the lockstep whose state holds only the CSRs that the initial
+/// state of the run names: the Sail adapter reports a fixed set, and the
+/// core of C1 compares `COMPARED_CSRS`.
+pub struct Compared<C> {
+    pub inner: C,
+    csrs: Vec<u16>,
+}
+
+impl<C> Compared<C> {
+    pub fn new(inner: C) -> Self {
+        Self {
+            inner,
+            csrs: COMPARED_CSRS.to_vec(),
+        }
+    }
+}
+
+impl<C: StepCpu> StepCpu for Compared<C> {
+    fn reset(&mut self, state: &vmlab_hv_lockstep::State, memory: &Memory) -> Result<(), CpuError> {
+        self.csrs = state.csrs.keys().copied().collect();
+        self.inner.reset(state, memory)
+    }
+
+    fn state(&mut self) -> Result<vmlab_hv_lockstep::State, CpuError> {
+        let mut state = self.inner.state()?;
+        state.csrs.retain(|csr, _| self.csrs.contains(csr));
+        Ok(state)
+    }
+
+    fn memory(&self) -> &Memory {
+        self.inner.memory()
+    }
+
+    fn step(&mut self) -> Result<Vec<MemoryWrite>, CpuError> {
+        self.inner.step()
+    }
+}
+
+/// What a stream ran: the instructions on its path and their forms.
+#[derive(Clone, Debug, Default)]
+pub struct Executed {
+    pub steps: u64,
+    pub forms: BTreeMap<String, u64>,
+}
+
+/// Run `stream` on this core alone until its PC reaches the end of the
+/// stream: the count of instructions on its path, by form. `Err` when the
+/// core stops first, or when `cap` instructions do not reach the end.
+pub fn executed(stream: &stream::Stream, cap: u64) -> Result<Executed, String> {
+    let mut cpu = Rv64::new(stream.memory.clone());
+    cpu.reset(&stream.initial, &stream.memory).map_err(|e| e.0)?;
+    let mut result = Executed::default();
+    while cpu.cpu.state.pc != stream.end {
+        if result.steps == cap {
+            return Err(format!("the stream does not reach its end in {cap} instructions"));
+        }
+        let pc = cpu.cpu.state.pc;
+        let memory = cpu.cpu.memory.inner();
+        let low = memory.read(pc, 2).map_err(|e| e.0)?;
+        let low = u16::from_le_bytes([low[0], low[1]]);
+        let high = memory
+            .read(pc + 2, 2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .unwrap_or(0);
+        *result
+            .forms
+            .entry(stream::form(&crate::decode::decode(low, high)))
+            .or_insert(0) += 1;
+        cpu.step().map_err(|e| e.0)?;
+        result.steps += 1;
+    }
+    Ok(result)
+}
+
+/// Run `stream` on this core and on `oracle` in lockstep along its whole
+/// path, and return what it ran.
+pub fn lockstep_stream(oracle: &mut impl StepCpu, stream: &stream::Stream) -> Result<Executed, String> {
+    let executed = executed(stream, 1 << 20)?;
+    let mut core = Rv64::new(stream.memory.clone());
+    vmlab_hv_lockstep::run(
+        &mut core,
+        oracle,
+        &stream.initial,
+        &stream.memory,
+        executed.steps,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(executed)
+}

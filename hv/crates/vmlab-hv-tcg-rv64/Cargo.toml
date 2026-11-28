@@ -25,5 +25,9 @@ parking_lot.workspace = true
 vmlab-hv-tcg = { path = "../vmlab-hv-tcg", features = ["lockstep"] }
 vmlab-hv-tcg-riscv64 = { path = "../vmlab-hv-tcg-riscv64" }
 
+[[example]]
+name = "rv64_lockstep"
+required-features = ["sail"]
+
 [lints]
 workspace = true
