@@ -108,7 +108,7 @@ def firmware():
         code, variables = directory / "AAVMF_CODE.fd", directory / "AAVMF_VARS.fd"
         if code.is_file() and variables.is_file():
             return code, variables
-    raise SystemExit("no AAVMF_CODE.fd and AAVMF_VARS.fd: run guest/fetch-firmware.sh aarch64")
+    raise SystemExit("no AAVMF_CODE.fd and AAVMF_VARS.fd: run guest/build-firmware.sh aarch64")
 
 
 def pad_flash(source: Path, target: Path) -> None:
