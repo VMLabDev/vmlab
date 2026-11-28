@@ -28,6 +28,8 @@ pub mod map {
     pub const GICR_SIZE: u64 = 0x00f6_0000;
     /// GICv2 CPU interface.
     pub const GICC_BASE: u64 = 0x0801_0000;
+    /// The ITS of a GICv3: its control and translation frames.
+    pub const ITS_BASE: u64 = 0x0808_0000;
     /// GICv2m MSI frame, with its shared peripheral interrupts.
     pub const V2M_BASE: u64 = 0x0802_0000;
     pub const V2M_SPI_BASE: u16 = 80;
@@ -90,8 +92,11 @@ pub struct Platform {
     pub performance_interrupt: Option<u32>,
     /// OpenFirmware device paths in boot order, for the `bootorder` file.
     pub bootorder: Vec<String>,
-    /// A GICv3 without an ITS in place of the GICv2 and its v2m frame.
+    /// A GICv3 in place of the GICv2 and its v2m frame.
     pub gicv3: bool,
+    /// The ITS of the GICv3 (phase-aarch64-v8x DESIGN.md V7). Without it,
+    /// QEMU's `its=off`, PCI functions have no MSI controller.
+    pub its: bool,
 }
 
 impl Default for Platform {
@@ -103,6 +108,7 @@ impl Default for Platform {
             performance_interrupt: None,
             bootorder: Vec::new(),
             gicv3: false,
+            its: false,
         }
     }
 }
@@ -113,6 +119,9 @@ impl Platform {
         if self.vcpus == 0 || self.vcpus > most {
             let gic = if self.gicv3 { "GICv3" } else { "GICv2" };
             return Err(format!("virt with a {gic} requires 1 <= vcpus <= {most}"));
+        }
+        if self.its && !self.gicv3 {
+            return Err("an ITS is part of a GICv3".into());
         }
         if self.ram_size == 0 || !self.ram_size.is_multiple_of(1 << 20) || self.ram_size > MAX_RAM {
             return Err("virt RAM must be a whole number of MiB up to 255 GiB".into());

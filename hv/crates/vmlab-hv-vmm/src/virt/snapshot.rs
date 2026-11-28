@@ -185,8 +185,11 @@ impl Virt {
     /// The devices of the machine that are no PCI function, in the order of
     /// a restore.
     fn devices(&self) -> Vec<&parking_lot::Mutex<dyn Snapshot>> {
-        let mut devices: Vec<&parking_lot::Mutex<dyn Snapshot>> =
-            vec![self.gic.snapshot(), &*self.uart];
+        let mut devices: Vec<&parking_lot::Mutex<dyn Snapshot>> = vec![self.gic.snapshot()];
+        if let Some(its) = self.gic.its() {
+            devices.push(&**its);
+        }
+        devices.push(&*self.uart);
         if let Some(rtc) = &self.rtc {
             devices.push(&**rtc);
         }
@@ -324,6 +327,19 @@ mod tests {
                 .state(&sysreg::QEMU_CORTEX_A53)
                 .unwrap_err()
                 .contains("this machine has the CPU")
+        );
+        // The two models of the product have the same registers and are
+        // still two CPUs (B3 of phase-aarch64-v8x): a restore under the
+        // other refuses, both ways.
+        assert!(saved.state(&sysreg::V8_5).is_err());
+        let v8_5 = State::reset_as(0, &sysreg::V8_5);
+        let saved_v8_5 = SavedCpu::of(&v8_5);
+        assert_eq!(saved_v8_5.state(&sysreg::V8_5).unwrap(), v8_5);
+        assert!(
+            saved_v8_5
+                .state(&sysreg::V8_0)
+                .unwrap_err()
+                .contains("the snapshot is of the CPU vmlab-v8.5")
         );
         let mut flags = SavedCpu::of(&state);
         flags.slots[FLAG_SLOT] = [2, 0];

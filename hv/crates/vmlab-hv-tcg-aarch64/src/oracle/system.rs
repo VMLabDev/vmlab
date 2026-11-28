@@ -252,10 +252,29 @@ impl Generator {
             } else {
                 0x8000 | self.rng.below(0x8000) as u16
             };
-            if agreed(encoding) {
+            if self.lead.agreed(encoding) {
                 return (encoding, rt);
             }
         }
+    }
+
+    /// `MSR <encoding>, Xrt`. Against a leader that is a later CPU than
+    /// the model, an `AND` with the mask of the model comes first, and an
+    /// `ORR` with the value of our reset in the bits outside it, so that the
+    /// leader does not act on a bit that our CPU does not have (T4). X17
+    /// holds the mask: the handlers of the vector table use it too.
+    fn write(&self, words: &mut Vec<u32>, encoding: u16, rt: u32) {
+        if let Some((mask, fixed)) =
+            sysreg::find(encoding).and_then(|row| self.lead.write_mask(row))
+        {
+            words.extend(asm::load(17, mask));
+            words.push(asm::and(rt, rt, 17));
+            if fixed != 0 {
+                words.extend(asm::load(17, fixed));
+                words.push(asm::orr(rt, rt, 17));
+            }
+        }
+        words.push(asm::msr(encoding, rt));
     }
 
     /// Append one item of a system stream at the address `at`.
@@ -303,12 +322,14 @@ impl Generator {
                 });
                 // Most writes take the value from the stream. Some take what
                 // a register holds, where any value can be followed.
-                if hazard || rt == 31 || self.rng.chance(3, 4) {
-                    let rt = if rt == 31 { 16 } else { rt };
+                // X17 holds the mask of a masked write.
+                let masked = sysreg::find(encoding).and_then(|row| self.lead.write_mask(row));
+                if hazard || rt == 31 || (rt == 17 && masked.is_some()) || self.rng.chance(3, 4) {
+                    let rt = if rt == 31 || rt == 17 { 16 } else { rt };
                     words.extend(asm::load(rt, value));
-                    words.push(asm::msr(encoding, rt));
+                    self.write(words, encoding, rt);
                 } else {
-                    words.push(asm::msr(encoding, rt));
+                    self.write(words, encoding, rt);
                 }
             }
             // SPSel, DAIFSet and DAIFClr with any immediate.
@@ -359,7 +380,7 @@ impl Generator {
             89..=93 => {
                 let saved = spsr(&mut self.rng);
                 words.extend(asm::load(16, saved));
-                words.push(asm::msr(reg::SPSR_EL1, 16));
+                self.write(words, reg::SPSR_EL1, 16);
                 let here = at + 4 * 5;
                 let adr = self.adr(16, here, here + 12);
                 words.push(adr.unwrap_or(asm::NOP));

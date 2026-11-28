@@ -1,6 +1,7 @@
 //! The aarch64 `virt` machine (phase 3d, F4): the memory map, the device
 //! tree, fw_cfg over MMIO, the two flash banks, the GICv2 with its v2m
-//! frame or a GICv3 without an ITS (phase-aarch64-v8x DESIGN.md V8), the
+//! frame or a GICv3 with or without its ITS (phase-aarch64-v8x DESIGN.md
+//! V7, V8), the
 //! PL011, the PL031, the GED, the PCI host with its ECAM and the virtio
 //! functions, the display (a 2D virtio-gpu), the xHCI of the USB tablet and
 //! keyboard (#1225), which is the controller of USB passthrough too, a
@@ -32,6 +33,7 @@ use parking_lot::Mutex;
 use vm_memory::{Bytes, GuestAddress};
 use vmlab_hv_devices::gic::{self, Gic, V2m};
 use vmlab_hv_devices::gicv3::{self, Gicv3};
+use vmlab_hv_devices::gicv3_its::{self, Its};
 use vmlab_hv_devices::pflash::cfi::{self, CfiFlash};
 use vmlab_hv_devices::pl011::{self, Pl011};
 use vmlab_hv_devices::pl031::{self, Pl031};
@@ -218,46 +220,62 @@ impl IrqLine for LateLine {
 #[derive(Clone)]
 pub(crate) enum Controller {
     V2(Arc<Mutex<Gic>>),
-    V3(Arc<Mutex<Gicv3>>),
+    /// A GICv3, with its ITS or without (QEMU's `its=off`).
+    V3(Arc<Mutex<Gicv3>>, Option<Arc<Mutex<Its>>>),
 }
 
 impl Controller {
     fn spi_line(&self, spi: u32) -> Arc<dyn IrqLine> {
         match self {
             Self::V2(gic) => Gic::spi_line(gic, spi as usize),
-            Self::V3(gic) => Gicv3::spi_line(gic, spi as usize),
+            Self::V3(gic, _) => Gicv3::spi_line(gic, spi as usize),
         }
     }
 
     fn ppi_line(&self, cpu: usize, intid: usize) -> Arc<dyn IrqLine> {
         match self {
             Self::V2(gic) => Gic::ppi_line(gic, cpu, intid),
-            Self::V3(gic) => Gicv3::ppi_line(gic, cpu, intid),
+            Self::V3(gic, _) => Gicv3::ppi_line(gic, cpu, intid),
         }
     }
 
     fn snapshot(&self) -> &Mutex<dyn Snapshot> {
         match self {
             Self::V2(gic) => &**gic,
-            Self::V3(gic) => &**gic,
+            Self::V3(gic, _) => &**gic,
+        }
+    }
+
+    /// The ITS of a GICv3 that has one: a snapshot section of its own.
+    fn its(&self) -> Option<&Arc<Mutex<Its>>> {
+        match self {
+            Self::V3(_, its) => its.as_ref(),
+            Self::V2(_) => None,
         }
     }
 
     fn reset(&self) -> Result<(), DeviceError> {
         match self {
             Self::V2(gic) => gic.lock().reset(),
-            Self::V3(gic) => gic.lock().reset(),
+            Self::V3(gic, its) => {
+                if let Some(its) = its {
+                    its.lock().reset()?;
+                }
+                gic.lock().reset()
+            }
         }
     }
 
     fn gicv3(&self) -> bool {
-        matches!(self, Self::V3(_))
+        matches!(self, Self::V3(..))
     }
 }
 
-/// The MSI sink of a machine with a GICv3 and no ITS, as QEMU's `its=off`:
-/// the machine has no MSI controller and its guest uses INTx, so a message
-/// reaches nothing (DESIGN.md V7).
+/// The MSI sink of a machine with a GICv3. With its ITS each PCI function
+/// has a sink of its own that carries its DeviceID (`msi_of` in
+/// `assemble`). Without it, QEMU's `its=off`, the machine has no MSI
+/// controller and its guest uses INTx, so a message reaches nothing
+/// (DESIGN.md V7).
 struct NoMsi;
 
 impl MsiSink for NoMsi {
@@ -265,7 +283,7 @@ impl MsiSink for NoMsi {
 }
 
 /// The controller of a description: its `gic`, else a GICv2 up to 8 vCPUs
-/// and a GICv3 above (DESIGN.md V8).
+/// and a GICv3 with its ITS above (DESIGN.md V7, V8).
 pub fn gic_version(desc: &MachineDescription) -> GicVersion {
     desc.gic.unwrap_or(
         if desc.vcpus > u32::from(vmlab_hv_firmware::virt::max_vcpus(false)) {
@@ -274,6 +292,17 @@ pub fn gic_version(desc: &MachineDescription) -> GicVersion {
             GicVersion::V2
         },
     )
+}
+
+/// Whether the controller of a description is a GICv3, with its ITS or
+/// without.
+pub fn gicv3(desc: &MachineDescription) -> bool {
+    matches!(gic_version(desc), GicVersion::V3 | GicVersion::V3NoIts)
+}
+
+/// Whether the machine of a description has the ITS of a GICv3.
+pub fn its(desc: &MachineDescription) -> bool {
+    gic_version(desc) == GicVersion::V3
 }
 
 /// The 32 virtio-mmio transports with no device behind them. Each answers
@@ -470,7 +499,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             "an aarch64 machine runs on the emulator: accel must be tcg",
         ));
     }
-    let gicv3 = gic_version(desc) == GicVersion::V3;
+    let gicv3 = gicv3(desc);
     let most = vmlab_hv_firmware::virt::max_vcpus(gicv3);
     if desc.vcpus == 0 || desc.vcpus > u32::from(most) {
         let gic = if gicv3 { "GICv3" } else { "GICv2" };
@@ -492,12 +521,19 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         (desc.floppy.is_some(), "floppy"),
         (desc.applesmc.is_some(), "applesmc"),
         (!desc.hyperv.is_empty(), "hyperv"),
-        (desc.cpu_model.is_some(), "cpu_model"),
         (!desc.serial_log_port.is_com1(), "serial_log_port"),
     ];
     if let Some((_, name)) = unsupported.iter().find(|(set, _)| *set) {
         return Err(invalid(format!(
             "`{name}` is not a part of the aarch64 virt machine yet"
+        )));
+    }
+    // The CPU model by its name (B3 of phase-aarch64-v8x).
+    if let Some(name) = desc.cpu_model.as_deref()
+        && vmlab_hv_tcg_aarch64::sysreg::model_named(name).is_none()
+    {
+        return Err(invalid(format!(
+            "cpu_model {name} is not a CPU of the aarch64 virt machine: vmlab-v8.0 or vmlab-v8.5"
         )));
     }
     // The display is a 2D virtio-gpu without VGA, as QEMU's
@@ -730,7 +766,8 @@ fn images(desc: &MachineDescription, dtb: Option<Vec<u8>>) -> Result<Images, Vmm
         ram_size,
         bootargs: None,
         initrd: None,
-        gicv3: gic_version(desc) == GicVersion::V3,
+        gicv3: gicv3(desc),
+        its: its(desc),
     };
     let Boot::Kernel {
         kernel,
@@ -816,7 +853,8 @@ pub fn assemble(
             Boot::Firmware { bootorder, .. } => bootorder.clone(),
             Boot::Kernel { .. } => Vec::new(),
         },
-        gicv3: gic_version(desc) == GicVersion::V3,
+        gicv3: gicv3(desc),
+        its: its(desc),
     };
 
     // The first flash bank is memory that a CPU reads and does not write.
@@ -831,7 +869,13 @@ pub fn assemble(
         mmio64_size: map::PCI_MMIO64_SIZE,
     };
     let ram = GuestRam::anonymous(layout)?;
-    let model = options.model;
+    // The lockstep's CPU, else the model that the description names, else
+    // the CPU of the product (`vmlab-v8.0`).
+    let model = options.model.or_else(|| {
+        desc.cpu_model
+            .as_deref()
+            .and_then(vmlab_hv_tcg_aarch64::sysreg::model_named)
+    });
     let images = images(desc, options.dtb)?;
 
     let mut mmio_bus = MmioBus::new();
@@ -876,7 +920,7 @@ pub fn assemble(
             )?;
             (Controller::V2(gic), Arc::new(v2m))
         }
-        GicVersion::V3 => {
+        version @ (GicVersion::V3 | GicVersion::V3NoIts) => {
             let gic = Gicv3::new("gicv3", lines, map::SPIS);
             on_bus(
                 map::GICD_BASE,
@@ -888,7 +932,30 @@ pub fn assemble(
                 gicv3::Redistributors::size(cpus),
                 Arc::new(Mutex::new(gicv3::Redistributors(gic.clone()))),
             )?;
-            (Controller::V3(gic), Arc::new(NoMsi))
+            let its = (version == GicVersion::V3).then(|| {
+                Arc::new(Mutex::new(Its::new(
+                    "gicv3-its",
+                    gic.clone(),
+                    ram.device_mem.clone(),
+                )))
+            });
+            if let Some(its) = &its {
+                on_bus(map::ITS_BASE, gicv3_its::SIZE, its.clone())?;
+            }
+            (Controller::V3(gic, its), Arc::new(NoMsi))
+        }
+    };
+    // The sink of the messages of the function at `slot` and `function` of
+    // bus 0: behind an ITS its requester ID is its DeviceID (the `msi-map`
+    // of the device tree and the IORT), else the machine's one sink.
+    let its = gic.its().map(|its| its.lock().clone());
+    let msi_of = |slot: u8, function: u8| -> Arc<dyn MsiSink> {
+        match &its {
+            Some(its) => Arc::new(its.sink(
+                map::ITS_BASE + gicv3_its::TRANSLATER,
+                u32::from(slot) << 3 | u32::from(function),
+            )),
+            None => msi.clone(),
         }
     };
     let spi = |spi: u32| gic.spi_line(spi);
@@ -1016,7 +1083,7 @@ pub fn assemble(
             slot,
             function,
             PciWiring {
-                msi: msi.clone(),
+                msi: msi_of(slot, function),
                 intx: Some(spi(line)),
                 transitional: true,
                 msix_vectors: vectors,
@@ -1279,7 +1346,7 @@ pub fn assemble(
         });
         // The CPU interface of a GICv3 is system registers that the machine
         // adds to the core (DESIGN.md V3).
-        if let Controller::V3(gic) = &gic {
+        if let Controller::V3(gic, _) = &gic {
             let gic = gic.clone();
             vcpu.cpu().hooks.register = Some(Arc::new(move |state, encoding, write| {
                 gic.lock()

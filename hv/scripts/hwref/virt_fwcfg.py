@@ -100,6 +100,10 @@ CONFIGS = {
     "gicv3-smp4-2g": ("max", 4, 2048, ["-machine", "gic-version=3,its=off"]),
     "gicv3-smp16-4g": ("max", 16, 4096, ["-machine", "gic-version=3,its=off"]),
     "gicv3-smp32-4g": ("max", 32, 4096, ["-machine", "gic-version=3,its=off"]),
+    # The same with the ITS (DESIGN.md V7): QEMU's default for a GICv3.
+    "gicv3-its-smp4-2g": ("max", 4, 2048, ["-machine", "gic-version=3"]),
+    "gicv3-its-smp16-4g": ("max", 16, 4096, ["-machine", "gic-version=3"]),
+    "gicv3-its-smp32-4g": ("max", 32, 4096, ["-machine", "gic-version=3"]),
 }
 
 

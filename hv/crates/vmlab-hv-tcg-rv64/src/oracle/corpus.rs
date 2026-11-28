@@ -13,6 +13,10 @@
 //! writes <address>:<hex bytes> ...
 //! ```
 //!
+//! A case of the FP group (card C3) has 34 more numbers on its `start` and
+//! `end` lines: `f0` to `f31`, `fcsr` and `mstatus`. Its states name
+//! `fflags`, `frm`, `fcsr` and `mstatus` as CSRs.
+//!
 //! Every number is hexadecimal. The image is the code and the data: the
 //! rest of the 64 KiB of RAM is zero. `writes` are the physical writes of
 //! the model in their order (card C2), which the core must make the same.
@@ -20,7 +24,7 @@
 //! Sources read: none.
 
 use super::{Rv64, to_lockstep};
-use crate::state::{MCYCLE, MINSTRET};
+use crate::state::{FCSR, FFLAGS, FRM, MCYCLE, MINSTRET, MSTATUS};
 use std::fmt::Write;
 use vmlab_hv_lockstep::{Memory, MemoryWrite, State, StepCpu};
 
@@ -43,6 +47,13 @@ fn registers(state: &State) -> String {
     for csr in [MCYCLE, MINSTRET] {
         write!(line, " {:x}", state.csrs.get(&csr).copied().unwrap_or(0)).expect("String write");
     }
+    if let Some(status) = state.csrs.get(&MSTATUS) {
+        for f in &state.fpr {
+            write!(line, " {f:x}").expect("String write");
+        }
+        let fcsr = state.csrs.get(&FCSR).copied().unwrap_or(0);
+        write!(line, " {fcsr:x} {status:x}").expect("String write");
+    }
     line
 }
 
@@ -51,8 +62,8 @@ fn parse_registers(text: &str) -> Result<State, String> {
         .split_whitespace()
         .map(|n| u64::from_str_radix(n, 16).map_err(|e| format!("{n}: {e}")))
         .collect::<Result<Vec<_>, _>>()?;
-    if numbers.len() != 34 {
-        return Err(format!("{} numbers, want 34", numbers.len()));
+    if numbers.len() != 34 && numbers.len() != 68 {
+        return Err(format!("{} numbers, want 34 or 68", numbers.len()));
     }
     let mut state = State {
         pc: numbers[0],
@@ -61,6 +72,14 @@ fn parse_registers(text: &str) -> Result<State, String> {
     state.gpr[1..].copy_from_slice(&numbers[1..32]);
     state.csrs.insert(MCYCLE, numbers[32]);
     state.csrs.insert(MINSTRET, numbers[33]);
+    if numbers.len() == 68 {
+        state.fpr.copy_from_slice(&numbers[34..66]);
+        let fcsr = numbers[66];
+        state.csrs.insert(FFLAGS, fcsr & 0x1f);
+        state.csrs.insert(FRM, fcsr >> 5 & 7);
+        state.csrs.insert(FCSR, fcsr);
+        state.csrs.insert(MSTATUS, numbers[67]);
+    }
     Ok(state)
 }
 
@@ -178,7 +197,8 @@ pub fn replay(case: &Case) -> Result<(), String> {
                 .map_err(|e| format!("case {}: step {}: {}", case.name, step + 1, e.0))?,
         );
     }
-    let got = to_lockstep(&cpu.cpu().state);
+    let mut got = to_lockstep(&cpu.cpu().state);
+    got.csrs.retain(|csr, _| case.end.csrs.contains_key(csr));
     if got == case.end && writes == case.writes {
         return Ok(());
     }
@@ -205,6 +225,16 @@ pub fn replay(case: &Case) -> Result<(), String> {
                 differences,
                 " x{i}={:#x} want {:#x}",
                 got.gpr[i], case.end.gpr[i]
+            )
+            .expect("String write");
+        }
+    }
+    for i in 0..32 {
+        if got.fpr[i] != case.end.fpr[i] {
+            write!(
+                differences,
+                " f{i}={:#x} want {:#x}",
+                got.fpr[i], case.end.fpr[i]
             )
             .expect("String write");
         }

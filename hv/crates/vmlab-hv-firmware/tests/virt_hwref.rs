@@ -75,7 +75,7 @@ impl Capture {
             .map(|entry| entry.file_name().into_string().unwrap())
             .collect();
         names.sort();
-        assert_eq!(names.len(), 19, "the captures of virt: {names:?}");
+        assert_eq!(names.len(), 22, "the captures of virt: {names:?}");
         names.iter().map(|name| Self::load(name)).collect()
     }
 
@@ -84,13 +84,22 @@ impl Capture {
         !self.record["cpu"].as_str().unwrap().contains("pmu=off")
     }
 
-    /// A capture with `-machine gic-version=3,its=off`.
+    /// A capture with `-machine gic-version=3,its=off` or with
+    /// `-machine gic-version=3`, the second with its ITS.
     fn gicv3(&self) -> bool {
+        self.machine_option("gic-version=3,its=off") || self.its()
+    }
+
+    fn its(&self) -> bool {
+        self.machine_option("gic-version=3")
+    }
+
+    fn machine_option(&self, option: &str) -> bool {
         self.record["qemu_argv"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|word| word.as_str() == Some("gic-version=3,its=off"))
+            .any(|word| word.as_str() == Some(option))
     }
 
     fn uuid(&self) -> [u8; 16] {
@@ -119,6 +128,7 @@ impl Capture {
             performance_interrupt: pmu.then_some(map::QEMU_PMU_GSIV),
             bootorder: Vec::new(),
             gicv3: self.gicv3(),
+            its: self.its(),
         }
     }
 
@@ -535,12 +545,14 @@ fn run_loader(files: &BTreeMap<String, Vec<u8>>) -> (BTreeMap<String, (u64, Vec<
 #[test]
 fn loader_program_yields_tables_a_guest_can_walk() {
     let shapes = (1..=virt::max_vcpus(false))
-        .map(|vcpus| (vcpus, false))
-        .chain([1, 9, 16, 17, virt::max_vcpus(true)].map(|vcpus| (vcpus, true)));
-    for (vcpus, gicv3) in shapes {
+        .map(|vcpus| (vcpus, false, false))
+        .chain([1, 9, 16, 17, virt::max_vcpus(true)].map(|vcpus| (vcpus, true, false)))
+        .chain([1, 16, virt::max_vcpus(true)].map(|vcpus| (vcpus, true, true)));
+    for (vcpus, gicv3, its) in shapes {
         let platform = Platform {
             vcpus,
             gicv3,
+            its,
             ..Platform::default()
         };
         let (placed, commands) = run_loader(&candidate(&platform));
@@ -653,6 +665,10 @@ fn machines_outside_virt_are_refused() {
         },
         Platform {
             ram_size: 0,
+            ..Platform::default()
+        },
+        Platform {
+            its: true,
             ..Platform::default()
         },
         Platform {

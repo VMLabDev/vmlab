@@ -1,8 +1,9 @@
 //! The run loop of card C1 (DESIGN.md G8f): translate a block, lower it into
 //! the pre-decoded block form of `vmlab-hv-tcg-ir` (3d M6, 3e H15), run it,
 //! write the registers back, and stop where the core does not go on. M-mode
-//! only, on a flat physical address space. Card C8 replaces this loop with
-//! the shared one.
+//! only, on a flat physical address space. The FP helpers of card C3 run as
+//! the `Call` operations of a block, and its guards as `Guard`. Card C8
+//! replaces this loop with the shared one.
 //!
 //! Card C2 adds the A extension (G9): an instruction of A ends its block and
 //! runs here as one step, `lr` and `sc` on the reservation of the hart and
@@ -22,7 +23,7 @@ use std::collections::HashMap;
 use vmlab_hv_tcg::{CodeStamp, Memory};
 use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Place};
 use vmlab_hv_tcg_ir::native::block::Event;
-use vmlab_hv_tcg_ir::native::{Graph, Operation, ScalarId, dce, schedule};
+use vmlab_hv_tcg_ir::native::{Graph, HelperFn, Operation, ScalarId, ScalarType, dce, schedule};
 
 /// The most instructions in one block.
 pub const BLOCK_LIMIT: u32 = 64;
@@ -61,8 +62,33 @@ enum LoweredNext {
     },
 }
 
+/// The most arguments of a helper.
+const CALL_ARGUMENTS: usize = 8;
+
+/// One pure helper call of a block, at the place of its `Code::Call`.
+#[derive(Clone, Debug)]
+struct Call {
+    function: fn(&[u128]) -> u128,
+    args: Vec<Place>,
+    result: Place,
+    /// The mask of the type of the result.
+    mask: u128,
+}
+
+impl Call {
+    fn run(&self, frame: &mut [u64]) {
+        let mut args = [0u128; CALL_ARGUMENTS];
+        for (arg, place) in args.iter_mut().zip(&self.args) {
+            *arg = place.read(frame);
+        }
+        let value = (self.function)(&args[..self.args.len()]) & self.mask;
+        self.result.write(frame, value);
+    }
+}
+
 #[derive(Clone, Debug)]
 struct LoweredExit {
+    /// The register slots that the exit writes (`state::REGISTER_FILE`).
     writes: Vec<(u8, Place)>,
     next: LoweredNext,
     completed: u32,
@@ -74,6 +100,7 @@ struct Translated {
     frame: Vec<u64>,
     ops: Vec<Op>,
     generics: Vec<Generic>,
+    calls: Vec<Call>,
     inputs: Vec<(Place, u8)>,
     exits: Vec<LoweredExit>,
     /// The exit after the last operation.
@@ -185,7 +212,7 @@ impl<M: Memory> Cpu<M> {
         frame.clear();
         frame.extend_from_slice(&block.frame);
         for (place, register) in &block.inputs {
-            place.write(frame, u128::from(self.state.x[usize::from(*register)]));
+            place.write(frame, u128::from(self.state.slot(usize::from(*register))));
         }
         let mut exit = block.last;
         for op in &block.ops {
@@ -198,6 +225,20 @@ impl<M: Memory> Cpu<M> {
                     "an operation of the block outside its domain at {pc:#x}"
                 );
                 continue;
+            }
+            match op.code {
+                Code::Guard => {
+                    if (frame[usize::from(op.a)] != 0) != (op.aux == 1) {
+                        exit = op.imm as usize;
+                        break;
+                    }
+                    continue;
+                }
+                Code::Call => {
+                    block.calls[op.imm as usize].run(frame);
+                    continue;
+                }
+                _ => {}
             }
             let address = frame[usize::from(op.a)];
             let bytes = match op.code {
@@ -230,7 +271,8 @@ impl<M: Memory> Cpu<M> {
         }
         let exit = &block.exits[exit];
         for (register, place) in &exit.writes {
-            self.state.x[usize::from(*register)] = place.read(frame) as u64;
+            self.state
+                .set_slot(usize::from(*register), place.read(frame) as u64);
         }
         self.state.retire(u64::from(exit.completed));
         match &exit.next {
@@ -522,11 +564,18 @@ fn lower(
     let mut lowering = Lowering::new(graph).expect("a block of C1 fits the frame");
     let mut seen = vec![false; graph.scalars.len()];
     let mut inputs = Vec::new();
+    let mut calls = Vec::new();
     let mut roots = Vec::new();
     let mut last = None;
     for event in &block.events {
         roots.clear();
         match event {
+            Event::Guard {
+                condition, exit, ..
+            } => {
+                roots.push(*condition);
+                exit_roots(&block.exits[*exit], &mut roots);
+            }
             Event::ReadMemory { address, error, .. } => {
                 roots.push(*address);
                 exit_roots(&block.exits[*error], &mut roots);
@@ -541,10 +590,25 @@ fn lower(
                 exit_roots(&block.exits[*error], &mut roots);
             }
             Event::Exit(exit) => exit_roots(&block.exits[*exit], &mut roots),
-            other => unreachable!("an event that the lifters of C1 do not make: {other:?}"),
+            other => unreachable!("an event that the lifters do not make: {other:?}"),
         }
-        emit(graph, &mut lowering, &mut seen, &mut inputs, &roots);
+        emit(
+            graph,
+            &mut lowering,
+            &mut seen,
+            &mut inputs,
+            &mut calls,
+            &roots,
+        );
         match event {
+            Event::Guard {
+                condition,
+                expected,
+                exit,
+            } => {
+                let a = lowering.word(*condition);
+                lowering.effect(Code::Guard, u8::from(*expected), 0, a, 0, *exit as u64);
+            }
             Event::ReadMemory {
                 address,
                 bytes,
@@ -618,10 +682,17 @@ fn lower(
             assert!(generic.args().into_iter().all(in_frame) && in_frame(generic.dst()));
         }
     }
+    let in_frame_call =
+        |call: &Call| call.args.iter().copied().all(in_frame) && in_frame(call.result);
+    assert!(
+        calls.iter().all(in_frame_call),
+        "a helper call outside its frame"
+    );
     Translated {
         frame: lowering.frame,
         ops: lowering.ops,
         generics: lowering.generics,
+        calls,
         inputs,
         exits,
         last: last.expect("a block ends with an exit"),
@@ -644,6 +715,7 @@ fn emit(
     lowering: &mut Lowering,
     seen: &mut [bool],
     inputs: &mut Vec<(Place, u8)>,
+    calls: &mut Vec<Call>,
     roots: &[ScalarId],
 ) {
     for id in schedule::scalars(graph, roots, seen) {
@@ -651,7 +723,28 @@ fn emit(
             Operation::Constant(value) => lowering.constant(id, *value),
             Operation::Input(register) => inputs.push((lowering.place(id), *register as u8)),
             Operation::Effect(_) => {}
-            Operation::Call { .. } => unreachable!("the lifters of C1 call no helper"),
+            // A pure helper runs at its place among the operations.
+            Operation::Call { helper, args } => {
+                let HelperFn::Pure(function) = helper.0.function else {
+                    unreachable!("the lifters call pure helpers only");
+                };
+                assert!(
+                    args.len() <= CALL_ARGUMENTS,
+                    "a helper with too many arguments"
+                );
+                let mask = match graph.scalars[id].ty {
+                    ScalarType::Bits(width) if width < 128 => (1u128 << width) - 1,
+                    ScalarType::Bool => 1,
+                    _ => u128::MAX,
+                };
+                lowering.effect(Code::Call, 0, 0, 0, 0, calls.len() as u64);
+                calls.push(Call {
+                    function,
+                    args: args.iter().map(|arg| lowering.place(*arg)).collect(),
+                    result: lowering.place(id),
+                    mask,
+                });
+            }
             _ => lowering.scalar(graph, id),
         }
     }
