@@ -183,6 +183,8 @@ pub enum Access {
     /// `fflags`, `frm`, `fcsr`: only while FS is not Off. The lifters of
     /// card C3 run these accesses in the block.
     Fp,
+    /// `satp`: not in S-mode under TVM.
+    Satp,
 }
 
 /// One row of the table: `count` CSRs from `first`.
@@ -227,7 +229,7 @@ pub const TABLE: &[Row] = &[
     row(SCAUSE, "scause"),
     row(STVAL, "stval"),
     row(SIP, "sip"),
-    row(SATP, "satp"),
+    rows(SATP, 1, "satp", Access::Satp),
     row(MSTATUS, "mstatus"),
     row(MISA, "misa"),
     row(MEDELEG, "medeleg"),
@@ -298,6 +300,7 @@ pub fn accessible(state: &State, csr: u16, privilege: Privilege, write: bool) ->
         Access::Always => true,
         Access::Fp => state.mstatus & MSTATUS_FS != 0,
         Access::Counter => counter_enabled(state, u32::from(csr & 31), privilege),
+        Access::Satp => privilege != Privilege::Supervisor || state.mstatus & mstatus::TVM == 0,
     }
 }
 
