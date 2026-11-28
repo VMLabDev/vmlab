@@ -384,7 +384,11 @@ every instruction: the PC, `x1` to `x31`, `f0` to `f31`, `fflags`, `frm`,
   `fclass`; those are covered by the streams above.
 
 `oracle/corpus-fp.txt` holds 48 streams of seed 1 with the state the Sail C
-model ended in, the FP registers, `fcsr` and `mstatus` included.
+model ended in, the FP registers, `fcsr` and `mstatus` included, and the
+model's ordered writes (the corpus format of C2). It was made again after
+the merge of C2, with the adapter library built from the merged source:
+the same 48 streams, and seed 2 (248,207 instructions) and the 856 boot
+encodings again without a difference.
 `tests/corpus.rs` replays them in `just ci::check` (48 cases, 24,921
 instructions, 71 forms) and checks that they hold every form of the group.
 `tests/lockstep_model.rs` runs four FP streams in lockstep against the
