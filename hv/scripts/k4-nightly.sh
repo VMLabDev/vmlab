@@ -24,7 +24,12 @@ run="$results/$(date +%Y%m%d-%H%M%S)-$commit"
 mkdir -p -- "$run"
 firmware="$hv/../guest/dist/firmware/aarch64"
 if [ ! -f "$firmware/AAVMF_CODE.fd" ]; then
-	"$hv/../guest/fetch-firmware.sh" aarch64
+	# The fetch gives Debian's VARS only; build-aavmf.sh builds the CODE.
+	"$hv/../guest/build-firmware.sh" aarch64
+fi
+if [ ! -f "$firmware/AAVMF_CODE.fd" ] || [ ! -f "$firmware/AAVMF_VARS.fd" ]; then
+	echo "k4-nightly: no AAVMF in $firmware; run guest/build-firmware.sh aarch64" >&2
+	exit 1
 fi
 started=$(date +%s)
 status=0

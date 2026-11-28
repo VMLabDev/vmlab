@@ -114,7 +114,7 @@ tcg-a64-lockstep group='c1' per_class='100000' seed='1' traces='' corpus='' samp
 	if [ -n "{{corpus}}" ]; then args+=(--corpus-out "{{corpus}}"); fi
 	cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_lockstep -- "${args[@]}"
 
-# Run the aarch64 boot lockstep against QEMU (DESIGN.md O4): AAVMF on our virt machine beside QEMU's, from the reset until the serial log holds `until`; firmware is the directory of guest/fetch-firmware.sh aarch64, resync is how many CPU differences the run goes past, max ends it after that many instructions (0: no limit), keep is a directory that takes the logs of the run, and gic is 2, or 3 for a GICv3 without an ITS on both sides (phase-aarch64-v8x V13)
+# Run the aarch64 boot lockstep against QEMU (DESIGN.md O4): AAVMF on our virt machine beside QEMU's, from the reset until the serial log holds `until`; firmware is the directory of guest/build-firmware.sh aarch64, resync is how many CPU differences the run goes past, max ends it after that many instructions (0: no limit), keep is a directory that takes the logs of the run, and gic is 2, or 3 for a GICv3 without an ITS on both sides (phase-aarch64-v8x V13)
 [group('tcg')]
 tcg-a64-boot-lockstep firmware='../guest/dist/firmware/aarch64' until='Shell>' resync='0' max='0' keep='' gic='2': tcg-a64-plugin-build
 	#!/usr/bin/env bash
