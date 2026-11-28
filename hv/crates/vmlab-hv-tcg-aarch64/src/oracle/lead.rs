@@ -363,6 +363,37 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_for_a_later_leader_writes_inside_the_mask_and_names_no_register_of_t5() {
+        use crate::oracle::asm::{self, reg};
+        use crate::oracle::stream::Generator;
+        for lead in [Lead::NeoverseN1, Lead::Max] {
+            let mut generator = Generator::new(7);
+            generator.lead = lead;
+            let words = generator.system_image(0x4200_0000, 20_000);
+            let (mut writes, mut named) = (0, 0);
+            for (at, word) in words.iter().enumerate() {
+                // MRS and MSR of a register.
+                if word & 0xffd0_0000 == 0xd510_0000 {
+                    assert!(lead.agreed((word >> 5) as u16), "{word:08x}");
+                    named += 1;
+                }
+                // Every write of SCTLR_EL1 takes the mask and our RES1 bits.
+                if word & !31 == asm::msr(reg::SCTLR_EL1, 0) {
+                    let rt = word & 31;
+                    assert_eq!(words[at - 1], asm::orr(rt, rt, 17), "{at}");
+                    assert_eq!(words[at - 6], asm::and(rt, rt, 17), "{at}");
+                    writes += 1;
+                }
+            }
+            assert!(writes > 5 && named > 1000, "{writes} {named}");
+        }
+        // The leader of phase 3d keeps its streams as they were.
+        let mut plain = Generator::new(7);
+        let words = plain.system_image(0x4200_0000, 2000);
+        assert!(!words.iter().any(|word| *word == asm::and(16, 16, 17)));
+    }
+
+    #[test]
     fn t3_names_a_word_of_a_feature_outside_the_model() {
         // CAS (LSE) is in the decoder and not in the model.
         let cas = 0x88a0_7c41;
