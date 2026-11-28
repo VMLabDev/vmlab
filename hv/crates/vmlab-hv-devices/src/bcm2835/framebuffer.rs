@@ -34,6 +34,9 @@ pub const DEFAULT_SIZE: (u32, u32) = (1024, 768);
 pub const DEFAULT_DEPTH: u32 = 16;
 /// The largest width and height that a mode is clipped to.
 pub const MAX_SIZE: (u32, u32) = (4096, 4096);
+/// The largest pitch that the guest may set: a row of the widest mode at
+/// 32 bits. With [`MAX_SIZE`] it keeps a buffer within 64 MiB.
+pub const MAX_PITCH: u32 = MAX_SIZE.0 * 4;
 /// The size that a width or height of 0 becomes, as QEMU's (RS6).
 const SMALL_SIZE: (u32, u32) = (592, 488);
 /// The pixel order: 1 is RGB (red in the low byte of a 32-bit pixel, in
@@ -84,7 +87,8 @@ impl Config {
 
     /// The bytes of the buffer.
     pub fn size(&self) -> u32 {
-        self.height.max(self.virtual_height) * self.pitch
+        let size = u64::from(self.height.max(self.virtual_height)) * u64::from(self.pitch);
+        u32::try_from(size).unwrap_or(u32::MAX)
     }
 
     /// Bring a mode into range, as the firmware does with what it is given,
@@ -298,9 +302,10 @@ impl Framebuffer {
             }
             0x0004_0008 => words(&[config.pitch]),
             // The pitch of a buffer that the guest allocated: a pitch too
-            // short for a row is not taken.
+            // short for a row, or longer than a row of the widest mode, is
+            // not taken.
             0x0004_8008 => {
-                if first >= config.natural_pitch() {
+                if (config.natural_pitch()..=MAX_PITCH).contains(&first) {
                     config.pitch = first;
                     self.set(config);
                 }
@@ -504,6 +509,28 @@ mod tests {
             read(&fb.answer(0x0004_8008, &words(&[100])).unwrap(), 0),
             4096
         );
+    }
+
+    #[test]
+    fn a_pitch_past_a_row_of_the_widest_mode_is_not_taken() {
+        let mut fb = framebuffer();
+        for pitch in [u32::MAX, MAX_PITCH + 4] {
+            assert_eq!(read(&fb.answer(0x0004_8008, &words(&[pitch])).unwrap(), 0), 2048);
+        }
+        assert_eq!(
+            read(&fb.answer(0x0004_8008, &words(&[MAX_PITCH])).unwrap(), 0),
+            MAX_PITCH
+        );
+        // The largest pitch with the largest height still fits in a u32 and
+        // in no more than 64 MiB, and the scan-out reads it.
+        fb.answer(0x0004_8003, &words(&[4096, 4096])).unwrap();
+        fb.answer(0x0004_8004, &words(&[4096, 4096])).unwrap();
+        fb.answer(0x0004_8005, &words(&[32])).unwrap();
+        fb.answer(0x0004_8008, &words(&[MAX_PITCH])).unwrap();
+        assert_eq!(fb.config().size(), 64 << 20);
+        let answer = fb.answer(0x0004_0001, &words(&[16, 0])).unwrap();
+        assert_eq!((read(&answer, 0), read(&answer, 1)), (0xfc00_0000, 64 << 20));
+        assert_eq!(fb.frame().mode.width, 4096);
     }
 
     #[test]
