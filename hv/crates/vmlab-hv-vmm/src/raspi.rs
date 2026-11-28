@@ -51,8 +51,7 @@ use vmlab_hv_devices::sd::sdhci::{self, DmaWindow, Sdhci};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
 use vmlab_hv_devices::{BusDevice, IrqLine, Resettable};
 use vmlab_hv_proto::machine::{
-    Accel, Arch, Boot, DiskBus, DisplayDevice, Machine, MachineDescription, PciAddress,
-    RaspiBoard,
+    Accel, Arch, Boot, DiskBus, DisplayDevice, Machine, MachineDescription, PciAddress, RaspiBoard,
 };
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::sysreg::CpuModel;
