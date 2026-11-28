@@ -1616,7 +1616,7 @@ impl Follower {
                             &self.cpu.state,
                             self.translated,
                         )
-                        .or_else(|| self.lead.unfollowed(encoding, &self.cpu.state))
+                        .or_else(|| self.lead.unfollowed(encoding, &core.x, &self.cpu.state))
                     {
                         self.interrupt(&[])?;
                         break Ok(End::Unfollowed(why));

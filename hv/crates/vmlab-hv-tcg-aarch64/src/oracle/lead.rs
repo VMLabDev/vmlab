@@ -238,7 +238,7 @@ impl Lead {
     /// Whether the instruction takes the round out of what the lockstep
     /// follows against this leader, beyond `system::unfollowed`. `x`: X0
     /// to X30 before it. The text says why.
-    pub fn unfollowed(self, encoding: u32, state: &State) -> Option<&'static str> {
+    pub fn unfollowed(self, encoding: u32, x: &[u64; 31], state: &State) -> Option<&'static str> {
         // QEMU's `max` has AArch32 at EL1, and the model has no AArch32.
         if self == Self::Max
             && encoding == super::asm::ERET
@@ -246,6 +246,25 @@ impl Lead {
             && state.system.regs[sysreg::reg::SPSR_EL1] & 0x10 != 0
         {
             return Some("a return to AArch32, which max has at EL1 and the model does not");
+        }
+        // `MSR <register>, Xt` at EL1 with a bit outside the mask of the
+        // model that is not the bit of our reset. The stream puts the mask
+        // in front of each write (T4), but a branch can land on the `MSR`
+        // itself. SPSR_EL1 is left alone: the vector table writes back what
+        // an exception saved, and the bits that a later leader adds there
+        // are compared under the mask.
+        if self.masked() && encoding & 0xffe0_0000 == 0xd500_0000 && state.context.el == 1 {
+            let value = match encoding & 31 {
+                31 => 0,
+                rt => x[rt as usize],
+            };
+            if let Some(row) = sysreg::find((encoding >> 5) as u16)
+                && ROWS[row].name != "SPSR_EL1"
+                && let Some((mask, fixed)) = self.write_mask(row)
+                && value & !mask != fixed
+            {
+                return Some("a write of a bit that the model does not have (T4)");
+            }
         }
         None
     }
@@ -399,6 +418,34 @@ mod tests {
         let mut plain = Generator::new(7);
         let words = plain.system_image(0x4200_0000, 2000);
         assert!(!words.iter().any(|word| *word == asm::and(16, 16, 17)));
+    }
+
+    #[test]
+    fn a_write_outside_the_mask_and_a_return_to_aarch32_are_not_followed() {
+        use crate::oracle::asm;
+        let state = State::reset_as(0, &sysreg::V8_5);
+        let msr = asm::msr(ROWS[sysreg::index("SCTLR_EL1")].encoding, 3);
+        let mut x = [0u64; 31];
+        // TIDCP, which QEMU's `max` acts on, and the model does not have.
+        x[3] = 1 << 63 | 0x00c0_0800;
+        assert!(Lead::Max.unfollowed(msr, &x, &state).is_some());
+        assert!(Lead::NeoverseN1.unfollowed(msr, &x, &state).is_some());
+        assert_eq!(Lead::CortexA53.unfollowed(msr, &x, &state), None);
+        // The bits of the model, with our RES1 bits.
+        x[3] = 0x0005_1005 | 0x00c0_0800;
+        assert_eq!(Lead::Max.unfollowed(msr, &x, &state), None);
+        // A cleared SPAN is a bit outside the mask too.
+        x[3] = 0x0040_0800;
+        assert!(Lead::Max.unfollowed(msr, &x, &state).is_some());
+        // SPSR_EL1 takes what an exception saved.
+        let spsr = asm::msr(ROWS[sysreg::index("SPSR_EL1")].encoding, 3);
+        x[3] = 0x405;
+        assert_eq!(Lead::Max.unfollowed(spsr, &x, &state), None);
+        // An exception return to AArch32 at EL1, which only `max` has.
+        let mut state = state;
+        state.system.regs[sysreg::reg::SPSR_EL1] = 0x13;
+        assert!(Lead::Max.unfollowed(asm::ERET, &x, &state).is_some());
+        assert_eq!(Lead::NeoverseN1.unfollowed(asm::ERET, &x, &state), None);
     }
 
     #[test]
