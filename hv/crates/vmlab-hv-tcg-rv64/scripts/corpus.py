@@ -43,10 +43,33 @@ for group, march in [("rv64ui", "rv64g"), ("rv64um", "rv64g"), ("rv64ua", "rv64g
         flags = ["-march=" + march, "-I" + str(crate / "corpus/env"), "-I" + str(tests / "isa/macros/scalar"),
                  "-T" + str(tests / "env/p/link.ld")]
         jobs.append(("riscv-tests", group, source, flags))
+# The `p` environment declares its two handlers weak, and a test that has one
+# makes it global, which the assembler of clang refuses. A copy of the
+# environment takes the handler's address from a macro instead: the handler
+# where the test has one, else zero.
+env = root / "env-c4"
+(env / "p").mkdir(parents=True, exist_ok=True)
+shutil.copy(tests / "env/encoding.h", env / "encoding.h")
+header = (tests / "env/p/riscv_test.h").read_text()
+for name in ("stvec_handler", "mtvec_handler"):
+    weak = f".weak {name};"
+    if weak not in header:
+        raise SystemExit(f"riscv_test.h: no {weak}")
+    header = header.replace(weak, "")
+header = header.replace("la t5, mtvec_handler;", "MTVEC_HANDLER(t5);")
+header = header.replace("la t0, stvec_handler;", "STVEC_HANDLER(t0);")
+if "MTVEC_HANDLER(t5)" not in header or "STVEC_HANDLER(t0)" not in header:
+    raise SystemExit("riscv_test.h: the handler loads moved")
+(env / "p" / "riscv_test.h").write_text(header)
 for group in ["rv64mi", "rv64si"]:
     for source in sorted((tests / "isa" / group).glob("*.S")):
-        flags = ["-march=rv64gc", "-I" + str(tests / "env/p"), "-I" + str(tests / "isa/macros/scalar"),
-                 "-T" + str(tests / "env/p/link.ld")]
+        text = source.read_text()
+        handlers = []
+        for name, macro in (("mtvec_handler", "MTVEC_HANDLER"), ("stvec_handler", "STVEC_HANDLER")):
+            body = f"la r, {name}" if f"{name}:" in text else "li r, 0"
+            handlers.append(f"-D{macro}(r)={body}")
+        flags = ["-march=rv64gc", "-I" + str(env / "p"), "-I" + str(tests / "isa/macros/scalar"),
+                 "-T" + str(tests / "env/p/link.ld"), *handlers]
         jobs.append(("riscv-tests", group, source, flags))
 copies = root / "src-c3"
 copies.mkdir(exist_ok=True)
