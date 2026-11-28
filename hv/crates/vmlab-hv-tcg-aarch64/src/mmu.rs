@@ -566,6 +566,9 @@ impl Mmu {
     pub fn set_fast(&mut self, on: bool) {
         if on != self.fast.is_some() {
             self.fast = on.then(FastTlb::new);
+            if let Some(fast) = &mut self.fast {
+                fast.switch(self.asid);
+            }
         }
     }
 
@@ -651,13 +654,23 @@ impl Mmu {
         if tables_only && new.asid() != self.asid {
             self.spaces += 1;
         }
+        let old = self.asid;
         self.controls = new;
         self.asid = new.asid();
         if !tables_only {
             self.flush();
-        } else if let Some(fast) = &mut self.fast {
-            // A fast entry has no ASID, and no TLBI tells it of new tables.
-            fast.flush();
+        }
+        if let Some(fast) = &mut self.fast {
+            // The fast TLB keeps a set of tables for each of the ASIDs used
+            // last, each with the global entries and those of its ASID
+            // (card V6), as the TLB keeps its tagged entries. A new base
+            // under the same ASID drops the entries of that ASID that are
+            // not global, more than the TLB drops.
+            if self.asid != old {
+                fast.switch(self.asid);
+            } else if tables_only {
+                fast.drop_local();
+            }
         }
     }
 
@@ -826,7 +839,7 @@ impl Mmu {
         let asid = asid.map(|asid| self.asid_of(asid));
         self.changes += 1;
         self.tlbs[regime.index()].flush_page(argument, TLBI_PAGE_BITS, asid);
-        // Without its ASID: a fast entry has none, and more goes than must.
+        // In every set, without the ASID: more goes than must.
         if let Some(fast) = &mut self.fast {
             fast.flush_page(argument & TLBI_PAGE_BITS, TLBI_PAGE_BITS);
         }
@@ -837,8 +850,9 @@ impl Mmu {
         let asid = self.asid_of(asid);
         self.changes += 1;
         self.tlbs[regime.index()].flush_asid(asid);
+        // Only the set of that ASID holds its entries (`sync`).
         if let Some(fast) = &mut self.fast {
-            fast.flush();
+            fast.drop_space(asid);
         }
     }
 
@@ -1497,6 +1511,68 @@ mod tests {
         state.system.regs[reg::TTBR0_EL1] = ttbr0 | 3 << 48;
         mmu.sync(&state);
         assert_eq!(mmu.jump_changes(), jumps + 5);
+    }
+
+    /// Card V6: the fast TLB keeps a set of entries for each ASID used last,
+    /// and a TLBI by ASID drops from it only what that ASID names.
+    #[test]
+    fn the_fast_tlb_keeps_the_entries_of_each_asid_used_last() {
+        let va = 0x7f_0000_3000u64;
+        let kernel = 0xffff_0000_0010_0000u64;
+        let (_, mut state, _) = mapped(va, 0x4008_0000 | TABLE | AF | NOT_GLOBAL);
+        let mut mmu = Mmu::new(&state);
+        mmu.set_fast(true);
+        let ttbr0 = state.system.regs[reg::TTBR0_EL1] & 0xffff_ffff_ffff;
+        let fill = |mmu: &mut Mmu| {
+            let fast = mmu.fast_mut().unwrap();
+            fast.fill(0, false, va, 0x10_0000, 0, 0x4008_0000, 12, false);
+            fast.fill(1, true, va, 0x10_0000, 0x77, 0x4008_0000, 12, false);
+            fast.fill(1, false, kernel, 0x20_0000, 0, 0x4010_0000, 12, true);
+        };
+        let held = |mmu: &Mmu| {
+            let fast = mmu.fast().unwrap();
+            (
+                fast.lookup(0, false, va, 8).is_some(),
+                fast.lookup(1, true, va, 8).is_some(),
+                fast.lookup(1, false, kernel, 8).is_some(),
+            )
+        };
+        let mut switch = |mmu: &mut Mmu, base: u64, asid: u64| {
+            state.system.regs[reg::TTBR0_EL1] = base | asid << 48;
+            mmu.sync(&state);
+        };
+        fill(&mut mmu);
+        // A process switch, and back: the entries of ASID 7 wait in their
+        // set.
+        switch(&mut mmu, ttbr0 + 0x1000, 8);
+        assert_eq!(held(&mmu), (false, false, false));
+        switch(&mut mmu, ttbr0, 7);
+        assert_eq!(held(&mmu), (true, true, true));
+        // A new base under the same ASID drops what is not global.
+        switch(&mut mmu, ttbr0 + 0x2000, 7);
+        assert_eq!(held(&mmu), (false, false, true));
+        // A TLBI of another ASID drops nothing of this one, one of this
+        // ASID (eight bits of it) what is not global, also from its set
+        // while another ASID runs.
+        fill(&mut mmu);
+        mmu.flush_asid(Regime::El10, 8);
+        assert_eq!(held(&mmu), (true, true, true));
+        switch(&mut mmu, ttbr0, 8);
+        mmu.flush_asid(Regime::El10, 0x107);
+        switch(&mut mmu, ttbr0 + 0x2000, 7);
+        assert_eq!(held(&mmu), (false, false, true));
+        // A TLBI of the page of a global entry drops it in every set.
+        switch(&mut mmu, ttbr0, 8);
+        mmu.flush_page(Regime::El10, kernel >> 12 & TLBI_PAGE_BITS, None);
+        switch(&mut mmu, ttbr0 + 0x2000, 7);
+        assert_eq!(held(&mmu), (false, false, false));
+        // A change of a control register drops everything of every set.
+        fill(&mut mmu);
+        switch(&mut mmu, ttbr0, 8);
+        fill(&mut mmu);
+        state.system.regs[reg::MAIR_EL1] = 0x44;
+        mmu.sync(&state);
+        assert!(mmu.fast().unwrap().is_empty());
     }
 
     #[test]
