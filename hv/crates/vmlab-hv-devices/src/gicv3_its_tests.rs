@@ -178,7 +178,7 @@ fn the_registers_reset_as_qemus() {
     let mut guest = Guest::new(false);
     guest.its.reset().unwrap();
     assert_eq!(guest.read(0) as u32, 0x8000_0000);
-    assert_eq!(guest.read(0x4) as u32, 0x43b);
+    assert_eq!(guest.read(0) >> 32, 0x43b, "IIDR");
     assert_eq!(guest.read(0x8), 0x1f_0001_efb1);
     assert_eq!(guest.read(0x100), 0x0107_0000_0000_0200);
     assert_eq!(guest.read(0x108), 0x0407_0000_0000_0200);
