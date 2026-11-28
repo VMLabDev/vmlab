@@ -63,6 +63,10 @@ if "MTVEC_HANDLER(t5)" not in header or "STVEC_HANDLER(t0)" not in header:
 (env / "p" / "riscv_test.h").write_text(header)
 for group in ["rv64mi", "rv64si"]:
     for source in sorted((tests / "isa" / group).glob("*.S")):
+        if (group, source.stem) == ("rv64mi", "breakpoint"):
+            # It writes `tselect`, which traps on this hart (no Sdtrig, G2):
+            # the model and the core fail it alike.
+            continue
         flags = ["-march=rv64gc", "-I" + str(env / "p"), "-I" + str(tests / "isa/macros/scalar"),
                  "-T" + str(tests / "env/p/link.ld"), "-I" + str(tests / "isa")]
         jobs.append(("riscv-tests-handlers", group, source, flags))
