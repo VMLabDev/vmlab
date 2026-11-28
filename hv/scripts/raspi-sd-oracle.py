@@ -77,9 +77,9 @@ class Host:
         for offset in (0x10, 0x14, 0x18, 0x1C):
             self.read(offset)
         self.read(0x24)
-        # Command complete and the errors are cleared; the data statuses
+        # Command complete and every error are cleared; the data statuses
         # stay for the data phase.
-        self.write(0x30, status & 0xFFFF_0001)
+        self.write(0x30, (status & 1) | 0xFFFF_0000)
         return status
 
     def addressed(self):

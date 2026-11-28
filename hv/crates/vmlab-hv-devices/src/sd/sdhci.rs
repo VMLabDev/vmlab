@@ -525,7 +525,7 @@ impl Sdhci {
             | Response::R1b(value)
             | Response::R3(value)
             | Response::R6(value)
-            | Response::R7(value) => self.s.response[0] = value,
+            | Response::R7(value) => self.s.response = [value, 0, 0, 0],
         }
         if response_type == CMD_RESPONSE_BUSY && !data {
             self.raise(normal::TRANSFER_COMPLETE);

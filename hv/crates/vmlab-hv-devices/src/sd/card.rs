@@ -501,6 +501,16 @@ impl SdCard {
         if self.s.state == State::Ina {
             return Response::None;
         }
+        let response = self.dispatch(index, argument);
+        // A valid command clears what waited to be reported, whether or not
+        // its response carries the status (R2, R3 and R7 do not).
+        if response != Response::None {
+            self.s.pending &= !status::CLEAR_ON_READ;
+        }
+        response
+    }
+
+    fn dispatch(&mut self, index: u8, argument: u32) -> Response {
         let app = std::mem::take(&mut self.s.app);
         if app && let Some(response) = self.app_command(index, argument) {
             return response;
