@@ -1109,6 +1109,7 @@ pub static CORTEX_A72: CpuModel = CpuModel {
         ("CTR_EL0", 0x8444_c004),
     ],
     ccsidr: CCSIDR_A72,
+    features: Features::SET_3D,
 };
 
 /// QEMU's `cortex-a72,pmu=off` as a CPU model: `CORTEX_A72` with the ID
@@ -1141,6 +1142,7 @@ pub static QEMU_CORTEX_A72: CpuModel = CpuModel {
         ("CTR_EL0", 0x8444_c004),
     ],
     ccsidr: CCSIDR_A72,
+    features: Features::SET_3D,
 };
 
 /// QEMU's `cortex-a53` as a CPU model: the 3d CPU with the ID values of the
