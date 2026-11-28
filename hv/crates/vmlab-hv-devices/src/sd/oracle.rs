@@ -169,7 +169,14 @@ fn replay(configuration: &str) -> usize {
     let mut compare = Comparison::new(configuration);
     let mut section = String::new();
     let mut seen = std::collections::HashMap::<u64, usize>::new();
-    let mut qemu_rca: Option<u32> = None;
+    // The address that QEMU's CMD3 published, from the start: the step
+    // follows the response that carries it.
+    let qemu_rca = run["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["op"] == "rca")
+        .map(|step| step["value"].as_u64().unwrap() as u32);
     let ours = |value: u64, qemu_rca: Option<u32>| match qemu_rca {
         Some(rca) if (value >> 16) as u32 == rca => {
             u64::from(RCA) << 16 | (value & 0xffff)
@@ -184,7 +191,7 @@ fn replay(configuration: &str) -> usize {
                 seen.clear();
                 compare.section(&section);
             }
-            "rca" => qemu_rca = Some(number("value") as u32),
+            "rca" => {}
             "read" => {
                 let offset = number("address") - BASE;
                 let width = number("width") as usize;
