@@ -11,7 +11,7 @@
 //!
 //! With `--gic 3` both machines have a GICv3 without an ITS
 //! (phase-aarch64-v8x DESIGN.md V13): the leader `gic-version=3,its=off`
-//! and ours `"gic": "v3"`. What the CPU interface reads of the pending
+//! and ours `"gic": "v3-noits"`. What the CPU interface reads of the pending
 //! interrupts (`ICC_IAR*`, `ICC_HPPIR*`, `ICC_RPR_EL1`) is led by the
 //! leader as the timer and interrupt status reads are.
 //!
@@ -762,7 +762,7 @@ fn virt_follower(
         // The leader counts its time from here. The clock is read through
         // the device, so the value of the leader is what the guest sees.
         "rtc_base": "2020-01-01T00:00:00Z",
-        "gic": if arguments.gicv3 { "v3" } else { "v2" },
+        "gic": if arguments.gicv3 { "v3-noits" } else { "v2" },
     }))?;
     let parts = virt::assemble(
         &description,

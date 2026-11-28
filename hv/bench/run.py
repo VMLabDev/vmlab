@@ -82,6 +82,12 @@ def parse_args(argv):
                         "pairs (default max for a template, "
                         "cortex-a53 for flat-a64); rows of another model are kept "
                         "apart from the default's")
+    p.add_argument("--gic", choices=("v2", "v3", "v3-noits"), default=None,
+                   help="aarch64 vmlab-hv: the interrupt controller of the machine "
+                        "(default: by the vCPU count); v3-noits is the INTx shape")
+    p.add_argument("--probe", default=None,
+                   help="boot suite: a shell command run in the guest at agent ready, "
+                        "timed, with its output in the result (no boot MIPS then)")
     p.add_argument("--hv-bin", default=os.path.join(lib.REPO_DIR, "target/release/vmlab-hv"))
     p.add_argument("--timeout-scale", type=float, default=1.0)
     p.add_argument("--keep", action="store_true", help="keep per-run scratch dirs")
@@ -122,7 +128,7 @@ def make_backend(args, run_dir, arch, smp, pin, overlay, code_fd, vars_fd):
         return QemuBackend(run_dir, arch, smp, pin, overlay, code_fd, vars_fd, log,
                            qemu_cpu(args, arch))
     return HvBackend(
-        run_dir, arch, smp, pin, overlay, code_fd, vars_fd, log, args.hv_bin
+        run_dir, arch, smp, pin, overlay, code_fd, vars_fd, log, args.hv_bin, gic=args.gic
     )
 
 
@@ -145,7 +151,7 @@ def check_qemu_cpu(args, arches):
 
 def measures_boot_mips(args, arch):
     return (args.backend == "vmlab-hv" and arch == "aarch64"
-            and args.guest == "debian-13" and args.suite == "boot")
+            and args.guest == "debian-13" and args.suite == "boot" and not args.probe)
 
 
 def boot_instructions(stderr, vcpus):
@@ -200,6 +206,17 @@ def one_repeat(args, arch, smp, pin, version, index):
             )
             log(f"{instructions} instructions to agent ready: {boot['boot_mips']} MIPS")
 
+        if args.suite == "boot" and args.probe:
+            started = time.monotonic()
+            chan = agent.exec(["/bin/sh", "-c", args.probe], IDLE_TIMEOUT, IDLE_TIMEOUT)
+            boot["probe_secs"] = round(time.monotonic() - started, 2)
+            result["probe"] = {
+                "code": chan["code"],
+                "out": chan["data"].decode(errors="replace")[-4000:],
+                "err": chan["stderr"].decode(errors="replace")[-400:],
+            }
+            log(f"probe exited {chan['code']} after {boot['probe_secs']}s:\n"
+                + result["probe"]["out"] + result["probe"]["err"])
         if args.suite == "boot":
             if boot_mips:
                 # Quit at the handshake so the final vCPU counts exclude guest shutdown.
