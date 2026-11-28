@@ -447,6 +447,94 @@ sail-riscv), L2 (volume I, the F and D extensions and Zicsr; volume II,
 vendored SoftFloat, unchanged). Not read: QEMU (X1), Unicorn or any GPL
 emulator (X2).
 
+## What C5 holds
+
+Card #1277. A flat backend of `bench/` for the new core beside the two of
+3a (`interpreter`, `interpreter-specialized`): `interpreter-block`
+(`bench/micro_rv64.py`), which runs the flat images of `bench/rv64` on
+the run loop of this crate, the interpreter of the block form, through
+`examples/rv64_flat.rs`. The images and the workload keys are those of
+QEMU's flat rows, so `just bench-report` sets the two side by side. The
+QEMU baseline of the three templates is in the same history.
+
+- `rv64_flat` loads the image at 0x80000000 in 16 MiB of RAM and runs it in
+  M-mode from its first word. A run ends with the image's HTIF exit store
+  to `tohost`: CoreMark's image stops at the `ecall` after it, and the loop
+  image is given its exact count as the budget. A run that ends otherwise,
+  or with an exit code other than 0, fails.
+- CoreMark's own checksums: `bench/rv64/coremark.c` returns non-zero unless
+  the list, matrix and state CRCs are 0xe714, 0x1fd7 and 0x8e3a and the
+  error count is 0, and the image stores that as its exit code. All six
+  CoreMark runs of the new core below exited with 0, as did every QEMU run
+  (QEMU fails a non-zero exit in `micro.measure_qemu`).
+- The count of the loop is the known 30,000,008 on every run. CoreMark
+  retires 304,258,501 instructions on every run (the 3a count, 304,258,499,
+  stops at the store; this one includes the two instructions to the
+  `ecall`).
+- The flat QEMU rows take their instruction count from this core now. The
+  3a `interpreter-specialized` count of CoreMark ran for more than 20
+  minutes on helios without an end (6 s in its October row), so it was
+  stopped and not used. Why the 3a path is that slow now is not looked at
+  here.
+- `--qemu-cpu` takes a riscv64 VM template (`bench/run.py`), and `lib.qemu_cpu`
+  keeps the rows of each riscv64 model apart, as it does for aarch64: `max`
+  stays the baseline of a template, `rv64` that of `flat-rv64gc`.
+- The QEMU flat rows and `interpreter-block` take the bench's reserved
+  whole core (`lib.reserve_cores`, card #1205), and each row of the new
+  core records the host load of each repeat.
+
+### Flat rows (pinned, measured)
+
+helios, pin 14-15,30-31 (`chosen: free`), 2026-11-29. Three repeats for
+the new core, 15 for QEMU (`micro.FLAT_QEMU_MIN_REPEATS`), QEMU 11.1.3 on
+`spike` with `-cpu rv64`, its startup median (31.2 ms) taken off each wall.
+Other busy CPUs during the new core's repeats: 3.6 to 10.4 of 28.
+
+| Workload | New core, 07:35 (median) | New core, 08:46 (median) | QEMU, 07:58 (median) | QEMU, Oct (`E2`) |
+|---|---|---|---|---|
+| CoreMark, 1,000 iterations | 3.346 s, 90.9 MIPS | 3.396 s, 89.6 MIPS | 0.0876 s, 3,475 MIPS | 4,082 MIPS |
+| Scalar loop, 30,000,008 | 0.368 s, 81.5 MIPS | 0.385 s, 77.9 MIPS | 1.8 ms (spread 9.7 ms) | 6,346 MIPS |
+
+- CoreMark on the interpreter of the block form is 38 times slower than
+  QEMU's TCG today (3,475 MIPS against 90), and 45 times against the 4,082
+  of E2. It is 1.8 times the 51 MIPS of the 3a interpreter of the Sail IR.
+- QEMU runs the loop in about 2 ms, below the jitter of its own 31 ms
+  startup: its net median is not a measurement (two of 15 repeats were
+  negative in the run before). Against E2's 6,346 MIPS the loop is about 80
+  times slower. A QEMU loop row needs more iterations than the 3a key allows.
+- Both rows are far from D1. The fast paths are card C8's (the JIT forms).
+
+### QEMU baseline of the three templates (pinned, measured)
+
+`bench/run.py --backend qemu --arch riscv64 --suite boot --vcpus 1,2
+--repeats 3 --qemu-cpu CPU --guest G`, boot to agent ready, a fresh
+overlay per repeat, QEMU 11.1.3, vmlab's argv, EDK2 of the host, pinned by
+`lib.reserve_cores`. The CPU of M2 is
+`rv64,h=off,zbc=off,zfa=off,zawrs=off,zicbom=off,zicbop=off,zicboz=off,sstc=off,svadu=off,svvptc=off,zihintntl=off,sv57=off,sdtrig=off`.
+Median (spread) of three repeats, seconds. The pin was `free` for ten rows
+and `loaded` for two (fedora-42 on M2 at 2 vCPUs, ubuntu-24.04 on `max` at
+1 vCPU). Other busy CPUs: 3.8 to 11.4 of 28.
+
+| Template | CPU of M2, 1 vCPU | CPU of M2, 2 vCPUs | `max`, 1 vCPU | `max`, 2 vCPUs |
+|---|---|---|---|---|
+| debian-13 | 25.20 (3.36) | 20.21 (2.58) | 49.19 (7.98) | 36.31 (0.84) |
+| fedora-42 | 54.85 (3.74) | 41.53 (4.95) | 102.41 (18.33) | 72.37 (9.56) |
+| ubuntu-24.04 | 53.01 (22.10) | 36.33 (3.64) | 74.60 (5.54) | 56.29 (11.66) |
+
+- M3a holds with three repeats taken in the same load: `max` takes 1.95,
+  1.87 and 1.41 times as long as the CPU of M2 at one vCPU, and 1.80, 1.74
+  and 1.55 times at two. The faster column, the CPU of M2, is the yardstick.
+- Debian on `max` at one vCPU (49.19 s) is within the noise of its October
+  row (52.36 s); `bench-check` finds no regression.
+- One ubuntu-24.04 repeat on the CPU of M2 at one vCPU took 71.2 s against
+  49.1 and 53.0: the spread of that row is that repeat.
+
+### Sources
+
+No source of the table L was read for this card. CoreMark is the pinned
+revision that the bench already used. QEMU ran as a program only (X1), and
+no GPL emulator was used (X2).
+
 # Card C4 (#1276): privilege, the CSRs, PMP and translation
 
 The proof of row C4 of the design: O1 for the privileged group (O1, step

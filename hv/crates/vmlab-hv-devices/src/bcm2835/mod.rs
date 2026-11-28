@@ -1,7 +1,8 @@
 //! The peripherals of the Broadcom SoCs of the Raspberry Pi boards (phase
 //! raspi, `hv/docs/plans/phase-raspi/DESIGN.md`, RD1 and RD2): the system
-//! timer, the VideoCore mailbox with its property channel, the power
-//! manager and its watchdog, the aux block with the mini UART, the RNG200 of
+//! timer, the VideoCore mailbox with its property channel and its
+//! framebuffer (RD7), the DMA engine's memory copies, the power manager and
+//! its watchdog, the aux block with the mini UART, the RNG200 of
 //! the BCM2711, and the register files of tier T2.
 //!
 //! Sources (DESIGN.md "Sources"): RS1, the public "BCM2835 ARM
@@ -16,6 +17,8 @@
 //! Each file names where it follows QEMU and where the documents.
 
 pub mod aux;
+pub mod dma;
+pub mod framebuffer;
 pub mod mailbox;
 pub mod pm;
 pub mod property;

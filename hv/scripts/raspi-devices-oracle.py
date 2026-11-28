@@ -3,7 +3,7 @@
 
 The devices are the ones that the Pi 4B machine of vmlab-hv models and
 QEMU has (DESIGN.md RM2): the system timer, the VideoCore mailbox with its
-property channel, the power manager, the aux block with the mini UART, the
+property channel and its framebuffer tags, the power manager, the aux block with the mini UART, the
 GPIO block and the clock manager. QEMU runs with accel=qtest, so no guest
 executes: every access below is the script's own, from QEMU's power-on
 state. Each access and its answer is a step that the replay test of
@@ -128,6 +128,70 @@ def observe_mailbox(q):
     q.read(MAILBOX + 0x10)
 
 
+def observe_framebuffer(q):
+    """The framebuffer tags of the property channel (RD7, card RC4): the
+    tags that QEMU knows. GET_DISPLAY_SETTINGS, SET_DISPLAY_NUM and
+    SET_PITCH, which the firmware of 2019 and later has and QEMU does not,
+    are left out; the unit tests of `framebuffer.rs` cover them."""
+    q.note("the number of displays")
+    property_request(q, 0x0004_0013, 4, [])
+    for tag, size in [(0x0004_0003, 8), (0x0004_0004, 8), (0x0004_0005, 4),
+                      (0x0004_0006, 4), (0x0004_0007, 4), (0x0004_0009, 8)]:
+        q.note(f"the first mode, tag {tag:#010x}")
+        property_request(q, tag, size, [])
+    q.note("a mode is set")
+    for tag, size, values in [
+        (0x0004_8003, 8, [800, 600]),
+        (0x0004_8004, 8, [800, 1200]),
+        (0x0004_8005, 4, [32]),
+        (0x0004_0008, 4, []),
+        (0x0004_8009, 8, [0, 600]),
+        (0x0004_0009, 8, []),
+    ]:
+        q.note(f"tag {tag:#010x} {values}")
+        property_request(q, tag, size, values)
+    q.note("an offset past the virtual size is clipped")
+    property_request(q, 0x0004_8009, 8, [5, 700])
+    q.note("the allocation")
+    property_request(q, 0x0004_0001, 8, [16, 0])
+    q.note("test tags answer and set nothing")
+    property_request(q, 0x0004_4003, 8, [1280, 1024])
+    property_request(q, 0x0004_4005, 4, [24])
+    property_request(q, 0x0004_0003, 8, [])
+    property_request(q, 0x0004_0005, 4, [])
+    q.note("overscan")
+    property_request(q, 0x0004_000A, 16, [])
+    q.note("the palette")
+    property_request(q, 0x0004_800B, 16, [0, 2, 0x00FF_0000, 0x0000_FF00])
+    q.note("a palette past its end")
+    property_request(q, 0x0004_800B, 12, [300, 1, 0])
+    q.note("pixel order, alpha and blank")
+    property_request(q, 0x0004_8006, 4, [0])
+    property_request(q, 0x0004_8007, 4, [0])
+    property_request(q, 0x0004_0002, 4, [1])
+    q.note("a size of zero is the small size")
+    property_request(q, 0x0004_8003, 8, [0, 0])
+    q.note("several tags in one buffer, as bcm2708_fb sends its mode")
+    words = [0, 0,
+             0x0004_8003, 8, 8, 1024, 768,
+             0x0004_8004, 8, 8, 1024, 768,
+             0x0004_8005, 4, 4, 16,
+             0x0004_8009, 8, 8, 0, 0,
+             0x0004_0001, 8, 8, 0, 0,
+             0x0004_0008, 4, 0, 0,
+             0]
+    words[0] = 4 * len(words)
+    for index, word in enumerate(words):
+        q.raw(f"writel {BUFFER + 4 * index:#x} {word:#x}")
+    q.record({"op": "ram", "address": BUFFER, "words": words})
+    q.write(MAILBOX + 0x20, 0xC000_0000 | BUFFER | 8)
+    q.read(MAILBOX)
+    for index in range(len(words)):
+        q.read(BUFFER + 4 * index)
+    q.note("the release")
+    property_request(q, 0x0004_8001, 0, [])
+
+
 def observe_pm(q):
     q.note("reset values")
     for offset in (0x1C, 0x20, 0x24):
@@ -209,6 +273,7 @@ def observe_cprman(q):
 RUNS = [
     ("systimer", observe_systimer),
     ("mailbox", observe_mailbox),
+    ("framebuffer", observe_framebuffer),
     ("pm", observe_pm),
     ("aux", observe_aux),
     ("gpio", observe_gpio),

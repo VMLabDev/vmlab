@@ -87,6 +87,11 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                     .into(),
             ));
         }
+        if display.device == vmlab_hv_proto::machine::DisplayDevice::Bcm2835Fb {
+            return Err(VmmError::InvalidMachine(
+                "bcm2835-fb is the display of the raspi machines".into(),
+            ));
+        }
         vmlab_hv_proto::machine::validate_gpu_vram_bytes(display.vram_bytes)
             .map_err(VmmError::InvalidMachine)?;
         if display.gpu.is_none()
@@ -315,6 +320,12 @@ fn validate_q35_devices(desc: &MachineDescription) -> Result<(), VmmError> {
                 }
             }
             DiskBus::Ide => {}
+            DiskBus::Sd => {
+                return Err(VmmError::InvalidMachine(format!(
+                    "disk {}: an SD card is a disk of a raspi machine",
+                    disk.id
+                )));
+            }
         }
     }
     if !ports.is_empty() && desc.ahci_pci.is_none() {
@@ -1848,7 +1859,9 @@ fn parse_nic_mac(text: &str) -> Result<[u8; 6], VmmError> {
 fn load_vga_rom(device: DisplayDevice, path: Option<&Path>) -> Result<Option<Vec<u8>>, VmmError> {
     let path = match (device, path) {
         (_, Some(path)) => path,
-        (DisplayDevice::VmwareSvga | DisplayDevice::VirtioGpu, None) => return Ok(None),
+        (DisplayDevice::VmwareSvga | DisplayDevice::VirtioGpu | DisplayDevice::Bcm2835Fb, None) => {
+            return Ok(None);
+        }
         (DisplayDevice::StdVga, None) => Path::new("/usr/share/qemu/vgabios-stdvga.bin"),
         (DisplayDevice::CirrusVga, None) => Path::new("/usr/share/qemu/vgabios-cirrus.bin"),
         (DisplayDevice::VirtioVga, None) => Path::new("/usr/share/qemu/vgabios-virtio.bin"),
