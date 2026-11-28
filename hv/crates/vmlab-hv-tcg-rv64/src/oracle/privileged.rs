@@ -22,7 +22,10 @@
 //! reaches RAM outside the image (the addresses of a body are its windows,
 //! or addresses outside every region of the model), the page tables never
 //! change, every tree maps the same addresses alike (so a change of `satp`
-//! without `sfence.vma` asks nothing of a TLB), no PMP entry is locked,
+//! without `sfence.vma` asks nothing of a TLB), a PMP write is followed by
+//! `sfence.vma` (the model's TLB keeps translations whose page-table reads
+//! PMP refuses after the write, as the architecture allows until the
+//! fence), no PMP entry is locked,
 //! and the CSRs whose value is an address (`mtvec`, `stvec`, `mepc`,
 //! `sepc`, `satp`, `mscratch`) take only the values of the stream.
 //!
@@ -491,6 +494,10 @@ fn setup(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, body: Body, l
         code.csrw(n::PMPCFG0, t0);
         code.constant(t0, cfg2);
         code.csrw(n::PMPCFG2, t0);
+        // The architecture asks for `sfence.vma` after a PMP change; the
+        // model's TLB keeps translations whose page-table reads PMP now
+        // refuses.
+        code.word(0x1200_0073);
     }
     if rng.below(5) == 0 {
         // Never the breakpoint or the fetch faults: the stub's way to M.
@@ -588,7 +595,7 @@ fn body(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, length: u64) -
                     Some(value) if writes_value => {
                         code.constant(t, value);
                         code.csr(funct3, csr, t, rd);
-                        if csr == n::SATP {
+                        if csr == n::SATP || csr == n::PMPCFG0 || csr == n::PMPCFG2 {
                             code.word(0x1200_0073);
                         }
                     }
@@ -605,10 +612,16 @@ fn body(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, length: u64) -
                         }
                         let source = if funct3 == 3 { t } else { imm };
                         code.csr(funct3, csr, source, rd);
+                        if csr == n::PMPCFG0 || csr == n::PMPCFG2 {
+                            code.word(0x1200_0073);
+                        }
                     }
                     None => {
                         let source = rng.below(32) as u8;
                         code.csr(funct3, csr, source, rd);
+                        if (n::PMPADDR0..n::PMPADDR0 + 16).contains(&csr) {
+                            code.word(0x1200_0073);
+                        }
                     }
                 }
             }
