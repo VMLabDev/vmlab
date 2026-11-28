@@ -22,6 +22,8 @@
 
 pub mod config;
 pub mod fat;
+#[doc(hidden)]
+pub mod testing;
 pub mod tree;
 
 use std::fmt::Write as _;
