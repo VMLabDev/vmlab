@@ -26,6 +26,7 @@ fn main() {
         if word & 3 == 3 {
             continue;
         }
+        cpu.interpreter.arm_operation_budget(10_000_000);
         let v = cpu.interpreter.call("zext_decode_compressed", vec![Value::bits(16, word)]).unwrap();
         seen.entry(format!("C {}", shape(&v))).or_insert((word, v));
     }
@@ -35,6 +36,7 @@ fn main() {
                 for rs2 in 0..32u32 {
                     for rs1 in [0u32, 5] {
                         let word = (funct7 << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12) | (1 << 7) | (opcode << 2) | 3;
+                        cpu.interpreter.arm_operation_budget(10_000_000);
                         let v = cpu.interpreter.call("zext_decode", vec![Value::bits(32, word)]).unwrap();
                         seen.entry(shape(&v)).or_insert((word, v));
                     }
