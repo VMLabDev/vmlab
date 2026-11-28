@@ -28,10 +28,14 @@
 //! another place. The alignment that a memory asks of an address is not
 //! checked here: an owner fills no entry for a page whose memory asks it.
 //!
-//! An entry also knows, outside what compiled code reads, whether its
-//! mapping holds for every address space (a global mapping of aarch64).
-//! A change of address space drops only the others (`drop_local`, card
-//! V6): the kernel's entries stay across a process switch.
+//! The TLB keeps `SETS` sets of the four tables, one for each of the
+//! address spaces (the ASIDs of aarch64) used last, and compiled code reads
+//! the set of the space of now (card V6). A switch to a space that kept its
+//! set keeps its entries: a kernel's across its entries and exits, and a
+//! process's across a switch to another and back. An entry also knows,
+//! outside what compiled code reads, whether its mapping holds for every
+//! address space (a global mapping of aarch64): a set given to a new space
+//! keeps those, and an invalidation of a space drops only the others.
 //!
 //! A flush, and the search of the write entries of a page that gets code,
 //! visit the places filled since the last flush while there are at most
@@ -97,13 +101,20 @@ struct Line([Entry; 2]);
 
 const EMPTY_LINE: Line = Line([NOTHING; 2]);
 
-/// The four tables, one after the other: table `2 * level + write`. Level
-/// 0 serves a block of the lower level of the guest (EL0 of aarch64), level
-/// 1 the upper one. On the heap: at a larger `ENTRIES` the tables are more
-/// than a stack holds.
-pub struct FastTlb {
+/// The sets of tables that the TLB keeps, one for each of the address
+/// spaces used last (card V6). A switch to a space that has a set keeps
+/// its entries. A kernel with page tables apart from its processes (KPTI)
+/// changes its address space at every entry and every exit, and a process
+/// switch brings two more.
+pub const SETS: usize = 4;
+
+/// The four tables of one address space, one after the other: table
+/// `2 * level + write`. Level 0 serves a block of the lower level of the
+/// guest (EL0 of aarch64), level 1 the upper one. On the heap: at a larger
+/// `ENTRIES` the tables are more than a stack holds.
+struct Set {
     lines: Box<[Line]>,
-    /// Entries that hold something, so that a flush of an empty TLB costs
+    /// Entries that hold something, so that a flush of an empty set costs
     /// nothing.
     used: usize,
     /// The mappings larger than a page that entries were filled from since
@@ -118,38 +129,25 @@ pub struct FastTlb {
     /// One bit a place, table after table: the entry there was filled
     /// from a mapping that holds for every address space.
     global: [u64; 4 * ENTRIES / 64],
-    /// Fills and the flushes of everything, for the counts of the owner.
-    pub fills: u64,
-    pub flushes: u64,
-    /// The drops of the entries that are not global (`drop_local`) on a
-    /// TLB that held something.
-    pub local_drops: u64,
-    /// The searches of the write tables for a page that gets code
-    /// (`drop_writes` on a TLB that holds something), and the time that
-    /// the flushes and those searches took, for the cost of a size.
-    pub scans: u64,
-    pub flush_ns: u64,
+    /// The address space whose entries the set holds, beside the global
+    /// ones. `None`: none yet.
+    space: Option<u16>,
+    /// When the set was last the one in use, for the choice of a set to
+    /// give to a new space.
+    used_at: u64,
 }
 
-impl FastTlb {
-    pub fn new() -> Box<Self> {
-        Box::new(Self {
+impl Set {
+    fn new() -> Self {
+        Self {
             lines: vec![EMPTY_LINE; 2 * ENTRIES].into_boxed_slice(),
             used: 0,
             large: Some(Vec::new()),
             filled: Some(Vec::with_capacity(TRACKED)),
             global: [0; 4 * ENTRIES / 64],
-            fills: 0,
-            flushes: 0,
-            local_drops: 0,
-            scans: 0,
-            flush_ns: 0,
-        })
-    }
-
-    #[inline(always)]
-    fn index(va: u64) -> usize {
-        (va >> 12) as usize & (ENTRIES - 1)
+            space: None,
+            used_at: 0,
+        }
     }
 
     /// The entry at `at` of the tables, table after table.
@@ -163,122 +161,36 @@ impl FastTlb {
         &mut self.lines[at / 2].0[at % 2]
     }
 
-    /// The place of the entry `index` of the table of `level` for reads or
-    /// for writes.
-    #[inline(always)]
-    fn place(level: usize, write: bool, index: usize) -> usize {
-        ((level & 1) * 2 + usize::from(write)) * ENTRIES + index
-    }
-
-    /// The table of `level` for reads or for writes, as compiled code takes
-    /// it.
-    pub fn table(&self, level: usize, write: bool) -> *const Entry {
-        let lines = self.lines.as_ptr().cast::<Entry>();
-        // In the allocation: a place is less than its length in entries.
-        lines.wrapping_add(Self::place(level, write, 0))
-    }
-
-    /// The entry that an access of `bytes` bytes at `va` hits, as the
-    /// inlined lookup finds it: at the place of the page of `va`, with the
-    /// page of the last byte as its tag.
-    pub fn lookup(&self, level: usize, write: bool, va: u64, bytes: u8) -> Option<&Entry> {
-        let entry = self.entry(Self::place(level, write, Self::index(va)));
-        let last = va.wrapping_add(u64::from(bytes.max(1)) - 1);
-        (last & !0xfff == entry.tag).then_some(entry)
-    }
-
-    /// Keep the page of `va` for `level`: its host page at `host`, its
-    /// watch word at `watch` (0 for a read entry), its physical address
-    /// `phys`, from a mapping of `1 << span` bytes that holds for every
-    /// address space when `global`. The caller checked what H7a asks.
-    #[allow(clippy::too_many_arguments)]
-    pub fn fill(
-        &mut self,
-        level: usize,
-        write: bool,
-        va: u64,
-        host: usize,
-        watch: usize,
-        phys: u64,
-        span: u8,
-        global: bool,
-    ) {
-        let tag = va & !0xfff;
-        let at = Self::place(level, write, Self::index(va));
-        if self.entry(at).tag == EMPTY {
-            self.used += 1;
-            if let Some(filled) = &mut self.filled {
-                if filled.len() < TRACKED {
-                    filled.push(at as u32);
-                } else {
-                    self.filled = None;
-                }
-            }
-        }
-        let place = self.entry_mut(at);
-        *place = Entry {
-            tag,
-            addend: (host as u64).wrapping_sub(tag),
-            watch: watch as u64,
-            phys: phys & !0xfff,
-        };
-        let bit = 1u64 << (at % 64);
-        if global {
-            self.global[at / 64] |= bit;
-        } else {
-            self.global[at / 64] &= !bit;
-        }
-        self.fills += 1;
-        let within = u32::from(span).saturating_sub(12);
-        if within != 0
-            && let Some(large) = &mut self.large
-            && !large
-                .iter()
-                .any(|&(page, bits)| bits == within && (page ^ (va >> 12)) >> within == 0)
-        {
-            if large.len() < LARGE {
-                large.push((va >> 12, within));
-            } else {
-                self.large = None;
-            }
-        }
-    }
-
-    /// Drop every entry.
-    pub fn flush(&mut self) {
-        if self.used != 0 {
-            let start = std::time::Instant::now();
-            match &mut self.filled {
-                Some(filled) => {
-                    for &at in filled.iter() {
-                        let at = at as usize;
-                        self.lines[at / 2].0[at % 2] = NOTHING;
-                    }
-                    filled.clear();
-                }
-                None => {
-                    self.lines.fill(EMPTY_LINE);
-                    self.filled = Some(Vec::with_capacity(TRACKED));
-                }
-            }
-            self.used = 0;
-            self.flushes += 1;
-            self.flush_ns += start.elapsed().as_nanos() as u64;
-        }
+    /// Drop every entry. Whether it held one.
+    fn flush(&mut self) -> bool {
         self.large = Some(Vec::new());
+        if self.used == 0 {
+            return false;
+        }
+        match &mut self.filled {
+            Some(filled) => {
+                for &at in filled.iter() {
+                    let at = at as usize;
+                    self.lines[at / 2].0[at % 2] = NOTHING;
+                }
+                filled.clear();
+            }
+            None => {
+                self.lines.fill(EMPTY_LINE);
+                self.filled = Some(Vec::with_capacity(TRACKED));
+            }
+        }
+        self.used = 0;
+        true
     }
 
-    /// Drop every entry that is not global: the address space changed, and
-    /// the entries of the one before are not those of the new one (card
-    /// V6). The global entries stay, as they stay in the TLB of the CPU.
-    /// The places that it visits are those of `flush`. A sweep remembers
-    /// the places that stay when they are few, so that the next drop
-    /// visits only those.
-    pub fn drop_local(&mut self) {
+    /// Drop every entry that is not global, visiting the places of
+    /// `flush`. A sweep remembers the places that stay when they are few,
+    /// so that the next drop visits only those. Whether it held one.
+    fn drop_local(&mut self) -> bool {
         if self.used == 0 {
-            return;
+            return false;
         }
-        let start = std::time::Instant::now();
         let mut used = self.used;
         let global = &self.global;
         let is_global = |at: usize| global[at / 64] >> (at % 64) & 1 != 0;
@@ -320,15 +232,12 @@ impl FastTlb {
             }
         }
         self.used = used;
-        self.local_drops += 1;
-        self.flush_ns += start.elapsed().as_nanos() as u64;
+        true
     }
 
     /// Drop what an invalidation of the virtual page number `page` names,
-    /// compared in its `significant` bits: the entries at its place in
-    /// every table, or everything when an entry may come from a larger
-    /// mapping that holds the page.
-    pub fn flush_page(&mut self, page: u64, significant: u64) {
+    /// compared in its `significant` bits.
+    fn flush_page(&mut self, page: u64, significant: u64) {
         if self.used == 0 {
             return;
         }
@@ -351,14 +260,12 @@ impl FastTlb {
         }
     }
 
-    /// Drop the write entries of the physical page that holds `phys`: it
-    /// holds translated code from now on (H11a).
-    pub fn drop_writes(&mut self, phys: u64) {
+    /// Drop the write entries of the physical page `page`. Whether it held
+    /// an entry.
+    fn drop_writes(&mut self, page: u64) -> bool {
         if self.used == 0 {
-            return;
+            return false;
         }
-        let start = std::time::Instant::now();
-        let page = phys & !0xfff;
         let mut dropped = 0;
         let mut clear = |entry: &mut Entry| {
             if entry.tag != EMPTY && entry.phys == page {
@@ -379,7 +286,7 @@ impl FastTlb {
             }
             None => {
                 for level in 0..2 {
-                    let from = Self::place(level, true, 0) / 2;
+                    let from = FastTlb::place(level, true, 0) / 2;
                     for line in &mut self.lines[from..from + ENTRIES / 2] {
                         line.0.iter_mut().for_each(&mut clear);
                     }
@@ -387,23 +294,254 @@ impl FastTlb {
             }
         }
         self.used -= dropped;
-        self.scans += 1;
-        self.flush_ns += start.elapsed().as_nanos() as u64;
+        true
+    }
+}
+
+/// The fast TLB of one CPU: `SETS` sets of four tables, of which compiled
+/// code reads the set of the address space of now (`switch`).
+pub struct FastTlb {
+    sets: Box<[Set; SETS]>,
+    /// The set of the address space of now.
+    active: usize,
+    /// The count of switches, the clock of `Set::used_at`.
+    clock: u64,
+    /// Fills and the flushes of everything, for the counts of the owner.
+    pub fills: u64,
+    pub flushes: u64,
+    /// The drops of the entries that are not global (`drop_local`,
+    /// `drop_space`) on a set that held something.
+    pub local_drops: u64,
+    /// The switches to another address space: to one that kept its set,
+    /// and to one that took the set used longest ago.
+    pub kept: u64,
+    pub taken: u64,
+    /// The searches of the write tables for a page that gets code
+    /// (`drop_writes` on a TLB that holds something), and the time that
+    /// the flushes and those searches took, for the cost of a size.
+    pub scans: u64,
+    pub flush_ns: u64,
+}
+
+impl FastTlb {
+    pub fn new() -> Box<Self> {
+        Box::new(Self {
+            sets: Box::new(std::array::from_fn(|_| Set::new())),
+            active: 0,
+            clock: 0,
+            fills: 0,
+            flushes: 0,
+            local_drops: 0,
+            kept: 0,
+            taken: 0,
+            scans: 0,
+            flush_ns: 0,
+        })
     }
 
-    /// Whether the TLB remembers the places that it filled.
+    #[inline(always)]
+    fn index(va: u64) -> usize {
+        (va >> 12) as usize & (ENTRIES - 1)
+    }
+
+    /// The place of the entry `index` of the table of `level` for reads or
+    /// for writes.
+    #[inline(always)]
+    fn place(level: usize, write: bool, index: usize) -> usize {
+        ((level & 1) * 2 + usize::from(write)) * ENTRIES + index
+    }
+
+    #[inline(always)]
+    fn set(&self) -> &Set {
+        &self.sets[self.active]
+    }
+
+    #[inline(always)]
+    fn set_mut(&mut self) -> &mut Set {
+        &mut self.sets[self.active]
+    }
+
+    /// The table of `level` for reads or for writes of the address space of
+    /// now, as compiled code takes it. A `switch` to another space moves
+    /// it: the owner gives compiled code the tables again after one.
+    pub fn table(&self, level: usize, write: bool) -> *const Entry {
+        let lines = self.set().lines.as_ptr().cast::<Entry>();
+        // In the allocation: a place is less than its length in entries.
+        lines.wrapping_add(Self::place(level, write, 0))
+    }
+
+    /// Serve the address space `space` from now on: from the set that it
+    /// had, with what that set kept, or from the set used longest ago,
+    /// with only its global entries. The owner tells every invalidation to every set, so a kept
+    /// set holds no entry that the TLB of the CPU dropped.
+    pub fn switch(&mut self, space: u16) {
+        if self.set().space == Some(space) {
+            return;
+        }
+        self.clock += 1;
+        let clock = self.clock;
+        self.set_mut().used_at = clock;
+        if let Some(at) = self.sets.iter().position(|set| set.space == Some(space)) {
+            self.active = at;
+            self.kept += 1;
+        } else {
+            let at = (0..SETS)
+                .min_by_key(|&at| (self.sets[at].space.is_some(), self.sets[at].used_at))
+                .unwrap_or(0);
+            // Its global entries hold for every space, and stay.
+            let start = std::time::Instant::now();
+            let set = &mut self.sets[at];
+            if set.drop_local() {
+                self.local_drops += 1;
+                self.flush_ns += start.elapsed().as_nanos() as u64;
+            }
+            set.space = Some(space);
+            self.active = at;
+            self.taken += 1;
+        }
+        self.set_mut().used_at = clock;
+    }
+
+    /// The entry that an access of `bytes` bytes at `va` hits, as the
+    /// inlined lookup finds it: at the place of the page of `va`, with the
+    /// page of the last byte as its tag.
+    pub fn lookup(&self, level: usize, write: bool, va: u64, bytes: u8) -> Option<&Entry> {
+        let entry = self.set().entry(Self::place(level, write, Self::index(va)));
+        let last = va.wrapping_add(u64::from(bytes.max(1)) - 1);
+        (last & !0xfff == entry.tag).then_some(entry)
+    }
+
+    /// Keep the page of `va` for `level` in the set of now: its host page at
+    /// `host`, its watch word at `watch` (0 for a read entry), its physical
+    /// address `phys`, from a mapping of `1 << span` bytes that holds for
+    /// every address space when `global`. The caller checked what H7a asks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill(
+        &mut self,
+        level: usize,
+        write: bool,
+        va: u64,
+        host: usize,
+        watch: usize,
+        phys: u64,
+        span: u8,
+        global: bool,
+    ) {
+        let tag = va & !0xfff;
+        let at = Self::place(level, write, Self::index(va));
+        let set = &mut self.sets[self.active];
+        if set.entry(at).tag == EMPTY {
+            set.used += 1;
+            if let Some(filled) = &mut set.filled {
+                if filled.len() < TRACKED {
+                    filled.push(at as u32);
+                } else {
+                    set.filled = None;
+                }
+            }
+        }
+        *set.entry_mut(at) = Entry {
+            tag,
+            addend: (host as u64).wrapping_sub(tag),
+            watch: watch as u64,
+            phys: phys & !0xfff,
+        };
+        let bit = 1u64 << (at % 64);
+        if global {
+            set.global[at / 64] |= bit;
+        } else {
+            set.global[at / 64] &= !bit;
+        }
+        self.fills += 1;
+        let within = u32::from(span).saturating_sub(12);
+        if within != 0
+            && let Some(large) = &mut set.large
+            && !large
+                .iter()
+                .any(|&(page, bits)| bits == within && (page ^ (va >> 12)) >> within == 0)
+        {
+            if large.len() < LARGE {
+                large.push((va >> 12, within));
+            } else {
+                set.large = None;
+            }
+        }
+    }
+
+    /// Drop every entry of every set.
+    pub fn flush(&mut self) {
+        let start = std::time::Instant::now();
+        let mut flushed = false;
+        for set in self.sets.iter_mut() {
+            flushed |= set.flush();
+        }
+        if flushed {
+            self.flushes += 1;
+            self.flush_ns += start.elapsed().as_nanos() as u64;
+        }
+    }
+
+    /// Drop the entries of the set of now that are not global: its
+    /// address space changed under the same number (card V6). The global
+    /// entries stay, as they stay in the TLB of the CPU.
+    pub fn drop_local(&mut self) {
+        let start = std::time::Instant::now();
+        if self.set_mut().drop_local() {
+            self.local_drops += 1;
+            self.flush_ns += start.elapsed().as_nanos() as u64;
+        }
+    }
+
+    /// Drop the entries of the address space `space` that are not global,
+    /// in the set that holds them if one does.
+    pub fn drop_space(&mut self, space: u16) {
+        let start = std::time::Instant::now();
+        if let Some(set) = self.sets.iter_mut().find(|set| set.space == Some(space))
+            && set.drop_local()
+        {
+            self.local_drops += 1;
+            self.flush_ns += start.elapsed().as_nanos() as u64;
+        }
+    }
+
+    /// Drop what an invalidation of the virtual page number `page` names,
+    /// compared in its `significant` bits, in every set: the entries at
+    /// its place in every table, or everything of a set when an entry of
+    /// it may come from a larger mapping that holds the page.
+    pub fn flush_page(&mut self, page: u64, significant: u64) {
+        for set in self.sets.iter_mut() {
+            set.flush_page(page, significant);
+        }
+    }
+
+    /// Drop the write entries of the physical page that holds `phys` in
+    /// every set: it holds translated code from now on (H11a).
+    pub fn drop_writes(&mut self, phys: u64) {
+        let start = std::time::Instant::now();
+        let page = phys & !0xfff;
+        let mut searched = false;
+        for set in self.sets.iter_mut() {
+            searched |= set.drop_writes(page);
+        }
+        if searched {
+            self.scans += 1;
+            self.flush_ns += start.elapsed().as_nanos() as u64;
+        }
+    }
+
+    /// Whether the set of now remembers the places that it filled.
     #[cfg(test)]
     fn tracking(&self) -> bool {
-        self.filled.is_some()
+        self.set().filled.is_some()
     }
 
-    /// The entries that hold something.
+    /// The entries that hold something, in every set.
     pub fn len(&self) -> usize {
-        self.used
+        self.sets.iter().map(|set| set.used).sum()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.used == 0
+        self.len() == 0
     }
 }
 
@@ -575,7 +713,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_of_address_space_keeps_the_global_entries_only() {
+    fn a_drop_of_a_space_keeps_its_global_entries_only() {
         // Few: the places are remembered. Many: past `TRACKED`, the tables
         // are swept, and the places that stay are remembered again.
         for pages in [6u64, 3 * TRACKED as u64] {
@@ -624,6 +762,63 @@ mod tests {
                 assert!(entries.iter().all(|entry| *entry == NOTHING));
             }
         }
+    }
+
+    #[test]
+    fn a_switch_keeps_the_set_of_each_space_used_last() {
+        let mut tlb = FastTlb::new();
+        tlb.switch(1);
+        tlb.fill(0, false, 0x5000, 0x10_0000, 0, 0x9000, 12, false);
+        tlb.fill(1, false, 0x9000, 0x20_0000, 0, 0xa000, 12, true);
+        let first = tlb.table(0, false);
+        // Another space reads another set, which holds nothing yet.
+        tlb.switch(2);
+        assert_ne!(tlb.table(0, false), first);
+        assert!(tlb.lookup(0, false, 0x5000, 8).is_none());
+        assert!(tlb.lookup(1, false, 0x9000, 8).is_none());
+        tlb.fill(0, false, 0x6000, 0x30_0000, 0, 0xb000, 12, false);
+        tlb.fill(1, false, 0xa000, 0x40_0000, 0, 0xc000, 12, true);
+        tlb.fill(1, true, 0x7000, 0x50_0000, 0x77, 0x9000, 12, false);
+        // Back: the first set, with what it held.
+        tlb.switch(1);
+        assert_eq!(tlb.table(0, false), first);
+        assert!(tlb.lookup(0, false, 0x5000, 8).is_some());
+        assert!(tlb.lookup(1, false, 0x9000, 8).is_some());
+        assert!(tlb.lookup(0, false, 0x6000, 8).is_none());
+        assert_eq!((tlb.kept, tlb.taken), (1, 2));
+        assert_eq!(tlb.len(), 5);
+        // Every invalidation reaches the set of another space too.
+        tlb.drop_writes(0x9abc);
+        tlb.flush_page(6, u64::MAX);
+        assert_eq!(tlb.len(), 3);
+        tlb.drop_space(1);
+        assert_eq!(tlb.len(), 2);
+        tlb.switch(2);
+        assert!(tlb.lookup(1, true, 0x7000, 8).is_none());
+        assert!(tlb.lookup(0, false, 0x6000, 8).is_none());
+        assert!(tlb.lookup(1, false, 0xa000, 8).is_some());
+        tlb.switch(1);
+        assert!(tlb.lookup(0, false, 0x5000, 8).is_none());
+        assert!(tlb.lookup(1, false, 0x9000, 8).is_some());
+        // Past `SETS` spaces the set used longest ago goes to the new one,
+        // with its global entries: here that of space 2.
+        tlb.fill(0, false, 0x5000, 0x10_0000, 0, 0x9000, 12, false);
+        for space in 3..=(SETS as u16 + 1) {
+            tlb.switch(space);
+        }
+        assert_eq!(tlb.taken, SETS as u64 + 1);
+        assert!(tlb.lookup(1, false, 0xa000, 8).is_some());
+        assert!(tlb.lookup(0, false, 0x6000, 8).is_none());
+        tlb.switch(1);
+        assert!(tlb.lookup(0, false, 0x5000, 8).is_some());
+        tlb.switch(2);
+        assert_eq!(tlb.taken, SETS as u64 + 2);
+        assert!(tlb.lookup(1, false, 0xa000, 8).is_none());
+        // A flush empties every set.
+        tlb.flush();
+        assert!(tlb.is_empty());
+        tlb.switch(1);
+        assert!(tlb.lookup(1, false, 0x9000, 8).is_none());
     }
 
     #[test]
