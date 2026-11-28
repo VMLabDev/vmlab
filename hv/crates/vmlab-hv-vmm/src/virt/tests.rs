@@ -428,7 +428,66 @@ fn a_description_that_is_not_a_virt_machine_is_refused_by_name() {
     };
     refused(&|d| d.display = Some(rom.clone()), "no ROM");
     refused(&|d| d.usb_keyboard = true, "usb_keyboard");
-    refused(&|d| d.usb = Some(at(7)), "`usb`");
+    // USB passthrough rides the one xHCI of the tablet, or has it alone,
+    // and the sound card is virtio-snd (#1226).
+    let mut usb = shown.clone();
+    usb.usb = Some(at(7));
+    assert!(crate::validate(&usb).is_ok());
+    let mut alone = good.clone();
+    alone.usb = Some(at(8));
+    alone.usb_keyboard = true;
+    assert!(crate::validate(&alone).is_ok());
+    usb.usb = Some(at(8));
+    let error = crate::validate(&usb).unwrap_err().to_string();
+    assert!(error.contains("one xHCI"), "{error}");
+    let sound = |device| vmlab_hv_proto::machine::Audio {
+        pci: Some(at(9)),
+        device,
+        microphone: false,
+        node_name: "vmlab.l.v".into(),
+        node_description: "v".into(),
+    };
+    let mut snd = good.clone();
+    snd.audio = Some(sound(vmlab_hv_proto::machine::AudioDevice::VirtioSnd));
+    assert!(crate::validate(&snd).is_ok());
+    refused(
+        &|d| d.audio = Some(sound(vmlab_hv_proto::machine::AudioDevice::Hda)),
+        "virtio-snd",
+    );
+    // A CD-ROM is an ATAPI drive on the AHCI function, with or without a
+    // medium; never a virtio-blk disk, and never writable (#1226).
+    let cdrom = |port, path: Option<std::path::PathBuf>| vmlab_hv_proto::machine::Disk {
+        channel: None,
+        unit: None,
+        pci: None,
+        bus: vmlab_hv_proto::machine::DiskBus::Ahci,
+        port: Some(port),
+        cdrom: true,
+        id: format!("cd{port}"),
+        path,
+        format: vmlab_hv_proto::machine::DiskFormat::Raw,
+        read_only: true,
+        vmstate: false,
+    };
+    let mut optical = good.clone();
+    optical.ahci_pci = Some(at(2));
+    optical.disks = vec![cdrom(0, Some(dir.path().join("a.iso"))), cdrom(1, None)];
+    assert!(crate::validate(&optical).is_ok());
+    let refused_disk = |change: &dyn Fn(&mut MachineDescription), word: &str| {
+        let mut desc = optical.clone();
+        change(&mut desc);
+        let error = crate::validate(&desc).unwrap_err().to_string();
+        assert!(error.contains(word), "{error}");
+    };
+    refused_disk(&|d| d.ahci_pci = None, "requires ahci_pci");
+    refused_disk(&|d| d.disks[1].port = Some(0), "unique AHCI port");
+    refused_disk(&|d| d.disks[1].port = Some(6), "unique AHCI port");
+    refused_disk(&|d| d.disks[0].read_only = false, "read-only");
+    refused_disk(&|d| d.disks[0].cdrom = false, "read-only");
+    refused_disk(
+        &|d| d.disks[0].bus = vmlab_hv_proto::machine::DiskBus::Virtio,
+        "virtio-blk",
+    );
     // A TAP NIC and an in-process share are a part of virt (#1227); a
     // share of an external virtiofsd is not.
     let mut attached = good.clone();

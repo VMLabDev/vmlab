@@ -3142,12 +3142,21 @@ setting, and not as a product path. riscv64 stays on QEMU until phase 3b.
   is refused like any other device the machine lacks (#1225). A VM with no
   display device runs headless on its serial console (`vmlab logs`), is
   reached with `vmlab exec` and `vmlab shell`, and its screen and input
-  verbs say the machine has no display. The install CD-ROM is a read-only virtio disk on either hypervisor, and an
-  eject of it is refused by name.
+  verbs say the machine has no display.
+- **CD-ROMs, USB and sound** (#1226). The CD-ROMs are ATAPI drives on the
+  ports of one AHCI function, in the slot QEMU gives the first one's
+  read-only virtio-blk disk; each further CD-ROM keeps its own slot empty, so
+  every later function sits where QEMU puts it. `eject_cdrom()` empties the
+  install CD-ROM, and vmlab-hv's `change_media` puts another medium in a
+  drive; the guest sees each media change. Under QEMU the CD-ROMs stay
+  read-only virtio disks, and an eject there is refused by name. `usb = true`
+  makes the xHCI of the tablet the passthrough controller `usbx`, as on q35.
+  `audio` is a virtio-snd in the slot after the shares, which plays into the
+  host node `vmlab.<lab>.<machine>`; `microphone` adds its capture stream.
 - **Refusals.** vmlab-hv refuses, for an aarch64 VM: a host that is not
   x86_64; `accel = "kvm"`; `qemu_args`; a machine other than `virt`; firmware
   other than UEFI; more than eight vCPUs or less than 64 MiB; a display
-  device other than the virtio-gpu; a `gpu {}` block; `usb = true`; a TPM; `audio`; a `cpu_model`; a NIC model other than
+  device other than the virtio-gpu; a `gpu {}` block; a TPM; a `cpu_model`; a NIC model other than
   virtio-net; `agent_transport = "isa-serial"`; an Apple SMC; and a floppy.
   `accel = "tcg"` is accepted and changes nothing.
 - **Shares and NICs.** A share is virtio-fs served in process, as on an x86

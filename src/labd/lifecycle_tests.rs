@@ -4735,7 +4735,7 @@ async fn an_aarch64_vm_vmlab_hv_refuses_fails_its_start_naming_the_device() {
     let dirs = Dirs::new();
     let (arm, hv) = vm(
         &dirs,
-        r#"vm "arm" { template = "scratch" arch = "aarch64" profile = "linux-modern" disk = 1GiB usb = true tpm = true }"#,
+        r#"vm "arm" { template = "scratch" arch = "aarch64" profile = "linux-modern" disk = 1GiB cpu_model = "cortex-a72" tpm = true }"#,
         on_vmlab_hv(Script::healthy()),
     );
     for existing in [None, Some(HypervisorKind::Qemu)] {
@@ -4753,7 +4753,7 @@ async fn an_aarch64_vm_vmlab_hv_refuses_fails_its_start_naming_the_device() {
     let arm = arm.with_selection_source(SelectionSource::QemuMigration);
     let said = |e: anyhow::Error| {
         let message = format!("{e:#}");
-        for word in ["`usb = true`", "a TPM", "`virt`", "vm \"arm\""] {
+        for word in ["a `cpu_model`", "a TPM", "`virt`", "vm \"arm\""] {
             assert!(message.contains(word), "{word}: {message}");
         }
     };
