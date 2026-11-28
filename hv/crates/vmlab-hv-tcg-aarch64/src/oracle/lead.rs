@@ -258,10 +258,11 @@ impl Lead {
             Self::CortexA53 => translate::CORTEX_A53,
             // `QEMU_NEOVERSE_N1` has the ID values of the leader: the 4K,
             // 16K and 64K granules and 48 bits. The 3d group runs 4K and
-            // 64K.
+            // 64K at 40 bits, as against `cortex-a53`. The 16K granule and
+            // 48 bits are card Y7.
             Self::NeoverseN1 => Profile {
                 granules: &[12, 16],
-                pa_bits: 48,
+                pa_bits: 40,
                 strict: true,
             },
             // `vmlab-v8.0`: the 4K granule only, and 40 bits.
