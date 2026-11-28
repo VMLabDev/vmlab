@@ -38,7 +38,7 @@ for group, march in [("rv64ui", "rv64g"), ("rv64um", "rv64g"), ("rv64uc", "rv64g
         jobs.append(("riscv-tests", group, source, flags))
 for group in ["I", "M", "C", "B"]:
     for source in sorted((arch / "rv64i_m" / group / "src").glob("*.S")):
-        flags = ["-march=rv64gc_zba_zbb_zbs", "-I" + str(arch / "env"), "-I" + str(lockstep / "corpus"),
+        flags = ["-march=rv64gc_zba_zbb_zbs", "-I" + str(arch / "env"), "-I" + str(crate / "corpus/arch"),
                  "-T" + str(lockstep / "corpus/link.ld"), "-DTEST_CASE_1", "-DXLEN=64", "-DFLEN=64"]
         jobs.append(("riscv-arch-test", group, source, flags))
 skipped = []
