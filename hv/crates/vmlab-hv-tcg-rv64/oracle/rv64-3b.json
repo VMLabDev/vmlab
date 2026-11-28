@@ -105,7 +105,7 @@
     },
     "mstatus": {
       "fs_legal_states": "ExtContext_FourState",
-      "vs_legal_states": "ExtContext_FourState"
+      "vs_legal_states": "ExtContext_Off"
     },
     "privileged_isa_version": "Privileged_ISA_1_12"
   },
@@ -330,27 +330,27 @@
   "extensions": {
     "M": {
       "supported": true,
-      "mutable_misa": true
+      "mutable_misa": false
     },
     "A": {
       "supported": true,
-      "mutable_misa": true
+      "mutable_misa": false
     },
     "F": {
       "supported": true,
-      "mutable_misa": true,
+      "mutable_misa": false,
       "fflags_dirty_policy": "Fflags_Dirty_Precise"
     },
     "D": {
       "supported": true,
-      "mutable_misa": true
+      "mutable_misa": false
     },
     "C": {
-      "mutable_misa": true
+      "mutable_misa": false
     },
     "V": {
       "support_level": "Disabled",
-      "mutable_misa": true,
+      "mutable_misa": false,
       "vlen_exp": 7,
       "elen_exp": 6,
       "reserved_behavior": {
@@ -368,11 +368,11 @@
     },
     "B": {
       "supported": true,
-      "mutable_misa": true
+      "mutable_misa": false
     },
     "S": {
       "supported": true,
-      "mutable_misa": true,
+      "mutable_misa": false,
       "interrupts": {
         "software": {
           "supported": true
@@ -387,11 +387,11 @@
     },
     "U": {
       "supported": true,
-      "mutable_misa": true
+      "mutable_misa": false
     },
     "H": {
       "supported": false,
-      "mutable_misa": true,
+      "mutable_misa": false,
       "geilen": 63,
       "hedeleg_zero_writable": true,
       "implicit_vs_pte_access_sets_gstage_d": false,

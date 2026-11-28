@@ -5,7 +5,7 @@
 use vmlab_hv_tcg::{FlatMemory, Memory, SharedMemory};
 use vmlab_hv_tcg_rv64::decode::Mnemonic::{self, *};
 use vmlab_hv_tcg_rv64::oracle::stream::encode;
-use vmlab_hv_tcg_rv64::{Cpu, Exit, Stop};
+use vmlab_hv_tcg_rv64::{Cpu, Exception, Exit, Trap};
 
 const BASE: u64 = 0x8000_0000;
 const DATA: u64 = BASE + 0x2000;
@@ -49,7 +49,11 @@ fn read_u64(memory: &mut impl Memory, address: u64) -> u64 {
 
 /// Run `cpu` to its `ecall`.
 fn run_to_ecall<M: Memory>(cpu: &mut Cpu<M>) {
-    assert_eq!(cpu.run(u64::MAX), Ok(Exit::Stop(Stop::Ecall)));
+    cpu.trap_exits = true;
+    assert_eq!(
+        cpu.run(u64::MAX),
+        Exit::Trap(Trap::new(Exception::MachineCall, 0))
+    );
 }
 
 #[test]
@@ -143,15 +147,20 @@ fn a_misaligned_atomic_is_an_access_fault_at_its_instruction() {
         let mut cpu = Cpu::new(memory(&program));
         cpu.state.pc = BASE;
         cpu.state.x[10] = DATA + 2;
+        cpu.trap_exits = true;
+        let cause = if store {
+            Exception::StoreAccess
+        } else {
+            Exception::LoadAccess
+        };
         assert_eq!(
             cpu.run(u64::MAX),
-            Ok(Exit::Stop(Stop::AccessFault { store })),
+            Exit::Trap(Trap::new(cause, DATA + 2)),
             "{m:?}"
         );
         assert_eq!(cpu.state.pc, BASE + 4, "{m:?}");
         assert_eq!(cpu.state.x[1], 1);
         assert_eq!(cpu.state.instret, 1);
-        assert_eq!(cpu.last_stop_address(), Some(DATA + 2));
     }
 }
 

@@ -160,12 +160,18 @@ extern "C" int vmlab_oracle_csr(Oracle *o, uint16_t id, uint64_t *value, bool se
     try {
         // Snapshot access bypasses dynamic privilege/FS checks. Reject unknown
         // IDs before calling the generated read_CSR fallback, which terminates.
-        static const std::vector<uint16_t> ids = {
-            0x001,0x002,0x003,0x100,0x104,0x105,0x106,0x140,0x141,0x142,
-            0x143,0x144,0x180,0x300,0x301,0x302,0x303,0x304,0x305,0x306,
-            0x340,0x341,0x342,0x343,0x344,0xb00,0xb02
-        };
-        if (std::find(ids.begin(), ids.end(), id) == ids.end())
+        // The set: the FP CSRs, the supervisor and machine CSRs of RV64GC with
+        // S and U (card C4 of phase 3b), the PMP registers of 16 entries, the
+        // machine counters and the HPM events. No read-only CSR: a write of
+        // one has no clause in the model.
+        const bool known =
+            (id >= 0x001 && id <= 0x003) || id == 0x100 || (id >= 0x104 && id <= 0x106) ||
+            id == 0x10a || (id >= 0x140 && id <= 0x144) || id == 0x180 ||
+            (id >= 0x300 && id <= 0x306) || id == 0x30a || id == 0x320 ||
+            (id >= 0x323 && id <= 0x33f) || (id >= 0x340 && id <= 0x344) ||
+            id == 0x3a0 || id == 0x3a2 || (id >= 0x3b0 && id <= 0x3bf) ||
+            id == 0xb00 || (id >= 0xb02 && id <= 0xb1f);
+        if (!known)
             throw std::runtime_error("CSR is outside the adapter's RV64GC comparison set");
         if (set) {
             hart::zresultzIbzCuzK result;
