@@ -300,7 +300,7 @@ fn space(rng: &mut Rng, image: &mut [u8]) -> (Space, Vec<(u64, u64)>) {
         if rng.below(4) == 0 {
             flags |= G;
         }
-        match rng.below(12) {
+        match rng.below(20) {
             0 => flags &= !X,
             1 => flags &= !A,
             // Unmapped: a fetch across into it is a page fault of the
@@ -482,7 +482,15 @@ fn setup(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, body: Body, l
     } else if rng.below(8) == 0 {
         code.word(0x1200_0073);
     }
-    if rng.below(8) == 0 {
+    if rng.below(4) == 0 && rng.below(2) == 0 {
+        // Open: entry 0 gives S and U everything, the others are off.
+        code.constant(t0, (1 << 54) - 1);
+        code.csrw(n::PMPADDR0, t0);
+        code.constant(t0, 0x1f);
+        code.csrw(n::PMPCFG0, t0);
+        code.csrw(n::PMPCFG2, 0);
+        code.word(0x1200_0073);
+    } else if rng.below(6) == 0 {
         for _ in 0..1 + rng.below(4) {
             let entry = rng.below(16) as u16;
             code.constant(t0, pmp_addr(rng));
@@ -530,12 +538,12 @@ fn setup(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, body: Body, l
     // another, or never.
     let timer = rng.below(8);
     let delay = 5 + rng.below(40) as i64;
-    if body.waits || timer < 2 {
+    if body.waits || timer < 1 {
         code.constant(t0, super::MTIMECMP);
         code.csr(2, n::TIME, 0, t1);
         code.op(Mnemonic::Addi, t1, t1, 0, delay);
         code.op(Mnemonic::Sd, 0, t0, t1, 0);
-    } else if timer == 2 {
+    } else if timer < 6 {
         code.constant(t0, super::MTIMECMP);
         code.op(Mnemonic::Addi, t1, 0, 0, -1);
         code.op(Mnemonic::Sd, 0, t0, t1, 0);
@@ -546,7 +554,7 @@ fn setup(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, body: Body, l
             let pick = rng.below(16);
             (pick & 1) << 1 | (pick & 2) << 2 | (pick & 4) << 7 | (pick & 8) << 8 | 0xa0a
         };
-        let level = rng.below(2) << 31;
+        let level = u64::from(rng.below(3) == 0) << 31;
         code.constant(t0, super::SIG + 4);
         code.constant(t1, level | mask);
         code.op(Mnemonic::Sw, 0, t0, t1, 0);
@@ -587,12 +595,22 @@ fn safe_value(rng: &mut Rng, csr: u16, space: &Space, next: u64, body: u64) -> O
 fn body(code: &mut Code, rng: &mut Rng, space: &Space, next: u64, length: u64) -> bool {
     let start = code.here();
     let mut waits = false;
-    for _ in 0..length {
+    for i in 0..length {
         let t = 1 + rng.below(31) as u8;
-        match rng.below(24) {
+        // The first instruction is one of the forms of the group, each as
+        // often: most bodies end at their first trap.
+        let pick = if i == 0 {
+            rng.pick(&[0u64, 1, 2, 3, 4, 5, 8, 9, 10, 11, 13, 16, 18])
+        } else {
+            rng.below(24)
+        };
+        let funct3 = match pick {
+            0..=5 => [1u32, 2, 3, 5, 6, 7][pick as usize],
+            _ => rng.pick(&[1u32, 2, 3, 5, 6, 7]),
+        };
+        match if i == 0 && pick <= 5 { 0 } else { pick } {
             0..=7 => {
                 let csr = rng.pick(BODY_CSRS);
-                let funct3 = rng.pick(&[1u32, 2, 3, 5, 6, 7]);
                 let rd = rng.below(32) as u8;
                 if csr == n::MTVEC || csr == n::MIE {
                     // Read only: a write of `mtvec` would break the chain,
@@ -757,7 +775,7 @@ pub fn stream(seed: u64, items: usize) -> Stream {
     for body in &mut bodies {
         let page = ((body.va - BASE - CODE) / 0x1000) as usize;
         let user = space.user_code[page.min(CODE_PAGES as usize - 1)];
-        body.mode = match (rng.below(10), user) {
+        body.mode = match (rng.below(16), user) {
             (0, _) => 3,
             (1, true) => 1,
             (1, false) => 0,
