@@ -1,7 +1,7 @@
 //! The machine state of the `virt` machine in a snapshot (phase 3d, F6 and
 //! D13): each emulated CPU with its system registers and its generic
 //! timers, which CPUs are on, the system counter, and the devices that are
-//! no PCI function: the GICv2, the PL011, the PL031, the GED, fw_cfg, the
+//! no PCI function: the GICv2 or the GICv3, the PL011, the PL031, the GED, fw_cfg, the
 //! flash bank of the variables and the host bridge. The virtio functions,
 //! the BARs of the PCI root and RAM go through the common path of
 //! `snapshot.rs`.
@@ -186,7 +186,7 @@ impl Virt {
     /// a restore.
     fn devices(&self) -> Vec<&parking_lot::Mutex<dyn Snapshot>> {
         let mut devices: Vec<&parking_lot::Mutex<dyn Snapshot>> = vec![
-            &*self.gic,
+            self.gic.snapshot(),
             &*self.uart,
             &*self.rtc,
             &*self.ged,

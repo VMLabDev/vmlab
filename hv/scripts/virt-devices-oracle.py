@@ -961,6 +961,180 @@ def observe_gicv2m(q):
     q.read(GICD + 0x30C)
 
 
+# ---- GICv3 (phase-aarch64-v8x DESIGN.md V10) ------------------------------
+
+GICR = 0x080A_0000
+# The SGI and PPI frame of a redistributor follows its control frame.
+SGI = 0x1_0000
+GICR_STRIDE = 0x2_0000
+
+
+def gicv3_state(q, cpu=0):
+    """What the distributor and one redistributor show of one moment."""
+    rd = GICR + cpu * GICR_STRIDE
+    for offset in (0x200, 0x204, 0x300, 0x304):
+        q.read(GICD + offset)
+    for offset in (0x200, 0x300):
+        q.read(rd + SGI + offset)
+
+
+def observe_gicv3(q):
+    q.note("distributor reset values")
+    for offset in (0x000, 0x004, 0x008, 0x00C, 0x010, 0x040, 0x048, 0x050, 0x058,
+                   0x080, 0x084, 0x0A4, 0x100, 0x104, 0x180, 0x184, 0x200, 0x204, 0x280,
+                   0x284, 0x300, 0x304, 0x380, 0x384, 0x400, 0x404, 0x420, 0x800, 0x820,
+                   0xC00, 0xC04, 0xC08, 0xD00, 0xD04, 0xE00, 0xE08, 0xF00, 0xF10, 0xF20,
+                   0x6000, 0x6100, 0x6104, 0x6108, 0x610C, 0x6FF8, 0xC000):
+        q.read(GICD + offset)
+    for offset in range(0xFFD0, 0x10000, 4):
+        q.read(GICD + offset)
+    q.read(GICD + 0x420, 1)
+    q.read(GICD + 0x6100, 1)
+
+    q.note("redistributor reset values, both CPUs")
+    for cpu in (0, 1):
+        rd = GICR + cpu * GICR_STRIDE
+        for offset in (0x000, 0x004, 0x008, 0x00C, 0x010, 0x014, 0x070, 0x074, 0x078,
+                       0x07C, 0x0A0, 0x0B0):
+            q.read(rd + offset)
+        for offset in range(0xFFD0, 0x10000, 4):
+            q.read(rd + offset)
+        for offset in (0x080, 0x100, 0x180, 0x200, 0x280, 0x300, 0x380, 0x400, 0x41C,
+                       0xC00, 0xC04, 0xD00, 0xE00, 0x084, 0x104, 0x420):
+            q.read(rd + SGI + offset)
+        q.read(rd + 0x008, 1)
+        q.read(rd + 0x00B, 1)
+
+    q.note("distributor write masks")
+    for value in (0xFFFFFFFF, 0x12, 0x10, 0):
+        q.write(GICD + 0x000, value)
+        q.read(GICD + 0x000)
+    for offset in (0x100, 0x104, 0x124, 0x300, 0x304):
+        q.write(GICD + offset, 0xFFFFFFFF)
+        q.read(GICD + offset)
+        q.read(GICD + offset + 0x80)
+    for offset in (0x180, 0x184, 0x1A4, 0x380, 0x384):
+        q.write(GICD + offset, 0xFFFFFFFF)
+        q.read(GICD + offset)
+    for offset in (0x004, 0x008, 0x080, 0x084, 0x400, 0x41C, 0x420, 0x800, 0x820, 0xC00,
+                   0xC04, 0xC08, 0xD00, 0xD04, 0xE00, 0xE08, 0xF00):
+        q.write(GICD + offset, 0xFFFFFFFF)
+        q.read(GICD + offset)
+    for offset in (0x080, 0x084, 0x400, 0x420, 0xC08, 0xD04, 0xE08):
+        q.write(GICD + offset, 0)
+        q.read(GICD + offset)
+    q.write(GICD + 0x421, 0x5A, 1)
+    q.read(GICD + 0x420)
+    q.write(GICD + 0x420, 0)
+    q.note("IROUTER: the affinity, the routing mode, and the halves")
+    for value in (0xFFFFFFFF, 0xFFFFFFFF_FFFFFFFF, 1, 0x8000_0000, 0x100, 0x1_0000, 0):
+        q.write(GICD + 0x6100, value & 0xFFFFFFFF)
+        if value >> 32:
+            q.write(GICD + 0x6104, value >> 32)
+        q.read(GICD + 0x6100)
+        q.read(GICD + 0x6104)
+    q.write(GICD + 0x6000, 0xFFFFFFFF)
+    q.read(GICD + 0x6000)
+    q.write(GICD + 0x6108, 1)
+    q.read(GICD + 0x6108)
+    q.write(GICD + 0x6108, 0)
+
+    q.note("redistributor write masks, CPU 1")
+    rd = GICR + GICR_STRIDE
+    for value in (0xFFFFFFFF, 0x2, 0):
+        q.write(rd + 0x014, value)
+        q.read(rd + 0x014)
+    for offset in (0x000, 0x070, 0x074, 0x078, 0x07C):
+        q.write(rd + offset, 0xFFFFFFFF)
+        q.read(rd + offset)
+        q.write(rd + offset, 0)
+        q.read(rd + offset)
+    for offset in (0x100, 0x300):
+        q.write(rd + SGI + offset, 0xFFFFFFFF)
+        q.read(rd + SGI + offset)
+        q.write(rd + SGI + offset + 0x80, 0xFFFFFFFF)
+        q.read(rd + SGI + offset)
+    for offset in (0x080, 0x400, 0x41C, 0xC00, 0xC04, 0xD00, 0xE00):
+        q.write(rd + SGI + offset, 0xFFFFFFFF)
+        q.read(rd + SGI + offset)
+        q.write(rd + SGI + offset, 0)
+        q.read(rd + SGI + offset)
+    q.write(rd + SGI + 0x200, 0xFFFFFFFF)
+    q.read(rd + SGI + 0x200)
+    q.write(rd + SGI + 0x280, 0xFFFFFFFF)
+    q.read(rd + SGI + 0x200)
+    q.read(GICR + SGI + 0x200)
+
+    q.note("SPI 5: pending by the line and by a write, level and edge")
+    q.write(GICD + 0x000, 0x13)
+    q.line(5, True)
+    gicv3_state(q)
+    q.write(GICD + 0x104, 1 << 5)
+    gicv3_state(q)
+    q.line(5, False)
+    gicv3_state(q)
+    q.write(GICD + 0x204, 1 << 5)
+    gicv3_state(q)
+    q.write(GICD + 0x284, 1 << 5)
+    gicv3_state(q)
+    q.write(GICD + 0xC04, 2 << 10)
+    q.read(GICD + 0xC04)
+    q.line(5, True)
+    q.line(5, False)
+    gicv3_state(q)
+    q.write(GICD + 0x284, 1 << 5)
+    gicv3_state(q)
+    q.write(GICD + 0xC04, 0)
+    q.write(GICD + 0x184, 1 << 5)
+
+    q.note("SETSPI and CLRSPI")
+    for intid in (37, 38, 31, 32, 288, 1020):
+        q.write(GICD + 0x040, intid)
+        gicv3_state(q)
+    q.write(GICD + 0x048, 37)
+    q.write(GICD + 0x048, 38)
+    gicv3_state(q)
+    q.write(GICD + 0xC04, 2 << 12)
+    q.write(GICD + 0x040, 38)
+    gicv3_state(q)
+    q.write(GICD + 0x048, 38)
+    gicv3_state(q)
+    q.write(GICD + 0xC04, 0)
+
+    q.note("a PPI of each CPU, and the private registers")
+    for cpu, line in ((0, PPI_BASE + 27), (1, PPI_BASE + 32 + 30)):
+        q.line(line, True)
+        gicv3_state(q, cpu)
+        q.read(GICR + (1 - cpu) * GICR_STRIDE + SGI + 0x200)
+        q.line(line, False)
+        gicv3_state(q, cpu)
+    q.write(GICR + SGI + 0x200, 1 << 3)
+    q.read(GICR + SGI + 0x200)
+    q.read(GICD + 0x200)
+    q.write(GICR + SGI + 0x280, 1 << 3)
+    q.read(GICR + SGI + 0x200)
+
+    q.note("waking a redistributor")
+    for cpu in (0, 1):
+        rd = GICR + cpu * GICR_STRIDE
+        q.write(rd + 0x014, 0)
+        q.read(rd + 0x014)
+        q.write(rd + 0x014, 2)
+        q.read(rd + 0x014)
+        q.write(rd + 0x014, 0)
+        q.read(rd + 0x014)
+
+
+def observe_gicv3_typer(q):
+    q.note("the redistributor of each of 17 CPUs: GICR_TYPER")
+    for cpu in range(17):
+        rd = GICR + cpu * GICR_STRIDE
+        q.read(rd + 0x008)
+        q.read(rd + 0x00C)
+    q.read(GICR + 17 * GICR_STRIDE + 0x008)
+    q.read(GICD + 0x004)
+
+
 RUNS = (
     ("pl011", observe_pl011, "in"),
     ("pl031", observe_pl031, "in"),
@@ -969,15 +1143,39 @@ RUNS = (
     ("gicv2m", observe_gicv2m, "out"),
 )
 
+# The runs of the GICv3 file (`--gicv3`): `virt,gic-version=3,its=off` with
+# the CPU count of the run.
+GICV3_RUNS = (
+    ("gicv3", observe_gicv3, "out", 2),
+    ("gicv3-17", observe_gicv3_typer, "out", 17),
+)
 
-def run(args, name, observe, intercept):
+
+def gic_path(qmp):
+    """The QOM path of the interrupt controller: its index among the
+    unattached devices moves with the CPU count."""
+    for index in range(64):
+        path = f"/machine/unattached/device[{index}]"
+        try:
+            kind = qmp.command("qom-get", path=path, property="type")
+        except RuntimeError:
+            continue
+        if kind.startswith("arm-gic"):
+            return path
+    raise RuntimeError("no interrupt controller among the unattached devices")
+
+
+def run(args, name, observe, intercept, gicv3=None):
+    global GIC_PATH
     with tempfile.TemporaryDirectory(prefix="virt-oracle-") as directory:
         directory = Path(directory)
         flash = directory / "flash"
         with open(flash, "wb") as file:
             file.truncate(64 << 20)
         argv = [
-            args.qemu, "-machine", "virt,accel=qtest", "-cpu", "cortex-a53", "-smp", "1",
+            args.qemu, "-machine",
+            "virt,accel=qtest" + (",gic-version=3,its=off" if gicv3 else ""),
+            "-cpu", "max" if gicv3 else "cortex-a53", "-smp", str(gicv3 or 1),
             "-m", "64", "-display", "none", "-nodefaults", "-no-shutdown",
             # The GED is there when the machine has firmware.
             "-drive", f"if=pflash,format=raw,file={flash},readonly=on",
@@ -993,6 +1191,7 @@ def run(args, name, observe, intercept):
             qmp = Qmp(connect(directory / "qmp", process))
             serial = connect(directory / "serial", process)
             recorder = Recorder(connect(directory / "qtest", process), serial, qmp)
+            GIC_PATH = gic_path(qmp)
             if intercept == "in":
                 recorder.raw(f"irq_intercept_in {GIC_PATH}")
             else:
@@ -1020,6 +1219,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--qemu", default="qemu-system-aarch64")
+    parser.add_argument("--gicv3", action="store_true",
+                        help="record the GICv3 runs (V10) in place of the 3d ones")
     parser.add_argument("only", nargs="*", help="the runs to make (default: all)")
     args = parser.parse_args()
 
@@ -1032,8 +1233,9 @@ def main():
     try:
         result["qemu_version"] = subprocess.check_output(
             [args.qemu, "--version"], text=True).strip()
-        result["runs"] = [run(args, name, observe, intercept)
-                          for name, observe, intercept in RUNS
+        runs = GICV3_RUNS if args.gicv3 else [(*row, None) for row in RUNS]
+        result["runs"] = [run(args, name, observe, intercept, cpus)
+                          for name, observe, intercept, cpus in runs
                           if not args.only or name in args.only]
         failed = [run["configuration"] for run in result["runs"] if "error" in run]
         if failed:

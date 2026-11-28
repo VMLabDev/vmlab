@@ -20,6 +20,11 @@ follows its specification and QEMU's does not.
     python3 scripts/a64-kvm-unit-tests.py --work target/kvm-unit-tests \\
         --vmlab-hv ../target/release/vmlab-hv
 
+With `--gicv3` both sides have a GICv3 without an ITS (phase-aarch64-v8x
+DESIGN.md V12): QEMU's `gic-version=3,its=off` and a machine description
+with `"gic": "v3"`, and the tests are the `gicv3` variants of `gic`, the
+timer and PSCI. `--max-smp` is the most CPUs of a test (4 by default).
+
 The build needs `aarch64-linux-gnu-gcc`, or clang with ld.lld and the LLVM
 binutils, which are then wrapped under the names of the GNU cross tools.
 """
@@ -47,6 +52,8 @@ REVISION = "32f8ad451c5e9c652b1bbb72a8fadca64dab9dc8"
 ENVIRONMENT = "ERRATA_6c7a5dce22b3=y\n"
 # The tests of card C10: selftest, gic (the GICv2 of `virt`), timer, psci.
 SELECTED = re.compile(r"^(selftest-.*|gicv2-.*|timer|psci)$")
+# The tests of V12 on a GICv3 without an ITS.
+SELECTED_GICV3 = re.compile(r"^(gicv3-.*|timer|psci)$")
 MAX_SMP = 4
 RESULT = re.compile(r"^(PASS|FAIL|SKIP|XFAIL|XPASS|SUMMARY|EXIT: STATUS)\b")
 # The tools of the GNU cross toolchain, and what LLVM calls them.
@@ -171,7 +178,7 @@ class Test:
         self.timeout = int(re.sub(r"\D", "", section.get("timeout", "90")) or 90)
 
 
-def tests(source: Path, only: list[str]) -> list[Test]:
+def tests(source: Path, only: list[str], gicv3: bool) -> list[Test]:
     parser = configparser.ConfigParser(interpolation=None, strict=False)
     parser.read(source / "arm" / "unittests.cfg")
     found = []
@@ -179,7 +186,8 @@ def tests(source: Path, only: list[str]) -> list[Test]:
         section = parser[name]
         if section.get("arch", "arm64") != "arm64":
             continue
-        if (name in only) if only else SELECTED.match(name):
+        selected = SELECTED_GICV3 if gicv3 else SELECTED
+        if (name in only) if only else selected.match(name):
             found.append(Test(name, section))
     return found
 
@@ -214,8 +222,18 @@ def only_better(qemu: list[str], ours: list[str]) -> bool:
     )
 
 
-def on_qemu(qemu: str, source: Path, test: Test, timeout: int, environment: Path) -> str:
-    machine = "virt" + (f",{test.machine}" if test.machine else "")
+def gic_version_3(test: Test, gicv3: bool) -> bool:
+    return gicv3 or "gic-version=3" in test.machine
+
+
+def on_qemu(
+    qemu: str, source: Path, test: Test, timeout: int, environment: Path, gicv3: bool
+) -> str:
+    options = [option for option in test.machine.split(",") if option]
+    if gic_version_3(test, gicv3):
+        options = [o for o in options if not o.startswith("gic-version=")]
+        options += ["gic-version=3", "its=off"]
+    machine = ",".join(["virt", *options])
     argv = [
         qemu, "-nodefaults", "-machine", machine, "-cpu", "cortex-a53", "-accel", "tcg",
         "-display", "none", "-monitor", "none", "-serial", "stdio",
@@ -231,7 +249,13 @@ def on_qemu(qemu: str, source: Path, test: Test, timeout: int, environment: Path
 
 
 def on_vmlab_hv(
-    binary: Path, source: Path, test: Test, timeout: int, scratch: Path, environment: Path
+    binary: Path,
+    source: Path,
+    test: Test,
+    timeout: int,
+    scratch: Path,
+    environment: Path,
+    gicv3: bool,
 ) -> str:
     scratch = checked_dir(scratch)
     if scratch.exists():
@@ -247,6 +271,8 @@ def on_vmlab_hv(
         },
         "disks": [], "nics": [], "ports": [], "serial_log": str(serial),
     }  # fmt: skip
+    if gic_version_3(test, gicv3):
+        description["gic"] = "v3"
     machine = scratch / "machine.json"
     machine.write_text(json.dumps(description))
     argv = [str(binary), "--machine", str(machine), "--control", str(scratch / "c.sock")]
@@ -275,19 +301,23 @@ def on_vmlab_hv(
 
 
 def main() -> int:
+    global MAX_SMP
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--work", type=Path, required=True, help="where the tests are built")
     parser.add_argument("--vmlab-hv", type=Path, required=True, help="the vmlab-hv binary")
     parser.add_argument("--qemu", default="qemu-system-aarch64")
     parser.add_argument("--revision", default=REVISION)
     parser.add_argument("--timeout", type=int, default=120, help="seconds for one run")
+    parser.add_argument("--gicv3", action="store_true", help="a GICv3 without an ITS (V12)")
+    parser.add_argument("--max-smp", type=int, default=MAX_SMP, help="the most CPUs of a test")
     parser.add_argument("only", nargs="*", help="the tests to run (default: those of card C10)")
     arguments = parser.parse_args()
+    MAX_SMP = arguments.max_smp
     work = checked_dir(arguments.work)
     work.mkdir(parents=True, exist_ok=True)
     source, commit = build(work, arguments.revision)
     print(f"kvm-unit-tests at {commit}")
-    selected = tests(source, arguments.only)
+    selected = tests(source, arguments.only, arguments.gicv3)
     if not selected:
         raise SystemExit("no test selected")
     environment = work / "environment"
@@ -297,10 +327,18 @@ def main() -> int:
     for test in selected:
         timeout = max(arguments.timeout, test.timeout)
         started = time.time()
-        qemu = results(on_qemu(arguments.qemu, source, test, timeout, environment))
+        qemu = results(
+            on_qemu(arguments.qemu, source, test, timeout, environment, arguments.gicv3)
+        )
         between = time.time()
         ours_output = on_vmlab_hv(
-            arguments.vmlab_hv, source, test, timeout, work / "run", environment
+            arguments.vmlab_hv,
+            source,
+            test,
+            timeout,
+            work / "run",
+            environment,
+            arguments.gicv3,
         )
         ours = results(ours_output)
         same = qemu == ours and bool(qemu)
