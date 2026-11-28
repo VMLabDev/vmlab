@@ -395,14 +395,15 @@ Shared virglrenderer patches (patches/virglrenderer/)
   e2e/Dockerfile. virglrenderer is MIT-licensed; the hypervisor bundle
   includes its COPYING text and a BUILDINFO identifying the applied patches.
 
-hv/crates/vmlab-hv-tcg-aarch64/src/generated/decode.rs, src/generated/sysreg.rs
-and tests/vectors.txt
+hv/crates/vmlab-hv-tcg-aarch64/src/generated/decode.rs, src/generated/sysreg.rs,
+tests/vectors.txt, tests/vectors-v8x.txt and tests/outside.txt
   Generated from the AArch64 TableGen records of the LLVM Project
   (llvm/lib/Target/AArch64/*.td and the files they include) at llvmorg-23.1.4,
   commit 7a941dfb2877a0b8cf30323fefa85ad019e0b0f5: the encodings, fields,
   format classes and names of the instruction records, and the system
-  register and system operation tables. tests/vectors.txt holds the record
-  names that llvm-mc of the same commit prints. Made by
+  register and system operation tables. tests/vectors.txt and
+  tests/vectors-v8x.txt hold the record names that llvm-mc of the same commit
+  prints, and tests/outside.txt the records that no selected set reaches. Made by
   hv/crates/vmlab-hv-tcg-a64gen from the pins in
   hv/toolchain/llvm/. Apache-2.0 WITH LLVM-exception.
 

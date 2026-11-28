@@ -97,8 +97,9 @@ why = "As MSRpstateImm0_15, for the PStateImm0_1 table: LLVM's DecodeSystemPStat
 
 [[constraint]]
 format = "PstateWriteSimple"
+records = ["MSRpstatesvcrImm1"]
 require = "crate::fields::svcr_is_known(pstatefield)"
-why = "The operand is an entry of the SVCR table. LLVM's DecodeSVCROp refuses the other values and does not ask for the feature of the entry (SME), so neither does this. The system card (C6) decides what the CPU of the 3d set does with the record."
+why = "The operand is an entry of the SVCR table. LLVM's DecodeSVCROp refuses the other values and does not ask for the feature of the entry (SME), so neither does this. The system card (C6) decides what the CPU of the 3d set does with the record. The other records of the class (CFINV, XAFLAG, AXFLAG) have no operand."
 
 [[constraint]]
 format = "BasePrefetchRO"
