@@ -83,6 +83,10 @@ impl PowerManager {
             self.deadline = None;
             self.registers[(WDOG / 4) as usize] = 0;
             let halt = self.registers[(RSTS / 4) as usize] & HALT == HALT;
+            log::info!(
+                "raspi pm: the watchdog ran out: {}",
+                if halt { "power-off" } else { "reset" }
+            );
             self.action = Some(if halt {
                 Action::PowerOff
             } else {
@@ -98,6 +102,7 @@ impl PowerManager {
             return;
         }
         let ticks = u64::from(self.registers[(WDOG / 4) as usize] & WDOG_TIME);
+        log::debug!("raspi pm: the watchdog runs out in {ticks} ticks");
         self.deadline = Some(self.clock.now_ns() + ticks * 1_000_000_000 / TICKS_PER_SECOND);
         self.tick();
     }
