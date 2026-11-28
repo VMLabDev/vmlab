@@ -330,11 +330,11 @@ impl Mnemonic {
     /// system instructions, M, Zba, Zbb, Zbs, and the loads and stores of
     /// the flat address space.
     pub fn is_integer(self) -> bool {
-        use Mnemonic::*;
         !matches!(
             self.format(),
             Format::Csr | Format::Atomic | Format::System | Format::R4
         ) && !self.is_fp()
+            && self != Mnemonic::SfenceVma
     }
 
     /// An instruction of F or D.
