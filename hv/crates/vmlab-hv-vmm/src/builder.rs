@@ -480,6 +480,9 @@ fn validate_legacy_features(desc: &MachineDescription) -> Result<(), VmmError> {
             if nic.model == NicModel::Virtio {
                 return invalid("pc NICs are e1000 or pcnet; virtio-net is a q35 device");
             }
+            if nic.model == NicModel::Genet {
+                return invalid("pc NICs are e1000 or pcnet; GENET is the Raspberry Pi's NIC");
+            }
             if !matches!(
                 nic.attachment,
                 vmlab_hv_proto::machine::NicAttachment::Stream { .. }
@@ -1840,7 +1843,7 @@ pub(crate) fn machine_digest(desc: &MachineDescription) -> [u8; 32] {
 type SharedFunction = Arc<Mutex<dyn vmlab_hv_devices::PciDevice>>;
 type SharedSnapshot = Arc<Mutex<dyn vmlab_hv_devices::PciSnapshot>>;
 /// `aa:bb:cc:dd:ee:ff` as six bytes.
-fn parse_nic_mac(text: &str) -> Result<[u8; 6], VmmError> {
+pub(crate) fn parse_nic_mac(text: &str) -> Result<[u8; 6], VmmError> {
     let parts: Vec<u8> = text
         .split(':')
         .map(|part| u8::from_str_radix(part, 16))

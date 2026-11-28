@@ -339,6 +339,9 @@ fn the_map_says_which_devices_the_machine_has() {
     // The EMMC2 is there (RC2); the DWC2 comes with a later card; RAM is
     // no device.
     assert!(super::models(map::EMMC2 + 0x24));
+    // GENET (RC6), its MDIO controller at 0xe14 and its DMA rings too.
+    assert!(super::models(map::GENET + 0xe14));
+    assert!(super::models(map::GENET + 0x4c00));
     assert!(!super::models(0xfe98_0000));
     assert!(!super::models(0x1000));
 }
@@ -449,4 +452,77 @@ fn a_shared_line_is_high_while_any_input_is() {
     assert!(output.0.load(Ordering::SeqCst));
     inputs[1].set_level(false);
     assert!(!output.0.load(Ordering::SeqCst));
+}
+
+#[test]
+fn the_genet_is_there_without_a_nic_and_reports_version_5() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::new();
+    // SYS_REV_CTRL: GENET 5.0, EPHY 0.
+    program.load(5, map::GENET);
+    program.expect(5, 0x0600_0000);
+    // UMAC_MAC0 holds the station of the board: the OUI of Raspberry Pi.
+    program.load(5, map::GENET + 0x80c);
+    program.expect(5, 0xdca6_327a);
+    // An MDIO read of the PHY's first identifier word is done at once.
+    program.store(map::GENET + 0xe14, (1 << 29) | (1 << 27) | (1 << 21) | (2 << 16));
+    program.load(5, map::GENET + 0xe14);
+    program.expect(5, (1 << 27) | (1 << 21) | (2 << 16) | 0x766d);
+    program.print("genet\n");
+    let desc = description(dir.path(), 1, 1024, &program.finish());
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "genet\n");
+    assert_eq!(reason, OFF);
+}
+
+#[test]
+fn the_nic_of_a_pi_4b_is_one_genet_on_the_stream_attachment() {
+    use vmlab_hv_proto::machine::{Nic, NicAttachment, NicModel, PciAddress};
+    let dir = tempfile::tempdir().unwrap();
+    let words = Program::new().finish();
+    let refused = |desc: &MachineDescription| {
+        crate::build(desc, &NoDevices, true)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    };
+    let nic = Nic {
+        model: NicModel::Genet,
+        rom: None,
+        pci: None,
+        mac: "dc:a6:32:00:00:02".into(),
+        mtu: None,
+        attachment: NicAttachment::Stream {
+            socket: dir.path().join("switch.sock"),
+        },
+    };
+    let mut desc = description(dir.path(), 1, 1024, &words);
+    desc.nics = vec![nic.clone()];
+    assert_eq!(refused(&desc), "", "one GENET on a stream is a Pi 4B's NIC");
+    desc.nics = vec![nic.clone(), nic.clone()];
+    assert!(refused(&desc).contains("one NIC"), "{}", refused(&desc));
+    desc.nics = vec![Nic {
+        model: NicModel::E1000,
+        ..nic.clone()
+    }];
+    assert!(refused(&desc).contains("is its GENET"), "{}", refused(&desc));
+    desc.nics = vec![Nic {
+        pci: Some(PciAddress {
+            bus: 0,
+            device: 3,
+            function: 0,
+        }),
+        ..nic.clone()
+    }];
+    assert!(refused(&desc).contains("no PCI address"), "{}", refused(&desc));
+    desc.nics = vec![Nic {
+        attachment: NicAttachment::Tap { queue_pairs: 1 },
+        ..nic.clone()
+    }];
+    assert!(refused(&desc).contains("stream attachment"), "{}", refused(&desc));
+    desc.nics = vec![Nic {
+        mac: "not a mac".into(),
+        ..nic.clone()
+    }];
+    assert!(!refused(&desc).is_empty());
 }
