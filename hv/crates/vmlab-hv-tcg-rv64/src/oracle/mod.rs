@@ -481,7 +481,8 @@ pub fn executed(stream: &stream::Stream, cap: u64) -> Result<Executed, String> {
     while cpu.cpu.state.pc != stream.end || cpu.cpu.waiting {
         if result.steps == cap {
             return Err(format!(
-                "the stream does not reach its end in {cap} instructions"
+                "the stream does not reach its end in {cap} instructions\n  {}",
+                context(stream, cap)
             ));
         }
         // The rounding mode of an FP instruction, read before it runs, from
