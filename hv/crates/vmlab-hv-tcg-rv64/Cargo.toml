@@ -14,6 +14,10 @@ sail = ["vmlab-hv-lockstep/sail"]
 [dependencies]
 vmlab-hv-tcg-ir = { path = "../vmlab-hv-tcg-ir" }
 vmlab-hv-lockstep = { path = "../vmlab-hv-lockstep" }
+# The memory seam (`Memory`, `FlatMemory`, the code stamps) that the core
+# runs over, as the 3d core does (E3c).
+vmlab-hv-tcg = { path = "../vmlab-hv-tcg" }
+parking_lot.workspace = true
 
 [dev-dependencies]
 # The 3a interpreter of the Sail model: the oracle of the decoder (G2b) and

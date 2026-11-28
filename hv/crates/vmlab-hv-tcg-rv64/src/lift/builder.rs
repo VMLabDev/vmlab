@@ -1,0 +1,284 @@
+//! The builder that the lifters share (DESIGN.md G3): the integer registers
+//! of one block as scalars of a `native::Graph`, and its exits.
+//!
+//! Sources read: none. This file holds no instruction semantics.
+
+use crate::state::REGISTER_FILE;
+use vmlab_hv_tcg_ir::native::block::{BlockOf, Event, ExitId, ExitScalars};
+use vmlab_hv_tcg_ir::native::regfile::Writeback;
+use vmlab_hv_tcg_ir::native::{Binary, ScalarId, ScalarType, Unary};
+
+const B64: ScalarType = ScalarType::Bits(64);
+
+/// Why a block leaves to the loop instead of to the next PC: what the core
+/// of C1 does not run in the graph (G3d).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    Ecall,
+    Ebreak,
+    /// An encoding outside G2 (G3e), with its bits: 16 or 32 of them.
+    Illegal(u32),
+    /// An instruction of G2 that this core does not run yet (a CSR access,
+    /// `mret`, `sret`, `wfi`, `sfence.vma`, an atomic or an FP
+    /// instruction), with its bits.
+    Unsupported(u32),
+    /// A load or a store that the memory refused, with the address that the
+    /// exit carries.
+    AccessFault { store: bool },
+}
+
+/// Where a block goes when it leaves through an exit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// The next PC.
+    Pc(ScalarId),
+    /// The instruction at `pc` is not run, and the loop stops there. A
+    /// fault carries the address in `address`.
+    Stop {
+        pc: u64,
+        stop: Stop,
+        address: Option<ScalarId>,
+    },
+}
+
+/// The exit payload of a riscv64 block (3d R8): the registers that it writes
+/// back, where it goes, and how many of its instructions are complete.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RvExit {
+    pub writeback: Writeback,
+    pub next: Next,
+    pub completed: u32,
+}
+
+impl ExitScalars for RvExit {
+    fn for_each_scalar(&mut self, visit: &mut dyn FnMut(&mut ScalarId)) {
+        self.writeback.for_each_scalar(visit);
+        match &mut self.next {
+            Next::Pc(scalar) => visit(scalar),
+            Next::Stop { address, .. } => {
+                if let Some(address) = address {
+                    visit(address);
+                }
+            }
+        }
+    }
+}
+
+pub struct Builder {
+    pub block: BlockOf<RvExit>,
+    /// The value of each register now. `None`: not read and not written.
+    current: [Option<ScalarId>; 32],
+    written: [bool; 32],
+    /// The address of the instruction that is being lifted.
+    pub pc: u64,
+    /// Its length in bytes.
+    pub len: u8,
+    /// The instructions before it that are complete.
+    pub completed: u32,
+    /// Set when the instruction ends the block.
+    pub ended: bool,
+    effects: usize,
+}
+
+impl Builder {
+    pub fn new(entry: u64) -> Self {
+        Self {
+            block: BlockOf::default(),
+            current: [None; 32],
+            written: [false; 32],
+            pc: entry,
+            len: 4,
+            completed: 0,
+            ended: false,
+            effects: 0,
+        }
+    }
+
+    /// The value of `xn`. `x0` is the constant zero (G3b).
+    pub fn x(&mut self, n: u8) -> ScalarId {
+        if n == 0 {
+            return self.constant(0);
+        }
+        let n = usize::from(n);
+        if let Some(value) = self.current[n] {
+            return value;
+        }
+        let value = REGISTER_FILE.read(&mut self.block.graph, n);
+        self.current[n] = Some(value);
+        value
+    }
+
+    /// Write `xn`. A write of `x0` is dropped.
+    pub fn set_x(&mut self, n: u8, value: ScalarId) {
+        if n != 0 {
+            self.current[usize::from(n)] = Some(value);
+            self.written[usize::from(n)] = true;
+        }
+    }
+
+    pub fn constant(&mut self, value: u64) -> ScalarId {
+        self.block.graph.constant(B64, u128::from(value))
+    }
+
+    pub fn bool_constant(&mut self, value: bool) -> ScalarId {
+        self.block.graph.constant(ScalarType::Bool, u128::from(value))
+    }
+
+    /// A 64-bit binary operation.
+    pub fn bin(&mut self, op: Binary, a: ScalarId, b: ScalarId) -> ScalarId {
+        self.block.graph.binary(B64, op, a, b).expect("64-bit binary operation")
+    }
+
+    /// A binary operation of the type `ty`.
+    pub fn bin_ty(&mut self, ty: ScalarType, op: Binary, a: ScalarId, b: ScalarId) -> ScalarId {
+        self.block.graph.binary(ty, op, a, b).expect("binary operation")
+    }
+
+    /// A comparison: a Bool.
+    pub fn compare(&mut self, op: Binary, a: ScalarId, b: ScalarId) -> ScalarId {
+        self.block
+            .graph
+            .binary(ScalarType::Bool, op, a, b)
+            .expect("comparison")
+    }
+
+    /// `a < b` as signed 64-bit numbers: the graph's comparisons of
+    /// bitvectors are unsigned, so both sides have their sign bit flipped.
+    pub fn less_signed(&mut self, a: ScalarId, b: ScalarId) -> ScalarId {
+        let sign = self.constant(1 << 63);
+        let a = self.bin(Binary::Xor, a, sign);
+        let b = self.bin(Binary::Xor, b, sign);
+        self.compare(Binary::LessUnsigned, a, b)
+    }
+
+    pub fn unary(&mut self, op: Unary, value: ScalarId) -> ScalarId {
+        self.block.graph.unary(B64, op, value).expect("64-bit unary operation")
+    }
+
+    pub fn unary_ty(&mut self, ty: ScalarType, op: Unary, value: ScalarId) -> ScalarId {
+        self.block.graph.unary(ty, op, value).expect("unary operation")
+    }
+
+    /// The low 32 bits of `value`, sign-extended to 64.
+    pub fn sext32(&mut self, value: ScalarId) -> ScalarId {
+        self.unary(Unary::SignExtend(32), value)
+    }
+
+    /// The low 32 bits of `value`, zero-extended to 64.
+    pub fn zext32(&mut self, value: ScalarId) -> ScalarId {
+        let mask = self.constant(0xffff_ffff);
+        self.bin(Binary::And, value, mask)
+    }
+
+    /// A 64-bit `when_true` where the Bool `condition` holds, else
+    /// `when_false`.
+    pub fn select(&mut self, condition: ScalarId, when_true: ScalarId, when_false: ScalarId) -> ScalarId {
+        self.block
+            .graph
+            .select(B64, condition, when_true, when_false)
+            .expect("64-bit select")
+    }
+
+    /// A Bool as the 64-bit 0 or 1.
+    pub fn from_bool(&mut self, condition: ScalarId) -> ScalarId {
+        let one = self.constant(1);
+        let zero = self.constant(0);
+        self.select(condition, one, zero)
+    }
+
+    /// The registers that the block has written so far, for an exit.
+    pub fn writeback(&self) -> Writeback {
+        Writeback {
+            writes: (1..32)
+                .filter(|n| self.written[*n])
+                .map(|n| (n, self.current[n].expect("written register")))
+                .collect(),
+        }
+    }
+
+    /// An exit that stops at the instruction that is being lifted, with the
+    /// registers as they are before it.
+    pub fn stop_exit(&mut self, stop: Stop, address: Option<ScalarId>) -> ExitId {
+        let exit = RvExit {
+            writeback: self.writeback(),
+            next: Next::Stop {
+                pc: self.pc,
+                stop,
+                address,
+            },
+            completed: self.completed,
+        };
+        self.block.exit(exit)
+    }
+
+    /// End the block at this instruction, which is not run.
+    pub fn stop(&mut self, stop: Stop) {
+        let exit = self.stop_exit(stop, None);
+        self.block.events.push(Event::Exit(exit));
+        self.ended = true;
+    }
+
+    /// End the block after this instruction, at the PC `next`.
+    pub fn jump(&mut self, next: ScalarId) {
+        let exit = RvExit {
+            writeback: self.writeback(),
+            next: Next::Pc(next),
+            completed: self.completed + 1,
+        };
+        let exit = self.block.exit(exit);
+        self.block.events.push(Event::Exit(exit));
+        self.ended = true;
+    }
+
+    /// End the block before the instruction at `pc`, which is the next PC.
+    pub fn leave(&mut self, pc: u64) {
+        let next = self.constant(pc);
+        let exit = RvExit {
+            writeback: self.writeback(),
+            next: Next::Pc(next),
+            completed: self.completed,
+        };
+        let exit = self.block.exit(exit);
+        self.block.events.push(Event::Exit(exit));
+        self.ended = true;
+    }
+
+    /// The address of the next instruction.
+    pub fn fall_through(&mut self) -> ScalarId {
+        self.constant(self.pc.wrapping_add(u64::from(self.len)))
+    }
+
+    /// A load of `bytes` bytes at `address`: its zero-extended value. A
+    /// refused access stops the block at this instruction.
+    pub fn load(&mut self, address: ScalarId, bytes: u8) -> ScalarId {
+        let error = self.stop_exit(Stop::AccessFault { store: false }, Some(address));
+        let result = self
+            .block
+            .graph
+            .effect(self.effects, ScalarType::Bits(u16::from(bytes) * 8));
+        self.effects += 1;
+        self.block.events.push(Event::ReadMemory {
+            address,
+            bytes,
+            exclusive: false,
+            result,
+            error,
+        });
+        result
+    }
+
+    /// A store of the low `bytes` bytes of `value` at `address`.
+    pub fn store(&mut self, address: ScalarId, value: ScalarId, bytes: u8) {
+        let error = self.stop_exit(Stop::AccessFault { store: true }, Some(address));
+        let value = self.block.graph.slice(value, 0, u16::from(bytes) * 8);
+        self.block.events.push(Event::WriteMemory {
+            address,
+            value,
+            bytes,
+            exclusive: false,
+            result: None,
+            error,
+            invalidated: error,
+        });
+    }
+}

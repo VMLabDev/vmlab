@@ -1,0 +1,39 @@
+//! The lifters (DESIGN.md G3): one decoded instruction into the graph of its
+//! block. One lifter per format and operation group: `integer.rs` for RV64I
+//! arithmetic, M, Zba, Zbb and Zbs, `branch.rs` for the jumps and the
+//! branches, `loadstore.rs` for the loads and stores of the flat address
+//! space.
+
+pub mod builder;
+mod branch;
+mod integer;
+mod loadstore;
+
+pub use builder::{Builder, Next, RvExit, Stop};
+
+use crate::decode::{Instruction, Mnemonic};
+
+/// Lift `insn`, whose bits are `raw`, at `builder.pc`. An instruction that
+/// the core does not run in the graph ends the block with a stop.
+pub fn lift(builder: &mut Builder, insn: &Instruction, raw: u32) {
+    use Mnemonic::*;
+    builder.len = insn.len;
+    match insn.mnemonic {
+        Illegal => builder.stop(Stop::Illegal(raw)),
+        Ecall => builder.stop(Stop::Ecall),
+        Ebreak => builder.stop(Stop::Ebreak),
+        // A single hart with one ordering of its accesses: a fence and the
+        // pause hint change nothing that the core holds.
+        Fence | FenceTso | Pause => {}
+        // The block ends, and the code stamps of the next block decide
+        // whether a translation is still valid (G6).
+        FenceI => {
+            let next = builder.fall_through();
+            builder.jump(next);
+        }
+        Jal | Jalr | Beq | Bne | Blt | Bge | Bltu | Bgeu => branch::lift(builder, insn),
+        Lb | Lh | Lw | Ld | Lbu | Lhu | Lwu | Sb | Sh | Sw | Sd => loadstore::lift(builder, insn),
+        m if m.is_integer() => integer::lift(builder, insn),
+        _ => builder.stop(Stop::Unsupported(raw)),
+    }
+}

@@ -1,0 +1,190 @@
+//! The tools of the instruction lockstep against the Sail model (DESIGN.md
+//! O1): this core behind the `StepCpu` seam of `vmlab-hv-lockstep`, the
+//! stream generator, and the committed regression corpus that the merge bar
+//! replays without the oracle library.
+//!
+//! Sources read: none. This file holds no instruction semantics.
+
+pub mod corpus;
+pub mod stream;
+
+use crate::exec::Cpu;
+use crate::state::{MCYCLE, MINSTRET, Privilege, State};
+use std::collections::BTreeMap;
+use vmlab_hv_lockstep::{CpuError, Memory, MemoryWrite, StepCpu};
+use vmlab_hv_tcg::CodeStamp;
+
+/// The CSRs that a lockstep of card C1 compares: the two counters, which the
+/// core keeps. The CSR store comes with card C4.
+pub const COMPARED_CSRS: &[u16] = &[MCYCLE, MINSTRET];
+
+/// The memory of a lockstep run under this core: the lockstep's own memory,
+/// which records the ordered physical writes, with the write generations
+/// that the code stamps need.
+pub struct OracleMemory {
+    memory: Memory,
+    identity: u64,
+    generation: u64,
+    pages: BTreeMap<u64, u64>,
+}
+
+impl OracleMemory {
+    pub fn new(mut memory: Memory) -> Self {
+        memory.take_writes();
+        Self {
+            memory,
+            identity: vmlab_hv_tcg::next_identity(),
+            generation: 0,
+            pages: BTreeMap::new(),
+        }
+    }
+
+    pub fn inner(&self) -> &Memory {
+        &self.memory
+    }
+}
+
+fn refused(error: CpuError) -> vmlab_hv_tcg::Error {
+    vmlab_hv_tcg::Error::Type(error.0)
+}
+
+impl vmlab_hv_tcg::Memory for OracleMemory {
+    fn read(&mut self, address: u64, bytes: &mut [u8]) -> vmlab_hv_tcg::Result<()> {
+        bytes.copy_from_slice(
+            self.memory
+                .read(address, bytes.len())
+                .map_err(|_| vmlab_hv_tcg::Error::Memory(address))?,
+        );
+        Ok(())
+    }
+
+    fn write(&mut self, address: u64, bytes: &[u8]) -> vmlab_hv_tcg::Result<()> {
+        self.memory
+            .read(address, bytes.len())
+            .map_err(|_| vmlab_hv_tcg::Error::Memory(address))?;
+        self.memory.write(address, bytes).map_err(refused)?;
+        self.generation += 1;
+        if let Some(last) = address.checked_add(bytes.len() as u64 - 1) {
+            for page in address / 4096..=last / 4096 {
+                self.pages.insert(page, self.generation);
+            }
+        }
+        Ok(())
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn code_stamp(&self, address: u64, len: usize) -> Option<CodeStamp> {
+        self.memory.read(address, len).ok()?;
+        let first_page = address / 4096;
+        let last_page = address.checked_add(len.checked_sub(1)? as u64)? / 4096;
+        Some(CodeStamp {
+            identity: self.identity,
+            mapping: self.memory.base,
+            first_page,
+            last_page,
+            generation: (first_page..=last_page)
+                .map(|page| self.pages.get(&page).copied().unwrap_or(0))
+                .max()?,
+        })
+    }
+
+    fn load_reserved(&mut self, address: u64, bytes: &mut [u8]) -> vmlab_hv_tcg::Result<u64> {
+        self.read(address, bytes)?;
+        Ok(self.generation)
+    }
+
+    fn store_conditional(
+        &mut self,
+        address: u64,
+        bytes: &[u8],
+        generation: u64,
+    ) -> vmlab_hv_tcg::Result<bool> {
+        if generation != self.generation {
+            return Ok(false);
+        }
+        self.write(address, bytes)?;
+        Ok(true)
+    }
+
+    fn transaction_lock(&self) -> Option<std::sync::Arc<parking_lot::ReentrantMutex<()>>> {
+        None
+    }
+}
+
+/// This core behind the `StepCpu` seam: the left side of a lockstep.
+pub struct Rv64 {
+    cpu: Cpu<OracleMemory>,
+}
+
+impl Rv64 {
+    pub fn new(memory: Memory) -> Self {
+        Self {
+            cpu: Cpu::new(OracleMemory::new(memory)),
+        }
+    }
+
+    pub fn cpu(&self) -> &Cpu<OracleMemory> {
+        &self.cpu
+    }
+}
+
+/// The lockstep state of a core state, with the CSRs of `COMPARED_CSRS`.
+pub fn to_lockstep(state: &State) -> vmlab_hv_lockstep::State {
+    vmlab_hv_lockstep::State {
+        gpr: state.x,
+        fpr: [0; 32],
+        pc: state.pc,
+        privilege: state.privilege as u8,
+        virtualized: false,
+        csrs: [(MCYCLE, state.cycle), (MINSTRET, state.instret)]
+            .into_iter()
+            .collect(),
+    }
+}
+
+impl StepCpu for Rv64 {
+    fn reset(&mut self, state: &vmlab_hv_lockstep::State, memory: &Memory) -> Result<(), CpuError> {
+        if state.privilege != 3 || state.virtualized {
+            return Err(CpuError("the core of C1 runs in M-mode only".into()));
+        }
+        if state.fpr.iter().any(|f| *f != 0) {
+            return Err(CpuError("the core of C1 has no FP registers".into()));
+        }
+        if let Some(csr) = state.csrs.keys().find(|csr| !COMPARED_CSRS.contains(csr)) {
+            return Err(CpuError(format!("the core of C1 does not hold CSR {csr:#x}")));
+        }
+        self.cpu = Cpu::new(OracleMemory::new(memory.clone()));
+        self.cpu.state = State {
+            x: state.gpr,
+            pc: state.pc,
+            privilege: Privilege::Machine,
+            cycle: state.csrs.get(&MCYCLE).copied().unwrap_or(0),
+            instret: state.csrs.get(&MINSTRET).copied().unwrap_or(0),
+        };
+        Ok(())
+    }
+
+    fn state(&mut self) -> Result<vmlab_hv_lockstep::State, CpuError> {
+        let mut state = to_lockstep(&self.cpu.state);
+        state.csrs.retain(|csr, _| COMPARED_CSRS.contains(csr));
+        Ok(state)
+    }
+
+    fn memory(&self) -> &Memory {
+        self.cpu.memory.inner()
+    }
+
+    fn step(&mut self) -> Result<Vec<MemoryWrite>, CpuError> {
+        match self.cpu.step() {
+            Ok(None) => Ok(self.cpu.memory.memory.take_writes()),
+            Ok(Some(stop)) => Err(CpuError(format!(
+                "the core stops at {:#x}: {stop:?}",
+                self.cpu.state.pc
+            ))),
+            Err(fault) => Err(CpuError(fault.to_string())),
+        }
+    }
+}

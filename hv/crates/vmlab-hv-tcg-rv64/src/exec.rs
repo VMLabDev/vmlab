@@ -1,0 +1,408 @@
+//! The run loop of card C1 (DESIGN.md G8f): translate a block, lower it into
+//! the pre-decoded block form of `vmlab-hv-tcg-ir` (3d M6, 3e H15), run it,
+//! write the registers back, and stop where the core does not go on. M-mode
+//! only, on a flat physical address space. Card C8 replaces this loop with
+//! the shared one.
+//!
+//! Sources read: none. This file holds no instruction semantics.
+
+use crate::decode;
+use crate::lift::{self, Builder, Next, Stop};
+use crate::state::State;
+use std::collections::HashMap;
+use vmlab_hv_tcg::{CodeStamp, Memory};
+use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Place};
+use vmlab_hv_tcg_ir::native::block::Event;
+use vmlab_hv_tcg_ir::native::{Graph, Operation, ScalarId, dce, schedule};
+
+/// The most instructions in one block.
+pub const BLOCK_LIMIT: u32 = 64;
+const PAGE: u64 = 4096;
+
+/// Why `run` returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exit {
+    /// The instruction at the PC stops the core. The PC is at it, and it has
+    /// not run.
+    Stop(Stop),
+    /// The budget of instructions is used.
+    Budget,
+}
+
+/// A fetch at this address that the memory refused. The core of C1 has no
+/// trap entry, so the loop returns it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FetchFault(pub u64);
+
+impl std::fmt::Display for FetchFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "instruction fetch at {:#x} refused", self.0)
+    }
+}
+
+impl std::error::Error for FetchFault {}
+
+#[derive(Clone, Debug)]
+enum LoweredNext {
+    Pc(Place),
+    Stop {
+        pc: u64,
+        stop: Stop,
+        address: Option<Place>,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct LoweredExit {
+    writes: Vec<(u8, Place)>,
+    next: LoweredNext,
+    completed: u32,
+}
+
+/// One translated block in the block form.
+#[derive(Clone, Debug)]
+struct Translated {
+    frame: Vec<u64>,
+    ops: Vec<Op>,
+    generics: Vec<Generic>,
+    inputs: Vec<(Place, u8)>,
+    exits: Vec<LoweredExit>,
+    /// The exit after the last operation.
+    last: usize,
+    /// The guest code that it was translated from.
+    start: u64,
+    len: u64,
+    stamp: Option<CodeStamp>,
+}
+
+/// A riscv64 hart of card C1 over the memory `M`.
+pub struct Cpu<M> {
+    pub state: State,
+    pub memory: M,
+    blocks: HashMap<(u64, u32), Translated>,
+    frame: Vec<u64>,
+    /// Blocks translated since the CPU was made.
+    pub translations: u64,
+    /// The address of the last stop, for `last_stop_address`.
+    stop_address: Option<u64>,
+}
+
+impl<M: Memory> Cpu<M> {
+    pub fn new(memory: M) -> Self {
+        Self {
+            state: State::default(),
+            memory,
+            blocks: HashMap::new(),
+            frame: Vec::new(),
+            translations: 0,
+            stop_address: None,
+        }
+    }
+
+    /// Drop every translation.
+    pub fn flush(&mut self) {
+        self.blocks.clear();
+    }
+
+    /// The address of the access of the last `Stop::AccessFault`.
+    pub fn last_stop_address(&self) -> Option<u64> {
+        self.stop_address
+    }
+
+    /// Run at most `budget` instructions.
+    pub fn run(&mut self, budget: u64) -> Result<Exit, FetchFault> {
+        let mut left = budget;
+        while left > 0 {
+            // A whole block where the budget allows one, else single steps:
+            // two translations of an address at most.
+            let limit = if left >= u64::from(BLOCK_LIMIT) {
+                BLOCK_LIMIT
+            } else {
+                1
+            };
+            let (retired, stop) = self.run_block(limit)?;
+            left -= u64::from(retired);
+            if let Some(stop) = stop {
+                return Ok(Exit::Stop(stop));
+            }
+        }
+        Ok(Exit::Budget)
+    }
+
+    /// Run one instruction: `Some` when it stops the core instead.
+    pub fn step(&mut self) -> Result<Option<Stop>, FetchFault> {
+        Ok(self.run_block(1)?.1)
+    }
+
+    fn run_block(&mut self, limit: u32) -> Result<(u32, Option<Stop>), FetchFault> {
+        let pc = self.state.pc;
+        let valid = self.blocks.get(&(pc, limit)).is_some_and(|block| {
+            block.stamp.is_some() && block.stamp == self.memory.code_stamp(block.start, block.len as usize)
+        });
+        if !valid {
+            let block = self.translate(pc, limit)?;
+            self.blocks.insert((pc, limit), block);
+        }
+        let block = &self.blocks[&(pc, limit)];
+        let frame = &mut self.frame;
+        frame.clear();
+        frame.extend_from_slice(&block.frame);
+        for (place, register) in &block.inputs {
+            place.write(frame, u128::from(self.state.x[usize::from(*register)]));
+        }
+        let mut exit = block.last;
+        for op in &block.ops {
+            if (op.code as u8) < FIRST_EFFECT {
+                // SAFETY: `translate` checked every word and generic index
+                // that the operation names against this frame.
+                let done = unsafe { block::step_unchecked(op, frame, &block.generics) };
+                assert!(done, "an operation of the block outside its domain at {pc:#x}");
+                continue;
+            }
+            let address = frame[usize::from(op.a)];
+            let bytes = match op.code {
+                Code::Load1 | Code::Store1 => 1,
+                Code::Load2 | Code::Store2 => 2,
+                Code::Load4 | Code::Store4 => 4,
+                Code::Load8 | Code::Store8 => 8,
+                other => unreachable!("not an effect of this core: {other:?}"),
+            };
+            let ok = if matches!(op.code, Code::Load1 | Code::Load2 | Code::Load4 | Code::Load8) {
+                let mut buffer = [0u8; 8];
+                let ok = self.memory.read(address, &mut buffer[..bytes]).is_ok();
+                if ok {
+                    frame[usize::from(op.dst)] = u64::from_le_bytes(buffer);
+                }
+                ok
+            } else {
+                let value = frame[usize::from(op.b)].to_le_bytes();
+                self.memory.write(address, &value[..bytes]).is_ok()
+            };
+            if !ok {
+                exit = op.imm as usize;
+                break;
+            }
+        }
+        let exit = &block.exits[exit];
+        for (register, place) in &exit.writes {
+            self.state.x[usize::from(*register)] = place.read(frame) as u64;
+        }
+        self.state.retire(u64::from(exit.completed));
+        match &exit.next {
+            LoweredNext::Pc(place) => {
+                self.state.pc = place.read(frame) as u64;
+                Ok((exit.completed, None))
+            }
+            LoweredNext::Stop { pc, stop, address } => {
+                self.state.pc = *pc;
+                self.stop_address = address.map(|place| place.read(frame) as u64);
+                Ok((exit.completed, Some(*stop)))
+            }
+        }
+    }
+
+    /// Fetch the instruction at `pc`: its bits and its decoding. `None`
+    /// when the memory refuses a byte of it.
+    fn fetch(&mut self, pc: u64) -> Option<(u32, decode::Instruction)> {
+        let mut low = [0u8; 2];
+        self.memory.read(pc, &mut low).ok()?;
+        let low = u16::from_le_bytes(low);
+        if low & 3 != 3 {
+            return Some((u32::from(low), decode::decode(low, 0)));
+        }
+        let mut high = [0u8; 2];
+        self.memory.read(pc.wrapping_add(2), &mut high).ok()?;
+        let high = u16::from_le_bytes(high);
+        Some((
+            u32::from(low) | (u32::from(high) << 16),
+            decode::decode(low, high),
+        ))
+    }
+
+    fn translate(&mut self, entry: u64, limit: u32) -> Result<Translated, FetchFault> {
+        self.translations += 1;
+        let mut builder = Builder::new(entry);
+        let page = entry / PAGE;
+        let mut end = entry;
+        while !builder.ended {
+            let pc = builder.pc;
+            if builder.completed == limit || (builder.completed > 0 && pc / PAGE != page) {
+                builder.leave(pc);
+                break;
+            }
+            let Some((raw, insn)) = self.fetch(pc) else {
+                if builder.completed == 0 {
+                    return Err(FetchFault(pc));
+                }
+                builder.leave(pc);
+                break;
+            };
+            end = end.max(pc + u64::from(insn.len));
+            // An instruction that crosses a page is alone in its block (R6).
+            let crosses = (pc + u64::from(insn.len) - 1) / PAGE != pc / PAGE;
+            if crosses && builder.completed > 0 {
+                builder.leave(pc);
+                break;
+            }
+            lift::lift(&mut builder, &insn, raw);
+            if !builder.ended {
+                builder.completed += 1;
+                builder.pc = pc.wrapping_add(u64::from(insn.len));
+                if crosses {
+                    builder.leave(builder.pc);
+                }
+            }
+        }
+        let mut block = builder.block;
+        dce::prune_scalars(&mut block);
+        let len = end.wrapping_sub(entry).max(2);
+        Ok(lower(&block, entry, len, self.memory.code_stamp(entry, len as usize)))
+    }
+}
+
+fn lower(
+    block: &vmlab_hv_tcg_ir::native::block::BlockOf<lift::RvExit>,
+    start: u64,
+    len: u64,
+    stamp: Option<CodeStamp>,
+) -> Translated {
+    let graph = &block.graph;
+    let mut lowering = Lowering::new(graph).expect("a block of C1 fits the frame");
+    let mut seen = vec![false; graph.scalars.len()];
+    let mut inputs = Vec::new();
+    let mut roots = Vec::new();
+    let mut last = None;
+    for event in &block.events {
+        roots.clear();
+        match event {
+            Event::ReadMemory {
+                address, error, ..
+            } => {
+                roots.push(*address);
+                exit_roots(&block.exits[*error], &mut roots);
+            }
+            Event::WriteMemory {
+                address,
+                value,
+                error,
+                ..
+            } => {
+                roots.extend([*address, *value]);
+                exit_roots(&block.exits[*error], &mut roots);
+            }
+            Event::Exit(exit) => exit_roots(&block.exits[*exit], &mut roots),
+            other => unreachable!("an event that the lifters of C1 do not make: {other:?}"),
+        }
+        emit(graph, &mut lowering, &mut seen, &mut inputs, &roots);
+        match event {
+            Event::ReadMemory {
+                address,
+                bytes,
+                result,
+                error,
+                ..
+            } => {
+                let code = match bytes {
+                    1 => Code::Load1,
+                    2 => Code::Load2,
+                    4 => Code::Load4,
+                    _ => Code::Load8,
+                };
+                let (dst, a) = (lowering.word(*result), lowering.word(*address));
+                lowering.effect(code, 0, dst, a, 0, *error as u64);
+            }
+            Event::WriteMemory {
+                address,
+                value,
+                bytes,
+                error,
+                ..
+            } => {
+                let code = match bytes {
+                    1 => Code::Store1,
+                    2 => Code::Store2,
+                    4 => Code::Store4,
+                    _ => Code::Store8,
+                };
+                let (a, b) = (lowering.word(*address), lowering.word(*value));
+                lowering.effect(code, 0, 0, a, b, *error as u64);
+            }
+            Event::Exit(exit) => {
+                last = Some(*exit);
+                break;
+            }
+            _ => unreachable!(),
+        }
+    }
+    let exits = block
+        .exits
+        .iter()
+        .map(|exit| LoweredExit {
+            writes: exit
+                .writeback
+                .writes
+                .iter()
+                .map(|(slot, scalar)| (*slot as u8, lowering.place(*scalar)))
+                .collect(),
+            next: match &exit.next {
+                Next::Pc(scalar) => LoweredNext::Pc(lowering.place(*scalar)),
+                Next::Stop { pc, stop, address } => LoweredNext::Stop {
+                    pc: *pc,
+                    stop: *stop,
+                    address: address.map(|scalar| lowering.place(scalar)),
+                },
+            },
+            completed: exit.completed,
+        })
+        .collect();
+    let words = lowering.frame.len();
+    let generics = lowering.generics.len();
+    let in_frame = |place: Place| usize::from(place.slot) + usize::from(place.wide) < words;
+    for op in &lowering.ops {
+        assert!(
+            block::op_in_frame(op, words, generics),
+            "an operation outside its frame"
+        );
+        if op.code == Code::Generic {
+            let generic = &lowering.generics[op.imm as usize];
+            assert!(generic.args().into_iter().all(in_frame) && in_frame(generic.dst()));
+        }
+    }
+    Translated {
+        frame: lowering.frame,
+        ops: lowering.ops,
+        generics: lowering.generics,
+        inputs,
+        exits,
+        last: last.expect("a block ends with an exit"),
+        start,
+        len,
+        stamp,
+    }
+}
+
+fn exit_roots(exit: &lift::RvExit, roots: &mut Vec<ScalarId>) {
+    roots.extend(exit.writeback.writes.iter().map(|(_, scalar)| *scalar));
+    match &exit.next {
+        Next::Pc(scalar) => roots.push(*scalar),
+        Next::Stop { address, .. } => roots.extend(*address),
+    }
+}
+
+fn emit(
+    graph: &Graph,
+    lowering: &mut Lowering,
+    seen: &mut [bool],
+    inputs: &mut Vec<(Place, u8)>,
+    roots: &[ScalarId],
+) {
+    for id in schedule::scalars(graph, roots, seen) {
+        match &graph.scalars[id].operation {
+            Operation::Constant(value) => lowering.constant(id, *value),
+            Operation::Input(register) => inputs.push((lowering.place(id), *register as u8)),
+            Operation::Effect(_) => {}
+            Operation::Call { .. } => unreachable!("the lifters of C1 call no helper"),
+            _ => lowering.scalar(graph, id),
+        }
+    }
+}
