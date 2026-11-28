@@ -325,6 +325,19 @@ mod tests {
                 .unwrap_err()
                 .contains("this machine has the CPU")
         );
+        // The two models of the product have the same registers and are
+        // still two CPUs (B3 of phase-aarch64-v8x): a restore under the
+        // other refuses, both ways.
+        assert!(saved.state(&sysreg::V8_5).is_err());
+        let v8_5 = State::reset_as(0, &sysreg::V8_5);
+        let saved_v8_5 = SavedCpu::of(&v8_5);
+        assert_eq!(saved_v8_5.state(&sysreg::V8_5).unwrap(), v8_5);
+        assert!(
+            saved_v8_5
+                .state(&sysreg::V8_0)
+                .unwrap_err()
+                .contains("the snapshot is of the CPU vmlab-v8.5")
+        );
         let mut flags = SavedCpu::of(&state);
         flags.slots[FLAG_SLOT] = [2, 0];
         assert!(flags.state(&sysreg::V8_0).is_err());

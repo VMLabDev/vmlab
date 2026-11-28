@@ -621,13 +621,20 @@ impl Generator {
             };
         }
         let input = [64 - tsz[0], 64 - tsz[1]];
-        // The output size: IPS, and at most what the CPU has.
+        // The output size: IPS, and at most what the CPU has. A strict
+        // stream names no reserved value, and no size above what both
+        // sides have: a later leader has more (card Y2).
+        let sizes = [32, 36, 40, 42, 44, 48, 52, 52];
         let ips = if profile.strict {
-            self.rng.below(6)
+            let allowed = sizes[..6]
+                .iter()
+                .filter(|bits| **bits <= profile.pa_bits)
+                .count();
+            self.rng.below(allowed as u64)
         } else {
             self.rng.below(8)
         };
-        let ips_bits = [32, 36, 40, 42, 44, 48, 52, 52][ips as usize];
+        let ips_bits = sizes[ips as usize];
         let output_bits = ips_bits.min(profile.pa_bits);
         let mut builder = Builder {
             generator: self,

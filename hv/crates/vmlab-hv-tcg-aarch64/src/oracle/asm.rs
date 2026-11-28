@@ -52,6 +52,16 @@ pub fn eor(rd: u32, rn: u32, rm: u32) -> u32 {
     0xca00_0000 | (rm & 31) << 16 | (rn & 31) << 5 | (rd & 31)
 }
 
+/// `AND Xd, Xn, Xm`.
+pub fn and(rd: u32, rn: u32, rm: u32) -> u32 {
+    0x8a00_0000 | rm << 16 | rn << 5 | rd
+}
+
+/// `ORR Xd, Xn, Xm`.
+pub fn orr(rd: u32, rn: u32, rm: u32) -> u32 {
+    0xaa00_0000 | rm << 16 | rn << 5 | rd
+}
+
 pub fn svc(imm: u16) -> u32 {
     0xd400_0001 | u32::from(imm) << 5
 }
