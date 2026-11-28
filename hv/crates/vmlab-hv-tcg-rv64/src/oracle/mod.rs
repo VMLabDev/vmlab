@@ -526,9 +526,26 @@ pub fn context(stream: &stream::Stream, steps: u64) -> String {
             break;
         }
     }
-    let s = &cpu.cpu.state;
+    let s = cpu.cpu.state.clone();
+    let levels = crate::mmu::levels(&s.csr, s.privilege);
+    let walk = if levels > 0 {
+        format!(
+            "{:x?}",
+            crate::mmu::walk(&mut cpu.cpu.memory, &s.csr, levels, s.pc, crate::pmp::Kind::Fetch)
+        )
+    } else {
+        "bare".to_string()
+    };
+    let tlb = cpu.cpu.mmu.translate(
+        &mut cpu.cpu.memory,
+        &s,
+        s.pc,
+        4,
+        crate::pmp::Kind::Fetch,
+        s.privilege,
+    );
     format!(
-        "core after {steps} steps: pc={:#x} privilege={:?} mstatus={:#x} satp={:#x} medeleg={:#x} mideleg={:#x} mie={:#x} mip={:#x} lines={:#x} pmpcfg={:x?} pmpaddr={:x?} x={:x?}",
+        "core after {steps} steps: walk of the PC {walk}, TLB {tlb:x?}; pc={:#x} privilege={:?} mstatus={:#x} satp={:#x} medeleg={:#x} mideleg={:#x} mie={:#x} mip={:#x} lines={:#x} pmpcfg={:x?} pmpaddr={:x?} x={:x?}",
         s.pc,
         s.privilege,
         s.mstatus,
