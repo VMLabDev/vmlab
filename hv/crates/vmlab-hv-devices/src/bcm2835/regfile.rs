@@ -11,7 +11,6 @@
 //!   oracle file).
 //! - `Gpio`: the function selects and the pulls are kept. A pin that is an
 //!   output reads the level last set, an input reads 0 (RQ1).
-//! - `Dma`: the reset and abort bits of each channel clear at once.
 //! - `Avs`: the temperature monitor reads a valid 45 degrees.
 //! - `SdhciNoCard`: an SD host with no card: a reset ends at once, an
 //!   internal clock is stable as soon as it runs, and no card is present.
@@ -26,7 +25,6 @@ pub enum Kind {
     Plain,
     Cprman,
     Gpio,
-    Dma,
     Avs,
     SdhciNoCard,
 }
@@ -173,8 +171,6 @@ impl RegisterFile {
                 }
                 _ => value,
             },
-            Kind::Dma if offset < 0xf00 && offset.is_multiple_of(0x100) => value & !(3 << 30),
-            Kind::Dma => value,
             Kind::Avs if offset == AVS_TEMPERATURE.0 => AVS_TEMPERATURE.1,
             Kind::Avs => value,
             Kind::SdhciNoCard => match offset {
@@ -320,9 +316,6 @@ mod tests {
         // A byte write of the reset register alone.
         file.write(0x2f, &[1]);
         assert_eq!(read(&mut file, 0x2c), 0x0007);
-        let mut dma = RegisterFile::new(Kind::Dma, 0x1000, &[]);
-        write(&mut dma, 0x100, 1 << 31 | 1);
-        assert_eq!(read(&mut dma, 0x100), 1);
         let mut avs = RegisterFile::new(Kind::Avs, 0xf00, &[]);
         assert_eq!(read(&mut avs, 0x200) & 0x3ff, 749);
     }

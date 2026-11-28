@@ -302,6 +302,18 @@ fn what_a_pi_4b_does_not_have_is_refused() {
         *cmdline = "console=ttyAMA0".into();
     }
     assert!(refused(&desc).contains("loads the tree as it is"));
+    // The display is the framebuffer of the firmware, at no PCI address.
+    let mut desc = description(dir.path(), 1, 1024, &words);
+    desc.display = serde_json::from_value(serde_json::json!({
+        "device": "virtio-gpu", "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null,
+    }))
+    .unwrap();
+    assert!(refused(&desc).contains("`bcm2835-fb` at pci 00:00.0"));
+    if let Some(display) = &mut desc.display {
+        display.device = vmlab_hv_proto::machine::DisplayDevice::Bcm2835Fb;
+        display.pci.device = 2;
+    }
+    assert!(refused(&desc).contains("`bcm2835-fb` at pci 00:00.0"));
     // A 32-bit kernel.
     let mut desc = description(dir.path(), 1, 1024, &words);
     std::fs::write(dir.path().join("kernel8.img"), [0u8; 256]).unwrap();

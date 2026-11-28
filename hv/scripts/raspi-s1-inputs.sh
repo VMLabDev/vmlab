@@ -2,7 +2,8 @@
 # The inputs of S1 of the Pi 4B (phase raspi, card RC1): the kernel and the
 # device tree of raspberrypi/firmware, pinned by commit and sha256, and the
 # tree that QEMU's raspi4b hands that kernel with the command line of the
-# boot (RF8 loads it as it is). Nothing here is committed: the files go to
+# boot (RF8 loads it as it is), and the same tree with the console also on
+# the framebuffer (`console=tty1`, card RC4). Nothing here is committed: the files go to
 # the directory given, which is a cache.
 #
 # Usage: scripts/raspi-s1-inputs.sh <directory>
@@ -38,4 +39,8 @@ if [ ! -s "$dir/raspi4b.dtb" ]; then
 	echo "raspi-s1: QEMU dumped no device tree" >&2
 	exit 1
 fi
+cp -- "$dir/raspi4b.dtb" "$dir/raspi4b-tty.dtb"
+# tty1 first: the last console is the one that ends the early console, and
+# the PL011 registers only when its driver binds.
+fdtput -t s "$dir/raspi4b-tty.dtb" /chosen bootargs "console=tty1 $bootargs"
 echo "$dir"

@@ -283,14 +283,14 @@ s1-rootfs-build: s1-tarball
 s1-tests-run: s1-rootfs-build
 	cargo test -p vmlab-hv-tests -- --nocapture
 
-# Run S1 of the Pi 4B (raspi RC1): the pinned Raspberry Pi OS kernel and QEMU's raspi4b tree, cached in dir, boot on our machine to the root panic
+# Run S1 of the Pi 4B (raspi RC1, RC4): the pinned Raspberry Pi OS kernel and QEMU's raspi4b tree, cached in dir, boot on our machine to the root panic, once with the console on the framebuffer read back through tesseract
 [group('test')]
 raspi-s1 dir='target/raspi-s1':
 	#!/usr/bin/env bash
 	set -euo pipefail
 	inputs=$(scripts/raspi-s1-inputs.sh "{{dir}}")
 	[ -n "$inputs" ] && [ -d "$inputs" ] || exit 1
-	VMLAB_HV_TEST_RASPI_KERNEL="$(realpath "$inputs/kernel8.img")" VMLAB_HV_TEST_RASPI_DTB="$(realpath "$inputs/raspi4b.dtb")" cargo test -p vmlab-hv-tests --test s1_raspi -- --nocapture
+	VMLAB_HV_TEST_RASPI_KERNEL="$(realpath "$inputs/kernel8.img")" VMLAB_HV_TEST_RASPI_DTB="$(realpath "$inputs/raspi4b.dtb")" VMLAB_HV_TEST_RASPI_DTB_TTY="$(realpath "$inputs/raspi4b-tty.dtb")" cargo test -p vmlab-hv-tests --test s1_raspi -- --nocapture
 
 # Run S1 of the SD card (raspi RC2): Raspberry Pi OS Lite, pinned and cached in dir, boots from its SD card on the EMMC2 of our Pi 4B (a release build) to the serial login, with the image's kernel and QEMU's raspi4b tree; the kernel log goes to dir/boot.log
 [group('test')]
