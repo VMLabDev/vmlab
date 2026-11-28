@@ -466,6 +466,10 @@ fn a_description_that_is_not_a_virt_machine_is_refused_by_name() {
     more.vcpus = 9;
     assert!(crate::validate(&more).is_ok());
     assert_eq!(super::gic_version(&more), GicVersion::V3);
+    assert!(super::its(&more));
+    more.gic = Some(GicVersion::V3NoIts);
+    assert!(crate::validate(&more).is_ok());
+    assert!(super::gicv3(&more) && !super::its(&more));
     assert_eq!(super::gic_version(&good), GicVersion::V2);
     refused(&|d| d.memory_mib = 32, "memory_mib");
     refused(&|d| d.cpu_model = Some("max".into()), "cpu_model");
@@ -787,6 +791,7 @@ fn a_snapshot_of_a_gicv3_machine_brings_its_controller_back() {
     for jit in [true, false] {
         a_snapshot_brings_the_machine_back(jit, Some(GicVersion::V3));
     }
+    a_snapshot_brings_the_machine_back(true, Some(GicVersion::V3NoIts));
 }
 
 fn a_snapshot_brings_the_machine_back(jit: bool, gic: Option<GicVersion>) {
@@ -822,7 +827,7 @@ fn a_snapshot_brings_the_machine_back(jit: bool, gic: Option<GicVersion>) {
         super::snapshot::SavedCpu::of(&cpu_at_save)
     );
     assert_eq!(gic_state(&handle), gic_at_save);
-    let magic: &[u8] = if gic == Some(GicVersion::V3) {
+    let magic: &[u8] = if matches!(gic, Some(GicVersion::V3 | GicVersion::V3NoIts)) {
         b"GIC3"
     } else {
         b"GIC2"

@@ -15,8 +15,14 @@ use serde::{Deserialize, Serialize};
 pub enum GicVersion {
     /// A GICv2 with its GICv2m MSI frame: 1 to 8 vCPUs.
     V2,
-    /// A GICv3 with affinity routing and no ITS: PCI functions use INTx.
+    /// A GICv3 with affinity routing and its ITS, as QEMU's
+    /// `gic-version=3`: PCI functions send MSIs that the ITS translates to
+    /// LPIs.
     V3,
+    /// A GICv3 without an ITS, as QEMU's `gic-version=3,its=off`: PCI
+    /// functions use INTx.
+    #[serde(rename = "v3-noits")]
+    V3NoIts,
 }
 
 /// One machine, fully resolved.
@@ -41,7 +47,8 @@ pub struct MachineDescription {
     pub cpu_model: Option<String>,
     /// The interrupt controller of an aarch64 `virt` machine
     /// (phase-aarch64-v8x DESIGN.md V8). `None` chooses by the vCPU count:
-    /// a GICv2 up to 8 vCPUs and a GICv3 above. Another machine refuses it.
+    /// a GICv2 up to 8 vCPUs and a GICv3 with its ITS above. Another
+    /// machine refuses it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gic: Option<GicVersion>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
