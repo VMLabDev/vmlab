@@ -642,7 +642,17 @@ fn edit(
 
     // RF6: no radio; the PL011 is serial0 and the console, the mini UART
     // serial1 and the agent's port.
-    let radios = tree.paths(|node| node.name.starts_with("bluetooth") || node.name.starts_with("wifi@"));
+    let mut radios =
+        tree.paths(|node| node.name.starts_with("bluetooth") || node.name.starts_with("wifi@"));
+    // The SD host of the radio goes with it, as the overlay `disable-wifi`
+    // does: with no card behind it its driver waits on each command.
+    let hosts: Vec<String> = radios
+        .iter()
+        .filter(|path| path.rsplit('/').next().is_some_and(|n| n.starts_with("wifi@")))
+        .filter_map(|path| path.rsplit_once('/').map(|(parent, _)| parent.to_string()))
+        .filter(|parent| !parent.is_empty())
+        .collect();
+    radios.extend(hosts);
     for path in radios {
         if let Some(node) = tree.node_mut(&path) {
             node.set_string("status", "disabled");

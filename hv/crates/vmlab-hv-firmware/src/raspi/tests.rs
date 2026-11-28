@@ -675,7 +675,12 @@ fn raspberry_pi_os_boots_its_kernel_initramfs_and_tree() {
         assert!(t.node("/pmu").is_none());
         assert_eq!(t.node("/cpus").unwrap().children.len(), 4);
         // RF6: no radio, the PL011 is serial0 and the mini UART serial1.
-        for path in ["/soc/serial@7e201000/bluetooth", "/soc/serial@7e215040/bluetooth", "/soc/mmcnr@7e300000/wifi@1"] {
+        for path in [
+            "/soc/serial@7e201000/bluetooth",
+            "/soc/serial@7e215040/bluetooth",
+            "/soc/mmcnr@7e300000/wifi@1",
+            "/soc/mmcnr@7e300000",
+        ] {
             assert_eq!(t.node(path).unwrap().string("status"), Some("disabled"), "{path}");
         }
         assert_eq!(t.alias("serial0").as_deref(), Some("/soc/serial@7e201000"));
