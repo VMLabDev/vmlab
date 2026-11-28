@@ -63,14 +63,9 @@ if "MTVEC_HANDLER(t5)" not in header or "STVEC_HANDLER(t0)" not in header:
 (env / "p" / "riscv_test.h").write_text(header)
 for group in ["rv64mi", "rv64si"]:
     for source in sorted((tests / "isa" / group).glob("*.S")):
-        text = source.read_text()
-        handlers = []
-        for name, macro in (("mtvec_handler", "MTVEC_HANDLER"), ("stvec_handler", "STVEC_HANDLER")):
-            body = f"la r, {name}" if f"{name}:" in text else "li r, 0"
-            handlers.append(f"-D{macro}(r)={body}")
         flags = ["-march=rv64gc", "-I" + str(env / "p"), "-I" + str(tests / "isa/macros/scalar"),
-                 "-T" + str(tests / "env/p/link.ld"), *handlers]
-        jobs.append(("riscv-tests", group, source, flags))
+                 "-T" + str(tests / "env/p/link.ld"), "-I" + str(tests / "isa")]
+        jobs.append(("riscv-tests-handlers", group, source, flags))
 copies = root / "src-c3"
 copies.mkdir(exist_ok=True)
 for group in ["I", "M", "A", "C", "B", "F", "D"]:
@@ -88,8 +83,25 @@ for group in ["I", "M", "A", "C", "B", "F", "D"]:
         jobs.append(("riscv-arch-test", group, source, flags))
 skipped = []
 for suite, group, source, flags in jobs:
-    dest = output / f"{suite}-{group}-{source.stem}.elf"
-    built = subprocess.run([*compiler, *flags, str(source), "-o", str(dest)], capture_output=True, text=True)
+    if suite == "riscv-tests-handlers":
+        # A test names its handlers through includes and defines: link with
+        # both, and with zero for each that the link does not find.
+        suite = "riscv-tests"
+        dest = output / f"{suite}-{group}-{source.stem}.elf"
+        handlers = {"MTVEC_HANDLER": "la r, mtvec_handler", "STVEC_HANDLER": "la r, stvec_handler"}
+        for _ in range(3):
+            defines = [f"-D{macro}(r)={body}" for macro, body in handlers.items()]
+            built = subprocess.run([*compiler, *flags, *defines, str(source), "-o", str(dest)],
+                                   capture_output=True, text=True)
+            missing = [macro for macro, name in (("MTVEC_HANDLER", "mtvec_handler"), ("STVEC_HANDLER", "stvec_handler"))
+                       if f"undefined symbol: {name}" in built.stderr]
+            if built.returncode == 0 or not missing:
+                break
+            for macro in missing:
+                handlers[macro] = "li r, 0"
+    else:
+        dest = output / f"{suite}-{group}-{source.stem}.elf"
+        built = subprocess.run([*compiler, *flags, str(source), "-o", str(dest)], capture_output=True, text=True)
     if built.returncode != 0:
         # A test that needs what this environment leaves out (a trap
         # handler, the model's string output) does not build: it belongs to
