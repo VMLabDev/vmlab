@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# The inputs of S1 of the SD card (phase raspi, card RC2): Raspberry Pi OS
+# Lite 64-bit, pinned by URL and sha256 and unpacked, the kernel and the
+# device tree of its own boot partition, and the tree that QEMU's raspi4b
+# hands that kernel with the command line of the boot (RF8 loads it as it
+# is): the console on the PL011 and the root of the image's cmdline.txt,
+# without the first-boot init. Nothing here is committed: the files go to
+# the directory given, which is a cache.
+#
+# Usage: scripts/raspi-sd-inputs.sh <directory>
+set -euo pipefail
+
+dir=${1:?give a directory}
+mkdir -p "$dir"
+name=2026-10-06-raspios-trixie-arm64-lite
+url=https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-10-06/$name.img.xz
+sum=483db18a48da399b5b7022ffae9a07bc6d99daab30e593aedac09b69ff422843
+
+if ! echo "$sum  $dir/$name.img.xz" | sha256sum -c --status 2>/dev/null; then
+	curl -sSfL -o "$dir/$name.img.xz.part" "$url"
+	if ! echo "$sum  $dir/$name.img.xz.part" | sha256sum -c --status; then
+		echo "raspi-sd: the sha256 of $name.img.xz is not the pinned one" >&2
+		rm -f -- "$dir/$name.img.xz.part"
+		exit 1
+	fi
+	mv -- "$dir/$name.img.xz.part" "$dir/$name.img.xz"
+	rm -f -- "$dir/$name.img"
+fi
+if [ ! -s "$dir/$name.img" ]; then
+	xz -dkc "$dir/$name.img.xz" > "$dir/$name.img.part"
+	mv -- "$dir/$name.img.part" "$dir/$name.img"
+fi
+image=$dir/$name.img
+# The boot partition is the first of the MBR.
+start=$(sfdisk -J "$image" | python3 -c 'import json,sys; print(json.load(sys.stdin)["partitiontable"]["partitions"][0]["start"])')
+for file in kernel8.img bcm2711-rpi-4-b.dtb cmdline.txt; do
+	mcopy -o -i "$image@@$((start * 512))" "::$file" "$dir/$file"
+done
+root=$(tr ' ' '\n' < "$dir/cmdline.txt" | grep '^root=')
+bootargs="console=ttyAMA0,115200 $root rootfstype=ext4 fsck.repair=yes rootwait ignore_loglevel"
+if gzip -t "$dir/kernel8.img" 2>/dev/null; then
+	gzip -dc "$dir/kernel8.img" > "$dir/Image"
+else
+	cp -- "$dir/kernel8.img" "$dir/Image"
+fi
+rm -f -- "$dir/raspi4b.dtb"
+qemu-system-aarch64 -machine "raspi4b,dumpdtb=$dir/raspi4b.dtb" -kernel "$dir/Image" \
+	-dtb "$dir/bcm2711-rpi-4-b.dtb" -append "$bootargs" -display none -serial null \
+	> /dev/null 2>&1 || true
+if [ ! -s "$dir/raspi4b.dtb" ]; then
+	echo "raspi-sd: QEMU dumped no device tree" >&2
+	exit 1
+fi
+echo "$dir"
