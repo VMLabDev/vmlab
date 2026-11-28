@@ -12,7 +12,8 @@
 //! processed.
 //!
 //! The framebuffer tags (`0x0004_xxxx`) are not answered yet: RC4 brings
-//! them. `VCHIQ_INIT` fails, so that no VCHIQ service starts.
+//! them. Until then the number of displays is 0. `VCHIQ_INIT` fails, so
+//! that no VCHIQ service starts.
 //!
 //! The tags that the Raspberry Pi OS kernel 6.18.65-v8+ sends while it
 //! boots to its root device on QEMU's `raspi4b` (RU5, measured on helios
@@ -335,6 +336,11 @@ impl Property {
             // The xHCI reset and the reboot notifications are accepted.
             0x0003_0058 => request.get(..4).unwrap_or_default().to_vec(),
             0x0003_0048 => Vec::new(),
+            // The number of displays: none until the framebuffer comes
+            // (RC4). Unanswered, `bcm2708_fb` takes what its buffer held
+            // as the count, and draws through buffers that were never
+            // allocated.
+            0x0004_0013 => words(&[0]),
             // VCHIQ_INIT: the slot address stays in the answer, which the
             // driver reads as a failure.
             0x0004_8010 => request.get(..4).unwrap_or_default().to_vec(),
