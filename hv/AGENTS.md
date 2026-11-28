@@ -56,6 +56,14 @@ running program only. What an author may read (S1 to S8) is in
 `hv/docs/plans/phase-3d-aarch64/DESIGN.md`, section "Sources". Each semantics
 file names in its header the sources that its author read.
 
+The riscv64 CPU core (`vmlab-hv-tcg-rv64`) has the same kind of rule (phase 3b,
+`hv/docs/plans/phase-3b-riscv64/DESIGN.md`, section "Sources and licences").
+X1: do not read, copy or translate QEMU source under `target/riscv`, `fpu`,
+`tcg` and `accel/tcg`. X2: do not use Unicorn or any other emulator under the
+GPL. QEMU is a black-box oracle of the CPU only, as a running program. The
+sail-riscv model (L1) and the RISC-V manuals (L2, L3) may be read, and each
+semantics file names in its header the sources that its author read.
+
 ## Finishing a task
 
 A task is done when all three hold:

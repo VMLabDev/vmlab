@@ -8,6 +8,17 @@ hv/crates/vmlab-hv-tcg-riscv64/src/lib.rs and src/model.json.gz
   and Sail 0.20.3, emitted through rems-project/isla
   e9b5d945394277656593a0d429466d7fa0a2b4b3. BSD-2-Clause.
 
+hv/crates/vmlab-hv-tcg-rv64/
+  The riscv64 core of phase 3b. Its lifters follow the semantics of the
+  RISC-V model riscv/sail-riscv fc074f99f578954376214c4ca9490152d35d0ec2,
+  read as the specification (phase 3b DESIGN.md L1), so they are a
+  derivative of it under the BSD-2-Clause licence below, with the Sail
+  RISC-V model licence text that follows. oracle/rv64-3b.json is derived
+  from that model's configuration file config/rv64d_v128_e64.json by
+  scripts/oracle-config.py. The opcode tables of decode.rs and
+  compressed.rs come from The RISC-V Instruction Set Manual
+  (riscv/riscv-isa-manual), CC-BY-4.0, named in the file headers (L2).
+
 hv/crates/vmlab-hv-tcg/vendor/softfloat/
   Berkeley SoftFloat 3e, ucb-bar/berkeley-softfloat-3
   0a5ad290c6b287f6605bb99a35ad0842c1e61aa5. BSD-3-Clause.
