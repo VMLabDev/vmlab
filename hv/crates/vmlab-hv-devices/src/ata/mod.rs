@@ -5,6 +5,12 @@ pub(crate) mod atapi;
 pub use atapi::MediaState;
 use atapi::Optical;
 
+/// Whether `image` can be the medium of a CD-ROM drive: read-only,
+/// nonempty and a whole number of 2048-byte blocks.
+pub fn validate_cdrom_media(image: &dyn DiskImage) -> Result<(), crate::DeviceError> {
+    Optical::validate_media(Some(image))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Transport {
     Sata,

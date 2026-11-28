@@ -634,6 +634,57 @@ impl VmShared {
             .map_err(|e| (ErrorCode::Internal, format!("CD-ROM {id:?}: {e}")))
     }
 
+    /// Put the read-only raw image at `path` into the CD-ROM with disk id
+    /// `id` whatever the guest locked, in place of its medium. The guest
+    /// sees the media change. An image that does not open, or is no
+    /// CD-ROM medium, leaves the drive as it was.
+    pub(crate) fn change_media(
+        &self,
+        id: &str,
+        path: &std::path::Path,
+    ) -> Result<(), (vmlab_hv_proto::control::ErrorCode, String)> {
+        use vmlab_hv_proto::control::ErrorCode;
+        let optical = self.optical.lock();
+        let Some((_, slot)) = optical.iter().find(|(drive, _)| drive == id) else {
+            return Err((
+                ErrorCode::DeviceNotFound,
+                format!("no CD-ROM with id {id:?}"),
+            ));
+        };
+        let image = vmlab_disk::open(path, vmlab_disk::Format::Raw, true)
+            .map_err(|e| e.to_string())
+            .and_then(|image| {
+                vmlab_hv_devices::ata::validate_cdrom_media(image.as_ref())
+                    .map(|()| image)
+                    .map_err(|e| e.to_string())
+            })
+            .map_err(|e| {
+                (
+                    ErrorCode::InvalidArgument,
+                    format!("CD-ROM {id:?}: medium {}: {e}", path.display()),
+                )
+            })?;
+        let changed = match slot {
+            OpticalSlot::Ahci { controller, port } => {
+                let mut controller = controller.lock();
+                controller
+                    .force_eject_media(*port)
+                    .and_then(|_| controller.insert_media(*port, image))
+            }
+            OpticalSlot::Ide {
+                controller,
+                channel,
+                unit,
+            } => {
+                let mut controller = controller.lock();
+                controller
+                    .force_eject_media(*channel, *unit)
+                    .and_then(|_| controller.insert_media(*channel, *unit, image))
+            }
+        };
+        changed.map_err(|e| (ErrorCode::Internal, format!("CD-ROM {id:?}: {e}")))
+    }
+
     /// Detach the device with qdev id `id`, returning it to the host: the
     /// backend's drop releases the interfaces and rebinds the host driver.
     pub(crate) fn detach_usb(&self, id: &str) -> Result<u8, vmlab_hv_proto::control::ErrorCode> {
@@ -2118,6 +2169,16 @@ impl VmHandle {
         id: &str,
     ) -> Result<(), (vmlab_hv_proto::control::ErrorCode, String)> {
         self.0.eject_media(id)
+    }
+
+    /// `change_media`: put the raw image at `path` into the CD-ROM with
+    /// disk id `id`, in place of its medium, whatever the guest locked.
+    pub fn change_media(
+        &self,
+        id: &str,
+        path: &std::path::Path,
+    ) -> Result<(), (vmlab_hv_proto::control::ErrorCode, String)> {
+        self.0.change_media(id, path)
     }
 }
 

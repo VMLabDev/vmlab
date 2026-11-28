@@ -86,6 +86,16 @@ pub enum Command {
     EjectMedia {
         id: String,
     },
+    /// Put the read-only raw image at `path` into the CD-ROM with disk id
+    /// `id`, in place of the medium it holds, even while the guest locks
+    /// it, and leave the tray closed. The guest sees a media change and
+    /// then reads the new medium. `device_not_found` when no CD-ROM has
+    /// that id, `invalid_argument` when the image does not open as a
+    /// CD-ROM medium; the drive keeps its medium then.
+    ChangeMedia {
+        id: String,
+        path: std::path::PathBuf,
+    },
     SnapshotSave {
         name: String,
     },
@@ -140,7 +150,8 @@ pub enum ErrorCode {
     InvalidArgument,
     /// The machine lacks the capability the command needs.
     Unsupported,
-    /// No hot-plugged device, or no CD-ROM for `eject_media`, carries the
+    /// No hot-plugged device, or no CD-ROM for `eject_media` or
+    /// `change_media`, carries the
     /// id the command named.
     DeviceNotFound,
     SnapshotNotFound,
@@ -163,7 +174,8 @@ pub enum Capability {
     Hotplug,
     /// The control socket accepts TAP and optional vhost-net descriptors.
     NetFds,
-    /// The machine has a CD-ROM that `eject_media` can empty.
+    /// The machine has a CD-ROM that `eject_media` can empty and
+    /// `change_media` can fill.
     Media,
     /// An optional feature this build cannot use.
     #[serde(untagged)]

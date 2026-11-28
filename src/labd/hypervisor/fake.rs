@@ -999,7 +999,7 @@ fn serve_vmlab_hv(
                 code: ErrorCode::Unsupported,
                 message: "diagnostics are not advertised by this fake".into(),
             },
-            Command::EjectMedia { .. } => Outcome::Error {
+            Command::EjectMedia { .. } | Command::ChangeMedia { .. } => Outcome::Error {
                 code: ErrorCode::Unsupported,
                 message: "media is not advertised by this fake".into(),
             },
