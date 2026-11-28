@@ -28,3 +28,23 @@ fn integer_streams_agree_with_the_interpreted_sail_model() {
     assert!(forms.len() > 40, "{forms:?}");
     eprintln!("{steps} instructions in lockstep, {} forms", forms.len());
 }
+
+#[test]
+fn memory_streams_agree_with_the_interpreted_sail_model() {
+    let mut model = Compared::new(
+        LockstepCpu::for_lockstep(Memory::new(stream::BASE, vec![0; 4096]).unwrap()).unwrap(),
+    );
+    let mut forms: BTreeMap<String, u64> = BTreeMap::new();
+    let mut steps = 0;
+    for seed in 0..4u64 {
+        let stream = stream::stream(Group::MemoryExact, 0xc2_0000 + seed, 60);
+        let executed = lockstep_stream(&mut model, &stream)
+            .unwrap_or_else(|error| panic!("seed {:#x}: {error}", 0xc2_0000 + seed));
+        steps += executed.steps;
+        for (form, count) in executed.forms {
+            *forms.entry(form).or_insert(0) += count;
+        }
+    }
+    assert!(forms.len() > 25, "{forms:?}");
+    eprintln!("{steps} instructions in lockstep, {} forms", forms.len());
+}

@@ -4,9 +4,18 @@
 //! only, on a flat physical address space. Card C8 replaces this loop with
 //! the shared one.
 //!
-//! Sources read: none. This file holds no instruction semantics.
+//! Card C2 adds the A extension (G9): an instruction of A ends its block and
+//! runs here as one step, `lr` and `sc` on the reservation of the hart and
+//! the memory's reservation generations, an AMO as one compare-and-store
+//! against the writes of every other hart. The misaligned stores are made
+//! as the model makes them (`store`).
+//!
+//! Sources read: L1 (sail-riscv: the `LOADRES`, `STORECON` and `AMO`
+//! clauses of `execute`, `vmem_read_addr`, `vmem_write_addr`, and the
+//! reservation of the platform as `oracle.cpp` of the toolchain serves it)
+//! and L2 (volume I, "A" Extension for Atomic Instructions).
 
-use crate::decode;
+use crate::decode::{self, Mnemonic};
 use crate::lift::{self, Builder, Next, Stop};
 use crate::state::State;
 use std::collections::HashMap;
@@ -75,10 +84,36 @@ struct Translated {
     stamp: Option<CodeStamp>,
 }
 
+/// The bytes of a reservation set of the model of `rv64-3b.json`: its
+/// `reservation_set_size_exp` of 3. An `sc` whose address is in the set of
+/// the last `lr` matches the reservation (`require_exact_reservation_addr`
+/// false).
+pub const RESERVATION_SET: u64 = 8;
+
+/// The reservation of a hart: what its last `lr` read, and the write
+/// generation of the memory's reservation granules at that read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reservation {
+    /// The address and the size of the `lr`.
+    pub address: u64,
+    pub len: usize,
+    pub generation: u64,
+}
+
+impl Reservation {
+    fn set(&self) -> u64 {
+        self.address & !(RESERVATION_SET - 1)
+    }
+}
+
 /// A riscv64 hart of card C1 over the memory `M`.
 pub struct Cpu<M> {
     pub state: State,
     pub memory: M,
+    /// The reservation of the last `lr`, until an `sc` ends it. A store of
+    /// this hart leaves it (`invalidate_on_same_hart_store` false), a write
+    /// of another hart into its granules ends it.
+    pub reservation: Option<Reservation>,
     blocks: HashMap<(u64, u32), Translated>,
     frame: Vec<u64>,
     /// Blocks translated since the CPU was made.
@@ -92,6 +127,7 @@ impl<M: Memory> Cpu<M> {
         Self {
             state: State::default(),
             memory,
+            reservation: None,
             blocks: HashMap::new(),
             frame: Vec::new(),
             translations: 0,
@@ -183,7 +219,9 @@ impl<M: Memory> Cpu<M> {
                 ok
             } else {
                 let value = frame[usize::from(op.b)].to_le_bytes();
-                store(&mut self.memory, address, &value[..bytes])
+                own_write(&mut self.memory, &mut self.reservation, |memory| {
+                    store(memory, address, &value[..bytes])
+                })
             };
             if !ok {
                 exit = op.imm as usize;
@@ -200,12 +238,101 @@ impl<M: Memory> Cpu<M> {
                 self.state.pc = place.read(frame) as u64;
                 Ok((exit.completed, None))
             }
+            LoweredNext::Stop {
+                pc,
+                stop: Stop::Atomic(raw),
+                ..
+            } => {
+                self.state.pc = *pc;
+                let completed = exit.completed;
+                match self.atomic(*raw) {
+                    None => Ok((completed + 1, None)),
+                    fault => Ok((completed, fault)),
+                }
+            }
             LoweredNext::Stop { pc, stop, address } => {
                 self.state.pc = *pc;
                 self.stop_address = address.map(|place| place.read(frame) as u64);
                 Ok((exit.completed, Some(*stop)))
             }
         }
+    }
+
+    /// Run the instruction of A at the PC, whose bits are `raw`, as one step:
+    /// `None` when it retired, else the fault that stops the core at it,
+    /// with its address in `last_stop_address`.
+    ///
+    /// The order of the model: the alignment first (a misaligned `lr`, `sc`
+    /// or AMO is an access fault, `misaligned.lrsc` and the `amo` of the
+    /// RAM region of `rv64-3b.json`), then the access. An `sc` that does
+    /// not match the reservation writes nothing and gives 1, and every `sc`
+    /// that retires ends the reservation.
+    fn atomic(&mut self, raw: u32) -> Option<Stop> {
+        use Mnemonic::*;
+        let insn = decode::decode(raw as u16, (raw >> 16) as u16);
+        let address = self.state.x[usize::from(insn.rs1)];
+        let source = self.state.x[usize::from(insn.rs2)];
+        let len: usize = match insn.mnemonic {
+            LrW | ScW | AmoswapW | AmoaddW | AmoxorW | AmoandW | AmoorW | AmominW | AmomaxW
+            | AmominuW | AmomaxuW => 4,
+            _ => 8,
+        };
+        let load = matches!(insn.mnemonic, LrW | LrD);
+        let fault = |cpu: &mut Self| {
+            cpu.stop_address = Some(address);
+            Some(Stop::AccessFault { store: !load })
+        };
+        if !address.is_multiple_of(len as u64) {
+            return fault(self);
+        }
+        let result = match insn.mnemonic {
+            LrW | LrD => {
+                let mut buffer = [0u8; 8];
+                let Ok(generation) = self.memory.load_reserved(address, &mut buffer[..len]) else {
+                    return fault(self);
+                };
+                self.reservation = Some(Reservation {
+                    address,
+                    len,
+                    generation,
+                });
+                extend(u64::from_le_bytes(buffer), len)
+            }
+            ScW | ScD => {
+                let bytes = source.to_le_bytes();
+                let held = self
+                    .reservation
+                    .filter(|held| held.set() == address & !(RESERVATION_SET - 1));
+                let stored = match held {
+                    None => false,
+                    Some(held) => {
+                        match self
+                            .memory
+                            .store_conditional(address, &bytes[..len], held.generation)
+                        {
+                            Ok(stored) => stored,
+                            Err(_) => return fault(self),
+                        }
+                    }
+                };
+                self.reservation = None;
+                u64::from(!stored)
+            }
+            m => {
+                let Some(old) = own_write(&mut self.memory, &mut self.reservation, |memory| {
+                    amo(memory, m, address, source, len)
+                }) else {
+                    return fault(self);
+                };
+                extend(old, len)
+            }
+        };
+        if insn.rd != 0 {
+            self.state.x[usize::from(insn.rd)] = result;
+        }
+        self.state.pc = self.state.pc.wrapping_add(u64::from(insn.len));
+        self.state.retire(1);
+        None
     }
 
     /// Fetch the instruction at `pc`: its bits and its decoding. `None`
@@ -270,6 +397,97 @@ impl<M: Memory> Cpu<M> {
             self.memory.code_stamp(entry, len as usize),
         ))
     }
+}
+
+/// A 32-bit value sign-extended to 64, or a 64-bit one as it is.
+fn extend(value: u64, len: usize) -> u64 {
+    if len == 4 {
+        value as u32 as i32 as i64 as u64
+    } else {
+        value
+    }
+}
+
+/// The AMO `m` of `len` bytes at `address` with the operand `source`: the
+/// old value, zero-extended, after the new one is in memory. One
+/// compare-and-store against the writes of every other hart, again until
+/// no write came between the read and it. `None` when the memory refuses
+/// the access.
+fn amo<M: Memory>(
+    memory: &mut M,
+    m: Mnemonic,
+    address: u64,
+    source: u64,
+    len: usize,
+) -> Option<u64> {
+    use Mnemonic::*;
+    let mask = if len == 4 { 0xffff_ffff } else { u64::MAX };
+    let signed = |value: u64| extend(value, len) as i64;
+    loop {
+        let mut buffer = [0u8; 8];
+        memory.read(address, &mut buffer[..len]).ok()?;
+        let old = u64::from_le_bytes(buffer);
+        let operand = source & mask;
+        let new = match m {
+            AmoswapW | AmoswapD => operand,
+            AmoaddW | AmoaddD => old.wrapping_add(operand),
+            AmoxorW | AmoxorD => old ^ operand,
+            AmoandW | AmoandD => old & operand,
+            AmoorW | AmoorD => old | operand,
+            AmominW | AmominD => {
+                if signed(old) <= signed(operand) {
+                    old
+                } else {
+                    operand
+                }
+            }
+            AmomaxW | AmomaxD => {
+                if signed(old) >= signed(operand) {
+                    old
+                } else {
+                    operand
+                }
+            }
+            AmominuW | AmominuD => old.min(operand),
+            AmomaxuW | AmomaxuD => old.max(operand),
+            other => unreachable!("not an AMO: {other:?}"),
+        } & mask;
+        let new = new.to_le_bytes();
+        if memory
+            .compare_and_store(address, &buffer[..len], &new[..len])
+            .ok()?
+        {
+            return Some(old);
+        }
+    }
+}
+
+/// Make a write of this hart through `write`, keeping its reservation: the
+/// model's hart does not lose its reservation to its own store
+/// (`invalidate_on_same_hart_store` false), but the write moves the
+/// generation of its granules. A reservation that was intact before the
+/// write takes the new generation, under the memory's transaction lock, so
+/// that no write of another hart lands between the check and the new
+/// generation and is taken for this hart's own.
+fn own_write<M: Memory, T>(
+    memory: &mut M,
+    reservation: &mut Option<Reservation>,
+    write: impl FnOnce(&mut M) -> T,
+) -> T {
+    let Some(held) = *reservation else {
+        return write(memory);
+    };
+    let lock = memory.transaction_lock();
+    let _atomic = lock.as_ref().map(|lock| lock.lock());
+    let intact = memory.reservation_generation(held.address, held.len) == held.generation;
+    let result = write(memory);
+    if intact {
+        *reservation = Some(Reservation {
+            generation: memory.reservation_generation(held.address, held.len),
+            ..held
+        });
+    }
+    result
 }
 
 /// The bytes of a misaligned access that the model of `rv64-3b.json` makes

@@ -1,6 +1,7 @@
-//! O1 of card C1 against the Sail C model (`just tcg-rv64-lockstep`):
-//! streams of a group until every form has run `--per-form` times, in
-//! lockstep, and optionally the cases of the regression corpus that
+//! O1 of cards C1 and C2 against the Sail C model (`just
+//! tcg-rv64-lockstep`): streams of a group (`integer` or `memory`) until
+//! every form has run `--per-form` times, in lockstep with the physical
+//! writes compared, and optionally the cases of the regression corpus that
 //! `just ci::check` replays.
 //!
 //! Environment: VMLAB_SAIL_ORACLE (the adapter library) and
@@ -20,6 +21,7 @@ fn main() {
     let mut corpus_cases = 64usize;
     let mut length = 512usize;
     let mut encodings = None;
+    let mut group = Group::Integer;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().expect("a value");
@@ -30,7 +32,13 @@ fn main() {
             "--corpus-out" => corpus_out = Some(value()),
             "--corpus-cases" => corpus_cases = value().parse().expect("a count"),
             "--encodings" => encodings = Some(value()),
-            "--group" => assert_eq!(value(), "integer", "card C1 has the integer group"),
+            "--group" => {
+                group = match value().as_str() {
+                    "integer" => Group::Integer,
+                    "memory" => Group::Memory,
+                    other => panic!("no group {other}: integer or memory"),
+                }
+            }
             other => panic!("unknown argument {other}"),
         }
     }
@@ -41,10 +49,17 @@ fn main() {
         Sail::open(library.as_ref(), config.as_ref(), memory).expect("open the Sail oracle"),
     );
     if let Some(path) = encodings {
-        boot_encodings(&mut oracle, &path, seed);
+        match group {
+            Group::Integer => boot_encodings(&mut oracle, &path, seed),
+            _ => boot_encodings_memory(&mut oracle, &path, seed),
+        }
         return;
     }
-    let forms_wanted: Vec<String> = stream::mnemonics(Group::Integer)
+    let name = match group {
+        Group::Integer => "integer",
+        _ => "memory",
+    };
+    let forms_wanted: Vec<String> = stream::mnemonics(group)
         .iter()
         .map(|m| format!("{m:?}").to_lowercase())
         .collect();
@@ -65,7 +80,7 @@ fn main() {
             break;
         }
         let stream_seed = seed.wrapping_mul(1_000_003).wrapping_add(streams);
-        let stream = stream::stream(Group::Integer, stream_seed, length);
+        let stream = stream::stream(group, stream_seed, length);
         let executed = match lockstep_stream(&mut oracle, &stream) {
             Ok(executed) => executed,
             Err(error) => {
@@ -75,15 +90,17 @@ fn main() {
         };
         if cases.len() < corpus_cases {
             oracle.reset(&stream.initial, &stream.memory).unwrap();
+            let mut writes = Vec::new();
             for _ in 0..executed.steps {
-                oracle.step().unwrap();
+                writes.extend(oracle.step().unwrap());
             }
             cases.push(Case {
-                name: format!("integer-{stream_seed}"),
+                name: format!("{name}-{stream_seed}"),
                 steps: executed.steps,
                 memory: stream.memory.clone(),
                 start: stream.initial.clone(),
                 end: oracle.state().unwrap(),
+                writes,
             });
         }
         steps += executed.steps;
@@ -101,7 +118,7 @@ fn main() {
     }
     let seconds = started.elapsed().as_secs_f64();
     println!(
-        "group integer seed {seed} per-form {per_form}: {streams} streams, {steps} instructions, no difference, {seconds:.1} s"
+        "group {name} seed {seed} per-form {per_form}: {streams} streams, {steps} instructions, no difference, {seconds:.1} s"
     );
     println!(
         "lockstep rate: {:.0} instructions/s (both sides and the comparison)",
@@ -112,7 +129,7 @@ fn main() {
     }
     if let Some(path) = corpus_out {
         let header = format!(
-            "# The regression corpus of the integer group (card C1), made by\n# `just tcg-rv64-lockstep` against the Sail C model with rv64-3b.json, seed {seed}.\n"
+            "# The regression corpus of the {name} group, made by\n# `just tcg-rv64-lockstep` against the Sail C model with rv64-3b.json, seed {seed}.\n"
         );
         std::fs::write(&path, header + &corpus::render(&cases)).expect("write the corpus");
         println!("wrote {} cases to {path}", cases.len());
@@ -204,6 +221,103 @@ fn boot_encodings(oracle: &mut impl StepCpu, path: &str, seed: u64) {
         straight.len() + control.len(),
         straight.len(),
         control.len(),
+        started.elapsed().as_secs_f64()
+    );
+    for (form, count) in &forms {
+        println!("  {form} {count}");
+    }
+}
+
+/// The executed encodings of the template boots that fall in the memory
+/// group, each as one step from random registers with its base register
+/// pointing it into a data window of random bytes, aligned for an
+/// instruction of A. An `sc` runs after an `lr` of its address, `lr x0`,
+/// so that it can store: two steps.
+fn boot_encodings_memory(oracle: &mut impl StepCpu, path: &str, seed: u64) {
+    use vmlab_hv_lockstep::State;
+    use vmlab_hv_tcg_rv64::decode::{Format, Mnemonic, decode};
+    use vmlab_hv_tcg_rv64::oracle::{COMPARED_CSRS, Rv64};
+    let text = std::fs::read_to_string(path).expect("read the encodings");
+    let names: std::collections::BTreeSet<Mnemonic> =
+        stream::mnemonics(Group::Memory).into_iter().collect();
+    let mut rng = stream::Rng::new(seed);
+    let mut forms: BTreeMap<String, u64> = BTreeMap::new();
+    let (mut steps, mut count, mut outside, mut through_x0) = (0u64, 0u64, 0u64, 0u64);
+    let started = Instant::now();
+    let code = stream::IMAGE / 2;
+    let window = 0x1000usize;
+    for line in text.lines() {
+        let Ok(word) = u32::from_str_radix(line.trim(), 16) else {
+            continue;
+        };
+        let insn = decode(word as u16, (word >> 16) as u16);
+        if !names.contains(&insn.mnemonic) {
+            outside += 1;
+            continue;
+        }
+        if insn.rs1 == 0 && insn.mnemonic.format() != Format::System {
+            // An access through x0 reaches no RAM in one step.
+            through_x0 += 1;
+            continue;
+        }
+        count += 1;
+        *forms.entry(stream::form(&insn)).or_insert(0) += 1;
+        let mut image = vec![0u8; stream::IMAGE];
+        for byte in &mut image[window..window + stream::WINDOW as usize] {
+            *byte = rng.next_u64() as u8;
+        }
+        let mut state = State {
+            pc: stream::BASE + code as u64,
+            ..State::default()
+        };
+        for r in 1..32 {
+            state.gpr[r] = stream::value(&mut rng);
+        }
+        for csr in COMPARED_CSRS {
+            state.csrs.insert(*csr, 0);
+        }
+        let mut at = code;
+        let mut n = 1;
+        if matches!(insn.mnemonic, Mnemonic::ScW | Mnemonic::ScD) {
+            let lr = if insn.mnemonic == Mnemonic::ScW {
+                Mnemonic::LrW
+            } else {
+                Mnemonic::LrD
+            };
+            let lr = stream::encode(lr, 0, insn.rs1, 0, 0).expect("lr");
+            image[at..at + 4].copy_from_slice(&lr.to_le_bytes());
+            at += 4;
+            n = 2;
+        }
+        let bytes = if insn.len == 2 {
+            (word as u16).to_le_bytes().to_vec()
+        } else {
+            word.to_le_bytes().to_vec()
+        };
+        image[at..at + bytes.len()].copy_from_slice(&bytes);
+        if insn.mnemonic.format() == Format::System {
+            // A fence names no register.
+        } else {
+            let size = stream::access_bytes(insn.mnemonic);
+            let atomic = insn.mnemonic.format() == Format::Atomic;
+            let offset = if atomic || rng.below(2) == 0 {
+                rng.below(stream::WINDOW / size) * size
+            } else {
+                rng.below(stream::WINDOW - size + 1)
+            };
+            let address = stream::BASE + (window as u64) + offset;
+            state.gpr[usize::from(insn.rs1)] = address.wrapping_sub(insn.imm as u64);
+        }
+        let memory = Memory::new(stream::BASE, image).unwrap();
+        let mut core = Rv64::new(memory.clone());
+        if let Err(error) = vmlab_hv_lockstep::run(&mut core, oracle, &state, &memory, n) {
+            eprintln!("boot encodings: {word:08x}: {error}");
+            std::process::exit(1);
+        }
+        steps += n;
+    }
+    println!(
+        "boot encodings {path}: {count} of the memory group ({through_x0} more through x0, not run), {outside} outside it; {steps} instructions in lockstep, no difference, {:.1} s",
         started.elapsed().as_secs_f64()
     );
     for (form, count) in &forms {

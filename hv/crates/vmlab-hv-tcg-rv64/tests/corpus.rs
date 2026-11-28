@@ -1,7 +1,8 @@
 //! O1 inside `just ci::check` without the oracle library: the regression
-//! corpus that `just tcg-rv64-lockstep ... corpus_out=...` wrote from the
+//! corpora that `just tcg-rv64-lockstep ... corpus_out=...` wrote from the
 //! Sail C model, replayed on this core. Each case must end in the state that
-//! the model ended in.
+//! the model ended in, and make the physical writes that it made, in their
+//! order.
 use std::collections::BTreeSet;
 use vmlab_hv_tcg_rv64::decode::decode;
 use vmlab_hv_tcg_rv64::oracle::corpus::{parse, replay};
@@ -38,6 +39,46 @@ fn the_regression_corpus_of_the_sail_model_replays() {
     );
     eprintln!(
         "{} cases, {steps} instructions, {} forms",
+        cases.len(),
+        held.len()
+    );
+}
+
+#[test]
+fn the_memory_corpus_of_the_sail_model_replays() {
+    let cases = parse(include_str!("../oracle/corpus-memory.txt")).unwrap();
+    assert!(cases.len() >= 40, "{} cases", cases.len());
+    let steps: u64 = cases.iter().map(|case| case.steps).sum();
+    let writes: usize = cases.iter().map(|case| case.writes.len()).sum();
+    let failures: Vec<String> = cases.iter().filter_map(|case| replay(case).err()).collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    // The corpus holds every mnemonic of the group and the eight 16-bit
+    // loads and stores. The code of a case ends at its `jal x0, 0`, and the
+    // data window follows it.
+    let mut held = BTreeSet::new();
+    for case in &cases {
+        let bytes = case.memory.bytes();
+        let mut at = 0;
+        while bytes[at..at + 4] != 0x0000_006fu32.to_le_bytes() {
+            let insn = decode(
+                u16::from_le_bytes([bytes[at], bytes[at + 1]]),
+                u16::from_le_bytes([bytes[at + 2], bytes[at + 3]]),
+            );
+            held.insert(form(&insn));
+            at += usize::from(insn.len);
+        }
+    }
+    for m in mnemonics(Group::Memory) {
+        let name = format!("{m:?}").to_lowercase();
+        assert!(held.contains(&name), "the corpus holds no {name}");
+    }
+    for name in [
+        "c.lw", "c.ld", "c.sw", "c.sd", "c.lwsp", "c.ldsp", "c.swsp", "c.sdsp",
+    ] {
+        assert!(held.contains(name), "the corpus holds no {name}");
+    }
+    eprintln!(
+        "{} cases, {steps} instructions, {writes} writes, {} forms",
         cases.len(),
         held.len()
     );
