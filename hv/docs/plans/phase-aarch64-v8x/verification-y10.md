@@ -128,12 +128,30 @@ walks the tables at 1, 9, 16, 17 and 32 CPUs with a GICv3.
 
 ### Boot lockstep to the UEFI shell
 
-`just tcg-a64-boot-lockstep /usr/share/AAVMF 'Shell>' 0 0 <keep> 3`: AAVMF
-on our machine beside QEMU's, both with a GICv3, the CPU interface reads
-of the pending interrupts led by the leader as the timer reads are. The
-first run found the IDbits of `ICC_CTLR_EL1` after 326,233,608
-instructions. The result of the run after the fixes is below
-("Boot lockstep result").
+`just tcg-a64-boot-lockstep <firmware> 'Shell>' 0 0 <keep> 3`: AAVMF on our
+machine beside QEMU's, both with a GICv3, the CPU interface reads of the
+pending interrupts led by the leader as the timer reads are, and counted
+where they differ. The first run (the host's `/usr/share/AAVMF`) found the
+IDbits of `ICC_CTLR_EL1` after 326,233,608 instructions.
+
+The run after the fixes, at commit `4dfda248` with the firmware of
+`guest/fetch-firmware.sh aarch64` (Debian's AAVMF, as card C10 ran it):
+
+| | |
+|---|---|
+| End | our serial log holds `Shell>` |
+| Instructions compared | 1,405,550,592, in 2,701 s, all on the JIT |
+| CPU differences | 0 |
+| Interrupts taken | 883, none of them not pending in our controller |
+| Timer, interrupt status and CPU interface reads that differed | 0 |
+| Device reads taken from the leader | 8,442 |
+
+Its one device finding is not of the GIC: the PL011 flag register at
+0x09000018 reads 0x90 on our side and 0x80 on the leader's, 376 times
+(the receive FIFO empty bit, while the leader takes its keys). A run of
+the host's `/usr/share/AAVMF` had no CPU difference in 385,812,255
+instructions; that firmware prints no boot menu prompt, so the run sends
+no key and its leader went idle before a shell.
 
 ### Guests at 16 vCPUs
 
