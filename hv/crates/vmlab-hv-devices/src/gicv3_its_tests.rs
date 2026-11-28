@@ -78,7 +78,7 @@ impl Guest {
             guest.redistributor(redistributor + 0x70, PROPERTIES | 15);
             guest.redistributor(
                 redistributor + 0x78,
-                PENDING + cpu as u64 * 0x1_0000 | 1 << 62,
+                (PENDING + cpu as u64 * 0x1_0000) | (1 << 62),
             );
             guest.redistributor(redistributor, 1);
             let mut gic = guest.gic.lock();
