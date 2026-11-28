@@ -136,6 +136,9 @@ pub struct Generator {
     pub rng: Rng,
     /// One word in this many is made without the constraints. 0: none.
     pub unconstrained_one_in: u64,
+    /// The leader that the streams are for: which registers a stream of
+    /// system instructions names, and the mask of its writes (T4, T5).
+    pub lead: super::lead::Lead,
 }
 
 impl Generator {
@@ -143,6 +146,7 @@ impl Generator {
         Self {
             rng: Rng(seed),
             unconstrained_one_in: 200,
+            lead: super::lead::Lead::CortexA53,
         }
     }
 

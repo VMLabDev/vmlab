@@ -1,0 +1,429 @@
+//! The leaders of the instruction lockstep (T1 to T5 of
+//! `hv/docs/plans/phase-aarch64-v8x/DESIGN.md`).
+//!
+//! The lockstep of phase 3d had one leader, QEMU's `cortex-a53`. Card Y2
+//! adds two. `neoverse-n1` leads the sets that it has (T1) and runs our
+//! core as `QEMU_NEOVERSE_N1`, its ID values row by row. QEMU's `max`
+//! without SVE, SME and pointer authentication leads the rest (T2) and runs
+//! our core as the model `vmlab-v8.5` itself. Both are later CPUs than the
+//! model at its first state, so the lockstep against them compares the
+//! system state under the mask of the model (T4), and the streams put a
+//! value into a register only inside that mask. Against `max` a word that
+//! we decode to Undefined and the leader runs is no difference when the
+//! pinned LLVM tables give it to a feature outside the model (T3). The
+//! registers where the model and the leader answer otherwise (`excluded`)
+//! stay out of the streams, each with its reason (T5).
+//!
+//! QEMU is a black box here: what this module knows of a leader comes from
+//! its probe file (`tests/qemu-*-sysregs.txt`) and its ID registers.
+
+use super::probe::{self, Probe};
+use super::translate::{self, Profile};
+use crate::generated::decode::{FEATURE_NAMES, Features, decode_for};
+use crate::state::State;
+use crate::sysreg::{self, CpuModel, Kind, ROWS, Rw, System};
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+/// A CPU of QEMU that leads the lockstep.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lead {
+    /// The leader of phase 3d.
+    #[default]
+    CortexA53,
+    /// T1: the sets that `neoverse-n1` has (M2d).
+    NeoverseN1,
+    /// T2: `-cpu max,sve=off,sme=off,pauth=off` (M2b, M2c).
+    Max,
+}
+
+/// The bits of PSTATE that an Armv8.0 CPU with EL0 and EL1 in AArch64 has:
+/// N, Z, C and V, IL, D, A, I and F, the level and the stack pointer.
+pub const PSTATE_V8_0: u32 = 0xf010_03cf;
+
+/// The bits of a register that the model gives a meaning, where QEMU's
+/// `cortex-a53` stores more of a write than that, so that the row mask of
+/// our table (which is QEMU's) is wider than the model. From the layout of
+/// the registers in Armv8.0, which is general knowledge of the
+/// architecture. SCTLR_EL1: M, A, C, SA, SA0, CP15BEN, ITD, SED, UMA, I,
+/// DZE, UCT, nTWI, nTWE, WXN, E0E, EE and UCI, without the bits that v8.0
+/// calls RES1 and a later version gives a meaning (EOS, TSCXT, EIS, SPAN,
+/// nTLSMD, LSMAOE), which keep the value of our reset. SPSR_EL1: N, Z, C
+/// and V, SS, IL, D, A, I and F and M[4:0].
+const MEANING: [(&str, u64); 2] = [("SCTLR_EL1", 0x070d_d3bf), ("SPSR_EL1", 0xf030_03df)];
+
+/// The rows of our table that a leader's machine gives another value than
+/// ours, which is no part of the CPU model: the frequency of the generic
+/// timer of QEMU's `max` is 1 GHz.
+const MAX_RESETS: [(&str, u64); 1] = [("CNTFRQ_EL0", 1_000_000_000)];
+
+/// The reasons of T5, by which `why` names an encoding of `excluded`.
+pub const WHY_LEFT_OUT: &str = "a register that the model leaves out by decision (the PMU, 3d:V5)";
+pub const WHY_LATER: &str = "a register that the leader has and the model does not";
+pub const WHY_ID: &str = "an identification value: the leader is another CPU than the model";
+
+impl Lead {
+    pub const ALL: [Self; 3] = [Self::CortexA53, Self::NeoverseN1, Self::Max];
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|lead| lead.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::CortexA53 => "cortex-a53",
+            Self::NeoverseN1 => "neoverse-n1",
+            Self::Max => "max",
+        }
+    }
+
+    /// QEMU's `-cpu`. `None`: `cortex-a53`, the default of the leader.
+    pub fn cpu(self) -> Option<&'static str> {
+        match self {
+            Self::CortexA53 => None,
+            Self::NeoverseN1 => Some("neoverse-n1"),
+            Self::Max => Some("max,sve=off,sme=off,pauth=off"),
+        }
+    }
+
+    /// The CPU that our side runs as.
+    pub fn model(self) -> &'static CpuModel {
+        match self {
+            Self::CortexA53 => &sysreg::QEMU_CORTEX_A53,
+            Self::NeoverseN1 => &sysreg::QEMU_NEOVERSE_N1,
+            Self::Max => &sysreg::V8_5,
+        }
+    }
+
+    /// The rows that our side starts with the leader's value, beyond the
+    /// model (`MAX_RESETS`).
+    pub fn resets(self) -> &'static [(&'static str, u64)] {
+        match self {
+            Self::Max => &MAX_RESETS,
+            _ => &[],
+        }
+    }
+
+    /// The probe file of the leader.
+    pub fn probe_text(self) -> &'static str {
+        match self {
+            Self::CortexA53 => include_str!("../../tests/qemu-cortex-a53-sysregs.txt"),
+            Self::NeoverseN1 => include_str!("../../tests/qemu-neoverse-n1-sysregs.txt"),
+            Self::Max => include_str!("../../tests/qemu-max-sysregs.txt"),
+        }
+    }
+
+    pub fn probe(self) -> &'static Probe {
+        static PROBES: [OnceLock<Probe>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        PROBES[self as usize].get_or_init(|| probe::parse(self.probe_text()))
+    }
+
+    /// The system state is compared under the mask of the model, and the
+    /// streams write inside it (T4). The leader of phase 3d is the CPU of
+    /// the model, so not for it.
+    pub fn masked(self) -> bool {
+        self != Self::CortexA53
+    }
+
+    /// The bits of PSTATE and of SPSR_EL1 that are compared.
+    pub fn pstate_mask(self) -> u32 {
+        if self.masked() { PSTATE_V8_0 } else { u32::MAX }
+    }
+
+    /// The bits of the register in row `row` that the model has, and the
+    /// value of the others in our reset (T4). `None`: every bit, or a
+    /// leader without the mask.
+    pub fn write_mask(self, row: usize) -> Option<(u64, u64)> {
+        if !self.masked() {
+            return None;
+        }
+        let name = ROWS[row].name;
+        let mut mask = probe::model_mask(row)
+            .or_else(|| (name == "SPSR_EL1").then_some(u64::MAX))?;
+        if let Some((_, meaning)) = MEANING.iter().find(|(named, _)| *named == name) {
+            mask &= meaning;
+        }
+        let fixed = match ROWS[row].kind {
+            Kind::Stored => System::reset(self.model()).regs[row] & !mask,
+            _ => 0,
+        };
+        Some((mask, fixed))
+    }
+
+    /// The mask under which a compared register is compared (T4).
+    pub fn compare_mask(self, row: Option<usize>) -> u64 {
+        row.and_then(|row| self.write_mask(row))
+            .map_or(u64::MAX, |(mask, _)| mask)
+    }
+
+    /// The encodings where our CPU as `model` with `resets` answers to `MRS`
+    /// and `MSR` otherwise than the probe of the leader says, under the
+    /// mask of the model: T5. Empty for the leader of phase 3d, whose
+    /// differences are `sysreg::QEMU_DIFFERENCES` and `system::agreed`.
+    pub fn excluded(self) -> &'static BTreeMap<u16, String> {
+        static EXCLUDED: [OnceLock<BTreeMap<u16, String>>; 3] =
+            [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        EXCLUDED[self as usize].get_or_init(|| {
+            if self.masked() {
+                probe::differences(self.model(), self.resets(), self.probe(), true)
+            } else {
+                BTreeMap::new()
+            }
+        })
+    }
+
+    /// Why an encoding of `excluded` answers otherwise. `None`: no reason
+    /// is known, which the tests refuse.
+    pub fn why(self, encoding: u16) -> Option<&'static str> {
+        let row = sysreg::find(encoding);
+        let id_space = encoding & 0xff80 == 0xc000;
+        let ours_absent = match row {
+            None => true,
+            Some(row) => matches!(ROWS[row].kind, Kind::Absent(_)),
+        };
+        let theirs = self.probe().contains_key(&encoding);
+        match row {
+            Some(row) if matches!(ROWS[row].kind, Kind::Absent(_)) => Some(WHY_LEFT_OUT),
+            _ if id_space => Some(WHY_ID),
+            Some(row) if ROWS[row].el1 == Rw::Ro || ROWS[row].name == sysreg::ID_RESERVED => {
+                Some(WHY_ID)
+            }
+            _ if ours_absent && theirs => Some(WHY_LATER),
+            _ => None,
+        }
+    }
+
+    /// Whether a stream of system instructions can name the encoding: both
+    /// sides answer the same.
+    pub fn agreed(self, encoding: u16) -> bool {
+        match self {
+            Self::CortexA53 => super::system::agreed(encoding),
+            _ => !self.excluded().contains_key(&encoding),
+        }
+    }
+
+    /// T3: our side took the Undefined Instruction exception at `word` and
+    /// the leader ran it. The name of the record and its features when the
+    /// pinned LLVM tables give the word to a feature outside the model.
+    /// Against `neoverse-n1` only a record of a set of the decoder that the
+    /// model does not have yet counts (it lands card by card), and against
+    /// `cortex-a53` nothing.
+    pub fn outside(self, word: u32) -> Option<String> {
+        if self == Self::CortexA53 {
+            return None;
+        }
+        let features = self.model().features;
+        if decode_for(word, features).is_some() {
+            return None;
+        }
+        if let Some(decoded) = decode_for(word, Features::ALL) {
+            let info = decoded.record.info();
+            if !features.contains(info.features) {
+                return Some(format!(
+                    "{} ({})",
+                    decoded.record.name(),
+                    feature_names(Features(info.features.0 & !features.0))
+                ));
+            }
+        }
+        if self != Self::Max {
+            return None;
+        }
+        outside_records()
+            .iter()
+            .find(|(mask, value, _)| word & mask == *value)
+            .map(|(_, _, text)| (*text).to_string())
+    }
+
+    /// Whether the instruction takes the round out of what the lockstep
+    /// follows against this leader, beyond `system::unfollowed`. `x`: X0
+    /// to X30 before it. The text says why.
+    pub fn unfollowed(self, encoding: u32, state: &State) -> Option<&'static str> {
+        // QEMU's `max` has AArch32 at EL1, and the model has no AArch32.
+        if self == Self::Max
+            && encoding == super::asm::ERET
+            && state.context.el == 1
+            && state.system.regs[sysreg::reg::SPSR_EL1] & 0x10 != 0
+        {
+            return Some("a return to AArch32, which max has at EL1 and the model does not");
+        }
+        None
+    }
+
+    /// The walks of the group `mmu` against this leader: what the CPU that
+    /// our side runs as and the leader both have, and no bit that a later
+    /// extension gives a meaning where the leader is a later CPU.
+    pub fn profile(self) -> Profile {
+        match self {
+            Self::CortexA53 => translate::CORTEX_A53,
+            // `QEMU_NEOVERSE_N1` has the ID values of the leader: the 4K,
+            // 16K and 64K granules and 48 bits. The 3d group runs 4K and
+            // 64K.
+            Self::NeoverseN1 => Profile {
+                granules: &[12, 16],
+                pa_bits: 48,
+                strict: true,
+            },
+            // `vmlab-v8.0`: the 4K granule only, and 40 bits.
+            Self::Max => Profile {
+                granules: &[12],
+                pa_bits: 40,
+                strict: true,
+            },
+        }
+    }
+}
+
+/// The LLVM names of the features of a set of bits.
+fn feature_names(features: Features) -> String {
+    FEATURE_NAMES
+        .iter()
+        .enumerate()
+        .filter(|(bit, _)| features.0 & (1 << bit) != 0)
+        .map(|(_, name)| *name)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The records of `tests/outside.txt`: the mask and the value of their
+/// fixed bits, and the record with its features.
+fn outside_records() -> &'static [(u32, u32, &'static str)] {
+    static RECORDS: OnceLock<Vec<(u32, u32, &'static str)>> = OnceLock::new();
+    RECORDS.get_or_init(|| {
+        include_str!("../../tests/outside.txt")
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.is_empty())
+            .filter_map(|line| {
+                let (mask, rest) = line.split_once(' ')?;
+                let (value, text) = rest.split_once(' ')?;
+                Some((
+                    u32::from_str_radix(mask, 16).ok()?,
+                    u32::from_str_radix(value, 16).ok()?,
+                    text,
+                ))
+            })
+            .collect()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_leader_has_its_cpu_and_its_model() {
+        for lead in Lead::ALL {
+            assert_eq!(Lead::named(lead.name()), Some(lead));
+            assert!(lead.probe().len() > 150, "{}", lead.name());
+            assert_eq!(lead.model().features, Features::SET_3D);
+        }
+        assert_eq!(Lead::named("cortex-a72"), None);
+        assert_eq!(Lead::Max.model().name, "vmlab-v8.5");
+    }
+
+    #[test]
+    fn the_cpu_of_neoverse_n1_is_the_3d_cpu_with_the_values_of_its_probe() {
+        let probe = Lead::NeoverseN1.probe();
+        for (name, value) in sysreg::QEMU_NEOVERSE_N1.resets {
+            let row = &ROWS[sysreg::index(name)];
+            assert_ne!(row.reset, *value, "{name}");
+            assert_eq!(probe[&row.encoding].1["el1r"], format!("{value:x}"), "{name}");
+        }
+        // R1: LSE, RDM, DotProd and FP16 in the ID registers of the leader.
+        let isar0 = 0x1000_1021_1120u64;
+        assert_eq!(((isar0 >> 20) & 15, (isar0 >> 28) & 15, (isar0 >> 44) & 15), (2, 1, 1));
+        let pfr0 = 0x1100_0000_1011_0012u64;
+        assert_eq!(((pfr0 >> 16) & 15, (pfr0 >> 20) & 15), (1, 1));
+        assert_eq!(probe[&0xc030].1["el1r"], format!("{isar0:x}"));
+        assert_eq!(probe[&0xc020].1["el1r"], format!("{pfr0:x}"));
+        assert_eq!(sysreg::model_named("vmlab-v8.5"), Some(&sysreg::V8_5));
+        assert_eq!(sysreg::model_named("vmlab-v8.0"), Some(&sysreg::V8_0));
+        assert_eq!(sysreg::model_named("qemu-neoverse-n1"), None);
+    }
+
+    #[test]
+    fn the_mask_of_t4_comes_from_the_rows_of_the_model() {
+        let row = |name: &str| sysreg::index(name);
+        assert_eq!(Lead::CortexA53.write_mask(row("SCTLR_EL1")), None);
+        for lead in [Lead::NeoverseN1, Lead::Max] {
+            // SPAN, EIS and EOS keep the value of our reset: one.
+            let (mask, fixed) = lead.write_mask(row("SCTLR_EL1")).unwrap();
+            assert_eq!(mask, 0x070d_d3bf);
+            assert_eq!(fixed & (1 << 23 | 1 << 22 | 1 << 11), 1 << 23 | 1 << 22 | 1 << 11);
+            assert_eq!(
+                lead.write_mask(row("FPCR")),
+                Some((sysreg::FPCR_MASK, 0))
+            );
+            assert_eq!(lead.write_mask(row("SPSR_EL1")), Some((0xf030_03df, 0)));
+            // A register that the model stores whole is not masked.
+            assert_eq!(lead.write_mask(row("TPIDR_EL1")), None);
+            assert_eq!(lead.compare_mask(Some(row("TPIDR_EL1"))), u64::MAX);
+            assert_eq!(lead.compare_mask(None), u64::MAX);
+        }
+    }
+
+    #[test]
+    fn t3_names_a_word_of_a_feature_outside_the_model() {
+        // CAS (LSE) is in the decoder and not in the model.
+        let cas = 0x88a0_7c41;
+        assert!(decode_for(cas, Features::SET_3D).is_none());
+        assert!(Lead::Max.outside(cas).unwrap().contains("LSE"));
+        assert!(Lead::NeoverseN1.outside(cas).unwrap().contains("LSE"));
+        assert_eq!(Lead::CortexA53.outside(cas), None);
+        // ABS (CSSC) is in no set: only against `max`.
+        let abs = 0x5ac0_2000;
+        assert!(Lead::Max.outside(abs).unwrap().contains("CSSC"));
+        assert_eq!(Lead::NeoverseN1.outside(abs), None);
+        // A word of the model, and a word of no record.
+        assert_eq!(Lead::Max.outside(0x8b02_0020), None);
+        assert_eq!(Lead::Max.outside(0x0000_ffff), None);
+    }
+
+    /// T5: every encoding where our CPU answers otherwise than a leader has
+    /// a reason, and the counts are pinned, so that a change shows.
+    #[test]
+    fn every_register_that_answers_otherwise_has_its_reason() {
+        for (lead, expected) in [(Lead::NeoverseN1, None), (Lead::Max, None::<[usize; 3]>)] {
+            let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+            for (encoding, name) in lead.excluded() {
+                let why = lead
+                    .why(*encoding)
+                    .unwrap_or_else(|| panic!("{}: no reason for {name}", lead.name()));
+                *counts.entry(why).or_default() += 1;
+            }
+            println!("{}: {counts:?}", lead.name());
+            if let Some(expected) = expected {
+                assert_eq!(
+                    [WHY_LEFT_OUT, WHY_LATER, WHY_ID].map(|why| counts.get(why).copied().unwrap_or(0)),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn under_the_mask_the_writable_registers_of_the_model_agree() {
+        // What the streams write: every stored row that the model writes is
+        // agreed by both leaders, so T4 leaves it in the streams.
+        for lead in [Lead::NeoverseN1, Lead::Max] {
+            for name in [
+                "SCTLR_EL1",
+                "TCR_EL1",
+                "MAIR_EL1",
+                "VBAR_EL1",
+                "SPSR_EL1",
+                "ELR_EL1",
+                "TPIDR_EL1",
+                "CPACR_EL1",
+                "FPCR",
+                "CNTFRQ_EL0",
+            ] {
+                assert!(
+                    lead.agreed(ROWS[sysreg::index(name)].encoding),
+                    "{}: {name}",
+                    lead.name()
+                );
+            }
+        }
+    }
+}

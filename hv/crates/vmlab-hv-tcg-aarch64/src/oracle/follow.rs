@@ -142,6 +142,11 @@ pub enum End {
     /// cannot be followed further. This is a gap of the stream, not a
     /// difference.
     Unlifted(Record),
+    /// Our side took the Undefined Instruction exception at a word that
+    /// the leader ran, and the pinned LLVM tables give the word to a
+    /// feature outside the model (T3 of phase-aarch64-v8x,
+    /// `Lead::outside`). Nothing to compare.
+    Outside,
 }
 
 /// The first difference of a round.
@@ -256,6 +261,12 @@ pub struct Follower {
     /// The bits of PSTATE that are compared, in CPSR and in SPSR_EL1. A
     /// later CPU than ours has bits that ours does not (the walk test).
     pub pstate_mask: u32,
+    /// The leader: the mask of the compared registers (T4), the words that
+    /// may be undefined on our side only (T3), and the rows that our side
+    /// starts with the leader's value.
+    pub lead: super::lead::Lead,
+    /// The rounds that ended at a word of T3, by its record and features.
+    pub outside: BTreeMap<String, u64>,
 }
 
 /// What our side expects from QEMU next, after it stopped at an instruction.
@@ -473,6 +484,8 @@ impl Follower {
             partial_loads: 0,
             model: &QEMU_CORTEX_A53,
             pstate_mask: u32::MAX,
+            lead: super::lead::Lead::CortexA53,
+            outside: BTreeMap::new(),
         }
     }
 
@@ -505,6 +518,9 @@ impl Follower {
         }
         // Our CPU after a reset, as the CPU of the lockstep.
         let mut state = State::reset_as(round.start.pc, self.model);
+        for (name, value) in self.lead.resets() {
+            state.system.regs[crate::sysreg::index(name)] = *value;
+        }
         round.start.apply(&mut state);
         if !round.reset && self.leader.has_vectors() {
             // The leader enabled FP once, and no round of this kind writes
@@ -829,6 +845,14 @@ impl Follower {
                 } => {
                     match expect {
                         Expect::Instruction => {}
+                        Expect::Exception(pc, End::Undefined)
+                            if let Some(name) =
+                                self.word(pc).and_then(|word| self.lead.outside(word)) =>
+                        {
+                            *self.outside.entry(name).or_default() += 1;
+                            self.interrupt(&[])?;
+                            break Ok(End::Outside);
+                        }
                         Expect::Exception(pc, _) => {
                             break Err(differed(
                                 format!("we stop with an exception at {pc:#x} and QEMU runs on"),
@@ -1254,11 +1278,21 @@ impl Follower {
                                 | Exception::InstructionAbort(status)
                         ) if status & 0x38 == 0x10
                     );
+                    let undefined = matches!(taken.cause, Cause::Exception(Exception::Undefined));
                     let (kind, to) = match self.expect(taken.from, seen)? {
                         Ok(found) => found,
                         Err(_) if external && self.translated => {
                             self.interrupt(&[])?;
                             return Ok(Stepped::End(End::Device));
+                        }
+                        Err(_)
+                            if undefined
+                                && let Some(name) =
+                                    encoding.and_then(|word| self.lead.outside(word)) =>
+                        {
+                            *self.outside.entry(name).or_default() += 1;
+                            self.interrupt(&[])?;
+                            return Ok(Stepped::End(End::Outside));
                         }
                         Err(what) => return Ok(Stepped::Differ(what)),
                     };
@@ -1368,12 +1402,20 @@ impl Follower {
                     vectors,
                     mut system,
                 } => {
-                    // The bits of PSTATE that our CPU does not have.
+                    // The bits of PSTATE that our CPU does not have, and the
+                    // bits of a register outside the mask of the model (T4).
                     core.cpsr &= self.pstate_mask;
                     for (register, value) in self.compared.iter().zip(system.iter_mut()) {
                         if register.qemu == "SPSR_EL1" {
                             *value &= u64::from(self.pstate_mask) | !0xffff_ffff;
                         }
+                        *value &= self.lead.compare_mask(register.row);
+                    }
+                    let mut vectors = vectors;
+                    if self.lead.masked()
+                        && let Some(theirs) = vectors.as_mut()
+                    {
+                        theirs.fpcr &= crate::sysreg::FPCR_MASK as u32;
                     }
                     // What QEMU leads in: a counter, the answer of a call.
                     match last.as_ref().map_or(Adopt::Nothing, |last| last.adopt) {
@@ -1442,6 +1484,7 @@ impl Follower {
                             if register.qemu == "SPSR_EL1" {
                                 *value &= u64::from(self.pstate_mask) | !0xffff_ffff;
                             }
+                            *value &= self.lead.compare_mask(register.row);
                         }
                         ours
                     });
@@ -1541,6 +1584,7 @@ impl Follower {
                             &self.cpu.state,
                             self.translated,
                         )
+                        .or_else(|| self.lead.unfollowed(encoding, &self.cpu.state))
                     {
                         self.interrupt(&[])?;
                         break Ok(End::Unfollowed(why));

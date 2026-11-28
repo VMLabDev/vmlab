@@ -24,6 +24,8 @@ pub struct MachineDescription {
     pub machine: Machine,
     #[serde(default, skip_serializing_if = "CpuPolicy::is_host")]
     pub cpu: CpuPolicy,
+    /// The CPU model by name. On the aarch64 `virt` machine: `vmlab-v8.0`,
+    /// the default, or `vmlab-v8.5` (phase-aarch64-v8x B3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_model: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

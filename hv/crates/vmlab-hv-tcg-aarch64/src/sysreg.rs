@@ -545,6 +545,27 @@ pub static V8_0: CpuModel = CpuModel {
     features: Features::SET_3D,
 };
 
+/// The second CPU (B2 of phase-aarch64-v8x, MQ2): `vmlab-v8.0` and the
+/// sets of Armv8.1 to v8.5 that the cards of that design turn on one by
+/// one. A card that adds a set adds its `Features` here and sets its ID
+/// field in `resets`, and no ID field is set before the lockstep of its set
+/// passes. At its first state (card Y2) it has none: it is `vmlab-v8.0`
+/// under another name. No machine of vmlab asks for it yet (Q1).
+pub static V8_5: CpuModel = CpuModel {
+    name: "vmlab-v8.5",
+    resets: &[],
+    ccsidr: CCSIDR,
+    features: Features::SET_3D,
+};
+
+/// The CPU models that a machine description can name (B3).
+pub static MODELS: [&CpuModel; 2] = [&V8_0, &V8_5];
+
+/// The model of that name, from `MODELS`.
+pub fn model_named(name: &str) -> Option<&'static CpuModel> {
+    MODELS.iter().copied().find(|model| model.name == name)
+}
+
 /// The system registers of one CPU.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct System {
@@ -1113,6 +1134,62 @@ pub static QEMU_CORTEX_A53: CpuModel = CpuModel {
         ("ID_AA64MMFR0_EL1", 0x1122),
     ],
     ccsidr: CCSIDR,
+    features: Features::SET_3D,
+};
+
+/// The cache geometry of QEMU's `neoverse-n1` (the `ccsidr` lines of
+/// `tests/qemu-neoverse-n1-sysregs.txt`).
+const CCSIDR_NEOVERSE_N1: [u64; 16] = {
+    let mut values = [0; 16];
+    values[0] = 0x701f_e01a;
+    values[1] = 0x201f_e01a;
+    values[2] = 0x70ff_e03a;
+    values
+};
+
+/// QEMU's `neoverse-n1` as a CPU model (T1 of phase-aarch64-v8x): the 3d
+/// CPU with the values that QEMU's CPU reads in the rows of our table,
+/// row by row from `just tcg-a64-sysprobe` with `cpu=neoverse-n1`
+/// (`tests/qemu-neoverse-n1-sysregs.txt`). The lockstep against that
+/// leader runs our core as this CPU, so that an `MRS` of an ID register
+/// agrees. Its `features` grow with the sets of `V8_5` that this leader
+/// has (M2d): none yet.
+pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
+    name: "qemu-neoverse-n1",
+    resets: &[
+        ("MIDR_EL1", 0x414f_d0c1),
+        ("ID_PFR0_EL1", 0x1001_0131),
+        ("ID_PFR1_EL1", 0x1_0000),
+        ("ID_DFR0_EL1", 0x0400_0008),
+        ("ID_MMFR0_EL1", 0x1020_1105),
+        ("ID_MMFR1_EL1", 0x4000_0000),
+        ("ID_MMFR2_EL1", 0x0126_0000),
+        ("ID_MMFR3_EL1", 0x0212_2211),
+        ("ID_ISAR0_EL1", 0x0210_1110),
+        ("ID_ISAR1_EL1", 0x1311_2111),
+        ("ID_ISAR2_EL1", 0x2123_2042),
+        ("ID_ISAR3_EL1", 0x0111_2131),
+        ("ID_ISAR4_EL1", 0x1_0142),
+        ("ID_ISAR5_EL1", 0x0101_1121),
+        ("ID_MMFR4_EL1", 0x2_1110),
+        ("ID_ISAR6_EL1", 0x10),
+        ("MVFR0_EL1", 0x1011_0222),
+        ("MVFR1_EL1", 0x1321_1111),
+        ("MVFR2_EL1", 0x43),
+        ("ID_PFR2_EL1", 0x11),
+        ("ID_AA64PFR0_EL1", 0x1100_0000_1011_0012),
+        ("ID_AA64PFR1_EL1", 0x20),
+        ("ID_AA64DFR0_EL1", 0x1030_5408),
+        ("ID_AA64ISAR0_EL1", 0x1000_1021_1120),
+        ("ID_AA64ISAR1_EL1", 0x10_0001),
+        ("ID_AA64MMFR0_EL1", 0x10_1125),
+        ("ID_AA64MMFR1_EL1", 0x1021_2122),
+        ("ID_AA64MMFR2_EL1", 0x1011),
+        ("SCTLR_EL1", 0x30c5_0838),
+        ("CLIDR_EL1", 0x8200_0023),
+        ("CTR_EL0", 0x8444_c004),
+    ],
+    ccsidr: CCSIDR_NEOVERSE_N1,
     features: Features::SET_3D,
 };
 
