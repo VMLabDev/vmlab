@@ -336,8 +336,117 @@ fn the_map_says_which_devices_the_machine_has() {
     assert!(super::models(map::UART0 + 0x18));
     assert!(super::models(map::MAILBOX + 0x38));
     assert!(super::models(map::GICC + 0x1000));
-    // The EMMC2 and the DWC2 come with later cards; RAM is no device.
-    assert!(!super::models(0xfe34_0000));
+    // The EMMC2 is there (RC2); the DWC2 comes with a later card; RAM is
+    // no device.
+    assert!(super::models(map::EMMC2 + 0x24));
     assert!(!super::models(0xfe98_0000));
     assert!(!super::models(0x1000));
+}
+
+/// A raw SD card image of `size` bytes in `dir`, as the disk of `desc`.
+fn with_card(desc: &mut MachineDescription, dir: &Path, size: u64) -> std::path::PathBuf {
+    let image = dir.join("sd.img");
+    let file = std::fs::File::create(&image).unwrap();
+    file.set_len(size).unwrap();
+    desc.disks = vec![
+        serde_json::from_value(serde_json::json!({
+            "bus": "sd", "id": "sd0", "path": image, "format": "raw", "read_only": false,
+        }))
+        .unwrap(),
+    ];
+    image
+}
+
+#[test]
+fn the_emmc2_has_the_card_of_the_machine_and_none_without_one() {
+    let dir = tempfile::tempdir().unwrap();
+    // With a card: inserted and writable; and what the capabilities say.
+    let mut program = Program::new();
+    program
+        .load(5, map::EMMC2 + 0x24)
+        .expect(5, 0x01ff_0000)
+        .load(5, map::EMMC2 + 0x40)
+        .expect(5, 0x0569_34b4)
+        .print("card\n");
+    let mut desc = description(dir.path(), 1, 1024, &program.finish());
+    with_card(&mut desc, dir.path(), 64 << 20);
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "card\n");
+    assert_eq!(reason, OFF);
+    // Without: the slot is empty, as QEMU's EMMC2 is.
+    let mut program = Program::new();
+    program
+        .load(5, map::EMMC2 + 0x24)
+        .expect(5, 0x01fa_0000)
+        .print("empty\n");
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), 1, 1024, &program.finish());
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "empty\n");
+    assert_eq!(reason, OFF);
+}
+
+#[test]
+fn the_disk_of_a_pi_4b_is_one_sd_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let words = Program::new().finish();
+    let refused = |desc: &MachineDescription| {
+        crate::build(desc, &NoDevices, true)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    };
+    let mut desc = description(dir.path(), 1, 1024, &words);
+    with_card(&mut desc, dir.path(), 1 << 20);
+    desc.disks[0].bus = vmlab_hv_proto::machine::DiskBus::Virtio;
+    assert!(
+        refused(&desc).contains("is its SD card"),
+        "{}",
+        refused(&desc)
+    );
+    desc.disks[0].bus = vmlab_hv_proto::machine::DiskBus::Sd;
+    desc.disks.push(desc.disks[0].clone());
+    assert!(refused(&desc).contains("one disk"));
+    desc.disks.pop();
+    desc.disks[0].vmstate = true;
+    assert!(refused(&desc).contains("no snapshot yet"));
+    desc.disks[0].vmstate = false;
+    // An SD card is no disk of another machine.
+    let mut virt = desc.clone();
+    virt.machine = vmlab_hv_proto::machine::Machine::Virt;
+    virt.boot = Boot::Kernel {
+        kernel: dir.path().join("kernel8.img"),
+        initrd: None,
+        cmdline: String::new(),
+        dtb: None,
+    };
+    virt.memory_mib = 64;
+    assert!(!refused(&virt).is_empty());
+    // An empty image is no card.
+    std::fs::File::create(dir.path().join("sd.img"))
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    assert!(refused(&desc).contains("0 bytes"), "{}", refused(&desc));
+}
+
+#[test]
+fn a_shared_line_is_high_while_any_input_is() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use vmlab_hv_devices::IrqLine;
+    #[derive(Default)]
+    struct Level(AtomicBool);
+    impl IrqLine for Level {
+        fn set_level(&self, high: bool) {
+            self.0.store(high, Ordering::SeqCst);
+        }
+    }
+    let output = std::sync::Arc::new(Level::default());
+    let inputs = super::shared(output.clone(), 2);
+    inputs[0].set_level(true);
+    inputs[1].set_level(true);
+    inputs[0].set_level(false);
+    assert!(output.0.load(Ordering::SeqCst));
+    inputs[1].set_level(false);
+    assert!(!output.0.load(Ordering::SeqCst));
 }
