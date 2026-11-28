@@ -90,7 +90,10 @@ fn raspios_files(kernel: &[u8], initramfs: &[u8], tree: &[u8]) -> Vec<(String, V
 }
 
 fn image_of(files: &[(String, Vec<u8>)], kind: FatKind, table: Table) -> Vec<u8> {
-    let refs: Vec<(&str, &[u8])> = files.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+    let refs: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, d)| (n.as_str(), d.as_slice()))
+        .collect();
     build(&refs, kind, table)
 }
 
@@ -121,7 +124,10 @@ fn both_fat_types_read_back_through_both_partition_tables() {
         ("CONFIG.TXT", b"upper"),
         ("cmdline.txt", b"lower short name"),
         ("bcm2711-rpi-4-b.dtb", &big),
-        ("a name of more than twenty-six characters.txt", b"three long entries"),
+        (
+            "a name of more than twenty-six characters.txt",
+            b"three long entries",
+        ),
         ("current/vmlinuz", b"in a directory"),
         ("current/overlays/README", b"two deep"),
         ("empty", b""),
@@ -131,19 +137,39 @@ fn both_fat_types_read_back_through_both_partition_tables() {
             let mut d = disk(&build(&files, kind, table));
             let mut fat = fat::Fat::open(&mut d.image).unwrap();
             for (path, data) in &files {
-                assert_eq!(fat.read_file(path, 1 << 20).unwrap().as_deref(), Some(*data), "{path}");
+                assert_eq!(
+                    fat.read_file(path, 1 << 20).unwrap().as_deref(),
+                    Some(*data),
+                    "{path}"
+                );
                 // The firmware compares names without case.
                 let upper = path.to_ascii_uppercase();
-                assert_eq!(fat.read_file(&upper, 1 << 20).unwrap().as_deref(), Some(*data), "{upper}");
+                assert_eq!(
+                    fat.read_file(&upper, 1 << 20).unwrap().as_deref(),
+                    Some(*data),
+                    "{upper}"
+                );
             }
-            assert_eq!(fat.read_file("config.txt", 1 << 20).unwrap().as_deref(), Some(&b"upper"[..]));
+            assert_eq!(
+                fat.read_file("config.txt", 1 << 20).unwrap().as_deref(),
+                Some(&b"upper"[..])
+            );
             assert_eq!(fat.read_file("missing.txt", 1 << 20).unwrap(), None);
             assert_eq!(fat.read_file("nodir/file", 1 << 20).unwrap(), None);
-            assert_eq!(fat.read_file("current", 1 << 20).unwrap(), None, "a directory is no file");
+            assert_eq!(
+                fat.read_file("current", 1 << 20).unwrap(),
+                None,
+                "a directory is no file"
+            );
             let names: Vec<String> = fat.list("").unwrap().into_iter().map(|e| e.name).collect();
             assert!(names.contains(&"cmdline.txt".to_string()), "{names:?}");
             assert!(names.contains(&"a name of more than twenty-six characters.txt".to_string()));
-            let sub: Vec<String> = fat.list("current").unwrap().into_iter().map(|e| e.name).collect();
+            let sub: Vec<String> = fat
+                .list("current")
+                .unwrap()
+                .into_iter()
+                .map(|e| e.name)
+                .collect();
             assert_eq!(sub, ["overlays", "vmlinuz"]);
             assert!(matches!(
                 fat.read_file("bcm2711-rpi-4-b.dtb", 1000),
@@ -156,7 +182,10 @@ fn both_fat_types_read_back_through_both_partition_tables() {
 #[test]
 fn an_image_without_a_fat_partition_is_refused() {
     let mut d = disk(&vec![0u8; 1 << 20]);
-    assert!(matches!(fat::Fat::open(&mut d.image), Err(Error::Partition(_))));
+    assert!(matches!(
+        fat::Fat::open(&mut d.image),
+        Err(Error::Partition(_))
+    ));
     let mut image = vec![0u8; 1 << 20];
     image[0x1be + 4] = 0x83;
     image[0x1be + 8] = 8;
@@ -171,7 +200,12 @@ fn an_image_without_a_fat_partition_is_refused() {
 
 fn parse(text: &str, files: &[(&str, &str)]) -> (config::Config, Log) {
     let mut log = Log::default();
-    let mut read = |name: &str| files.iter().find(|(n, _)| *n == name).map(|(_, t)| t.to_string());
+    let mut read = |name: &str| {
+        files
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, t)| t.to_string())
+    };
     let config = config::parse(text, &board(2048, 4), &mut read, &mut log);
     (config, log)
 }
@@ -225,10 +259,25 @@ framebuffer_depth=16
     assert_eq!(config.get("kernel"), Some("type.img"));
     assert_eq!(config.get("cmdline"), None, "[none]");
     assert_eq!(config.get("os_prefix"), None, "[tryboot] never holds");
-    assert_eq!(config.get("enable_uart"), None, "[pi4] and [tryboot] are both needed");
-    assert_eq!(config.get("framebuffer_width"), None, "an unknown filter holds nothing");
-    assert_eq!(config.get("framebuffer_depth"), Some("16"), "[all] clears it");
-    assert!(log.ignored.iter().any(|l| l.contains("[EDID=VSC-TD2220]")), "{log:?}");
+    assert_eq!(
+        config.get("enable_uart"),
+        None,
+        "[pi4] and [tryboot] are both needed"
+    );
+    assert_eq!(
+        config.get("framebuffer_width"),
+        None,
+        "an unknown filter holds nothing"
+    );
+    assert_eq!(
+        config.get("framebuffer_depth"),
+        Some("16"),
+        "[all] clears it"
+    );
+    assert!(
+        log.ignored.iter().any(|l| l.contains("[EDID=VSC-TD2220]")),
+        "{log:?}"
+    );
 }
 
 #[test]
@@ -243,19 +292,46 @@ dtoverlay=vc4-kms-v3d
 dtparam=audio=on
 not a setting
 ";
-    let (config, log) = parse(text, &[("extra.txt", "kernel=from-include.img\ninclude extra.txt\n")]);
+    let (config, log) = parse(
+        text,
+        &[("extra.txt", "kernel=from-include.img\ninclude extra.txt\n")],
+    );
     assert_eq!(config.get("kernel"), Some("from-include.img"));
-    assert_eq!(config.initramfs, Some(("initrd.img".into(), Placement::FollowKernel)));
-    let arm_boost = log.ignored.iter().filter(|l| l.contains("arm_boost")).count();
+    assert_eq!(
+        config.initramfs,
+        Some(("initrd.img".into(), Placement::FollowKernel))
+    );
+    let arm_boost = log
+        .ignored
+        .iter()
+        .filter(|l| l.contains("arm_boost"))
+        .count();
     assert_eq!(arm_boost, 1, "an ignored key is named once: {log:?}");
-    assert!(log.ignored.iter().any(|l| l.contains("dtoverlay=vc4-kms-v3d")));
+    assert!(
+        log.ignored
+            .iter()
+            .any(|l| l.contains("dtoverlay=vc4-kms-v3d"))
+    );
     assert!(log.ignored.iter().any(|l| l.contains("dtparam=audio=on")));
-    assert!(log.ignored.iter().any(|l| l.contains("include missing.txt")));
-    assert!(log.ignored.iter().any(|l| l.contains("nests deeper")), "a loop of includes ends");
+    assert!(
+        log.ignored
+            .iter()
+            .any(|l| l.contains("include missing.txt"))
+    );
+    assert!(
+        log.ignored.iter().any(|l| l.contains("nests deeper")),
+        "a loop of includes ends"
+    );
     let (config, _) = parse("initramfs rd 0x2000000\n", &[]);
-    assert_eq!(config.initramfs, Some(("rd".into(), Placement::Address(0x200_0000))));
+    assert_eq!(
+        config.initramfs,
+        Some(("rd".into(), Placement::Address(0x200_0000)))
+    );
     let (config, _) = parse("initramfs rd\n", &[]);
-    assert_eq!(config.initramfs, Some(("rd".into(), Placement::FollowKernel)));
+    assert_eq!(
+        config.initramfs,
+        Some(("rd".into(), Placement::FollowKernel))
+    );
 }
 
 /// RU7: the keys of the two images, and what the stage makes of them.
@@ -266,23 +342,64 @@ fn the_config_txt_of_each_image() {
     assert_eq!(config.get("arm_64bit"), Some("1"));
     assert_eq!(config.get("os_prefix"), None);
     assert_eq!(config.initramfs, None);
-    for key in ["camera_auto_detect", "display_auto_detect", "max_framebuffers", "disable_fw_kms_setup", "disable_overscan", "arm_boost"] {
-        assert!(log.ignored.iter().any(|l| l.contains(&format!("key {key} "))), "{key}: {log:?}");
+    for key in [
+        "camera_auto_detect",
+        "display_auto_detect",
+        "max_framebuffers",
+        "disable_fw_kms_setup",
+        "disable_overscan",
+        "arm_boost",
+    ] {
+        assert!(
+            log.ignored
+                .iter()
+                .any(|l| l.contains(&format!("key {key} "))),
+            "{key}: {log:?}"
+        );
     }
-    assert!(log.ignored.iter().any(|l| l.contains("dtoverlay=vc4-kms-v3d")));
+    assert!(
+        log.ignored
+            .iter()
+            .any(|l| l.contains("dtoverlay=vc4-kms-v3d"))
+    );
     // [cm4], [cm5] and [pi5] do not hold on a Pi 4B.
-    assert!(!log.ignored.iter().any(|l| l.contains("otg_mode") || l.contains("nospi10") || l.contains("dwc2")), "{log:?}");
+    assert!(
+        !log.ignored
+            .iter()
+            .any(|l| l.contains("otg_mode") || l.contains("nospi10") || l.contains("dwc2")),
+        "{log:?}"
+    );
 
     let (config, log) = parse(UBUNTU_CONFIG, &[]);
-    assert_eq!(config.get("os_prefix"), Some("current/"), "[tryboot] new/ does not hold");
+    assert_eq!(
+        config.get("os_prefix"),
+        Some("current/"),
+        "[tryboot] new/ does not hold"
+    );
     assert_eq!(config.get("kernel"), Some("vmlinuz"));
     assert_eq!(config.get("cmdline"), Some("cmdline.txt"));
     assert_eq!(config.get("enable_uart"), Some("1"));
-    assert_eq!(config.initramfs, Some(("initrd.img".into(), Placement::FollowKernel)));
-    assert!(log.ignored.iter().any(|l| l.contains("dtparam=watchdog=on")));
+    assert_eq!(
+        config.initramfs,
+        Some(("initrd.img".into(), Placement::FollowKernel))
+    );
+    assert!(
+        log.ignored
+            .iter()
+            .any(|l| l.contains("dtparam=watchdog=on"))
+    );
     // [pi4] holds: its keys are named; [pi3+], [pi02] and [cm4] do not.
-    assert!(log.ignored.iter().any(|l| l.contains("key max_framebuffers")));
-    assert!(!log.ignored.iter().any(|l| l.contains("cma-128") || l.contains("dr_mode=host")), "{log:?}");
+    assert!(
+        log.ignored
+            .iter()
+            .any(|l| l.contains("key max_framebuffers"))
+    );
+    assert!(
+        !log.ignored
+            .iter()
+            .any(|l| l.contains("cma-128") || l.contains("dr_mode=host")),
+        "{log:?}"
+    );
     assert!(UBUNTU_AUTOBOOT.contains("tryboot_a_b=1"));
 }
 
@@ -312,24 +429,44 @@ fn raspberry_pi_os_boots_its_kernel_initramfs_and_tree() {
             chosen.string("bootargs").unwrap(),
             format!(
                 "{TREE_ARGS} vc_mem.mem_base={vc_base:#x} vc_mem.mem_size=0x40000000 {}",
-                RASPIOS_CMDLINE.trim().replace("console=serial0,", "console=ttyAMA0,")
+                RASPIOS_CMDLINE
+                    .trim()
+                    .replace("console=serial0,", "console=ttyAMA0,")
             )
         );
         assert_eq!(p.cmdline, chosen.string("bootargs").unwrap());
-        assert_eq!(u64_of(chosen.property("linux,initrd-start").unwrap()), 0x50_0000);
-        assert_eq!(u64_of(chosen.property("linux,initrd-end").unwrap()), 0x50_0000 + 50_000);
-        assert_eq!(chosen.property("kaslr-seed").unwrap(), &board(2048, 4).seed[..8]);
+        assert_eq!(
+            u64_of(chosen.property("linux,initrd-start").unwrap()),
+            0x50_0000
+        );
+        assert_eq!(
+            u64_of(chosen.property("linux,initrd-end").unwrap()),
+            0x50_0000 + 50_000
+        );
+        assert_eq!(
+            chosen.property("kaslr-seed").unwrap(),
+            &board(2048, 4).seed[..8]
+        );
         assert_eq!(chosen.property("rng-seed").unwrap().len(), 64);
         assert_eq!(chosen.string("stdout-path"), Some("serial0:115200n8"));
-        assert_eq!(chosen.string("vmlab,agent-uart"), Some("/soc/serial@7e215040"));
+        assert_eq!(
+            chosen.string("vmlab,agent-uart"),
+            Some("/soc/serial@7e215040")
+        );
         // `/memory@0`: 2 GiB less gpu_mem, two cells of address, one of size.
-        assert_eq!(reg_of(t, "/memory@0"), [0, 0, vc_base as u32, 0, 0x4000_0000, 0x4000_0000]);
+        assert_eq!(
+            reg_of(t, "/memory@0"),
+            [0, 0, vc_base as u32, 0, 0x4000_0000, 0x4000_0000]
+        );
         assert_eq!(p.arm_memory, (0, vc_base as u32));
         assert_eq!(p.vc_memory, (vc_base as u32, 76 << 20));
         // The identity of the board.
         assert_eq!(t.root.string("serial-number"), Some("100000007a6b0001"));
         assert_eq!(reg_of_prop(t, "/system", "linux,revision"), [0x00c0_3115]);
-        assert_eq!(reg_of_prop(t, "/system", "linux,serial"), [0x1000_0000, 0x7a6b_0001]);
+        assert_eq!(
+            reg_of_prop(t, "/system", "linux,serial"),
+            [0x1000_0000, 0x7a6b_0001]
+        );
         assert_eq!(
             t.node("ethernet0").unwrap().property("local-mac-address"),
             Some(&[0xdc, 0xa6, 0x32, 0x7a, 0x6b, 0x01][..])
@@ -345,7 +482,11 @@ fn raspberry_pi_os_boots_its_kernel_initramfs_and_tree() {
             "/soc/mmcnr@7e300000/wifi@1",
             "/soc/mmcnr@7e300000",
         ] {
-            assert_eq!(t.node(path).unwrap().string("status"), Some("disabled"), "{path}");
+            assert_eq!(
+                t.node(path).unwrap().string("status"),
+                Some("disabled"),
+                "{path}"
+            );
         }
         assert_eq!(t.alias("serial0").as_deref(), Some("/soc/serial@7e201000"));
         assert_eq!(t.alias("serial1").as_deref(), Some("/soc/serial@7e215040"));
@@ -353,8 +494,18 @@ fn raspberry_pi_os_boots_its_kernel_initramfs_and_tree() {
         assert_eq!(t.node("serial1").unwrap().string("status"), Some("okay"));
         // The log names what it honoured and what it ignored.
         assert!(p.log.honoured.iter().any(|l| l == "kernel: kernel8.img"));
-        assert!(p.log.honoured.iter().any(|l| l.starts_with("initramfs: initramfs8")));
-        assert!(p.log.ignored.iter().any(|l| l.contains("dtoverlay=vc4-kms-v3d")));
+        assert!(
+            p.log
+                .honoured
+                .iter()
+                .any(|l| l.starts_with("initramfs: initramfs8"))
+        );
+        assert!(
+            p.log
+                .ignored
+                .iter()
+                .any(|l| l.contains("dtoverlay=vc4-kms-v3d"))
+        );
     }
 }
 
@@ -376,7 +527,10 @@ fn ubuntu_boots_from_its_os_prefix() {
         ("autoboot.txt".into(), UBUNTU_AUTOBOOT.as_bytes().to_vec()),
         ("current/vmlinuz".into(), gzip(&kernel)),
         ("current/initrd.img".into(), b"initrd".to_vec()),
-        ("current/cmdline.txt".into(), UBUNTU_CMDLINE.as_bytes().to_vec()),
+        (
+            "current/cmdline.txt".into(),
+            UBUNTU_CMDLINE.as_bytes().to_vec(),
+        ),
         ("current/bcm2711-rpi-4-b.dtb".into(), tree.clone()),
         ("new/vmlinuz".into(), b"the tryboot set".to_vec()),
     ];
@@ -386,7 +540,8 @@ fn ubuntu_boots_from_its_os_prefix() {
     let initrd_at = (0x20_0000 + kernel.len() as u64).next_multiple_of(0x1000);
     assert_eq!(p.loads[1], (initrd_at, b"initrd".to_vec()));
     assert!(
-        p.cmdline.ends_with(&UBUNTU_CMDLINE.trim().replace("serial0", "ttyAMA0")),
+        p.cmdline
+            .ends_with(&UBUNTU_CMDLINE.trim().replace("serial0", "ttyAMA0")),
         "{}",
         p.cmdline
     );
@@ -397,13 +552,26 @@ fn ubuntu_boots_from_its_os_prefix() {
     let vc_base = (1u32 << 30) - (76 << 20);
     assert_eq!(
         reg_of(&p.tree, "/memory@0"),
-        [0, 0, vc_base, 0, 0x4000_0000, 0xbc00_0000, 1, 0, 0x0400_0000]
+        [
+            0,
+            0,
+            vc_base,
+            0,
+            0x4000_0000,
+            0xbc00_0000,
+            1,
+            0,
+            0x0400_0000
+        ]
     );
     // Without os_prefix the same partition has no kernel8.img.
     let mut no_prefix = files.clone();
     no_prefix[0].1 = b"arm_64bit=1\n".to_vec();
     let err = run(&no_prefix, &board(4096, 4)).unwrap_err();
-    assert_eq!(err, Error::Kernel("the boot partition has no 64-bit kernel kernel8.img".into()));
+    assert_eq!(
+        err,
+        Error::Kernel("the boot partition has no 64-bit kernel kernel8.img".into())
+    );
 }
 
 #[test]
@@ -427,12 +595,30 @@ fn a_32_bit_kernel_is_refused_by_its_name() {
                 .into()
         )
     );
-    let err = run(&files("kernel=zImage\n", &[("zImage", &arm32)]), &board(2048, 4)).unwrap_err();
-    assert_eq!(err, Error::Kernel("zImage is no arm64 image: a 32-bit kernel does not run here".into()));
-    let err = run(&files("kernel=gz.img\n", &[("gz.img", &gzip(&arm32))]), &board(2048, 4)).unwrap_err();
-    assert_eq!(err, Error::Kernel("gz.img is no arm64 image: a 32-bit kernel does not run here".into()));
+    let err = run(
+        &files("kernel=zImage\n", &[("zImage", &arm32)]),
+        &board(2048, 4),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        Error::Kernel("zImage is no arm64 image: a 32-bit kernel does not run here".into())
+    );
+    let err = run(
+        &files("kernel=gz.img\n", &[("gz.img", &gzip(&arm32))]),
+        &board(2048, 4),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        Error::Kernel("gz.img is no arm64 image: a 32-bit kernel does not run here".into())
+    );
     let k = arm64_kernel(0, 0, 16);
-    let err = run(&files("arm_64bit=0\n", &[("kernel8.img", &k)]), &board(2048, 4)).unwrap_err();
+    let err = run(
+        &files("arm_64bit=0\n", &[("kernel8.img", &k)]),
+        &board(2048, 4),
+    )
+    .unwrap_err();
     assert!(matches!(err, Error::Kernel(m) if m.contains("arm_64bit=0")));
 }
 
@@ -449,9 +635,20 @@ fn without_config_txt_the_defaults_apply() {
     // initramfs; no cmdline.txt.
     assert_eq!(p.loads.len(), 2);
     assert_eq!(p.loads[0], (0x28_0000, kernel));
-    assert!(p.log.honoured.iter().any(|l| l.contains("config.txt: absent")));
+    assert!(
+        p.log
+            .honoured
+            .iter()
+            .any(|l| l.contains("config.txt: absent"))
+    );
     assert!(p.log.ignored.iter().any(|l| l.contains("no cmdline.txt")));
-    assert!(p.tree.node("/chosen").unwrap().property("linux,initrd-start").is_none());
+    assert!(
+        p.tree
+            .node("/chosen")
+            .unwrap()
+            .property("linux,initrd-start")
+            .is_none()
+    );
     // 1 GiB: one region.
     assert_eq!(reg_of(&p.tree, "/memory@0"), [0, 0, (1 << 30) - (76 << 20)]);
 }
@@ -462,13 +659,23 @@ fn memory_keys_and_the_command_line_tags() {
         vec![
             ("config.txt".into(), config.as_bytes().to_vec()),
             ("kernel8.img".into(), arm64_kernel(0, 0, 0x100)),
-            ("cmdline.txt".into(), b"root=/dev/mmcblk0p2\nsecond line is not read\n".to_vec()),
+            (
+                "cmdline.txt".into(),
+                b"root=/dev/mmcblk0p2\nsecond line is not read\n".to_vec(),
+            ),
             ("bcm2711-rpi-4-b.dtb".into(), pi4_tree()),
             ("my.dtb".into(), pi4_tree()),
-            ("consoles.txt".into(), b"console=serial1 console=serial0,115200 console=tty1 console=serial2".to_vec()),
+            (
+                "consoles.txt".into(),
+                b"console=serial1 console=serial0,115200 console=tty1 console=serial2".to_vec(),
+            ),
         ]
     };
-    let p = run(&files("gpu_mem=128\ngpu_mem_1024=32\ntotal_mem=1024\n"), &board(8192, 4)).unwrap();
+    let p = run(
+        &files("gpu_mem=128\ngpu_mem_1024=32\ntotal_mem=1024\n"),
+        &board(8192, 4),
+    )
+    .unwrap();
     let vc_base = (1u32 << 30) - (32 << 20);
     assert_eq!(reg_of(&p.tree, "/memory@0"), [0, 0, vc_base]);
     assert_eq!(p.vc_memory, (vc_base, 32 << 20));
@@ -476,17 +683,28 @@ fn memory_keys_and_the_command_line_tags() {
     assert_eq!(
         reg_of(&p.tree, "/memory@0"),
         [
-            0, 0, (1 << 30) - (128 << 20),
-            0, 0x4000_0000, 0xbc00_0000,
+            0,
+            0,
+            (1 << 30) - (128 << 20),
+            0,
+            0x4000_0000,
+            0xbc00_0000,
             // One size cell holds no more than 2 GiB a region.
-            1, 0, 0x8000_0000,
-            1, 0x8000_0000, 0x8000_0000,
-            2, 0, 0x0400_0000,
+            1,
+            0,
+            0x8000_0000,
+            1,
+            0x8000_0000,
+            0x8000_0000,
+            2,
+            0,
+            0x0400_0000,
         ]
     );
     let p = run(&files("cmdline=consoles.txt\n"), &board(2048, 4)).unwrap();
     assert!(
-        p.cmdline.ends_with("console=ttyS0 console=ttyAMA0,115200 console=tty1 console=serial2"),
+        p.cmdline
+            .ends_with("console=ttyS0 console=ttyAMA0,115200 console=tty1 console=serial2"),
         "{}",
         p.cmdline
     );
@@ -498,7 +716,12 @@ fn memory_keys_and_the_command_line_tags() {
     )
     .unwrap();
     assert_eq!(p.framebuffer, (Some(1280), Some(720), Some(32)));
-    assert!(p.cmdline.contains("bcm2708_fb.fbwidth=1280 bcm2708_fb.fbheight=720 vc_mem"), "{}", p.cmdline);
+    assert!(
+        p.cmdline
+            .contains("bcm2708_fb.fbwidth=1280 bcm2708_fb.fbheight=720 vc_mem"),
+        "{}",
+        p.cmdline
+    );
     assert!(!p.cmdline.contains("root="));
     let p = run(&files("device_tree=my.dtb\n"), &board(2048, 4)).unwrap();
     assert!(p.log.honoured.iter().any(|l| l == "device tree: my.dtb"));
@@ -510,7 +733,14 @@ fn memory_keys_and_the_command_line_tags() {
 fn cpus_without_a_vcpu_leave_the_tree() {
     let files = raspios_files(&arm64_kernel(0, 0, 0x100), b"rd", &pi4_tree());
     let p = run(&files, &board(2048, 2)).unwrap();
-    let cpus: Vec<&str> = p.tree.node("/cpus").unwrap().children.iter().map(|c| c.name.as_str()).collect();
+    let cpus: Vec<&str> = p
+        .tree
+        .node("/cpus")
+        .unwrap()
+        .children
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
     assert_eq!(cpus, ["cpu@0", "cpu@1"]);
 }
 

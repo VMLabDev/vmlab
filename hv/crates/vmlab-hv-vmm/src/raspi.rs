@@ -473,7 +473,8 @@ fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
     let raw =
         std::fs::read(kernel).map_err(|e| invalid(format!("kernel {}: {e}", kernel.display())))?;
     let name = kernel.display().to_string();
-    let (kernel, offset, _) = stage::kernel_image(raw, &name).map_err(|e| invalid(e.to_string()))?;
+    let (kernel, offset, _) =
+        stage::kernel_image(raw, &name).map_err(|e| invalid(e.to_string()))?;
     let dtb = std::fs::read(dtb).map_err(|e| invalid(format!("dtb {}: {e}", dtb.display())))?;
     if dtb.len() as u64 > MAX_DTB || dtb.get(..4) != Some(&[0xd0, 0x0d, 0xfe, 0xed]) {
         return Err(invalid(
@@ -547,7 +548,7 @@ fn stage_board(desc: &MachineDescription, info: &BoardInfo, ram: &[(u64, u64)]) 
     stage::Board {
         model: stage::Model::Pi4b,
         memory_mib: desc.memory_mib,
-        vcpus: desc.vcpus as u32,
+        vcpus: desc.vcpus,
         revision: info.revision,
         serial: info.serial,
         mac: info.mac,

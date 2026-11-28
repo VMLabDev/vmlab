@@ -406,7 +406,10 @@ fn a_reset_runs_the_firmware_stage_again_on_the_kernel_the_card_has_then() {
         assembled
             .ram
             .mem
-            .read_slice(&mut bytes, GuestAddress(vmlab_hv_firmware::raspi::KERNEL_BASE))
+            .read_slice(
+                &mut bytes,
+                GuestAddress(vmlab_hv_firmware::raspi::KERNEL_BASE),
+            )
             .unwrap();
         bytes
     };
@@ -416,7 +419,11 @@ fn a_reset_runs_the_firmware_stage_again_on_the_kernel_the_card_has_then() {
         raspi.mailbox.lock().property().board().cmdline.clone()
     };
     assert_eq!(kernel_at(&assembled, first.len() * 4), asm::bytes(&first));
-    assert!(cmdline(&assembled).ends_with(" root=first"), "{}", cmdline(&assembled));
+    assert!(
+        cmdline(&assembled).ends_with(" root=first"),
+        "{}",
+        cmdline(&assembled)
+    );
 
     // A guest update writes a new kernel and a new command line.
     let mut second = Program::new();
@@ -425,7 +432,11 @@ fn a_reset_runs_the_firmware_stage_again_on_the_kernel_the_card_has_then() {
     sd_card(dir.path(), &second, "root=second");
     assembled.reset().unwrap();
     assert_eq!(kernel_at(&assembled, second.len() * 4), asm::bytes(&second));
-    assert!(cmdline(&assembled).ends_with(" root=second"), "{}", cmdline(&assembled));
+    assert!(
+        cmdline(&assembled).ends_with(" root=second"),
+        "{}",
+        cmdline(&assembled)
+    );
 
     // A card that the stage cannot read fails the reset, by its reason.
     std::fs::write(&image, vec![0u8; 1 << 20]).unwrap();
@@ -479,9 +490,28 @@ fn a_firmware_boot_needs_its_one_sd_card() {
     let mut desc = firmware_description(dir.path(), 1, &image);
     desc.machine = vmlab_hv_proto::machine::Machine::Virt;
     desc.memory_mib = 64;
-    assert!(refused(&desc).contains("board_firmware"), "{}", refused(&desc));
+    assert!(
+        refused(&desc).contains("board_firmware"),
+        "{}",
+        refused(&desc)
+    );
     // A kernel the stage refuses fails the build, by its name.
-    std::fs::write(&image, build(&[("kernel8.img", &[0u8; 256]), ("bcm2711-rpi-4-b.dtb", &pi4_tree())], FatKind::Fat16, Table::Gpt)).unwrap();
+    std::fs::write(
+        &image,
+        build(
+            &[
+                ("kernel8.img", &[0u8; 256]),
+                ("bcm2711-rpi-4-b.dtb", &pi4_tree()),
+            ],
+            FatKind::Fat16,
+            Table::Gpt,
+        ),
+    )
+    .unwrap();
     let desc = firmware_description(dir.path(), 1, &image);
-    assert!(refused(&desc).contains("kernel8.img is no arm64 image"), "{}", refused(&desc));
+    assert!(
+        refused(&desc).contains("kernel8.img is no arm64 image"),
+        "{}",
+        refused(&desc)
+    );
 }

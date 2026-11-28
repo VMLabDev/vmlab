@@ -216,12 +216,7 @@ pub fn prepare(disk: &mut dyn DiskImage, board: &Board) -> Result<Prepared, Erro
     let mut log = Log::default();
     let config = match fat.read_file("config.txt", MAX_TEXT)? {
         Some(bytes) => {
-            let mut read = |name: &str| {
-                fat.read_file(name, MAX_TEXT)
-                    .ok()
-                    .flatten()
-                    .map(text)
-            };
+            let mut read = |name: &str| fat.read_file(name, MAX_TEXT).ok().flatten().map(text);
             // `read` borrows `fat`; the text is read first.
             let source = text(bytes);
             config::parse(&source, board, &mut read, &mut log)
@@ -402,7 +397,9 @@ fn stage(
     };
     push(&tree_args);
     if config.flag("disable_commandline_tags") == Some(true) {
-        log.honoured("disable_commandline_tags=1: the firmware adds nothing to the command line".into());
+        log.honoured(
+            "disable_commandline_tags=1: the firmware adds nothing to the command line".into(),
+        );
     } else {
         // What the firmware of a Pi adds after the tree's own arguments,
         // *from memory* of `/proc/cmdline` on one: the framebuffer size when
@@ -434,7 +431,14 @@ fn stage(
     let dtb_at = end.next_multiple_of(2 << 20);
 
     let cmdline = serial_consoles(&cmdline, &mut log);
-    edit(&mut tree, board, &memory, &cmdline, initrd.as_ref(), &mut log)?;
+    edit(
+        &mut tree,
+        board,
+        &memory,
+        &cmdline,
+        initrd.as_ref(),
+        &mut log,
+    )?;
     let blob = tree.to_blob();
     if blob.len() as u64 > MAX_DTB {
         return Err(Error::Tree("the edited tree is larger than 2 MiB".into()));
@@ -477,7 +481,9 @@ fn serial_consoles(cmdline: &str, log: &mut Log) -> String {
             let Some(rest) = word.strip_prefix("console=") else {
                 return word.to_string();
             };
-            let (name, options) = rest.split_once(',').map_or((rest, None), |(n, o)| (n, Some(o)));
+            let (name, options) = rest
+                .split_once(',')
+                .map_or((rest, None), |(n, o)| (n, Some(o)));
             let device = match name {
                 "serial0" => "ttyAMA0",
                 "serial1" => "ttyS0",
@@ -626,7 +632,10 @@ fn edit(
             .unwrap_or(0);
         if id >= board.vcpus {
             tree.remove(&path);
-            log.honoured(format!("tree: {path} removed, the machine has {} vCPUs", board.vcpus));
+            log.honoured(format!(
+                "tree: {path} removed, the machine has {} vCPUs",
+                board.vcpus
+            ));
         }
     }
     let pmus: Vec<String> = tree
@@ -650,7 +659,11 @@ fn edit(
     // does: with no card behind it its driver waits on each command.
     let hosts: Vec<String> = radios
         .iter()
-        .filter(|path| path.rsplit('/').next().is_some_and(|n| n.starts_with("wifi@")))
+        .filter(|path| {
+            path.rsplit('/')
+                .next()
+                .is_some_and(|n| n.starts_with("wifi@"))
+        })
         .filter_map(|path| path.rsplit_once('/').map(|(parent, _)| parent.to_string()))
         .filter(|parent| !parent.is_empty())
         .collect();

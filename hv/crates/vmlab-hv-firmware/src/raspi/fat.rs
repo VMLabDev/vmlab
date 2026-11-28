@@ -22,8 +22,18 @@ const SECTOR: u64 = 512;
 /// The GPT partition types that hold a FAT file system: the EFI system
 /// partition and Microsoft basic data, as they are stored on disk.
 pub(crate) const GPT_FAT_TYPES: [[u8; 16]; 2] = [
-    guid(0xc12a_7328, 0xf81f, 0x11d2, [0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b]),
-    guid(0xebd0_a0a2, 0xb9e5, 0x4433, [0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26, 0x99, 0xc7]),
+    guid(
+        0xc12a_7328,
+        0xf81f,
+        0x11d2,
+        [0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b],
+    ),
+    guid(
+        0xebd0_a0a2,
+        0xb9e5,
+        0x4433,
+        [0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26, 0x99, 0xc7],
+    ),
 ];
 /// The MBR partition types of FAT: FAT12, FAT16 below 32 MiB, FAT16, FAT32
 /// with CHS, FAT32 with LBA, FAT16 with LBA.
@@ -43,7 +53,10 @@ pub(crate) const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> [u8; 16] {
 
 fn read(disk: &mut dyn DiskImage, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
     let mut buf = vec![0; len];
-    if offset.checked_add(len as u64).is_none_or(|end| end > disk.size()) {
+    if offset
+        .checked_add(len as u64)
+        .is_none_or(|end| end > disk.size())
+    {
         return Err(Error::Partition(format!(
             "a read of {len} bytes at {offset:#x} is past the end of the image"
         )));
@@ -201,10 +214,7 @@ impl<'a> Fat<'a> {
             data: first_data * sector,
             table,
             clusters: u32::try_from(clusters).unwrap_or(u32::MAX),
-            root: (
-                (reserved + fats * fat_sectors) * sector,
-                root_entries * 32,
-            ),
+            root: ((reserved + fats * fat_sectors) * sector, root_entries * 32),
             root_cluster: if kind == Kind::Fat32 {
                 le32(&bpb, 44)
             } else {
@@ -220,7 +230,11 @@ impl<'a> Fat<'a> {
             Kind::Fat12 => {
                 let at = index + index / 2;
                 let pair = u16::from_le_bytes([*self.table.get(at)?, *self.table.get(at + 1)?]);
-                u32::from(if index % 2 == 0 { pair & 0xfff } else { pair >> 4 })
+                u32::from(if index.is_multiple_of(2) {
+                    pair & 0xfff
+                } else {
+                    pair >> 4
+                })
             }
             Kind::Fat16 => u32::from(le16(self.table.get(index * 2..index * 2 + 2)?, 0)),
             Kind::Fat32 => le32(self.table.get(index * 4..index * 4 + 4)?, 0) & 0x0fff_ffff,
@@ -254,7 +268,11 @@ impl<'a> Fat<'a> {
             let (offset, size) = self.root;
             read(self.disk, self.base + offset, size as usize)?
         } else {
-            let start = if cluster == 0 { self.root_cluster } else { cluster };
+            let start = if cluster == 0 {
+                self.root_cluster
+            } else {
+                cluster
+            };
             self.chain(start, MAX_DIRECTORY)?
         };
         Ok(entries(&raw))
@@ -352,7 +370,7 @@ fn entries(raw: &[u8]) -> Vec<Entry> {
     // The long name being gathered: its pieces by order, and its checksum.
     let mut long: Vec<(u8, String)> = Vec::new();
     let mut checksum = None;
-    for entry in raw.chunks_exact(32) {
+    for entry in raw.as_chunks::<32>().0 {
         match entry[0] {
             0 => break,
             0xe5 => {

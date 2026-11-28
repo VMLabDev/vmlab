@@ -101,7 +101,9 @@ fn filter_holds(filter: &str, board: &Board) -> Option<FilterKind> {
         ));
     }
     if super::MODEL_FILTERS.contains(&lower.as_str()) {
-        return Some(FilterKind::Model(board.model.filters().contains(&lower.as_str())));
+        return Some(FilterKind::Model(
+            board.model.filters().contains(&lower.as_str()),
+        ));
     }
     None
 }
@@ -144,7 +146,16 @@ pub fn parse(
     let mut config = Config::default();
     let mut filters = Filters::default();
     let mut ignored = std::collections::BTreeSet::new();
-    lines(text, board, read, log, &mut config, &mut filters, &mut ignored, 0);
+    lines(
+        text,
+        board,
+        read,
+        log,
+        &mut config,
+        &mut filters,
+        &mut ignored,
+        0,
+    );
     config
 }
 
@@ -184,22 +195,39 @@ fn lines(
         if !filters.active() {
             continue;
         }
-        if let Some(name) = line.strip_prefix("include").filter(|r| r.starts_with([' ', '\t'])) {
+        if let Some(name) = line
+            .strip_prefix("include")
+            .filter(|r| r.starts_with([' ', '\t']))
+        {
             let name = name.trim();
             if depth >= MAX_INCLUDE {
-                log.ignored(format!("config.txt: include {name} nests deeper than {MAX_INCLUDE}"));
+                log.ignored(format!(
+                    "config.txt: include {name} nests deeper than {MAX_INCLUDE}"
+                ));
                 continue;
             }
             match read(name) {
                 Some(included) => {
                     log.honoured(format!("config.txt: include {name}"));
-                    lines(&included, board, read, log, config, filters, ignored, depth + 1);
+                    lines(
+                        &included,
+                        board,
+                        read,
+                        log,
+                        config,
+                        filters,
+                        ignored,
+                        depth + 1,
+                    );
                 }
                 None => log.ignored(format!("config.txt: include {name}: no such file")),
             }
             continue;
         }
-        if let Some(rest) = line.strip_prefix("initramfs").filter(|r| r.starts_with([' ', '\t'])) {
+        if let Some(rest) = line
+            .strip_prefix("initramfs")
+            .filter(|r| r.starts_with([' ', '\t']))
+        {
             let mut words = rest.split_whitespace();
             let Some(file) = words.next() else { continue };
             let placement = match words.next() {
@@ -207,7 +235,9 @@ fn lines(
                 Some(address) => match parse_number(address) {
                     Some(address) => Placement::Address(address),
                     None => {
-                        log.ignored(format!("config.txt: initramfs {file} {address}: no address"));
+                        log.ignored(format!(
+                            "config.txt: initramfs {file} {address}: no address"
+                        ));
                         continue;
                     }
                 },

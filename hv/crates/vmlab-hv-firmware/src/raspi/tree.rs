@@ -119,7 +119,10 @@ impl Node {
 
     /// `#address-cells` and `#size-cells` of this node, for its children.
     pub fn address_cells(&self) -> (u32, u32) {
-        (self.cells("#address-cells", 2), self.cells("#size-cells", 1))
+        (
+            self.cells("#address-cells", 2),
+            self.cells("#size-cells", 1),
+        )
     }
 
     /// Visit this node and each node below it with its path.
@@ -196,7 +199,9 @@ impl Tree {
         let version = be32(blob, 20)?;
         let boot_cpu = be32(blob, 28)?;
         if version < 16 {
-            return Err(Error::Tree(format!("tree version {version} is older than 16")));
+            return Err(Error::Tree(format!(
+                "tree version {version} is older than 16"
+            )));
         }
         let strings = blob
             .get(strings_at..)
@@ -329,10 +334,7 @@ impl Tree {
     }
 
     pub fn alias(&self, name: &str) -> Option<String> {
-        self.root
-            .child("aliases")?
-            .string(name)
-            .map(str::to_string)
+        self.root.child("aliases")?.string(name).map(str::to_string)
     }
 
     /// Remove the node at `path`. `true` when it was there.

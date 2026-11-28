@@ -32,7 +32,11 @@ struct Dir {
 impl Dir {
     fn add(&mut self, path: &str, data: &[u8]) {
         match path.split_once('/') {
-            Some((dir, rest)) => self.dirs.entry(dir.to_string()).or_default().add(rest, data),
+            Some((dir, rest)) => self
+                .dirs
+                .entry(dir.to_string())
+                .or_default()
+                .add(rest, data),
             None => {
                 self.files.insert(path.to_string(), data.to_vec());
             }
@@ -46,7 +50,7 @@ fn short_form(name: &str) -> Option<([u8; 11], u8)> {
     let (base, ext) = name.rsplit_once('.').unwrap_or((name, ""));
     let fits = |s: &str, max: usize| {
         !s.is_empty() && s.len() <= max && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    } ;
+    };
     if !fits(base, 8) || !(ext.is_empty() || fits(ext, 3)) {
         return None;
     }
@@ -55,7 +59,12 @@ fn short_form(name: &str) -> Option<([u8; 11], u8)> {
         let upper = s.bytes().any(|b| b.is_ascii_uppercase());
         if lower && upper { None } else { Some(lower) }
     };
-    let flags = (if case(base)? { 0x08 } else { 0 }) | (if !ext.is_empty() && case(ext)? { 0x10 } else { 0 });
+    let flags = (if case(base)? { 0x08 } else { 0 })
+        | (if !ext.is_empty() && case(ext)? {
+            0x10
+        } else {
+            0
+        });
     let mut out = [b' '; 11];
     out[..base.len()].copy_from_slice(base.to_ascii_uppercase().as_bytes());
     out[8..8 + ext.len()].copy_from_slice(ext.to_ascii_uppercase().as_bytes());
@@ -63,11 +72,18 @@ fn short_form(name: &str) -> Option<([u8; 11], u8)> {
 }
 
 fn checksum(name: &[u8; 11]) -> u8 {
-    name.iter().fold(0u8, |sum, b| sum.rotate_right(1).wrapping_add(*b))
+    name.iter()
+        .fold(0u8, |sum, b| sum.rotate_right(1).wrapping_add(*b))
 }
 
 /// The 32-byte entries of one name: long name entries, then the short one.
-fn name_entries(name: &str, serial: &mut u32, attributes: u8, cluster: u32, size: u32) -> Vec<[u8; 32]> {
+fn name_entries(
+    name: &str,
+    serial: &mut u32,
+    attributes: u8,
+    cluster: u32,
+    size: u32,
+) -> Vec<[u8; 32]> {
     let mut out = Vec::new();
     let (short, flags) = match short_form(name) {
         Some(form) => form,
@@ -82,12 +98,17 @@ fn name_entries(name: &str, serial: &mut u32, attributes: u8, cluster: u32, size
                 entry[0] = order as u8 | if order == pieces { 0x40 } else { 0 };
                 entry[11] = 0x0f;
                 entry[13] = checksum(&short);
-                let mut chunk: Vec<u16> = units[(order - 1) * 13..].iter().take(13).copied().collect();
+                let mut chunk: Vec<u16> =
+                    units[(order - 1) * 13..].iter().take(13).copied().collect();
                 if chunk.len() < 13 {
                     chunk.push(0);
                 }
                 chunk.resize(13, 0xffff);
-                let slots: Vec<usize> = (0..5).map(|i| 1 + 2 * i).chain((0..6).map(|i| 14 + 2 * i)).chain((0..2).map(|i| 28 + 2 * i)).collect();
+                let slots: Vec<usize> = (0..5)
+                    .map(|i| 1 + 2 * i)
+                    .chain((0..6).map(|i| 14 + 2 * i))
+                    .chain((0..2).map(|i| 28 + 2 * i))
+                    .collect();
                 for (slot, unit) in slots.iter().zip(chunk) {
                     entry[*slot..*slot + 2].copy_from_slice(&unit.to_le_bytes());
                 }
@@ -125,7 +146,11 @@ impl Builder {
         let first = self.next;
         for n in 0..count {
             let cluster = first + n;
-            self.fat[cluster as usize] = if n + 1 == count { 0x0fff_ffff } else { cluster + 1 };
+            self.fat[cluster as usize] = if n + 1 == count {
+                0x0fff_ffff
+            } else {
+                cluster + 1
+            };
             let at = self.data + (cluster as usize - 2) * 512;
             let chunk = &bytes[n as usize * 512..bytes.len().min((n as usize + 1) * 512)];
             self.image[at..at + chunk.len()].copy_from_slice(chunk);
@@ -173,7 +198,11 @@ pub fn build(files: &[(&str, &[u8])], kind: FatKind, table: Table) -> Vec<u8> {
         root.add(path, data);
     }
     let payload: usize = files.iter().map(|(_, d)| d.len().div_ceil(512) + 4).sum();
-    let min_clusters = if kind == FatKind::Fat32 { 66_000 } else { 5_000 };
+    let min_clusters = if kind == FatKind::Fat32 {
+        66_000
+    } else {
+        5_000
+    };
     let clusters = (payload + 64).max(min_clusters);
     let (entry_bytes, root_entries, reserved) = match kind {
         FatKind::Fat16 => (2, 512usize, 1usize),
@@ -256,7 +285,12 @@ pub fn build(files: &[(&str, &[u8])], kind: FatKind, table: Table) -> Vec<u8> {
             image[512 + 80..512 + 84].copy_from_slice(&4u32.to_le_bytes());
             image[512 + 84..512 + 88].copy_from_slice(&128u32.to_le_bytes());
             // A Linux file system entry first, then the basic data one.
-            let linux = fat::guid(0x0fc6_3daf, 0x8483, 0x4772, [0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4]);
+            let linux = fat::guid(
+                0x0fc6_3daf,
+                0x8483,
+                0x4772,
+                [0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4],
+            );
             image[1024..1040].copy_from_slice(&linux);
             image[1024 + 32..1024 + 40].copy_from_slice(&(PART_LBA + total as u64).to_le_bytes());
             image[1152..1168].copy_from_slice(&fat::GPT_FAT_TYPES[1]);
@@ -271,7 +305,10 @@ pub fn build(files: &[(&str, &[u8])], kind: FatKind, table: Table) -> Vec<u8> {
 fn node(name: &str, properties: &[(&str, &[u8])], children: Vec<Node>) -> Node {
     Node {
         name: name.into(),
-        properties: properties.iter().map(|(n, v)| (n.to_string(), v.to_vec())).collect(),
+        properties: properties
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.to_vec()))
+            .collect(),
         children,
     }
 }
@@ -305,7 +342,16 @@ pub fn pi4_tree() -> Vec<u8> {
             vec![],
         )
     };
-    let bluetooth = |status: &str| node("bluetooth", &[("compatible", &s("brcm,bcm43438-bt")), ("status", &s(status))], vec![]);
+    let bluetooth = |status: &str| {
+        node(
+            "bluetooth",
+            &[
+                ("compatible", &s("brcm,bcm43438-bt")),
+                ("status", &s(status)),
+            ],
+            vec![],
+        )
+    };
     let root = node(
         "",
         &[
@@ -324,22 +370,75 @@ pub fn pi4_tree() -> Vec<u8> {
                 ],
                 vec![],
             ),
-            node("chosen", &[("stdout-path", &s("serial0:115200n8")), ("bootargs", &s(TREE_ARGS))], vec![]),
+            node(
+                "chosen",
+                &[
+                    ("stdout-path", &s("serial0:115200n8")),
+                    ("bootargs", &s(TREE_ARGS)),
+                ],
+                vec![],
+            ),
             node(
                 "soc",
                 &[],
                 vec![
-                    node("serial@7e201000", &[("compatible", b"arm,pl011\0arm,primecell\0"), ("status", &s("okay"))], vec![bluetooth("okay")]),
-                    node("serial@7e215040", &[("compatible", &s("brcm,bcm2835-aux-uart")), ("status", &s("disabled"))], vec![bluetooth("disabled")]),
-                    node("mmcnr@7e300000", &[("status", &s("okay"))], vec![node("wifi@1", &[("compatible", &s("brcm,bcm4329-fmac"))], vec![])]),
+                    node(
+                        "serial@7e201000",
+                        &[
+                            ("compatible", b"arm,pl011\0arm,primecell\0"),
+                            ("status", &s("okay")),
+                        ],
+                        vec![bluetooth("okay")],
+                    ),
+                    node(
+                        "serial@7e215040",
+                        &[
+                            ("compatible", &s("brcm,bcm2835-aux-uart")),
+                            ("status", &s("disabled")),
+                        ],
+                        vec![bluetooth("disabled")],
+                    ),
+                    node(
+                        "mmcnr@7e300000",
+                        &[("status", &s("okay"))],
+                        vec![node(
+                            "wifi@1",
+                            &[("compatible", &s("brcm,bcm4329-fmac"))],
+                            vec![],
+                        )],
+                    ),
                 ],
             ),
-            node("pmu", &[("compatible", b"arm,cortex-a72-pmu\0arm,armv8-pmuv3\0")], vec![]),
-            node("cpus", &[("#address-cells", &be(&[1])), ("#size-cells", &be(&[0]))], (0..4).map(cpu).collect()),
-            node("scb", &[], vec![node("ethernet@7d580000", &[("compatible", &s("brcm,bcm2711-genet-v5"))], vec![])]),
-            node("memory@0", &[("device_type", &s("memory")), ("reg", &[0; 12])], vec![]),
+            node(
+                "pmu",
+                &[("compatible", b"arm,cortex-a72-pmu\0arm,armv8-pmuv3\0")],
+                vec![],
+            ),
+            node(
+                "cpus",
+                &[("#address-cells", &be(&[1])), ("#size-cells", &be(&[0]))],
+                (0..4).map(cpu).collect(),
+            ),
+            node(
+                "scb",
+                &[],
+                vec![node(
+                    "ethernet@7d580000",
+                    &[("compatible", &s("brcm,bcm2711-genet-v5"))],
+                    vec![],
+                )],
+            ),
+            node(
+                "memory@0",
+                &[("device_type", &s("memory")), ("reg", &[0; 12])],
+                vec![],
+            ),
         ],
     );
-    Tree { reservations: vec![(0, 0x1000)], root, boot_cpu: 0 }.to_blob()
+    Tree {
+        reservations: vec![(0, 0x1000)],
+        root,
+        boot_cpu: 0,
+    }
+    .to_blob()
 }
-
