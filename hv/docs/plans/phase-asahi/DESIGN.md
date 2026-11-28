@@ -95,7 +95,7 @@ a part compare the model with our reading of a document, not with a chip.
 - **Two assumptions of the card are not exact.** m1n1 is MIT only up to
   v1.9.9 (W3, Q2). And "the Asahi kernel" is two things: mainline Linux,
   which has the drivers of stages G1 and G2, and the Asahi fork, which alone
-  has the display coprocessor driver (W5).
+  has the display coprocessor driver (W5, *from memory*: Z19 checks it).
 
 ## Sources: what a card may read
 
@@ -105,9 +105,9 @@ a part compare the model with our reading of a document, not with a chip.
 | W2 | m1n1 up to v1.9.9 (`AsahiLinux/m1n1`, tag `v1.9.9`) | MIT | What the stage after ours reads and writes. `3d:S8` already allows it. |
 | W3 | m1n1 from v2.0.0 | GPL-2.0-or-later (its README, read at `5d915bad` of 2026-11-25) | Run as a guest. Read for facts only under D3, by Q2. This document used W2 only. |
 | W4 | Mainline Linux: `arch/arm64/boot/dts/apple/` (GPL-2.0+ OR MIT) and the drivers for Apple hardware (GPL-2.0), read at `7cd8495c` of 2026-11-28 | GPL, and MIT for the trees | Addresses, interrupt numbers, which driver binds to what, and what each driver expects of its device. Read for facts under D3. |
-| W5 | The Asahi fork of Linux (`AsahiLinux/linux`): the drivers that mainline lacks, first of all the display coprocessor (DCP) | GPL-2.0 | As W4, for stage G3. Not read for this document. |
+| W5 | The Asahi fork of Linux (`AsahiLinux/linux`): the drivers that mainline lacks, first of all the display coprocessor (DCP, *from memory*) | GPL-2.0 | As W4, for stage G3. Not read for this document. |
 | W6 | U-Boot (`u-boot/u-boot`, read at `ece349ad`): `configs/apple_m1_defconfig`, the drivers under `arch/arm/mach-apple` and beside it | GPL-2.0+ | What U-Boot needs of the machine. Read for facts, under the device rule of `hv/AGENTS.md`. |
-| W7 | OpenBSD/arm64, which runs on the same machines with drivers of its own (`aplintc`, `aplpmgr`, `aplns`, `apldart`, `aplsmc`, *from memory*) | ISC | A second readable text for device behaviour, and a second guest (P9). The card that first reads a file checks its header. |
+| W7 | OpenBSD/arm64, which runs on the same machines with drivers of its own (`aplintc`, `aplpmgr`, `aplns`, `apldart`, `aplsmc`, *from memory*) | ISC | A second readable text for device behaviour, and a second guest (P8). The card that first reads a file checks its header. |
 | W8 | Standards: NVM Express, xHCI, USB, the Devicetree specification, the Mach-O file format as LLVM documents and implements it (`3d:S1` licence) | documents | The parts that are not Apple's. |
 | W9 | `3d:S1` to `3d:S7` | as 3d | The CPU core: EL2 and every other part of the Arm architecture. |
 
