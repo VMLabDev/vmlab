@@ -218,7 +218,13 @@ pub fn pieces(address: u64, width: u64) -> (u64, u64) {
 /// `None`: the model checks PMP piece by piece (`checked_mem_read`,
 /// `mem_write_ea`), so the fault names the first piece that it refuses.
 fn pmp_refuses(csrs: &Csrs, address: u64, width: u64, kind: Kind, machine: bool) -> Option<u64> {
-    let (count, piece) = pieces(address, width);
+    // An AMO is never split: a misaligned one fails the check of its region
+    // first, and PMP then checks it whole (`check_pma_with_pmp_priority`).
+    let (count, piece) = if matches!(kind, Kind::Load | Kind::Store) {
+        pieces(address, width)
+    } else {
+        (1, width)
+    };
     (0..count)
         .map(|i| i * piece)
         .find(|offset| !pmp::check(csrs, address.wrapping_add(*offset), piece, kind, machine))
