@@ -566,13 +566,13 @@ impl Gicv3 {
             state.lpi_priority = best.0 as u8;
         }
         let (mut irq_level, mut fiq_level) = (false, false);
-        if let Some(irq) = self.candidate_irq(cpu) {
-            if self.signalled(cpu, &irq) {
-                if irq.group1 {
-                    irq_level = true;
-                } else {
-                    fiq_level = true;
-                }
+        if let Some(irq) = self.candidate_irq(cpu)
+            && self.signalled(cpu, &irq)
+        {
+            if irq.group1 {
+                irq_level = true;
+            } else {
+                fiq_level = true;
             }
         }
         let lines = &self.lines[cpu];
