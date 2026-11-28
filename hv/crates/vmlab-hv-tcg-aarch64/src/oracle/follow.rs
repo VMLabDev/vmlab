@@ -142,6 +142,11 @@ pub enum End {
     /// cannot be followed further. This is a gap of the stream, not a
     /// difference.
     Unlifted(Record),
+    /// Our side took the Undefined Instruction exception at a word that
+    /// the leader ran, and the pinned LLVM tables give the word to a
+    /// feature outside the model (T3 of phase-aarch64-v8x,
+    /// `Lead::outside`). Nothing to compare.
+    Outside,
 }
 
 /// The first difference of a round.
@@ -256,6 +261,12 @@ pub struct Follower {
     /// The bits of PSTATE that are compared, in CPSR and in SPSR_EL1. A
     /// later CPU than ours has bits that ours does not (the walk test).
     pub pstate_mask: u32,
+    /// The leader: the mask of the compared registers (T4), the words that
+    /// may be undefined on our side only (T3), and the rows that our side
+    /// starts with the leader's value.
+    pub lead: super::lead::Lead,
+    /// The rounds that ended at a word of T3, by its record and features.
+    pub outside: BTreeMap<String, u64>,
 }
 
 /// What our side expects from QEMU next, after it stopped at an instruction.
@@ -321,6 +332,11 @@ enum Adopt {
     Counter(usize, bool),
     /// X0 to X3 after a host call.
     Call,
+    /// The value that an `MRS` read into this register, which is compared
+    /// under this mask and then taken: a register that the model has under
+    /// a mask, of which a later leader sets other bits (T4), for example
+    /// BTYPE in SPSR_EL1 after an indirect branch.
+    Masked(usize, u64),
 }
 
 /// What a step of our side led to.
@@ -473,6 +489,8 @@ impl Follower {
             partial_loads: 0,
             model: &QEMU_CORTEX_A53,
             pstate_mask: u32::MAX,
+            lead: super::lead::Lead::CortexA53,
+            outside: BTreeMap::new(),
         }
     }
 
@@ -505,6 +523,9 @@ impl Follower {
         }
         // Our CPU after a reset, as the CPU of the lockstep.
         let mut state = State::reset_as(round.start.pc, self.model);
+        for (name, value) in self.lead.resets() {
+            state.system.regs[crate::sysreg::index(name)] = *value;
+        }
         round.start.apply(&mut state);
         if !round.reset && self.leader.has_vectors() {
             // The leader enabled FP once, and no round of this kind writes
@@ -823,12 +844,23 @@ impl Follower {
             match self.leader.next_record(RECORD_TIMEOUT)? {
                 Trace::Instruction {
                     encoding,
-                    core,
+                    mut core,
                     vectors,
                     ..
                 } => {
+                    // The bits of PSTATE that our CPU does not have: a later
+                    // leader sets BTYPE at a branch (T4).
+                    core.cpsr &= self.pstate_mask;
                     match expect {
                         Expect::Instruction => {}
+                        Expect::Exception(pc, End::Undefined)
+                            if let Some(name) =
+                                self.word(pc).and_then(|word| self.lead.outside(word)) =>
+                        {
+                            *self.outside.entry(name).or_default() += 1;
+                            self.interrupt(&[])?;
+                            break Ok(End::Outside);
+                        }
                         Expect::Exception(pc, _) => {
                             break Err(differed(
                                 format!("we stop with an exception at {pc:#x} and QEMU runs on"),
@@ -1226,6 +1258,18 @@ impl Follower {
         Ok(Ok((kind, to)))
     }
 
+    /// `Adopt::Masked` for an `MRS` of a register that the lockstep
+    /// compares under the mask of the model (T4), else `Adopt::Nothing`.
+    fn masked_read(&self, word: u32) -> Adopt {
+        if word & 0xfff0_0000 != 0xd530_0000 || word & 31 == 31 {
+            return Adopt::Nothing;
+        }
+        match crate::sysreg::find((word >> 5) as u16).and_then(|row| self.lead.write_mask(row)) {
+            Some((mask, _)) => Adopt::Masked((word & 31) as usize, mask),
+            None => Adopt::Nothing,
+        }
+    }
+
     /// Bring QEMU's reaction to the step of our side together with ours.
     /// `seen`: a discontinuity of QEMU that came before our step, as kind,
     /// source and target.
@@ -1238,7 +1282,13 @@ impl Follower {
         match stepped {
             Ok(()) => match self.cpu.taken {
                 None => match seen {
-                    None => Ok(Stepped::On(encoding.map_or(Adopt::Nothing, counter_read))),
+                    None => Ok(Stepped::On(encoding.map_or(
+                        Adopt::Nothing,
+                        |word| match counter_read(word) {
+                            Adopt::Nothing => self.masked_read(word),
+                            adopt => adopt,
+                        },
+                    ))),
                     Some((kind, from, to)) => Ok(Stepped::Differ(format!(
                         "QEMU took a discontinuity of the kind {kind} from {from:#x} to {to:#x} where we run on"
                     ))),
@@ -1254,11 +1304,21 @@ impl Follower {
                                 | Exception::InstructionAbort(status)
                         ) if status & 0x38 == 0x10
                     );
+                    let undefined = matches!(taken.cause, Cause::Exception(Exception::Undefined));
                     let (kind, to) = match self.expect(taken.from, seen)? {
                         Ok(found) => found,
                         Err(_) if external && self.translated => {
                             self.interrupt(&[])?;
                             return Ok(Stepped::End(End::Device));
+                        }
+                        Err(_)
+                            if undefined
+                                && let Some(name) =
+                                    encoding.and_then(|word| self.lead.outside(word)) =>
+                        {
+                            *self.outside.entry(name).or_default() += 1;
+                            self.interrupt(&[])?;
+                            return Ok(Stepped::End(End::Outside));
                         }
                         Err(what) => return Ok(Stepped::Differ(what)),
                     };
@@ -1368,12 +1428,20 @@ impl Follower {
                     vectors,
                     mut system,
                 } => {
-                    // The bits of PSTATE that our CPU does not have.
+                    // The bits of PSTATE that our CPU does not have, and the
+                    // bits of a register outside the mask of the model (T4).
                     core.cpsr &= self.pstate_mask;
                     for (register, value) in self.compared.iter().zip(system.iter_mut()) {
                         if register.qemu == "SPSR_EL1" {
                             *value &= u64::from(self.pstate_mask) | !0xffff_ffff;
                         }
+                        *value &= self.lead.compare_mask(register.row);
+                    }
+                    let mut vectors = vectors;
+                    if self.lead.masked()
+                        && let Some(theirs) = vectors.as_mut()
+                    {
+                        theirs.fpcr &= crate::sysreg::FPCR_MASK as u32;
                     }
                     // What QEMU leads in: a counter, the answer of a call.
                     match last.as_ref().map_or(Adopt::Nothing, |last| last.adopt) {
@@ -1387,6 +1455,11 @@ impl Follower {
                         Adopt::Call => {
                             for n in 0..4 {
                                 self.cpu.state.set_x(n, core.x[n]);
+                            }
+                        }
+                        Adopt::Masked(rt, mask) => {
+                            if (self.cpu.state.x(rt) ^ core.x[rt]) & mask == 0 {
+                                self.cpu.state.set_x(rt, core.x[rt]);
                             }
                         }
                     }
@@ -1442,6 +1515,7 @@ impl Follower {
                             if register.qemu == "SPSR_EL1" {
                                 *value &= u64::from(self.pstate_mask) | !0xffff_ffff;
                             }
+                            *value &= self.lead.compare_mask(register.row);
                         }
                         ours
                     });
@@ -1512,6 +1586,22 @@ impl Follower {
                         self.interrupt(&[])?;
                         break Ok(End::OutsideMemory);
                     };
+                    // A reset of QEMU writes its device tree into the start
+                    // of the RAM again, with other seeds in it, and our copy
+                    // of that RAM is from the first reset. A branch of the
+                    // stream that lands there runs data on both sides: the
+                    // round ends, as at a PC outside the mirrored memory.
+                    if core.pc & 3 == 0
+                        && word != encoding
+                        && round.reset
+                        && !self.translated
+                        && !round.memory.iter().any(|(address, bytes)| {
+                            core.pc.wrapping_sub(*address) < bytes.len() as u64
+                        })
+                    {
+                        self.interrupt(&[])?;
+                        break Ok(End::OutsideMemory);
+                    }
                     if core.pc & 3 == 0 && word != encoding {
                         break Err(differed(
                             format!(
@@ -1541,6 +1631,7 @@ impl Follower {
                             &self.cpu.state,
                             self.translated,
                         )
+                        .or_else(|| self.lead.unfollowed(encoding, &core.x, &self.cpu.state))
                     {
                         self.interrupt(&[])?;
                         break Ok(End::Unfollowed(why));

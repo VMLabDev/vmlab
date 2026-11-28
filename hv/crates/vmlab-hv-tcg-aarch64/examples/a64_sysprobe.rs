@@ -15,6 +15,9 @@
 //!
 //! `--cpu cortex-a72,pmu=off` reads the core of the Pi 4B (phase raspi
 //! RK1), into `tests/qemu-cortex-a72-sysregs.txt`.
+//! `--cpu neoverse-n1` and `--cpu max,sve=off,sme=off,pauth=off` read the
+//! two leaders of card Y2 of phase-aarch64-v8x, into
+//! `tests/qemu-neoverse-n1-sysregs.txt` and `tests/qemu-max-sysregs.txt`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
