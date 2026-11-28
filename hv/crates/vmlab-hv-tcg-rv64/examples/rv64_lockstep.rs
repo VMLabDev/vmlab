@@ -55,7 +55,7 @@ fn main() {
                 .iter()
                 .filter(|(name, _)| name.starts_with("c."))
                 .all(|(_, count)| *count >= per_form);
-        if done {
+        if done && (corpus_out.is_none() || cases.len() >= corpus_cases) {
             break;
         }
         let stream_seed = seed.wrapping_mul(1_000_003).wrapping_add(streams);
