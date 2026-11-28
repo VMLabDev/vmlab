@@ -379,6 +379,7 @@ fn the_emmc2_has_the_card_of_the_machine_and_none_without_one() {
         .load(5, map::EMMC2 + 0x24)
         .expect(5, 0x01fa_0000)
         .print("empty\n");
+    let dir = tempfile::tempdir().unwrap();
     let desc = description(dir.path(), 1, 1024, &program.finish());
     let (reason, log) = run(&desc);
     assert_eq!(log, "empty\n");
