@@ -1566,7 +1566,7 @@ impl VmShared {
         }
         self.detach_lost_usb();
         if let Some(virt) = self.virt.get()
-            && let Err(error) = virt.poll()
+            && let Err(error) = virt.poll(self)
         {
             self.request_exit(ExitReason::Error(error));
         }

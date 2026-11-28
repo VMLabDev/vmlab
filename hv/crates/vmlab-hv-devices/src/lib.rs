@@ -13,6 +13,7 @@ pub mod ahci;
 pub mod applesmc;
 pub mod ata;
 pub mod audio;
+pub mod bcm2835;
 pub mod chipset;
 pub mod display;
 pub mod floppy;
