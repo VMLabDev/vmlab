@@ -320,6 +320,12 @@ fn validate_q35_devices(desc: &MachineDescription) -> Result<(), VmmError> {
                 }
             }
             DiskBus::Ide => {}
+            DiskBus::Sd => {
+                return Err(VmmError::InvalidMachine(format!(
+                    "disk {}: an SD card is a disk of a raspi machine",
+                    disk.id
+                )));
+            }
         }
     }
     if !ports.is_empty() && desc.ahci_pci.is_none() {

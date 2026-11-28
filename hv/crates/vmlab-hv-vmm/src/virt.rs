@@ -582,7 +582,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                     && disk.pci.is_none()
                     && disk.port.is_some_and(|port| port < 6 && ports.insert(port))
             }
-            DiskBus::Ide => false,
+            DiskBus::Ide | DiskBus::Sd => false,
         };
         if !fits
             || disk

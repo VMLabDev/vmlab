@@ -2,9 +2,10 @@
 //! DESIGN.md`, RG1). The first board is the Pi 4B of group B2: a BCM2711
 //! with four Cortex-A72 cores, its GIC-400, its PL011, the aux block with
 //! the mini UART, the system timer, the VideoCore mailbox, the power
-//! manager, the RNG200, the framebuffer of the firmware with the memory
-//! copies of the DMA engine that its console uses (RD7, card RC4), and the
-//! register files of tier T2 (RD2). Every
+//! manager, the RNG200, the EMMC2 with the machine's SD card and the
+//! radio's SDHCI without one (card RC2), the framebuffer of the firmware
+//! with the memory copies of the DMA engine that its console uses (RD7,
+//! card RC4), and the register files of tier T2 (RD2). Every
 //! other address of the peripheral range reads 0 and ignores a write (tier
 //! T3); the first access to each page of it is logged.
 //!
@@ -45,10 +46,13 @@ use vmlab_hv_devices::bcm2835::{
 };
 use vmlab_hv_devices::gic::{self, Gic};
 use vmlab_hv_devices::pl011::{self, Pl011};
+use vmlab_hv_devices::sd::card::SdCard;
+use vmlab_hv_devices::sd::sdhci::{self, DmaWindow, Sdhci};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
 use vmlab_hv_devices::{BusDevice, IrqLine, Resettable};
 use vmlab_hv_proto::machine::{
-    Accel, Arch, Boot, DisplayDevice, Machine, MachineDescription, PciAddress, RaspiBoard,
+    Accel, Arch, Boot, DiskBus, DisplayDevice, Machine, MachineDescription, PciAddress,
+    RaspiBoard,
 };
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::sysreg::CpuModel;
@@ -59,7 +63,7 @@ use crate::error::VmmError;
 use crate::layout::MemLayout;
 use crate::memory::GuestRam;
 use crate::pci::PciRoot;
-use crate::snapshot::SnapshotRegistry;
+use crate::snapshot::{DiskNode, SnapshotRegistry};
 use crate::vcpu::VcpuHost;
 use crate::vcpu::emulated::{EmulatedVcpu, TimerLines};
 use crate::vcpu::guest_bus::GuestBus;
@@ -86,6 +90,8 @@ pub mod map {
     pub const UART0: u64 = 0xfe20_1000;
     pub const AUX: u64 = 0xfe21_5000;
     pub const MMCNR: u64 = 0xfe30_0000;
+    /// The EMMC2, the SDHCI of the SD card slot (RD2, card RC2).
+    pub const EMMC2: u64 = 0xfe34_0000;
     pub const AVS: u64 = 0xfd5d_2000;
     pub const ARM_LOCAL: u64 = 0xff80_0000;
     pub const GICD: u64 = 0xff84_1000;
@@ -102,6 +108,13 @@ pub mod map {
     /// The alias of RAM in the bus addresses that the firmware answers with:
     /// the uncached alias of the ARM's view (`dma-ranges` of `/soc`).
     pub const BUS_RAM_ALIAS: u32 = 0xc000_0000;
+    /// The line of the EMMC2 and of the radio's SDHCI: the tree gives both
+    /// the same.
+    pub const EMMC2_SPI: u32 = 126;
+    /// The `dma-ranges` of `emmc2bus` in the tree of the Pi 4B: the EMMC2
+    /// sees the first GiB of RAM at bus address 0xc000_0000.
+    pub const EMMC2_DMA_BUS: u64 = 0xc000_0000;
+    pub const EMMC2_DMA_SIZE: u64 = 1 << 30;
     /// The GIC-400 of the BCM2711 has 192 SPIs: `GICD_TYPER` of QEMU's
     /// `raspi4b` says 224 interrupt IDs (a finding of the boot lockstep).
     pub const SPIS: usize = 192;
@@ -131,7 +144,8 @@ pub const DEVICES: &[(u64, u64)] = &[
     (map::GPIO, 0x100),
     (map::UART0, pl011::SIZE),
     (map::AUX, aux::SIZE),
-    (map::MMCNR, 0x100),
+    (map::MMCNR, sdhci::SIZE),
+    (map::EMMC2, sdhci::SIZE),
     (map::AVS, 0xf00),
     (map::ARM_LOCAL, 0x100),
     (map::GICD, gic::DISTRIBUTOR_SIZE),
@@ -188,6 +202,8 @@ pub struct Peripherals {
     pm: Arc<Mutex<PowerManager>>,
     aux: Arc<Mutex<Aux>>,
     rng: Arc<Mutex<Rng200>>,
+    emmc2: Arc<Mutex<Sdhci>>,
+    mmcnr: Arc<Mutex<Sdhci>>,
     files: Vec<Arc<Mutex<RegisterFile>>>,
     /// The host end of the mini UART, the agent's port.
     agent: Option<HostSocket>,
@@ -205,6 +221,8 @@ impl Peripherals {
         self.pm.lock().reset().map_err(device)?;
         self.aux.lock().reset().map_err(device)?;
         self.rng.lock().reset().map_err(device)?;
+        self.emmc2.lock().reset().map_err(device)?;
+        self.mmcnr.lock().reset().map_err(device)?;
         for file in &self.files {
             file.lock().reset().map_err(device)?;
         }
@@ -252,6 +270,46 @@ impl Peripherals {
     }
 }
 
+/// One interrupt input that several devices drive: high while any is.
+struct SharedLine {
+    output: Arc<dyn IrqLine>,
+    levels: Mutex<u32>,
+}
+
+/// The part of a [`SharedLine`] that one device drives.
+struct SharedInput {
+    line: Arc<SharedLine>,
+    bit: u32,
+}
+
+impl IrqLine for SharedInput {
+    fn set_level(&self, high: bool) {
+        let mut levels = self.line.levels.lock();
+        if high {
+            *levels |= self.bit;
+        } else {
+            *levels &= !self.bit;
+        }
+        self.line.output.set_level(*levels != 0);
+    }
+}
+
+/// `count` inputs onto `output`.
+fn shared(output: Arc<dyn IrqLine>, count: u32) -> Vec<Arc<dyn IrqLine>> {
+    let line = Arc::new(SharedLine {
+        output,
+        levels: Mutex::new(0),
+    });
+    (0..count)
+        .map(|index| {
+            Arc::new(SharedInput {
+                line: line.clone(),
+                bit: 1 << index,
+            }) as Arc<dyn IrqLine>
+        })
+        .collect()
+}
+
 fn invalid(message: impl Into<String>) -> VmmError {
     VmmError::InvalidMachine(message.into())
 }
@@ -278,8 +336,33 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             desc.memory_mib
         )));
     }
+    // One disk, the SD card in the EMMC2's slot (RD5).
+    match desc.disks.as_slice() {
+        [] => {}
+        [disk] => {
+            if disk.bus != DiskBus::Sd
+                || disk.cdrom
+                || disk.path.is_none()
+                || disk.pci.is_some()
+                || disk.port.is_some()
+                || disk.channel.is_some()
+                || disk.unit.is_some()
+            {
+                return Err(invalid(format!(
+                    "disk `{}`: the disk of a Pi 4B is its SD card, `bus = \"sd\"` with an \
+                     image and no CD-ROM, PCI address, port, channel or unit",
+                    disk.id
+                )));
+            }
+            if disk.vmstate {
+                return Err(invalid(
+                    "a Raspberry Pi machine takes no snapshot yet (RC7): no disk carries `vmstate`",
+                ));
+            }
+        }
+        _ => return Err(invalid("a Pi 4B has one disk, its SD card")),
+    }
     let unsupported = [
-        (!desc.disks.is_empty(), "disks"),
         (!desc.nics.is_empty(), "nics"),
         (!desc.shares.is_empty(), "shares"),
         (desc.audio.is_some(), "audio"),
@@ -638,11 +721,59 @@ pub fn assemble(
     let rng = Arc::new(Mutex::new(Rng200::new()));
     on_bus(map::RNG, rng200::SIZE, rng.clone())?;
 
+    // The EMMC2, with the SD card when the machine has one.
+    let mut disks = Vec::new();
+    let card = match desc.disks.first() {
+        Some(disk) => {
+            let image =
+                crate::factory::open_image(disk).map_err(|e| VmmError::DeviceUnavailable {
+                    device: "sd",
+                    reason: e.reason,
+                })?;
+            let card = SdCard::new(Box::new(crate::factory::SharedDisk(image.clone()))).map_err(
+                |reason| VmmError::DeviceUnavailable {
+                    device: "sd",
+                    reason: format!("disk `{}`: {reason}", disk.id),
+                },
+            )?;
+            disks.push(DiskNode {
+                id: disk.id.clone(),
+                writable: !disk.read_only,
+                vmstate: false,
+                image,
+            });
+            Some(card)
+        }
+        None => None,
+    };
+    // The radio's SDHCI has no card and no radio behind it: its commands
+    // time out at once (RU4: as a register file that never interrupts,
+    // each command of Linux's `mmc-bcm2835` waited 10 s).
+    let lines = shared(spi(map::EMMC2_SPI), 2);
+    let mmcnr = Arc::new(Mutex::new(Sdhci::new(
+        "mmcnr",
+        ram.device_mem.clone(),
+        lines[1].clone(),
+        None,
+        None,
+    )));
+    on_bus(map::MMCNR, sdhci::SIZE, mmcnr.clone())?;
+    let emmc2 = Arc::new(Mutex::new(Sdhci::new(
+        "emmc2",
+        ram.device_mem.clone(),
+        lines[0].clone(),
+        Some(DmaWindow {
+            bus: map::EMMC2_DMA_BUS,
+            size: map::EMMC2_DMA_SIZE,
+        }),
+        card,
+    )));
+    on_bus(map::EMMC2, sdhci::SIZE, emmc2.clone())?;
+
     let mut files = Vec::new();
     for (base, size, kind, reset) in [
         (map::CPRMAN, 0x2000, Kind::Cprman, regfile::CPRMAN_RESET),
         (map::GPIO, 0x100, Kind::Gpio, regfile::GPIO_RESET),
-        (map::MMCNR, 0x100, Kind::SdhciNoCard, &[][..]),
         (map::AVS, 0xf00, Kind::Avs, &[][..]),
         (map::ARM_LOCAL, 0x100, Kind::Plain, &[][..]),
     ] {
@@ -662,7 +793,7 @@ pub fn assemble(
     shared.set_reset_description(desc.clone());
     shared.set_snapshot_registry(Arc::new(SnapshotRegistry {
         digest: crate::builder::machine_digest(desc),
-        disks: Vec::new(),
+        disks,
         nodes: Vec::new(),
     }));
 
@@ -721,6 +852,8 @@ pub fn assemble(
             pm,
             aux,
             rng,
+            emmc2,
+            mmcnr,
             files,
             agent,
             absent: Mutex::new(BTreeSet::new()),

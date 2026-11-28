@@ -527,7 +527,10 @@ x86_64 host.
   time on the emulator. Not measured here: no image was fetched. RC1 counts
   it on QEMU `raspi4b` with the plugin of 3d, and sets the time limit of RO4.
 - **RU4.** Whether a driver of a T3 or disabled device delays the boot by a
-  timeout (VCHIQ, the radio SDHCI). RC2, from the log of RO3.
+  timeout (VCHIQ, the radio SDHCI). RC2, from the log of RO3. Answered in
+  `RC2-REPORT.md`: the radio's SDHCI as a T2 file made each command wait
+  10 s, so it is the SDHCI model of RD2 without a card; the Bluetooth
+  child of the PL011 waits on two timeouts of 2 s until RF6 disables it.
 - **RU5.** The full list of mailbox tags that the images send. RC1.
 - **RU6.** Which registers the RP1 clock driver and the BCM2712 PCIe driver
   wait on. RC15.
