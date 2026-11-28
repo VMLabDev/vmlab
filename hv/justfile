@@ -292,7 +292,7 @@ raspi-lockstep dir='target/raspi-s1' resync='0': tcg-a64-plugin-build
 	# the kernel releases from the spin table would enter it.
 	cp -- "$inputs/bcm2711-rpi-4-b.dtb" "$work/one-cpu.dtb"
 	for cpu in 1 2 3; do fdtput -r "$work/one-cpu.dtb" "/cpus/cpu@$cpu"; done
-	cargo run --release -p vmlab-hv-vmm --example a64_boot_lockstep -- --plugin "$PWD/target/tcg/a64lock.so" --dir "$work" --raspi-kernel "$inputs/Image" --raspi-dtb "$work/one-cpu.dtb" --append "console=ttyAMA0,115200 earlycon=pl011,mmio32,0xfe201000 ignore_loglevel" --resync "{{resync}}""
+	cargo run --release -p vmlab-hv-vmm --example a64_boot_lockstep -- --plugin "$PWD/target/tcg/a64lock.so" --dir "$work" --raspi-kernel "$inputs/Image" --raspi-dtb "$work/one-cpu.dtb" --append "console=ttyAMA0,115200 earlycon=pl011,mmio32,0xfe201000 ignore_loglevel" --resync "{{resync}}"
 
 # Record the devices of QEMU's raspi4b through qtest (raspi RO1) into docs/hwref/raspi4b-devices-oracle.json, which the bcm2835 replay tests read
 [group('test')]
