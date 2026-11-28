@@ -431,6 +431,7 @@ fn stage(
     }
     let dtb_at = end.next_multiple_of(2 << 20);
 
+    let cmdline = serial_consoles(&cmdline, &mut log);
     edit(&mut tree, board, &memory, &cmdline, initrd.as_ref(), &mut log)?;
     let blob = tree.to_blob();
     if blob.len() as u64 > MAX_DTB {
@@ -461,6 +462,33 @@ fn stage(
         enable_uart: config.flag("enable_uart"),
         log,
     })
+}
+
+/// `console=serial0` and `console=serial1` name the device of the alias, as
+/// the firmware of a Pi writes them (*from memory*): after RF6 `serial0` is
+/// the PL011, `ttyAMA0`, and `serial1` the mini UART, `ttyS0`. The kernel
+/// knows no console of the name `serial0`.
+fn serial_consoles(cmdline: &str, log: &mut Log) -> String {
+    let words: Vec<String> = cmdline
+        .split_whitespace()
+        .map(|word| {
+            let Some(rest) = word.strip_prefix("console=") else {
+                return word.to_string();
+            };
+            let (name, options) = rest.split_once(',').map_or((rest, None), |(n, o)| (n, Some(o)));
+            let device = match name {
+                "serial0" => "ttyAMA0",
+                "serial1" => "ttyS0",
+                _ => return word.to_string(),
+            };
+            log.honoured(format!("command line: console={name} is console={device}"));
+            match options {
+                Some(options) => format!("console={device},{options}"),
+                None => format!("console={device}"),
+            }
+        })
+        .collect();
+    words.join(" ")
 }
 
 /// The RAM of the ARM as `/memory` gives it: the first gigabyte below the

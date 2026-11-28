@@ -648,7 +648,7 @@ fn raspberry_pi_os_boots_its_kernel_initramfs_and_tree() {
             chosen.string("bootargs").unwrap(),
             format!(
                 "{TREE_ARGS} vc_mem.mem_base={vc_base:#x} vc_mem.mem_size=0x40000000 {}",
-                RASPIOS_CMDLINE.trim()
+                RASPIOS_CMDLINE.trim().replace("console=serial0,", "console=ttyAMA0,")
             )
         );
         assert_eq!(p.cmdline, chosen.string("bootargs").unwrap());
@@ -716,7 +716,11 @@ fn ubuntu_boots_from_its_os_prefix() {
     // `image_size` 0: the kernel takes its file's size.
     let initrd_at = (0x20_0000 + kernel.len() as u64).next_multiple_of(0x1000);
     assert_eq!(p.loads[1], (initrd_at, b"initrd".to_vec()));
-    assert!(p.cmdline.ends_with(UBUNTU_CMDLINE.trim()), "{}", p.cmdline);
+    assert!(
+        p.cmdline.ends_with(&UBUNTU_CMDLINE.trim().replace("serial0", "ttyAMA0")),
+        "{}",
+        p.cmdline
+    );
     assert!(p.cmdline.contains("panic=10"));
     assert_eq!(p.enable_uart, Some(true));
     // 4 GiB: the first gigabyte less gpu_mem, then up to the peripherals,
@@ -792,6 +796,7 @@ fn memory_keys_and_the_command_line_tags() {
             ("cmdline.txt".into(), b"root=/dev/mmcblk0p2\nsecond line is not read\n".to_vec()),
             ("bcm2711-rpi-4-b.dtb".into(), pi4_tree()),
             ("my.dtb".into(), pi4_tree()),
+            ("consoles.txt".into(), b"console=serial1 console=serial0,115200 console=tty1 console=serial2".to_vec()),
         ]
     };
     let p = run(&files("gpu_mem=128\ngpu_mem_1024=32\ntotal_mem=1024\n"), &board(8192, 4)).unwrap();
@@ -809,6 +814,12 @@ fn memory_keys_and_the_command_line_tags() {
             1, 0x8000_0000, 0x8000_0000,
             2, 0, 0x0400_0000,
         ]
+    );
+    let p = run(&files("cmdline=consoles.txt\n"), &board(2048, 4)).unwrap();
+    assert!(
+        p.cmdline.ends_with("console=ttyS0 console=ttyAMA0,115200 console=tty1 console=serial2"),
+        "{}",
+        p.cmdline
     );
     let p = run(&files("disable_commandline_tags=1\n"), &board(2048, 4)).unwrap();
     assert_eq!(p.cmdline, format!("{TREE_ARGS} root=/dev/mmcblk0p2"));
