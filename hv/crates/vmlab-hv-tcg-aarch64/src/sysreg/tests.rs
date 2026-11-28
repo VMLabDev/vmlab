@@ -143,7 +143,7 @@ fn probe() -> Probe {
 fn differences(model: &'static CpuModel) -> BTreeSet<String> {
     let probe = probe();
     assert!(probe.len() > 150);
-    probe::difference_names(model, &[], &probe, false)
+    probe::difference_names(model, &[], &probe, &|_| None)
 }
 
 #[test]

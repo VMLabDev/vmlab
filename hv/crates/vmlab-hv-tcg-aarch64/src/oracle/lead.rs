@@ -165,7 +165,9 @@ impl Lead {
             [OnceLock::new(), OnceLock::new(), OnceLock::new()];
         EXCLUDED[self as usize].get_or_init(|| {
             if self.masked() {
-                probe::differences(self.model(), self.resets(), self.probe(), true)
+                probe::differences(self.model(), self.resets(), self.probe(), &|row| {
+                    self.write_mask(row).map(|(mask, _)| mask)
+                })
             } else {
                 BTreeMap::new()
             }

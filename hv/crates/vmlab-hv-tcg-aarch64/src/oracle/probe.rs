@@ -180,24 +180,22 @@ fn same_under(ours: &str, theirs: &str, mask: Option<u64>) -> bool {
 }
 
 /// The encodings where our CPU as `model`, with the rows of `resets` put
-/// to their values, answers something else than the probe says. With
-/// `masked` a value of a register that the model writes under a mask is
-/// compared under that mask (T4). The names are those of the probe, or of
+/// to their values, answers something else than the probe says. A value
+/// of a register in a row for which `mask` gives a mask is compared under
+/// that mask (T4). The names are those of the probe, or of
 /// `sysreg::name` for an encoding that the probe does not list.
 pub fn differences(
     model: &'static CpuModel,
     resets: &[(&str, u64)],
     probe: &Probe,
-    masked: bool,
+    mask: &dyn Fn(usize) -> Option<u64>,
 ) -> BTreeMap<u16, String> {
     let mut el1 = Bench::with(model, resets, false, false);
     let mut el0 = Bench::with(model, resets, true, false);
     let mut fp = Bench::with(model, resets, false, true);
     let mut found = BTreeMap::new();
     for encoding in 0x8000..=0xffffu16 {
-        let mask = sysreg::find(encoding)
-            .and_then(model_mask)
-            .filter(|_| masked);
+        let mask = sysreg::find(encoding).and_then(mask);
         let mut ours = BTreeMap::new();
         for (bench, read, wrote) in [(&mut el1, "el1r", "el1w"), (&mut el0, "el0r", "el0w")] {
             bench.fresh();
@@ -268,9 +266,9 @@ pub fn difference_names(
     model: &'static CpuModel,
     resets: &[(&str, u64)],
     probe: &Probe,
-    masked: bool,
+    mask: &dyn Fn(usize) -> Option<u64>,
 ) -> BTreeSet<String> {
-    differences(model, resets, probe, masked)
+    differences(model, resets, probe, mask)
         .into_values()
         .collect()
 }
