@@ -383,7 +383,7 @@ mod tests {
         let second = region.next(20, 6).expect("room");
         region.put(second, &[0x90; 20], &[0xcc; 6]);
         assert_eq!(second.0, first.0 + 32, "the hot code at a multiple of 16");
-        assert!(first.1 > second.1 && first.1 + 10 <= first.0 + 4096);
+        assert!(first.1 > second.1 && first.1 - first.0 > 4096, "at the end of the part");
         assert_eq!(second.1 % 4, 0);
         assert_eq!(first.1 - second.1, 8, "6 bytes, at a multiple of 4");
         // The hot code with the padding before the second, and the stubs
