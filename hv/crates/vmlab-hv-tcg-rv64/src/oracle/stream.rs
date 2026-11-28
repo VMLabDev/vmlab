@@ -744,7 +744,11 @@ fn memory_stream(exact: bool, seed: u64, count: usize) -> Stream {
                 let atomic = m.format() == Format::Atomic;
                 let offset = window_offset(&mut rng, bytes, atomic);
                 let t = 1 + rng.below(31) as u8;
-                let (rd, rs2) = (register(&mut rng), register(&mut rng));
+                let (rd, mut rs2) = (register(&mut rng), register(&mut rng));
+                if matches!(m, LrW | LrD) {
+                    // An lr has no rs2 field.
+                    rs2 = 0;
+                }
                 let imm = if atomic { 0 } else { imm12(&mut rng) };
                 if matches!(m, LrW | LrD) {
                     reserved = Some((offset, bytes));
