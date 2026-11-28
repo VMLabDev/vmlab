@@ -1,7 +1,8 @@
 //! The QEMU qtest oracle for the peripherals of the Pi 4B (phase raspi
 //! RO1; `docs/hwref/raspi4b-devices-oracle.json`, recorded by
 //! `scripts/raspi-devices-oracle.py` from QEMU 11.1.3's `raspi4b`): the
-//! system timer, the mailbox with its property channel, the power manager,
+//! system timer, the mailbox with its property channel and its framebuffer
+//! tags (RC4), the power manager,
 //! the aux block with the mini UART, the GPIO block and the clock manager.
 //! The test replays each recorded access on our models and compares every
 //! read, of a register or of the guest RAM that holds a property buffer,
@@ -23,6 +24,7 @@ use parking_lot::Mutex;
 use vm_memory::{Bytes, GuestAddress};
 
 use super::aux::Aux;
+use super::framebuffer::Framebuffer;
 use super::mailbox::Mailbox;
 use super::pm::PowerManager;
 use super::property::{self, BoardInfo, Property};
@@ -99,6 +101,44 @@ const ALLOWED: &[(&str, &str, u64, &str)] = &[
         "the limit of a Pi 4B is 85 degrees; QEMU 99",
     ),
     (
+        "framebuffer",
+        "the first mode, tag 0x00040003",
+        RAM + 0x14,
+        "the first mode is 1024 x 768 (RD7); QEMU's 640 x 480",
+    ),
+    (
+        "framebuffer",
+        "the first mode, tag 0x00040003",
+        RAM + 0x18,
+        "the first mode is 1024 x 768 (RD7); QEMU's 640 x 480",
+    ),
+    (
+        "framebuffer",
+        "the first mode, tag 0x00040004",
+        RAM + 0x14,
+        "the first mode is 1024 x 768 (RD7); QEMU's 640 x 480",
+    ),
+    (
+        "framebuffer",
+        "the first mode, tag 0x00040004",
+        RAM + 0x18,
+        "the first mode is 1024 x 768 (RD7); QEMU's 640 x 480",
+    ),
+    (
+        "framebuffer",
+        "the allocation",
+        RAM + 0x14,
+        "the buffer is at the start of gpu_mem with the uncached bus alias \
+         (0xfc00_0000); QEMU's 1 MiB into its VideoCore memory with no alias",
+    ),
+    (
+        "framebuffer",
+        "several tags in one buffer, as bcm2708_fb sends its mode",
+        RAM + 0x60,
+        "the buffer is at the start of gpu_mem with the uncached bus alias \
+         (0xfc00_0000); QEMU's 1 MiB into its VideoCore memory with no alias",
+    ),
+    (
         "mailbox",
         "tag 0x00060001",
         RAM + 0x14,
@@ -170,7 +210,21 @@ impl Machine {
         };
         Self {
             systimer: SystemTimer::new(clock.clone(), std::array::from_fn(|_| quiet())),
-            mailbox: Mailbox::new(memory.clone(), 0x3fff_ffff, quiet(), Property::new(board)),
+            mailbox: Mailbox::new(
+                memory.clone(),
+                0x3fff_ffff,
+                quiet(),
+                Property::with_framebuffer(
+                    board,
+                    Arc::new(Mutex::new(Framebuffer::new(
+                        memory.clone(),
+                        0x3fff_ffff,
+                        0xc000_0000,
+                        (0x3c00_0000, 0x0400_0000),
+                        super::framebuffer::DEFAULT_SIZE,
+                    ))),
+                ),
+            ),
             pm: PowerManager::new(clock.clone()),
             aux: Aux::new(SerialOut::new(Box::new(output.clone())), quiet()),
             gpio: RegisterFile::new(Kind::Gpio, 0x100, regfile::GPIO_RESET),
@@ -312,6 +366,11 @@ fn the_system_timer_answers_as_qemu() {
 #[test]
 fn the_mailbox_and_its_tags_answer_as_qemu() {
     assert!(replay("mailbox") > 200);
+}
+
+#[test]
+fn the_framebuffer_tags_answer_as_qemu() {
+    assert!(replay("framebuffer") > 300);
 }
 
 #[test]
