@@ -9474,14 +9474,14 @@ pub static RECORDS: [RecordInfo; 2864] = [
     RecordInfo { name: "CASLH", mask: 0xffe0fc00, value: 0x48a0fc00, features: Features(0x20), format: FormatClass::BaseCAS, fallback: false, priority: 1094, constrained: false, fields: &L36, layout: 36 },
     RecordInfo { name: "CASLW", mask: 0xffe0fc00, value: 0x88a0fc00, features: Features(0x20), format: FormatClass::BaseCAS, fallback: false, priority: 1095, constrained: false, fields: &L36, layout: 36 },
     RecordInfo { name: "CASLX", mask: 0xffe0fc00, value: 0xc8a0fc00, features: Features(0x20), format: FormatClass::BaseCAS, fallback: false, priority: 1096, constrained: false, fields: &L36, layout: 36 },
-    RecordInfo { name: "CASPALW", mask: 0xffe0fc00, value: 0x0860fc00, features: Features(0x20), format: FormatClass::BaseCASP, fallback: false, priority: 1097, constrained: false, fields: &L37, layout: 37 },
-    RecordInfo { name: "CASPALX", mask: 0xffe0fc00, value: 0x4860fc00, features: Features(0x20), format: FormatClass::BaseCASP, fallback: false, priority: 1098, constrained: false, fields: &L37, layout: 37 },
-    RecordInfo { name: "CASPAW", mask: 0xffe0fc00, value: 0x08607c00, features: Features(0x20), format: FormatClass::BaseCASP, fallback: false, priority: 1099, constrained: false, fields: &L37, layout: 37 },
-    RecordInfo { name: "CASPAX", mask: 0xffe0fc00, value: 0x48607c00, features: Features(0x20), format: FormatClass::BaseCASP, fallback: false, priority: 1100, constrained: false, fields: &L37, layout: 37 },
-    RecordInfo { name: "CASPLW", mask: 0xffe0fc00, value: 0x0820fc00, features: Features(0x20), format: FormatClass::BaseCASP, fallback: false, priority: 1101, constrained: false, fields: &L37, layout: 37 },
-    RecordInfo { name: "CASPLX", mask: 0xffe0fc00, value: 0x4820fc00, features: Features(0x20), format: FormatClass::BaseCASP, fallback: false, priority: 1102, constrained: false, fields: &L37, layout: 37 },
-    RecordInfo { name: "CASPW", mask: 0xffe0fc00, value: 0x08207c00, features: Features(0x20), format: FormatClass::BaseCASP, fallback: false, priority: 1103, constrained: false, fields: &L37, layout: 37 },
-    RecordInfo { name: "CASPX", mask: 0xffe0fc00, value: 0x48207c00, features: Features(0x20), format: FormatClass::BaseCASP, fallback: false, priority: 1104, constrained: false, fields: &L37, layout: 37 },
+    RecordInfo { name: "CASPALW", mask: 0xffe0fc00, value: 0x0860fc00, features: Features(0x20), format: FormatClass::BaseCASP, fallback: false, priority: 1097, constrained: true, fields: &L37, layout: 37 },
+    RecordInfo { name: "CASPALX", mask: 0xffe0fc00, value: 0x4860fc00, features: Features(0x20), format: FormatClass::BaseCASP, fallback: false, priority: 1098, constrained: true, fields: &L37, layout: 37 },
+    RecordInfo { name: "CASPAW", mask: 0xffe0fc00, value: 0x08607c00, features: Features(0x20), format: FormatClass::BaseCASP, fallback: false, priority: 1099, constrained: true, fields: &L37, layout: 37 },
+    RecordInfo { name: "CASPAX", mask: 0xffe0fc00, value: 0x48607c00, features: Features(0x20), format: FormatClass::BaseCASP, fallback: false, priority: 1100, constrained: true, fields: &L37, layout: 37 },
+    RecordInfo { name: "CASPLW", mask: 0xffe0fc00, value: 0x0820fc00, features: Features(0x20), format: FormatClass::BaseCASP, fallback: false, priority: 1101, constrained: true, fields: &L37, layout: 37 },
+    RecordInfo { name: "CASPLX", mask: 0xffe0fc00, value: 0x4820fc00, features: Features(0x20), format: FormatClass::BaseCASP, fallback: false, priority: 1102, constrained: true, fields: &L37, layout: 37 },
+    RecordInfo { name: "CASPW", mask: 0xffe0fc00, value: 0x08207c00, features: Features(0x20), format: FormatClass::BaseCASP, fallback: false, priority: 1103, constrained: true, fields: &L37, layout: 37 },
+    RecordInfo { name: "CASPX", mask: 0xffe0fc00, value: 0x48207c00, features: Features(0x20), format: FormatClass::BaseCASP, fallback: false, priority: 1104, constrained: true, fields: &L37, layout: 37 },
     RecordInfo { name: "CASW", mask: 0xffe0fc00, value: 0x88a07c00, features: Features(0x20), format: FormatClass::BaseCAS, fallback: false, priority: 1105, constrained: false, fields: &L36, layout: 36 },
     RecordInfo { name: "CASX", mask: 0xffe0fc00, value: 0xc8a07c00, features: Features(0x20), format: FormatClass::BaseCAS, fallback: false, priority: 1106, constrained: false, fields: &L36, layout: 36 },
     RecordInfo { name: "CBNZW", mask: 0xff000000, value: 0x35000000, features: Features(0x0), format: FormatClass::BaseCmpBranch, fallback: false, priority: 2837, constrained: false, fields: &L38, layout: 38 },
@@ -12465,6 +12465,9 @@ pub fn extract(record: Record, w: u32) -> Option<Fields> {
             let rn = ((w >> 5) & 0x1f);
             let rs = ((w >> 16) & 0x1f);
             let rt = (w & 0x1f);
+            if !((rs & 1 == 0 && rt & 1 == 0)) {
+                return None;
+            }
             Fields::BaseCASP(BaseCASP { rn, rs, rt })
         }
         38 => {
