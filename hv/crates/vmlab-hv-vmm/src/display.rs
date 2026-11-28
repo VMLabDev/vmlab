@@ -22,6 +22,10 @@ pub(crate) enum Video {
     /// virtio-gpu without VGA: the display of the aarch64 `virt` machine.
     /// It has no legacy ports, aperture or linear framebuffer BAR.
     Gpu(Arc<Mutex<vmlab_hv_devices::display::virtio_gpu::VirtioGpu>>),
+    /// The framebuffer of the raspi machines, which the guest sets through
+    /// the mailbox (phase raspi RD7). It is in guest RAM: each poll reads
+    /// it, and only the tiles that changed are damage.
+    Raspi(Arc<Mutex<vmlab_hv_devices::bcm2835::framebuffer::Framebuffer>>),
 }
 
 impl Video {
@@ -31,6 +35,7 @@ impl Video {
             Self::Cirrus(device) => device.lock().scanout_active(),
             Self::Virtio(device) => device.lock().scanout_active(),
             Self::Gpu(device) => device.lock().scanout_active(),
+            Self::Raspi(device) => device.lock().scanout_active(),
         }
     }
     pub(crate) fn accelerated(&self) -> bool {
@@ -38,7 +43,7 @@ impl Video {
     }
     pub(crate) fn poll_scanout(&self) -> bool {
         match self {
-            Self::Standard(_) | Self::Cirrus(_) => true,
+            Self::Standard(_) | Self::Cirrus(_) | Self::Raspi(_) => true,
             Self::Virtio(device) => device.lock().poll_scanout(),
             Self::Gpu(device) => device.lock().poll_scanout(),
         }
@@ -57,7 +62,7 @@ impl Video {
             Self::Standard(device) => device.lock().io_read(port, data),
             Self::Cirrus(device) => device.lock().io_read(port, data),
             Self::Virtio(device) => device.lock().io_read(port, data),
-            Self::Gpu(_) => {}
+            Self::Gpu(_) | Self::Raspi(_) => {}
         }
     }
     pub(crate) fn io_write(&self, port: u16, data: &[u8]) {
@@ -65,7 +70,7 @@ impl Video {
             Self::Standard(device) => device.lock().io_write(port, data),
             Self::Cirrus(device) => device.lock().io_write(port, data),
             Self::Virtio(device) => device.lock().io_write(port, data),
-            Self::Gpu(_) => {}
+            Self::Gpu(_) | Self::Raspi(_) => {}
         }
     }
     pub(crate) fn legacy_read(&self, offset: u64, data: &mut [u8]) {
@@ -73,7 +78,7 @@ impl Video {
             Self::Standard(device) => device.lock().legacy_read(offset, data),
             Self::Cirrus(device) => device.lock().legacy_read(offset, data),
             Self::Virtio(device) => device.lock().legacy_read(offset, data),
-            Self::Gpu(_) => {}
+            Self::Gpu(_) | Self::Raspi(_) => {}
         }
     }
     pub(crate) fn legacy_write(&self, offset: u64, data: &[u8]) {
@@ -81,7 +86,7 @@ impl Video {
             Self::Standard(device) => device.lock().legacy_write(offset, data),
             Self::Cirrus(device) => device.lock().legacy_write(offset, data),
             Self::Virtio(device) => device.lock().legacy_write(offset, data),
-            Self::Gpu(_) => {}
+            Self::Gpu(_) | Self::Raspi(_) => {}
         }
     }
     pub(crate) fn frame(&self) -> (u64, vmlab_hv_devices::display::Frame) {
@@ -96,6 +101,10 @@ impl Video {
                 let device = device.lock();
                 (device.scanout_generation(), device.frame())
             }
+            Self::Raspi(device) => {
+                let mut device = device.lock();
+                (device.generation(), device.frame())
+            }
         }
     }
     pub(crate) fn linear_framebuffer(&self) -> vmlab_hv_devices::GuestMemory {
@@ -104,7 +113,9 @@ impl Video {
             Self::Cirrus(device) => device.lock().linear_framebuffer(),
             Self::Virtio(device) => device.lock().linear_framebuffer(),
             // Never asked: `has_linear_framebuffer` is false.
-            Self::Gpu(_) => unreachable!("virtio-gpu has no linear framebuffer"),
+            Self::Gpu(_) | Self::Raspi(_) => {
+                unreachable!("virtio-gpu and the raspi framebuffer have no linear framebuffer")
+            }
         }
     }
     pub(crate) fn mark_framebuffer_dirty(&self) {
@@ -112,7 +123,7 @@ impl Video {
             Self::Standard(device) => device.lock().mark_framebuffer_dirty(),
             Self::Cirrus(device) => device.lock().mark_framebuffer_dirty(),
             Self::Virtio(device) => device.lock().mark_framebuffer_dirty(),
-            Self::Gpu(_) => {}
+            Self::Gpu(_) | Self::Raspi(_) => {}
         }
     }
     pub(crate) fn framebuffer_size(&self) -> usize {
@@ -120,7 +131,7 @@ impl Video {
             Self::Standard(_) => 16 << 20,
             Self::Cirrus(_) => vmlab_hv_devices::display::cirrus::VRAM_SIZE,
             Self::Virtio(_) => 8 << 20,
-            Self::Gpu(_) => 0,
+            Self::Gpu(_) | Self::Raspi(_) => 0,
         }
     }
     pub(crate) fn pci_id(&self) -> u32 {
@@ -128,23 +139,25 @@ impl Video {
             Self::Standard(device) => device.lock().pci_identity(),
             Self::Cirrus(device) => device.lock().pci_identity(),
             Self::Virtio(_) | Self::Gpu(_) => 0x10501af4,
+            // Not a PCI function.
+            Self::Raspi(_) => 0,
         }
     }
     pub(crate) fn framebuffer_bar(&self) -> usize {
         match self {
             Self::Standard(device) => device.lock().framebuffer_bar(),
-            Self::Virtio(_) | Self::Cirrus(_) | Self::Gpu(_) => 0,
+            Self::Virtio(_) | Self::Cirrus(_) | Self::Gpu(_) | Self::Raspi(_) => 0,
         }
     }
     /// Whether the device has a framebuffer BAR that a KVM machine maps
     /// into the guest directly.
     pub(crate) fn has_linear_framebuffer(&self) -> bool {
-        !matches!(self, Self::Gpu(_))
+        !matches!(self, Self::Gpu(_) | Self::Raspi(_))
     }
     pub(crate) fn unsupported_fifo(&self) -> Option<String> {
         match self {
             Self::Standard(device) => device.lock().unsupported_fifo(),
-            Self::Virtio(_) | Self::Cirrus(_) | Self::Gpu(_) => None,
+            Self::Virtio(_) | Self::Cirrus(_) | Self::Gpu(_) | Self::Raspi(_) => None,
         }
     }
     pub(crate) fn cursor(&self) -> vmlab_hv_display::Cursor {
@@ -154,7 +167,7 @@ impl Video {
         let c = match self {
             Self::Virtio(device) => device.lock().cursor(),
             Self::Gpu(device) => device.lock().cursor(),
-            Self::Standard(_) | Self::Cirrus(_) => return Default::default(),
+            Self::Standard(_) | Self::Cirrus(_) | Self::Raspi(_) => return Default::default(),
         };
         vmlab_hv_display::Cursor {
             width: c.width,
@@ -175,7 +188,9 @@ impl Video {
             Self::Gpu(device) => {
                 let _ = device.lock().request_size(width, height);
             }
-            Self::Standard(_) | Self::Cirrus(_) => {}
+            // The firmware cannot hand `bcm2708_fb` a new mode: the guest
+            // sets its modes itself.
+            Self::Standard(_) | Self::Cirrus(_) | Self::Raspi(_) => {}
         }
     }
 }
