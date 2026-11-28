@@ -118,6 +118,9 @@ pub struct Options {
     pub window: Option<WindowImage>,
     /// The disk of a guest that the leader boots to agent ready (K4).
     pub guest: Option<GuestDisk>,
+    /// A GICv3 without an ITS in place of the GICv2 (phase-aarch64-v8x
+    /// DESIGN.md V13): `gic-version=3,its=off`.
+    pub gicv3: bool,
     /// A kernel that QEMU's `raspi4b` boots in place of the firmware of
     /// `virt` (phase raspi RO2). `cpu`, `ram_mib`, `code` and `vars` are
     /// then not used: the board fixes them.
@@ -213,10 +216,11 @@ impl Options {
         } else {
             "shift=0,sleep=off"
         };
-        let machine = if self.window.is_some() {
-            "virt,dtb-randomness=off,virtualization=on"
-        } else {
-            "virt,dtb-randomness=off"
+        let machine = match (self.window.is_some(), self.gicv3) {
+            (true, false) => "virt,dtb-randomness=off,virtualization=on",
+            (true, true) => "virt,dtb-randomness=off,virtualization=on,gic-version=3,its=off",
+            (false, false) => "virt,dtb-randomness=off",
+            (false, true) => "virt,dtb-randomness=off,gic-version=3,its=off",
         };
         let flash = match &self.window {
             Some(window) => vec![
@@ -357,7 +361,12 @@ impl Options {
             return raspi.machine(&format!("raspi4b,dumpdtb={}", path.display()));
         }
         let mut argv = self.machine();
-        argv[1] = format!("virt,dtb-randomness=off,dumpdtb={}", path.display());
+        let gic = if self.gicv3 {
+            ",gic-version=3,its=off"
+        } else {
+            ""
+        };
+        argv[1] = format!("virt,dtb-randomness=off{gic},dumpdtb={}", path.display());
         argv
     }
 }
@@ -695,7 +704,9 @@ pub enum Adopt {
     Counter(usize),
     /// `MRS` of a register whose value follows from the time or from the
     /// interrupt lines: a timer value, a timer control with its status bit,
-    /// the pending interrupts.
+    /// the pending interrupts, and what the CPU interface of a GICv3 says of
+    /// them (`ICC_IAR0_EL1`, `ICC_IAR1_EL1`, `ICC_HPPIR0_EL1`,
+    /// `ICC_HPPIR1_EL1`, `ICC_RPR_EL1`): the leader leads the interrupts.
     Timed(usize),
     /// `MRS` of an ID register into this register: the CPU of the leader is
     /// not the CPU of the product (DESIGN.md G2), and a difference is a
@@ -728,6 +739,9 @@ pub fn adoption(word: u32) -> Option<Adopt> {
         // CNTP_TVAL_EL0, CNTP_CTL_EL0, CNTV_TVAL_EL0, CNTV_CTL_EL0, and
         // ISR_EL1.
         0xdf10 | 0xdf11 | 0xdf18 | 0xdf19 | 0xc608 => Some(Adopt::Timed(rt)),
+        // The CPU interface of a GICv3: the acknowledges, the highest
+        // pending interrupts and the running priority.
+        0xc640 | 0xc642 | 0xc660 | 0xc662 | 0xc65b => Some(Adopt::Timed(rt)),
         // The ID space: op0 3, CRn 0, and op1 0 (MIDR to the feature
         // registers), 1 (the cache registers) or 3 (CTR_EL0, DCZID_EL0).
         _ if encoding >> 14 == 3 && crn == 0 && matches!(op1, 0 | 1 | 3) && crm < 8 => {
@@ -820,6 +834,7 @@ mod tests {
             code: "/f/code.fd".into(),
             vars: "/d/vars.fd".into(),
             system: vec![],
+            gicv3: false,
             window: None,
             guest: Some(GuestDisk {
                 disk: "/d/disk.qcow2".into(),
@@ -915,6 +930,7 @@ mod tests {
             code: "/f/code.fd".into(),
             vars: "/d/vars.fd".into(),
             system: vec![],
+            gicv3: false,
             window: None,
             guest: Some(GuestDisk {
                 disk: "/d/disk.qcow2".into(),
@@ -938,6 +954,7 @@ mod tests {
             code: "/f/code.fd".into(),
             vars: "/d/vars.fd".into(),
             system: vec!["ESR_EL1".into(), "FAR_EL1".into()],
+            gicv3: false,
             window: None,
             guest: None,
             raspi: None,
@@ -958,6 +975,30 @@ mod tests {
         let dump = options.dump_argv(Path::new("/d/x.dtb")).join(" ");
         assert!(dump.contains("-machine virt,dtb-randomness=off,dumpdtb=/d/x.dtb -cpu"));
         assert!(!dump.contains("-plugin"));
+        // A GICv3 without an ITS (phase-aarch64-v8x V13), also in the dump.
+        let gicv3 = Options {
+            gicv3: true,
+            ..options
+        };
+        assert!(
+            gicv3.argv().join(" ").starts_with(
+                "-machine virt,dtb-randomness=off,gic-version=3,its=off -cpu cortex-a53"
+            )
+        );
+        assert!(
+            gicv3
+                .dump_argv(Path::new("/d/x.dtb"))
+                .join(" ")
+                .contains("-machine virt,dtb-randomness=off,gic-version=3,its=off,dumpdtb=")
+        );
+        // What the CPU interface reads of the pending interrupts is led.
+        for encoding in [0xc640u32, 0xc642, 0xc660, 0xc662, 0xc65b] {
+            assert_eq!(
+                adoption(0xd520_0000 | encoding << 5 | 3),
+                Some(Adopt::Timed(3))
+            );
+        }
+        assert_eq!(adoption(0xd520_0000 | 0xc230 << 5 | 3), None);
     }
 
     #[test]
@@ -972,6 +1013,7 @@ mod tests {
             vars: PathBuf::new(),
             system: vec![],
             window: None,
+            gicv3: false,
             guest: None,
             raspi: Some(RaspiKernel {
                 kernel: "/k/Image".into(),
@@ -1002,6 +1044,7 @@ mod tests {
             code: PathBuf::new(),
             vars: PathBuf::new(),
             system: vec![],
+            gicv3: false,
             window: Some(WindowImage {
                 ram: "/w/window-3.ram".into(),
                 prelude: "/d/prelude.bin".into(),

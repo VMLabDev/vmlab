@@ -585,6 +585,7 @@ fn main() -> Result<(), Failure> {
             // Without SVE and SME the plugin API offers V0 to V31 by the
             // names that the plugin asks for.
             cpu: walk.then(|| "max,sve=off,sme=off".to_string()),
+            machine: None,
         };
         let mut leader = Leader::start_options(&qemu, &plugin, &directory, RAM_MIB, &options)?;
         // The streams have their own vector table.

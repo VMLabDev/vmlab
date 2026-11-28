@@ -630,7 +630,7 @@ pub fn assemble(
         vcpus: vcpus.clone(),
         powered: Mutex::new(vec![false; cpus]),
         clock,
-        gic,
+        gic: crate::virt::Controller::V2(gic),
         ged: None,
         rtc: None,
         uart,

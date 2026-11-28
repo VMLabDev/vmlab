@@ -40,6 +40,11 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             "a kernel boot takes a dtb on a raspi machine only".into(),
         ));
     }
+    if desc.gic.is_some() {
+        return Err(VmmError::InvalidMachine(
+            "`gic` is a setting of the aarch64 virt machine".into(),
+        ));
+    }
     validate_fw_cfg(desc)?;
     if let Some(display) = &desc.virtual_display
         && (desc.machine != Machine::Q35
@@ -2081,6 +2086,7 @@ mod tests {
             vfio: vec![],
             machine: Default::default(),
             cpu: Default::default(),
+            gic: None,
             cpu_model: None,
             invtsc: false,
             tsc_khz: None,

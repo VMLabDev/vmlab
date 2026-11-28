@@ -7,7 +7,13 @@
 //!       [--qemu <binary>] [--ram-mib N] [--until <text>]
 //!       [--max-instructions N] [--resync N] [--ignore <register>]...
 //!       [--system core|all] [--key <text>=<bytes>]...
-//!       [--disk <template disk.qcow2>] [--silence <seconds>]
+//!       [--disk <template disk.qcow2>] [--silence <seconds>] [--gic 2|3]
+//!
+//! With `--gic 3` both machines have a GICv3 without an ITS
+//! (phase-aarch64-v8x DESIGN.md V13): the leader `gic-version=3,its=off`
+//! and ours `"gic": "v3"`. What the CPU interface reads of the pending
+//! interrupts (`ICC_IAR*`, `ICC_HPPIR*`, `ICC_RPR_EL1`) is led by the
+//! leader as the timer and interrupt status reads are.
 //!
 //! QEMU boots the firmware at `-smp 1` with the plugin, and our whole `virt`
 //! machine follows its stream from the reset. Both start from the same
@@ -309,6 +315,8 @@ struct Arguments {
     /// A kernel boot of the Pi 4B (`--raspi-kernel`, `--raspi-dtb`,
     /// `--append`).
     raspi: Option<boot::RaspiKernel>,
+    /// A GICv3 on both sides (`--gic 3`).
+    gicv3: bool,
 }
 
 /// Why the stream of the leader ended: its QEMU exited, or it still runs
@@ -348,6 +356,7 @@ fn arguments() -> Result<Arguments, Error> {
         disk: None,
         silence: SILENCE,
         raspi: None,
+        gicv3: false,
     };
     let (mut raspi_kernel, mut raspi_dtb, mut append) = (None, None, String::new());
     let mut keys_given = false;
@@ -374,6 +383,13 @@ fn arguments() -> Result<Arguments, Error> {
             "--resync" => parsed.resync = value.parse()?,
             "--silence" => parsed.silence = Duration::from_secs(value.parse()?),
             "--ignore" => parsed.ignore.push(value),
+            "--gic" => {
+                parsed.gicv3 = match value.as_str() {
+                    "2" => false,
+                    "3" => true,
+                    _ => return Err("--gic is 2 or 3".into()),
+                }
+            }
             "--system" => parsed.all = value == "all",
             "--leader-only" => parsed.leader_only = value == "1",
             "--key" => {
@@ -662,6 +678,7 @@ fn run(arguments: &Arguments) -> Result<bool, Error> {
             .iter()
             .map(|register| register.qemu.to_string())
             .collect(),
+        gicv3: arguments.gicv3,
         window: None,
         guest: guest.clone(),
         raspi: arguments.raspi.clone(),
@@ -745,6 +762,7 @@ fn virt_follower(
         // The leader counts its time from here. The clock is read through
         // the device, so the value of the leader is what the guest sees.
         "rtc_base": "2020-01-01T00:00:00Z",
+        "gic": if arguments.gicv3 { "v3" } else { "v2" },
     }))?;
     let parts = virt::assemble(
         &description,

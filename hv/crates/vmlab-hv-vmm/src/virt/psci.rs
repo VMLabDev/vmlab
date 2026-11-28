@@ -60,10 +60,13 @@ pub enum Action {
 }
 
 /// The CPU that the MPIDR `affinity` names, among `count`: affinity level 0
-/// is the number of the CPU, and every higher level is 0.
+/// is the CPU in its cluster of 16, level 1 the cluster, and every higher
+/// level is 0. A machine of eight CPUs or fewer has the one cluster
+/// (`vmlab_hv_firmware::virt::cpu_affinity`).
 fn cpu_of(affinity: u64, count: usize) -> Option<u8> {
-    let cpu = affinity & 0xff;
-    (affinity & 0xff_00ff_ff00 == 0 && (cpu as usize) < count).then_some(cpu as u8)
+    let (aff0, aff1) = (affinity & 0xff, (affinity >> 8) & 0xff);
+    let cpu = (aff1 * 16 + aff0) as usize;
+    (affinity & 0xff_00ff_0000 == 0 && aff0 < 16 && cpu < count).then_some(cpu as u8)
 }
 
 fn known(function: u32) -> bool {
@@ -193,6 +196,36 @@ mod tests {
                 context: 9
             }
         );
+    }
+
+    #[test]
+    fn a_cpu_past_the_first_sixteen_is_named_by_its_cluster() {
+        let mut powered = [false; 20];
+        powered[0] = true;
+        assert_eq!(
+            decide(CPU_ON64, [0x103, 0x4008_0000, 0], &powered),
+            Action::On {
+                cpu: 19,
+                entry: 0x4008_0000,
+                context: 0
+            }
+        );
+        assert_eq!(
+            decide(CPU_ON64, [0xf, 0x4008_0000, 0], &powered),
+            Action::On {
+                cpu: 15,
+                entry: 0x4008_0000,
+                context: 0
+            }
+        );
+        // Affinity level 0 counts to 15, and the cluster of CPU 20 does not
+        // reach it.
+        for affinity in [0x10, 0x104, 0x200] {
+            assert_eq!(
+                decide(CPU_ON64, [affinity, 0, 0], &powered),
+                Action::Return(INVALID_PARAMETERS)
+            );
+        }
     }
 
     #[test]

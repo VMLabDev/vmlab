@@ -6,7 +6,8 @@
 //!
 //! Sources read (phase 3d DESIGN.md, "Sources"): S7, the Devicetree
 //! Specification 0.4 and the binding documents of the Linux kernel tree
-//! for each node (`arm,gic`, `arm,gic-v2m-frame`, `arm,armv8-timer`,
+//! for each node (`arm,gic`, `arm,gic-v2m-frame`, `arm,gic-v3`,
+//! `arm,armv8-timer`,
 //! `arm,pl011`, `arm,pl031`, `arm,psci`, `qemu,fw-cfg-mmio`, `cfi-flash`,
 //! `virtio,mmio`, `pci-host-ecam-generic`), and S6, the tree that a running
 //! QEMU 11.1.3 writes with `-machine virt,dumpdtb=`. No QEMU source was
@@ -34,6 +35,10 @@ pub struct Tree {
     pub bootargs: Option<String>,
     /// The first and the last address of an initial RAM disk.
     pub initrd: Option<(u64, u64)>,
+    /// A GICv3 without an ITS in place of the GICv2 and its v2m frame, as
+    /// QEMU's `gic-version=3,its=off` (phase-aarch64-v8x DESIGN.md V6): no
+    /// MSI controller, so PCI functions use INTx.
+    pub gicv3: bool,
 }
 
 fn reg(fdt: &mut Fdt, base: u64, size: u64) {
@@ -137,7 +142,9 @@ pub fn build(tree: &Tree) -> Vec<u8> {
     ));
     fdt.cells("ranges", &ranges);
     reg(&mut fdt, map::ECAM_BASE, map::ECAM_SIZE);
-    fdt.cells("msi-map", &[0, PHANDLE_V2M, 0, 0x1_0000]);
+    if !tree.gicv3 {
+        fdt.cells("msi-map", &[0, PHANDLE_V2M, 0, 0x1_0000]);
+    }
     fdt.flag("dma-coherent");
     fdt.cells("bus-range", &[0, 0xff]);
     fdt.cells("linux,pci-domain", &[0]);
@@ -165,19 +172,35 @@ pub fn build(tree: &Tree) -> Vec<u8> {
 
     fdt.begin(&format!("intc@{:x}", map::GICD_BASE));
     fdt.cells("phandle", &[PHANDLE_GIC]);
-    fdt.cells64("reg", &[map::GICD_BASE, 0x1_0000, map::GICC_BASE, 0x1_0000]);
-    fdt.string("compatible", "arm,cortex-a15-gic");
+    if tree.gicv3 {
+        fdt.cells64(
+            "reg",
+            &[
+                map::GICD_BASE,
+                vmlab_hv_devices::gicv3::DISTRIBUTOR_SIZE,
+                map::GICR_BASE,
+                map::GICR_SIZE,
+            ],
+        );
+        fdt.cells("#redistributor-regions", &[1]);
+        fdt.string("compatible", "arm,gic-v3");
+    } else {
+        fdt.cells64("reg", &[map::GICD_BASE, 0x1_0000, map::GICC_BASE, 0x1_0000]);
+        fdt.string("compatible", "arm,cortex-a15-gic");
+    }
     fdt.flag("ranges");
     fdt.cells("#size-cells", &[2]);
     fdt.cells("#address-cells", &[2]);
     fdt.flag("interrupt-controller");
     fdt.cells("#interrupt-cells", &[3]);
-    fdt.begin(&format!("v2m@{:x}", map::V2M_BASE));
-    fdt.cells("phandle", &[PHANDLE_V2M]);
-    reg(&mut fdt, map::V2M_BASE, vmlab_hv_devices::gic::V2M_SIZE);
-    fdt.flag("msi-controller");
-    fdt.string("compatible", "arm,gic-v2m-frame");
-    fdt.end();
+    if !tree.gicv3 {
+        fdt.begin(&format!("v2m@{:x}", map::V2M_BASE));
+        fdt.cells("phandle", &[PHANDLE_V2M]);
+        reg(&mut fdt, map::V2M_BASE, vmlab_hv_devices::gic::V2M_SIZE);
+        fdt.flag("msi-controller");
+        fdt.string("compatible", "arm,gic-v2m-frame");
+        fdt.end();
+    }
     fdt.end();
 
     fdt.begin("flash@0");
@@ -199,7 +222,8 @@ pub fn build(tree: &Tree) -> Vec<u8> {
     fdt.cells("#address-cells", &[1]);
     for cpu in 0..u32::from(tree.vcpus) {
         fdt.begin(&format!("cpu@{cpu}"));
-        fdt.cells("reg", &[cpu]);
+        let affinity = vmlab_hv_firmware::virt::cpu_affinity(cpu.into(), tree.gicv3);
+        fdt.cells("reg", &[affinity as u32]);
         if tree.vcpus > 1 {
             fdt.string("enable-method", "psci");
         }
@@ -209,8 +233,13 @@ pub fn build(tree: &Tree) -> Vec<u8> {
     }
     fdt.end();
 
-    // The four timers of each CPU, each to the CPUs of the mask.
-    let flags = ((1u32 << tree.vcpus) - 1) << 8 | LEVEL_HIGH;
+    // The four timers of each CPU, each to the CPUs of the mask. The PPI
+    // of a GICv3 names no CPU mask.
+    let flags = if tree.gicv3 {
+        LEVEL_HIGH
+    } else {
+        ((1u32 << tree.vcpus) - 1) << 8 | LEVEL_HIGH
+    };
     fdt.begin("timer");
     fdt.cells(
         "interrupts",
@@ -275,6 +304,7 @@ mod tests {
             ram_size: 3 << 30,
             bootargs: Some("console=ttyAMA0".into()),
             initrd: Some((0x4800_0000, 0x4800_1000)),
+            gicv3: false,
         });
         assert_eq!(
             cells(&property(&blob, "/memory@40000000", "reg").unwrap()),
@@ -359,6 +389,40 @@ mod tests {
             cells(&property(&blob, "/virtio_mmio@a003e00", "interrupts").unwrap()),
             [0, 47, 1]
         );
+    }
+
+    #[test]
+    fn a_gicv3_tree_has_the_redistributors_no_msi_controller_and_the_affinities() {
+        let blob = build(&Tree {
+            vcpus: 17,
+            ram_size: 1 << 30,
+            gicv3: true,
+            ..Tree::default()
+        });
+        assert_eq!(
+            cells(&property(&blob, "/intc@8000000", "reg").unwrap()),
+            [0, 0x0800_0000, 0, 0x1_0000, 0, 0x080a_0000, 0, 0xf6_0000]
+        );
+        assert_eq!(
+            property(&blob, "/intc@8000000", "compatible").unwrap(),
+            b"arm,gic-v3\0"
+        );
+        assert_eq!(
+            cells(&property(&blob, "/intc@8000000", "#redistributor-regions").unwrap()),
+            [1]
+        );
+        assert_eq!(property(&blob, "/intc@8000000/v2m@8020000", "reg"), None);
+        assert_eq!(property(&blob, "/pcie@10000000", "msi-map"), None);
+        assert_eq!(
+            cells(&property(&blob, "/cpus/cpu@15", "reg").unwrap()),
+            [0xf]
+        );
+        assert_eq!(
+            cells(&property(&blob, "/cpus/cpu@16", "reg").unwrap()),
+            [0x100]
+        );
+        let timer = cells(&property(&blob, "/timer", "interrupts").unwrap());
+        assert_eq!(timer[6..9], [1, 11, 4]);
     }
 
     #[test]

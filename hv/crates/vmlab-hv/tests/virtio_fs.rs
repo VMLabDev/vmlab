@@ -294,6 +294,7 @@ fn machine(dir: &Dir, share: &Path, initrd: &Path, read_only: bool) -> MachineDe
         vfio: vec![],
         machine: Default::default(),
         cpu: Default::default(),
+        gic: None,
         cpu_model: None,
         invtsc: false,
         tsc_khz: None,

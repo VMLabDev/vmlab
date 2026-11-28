@@ -1,9 +1,11 @@
 //! The aarch64 `virt` machine (phase 3d, F4): the memory map, the device
 //! tree, fw_cfg over MMIO, the two flash banks, the GICv2 with its v2m
-//! frame, the PL011, the PL031, the GED, the PCI host with its ECAM and the
-//! virtio functions, the display (a 2D virtio-gpu), the xHCI of the USB
-//! tablet and keyboard (#1225), which is the controller of USB passthrough
-//! too, a virtio-snd and the CD-ROMs on an AHCI function (#1226), PSCI on `HVC` and `SMC`, reset and
+//! frame or a GICv3 without an ITS (phase-aarch64-v8x DESIGN.md V8), the
+//! PL011, the PL031, the GED, the PCI host with its ECAM and the virtio
+//! functions, the display (a 2D virtio-gpu), the xHCI of the USB tablet and
+//! keyboard (#1225), which is the controller of USB passthrough too, a
+//! virtio-snd and the CD-ROMs on an AHCI function (#1226), PSCI on `HVC` and
+//! `SMC`, reset and
 //! power-off. Its vCPUs run on the emulator (`vcpu::emulated`), so the
 //! machine needs no KVM.
 //!
@@ -29,16 +31,19 @@ use std::time::Instant;
 use parking_lot::Mutex;
 use vm_memory::{Bytes, GuestAddress};
 use vmlab_hv_devices::gic::{self, Gic, V2m};
+use vmlab_hv_devices::gicv3::{self, Gicv3};
 use vmlab_hv_devices::pflash::cfi::{self, CfiFlash};
 use vmlab_hv_devices::pl011::{self, Pl011};
 use vmlab_hv_devices::pl031::{self, Pl031};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
-use vmlab_hv_devices::{BusDevice, IrqLine, MsiSink, PciSnapshot, Resettable, ged};
+use vmlab_hv_devices::{
+    BusDevice, DeviceError, IrqLine, MsiMessage, MsiSink, PciSnapshot, Resettable, Snapshot, ged,
+};
 use vmlab_hv_firmware::fw_cfg::{self, FwCfgMmio};
 use vmlab_hv_proto::control::ShutdownReason;
 use vmlab_hv_proto::machine::{
-    Accel, Arch, AudioDevice, Boot, DiskBus, DisplayDevice, FirmwareKind, FsBacking, Machine,
-    MachineDescription, NicModel,
+    Accel, Arch, AudioDevice, Boot, DiskBus, DisplayDevice, FirmwareKind, FsBacking, GicVersion,
+    Machine, MachineDescription, NicModel,
 };
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::sysreg::CpuModel;
@@ -207,6 +212,70 @@ impl IrqLine for LateLine {
     }
 }
 
+/// The interrupt controller of a machine (phase-aarch64-v8x DESIGN.md V8):
+/// a machine has one or the other, and a snapshot holds the state of the
+/// one it was taken with.
+#[derive(Clone)]
+pub(crate) enum Controller {
+    V2(Arc<Mutex<Gic>>),
+    V3(Arc<Mutex<Gicv3>>),
+}
+
+impl Controller {
+    fn spi_line(&self, spi: u32) -> Arc<dyn IrqLine> {
+        match self {
+            Self::V2(gic) => Gic::spi_line(gic, spi as usize),
+            Self::V3(gic) => Gicv3::spi_line(gic, spi as usize),
+        }
+    }
+
+    fn ppi_line(&self, cpu: usize, intid: usize) -> Arc<dyn IrqLine> {
+        match self {
+            Self::V2(gic) => Gic::ppi_line(gic, cpu, intid),
+            Self::V3(gic) => Gicv3::ppi_line(gic, cpu, intid),
+        }
+    }
+
+    fn snapshot(&self) -> &Mutex<dyn Snapshot> {
+        match self {
+            Self::V2(gic) => &**gic,
+            Self::V3(gic) => &**gic,
+        }
+    }
+
+    fn reset(&self) -> Result<(), DeviceError> {
+        match self {
+            Self::V2(gic) => gic.lock().reset(),
+            Self::V3(gic) => gic.lock().reset(),
+        }
+    }
+
+    fn gicv3(&self) -> bool {
+        matches!(self, Self::V3(_))
+    }
+}
+
+/// The MSI sink of a machine with a GICv3 and no ITS, as QEMU's `its=off`:
+/// the machine has no MSI controller and its guest uses INTx, so a message
+/// reaches nothing (DESIGN.md V7).
+struct NoMsi;
+
+impl MsiSink for NoMsi {
+    fn signal(&self, _msg: MsiMessage) {}
+}
+
+/// The controller of a description: its `gic`, else a GICv2 up to 8 vCPUs
+/// and a GICv3 above (DESIGN.md V8).
+pub fn gic_version(desc: &MachineDescription) -> GicVersion {
+    desc.gic.unwrap_or(
+        if desc.vcpus > u32::from(vmlab_hv_firmware::virt::max_vcpus(false)) {
+            GicVersion::V3
+        } else {
+            GicVersion::V2
+        },
+    )
+}
+
 /// The 32 virtio-mmio transports with no device behind them. Each answers
 /// with its magic, its version and its vendor, and a device ID of 0, which
 /// tells a driver that the slot is empty (VIRTIO 1.2, 4.2.2).
@@ -362,7 +431,7 @@ pub struct Virt {
     /// For each CPU, whether it is on.
     pub(crate) powered: Mutex<Vec<bool>>,
     pub(crate) clock: Arc<MachineClock>,
-    pub(crate) gic: Arc<Mutex<Gic>>,
+    pub(crate) gic: Controller,
     pub(crate) ged: Option<Arc<Mutex<ged::Ged>>>,
     pub(crate) rtc: Option<Arc<Mutex<Pl031>>>,
     pub(crate) uart: Arc<Mutex<Pl011>>,
@@ -401,8 +470,13 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             "an aarch64 machine runs on the emulator: accel must be tcg",
         ));
     }
-    if desc.vcpus == 0 || desc.vcpus > u32::from(vmlab_hv_firmware::virt::MAX_VCPUS) {
-        return Err(invalid("virt requires vcpus in 1..=8 (GICv2)"));
+    let gicv3 = gic_version(desc) == GicVersion::V3;
+    let most = vmlab_hv_firmware::virt::max_vcpus(gicv3);
+    if desc.vcpus == 0 || desc.vcpus > u32::from(most) {
+        let gic = if gicv3 { "GICv3" } else { "GICv2" };
+        return Err(invalid(format!(
+            "virt with a {gic} requires vcpus in 1..={most}"
+        )));
     }
     if desc.memory_mib < MIN_RAM_MIB || desc.memory_mib > vmlab_hv_firmware::virt::MAX_RAM >> 20 {
         return Err(invalid(format!(
@@ -656,6 +730,7 @@ fn images(desc: &MachineDescription, dtb: Option<Vec<u8>>) -> Result<Images, Vmm
         ram_size,
         bootargs: None,
         initrd: None,
+        gicv3: gic_version(desc) == GicVersion::V3,
     };
     let Boot::Kernel {
         kernel,
@@ -741,6 +816,7 @@ pub fn assemble(
             Boot::Firmware { bootorder, .. } => bootorder.clone(),
             Boot::Kernel { .. } => Vec::new(),
         },
+        gicv3: gic_version(desc) == GicVersion::V3,
     };
 
     // The first flash bank is memory that a CPU reads and does not write.
@@ -767,39 +843,55 @@ pub fn assemble(
 
     // The interrupt controller, with the lines of CPUs that come later.
     let late: Vec<[Arc<LateLine>; 2]> = (0..cpus).map(|_| Default::default()).collect();
-    let gic = Gic::new(
-        "gic",
-        late.iter()
-            .map(|[irq, fiq]| gic::CpuLines {
-                irq: irq.clone(),
-                fiq: fiq.clone(),
-            })
-            .collect(),
-        map::SPIS,
-    );
-    let spi = |spi: u32| Gic::spi_line(&gic, spi as usize);
-    on_bus(
-        map::GICD_BASE,
-        gic::DISTRIBUTOR_SIZE,
-        Arc::new(Mutex::new(gic::Distributor(gic.clone()))),
-    )?;
-    on_bus(
-        map::GICC_BASE,
-        gic::CPU_INTERFACE_SIZE,
-        Arc::new(Mutex::new(gic::CpuInterface(gic.clone()))),
-    )?;
-    let v2m = V2m::new(
-        gic.clone(),
-        map::V2M_BASE,
-        u32::from(map::V2M_SPI_BASE),
-        u32::from(map::V2M_SPI_COUNT),
-    );
-    on_bus(
-        map::V2M_BASE,
-        gic::V2M_SIZE,
-        Arc::new(Mutex::new(v2m.clone())),
-    )?;
-    let msi: Arc<dyn MsiSink> = Arc::new(v2m);
+    let lines = late
+        .iter()
+        .map(|[irq, fiq]| gic::CpuLines {
+            irq: irq.clone(),
+            fiq: fiq.clone(),
+        })
+        .collect();
+    let (gic, msi): (Controller, Arc<dyn MsiSink>) = match gic_version(desc) {
+        GicVersion::V2 => {
+            let gic = Gic::new("gic", lines, map::SPIS);
+            on_bus(
+                map::GICD_BASE,
+                gic::DISTRIBUTOR_SIZE,
+                Arc::new(Mutex::new(gic::Distributor(gic.clone()))),
+            )?;
+            on_bus(
+                map::GICC_BASE,
+                gic::CPU_INTERFACE_SIZE,
+                Arc::new(Mutex::new(gic::CpuInterface(gic.clone()))),
+            )?;
+            let v2m = V2m::new(
+                gic.clone(),
+                map::V2M_BASE,
+                u32::from(map::V2M_SPI_BASE),
+                u32::from(map::V2M_SPI_COUNT),
+            );
+            on_bus(
+                map::V2M_BASE,
+                gic::V2M_SIZE,
+                Arc::new(Mutex::new(v2m.clone())),
+            )?;
+            (Controller::V2(gic), Arc::new(v2m))
+        }
+        GicVersion::V3 => {
+            let gic = Gicv3::new("gicv3", lines, map::SPIS);
+            on_bus(
+                map::GICD_BASE,
+                gicv3::DISTRIBUTOR_SIZE,
+                Arc::new(Mutex::new(gicv3::Distributor(gic.clone()))),
+            )?;
+            on_bus(
+                map::GICR_BASE,
+                gicv3::Redistributors::size(cpus),
+                Arc::new(Mutex::new(gicv3::Redistributors(gic.clone()))),
+            )?;
+            (Controller::V3(gic), Arc::new(NoMsi))
+        }
+    };
+    let spi = |spi: u32| gic.spi_line(spi);
 
     let log =
         crate::serial_log::CappedLog::open(&desc.serial_log, crate::serial_log::SERIAL_LOG_CAP)
@@ -1182,9 +1274,18 @@ pub fn assemble(
         let counter = clock.clone();
         vcpu.set_counter(Arc::new(move || counter.count()), COUNTER_FREQUENCY);
         vcpu.set_timer_lines(TimerLines {
-            physical: Gic::ppi_line(&gic, id, map::TIMER_PHYSICAL_INTID),
-            virtual_: Gic::ppi_line(&gic, id, map::TIMER_VIRTUAL_INTID),
+            physical: gic.ppi_line(id, map::TIMER_PHYSICAL_INTID),
+            virtual_: gic.ppi_line(id, map::TIMER_VIRTUAL_INTID),
         });
+        // The CPU interface of a GICv3 is system registers that the machine
+        // adds to the core (DESIGN.md V3).
+        if let Controller::V3(gic) = &gic {
+            let gic = gic.clone();
+            vcpu.cpu().hooks.register = Some(Arc::new(move |state, encoding, write| {
+                gic.lock()
+                    .system_register(id, state.context.el, encoding, write)
+            }));
+        }
         let cpu_lines = vcpu.lines();
         let _ = lines[0].0.set(cpu_lines.irq);
         let _ = lines[1].0.set(cpu_lines.fiq);
@@ -1255,8 +1356,15 @@ impl Virt {
         // and so does this one (DESIGN.md P2).
         state.set_nzcv(0b0100);
         state.set_x(0, x0);
-        // Affinity level 0 is the number of the CPU.
-        state.system.regs[vmlab_hv_tcg_aarch64::sysreg::reg::MPIDR_EL1] |= id as u64;
+        // The affinity of the CPU: its number at level 0 under a GICv2, 16
+        // to a cluster under a GICv3.
+        let gicv3 = self.gic.gicv3();
+        state.system.regs[vmlab_hv_tcg_aarch64::sysreg::reg::MPIDR_EL1] |=
+            vmlab_hv_firmware::virt::cpu_affinity(id as u64, gicv3);
+        // ID_AA64PFR0_EL1.GIC: the system register interface of a GICv3.
+        if gicv3 {
+            state.system.regs[vmlab_hv_tcg_aarch64::sysreg::index("ID_AA64PFR0_EL1")] |= 1 << 24;
+        }
         // What the firmware of the board writes into CNTFRQ_EL0 (V4 of 3d,
         // RK5 of phase raspi): the frequency of the system counter.
         state.system.regs[vmlab_hv_tcg_aarch64::sysreg::position("CNTFRQ_EL0")] =
@@ -1300,7 +1408,7 @@ impl Virt {
 
     fn reset_with(&self, shared: &VmShared, ram: &GuestRam) -> Result<(), String> {
         let device = |e: vmlab_hv_devices::DeviceError| e.to_string();
-        self.gic.lock().reset().map_err(device)?;
+        self.gic.reset().map_err(device)?;
         self.uart.lock().reset().map_err(device)?;
         if let Some(rtc) = &self.rtc {
             rtc.lock().reset().map_err(device)?;

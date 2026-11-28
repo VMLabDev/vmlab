@@ -468,6 +468,7 @@ pub fn launch(spec: &MachineSpec, assets: &Assets) -> Guest {
             Default::default()
         },
         cpu: Default::default(),
+        gic: None,
         cpu_model: None,
         invtsc: false,
         tsc_khz: None,

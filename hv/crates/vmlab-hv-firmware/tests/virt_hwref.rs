@@ -75,13 +75,22 @@ impl Capture {
             .map(|entry| entry.file_name().into_string().unwrap())
             .collect();
         names.sort();
-        assert_eq!(names.len(), 16, "the captures of virt: {names:?}");
+        assert_eq!(names.len(), 19, "the captures of virt: {names:?}");
         names.iter().map(|name| Self::load(name)).collect()
     }
 
     /// QEMU presents a PMU unless the capture was made with `pmu=off`.
     fn has_pmu(&self) -> bool {
         !self.record["cpu"].as_str().unwrap().contains("pmu=off")
+    }
+
+    /// A capture with `-machine gic-version=3,its=off`.
+    fn gicv3(&self) -> bool {
+        self.record["qemu_argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|word| word.as_str() == Some("gic-version=3,its=off"))
     }
 
     fn uuid(&self) -> [u8; 16] {
@@ -109,6 +118,7 @@ impl Capture {
             uuid: self.uuid(),
             performance_interrupt: pmu.then_some(map::QEMU_PMU_GSIV),
             bootorder: Vec::new(),
+            gicv3: self.gicv3(),
         }
     }
 
@@ -524,9 +534,13 @@ fn run_loader(files: &BTreeMap<String, Vec<u8>>) -> (BTreeMap<String, (u64, Vec<
 
 #[test]
 fn loader_program_yields_tables_a_guest_can_walk() {
-    for vcpus in 1..=virt::MAX_VCPUS {
+    let shapes = (1..=virt::max_vcpus(false))
+        .map(|vcpus| (vcpus, false))
+        .chain([1, 9, 16, 17, virt::max_vcpus(true)].map(|vcpus| (vcpus, true)));
+    for (vcpus, gicv3) in shapes {
         let platform = Platform {
             vcpus,
+            gicv3,
             ..Platform::default()
         };
         let (placed, commands) = run_loader(&candidate(&platform));
@@ -629,7 +643,12 @@ fn machines_outside_virt_are_refused() {
             ..Platform::default()
         },
         Platform {
-            vcpus: virt::MAX_VCPUS + 1,
+            vcpus: virt::max_vcpus(false) + 1,
+            ..Platform::default()
+        },
+        Platform {
+            vcpus: virt::max_vcpus(true) + 1,
+            gicv3: true,
             ..Platform::default()
         },
         Platform {

@@ -450,6 +450,7 @@ fn machine(dir: &Dir, socket: &Path, initrd: &Path) -> MachineDescription {
         vfio: vec![],
         machine: Default::default(),
         cpu: Default::default(),
+        gic: None,
         cpu_model: None,
         invtsc: false,
         tsc_khz: None,
