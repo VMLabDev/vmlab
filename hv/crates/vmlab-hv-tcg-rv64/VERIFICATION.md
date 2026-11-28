@@ -65,7 +65,9 @@ them: `NTL`, `C_NTL` (an `add` to `x0`), `LPAD` (an `auipc` to `x0`) and
   in `decode.rs`: the rs2 field of a CSR instruction and of a fence is
   not an operand, and `fence.tso` needs `x0` in rd and rs1 (else it is a
   plain `fence`).
-- `just tcg-rv64-decode-sweep`: RESULT_SWEEP
+- `just tcg-rv64-decode-sweep` (`fields=true`): every combination of
+  opcode, funct3, funct7 and the rs2 field, 1,048,576 32-bit words, with rd
+  and rs1 varied: no difference.
 
 ## O1: the integer group against the Sail C model
 
@@ -82,7 +84,21 @@ compared after every instruction: the PC, `x1` to `x31`, the privilege,
   100,002; `c.jalr` (c.jr and c.jalr) 332,671.
 - seed 2, 2,000 per form: 7,480 streams, 3,457,205 instructions, no
   difference.
-- The executed encodings of the three boots (M2): RESULT_BOOTS
+- The executed encodings of the three boots (M2), recorded again for this
+  card with `measure/probe.py` and the plugin of 1242 on QEMU 11.1.3, the
+  CPU of M2, one vCPU, to agent ready (Debian 13: 258,511 distinct
+  encodings, 23.62e9 instructions; Fedora 42: 295,696, 35.67e9; Ubuntu
+  24.04: 318,193, 37.45e9): 595,962 distinct encodings together, of which
+  430,766 are in the integer group (190,186 straight-line, run in streams
+  of 400 from random registers; 240,580 jumps and branches, each one step
+  from random registers) and 165,196 are outside it (loads, stores, A, F,
+  D, system). `rv64_lockstep --encodings ... --seed 3`: 430,766
+  instructions in lockstep, no difference, 185.3 s. 81 forms of the group
+  occur in the boots. The 31 mnemonics of the group that no boot executed
+  (`andn`, `orn`, `xnor`, `max`, `maxu`, `min`, `minu`, `rol`, `ror`,
+  `rolw`, `rorw`, `sext.b`, `sext.h`, `zext.h`, the six `sh*add` forms,
+  `slli.uw`, the eight Zbs instructions, `mulhsu` and `fence.tso`) are
+  covered by the streams above.
 
 `oracle/corpus.txt` holds 48 streams (seed 7, 400 instructions each) with
 the state the Sail C model ended in. `tests/corpus.rs` replays them in
@@ -115,7 +131,29 @@ lockstep against the Sail C model until it writes `tohost`.
 
 ## Speed
 
-RESULT_SPEED
+`examples/rv64_speed.rs` under `scripts/pinned.py`, the reserved-core pin
+of card #1205 (`bench/lib.py` `reserve_cores(1)`): cores [15, 31] and
+[14, 30], `chosen: loaded` (no two cores were free; busy 0.17 to 0.41 at
+the choice), `reserved_busy_cpus` 2.55, `other_busy_cpus` 16.02 of 28. One
+run, so read it as an upper bound on the time.
+
+| Side | Workload | Instructions | Time | Speed |
+|---|---|---|---|---|
+| Sail C model (`-O2`) | three-instruction loop | 3,000,000 | 22.89 s | 0.131 MIPS |
+| Sail C model (`-O2`) | 2,000 integer streams | 923,687 | 12.82 s | 0.072 MIPS |
+| Run loop of C1 | three-instruction loop | 60,000,000 | 0.778 s | 77.1 MIPS |
+| Run loop of C1 | 2,000 integer streams, each run once | 923,687 | 0.715 s | 1.3 MIPS |
+
+- The lockstep runs both sides and compares the state after every step:
+  45,064 steps/s in the 100,000-per-form run. The Sail model is the cost,
+  so a run of 13.5 million instructions takes five minutes, and the
+  merge bar replays the stored corpus instead (R9).
+- The streams run once each, so their speed is that of the translation. The
+  loop speed is the block form's interpreter over this loop's lookup and
+  stamp check of each block; the fast paths are card C8's.
+- No path that existed before C1 changed (the new crate is used by nothing
+  yet, and `build-oracle.py` is a tool), so there is no before and after
+  of an existing bench row.
 
 ## Sources
 
