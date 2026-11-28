@@ -1,6 +1,6 @@
-# Verification of the riscv64 core, cards C1 (#1251) and C3 (#1257)
+# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256) and C3 (#1257)
 
-Card C3 (F and D) is the second part of this file, after the sources of C1.
+Card C3 (F and D) is the last part of this file, after the part of C2.
 
 The proof of row C1 of `hv/docs/plans/phase-3b-riscv64/DESIGN.md`: the
 decoder against the Sail decoder, O1 for the integer group against the Sail
@@ -164,6 +164,152 @@ L1 (the `ast` clauses and the configuration of the pinned sail-riscv), L2
 Instruction Set Manual, volumes I and II), L6 and L7 (built at test time,
 never committed). Not read: QEMU (X1), Unicorn or any GPL emulator (X2).
 QEMU ran only as a program, for the boot encodings of M2.
+
+# Card C2 (#1256): loads, stores and the A extension
+
+The proof of row C2: O1 for the memory group with the physical writes
+compared, `rv64ua`, and the stress test of `lr`, `sc` and the AMOs on two
+threads over `SharedMemory`. All numbers come from helios on 2026-11-29
+(AEST), under the load of other cards.
+
+## What C2 holds
+
+- `exec.rs`: an instruction of A ends its block (`Stop::Atomic`, which the
+  loop never returns) and runs in the loop as one step (G9). `lr` reads
+  through `Memory::load_reserved` and keeps the generation it returns. `sc`
+  matches the reservation by its set of 8 bytes (`reservation_set_size_exp`
+  3, `require_exact_reservation_addr` false), stores through
+  `Memory::store_conditional`, gives 0 or 1, and ends the reservation. An
+  AMO is one `compare_and_store`, again until no write came between its read
+  and it. A store or an AMO of the hart keeps its reservation
+  (`invalidate_on_same_hart_store` false): an intact reservation takes the
+  new generation under the memory's transaction lock. A write of another
+  hart into the granules ends it.
+- The order of the model (L1: `STORECON`, `vmem_write_addr`): the alignment
+  first, so a misaligned `lr` is a load access fault and a misaligned `sc`
+  or AMO a store/AMO access fault (`misaligned.lrsc` and the `amo` of the
+  RAM region of `rv64-3b.json`), then the reservation. C2 has no trap entry:
+  the fault stops the loop at the instruction with its address, as a refused
+  access does. The trap is card C4's.
+- Misaligned loads and stores as the model makes them in bare mode: a store
+  inside a granule of 16 bytes is one write, one across a granule is aligned
+  pieces in increasing order (C1's `store`, now checked in full by the
+  streams). `vmem_write_addr` splits an access at a page only under
+  translation (`is_vmem_active`), which card C4 must add.
+- `fence`, `fence.tso` and `pause` change nothing: the loop makes each
+  access as one call in program order. `fence.i` ends its block, and the
+  code stamps decide whether a translation is still valid.
+
+## A fix to the Sail C oracle
+
+The adapter of `vmlab-hv-lockstep` (`native/oracle.cpp`) ran the model on
+the default `PlatformInterface`, whose `match_reservation` is always false:
+every `sc` of the model failed, and the first memory stream diverged at its
+first `sc` that should succeed. The adapter now holds the reservation as
+the C emulator of sail-riscv does (`ModelImpl` of
+`c_emulator/riscv_model_impl.cpp`, read in the toolchain image), configured
+from `platform.reservation` of the configuration. The library was rebuilt
+with `just tcg-lockstep-oracle-build`. The C1 runs did not touch it (the
+integer group has no `sc`).
+
+## O1: the memory group against the Sail C model
+
+`just tcg-rv64-lockstep group=memory per_form=100000 seed=1`
+(`stream::Group::Memory`): streams of 512 accesses. Each access follows an
+`auipc`/`addi` pair that points it into a data window of 256 random bytes
+after the code, aligned to 16; plain loads and stores at any offset half of
+the time, `lr`, `sc` and the AMOs aligned. Three in four `lr` have an `sc`
+one to three items later: at the address of the `lr` (most), at another
+word of its set, or at another set. A `fence.i` item stores a new `addi`
+into the next instruction slot with `sw` and runs it. One in four accesses
+is 16-bit: `c.lw`, `c.ld`, `c.sw`, `c.sd` and the four `sp` forms, each its
+own form in the counts. Compared after every instruction: the PC, `x1` to
+`x31`, the privilege, `mcycle`, `minstret` and the ordered physical writes.
+
+- seed 1: 9,966 streams, 15,109,544 instructions, no difference, 320.2 s
+  (47,182 lockstep steps/s). Every form ran at least 100,000 times: the
+  least were `lhu` 100,006 and `amomind` 100,046; the 16-bit forms 154,055
+  (`c.sd`) to 155,251 (`c.sw`); `sc.d` 172,880, `sc.w` 173,452.
+- seed 2, 2,000 per form: 207 streams, 314,028 instructions, no difference.
+- What the streams hold, counted on the core over 2,000 of them: 25,721
+  `sc` that stored and 43,835 that failed; 165,732 misaligned loads and
+  stores, 55,545 of them across a granule of 16.
+- The executed encodings of the three boots (C1's list, 595,962 distinct
+  encodings): 163,971 are in the memory group. `rv64_lockstep --group memory
+  --encodings ... --seed 3` runs each as one step from random registers,
+  its base register pointing it into a data window (an `sc` after an `lr x0`
+  of its address, two steps): 164,379 instructions, no difference, 126.5 s.
+  No boot encoding of the group has `x0` as its base. The seven mnemonics
+  of the group that no boot executed (`amomin.w`, `amomax.w`, `amomin.d`,
+  `amomax.d`, `amominu.w`, `amominu.d` and `fence.tso`) are covered by the
+  streams above.
+
+`oracle/corpus-memory.txt` holds 40 streams (seed 7, 100 accesses each,
+11,782 instructions) with the state the Sail C model ended in and its 2,786
+ordered writes (a `writes` line, new in the corpus format). `tests/corpus.rs`
+replays them in `just ci::check`, compares the writes, and checks that the
+corpus holds every mnemonic of the group and the eight 16-bit forms.
+`tests/lockstep_model.rs` runs four memory streams live against the 3a
+interpreter in `just ci::check` (`Group::MemoryExact`: the 3a interpreter
+matches a reservation by its exact address, so these streams have no `sc` to
+another word of the set).
+
+## The test suites
+
+`just tcg-rv64-corpus` now builds rv64ua of riscv-tests and A of
+riscv-arch-test too. 243 ELFs, 243 pass, 662,962 instructions in lockstep
+against the Sail C model, no difference. New in C2: rv64ua 19 of 19
+(`lrsc` 6,207 instructions in lockstep, the AMO tests 29 to 44 each) and
+riscv-arch-test A 18 of 18 (1,094 instructions each). The 16 not built are
+C1's.
+
+## The stress test
+
+`tests/atomics.rs`, in `just ci::check`: two harts on two threads over one
+`SharedMemory`, each 20,000 times an `amoadd.d` on one counter, an `lr.d`/
+`sc.d` loop on a second, a spinlock of `amoswap.w` around a plain `ld`,
+`addi`, `sd` on a third, and an `amoor.w` of its own bit. Every counter ends
+at 40,000, the lock free and the bits 3. The same file tests the rules of
+the reservation that a lockstep of one hart cannot show (a write of another
+hart ends it) and the access fault of a misaligned `lr`, `sc` and AMO.
+
+## Speed
+
+`examples/rv64_speed.rs` under `scripts/pinned.py`, before (the merge base
+`529bb9b0` of `next`) and after, two runs each, alternating. Pin: cores
+[15, 31] and [14, 30], `chosen: free`, `reserved_busy_cpus` 1.00 to 1.03,
+`other_busy_cpus` 5.6 to 6.6 of 28.
+
+| Workload | Before | After |
+|---|---|---|
+| Run loop, three-instruction loop (60,000,000) | 90.8, 87.9 MIPS | 89.3, 90.1 MIPS |
+| Run loop, 2,000 integer streams (923,687) | 1.4, 1.4 MIPS | 1.4, 1.4 MIPS |
+| Run loop, load, store and AMO loop (12,000,000) | none | 34.6, 35.2 MIPS |
+| Run loop, 2,000 memory streams (3,031,990) | none | 3.0, 3.1 MIPS |
+| Sail C model, loop (3,000,000) | 0.157, 0.161 MIPS | 0.159, 0.161 MIPS |
+| Sail C model, integer streams | 0.085, 0.086 MIPS | 0.087, 0.087 MIPS |
+
+The integer rows did not change. The memory loop ends a block at its store
+and at its AMO, so it runs at a third of the integer loop; the fast paths
+and the AMOs as direct helper calls are card C8's (G8d).
+
+## Left to later cards
+
+- C4: the trap entry for the access faults above (and its `mtval`), the
+  page split of a misaligned access under translation, `MPRV`.
+- C8: the AMOs, `lr` and `sc` as direct calls of compiled code in place of a
+  block end, and the stress test with the JIT on.
+- The reservation generation of a memory that hands out host pages
+  (`vcpu/guest_bus.rs`) is that memory's own; C6 runs this core on it.
+
+## Sources
+
+L1 (sail-riscv: the `LOADRES`, `STORECON` and `AMO` clauses of `execute`,
+`vmem_read_addr` and `vmem_write_addr` in the IR of 3a, and
+`c_emulator/riscv_model_impl.cpp` and `riscv_platform_if.cpp` in the
+toolchain image) and L2 (volume I, the A extension). riscv-tests rv64ua and
+riscv-arch-test A (L6, L7) were built at test time and not committed. Not
+read: QEMU (X1), Unicorn or any GPL emulator (X2).
 
 # Card C3 (#1257): F and D
 

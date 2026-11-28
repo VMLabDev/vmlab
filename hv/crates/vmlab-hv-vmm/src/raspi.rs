@@ -1,0 +1,667 @@
+//! The Raspberry Pi machines (phase raspi, `hv/docs/plans/phase-raspi/
+//! DESIGN.md`, RG1). The first board is the Pi 4B of group B2: a BCM2711
+//! with four Cortex-A72 cores, its GIC-400, its PL011, the aux block with
+//! the mini UART, the system timer, the VideoCore mailbox, the power
+//! manager, the RNG200, and the register files of tier T2 (RD2). Every
+//! other address of the peripheral range reads 0 and ignores a write (tier
+//! T3); the first access to each page of it is logged.
+//!
+//! The vCPUs run on the emulator, as on `virt`, and the machine is a
+//! `Virt` with a board of its own: no RTC, no GED, no fw_cfg, no PCI host
+//! yet (RC5), no PSCI. The firmware stage (RF, card RC3) does not exist
+//! yet, so the machine boots a kernel with the device tree that it is
+//! given, loaded as it is (RF8): the kernel at 0x20_0000 and the tree at
+//! 0x0800_0000, where QEMU's `raspi4b` puts them, so that the boot lockstep
+//! compares the same addresses. The first CPU enters the kernel at EL1
+//! (RK2). The others start in a stub of the machine's own at address 0,
+//! which reads the CPU's release address of the spin table of the tree
+//! (`0xd8 + 8 * n`) and jumps to what the kernel wrote there (RK6). The
+//! wait before it is the machine's: a CPU stays parked until its release
+//! address is not 0, as `WFE` is a `NOP` on the emulator and a loop of it
+//! would take a host core. The tree reserves that page (`/memreserve/`).
+//!
+//! Sources read: RS3 (the device tree `bcm2711-rpi-4-b.dtb`: the map, its
+//! `ranges` and the GIC interrupt numbers), RS1 *from memory* (the low
+//! peripheral mode of the BCM2711), RS6 (QEMU's `raspi4b`: where it
+//! loads a kernel and a tree, and its EL1 boot with `has_el2=off`), the
+//! Linux arm64 boot protocol for the entry state and the spin table.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+use vmlab_hv_devices::bcm2835::{
+    aux::{self, Aux},
+    mailbox::{self, Mailbox},
+    pm::{self, Action, PowerManager},
+    property::{self, BoardInfo, Property},
+    regfile::{self, Kind, RegisterFile},
+    rng200::{self, Rng200},
+    systimer::{self, SystemTimer},
+};
+use vmlab_hv_devices::gic::{self, Gic};
+use vmlab_hv_devices::pl011::{self, Pl011};
+use vmlab_hv_devices::serial::{HostSocket, SerialOut};
+use vmlab_hv_devices::{BusDevice, IrqLine, Resettable};
+use vmlab_hv_proto::machine::{Accel, Arch, Boot, Machine, MachineDescription, RaspiBoard};
+use vmlab_hv_tcg_aarch64::State;
+use vmlab_hv_tcg_aarch64::sysreg::CpuModel;
+use vmlab_hv_tcg_aarch64::timer::Clock;
+
+use crate::bus::{IoBus, MmioBus};
+use crate::error::VmmError;
+use crate::layout::MemLayout;
+use crate::memory::GuestRam;
+use crate::pci::PciRoot;
+use crate::snapshot::SnapshotRegistry;
+use crate::vcpu::VcpuHost;
+use crate::vcpu::emulated::{EmulatedVcpu, TimerLines};
+use crate::vcpu::guest_bus::GuestBus;
+use crate::virt::{Images, LateLine, MachineClock, Secondary, Tee, Virt};
+use crate::vm::{Vm, VmShared};
+
+/// The addresses and the interrupts of the Pi 4B, as the ARM sees them in
+/// the low peripheral mode of the BCM2711 (the `ranges` of `/soc`: bus
+/// 0x7e00_0000 is 0xfe00_0000, bus 0x7c00_0000 is 0xfc00_0000, bus
+/// 0x4000_0000 is 0xff80_0000).
+pub mod map {
+    /// The peripherals, up to the end of the first 4 GiB. RAM stops below.
+    pub const PERIPHERAL_BASE: u64 = 0xfc00_0000;
+    pub const PERIPHERAL_END: u64 = 0x1_0000_0000;
+    /// RAM above the peripherals, on the boards with more than 3.9 GiB.
+    pub const HIGH_RAM_BASE: u64 = 0x1_0000_0000;
+    pub const SYSTEM_TIMER: u64 = 0xfe00_3000;
+    pub const DMA: u64 = 0xfe00_7000;
+    pub const MAILBOX: u64 = 0xfe00_b880;
+    pub const PM: u64 = 0xfe10_0000;
+    pub const CPRMAN: u64 = 0xfe10_1000;
+    pub const RNG: u64 = 0xfe10_4000;
+    pub const GPIO: u64 = 0xfe20_0000;
+    pub const UART0: u64 = 0xfe20_1000;
+    pub const AUX: u64 = 0xfe21_5000;
+    pub const MMCNR: u64 = 0xfe30_0000;
+    pub const AVS: u64 = 0xfd5d_2000;
+    pub const ARM_LOCAL: u64 = 0xff80_0000;
+    pub const GICD: u64 = 0xff84_1000;
+    pub const GICC: u64 = 0xff84_2000;
+    /// The interrupts as SPIs of the GIC (the device tree's numbers).
+    pub const SYSTEM_TIMER_SPI: u32 = 64;
+    pub const MAILBOX_SPI: u32 = 33;
+    pub const AUX_SPI: u32 = 93;
+    pub const UART0_SPI: u32 = 121;
+    /// The GIC-400 of the BCM2711 has 192 SPIs: `GICD_TYPER` of QEMU's
+    /// `raspi4b` says 224 interrupt IDs (a finding of the boot lockstep).
+    pub const SPIS: usize = 192;
+    pub const TIMER_PHYSICAL_INTID: usize = 30;
+    pub const TIMER_VIRTUAL_INTID: usize = 27;
+    /// Where a direct boot loads the kernel and the device tree.
+    pub const KERNEL: u64 = 0x20_0000;
+    pub const DTB: u64 = 0x0800_0000;
+    /// The stub of the secondary CPUs, and the release address of CPU 0
+    /// of the spin table: CPU n waits on the word at `RELEASE + 8 * n`.
+    pub const STUB: u64 = 0;
+    pub const RELEASE: u64 = 0xd8;
+    /// The VideoCore sees the RAM of the ARM through an alias: the bits of
+    /// a bus address that name RAM.
+    pub const BUS_RAM_MASK: u32 = 0x3fff_ffff;
+}
+
+/// Each block of the map that a device of this machine decodes: base and
+/// size. The rest of the peripheral range is tier T3.
+pub const DEVICES: &[(u64, u64)] = &[
+    (map::SYSTEM_TIMER, systimer::SIZE),
+    (map::DMA, 0x1000),
+    (map::MAILBOX, mailbox::SIZE),
+    (map::PM, pm::SIZE),
+    (map::CPRMAN, 0x2000),
+    (map::RNG, rng200::SIZE),
+    (map::GPIO, 0x100),
+    (map::UART0, pl011::SIZE),
+    (map::AUX, aux::SIZE),
+    (map::MMCNR, 0x100),
+    (map::AVS, 0xf00),
+    (map::ARM_LOCAL, 0x100),
+    (map::GICD, gic::DISTRIBUTOR_SIZE),
+    (map::GICC, gic::CPU_INTERFACE_SIZE),
+];
+
+/// Whether a device of this machine decodes `address`: the boot lockstep
+/// ends where the leader reads a device that this machine lacks (RO2).
+pub fn models(address: u64) -> bool {
+    DEVICES
+        .iter()
+        .any(|(base, size)| (*base..base + size).contains(&address))
+}
+
+/// What `CNTFRQ_EL0` reads on group B2: the 54 MHz crystal (RK5). QEMU's
+/// `raspi4b` reads 62.5 MHz; the board 54 MHz.
+pub const COUNTER_FREQUENCY: u64 = 54_000_000;
+
+/// The RAM sizes that a Pi 4B is made with (Q6): its revision code holds
+/// the size.
+pub const PI4B_RAM_MIB: [u64; 4] = [1024, 2048, 4096, 8192];
+
+/// The memory that the VideoCore keeps at the top of the first gigabyte
+/// (`gpu_mem`), out of `/memory`.
+const GPU_MEM: u32 = 64 << 20;
+
+/// The secondary CPUs' loop: wait, read the release address in X1, go
+/// when it is not zero, with X0 and X1 cleared (the Linux arm64 boot
+/// protocol of the spin table).
+const STUB_CODE: [u32; 6] = [
+    0xd503_205f, // wfe
+    0xf940_0022, // ldr x2, [x1]
+    0xb4ff_ffc2, // cbz x2, the wfe
+    0xaa1f_03e0, // mov x0, xzr
+    0xaa1f_03e1, // mov x1, xzr
+    0xd61f_0040, // br x2
+];
+
+/// The largest kernel that is unpacked.
+const MAX_KERNEL: u64 = 128 << 20;
+const MAX_DTB: u64 = 2 << 20;
+
+/// The Cortex-A72 of the Pi 4B (RK1, RK2).
+pub fn cpu_model() -> &'static CpuModel {
+    &vmlab_hv_tcg_aarch64::sysreg::CORTEX_A72
+}
+
+/// The peripherals of a board that are not a part of `virt`, and what the
+/// machine does with them each millisecond and at a reset.
+pub struct Peripherals {
+    systimer: Arc<Mutex<SystemTimer>>,
+    mailbox: Arc<Mutex<Mailbox>>,
+    pm: Arc<Mutex<PowerManager>>,
+    aux: Arc<Mutex<Aux>>,
+    rng: Arc<Mutex<Rng200>>,
+    files: Vec<Arc<Mutex<RegisterFile>>>,
+    /// The host end of the mini UART, the agent's port.
+    agent: Option<HostSocket>,
+    /// The pages of the peripheral range that are not modelled and were
+    /// accessed: each is logged once.
+    absent: Mutex<BTreeSet<u64>>,
+}
+
+impl Peripherals {
+    pub(crate) fn reset(&self) -> Result<(), String> {
+        let device = |e: vmlab_hv_devices::DeviceError| e.to_string();
+        self.systimer.lock().reset().map_err(device)?;
+        self.mailbox.lock().reset().map_err(device)?;
+        self.pm.lock().reset().map_err(device)?;
+        self.aux.lock().reset().map_err(device)?;
+        self.rng.lock().reset().map_err(device)?;
+        for file in &self.files {
+            file.lock().reset().map_err(device)?;
+        }
+        Ok(())
+    }
+
+    /// Fire the timers, feed the mini UART, and say what the power manager
+    /// asks for.
+    pub(crate) fn poll(&self) -> Option<Action> {
+        self.systimer.lock().tick();
+        if let Some(agent) = &self.agent {
+            let mut aux = self.aux.lock();
+            let mut bytes = [0u8; 8];
+            let room = aux.can_receive().min(bytes.len());
+            let count = agent.read(&mut bytes[..room]);
+            aux.receive(&bytes[..count]);
+        }
+        self.pm.lock().take_action()
+    }
+
+    /// An access that no device decodes: `true` when it is in the
+    /// peripheral range, where it reads 0 (tier T3).
+    pub(crate) fn absent(&self, address: u64, write: bool) -> bool {
+        if !(map::PERIPHERAL_BASE..map::PERIPHERAL_END).contains(&address) {
+            return false;
+        }
+        if self.absent.lock().insert(address & !0xfff) {
+            log::info!(
+                "raspi: the guest {} {address:#x}, which no device of this machine decodes",
+                if write { "writes" } else { "reads" }
+            );
+        }
+        true
+    }
+
+    /// The mailbox tags that the guest sent (RU5).
+    pub fn mailbox_tags(&self) -> Vec<u32> {
+        self.mailbox
+            .lock()
+            .property()
+            .seen()
+            .iter()
+            .copied()
+            .collect()
+    }
+}
+
+fn invalid(message: impl Into<String>) -> VmmError {
+    VmmError::InvalidMachine(message.into())
+}
+
+/// Static checks of a description of a Raspberry Pi machine.
+pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
+    let Machine::Raspi(RaspiBoard::Pi4b) = desc.machine else {
+        return Err(invalid("not a raspi machine"));
+    };
+    if desc.arch != Arch::Aarch64 {
+        return Err(invalid("a raspi machine is aarch64"));
+    }
+    if desc.accel != Accel::Tcg {
+        return Err(invalid(
+            "a raspi machine runs on the emulator: accel must be tcg",
+        ));
+    }
+    if desc.vcpus == 0 || desc.vcpus > 4 {
+        return Err(invalid("a Pi 4B has 1 to 4 vCPUs"));
+    }
+    if !PI4B_RAM_MIB.contains(&desc.memory_mib) {
+        return Err(invalid(format!(
+            "memory_mib {} is no size of a Pi 4B: 1024, 2048, 4096 or 8192",
+            desc.memory_mib
+        )));
+    }
+    let unsupported = [
+        (!desc.disks.is_empty(), "disks"),
+        (!desc.nics.is_empty(), "nics"),
+        (!desc.shares.is_empty(), "shares"),
+        (desc.display.is_some(), "display"),
+        (desc.audio.is_some(), "audio"),
+        (desc.tablet.is_some() || desc.usb.is_some(), "usb"),
+        (desc.usb_keyboard, "usb_keyboard"),
+        (desc.ahci_pci.is_some(), "ahci_pci"),
+        (!desc.vfio.is_empty(), "vfio"),
+        (desc.virtual_display.is_some(), "virtual_display"),
+        (desc.tpm.is_some(), "tpm"),
+        (desc.floppy.is_some(), "floppy"),
+        (desc.applesmc.is_some(), "applesmc"),
+        (!desc.hyperv.is_empty(), "hyperv"),
+        (desc.cpu_model.is_some(), "cpu_model"),
+        (!desc.fw_cfg.is_empty(), "fw_cfg"),
+        (!desc.serial_log_port.is_com1(), "serial_log_port"),
+    ];
+    if let Some((_, name)) = unsupported.iter().find(|(set, _)| *set) {
+        return Err(invalid(format!(
+            "`{name}` is not a part of the Pi 4B machine yet"
+        )));
+    }
+    // com1 is the PL011, the console; com2 the mini UART, the agent's port.
+    let mut seen = BTreeSet::new();
+    for port in &desc.ports {
+        let Some(com) = port.transport.com_port() else {
+            return Err(invalid(
+                "a raspi port is `com1` (PL011) or `com2` (mini UART)",
+            ));
+        };
+        if !seen.insert(com.io_base()) {
+            return Err(invalid("a raspi machine has one com1 and one com2"));
+        }
+    }
+    let Boot::Kernel {
+        kernel,
+        initrd,
+        cmdline,
+        dtb,
+    } = &desc.boot
+    else {
+        return Err(invalid(
+            "a raspi machine boots a kernel with its device tree (RF8): the firmware stage \
+             comes with RC3",
+        ));
+    };
+    let Some(dtb) = dtb else {
+        return Err(invalid(
+            "a raspi kernel boot needs `dtb`: the firmware stage that makes a tree comes with RC3",
+        ));
+    };
+    if initrd.is_some() || !cmdline.is_empty() {
+        return Err(invalid(
+            "a raspi boot with a device tree loads the tree as it is: its command line and its \
+             initrd are in the tree, so `cmdline` is empty and there is no `initrd`",
+        ));
+    }
+    for (path, what) in [(kernel, "kernel"), (dtb, "dtb")] {
+        if !path.is_file() {
+            return Err(invalid(format!("{what} {} does not exist", path.display())));
+        }
+    }
+    Ok(())
+}
+
+/// The kernel image: a gzip file is unpacked (RF4), and it must be an arm64
+/// image, whose header gives its load offset.
+fn kernel_image(path: &std::path::Path) -> Result<(Vec<u8>, u64), VmmError> {
+    let raw =
+        std::fs::read(path).map_err(|e| invalid(format!("kernel {}: {e}", path.display())))?;
+    let image = if raw.starts_with(&[0x1f, 0x8b]) {
+        use std::io::Read;
+        let mut unpacked = Vec::new();
+        flate2::read::GzDecoder::new(&raw[..])
+            .take(MAX_KERNEL + 1)
+            .read_to_end(&mut unpacked)
+            .map_err(|e| invalid(format!("unpacking kernel {}: {e}", path.display())))?;
+        unpacked
+    } else {
+        raw
+    };
+    if image.len() as u64 > MAX_KERNEL {
+        return Err(invalid(format!(
+            "kernel {} is larger than {MAX_KERNEL} bytes",
+            path.display()
+        )));
+    }
+    if image.get(0x38..0x3c) != Some(b"ARM\x64") {
+        return Err(invalid(format!(
+            "kernel {} is no arm64 image: a 32-bit kernel does not run here",
+            path.display()
+        )));
+    }
+    let offset = u64::from_le_bytes(image[8..16].try_into().unwrap());
+    Ok((image, offset))
+}
+
+/// The RAM contents of a direct boot (RF8) and the entry of each CPU.
+fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
+    let Boot::Kernel {
+        kernel,
+        dtb: Some(dtb),
+        ..
+    } = &desc.boot
+    else {
+        return Err(invalid(
+            "a raspi machine boots a kernel with its device tree",
+        ));
+    };
+    let (kernel, offset) = kernel_image(kernel)?;
+    let dtb = std::fs::read(dtb).map_err(|e| invalid(format!("dtb {}: {e}", dtb.display())))?;
+    if dtb.len() as u64 > MAX_DTB || dtb.get(..4) != Some(&[0xd0, 0x0d, 0xfe, 0xed]) {
+        return Err(invalid(
+            "the dtb is no flattened device tree of at most 2 MiB",
+        ));
+    }
+    let kernel_at = map::KERNEL + offset;
+    if kernel_at + kernel.len() as u64 > map::DTB {
+        return Err(invalid("the kernel reaches the device tree at 0x0800_0000"));
+    }
+    let stub: Vec<u8> = STUB_CODE
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    Ok(Images {
+        loads: vec![
+            (map::STUB, stub),
+            // The release addresses start at 0: the CPUs wait.
+            (map::RELEASE, vec![0; 32]),
+            (kernel_at, kernel),
+            (map::DTB, dtb),
+        ],
+        entry: kernel_at,
+        x0: map::DTB,
+        secondary: Some(Secondary {
+            entry: map::STUB,
+            release: (0..desc.vcpus as u64)
+                .map(|cpu| map::RELEASE + 8 * cpu)
+                .collect(),
+        }),
+    })
+}
+
+/// What a caller may replace in a machine: the boot lockstep runs it on
+/// its leader's device reads and CPU (DESIGN.md RO2, O4 of 3d).
+#[derive(Default)]
+pub struct Options {
+    pub host: Option<crate::virt::HostWrapper>,
+    pub model: Option<&'static CpuModel>,
+    /// The frequency of the counter, in place of the board's 54 MHz: the
+    /// leader of the lockstep, QEMU's `raspi4b`, counts at 62.5 MHz.
+    pub counter_frequency: Option<u64>,
+}
+
+/// Build the machine and its vCPU threads.
+pub fn build(desc: &MachineDescription, paused: bool) -> Result<Vm, VmmError> {
+    let parts = assemble(desc, Options::default())?;
+    let vcpus = parts
+        .vcpus
+        .into_iter()
+        .enumerate()
+        .map(|(id, vcpu)| (id as u8, vcpu))
+        .collect();
+    let mut vm = Vm::from_emulated(parts.shared, vcpus, parts.ram)?;
+    if !paused {
+        vm.start();
+    }
+    Ok(vm)
+}
+
+/// The board as the mailbox tells it.
+fn board_info(desc: &MachineDescription) -> BoardInfo {
+    let below_1g = (desc.memory_mib << 20).min(1 << 30) as u32;
+    BoardInfo {
+        // The date of the firmware that the measurements used (RM1).
+        firmware_revision: 1_795_632_315,
+        // A Pi 4B 1.5 made by Sony UK.
+        revision: property::revision_code(desc.memory_mib, 3, 0x11, 5),
+        serial: 0x1000_0000_7a6b_0001,
+        // The OUI of Raspberry Pi Trading.
+        mac: [0xdc, 0xa6, 0x32, 0x7a, 0x6b, 0x01],
+        arm_memory: (0, below_1g - GPU_MEM),
+        vc_memory: (below_1g - GPU_MEM, GPU_MEM),
+        cmdline: String::new(),
+        clocks: property::PI4B_CLOCKS,
+        // `brcm,dma-channel-mask` of the board's tree.
+        dma_channels: 0x7f5,
+        expander_outputs: property::PI4B_EXPANDER,
+    }
+}
+
+/// Build the machine without its vCPU threads.
+pub fn assemble(
+    desc: &MachineDescription,
+    options: Options,
+) -> Result<crate::virt::Assembled, VmmError> {
+    validate(desc)?;
+    let cpus = desc.vcpus as usize;
+    let ram_size = desc.memory_mib << 20;
+    let low = ram_size.min(map::PERIPHERAL_BASE);
+    let mut regions = vec![(0, low)];
+    if ram_size > low {
+        regions.push((map::HIGH_RAM_BASE, ram_size - low));
+    }
+    let layout = MemLayout {
+        regions,
+        ram: ram_size,
+        mmio64_base: 0,
+        mmio64_size: 0,
+    };
+    let ram = GuestRam::anonymous(layout)?;
+    let images = images(desc)?;
+
+    let mut mmio_bus = MmioBus::new();
+    let mut on_bus = |base: u64, len: u64, device: Arc<Mutex<dyn BusDevice>>| {
+        mmio_bus
+            .register(base, len, device)
+            .map_err(VmmError::Other)
+    };
+
+    let late: Vec<[Arc<LateLine>; 2]> = (0..cpus).map(|_| Default::default()).collect();
+    let gic = Gic::new(
+        "gic",
+        late.iter()
+            .map(|[irq, fiq]| gic::CpuLines {
+                irq: irq.clone(),
+                fiq: fiq.clone(),
+            })
+            .collect(),
+        map::SPIS,
+    );
+    let spi = |spi: u32| Gic::spi_line(&gic, spi as usize);
+    on_bus(
+        map::GICD,
+        gic::DISTRIBUTOR_SIZE,
+        Arc::new(Mutex::new(gic::Distributor(gic.clone()))),
+    )?;
+    on_bus(
+        map::GICC,
+        gic::CPU_INTERFACE_SIZE,
+        Arc::new(Mutex::new(gic::CpuInterface(gic.clone()))),
+    )?;
+
+    // The PL011 is the console: the serial log, and com1 as a socket.
+    let log =
+        crate::serial_log::CappedLog::open(&desc.serial_log, crate::serial_log::SERIAL_LOG_CAP)
+            .map_err(|e| VmmError::DeviceUnavailable {
+                device: "pl011",
+                reason: format!("cannot open serial log {}: {e}", desc.serial_log.display()),
+            })?;
+    let mut outputs: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(log)];
+    let mut console = None;
+    let mut agent = None;
+    for port in &desc.ports {
+        let socket = HostSocket::bind(&port.socket).map_err(|e| {
+            VmmError::Other(format!("serial socket {}: {e}", port.socket.display()))
+        })?;
+        if port.transport.com_port().is_some_and(|com| com.is_com1()) {
+            outputs.push(Box::new(socket.output()));
+            console = Some(socket);
+        } else {
+            agent = Some(socket);
+        }
+    }
+    let uart = Arc::new(Mutex::new(Pl011::new(
+        "pl011",
+        SerialOut::new(Box::new(Tee(outputs))),
+        spi(map::UART0_SPI),
+    )));
+    on_bus(map::UART0, pl011::SIZE, uart.clone())?;
+
+    // The mini UART: its socket when the machine has com2, else nowhere.
+    let agent_out: Box<dyn std::io::Write + Send> = match &agent {
+        Some(socket) => Box::new(socket.output()),
+        None => Box::new(std::io::sink()),
+    };
+    let aux = Arc::new(Mutex::new(Aux::new(
+        SerialOut::new(agent_out),
+        spi(map::AUX_SPI),
+    )));
+    on_bus(map::AUX, aux::SIZE, aux.clone())?;
+
+    let frequency = options.counter_frequency.unwrap_or(COUNTER_FREQUENCY);
+    let clock = Arc::new(MachineClock::new(frequency));
+    let timer_lines: [Arc<dyn IrqLine>; 4] =
+        std::array::from_fn(|index| spi(map::SYSTEM_TIMER_SPI + index as u32));
+    let systimer = Arc::new(Mutex::new(SystemTimer::new(clock.clone(), timer_lines)));
+    on_bus(map::SYSTEM_TIMER, systimer::SIZE, systimer.clone())?;
+
+    let mailbox = Arc::new(Mutex::new(Mailbox::new(
+        ram.device_mem.clone(),
+        map::BUS_RAM_MASK,
+        spi(map::MAILBOX_SPI),
+        Property::new(board_info(desc)),
+    )));
+    on_bus(map::MAILBOX, mailbox::SIZE, mailbox.clone())?;
+
+    let pm = Arc::new(Mutex::new(PowerManager::new(clock.clone())));
+    on_bus(map::PM, pm::SIZE, pm.clone())?;
+
+    let rng = Arc::new(Mutex::new(Rng200::new()));
+    on_bus(map::RNG, rng200::SIZE, rng.clone())?;
+
+    let mut files = Vec::new();
+    for (base, size, kind, reset) in [
+        (map::CPRMAN, 0x2000, Kind::Cprman, regfile::CPRMAN_RESET),
+        (map::GPIO, 0x100, Kind::Gpio, regfile::GPIO_RESET),
+        (map::DMA, 0x1000, Kind::Dma, &[][..]),
+        (map::MMCNR, 0x100, Kind::SdhciNoCard, &[][..]),
+        (map::AVS, 0xf00, Kind::Avs, &[][..]),
+        (map::ARM_LOCAL, 0x100, Kind::Plain, &[][..]),
+    ] {
+        let file = Arc::new(Mutex::new(RegisterFile::new(kind, size, reset)));
+        on_bus(base, size, file.clone())?;
+        files.push(file);
+    }
+
+    // No PCI host yet (RC5): an empty root with no window.
+    let shared = VmShared::emulated(
+        IoBus::new(),
+        mmio_bus,
+        Arc::new(Mutex::new(PciRoot::virt(0))),
+        ((0, 0), (0, 0)),
+    );
+    shared.set_reset_description(desc.clone());
+    shared.set_snapshot_registry(Arc::new(SnapshotRegistry {
+        digest: crate::builder::machine_digest(desc),
+        disks: Vec::new(),
+        nodes: Vec::new(),
+    }));
+
+    let host: Arc<dyn VcpuHost> = shared.clone();
+    let host = match options.host {
+        Some(wrap) => wrap(host),
+        None => host,
+    };
+    let bus = GuestBus::with_roms(ram.mem.clone(), host, cpus, &[]).map_err(VmmError::Other)?;
+    let mut vcpus = Vec::with_capacity(cpus);
+    let shootdown = Arc::new(vmlab_hv_tcg_aarch64::shootdown::Shootdown::new(cpus));
+    for (id, lines) in late.iter().enumerate() {
+        let mut vcpu = EmulatedVcpu::new(
+            id as u8,
+            bus.clone(),
+            State::reset(0),
+            Clock::host(0, frequency),
+        );
+        if cpus > 1 {
+            vcpu.set_shootdown(shootdown.clone());
+        }
+        let counter = clock.clone();
+        vcpu.set_counter(Arc::new(move || counter.count()), frequency);
+        vcpu.set_timer_lines(TimerLines {
+            physical: Gic::ppi_line(&gic, id, map::TIMER_PHYSICAL_INTID),
+            virtual_: Gic::ppi_line(&gic, id, map::TIMER_VIRTUAL_INTID),
+        });
+        let cpu_lines = vcpu.lines();
+        let _ = lines[0].0.set(cpu_lines.irq);
+        let _ = lines[1].0.set(cpu_lines.fiq);
+        vcpus.push(Arc::new(Mutex::new(vcpu)));
+    }
+
+    let virt = Arc::new(Virt {
+        vcpus: vcpus.clone(),
+        powered: Mutex::new(vec![false; cpus]),
+        clock,
+        gic: crate::virt::Controller::V2(gic),
+        ged: None,
+        rtc: None,
+        uart,
+        console,
+        fw_cfg: None,
+        flash: None,
+        bridge: None,
+        functions: Vec::new(),
+        bars: Vec::new(),
+        images,
+        audio: None,
+        audio_ns: Mutex::new(None),
+        model: options.model.unwrap_or_else(cpu_model),
+        raspi: Some(Peripherals {
+            systimer,
+            mailbox,
+            pm,
+            aux,
+            rng,
+            files,
+            agent,
+            absent: Mutex::new(BTreeSet::new()),
+        }),
+    });
+    virt.power_on(&ram)?;
+    shared
+        .virt
+        .set(virt)
+        .map_err(|_| VmmError::Other("the machine has a virt half already".into()))?;
+    Ok(crate::virt::Assembled { shared, vcpus, ram })
+}
+
+#[cfg(test)]
+mod tests;

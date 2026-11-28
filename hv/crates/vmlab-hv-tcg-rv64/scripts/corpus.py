@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Build the test corpus of cards C1 and C3 (DESIGN.md O1): riscv-tests rv64ui,
-rv64um, rv64uc, rv64uf and rv64ud under the environment of C1 (corpus/env: no
-CSR beyond the FP ones, no trap), and riscv-arch-test I, M, C, B (Zba, Zbb,
-Zbs), F and D without a trap handler. The F and D tests of riscv-arch-test
-enable the FP unit with `RVTEST_FP_ENABLE()`, a CSR access to `mstatus` that
-card C4 brings: the build takes that line out of a copy of the source, and
-the lockstep starts them with FS on.
+"""Build the test corpus of cards C1, C2 and C3 (DESIGN.md O1): riscv-tests
+rv64ui, rv64um, rv64ua, rv64uc, rv64uf and rv64ud under the environment of C1
+(corpus/env: no CSR beyond the FP ones, no trap), and riscv-arch-test I, M,
+A, C, B (Zba, Zbb, Zbs), F and D without a trap handler. The F and D tests of
+riscv-arch-test enable the FP unit with `RVTEST_FP_ENABLE()`, a CSR access to
+`mstatus` that card C4 brings: the build takes that line out of a copy of the
+source, and the lockstep starts them with FS on.
 
 The checkouts come from crates/vmlab-hv-lockstep/scripts/corpus.py
 --fetch-only, pinned by commit (L6, L7). They and the binaries stay under
@@ -35,7 +35,7 @@ manifest = []
 tests = root / "riscv-tests"
 arch = root / "riscv-arch-test" / "riscv-test-suite"
 jobs = []
-for group, march in [("rv64ui", "rv64g"), ("rv64um", "rv64g"), ("rv64uc", "rv64gc"),
+for group, march in [("rv64ui", "rv64g"), ("rv64um", "rv64g"), ("rv64ua", "rv64g"), ("rv64uc", "rv64gc"),
                      ("rv64uf", "rv64g"), ("rv64ud", "rv64g")]:
     for source in sorted((tests / "isa" / group).glob("*.S")):
         flags = ["-march=" + march, "-I" + str(crate / "corpus/env"), "-I" + str(tests / "isa/macros/scalar"),
@@ -43,7 +43,7 @@ for group, march in [("rv64ui", "rv64g"), ("rv64um", "rv64g"), ("rv64uc", "rv64g
         jobs.append(("riscv-tests", group, source, flags))
 copies = root / "src-c3"
 copies.mkdir(exist_ok=True)
-for group in ["I", "M", "C", "B", "F", "D"]:
+for group in ["I", "M", "A", "C", "B", "F", "D"]:
     for source in sorted((arch / "rv64i_m" / group / "src").glob("*.S")):
         if group in ("F", "D"):
             text = source.read_text()

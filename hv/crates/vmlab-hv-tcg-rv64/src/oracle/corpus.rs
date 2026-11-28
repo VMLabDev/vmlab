@@ -3,28 +3,30 @@
 //! so that `just ci::check` replays them on this core without the oracle
 //! library, as 3d does.
 //!
-//! One case is four lines:
+//! One case is four lines, and a fifth when the model wrote memory:
 //!
 //! ```text
 //! case <name> <steps>
 //! image <base hex> <hex bytes>
 //! start <pc> <x1> ... <x31> <mcycle> <minstret>
 //! end <pc> <x1> ... <x31> <mcycle> <minstret>
+//! writes <address>:<hex bytes> ...
 //! ```
 //!
 //! A case of the FP group (card C3) has 34 more numbers on its `start` and
 //! `end` lines: `f0` to `f31`, `fcsr` and `mstatus`. Its states name
 //! `fflags`, `frm`, `fcsr` and `mstatus` as CSRs.
 //!
-//! Every number is hexadecimal. The image is the code: the rest of the
-//! 64 KiB of RAM is zero.
+//! Every number is hexadecimal. The image is the code and the data: the
+//! rest of the 64 KiB of RAM is zero. `writes` are the physical writes of
+//! the model in their order (card C2), which the core must make the same.
 //!
 //! Sources read: none.
 
 use super::{Rv64, to_lockstep};
 use crate::state::{FCSR, FFLAGS, FRM, MCYCLE, MINSTRET, MSTATUS};
 use std::fmt::Write;
-use vmlab_hv_lockstep::{Memory, State, StepCpu};
+use vmlab_hv_lockstep::{Memory, MemoryWrite, State, StepCpu};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Case {
@@ -33,6 +35,8 @@ pub struct Case {
     pub memory: Memory,
     pub start: State,
     pub end: State,
+    /// The ordered physical writes of the model.
+    pub writes: Vec<MemoryWrite>,
 }
 
 fn registers(state: &State) -> String {
@@ -94,15 +98,51 @@ pub fn render(cases: &[Case]) -> String {
         text.push('\n');
         writeln!(text, "start {}", registers(&case.start)).expect("String write");
         writeln!(text, "end {}", registers(&case.end)).expect("String write");
+        if !case.writes.is_empty() {
+            text.push_str("writes");
+            for write in &case.writes {
+                write!(text, " {:x}:", write.address).expect("String write");
+                for byte in &write.bytes {
+                    write!(text, "{byte:02x}").expect("String write");
+                }
+            }
+            text.push('\n');
+        }
     }
     text
+}
+
+fn parse_hex(hex: &str) -> Result<Vec<u8>, String> {
+    if !hex.len().is_multiple_of(2) {
+        return Err(format!("odd hex: {hex:.20}"));
+    }
+    hex.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            let pair = std::str::from_utf8(pair).map_err(|e| e.to_string())?;
+            u8::from_str_radix(pair, 16).map_err(|e| e.to_string())
+        })
+        .collect()
+}
+
+fn parse_writes(text: &str) -> Result<Vec<MemoryWrite>, String> {
+    text.split_whitespace()
+        .map(|write| {
+            let (address, hex) = write.split_once(':').ok_or("<address>:<bytes>")?;
+            Ok(MemoryWrite {
+                address: u64::from_str_radix(address, 16).map_err(|e| e.to_string())?,
+                bytes: parse_hex(hex)?,
+            })
+        })
+        .collect()
 }
 
 /// The cases of `text`. Lines that start with `#` are comments.
 pub fn parse(text: &str) -> Result<Vec<Case>, String> {
     let mut lines = text
         .lines()
-        .filter(|line| !line.starts_with('#') && !line.trim().is_empty());
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .peekable();
     let mut cases = Vec::new();
     while let Some(head) = lines.next() {
         let mut next = |tag: &str| -> Result<&str, String> {
@@ -127,12 +167,19 @@ pub fn parse(text: &str) -> Result<Vec<Case>, String> {
         }
         let start = parse_registers(next("start ")?)?;
         let end = parse_registers(next("end ")?)?;
+        let writes = match lines.peek() {
+            Some(line) if line.starts_with("writes") => {
+                parse_writes(&lines.next().expect("peeked")["writes".len()..])?
+            }
+            _ => Vec::new(),
+        };
         cases.push(Case {
             name: name.to_owned(),
             steps,
             memory: Memory::new(base, bytes).map_err(|e| e.0)?,
             start,
             end,
+            writes,
         });
     }
     Ok(cases)
@@ -143,16 +190,35 @@ pub fn parse(text: &str) -> Result<Vec<Case>, String> {
 pub fn replay(case: &Case) -> Result<(), String> {
     let mut cpu = Rv64::new(case.memory.clone());
     cpu.reset(&case.start, &case.memory).map_err(|e| e.0)?;
+    let mut writes = Vec::new();
     for step in 0..case.steps {
-        cpu.step()
-            .map_err(|e| format!("case {}: step {}: {}", case.name, step + 1, e.0))?;
+        writes.extend(
+            cpu.step()
+                .map_err(|e| format!("case {}: step {}: {}", case.name, step + 1, e.0))?,
+        );
     }
     let mut got = to_lockstep(&cpu.cpu().state);
     got.csrs.retain(|csr, _| case.end.csrs.contains_key(csr));
-    if got == case.end {
+    if got == case.end && writes == case.writes {
         return Ok(());
     }
     let mut differences = String::new();
+    if writes != case.writes {
+        let first = writes
+            .iter()
+            .zip(&case.writes)
+            .position(|(a, b)| a != b)
+            .unwrap_or(writes.len().min(case.writes.len()));
+        write!(
+            differences,
+            " writes: {} want {}, first difference at {first}: {:x?} want {:x?}",
+            writes.len(),
+            case.writes.len(),
+            writes.get(first),
+            case.writes.get(first)
+        )
+        .expect("String write");
+    }
     for i in 1..32 {
         if got.gpr[i] != case.end.gpr[i] {
             write!(
@@ -200,6 +266,16 @@ mod tests {
             memory: stream.memory.clone(),
             start: stream.initial.clone(),
             end: stream.initial.clone(),
+            writes: vec![
+                MemoryWrite {
+                    address: 0x8000_0100,
+                    bytes: vec![1, 2, 3],
+                },
+                MemoryWrite {
+                    address: 0x8000_0104,
+                    bytes: vec![0xff; 8],
+                },
+            ],
         };
         let text = render(std::slice::from_ref(&case));
         assert_eq!(parse(&text).unwrap(), vec![case]);
