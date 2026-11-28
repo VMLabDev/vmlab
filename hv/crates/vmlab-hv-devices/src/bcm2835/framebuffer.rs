@@ -409,7 +409,7 @@ impl Framebuffer {
             let start = u64::from(base & self.bus_mask)
                 + u64::from(config.y_offset) * u64::from(config.pitch)
                 + u64::from(config.x_offset) * step as u64;
-            let span = (rows.saturating_sub(1)) * config.pitch as usize
+            let span = rows.saturating_sub(1) * config.pitch as usize
                 + config.width as usize * step;
             let mut source = vec![0u8; span];
             match self.memory.read_slice(&mut source, GuestAddress(start)) {
