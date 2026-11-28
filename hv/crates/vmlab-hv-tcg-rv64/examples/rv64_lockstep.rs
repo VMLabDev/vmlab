@@ -91,7 +91,7 @@ fn main() {
         for (form, count) in executed.forms {
             *forms.entry(form).or_insert(0) += count;
         }
-        if streams % 200 == 0 {
+        if streams.is_multiple_of(200) {
             let least = forms
                 .iter()
                 .min_by_key(|(_, c)| **c)
