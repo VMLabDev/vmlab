@@ -230,12 +230,31 @@ const MODE_PROGRAM: &[u32] = &[
 /// answer and word 20 its size, where `MODE_PROGRAM` reads them.
 fn mode_buffer(width: u32, height: u32, depth: u32) -> Vec<u32> {
     let mut words = vec![
-        0, 0, //
-        0x0004_8003, 8, 8, width, height, //
-        0x0004_8004, 8, 8, width, height, //
-        0x0004_8005, 4, 4, depth, //
-        0x0004_0001, 8, 4, 16, 0, //
-        0x0004_0008, 4, 0, 0, //
+        0,
+        0, //
+        0x0004_8003,
+        8,
+        8,
+        width,
+        height, //
+        0x0004_8004,
+        8,
+        8,
+        width,
+        height, //
+        0x0004_8005,
+        4,
+        4,
+        depth, //
+        0x0004_0001,
+        8,
+        4,
+        16,
+        0, //
+        0x0004_0008,
+        4,
+        0,
+        0, //
         0,
     ];
     words[0] = 4 * words.len() as u32;
@@ -442,9 +461,8 @@ fn a_mode_set_through_the_mailbox_is_shown_and_a_second_mode_resizes_the_frames(
     // A byte on the console lets the program set the second mode.
     let mut socket = std::os::unix::net::UnixStream::connect(&console).unwrap();
     std::io::Write::write_all(&mut socket, b"x").unwrap();
-    let second = frames.until(|shown| {
-        (shown.width, shown.height) == (800, 600) && shown.pixel(799, 599) == GREEN
-    });
+    let second = frames
+        .until(|shown| (shown.width, shown.height) == (800, 600) && shown.pixel(799, 599) == GREEN);
     assert!(!second.placeholder);
     assert_eq!(second.pixel(0, 0), GREEN);
     assert!(

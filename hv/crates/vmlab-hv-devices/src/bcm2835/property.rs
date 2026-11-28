@@ -544,15 +544,47 @@ mod tests {
         // The list of `bcm2708_fb_set_par` with a buffer of its own.
         let base = 0xc100_0000u32;
         let mut words = vec![
-            0, 0, 0x0004_8003, 8, 8, 1024, 768, 0x0004_8004, 8, 8, 1024, 768, 0x0004_8005, 4,
-            4, 16, 0x0004_8009, 8, 8, 0, 0, 0x0004_0001, 8, 8, base, 1024 * 768 * 2,
-            0x0004_8008, 4, 4, 2048, 0,
+            0,
+            0,
+            0x0004_8003,
+            8,
+            8,
+            1024,
+            768,
+            0x0004_8004,
+            8,
+            8,
+            1024,
+            768,
+            0x0004_8005,
+            4,
+            4,
+            16,
+            0x0004_8009,
+            8,
+            8,
+            0,
+            0,
+            0x0004_0001,
+            8,
+            8,
+            base,
+            1024 * 768 * 2,
+            0x0004_8008,
+            4,
+            4,
+            2048,
+            0,
         ];
         words[0] = 4 * words.len() as u32;
         let mut bytes = super::words(&words);
         assert!(property.process(&mut bytes));
         for tag_code in [4, 9, 14, 18, 23, 28] {
-            assert_eq!(read(&bytes, tag_code) & PROCESSED, PROCESSED, "word {tag_code}");
+            assert_eq!(
+                read(&bytes, tag_code) & PROCESSED,
+                PROCESSED,
+                "word {tag_code}"
+            );
         }
         assert_eq!(read(&bytes, 24), base);
         assert_eq!(read(&bytes, 29), 2048);

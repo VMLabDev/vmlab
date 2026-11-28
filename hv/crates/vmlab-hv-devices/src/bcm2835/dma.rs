@@ -92,7 +92,10 @@ impl Dma {
     pub fn new(memory: GuestMemory, bus_mask: u32, lines: Vec<Arc<dyn IrqLine>>) -> Self {
         let mut grouped: Vec<(Arc<dyn IrqLine>, u16)> = Vec::new();
         for (channel, line) in lines.into_iter().enumerate().take(CHANNELS) {
-            match grouped.iter_mut().find(|(known, _)| Arc::ptr_eq(known, &line)) {
+            match grouped
+                .iter_mut()
+                .find(|(known, _)| Arc::ptr_eq(known, &line))
+            {
                 Some((_, mask)) => *mask |= 1 << channel,
                 None => grouped.push((line, 1 << channel)),
             }
@@ -136,14 +139,19 @@ impl Dma {
     }
 
     fn read_ram(&self, address: u64, bytes: &mut [u8]) -> bool {
-        self.memory
-            .read_slice(bytes, GuestAddress(address))
-            .is_ok()
+        self.memory.read_slice(bytes, GuestAddress(address)).is_ok()
     }
 
     /// Copy one control block's transfer. `false`: an address is outside
     /// RAM.
-    fn transfer(&mut self, ti: u32, source: u32, destination: u32, length: u32, stride: u32) -> bool {
+    fn transfer(
+        &mut self,
+        ti: u32,
+        source: u32,
+        destination: u32,
+        length: u32,
+        stride: u32,
+    ) -> bool {
         if ti & (TI_S_DREQ | TI_D_DREQ) != 0 {
             self.not_modelled("a transfer paced by a DREQ");
             return true;
@@ -153,7 +161,10 @@ impl Dma {
             return true;
         };
         let (row, rows) = if ti & TI_TDMODE != 0 {
-            ((length & 0xffff) as usize, ((length >> 16) & 0x3fff) as usize + 1)
+            (
+                (length & 0xffff) as usize,
+                ((length >> 16) & 0x3fff) as usize + 1,
+            )
         } else {
             ((length & 0x3fff_ffff) as usize, 1)
         };
@@ -258,7 +269,11 @@ impl Dma {
                     _ => 0,
                 }
             }
-            _ => self.upper.get(self.upper_index(offset)).copied().unwrap_or(0),
+            _ => self
+                .upper
+                .get(self.upper_index(offset))
+                .copied()
+                .unwrap_or(0),
         }
     }
 
@@ -355,8 +370,10 @@ mod tests {
         let memory = GuestMemory::from_ranges(&[(GuestAddress(RAM), 0x10_0000)]).unwrap();
         let lines: Vec<Arc<Line>> = (0..10).map(|_| Arc::new(Line::default())).collect();
         // Channels 9 and 10 share a line, as on the BCM2711.
-        let mut wired: Vec<Arc<dyn IrqLine>> =
-            lines.iter().map(|line| line.clone() as Arc<dyn IrqLine>).collect();
+        let mut wired: Vec<Arc<dyn IrqLine>> = lines
+            .iter()
+            .map(|line| line.clone() as Arc<dyn IrqLine>)
+            .collect();
         wired.push(wired[9].clone());
         (Dma::new(memory, 0x3fff_ffff, wired), lines)
     }
@@ -384,8 +401,34 @@ mod tests {
             .write_slice(b"hello, raspi!!!!", GuestAddress(source))
             .unwrap();
         let inc = TI_S_INC | TI_D_INC;
-        block(&dma, RAM, [inc, BUS | source as u32, BUS | (RAM + 0x2000) as u32, 8, 0, BUS | (RAM + 0x20) as u32, 0, 0]);
-        block(&dma, RAM + 0x20, [inc | TI_INT_EN, BUS | (source + 8) as u32, BUS | (RAM + 0x2008) as u32, 8, 0, 0, 0, 0]);
+        block(
+            &dma,
+            RAM,
+            [
+                inc,
+                BUS | source as u32,
+                BUS | (RAM + 0x2000) as u32,
+                8,
+                0,
+                BUS | (RAM + 0x20) as u32,
+                0,
+                0,
+            ],
+        );
+        block(
+            &dma,
+            RAM + 0x20,
+            [
+                inc | TI_INT_EN,
+                BUS | (source + 8) as u32,
+                BUS | (RAM + 0x2008) as u32,
+                8,
+                0,
+                0,
+                0,
+                0,
+            ],
+        );
         write(&mut dma, 0x04, BUS | RAM as u32);
         write(&mut dma, 0x00, CS_ACTIVE);
         let cs = read(&mut dma, 0x00);
@@ -420,7 +463,20 @@ mod tests {
         let source = BUS | (screen + 16 * 2) as u32;
         let destination = BUS | (screen + 16 * 3) as u32;
         let length = (2 << 16) | 8;
-        block(&dma, RAM, [TI_S_INC | TI_D_INC | TI_TDMODE, source, destination, length, stride, 0, 0, 0]);
+        block(
+            &dma,
+            RAM,
+            [
+                TI_S_INC | TI_D_INC | TI_TDMODE,
+                source,
+                destination,
+                length,
+                stride,
+                0,
+                0,
+                0,
+            ],
+        );
         write(&mut dma, 0x04, BUS | RAM as u32);
         write(&mut dma, 0x00, CS_ACTIVE);
         let mut screen_bytes = [0u8; 64];
@@ -428,7 +484,11 @@ mod tests {
             .read_slice(&mut screen_bytes, GuestAddress(screen))
             .unwrap();
         for (row, value) in [1u8, 1, 2, 3].iter().enumerate() {
-            assert_eq!(&screen_bytes[row * 16..row * 16 + 8], &[*value; 8], "row {row}");
+            assert_eq!(
+                &screen_bytes[row * 16..row * 16 + 8],
+                &[*value; 8],
+                "row {row}"
+            );
         }
     }
 
@@ -436,8 +496,25 @@ mod tests {
     fn a_shared_line_stays_high_while_either_channel_interrupts() {
         let (mut dma, lines) = dma();
         for channel in [9u64, 10] {
-            block(&dma, RAM + 0x40 * channel, [TI_INT_EN | TI_S_IGNORE | TI_D_INC, 0, BUS | 0x18_0000, 4, 0, 0, 0, 0]);
-            write(&mut dma, channel * 0x100 + 4, BUS | (RAM + 0x40 * channel) as u32);
+            block(
+                &dma,
+                RAM + 0x40 * channel,
+                [
+                    TI_INT_EN | TI_S_IGNORE | TI_D_INC,
+                    0,
+                    BUS | 0x18_0000,
+                    4,
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+            );
+            write(
+                &mut dma,
+                channel * 0x100 + 4,
+                BUS | (RAM + 0x40 * channel) as u32,
+            );
             write(&mut dma, channel * 0x100, CS_ACTIVE);
         }
         assert_eq!(read(&mut dma, INT_STATUS), 0x600);
@@ -450,7 +527,20 @@ mod tests {
     #[test]
     fn peripherals_and_dreqs_are_skipped_and_a_reset_clears_the_channel() {
         let (mut dma, _) = dma();
-        block(&dma, RAM, [TI_S_INC | TI_D_DREQ, BUS | RAM as u32, 0x7e20_1000, 4, 0, 0, 0, 0]);
+        block(
+            &dma,
+            RAM,
+            [
+                TI_S_INC | TI_D_DREQ,
+                BUS | RAM as u32,
+                0x7e20_1000,
+                4,
+                0,
+                0,
+                0,
+                0,
+            ],
+        );
         write(&mut dma, 0x104, BUS | RAM as u32);
         write(&mut dma, 0x100, CS_ACTIVE | 1 << 16);
         assert_eq!(read(&mut dma, 0x100), CS_END | 1 << 16);

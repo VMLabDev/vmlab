@@ -409,8 +409,8 @@ impl Framebuffer {
             let start = u64::from(base & self.bus_mask)
                 + u64::from(config.y_offset) * u64::from(config.pitch)
                 + u64::from(config.x_offset) * step as u64;
-            let span = rows.saturating_sub(1) * config.pitch as usize
-                + config.width as usize * step;
+            let span =
+                rows.saturating_sub(1) * config.pitch as usize + config.width as usize * step;
             let mut source = vec![0u8; span];
             match self.memory.read_slice(&mut source, GuestAddress(start)) {
                 Ok(()) => {
@@ -495,9 +495,15 @@ mod tests {
         let base = 0xc000_0000 | RAM as u32 | 0x10_0000;
         let answer = fb.answer(0x0004_0001, &words(&[base, 4096 * 768])).unwrap();
         assert_eq!((read(&answer, 0), read(&answer, 1)), (base, 4096 * 768));
-        assert_eq!(read(&fb.answer(0x0004_8008, &words(&[4096])).unwrap(), 0), 4096);
+        assert_eq!(
+            read(&fb.answer(0x0004_8008, &words(&[4096])).unwrap(), 0),
+            4096
+        );
         // Too short for a row: the pitch stays.
-        assert_eq!(read(&fb.answer(0x0004_8008, &words(&[100])).unwrap(), 0), 4096);
+        assert_eq!(
+            read(&fb.answer(0x0004_8008, &words(&[100])).unwrap(), 0),
+            4096
+        );
     }
 
     #[test]
@@ -548,12 +554,16 @@ mod tests {
         }
         // 8 bits through the palette: red, green and blue in the low bytes.
         fb.answer(0x0004_8005, &words(&[8])).unwrap();
-        fb.answer(0x0004_800b, &words(&[5, 1, 0x0030_2010])).unwrap();
+        fb.answer(0x0004_800b, &words(&[5, 1, 0x0030_2010]))
+            .unwrap();
         let base = fb.answer(0x0004_0001, &words(&[16, 0])).unwrap();
         let at = u64::from(read(&base, 0) & 0x3fff_ffff);
         fb.memory.write_slice(&[5, 5], GuestAddress(at)).unwrap();
         assert_eq!(&fb.frame().pixels[..4], &[0x30, 0x20, 0x10, 0]);
-        assert_eq!(read(&fb.answer(0x0004_800b, &words(&[255, 2])).unwrap(), 0), 1);
+        assert_eq!(
+            read(&fb.answer(0x0004_800b, &words(&[255, 2])).unwrap(), 0),
+            1
+        );
     }
 
     #[test]
