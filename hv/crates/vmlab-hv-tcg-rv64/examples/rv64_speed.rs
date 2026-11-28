@@ -1,8 +1,9 @@
-//! The speed of the Sail C model and of the run loop of cards C1 and C2
+//! The speed of the Sail C model and of the run loop of cards C1, C2 and C3
 //! (DESIGN.md O1 and R9 ask for both): a three-instruction loop, and the
 //! integer streams of the lockstep, each side alone; for the core also a
-//! loop of a load, a store and an AMO, and the memory streams. Run it under
-//! the reserved-core pin of the bench (`scripts/pinned.py`).
+//! loop of a load, a store and an AMO, and the memory streams; and the
+//! streams of the FP group on both sides. Run it under the reserved-core
+//! pin of the bench (`scripts/pinned.py`).
 //!
 //! Environment: VMLAB_SAIL_ORACLE and VMLAB_SAIL_CONFIG.
 use std::time::Instant;
@@ -56,29 +57,10 @@ fn main() {
     );
 
     // The core: the streams, each run once (translation included).
-    let streams: Vec<_> = (0..2000u64)
-        .map(|seed| stream::stream(Group::Integer, 0x5eed_0000 + seed, 512))
-        .collect();
-    let steps: Vec<u64> = streams
-        .iter()
-        .map(|s| executed(s, 1 << 20).unwrap().steps)
-        .collect();
-    let total: u64 = steps.iter().sum();
-    let started = Instant::now();
-    for (s, n) in streams.iter().zip(&steps) {
-        let mut cpu = Rv64::new(s.memory.clone());
-        cpu.reset(&s.initial, &s.memory).unwrap();
-        let mut core = Cpu::new(vmlab_hv_tcg_rv64::oracle::OracleMemory::new(
-            s.memory.clone(),
-        ));
-        core.state = cpu.cpu().state.clone();
-        core.run(*n).unwrap();
-    }
-    let seconds = started.elapsed().as_secs_f64();
-    println!(
-        "core streams: {total} instructions in {seconds:.3} s, {:.1} MIPS (each block translated once)",
-        total as f64 / seconds / 1e6
-    );
+    let integer = Streams::new(Group::Integer, 0x5eed_0000);
+    integer.core("core streams");
+    let fp = Streams::new(Group::Fp, 0x5eed_c300);
+    fp.core("core fp streams");
 
     // The core: the loop of a load, a store and an AMO (card C2).
     let mut cpu = Cpu::new(vmlab_hv_tcg_rv64::oracle::OracleMemory::new(
@@ -144,16 +126,68 @@ fn main() {
         sail_iterations * 3,
         (sail_iterations * 3) as f64 / seconds / 1e6
     );
-    let started = Instant::now();
-    for (s, n) in streams.iter().zip(&steps) {
-        sail.reset(&s.initial, &s.memory).unwrap();
-        for _ in 0..*n {
-            sail.step().unwrap();
+    integer.sail(&mut sail, "sail streams");
+    fp.sail(&mut sail, "sail fp streams");
+}
+
+/// 2,000 streams of 512 instructions of a group and the count of
+/// instructions on the path of each.
+struct Streams {
+    streams: Vec<stream::Stream>,
+    steps: Vec<u64>,
+    total: u64,
+}
+
+impl Streams {
+    fn new(group: Group, seed: u64) -> Self {
+        let streams: Vec<_> = (0..2000u64)
+            .map(|n| stream::stream(group, seed + n, 512))
+            .collect();
+        let steps: Vec<u64> = streams
+            .iter()
+            .map(|s| executed(s, 1 << 20).unwrap().steps)
+            .collect();
+        let total = steps.iter().sum();
+        Self {
+            streams,
+            steps,
+            total,
         }
     }
-    let seconds = started.elapsed().as_secs_f64();
-    println!(
-        "sail streams: {total} instructions in {seconds:.3} s, {:.3} MIPS",
-        total as f64 / seconds / 1e6
-    );
+
+    /// Each stream run once on the core, translation included.
+    fn core(&self, name: &str) {
+        let started = Instant::now();
+        for (s, n) in self.streams.iter().zip(&self.steps) {
+            let mut cpu = Rv64::new(s.memory.clone());
+            cpu.reset(&s.initial, &s.memory).unwrap();
+            let mut core = Cpu::new(vmlab_hv_tcg_rv64::oracle::OracleMemory::new(
+                s.memory.clone(),
+            ));
+            core.state = cpu.cpu().state.clone();
+            core.run(*n).unwrap();
+        }
+        let seconds = started.elapsed().as_secs_f64();
+        println!(
+            "{name}: {} instructions in {seconds:.3} s, {:.1} MIPS (each block translated once)",
+            self.total,
+            self.total as f64 / seconds / 1e6
+        );
+    }
+
+    fn sail(&self, sail: &mut impl StepCpu, name: &str) {
+        let started = Instant::now();
+        for (s, n) in self.streams.iter().zip(&self.steps) {
+            sail.reset(&s.initial, &s.memory).unwrap();
+            for _ in 0..*n {
+                sail.step().unwrap();
+            }
+        }
+        let seconds = started.elapsed().as_secs_f64();
+        println!(
+            "{name}: {} instructions in {seconds:.3} s, {:.3} MIPS",
+            self.total,
+            self.total as f64 / seconds / 1e6
+        );
+    }
 }
