@@ -334,13 +334,15 @@ fn vm_refusals(
 
 /// What an aarch64 guest's resolved hardware asks for that vmlab-hv's
 /// emulated `virt` machine (phase 3d) does not present: a GICv2 machine of
-/// one to eight vCPUs on AAVMF, with virtio-blk disks and CD-ROMs, virtio-net
-/// NICs, the agent's virtio-serial port, a 2D virtio-gpu (QEMU's
-/// `virtio-gpu-pci`, which `virtio-vga` becomes on `virt`) and the xHCI of
-/// the USB tablet and keyboard, its virtio-fs shares served in process and
-/// its NICs on a stream or on TAP queues served in userspace (#1227). It has
-/// no other display device, no USB passthrough, TPM or sound yet. A VM with
-/// no display device runs headless, on its serial console.
+/// one to eight vCPUs on AAVMF, with virtio-blk disks, CD-ROMs in an AHCI
+/// drive that ejects, virtio-net NICs, the agent's virtio-serial port, a 2D
+/// virtio-gpu (QEMU's `virtio-gpu-pci`, which `virtio-vga` becomes on
+/// `virt`), the xHCI of the USB tablet and keyboard, which is also the
+/// controller of USB passthrough, a virtio-snd sound card (#1226), its
+/// virtio-fs shares served in process and its NICs on a stream or on TAP
+/// queues served in userspace (#1227). It has no other display device and
+/// no TPM yet. A VM with no display device runs headless, on its serial
+/// console.
 fn virt_hardware_refusals(name: &str, h: &ResolvedVm, why: &mut Vec<String>) {
     use crate::profiles::AgentTransport;
     let mut refuse = |what: &str, fix: &str| {
@@ -383,17 +385,8 @@ fn virt_hardware_refusals(name: &str, h: &ResolvedVm, why: &mut Vec<String>) {
             "set display = \"virtio-gpu\"",
         );
     }
-    if h.usb {
-        refuse(
-            "`usb = true` (an xHCI for passthrough)",
-            "set `usb = false`",
-        );
-    }
     if h.tpm {
         refuse("a TPM", "set `tpm = false`");
-    }
-    if h.audio {
-        refuse("a sound card (`audio`)", "remove `audio`");
     }
     if h.cpu_model.is_some() {
         refuse("a `cpu_model`", "remove it; the emulated CPU is Armv8.0-A");
@@ -1461,8 +1454,9 @@ mod tests {
     }
 
     /// The emulated `virt` machine runs a modern aarch64 Linux VM with its
-    /// virtio GPU, and refuses, by name, the hardware it does not present
-    /// yet: any other display device among it (#1225).
+    /// virtio GPU, USB passthrough, a sound card and an install CD-ROM
+    /// (#1226), and refuses, by name, the hardware it does not present yet:
+    /// any other display device among it (#1225).
     #[test]
     fn an_aarch64_vm_is_refused_only_what_virt_lacks() {
         let base = r#"template = "scratch" arch = "aarch64" profile = "linux-modern" disk = 10GiB"#;
@@ -1472,15 +1466,14 @@ mod tests {
             format!(r#"{base} accel = "tcg""#),
             format!(r#"{base} display = "virtio-gpu""#),
             format!(r#"{base} display = "virtio-vga""#),
+            format!(r#"{base} usb = true audio = true microphone = true"#),
         ] {
             let why = refused(&body);
             assert!(why.is_empty(), "{body}: {why:?}");
         }
         for (extra, word) in [
             ("cpus = 9", "GICv2"),
-            ("usb = true", "usb = true"),
             ("tpm = true", "TPM"),
-            ("audio = true", "sound card"),
             (r#"cpu_model = "cortex-a72""#, "cpu_model"),
             (r#"gpu { mode = "virgl" }"#, "gpu {}"),
             (r#"display = "std""#, "display device `VGA`"),

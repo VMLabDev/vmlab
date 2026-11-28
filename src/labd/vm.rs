@@ -2583,13 +2583,16 @@ impl super::machine::Machine for VmInstance {
         if self.cfg.cdrom.is_none() {
             return Err(super::machine::no_install_cdrom(&self.cfg.name));
         }
-        // `virt` has no CD-ROM drive: the install medium is a read-only
-        // virtio disk on either hypervisor, which nothing can eject.
-        if self.emulated_virt() {
+        // QEMU's `virt` argv has no CD-ROM drive: the install medium is a
+        // read-only virtio disk there, which nothing can eject. vmlab-hv's
+        // `virt` puts it in an AHCI CD-ROM drive, which ejects (#1226).
+        if self.hypervisor() == HypervisorKind::Qemu
+            && crate::qemu::qemu_arch(&self.template().resolved.arch) != "x86_64"
+        {
             bail!(
-                "vm \"{}\": the install CD-ROM of an aarch64 VM is a read-only virtio disk, \
-                 which cannot be ejected (PRD §22.5); remove `cdrom` from the vm block and \
-                 restart it instead",
+                "vm \"{}\": under QEMU the install CD-ROM of a `virt` machine is a read-only \
+                 virtio disk, which cannot be ejected (PRD §22.5); run it on vmlab-hv, or \
+                 remove `cdrom` from the vm block and restart it",
                 self.cfg.name
             );
         }
