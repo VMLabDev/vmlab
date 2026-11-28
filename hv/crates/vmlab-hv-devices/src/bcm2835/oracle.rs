@@ -335,7 +335,7 @@ fn the_clock_manager_answers_as_qemu() {
 }
 
 #[test]
-fn every_allowed_difference_has_a_reason_and_is_a_difference() {
+fn every_allowed_difference_has_a_reason_and_a_recorded_read() {
     for (run, note, address, why) in ALLOWED {
         assert!(!why.is_empty());
         // The allowed read is in the recording.
