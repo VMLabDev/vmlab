@@ -37,8 +37,8 @@ of another version fails the recipe.
 | Recipe | Effect |
 |---|---|
 | `just tcg-a64-generate` | Dump, then write `src/generated/decode.rs`, `src/generated/sysreg.rs` and `tests/vectors.txt` of the crate. |
-| `just tcg-a64-generate-check` | Dump, regenerate in memory, and compare the three committed files. |
-| `just tcg-a64-decode-check [count] [seed]` | Compare the decoder with `llvm-mc` on random words of the selected sets (10 million by default). |
+| `just tcg-a64-generate-check` | Dump, regenerate in memory, and compare the five committed files. |
+| `just tcg-a64-decode-check [count] [seed] [llvm] [jobs] [set]` | Compare the decoder with `llvm-mc` on random words of a selected set, or of their union (`all`, the default), 10 million by default. |
 | `just tcg-a64-pin` | After a change of the pin: write `td.sha256` again and print the new sha256 of the dump for `pins.env`. |
 
 `just ci::check` needs no LLVM: the crate tests decode the committed vector
@@ -48,7 +48,12 @@ file.
 
 Three hand-written tables in `crates/vmlab-hv-tcg-aarch64/tables/`:
 
-- `sets.toml`: which instruction sets are emitted, by LLVM feature.
+- `sets.toml`: which instruction sets are emitted, by LLVM feature. The
+  decoder holds their union, and a CPU model picks the sets that it has
+  (`CpuModel::features`): a record of a set that the model lacks does not
+  match, and the decode goes on to the next candidate. The `base` set is in
+  every model. The records that no selected set reaches are listed in
+  `tests/outside.txt`.
 - `overrides.toml`: the winner of two overlapping records of equal
   specificity.
 - `constraints.toml`: conditions that the fixed bits of a record do not

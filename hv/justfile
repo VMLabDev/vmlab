@@ -80,19 +80,21 @@ tcg-a64-llvm-mc llvm:
 [group('tcg')]
 tcg-a64-generate llvm='container': (tcg-a64-dump llvm)
 	cargo run --release -p vmlab-hv-tcg-a64gen -- target/tcg/aarch64.json {{a64_crate}}
-	A64_LLVM_IMAGE={{a64_image}} cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_mc -- --llvm-mc "$(just tcg-a64-llvm-mc {{llvm}})" --vectors-out {{a64_crate}}/tests/vectors.txt
+	A64_LLVM_IMAGE={{a64_image}} cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_mc -- --llvm-mc "$(just tcg-a64-llvm-mc {{llvm}})" --set 3d --vectors-out {{a64_crate}}/tests/vectors.txt
+	A64_LLVM_IMAGE={{a64_image}} cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_mc -- --llvm-mc "$(just tcg-a64-llvm-mc {{llvm}})" --set all --vectors-out {{a64_crate}}/tests/vectors-v8x.txt
 
-# Regenerate in memory and compare the three committed aarch64 decoder artifacts
+# Regenerate in memory and compare the five committed aarch64 decoder artifacts
 [group('tcg')]
 tcg-a64-generate-check llvm='container': (tcg-a64-dump llvm)
 	cargo run --release -p vmlab-hv-tcg-a64gen -- target/tcg/aarch64.json {{a64_crate}} --check
-	A64_LLVM_IMAGE={{a64_image}} cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_mc -- --llvm-mc "$(just tcg-a64-llvm-mc {{llvm}})" --vectors-check {{a64_crate}}/tests/vectors.txt
+	A64_LLVM_IMAGE={{a64_image}} cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_mc -- --llvm-mc "$(just tcg-a64-llvm-mc {{llvm}})" --set 3d --vectors-check {{a64_crate}}/tests/vectors.txt
+	A64_LLVM_IMAGE={{a64_image}} cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_mc -- --llvm-mc "$(just tcg-a64-llvm-mc {{llvm}})" --set all --vectors-check {{a64_crate}}/tests/vectors-v8x.txt
 
-# Compare the aarch64 decoder with `llvm-mc --show-inst` on random words of the selected sets
+# Compare the aarch64 decoder with `llvm-mc --show-inst` on random words of a set of tables/sets.toml (all: their union)
 [group('tcg')]
-tcg-a64-decode-check count='10000000' seed='1' llvm='container' jobs='8':
+tcg-a64-decode-check count='10000000' seed='1' llvm='container' jobs='8' set='all':
 	if [ "{{llvm}}" = container ]; then just tcg-a64-image-build; fi
-	A64_LLVM_IMAGE={{a64_image}} cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_mc -- --llvm-mc "$(just tcg-a64-llvm-mc {{llvm}})" --count {{count}} --seed {{seed}} --jobs {{jobs}}
+	A64_LLVM_IMAGE={{a64_image}} cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_mc -- --llvm-mc "$(just tcg-a64-llvm-mc {{llvm}})" --set {{set}} --count {{count}} --seed {{seed}} --jobs {{jobs}}
 
 # Build the QEMU plugin of the aarch64 lockstep into target/tcg/ (needs gcc, glib and qemu-plugin.h)
 [private]
