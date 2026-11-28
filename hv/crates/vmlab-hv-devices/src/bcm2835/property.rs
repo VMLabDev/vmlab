@@ -11,9 +11,10 @@
 //! response. A tag that it does not know keeps its code: it is not
 //! processed.
 //!
-//! The framebuffer tags (`0x0004_xxxx`) are not answered yet: RC4 brings
-//! them. Until then the number of displays is 0. `VCHIQ_INIT` fails, so
-//! that no VCHIQ service starts.
+//! The framebuffer tags (`0x0004_xxxx`) go to the framebuffer of the
+//! machine (`framebuffer.rs`, RD7) when it has a display. A machine without
+//! one has 0 displays, and the other framebuffer tags are not processed.
+//! `VCHIQ_INIT` fails, so that no VCHIQ service starts.
 //!
 //! The tags that the Raspberry Pi OS kernel 6.18.65-v8+ sends while it
 //! boots to its root device on QEMU's `raspi4b` (RU5, measured on helios
@@ -21,11 +22,15 @@
 //! 0x3, 0x10006, 0x10007, 0x30002, 0x30004, 0x30007, 0x30030, 0x30043,
 //! 0x30046, 0x38001, and the framebuffer tags 0x40001, 0x40008, 0x40013,
 //! 0x40014, 0x48003, 0x48004, 0x48005, 0x48008, 0x48009, 0x48013, and
-//! 0x48010 (`VCHIQ_INIT`). Every tag of that list but the framebuffer ones
-//! is in `answer` below, with the tags that the same drivers send once a
-//! first answer succeeds.
+//! 0x48010 (`VCHIQ_INIT`). Every tag of that list is answered, with the
+//! tags that the same drivers send once a first answer succeeds.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+
+use super::framebuffer::Framebuffer;
 
 /// One clock of the firmware: its id (the wiki's numbering), its rate and
 /// its range in Hz.
@@ -110,6 +115,8 @@ pub struct Property {
     power: BTreeMap<u32, u32>,
     domains: BTreeMap<u32, u32>,
     expander: Vec<ExpanderPin>,
+    /// The framebuffer of the display, when the machine has one.
+    framebuffer: Option<Arc<Mutex<Framebuffer>>>,
     /// Every tag that a buffer carried, for the log of RU5.
     seen: BTreeSet<u32>,
 }
@@ -129,9 +136,18 @@ impl Property {
             power: BTreeMap::new(),
             domains: BTreeMap::new(),
             expander: Vec::new(),
+            framebuffer: None,
             seen: BTreeSet::new(),
         };
         property.reset();
+        property
+    }
+
+    /// The channel of a machine with a display: the framebuffer tags go to
+    /// `framebuffer`.
+    pub fn with_framebuffer(board: BoardInfo, framebuffer: Arc<Mutex<Framebuffer>>) -> Self {
+        let mut property = Self::new(board);
+        property.framebuffer = Some(framebuffer);
         property
     }
 
@@ -160,6 +176,9 @@ impl Property {
                 ..ExpanderPin::default()
             })
             .collect();
+        if let Some(framebuffer) = &self.framebuffer {
+            framebuffer.lock().reset();
+        }
     }
 
     /// The tags that the guest sent since the machine was built.
@@ -185,6 +204,17 @@ impl Property {
                 .map_or(0, |bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
         };
         let (id, value) = (word(0), word(1));
+        // The framebuffer tags, all but VCHIQ_INIT in the same group.
+        if tag >> 16 == 4 && tag != 0x0004_8010 {
+            return match &self.framebuffer {
+                Some(framebuffer) => framebuffer.lock().answer(tag, request),
+                // No display: unanswered, `bcm2708_fb` would take what its
+                // buffer held as the count, and draw through buffers that
+                // were never allocated.
+                None if tag == 0x0004_0013 => Some(words(&[0])),
+                None => None,
+            };
+        }
         Some(match tag {
             // Firmware revision, variant ("start") and hash.
             0x0000_0001 => words(&[self.board.firmware_revision]),
@@ -334,11 +364,6 @@ impl Property {
             // The xHCI reset and the reboot notifications are accepted.
             0x0003_0058 => request.get(..4).unwrap_or_default().to_vec(),
             0x0003_0048 => Vec::new(),
-            // The number of displays: none until the framebuffer comes
-            // (RC4). Unanswered, `bcm2708_fb` takes what its buffer held
-            // as the count, and draws through buffers that were never
-            // allocated.
-            0x0004_0013 => words(&[0]),
             // VCHIQ_INIT: the slot address stays in the answer, which the
             // driver reads as a failure.
             0x0004_8010 => request.get(..4).unwrap_or_default().to_vec(),
@@ -498,6 +523,51 @@ mod tests {
         let mut bytes = buffer(0x0003_0041, 8, &[130]);
         property.process(&mut bytes);
         assert_eq!(read(&bytes, 6), 0);
+    }
+
+    #[test]
+    fn the_framebuffer_tags_go_to_the_framebuffer_as_bcm2708_fb_sends_them() {
+        use vm_memory::GuestAddress;
+        let memory =
+            crate::GuestMemory::from_ranges(&[(GuestAddress(0x3c00_0000), 0x0400_0000)]).unwrap();
+        let framebuffer = Arc::new(Mutex::new(Framebuffer::new(
+            memory,
+            0x3fff_ffff,
+            0xc000_0000,
+            (0x3c00_0000, 0x0400_0000),
+            (1024, 768),
+        )));
+        let mut property = Property::with_framebuffer(board(), framebuffer.clone());
+        let mut bytes = buffer(0x0004_0013, 4, &[]);
+        property.process(&mut bytes);
+        assert_eq!(read(&bytes, 5), 1);
+        // The list of `bcm2708_fb_set_par` with a buffer of its own.
+        let base = 0xc100_0000u32;
+        let mut words = vec![
+            0, 0, 0x0004_8003, 8, 8, 1024, 768, 0x0004_8004, 8, 8, 1024, 768, 0x0004_8005, 4,
+            4, 16, 0x0004_8009, 8, 8, 0, 0, 0x0004_0001, 8, 8, base, 1024 * 768 * 2,
+            0x0004_8008, 4, 4, 2048, 0,
+        ];
+        words[0] = 4 * words.len() as u32;
+        let mut bytes = super::words(&words);
+        assert!(property.process(&mut bytes));
+        for tag_code in [4, 9, 14, 18, 23, 28] {
+            assert_eq!(read(&bytes, tag_code) & PROCESSED, PROCESSED, "word {tag_code}");
+        }
+        assert_eq!(read(&bytes, 24), base);
+        assert_eq!(read(&bytes, 29), 2048);
+        assert_eq!(framebuffer.lock().base(), Some(base));
+        // A reset of the channel forgets the buffer.
+        property.reset();
+        assert_eq!(framebuffer.lock().base(), None);
+        // Without a display: no display, and the other tags unprocessed.
+        let mut property = Property::new(board());
+        let mut bytes = buffer(0x0004_0013, 4, &[7]);
+        property.process(&mut bytes);
+        assert_eq!(read(&bytes, 5), 0);
+        let mut bytes = buffer(0x0004_0003, 8, &[]);
+        property.process(&mut bytes);
+        assert_eq!(read(&bytes, 4), 0);
     }
 
     #[test]

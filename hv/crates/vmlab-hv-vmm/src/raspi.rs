@@ -2,7 +2,9 @@
 //! DESIGN.md`, RG1). The first board is the Pi 4B of group B2: a BCM2711
 //! with four Cortex-A72 cores, its GIC-400, its PL011, the aux block with
 //! the mini UART, the system timer, the VideoCore mailbox, the power
-//! manager, the RNG200, and the register files of tier T2 (RD2). Every
+//! manager, the RNG200, the framebuffer of the firmware with the memory
+//! copies of the DMA engine that its console uses (RD7, card RC4), and the
+//! register files of tier T2 (RD2). Every
 //! other address of the peripheral range reads 0 and ignores a write (tier
 //! T3); the first access to each page of it is logged.
 //!
@@ -32,6 +34,8 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use vmlab_hv_devices::bcm2835::{
     aux::{self, Aux},
+    dma::{self, Dma},
+    framebuffer::{self, Framebuffer},
     mailbox::{self, Mailbox},
     pm::{self, Action, PowerManager},
     property::{self, BoardInfo, Property},
@@ -43,7 +47,9 @@ use vmlab_hv_devices::gic::{self, Gic};
 use vmlab_hv_devices::pl011::{self, Pl011};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
 use vmlab_hv_devices::{BusDevice, IrqLine, Resettable};
-use vmlab_hv_proto::machine::{Accel, Arch, Boot, Machine, MachineDescription, RaspiBoard};
+use vmlab_hv_proto::machine::{
+    Accel, Arch, Boot, DisplayDevice, Machine, MachineDescription, PciAddress, RaspiBoard,
+};
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::sysreg::CpuModel;
 use vmlab_hv_tcg_aarch64::timer::Clock;
@@ -89,6 +95,13 @@ pub mod map {
     pub const MAILBOX_SPI: u32 = 33;
     pub const AUX_SPI: u32 = 93;
     pub const UART0_SPI: u32 = 121;
+    /// The interrupts of the DMA channels 0 to 10: 80 to 87 for channels 0
+    /// to 7, then two channels on each of 87 and 88 (the tree's
+    /// `interrupts` of `dma-controller@7e007000`).
+    pub const DMA_SPIS: [u32; 11] = [80, 81, 82, 83, 84, 85, 86, 87, 87, 88, 88];
+    /// The alias of RAM in the bus addresses that the firmware answers with:
+    /// the uncached alias of the ARM's view (`dma-ranges` of `/soc`).
+    pub const BUS_RAM_ALIAS: u32 = 0xc000_0000;
     /// The GIC-400 of the BCM2711 has 192 SPIs: `GICD_TYPER` of QEMU's
     /// `raspi4b` says 224 interrupt IDs (a finding of the boot lockstep).
     pub const SPIS: usize = 192;
@@ -110,7 +123,7 @@ pub mod map {
 /// size. The rest of the peripheral range is tier T3.
 pub const DEVICES: &[(u64, u64)] = &[
     (map::SYSTEM_TIMER, systimer::SIZE),
-    (map::DMA, 0x1000),
+    (map::DMA, dma::SIZE),
     (map::MAILBOX, mailbox::SIZE),
     (map::PM, pm::SIZE),
     (map::CPRMAN, 0x2000),
@@ -171,6 +184,7 @@ pub fn cpu_model() -> &'static CpuModel {
 pub struct Peripherals {
     systimer: Arc<Mutex<SystemTimer>>,
     mailbox: Arc<Mutex<Mailbox>>,
+    dma: Arc<Mutex<Dma>>,
     pm: Arc<Mutex<PowerManager>>,
     aux: Arc<Mutex<Aux>>,
     rng: Arc<Mutex<Rng200>>,
@@ -187,6 +201,7 @@ impl Peripherals {
         let device = |e: vmlab_hv_devices::DeviceError| e.to_string();
         self.systimer.lock().reset().map_err(device)?;
         self.mailbox.lock().reset().map_err(device)?;
+        self.dma.lock().reset().map_err(device)?;
         self.pm.lock().reset().map_err(device)?;
         self.aux.lock().reset().map_err(device)?;
         self.rng.lock().reset().map_err(device)?;
@@ -267,7 +282,6 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         (!desc.disks.is_empty(), "disks"),
         (!desc.nics.is_empty(), "nics"),
         (!desc.shares.is_empty(), "shares"),
-        (desc.display.is_some(), "display"),
         (desc.audio.is_some(), "audio"),
         (desc.tablet.is_some() || desc.usb.is_some(), "usb"),
         (desc.usb_keyboard, "usb_keyboard"),
@@ -286,6 +300,25 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         return Err(invalid(format!(
             "`{name}` is not a part of the Pi 4B machine yet"
         )));
+    }
+    // The display is the framebuffer of the firmware (RD7).
+    if let Some(display) = &desc.display
+        && (display.device != DisplayDevice::Bcm2835Fb
+            || display.gpu.is_some()
+            || display.render_node.is_some()
+            || display.rom.is_some()
+            || display.vram_bytes != vmlab_hv_proto::machine::default_gpu_vram_bytes()
+            || display.pci
+                != (PciAddress {
+                    bus: 0,
+                    device: 0,
+                    function: 0,
+                }))
+    {
+        return Err(invalid(
+            "the display of a raspi machine is `bcm2835-fb` at pci 00:00.0, with no ROM and \
+             no GPU acceleration",
+        ));
     }
     // com1 is the PL011, the console; com2 the mini UART, the agent's port.
     let mut seen = BTreeSet::new();
@@ -456,6 +489,20 @@ fn board_info(desc: &MachineDescription) -> BoardInfo {
     }
 }
 
+/// The interrupt line of each DMA channel: two channels on one SPI share
+/// one line, so that the engine raises it while either interrupts.
+fn dma_lines(spi: impl Fn(u32) -> Arc<dyn IrqLine>) -> Vec<Arc<dyn IrqLine>> {
+    let mut lines: Vec<(u32, Arc<dyn IrqLine>)> = Vec::new();
+    for number in map::DMA_SPIS {
+        let line = match lines.iter().find(|(known, _)| *known == number) {
+            Some((_, line)) => line.clone(),
+            None => spi(number),
+        };
+        lines.push((number, line));
+    }
+    lines.into_iter().map(|(_, line)| line).collect()
+}
+
 /// Build the machine without its vCPU threads.
 pub fn assemble(
     desc: &MachineDescription,
@@ -554,13 +601,36 @@ pub fn assemble(
     let systimer = Arc::new(Mutex::new(SystemTimer::new(clock.clone(), timer_lines)));
     on_bus(map::SYSTEM_TIMER, systimer::SIZE, systimer.clone())?;
 
+    // The framebuffer, on a machine with a display: the scan-out of the
+    // frame protocol reads it.
+    let board = board_info(desc);
+    let framebuffer = desc.display.as_ref().map(|_| {
+        Arc::new(Mutex::new(Framebuffer::new(
+            ram.device_mem.clone(),
+            map::BUS_RAM_MASK,
+            map::BUS_RAM_ALIAS,
+            board.vc_memory,
+            framebuffer::DEFAULT_SIZE,
+        )))
+    });
+    let property = match &framebuffer {
+        Some(framebuffer) => Property::with_framebuffer(board, framebuffer.clone()),
+        None => Property::new(board),
+    };
     let mailbox = Arc::new(Mutex::new(Mailbox::new(
         ram.device_mem.clone(),
         map::BUS_RAM_MASK,
         spi(map::MAILBOX_SPI),
-        Property::new(board_info(desc)),
+        property,
     )));
     on_bus(map::MAILBOX, mailbox::SIZE, mailbox.clone())?;
+
+    let dma = Arc::new(Mutex::new(Dma::new(
+        ram.device_mem.clone(),
+        map::BUS_RAM_MASK,
+        dma_lines(spi),
+    )));
+    on_bus(map::DMA, dma::SIZE, dma.clone())?;
 
     let pm = Arc::new(Mutex::new(PowerManager::new(clock.clone())));
     on_bus(map::PM, pm::SIZE, pm.clone())?;
@@ -572,7 +642,6 @@ pub fn assemble(
     for (base, size, kind, reset) in [
         (map::CPRMAN, 0x2000, Kind::Cprman, regfile::CPRMAN_RESET),
         (map::GPIO, 0x100, Kind::Gpio, regfile::GPIO_RESET),
-        (map::DMA, 0x1000, Kind::Dma, &[][..]),
         (map::MMCNR, 0x100, Kind::SdhciNoCard, &[][..]),
         (map::AVS, 0xf00, Kind::Avs, &[][..]),
         (map::ARM_LOCAL, 0x100, Kind::Plain, &[][..]),
@@ -589,6 +658,7 @@ pub fn assemble(
         Arc::new(Mutex::new(PciRoot::virt(0))),
         ((0, 0), (0, 0)),
     );
+    *shared.vga.lock() = framebuffer.map(crate::display::Video::Raspi);
     shared.set_reset_description(desc.clone());
     shared.set_snapshot_registry(Arc::new(SnapshotRegistry {
         digest: crate::builder::machine_digest(desc),
@@ -647,6 +717,7 @@ pub fn assemble(
         raspi: Some(Peripherals {
             systimer,
             mailbox,
+            dma,
             pm,
             aux,
             rng,

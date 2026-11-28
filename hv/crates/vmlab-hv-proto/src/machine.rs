@@ -580,6 +580,10 @@ pub enum DisplayDevice {
     /// virtio-gpu without VGA (QEMU's `virtio-gpu-pci`): the display of the
     /// aarch64 `virt` machine, which decodes no legacy VGA. 2D only.
     VirtioGpu,
+    /// The framebuffer that the VideoCore firmware gives through the
+    /// mailbox: the display of the Raspberry Pi machines (phase raspi RD7).
+    /// It is not a PCI function: its `pci` is 00:00.0 and unused.
+    Bcm2835Fb,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
