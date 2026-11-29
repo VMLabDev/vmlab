@@ -855,6 +855,7 @@ mod tests {
             input: None,
             tsc: None,
             accel: None,
+            board: None,
             created: chrono::Utc::now(),
             origin: None,
             registry: None,

@@ -1657,6 +1657,7 @@ mod tests {
             input: None,
             tsc: None,
             accel: None,
+            board: None,
             created: "2026-06-12T00:00:00Z".parse().unwrap(),
             origin: None,
             registry: None,

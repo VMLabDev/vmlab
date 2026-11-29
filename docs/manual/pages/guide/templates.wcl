@@ -172,11 +172,12 @@ page guide_templates {
     dedent      = true
   }
 
-  p "The source is exactly one of four forms:"
+  p "The source is exactly one of five forms:"
 
   list {
     li "`iso` — an installer ISO, by local path or by URL with a required `sha256`. A URL is downloaded into the artefact cache and verified before use."
     li "`qcow2` — an existing disk image, by path or URL and hash, imported as the base."
+    li "`image` — a published raw disk image, `.img` or `.img.xz`, by path or URL and hash, imported as the base. It is how a Raspberry Pi template starts; see below."
     li "`template` — another template in the store, named by `from`. A **layered build** starts from that template's disk and its recorded hardware, runs more provisioning, and seals a new template."
     li "`scratch` — a blank disk of the declared `disk` size. The attached media and the provision script do everything."
   }
@@ -190,6 +191,49 @@ page guide_templates {
     wait for the guest to shut down, verify the agent's handshake, then move
     the disk and its metadata into the store under the new version. Build
     output streams to your terminal as it happens.
+  DOC
+
+  h3 "Raspberry Pi templates"
+
+  p <<DOC
+    A template that names a `board` builds the SD card of a Raspberry Pi
+    machine, which vmlab-hv runs on its emulator. Its source is the image
+    the vendor publishes, unchanged: a board has no CD drive, so the agent
+    cannot come from the bootstrap ISO. Instead the build uses the route
+    Raspberry Pi Imager and Ubuntu use, files on the image's FAT boot
+    partition that its cloud-init reads at the first boot. It copies the
+    `aarch64` agent and the bootstrap's `install.sh` to `vmlab/` on that
+    partition and appends to `user-data` one `runcmd` entry that runs the
+    script and `users: [default]`, which gives Raspberry Pi OS its locked
+    `pi` user and so lets its boot past the first-user dialog; the rest of
+    the image's `user-data`, `meta-data` and `network-config` stay as they
+    were. The first boot resizes the card, cloud-init installs
+    and starts the agent on the board's UART, and the build verifies the
+    handshake as for any other source, with a longer wait because the boot
+    is emulated. Clones carry the board and inherit the agent.
+  DOC
+
+  code wcl { source = <<'SRC'
+template "raspios-lite" {
+  arch    = "aarch64"
+  version = "2026.10"
+  board   = "pi4b"
+  profile = "raspios"
+
+  source "image" {
+    url    = "https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-10-06/2026-10-06-raspios-trixie-arm64-lite.img.xz"
+    sha256 = "483db18a48da399b5b7022ffae9a07bc6d99daab30e593aedac09b69ff422843"
+  }
+}
+SRC
+  }
+
+  p <<DOC
+    The build needs `xz` and mtools on the host. The `raspios` and
+    `ubuntu-raspi` profiles put the agent on the board's UART; see
+    [Guest OS profiles](guide_profiles). A lab VM on the template is a plain
+    `vm` block; `board` is inherited, and the rules a board machine follows
+    are in [vm and its children](ref_vm).
   DOC
 
   h3 "Watching a running build"

@@ -1,0 +1,19 @@
+// The Raspberry Pi template of the end-to-end run (phase raspi RC8): the
+// published Raspberry Pi OS Lite image as the SD card of a Pi 4B, with the
+// vmlab agent written to its boot partition as cloud-init first-boot files,
+// and nothing else. The image is the one `hv/scripts/raspi-images.sh` pins.
+
+import <vmlab.wcl>
+
+template "e2e-raspios" {
+  arch    = "aarch64"
+  version = "1.0"
+  board   = "pi4b"
+  profile = "raspios"
+  memory  = 2GiB
+
+  source "image" {
+    url    = "https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-10-06/2026-10-06-raspios-trixie-arm64-lite.img.xz"
+    sha256 = "483db18a48da399b5b7022ffae9a07bc6d99daab30e593aedac09b69ff422843"
+  }
+}
