@@ -4443,6 +4443,7 @@ dependencies = [
  "vmlab-hv-proto",
  "vmlab-hv-tcg",
  "vmlab-hv-tcg-aarch64",
+ "vmlab-hv-tcg-rv64",
  "vmlab-hv-tests",
  "vmm-sys-util",
  "zerocopy",

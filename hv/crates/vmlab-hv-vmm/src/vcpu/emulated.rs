@@ -1,6 +1,7 @@
 //! The emulator backend of a vCPU (DESIGN.md of phase 3d, F1): the aarch64
 //! core of `vmlab-hv-tcg-aarch64` behind the same loop as KVM. A machine
-//! that is described with `accel: tcg` runs its vCPUs on it.
+//! that is described with `accel: tcg` runs its vCPUs on it. The riscv64
+//! core is the second, in [`riscv64`] (phase 3b, card C6).
 //!
 //! The core runs on a [`GuestBus`], so a load or a store of a device
 //! register is a bus access inside the instruction and no exit. The exits
@@ -13,6 +14,8 @@
 //! instructions, so an interrupt waits for the end of a slice at most. The
 //! outputs of its generic timer go to the lines of [`TimerLines`], which the
 //! machine wires to the controller.
+
+pub mod riscv64;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

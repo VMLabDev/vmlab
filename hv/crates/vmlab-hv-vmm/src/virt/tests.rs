@@ -754,7 +754,7 @@ fn cpu_state(
     use crate::vcpu::VcpuBackend;
     match vcpu.lock().state().unwrap() {
         crate::vcpu::VcpuState::Aarch64(state) => *state,
-        crate::vcpu::VcpuState::X86 { .. } => unreachable!(),
+        crate::vcpu::VcpuState::X86 { .. } | crate::vcpu::VcpuState::Riscv64(_) => unreachable!(),
     }
 }
 
