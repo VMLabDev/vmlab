@@ -787,6 +787,9 @@ impl Side {
     /// - The page of the first byte decides. An access that crosses from
     ///   Normal memory into Device memory does not fault.
     ///
+    /// - E0PD (N15 of phase-aarch64-v8x) comes before it for an access of
+    ///   EL0 (`user`), as on QEMU's `max` (the lockstep of card Y6).
+    ///
     /// `false` where another fault comes first: the access itself reports
     /// that one.
     /// `device`: the alignment in bytes that Device memory asks of the
@@ -798,10 +801,14 @@ impl Side {
         va: u64,
         kind: Kind,
         device: u8,
+        user: bool,
     ) -> bool {
         let controls = *self.mmu.controls();
         if !controls.enabled || controls.strict_alignment {
             return true;
+        }
+        if user && controls.e0pd_faults(controls.untagged(va, false)) {
+            return false;
         }
         va & (u64::from(device.max(1)) - 1) != 0
             && self
@@ -2289,7 +2296,8 @@ fn device_faults<M: Memory>(
     kind: Kind,
 ) -> Result<(), Failed> {
     let mask = aux & DEVICE_MASK;
-    if va & u64::from(mask) == 0 || !side.unaligned_faults(memory, va, kind, mask + 1) {
+    let user = side.user || aux & UNPRIVILEGED != 0;
+    if va & u64::from(mask) == 0 || !side.unaligned_faults(memory, va, kind, mask + 1, user) {
         return Ok(());
     }
     let fault = Fault::Abort(mmu::Fault::ALIGNMENT, va);
@@ -2554,14 +2562,15 @@ impl Compiled {
             write,
             always,
             device,
-            ..
+            unprivileged,
         } = leave.class
         else {
             return Err((exit, Failed::Guard));
         };
         let address = leave.address.map_or(0, |slot| frame[usize::from(slot)]);
         let kind = if write { Kind::Write } else { Kind::Read };
-        if always || side.unaligned_faults(memory, address, kind, device) {
+        let user = side.user || unprivileged;
+        if always || side.unaligned_faults(memory, address, kind, device, user) {
             let fault = Fault::Abort(mmu::Fault::ALIGNMENT, address);
             return Err((exit, Failed::Access(fault, write)));
         }
