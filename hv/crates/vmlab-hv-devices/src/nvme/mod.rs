@@ -1,0 +1,1560 @@
+//! An NVM Express controller as a PCI function: the standard part of N12 of
+//! the asahi design (card Z10), on a [`DiskImage`].
+//!
+//! Sources: the NVM Express Base Specification 1.4 (the registers of section
+//! 3, the queues of section 4, the admin commands of section 5, the NVM
+//! command set of section 6), the PCI Local Bus Specification 3.0 and the
+//! PCI Express Base Specification 4.0 for the configuration space and MSI-X.
+//! QEMU's `nvme` device on the aarch64 `virt` machine is the oracle as a
+//! running program, through qtest (`docs/hwref/virt-nvme-oracle.json`,
+//! recorded by `scripts/virt-nvme-oracle.py`): the identity, the
+//! configuration space, the register values, the status codes and the
+//! identify data are what it presents, except where `tests.rs` names a
+//! difference and its reason. No QEMU source was read.
+//!
+//! One namespace (NSID 1) of 512-byte blocks covers the image. The
+//! controller has 64 I/O queue pairs, 65 MSI-X vectors and INTx. A doorbell
+//! write runs the commands it makes visible before it returns, so a saved
+//! state never holds a command in flight. The only commands that stay
+//! outstanding are asynchronous event requests, and the controller has no
+//! event to complete them with.
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+use vm_memory::{Bytes, GuestAddress};
+use vmlab_disk::DiskImage;
+
+use crate::{
+    BarInfo, BarKind, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, PciDevice,
+    PciSnapshot, Resettable, Snapshot,
+};
+
+/// CAP: MQES 2047, CQR, TO 7.5 s, the NVM and the I/O command sets, MPSMAX
+/// 64 KiB.
+const CAP: u64 = 0x0040_0820_0f01_07ff;
+const VS: u32 = 0x0001_0400;
+const BAR_SIZE: u64 = 0x4000;
+const VECTORS: usize = 65;
+const MSIX_TABLE: u64 = 0x2000;
+const MSIX_PBA: u64 = 0x3000;
+/// I/O queue pairs, and so the highest I/O queue identifier.
+const IO_QUEUES: usize = 64;
+const MAX_ENTRIES: u32 = (CAP & 0xffff) as u32 + 1;
+const BLOCK: u64 = 512;
+/// MDTS 7: 2^7 pages of the minimum page size, 4 KiB.
+const MDTS_BYTES: u64 = 4096 << 7;
+/// NN: namespaces 2 to 256 are inactive.
+const NAMESPACES: u32 = 256;
+/// AERL 3: four outstanding asynchronous event requests.
+const AER_LIMIT: u32 = 4;
+const SERIAL_BYTES: usize = 20;
+/// ONCS: dataset management and write zeroes.
+const ONCS: u16 = 0x000c;
+/// Composite temperature in kelvin, and its default thresholds.
+const TEMPERATURE: u16 = 0x143;
+const WCTEMP: u16 = 0x157;
+const CCTEMP: u16 = 0x175;
+
+const CAP_MSIX: usize = 0x40;
+const CAP_PM: usize = 0x60;
+const CAP_PCIE: usize = 0x80;
+
+/// The status field of a completion: Do Not Retry in bit 14, the status
+/// code type in bits 8 to 10, the status code in bits 0 to 7.
+mod status {
+    const DNR: u16 = 1 << 14;
+    pub const SUCCESS: u16 = 0;
+    pub const INVALID_OPCODE: u16 = DNR | 0x01;
+    pub const INVALID_FIELD: u16 = DNR | 0x02;
+    pub const DATA_TRANSFER: u16 = 0x04;
+    pub const INTERNAL: u16 = 0x06;
+    pub const INVALID_NAMESPACE: u16 = DNR | 0x0b;
+    pub const INVALID_PRP_OFFSET: u16 = DNR | 0x13;
+    pub const WRITE_PROTECTED: u16 = DNR | 0x20;
+    pub const LBA_RANGE: u16 = DNR | 0x80;
+    pub const INVALID_CQ: u16 = DNR | 0x100;
+    pub const INVALID_QID: u16 = DNR | 0x101;
+    pub const INVALID_QSIZE: u16 = DNR | 0x102;
+    pub const AER_LIMIT: u16 = 0x105;
+    pub const INVALID_VECTOR: u16 = DNR | 0x108;
+    pub const INVALID_DELETION: u16 = 0x10c;
+}
+
+fn le16(bytes: &[u8]) -> u16 {
+    u16::from_le_bytes(bytes[..2].try_into().unwrap())
+}
+fn le32(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(bytes[..4].try_into().unwrap())
+}
+fn le64(bytes: &[u8]) -> u64 {
+    u64::from_le_bytes(bytes[..8].try_into().unwrap())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Sq {
+    base: u64,
+    size: u32,
+    head: u32,
+    tail: u32,
+    cqid: u16,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Cq {
+    base: u64,
+    size: u32,
+    head: u32,
+    tail: u32,
+    phase: bool,
+    interrupts: bool,
+    vector: u16,
+}
+
+impl Cq {
+    fn pending(&self) -> bool {
+        self.head != self.tail
+    }
+}
+
+/// The features a Set Features command changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Features {
+    arbitration: u32,
+    temperature_over: u16,
+    temperature_under: u16,
+    error_recovery: u32,
+    write_cache: bool,
+    coalescing: u32,
+    write_atomicity: u32,
+    async_events: u32,
+}
+
+impl Default for Features {
+    fn default() -> Self {
+        Self {
+            arbitration: 7,
+            temperature_over: WCTEMP,
+            temperature_under: 0,
+            error_recovery: 0,
+            write_cache: true,
+            coalescing: 0,
+            write_atomicity: 0,
+            async_events: 0,
+        }
+    }
+}
+
+/// What the SMART log counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Counters {
+    blocks_read: u64,
+    blocks_written: u64,
+    reads: u64,
+    writes: u64,
+}
+
+/// One submission queue entry.
+struct Command {
+    opcode: u8,
+    cid: u16,
+    nsid: u32,
+    prp1: u64,
+    prp2: u64,
+    cdw: [u32; 6],
+}
+
+impl Command {
+    fn parse(bytes: &[u8; 64]) -> Self {
+        Self {
+            opcode: bytes[0],
+            cid: le16(&bytes[2..]),
+            nsid: le32(&bytes[4..]),
+            prp1: le64(&bytes[24..]),
+            prp2: le64(&bytes[32..]),
+            cdw: std::array::from_fn(|i| le32(&bytes[40 + 4 * i..])),
+        }
+    }
+}
+
+/// How a command ended: the result in DW0, or a status, or nothing yet.
+enum Outcome {
+    Done(u32, u16),
+    /// An asynchronous event request the controller holds.
+    Held,
+}
+
+fn done(status: u16) -> Outcome {
+    Outcome::Done(0, status)
+}
+
+/// An NVMe controller with one namespace on a disk image.
+pub struct Nvme {
+    id: String,
+    memory: GuestMemory,
+    irq: Arc<dyn IrqLine>,
+    msi: Arc<dyn MsiSink>,
+    disk: Box<dyn DiskImage>,
+    serial: [u8; SERIAL_BYTES],
+    config: [u8; 256],
+    intms: u32,
+    cc: u32,
+    csts: u32,
+    aqa: u32,
+    asq: u64,
+    acq: u64,
+    sqs: [Option<Sq>; IO_QUEUES + 1],
+    cqs: [Option<Cq>; IO_QUEUES + 1],
+    /// Address low, address high, data and vector control of each vector.
+    table: [[u32; 4]; VECTORS],
+    pending: [bool; VECTORS],
+    features: Features,
+    counters: Counters,
+    events: u32,
+    /// The INTx level last driven, before the disable bit.
+    intx: bool,
+}
+
+fn power_on_config() -> [u8; 256] {
+    let mut c = [0; 256];
+    c[..4].copy_from_slice(&0x0010_1b36u32.to_le_bytes());
+    c[6] = 0x10;
+    c[8..12].copy_from_slice(&0x0108_0202u32.to_le_bytes());
+    c[0x2c..0x30].copy_from_slice(&0x1100_1af4u32.to_le_bytes());
+    c[0x34] = CAP_MSIX as u8;
+    c[0x3d] = 1;
+    // MSI-X: 65 vectors, the table and the PBA in BAR0.
+    c[CAP_MSIX..CAP_MSIX + 4].copy_from_slice(&[0x11, CAP_PCIE as u8, VECTORS as u8 - 1, 0]);
+    c[CAP_MSIX + 4..CAP_MSIX + 8].copy_from_slice(&(MSIX_TABLE as u32).to_le_bytes());
+    c[CAP_MSIX + 8..CAP_MSIX + 12].copy_from_slice(&(MSIX_PBA as u32).to_le_bytes());
+    // Power management, version 3, with No_Soft_Reset.
+    c[CAP_PM..CAP_PM + 4].copy_from_slice(&[0x01, 0, 0x03, 0]);
+    c[CAP_PM + 4] = 0x08;
+    // PCI Express, version 2, a root complex integrated endpoint.
+    c[CAP_PCIE..CAP_PCIE + 4].copy_from_slice(&[0x10, CAP_PM as u8, 0x92, 0]);
+    c[CAP_PCIE + 4..CAP_PCIE + 8].copy_from_slice(&0x1000_8020u32.to_le_bytes());
+    c[CAP_PCIE + 0x0c..CAP_PCIE + 0x10].copy_from_slice(&0x0000_0411u32.to_le_bytes());
+    c[CAP_PCIE + 0x12] = 0x11;
+    c[CAP_PCIE + 0x24..CAP_PCIE + 0x28].copy_from_slice(&0x0030_0000u32.to_le_bytes());
+    c
+}
+
+fn ascii(field: &mut [u8], text: &[u8]) {
+    field.fill(b' ');
+    field[..text.len()].copy_from_slice(text);
+}
+
+impl Nvme {
+    /// A controller whose namespace is `disk`. `serial` is the serial
+    /// number it reports (at most 20 bytes, printable ASCII), `irq` INTA
+    /// as the machine routes it, and `msi` where MSI-X messages go.
+    pub fn new(
+        id: impl Into<String>,
+        memory: GuestMemory,
+        irq: Arc<dyn IrqLine>,
+        msi: Arc<dyn MsiSink>,
+        disk: Box<dyn DiskImage>,
+        serial: &str,
+    ) -> Result<Self, DeviceError> {
+        let bytes = serial.as_bytes();
+        if bytes.is_empty()
+            || bytes.len() > SERIAL_BYTES
+            || !bytes.iter().all(|b| (0x20..0x7f).contains(b))
+        {
+            return Err(DeviceError::State(format!(
+                "NVMe serial `{serial}`: 1 to 20 printable ASCII bytes"
+            )));
+        }
+        if disk.size() < BLOCK {
+            return Err(DeviceError::State("an NVMe namespace needs a block".into()));
+        }
+        let mut field = [b' '; SERIAL_BYTES];
+        field[..bytes.len()].copy_from_slice(bytes);
+        let mut nvme = Self {
+            id: id.into(),
+            memory,
+            irq,
+            msi,
+            disk,
+            serial: field,
+            config: power_on_config(),
+            intms: 0,
+            cc: 0,
+            csts: 0,
+            aqa: 0,
+            asq: 0,
+            acq: 0,
+            sqs: [None; IO_QUEUES + 1],
+            cqs: [None; IO_QUEUES + 1],
+            table: [[0, 0, 0, 1]; VECTORS],
+            pending: [false; VECTORS],
+            features: Features::default(),
+            counters: Counters::default(),
+            events: 0,
+            intx: false,
+        };
+        nvme.power_on();
+        Ok(nvme)
+    }
+
+    fn power_on(&mut self) {
+        self.config = power_on_config();
+        self.aqa = 0;
+        self.asq = 0;
+        self.acq = 0;
+        self.table = [[0, 0, 0, 1]; VECTORS];
+        self.pending = [false; VECTORS];
+        self.features = Features::default();
+        self.controller_reset();
+    }
+
+    /// CC.EN cleared: the queues, the held commands, INTMS, CC and CSTS go.
+    /// AQA, ASQ and ACQ stay, and so do the features.
+    fn controller_reset(&mut self) {
+        self.sqs = [None; IO_QUEUES + 1];
+        self.cqs = [None; IO_QUEUES + 1];
+        self.events = 0;
+        self.intms = 0;
+        self.cc = 0;
+        self.csts = 0;
+        self.update_interrupts();
+    }
+
+    fn blocks(&self) -> u64 {
+        self.disk.size() / BLOCK
+    }
+
+    fn page_size(&self) -> u64 {
+        4096 << ((self.cc >> 7) & 0xf)
+    }
+
+    fn msix_control(&self) -> u16 {
+        le16(&self.config[CAP_MSIX + 2..])
+    }
+    fn msix_enabled(&self) -> bool {
+        self.msix_control() & 0x8000 != 0
+    }
+
+    // ---- interrupts ------------------------------------------------------
+
+    /// Recompute INTx: a completion queue with interrupts on, entries the
+    /// host has not consumed, and its vector clear in INTMS.
+    fn update_interrupts(&mut self) {
+        let level = !self.msix_enabled()
+            && self.cqs.iter().flatten().any(|cq| {
+                cq.interrupts
+                    && cq.pending()
+                    && (cq.vector >= 32 || self.intms & (1 << cq.vector) == 0)
+            });
+        self.intx = level;
+        self.config[6] = 0x10 | if level { 0x08 } else { 0 };
+        self.irq.set_level(level && self.config[5] & 0x04 == 0);
+    }
+
+    /// A completion queue with interrupts on received an entry.
+    fn notify(&mut self, vector: u16) {
+        if !self.msix_enabled() {
+            self.update_interrupts();
+            return;
+        }
+        let vector = usize::from(vector);
+        if vector >= VECTORS {
+            return;
+        }
+        self.pending[vector] = true;
+        self.deliver(vector);
+    }
+
+    fn deliver(&mut self, vector: usize) {
+        let masked = self.msix_control() & 0x4000 != 0 || self.table[vector][3] & 1 != 0;
+        if !self.pending[vector] || !self.msix_enabled() || masked {
+            return;
+        }
+        self.pending[vector] = false;
+        let entry = self.table[vector];
+        self.msi.signal(MsiMessage {
+            address: u64::from(entry[0]) | u64::from(entry[1]) << 32,
+            data: entry[2],
+        });
+    }
+
+    fn deliver_all(&mut self) {
+        for vector in 0..VECTORS {
+            self.deliver(vector);
+        }
+    }
+
+    // ---- DMA -----------------------------------------------------------
+
+    fn dma_read(&self, address: u64, bytes: &mut [u8]) -> Result<(), u16> {
+        self.memory
+            .read_slice(bytes, GuestAddress(address))
+            .map_err(|_| status::DATA_TRANSFER)
+    }
+
+    fn dma_write(&self, address: u64, bytes: &[u8]) -> Result<(), u16> {
+        self.memory
+            .write_slice(bytes, GuestAddress(address))
+            .map_err(|_| status::DATA_TRANSFER)
+    }
+
+    /// The guest-memory segments that PRP1 and PRP2 name for `len` bytes
+    /// (section 4.3 of the base specification).
+    fn prps(&self, prp1: u64, prp2: u64, len: u64) -> Result<Vec<(u64, u64)>, u16> {
+        let page = self.page_size();
+        let first = len.min(page - prp1 % page);
+        let mut segments = vec![(prp1, first)];
+        let mut left = len - first;
+        if left == 0 {
+            return Ok(segments);
+        }
+        if left <= page {
+            if !prp2.is_multiple_of(page) {
+                return Err(status::INVALID_PRP_OFFSET);
+            }
+            segments.push((prp2, left));
+            return Ok(segments);
+        }
+        if !prp2.is_multiple_of(8) {
+            return Err(status::INVALID_PRP_OFFSET);
+        }
+        let mut list = prp2;
+        while left > 0 {
+            let mut entry = [0; 8];
+            self.dma_read(list, &mut entry)?;
+            let entry = u64::from_le_bytes(entry);
+            // The last entry of a list page points to the next list page
+            // while more than one page is left. The link names the start of
+            // a page, so each list page after the first gives at least one
+            // data page before its own link: a list that links to itself
+            // cannot hold the loop.
+            if (list + 8).is_multiple_of(page) && left > page {
+                if !entry.is_multiple_of(page) {
+                    return Err(status::INVALID_PRP_OFFSET);
+                }
+                list = entry;
+                continue;
+            }
+            if entry % page != 0 {
+                return Err(status::INVALID_PRP_OFFSET);
+            }
+            let take = left.min(page);
+            segments.push((entry, take));
+            left -= take;
+            list += 8;
+        }
+        Ok(segments)
+    }
+
+    fn write_data(&self, command: &Command, data: &[u8]) -> Result<(), u16> {
+        let mut offset = 0;
+        for (address, len) in self.prps(command.prp1, command.prp2, data.len() as u64)? {
+            let len = len as usize;
+            self.dma_write(address, &data[offset..offset + len])?;
+            offset += len;
+        }
+        Ok(())
+    }
+
+    fn read_data(&self, command: &Command, data: &mut [u8]) -> Result<(), u16> {
+        let mut offset = 0;
+        for (address, len) in self.prps(command.prp1, command.prp2, data.len() as u64)? {
+            let len = len as usize;
+            self.dma_read(address, &mut data[offset..offset + len])?;
+            offset += len;
+        }
+        Ok(())
+    }
+
+    // ---- registers -----------------------------------------------------
+
+    /// The controller registers from 0 to 0x40 as bytes.
+    fn register_bytes(&self) -> [u8; 0x40] {
+        let mut r = [0; 0x40];
+        r[0..8].copy_from_slice(&CAP.to_le_bytes());
+        r[8..12].copy_from_slice(&VS.to_le_bytes());
+        r[0x0c..0x10].copy_from_slice(&self.intms.to_le_bytes());
+        r[0x10..0x14].copy_from_slice(&self.intms.to_le_bytes());
+        r[0x14..0x18].copy_from_slice(&self.cc.to_le_bytes());
+        r[0x1c..0x20].copy_from_slice(&self.csts.to_le_bytes());
+        r[0x24..0x28].copy_from_slice(&self.aqa.to_le_bytes());
+        r[0x28..0x30].copy_from_slice(&self.asq.to_le_bytes());
+        r[0x30..0x38].copy_from_slice(&self.acq.to_le_bytes());
+        r
+    }
+
+    fn register_read(&self, offset: u64, data: &mut [u8]) {
+        data.fill(0);
+        let bytes = self.register_bytes();
+        for (i, byte) in data.iter_mut().enumerate() {
+            if let Some(value) = bytes.get(offset as usize + i) {
+                *byte = *value;
+            }
+        }
+    }
+
+    fn register_write(&mut self, offset: u64, data: &[u8]) {
+        if offset >= 0x1000 {
+            if data.len() >= 4 || offset.is_multiple_of(4) {
+                let mut value = [0; 4];
+                let len = data.len().min(4);
+                value[..len].copy_from_slice(&data[..len]);
+                self.doorbell(offset - 0x1000, u32::from_le_bytes(value));
+            }
+            return;
+        }
+        if data.len() == 8 && offset.is_multiple_of(8) {
+            self.register_write32(offset, le32(data));
+            self.register_write32(offset + 4, le32(&data[4..]));
+            return;
+        }
+        // A narrower write merges into its dword.
+        let base = offset & !3;
+        let mut dword = [0; 4];
+        self.register_read(base, &mut dword);
+        let start = (offset - base) as usize;
+        let len = data.len().min(4 - start);
+        dword[start..start + len].copy_from_slice(&data[..len]);
+        self.register_write32(base, u32::from_le_bytes(dword));
+    }
+
+    fn register_write32(&mut self, offset: u64, value: u32) {
+        match offset {
+            0x0c => {
+                self.intms |= value;
+                self.update_interrupts();
+            }
+            0x10 => {
+                self.intms &= !value;
+                self.update_interrupts();
+            }
+            0x14 => self.write_cc(value),
+            0x24 => self.aqa = value,
+            0x28 => self.asq = (self.asq & !0xffff_ffff) | u64::from(value),
+            0x2c => self.asq = (self.asq & 0xffff_ffff) | u64::from(value) << 32,
+            0x30 => self.acq = (self.acq & !0xffff_ffff) | u64::from(value),
+            0x34 => self.acq = (self.acq & 0xffff_ffff) | u64::from(value) << 32,
+            _ => {}
+        }
+    }
+
+    fn write_cc(&mut self, value: u32) {
+        let was = self.cc & 1 != 0;
+        let now = value & 1 != 0;
+        match (was, now) {
+            (true, false) => self.controller_reset(),
+            (false, true) => {
+                self.cc = value;
+                self.enable();
+            }
+            _ => self.cc = value,
+        }
+        if self.cc & 1 != 0 {
+            // A shutdown completes at once: no command is ever in flight.
+            self.csts = (self.csts & !0xc) | if self.cc & 0xc000 != 0 { 0x8 } else { 0 };
+        }
+    }
+
+    fn enable(&mut self) {
+        let sq_entries = (self.aqa & 0xfff) + 1;
+        let cq_entries = ((self.aqa >> 16) & 0xfff) + 1;
+        let mps = (self.cc >> 7) & 0xf;
+        let valid = self.asq != 0
+            && self.acq != 0
+            && self.asq & 0xfff == 0
+            && self.acq & 0xfff == 0
+            && sq_entries >= 2
+            && cq_entries >= 2
+            && u64::from(mps) <= (CAP >> 52) & 0xf;
+        if !valid {
+            self.csts = 0x2;
+            return;
+        }
+        self.sqs[0] = Some(Sq {
+            base: self.asq,
+            size: sq_entries,
+            head: 0,
+            tail: 0,
+            cqid: 0,
+        });
+        self.cqs[0] = Some(Cq {
+            base: self.acq,
+            size: cq_entries,
+            head: 0,
+            tail: 0,
+            phase: true,
+            interrupts: true,
+            vector: 0,
+        });
+        self.csts = 1;
+    }
+
+    // ---- queues --------------------------------------------------------
+
+    fn doorbell(&mut self, offset: u64, value: u32) {
+        if self.csts & 1 == 0 || self.csts & 2 != 0 || !offset.is_multiple_of(4) {
+            return;
+        }
+        let qid = (offset / 8) as usize;
+        if qid > IO_QUEUES {
+            return;
+        }
+        if offset.is_multiple_of(8) {
+            let Some(sq) = self.sqs[qid].as_mut() else {
+                return;
+            };
+            if value >= sq.size {
+                return;
+            }
+            sq.tail = value;
+            self.process(qid);
+        } else {
+            let Some(cq) = self.cqs[qid].as_mut() else {
+                return;
+            };
+            if value >= cq.size {
+                return;
+            }
+            cq.head = value;
+            self.update_interrupts();
+            // A full queue held its submission queues back.
+            for sqid in 0..=IO_QUEUES {
+                if self.sqs[sqid].is_some_and(|sq| usize::from(sq.cqid) == qid) {
+                    self.process(sqid);
+                }
+            }
+        }
+    }
+
+    /// Run the commands of submission queue `sqid` up to its tail, as many
+    /// as its completion queue has room for. The completions are posted
+    /// after the batch, each with the head the batch left, as QEMU's do.
+    fn process(&mut self, sqid: usize) {
+        loop {
+            let Some(sq) = self.sqs[sqid] else {
+                return;
+            };
+            let cqid = usize::from(sq.cqid);
+            let Some(cq) = self.cqs[cqid] else {
+                return;
+            };
+            let room = (cq.head + cq.size - cq.tail - 1) % cq.size;
+            let mut finished = Vec::new();
+            let mut head = sq.head;
+            while head != sq.tail && (finished.len() as u32) < room {
+                let mut entry = [0; 64];
+                if self
+                    .dma_read(sq.base + u64::from(head) * 64, &mut entry)
+                    .is_err()
+                {
+                    // The queue is unreadable: the controller fails.
+                    self.csts |= 0x2;
+                    return;
+                }
+                head = (head + 1) % sq.size;
+                if let Some(sq) = self.sqs[sqid].as_mut() {
+                    sq.head = head;
+                }
+                let command = Command::parse(&entry);
+                let outcome = if sqid == 0 {
+                    self.admin(&command)
+                } else {
+                    self.io(&command)
+                };
+                if let Outcome::Done(result, status) = outcome {
+                    finished.push((command.cid, result, status));
+                }
+                if self.csts & 1 == 0 || self.sqs[sqid].is_none() {
+                    break;
+                }
+            }
+            if finished.is_empty() {
+                return;
+            }
+            for (cid, result, status) in finished {
+                self.complete(cqid, sqid as u16, head, cid, result, status);
+            }
+            if self.csts & 1 == 0 {
+                return;
+            }
+        }
+    }
+
+    fn complete(&mut self, cqid: usize, sqid: u16, head: u32, cid: u16, result: u32, status: u16) {
+        let Some(cq) = self.cqs[cqid] else {
+            return;
+        };
+        let mut entry = [0; 16];
+        entry[0..4].copy_from_slice(&result.to_le_bytes());
+        entry[8..10].copy_from_slice(&(head as u16).to_le_bytes());
+        entry[10..12].copy_from_slice(&sqid.to_le_bytes());
+        entry[12..14].copy_from_slice(&cid.to_le_bytes());
+        entry[14..16].copy_from_slice(&(status << 1 | u16::from(cq.phase)).to_le_bytes());
+        if self
+            .dma_write(cq.base + u64::from(cq.tail) * 16, &entry)
+            .is_err()
+        {
+            self.csts |= 0x2;
+            return;
+        }
+        let tail = (cq.tail + 1) % cq.size;
+        if let Some(cq) = self.cqs[cqid].as_mut() {
+            cq.tail = tail;
+            if tail == 0 {
+                cq.phase = !cq.phase;
+            }
+        }
+        if cq.interrupts {
+            self.notify(cq.vector);
+        }
+    }
+
+    // ---- admin commands ------------------------------------------------
+
+    fn admin(&mut self, command: &Command) -> Outcome {
+        match command.opcode {
+            0x00 => self.delete_sq(command),
+            0x01 => self.create_sq(command),
+            0x02 => self.get_log(command),
+            0x04 => self.delete_cq(command),
+            0x05 => self.create_cq(command),
+            0x06 => self.identify(command),
+            0x08 => {
+                let sqid = (command.cdw[0] & 0xffff) as usize;
+                // DW0 bit 0: not aborted. Every command has completed by the
+                // time an abort runs.
+                if sqid > IO_QUEUES || self.sqs[sqid].is_none() {
+                    Outcome::Done(1, status::INVALID_FIELD)
+                } else {
+                    Outcome::Done(1, status::SUCCESS)
+                }
+            }
+            0x09 => self.set_features(command),
+            0x0a => self.get_features(command),
+            0x0c => {
+                if self.events < AER_LIMIT {
+                    self.events += 1;
+                    Outcome::Held
+                } else {
+                    done(status::AER_LIMIT)
+                }
+            }
+            _ => done(status::INVALID_OPCODE),
+        }
+    }
+
+    fn create_cq(&mut self, command: &Command) -> Outcome {
+        let qid = (command.cdw[0] & 0xffff) as usize;
+        let size = (command.cdw[0] >> 16) + 1;
+        let flags = command.cdw[1];
+        let vector = (flags >> 16) as u16;
+        if qid == 0 || qid > IO_QUEUES || self.cqs[qid].is_some() {
+            return done(status::INVALID_QID);
+        }
+        if !(2..=MAX_ENTRIES).contains(&size) {
+            return done(status::INVALID_QSIZE);
+        }
+        if usize::from(vector) >= VECTORS {
+            return done(status::INVALID_VECTOR);
+        }
+        if flags & 1 == 0 || command.prp1 == 0 || !command.prp1.is_multiple_of(self.page_size()) {
+            return done(status::INVALID_FIELD);
+        }
+        self.cqs[qid] = Some(Cq {
+            base: command.prp1,
+            size,
+            head: 0,
+            tail: 0,
+            phase: true,
+            interrupts: flags & 2 != 0,
+            vector,
+        });
+        done(status::SUCCESS)
+    }
+
+    fn create_sq(&mut self, command: &Command) -> Outcome {
+        let qid = (command.cdw[0] & 0xffff) as usize;
+        let size = (command.cdw[0] >> 16) + 1;
+        let flags = command.cdw[1];
+        let cqid = (flags >> 16) as usize;
+        if qid == 0 || qid > IO_QUEUES || self.sqs[qid].is_some() {
+            return done(status::INVALID_QID);
+        }
+        if cqid == 0 || cqid > IO_QUEUES || self.cqs[cqid].is_none() {
+            return done(status::INVALID_CQ);
+        }
+        if !(2..=MAX_ENTRIES).contains(&size) {
+            return done(status::INVALID_QSIZE);
+        }
+        if flags & 1 == 0 || command.prp1 == 0 || !command.prp1.is_multiple_of(self.page_size()) {
+            return done(status::INVALID_FIELD);
+        }
+        self.sqs[qid] = Some(Sq {
+            base: command.prp1,
+            size,
+            head: 0,
+            tail: 0,
+            cqid: cqid as u16,
+        });
+        done(status::SUCCESS)
+    }
+
+    fn delete_sq(&mut self, command: &Command) -> Outcome {
+        let qid = (command.cdw[0] & 0xffff) as usize;
+        if qid == 0 || qid > IO_QUEUES || self.sqs[qid].is_none() {
+            return done(status::INVALID_QID);
+        }
+        self.sqs[qid] = None;
+        done(status::SUCCESS)
+    }
+
+    fn delete_cq(&mut self, command: &Command) -> Outcome {
+        let qid = (command.cdw[0] & 0xffff) as usize;
+        if qid == 0 || qid > IO_QUEUES || self.cqs[qid].is_none() {
+            return done(status::INVALID_CQ);
+        }
+        if self.sqs[1..]
+            .iter()
+            .flatten()
+            .any(|sq| usize::from(sq.cqid) == qid)
+        {
+            return done(status::INVALID_DELETION);
+        }
+        self.cqs[qid] = None;
+        self.update_interrupts();
+        done(status::SUCCESS)
+    }
+
+    fn identify(&mut self, command: &Command) -> Outcome {
+        let cns = command.cdw[0] & 0xff;
+        let csi = command.cdw[1] >> 24;
+        let nsid = command.nsid;
+        let mut data = vec![0; 4096];
+        let namespace = |data: &mut Vec<u8>| -> Result<(), u16> {
+            match nsid {
+                1 => Ok(()),
+                2..=NAMESPACES => {
+                    data.fill(0);
+                    Err(status::SUCCESS)
+                }
+                _ => Err(status::INVALID_NAMESPACE),
+            }
+        };
+        let result = match (cns, csi) {
+            (0x00, _) => namespace(&mut data).map(|()| self.identify_namespace(&mut data)),
+            (0x01, _) => {
+                self.identify_controller(&mut data);
+                Ok(())
+            }
+            (0x02, _) | (0x07, 0) => {
+                if nsid >= 0xffff_fffe {
+                    Err(status::INVALID_NAMESPACE)
+                } else {
+                    if nsid < 1 {
+                        data[0] = 1;
+                    }
+                    Ok(())
+                }
+            }
+            (0x03, _) => namespace(&mut data).map(|()| {
+                // One descriptor: the command set, NVM.
+                data[0] = 0x04;
+                data[1] = 0x01;
+            }),
+            (0x05, 0) => namespace(&mut data).map(|()| {
+                // The NVM command set's structure of namespace 1, as QEMU
+                // presents it: two bytes of 8 and nothing else.
+                data[0x10c] = 8;
+                data[0x11c] = 8;
+            }),
+            (0x08, _) => namespace(&mut data),
+            (0x06, 0) => {
+                data[..12].copy_from_slice(&[
+                    0x07, 0, 0, 0xff, 0xff, 0xff, 0x3f, 0, 0x01, 0xff, 0xbf, 0x3f,
+                ]);
+                Ok(())
+            }
+            (0x13, _) => {
+                // The controller list: this one, controller 0.
+                data[0] = 1;
+                Ok(())
+            }
+            (0x1c, _) => {
+                // The command set combinations: NVM only.
+                data[0] = 1;
+                Ok(())
+            }
+            _ => Err(status::INVALID_FIELD),
+        };
+        match result {
+            Ok(()) | Err(status::SUCCESS) => done(
+                self.write_data(command, &data)
+                    .err()
+                    .unwrap_or(status::SUCCESS),
+            ),
+            Err(status) => done(status),
+        }
+    }
+
+    fn identify_controller(&self, d: &mut [u8]) {
+        d[0..2].copy_from_slice(&0x1b36u16.to_le_bytes());
+        d[2..4].copy_from_slice(&0x1af4u16.to_le_bytes());
+        d[4..24].copy_from_slice(&self.serial);
+        ascii(&mut d[24..64], b"QEMU NVMe Ctrl");
+        ascii(&mut d[64..72], b"1.0");
+        d[72] = 6;
+        d[73..76].copy_from_slice(&[0x00, 0x54, 0x52]);
+        d[77] = 7;
+        d[80..84].copy_from_slice(&VS.to_le_bytes());
+        d[92..96].copy_from_slice(&0x100u32.to_le_bytes());
+        d[96..100].copy_from_slice(&0x8000u32.to_le_bytes());
+        d[111] = 1;
+        d[258] = 3;
+        d[259] = AER_LIMIT as u8 - 1;
+        d[260] = 3;
+        d[261] = 7;
+        d[266..268].copy_from_slice(&WCTEMP.to_le_bytes());
+        d[268..270].copy_from_slice(&CCTEMP.to_le_bytes());
+        d[512] = 0x66;
+        d[513] = 0x44;
+        d[516..520].copy_from_slice(&NAMESPACES.to_le_bytes());
+        d[520..522].copy_from_slice(&ONCS.to_le_bytes());
+        d[525] = 0x07;
+        let nqn = b"nqn.2019-08.org.qemu:";
+        let serial = self.serial.trim_ascii_end();
+        d[768..768 + nqn.len()].copy_from_slice(nqn);
+        d[768 + nqn.len()..768 + nqn.len() + serial.len()].copy_from_slice(serial);
+        d[2048..2050].copy_from_slice(&0x09c4u16.to_le_bytes());
+        d[2052..2056].copy_from_slice(&0x10u32.to_le_bytes());
+        d[2056..2060].copy_from_slice(&4u32.to_le_bytes());
+    }
+
+    fn identify_namespace(&self, d: &mut [u8]) {
+        let blocks = self.blocks();
+        for offset in [0, 8, 16] {
+            d[offset..offset + 8].copy_from_slice(&blocks.to_le_bytes());
+        }
+        d[24] = 0x30;
+        d[25] = 7;
+        d[27] = 3;
+        d[28] = 0x1f;
+        d[0x44..0x46].copy_from_slice(&7u16.to_le_bytes());
+        d[0x46..0x48].copy_from_slice(&7u16.to_le_bytes());
+        d[99] = u8::from(self.disk.read_only());
+        for (index, (metadata, shift)) in [
+            (0u16, 9u8),
+            (8, 9),
+            (16, 9),
+            (64, 9),
+            (0, 12),
+            (8, 12),
+            (16, 12),
+            (64, 12),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = 0x80 + 4 * index;
+            d[at..at + 2].copy_from_slice(&metadata.to_le_bytes());
+            d[at + 2] = shift;
+        }
+    }
+
+    fn get_log(&mut self, command: &Command) -> Outcome {
+        let lid = command.cdw[0] & 0xff;
+        let dwords = u64::from(command.cdw[0] >> 16) | u64::from(command.cdw[1] & 0xffff) << 16;
+        let len = (dwords + 1) * 4;
+        let offset = u64::from(command.cdw[2]) | u64::from(command.cdw[3]) << 32;
+        let mut log = match lid {
+            0x01 => vec![0; 64],
+            0x02 => self.smart(),
+            0x03 => {
+                let mut log = vec![0; 512];
+                log[0] = 1;
+                ascii(&mut log[8..16], b"1.0");
+                log
+            }
+            0x05 => Self::effects(),
+            _ => return done(status::INVALID_FIELD),
+        };
+        if offset >= log.len() as u64 || offset % 4 != 0 {
+            return done(status::INVALID_FIELD);
+        }
+        log.drain(..offset as usize);
+        log.truncate(len.min(log.len() as u64) as usize);
+        done(
+            self.write_data(command, &log)
+                .err()
+                .unwrap_or(status::SUCCESS),
+        )
+    }
+
+    fn smart(&self) -> Vec<u8> {
+        let mut log = vec![0; 512];
+        log[1..3].copy_from_slice(&TEMPERATURE.to_le_bytes());
+        let units = |blocks: u64| blocks.div_ceil(1000) as u128;
+        let c = self.counters;
+        for (offset, value) in [
+            (0x20, units(c.blocks_read)),
+            (0x30, units(c.blocks_written)),
+            (0x40, u128::from(c.reads)),
+            (0x50, u128::from(c.writes)),
+        ] {
+            log[offset..offset + 16].copy_from_slice(&value.to_le_bytes());
+        }
+        log
+    }
+
+    /// The commands supported and effects log: the commands of this model.
+    fn effects() -> Vec<u8> {
+        let mut log = vec![0; 4096];
+        for opcode in [0x00, 0x01, 0x02, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0a, 0x0c] {
+            log[4 * opcode] = 1;
+        }
+        // Flush, write, write zeroes and dataset management change the
+        // namespace's contents.
+        for (opcode, effects) in [(0x00, 3), (0x01, 3), (0x02, 1), (0x08, 3), (0x09, 3)] {
+            log[0x400 + 4 * opcode] = effects;
+        }
+        log
+    }
+
+    fn set_features(&mut self, command: &Command) -> Outcome {
+        let fid = command.cdw[0] & 0xff;
+        let value = command.cdw[1];
+        let f = &mut self.features;
+        match fid {
+            0x01 => f.arbitration = value,
+            0x02 => {
+                if value & 0x1f != 0 {
+                    return done(status::INVALID_FIELD);
+                }
+            }
+            0x04 => {
+                let threshold = value as u16;
+                match (value >> 16) & 0x3f {
+                    0x00 => f.temperature_over = threshold,
+                    0x10 => f.temperature_under = threshold,
+                    _ => return done(status::INVALID_FIELD),
+                }
+            }
+            0x05 => {
+                if command.nsid != 1 {
+                    return done(status::INVALID_NAMESPACE);
+                }
+                f.error_recovery = value & 0xffff;
+            }
+            0x06 => f.write_cache = value & 1 != 0,
+            0x07 => {
+                if value & 0xffff == 0xffff || value >> 16 == 0xffff {
+                    return done(status::INVALID_FIELD);
+                }
+                return Outcome::Done(Self::queue_count(), status::SUCCESS);
+            }
+            0x08 => f.coalescing = value & 0xffff,
+            0x09 => {
+                if (value & 0xffff) as usize >= VECTORS {
+                    return done(status::INVALID_FIELD);
+                }
+            }
+            0x0a => f.write_atomicity = value & 1,
+            0x0b => f.async_events = value,
+            _ => return done(status::INVALID_FIELD),
+        }
+        done(status::SUCCESS)
+    }
+
+    fn queue_count() -> u32 {
+        let n = IO_QUEUES as u32 - 1;
+        n << 16 | n
+    }
+
+    fn get_features(&mut self, command: &Command) -> Outcome {
+        let fid = command.cdw[0] & 0xff;
+        let f = self.features;
+        let result = match fid {
+            0x01 => f.arbitration,
+            0x02 => 0,
+            0x04 => match (command.cdw[1] >> 16) & 0x3f {
+                0x00 => u32::from(f.temperature_over),
+                0x10 => u32::from(f.temperature_under),
+                _ => return done(status::INVALID_FIELD),
+            },
+            0x05 => {
+                if command.nsid != 1 {
+                    return done(status::INVALID_NAMESPACE);
+                }
+                f.error_recovery
+            }
+            0x06 => u32::from(f.write_cache),
+            0x07 => Self::queue_count(),
+            0x08 => f.coalescing,
+            0x09 => {
+                let vector = command.cdw[1] & 0xffff;
+                if vector as usize >= VECTORS {
+                    return done(status::INVALID_FIELD);
+                }
+                // Coalescing does not apply to the admin queue's vector.
+                vector | u32::from(vector == 0) << 16
+            }
+            0x0a => f.write_atomicity,
+            0x0b => f.async_events,
+            _ => return done(status::INVALID_FIELD),
+        };
+        Outcome::Done(result, status::SUCCESS)
+    }
+
+    // ---- NVM commands --------------------------------------------------
+
+    fn io(&mut self, command: &Command) -> Outcome {
+        if !matches!(command.opcode, 0x00 | 0x01 | 0x02 | 0x08 | 0x09) {
+            return done(status::INVALID_OPCODE);
+        }
+        match command.nsid {
+            1 => {}
+            0xffff_ffff if command.opcode == 0x00 => {}
+            2..=NAMESPACES => return done(status::INVALID_FIELD),
+            _ => return done(status::INVALID_NAMESPACE),
+        }
+        done(match command.opcode {
+            0x00 => self.flush(),
+            0x01 | 0x02 => self.read_write(command),
+            0x08 => self.write_zeroes(command),
+            _ => self.dataset_management(command),
+        })
+    }
+
+    fn flush(&mut self) -> u16 {
+        match self.disk.flush() {
+            Ok(()) => status::SUCCESS,
+            Err(_) => status::INTERNAL,
+        }
+    }
+
+    /// The start and the count of the blocks of a command, checked against
+    /// the namespace.
+    fn range(&self, command: &Command) -> Result<(u64, u64), u16> {
+        let slba = u64::from(command.cdw[0]) | u64::from(command.cdw[1]) << 32;
+        let count = u64::from(command.cdw[2] & 0xffff) + 1;
+        match slba.checked_add(count) {
+            Some(end) if end <= self.blocks() => Ok((slba, count)),
+            _ => Err(status::LBA_RANGE),
+        }
+    }
+
+    fn read_write(&mut self, command: &Command) -> u16 {
+        let write = command.opcode == 0x01;
+        let count = u64::from(command.cdw[2] & 0xffff) + 1;
+        if count * BLOCK > MDTS_BYTES {
+            return status::INVALID_FIELD;
+        }
+        let (slba, count) = match self.range(command) {
+            Ok(range) => range,
+            Err(status) => return status,
+        };
+        if write && self.disk.read_only() {
+            return status::WRITE_PROTECTED;
+        }
+        let mut data = vec![0; (count * BLOCK) as usize];
+        let result = if write {
+            self.read_data(command, &mut data).and_then(|()| {
+                self.disk
+                    .write_at(slba * BLOCK, &data)
+                    .map_err(|_| status::INTERNAL)
+            })
+        } else {
+            self.disk
+                .read_at(slba * BLOCK, &mut data)
+                .map_err(|_| status::INTERNAL)
+                .and_then(|()| self.write_data(command, &data))
+        };
+        if let Err(status) = result {
+            return status;
+        }
+        let c = &mut self.counters;
+        if write {
+            c.writes += 1;
+            c.blocks_written += count;
+        } else {
+            c.reads += 1;
+            c.blocks_read += count;
+        }
+        status::SUCCESS
+    }
+
+    fn write_zeroes(&mut self, command: &Command) -> u16 {
+        let (slba, count) = match self.range(command) {
+            Ok(range) => range,
+            Err(status) => return status,
+        };
+        if self.disk.read_only() {
+            return status::WRITE_PROTECTED;
+        }
+        let zeroes = vec![0; (count * BLOCK) as usize];
+        match self.disk.write_at(slba * BLOCK, &zeroes) {
+            Ok(()) => status::SUCCESS,
+            Err(_) => status::INTERNAL,
+        }
+    }
+
+    fn dataset_management(&mut self, command: &Command) -> u16 {
+        let ranges = (command.cdw[0] & 0xff) as usize + 1;
+        let mut data = vec![0; ranges * 16];
+        if let Err(status) = self.read_data(command, &mut data) {
+            return status;
+        }
+        // Only deallocation does anything, and it is a hint: DLFEAT says
+        // nothing of what a deallocated block reads.
+        if command.cdw[1] & 4 == 0 {
+            return status::SUCCESS;
+        }
+        if self.disk.read_only() {
+            return status::WRITE_PROTECTED;
+        }
+        for range in data.as_chunks::<16>().0 {
+            let count = u64::from(le32(&range[4..]));
+            let slba = le64(&range[8..]);
+            if slba
+                .checked_add(count)
+                .is_none_or(|end| end > self.blocks())
+            {
+                return status::LBA_RANGE;
+            }
+            if count != 0 && self.disk.discard(slba * BLOCK, count * BLOCK).is_err() {
+                return status::INTERNAL;
+            }
+        }
+        status::SUCCESS
+    }
+
+    // ---- BAR0 ----------------------------------------------------------
+
+    fn bar0_read(&self, offset: u64, data: &mut [u8]) {
+        data.fill(0);
+        if (MSIX_TABLE..MSIX_TABLE + 16 * VECTORS as u64).contains(&offset) {
+            let index = ((offset - MSIX_TABLE) / 4) as usize;
+            let mut bytes = Vec::with_capacity(8);
+            for i in 0..2 {
+                let (vector, word) = ((index + i) / 4, (index + i) % 4);
+                let value = self.table.get(vector).map_or(0, |entry| entry[word]);
+                bytes.extend(value.to_le_bytes());
+            }
+            let start = (offset % 4) as usize;
+            let len = data.len().min(bytes.len() - start);
+            data[..len].copy_from_slice(&bytes[start..start + len]);
+        } else if (MSIX_PBA..MSIX_PBA + 0x18).contains(&offset) {
+            let mut bits = [0u8; 0x18];
+            for (vector, pending) in self.pending.iter().enumerate() {
+                if *pending {
+                    bits[vector / 8] |= 1 << (vector % 8);
+                }
+            }
+            let start = (offset - MSIX_PBA) as usize;
+            let len = data.len().min(bits.len() - start);
+            data[..len].copy_from_slice(&bits[start..start + len]);
+        } else if offset < 0x1000 {
+            self.register_read(offset, data);
+        }
+    }
+
+    fn bar0_write(&mut self, offset: u64, data: &[u8]) {
+        if (MSIX_TABLE..MSIX_TABLE + 16 * VECTORS as u64).contains(&offset) {
+            if !offset.is_multiple_of(4) {
+                return;
+            }
+            for (i, chunk) in data.chunks(4).enumerate() {
+                let index = ((offset - MSIX_TABLE) / 4) as usize + i;
+                let (vector, word) = (index / 4, index % 4);
+                if vector >= VECTORS {
+                    break;
+                }
+                let mut value = self.table[vector][word].to_le_bytes();
+                value[..chunk.len()].copy_from_slice(chunk);
+                let value = u32::from_le_bytes(value);
+                self.table[vector][word] = if word == 3 { value & 1 } else { value };
+                if word == 3 {
+                    self.deliver(vector);
+                }
+            }
+        } else if (MSIX_PBA..MSIX_PBA + 0x18).contains(&offset) {
+            // The PBA is read-only.
+        } else {
+            self.register_write(offset, data);
+        }
+    }
+
+    // ---- configuration space -------------------------------------------
+
+    fn write_config_byte(&mut self, address: usize, byte: u8) {
+        match address {
+            0x04 => self.config[4] = byte & 0x07,
+            0x05 => self.config[5] = byte & 0x05,
+            0x0c | 0x3c => self.config[address] = byte,
+            a if a == CAP_MSIX + 3 => self.config[a] = byte & 0xc0,
+            a if a == CAP_PM + 4 => self.config[a] = (byte & 0x03) | 0x08,
+            a if a == CAP_PCIE + 8 => self.config[a] = byte & 0x0f,
+            a if a == CAP_PCIE + 0x29 => self.config[a] = byte & 0x80,
+            _ => {}
+        }
+    }
+
+    fn save(&self) -> Vec<u8> {
+        let mut s = b"NVM1".to_vec();
+        s.extend(self.config);
+        for value in [self.intms, self.cc, self.csts, self.aqa, self.events] {
+            s.extend(value.to_le_bytes());
+        }
+        s.extend(self.asq.to_le_bytes());
+        s.extend(self.acq.to_le_bytes());
+        s.extend(self.disk.size().to_le_bytes());
+        for (sq, cq) in self.sqs.iter().zip(&self.cqs) {
+            match sq {
+                Some(sq) => {
+                    s.push(1);
+                    s.extend(sq.base.to_le_bytes());
+                    for value in [sq.size, sq.head, sq.tail, u32::from(sq.cqid)] {
+                        s.extend(value.to_le_bytes());
+                    }
+                }
+                None => s.extend([0; 25]),
+            }
+            match cq {
+                Some(cq) => {
+                    s.push(1);
+                    s.extend(cq.base.to_le_bytes());
+                    for value in [cq.size, cq.head, cq.tail, u32::from(cq.vector)] {
+                        s.extend(value.to_le_bytes());
+                    }
+                    s.push(u8::from(cq.phase) | u8::from(cq.interrupts) << 1);
+                }
+                None => s.extend([0; 26]),
+            }
+        }
+        for (entry, pending) in self.table.iter().zip(&self.pending) {
+            for word in entry {
+                s.extend(word.to_le_bytes());
+            }
+            s.push(u8::from(*pending));
+        }
+        let f = self.features;
+        for value in [
+            f.arbitration,
+            u32::from(f.temperature_over),
+            u32::from(f.temperature_under),
+            f.error_recovery,
+            u32::from(f.write_cache),
+            f.coalescing,
+            f.write_atomicity,
+            f.async_events,
+        ] {
+            s.extend(value.to_le_bytes());
+        }
+        let c = self.counters;
+        for value in [c.blocks_read, c.blocks_written, c.reads, c.writes] {
+            s.extend(value.to_le_bytes());
+        }
+        s
+    }
+
+    fn restore(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        let invalid = || DeviceError::State("NVMe snapshot version or disk mismatch".into());
+        let queues = (IO_QUEUES + 1) * (25 + 26);
+        let length = 4 + 256 + 20 + 24 + queues + VECTORS * 17 + 32 + 32;
+        if state.len() != length || &state[..4] != b"NVM1" {
+            return Err(invalid());
+        }
+        let mut at = 4;
+        let mut take = |n: usize| {
+            let bytes = &state[at..at + n];
+            at += n;
+            bytes
+        };
+        let config: [u8; 256] = take(256).try_into().unwrap();
+        let words: Vec<u32> = (0..5).map(|_| le32(take(4))).collect();
+        let asq = le64(take(8));
+        let acq = le64(take(8));
+        if le64(take(8)) != self.disk.size() || config[..4] != self.config[..4] {
+            return Err(invalid());
+        }
+        let mut sqs = [None; IO_QUEUES + 1];
+        let mut cqs = [None; IO_QUEUES + 1];
+        for qid in 0..=IO_QUEUES {
+            let sq = take(25);
+            if sq[0] == 1 {
+                sqs[qid] = Some(Sq {
+                    base: le64(&sq[1..]),
+                    size: le32(&sq[9..]),
+                    head: le32(&sq[13..]),
+                    tail: le32(&sq[17..]),
+                    cqid: le32(&sq[21..]) as u16,
+                });
+            }
+            let cq = take(26);
+            if cq[0] == 1 {
+                cqs[qid] = Some(Cq {
+                    base: le64(&cq[1..]),
+                    size: le32(&cq[9..]),
+                    head: le32(&cq[13..]),
+                    tail: le32(&cq[17..]),
+                    vector: le32(&cq[21..]) as u16,
+                    phase: cq[25] & 1 != 0,
+                    interrupts: cq[25] & 2 != 0,
+                });
+            }
+        }
+        let valid_sq = |sq: &Sq| {
+            (2..=MAX_ENTRIES).contains(&sq.size)
+                && sq.head < sq.size
+                && sq.tail < sq.size
+                && usize::from(sq.cqid) <= IO_QUEUES
+                && cqs[usize::from(sq.cqid)].is_some()
+        };
+        let valid_cq = |cq: &Cq| {
+            (2..=MAX_ENTRIES).contains(&cq.size)
+                && cq.head < cq.size
+                && cq.tail < cq.size
+                && usize::from(cq.vector) < VECTORS
+        };
+        if !sqs.iter().flatten().all(valid_sq) || !cqs.iter().flatten().all(valid_cq) {
+            return Err(invalid());
+        }
+        let mut table = [[0; 4]; VECTORS];
+        let mut pending = [false; VECTORS];
+        for vector in 0..VECTORS {
+            let entry = take(17);
+            table[vector] = std::array::from_fn(|i| le32(&entry[4 * i..]));
+            pending[vector] = entry[16] != 0;
+        }
+        let f: Vec<u32> = (0..8).map(|_| le32(take(4))).collect();
+        let c: Vec<u64> = (0..4).map(|_| le64(take(8))).collect();
+        self.config = config;
+        [self.intms, self.cc, self.csts, self.aqa, self.events] = [
+            words[0],
+            words[1],
+            words[2],
+            words[3],
+            words[4].min(AER_LIMIT),
+        ];
+        self.asq = asq;
+        self.acq = acq;
+        self.sqs = sqs;
+        self.cqs = cqs;
+        self.table = table;
+        self.pending = pending;
+        self.features = Features {
+            arbitration: f[0],
+            temperature_over: f[1] as u16,
+            temperature_under: f[2] as u16,
+            error_recovery: f[3],
+            write_cache: f[4] != 0,
+            coalescing: f[5],
+            write_atomicity: f[6],
+            async_events: f[7],
+        };
+        self.counters = Counters {
+            blocks_read: c[0],
+            blocks_written: c[1],
+            reads: c[2],
+            writes: c[3],
+        };
+        self.update_interrupts();
+        Ok(())
+    }
+
+    /// The namespace's image, for the machine's snapshot of its disks.
+    pub fn with_disk<R>(&mut self, f: impl FnOnce(&mut dyn DiskImage) -> R) -> R {
+        f(self.disk.as_mut())
+    }
+}
+
+impl PciDevice for Nvme {
+    fn config_read(&mut self, reg: usize) -> u32 {
+        if reg >= 64 {
+            return 0;
+        }
+        le32(&self.config[reg * 4..])
+    }
+
+    fn config_write(&mut self, reg: usize, offset: u64, data: &[u8]) {
+        let was_enabled = self.msix_enabled();
+        let was_masked = self.msix_control() & 0x4000 != 0;
+        for (i, byte) in data.iter().enumerate() {
+            let address = reg * 4 + offset as usize + i;
+            if address < 256 {
+                self.write_config_byte(address, *byte);
+            }
+        }
+        let masked = self.msix_control() & 0x4000 != 0;
+        if self.msix_enabled() && (!was_enabled || (was_masked && !masked)) {
+            self.deliver_all();
+        }
+        self.update_interrupts();
+    }
+
+    fn bars(&self) -> Vec<BarInfo> {
+        vec![BarInfo {
+            index: 0,
+            size: BAR_SIZE,
+            kind: BarKind::Mmio64 {
+                prefetchable: false,
+            },
+        }]
+    }
+
+    fn bar_read(&mut self, bar: u8, offset: u64, data: &mut [u8]) {
+        if bar == 0 && offset < BAR_SIZE {
+            self.bar0_read(offset, data);
+        } else {
+            data.fill(0);
+        }
+    }
+
+    fn bar_write(&mut self, bar: u8, offset: u64, data: &[u8]) {
+        if bar == 0 && offset < BAR_SIZE {
+            self.bar0_write(offset, data);
+        }
+    }
+}
+
+impl Snapshot for Nvme {
+    fn state_id(&self) -> String {
+        self.id.clone()
+    }
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        Ok(self.save())
+    }
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        self.restore(state)
+    }
+}
+
+impl Resettable for Nvme {
+    fn reset(&mut self) -> Result<(), DeviceError> {
+        self.power_on();
+        Ok(())
+    }
+}
+
+impl PciSnapshot for Nvme {
+    fn snapshot_id(&self) -> String {
+        self.state_id()
+    }
+    fn save_function_state(&self) -> Result<Vec<u8>, DeviceError> {
+        self.save_state()
+    }
+    fn save_wrapped_state(&self) -> Result<Vec<u8>, DeviceError> {
+        Ok(Vec::new())
+    }
+    fn restore_function_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        self.restore_state(state)
+    }
+    fn restore_wrapped_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        if state.is_empty() {
+            Ok(())
+        } else {
+            Err(DeviceError::State("unexpected NVMe wrapped state".into()))
+        }
+    }
+}

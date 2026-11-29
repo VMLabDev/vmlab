@@ -105,6 +105,11 @@
 //! from a device that our machine does not have (`raspi::models`), or when
 //! our serial log holds `--until`.
 //!
+//! `--raspi-board pi3b` (card RC10) runs the same boot on the Pi 3B: QEMU's
+//! `raspi3b` with its Cortex-A53 at EL1 leads, and our Pi 3B with 1 GiB
+//! follows on `QEMU_CORTEX_A53`. `--counter-hz` gives the counter of the
+//! leader, 62.5 MHz by default.
+//!
 //! QEMU is the test oracle only (S6). Nothing here is a product path.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -115,7 +120,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use vmlab_hv_devices::gic;
-use vmlab_hv_proto::machine::MachineDescription;
+use vmlab_hv_proto::machine::{MachineDescription, RaspiBoard};
 use vmlab_hv_tcg::Memory;
 use vmlab_hv_tcg_aarch64::exec::Access;
 use vmlab_hv_tcg_aarch64::oracle::boot::{self, Adopt, DeviceRead, Leader, Record};
@@ -315,6 +320,10 @@ struct Arguments {
     /// A kernel boot of the Pi 4B (`--raspi-kernel`, `--raspi-dtb`,
     /// `--append`).
     raspi: Option<boot::RaspiKernel>,
+    /// Our board of a raspi run (`--raspi-board`).
+    raspi_board: RaspiBoard,
+    /// The counter frequency of the leader of a raspi run (`--counter-hz`).
+    counter_hz: u64,
     /// A GICv3 on both sides (`--gic 3`).
     gicv3: bool,
 }
@@ -356,9 +365,12 @@ fn arguments() -> Result<Arguments, Error> {
         disk: None,
         silence: SILENCE,
         raspi: None,
+        raspi_board: RaspiBoard::Pi4b,
+        counter_hz: 62_500_000,
         gicv3: false,
     };
     let (mut raspi_kernel, mut raspi_dtb, mut append) = (None, None, String::new());
+    let mut raspi_board = String::from("pi4b");
     let mut keys_given = false;
     let mut until_given = false;
     let mut args = std::env::args().skip(1);
@@ -379,6 +391,8 @@ fn arguments() -> Result<Arguments, Error> {
             "--raspi-kernel" => raspi_kernel = Some(PathBuf::from(value)),
             "--raspi-dtb" => raspi_dtb = Some(PathBuf::from(value)),
             "--append" => append = value,
+            "--raspi-board" => raspi_board = value,
+            "--counter-hz" => parsed.counter_hz = value.parse()?,
             "--max-instructions" => parsed.max_instructions = value.parse()?,
             "--resync" => parsed.resync = value.parse()?,
             "--silence" => parsed.silence = Duration::from_secs(value.parse()?),
@@ -406,12 +420,19 @@ fn arguments() -> Result<Arguments, Error> {
         parsed.until = String::new();
     }
     if let Some(kernel) = raspi_kernel {
+        let (board, leader, ram_mib) = match raspi_board.as_str() {
+            "pi4b" => (RaspiBoard::Pi4b, "raspi4b", 2048),
+            "pi3b" => (RaspiBoard::Pi3b, "raspi3b", 1024),
+            _ => return Err("--raspi-board is pi4b or pi3b".into()),
+        };
         parsed.raspi = Some(boot::RaspiKernel {
             kernel,
             dtb: raspi_dtb.ok_or("--raspi-kernel needs --raspi-dtb")?,
             append,
+            board: leader.into(),
         });
-        parsed.ram_mib = 2048;
+        parsed.raspi_board = board;
+        parsed.ram_mib = ram_mib;
         if !until_given {
             parsed.until = "VFS: Unable to mount root fs".into();
         }
@@ -703,7 +724,8 @@ fn run(arguments: &Arguments) -> Result<bool, Error> {
             std::fs::write(&tree, &dtb)?;
             let description: MachineDescription = serde_json::from_value(serde_json::json!({
                 "name": "lockstep", "arch": "aarch64", "accel": "tcg",
-                "machine": {"raspi": "pi4b"}, "vcpus": 1, "memory_mib": arguments.ram_mib,
+                "machine": {"raspi": arguments.raspi_board}, "vcpus": 1,
+                "memory_mib": arguments.ram_mib,
                 "boot": {"kind": "kernel", "kernel": kernel.kernel, "initrd": null,
                          "cmdline": "", "dtb": tree},
                 "disks": [], "nics": [], "ports": [],
@@ -714,8 +736,11 @@ fn run(arguments: &Arguments) -> Result<bool, Error> {
                 raspi::Options {
                     host: Some(Box::new(wrap)),
                     // The CPU and the counter of the leader.
-                    model: Some(&sysreg::QEMU_CORTEX_A72),
-                    counter_frequency: Some(62_500_000),
+                    model: Some(match arguments.raspi_board {
+                        RaspiBoard::Pi4b => &sysreg::QEMU_CORTEX_A72,
+                        RaspiBoard::Pi3b => &sysreg::QEMU_CORTEX_A53,
+                    }),
+                    counter_frequency: Some(arguments.counter_hz),
                 },
             )?;
             (description, parts)
@@ -1079,7 +1104,9 @@ fn run_with(
         // RO2 of phase raspi ends at the first device that this machine
         // does not have.
         if arguments.raspi.is_some()
-            && let Some(read) = reads.iter().find(|read| !raspi::models(read.address))
+            && let Some(read) = reads
+                .iter()
+                .find(|read| !raspi::models_on(arguments.raspi_board, read.address))
         {
             println!(
                 "the leader reads {:#x} at {:#x}, a device that this machine lacks",

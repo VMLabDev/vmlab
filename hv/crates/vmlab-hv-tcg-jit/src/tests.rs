@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::asm::Cond;
-use emit::THUNK_ACCESS;
+use emit::{THUNK_ACCESS, USER_ACCESS};
 use std::sync::atomic::AtomicU32;
 use tlb::FastTlb;
 use vmlab_hv_tcg_ir::block::{
@@ -2116,6 +2116,20 @@ fn run_on_tables(
     reads: *const tlb::Entry,
     writes: *const tlb::Entry,
 ) -> (u64, u64, u64, u64) {
+    let empty = tlb::EMPTY_TABLE.as_ptr();
+    run_on_all_tables(jit, block, thunk_ops, ram, [reads, writes, empty, empty])
+}
+
+/// `run_on_tables` with the user tables too: `reads`, `writes`,
+/// `user_reads` and `user_writes` of the context, in that order.
+fn run_on_all_tables(
+    jit: &mut Jit,
+    block: &Block,
+    thunk_ops: &[Op],
+    ram: &mut [u8],
+    tables: [*const tlb::Entry; 4],
+) -> (u64, u64, u64, u64) {
+    let [reads, writes, user_reads, user_writes] = tables;
     let shape = Shape {
         ops: &block.ops,
         generics: &[],
@@ -2144,6 +2158,8 @@ fn run_on_tables(
     let mut context = jit.context(10, thunk, (&raw mut env).cast());
     context.reads = reads;
     context.writes = writes;
+    context.user_reads = user_reads;
+    context.user_writes = user_writes;
     let mut slots = [0u128; 1];
     // SAFETY: the entry was just compiled from this block, the slots and
     // the frame are as large as it names, and the caller's tables live
@@ -2307,6 +2323,57 @@ fn an_unprivileged_access_and_a_block_without_inlining_take_the_thunk() {
             "{address:#x}"
         );
     }
+}
+
+#[test]
+fn an_access_with_the_rights_of_the_lower_level_looks_up_the_user_tables() {
+    // Card #1221: `USER_ACCESS` reads `Context::user_reads` and
+    // `user_writes`, and nothing else does.
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    let (plain, frame) = load_and_store(RAM + 0x1008, RAM + 0x1004);
+    let user: Vec<Op> = plain
+        .iter()
+        .map(|op| Op {
+            aux: USER_ACCESS,
+            ..*op
+        })
+        .collect();
+    let mut ram = pattern(&mut Random(21));
+    let host = ram.as_ptr() as usize;
+    let watch = AtomicU32::new(0);
+    let watch_at = &watch as *const AtomicU32 as usize;
+    // The page at RAM + 0x1000 for the lower level only.
+    let mut tlb = FastTlb::new();
+    tlb.fill(0, false, RAM + 0x1000, host + 0x1000, 0, 0x1000, 12, false);
+    tlb.fill(
+        0,
+        true,
+        RAM + 0x1000,
+        host + 0x1000,
+        watch_at,
+        0x1000,
+        12,
+        false,
+    );
+    let lower = [tlb.table(0, false), tlb.table(0, true)];
+    let upper = [tlb.table(1, false), tlb.table(1, true)];
+    let run = |jit: &mut Jit, ops: &[Op], ram: &mut [u8], tables| {
+        let block = access_block(ops.to_vec(), frame.clone(), 2, Memory::Inline);
+        run_on_all_tables(jit, &block, ops, ram, tables)
+    };
+    // The user tables hold the page: both hit, and the store is made.
+    ram[0x1004..0x1008].fill(0);
+    let tables = [upper[0], upper[1], lower[0], lower[1]];
+    assert_eq!(run(&mut jit, &user, &mut ram, tables), (DONE, 0, 0, 0));
+    assert_eq!(&ram[0x1004..0x1008], &0xeeff_1122u32.to_le_bytes());
+    // The tables of the block hold it and the user tables do not: both
+    // miss, and a plain access hits.
+    let tables = [lower[0], lower[1], upper[0], upper[1]];
+    assert_eq!(run(&mut jit, &user, &mut ram, tables), (DONE, 2, 2, 0));
+    assert_eq!(run(&mut jit, &plain, &mut ram, tables), (DONE, 0, 0, 0));
+    // The plain access reads the tables of the block, not the user ones.
+    let tables = [upper[0], upper[1], lower[0], lower[1]];
+    assert_eq!(run(&mut jit, &plain, &mut ram, tables), (DONE, 2, 2, 0));
 }
 
 #[test]

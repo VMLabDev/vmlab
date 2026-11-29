@@ -222,13 +222,21 @@ pub(crate) enum Controller {
     V2(Arc<Mutex<Gic>>),
     /// A GICv3, with its ITS or without (QEMU's `its=off`).
     V3(Arc<Mutex<Gicv3>>, Option<Arc<Mutex<Its>>>),
+    /// The ARM-local and the legacy controller of a Raspberry Pi of group
+    /// B1 (phase raspi RG2), which wires its own lines (`raspi.rs`).
+    Bcm2836(
+        Arc<Mutex<vmlab_hv_devices::bcm2836::local::LocalController>>,
+        Arc<Mutex<vmlab_hv_devices::bcm2836::armctrl::ArmController>>,
+    ),
 }
 
 impl Controller {
+    /// The line of an SPI of a GIC. The `virt` machine has a GIC.
     fn spi_line(&self, spi: u32) -> Arc<dyn IrqLine> {
         match self {
             Self::V2(gic) => Gic::spi_line(gic, spi as usize),
             Self::V3(gic, _) => Gicv3::spi_line(gic, spi as usize),
+            Self::Bcm2836(..) => unreachable!("the virt machine has a GIC"),
         }
     }
 
@@ -236,13 +244,17 @@ impl Controller {
         match self {
             Self::V2(gic) => Gic::ppi_line(gic, cpu, intid),
             Self::V3(gic, _) => Gicv3::ppi_line(gic, cpu, intid),
+            Self::Bcm2836(..) => unreachable!("the virt machine has a GIC"),
         }
     }
 
-    fn snapshot(&self) -> &Mutex<dyn Snapshot> {
+    /// The state of the controller in a snapshot. The controllers of a
+    /// Raspberry Pi keep none yet (RG7): such a machine takes no snapshot.
+    fn snapshot(&self) -> Option<&Mutex<dyn Snapshot>> {
         match self {
-            Self::V2(gic) => &**gic,
-            Self::V3(gic, _) => &**gic,
+            Self::V2(gic) => Some(&**gic),
+            Self::V3(gic, _) => Some(&**gic),
+            Self::Bcm2836(..) => None,
         }
     }
 
@@ -250,7 +262,7 @@ impl Controller {
     fn its(&self) -> Option<&Arc<Mutex<Its>>> {
         match self {
             Self::V3(_, its) => its.as_ref(),
-            Self::V2(_) => None,
+            Self::V2(_) | Self::Bcm2836(..) => None,
         }
     }
 
@@ -262,6 +274,10 @@ impl Controller {
                     its.lock().reset()?;
                 }
                 gic.lock().reset()
+            }
+            Self::Bcm2836(local, armctrl) => {
+                armctrl.lock().reset()?;
+                local.lock().reset()
             }
         }
     }
@@ -460,10 +476,13 @@ pub struct Virt {
     /// For each CPU, whether it is on.
     pub(crate) powered: Mutex<Vec<bool>>,
     pub(crate) clock: Arc<MachineClock>,
-    pub(crate) gic: Controller,
+    /// The interrupt controller. The Apple M1 has none before its AIC
+    /// (phase asahi, card Z2).
+    pub(crate) gic: Option<Controller>,
     pub(crate) ged: Option<Arc<Mutex<ged::Ged>>>,
     pub(crate) rtc: Option<Arc<Mutex<Pl031>>>,
-    pub(crate) uart: Arc<Mutex<Pl011>>,
+    /// The PL011. The Apple M1 has its own serial port in `apple`.
+    pub(crate) uart: Option<Arc<Mutex<Pl011>>>,
     /// The host end of the PL011 as a socket, when the machine has one.
     pub(crate) console: Option<HostSocket>,
     pub(crate) fw_cfg: Option<Arc<Mutex<FwCfgMmio>>>,
@@ -483,6 +502,9 @@ pub struct Virt {
     pub(crate) model: &'static CpuModel,
     /// The peripherals of a Raspberry Pi board. Such a machine has no PSCI.
     pub(crate) raspi: Option<crate::raspi::Peripherals>,
+    /// The peripherals of the Apple M1 (phase asahi). Such a machine has no
+    /// PSCI either.
+    pub(crate) apple: Option<crate::apple::Peripherals>,
 }
 
 fn invalid(message: impl Into<String>) -> VmmError {
@@ -572,7 +594,9 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         return Err(invalid("the sound card of virt is virtio-snd"));
     }
     // A CD-ROM is an ATAPI drive on a port of the AHCI function, which
-    // ejects and changes its medium. Every other disk is virtio-blk.
+    // ejects and changes its medium. Every other disk is virtio-blk, or
+    // the namespace of an NVMe function of its own, whose serial number is
+    // the disk's id.
     let mut ports = std::collections::BTreeSet::new();
     for disk in &desc.disks {
         let fits = match disk.bus {
@@ -584,6 +608,13 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                     && disk.pci.is_none()
                     && disk.port.is_some_and(|port| port < 6 && ports.insert(port))
             }
+            DiskBus::Nvme => {
+                !disk.cdrom
+                    && disk.path.is_some()
+                    && disk.port.is_none()
+                    && (1..=20).contains(&disk.id.len())
+                    && disk.id.bytes().all(|b| (0x20..0x7f).contains(&b))
+            }
             DiskBus::Ide | DiskBus::Sd => false,
         };
         if !fits
@@ -593,7 +624,8 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                 .is_some_and(|path| path.as_os_str().is_empty())
         {
             return Err(invalid(format!(
-                "disk `{}`: a virt disk is a virtio-blk disk with an image, or a read-only \
+                "disk `{}`: a virt disk is a virtio-blk disk with an image, an NVMe disk with \
+                 an image and an id of 1 to 20 printable ASCII bytes, or a read-only \
                  CD-ROM on a unique AHCI port in 0..6, with or without a medium",
                 disk.id
             )));
@@ -1122,6 +1154,35 @@ pub fn assemble(
             image: built.disk,
         });
     }
+    // Each NVMe disk: a controller of its own, its one namespace on the
+    // image.
+    for disk in desc.disks.iter().filter(|disk| disk.bus == DiskBus::Nvme) {
+        let (slot, function, wiring) = place(disk.pci, 1)?;
+        let intx = wiring.intx.expect("a virt function has its INTx line");
+        let image =
+            crate::factory::open_image(disk).map_err(unavailable(format!("disk `{}`", disk.id)))?;
+        let nvme = vmlab_hv_devices::nvme::Nvme::new(
+            format!("nvme-{}", disk.id),
+            ram.device_mem.clone(),
+            intx,
+            wiring.msi,
+            Box::new(crate::factory::SharedDisk(image.clone())),
+            &disk.id,
+        )
+        .map_err(|e| VmmError::Other(format!("disk `{}`: {e}", disk.id)))?;
+        let nvme = Arc::new(Mutex::new(nvme));
+        pci_root
+            .lock()
+            .add_device_at(slot, function, nvme.clone())
+            .map_err(VmmError::Other)?;
+        functions.push(nvme);
+        disks.push(DiskNode {
+            id: disk.id.clone(),
+            writable: !disk.read_only,
+            vmstate: disk.vmstate,
+            image,
+        });
+    }
     // The CD-ROMs: ATAPI drives on the ports of one AHCI function, in the
     // slot of the first, which eject and change their media.
     let mut optical = Vec::new();
@@ -1370,10 +1431,10 @@ pub fn assemble(
         vcpus: vcpus.clone(),
         powered: Mutex::new(vec![false; cpus]),
         clock,
-        gic,
+        gic: Some(gic),
         ged: Some(ged),
         rtc: Some(rtc),
-        uart,
+        uart: Some(uart),
         console,
         fw_cfg: Some(fw_cfg),
         flash,
@@ -1385,6 +1446,7 @@ pub fn assemble(
         audio_ns: Mutex::new(None),
         model: model.unwrap_or(&vmlab_hv_tcg_aarch64::sysreg::V8_0),
         raspi: None,
+        apple: None,
     });
     virt.power_on(&ram)?;
     shared
@@ -1432,7 +1494,7 @@ impl Virt {
         state.set_x(0, x0);
         // The affinity of the CPU: its number at level 0 under a GICv2, 16
         // to a cluster under a GICv3.
-        let gicv3 = self.gic.gicv3();
+        let gicv3 = self.gic.as_ref().is_some_and(Controller::gicv3);
         state.system.regs[vmlab_hv_tcg_aarch64::sysreg::reg::MPIDR_EL1] |=
             vmlab_hv_firmware::virt::cpu_affinity(id as u64, gicv3);
         // ID_AA64PFR0_EL1.GIC: the system register interface of a GICv3.
@@ -1483,8 +1545,15 @@ impl Virt {
 
     fn reset_with(&self, shared: &VmShared, ram: &GuestRam) -> Result<(), String> {
         let device = |e: vmlab_hv_devices::DeviceError| e.to_string();
-        self.gic.reset().map_err(device)?;
-        self.uart.lock().reset().map_err(device)?;
+        if let Some(gic) = &self.gic {
+            gic.reset().map_err(device)?;
+        }
+        if let Some(uart) = &self.uart {
+            uart.lock().reset().map_err(device)?;
+        }
+        if let Some(apple) = &self.apple {
+            apple.reset()?;
+        }
         if let Some(rtc) = &self.rtc {
             rtc.lock().reset().map_err(device)?;
         }
@@ -1602,10 +1671,13 @@ impl Virt {
             }
         }
         self.advance_audio();
-        if let Some(console) = &self.console {
+        if let Some(apple) = &self.apple {
+            apple.poll();
+        }
+        if let (Some(console), Some(uart)) = (&self.console, &self.uart) {
             // What the receive FIFO has room for. The rest waits in the
             // socket.
-            let mut uart = self.uart.lock();
+            let mut uart = uart.lock();
             let mut bytes = [0u8; 32];
             let room = uart.can_receive().min(bytes.len());
             let count = console.read(&mut bytes[..room]);
@@ -1665,10 +1737,15 @@ impl Virt {
         }
         data.fill(0);
         // A peripheral of a Raspberry Pi that is not modelled (tier T3)
-        // reads 0.
+        // reads 0, and so does any address of an Apple M1 that no device
+        // decodes.
         self.raspi
             .as_ref()
             .is_some_and(|raspi| raspi.absent(address, false))
+            || self
+                .apple
+                .as_ref()
+                .is_some_and(|apple| apple.absent(address, false))
     }
 
     pub(crate) fn mmio_write(&self, shared: &VmShared, address: u64, data: &[u8]) -> bool {
@@ -1687,6 +1764,10 @@ impl Virt {
         self.raspi
             .as_ref()
             .is_some_and(|raspi| raspi.absent(address, true))
+            || self
+                .apple
+                .as_ref()
+                .is_some_and(|apple| apple.absent(address, true))
     }
 
     /// Serve a call of the guest: PSCI, on both conduits.
@@ -1698,7 +1779,8 @@ impl Virt {
     ) -> HypercallOutcome {
         // A Raspberry Pi of groups B1 and B2 has no PSCI, and no EL2 or EL3
         // to take a call: `HVC` and `SMC` are undefined.
-        if self.raspi.is_some() {
+        // Neither has the Apple M1 (phase asahi B7).
+        if self.raspi.is_some() || self.apple.is_some() {
             return HypercallOutcome::Refused;
         }
         let function = call.arguments[0] as u32;

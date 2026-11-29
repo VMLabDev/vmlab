@@ -84,6 +84,26 @@ pub const PI4B_CLOCKS: &[ClockInfo] = &[
 /// last pin an input.
 pub const PI4B_EXPANDER: &[bool] = &[true, true, true, true, true, true, true, false];
 
+/// The clocks of a Pi 3B as its firmware reports them (*from memory*, RS3:
+/// the defaults of `config.txt` for the BCM2837: ARM 1.2 GHz, core 400
+/// MHz, the UART at the 48 MHz of `init_uart_clock`). It has no EMMC2 and
+/// no HEVC block.
+pub const PI3B_CLOCKS: &[ClockInfo] = &[
+    clock(1, 250_000_000, 250_000_000, 250_000_000), // EMMC
+    clock(2, 48_000_000, 48_000_000, 48_000_000),    // UART
+    clock(3, 1_200_000_000, 600_000_000, 1_200_000_000), // ARM
+    clock(4, 400_000_000, 250_000_000, 400_000_000), // CORE
+    clock(5, 300_000_000, 250_000_000, 300_000_000), // V3D
+    clock(6, 300_000_000, 250_000_000, 300_000_000), // H264
+    clock(7, 300_000_000, 250_000_000, 300_000_000), // ISP
+    clock(8, 450_000_000, 450_000_000, 450_000_000), // SDRAM
+];
+
+/// The eight pins of the expander of the Pi 3B, as the `gpio-line-names`
+/// of `bcm2710-rpi-3-b.dtb` name them: BT_ON, WL_ON, STATUS_LED, LAN_RUN,
+/// CAM_GPIO0 and CAM_GPIO1 are outputs, HDMI_HPD_N and PWR_LOW_N inputs.
+pub const PI3B_EXPANDER: &[bool] = &[true, true, true, true, false, true, true, false];
+
 const fn clock(id: u32, rate: u32, min: u32, max: u32) -> ClockInfo {
     ClockInfo { id, rate, min, max }
 }

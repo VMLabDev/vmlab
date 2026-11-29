@@ -1217,3 +1217,216 @@ fn a_virt_guest_ejects_and_changes_a_cdrom() {
     });
     guest.quit();
 }
+
+// ---------------------------------------------------------------- NVMe
+
+const NVME_SLOT: u8 = 4;
+
+const N_ASQ: u64 = DMA + 0x80000;
+const N_ACQ: u64 = DMA + 0x81000;
+const N_SQ: u64 = DMA + 0x82000;
+const N_CQ: u64 = DMA + 0x83000;
+const N_DATA: u64 = DMA + 0x84000;
+const N_LIST: u64 = DMA + 0x90000;
+
+/// The NVMe driver of the test: an admin queue pair and one I/O pair of
+/// 16 entries, polled.
+struct Nvme {
+    regs: u64,
+    tails: [u32; 2],
+    heads: [u32; 2],
+    phases: [u32; 2],
+    cid: u16,
+}
+
+impl Nvme {
+    /// Run one command on queue `qid` and give back its DW0 and status.
+    fn command(
+        &mut self,
+        guest: &mut Guest,
+        qid: usize,
+        opcode: u8,
+        nsid: u32,
+        cdw: [u32; 3],
+        (prp1, prp2): (u64, u64),
+    ) -> (u32, u16) {
+        self.cid += 1;
+        let mut entry = [0u8; 64];
+        entry[0] = opcode;
+        entry[2..4].copy_from_slice(&self.cid.to_le_bytes());
+        entry[4..8].copy_from_slice(&nsid.to_le_bytes());
+        entry[24..32].copy_from_slice(&prp1.to_le_bytes());
+        entry[32..40].copy_from_slice(&prp2.to_le_bytes());
+        for (i, value) in cdw.iter().enumerate() {
+            entry[40 + 4 * i..44 + 4 * i].copy_from_slice(&value.to_le_bytes());
+        }
+        let (sq, cq) = if qid == 0 {
+            (N_ASQ, N_ACQ)
+        } else {
+            (N_SQ, N_CQ)
+        };
+        guest.write(sq + u64::from(self.tails[qid]) * 64, &entry);
+        self.tails[qid] = (self.tails[qid] + 1) % 16;
+        let completion = cq + u64::from(self.heads[qid]) * 16;
+        guest.run(&[
+            Op::Store32(self.regs + 0x1000 + 8 * qid as u64, self.tails[qid]),
+            Op::Poll32 {
+                address: completion + 12,
+                mask: 1 << 16,
+                expected: self.phases[qid] << 16,
+            },
+        ]);
+        let bytes = guest.read(completion, 16);
+        self.heads[qid] = (self.heads[qid] + 1) % 16;
+        if self.heads[qid] == 0 {
+            self.phases[qid] ^= 1;
+        }
+        guest.run(&[Op::Store32(
+            self.regs + 0x1004 + 8 * qid as u64,
+            self.heads[qid],
+        )]);
+        let cid = u16::from_le_bytes([bytes[12], bytes[13]]);
+        assert_eq!(cid, self.cid, "the completion of command {}", self.cid);
+        (
+            u32::from_le_bytes(bytes[..4].try_into().unwrap()),
+            u16::from_le_bytes([bytes[14], bytes[15]]) >> 1,
+        )
+    }
+}
+
+/// Card Z10 of phase asahi at S1: a guest finds the NVMe function of a
+/// `virt` machine on the PCI host, enables the controller, identifies it
+/// and its namespace, makes an I/O queue pair, reads what the image holds,
+/// writes over a PRP list and flushes, and the host finds the write in the
+/// image file after the machine quits.
+#[test]
+fn a_virt_guest_reads_and_writes_an_nvme_disk() {
+    let dir = tempfile::Builder::new()
+        .prefix("hv-virt-nvme-")
+        .tempdir()
+        .unwrap();
+    let image = dir.path().join("disk.raw");
+    let pattern = |offset: usize| (offset / 512 * 7 + offset % 512) as u8;
+    std::fs::write(&image, (0..1 << 20).map(pattern).collect::<Vec<u8>>()).unwrap();
+    let mut guest = Guest::start(
+        serde_json::json!({
+            "disks": [
+                {"id": "nvme-z10", "bus": "nvme", "pci": pci_address(NVME_SLOT),
+                 "path": image, "format": "raw", "read_only": false},
+            ],
+        }),
+        &[],
+    );
+    let identity = guest.run(&[
+        Op::Load32(config(NVME_SLOT, 0)),
+        Op::Load32(config(NVME_SLOT, 8)),
+    ]);
+    assert_eq!(identity[0], 0x0010_1b36, "an NVMe function's ids");
+    assert_eq!(identity[1] >> 8, 0x01_08_02, "an NVMe function's class");
+    let function = enable(&mut guest, NVME_SLOT, MMIO32 + (48 << 20));
+    let regs = function.bars[0].expect("the controller's BAR 0");
+    let cap = guest.run(&[Op::Load32(regs), Op::Load32(regs + 8)]);
+    assert_eq!(cap[0] & 0xffff, 0x7ff, "MQES");
+    assert_eq!(cap[1], 0x0001_0400, "NVMe 1.4");
+    guest.write(N_ACQ, &[0; 0x1000]);
+    guest.write(N_CQ, &[0; 0x1000]);
+    guest.run(&[
+        Op::Store32(regs + 0x24, 15 << 16 | 15),
+        Op::Store32(regs + 0x28, N_ASQ as u32),
+        Op::Store32(regs + 0x2c, 0),
+        Op::Store32(regs + 0x30, N_ACQ as u32),
+        Op::Store32(regs + 0x34, 0),
+        Op::Store32(regs + 0x14, 0x0046_0001),
+        Op::Poll32 {
+            address: regs + 0x1c,
+            mask: 3,
+            expected: 1,
+        },
+    ]);
+    let mut nvme = Nvme {
+        regs,
+        tails: [0; 2],
+        heads: [0; 2],
+        phases: [1; 2],
+        cid: 0,
+    };
+    assert_eq!(
+        nvme.command(&mut guest, 0, 0x06, 0, [1, 0, 0], (N_DATA, 0)),
+        (0, 0),
+        "identify the controller"
+    );
+    let controller = guest.read(N_DATA, 4096);
+    assert_eq!(
+        &controller[4..24],
+        b"nvme-z10            ",
+        "the serial number"
+    );
+    assert_eq!(controller[77], 7, "MDTS");
+    assert_eq!(
+        nvme.command(&mut guest, 0, 0x06, 1, [0, 0, 0], (N_DATA, 0)),
+        (0, 0),
+        "identify namespace 1"
+    );
+    let namespace = guest.read(N_DATA, 16);
+    assert_eq!(
+        u64::from_le_bytes(namespace[..8].try_into().unwrap()),
+        2048,
+        "the namespace's blocks"
+    );
+    assert_eq!(
+        nvme.command(&mut guest, 0, 0x05, 0, [1 | 15 << 16, 0b11, 0], (N_CQ, 0))
+            .1,
+        0,
+        "create the I/O completion queue"
+    );
+    assert_eq!(
+        nvme.command(
+            &mut guest,
+            0,
+            0x01,
+            0,
+            [1 | 15 << 16, 1 << 16 | 1, 0],
+            (N_SQ, 0)
+        )
+        .1,
+        0,
+        "create the I/O submission queue"
+    );
+    // Read blocks 5 and 6: what the image holds.
+    assert_eq!(
+        nvme.command(&mut guest, 1, 0x02, 1, [5, 0, 1], (N_DATA, 0)),
+        (0, 0)
+    );
+    assert_eq!(
+        guest.read(N_DATA, 1024),
+        (5 * 512..7 * 512).map(pattern).collect::<Vec<u8>>()
+    );
+    // Write 12 KiB at block 100 from three pages, the last two through a
+    // PRP list, then flush.
+    let written: Vec<u8> = (0..3 * 4096).map(|i| (i * 13 + 1) as u8).collect();
+    guest.write(N_DATA, &written);
+    let mut list = (N_DATA + 0x1000).to_le_bytes().to_vec();
+    list.extend((N_DATA + 0x2000).to_le_bytes());
+    guest.write(N_LIST, &list);
+    assert_eq!(
+        nvme.command(&mut guest, 1, 0x01, 1, [100, 0, 23], (N_DATA, N_LIST)),
+        (0, 0)
+    );
+    assert_eq!(nvme.command(&mut guest, 1, 0x00, 1, [0; 3], (0, 0)), (0, 0));
+    // Past the end of the namespace: LBA Out of Range, Do Not Retry.
+    assert_eq!(
+        nvme.command(&mut guest, 1, 0x02, 1, [2047, 0, 1], (N_DATA, 0))
+            .1,
+        0x4080
+    );
+    guest.quit();
+    let disk = std::fs::read(&image).unwrap();
+    assert_eq!(
+        &disk[100 * 512..100 * 512 + written.len()],
+        written.as_slice()
+    );
+    assert_eq!(
+        disk[99 * 512..100 * 512],
+        (99 * 512..100 * 512).map(pattern).collect::<Vec<u8>>()
+    );
+}

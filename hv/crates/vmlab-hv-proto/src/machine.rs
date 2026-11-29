@@ -450,15 +450,30 @@ pub enum Machine {
     /// A Raspberry Pi board as its own machine (phase raspi, RG1): the map,
     /// the devices and the CPU of the board.
     Raspi(RaspiBoard),
+    /// An Apple silicon computer as its own machine (phase asahi, N1): the
+    /// map, the boot stage that hands m1n1 its boot arguments and device
+    /// tree, and the devices of the board.
+    Apple(AppleBoard),
+}
+
+/// The Apple boards that the `apple` machine models (phase asahi B1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppleBoard {
+    /// The Mac mini of 2020: board J274, the M1 (T8103).
+    J274,
 }
 
 /// The Raspberry Pi boards that the `raspi` machine models (phase raspi,
-/// RQ2). Group B2 comes first.
+/// RQ2). Group B2 comes first, then B1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RaspiBoard {
     /// The Raspberry Pi 4 Model B: a BCM2711 with four Cortex-A72.
     Pi4b,
+    /// The Raspberry Pi 3 Model B: a BCM2837 with four Cortex-A53 and the
+    /// two interrupt controllers of the BCM2836 family (group B1, RC10).
+    Pi3b,
 }
 
 impl Machine {
@@ -528,6 +543,11 @@ pub enum DiskBus {
     Ide,
     /// The SD card of a Raspberry Pi machine (phase raspi, RD5).
     Sd,
+    /// The namespace of an NVMe controller, one PCI function per disk, at
+    /// `pci` or in the next free slot. A `virt` machine takes it (card Z10
+    /// of phase asahi). The disk's `id` is the controller's serial number,
+    /// so it is 1 to 20 bytes of printable ASCII.
+    Nvme,
 }
 
 impl DiskBus {

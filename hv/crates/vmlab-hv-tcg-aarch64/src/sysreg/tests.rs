@@ -535,3 +535,29 @@ fn the_cortex_a72_is_qemus_outside_what_the_emulator_leaves_out() {
     assert_eq!(a72.regs[index("ID_AA64PFR0_EL1")], 0x11);
     assert_eq!(a72.regs[index("ID_AA64DFR0_EL1")] >> 8 & 0xf, 0);
 }
+
+#[test]
+fn the_cortex_a53_is_qemus_outside_what_the_emulator_leaves_out() {
+    // Phase raspi RK1 and RK2 for group B1: the identity of QEMU's
+    // `cortex-a53`, and every other difference one of the allow-list.
+    let found = differences(&CORTEX_A53);
+    let allowed: BTreeSet<String> = QEMU_DIFFERENCES
+        .iter()
+        .map(|difference| difference.name.to_string())
+        .collect();
+    assert!(
+        found.is_subset(&allowed),
+        "{:?}",
+        found.difference(&allowed).collect::<Vec<_>>()
+    );
+    for name in ["MIDR_EL1", "REVIDR_EL1", "AIDR_EL1", "CTR_EL0", "CLIDR_EL1"] {
+        assert!(!found.contains(name), "{name}");
+    }
+    let a53 = System::reset(&CORTEX_A53);
+    assert_eq!(a53.regs[index("MIDR_EL1")], 0x410f_d034);
+    // 40 bits of physical address, as the A53's.
+    assert_eq!(a53.regs[index("ID_AA64MMFR0_EL1")] & 0xf, 2);
+    // No EL2, no EL3, no AArch32, no PMU (RK2).
+    assert_eq!(a53.regs[index("ID_AA64PFR0_EL1")], 0x11);
+    assert_eq!(a53.regs[index("ID_AA64DFR0_EL1")] >> 8 & 0xf, 0);
+}
