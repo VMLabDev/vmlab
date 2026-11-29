@@ -39,9 +39,12 @@
 //! B1 base 0x3f00_0000 (the map of RD3): the system timer, the DMA engine,
 //! the mailbox with the framebuffer, the power manager, the PL011, the aux
 //! block with the mini UART, the clock manager and the GPIO files, and the
-//! radio's SDHCI with no card. SDHOST and the DMA of its blocks (RC11), the
-//! DWC2 with its hub and network function (RC12), the RNG and the thermal
-//! sensor are not here yet: they are tier T3. Its kernel and its tree load
+//! radio's SDHCI with no card, and SDHOST with the machine's SD card, whose
+//! blocks the DMA engine moves through DREQ 13 (card RC11). The DWC2 at
+//! 0x3f98_0000 has the LAN9514's hub on its root port, with the network
+//! function, the USB keyboard and the tablet behind it, and the MPHI beside
+//! it (RC12). The RNG and the thermal sensor are not here yet: they are
+//! tier T3. Its kernel and its tree load
 //! where the Pi 4B's do, and its counter runs at 19.2 MHz (RK5).
 //!
 //! Sources read: RS3 (the device tree `bcm2711-rpi-4-b.dtb`: the map, its
@@ -63,6 +66,7 @@ use vmlab_hv_devices::bcm2835::{
     dma::{self, Dma},
     framebuffer::{self, Framebuffer},
     mailbox::{self, Mailbox},
+    mphi::{self, Mphi},
     pm::{self, Action, PowerManager},
     property::{self, BoardInfo, Property},
     regfile::{self, Kind, RegisterFile},
@@ -76,8 +80,13 @@ use vmlab_hv_devices::nic::genet::{self, Genet};
 use vmlab_hv_devices::pl011::{self, Pl011};
 use vmlab_hv_devices::sd::card::SdCard;
 use vmlab_hv_devices::sd::sdhci::{self, DmaWindow, Sdhci};
+use vmlab_hv_devices::sd::sdhost::{self, Sdhost};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
-use vmlab_hv_devices::usb::{PciIdentity, XhciController};
+use vmlab_hv_devices::usb::dwc2::{self, Dwc2};
+use vmlab_hv_devices::usb::net::{Connection, lan78xx::Lan78xx, smsc95xx::Smsc95xx};
+use vmlab_hv_devices::usb::{
+    Hub, Keyboard, LAN7515_HUB, LAN9514_HUB, PciIdentity, Tablet, UsbDevice, XhciController,
+};
 use vmlab_hv_devices::{BusDevice, IrqLine, Resettable};
 use vmlab_hv_firmware::raspi as stage;
 use vmlab_hv_proto::machine::{
@@ -173,6 +182,9 @@ pub mod map {
     /// Where a direct boot loads the kernel and the device tree.
     pub const KERNEL: u64 = 0x20_0000;
     pub const DTB: u64 = 0x0800_0000;
+    /// Where a direct boot loads an initial RAM disk, and its largest size.
+    pub const INITRD: u64 = 0x0a00_0000;
+    pub const INITRD_MAX: u64 = 256 << 20;
     /// The stub of the secondary CPUs, and the release address of CPU 0
     /// of the spin table: CPU n waits on the word at `RELEASE + 8 * n`.
     pub const STUB: u64 = 0;
@@ -215,6 +227,8 @@ pub mod b1 {
     /// The peripherals, then the ARM-local block.
     pub const PERIPHERAL_END: u64 = 0x4004_0000;
     pub const SYSTEM_TIMER: u64 = 0x3f00_3000;
+    /// The MPHI, the second register range of the USB node (RC12).
+    pub const MPHI: u64 = 0x3f00_6000;
     pub const DMA: u64 = 0x3f00_7000;
     pub const ARMCTRL: u64 = 0x3f00_b200;
     pub const MAILBOX: u64 = 0x3f00_b880;
@@ -223,13 +237,27 @@ pub mod b1 {
     pub const GPIO: u64 = 0x3f20_0000;
     pub const UART0: u64 = 0x3f20_1000;
     pub const AUX: u64 = 0x3f21_5000;
+    /// SDHOST, the controller of the SD card (RD3, card RC11), and the bus
+    /// address of its data port, which the DMA engine moves blocks through.
+    pub const SDHOST: u64 = 0x3f20_2000;
+    pub const SDHOST_DATA_BUS: u32 = 0x7e20_2040;
     /// The Arasan SDHCI of the radio, with no card (RD3, RU4).
     pub const MMCNR: u64 = 0x3f30_0000;
+    /// The DWC2 USB host with the board's hub on its root port (RC12).
+    pub const DWC2: u64 = 0x3f98_0000;
     pub const LOCAL: u64 = 0x4000_0000;
+    /// The DWC2's interrupt ("usb", `<1 9>` of the tree) and the MPHI's
+    /// ("soft", `<2 0>`): GPU interrupts 9 and 32.
+    pub const DWC2_GPU: u32 = 9;
+    pub const MPHI_GPU: u32 = 32;
     /// The system timer's four compares: GPU interrupts 0 to 3.
     pub const SYSTEM_TIMER_GPU: u32 = 0;
-    /// The DMA channels 0 to 10: GPU interrupts 16 to 26.
+    /// The DMA channels 0 to 10: GPU interrupts 16 to 26; 11 to 14 share
+    /// GPU interrupt 27 (`dma11` to `dma14` of the tree).
     pub const DMA_GPU: u32 = 16;
+    pub const DMA_SHARED_GPU: u32 = 27;
+    /// SDHOST: GPU interrupt 56 (`<2 24>` of the tree).
+    pub const SDHOST_GPU: u32 = 56;
     pub const AUX_GPU: u32 = 29;
     pub const UART0_GPU: u32 = 57;
     pub const MMCNR_GPU: u32 = 62;
@@ -248,7 +276,10 @@ pub const B1_DEVICES: &[(u64, u64)] = &[
     (b1::GPIO, 0x100),
     (b1::UART0, pl011::SIZE),
     (b1::AUX, aux::SIZE),
+    (b1::SDHOST, sdhost::SIZE),
     (b1::MMCNR, sdhci::SIZE),
+    (b1::MPHI, mphi::SIZE),
+    (b1::DWC2, dwc2::SIZE),
     (b1::LOCAL, local::SIZE),
 ];
 
@@ -389,17 +420,22 @@ pub struct Peripherals {
     aux: Arc<Mutex<Aux>>,
     /// The RNG200 of the Pi 4B. The RNG of the Pi 3B is not here yet (T3).
     rng: Option<Arc<Mutex<Rng200>>>,
-    /// The EMMC2 of the Pi 4B. The SDHOST of the Pi 3B comes with RC11.
+    /// The EMMC2 of the Pi 4B.
     emmc2: Option<Arc<Mutex<Sdhci>>>,
+    /// SDHOST of the Pi 3B.
+    sdhost: Option<Arc<Mutex<Sdhost>>>,
     mmcnr: Arc<Mutex<Sdhci>>,
     /// The NIC of the Pi 4B, connected to the switch when the machine has a
-    /// NIC. The Pi 3B's network function is on the DWC2 (RC12).
+    /// NIC. The Pi 3B's network function is behind the DWC2's hub (RC12).
     genet: Option<Arc<Mutex<Genet>>>,
     pcie: Option<Arc<Mutex<pcie::Bcm2711Pcie>>>,
     /// The SoC's xHCI of the CM4 behind its MMIO front end (RG4). The
     /// VL805 of the Pi 4B and the Pi 400 is a function of the PCI root.
     soc_xhci: Option<Arc<Mutex<XhciController>>>,
     files: Vec<Arc<Mutex<RegisterFile>>>,
+    /// The DWC2 of the Pi 3B with its hub, and the MPHI beside it (RC12).
+    dwc2: Option<Arc<Mutex<Dwc2>>>,
+    mphi: Option<Arc<Mutex<Mphi>>>,
     /// The ARM-local controller of the Pi 3B, whose local timer the poll
     /// advances.
     local: Option<Arc<Mutex<LocalController>>>,
@@ -502,6 +538,9 @@ impl Peripherals {
         if let Some(emmc2) = &self.emmc2 {
             emmc2.lock().reset().map_err(device)?;
         }
+        if let Some(sdhost) = &self.sdhost {
+            sdhost.lock().reset().map_err(device)?;
+        }
         self.mmcnr.lock().reset().map_err(device)?;
         if let Some(genet) = &self.genet {
             genet.lock().reset().map_err(device)?;
@@ -514,6 +553,12 @@ impl Peripherals {
         }
         for file in &self.files {
             file.lock().reset().map_err(device)?;
+        }
+        if let Some(dwc2) = &self.dwc2 {
+            dwc2.lock().reset().map_err(device)?;
+        }
+        if let Some(mphi) = &self.mphi {
+            mphi.lock().reset().map_err(device)?;
         }
         Ok(())
     }
@@ -546,12 +591,17 @@ impl Peripherals {
         }
     }
 
-    /// Fire the timers, feed the mini UART, and say what the power manager,
-    /// or the power-off pin of a Pi 400, asks for.
+    /// Fire the timers, go on with the DMA channels that wait for a DREQ,
+    /// feed the mini UART, and say what the power manager, or the
+    /// power-off pin of a Pi 400, asks for.
     pub(crate) fn poll(&self) -> Option<Action> {
         self.systimer.lock().tick();
+        self.dma.lock().poll();
         if let Some(local) = &self.local {
             local.lock().tick();
+        }
+        if let Some(dwc2) = &self.dwc2 {
+            dwc2.lock().advance();
         }
         if let Some(agent) = &self.agent {
             let mut aux = self.aux.lock();
@@ -663,12 +713,13 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             sizes.join(", ")
         )));
     }
-    if board == RaspiBoard::Pi3b && !desc.disks.is_empty() {
+    if board == RaspiBoard::Pi3b && matches!(desc.boot, Boot::BoardFirmware {}) {
         return Err(invalid(
-            "a Pi 3B has no disk yet: its SD card is on the SDHOST, which comes with RC11",
+            "a Pi 3B boots a kernel with its device tree (RF8): its firmware stage is not here \
+             yet",
         ));
     }
-    // One disk, the SD card in the EMMC2's slot (RD5).
+    // One disk, the SD card in the slot of the EMMC2 or of SDHOST (RD5).
     match desc.disks.as_slice() {
         [] => {}
         [disk] => {
@@ -716,34 +767,38 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             "`{field}` is not a part of the {name} machine yet"
         )));
     }
-    if board == RaspiBoard::Pi3b && !desc.nics.is_empty() {
-        return Err(invalid(
-            "a Pi 3B has no NIC yet: its network function is on the DWC2, which comes with RC12",
-        ));
-    }
-    // One NIC, the GENET of the board, on the stream attachment that e1000
-    // and PCnet use (RC6).
+    // One NIC, on the stream attachment that e1000 and PCnet use: the
+    // GENET of the Pi 4B (RC6), the LAN9514's network function of the Pi
+    // 3B, or the LAN7800 of the 3B+ in its place (RC12).
+    let nic_name = if is_b2(board) {
+        "its GENET: `model = \"genet\"`"
+    } else {
+        "the LAN9514's network function or a LAN7800: `model = \"lan9514\"` or `\"lan7800\"`"
+    };
     match desc.nics.as_slice() {
         [] => {}
         [nic] => {
-            if nic.model != NicModel::Genet {
-                return Err(invalid(format!(
-                    "the NIC of a {name} is its GENET: `model = \"genet\"`"
-                )));
+            let fits = if is_b2(board) {
+                nic.model == NicModel::Genet
+            } else {
+                matches!(nic.model, NicModel::Lan9514 | NicModel::Lan7800)
+            };
+            if !fits {
+                return Err(invalid(format!("the NIC of a {name} is {nic_name}")));
             }
             if nic.pci.is_some() || nic.rom.is_some() || nic.mtu.is_some_and(|mtu| mtu != 1500) {
                 return Err(invalid(format!(
-                    "the GENET of a {name} has no PCI address, no option ROM and an MTU of 1500"
+                    "the NIC of a {name} has no PCI address, no option ROM and an MTU of 1500"
                 )));
             }
             if !matches!(nic.attachment, NicAttachment::Stream { .. }) {
                 return Err(invalid(format!(
-                    "the GENET of a {name} uses the stream attachment"
+                    "the NIC of a {name} uses the stream attachment"
                 )));
             }
             crate::builder::parse_nic_mac(&nic.mac)?;
         }
-        _ => return Err(invalid(format!("a {name} has one NIC, its GENET"))),
+        _ => return Err(invalid(format!("a {name} has one NIC, {nic_name}"))),
     }
     // The display is the framebuffer of the firmware (RD7).
     if let Some(display) = &desc.display
@@ -814,13 +869,14 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
              firmware stage (`board_firmware`)",
         ));
     };
-    if initrd.is_some() || !cmdline.is_empty() {
+    if !cmdline.is_empty() {
         return Err(invalid(
-            "a raspi boot with a device tree loads the tree as it is: its command line and its \
-             initrd are in the tree, so `cmdline` is empty and there is no `initrd`",
+            "a raspi boot with a device tree loads the tree as it is: its command line is in \
+             the tree, so `cmdline` is empty",
         ));
     }
-    for (path, what) in [(kernel, "kernel"), (dtb, "dtb")] {
+    let initrd = initrd.as_ref().map(|path| (path, "initrd"));
+    for (path, what) in [(kernel, "kernel"), (dtb, "dtb")].into_iter().chain(initrd) {
         if !path.is_file() {
             return Err(invalid(format!("{what} {} does not exist", path.display())));
         }
@@ -856,6 +912,33 @@ fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
         return Err(invalid("the kernel reaches the device tree at 0x0800_0000"));
     }
     let mut loads = boot_loads();
+    // An initial RAM disk loads at `map::INITRD`, and the tree's `/chosen`
+    // gets where it is, as the firmware stage writes it (RF8, RC12).
+    let dtb = match &desc.boot {
+        Boot::Kernel {
+            initrd: Some(path), ..
+        } => {
+            let initrd = std::fs::read(path)
+                .map_err(|e| invalid(format!("initrd {}: {e}", path.display())))?;
+            if initrd.len() as u64 > map::INITRD_MAX {
+                return Err(invalid("the initrd is larger than 256 MiB"));
+            }
+            let mut tree = stage::tree::Tree::parse(&dtb).map_err(|e| invalid(e.to_string()))?;
+            let chosen = tree.root.child_or_new("chosen");
+            chosen.set("linux,initrd-start", map::INITRD.to_be_bytes().to_vec());
+            chosen.set(
+                "linux,initrd-end",
+                (map::INITRD + initrd.len() as u64).to_be_bytes().to_vec(),
+            );
+            loads.push((map::INITRD, initrd));
+            let dtb = tree.to_blob();
+            if dtb.len() as u64 > MAX_DTB {
+                return Err(invalid("the dtb with the initrd is larger than 2 MiB"));
+            }
+            dtb
+        }
+        _ => dtb,
+    };
     loads.extend([(kernel_at, kernel), (map::DTB, dtb)]);
     Ok(Images {
         loads,
@@ -1017,6 +1100,8 @@ struct Lines {
     uart0: Arc<dyn IrqLine>,
     dma: Vec<Arc<dyn IrqLine>>,
     mmcnr: Arc<dyn IrqLine>,
+    /// The line of SDHOST, on the Pi 3B.
+    sdhost: Option<Arc<dyn IrqLine>>,
 }
 
 /// What puts a device on the bus at a base, with a size.
@@ -1036,6 +1121,8 @@ struct Interrupts {
     /// with the radio's SDHCI) and the GIC's SPIs.
     gic: Option<GicParts>,
     local: Option<Arc<Mutex<LocalController>>>,
+    /// The lines of the DWC2 and of the MPHI of the Pi 3B.
+    usb: Option<[Arc<dyn IrqLine>; 2]>,
 }
 
 /// The GIC-400 of the Pi 4B, and its wiring (RD2).
@@ -1073,6 +1160,7 @@ fn gic_interrupts(
         uart0: spi(map::UART0_SPI),
         dma: dma_lines(spi),
         mmcnr: sd[1].clone(),
+        sdhost: None,
     };
     let timers = (0..late.len())
         .map(|id| TimerLines {
@@ -1086,6 +1174,7 @@ fn gic_interrupts(
         timers,
         gic: Some((gic, sd[0].clone())),
         local: None,
+        usb: None,
     })
 }
 
@@ -1120,10 +1209,17 @@ fn b1_interrupts(
         mailbox: ArmController::arm_line(&armctrl, b1::MAILBOX_ARM),
         aux: gpu(b1::AUX_GPU),
         uart0: gpu(b1::UART0_GPU),
-        dma: (0..dma::CHANNELS as u32)
-            .map(|channel| gpu(b1::DMA_GPU + channel))
-            .collect(),
+        dma: {
+            let shared = gpu(b1::DMA_SHARED_GPU);
+            (0..dma::BCM2835_CHANNELS as u32)
+                .map(|channel| match channel {
+                    0..=10 => gpu(b1::DMA_GPU + channel),
+                    _ => shared.clone(),
+                })
+                .collect()
+        },
         mmcnr: gpu(b1::MMCNR_GPU),
+        sdhost: Some(gpu(b1::SDHOST_GPU)),
     };
     let timers = (0..late.len())
         .map(|id| TimerLines {
@@ -1131,12 +1227,14 @@ fn b1_interrupts(
             virtual_: LocalController::timer_line(&local, id, Timer::Virtual),
         })
         .collect();
+    let usb = [gpu(b1::DWC2_GPU), gpu(b1::MPHI_GPU)];
     Ok(Interrupts {
         controller: crate::virt::Controller::Bcm2836(local.clone(), armctrl),
         lines,
         timers,
         gic: None,
         local: Some(local),
+        usb: Some(usb),
     })
 }
 
@@ -1263,6 +1361,7 @@ pub fn assemble(
     // The framebuffer, on a machine with a display: the scan-out of the
     // frame protocol reads it.
     let board_info = info;
+    let board_mac = board_info.mac;
     let framebuffer = desc.display.as_ref().map(|_| {
         Arc::new(Mutex::new(Framebuffer::new(
             ram.device_mem.clone(),
@@ -1294,6 +1393,21 @@ pub fn assemble(
         lines.dma,
     )));
     on_bus(at(map::DMA, b1::DMA), dma::SIZE, dma.clone())?;
+
+    let mut disks = Vec::new();
+    // SDHOST of the Pi 3B, with the SD card when the machine has one; the
+    // DMA engine moves its blocks through DREQ 13.
+    let (sdhost, card_image) = match lines.sdhost {
+        Some(line) => {
+            let card = sd_card(desc, card_image, &mut disks)?;
+            let sdhost = Arc::new(Mutex::new(Sdhost::new("sdhost", line, card)));
+            on_bus(b1::SDHOST, sdhost::SIZE, sdhost.clone())?;
+            dma.lock()
+                .attach(sdhost::DREQ, b1::SDHOST_DATA_BUS, sdhost.clone());
+            (Some(sdhost), None)
+        }
+        None => (None, card_image),
+    };
 
     let pm = Arc::new(Mutex::new(PowerManager::new(clock.clone())));
     on_bus(at(map::PM, b1::PM), pm::SIZE, pm.clone())?;
@@ -1335,7 +1449,28 @@ pub fn assemble(
         files.push(file);
     }
 
-    let mut disks = Vec::new();
+    // The DWC2 of the Pi 3B with the board's USB devices, and the MPHI
+    // that its driver wakes its slow handler with (RC12).
+    let (dwc2, mphi) = match interrupts.usb {
+        Some([usb_line, soft_line]) => {
+            let mphi = Arc::new(Mutex::new(Mphi::new(soft_line)));
+            on_bus(b1::MPHI, mphi::SIZE, mphi.clone())?;
+            let mut host = Dwc2::new(
+                "dwc2",
+                ram.device_mem.clone(),
+                map::BUS_RAM_MASK,
+                usb_line,
+                clock.clone(),
+            );
+            host.attach(b1_usb(desc, board_mac)?)
+                .map_err(|e| VmmError::Other(e.to_string()))?;
+            let dwc2 = Arc::new(Mutex::new(host));
+            on_bus(b1::DWC2, dwc2::SIZE, dwc2.clone())?;
+            (Some(dwc2), Some(mphi))
+        }
+        None => (None, None),
+    };
+
     let b2 = match interrupts.gic {
         Some((gic, emmc2_line)) => Some(b2_devices(
             desc,
@@ -1414,6 +1549,7 @@ pub fn assemble(
     };
     let shared = VmShared::emulated(IoBus::new(), mmio_bus, pci_root, ((0, 0), (0, 0)));
     *shared.xhci.lock() = xhci;
+    *shared.dwc2.lock() = dwc2.clone();
     *shared.vga.lock() = framebuffer.map(crate::display::Video::Raspi);
     shared.set_reset_description(desc.clone());
     crate::snapshot::remove_stale_checkpoints(&disks).map_err(|error| {
@@ -1479,11 +1615,14 @@ pub fn assemble(
             aux,
             rng,
             emmc2,
+            sdhost,
             mmcnr,
             genet,
             pcie: pcie_host,
             soc_xhci,
             files,
+            dwc2,
+            mphi,
             local: interrupts.local,
             range,
             agent,
@@ -1498,6 +1637,54 @@ pub fn assemble(
         .set(virt)
         .map_err(|_| VmmError::Other("the machine has a virt half already".into()))?;
     Ok(crate::virt::Assembled { shared, vcpus, ram })
+}
+
+/// The USB devices of the Pi 3B on the DWC2's root port (RD3): the hub of
+/// the LAN9514 with its network function on port 1, the keyboard on port 2
+/// and the tablet on port 3. With a LAN7800 NIC the 3B+'s network takes
+/// its place: a LAN7515 hub whose port 1 has the second hub of the LAN7515
+/// with the LAN7800 on its port 1. The network function is there without a
+/// NIC too, as on the board, with no cable.
+fn b1_usb(desc: &MachineDescription, board_mac: [u8; 6]) -> Result<Box<dyn UsbDevice>, VmmError> {
+    let (model, mac, socket) = match desc.nics.first() {
+        Some(nic) => {
+            let NicAttachment::Stream { socket } = &nic.attachment else {
+                return Err(invalid("the NIC of a Pi 3B uses the stream attachment"));
+            };
+            (
+                nic.model,
+                crate::builder::parse_nic_mac(&nic.mac)?,
+                Some(socket.clone()),
+            )
+        }
+        None => (NicModel::Lan9514, board_mac, None),
+    };
+    let connection = Connection::new(socket).map_err(|e| VmmError::DeviceUnavailable {
+        device: "nic",
+        reason: format!("the USB network function: {e}"),
+    })?;
+    let usb = |e: vmlab_hv_devices::DeviceError| VmmError::Other(e.to_string());
+    let mut hub = match model {
+        NicModel::Lan7800 => {
+            let mut inner = Hub::new(LAN7515_HUB);
+            inner
+                .attach(1, Box::new(Lan78xx::new(mac, connection)))
+                .map_err(usb)?;
+            let mut outer = Hub::new(LAN7515_HUB);
+            outer.attach(1, Box::new(inner)).map_err(usb)?;
+            outer
+        }
+        _ => {
+            let mut hub = Hub::new(LAN9514_HUB);
+            hub.attach(1, Box::new(Smsc95xx::new(mac, connection)))
+                .map_err(usb)?;
+            hub
+        }
+    };
+    hub.attach(2, Box::new(Keyboard::new("1-1.2")))
+        .map_err(usb)?;
+    hub.attach(3, Box::new(Tablet::new("1-1.3"))).map_err(usb)?;
+    Ok(Box::new(hub))
 }
 
 /// The USB host of a board of group B2, which carries its keyboard and
@@ -1536,24 +1723,7 @@ fn b2_devices(
     on_bus(map::RNG, rng200::SIZE, rng.clone())?;
 
     // The EMMC2, with the SD card when the machine has one.
-    let card = match desc.disks.first().zip(card_image) {
-        Some((disk, image)) => {
-            let card = SdCard::new(Box::new(crate::factory::SharedDisk(image.clone()))).map_err(
-                |reason| VmmError::DeviceUnavailable {
-                    device: "sd",
-                    reason: format!("disk `{}`: {reason}", disk.id),
-                },
-            )?;
-            disks.push(DiskNode {
-                id: disk.id.clone(),
-                writable: !disk.read_only,
-                vmstate: disk.vmstate,
-                image,
-            });
-            Some(card)
-        }
-        None => None,
-    };
+    let card = sd_card(desc, card_image, disks)?;
     let emmc2 = Arc::new(Mutex::new(Sdhci::new(
         "emmc2",
         ram.device_mem.clone(),
@@ -1669,6 +1839,32 @@ fn b2_devices(
         pci_root,
         usb,
     })
+}
+
+/// The SD card of the machine on its image, in the disk registry so that it
+/// is flushed when the machine ends; `None` without a disk.
+fn sd_card(
+    desc: &MachineDescription,
+    card_image: Option<crate::factory::SharedImage>,
+    disks: &mut Vec<DiskNode>,
+) -> Result<Option<SdCard>, VmmError> {
+    let Some((disk, image)) = desc.disks.first().zip(card_image) else {
+        return Ok(None);
+    };
+    let card =
+        SdCard::new(Box::new(crate::factory::SharedDisk(image.clone()))).map_err(|reason| {
+            VmmError::DeviceUnavailable {
+                device: "sd",
+                reason: format!("disk `{}`: {reason}", disk.id),
+            }
+        })?;
+    disks.push(DiskNode {
+        id: disk.id.clone(),
+        writable: !disk.read_only,
+        vmstate: disk.vmstate,
+        image,
+    });
+    Ok(Some(card))
 }
 
 /// The MSI sink of the CM4's xHCI, which no guest can turn on: the MMIO

@@ -686,6 +686,12 @@ pub enum NicModel {
     /// The GENET v5 of the BCM2711, the wired NIC of the Raspberry Pi 4B
     /// (phase raspi, RC6): no PCI address, the stream attachment.
     Genet,
+    /// The Ethernet function of the LAN9514 behind its hub on the DWC2,
+    /// the NIC of the Raspberry Pi 3B (phase raspi, RC12).
+    Lan9514,
+    /// The LAN7800 behind the two hubs of a LAN7515 on the DWC2, the NIC of
+    /// the Raspberry Pi 3B+; the Pi 3B takes it too (phase raspi, RC12).
+    Lan7800,
 }
 
 impl NicModel {

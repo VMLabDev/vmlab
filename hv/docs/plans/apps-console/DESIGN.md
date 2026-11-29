@@ -56,7 +56,11 @@ the tree does not prove is marked *unproven*, with the card that proves it.
 - **D9.** Option O4 of the AC1 report (thread 4, after R1 happened): Secure
   Boot off is a requirement of the window device. The guest uses the Red Hat
   IVSHMEM driver with Secure Boot off, and no signed driver is made. AC1
-  proved the guest facts under it (`AC1-REPORT.md`).
+  proved the guest facts under it (`AC1-REPORT.md`). The P0 spike met R1
+  as K1 of `P0-REPORT.md`.
+- **D10** (after the P0 spike): the bar of a win3d guest is 30 frames per
+  second in P1, not 60, and the pipelined readback (O3a of `P0-REPORT.md`)
+  goes into AC5.
 
 ## Summary
 
@@ -479,6 +483,15 @@ control socket of `vmlab-hv` (S1 of the hv specification).
   guest core for the helper. On a win3d guest: at least 60 frames per second.
   P1 starts when `P0-REPORT.md` shows these numbers. A number under the bar
   goes back to the operator with the report, and P1 waits.
+- **Result (AC2, 2026-11-29).** `P0-REPORT.md`. The first round did not
+  pass: R1 happened (the pinned IVSHMEM driver does not load with Secure
+  Boot on), and the win3d guest reached 28.6 frames per second. On D9 and D10
+  the second round passes: the 2D path over the BAR with Secure Boot off at
+  31.0 frames per second, 14.3 ms (p95 22.1 ms) from present to the host
+  copy, 0.10 core; the win3d guest at 38.8 and 45.3 frames per second with a
+  WARP capture device, guest side only, because vmlab-hv refuses the device
+  beside Venus. O3a does not raise the win3d rate, and the report recommends
+  the WARP capture device for AC5 in its place.
 
 ### P1. Windows MVP
 

@@ -1,0 +1,22 @@
+# The host reader of the apps-console capture spike (AC2, P0 proof 3). It maps
+# the window region of a running vmlab-hv from /proc and reads slot 0 the way
+# the AC1 reader does (L4, L5), with the copy of W6. Not a member of any
+# workspace, and not built by the merge bar: `cargo build --release`.
+[package]
+name = "vmlab-capture-spike-reader"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "reader"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 3

@@ -1,0 +1,22 @@
+import <vmlab.wcl>
+
+// The win3d guest of the capture spike (AC2): Windows 11 with the win3d
+// driver on a host GPU (gpu mode "vulkan"), so Direct3D is the guest's GPU
+// driver. The win3d driver is test-signed, so Secure Boot is off here.
+// vmlab-hv refuses the shared-memory device beside virgl or Venus today
+// (`virtual_display requires ... no virgl/Venus acceleration`), so this guest
+// runs the real vmlab-hv and the capture with --memory: the guest side only.
+lab "ac2-win3d" {
+  vm "win" {
+    hypervisor   = "vmlab"
+    template     = "x86_64/windows-11@26100.1742.11#win3d"
+    secure_boot  = false
+    cpus         = 6
+    memory       = 12GiB
+    agent_update = false
+    nic { nat = true }
+    gpu {
+      mode = "vulkan"
+    }
+  }
+}

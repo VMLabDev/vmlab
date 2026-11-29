@@ -636,9 +636,10 @@ fn the_pi_3b_starts_at_el1_on_a_cortex_a53_with_its_counter_at_19_2_mhz() {
     program.expect(5, 0x410f_d034);
     program.push([asm::mrs(5, CNTFRQ_EL0)]);
     program.expect(5, super::B1_COUNTER_FREQUENCY);
-    // The DWC2, not modelled yet, reads 0 (T3), as does the RNG.
-    program.load(5, 0x3f98_0040);
-    program.expect(5, 0);
+    // The DWC2 (RC12) answers its identity; the RNG, not modelled yet,
+    // reads 0 (T3).
+    program.load(5, b1::DWC2 + 0x40);
+    program.expect(5, 0x4f54_294a);
     program.load(5, 0x3f10_4004);
     program.expect(5, 0);
     // The mailbox at the B1 base answers the revision of a Pi 3B 1.2 with
@@ -771,12 +772,22 @@ fn the_pi_3b_refuses_what_it_does_not_have() {
         refused(&desc)
     );
     let mut desc = b1_description(dir.path(), 1, &words);
-    with_card(&mut desc, dir.path(), 1 << 20);
+    let image = with_card(&mut desc, dir.path(), 1 << 20);
+    desc.boot = Boot::BoardFirmware {};
     assert!(
-        refused(&desc).contains("comes with RC11"),
+        refused(&desc).contains("its firmware stage is not here yet"),
         "{}",
         refused(&desc)
     );
+    let mut desc = b1_description(dir.path(), 1, &words);
+    with_card(&mut desc, dir.path(), 1 << 20);
+    desc.disks.push(desc.disks[0].clone());
+    assert!(
+        refused(&desc).contains("has one disk"),
+        "{}",
+        refused(&desc)
+    );
+    drop(image);
 }
 
 #[test]
@@ -786,11 +797,106 @@ fn the_pi_3b_map_says_which_devices_the_machine_has() {
     assert!(pi3b(b1::ARMCTRL + 0x24));
     assert!(pi3b(b1::LOCAL + 0xfc));
     assert!(pi3b(b1::MAILBOX + 0x38));
-    // SDHOST, the DWC2 and the RNG are not here yet.
-    assert!(!pi3b(0x3f20_2000));
-    assert!(!pi3b(0x3f98_0000));
+    assert!(pi3b(b1::SDHOST + 0x40));
+    assert!(pi3b(b1::DMA + 0xe00));
+    // The DWC2 and the MPHI (RC12).
+    assert!(pi3b(b1::DWC2 + 0x440));
+    assert!(pi3b(b1::MPHI + 0x50));
+    // The RNG is not here yet.
     assert!(!pi3b(0x3f10_4000));
     assert!(!pi3b(map::UART0));
+}
+
+/// SDHOST's registers on the Pi 3B (card RC11).
+mod sdhost_reg {
+    pub const CMD: u64 = 0x00;
+    pub const ARG: u64 = 0x04;
+    pub const RSP0: u64 = 0x10;
+    pub const HSTS: u64 = 0x20;
+    pub const EDM: u64 = 0x34;
+    pub const HCFG: u64 = 0x38;
+    pub const HBCT: u64 = 0x3c;
+    pub const DATA: u64 = 0x40;
+    pub const HBLC: u64 = 0x50;
+    pub const NEW: u64 = 0x8000;
+    pub const NO_RESPONSE: u64 = 0x400;
+    pub const LONG: u64 = 0x200;
+    pub const BUSY: u64 = 0x800;
+    pub const READ: u64 = 0x40;
+}
+
+#[test]
+fn sdhost_reads_the_card_of_the_pi_3b_through_a_dma_channel() {
+    use sdhost_reg::*;
+    let dir = tempfile::tempdir().unwrap();
+    let sd = b1::SDHOST;
+    let command = |program: &mut Program, index: u64, argument: u64, flags: u64| {
+        program.store(sd + ARG, argument);
+        program.store(sd + CMD, index | flags | NEW);
+    };
+    let rca = 0xb368u64 << 16;
+    let mut program = Program::b1();
+    // The card to `tran`, as Linux's `sdhost-bcm2835` brings it there.
+    program.store(sd + HCFG, 1 << 10);
+    command(&mut program, 0, 0, NO_RESPONSE);
+    command(&mut program, 8, 0x1aa, 0);
+    program.load(5, sd + RSP0).expect(5, 0x1aa);
+    command(&mut program, 55, 0, 0);
+    command(&mut program, 41, 0x40ff_8000, 0);
+    command(&mut program, 2, 0, LONG);
+    command(&mut program, 3, 0, 0);
+    command(&mut program, 7, rca, BUSY);
+    program.load(5, sd + HSTS).expect(5, 0x400);
+    program.store(sd + HSTS, 0x7f8);
+    // Two blocks from block 0 by CMD18, through channel 4 paced by DREQ
+    // 13: all but the last three words, which the driver drains by PIO.
+    program.store(sd + HBCT, 512).store(sd + HBLC, 2);
+    command(&mut program, 18, 0, READ);
+    let block = 0x10_0000u64;
+    let bus = 0xc000_0000u64;
+    let words = [
+        1 | 1 << 3 | 1 << 4 | 1 << 10 | 13 << 16,
+        u64::from(b1::SDHOST_DATA_BUS),
+        bus | 0x11_0000,
+        1024 - 12,
+        0,
+        0,
+    ];
+    for (index, word) in words.iter().enumerate() {
+        program.store(block + 4 * index as u64, *word);
+    }
+    program
+        .store(b1::DMA + 0x400, 1 << 31)
+        .store(b1::DMA + 0x404, bus | block)
+        .store(b1::DMA + 0x400, 1)
+        .load(5, b1::DMA + 0x400)
+        .expect(5, 0b1_0110)
+        .load(5, 0x11_0000)
+        .expect(5, 0x1234_5678)
+        .load(5, sd + EDM)
+        .expect(5, 0xc631)
+        .load(5, sd + DATA)
+        .load(5, sd + DATA)
+        .load(5, sd + DATA)
+        .expect(5, 0xcafe_f00d);
+    // CMD12 ends the read with busy.
+    command(&mut program, 12, 0, BUSY);
+    program.load(5, sd + HSTS).expect(5, 0x400).print("sd\n");
+    let mut desc = b1_description(dir.path(), 1, &program.finish());
+    let image = with_card(&mut desc, dir.path(), 64 << 20);
+    {
+        use std::os::unix::fs::FileExt;
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&image)
+            .unwrap();
+        file.write_all_at(&0x1234_5678u32.to_le_bytes(), 0).unwrap();
+        file.write_all_at(&0xcafe_f00du32.to_le_bytes(), 1020)
+            .unwrap();
+    }
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "sd\n");
+    assert_eq!(reason, OFF);
 }
 
 // ---- The firmware stage (RF, card RC3) ---------------------------------
@@ -1087,4 +1193,125 @@ fn the_power_off_pin_of_a_pi_400_ends_the_machine() {
     let (reason, log) = run(&desc);
     assert_eq!(log, "off\n");
     assert_eq!(reason, OFF);
+}
+
+/// RC12: the DWC2's interrupt is GPU interrupt 9 of the legacy controller
+/// and the MPHI's is GPU interrupt 32: the root port's connection, with the
+/// port interrupt unmasked, and a write of the MPHI's OUTDDB show in the
+/// pending registers 1 and 2.
+#[test]
+fn the_dwc2_and_the_mphi_raise_their_gpu_interrupts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::b1();
+    program
+        .store(b1::ARMCTRL + 0x10, 1 << 9)
+        .store(b1::ARMCTRL + 0x14, 1)
+        // The hub on the root port, connected and powered, at high speed.
+        .load(5, b1::DWC2 + 0x440)
+        .expect(5, 0x1003)
+        .load(5, b1::ARMCTRL + 0x04)
+        .expect(5, 0)
+        .store(b1::DWC2 + 0x18, 1 << 24)
+        .store(b1::DWC2 + 0x08, 1)
+        .load(5, b1::ARMCTRL + 0x04)
+        .expect(5, 1 << 9)
+        .store(b1::DWC2 + 0x440, (1 << 12) | (1 << 1))
+        .load(5, b1::ARMCTRL + 0x04)
+        .expect(5, 0)
+        .store(b1::MPHI + 0x2c, 1 << 29)
+        .load(5, b1::ARMCTRL + 0x08)
+        .expect(5, 1)
+        .store(b1::MPHI + 0x50, 1 << 16)
+        .load(5, b1::ARMCTRL + 0x08)
+        .expect(5, 0);
+    program.print("usb\n");
+    let desc = b1_description(dir.path(), 1, &program.finish());
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "usb\n");
+    assert_eq!(reason, OFF);
+}
+
+#[test]
+fn the_nic_of_a_pi_3b_is_a_usb_function() {
+    use vmlab_hv_proto::machine::{Nic, NicAttachment, NicModel};
+    let dir = tempfile::tempdir().unwrap();
+    let words = Program::b1().finish();
+    let refused = |desc: &MachineDescription| {
+        crate::build(desc, &NoDevices, true)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    };
+    let nic = Nic {
+        model: NicModel::Lan9514,
+        rom: None,
+        pci: None,
+        mac: "b8:27:eb:00:00:02".into(),
+        mtu: None,
+        attachment: NicAttachment::Stream {
+            socket: dir.path().join("switch.sock"),
+        },
+    };
+    let mut desc = b1_description(dir.path(), 1, &words);
+    for model in [NicModel::Lan9514, NicModel::Lan7800] {
+        desc.nics = vec![Nic {
+            model,
+            ..nic.clone()
+        }];
+        assert_eq!(refused(&desc), "", "{model:?} is a Pi 3B's NIC");
+    }
+    desc.nics = vec![Nic {
+        model: NicModel::Genet,
+        ..nic.clone()
+    }];
+    assert!(refused(&desc).contains("LAN9514"), "{}", refused(&desc));
+    desc.nics = vec![Nic {
+        attachment: NicAttachment::Tap { queue_pairs: 1 },
+        ..nic.clone()
+    }];
+    assert!(refused(&desc).contains("stream attachment"));
+    // The Pi 4B's NIC is its GENET.
+    let mut desc = description(dir.path(), 1, 1024, &words);
+    desc.nics = vec![nic.clone()];
+    assert!(
+        refused(&desc).contains("is its GENET"),
+        "{}",
+        refused(&desc)
+    );
+}
+
+/// An initial RAM disk of a direct boot loads at `map::INITRD`, and the
+/// tree that the kernel gets says where it is.
+#[test]
+fn an_initrd_loads_beside_the_tree_that_names_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let words = Program::b1().finish();
+    let mut desc = b1_description(dir.path(), 1, &words);
+    std::fs::write(dir.path().join("tree.dtb"), pi4_tree()).unwrap();
+    let initrd = dir.path().join("initrd");
+    std::fs::write(&initrd, vec![0x5a; 4096]).unwrap();
+    if let Boot::Kernel { initrd: slot, .. } = &mut desc.boot {
+        *slot = Some(initrd.clone());
+    }
+    super::validate(&desc).unwrap();
+    let images = super::images(&desc).unwrap();
+    let (_, bytes) = images
+        .loads
+        .iter()
+        .find(|(at, _)| *at == map::INITRD)
+        .expect("the initrd is loaded");
+    assert_eq!(bytes.len(), 4096);
+    let (_, dtb) = images.loads.iter().find(|(at, _)| *at == map::DTB).unwrap();
+    let tree = vmlab_hv_firmware::raspi::tree::Tree::parse(dtb).unwrap();
+    let chosen = tree.node("/chosen").unwrap();
+    assert_eq!(
+        chosen.property("linux,initrd-start").unwrap(),
+        map::INITRD.to_be_bytes()
+    );
+    assert_eq!(
+        chosen.property("linux,initrd-end").unwrap(),
+        (map::INITRD + 4096).to_be_bytes()
+    );
+    std::fs::remove_file(&initrd).unwrap();
+    assert!(super::validate(&desc).is_err());
 }

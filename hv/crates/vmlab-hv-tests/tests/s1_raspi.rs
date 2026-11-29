@@ -23,7 +23,7 @@
 //! tree with `console=tty1`) and reads the screen with `tesseract`: the text
 //! console shows what the kernel printed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -259,18 +259,88 @@ fn raspberry_pi_os_lite_boots_from_its_sd_card_to_the_login() {
         );
         return;
     };
+    boot_from_sd(
+        "pi4b",
+        2048,
+        &image,
+        &kernel,
+        &dtb,
+        SD_ON_THE_WAY,
+        "VMLAB_HV_TEST_RASPI_SD_LOG_OUT",
+    );
+}
+
+/// S1 of card RC11: Raspberry Pi OS Lite boots from its SD card on the Pi
+/// 3B, through SDHOST and the DMA engine, to the login on the serial
+/// console. The kernel is the image's own; the tree is the image's
+/// `bcm2710-rpi-3-b.dtb` as QEMU's `raspi3b` hands it over with the root of
+/// the image's `cmdline.txt` (RF8). `just raspi3b-sd-s1` in `hv/` fetches
+/// the inputs and sets `VMLAB_HV_TEST_RASPI_SD_IMAGE`,
+/// `VMLAB_HV_TEST_RASPI_SD_KERNEL` and `VMLAB_HV_TEST_RASPI3B_SD_DTB`;
+/// without them it skips with a printed reason. It waits with no time limit
+/// of its own.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires Raspberry Pi OS Lite (just raspi3b-sd-s1)"
+)]
+fn raspberry_pi_os_lite_boots_from_sdhost_to_the_login_on_the_pi_3b() {
+    let (Some(image), Some(kernel), Some(dtb)) = (
+        input("VMLAB_HV_TEST_RASPI_SD_IMAGE"),
+        input("VMLAB_HV_TEST_RASPI_SD_KERNEL"),
+        input("VMLAB_HV_TEST_RASPI3B_SD_DTB"),
+    ) else {
+        eprintln!(
+            "skipping S1 raspi3b SD: set VMLAB_HV_TEST_RASPI_SD_IMAGE, \
+             VMLAB_HV_TEST_RASPI_SD_KERNEL and VMLAB_HV_TEST_RASPI3B_SD_DTB (just raspi3b-sd-s1)"
+        );
+        return;
+    };
+    boot_from_sd(
+        "pi3b",
+        1024,
+        &image,
+        &kernel,
+        &dtb,
+        SDHOST_ON_THE_WAY,
+        "VMLAB_HV_TEST_RASPI3B_SD_LOG_OUT",
+    );
+}
+
+/// What the kernel of the Pi 3B says on its way to the login: SDHOST bound
+/// with its DMA channel, the card, its partitions and the root.
+const SDHOST_ON_THE_WAY: &[&str] = &[
+    "3f202000.mmc: loaded - DMA enabled (>1)",
+    "new high speed SDHC card at address b368",
+    "mmcblk0: p1 p2",
+    "EXT4-fs (mmcblk0p2): mounted filesystem",
+];
+
+/// Boot `board` with `memory_mib` from a qcow2 overlay on `image`, with
+/// `kernel` and `dtb` (RF8), to the serial login; check `on_the_way` in the
+/// log, quit through the control socket, and keep the log at the path that
+/// the variable `log_out` names.
+fn boot_from_sd(
+    board: &str,
+    memory_mib: u64,
+    image: &Path,
+    kernel: &Path,
+    dtb: &Path,
+    on_the_way: &[&str],
+    log_out: &str,
+) {
     let dir = tempfile::Builder::new()
         .prefix("hv-s1-raspi-sd-")
         .tempdir()
         .unwrap();
     let card = dir.path().join("sd.qcow2");
-    let size = std::fs::metadata(&image).unwrap().len();
-    vmlab_disk::ops::create_qcow2(&card, size, Some(&image), Some("raw"))
+    let size = std::fs::metadata(image).unwrap().len();
+    vmlab_disk::ops::create_qcow2(&card, size, Some(image), Some("raw"))
         .expect("an overlay on the image");
     let serial_log = dir.path().join("serial.log");
     let desc = serde_json::json!({
-        "name": "pi4b", "arch": "aarch64", "accel": "tcg", "machine": {"raspi": "pi4b"},
-        "vcpus": 4, "memory_mib": 2048,
+        "name": board, "arch": "aarch64", "accel": "tcg", "machine": {"raspi": board},
+        "vcpus": 4, "memory_mib": memory_mib,
         "boot": {"kind": "kernel", "kernel": kernel, "initrd": null, "cmdline": "",
                  "dtb": dtb},
         "disks": [{"bus": "sd", "id": "sd0", "path": card, "format": "qcow2",
@@ -334,7 +404,7 @@ fn raspberry_pi_os_lite_boots_from_its_sd_card_to_the_login() {
         "the login came after {:.1} s",
         started.elapsed().as_secs_f64()
     );
-    for line in SD_ON_THE_WAY {
+    for line in on_the_way {
         assert!(
             log.contains(line),
             "the log lacks {line:?}\n{}",
@@ -359,7 +429,7 @@ fn raspberry_pi_os_lite_boots_from_its_sd_card_to_the_login() {
     eprintln!("the overlay after the boot: {written:?}");
     // The log of the boot, for RU4 and RO3, and the instruction counts.
     std::fs::write(
-        std::env::var_os("VMLAB_HV_TEST_RASPI_SD_LOG_OUT")
+        std::env::var_os(log_out)
             .map(PathBuf::from)
             .unwrap_or_else(|| dir.path().join("kept.log")),
         &log,
@@ -1306,5 +1376,367 @@ fn raspberry_pi_os_lite_gets_a_lease_and_moves_100_mib_each_way_through_the_gene
     eprintln!("{}", String::from_utf8_lossy(&log.as_bytes()[tail..]));
     if let Some(out) = std::env::var_os("VMLAB_HV_TEST_RASPI_NET_LOG_OUT") {
         std::fs::write(out, &log).unwrap();
+    }
+}
+
+/// What the kernel prints of the DWC2 and the devices behind its hub
+/// (card RC12), for each NIC of the Pi 3B family.
+const DWC2_ON_THE_WAY: &[&str] = &[
+    "dwc_otg 3f980000.usb: DWC OTG Controller",
+    "usb 1-1: New USB device found, idVendor=0424",
+    "[QEMU QEMU USB Keyboard]",
+    "[QEMU QEMU USB Tablet]",
+];
+
+/// The drivers whose lines [`PROBE_ERRORS`] applies to on the Pi 3B.
+const DWC2_DRIVERS: &[&str] = &["dwc_otg", "usb 1-", "hub 1-", "smsc95xx", "lan78xx"];
+
+/// The MAC of the network function in the DWC2's S1: the OUI of the
+/// Raspberry Pi Foundation, a host part of vmlab's own. The inputs put it
+/// into the tree, as the firmware does.
+const USB_NET_MAC: &str = "b8:27:eb:76:6d:01";
+
+/// S1 of card RC12 with the LAN9514 of the Pi 3B: see [`dwc2_s1`].
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires Raspberry Pi OS Lite (just raspi3b-usb-s1)"
+)]
+fn the_dwc2_carries_the_lan9514_and_the_keyboard() {
+    dwc2_s1(
+        "lan9514",
+        &[
+            "smsc95xx 1-1.1:1.0 eth0: register 'smsc95xx'",
+            "hub 1-1:1.0: 5 ports detected",
+        ],
+    );
+}
+
+/// S1 of card RC12 with the 3B+'s LAN7800 behind its two hubs: see
+/// [`dwc2_s1`].
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires Raspberry Pi OS Lite (just raspi3b-usb-s1)"
+)]
+fn the_dwc2_carries_the_lan7800_behind_two_hubs() {
+    dwc2_s1(
+        "lan7800",
+        &["hub 1-1.1:1.0: 4 ports detected", "lan78xx 1-1.1.1:1.0"],
+    );
+}
+
+/// S1 of card RC12: the kernel of Raspberry Pi OS Lite boots on the Pi 3B
+/// into the image's own initial RAM disk, with busybox's shell on the
+/// PL011 in place of its /init (the Pi 3B has no SD card until card RC11).
+/// On the way the kernel binds `dwc_otg` to the DWC2, finds the board's
+/// hub on its root port and, behind it, the network function, the keyboard
+/// and the tablet. At the shell klibc's `ipconfig` gets a DHCP lease from
+/// the test's peer through that function, busybox's `nc` sends 100 MiB of
+/// the guest's randomness to the peer's sink and reads 100 MiB of its
+/// source, each checked by SHA-256 on both ends, and then Alt+SysRq+H,
+/// typed on the hub's keyboard over the display socket, reaches the
+/// kernel's console. `just raspi3b-usb-s1` in `hv/` makes the inputs and
+/// sets `VMLAB_HV_TEST_RASPI_SD_KERNEL`, `VMLAB_HV_TEST_RASPI3B_USB_DTB`
+/// and `VMLAB_HV_TEST_RASPI3B_INITRD`; without them it skips with a printed
+/// reason. It waits with no time limit of its own.
+fn dwc2_s1(nic: &str, on_the_way: &[&str]) {
+    use std::io::Write;
+    use vmlab_hv_display::{Capabilities, Client as Display, Message};
+    use vmlab_hv_proto::control::Capability;
+    use vmlab_hv_tests::tcp_peer::{SINK_PORT, SOURCE_PORT, TcpPeer};
+
+    let (Some(kernel), Some(dtb), Some(initrd)) = (
+        input("VMLAB_HV_TEST_RASPI_SD_KERNEL"),
+        input("VMLAB_HV_TEST_RASPI3B_USB_DTB"),
+        input("VMLAB_HV_TEST_RASPI3B_INITRD"),
+    ) else {
+        eprintln!(
+            "skipping S1 raspi3b USB: set VMLAB_HV_TEST_RASPI_SD_KERNEL, \
+             VMLAB_HV_TEST_RASPI3B_USB_DTB and VMLAB_HV_TEST_RASPI3B_INITRD (just raspi3b-usb-s1)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-raspi3b-usb-")
+        .tempdir()
+        .unwrap();
+    let switch = dir.path().join("switch.sock");
+    let peer = TcpPeer::bind(&switch, TRANSFER).expect("the test peer");
+    let serial_log = dir.path().join("serial.log");
+    let console = dir.path().join("console.sock");
+    let desc = serde_json::json!({
+        "name": "pi3b", "arch": "aarch64", "accel": "tcg", "machine": {"raspi": "pi3b"},
+        "vcpus": 4, "memory_mib": 1024,
+        "boot": {"kind": "kernel", "kernel": kernel, "initrd": initrd, "cmdline": "",
+                 "dtb": dtb},
+        "disks": [],
+        "nics": [{"model": nic, "mac": USB_NET_MAC,
+                  "attachment": {"kind": "stream", "socket": switch}}],
+        "ports": [{"transport": "com1", "name": "console", "socket": console}],
+        "serial_log": serial_log,
+    });
+    let machine = dir.path().join("machine.json");
+    std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
+    let control_path = dir.path().join("control.sock");
+    let hv_log = dir.path().join("hv.log");
+    let log_file = std::fs::File::create(&hv_log).unwrap();
+    let started = Instant::now();
+    let mut child = Machine(
+        Command::new(hv_binary())
+            .env(
+                "RUST_LOG",
+                std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()),
+            )
+            .arg("--machine")
+            .arg(&machine)
+            .arg("--control")
+            .arg(&control_path)
+            .stdout(Stdio::from(log_file.try_clone().unwrap()))
+            .stderr(Stdio::from(log_file))
+            .spawn()
+            .expect("spawn vmlab-hv"),
+    );
+    let diagnostics = || {
+        let serial = serial_text(&serial_log);
+        let tail = serial.len().saturating_sub(20_000);
+        format!(
+            "== serial ==\n{}\n== vmlab-hv ==\n{}\n== peer ==\n{:?}",
+            &serial[serial.floor_char_boundary(tail)..],
+            std::fs::read_to_string(&hv_log).unwrap_or_default(),
+            peer.report()
+        )
+    };
+    let mut control = loop {
+        if let Ok(client) = Client::connect(&control_path) {
+            break client;
+        }
+        if child.0.try_wait().unwrap().is_some() {
+            panic!(
+                "vmlab-hv ended before it served its control socket\n{}",
+                diagnostics()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert!(
+        control.has_capability(Capability::Input),
+        "{:?}",
+        control.capabilities()
+    );
+    let keys = Display::connect(
+        dir.path().join("display.sock"),
+        Capabilities(Capabilities::INPUT),
+    )
+    .expect("the display socket");
+    let mut shell = std::os::unix::net::UnixStream::connect(&console).expect("the console");
+    let type_line = |shell: &mut std::os::unix::net::UnixStream, line: &str| {
+        for chunk in line.as_bytes().chunks(4) {
+            shell.write_all(chunk).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let alive = |child: &mut Machine| {
+        if child.0.try_wait().unwrap().is_some() {
+            panic!("the machine ended\n{}", diagnostics());
+        }
+    };
+    // Each command ends by printing a marker that its own echo does not
+    // contain: the shell computes it.
+    let wait_for = |shell: &mut std::os::unix::net::UnixStream,
+                    child: &mut Machine,
+                    marker: &str,
+                    every: Option<&str>|
+     -> Instant {
+        let mut typed = Instant::now() - Duration::from_secs(60);
+        loop {
+            if serial_text(&serial_log).contains(marker) {
+                return Instant::now();
+            }
+            alive(child);
+            if let Some(line) = every
+                && typed.elapsed() > Duration::from_secs(5)
+            {
+                type_line(shell, line);
+                typed = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    };
+
+    // Busybox's shell in place of /init.
+    wait_for(
+        &mut shell,
+        &mut child,
+        "READY-42",
+        Some("\recho READY-$((6*7))\r"),
+    );
+    eprintln!("the shell after {:.1} s", started.elapsed().as_secs_f64());
+    type_line(
+        &mut shell,
+        "mkdir -p /proc /sys /dev; mount -t proc proc /proc; mount -t sysfs sysfs /sys; \
+         mount -t devtmpfs devtmpfs /dev; echo MOUNT-$((2*2))\r",
+    );
+    wait_for(&mut shell, &mut child, "MOUNT-4", None);
+    // The network function behind the hub.
+    wait_for(
+        &mut shell,
+        &mut child,
+        "NIC-7",
+        Some("\rcat /sys/class/net/eth0/address && echo NIC-$((3+4))\r"),
+    );
+    eprintln!("eth0 after {:.1} s", started.elapsed().as_secs_f64());
+    // The lease, from the peer.
+    wait_for(
+        &mut shell,
+        &mut child,
+        "LEASE-3",
+        Some(
+            "\ripconfig -t 30 -c dhcp -d eth0 | grep -q 'address: 10.42.0.50' && echo LEASE-$((1+2))\r",
+        ),
+    );
+    let leased = started.elapsed();
+    let mac: Vec<u8> = USB_NET_MAC
+        .split(':')
+        .map(|part| u8::from_str_radix(part, 16).unwrap())
+        .collect();
+    assert_eq!(
+        peer.report().leased_to.map(|m| m.to_vec()),
+        Some(mac),
+        "the lease went to the function's MAC\n{}",
+        diagnostics()
+    );
+    eprintln!("the lease after {:.1} s", leased.as_secs_f64());
+
+    // Up: 100 MiB of the guest's randomness to the sink. Busybox's nc
+    // closes its half of the connection at the end of its input, or quits
+    // with -q where it is the netcat 1.10 one.
+    type_line(
+        &mut shell,
+        &format!(
+            "head -c {TRANSFER} /dev/urandom > /up; \
+             echo UPSUM=$(sha256sum /up | cut -c1-64); \
+             nc -q 2 10.42.0.1 {SINK_PORT} < /up 2>/dev/null || nc 10.42.0.1 {SINK_PORT} < /up; \
+             echo UP-$((2+2))DONE\r"
+        ),
+    );
+    let up_start = loop {
+        if tagged_sha256(&serial_text(&serial_log), "UPSUM=").is_some() {
+            break Instant::now();
+        }
+        alive(&mut child);
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    while peer.report().sunk.is_empty() {
+        alive(&mut child);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let up_end = Instant::now();
+    wait_for(&mut shell, &mut child, "UP-4DONE", None);
+    let up_sum = tagged_sha256(&serial_text(&serial_log), "UPSUM=").expect("the guest's sum");
+    let (up_len, up_peer_sum) = peer.report().sunk[0].clone();
+    assert_eq!(up_len, TRANSFER as u64, "{}", diagnostics());
+    assert_eq!(up_peer_sum, up_sum, "the upload arrived intact");
+    let up_secs = up_end.duration_since(up_start).as_secs_f64();
+    eprintln!(
+        "up: {TRANSFER} bytes in {up_secs:.1} s ({:.1} MiB/s), sha256 {up_sum}",
+        100.0 / up_secs
+    );
+
+    // Down: the peer's source stream to the guest.
+    let down_start = Instant::now();
+    type_line(
+        &mut shell,
+        &format!(
+            "rm /up; echo DOWNSUM=$(nc 10.42.0.1 {SOURCE_PORT} < /dev/null | sha256sum | cut -c1-64); \
+             echo DOWN-$((2+3))DONE\r"
+        ),
+    );
+    let down_end = wait_for(&mut shell, &mut child, "DOWN-5DONE", None);
+    let down_sum = tagged_sha256(&serial_text(&serial_log), "DOWNSUM=").expect("the guest's sum");
+    assert_eq!(
+        down_sum,
+        peer.source_sha256(),
+        "the download arrived intact\n{}",
+        diagnostics()
+    );
+    let down_secs = down_end.duration_since(down_start).as_secs_f64();
+    eprintln!(
+        "down: {TRANSFER} bytes in {down_secs:.1} s ({:.1} MiB/s), sha256 {down_sum}",
+        100.0 / down_secs
+    );
+
+    // Alt+SysRq+H on the hub's USB keyboard.
+    for (qcode, down) in [
+        ("alt", true),
+        ("print", true),
+        ("h", true),
+        ("h", false),
+        ("print", false),
+        ("alt", false),
+    ] {
+        keys.send(&Message::Key {
+            qcode: qcode.into(),
+            down,
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let typed = Instant::now();
+    wait_for(&mut shell, &mut child, SYSRQ_HELP, None);
+    eprintln!(
+        "the SysRq reached the console {:.1} s after it was typed",
+        typed.elapsed().as_secs_f64()
+    );
+    drop(keys);
+
+    // What the kernel said of the USB devices, for the checks and the
+    // report.
+    type_line(
+        &mut shell,
+        "dmesg | grep -i -E 'usb|dwc|otg|hub|smsc|lan78|eth0|input' | sed 's/^/KLOG /'; \
+         grep . /sys/class/net/eth0/statistics/*; echo KLOG-$((3+3))END\r",
+    );
+    wait_for(&mut shell, &mut child, "KLOG-6END", None);
+    let log = serial_text(&serial_log);
+    for line in DWC2_ON_THE_WAY.iter().chain(on_the_way) {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            diagnostics()
+        );
+    }
+    let errors: Vec<&str> = log
+        .lines()
+        .filter(|line| DWC2_DRIVERS.iter().any(|driver| line.contains(driver)))
+        .filter(|line| {
+            let lower = line.to_lowercase();
+            PROBE_ERRORS.iter().any(|word| lower.contains(word))
+        })
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "probe errors of the DWC2 or its devices: {errors:#?}\n{}",
+        diagnostics()
+    );
+    let report = peer.report();
+    assert_eq!(report.bad_checksums, 0, "{report:?}");
+    eprintln!("the peer: {report:?}");
+
+    let outcome = control.call(Ctrl::Quit).expect("quit");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    let status = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "quit must exit 0: {status}");
+    let tail = log.len().saturating_sub(8000);
+    eprintln!("{}", &log[log.floor_char_boundary(tail)..]);
+    if let Some(out) = std::env::var_os("VMLAB_HV_TEST_RASPI3B_USB_LOG_DIR") {
+        let out = PathBuf::from(out);
+        std::fs::write(out.join(format!("usb3b-{nic}.log")), &log).unwrap();
+        std::fs::copy(&hv_log, out.join(format!("usb3b-{nic}-hv.log"))).unwrap();
     }
 }

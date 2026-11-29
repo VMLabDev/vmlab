@@ -6,7 +6,9 @@
 # is): the console on the PL011 and the root of the image's cmdline.txt,
 # without its `resize` (the first boot's resize of the root partition),
 # and the Bluetooth node disabled, and the image's own tree with the same
-# edits for the VL805 (card RC5). Nothing here is committed: the files go to
+# edits for the VL805 (card RC5), and the tree that QEMU's raspi3b hands the
+# same kernel with the image's `bcm2710-rpi-3-b.dtb` and the same edits for
+# SDHOST on the Pi 3B (card RC11). Nothing here is committed: the files go to
 # the directory given, which is a cache.
 #
 # Usage: scripts/raspi-sd-inputs.sh <directory>
@@ -35,7 +37,7 @@ fi
 image=$dir/$name.img
 # The boot partition is the first of the MBR.
 start=$(sfdisk -J "$image" | python3 -c 'import json,sys; print(json.load(sys.stdin)["partitiontable"]["partitions"][0]["start"])')
-for file in kernel8.img bcm2711-rpi-4-b.dtb cmdline.txt; do
+for file in kernel8.img bcm2711-rpi-4-b.dtb bcm2710-rpi-3-b.dtb cmdline.txt; do
 	mcopy -o -i "$image@@$((start * 512))" "::$file" "$dir/$file"
 done
 root=$(tr ' ' '\n' < "$dir/cmdline.txt" | grep '^root=')
@@ -74,4 +76,16 @@ fdtput -t s "$dir/pi4b-usb.dtb.part" /memory@0 device_type memory
 fdtput -t s "$dir/pi4b-usb.dtb.part" /chosen bootargs "$bootargs sysrq_always_enabled"
 fdtput -t s "$dir/pi4b-usb.dtb.part" /soc/serial@7e201000/bluetooth status disabled
 mv -- "$dir/pi4b-usb.dtb.part" "$dir/pi4b-usb.dtb"
+# The tree of S1 of the Pi 3B (card RC11): in the base tree of the Pi 3B the
+# PL011 is serial1 too (serial0 is the mini UART), at the B1 base.
+bootargs_b1="console=ttyAMA1,115200 earlycon=pl011,mmio32,0x3f201000 $root rootfstype=ext4 fsck.repair=yes rootwait ignore_loglevel systemd.mask=userconfig.service"
+rm -f -- "$dir/raspi3b.dtb"
+qemu-system-aarch64 -machine "raspi3b,dumpdtb=$dir/raspi3b.dtb" -kernel "$dir/Image" \
+	-dtb "$dir/bcm2710-rpi-3-b.dtb" -append "$bootargs_b1" -display none -serial null \
+	> /dev/null 2>&1 || true
+if [ ! -s "$dir/raspi3b.dtb" ]; then
+	echo "raspi-sd: QEMU dumped no device tree of the raspi3b" >&2
+	exit 1
+fi
+fdtput -t s "$dir/raspi3b.dtb" /soc/serial@7e201000/bluetooth status disabled
 echo "$dir"
