@@ -1529,6 +1529,19 @@ impl VmInstance {
             } else {
                 Arc::clone(&t)
             };
+            // The window device needs Secure Boot off (apps console D9),
+            // and a store that still enforces it is not one vmlab replaces.
+            if t.resolved.window_device.is_some()
+                && let Some(why) = super::vars_boot::window_device_refusal(
+                    &self.cfg.name,
+                    &self.dirs.ovmf_vars(),
+                    store_exists,
+                    t.resolved.secure_boot_firmware,
+                    last,
+                )
+            {
+                bail!("{why}");
+            }
 
             // Per-VM writable OVMF VARS from the firmware template — copied
             // once, at the VM's first start; an existing copy is never

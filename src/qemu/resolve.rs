@@ -58,6 +58,9 @@ pub struct ResolvedVm {
     /// lab says whether its machines make noise, not the image.
     pub audio: bool,
     pub microphone: bool,
+    /// The window device of the apps console, as its shared-memory size in
+    /// bytes (None = absent). The VM's own, never inherited, like `audio`.
+    pub window_device: Option<u64>,
     pub disk_bus: DiskBus,
     pub nic_model: String,
     /// VGA/display device QEMU name (None = profile said nothing and the
@@ -725,6 +728,11 @@ pub fn resolve_vm(
         usb: lab_vm.usb.or(profile.usb).unwrap_or(false),
         audio: lab_vm.audio,
         microphone: lab_vm.microphone,
+        window_device: lab_vm.window_device.then(|| {
+            lab_vm
+                .window_device_memory
+                .unwrap_or_else(vmlab_hv_proto::machine::WindowDisplay::default_memory_bytes)
+        }),
         disk_bus: profile.disk_bus.unwrap_or(DiskBus::Virtio),
         nic_model: profile
             .nic_model
