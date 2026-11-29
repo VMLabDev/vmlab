@@ -1050,7 +1050,9 @@ the boots to agent ready; the test ends at systemd for that reason.
 The Debian build of `RISCV_VIRT` (EDK2 2026.08) that F5 takes has no
 internal shell: on QEMU its boot manager lists no boot option either, and a
 key opens the front page. So the "UEFI shell" of the row is the front page
-here; the shell comes with the EDK2 build of F1 (C11). Both tests skip
+here; the shell comes with the EDK2 build of F1 (C11). The leader accepted
+the front page in place of the shell for this proof (#1338 worklog,
+2026-11-29). Both tests skip
 without their inputs and are not in `ci::check` (`vmlab_ci_no_host_assets`).
 They passed on `ceb83571` with the release binary (`VMLAB_HV_BIN`), 2 of 2,
 in 130.7 s.
