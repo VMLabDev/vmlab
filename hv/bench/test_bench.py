@@ -592,7 +592,7 @@ MACHINE_FIELDS = {
     "ahci_pci", "name", "arch", "accel", "vcpus", "memory_mib", "boot",
     "disks", "nics", "serial_log", "ports", "shares", "audio", "rtc_base", "cpu_model",
 }
-BOOT_FIRMWARE_FIELDS = {"kind", "firmware", "code", "vars", "secure_boot", "bootorder"}
+BOOT_FIRMWARE_FIELDS = {"kind", "firmware", "code", "vars", "secure_boot", "bootorder", "sbi"}
 DISK_FIELDS = {"pci", "bus", "port", "cdrom", "id", "path", "format",
                "read_only", "vmstate"}
 PORT_FIELDS = {"name", "socket"}
@@ -620,11 +620,14 @@ class HvMachineTests(unittest.TestCase):
         self.assertEqual(self.desc["accel"], "tcg")
         self.assertEqual(self.desc["vcpus"], 4)
         self.assertEqual(self.desc["memory_mib"], 2048)
-        self.assertEqual(self.desc["boot"]["firmware"], "ovmf")
         self.assertEqual(self.desc["ports"][0]["name"], "vmlab.agent.0")
         self.assertEqual(self.desc["disks"][0]["format"], "qcow2")
         self.assertFalse(self.desc["disks"][0]["read_only"])
-        self.assertNotIn("machine", self.desc)
+
+    def test_riscv64_runs_on_virt_with_edk2_and_opensbi(self):
+        self.assertEqual(self.desc["machine"], "virt")
+        self.assertEqual(self.desc["boot"]["firmware"], "riscv_virt")
+        self.assertEqual(self.desc["boot"]["sbi"], lib.RISCV_SBI)
 
     def test_aarch64_runs_on_virt_with_aavmf(self):
         desc = hv_machine_description(
