@@ -352,7 +352,12 @@ mod tests {
             (|s| s.version = 2, "version 2"),
             (|s| s.privilege = 2, "outside"),
             (|s| s.x[0] = 1, "outside"),
-            (|s| drop(s.x.pop()), "another register file"),
+            (
+                |s| {
+                    s.x.pop();
+                },
+                "another register file",
+            ),
             (|s| s.csr.pmpcfg.push(0), "another register file"),
             (|s| s.csr.satp = 10 << 60, "outside"),
             (|s| s.mstatus = 0, "outside"),
