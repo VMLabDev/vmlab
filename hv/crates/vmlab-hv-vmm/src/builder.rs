@@ -499,8 +499,14 @@ fn validate_legacy_features(desc: &MachineDescription) -> Result<(), VmmError> {
             if nic.model == NicModel::Virtio {
                 return invalid("pc NICs are e1000 or pcnet; virtio-net is a q35 device");
             }
-            if nic.model == NicModel::Genet {
-                return invalid("pc NICs are e1000 or pcnet; GENET is the Raspberry Pi's NIC");
+            if matches!(
+                nic.model,
+                NicModel::Genet | NicModel::Lan9514 | NicModel::Lan7800
+            ) {
+                return invalid(
+                    "pc NICs are e1000 or pcnet; GENET, LAN9514 and LAN7800 are the Raspberry \
+                     Pi's NICs",
+                );
             }
             if !matches!(
                 nic.attachment,
