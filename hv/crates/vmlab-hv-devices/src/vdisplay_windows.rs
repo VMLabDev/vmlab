@@ -314,9 +314,7 @@ impl WindowReader {
         for (offset, length) in fields.buffers {
             if !offset.is_multiple_of(PAGE)
                 || offset < heap
-                || offset
-                    .checked_add(length)
-                    .is_none_or(|end| end > heap_end)
+                || offset.checked_add(length).is_none_or(|end| end > heap_end)
             {
                 return Err(Refusal::Extent);
             }
@@ -446,7 +444,11 @@ mod tests {
         fn publish(&mut self, width: u32, height: u32, damage: [u32; 4], fill: u8) {
             let r = &self.region;
             let front = (self.seq + 1) % 2;
-            let at = if front == 0 { slot::BUFFER0 } else { slot::BUFFER1 };
+            let at = if front == 0 {
+                slot::BUFFER0
+            } else {
+                slot::BUFFER1
+            };
             let offset = r.load_u64(self.base + at);
             r.write(offset, &vec![fill; (width * 4 * height) as usize])
                 .unwrap();
@@ -499,7 +501,10 @@ mod tests {
         assert_eq!(r.load_u64(0x58), SIZE - 0x42000);
         assert_eq!(r.load_u32(HOST_EPOCH), 1);
         assert_eq!(device.state_id(), "vdisplay-windows");
-        assert!(Device::new_windows(64 << 20, 1).is_err(), "no room for a 4K window");
+        assert!(
+            Device::new_windows(64 << 20, 1).is_err(),
+            "no room for a 4K window"
+        );
         assert!(Device::new_windows(SIZE, 0).is_err());
         assert!(Device::new_windows(SIZE, 33).is_err());
         assert!(WindowReader::new(Device::new(128 << 20).unwrap().region).is_err());
@@ -519,12 +524,31 @@ mod tests {
         let frame = frames(&events)[0];
         assert_eq!((frame.slot, frame.window, frame.seq), (0, 0x1_0000_0001, 1));
         assert_eq!((frame.width, frame.height, frame.stride), (4, 2, 16));
-        assert_eq!(frame.damage, vmlab_hv_display::Rect { x: 0, y: 0, width: 4, height: 2 });
+        assert_eq!(
+            frame.damage,
+            vmlab_hv_display::Rect {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 2
+            }
+        );
         assert_eq!(frame.pixels, vec![7; 32]);
-        assert!(reader.poll().unwrap().is_empty(), "the same sequence is read once");
+        assert!(
+            reader.poll().unwrap().is_empty(),
+            "the same sequence is read once"
+        );
         a.publish(4, 2, [1, 1, 2, 1], 8);
         let events = reader.poll().unwrap();
-        assert_eq!(frames(&events)[0].damage, vmlab_hv_display::Rect { x: 1, y: 1, width: 2, height: 1 });
+        assert_eq!(
+            frames(&events)[0].damage,
+            vmlab_hv_display::Rect {
+                x: 1,
+                y: 1,
+                width: 2,
+                height: 1
+            }
+        );
         // A size change with new extents.
         a.claim(0x1_0000_0001, [(2 << 20, 4 << 20), (6 << 20, 4 << 20)]);
         a.publish(640, 480, [0; 4], 9);
@@ -533,11 +557,20 @@ mod tests {
         let events = reader.poll().unwrap();
         let got = frames(&events);
         assert_eq!(got.len(), 2);
-        assert_eq!((got[0].window, got[0].width, got[0].height), (0x1_0000_0001, 640, 480));
+        assert_eq!(
+            (got[0].window, got[0].width, got[0].height),
+            (0x1_0000_0001, 640, 480)
+        );
         assert!(got[0].pixels.iter().all(|p| *p == 9));
-        assert_eq!((got[1].slot, got[1].window, got[1].pixels.len()), (1, 0x1_0000_0002, 16));
+        assert_eq!(
+            (got[1].slot, got[1].window, got[1].pixels.len()),
+            (1, 0x1_0000_0002, 16)
+        );
         a.free();
-        assert_eq!(reader.poll().unwrap(), vec![WindowEvent::Gone(0x1_0000_0001)]);
+        assert_eq!(
+            reader.poll().unwrap(),
+            vec![WindowEvent::Gone(0x1_0000_0001)]
+        );
         assert!(reader.poll().unwrap().is_empty());
         // A new window in the same slot: the old one has gone already.
         a.claim(0x1_0000_0003, [(0, 1 << 20), (1 << 20, 1 << 20)]);
@@ -596,30 +629,75 @@ mod tests {
         let base = WindowDisplay::TABLE_OFFSET;
         let good = [(0, 1 << 20), (1 << 20, 1 << 20)];
         let cases: Vec<(Refusal, Box<dyn Fn(&Region)>)> = vec![
-            (Refusal::Window, Box::new(|r| r.store_u64(base + slot::WINDOW, 0))),
-            (Refusal::Front, Box::new(|r| r.store_u32(base + slot::FRONT, 2))),
-            (Refusal::Size, Box::new(|r| r.store_u32(base + slot::WIDTH, 0))),
-            (Refusal::Size, Box::new(|r| r.store_u32(base + slot::HEIGHT, 2161))),
-            (Refusal::Size, Box::new(|r| r.store_u32(base + slot::WIDTH, 3841))),
-            (Refusal::Stride, Box::new(|r| r.store_u32(base + slot::STRIDE, 15))),
-            (Refusal::Stride, Box::new(|r| r.store_u32(base + slot::STRIDE, 18))),
-            (Refusal::Extent, Box::new(move |r| r.store_u64(base + slot::BUFFER0, heap + 1))),
-            (Refusal::Extent, Box::new(move |r| r.store_u64(base + slot::BUFFER1, heap - 4096))),
-            (Refusal::Extent, Box::new(move |r| r.store_u64(base + slot::BUFFER0, heap_end - 4096))),
-            (Refusal::Extent, Box::new(|r| r.store_u64(base + slot::BUFFER1 + 8, u64::MAX))),
-            (Refusal::Length, Box::new(|r| {
-                let front = r.load_u32(base + slot::FRONT) as u64;
-                r.store_u64(base + slot::BUFFER0 + 16 * front + 8, 31);
-            })),
-            (Refusal::Format, Box::new(|r| r.store_u32(base + slot::FORMAT, 0x34324241))),
-            (Refusal::Damage, Box::new(|r| {
-                r.store_u32(base + slot::DAMAGE, 3);
-                r.store_u32(base + slot::DAMAGE + 8, 2);
-            })),
-            (Refusal::Damage, Box::new(|r| {
-                r.store_u32(base + slot::DAMAGE + 4, 1);
-                r.store_u32(base + slot::DAMAGE + 12, 2);
-            })),
+            (
+                Refusal::Window,
+                Box::new(|r| r.store_u64(base + slot::WINDOW, 0)),
+            ),
+            (
+                Refusal::Front,
+                Box::new(|r| r.store_u32(base + slot::FRONT, 2)),
+            ),
+            (
+                Refusal::Size,
+                Box::new(|r| r.store_u32(base + slot::WIDTH, 0)),
+            ),
+            (
+                Refusal::Size,
+                Box::new(|r| r.store_u32(base + slot::HEIGHT, 2161)),
+            ),
+            (
+                Refusal::Size,
+                Box::new(|r| r.store_u32(base + slot::WIDTH, 3841)),
+            ),
+            (
+                Refusal::Stride,
+                Box::new(|r| r.store_u32(base + slot::STRIDE, 15)),
+            ),
+            (
+                Refusal::Stride,
+                Box::new(|r| r.store_u32(base + slot::STRIDE, 18)),
+            ),
+            (
+                Refusal::Extent,
+                Box::new(move |r| r.store_u64(base + slot::BUFFER0, heap + 1)),
+            ),
+            (
+                Refusal::Extent,
+                Box::new(move |r| r.store_u64(base + slot::BUFFER1, heap - 4096)),
+            ),
+            (
+                Refusal::Extent,
+                Box::new(move |r| r.store_u64(base + slot::BUFFER0, heap_end - 4096)),
+            ),
+            (
+                Refusal::Extent,
+                Box::new(|r| r.store_u64(base + slot::BUFFER1 + 8, u64::MAX)),
+            ),
+            (
+                Refusal::Length,
+                Box::new(|r| {
+                    let front = r.load_u32(base + slot::FRONT) as u64;
+                    r.store_u64(base + slot::BUFFER0 + 16 * front + 8, 31);
+                }),
+            ),
+            (
+                Refusal::Format,
+                Box::new(|r| r.store_u32(base + slot::FORMAT, 0x34324241)),
+            ),
+            (
+                Refusal::Damage,
+                Box::new(|r| {
+                    r.store_u32(base + slot::DAMAGE, 3);
+                    r.store_u32(base + slot::DAMAGE + 8, 2);
+                }),
+            ),
+            (
+                Refusal::Damage,
+                Box::new(|r| {
+                    r.store_u32(base + slot::DAMAGE + 4, 1);
+                    r.store_u32(base + slot::DAMAGE + 12, 2);
+                }),
+            ),
         ];
         let mut want: BTreeMap<Refusal, u64> = BTreeMap::new();
         for (window, (reason, spoil)) in cases.iter().enumerate() {
@@ -634,7 +712,10 @@ mod tests {
             );
             *want.entry(*reason).or_default() += 1;
             assert_eq!(reader.refused(), &want, "after {reason:?}");
-            assert!(reader.poll().unwrap().is_empty(), "a refusal is counted once");
+            assert!(
+                reader.poll().unwrap().is_empty(),
+                "a refusal is counted once"
+            );
             // The next good publication of the slot is served.
             a.claim(window, good);
             r.store_u32(base + slot::DAMAGE, 0);

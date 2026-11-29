@@ -192,7 +192,10 @@ impl Region {
     }
 
     fn next_host_epoch(&self) {
-        let epoch = self.host_epoch.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let epoch = self
+            .host_epoch
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
         self.store_u32(crate::vdisplay_windows::HOST_EPOCH, epoch);
     }
 
