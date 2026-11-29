@@ -176,6 +176,33 @@ profile "linux-generic" {
   workspace_guest = "/src"
 }
 
+// The Raspberry Pi OS and Ubuntu for Pi images of a `board` machine (phase
+// raspi RV4). The board decides the machine, the devices and the firmware, so
+// the profile sets no machine, firmware, disk bus, NIC model or display: only
+// the agent's channel, the board's second UART that vmlab-hv's firmware stage
+// names in `/chosen/vmlab,agent-uart`, and a RAM size every B2 board but the
+// Pi 400 is made with (a board machine falls back to the board's own size
+// where this is not one of them).
+profile "raspios" {
+  description = "Raspberry Pi OS (64-bit) on a board machine: the agent on the board's UART, cloud-init first-boot files on the boot partition"
+  agent_transport = "board-uart"
+  cpus   = 4
+  memory = 2GiB
+  // A board has no ACPI power button: a graceful stop is the agent's.
+  acpi_shutdown = false
+  workspace_guest = "/src"
+}
+
+profile "ubuntu-raspi" {
+  description = "Ubuntu for Raspberry Pi (arm64) on a board machine: the agent on the board's UART, cloud-init first-boot files on the boot partition"
+  agent_transport = "board-uart"
+  cpus   = 4
+  memory = 2GiB
+  // A board has no ACPI power button: a graceful stop is the agent's.
+  acpi_shutdown = false
+  workspace_guest = "/src"
+}
+
 profile "macos" {
   description = "Intel macOS (Tahoe and earlier) booted through OpenCore: q35, OVMF, AHCI disks, VMware SVGA, USB keyboard and tablet, Apple SMC, invariant TSC"
   machine     = "q35"

@@ -101,7 +101,7 @@ SRC
       | "`accel`" | "utf8" | "unset" | "Accelerator: `kvm` or `tcg`. Unset, KVM when usable, else TCG with a warning. No shipped profile sets one." |
       | "`cpus`" | "i64" | "unset" | "Default vCPU count, at least 1." |
       | "`memory`" | "ByteSize" | "unset" | "Default RAM, for example `4GiB`." |
-      | "`agent_transport`" | "utf8" | "`virtio-serial`" | "The guest agent channel's device: `virtio-serial`, `isa-serial` (a 16550 on COM1 for the legacy agent; the serial log moves to COM2), or `none` (no agent; never ready by handshake)." |
+      | "`agent_transport`" | "utf8" | "`virtio-serial`" | "The guest agent channel's device: `virtio-serial`, `isa-serial` (a 16550 on COM1 for the legacy agent; the serial log moves to COM2), `board-uart` (the second UART of a `board` machine, which the board's device tree names in `/chosen/vmlab,agent-uart`; the console stays on the first), or `none` (no agent; never ready by handshake)." |
       | "`agent_channel`" | "bool" | "unset" | "Superseded by `agent_transport`; still accepted: `true` reads as `virtio-serial`, `false` as `none`, and `agent_transport` wins when both are present." |
       | "`input_transport`" | "utf8" | "`qmp`" | "How scripted input reaches the guest: `qmp` send-key, or `vnc` through the VM's VNC socket. A guest that reads no PS/2 keyboard needs `input = \"usb\"`, not `vnc`." |
       | "`acpi_shutdown`" | "bool" | "`true`" | "The guest shuts down on an ACPI power-button press. `false` makes a graceful stop rely on the agent: it waits for a booting guest's agent as long as readiness would, skips the ACPI rung, and gives the guest two minutes to power off. See [vmlab down](cmd_down). Set to `false` by `macos`." |
@@ -158,6 +158,8 @@ SRC
       | "`linux-modern`" | "q35" | "ovmf" | "false" | "false" | "virtio" | "virtio-net-pci" | "virtio-vga" | "2" | "4GiB" | "`virtiofs = true`." |
       | "`linux-generic`" | "q35" | "seabios" | "false" | "false" | "virtio" | "virtio-net-pci" | "std" | "2" | "2GiB" | "Older or unusual distros." |
       | "`macos`" | "q35" | "ovmf" | "false" | "false" | "sata" | "virtio-net-pci" | "vmware" | "4" | "8GiB" | "`cpu_model = \"Skylake-Client-v4,-hle,-rtm,kvm=on,vendor=GenuineIntel,vmware-cpuid-freq=on\"`, `hyperv = false`, `apple_smc = true`, `input = \"usb\"`, `tsc = \"host\"`, `acpi_shutdown = false`. Intel macOS through OpenCore, which the template carries." |
+      | "`raspios`" | "" | "" | "" | "" | "" | "" | "" | "4" | "2GiB" | "`agent_transport = \"board-uart\"`, `acpi_shutdown = false`. Raspberry Pi OS (64-bit) on a `board` machine, which decides the rest; a board without 2 GiB (the Pi 400, the Pi 3B) takes its own size." |
+      | "`ubuntu-raspi`" | "" | "" | "" | "" | "" | "" | "" | "4" | "2GiB" | "As `raspios`, for Ubuntu for Raspberry Pi (arm64)." |
       | "`container`" | "" | "" | "" | "" | "" | "" | "" | "1" | "256MiB" | "Micro-VM size for an OCI container; nothing else applies to a container." |
       | "`custom`" | "" | "" | "" | "" | "" | "" | "" | "" | "" | "Nothing assumed; supply everything on the VM or template and in `qemu_args`." |
   }

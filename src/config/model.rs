@@ -509,6 +509,9 @@ pub struct Vm {
     /// QEMU accelerator (§5.2); None = inherit template→profile, and with no
     /// layer naming one KVM is used when usable, TCG otherwise.
     pub accel: Option<AccelMode>,
+    /// The single-board computer this VM is (phase raspi RV1); None =
+    /// inherit the template's, and with neither saying, a generic machine.
+    pub board: Option<Board>,
     pub firmware: Option<Firmware>,
     /// Use edk2's native HTTP/PXE stack instead of the default external iPXE ROM.
     pub firmware_network_stack: bool,
@@ -680,6 +683,133 @@ impl TscMode {
 
 /// The `tsc =` keyword table, shared by every block that declares one.
 pub const TSCS: &[(&str, TscMode)] = &[("host", TscMode::Host)];
+
+/// A single-board computer a VM is, rather than a generic machine (phase
+/// raspi of vmlab-hv, RV1): `board = "pi4b"`. The board decides the map, the
+/// devices, the CPU and the RAM sizes, so a board machine declares none of
+/// them; the hypervisor is vmlab-hv with no QEMU fallback. The twelve
+/// Raspberry Pi names of the design are known; [`Board::raspi`] says which of
+/// them vmlab-hv models today.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Board {
+    Pi3b,
+    Pi3bplus,
+    Pi3aplus,
+    Cm3,
+    Cm3plus,
+    Zero2w,
+    Pi4b,
+    Pi400,
+    Cm4,
+    Pi5,
+    Pi500,
+    Cm5,
+}
+
+impl Board {
+    /// The schema spelling.
+    pub fn as_str(self) -> &'static str {
+        BOARDS
+            .iter()
+            .find(|(_, b)| *b == self)
+            .map(|(k, _)| *k)
+            .expect("every board has a spelling")
+    }
+
+    /// The inverse of [`Board::as_str`].
+    pub fn parse(s: &str) -> Option<Board> {
+        BOARDS.iter().find(|(k, _)| *k == s).map(|(_, v)| *v)
+    }
+
+    /// vmlab-hv's machine for the board, or `None` for a board whose machine
+    /// a later card of phase raspi builds.
+    pub fn raspi(self) -> Option<vmlab_hv_proto::machine::RaspiBoard> {
+        use vmlab_hv_proto::machine::RaspiBoard;
+        match self {
+            Board::Pi4b => Some(RaspiBoard::Pi4b),
+            Board::Pi400 => Some(RaspiBoard::Pi400),
+            Board::Cm4 => Some(RaspiBoard::Cm4),
+            Board::Pi3b => Some(RaspiBoard::Pi3b),
+            _ => None,
+        }
+    }
+
+    /// The card of phase raspi that brings the machine of a board vmlab-hv
+    /// does not model yet.
+    pub fn delivered_by(self) -> &'static str {
+        match self {
+            Board::Pi3bplus | Board::Pi3aplus | Board::Cm3 | Board::Cm3plus | Board::Zero2w => {
+                "RC13"
+            }
+            Board::Pi5 | Board::Pi500 | Board::Cm5 => "RC17",
+            _ => "none",
+        }
+    }
+
+    /// The RAM sizes the board is made with, in bytes (design Q6): the
+    /// revision code holds no other. They are the tables of
+    /// `hv/crates/vmlab-hv-vmm/src/raspi.rs` (`ram_sizes`).
+    pub fn ram_sizes(self) -> &'static [u64] {
+        const GIB: u64 = 1 << 30;
+        match self {
+            Board::Pi4b | Board::Cm4 => &[GIB, 2 * GIB, 4 * GIB, 8 * GIB],
+            Board::Pi400 => &[4 * GIB],
+            Board::Pi3b | Board::Pi3bplus | Board::Cm3 | Board::Cm3plus => &[GIB],
+            Board::Pi3aplus | Board::Zero2w => &[GIB / 2],
+            Board::Pi5 | Board::Cm5 => &[2 * GIB, 4 * GIB, 8 * GIB, 16 * GIB],
+            Board::Pi500 => &[8 * GIB],
+        }
+    }
+
+    /// The RAM a board machine gets when nothing names a size: the largest
+    /// the board is made with, up to 2 GiB, which the emulator boots
+    /// fastest with and every image of the design runs in.
+    pub fn default_ram(self) -> u64 {
+        let sizes = self.ram_sizes();
+        sizes
+            .iter()
+            .copied()
+            .filter(|s| *s <= 2 << 30)
+            .max()
+            .unwrap_or(sizes[0])
+    }
+
+    /// Whether vmlab-hv takes snapshots of the board's machine: group B2
+    /// (RC7). The Pi 3B refuses them until RC13.
+    pub fn snapshots(self) -> bool {
+        matches!(self, Board::Pi4b | Board::Pi400 | Board::Cm4)
+    }
+
+    /// The NIC model the board's machine has, by vmlab-hv's name.
+    pub fn nic_model(self) -> vmlab_hv_proto::machine::NicModel {
+        use vmlab_hv_proto::machine::NicModel;
+        match self {
+            Board::Pi3bplus | Board::Cm3plus => NicModel::Lan7800,
+            Board::Pi3b | Board::Pi3aplus | Board::Cm3 | Board::Zero2w => NicModel::Lan9514,
+            _ => NicModel::Genet,
+        }
+    }
+
+    /// The vCPUs of the board: four Cortex cores on every one (RK7).
+    pub const CPUS: u32 = 4;
+}
+
+/// The `board =` keyword table.
+pub const BOARDS: &[(&str, Board)] = &[
+    ("pi3b", Board::Pi3b),
+    ("pi3bplus", Board::Pi3bplus),
+    ("pi3aplus", Board::Pi3aplus),
+    ("cm3", Board::Cm3),
+    ("cm3plus", Board::Cm3plus),
+    ("zero2w", Board::Zero2w),
+    ("pi4b", Board::Pi4b),
+    ("pi400", Board::Pi400),
+    ("cm4", Board::Cm4),
+    ("pi5", Board::Pi5),
+    ("pi500", Board::Pi500),
+    ("cm5", Board::Cm5),
+];
 
 /// The UEFI key store a secure-boot machine's variable store starts from
 /// (§5.2). `Microsoft` is the default: the bundled VARS with Microsoft's
@@ -1157,6 +1287,9 @@ pub struct TemplateDef {
     pub tsc: Option<TscMode>,
     /// QEMU accelerator for the build VM, recorded for clones (§5.2).
     pub accel: Option<AccelMode>,
+    /// The single-board computer the build VM is, recorded for clones
+    /// (phase raspi RV1).
+    pub board: Option<Board>,
     pub firmware: Option<Firmware>,
     pub tpm: Option<bool>,
     pub secure_boot: Option<bool>,
@@ -1266,6 +1399,11 @@ pub struct TemplateVariantDef {
 pub enum TemplateSource {
     Iso(ArtefactSource),
     Qcow2(ArtefactSource),
+    /// A published raw disk image, `.img` or `.img.xz`, as a single-board
+    /// computer's vendor ships it (phase raspi RV2): it becomes the SD card
+    /// of a board template, with the agent's first-boot files written to its
+    /// boot partition before the first boot.
+    Image(ArtefactSource),
     /// Layered build from an existing template.
     Template {
         from: TemplateRef,

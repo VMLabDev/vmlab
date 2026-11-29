@@ -515,6 +515,32 @@ control socket of `vmlab-hv` (S1 of the hv specification).
   reset and an online restore under open windows, Wayland and X11 hosts, and
   2D, Venus and win3d guests.
 
+- **Result (AC3, 2026-11-29).** The viewer half of the proof holds. W4, W5
+  and W7 to W11 are built; `../hv-viewer/SPEC.md` has the change as its D10.
+  `crates/vmlab-hv-viewer/tests/app.rs` runs the viewer core against the
+  display server with a fake frame source: two windows open and frames reach
+  the right one, one window changes size, one closes, a client that did not
+  subscribe gets nothing, pointer positions carry the window id, and focus
+  holds the click until the answer. `crates/vmlab-hv-display/tests/windows.rs`
+  pins `WindowPointer` and the window cursor at the server. What AC3 settled
+  for the cards beside it:
+  - `WindowPointer` is kind 18. A pointer past the window's edge is clamped
+    to the window, and the sum to the console's frame. A window that is not
+    live takes no input and closes nothing.
+  - The window cursor (W5) needs no message of its own: a connection that
+    holds a window subscription gets the window device's cursor in
+    CursorShape and CursorState, at position 0, in place of the console's.
+  - A move of a window with no new frame (the geometry sequence of L3) is a
+    `Moved` event of the reader, and vmlab-hv places the window again.
+  - The viewer speaks the app channel in the framing of the agent's app
+    vocabulary with the record names of B3 and B5, and takes `--app-control`
+    and `--clipboard` (B2). It expects `suspended` on `window_changed` for W11:
+    AC7 carries that field in the vocabulary. It exits with the program's
+    code.
+  - The app viewer gets the console's frames as well, because frames is the
+    capability that carries window frames, and releases them unread. A
+    capability for window frames without the console is a later step.
+
 ### P2. The rest of a desktop
 
 Host resize (`resize`, W9). Popups and menus as surfaces with a parent.

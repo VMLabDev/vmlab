@@ -324,16 +324,23 @@ impl VirtualSource {
 pub(crate) struct WindowPump {
     device: Arc<Mutex<vmlab_hv_devices::vdisplay::Device>>,
     reader: vmlab_hv_devices::vdisplay_windows::WindowReader,
+    /// Reads the cursor page, whose fields are version 1's (W5).
+    cursor: vmlab_hv_devices::vdisplay::Reader,
+    /// The cursor sequence last read, so the page is copied only on a change.
+    cursor_seq: Option<u32>,
     warned: Option<std::time::Instant>,
 }
 
 impl WindowPump {
     pub(crate) fn new(device: Arc<Mutex<vmlab_hv_devices::vdisplay::Device>>) -> io::Result<Self> {
-        let reader =
-            vmlab_hv_devices::vdisplay_windows::WindowReader::new(device.lock().region.clone())?;
+        let region = device.lock().region.clone();
+        let reader = vmlab_hv_devices::vdisplay_windows::WindowReader::new(region.clone())?;
+        let cursor = vmlab_hv_devices::vdisplay::Reader::new(region);
         Ok(Self {
             device,
             reader,
+            cursor,
+            cursor_seq: None,
             warned: None,
         })
     }
@@ -345,9 +352,13 @@ impl WindowPump {
             Ok(events) => events,
             Err(error) => return self.warn(format_args!("window display: {error}")),
         };
+        self.cursor(server);
         for event in events {
             match event {
                 WindowEvent::Gone(window) => server.window_gone(window),
+                WindowEvent::Moved { window, x, y } => {
+                    server.place_window(window, x, y);
+                }
                 WindowEvent::Frame(published) => {
                     let frame = Frame {
                         flags: Default::default(),
@@ -361,14 +372,40 @@ impl WindowPump {
                         damage: vec![published.damage],
                         pixels: Pixels::Shm(Arc::new(published.pixels)),
                     };
-                    if let Err(error) = server.publish_window(published.window, frame) {
-                        self.warn(format_args!(
+                    match server.publish_window(published.window, frame) {
+                        Ok(()) => {
+                            server.place_window(published.window, published.x, published.y);
+                        }
+                        Err(error) => self.warn(format_args!(
                             "window display: window {:#x}: {error}",
                             published.window
-                        ));
+                        )),
                     }
                 }
             }
+        }
+    }
+
+    /// The helper's cursor shape and visibility, when its sequence moved.
+    fn cursor(&mut self, server: &DisplayServer) {
+        let seq = self
+            .device
+            .lock()
+            .region
+            .load_u32(vmlab_hv_devices::vdisplay::CURSOR_SEQ);
+        if self.cursor_seq == Some(seq) {
+            return;
+        }
+        match self.cursor.cursor() {
+            Ok(Some(cursor)) => {
+                self.cursor_seq = Some(seq);
+                if let Err(error) = server.set_window_cursor(cursor) {
+                    self.warn(format_args!("window display: cursor: {error}"));
+                }
+            }
+            // A torn or invalid page is read again on the next tick.
+            Ok(None) => {}
+            Err(error) => self.warn(format_args!("window display: cursor: {error}")),
         }
     }
 

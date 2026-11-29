@@ -486,3 +486,114 @@ fn window_publications_are_checked() {
     assert!(worker.join().unwrap().is_err());
     server.shutdown();
 }
+
+/// W4: a pointer inside a window lands on the desktop at the window's
+/// position plus the pointer, clamped to the window and to the console.
+#[test]
+fn a_window_pointer_lands_at_the_window_position_on_the_desktop() {
+    let (server, source, messages) = channel_server();
+    *source.0.lock().unwrap() = frame(1, 100, 80);
+    server.publish().unwrap();
+    server
+        .publish_window(5, window_frame(1, 10, 10, None))
+        .unwrap();
+    assert!(server.place_window(5, 20, 30));
+    assert!(!server.place_window(6, 1, 1), "window 6 is not live");
+    let (client, worker) = connect(&server, C::INPUT | C::WINDOWS);
+    let pointer = |window, x, y| client.send(&M::WindowPointer { window, x, y }).unwrap();
+    let abs = |x, y| M::PointerAbs {
+        x,
+        y,
+        width: 100,
+        height: 80,
+    };
+    // The server reads the window's position when the message arrives, and
+    // the input queue merges pointer moves in a row: each move is followed
+    // by a mark and seen before the next.
+    let mark = M::Buttons { mask: 1 };
+    let moved = |window, x, y| {
+        pointer(window, x, y);
+        client.send(&mark).unwrap();
+        up_to(&messages, &mark)
+    };
+    assert_eq!(moved(5, 3, 4), vec![abs(23, 34)]);
+    // Past the window's own edge: clamped to its last pixel.
+    assert_eq!(moved(5, 50, 50), vec![abs(29, 39)]);
+    // A window that is not live: the move goes nowhere.
+    assert_eq!(moved(9, 1, 1), vec![]);
+    // A window partly off the desktop: clamped to the console's frame.
+    assert!(server.place_window(5, -5, 75));
+    assert_eq!(moved(5, 0, 9), vec![abs(0, 79)]);
+    drop(client);
+    let _ = worker.join().unwrap();
+
+    // Without the input capability a WindowPointer closes the connection.
+    let (client, worker) = connect(&server, C::WINDOWS);
+    client
+        .send(&M::WindowPointer {
+            window: 5,
+            x: 0,
+            y: 0,
+        })
+        .unwrap();
+    assert!(client.receive().is_err());
+    assert!(worker.join().unwrap().is_err());
+    server.shutdown();
+}
+
+fn cursor(width: u32, visible: bool) -> vmlab_hv_display::Cursor {
+    vmlab_hv_display::Cursor {
+        width,
+        height: 1,
+        hot_x: 0,
+        hot_y: 0,
+        argb: vec![0xff; width as usize * 4],
+        x: 7,
+        y: 8,
+        visible,
+    }
+}
+
+/// The next cursor a client gets, as (width, x, y, visible).
+fn next_cursor(client: &Client) -> (u32, i32, i32, bool) {
+    let width = loop {
+        match client.receive().unwrap().message {
+            M::CursorShape { width, .. } => break width,
+            M::LedState { .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    match client.receive().unwrap().message {
+        M::CursorState { x, y, visible } => (width, x, y, visible),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// W5: a connection that holds a window subscription gets the window
+/// device's cursor, without a position, in place of the console's.
+#[test]
+fn a_subscribed_connection_gets_the_window_cursor_in_place_of_the_console_cursor() {
+    let (server, ..) = server();
+    server.set_cursor(cursor(2, true)).unwrap();
+    server.set_window_cursor(cursor(3, true)).unwrap();
+    let (client, worker) = connect(&server, C::CURSOR | C::WINDOWS);
+    assert_eq!(next_cursor(&client), (2, 7, 8, true), "the console's");
+    client.send(&M::WindowSubscribe { window: 4 }).unwrap();
+    assert_eq!(next_cursor(&client), (3, 0, 0, true), "the window device's");
+    server.set_window_cursor(cursor(5, false)).unwrap();
+    assert_eq!(next_cursor(&client), (5, 0, 0, false));
+    // A change of the console's cursor is not sent to this connection: the
+    // next cursor it gets is the window device's.
+    server.set_cursor(cursor(6, true)).unwrap();
+    server.set_window_cursor(cursor(1, true)).unwrap();
+    assert_eq!(next_cursor(&client), (1, 0, 0, true));
+    client.send(&M::WindowUnsubscribe { window: 4 }).unwrap();
+    assert_eq!(next_cursor(&client), (6, 7, 8, true), "the console's again");
+    // An invalid shape is refused and changes nothing.
+    let mut bad = cursor(2, true);
+    bad.hot_x = 5;
+    assert!(server.set_window_cursor(bad).is_err());
+    drop(client);
+    let _ = worker.join().unwrap();
+    server.shutdown();
+}

@@ -79,6 +79,7 @@ SRC
       | "`input`" | "utf8" | "from profile" | "Keyboard and pointer for the build VM: `ps2` or `usb` (a USB keyboard and tablet on their own xHCI, for a guest that reads no PS/2 keyboard). Recorded in the metadata and inherited by clones." |
       | "`tsc`" | "utf8" | "from profile" | "`host`: an invariant TSC pinned at the host's frequency for the build VM, under KVM only. Recorded in the metadata and inherited by clones; each clone pins its own frequency at its first start. x86 only." |
       | "`accel`" | "utf8" | "from profile" | "Accelerator for the build VM: `kvm` or `tcg`. Inherited by clones. `tcg` cannot be combined with `nested = true`." |
+      | "`board`" | "utf8" | "none" | "The single-board computer the build VM is: `pi4b`, `pi400`, `cm4` or `pi3b` (the other Raspberry Pi names are known and refused until vmlab-hv models them). Recorded in the metadata and inherited by clones; a variant keeps its base's. A board template is `aarch64`, starts from an `image`, `qcow2` or `template` source, and attaches no `media` or `disk`. See [Raspberry Pi templates](guide_templates)." |
       | "`firmware`" | "utf8" | "from profile" | "Firmware: `ovmf` or `seabios`." |
       | "`tpm`" | "bool" | "from profile" | "Enable a TPM 2.0 device." |
       | "`secure_boot`" | "bool" | "from profile" | "Enable secure boot; OVMF only." |
@@ -89,7 +90,7 @@ SRC
       | "`qemu_args`" | "list<utf8>" | "none" | "Raw QEMU flags for the build VM. The escape hatch." |
       | "`first_boot`" | "utf8" | "none" | "wscript run on the first instantiation of a clone, before it turns ready." |
       | "`agent`" | "bool" | "`true`" | "Bake the vmlab-agent service into the image." |
-      | "`source {}`" | "child" | "required" | "What the build starts from. Exactly one of four forms." |
+      | "`source {}`" | "child" | "required" | "What the build starts from. Exactly one of five forms." |
       | "`login {}`" | "children" | "none" | "Accounts the build creates, recorded in template.wcl. Machines with no declared logins inherit these for explicit selection and RDP, never as their default identity. Same fields as a machine login; requires surface 6." |
       | "`gpu {}`" | "child" | "none" | "GPU acceleration for the build VM only: passthrough, virgl or vulkan, with an optional `host_gpu`. Never recorded for clones." |
       | "`media {}`" | "children" | "none" | "ISO or floppy images attached to the build." |
@@ -185,6 +186,7 @@ SRC
 source "iso"      { path = "./installer.iso" }
 source "iso"      { url = "https://…/installer.iso" sha256 = "…" }
 source "qcow2"    { path = "./base.qcow2" }
+source "image"    { url = "https://…/raspios-arm64-lite.img.xz" sha256 = "…" }
 source "template" { from = "x86_64/ubuntu-24.04@24.04.4" }
 source "scratch"  { }
 SRC
@@ -192,22 +194,23 @@ SRC
   table {
     rows:
       | "Field" | "Type" | "Default" | "Meaning" |
-      | "`kind`" | "utf8 (label)" | "required" | "Source kind: `iso`, `qcow2`, `template` or `scratch`; the inline label." |
-      | "`path`" | "utf8" | "none" | "Local file path, for `iso` and `qcow2`. Mutually exclusive with `url`." |
-      | "`url`" | "utf8" | "none" | "Remote artefact URL, for `iso` and `qcow2`. `https://` only. Requires `sha256`. A download is refused past 32 GiB, or where it would leave less than 1 GiB free in the cache." |
+      | "`kind`" | "utf8 (label)" | "required" | "Source kind: `iso`, `qcow2`, `image`, `template` or `scratch`; the inline label." |
+      | "`path`" | "utf8" | "none" | "Local file path, for `iso`, `qcow2` and `image`. Mutually exclusive with `url`." |
+      | "`url`" | "utf8" | "none" | "Remote artefact URL, for `iso`, `qcow2` and `image`. `https://` only. Requires `sha256`. A download is refused past 32 GiB, or where it would leave less than 1 GiB free in the cache." |
       | "`sha256`" | "utf8" | "none" | "SHA-256 of the remote artefact, as 64 hex digits. Required with `url`." |
       | "`from`" | "utf8" | "none" | "Source template `<arch>/<name>[@<version>][#<variant>]`, for kind `template`: a layered build. No `#` seeds from the default variant, `#base` from the base." |
   }
-  p "The four kinds:"
+  p "The five kinds:"
   list {
     li "**`iso`**: an installer ISO. The build boots it with the attached media and lets the provision script drive the installer. A remote artefact is downloaded to the cache and verified against `sha256` before use."
     li "**`qcow2`**: an existing disk image, imported as the base."
+    li "**`image`**: a published raw disk image, `.img` or `.img.xz` (an xz stream is unpacked with the host's `xz`), copied into the build's work directory and imported as the base. On a `board` template it is the SD card: before the first boot the build writes the agent and its install script to `vmlab/` on the image's FAT boot partition and adds to its cloud-init `user-data` one `runcmd` entry that runs them and, where the image names no `users`, `users: [default]`, through mtools. The default user is `pi` on Raspberry Pi OS, with its password locked: without a user the image's first-user dialog holds `multi-user.target`, and cloud-init's final stage, where `runcmd` runs, never starts. Nothing else of the image changes, and the file the definition names is never written. A `user-data` that is not a `#cloud-config` document, or that has a `runcmd` of its own, is refused."
     li "**`template`**: a layered build. An existing store template is the base, more provisioning runs, and the result seals as a new template. `from` must be a local store reference; a registry reference or `scratch` is rejected here. On a source with variants, no `#` seeds from its default variant, `#<variant>` from that variant, and `#base` from its base; the build boot runs the first-boot script of what was selected, and none for `#base`. The selected disk and everything beneath it are flattened into the working disk."
     li "**`scratch`**: a blank disk of the template's `disk` size. The attached installer media and provision script do everything."
   }
   p <<DOC
-    Validation requires exactly one of `path` and `url` for `iso` and
-    `qcow2`, `sha256` whenever `url` is set, a `path` file that exists, and a
+    Validation requires exactly one of `path` and `url` for `iso`, `qcow2`
+    and `image`, `sha256` whenever `url` is set, a `path` file that exists, and a
     `from` template that is in the store. An unknown kind is rejected.
   DOC
 

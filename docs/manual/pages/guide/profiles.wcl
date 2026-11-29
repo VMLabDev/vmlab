@@ -33,9 +33,9 @@ DOC
       | "`apple_smc`, `input`, `tsc`" | "What macOS needs and no other guest does: the Apple SMC device and an SMBIOS type 2 table; a USB keyboard beside the USB tablet (`input = \"usb\"`), because macOS reads no PS/2 keyboard; and an invariant TSC pinned at the host's frequency (`tsc = \"host\"`). Only `macos` sets them." |
       | "`accel`" | "The accelerator: `kvm` (required, no fallback) or `tcg` (always emulated, even where KVM works, for guests KVM cannot run reliably). Unset, KVM when usable, else TCG. No shipped profile sets one." |
       | "`cpus`, `memory`" | "The hardware floor a VM or container inherits when neither its block nor its template says." |
-      | "`agent_transport`" | "The device the guest agent's channel rides: `virtio-serial` (default), `isa-serial` for a guest with no virtio drivers, where the legacy agent speaks over COM1, or `none` for a guest nothing can run an agent on. The older `agent_channel` bool still loads as an alias." |
+      | "`agent_transport`" | "The device the guest agent's channel rides: `virtio-serial` (default), `isa-serial` for a guest with no virtio drivers, where the legacy agent speaks over COM1, `board-uart` for a Raspberry Pi machine, where the agent serves on the UART the board's device tree names, or `none` for a guest nothing can run an agent on. The older `agent_channel` bool still loads as an alias." |
       | "`input_transport`" | "How `send_keys` and the mouse reach the guest: `qmp` (default) or `vnc`. See [Screens, input and vision](guide_vision)." |
-      | "`acpi_shutdown`" | "Whether the guest shuts down on an ACPI power-button press (default `true`). The graceful stop ladder plans from it: with it off, a stop goes through the agent alone and waits for a booting guest's agent. Only `macos` turns it off. See [vmlab down](cmd_down)." |
+      | "`acpi_shutdown`" | "Whether the guest shuts down on an ACPI power-button press (default `true`). The graceful stop ladder plans from it: with it off, a stop goes through the agent alone and waits for a booting guest's agent. `macos`, `raspios` and `ubuntu-raspi` turn it off. See [vmlab down](cmd_down)." |
       | "`virtiofs`" | "Whether the guest mounts virtiofs natively, which makes it a candidate for `transport = \"auto\"` shares. See [Shared folders](guide_shares)." |
       | "`rtc`" | "What the guest reads the real-time clock as: `utc` (default), or `localtime` for DOS, Windows 9x and NT4 through XP/2003, which cannot read it as UTC. See [Snapshots](guide_snapshots) for the clock." |
       | "`pit_ticks`" | "What the x86 timer does with ticks the guest was too late to take: `replay` (default) delivers them later in one burst, `discard` drops them. `windows-9x` sets `discard`, because Windows 9x Setup faults in the burst." |
@@ -67,6 +67,8 @@ DOC
       | "`templeos`" | "pc" | "SeaBIOS" | "no" | "IDE disk, std VGA, no network by design, agent on COM1" | "" |
       | "`linux-modern`" | "q35" | "OVMF" | "no" | "virtio everything, native virtiofs" | "`/src`" |
       | "`linux-generic`" | "q35" | "SeaBIOS" | "no" | "virtio disk and NIC, std VGA, conservative elsewhere" | "`/src`" |
+      | "`raspios`" | "the board's" | "none" | "no" | "Raspberry Pi OS (64-bit) on a `board` machine: the agent on the board's UART (`board-uart`), stop through the agent, 4 CPUs and 2 GiB" | "`/src`" |
+      | "`ubuntu-raspi`" | "the board's" | "none" | "no" | "Ubuntu for Raspberry Pi (arm64) on a `board` machine, as `raspios`" | "`/src`" |
       | "`macos`" | "q35" | "OVMF, no secure boot" | "no" | "Intel macOS through OpenCore: SATA (AHCI) disk, virtio-net, VMware SVGA, USB keyboard and tablet, Apple SMC, pinned invariant TSC, 4 CPUs and 8 GiB" | "`/Users/Shared/src`" |
       | "`container`" | "" | "" | "" | "size only: 1 CPU and 256 MiB, the micro-VM floor" | "`/src`" |
       | "`custom`" | "" | "" | "" | "nothing assumed; supply everything on the VM or template and through `qemu_args`" | "floor" |
@@ -81,6 +83,17 @@ display to choose; it is deliberately an order of magnitude below the VM
 floor, and a container raises it with its own `memory`. `custom` sets nothing
 at all, so QEMU's defaults apply to whatever the VM and template leave unset.
 The shipped file is `src/profiles/shipped.wcl` in the repository.
+DOC
+
+  p <<'DOC'
+`raspios` and `ubuntu-raspi` set no machine, firmware or devices: a
+Raspberry Pi VM names its `board`, and the board decides them. Their agent
+rides `board-uart`: vmlab-hv's firmware stage enables the board's second
+UART (the mini UART of a Pi 4B or 3B), names it in
+`/chosen/vmlab,agent-uart` of the device tree the kernel gets, and the agent
+finds the tty of that node and serves the full protocol on it. A board has
+no ACPI power button, so a stop goes through the agent, whose `poweroff`
+ends the machine.
 DOC
 
   p <<'DOC'

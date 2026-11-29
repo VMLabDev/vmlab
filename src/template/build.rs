@@ -587,6 +587,10 @@ async fn build_variant(
         let wants_agent = def.agent;
         let staged = staged.clone();
         let agent_version = agent_version.clone();
+        // A board boots on the emulator, and its first boot resizes the
+        // card and runs cloud-init before the agent is installed.
+        let agent_wait =
+            std::time::Duration::from_secs(if hw.board.is_some() { 1800 } else { 600 });
         *runtime.pre_provision.write().expect("pre_provision lock") =
             Some(Arc::new(move |machine, out| {
                 let staged = staged.clone();
@@ -597,7 +601,7 @@ async fn build_variant(
                         &machine,
                         wants_agent,
                         staged.as_deref(),
-                        Some(std::time::Duration::from_secs(600)),
+                        Some(agent_wait),
                         &log,
                     )
                     .await?;
@@ -1167,6 +1171,20 @@ async fn run_build(
             let img = cancelable(&run.control.cancel, resolve_artefact(src, root, log)).await?;
             (None, SeedDisk::Image(img))
         }
+        // A published raw image (phase raspi RV2), unpacked into the work
+        // directory: the first-boot files below are written to that copy,
+        // never to the file the definition names or the artefact cache.
+        TemplateSource::Image(src) => {
+            let img = cancelable(&run.control.cancel, resolve_artefact(src, root, log)).await?;
+            let card = work.join("sdcard.img");
+            log(format!(
+                "unpacking {} to {}\n",
+                img.display(),
+                card.display()
+            ));
+            cancelable(&run.control.cancel, super::sdcard::unpack(&img, &card)).await?;
+            (None, SeedDisk::Image(card))
+        }
         TemplateSource::Template { .. } => {
             let resolved = layered
                 .take()
@@ -1186,6 +1204,19 @@ async fn run_build(
         None
     };
 
+    // A board has no CD drive, so the agent reaches it the way Raspberry Pi
+    // Imager's settings do: files on the SD card's boot partition that the
+    // image's cloud-init reads at its first boot (phase raspi RV2, RU2).
+    if let (Some(board), SeedDisk::Image(card), Some(staged), TemplateSource::Image(_)) =
+        (hw.board, &seed_disk, &staged, &def.source)
+    {
+        log(format!(
+            "{}: writing the agent's first-boot files to the boot partition\n",
+            board.as_str()
+        ));
+        super::sdcard::write_first_boot(card, &staged.dir, &def.arch).await?;
+    }
+
     // Synthesize a one-VM scratch lab for the build.
     let lab_name = build_lab_name(&def.arch, &def.name);
     let lab_wcl = synth_lab(
@@ -1196,7 +1227,11 @@ async fn run_build(
         root,
         BuildBoot::Install {
             cdrom: cdrom.as_deref(),
-            guest_iso: staged.as_ref().map(|s| s.dir.as_path()),
+            // A board takes its agent from the boot partition, not a CD-ROM.
+            guest_iso: staged
+                .as_ref()
+                .filter(|_| hw.board.is_none())
+                .map(|s| s.dir.as_path()),
         },
     )?;
     write_build_lab(work, &lab_wcl)?;
@@ -1283,6 +1318,10 @@ async fn run_build(
         let wants_agent = def.agent;
         let staged = staged.clone();
         let agent_version = agent_version.clone();
+        // A board boots on the emulator, and its first boot resizes the
+        // card and runs cloud-init before the agent is installed.
+        let agent_wait =
+            std::time::Duration::from_secs(if hw.board.is_some() { 1800 } else { 600 });
         *runtime.pre_provision.write().expect("pre_provision lock") =
             Some(Arc::new(move |machine, out| {
                 let staged = staged.clone();
@@ -1293,7 +1332,7 @@ async fn run_build(
                         &machine,
                         wants_agent,
                         staged.as_deref(),
-                        Some(std::time::Duration::from_secs(600)),
+                        Some(agent_wait),
                         &log,
                     )
                     .await?;
@@ -1710,6 +1749,9 @@ struct EffectiveHardware {
     input: Option<crate::config::model::InputDevices>,
     tsc: Option<crate::config::model::TscMode>,
     accel: Option<crate::config::model::AccelMode>,
+    /// The single-board computer the build VM is (phase raspi RV1). A
+    /// variant inherits its base's: the disk is the same SD card.
+    board: Option<crate::config::model::Board>,
 }
 
 impl EffectiveHardware {
@@ -1756,6 +1798,7 @@ impl EffectiveHardware {
             input: v.input,
             tsc: v.tsc,
             accel: v.accel,
+            board: None,
         }
         .over(Some(base))
     }
@@ -1781,6 +1824,7 @@ impl EffectiveHardware {
             input: def.input,
             tsc: def.tsc,
             accel: def.accel,
+            board: def.board,
         }
     }
 
@@ -1827,6 +1871,7 @@ impl EffectiveHardware {
             input: self.input.or_else(|| source.and_then(|m| m.input)),
             tsc: self.tsc.or_else(|| source.and_then(|m| m.tsc)),
             accel: self.accel.or_else(|| source.and_then(|m| m.accel)),
+            board: self.board.or_else(|| source.and_then(|m| m.board)),
         }
     }
 
@@ -2162,6 +2207,7 @@ fn seal_meta(
         input: hw.input,
         tsc: hw.tsc,
         accel: hw.accel,
+        board: hw.board,
         created: chrono::Utc::now(),
         origin: source_origin(&def.source),
         registry: def.registry.clone(),
@@ -2179,7 +2225,8 @@ fn seal_meta(
 fn source_origin(source: &TemplateSource) -> Option<String> {
     match source {
         TemplateSource::Iso(ArtefactSource::Url { url, .. })
-        | TemplateSource::Qcow2(ArtefactSource::Url { url, .. }) => Some(url.clone()),
+        | TemplateSource::Qcow2(ArtefactSource::Url { url, .. })
+        | TemplateSource::Image(ArtefactSource::Url { url, .. }) => Some(url.clone()),
         TemplateSource::Template { from, .. } => Some(from.to_string()),
         _ => None,
     }
@@ -2324,6 +2371,7 @@ fn synth_spec_lab(
         input,
         tsc,
         accel,
+        board,
     } = hw;
     let mut s = String::from("import <vmlab.wcl>\n\n");
     writeln!(s, "lab {} {{", wcl_str(lab_name)).unwrap();
@@ -2372,6 +2420,9 @@ fn synth_spec_lab(
     }
     if let Some(a) = accel {
         writeln!(s, "    accel = {}", wcl_str(a.as_str())).unwrap();
+    }
+    if let Some(b) = board {
+        writeln!(s, "    board = {}", wcl_str(b.as_str())).unwrap();
     }
     if let Some(f) = firmware {
         writeln!(s, "    firmware = {}", wcl_str(f.as_str())).unwrap();
@@ -2921,6 +2972,7 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
             input: None,
             tsc: None,
             accel: None,
+            board: None,
             created: "2026-01-02T03:04:05Z".parse().unwrap(),
             origin: None,
             registry: None,

@@ -138,6 +138,15 @@ impl Connection {
         )
     }
 
+    /// As [`start`](Self::start), with the capabilities of app mode.
+    pub(crate) fn start_with(
+        path: PathBuf,
+        capabilities: Capabilities,
+        notify: impl FnMut(Event) -> bool + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::spawn(path, None, capabilities, STARTUP_TIMEOUT, notify)
+    }
+
     #[cfg(test)]
     fn from_client(
         path: PathBuf,
