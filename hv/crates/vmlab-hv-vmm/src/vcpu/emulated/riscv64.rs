@@ -136,7 +136,14 @@ impl Rv64Vcpu {
             machine_external: line(MEI),
             supervisor_external: line(SEI),
         };
-        log::info!("vcpu {id}: a riscv64 hart on the interpreter of the block form");
+        log::info!(
+            "vcpu {id}: a riscv64 hart on {}",
+            if cpu.jit() {
+                "the JIT forms"
+            } else {
+                "the interpreter of the block form"
+            }
+        );
         Self {
             id,
             cpu,
