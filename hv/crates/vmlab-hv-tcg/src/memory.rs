@@ -720,4 +720,33 @@ mod tests {
                 .unwrap()
         );
     }
+
+    #[test]
+    fn an_atomic_gives_the_old_value_and_writes_what_its_operation_makes() {
+        use super::Rmw;
+        // The sizes and the signedness of each operation.
+        assert_eq!(Rmw::Add.apply(0xff, 1, 1), Some(0));
+        assert_eq!(Rmw::Clear.apply(0xf0f0, 0xff00, 2), Some(0x00f0));
+        assert_eq!(Rmw::Xor.apply(0b1010, 0b0110, 4), Some(0b1100));
+        assert_eq!(Rmw::Set.apply(1, 2, 8), Some(3));
+        assert_eq!(Rmw::SignedMax.apply(0xff, 1, 1), Some(1));
+        assert_eq!(Rmw::SignedMin.apply(0xffff_ffff, 1, 4), Some(0xffff_ffff));
+        assert_eq!(Rmw::UnsignedMax.apply(0xff, 1, 1), Some(0xff));
+        assert_eq!(Rmw::UnsignedMin.apply(u64::MAX.into(), 7, 8), Some(7));
+        assert_eq!(Rmw::Swap.apply(5, 9, 8), Some(9));
+        assert_eq!(Rmw::Compare { expected: 0x105 }.apply(5, 9, 1), Some(9));
+        assert_eq!(Rmw::Compare { expected: 6 }.apply(5, 9, 1), None);
+        assert_eq!(Rmw::Add.apply(u128::MAX, 1, 16), Some(0));
+        // The default of the trait, on a flat memory.
+        let mut memory = FlatMemory::new(0, vec![0; 64]);
+        memory.write(16, &7u64.to_le_bytes()).unwrap();
+        assert_eq!(memory.atomic(16, 8, Rmw::Add, 3).unwrap(), 7);
+        assert_eq!(memory.atomic(16, 8, Rmw::Compare { expected: 9 }, 1).unwrap(), 10);
+        assert_eq!(memory.atomic(16, 8, Rmw::Compare { expected: 10 }, 1).unwrap(), 10);
+        let mut now = [0u8; 8];
+        memory.read(16, &mut now).unwrap();
+        assert_eq!(u64::from_le_bytes(now), 1);
+        assert_eq!(memory.atomic(32, 16, Rmw::Swap, u128::MAX).unwrap(), 0);
+        assert!(memory.atomic(64, 8, Rmw::Add, 1).is_err());
+    }
 }

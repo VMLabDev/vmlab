@@ -561,6 +561,55 @@ fn a_write_that_ends_no_code_keeps_the_links_of_compiled_code() {
     assert_eq!(cpu.state.x(1), 2);
 }
 
+/// `Memory::atomic` of the bus (phase-aarch64-v8x Y4): the host's own
+/// operation for 1 to 8 bytes, the loop of the default for 16, each giving
+/// the old value and leaving what `Rmw::apply` makes of it. A write into a
+/// page of translated code ends that code, a compare that fails does not.
+#[test]
+fn an_atomic_of_the_bus_gives_the_old_value_and_leaves_the_new_one() {
+    use vmlab_hv_tcg::Rmw;
+    let memory = ram();
+    let mut bus = GuestBus::new(memory.clone(), host_with_latch(), 2).unwrap();
+    let at = RAM + 0x6000;
+    let ops = [
+        Rmw::Add,
+        Rmw::Clear,
+        Rmw::Xor,
+        Rmw::Set,
+        Rmw::SignedMax,
+        Rmw::SignedMin,
+        Rmw::UnsignedMax,
+        Rmw::UnsignedMin,
+        Rmw::Swap,
+        Rmw::Compare { expected: 0x8070_6050_4030_2010 },
+        Rmw::Compare { expected: 1 },
+    ];
+    let start: u128 = 0x00f0_e0d0_c0b0_a090_8070_6050_4030_2010;
+    for len in [1usize, 2, 4, 8, 16] {
+        for op in ops {
+            for operand in [0x7fu128, 0x8000_0000_0000_0081, u128::MAX >> 1] {
+                memory
+                    .write_slice(&start.to_le_bytes()[..len], GuestAddress(at))
+                    .unwrap();
+                let mask = if len == 16 { u128::MAX } else { (1 << (len * 8)) - 1 };
+                let old = bus.atomic(at, len, op, operand & mask).unwrap();
+                assert_eq!(old, start & mask, "{len} {op:?}");
+                let mut now = [0u8; 16];
+                bus.read(at, &mut now[..len]).unwrap();
+                let expected = op.apply(start, operand & mask, len).unwrap_or(start & mask);
+                assert_eq!(u128::from_le_bytes(now), expected, "{len} {op:?} {operand:#x}");
+            }
+        }
+    }
+    // A page of translated code.
+    assert!(bus.watch_code(at).is_some());
+    let ended = bus.ended_code();
+    bus.atomic(at, 8, Rmw::Compare { expected: 3 }, 4).unwrap();
+    assert_eq!(bus.ended_code(), ended);
+    bus.atomic(at, 8, Rmw::Add, 1).unwrap();
+    assert_eq!(bus.ended_code(), ended + 1);
+}
+
 #[test]
 fn an_exclusive_store_is_a_compare_and_exchange_and_a_stamp_still_fails_it() {
     let memory = ram();

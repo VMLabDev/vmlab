@@ -564,9 +564,12 @@ fn main() -> Result<(), Failure> {
             other => return Err(format!("unknown argument {other}").into()),
         }
     }
-    if lead != Lead::CortexA53 && corpus_out.is_some() {
+    // A corpus replays as QEMU's cortex-a53, and a word of the LSE atomics
+    // as its neoverse-n1 (`corpus::replay`, card Y4).
+    let atomic = matches!(group_name.as_str(), "atomic" | "y4");
+    if corpus_out.is_some() && lead != Lead::CortexA53 && !(atomic && lead == Lead::NeoverseN1) {
         return Err(
-            "a corpus replays as QEMU's cortex-a53: no --corpus-out with another leader".into(),
+            "a corpus replays as QEMU's cortex-a53, and the group atomic as its neoverse-n1: no --corpus-out with another leader".into(),
         );
     }
     let plugin = plugin.ok_or("give --plugin <a64lock.so>")?;

@@ -1027,7 +1027,7 @@ impl Memory for GuestBus {
             // SAFETY: as for `compare_and_store`.
             let old = unsafe { host_atomic(region.host + offset as usize, bytes, op, operand) };
             if let Some(old) = old {
-                let wrote = !matches!(op, Rmw::Compare { expected } if expected != old);
+                let wrote = op.apply(old, operand, bytes).is_some();
                 if wrote && region.stamps.watched(offset, bytes) {
                     *tally.ended += u64::from(region.stamps.wrote(offset as usize, bytes));
                     *tally.own += 1;
