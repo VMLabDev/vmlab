@@ -2964,38 +2964,40 @@ card Y5 take as their input.
 ### `3d:O3` against `neoverse-n1`
 
 `just tcg-a64-lockstep atomic 100000 1 "" <corpus> 3 neoverse-n1` on
-cdbfee35: 495,500 instructions verified in 192,451 rounds, no difference,
-93 s. The registers, V0 to V31, FPSR, FPCR and the memory are compared
+d453d65d: 495,331 instructions verified in 191,487 rounds, no difference,
+94 s. The registers, V0 to V31, FPSR, FPCR and the memory are compared
 after every instruction.
 
 | Format class | Instructions verified |
 |---|---|
-| `BaseCAS` | 100,519 |
-| `BaseCASP` | 100,001 |
-| `BaseLDOPregister` | 100,497 |
-| `BaseSWP` | 100,536 |
+| `BaseCAS` | 100,549 |
+| `BaseCASP` | 100,005 |
+| `BaseLDOPregister` | 100,470 |
+| `BaseSWP` | 100,446 |
 
-- Every one of the 168 records was verified, the least often `LDSMINLX`
-  with 699. The total holds the loads put before a `CAS`.
-- Memory: 289,849 of the verified instructions wrote memory, 1,437,087
-  bytes, every byte compared. `CAS` and `CASP`: 88,816 wrote and 111,704
+- Every one of the 168 records was verified, the least often `LDUMINW`
+  with 722. The total holds the loads put before a `CAS`.
+- Memory: 289,758 of the verified instructions wrote memory, 1,435,725
+  bytes, every byte compared. `CAS` and `CASP`: 88,842 wrote and 111,712
   found another value.
-- "Undefined on one side only": 0. In 581 rounds both sides took the
+- "Undefined on one side only": 0. In 560 rounds both sides took the
   Undefined Instruction exception at the same word (the words made without
   the constraints, one in 200).
-- How the rounds ended: 145,468 at an access that reaches QEMU's flash or
-  devices (not compared, as for `loadstore`), 36,017 at an access that is
-  not aligned to its size on both sides, 10,385 at an access outside the
-  memory on both sides, 581 undefined on both sides.
+- How the rounds ended: 144,411 at an access that reaches QEMU's flash or
+  devices (not compared, as for `loadstore`), 35,911 at an access that is
+  not aligned to its size on both sides, 10,605 at an access outside the
+  memory on both sides, 560 undefined on both sides.
 - No executed phase: the traces of the template boots are of
   `cortex-a53`, which has no LSE. Card Y9 adds the executed encodings (T7).
 - `tests/corpus/y4.txt`: 3 verified instructions of each record from this
   run, which `just ci::check` replays without QEMU.
 
 The same run with `VMLAB_HV_JIT=1` (K1 of 3e: every instruction a compiled
-block of one instruction, its atomic reached from compiled code): 495,526
-instructions verified in 192,448 rounds, no difference, 94 s, each class
-above 100,000.
+block of one instruction, its atomic reached from compiled code): 495,312
+instructions verified in 191,505 rounds, no difference, 86 s, each class
+above 100,000. A first pair of runs on cdbfee35, whose generator threw one
+coin more for every word, had the same result (495,500 and 495,526
+instructions, no difference).
 
 ### T6: the stress test
 
@@ -3085,6 +3087,14 @@ move. The images have no atomic. The one change on their path is a larger
 - The order of the atomics of several CPUs is the order of the host's
   sequentially consistent operations. The leader runs one vCPU, so the
   stress test carries that proof (T9).
+- A finding left open: with the coin above thrown for every word
+  (cdbfee35), the streams of `tests/jit.rs` were other streams, and K2 and
+  K3 failed at seed `0x3e0014` round 811 and seed `0x3e0001` round 871. A
+  compiled block that holds no atomic, on `vmlab-v8.0`, left at a data
+  abort with the address word of K3's poison (`0x6b33dead6b33dead`), where
+  the interpreter's block left at the same instruction with the address 0,
+  after an exclusive store that did not write. This card does not change
+  that path. d453d65d keeps the old streams, which pass.
 
 ### Sources read for this card
 
