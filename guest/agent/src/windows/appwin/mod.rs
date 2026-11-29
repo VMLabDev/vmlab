@@ -7,5 +7,6 @@
 pub mod capture;
 pub mod device;
 pub mod helper;
+mod late;
 pub mod manager;
 pub mod probe;

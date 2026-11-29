@@ -6,29 +6,25 @@
 
 use std::ffi::c_void;
 
-use winrt::Foundation::TypedEventHandler;
 use winrt::Graphics::Capture::{
     Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+    IDirect3D11CaptureFramePoolStatics2,
 };
 use winrt::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use winrt::Graphics::DirectX::DirectXPixelFormat;
 use winrt::Graphics::SizeInt32;
-use winrt::Win32::Foundation::{HMODULE, HWND};
-use winrt::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+use winrt::Win32::Foundation::HWND;
 use winrt::Win32::Graphics::Direct3D11::{
-    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_STAGING, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
 use winrt::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use winrt::Win32::Graphics::Dxgi::IDXGIDevice;
-use winrt::Win32::System::WinRT::Direct3D11::{
-    CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
-};
+use winrt::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use winrt::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use winrt::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use winrt::core::{IInspectable, Interface};
 
+use super::late;
 use crate::appwin::region::Shadow;
 
 type Result<T> = std::result::Result<T, String>;
@@ -39,41 +35,30 @@ fn err(what: &'static str) -> impl Fn(winrt::core::Error) -> String {
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 
-/// The capture device, shared by every window of the helper.
+/// The capture device, shared by every window of the helper. The frame pools
+/// are polled: an event handler would be a COM object of the helper's own,
+/// which the `winrt` crate makes agile through an import that Windows 7 lacks
+/// (`late.rs`).
 pub struct Capturer {
     d3d: ID3D11Device,
     context: ID3D11DeviceContext,
     device: IDirect3DDevice,
     interop: IGraphicsCaptureItemInterop,
+    pools: IDirect3D11CaptureFramePoolStatics2,
     pub adapter: String,
-    /// A Win32 event, set whenever any window has a new frame.
-    wake: usize,
 }
 
 impl Capturer {
-    /// `wake` is an event handle that a frame of any window sets.
-    pub fn new(wake: *mut c_void) -> Result<Self> {
-        // SAFETY: COM and WinRT on this thread, for the life of the helper.
-        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(err("RoInitialize"))?;
-        let mut d3d = None;
-        let mut context = None;
-        // SAFETY: valid out pointers.
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_WARP,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut d3d),
-                None,
-                Some(&mut context),
+    pub fn new() -> Result<Self> {
+        late::ro_initialize()?;
+        let (d3d, context) = late::d3d11_create_warp_device()?;
+        // SAFETY: owned references that D3D11CreateDevice handed back.
+        let (d3d, context) = unsafe {
+            (
+                ID3D11Device::from_raw(d3d),
+                ID3D11DeviceContext::from_raw(context),
             )
-        }
-        .map_err(err("D3D11CreateDevice (WARP)"))?;
-        let d3d: ID3D11Device = d3d.ok_or("D3D11CreateDevice gave no device")?;
-        let context = context.ok_or("D3D11CreateDevice gave no context")?;
+        };
         let dxgi: IDXGIDevice = d3d.cast().map_err(err("IDXGIDevice"))?;
         // SAFETY: a live DXGI device.
         let adapter = match unsafe { dxgi.GetAdapter().and_then(|a| a.GetDesc()) } {
@@ -83,20 +68,21 @@ impl Capturer {
             }
             Err(e) => format!("unknown adapter ({e})"),
         };
-        // SAFETY: a live DXGI device.
-        let device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
-            .map_err(err("CreateDirect3D11DeviceFromDXGIDevice"))?
+        let inspectable = late::create_winrt_device(dxgi.as_raw())?;
+        // SAFETY: an owned IInspectable reference.
+        let device: IDirect3DDevice = unsafe { IInspectable::from_raw(inspectable) }
             .cast()
             .map_err(err("IDirect3DDevice"))?;
-        let interop = winrt::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
-            .map_err(err("IGraphicsCaptureItemInterop"))?;
+        let interop = late::activation_factory("Windows.Graphics.Capture.GraphicsCaptureItem")?;
+        let pools =
+            late::activation_factory("Windows.Graphics.Capture.Direct3D11CaptureFramePool")?;
         Ok(Self {
             d3d,
             context,
             device,
             interop,
+            pools,
             adapter,
-            wake: wake as usize,
         })
     }
 
@@ -107,19 +93,23 @@ impl Capturer {
         let item: GraphicsCaptureItem =
             unsafe { self.interop.CreateForWindow(HWND(hwnd)) }.map_err(err("CreateForWindow"))?;
         let size = item.Size().map_err(err("Size"))?;
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&self.device, FORMAT, 2, size)
-            .map_err(err("CreateFreeThreaded"))?;
-        let wake = self.wake;
-        let token = pool
-            .FrameArrived(
-                &TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |_, _| {
-                    // SAFETY: the event outlives every capture: the helper
-                    // closes it only after the captures are dropped.
-                    unsafe { windows_sys::Win32::System::Threading::SetEvent(wake as _) };
-                    Ok(())
-                }),
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: the statics' own CreateFreeThreaded through its vtable,
+        // as the crate's static method would call it after its own factory
+        // lookup; on success `raw` holds an owned frame pool.
+        let pool = unsafe {
+            (Interface::vtable(&self.pools).CreateFreeThreaded)(
+                Interface::as_raw(&self.pools),
+                Interface::as_raw(&self.device),
+                FORMAT,
+                2,
+                size,
+                &mut raw,
             )
-            .map_err(err("FrameArrived"))?;
+            .ok()
+            .map_err(err("CreateFreeThreaded"))?;
+            Direct3D11CaptureFramePool::from_raw(raw)
+        };
         let session = pool
             .CreateCaptureSession(&item)
             .map_err(err("CreateCaptureSession"))?;
@@ -130,7 +120,6 @@ impl Capturer {
             _item: item,
             pool,
             session,
-            token,
             size,
             staging: None,
             shadow: Shadow::default(),
@@ -144,7 +133,6 @@ pub struct Capture {
     _item: GraphicsCaptureItem,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
-    token: i64,
     size: SizeInt32,
     staging: Option<(ID3D11Texture2D, u32, u32)>,
     pub shadow: Shadow,
@@ -153,7 +141,6 @@ pub struct Capture {
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        let _ = self.pool.RemoveFrameArrived(self.token);
         let _ = self.session.Close();
         let _ = self.pool.Close();
     }

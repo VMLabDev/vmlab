@@ -31,9 +31,6 @@ use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
-use windows_sys::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
-};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
 };
@@ -168,8 +165,7 @@ fn windows_build() -> u32 {
 impl Helper {
     fn new() -> Result<Self, String> {
         // Window bounds in physical pixels, as the capture's frames are.
-        // SAFETY: called once before any window is read.
-        unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        super::late::per_monitor_dpi_awareness();
         let build = windows_build();
         if build < OLDEST_BUILD {
             return Err(format!(
@@ -183,7 +179,7 @@ impl Helper {
         if wake.is_null() {
             return Err(format!("CreateEventW: {}", std::io::Error::last_os_error()));
         }
-        let capturer = Capturer::new(wake)?;
+        let capturer = Capturer::new()?;
         Ok(Self {
             device,
             writer,
@@ -423,8 +419,7 @@ impl Helper {
             flags |= SUSPENDED;
         }
         let parent = self.served.get(&seen.owner).map_or(0, |s| s.window.id());
-        // SAFETY: a window handle; a closed one answers 0.
-        let dpi = unsafe { GetDpiForWindow(seen.hwnd as HWND) };
+        let dpi = super::late::dpi_for_window(seen.hwnd as HWND);
         Geometry {
             x: seen.x,
             y: seen.y,
