@@ -20,6 +20,10 @@ pub enum PstateField {
     SpSel,
     DaifSet,
     DaifClr,
+    /// PSTATE.SSBS (phase-aarch64-v8x N13).
+    Ssbs,
+    /// PSTATE.DIT (phase-aarch64-v8x N9).
+    Dit,
 }
 
 /// What the last instruction of a block does outside the graph (DESIGN.md

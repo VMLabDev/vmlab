@@ -1592,8 +1592,10 @@ impl Follower {
                     // of that RAM is from the first reset. A branch of the
                     // stream that lands there runs data on both sides: the
                     // round ends, as at a PC outside the mirrored memory.
+                    // Also where the words agree: data can be a store into
+                    // QEMU's flash, which our side does not have (card Y3,
+                    // an `STLURB` of the device tree at 0x40000208).
                     if core.pc & 3 == 0
-                        && word != encoding
                         && round.reset
                         && !self.translated
                         && !round.memory.iter().any(|(address, bytes)| {

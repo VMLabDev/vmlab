@@ -332,9 +332,18 @@ impl Generator {
                     self.write(words, encoding, rt);
                 }
             }
-            // SPSel, DAIFSet and DAIFClr with any immediate.
+            // SPSel, DAIFSet and DAIFClr with any immediate, and SSBS and
+            // DIT where the model of the leader has them (card Y3).
             43..=50 => {
-                let field = [0xd500_40bfu32, 0xd503_40df, 0xd503_40ff][self.rng.below(3) as usize];
+                let system = sysreg::System::reset(self.lead.model());
+                let mut fields = vec![0xd500_40bfu32, 0xd503_40df, 0xd503_40ff];
+                if sysreg::SSBS2.holds(&system) {
+                    fields.push(0xd503_403f);
+                }
+                if sysreg::DIT.holds(&system) {
+                    fields.push(0xd503_405f);
+                }
+                let field = fields[self.rng.below(fields.len() as u64) as usize];
                 words.push(field | (self.rng.below(16) as u32) << 8);
             }
             // The hint space but WFE and WFI, and the hints with their own

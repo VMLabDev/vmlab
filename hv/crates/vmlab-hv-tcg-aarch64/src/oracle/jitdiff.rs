@@ -29,6 +29,14 @@
 //! their side exits, while the interpreter, which makes no superblock, runs
 //! the same code block by block.
 //!
+//! The rounds of `run_v8x` are for the sets of card Y3 of
+//! phase-aarch64-v8x: both CPUs are the model `vmlab-v8.5`, and the images
+//! of `run` also hold `LDAPR`, the flag manipulation and `SB`, and the
+//! records of LOR and LRCPC2 in the classes that they share. Since card Y8
+//! they hold its sets too: half precision, FRINTTS and JSCVT in the FP and
+//! AdvSIMD classes, and the classes of RDM, DotProd, FHM, FCMA, SHA3 and
+//! SHA512, and FP is always enabled.
+//!
 //! `ci::check` runs a bounded number of rounds with a fixed seed (the test
 //! `tests/jit.rs`); `just tcg-a64-jit-diff` runs as many as it is asked.
 //!
@@ -42,11 +50,12 @@ use super::stream::Generator;
 use crate::FormatClass;
 use crate::exec::{Cpu, JitDefect};
 use crate::lift::{
-    BRANCH_FORMATS, FP_FORMATS, IMMEDIATE_FORMATS, LOAD_STORE_FORMATS, REGISTER_FORMATS,
-    SIMD_FORMATS,
+    BRANCH_FORMATS, CRYPTO_FORMATS, FLAG_FORMATS, FP_FORMATS, IMMEDIATE_FORMATS,
+    LOAD_STORE_FORMATS, REGISTER_FORMATS, SHA3_FORMATS, SIMD_FORMATS, V8X_LOAD_FORMATS,
+    V8X_SIMD_FORMATS,
 };
 use crate::state::State;
-use crate::sysreg::reg;
+use crate::sysreg::{self, reg};
 use vmlab_hv_tcg::FlatMemory;
 
 const RAM_BASE: u64 = 0x4000_0000;
@@ -233,17 +242,16 @@ pub fn run_with(seed: u64, rounds: u64, options: Options) -> Result<Report, Diff
     run_rounds(seed, rounds, options, Rounds::Plain)
 }
 
+/// Run `rounds` rounds of the sets of card Y3 from `seed`, on the model
+/// `vmlab-v8.5`.
+pub fn run_v8x(seed: u64, rounds: u64, options: Options) -> Result<Report, Difference> {
+    run_rounds(seed, rounds, options, Rounds::V8x)
+}
+
 /// Run `rounds` rounds of superblocks from `seed` (J14): direct branches
 /// between the instructions of each image.
 pub fn run_joins(seed: u64, rounds: u64, options: Options) -> Result<Report, Difference> {
     run_rounds(seed, rounds, options, Rounds::Joins)
-}
-
-/// Run `rounds` rounds of the FP, AdvSIMD and crypto classes on the model
-/// `vmlab-v8.5` from `seed` (card Y8 of phase-aarch64-v8x): with half
-/// precision, RDM, DotProd, FHM, FCMA, FRINTTS, JSCVT, SHA3 and SHA512.
-pub fn run_v8x(seed: u64, rounds: u64) -> Result<Report, Difference> {
-    run_rounds(seed, rounds, Options::default(), Rounds::V8x)
 }
 
 /// What the images of a run of rounds hold.
@@ -252,21 +260,9 @@ enum Rounds {
     Plain,
     Flags,
     Joins,
-    /// The FP and vector classes on `vmlab-v8.5`.
+    /// The classes of `run` and of the sets of phase-aarch64-v8x on
+    /// `vmlab-v8.5`.
     V8x,
-}
-
-/// The classes of the rounds of `Rounds::V8x`.
-fn v8x_formats() -> Vec<FormatClass> {
-    use crate::lift::{CRYPTO_FORMATS, SHA3_FORMATS, V8X_SIMD_FORMATS};
-    [
-        FP_FORMATS.as_slice(),
-        SIMD_FORMATS.as_slice(),
-        CRYPTO_FORMATS.as_slice(),
-        V8X_SIMD_FORMATS.as_slice(),
-        SHA3_FORMATS.as_slice(),
-    ]
-    .concat()
 }
 
 /// A direct branch from the instruction `from` of an image to its
@@ -305,13 +301,24 @@ fn run_rounds(
     let flags = kind == Rounds::Flags;
     let mut generator = Generator::new(seed);
     let v8x = kind == Rounds::V8x;
-    if v8x {
-        generator.lead = super::lead::Lead::Max;
-    }
+    let model = if v8x { &sysreg::V8_5 } else { &sysreg::V8_0 };
+    generator.features = model.features;
     let formats = if flags {
         flag_formats()
     } else if v8x {
-        v8x_formats()
+        // The classes of card Y3 four times, so that most images hold some
+        // of them, and the AdvSIMD and crypto classes of card Y8, whose
+        // half precision, FRINTTS and JSCVT are also records of the FP and
+        // AdvSIMD classes of `run`.
+        let mut all = formats();
+        for _ in 0..4 {
+            all.extend(V8X_LOAD_FORMATS);
+            all.extend(FLAG_FORMATS);
+        }
+        all.extend(CRYPTO_FORMATS);
+        all.extend(V8X_SIMD_FORMATS);
+        all.extend(SHA3_FORMATS);
+        all
     } else {
         formats()
     };
@@ -356,11 +363,7 @@ fn run_rounds(
         } else {
             generator.registers((IMAGE, 4 * count as u64))
         };
-        let mut state = if v8x {
-            State::reset_as(IMAGE, &crate::sysreg::V8_5)
-        } else {
-            State::reset(IMAGE)
-        };
+        let mut state = State::reset_as(IMAGE, model);
         state.system.regs[reg::VBAR_EL1] = VECTORS;
         for (n, value) in x.iter().enumerate() {
             state.set_x(n, *value);

@@ -1862,6 +1862,7 @@ mod tests {
         let mut generator = Generator::new(8);
         generator.unconstrained_one_in = 0;
         generator.lead = Lead::Max;
+        generator.features = V8_5.features;
         let mut context = crate::State::reset(0).context;
         context.fp = true;
         let mut records = 0;

@@ -4,7 +4,7 @@
 //! Sources read: none beyond the public register names. The layout is ours.
 //! The system registers are in `sysreg.rs`.
 
-use crate::sysreg::{CpuModel, System, V8_0, reg};
+use crate::sysreg::{self, CpuModel, System, V8_0, reg};
 use vmlab_hv_tcg_ir::native::ScalarType;
 use vmlab_hv_tcg_ir::native::regfile::{RegisterFile, Slot};
 
@@ -181,6 +181,13 @@ pub struct State {
     /// next exception (the probe, `tests/qemu-cortex-a53-sysregs.txt`). We
     /// keep it so that our PSTATE is QEMU's (DESIGN.md P2, U1).
     pub pstate13: bool,
+    /// PSTATE.DIT (phase-aarch64-v8x N9): stored, and nothing here takes
+    /// a time that depends on data. Bit 24 of an SPSR. Only a model with
+    /// DIT sets it.
+    pub dit: bool,
+    /// PSTATE.SSBS (N13): stored, this core does not speculate. Bit 12 of
+    /// an SPSR. Only a model with SSBS sets it.
+    pub ssbs: bool,
     /// The system registers.
     pub system: System,
 }
@@ -212,6 +219,8 @@ impl State {
             daif: 0xf,
             il: false,
             pstate13: false,
+            dit: false,
+            ssbs: false,
             system: System::reset(model),
         };
         state.set_pc(pc);
@@ -331,11 +340,13 @@ impl State {
 
     /// PSTATE in the layout of an SPSR, which is also what a debugger calls
     /// CPSR: NZCV in the bits 31 to 28, DAIF in 9 to 6, the level in 3 to 2
-    /// and PSTATE.SP in bit 0. PSTATE.IL is bit 20.
+    /// and PSTATE.SP in bit 0. PSTATE.IL is bit 20, DIT 24 and SSBS 12.
     pub fn cpsr(&self) -> u32 {
         (u32::from(self.nzcv()) << 28)
             | (u32::from(self.il) << 20)
+            | (u32::from(self.dit) << 24)
             | (u32::from(self.pstate13) << 13)
+            | (u32::from(self.ssbs) << 12)
             | (u32::from(self.daif & 0xf) << 6)
             | (u32::from(self.context.el & 3) << 2)
             | u32::from(self.context.sp_sel)
@@ -357,6 +368,8 @@ impl PartialEq for State {
             && self.daif == other.daif
             && self.il == other.il
             && self.pstate13 == other.pstate13
+            && self.dit == other.dit
+            && self.ssbs == other.ssbs
             && self.system == other.system
     }
 }
@@ -364,6 +377,13 @@ impl PartialEq for State {
 impl Eq for State {}
 
 impl State {
+    /// PSTATE.DIT and PSTATE.SSBS from a value in the layout of an SPSR,
+    /// each where the model has it.
+    pub fn take_dit_ssbs(&mut self, spsr: u64) {
+        self.dit = spsr & (1 << 24) != 0 && sysreg::DIT.holds(&self.system);
+        self.ssbs = spsr & (1 << 12) != 0 && sysreg::SSBS.holds(&self.system);
+    }
+
     /// Put a PSTATE in the layout of `cpsr` into the state. The stack
     /// pointers stay in their slots. `false`: the value names no state of
     /// this CPU (AArch32, EL2 or EL3, a reserved mode), and nothing changes.
@@ -376,6 +396,7 @@ impl State {
         self.daif = (cpsr >> 6) as u8 & 0xf;
         self.il = cpsr & (1 << 20) != 0;
         self.pstate13 = cpsr & (1 << 13) != 0;
+        self.take_dit_ssbs(cpsr.into());
         self.context.el = level;
         self.context.sp_sel = cpsr & 1 != 0;
         self.refresh();
