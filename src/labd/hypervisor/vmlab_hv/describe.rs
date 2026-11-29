@@ -1031,7 +1031,12 @@ fn virt(
         fw_cfg: Vec::new(),
         exit_on_reset: false,
         machine: Machine::Virt,
-        gic: None,
+        // The GICv3 with its ITS above 8 vCPUs (phase-aarch64-v8x
+        // DESIGN.md V8). Up to 8 the field stays absent, which vmlab-hv
+        // reads as the GICv2: the description, and with it the digest an
+        // online snapshot is restored against, is the one it always was.
+        gic: Some(crate::config::hypervisor::virt_gic(resolved.cpus))
+            .filter(|gic| *gic != vmlab_hv_proto::machine::GicVersion::V2),
         cpu_model: None,
         invtsc: false,
         tsc_khz: None,
@@ -1308,6 +1313,33 @@ mod tests {
             extra_disks: vec![("data".into(), "/lab/.vmlab/vms/v/disk1.qcow2".into())],
             cdroms: vec!["/lab/.vmlab/vms/v/seed.iso".into()],
             ..vm_paths()
+        }
+    }
+
+    /// phase-aarch64-v8x V8: the controller follows the vCPU count — the
+    /// GICv3 with its ITS above 8, up to vmlab's limit of 32 (V9). Up to 8
+    /// the description carries no `gic` key at all, which vmlab-hv reads as
+    /// the GICv2, so the description of an existing machine and the digest
+    /// its online snapshots are restored against do not change (HV-D30).
+    #[test]
+    fn an_aarch64_vm_gets_its_gic_from_its_vcpu_count() {
+        use vmlab_hv_proto::machine::GicVersion;
+        for (cpus, gic) in [
+            (1, None),
+            (8, None),
+            (9, Some(GicVersion::V3)),
+            (16, Some(GicVersion::V3)),
+            (32, Some(GicVersion::V3)),
+        ] {
+            let r = aarch64(&format!(r#"profile = "linux-modern" cpus = {cpus}"#));
+            let d = vm("l", &r, &aavmf_paths(), QemuAccel::Tcg, &roms()).unwrap();
+            assert_eq!((d.vcpus, d.gic), (cpus, gic));
+            let json = serde_json::to_value(&d).unwrap();
+            assert_eq!(
+                json.get("gic").is_some(),
+                gic.is_some(),
+                "{cpus} vCPUs: {json}"
+            );
         }
     }
 
