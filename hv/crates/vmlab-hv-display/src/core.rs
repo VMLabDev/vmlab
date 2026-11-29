@@ -190,12 +190,18 @@ pub(crate) struct State {
     pub led_seq: u64,
     /// The latest frame of each live window, by window id.
     windows: BTreeMap<u64, WindowEntry>,
+    /// The cursor of the window device (W5): what a connection with a window
+    /// subscription gets in place of the console's cursor.
+    window_cursor: Cursor,
+    window_cursor_seq: u64,
     revision: u64,
 }
 struct WindowEntry {
     frame: Arc<Frame>,
     /// Plus one on every publication of this window.
     seq: u64,
+    /// The top left pixel of the window on the guest desktop (W4).
+    position: (i32, i32),
 }
 struct Shared {
     closed: Arc<AtomicBool>,
@@ -347,6 +353,8 @@ impl DisplayServer {
                     leds: 0,
                     led_seq: 1,
                     windows: BTreeMap::new(),
+                    window_cursor: Cursor::default(),
+                    window_cursor_seq: 1,
                     revision: 0,
                 }),
                 changed: Condvar::new(),
@@ -550,6 +558,7 @@ impl DisplayServer {
             std::collections::btree_map::Entry::Vacant(entry) => entry.insert(WindowEntry {
                 frame: Arc::new(frame.clone()),
                 seq: 0,
+                position: (0, 0),
             }),
         };
         entry.frame = Arc::new(frame);
@@ -557,6 +566,54 @@ impl DisplayServer {
         state.revision += 1;
         self.shared.changed.notify_all();
         Ok(())
+    }
+    /// Set where a live window's top left pixel is on the guest desktop
+    /// (W4). A `WindowPointer` of the window lands there plus its own
+    /// position. Returns false when the window is not live.
+    pub fn place_window(&self, window: u64, x: i32, y: i32) -> bool {
+        let mut state = self.shared.state.lock().unwrap();
+        match state.windows.get_mut(&window) {
+            Some(entry) => {
+                entry.position = (x, y);
+                true
+            }
+            None => false,
+        }
+    }
+    /// Publish the cursor of the window device (W5). Its position is not
+    /// used: the pointer over an app window is the host's own. A connection
+    /// that holds a window subscription gets this cursor in its CursorShape
+    /// and CursorState, with the position 0, in place of the console's.
+    pub fn set_window_cursor(&self, cursor: Cursor) -> io::Result<()> {
+        let cursor = Cursor { x: 0, y: 0, ..cursor };
+        validate_cursor(&cursor)?;
+        let mut state = self.shared.state.lock().unwrap();
+        if state.window_cursor == cursor {
+            return Ok(());
+        }
+        state.window_cursor = cursor;
+        state.window_cursor_seq += 1;
+        state.revision += 1;
+        self.shared.changed.notify_all();
+        Ok(())
+    }
+    /// The desktop position of a pointer inside a window's surface (W4):
+    /// the window's position plus the pointer clamped to the window, clamped
+    /// to the console's frame. None when the window is not live.
+    fn window_pointer(&self, window: u64, x: u32, y: u32) -> Option<Message> {
+        let state = self.shared.state.lock().unwrap();
+        let entry = state.windows.get(&window)?;
+        let (width, height) = (state.frame.width, state.frame.height);
+        let along = |position: i32, offset: u32, size: u32, limit: u32| {
+            let offset = i64::from(offset.min(size.saturating_sub(1)));
+            (i64::from(position) + offset).clamp(0, i64::from(limit.saturating_sub(1))) as u32
+        };
+        Some(Message::PointerAbs {
+            x: along(entry.position.0, x, entry.frame.width, width),
+            y: along(entry.position.1, y, entry.frame.height, height),
+            width,
+            height,
+        })
     }
     /// The window has no slot any more: its subscribers get `WindowGone`.
     pub fn window_gone(&self, window: u64) {
@@ -578,16 +635,7 @@ impl DisplayServer {
             .collect()
     }
     pub fn set_cursor(&self, cursor: Cursor) -> io::Result<()> {
-        Message::decode(
-            &Message::CursorShape {
-                width: cursor.width,
-                height: cursor.height,
-                hot_x: cursor.hot_x,
-                hot_y: cursor.hot_y,
-                argb: cursor.argb.clone(),
-            }
-            .encode()?,
-        )?;
+        validate_cursor(&cursor)?;
         let mut state = self.shared.state.lock().unwrap();
         if state.cursor == cursor {
             return Ok(());
@@ -823,6 +871,16 @@ impl DisplayServer {
                 Message::WindowUnsubscribe { window } if caps.has(Capabilities::WINDOWS) => {
                     local.lock().unwrap().subscriptions.remove(&window);
                 }
+                Message::WindowPointer { window, x, y }
+                    if caps.has(Capabilities::WINDOWS) && caps.has(Capabilities::INPUT) =>
+                {
+                    // A window that ended between the client's move and this
+                    // read is not an error: the move goes nowhere.
+                    if let Some(pointer) = self.window_pointer(window, x, y) {
+                        input.send(pointer)?;
+                    }
+                    continue;
+                }
                 Message::CpuCopy { surface_id } if caps.has(Capabilities::CPU_COPY) => {
                     {
                         let mut s = local.lock().unwrap();
@@ -890,7 +948,7 @@ impl DisplayServer {
         let mut surface = 0;
         let mut client_windows: BTreeMap<u64, ClientWindow> = BTreeMap::new();
         let mut last = 0;
-        let mut cursor_seen = 0;
+        let mut cursor_seen = (false, 0);
         let mut led_seen = 0;
         let mut cpu_mode = !caps.has(Capabilities::DMABUF_OK);
         let mut cpu_client = None;
@@ -914,6 +972,15 @@ impl DisplayServer {
                 let s = self.shared.state.lock().unwrap();
                 let l = local.lock().unwrap();
                 let can_send_frame = caps.has(Capabilities::FRAMES) && l.held.len() < 3;
+                // A connection with a window subscription shows app windows:
+                // its cursor is the window device's (W5).
+                let window_cursor =
+                    caps.has(Capabilities::WINDOWS) && !l.subscriptions.is_empty();
+                let (cursor, cursor_seq) = if window_cursor {
+                    (s.window_cursor.clone(), (true, s.window_cursor_seq))
+                } else {
+                    (s.cursor.clone(), (false, s.cursor_seq))
+                };
                 let windows: Vec<SubscribedWindow> =
                     if caps.has(Capabilities::FRAMES) && caps.has(Capabilities::WINDOWS) {
                         l.subscriptions
@@ -929,8 +996,8 @@ impl DisplayServer {
                     l.revision,
                     can_send_frame.then(|| s.frame.clone()),
                     s.seq,
-                    s.cursor.clone(),
-                    s.cursor_seq,
+                    cursor,
+                    cursor_seq,
                     s.leds,
                     s.led_seq,
                     s.revision,
@@ -1344,6 +1411,19 @@ impl Drop for CpuClient {
     fn drop(&mut self) {
         self.0.shared.cpu_clients.fetch_sub(1, Ordering::SeqCst);
     }
+}
+fn validate_cursor(cursor: &Cursor) -> io::Result<()> {
+    Message::decode(
+        &Message::CursorShape {
+            width: cursor.width,
+            height: cursor.height,
+            hot_x: cursor.hot_x,
+            hot_y: cursor.hot_y,
+            argb: cursor.argb.clone(),
+        }
+        .encode()?,
+    )?;
+    Ok(())
 }
 fn memfd(size: u64) -> io::Result<File> {
     // SAFETY: The name is NUL-terminated and flags are valid for memfd_create.

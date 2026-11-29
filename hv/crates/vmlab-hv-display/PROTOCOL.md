@@ -1,6 +1,6 @@
 # Display protocol version 1
 
-This reference covers all 17 `Message` variants in `src/protocol.rs`, the
+This reference covers all 18 `Message` variants in `src/protocol.rs`, the
 native client, and the server integration API. The phase-2 specification's
 2b section defines the fields and semantics. This crate assigns their widths,
 kind numbers, and byte offsets. `tests/wire.rs` pins every variant against
@@ -96,6 +96,15 @@ XRGB8888. Each window keeps at most three frames held per connection, apart
 from the console's three. A window configure supersedes the previous configure
 of the same window only. A size change of a window sends a new configure.
 Skipped publications of a window cause full damage, as on the console.
+
+With cursor as well, a connection that holds at least one window
+subscription gets the cursor of the window device in its CursorShape and
+CursorState, in place of the console's cursor: the shape and the visibility
+that the guest's capture helper wrote. Its position is always 0, 0, because
+the pointer over an app window is the client's own; a client shows the shape
+as its host cursor. The connection gets the current cursor again whenever it
+changes between the two, at its first subscription and after its last
+unsubscription.
 
 ### WindowSubscribe, kind 14
 
@@ -250,6 +259,17 @@ close the connection. The InputSink forwards this preferred size to virtio-gpu.
 The guest driver and modesetting client choose when to apply it. Standard VGA
 retains its guest-programmed mode.
 
+### WindowPointer, kind 18
+
+Payload: `window: u64 @0`, `x: u32 @8`, `y: u32 @12`. Total length 24. No
+fds. Client to server. Requires windows and input. The position is in pixels
+of the window's surface. The server clamps it to the window's latest frame,
+adds the window's position on the guest desktop, clamps the sum to the
+console's frame, and hands the InputSink a PointerAbs with the console's
+dimensions. A window that is not live, for example one that ended before the
+message arrived, makes no input and does not close the connection. Buttons,
+Scroll and Key go to whatever the guest has under the pointer and in focus.
+
 ## Server and client API
 
 `DisplayServer::new(source: Arc<dyn FrameSource>, sink: Arc<dyn InputSink>)`
@@ -314,8 +334,14 @@ release those frames before receiving more than three outstanding frames.
 window to its subscribers. The window id is not zero, the pixels are
 `Pixels::Shm`, and the server holds at most `MAX_WINDOWS` (64) live windows.
 `DisplayServer::window_gone(window)` ends a window. `windows()` lists the live
-ones. The q35 adapter polls the window device with the console, every 16 ms
-and on its doorbell, and copies each new frame out of the region.
+ones. `place_window(window, x, y)` sets where a live window's top left pixel is
+on the guest desktop, for WindowPointer, and returns false for a window that is
+not live. `set_window_cursor(Cursor)` validates and publishes the window
+device's cursor; its position is dropped. The q35 adapter polls the window device with the console, every 16 ms
+and on its doorbell, and copies each new frame out of the region. It places
+each window at the position of its slot with every frame, and again when the
+slot's geometry sequence moves without a frame. It reads the cursor page when
+its sequence moves.
 
 `DisplayServer::set_cursor(Cursor)` validates and publishes cursor state.
 `DisplayServer::set_leds(u32)` publishes guest LED changes.

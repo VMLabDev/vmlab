@@ -1,5 +1,7 @@
 //! Headless display state and input translation. The binary owns the window and GPU.
 
+pub mod app;
+pub mod app_shell;
 pub mod clipboard;
 mod connection;
 mod grab;
@@ -32,16 +34,22 @@ pub struct Options {
     pub machine: Option<String>,
     pub release_chord: String,
     pub shm: bool,
+    /// App mode (W7): the control socket of an app session of the mode
+    /// `console`, whose windows this viewer shows, one host window each.
+    pub app_control: Option<PathBuf>,
+    /// In app mode, bridge the text clipboard (W10, `app run --clipboard`).
+    pub clipboard: bool,
 }
 
 impl Options {
-    pub const HELP: &str = "vmlab-hv-viewer --display PATH [--lab-socket PATH --machine NAME] [--release-chord ctrl+alt] [--shm]";
+    pub const HELP: &str = "vmlab-hv-viewer --display PATH [--lab-socket PATH --machine NAME] [--release-chord ctrl+alt] [--shm] [--app-control PATH [--clipboard]]";
 
     pub fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Self> {
         let mut args = args.into_iter();
         let (mut display, mut lab_socket, mut machine) = (None, None, None);
         let mut release_chord = "ctrl+alt".to_owned();
         let mut shm = false;
+        let (mut app_control, mut clipboard) = (None, false);
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--display" => {
@@ -68,6 +76,13 @@ impl Options {
                     })?
                 }
                 "--shm" => shm = true,
+                "--app-control" => {
+                    app_control = Some(PathBuf::from(
+                        args.next()
+                            .ok_or_else(|| invalid("--app-control needs a path"))?,
+                    ))
+                }
+                "--clipboard" => clipboard = true,
                 _ => anyhow::bail!("unknown argument {arg}; {}", Self::HELP),
             }
         }
@@ -76,7 +91,17 @@ impl Options {
             "--lab-socket and --machine must be supplied together"
         );
         input::Input::new(&release_chord)?;
+        anyhow::ensure!(
+            !clipboard || app_control.is_some(),
+            "--clipboard is for app mode, with --app-control"
+        );
+        anyhow::ensure!(
+            !clipboard || lab_socket.is_some(),
+            "--clipboard needs --lab-socket and --machine"
+        );
         Ok(Self {
+            app_control,
+            clipboard,
             display: display.ok_or_else(|| invalid(Self::HELP))?,
             lab_socket,
             machine,
@@ -102,6 +127,116 @@ pub struct Surface {
     /// Latest complete CPU image, independent of the server's rotating buffers.
     pub pixels: Vec<u8>,
     initialized: bool,
+}
+
+impl Surface {
+    /// A surface from a SurfaceConfigure or a WindowConfigure, checked.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn configure(
+        id: u64,
+        width: u32,
+        height: u32,
+        fourcc: u32,
+        stride: u32,
+        modifier: u64,
+        kind: SurfaceKind,
+        buffers: u32,
+        fds: Vec<std::os::fd::OwnedFd>,
+    ) -> io::Result<Self> {
+        if width == 0
+            || height == 0
+            || width > 16384
+            || height > 16384
+            || stride < width * 4
+            || buffers == 0
+            || buffers > 16
+            || fds.len() != buffers as usize
+            || ![
+                vmlab_hv_display::protocol::XRGB8888,
+                vmlab_hv_display::protocol::ARGB8888,
+            ]
+            .contains(&fourcc)
+                && !(kind == SurfaceKind::Dmabuf
+                    && [
+                        vmlab_hv_display::protocol::XBGR8888,
+                        vmlab_hv_display::protocol::ABGR8888,
+                    ]
+                    .contains(&fourcc))
+        {
+            return Err(invalid("invalid display surface"));
+        }
+        let size = u64::from(stride) * u64::from(height);
+        if size > 256 << 20 {
+            return Err(invalid("display surface exceeds 256 MiB"));
+        }
+        let files: Vec<File> = fds.into_iter().map(File::from).collect();
+        if kind == SurfaceKind::Shm
+            && (modifier != 0
+                || files
+                    .iter()
+                    .any(|f| f.metadata().map_or(true, |m| m.len() < size)))
+        {
+            return Err(invalid("invalid shared-memory buffer"));
+        }
+        Ok(Self {
+            id,
+            width,
+            height,
+            fourcc,
+            stride,
+            modifier,
+            kind,
+            buffers: files,
+            pixels: if kind == SurfaceKind::Shm {
+                vec![0; size as usize]
+            } else {
+                Vec::new()
+            },
+            initialized: false,
+        })
+    }
+
+    /// Take a FrameReady of this surface: wait for its fences, and copy the
+    /// damaged rows of a shared-memory buffer into `pixels`. Returns the
+    /// damage clipped to the surface, the whole surface for its first frame.
+    pub(crate) fn read_frame(
+        &mut self,
+        buffer: u32,
+        damage: Vec<Rect>,
+        fences: &[std::os::fd::OwnedFd],
+    ) -> io::Result<Vec<Rect>> {
+        let file = self
+            .buffers
+            .get(buffer as usize)
+            .ok_or_else(|| invalid("frame buffer is out of range"))?;
+        for fd in fences {
+            wait_fence(fd.as_raw_fd())?;
+        }
+        let mut damage: Vec<_> = damage
+            .into_iter()
+            .filter_map(|r| clip(r, self.width, self.height))
+            .collect();
+        if !self.initialized {
+            damage = vec![Rect {
+                x: 0,
+                y: 0,
+                width: self.width,
+                height: self.height,
+            }];
+        }
+        if self.kind == SurfaceKind::Shm {
+            for rect in &damage {
+                for y in rect.y..rect.y + rect.height {
+                    let offset = u64::from(y) * u64::from(self.stride) + u64::from(rect.x) * 4;
+                    let row = &mut self.pixels
+                        [offset as usize..offset as usize + rect.width as usize * 4];
+                    file.read_exact_at(row, offset)?;
+                }
+            }
+        }
+        self.initialized = true;
+        Ok(damage)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -201,7 +336,8 @@ impl Core {
     }
 
     pub(crate) fn capabilities(shm: bool) -> Capabilities {
-        // The console viewer has no window surfaces (apps console W7 is AC3).
+        // The console viewer has no window surfaces: app mode asks for them
+        // (`app::AppCore::capabilities`).
         let mut caps = Capabilities::ALL.0 & !Capabilities::WINDOWS;
         if shm {
             caps &= !Capabilities::DMABUF_OK;
@@ -240,64 +376,15 @@ impl Core {
                 if self.surfaces.keys().any(|id| *id >= surface_id) {
                     return Err(invalid("surface configure id did not increase"));
                 }
-                if width == 0
-                    || height == 0
-                    || width > 16384
-                    || height > 16384
-                    || stride < width * 4
-                    || buffers == 0
-                    || buffers > 16
-                    || packet.fds.len() != buffers as usize
-                    || ![
-                        vmlab_hv_display::protocol::XRGB8888,
-                        vmlab_hv_display::protocol::ARGB8888,
-                    ]
-                    .contains(&drm_fourcc)
-                        && !(kind == SurfaceKind::Dmabuf
-                            && [
-                                vmlab_hv_display::protocol::XBGR8888,
-                                vmlab_hv_display::protocol::ABGR8888,
-                            ]
-                            .contains(&drm_fourcc))
-                {
-                    return Err(invalid("invalid display surface"));
-                }
-                let size = u64::from(stride) * u64::from(height);
-                if size > 256 << 20 {
-                    return Err(invalid("display surface exceeds 256 MiB"));
-                }
-                let files: Vec<File> = packet.fds.into_iter().map(File::from).collect();
-                if kind == SurfaceKind::Shm
-                    && (modifier != 0
-                        || files
-                            .iter()
-                            .any(|f| f.metadata().map_or(true, |m| m.len() < size)))
-                {
-                    return Err(invalid("invalid shared-memory buffer"));
-                }
+                let surface = Surface::configure(
+                    surface_id, width, height, drm_fourcc, stride, modifier, kind, buffers,
+                    packet.fds,
+                )?;
                 // Keep the displayed surface until its replacement has pixels.
                 // At most one displayed and one pending surface are retained.
                 let displayed = self.current.as_ref().map(|frame| frame.surface);
                 self.surfaces.retain(|id, _| Some(*id) == displayed);
-                self.surfaces.insert(
-                    surface_id,
-                    Surface {
-                        id: surface_id,
-                        width,
-                        height,
-                        fourcc: drm_fourcc,
-                        stride,
-                        modifier,
-                        kind,
-                        buffers: files,
-                        pixels: if kind == SurfaceKind::Shm {
-                            vec![0; size as usize]
-                        } else {
-                            Vec::new()
-                        },
-                        initialized: false,
-                    },
-                );
+                self.surfaces.insert(surface_id, surface);
             }
             Message::FrameReady {
                 surface_id,
@@ -314,37 +401,7 @@ impl Core {
                     .surfaces
                     .get_mut(&surface_id)
                     .ok_or_else(|| invalid("frame has no surface"))?;
-                let file = surface
-                    .buffers
-                    .get(buffer as usize)
-                    .ok_or_else(|| invalid("frame buffer is out of range"))?;
-                for fd in &packet.fds {
-                    wait_fence(fd.as_raw_fd())?;
-                }
-                let mut damage: Vec<_> = damage
-                    .into_iter()
-                    .filter_map(|r| clip(r, surface.width, surface.height))
-                    .collect();
-                if !surface.initialized {
-                    damage = vec![Rect {
-                        x: 0,
-                        y: 0,
-                        width: surface.width,
-                        height: surface.height,
-                    }];
-                }
-                if surface.kind == SurfaceKind::Shm {
-                    for rect in &damage {
-                        for y in rect.y..rect.y + rect.height {
-                            let offset =
-                                u64::from(y) * u64::from(surface.stride) + u64::from(rect.x) * 4;
-                            let row = &mut surface.pixels
-                                [offset as usize..offset as usize + rect.width as usize * 4];
-                            file.read_exact_at(row, offset)?;
-                        }
-                    }
-                }
-                surface.initialized = true;
+                let damage = surface.read_frame(buffer, damage, &packet.fds)?;
                 let frame = Frame {
                     surface: surface_id,
                     buffer,
