@@ -268,8 +268,8 @@ pub struct Genet {
     frames: Vec<TxFrame>,
     carrier: bool,
     quiesced: bool,
-    /// Why received frames were dropped: each reason is logged once.
-    dropped: std::collections::BTreeSet<&'static str>,
+    /// What happened to the last received frame: a change is logged.
+    outcome: &'static str,
 }
 
 impl Genet {
@@ -290,7 +290,7 @@ impl Genet {
             frames: vec![TxFrame::default(); DEFAULT_RING + 1],
             carrier: false,
             quiesced: false,
-            dropped: Default::default(),
+            outcome: "",
         };
         device.reset_registers();
         Ok(device)
@@ -601,12 +601,18 @@ impl Genet {
         })
     }
 
-    /// Drop a received frame, naming why the first time.
+    /// Drop a received frame, naming why when the reason changes.
     fn drop_frame(&mut self, reason: &'static str) -> bool {
-        if self.dropped.insert(reason) {
-            log::info!("{}: a received frame is dropped: {reason}", self.id);
-        }
+        self.note(reason);
         true
+    }
+
+    /// Log what happens to received frames when it changes.
+    fn note(&mut self, outcome: &'static str) {
+        if self.outcome != outcome {
+            self.outcome = outcome;
+            log::info!("{}: received frames: {outcome}", self.id);
+        }
     }
 
     /// Put one frame from the switch into the default receive ring.
@@ -617,17 +623,17 @@ impl Genet {
         }
         let cmd = self.reg(UMAC_CMD);
         if cmd & CMD_RX_EN == 0 || cmd & CMD_SW_RESET != 0 {
-            return self.drop_frame("the receiver is off or in reset");
+            return self.drop_frame("dropped: the receiver is off or in reset");
         }
         let ctrl = self.reg(RDMA + DMA_CTRL);
         if ctrl & DMA_EN == 0 || ctrl & (1 << (DEFAULT_RING + 1)) == 0 {
-            return self.drop_frame("the receive engine or its ring 16 is off");
+            return self.drop_frame("dropped: the receive engine or its ring 16 is off");
         }
         if input.len() < 14 {
-            return self.drop_frame("shorter than an Ethernet header");
+            return self.drop_frame("dropped: shorter than an Ethernet header");
         }
         if !self.accepts(&input[..6]) {
-            return self.drop_frame("no filter takes its destination");
+            return self.drop_frame("dropped: no filter takes its destination");
         }
         let base = Self::ring_base(RDMA, DEFAULT_RING);
         let size = self.reg(base + RING_BUF_SIZE);
@@ -635,6 +641,7 @@ impl Genet {
         let producer = self.reg(base + RDMA_PROD_INDEX);
         let consumer = self.reg(base + RDMA_CONS_INDEX) & INDEX_MASK;
         if (producer.wrapping_sub(consumer) & INDEX_MASK) >= descriptors {
+            self.note("held: the receive ring has no free buffer");
             return false;
         }
         let Some(at) = self.descriptor(RDMA, DEFAULT_RING) else {
@@ -661,7 +668,7 @@ impl Genet {
             // Too long for one buffer: dropped and counted as a discard.
             let discards = (producer >> 16).wrapping_add(1) & INDEX_MASK;
             self.set(base + RDMA_PROD_INDEX, (discards << 16) | (producer & INDEX_MASK));
-            return self.drop_frame("longer than a receive buffer");
+            return self.drop_frame("dropped: longer than a receive buffer");
         }
         let mut status = ((data.len() as u32) << DESC_LENGTH_SHIFT) | DESC_SOP | DESC_EOP;
         if input[..6] == [0xff; 6] {
@@ -691,6 +698,7 @@ impl Genet {
             (producer & !INDEX_MASK) | (producer.wrapping_add(1) & INDEX_MASK),
         );
         self.ring_done(true, DEFAULT_RING);
+        self.note("put into the receive ring");
         true
     }
 }
