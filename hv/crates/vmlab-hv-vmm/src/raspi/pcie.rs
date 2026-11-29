@@ -241,6 +241,9 @@ impl Bcm2711Pcie {
     pub fn reset(&mut self) {
         self.regs.fill(0);
         self.set(reg::SW_INIT, 0x3);
+        // The bus numbers that the root port has before the kernel looks:
+        // bus 1 behind bus 0, as a real Pi 4B's log reads them.
+        self.set(0x18, 0x0001_0100);
         self.set(reg::LINK_CAPABILITY, LINK_CAPABILITY_RESET);
         // A root port's class code until the driver writes its own.
         self.set(reg::ID_VAL3, 0x06_0400);

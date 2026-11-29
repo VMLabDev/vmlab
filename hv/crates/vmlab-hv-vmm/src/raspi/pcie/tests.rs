@@ -143,9 +143,12 @@ fn the_root_port_is_a_broadcom_bridge_with_its_capabilities() {
     assert_eq!(pcie, reg::PCIE_CAP);
     assert_eq!(host.read(pcie) & 0xff, 0x10);
     assert_eq!(host.read(pcie) >> 16 >> 4 & 0xf, 4, "a root port");
-    // The bus numbers and the memory window are kept.
-    host.write(0x18, 0x0001_0100);
+    // Bus 1 behind bus 0 after a reset; the bus numbers and the memory
+    // window are kept.
     assert_eq!(host.read(0x18) & 0xff_ffff, 0x01_0100);
+    host.write(0x18, 0x0002_0200);
+    assert_eq!(host.read(0x18) & 0xff_ffff, 0x02_0200);
+    host.write(0x18, 0x0001_0100);
     host.write(0x20, 0x6000_6000);
     assert_eq!(host.read(0x20), 0x6000_6000);
 }
