@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use vm_memory::{Bytes, GuestAddress};
 
-use crate::{BusDevice, DeviceError, GuestMemory, IrqLine, Resettable};
+use crate::{BusDevice, DeviceError, GuestMemory, IrqLine, Resettable, Snapshot};
 
 /// The size of the register block of the channels 0 to 14 and the global
 /// registers.
@@ -62,7 +62,7 @@ const MAX_BLOCKS: usize = 4096;
 /// The largest piece of a transfer that is copied at once.
 const PIECE: usize = 64 * 1024;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Channel {
     cs: u32,
     conblk: u32,
@@ -343,6 +343,51 @@ impl Resettable for Dma {
         self.enable = 0;
         self.upper.fill(0);
         self.warned = false;
+        self.update();
+        Ok(())
+    }
+}
+
+const MAGIC: &[u8; 8] = b"RPIDMA01";
+
+/// The engine in a snapshot. A chain runs to its end inside the write that
+/// starts it, so no transfer is half done.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    channels: Vec<Channel>,
+    enable: u32,
+    upper: Vec<u32>,
+}
+
+impl Snapshot for Dma {
+    fn state_id(&self) -> String {
+        "raspi/dma".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        super::save_state(
+            MAGIC,
+            &Saved {
+                channels: self.channels.to_vec(),
+                enable: self.enable,
+                upper: self.upper.clone(),
+            },
+        )
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let saved: Saved = super::load_state(MAGIC, bytes, "raspi/dma")?;
+        let channels: [Channel; CHANNELS] = saved.channels.try_into().map_err(|_| {
+            DeviceError::State("raspi/dma: the state has another count of channels".into())
+        })?;
+        if saved.upper.len() != self.upper.len() {
+            return Err(DeviceError::State(
+                "raspi/dma: the state has another register block".into(),
+            ));
+        }
+        self.channels = channels;
+        self.enable = saved.enable;
+        self.upper = saved.upper;
         self.update();
         Ok(())
     }

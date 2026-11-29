@@ -22,7 +22,7 @@ pub mod tlb;
 mod value;
 pub use cpu::{Privilege, Riscv64, SpecializationStats, TRACE_CACHE_BYTES, TraceProfile};
 pub use memory::{
-    CodeStamp, FlatMemory, HostPage, Memory, Quiesce, RESERVATION_GRANULE, SharedMemory,
+    CodeStamp, FlatMemory, HostPage, Memory, Quiesce, RESERVATION_GRANULE, Rmw, SharedMemory,
     next_identity,
 };
 use num_bigint::BigUint;

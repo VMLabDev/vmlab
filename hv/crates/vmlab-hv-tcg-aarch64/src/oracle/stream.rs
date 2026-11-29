@@ -7,7 +7,9 @@
 //! branch that leaves it ends the round.
 
 use crate::fields::sign_extend;
-use crate::generated::decode::{Decoded, Fields, FormatClass, RECORDS, Record, decode};
+use crate::generated::decode::{
+    Decoded, Features, Fields, FormatClass, RECORDS, Record, decode, decode_for,
+};
 use crate::{field, field_width, with_field};
 
 /// SplitMix64: small, seedable, and the same on every host.
@@ -37,12 +39,16 @@ impl Rng {
 /// The records of a format class that the base set holds: the streams
 /// run the CPU of phase 3d.
 pub fn records_of(format: FormatClass) -> Vec<Record> {
+    records_for(format, Features::SET_3D)
+}
+
+/// The records of a format class whose sets `features` hold: the streams
+/// for a model with the sets of phase-aarch64-v8x (card Y3).
+pub fn records_for(format: FormatClass, features: Features) -> Vec<Record> {
     RECORDS
         .iter()
         .enumerate()
-        .filter(|(_, info)| {
-            info.format == format && crate::Features::SET_3D.contains(info.features)
-        })
+        .filter(|(_, info)| info.format == format && features.contains(info.features))
         .filter_map(|(index, _)| Record::from_index(index))
         .collect()
 }
@@ -100,6 +106,29 @@ pub fn unpredictable(decoded: &Decoded) -> bool {
 
 /// The exclusive store that goes with an exclusive load: the same size and
 /// the same ordering.
+/// For a `CAS` or `CASP` word, the load of the value that it compares
+/// with: `LDR` of its size, or `LDP` of the pair, from its base into its
+/// compared register or registers. `None` for another word, and where a
+/// compared register is the base, which the load would move.
+fn compare_load(record: Record, word: u32) -> Option<u32> {
+    let rn = field(record, "rn", word)?;
+    let rs = field(record, "rs", word)?;
+    match record.info().format {
+        FormatClass::BaseCAS if rs != rn => {
+            // LDRB, LDRH, LDR (W), LDR (X) with an offset of zero: the size
+            // in the bits 31 to 30, as in the CAS word.
+            Some(0x3940_0000 | (word & 0xc000_0000) | rn << 5 | rs)
+        }
+        FormatClass::BaseCASP if rs != rn && rs + 1 != rn && rs < 30 => {
+            // LDP of two W or two X registers: bit 30 of CASP is bit 31 of
+            // LDP.
+            let x = (word >> 30) & 1;
+            Some(0x2940_0000 | x << 31 | (rs + 1) << 10 | rn << 5 | rs)
+        }
+        _ => None,
+    }
+}
+
 fn exclusive_store(load: Record) -> Option<Record> {
     let name = match load.name() {
         "LDXRB" => "STXRB",
@@ -139,6 +168,10 @@ pub struct Generator {
     /// The leader that the streams are for: which registers a stream of
     /// system instructions names, and the mask of its writes (T4, T5).
     pub lead: super::lead::Lead,
+    /// The sets of the CPU that the streams are for: which records an
+    /// image holds and how a word decodes. The base set, or the model of
+    /// the leader (card Y3).
+    pub features: Features,
 }
 
 impl Generator {
@@ -147,6 +180,7 @@ impl Generator {
             rng: Rng(seed),
             unconstrained_one_in: 200,
             lead: super::lead::Lead::CortexA53,
+            features: Features::SET_3D,
         }
     }
 
@@ -188,7 +222,7 @@ impl Generator {
         if self.unconstrained_one_in != 0 && self.rng.chance(1, self.unconstrained_one_in) {
             for _ in 0..1000 {
                 let word = self.raw(record);
-                if !decode(word).is_some_and(|decoded| unpredictable(&decoded)) {
+                if !decode_for(word, self.features).is_some_and(|decoded| unpredictable(&decoded)) {
                     return (word, Kind::Unconstrained);
                 }
             }
@@ -237,7 +271,7 @@ impl Generator {
             {
                 word = with_field(record, "label", word, label & !3).unwrap_or(word);
             }
-            if decode(word)
+            if decode_for(word, self.features)
                 .is_some_and(|decoded| decoded.record == record && !unpredictable(&decoded))
             {
                 return (word, Kind::Valid);
@@ -274,7 +308,7 @@ impl Generator {
         while words.len() < count {
             let at = base + 4 * words.len() as u64;
             let format = choose(&mut self.rng);
-            let records = records_of(format);
+            let records = records_for(format, self.features);
             let record = records[self.rng.below(records.len() as u64) as usize];
             let (word, kind) = self.instruction(record, at, (base, size));
             // A register branch goes where its register points. Most of the
@@ -295,6 +329,19 @@ impl Generator {
                 }
             }
             unconstrained += u64::from(kind == Kind::Unconstrained);
+            // A compare and swap finds the value that it expects only by
+            // chance in random data. One time in two a load of the same
+            // size from its base into its compared register comes first
+            // (card Y4), so that both outcomes are common.
+            // The coin is thrown for such a word only, so that the streams of
+            // the other groups stay those of their seeds.
+            if kind == Kind::Valid
+                && words.len() + 2 <= count
+                && let Some(load) = compare_load(record, word)
+                && self.rng.chance(1, 2)
+            {
+                words.push(load);
+            }
             words.push(word);
             // An exclusive load is followed, most of the time, by its
             // exclusive store at the same base, at once or one instruction
@@ -320,7 +367,7 @@ impl Generator {
                 if words.len() + 2 <= count && self.rng.chance(1, 2) {
                     let at = base + 4 * words.len() as u64;
                     let between = choose(&mut self.rng);
-                    let records = records_of(between);
+                    let records = records_for(between, self.features);
                     let record = records[self.rng.below(records.len() as u64) as usize];
                     let (word, kind) = self.instruction(record, at, (base, size));
                     unconstrained += u64::from(kind == Kind::Unconstrained);
@@ -334,7 +381,7 @@ impl Generator {
                             break;
                         };
                         if kind == Kind::Valid
-                            && decode(word).is_some_and(|decoded| {
+                            && decode_for(word, self.features).is_some_and(|decoded| {
                                 decoded.record == store && !unpredictable(&decoded)
                             })
                         {
@@ -528,6 +575,12 @@ impl Generator {
             if self.rng.chance(1, 4) {
                 fpcr |= 1 << bit;
             }
+        }
+        // FZ16 one time in four, for streams of a model with half
+        // precision (phase-aarch64-v8x L4).
+        let fz16 = crate::sysreg::FPCR_FZ16 as u32;
+        if self.features.contains(crate::Features::SET_FP16) && self.rng.chance(1, 4) {
+            fpcr |= fz16;
         }
         vectors.fpcr = fpcr;
         // IOC, DZC, OFC, UFC, IXC, IDC and QC.

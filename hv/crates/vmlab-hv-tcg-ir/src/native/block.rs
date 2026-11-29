@@ -116,6 +116,22 @@ pub enum Event {
         error: ExitId,
         invalidated: ExitId,
     },
+    /// An atomic read-modify-write of `bytes` bytes at `address`, one
+    /// access that reads and writes (the LSE atomics of aarch64,
+    /// phase-aarch64-v8x Y4). `result` is the value that the memory held,
+    /// and the memory holds what the operation `op`, which the frontend
+    /// names, makes of it and of `operands` afterwards. An operation of one
+    /// operand names it twice. `error` and `invalidated` are those of
+    /// `WriteMemory`.
+    AtomicMemory {
+        address: ScalarId,
+        operands: [ScalarId; 2],
+        bytes: u8,
+        op: u8,
+        result: ScalarId,
+        error: ExitId,
+        invalidated: ExitId,
+    },
     /// An ordered helper call (R10): it runs at its place among the events,
     /// once. `results` are `Effect` scalars that the call fills. A pure
     /// helper is not an event: it is the scalar `Operation::Call`.

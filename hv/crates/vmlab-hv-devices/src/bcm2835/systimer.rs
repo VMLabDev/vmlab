@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use crate::pl031::Clock;
-use crate::{BusDevice, DeviceError, IrqLine, Resettable};
+use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
 
 /// The size of the register block.
 pub const SIZE: u64 = 0x1000;
@@ -114,6 +114,51 @@ impl Resettable for SystemTimer {
         self.due = [None; 4];
         for line in &self.lines {
             line.set_level(false);
+        }
+        Ok(())
+    }
+}
+
+const MAGIC: &[u8; 8] = b"RPISYT01";
+
+/// The timer in a snapshot. The counter is the machine's clock, which the
+/// machine restores before its devices, so the times when the compares are
+/// due keep their meaning.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    status: u32,
+    compare: [u32; 4],
+    due: [Option<u64>; 4],
+}
+
+impl Snapshot for SystemTimer {
+    fn state_id(&self) -> String {
+        "raspi/system-timer".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        super::save_state(
+            MAGIC,
+            &Saved {
+                status: self.status,
+                compare: self.compare,
+                due: self.due,
+            },
+        )
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let saved: Saved = super::load_state(MAGIC, bytes, "raspi/system-timer")?;
+        if saved.status > 0xf {
+            return Err(DeviceError::State(
+                "raspi/system-timer: the status has bits the timer lacks".into(),
+            ));
+        }
+        self.status = saved.status;
+        self.compare = saved.compare;
+        self.due = saved.due;
+        for (index, line) in self.lines.iter().enumerate() {
+            line.set_level(self.status & (1 << index) != 0);
         }
         Ok(())
     }

@@ -1840,3 +1840,19 @@ fn a_suspended_keyboard_with_remote_wakeup_resumes_its_port_on_a_key() {
         }
     }
 }
+
+/// The CM4's xHCI behind an MMIO front end (phase raspi RG4, card RC7):
+/// no guest reaches its command register, so memory decoding and bus
+/// mastering are on, and stay on across a reset; without them the
+/// controller would run no ring.
+#[test]
+fn a_platform_controller_masters_the_bus_without_a_command_register_write() {
+    use crate::Resettable;
+    let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
+    let mut hc = XhciController::new("xhci", mem, Arc::new(Interrupts::default()), None);
+    assert_eq!(hc.config_read(1) & 0x6, 0);
+    hc.as_platform_device();
+    assert_eq!(hc.config_read(1) & 0x6, 0x6);
+    hc.reset().unwrap();
+    assert_eq!(hc.config_read(1) & 0x6, 0x6, "kept across a reset");
+}

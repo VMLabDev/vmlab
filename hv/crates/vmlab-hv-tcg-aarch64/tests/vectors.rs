@@ -50,10 +50,14 @@ fn names_the_record_that_llvm_names(
             continue;
         }
         // The one allowed difference (G1d): LLVM names a record, and an
-        // entry of tables/constraints.toml refuses it.
+        // entry of tables/constraints.toml refuses it. The word is then
+        // Undefined, or the record of a fallback takes it (`MSR` for CFINV,
+        // SB, AXFLAG and XAFLAG with a CRm that is not zero, card Y3).
         let record = decode_unconstrained_for(word, features);
+        let fallback =
+            decode_for(word, features).is_none_or(|decoded| decoded.record.info().fallback);
         assert!(
-            ours.is_none()
+            fallback
                 && record
                     .is_some_and(|record| record.info().constrained && Some(record.name()) == llvm),
             "{word:08x}: ours {ours:?}, llvm-mc {llvm:?}"

@@ -5,13 +5,16 @@
 //! needs the machine: an MMIO access, a hypercall, a halt, a shutdown or a
 //! reset. A [`VcpuHost`] is the machine as the loop needs it: the run state,
 //! the MMIO bus, and where a shutdown and a reset go. KVM is one backend
-//! (`kvm`), the aarch64 emulator the other (`emulated`).
+//! (`kvm`), the emulator the other (`emulated`), with an aarch64 core and a
+//! riscv64 core (`emulated::riscv64`).
 
 pub mod emulated;
 pub mod guest_bus;
 mod kvm;
 mod windows;
 
+#[cfg(test)]
+mod emulated_riscv64_tests;
 #[cfg(test)]
 mod emulated_tests;
 
@@ -65,6 +68,8 @@ pub enum Conduit {
 }
 
 /// A call of the guest to the machine: PSCI on the aarch64 `virt` machine.
+/// A riscv64 hart makes none: its SBI calls trap to OpenSBI in M-mode in
+/// the guest (phase 3b, DESIGN.md E3m).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hypercall {
     pub conduit: Conduit,
@@ -123,6 +128,7 @@ pub enum VcpuState {
         sregs: Box<kvm_bindings::kvm_sregs>,
     },
     Aarch64(Box<vmlab_hv_tcg_aarch64::State>),
+    Riscv64(Box<vmlab_hv_tcg_rv64::State>),
 }
 
 /// One vCPU of an accelerator or an emulator.

@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use super::PASSWORD;
 use crate::pl031::Clock;
-use crate::{BusDevice, DeviceError, Resettable};
+use crate::{BusDevice, DeviceError, Resettable, Snapshot};
 
 /// The size of the register block in the device tree.
 pub const SIZE: u64 = 0x114;
@@ -39,7 +39,7 @@ const HALT: u32 = 0x555;
 const TICKS_PER_SECOND: u64 = 65_536;
 
 /// What the power manager asks the machine to do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     Reset,
     PowerOff,
@@ -156,6 +156,44 @@ impl Resettable for PowerManager {
         self.registers[(RSTS / 4) as usize] = rsts;
         self.deadline = None;
         self.action = None;
+        Ok(())
+    }
+}
+
+const MAGIC: &[u8; 8] = b"RPIPMW01";
+
+/// The power manager in a snapshot: its registers, when the watchdog runs
+/// out in the machine's time, and an action the machine has not taken.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    registers: Vec<u32>,
+    deadline: Option<u64>,
+    action: Option<Action>,
+}
+
+impl Snapshot for PowerManager {
+    fn state_id(&self) -> String {
+        "raspi/pm".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        super::save_state(
+            MAGIC,
+            &Saved {
+                registers: self.registers.to_vec(),
+                deadline: self.deadline,
+                action: self.action,
+            },
+        )
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let saved: Saved = super::load_state(MAGIC, bytes, "raspi/pm")?;
+        self.registers = saved.registers.try_into().map_err(|_| {
+            DeviceError::State("raspi/pm: the state has another count of registers".into())
+        })?;
+        self.deadline = saved.deadline;
+        self.action = saved.action;
         Ok(())
     }
 }

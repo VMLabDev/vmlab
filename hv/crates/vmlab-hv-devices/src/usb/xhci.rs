@@ -162,6 +162,10 @@ pub struct XhciController {
     first: usize,
     /// The PCI identity in place of qemu-xhci's, kept across a reset.
     identity: Option<PciIdentity>,
+    /// A controller behind an MMIO front end, with no configuration space
+    /// that a guest reaches (the CM4's xHCI of the SoC, phase raspi RG4):
+    /// memory decoding and bus mastering stay on, across a reset too.
+    platform: bool,
 }
 
 /// A PCI identity that an xHCI presents in place of qemu-xhci's: the VL805
@@ -202,6 +206,7 @@ impl XhciController {
             reads: 0,
             first: 0,
             identity: None,
+            platform: false,
         };
         this.reset_ports();
         this
@@ -213,7 +218,19 @@ impl XhciController {
         self.apply_identity();
     }
 
+    /// Serve as a platform device behind an MMIO front end from now on, a
+    /// reset included: the guest has no command register to turn bus
+    /// mastering on with, so it is on (phase raspi RG4, card RC7).
+    pub fn as_platform_device(&mut self) {
+        self.platform = true;
+        self.apply_identity();
+    }
+
     fn apply_identity(&mut self) {
+        if self.platform {
+            // Memory space and bus master in the command register.
+            self.state.pci[4] |= 0x6;
+        }
         if let Some(identity) = self.identity {
             let pci = &mut self.state.pci;
             pci[0..4].copy_from_slice(&identity.id.to_le_bytes());

@@ -174,7 +174,8 @@ const TX_CSUM_PROTO_UDP: u32 = 1 << 15;
 const TX_CSUM_MASK: u32 = 0x7fff;
 const TX_CSUM_START_SHIFT: u32 = 16;
 
-/// The MDIO address of the PHY: `ethernet-phy@1` of the tree.
+/// The MDIO address of the PHY: `ethernet-phy@1` of the Pi 4B's and the
+/// Pi 400's trees. The CM4's tree has `ethernet-phy@0` (card RC7).
 pub const PHY_ADDRESS: u32 = 1;
 /// The PHY's identifier (registers 2 and 3): no Linux PHY driver claims it.
 const PHY_ID: [u16; 2] = [0x766d, 0x6c01];
@@ -268,6 +269,8 @@ pub struct Genet {
     mac: [u8; 6],
     regs: Vec<u32>,
     phy: Phy,
+    /// The MDIO address the PHY answers at.
+    phy_address: u32,
     frames: Vec<TxFrame>,
     carrier: bool,
     quiesced: bool,
@@ -290,6 +293,7 @@ impl Genet {
             mac,
             regs: vec![0; (SIZE / 4) as usize],
             phy: Phy::new(),
+            phy_address: PHY_ADDRESS,
             frames: vec![TxFrame::default(); DEFAULT_RING + 1],
             carrier: false,
             quiesced: false,
@@ -297,6 +301,12 @@ impl Genet {
         };
         device.reset_registers();
         Ok(device)
+    }
+
+    /// Put the PHY at MDIO address `address`, where the board's tree has
+    /// it: 0 on the CM4 (card RC7). A board property, kept across a reset.
+    pub fn set_phy_address(&mut self, address: u32) {
+        self.phy_address = address & 0x1f;
     }
 
     /// Connect to the switch at `socket` and start passing frames.
@@ -448,12 +458,12 @@ impl Genet {
             let reg = ((value >> 16) & 0x1f) as usize;
             if value & MDIO_READ != 0 {
                 command &= !(0xffff | MDIO_READ_FAIL);
-                if address == PHY_ADDRESS {
+                if address == self.phy_address {
                     command |= u32::from(self.phy.read(reg, self.carrier));
                 } else {
                     command |= MDIO_READ_FAIL | 0xffff;
                 }
-            } else if value & MDIO_WRITE != 0 && address == PHY_ADDRESS {
+            } else if value & MDIO_WRITE != 0 && address == self.phy_address {
                 self.phy.write(reg, value as u16);
             }
             command &= !MDIO_START_BUSY;

@@ -38,6 +38,28 @@ fn compiled_flags_on_edge_operands_are_the_interpreters() {
     }
 }
 
+/// K2 for the sets of card Y3 of phase-aarch64-v8x on `vmlab-v8.5`: the
+/// ordered loads and stores of LOR, LRCPC and LRCPC2, the flag
+/// manipulation and `SB`, plain and with K3.
+#[test]
+fn compiled_blocks_of_the_y3_sets_leave_what_the_interpreter_leaves() {
+    let seed = 0x3e_0a53;
+    for check in [false, true] {
+        let options = Options {
+            check,
+            ..Options::default()
+        };
+        match jitdiff::run_v8x(seed, if check { 1_000 } else { 3_000 }, options) {
+            Ok(report) => {
+                eprintln!("K2 v8x (K3 {check}): seed {seed:#x}: {report:?}");
+                assert!(report.compiled_blocks > report.refused_blocks);
+                assert!(!check || report.checked_blocks > 0);
+            }
+            Err(difference) => panic!("{difference}"),
+        }
+    }
+}
+
 #[test]
 fn the_replay_check_finds_no_difference_on_the_streams() {
     let options = Options {
@@ -115,6 +137,21 @@ fn the_replay_check_finds_no_difference_on_superblocks() {
                 report.checked_blocks > 0 && report.side_exits > 0,
                 "{report:?}"
             );
+        }
+        Err(difference) => panic!("{difference}"),
+    }
+}
+
+/// K2 on the model `vmlab-v8.5` (card Y8 of phase-aarch64-v8x): the FP,
+/// AdvSIMD and crypto classes with half precision, RDM, DotProd, FHM, FCMA,
+/// FRINTTS, JSCVT, SHA3 and SHA512 run compiled as they run interpreted.
+#[test]
+fn compiled_v8x_sets_leave_what_the_interpreter_leaves() {
+    let seed = 0x3e_0008;
+    match jitdiff::run_v8x(seed, 3_000, Options::default()) {
+        Ok(report) => {
+            eprintln!("K2 v8x: seed {seed:#x}: {report:?}");
+            assert!(report.compiled_blocks > report.refused_blocks);
         }
         Err(difference) => panic!("{difference}"),
     }

@@ -1,4 +1,4 @@
-# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256), C3 (#1257) and C4 (#1276)
+# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256), C3 (#1257), C4 (#1276) and C6 (#1322)
 
 Card C3 (F and D) follows the part of C2, and card C4 (privilege, the CSRs,
 PMP and translation) is the last part of this file.
@@ -807,3 +807,160 @@ L1 (sail-riscv at `fc074f99`, read in the toolchain image: `sys_regs.sail`,
 riscv-tests `rv64mi` and `rv64si` (L6) were built at test time and not
 committed. Not read: QEMU (X1), Unicorn or any GPL emulator (X2). QEMU ran
 only as a program, for the boot encodings of M2.
+
+# Card C6 (#1322): the riscv64 core behind the vCPU seam, and the devices of `virt`
+
+The proof of row C6 of the design: the KVM and aarch64 tests of the hv
+workspace unchanged, the qtest recordings of O4 replayed on each new device
+model, two PCI functions on one INTx line through the PLIC (R4), and a test
+VM of one emulated hart that writes to the UART. All numbers come from
+helios on 2026-11-29.
+
+## What C6 holds
+
+- `vmlab-hv-vmm/src/vcpu/emulated/riscv64.rs`: `Rv64Vcpu`, a hart of this
+  crate on the `GuestBus` of the VMM behind `VcpuBackend` (E3e). It has no
+  hypercall exit (E3m): SBI is OpenSBI's in the guest. `wfi` with nothing
+  enabled pending is `Exit::Halt`; the wait ends at a line, a kick or the
+  deadline of the hart's CLINT timer. The four inputs of G4 are `IrqLine`s
+  (`Rv64Vcpu::lines`). `VcpuState` has a `Riscv64` variant.
+- Two small changes to this crate: `Lines::set_clock`, so that `time` reads
+  `mtime` of the CLINT at the moment of the read (G7a, G7c: a CSR read, no
+  block end added), and `Csrs::mhartid`, which `mhartid` reads and the
+  vCPU sets to its index (it read zero before; the model's single hart is
+  0, so the lockstep is unchanged).
+- `vmlab-hv-devices/src/riscv/`: the PLIC (V2a), the CLINT with the clock
+  of the guest (V2b), the goldfish RTC (V2c), the SiFive test device
+  (V2d), the existing 16550 mapped on eight bytes of MMIO (V2e), and the
+  empty virtio-mmio slots (V2f). No machine yet: that is C7.
+
+## O4: the qtest recordings
+
+`scripts/riscv-virt-devices-oracle.py` records QEMU 11.1.3 into
+`docs/hwref/riscv-virt-devices-oracle.json`, and
+`vmlab-hv-devices/src/riscv_virt_oracle.rs` replays each run and compares
+every read, every intercepted line level and edge, every byte the UART sent
+and what the test device asked of the machine. Under `accel=qtest` the
+riscv64 `virt` machine has no CLINT and its PLIC has an M-mode context only,
+so the CLINT and PLIC runs use `accel=tcg` with the vCPUs stopped (`-S`,
+`-bios none`, two harts), where the virtual clock stands still.
+
+| Run | Accel | Lines intercepted | Steps |
+|---|---|---|---|
+| `uart` | qtest | PLIC inputs (source 10) | 176 |
+| `rtc` | qtest | PLIC inputs (source 11) | 152 |
+| `test` | qtest | none, QMP events | 31 |
+| `virtio-mmio` | qtest | none | 236 |
+| `clint-swi` | tcg, `-S` | ACLINT software interrupt outputs | 46 |
+| `clint-mtimer` | tcg, `-S` | ACLINT timer outputs | 66 |
+| `plic` | tcg, `-S` | PLIC outputs | 326 |
+| `plic-contexts` | tcg, `-S` | PLIC outputs | 51 |
+
+All eight replay without a difference. One kind of read is compared with
+something else than its recorded value: QEMU's `msip` register reads the
+interrupt bit of the hart's CPU, which the interception keeps clear, so it
+recorded zero; the replay compares it with the recorded level of the hart's
+line.
+
+What the recordings pinned that a reader of the documents would not guess,
+and which the models follow:
+
+- PLIC: a source is pending at each assert of its input, also one while
+  the input is already high (run `plic-contexts`, review round 1). A
+  falling input keeps the pending bit, and a completion does not make a
+  source that is still high pending again: only the next assert does. A write of an enable register changes no
+  output until the next priority, threshold, input, claim or completion.
+  The enable bit of source 0 holds what is written.
+- CLINT: a timer line is looked at only after its `mtimecmp` or `mtime` has
+  been written; after a reset both read zero and the line stays low.
+  Accesses of 1 and 2 bytes read zero and write nothing.
+- 16550 over MMIO: an access is cut into naturally aligned parts, each
+  reaching the one register at its offset; MCR reads 0x08 after a reset; in
+  loopback MSR reads the pins of MCR with no delta bit and no modem status
+  interrupt, and the host's lines after it. A write of THR while the
+  transmit interrupt is pending lowers the line and raises it again.
+  `serial.rs` now follows the last two for every machine; its unit test of
+  the loopback deltas, which followed the data sheet, follows QEMU now.
+- goldfish RTC: a read of the low half of the time keeps the high half for
+  0x04; a write of 0x08 starts the alarm and fires at once when the time
+  has passed.
+
+## R4: two PCI functions on one INTx line
+
+`two_pci_functions_share_one_intx_line_through_the_plic`: two virtio-pci
+transports with MSI-X off, each with its own handle of PLIC source 33
+(`Plic::input`), raise configuration interrupts. The source's level is high
+while either function's is, and a lowering by one function does not drop
+the line while the other holds it. Each change of a handle that leaves the
+line high is an assert and makes the source pending, as QEMU's PCI layer
+drives the PLIC input again at every change of the count of functions that
+hold a line, and QEMU's PLIC pends at every assert (recorded). The test
+runs the race of Linux's order on a shared line (claim, each handler,
+complete) in which A raises again while B holds the line and B is lowered
+while A holds it: A's second interrupt is delivered after the completion.
+
+Round 1 of the review found that the first model pended only when the first
+handle rose, so that race left the line high with nothing pending and hung
+every function on it. The `plic` run had never asserted a high input again,
+so it could not tell the two apart; the run `plic-contexts` now does, and
+QEMU pends at each assert.
+
+## The test VM
+
+`vmlab-hv-vmm/src/vcpu/emulated_riscv64_tests.rs`: one `Rv64Vcpu` on its
+vCPU thread, 2 MiB of RAM at 0x80000000, and the CLINT, the PLIC, the UART
+and the test device at their `virt` addresses. Each guest ends the machine
+itself through the test device, and the tests wait for that with no time
+limit.
+
+| Test | What the guest does |
+|---|---|
+| `one_emulated_hart_writes_to_the_uart_and_powers_off` | writes `mhartid` and a message to the UART, powers off |
+| `the_uart_interrupts_the_hart_through_the_plic` | the UART's transmit interrupt on source 10, MEIP, the handler claims 10 |
+| `the_clint_timer_wakes_a_halted_hart` | `mtimecmp` 1 ms ahead, `wfi`, woken by MTIP |
+| `the_software_interrupt_of_the_clint_reaches_the_hart` | `msip`, MSIP taken |
+| `the_test_device_resets_and_fails_the_machine` | a reset request, then a failure with code 42 |
+
+The first run of the timer test hung: the wait of the vCPU asked the core's
+`wakes`, which reads MSIP and MTIP from the stored `mip` of the last step,
+so a timer that rose during `wfi` was never seen. The backend takes MSIP and
+MTIP from the lines, as the next step of the core does.
+
+## Speed
+
+The core's loop did not change, apart from the `time` read. `bench/run.py
+--backend interpreter-block --arch riscv64 --vcpus 1 --repeats 3` on the
+merge base (`73fa841e`) and on this card (`a74e3ec9`), each built from an
+archive in the work folder, alternating twice, pinned by
+`lib.reserve_cores` (#1205: 14-15,30-31, `free` in all eight rows); other
+busy CPUs 1.9 to 6.3 of 28. The rows are in `bench/history/riscv64.jsonl`.
+
+| Workload | Before (median MIPS) | After (median MIPS) |
+|---|---|---|
+| Scalar loop, 30,000,008 | 119.7, 121.4 | 118.5, 118.6 |
+| CoreMark, 1,000 iterations | 114.1, 114.9 | 114.4, 113.7 |
+
+The difference is within the spread of the rows. The speed of a hart on the
+`GuestBus` of the VMM, with device accesses on the bus, was not measured:
+the test VM's programs are a few hundred instructions.
+
+## Left to later cards
+
+- C7: the `virt` machine around these devices: the map, the INTx swizzle
+  onto PLIC 32 to 35, the reset ROM, the clock that the CLINT, the RTC and
+  the UART share, and acting on the test device. The vCPU drives the CLINT
+  timer at slice ends and in `wfi`; a timer line that rises while the hart
+  runs is seen at the end of the slice (2^18 steps), not at its deadline.
+- C9: the state of the hart and of these devices in a snapshot (none of the
+  new devices implements `Snapshot` yet), a reset in place, and the debug
+  port for riscv64 registers, which refuses them now.
+
+## Sources
+
+No document of a device was read for this card: every register of the six
+devices is pinned by probes of QEMU 11.1.3 as a running program (L10), and
+by its `info mtree` and `info qtree` for the map and the PLIC's
+parameters; L12 had no text to check. L1 and L2 were not read beyond what
+C4 read. No QEMU source was read (X1 covers the core; the device rule of
+`hv/AGENTS.md` allowed reading device source, which was not needed). No GPL
+emulator was used (X2).
