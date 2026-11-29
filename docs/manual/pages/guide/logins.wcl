@@ -166,7 +166,8 @@ WCL
   }
 
   p <<'DOC'
-At `vmlab up` the agent stores the password as the LSA secret
+At `vmlab up`, once the machine's provisions and playbooks are done (so a
+provision can create the account), the agent stores the password as the LSA secret
 `DefaultPassword`, never as a registry value, and sets `AutoAdminLogon`,
 `DefaultUserName` and `DefaultDomainName` under
 `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon`. It removes a
@@ -179,7 +180,8 @@ when it restarted. When the values were already in place, the guest has two
 minutes to log on by itself before `up` restarts it. When another account
 holds the console, `up` restarts nothing and prints a warning; autologon takes
 effect at that account's next logoff or at the next boot. When nobody is
-logged on after two restarts, `up` fails and names the machine.
+logged on after two restarts, `up` fails and names the machine. After a
+restart, `up` mounts the machine's shares again.
 DOC
 
   p <<'DOC'

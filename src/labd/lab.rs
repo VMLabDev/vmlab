@@ -2693,25 +2693,13 @@ impl LabRuntime {
                     // leaf timing is unchanged. It refreshes the agent itself,
                     // between the script and readiness.
                     me.run_first_boot(&m, &out).await?;
-                    // After first-boot, before any provision (§19.4): the
-                    // first-boot script is the template's and runs under the
-                    // agent the template sealed; every provision after it
-                    // sees the current one. Never fails the wave.
-                    if waited && !first_boot {
-                        me.refresh_agent(&m, &out).await;
-                        me.release_inline_refresh(&n, hold);
-                    }
-                    // After the refresh, which brings an agent that can set
-                    // it, and before the mounts: it may restart the guest
-                    // (apps console H7).
-                    super::autologon::apply(&m, &out).await?;
                     // Detached, so the wave does not block on the mount
                     // retry window; this machine's provisions and playbooks
                     // wait for it instead, and `up` reports what it did before
                     // it returns (§7.5). Only now: a first-boot script may run
                     // for as long as half an hour, past the mount task's own
                     // wait for readiness, and may reboot the guest under a
-                    // mount made before it, as autologon may. A machine whose guest mounts for
+                    // mount made before it. A machine whose guest mounts for
                     // itself does nothing here.
                     let report = Arc::new(MountReport::default());
                     let task = tokio::spawn({
@@ -2738,6 +2726,14 @@ impl LabRuntime {
                         report,
                         task,
                     });
+                    // After first-boot, before any provision (§19.4): the
+                    // first-boot script is the template's and runs under the
+                    // agent the template sealed; every provision after it
+                    // sees the current one. Never fails the wave.
+                    if waited && !first_boot {
+                        me.refresh_agent(&m, &out).await;
+                        me.release_inline_refresh(&n, hold);
+                    }
                     // See `LabRuntime::pre_provision`.
                     let hook = me.pre_provision.read().expect("pre_provision lock").clone();
                     if let Some(hook) = hook {
@@ -3064,7 +3060,12 @@ impl LabRuntime {
         let Some(done) = finished.get(&work.machine).cloned() else {
             return;
         };
-        if work.steps.is_empty() && !awaited {
+        // Autologon runs once the machine's own steps are done, so a step
+        // can create the account it logs on (apps console H7).
+        let autologon = self.machine(&work.machine).is_ok_and(|m| {
+            super::autologon::wanted(&m.logins()).is_some()
+        });
+        if work.steps.is_empty() && !awaited && !autologon {
             done.send_replace(true);
             return;
         }
@@ -3080,9 +3081,14 @@ impl LabRuntime {
         let cancel = cancel.clone();
         set.spawn(async move {
             let name = work.machine.clone();
-            let result = me
+            let mut result = me
                 .provision_machine(&work, after, &mounts, &output, &cancel)
                 .await;
+            if result.is_ok() && autologon {
+                result = until_cancelled(&cancel, me.apply_autologon(&name, &output))
+                    .await
+                    .and_then(|r| r);
+            }
             match &result {
                 Ok(()) => {
                     done.send_replace(true);
@@ -3096,6 +3102,30 @@ impl LabRuntime {
             }
             result
         });
+    }
+
+    /// Autologon of `name`'s default login (apps console H7). When it had to
+    /// restart the guest, the shares the agent mounted before the restart
+    /// are mounted again before `up` goes on.
+    async fn apply_autologon(
+        self: &Arc<Self>,
+        name: &str,
+        output: &crate::scripting::OutputSink,
+    ) -> Result<()> {
+        let m = self.machine(name)?;
+        if super::autologon::apply(&m, output).await? {
+            let report = Arc::new(MountReport::default());
+            let _settle = SettleOnDrop(Arc::clone(&report));
+            Arc::clone(&m)
+                .mount_shares(self.services(), Arc::clone(&report))
+                .await;
+            if report.take_report() {
+                for line in report.lines(name, true) {
+                    output(line);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// One machine's configuration (§7.2): once it is ready, and once every

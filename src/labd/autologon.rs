@@ -6,9 +6,10 @@
 //! secret `DefaultPassword` and sets the Winlogon values
 //! ([`super::vm_agent::AgentHandle::set_autologon`]). Windows reads them at
 //! boot and after a logoff, so a guest that is at the logon screen needs one
-//! restart: `up` restarts it when the values changed, or when nobody has
-//! logged on within [`GRACE`] of the values being in place, and then waits
-//! for the login at the console.
+//! restart. It runs once the machine's provisions and playbooks are done, so
+//! a step can create the account it logs on. `up` restarts the guest when
+//! the values changed, or when nobody has logged on within [`GRACE`] of the
+//! values being in place, and then waits for the login at the console.
 //!
 //! The decision loop is [`converge`], over the [`Console`] seam, so it is
 //! tested without a guest.
@@ -152,14 +153,15 @@ impl Console for Live<'_> {
     }
 }
 
-/// `up`'s autologon step for `machine`: a no-op without autologon,
-/// otherwise [`converge`] with what it did said on `output`.
+/// `up`'s autologon step for `machine`, once its provisioning is done: a
+/// no-op without autologon, otherwise [`converge`] with what it did said on
+/// `output`. Returns whether the guest was restarted.
 pub async fn apply(
     machine: &Arc<dyn Machine>,
     output: &crate::scripting::OutputSink,
-) -> Result<()> {
+) -> Result<bool> {
     let Some(logon) = wanted(&machine.logins()) else {
-        return Ok(());
+        return Ok(false);
     };
     let name = machine.name().to_string();
     let account = logon.user.clone();
@@ -167,6 +169,7 @@ pub async fn apply(
     let outcome = converge(&live, &account, GRACE, machine.ready_timeout())
         .await
         .map_err(|e| anyhow::anyhow!("{name}: autologon: {e:#}"))?;
+    let restarted = matches!(outcome, Outcome::LoggedOn { restarts } if restarts > 0);
     match outcome {
         Outcome::LoggedOn { restarts: 0 } => {}
         Outcome::LoggedOn { restarts } => output(format!(
@@ -179,7 +182,7 @@ pub async fn apply(
              autologon takes effect at the next logoff or boot\n"
         )),
     }
-    Ok(())
+    Ok(restarted)
 }
 
 #[cfg(test)]
