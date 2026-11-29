@@ -77,14 +77,62 @@ fn the_raspberry_pi_os_kernel_logs_to_its_root_on_the_pi_4b() {
         );
         return;
     };
+    boot_to_the_root("pi4b", 2048, kernel, dtb, ON_THE_WAY);
+}
+
+/// What the Pi 3B's log has on the way (card RC10): the A53, the tree, the
+/// counter of the B1 crystal, the four CPUs, and the mailbox, whose
+/// interrupt reaches the CPU through both controllers.
+const B1_ON_THE_WAY: &[&str] = &[
+    "Booting Linux on physical CPU 0x0000000000 [0x410fd034]",
+    "Machine model: Raspberry Pi 3 Model B",
+    "arch_timer: cp15 timer running at 19.20MHz",
+    "smp: Brought up 1 node, 4 CPUs",
+    "CPU: All CPU(s) started at EL1",
+    "raspberrypi-firmware soc:firmware: Attached to firmware",
+];
+
+/// S1 of the Pi 3B (card RC10): the same kernel boots on our Pi 3B with
+/// four vCPUs and the tree that QEMU's `raspi3b` hands it, its timer
+/// interrupts, its IPIs and its peripherals' interrupts carried by the
+/// ARM-local and the legacy controller, to the same root panic. `just
+/// raspi-s1` gives it `VMLAB_HV_TEST_RASPI3B_DTB`.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the kernel of Raspberry Pi OS and a device tree (just raspi-s1)"
+)]
+fn the_raspberry_pi_os_kernel_logs_to_its_root_on_the_pi_3b() {
+    let (Some(kernel), Some(dtb)) = (
+        input("VMLAB_HV_TEST_RASPI_KERNEL"),
+        input("VMLAB_HV_TEST_RASPI3B_DTB"),
+    ) else {
+        eprintln!(
+            "skipping S1 raspi3b: set VMLAB_HV_TEST_RASPI_KERNEL and VMLAB_HV_TEST_RASPI3B_DTB \
+             (just raspi-s1)"
+        );
+        return;
+    };
+    boot_to_the_root("pi3b", 1024, kernel, dtb, B1_ON_THE_WAY);
+}
+
+/// Boot `kernel` with `dtb` on `board` with four vCPUs to the root panic,
+/// check the log for `on_the_way`, and stop the machine with `quit`.
+fn boot_to_the_root(
+    board: &str,
+    memory_mib: u64,
+    kernel: PathBuf,
+    dtb: PathBuf,
+    on_the_way: &[&str],
+) {
     let dir = tempfile::Builder::new()
         .prefix("hv-s1-raspi-")
         .tempdir()
         .unwrap();
     let serial_log = dir.path().join("serial.log");
     let desc = serde_json::json!({
-        "name": "pi4b", "arch": "aarch64", "accel": "tcg", "machine": {"raspi": "pi4b"},
-        "vcpus": 4, "memory_mib": 2048,
+        "name": board, "arch": "aarch64", "accel": "tcg", "machine": {"raspi": board},
+        "vcpus": 4, "memory_mib": memory_mib,
         "boot": {"kind": "kernel", "kernel": kernel, "initrd": null, "cmdline": "",
                  "dtb": dtb},
         "disks": [], "nics": [], "ports": [],
@@ -144,7 +192,7 @@ fn the_raspberry_pi_os_kernel_logs_to_its_root_on_the_pi_4b() {
         "the kernel reached its root in {:.1} s",
         started.elapsed().as_secs_f64()
     );
-    for line in ON_THE_WAY {
+    for line in on_the_way {
         assert!(
             log.contains(line),
             "the log lacks {line:?}\n{}",
