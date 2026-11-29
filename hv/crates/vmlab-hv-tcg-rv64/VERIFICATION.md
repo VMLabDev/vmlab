@@ -1116,6 +1116,31 @@ of the model (R3) or of G2: 29 hardware counters against 16 (OpenSBI
 prints `MHPM Info: 29`); `misa` with B (`rv64imafdcb` in OpenSBI's
 banner); `medeleg` without bit 18 (`0xb109` against QEMU's `0x4b109`).
 
+## The JIT replay check on the boot
+
+The leader asked for the replay check of O2 (`VMLAB_HV_JIT_CHECK=1`) on
+the boot of this card once C8 (#1323) is in `next`. C8 came into `next`
+while C7 was in review and is merged into this branch.
+
+The first checked boot stopped in OpenSBI, in the first block that reads
+`time`: `slot 10: compiled 0x3e91e, interpreted 0x3e920`. The compiled run
+and its replay on the interpreter each read the CLINT's clock, which ran on
+between the two reads, so the check reported a difference that is not a
+defect of the JIT forms. `Lines::hold` now holds `time` at one value from
+the start of a checked run to the end of its replay, and lets it run again
+after (`exec/jit.rs`, `trap.rs`). With the check off, nothing changes but
+one relaxed load per read of `time`.
+`the_replay_check_holds_on_a_clock_that_runs` checks a loop that reads a
+clock that moves at every read, with the check on.
+
+Then the `debian-13` boot of S1, with the JIT on (the default) and
+`VMLAB_HV_JIT_CHECK=1`, ran from the reset through OpenSBI, EDK2, grub,
+the kernel and its initramfs to systemd (85 s to systemd's first line,
+against 117.6 s on the interpreter in S1) and was paused there over the
+control socket. The pause log of the hart: 5,071,563,385 instructions,
+3,974,427 translated blocks, 1,808,563 compiled, 27,717,386 runs of
+compiled code, 2,535,145 replay checks, and no difference.
+
 ## Speed
 
 `bench/run.py --backend interpreter-block --arch riscv64 --vcpus 1
@@ -1135,9 +1160,6 @@ spread of the rows.
 
 ## Left to later cards
 
-- C8: the JIT replay check on the boot of C7, which the leader asked for
-  when C8 is in `next` (decision on #1323). C8 is not in `next`, so it is
-  left to C10.
 - C9: snapshots and the debug port, which refuse a riscv64 machine now.
 - C10: two harts, the whole Debian boot under O3, Fedora and Ubuntu.
 - C11: the EDK2 build of F1, which can carry the shell.
