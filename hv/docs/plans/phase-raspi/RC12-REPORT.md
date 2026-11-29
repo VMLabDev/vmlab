@@ -217,6 +217,31 @@ simulated with an IRQ on arm64; the MPHI carries its hand-over).
    packets: Raspberry Pi OS's `smsc95xx` sizes its receive URBs so), so a
    transfer carries one or two full frames.
 
+## Measurements
+
+- **Speed (the bench pin of #1205).** The aarch64 boot row (`bench/run.py
+  --backend vmlab-hv --arch aarch64 --vcpus 1 --suite boot --guest
+  debian-13 --repeats 3 --cpus 14-15,30-31`, release builds, the AAVMF
+  pair of `VMLAB_HV_FIRMWARE_DIR_AARCH64`), before on `a99a4d65` (`next`)
+  and after on this card's code, given with `--hv-bin`, in two rounds:
+  before then after, and after then before. The rows are not in
+  `hv/bench/history`: the script records the commit of the checkout it
+  runs from, which was this card's for both binaries.
+
+  | Round | Before `boot_to_agent_ready` (s, median of 3) | After | Before `boot_mips` | After |
+  |---|---|---|---|---|
+  | 1 (before first) | 38.11 (38.11, 36.23, 48.29) | 49.64 (36.52, 49.64, 49.67) | 472.49 | 368.25 |
+  | 2 (after first) | 48.26 (48.26, 96.53, 42.08) | 41.65 (44.70, 36.33, 41.65) | 373.82 | 431.88 |
+
+  The load average was 9 to 11 at the start of each row (32 CPUs), with
+  other cards' builds and VMs running. Each side has repeats from 36 s to
+  above 48 s and its fastest repeat at 36.2 to 36.5 s, and the order of the
+  rounds decides which side is faster: no slowdown is seen. The `virt`
+  path has no change of this card but a field of `VmShared` and the input
+  route that it does not take.
+- **The S1 transfers** (above): 15.9 MiB/s up and 22.1 MiB/s down through
+  the LAN9514, 16.1 and 33.1 MiB/s through the LAN7800, four vCPUs.
+
 ## Differences from the board
 
 - The hubs are single-TT (the LAN9514's is multi-TT); no transaction
@@ -237,6 +262,15 @@ simulated with an IRQ on arm64; the MPHI carries its hand-over).
 | RO1 for the DWC2 | Holds: two replays in `just ci::check` (the DWC2 and the MPHI), one allowed difference. |
 | S1: a DHCP lease and the transfer test of RC6 | Holds through the LAN9514 and through the LAN7800 (`just raspi3b-usb-s1`, outside `just ci::check`: its inputs are fetched). |
 | S1: keys arrive at the console | Holds: Alt+SysRq+H on the hub's USB keyboard prints the help of SysRq. |
+| Speed before and after (#1205) | No slowdown seen in two alternating rounds on a loaded host (above). |
+
+## The merge bar
+
+`just ci::check` on helios (`stc check card-1332`) at `e70fe36c` exited 0:
+5,614 passed, 0 failed, 269 ignored over the libtest reports (`main` 2,952,
+`hv` 2,227, `wscript` 123, the guest and agent steps 305, `tap` 7). This
+report's later commits change documents only; the check of the last commit
+is in the card's result.
 
 ## Left for later cards
 
