@@ -161,11 +161,11 @@ impl Start {
             mstatus: get("mstatus")?,
             ..State::default()
         };
-        for i in 1..32 {
-            state.x[i] = get(&format!("x{i}"))?;
+        for (i, x) in state.x.iter_mut().enumerate().skip(1) {
+            *x = get(&format!("x{i}"))?;
         }
-        for i in 0..32 {
-            state.f[i] = get(&format!("f{i}"))?;
+        for (i, f) in state.f.iter_mut().enumerate() {
+            *f = get(&format!("f{i}"))?;
         }
         let c = &mut state.csr;
         c.medeleg = get("medeleg")?;
@@ -189,11 +189,11 @@ impl Start {
         c.stval = get("stval")?;
         c.satp = get("satp")?;
         c.mhartid = get("mhartid")?;
-        for i in 0..c.pmpcfg.len() {
-            c.pmpcfg[i] = get(&format!("pmpcfg.{i}"))? as u8;
+        for (i, cfg) in c.pmpcfg.iter_mut().enumerate() {
+            *cfg = get(&format!("pmpcfg.{i}"))? as u8;
         }
-        for i in 0..c.pmpaddr.len() {
-            c.pmpaddr[i] = get(&format!("pmpaddr.{i}"))?;
+        for (i, addr) in c.pmpaddr.iter_mut().enumerate() {
+            *addr = get(&format!("pmpaddr.{i}"))?;
         }
         for i in 3..32 {
             c.mhpmevent[i] = get(&format!("mhpmevent.{i}"))?;
@@ -793,18 +793,14 @@ pub fn follow<R: std::io::Read>(
         if state.pc != pc {
             what.push(format!("pc ours {:#x} theirs {pc:#x}", state.pc));
         }
-        for i in 1..32 {
-            if state.x[i] != x[i - 1] {
-                what.push(format!(
-                    "x{i} ours {:#x} theirs {:#x}",
-                    state.x[i],
-                    x[i - 1]
-                ));
+        for (i, (ours, theirs)) in state.x[1..].iter().zip(&x).enumerate() {
+            if ours != theirs {
+                what.push(format!("x{} ours {ours:#x} theirs {theirs:#x}", i + 1));
             }
         }
-        for i in 0..32 {
-            if state.f[i] != f[i] {
-                what.push(format!("f{i} ours {:#x} theirs {:#x}", state.f[i], f[i]));
+        for (i, (ours, theirs)) in state.f.iter().zip(&f).enumerate() {
+            if ours != theirs {
+                what.push(format!("f{i} ours {ours:#x} theirs {theirs:#x}"));
             }
         }
         for (i, ours) in compared(state).iter().enumerate() {
@@ -914,9 +910,9 @@ mod tests {
             fcsr: 0x41,
             ..State::default()
         };
-        for i in 1..32 {
-            state.x[i] = 0x1111 * i as u64;
-            state.f[i] = 0xffff_ffff_0000_0000 | i as u64;
+        for (i, (x, f)) in state.x.iter_mut().zip(&mut state.f).enumerate().skip(1) {
+            *x = 0x1111 * i as u64;
+            *f = 0xffff_ffff_0000_0000 | i as u64;
         }
         state.mstatus |= 3 << 13 | 1 << 18;
         state.csr.medeleg = 0xb109;
