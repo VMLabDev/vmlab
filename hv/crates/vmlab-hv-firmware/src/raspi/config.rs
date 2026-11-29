@@ -31,6 +31,7 @@ pub const HONOURED: &[&str] = &[
     "framebuffer_height",
     "framebuffer_depth",
     "disable_commandline_tags",
+    "otg_mode",
 ];
 
 /// Keys that are named in the log on each line, as each line may differ:

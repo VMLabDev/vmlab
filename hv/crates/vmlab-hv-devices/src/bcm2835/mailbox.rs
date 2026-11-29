@@ -23,7 +23,7 @@ use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress};
 
 use super::property::{MAX_BUFFER, Property};
-use crate::{BusDevice, DeviceError, GuestMemory, IrqLine, Resettable};
+use crate::{BusDevice, DeviceError, GuestMemory, IrqLine, Resettable, Snapshot};
 
 /// The size of the register block.
 pub const SIZE: u64 = 0x40;
@@ -181,6 +181,50 @@ impl Resettable for Mailbox {
         self.config = 0;
         self.ignored = 0;
         self.property.reset();
+        self.update();
+        Ok(())
+    }
+}
+const MAGIC: &[u8; 8] = b"RPIMBX01";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    answers: Vec<u32>,
+    config: u32,
+    ignored: u16,
+    property: super::property::SavedProperty,
+}
+
+impl Snapshot for Mailbox {
+    fn state_id(&self) -> String {
+        "raspi/mailbox".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        super::save_state(
+            MAGIC,
+            &Saved {
+                answers: self.answers.iter().copied().collect(),
+                config: self.config,
+                ignored: self.ignored,
+                property: self.property.save(),
+            },
+        )
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let saved: Saved = super::load_state(MAGIC, bytes, "raspi/mailbox")?;
+        if saved.answers.len() > DEPTH || saved.config & !CONFIG_IRQ != 0 {
+            return Err(DeviceError::State(
+                "raspi/mailbox: the state is outside what the mailbox holds".into(),
+            ));
+        }
+        self.property
+            .restore(saved.property)
+            .map_err(|e| DeviceError::State(format!("raspi/mailbox: {e}")))?;
+        self.answers = saved.answers.into();
+        self.config = saved.config;
+        self.ignored = saved.ignored;
         self.update();
         Ok(())
     }

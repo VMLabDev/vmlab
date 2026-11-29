@@ -328,7 +328,9 @@ pub const TREE_ARGS: &str = "coherent_pool=1M 8250.nr_uarts=1 snd_bcm2835.enable
 /// A tree with the parts of `bcm2711-rpi-4-b` that the stage edits, as
 /// that tree has them (RM1): its aliases, `/chosen`, the empty `/memory@0`,
 /// four spin-table CPUs, the PMU, both UARTs with their `bluetooth`
-/// children, the radio's `wifi@1`, and GENET.
+/// children, the radio's `wifi@1`, GENET, and the two USB hosts of the SoC
+/// that `otg_mode` chooses between on a CM4, both disabled as in
+/// `bcm2711-rpi-cm4` (RC7).
 pub fn pi4_tree() -> Vec<u8> {
     let cpu = |n: u32| {
         node(
@@ -399,6 +401,14 @@ pub fn pi4_tree() -> Vec<u8> {
                         vec![bluetooth("disabled")],
                     ),
                     node(
+                        "usb@7e980000",
+                        &[
+                            ("compatible", &s("brcm,bcm2708-usb")),
+                            ("status", &s("disabled")),
+                        ],
+                        vec![],
+                    ),
+                    node(
                         "mmcnr@7e300000",
                         &[("status", &s("okay"))],
                         vec![node(
@@ -422,11 +432,21 @@ pub fn pi4_tree() -> Vec<u8> {
             node(
                 "scb",
                 &[],
-                vec![node(
-                    "ethernet@7d580000",
-                    &[("compatible", &s("brcm,bcm2711-genet-v5"))],
-                    vec![],
-                )],
+                vec![
+                    node(
+                        "ethernet@7d580000",
+                        &[("compatible", &s("brcm,bcm2711-genet-v5"))],
+                        vec![],
+                    ),
+                    node(
+                        "xhci@7e9c0000",
+                        &[
+                            ("compatible", &s("generic-xhci")),
+                            ("status", &s("disabled")),
+                        ],
+                        vec![],
+                    ),
+                ],
             ),
             node(
                 "memory@0",
