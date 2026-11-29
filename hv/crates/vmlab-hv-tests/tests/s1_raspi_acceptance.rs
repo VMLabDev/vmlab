@@ -790,8 +790,6 @@ fn acceptance(image: &Image, board: &Board) {
         eprintln!("RO7 3 {tag}: the framebuffer reads:\n{}", text.unwrap_or_default());
         type_keys(&display, &["v", "m", "l", "a", "b", "ret"]);
         let text = screen_shows(&display, "password");
-        let login = ok(&mut agent, "ps -eo args | grep -v grep | grep vmlab || true");
-        eprintln!("RO7 5 {tag}: in the guest: {}", login.trim());
         eprintln!(
             "RO7 5 {tag}: the name typed on the USB keyboard reached the getty of tty1, which asks for the password:\n{}",
             text.unwrap_or_default()
