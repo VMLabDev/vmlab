@@ -3192,3 +3192,66 @@ setting, and not as a product path. riscv64 stays on QEMU until phase 3b.
   loaded, and give it two vCPUs.
 - **e2e.** A vmlab run puts `arch.emulated`'s aarch64 guest on vmlab-hv. A QEMU
   run pins it to QEMU.
+
+### 22.6 Amendment: Raspberry Pi machines (phase raspi)
+
+This amendment adds the vmlab side of vmlab-hv's phase raspi (rows RV1 to
+RV5 of `hv/docs/plans/phase-raspi/DESIGN.md`, card RC8). A VM may be a
+Raspberry Pi board rather than a generic machine.
+
+- **The declaration.** `board = "<name>"` on a `vm` or a `template` names
+  the board: `pi4b`, `pi400`, `cm4` and `pi3b` run today; `pi3bplus`,
+  `pi3aplus`, `cm3`, `cm3plus`, `zero2w`, `pi5`, `pi500` and `cm5` are known
+  names, refused naming the card of the phase that brings each. A template
+  records its board and its clones inherit it. The board decides the
+  machine (`machine` resolves to `raspi`), the devices, the CPU and the RAM
+  sizes; there is no firmware to choose. The VM is `aarch64` and runs on
+  vmlab-hv's emulator only, with no QEMU fallback: `hypervisor = "qemu"` is
+  a validation error.
+- **Validation.** A board VM is refused, one line per reason naming the
+  board: a RAM size the board is not made with (the revision code holds no
+  other), more than four vCPUs (fewer are allowed), a second disk, a CD-ROM,
+  a floppy or `media`, more than one NIC, a `gpu {}`, audio, `usb`, a TPM, a
+  `cpu_model`, any firmware setting, a fixed `clock`, and an agent channel
+  other than the board's UART. Unset `cpus` and `memory` take the profile's where the board
+  has that size, else four and the board's largest size up to 2 GiB. A board
+  template is refused an `iso` or `scratch` source and `media` or `disk`
+  blocks.
+- **The description.** vmlab-hv's `raspi` machine of the board, booted by
+  its firmware stage (`board_firmware`) from the VM's one disk as the SD
+  card, at power-on and at each reset; the board's own NIC (GENET on group
+  B2, a LAN9514 on the Pi 3B) on the plain stream socket, never a TAP; the
+  firmware's framebuffer on `display.sock` and `vnc.sock`, so the screen
+  verbs work; the PL011 console as the serial log; and the agent on the
+  board's second UART. The SD card carries an online snapshot's machine
+  state on group B2; the Pi 3B takes none yet. Shares ride SMB: a board has
+  no virtio-fs device.
+- **The agent.** `agent_transport = "board-uart"` is the channel of a board.
+  vmlab-hv's firmware stage enables the second UART (the mini UART on group
+  B1 and B2) and names its node in `/chosen/vmlab,agent-uart` of the tree the
+  kernel gets. The Rust agent reads that property, finds the tty whose
+  `device/of_node` is that node, and serves the full protocol on it with the
+  framing of its serial fallback, speaking first as on COM1. The host side
+  connects to the socket of that UART.
+- **Profiles.** `raspios` and `ubuntu-raspi` set `agent_transport =
+  "board-uart"`, four vCPUs, 2 GiB and `acpi_shutdown = false` (a board has
+  no ACPI power button; the agent's `poweroff` ends the machine), and nothing
+  the board decides.
+- **Templates from an image.** A `source "image"` is a published raw image,
+  `.img` or `.img.xz`, unpacked into the build's work directory and imported
+  as the base; it becomes the SD card of a board template. A board has no CD
+  drive, so the agent comes in the way Raspberry Pi Imager and Ubuntu use:
+  before the first boot the build copies the `aarch64` agent and the
+  bootstrap's `install.sh` to `vmlab/` on the image's FAT boot partition and
+  appends one `runcmd` entry to its cloud-init `user-data`. The current
+  Raspberry Pi OS image carries a cloud-init NoCloud seed on its boot
+  partition (`user-data`, `meta-data`, `network-config`), as Ubuntu for Pi
+  does (RU2). The image's own files stay as published; a `user-data` that
+  is not `#cloud-config`, or that has its own `runcmd`, is refused. The
+  build needs `xz` and mtools.
+- **The clock.** Group B1 and B2 have no clock chip. `clock = "host"` sets
+  the guest's time through the agent at the handshake (§7.3), and no RTC
+  start is described. A fixed clock is refused on these boards.
+- **e2e.** The `raspi` scenario builds a template from Raspberry Pi OS Lite
+  on a Pi 4B, brings up a lab VM on it, waits for agent readiness and runs
+  `vmlab exec` (`vm.raspi`).

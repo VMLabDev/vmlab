@@ -464,6 +464,13 @@ fn board_refusals(vm: &Vm, board: super::model::Board, arch: Option<&str>, why: 
             "the board's own core is its CPU; remove it",
         );
     }
+    // Group B1 and B2 have no clock chip to start at an instant (RV5).
+    if matches!(vm.clock, super::model::Clock::Fixed(_)) {
+        refuse(
+            "a fixed `clock`",
+            "the board has no clock chip to start at an instant; use clock = \"host\" or \"snapshot\"",
+        );
+    }
 }
 
 /// What a board VM's resolved hardware asks for that its board does not
