@@ -2908,3 +2908,188 @@ per block, as before.
   exception as general knowledge of the architecture, the latter confirmed
   against the leader. No QEMU source, no Arm ASL, XML or pseudocode, no
   Unicorn (X1 to X3).
+
+## Card Y4, #1326 (2026-11-29): the LSE atomics
+
+Scope: L1 and the stress test of T6 of
+`hv/docs/plans/phase-aarch64-v8x/DESIGN.md`, with the measurement that B4 and
+card Y5 take as their input.
+
+### What changed
+
+- **L1.** The four format classes `BaseCAS`, `BaseCASP`, `BaseLDOPregister`
+  and `BaseSWP` (168 records) have lifters (`lift/atomic.rs`). Each is one
+  access that reads and writes: the IR event `AtomicMemory` (address, two
+  operands, size, an operation code that the frontend names, the old value
+  as its result). It has no inline code in a block: like an exclusive access
+  it runs on the Rust path of `exec.rs` (`Access16::Atomic`), which compiled
+  code calls as it calls that path for the exclusives. That is the helper of
+  the design. The acquire and release forms are the plain ones, because
+  every access of a CPU is in order already. An atomic asks for the
+  alignment of its whole size on every memory, the pair of `CASP` too (no
+  LSE2, N10). Its permission and its faults are those of a store, also for a
+  compare that fails and writes nothing. It keeps the exclusive mark of its
+  CPU as a store of that CPU does, and a write into a page of translated
+  code leaves the block and runs the instruction alone, as a store does.
+- **The `Memory` trait** has `atomic(address, bytes, op, operand)`, the
+  operation as the value `Rmw`. The default is a loop of a read and
+  `compare_and_store`. A compare that fails confirms its old value with a
+  `compare_and_store` of that value onto itself, so a 16-byte value read in
+  two parts is never reported torn. The memory of a machine
+  (`GuestBus`) makes it one host operation where `compare_and_store` makes
+  its compare and exchange: `lock xadd` for `LDADD`, `xchg` for `SWP`, `lock
+  cmpxchg` for `CAS` and a loop of it for the others, with the stamps of a
+  page of code moved as for any write. 16 bytes (`CASP` of X registers)
+  take the loop of the default over `cmpxchg16b`.
+- **The models.** `vmlab-v8.5` has the set `LSE` and
+  `ID_AA64ISAR0_EL1.Atomic = 2` (`0x0021_1120`). `qemu-neoverse-n1`, the CPU
+  that our core runs as against that leader, has `LSE` too. `vmlab-v8.0`
+  does not change (B1).
+- **The lockstep.** The group `atomic` (also `y4`) runs the four classes as
+  the group `loadstore` runs its own, with the memory writes compared. One
+  `CAS` or `CASP` in two has a load of its compared register from its base
+  just before it, so that both outcomes are common. Three places decoded
+  with the 3d features alone and now decode with those of the leader's CPU:
+  the stream generator, `stream::records_of` (the sets of `vmlab-v8.5`) and
+  the follower's record of a verified instruction. Without that, every
+  word of a set after v8.0 was made as an unconstrained word and never
+  verified. A corpus entry of an LSE word replays on `qemu-neoverse-n1`
+  (`corpus::replay`), so `--corpus-out` is allowed for this group against
+  that leader.
+- **The bench.** `bench/run.py --cpu-model` writes `cpu_model` into the
+  machine description of an aarch64 vmlab-hv run and into the `env` of its
+  rows. The JIT report line counts the atomics of each vCPU (`machine: ...
+  N atomics`), and `bench/lib.py` reads that count when the line has it.
+
+### `3d:O3` against `neoverse-n1`
+
+`just tcg-a64-lockstep atomic 100000 1 "" <corpus> 3 neoverse-n1` on
+cdbfee35: 495,500 instructions verified in 192,451 rounds, no difference,
+93 s. The registers, V0 to V31, FPSR, FPCR and the memory are compared
+after every instruction.
+
+| Format class | Instructions verified |
+|---|---|
+| `BaseCAS` | 100,519 |
+| `BaseCASP` | 100,001 |
+| `BaseLDOPregister` | 100,497 |
+| `BaseSWP` | 100,536 |
+
+- Every one of the 168 records was verified, the least often `LDSMINLX`
+  with 699. The total holds the loads put before a `CAS`.
+- Memory: 289,849 of the verified instructions wrote memory, 1,437,087
+  bytes, every byte compared. `CAS` and `CASP`: 88,816 wrote and 111,704
+  found another value.
+- "Undefined on one side only": 0. In 581 rounds both sides took the
+  Undefined Instruction exception at the same word (the words made without
+  the constraints, one in 200).
+- How the rounds ended: 145,468 at an access that reaches QEMU's flash or
+  devices (not compared, as for `loadstore`), 36,017 at an access that is
+  not aligned to its size on both sides, 10,385 at an access outside the
+  memory on both sides, 581 undefined on both sides.
+- No executed phase: the traces of the template boots are of
+  `cortex-a53`, which has no LSE. Card Y9 adds the executed encodings (T7).
+- `tests/corpus/y4.txt`: 3 verified instructions of each record from this
+  run, which `just ci::check` replays without QEMU.
+
+The same run with `VMLAB_HV_JIT=1` (K1 of 3e: every instruction a compiled
+block of one instruction, its atomic reached from compiled code): 495,526
+instructions verified in 192,448 rounds, no difference, 94 s, each class
+above 100,000.
+
+### T6: the stress test
+
+`lse_stress` in `vmlab-hv-vmm` (`vcpu/emulated_tests.rs`): 2 or 4 CPUs of
+`vmlab-v8.5` on as many host threads over the memory of a machine
+(`GuestBus`, the host operations above). Each round adds one to a counter
+with `LDADD`, takes a lock made of `CASA`, adds one to a second counter
+with a plain load and store under it, and gives the lock back with a
+`SWPL` that must find its own token there. Both counters must end at
+threads times rounds, and the lock at zero. `just ci::check` runs the four
+configurations with 20,000 rounds. The proof, with
+`VMLAB_HV_Y4_ROUNDS=10000000` (10 million rounds on each CPU) and
+`cargo test --release`, on cdbfee35:
+
+| CPUs | Interpreter | JIT, chained |
+|---|---|---|
+| 2 | passed, 2.68 s | passed, 1.22 s |
+| 4 | passed, 5.82 s | passed, 4.73 s |
+
+No increment was lost, no CPU found another token in the lock, and each
+CPU counted at least three atomics a round.
+
+### The measurement for B4 and Y5
+
+`bench/run.py --backend vmlab-hv --arch aarch64 --vcpus 2,4 --repeats 3
+--guest debian-13 --cpu-model <model>`, the JIT on, one release `vmlab-hv`
+of cdbfee35, the bench's own pin, template 13.20261001.0, AAVMF of
+`qemu-efi-aarch64=2026.08+ds-2`. "LSE on" is `vmlab-v8.5`, "LSE off" is
+`vmlab-v8.0`: at this commit the two models differ only in the set LSE and
+its ID field. Two rounds, in the order off, on, then on, off. The table is
+the median of the six samples of each cell, with the spread. The 32 rows are
+in `hv/bench/history/aarch64.jsonl`, with `env.cpu_model`.
+
+| vCPUs | Workload | LSE off | LSE on | Spread off / on |
+|---|---|---|---|---|
+| 2 | `boot_to_agent_ready` (s) | 25.24 | 24.32 | 2.32 / 16.62 |
+| 2 | `sha256_256M` (s) | 0.97 | 0.935 | 0.12 / 0.29 |
+| 2 | `xz_9_32M` (s) | 2.26 | 2.115 | 0.67 / 0.19 |
+| 2 | `boot_mips` | 730.5 | 755.6 | 71.4 / 308.1 |
+| 4 | `boot_to_agent_ready` (s) | 23.62 | 24.29 | 2.82 / 3.97 |
+| 4 | `sha256_256M` (s) | 0.90 | 0.90 | 0.41 / 0.10 |
+| 4 | `xz_9_32M` (s) | 2.21 | 2.225 | 0.24 / 0.21 |
+| 4 | `boot_mips` | 818.5 | 832.6 | 92.6 / 366.3 |
+
+- The guest uses the set: with LSE on, the last JIT report of a vCPU counts
+  3.7 to 10.3 million atomics and 780 to 142,000 exclusive stores. With LSE
+  off it counts no atomic and 4.5 to 10.1 million exclusive stores. Linux
+  patches its atomics to LSE at boot, and the user space of Debian 13 picks
+  them by `HWCAP_ATOMICS`.
+- The boot to agent ready is 3.7 % shorter at 2 vCPUs and 2.8 % longer at 4,
+  each inside the spread of the samples (the largest: one boot of 40.8 s at
+  2 vCPUs with LSE on). `sha256` and `xz` run one
+  user thread with few atomics and do not move.
+- What this gives B4: LSE in the `virt` CPU would bring no measured speed
+  at 2 and 4 vCPUs. What it gives Y5: the helper is not a cost that the boot
+  shows. An atomic leaves compiled code for the Rust path once, as the
+  `LDXR` and the `STXR` of the loop that it replaces each did, so the guest
+  makes about half the calls that it made, and the rows do not ask for the
+  inline forms of Y5.
+
+### The speed of the flat images
+
+The flat rows with the pin of #1205 (`bench/run.py --backend interpreter`
+and `--backend jit`, `--vcpus 1 --repeats 5 --guest flat-a64`, pin `16-19`
+both times), before on 73fa841e (`next`) and after on cdbfee35, medians in
+MIPS. The eight rows are in `hv/bench/history/aarch64.jsonl`. The `jit` rows
+say `dirty` because the `interpreter` rows were written to the history file
+just before them, and the after rows also because the Debian rows were.
+
+| Backend | Workload | Before | After |
+|---|---|---|---|
+| interpreter | `scalar_loop_300000000` | 135.14 | 131.77 |
+| interpreter | `coremark_algorithms_1000` | 132.54 | 133.82 |
+| jit | `scalar_loop_300000000` | 11,629 | 11,679 |
+| jit | `coremark_algorithms_1000` | 3,017 | 3,077 |
+
+Each change is inside the spread of the repeats of its side: the rows do not
+move. The images have no atomic. The one change on their path is a larger
+`Access16`, which only the 16-byte and exclusive accesses use.
+
+### What this card does not do
+
+- Inline emitter forms for the atomics: card Y5, which these rows do not
+  ask for.
+- LSE2 (N10): an atomic that is not aligned to its size takes the alignment
+  fault, as on `neoverse-n1`. Card Y6.
+- The order of the atomics of several CPUs is the order of the host's
+  sequentially consistent operations. The leader runs one vCPU, so the
+  stress test carries that proof (T9).
+
+### Sources read for this card
+
+- The design of this card, this crate, the generated tables of the four
+  format classes (S1), and QEMU as a running program (S6, the lockstep). The
+  semantics of `CAS`, `CASP`, `LDADD` to `LDUMIN` and `SWP` are general
+  knowledge of the instruction set, checked against the leader. No QEMU
+  source, no Arm ASL, XML or pseudocode, no Unicorn (X1 to X3).
