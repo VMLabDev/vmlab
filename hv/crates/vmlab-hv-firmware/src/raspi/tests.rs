@@ -974,7 +974,10 @@ fn the_parameters_of_the_base_tree() {
     // `early-watchdog?`: a truth that sets or removes an empty property.
     overlay::apply_param(&mut t, "watchdog", Some("on")).unwrap();
     let wdt = "/soc/watchdog@7e100000";
-    assert_eq!(t.node(wdt).unwrap().property("early-watchdog"), Some(&[][..]));
+    assert_eq!(
+        t.node(wdt).unwrap().property("early-watchdog"),
+        Some(&[][..])
+    );
     overlay::apply_param(&mut t, "watchdog", Some("0")).unwrap();
     assert_eq!(t.node(wdt).unwrap().property("early-watchdog"), None);
     // `audio`: the table's entry, added to the end of `bootargs`.
@@ -988,10 +991,8 @@ fn the_parameters_of_the_base_tree() {
     assert_eq!(
         off.node("/chosen").unwrap().string("bootargs"),
         Some(
-            format!(
-                "{TREE_ARGS} snd_bcm2835.enable_headphones=0 snd_bcm2835.enable_hdmi=0"
-            )
-            .as_str()
+            format!("{TREE_ARGS} snd_bcm2835.enable_headphones=0 snd_bcm2835.enable_hdmi=0")
+                .as_str()
         )
     );
     assert!(overlay::apply_param(&mut off, "audio", Some("loud")).is_err());
@@ -1015,7 +1016,10 @@ fn the_parameters_of_the_base_tree() {
     overrides.set("wide", entries(&[(uart0, "wide#0")]));
     overrides.set("bytes", entries(&[(uart0, "mac[")]));
     overrides.set("inverse", entries(&[(uart0, "broken!")]));
-    overrides.set("literal", entries(&[(uart0, "label=fixed"), (uart0, "status")]));
+    overrides.set(
+        "literal",
+        entries(&[(uart0, "label=fixed"), (uart0, "status")]),
+    );
     overrides.set("name", entries(&[(uart0, "label")]));
     let uart = "/soc/serial@7e201000";
     overlay::apply_param(&mut t, "cell", Some("0x1234")).unwrap();
@@ -1099,7 +1103,10 @@ fn a_parameter_turns_fragments_on_and_off() {
     for n in 0..4 {
         only.root.children[n].children[0].name = "__dormant__".into();
     }
-    assert_eq!(overlay::apply_overlay(&mut base, only).unwrap(), Vec::<String>::new());
+    assert_eq!(
+        overlay::apply_overlay(&mut base, only).unwrap(),
+        Vec::<String>::new()
+    );
     assert_eq!(base, Tree::parse(&pi4_tree()).unwrap());
 }
 
@@ -1123,17 +1130,19 @@ fn raspios_with(extra: &[(&str, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
 #[test]
 fn disable_bt_gives_the_tree_that_rf6_gives() {
     let files = raspios_with(&[("overlays/disable-bt.dtbo", disable_bt_overlay())]);
-    let without = run(&with_config(files.clone(), "arm_64bit=1\n"), &board(2048, 4)).unwrap();
+    let without = run(
+        &with_config(files.clone(), "arm_64bit=1\n"),
+        &board(2048, 4),
+    )
+    .unwrap();
     let with = run(
         &with_config(files, "arm_64bit=1\ndtoverlay=disable-bt\n"),
         &board(2048, 4),
     )
     .unwrap();
     assert!(
-        with.log
-            .honoured
-            .iter()
-            .any(|l| l == "config.txt: dtoverlay=disable-bt merged into /soc/serial@7e215040, \
+        with.log.honoured.iter().any(|l| l
+            == "config.txt: dtoverlay=disable-bt merged into /soc/serial@7e215040, \
                            /soc/serial@7e201000, /soc/serial@7e201000/bluetooth, \
                            /soc/gpio@7e200000/uart0_pins, /soc/gpio@7e200000/bt_pins, /aliases"),
         "{:?}",
@@ -1166,7 +1175,10 @@ fn disable_bt_gives_the_tree_that_rf6_gives() {
         cells_of(&with.tree, uart0, "pinctrl-0"),
         [phandle::UART0_PINS]
     );
-    for pins in ["/soc/gpio@7e200000/uart0_pins", "/soc/gpio@7e200000/bt_pins"] {
+    for pins in [
+        "/soc/gpio@7e200000/uart0_pins",
+        "/soc/gpio@7e200000/bt_pins",
+    ] {
         assert_eq!(
             with.tree.node(pins).unwrap().property("brcm,pins"),
             Some(&[][..])
@@ -1182,7 +1194,13 @@ fn disable_bt_gives_the_tree_that_rf6_gives() {
         ("/soc/gpio@7e200000/bt_pins", "brcm,function"),
         ("/soc/gpio@7e200000/bt_pins", "brcm,pull"),
     ] {
-        let value = without.tree.node(path).unwrap().property(name).unwrap().to_vec();
+        let value = without
+            .tree
+            .node(path)
+            .unwrap()
+            .property(name)
+            .unwrap()
+            .to_vec();
         patched.node_mut(path).unwrap().set(name, value);
     }
     assert_eq!(patched, without.tree);
@@ -1204,7 +1222,10 @@ fn the_overlays_of_the_ubuntu_image() {
         ),
         ("current/bcm2711-rpi-4-b.dtb".into(), pi4_tree()),
         ("current/overlays/dwc2.dtbo".into(), dwc2_overlay()),
-        ("current/overlays/vc4-kms-v3d.dtbo".into(), b"never read".to_vec()),
+        (
+            "current/overlays/vc4-kms-v3d.dtbo".into(),
+            b"never read".to_vec(),
+        ),
         ("overlays/dwc2.dtbo".into(), b"not under os_prefix".to_vec()),
     ];
     let p = run(&files, &board(4096, 4)).unwrap();
@@ -1217,11 +1238,18 @@ fn the_overlays_of_the_ubuntu_image() {
             .property("early-watchdog")
             .is_some()
     );
-    assert!(p.cmdline.starts_with(&format!("{TREE_ARGS} {AUDIO_ON} ")), "{}", p.cmdline);
+    assert!(
+        p.cmdline.starts_with(&format!("{TREE_ARGS} {AUDIO_ON} ")),
+        "{}",
+        p.cmdline
+    );
     let usb = "/soc/usb@7e980000";
     assert_eq!(status_of(t, usb).as_deref(), Some("okay"));
     assert_eq!(t.node(usb).unwrap().string("dr_mode"), Some("otg"));
-    assert_eq!(t.node(usb).unwrap().string("compatible"), Some("brcm,bcm2835-usb"));
+    assert_eq!(
+        t.node(usb).unwrap().string("compatible"),
+        Some("brcm,bcm2835-usb")
+    );
     assert_eq!(cells_of(t, usb, "g-rx-fifo-size"), [0x22e]);
     // The base node keeps its phandle; the overlay's label joins the
     // base tree's at the node's path.
@@ -1330,7 +1358,10 @@ dtoverlay=old-bt
         assert!(says(part), "{part}: {:?}", p.log);
     }
     assert!(
-        p.log.honoured.iter().any(|l| l == "overlay map: old-bt is disable-bt here"),
+        p.log
+            .honoured
+            .iter()
+            .any(|l| l == "overlay map: old-bt is disable-bt here"),
         "{:?}",
         p.log
     );
@@ -1350,7 +1381,13 @@ dtoverlay=old-bt
             .any(|l| l.contains("camera_auto_detect is ignored: the machine has no camera")),
         "{log:?}"
     );
-    for name in ["vc4-kms-v3d", "vc4-kms-v3d-pi4", "vc4-fkms-v3d", "imx219", "ov5647"] {
+    for name in [
+        "vc4-kms-v3d",
+        "vc4-kms-v3d-pi4",
+        "vc4-fkms-v3d",
+        "imx219",
+        "ov5647",
+    ] {
         assert!(overlay::never_applied(name).is_some(), "{name}");
     }
     for name in ["dwc2", "disable-bt", "disable-wifi", "i2c-rtc"] {
@@ -1378,8 +1415,14 @@ fn the_overlays_and_trees_of_the_images() {
             read("dwc2.dtbo"),
         );
         // The test's overlays are the images' overlays.
-        assert_eq!(Tree::parse(&bt).unwrap(), Tree::parse(&disable_bt_overlay()).unwrap());
-        assert_eq!(Tree::parse(&dwc2).unwrap(), Tree::parse(&dwc2_overlay()).unwrap());
+        assert_eq!(
+            Tree::parse(&bt).unwrap(),
+            Tree::parse(&disable_bt_overlay()).unwrap()
+        );
+        assert_eq!(
+            Tree::parse(&dwc2).unwrap(),
+            Tree::parse(&dwc2_overlay()).unwrap()
+        );
         let mut files = raspios_with(&[
             ("overlays/disable-bt.dtbo", bt),
             ("overlays/dwc2.dtbo", dwc2),
@@ -1392,7 +1435,10 @@ fn the_overlays_and_trees_of_the_images() {
         // The image's own config.txt, with and without disable-bt.
         let without = run(&files, &board(4096, 4)).unwrap();
         let with = run(
-            &with_config(files.clone(), &format!("{RASPIOS_CONFIG}\n[all]\ndtoverlay=disable-bt\n")),
+            &with_config(
+                files.clone(),
+                &format!("{RASPIOS_CONFIG}\n[all]\ndtoverlay=disable-bt\n"),
+            ),
             &board(4096, 4),
         )
         .unwrap();
@@ -1402,7 +1448,11 @@ fn the_overlays_and_trees_of_the_images() {
                 "/soc/serial@7e201000/bluetooth",
                 "/soc/serial@7e215040/bluetooth",
             ] {
-                assert_eq!(status_of(t, path).as_deref(), Some("disabled"), "{image} {path}");
+                assert_eq!(
+                    status_of(t, path).as_deref(),
+                    Some("disabled"),
+                    "{image} {path}"
+                );
             }
             assert_eq!(t.alias("serial0").as_deref(), Some("/soc/serial@7e201000"));
             assert_eq!(t.alias("serial1").as_deref(), Some("/soc/serial@7e215040"));
@@ -1410,7 +1460,10 @@ fn the_overlays_and_trees_of_the_images() {
             assert_eq!(status_of(t, "serial1").as_deref(), Some("okay"));
         }
         assert!(
-            with.log.honoured.iter().any(|l| l.starts_with("config.txt: dtoverlay=disable-bt merged")),
+            with.log
+                .honoured
+                .iter()
+                .any(|l| l.starts_with("config.txt: dtoverlay=disable-bt merged")),
             "{image}: {:?}",
             with.log
         );
@@ -1421,13 +1474,26 @@ fn the_overlays_and_trees_of_the_images() {
         );
         // dwc2 through the Ubuntu config's lines.
         let ubuntu = run(
-            &with_config(files.clone(), "arm_64bit=1\ndtparam=spi=on\ndtoverlay=dwc2,dr_mode=host\n"),
+            &with_config(
+                files.clone(),
+                "arm_64bit=1\ndtparam=spi=on\ndtoverlay=dwc2,dr_mode=host\n",
+            ),
             &board(4096, 4),
         )
         .unwrap();
         let usb = "/soc/usb@7e980000";
-        assert_eq!(status_of(&ubuntu.tree, usb).as_deref(), Some("okay"), "{image}");
-        assert_eq!(ubuntu.tree.node(usb).unwrap().string("dr_mode"), Some("host"));
-        assert_eq!(status_of(&ubuntu.tree, "/soc/spi@7e204000").as_deref(), Some("okay"));
+        assert_eq!(
+            status_of(&ubuntu.tree, usb).as_deref(),
+            Some("okay"),
+            "{image}"
+        );
+        assert_eq!(
+            ubuntu.tree.node(usb).unwrap().string("dr_mode"),
+            Some("host")
+        );
+        assert_eq!(
+            status_of(&ubuntu.tree, "/soc/spi@7e204000").as_deref(),
+            Some("okay")
+        );
     }
 }

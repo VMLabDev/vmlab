@@ -91,12 +91,30 @@ pub const NEVER_APPLIED: &[(&str, &str)] = &[
         "vc4-kms-",
         "it is a display on the HVS (DSI or DPI), which the machine does not have (RQ3)",
     ),
-    ("imx", "it is a camera, and the machine has no camera interface (RQ3)"),
-    ("ov5647", "it is a camera, and the machine has no camera interface (RQ3)"),
-    ("ov7251", "it is a camera, and the machine has no camera interface (RQ3)"),
-    ("ov9281", "it is a camera, and the machine has no camera interface (RQ3)"),
-    ("ov64a40", "it is a camera, and the machine has no camera interface (RQ3)"),
-    ("irs1125", "it is a camera, and the machine has no camera interface (RQ3)"),
+    (
+        "imx",
+        "it is a camera, and the machine has no camera interface (RQ3)",
+    ),
+    (
+        "ov5647",
+        "it is a camera, and the machine has no camera interface (RQ3)",
+    ),
+    (
+        "ov7251",
+        "it is a camera, and the machine has no camera interface (RQ3)",
+    ),
+    (
+        "ov9281",
+        "it is a camera, and the machine has no camera interface (RQ3)",
+    ),
+    (
+        "ov64a40",
+        "it is a camera, and the machine has no camera interface (RQ3)",
+    ),
+    (
+        "irs1125",
+        "it is a camera, and the machine has no camera interface (RQ3)",
+    ),
 ];
 
 /// Why the overlay `name` is never applied, or `None`.
@@ -190,7 +208,11 @@ fn write_at(node: &mut Node, name: &str, offset: usize, bytes: &[u8]) {
 /// fragment `n` when the value is true, `-n` disables it when the value is
 /// true, `=n` enables it when the value is true and disables it otherwise,
 /// and `!n` the inverse of `=n`.
-pub fn apply_param(tree: &mut Tree, name: &str, value: Option<&str>) -> Result<Vec<String>, String> {
+pub fn apply_param(
+    tree: &mut Tree,
+    name: &str,
+    value: Option<&str>,
+) -> Result<Vec<String>, String> {
     let entries = tree
         .node("/__overrides__")
         .and_then(|o| o.property(name))
@@ -219,8 +241,9 @@ pub fn apply_param(tree: &mut Tree, name: &str, value: Option<&str>) -> Result<V
             changes.extend(fragments(tree, name, &spec, value)?);
             continue;
         }
-        let path = path_of_phandle(tree, phandle)
-            .ok_or_else(|| format!("the parameter {name} names phandle {phandle}, which no node has"))?;
+        let path = path_of_phandle(tree, phandle).ok_or_else(|| {
+            format!("the parameter {name} names phandle {phandle}, which no node has")
+        })?;
         changes.push(property(tree, &path, name, &spec, value)?);
     }
     Ok(changes)
@@ -380,8 +403,7 @@ fn fragments(
     spec: &str,
     value: Option<&str>,
 ) -> Result<Vec<String>, String> {
-    let on = truth(value)
-        .ok_or_else(|| format!("the parameter {name}: {value:?} is no truth"))?;
+    let on = truth(value).ok_or_else(|| format!("the parameter {name}: {value:?} is no truth"))?;
     let mut changes = Vec::new();
     let mut chars = spec.chars().peekable();
     while let Some(op) = chars.next() {
@@ -399,7 +421,11 @@ fn fragments(
             '+' | '-' => None,
             '=' => Some(on),
             '!' => Some(!on),
-            _ => return Err(format!("the parameter {name} has the fragment list {spec:?}")),
+            _ => {
+                return Err(format!(
+                    "the parameter {name} has the fragment list {spec:?}"
+                ));
+            }
         };
         let Some(enable) = enable else { continue };
         let fragment = fragment_mut(tree, n)
@@ -448,7 +474,9 @@ fn local_fixups(fixups: &Node, node: &mut Node, path: &str, delta: u32) -> Resul
             let value = node
                 .property(name)
                 .and_then(|v| v.get(offset..offset + 4))
-                .ok_or_else(|| format!("a local fixup names {path}:{name}:{offset}, which is absent"))?;
+                .ok_or_else(|| {
+                    format!("a local fixup names {path}:{name}:{offset}, which is absent")
+                })?;
             let old = u32::from_be_bytes(value.try_into().unwrap());
             write_at(node, name, offset, &(old + delta).to_be_bytes());
         }
@@ -556,7 +584,12 @@ pub fn apply_overlay(base: &mut Tree, mut overlay: Tree) -> Result<Vec<String>, 
         } else if let Some(path) = fragment.string("target-path") {
             work.resolve(path)
                 .filter(|p| work.node(p).is_some())
-                .ok_or_else(|| format!("{} targets {path}, which the base tree lacks", fragment.name))?
+                .ok_or_else(|| {
+                    format!(
+                        "{} targets {path}, which the base tree lacks",
+                        fragment.name
+                    )
+                })?
         } else {
             return Err(format!("{} has no target", fragment.name));
         };
@@ -569,8 +602,8 @@ pub fn apply_overlay(base: &mut Tree, mut overlay: Tree) -> Result<Vec<String>, 
     if let Some(symbols) = symbols {
         let mut rewritten = Vec::new();
         for (label, value) in &symbols.properties {
-            let path = String::from_utf8_lossy(value.strip_suffix(&[0]).unwrap_or(value))
-                .into_owned();
+            let path =
+                String::from_utf8_lossy(value.strip_suffix(&[0]).unwrap_or(value)).into_owned();
             for (fragment, target) in &targets {
                 let prefix = format!("/{fragment}/__overlay__");
                 if let Some(rest) = path.strip_prefix(&prefix)
@@ -677,7 +710,9 @@ fn load(
     log: &mut Log,
 ) -> Option<Tree> {
     if let Some(why) = never_applied(name).or_else(|| never_applied(file)) {
-        log.ignored(format!("config.txt: dtoverlay={name} is never applied: {why}"));
+        log.ignored(format!(
+            "config.txt: dtoverlay={name} is never applied: {why}"
+        ));
         return None;
     }
     let file = format!("{dir}{file}.dtbo");
@@ -690,7 +725,9 @@ fn load(
     let mut overlay = match Tree::parse(&bytes) {
         Ok(overlay) => overlay,
         Err(e) => {
-            log.ignored(format!("config.txt: dtoverlay={name} is not applied: {file}: {e}"));
+            log.ignored(format!(
+                "config.txt: dtoverlay={name} is not applied: {file}: {e}"
+            ));
             return None;
         }
     };

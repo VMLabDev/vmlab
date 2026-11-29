@@ -437,10 +437,7 @@ pub fn pi4_tree() -> Vec<u8> {
                             ("compatible", b"arm,pl011\0arm,primecell\0"),
                             ("status", &s("okay")),
                             ("pinctrl-names", &s("default")),
-                            (
-                                "pinctrl-0",
-                                &be(&[phandle::UART0_PINS, phandle::BT_PINS]),
-                            ),
+                            ("pinctrl-0", &be(&[phandle::UART0_PINS, phandle::BT_PINS])),
                             ("phandle", &be(&[phandle::UART0])),
                         ],
                         vec![bluetooth("okay", phandle::BT)],
@@ -665,7 +662,10 @@ pub fn disable_bt_overlay() -> Vec<u8> {
                 ("uart0", &fixup(&["/fragment@1:target:0"])),
                 (
                     "uart0_pins",
-                    &fixup(&["/fragment@1/__overlay__:pinctrl-0:0", "/fragment@3:target:0"]),
+                    &fixup(&[
+                        "/fragment@1/__overlay__:pinctrl-0:0",
+                        "/fragment@3:target:0",
+                    ]),
                 ),
                 ("bt", &fixup(&["/fragment@2:target:0"])),
                 ("bt_pins", &fixup(&["/fragment@4:target:0"])),
@@ -692,7 +692,9 @@ pub fn dwc2_overlay() -> Vec<u8> {
         ("phandle", &be(&[1])),
     ]);
     let mut fragment = fragment(0, Some(UNRESOLVED), None, body);
-    fragment.properties.push(("#address-cells".into(), be(&[1])));
+    fragment
+        .properties
+        .push(("#address-cells".into(), be(&[1])));
     fragment.properties.push(("#size-cells".into(), be(&[1])));
     overlay_blob(vec![
         fragment,
@@ -700,7 +702,10 @@ pub fn dwc2_overlay() -> Vec<u8> {
             "__overrides__",
             &[
                 ("dr_mode", &override_entry(1, "dr_mode")),
-                ("g-np-tx-fifo-size", &override_entry(1, "g-np-tx-fifo-size:0")),
+                (
+                    "g-np-tx-fifo-size",
+                    &override_entry(1, "g-np-tx-fifo-size:0"),
+                ),
                 ("g-rx-fifo-size", &override_entry(1, "g-rx-fifo-size:0")),
             ],
             vec![],
@@ -710,11 +715,7 @@ pub fn dwc2_overlay() -> Vec<u8> {
             &[("dwc2_usb", &s("/fragment@0/__overlay__"))],
             vec![],
         ),
-        node(
-            "__fixups__",
-            &[("usb", &s("/fragment@0:target:0"))],
-            vec![],
-        ),
+        node("__fixups__", &[("usb", &s("/fragment@0:target:0"))], vec![]),
         node(
             "__local_fixups__",
             &[],
