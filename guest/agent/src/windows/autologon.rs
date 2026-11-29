@@ -25,8 +25,13 @@ use windows_sys::Win32::System::SystemInformation::{ComputerNameNetBIOS, GetComp
 use super::port::wide;
 use crate::autologon::{
     AUTO_ADMIN_LOGON, AUTO_LOGON_COUNT, Current, DEFAULT_DOMAIN_NAME, DEFAULT_USER_NAME,
-    PLAIN_PASSWORD, SECRET, Step, WINLOGON, plan,
+    PLAIN_PASSWORD, Step, plan,
 };
+
+/// The Winlogon key under `HKLM`.
+const WINLOGON: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
+/// The LSA secret Winlogon reads the autologon password from.
+const SECRET: &str = "DefaultPassword";
 
 /// Make Windows log `logon`'s account on at the console. Returns whether
 /// anything was written.

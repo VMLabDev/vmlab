@@ -8,11 +8,6 @@
 //! never into a registry value: a plain `DefaultPassword` value is removed,
 //! because Winlogon prefers it to the secret.
 
-/// The Winlogon key under `HKLM`.
-pub const WINLOGON: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
-/// The LSA secret Winlogon reads the autologon password from.
-pub const SECRET: &str = "DefaultPassword";
-
 pub const AUTO_ADMIN_LOGON: &str = "AutoAdminLogon";
 pub const DEFAULT_USER_NAME: &str = "DefaultUserName";
 pub const DEFAULT_DOMAIN_NAME: &str = "DefaultDomainName";
@@ -35,11 +30,11 @@ pub struct Current {
 /// One write the guest needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
-    /// Set a `REG_SZ` value under [`WINLOGON`].
+    /// Set a `REG_SZ` value under the Winlogon key.
     SetValue(&'static str, String),
-    /// Remove a value under [`WINLOGON`].
+    /// Remove a value under the Winlogon key.
     DeleteValue(&'static str),
-    /// Store the LSA secret [`SECRET`].
+    /// Store the LSA secret `DefaultPassword`.
     StoreSecret(String),
 }
 
