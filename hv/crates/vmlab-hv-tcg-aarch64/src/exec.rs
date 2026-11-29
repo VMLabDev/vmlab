@@ -660,6 +660,11 @@ impl Side {
         }
         let level = usize::from(!user);
         let watch = if write { entry.watch } else { 0 };
+        // An EL1 entry of a page of EL0 (N1, `Mmu::set_pan`). The caller
+        // found it with PAN in its need, so PAN is clear.
+        if !user {
+            self.mmu.note_fill(entry.flags as u8);
+        }
         if let Some(fast) = self.mmu.fast_mut() {
             fast.fill(
                 level,
@@ -4623,6 +4628,10 @@ pub struct JitCounts {
     /// Runs of compiled code that the loop entered, and the instructions
     /// that they ran, through every block that they chained to.
     pub compiled_runs: u64,
+    /// The changes of PSTATE.PAN, and those that dropped the fast TLB (N1
+    /// of phase-aarch64-v8x, `Mmu::set_pan`).
+    pub pan_changes: u64,
+    pub pan_drops: u64,
     pub compiled_instructions: u64,
     /// Runs of blocks in the interpreter while the JIT is on, and their
     /// instructions: blocks that the emitter refused (H2b), and blocks that
@@ -5609,6 +5618,7 @@ impl<M: Memory> Cpu<M> {
         counts.translation_ns = self.translation_ns;
         counts.joins = self.joins;
         counts.side_exits = self.side_exits;
+        (counts.pan_changes, counts.pan_drops) = self.side.mmu.pan_counts();
         counts
     }
 

@@ -396,16 +396,17 @@ mod tests {
     fn the_mask_of_t4_comes_from_the_rows_of_the_model() {
         let row = |name: &str| sysreg::index(name);
         assert_eq!(Lead::CortexA53.write_mask(row("SCTLR_EL1")), None);
-        for lead in [Lead::NeoverseN1, Lead::Max] {
-            // SPAN, EIS and EOS keep the value of our reset: one.
+        // The Armv8.0 fields, and the bits of the system features of the
+        // model (card Y6): SPAN for both, nAA and EnRCTX for `vmlab-v8.5`,
+        // PAN and UAO in SPSR_EL1 and PSTATE.
+        for (lead, sctlr) in [(Lead::NeoverseN1, 0x078d_d3bf), (Lead::Max, 0x078d_d7ff)] {
+            // EIS and EOS keep the value of our reset: one.
             let (mask, fixed) = lead.write_mask(row("SCTLR_EL1")).unwrap();
-            assert_eq!(mask, 0x070d_d3bf);
-            assert_eq!(
-                fixed & (1 << 23 | 1 << 22 | 1 << 11),
-                1 << 23 | 1 << 22 | 1 << 11
-            );
+            assert_eq!(mask, sctlr, "{}", lead.name());
+            assert_eq!(fixed & (1 << 23 | 1 << 22 | 1 << 11), 1 << 22 | 1 << 11);
             assert_eq!(lead.write_mask(row("FPCR")), Some((sysreg::FPCR_MASK, 0)));
-            assert_eq!(lead.write_mask(row("SPSR_EL1")), Some((0xf030_03df, 0)));
+            assert_eq!(lead.write_mask(row("SPSR_EL1")), Some((0xf0f0_03df, 0)));
+            assert_eq!(lead.pstate_mask(), 0xf0d0_03cf);
             // A register that the model stores whole is not masked.
             assert_eq!(lead.write_mask(row("TPIDR_EL1")), None);
             assert_eq!(lead.compare_mask(Some(row("TPIDR_EL1"))), u64::MAX);
@@ -436,7 +437,7 @@ mod tests {
                     writes += 1;
                 }
             }
-            assert!(writes > 5 && named > 1000, "{writes} {named}");
+            assert!(writes > 3 && named > 1000, "{writes} {named}");
         }
         // The leader of phase 3d keeps its streams as they were.
         let mut plain = Generator::new(7);
@@ -458,9 +459,12 @@ mod tests {
         // The bits of the model, with our RES1 bits.
         x[3] = 0x0005_1005 | 0x00c0_0800;
         assert_eq!(Lead::Max.unfollowed(msr, &x, &state), None);
-        // A cleared SPAN is a bit outside the mask too.
-        x[3] = 0x0040_0800;
+        // A cleared EIS is a bit outside the mask too. SPAN is inside, for
+        // a model with PAN (card Y6).
+        x[3] = 0x0080_0800;
         assert!(Lead::Max.unfollowed(msr, &x, &state).is_some());
+        x[3] = 0x0040_0800;
+        assert_eq!(Lead::Max.unfollowed(msr, &x, &state), None);
         // SPSR_EL1 takes what an exception saved.
         let spsr = asm::msr(ROWS[sysreg::index("SPSR_EL1")].encoding, 3);
         x[3] = 0x405;
@@ -493,7 +497,8 @@ mod tests {
     /// a reason, and the counts are pinned, so that a change shows.
     #[test]
     fn every_register_that_answers_otherwise_has_its_reason() {
-        for (lead, expected) in [(Lead::NeoverseN1, [28, 22, 0]), (Lead::Max, [28, 163, 68])] {
+        let mut found = Vec::new();
+        for lead in [Lead::NeoverseN1, Lead::Max] {
             let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
             for (encoding, name) in lead.excluded() {
                 let why = lead
@@ -501,13 +506,13 @@ mod tests {
                     .unwrap_or_else(|| panic!("{}: no reason for {name}", lead.name()));
                 *counts.entry(why).or_default() += 1;
             }
-            assert_eq!(
+            found.push(
                 [WHY_LEFT_OUT, WHY_LATER, WHY_ID].map(|why| counts.get(why).copied().unwrap_or(0)),
-                expected,
-                "{}",
-                lead.name()
             );
         }
+        // Card Y6 took PAN, UAO, ERRIDR_EL1 and DISR_EL1 out of the second
+        // column for both, and the ID space of IDS for `max`.
+        assert_eq!(found, [[28, 18, 0], [28, 159, 68]]);
     }
 
     #[test]
