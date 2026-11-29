@@ -13,7 +13,7 @@
 //! source, Arm's ASL or pseudocode (X1, X2).
 
 use super::{
-    Binary, DOUBLE, Format, SINGLE, binary, compare, convert, fpcr, fpsr, nan_of, nzcv, operand,
+    Binary, DOUBLE, Format, HALF, SINGLE, binary, compare, convert, fpsr, nan_of, nzcv, operand,
     operations, result, rounding,
 };
 use crate::helpers::softfloat::{self as sf, Rounding};
@@ -205,7 +205,7 @@ pub fn recip_estimate(format: Format, a: u64, control: u32) -> (u64, u8) {
         };
         return (value, flags | fpsr::OFC | fpsr::IXC);
     }
-    if control & fpcr::FZ != 0 && exponent >= -exponent_min {
+    if super::flushes(format, control) && exponent >= -exponent_min {
         // The reciprocal is a denormal.
         return (format.zero(sign), flags | fpsr::UFC);
     }
@@ -269,6 +269,36 @@ pub fn recip_exponent(format: Format, a: u64, control: u32) -> (u64, u8) {
         !field & format.exponent_max()
     };
     (sign | turned << format.fraction_bits(), flags)
+}
+
+/// `FMLAL` and `FMLSL` (Armv8.2 FHM, phase-aarch64-v8x L5): the single
+/// `addend` plus (or, `negate`, minus) the product of the half-precision
+/// `n` and `m`, rounded once. FZ flushes the addend and the result. FZ16
+/// flushes a denormal factor to a zero of its sign, with no IDC, as for
+/// every half-precision operand (`operand`). A half-precision factor is
+/// exact in single precision, and a NaN
+/// keeps its payload and whether it signals, so the NaN rules of the fused
+/// operation hold as they are.
+pub fn mul_add_long(addend: u64, n: u64, m: u64, negate: bool, control: u32) -> (u64, u8) {
+    let flags = 0;
+    let n = if negate { negated(HALF, n) } else { n };
+    let flush = |value: u64| {
+        if super::flushes(HALF, control) && HALF.is_denormal(value) {
+            HALF.zero(HALF.sign(value))
+        } else {
+            value
+        }
+    };
+    let (n, m) = (flush(n), flush(m));
+    let widen = |value: u64| {
+        if HALF.is_nan(value) {
+            SINGLE.infinity(HALF.sign(value)) | (value & 0x3ff) << 13
+        } else {
+            convert(HALF, SINGLE, value, 0).0
+        }
+    };
+    let (value, raised) = super::mul_add(SINGLE, addend, widen(n), widen(m), false, false, control);
+    (value, flags | raised)
 }
 
 /// Which compare a mask answers.

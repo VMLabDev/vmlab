@@ -116,7 +116,8 @@ pub fn cases() -> Vec<Case> {
         Rounding::Max,
         Rounding::NearMaxMag,
     ];
-    for width in [32, 64] {
+    // Half precision too (T6 of phase-aarch64-v8x, card Y8).
+    for width in [16, 32, 64] {
         for name in ["add", "sub", "mul", "div", "sqrt", "mulAdd"] {
             add(format!("f{width}_{name}"), &MODES, true);
         }
@@ -449,13 +450,15 @@ mod tests {
         }
         // Per width: 6 arithmetic functions in 4 modes, roundToInt in 4 and
         // in 5, 6 compares, 4 integers out in 5 modes and in in 4.
-        assert_eq!(cases.len(), 2 * (6 * 4 + 4 + 5 + 6 + 4 * 5 + 4 * 4) + 6 * 4);
+        assert_eq!(cases.len(), 3 * (6 * 4 + 4 + 5 + 6 + 4 * 5 + 4 * 4) + 6 * 4);
         for name in [
             "f32_mulAdd",
             "f64_to_ui64",
             "i32_to_f32",
             "f16_to_f64",
             "f64_lt_quiet",
+            "f16_mulAdd",
+            "ui64_to_f16",
         ] {
             assert!(cases.iter().any(|case| case.function == name), "{name}");
         }

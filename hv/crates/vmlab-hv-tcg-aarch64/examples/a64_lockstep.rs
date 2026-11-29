@@ -76,7 +76,8 @@ use std::time::Instant;
 use vmlab_hv_tcg::FlatMemory;
 use vmlab_hv_tcg_aarch64::lift::{
     ATOMIC_FORMATS, BRANCH_FORMATS, CRYPTO_FORMATS, FLAG_FORMATS, FP_FORMATS, IMMEDIATE_FORMATS,
-    LIFTED_FORMATS, LOAD_STORE_FORMATS, REGISTER_FORMATS, SIMD_FORMATS, V8X_LOAD_FORMATS,
+    LIFTED_FORMATS, LOAD_STORE_FORMATS, REGISTER_FORMATS, SHA3_FORMATS, SIMD_FORMATS,
+    V8X_LOAD_FORMATS, V8X_SIMD_FORMATS,
 };
 use vmlab_hv_tcg_aarch64::oracle::corpus::Entry;
 use vmlab_hv_tcg_aarch64::oracle::follow::{End, Follower, Outcome, Round, Verified};
@@ -172,6 +173,13 @@ fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
             [FormatClass::BranchCond, FormatClass::BaseCondSelect].as_slice(),
         ]
         .concat(),
+        // The AdvSIMD classes of RDM, DotProd, FHM and FCMA, and those of
+        // SHA3 and SHA512 (card Y8 of phase-aarch64-v8x). Half precision is
+        // in the classes of `fp` and `simd`, against a leader whose model
+        // has it.
+        "v8x-simd" => V8X_SIMD_FORMATS.to_vec(),
+        "sha3" => SHA3_FORMATS.to_vec(),
+        "y8" => [V8X_SIMD_FORMATS.as_slice(), SHA3_FORMATS.as_slice()].concat(),
         // One format class of AdvSIMD or crypto by its name, for a longer
         // run of a class with many records.
         other
@@ -189,7 +197,7 @@ fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
         }
         other => {
             return Err(format!(
-                "the group {other} is not known: dp-immediate, branch, c1, dp-register, c2, fp, all, loadstore, ordered, flags, atomic, y4, system, c6, mmu, c8, walk, simd, crypto, c7, or one format class of c7 by its name"
+                "the group {other} is not known: dp-immediate, branch, c1, dp-register, c2, fp, all, loadstore, ordered, flags, atomic, y4, system, c6, mmu, c8, walk, simd, crypto, c7, v8x-simd, sha3, y8, or one format class of c7 by its name"
             )
             .into());
         }
@@ -306,7 +314,7 @@ fn entry(item: &Verified, few_vectors: bool) -> Entry {
     let format = item.record.info().format;
     // An AdvSIMD or crypto instruction names Rd, Rn, Rm and, for a table,
     // the three registers after Rn.
-    let lanes = SIMD_FORMATS.contains(&format) || CRYPTO_FORMATS.contains(&format);
+    let lanes = is_lanes(format);
     let vector_data = lanes || has_field("vt") || item.encoding & (1 << 26) != 0;
     let first = item.encoding & 31;
     let second = (item.encoding >> 10) & 31;
@@ -339,6 +347,15 @@ fn entry(item: &Verified, few_vectors: bool) -> Entry {
     }
     entry.vectors = any.then_some(kept);
     entry
+}
+
+/// A format class of AdvSIMD or crypto, whose rounds start from vector
+/// registers made for lanes.
+fn is_lanes(format: FormatClass) -> bool {
+    SIMD_FORMATS.contains(&format)
+        || CRYPTO_FORMATS.contains(&format)
+        || V8X_SIMD_FORMATS.contains(&format)
+        || SHA3_FORMATS.contains(&format)
 }
 
 fn is_exclusive_store(record: Record) -> bool {
@@ -646,9 +663,7 @@ fn main() -> Result<(), Failure> {
     // A group of FP instructions compares the vector and FP registers.
     // A group of AdvSIMD or crypto instructions does too, from vector
     // registers that are made for lanes.
-    let lanes = formats
-        .iter()
-        .any(|format| SIMD_FORMATS.contains(format) || CRYPTO_FORMATS.contains(format));
+    let lanes = formats.iter().any(|format| is_lanes(*format));
     let vectors = lanes || formats.iter().any(|format| FP_FORMATS.contains(format));
     let start_vectors = |generator: &mut Generator| {
         if lanes {

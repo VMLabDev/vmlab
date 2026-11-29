@@ -730,19 +730,27 @@ pub const V8_5_EXTENSIONS: Extensions = Extensions(
 /// - ID_AA64MMFR2_EL1: UAO 1 (7 to 4), AT 1 for LSE2 (35 to 32), IDS 1 (39
 ///   to 36), E0PD 1 (63 to 60).
 ///
+/// Card Y8 turned on half precision (I4), FHM (I5), RDM (I2), DotProd
+/// (I6), SHA3 and SHA512 (I7), JSCVT (I8), FCMA (I9) and FRINTTS (I14):
+/// FP and AdvSIMD 1 in `ID_AA64PFR0_EL1`, RDM, SHA2 2, SHA3, DP and FHM in
+/// `ID_AA64ISAR0_EL1`, JSCVT, FCMA and FRINTTS in `ID_AA64ISAR1_EL1`.
+///
 /// No machine of vmlab asks for it yet (Q1).
 pub static V8_5: CpuModel = CpuModel {
     name: "vmlab-v8.5",
     resets: &[
-        // `vmlab-v8.0`'s FP and AdvSIMD at EL0 and EL1, DIT 1 and RAS 1.
-        ("ID_AA64PFR0_EL1", 0x0001_0000_1000_0011),
+        // EL0 and EL1 in AArch64, FP and AdvSIMD 1 (half precision, Y8),
+        // DIT 1 (Y3) and RAS 1 (Y6).
+        ("ID_AA64PFR0_EL1", 0x0001_0000_1011_0011),
         // SSBS 2: PSTATE.SSBS with `MSR` and `MRS` of it.
         ("ID_AA64PFR1_EL1", 0x20),
-        // `vmlab-v8.0`'s AES, PMULL, SHA1, SHA2 and CRC32, TS 2: FlagM
-        // and FlagM2, Atomic 2: the LSE atomics (card Y4), and TLB 2.
-        ("ID_AA64ISAR0_EL1", 0x0220_0000_0021_1120),
-        // LRCPC 2 (`LDAPR`, `LDAPUR`, `STLUR`), SB 1, SPECRES 1 and DPB 2.
-        ("ID_AA64ISAR1_EL1", 0x0110_0020_0002),
+        // AES, PMULL, SHA1 and CRC32 of `vmlab-v8.0`; SHA2 2 (SHA512),
+        // RDM, SHA3, DP and FHM (Y8); TS 2: FlagM and FlagM2 (Y3); Atomic
+        // 2: the LSE atomics (Y4); TLB 2 (Y6).
+        ("ID_AA64ISAR0_EL1", 0x0221_1001_1021_2120),
+        // LRCPC 2 (`LDAPR`, `LDAPUR`, `STLUR`) and SB 1 (Y3); SPECRES 1 and
+        // DPB 2 (Y6); JSCVT, FCMA and FRINTTS (Y8).
+        ("ID_AA64ISAR1_EL1", 0x0111_0021_1002),
         // LO 1: the LORegions registers and `LDLAR`, `STLLR`; HPDS 1, PAN 2.
         ("ID_AA64MMFR1_EL1", 0x0021_1000),
         ("ID_AA64MMFR2_EL1", 0x1000_0011_0000_0010),
@@ -756,10 +764,27 @@ pub static V8_5: CpuModel = CpuModel {
             | Features::SET_FLAGM.0
             | Features::SET_FLAGM2.0
             | Features::SET_SB.0
-            | Features::SET_LSE.0,
+            | Features::SET_LSE.0
+            | Y8_SETS.0,
     ),
     extensions: V8_5_EXTENSIONS,
 };
+
+/// The sets of card Y8 (phase-aarch64-v8x L4 to L8).
+pub const Y8_SETS: Features = Features::SET_FP16
+    .union(Features::SET_FHM)
+    .union(Features::SET_RDM)
+    .union(Features::SET_DOTPROD)
+    .union(Features::SET_SHA3)
+    .union(Features::SET_JSCVT)
+    .union(Features::SET_FCMA)
+    .union(Features::SET_FRINT);
+
+/// The sets of card Y8 that QEMU's `neoverse-n1` has (M2d): it leads them
+/// (T1).
+pub const Y8_SETS_NEOVERSE_N1: Features = Features::SET_FP16
+    .union(Features::SET_RDM)
+    .union(Features::SET_DOTPROD);
 
 /// The CPU models that a machine description can name (B3).
 pub static MODELS: [&CpuModel; 2] = [&V8_0, &V8_5];
@@ -880,6 +905,19 @@ pub const fn id_space(encoding: u16) -> bool {
 /// The bits of FPCR and FPSR that a write changes.
 pub const FPCR_MASK: u64 = 0x07f7_0000;
 pub const FPSR_MASK: u64 = 0xf800_009f;
+/// FPCR.FZ16: flush-to-zero of half precision, for a CPU with the
+/// half-precision arithmetic of Armv8.2 (I4 of phase-aarch64-v8x).
+pub const FPCR_FZ16: u64 = 1 << 19;
+
+/// The bits of FPCR that a write changes on a CPU with the sets
+/// `features`: FZ16 with half precision.
+pub const fn fpcr_mask(features: Features) -> u64 {
+    if features.contains(Features::SET_FP16) {
+        FPCR_MASK | FPCR_FZ16
+    } else {
+        FPCR_MASK
+    }
+}
 
 /// The value that `MRS` of the row gives. The access is checked already.
 pub fn read(row: usize, state: &State, environment: &Environment) -> u64 {
@@ -931,7 +969,7 @@ pub fn write(row: usize, state: &mut State, environment: &Environment, value: u6
         Special::Nzcv => state.set_nzcv((value >> 28) as u8 & 15),
         Special::Daif => state.daif = (value >> 6) as u8 & 15,
         Special::SpSel => state.context.sp_sel = value & 1 != 0,
-        Special::Fpcr => state.set_fpcr((value & FPCR_MASK) as u32),
+        Special::Fpcr => state.set_fpcr((value & fpcr_mask(state.system.model.features)) as u32),
         Special::Fpsr => state.set_fpsr((value & FPSR_MASK) as u32),
         Special::SpEl0 => state.slots[crate::state::slot::SP_EL0] = value.into(),
         Special::Oslar => {
@@ -1493,10 +1531,11 @@ const CCSIDR_NEOVERSE_N1: [u64; 16] = {
 /// is compared under the mask of the model (T4) and keeps our reset. The
 /// lockstep against that leader runs our core as this CPU, so that an
 /// `MRS` of an ID register agrees. Its `features` grow with the sets of `V8_5` that this leader
-/// has (M2d): LOR and LRCPC since card Y3, LSE since card Y4. Its ID values
-/// name SSBS 2 too, which our core has since card Y3. Its `extensions` are
-/// those of section N that QEMU's CPU names and `V8_5` has (T1): PAN with
-/// `AT S1E1RP`, HPDS, UAO, DPB and RAS, an Armv8.2 CPU.
+/// has (M2d): LOR and LRCPC since card Y3, LSE since card Y4, half
+/// precision, RDM and DotProd since card Y8. Its ID values name SSBS 2 too,
+/// which our core has since card Y3. Its `extensions` are those of section
+/// N that QEMU's CPU names and `V8_5` has (T1): PAN with `AT S1E1RP`, HPDS,
+/// UAO, DPB and RAS, an Armv8.2 CPU.
 pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
     name: "qemu-neoverse-n1",
     resets: &[
@@ -1533,7 +1572,11 @@ pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
     ],
     ccsidr: CCSIDR_NEOVERSE_N1,
     features: Features(
-        Features::SET_3D.0 | Features::SET_LOR.0 | Features::SET_RCPC.0 | Features::SET_LSE.0,
+        Features::SET_3D.0
+            | Features::SET_LOR.0
+            | Features::SET_RCPC.0
+            | Features::SET_LSE.0
+            | Y8_SETS_NEOVERSE_N1.0,
     ),
     extensions: NEOVERSE_N1_EXTENSIONS,
 };
