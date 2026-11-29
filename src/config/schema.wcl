@@ -300,7 +300,7 @@ type Vm {
   microphone: bool?
   @doc("Give the guest the window device of the apps console: a second shared-memory PCI device (version 2 of the VMLABDSP layout, 32 window slots) that a Windows helper publishes app windows into; default false, never inherited. Needs `hypervisor = \"vmlab\"`, a Windows profile on q35, a display device and Secure Boot off — `secure_boot = true`, or a variable store last booted with Secure Boot on, is refused. Any `gpu {}` mode, or none. Adding it changes the VM's hardware, so online snapshots taken without it no longer restore")
   window_device: bool?
-  @doc("Size of the window device's shared memory: a power of two of at least 128MiB, default 256MiB; needs `window_device = true`")
+  @doc("Size of the window device's shared memory: a power of two of at least 64MiB, default 256MiB; needs `window_device = true`")
   window_device_memory: std.ByteSize?
   @doc("Enable secure boot (OVMF only); inherited from template→profile")
   secure_boot: bool?

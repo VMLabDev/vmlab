@@ -734,7 +734,7 @@ pub(crate) fn vm(
             }
             if !WindowDisplay::valid_memory_bytes(memory_bytes, WINDOW_DEVICE_SLOTS) {
                 bail!(
-                    "vm \"{name}\": invalid window_device_memory; use a power of two of at least 128MiB"
+                    "vm \"{name}\": invalid window_device_memory; use a power of two of at least 64MiB"
                 );
             }
             Ok(WindowDisplay {

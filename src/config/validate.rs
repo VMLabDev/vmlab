@@ -2021,7 +2021,7 @@ fn check_window_device(vm: &Vm, family: LoginFamily, issues: &mut IssueList) {
                 vm.span,
                 format!(
                     "vm \"{name}\": window_device_memory must be a power of two that holds the \
-                     slot table and two 3840x2160 XRGB buffers; use at least 128MiB"
+                     slot table and two 3840x2160 XRGB buffers; use at least 64MiB"
                 ),
             ));
         }
@@ -5635,10 +5635,10 @@ lab "l" {
             r#"profile = "windows-11" window_device_memory = 256MiB"#,
             &["requires window_device = true"],
         );
-        for size in ["64MiB", "192MiB"] {
+        for size in ["32MiB", "192MiB"] {
             refused(
                 &format!(r#"profile = "windows-11" window_device = true window_device_memory = {size}"#),
-                &["power of two", "at least 128MiB"],
+                &["power of two", "at least 64MiB"],
             );
         }
     }
