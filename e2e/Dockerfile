@@ -48,7 +48,8 @@ RUN --mount=type=cache,target=/var/cache/vmlab-build/cargo \
     install -D target/release/vmlab-fastpath /out/vmlab-fastpath; \
     VMLAB_SKIP_FIRMWARE=1 ./guest/build-asset.sh x86_64; \
     test ! -e guest/dist/firmware; \
-    ./guest/build-agent.sh linux-x86_64; \
+    # linux-aarch64 for the Raspberry Pi template's boot partition (raspi).
+    ./guest/build-agent.sh linux-x86_64 linux-aarch64; \
     VMLAB_AGENT_STAMP=agent=e2e-stale VMLAB_AGENT_DIST_DIR=/out/stale-agent \
       ./guest/build-agent.sh linux-x86_64; \
     mkdir -p /out/guest; \
