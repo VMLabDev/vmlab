@@ -75,6 +75,10 @@ pub struct Lines {
     pending: AtomicU64,
     time: AtomicU64,
     clock: std::sync::OnceLock<Box<dyn Fn() -> u64 + Send + Sync>>,
+    /// The replay check of the JIT forms holds `time` at one value over a
+    /// checked run and its replay (`hold`), so that both read the same.
+    held: std::sync::atomic::AtomicBool,
+    held_time: AtomicU64,
 }
 
 impl std::fmt::Debug for Lines {
@@ -109,10 +113,25 @@ impl Lines {
 
     /// The value that `time` reads.
     pub fn time(&self) -> u64 {
+        if self.held.load(Ordering::Relaxed) {
+            return self.held_time.load(Ordering::Relaxed);
+        }
         match self.clock.get() {
             Some(clock) => clock(),
             None => self.time.load(Ordering::SeqCst),
         }
+    }
+
+    /// Hold `time` at its value now (`true`), or let it follow its clock
+    /// again (`false`): only the hart's own thread calls this, around a
+    /// checked run of the JIT forms and its replay (O2), which must read
+    /// one value where the clock of a machine runs on between the two.
+    pub(crate) fn hold(&self, on: bool) {
+        if on {
+            self.held.store(false, Ordering::Relaxed);
+            self.held_time.store(self.time(), Ordering::Relaxed);
+        }
+        self.held.store(on, Ordering::Relaxed);
     }
 
     /// Read `time` from `clock` from now on, in place of the stored value.

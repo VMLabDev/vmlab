@@ -839,6 +839,10 @@ impl<M: Memory> Cpu<M> {
         // SAFETY: as above.
         let checked = self.jit_check && unsafe { (*compiled).checks } < CHECK_RUNS;
         let before = checked.then(|| (self.state.clone(), self.mmu.clone(), self.reservation));
+        if self.jit_check {
+            // The run and its replay read one value of `time`.
+            self.lines.hold(checked);
+        }
         let run_budget = if checked {
             // SAFETY: as above.
             u64::from(unsafe { (*compiled).instructions })
@@ -1015,5 +1019,6 @@ impl<M: Memory> Cpu<M> {
         ) {
             panic!("the replay check of the compiled block at {pc:#x} differs:\n{differences}");
         }
+        self.lines.hold(false);
     }
 }

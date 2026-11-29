@@ -361,3 +361,33 @@ fn the_fast_tlb_follows_a_new_mapping_after_sfence_vma() {
         compiled.jit_counts()
     );
 }
+
+#[test]
+fn the_replay_check_holds_on_a_clock_that_runs() {
+    // `time` read inside a block whose clock moves at every read, as the
+    // CLINT of a machine does: the checked run and its replay read one
+    // value (card C7, the first block of OpenSBI that reads `time`).
+    const RDTIME_A3: u32 = 0xc010_26f3;
+    let words = [
+        insn(Addi, 10, 10, 0, 1),
+        RDTIME_A3,
+        insn(Add, 12, 12, 13, 0),
+        insn(Blt, 0, 10, 11, -12),
+        ECALL,
+    ];
+    let mut cpu = hart(&words, true);
+    let clock = std::sync::Arc::new(AtomicU64::new(1000));
+    let source = clock.clone();
+    assert!(cpu.lines.set_clock(move || source.fetch_add(1, Ordering::SeqCst)));
+    cpu.set_jit_check(true);
+    cpu.state.x[11] = 100;
+    assert_eq!(
+        cpu.run(100_000),
+        Exit::Trap(Trap::new(Exception::MachineCall, 0))
+    );
+    assert!(cpu.jit_counts().checked > 0, "{:?}", cpu.jit_counts());
+    // The clock still runs after the checked runs.
+    assert!(cpu.state.x[13] > 1000);
+    let before = cpu.lines.time();
+    assert_ne!(cpu.lines.time(), before);
+}
