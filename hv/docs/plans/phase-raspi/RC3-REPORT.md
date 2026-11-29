@@ -245,15 +245,16 @@ source and no Linux source was read. No file under `target/arm` was read
 | Proof | Status |
 |---|---|
 | RO6 | Holds: 13 stage tests and 4 machine tests in `just ci::check`. |
-| S1, both images boot with no kernel and no tree from outside | Holds up to the root wait of each image (`just raspi-s1-firmware`, 2 passed). |
-| S1, to the login | Open: needs the SD host of RC2. |
-| S1, a reboot inside the guest comes back | Proved at the machine (a guest reset through `PM_RSTC` runs the stage again). Not run on a real image: needs a root file system (RC2). |
+| S1, both images boot with no kernel and no tree from outside | Holds: `just raspi-s1-firmware`, 2 passed at `e342c488` (above). |
+| S1, to the login | Holds: Raspberry Pi OS Lite in 59.1 s, Ubuntu Server in 103.7 s. |
+| S1, a reboot inside the guest comes back | Holds: after Alt+SysRq+B the stage runs again at the reset and each image reaches the login again (49.3 s and 87.3 s after the keys). Also proved at the machine (a guest reset through `PM_RSTC`). |
 | RU7 | Answered above, with the fixtures. |
 | Speed before and after (#1205) | No slowdown seen in two alternating pairs on a loaded host (above). |
 
 ## Left for later cards
 
-RC2 attaches the SD card to the EMMC2 and then runs S1 to the login and the
-reboot. RC18 handles `dtparam` and `dtoverlay`. RC5 owns the
+A later card can fuzz the stage's parser, whose input the guest can write
+before a reset, and check its arithmetic for overflow (review F3 of this
+card). RC18 handles `dtparam` and `dtoverlay`. RC5 owns the
 `dma-ranges` of the PCIe host. `autoboot.txt` (`tryboot_a_b`,
 `boot_partition`) is not read.
