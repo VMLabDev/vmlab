@@ -90,7 +90,11 @@ fn a_description_of_the_j274_passes_and_what_the_machine_lacks_is_refused() {
         let error = validate(&desc).unwrap_err().to_string();
         assert!(error.contains(words), "{error}");
     };
-    refused(&|d| d.vcpus = 8, "card Z2");
+    refused(&|d| d.vcpus = 9, "1 to 8 vCPUs");
+    refused(&|d| d.vcpus = 0, "1 to 8 vCPUs");
+    let mut eight = good.clone();
+    eight.vcpus = 8;
+    validate(&eight).unwrap();
     refused(&|d| d.memory_mib = 4096, "8192 or 16384");
     refused(&|d| d.accel = vmlab_hv_proto::machine::Accel::Kvm, "tcg");
     refused(
@@ -274,4 +278,105 @@ fn the_machine_starts_its_cpu_at_the_entry_with_x0_at_the_boot_arguments() {
         .read_slice(&mut revision, vm_memory::GuestAddress(map::IMAGE + 0x10000))
         .unwrap();
     assert_eq!(u16::from_le_bytes(revision), 2);
+}
+
+#[test]
+fn the_adt_of_card_z2_names_each_cpu_and_the_aic_the_power_manager_and_the_watchdog() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.vcpus = 8;
+    let back = adt::decode(&adt::encode(&tree(&desc)).unwrap()).unwrap();
+    let property = |path: &str, name: &str| back.at(path).unwrap().property(name).unwrap().to_vec();
+    let word = |path: &str, name: &str| u32::from_le_bytes(property(path, name).try_into().unwrap());
+    for id in 0..8usize {
+        let path = format!("/cpus/cpu{id}");
+        assert_eq!(word(&path, "cpu-id"), id as u32);
+        // m1n1's CPU_REG fields: the core in 7:0 and the cluster in 10:8.
+        let reg = word(&path, "reg");
+        assert_eq!((reg & 0xff, reg >> 8 & 7), (id as u32 % 4, id as u32 / 4));
+        let impl_reg = property(&path, "cpu-impl-reg");
+        let address = u64::from_le_bytes(impl_reg[..8].try_into().unwrap());
+        assert_eq!(address, cpu_impl(id));
+        let state = property(&path, "state");
+        assert_eq!(state, if id == 0 { &b"running\0"[..] } else { &b"waiting\0"[..] });
+    }
+    assert_eq!(property("/arm-io/aic", "compatible"), b"aic,1\0");
+    assert_eq!(resolve(&back, "/arm-io/aic"), (map::AIC, aic::SIZE));
+    assert_eq!(resolve(&back, "/arm-io/pmgr"), (map::PMGR, pmgr::PMGR_SIZE));
+    assert_eq!(resolve(&back, "/arm-io/wdt"), (map::WDT, wdt::SIZE));
+    assert_eq!(back.children.last().unwrap().name(), Some("chosen"));
+}
+
+#[test]
+fn the_cpu_start_block_starts_a_cpu_at_the_reset_address_in_its_implementation_registers() {
+    // m1n1's smp_start_cpu: the reset address into the first word of the
+    // CPU's implementation registers, the system start word, then the
+    // start word of its cluster; the machine starts it at its next poll.
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.vcpus = 6;
+    let assembled = assemble(&desc).unwrap();
+    let shared = &assembled.shared;
+    let virt = shared.virt.get().unwrap();
+    let bus = shared.mmio_bus();
+    let boot = bus_read64(bus, cpu_impl(0));
+    assert_eq!(boot, (map::IMAGE + 0x4000) | 1, "the entry page, locked");
+    assert!(virt.powered(0) && !virt.powered(5));
+    let entry = map::IMAGE + 0x8000;
+    bus.write(cpu_impl(5), &entry.to_le_bytes());
+    bus.write(map::PMGR + pmgr::CPU_START + pmgr::START_SYSTEM, &(1u32 << 5).to_le_bytes());
+    virt.poll(shared).unwrap();
+    assert!(!virt.powered(5), "the system word starts nothing");
+    bus.write(map::PMGR + pmgr::CPU_START + pmgr::START_CLUSTER + 4, &(1u32 << 1).to_le_bytes());
+    virt.poll(shared).unwrap();
+    assert!(virt.powered(5));
+    let crate::vcpu::VcpuState::Aarch64(state) = assembled.vcpus[5].lock().state().unwrap() else {
+        panic!("no aarch64 CPU");
+    };
+    assert_eq!(state.pc(), entry);
+    use vmlab_hv_tcg_aarch64::sysreg::{index, reg};
+    assert_eq!(state.system.regs[reg::MPIDR_EL1] & 0xff_ffff, 0x10101);
+    assert_eq!(state.system.regs[index("MIDR_EL1")] >> 4 & 0xfff, 0x23, "a Firestorm");
+    let crate::vcpu::VcpuState::Aarch64(boot) = assembled.vcpus[0].lock().state().unwrap() else {
+        panic!("no aarch64 CPU");
+    };
+    assert_eq!(boot.system.regs[index("MIDR_EL1")] >> 4 & 0xfff, 0x22, "an Icestorm");
+    // A reset leaves only the first CPU on, and its reset address locked.
+    assembled.reset().unwrap();
+    assert!(virt.powered(0) && !virt.powered(5));
+    assert_eq!(bus_read64(bus, cpu_impl(0)), boot_rvbar_of(&assembled));
+    assert_eq!(bus_read64(bus, cpu_impl(5)), 0);
+}
+
+#[test]
+fn the_watchdog_runs_at_power_on_and_the_uart_reaches_the_aic() {
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path());
+    let assembled = assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let mut word = [0u8; 4];
+    bus.read(map::WDT + 0x1c, &mut word);
+    assert_eq!(u32::from_le_bytes(word), wdt::CTRL_RESET_EN);
+    bus.read(map::AIC + aic::INFO, &mut word);
+    assert_eq!(u32::from_le_bytes(word), 896);
+    // The UART's transmit interrupt, enabled and unmasked, is pending at
+    // the AIC on IRQ 605.
+    let irq = map::UART0_IRQ as u64;
+    bus.write(map::AIC + aic::TARGET_CPU + irq * 4, &1u32.to_le_bytes());
+    bus.write(map::AIC + aic::MASK_CLR + irq / 32 * 4, &(1u32 << (irq % 32)).to_le_bytes());
+    bus.write(map::UART0 + uart::UCON, &uart::UCON_TXTHRESH_ENA.to_le_bytes());
+    bus.write(map::UART0 + uart::UTXH, &u32::from(b'z').to_le_bytes());
+    bus.read(map::AIC + aic::EVENT, &mut word);
+    assert_eq!(u32::from_le_bytes(word), aic::EVENT_IRQ | 605);
+}
+
+fn bus_read64(bus: &crate::bus::MmioBus, address: u64) -> u64 {
+    let mut word = [0u8; 8];
+    bus.read(address, &mut word);
+    u64::from_le_bytes(word)
+}
+
+fn boot_rvbar_of(assembled: &crate::virt::Assembled) -> u64 {
+    let virt = assembled.shared.virt.get().unwrap();
+    virt.apple.as_ref().unwrap().boot_rvbar
 }

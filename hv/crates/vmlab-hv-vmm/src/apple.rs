@@ -2,17 +2,26 @@
 //! DESIGN.md`, N1 and N5, card Z1): the Mac mini of 2020, board J274 with
 //! the T8103 (B1). Card Z1 brings RAM at `0x8_0000_0000` (H1), the boot
 //! stage that does the last step of iBoot in its place (H2, B2 to B5), and
-//! the serial port (H3). The AIC, the FIQ sources, the power manager with
-//! the CPU start block and the watchdog come with card Z2, the CPU model
-//! `apple-m1` with Z3, EL2 with Z4 and Z5.
+//! the serial port (H3). Card Z2 brings the AIC (H4), the FIQ sources of
+//! each core with the fast IPI (H5, A2a, `cpu.rs`), the power manager with
+//! the CPU start block (H6), the watchdog (H7), the CPU implementation
+//! registers (H8) and the register files of H9 and H10, and up to eight
+//! vCPUs. The CPU model `apple-m1` comes with Z3, EL2 with Z4 and Z5.
 //!
 //! The boot stage loads the m1n1 Mach-O that the description names as its
 //! kernel (B3, B4), writes the device tree in Apple's format (V4) below it
 //! and the boot arguments (V1) above it, and starts the first CPU at the
 //! entry point with the MMU off and `x0` at the boot arguments (B5). The
-//! CPU is `vmlab-v8.0` at EL1 (E2): m1n1 knows no such part and writes no
-//! Apple register on its way to its proxy (M4). One vCPU: m1n1 starts the
-//! others through the power manager of card Z2.
+//! CPU is `vmlab-v8.0` at EL1 (E2) with the part number and the affinity of
+//! an M1 core, and the Apple registers that m1n1 and Linux touch as stored
+//! rows (`cpu.rs`). The other vCPUs start off: m1n1 writes each one's reset
+//! address into its CPU implementation registers and starts it through the
+//! CPU start block of the power manager, and the machine starts it there
+//! at its next poll. The reset address of the first CPU is the page of the
+//! entry, locked, as iBoot leaves it (B5).
+//!
+//! The watchdog runs with 120 seconds when the boot hands over (W1), and
+//! its bite resets the machine: the boot stage runs again.
 //!
 //! Every address that no device decodes and that is not RAM reads 0 and
 //! ignores a write (tier T3); the first access to each 16K page of it is
@@ -31,17 +40,26 @@
 //! Sources read: W2, m1n1 v1.9.9 (MIT): what it reads of the boot
 //! arguments, of the ADT and of the serial port on its way to the proxy
 //! (`src/startup.c`, `src/main.c`, `src/uart.c`, `src/firmware.c`,
-//! `src/memory.c`, `src/payload.c`, `m1n1.ld`); W4, `t8103.dtsi` of
-//! Linux for the address of the serial port. Read for facts, nothing
-//! copied. No Apple file and no Apple device tree (D1, V3).
+//! `src/memory.c`, `src/payload.c`, `m1n1.ld`), and for card Z2 what it
+//! reads of the nodes of the AIC, the power manager, the watchdog and the
+//! CPUs (`src/aic.c`, `src/pmgr.c`, `src/wdt.c`, `src/smp.c`,
+//! `src/kboot.c`, `src/cpufreq.c`); W4, `t8103.dtsi` of Linux for the
+//! addresses and the interrupt numbers. Read for facts, nothing copied. No
+//! Apple file and no Apple device tree (D1, V3).
+
+pub mod cpu;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
+use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
+use vmlab_hv_devices::apple::pmgr::{self, PowerManager};
+use vmlab_hv_devices::apple::regfile::{self, Cpufreq, RegisterFile};
 use vmlab_hv_devices::apple::uart::{self, S5lUart};
+use vmlab_hv_devices::apple::wdt::{self, Watchdog};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
-use vmlab_hv_devices::{BusDevice, Resettable};
+use vmlab_hv_devices::{BusDevice, IrqLine, Resettable};
 use vmlab_hv_firmware::apple::adt::{self, Node, cells64};
 use vmlab_hv_firmware::apple::boot_args::{self, BootArgs};
 use vmlab_hv_firmware::apple::macho;
@@ -56,12 +74,13 @@ use crate::memory::GuestRam;
 use crate::pci::PciRoot;
 use crate::snapshot::SnapshotRegistry;
 use crate::vcpu::VcpuHost;
-use crate::vcpu::emulated::EmulatedVcpu;
+use crate::vcpu::emulated::{EmulatedVcpu, TimerLines};
 use crate::vcpu::guest_bus::GuestBus;
-use crate::virt::{Images, MachineClock, Tee, Virt};
+use crate::virt::{Images, LateLine, MachineClock, Tee, Virt};
+use cpu::{CoreFiq, Cores, FiqSource};
 use crate::vm::{Vm, VmShared};
 
-/// The map of the T8103, as far as card Z1 uses it.
+/// The map of the T8103, as far as cards Z1 and Z2 use it.
 pub mod map {
     /// RAM (W1, and the `memory` node of the Linux tree).
     pub const RAM: u64 = 0x8_0000_0000;
@@ -72,6 +91,36 @@ pub mod map {
     /// The first serial port, `serial@235200000` of `t8103.dtsi`, which
     /// m1n1 also names as the early port of the T8103 (`src/soc.h`).
     pub const UART0: u64 = 0x2_3520_0000;
+    /// The AIC, `interrupt-controller@23b100000`.
+    pub const AIC: u64 = 0x2_3b10_0000;
+    /// The two power manager blocks, `power-management@23b700000` (with
+    /// the CPU start block at +0x54000) and `power-management@23d280000`.
+    pub const PMGR: u64 = 0x2_3b70_0000;
+    pub const PMGR_MINI: u64 = 0x2_3d28_0000;
+    /// The watchdog, `watchdog@23d2b0000`.
+    pub const WDT: u64 = 0x2_3d2b_0000;
+    /// The frequency control of the E and the P cluster, from the base that
+    /// m1n1 uses (`src/cpufreq.c`); Linux's nodes are 0x20000 above.
+    pub const CPUFREQ: [u64; 2] = [0x2_10e0_0000, 0x2_11e0_0000];
+    /// The clock generator, `clock-controller@23b044000`.
+    pub const NCO: u64 = 0x2_3b04_4000;
+    pub const NCO_SIZE: u64 = 0x1_4000;
+    /// The four pin controllers, with their sizes.
+    pub const PINCTRL: [(u64, u64); 4] = [
+        (0x2_3c10_0000, 0x10_0000),
+        (0x2_3d1f_0000, 0x4000),
+        (0x2_3e82_0000, 0x4000),
+        (0x2_4a82_0000, 0x4000),
+    ];
+    /// The CPU implementation registers of core 0 of each cluster, and the
+    /// distance between the cores: vmlab-hv's own addresses (V3 source 4),
+    /// which the ADT names in `cpu-impl-reg`.
+    pub const CPU_IMPL: [u64; 2] = [0x2_1005_0000, 0x2_1105_0000];
+    pub const CPU_IMPL_STRIDE: u64 = 0x1_0000;
+    pub const CPU_IMPL_SIZE: u64 = 0x1000;
+    /// The interrupts of the AIC (the Linux tree).
+    pub const UART0_IRQ: usize = 605;
+    pub const WDT_IRQ: usize = 338;
     /// Where the boot stage writes the ADT and the Mach-O, and how much
     /// room the ADT has.
     pub const ADT: u64 = RAM + (4 << 20);
@@ -119,6 +168,16 @@ pub const CHIP_ID: u32 = 0x8103;
 /// way to its proxy.
 pub const BOARD_ID: u32 = 0x22;
 
+/// The CPU implementation registers of CPU `id`.
+pub fn cpu_impl(id: usize) -> u64 {
+    map::CPU_IMPL[cpu::cluster(id)] + cpu::core(id) as u64 * map::CPU_IMPL_STRIDE
+}
+
+/// The reset address in the first word of a CPU's implementation
+/// registers (m1n1's `RVBAR_ADDR`), and its lock bit.
+const RVBAR_ADDRESS: u64 = 0xffff_ffff_f000;
+const RVBAR_LOCK: u64 = 1;
+
 /// The peripherals of the M1 that are not a part of `virt`.
 pub struct Peripherals {
     uart: Arc<Mutex<S5lUart>>,
@@ -127,15 +186,51 @@ pub struct Peripherals {
     /// The 16K pages outside RAM and the devices that were accessed: each
     /// is logged once.
     absent: Mutex<BTreeSet<u64>>,
+    aic: Arc<Mutex<Aic>>,
+    wdt: Arc<Mutex<Watchdog>>,
+    pmgr: Arc<Mutex<PowerManager>>,
+    /// The CPU implementation registers of each CPU.
+    cpu_impl: Vec<Arc<Mutex<RegisterFile>>>,
+    /// The register files that only a reset touches.
+    files: Vec<Arc<Mutex<dyn Resettable>>>,
+    pub(crate) cores: Arc<Cores>,
+    /// The reset address of the first CPU, locked (B5).
+    boot_rvbar: u64,
+}
+
+/// What the machine does after a poll of the peripherals.
+#[derive(Debug, Default)]
+pub(crate) struct Events {
+    /// Each CPU that the CPU start block started, with its reset address.
+    pub(crate) starts: Vec<(usize, u64)>,
+    /// The watchdog bit: the machine resets.
+    pub(crate) reset: bool,
 }
 
 impl Peripherals {
     pub(crate) fn reset(&self) -> Result<(), String> {
-        self.uart.lock().reset().map_err(|e| e.to_string())
+        let device = |e: vmlab_hv_devices::DeviceError| e.to_string();
+        self.uart.lock().reset().map_err(device)?;
+        self.wdt.lock().reset().map_err(device)?;
+        self.pmgr.lock().reset().map_err(device)?;
+        for file in &self.files {
+            file.lock().reset().map_err(device)?;
+        }
+        for (id, block) in self.cpu_impl.iter().enumerate() {
+            let mut block = block.lock();
+            block.reset().map_err(device)?;
+            if id == 0 {
+                block.write_u64(0, self.boot_rvbar);
+            }
+        }
+        self.cores.reset();
+        self.aic.lock().reset().map_err(device)
     }
 
-    /// Feed the serial port from its socket.
-    pub(crate) fn poll(&self) {
+    /// Feed the serial port from its socket, deliver the deferred fast
+    /// IPIs, check the watchdog, and take the CPUs that the CPU start block
+    /// started.
+    pub(crate) fn poll(&self) -> Events {
         if let Some(console) = &self.console {
             let mut uart = self.uart.lock();
             let mut bytes = [0u8; uart::FIFO_SIZE];
@@ -143,6 +238,21 @@ impl Peripherals {
             let count = console.read(&mut bytes[..room]);
             uart.receive(&bytes[..count]);
         }
+        self.cores.poll();
+        let mut events = Events {
+            reset: self.wdt.lock().poll(),
+            ..Events::default()
+        };
+        if events.reset {
+            log::info!("apple: the watchdog bit: the machine resets");
+        }
+        let starts = self.pmgr.lock().take_starts();
+        for id in (0..self.cpu_impl.len()).filter(|id| starts & (1 << id) != 0) {
+            let entry = self.cpu_impl[id].lock().read_u64(0) & RVBAR_ADDRESS;
+            log::info!("apple: the CPU start block starts CPU {id} at {entry:#x}");
+            events.starts.push((id, entry));
+        }
+        events
     }
 
     /// An access that no device decodes: it reads 0 (tier T3), and the
@@ -175,11 +285,11 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             "an apple machine runs on the emulator: accel must be tcg",
         ));
     }
-    if desc.vcpus != 1 {
-        return Err(invalid(
-            "an apple machine has 1 vCPU until the CPU start block of the power manager \
-             (phase asahi, card Z2)",
-        ));
+    if !(1..=cpu::MAX_CPUS as u32).contains(&desc.vcpus) {
+        return Err(invalid(format!(
+            "an apple machine has 1 to {} vCPUs: the two clusters of four cores of the M1",
+            cpu::MAX_CPUS
+        )));
     }
     if !RAM_MIB.contains(&desc.memory_mib) {
         return Err(invalid(format!(
@@ -254,18 +364,34 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     Ok(())
 }
 
-/// The device tree of card Z1 (V4), as a table of nodes. Each value names
-/// where it comes from (V3): W4 for an address of the Linux tree, m1n1 for
-/// a name or a form that it reads, vmlab-hv for a value of our own.
+/// `reg` of a node of `/arm-io`: its address in the child addresses of the
+/// one range, and its size, in cells of two words.
+fn arm_io_reg(address: u64, size: u64) -> Vec<u32> {
+    let mut reg = Vec::new();
+    reg.extend(cells64(address - map::ARM_IO));
+    reg.extend(cells64(size));
+    reg
+}
+
+/// The device tree of cards Z1 and Z2 (V4), as a table of nodes. Each value
+/// names where it comes from (V3): W4 for an address of the Linux tree,
+/// m1n1 for a name or a form that it reads, vmlab-hv for a value of our
+/// own.
 pub fn tree(desc: &MachineDescription) -> Node {
     let ram = desc.memory_mib << 20;
     let mut cpus = Node::new("cpus");
     for id in 0..desc.vcpus {
-        // m1n1 finds the boot CPU by its `state` and takes its `cpu-id`.
+        // m1n1 finds the boot CPU by its `state` and takes its `cpu-id`;
+        // it starts the others with the core and cluster of `reg` and the
+        // address of `cpu-impl-reg` (`src/smp.c`).
+        let mut impl_reg = Vec::new();
+        impl_reg.extend(cells64(cpu_impl(id as usize)));
+        impl_reg.extend(cells64(map::CPU_IMPL_SIZE));
         cpus = cpus.with(
             Node::new(&format!("cpu{id}"))
                 .u32("cpu-id", id)
-                .u32("reg", id)
+                .u32("reg", cpu::adt_reg(id as usize))
+                .cells("cpu-impl-reg", &impl_reg)
                 .string("state", if id == 0 { "running" } else { "waiting" }),
         );
     }
@@ -276,9 +402,6 @@ pub fn tree(desc: &MachineDescription) -> Node {
     ranges.extend(cells64(0));
     ranges.extend(cells64(map::ARM_IO));
     ranges.extend(cells64(map::ARM_IO_SIZE));
-    let mut reg = Vec::new();
-    reg.extend(cells64(map::UART0 - map::ARM_IO));
-    reg.extend(cells64(uart::SIZE));
     let chosen = Node::new("chosen")
         .u32("board-id", BOARD_ID)
         .u32("chip-id", CHIP_ID)
@@ -293,8 +416,18 @@ pub fn tree(desc: &MachineDescription) -> Node {
         .with(
             Node::new("uart0")
                 .string("device_type", "uart")
-                .cells("reg", &reg),
-        );
+                .cells("reg", &arm_io_reg(map::UART0, uart::SIZE)),
+        )
+        // m1n1 picks the version of the AIC by the compatible
+        // (`src/aic.c`), and takes the first `reg` of the power manager
+        // and of the watchdog (`src/smp.c`, `src/wdt.c`).
+        .with(
+            Node::new("aic")
+                .string("compatible", "aic,1")
+                .cells("reg", &arm_io_reg(map::AIC, aic::SIZE)),
+        )
+        .with(Node::new("pmgr").cells("reg", &arm_io_reg(map::PMGR, pmgr::PMGR_SIZE)))
+        .with(Node::new("wdt").cells("reg", &arm_io_reg(map::WDT, wdt::SIZE)));
     // `/chosen` is the last node of the tree. m1n1's loop over the
     // children of a node (`ADT_FOREACH_CHILD`) reads the header after its
     // last child, and its reader refuses one past the end of the tree with
@@ -442,8 +575,31 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     };
     let ram = GuestRam::anonymous(layout)?;
     let images = images(desc)?;
+    let clock = Arc::new(MachineClock::new(COUNTER_FREQUENCY));
+    let counter: Arc<dyn Fn() -> u64 + Send + Sync> = {
+        let clock = clock.clone();
+        Arc::new(move || clock.count())
+    };
 
     let mut mmio_bus = MmioBus::new();
+    let mut place = |base: u64, size: u64, device: Arc<Mutex<dyn BusDevice>>| {
+        mmio_bus.register(base, size, device).map_err(VmmError::Other)
+    };
+
+    // The AIC, before the CPUs whose IRQ lines it drives (H4).
+    let irq_lines: Vec<Arc<LateLine>> = (0..cpus).map(|_| Arc::new(LateLine::default())).collect();
+    let aic = Arc::new(Mutex::new(Aic::new(
+        irq_lines
+            .iter()
+            .map(|line| line.clone() as Arc<dyn IrqLine>)
+            .collect(),
+    )));
+    place(
+        map::AIC,
+        aic::SIZE,
+        Arc::new(Mutex::new(AicRegisters(aic.clone()))),
+    )?;
+
     // The serial port is the console: the serial log, and com1 as a socket.
     let log =
         crate::serial_log::CappedLog::open(&desc.serial_log, crate::serial_log::SERIAL_LOG_CAP)
@@ -460,18 +616,51 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         outputs.push(Box::new(socket.output()));
         console = Some(socket);
     }
-    let uart = Arc::new(Mutex::new(S5lUart::new(SerialOut::new(Box::new(Tee(
-        outputs,
-    ))))));
-    mmio_bus
-        .register(
-            map::UART0,
-            uart::SIZE,
-            uart.clone() as Arc<Mutex<dyn BusDevice>>,
-        )
-        .map_err(VmmError::Other)?;
+    let mut serial = S5lUart::new(SerialOut::new(Box::new(Tee(outputs))));
+    serial.set_irq(Aic::irq_line(&aic, map::UART0_IRQ));
+    let uart = Arc::new(Mutex::new(serial));
+    place(map::UART0, uart::SIZE, uart.clone())?;
 
-    let clock = Arc::new(MachineClock::new(COUNTER_FREQUENCY));
+    // The power manager with the CPU start block (H6), and its second block.
+    let pmgr = Arc::new(Mutex::new(PowerManager::pmgr()));
+    place(map::PMGR, pmgr::PMGR_SIZE, pmgr.clone())?;
+    let mut files: Vec<Arc<Mutex<dyn Resettable>>> = Vec::new();
+    let mini = Arc::new(Mutex::new(PowerManager::mini()));
+    place(map::PMGR_MINI, pmgr::MINI_STATES, mini.clone())?;
+    files.push(mini);
+
+    // The watchdog (H7), on the machine's counter.
+    let mut watchdog = Watchdog::new(counter.clone());
+    watchdog.set_irq(Aic::irq_line(&aic, map::WDT_IRQ));
+    let wdt = Arc::new(Mutex::new(watchdog));
+    place(map::WDT, wdt::SIZE, wdt.clone())?;
+
+    // The register files of H9 and H10.
+    for base in map::CPUFREQ {
+        let cpufreq = Arc::new(Mutex::new(Cpufreq::new()));
+        place(base, regfile::CPUFREQ_SIZE, cpufreq.clone())?;
+        files.push(cpufreq);
+    }
+    for (base, size) in map::PINCTRL.into_iter().chain([(map::NCO, map::NCO_SIZE)]) {
+        let file = Arc::new(Mutex::new(RegisterFile::new(size)));
+        place(base, size, file.clone())?;
+        files.push(file);
+    }
+
+    // The CPU implementation registers of each CPU (H8). The first CPU's
+    // reset address is the page of the entry, locked (B5).
+    let boot_rvbar = (images.entry & RVBAR_ADDRESS) | RVBAR_LOCK;
+    let mut cpu_impls = Vec::with_capacity(cpus);
+    for id in 0..cpus {
+        let mut block = RegisterFile::new(map::CPU_IMPL_SIZE);
+        if id == 0 {
+            block.write_u64(0, boot_rvbar);
+        }
+        let block = Arc::new(Mutex::new(block));
+        place(cpu_impl(id), map::CPU_IMPL_SIZE, block.clone())?;
+        cpu_impls.push(block);
+    }
+
     let pci_root = Arc::new(Mutex::new(PciRoot::virt(0)));
     let bars = pci_root.lock().save_bar_states();
     let shared = VmShared::emulated(IoBus::new(), mmio_bus, pci_root, ((0, 0), (0, 0)));
@@ -484,17 +673,46 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
 
     let host: Arc<dyn VcpuHost> = shared.clone();
     let bus = GuestBus::with_roms(ram.mem.clone(), host, cpus, &[]).map_err(VmmError::Other)?;
+    let shootdown = Arc::new(vmlab_hv_tcg_aarch64::shootdown::Shootdown::new(cpus));
     let mut vcpus = Vec::with_capacity(cpus);
-    for id in 0..cpus {
+    let mut fiqs = Vec::with_capacity(cpus);
+    for (id, irq) in irq_lines.iter().enumerate() {
         let mut vcpu = EmulatedVcpu::new(
             id as u8,
             bus.clone(),
             State::reset(0),
             Clock::host(0, COUNTER_FREQUENCY),
         );
+        if cpus > 1 {
+            vcpu.set_shootdown(shootdown.clone());
+        }
         let counter = clock.clone();
         vcpu.set_counter(Arc::new(move || counter.count()), COUNTER_FREQUENCY);
+        let lines = vcpu.lines();
+        let _ = irq.0.set(lines.irq);
+        // The timers bypass the AIC: their outputs are sources of the FIQ
+        // line of the core (H5).
+        let fiq = Arc::new(CoreFiq::new(lines.fiq));
+        vcpu.set_timer_lines(TimerLines {
+            physical: Arc::new(FiqSource {
+                fiq: fiq.clone(),
+                source: cpu::FIQ_TIMER_PHYSICAL,
+            }),
+            virtual_: Arc::new(FiqSource {
+                fiq: fiq.clone(),
+                source: cpu::FIQ_TIMER_VIRTUAL,
+            }),
+        });
+        fiqs.push(fiq);
         vcpus.push(Arc::new(Mutex::new(vcpu)));
+    }
+    // The Apple registers of each core: the stored rows and the fast IPI.
+    let cores = Arc::new(Cores::new(fiqs, counter));
+    for (id, vcpu) in vcpus.iter().enumerate() {
+        let cores = cores.clone();
+        vcpu.lock().cpu().hooks.register = Some(Arc::new(move |state, encoding, write| {
+            cores.register(id, state, encoding, write)
+        }));
     }
 
     let virt = Arc::new(Virt {
@@ -520,6 +738,13 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             uart,
             console,
             absent: Mutex::new(BTreeSet::new()),
+            aic,
+            wdt,
+            pmgr,
+            cpu_impl: cpu_impls,
+            files,
+            cores,
+            boot_rvbar,
         }),
     });
     virt.power_on(&ram)?;

@@ -20,17 +20,27 @@
 //! - `UFCON` bits 1 and 2 empty the receive and the transmit FIFO and read
 //!   back as 0. The other bits, `ULCON`, `UCON`, `UBRDIV` and `UFRACVAL`
 //!   are stored: no line setting changes what the host sees.
-//! - The interrupt status bits of `UTRSTAT` (receive timeout, receive and
-//!   transmit threshold) are cleared by a write of 1 and never set: the port
-//!   has no interrupt line before the AIC of card Z2, and m1n1 polls (D7).
+//! - The interrupt (card Z2, on IRQ 605 of the AIC; sources add W4,
+//!   Linux's `samsung_tty.c` and `serial_s3c.h`, for the Apple flavour of
+//!   the port): `UTRSTAT` has three status bits that a write of 1 clears,
+//!   and `UCON` an enable bit for each. The transmit threshold status is
+//!   set by each byte written to `UTXH`: the FIFO empties at once, so it
+//!   crosses its threshold at once (the port's transmit interrupt is an
+//!   edge, so Linux writes the first bytes itself). The receive timeout
+//!   status is set when bytes arrive, and stays set after a clear while the
+//!   FIFO still holds bytes. The receive threshold status is never set:
+//!   the timeout serves every byte. The line is high while a status bit
+//!   and its enable are both set. m1n1 polls and enables none (D7).
 //! - An access to any byte of a register is an access to the register; an
 //!   offset with no register reads 0 and ignores a write.
 
 use std::collections::VecDeque;
 use std::io::Write;
 
+use std::sync::Arc;
+
 use crate::serial::SerialOut;
-use crate::{BusDevice, DeviceError, Resettable};
+use crate::{BusDevice, DeviceError, IrqLine, Resettable};
 
 /// The size of the register block: one 16K page, as the ADT names it.
 pub const SIZE: u64 = 0x4000;
@@ -51,8 +61,25 @@ pub const UFRACVAL: u64 = 0x02c;
 pub const UTRSTAT_RXD: u32 = 1 << 0;
 pub const UTRSTAT_TXBE: u32 = 1 << 1;
 pub const UTRSTAT_TXE: u32 = 1 << 2;
-/// The receive threshold, transmit threshold and receive timeout status.
-const UTRSTAT_INTERRUPTS: u32 = (1 << 4) | (1 << 5) | (1 << 9);
+/// The status bits of the interrupts: the legacy receive timeout, the
+/// receive threshold, the transmit threshold and the receive timeout.
+pub const UTRSTAT_RXTO_LEGACY: u32 = 1 << 3;
+pub const UTRSTAT_RXTHRESH: u32 = 1 << 4;
+pub const UTRSTAT_TXTHRESH: u32 = 1 << 5;
+pub const UTRSTAT_RXTO: u32 = 1 << 9;
+const UTRSTAT_INTERRUPTS: u32 =
+    UTRSTAT_RXTO_LEGACY | UTRSTAT_RXTHRESH | UTRSTAT_TXTHRESH | UTRSTAT_RXTO;
+/// The enable bit in `UCON` of each status bit, in the same order.
+pub const UCON_RXTO_ENA: u32 = 1 << 9;
+pub const UCON_RXTO_LEGACY_ENA: u32 = 1 << 11;
+pub const UCON_RXTHRESH_ENA: u32 = 1 << 12;
+pub const UCON_TXTHRESH_ENA: u32 = 1 << 13;
+const ENABLES: [(u32, u32); 4] = [
+    (UTRSTAT_RXTO_LEGACY, UCON_RXTO_LEGACY_ENA),
+    (UTRSTAT_RXTHRESH, UCON_RXTHRESH_ENA),
+    (UTRSTAT_TXTHRESH, UCON_TXTHRESH_ENA),
+    (UTRSTAT_RXTO, UCON_RXTO_ENA),
+];
 pub const UFSTAT_RXFULL: u32 = 1 << 8;
 const UFCON_RX_RESET: u32 = 1 << 1;
 const UFCON_TX_RESET: u32 = 1 << 2;
@@ -72,6 +99,9 @@ struct State {
 pub struct S5lUart {
     state: State,
     out: SerialOut,
+    irq: Option<Arc<dyn IrqLine>>,
+    /// The level that the line was given last.
+    level: bool,
 }
 
 impl S5lUart {
@@ -79,6 +109,32 @@ impl S5lUart {
         Self {
             state: State::default(),
             out,
+            irq: None,
+            level: false,
+        }
+    }
+
+    /// Wire the interrupt line of the port.
+    pub fn set_irq(&mut self, irq: Arc<dyn IrqLine>) {
+        self.irq = Some(irq);
+        self.level = false;
+        self.update();
+    }
+
+    /// Whether the interrupt line is high.
+    pub fn interrupt(&self) -> bool {
+        ENABLES
+            .iter()
+            .any(|(status, enable)| self.state.utrstat & status != 0 && self.state.ucon & enable != 0)
+    }
+
+    fn update(&mut self) {
+        let level = self.interrupt();
+        if let Some(irq) = &self.irq
+            && level != self.level
+        {
+            self.level = level;
+            irq.set_level(level);
         }
     }
 
@@ -92,6 +148,10 @@ impl S5lUart {
     pub fn receive(&mut self, bytes: &[u8]) -> usize {
         let count = bytes.len().min(self.can_receive());
         self.state.rx.extend(&bytes[..count]);
+        if count > 0 {
+            self.state.utrstat |= UTRSTAT_RXTO;
+            self.update();
+        }
         count
     }
 
@@ -134,11 +194,17 @@ impl S5lUart {
                 }
                 state.ufcon = value & !(UFCON_RX_RESET | UFCON_TX_RESET);
             }
-            UTRSTAT => state.utrstat &= !(value & UTRSTAT_INTERRUPTS),
+            UTRSTAT => {
+                state.utrstat &= !(value & UTRSTAT_INTERRUPTS);
+                if !state.rx.is_empty() {
+                    state.utrstat |= UTRSTAT_RXTO;
+                }
+            }
             UTXH => {
                 // A failed write loses the byte, as a UART with no cable.
                 let _ = self.out.write_all(&[value as u8]);
                 let _ = self.out.flush();
+                self.state.utrstat |= UTRSTAT_TXTHRESH;
             }
             UBRDIV => state.ubrdiv = value,
             UFRACVAL => state.ufracval = value,
@@ -164,12 +230,14 @@ impl BusDevice for S5lUart {
             *value = *byte;
         }
         self.write_register(offset & !3, u32::from_le_bytes(value));
+        self.update();
     }
 }
 
 impl Resettable for S5lUart {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.state = State::default();
+        self.update();
         Ok(())
     }
 }
