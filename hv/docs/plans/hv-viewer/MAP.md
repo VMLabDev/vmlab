@@ -32,6 +32,7 @@ notes/01-grounding.md (research). Key facts:
 | D7 | A `vmlab-hv-viewer` binary in the vmlab-hypervisor workspace, installed beside vmlab-hv; vmlab finds it on PATH or through a host-config key, adds the machine's hypervisor to its status, and `vmlab console` and `gui = true` launch it for vmlab-hv machines (QEMU machines keep VNC viewers). | | `notes/08-how-vmlab-chooses-and-finds-the-viewer.md` |
 | D8 | A headless viewer core (protocol frames in, input out) tested against a fake display server; an S1 test that drives a real guest and checks frames and input round-trip; a manual checklist for the window itself. | | `notes/09-test-seam.md` |
 | D9 | Enable vmlab-hv's PipeWire and PulseAudio backends in default and release builds. | | `notes/10-audio-backends.md` |
+| D10 | An app mode for the apps console: one host window per subscribed guest window, `WindowPointer`, the window device's cursor as the host cursor, no grab, focus held until the guest answers. | | `../apps-console/DESIGN.md` (D4, W1 to W11) |
 
 ## Frontier
 - [x] Q95 (decision) — Milestone shape: full destination in one build (owner). Recorded in Destination.

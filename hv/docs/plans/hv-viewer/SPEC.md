@@ -48,6 +48,11 @@ the viewer's job: vmlab-hv's PipeWire and PulseAudio backends become default
 7. As a vmlab user, guest audio plays on the host without building vmlab-hv
    with extra features.
 8. As a vmlab user, QEMU machines keep opening their external VNC viewer.
+9. As a vmlab user, `vmlab app run` of a program on a Windows guest with the
+   window device opens one host window for each window of that program, and
+   no window of the guest's desktop around it (D10).
+10. As a vmlab user, a click and a typed key in such a window reach that
+    guest window, and the host keeps its own shortcuts (D10).
 
 ## Implementation decisions
 
@@ -114,6 +119,64 @@ the viewer's job: vmlab-hv's PipeWire and PulseAudio backends become default
 - **WSL2 (D6).** WSLg is detected by `/mnt/wslg`, or a `WAYLAND_DISPLAY` there,
   and the viewer then negotiates shared-memory frames only.
 
+### App mode (D10): several surfaces, from the apps console
+
+`hv/docs/plans/apps-console/DESIGN.md` (W1 to W11) gives the display protocol
+the `windows` capability, and the viewer an app mode. This section is that
+design's change to this spec (its decision D4). The protocol's own text is in
+`crates/vmlab-hv-display/PROTOCOL.md`, "Windows extension".
+
+- **Command line.** `--app-control PATH` selects app mode. PATH is the control
+  socket of an app session of the mode `console`, which the CLI got from the
+  lab daemon and hands to the viewer with the display socket and the lab daemon
+  socket. `--clipboard`, only in app mode and only with the lab daemon socket,
+  turns the text clipboard on, which is the rule of `app run --clipboard`.
+- **The app channel.** The viewer reads the session's records from the control
+  socket, in the framing of the agent's app vocabulary (`len u32 LE | JSON`,
+  tagged by `record`): `window_opened`, `window_changed` (with `suspended`),
+  `window_closed`, `window_refused`, `focused`, `log`, `diagnostic`, `exited`
+  and `failed`. It writes `focus`, `raise` and `close` on the same socket. A
+  record it does not know is skipped.
+- **Core.** `app.rs` holds a table of window surfaces keyed by window id where
+  the console core holds one surface. A `window_opened` subscribes to the
+  window on the display socket, a `window_closed` unsubscribes, and a
+  `WindowGone` ends the window. A window keeps its displayed surface until a
+  replacement has pixels, as the console does. Surface ids are checked to
+  increase across the console's and every window's. The console's frames,
+  which the server sends to any frames client, are released unread. A frame
+  of a window that has already closed is released and dropped. After a
+  reconnect every known window is subscribed again.
+- **Shell.** `app_shell.rs` opens one winit window per window of the table,
+  titled with the guest window's title and the machine, and closes it with
+  the guest window. Each host window has its own renderer. The close button
+  sends `close`, which posts `WM_CLOSE` in the guest; the host window closes
+  when the guest window does. The viewer exits with the program's code when
+  `exited` arrives, and with an error on `failed` or when the control socket
+  closes.
+- **Pointer.** A position in a host window is sent as `WindowPointer` with the
+  window's id, in pixels of its surface. vmlab-hv adds the window's position
+  on the guest desktop. Buttons and Scroll stay as they are.
+- **Cursor.** A subscribed connection gets the window device's cursor, and the
+  viewer sets it as the host cursor of every app window: no cursor is drawn
+  into the picture, so the pointer moves with no stream latency. With no shape
+  from the guest yet, the host's default cursor shows; a hidden guest cursor
+  hides it.
+- **No grab (W8).** An app window sends keys while it has the host's focus and
+  never grabs the keyboard, so the host keeps its own shortcuts. The release
+  chord is for the console window only. When a window loses the host's
+  focus, the keys and buttons the host holds down in it are let go.
+- **Focus (B6).** When the pointer enters a host window the viewer sends
+  `raise`. When a host window gets the host's focus the viewer sends
+  `focus { id, seq }` and holds that window's input, in order, until
+  `focused` with the same id and sequence arrives or 100 ms pass. Pointer
+  moves in a row coalesce in the hold. An answer to an older request does
+  not end the hold.
+- **Size (W9).** A host window has the size of its guest window and is not
+  resizable from the host. A size change that the guest makes is followed. No
+  RequestSize is sent in app mode.
+- **Suspended (W11).** A window whose `suspended` is set is drawn dimmed to half
+  brightness, and its title says to use `vmlab console`.
+
 ### vmlab (D7)
 
 - Machine status gains the machine's hypervisor.
@@ -140,6 +203,13 @@ the viewer's job: vmlab-hv's PipeWire and PulseAudio backends become default
   - Pointer scaling, and resize debounce.
   - Grab and release-chord state.
   - Clipboard polling against a fake lab daemon.
+- **App mode against the display server with a fake frame source (D10),
+  `crates/vmlab-hv-viewer/tests/app.rs`:** two windows open and each frame
+  reaches its own surface, one window changes size, one closes, the window
+  cursor arrives, a slot that ends closes its window, pointer positions carry
+  the window id to the right place on the desktop, focus holds the click
+  until the answer or the time of the hold, a key goes to the focused window
+  only, and a client that did not subscribe gets no window.
 - **Hypervisor export (S1):**
   - **A virgl guest:** the export sends the scanout dma-buf without a blit and
     with stable surface ids, frames follow guest flushes with their damage, and
