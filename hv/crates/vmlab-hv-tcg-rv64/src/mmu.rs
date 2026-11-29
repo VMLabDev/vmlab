@@ -290,6 +290,12 @@ impl Mmu {
         self.epoch += 1;
     }
 
+    /// A value that moves at every flush and `sfence.vma`: the fast TLB of
+    /// the JIT forms, a copy of these entries, follows it (G8b).
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     /// A PMP register changed: the rights in every entry are stale.
     pub fn pmp_changed(&mut self) {
         self.flush();

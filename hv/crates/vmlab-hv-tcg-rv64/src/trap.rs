@@ -124,6 +124,13 @@ impl Lines {
     pub fn set_time(&self, value: u64) {
         self.time.store(value, Ordering::SeqCst);
     }
+
+    /// The address of these lines, which a block passes to the helper
+    /// `helpers::TIME` (G7c), which reads `time` through them: the clock of
+    /// `set_clock` when the machine gave one, else the stored value.
+    pub(crate) fn clock_address(&self) -> u64 {
+        std::ptr::from_ref(self) as u64
+    }
 }
 
 /// Copy MSIP and MTIP of the lines into the stored `mip`, as the model's

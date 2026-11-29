@@ -1,0 +1,363 @@
+//! The JIT forms of card C8 (DESIGN.md G8, O2) inside `just ci::check`: the
+//! block differential of every group against the interpreter of the block
+//! form, over a `FlatMemory` whose host pages the compiled loads and stores
+//! reach inline, and the cases that a random stream meets rarely: code that
+//! a store changes before `fence.i`, a read of `time` that does not end its
+//! block and the one that its context refuses, and a loop that runs chained.
+//! O1 with the JIT on is `tests/lockstep_model.rs` and `tests/corpus.rs`,
+//! which run every stream and every case on both; the stress test of two
+//! harts with the JIT on is in `tests/atomics.rs`.
+use std::sync::atomic::{AtomicU64, Ordering};
+use vmlab_hv_tcg::{FlatMemory, Memory};
+use vmlab_hv_tcg_rv64::decode::Mnemonic::*;
+use vmlab_hv_tcg_rv64::oracle::differential::{Differential, differential, differential_with};
+use vmlab_hv_tcg_rv64::oracle::stream::{Group, encode};
+use vmlab_hv_tcg_rv64::{Cpu, Exception, Exit, JitDefect, Privilege, Trap};
+
+const BASE: u64 = 0x8000_0000;
+const ECALL: u32 = 0x0000_0073;
+const FENCE_I: u32 = 0x0000_100f;
+
+/// `csrrs rd, csr, x0`: a read of `csr`.
+fn csr_read(rd: u32, csr: u32) -> u32 {
+    csr << 20 | 2 << 12 | rd << 7 | 0x73
+}
+
+fn hart(words: &[u32], jit: bool) -> Cpu<FlatMemory> {
+    let mut data = vec![0u8; 0x4000];
+    for (at, word) in words.iter().enumerate() {
+        data[at * 4..at * 4 + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    let mut cpu = Cpu::new(FlatMemory::new(BASE, data));
+    cpu.set_jit(jit);
+    cpu.state.pc = BASE;
+    cpu.trap_exits = true;
+    cpu
+}
+
+fn insn(m: vmlab_hv_tcg_rv64::decode::Mnemonic, rd: u8, rs1: u8, rs2: u8, imm: i64) -> u32 {
+    encode(m, rd, rs1, rs2, imm).expect("an encoding")
+}
+
+#[test]
+fn the_block_differential_holds_for_every_group() {
+    // (group, seeds, instructions or items of a stream)
+    let plan = [
+        (Group::Integer, 400, 120),
+        (Group::Memory, 300, 80),
+        (Group::Fp, 300, 120),
+        (Group::Privileged, 40, 60),
+    ];
+    let mut total = Differential::default();
+    for (group, seeds, count) in plan {
+        let mut sum = Differential::default();
+        for seed in 0..seeds {
+            sum += differential(group, 0xc8_0000 + seed, count, count as u64 * 6)
+                .unwrap_or_else(|error| panic!("{error}"));
+        }
+        eprintln!("{group:?}: {sum:?}");
+        assert!(sum.blocks > 0 && sum.runs > 0, "{group:?} compiled nothing");
+        // The fast TLB served loads and stores, under translation too.
+        if matches!(group, Group::Memory | Group::Privileged) {
+            assert!(sum.inline > 0, "{group:?}: nothing inline");
+        }
+        total += sum;
+    }
+    eprintln!("total: {total:?}");
+    assert!(total.blocks >= 20_000, "{total:?}");
+}
+
+#[test]
+fn a_store_into_code_and_fence_i_run_the_new_code() {
+    // x5 = the address of the instruction at 6, x6 its new bits.
+    let code = |jit: bool| {
+        let mut cpu = hart(
+            &[
+                insn(Addi, 10, 0, 0, 0),
+                insn(Jal, 1, 0, 0, 20),
+                insn(Sw, 0, 5, 6, 0),
+                FENCE_I,
+                insn(Jal, 1, 0, 0, 8),
+                ECALL,
+                insn(Addi, 10, 10, 0, 1),
+                insn(Jalr, 0, 1, 0, 0),
+            ],
+            jit,
+        );
+        cpu.state.x[5] = BASE + 24;
+        cpu.state.x[6] = u64::from(insn(Addi, 10, 10, 0, 16));
+        assert_eq!(
+            cpu.run(1000),
+            Exit::Trap(Trap::new(Exception::MachineCall, 0))
+        );
+        cpu
+    };
+    let (interpreted, compiled) = (code(false), code(true));
+    assert_eq!(interpreted.state.x[10], 17);
+    assert_eq!(compiled.state, interpreted.state);
+    assert!(compiled.jit_counts().compiled > 0);
+}
+
+#[test]
+fn time_is_a_helper_and_its_refusal_traps() {
+    let words = [
+        csr_read(10, 0xc01),
+        insn(Addi, 12, 0, 0, 3),
+        csr_read(11, 0xc01),
+        ECALL,
+    ];
+    for jit in [false, true] {
+        let mut cpu = hart(&words, jit);
+        cpu.lines.set_time(1234);
+        assert_eq!(
+            cpu.run(100),
+            Exit::Trap(Trap::new(Exception::MachineCall, 0))
+        );
+        assert_eq!((cpu.state.x[10], cpu.state.x[11]), (1234, 1234));
+        assert_eq!(cpu.state.instret, 3);
+        // One block to the `ecall`: the reads do not end it (G7c).
+        assert_eq!(cpu.translations, 1, "jit {jit}");
+
+        // S-mode, PMP open, `mcounteren.TM` clear: the read is illegal.
+        let supervisor = |cpu: &mut Cpu<FlatMemory>| {
+            cpu.state.privilege = Privilege::Supervisor;
+            cpu.state.csr.pmpcfg[0] = 3 << 3 | 7;
+            cpu.state.csr.pmpaddr[0] = u64::MAX >> 10;
+        };
+        let mut cpu = hart(&words, jit);
+        supervisor(&mut cpu);
+        assert_eq!(cpu.run(100), Exit::Trap(Trap::illegal(words[0])));
+        // With TM set it reads.
+        let mut cpu = hart(&words, jit);
+        supervisor(&mut cpu);
+        cpu.state.csr.mcounteren = 2;
+        cpu.lines.set_time(99);
+        assert_eq!(
+            cpu.run(100),
+            Exit::Trap(Trap::new(Exception::SupervisorCall, 0))
+        );
+        assert_eq!(cpu.state.x[11], 99);
+    }
+}
+
+#[test]
+fn time_reads_the_clock_that_the_machine_gave() {
+    // The clock of `set_clock` (card C6) counts its reads: the two reads of
+    // one block see two values, in the interpreter and in compiled code.
+    let words = [csr_read(10, 0xc01), csr_read(11, 0xc01), ECALL];
+    for jit in [false, true] {
+        let mut cpu = hart(&words, jit);
+        cpu.lines.set_time(7);
+        let ticks = AtomicU64::new(500);
+        let clock = move || ticks.fetch_add(1, Ordering::SeqCst);
+        assert!(cpu.lines.set_clock(clock));
+        assert_eq!(
+            cpu.run(100),
+            Exit::Trap(Trap::new(Exception::MachineCall, 0))
+        );
+        assert_eq!((cpu.state.x[10], cpu.state.x[11]), (500, 501), "jit {jit}");
+        assert_eq!(cpu.translations, 1, "jit {jit}");
+        if jit {
+            assert!(cpu.jit_counts().compiled > 0);
+        }
+    }
+}
+
+#[test]
+fn a_loop_runs_chained_and_stops_at_its_budget() {
+    // x10 counts to 1000 in a loop of two blocks: a store and a branch back.
+    let words = [
+        insn(Addi, 10, 10, 0, 1),
+        insn(Sd, 0, 5, 10, 0),
+        insn(Blt, 0, 10, 11, -8),
+        ECALL,
+    ];
+    let run = |jit: bool, budget: u64| {
+        let mut cpu = hart(&words, jit);
+        cpu.state.x[5] = BASE + 0x2000;
+        cpu.state.x[11] = 1000;
+        let exit = cpu.run(budget);
+        (cpu, exit)
+    };
+    // An exact budget inside the loop, which ends inside a block.
+    let (interpreted, exit) = run(false, 1501);
+    let (mut compiled, jit_exit) = run(true, 1501);
+    assert_eq!((exit, jit_exit), (Exit::Budget, Exit::Budget));
+    assert_eq!(compiled.state, interpreted.state);
+    let counts = compiled.jit_counts();
+    assert!(counts.chained > 400, "{counts:?}");
+    // The rest of it.
+    assert_eq!(
+        compiled.run(10_000),
+        Exit::Trap(Trap::new(Exception::MachineCall, 0))
+    );
+    assert_eq!(compiled.state.x[10], 1000);
+    assert_eq!(compiled.state.instret, 3000);
+    let mut bytes = [0u8; 8];
+    compiled.memory.read(BASE + 0x2000, &mut bytes).unwrap();
+    assert_eq!(u64::from_le_bytes(bytes), 1000);
+}
+
+#[test]
+fn the_replay_check_holds_on_every_group_and_on_the_programs_above() {
+    for (group, count) in [
+        (Group::Integer, 120),
+        (Group::Memory, 80),
+        (Group::Fp, 120),
+        (Group::Privileged, 60),
+    ] {
+        for seed in 0..20 {
+            differential_with(group, 0xc8_1000 + seed, count, count as u64 * 6, true)
+                .unwrap_or_else(|error| panic!("{error}"));
+        }
+    }
+    // A loop and a store into code, every block replayed twice.
+    let words = [
+        insn(Addi, 10, 10, 0, 1),
+        insn(Sd, 0, 5, 10, 0),
+        insn(Blt, 0, 10, 11, -8),
+        ECALL,
+    ];
+    let mut cpu = hart(&words, true);
+    cpu.set_jit_check(true);
+    cpu.state.x[5] = BASE + 0x2000;
+    cpu.state.x[11] = 100;
+    assert_eq!(
+        cpu.run(10_000),
+        Exit::Trap(Trap::new(Exception::MachineCall, 0))
+    );
+    assert_eq!(cpu.state.x[10], 100);
+    assert!(cpu.jit_counts().checked >= 2, "{:?}", cpu.jit_counts());
+}
+
+/// The loop of `the_replay_check_holds...` on a hart with an `add` that
+/// subtracts in every compiled block.
+fn defective(check: bool) -> Cpu<FlatMemory> {
+    let words = [
+        insn(Addi, 10, 10, 0, 1),
+        insn(Add, 12, 12, 10, 0),
+        insn(Blt, 0, 10, 11, -8),
+        ECALL,
+    ];
+    let mut cpu = hart(&words, true);
+    cpu.seed_jit_defect(JitDefect::AddSubtracts);
+    cpu.set_jit_check(check);
+    cpu.state.x[11] = 100;
+    cpu.run(10_000);
+    cpu
+}
+
+#[test]
+fn the_differential_catches_a_defect_of_the_jit() {
+    let compiled = defective(false);
+    let mut interpreted = hart(&[], false);
+    interpreted.memory = FlatMemory::new(BASE, compiled.memory.bytes().to_vec());
+    interpreted.state.x[11] = 100;
+    interpreted.run(10_000);
+    assert_eq!(interpreted.state.x[12], 5050);
+    assert_ne!(compiled.state, interpreted.state);
+}
+
+#[test]
+#[should_panic(expected = "the replay check of the compiled block")]
+fn the_replay_check_catches_a_defect_of_the_jit() {
+    defective(true);
+}
+
+#[test]
+fn a_miss_of_the_jump_cache_is_served_from_the_block_store() {
+    // A call and a return in a loop whose `sfence.vma` empties the jump
+    // cache at every iteration: the return misses it, and the thunk finds
+    // the compiled block after the call.
+    const SFENCE_VMA: u32 = 0x1200_0073;
+    let words = [
+        insn(Addi, 10, 10, 0, 1),
+        insn(Jal, 1, 0, 0, 20),
+        insn(Addi, 13, 13, 0, 1),
+        SFENCE_VMA,
+        insn(Blt, 0, 10, 11, -16),
+        ECALL,
+        insn(Addi, 12, 12, 0, 2),
+        insn(Jalr, 0, 1, 0, 0),
+    ];
+    let run = |jit: bool| {
+        let mut cpu = hart(&words, jit);
+        cpu.state.x[11] = 200;
+        assert_eq!(
+            cpu.run(100_000),
+            Exit::Trap(Trap::new(Exception::MachineCall, 0))
+        );
+        cpu
+    };
+    let (interpreted, compiled) = (run(false), run(true));
+    assert_eq!((compiled.state.x[12], compiled.state.x[13]), (400, 200));
+    assert_eq!(compiled.state, interpreted.state);
+    let counts = compiled.jit_counts();
+    assert!(counts.served >= 190, "{counts:?}");
+}
+
+#[test]
+fn the_fast_tlb_follows_a_new_mapping_after_sfence_vma() {
+    // S-mode under Sv39: the code in an identity gigapage, and the page at
+    // 0x4000_0000 mapped to `first`, then to `second` by a store into its
+    // PTE and `sfence.vma`. The loads of the page are inline over the fast
+    // TLB, which must not keep the first mapping.
+    const SFENCE_VMA: u32 = 0x1200_0073;
+    const ROOT: u64 = BASE + 0x1_0000;
+    const L1: u64 = BASE + 0x1_1000;
+    const L0: u64 = BASE + 0x1_2000;
+    const FIRST: u64 = BASE + 0x2_0000;
+    const SECOND: u64 = BASE + 0x2_1000;
+    const LEAF: u64 = 0xc7; // V R W A D
+    let words = [
+        insn(Ld, 10, 5, 0, 0),
+        insn(Ld, 10, 5, 0, 0),
+        insn(Sd, 0, 6, 7, 0),
+        SFENCE_VMA,
+        insn(Ld, 11, 5, 0, 0),
+        ECALL,
+    ];
+    let run = |jit: bool| {
+        let mut data = vec![0u8; 0x40_0000];
+        for (at, word) in words.iter().enumerate() {
+            data[at * 4..at * 4 + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        let mut put = |address: u64, value: u64| {
+            let at = (address - BASE) as usize;
+            data[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        };
+        put(ROOT + 2 * 8, (BASE >> 12) << 10 | LEAF | 0x8); // X
+        put(ROOT + 8, (L1 >> 12) << 10 | 1);
+        put(L1, (L0 >> 12) << 10 | 1);
+        put(L0, (FIRST >> 12) << 10 | LEAF);
+        put(FIRST, 0x1111);
+        put(SECOND, 0x2222);
+        let mut cpu = Cpu::new(FlatMemory::new(BASE, data));
+        cpu.set_jit(jit);
+        cpu.trap_exits = true;
+        cpu.state.pc = BASE;
+        cpu.state.privilege = Privilege::Supervisor;
+        cpu.state.csr.pmpcfg[0] = 3 << 3 | 7;
+        cpu.state.csr.pmpaddr[0] = u64::MAX >> 10;
+        cpu.state.csr.satp = 8 << 60 | ROOT >> 12;
+        cpu.state.x[5] = 0x4000_0000;
+        cpu.state.x[6] = L0;
+        cpu.state.x[7] = (SECOND >> 12) << 10 | LEAF;
+        assert_eq!(
+            cpu.run(100),
+            Exit::Trap(Trap::new(Exception::SupervisorCall, 0))
+        );
+        cpu
+    };
+    let (interpreted, compiled) = (run(false), run(true));
+    assert_eq!(
+        (interpreted.state.x[10], interpreted.state.x[11]),
+        (0x1111, 0x2222)
+    );
+    assert_eq!(compiled.state, interpreted.state);
+    assert!(
+        compiled.jit_counts().inline > 0,
+        "{:?}",
+        compiled.jit_counts()
+    );
+}

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use vmlab_hv_lockstep::Memory;
 use vmlab_hv_tcg::lockstep::LockstepCpu;
 use vmlab_hv_tcg_rv64::oracle::stream::{self, Group};
-use vmlab_hv_tcg_rv64::oracle::{Compared, lockstep_stream};
+use vmlab_hv_tcg_rv64::oracle::{Compared, lockstep_stream_with};
 
 #[test]
 fn integer_streams_agree_with_the_interpreted_sail_model() {
@@ -16,10 +16,11 @@ fn integer_streams_agree_with_the_interpreted_sail_model() {
     );
     let mut forms: BTreeMap<String, u64> = BTreeMap::new();
     let mut steps = 0;
-    for seed in 0..4u64 {
+    // O2: the same streams on the interpreter and on the JIT forms.
+    for (seed, jit) in (0..4u64).flat_map(|seed| [(seed, false), (seed, true)]) {
         let stream = stream::stream(Group::Integer, 0xc1_0000 + seed, 120);
-        let executed = lockstep_stream(&mut model, &stream)
-            .unwrap_or_else(|error| panic!("seed {:#x}: {error}", 0xc1_0000 + seed));
+        let executed = lockstep_stream_with(&mut model, &stream, jit)
+            .unwrap_or_else(|error| panic!("seed {:#x}, jit {jit}: {error}", 0xc1_0000 + seed));
         steps += executed.steps;
         for (form, count) in executed.forms {
             *forms.entry(form).or_insert(0) += count;
@@ -36,10 +37,11 @@ fn memory_streams_agree_with_the_interpreted_sail_model() {
     );
     let mut forms: BTreeMap<String, u64> = BTreeMap::new();
     let mut steps = 0;
-    for seed in 0..4u64 {
+    // O2: the same streams on the interpreter and on the JIT forms.
+    for (seed, jit) in (0..4u64).flat_map(|seed| [(seed, false), (seed, true)]) {
         let stream = stream::stream(Group::MemoryExact, 0xc2_0000 + seed, 60);
-        let executed = lockstep_stream(&mut model, &stream)
-            .unwrap_or_else(|error| panic!("seed {:#x}: {error}", 0xc2_0000 + seed));
+        let executed = lockstep_stream_with(&mut model, &stream, jit)
+            .unwrap_or_else(|error| panic!("seed {:#x}, jit {jit}: {error}", 0xc2_0000 + seed));
         steps += executed.steps;
         for (form, count) in executed.forms {
             *forms.entry(form).or_insert(0) += count;
@@ -59,10 +61,11 @@ fn fp_streams_agree_with_the_interpreted_sail_model() {
     );
     let mut forms: BTreeMap<String, u64> = BTreeMap::new();
     let mut steps = 0;
-    for seed in 0..4u64 {
+    // O2: the same streams on the interpreter and on the JIT forms.
+    for (seed, jit) in (0..4u64).flat_map(|seed| [(seed, false), (seed, true)]) {
         let stream = stream::stream(Group::Fp, 0xc3_0000 + seed, 120);
-        let executed = lockstep_stream(&mut model, &stream)
-            .unwrap_or_else(|error| panic!("seed {:#x}: {error}", 0xc3_0000 + seed));
+        let executed = lockstep_stream_with(&mut model, &stream, jit)
+            .unwrap_or_else(|error| panic!("seed {:#x}, jit {jit}: {error}", 0xc3_0000 + seed));
         steps += executed.steps;
         for (form, count) in executed.forms {
             *forms.entry(form).or_insert(0) += count;

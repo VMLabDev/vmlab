@@ -260,8 +260,17 @@ pub fn parse(text: &str) -> Result<Vec<Case>, String> {
 
 /// Run `case` on this core: `Err` with the differences when it does not end
 /// in the state that the Sail model ended in.
+///
+/// Twice: on the interpreter of the block form and on the JIT forms (O2:
+/// O1 with the JIT on).
 pub fn replay(case: &Case) -> Result<(), String> {
-    let mut cpu = Rv64::new(case.memory.clone());
+    replay_with(case, false).map_err(|e| format!("interpreter: {e}"))?;
+    replay_with(case, true).map_err(|e| format!("jit: {e}"))
+}
+
+/// Run `case` on this core with the JIT forms on or off.
+pub fn replay_with(case: &Case, jit: bool) -> Result<(), String> {
+    let mut cpu = Rv64::new(case.memory.clone()).with_jit(jit);
     cpu.reset(&case.start, &case.memory).map_err(|e| e.0)?;
     let mut writes = Vec::new();
     for step in 0..case.steps {
