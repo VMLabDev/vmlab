@@ -82,14 +82,26 @@ fn pattern(offset: u64, bytes: u32) -> u64 {
     })
 }
 
+/// The fixed bits of `record` with `bits`, which `vmlab-v8.5` decodes as
+/// that record.
+fn fixed(record: Record, bits: u32) -> u32 {
+    let word = record.info().value | bits;
+    assert_eq!(
+        decode_for(word, V8_5.features).map(|decoded| decoded.record),
+        Some(record),
+        "{word:08x}"
+    );
+    word
+}
+
 /// `LDLAR`, `STLLR`: the ten should-be-one bits are ones.
 fn lor(record: Record, rt: u32, rn: u32) -> u32 {
-    word(record, &[]) | 0x001f_7c00 | rn << 5 | rt
+    fixed(record, 0x001f_7c00 | rn << 5 | rt)
 }
 
 /// `LDAPR`: the bits 20 to 16 are ones.
 fn ldapr(record: Record, rt: u32, rn: u32) -> u32 {
-    word(record, &[]) | 0x001f_0000 | rn << 5 | rt
+    fixed(record, 0x001f_0000 | rn << 5 | rt)
 }
 
 fn unscaled(record: Record, rt: u32, rn: u32, offset: i32) -> u32 {
@@ -294,7 +306,7 @@ fn dit_and_ssbs_are_bits_of_pstate_that_both_msr_forms_write() {
                 // EL0 with SP_EL0: both are open to it.
                 assert!(cpu.state.set_cpsr(0));
             }
-            assert_eq!(run(&mut cpu), None, "{runner:?} {el0}");
+            assert_eq!(run(&mut cpu), None, "{runner:?} {el0} {:x?}", cpu.taken);
             assert_eq!(
                 (cpu.state.x(0), cpu.state.x(1), cpu.state.x(3)),
                 (1 << 24, 1 << 12, 0)
