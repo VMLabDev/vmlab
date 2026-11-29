@@ -912,16 +912,16 @@ generator driven between runs on both sides) and then again over a
 `cargo run --release -p vmlab-hv-tcg-rv64 --example rv64_differential
 1000000` on helios, seeds from 210567168:
 
-| Group | Streams | Blocks compiled | Runs | Steps |
-|---|---|---|---|---|
-| Integer (120 instructions) | 3,882 | 250,010 | 277,209 | 3,012,432 |
-| Memory (80) | 1,833 | 250,071 | 255,570 | 889,005 |
-| FP (120) | 3,535 | 250,006 | 274,751 | 2,743,160 |
-| Privileged (60 items, platform only) | 1,196 | 250,051 | 250,051 | 464,048 |
-| Total | 10,446 | 1,000,138 | 1,057,581 | 7,108,645 |
+| Group | Streams | Blocks compiled | Runs | Steps | Inline accesses |
+|---|---|---|---|---|---|
+| Integer (120 instructions) | 3,882 | 250,010 | 277,209 | 3,012,432 | 0 |
+| Memory (80) | 1,833 | 250,071 | 255,570 | 889,005 | 36,143 |
+| FP (120) | 3,535 | 250,006 | 274,751 | 2,743,160 | 34,173 |
+| Privileged (60 items, platform and flat) | 582 | 250,393 | 250,393 | 451,632 | 16,168 |
+| Total | 9,832 | 1,000,480 | 1,057,923 | 7,096,229 | 86,484 |
 
-No difference, 7.8 s. (This run was before the privileged streams ran a
-second time over a `FlatMemory`; `tests/jit.rs` runs both.) In `just
+No difference, 7.8 s, at commit `d33786cd`. The integer streams make no
+loads or stores. In `just
 ci::check`, `the_block_differential_holds_for_every_group` runs 1,040
 streams, 104,877 compiled blocks, 9,981 of their accesses inline (1,069
 under translation).
