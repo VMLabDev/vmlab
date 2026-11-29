@@ -73,6 +73,7 @@ pub fn align_page(value: u64) -> u64 {
 }
 
 /// The mapped region: the BAR in the guest, any page-aligned memory in a test.
+#[derive(Debug)]
 pub struct Memory {
     base: *mut u8,
     size: u64,
@@ -385,6 +386,7 @@ pub enum Published {
 
 /// The slot table of one helper. It owns the table and the heap from its start
 /// to its stop (L6, "A new helper").
+#[derive(Debug)]
 pub struct Writer {
     memory: Memory,
     layout: Layout,
