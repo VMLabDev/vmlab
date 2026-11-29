@@ -235,3 +235,35 @@ fn the_differential_catches_a_defect_of_the_jit() {
 fn the_replay_check_catches_a_defect_of_the_jit() {
     defective(true);
 }
+
+#[test]
+fn a_miss_of_the_jump_cache_is_served_from_the_block_store() {
+    // A call and a return in a loop whose `sfence.vma` empties the jump
+    // cache at every iteration: the return misses it, and the thunk finds
+    // the compiled block after the call.
+    const SFENCE_VMA: u32 = 0x1200_0073;
+    let words = [
+        insn(Addi, 10, 10, 0, 1),
+        insn(Jal, 1, 0, 0, 20),
+        insn(Addi, 13, 13, 0, 1),
+        SFENCE_VMA,
+        insn(Blt, 0, 10, 11, -16),
+        ECALL,
+        insn(Addi, 12, 12, 0, 2),
+        insn(Jalr, 0, 1, 0, 0),
+    ];
+    let run = |jit: bool| {
+        let mut cpu = hart(&words, jit);
+        cpu.state.x[11] = 200;
+        assert_eq!(
+            cpu.run(100_000),
+            Exit::Trap(Trap::new(Exception::MachineCall, 0))
+        );
+        cpu
+    };
+    let (interpreted, compiled) = (run(false), run(true));
+    assert_eq!((compiled.state.x[12], compiled.state.x[13]), (400, 200));
+    assert_eq!(compiled.state, interpreted.state);
+    let counts = compiled.jit_counts();
+    assert!(counts.served >= 190, "{counts:?}");
+}

@@ -69,7 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
          \"exit_code\": {}, \"stop\": \"{}\", \"pc\": {pc}, \"translations\": {}, \
          \"jit\": {}, \"jit_compiled\": {}, \"jit_refused\": {}, \"jit_runs\": {}, \
          \"jit_chained\": {}, \"jit_hits\": {}, \"jit_served\": {}, \"jit_leaves\": {}, \
-         \"tlb_accesses\": {}, \"tlb_misses\": {}, \"jit_kicks\": {}}}",
+         \"tlb_accesses\": {}, \"tlb_misses\": {}, \"jit_kicks\": {}, \"jit_checked\": {}}}",
         instructions as f64 / seconds / 1e6,
         tohost >> 1,
         if exit == Exit::Budget {
@@ -89,6 +89,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         jit.inline + jit.misses,
         jit.misses,
         jit.kicks,
+        jit.checked,
     );
     Ok(())
 }
