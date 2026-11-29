@@ -300,6 +300,13 @@ fn bne(rs1: u32, rs2: u32, offset: i32) -> u32 {
 
 const MRET: u32 = 0x3020_0073;
 
+/// `mtimecmp` of hart 0 in the leader's CLINT.
+pub const CLINT_MTIMECMP: u64 = 0x0200_4000;
+
+/// The counter-enable bits of the counters that the leader's hart has:
+/// `cycle`, `time`, `instret` and the counters 3 to 18.
+const QEMU_COUNTERS: u64 = (1 << (QEMU_LAST_COUNTER + 1)) - 1;
+
 /// The last hardware counter of the leader's hart.
 const QEMU_LAST_COUNTER: u16 = 18;
 
@@ -354,8 +361,15 @@ fn csr_values(start: &Start) -> Vec<(u16, u64)> {
 }
 
 /// The flash image of the leader for the window `start`: the prelude, its
-/// data, and the bytes `low` that go back to RAM at `low_at`.
-pub fn prelude(start: &Start, low: &[u8], low_at: u64) -> Result<Vec<u8>, String> {
+/// data, and the bytes `low` that go back to RAM at `low_at`. With
+/// `mtimecmp`, the prelude writes all ones there: the leader's CLINT timer
+/// of hart 0 ([`CLINT_MTIMECMP`]), which would interrupt at the `mret`.
+pub fn prelude(
+    start: &Start,
+    low: &[u8],
+    low_at: u64,
+    mtimecmp: Option<u64>,
+) -> Result<Vec<u8>, String> {
     if low.len() as u64 > LOW_MAX || !low.len().is_multiple_of(8) || low.is_empty() {
         return Err("the RAM that the prelude puts back is 8 to 2 MiB, whole words".into());
     }
@@ -400,6 +414,15 @@ pub fn prelude(start: &Start, low: &[u8], low_at: u64) -> Result<Vec<u8>, String
         addi(T2, T2, -1),
         bne(T2, 0, -20),
     ]);
+    // The leader's CLINT timer off: `mtimecmp` of hart 0 at its most, so
+    // that no machine timer interrupt waits at the `mret`.
+    if let Some(mtimecmp) = mtimecmp {
+        code.extend([
+            lui(T0, (mtimecmp >> 12) as u32),
+            addi(T1, 0, -1),
+            sd(T1, T0, (mtimecmp & 0xfff) as i32),
+        ]);
+    }
     for (index, (csr, _)) in writes.iter().enumerate() {
         code.extend([ld(T0, T6, at(csr_at + index)), csrw(*csr, T0)]);
     }
@@ -712,6 +735,8 @@ pub fn follow<R: std::io::Read>(
         };
         if !started {
             match record {
+                // The leader's own devices: nothing of ours to follow.
+                Record::Discontinuity { kind: 1, .. } => break End::Interrupt,
                 Record::Instruction { pc, .. } if !in_prelude(pc) => started = true,
                 _ => continue,
             }
@@ -750,7 +775,13 @@ pub fn follow<R: std::io::Read>(
         for (i, ours) in compared(state).iter().enumerate() {
             // QEMU's `priv` holds the mode in its low two bits.
             let theirs = if i == 0 { theirs[i] & 3 } else { theirs[i] };
-            if *ours != theirs {
+            // The enables of counters that QEMU's hart does not have read
+            // zero there (R3).
+            let ours = match COMPARED[i] {
+                "mcounteren" | "scounteren" => *ours & QEMU_COUNTERS,
+                _ => *ours,
+            };
+            if ours != theirs {
                 what.push(format!("{} ours {ours:#x} theirs {theirs:#x}", COMPARED[i]));
             }
         }
@@ -861,7 +892,7 @@ mod tests {
         // MiB holds all of it.
         let low_at = FLASH + (16 << 20);
         let low = vec![0xabu8; 4096];
-        let image = prelude(&start, &low, low_at).unwrap();
+        let image = prelude(&start, &low, low_at, None).unwrap();
         let mut flash = vec![0u8; 32 << 20];
         flash[..image.len()].copy_from_slice(&image);
         let mut cpu = Cpu::new(FlatMemory::new(FLASH, flash));

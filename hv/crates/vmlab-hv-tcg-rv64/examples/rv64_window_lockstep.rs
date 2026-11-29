@@ -97,7 +97,7 @@ fn run(args: &Args, number: u32) -> Result<(String, bool), String> {
     // puts our bytes back.
     let low_at = RAM_BASE + ram_size - window::LOW_MAX;
     let low = &ram[(low_at - RAM_BASE) as usize..];
-    let mut flash = window::prelude(&start, low, low_at)?;
+    let mut flash = window::prelude(&start, low, low_at, Some(window::CLINT_MTIMECMP))?;
     flash.resize(FLASH_SIZE, 0);
     let flash_path = args.dir.join("flash.fd");
     std::fs::write(&flash_path, &flash).map_err(|e| e.to_string())?;
