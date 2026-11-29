@@ -19,7 +19,7 @@ use vmlab_hv_proto::machine::{
     Accel, AppleSmc, Arch, Audio, AudioDevice, Boot, ComPort, CpuPolicy, Disk, DiskBus, DiskFormat,
     Display, DisplayDevice, FirmwareKind, FsShare, FwCfgFile, FwCfgSource, GpuMode, HyperV,
     Machine, MsrPolicy, Nic, NicAttachment, NicModel, PciAddress, PitTicks, SerialPort,
-    SerialTransport, Tpm, VfioDevice, VirtualDisplay,
+    SerialTransport, Tpm, VfioDevice, VirtualDisplay, WindowDisplay,
 };
 
 use crate::config::model::GpuMode as VmGpuMode;
@@ -31,6 +31,10 @@ use crate::qemu::{NicBackend, ResolvedContainer, ResolvedVm, VmPaths};
 /// vmlab-hv's name for the macos profile's CPU: `Skylake-Client-v4` with
 /// that profile's edits (-hle, -rtm, vendor, kvm), from the captured CPUID.
 const MACOS_HV_CPU_MODEL: &str = "Skylake-Client-v4";
+
+/// The window slots of a VM's window device (apps console U1): 15 windows
+/// of 1920x1080 fit the default 256MiB.
+pub(crate) const WINDOW_DEVICE_SLOTS: u32 = 32;
 
 /// The disk whose snapshot carries RAM and device state: the scratch disk,
 /// the container's only writable one, as under QEMU.
@@ -721,6 +725,28 @@ pub(crate) fn vm(
         }
         Ok(VirtualDisplay { pci: slots.next(), memory_bytes })
     }).transpose()?;
+    // The window device of the apps console: a second device of the same
+    // model, version 2, in the slot after everything else, so a VM that
+    // gains it keeps every other device where it was. It has nothing to do
+    // with a GPU, so any `gpu {}` mode, or none, may sit beside it (L1).
+    let window_display = resolved
+        .window_device
+        .map(|memory_bytes| {
+            if pc {
+                bail!("vm \"{name}\": window_device = true needs vmlab-hv's q35 machine");
+            }
+            if !WindowDisplay::valid_memory_bytes(memory_bytes, WINDOW_DEVICE_SLOTS) {
+                bail!(
+                    "vm \"{name}\": invalid window_device_memory; use a power of two of at least 64MiB"
+                );
+            }
+            Ok(WindowDisplay {
+                pci: slots.next(),
+                memory_bytes,
+                slots: WINDOW_DEVICE_SLOTS,
+            })
+        })
+        .transpose()?;
     if slots.0 >= 0x1b {
         bail!("vm \"{name}\": more PCI devices than q35's bus 0 has slots for under vmlab-hv");
     }
@@ -742,8 +768,7 @@ pub(crate) fn vm(
     };
     Ok(MachineDescription {
         virtual_display,
-        // The window device of the apps console has no lab setting yet (AC4).
-        window_display: None,
+        window_display,
         fw_cfg,
         // A guest reset happens in place, as under QEMU: the process, its
         // sockets and every connection to them stay (PRD §22).
@@ -1032,6 +1057,9 @@ fn virt(
         node_name: audio_node_name(lab, name),
         node_description: format!("vmlab {lab}/{name}"),
     });
+    if resolved.window_device.is_some() {
+        bail!("vm \"{name}\": window_device = true is for Windows guests on q35, not `virt`");
+    }
     if slots.0 > 32 {
         bail!("vm \"{name}\": more PCI devices than `virt`'s bus 0 has slots for under vmlab-hv");
     }
@@ -2611,6 +2639,122 @@ mod tests {
                 serde_json::from_value(serde_json::to_value(&description).unwrap()).unwrap();
             assert_eq!(back, description);
         }
+    }
+
+    /// The window device (apps console AC4): off by default; on, a
+    /// version-2 device of 32 slots in the slot after every other device,
+    /// so the rest keep their addresses, beside the monitor device, a
+    /// virgl or Venus display, or no `gpu {}` at all.
+    #[test]
+    fn the_window_device_is_opt_in_last_and_beside_any_gpu_mode() {
+        let base = r#"profile = "windows-10" firmware = "seabios""#;
+        let without = vm(
+            "l",
+            &declared(base, None),
+            &vm_paths(),
+            QemuAccel::Kvm,
+            &roms(),
+        )
+        .unwrap();
+        assert_eq!(without.window_display, None);
+        let with = vm(
+            "l",
+            &declared(&format!("{base} window_device = true"), None),
+            &vm_paths(),
+            QemuAccel::Kvm,
+            &roms(),
+        )
+        .unwrap();
+        let windows = with.window_display.clone().unwrap();
+        assert_eq!(
+            (windows.memory_bytes, windows.slots),
+            (256 << 20, WINDOW_DEVICE_SLOTS)
+        );
+        // Every other device stays where it was.
+        let mut same = with.clone();
+        same.window_display = None;
+        assert_eq!(same, without);
+        let mut taken = vec![with.display.as_ref().unwrap().pci];
+        taken.extend(with.tablet);
+        taken.extend(with.disks.iter().filter_map(|d| d.pci));
+        taken.extend(with.nics.iter().filter_map(|n| n.pci));
+        taken.extend(with.console_pci);
+        assert!(!taken.contains(&windows.pci), "{windows:?} {taken:?}");
+        let back: MachineDescription =
+            serde_json::from_value(serde_json::to_value(&with).unwrap()).unwrap();
+        assert_eq!(back, with);
+
+        let sized = vm(
+            "l",
+            &declared(
+                &format!("{base} window_device = true window_device_memory = 1GiB"),
+                None,
+            ),
+            &vm_paths(),
+            QemuAccel::Kvm,
+            &roms(),
+        )
+        .unwrap();
+        assert_eq!(sized.window_display.unwrap().memory_bytes, 1 << 30);
+
+        // Beside the monitor device on a passed-through GPU: two devices of
+        // the same model, each in its own slot.
+        let paths = VmPaths {
+            gpu_passthrough: Some("0000:05:00.0".into()),
+            ..vm_paths()
+        };
+        let both = vm(
+            "l",
+            &declared(
+                &format!(
+                    r#"{base} window_device = true gpu {{ mode = "passthrough" virtual_display = true }}"#
+                ),
+                None,
+            ),
+            &paths,
+            QemuAccel::Kvm,
+            &roms(),
+        )
+        .unwrap();
+        let monitor = both.virtual_display.as_ref().unwrap();
+        let windows = both.window_display.as_ref().unwrap();
+        assert_ne!(monitor.pci, windows.pci);
+        assert_ne!(windows.pci, both.vfio[0].pci);
+
+        // Beside virgl and Venus: the accelerated display and the window
+        // device in one description.
+        for mode in ["virgl", "vulkan"] {
+            let paths = VmPaths {
+                gpu_render_node: Some("/dev/dri/renderD128".into()),
+                ..vm_paths()
+            };
+            let d = vm(
+                "l",
+                &declared(
+                    &format!(r#"{base} window_device = true gpu {{ mode = "{mode}" }}"#),
+                    None,
+                ),
+                &paths,
+                QemuAccel::Kvm,
+                &roms(),
+            )
+            .unwrap();
+            let display = d.display.as_ref().unwrap();
+            assert!(display.gpu.is_some(), "{mode}");
+            assert_ne!(d.window_display.as_ref().unwrap().pci, display.pci);
+        }
+    }
+
+    /// A pc machine has no window device: vmlab-hv's is q35's.
+    #[test]
+    fn the_window_device_is_refused_on_pc() {
+        let mut r = declared(
+            r#"profile = "windows-10" firmware = "seabios" window_device = true"#,
+            None,
+        );
+        r.machine = "pc".into();
+        let err = vm("l", &r, &vm_paths(), QemuAccel::Kvm, &roms()).unwrap_err();
+        assert!(err.to_string().contains("q35"), "{err}");
     }
 
     /// `usb = true`: the tablet's xHCI is also `usbx`, the controller host
