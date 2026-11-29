@@ -173,7 +173,7 @@ impl<'a> Comparison<'a> {
             self.mismatches.len(),
             self.mismatches
                 .iter()
-                .take(2000)
+                .take(60)
                 .cloned()
                 .collect::<Vec<_>>()
                 .join("\n")

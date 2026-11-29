@@ -862,7 +862,7 @@ fn sdhost_reads_the_card_of_the_pi_3b_through_a_dma_channel() {
         .store(b1::DMA + 0x404, bus | block)
         .store(b1::DMA + 0x400, 1)
         .load(5, b1::DMA + 0x400)
-        .expect(5, 0b110)
+        .expect(5, 0b1_0110)
         .load(5, 0x11_0000)
         .expect(5, 0x1234_5678)
         .load(5, sd + EDM)

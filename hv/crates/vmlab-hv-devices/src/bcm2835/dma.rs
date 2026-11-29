@@ -63,6 +63,8 @@ pub const BCM2835_CHANNELS: usize = 15;
 const CS_ACTIVE: u32 = 1 << 0;
 const CS_END: u32 = 1 << 1;
 const CS_INT: u32 = 1 << 2;
+/// Set when a chain ends, until the channel is started again or reset.
+const CS_PAUSED: u32 = 1 << 4;
 const CS_ERROR: u32 = 1 << 8;
 const CS_ABORT: u32 = 1 << 30;
 const CS_RESET: u32 = 1 << 31;
@@ -82,6 +84,8 @@ const TI_PERMAP_SHIFT: u32 = 16;
 
 const INT_STATUS: u64 = 0xfe0;
 const ENABLE: u64 = 0xff0;
+/// `ENABLE` at reset: every channel, as QEMU's `raspi3b` reads it.
+const ENABLE_RESET: u32 = 0xffff;
 /// The largest chain that one start runs: a loop of control blocks ends.
 const MAX_BLOCKS: usize = 4096;
 /// The largest piece of a transfer that is copied at once.
@@ -124,7 +128,8 @@ struct Channel {
 
 /// How a control block's transfer ended.
 enum Outcome {
-    Done,
+    /// The source and the destination after the transfer.
+    Done(u32, u32),
     /// An address left RAM.
     Fault,
     /// The paced peripheral asks for nothing now: the source, the
@@ -169,7 +174,7 @@ impl Dma {
             bus_mask,
             channels: vec![Channel::default(); count],
             lines: grouped,
-            enable: 0,
+            enable: ENABLE_RESET,
             upper: vec![0; ((INT_STATUS - count as u64 * 0x100) / 4) as usize],
             ports: Vec::new(),
             warned: false,
@@ -194,7 +199,7 @@ impl Dma {
             return;
         }
         for index in waiting {
-            self.run(index);
+            self.run(index, false);
         }
         self.update();
     }
@@ -252,12 +257,13 @@ impl Dma {
         }
         if ti & (TI_S_DREQ | TI_D_DREQ) != 0 {
             self.not_modelled("a transfer paced by the DREQ of a peripheral that is not here");
-            return Outcome::Done;
+            return Outcome::Done(source, destination);
         }
         let (Some(mut from), Some(mut to)) = (self.ram(source), self.ram(destination)) else {
             self.not_modelled("a transfer to or from a peripheral");
-            return Outcome::Done;
+            return Outcome::Done(source, destination);
         };
+        let (start_from, start_to) = (from, to);
         let (row, rows) = if ti & TI_TDMODE != 0 {
             (
                 (length & 0xffff) as usize,
@@ -269,7 +275,7 @@ impl Dma {
         let source_stride = i64::from(stride as u16 as i16);
         let destination_stride = i64::from((stride >> 16) as u16 as i16);
         let mut buffer = vec![0u8; row.min(PIECE)];
-        for _ in 0..rows {
+        for row_index in 0..rows {
             let mut done = 0;
             while done < row {
                 let count = (row - done).min(PIECE);
@@ -308,12 +314,19 @@ impl Dma {
             if ti & TI_D_INC != 0 {
                 to = to.wrapping_add(row as u64);
             }
-            if rows > 1 {
+            // The strides go between the rows.
+            if row_index + 1 < rows {
                 from = from.wrapping_add_signed(source_stride);
                 to = to.wrapping_add_signed(destination_stride);
             }
         }
-        Outcome::Done
+        // The address registers end where the transfer did, in the alias
+        // of the bus address they started in.
+        let end = |bus: u32, start: u64, now: u64| bus.wrapping_add(now.wrapping_sub(start) as u32);
+        Outcome::Done(
+            end(source, start_from, from),
+            end(destination, start_to, to),
+        )
     }
 
     /// A transfer between RAM and a peripheral's data register, in one
@@ -335,12 +348,12 @@ impl Dma {
             (None, Some(port)) if self.ram(source).is_some() => (None, Some(port)),
             _ => {
                 self.not_modelled("a transfer between two peripherals");
-                return Outcome::Done;
+                return Outcome::Done(source, destination);
             }
         };
         if ti & TI_TDMODE != 0 {
             self.not_modelled("a 2D transfer to or from a peripheral");
-            return Outcome::Done;
+            return Outcome::Done(source, destination);
         }
         let paced = ti & (TI_S_DREQ | TI_D_DREQ) != 0;
         let permap = (ti >> TI_PERMAP_SHIFT) & 0x1f;
@@ -349,7 +362,7 @@ impl Dma {
                 Some(port) => Some(port.port.clone()),
                 None => {
                     self.not_modelled("a DREQ of a peripheral that is not here");
-                    return Outcome::Done;
+                    return Outcome::Done(source, destination);
                 }
             }
         } else {
@@ -422,13 +435,18 @@ impl Dma {
             }
             left -= moved.min(left);
         }
-        Outcome::Done
+        Outcome::Done(source, destination)
     }
 
     /// Run the chain of control blocks of a channel, from a held block or
     /// from `CONBLK_AD`, to its end or to a block that waits for its DREQ.
-    fn run(&mut self, index: usize) {
+    /// A start with no block to run leaves the channel active and idle, as
+    /// QEMU's `raspi3b` does and Linux's `bcm2835-dma` expects (it writes
+    /// `ACTIVE` to a finished channel); `ran` says a block was in progress
+    /// before the call (an abort of a held block), so the chain ends.
+    fn run(&mut self, index: usize, ran: bool) {
         let mut blocks = 0;
+        let mut ran = ran || self.channels[index].held;
         loop {
             if !self.channels[index].held {
                 if self.channels[index].conblk == 0 || blocks == MAX_BLOCKS {
@@ -449,9 +467,21 @@ impl Dma {
             }
             self.channels[index].held = false;
             blocks += 1;
+            ran = true;
             let [ti, source, destination, length, stride, _] = self.channels[index].block;
             match self.transfer(ti, source, destination, length, stride) {
-                Outcome::Done => {}
+                Outcome::Done(source, destination) => {
+                    let channel = &mut self.channels[index];
+                    channel.block[1] = source;
+                    channel.block[2] = destination;
+                    // What is left: no byte of a row. A 2D length keeps its
+                    // count of rows, as QEMU's `raspi3b` reads it.
+                    channel.block[3] = if ti & TI_TDMODE != 0 {
+                        length & 0x3fff_0000
+                    } else {
+                        0
+                    };
+                }
                 Outcome::Fault => {
                     log::warn!(
                         "raspi dma: channel {index}: a transfer from {source:#x} to \
@@ -476,8 +506,10 @@ impl Dma {
         if blocks == MAX_BLOCKS {
             log::warn!("raspi dma: channel {index}: a chain of {MAX_BLOCKS} blocks was cut");
         }
-        let channel = &mut self.channels[index];
-        channel.cs = (channel.cs & !CS_ACTIVE) | CS_END;
+        if ran {
+            let channel = &mut self.channels[index];
+            channel.cs = (channel.cs & !CS_ACTIVE) | CS_END | CS_PAUSED;
+        }
     }
 
     fn count(&self) -> u64 {
@@ -520,7 +552,12 @@ impl Dma {
                 match offset % 0x100 {
                     0x00 => {
                         if value & CS_RESET != 0 {
-                            *channel = Channel::default();
+                            // The registers of the last block stay, as on
+                            // QEMU's `raspi3b`.
+                            *channel = Channel {
+                                block: channel.block,
+                                ..Channel::default()
+                            };
                         } else {
                             // END and INT clear when 1 is written.
                             let cleared = channel.cs & !(value & (CS_END | CS_INT));
@@ -528,13 +565,16 @@ impl Dma {
                                 | (value & CS_KEPT);
                             // ABORT ends the current block and goes on with
                             // the next.
-                            if value & CS_ABORT != 0 && channel.held {
+                            let aborted = value & CS_ABORT != 0 && channel.held;
+                            if aborted {
                                 channel.held = false;
                                 channel.conblk = channel.block[5];
                             }
                             if value & CS_ACTIVE != 0 {
-                                channel.cs |= CS_ACTIVE;
-                                self.run(index);
+                                channel.cs = (channel.cs | CS_ACTIVE) & !CS_PAUSED;
+                                self.run(index, aborted);
+                            } else if aborted {
+                                channel.cs |= CS_END | CS_PAUSED;
                             }
                         }
                     }
@@ -577,7 +617,7 @@ impl BusDevice for Dma {
 impl Resettable for Dma {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.channels.fill(Channel::default());
-        self.enable = 0;
+        self.enable = ENABLE_RESET;
         self.upper.fill(0);
         self.warned = false;
         self.update();
@@ -780,7 +820,7 @@ mod tests {
         );
         write(&mut dma, 0x104, BUS | RAM as u32);
         write(&mut dma, 0x100, CS_ACTIVE | 1 << 16);
-        assert_eq!(read(&mut dma, 0x100), CS_END | 1 << 16);
+        assert_eq!(read(&mut dma, 0x100), CS_END | CS_PAUSED | 1 << 16);
         assert_eq!(read(&mut dma, 0x108), TI_S_INC | TI_D_DREQ);
         write(&mut dma, 0x100, CS_RESET);
         assert_eq!(read(&mut dma, 0x100), 0);

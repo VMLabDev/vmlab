@@ -34,13 +34,103 @@ const RAM: usize = 4 << 20;
 const PORT: u32 = 0x7e20_2040;
 
 /// The reads where our answer is not QEMU's: the run (`*` for every run),
-/// the note of the section, the address, the first occurrence of a read of
-/// that address in the section that may differ, and why.
-const ALLOWED: &[(&str, &str, u64, usize, &str)] = &[];
+/// the note of the section (`*` for every section), the address, the first
+/// occurrence of a read of that address in the section that may differ, and
+/// why.
+const ALLOWED: &[(&str, &str, u64, usize, &str)] = &[
+    (
+        "*",
+        "*",
+        SDHOST + 0x38,
+        0,
+        "SDHCFG reads what was written, as Linux's driver expects of the \
+         hardware; QEMU's SDHOST answers no read of it (0)",
+    ),
+    ("*", "*", SDHOST + 0x0c, 0, "SDCDIV keeps what was written; QEMU reads 0"),
+    ("*", "*", SDHOST + 0x08, 0, "SDTOUT keeps what was written; QEMU reads 0"),
+    (
+        "*",
+        "ACMD41, an inquiry, then with HCS",
+        SDHOST + 0x10,
+        0,
+        "the OCR's voltage window is the spec's 2.7 to 3.6 V (bits 15 to 23); \
+         QEMU sets the reserved bits 8 to 14 too (as in RC2)",
+    ),
+    ("*", "CMD2: the CID", SDHOST + 0x10, 0, "the CID names vmlab's card"),
+    ("*", "CMD2: the CID", SDHOST + 0x14, 0, "the CID"),
+    ("*", "CMD2: the CID", SDHOST + 0x18, 0, "the CID"),
+    ("*", "CMD2: the CID", SDHOST + 0x1c, 0, "the CID"),
+    (
+        "*",
+        "CMD9: the CSD",
+        SDHOST + 0x10,
+        0,
+        "the CSD says what the card does (as in RC2)",
+    ),
+    ("*", "CMD9: the CSD", SDHOST + 0x14, 0, "the CSD"),
+    ("*", "CMD9: the CSD", SDHOST + 0x18, 0, "the CSD"),
+    ("*", "CMD9: the CSD", SDHOST + 0x1c, 0, "the CSD"),
+    (
+        "*",
+        "CMD6: switch to high speed",
+        SDHOST + 0x40,
+        0,
+        "the switch status follows the spec (as in RC2): the current \
+         function for a group asked for 15, 100 mA, group 2 offering its \
+         default only",
+    ),
+    (
+        "*",
+        "a single block read by PIO",
+        SDHOST + 0x34,
+        0,
+        "SDEDM's state machine is in READDATA while a read moves; QEMU's \
+         stays in data mode",
+    ),
+    (
+        "*",
+        "a single block write by PIO",
+        SDHOST + 0x34,
+        0,
+        "SDEDM's state machine is in WRITEDATA while a write moves; QEMU's \
+         stays in data mode",
+    ),
+];
+
+/// Bits of a register that are not compared anywhere: the address, the
+/// mask of the bits, and why.
+const MASKED: &[(u64, u32, &str)] = &[(
+    SDHOST + 0x20,
+    0x101,
+    "SDHSTS: the data flag is high while a read has words in the FIFO or a \
+     write has bytes to send, and no SDIO interrupt is raised; QEMU latches \
+     the data flag at each word until 1 is written, and sets the SDIO \
+     interrupt bit as its data interrupt",
+)];
 
 /// The steps after which an interrupt output may differ: the run, the note
 /// of the section, and why.
-const ALLOWED_LINES: &[(&str, &str, &str)] = &[];
+const ALLOWED_LINES: &[(&str, &str, &str)] = &[
+    (
+        "*",
+        "ACMD51: the SCR by PIO",
+        "SDHOST's line follows the data flag while its enable is set; QEMU \
+         raises it through the SDIO bit that it latches at each word, and \
+         keeps it high until that bit is cleared (see `MASKED`)",
+    ),
+    (
+        "*",
+        "ACMD6: four data lines",
+        "QEMU's line stays high from the SCR's latched SDIO bit",
+    ),
+    ("*", "CMD6: switch to high speed", "the data interrupt"),
+    ("*", "a single block read by PIO", "the data interrupt"),
+    (
+        "*",
+        "a single block write by PIO",
+        "the data interrupt; the block interrupt is set on both",
+    ),
+];
 
 fn replay(configuration: &str) -> usize {
     let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
@@ -129,7 +219,7 @@ fn replay(configuration: &str) -> usize {
                 *occurrence += 1;
                 let allowed = ALLOWED.iter().any(|(run, note, at, from, _)| {
                     (*run == "*" || *run == configuration)
-                        && *note == section
+                        && (*note == "*" || *note == section)
                         && *at == address
                         && index >= *from
                 });
@@ -139,10 +229,14 @@ fn replay(configuration: &str) -> usize {
                     } else {
                         number("value")
                     };
+                    let mask = MASKED
+                        .iter()
+                        .filter(|(at, _, _)| *at == address)
+                        .fold(u64::MAX, |mask, (_, bits, _)| mask & !u64::from(*bits));
                     compare.check(
                         &format!("read {address:#x}"),
-                        u64::from(value),
-                        expected,
+                        u64::from(value) & mask,
+                        expected & mask,
                     );
                 }
             }
@@ -221,7 +315,7 @@ fn every_allowed_difference_has_a_reason_and_a_recorded_step() {
     for (run, note, address, from, why) in ALLOWED {
         assert!(!why.is_empty());
         let found = sections(run).iter().any(|(text, steps)| {
-            text == note
+            (*note == "*" || text == note)
                 && steps
                     .iter()
                     .filter(|step| step["op"] == "read" && step["address"] == *address)
@@ -229,6 +323,9 @@ fn every_allowed_difference_has_a_reason_and_a_recorded_step() {
                     > *from
         });
         assert!(found, "{run} / {note} / {address:#x} / {from}");
+    }
+    for (_, _, why) in MASKED {
+        assert!(!why.is_empty());
     }
     for (run, note, why) in ALLOWED_LINES {
         assert!(!why.is_empty());
