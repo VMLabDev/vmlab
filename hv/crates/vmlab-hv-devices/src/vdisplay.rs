@@ -37,8 +37,10 @@ pub struct Region {
     epoch: AtomicU64,
     restore_sequence: AtomicU32,
     /// The last host epoch written at `0x60` of a window device. It only
-    /// grows, so the guest never sees a value again after a reset or a
-    /// restore (L6).
+    /// grows within the process, and a restore first raises it past the
+    /// snapshot's own value (which a new process restoring a snapshot does
+    /// not otherwise know), so the guest never sees a value again after a
+    /// reset or a restore (L6).
     host_epoch: AtomicU32,
 }
 
@@ -189,6 +191,12 @@ impl Region {
             WindowDisplay::TABLE_OFFSET,
             &vec![0; (slots as u64 * WindowDisplay::SLOT_SIZE) as usize],
         )
+    }
+
+    /// Raises the counter to at least `epoch`, the host epoch of a restored
+    /// header, so the next value differs from what the helper saw then.
+    fn raise_host_epoch(&self, epoch: u32) {
+        self.host_epoch.fetch_max(epoch, Ordering::AcqRel);
     }
 
     fn next_host_epoch(&self) {
@@ -601,6 +609,8 @@ impl Snapshot for Device {
             // survives, and the helper sees a host epoch it never saw (L6).
             Kind::Windows { slots } => {
                 self.region.clear_table(slots)?;
+                self.region
+                    .raise_host_epoch(self.region.load_u32(crate::vdisplay_windows::HOST_EPOCH));
                 self.region.next_host_epoch();
             }
         }

@@ -154,6 +154,10 @@ struct Fields {
 pub struct WindowReader {
     region: Arc<Region>,
     slots: u32,
+    /// The heap's bounds, from the host's own layout. The header's copies at
+    /// 0x50 and 0x58 are guest-writable and never trusted.
+    heap: u64,
+    heap_end: u64,
     epoch: u64,
     seen: Vec<Option<Seen>>,
     refused: BTreeMap<Refusal, u64>,
@@ -171,6 +175,8 @@ impl WindowReader {
         };
         Ok(Self {
             epoch: region.epoch(),
+            heap: WindowDisplay::heap_offset(slots),
+            heap_end: region.size(),
             region,
             slots,
             seen: vec![None; slots as usize],
@@ -292,8 +298,7 @@ impl WindowReader {
 
     /// The checks of L5, in the contract's order.
     fn check(&self, fields: &Fields) -> Result<(u64, u64), Refusal> {
-        let heap = self.region.load_u64(0x50);
-        let heap_end = heap + self.region.load_u64(0x58);
+        let (heap, heap_end) = (self.heap, self.heap_end);
         let (width, height, stride) = (fields.width, fields.height, fields.stride);
         if fields.window == 0 {
             return Err(Refusal::Window);
@@ -430,7 +435,7 @@ mod tests {
             Self {
                 region: region.clone(),
                 base: WindowDisplay::TABLE_OFFSET + index as u64 * WindowDisplay::SLOT_SIZE,
-                heap: region.load_u64(0x50),
+                heap: heap_of(region),
                 seq: 0,
             }
         }
@@ -474,6 +479,14 @@ mod tests {
         fn free(&mut self) {
             self.region.store_u32(self.base + slot::STATE, slot::FREE);
         }
+    }
+
+    /// The heap offset of the host's layout, not the guest-writable header.
+    fn heap_of(region: &Region) -> u64 {
+        let Kind::Windows { slots } = region.kind() else {
+            unreachable!("a version-two region")
+        };
+        WindowDisplay::heap_offset(slots)
     }
 
     fn frames(events: &[WindowEvent]) -> Vec<&WindowFrame> {
@@ -626,8 +639,8 @@ mod tests {
     fn every_wrong_field_of_l5_is_refused_and_counted() {
         let device = Device::new_windows(SIZE, 1).unwrap();
         let r = device.region.clone();
-        let heap = r.load_u64(0x50);
-        let heap_end = heap + r.load_u64(0x58);
+        let heap = heap_of(&r);
+        let heap_end = r.size();
         let mut reader = WindowReader::new(r.clone()).unwrap();
         let mut a = Writer::new(&r, 0);
         let base = WindowDisplay::TABLE_OFFSET;
@@ -739,6 +752,42 @@ mod tests {
     }
 
     #[test]
+    fn the_guest_writable_heap_fields_do_not_widen_the_extents() {
+        let device = Device::new_windows(SIZE, 1).unwrap();
+        let r = device.region.clone();
+        let mut reader = WindowReader::new(r.clone()).unwrap();
+        let base = WindowDisplay::TABLE_OFFSET;
+        // A guest that claims a heap of 2^62 bytes from offset 0, then
+        // publishes a 4K window with a huge stride and an extent past the BAR.
+        r.store_u64(0x50, 0);
+        r.store_u64(0x58, 1 << 62);
+        r.store_u64(base + slot::WINDOW, 1);
+        r.store_u32(base + slot::WIDTH, 3840);
+        r.store_u32(base + slot::HEIGHT, 2160);
+        r.store_u32(base + slot::STRIDE, 0xFFFF_FFFC);
+        r.store_u32(base + slot::FORMAT, XRGB8888);
+        r.store_u32(base + slot::FRONT, 0);
+        r.store_u64(base + slot::BUFFER0, 0);
+        r.store_u64(base + slot::BUFFER0 + 8, 1 << 61);
+        r.store_u64(base + slot::BUFFER1, 0);
+        r.store_u64(base + slot::BUFFER1 + 8, 1 << 61);
+        r.store_u32(base + slot::STATE, slot::LIVE);
+        r.store_u32(base + slot::FRAME_SEQ, 1);
+        assert!(frames(&reader.poll().unwrap()).is_empty());
+        assert_eq!(reader.refused().get(&Refusal::Extent), Some(&1));
+        // An offset near the end of the address space neither panics nor
+        // passes: the bounds are the host's.
+        r.store_u64(0x50, u64::MAX - 4095);
+        r.store_u64(0x58, u64::MAX);
+        r.store_u64(base + slot::BUFFER0, u64::MAX - 4095);
+        r.store_u64(base + slot::BUFFER0 + 8, 1 << 20);
+        r.store_u32(base + slot::STRIDE, 3840 * 4);
+        r.store_u32(base + slot::FRAME_SEQ, 2);
+        assert!(frames(&reader.poll().unwrap()).is_empty());
+        assert_eq!(reader.refused().get(&Refusal::Extent), Some(&2));
+    }
+
+    #[test]
     fn reset_and_restore_end_every_window_and_move_the_host_epoch() {
         let mut device = Device::new_windows(SIZE, 2).unwrap();
         let r = device.region.clone();
@@ -776,5 +825,18 @@ mod tests {
         // A snapshot of the other layout is refused.
         let monitor = Device::new(128 << 20).unwrap().save_state().unwrap();
         assert!(device.restore_state(&monitor).is_err());
+        // A new process restores a snapshot taken at host epoch 3: its own
+        // counter is at 1, and the epoch still moves past the saved one.
+        let saved = device.save_state().unwrap();
+        let mut fresh = Device::new_windows(SIZE, 2).unwrap();
+        assert_eq!(fresh.region.load_u32(HOST_EPOCH), 1);
+        fresh.restore_state(&saved).unwrap();
+        assert_eq!(
+            fresh.region.load_u32(HOST_EPOCH),
+            4,
+            "never the epoch of the restored header"
+        );
+        fresh.reset().unwrap();
+        assert_eq!(fresh.region.load_u32(HOST_EPOCH), 5);
     }
 }

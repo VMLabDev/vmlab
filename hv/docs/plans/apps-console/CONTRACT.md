@@ -69,7 +69,10 @@ memory model. A field that this contract does not name is 0 and reserved.
 The host writes its fields when the device is created, on every machine
 reset, and the host epoch again on every restore. A guest validates the
 magic, the version, the header size, the features bit, and that the table
-and the heap lie inside the region before it writes anything.
+and the heap lie inside the region before it writes anything. The host
+never reads its own fields back from the region: the guest can write the
+whole BAR, so the host checks every extent against its own layout, not
+against `0x50` and `0x58`.
 
 The cursor page is `0x1000` to `0x40fff`: 256x256 premultiplied ARGB8888
 pixels, bytes B G R A, written by the helper with the version-1 cursor
@@ -157,10 +160,13 @@ snapshot keeps the header page only (L6).
 - **Reset.** The host writes the header again with an empty table and the
   next host epoch.
 - **Restore.** The host writes the saved header page, empties the table, and
-  writes the next host epoch.
-- **Host epochs only grow** within one vmlab-hv process: 1 when the device is
-  created, then plus one at each reset and restore. A guest never sees a
-  value again that it saw before a restore.
+  writes the next host epoch: one more than the larger of its own count and
+  the epoch of the saved header.
+- **Host epochs only grow**: 1 when the device is created, then plus one at
+  each reset and restore. A restore in a new vmlab-hv process (a stopped
+  machine restored from an online snapshot) still writes a value above the
+  saved one. A guest never sees a value again that it saw before a
+  restore.
 - **The helper** reads the host epoch on every tick. When it moved, the
   helper clears its allocator, adds one to the table sequence, and claims and
   publishes every window again, in full. A new helper adds one to the helper
