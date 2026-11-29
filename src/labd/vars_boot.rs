@@ -169,11 +169,14 @@ mod tests {
     #[test]
     fn the_window_device_refuses_a_store_that_still_enforces_secure_boot() {
         let store = Path::new("/vm/OVMF_VARS.fd");
-        let refused = window_device_refusal("w", store, true, true, Some(LastBoot::Secure))
-            .expect("refused");
+        let refused =
+            window_device_refusal("w", store, true, true, Some(LastBoot::Secure)).expect("refused");
         assert!(refused.contains("vm \"w\""), "{refused}");
         assert!(refused.contains("/vm/OVMF_VARS.fd"), "{refused}");
-        assert!(refused.contains("Move that OVMF_VARS.fd aside"), "{refused}");
+        assert!(
+            refused.contains("Move that OVMF_VARS.fd aside"),
+            "{refused}"
+        );
         assert!(refused.contains("does not replace"), "{refused}");
         // A fresh store, the plain build, or a store never booted with
         // secure boot: nothing enforces it.

@@ -583,11 +583,18 @@ fn monitor_and_window_devices_serve_both() {
             );
             loop {
                 match viewer.next() {
-                    Seen::Frame { window: A, fill: 0x12, uniform: true, damage } => {
+                    Seen::Frame {
+                        window: A,
+                        fill: 0x12,
+                        uniform: true,
+                        damage,
+                    } => {
                         assert_eq!(damage, full(16, 16));
                         break;
                     }
-                    Seen::Configure { window: A, surface, .. } => {
+                    Seen::Configure {
+                        window: A, surface, ..
+                    } => {
                         panic!("window A reconfigured: {window_surface} became {surface}")
                     }
                     other => panic!("unexpected {other:?}"),

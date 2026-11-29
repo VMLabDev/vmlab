@@ -5605,10 +5605,7 @@ lab "l" {
             );
         }
         let refused = |body: &str, want: &[&str]| {
-            let es = hv_errs(
-                &HvHost::kvm(),
-                &format!(r#"vm "v" {{ {base} {body} }}"#),
-            );
+            let es = hv_errs(&HvHost::kvm(), &format!(r#"vm "v" {{ {base} {body} }}"#));
             let hits: Vec<_> = es.iter().filter(|e| e.contains("window_device")).collect();
             assert_eq!(hits.len(), 1, "{body}: {es:#?}");
             for word in want {
@@ -5627,17 +5624,16 @@ lab "l" {
             r#"profile = "linux-modern" window_device = true"#,
             &["is for Windows guests", "not Windows"],
         );
-        refused(
-            r#"profile = "windows-xp" window_device = true"#,
-            &["q35"],
-        );
+        refused(r#"profile = "windows-xp" window_device = true"#, &["q35"]);
         refused(
             r#"profile = "windows-11" window_device_memory = 256MiB"#,
             &["requires window_device = true"],
         );
         for size in ["32MiB", "192MiB"] {
             refused(
-                &format!(r#"profile = "windows-11" window_device = true window_device_memory = {size}"#),
+                &format!(
+                    r#"profile = "windows-11" window_device = true window_device_memory = {size}"#
+                ),
                 &["power of two", "at least 64MiB"],
             );
         }

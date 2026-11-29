@@ -2392,7 +2392,14 @@ mod tests {
     #[test]
     fn the_window_device_is_opt_in_last_and_beside_any_gpu_mode() {
         let base = r#"profile = "windows-10" firmware = "seabios""#;
-        let without = vm("l", &declared(base, None), &vm_paths(), QemuAccel::Kvm, &roms()).unwrap();
+        let without = vm(
+            "l",
+            &declared(base, None),
+            &vm_paths(),
+            QemuAccel::Kvm,
+            &roms(),
+        )
+        .unwrap();
         assert_eq!(without.window_display, None);
         let with = vm(
             "l",
@@ -2423,7 +2430,10 @@ mod tests {
 
         let sized = vm(
             "l",
-            &declared(&format!("{base} window_device = true window_device_memory = 1GiB"), None),
+            &declared(
+                &format!("{base} window_device = true window_device_memory = 1GiB"),
+                None,
+            ),
             &vm_paths(),
             QemuAccel::Kvm,
             &roms(),
