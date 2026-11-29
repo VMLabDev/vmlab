@@ -1559,7 +1559,7 @@ impl Parts {
                             registers: crate::helpers::in_registers_of(helper.0),
                             args: args.iter().map(|arg| lowering.place(*arg)).collect(),
                             results: std::iter::once((lowering.place(id), result_mask(graph, id)))
-                            .collect(),
+                                .collect(),
                         };
                         if let Err(stop) = self.call(lowering, call) {
                             done = Err(stop);
