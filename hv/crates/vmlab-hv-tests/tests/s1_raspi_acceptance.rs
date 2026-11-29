@@ -780,16 +780,18 @@ fn acceptance(image: &Image, board: &Board) {
     // to it: Enter on the USB keyboard makes the getty of tty1 print its
     // prompt again, and a name typed there makes it ask for the password.
     ok(&mut agent, "cloud-init status --wait >/dev/null 2>&1 || true");
+    eprintln!("RO7 3 {tag}: cloud-init is done at {:.1} s", run.secs());
     let display = run.dir.path().join("display.sock");
     let keys = image.keys && board.keys(image);
     if keys {
         type_keys(&display, &["ret"]);
+        eprintln!("RO7 3 {tag}: Enter typed");
         let text = screen_shows(&display, "login");
         eprintln!("RO7 3 {tag}: the framebuffer reads:\n{}", text.unwrap_or_default());
         type_keys(&display, &["v", "m", "l", "a", "b", "ret"]);
         ok(
             &mut agent,
-            "until ps -eo args | grep -v grep | grep -q 'login -- vmlab'; do sleep 1; done",
+            "until ps -eo args | grep -v grep | grep -Eq '^(/usr)?/bin/login .*-- vmlab'; do sleep 1; done",
         );
         let text = screen_shows(&display, "password");
         eprintln!(
