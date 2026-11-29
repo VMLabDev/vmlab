@@ -1311,6 +1311,34 @@ impl Builder {
             .expect("an exclusive store has a result")
     }
 
+    /// An atomic read-modify-write of `bytes` bytes at `address` (the LSE
+    /// atomics, phase-aarch64-v8x Y4): the old value, as `bytes * 8` bits.
+    /// `op` is a code of `lift::atomic`, and `operands` its operand and,
+    /// for a compare, the value it expects. The address must be a multiple
+    /// of `bytes` on every memory. The access is one that writes.
+    pub fn atomic(
+        &mut self,
+        address: ScalarId,
+        bytes: u8,
+        op: u8,
+        operands: [ScalarId; 2],
+    ) -> ScalarId {
+        debug_assert!(matches!(bytes, 1 | 2 | 4 | 8 | 16));
+        self.require_aligned(address, bytes, bytes, true, true);
+        let error = self.abort_exit();
+        let result = self.effect(u16::from(bytes) * 8);
+        self.block.events.push(Event::AtomicMemory {
+            address,
+            operands,
+            bytes,
+            op,
+            result,
+            error,
+            invalidated: error,
+        });
+        result
+    }
+
     /// Leave the block with an alignment fault before this instruction,
     /// unless `address` is a multiple of `bytes`, a power of two. `always`:
     /// the instruction asks for the alignment. Otherwise the fault is taken

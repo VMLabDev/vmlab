@@ -106,6 +106,29 @@ pub fn unpredictable(decoded: &Decoded) -> bool {
 
 /// The exclusive store that goes with an exclusive load: the same size and
 /// the same ordering.
+/// For a `CAS` or `CASP` word, the load of the value that it compares
+/// with: `LDR` of its size, or `LDP` of the pair, from its base into its
+/// compared register or registers. `None` for another word, and where a
+/// compared register is the base, which the load would move.
+fn compare_load(record: Record, word: u32) -> Option<u32> {
+    let rn = field(record, "rn", word)?;
+    let rs = field(record, "rs", word)?;
+    match record.info().format {
+        FormatClass::BaseCAS if rs != rn => {
+            // LDRB, LDRH, LDR (W), LDR (X) with an offset of zero: the size
+            // in the bits 31 to 30, as in the CAS word.
+            Some(0x3940_0000 | (word & 0xc000_0000) | rn << 5 | rs)
+        }
+        FormatClass::BaseCASP if rs != rn && rs + 1 != rn && rs < 30 => {
+            // LDP of two W or two X registers: bit 30 of CASP is bit 31 of
+            // LDP.
+            let x = (word >> 30) & 1;
+            Some(0x2940_0000 | x << 31 | (rs + 1) << 10 | rn << 5 | rs)
+        }
+        _ => None,
+    }
+}
+
 fn exclusive_store(load: Record) -> Option<Record> {
     let name = match load.name() {
         "LDXRB" => "STXRB",
@@ -306,6 +329,19 @@ impl Generator {
                 }
             }
             unconstrained += u64::from(kind == Kind::Unconstrained);
+            // A compare and swap finds the value that it expects only by
+            // chance in random data. One time in two a load of the same
+            // size from its base into its compared register comes first
+            // (card Y4), so that both outcomes are common.
+            // The coin is thrown for such a word only, so that the streams of
+            // the other groups stay those of their seeds.
+            if kind == Kind::Valid
+                && words.len() + 2 <= count
+                && let Some(load) = compare_load(record, word)
+                && self.rng.chance(1, 2)
+            {
+                words.push(load);
+            }
             words.push(word);
             // An exclusive load is followed, most of the time, by its
             // exclusive store at the same base, at once or one instruction
@@ -345,7 +381,7 @@ impl Generator {
                             break;
                         };
                         if kind == Kind::Valid
-                            && decode(word).is_some_and(|decoded| {
+                            && decode_for(word, self.features).is_some_and(|decoded| {
                                 decoded.record == store && !unpredictable(&decoded)
                             })
                         {

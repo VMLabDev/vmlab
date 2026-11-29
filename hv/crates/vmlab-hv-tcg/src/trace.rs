@@ -1623,6 +1623,9 @@ impl Trace {
                 Event::Call { .. } => {
                     return Err(Error::Type("a helper call in a Sail trace".into()));
                 }
+                Event::AtomicMemory { .. } => {
+                    return Err(Error::Type("an atomic access in a Sail trace".into()));
+                }
             }
         }
         Err(Error::Type("trace has no terminal event".into()))

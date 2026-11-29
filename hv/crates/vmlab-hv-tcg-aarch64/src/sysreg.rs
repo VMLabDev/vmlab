@@ -625,7 +625,8 @@ pub static V8_0: CpuModel = CpuModel {
 /// one. A card that adds a set adds its `Features` here and sets its ID
 /// field in `resets`, and no ID field is set before the lockstep of its set
 /// passes. Card Y3 adds LOR, LRCPC, LRCPC2, FlagM, FlagM2, SB, DIT and
-/// SSBS. No machine of vmlab asks for it yet (Q1).
+/// SSBS. Card Y4 adds the LSE atomics. No machine of vmlab asks for it yet
+/// (Q1).
 ///
 /// Card Y8 turned on half precision (I4), FHM (I5), RDM (I2), DotProd
 /// (I6), SHA3 and SHA512 (I7), JSCVT (I8), FCMA (I9) and FRINTTS (I14):
@@ -640,8 +641,9 @@ pub static V8_5: CpuModel = CpuModel {
         // SSBS 2: PSTATE.SSBS with `MSR` and `MRS` of it.
         ("ID_AA64PFR1_EL1", 0x20),
         // AES, PMULL, SHA1 and CRC32 of `vmlab-v8.0`; SHA2 2 (SHA512),
-        // RDM, SHA3, DP and FHM (Y8); TS 2: FlagM and FlagM2 (Y3).
-        ("ID_AA64ISAR0_EL1", 0x0021_1001_1001_2120),
+        // RDM, SHA3, DP and FHM (Y8); TS 2: FlagM and FlagM2 (Y3); Atomic
+        // 2: the LSE atomics (Y4).
+        ("ID_AA64ISAR0_EL1", 0x0021_1001_1021_2120),
         // LRCPC 2 (`LDAPR`, `LDAPUR`, `STLUR`) and SB 1 (Y3); JSCVT, FCMA
         // and FRINTTS (Y8).
         ("ID_AA64ISAR1_EL1", 0x0011_0021_1000),
@@ -657,6 +659,7 @@ pub static V8_5: CpuModel = CpuModel {
             | Features::SET_FLAGM.0
             | Features::SET_FLAGM2.0
             | Features::SET_SB.0
+            | Features::SET_LSE.0
             | Y8_SETS.0,
     ),
 };
@@ -1375,9 +1378,9 @@ const CCSIDR_NEOVERSE_N1: [u64; 16] = {
 /// is compared under the mask of the model (T4) and keeps our reset. The
 /// lockstep against that leader runs our core as this CPU, so that an
 /// `MRS` of an ID register agrees. Its `features` grow with the sets of `V8_5` that this leader
-/// has (M2d): LOR and LRCPC since card Y3, half precision, RDM and DotProd
-/// since card Y8. Its ID values name SSBS 2 too, which our core has since
-/// card Y3.
+/// has (M2d): LOR and LRCPC since card Y3, LSE since card Y4, half
+/// precision, RDM and DotProd since card Y8. Its ID values name SSBS 2 too,
+/// which our core has since card Y3.
 pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
     name: "qemu-neoverse-n1",
     resets: &[
@@ -1414,7 +1417,11 @@ pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
     ],
     ccsidr: CCSIDR_NEOVERSE_N1,
     features: Features(
-        Features::SET_3D.0 | Features::SET_LOR.0 | Features::SET_RCPC.0 | Y8_SETS_NEOVERSE_N1.0,
+        Features::SET_3D.0
+            | Features::SET_LOR.0
+            | Features::SET_RCPC.0
+            | Features::SET_LSE.0
+            | Y8_SETS_NEOVERSE_N1.0,
     ),
 };
 
