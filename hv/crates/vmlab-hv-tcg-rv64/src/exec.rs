@@ -248,7 +248,7 @@ pub struct Cpu<M> {
     frame: Vec<u64>,
     /// Blocks translated since the CPU was made.
     pub translations: u64,
-    /// Steps made since the CPU was made (`run` and `step`), whatever
+    /// Instructions retired since the CPU was made, whatever
     /// `mcountinhibit` says: the count of the windows of a boot and of the
     /// log of a pause. `minstret` stops when Linux's SBI PMU driver
     /// inhibits it, early in a boot (C10).
@@ -381,11 +381,7 @@ impl<M: Memory> Cpu<M> {
                 1
             };
             match self.advance(limit, false, left) {
-                Outcome::Steps(steps) => {
-                    let steps = u64::from(steps.max(1));
-                    self.executed = self.executed.wrapping_add(steps);
-                    left = left.saturating_sub(steps);
-                }
+                Outcome::Steps(steps) => left = left.saturating_sub(u64::from(steps.max(1))),
                 Outcome::Wait => return Exit::Wait,
                 Outcome::Trap(trap) => return Exit::Trap(trap),
             }
@@ -400,16 +396,14 @@ impl<M: Memory> Cpu<M> {
         self.check_clock();
         match self.advance(1, true, 1) {
             Outcome::Trap(trap) => Some(trap),
-            _ => {
-                self.executed = self.executed.wrapping_add(1);
-                None
-            }
+            _ => None,
         }
     }
 
     /// Count `n` retired instructions in `mcycle` and `minstret`, as
     /// `mcountinhibit` allows.
     fn retire(&mut self, n: u64) {
+        self.executed = self.executed.wrapping_add(n);
         let inhibit = self.state.csr.mcountinhibit;
         if inhibit & 1 == 0 {
             self.state.cycle = self.state.cycle.wrapping_add(n);
@@ -689,6 +683,7 @@ impl<M: Memory> Cpu<M> {
         }
         self.state.pc = self.state.pc.wrapping_add(u64::from(insn.len));
         self.tick();
+        self.executed = self.executed.wrapping_add(1);
         if count_instret && !written.minstret {
             self.state.instret = self.state.instret.wrapping_add(1);
         }

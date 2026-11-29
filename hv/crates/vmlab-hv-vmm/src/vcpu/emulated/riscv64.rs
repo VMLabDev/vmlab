@@ -179,9 +179,8 @@ impl Rv64Vcpu {
         &mut self.cpu
     }
 
-    /// The steps that the hart has made: its instructions, and the traps
-    /// and the interrupts that it took. Not `minstret`, which the guest
-    /// inhibits (C10).
+    /// The instructions that the hart has retired, counted also while the
+    /// guest inhibits `minstret` (C10).
     pub fn instructions(&self) -> u64 {
         self.cpu.executed
     }
