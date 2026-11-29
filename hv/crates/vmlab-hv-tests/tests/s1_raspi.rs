@@ -1614,9 +1614,7 @@ fn dwc2_s1(nic: &str, on_the_way: &[&str]) {
     type_line(
         &mut shell,
         "dmesg | grep -i -E 'usb|dwc|otg|hub|smsc|lan78|eth0|input' | sed 's/^/KLOG /'; \
-         cat /sys/class/net/eth0/statistics/rx_bytes /sys/class/net/eth0/statistics/tx_bytes \
-         /sys/class/net/eth0/statistics/rx_errors /sys/class/net/eth0/statistics/tx_errors; \
-         echo KLOG-$((3+3))END\r",
+         grep . /sys/class/net/eth0/statistics/*; echo KLOG-$((3+3))END\r",
     );
     wait_for(&mut shell, &mut child, "KLOG-6END", None);
     let log = serial_text(&serial_log);
