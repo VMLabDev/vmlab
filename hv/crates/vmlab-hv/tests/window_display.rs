@@ -529,7 +529,7 @@ fn monitor_and_window_devices_serve_both() {
                     .unwrap();
                 (agent, output)
             });
-            let mut console: Option<(u64, u32, u32, Vec<OwnedFd>)> = None;
+            let mut console: Option<(u64, (u32, u32), u32, Vec<OwnedFd>)> = None;
             let mut monitor_frames = 0;
             while monitor_frames < 3 || !monitor.is_finished() {
                 let packet = viewer.client.receive().unwrap();
@@ -540,14 +540,14 @@ fn monitor_and_window_devices_serve_both() {
                         height,
                         stride,
                         ..
-                    } => console = Some((surface_id, width, stride, packet.fds)),
+                    } => console = Some((surface_id, (width, height), stride, packet.fds)),
                     Message::FrameReady {
                         surface_id,
                         buffer,
                         seq,
                         ..
                     } => {
-                        if let Some((id, 80, stride, fds)) = &console
+                        if let Some((id, (80, 48), stride, fds)) = &console
                             && *id == surface_id
                         {
                             let mut pixels = vec![0; (*stride * 48) as usize];
