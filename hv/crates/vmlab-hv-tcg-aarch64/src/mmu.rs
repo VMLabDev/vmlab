@@ -1140,8 +1140,9 @@ mod tests {
 
     #[test]
     fn a_tlbi_range_names_its_first_address_and_its_pages() {
-        // TG 4K, SCALE 0, NUM 1: two pages from the page of the base.
-        assert_eq!(range_of(1 << 46 | 1 << 39 | 0x123), Some((0x12_3000, 2)));
+        // TG 4K, SCALE 0, NUM 1: (1 + 1) * 2 pages from the page of the
+        // base.
+        assert_eq!(range_of(1 << 46 | 1 << 39 | 0x123), Some((0x12_3000, 4)));
         // TG 64K, SCALE 1, NUM 0: 64 pages of 64K, 1,024 pages of 4K.
         assert_eq!(range_of(3 << 46 | 1 << 44 | 0x10), Some((0x10_0000, 1024)));
         // The top bit of the base is the half: sign-extended from bit 48.

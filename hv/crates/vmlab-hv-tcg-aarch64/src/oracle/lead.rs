@@ -511,8 +511,9 @@ mod tests {
             );
         }
         // Card Y6 took PAN, UAO, ERRIDR_EL1 and DISR_EL1 out of the second
-        // column for both, and the ID space of IDS for `max`.
-        assert_eq!(found, [[28, 18, 0], [28, 159, 68]]);
+        // column for both, and IDS 28 encodings of the ID space out of the
+        // third for `max`.
+        assert_eq!(found, [[28, 18, 0], [28, 159, 40]]);
     }
 
     #[test]
