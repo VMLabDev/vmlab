@@ -452,6 +452,14 @@ x86_64 host.
   EL1 (RK2), so RC1 first measures where the two runs meet: at the kernel's
   drop to EL1, or from the first instruction with QEMU held at EL1 by the
   options of its machine.
+  For B2 it holds to its end point (RC1 and card #1270, `RC1-REPORT.md`
+  run 4): from the kernel's first instruction, with QEMU held at EL1, to
+  the first read of a device that RC1 lacks (the ASB of the power manager)
+  after 1,564,001,535 instructions, with no CPU difference. The run takes
+  47 minutes. About 1.36 billion of its instructions are a stretch with no
+  log line after the clocksource switch, where the kernel rewrites the
+  print formats of its trace events on its one CPU. QEMU's own boot has the
+  same stretch without the plugin, so a quiet leader there is not a fault.
 - **RO3. The log of the guest.** The same image boots on QEMU and on
   vmlab-hv with `ignore_loglevel`. The driver lines of the two kernel logs
   are compared after normalising times and addresses. A T1 device must have
