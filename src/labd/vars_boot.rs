@@ -133,9 +133,64 @@ pub(super) fn refusal(
     )))
 }
 
+/// Why a start with the window device must not boot on this store, or
+/// `None` when it may (apps console D9: the window device needs Secure Boot
+/// off). A store last booted with secure boot keeps its keys, and the
+/// secure-boot build that a `secure_boot_capable` profile boots with
+/// `secure_boot = false` still enforces them; the plain build enforces
+/// nothing. vmlab never replaces a store, so the fix it names is the
+/// user's own.
+pub(super) fn window_device_refusal(
+    vm: &str,
+    store: &Path,
+    store_exists: bool,
+    secure_boot_firmware: bool,
+    record: Option<LastBoot>,
+) -> Option<String> {
+    (store_exists && secure_boot_firmware && record == Some(LastBoot::Secure)).then(|| {
+        format!(
+            "vm \"{vm}\": window_device = true needs Secure Boot off, but its UEFI variable \
+             store {} was booted with Secure Boot on and keeps the keys enrolled then, so the \
+             secure-boot firmware still enforces Secure Boot although secure_boot = false. vmlab \
+             does not replace a variable store. Move that OVMF_VARS.fd aside to start on a \
+             fresh store with no keys (the VM loses its UEFI boot entries and variables, and \
+             BitLocker may ask for its recovery key), or drop `window_device`",
+            store.display()
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window device starts on no store whose keys the firmware still
+    /// enforces: one booted with secure boot, under the secure-boot build.
+    #[test]
+    fn the_window_device_refuses_a_store_that_still_enforces_secure_boot() {
+        let store = Path::new("/vm/OVMF_VARS.fd");
+        let refused = window_device_refusal("w", store, true, true, Some(LastBoot::Secure))
+            .expect("refused");
+        assert!(refused.contains("vm \"w\""), "{refused}");
+        assert!(refused.contains("/vm/OVMF_VARS.fd"), "{refused}");
+        assert!(refused.contains("Move that OVMF_VARS.fd aside"), "{refused}");
+        assert!(refused.contains("does not replace"), "{refused}");
+        // A fresh store, the plain build, or a store never booted with
+        // secure boot: nothing enforces it.
+        for (exists, firmware, record) in [
+            (false, true, Some(LastBoot::Secure)),
+            (true, false, Some(LastBoot::Secure)),
+            (true, true, Some(LastBoot::Setup)),
+            (true, true, Some(LastBoot::Plain)),
+            (true, true, None),
+        ] {
+            assert_eq!(
+                window_device_refusal("w", store, exists, firmware, record),
+                None,
+                "{exists} {firmware} {record:?}"
+            );
+        }
+    }
 
     #[test]
     fn the_record_round_trips_and_anything_else_reads_as_plain() {

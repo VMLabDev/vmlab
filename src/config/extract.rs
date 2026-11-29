@@ -611,6 +611,8 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
     let usb = r.bool("usb").unspan();
     let audio = r.bool("audio").unspan().unwrap_or(false);
     let microphone = r.bool("microphone").unspan().unwrap_or(false);
+    let window_device = r.bool("window_device").unspan().unwrap_or(false);
+    let window_device_memory = r.size("window_device_memory").unspan();
     let secure_boot = r.bool("secure_boot").unspan();
     let secure_boot_keys = r.keyword("secure_boot_keys", SECURE_BOOT_KEYS).unspan();
     let secure_boot_vars = r.path("secure_boot_vars").unspan();
@@ -698,6 +700,8 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
         usb,
         audio,
         microphone,
+        window_device,
+        window_device_memory,
         secure_boot,
         secure_boot_keys,
         secure_boot_vars,

@@ -402,6 +402,11 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             check_disk_block(&file.root, d, &mut issues);
         }
         check_disk_names(&format!("vm \"{}\"", vm.name), &vm.extra_disks, &mut issues);
+        check_window_device(
+            vm,
+            login_family(effective_profile_name(vm, TemplateLayer::of(vm, ctx).meta()).as_deref()),
+            &mut issues,
+        );
         if let Some(gpu) = &vm.gpu {
             check_virtual_display_family(
                 gpu,
@@ -1994,6 +1999,41 @@ fn check_dependency_cycles(
 fn check_virtual_display_family(gpu: &Gpu, family: LoginFamily, issues: &mut IssueList) {
     if gpu.virtual_display && matches!(family, LoginFamily::Linux | LoginFamily::Macos) {
         issues.push(Issue::at(gpu.span, "virtual_display requires a Windows guest driver in version 1; this guest profile is not Windows"));
+    }
+}
+
+/// The window device of the apps console, as the vm block declares it: its
+/// memory only with it, a size vmlab-hv takes, and a Windows guest, whose
+/// helper is the only writer there is. What the resolved hardware decides
+/// (the hypervisor, q35, Secure Boot) is in [`super::hypervisor`]'s lists.
+fn check_window_device(vm: &Vm, family: LoginFamily, issues: &mut IssueList) {
+    use vmlab_hv_proto::machine::WindowDisplay;
+    let name = &vm.name;
+    if let Some(size) = vm.window_device_memory {
+        if !vm.window_device {
+            issues.push(Issue::at(
+                vm.span,
+                format!("vm \"{name}\": window_device_memory requires window_device = true"),
+            ));
+        }
+        if !WindowDisplay::valid_memory_bytes(size, WindowDisplay::MAX_SLOTS) {
+            issues.push(Issue::at(
+                vm.span,
+                format!(
+                    "vm \"{name}\": window_device_memory must be a power of two that holds the \
+                     slot table and two 3840x2160 XRGB buffers; use at least 128MiB"
+                ),
+            ));
+        }
+    }
+    if vm.window_device && matches!(family, LoginFamily::Linux | LoginFamily::Macos) {
+        issues.push(Issue::at(
+            vm.span,
+            format!(
+                "vm \"{name}\": window_device = true is for Windows guests (a Linux guest keeps \
+                 waypipe and X11); this guest profile is not Windows"
+            ),
+        ));
     }
 }
 
@@ -5539,6 +5579,68 @@ lab "l" {
         );
         assert_eq!(es.len(), 1, "{es:#?}");
         assert!(es[0].contains("set audio = true"), "{es:#?}");
+    }
+
+    /// The window device of the apps console (AC4): a Windows VM on
+    /// vmlab-hv takes it beside any `gpu {}` mode or none, with Secure Boot
+    /// off; everything else is refused by name with its fix.
+    #[test]
+    fn the_window_device_is_a_windows_q35_vmlab_hv_setting_with_secure_boot_off() {
+        let base = r#"template = "scratch" arch = "x86_64" disk = 10GiB"#;
+        for gpu in [
+            "",
+            r#"gpu { mode = "virgl" }"#,
+            r#"gpu { mode = "vulkan" }"#,
+            r#"gpu { mode = "passthrough" virtual_display = true }"#,
+        ] {
+            let es = hv_errs(
+                &HvHost::kvm(),
+                &format!(
+                    r#"vm "v" {{ {base} profile = "windows-11" window_device = true window_device_memory = 512MiB {gpu} }}"#
+                ),
+            );
+            assert!(
+                es.iter().all(|e| !e.contains("window_device")),
+                "{gpu}: {es:#?}"
+            );
+        }
+        let refused = |body: &str, want: &[&str]| {
+            let es = hv_errs(
+                &HvHost::kvm(),
+                &format!(r#"vm "v" {{ {base} {body} }}"#),
+            );
+            let hits: Vec<_> = es.iter().filter(|e| e.contains("window_device")).collect();
+            assert_eq!(hits.len(), 1, "{body}: {es:#?}");
+            for word in want {
+                assert!(hits[0].contains(word), "{body}: {word}: {es:#?}");
+            }
+        };
+        refused(
+            r#"profile = "windows-11" secure_boot = true window_device = true"#,
+            &["needs Secure Boot off", "set secure_boot = false"],
+        );
+        refused(
+            r#"profile = "windows-11" hypervisor = "qemu" window_device = true"#,
+            &["needs hypervisor = \"vmlab\""],
+        );
+        refused(
+            r#"profile = "linux-modern" window_device = true"#,
+            &["is for Windows guests", "not Windows"],
+        );
+        refused(
+            r#"profile = "windows-xp" window_device = true"#,
+            &["q35"],
+        );
+        refused(
+            r#"profile = "windows-11" window_device_memory = 256MiB"#,
+            &["requires window_device = true"],
+        );
+        for size in ["64MiB", "192MiB"] {
+            refused(
+                &format!(r#"profile = "windows-11" window_device = true window_device_memory = {size}"#),
+                &["power of two", "at least 128MiB"],
+            );
+        }
     }
 
     /// vmlab-hv serves a VM's virtio-fs itself, so an explicit virtiofs
