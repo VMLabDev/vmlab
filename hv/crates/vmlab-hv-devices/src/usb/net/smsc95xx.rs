@@ -14,7 +14,7 @@
 //!   the frame check sequence in bits 29:16) and the receive offset of
 //!   HW_CFG, each followed by the four bytes of the FCS and, when the
 //!   receive checksum is on, by two bytes of the sum past its Ethernet
-//!   header, and padded to four bytes; more than one in a transfer when HW_CFG asks.
+//!   header, and padded to four bytes but the last; more than one in a transfer when HW_CFG asks.
 //! - Interrupt IN endpoint 3 has nothing to report: the guest's PHY driver
 //!   polls.
 //! - The EEPROM holds the MAC at offset 1 (behind the signature 0xa5), and
@@ -240,7 +240,7 @@ impl Smsc95xx {
         if self.reg(MAC_CR) & MAC_CR_RXEN == 0 {
             return UsbTransfer::Nak;
         }
-        let several = std::env::var_os("VMLAB_DEBUG_ONE").is_none() && self.reg(HW_CFG) & HW_CFG_MEF != 0;
+        let several = self.reg(HW_CFG) & HW_CFG_MEF != 0;
         let offset = ((self.reg(HW_CFG) >> 9) & 3) as usize;
         let coe = self.reg(COE_CR) & RX_COE != 0;
         let mut out = Vec::new();
@@ -267,6 +267,7 @@ impl Smsc95xx {
             true
         });
         out.clear();
+        let mut end = 0;
         for frame in accepted {
             if !self.accepts(&frame[0..6]) {
                 continue;
@@ -281,8 +282,13 @@ impl Smsc95xx {
             if coe {
                 out.extend(receive_sum(&frame).to_be_bytes());
             }
+            end = out.len();
             out.resize(out.len().next_multiple_of(4), 0);
         }
+        // The transfer ends with the last frame: no padding after it. The
+        // driver hands the rest of the transfer on as a frame of its own
+        // when the last one does not end it, and counts a length error.
+        out.truncate(end);
         if out.is_empty() {
             return UsbTransfer::Nak;
         }

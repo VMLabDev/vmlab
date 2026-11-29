@@ -134,7 +134,8 @@ fn the_smsc95xx_gives_received_frames_behind_status_words_with_their_sums() {
     let size2 = (u32::from_le_bytes(urb[next..next + 4].try_into().unwrap()) >> 16) as usize;
     // The short broadcast is padded to 60 bytes.
     assert_eq!(size2, 60 + 2 + 4);
-    assert_eq!(urb.len(), (next + 4 + size2).next_multiple_of(4));
+    // The last frame ends the transfer: no padding after it.
+    assert_eq!(urb.len(), next + 4 + size2);
     assert_eq!(nic.transfer(0x81, &[], 16384), UsbTransfer::Nak);
     assert_eq!(nic.transfer(0x83, &[], 16), UsbTransfer::Nak);
 }
@@ -219,9 +220,9 @@ fn large_send_cuts_a_tcp_frame_at_the_mss() {
     assert_eq!(payloads, frame[54..]);
 }
 
-/// Linux's `smsc95xx_rx_fixup`, as the driver walks one bulk IN transfer
-/// with NET_IP_ALIGN 2: the frames it takes, or `None` where it gives the
-/// whole transfer up as an error.
+/// How the guest walks one bulk IN transfer with a receive offset of 2
+/// (FreeBSD's `if_smsc`, RS5, and what Linux's `smsc95xx` showed in S1):
+/// the frames it takes, or `None` where it counts an error.
 fn smsc95xx_frames(mut urb: &[u8]) -> Option<Vec<Vec<u8>>> {
     let mut frames = Vec::new();
     if urb.len() < 14 {
@@ -238,6 +239,11 @@ fn smsc95xx_frames(mut urb: &[u8]) -> Option<Vec<Vec<u8>>> {
         frames.push(urb[..size - 6].to_vec());
         urb = &urb[size..];
         if !urb.is_empty() {
+            // Padding after the last frame is a frame of its own to the
+            // driver, which it counts as a length error.
+            if urb.len() <= align {
+                return None;
+            }
             urb = urb.get(align..)?;
         }
     }

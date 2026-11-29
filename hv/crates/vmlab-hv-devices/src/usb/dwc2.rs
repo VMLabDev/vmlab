@@ -384,22 +384,6 @@ impl Dwc2 {
         };
         match answer {
             UsbTransfer::Ack(bytes) => {
-                if into && endpoint == 1 {
-                    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-                    static ALL: AtomicU64 = AtomicU64::new(0);
-                    static FULL: AtomicU64 = AtomicU64::new(0);
-                    static SMALL: AtomicU64 = AtomicU64::new(0);
-                    let all = ALL.fetch_add(1, Relaxed) + 1;
-                    if bytes.len() >= capacity {
-                        FULL.fetch_add(1, Relaxed);
-                    }
-                    if bytes.len() < 26 {
-                        SMALL.fetch_add(1, Relaxed);
-                    }
-                    if all % 5000 == 0 {
-                        log::info!("dwc2 debug: bulk IN {all} full {} small {}", FULL.load(Relaxed), SMALL.load(Relaxed));
-                    }
-                }
                 let moved = if into {
                     bytes.len().min(capacity)
                 } else {
@@ -422,15 +406,6 @@ impl Dwc2 {
     fn write_hcchar(&mut self, n: usize, value: u32) {
         let channel = &mut self.channels[n];
         let was = channel.enabled();
-        if value & CHEN != 0 && value & CHDIS != 0 {
-            static HALTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            if HALTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40 {
-                log::info!(
-                    "dwc2 debug: halt ch{n} active={was} hcchar={:#x} old={:#x} hcint={:#x} tsiz={:#x}",
-                    value, channel.hcchar, channel.hcint, channel.hctsiz
-                );
-            }
-        }
         if value & CHEN != 0 && value & CHDIS != 0 {
             channel.hcchar = value;
             self.halt(n, 0);
