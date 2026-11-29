@@ -149,8 +149,27 @@ ring, held for a buffer, dropped and why), which is how finding 2 was seen.
 
 ## Measurements
 
-- **Speed (the bench pin of #1205).** See the table below; the rows are in
-  `hv/bench/history/aarch64.jsonl`.
+- **Speed (the bench pin of #1205).** The aarch64 boot row (`bench/run.py
+  --backend vmlab-hv --arch aarch64 --vcpus 1 --suite boot --guest
+  debian-13 --repeats 3 --cpus 14-15,30-31`, release build, governor
+  `performance`, the AAVMF pair of RC2), before on `2f066f48` (`next`) and
+  after on `da9c7f6e` (this card's code), one after the other on helios.
+  The four rows are in `hv/bench/history/aarch64.jsonl`; the after rows say
+  `dirty` because that commit lacked the lock entry of `sha2` for the test
+  crate, which the build added (the binary is the same).
+
+  | Workload | Before | After |
+  |---|---|---|
+  | `boot_to_agent_ready` (s, median of 3) | 40.91 (47.14, 40.91, 36.23) | 34.31 (34.31, 52.28, 33.94) |
+  | `boot_mips` (median of 3) | 457.08 | 521.29 |
+
+  Host load: the load average was 22.5 at the start of the before row and
+  9.6 at the start of the after row (32 CPUs), with other cards' builds
+  and VMs running. The difference is that noise: the `virt` path has no
+  change of this card (one variant of `NicModel`, which `virt` refuses as
+  it refuses every non-virtio model, and one refusal on pc).
+- **The S1 transfer** (above): 13.8 MiB/s up and 26.8 MiB/s down through
+  the GENET on the emulator, four vCPUs.
 
 ## Shared interfaces changed
 
@@ -167,7 +186,7 @@ ring, held for a buffer, dropped and why), which is how finding 2 was seen.
 |---|---|
 | Unit tests from RS5 | Hold: 12 device tests and 2 machine tests in `just ci::check`. |
 | S1: a DHCP lease and a 100 MiB transfer with a checksum in both directions | Holds (`just raspi-net-s1`, outside `just ci::check`: its inputs are fetched). |
-| Speed before and after (#1205) | See Measurements. |
+| Speed before and after (#1205) | The aarch64 boot row does not move beyond the noise of the host: 40.91 s before, 34.31 s after. |
 
 ## Left for later cards
 
