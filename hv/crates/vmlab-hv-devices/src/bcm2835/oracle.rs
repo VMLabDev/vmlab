@@ -207,6 +207,7 @@ impl Machine {
             clocks: property::PI4B_CLOCKS,
             dma_channels: 0x7f5,
             expander_outputs: property::PI4B_EXPANDER,
+            power_off_pin: None,
         };
         Self {
             systimer: SystemTimer::new(clock.clone(), std::array::from_fn(|_| quiet())),

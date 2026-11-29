@@ -441,8 +441,9 @@ fn the_disk_of_a_pi_4b_is_one_sd_card() {
     desc.disks.push(desc.disks[0].clone());
     assert!(refused(&desc).contains("one disk"));
     desc.disks.pop();
+    // The card carries the machine's state in an online snapshot (RC7).
     desc.disks[0].vmstate = true;
-    assert!(refused(&desc).contains("no snapshot yet"));
+    assert_eq!(refused(&desc), "");
     desc.disks[0].vmstate = false;
     // An SD card is no disk of another machine.
     let mut virt = desc.clone();
@@ -962,4 +963,128 @@ fn a_firmware_boot_needs_its_one_sd_card() {
         "{}",
         refused(&desc)
     );
+}
+
+// ---- RC7: the Pi 400 and the CM4 -------------------------------------------
+
+/// `desc` as a machine of `board`.
+fn on_board(mut desc: MachineDescription, board: RaspiBoard) -> MachineDescription {
+    desc.machine = vmlab_hv_proto::machine::Machine::Raspi(board);
+    desc
+}
+
+/// A program that reads the board's revision through the mailbox and
+/// checks it.
+fn revision_program(expected: u64) -> Vec<u32> {
+    let mut program = Program::new();
+    for (index, word) in [32u64, 0, 0x0001_0002, 4, 0, 0, 0, 0].iter().enumerate() {
+        program.store(DATA + 4 * index as u64, *word);
+    }
+    program.store(map::MAILBOX + 0x20, 0xc000_0000 | DATA | 8);
+    program.load(5, map::MAILBOX);
+    program.load(5, DATA + 20);
+    program.expect(5, expected);
+    program.print("revision\n");
+    program.finish()
+}
+
+#[test]
+fn the_pi_400_and_the_cm4_report_their_revisions_and_ram_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+    // A Pi 400 1.0 with 4 GiB, Sony UK; a CM4 1.0 with 1 and 8 GiB.
+    for (board, memory_mib, revision) in [
+        (RaspiBoard::Pi400, 4096, 0x00c0_3130),
+        (RaspiBoard::Cm4, 1024, 0x00a0_3140),
+        (RaspiBoard::Cm4, 8192, 0x00d0_3140),
+    ] {
+        // The serial log of each run in a directory of its own.
+        let dir = tempfile::tempdir().unwrap();
+        let words = revision_program(revision);
+        let desc = on_board(description(dir.path(), 2, memory_mib, &words), board);
+        let (reason, log) = run(&desc);
+        assert_eq!(log, "revision\n", "{board:?} {memory_mib}");
+        assert_eq!(reason, OFF);
+    }
+    let refused = |desc: &MachineDescription| {
+        crate::build(desc, &NoDevices, true)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    };
+    let words = Program::new().finish();
+    let desc = on_board(description(dir.path(), 1, 2048, &words), RaspiBoard::Pi400);
+    assert!(
+        refused(&desc).contains("no size of a Pi 400: 4096"),
+        "{}",
+        refused(&desc)
+    );
+    let desc = on_board(description(dir.path(), 1, 3072, &words), RaspiBoard::Cm4);
+    assert!(
+        refused(&desc).contains("no size of a CM4: 1024, 2048, 4096, 8192"),
+        "{}",
+        refused(&desc)
+    );
+}
+
+/// RG4: the CM4's USB host is the SoC's xHCI behind its MMIO front end,
+/// at the address of `xhci@7e9c0000`; the Pi 4B has none there.
+#[test]
+fn the_cm4_has_the_socs_xhci_where_its_tree_says_and_the_pi_4b_has_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::new();
+    // CAPLENGTH and HCIVERSION, then HCSPARAMS1: eight ports.
+    program
+        .load(5, map::SOC_XHCI)
+        .expect(5, 0x0100_0040)
+        .load(5, map::SOC_XHCI + 4);
+    program.push(asm::load(6, 0xff00_0000));
+    program.push([asm::and(5, 5, 6)]);
+    program.expect(5, 0x0800_0000).print("xhci\n");
+    let desc = on_board(
+        description(dir.path(), 1, 2048, &program.finish()),
+        RaspiBoard::Cm4,
+    );
+    assert!(super::models_on(RaspiBoard::Cm4, map::SOC_XHCI + 0x40));
+    assert!(!super::models_on(RaspiBoard::Pi4b, map::SOC_XHCI + 0x40));
+    let vm = crate::build(&desc, &NoDevices, false).unwrap();
+    assert!(
+        vm.handle().shared().xhci.lock().is_some(),
+        "the keyboard and the tablet are on it"
+    );
+    let reason = vm.wait();
+    let log = std::fs::read_to_string(&desc.serial_log).unwrap();
+    assert_eq!(log, "xhci\n");
+    assert_eq!(reason, OFF);
+
+    // On a Pi 4B the address is tier T3 and reads 0.
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::new();
+    program.load(5, map::SOC_XHCI).expect(5, 0).print("t3\n");
+    let (reason, log) = run(&description(dir.path(), 1, 2048, &program.finish()));
+    assert_eq!(log, "t3\n");
+    assert_eq!(reason, OFF);
+}
+
+/// The `gpio-poweroff` of the Pi 400: a rise of pin 5 of the firmware's
+/// expander, `GLOBAL_SHUTDOWN`, ends the machine as a power-off.
+#[test]
+fn the_power_off_pin_of_a_pi_400_ends_the_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::new();
+    // SET_GPIO_STATE of pin 128 + 5 to 1.
+    for (index, word) in [32u64, 0, 0x0003_8041, 8, 8, 133, 1, 0].iter().enumerate() {
+        program.store(DATA + 4 * index as u64, *word);
+    }
+    program.print("off\n");
+    program.store(map::MAILBOX + 0x20, 0xc000_0000 | DATA | 8);
+    // Wait here: the machine ends from outside the CPU.
+    let at = program.words.len() as i32;
+    program.push([WFE, asm::b(at - program.words.len() as i32 - 1)]);
+    let desc = on_board(
+        description(dir.path(), 1, 4096, &program.finish()),
+        RaspiBoard::Pi400,
+    );
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "off\n");
+    assert_eq!(reason, OFF);
 }

@@ -17,7 +17,7 @@
 //! the FIFO is full and the bit count is past any warm-up threshold: the
 //! source of the host needs no warm-up. No error is ever reported.
 
-use crate::{BusDevice, DeviceError, Resettable};
+use crate::{BusDevice, DeviceError, Resettable, Snapshot};
 
 /// The size of the register block in the device tree.
 pub const SIZE: u64 = 0x28;
@@ -38,7 +38,7 @@ const FIFO_WORDS: u32 = 16;
 /// that the drivers ask for.
 const WARM: u32 = 0x0010_0000;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Rng200 {
     ctrl: u32,
     threshold: u32,
@@ -119,6 +119,25 @@ impl BusDevice for Rng200 {
 impl Resettable for Rng200 {
     fn reset(&mut self) -> Result<(), DeviceError> {
         *self = Self::default();
+        Ok(())
+    }
+}
+
+const MAGIC: &[u8; 8] = b"RPIRNG01";
+
+impl Snapshot for Rng200 {
+    fn state_id(&self) -> String {
+        "raspi/rng200".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        super::save_state(MAGIC, self)
+    }
+
+    /// The words that it gives come from the host, so a restored generator
+    /// gives other words than it would have: only its registers come back.
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        *self = super::load_state(MAGIC, bytes, "raspi/rng200")?;
         Ok(())
     }
 }
