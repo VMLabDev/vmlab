@@ -220,7 +220,10 @@ impl Forms {
         {
             self.jit.unlink_to(entry.address);
         }
-        if self.pending.is_some_and(|(from, ..)| Some(from) == compiled.entry) {
+        if self
+            .pending
+            .is_some_and(|(from, ..)| Some(from) == compiled.entry)
+        {
             self.pending = None;
         }
     }
@@ -271,12 +274,10 @@ fn compile(jit: &mut jit::Jit, owner: &Translated, pc: u64, key: u32) -> Option<
     let mut ops = owner.ops.clone();
     let next = match &last.next {
         LoweredNext::Stop { pc: stop, .. } => jit::NextPc::Fixed(stop.wrapping_sub(pc)),
-        LoweredNext::Pc(place) => {
-            match relative(owner, &mut frame, &mut ops, *place, pc) {
-                Some(place) => jit::NextPc::Relative(place),
-                None => jit::NextPc::Absolute(*place),
-            }
-        }
+        LoweredNext::Pc(place) => match relative(owner, &mut frame, &mut ops, *place, pc) {
+            Some(place) => jit::NextPc::Relative(place),
+            None => jit::NextPc::Absolute(*place),
+        },
     };
     Slot::try_from(frame.len()).ok()?;
     let mut compiled = Box::new(Compiled {
@@ -422,7 +423,12 @@ fn relative(
     let a = push(frame, a.wrapping_sub(pc))?;
     let b = push(frame, b.wrapping_sub(pc))?;
     let dst = push(frame, 0)?;
-    ops.push(Op { dst, a, b, ..select });
+    ops.push(Op {
+        dst,
+        a,
+        b,
+        ..select
+    });
     Some(Place {
         slot: dst,
         wide: false,
@@ -461,8 +467,7 @@ impl<M: Memory> Env<M> {
         // SAFETY: the pointers of the run, which compiled code does not hold
         // while it calls the thunk.
         let (memory, lines) = unsafe { (&*self.memory, &*self.lines) };
-        if code_mark(memory, self.watched) != self.mark || lines.pending() != self.pending_lines
-        {
+        if code_mark(memory, self.watched) != self.mark || lines.pending() != self.pending_lines {
             // SAFETY: the context of the run.
             unsafe { jit::seat::kick(self.context) };
             self.kicks += 1;
@@ -655,8 +660,7 @@ unsafe fn serve<M: Memory>(env: &mut Env<M>) -> u64 {
     let Some(block) = blocks.get(&(pc, fetched.address, BLOCK_LIMIT, env.key)) else {
         return 0;
     };
-    if block.stamp.is_none() || block.stamp != memory.code_stamp(block.start, block.len as usize)
-    {
+    if block.stamp.is_none() || block.stamp != memory.code_stamp(block.start, block.len as usize) {
         return 0;
     }
     let Some(entry) = block.compiled.as_ref().and_then(|compiled| compiled.entry) else {
@@ -748,8 +752,8 @@ impl<M: Memory> Cpu<M> {
             // A block that the JIT does not take keeps a form without code,
             // so that it is not tried again.
             let owner: *const Translated = &**block;
-            block.compiled = Some(
-                compile(&mut forms.jit, block, key.0, key.3).unwrap_or_else(|| {
+            block.compiled = Some(compile(&mut forms.jit, block, key.0, key.3).unwrap_or_else(
+                || {
                     Box::new(Compiled {
                         owner,
                         frame: Box::new([]),
@@ -757,8 +761,8 @@ impl<M: Memory> Cpu<M> {
                         entry: None,
                         instructions: 0,
                     })
-                }),
-            );
+                },
+            ));
         }
         let compiled: *mut Compiled = &mut **block.compiled.as_mut()?;
         // SAFETY: the block lives in the store for the whole run.

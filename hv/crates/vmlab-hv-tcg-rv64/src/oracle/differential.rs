@@ -43,7 +43,11 @@ impl std::ops::AddAssign for Differential {
 const RUN: u64 = 97;
 
 /// The differences of the two harts after a run, or `None`.
-fn differ<M: Memory>(jit: &Cpu<M>, interpreter: &Cpu<M>, bytes: impl Fn(&Cpu<M>) -> Vec<u8>) -> Option<String> {
+fn differ<M: Memory>(
+    jit: &Cpu<M>,
+    interpreter: &Cpu<M>,
+    bytes: impl Fn(&Cpu<M>) -> Vec<u8>,
+) -> Option<String> {
     let mut found = Vec::new();
     if jit.state != interpreter.state {
         found.push(format!(
@@ -83,11 +87,18 @@ fn differ<M: Memory>(jit: &Cpu<M>, interpreter: &Cpu<M>, bytes: impl Fn(&Cpu<M>)
 
 /// Run the stream of `group`, `seed` and `count` on both harts for `steps`
 /// steps and compare them after every run of `RUN` steps.
-pub fn differential(group: Group, seed: u64, count: usize, steps: u64) -> Result<Differential, String> {
+pub fn differential(
+    group: Group,
+    seed: u64,
+    count: usize,
+    steps: u64,
+) -> Result<Differential, String> {
     let stream = stream::stream(group, seed, count);
     let state = from_lockstep(&stream.initial).map_err(|e| e.0)?;
     let context = |run: u64, why: String| {
-        format!("{group:?} seed {seed:#x} count {count}, after the run that ends at step {run}: {why}")
+        format!(
+            "{group:?} seed {seed:#x} count {count}, after the run that ends at step {run}: {why}"
+        )
     };
     if group == Group::Privileged {
         let make = |jit: bool| {
@@ -112,7 +123,9 @@ pub fn differential(group: Group, seed: u64, count: usize, steps: u64) -> Result
                 cpu.memory.platform.mtime = cpu.memory.platform.mtime.wrapping_add(RUN);
             }
             done += RUN;
-            if let Some(why) = differ(&jit, &interpreter, |cpu| cpu.memory.inner().bytes().to_vec()) {
+            if let Some(why) = differ(&jit, &interpreter, |cpu| {
+                cpu.memory.inner().bytes().to_vec()
+            }) {
                 return Err(context(done, why));
             }
         }
@@ -124,7 +137,10 @@ pub fn differential(group: Group, seed: u64, count: usize, steps: u64) -> Result
         });
     }
     let make = |jit: bool| {
-        let mut cpu = Cpu::new(FlatMemory::new(stream.memory.base, stream.memory.bytes().to_vec()));
+        let mut cpu = Cpu::new(FlatMemory::new(
+            stream.memory.base,
+            stream.memory.bytes().to_vec(),
+        ));
         cpu.state = state.clone();
         cpu.set_jit(jit);
         cpu
@@ -135,7 +151,10 @@ pub fn differential(group: Group, seed: u64, count: usize, steps: u64) -> Result
         let exits = [jit.run(RUN), interpreter.run(RUN)];
         done += RUN;
         if exits[0] != exits[1] {
-            return Err(context(done, format!("exits: jit {:?}, interpreter {:?}", exits[0], exits[1])));
+            return Err(context(
+                done,
+                format!("exits: jit {:?}, interpreter {:?}", exits[0], exits[1]),
+            ));
         }
         if let Some(why) = differ(&jit, &interpreter, |cpu| cpu.memory.bytes().to_vec()) {
             return Err(context(done, why));
