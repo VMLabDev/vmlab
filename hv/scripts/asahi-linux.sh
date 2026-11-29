@@ -25,6 +25,7 @@ config=$here/crates/vmlab-hv-tests/tests/asahi/linux-g1.config
 init=$here/crates/vmlab-hv-tests/tests/asahi/init
 mkdir -p "$dir"
 dir=$(realpath "$dir")
+[ -n "$dir" ] && [ -d "$dir" ] && [ "$dir" != "/" ] || exit 1
 
 linux=6.18.36
 linux_sum=fbab86c9f471c81075b280cca30bd85d790c060063a1245859b6344b07c9c44e
