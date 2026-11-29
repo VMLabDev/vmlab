@@ -283,6 +283,12 @@ pub enum Boot {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dtb: Option<PathBuf>,
     },
+    /// vmlab-hv runs the board's firmware stage itself (phase raspi, RF):
+    /// it reads the boot partition of the machine's one disk, the SD card
+    /// image, loads the kernel, the initial RAM disk and the device tree
+    /// that its `config.txt` names, edits the tree, and starts the kernel,
+    /// at power-on and again at each reset. Only a `raspi` machine takes it.
+    BoardFirmware {},
     Firmware {
         /// Enable the firmware boot menu, including SeaBIOS's splash delay.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -598,6 +604,9 @@ pub enum NicModel {
     Virtio,
     E1000,
     Pcnet,
+    /// The GENET v5 of the BCM2711, the wired NIC of the Raspberry Pi 4B
+    /// (phase raspi, RC6): no PCI address, the stream attachment.
+    Genet,
 }
 
 impl NicModel {

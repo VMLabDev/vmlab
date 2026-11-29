@@ -366,6 +366,9 @@ fn the_map_says_which_devices_the_machine_has() {
     // The EMMC2 is there (RC2); the DWC2 comes with a later card; RAM is
     // no device.
     assert!(super::models(map::EMMC2 + 0x24));
+    // GENET (RC6), its MDIO controller at 0xe14 and its DMA rings too.
+    assert!(super::models(map::GENET + 0xe14));
+    assert!(super::models(map::GENET + 0x4c00));
     // The PCIe host and its window are there (RC5).
     assert!(super::models(map::PCIE + 0x4068));
     assert!(super::models(map::PCIE_WINDOW + 0x1000));
@@ -479,6 +482,94 @@ fn a_shared_line_is_high_while_any_input_is() {
     assert!(output.0.load(Ordering::SeqCst));
     inputs[1].set_level(false);
     assert!(!output.0.load(Ordering::SeqCst));
+}
+
+#[test]
+fn the_genet_is_there_without_a_nic_and_reports_version_5() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::new();
+    // SYS_REV_CTRL: GENET 5.0, EPHY 0.
+    program.load(5, map::GENET);
+    program.expect(5, 0x0600_0000);
+    // UMAC_MAC0 holds the station of the board: the OUI of Raspberry Pi.
+    program.load(5, map::GENET + 0x80c);
+    program.expect(5, 0xdca6_327a);
+    // An MDIO read of the PHY's first identifier word is done at once.
+    program.store(
+        map::GENET + 0xe14,
+        (1 << 29) | (1 << 27) | (1 << 21) | (2 << 16),
+    );
+    program.load(5, map::GENET + 0xe14);
+    program.expect(5, (1 << 27) | (1 << 21) | (2 << 16) | 0x766d);
+    program.print("genet\n");
+    let desc = description(dir.path(), 1, 1024, &program.finish());
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "genet\n");
+    assert_eq!(reason, OFF);
+}
+
+#[test]
+fn the_nic_of_a_pi_4b_is_one_genet_on_the_stream_attachment() {
+    use vmlab_hv_proto::machine::{Nic, NicAttachment, NicModel, PciAddress};
+    let dir = tempfile::tempdir().unwrap();
+    let words = Program::new().finish();
+    let refused = |desc: &MachineDescription| {
+        crate::build(desc, &NoDevices, true)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    };
+    let nic = Nic {
+        model: NicModel::Genet,
+        rom: None,
+        pci: None,
+        mac: "dc:a6:32:00:00:02".into(),
+        mtu: None,
+        attachment: NicAttachment::Stream {
+            socket: dir.path().join("switch.sock"),
+        },
+    };
+    let mut desc = description(dir.path(), 1, 1024, &words);
+    desc.nics = vec![nic.clone()];
+    assert_eq!(refused(&desc), "", "one GENET on a stream is a Pi 4B's NIC");
+    desc.nics = vec![nic.clone(), nic.clone()];
+    assert!(refused(&desc).contains("one NIC"), "{}", refused(&desc));
+    desc.nics = vec![Nic {
+        model: NicModel::E1000,
+        ..nic.clone()
+    }];
+    assert!(
+        refused(&desc).contains("is its GENET"),
+        "{}",
+        refused(&desc)
+    );
+    desc.nics = vec![Nic {
+        pci: Some(PciAddress {
+            bus: 0,
+            device: 3,
+            function: 0,
+        }),
+        ..nic.clone()
+    }];
+    assert!(
+        refused(&desc).contains("no PCI address"),
+        "{}",
+        refused(&desc)
+    );
+    desc.nics = vec![Nic {
+        attachment: NicAttachment::Tap { queue_pairs: 1 },
+        ..nic.clone()
+    }];
+    assert!(
+        refused(&desc).contains("stream attachment"),
+        "{}",
+        refused(&desc)
+    );
+    desc.nics = vec![Nic {
+        mac: "not a mac".into(),
+        ..nic.clone()
+    }];
+    assert!(!refused(&desc).is_empty());
 }
 
 /// RC5: the guest takes the PCIe host out of reset, finds the VL805 on
@@ -699,4 +790,176 @@ fn the_pi_3b_map_says_which_devices_the_machine_has() {
     assert!(!pi3b(0x3f98_0000));
     assert!(!pi3b(0x3f10_4000));
     assert!(!pi3b(map::UART0));
+}
+
+// ---- The firmware stage (RF, card RC3) ---------------------------------
+
+use vm_memory::{Bytes, GuestAddress};
+use vmlab_hv_firmware::raspi::testing::{FatKind, Table, build, pi4_tree};
+
+/// Write an SD card image whose boot partition holds `kernel`, the tree of
+/// a Pi 4B and `cmdline`, and a description that boots it through the
+/// firmware stage.
+fn sd_card(dir: &Path, kernel: &[u32], cmdline: &str) -> std::path::PathBuf {
+    let path = dir.join("sd.img");
+    let kernel = asm::bytes(kernel);
+    let tree = pi4_tree();
+    let image = build(
+        &[
+            ("kernel8.img", &kernel),
+            ("bcm2711-rpi-4-b.dtb", &tree),
+            ("cmdline.txt", cmdline.as_bytes()),
+        ],
+        FatKind::Fat32,
+        Table::Mbr,
+    );
+    std::fs::write(&path, image).unwrap();
+    path
+}
+
+fn firmware_description(dir: &Path, vcpus: u32, image: &Path) -> MachineDescription {
+    serde_json::from_value(serde_json::json!({
+        "name": "pi", "arch": "aarch64", "accel": "tcg", "machine": {"raspi": "pi4b"},
+        "vcpus": vcpus, "memory_mib": 1024,
+        "boot": {"kind": "board_firmware"},
+        "disks": [{"bus": "sd", "id": "sd", "path": image, "format": "raw", "read_only": true}],
+        "nics": [], "ports": [],
+        "serial_log": dir.join("serial.log"),
+    }))
+    .unwrap()
+}
+
+#[test]
+fn the_firmware_stage_boots_the_kernel_of_the_sd_card_with_its_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::new();
+    // X0 is the address of the edited tree: its first word is the magic.
+    program.push([ldr32(5, 0)]).expect(5, 0xedfe_0dd0);
+    program.print("tree\n");
+    let image = sd_card(dir.path(), &program.finish(), "root=/dev/mmcblk0p2");
+    let (reason, log) = run(&firmware_description(dir.path(), 2, &image));
+    assert_eq!(log, "tree\n");
+    assert_eq!(reason, OFF);
+}
+
+#[test]
+fn a_reset_runs_the_firmware_stage_again_on_the_kernel_the_card_has_then() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = Program::new();
+    first.print("first\n");
+    let first = first.finish();
+    let image = sd_card(dir.path(), &first, "root=first");
+    let desc = firmware_description(dir.path(), 1, &image);
+    let assembled = super::assemble(&desc, super::Options::default()).unwrap();
+    let kernel_at = |assembled: &crate::virt::Assembled, len: usize| {
+        let mut bytes = vec![0u8; len];
+        assembled
+            .ram
+            .mem
+            .read_slice(
+                &mut bytes,
+                GuestAddress(vmlab_hv_firmware::raspi::KERNEL_BASE),
+            )
+            .unwrap();
+        bytes
+    };
+    let cmdline = |assembled: &crate::virt::Assembled| {
+        let virt = assembled.shared.virt.get().unwrap();
+        let raspi = virt.raspi.as_ref().unwrap();
+        raspi.mailbox.lock().property().board().cmdline.clone()
+    };
+    assert_eq!(kernel_at(&assembled, first.len() * 4), asm::bytes(&first));
+    assert!(
+        cmdline(&assembled).ends_with(" root=first"),
+        "{}",
+        cmdline(&assembled)
+    );
+
+    // A guest update writes a new kernel and a new command line.
+    let mut second = Program::new();
+    second.print("second, a longer kernel\n");
+    let second = second.finish();
+    sd_card(dir.path(), &second, "root=second");
+    assembled.reset().unwrap();
+    assert_eq!(kernel_at(&assembled, second.len() * 4), asm::bytes(&second));
+    assert!(
+        cmdline(&assembled).ends_with(" root=second"),
+        "{}",
+        cmdline(&assembled)
+    );
+
+    // A card that the stage cannot read fails the reset, by its reason.
+    std::fs::write(&image, vec![0u8; 1 << 20]).unwrap();
+    let error = assembled.reset().unwrap_err();
+    assert!(error.contains("no partition table"), "{error}");
+}
+
+#[test]
+fn a_reset_by_the_guest_boots_through_the_firmware_stage_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::new();
+    program.load(5, DATA);
+    let branch = program.words.len();
+    program.push([0]);
+    program.print("first\n");
+    program.store(DATA, 1);
+    program.power(false);
+    let second = program.words.len();
+    program.words[branch] = asm::cbnz(5, (second - branch) as i32);
+    program.print("second\n");
+    let image = sd_card(dir.path(), &program.finish(), "");
+    let (reason, log) = run(&firmware_description(dir.path(), 1, &image));
+    assert_eq!(log, "first\nsecond\n");
+    assert_eq!(reason, OFF);
+}
+
+#[test]
+fn a_firmware_boot_needs_its_one_sd_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = sd_card(dir.path(), &Program::new().finish(), "");
+    let refused = |desc: &MachineDescription| {
+        crate::build(desc, &NoDevices, true)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    };
+    let mut desc = firmware_description(dir.path(), 1, &image);
+    desc.disks.clear();
+    assert!(refused(&desc).contains("one disk"), "{}", refused(&desc));
+    let mut desc = firmware_description(dir.path(), 1, &image);
+    desc.disks.push(desc.disks[0].clone());
+    assert!(refused(&desc).contains("one disk"));
+    let mut desc = firmware_description(dir.path(), 1, &image);
+    desc.disks[0].path = Some(dir.path().join("gone.img"));
+    assert!(refused(&desc).contains("does not exist"));
+    // The firmware stage is a raspi machine's.
+    let mut desc = firmware_description(dir.path(), 1, &image);
+    desc.machine = vmlab_hv_proto::machine::Machine::Virt;
+    desc.memory_mib = 64;
+    // An SD card is no disk of `virt` (RC2): without it the boot is refused.
+    desc.disks.clear();
+    assert!(
+        refused(&desc).contains("board_firmware"),
+        "{}",
+        refused(&desc)
+    );
+    // A kernel the stage refuses fails the build, by its name.
+    std::fs::write(
+        &image,
+        build(
+            &[
+                ("kernel8.img", &[0u8; 256]),
+                ("bcm2711-rpi-4-b.dtb", &pi4_tree()),
+            ],
+            FatKind::Fat16,
+            Table::Gpt,
+        ),
+    )
+    .unwrap();
+    let desc = firmware_description(dir.path(), 1, &image);
+    assert!(
+        refused(&desc).contains("kernel8.img is no arm64 image"),
+        "{}",
+        refused(&desc)
+    );
 }

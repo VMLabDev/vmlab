@@ -4241,9 +4241,13 @@ dependencies = [
 name = "vmlab-hv-firmware"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "serde",
  "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
  "vm-memory",
+ "vmlab-disk",
  "vmlab-hv-devices",
 ]
 
@@ -4373,6 +4377,7 @@ dependencies = [
  "parking_lot",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "vmlab-agent-proto",
  "vmlab-cinit-proto",

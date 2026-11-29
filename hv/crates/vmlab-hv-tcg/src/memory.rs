@@ -184,6 +184,17 @@ pub trait Memory {
     fn ended_code(&self) -> u64 {
         0
     }
+    /// The count of the writes, of every CPU and device, that ended
+    /// translated code: each made the watch word of a page even. Only a
+    /// memory whose CPUs keep every page of their code under a watch word
+    /// (`watch_code` answers for each) gives it. A block whose stamp holds
+    /// then has an odd word, so a write that changes its bytes first moves
+    /// this count, and a CPU starts a new epoch when it moved, not at every
+    /// write that moves `generation` (aarch64 3e card #1284). `None`, the
+    /// default: the CPU looks at `generation`.
+    fn code_ends(&self) -> Option<u64> {
+        None
+    }
     /// Write `new` at `address` when the memory holds `expected` there, as
     /// one host operation against the writes of every other CPU, also those
     /// that a CPU makes straight. Both are the same size and the range is

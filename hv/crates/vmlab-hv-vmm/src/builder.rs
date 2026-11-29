@@ -34,6 +34,11 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     if desc.arch == Arch::Aarch64 || desc.machine == Machine::Virt {
         return crate::virt::validate(desc);
     }
+    if matches!(desc.boot, Boot::BoardFirmware {}) {
+        return Err(VmmError::InvalidMachine(
+            "board_firmware is the boot of a raspi machine only".into(),
+        ));
+    }
     // A device tree is a part of a Raspberry Pi's direct boot alone.
     if matches!(desc.boot, Boot::Kernel { dtb: Some(_), .. }) {
         return Err(VmmError::InvalidMachine(
@@ -484,6 +489,9 @@ fn validate_legacy_features(desc: &MachineDescription) -> Result<(), VmmError> {
         for nic in &desc.nics {
             if nic.model == NicModel::Virtio {
                 return invalid("pc NICs are e1000 or pcnet; virtio-net is a q35 device");
+            }
+            if nic.model == NicModel::Genet {
+                return invalid("pc NICs are e1000 or pcnet; GENET is the Raspberry Pi's NIC");
             }
             if !matches!(
                 nic.attachment,
@@ -1845,7 +1853,7 @@ pub(crate) fn machine_digest(desc: &MachineDescription) -> [u8; 32] {
 type SharedFunction = Arc<Mutex<dyn vmlab_hv_devices::PciDevice>>;
 type SharedSnapshot = Arc<Mutex<dyn vmlab_hv_devices::PciSnapshot>>;
 /// `aa:bb:cc:dd:ee:ff` as six bytes.
-fn parse_nic_mac(text: &str) -> Result<[u8; 6], VmmError> {
+pub(crate) fn parse_nic_mac(text: &str) -> Result<[u8; 6], VmmError> {
     let parts: Vec<u8> = text
         .split(':')
         .map(|part| u8::from_str_radix(part, 16))

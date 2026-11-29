@@ -201,6 +201,20 @@ impl Property {
         }
     }
 
+    /// What the firmware stage of the machine made of the boot partition at
+    /// the last power-on or reset (phase raspi, RF9): the command line and
+    /// where the memory of the ARM and of the VideoCore is.
+    pub fn set_boot(&mut self, cmdline: String, arm_memory: (u32, u32), vc_memory: (u32, u32)) {
+        self.board.cmdline = cmdline;
+        self.board.arm_memory = arm_memory;
+        self.board.vc_memory = vc_memory;
+    }
+
+    /// The board as the tags report it.
+    pub fn board(&self) -> &BoardInfo {
+        &self.board
+    }
+
     /// The tags that the guest sent since the machine was built.
     pub fn seen(&self) -> &BTreeSet<u32> {
         &self.seen
