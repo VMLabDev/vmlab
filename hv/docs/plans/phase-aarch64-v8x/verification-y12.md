@@ -20,15 +20,19 @@ the vmlab side, and V13. Every run was on helios on 2026-11-29, at commit
   for the GICv2, 32 for the GICv3, the recommended answer to Q6. 33 or
   more is refused by name, as 9 was.
 - **The machine description** (`src/labd/hypervisor/vmlab_hv/describe.rs`):
-  `gic` is set from the vCPU count, `"v2"` up to 8 and `"v3"` above. A
-  machine of 8 or fewer gets the GICv2 it had with `gic` absent, so no
-  existing machine changes what its guest sees and no snapshot is orphaned.
+  `gic` is `"v3"` above 8 vCPUs. Up to 8 the field stays absent, which
+  vmlab-hv reads as the GICv2, so the description of an existing machine
+  is byte for byte what it was. That matters: an online snapshot is
+  restored against the SHA-256 of the description (`machine_digest`), so
+  writing `"gic": "v2"` would orphan every online snapshot of an existing
+  aarch64 VM although its guest sees the same controller (HV-D30). The
+  first version of this card did write it; the review found it (F1).
 - **The PRD** (§22.5) and the manual (`guide/host.wcl`) say 1 to 32 vCPUs,
   the controller of each range, and the refusal above 32.
 - **e2e** (`e2e/labs/admin-lab`, `scenarios/admin.py`): `arch.emulated`
   starts a second VM, `arm16`, with 16 vCPUs on a vmlab run, reads
   `"gic": "v3"` in its description and waits for AAVMF on its serial
-  console. It reads `"gic": "v2"` in that of `arm01`. A QEMU run starts
+  console. It finds no `gic` key in that of `arm01`. A QEMU run starts
   `arm01` alone, as QEMU's `virt` argv has the GICv2.
 
 ## The proof
@@ -48,7 +52,7 @@ started by a driver as `run.py` starts a scenario (the full `admin`
 scenario also builds the x86 base template, which this row does not
 need): `arch.emulated` **pass**. `vmlab up` started `arm01` and `arm16`
 on vmlab-hv and no QEMU, `arm01`'s description had `"vcpus": 1` and
-`"gic": "v2"`, `arm16`'s `"vcpus": 16` and `"gic": "v3"`, AAVMF printed
+no `gic` key, `arm16`'s `"vcpus": 16` and `"gic": "v3"`, AAVMF printed
 `UEFI` on the serial console of each, and the screenshot of `arm01` was a
 PNG.
 
@@ -96,8 +100,8 @@ as many vCPUs. As R5 says, this is reported and not gated.
 
 ## Speed
 
-A machine of up to 8 vCPUs runs as before: the description now names the
-GICv2 that the absent field chose, and vmlab-hv builds the same machine.
+A machine of up to 8 vCPUs runs as before: its description is unchanged,
+and vmlab-hv builds the same machine.
 Nothing on the emulator's path changed, so there is no before and after
 of the pin of #1205 to take.
 

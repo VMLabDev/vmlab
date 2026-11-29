@@ -176,7 +176,9 @@ def emulated_aarch64(h):
             h.vmlab("vm", "screenshot", "arm01", str(png), cwd=lab)
             data = png.read_bytes()
             assert data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) > 1000, f"{len(data)} bytes"
-            assert (desc["vcpus"], desc.get("gic")) == (1, "v2"), desc
+            # Up to 8 vCPUs no `gic` key: vmlab-hv's GICv2, and the
+            # description an existing machine's snapshots know.
+            assert desc["vcpus"] == 1 and "gic" not in desc, desc
             # More than 8 vCPUs: the GICv3 with its ITS (phase-aarch64-v8x V8).
             assert machine_pid(LAB, "arm16"), "no vmlab-hv process for arm16"
             big = json.loads(machine_json(LAB, "arm16").read_text())
