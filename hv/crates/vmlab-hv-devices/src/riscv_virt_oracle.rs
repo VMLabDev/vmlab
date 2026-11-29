@@ -188,10 +188,7 @@ impl Machine {
             if slot >= virtio_mmio::SLOTS || offset % virtio_mmio::STRIDE >= virtio_mmio::SIZE {
                 return None;
             }
-            (
-                &mut self.slots[slot as usize],
-                offset % virtio_mmio::STRIDE,
-            )
+            (&mut self.slots[slot as usize], offset % virtio_mmio::STRIDE)
         })
     }
 
@@ -537,7 +534,11 @@ fn two_pci_functions_share_one_intx_line_through_the_plic() {
     let mut b = Function::new(&memory, Plic::input(&plic, SOURCE));
     // The source on the M-mode context of hart 0.
     write(&mut registers, 4 * SOURCE as u64, 1);
-    write(&mut registers, 0x2000 + 4 * (SOURCE as u64 / 32), 1 << (SOURCE % 32));
+    write(
+        &mut registers,
+        0x2000 + 4 * (SOURCE as u64 / 32),
+        1 << (SOURCE % 32),
+    );
     write(&mut registers, 0x20_0000, 0);
     let claim = 0x20_0004;
     let output = || lines.high.lock().clone();

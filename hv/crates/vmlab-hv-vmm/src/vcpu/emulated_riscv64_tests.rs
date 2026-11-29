@@ -302,7 +302,10 @@ impl Asm {
     }
 
     fn bytes(&self) -> Vec<u8> {
-        self.words.iter().flat_map(|word| word.to_le_bytes()).collect()
+        self.words
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect()
     }
 }
 
@@ -350,10 +353,7 @@ impl TestVm {
         };
         let mut vcpu = Rv64Vcpu::new(0, bus, state);
         let lines = vcpu.lines();
-        let clint = Clint::new(
-            Arc::new(HostClock(Instant::now())),
-            vec![lines.clint()],
-        );
+        let clint = Clint::new(Arc::new(HostClock(Instant::now())), vec![lines.clint()]);
         vcpu.set_clint(clint.clone());
         let plic = Plic::new(vec![
             lines.machine_external.clone(),
@@ -432,10 +432,19 @@ fn one_emulated_hart_writes_to_the_uart_and_powers_off() {
         .la(T1, MESSAGE)
         .li(T0, UART);
     let top = program.pc();
-    program.push([lbu(T2, T1, 0), beq(T2, ZERO, 16), sb(T2, T0, 0), addi(T1, T1, 1)]);
+    program.push([
+        lbu(T2, T1, 0),
+        beq(T2, ZERO, 16),
+        sb(T2, T0, 0),
+        addi(T1, T1, 1),
+    ]);
     let back = top as i64 - program.pc() as i64;
     program.push([jal(ZERO, back as i32)]).power_off();
-    let mut vm = TestVm::start(&program, &Asm::at(HANDLER), b": hello from a riscv64 hart\n\0");
+    let mut vm = TestVm::start(
+        &program,
+        &Asm::at(HANDLER),
+        b": hello from a riscv64 hart\n\0",
+    );
     assert_eq!(vm.finish(), POWERED_OFF);
     assert_eq!(vm.output.text(), "0: hello from a riscv64 hart\n");
     // The state of the stopped hart: in M-mode, at the spin after the
