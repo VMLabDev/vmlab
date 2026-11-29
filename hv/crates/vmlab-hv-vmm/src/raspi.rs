@@ -39,9 +39,11 @@
 //! B1 base 0x3f00_0000 (the map of RD3): the system timer, the DMA engine,
 //! the mailbox with the framebuffer, the power manager, the PL011, the aux
 //! block with the mini UART, the clock manager and the GPIO files, and the
-//! radio's SDHCI with no card. SDHOST and the DMA of its blocks (RC11), the
-//! DWC2 with its hub and network function (RC12), the RNG and the thermal
-//! sensor are not here yet: they are tier T3. Its kernel and its tree load
+//! radio's SDHCI with no card. The DWC2 at 0x3f98_0000 has the LAN9514's
+//! hub on its root port, with the network function, the USB keyboard and
+//! the tablet behind it, and the MPHI beside it (RC12). SDHOST and the DMA
+//! of its blocks (RC11), the RNG and the thermal sensor are not here yet:
+//! they are tier T3. Its kernel and its tree load
 //! where the Pi 4B's do, and its counter runs at 19.2 MHz (RK5).
 //!
 //! Sources read: RS3 (the device tree `bcm2711-rpi-4-b.dtb`: the map, its
@@ -377,7 +379,7 @@ pub struct Peripherals {
     emmc2: Option<Arc<Mutex<Sdhci>>>,
     mmcnr: Arc<Mutex<Sdhci>>,
     /// The NIC of the Pi 4B, connected to the switch when the machine has a
-    /// NIC. The Pi 3B's network function is on the DWC2 (RC12).
+    /// NIC. The Pi 3B's network function is behind the DWC2's hub (RC12).
     genet: Option<Arc<Mutex<Genet>>>,
     pcie: Option<Arc<Mutex<pcie::Bcm2711Pcie>>>,
     files: Vec<Arc<Mutex<RegisterFile>>>,
