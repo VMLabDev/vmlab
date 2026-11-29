@@ -150,7 +150,10 @@ fn boot(image: &Path) -> Run {
         image.display(),
         started.elapsed().as_secs_f64()
     );
-    let first = serial().get(..login).map(str::to_string).unwrap_or_else(serial);
+    let first = serial()
+        .get(..login)
+        .map(str::to_string)
+        .unwrap_or_else(serial);
     // Alt+SysRq+B on the USB keyboard: SysRq is Alt with Print Screen.
     let typed = Instant::now();
     for (qcode, down) in [

@@ -740,12 +740,14 @@ pub fn assemble(
     let ram = GuestRam::anonymous(layout)?;
     // The SD card, which the firmware stage reads and the EMMC2 holds.
     let card_image = match desc.disks.first() {
-        Some(disk) => Some(crate::factory::open_image(disk).map_err(|e| {
-            VmmError::DeviceUnavailable {
-                device: "sd",
-                reason: e.reason,
-            }
-        })?),
+        Some(disk) => {
+            Some(
+                crate::factory::open_image(disk).map_err(|e| VmmError::DeviceUnavailable {
+                    device: "sd",
+                    reason: e.reason,
+                })?,
+            )
+        }
         None => None,
     };
     let mut info = board_info(desc);
