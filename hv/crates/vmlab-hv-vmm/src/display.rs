@@ -342,16 +342,15 @@ impl FrameSource for Source {
             .shared
             .upgrade()
             .ok_or_else(|| io::Error::other("machine has exited"))?;
-        let vga = shared
-            .vga
-            .lock()
-            .clone()
-            .ok_or_else(|| io::Error::other("machine has no VGA"))?;
-        let dirty = shared.vga_framebuffer_dirty();
-        if dirty {
+        // A machine without a video device (a Raspberry Pi until RC4)
+        // shows the placeholder.
+        let vga = shared.vga.lock().clone();
+        if let Some(vga) = &vga
+            && shared.vga_framebuffer_dirty()
+        {
             vga.mark_framebuffer_dirty();
         }
-        if !vga.scanout_active() {
+        let Some(vga) = vga.filter(|vga| vga.scanout_active()) else {
             return Ok(Frame {
                 flags: FrameFlags(FrameFlags::PLACEHOLDER),
                 generation: shared.display_generation.load(Ordering::SeqCst),
@@ -364,7 +363,7 @@ impl FrameSource for Source {
                 damage: Vec::new(),
                 pixels: Pixels::Shm(self.placeholder.clone()),
             });
-        }
+        };
         let (scanout_generation, frame) = vga.frame();
         let generation = {
             let mut state = self.generation.lock();
@@ -657,7 +656,10 @@ impl InputSink for Input {
 }
 
 pub(crate) fn serve(shared: &Arc<VmShared>, native: &Path, rfb: &Path) -> Result<(), VmmError> {
-    if shared.vga.lock().is_none() {
+    // A Raspberry Pi serves its sockets without a video device too: its
+    // input is the VL805's keyboard and tablet, and the screen is the
+    // placeholder until the framebuffer of the mailbox comes (RC4).
+    if shared.vga.lock().is_none() && !shared.is_raspi() {
         return Ok(());
     }
     if native == rfb {
