@@ -11,7 +11,7 @@ pub struct Packet {
 
 fn fd_count(message: &Message, count: usize) -> io::Result<()> {
     let valid = match message {
-        Message::SurfaceConfigure { buffers, .. } => {
+        Message::SurfaceConfigure { buffers, .. } | Message::WindowConfigure { buffers, .. } => {
             count == *buffers as usize && (1..=16).contains(buffers)
         }
         Message::FrameReady { .. } => count <= 1,

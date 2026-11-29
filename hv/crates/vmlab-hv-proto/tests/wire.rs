@@ -205,6 +205,7 @@ fn pit_ticks_defaults_to_replay_and_names_discard() {
 fn sample_machine() -> MachineDescription {
     MachineDescription {
         virtual_display: None,
+        window_display: None,
         fw_cfg: vec![],
         exit_on_reset: false,
         vfio: vec![],
