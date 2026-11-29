@@ -331,6 +331,12 @@ fn validate_q35_devices(desc: &MachineDescription) -> Result<(), VmmError> {
                     disk.id
                 )));
             }
+            DiskBus::Nvme => {
+                return Err(VmmError::InvalidMachine(format!(
+                    "disk {}: an NVMe disk is a disk of a virt machine",
+                    disk.id
+                )));
+            }
         }
     }
     if !ports.is_empty() && desc.ahci_pci.is_none() {
