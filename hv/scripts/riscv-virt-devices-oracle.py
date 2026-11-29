@@ -782,6 +782,23 @@ def observe_plic_contexts(q, path):
     line(7, False)
     for context in (0, 1, 2, 3):
         q.write(enable(context), 0)
+    q.note("an input asserted again while it is high")
+    q.write(enable(0), 1 << 7)
+    line(7, True)
+    q.read(claim(0))
+    q.write(claim(0), 7)
+    q.read(PENDING)
+    line(7, True)
+    q.read(PENDING)
+    q.read(claim(0))
+    line(7, True)
+    q.write(claim(0), 7)
+    q.read(PENDING)
+    q.read(claim(0))
+    q.write(claim(0), 7)
+    line(7, False)
+    q.read(PENDING)
+    q.write(enable(0), 0)
     q.write(PRIORITY + 4 * 7, 0)
 
 

@@ -925,7 +925,9 @@ C6 is done (card #1322): the riscv64 hart behind the vCPU seam
 a difference, two PCI functions on one INTx line through the PLIC, and a
 test VM of one hart that writes to the UART and takes the interrupts of the
 CLINT and the PLIC. Its part of the same report has what the recordings
-pinned (QEMU's PLIC pends at an edge only), the speeds before and after,
+pinned (QEMU's PLIC pends at each assert of an input, and a shared INTx
+line asserts at each change of a function that leaves it high), the speeds
+before and after,
 and what it left to C7 and C9.
 
 Side by side: after C1, two agents (C2, C3). After C2, three (C3, C4, C5),

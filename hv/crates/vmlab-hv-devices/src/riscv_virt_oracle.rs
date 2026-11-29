@@ -544,44 +544,45 @@ fn two_pci_functions_share_one_intx_line_through_the_plic() {
     let output = || lines.high.lock().clone();
     assert!(output().is_empty());
 
-    // A interrupts; B interrupts while A's line is still high, which is no
-    // edge of the source. The handler serves both before it completes.
+    // The race of Linux's order on a shared line (claim, each handler,
+    // complete): every change of a function while the line stays high is
+    // an assert, so no function's interrupt is lost.
     a.signal.raise();
     assert_eq!(output(), [0]);
     assert_eq!(read(&mut registers, claim), SOURCE as u32);
     assert!(output().is_empty());
+    // B raises while the source is claimed: pending, held by the claim.
     b.signal.raise();
     assert!(output().is_empty());
+    // A's handler lowers A; B holds the line. A raises again.
     assert_eq!(a.read_isr(), 2);
+    a.signal.raise();
+    // B's handler lowers B; A holds the line. The guest completes.
     assert_eq!(b.read_isr(), 2);
     write(&mut registers, claim, SOURCE as u32);
+    // A's second interrupt is delivered.
+    assert_eq!(output(), [0]);
+    assert_eq!(read(&mut registers, claim), SOURCE as u32);
+    assert_eq!(a.read_isr(), 2);
+    assert_eq!(b.read_isr(), 0);
+    write(&mut registers, claim, SOURCE as u32);
+    // The lowering of A was the last change, with the line low: nothing
+    // is pending now.
     assert!(output().is_empty());
     assert_eq!(read(&mut registers, claim), 0);
 
-    // Both interrupt. A's handler lowers A, and the line stays high for B:
-    // no new edge, and no pending source after the completion.
-    a.signal.raise();
+    // B alone, then A while B holds the line: two asserts, both delivered.
     b.signal.raise();
+    assert_eq!(output(), [0]);
+    assert_eq!(read(&mut registers, claim), SOURCE as u32);
+    a.signal.raise();
+    assert_eq!(b.read_isr(), 2);
+    write(&mut registers, claim, SOURCE as u32);
     assert_eq!(output(), [0]);
     assert_eq!(read(&mut registers, claim), SOURCE as u32);
     assert_eq!(a.read_isr(), 2);
     write(&mut registers, claim, SOURCE as u32);
-    assert!(output().is_empty());
-    // A interrupts again while B holds the line: still no edge. This is
-    // QEMU's PLIC too (the run `plic`): a source is pending at an edge
-    // only. A guest serves every function of a shared line at each claim
-    // (Linux runs each handler of the line), which reads both ISRs.
-    a.signal.raise();
     assert!(output().is_empty());
     assert_eq!(read(&mut registers, claim), 0);
-    // Only when both are low does the next interrupt make an edge.
-    assert_eq!(b.read_isr(), 2);
-    assert_eq!(a.read_isr(), 2);
-    b.signal.raise();
-    assert_eq!(output(), [0]);
-    assert_eq!(read(&mut registers, claim), SOURCE as u32);
-    assert_eq!(b.read_isr(), 2);
-    write(&mut registers, claim, SOURCE as u32);
-    assert!(output().is_empty());
     assert!(lines.edges.lock().iter().all(|(line, _)| *line == 0));
 }

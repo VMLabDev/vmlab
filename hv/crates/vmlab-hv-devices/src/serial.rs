@@ -484,6 +484,10 @@ impl Snapshot for Serial {
             )));
         }
         self.state = state;
+        // No modem line of this model sets a delta bit any more: one kept
+        // in a snapshot of the code before would hold a modem status
+        // interrupt that no read in loopback clears.
+        self.state.msr &= 0xf0;
         self.last_irq_level = None;
         self.update_irq();
         Ok(())

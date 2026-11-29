@@ -12,9 +12,11 @@
 //! differs from what a PLIC is commonly taken to do, because that is what
 //! the guests of vmlab run on today (HV-D30):
 //!
-//! - A source becomes pending at a rising edge of its input. A falling
-//!   input leaves the pending bit as it is, and a completion does not make
-//!   a source that is still high pending again: only the next edge does.
+//! - A source becomes pending at each assert of its input, also one while
+//!   the input is already high (run `plic-contexts`, "an input asserted
+//!   again while it is high"). A falling input leaves the pending bit as it
+//!   is, and a completion does not make a source that is still high pending
+//!   again: only the next assert does.
 //! - A write of an enable register changes no output. The outputs follow
 //!   at the next change of a priority, a threshold, an input, a claim or a
 //!   completion.
@@ -26,8 +28,11 @@
 //! An input is shared: [`Plic::input`] gives each device its own handle of
 //! a source, and the source's level is high while any of them is. That is
 //! how the four INTx lines of the PCI host carry several functions each
-//! (DESIGN.md R4): the source sees an edge only when the first of them
-//! rises.
+//! (DESIGN.md R4). Each change of a handle while the source's level is
+//! high after it is an assert, and makes the source pending: on QEMU the
+//! PCI layer drives the PLIC input again at every change of the count of
+//! functions that hold the line. So a function that raises while another
+//! holds the line is not lost.
 
 use std::sync::Arc;
 
@@ -116,26 +121,39 @@ impl Plic {
         })
     }
 
-    /// The level of the input of `source` changed to `high`.
+    /// Drive the input of `source` to `high`, as one device that holds it
+    /// alone: every call with `high` is an assert and makes the source
+    /// pending, also when the input was high already.
     pub fn set_input(&mut self, source: usize, high: bool) {
-        self.drive(source, u64::MAX, high);
+        if !(1..SOURCES).contains(&source) {
+            return;
+        }
+        self.inputs[source] = if high { u64::MAX } else { 0 };
+        if high {
+            self.assert(source);
+        }
     }
 
+    /// The handle `bits` of `source` changed to `high`.
     fn drive(&mut self, source: usize, bits: u64, high: bool) {
         if !(1..SOURCES).contains(&source) {
             return;
         }
-        let was = self.inputs[source] != 0;
+        let before = self.inputs[source];
         if high {
             self.inputs[source] |= bits;
         } else {
             self.inputs[source] &= !bits;
         }
-        if !was && self.inputs[source] != 0 {
-            let (word, mask) = bit(source);
-            self.state.pending[word] |= mask;
-            self.update();
+        if self.inputs[source] != before && self.inputs[source] != 0 {
+            self.assert(source);
         }
+    }
+
+    fn assert(&mut self, source: usize) {
+        let (word, mask) = bit(source);
+        self.state.pending[word] |= mask;
+        self.update();
     }
 
     /// The source that context `context` takes now: the pending, enabled

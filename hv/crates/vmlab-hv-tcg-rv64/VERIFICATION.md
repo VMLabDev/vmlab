@@ -854,7 +854,7 @@ so the CLINT and PLIC runs use `accel=tcg` with the vCPUs stopped (`-S`,
 | `clint-swi` | tcg, `-S` | ACLINT software interrupt outputs | 46 |
 | `clint-mtimer` | tcg, `-S` | ACLINT timer outputs | 66 |
 | `plic` | tcg, `-S` | PLIC outputs | 326 |
-| `plic-contexts` | tcg, `-S` | PLIC outputs | 34 |
+| `plic-contexts` | tcg, `-S` | PLIC outputs | 51 |
 
 All eight replay without a difference. One kind of read is compared with
 something else than its recorded value: QEMU's `msip` register reads the
@@ -865,9 +865,10 @@ line.
 What the recordings pinned that a reader of the documents would not guess,
 and which the models follow:
 
-- PLIC: a source is pending at a rising edge of its input only. A falling
-  input keeps the pending bit, and a completion does not make a source that
-  is still high pending again. A write of an enable register changes no
+- PLIC: a source is pending at each assert of its input, also one while
+  the input is already high (run `plic-contexts`, review round 1). A
+  falling input keeps the pending bit, and a completion does not make a
+  source that is still high pending again: only the next assert does. A write of an enable register changes no
   output until the next priority, threshold, input, claim or completion.
   The enable bit of source 0 holds what is written.
 - CLINT: a timer line is looked at only after its `mtimecmp` or `mtime` has
@@ -889,11 +890,20 @@ and which the models follow:
 `two_pci_functions_share_one_intx_line_through_the_plic`: two virtio-pci
 transports with MSI-X off, each with its own handle of PLIC source 33
 (`Plic::input`), raise configuration interrupts. The source's level is high
-while either function's is, a lowering by one function does not drop the
-line while the other holds it, the claim and completion of the context
-follow, and a function that raises while the other holds the line makes no
-edge, as on QEMU's PLIC. A guest serves every function of a shared line at
-each claim (Linux runs each handler of the line), which reads both ISRs.
+while either function's is, and a lowering by one function does not drop
+the line while the other holds it. Each change of a handle that leaves the
+line high is an assert and makes the source pending, as QEMU's PCI layer
+drives the PLIC input again at every change of the count of functions that
+hold a line, and QEMU's PLIC pends at every assert (recorded). The test
+runs the race of Linux's order on a shared line (claim, each handler,
+complete) in which A raises again while B holds the line and B is lowered
+while A holds it: A's second interrupt is delivered after the completion.
+
+Round 1 of the review found that the first model pended only when the first
+handle rose, so that race left the line high with nothing pending and hung
+every function on it. The `plic` run had never asserted a high input again,
+so it could not tell the two apart; the run `plic-contexts` now does, and
+QEMU pends at each assert.
 
 ## The test VM
 
