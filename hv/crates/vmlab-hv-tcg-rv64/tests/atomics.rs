@@ -194,29 +194,49 @@ fn two_harts_lose_no_update_through_lr_sc_and_the_amos() {
         /* 13 */ Branch(Bne, 8, 0, 0),
         /* 14 */ Ecall,
     ]);
-    let shared = SharedMemory::new(memory(&program));
-    std::thread::scope(|scope| {
-        for hart in 0..2u64 {
-            let memory = shared.clone();
-            scope.spawn(move || {
-                let mut cpu = Cpu::new(memory);
-                cpu.state.pc = BASE;
-                cpu.state.x[5] = 1;
-                cpu.state.x[8] = ITERATIONS;
-                cpu.state.x[10] = amo;
-                cpu.state.x[11] = lrsc;
-                cpu.state.x[12] = lock;
-                cpu.state.x[13] = plain;
-                cpu.state.x[14] = flags;
-                cpu.state.x[15] = 1 << hart;
-                run_to_ecall(&mut cpu);
-            });
-        }
-    });
-    let mut memory = shared;
-    assert_eq!(read_u64(&mut memory, amo), 2 * ITERATIONS, "amoadd.d");
-    assert_eq!(read_u64(&mut memory, lrsc), 2 * ITERATIONS, "lr.d and sc.d");
-    assert_eq!(read_u64(&mut memory, plain), 2 * ITERATIONS, "the spinlock");
-    assert_eq!(read_u64(&mut memory, lock), 0, "the lock is free");
-    assert_eq!(read_u64(&mut memory, flags), 3, "amoor.w");
+    // On the interpreter of the block form, and with the JIT forms on (C8).
+    for jit in [false, true] {
+        let shared = SharedMemory::new(memory(&program));
+        std::thread::scope(|scope| {
+            for hart in 0..2u64 {
+                let memory = shared.clone();
+                scope.spawn(move || {
+                    let mut cpu = Cpu::new(memory);
+                    cpu.set_jit(jit);
+                    cpu.state.pc = BASE;
+                    cpu.state.x[5] = 1;
+                    cpu.state.x[8] = ITERATIONS;
+                    cpu.state.x[10] = amo;
+                    cpu.state.x[11] = lrsc;
+                    cpu.state.x[12] = lock;
+                    cpu.state.x[13] = plain;
+                    cpu.state.x[14] = flags;
+                    cpu.state.x[15] = 1 << hart;
+                    run_to_ecall(&mut cpu);
+                });
+            }
+        });
+        let mut memory = shared;
+        assert_eq!(
+            read_u64(&mut memory, amo),
+            2 * ITERATIONS,
+            "amoadd.d, jit {jit}"
+        );
+        assert_eq!(
+            read_u64(&mut memory, lrsc),
+            2 * ITERATIONS,
+            "lr.d and sc.d, jit {jit}"
+        );
+        assert_eq!(
+            read_u64(&mut memory, plain),
+            2 * ITERATIONS,
+            "the spinlock, jit {jit}"
+        );
+        assert_eq!(
+            read_u64(&mut memory, lock),
+            0,
+            "the lock is free, jit {jit}"
+        );
+        assert_eq!(read_u64(&mut memory, flags), 3, "amoor.w, jit {jit}");
+    }
 }
