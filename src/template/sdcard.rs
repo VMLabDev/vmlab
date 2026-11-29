@@ -74,7 +74,7 @@ pub fn boot_partition_offset(sector0: &[u8]) -> Result<u64> {
         "the image has no MBR partition table, so it has no boot partition to write the agent's \
          first-boot files to"
     );
-    for entry in sector0[446..510].chunks_exact(16) {
+    for entry in sector0[446..510].as_chunks::<16>().0 {
         let kind = entry[4];
         if kind == 0xee {
             bail!(

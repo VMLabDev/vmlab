@@ -511,7 +511,6 @@ fn board_hardware_refusals(
 /// no TPM yet. A VM with no display device runs headless, on its serial
 /// console.
 fn virt_hardware_refusals(name: &str, h: &ResolvedVm, why: &mut Vec<String>) {
-    use crate::profiles::AgentTransport;
     let mut refuse = |what: &str, fix: &str| {
         why.push(format!(
             "vm \"{name}\": {what} — vmlab-hv's emulated aarch64 `virt` machine does not \
