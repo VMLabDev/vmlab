@@ -320,6 +320,8 @@ fn a_tlbi_by_range_drops_the_pages_of_its_range() {
         words.push(HVC);
         let mut machine = Machine::new(&V8_5, &words, jit);
         let entry = machine.map(VA, DATA | AF | NO_EXECUTE);
+        // The table of the descriptor, for EL1 at its own address.
+        machine.map(entry & !0xfff, (entry & !0xfff) | AF | NO_EXECUTE);
         // The address of the descriptor goes into X5.
         let load = asm::load(5, entry);
         assert_eq!(load.len(), asm::load(5, 0).len());
@@ -412,7 +414,9 @@ fn dpb_specres_and_ras_exist_on_the_model_that_names_them() {
                 machine.cpu.state.system.regs[reg::SCTLR_EL1] |= sysreg::sctlr::ENRCTX;
             }
             assert!(machine.cpu.state.set_cpsr(0));
-            assert_eq!(machine.run().map(|esr| esr >> 26), (!enabled).then_some(0x18));
+            // With it, the call at the end is what is undefined at EL0.
+            let class = if enabled { 0 } else { 0x18 };
+            assert_eq!(machine.run().map(|esr| esr >> 26), Some(class));
         }
     }
 }
