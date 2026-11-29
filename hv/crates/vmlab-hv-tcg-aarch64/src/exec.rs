@@ -6814,16 +6814,19 @@ fn operation<M: Memory>(
                 Err(trapped)
             } else {
                 // Unlike the cleans to the point of coherency, these
-                // translate their address and fault as a cache maintenance
-                // of a read, as on QEMU's `neoverse-n1` (the lockstep of
-                // card Y6).
+                // translate their address and fault as a read of the cache
+                // line, its first byte in FAR_EL1, without the cache
+                // maintenance bit, as on QEMU's `neoverse-n1` and `max`
+                // (the lockstep of card Y6). The line is CTR_EL0.DminLine.
+                let ctr = state.system.regs[sysreg::index("CTR_EL0")];
+                let line = 4u64 << ((ctr >> 16) & 15);
                 match side.mmu.translate(memory, value, Kind::Read, el0) {
                     Ok(_) => Ok(()),
                     Err(Miss::Fault(fault)) => Err(Exception::DataAbort {
                         status: fault.status(),
-                        write: true,
-                        cache: true,
-                        address: value,
+                        write: false,
+                        cache: false,
+                        address: value & !(line - 1),
                     }),
                     Err(Miss::Host(message)) => return Err(Stop::Host(message)),
                 }
