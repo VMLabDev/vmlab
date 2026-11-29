@@ -363,7 +363,10 @@ mod tests {
         assert_eq!(
             Lead::NeoverseN1.model().features,
             Features(
-                Features::SET_3D.0 | Features::SET_LOR.0 | Features::SET_RCPC.0 | Features::SET_LSE.0
+                Features::SET_3D.0
+                    | Features::SET_LOR.0
+                    | Features::SET_RCPC.0
+                    | Features::SET_LSE.0
             )
         );
         assert!(Lead::Max.model().features.contains(Features::SET_LSE));

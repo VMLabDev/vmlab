@@ -661,7 +661,10 @@ fn main() -> Result<(), Failure> {
 
     // The group of the loads and stores compares them too, and its rounds
     // work on memory.
-    let memory_group = matches!(group_name.as_str(), "loadstore" | "ordered" | "atomic" | "y4");
+    let memory_group = matches!(
+        group_name.as_str(),
+        "loadstore" | "ordered" | "atomic" | "y4"
+    );
     // A group with the MMU on runs as a group of system instructions, with
     // its own streams. The walk test runs against another CPU of QEMU.
     let walk = group_name == "walk";
