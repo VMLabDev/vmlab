@@ -892,6 +892,16 @@ impl Builder<'_> {
             6 => probe.span - 8 * (1 + self.below(4)),
             _ => self.below(probe.span),
         };
+        // A block larger than the window maps the RAM around the image, and
+        // its first bytes are where QEMU writes its device tree again at
+        // every reset, with other seeds in it, while our copy of that RAM
+        // is from the first reset: no access there (the lockstep of card Y6
+        // found an `LD4R` of it against `neoverse-n1`).
+        let offset = if probe.span > WINDOW_BYTES && offset < super::window::LOW {
+            offset + super::window::LOW
+        } else {
+            offset
+        };
         let mut va = probe.va.wrapping_add(offset);
         // A tag in the top byte, which the regime ignores or does not.
         if self.chance(1, 10) {
