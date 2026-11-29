@@ -37,5 +37,9 @@ required-features = ["sail"]
 name = "rv64_speed"
 required-features = ["sail"]
 
+[[example]]
+name = "rv64_csr_probe"
+required-features = ["sail"]
+
 [lints]
 workspace = true

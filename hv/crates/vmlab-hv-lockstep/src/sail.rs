@@ -82,7 +82,10 @@ pub struct Sail {
     _library: Library,
 }
 
-/// RV64GC machine/supervisor state and counters compared by this adapter.
+/// The CSRs that this adapter compares when the initial state of a run
+/// names none: the RV64GC machine and supervisor state and the counters.
+/// A run that names CSRs compares those (`StepCpu::reset`), out of the
+/// set that `native/oracle.cpp` accepts.
 pub const CORE_CSRS: &[u16] = &[
     0x001, 0x002, 0x003, 0x100, 0x104, 0x105, 0x106, 0x140, 0x141, 0x142, 0x143, 0x144, 0x180,
     0x300, 0x301, 0x302, 0x303, 0x304, 0x305, 0x306, 0x340, 0x341, 0x342, 0x343, 0x344, 0xb00,
@@ -192,12 +195,12 @@ impl StepCpu for Sail {
         *self.memory.get_mut() = memory.clone();
         self.memory.get_mut().take_writes();
         self.create(state.pc)?;
+        self.csr_ids = if state.csrs.is_empty() {
+            CORE_CSRS.to_vec()
+        } else {
+            state.csrs.keys().copied().collect()
+        };
         for (&id, &value) in &state.csrs {
-            if !self.csr_ids.contains(&id) {
-                return Err(CpuError(format!(
-                    "CSR {id:#x} not in oracle comparison set"
-                )));
-            }
             let mut value = value;
             // SAFETY: live model, valid scalar output pointer and configured CSR.
             self.check(unsafe { (self.csr)(self.pointer()?, id, &mut value, true) })?;

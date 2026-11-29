@@ -1,9 +1,8 @@
-//! The run loop of card C1 (DESIGN.md G8f): translate a block, lower it into
-//! the pre-decoded block form of `vmlab-hv-tcg-ir` (3d M6, 3e H15), run it,
-//! write the registers back, and stop where the core does not go on. M-mode
-//! only, on a flat physical address space. The FP helpers of card C3 run as
-//! the `Call` operations of a block, and its guards as `Guard`. Card C8
-//! replaces this loop with the shared one.
+//! The run loop of the riscv64 core (DESIGN.md G8f): translate a block, lower
+//! it into the pre-decoded block form of `vmlab-hv-tcg-ir` (3d M6, 3e H15),
+//! run it, write the registers back, and take the traps. The FP helpers of
+//! card C3 run as the `Call` operations of a block, and its guards as
+//! `Guard`. Card C8 replaces this loop with the shared one.
 //!
 //! Card C2 adds the A extension (G9): an instruction of A ends its block and
 //! runs here as one step, `lr` and `sc` on the reservation of the hart and
@@ -11,15 +10,33 @@
 //! against the writes of every other hart. The misaligned stores are made
 //! as the model makes them (`store`).
 //!
+//! Card C4 adds M, S and U (G4 to G7): every load, store, AMO and fetch is
+//! translated on the TLBs of `mmu` with PMP at the fill, an access that
+//! crosses a page under translation is two accesses, the traps are taken
+//! (`trap`), the CSR accesses other than the FP ones, `mret`, `sret`, `wfi`
+//! and `sfence.vma` end their block and run here (G3d), the interrupt lines
+//! are looked at between two blocks, and a block is found by its virtual
+//! and its physical PC. One call of `step` is one step of the model: an
+//! instruction, a trap, an interrupt taken, or a wait in `wfi`, and
+//! `mcycle` counts each, as the model's clock does.
+//!
 //! Sources read: L1 (sail-riscv: the `LOADRES`, `STORECON` and `AMO`
-//! clauses of `execute`, `vmem_read_addr`, `vmem_write_addr`, and the
-//! reservation of the platform as `oracle.cpp` of the toolchain serves it)
-//! and L2 (volume I, "A" Extension for Atomic Instructions).
+//! clauses of `execute`, `vmem_read_addr`, `vmem_write_addr`, the
+//! reservation of the platform as `oracle.cpp` of the toolchain serves it,
+//! and from card C4 `step.sail`, `fetch.sail`, `zicsr_insts.sail`,
+//! `base_insts.sail` for `WFI` and `SFENCE_VMA`, `counters.sail`) and L2
+//! (volume I, "A" Extension for Atomic Instructions, "Zicsr"; volume II).
 
+use crate::csr::{self, number};
 use crate::decode::{self, Mnemonic};
 use crate::lift::{self, Builder, Next, Stop};
-use crate::state::State;
+use crate::mmu::{self, Mmu};
+use crate::pmp::Kind;
+use crate::state::{Privilege, State};
+use crate::trap::{self, Exception, Lines, Trap};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::Arc;
 use vmlab_hv_tcg::{CodeStamp, Memory};
 use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Place};
 use vmlab_hv_tcg_ir::native::block::Event;
@@ -32,34 +49,20 @@ const PAGE: u64 = 4096;
 /// Why `run` returned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
-    /// The instruction at the PC stops the core. The PC is at it, and it has
-    /// not run.
-    Stop(Stop),
-    /// The budget of instructions is used.
+    /// The budget of steps is used.
     Budget,
+    /// The hart waits in `wfi` with no enabled interrupt pending (G4): the
+    /// vCPU loop halts until a line changes.
+    Wait,
+    /// With `trap_exits` set: the instruction at the PC raises this
+    /// exception. It has not run, and no trap was entered.
+    Trap(Trap),
 }
-
-/// A fetch at this address that the memory refused. The core of C1 has no
-/// trap entry, so the loop returns it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FetchFault(pub u64);
-
-impl std::fmt::Display for FetchFault {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "instruction fetch at {:#x} refused", self.0)
-    }
-}
-
-impl std::error::Error for FetchFault {}
 
 #[derive(Clone, Debug)]
 enum LoweredNext {
     Pc(Place),
-    Stop {
-        pc: u64,
-        stop: Stop,
-        address: Option<Place>,
-    },
+    Stop { pc: u64, stop: Stop },
 }
 
 /// The most arguments of a helper.
@@ -105,10 +108,16 @@ struct Translated {
     exits: Vec<LoweredExit>,
     /// The exit after the last operation.
     last: usize,
-    /// The guest code that it was translated from.
+    /// The physical guest code that it was translated from.
     start: u64,
     len: u64,
     stamp: Option<CodeStamp>,
+    /// The bits of its first instruction.
+    first: u32,
+    /// Whether it may be kept: not when an instruction crosses into a
+    /// second page, whose translation the key does not name, and not on a
+    /// page that PMP does not give one answer.
+    keep: bool,
 }
 
 /// The bytes of a reservation set of the model of `rv64-3b.json`: its
@@ -121,7 +130,7 @@ pub const RESERVATION_SET: u64 = 8;
 /// generation of the memory's reservation granules at that read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reservation {
-    /// The address and the size of the `lr`.
+    /// The physical address and the size of the `lr`.
     pub address: u64,
     pub len: usize,
     pub generation: u64,
@@ -133,7 +142,66 @@ impl Reservation {
     }
 }
 
-/// A riscv64 hart of card C1 over the memory `M`.
+/// The hasher of the block keys: the keys are addresses, so a multiply and
+/// a fold mix them well enough, and far faster than SipHash.
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.write_u64(u64::from(*byte));
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        let mixed = (self.0 ^ value).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0 = mixed ^ (mixed >> 29);
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.write_u64(u64::from(value));
+    }
+}
+
+/// What the guest asked for that this hart does not have (DESIGN.md G3e):
+/// it took the Illegal Instruction exception, as the architecture says, and
+/// the VMM logs each kind once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Unknown {
+    /// An encoding outside G2, 16 or 32 bits.
+    Encoding(u32),
+    /// An access of a CSR number without a row in `csr::TABLE`.
+    Csr { number: u16, write: bool },
+}
+
+impl std::fmt::Display for Unknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Encoding(word) => write!(f, "illegal instruction {word:08x}"),
+            Self::Csr { number, write } => write!(
+                f,
+                "{} of CSR {number:#05x}, which this hart does not have",
+                if *write { "write" } else { "read" }
+            ),
+        }
+    }
+}
+
+/// What one step or one block did.
+enum Outcome {
+    /// Steps of the model: instructions retired, a trap or an interrupt
+    /// taken, a step of a wait.
+    Steps(u32),
+    Wait,
+    Trap(Trap),
+}
+
+/// A riscv64 hart over the memory `M`.
 pub struct Cpu<M> {
     pub state: State,
     pub memory: M,
@@ -141,12 +209,25 @@ pub struct Cpu<M> {
     /// this hart leaves it (`invalidate_on_same_hart_store` false), a write
     /// of another hart into its granules ends it.
     pub reservation: Option<Reservation>,
-    blocks: HashMap<(u64, u32), Translated>,
+    pub mmu: Mmu,
+    /// The interrupt inputs and the clock of the hart.
+    pub lines: Arc<Lines>,
+    /// The hart waits in `wfi`, whose PC it holds.
+    pub waiting: bool,
+    /// Return an exception from `run` and `step` instead of taking it: for
+    /// flat programs that end at an `ecall`.
+    pub trap_exits: bool,
+    blocks: HashMap<(u64, u64, u32), Translated, BuildHasherDefault<KeyHasher>>,
     frame: Vec<u64>,
     /// Blocks translated since the CPU was made.
     pub translations: u64,
-    /// The address of the last stop, for `last_stop_address`.
-    stop_address: Option<u64>,
+    /// The exception of the access that the last block exit refused.
+    pending: Option<Trap>,
+    /// The bits of the first instruction of the last block run, or `None`
+    /// when the last step took an interrupt, waited, or failed its fetch.
+    pub fetched: Option<u32>,
+    /// Everything that the guest asked for and the hart does not have.
+    pub unknown: std::collections::BTreeSet<Unknown>,
 }
 
 impl<M: Memory> Cpu<M> {
@@ -155,25 +236,27 @@ impl<M: Memory> Cpu<M> {
             state: State::default(),
             memory,
             reservation: None,
-            blocks: HashMap::new(),
+            mmu: Mmu::new(),
+            lines: Lines::new(),
+            waiting: false,
+            trap_exits: false,
+            blocks: HashMap::default(),
             frame: Vec::new(),
             translations: 0,
-            stop_address: None,
+            pending: None,
+            fetched: None,
+            unknown: std::collections::BTreeSet::new(),
         }
     }
 
-    /// Drop every translation.
+    /// Drop every translation and every TLB entry.
     pub fn flush(&mut self) {
         self.blocks.clear();
+        self.mmu.flush();
     }
 
-    /// The address of the access of the last `Stop::AccessFault`.
-    pub fn last_stop_address(&self) -> Option<u64> {
-        self.stop_address
-    }
-
-    /// Run at most `budget` instructions.
-    pub fn run(&mut self, budget: u64) -> Result<Exit, FetchFault> {
+    /// Run at most `budget` steps.
+    pub fn run(&mut self, budget: u64) -> Exit {
         let mut left = budget;
         while left > 0 {
             // A whole block where the budget allows one, else single steps:
@@ -183,31 +266,124 @@ impl<M: Memory> Cpu<M> {
             } else {
                 1
             };
-            let (retired, stop) = self.run_block(limit)?;
-            left -= u64::from(retired);
-            if let Some(stop) = stop {
-                return Ok(Exit::Stop(stop));
+            match self.advance(limit, false) {
+                Outcome::Steps(steps) => left = left.saturating_sub(u64::from(steps.max(1))),
+                Outcome::Wait => return Exit::Wait,
+                Outcome::Trap(trap) => return Exit::Trap(trap),
             }
         }
-        Ok(Exit::Budget)
+        Exit::Budget
     }
 
-    /// Run one instruction: `Some` when it stops the core instead.
-    pub fn step(&mut self) -> Result<Option<Stop>, FetchFault> {
-        Ok(self.run_block(1)?.1)
+    /// Make one step of the model: run one instruction, take a trap or an
+    /// interrupt, or wait one step in `wfi`. `Some` with `trap_exits` set
+    /// when the instruction at the PC raises an exception instead.
+    pub fn step(&mut self) -> Option<Trap> {
+        match self.advance(1, true) {
+            Outcome::Trap(trap) => Some(trap),
+            _ => None,
+        }
     }
 
-    fn run_block(&mut self, limit: u32) -> Result<(u32, Option<Stop>), FetchFault> {
+    /// Count `n` retired instructions in `mcycle` and `minstret`, as
+    /// `mcountinhibit` allows.
+    fn retire(&mut self, n: u64) {
+        let inhibit = self.state.csr.mcountinhibit;
+        if inhibit & 1 == 0 {
+            self.state.cycle = self.state.cycle.wrapping_add(n);
+        }
+        if inhibit & 4 == 0 {
+            self.state.instret = self.state.instret.wrapping_add(n);
+        }
+    }
+
+    /// One step of the model's clock that retires nothing.
+    fn tick(&mut self) {
+        if self.state.csr.mcountinhibit & 1 == 0 {
+            self.state.cycle = self.state.cycle.wrapping_add(1);
+        }
+    }
+
+    /// The exception `trap` of the instruction at the PC: taken, which is
+    /// one step, or returned under `trap_exits`.
+    fn raise(&mut self, trap: Trap, completed: u32) -> Outcome {
+        if self.trap_exits {
+            return Outcome::Trap(trap);
+        }
+        trap::take_exception(&mut self.state, trap);
+        self.tick();
+        Outcome::Steps(completed + 1)
+    }
+
+    fn advance(&mut self, limit: u32, stepping: bool) -> Outcome {
+        self.fetched = None;
+        let lines = self.lines.pending();
+        trap::update_mip(&mut self.state, lines);
+        // The common case: nothing pending that is enabled, no wait.
+        if !self.waiting && csr::mip_with_platform(&self.state, lines) & self.state.csr.mie == 0 {
+            return self.run_block(limit);
+        }
+        if self.waiting {
+            if trap::wakes(&self.state, lines) {
+                // The `wfi` retires; the interrupt is taken at the next step.
+                self.waiting = false;
+                self.state.pc = self.state.pc.wrapping_add(4);
+                self.retire(1);
+                return Outcome::Steps(1);
+            }
+            if stepping {
+                self.tick();
+                return Outcome::Steps(1);
+            }
+            return Outcome::Wait;
+        }
+        if let Some((code, target)) = trap::pending_interrupt(&self.state, lines) {
+            trap::take_interrupt(&mut self.state, code, target);
+            self.tick();
+            return Outcome::Steps(1);
+        }
+        self.run_block(limit)
+    }
+
+    fn run_block(&mut self, limit: u32) -> Outcome {
         let pc = self.state.pc;
-        let valid = self.blocks.get(&(pc, limit)).is_some_and(|block| {
+        let privilege = self.state.privilege;
+        let width = if pc.is_multiple_of(4) { 4 } else { 2 };
+        let fetched = match self.mmu.translate(
+            &mut self.memory,
+            &self.state,
+            pc,
+            width,
+            Kind::Fetch,
+            privilege,
+        ) {
+            Ok(fetched) => fetched,
+            Err(trap) => return self.raise(trap, 0),
+        };
+        let physical = fetched.address;
+        let limit = if fetched.page_uniform { limit } else { 1 };
+        let key = (pc, physical, limit);
+        let valid = self.blocks.get(&key).is_some_and(|block| {
             block.stamp.is_some()
                 && block.stamp == self.memory.code_stamp(block.start, block.len as usize)
         });
-        if !valid {
-            let block = self.translate(pc, limit)?;
-            self.blocks.insert((pc, limit), block);
-        }
-        let block = &self.blocks[&(pc, limit)];
+        let fresh;
+        let block = if valid {
+            &self.blocks[&key]
+        } else {
+            let block = match self.translate(pc, physical, limit) {
+                Ok(block) => block,
+                Err(trap) => return self.raise(trap, 0),
+            };
+            if block.keep && fetched.page_uniform {
+                self.blocks.insert(key, block);
+                &self.blocks[&key]
+            } else {
+                fresh = block;
+                &fresh
+            }
+        };
+        self.fetched = Some(block.first);
         let frame = &mut self.frame;
         frame.clear();
         frame.extend_from_slice(&block.frame);
@@ -248,23 +424,25 @@ impl<M: Memory> Cpu<M> {
                 Code::Load8 | Code::Store8 => 8,
                 other => unreachable!("not an effect of this core: {other:?}"),
             };
-            let ok = if matches!(
+            let result = if matches!(
                 op.code,
                 Code::Load1 | Code::Load2 | Code::Load4 | Code::Load8
             ) {
-                let mut buffer = [0u8; 8];
-                let ok = self.memory.read(address, &mut buffer[..bytes]).is_ok();
-                if ok {
-                    frame[usize::from(op.dst)] = u64::from_le_bytes(buffer);
-                }
-                ok
+                load(&mut self.memory, &mut self.mmu, &self.state, address, bytes)
+                    .map(|value| frame[usize::from(op.dst)] = value)
             } else {
                 let value = frame[usize::from(op.b)].to_le_bytes();
-                own_write(&mut self.memory, &mut self.reservation, |memory| {
-                    store(memory, address, &value[..bytes])
-                })
+                store_data(
+                    &mut self.memory,
+                    &mut self.mmu,
+                    &mut self.reservation,
+                    &self.state,
+                    address,
+                    &value[..bytes],
+                )
             };
-            if !ok {
+            if let Err(trap) = result {
+                self.pending = Some(trap);
                 exit = op.imm as usize;
                 break;
             }
@@ -274,65 +452,207 @@ impl<M: Memory> Cpu<M> {
             self.state
                 .set_slot(usize::from(*register), place.read(frame) as u64);
         }
-        self.state.retire(u64::from(exit.completed));
-        match &exit.next {
-            LoweredNext::Pc(place) => {
-                self.state.pc = place.read(frame) as u64;
-                Ok((exit.completed, None))
+        let completed = exit.completed;
+        let next = exit.next.clone();
+        let next_pc = match &next {
+            LoweredNext::Pc(place) => Some(place.read(frame) as u64),
+            LoweredNext::Stop { .. } => None,
+        };
+        self.retire(u64::from(completed));
+        match next {
+            LoweredNext::Pc(_) => {
+                self.state.pc = next_pc.expect("a PC exit");
+                Outcome::Steps(completed)
             }
-            LoweredNext::Stop {
-                pc,
-                stop: Stop::Atomic(raw),
-                ..
-            } => {
-                self.state.pc = *pc;
-                let completed = exit.completed;
-                match self.atomic(*raw) {
-                    None => Ok((completed + 1, None)),
-                    fault => Ok((completed, fault)),
+            LoweredNext::Stop { pc, stop } => {
+                self.state.pc = pc;
+                let result = match stop {
+                    Stop::Atomic(raw) => self.atomic(raw),
+                    Stop::System(raw) => self.system(raw),
+                    Stop::AccessFault { .. } => Err(self.pending.take().expect("a refused access")),
+                    Stop::Ecall => Err(Trap::new(trap::ecall(self.state.privilege), 0)),
+                    Stop::Ebreak => Err(Trap::new(Exception::Breakpoint, pc)),
+                    Stop::Illegal(raw) => {
+                        if decode::decode(raw as u16, (raw >> 16) as u16).mnemonic
+                            == Mnemonic::Illegal
+                        {
+                            self.unknown.insert(Unknown::Encoding(raw));
+                        }
+                        Err(Trap::illegal(raw))
+                    }
+                };
+                match result {
+                    Ok(()) => Outcome::Steps(completed + 1),
+                    Err(trap) => self.raise(trap, completed),
                 }
-            }
-            LoweredNext::Stop { pc, stop, address } => {
-                self.state.pc = *pc;
-                self.stop_address = address.map(|place| place.read(frame) as u64);
-                Ok((exit.completed, Some(*stop)))
             }
         }
     }
 
-    /// Run the instruction of A at the PC, whose bits are `raw`, as one step:
-    /// `None` when it retired, else the fault that stops the core at it,
-    /// with its address in `last_stop_address`.
-    ///
-    /// The order of the model: the alignment first (a misaligned `lr`, `sc`
-    /// or AMO is an access fault, `misaligned.lrsc` and the `amo` of the
-    /// RAM region of `rv64-3b.json`), then the access. An `sc` that does
-    /// not match the reservation writes nothing and gives 1, and every `sc`
-    /// that retires ends the reservation.
-    fn atomic(&mut self, raw: u32) -> Option<Stop> {
+    /// Run the CSR access, `mret`, `sret`, `wfi` or `sfence.vma` at the PC,
+    /// whose bits are `raw`, as one step (G3d): `Err` with its exception.
+    fn system(&mut self, raw: u32) -> Result<(), Trap> {
         use Mnemonic::*;
         let insn = decode::decode(raw as u16, (raw >> 16) as u16);
-        let address = self.state.x[usize::from(insn.rs1)];
+        let illegal = Trap::illegal(raw);
+        let privilege = self.state.privilege;
+        match insn.mnemonic {
+            Csrrw | Csrrs | Csrrc | Csrrwi | Csrrsi | Csrrci => self.csr(&insn, raw),
+            Mret | Sret => {
+                let returned = if insn.mnemonic == Mret {
+                    trap::mret(&mut self.state)
+                } else {
+                    trap::sret(&mut self.state)
+                };
+                if !returned {
+                    return Err(illegal);
+                }
+                self.retire(1);
+                Ok(())
+            }
+            Wfi => {
+                // `wfi_available_to_user_mode` false. In M and S the hart
+                // waits, also under TW: the model checks TW only when a
+                // wait times out, which a lockstep never asks of it.
+                if privilege == Privilege::User {
+                    return Err(illegal);
+                }
+                self.waiting = true;
+                self.tick();
+                Ok(())
+            }
+            SfenceVma => {
+                if privilege == Privilege::User
+                    || (privilege == Privilege::Supervisor
+                        && self.state.mstatus & csr::mstatus::TVM != 0)
+                {
+                    return Err(illegal);
+                }
+                let address = (insn.rs1 != 0).then(|| self.state.x[usize::from(insn.rs1)]);
+                let asid = (insn.rs2 != 0).then(|| self.state.x[usize::from(insn.rs2)] as u16);
+                self.mmu.sfence(address, asid);
+                self.state.pc = self.state.pc.wrapping_add(u64::from(insn.len));
+                self.retire(1);
+                Ok(())
+            }
+            other => unreachable!("not a system instruction of the loop: {other:?}"),
+        }
+    }
+
+    /// A CSR instruction, as the model's `doCSR`.
+    fn csr(&mut self, insn: &decode::Instruction, raw: u32) -> Result<(), Trap> {
+        use Mnemonic::*;
+        let number = insn.extra as u16;
+        let immediate = matches!(insn.mnemonic, Csrrwi | Csrrsi | Csrrci);
+        let (source, source_zero) = if immediate {
+            (insn.imm as u64 & 0x1f, insn.imm & 0x1f == 0)
+        } else {
+            (self.state.x[usize::from(insn.rs1)], insn.rs1 == 0)
+        };
+        let swap = matches!(insn.mnemonic, Csrrw | Csrrwi);
+        let reads = !swap || insn.rd != 0;
+        let writes = swap || !source_zero;
+        if !csr::accessible(&self.state, number, self.state.privilege, writes) {
+            if csr::lookup(number).is_none() {
+                self.unknown.insert(Unknown::Csr {
+                    number,
+                    write: writes,
+                });
+            }
+            return Err(Trap::illegal(raw));
+        }
+        // `minstret` counts this instruction under the inhibit of the start
+        // of the step, `mcycle` under the one after it.
+        let count_instret = self.state.csr.mcountinhibit & 4 == 0;
+        let time = self.lines.time();
+        let lines = self.lines.pending();
+        let read = if reads {
+            csr::read(&self.state, number, time)
+        } else {
+            0
+        };
+        let dest = match number {
+            number::MIP => csr::mip_with_platform(&self.state, lines),
+            number::SIP => csr::mip_with_platform(&self.state, lines) & self.state.csr.mideleg,
+            _ => read,
+        };
+        let mut written = csr::Written::default();
+        if writes {
+            let value = match insn.mnemonic {
+                Csrrw | Csrrwi => source,
+                Csrrs | Csrrsi => read | source,
+                _ => read & !source,
+            };
+            written = csr::write(&mut self.state, number, value);
+            if written.pmp {
+                self.mmu.pmp_changed();
+            }
+        }
+        if insn.rd != 0 {
+            self.state.x[usize::from(insn.rd)] = dest;
+        }
+        self.state.pc = self.state.pc.wrapping_add(u64::from(insn.len));
+        self.tick();
+        if count_instret && !written.minstret {
+            self.state.instret = self.state.instret.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    /// Run the instruction of A at the PC, whose bits are `raw`, as one step:
+    /// `Err` with the exception that it raises.
+    ///
+    /// The order of the model: for `lr` and `sc` the alignment first (a
+    /// misaligned one is an access fault, `misaligned.lrsc`), then the
+    /// translation and PMP; for an AMO the translation, then the alignment
+    /// (the `amo` of the RAM region of `rv64-3b.json`); then the access. An `sc` that does not match the reservation writes
+    /// nothing and gives 1, and every `sc` that retires ends the
+    /// reservation.
+    fn atomic(&mut self, raw: u32) -> Result<(), Trap> {
+        use Mnemonic::*;
+        let insn = decode::decode(raw as u16, (raw >> 16) as u16);
+        let vaddr = self.state.x[usize::from(insn.rs1)];
         let source = self.state.x[usize::from(insn.rs2)];
         let len: usize = match insn.mnemonic {
             LrW | ScW | AmoswapW | AmoaddW | AmoxorW | AmoandW | AmoorW | AmominW | AmomaxW
             | AmominuW | AmomaxuW => 4,
             _ => 8,
         };
-        let load = matches!(insn.mnemonic, LrW | LrD);
-        let fault = |cpu: &mut Self| {
-            cpu.stop_address = Some(address);
-            Some(Stop::AccessFault { store: !load })
+        let kind = match insn.mnemonic {
+            LrW | LrD => Kind::Load,
+            ScW | ScD => Kind::Store,
+            _ => Kind::Amo,
         };
-        if !address.is_multiple_of(len as u64) {
-            return fault(self);
+        // A misaligned `lr` or `sc` faults before its translation
+        // (`misaligned.lrsc`); a misaligned AMO is translated first, and then
+        // the RAM region refuses it (its `amo` of `misaligned_exceptions`).
+        let misaligned = !vaddr.is_multiple_of(len as u64);
+        if misaligned && kind != Kind::Amo {
+            return Err(mmu::access_fault(kind, vaddr));
         }
+        let privilege = mmu::data_privilege(&self.state);
+        let address = self
+            .mmu
+            .translate(
+                &mut self.memory,
+                &self.state,
+                vaddr,
+                len as u64,
+                kind,
+                privilege,
+            )?
+            .address;
+        if misaligned {
+            return Err(mmu::access_fault(kind, vaddr));
+        }
+        let fault = mmu::access_fault(kind, vaddr);
         let result = match insn.mnemonic {
             LrW | LrD => {
                 let mut buffer = [0u8; 8];
-                let Ok(generation) = self.memory.load_reserved(address, &mut buffer[..len]) else {
-                    return fault(self);
-                };
+                let generation = self
+                    .memory
+                    .load_reserved(address, &mut buffer[..len])
+                    .map_err(|_| fault)?;
                 self.reservation = Some(Reservation {
                     address,
                     len,
@@ -346,26 +666,31 @@ impl<M: Memory> Cpu<M> {
                     .reservation
                     .filter(|held| held.set() == address & !(RESERVATION_SET - 1));
                 let stored = match held {
-                    None => false,
-                    Some(held) => {
-                        match self
-                            .memory
-                            .store_conditional(address, &bytes[..len], held.generation)
-                        {
-                            Ok(stored) => stored,
-                            Err(_) => return fault(self),
+                    // Without a reservation the model still checks the
+                    // access (`phys_access_check`): memory that is not RAM
+                    // reserves nothing, and the `sc` faults.
+                    None => {
+                        let ram = self.memory.ram_bounds(address).is_some_and(|(low, high)| {
+                            low <= address && address + len as u64 - 1 <= high
+                        });
+                        if !ram {
+                            return Err(fault);
                         }
+                        false
                     }
+                    Some(held) => self
+                        .memory
+                        .store_conditional(address, &bytes[..len], held.generation)
+                        .map_err(|_| fault)?,
                 };
                 self.reservation = None;
                 u64::from(!stored)
             }
             m => {
-                let Some(old) = own_write(&mut self.memory, &mut self.reservation, |memory| {
+                let old = own_write(&mut self.memory, &mut self.reservation, |memory| {
                     amo(memory, m, address, source, len)
-                }) else {
-                    return fault(self);
-                };
+                })
+                .ok_or(fault)?;
                 extend(old, len)
             }
         };
@@ -373,53 +698,84 @@ impl<M: Memory> Cpu<M> {
             self.state.x[usize::from(insn.rd)] = result;
         }
         self.state.pc = self.state.pc.wrapping_add(u64::from(insn.len));
-        self.state.retire(1);
-        None
+        self.retire(1);
+        Ok(())
     }
 
-    /// Fetch the instruction at `pc`: its bits and its decoding. `None`
-    /// when the memory refuses a byte of it.
-    fn fetch(&mut self, pc: u64) -> Option<(u32, decode::Instruction)> {
+    /// Fetch the instruction at the virtual `pc`, whose first two bytes are
+    /// at the physical `physical`: its bits and its decoding, and whether
+    /// it crosses into the next page. The second half of an instruction
+    /// that crosses a page is translated for its own page (R6).
+    fn fetch(&mut self, pc: u64, physical: u64) -> Result<(u32, decode::Instruction, bool), Trap> {
         let mut low = [0u8; 2];
-        self.memory.read(pc, &mut low).ok()?;
+        self.memory
+            .read(physical, &mut low)
+            .map_err(|_| mmu::access_fault(Kind::Fetch, pc))?;
         let low = u16::from_le_bytes(low);
         if low & 3 != 3 {
-            return Some((u32::from(low), decode::decode(low, 0)));
+            return Ok((u32::from(low), decode::decode(low, 0), false));
         }
+        let second = pc.wrapping_add(2);
+        let crosses = second.is_multiple_of(PAGE);
+        // The model fetches 4 bytes at a PC aligned to 4 and two halves
+        // otherwise, each translated and checked by PMP (`fetch.sail`).
+        let high_address = if pc % 4 == 2 {
+            self.mmu
+                .translate(
+                    &mut self.memory,
+                    &self.state,
+                    second,
+                    2,
+                    Kind::Fetch,
+                    self.state.privilege,
+                )?
+                .address
+        } else {
+            physical + 2
+        };
         let mut high = [0u8; 2];
-        self.memory.read(pc.wrapping_add(2), &mut high).ok()?;
+        self.memory
+            .read(high_address, &mut high)
+            .map_err(|_| mmu::access_fault(Kind::Fetch, second))?;
         let high = u16::from_le_bytes(high);
-        Some((
+        Ok((
             u32::from(low) | (u32::from(high) << 16),
             decode::decode(low, high),
+            crosses,
         ))
     }
 
-    fn translate(&mut self, entry: u64, limit: u32) -> Result<Translated, FetchFault> {
+    /// Translate the block at the virtual `entry`, which is at the physical
+    /// `physical`. A block holds one page of code; an instruction that
+    /// crosses a page is alone in its block (R6).
+    fn translate(&mut self, entry: u64, physical: u64, limit: u32) -> Result<Translated, Trap> {
         self.translations += 1;
         let mut builder = Builder::new(entry);
         let page = entry / PAGE;
         let mut end = entry;
+        let mut keep = true;
+        let mut first = None;
         while !builder.ended {
             let pc = builder.pc;
             if builder.completed == limit || (builder.completed > 0 && pc / PAGE != page) {
                 builder.leave(pc);
                 break;
             }
-            let Some((raw, insn)) = self.fetch(pc) else {
-                if builder.completed == 0 {
-                    return Err(FetchFault(pc));
+            let (raw, insn, crosses) = match self.fetch(pc, physical + (pc - entry)) {
+                Ok(fetched) => fetched,
+                Err(trap) if builder.completed == 0 => return Err(trap),
+                Err(_) => {
+                    builder.leave(pc);
+                    break;
                 }
-                builder.leave(pc);
-                break;
             };
-            end = end.max(pc + u64::from(insn.len));
-            // An instruction that crosses a page is alone in its block (R6).
-            let crosses = (pc + u64::from(insn.len) - 1) / PAGE != pc / PAGE;
             if crosses && builder.completed > 0 {
                 builder.leave(pc);
                 break;
             }
+            first.get_or_insert(raw);
+            end = end.max(pc + u64::from(insn.len).min(PAGE - pc % PAGE));
+            keep &= !crosses;
             lift::lift(&mut builder, &insn, raw);
             if !builder.ended {
                 builder.completed += 1;
@@ -432,13 +788,87 @@ impl<M: Memory> Cpu<M> {
         let mut block = builder.block;
         dce::prune_scalars(&mut block);
         let len = end.wrapping_sub(entry).max(2);
-        Ok(lower(
+        let start = physical;
+        let mut translated = lower(
             &block,
-            entry,
+            start,
             len,
-            self.memory.code_stamp(entry, len as usize),
-        ))
+            self.memory.code_stamp(start, len as usize),
+            keep,
+        );
+        translated.first = first.unwrap_or(0);
+        Ok(translated)
     }
+}
+
+/// A load of `bytes` bytes at the virtual `vaddr` from a block, with the
+/// translation and the checks of the model: two accesses when it crosses a
+/// page under translation, each translated for its page.
+fn load<M: Memory>(
+    memory: &mut M,
+    mmu: &mut Mmu,
+    state: &State,
+    vaddr: u64,
+    bytes: usize,
+) -> Result<u64, Trap> {
+    let privilege = mmu::data_privilege(state);
+    let in_page = (PAGE - vaddr % PAGE) as usize;
+    let parts: &[(u64, usize)] = if mmu::levels(&state.csr, privilege) > 0 && in_page < bytes {
+        &[
+            (vaddr, in_page),
+            (vaddr.wrapping_add(in_page as u64), bytes - in_page),
+        ]
+    } else {
+        &[(vaddr, bytes)]
+    };
+    let mut buffer = [0u8; 8];
+    let mut offset = 0;
+    for &(address, len) in parts {
+        let translated =
+            mmu.translate(memory, state, address, len as u64, Kind::Load, privilege)?;
+        memory
+            .read(translated.address, &mut buffer[offset..offset + len])
+            .map_err(|_| mmu::access_fault(Kind::Load, address))?;
+        offset += len;
+    }
+    Ok(u64::from_le_bytes(buffer))
+}
+
+/// A store of `value` at the virtual `vaddr` from a block, as `load` and
+/// the model's `vmem_write_addr`: the part in the first page is written
+/// before the second is translated.
+fn store_data<M: Memory>(
+    memory: &mut M,
+    mmu: &mut Mmu,
+    reservation: &mut Option<Reservation>,
+    state: &State,
+    vaddr: u64,
+    value: &[u8],
+) -> Result<(), Trap> {
+    let privilege = mmu::data_privilege(state);
+    let bytes = value.len();
+    let in_page = (PAGE - vaddr % PAGE) as usize;
+    let parts: &[(u64, usize)] = if mmu::levels(&state.csr, privilege) > 0 && in_page < bytes {
+        &[
+            (vaddr, in_page),
+            (vaddr.wrapping_add(in_page as u64), bytes - in_page),
+        ]
+    } else {
+        &[(vaddr, bytes)]
+    };
+    let mut offset = 0;
+    for &(address, len) in parts {
+        let translated =
+            mmu.translate(memory, state, address, len as u64, Kind::Store, privilege)?;
+        let part = &value[offset..offset + len];
+        if !own_write(memory, reservation, |memory| {
+            store(memory, translated.address, part)
+        }) {
+            return Err(mmu::access_fault(Kind::Store, address));
+        }
+        offset += len;
+    }
+    Ok(())
 }
 
 /// A 32-bit value sign-extended to 64, or a 64-bit one as it is.
@@ -532,26 +962,21 @@ fn own_write<M: Memory, T>(
     result
 }
 
-/// The bytes of a misaligned access that the model of `rv64-3b.json` makes
-/// as one access: 16, its `misaligned_atomicity_granule_size_exp` of 4.
-const GRANULE: u64 = 16;
-
 /// Store `value` at `address` as the Sail model does: an aligned store, or a
 /// misaligned one inside one granule, is one write. A misaligned store that
 /// crosses a granule is made of aligned pieces of the size that the address
 /// is aligned to, in increasing order (`order_decreasing` false), each its
-/// own physical write. `false` when the memory refuses a piece.
+/// own physical write (`mmu::pieces`). `false` when the memory refuses a
+/// piece.
 fn store<M: Memory>(memory: &mut M, address: u64, value: &[u8]) -> bool {
-    let len = value.len() as u64;
-    let crosses = address / GRANULE != (address + len - 1) / GRANULE;
-    if address.is_multiple_of(len) || !crosses {
+    let (count, piece) = mmu::pieces(address, value.len() as u64);
+    if count == 1 {
         return memory.write(address, value).is_ok();
     }
-    let piece = 1usize << address.trailing_zeros().min(len.trailing_zeros());
     value
-        .chunks(piece)
+        .chunks(piece as usize)
         .enumerate()
-        .all(|(i, part)| memory.write(address + (i * piece) as u64, part).is_ok())
+        .all(|(i, part)| memory.write(address + i as u64 * piece, part).is_ok())
 }
 
 fn lower(
@@ -559,6 +984,7 @@ fn lower(
     start: u64,
     len: u64,
     stamp: Option<CodeStamp>,
+    keep: bool,
 ) -> Translated {
     let graph = &block.graph;
     let mut lowering = Lowering::new(graph).expect("a block of C1 fits the frame");
@@ -660,10 +1086,9 @@ fn lower(
                 .collect(),
             next: match &exit.next {
                 Next::Pc(scalar) => LoweredNext::Pc(lowering.place(*scalar)),
-                Next::Stop { pc, stop, address } => LoweredNext::Stop {
+                Next::Stop { pc, stop, .. } => LoweredNext::Stop {
                     pc: *pc,
                     stop: *stop,
-                    address: address.map(|scalar| lowering.place(scalar)),
                 },
             },
             completed: exit.completed,
@@ -699,6 +1124,8 @@ fn lower(
         start,
         len,
         stamp,
+        first: 0,
+        keep,
     }
 }
 
@@ -706,7 +1133,7 @@ fn exit_roots(exit: &lift::RvExit, roots: &mut Vec<ScalarId>) {
     roots.extend(exit.writeback.writes.iter().map(|(_, scalar)| *scalar));
     match &exit.next {
         Next::Pc(scalar) => roots.push(*scalar),
-        Next::Stop { address, .. } => roots.extend(*address),
+        Next::Stop { .. } => {}
     }
 }
 
