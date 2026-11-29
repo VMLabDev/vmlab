@@ -2659,7 +2659,11 @@ impl LabRuntime {
                 // machine nothing waits for — one whose guest can never answer
                 // would hold it for the whole ready timeout.
                 let first_boot = me.machine(&n)?.pending_first_boot().is_some();
+                // Autologon of the default login waits on the agent too
+                // (apps console H7).
+                let autologon = super::autologon::wanted(&me.machine(&n)?.logins()).is_some();
                 let waited = first_boot
+                    || autologon
                     || plan
                         .provisioning_of(&n)
                         .is_some_and(|p| !p.steps.is_empty())
@@ -3056,7 +3060,12 @@ impl LabRuntime {
         let Some(done) = finished.get(&work.machine).cloned() else {
             return;
         };
-        if work.steps.is_empty() && !awaited {
+        // Autologon runs once the machine's own steps are done, so a step
+        // can create the account it logs on (apps console H7).
+        let autologon = self
+            .machine(&work.machine)
+            .is_ok_and(|m| super::autologon::wanted(&m.logins()).is_some());
+        if work.steps.is_empty() && !awaited && !autologon {
             done.send_replace(true);
             return;
         }
@@ -3072,9 +3081,14 @@ impl LabRuntime {
         let cancel = cancel.clone();
         set.spawn(async move {
             let name = work.machine.clone();
-            let result = me
+            let mut result = me
                 .provision_machine(&work, after, &mounts, &output, &cancel)
                 .await;
+            if result.is_ok() && autologon {
+                result = until_cancelled(&cancel, me.apply_autologon(&name, &output))
+                    .await
+                    .and_then(|r| r);
+            }
             match &result {
                 Ok(()) => {
                     done.send_replace(true);
@@ -3088,6 +3102,30 @@ impl LabRuntime {
             }
             result
         });
+    }
+
+    /// Autologon of `name`'s default login (apps console H7). When it had to
+    /// restart the guest, the shares the agent mounted before the restart
+    /// are mounted again before `up` goes on.
+    async fn apply_autologon(
+        self: &Arc<Self>,
+        name: &str,
+        output: &crate::scripting::OutputSink,
+    ) -> Result<()> {
+        let m = self.machine(name)?;
+        if super::autologon::apply(&m, output).await? {
+            let report = Arc::new(MountReport::default());
+            let _settle = SettleOnDrop(Arc::clone(&report));
+            Arc::clone(&m)
+                .mount_shares(self.services(), Arc::clone(&report))
+                .await;
+            if report.take_report() {
+                for line in report.lines(name, true) {
+                    output(line);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// One machine's configuration (§7.2): once it is ready, and once every

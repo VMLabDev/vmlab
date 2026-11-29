@@ -796,6 +796,18 @@ impl Mux {
                 Ok(()) => self.send_ctrl(&AgentMsg::TimeSet),
                 Err(msg) => self.send_ctrl(&AgentMsg::TimeSetFailed { msg }),
             },
+            // Always answered: `up` waits on both.
+            HostMsg::SetAutologon { logon } => match platform.set_autologon(&logon) {
+                Ok(changed) => self.send_ctrl(&AgentMsg::AutologonSet { changed }),
+                Err(msg) => self.send_ctrl(&AgentMsg::AutologonFailed { msg }),
+            },
+            HostMsg::ConsoleSession => {
+                let user = platform.console_user().unwrap_or_else(|e| {
+                    self.send_error(None, format!("console_session: {e}"));
+                    None
+                });
+                self.send_ctrl(&AgentMsg::ConsoleSession { user });
+            }
             HostMsg::GetTime => self.send_ctrl(&AgentMsg::Time {
                 unix_ms: unix_ms_now(),
             }),
@@ -876,6 +888,17 @@ pub trait Platform: Sync {
     /// on remotely. The error is what the open fails with.
     fn app_rdp_prepare(&self, _logon: &Logon) -> Result<(), String> {
         Err("shared apps over RDP need a Windows guest".into())
+    }
+    /// Make the guest log `logon`'s account on at the console at boot
+    /// (apps console H7), writing only what differs; `Ok(true)` when
+    /// something was written. Only asked of a platform advertising
+    /// `features::AUTOLOGON`.
+    fn set_autologon(&self, _logon: &Logon) -> Result<bool, String> {
+        Err("autologon needs a Windows guest".into())
+    }
+    /// The account logged on at the console session, `None` with nobody.
+    fn console_user(&self) -> Result<Option<String>, String> {
+        Ok(None)
     }
     /// Make a waypipe or X11 session's private directory, named `name`,
     /// owned by `identity` with mode 0700, and say where it and the X socket
@@ -1045,6 +1068,33 @@ mod tests {
         );
         assert_eq!(cap.ctrl(), AgentMsg::TimeSet);
         assert_eq!(*platform.clock.lock().unwrap(), vec![1_760_000_000_123]);
+    }
+
+    /// Both autologon requests are always answered, so `up` never waits out
+    /// a timeout: a platform without autologon refuses by name, and one with
+    /// nobody at the console says so.
+    #[test]
+    fn autologon_requests_are_always_answered() {
+        let (mux, mut cap) = capture_mux();
+        let platform = TestPlatform::new();
+        mux.handle_msg(
+            HostMsg::SetAutologon {
+                logon: Logon {
+                    user: "dev".into(),
+                    secret: "pw".into(),
+                    elevated: false,
+                },
+            },
+            &platform,
+        );
+        assert_eq!(
+            cap.ctrl(),
+            AgentMsg::AutologonFailed {
+                msg: "autologon needs a Windows guest".into()
+            }
+        );
+        mux.handle_msg(HostMsg::ConsoleSession, &platform);
+        assert_eq!(cap.ctrl(), AgentMsg::ConsoleSession { user: None });
     }
 
     /// `get_time` answers the clock this agent reads, which is the guest's.
