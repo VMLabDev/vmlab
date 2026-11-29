@@ -18,7 +18,10 @@
 //! RO4 on the three boards of group B2 (card RC7): Raspberry Pi OS Lite
 //! boots the same way on the Pi 400 and on the CM4, each with its own tree;
 //! on the CM4 the `otg_mode=1` of the image makes the SoC's xHCI the USB
-//! host that the reboot's keys arrive on.
+//! host that the reboot's keys arrive on. On each of the three boards the
+//! image at its login also comes back from an online snapshot (RG7): the
+//! getty, given a name after the save, is back at its prompt after the
+//! load and asks for the next name's password.
 //!
 //! The images are not committed: `just raspi-s1-firmware` in `hv/` fetches
 //! them pinned by sha256 and runs this test with
@@ -387,4 +390,154 @@ fn ubuntu_server_boots_from_its_os_prefix_through_the_firmware_stage() {
         assert!(hv.contains(line), "the log of vmlab-hv lacks {line:?}");
     }
     assert_rebooted(&run, &PI4B);
+}
+
+/// RG7 with the image (card RC7): Raspberry Pi OS Lite at its login on
+/// `board` is saved online, the getty is given a user name and asks for
+/// the password, the snapshot is loaded, and the getty, back at its
+/// prompt, asks again for the next name: the kernel, its timers, its
+/// interrupts and the PL011 go on from the save. The card is a qcow2
+/// overlay that carries the machine state.
+fn online_snapshot_on(board: &Board) {
+    let Some(image) = input("VMLAB_HV_TEST_RASPIOS_IMAGE") else {
+        eprintln!("skipping: set VMLAB_HV_TEST_RASPIOS_IMAGE (just raspi-s1-firmware)");
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("hv-s1-raspi-snapshot-{}-", board.name))
+        .tempdir()
+        .unwrap();
+    let card = dir.path().join("sd.qcow2");
+    let size = std::fs::metadata(&image).unwrap().len();
+    vmlab_disk::ops::create_qcow2(&card, size, Some(&image), Some("raw"))
+        .expect("an overlay on the image");
+    let serial_log = dir.path().join("serial.log");
+    let console = dir.path().join("console.sock");
+    let desc = serde_json::json!({
+        "name": board.name, "arch": "aarch64", "accel": "tcg",
+        "machine": {"raspi": board.name},
+        "vcpus": 4, "memory_mib": board.memory_mib,
+        "boot": {"kind": "board_firmware"},
+        "disks": [{"bus": "sd", "id": "sd0", "path": card, "format": "qcow2",
+                   "read_only": false, "vmstate": true}],
+        "nics": [],
+        "ports": [{"name": "console", "socket": console, "transport": "com1"}],
+        "serial_log": serial_log,
+    });
+    let machine = dir.path().join("machine.json");
+    std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
+    let control_path = dir.path().join("control.sock");
+    let hv_log = dir.path().join("hv.log");
+    let log_file = std::fs::File::create(&hv_log).unwrap();
+    let started = Instant::now();
+    let mut child = Machine(
+        Command::new(hv_binary())
+            .env("RUST_LOG", "info")
+            .arg("--machine")
+            .arg(&machine)
+            .arg("--control")
+            .arg(&control_path)
+            .stdout(Stdio::from(log_file.try_clone().unwrap()))
+            .stderr(Stdio::from(log_file))
+            .spawn()
+            .expect("spawn vmlab-hv"),
+    );
+    let serial =
+        || String::from_utf8_lossy(&std::fs::read(&serial_log).unwrap_or_default()).into_owned();
+    let wait = |child: &mut Machine, from: usize, line: &str| -> usize {
+        loop {
+            let log = serial();
+            if let Some(at) = log.get(from..).and_then(|rest| rest.find(line)) {
+                return from + at + line.len();
+            }
+            if child.0.try_wait().unwrap().is_some() {
+                panic!(
+                    "the machine ended before {line:?}\n== serial ==\n{log}\n== vmlab-hv ==\n{}",
+                    std::fs::read_to_string(&hv_log).unwrap_or_default()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    };
+    let mut control = loop {
+        if let Ok(client) = Client::connect(&control_path) {
+            break client;
+        }
+        if child.0.try_wait().unwrap().is_some() {
+            panic!("vmlab-hv ended before it served its control socket");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    let mut socket = std::os::unix::net::UnixStream::connect(&console).unwrap();
+    // Four bytes at a time: the PL011's receive path loses a longer burst
+    // (RC6-REPORT.md).
+    let mut type_line = |text: &str| {
+        for chunk in text.as_bytes().chunks(4) {
+            std::io::Write::write_all(&mut socket, chunk).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let login = wait(&mut child, 0, LOGIN);
+    eprintln!(
+        "{} reached the login in {:.1} s",
+        board.name,
+        started.elapsed().as_secs_f64()
+    );
+    // Let the getty settle at its prompt, then save.
+    std::thread::sleep(Duration::from_secs(2));
+    let saved = Instant::now();
+    let outcome = control
+        .call(Ctrl::SnapshotSave {
+            name: "login".into(),
+        })
+        .expect("snapshot_save");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    eprintln!("saved in {:.1} s", saved.elapsed().as_secs_f64());
+    type_line("before\r");
+    let asked = wait(&mut child, login, "Password:");
+    let loaded = Instant::now();
+    let outcome = control
+        .call(Ctrl::SnapshotLoad {
+            name: "login".into(),
+        })
+        .expect("snapshot_load");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    eprintln!("loaded in {:.1} s", loaded.elapsed().as_secs_f64());
+    // The getty is back at its prompt, before the name: it echoes the next
+    // one and asks for its password.
+    type_line("after\r");
+    let after = wait(&mut child, asked, "after");
+    wait(&mut child, after, "Password:");
+    let outcome = control.call(Ctrl::Quit).expect("quit");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    let status = child.0.wait().unwrap();
+    assert!(status.success(), "quit must exit 0: {status}");
+    eprintln!("{}", serial().get(login.saturating_sub(200)..).unwrap_or_default());
+}
+
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Raspberry Pi OS Lite image (just raspi-s1-firmware)"
+)]
+fn raspberry_pi_os_lite_comes_back_from_an_online_snapshot_on_the_pi_4b() {
+    online_snapshot_on(&PI4B);
+}
+
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Raspberry Pi OS Lite image (just raspi-s1-firmware)"
+)]
+fn raspberry_pi_os_lite_comes_back_from_an_online_snapshot_on_the_pi_400() {
+    online_snapshot_on(&PI400);
+}
+
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Raspberry Pi OS Lite image (just raspi-s1-firmware)"
+)]
+fn raspberry_pi_os_lite_comes_back_from_an_online_snapshot_on_the_cm4() {
+    online_snapshot_on(&CM4);
 }
