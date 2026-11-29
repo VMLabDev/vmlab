@@ -40,19 +40,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         streams += seed - first;
         println!(
-            "{{\"group\": \"{group:?}\", \"seeds\": [{first}, {}], \"blocks\": {}, \"runs\": {}, \"instructions\": {}}}",
+            "{{\"group\": \"{group:?}\", \"seeds\": [{first}, {}], \"blocks\": {}, \"runs\": {}, \"steps\": {}}}",
             seed - 1,
             sum.blocks,
             sum.runs,
-            sum.instructions
+            sum.steps
         );
         total += sum;
     }
     println!(
-        "{{\"total\": true, \"streams\": {streams}, \"blocks\": {}, \"runs\": {}, \"instructions\": {}, \"seconds\": {:.1}}}",
+        "{{\"total\": true, \"streams\": {streams}, \"blocks\": {}, \"runs\": {}, \"steps\": {}, \"seconds\": {:.1}}}",
         total.blocks,
         total.runs,
-        total.instructions,
+        total.steps,
         start.elapsed().as_secs_f64()
     );
     Ok(())

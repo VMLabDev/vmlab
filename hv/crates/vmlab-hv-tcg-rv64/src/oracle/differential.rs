@@ -26,15 +26,15 @@ pub struct Differential {
     pub blocks: u64,
     /// Runs of compiled code.
     pub runs: u64,
-    /// Instructions retired on each side.
-    pub instructions: u64,
+    /// Steps that each side was given (the runs of `RUN` steps).
+    pub steps: u64,
 }
 
 impl std::ops::AddAssign for Differential {
     fn add_assign(&mut self, other: Self) {
         self.blocks += other.blocks;
         self.runs += other.runs;
-        self.instructions += other.instructions;
+        self.steps += other.steps;
     }
 }
 
@@ -147,7 +147,7 @@ pub fn differential_with(
         return Ok(Differential {
             blocks: counts.compiled,
             runs: counts.runs,
-            instructions: jit.state.instret,
+            steps: done,
         });
     }
     let make = |jit: bool| {
@@ -182,6 +182,6 @@ pub fn differential_with(
     Ok(Differential {
         blocks: counts.compiled,
         runs: counts.runs,
-        instructions: jit.state.instret,
+        steps: done,
     })
 }
