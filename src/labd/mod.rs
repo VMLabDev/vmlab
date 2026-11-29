@@ -1010,9 +1010,11 @@ impl Handler<LabRequest> for LabdHandler {
                 from,
                 data,
                 mode,
+                user,
+                password,
             } => {
                 let m = machine_of(lab, &machine)?;
-                let logon = logon_for(m.as_ref(), None, None)?;
+                let logon = logon_for(m.as_ref(), user.as_deref(), password.as_deref())?;
                 let agent = m.agent().await?;
                 let (sha256, len) = match data {
                     Some(data) => {

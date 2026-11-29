@@ -82,7 +82,9 @@ pub(super) fn install(machine: &str, package: Option<&Path>) -> Result<()> {
         if info["id"].as_str() != Some("windows") || info["arch"].as_str() != Some("x86_64") {
             bail!("display installation requires a Windows agent; no guest changes made");
         }
-        push_via_agent(&client, machine, &package, GUEST_PACKAGE).await?;
+        // The installer runs as SYSTEM and the package goes under
+        // ProgramData, which a machine's default login may not write.
+        push_via_agent(&client, machine, &package, GUEST_PACKAGE, Some("SYSTEM")).await?;
         let result = client.send(LabRequest::MachineExec {
             machine: machine.into(),
             cmd: "powershell.exe".into(),
@@ -193,7 +195,9 @@ pub(super) fn install_window_driver(machine: &str, package: Option<&Path>) -> Re
             bail!("the IVSHMEM driver needs an x86_64 Windows guest; no guest changes made");
         }
         supported_windows(info["kernel"].as_str().unwrap_or(""))?;
-        push_via_agent(&client, machine, stage.path(), GUEST_DRIVER).await?;
+        // As SYSTEM, which runs the script: a standard default login can
+        // neither write under ProgramData nor be trusted with what SYSTEM runs.
+        push_via_agent(&client, machine, stage.path(), GUEST_DRIVER, Some("SYSTEM")).await?;
         let result = client
             .send(LabRequest::MachineExec {
                 machine: machine.into(),
