@@ -114,7 +114,9 @@
 //! boots its root from it (`snapshot=on`: QEMU never writes the image). Our
 //! machine has no disk: what SDHOST and the DMA engine of the leader
 //! answer is a device read, and what they write into RAM is adopted, as
-//! with `--disk`.
+//! with `--disk`. `--past-missing 1` goes past a read of a device that our
+//! machine lacks: its answer is taken from the leader as every device read
+//! is, each such page is named once, and the run ends at `--until`.
 //!
 //! QEMU is the test oracle only (S6). Nothing here is a product path.
 
@@ -332,6 +334,10 @@ struct Arguments {
     counter_hz: u64,
     /// A GICv3 on both sides (`--gic 3`).
     gicv3: bool,
+    /// Go past a read of a device that our raspi machine lacks, taking the
+    /// leader's answer as for every device, and list each such page
+    /// (`--past-missing 1`, card RC11).
+    past_missing: bool,
 }
 
 /// Why the stream of the leader ended: its QEMU exited, or it still runs
@@ -364,6 +370,7 @@ fn arguments() -> Result<Arguments, Error> {
         until: "Shell>".into(),
         max_instructions: u64::MAX,
         resync: 0,
+        past_missing: false,
         ignore: Vec::new(),
         all: false,
         leader_only: false,
@@ -398,6 +405,7 @@ fn arguments() -> Result<Arguments, Error> {
             "--raspi-kernel" => raspi_kernel = Some(PathBuf::from(value)),
             "--raspi-dtb" => raspi_dtb = Some(PathBuf::from(value)),
             "--raspi-sd" => raspi_sd = Some(PathBuf::from(value)),
+            "--past-missing" => parsed.past_missing = value == "1",
             "--append" => append = value,
             "--raspi-board" => raspi_board = value,
             "--counter-hz" => parsed.counter_hz = value.parse()?,
@@ -1037,6 +1045,9 @@ fn run_with(
     let mut kept: VecDeque<(u64, u32)> = VecDeque::with_capacity(KEPT);
     let mut last_write_check = true;
     let mut reached = false;
+    // The pages of the devices that our raspi machine lacks and the run went
+    // past (`--past-missing`).
+    let mut missing = std::collections::BTreeSet::new();
     let mut ended = "the stream of the leader ended";
     // Why the stream ended: the QEMU of the leader exited, or went silent.
     let mut stream_end = String::new();
@@ -1112,7 +1123,19 @@ fn run_with(
         }
         // RO2 of phase raspi ends at the first device that this machine
         // does not have.
-        if arguments.raspi.is_some()
+        if arguments.raspi.is_some() && arguments.past_missing {
+            for read in &reads {
+                if !raspi::models_on(arguments.raspi_board, read.address)
+                    && missing.insert(read.address >> 12)
+                {
+                    println!(
+                        "the leader reads {:#x} at {:#x}, a device that this machine lacks: \
+                         its answer is taken, and the run goes on",
+                        read.address, current.core.pc
+                    );
+                }
+            }
+        } else if arguments.raspi.is_some()
             && let Some(read) = reads
                 .iter()
                 .find(|read| !raspi::models_on(arguments.raspi_board, read.address))
