@@ -177,7 +177,30 @@ clock and sets the divider itself), `0x00040010` and `0x00048020`.
 
 ## Measurements
 
-BENCH_PLACEHOLDER
+- **Speed (the bench pin of #1205).** The aarch64 boot row (`bench/run.py
+  --backend vmlab-hv --arch aarch64 --vcpus 1 --suite boot --guest
+  debian-13 --repeats 3 --cpus 14-15,30-31`, release builds, the AAVMF
+  pair of `VMLAB_HV_FIRMWARE_DIR_AARCH64`), before on `7cceced6` (`next` at
+  the start of the card) and after on `d92550ca` (this card's code). The
+  four rows are in `hv/bench/history/aarch64.jsonl`.
+
+  | Workload | Before | After |
+  |---|---|---|
+  | `boot_to_agent_ready` (s, median of 3) | 40.21 (38.63, 40.21, 45.99) | 36.35 (36.35, 60.64, 32.24) |
+  | `boot_mips` (median of 3) | 449.80 | 499.08 |
+
+  Host load: the load average was 8.4 at the start of the before row and
+  14.9 at the start of the after row (32 CPUs); the lockstep of RO2 ran on
+  one other core during both. The second after repeat (60.64 s) ran while
+  other cards' builds loaded the host. Two earlier attempts were void and
+  are not in the rows: in the first the debian-13 template's `disk.qcow2`
+  was rewritten (at 21:39) under the overlay of the running before row,
+  and in the second an after repeat hung before agent ready at the same
+  place (the guest's AppArmor profiles at about 200 s of guest time) while
+  `just ci::check` ran beside it; the before binary of `next` had hung the
+  same way. The rows do not move beyond the noise, and the `virt` path has
+  no change of this card: the DMA engine and SDHOST are devices of the
+  raspi machines only.
 
 ## Status of the proofs of RC11
 
@@ -186,7 +209,7 @@ BENCH_PLACEHOLDER
 | RO1 for SDHOST and the DMA engine | Holds: three replays in `just ci::check`; the DMA run with no allowed difference, the card runs with the differences above. |
 | RO2 to the mount of the root | RO2_STATUS |
 | S1, Raspberry Pi OS Lite to the serial login on the Pi 3B | Holds (`just raspi3b-sd-s1`, outside `just ci::check`: its inputs are fetched): the login in 41.6 s. |
-| Speed before and after (#1205) | BENCH_STATUS |
+| Speed before and after (#1205) | The aarch64 boot row does not move: 40.21 s before, 36.35 s after. |
 
 ## Left for later cards
 
