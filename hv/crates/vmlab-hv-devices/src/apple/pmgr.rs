@@ -1,0 +1,162 @@
+//! The power manager of the Apple M1 (phase asahi H6, card Z2): tier T2
+//! power states, and the CPU start block of tier T1. Two blocks on the
+//! T8103: `pmgr` at `0x2_3b70_0000`, whose CPU start block is at +0x54000,
+//! and `pmgr_mini` at `0x2_3d28_0000`.
+//!
+//! Sources: W4, Linux's `pmgr-pwrstate.c` (the fields of a power state
+//! register) and the nodes of `t8103.dtsi` and `t8103-pmgr.dtsi` (the two
+//! blocks and their 127 states); W1, the Asahi documentation of SMP start
+//! as m1n1 implements it; W2, m1n1 v1.9.9 (`src/smp.c`: the offset 0x54000
+//! of the CPU start block on the T8103, its system start word at +0x4, the
+//! start word of each cluster at +0x8 + 4 * cluster and the stop word at
+//! +0x0; `src/pmgr.c`). Read for facts, nothing copied.
+//!
+//! What the model does:
+//!
+//! - A power state is one 32-bit register: the driver writes a target
+//!   state into bits 3:0 and waits until the actual state in bits 7:4
+//!   equals it. The model makes them equal at once. The two "was gated"
+//!   flags (bits 8 and 9) read 0. Every other bit is stored.
+//! - Every word of the state range reads `0xff` at power-on: active, as
+//!   the boot hands the machine over with its devices on. A driver that
+//!   finds a domain off at boot that must stay on warns (Linux's
+//!   `apple,always-on`), and none does here.
+//! - The CPU start block: a write of the start word of a cluster with bit
+//!   `core` set starts that core at its reset address
+//!   ([`PowerManager::take_starts`] gives the machine the cores to start).
+//!   The system start word and the stop word are stored; a stop of a
+//!   running core is no part of this card (the cores of Linux never stop).
+//! - Every other word of the block is stored.
+
+use std::collections::HashMap;
+
+use crate::{BusDevice, DeviceError, Resettable};
+
+/// The power state range of each block (`reg` of the Linux nodes).
+pub const PMGR_STATES: u64 = 0x1_4000;
+pub const MINI_STATES: u64 = 0x4000;
+/// The CPU start block of the T8103, from the base of `pmgr`.
+pub const CPU_START: u64 = 0x5_4000;
+pub const CPU_START_SIZE: u64 = 0x4000;
+/// The size of `pmgr` as the machine maps it: through the CPU start block.
+pub const PMGR_SIZE: u64 = CPU_START + CPU_START_SIZE;
+
+/// The fields of a power state register.
+pub const PS_TARGET: u32 = 0xf;
+pub const PS_ACTUAL: u32 = 0xf0;
+pub const PS_WAS_GATED: u32 = 0x300;
+pub const PS_ACTIVE: u32 = 0xf;
+
+/// The offsets in the CPU start block.
+pub const START_STOP: u64 = 0x0;
+pub const START_SYSTEM: u64 = 0x4;
+pub const START_CLUSTER: u64 = 0x8;
+/// The cores of a cluster of the T8103.
+pub const CORES_PER_CLUSTER: usize = 4;
+/// The clusters of the T8103: E, then P.
+pub const CLUSTERS: usize = 2;
+
+/// One power manager block.
+pub struct PowerManager {
+    /// The end of the power state range.
+    states: u64,
+    /// Whether the block has the CPU start block.
+    cpu_start: bool,
+    words: HashMap<u64, u32>,
+    /// The cores that a start word named and the machine did not start
+    /// yet, by `cluster * 4 + core`.
+    starts: u32,
+}
+
+impl PowerManager {
+    /// `pmgr`, with its CPU start block.
+    pub fn pmgr() -> Self {
+        Self::new(PMGR_STATES, true)
+    }
+
+    /// `pmgr_mini`.
+    pub fn mini() -> Self {
+        Self::new(MINI_STATES, false)
+    }
+
+    fn new(states: u64, cpu_start: bool) -> Self {
+        Self {
+            states,
+            cpu_start,
+            words: HashMap::new(),
+            starts: 0,
+        }
+    }
+
+    /// The size of the block on the bus.
+    pub fn size(&self) -> u64 {
+        if self.cpu_start {
+            PMGR_SIZE
+        } else {
+            self.states
+        }
+    }
+
+    /// The cores to start, as a mask of `cluster * 4 + core`, once each.
+    pub fn take_starts(&mut self) -> u32 {
+        std::mem::take(&mut self.starts)
+    }
+
+    pub fn read_register(&self, offset: u64) -> u32 {
+        match self.words.get(&offset) {
+            Some(value) => *value,
+            None if offset < self.states => PS_ACTIVE << 4 | PS_ACTIVE,
+            None => 0,
+        }
+    }
+
+    pub fn write_register(&mut self, offset: u64, value: u32) {
+        if offset < self.states {
+            let target = value & PS_TARGET;
+            self.words
+                .insert(offset, (value & !(PS_ACTUAL | PS_WAS_GATED)) | target << 4);
+            return;
+        }
+        if self.cpu_start && offset >= CPU_START {
+            let within = offset - CPU_START;
+            let start = START_CLUSTER..START_CLUSTER + 4 * CLUSTERS as u64;
+            if start.contains(&within) {
+                let cluster = ((within - START_CLUSTER) / 4) as usize;
+                let cores = value & ((1 << CORES_PER_CLUSTER) - 1);
+                self.starts |= cores << (cluster * CORES_PER_CLUSTER);
+            }
+        }
+        self.words.insert(offset, value);
+    }
+}
+
+impl BusDevice for PowerManager {
+    fn read(&mut self, offset: u64, data: &mut [u8]) {
+        let value = self.read_register(offset & !3).to_le_bytes();
+        for (byte, value) in data
+            .iter_mut()
+            .zip(value.iter().chain(std::iter::repeat(&0)))
+        {
+            *byte = *value;
+        }
+    }
+
+    fn write(&mut self, offset: u64, data: &[u8]) {
+        let mut value = [0; 4];
+        for (value, byte) in value.iter_mut().zip(data) {
+            *value = *byte;
+        }
+        self.write_register(offset & !3, u32::from_le_bytes(value));
+    }
+}
+
+impl Resettable for PowerManager {
+    fn reset(&mut self) -> Result<(), DeviceError> {
+        self.words.clear();
+        self.starts = 0;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

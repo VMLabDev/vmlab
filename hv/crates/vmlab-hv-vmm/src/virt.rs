@@ -1498,6 +1498,11 @@ impl Virt {
         let gicv3 = self.gic.as_ref().is_some_and(Controller::gicv3);
         state.system.regs[vmlab_hv_tcg_aarch64::sysreg::reg::MPIDR_EL1] |=
             vmlab_hv_firmware::virt::cpu_affinity(id as u64, gicv3);
+        // The Apple M1 gives each CPU the part number and the affinity of
+        // its core (phase asahi, card Z2).
+        if self.apple.is_some() {
+            crate::apple::cpu::identify(&mut state, id);
+        }
         // ID_AA64PFR0_EL1.GIC: the system register interface of a GICv3.
         if gicv3 {
             state.system.regs[vmlab_hv_tcg_aarch64::sysreg::index("ID_AA64PFR0_EL1")] |= 1 << 24;
@@ -1632,6 +1637,25 @@ impl Virt {
         }
     }
 
+    /// Start the CPU `id`, which is off, at `entry`: the CPU start block of
+    /// the Apple M1 (phase asahi H6). A CPU that runs already goes on.
+    fn start_cpu(&self, shared: &VmShared, id: usize, entry: u64) {
+        let mut powered = self.powered.lock();
+        if powered.get(id) != Some(&false) {
+            log::info!("vmlab-hv: CPU {id} runs already, and goes on");
+            return;
+        }
+        // The CPU is off: its thread is parked, and holds its backend for no
+        // longer than that.
+        self.vcpus[id].lock().reset(self.start_state(id, entry, 0));
+        if let Some(apple) = &self.apple {
+            apple.cores.start_core(id);
+        }
+        powered[id] = true;
+        drop(powered);
+        shared.wake_parked();
+    }
+
     /// Give the sound card the time of the machine since the last call.
     /// The clock stands still while the machine is paused, and a snapshot
     /// load puts it back: then the card waits for the next call.
@@ -1673,7 +1697,13 @@ impl Virt {
         }
         self.advance_audio();
         if let Some(apple) = &self.apple {
-            apple.poll();
+            let events = apple.poll();
+            for (id, entry) in events.starts {
+                self.start_cpu(shared, id, entry);
+            }
+            if events.reset {
+                shared.request_reset();
+            }
         }
         if let (Some(console), Some(uart)) = (&self.console, &self.uart) {
             // What the receive FIFO has room for. The rest waits in the
