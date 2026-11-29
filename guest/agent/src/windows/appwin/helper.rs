@@ -32,9 +32,6 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
-};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, DispatchMessageW, EVENT_MAX, EVENT_MIN, EnumWindows, GW_OWNER, GWL_EXSTYLE,
     GWL_STYLE, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
@@ -66,10 +63,6 @@ const LIST_EVERY: Duration = Duration::from_millis(250);
 /// The shortest time between two reads of the window list.
 const LIST_AT_MOST: Duration = Duration::from_millis(30);
 const CONNECT: Duration = Duration::from_secs(5);
-/// An unassigned virtual key: the input that makes the helper the process
-/// that received the last input event, so that it may set the foreground.
-const VK_UNASSIGNED: u16 = 0xE8;
-const VK_MENU: u16 = 0x12;
 
 /// Set by the WinEvent hook: some window opened, closed, moved or changed.
 static WINDOWS_CHANGED: AtomicBool = AtomicBool::new(true);
@@ -402,6 +395,7 @@ impl Helper {
                 // said once, with the reason (H5, R5).
                 if seen.session.is_some()
                     && !seen.eligible
+                    && why.starts_with("visible true")
                     && !seen.title.is_empty()
                     && self.unserved.insert(seen.hwnd)
                 {
@@ -842,10 +836,9 @@ fn input_desktop() -> Option<String> {
 /// a background process take the foreground only in some states, so the ways
 /// are tried in order, each checked with `GetForegroundWindow`: a plain
 /// `SetForegroundWindow`; `SwitchToThisWindow`, the call of the task
-/// switcher; `SetForegroundWindow` with the foreground thread's input
-/// attached; and last, because it injects input, the same while the Alt key
-/// is held, with an unassigned key pressed in between so that the Alt alone
-/// does not open the window's menu.
+/// switcher; and `SetForegroundWindow` with the foreground thread's input
+/// attached. No way injects input: on the AC5 guest a key the helper sent
+/// left the Start menu open, and while it was open no way worked.
 /// Returns whether the window has the foreground and the way that got it
 /// there, or every way tried.
 fn focus(hwnd: HWND) -> (bool, String) {
@@ -866,7 +859,7 @@ fn focus(hwnd: HWND) -> (bool, String) {
         }
     }
     let error = || std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-    let ways: [(&str, &dyn Fn() -> String); 4] = [
+    let ways: [(&str, &dyn Fn() -> String); 3] = [
         ("direct", &|| {
             // SAFETY: as above.
             let ok = unsafe { SetForegroundWindow(hwnd) };
@@ -892,35 +885,6 @@ fn focus(hwnd: HWND) -> (bool, String) {
                 let ok = SetForegroundWindow(hwnd);
                 AttachThreadInput(ours, theirs, FALSE);
                 format!("SetForegroundWindow {ok}")
-            }
-        }),
-        ("alt", &|| {
-            let key = |vk: u16, flags| INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: vk,
-                        wScan: 0,
-                        dwFlags: flags,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            };
-            let down = [
-                key(VK_MENU, 0),
-                key(VK_UNASSIGNED, 0),
-                key(VK_UNASSIGNED, KEYEVENTF_KEYUP),
-            ];
-            let up = [key(VK_MENU, KEYEVENTF_KEYUP)];
-            // SAFETY: input arrays of the sizes given; the Alt is released
-            // whatever SetForegroundWindow does.
-            unsafe {
-                let sent = SendInput(down.len() as u32, down.as_ptr(), size_of::<INPUT>() as i32);
-                let sent_error = error();
-                let ok = SetForegroundWindow(hwnd);
-                SendInput(up.len() as u32, up.as_ptr(), size_of::<INPUT>() as i32);
-                format!("SendInput {sent} error {sent_error}, SetForegroundWindow {ok}")
             }
         }),
     ];

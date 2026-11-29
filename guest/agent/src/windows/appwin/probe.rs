@@ -5,8 +5,11 @@
 //! session inside it, watches the job through the helper, and prints every
 //! line of the helper as JSON with the milliseconds since the start. For the
 //! first window it sends `raise`, then `focus` three times, and prints the
-//! round trip of each. With `--close` it closes every window at the end and
-//! waits for the closes.
+//! round trip of each. With `--focus-cycle N` it then asks for the focus of
+//! each open window in turn, N times, one every 1.5 s (the run moves the
+//! host's pointer and clicks the guest desktop meanwhile, so the guest has
+//! had recent real input). With `--close` it closes every window at the end
+//! and waits for the closes.
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -36,6 +39,7 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     let mut seconds = 20u64;
     let mut close = false;
+    let mut cycle = 0u64;
     let mut it = options.iter();
     while let Some(option) = it.next() {
         match option.as_str() {
@@ -46,6 +50,12 @@ fn run(args: &[String]) -> Result<(), String> {
                     .ok_or("--seconds needs a number")?
             }
             "--close" => close = true,
+            "--focus-cycle" => {
+                cycle = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or("--focus-cycle needs a number")?
+            }
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -62,8 +72,23 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut open = Vec::new();
     let mut focus_sent: Vec<Instant> = Vec::new();
     let mut closing = false;
+    let mut cycled = 0u64;
+    let mut next_cycle: Option<Instant> = None;
     loop {
         let now = Instant::now();
+        if cycled < cycle
+            && !closing
+            && let Some(at) = next_cycle
+            && now >= at
+            && !open.is_empty()
+        {
+            let id = open[cycled as usize % open.len()];
+            let seq = focus_sent.len() as u64 + 1;
+            focus_sent.push(Instant::now());
+            watch.focus(id, seq)?;
+            cycled += 1;
+            next_cycle = Some(now + Duration::from_millis(1500));
+        }
         if now >= end && !closing {
             if !close || open.is_empty() {
                 break;
@@ -106,6 +131,8 @@ fn run(args: &[String]) -> Result<(), String> {
                 if seq < 3 {
                     focus_sent.push(Instant::now());
                     watch.focus(id, seq + 1)?;
+                } else if seq == 3 {
+                    next_cycle = Some(Instant::now() + Duration::from_secs(3));
                 }
             }
             FromHelper::Failed(why) => return Err(why),
