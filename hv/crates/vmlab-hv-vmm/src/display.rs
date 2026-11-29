@@ -627,6 +627,9 @@ fn pointer_message(pointer: &mut vmlab_hv_devices::usb::PointerEvent, message: M
 /// The guest devices display input reaches, read once for each message.
 struct InputDevices<'a> {
     xhci: Option<Arc<Mutex<vmlab_hv_devices::usb::XhciController>>>,
+    /// The DWC2 of a Raspberry Pi of group B1, whose hub has the keyboard
+    /// and the tablet (raspi RC12).
+    dwc2: Option<Arc<Mutex<vmlab_hv_devices::usb::dwc2::Dwc2>>>,
     /// pc's tablet sits on the PIIX3 UHCI instead.
     uhci: Option<Arc<Mutex<vmlab_hv_devices::usb::UhciController>>>,
     ps2: Option<Arc<Mutex<vmlab_hv_devices::chipset::ps2::I8042>>>,
@@ -644,10 +647,11 @@ impl Input {
         if (devices.exited)() {
             return;
         }
-        let result = match (&devices.xhci, &devices.uhci) {
-            (Some(xhci), _) => xhci.lock().inject_pointer(pointer.event),
-            (None, Some(uhci)) => uhci.lock().inject_pointer(pointer.event),
-            (None, None) => return,
+        let result = match (&devices.xhci, &devices.uhci, &devices.dwc2) {
+            (Some(xhci), _, _) => xhci.lock().inject_pointer(pointer.event),
+            (None, Some(uhci), _) => uhci.lock().inject_pointer(pointer.event),
+            (None, None, Some(dwc2)) => dwc2.lock().inject_pointer(pointer.event),
+            (None, None, None) => return,
         };
         if let Err(error) = result {
             pointer.unsent = matches!(&error, vmlab_hv_devices::DeviceError::Io(error) if error.kind() == io::ErrorKind::WouldBlock);
@@ -675,6 +679,12 @@ impl Input {
                         }
                         return;
                     }
+                }
+                if let Some(dwc2) = &devices.dwc2 {
+                    if let Err(e) = dwc2.lock().inject_key(&qcode, down) {
+                        log::warn!("display key: {e}");
+                    }
+                    return;
                 }
                 if let Some(ps2) = &devices.ps2
                     && let Err(e) = ps2.lock().inject_key(&qcode, down)
@@ -711,6 +721,7 @@ impl InputSink for Input {
         let chipset = shared.chipset.lock().clone();
         let devices = InputDevices {
             xhci: shared.xhci.lock().clone(),
+            dwc2: shared.dwc2.lock().clone(),
             uhci: chipset
                 .as_ref()
                 .and_then(|chipset| chipset.uhci.lock().clone()),
@@ -1353,6 +1364,7 @@ mod tests {
                     message,
                     &InputDevices {
                         xhci: Some(self.xhci.clone()),
+                        dwc2: None,
                         uhci: None,
                         ps2: Some(self.ps2.clone()),
                         exited: &exited,
