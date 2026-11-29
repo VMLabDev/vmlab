@@ -156,6 +156,8 @@ struct Helper {
     served: BTreeMap<u64, Served>,
     /// Windows refused a slot, retried when another window closes.
     refused: BTreeSet<u64>,
+    /// Windows of an app session already said to be not served.
+    unserved: BTreeSet<u64>,
     suspended: bool,
     build: u32,
 }
@@ -193,6 +195,7 @@ impl Helper {
             jobs: BTreeMap::new(),
             served: BTreeMap::new(),
             refused: BTreeSet::new(),
+            unserved: BTreeSet::new(),
             suspended: false,
             build,
         })
@@ -301,7 +304,10 @@ impl Helper {
                 listed = now;
                 self.check_desktop(replies)?;
                 if !self.suspended {
-                    let list = self.list();
+                    let (list, notes) = self.list();
+                    for note in notes {
+                        send(replies, &FromHelper::Log(note))?;
+                    }
                     let changes = self.tracker.update(list, now);
                     for change in changes {
                         self.apply(change, replies)?;
@@ -374,8 +380,9 @@ impl Helper {
             .map(|s| s.hwnd as HWND)
     }
 
-    /// Every top-level window of the desktop, with its session.
-    fn list(&self) -> Vec<Seen> {
+    /// Every top-level window of the desktop, with its session, and what is
+    /// to be said of the windows that are not served.
+    fn list(&mut self) -> (Vec<Seen>, Vec<String>) {
         let mut hwnds: Vec<HWND> = Vec::new();
         // SAFETY: the callback only pushes into the vector passed as lparam,
         // which outlives the call.
@@ -383,16 +390,30 @@ impl Helper {
         // SAFETY: plain query.
         let foreground = unsafe { GetForegroundWindow() };
         let mut sessions_of: BTreeMap<u32, Option<u32>> = BTreeMap::new();
-        hwnds
+        let mut notes = Vec::new();
+        let list = hwnds
             .into_iter()
             .map(|hwnd| {
-                let mut seen = describe(hwnd, foreground);
+                let (mut seen, why) = describe(hwnd, foreground);
                 seen.session = *sessions_of
                     .entry(seen.pid)
                     .or_insert_with(|| self.session_of(seen.pid));
+                // A shown window of an app session that is not served is
+                // said once, with the reason (H5, R5).
+                if seen.session.is_some()
+                    && !seen.eligible
+                    && !seen.title.is_empty()
+                    && self.unserved.insert(seen.hwnd)
+                {
+                    notes.push(format!(
+                        "window {:#x} of pid {} {:?} is not served: {why}",
+                        seen.hwnd, seen.pid, seen.title
+                    ));
+                }
                 seen
             })
-            .collect()
+            .collect();
+        (list, notes)
     }
 
     /// The app session whose job holds the process.
@@ -730,7 +751,7 @@ unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> i32 {
 }
 
 /// One window as the tracker wants it.
-fn describe(hwnd: HWND, foreground: HWND) -> Seen {
+fn describe(hwnd: HWND, foreground: HWND) -> (Seen, String) {
     // SAFETY: queries on a window handle; a closed one answers zeros.
     unsafe {
         let mut pid = 0;
@@ -765,7 +786,13 @@ fn describe(hwnd: HWND, foreground: HWND) -> Seen {
         // of its owner: those come in P2, as surfaces with a parent (H5).
         let owned_popup =
             style & WS_POPUP != 0 && style & WS_CAPTION != WS_CAPTION && !owner.is_null();
-        Seen {
+        let visible = IsWindowVisible(hwnd) != 0;
+        let toolwindow = exstyle & WS_EX_TOOLWINDOW != 0;
+        let sized = minimized || (width > 0 && height > 0);
+        let why = format!(
+            "visible {visible}, cloaked {cloaked:#x}, tool window {toolwindow}, owned popup {owned_popup}, {width}x{height}"
+        );
+        let seen = Seen {
             hwnd: hwnd as u64,
             pid,
             session: None,
@@ -778,12 +805,9 @@ fn describe(hwnd: HWND, foreground: HWND) -> Seen {
             minimized,
             focused: hwnd == foreground,
             resizable: style & WS_THICKFRAME != 0,
-            eligible: IsWindowVisible(hwnd) != 0
-                && cloaked == 0
-                && exstyle & WS_EX_TOOLWINDOW == 0
-                && !owned_popup
-                && (minimized || (width > 0 && height > 0)),
-        }
+            eligible: visible && cloaked == 0 && !toolwindow && !owned_popup && sized,
+        };
+        (seen, why)
     }
 }
 
@@ -817,10 +841,11 @@ fn input_desktop() -> Option<String> {
 /// Gives a window of another process the foreground (B6, U3). Windows lets
 /// a background process take the foreground only in some states, so the ways
 /// are tried in order, each checked with `GetForegroundWindow`: a plain
-/// `SetForegroundWindow`; the same while the Alt key is held, with an
-/// unassigned key pressed in between so that the Alt alone does not open the
-/// window's menu; `SwitchToThisWindow`, the call of the task switcher; and
-/// `SetForegroundWindow` with the foreground thread's input attached.
+/// `SetForegroundWindow`; `SwitchToThisWindow`, the call of the task
+/// switcher; `SetForegroundWindow` with the foreground thread's input
+/// attached; and last, because it injects input, the same while the Alt key
+/// is held, with an unassigned key pressed in between so that the Alt alone
+/// does not open the window's menu.
 /// Returns whether the window has the foreground and the way that got it
 /// there, or every way tried.
 fn focus(hwnd: HWND) -> (bool, String) {
@@ -846,6 +871,28 @@ fn focus(hwnd: HWND) -> (bool, String) {
             // SAFETY: as above.
             let ok = unsafe { SetForegroundWindow(hwnd) };
             format!("SetForegroundWindow {ok} error {}", error())
+        }),
+        ("switch", &|| {
+            // SAFETY: as above.
+            unsafe { SwitchToThisWindow(hwnd, TRUE) };
+            "SwitchToThisWindow".into()
+        }),
+        ("attach", &|| {
+            // SAFETY: as above; the input is detached again at once.
+            unsafe {
+                let theirs = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
+                let ours = GetCurrentThreadId();
+                if theirs == 0 || theirs == ours {
+                    return format!("no foreground thread to attach to ({theirs})");
+                }
+                if AttachThreadInput(ours, theirs, TRUE) == 0 {
+                    return format!("AttachThreadInput error {}", error());
+                }
+                BringWindowToTop(hwnd);
+                let ok = SetForegroundWindow(hwnd);
+                AttachThreadInput(ours, theirs, FALSE);
+                format!("SetForegroundWindow {ok}")
+            }
         }),
         ("alt", &|| {
             let key = |vk: u16, flags| INPUT {
@@ -874,28 +921,6 @@ fn focus(hwnd: HWND) -> (bool, String) {
                 let ok = SetForegroundWindow(hwnd);
                 SendInput(up.len() as u32, up.as_ptr(), size_of::<INPUT>() as i32);
                 format!("SendInput {sent} error {sent_error}, SetForegroundWindow {ok}")
-            }
-        }),
-        ("switch", &|| {
-            // SAFETY: as above.
-            unsafe { SwitchToThisWindow(hwnd, TRUE) };
-            "SwitchToThisWindow".into()
-        }),
-        ("attach", &|| {
-            // SAFETY: as above; the input is detached again at once.
-            unsafe {
-                let theirs = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
-                let ours = GetCurrentThreadId();
-                if theirs == 0 || theirs == ours {
-                    return format!("no foreground thread to attach to ({theirs})");
-                }
-                if AttachThreadInput(ours, theirs, TRUE) == 0 {
-                    return format!("AttachThreadInput error {}", error());
-                }
-                BringWindowToTop(hwnd);
-                let ok = SetForegroundWindow(hwnd);
-                AttachThreadInput(ours, theirs, FALSE);
-                format!("SetForegroundWindow {ok}")
             }
         }),
     ];
@@ -932,6 +957,6 @@ fn describe_foreground(hwnd: HWND) -> String {
     if hwnd.is_null() {
         return "none".into();
     }
-    let seen = describe(hwnd, hwnd);
+    let (seen, _) = describe(hwnd, hwnd);
     format!("{:#x} pid {} {:?}", seen.hwnd, seen.pid, seen.title)
 }
