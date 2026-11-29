@@ -229,7 +229,7 @@ impl Sdhost {
 
     /// Bytes from the card, at most `out.len()` and what the transfer has
     /// left. A short count: the card gave no more.
-    fn from_card(&mut self, out: &mut [u8]) -> usize {
+    fn take_from_card(&mut self, out: &mut [u8]) -> usize {
         let want = out.len().min(self.s.remaining as usize);
         let given = match &mut self.card {
             Some(card) => card.read_data(&mut out[..want]),
@@ -249,7 +249,7 @@ impl Sdhost {
             && self.s.fifo.len() < FIFO_WORDS
         {
             let mut word = [0u8; 4];
-            let given = self.from_card(&mut word);
+            let given = self.take_from_card(&mut word);
             if given == 0 {
                 break;
             }
@@ -259,7 +259,7 @@ impl Sdhost {
 
     /// Bytes to the card, at most what the transfer has left; the block
     /// interrupt at the end of each block when it is enabled.
-    fn to_card(&mut self, data: &[u8]) -> usize {
+    fn give_to_card(&mut self, data: &[u8]) -> usize {
         let want = data.len().min(self.s.remaining as usize);
         let taken = match &mut self.card {
             Some(card) => card.write_data(&data[..want]),
@@ -348,7 +348,7 @@ impl Sdhost {
                     // Words that were written before the command go first.
                     let queued: Vec<u8> =
                         self.s.fifo.drain(..).flat_map(u32::to_le_bytes).collect();
-                    self.to_card(&queued);
+                    self.give_to_card(&queued);
                 }
             }
         }
@@ -411,7 +411,7 @@ impl Sdhost {
             SDHBCT => self.s.hbct = value,
             DATA => match self.s.direction {
                 Some(Direction::Write) => {
-                    self.to_card(&value.to_le_bytes());
+                    self.give_to_card(&value.to_le_bytes());
                 }
                 _ => {
                     if self.s.fifo.len() < FIFO_WORDS {
@@ -442,7 +442,7 @@ impl DreqPort for Sdhost {
         if self.s.direction == Some(Direction::Read) && given < out.len() {
             // The rest straight from the card, in whole words.
             let rest = (out.len() - given) & !3;
-            given += self.from_card(&mut out[given..given + rest]);
+            given += self.take_from_card(&mut out[given..given + rest]);
         }
         self.fill();
         self.update();
@@ -453,7 +453,7 @@ impl DreqPort for Sdhost {
         if self.s.direction != Some(Direction::Write) {
             return 0;
         }
-        let taken = self.to_card(data);
+        let taken = self.give_to_card(data);
         self.update();
         taken
     }

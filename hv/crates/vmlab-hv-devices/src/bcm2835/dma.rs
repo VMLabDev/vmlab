@@ -105,6 +105,8 @@ pub trait DreqPort: Send {
     fn write(&mut self, data: &[u8]) -> usize;
 }
 
+type SharedPort = Arc<Mutex<dyn DreqPort>>;
+
 struct Port {
     dreq: u32,
     /// The bus address of the port's data register.
@@ -338,10 +340,7 @@ impl Dma {
         mut source: u32,
         mut destination: u32,
         length: u32,
-        ports: (
-            Option<Arc<Mutex<dyn DreqPort>>>,
-            Option<Arc<Mutex<dyn DreqPort>>>,
-        ),
+        ports: (Option<SharedPort>, Option<SharedPort>),
     ) -> Outcome {
         let (from_port, to_port) = match ports {
             (Some(port), None) if self.ram(destination).is_some() => (Some(port), None),
