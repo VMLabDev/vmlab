@@ -9,8 +9,10 @@
 //! `network-config`). The current Raspberry Pi OS image carries that seed,
 //! as Ubuntu for Pi does (RU2, answered in `hv/docs/plans/phase-raspi/
 //! RC8-REPORT.md`). The build copies the agent binary and the bootstrap's
-//! `install.sh` to `vmlab/` on the partition and adds one `runcmd` entry to
-//! `user-data` that runs it. Nothing else of the image changes.
+//! `install.sh` to `vmlab/` on the partition and adds to `user-data` one
+//! `runcmd` entry that runs it and, where the image names no users, the
+//! image's default user, which Raspberry Pi OS needs before cloud-init's final
+//! stage runs at all. Nothing else of the image changes.
 //!
 //! The partition is written with mtools, which the floppy builder already
 //! needs; the decisions (where the partition is, what `user-data` becomes)
@@ -98,11 +100,24 @@ pub fn boot_partition_offset(sector0: &[u8]) -> Result<u64> {
 /// `None` when it has none. A file that already carries the entry is kept
 /// as it is.
 pub fn first_boot_user_data(existing: Option<&str>) -> Result<String> {
-    let entry = format!(
-        "{MARKER}\nruncmd:\n- [sh, -c, 'for d in /boot/firmware /boot; do if [ -f \"$d/{FIRST_BOOT_DIR}/install.sh\" ]; then exec sh \"$d/{FIRST_BOOT_DIR}/install.sh\"; fi; done; echo vmlab: no install.sh on the boot partition >&2; exit 1']\n"
+    let runcmd = format!(
+        "runcmd:\n- [sh, -c, 'for d in /boot/firmware /boot; do if [ -f \"$d/{FIRST_BOOT_DIR}/install.sh\" ]; then exec sh \"$d/{FIRST_BOOT_DIR}/install.sh\"; fi; done; echo vmlab: no install.sh on the boot partition >&2; exit 1']\n"
     );
+    // Raspberry Pi OS creates no user of its own, and its first-user dialog
+    // (`userconfig.service`) holds `multi-user.target`, which cloud-init's
+    // final stage, where `runcmd` runs, is ordered after. cloud-init's
+    // raspberry-pi-os distro masks that dialog when it adds a user, so the
+    // entry asks for the image's default user (`pi` there, with its password
+    // locked); on Ubuntu `default` is what cloud-init does anyway.
+    let users = "users:\n- default\n";
+    let has_key = |text: &str, key: &str| {
+        text.lines().any(|l| {
+            l.strip_prefix(key)
+                .is_some_and(|rest| rest.trim_start().starts_with(':'))
+        })
+    };
     let Some(existing) = existing.filter(|s| !s.trim().is_empty()) else {
-        return Ok(format!("#cloud-config\n{entry}"));
+        return Ok(format!("#cloud-config\n{MARKER}\n{users}{runcmd}"));
     };
     if existing.contains(MARKER) {
         return Ok(existing.to_string());
@@ -115,10 +130,7 @@ pub fn first_boot_user_data(existing: Option<&str>) -> Result<String> {
     );
     // A top-level key starts in the first column; a second `runcmd` would
     // replace the image's own.
-    if existing.lines().any(|l| {
-        l.strip_prefix("runcmd")
-            .is_some_and(|rest| rest.trim_start().starts_with(':'))
-    }) {
+    if has_key(existing, "runcmd") {
         bail!(
             "the image's user-data already has a `runcmd`, and a second one would replace it; \
              vmlab adds the agent's install only to a user-data without one"
@@ -129,7 +141,13 @@ pub fn first_boot_user_data(existing: Option<&str>) -> Result<String> {
         out.push('\n');
     }
     out.push('\n');
-    out.push_str(&entry);
+    out.push_str(MARKER);
+    out.push('\n');
+    // The image's own `users`, where it names some, stays the one.
+    if !has_key(existing, "users") {
+        out.push_str(users);
+    }
+    out.push_str(&runcmd);
     Ok(out)
 }
 
@@ -271,6 +289,14 @@ mod tests {
         assert_eq!(out.matches("\nruncmd:").count(), 1, "{out}");
         assert!(out.contains("/boot/firmware /boot"), "{out}");
         assert!(out.contains("vmlab/install.sh"), "{out}");
+        // The default user, so Raspberry Pi OS's first-user dialog is masked
+        // and cloud-init's final stage runs.
+        assert_eq!(out.matches("\nusers:\n- default\n").count(), 1, "{out}");
+        // An image that names its users keeps them, and gains no second key.
+        let named = "#cloud-config\nusers:\n- name: robot\n";
+        let kept = first_boot_user_data(Some(named)).unwrap();
+        assert_eq!(kept.matches("users:").count(), 1, "{kept}");
+        assert!(kept.contains("\nruncmd:"), "{kept}");
         // A second build of the same card adds nothing.
         assert_eq!(first_boot_user_data(Some(&out)).unwrap(), out);
         // No file at all: a document of its own.

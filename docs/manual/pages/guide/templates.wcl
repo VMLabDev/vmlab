@@ -203,9 +203,11 @@ page guide_templates {
     Raspberry Pi Imager and Ubuntu use, files on the image's FAT boot
     partition that its cloud-init reads at the first boot. It copies the
     `aarch64` agent and the bootstrap's `install.sh` to `vmlab/` on that
-    partition and appends one `runcmd` entry to `user-data` that runs the
-    script; the image's own `user-data`, `meta-data` and `network-config`
-    stay as they were. The first boot resizes the card, cloud-init installs
+    partition and appends to `user-data` one `runcmd` entry that runs the
+    script and `users: [default]`, which gives Raspberry Pi OS its locked
+    `pi` user and so lets its boot past the first-user dialog; the rest of
+    the image's `user-data`, `meta-data` and `network-config` stay as they
+    were. The first boot resizes the card, cloud-init installs
     and starts the agent on the board's UART, and the build verifies the
     handshake as for any other source, with a longer wait because the boot
     is emulated. Clones carry the board and inherit the agent.

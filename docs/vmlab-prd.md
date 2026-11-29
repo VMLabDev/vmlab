@@ -3243,7 +3243,11 @@ Raspberry Pi board rather than a generic machine.
   drive, so the agent comes in the way Raspberry Pi Imager and Ubuntu use:
   before the first boot the build copies the `aarch64` agent and the
   bootstrap's `install.sh` to `vmlab/` on the image's FAT boot partition and
-  appends one `runcmd` entry to its cloud-init `user-data`. The current
+  appends to its cloud-init `user-data` one `runcmd` entry and, where the
+  image names no users, `users: [default]`: Raspberry Pi OS ships no user,
+  and its first-user dialog holds `multi-user.target`, after which
+  cloud-init's final stage runs; cloud-init masks that dialog when it adds
+  the default user (`pi`, password locked). The current
   Raspberry Pi OS image carries a cloud-init NoCloud seed on its boot
   partition (`user-data`, `meta-data`, `network-config`), as Ubuntu for Pi
   does (RU2). The image's own files stay as published; a `user-data` that

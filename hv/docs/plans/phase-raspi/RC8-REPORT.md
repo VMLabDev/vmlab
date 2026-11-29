@@ -45,9 +45,9 @@ says otherwise.
   and the file the definition names is never written. On a board template
   the build copies the staged `aarch64` agent and the bootstrap's
   `install.sh` to `vmlab/` on the first FAT partition of the image's MBR
-  table and appends one `runcmd` entry to `user-data`, through mtools. The
-  entry runs `install.sh` from `/boot/firmware` or `/boot`, whichever holds
-  it; `install.sh` installs the agent and its systemd unit as it does from
+  table and appends to `user-data`, through mtools, one `runcmd` entry and,
+  where the image names no users, `users: [default]`. The entry runs
+  `install.sh` from `/boot/firmware` or `/boot`, whichever holds it; `install.sh` installs the agent and its systemd unit as it does from
   the bootstrap ISO. The build attaches no bootstrap ISO to a board and
   waits up to 30 minutes for the agent's handshake (the emulated first boot
   resizes the card and runs cloud-init first). A `user-data` that is not a
