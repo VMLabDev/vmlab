@@ -158,7 +158,7 @@ SRC
       | "`linux-modern`" | "q35" | "ovmf" | "false" | "false" | "virtio" | "virtio-net-pci" | "virtio-vga" | "2" | "4GiB" | "`virtiofs = true`." |
       | "`linux-generic`" | "q35" | "seabios" | "false" | "false" | "virtio" | "virtio-net-pci" | "std" | "2" | "2GiB" | "Older or unusual distros." |
       | "`macos`" | "q35" | "ovmf" | "false" | "false" | "sata" | "virtio-net-pci" | "vmware" | "4" | "8GiB" | "`cpu_model = \"Skylake-Client-v4,-hle,-rtm,kvm=on,vendor=GenuineIntel,vmware-cpuid-freq=on\"`, `hyperv = false`, `apple_smc = true`, `input = \"usb\"`, `tsc = \"host\"`, `acpi_shutdown = false`. Intel macOS through OpenCore, which the template carries." |
-      | "`raspios`" | "" | "" | "" | "" | "" | "" | "" | "4" | "2GiB" | "`agent_transport = \"board-uart\"`, `acpi_shutdown = false`. Raspberry Pi OS (64-bit) on a `board` machine, which decides the rest; a board without 2 GiB (the Pi 400, the Pi 3B) takes its own size." |
+      | "`raspios`" | "" | "" | "" | "" | "" | "" | "" | "4" | "2GiB" | "`agent_transport = \"board-uart\"`, `acpi_shutdown = false`. Raspberry Pi OS (64-bit) on a `board` machine, which decides the rest; a board without 2 GiB (the Pi 400, the boards of the Pi 3 family) takes its own size." |
       | "`ubuntu-raspi`" | "" | "" | "" | "" | "" | "" | "" | "4" | "2GiB" | "As `raspios`, for Ubuntu for Raspberry Pi (arm64)." |
       | "`container`" | "" | "" | "" | "" | "" | "" | "" | "1" | "256MiB" | "Micro-VM size for an OCI container; nothing else applies to a container." |
       | "`custom`" | "" | "" | "" | "" | "" | "" | "" | "" | "" | "Nothing assumed; supply everything on the VM or template and in `qemu_args`." |
