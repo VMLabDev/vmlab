@@ -45,7 +45,8 @@ fn state(vcpu: &Mutex<Rv64Vcpu>) -> Result<State> {
 }
 
 pub(super) fn pc(shared: &VmShared, id: u8) -> Result<u64> {
-    Ok(state(&vcpu(shared, id)?)?.pc)
+    let vcpu = vcpu(shared, id)?;
+    Ok(state(&vcpu)?.pc)
 }
 
 /// The CSRs that the debug port names: every CSR of the table but the
