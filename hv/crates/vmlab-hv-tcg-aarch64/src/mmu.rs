@@ -80,6 +80,10 @@ pub mod flag {
     pub const UX: u8 = 32;
     /// Device memory: an access that is not aligned to its size faults.
     pub const DEVICE: u8 = 64;
+    /// EL0 may read the page by its descriptors, and E0PD takes that away
+    /// (N15): PAN still takes a privileged access to it (N1). Only an entry
+    /// of the TLB has it (`Mmu::page`).
+    pub const E0PD_USER: u8 = 128;
 }
 
 /// The bit of `flags` that an access of `kind` needs. `user`: the access is
@@ -101,13 +105,15 @@ pub const PAN: u8 = 128;
 
 /// Whether a page of `flags` lets an access of `need` through: `flags` has
 /// a bit of `need`, and with `PAN` in `need` the page is not one that EL0
-/// can read. `PAN >> 4` is `flag::UR`, so the test has no branch.
+/// can read by its descriptors (`flag::UR`, or `flag::E0PD_USER` where E0PD
+/// took that away). The test has no branch.
 #[inline(always)]
 pub fn allows(flags: u8, need: u8) -> bool {
-    flags & need != 0 && flags & ((need >> 4) & flag::UR) == 0
+    let pan = 0u8.wrapping_sub(need >> 7) & (flag::UR | flag::E0PD_USER);
+    flags & need & !PAN != 0 && flags & pan == 0
 }
 
-const _: () = assert!(PAN >> 4 == flag::UR && flag::DEVICE < PAN);
+const _: () = assert!(PAN == 128 && flag::DEVICE < PAN);
 
 /// Why a translation or an access fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -671,7 +677,7 @@ impl Mmu {
     /// to set drop the fast TLB (`set_pan`).
     #[inline(always)]
     pub fn note_fill(&mut self, flags: u8) {
-        if flags & flag::UR != 0 {
+        if flags & (flag::UR | flag::E0PD_USER) != 0 {
             self.pan_dirty = true;
         }
     }
@@ -858,11 +864,16 @@ impl Mmu {
         }
         let mut translation = self.walk(memory, va, execute)?;
         // Under E0PD (N15) the half gives EL0 nothing, and an access of EL0
-        // finds no right in the entry: `translate` faults it.
+        // finds no right in the entry: `translate` faults it. PAN still
+        // sees a page that EL0 could read (`flag::E0PD_USER`), as QEMU's
+        // `max` does (the lockstep of card Y6).
         if self
             .controls
             .e0pd_faults(self.controls.untagged(va, execute))
         {
+            if translation.flags & flag::UR != 0 {
+                translation.flags |= flag::E0PD_USER;
+            }
             translation.flags &= !(flag::UR | flag::UW | flag::UX);
         }
         // The entry keeps the host page only for the memory that the
@@ -1163,6 +1174,11 @@ mod tests {
         assert!(allows(user, needed(Kind::Read, true)));
         // An execute-only page of EL0 keeps EL1's reads under PAN.
         assert!(allows(flag::PR | flag::UX, needed(Kind::Read, false) | PAN));
+        // A page that E0PD took from EL0 is still one of EL0 for PAN.
+        let taken = kernel | flag::E0PD_USER;
+        assert!(allows(taken, needed(Kind::Read, false)));
+        assert!(!allows(taken, needed(Kind::Read, false) | PAN));
+        assert!(!allows(taken, needed(Kind::Read, true)));
     }
 
     #[test]
