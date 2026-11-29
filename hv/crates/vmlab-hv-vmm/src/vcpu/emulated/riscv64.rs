@@ -23,8 +23,8 @@ use std::time::Duration;
 
 use vmlab_hv_devices::IrqLine;
 use vmlab_hv_devices::riscv::clint::{Clint, HartLines};
-use vmlab_hv_tcg_rv64::csr::{MEI, MSI, MTI, SEI};
-use vmlab_hv_tcg_rv64::trap::{self, Lines};
+use vmlab_hv_tcg_rv64::csr::{INTERRUPTS, MEI, MSI, MTI, SEI, SSI};
+use vmlab_hv_tcg_rv64::trap::Lines;
 use vmlab_hv_tcg_rv64::{Cpu, Exit as CoreExit, State, Unknown};
 
 use super::super::guest_bus::GuestBus;
@@ -80,6 +80,15 @@ impl Rv64Lines {
             timer: self.timer.clone(),
         }
     }
+}
+
+/// Whether a hart in `wfi` wakes with the lines `pending`: an enabled
+/// interrupt is pending. The stored `mip` holds MSIP and MTIP as they were
+/// at the start of the last step, so they are taken from the lines here,
+/// as the next step of the core takes them.
+fn wakes(state: &State, pending: u64) -> bool {
+    let mip = (state.csr.mip & !(MSI | MTI)) | (pending & (MSI | MTI | MEI | SEI | SSI));
+    mip & state.csr.mie & INTERRUPTS != 0
 }
 
 pub struct Rv64Vcpu {
@@ -168,7 +177,7 @@ impl Rv64Vcpu {
     }
 
     fn wakes(&self) -> bool {
-        trap::wakes(&self.cpu.state, self.cpu.lines.pending())
+        wakes(&self.cpu.state, self.cpu.lines.pending())
     }
 
     /// Write what the guest asked for and this hart does not have to the
@@ -238,9 +247,7 @@ impl VcpuBackend for Rv64Vcpu {
             let waker = &self.waker;
             let state = &self.cpu.state;
             let lines = &self.cpu.lines;
-            waker.wait(timeout, || {
-                waker.kicked() || trap::wakes(state, lines.pending())
-            });
+            waker.wait(timeout, || waker.kicked() || wakes(state, lines.pending()));
         }
     }
 
