@@ -8,8 +8,9 @@
 # The command line has the root shell of systemd's debug-shell on the
 # console in place of its getty, which the test types at, and masks
 # systemd-firstboot, whose wizard otherwise waits on the console for an
-# answer and holds sysinit.target, and with it NetworkManager, back. Nothing here is
-# committed: the files go to the directory given, which is a cache.
+# answer and holds sysinit.target, and with it NetworkManager, back.
+# Nothing here is committed: the files go to the directory given, which is
+# a cache.
 #
 # Usage: scripts/raspi-net-inputs.sh <directory>
 set -euo pipefail
