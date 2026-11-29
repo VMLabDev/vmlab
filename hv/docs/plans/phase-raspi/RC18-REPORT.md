@@ -155,7 +155,43 @@ VMLAB_HV_TEST_RASPI_DT=/home/vmlab/src/stc/b1333/rpi \
 
 ### S1: the unmodified images boot with their overlays
 
-S1_RESULT
+`just raspi-s1-firmware` (hv/) on the two images of RC3, at commit
+`6e0d5099`: **7 passed** (the three boards with Raspberry Pi OS Lite, the
+three online snapshots, and Ubuntu Server). The S1 test now also checks
+the log of the stage: on Raspberry Pi OS, `dtoverlay=vc4-kms-v3d is never
+applied` and `dtparam audio=on of the base tree`; on Ubuntu, `dtparam`
+`spi`, `i2c_arm` and `watchdog` of the base tree, `dtoverlay=dwc2 merged
+into /soc/usb@7e980000`, `vc4-kms-v3d` never applied, and the `audio` entry
+in the kernel command line.
+
+| Image | Power-on to the login | Keys to the kernel again | Keys to the second login |
+|---|---|---|---|
+| Raspberry Pi OS Lite, Pi 4B | 50.2 s | 3.8 s | 44.8 s |
+| Raspberry Pi OS Lite, CM4 | 49.6 s | 3.8 s | 52.3 s |
+| Raspberry Pi OS Lite, Pi 400 | 56.1 s | 4.3 s | 47.3 s |
+| Ubuntu Server, Pi 4B | 66.8 s | 4.8 s | 176.8 s |
+
+On Ubuntu the DWC2 that `dwc2` turns on is T3: its driver logs
+`dwc2 fe980000.usb: Bad value for GSNPSID: 0x00000000` and gives up, and
+the boot goes on. An earlier run at `58b4b517` booted the same seven to
+the login and failed three tests only on the old log text
+`is not applied`, which this card changed.
+
+Ubuntu's second boot takes about 90 s longer than RC3 measured (87.3 s).
+It is not this card: the Ubuntu test of `next` at `6f796087`, built from
+a `git archive` into `b1333/next`, run at the same time as the card's on
+the same host, gave 76.2 s, 4.8 s and **175.8 s**, and the card's 74.7 s,
+4.8 s and 180.4 s. The serial log does not show where the time goes. A
+later card can find it.
+
+## Speed
+
+The changed code runs only in the firmware stage of a `raspi` machine,
+once at power-on and once at each reset. Nothing on the `virt` path or in
+the emulator changed, so the boot row of the bench pin of #1205 (a `virt`
+guest) was not run. The comparison on the changed path is the A/B above:
+the card and `next` side by side, Ubuntu with its parameters and its
+`dwc2` overlay, 74.7 s against 76.2 s to the first login.
 
 ## Sources read
 
