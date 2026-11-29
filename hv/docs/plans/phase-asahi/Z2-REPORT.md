@@ -113,7 +113,10 @@ a part known from documentation only.
 - **F5. The secondaries of the proxy start with their MMU off.** A P4
   script must call `mmu_init_secondary` (itself a fast IPI) before it runs
   code at an address of the RX region on a secondary. Not a model issue.
-- **F6. The initramfs.** Alpine's busybox-static has no `cttyhack`: the
+- **F6. The second serial port.** The tree of the J274 enables
+  `serial@235208000`, and Linux registers `ttySAC2` there: tier T3 until
+  N27 brings the port.
+- **F7. The initramfs.** Alpine's busybox-static has no `cttyhack`: the
   `init` gives the shell `ttySAC0` as its controlling terminal itself.
 
 ## The proofs of the row
@@ -141,7 +144,11 @@ four machine tests of Z1).
 
 ```
 ok   CPU 1 started
-...
+ok   CPU 2 started
+ok   CPU 3 started
+ok   CPU 4 started
+ok   CPU 5 started
+ok   CPU 6 started
 ok   CPU 7 started
 ok   CPU 1 woke by a fast IPI and read MPIDR_EL1 0x80000001
 ok   CPU 2 woke by a fast IPI and read MPIDR_EL1 0x80000002
@@ -161,7 +168,7 @@ of the seven, and its FIQ handler's `VIRT timer IRQ, masking`.
 ### Seam: Linux to the initramfs shell at 1, 2 and 8 vCPUs, P6, and a watchdog reboot
 
 `linux_reaches_the_initramfs_shell_at_1_2_and_8_vcpus_and_a_watchdog_reboot_comes_back`
-(`s1_apple.rs`), a release build of vmlab-hv, at commit `ebdd6e3b`. For
+(`s1_apple.rs`), a release build of vmlab-hv, at commit `58a3558b`. For
 each count, m1n1 starts the secondaries (`Starting CPU n`), prepares the
 tree (`FDT: CPU n MPIDR=... release-addr=...`, or `CPU n is not alive,
 disabling` for the CPUs that the machine lacks), and Linux prints `CPU:
@@ -173,9 +180,13 @@ online` and the test types into the shell.
 
 | vCPUs | The shell after (wall) | Instructions to the shell | Host load of the idle guest |
 |---|---|---|---|
-| 1 | 2.2 s | 1,473,103,161 | 0 % of one host CPU |
-| 2 | 2.3 s | 2,984,371,959 | 0 % |
-| 8 | 2.9 s | 15,494,556,259 | 1 % |
+| 1 | 2.1 s | 1,485,714,346 | 0 % of one host CPU |
+| 2 | 2.3 s | 2,957,704,370 | 0 % |
+| 8 | 2.9 s | 16,873,231,428 | 1 % |
+
+The instructions are those that each vCPU logs when the test pauses the
+machine at the shell; the load is the CPU time of the process over 5
+seconds at the idle shell. A run at `ebdd6e3b` gave the same within 9 %.
 
 P6, `/proc/interrupts` at 8 vCPUs, read twice a second apart (the second
 read below): the timer FIQ counts up on every CPU, the serial IRQ counts
@@ -194,7 +205,13 @@ restarts through `apple_wdt`; the machine logs `apple: the watchdog bit:
 the machine resets`, the boot stage runs again, and the serial log has
 m1n1's banner and the shell a second time.
 
-Result of `just asahi-z2` at `ebdd6e3b`: 4 passed (with the two Z1
+R1: neither m1n1 nor Linux took an Undefined exception for a system
+register at any count, and the only access that no device decoded was a
+read of `0x2_3520_8004`: Linux probes the second serial port (`ttySAC2`),
+which the J274's tree enables and which is N27's (it reads 0 there, and
+the probe passes).
+
+Result of `just asahi-z2` at `58a3558b`: 4 passed (with the two Z1
 tests), 0 failed.
 
 ### U8
@@ -204,9 +221,32 @@ host load of an idle guest is low because Linux's idle CPUs sleep in
 `WFI` until their timer FIQ; the instructions of the 8-vCPU boot are
 mostly the WFE spin of F4.
 
-## Speed
+## Speed (the bench pin of #1205)
 
-See "Measurements" at the end, the boot row of #1205.
+The aarch64 boot row, `bench/run.py --backend vmlab-hv --arch aarch64
+--vcpus 1 --suite boot --guest debian-13 --repeats 3` (the bench picks the
+pin: `14-15,30-31`), release builds of `next` at `6f796087` (the base of
+this card) and of this card at `ebdd6e3b`, the AAVMF pair that an
+earlier bench on helios built (`co/card-1211-bench/guest/dist/firmware`), on helios on 2026-11-30, alternating:
+
+| Round | Build | Boot to agent ready (s) | Median | Boot MIPS (median) | Load average at the start |
+|---|---|---|---|---|---|
+| 1 | base | 41.11, 49.51, 85.15 | 49.51 | 363 | 8.3 |
+| 1 | branch | 42.42, 36.56, 44.28 | 42.42 | 428 | 18.2 |
+| 2 | base | 66.93, then a guest that stopped at 137 s of its boot and never answered (the bench's deadline of 1800 s) | | 271 | 13.0 |
+| 2 | branch | 30.81, 32.86, 33.30 | 32.86 | 545 | 5.7 |
+| 3 | base | 30.95, 32.58, 32.37 | 32.37 | 559 | 7.5 |
+
+Round 1 ran beside this card's `just ci::check`. In the quiet rounds the
+two builds boot in the same time (32.37 s and 32.86 s). The card changes
+the `virt` path only by two tests of `apple` (the identity at a CPU's
+start and the poll), so the row is not expected to move. The stopped
+guest of the base build is not of this card: its serial log ends after
+AppArmor's profiles, with the CPU running; it is named here and was not
+chased. The bench needed `VMLAB_HV_TEST_VM_LIMIT=8` beside four VMs of
+other cards on helios. The eight rows of the four complete runs are in
+`hv/bench/history/aarch64.jsonl`, with the commit of each build filled in:
+the bench ran in an exported tree, which has no commit of its own.
 
 ## Shared interfaces changed
 
