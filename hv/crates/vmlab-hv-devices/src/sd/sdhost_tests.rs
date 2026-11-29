@@ -412,3 +412,34 @@ fn a_snapshot_in_the_middle_of_a_pio_read_continues_on_a_new_controller() {
     let mut without = Sdhost::new("sdhost", line, None);
     assert!(without.restore_state(&state).is_err());
 }
+
+#[test]
+fn a_read_of_1024_blocks_in_a_chain_of_two_blocks_moves_all_of_them() {
+    // Linux's largest request: 512 KiB, its `max_req_size`, which is more
+    // blocks than nine bits of SDHBLC could count.
+    let mut rig = rig();
+    rig.selected();
+    rig.w(SDHCFG, hcfg::BUSY_EN);
+    rig.w(SDHBCT, 512);
+    rig.w(SDHBLC, 1024);
+    assert_eq!(rig.r(SDHBLC), 1024);
+    rig.command(18, 0, R1 | cmd::READ);
+    let total = 1024 * 512u32;
+    let first = 300 * 1024;
+    let ti = TI_D_INC | TI_S_DREQ | PERMAP;
+    rig.block(
+        0x1020,
+        [ti | TI_INT_EN, PORT, BUS | (0x10_0000 + first), total - first - 12, 0, 0, 0, 0],
+    );
+    rig.start(
+        0x1000,
+        [ti, PORT, BUS | 0x10_0000, first, 0, BUS | 0x1020, 0, 0],
+    );
+    assert_eq!(rig.dma_r(0x400) & (CS_ACTIVE | CS_END), CS_END);
+    let mut bytes = rig.ram(0x10_0000, (total - 12) as usize);
+    for _ in 0..3 {
+        bytes.extend(rig.r(SDDATA).to_le_bytes());
+    }
+    assert_eq!(bytes, file_bytes(&rig.file, 0, total as usize));
+    assert_eq!(rig.command(12, 0, R1B) & cmd::FAIL, 0);
+}

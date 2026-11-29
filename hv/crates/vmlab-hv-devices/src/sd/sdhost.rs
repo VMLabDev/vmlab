@@ -114,8 +114,6 @@ pub mod edm {
 /// as QEMU's `raspi3b` reads it.
 const EDM_RESET: u32 = 0xc60f;
 const FIFO_WORDS: usize = 16;
-/// The largest transfer that the counts can say, a guard on restored state.
-const MAX_TRANSFER: u64 = 0x3ff * 0x200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Direction {
@@ -413,7 +411,9 @@ impl Sdhost {
                 }
             }
             SDHCFG => self.s.config = value & hcfg::MASK,
-            SDHBCT => self.s.hbct = value & 0x3ff,
+            // The counts keep every bit: Linux asks for up to 1,024 blocks
+            // of up to 1,024 bytes (its `max_req_size`, `max_blk_size`).
+            SDHBCT => self.s.hbct = value,
             DATA => match self.s.direction {
                 Some(Direction::Write) => {
                     self.to_card(&value.to_le_bytes());
@@ -424,7 +424,7 @@ impl Sdhost {
                     }
                 }
             },
-            SDHBLC => self.s.hblc = value & 0x1ff,
+            SDHBLC => self.s.hblc = value,
             _ => {}
         }
     }
@@ -512,7 +512,8 @@ impl Snapshot for Sdhost {
         }
         let saved: Saved = serde_json::from_slice(&bytes[SNAPSHOT_MAGIC.len()..])
             .map_err(|error| invalid(&error.to_string()))?;
-        if saved.host.fifo.len() > FIFO_WORDS || saved.host.remaining > MAX_TRANSFER {
+        let transfer = u64::from(saved.host.hbct) * u64::from(saved.host.hblc);
+        if saved.host.fifo.len() > FIFO_WORDS || saved.host.remaining > transfer {
             return Err(invalid("the FIFO or the transfer is larger than the controller's"));
         }
         match (&mut self.card, saved.card) {
