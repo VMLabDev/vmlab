@@ -332,8 +332,9 @@ impl Generator {
                     self.write(words, encoding, rt);
                 }
             }
-            // SPSel, DAIFSet and DAIFClr with any immediate, and SSBS and
-            // DIT where the model of the leader has them (card Y3).
+            // SPSel, DAIFSet and DAIFClr with any immediate, SSBS and DIT
+            // (card Y3) and PAN and UAO (card Y6) where the model of the
+            // leader has them.
             43..=50 => {
                 let system = sysreg::System::reset(self.lead.model());
                 let mut fields = vec![0xd500_40bfu32, 0xd503_40df, 0xd503_40ff];
@@ -342,6 +343,13 @@ impl Generator {
                 }
                 if sysreg::DIT.holds(&system) {
                     fields.push(0xd503_405f);
+                }
+                let extensions = self.lead.model().extensions;
+                if extensions.contains(sysreg::Extensions::PAN) {
+                    fields.push(0xd500_409f);
+                }
+                if extensions.contains(sysreg::Extensions::UAO) {
+                    fields.push(0xd500_407f);
                 }
                 let field = fields[self.rng.below(fields.len() as u64) as usize];
                 words.push(field | (self.rng.below(16) as u32) << 8);

@@ -489,6 +489,9 @@ impl Side {
                 self.mmu.flush_page(Regime::El10, argument, asid)
             }
             Invalidation::Asid(asid) => self.mmu.flush_asid(Regime::El10, asid),
+            Invalidation::Range { argument, asid } => {
+                self.mmu.flush_range(Regime::El10, argument, asid)
+            }
             Invalidation::CodePage(phys) => {
                 if let Some(fast) = self.mmu.fast_mut() {
                     fast.drop_writes(phys);
@@ -554,7 +557,10 @@ impl Side {
         let waits = &mut self.machine.waits;
         match invalidation {
             Some(Invalidation::All) => waits.all.add(waited, ns),
-            Some(Invalidation::Page { .. }) => waits.page.add(waited, ns),
+            // A range is pages too.
+            Some(Invalidation::Page { .. } | Invalidation::Range { .. }) => {
+                waits.page.add(waited, ns)
+            }
             Some(Invalidation::Asid(_)) => waits.asid.add(waited, ns),
             Some(Invalidation::CodePage(_)) => waits.code_page.add(waited, ns),
             None => waits.code_mail.add(waited, ns),
@@ -656,6 +662,11 @@ impl Side {
         }
         let level = usize::from(!user);
         let watch = if write { entry.watch } else { 0 };
+        // An EL1 entry of a page of EL0 (N1, `Mmu::set_pan`). The caller
+        // found it with PAN in its need, so PAN is clear.
+        if !user {
+            self.mmu.note_fill(entry.flags as u8);
+        }
         if let Some(fast) = self.mmu.fast_mut() {
             fast.fill(
                 level,
@@ -677,7 +688,7 @@ impl Side {
         if self.mmu.fast().is_none() {
             return;
         }
-        if let Some(&entry) = self.mmu.hit_host(va, bytes, mmu::needed(kind, user)) {
+        if let Some(&entry) = self.mmu.hit_host(va, bytes, self.mmu.need(kind, user)) {
             self.fill_fast(va, &entry, kind == Kind::Write, user);
         }
     }
@@ -723,7 +734,7 @@ impl Side {
         kind: Kind,
         user: bool,
     ) -> Result<Spot, Fault> {
-        if let Some((first, _)) = self.mmu.hit(va, bytes.into(), mmu::needed(kind, user)) {
+        if let Some((first, _)) = self.mmu.hit(va, bytes.into(), self.mmu.need(kind, user)) {
             return Ok(Spot {
                 first,
                 in_first: bytes.into(),
@@ -778,6 +789,9 @@ impl Side {
     /// - The page of the first byte decides. An access that crosses from
     ///   Normal memory into Device memory does not fault.
     ///
+    /// - E0PD (N15 of phase-aarch64-v8x) comes before it for an access of
+    ///   EL0 (`user`), as on QEMU's `max` (the lockstep of card Y6).
+    ///
     /// `false` where another fault comes first: the access itself reports
     /// that one.
     /// `device`: the alignment in bytes that Device memory asks of the
@@ -789,10 +803,14 @@ impl Side {
         va: u64,
         kind: Kind,
         device: u8,
+        user: bool,
     ) -> bool {
         let controls = *self.mmu.controls();
         if !controls.enabled || controls.strict_alignment {
             return true;
+        }
+        if user && controls.e0pd_faults(controls.untagged(va, false)) {
+            return false;
         }
         va & (u64::from(device.max(1)) - 1) != 0
             && self
@@ -2319,7 +2337,7 @@ fn load<M: Memory, const N: usize>(
     // SAFETY: `compile` checked the words of every operation.
     let at = unsafe { block::word(frame, usize::from(op.a)) };
     let user = side.user || op.aux & UNPRIVILEGED != 0;
-    let need = mmu::needed(Kind::Read, user);
+    let need = side.mmu.need(Kind::Read, user);
     // The address has the alignment that Device memory asks for, or the page
     // is not Device memory (card S4).
     let aligned =
@@ -2382,7 +2400,8 @@ fn device_faults<M: Memory>(
     kind: Kind,
 ) -> Result<(), Failed> {
     let mask = aux & DEVICE_MASK;
-    if va & u64::from(mask) == 0 || !side.unaligned_faults(memory, va, kind, mask + 1) {
+    let user = side.user || aux & UNPRIVILEGED != 0;
+    if va & u64::from(mask) == 0 || !side.unaligned_faults(memory, va, kind, mask + 1, user) {
         return Ok(());
     }
     let fault = Fault::Abort(mmu::Fault::ALIGNMENT, va);
@@ -2406,7 +2425,7 @@ fn load_pair<M: Memory>(
     let exit = op.imm as u32;
     let user = side.user || op.aux & UNPRIVILEGED != 0;
     if side.log.is_none()
-        && let Some((phys, flags)) = side.mmu.hit(at, 16, mmu::needed(Kind::Read, user))
+        && let Some((phys, flags)) = side.mmu.hit(at, 16, side.mmu.need(Kind::Read, user))
         && (flags & mmu::flag::DEVICE == 0 || at & u64::from(op.aux & DEVICE_MASK) == 0)
     {
         let (mut low, mut high) = ([0u8; 8], [0u8; 8]);
@@ -2464,7 +2483,7 @@ fn store_pair<M: Memory>(
     let user = side.user || op.aux & UNPRIVILEGED != 0;
     if side.exclusive.is_none()
         && side.log.is_none()
-        && let Some((phys, flags)) = side.mmu.hit(at, 16, mmu::needed(Kind::Write, user))
+        && let Some((phys, flags)) = side.mmu.hit(at, 16, side.mmu.need(Kind::Write, user))
         && (flags & mmu::flag::DEVICE == 0 || at & u64::from(op.aux & DEVICE_MASK) == 0)
         && !side.maybe_code(phys)
         && memory.write(phys, &low.to_le_bytes()).is_ok()
@@ -2512,7 +2531,7 @@ fn store<M: Memory, const N: usize>(
     };
     let exit = op.imm as u32;
     let user = side.user || op.aux & UNPRIVILEGED != 0;
-    let need = mmu::needed(Kind::Write, user);
+    let need = side.mmu.need(Kind::Write, user);
     // The common case: the TLB holds the page with the permission, the page
     // holds no translated code, there is no exclusive mark to carry over
     // the store, and nothing keeps the accesses.
@@ -2647,14 +2666,15 @@ impl Compiled {
             write,
             always,
             device,
-            ..
+            unprivileged,
         } = leave.class
         else {
             return Err((exit, Failed::Guard));
         };
         let address = leave.address.map_or(0, |slot| frame[usize::from(slot)]);
         let kind = if write { Kind::Write } else { Kind::Read };
-        if always || side.unaligned_faults(memory, address, kind, device) {
+        let user = side.user || unprivileged;
+        if always || side.unaligned_faults(memory, address, kind, device, user) {
             let fault = Fault::Abort(mmu::Fault::ALIGNMENT, address);
             return Err((exit, Failed::Access(fault, write)));
         }
@@ -3163,6 +3183,7 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
         Trap::Eret if el0 => Err(Exception::Undefined),
         Trap::Eret => {
             exception::exception_return(state);
+            env.side.mmu.set_pan(state.pan);
             env.side.exclusive = None;
             Ok(None)
         }
@@ -3194,7 +3215,9 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
             }
         }
         Trap::MsrPstate { field, immediate } => {
-            pstate(state, field, immediate).map(|()| Some(next))
+            let done = pstate(state, field, immediate).map(|()| Some(next));
+            env.side.mmu.set_pan(state.pan);
+            done
         }
         Trap::Sys { encoding, rt, read } => {
             match operation(state, env.side, env.memory, encoding, rt, read) {
@@ -3213,6 +3236,7 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
         Err(exception) => {
             let cause = Cause::Exception(exception);
             exception::enter(state, cause, pc);
+            env.side.mmu.set_pan(state.pan);
             // SAFETY: the caller's promise.
             unsafe {
                 *terminal.exceptions += 1;
@@ -4167,6 +4191,9 @@ fn context_key(context: Context) -> u64 {
         | u64::from(context.fp) << 9
         | u64::from(context.tbi) << 16
         | u64::from(context.strict) << 24
+        | u64::from(context.uao) << 25
+        | u64::from(context.naa) << 26
+        | u64::from(context.lse2) << 27
 }
 
 /// How a run of compiled code ended, for the link that the next block
@@ -4771,6 +4798,10 @@ pub struct JitCounts {
     /// Runs of compiled code that the loop entered, and the instructions
     /// that they ran, through every block that they chained to.
     pub compiled_runs: u64,
+    /// The changes of PSTATE.PAN, and those that dropped the fast TLB (N1
+    /// of phase-aarch64-v8x, `Mmu::set_pan`).
+    pub pan_changes: u64,
+    pub pan_drops: u64,
     pub compiled_instructions: u64,
     /// Runs of blocks in the interpreter while the JIT is on, and their
     /// instructions: blocks that the emitter refused (H2b), and blocks that
@@ -5757,6 +5788,7 @@ impl<M: Memory> Cpu<M> {
         counts.translation_ns = self.translation_ns;
         counts.joins = self.joins;
         counts.side_exits = self.side_exits;
+        (counts.pan_changes, counts.pan_drops) = self.side.mmu.pan_counts();
         counts
     }
 
@@ -5857,6 +5889,7 @@ impl<M: Memory> Cpu<M> {
         // An exception is a point where the CPU sees new code.
         self.settle();
         exception::enter(&mut self.state, cause, pc);
+        self.side.mmu.set_pan(self.state.pan);
         self.exceptions += 1;
         self.taken = Some(Taken {
             cause,
@@ -5897,6 +5930,20 @@ impl<M: Memory> Cpu<M> {
                 }
                 return Ok(());
             }
+            // IDS (N12): an `MRS` of an encoding of the ID space that has
+            // no register traps, at EL1 too, as on QEMU's `max`.
+            if !write
+                && sysreg::id_space(encoding)
+                && self
+                    .state
+                    .system
+                    .model
+                    .extensions
+                    .contains(sysreg::Extensions::IDS)
+            {
+                let iss = sysreg::trap_iss(encoding, rt.into(), write);
+                return Err(Exception::SystemTrap(iss));
+            }
             self.note(Unknown::Register { encoding, write });
             return Err(Exception::Undefined);
         };
@@ -5930,7 +5977,9 @@ impl<M: Memory> Cpu<M> {
 
     /// `MSR` of a PSTATE field with an immediate.
     fn pstate(&mut self, field: PstateField, immediate: u8) -> Result<(), Exception> {
-        pstate(&mut self.state, field, immediate)
+        let done = pstate(&mut self.state, field, immediate);
+        self.side.mmu.set_pan(self.state.pan);
+        done
     }
 
     /// `SYS` (or `SYSL` when `read`) of the operation op1:CRn:CRm:op2 with
@@ -6012,6 +6061,7 @@ impl<M: Memory> Cpu<M> {
             Trap::Eret if el0 => Err(Exception::Undefined),
             Trap::Eret => {
                 exception::exception_return(&mut self.state);
+                self.side.mmu.set_pan(self.state.pan);
                 self.clear_exclusive();
                 // A return is a point where the CPU sees new code.
                 self.settle();
@@ -6853,6 +6903,24 @@ fn pstate(state: &mut State, field: PstateField, immediate: u8) -> Result<(), Ex
                 state.daif &= !immediate;
             }
         }
+        // PAN and UAO (N1, N6): EL1 only, on a CPU model that has them. The
+        // caller tells the TLB of PAN.
+        PstateField::Pan | PstateField::Uao => {
+            let extension = if field == PstateField::Pan {
+                sysreg::Extensions::PAN
+            } else {
+                sysreg::Extensions::UAO
+            };
+            if el0 || !state.system.model.extensions.contains(extension) {
+                return Err(Exception::Undefined);
+            }
+            if field == PstateField::Pan {
+                state.pan = immediate & 1 != 0;
+            } else {
+                state.uao = immediate & 1 != 0;
+                state.refresh();
+            }
+        }
         // At EL0 too. The bit is CRm<0> (phase-aarch64-v8x N9, N13).
         PstateField::Dit if !sysreg::DIT.holds(&state.system) => return Err(Exception::Undefined),
         PstateField::Dit => state.dit = immediate & 1 != 0,
@@ -6879,6 +6947,8 @@ fn operation<M: Memory>(
 ) -> Result<Option<Result<(), Exception>>, Stop> {
     let el0 = state.context.el == 0;
     let sctlr = state.system.regs[reg::SCTLR_EL1];
+    let extensions = state.system.model.extensions;
+    let has = |extension: sysreg::Extensions| extensions.contains(extension);
     let value = match rt {
         31 => 0,
         n => state.x(usize::from(n)),
@@ -6897,13 +6967,53 @@ fn operation<M: Memory>(
         // of this CPU hold nothing that an operation could drop. The
         // blocks follow the memory by their code stamps.
         (0, 7, 1 | 5, 0) | (0, 7, 6, 1 | 2) | (0, 7, 10 | 14, 2) if !el0 => Some(Ok(())),
-        // IC IVAU, DC CVAC, CVAU and CIVAC: EL0 runs them with
-        // SCTLR_EL1.UCI.
+        // IC IVAU, DC CVAC, CVAU and CIVAC, and DC CVAP and CVADP on a CPU
+        // with DPB and DPB2 (N7): EL0 runs them with SCTLR_EL1.UCI. The
+        // memory of the machine is the point of persistence.
         (3, 7, 5, 1) | (3, 7, 10 | 11 | 14, 1) => Some(if el0 && sctlr & sctlr::UCI == 0 {
             Err(trapped)
         } else {
             Ok(())
         }),
+        (3, 7, crm @ (12 | 13), 1)
+            if has(if crm == 12 {
+                sysreg::Extensions::DPB
+            } else {
+                sysreg::Extensions::DPB2
+            }) =>
+        {
+            Some(if el0 && sctlr & sctlr::UCI == 0 {
+                Err(trapped)
+            } else {
+                // Unlike the cleans to the point of coherency, these
+                // translate their address and fault as a read of the cache
+                // line, its first byte in FAR_EL1, without the cache
+                // maintenance bit, as on QEMU's `neoverse-n1` and `max`
+                // (the lockstep of card Y6). The line is CTR_EL0.DminLine.
+                let ctr = state.system.regs[sysreg::index("CTR_EL0")];
+                let line = 4u64 << ((ctr >> 16) & 15);
+                match side.mmu.translate(memory, value, Kind::Read, el0) {
+                    Ok(_) => Ok(()),
+                    Err(Miss::Fault(fault)) => Err(Exception::DataAbort {
+                        status: fault.status(),
+                        write: false,
+                        cache: false,
+                        address: value & !(line - 1),
+                    }),
+                    Err(Miss::Host(message)) => return Err(Stop::Host(message)),
+                }
+            })
+        }
+        // CFP, DVP and CPP RCTX on a CPU with SPECRES (N14): this CPU
+        // predicts nothing that they could restrict. EL0 runs them with
+        // SCTLR_EL1.EnRCTX.
+        (3, 7, 3, 4 | 5 | 7) if has(sysreg::Extensions::SPECRES) => {
+            Some(if el0 && sctlr & sctlr::ENRCTX == 0 {
+                Err(trapped)
+            } else {
+                Ok(())
+            })
+        }
         // DC ZVA: EL0 runs it with SCTLR_EL1.DZE.
         (3, 7, 4, 1) => Some(if el0 && sctlr & sctlr::DZE == 0 {
             Err(trapped)
@@ -6919,15 +7029,31 @@ fn operation<M: Memory>(
                 Err(Fault::Host(message)) => return Err(Stop::Host(message)),
             }
         }),
-        // AT S1E1R, S1E1W, S1E0R and S1E0W: the result is in PAR_EL1.
-        (0, 7, 8, op2 @ 0..=3) if !el0 => {
+        // AT S1E1R, S1E1W, S1E0R and S1E0W: the result is in PAR_EL1. And
+        // AT S1E1RP and S1E1WP on a CPU with PAN2 (N1): as S1E1R and S1E1W
+        // with PSTATE.PAN.
+        (0, 7, crm @ (8 | 9), op2 @ 0..=3)
+            if !el0 && (crm == 8 || (op2 < 2 && has(sysreg::Extensions::PAN2))) =>
+        {
             let kind = if op2 & 1 == 0 {
                 Kind::Read
             } else {
                 Kind::Write
             };
+            let user = op2 & 2 != 0;
+            let pan = crm == 9 && state.pan;
+            let need = mmu::needed(kind, user) | if pan { mmu::PAN } else { 0 };
+            let controls = *side.mmu.controls();
             let par = match side.mmu.walk(memory, value, false) {
-                Ok(page) if page.flags & mmu::needed(kind, op2 & 2 != 0) != 0 => mmu::par_of(&page),
+                // E0PD (N15): the result of an EL0 translation is the fault
+                // at level 0.
+                _ if user && controls.e0pd_faults(controls.untagged(value, false)) => {
+                    mmu::par_fault(mmu::Fault {
+                        kind: mmu::FaultKind::Translation,
+                        level: 0,
+                    })
+                }
+                Ok(page) if mmu::allows(page.flags, need) => mmu::par_of(&page),
                 Ok(page) => mmu::par_fault(mmu::Fault {
                     kind: mmu::FaultKind::Permission,
                     level: page.level,
@@ -6950,10 +7076,30 @@ fn operation<M: Memory>(
             state.system.regs[reg::PAR_EL1] = par;
             Some(Ok(()))
         }
+        // TLBI of the EL1&0 regime by range (N11): CRm 6 on this CPU, 2
+        // for the Inner and 5 for the Outer Shareable domain, op2 the kind
+        // as below.
+        (0, 8, crm @ (2 | 5 | 6), op2 @ (1 | 3 | 5 | 7))
+            if !el0 && has(sysreg::Extensions::TLBI_RANGE) =>
+        {
+            let asid = (value >> 48) as u16;
+            let invalidation = Invalidation::Range {
+                argument: value,
+                asid: (op2 & 2 == 0).then_some(asid),
+            };
+            side.invalidate(invalidation);
+            if crm != 6 {
+                side.broadcast(Some(invalidation));
+            }
+            Some(Ok(()))
+        }
         // TLBI of the EL1&0 regime, on this CPU (CRm 7) or on all of
-        // them (CRm 3, the Inner Shareable domain): the second kind goes
-        // to the other CPUs of the machine too.
-        (0, 8, crm @ (3 | 7), op2) if !el0 => {
+        // them (CRm 3, the Inner Shareable domain, and CRm 1, the Outer
+        // Shareable one, on a CPU with it, N11): the second kind goes to
+        // the other CPUs of the machine too.
+        (0, 8, crm @ (1 | 3 | 7), op2)
+            if !el0 && (crm != 1 || has(sysreg::Extensions::TLBI_OS)) =>
+        {
             let asid = (value >> 48) as u16;
             let invalidation = match op2 {
                 // VMALLE1.
@@ -6973,7 +7119,7 @@ fn operation<M: Memory>(
                 _ => return Ok(None),
             };
             side.invalidate(invalidation);
-            if crm == 3 {
+            if crm != 7 {
                 side.broadcast(Some(invalidation));
             }
             Some(Ok(()))

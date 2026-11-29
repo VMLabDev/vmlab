@@ -3312,6 +3312,208 @@ move. The images have no atomic. The one change on their path is a larger
   knowledge of the instruction set, checked against the leader. No QEMU
   source, no Arm ASL, XML or pseudocode, no Unicorn (X1 to X3).
 
+## Card Y6, #1327 (2026-11-29): the system features of v8.1 to v8.5
+
+Scope: N1, N3, N6, N7, N8, N10, N11, N12, N14 and N15 of
+`hv/docs/plans/phase-aarch64-v8x/DESIGN.md`, each with its ID field in
+`vmlab-v8.5`, and the measurement of R3.
+
+### What changed
+
+- **The model.** `sysreg::Extensions` names the system features of a CPU
+  model, and `CpuModel::extensions` holds them. `V8_5` has
+  `V8_5_EXTENSIONS` (all ten rows), `QEMU_NEOVERSE_N1` has PAN with
+  `AT S1E1RP`, HPDS, UAO, DPB and RAS (what that Armv8.2 leader names, T1),
+  every other model none. A row of the register table can name the
+  extensions that it needs (`Row::needs`): on a model without them an access
+  is undefined, as without a row. `vmlab-v8.0` changes in nothing that a
+  guest sees (B1): `tests/v8x_system.rs` takes every new instruction and register
+  as undefined on it.
+- **The ID fields of `vmlab-v8.5`.** ID_AA64PFR0_EL1 RAS 1;
+  ID_AA64ISAR0_EL1 TLB 2; ID_AA64ISAR1_EL1 DPB 2 and SPECRES 1;
+  ID_AA64MMFR1_EL1 HPDS 1 and PAN 2; ID_AA64MMFR2_EL1 UAO 1, AT 1 (LSE2),
+  IDS 1 and E0PD 1.
+- **N1 PAN.** `State::pan`, CPSR and SPSR bit 22, `MSR PAN, #imm` (LLVM gives
+  the PSTATE form to a feature the decoder does not select, so the `MSR`
+  lifter takes op0 0, CRn 4, Rt 31 as the PSTATE forms), the register `PAN`,
+  set at an exception unless SCTLR_EL1.SPAN, and `AT S1E1RP` and
+  `AT S1E1WP`. The check: a need of a privileged data access carries
+  `mmu::PAN`, and `mmu::allows` refuses a page that EL0 can read. The
+  softmmu TLB holds the rights for both values of PAN (the need decides). The
+  fast TLB of compiled code holds EL1 rights as filled: while PAN is set no
+  entry of a page of EL0 goes into its EL1 tables, and a change of PAN to set
+  drops it only when such an entry went in while PAN was clear
+  (`Mmu::set_pan`, `Mmu::note_fill`). The jump cache keeps its entries.
+- **N3 HPDS.** The walk acted on HPD0 and HPD1 already (as QEMU's
+  `cortex-a53` does, card C8). The field, and the streams that set the bits.
+- **N6 UAO.** `State::uao`, bit 23, `MSR UAO, #imm`, the register `UAO`,
+  cleared at an exception. `Context::uao` (EL1 and UAO): `LDTR` and `STTR`
+  are lifted as accesses of EL1.
+- **N7 DPB, DPB2.** `DC CVAP` and `DC CVADP` translate their address, and
+  fault as a read of the cache line: FAR_EL1 the first byte of the line, no
+  cache maintenance bit, WnR clear (found against both leaders). EL0 runs
+  them with SCTLR_EL1.UCI.
+- **N8 RAS.** `ESB` was a NOP in the hint space already. ERRIDR_EL1 reads 0,
+  DISR_EL1 is stored. DISR_EL1 is not a compared register: it is not in the
+  plugin API of `cortex-a53`.
+- **N10 LSE2.** In a block lifted without `Context::strict`, an ordered
+  load or store (`LDAR`, `STLR` and their sizes) that is not aligned faults
+  only where it leaves its aligned 16 bytes and SCTLR_EL1.nAA is clear, and
+  that fault comes before the walk (`Builder::require_lse2`). Device memory
+  and SCTLR_EL1.A still ask the alignment. The exclusives keep theirs.
+- **N11 TLBI.** The outer-shareable forms (CRm 1) and the range forms (CRm
+  2, 5, 6) of the EL1&0 regime. `Invalidation::Range` carries the register
+  to the other CPUs; `mmu::range_of` decodes TG, SCALE, NUM and the base
+  (sign-extended from its top bit); `Mmu::flush_range` drops page by page up
+  to 512 pages of 4K and everything past that or for TG 0.
+- **N12 IDS.** An `MRS` of the ID space that EL0 may not make traps with
+  class 0x18, and an `MRS` at EL1 of an encoding of the space without a
+  register traps too, as on QEMU's `max`. An `MSR` stays undefined.
+- **N14 SPECRES.** `CFP`, `DVP` and `CPP RCTX` do nothing, and trap at EL0
+  without SCTLR_EL1.EnRCTX.
+- **N15 E0PD.** An access of EL0 (also `LDTR`, an EL0 fetch and
+  `AT S1E0R/W`) to a half with TCR_EL1.E0PDx faults at level 0 before the
+  walk and before the alignment that Device memory asks. A TLB entry in such
+  a half carries no EL0 right, but keeps `flag::E0PD_USER` for PAN.
+- **The lockstep.** The T4 masks of a model grow with its extensions
+  (`lead::meaning_of`): SPAN, nAA and EnRCTX in SCTLR_EL1, PAN and UAO in
+  PSTATE and SPSR_EL1, printed as `0x078dd7ff` and `0xf0d003cf` against
+  `max`. The streams of a profile with extensions name them (`Profile::extensions`):
+  PAN and UAO writes, SPAN clear and nAA in SCTLR_EL1, HPD and E0PD in
+  TCR_EL1, `AT S1E1RP/WP`, `DC CVAP/CVADP`, SPECRES, the outer-shareable and
+  range `TLBI` (a range also invalidates a changed descriptor, so a wrong
+  range shows as a stale translation), and the ordered accesses with LSE2.
+  The test `the_streams_of_a_later_leader_name_the_system_features_of_the_model`
+  holds that every one of them is in the streams against `max`.
+- **The bench.** `bench/run.py --cpu-model` writes the CPU model into the
+  machine description of an aarch64 vmlab-hv run and into the row.
+- **T5.** The counts of `every_register_that_answers_otherwise_has_its_reason`:
+  `neoverse-n1` 28, 18, 0 (was 28, 22, 0) and `max` 28, 159, 40 (was 28,
+  163, 68). PAN, UAO, ERRIDR_EL1 and DISR_EL1 agree now, and IDS makes 28
+  encodings of the ID space agree with `max`.
+
+### What the lockstep found, and what was changed for it
+
+- An illegal exception return keeps PSTATE.PAN and UAO on QEMU's `max`; the
+  core takes them from SPSR_EL1 on a legal return only.
+- LSE2: an ordered access inside 16 bytes does not fault, nAA lets one that
+  leaves them through, and the fault of one that leaves them with nAA clear
+  comes before the walk. A first version had nAA the other way round.
+- `DC CVAP` translates and faults (see N7).
+- PAN sees a page of EL0 that E0PD took away from EL0.
+- E0PD comes before the alignment fault of Device memory.
+- Harness: our PSTATE is compared under the mask of the leader too, as the
+  leader's is (bit 13, which our core keeps from an illegal return as
+  QEMU's `cortex-a53` does, differed with `max`); a stream makes no access
+  to the first `window::LOW` bytes of the RAM through a block larger than
+  the window, where QEMU writes its device tree again at every reset with
+  other seeds (an `LD4R` against `neoverse-n1` read it). The follower names
+  our walk and our SCTLR_EL1 at more kinds of difference.
+
+### The proof
+
+`just tcg-a64-lockstep <group> 100000 1 "" "" 3 <leader>` on helios (QEMU
+11.1.3), seed 1, on e13eb614, every record of the group verified, no
+difference. The group `mmu` counts system operations.
+
+| Group | Leader | Verified instructions | Rounds | Time |
+|---|---|---|---|---|
+| `system` | `max` as `vmlab-v8.5` | 20,600,095 | 26,157 | 127 s |
+| `system` | `neoverse-n1` as `qemu-neoverse-n1` | 20,540,246 | 23,102 | 290 s |
+| `mmu` | `max` as `vmlab-v8.5` | 5,625,951 (100,065 `SYSxt`) | 1,287 | 57 s |
+| `mmu` | `neoverse-n1` as `qemu-neoverse-n1` | 4,506,619 (100,072 `SYSxt`) | 1,102 | 85 s |
+
+The nine classes of `system` against `max`: `ExceptionGeneration` 204,411,
+`UDFType` 276,282, `SpecialReturn` 1,338,862, `HintI` 143,286,
+`SystemNoOperands` 283,895, `CRmSystemI` 166,973, `MRSI` 4,071,365, `MSRI`
+3,696,930 (the PSTATE forms of PAN and UAO decode as `MSR` and are counted
+here), `MSRpstateImm0_15` 100,005. Against `max` 8 rounds ended at a word of
+a feature outside the model (T3: `CBLO`, `SMIN`, three `STLURB`, `SUBG`) and
+262 at a write of a bit outside the mask (T4). In the `mmu` round against
+`max` both sides took 28,078 permission faults, 26,319 translation faults
+and 9,147 alignment faults of data, and 2,974 trapped system instructions.
+
+`cargo test -p vmlab-hv-tcg-aarch64` on helios: every test passes, with the
+nine tests of `tests/v8x_system.rs` (each feature on `vmlab-v8.5`, its absence on
+`vmlab-v8.0`, interpreter and JIT, the drop of the fast TLB at PAN) and the
+unit tests of `mmu::range_of` and `mmu::allows`.
+
+### R3: the cost of PAN, and the boot rows before and after N1
+
+`python3 bench/run.py --backend vmlab-hv --arch aarch64 --vcpus <n> --repeats
+3 --guest debian-13 --suite boot --cpu-model <model>` on helios, on
+a98cc054, the JIT on. "Before N1" is `vmlab-v8.0`, which has none of the
+features of this card; "after" is `vmlab-v8.5` with all of them, PAN among
+them. Debian 13 boots to agent ready on `vmlab-v8.5`, and its kernel runs
+with PAN: 813,121 changes of PSTATE.PAN by the last JIT report of the vCPU
+at 1 vCPU (232,503 and 283,056 on the two vCPUs of a 2-vCPU boot, at their
+first reports), and **no drop of the fast TLB**. Linux enters the kernel with
+PAN set (SPAN clear) and reaches the pages of a process through `LDTR` and
+`STTR`, so no EL1 entry of a page of EL0 goes into the fast TLB while PAN is
+clear, and `Mmu::set_pan` never drops it. The rows (medians of three, in the
+history file):
+
+| vCPUs | Workload | `vmlab-v8.0` | `vmlab-v8.5` |
+|---|---|---|---|
+| 1 | `boot_to_agent_ready` (s) | 32.17 (30.73, 32.27, 32.17) | 32.85 (32.69, 32.85, 40.51) |
+| 1 | `boot_mips` | 564.47 | 548.69 |
+| 2 | `boot_to_agent_ready` (s) | 29.46 (25.02, 29.46, 33.27) | 25.13 (28.23, 25.13, 24.89) |
+| 2 | `boot_mips` | 625.29 | 729.60 |
+
+The differences are inside the spread of the repeats on a shared host (a load
+average of 11 to 14). PAN costs no measured boot time, so R3 does not hold
+the field back. The rows carry the commit by hand: the bench ran in a copy of
+the checkout without `.git`.
+
+### The speed
+
+The flat rows with the pin of #1205 (`python3 bench/run.py --backend
+<interpreter|jit> --arch aarch64 --vcpus 1 --repeats 5 --guest flat-a64`,
+pin `16-19`), before on e260fd28 (`next`) and after on a98cc054, medians of
+five repeats in seconds:
+
+| Backend | Workload | Before | After | Spread before / after |
+|---|---|---|---|---|
+| interpreter | `scalar_loop_300000000` | 2.283 | 2.255 | 0.349 / 0.151 |
+| interpreter | `coremark_algorithms_1000` | 1.921 | 1.807 | 0.092 / 0.274 |
+| jit | `scalar_loop_300000000` | 0.02714 | 0.02601 | 0.00028 / 0.00022 |
+| jit | `coremark_algorithms_1000` | 0.08351 | 0.08063 | 0.0016 / 0.0018 |
+
+No row is slower. The hot paths that this card touches are the permission
+test of a TLB hit (`mmu::allows`, one more `and` without a branch) and one
+test of PSTATE.PAN in the need of a data access.
+
+### What this card does not do
+
+- No machine of vmlab asks for `vmlab-v8.5` (Q1, card Y9).
+- N2, N9 and N13 (LOR, DIT, SSBS) are card Y3. At the merge with Y3 every
+  ordered access takes the rule of LSE2 (`require_ordered_alignment` in
+  `lift/loadstore.rs`): `LDAR`, `STLR`, `LDAPR`, `LDAPUR`, `STLUR`, `LDLAR`
+  and `STLLR`. Both cards keep their own way of naming a feature of a model
+  (`Extensions` here, `IdField` in Y3), and a register row has both.
+- LSE2 also names 16-byte single-copy atomicity of `LDP` and `STP` inside 16
+  bytes. A single vCPU cannot show it, and the lockstep runs one; more than
+  one vCPU depends on how `Memory` moves 16 bytes, which this card did not
+  change.
+- The `mmu` group runs the 4K granule against `max` (the granules of
+  `vmlab-v8.0`), so the range `TLBI` scales by the 16K and 64K granules only
+  against `neoverse-n1` (4K and 64K) and in `mmu::range_of`; the 16K granule
+  is card Y7 (K4).
+
+### Sources read for this card
+
+- The design of this card, this crate, its probe files and QEMU as a running
+  program only (its answers to `MRS` and `MSR`, its instruction records and
+  its exceptions). The layout of PSTATE, SPSR_EL1, SCTLR_EL1, TCR_EL1, the ID
+  registers, the `TLBI` range operand and the encodings of the system
+  instructions as general knowledge of the public register formats;
+  everything the core does at an exception, a return or a fault was settled
+  against the two leaders. No QEMU source, no Arm ASL, XML or pseudocode, no
+  Unicorn (X1 to X3).
+
+The logs of the four lockstep runs are on helios under
+`/home/vmlab/src/stc/b1327/kept/`.
+
 ## Card Y8, #1328 (2026-11-29): half precision and the remaining AdvSIMD and crypto sets
 
 Scope: L4 to L8 of `hv/docs/plans/phase-aarch64-v8x/DESIGN.md`, the sets

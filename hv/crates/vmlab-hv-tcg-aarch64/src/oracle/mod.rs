@@ -187,7 +187,10 @@ pub struct Compared {
 pub fn compared() -> Vec<Compared> {
     let mut list = Vec::new();
     for (at, row) in sysreg::ROWS.iter().enumerate() {
+        // A row of only some models (DISR_EL1) is no register of every
+        // leader's plugin API.
         let stored = row.kind == sysreg::Kind::Stored
+            && row.needs == sysreg::Extensions::NONE
             && row.el1 == sysreg::Rw::Rw
             && row.mask != 0
             && !row.name.starts_with("DBGDTR");
