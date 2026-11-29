@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# The SD card images of S1 of the firmware stage (phase raspi, card RC3):
-# Raspberry Pi OS Lite 64-bit and Ubuntu Server for Pi, as published,
-# pinned by URL and sha256, unpacked to raw images. Nothing here is
-# committed: the files go to the directory given, which is a cache.
+# The SD card images of S1 of the firmware stage (phase raspi, card RC3)
+# and of RO4 (card RC9): Raspberry Pi OS Lite 64-bit, Raspberry Pi OS with
+# desktop 64-bit and Ubuntu Server for Pi, as published, pinned by URL and
+# sha256, unpacked to raw images. Nothing here is committed: the files go to
+# the directory given, which is a cache. The download is removed once it is
+# unpacked: the sum it had is kept beside the image, and the raw images
+# alone are some 14 GiB.
 #
 # Usage: scripts/raspi-images.sh <directory>
-# Prints the directory, which holds raspios.img and ubuntu.img.
+# Prints the directory, which holds raspios.img, raspios-desktop.img and
+# ubuntu.img.
 set -euo pipefail
 
 dir=${1:?give a directory}
@@ -28,11 +32,15 @@ fetch() {
 	xz -dc "$dir/$name.img.xz" > "$dir/$name.img.part"
 	mv -- "$dir/$name.img.part" "$dir/$name.img"
 	echo "$sum" > "$dir/$name.sha256"
+	rm -f -- "$dir/$name.img.xz"
 }
 
 fetch raspios \
 	https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-10-06/2026-10-06-raspios-trixie-arm64-lite.img.xz \
 	483db18a48da399b5b7022ffae9a07bc6d99daab30e593aedac09b69ff422843
+fetch raspios-desktop \
+	https://downloads.raspberrypi.com/raspios_arm64/images/raspios_arm64-2026-10-06/2026-10-06-raspios-trixie-arm64.img.xz \
+	976766570bee2aaf3047dd78649cfe82abb8fe9687b7f15030cd533ba4e9f7a9
 fetch ubuntu \
 	https://cdimage.ubuntu.com/releases/26.04.1/release/ubuntu-26.04.1-preinstalled-server-arm64+raspi.img.xz \
 	d59ef9c6e85b906995501f166d00726ab80b59be7b65cdeac0fa31b996053e13
