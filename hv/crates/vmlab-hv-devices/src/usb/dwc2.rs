@@ -47,7 +47,6 @@ const GINTSTS: usize = 0x014;
 const GINTMSK: usize = 0x018;
 const GNPTXSTS: usize = 0x02c;
 const GSNPSID: usize = 0x040;
-const GHWCFG1: usize = 0x044;
 const GHWCFG4: usize = 0x050;
 const HPTXFSIZ: usize = 0x100;
 const HFNUM: usize = 0x408;
@@ -321,10 +320,6 @@ impl Dwc2 {
         self.irq.set_level(enabled && pending);
     }
 
-    fn physical(&self, bus: u32) -> GuestAddress {
-        GuestAddress(u64::from(bus & self.bus_mask))
-    }
-
     fn halt(&mut self, n: usize, why: u32) {
         let channel = &mut self.channels[n];
         channel.hcchar &= !(CHEN | CHDIS);
@@ -352,6 +347,7 @@ impl Dwc2 {
             // leaves the channel enabled instead).
             return self.halt(n, XACTERR);
         };
+        let dma = GuestAddress(u64::from(channel.hcdma & self.bus_mask));
         let endpoint = channel.endpoint();
         let mps = channel.max_packet().max(1);
         let capacity = channel.size().min(channel.packets() as usize * mps);
@@ -366,7 +362,7 @@ impl Dwc2 {
                 && !bytes.is_empty()
                 && self
                     .mem
-                    .write_slice(&bytes[..bytes.len().min(capacity)], self.physical(channel.hcdma))
+                    .write_slice(&bytes[..bytes.len().min(capacity)], dma)
                     .is_err()
             {
                 return self.halt(n, AHBERR);
@@ -374,7 +370,7 @@ impl Dwc2 {
             answer
         } else {
             let mut data = vec![0u8; channel.size()];
-            if !data.is_empty() && self.mem.read_slice(&mut data, self.physical(channel.hcdma)).is_err() {
+            if !data.is_empty() && self.mem.read_slice(&mut data, dma).is_err() {
                 return self.halt(n, AHBERR);
             }
             if endpoint == 0 && channel.pid() == PID_SETUP {
@@ -472,7 +468,7 @@ impl Dwc2 {
             }
             GOTGCTL => self.regs[0] | 0x000d_0000,
             0x01c | 0x020 => 0,
-            0x800..0x1000 => 0,
+            0x800..PCGCCTL | 0xe04..0x1000 => 0,
             _ if offset < 0x1000 => self.regs[offset / 4],
             _ => 0,
         }
@@ -488,7 +484,6 @@ impl Dwc2 {
             }
             GINTSTS => self.gintsts &= !(value & !GINTSTS_READ_ONLY),
             GNPTXSTS | GSNPSID..=GHWCFG4 | 0x104..=0x13c | HFNUM | HPTXSTS | HAINT => {}
-            GHWCFG1 => {}
             HAINTMSK => self.regs[HAINTMSK / 4] = value & 0xffff,
             HPRT0 => self.write_port(value),
             HC_BASE..HC_END => {
@@ -509,8 +504,7 @@ impl Dwc2 {
                     _ => {}
                 }
             }
-            0x01c | 0x020 | 0x800..0x1000 => {}
-            PCGCCTL => self.regs[PCGCCTL / 4] = value,
+            0x01c | 0x020 | 0x800..PCGCCTL | 0xe04..0x1000 => {}
             _ if offset < 0x1000 => self.regs[offset / 4] = value,
             _ => {}
         }
