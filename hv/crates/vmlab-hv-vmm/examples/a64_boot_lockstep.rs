@@ -110,6 +110,12 @@
 //! follows on `QEMU_CORTEX_A53`. `--counter-hz` gives the counter of the
 //! leader, 62.5 MHz by default.
 //!
+//! `--raspi-sd <raw image>` (card RC11) puts an SD card in the leader, which
+//! boots its root from it (`snapshot=on`: QEMU never writes the image). Our
+//! machine has no disk: what SDHOST and the DMA engine of the leader
+//! answer is a device read, and what they write into RAM is adopted, as
+//! with `--disk`.
+//!
 //! QEMU is the test oracle only (S6). Nothing here is a product path.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -370,6 +376,7 @@ fn arguments() -> Result<Arguments, Error> {
         gicv3: false,
     };
     let (mut raspi_kernel, mut raspi_dtb, mut append) = (None, None, String::new());
+    let mut raspi_sd = None;
     let mut raspi_board = String::from("pi4b");
     let mut keys_given = false;
     let mut until_given = false;
@@ -390,6 +397,7 @@ fn arguments() -> Result<Arguments, Error> {
             "--disk" => parsed.disk = Some(value.into()),
             "--raspi-kernel" => raspi_kernel = Some(PathBuf::from(value)),
             "--raspi-dtb" => raspi_dtb = Some(PathBuf::from(value)),
+            "--raspi-sd" => raspi_sd = Some(PathBuf::from(value)),
             "--append" => append = value,
             "--raspi-board" => raspi_board = value,
             "--counter-hz" => parsed.counter_hz = value.parse()?,
@@ -430,6 +438,7 @@ fn arguments() -> Result<Arguments, Error> {
             dtb: raspi_dtb.ok_or("--raspi-kernel needs --raspi-dtb")?,
             append,
             board: leader.into(),
+            sd: raspi_sd,
         });
         parsed.raspi_board = board;
         parsed.ram_mib = ram_mib;

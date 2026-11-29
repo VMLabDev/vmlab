@@ -389,6 +389,23 @@ raspi3b-lockstep dir='target/raspi-s1' resync='0' counter='62500000': tcg-a64-pl
 	for cpu in 1 2 3; do fdtput -r "$work/one-cpu.dtb" "/cpus/cpu@$cpu"; done
 	cargo run --release -p vmlab-hv-vmm --example a64_boot_lockstep -- --plugin "$PWD/target/tcg/a64lock.so" --dir "$work" --raspi-board pi3b --counter-hz "{{counter}}" --raspi-kernel "$inputs/Image" --raspi-dtb "$work/one-cpu.dtb" --append "console=ttyAMA0,115200 earlycon=pl011,mmio32,0x3f201000 ignore_loglevel" --resync "{{resync}}"
 
+# Run RO2 of raspi RC11: the boot lockstep of Raspberry Pi OS Lite's kernel on our Pi 3B against QEMU's raspi3b at EL1 with the image as its SD card, with one CPU in the tree, from the kernel entry to the mount of the root from SDHOST; dir caches the inputs, resync is how many CPU differences the run goes past
+[group('test')]
+raspi3b-sd-lockstep dir='target/raspi-sd' resync='0' counter='62500000': tcg-a64-plugin-build
+	#!/usr/bin/env bash
+	set -euo pipefail
+	inputs=$(realpath "$(scripts/raspi-sd-inputs.sh "{{dir}}")")
+	[ -n "$inputs" ] && [ -d "$inputs" ] || exit 1
+	work=$(mktemp -d "${TMPDIR:-/tmp}/raspi3b-sd-lockstep.XXXXXX")
+	[ -n "$work" ] && [ -d "$work" ] || exit 1
+	trap '[ -n "$work" ] && [ -d "$work" ] && rm -rf -- "$work"' EXIT
+	# One CPU in the tree, and no Bluetooth on the PL011, as for S1.
+	cp -- "$inputs/bcm2710-rpi-3-b.dtb" "$work/one-cpu.dtb"
+	for cpu in 1 2 3; do fdtput -r "$work/one-cpu.dtb" "/cpus/cpu@$cpu"; done
+	fdtput -t s "$work/one-cpu.dtb" /soc/serial@7e201000/bluetooth status disabled
+	root=$(tr ' ' '\n' < "$inputs/cmdline.txt" | grep '^root=')
+	cargo run --release -p vmlab-hv-vmm --example a64_boot_lockstep -- --plugin "$PWD/target/tcg/a64lock.so" --dir "$work" --raspi-board pi3b --counter-hz "{{counter}}" --raspi-kernel "$inputs/Image" --raspi-dtb "$work/one-cpu.dtb" --raspi-sd "$(ls "$inputs"/*-lite.img)" --append "console=ttyAMA1,115200 earlycon=pl011,mmio32,0x3f201000 $root rootfstype=ext4 rootwait ignore_loglevel" --until "EXT4-fs (mmcblk0p2): mounted filesystem" --resync "{{resync}}"
+
 # Record the two interrupt controllers of QEMU's raspi3b through qtest (raspi RO1, card RC10) into docs/hwref/raspi3b-intc-oracle.json, which the bcm2836 replay test reads
 [group('test')]
 raspi3b-oracle:
