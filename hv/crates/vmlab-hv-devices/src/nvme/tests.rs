@@ -651,7 +651,8 @@ fn a_prp_list_that_links_to_itself_is_refused() {
     d.rig.put(page, &(DATA + 0x1000).to_le_bytes());
     d.rig.put(page + 8, &(DATA + 0x2001).to_le_bytes());
     assert_eq!(
-        d.command(1, 0x02, 1, [0, 0, 23, 0], DATA, page + 4096 - 8).1,
+        d.command(1, 0x02, 1, [0, 0, 23, 0], DATA, page + 4096 - 8)
+            .1,
         status::INVALID_PRP_OFFSET
     );
     // The controller still answers.
