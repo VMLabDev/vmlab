@@ -22,8 +22,8 @@
 //! 2. The root is the SD card's second partition, and the first boot grew it.
 //! 3. The login prompt is on the serial console; the framebuffer is read
 //!    back through `tesseract` where the host has it.
-//! 6. `/proc/cpuinfo` names the board and its revision; what `vcgencmd
-//!    get_throttled` answers is printed.
+//! 6. `/proc/cpuinfo` names the board and its revision, and `vcgencmd
+//!    get_throttled` answers `throttled=0x0` where the image has it.
 //! 8. A file copy runs while an online snapshot is saved; the copy ends,
 //!    the snapshot is loaded, the copy ends again, with the right sum.
 //! 9. The agent answers and runs commands.
@@ -629,12 +629,21 @@ fn acceptance(image: &Image, board: &Board) {
         &mut agent,
         "command -v vcgencmd >/dev/null || { echo no vcgencmd; exit 127; }; vcgencmd get_throttled",
     );
+    let answer = String::from_utf8_lossy(&throttled.stdout);
     eprintln!(
         "RO7 6 {tag}: model {model:?}, revision {revision}, vcgencmd get_throttled: exit {} {} {}",
         throttled.exit_code,
-        String::from_utf8_lossy(&throttled.stdout).trim(),
+        answer.trim(),
         String::from_utf8_lossy(&throttled.stderr).trim()
     );
+    // Ubuntu Server has no `vcgencmd` of its own.
+    if throttled.exit_code != 127 {
+        assert_eq!(
+            (throttled.exit_code, answer.trim()),
+            (0, "throttled=0x0"),
+            "RO7 6: vcgencmd get_throttled"
+        );
+    }
     // RO7 2.
     let root = ok(&mut agent, "findmnt -n -o SOURCE /");
     assert_eq!(root.trim(), "/dev/mmcblk0p2", "RO7 2: the root on the SD card");
