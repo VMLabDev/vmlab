@@ -385,13 +385,18 @@ impl VcpuBackend for Rv64Vcpu {
         self.paused_at = instructions;
         let jit = self.cpu.jit_counts();
         log::info!(
-            "vcpu {}: paused after {} instructions, {} translated blocks, {} compiled, {} runs of compiled code, {} replay checks",
+            "vcpu {}: paused after {} instructions, {} translated blocks, {} compiled, {} runs of compiled code, {} replay checks; pc {:#x} in {:?}{}, mstatus {:#x}, ra {:#x}",
             self.id,
             instructions,
             self.cpu.translations,
             jit.compiled,
             jit.runs,
-            jit.checked
+            jit.checked,
+            self.cpu.state.pc,
+            self.cpu.state.privilege,
+            if self.cpu.waiting { " (wfi)" } else { "" },
+            self.cpu.state.mstatus,
+            self.cpu.state.x[1]
         );
     }
 
