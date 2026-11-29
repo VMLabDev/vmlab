@@ -26,6 +26,7 @@
 //! | 8 MiB | The Mach-O, from its lowest segment to the end of its highest |
 //! | after it, 16K-aligned | The boot arguments, in a 16K page |
 //! | after that | Free: `top_of_kernel_data`, where m1n1's heap starts |
+//! | the top 3 MiB | The framebuffer of the video record, outside `mem_size` |
 //!
 //! Sources read: W2, m1n1 v1.9.9 (MIT): what it reads of the boot
 //! arguments, of the ADT and of the serial port on its way to the proxy
@@ -86,6 +87,18 @@ pub const COUNTER_FREQUENCY: u64 = 24_000_000;
 
 /// A page of the M1: the boot stage aligns what it places to it.
 const PAGE: u64 = 0x4000;
+
+/// The framebuffer that the boot stage hands over in the video record of
+/// the boot arguments (B4; N23 gives it a scan-out). m1n1 v1.9.9 draws its
+/// logo and its console into it whatever the board, and faults with none
+/// (finding of card Z1, U1). Its size is vmlab-hv's own: 1024 by 768 at 32
+/// bits, at the top of RAM, outside `mem_size`, as a real machine keeps
+/// its framebuffer out of the memory it hands on.
+pub const FB_WIDTH: u64 = 1024;
+pub const FB_HEIGHT: u64 = 768;
+pub const FB_DEPTH: u64 = 32;
+pub const FB_STRIDE: u64 = FB_WIDTH * 4;
+const FB_SIZE: u64 = (FB_STRIDE * FB_HEIGHT).next_multiple_of(PAGE);
 
 /// The largest Mach-O file that the boot stage reads: m1n1 and its
 /// payloads.
@@ -310,7 +323,10 @@ pub fn boot_stage(file: &[u8], adt: &Node, ram: u64, cmdline: &str) -> Result<Bo
     let image = macho::parse(file)?;
     let base = image.base();
     let span = image.end() - base;
-    let ram_end = map::RAM + ram;
+    let framebuffer = (map::RAM + ram)
+        .checked_sub(FB_SIZE)
+        .ok_or("RAM has no room for the framebuffer")?;
+    let ram_end = framebuffer;
     let boot_args_at = (map::IMAGE + span).next_multiple_of(PAGE);
     let top = (boot_args_at + boot_args::SIZE as u64).next_multiple_of(PAGE);
     if top > ram_end {
@@ -327,9 +343,16 @@ pub fn boot_stage(file: &[u8], adt: &Node, ram: u64, cmdline: &str) -> Result<Bo
     let args = BootArgs {
         virt_base,
         phys_base: map::RAM,
-        mem_size: ram,
+        mem_size: framebuffer - map::RAM,
         top_of_kernel_data: top,
-        video: Default::default(),
+        video: boot_args::Video {
+            base: framebuffer,
+            display: 0,
+            stride: FB_STRIDE,
+            width: FB_WIDTH,
+            height: FB_HEIGHT,
+            depth: FB_DEPTH,
+        },
         machine_type: 0,
         devtree: (map::ADT - map::RAM).wrapping_add(virt_base),
         devtree_size: adt.len() as u32,

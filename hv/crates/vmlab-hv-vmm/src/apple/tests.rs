@@ -203,7 +203,11 @@ fn the_boot_stage_puts_the_adt_below_the_image_and_the_boot_arguments_above_it()
     assert_eq!(stage.boot_args, map::IMAGE + 0x10000);
     let args = &stage.args;
     assert_eq!(args.phys_base, map::RAM);
-    assert_eq!(args.mem_size, ram);
+    // The framebuffer at the top of RAM, outside what m1n1 may use.
+    assert_eq!(args.video.base, map::RAM + ram - 0x30_0000);
+    assert_eq!((args.video.width, args.video.height), (1024, 768));
+    assert_eq!(args.video.stride, 4096);
+    assert_eq!(args.mem_size, ram - 0x30_0000);
     assert_eq!(args.mem_size_actual, ram);
     assert_eq!(args.top_of_kernel_data, stage.boot_args + 0x4000);
     // m1n1 finds the ADT at devtree - virt_base + phys_base, and the

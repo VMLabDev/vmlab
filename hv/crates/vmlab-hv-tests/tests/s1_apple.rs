@@ -141,7 +141,7 @@ impl Running {
             Command::new(hv_binary())
                 .env(
                     "RUST_LOG",
-                    std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()),
+                    std::env::var("RUST_LOG").unwrap_or_else(|_| "warn,vmlab_hv_vmm::apple=info".into()),
                 )
                 .arg("--machine")
                 .arg(&machine)
