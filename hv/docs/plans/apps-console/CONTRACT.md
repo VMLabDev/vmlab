@@ -38,6 +38,18 @@ In the machine description of vmlab-hv the device is the member
 slot table and the two buffers of one 3840x2160 window. `slots` is 1 to 32.
 The machine is q35 and has a display. KVM maps BAR2 in memory slot 130, so it
 coexists with the monitor (slot 129) and GPU blob mappings (from 131).
+vmlab-hv takes it beside any display, a virgl or Venus one included, which
+the monitor device does not.
+
+vmlab puts the device on a machine with `window_device = true` on the vm
+block (AC4). It asks vmlab-hv for 32 slots, and for `window_device_memory`
+bytes (default 256 MiB), in the PCI slot after every other device.
+
+**The guest needs Secure Boot off** (D9 of the design). Its driver is the Red
+Hat IVSHMEM driver of `guest/vdisplay-windows`, which does not load under
+Secure Boot, and no signed driver is made. vmlab refuses the device where
+`secure_boot` resolves to `true` and, at a start, where the machine's UEFI
+variable store was booted with Secure Boot on; it never replaces the store.
 
 All integers are little-endian. "Release" and "acquire" are those of the C11
 memory model. A field that this contract does not name is 0 and reserved.

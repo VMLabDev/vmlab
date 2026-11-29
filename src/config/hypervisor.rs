@@ -359,6 +359,11 @@ fn vm_refusals(
         }
         return why;
     }
+    // Without the resolved hardware, the vm block's own setting still says
+    // whether it boots with Secure Boot.
+    if hardware.is_none() && vm.window_device && vm.secure_boot == Some(true) {
+        why.push(window_device_secure_boot(name));
+    }
     why.extend(vm_hardware_refusals(
         name,
         hardware,
@@ -605,6 +610,12 @@ fn virt_hardware_refusals(name: &str, h: &ResolvedVm, why: &mut Vec<String>) {
     if h.apple_smc {
         refuse("an Apple SMC", "remove `apple_smc`");
     }
+    if h.window_device.is_some() {
+        refuse(
+            "the window device of the apps console",
+            "remove `window_device`; it is for Windows guests on q35",
+        );
+    }
 }
 
 /// The resolved launch's hardware refusals, including attachments not carried
@@ -671,6 +682,18 @@ fn vm_hardware_refusals(
     why
 }
 
+/// The refusal of a window device on a VM that boots with Secure Boot on
+/// (apps console D9): the guest's IVSHMEM driver loads with Secure Boot off
+/// only, and vmlab ships no signed driver.
+fn window_device_secure_boot(name: &str) -> String {
+    format!(
+        "vm \"{name}\": window_device = true needs Secure Boot off — the guest's IVSHMEM driver \
+         does not load under Secure Boot — and this VM boots with secure_boot = true (from the \
+         vm block, its template or its profile); set secure_boot = false on the vm block, or \
+         drop `window_device`"
+    )
+}
+
 /// The macos profile's QEMU CPU string: vmlab-hv's `Skylake-Client-v4` is
 /// this model with these edits, pinned from a capture (HV macOS phase).
 pub const MACOS_CPU_MODEL: &str =
@@ -702,6 +725,17 @@ fn hardware_refusals(
         ));
     }
     let pc = legacy_pc(&h.machine);
+    if h.window_device.is_some() {
+        if pc {
+            why.push(format!(
+                "vm \"{name}\": window_device = true needs vmlab-hv's q35 machine, and this VM \
+                 runs on pc; use a Windows profile on q35, or drop `window_device`"
+            ));
+        }
+        if h.secure_boot {
+            why.push(window_device_secure_boot(name));
+        }
+    }
     if pc {
         if h.usb {
             why.push(format!(
@@ -810,6 +844,13 @@ pub fn qemu_refusals(vm: &Vm) -> Vec<String> {
     let mut why = Vec::new();
     if vm.gpu.as_ref().is_some_and(|gpu| gpu.virtual_display) {
         why.push(format!("vm \"{name}\": gpu virtual_display needs hypervisor = \"vmlab\"; QEMU does not support the shared-memory virtual monitor"));
+    }
+    if vm.window_device {
+        why.push(format!(
+            "vm \"{name}\": window_device = true needs hypervisor = \"vmlab\" — QEMU has no \
+             window device of the apps console (PRD §22); set hypervisor = \"vmlab\", or drop \
+             `window_device`"
+        ));
     }
     // vmlab gives QEMU no audio device (hv-audio D7): audio is vmlab-hv's.
     for (key, on) in [("audio", vm.audio), ("microphone", vm.microphone)] {

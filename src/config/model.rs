@@ -528,6 +528,13 @@ pub struct Vm {
     /// The host's default microphone as that card's capture stream (§11);
     /// default off, and only with `audio`. vmlab-hv only.
     pub microphone: bool,
+    /// The window device of the apps console (version 2 of the VMLABDSP
+    /// layout); declared per VM, default off, inherited from nothing.
+    /// vmlab-hv only, Windows only, with Secure Boot off.
+    pub window_device: bool,
+    /// The window device's shared memory in bytes; None = vmlab-hv's
+    /// default. Only with `window_device`.
+    pub window_device_memory: Option<u64>,
     pub secure_boot: Option<bool>,
     /// The key store secure boot starts from (§5.2); None = inherit
     /// template→profile, and with no layer naming one, Microsoft's.
