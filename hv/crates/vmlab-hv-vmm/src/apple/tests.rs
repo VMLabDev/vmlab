@@ -25,7 +25,12 @@ fn macho(code: &[u8]) -> Vec<u8> {
     commands.extend([0u8; 8]);
     for (name, at, vmsize, filesize) in [
         (*b"_HDR\0\0\0\0\0\0\0\0\0\0\0\0", 0u64, 0x4000u64, 0x4000u64),
-        (*b"TEXT\0\0\0\0\0\0\0\0\0\0\0\0", 0x4000, 0x4000, code.len() as u64),
+        (
+            *b"TEXT\0\0\0\0\0\0\0\0\0\0\0\0",
+            0x4000,
+            0x4000,
+            code.len() as u64,
+        ),
         (*b"DATA\0\0\0\0\0\0\0\0\0\0\0\0", 0x8000, 0x8000, 0x10),
     ] {
         commands.extend(0x19u32.to_le_bytes());
@@ -37,7 +42,16 @@ fn macho(code: &[u8]) -> Vec<u8> {
         commands.extend([0u8; 16]);
     }
     let mut file = Vec::new();
-    for word in [0xfeed_facfu32, 0x0100_000c, 2, 0xc, 4, commands.len() as u32, 4, 0] {
+    for word in [
+        0xfeed_facfu32,
+        0x0100_000c,
+        2,
+        0xc,
+        4,
+        commands.len() as u32,
+        4,
+        0,
+    ] {
         file.extend(word.to_le_bytes());
     }
     file.extend(commands);
@@ -117,8 +131,14 @@ fn resolve(tree: &Node, path: &str) -> (u64, u64) {
             .collect()
     };
     let arm_io = tree.at("/arm-io").unwrap();
-    assert_eq!(arm_io.property("#address-cells"), Some(&2u32.to_le_bytes()[..]));
-    assert_eq!(arm_io.property("#size-cells"), Some(&2u32.to_le_bytes()[..]));
+    assert_eq!(
+        arm_io.property("#address-cells"),
+        Some(&2u32.to_le_bytes()[..])
+    );
+    assert_eq!(
+        arm_io.property("#size-cells"),
+        Some(&2u32.to_le_bytes()[..])
+    );
     let reg = words(tree.at(path).unwrap().property("reg").unwrap());
     let (address, size) = (reg[0] | reg[1] << 32, reg[2] | reg[3] << 32);
     let ranges = words(arm_io.property("ranges").unwrap());
@@ -159,7 +179,10 @@ fn the_adt_of_card_z1_has_what_m1n1_reads_on_its_way_to_the_proxy() {
     assert_eq!(string("/", "target-type"), "J274");
     assert_eq!(word("/chosen", "chip-id"), 0x8103);
     assert_eq!(string("/chosen", "firmware-version"), FIRMWARE_VERSION);
-    assert_eq!(string("/chosen", "system-firmware-version"), FIRMWARE_VERSION);
+    assert_eq!(
+        string("/chosen", "system-firmware-version"),
+        FIRMWARE_VERSION
+    );
     assert_eq!(string("/cpus/cpu0", "state"), "running");
     assert_eq!(word("/cpus/cpu0", "cpu-id"), 0);
     assert_eq!(resolve(&back, "/arm-io/uart0"), (map::UART0, uart::SIZE));

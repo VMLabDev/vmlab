@@ -65,13 +65,23 @@ impl Image {
 fn u32_at(file: &[u8], at: usize) -> Result<u32, String> {
     file.get(at..at + 4)
         .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-        .ok_or_else(|| format!("the Mach-O ends at {:#x}, inside a field at {at:#x}", file.len()))
+        .ok_or_else(|| {
+            format!(
+                "the Mach-O ends at {:#x}, inside a field at {at:#x}",
+                file.len()
+            )
+        })
 }
 
 fn u64_at(file: &[u8], at: usize) -> Result<u64, String> {
     file.get(at..at + 8)
         .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
-        .ok_or_else(|| format!("the Mach-O ends at {:#x}, inside a field at {at:#x}", file.len()))
+        .ok_or_else(|| {
+            format!(
+                "the Mach-O ends at {:#x}, inside a field at {at:#x}",
+                file.len()
+            )
+        })
 }
 
 /// Parse a Mach-O file for arm64.
@@ -81,7 +91,9 @@ pub fn parse(file: &[u8]) -> Result<Image, String> {
     }
     let cputype = u32_at(file, 4)?;
     if cputype != CPU_TYPE_ARM64 {
-        return Err(format!("the Mach-O is for CPU type {cputype:#x}, not arm64"));
+        return Err(format!(
+            "the Mach-O is for CPU type {cputype:#x}, not arm64"
+        ));
     }
     let ncmds = u32_at(file, 16)? as usize;
     let sizeofcmds = u32_at(file, 20)? as usize;
@@ -96,7 +108,9 @@ pub fn parse(file: &[u8]) -> Result<Image, String> {
         let cmd = u32_at(file, at)?;
         let cmdsize = u32_at(file, at + 4)? as usize;
         if cmdsize < 8 || at + cmdsize > commands_end {
-            return Err(format!("the Mach-O load command at {at:#x} has the size {cmdsize:#x}"));
+            return Err(format!(
+                "the Mach-O load command at {at:#x} has the size {cmdsize:#x}"
+            ));
         }
         match cmd {
             LC_SEGMENT_64 => {
@@ -118,7 +132,9 @@ pub fn parse(file: &[u8]) -> Result<Image, String> {
                 if vmsize > MAX_SPAN || vmaddr.checked_add(vmsize).is_none() {
                     return Err(format!("segment {name}: the size {vmsize:#x} is too large"));
                 }
-                let start = usize::try_from(fileoff).unwrap_or(usize::MAX).min(file.len());
+                let start = usize::try_from(fileoff)
+                    .unwrap_or(usize::MAX)
+                    .min(file.len());
                 let end = usize::try_from(fileoff.saturating_add(filesize))
                     .unwrap_or(usize::MAX)
                     .min(file.len());
@@ -138,7 +154,9 @@ pub fn parse(file: &[u8]) -> Result<Image, String> {
             LC_UNIXTHREAD => {
                 let flavor = u32_at(file, at + 8)?;
                 if flavor != ARM_THREAD_STATE64 {
-                    return Err(format!("the thread command has the flavor {flavor}, not arm64"));
+                    return Err(format!(
+                        "the thread command has the flavor {flavor}, not arm64"
+                    ));
                 }
                 if cmdsize < 16 + PC_OFFSET + 8 {
                     return Err("the thread command is too short for a pc".into());
@@ -172,7 +190,9 @@ pub fn parse(file: &[u8]) -> Result<Image, String> {
         .iter()
         .any(|s| (s.vmaddr..s.vmaddr + s.bytes.len() as u64).contains(&entry))
     {
-        return Err(format!("the entry point {entry:#x} is in no loaded segment"));
+        return Err(format!(
+            "the entry point {entry:#x} is in no loaded segment"
+        ));
     }
     Ok(image)
 }

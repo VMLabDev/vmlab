@@ -95,7 +95,16 @@ fn stage_macho() -> Vec<u8> {
     }
     commands.extend([0u8; 16]);
     let mut file = Vec::new();
-    for word in [0xfeed_facfu32, 0x0100_000c, 2, 0xc, 2, commands.len() as u32, 4, 0] {
+    for word in [
+        0xfeed_facfu32,
+        0x0100_000c,
+        2,
+        0xc,
+        2,
+        commands.len() as u32,
+        4,
+        0,
+    ] {
         file.extend(word.to_le_bytes());
     }
     file.extend(commands);
@@ -224,7 +233,9 @@ fn the_boot_stage_hands_a_mach_o_its_boot_arguments_and_adt_and_the_serial_port_
     // The client comes after the program printed: what reaches it is the
     // echo alone.
     let mut serial = UnixStream::connect(&console).unwrap();
-    serial.write_all(b"echo through the Samsung UART\n").unwrap();
+    serial
+        .write_all(b"echo through the Samsung UART\n")
+        .unwrap();
     let mut echoed = Vec::new();
     let mut byte = [0u8; 1];
     while !echoed.ends_with(b"\n") {

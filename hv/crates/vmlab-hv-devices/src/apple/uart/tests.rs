@@ -44,7 +44,10 @@ fn a_byte_written_to_utxh_leaves_at_once_and_the_transmitter_stays_empty() {
     }
     assert_eq!(&*sink.0.lock(), b"m1n1\r\n");
     let status = read(&mut uart, UTRSTAT);
-    assert_eq!(status & (UTRSTAT_TXBE | UTRSTAT_TXE), UTRSTAT_TXBE | UTRSTAT_TXE);
+    assert_eq!(
+        status & (UTRSTAT_TXBE | UTRSTAT_TXE),
+        UTRSTAT_TXBE | UTRSTAT_TXE
+    );
     assert_eq!(read(&mut uart, UFSTAT) & 0xf0, 0, "the transmit count is 0");
 }
 
@@ -79,12 +82,7 @@ fn the_fifo_reset_bit_empties_the_receive_fifo_and_reads_back_clear() {
 #[test]
 fn line_settings_are_stored_and_a_reset_clears_them() {
     let (mut uart, sink) = uart();
-    for (offset, value) in [
-        (ULCON, 0x3),
-        (UCON, 0x3205),
-        (UBRDIV, 12),
-        (UFRACVAL, 0xf),
-    ] {
+    for (offset, value) in [(ULCON, 0x3), (UCON, 0x3205), (UBRDIV, 12), (UFRACVAL, 0xf)] {
         write(&mut uart, offset, value);
         assert_eq!(read(&mut uart, offset), value, "offset {offset:#x}");
     }

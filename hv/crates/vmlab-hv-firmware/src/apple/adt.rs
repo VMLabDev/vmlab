@@ -53,7 +53,9 @@ impl Node {
 
     /// The child of that name.
     pub fn child(&self, name: &str) -> Option<&Node> {
-        self.children.iter().find(|child| child.name() == Some(name))
+        self.children
+            .iter()
+            .find(|child| child.name() == Some(name))
     }
 
     /// The node at a path of names from this one, `/` between them.
