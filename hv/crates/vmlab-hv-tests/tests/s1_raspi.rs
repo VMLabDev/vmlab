@@ -436,6 +436,14 @@ fn raspberry_pi_os_lite_gets_a_lease_and_moves_100_mib_each_way_through_the_gene
         std::thread::sleep(Duration::from_millis(25));
     };
     let mut shell = std::os::unix::net::UnixStream::connect(&console).expect("the console");
+    // The PL011 takes what is typed at the speed of a person better than a
+    // whole line at once: a few bytes at a time.
+    let type_line = |shell: &mut std::os::unix::net::UnixStream, line: &str| {
+        for chunk in line.as_bytes().chunks(4) {
+            shell.write_all(chunk).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
     let alive = |child: &mut Machine| {
         if child.0.try_wait().unwrap().is_some() {
             panic!("the machine ended\n{}", diagnostics());
@@ -457,7 +465,7 @@ fn raspberry_pi_os_lite_gets_a_lease_and_moves_100_mib_each_way_through_the_gene
             if let Some(line) = every
                 && typed.elapsed() > Duration::from_secs(5)
             {
-                shell.write_all(line.as_bytes()).unwrap();
+                type_line(shell, line);
                 typed = Instant::now();
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -491,17 +499,15 @@ fn raspberry_pi_os_lite_gets_a_lease_and_moves_100_mib_each_way_through_the_gene
     eprintln!("the lease after {:.1} s", leased.as_secs_f64());
 
     // Up: 100 MiB of the guest's randomness to the sink.
-    shell
-        .write_all(
-            format!(
+    type_line(
+        &mut shell,
+        &format!(
                 "head -c {TRANSFER} /dev/urandom > /dev/shm/up; \
                  echo UPSUM=$(sha256sum /dev/shm/up | cut -c1-64); \
                  cat /dev/shm/up > /dev/tcp/10.42.0.1/{}; echo UP-$((2+2))DONE\r",
                 vmlab_hv_tests::tcp_peer::SINK_PORT
-            )
-            .as_bytes(),
-        )
-        .unwrap();
+        ),
+    );
     // The transfer starts when the guest has its sum.
     let up_start = loop {
         if tagged_sha256(&serial_text(&serial_log), "UPSUM=").is_some() {
@@ -527,16 +533,14 @@ fn raspberry_pi_os_lite_gets_a_lease_and_moves_100_mib_each_way_through_the_gene
 
     // Down: the peer's source stream to the guest.
     let down_start = Instant::now();
-    shell
-        .write_all(
-            format!(
+    type_line(
+        &mut shell,
+        &format!(
                 "echo DOWNSUM=$(cat < /dev/tcp/10.42.0.1/{} | sha256sum | cut -c1-64); \
                  echo DOWN-$((2+3))DONE\r",
                 vmlab_hv_tests::tcp_peer::SOURCE_PORT
-            )
-            .as_bytes(),
-        )
-        .unwrap();
+        ),
+    );
     let down_end = wait_for(&mut shell, &mut child, "DOWN-5DONE", None);
     let down_sum =
         tagged_sha256(&serial_text(&serial_log), "DOWNSUM=").expect("the guest's sum");
@@ -553,12 +557,11 @@ fn raspberry_pi_os_lite_gets_a_lease_and_moves_100_mib_each_way_through_the_gene
     );
 
     // What the kernel said of the device, for the report.
-    shell
-        .write_all(
-            b"dmesg | grep -i -E 'genet|mdio|end0|eth0' | sed 's/^/KLOG /'; \
-              ip -s link show end0 || ip -s link show eth0; echo KLOG-$((3+3))END\r",
-        )
-        .unwrap();
+    type_line(
+        &mut shell,
+        "dmesg | grep -i -E 'genet|mdio|end0|eth0' | sed 's/^/KLOG /'; \
+         ip -s link show eth0; echo KLOG-$((3+3))END\r",
+    );
     wait_for(&mut shell, &mut child, "KLOG-6END", None);
     let log = serial_text(&serial_log);
     assert!(
