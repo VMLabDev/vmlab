@@ -318,6 +318,72 @@ impl VirtualSource {
     }
 }
 
+/// Feeds the window device's slots to the display server: each window's
+/// frames on its own surface (apps console W3), copied out of the region
+/// (W6). Polled with the display, and woken by the doorbell of the device.
+pub(crate) struct WindowPump {
+    device: Arc<Mutex<vmlab_hv_devices::vdisplay::Device>>,
+    reader: vmlab_hv_devices::vdisplay_windows::WindowReader,
+    warned: Option<std::time::Instant>,
+}
+
+impl WindowPump {
+    pub(crate) fn new(device: Arc<Mutex<vmlab_hv_devices::vdisplay::Device>>) -> io::Result<Self> {
+        let reader =
+            vmlab_hv_devices::vdisplay_windows::WindowReader::new(device.lock().region.clone())?;
+        Ok(Self {
+            device,
+            reader,
+            warned: None,
+        })
+    }
+
+    pub(crate) fn run(&mut self, server: &DisplayServer) {
+        use vmlab_hv_devices::vdisplay_windows::WindowEvent;
+        let _ = self.device.lock().doorbell.read();
+        let events = match self.reader.poll() {
+            Ok(events) => events,
+            Err(error) => return self.warn(format_args!("window display: {error}")),
+        };
+        for event in events {
+            match event {
+                WindowEvent::Gone(window) => server.window_gone(window),
+                WindowEvent::Frame(published) => {
+                    let frame = Frame {
+                        flags: Default::default(),
+                        generation: 0,
+                        width: published.width,
+                        height: published.height,
+                        stride: published.stride,
+                        drm_fourcc: vmlab_hv_display::protocol::XRGB8888,
+                        modifier: 0,
+                        timestamp_ns: crate::chipset::host_monotonic_ns(),
+                        damage: vec![published.damage],
+                        pixels: Pixels::Shm(Arc::new(published.pixels)),
+                    };
+                    if let Err(error) = server.publish_window(published.window, frame) {
+                        self.warn(format_args!(
+                            "window display: window {:#x}: {error}",
+                            published.window
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    /// At most once per five seconds: this runs every 16 ms.
+    fn warn(&mut self, text: std::fmt::Arguments<'_>) {
+        let now = std::time::Instant::now();
+        if self.warned.is_none_or(|last| {
+            now.saturating_duration_since(last) >= std::time::Duration::from_secs(5)
+        }) {
+            self.warned = Some(now);
+            log::warn!("{text}");
+        }
+    }
+}
+
 impl FrameSource for VirtualSource {
     fn frame(&self) -> io::Result<Frame> {
         let (frame, cursor) = self.select(std::time::Instant::now())?;
@@ -726,6 +792,12 @@ pub(crate) fn serve(shared: &Arc<VmShared>, native: &Path, rfb: &Path) -> Result
     );
     if let Some(source) = virtual_source {
         let _ = source.server.set(Arc::downgrade(&server));
+    }
+    if let Some(device) = shared.window_display.lock().clone() {
+        *shared.window_pump.lock() = Some(
+            WindowPump::new(device)
+                .map_err(|e| VmmError::Other(format!("reading the window display: {e}")))?,
+        );
     }
     let sink = Arc::new(GpuSink {
         source,

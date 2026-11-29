@@ -541,6 +541,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     let unsupported = [
         (!desc.vfio.is_empty(), "vfio"),
         (desc.virtual_display.is_some(), "virtual_display"),
+        (desc.window_display.is_some(), "window_display"),
         (desc.tpm.is_some(), "tpm"),
         (desc.floppy.is_some(), "floppy"),
         (desc.applesmc.is_some(), "applesmc"),

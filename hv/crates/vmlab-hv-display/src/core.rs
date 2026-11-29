@@ -26,6 +26,11 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Keys one connection may hold down at once. A connection that presses one
 /// more is closed, so its record of held keys cannot grow without limit.
 pub const MAX_HELD_KEYS: usize = 256;
+/// Windows one server holds at once (apps console, W3). The window device
+/// has at most 32 slots.
+pub const MAX_WINDOWS: usize = 64;
+/// Window subscriptions one connection may hold (W2). One more closes it.
+pub const MAX_SUBSCRIPTIONS: usize = 64;
 const ACCEPT_RETRY: Duration = Duration::from_millis(50);
 const WARN_EVERY: Duration = Duration::from_secs(5);
 
@@ -183,7 +188,14 @@ pub(crate) struct State {
     pub cursor_seq: u64,
     pub leds: u32,
     pub led_seq: u64,
+    /// The latest frame of each live window, by window id.
+    windows: BTreeMap<u64, WindowEntry>,
     revision: u64,
+}
+struct WindowEntry {
+    frame: Arc<Frame>,
+    /// Plus one on every publication of this window.
+    seq: u64,
 }
 struct Shared {
     closed: Arc<AtomicBool>,
@@ -334,6 +346,7 @@ impl DisplayServer {
                     cursor_seq: 1,
                     leds: 0,
                     led_seq: 1,
+                    windows: BTreeMap::new(),
                     revision: 0,
                 }),
                 changed: Condvar::new(),
@@ -517,6 +530,52 @@ impl DisplayServer {
         state.revision += 1;
         self.shared.changed.notify_all();
         Ok(())
+    }
+    /// Publish a frame of one guest window (W3). Only the clients that
+    /// subscribed to `window` get it, each on a surface of that window. The
+    /// pixels are shared memory: the window device's frames are copied out
+    /// of the region (W6).
+    pub fn publish_window(&self, window: u64, frame: Frame) -> io::Result<()> {
+        frame.validate()?;
+        if window == 0 || !matches!(frame.pixels, Pixels::Shm(_)) {
+            return Err(invalid("a window frame needs a window id and shm pixels"));
+        }
+        let mut state = self.shared.state.lock().unwrap();
+        let live = state.windows.len();
+        let entry = match state.windows.entry(window) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(_) if live >= MAX_WINDOWS => {
+                return Err(invalid("too many windows"));
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => entry.insert(WindowEntry {
+                frame: Arc::new(frame.clone()),
+                seq: 0,
+            }),
+        };
+        entry.frame = Arc::new(frame);
+        entry.seq += 1;
+        state.revision += 1;
+        self.shared.changed.notify_all();
+        Ok(())
+    }
+    /// The window has no slot any more: its subscribers get `WindowGone`.
+    pub fn window_gone(&self, window: u64) {
+        let mut state = self.shared.state.lock().unwrap();
+        if state.windows.remove(&window).is_some() {
+            state.revision += 1;
+            self.shared.changed.notify_all();
+        }
+    }
+    /// The ids of the live windows.
+    pub fn windows(&self) -> Vec<u64> {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .windows
+            .keys()
+            .copied()
+            .collect()
     }
     pub fn set_cursor(&self, cursor: Cursor) -> io::Result<()> {
         Message::decode(
@@ -747,9 +806,22 @@ impl DisplayServer {
                     seq,
                 } if caps.has(Capabilities::FRAMES) => {
                     let mut s = local.lock().unwrap();
-                    if s.held.remove(&(surface_id, buffer, seq)).is_none() {
+                    let key = (surface_id, buffer, seq);
+                    if s.held.remove(&key).is_none() && s.window_held.remove(&key).is_none() {
                         return Err(invalid("release does not match a held frame"));
                     }
+                }
+                Message::WindowSubscribe { window } if caps.has(Capabilities::WINDOWS) => {
+                    let mut s = local.lock().unwrap();
+                    if !s.subscriptions.contains(&window)
+                        && s.subscriptions.len() >= MAX_SUBSCRIPTIONS
+                    {
+                        return Err(invalid("too many window subscriptions"));
+                    }
+                    s.subscriptions.insert(window);
+                }
+                Message::WindowUnsubscribe { window } if caps.has(Capabilities::WINDOWS) => {
+                    local.lock().unwrap().subscriptions.remove(&window);
                 }
                 Message::CpuCopy { surface_id } if caps.has(Capabilities::CPU_COPY) => {
                     {
@@ -812,7 +884,11 @@ impl DisplayServer {
         let mut ring: Vec<File> = Vec::new();
         let mut dma_buffers: Vec<Arc<OwnedFd>> = Vec::new();
         let mut geometry = None;
+        // Surface ids are unique in a connection, the console's and the
+        // windows' together, so FrameReady and Release name one surface.
+        let mut next_surface = 0;
         let mut surface = 0;
+        let mut client_windows: BTreeMap<u64, ClientWindow> = BTreeMap::new();
         let mut last = 0;
         let mut cursor_seen = 0;
         let mut led_seen = 0;
@@ -822,10 +898,31 @@ impl DisplayServer {
             // One snapshot of both, state before local as in the wait below. CpuCopy
             // sets cpu_copy before it advances seq, so a new seq comes with the mode.
             // Keep metadata flowing when the ring is full without pinning skipped pixels.
-            let (closed, cpu_copy, local_revision, frame, seq, cursor, cs, leds, ls, revision) = {
+            let (
+                closed,
+                cpu_copy,
+                local_revision,
+                frame,
+                seq,
+                cursor,
+                cs,
+                leds,
+                ls,
+                revision,
+                windows,
+            ) = {
                 let s = self.shared.state.lock().unwrap();
                 let l = local.lock().unwrap();
                 let can_send_frame = caps.has(Capabilities::FRAMES) && l.held.len() < 3;
+                let windows: Vec<(u64, Option<(Arc<Frame>, u64)>)> =
+                    if caps.has(Capabilities::FRAMES) && caps.has(Capabilities::WINDOWS) {
+                        l.subscriptions
+                            .iter()
+                            .map(|w| (*w, s.windows.get(w).map(|e| (e.frame.clone(), e.seq))))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                 (
                     l.closed,
                     l.cpu_copy,
@@ -837,6 +934,7 @@ impl DisplayServer {
                     s.leds,
                     s.led_seq,
                     s.revision,
+                    windows,
                 )
             };
             if closed || self.shared.closed.load(Ordering::SeqCst) {
@@ -869,6 +967,14 @@ impl DisplayServer {
                 send(stream, &Message::LedState { mask: leds }, &[])?;
                 led_seen = ls;
             }
+            self.window_frames(
+                stream,
+                caps,
+                local,
+                windows,
+                &mut client_windows,
+                &mut next_surface,
+            )?;
             // CpuCopy always advances seq after it sets cpu_copy. Waiting for that seq
             // sends one CPU frame, not a stale one followed by the captured one.
             if let Some(frame) = frame
@@ -967,7 +1073,8 @@ impl DisplayServer {
                     let reconfigure =
                         geometry != Some(geom) || (dma && (!stable || buffers_changed));
                     if reconfigure {
-                        surface += 1;
+                        next_surface += 1;
+                        surface = next_surface;
                         s.surface = surface;
                         ring.clear();
                         if !dma {
@@ -1102,10 +1209,131 @@ impl DisplayServer {
 #[derive(Default)]
 struct ClientState {
     held: BTreeMap<(u64, u32, u64), HeldFrame>,
+    /// Window frames the client holds, with the window of each (W3).
+    window_held: BTreeMap<(u64, u32, u64), u64>,
+    /// The windows the client asked for (W2).
+    subscriptions: BTreeSet<u64>,
     closed: bool,
     cpu_copy: bool,
     surface: u64,
     revision: u64,
+}
+/// One window's surface on one connection.
+#[derive(Default)]
+struct ClientWindow {
+    surface: u64,
+    geometry: Option<(u64, u32, u32, u32, u32)>,
+    ring: Vec<File>,
+    last: u64,
+}
+/// Frames a connection holds of one window at most, as of the console.
+const WINDOW_RING: u32 = 3;
+
+impl DisplayServer {
+    /// Send what changed in the subscribed windows: a `WindowGone` for a
+    /// window that ended, and for a new frame a `WindowConfigure` when its
+    /// geometry is new and a `FrameReady`. A window whose three buffers are
+    /// all held waits for a Release.
+    fn window_frames(
+        &self,
+        stream: &UnixStream,
+        caps: Capabilities,
+        local: &Mutex<ClientState>,
+        windows: Vec<(u64, Option<(Arc<Frame>, u64)>)>,
+        client_windows: &mut BTreeMap<u64, ClientWindow>,
+        next_surface: &mut u64,
+    ) -> io::Result<()> {
+        // An unsubscribed window is forgotten without a message.
+        client_windows.retain(|id, _| windows.iter().any(|(w, _)| w == id));
+        for (window, entry) in windows {
+            let Some((frame, seq)) = entry else {
+                if client_windows.remove(&window).is_some() {
+                    local.lock().unwrap().subscriptions.remove(&window);
+                    send(stream, &Message::WindowGone { window }, &[])?;
+                }
+                continue;
+            };
+            let client = client_windows.entry(window).or_default();
+            let Pixels::Shm(bytes) = &frame.pixels else {
+                continue;
+            };
+            if seq == client.last {
+                continue;
+            }
+            let geometry = (
+                frame.generation,
+                frame.width,
+                frame.height,
+                frame.stride,
+                frame.drm_fourcc,
+            );
+            let mut s = local.lock().unwrap();
+            if s.window_held.values().filter(|w| **w == window).count() >= WINDOW_RING as usize {
+                continue;
+            }
+            let reconfigure = client.geometry != Some(geometry);
+            if reconfigure {
+                *next_surface += 1;
+                client.surface = *next_surface;
+                client.ring = (0..WINDOW_RING)
+                    .map(|_| memfd(frame.stride as u64 * frame.height as u64))
+                    .collect::<io::Result<_>>()?;
+                client.geometry = Some(geometry);
+            }
+            let surface = client.surface;
+            let Some(index) = (0..WINDOW_RING).find(|i| {
+                !s.window_held
+                    .keys()
+                    .any(|(sid, b, _)| *sid == surface && b == i)
+            }) else {
+                continue;
+            };
+            s.window_held.insert((surface, index, seq), window);
+            drop(s);
+            if reconfigure {
+                let fds: Vec<_> = client.ring.iter().map(AsRawFd::as_raw_fd).collect();
+                send(
+                    stream,
+                    &Message::WindowConfigure {
+                        window,
+                        surface_id: surface,
+                        width: frame.width,
+                        height: frame.height,
+                        drm_fourcc: frame.drm_fourcc,
+                        stride: frame.stride,
+                        modifier: 0,
+                        kind: SurfaceKind::Shm,
+                        buffers: WINDOW_RING,
+                    },
+                    &fds,
+                )?;
+            }
+            client.ring[index as usize].write_all_at(bytes, 0)?;
+            let damage = if reconfigure || seq != client.last + 1 {
+                vec![frame.full()]
+            } else {
+                frame.damage.clone()
+            };
+            send(
+                stream,
+                &Message::FrameReady {
+                    flags: if caps.has(Capabilities::FRAME_FLAGS) {
+                        frame.flags
+                    } else {
+                        FrameFlags::default()
+                    },
+                    surface_id: surface,
+                    buffer: index,
+                    seq,
+                    timestamp_ns: frame.timestamp_ns,
+                    damage,
+                },
+                &[],
+            )?;
+            client.last = seq;
+        }
+        Ok(())
+    }
 }
 type HeldFrame = (Arc<Frame>, Option<crate::BufferGuard>);
 
