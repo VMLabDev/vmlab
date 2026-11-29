@@ -319,6 +319,11 @@ pub struct Jit {
     features: Features,
     /// The linked jumps to each block, by the address of its code.
     incoming: HashMap<u64, Vec<Site>>,
+    /// The lists of `incoming` that unlinking emptied, with their memory,
+    /// for the blocks that are linked to next (card #1282): unlinking and
+    /// linking make no heap call once the lists have grown. It holds at
+    /// most as many lists as `incoming` held at once.
+    spare: Vec<Vec<Site>>,
     /// The jump cache. Compiled code reads it, and the thunk of a run fills
     /// it while the run holds the JIT shared (`fill_shared`).
     jump: Box<[Cell<JumpEntry>]>,
@@ -397,6 +402,7 @@ impl Jit {
             exit: base + exit_offset as u64,
             features,
             incoming: HashMap::new(),
+            spare: Vec::new(),
             jump: (0..JUMP_ENTRIES)
                 .map(|_| Cell::new(JumpEntry::EMPTY))
                 .collect(),
@@ -419,7 +425,9 @@ impl Jit {
     pub fn set_memory(&mut self, memory: Memory) {
         if memory != self.memory {
             self.region.reset();
-            self.incoming.clear();
+            for (_, sites) in self.incoming.drain() {
+                Self::spare(&mut self.spare, sites);
+            }
             self.clear_jumps();
             self.memory = memory;
             self.stats.memory_resets += 1;
@@ -464,7 +472,11 @@ impl Jit {
             jump: from.address + u64::from(jump),
             stub: from.address + u64::from(stub),
         };
-        let list = self.incoming.entry(to.address).or_default();
+        let spare = &mut self.spare;
+        let list = self
+            .incoming
+            .entry(to.address)
+            .or_insert_with(|| spare.pop().unwrap_or_default());
         if list.contains(&site) {
             return true;
         }
@@ -472,6 +484,14 @@ impl Jit {
         Self::point(&mut self.region, site.jump, to.address);
         self.stats.links += 1;
         true
+    }
+
+    /// Keep the list `sites`, emptied, for a block linked to later.
+    fn spare(spare: &mut Vec<Vec<Site>>, mut sites: Vec<Site>) {
+        if sites.capacity() > 0 {
+            sites.clear();
+            spare.push(sites);
+        }
     }
 
     /// Write the displacement of the `jmp rel32` at `jump` so that it goes
@@ -490,6 +510,7 @@ impl Jit {
         let dropped = start..end;
         let region = &mut self.region;
         let stats = &mut self.stats;
+        let spare = &mut self.spare;
         self.incoming.retain(|target, sites| {
             if dropped.contains(target) {
                 for site in sites.iter() {
@@ -498,11 +519,14 @@ impl Jit {
                         stats.unlinks += 1;
                     }
                 }
-                false
             } else {
                 sites.retain(|site| !dropped.contains(&site.jump));
-                !sites.is_empty()
+                if !sites.is_empty() {
+                    return true;
+                }
             }
+            Self::spare(spare, std::mem::take(sites));
+            false
         });
         self.clear_jumps();
     }
@@ -512,10 +536,11 @@ impl Jit {
     /// block is gone or holds other code now.
     pub fn unlink_to(&mut self, address: u64) {
         if let Some(sites) = self.incoming.remove(&address) {
-            for site in sites {
+            for site in &sites {
                 Self::point(&mut self.region, site.jump, site.stub);
                 self.stats.unlinks += 1;
             }
+            Self::spare(&mut self.spare, sites);
         }
         for entry in self.jump.iter() {
             if entry.get().code == address {
@@ -527,11 +552,15 @@ impl Jit {
     /// Set every linked jump back to its stub and empty the jump cache: the
     /// code of the memory changed, or blocks were dropped.
     pub fn unlink_all(&mut self) {
+        // The lists keep their memory for the links that follow (card
+        // #1282): a boot unlinks at every epoch, and freeing them was 1.6
+        // % of it at one vCPU (3e DESIGN.md P3a).
         for (_, sites) in self.incoming.drain() {
-            for site in sites {
+            for site in &sites {
                 Self::point(&mut self.region, site.jump, site.stub);
                 self.stats.unlinks += 1;
             }
+            Self::spare(&mut self.spare, sites);
         }
         self.clear_jumps();
     }
