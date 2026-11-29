@@ -59,6 +59,14 @@ pub const EMPTY: u64 = u64::MAX;
 /// more, every invalidation by address drops everything.
 const LARGE: usize = 64;
 
+/// The largest mapping, as the bits of a page number inside it, whose
+/// entries an invalidation by address finds at their places: `1 << SMALL`
+/// places at most, 16 for a page of 64K. The pages of a guest with the 16K
+/// granule (phase-aarch64-v8x K3, card Y7) are each four entries at four
+/// places next to each other, and a guest has far more than `LARGE` of
+/// them: kept in `large`, they made every invalidation drop everything.
+const SMALL: u32 = 4;
+
 /// The most places that the TLB remembers as filled since the last flush
 /// of everything. Up to that many, a flush and the search for the write
 /// entries of a page visit those places and not the tables, so that their
@@ -121,6 +129,10 @@ struct Set {
     /// the last flush of everything, as a page of the mapping and the bits
     /// of a page number inside it. `None`: more than `LARGE`.
     large: Option<Vec<(u64, u32)>>,
+    /// The sizes of the mappings not larger than `SMALL` and larger than a
+    /// page that entries were filled from since the last flush of
+    /// everything: bit `n` for a mapping of `1 << n` pages.
+    small: u32,
     /// The places filled since the last flush of everything, as indices
     /// of the tables taken one after the other, while there are at most
     /// `TRACKED`. A place can be in it twice, or be empty again. `None`:
@@ -143,6 +155,7 @@ impl Set {
             lines: vec![EMPTY_LINE; 2 * ENTRIES].into_boxed_slice(),
             used: 0,
             large: Some(Vec::new()),
+            small: 0,
             filled: Some(Vec::with_capacity(TRACKED)),
             global: [0; 4 * ENTRIES / 64],
             space: None,
@@ -164,6 +177,7 @@ impl Set {
     /// Drop every entry. Whether it held one.
     fn flush(&mut self) -> bool {
         self.large = Some(Vec::new());
+        self.small = 0;
         if self.used == 0 {
             return false;
         }
@@ -250,7 +264,22 @@ impl Set {
             self.flush();
             return;
         }
-        let index = page as usize & (ENTRIES - 1);
+        self.drop_place(page as usize & (ENTRIES - 1));
+        // Each page of a small mapping that holds the page has its own
+        // place: every one of them, whatever it holds now.
+        let mut sizes = self.small;
+        while sizes != 0 {
+            let within = sizes.trailing_zeros();
+            sizes &= sizes - 1;
+            let first = page & !((1 << within) - 1);
+            for other in 0..1u64 << within {
+                self.drop_place((first | other) as usize & (ENTRIES - 1));
+            }
+        }
+    }
+
+    /// Drop the entries at the place `index` of the four tables.
+    fn drop_place(&mut self, index: usize) {
         for table in 0..4 {
             let entry = self.entry_mut(table * ENTRIES + index);
             if entry.tag != EMPTY {
@@ -454,7 +483,9 @@ impl FastTlb {
         }
         self.fills += 1;
         let within = u32::from(span).saturating_sub(12);
-        if within != 0
+        if (1..=SMALL).contains(&within) {
+            set.small |= 1 << within;
+        } else if within != 0
             && let Some(large) = &mut set.large
             && !large
                 .iter()
@@ -669,6 +700,71 @@ mod tests {
             }
         }
         assert!(EMPTY_TABLE.iter().all(|entry| entry.tag == EMPTY));
+    }
+
+    /// H7b at 14 bits (phase-aarch64-v8x K3, card Y7): an invalidation of
+    /// any 4K page of a 16K page drops the four entries of that page and
+    /// keeps the others, also with far more 16K pages than `LARGE`.
+    #[test]
+    fn an_invalidation_of_a_16k_page_drops_its_four_entries_and_no_other() {
+        let mut tlb = FastTlb::new();
+        // 100 pages of 16K from 0x40_0000: each fills its four 4K pages
+        // for both levels, reads and writes. The last 64 pages hold every
+        // place of the tables.
+        let pages = 100u64;
+        let fill_page = |tlb: &mut FastTlb, page: u64| {
+            for quarter in 0..4 {
+                let va = 0x40_0000 + page * 0x4000 + quarter * 0x1000;
+                for level in 0..2 {
+                    for write in [false, true] {
+                        tlb.fill(level, write, va, 0x100_0000 + va as usize, 0, va, 14, false);
+                    }
+                }
+            }
+        };
+        for page in 0..pages {
+            fill_page(&mut tlb, page);
+        }
+        assert_eq!(tlb.len(), 4 * ENTRIES);
+        // A TLBI names one 4K page of the mapping, here its third.
+        let gone = 90u64;
+        let named = (0x40_0000 + gone * 0x4000 + 0x2000) >> 12;
+        tlb.flush_page(named, u64::MAX);
+        assert_eq!(tlb.len(), 4 * ENTRIES - 16);
+        for quarter in 0..4 {
+            let va = 0x40_0000 + gone * 0x4000 + quarter * 0x1000;
+            for level in 0..2 {
+                for write in [false, true] {
+                    assert!(tlb.lookup(level, write, va, 8).is_none(), "{va:#x}");
+                }
+            }
+        }
+        // Its neighbours stay, in every table.
+        for page in [gone - 1, gone + 1] {
+            for quarter in 0..4 {
+                let va = 0x40_0000 + page * 0x4000 + quarter * 0x1000;
+                assert!(tlb.lookup(1, true, va, 8).is_some(), "{va:#x}");
+                assert!(tlb.lookup(0, false, va, 8).is_some(), "{va:#x}");
+            }
+        }
+        // The first and the last 4K page of a 16K page name it too.
+        for quarter in [0, 3] {
+            fill_page(&mut tlb, gone);
+            tlb.flush_page(((0x40_0000 + gone * 0x4000) >> 12) + quarter, u64::MAX);
+            assert_eq!(tlb.len(), 4 * ENTRIES - 16, "{quarter}");
+        }
+        // In the significant bits only, as a TLBI of aarch64 names them.
+        fill_page(&mut tlb, gone);
+        let significant = (1 << 44) - 1;
+        tlb.flush_page(named | 0xff << 44, significant);
+        assert_eq!(tlb.len(), 4 * ENTRIES - 16);
+        // A flush of everything forgets the sizes: a 4K page afterwards is
+        // one place again.
+        tlb.flush();
+        tlb.fill(1, false, 0x5000, 0x10_0000, 0, 0x9000, 12, false);
+        tlb.fill(1, false, 0x6000, 0x20_0000, 0, 0xa000, 12, false);
+        tlb.flush_page(5, u64::MAX);
+        assert_eq!(tlb.len(), 1);
     }
 
     #[test]

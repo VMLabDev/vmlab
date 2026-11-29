@@ -681,12 +681,18 @@ fn main() -> Result<(), Failure> {
         "loadstore" | "ordered" | "atomic" | "y4"
     );
     // A group with the MMU on runs as a group of system instructions, with
-    // its own streams. The walk test runs against another CPU of QEMU.
-    let walk = group_name == "walk";
-    if walk && lead != Lead::CortexA53 {
-        return Err("the group walk has its own leader, max with the CPU of card C8".into());
+    // its own streams. The walk test of card C8 runs against another CPU of
+    // QEMU. With the leader `max` the group walk runs `vmlab-v8.5` on the
+    // 16K granule alone (K4 and K5 of phase-aarch64-v8x, card Y7), under
+    // the rules of that leader (T2 to T5).
+    let walk = group_name == "walk" && lead == Lead::CortexA53;
+    let walk_16k = group_name == "walk" && lead == Lead::Max;
+    if group_name == "walk" && !walk && !walk_16k {
+        return Err(
+            "the group walk runs with max as the CPU of card C8, or with the leader max".into(),
+        );
     }
-    let translated = walk || matches!(group_name.as_str(), "mmu" | "c8");
+    let translated = walk || walk_16k || matches!(group_name.as_str(), "mmu" | "c8");
     // A group of system instructions also compares the system registers, and
     // its streams hold FP instructions too.
     let system = formats == STREAM_FORMATS || translated;
@@ -801,6 +807,8 @@ fn main() -> Result<(), Failure> {
     if translated {
         let profile = if walk {
             translate::MAX_WALK
+        } else if walk_16k {
+            translate::V8_5_WALK
         } else {
             lead.profile()
         };
