@@ -376,7 +376,7 @@ pc (i440fx) + SeaBIOS, legacy profile device superset
 
 ## Device oracles
 
-Three files hold register-level recordings of QEMU devices, made over qtest
+These files hold register-level recordings of QEMU devices, made over qtest
 with no guest running. Device unit tests replay them and compare every read,
 interrupt level and output byte.
 
@@ -385,7 +385,14 @@ interrupt level and output byte.
 | `pc-fdc-uhci-oracle.json` | pc floppy controller, ISA DMA, UHCI | `scripts/pc-fdc-uhci-oracle.py` |
 | `pc-uart-socket.json` | 16550 on a socket | `scripts/pc-uart-oracle.py` |
 | `virt-devices-oracle.json` | aarch64 `virt`: GICv2, GICv2m, PL011, PL031, GED | `scripts/virt-devices-oracle.py` |
+| `riscv-virt-devices-oracle.json` | riscv64 `virt`: PLIC, CLINT, goldfish RTC, SiFive test, 16550 over MMIO, empty virtio-mmio slots | `scripts/riscv-virt-devices-oracle.py` |
 
 Recapture the `virt` devices with
 `python3 scripts/virt-devices-oracle.py --output docs/hwref/virt-devices-oracle.json`
 from `hv/`. It needs `qemu-system-aarch64` and takes about 20 seconds.
+Recapture the riscv64 `virt` devices with
+`python3 scripts/riscv-virt-devices-oracle.py --output docs/hwref/riscv-virt-devices-oracle.json`
+from `hv/`. It needs `qemu-system-riscv64` and takes about a minute. Under
+`accel=qtest` riscv64 `virt` has no CLINT and its PLIC has an M-mode context
+only, so the CLINT and PLIC runs use `accel=tcg` with the vCPUs stopped
+(`-S`), where the virtual clock stands still.
