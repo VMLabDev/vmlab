@@ -351,6 +351,12 @@ def observe(q):
     q.submit(0, 0x06, nsid=2, cdw=(0,), prp1=DATA)
     q.submit(0, 0x06, nsid=0xFFFF_FFFE, cdw=(0,), prp1=DATA)
     q.submit(0, 0x06, nsid=0, cdw=(0,), prp1=DATA)
+    q.note("identify: the structures of a command set, and unknown values")
+    for nsid, cns in ((1, 0x05), (0, 0x06), (0, 0x06 | 2 << 24), (0, 0x07), (1, 0x08),
+                      (0, 0x1C), (0, 0x13), (0, 0x1F)):
+        q.put(DATA, bytes(4096))
+        q.submit(0, 0x06, nsid=nsid, cdw=(cns,), prp1=DATA)
+        q.get(DATA, 4096)
 
     q.note("get features")
     for fid in (0x01, 0x02, 0x04, 0x05, 0x06, 0x07, 0x08, 0x0A, 0x0B):
@@ -531,6 +537,20 @@ def observe(q):
     q.submit(0, 0x00, cdw=(1,))
     q.submit(0, 0x04, cdw=(1,))
     q.submit(0, 0x04, cdw=(0,))
+
+    q.note("abort, and the limit of asynchronous event requests")
+    q.submit(0, 0x08, cdw=(0x1234 << 16 | 0,))
+    q.submit(0, 0x08, cdw=(0x1234 << 16 | 9,))
+    for _ in range(4):
+        q.submit(0, 0x0C, wait=False)
+    q.submit(0, 0x0C)
+    q.bar_read(0x1C)
+
+    q.note("the SMART log")
+    q.put(DATA, bytes(512))
+    q.submit(0, 0x02, nsid=0xFFFF_FFFF, cdw=(0x02 | (512 // 4 - 1) << 16,), prp1=DATA)
+    q.get(DATA, 512)
+    q.submit(0, 0x02, nsid=0xFFFF_FFFF, cdw=(0x02 | (512 // 4 - 1) << 16, 0, 512), prp1=DATA)
 
     q.note("a normal shutdown, then a disable")
     q.bar_write(0x14, 0x0046_4001)
