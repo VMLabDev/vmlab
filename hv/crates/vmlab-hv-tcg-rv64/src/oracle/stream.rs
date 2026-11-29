@@ -97,6 +97,10 @@ pub enum Group {
     /// F and D, the compressed FP loads and stores, and the accesses of
     /// `fflags`, `frm` and `fcsr`: the group of card C3 (`fp_stream`).
     Fp,
+    /// M, S and U: the CSR accesses, the traps and returns, `wfi`,
+    /// `sfence.vma`, interrupts, PMP and translation: the group of card C4
+    /// (`privileged::stream`, whose count is of items).
+    Privileged,
 }
 
 /// The loads and stores of RV64I.
@@ -117,6 +121,20 @@ pub const LOADS_AND_STORES: &[Mnemonic] = &[
 /// The mnemonics of a group that a stream holds.
 pub fn mnemonics(group: Group) -> Vec<Mnemonic> {
     match group {
+        Group::Privileged => vec![
+            Mnemonic::Csrrw,
+            Mnemonic::Csrrs,
+            Mnemonic::Csrrc,
+            Mnemonic::Csrrwi,
+            Mnemonic::Csrrsi,
+            Mnemonic::Csrrci,
+            Mnemonic::Ecall,
+            Mnemonic::Ebreak,
+            Mnemonic::Mret,
+            Mnemonic::Sret,
+            Mnemonic::Wfi,
+            Mnemonic::SfenceVma,
+        ],
         Group::Memory | Group::MemoryExact => LOADS_AND_STORES
             .iter()
             .copied()
@@ -383,6 +401,9 @@ pub fn compressed_branch(kind: u8, register: u8, offset: i64) -> u16 {
 pub fn stream(group: Group, seed: u64, count: usize) -> Stream {
     if group == Group::Fp {
         return fp_stream(seed, count);
+    }
+    if group == Group::Privileged {
+        return super::privileged::stream(seed, count);
     }
     if group != Group::Integer {
         return memory_stream(group == Group::MemoryExact, seed, count);

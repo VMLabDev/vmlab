@@ -17,7 +17,7 @@
 
 use std::time::Instant;
 use vmlab_hv_tcg::{FlatMemory, Memory};
-use vmlab_hv_tcg_rv64::{Cpu, Exit, Stop};
+use vmlab_hv_tcg_rv64::{Cpu, Exception, Exit};
 
 /// `bench/rv64/link.ld`: the image at the start of RAM, the stack below
 /// 0x80f00000.
@@ -40,18 +40,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     memory.write(BASE, &image)?;
     let mut cpu = Cpu::new(memory);
     cpu.state.pc = BASE;
+    // The `ecall` after the exit store ends the run instead of trapping.
+    cpu.trap_exits = true;
     let start = Instant::now();
-    let exit = cpu.run(limit)?;
+    let exit = cpu.run(limit);
     let seconds = start.elapsed().as_secs_f64();
     let pc = cpu.state.pc;
     let mut bytes = [0u8; 8];
     cpu.memory.read(TOHOST, &mut bytes)?;
     let tohost = u64::from_le_bytes(bytes);
     match exit {
-        Exit::Stop(Stop::Ecall) => {}
+        Exit::Trap(trap) if trap.cause == Exception::MachineCall => {}
         Exit::Budget if tohost != 0 => {}
         Exit::Budget => return Err(format!("instruction limit at PC {pc:#x}").into()),
-        Exit::Stop(other) => {
+        other => {
             return Err(format!("the image stopped at PC {pc:#x}: {other:?}").into());
         }
     }

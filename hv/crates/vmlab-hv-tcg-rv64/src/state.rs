@@ -1,8 +1,8 @@
 //! The architectural state of one hart that the core holds: the integer
 //! registers, the PC, the privilege mode, the two counters (DESIGN.md G1,
 //! G7b), and from card C3 the FP registers, `fcsr` and `mstatus`, whose FS
-//! field the FP instructions read and set (G3c, R7). The CSR store comes
-//! with card C4.
+//! field the FP instructions read and set (G3c, R7). Card C4 adds the store
+//! of the machine and supervisor CSRs (`csr::Csrs`).
 //!
 //! Sources read: L2 (volume I, "Programmers' Model for Base Integer ISA",
 //! "F Standard Extension"; volume II, "Machine Counter/Timers", "Machine
@@ -143,9 +143,10 @@ pub struct State {
     pub f: [u64; 32],
     /// `fcsr`: `frm` and `fflags`, 8 bits.
     pub fcsr: u64,
-    /// `mstatus`, as one stored value (G4). The core of C3 reads and sets FS
-    /// and SD in it, and nothing else.
+    /// `mstatus`, as one stored value (G4): `sstatus` is a view of it.
     pub mstatus: u64,
+    /// The other machine and supervisor CSRs (card C4).
+    pub csr: crate::csr::Csrs,
 }
 
 impl Default for State {
@@ -159,6 +160,7 @@ impl Default for State {
             f: [0; 32],
             fcsr: 0,
             mstatus: MSTATUS_RESET,
+            csr: crate::csr::Csrs::default(),
         }
     }
 }

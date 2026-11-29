@@ -902,6 +902,14 @@ C3 is done (card #1257): its proof, with the counts per form and per
 rounding mode, the seeds, the suites, the speeds before and after and what
 it left to C4, is in its own part of the same report.
 
+C4 is done (card #1276): M, S and U, the CSR table, PMP and Sv39 and Sv48
+on the shared TLB. Its proof (O1 for the privileged group, the probes of
+every CSR number, rv64mi and rv64si, the boot encodings of the group), the
+two changes to `rv64-3b.json` (`misa` read-only, `mstatus.VS` read-only
+zero), the choices where the model decides (R3) and the speeds before and
+after are in its part of the same report. Zihpm: OpenSBI finds 29 counters
+(`mhpmcounter3` to `mhpmcounter31` hold what is written).
+
 C5 is done (card #1277): the backend `interpreter-block` runs the flat
 CoreMark and loop images on the new core, CoreMark checked by its own
 checksums, at 90 MIPS on CoreMark against QEMU's 3,475 (38 times slower)
