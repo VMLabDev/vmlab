@@ -564,6 +564,67 @@ control socket of `vmlab-hv` (S1 of the hv specification).
     capability that carries window frames, and releases them unread. A
     capability for window frames without the console is a later step.
 
+- **Result (AC5, 2026-11-30).** H1 to H6 are built in the agent. The
+  portable half is `guest/agent/src/appwin/`: the slot writer and the heap of
+  the version-2 region with the row compare of H3 (`region.rs`, dependency
+  free), the lines of the two pipes between the agent and the helper
+  (`lines.rs`), and which windows the helper serves (`tracker.rs`). The
+  Windows half is `guest/agent/src/windows/appwin/`: the device (`device.rs`),
+  the capture on a WARP device on every guest (`capture.rs`, K11 of
+  `P0-REPORT.md`), the helper started as `vmlab-agent --app-helper` in the
+  console session (`helper.rs`), the agent's side with the job handle
+  duplicated into the helper and the lines routed by session (`manager.rs`),
+  and a live-test entry `--app-console-probe` (`probe.rs`) until AC7 carries
+  the mode. The proof: `guest-windows-check` passes; 14 unit tests of the
+  writer, the heap, the compare, the lines and the tracker
+  (`appwin::tests`); `hv/crates/vmlab-hv-devices/tests/window_writer.rs`
+  drives vmlab-hv's own reader with the agent's writer (frames, damage, a
+  size change, a move, a free, a reset); and the run of `measure/ac5/` on
+  Windows 11 26100 with Secure Boot off, a 2D guest and a win3d guest,
+  `measure/ac5/results/`. What AC5 settled:
+  - **K1. The agent loads on Windows 7 still.** The agent is one executable
+    from Windows 7 on (`guest/build-agent.sh`), and a missing import stops it
+    from loading. The `windows` crate of U5 imports WinRT (combase),
+    `CreateDirect3D11DeviceFromDXGIDevice` and, through its event handlers,
+    `CoIncrementMTAUsage` and `CoCreateFreeThreadedMarshaler`. The helper binds
+    these and the per-monitor DPI calls through `GetProcAddress`
+    (`late.rs`), polls the frame pools instead of taking `FrameArrived`, and
+    uses the crate for interface types only. Every import that the card adds
+    to the executable exists on Windows 7 (the import tables of `next` and the
+    card compared). The executable grows from 758 784 to 901 632 bytes.
+  - **K2. The windows served.** Character Map, winver and the packaged
+    Notepad each got a slot and an id of the helper epoch, with the right
+    picture in the front buffer, no cursor and no border; two windows of one
+    session got two slots; `close` ended them and the slots were freed.
+    Owned popups without a caption (Notepad's `PopupHost`) are left for P2.
+    A shown window of a session that is not served is named once with the
+    reason in a `log` line.
+  - **K3. U3: focus.** The helper tries a plain `SetForegroundWindow`, the
+    same with the foreground thread's input attached, then
+    `SwitchToThisWindow`, each checked with `GetForegroundWindow`. With real
+    input a moment before (the host clicked the guest desktop every second),
+    31 of 31 requests of the last run on the two guests got the foreground
+    (or found it there), by the first or the second way, in 0.1 to 71 ms
+    from the probe to the answer. While the Start menu held
+    the foreground no way worked, and attaching was refused (access denied).
+    A key injected with `SendInput` (an unassigned key, Alt held) did not help,
+    and the Start menu was open after those runs, so the helper injects no
+    input. The round trip through the broker is AC7's.
+  - **K4. H6 as the run met it.** Right after the logon, the input desktop
+    could not be opened for some seconds, and the helper suspended every
+    window and said so; the first probe of a run started then showed nothing
+    until the desktop was `Default`.
+  - **M10. The rate over the BAR**, the spike's 1080p mover as the program
+    of an app session, read by the host 30 s apart (`rate.sh`): on the 2D
+    guest 31.7 frames per second at 0.10 core, which is the compositor's rate
+    of M2; on the win3d guest, with the window device beside Venus, 57.4
+    frames per second at 0.17 to 0.18 core. The 2D guest reached that only
+    with a 1 ms poll at a 1 ms timer resolution (`timeBeginPeriod`): a 4 ms
+    poll at the default resolution gave 26.1, and 4 ms at 1 ms 29.1 to 30.0.
+  - **O3a is not built.** D10 placed it here, but K10 shows that the win3d
+    readback finishes inside `CopyResource`, and the WARP capture device of
+    K11 removes that readback. M10 measures win3d over the real BAR at 57.4
+    frames per second, above the D10 bar of 30.
 - **Result (AC6, 2026-11-29).** The proof holds. H7: `autologon = true` on
   the default `login {}` (Windows only, the default login only, never a
   template's). At `up`, once the machine's provisions and playbooks are done,

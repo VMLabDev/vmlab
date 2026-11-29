@@ -1,0 +1,12 @@
+{"ms":44,"watching":1}
+{"ms":47,"started":{"pid":2960}}
+{"ms":458,"opened":{"height":413,"id":30064771073,"parent":0,"pid":2960,"resizable":false,"session":1,"title":"Character Map","width":477}}
+{"ms":458,"focused":{"how":"direct","id":30064771073,"ok":true,"seq":1}}
+{"ms":458,"focus_round_trip_us":{"seq":1,"us":589}}
+{"ms":461,"changed":{"focused":true,"id":30064771073,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":461,"focused":{"how":"already","id":30064771073,"ok":true,"seq":2}}
+{"ms":461,"focus_round_trip_us":{"seq":2,"us":2582}}
+{"ms":461,"focused":{"how":"already","id":30064771073,"ok":true,"seq":3}}
+{"ms":461,"focus_round_trip_us":{"seq":3,"us":266}}
+{"ms":35120,"closed":{"id":30064771073,"session":1}}
+{"ms":35120,"done":true}

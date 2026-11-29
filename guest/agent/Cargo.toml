@@ -70,6 +70,28 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Shutdown",
     "Win32_System_JobObjects",
     "Win32_System_SystemServices",
+    "Win32_System_StationsAndDesktops",
+    "Win32_UI_Accessibility",
+    "Win32_Graphics_Dwm",
+    "Win32_Media",
+] }
+# The capture helper of the apps console (DESIGN.md H2, U5): WinRT capture
+# and D3D11, which windows-sys does not cover. Named `winrt` because the
+# crate's own module `windows` takes the name.
+winrt = { package = "windows", version = "0.62", features = [
+    "Foundation",
+    "Graphics",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
 ] }
 
 [dev-dependencies]

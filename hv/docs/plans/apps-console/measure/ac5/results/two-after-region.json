@@ -1,0 +1,9 @@
+{
+ "slots": 32,
+ "host_epoch": 1,
+ "helper_active": 0,
+ "heartbeat": 2104,
+ "table_seq": 38,
+ "helper_epoch": 8,
+ "live": []
+}

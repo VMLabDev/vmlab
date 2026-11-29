@@ -1,0 +1,48 @@
+{"ms":66,"watching":1}
+{"ms":77,"started":{"pid":232}}
+{"ms":77,"log":"input desktop not readable (a secure desktop): windows suspended"}
+{"ms":844,"log":"input desktop Default: windows served again"}
+{"ms":5022,"opened":{"height":413,"id":8589934593,"parent":0,"pid":8972,"resizable":false,"session":1,"title":"Character Map","width":477}}
+{"ms":5093,"focused":{"how":"attach","id":8589934593,"ok":true,"seq":1}}
+{"ms":5093,"focus_round_trip_us":{"seq":1,"us":71029}}
+{"ms":5117,"opened":{"height":423,"id":8589934594,"parent":0,"pid":8656,"resizable":false,"session":1,"title":"About Windows","width":460}}
+{"ms":5118,"focused":{"how":"already","id":8589934593,"ok":true,"seq":2}}
+{"ms":5118,"focus_round_trip_us":{"seq":2,"us":24016}}
+{"ms":5118,"focused":{"how":"already","id":8589934593,"ok":true,"seq":3}}
+{"ms":5118,"focus_round_trip_us":{"seq":3,"us":74}}
+{"ms":5631,"changed":{"focused":false,"id":8589934593,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":8211,"focused":{"how":"direct after 10 ms","id":8589934593,"ok":true,"seq":4}}
+{"ms":8211,"focus_round_trip_us":{"seq":4,"us":10809}}
+{"ms":8231,"changed":{"focused":true,"id":8589934593,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":8969,"changed":{"focused":false,"id":8589934593,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":9802,"focused":{"how":"attach","id":8589934594,"ok":true,"seq":5}}
+{"ms":9803,"focus_round_trip_us":{"seq":5,"us":58716}}
+{"ms":9804,"changed":{"focused":true,"id":8589934594,"minimized":false,"session":1,"suspended":false,"title":"About Windows"}}
+{"ms":10088,"changed":{"focused":false,"id":8589934594,"minimized":false,"session":1,"suspended":false,"title":"About Windows"}}
+{"ms":11320,"focused":{"how":"direct after 10 ms","id":8589934593,"ok":true,"seq":6}}
+{"ms":11320,"focus_round_trip_us":{"seq":6,"us":11120}}
+{"ms":11320,"changed":{"focused":true,"id":8589934593,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":12318,"changed":{"focused":false,"id":8589934593,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":12934,"focused":{"how":"attach","id":8589934594,"ok":true,"seq":7}}
+{"ms":12934,"focus_round_trip_us":{"seq":7,"us":61321}}
+{"ms":12934,"changed":{"focused":true,"id":8589934594,"minimized":false,"session":1,"suspended":false,"title":"About Windows"}}
+{"ms":13434,"changed":{"focused":false,"id":8589934594,"minimized":false,"session":1,"suspended":false,"title":"About Windows"}}
+{"ms":14444,"focused":{"how":"direct after 10 ms","id":8589934593,"ok":true,"seq":8}}
+{"ms":14444,"focus_round_trip_us":{"seq":8,"us":11635}}
+{"ms":14456,"changed":{"focused":true,"id":8589934593,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":14552,"changed":{"focused":false,"id":8589934593,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":16057,"focused":{"how":"attach","id":8589934594,"ok":true,"seq":9}}
+{"ms":16058,"focus_round_trip_us":{"seq":9,"us":58242}}
+{"ms":16061,"changed":{"focused":true,"id":8589934594,"minimized":false,"session":1,"suspended":false,"title":"About Windows"}}
+{"ms":16785,"changed":{"focused":false,"id":8589934594,"minimized":false,"session":1,"suspended":false,"title":"About Windows"}}
+{"ms":17571,"focused":{"how":"direct after 10 ms","id":8589934593,"ok":true,"seq":10}}
+{"ms":17571,"focus_round_trip_us":{"seq":10,"us":10869}}
+{"ms":17571,"changed":{"focused":true,"id":8589934593,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":17896,"changed":{"focused":false,"id":8589934593,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":19182,"focused":{"how":"attach","id":8589934594,"ok":true,"seq":11}}
+{"ms":19183,"focus_round_trip_us":{"seq":11,"us":58060}}
+{"ms":19184,"changed":{"focused":true,"id":8589934594,"minimized":false,"session":1,"suspended":false,"title":"About Windows"}}
+{"ms":20125,"changed":{"focused":false,"id":8589934594,"minimized":false,"session":1,"suspended":false,"title":"About Windows"}}
+{"ms":30093,"closed":{"id":8589934594,"session":1}}
+{"ms":30096,"closed":{"id":8589934593,"session":1}}
+{"ms":30096,"done":true}

@@ -1,0 +1,53 @@
+{
+ "time": 649134.388699894,
+ "slots": 32,
+ "host_epoch": 6,
+ "helper_active": 1,
+ "heartbeat": 7031,
+ "table_seq": 5,
+ "helper_epoch": 2,
+ "live": [
+  {
+   "slot": 0,
+   "window": "0x200000001",
+   "seq": 92,
+   "width": 477,
+   "height": 413,
+   "stride": 1908,
+   "flags": 1,
+   "x": 22,
+   "y": 65,
+   "parent": "0x0",
+   "dpi": 96,
+   "geometry_seq": 7,
+   "damage": [
+    0,
+    1,
+    477,
+    30
+   ],
+   "png": "/home/vmlab/src/stc/b1313/results-w3/two/slot-0.png"
+  },
+  {
+   "slot": 1,
+   "window": "0x200000002",
+   "seq": 43,
+   "width": 460,
+   "height": 423,
+   "stride": 1840,
+   "flags": 1,
+   "x": 37,
+   "y": 33,
+   "parent": "0x0",
+   "dpi": 96,
+   "geometry_seq": 4,
+   "damage": [
+    0,
+    1,
+    460,
+    30
+   ],
+   "png": "/home/vmlab/src/stc/b1313/results-w3/two/slot-1.png"
+  }
+ ]
+}
