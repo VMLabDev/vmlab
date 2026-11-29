@@ -49,13 +49,25 @@ const ENABLE_STRIDE: u64 = 0x80;
 const CONTEXT: u64 = 0x20_0000;
 const CONTEXT_STRIDE: u64 = 0x1000;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct State {
-    priority: [u32; SOURCES],
+    priority: Vec<u32>,
     pending: [u32; WORDS],
     claimed: [u32; WORDS],
     enable: Vec<[u32; WORDS]>,
     threshold: Vec<u32>,
+}
+
+impl State {
+    fn new(contexts: usize) -> Self {
+        Self {
+            priority: vec![0; SOURCES],
+            pending: [0; WORDS],
+            claimed: [0; WORDS],
+            enable: vec![[0; WORDS]; contexts],
+            threshold: vec![0; contexts],
+        }
+    }
 }
 
 pub struct Plic {
@@ -79,11 +91,7 @@ impl Plic {
     pub fn new(outputs: Vec<Arc<dyn IrqLine>>) -> Arc<Mutex<Self>> {
         let contexts = outputs.len();
         Arc::new(Mutex::new(Self {
-            state: State {
-                enable: vec![[0; WORDS]; contexts],
-                threshold: vec![0; contexts],
-                ..State::default()
-            },
+            state: State::new(contexts),
             levels: vec![None; contexts],
             outputs,
             inputs: vec![0; SOURCES],
@@ -295,11 +303,7 @@ impl Resettable for Plic {
     /// after QEMU's reset.
     fn reset(&mut self) -> Result<(), DeviceError> {
         let contexts = self.contexts();
-        self.state = State {
-            enable: vec![[0; WORDS]; contexts],
-            threshold: vec![0; contexts],
-            ..State::default()
-        };
+        self.state = State::new(contexts);
         self.levels = vec![None; contexts];
         self.update();
         Ok(())
