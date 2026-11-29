@@ -10,6 +10,10 @@
 //! installed by the template build) or in the foreground for debugging.
 
 mod app;
+// What autologon of the default login writes on a Windows guest: portable
+// like `rdp`, so the build host's tests reach it.
+#[cfg(any(windows, test))]
+mod autologon;
 mod clipboard;
 // What a macOS guest's own answers mean: portable like `rdp`, so the build
 // host's tests reach it.

@@ -834,6 +834,12 @@ vocabulary! {
             #[serde(default)] from: Option<String>,
             #[serde(default)] data: Option<String>,
             #[serde(default)] mode: Option<u32>,
+            /// Whose files these become — see [`LabRequest::MachineExec`].
+            /// Absent is the machine's default login; `SYSTEM`/`root` is the
+            /// agent identity, which an installer that writes under a
+            /// machine-wide directory needs.
+            #[serde(default)] user: Option<String>,
+            #[serde(default)] password: Option<String>,
         },
         /// Copy a file out of the guest: to `to`, a host path the daemon can
         /// write, or — with `to` omitted — back inline as base64, for a caller

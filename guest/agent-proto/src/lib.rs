@@ -113,6 +113,11 @@ pub mod features {
     /// [`crate::app::AppMode::Rdp`]. Advertised by the Windows agent; an
     /// edition with no RDP host refuses the open by name.
     pub const APP_RDP: &str = "app_rdp";
+    /// Autologon of the machine's default login (apps console H7): the agent
+    /// answers [`HostMsg::SetAutologon`] with [`AgentMsg::AutologonSet`] or
+    /// [`AgentMsg::AutologonFailed`], and [`HostMsg::ConsoleSession`] with
+    /// [`AgentMsg::ConsoleSession`]. Advertised by the Windows agent.
+    pub const AUTOLOGON: &str = "autologon";
 }
 
 /// Whether `name` is usable as a process-tree name: 1 to 64 ASCII letters,
@@ -558,6 +563,21 @@ pub enum HostMsg {
     /// Ask for the guest's system clock; the agent replies [`AgentMsg::Time`].
     /// Only sent to an agent advertising [`features::GET_TIME`].
     GetTime,
+    /// Make Windows log `logon`'s account on at the console at boot and after
+    /// a logoff (apps console H7): the password is stored as the LSA secret
+    /// `DefaultPassword`, never as a registry value, and the Winlogon values
+    /// `AutoAdminLogon`, `DefaultUserName` and `DefaultDomainName` are set.
+    /// A plain `DefaultPassword` value and `AutoLogonCount` are removed.
+    /// Written only where they differ. The agent replies
+    /// [`AgentMsg::AutologonSet`] or [`AgentMsg::AutologonFailed`]. Only sent
+    /// to an agent advertising [`features::AUTOLOGON`]; `elevated` is unused.
+    SetAutologon {
+        logon: Logon,
+    },
+    /// Ask who is logged on at the console session; the agent replies
+    /// [`AgentMsg::ConsoleSession`]. Only sent to an agent advertising
+    /// [`features::AUTOLOGON`].
+    ConsoleSession,
     /// Open a **shared app** session on channel `id` (PRD §20), which then
     /// carries length-prefixed [`app`] records rather than raw bytes. For
     /// waypipe and X11 the agent sets up the guest-side endpoint and starts
@@ -676,6 +696,19 @@ pub enum AgentMsg {
     /// Reply to [`HostMsg::GetTime`]: the guest's system clock, milliseconds
     /// since the Unix epoch, UTC.
     Time { unix_ms: i64 },
+    /// Reply to [`HostMsg::SetAutologon`]: the values are in place.
+    /// `changed` is false when every one of them already was, so Windows has
+    /// nothing new to read at the next boot.
+    AutologonSet { changed: bool },
+    /// Reply to [`HostMsg::SetAutologon`]: the values could not be set.
+    AutologonFailed { msg: String },
+    /// Reply to [`HostMsg::ConsoleSession`]: the account logged on at the
+    /// console session as `DOMAIN\user`, or `None` when nobody is (the logon
+    /// screen, or a boot whose logon has not finished).
+    ConsoleSession {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<String>,
+    },
     /// Grant the host more send credit on a channel.
     WindowAdjust { id: u32, bytes: u64 },
     /// A channel failed (`id` set) or the agent hit a channel-less error.
@@ -1382,6 +1415,43 @@ mod tests {
             )
             .unwrap(),
             AgentMsg::TimeSetFailed { msg: "no".into() }
+        );
+    }
+
+    #[test]
+    fn autologon_wire_shape() {
+        let logon = Logon {
+            user: r"PROBE\dev".into(),
+            secret: "pw".into(),
+            elevated: false,
+        };
+        assert_eq!(
+            serde_json::to_value(HostMsg::SetAutologon { logon }).unwrap(),
+            serde_json::json!({"cmd": "set_autologon",
+                "logon": {"user": "PROBE\\dev", "secret": "pw", "elevated": false}})
+        );
+        assert_eq!(
+            serde_json::to_value(HostMsg::ConsoleSession).unwrap(),
+            serde_json::json!({"cmd": "console_session"})
+        );
+        assert_eq!(
+            serde_json::from_value::<AgentMsg>(
+                serde_json::json!({"event": "autologon_set", "changed": true})
+            )
+            .unwrap(),
+            AgentMsg::AutologonSet { changed: true }
+        );
+        assert_eq!(
+            serde_json::from_value::<AgentMsg>(
+                serde_json::json!({"event": "autologon_failed", "msg": "no"})
+            )
+            .unwrap(),
+            AgentMsg::AutologonFailed { msg: "no".into() }
+        );
+        assert_eq!(
+            serde_json::from_value::<AgentMsg>(serde_json::json!({"event": "console_session"}))
+                .unwrap(),
+            AgentMsg::ConsoleSession { user: None }
         );
     }
 

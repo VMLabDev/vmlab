@@ -357,6 +357,12 @@ pub enum Boot {
         secure_boot: bool,
         #[serde(default)]
         bootorder: Vec<String>,
+        /// The SBI firmware of a riscv64 `virt` machine (`riscv_virt`),
+        /// loaded at the base of RAM and started by the reset ROM in
+        /// M-mode: OpenSBI's `fw_dynamic.bin` (phase 3b, DESIGN.md F4).
+        /// Every other firmware takes none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sbi: Option<PathBuf>,
     },
 }
 
@@ -585,6 +591,10 @@ pub enum FirmwareKind {
     /// The UEFI firmware of an aarch64 `virt` machine, in its two flash
     /// banks: `code` and `vars`.
     Aavmf,
+    /// The firmware of a riscv64 `virt` machine: OpenSBI in M-mode
+    /// (`sbi`), then EDK2 `RISCV_VIRT` in S-mode from the first flash bank
+    /// (`code`), with its variables in the second (`vars`).
+    RiscvVirt,
 }
 
 /// Bus-zero BDF. Range and collision checks belong to machine validation.

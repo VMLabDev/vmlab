@@ -4,6 +4,7 @@
 //! clipboard helper, process trees as job objects, the guest side of a
 //! shared app over RDP RemoteApp, and the SCM service entry.
 
+pub mod autologon;
 pub mod clipboard;
 pub mod conpty;
 pub mod eventlog;
@@ -129,6 +130,7 @@ impl crate::mux::Platform for WindowsPlatform {
             features::SET_TIME.to_string(),
             features::GET_TIME.to_string(),
             features::APP_RDP.to_string(),
+            features::AUTOLOGON.to_string(),
         ]
     }
 
@@ -177,5 +179,13 @@ impl crate::mux::Platform for WindowsPlatform {
 
     fn app_rdp_prepare(&self, logon: &Logon) -> Result<(), String> {
         rdp::prepare(logon)
+    }
+
+    fn set_autologon(&self, logon: &Logon) -> Result<bool, String> {
+        autologon::set(logon)
+    }
+
+    fn console_user(&self) -> Result<Option<String>, String> {
+        autologon::console_user()
     }
 }

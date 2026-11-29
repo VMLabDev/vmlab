@@ -41,6 +41,9 @@ const SLICE: u64 = 1 << 18;
 /// ends the sleep at once, so this bounds only a wake that was lost.
 const IDLE: Duration = Duration::from_millis(100);
 
+/// Where the RAM of the riscv64 `virt` machine starts.
+const RAM_BASE: u64 = 0x8000_0000;
+
 /// One interrupt input of the hart: a bit of `mip` that any thread sets.
 struct HartLine {
     lines: Arc<Lines>,
@@ -101,6 +104,15 @@ pub struct Rv64Vcpu {
     logged: usize,
     /// The instruction count that the last pause logged.
     paused_at: u64,
+    /// `VMLAB_HV_RV64_TRAPS`: step the hart one instruction at a time and
+    /// log each trap it takes, for a comparison with QEMU's `-d int`.
+    trace: bool,
+    /// The windows of the boot lockstep that this hart still writes
+    /// (`VMLAB_HV_RV64_WINDOWS`, DESIGN.md O3).
+    windows: Option<super::super::windows::Windows>,
+    /// The last PCs of a traced run, for the log of a page fault.
+    recent: [u64; 48],
+    recent_at: usize,
 }
 
 impl Rv64Vcpu {
@@ -133,6 +145,10 @@ impl Rv64Vcpu {
             clint: None,
             logged: 0,
             paused_at: 0,
+            trace: std::env::var_os("VMLAB_HV_RV64_TRAPS").is_some(),
+            windows: super::super::windows::Windows::from_variable("VMLAB_HV_RV64_WINDOWS", id),
+            recent: [0; 48],
+            recent_at: 0,
         }
     }
 
@@ -196,6 +212,129 @@ impl Rv64Vcpu {
     }
 }
 
+impl Rv64Vcpu {
+    /// Write the window of the lockstep that is due: the state of the hart
+    /// as text and the RAM of the machine.
+    fn write_window(&mut self) {
+        let Some(windows) = &mut self.windows else {
+            return;
+        };
+        let instructions = self.cpu.state.instret;
+        if !windows.due(instructions) {
+            return;
+        }
+        let number = windows.plan(instructions);
+        let directory = windows.directory().to_path_buf();
+        let start = vmlab_hv_tcg_rv64::oracle::window::Start {
+            instructions,
+            state: self.cpu.state.clone(),
+        };
+        let written = super::super::windows::write_ram(
+            &self.cpu.memory,
+            RAM_BASE,
+            &directory.join(format!("window-{number}.ram")),
+        )
+        .and_then(|size| {
+            // The text last: a window is whole when its text is there.
+            std::fs::write(
+                directory.join(format!("window-{number}.txt")),
+                start.to_text(),
+            )?;
+            Ok(size)
+        });
+        match written {
+            Ok(size) => log::info!(
+                "vcpu {}: window {number} written after {instructions} instructions, at {:#x}, {} MiB of RAM",
+                self.id,
+                start.state.pc,
+                size >> 20
+            ),
+            Err(error) => {
+                log::error!(
+                    "vcpu {}: window {number}: {error}: no more windows",
+                    self.id
+                );
+                self.windows = None;
+            }
+        }
+    }
+
+    /// The page-table entries of `vaddr` under `satp`, for the log.
+    fn walk(&mut self, vaddr: u64) -> String {
+        use vmlab_hv_tcg::Memory;
+        let satp = self.cpu.state.csr.satp;
+        let levels = match satp >> 60 {
+            8 => 3,
+            9 => 4,
+            _ => return format!("satp {satp:#x}"),
+        };
+        let mut table = satp & ((1 << 44) - 1);
+        let mut out = format!("satp {satp:#x}");
+        for level in (0..levels).rev() {
+            let index = vaddr >> (12 + 9 * level) & 0x1ff;
+            let address = (table << 12) + index * 8;
+            let mut bytes = [0u8; 8];
+            let _ = self.cpu.memory.read(address, &mut bytes);
+            let entry = u64::from_le_bytes(bytes);
+            out += &format!(" L{level}@{address:#x}={entry:#x}");
+            if entry & 1 == 0 || entry & 0xe != 0 {
+                break;
+            }
+            table = entry >> 10 & ((1 << 44) - 1);
+        }
+        out
+    }
+
+    /// One slice a step at a time, with a line in the log for each trap:
+    /// the registers that a trap writes, when a step changed them.
+    fn run_traced(&mut self, slice: u64) -> CoreExit {
+        let traps = |state: &State| {
+            let csr = &state.csr;
+            (csr.mcause, csr.mepc, csr.scause, csr.sepc)
+        };
+        for _ in 0..slice {
+            let before = traps(&self.cpu.state);
+            let pc = self.cpu.state.pc;
+            self.recent[self.recent_at % self.recent.len()] = pc;
+            self.recent_at += 1;
+            let instret = self.cpu.state.instret;
+            if let Some(trap) = self.cpu.step() {
+                return CoreExit::Trap(trap);
+            }
+            let after = traps(&self.cpu.state);
+            if after != before {
+                let csr = &self.cpu.state.csr;
+                let (mode, cause, epc, tval) = if (after.0, after.1) != (before.0, before.1) {
+                    ("m", csr.mcause, csr.mepc, csr.mtval)
+                } else {
+                    ("s", csr.scause, csr.sepc, csr.stval)
+                };
+                log::info!(
+                    "vcpu {} trap {mode}: cause {cause:#x} epc {epc:#x} tval {tval:#x} from {pc:#x} to {:#x} at {instret}",
+                    self.id,
+                    self.cpu.state.pc,
+                );
+            }
+            if after != before && matches!(self.cpu.state.csr.scause, 12 | 13 | 15) {
+                let walk = self.walk(self.cpu.state.csr.stval);
+                let n = self.recent.len();
+                let recent: Vec<String> = (0..n)
+                    .map(|i| format!("{:#x}", self.recent[(self.recent_at + i) % n]))
+                    .collect();
+                log::info!(
+                    "vcpu {} page fault walk: {walk}; the last PCs: {}",
+                    self.id,
+                    recent.join(" ")
+                );
+            }
+            if self.cpu.waiting {
+                return CoreExit::Wait;
+            }
+        }
+        CoreExit::Budget
+    }
+}
+
 impl VcpuBackend for Rv64Vcpu {
     fn run(&mut self, running: bool) -> Exit {
         // No exit of this backend leaves an access open.
@@ -204,7 +343,18 @@ impl VcpuBackend for Rv64Vcpu {
         }
         self.waker.clear();
         self.tick();
-        let exit = self.cpu.run(SLICE);
+        // A slice ends at the next window of the lockstep.
+        let slice = self
+            .windows
+            .as_ref()
+            .and_then(|windows| windows.left(self.cpu.state.instret))
+            .map_or(SLICE, |left| left.clamp(1, SLICE));
+        let exit = if self.trace {
+            self.run_traced(slice)
+        } else {
+            self.cpu.run(slice)
+        };
+        self.write_window();
         self.tick();
         self.log_unknown();
         match exit {
@@ -226,11 +376,15 @@ impl VcpuBackend for Rv64Vcpu {
             return;
         }
         self.paused_at = instructions;
+        let jit = self.cpu.jit_counts();
         log::info!(
-            "vcpu {}: paused after {} instructions, {} translated blocks",
+            "vcpu {}: paused after {} instructions, {} translated blocks, {} compiled, {} runs of compiled code, {} replay checks",
             self.id,
             instructions,
-            self.cpu.translations
+            self.cpu.translations,
+            jit.compiled,
+            jit.runs,
+            jit.checked
         );
     }
 
