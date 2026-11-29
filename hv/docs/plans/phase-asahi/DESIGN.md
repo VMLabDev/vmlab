@@ -804,7 +804,13 @@ D2 asks that the design stops where only an Apple binary could answer.
 - **U7.** Which distribution image can be put on the disk without Apple's
   installer steps, and how. Z14.
 - **U8.** The instruction count of each boot and the host load of eight
-  idle vCPUs. Z2 and Z5.
+  idle vCPUs. Z2 and Z5. Settled at EL1 in `Z2-REPORT.md`: Linux reaches
+  its initramfs shell after 1.5 billion instructions at 1 vCPU and 15.5
+  billion at 8 (most of them the WFE spin of m1n1's secondaries before
+  Linux takes them), and an idle guest of 8 vCPUs takes about 1 % of one
+  host CPU. The same report has the findings of Z2: m1n1 stops the Linux
+  tree at its `gpu` alias without an ADT `/arm-io/sgx`, and needs a serial
+  number, a manufacturer and a unique chip number in the ADT.
 
 ### Cards
 
@@ -844,6 +850,8 @@ Z1 and Z4 have no dependency on each other, and Z4 waits only for cards of
 #1235. So two agents start at once, beside the cards of #1235. Z10 can start
 today. Z10 is built (card #1292): its proof is in
 `verification-z10.md`. The cards of N25 are written by Z19.
+
+Z2 is built (card #1334): its proof is in `Z2-REPORT.md`.
 
 The lead files the cards. This document creates none.
 

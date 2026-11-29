@@ -624,6 +624,15 @@ fn linux_reaches_the_initramfs_shell_at_1_2_and_8_vcpus_and_a_watchdog_reboot_co
             );
         }
         eprintln!("== serial at {vcpus} vCPUs ==\n{}", machine.serial());
+        // R1: the addresses that no device decoded (tier T3) and each
+        // system register that the CPU lacks, from the log of vmlab-hv.
+        let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+        for line in hv
+            .lines()
+            .filter(|line| line.contains("no device") || line.contains("Undefined"))
+        {
+            eprintln!("vmlab-hv at {vcpus} vCPUs: {line}");
+        }
         machine.quit();
     }
 }
