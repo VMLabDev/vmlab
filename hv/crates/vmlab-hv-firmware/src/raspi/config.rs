@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 
+use super::overlay::{self, Directive};
 use super::{Board, Log};
 
 /// The keys that the firmware stage honours (RF3). `initramfs` is honoured
@@ -34,9 +35,16 @@ pub const HONOURED: &[&str] = &[
     "otg_mode",
 ];
 
-/// Keys that are named in the log on each line, as each line may differ:
-/// the overlay merge and its parameters come with card RC18 (RF7).
-const OVERLAYS: &[&str] = &["dtoverlay", "dtparam"];
+/// The keys of overlays and parameters (RF7), with their older names
+/// `device_tree_overlay` and `device_tree_param` (*from memory*). They are
+/// kept in order: the stage applies them after it reads the tree.
+const OVERLAYS: &[&str] = &["dtoverlay", "device_tree_overlay"];
+const PARAMS: &[&str] = &["dtparam", "device_tree_param"];
+
+/// The keys that would load overlays for hardware that the firmware
+/// probes. The machine has no camera and no display to find, and the
+/// overlays they would load are never applied (RF7).
+const AUTO_DETECT: &[&str] = &["camera_auto_detect", "display_auto_detect"];
 
 /// How deep `include` nests.
 const MAX_INCLUDE: usize = 8;
@@ -56,6 +64,8 @@ pub struct Config {
     pub values: BTreeMap<String, String>,
     /// `initramfs`: the file and where it goes.
     pub initramfs: Option<(String, Placement)>,
+    /// `dtoverlay` and `dtparam` lines, in order (RF7).
+    pub overlays: Vec<Directive>,
 }
 
 impl Config {
@@ -254,9 +264,18 @@ fn lines(
         if HONOURED.contains(&key) {
             config.values.insert(key.to_string(), value.to_string());
         } else if OVERLAYS.contains(&key) {
-            log.ignored(format!(
-                "config.txt: {key}={value} is not applied: overlays and parameters come with RC18"
-            ));
+            config.overlays.push(overlay::parse_overlay(value));
+        } else if PARAMS.contains(&key) {
+            config
+                .overlays
+                .push(Directive::Params(overlay::parse_params(value)));
+        } else if AUTO_DETECT.contains(&key) {
+            if ignored.insert(key.to_string()) {
+                log.ignored(format!(
+                    "config.txt: the key {key} is ignored: the machine has no camera or display \
+                     to detect, and the overlays it would load are never applied"
+                ));
+            }
         } else if ignored.insert(key.to_string()) {
             log.ignored(format!("config.txt: the key {key} is ignored"));
         }

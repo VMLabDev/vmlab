@@ -325,12 +325,43 @@ fn be(cells: &[u32]) -> Vec<u8> {
 
 pub const TREE_ARGS: &str = "coherent_pool=1M 8250.nr_uarts=1 snd_bcm2835.enable_headphones=0";
 
+/// What `dtparam=audio=on` adds to the tree's `bootargs`: the `on` entry
+/// of the `audio` parameter of `bcm2711-rpi-4-b.dtb` (RM1).
+pub const AUDIO_ON: &str = "snd_bcm2835.enable_headphones=1 snd_bcm2835.enable_hdmi=1";
+
+/// The phandles of `bcm2711-rpi-4-b.dtb` of Raspberry Pi OS 2026-10-06
+/// for the nodes the test tree has (RM1, `fdtget`).
+pub mod phandle {
+    pub const UART0_PINS: u32 = 0x09;
+    pub const BT_PINS: u32 = 0x0a;
+    pub const BT: u32 = 0x41;
+    pub const MINIBT: u32 = 0x42;
+    pub const UART0: u32 = 0x43;
+    pub const UART1: u32 = 0x44;
+    pub const SPI0: u32 = 0x46;
+    pub const I2C1: u32 = 0x48;
+    pub const WATCHDOG: u32 = 0x49;
+    pub const CHOSEN: u32 = 0x54;
+    pub const USB: u32 = 0xc5;
+}
+
+/// An entry of `__overrides__`: a phandle and its string.
+pub fn override_entry(phandle: u32, spec: &str) -> Vec<u8> {
+    let mut v = be(&[phandle]);
+    v.extend(s(spec));
+    v
+}
+
 /// A tree with the parts of `bcm2711-rpi-4-b` that the stage edits, as
 /// that tree has them (RM1): its aliases, `/chosen`, the empty `/memory@0`,
 /// four spin-table CPUs, the PMU, both UARTs with their `bluetooth`
 /// children, the radio's `wifi@1`, GENET, and the two USB hosts of the SoC
 /// that `otg_mode` chooses between on a CM4, both disabled as in
-/// `bcm2711-rpi-cm4` (RC7).
+/// `bcm2711-rpi-cm4` (RC7). For RF7 it has the phandles, the labels
+/// (`__symbols__`) and the parameters (`__overrides__`) that the
+/// overlays and the `dtparam` lines of the two images use, with their
+/// values in the tree of the image: the pin groups of the PL011 and the
+/// radio, SPI0, I2C1 and the power manager's watchdog.
 pub fn pi4_tree() -> Vec<u8> {
     let cpu = |n: u32| {
         node(
@@ -344,16 +375,31 @@ pub fn pi4_tree() -> Vec<u8> {
             vec![],
         )
     };
-    let bluetooth = |status: &str| {
+    let bluetooth = |status: &str, phandle: u32| {
         node(
             "bluetooth",
             &[
                 ("compatible", &s("brcm,bcm43438-bt")),
                 ("status", &s(status)),
+                ("phandle", &be(&[phandle])),
             ],
             vec![],
         )
     };
+    let pins = |name: &str, pins: &[u32], function: u32, pull: &[u32], phandle: u32| {
+        node(
+            name,
+            &[
+                ("brcm,pins", &be(pins)),
+                ("brcm,function", &be(&[function])),
+                ("brcm,pull", &be(pull)),
+                ("phandle", &be(&[phandle])),
+            ],
+            vec![],
+        )
+    };
+    let audio = "bootargs{on='snd_bcm2835.enable_headphones=1 snd_bcm2835.enable_hdmi=1',\
+                 off='snd_bcm2835.enable_headphones=0 snd_bcm2835.enable_hdmi=0'}";
     let root = node(
         "",
         &[
@@ -377,6 +423,7 @@ pub fn pi4_tree() -> Vec<u8> {
                 &[
                     ("stdout-path", &s("serial0:115200n8")),
                     ("bootargs", &s(TREE_ARGS)),
+                    ("phandle", &be(&[phandle::CHOSEN])),
                 ],
                 vec![],
             ),
@@ -389,22 +436,64 @@ pub fn pi4_tree() -> Vec<u8> {
                         &[
                             ("compatible", b"arm,pl011\0arm,primecell\0"),
                             ("status", &s("okay")),
+                            ("pinctrl-names", &s("default")),
+                            (
+                                "pinctrl-0",
+                                &be(&[phandle::UART0_PINS, phandle::BT_PINS]),
+                            ),
+                            ("phandle", &be(&[phandle::UART0])),
                         ],
-                        vec![bluetooth("okay")],
+                        vec![bluetooth("okay", phandle::BT)],
                     ),
                     node(
                         "serial@7e215040",
                         &[
                             ("compatible", &s("brcm,bcm2835-aux-uart")),
                             ("status", &s("disabled")),
+                            ("phandle", &be(&[phandle::UART1])),
                         ],
-                        vec![bluetooth("disabled")],
+                        vec![bluetooth("disabled", phandle::MINIBT)],
                     ),
                     node(
                         "usb@7e980000",
                         &[
                             ("compatible", &s("brcm,bcm2708-usb")),
                             ("status", &s("disabled")),
+                            ("phandle", &be(&[phandle::USB])),
+                        ],
+                        vec![],
+                    ),
+                    node(
+                        "gpio@7e200000",
+                        &[("compatible", &s("brcm,bcm2711-gpio"))],
+                        vec![
+                            pins("uart0_pins", &[32, 33], 7, &[0, 2], phandle::UART0_PINS),
+                            pins("bt_pins", &[45, 0], 0, &[2], phandle::BT_PINS),
+                        ],
+                    ),
+                    node(
+                        "spi@7e204000",
+                        &[
+                            ("compatible", &s("brcm,bcm2835-spi")),
+                            ("status", &s("disabled")),
+                            ("phandle", &be(&[phandle::SPI0])),
+                        ],
+                        vec![],
+                    ),
+                    node(
+                        "i2c@7e804000",
+                        &[
+                            ("compatible", b"brcm,bcm2711-i2c\0brcm,bcm2835-i2c\0"),
+                            ("status", &s("disabled")),
+                            ("phandle", &be(&[phandle::I2C1])),
+                        ],
+                        vec![],
+                    ),
+                    node(
+                        "watchdog@7e100000",
+                        &[
+                            ("compatible", b"brcm,bcm2711-pm\0brcm,bcm2835-pm-wdt\0"),
+                            ("phandle", &be(&[phandle::WATCHDOG])),
                         ],
                         vec![],
                     ),
@@ -453,6 +542,36 @@ pub fn pi4_tree() -> Vec<u8> {
                 &[("device_type", &s("memory")), ("reg", &[0; 12])],
                 vec![],
             ),
+            node(
+                "__overrides__",
+                &[
+                    ("spi", &override_entry(phandle::SPI0, "status")),
+                    ("i2c_arm", &override_entry(phandle::I2C1, "status")),
+                    (
+                        "watchdog",
+                        &override_entry(phandle::WATCHDOG, "early-watchdog?"),
+                    ),
+                    ("audio", &override_entry(phandle::CHOSEN, audio)),
+                ],
+                vec![],
+            ),
+            node(
+                "__symbols__",
+                &[
+                    ("gpio", &s("/soc/gpio@7e200000")),
+                    ("bt_pins", &s("/soc/gpio@7e200000/bt_pins")),
+                    ("uart0_pins", &s("/soc/gpio@7e200000/uart0_pins")),
+                    ("uart0", &s("/soc/serial@7e201000")),
+                    ("bt", &s("/soc/serial@7e201000/bluetooth")),
+                    ("spi0", &s("/soc/spi@7e204000")),
+                    ("uart1", &s("/soc/serial@7e215040")),
+                    ("minibt", &s("/soc/serial@7e215040/bluetooth")),
+                    ("i2c1", &s("/soc/i2c@7e804000")),
+                    ("usb", &s("/soc/usb@7e980000")),
+                    ("watchdog", &s("/soc/watchdog@7e100000")),
+                ],
+                vec![],
+            ),
         ],
     );
     Tree {
@@ -461,4 +580,153 @@ pub fn pi4_tree() -> Vec<u8> {
         boot_cpu: 0,
     }
     .to_blob()
+}
+
+/// A target that a fixup fills: dtc writes `0xffffffff`.
+const UNRESOLVED: u32 = 0xffff_ffff;
+
+fn fragment(n: u32, target: Option<u32>, path: Option<&str>, body: Node) -> Node {
+    let mut properties: Vec<(&str, Vec<u8>)> = Vec::new();
+    if let Some(target) = target {
+        properties.push(("target", be(&[target])));
+    }
+    if let Some(path) = path {
+        properties.push(("target-path", s(path)));
+    }
+    let refs: Vec<(&str, &[u8])> = properties.iter().map(|(n, v)| (*n, v.as_slice())).collect();
+    node(&format!("fragment@{n}"), &refs, vec![body])
+}
+
+fn overlay_body(properties: &[(&str, &[u8])]) -> Node {
+    node("__overlay__", properties, vec![])
+}
+
+fn overlay_blob(root: Vec<Node>) -> Vec<u8> {
+    Tree {
+        reservations: vec![],
+        root: node("", &[("compatible", &s("brcm,bcm2835"))], root),
+        boot_cpu: 0,
+    }
+    .to_blob()
+}
+
+/// `overlays/disable-bt.dtbo` as both images have it (sha256 `ea69d22d...`,
+/// the same file in each; `dtc -I dtb -O dts` of it, RC18): the mini UART
+/// off, the PL011 on the pins of GPIO 14 and 15, the radio off, its pins
+/// emptied, and the aliases that make the PL011 `serial0`.
+pub fn disable_bt_overlay() -> Vec<u8> {
+    let empty: &[u8] = &[];
+    let pins_off = || {
+        overlay_body(&[
+            ("brcm,pins", empty),
+            ("brcm,function", empty),
+            ("brcm,pull", empty),
+        ])
+    };
+    let fixup = |places: &[&str]| -> Vec<u8> { places.iter().flat_map(|p| s(p)).collect() };
+    overlay_blob(vec![
+        fragment(
+            0,
+            Some(UNRESOLVED),
+            None,
+            overlay_body(&[("status", &s("disabled"))]),
+        ),
+        fragment(
+            1,
+            Some(UNRESOLVED),
+            None,
+            overlay_body(&[
+                ("pinctrl-names", &s("default")),
+                ("pinctrl-0", &be(&[UNRESOLVED])),
+                ("status", &s("okay")),
+            ]),
+        ),
+        fragment(
+            2,
+            Some(UNRESOLVED),
+            None,
+            overlay_body(&[("status", &s("disabled"))]),
+        ),
+        fragment(3, Some(UNRESOLVED), None, pins_off()),
+        fragment(4, Some(UNRESOLVED), None, pins_off()),
+        fragment(
+            5,
+            None,
+            Some("/aliases"),
+            overlay_body(&[
+                ("serial0", &s("/soc/serial@7e201000")),
+                ("serial1", &s("/soc/serial@7e215040")),
+            ]),
+        ),
+        node(
+            "__fixups__",
+            &[
+                ("uart1", &fixup(&["/fragment@0:target:0"])),
+                ("uart0", &fixup(&["/fragment@1:target:0"])),
+                (
+                    "uart0_pins",
+                    &fixup(&["/fragment@1/__overlay__:pinctrl-0:0", "/fragment@3:target:0"]),
+                ),
+                ("bt", &fixup(&["/fragment@2:target:0"])),
+                ("bt_pins", &fixup(&["/fragment@4:target:0"])),
+            ],
+            vec![],
+        ),
+    ])
+}
+
+/// `overlays/dwc2.dtbo` as both images have it (sha256 `3e6f8e33...`,
+/// RC18): the DWC2 on, in OTG mode by default, with its three parameters,
+/// a label on its `__overlay__` and the local fixups of the parameters.
+pub fn dwc2_overlay() -> Vec<u8> {
+    let body = overlay_body(&[
+        ("compatible", &s("brcm,bcm2835-usb")),
+        ("dr_mode", &s("otg")),
+        ("g-np-tx-fifo-size", &be(&[0x20])),
+        ("g-rx-fifo-size", &be(&[0x22e])),
+        (
+            "g-tx-fifo-size",
+            &be(&[0x200, 0x200, 0x200, 0x200, 0x200, 0x100, 0x100]),
+        ),
+        ("status", &s("okay")),
+        ("phandle", &be(&[1])),
+    ]);
+    let mut fragment = fragment(0, Some(UNRESOLVED), None, body);
+    fragment.properties.push(("#address-cells".into(), be(&[1])));
+    fragment.properties.push(("#size-cells".into(), be(&[1])));
+    overlay_blob(vec![
+        fragment,
+        node(
+            "__overrides__",
+            &[
+                ("dr_mode", &override_entry(1, "dr_mode")),
+                ("g-np-tx-fifo-size", &override_entry(1, "g-np-tx-fifo-size:0")),
+                ("g-rx-fifo-size", &override_entry(1, "g-rx-fifo-size:0")),
+            ],
+            vec![],
+        ),
+        node(
+            "__symbols__",
+            &[("dwc2_usb", &s("/fragment@0/__overlay__"))],
+            vec![],
+        ),
+        node(
+            "__fixups__",
+            &[("usb", &s("/fragment@0:target:0"))],
+            vec![],
+        ),
+        node(
+            "__local_fixups__",
+            &[],
+            vec![node(
+                "__overrides__",
+                &[
+                    ("dr_mode", &be(&[0])),
+                    ("g-np-tx-fifo-size", &be(&[0])),
+                    ("g-rx-fifo-size", &be(&[0])),
+                ],
+                vec![],
+            )],
+        ),
+    ])
 }
