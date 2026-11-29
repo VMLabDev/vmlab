@@ -58,6 +58,17 @@ board applies overlays before it edits the tree.
   A failed merge leaves the tree as it was. The `dtparam` lines of an
   overlay that is not applied are named and not applied.
 
+- **Hostile input** (review F1 and F2). The guest can write the overlays,
+  the overlay map, the tree and `config.txt` before a reset, and the stage
+  reads them again then. A fixup must land inside the cell that dtc
+  wrote. A parameter's cell may start inside its property or right at its
+  end, and never leaves a gap. Every offset sum and every phandle move is
+  checked, and `0xffffffff` is no phandle. A byte string must be ASCII.
+  Each refusal is an error, so it becomes one line of the log, and the
+  tree stays as it was. It is never a panic or a large allocation.
+  `hostile_offsets_and_phandles_are_refused` covers each case, with the
+  failure case of the review among them.
+
 Shared interfaces changed: `Config` has the field `overlays`. The test
 tree of `raspi::testing::pi4_tree` has phandles, `__symbols__` and
 `__overrides__` now, which the machine tests of `vmlab-hv-vmm` also read.
@@ -99,7 +110,7 @@ From the two images of RC3, with `mcopy` from the boot partition into
 
 ### RO6 with overlays from the images
 
-`vmlab-hv-firmware` `raspi::tests`, 21 tests (13 before), in
+`vmlab-hv-firmware` `raspi::tests`, 22 tests (13 before), in
 `just ci::check`. The new ones:
 
 - `the_parameters_of_the_base_tree`: the four parameters of the images on

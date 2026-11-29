@@ -1022,6 +1022,12 @@ fn the_parameters_of_the_base_tree() {
     );
     overrides.set("name", entries(&[(uart0, "label")]));
     let uart = "/soc/serial@7e201000";
+    // A cell may start inside a property or right at its end, never past
+    // it: each of these starts at the end of what is there.
+    let node = t.node_mut(uart).unwrap();
+    node.set("clock", vec![0; 4]);
+    node.set("half", vec![0; 2]);
+    node.set("byte", vec![0; 1]);
     overlay::apply_param(&mut t, "cell", Some("0x1234")).unwrap();
     assert_eq!(cells_of(&t, uart, "clock"), [0, 0x1234]);
     overlay::apply_param(&mut t, "half", Some("258")).unwrap();
@@ -1047,6 +1053,106 @@ fn the_parameters_of_the_base_tree() {
     overlay::apply_param(&mut t, "name", Some("console")).unwrap();
     assert_eq!(t.node(uart).unwrap().string("label"), Some("console"));
     assert!(overlay::apply_param(&mut t, "cell", Some("many")).is_err());
+    // A value that is no ASCII is refused, not sliced.
+    assert!(overlay::apply_param(&mut t, "bytes", Some("\u{e9}0")).is_err());
+}
+
+/// Review F1 and F2 of RC18: the offsets and phandles of overlays and
+/// parameters come from files the guest can write before a reset. Each
+/// hostile value is an error (one line of the log), never a panic or a
+/// large allocation.
+#[test]
+fn hostile_offsets_and_phandles_are_refused() {
+    let base = Tree::parse(&pi4_tree()).unwrap();
+    let uart0 = phandle::UART0;
+    // Parameter offsets past the end of the property, and one whose sum
+    // overflows.
+    for spec in [
+        "clock:8",
+        "clock:100000000000",
+        "clock:18446744073709551612",
+        "clock#18446744073709551615",
+    ] {
+        let mut t = base.clone();
+        t.node_mut("/soc/serial@7e201000")
+            .unwrap()
+            .set("clock", vec![0; 4]);
+        t.root
+            .child_or_new("__overrides__")
+            .set("p", super::testing::override_entry(uart0, spec));
+        let before = t.clone();
+        let err = overlay::apply_param(&mut t, "p", Some("1")).unwrap_err();
+        assert!(err.contains("past"), "{spec}: {err}");
+        assert_eq!(t, before, "{spec}");
+    }
+    // A fixup offset outside the cell that dtc wrote, and one that
+    // overflows, in `disable-bt`.
+    for place in [
+        "/fragment@1/__overlay__:pinctrl-0:4",
+        "/fragment@1/__overlay__:pinctrl-0:100000000000",
+        "/fragment@1/__overlay__:reg:18446744073709551612",
+    ] {
+        let mut overlay = Tree::parse(&disable_bt_overlay()).unwrap();
+        let mut value = place.as_bytes().to_vec();
+        value.push(0);
+        overlay
+            .root
+            .child_mut("__fixups__")
+            .unwrap()
+            .set("uart0_pins", value);
+        let mut t = base.clone();
+        let err = overlay::apply_overlay(&mut t, overlay).unwrap_err();
+        assert!(err.contains("past"), "{place}: {err}");
+        assert_eq!(t, base, "{place}");
+    }
+    // An overlay phandle that the move above the base tree's would carry
+    // past the last phandle, as a node's phandle and through a local fixup.
+    let mut overlay = Tree::parse(&dwc2_overlay()).unwrap();
+    overlay.root.children[0].children[0].set_cells("phandle", &[u32::MAX - 1]);
+    let mut t = base.clone();
+    let err = overlay::apply_overlay(&mut t, overlay).unwrap_err();
+    assert!(err.contains("past the last phandle"), "{err}");
+    assert_eq!(t, base);
+    let mut overlay = Tree::parse(&dwc2_overlay()).unwrap();
+    overlay.root.children[1].set("dr_mode", super::testing::override_entry(u32::MAX - 1, "dr_mode"));
+    let mut t = base.clone();
+    let err = overlay::apply_overlay(&mut t, overlay).unwrap_err();
+    assert!(err.contains("past the last phandle"), "{err}");
+    // A base tree whose largest phandle leaves no room for a new one,
+    // where a fixup names a label without a phandle.
+    let mut t = base.clone();
+    t.node_mut("/soc/serial@7e215040").unwrap().remove("phandle");
+    t.node_mut("/soc/spi@7e204000")
+        .unwrap()
+        .set_cells("phandle", &[u32::MAX - 1]);
+    let before = t.clone();
+    let err = overlay::apply_overlay(&mut t, Tree::parse(&disable_bt_overlay()).unwrap())
+        .unwrap_err();
+    assert!(err.contains("past the last phandle"), "{err}");
+    assert_eq!(t, before);
+    // Through the stage, a hostile overlay is one line of the log and the
+    // boot goes on with the tree RF6 gives.
+    let mut hostile = Tree::parse(&disable_bt_overlay()).unwrap();
+    hostile
+        .root
+        .child_mut("__fixups__")
+        .unwrap()
+        .set("uart1", b"/fragment@0:target:18446744073709551612\0".to_vec());
+    let files = raspios_with(&[("overlays/disable-bt.dtbo", hostile.to_blob())]);
+    let p = run(
+        &with_config(files, "arm_64bit=1\ndtoverlay=disable-bt\n"),
+        &board(2048, 4),
+    )
+    .unwrap();
+    assert!(
+        p.log
+            .ignored
+            .iter()
+            .any(|l| l.starts_with("config.txt: dtoverlay=disable-bt is not applied")),
+        "{:?}",
+        p.log
+    );
+    assert_eq!(p.tree.alias("serial0").as_deref(), Some("/soc/serial@7e201000"));
 }
 
 /// Fragments that a parameter turns on and off (phandle 0).

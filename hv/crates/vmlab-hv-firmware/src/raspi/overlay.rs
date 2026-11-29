@@ -174,15 +174,49 @@ fn strings(value: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// Write `bytes` into the property `name` of `node` at `offset`, growing
-/// the property with zeros when it is shorter.
-fn write_at(node: &mut Node, name: &str, offset: usize, bytes: &[u8]) {
+/// How a write may change the length of a property.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Grow {
+    /// The bytes must fall inside the property: a fixup fills a cell that
+    /// dtc wrote.
+    Inside,
+    /// The bytes may also run past the end, when they start inside the
+    /// property or right at its end: a parameter's cell may add one cell,
+    /// never a gap.
+    Append,
+}
+
+/// Write `bytes` into the property `name` of `node` at `offset`. The
+/// offset comes from files on the SD card that the guest can write before
+/// a reset, so it is checked: past what `grow` allows the write is refused
+/// with an error, and no addition can overflow.
+fn write_at(
+    node: &mut Node,
+    name: &str,
+    offset: usize,
+    bytes: &[u8],
+    grow: Grow,
+) -> Result<(), String> {
     let mut value = node.property(name).unwrap_or_default().to_vec();
-    if value.len() < offset + bytes.len() {
-        value.resize(offset + bytes.len(), 0);
+    let end = offset
+        .checked_add(bytes.len())
+        .ok_or_else(|| format!("the offset {offset} of {name} is past any property"))?;
+    let fits = match grow {
+        Grow::Inside => end <= value.len(),
+        Grow::Append => offset <= value.len(),
+    };
+    if !fits {
+        return Err(format!(
+            "the offset {offset} of {name} is past the end of the property, which has {} bytes",
+            value.len()
+        ));
     }
-    value[offset..offset + bytes.len()].copy_from_slice(bytes);
+    if value.len() < end {
+        value.resize(end, 0);
+    }
+    value[offset..end].copy_from_slice(bytes);
     node.set(name, value);
+    Ok(())
 }
 
 /// Apply the parameter `name` of `tree`'s `/__overrides__` with `value`.
@@ -319,12 +353,15 @@ fn property(
         }
         Some('[') => {
             let hex = value.unwrap_or_default().trim();
+            // Only ASCII is sliced by bytes: a guest's `config.txt` may hold
+            // any text.
+            if !hex.is_ascii() || !hex.len().is_multiple_of(2) {
+                return Err(bad());
+            }
             let bytes = (0..hex.len() / 2)
                 .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16))
                 .collect::<Result<Vec<u8>, _>>()
-                .ok()
-                .filter(|_| hex.len().is_multiple_of(2))
-                .ok_or_else(bad)?;
+                .map_err(|_| bad())?;
             node.set(prop, bytes);
             Ok(format!("{path}: {prop} = [{hex}]"))
         }
@@ -346,7 +383,8 @@ fn property(
                 '.' => vec![number as u8],
                 _ => number.to_be_bytes().to_vec(),
             };
-            write_at(node, prop, offset, &bytes);
+            write_at(node, prop, offset, &bytes, Grow::Append)
+                .map_err(|e| format!("the parameter {name}: {e}"))?;
             Ok(format!("{path}: {prop} at {offset} = {number:#x}"))
         }
     }
@@ -446,19 +484,31 @@ fn fragments(
     Ok(changes)
 }
 
+/// `phandle + delta`, refused where it passes the last valid phandle
+/// (`0xffffffff` is no phandle).
+fn moved(phandle: u32, delta: u32) -> Result<u32, String> {
+    phandle
+        .checked_add(delta)
+        .filter(|p| *p != u32::MAX)
+        .ok_or_else(|| {
+            format!("the phandle {phandle:#x} moved by {delta:#x} is past the last phandle")
+        })
+}
+
 /// Add `delta` to every phandle the overlay defines.
-fn renumber(node: &mut Node, delta: u32) {
+fn renumber(node: &mut Node, delta: u32) -> Result<(), String> {
     for (name, value) in &mut node.properties {
         if (name == "phandle" || name == "linux,phandle") && value.len() == 4 {
             let old = u32::from_be_bytes(value[..4].try_into().unwrap());
             if old != 0 && old != u32::MAX {
-                value.copy_from_slice(&(old + delta).to_be_bytes());
+                value.copy_from_slice(&moved(old, delta)?.to_be_bytes());
             }
         }
     }
     for child in &mut node.children {
-        renumber(child, delta);
+        renumber(child, delta)?;
     }
+    Ok(())
 }
 
 /// `__local_fixups__`: the same shape as the overlay, each property a list
@@ -473,12 +523,18 @@ fn local_fixups(fixups: &Node, node: &mut Node, path: &str, delta: u32) -> Resul
             ) as usize;
             let value = node
                 .property(name)
-                .and_then(|v| v.get(offset..offset + 4))
+                .and_then(|v| v.get(offset..offset.checked_add(4)?))
                 .ok_or_else(|| {
                     format!("a local fixup names {path}:{name}:{offset}, which is absent")
                 })?;
             let old = u32::from_be_bytes(value.try_into().unwrap());
-            write_at(node, name, offset, &(old + delta).to_be_bytes());
+            write_at(
+                node,
+                name,
+                offset,
+                &moved(old, delta)?.to_be_bytes(),
+                Grow::Inside,
+            )?;
         }
     }
     for child in &fixups.children {
@@ -492,14 +548,16 @@ fn local_fixups(fixups: &Node, node: &mut Node, path: &str, delta: u32) -> Resul
 }
 
 /// The phandle of the base node at `path`, given one when it has none.
-fn phandle_for(base: &mut Tree, path: &str, next: &mut u32) -> Option<u32> {
-    let node = base.node_mut(path)?;
+fn phandle_for(base: &mut Tree, path: &str, next: &mut u32) -> Result<u32, String> {
+    let node = base
+        .node_mut(path)
+        .ok_or_else(|| format!("{path} is absent from the tree"))?;
     if let Some(phandle) = phandle_of(node) {
-        return Some(phandle);
+        return Ok(phandle);
     }
-    *next += 1;
+    *next = moved(*next, 1)?;
     node.set_cells("phandle", &[*next]);
-    Some(*next)
+    Ok(*next)
 }
 
 /// Merge `src` into `dst`: its properties replace those of the same name,
@@ -527,7 +585,7 @@ fn merge(dst: &mut Node, src: &Node) {
 pub fn apply_overlay(base: &mut Tree, mut overlay: Tree) -> Result<Vec<String>, String> {
     let mut work = base.clone();
     let delta = max_phandle(&work);
-    renumber(&mut overlay.root, delta);
+    renumber(&mut overlay.root, delta)?;
     let take = |root: &mut Node, name: &str| {
         let at = root.children.iter().position(|c| c.name == name)?;
         Some(root.children.remove(at))
@@ -544,7 +602,7 @@ pub fn apply_overlay(base: &mut Tree, mut overlay: Tree) -> Result<Vec<String>, 
                 .map(str::to_string)
                 .ok_or_else(|| format!("the base tree has no label {label}"))?;
             let phandle = phandle_for(&mut work, &path, &mut next)
-                .ok_or_else(|| format!("the label {label} names {path}, which the tree lacks"))?;
+                .map_err(|e| format!("the label {label}: {e}"))?;
             for place in strings(places) {
                 let mut parts = place.rsplitn(3, ':');
                 let (offset, prop, node) = (parts.next(), parts.next(), parts.next());
@@ -557,7 +615,8 @@ pub fn apply_overlay(base: &mut Tree, mut overlay: Tree) -> Result<Vec<String>, 
                 let target = overlay
                     .node_mut(node)
                     .ok_or_else(|| format!("the fixup {place:?} names a node the overlay lacks"))?;
-                write_at(target, prop, offset, &phandle.to_be_bytes());
+                write_at(target, prop, offset, &phandle.to_be_bytes(), Grow::Inside)
+                    .map_err(|e| format!("the fixup {place:?} of {label}: {e}"))?;
             }
         }
     }
