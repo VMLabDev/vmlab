@@ -216,8 +216,11 @@ pub fn exception_return(state: &mut State) {
     let target = state.system.regs[reg::ELR_EL1];
     state.set_nzcv((spsr >> 28) as u8 & 15);
     state.daif = (spsr >> 6) as u8 & 15;
-    state.set_pan_uao(spsr as u32);
     if return_is_legal(spsr, from) {
+        // PAN and UAO (N1, N6) come back with a legal return only: after
+        // one to a state that does not exist QEMU's `max` keeps both (the
+        // lockstep of card Y6 found UAO kept).
+        state.set_pan_uao(spsr as u32);
         state.context.el = (spsr >> 2) as u8 & 3;
         state.context.sp_sel = spsr & 1 != 0;
         state.il = spsr & (1 << 20) != 0;
