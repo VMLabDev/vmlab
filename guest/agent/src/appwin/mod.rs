@@ -3,7 +3,9 @@
 //! the pipes between the agent and the helper (`lines`), and which windows the
 //! helper serves (`tracker`). The Windows half is `windows/appwin`.
 
-#![cfg_attr(not(windows), allow(dead_code))]
+// Parts of the writer's API serve the tests here and vmlab-hv's test of the
+// same file (`window_writer.rs`), not the helper.
+#![allow(dead_code)]
 
 pub mod lines;
 pub mod region;

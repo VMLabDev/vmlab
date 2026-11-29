@@ -790,7 +790,7 @@ impl Writer {
     }
 
     /// The helper stops: every slot free and the helper no longer active.
-    pub fn stop(mut self) {
+    pub fn stop(&mut self) {
         self.clear_table();
         self.memory.w32(G_ACTIVE, 0);
     }

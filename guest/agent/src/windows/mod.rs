@@ -4,6 +4,7 @@
 //! clipboard helper, process trees as job objects, the guest side of a
 //! shared app over RDP RemoteApp, and the SCM service entry.
 
+pub mod appwin;
 pub mod clipboard;
 pub mod conpty;
 pub mod eventlog;

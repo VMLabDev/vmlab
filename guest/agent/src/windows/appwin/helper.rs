@@ -1,0 +1,817 @@
+//! The capture helper: the agent's own executable, started by the agent in
+//! the console session with the logged-on user's token (DESIGN.md H1). It
+//! maps the window device, lists the top-level windows of the desktop, serves
+//! those of the processes in each app session's job (H5), captures each one
+//! into a slot (H2, H3), stops publishing while the input desktop is not
+//! `Default` (H6), and answers raise, focus and close (B5, B6, U3).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::c_void;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
+use std::os::windows::io::FromRawHandle;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, FALSE, HANDLE, HWND, INVALID_HANDLE_VALUE,
+    LPARAM, RECT, TRUE,
+};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
+use windows_sys::Win32::Storage::FileSystem::{CreateFileW, OPEN_EXISTING};
+use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+use windows_sys::Win32::System::StationsAndDesktops::{
+    CloseDesktop, DESKTOP_READOBJECTS, GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, DispatchMessageW, EVENT_MAX, EVENT_MIN, EnumWindows, GW_OWNER, GWL_EXSTYLE,
+    GWL_STYLE, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_TOP, IsIconic,
+    IsWindow, IsWindowVisible, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW,
+    PostMessageW, QS_ALLINPUT, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_EX_TOOLWINDOW, WS_THICKFRAME,
+};
+
+use super::capture::{Capture, Capturer};
+use super::device::{self, Device};
+use crate::appwin::lines::{Changed, FromHelper, Opened, ToHelper};
+use crate::appwin::region::{
+    FOCUSED, Geometry, MINIMIZED, Published, Refusal, SUSPENDED, VISIBLE, Window, Writer,
+};
+use crate::appwin::tracker::{Change, Seen, Tracker};
+use crate::windows::port::wide;
+
+/// The oldest build the helper serves: Windows Server 2022 is 20348, and
+/// Windows 11 starts at 22000 (Q6, U6).
+const OLDEST_BUILD: u32 = 20348;
+/// The longest wait for a frame, a window event or a request.
+const TICK: Duration = Duration::from_millis(33);
+/// How often the window list is read with no window event in between.
+const LIST_EVERY: Duration = Duration::from_millis(250);
+/// The shortest time between two reads of the window list.
+const LIST_AT_MOST: Duration = Duration::from_millis(30);
+const CONNECT: Duration = Duration::from_secs(5);
+/// An unassigned virtual key: the input that makes the helper the process
+/// that received the last input event, so that it may set the foreground.
+const VK_UNASSIGNED: u16 = 0xE8;
+
+/// Set by the WinEvent hook: some window opened, closed, moved or changed.
+static WINDOWS_CHANGED: AtomicBool = AtomicBool::new(true);
+
+pub fn helper_main(request_path: &str) -> ! {
+    let code = match run(request_path) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("vmlab-agent capture helper: {e}");
+            1
+        }
+    };
+    std::process::exit(code);
+}
+
+fn open_pipe(path: &str, access: u32) -> std::io::Result<File> {
+    let deadline = Instant::now() + CONNECT;
+    loop {
+        // SAFETY: opens the local pipe that the agent named.
+        let raw = unsafe {
+            CreateFileW(
+                wide(path).as_ptr(),
+                access,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if raw != INVALID_HANDLE_VALUE {
+            // SAFETY: a new handle that nothing else owns.
+            return Ok(unsafe { File::from_raw_handle(raw as _) });
+        }
+        let e = std::io::Error::last_os_error();
+        if !matches!(e.raw_os_error(), Some(c) if c == ERROR_FILE_NOT_FOUND as i32 || c == ERROR_PIPE_BUSY as i32)
+            || Instant::now() >= deadline
+        {
+            return Err(e);
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn send(pipe: &mut File, line: &FromHelper) -> Result<(), String> {
+    pipe.write_all(format!("{}\n", line.line()).as_bytes())
+        .map_err(|e| format!("the agent's pipe: {e}"))
+}
+
+fn run(request_path: &str) -> Result<(), String> {
+    use crate::clipboard::helper::{PIPE_READ, PIPE_WRITE};
+    let requests = open_pipe(request_path, PIPE_READ).map_err(|e| format!("{request_path}: {e}"))?;
+    let reply_path = request_path
+        .strip_suffix("-requests")
+        .ok_or("a request pipe path ends in -requests")?;
+    let mut replies = open_pipe(&format!("{reply_path}-replies"), PIPE_WRITE)
+        .map_err(|e| format!("{reply_path}-replies: {e}"))?;
+    match Helper::new() {
+        Ok(helper) => helper.serve(requests, replies),
+        Err(e) => {
+            let _ = send(&mut replies, &FromHelper::Failed(e.clone()));
+            Err(e)
+        }
+    }
+}
+
+/// One served window.
+struct Served {
+    hwnd: u64,
+    session: u32,
+    window: Window,
+    capture: Capture,
+}
+
+struct Helper {
+    device: Device,
+    writer: Writer,
+    capturer: Capturer,
+    wake: HANDLE,
+    tracker: Tracker,
+    /// The duplicated job handle of each app session.
+    jobs: BTreeMap<u32, HANDLE>,
+    served: BTreeMap<u64, Served>,
+    /// Windows refused a slot, retried when another window closes.
+    refused: BTreeSet<u64>,
+    suspended: bool,
+    build: u32,
+}
+
+fn windows_build() -> u32 {
+    crate::windows::sysinfo::reg_str("CurrentBuildNumber")
+        .and_then(|b| b.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+impl Helper {
+    fn new() -> Result<Self, String> {
+        // Window bounds in physical pixels, as the capture's frames are.
+        // SAFETY: called once before any window is read.
+        unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let build = windows_build();
+        if build < OLDEST_BUILD {
+            return Err(format!(
+                "Windows build {build}: the apps console needs Windows 11 or Windows Server 2022"
+            ));
+        }
+        let device = device::open()?;
+        let writer = Writer::start(device.memory())?;
+        // SAFETY: an unnamed auto-reset event.
+        let wake = unsafe { CreateEventW(std::ptr::null(), FALSE, FALSE, std::ptr::null()) };
+        if wake.is_null() {
+            return Err(format!("CreateEventW: {}", std::io::Error::last_os_error()));
+        }
+        let capturer = Capturer::new(wake)?;
+        Ok(Self {
+            device,
+            writer,
+            capturer,
+            wake,
+            tracker: Tracker::default(),
+            jobs: BTreeMap::new(),
+            served: BTreeMap::new(),
+            refused: BTreeSet::new(),
+            suspended: false,
+            build,
+        })
+    }
+
+    fn serve(mut self, requests: File, mut replies: File) -> Result<(), String> {
+        send(
+            &mut replies,
+            &FromHelper::Ready {
+                slots: self.writer.layout().slots,
+                adapter: self.capturer.adapter.clone(),
+                build: self.build,
+            },
+        )?;
+        let (tx, rx) = mpsc::channel();
+        let wake = self.wake as usize;
+        thread::spawn(move || {
+            let mut reader = BufReader::new(requests);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if let Some(request) = ToHelper::parse(&line) {
+                            let _ = tx.send(Some(request));
+                        }
+                    }
+                }
+                // SAFETY: the event lives as long as the helper's process.
+                unsafe { windows_sys::Win32::System::Threading::SetEvent(wake as HANDLE) };
+            }
+            let _ = tx.send(None);
+            // SAFETY: as above.
+            unsafe { windows_sys::Win32::System::Threading::SetEvent(wake as HANDLE) };
+        });
+        // SAFETY: an out-of-context hook on this thread, which pumps messages
+        // below; it is removed before the thread ends.
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_MIN,
+                EVENT_MAX,
+                std::ptr::null_mut(),
+                Some(on_win_event),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        let result = self.serve_loop(&rx, &mut replies);
+        if !hook.is_null() {
+            // SAFETY: the hook made above.
+            unsafe { UnhookWinEvent(hook) };
+        }
+        self.served.clear();
+        for (_, job) in std::mem::take(&mut self.jobs) {
+            // SAFETY: a handle the agent duplicated into this process.
+            unsafe { CloseHandle(job) };
+        }
+        self.writer.stop();
+        result
+    }
+
+    fn serve_loop(
+        &mut self,
+        rx: &mpsc::Receiver<Option<ToHelper>>,
+        replies: &mut File,
+    ) -> Result<(), String> {
+        let mut listed = Instant::now() - LIST_EVERY;
+        loop {
+            // SAFETY: one valid event handle; messages are pumped below.
+            unsafe {
+                MsgWaitForMultipleObjects(1, &self.wake, FALSE, TICK.as_millis() as u32, QS_ALLINPUT)
+            };
+            pump_messages();
+            loop {
+                match rx.try_recv() {
+                    Ok(Some(request)) => self.request(request, replies)?,
+                    // The agent closed its pipe: the helper ends.
+                    Ok(None) | Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                }
+            }
+            self.writer.tick();
+            if self.writer.host_epoch_moved() {
+                for (id, refusal) in self.writer.reclaim() {
+                    self.drop_window(id, refusal, replies)?;
+                }
+            }
+            self.check_desktop(replies)?;
+            let now = Instant::now();
+            let since = now.duration_since(listed);
+            if since >= LIST_EVERY
+                || (since >= LIST_AT_MOST && WINDOWS_CHANGED.swap(false, Ordering::AcqRel))
+            {
+                listed = now;
+                if !self.suspended {
+                    let list = self.list();
+                    let changes = self.tracker.update(list, now);
+                    for change in changes {
+                        self.apply(change, replies)?;
+                    }
+                }
+                self.place_all();
+            }
+            if !self.suspended {
+                self.capture_all(replies)?;
+            }
+        }
+    }
+
+    fn request(&mut self, request: ToHelper, replies: &mut File) -> Result<(), String> {
+        match request {
+            ToHelper::Watch { session, job } => {
+                if let Some(old) = self.jobs.insert(session, job as HANDLE) {
+                    // SAFETY: the replaced duplicate is ours to close.
+                    unsafe { CloseHandle(old) };
+                }
+                self.tracker.watch(session, Instant::now());
+                WINDOWS_CHANGED.store(true, Ordering::Release);
+            }
+            ToHelper::Unwatch { session } => {
+                for change in self.tracker.unwatch(session) {
+                    self.apply(change, replies)?;
+                }
+                if let Some(job) = self.jobs.remove(&session) {
+                    // SAFETY: our duplicate of the session's job.
+                    unsafe { CloseHandle(job) };
+                }
+            }
+            ToHelper::Raise { id } => {
+                if let Some(hwnd) = self.hwnd_of(id) {
+                    // SAFETY: a window of this desktop; a closed one fails.
+                    unsafe {
+                        SetWindowPos(
+                            hwnd,
+                            HWND_TOP,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        )
+                    };
+                }
+            }
+            ToHelper::Focus { id, seq } => {
+                let (ok, how) = match self.hwnd_of(id) {
+                    Some(hwnd) => focus(hwnd),
+                    None => (false, "no such window".to_string()),
+                };
+                send(replies, &FromHelper::Focused { id, seq, ok, how })?;
+            }
+            ToHelper::Close { id } => {
+                if let Some(hwnd) = self.hwnd_of(id) {
+                    // SAFETY: posts to a window of this desktop.
+                    unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn hwnd_of(&self, id: u64) -> Option<HWND> {
+        self.served
+            .values()
+            .find(|s| s.window.id() == id)
+            .map(|s| s.hwnd as HWND)
+    }
+
+    /// Every top-level window of the desktop, with its session.
+    fn list(&self) -> Vec<Seen> {
+        let mut hwnds: Vec<HWND> = Vec::new();
+        // SAFETY: the callback only pushes into the vector passed as lparam,
+        // which outlives the call.
+        unsafe { EnumWindows(Some(collect), &mut hwnds as *mut Vec<HWND> as LPARAM) };
+        // SAFETY: plain query.
+        let foreground = unsafe { GetForegroundWindow() };
+        let mut sessions_of: BTreeMap<u32, Option<u32>> = BTreeMap::new();
+        hwnds
+            .into_iter()
+            .map(|hwnd| {
+                let mut seen = describe(hwnd, foreground);
+                seen.session = *sessions_of
+                    .entry(seen.pid)
+                    .or_insert_with(|| self.session_of(seen.pid));
+                seen
+            })
+            .collect()
+    }
+
+    /// The app session whose job holds the process.
+    fn session_of(&self, pid: u32) -> Option<u32> {
+        if self.jobs.is_empty() || pid == 0 {
+            return None;
+        }
+        // SAFETY: a query handle, closed below.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
+        if process.is_null() {
+            return None;
+        }
+        let found = self.jobs.iter().find_map(|(&session, &job)| {
+            let mut inside = FALSE;
+            // SAFETY: two live handles and an out pointer.
+            let ok = unsafe { IsProcessInJob(process, job, &mut inside) } != 0;
+            (ok && inside != FALSE).then_some(session)
+        });
+        // SAFETY: opened above.
+        unsafe { CloseHandle(process) };
+        found
+    }
+
+    fn geometry(&self, seen: &Seen) -> Geometry {
+        let mut flags = VISIBLE;
+        if seen.focused {
+            flags |= FOCUSED;
+        }
+        if seen.minimized {
+            flags |= MINIMIZED;
+        }
+        if self.suspended {
+            flags |= SUSPENDED;
+        }
+        let parent = self
+            .served
+            .get(&seen.owner)
+            .map_or(0, |s| s.window.id());
+        // SAFETY: a window handle; a closed one answers 0.
+        let dpi = unsafe { GetDpiForWindow(seen.hwnd as HWND) };
+        Geometry {
+            x: seen.x,
+            y: seen.y,
+            flags,
+            parent,
+            dpi,
+        }
+    }
+
+    fn apply(&mut self, change: Change, replies: &mut File) -> Result<(), String> {
+        match change {
+            Change::Opened { hwnd, session } => {
+                if self.refused.contains(&hwnd) {
+                    return Ok(());
+                }
+                let Some(seen) = self.tracker.get(hwnd).cloned() else {
+                    return Ok(());
+                };
+                let max = self.writer.layout();
+                let (w, h) = (
+                    seen.width.clamp(1, max.max_width),
+                    seen.height.clamp(1, max.max_height),
+                );
+                let geometry = self.geometry(&seen);
+                let refuse = |reason: String| FromHelper::Refused {
+                    session,
+                    id: 0,
+                    title: seen.title.clone(),
+                    reason,
+                };
+                let window = match self.writer.claim(w, h, geometry) {
+                    Ok(window) => window,
+                    Err(refusal) => {
+                        self.refused.insert(hwnd);
+                        return send(replies, &refuse(refusal.reason().to_string()));
+                    }
+                };
+                let capture = match self.capturer.start(hwnd as *mut c_void) {
+                    Ok(capture) => capture,
+                    Err(e) => {
+                        self.writer.free(window);
+                        self.refused.insert(hwnd);
+                        return send(replies, &refuse(format!("capture: {e}")));
+                    }
+                };
+                let id = window.id();
+                self.served.insert(
+                    hwnd,
+                    Served {
+                        hwnd,
+                        session,
+                        window,
+                        capture,
+                    },
+                );
+                send(
+                    replies,
+                    &FromHelper::Opened(Opened {
+                        session,
+                        id,
+                        pid: seen.pid,
+                        title: seen.title,
+                        width: w,
+                        height: h,
+                        parent: geometry.parent,
+                        resizable: seen.resizable,
+                    }),
+                )?;
+            }
+            Change::Changed { hwnd, session } => {
+                if let (Some(served), Some(seen)) = (self.served.get(&hwnd), self.tracker.get(hwnd))
+                {
+                    send(
+                        replies,
+                        &FromHelper::Changed(Changed {
+                            session,
+                            id: served.window.id(),
+                            title: seen.title.clone(),
+                            minimized: seen.minimized,
+                            focused: seen.focused,
+                            suspended: self.suspended,
+                        }),
+                    )?;
+                }
+            }
+            Change::Closed { hwnd, session } => {
+                self.refused.remove(&hwnd);
+                if let Some(served) = self.served.remove(&hwnd) {
+                    let id = served.window.id();
+                    drop(served.capture);
+                    self.writer.free(served.window);
+                    self.device.ring();
+                    send(replies, &FromHelper::Closed { session, id })?;
+                    // Room freed: refused windows may fit now.
+                    for hwnd in std::mem::take(&mut self.refused) {
+                        self.tracker.forget(hwnd);
+                    }
+                }
+            }
+            Change::NoWindow { session } => send(
+                replies,
+                &FromHelper::Refused {
+                    session,
+                    id: 0,
+                    title: String::new(),
+                    reason: format!(
+                        "the program showed no window in {} s; a program that hands its work to a process outside the session (a single-instance program, a packaged app) shows nothing",
+                        crate::appwin::tracker::NO_WINDOW_AFTER.as_secs()
+                    ),
+                },
+            )?,
+        }
+        Ok(())
+    }
+
+    /// A window that lost its slot: it ends, and the agent hears why.
+    fn drop_window(&mut self, id: u64, refusal: Refusal, replies: &mut File) -> Result<(), String> {
+        let Some(hwnd) = self
+            .served
+            .iter()
+            .find(|(_, s)| s.window.id() == id)
+            .map(|(&h, _)| h)
+        else {
+            return Ok(());
+        };
+        let served = self.served.remove(&hwnd).expect("found above");
+        if self.writer.window(id).is_some() {
+            self.writer.free(served.window);
+        }
+        self.refused.insert(hwnd);
+        send(replies, &FromHelper::Closed {
+            session: served.session,
+            id,
+        })?;
+        send(
+            replies,
+            &FromHelper::Refused {
+                session: served.session,
+                id,
+                title: self
+                    .tracker
+                    .get(hwnd)
+                    .map(|s| s.title.clone())
+                    .unwrap_or_default(),
+                reason: refusal.reason().to_string(),
+            },
+        )
+    }
+
+    /// Positions and flags of every served window, from the last list.
+    fn place_all(&mut self) {
+        let geometries: Vec<(u64, Geometry)> = self
+            .served
+            .keys()
+            .filter_map(|hwnd| self.tracker.get(*hwnd).map(|seen| (*hwnd, self.geometry(seen))))
+            .collect();
+        let mut moved = false;
+        for (hwnd, geometry) in geometries {
+            if let Some(served) = self.served.get(&hwnd) {
+                moved |= self.writer.set_geometry(&served.window, geometry);
+            }
+        }
+        if moved {
+            self.device.ring();
+        }
+    }
+
+    fn capture_all(&mut self, replies: &mut File) -> Result<(), String> {
+        let mut published = false;
+        let mut lost = Vec::new();
+        for served in self.served.values_mut() {
+            let frame = match served.capture.latest(&self.capturer) {
+                Ok(Some(frame)) => frame,
+                Ok(None) => continue,
+                Err(e) => {
+                    eprintln!("vmlab-agent capture helper: window {:#x}: {e}", served.hwnd);
+                    continue;
+                }
+            };
+            if self.writer.size(&served.window) != (frame.width, frame.height)
+                && let Err(refusal) = self.writer.resize(&served.window, frame.width, frame.height)
+            {
+                lost.push((served.window.id(), refusal));
+                continue;
+            }
+            match self
+                .writer
+                .publish(&served.window, served.capture.shadow.pixels(), frame.changed)
+            {
+                Ok(Published::Frame { .. }) => published = true,
+                Ok(Published::Unchanged) => {}
+                Err(refusal) => lost.push((served.window.id(), refusal)),
+            }
+        }
+        if published {
+            self.device.ring();
+        }
+        for (id, refusal) in lost {
+            self.drop_window(id, refusal, replies)?;
+        }
+        Ok(())
+    }
+
+    /// H6: capture and input need the input desktop to be `Default`. On the
+    /// lock screen and on a UAC prompt it is not, and every window is
+    /// suspended until it is again.
+    fn check_desktop(&mut self, replies: &mut File) -> Result<(), String> {
+        let suspended = input_desktop().as_deref() != Some("Default");
+        if suspended == self.suspended {
+            return Ok(());
+        }
+        self.suspended = suspended;
+        let hwnds: Vec<(u64, u32)> = self.served.iter().map(|(&h, s)| (h, s.session)).collect();
+        for (hwnd, session) in hwnds {
+            self.apply(Change::Changed { hwnd, session }, replies)?;
+        }
+        self.place_all();
+        Ok(())
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        self.served.clear();
+        // SAFETY: the event made in `new`; every capture is dropped above.
+        unsafe { CloseHandle(self.wake) };
+    }
+}
+
+fn pump_messages() {
+    // SAFETY: the standard loop over this thread's queue.
+    unsafe {
+        let mut msg: MSG = std::mem::zeroed();
+        while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+unsafe extern "system" fn on_win_event(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    object: i32,
+    child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    // Events of a window itself (OBJID_WINDOW, CHILDID_SELF), not of the
+    // caret, the cursor or a control inside a window.
+    if !hwnd.is_null() && object == 0 && child == 0 {
+        WINDOWS_CHANGED.store(true, Ordering::Release);
+    }
+}
+
+unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> i32 {
+    // SAFETY: lparam is the vector that `list` passed, alive for the call.
+    let hwnds = unsafe { &mut *(lparam as *mut Vec<HWND>) };
+    hwnds.push(hwnd);
+    TRUE
+}
+
+/// One window as the tracker wants it.
+fn describe(hwnd: HWND, foreground: HWND) -> Seen {
+    // SAFETY: queries on a window handle; a closed one answers zeros.
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let exstyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut c_void,
+            4,
+        );
+        let mut rect: RECT = std::mem::zeroed();
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rect as *mut RECT as *mut c_void,
+            size_of::<RECT>() as u32,
+        ) != 0
+        {
+            GetWindowRect(hwnd, &mut rect);
+        }
+        let width = (rect.right - rect.left).max(0) as u32;
+        let height = (rect.bottom - rect.top).max(0) as u32;
+        let length = GetWindowTextLengthW(hwnd).max(0) as usize;
+        let mut title = vec![0u16; length + 1];
+        let got = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32).max(0) as usize;
+        let minimized = IsIconic(hwnd) != 0;
+        Seen {
+            hwnd: hwnd as u64,
+            pid,
+            session: None,
+            title: String::from_utf16_lossy(&title[..got.min(length)]),
+            x: rect.left,
+            y: rect.top,
+            width,
+            height,
+            owner: GetWindow(hwnd, GW_OWNER) as u64,
+            minimized,
+            focused: hwnd == foreground,
+            resizable: style & WS_THICKFRAME != 0,
+            eligible: IsWindowVisible(hwnd) != 0
+                && cloaked == 0
+                && exstyle & WS_EX_TOOLWINDOW == 0
+                && (minimized || (width > 0 && height > 0)),
+        }
+    }
+}
+
+/// The name of the input desktop, `None` when it cannot be opened (the
+/// secure desktop of a UAC prompt or of the logon screen).
+fn input_desktop() -> Option<String> {
+    // SAFETY: a desktop handle closed below; the buffer has the size given.
+    unsafe {
+        let desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+        if desktop.is_null() {
+            return None;
+        }
+        let mut name = [0u16; 64];
+        let mut needed = 0u32;
+        let ok = GetUserObjectInformationW(
+            desktop,
+            UOI_NAME,
+            name.as_mut_ptr() as *mut c_void,
+            (name.len() * 2) as u32,
+            &mut needed,
+        ) != 0;
+        CloseDesktop(desktop);
+        if !ok {
+            return None;
+        }
+        let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+        Some(String::from_utf16_lossy(&name[..end]))
+    }
+}
+
+/// Gives a window of another process the foreground (B6, U3), trying the
+/// ways that Windows' foreground rules leave a background process in order:
+/// a plain `SetForegroundWindow`, the same with the foreground thread's input
+/// attached, and the same after an input event of the helper's own. Returns
+/// whether the window has the foreground, and the way that got it there or
+/// the last one tried.
+fn focus(hwnd: HWND) -> (bool, String) {
+    // SAFETY: calls on a window handle of this desktop; a closed one fails.
+    unsafe {
+        if IsWindow(hwnd) == 0 {
+            return (false, "the window is gone".into());
+        }
+        if GetForegroundWindow() == hwnd {
+            return (true, "already".into());
+        }
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetForegroundWindow(hwnd);
+        if GetForegroundWindow() == hwnd {
+            return (true, "direct".into());
+        }
+        let foreground = GetForegroundWindow();
+        let theirs = GetWindowThreadProcessId(foreground, std::ptr::null_mut());
+        let ours = GetCurrentThreadId();
+        if theirs != 0 && theirs != ours && windows_sys::Win32::System::Threading::AttachThreadInput(ours, theirs, TRUE) != 0 {
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            windows_sys::Win32::System::Threading::AttachThreadInput(ours, theirs, FALSE);
+            if GetForegroundWindow() == hwnd {
+                return (true, "attach".into());
+            }
+        }
+        let key = |flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_UNASSIGNED,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        let inputs = [key(0), key(KEYEVENTF_KEYUP)];
+        SendInput(2, inputs.as_ptr(), size_of::<INPUT>() as i32);
+        SetForegroundWindow(hwnd);
+        let ok = GetForegroundWindow() == hwnd;
+        (ok, "input".into())
+    }
+}
