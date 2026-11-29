@@ -201,7 +201,8 @@ impl Core {
     }
 
     pub(crate) fn capabilities(shm: bool) -> Capabilities {
-        let mut caps = Capabilities::ALL.0;
+        // The console viewer has no window surfaces (apps console W7 is AC3).
+        let mut caps = Capabilities::ALL.0 & !Capabilities::WINDOWS;
         if shm {
             caps &= !Capabilities::DMABUF_OK;
         }

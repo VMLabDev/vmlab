@@ -99,7 +99,7 @@ impl BlobMapper for Aperture {
                 "invalid or overlapping GPU blob mapping".into(),
             ));
         }
-        let slot = (129..self.slots)
+        let slot = (crate::vdisplay::WINDOWS_SLOT + 1..self.slots)
             .find(|slot| state.mappings.values().all(|m| m.slot != *slot))
             .ok_or_else(|| DeviceError::Other("GPU blob KVM memory slots exhausted".into()))?;
         let mapping = Mapping {

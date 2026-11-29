@@ -118,6 +118,7 @@ pub(crate) fn container(
     };
     Ok(MachineDescription {
         virtual_display: None,
+        window_display: None,
         fw_cfg: Vec::new(),
         // A guest reset happens in place, as under QEMU.
         exit_on_reset: false,
@@ -738,6 +739,8 @@ pub(crate) fn vm(
     };
     Ok(MachineDescription {
         virtual_display,
+        // The window device of the apps console has no lab setting yet (AC4).
+        window_display: None,
         fw_cfg,
         // A guest reset happens in place, as under QEMU: the process, its
         // sockets and every connection to them stay (PRD §22).
@@ -1028,6 +1031,7 @@ fn virt(
     }
     Ok(MachineDescription {
         virtual_display: None,
+        window_display: None,
         fw_cfg: Vec::new(),
         exit_on_reset: false,
         machine: Machine::Virt,

@@ -36,6 +36,7 @@ pub mod serial;
 pub mod tpm;
 pub mod usb;
 pub mod vdisplay;
+pub mod vdisplay_windows;
 pub mod vfio;
 pub mod virtio;
 
