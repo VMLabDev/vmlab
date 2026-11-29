@@ -46,7 +46,7 @@ accepted, 33 refused naming the GICv3).
 
 ### e2e `arch.emulated` with a 16-vCPU machine
 
-The e2e image of this commit (`just e2e::image-build`, tagged
+The e2e image of commit `ec58f0a1`, after the fix of F1 (`just e2e::image-build`, tagged
 `vmlab-e2e-b1329`), and in it `scenarios.admin.emulated_aarch64` alone,
 started by a driver as `run.py` starts a scenario (the full `admin`
 scenario also builds the x86 base template, which this row does not
