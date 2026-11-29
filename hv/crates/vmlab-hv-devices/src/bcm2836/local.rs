@@ -263,11 +263,11 @@ impl LocalController {
             LOCAL_TIMER_CONTROL => {
                 self.timer_control | if self.timer_flag { FLAG } else { 0 }
             }
-            0x40..=0x4f => self.cores[core].timer_control,
-            0x50..=0x5f => self.cores[core].mailbox_control,
-            0x60..=0x6f => self.sources(core).0,
-            0x70..=0x7f => self.sources(core).1,
-            0xc0..=0xff => {
+            TIMER_CONTROL..=0x4f => self.cores[core].timer_control,
+            MAILBOX_CONTROL..=0x5f => self.cores[core].mailbox_control,
+            IRQ_SOURCE..=0x6f => self.sources(core).0,
+            FIQ_SOURCE..=0x7f => self.sources(core).1,
+            MAILBOX_CLEAR..=0xff => {
                 let n = ((offset - MAILBOX_CLEAR) / 0x10) as usize;
                 self.cores[n].mailboxes[core]
             }
@@ -296,13 +296,13 @@ impl LocalController {
                     self.timer_start_ns = self.clock.now_ns();
                 }
             }
-            0x40..=0x4f => self.cores[core].timer_control = value & 0xff,
-            0x50..=0x5f => self.cores[core].mailbox_control = value & 0xff,
+            TIMER_CONTROL..=0x4f => self.cores[core].timer_control = value & 0xff,
+            MAILBOX_CONTROL..=0x5f => self.cores[core].mailbox_control = value & 0xff,
             MAILBOX_SET..=0xbf => {
                 let n = ((offset - MAILBOX_SET) / 0x10) as usize;
                 self.cores[n].mailboxes[core] |= value;
             }
-            0xc0..=0xff => {
+            MAILBOX_CLEAR..=0xff => {
                 let n = ((offset - MAILBOX_CLEAR) / 0x10) as usize;
                 self.cores[n].mailboxes[core] &= !value;
             }

@@ -1,14 +1,14 @@
-//! The Pi 4B machine without host assets: small kernels, written here as
+//! The Pi 4B and Pi 3B machines without host assets: small kernels, written here as
 //! words with the header of an arm64 image, booted with a device tree file
 //! as RF8 boots one.
 
 use std::path::Path;
 
 use vmlab_hv_proto::control::ShutdownReason;
-use vmlab_hv_proto::machine::{Boot, MachineDescription};
+use vmlab_hv_proto::machine::{Boot, MachineDescription, RaspiBoard};
 use vmlab_hv_tcg_aarch64::oracle::asm;
 
-use super::map;
+use super::{b1, map};
 use crate::factory::NoDevices;
 use crate::vm::ExitReason;
 
@@ -44,10 +44,12 @@ fn cbz(rt: u32, offset: i32) -> u32 {
 }
 
 /// A kernel: the arm64 image header, then code at offset 0x40.
-#[derive(Default)]
 struct Program {
     words: Vec<u32>,
     failures: Vec<usize>,
+    /// The PL011 and the power manager of the board.
+    uart: u64,
+    pm: u64,
 }
 
 impl Program {
@@ -58,6 +60,17 @@ impl Program {
         Self {
             words,
             failures: Vec::new(),
+            uart: map::UART0,
+            pm: map::PM,
+        }
+    }
+
+    /// A kernel for the Pi 3B, whose peripherals are at the B1 base.
+    fn b1() -> Self {
+        Self {
+            uart: b1::UART0,
+            pm: b1::PM,
+            ..Self::new()
         }
     }
 
@@ -68,7 +81,7 @@ impl Program {
 
     /// Write `text` to the PL011. X1 and X2 are used.
     fn print(&mut self, text: &str) -> &mut Self {
-        self.push(asm::load(1, map::UART0));
+        self.push(asm::load(1, self.uart));
         for byte in text.bytes() {
             self.push([asm::movz(2, u16::from(byte), 0), strb(2, 1)]);
         }
@@ -100,11 +113,12 @@ impl Program {
     /// End the machine through the power manager: a halt (partition 63)
     /// is a power-off, else a reset.
     fn power(&mut self, halt: bool) -> &mut Self {
+        let pm = self.pm;
         if halt {
-            self.store(map::PM + 0x20, PASSWORD | 0x555);
+            self.store(pm + 0x20, PASSWORD | 0x555);
         }
-        self.store(map::PM + 0x24, PASSWORD | 10);
-        self.store(map::PM + 0x1c, PASSWORD | 0x20);
+        self.store(pm + 0x24, PASSWORD | 10);
+        self.store(pm + 0x1c, PASSWORD | 0x20);
         let at = self.words.len() as i32;
         self.push([WFE, asm::b(at - self.words.len() as i32 - 1)])
     }
@@ -227,6 +241,7 @@ fn a_secondary_cpu_leaves_the_stub_at_its_release_address() {
     let mut secondary = Program {
         words: Vec::new(),
         failures: Vec::new(),
+        ..Program::new()
     };
     secondary.push([asm::add(20, 0, 0)]);
     secondary.expect(20, 0);
@@ -508,4 +523,172 @@ fn the_vl805_answers_behind_the_pcie_host() {
     let (reason, log) = run(&desc);
     assert_eq!(log, "vl805\n");
     assert_eq!(reason, OFF);
+}
+
+/// A description of a Pi 3B with `words` as its kernel.
+fn b1_description(dir: &Path, vcpus: u32, words: &[u32]) -> MachineDescription {
+    let mut desc = description(dir, vcpus, 1024, words);
+    desc.machine = vmlab_hv_proto::machine::Machine::Raspi(RaspiBoard::Pi3b);
+    desc
+}
+
+#[test]
+fn the_pi_3b_starts_at_el1_on_a_cortex_a53_with_its_counter_at_19_2_mhz() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::b1();
+    program.push([asm::add(19, 0, 0)]);
+    program.expect(19, map::DTB);
+    program.push([asm::mrs(5, CURRENT_EL)]);
+    program.expect(5, 4);
+    program.push([asm::mrs(5, MIDR_EL1)]);
+    program.expect(5, 0x410f_d034);
+    program.push([asm::mrs(5, CNTFRQ_EL0)]);
+    program.expect(5, super::B1_COUNTER_FREQUENCY);
+    // The DWC2, not modelled yet, reads 0 (T3), as does the RNG.
+    program.load(5, 0x3f98_0040);
+    program.expect(5, 0);
+    program.load(5, 0x3f10_4004);
+    program.expect(5, 0);
+    // The mailbox at the B1 base answers the revision of a Pi 3B 1.2 with
+    // 1 GiB made by Sony UK.
+    for (index, word) in [32u64, 0, 0x0001_0002, 4, 0, 0, 0, 0].iter().enumerate() {
+        program.store(DATA + 4 * index as u64, *word);
+    }
+    let message = 0xc000_0000 | DATA | 8;
+    program.store(b1::MAILBOX + 0x20, message);
+    program.load(5, b1::MAILBOX);
+    program.expect(5, message);
+    program.load(5, DATA + 20);
+    program.expect(5, 0x00a0_2082);
+    program.print("pi3b\n");
+    let desc = b1_description(dir.path(), 1, &program.finish());
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "pi3b\n");
+    assert_eq!(reason, OFF);
+}
+
+const CNTV_TVAL_EL0: u16 = 0xdf18;
+const CNTV_CTL_EL0: u16 = 0xdf19;
+/// `MSR DAIFClr, #2`: unmask IRQs.
+const UNMASK_IRQ: u32 = 0xd503_42ff;
+const LOCAL_IRQ_SOURCE: u64 = b1::LOCAL + 0x60;
+
+/// Wait until the IRQ handler has written the source of core 0 to DATA + 8,
+/// then expect each of `(address, value)` that it read, and clear it.
+fn wait_irq(program: &mut Program, expected: &[(u64, u64)]) {
+    program.push(asm::load(6, DATA + 8));
+    let wait = program.words.len();
+    program.push([ldr32(7, 6)]);
+    program.push([cbz(7, wait as i32 - program.words.len() as i32)]);
+    for (index, (_, value)) in expected.iter().enumerate() {
+        program.load(5, DATA + 8 + 4 * index as u64);
+        program.expect(5, *value);
+    }
+    program.store(DATA + 8, 0);
+}
+
+#[test]
+fn the_two_controllers_carry_a_timer_a_peripheral_and_an_ipi_to_the_cpu() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::b1();
+    // The vector table is 2 KiB into the kernel.
+    program.push(asm::load(5, map::KERNEL + 0x800));
+    program.push([asm::msr(asm::reg::VBAR_EL1, 5), asm::ISB, UNMASK_IRQ]);
+    // The virtual timer of core 0, enabled for its IRQ in the local
+    // controller (source bit 3).
+    program.store(b1::LOCAL + 0x40, 1 << 3);
+    program.push(asm::load(5, 100));
+    program.push([asm::msr(CNTV_TVAL_EL0, 5)]);
+    program.push(asm::load(5, 1));
+    program.push([asm::msr(CNTV_CTL_EL0, 5)]);
+    wait_irq(&mut program, &[(LOCAL_IRQ_SOURCE, 1 << 3)]);
+    // Compare 1 of the system timer, GPU interrupt 1 of the legacy
+    // controller, whose IRQ is the GPU source of core 0 (bit 8).
+    program.store(b1::ARMCTRL + 0x10, 1 << 1);
+    program.load(5, b1::SYSTEM_TIMER + 4);
+    program.push([asm::add(5, 5, 100)]);
+    program.push(asm::load(3, b1::SYSTEM_TIMER + 0x10));
+    program.push([str32(5, 3)]);
+    wait_irq(
+        &mut program,
+        &[
+            (LOCAL_IRQ_SOURCE, 1 << 8),
+            (b1::ARMCTRL, 1 << 8),
+            (b1::ARMCTRL + 4, 1 << 1),
+        ],
+    );
+    // An IPI to itself: mailbox 0 of core 0 (bit 4).
+    program.store(b1::LOCAL + 0x50, 1);
+    program.store(b1::LOCAL + 0x80, 1 << 5);
+    wait_irq(&mut program, &[(LOCAL_IRQ_SOURCE, 1 << 4)]);
+    program.print("irqs\n");
+    let mut words = program.finish();
+    // The table: an IRQ from EL1 with SP_EL0 (0x080) or SP_EL1 (0x280)
+    // goes to the handler after it.
+    assert!(words.len() <= 0x800 / 4);
+    words.resize(0x800 / 4, asm::NOP);
+    let table = words.len();
+    words.resize(table + 0x800 / 4, asm::NOP);
+    let handler = words.len();
+    for offset in [0x080, 0x280] {
+        let at = table + offset / 4;
+        words[at] = asm::b((handler - at) as i32);
+    }
+    let mut code = Program {
+        words: Vec::new(),
+        failures: Vec::new(),
+        ..Program::b1()
+    };
+    // Note what drove the IRQ, then quiet every source. The source of
+    // core 0 last, at DATA + 8: the main program waits on it.
+    for (address, at) in [
+        (b1::ARMCTRL, DATA + 12),
+        (b1::ARMCTRL + 4, DATA + 16),
+        (LOCAL_IRQ_SOURCE, DATA + 8),
+    ] {
+        code.load(5, address);
+        code.push(asm::load(3, at));
+        code.push([str32(5, 3)]);
+    }
+    code.push([asm::msr(CNTV_CTL_EL0, 31)]);
+    code.store(b1::SYSTEM_TIMER, 0xf);
+    code.store(b1::LOCAL + 0xc0, 0xffff_ffff);
+    code.push([asm::ISB, asm::ERET]);
+    words.extend(code.words);
+    let desc = b1_description(dir.path(), 1, &words);
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "irqs\n");
+    assert_eq!(reason, OFF);
+}
+
+#[test]
+fn the_pi_3b_refuses_what_it_does_not_have() {
+    let dir = tempfile::tempdir().unwrap();
+    let words = Program::b1().finish();
+    let refused = |desc: &MachineDescription| {
+        crate::build(desc, &NoDevices, true)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    };
+    let mut desc = b1_description(dir.path(), 1, &words);
+    desc.memory_mib = 2048;
+    assert!(refused(&desc).contains("no size of a Pi 3B: 1024"), "{}", refused(&desc));
+    let mut desc = b1_description(dir.path(), 1, &words);
+    with_card(&mut desc, dir.path(), 1 << 20);
+    assert!(refused(&desc).contains("comes with RC11"), "{}", refused(&desc));
+}
+
+#[test]
+fn the_pi_3b_map_says_which_devices_the_machine_has() {
+    let pi3b = |address| super::models_on(RaspiBoard::Pi3b, address);
+    assert!(pi3b(b1::UART0 + 0x18));
+    assert!(pi3b(b1::ARMCTRL + 0x24));
+    assert!(pi3b(b1::LOCAL + 0xfc));
+    assert!(pi3b(b1::MAILBOX + 0x38));
+    // SDHOST, the DWC2 and the RNG are not here yet.
+    assert!(!pi3b(0x3f20_2000));
+    assert!(!pi3b(0x3f98_0000));
+    assert!(!pi3b(0x3f10_4000));
+    assert!(!pi3b(map::UART0));
 }

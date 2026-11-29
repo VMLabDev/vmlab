@@ -92,7 +92,7 @@ fn replay(configuration: &str) -> usize {
     let mut compare = Comparison::new(configuration);
     for step in run["steps"].as_array().unwrap() {
         let number = |key: &str| step[key].as_u64().unwrap();
-        let mut bus = |address: u64, f: &mut dyn FnMut(&mut dyn BusDevice, u64)| match &device {
+        let bus = |address: u64, f: &mut dyn FnMut(&mut dyn BusDevice, u64)| match &device {
             Device::Arm(arm) => f(&mut *arm.lock(), address - ARMCTRL),
             Device::Local(local) => f(&mut *local.lock(), address - LOCAL),
         };

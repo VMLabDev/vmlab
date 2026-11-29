@@ -1105,6 +1105,21 @@ pub const QEMU_DIFFERENCES: &[Difference] = &[
     },
 ];
 
+/// The Cortex-A53 of the Raspberry Pi 3 boards of group B1 (phase raspi
+/// RK1, RK2, card RC10): the identity that QEMU's `cortex-a53` reports
+/// (`MIDR_EL1` and `REVIDR_EL1`; `tests/qemu-cortex-a53-sysregs.txt`, the
+/// probe of card C6), and the 3d CPU for everything else. The 3d CPU is
+/// QEMU's `cortex-a53` but for its allow-list, whose rows are what the
+/// emulator leaves out (EL2, EL3, AArch32, the PMU, the 64K granule and
+/// big-endian data) and the identity, which this model puts back. Its cache
+/// geometry and its 40 bits of physical address are the A53's already.
+pub static CORTEX_A53: CpuModel = CpuModel {
+    name: "cortex-a53",
+    resets: &[("MIDR_EL1", 0x410f_d034), ("REVIDR_EL1", 0x100)],
+    ccsidr: CCSIDR,
+    features: Features::SET_3D,
+};
+
 /// The cache geometry of QEMU's `cortex-a72` (`tests/qemu-cortex-a72-sysregs.txt`).
 const CCSIDR_A72: [u64; 16] = {
     let mut values = [0; 16];

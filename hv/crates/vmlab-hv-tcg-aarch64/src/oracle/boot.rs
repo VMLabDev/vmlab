@@ -121,8 +121,8 @@ pub struct Options {
     /// A GICv3 without an ITS in place of the GICv2 (phase-aarch64-v8x
     /// DESIGN.md V13): `gic-version=3,its=off`.
     pub gicv3: bool,
-    /// A kernel that QEMU's `raspi4b` boots in place of the firmware of
-    /// `virt` (phase raspi RO2). `cpu`, `ram_mib`, `code` and `vars` are
+    /// A kernel that QEMU's `raspi4b` or `raspi3b` boots in place of the
+    /// firmware of `virt` (phase raspi RO2). `cpu`, `ram_mib`, `code` and `vars` are
     /// then not used: the board fixes them.
     pub raspi: Option<RaspiKernel>,
 }
@@ -137,18 +137,33 @@ pub struct RaspiKernel {
     pub kernel: PathBuf,
     pub dtb: PathBuf,
     pub append: String,
+    /// QEMU's machine: `raspi4b` (group B2, card RC1) or `raspi3b` (group
+    /// B1, card RC10).
+    pub board: String,
 }
 
 impl RaspiKernel {
+    /// The CPU of the board's QEMU machine.
+    fn cpu(&self) -> &'static str {
+        match self.board.as_str() {
+            "raspi3b" | "raspi3ap" => "cortex-a53",
+            _ => "cortex-a72",
+        }
+    }
+
     /// The machine of the leader, and the kernel of the boot.
-    fn machine(&self, machine: &str) -> Vec<String> {
+    fn machine(&self, options: &str) -> Vec<String> {
+        let cpu = self.cpu();
+        let machine = format!("{}{options}", self.board);
+        let has_el2 = format!("{cpu}-arm-cpu.has_el2=off");
+        let pmu = format!("{cpu}-arm-cpu.pmu=off");
         [
             "-machine",
-            machine,
+            &machine,
             "-global",
-            "cortex-a72-arm-cpu.has_el2=off",
+            &has_el2,
             "-global",
-            "cortex-a72-arm-cpu.pmu=off",
+            &pmu,
             "-accel",
             "tcg",
             "-icount",
@@ -201,7 +216,7 @@ impl Options {
     /// and its agent port on no socket.
     fn machine_with(&self, leader: bool) -> Vec<String> {
         if let Some(raspi) = &self.raspi {
-            return raspi.machine("raspi4b");
+            return raspi.machine("");
         }
         // A window starts the CPU at EL2, so that its prelude can write every
         // register of EL1 and leave with `ERET` (`oracle::window`).
@@ -358,7 +373,7 @@ impl Options {
     /// to `path` and ends.
     pub fn dump_argv(&self, path: &Path) -> Vec<String> {
         if let Some(raspi) = &self.raspi {
-            return raspi.machine(&format!("raspi4b,dumpdtb={}", path.display()));
+            return raspi.machine(&format!(",dumpdtb={}", path.display()));
         }
         let mut argv = self.machine();
         let gic = if self.gicv3 {
@@ -1019,6 +1034,7 @@ mod tests {
                 kernel: "/k/Image".into(),
                 dtb: "/k/fw.dtb".into(),
                 append: "console=ttyAMA0".into(),
+                board: "raspi4b".into(),
             }),
         };
         let argv = options.argv().join(" ");
@@ -1031,6 +1047,13 @@ mod tests {
         let dump = options.dump_argv(Path::new("/d/x.dtb")).join(" ");
         assert!(dump.starts_with("-machine raspi4b,dumpdtb=/d/x.dtb -global"));
         assert!(!dump.contains("-plugin"));
+        // The Pi 3B's leader holds its Cortex-A53 at EL1 (card RC10).
+        let mut b1 = options.clone();
+        b1.raspi.as_mut().unwrap().board = "raspi3b".into();
+        assert!(b1.argv().join(" ").starts_with(
+            "-machine raspi3b -global cortex-a53-arm-cpu.has_el2=off \
+             -global cortex-a53-arm-cpu.pmu=off"
+        ));
     }
 
     #[test]
