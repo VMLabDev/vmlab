@@ -1592,6 +1592,12 @@ fn b2_devices(
         device: "nic",
         reason: format!("genet: {e}"),
     })?;
+    let mut genet = genet;
+    // The CM4's tree has its PHY at MDIO address 0 (`ethernet-phy@0`), the
+    // 4B's and the 400's at 1 (RS3, card RC7).
+    if board == RaspiBoard::Cm4 {
+        genet.set_phy_address(0);
+    }
     let genet = Arc::new(Mutex::new(genet));
     if let Some(socket) = socket {
         Genet::start(&genet, socket);

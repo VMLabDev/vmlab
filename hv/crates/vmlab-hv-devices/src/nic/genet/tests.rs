@@ -515,3 +515,14 @@ fn without_ring_16_the_lowest_enabled_ring_receives_and_raises_intrl2_1() {
     assert!(nic.dev.receive(&frame_to(MAC, 100)));
     assert_eq!(nic.read(rx(RDMA_PROD_INDEX)), 1);
 }
+
+/// The CM4's tree has its PHY at MDIO address 0 (card RC7).
+#[test]
+fn the_phy_answers_at_the_address_of_the_boards_tree() {
+    let mut nic = Nic::new();
+    nic.dev.set_phy_address(0);
+    let id = nic.mdio(true, 0, 2, 0);
+    assert_eq!(id & MDIO_READ_FAIL, 0);
+    assert_eq!(id & 0xffff, 0x766d);
+    assert_ne!(nic.mdio(true, 1, 2, 0) & MDIO_READ_FAIL, 0);
+}
