@@ -11,7 +11,7 @@ fn a_power_state_reaches_its_target_at_once_and_starts_active() {
     // Linux's apple_pmgr_ps_set: the target, then a poll of the actual.
     pmgr.write_register(0x1c0, 1 << 28 | 0x4);
     assert_eq!(pmgr.read_register(0x1c0), 1 << 28 | 0x44, "clock gated");
-    pmgr.write_register(0x1c0, PS_WAS_GATED | 0x0);
+    pmgr.write_register(0x1c0, PS_WAS_GATED);
     assert_eq!(pmgr.read_register(0x1c0), 0, "power gated, flags read 0");
     pmgr.write_register(0x1c0, 1 << 31 | PS_ACTIVE);
     assert_eq!(
