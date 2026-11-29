@@ -13,8 +13,13 @@ use vmlab_hv_tcg_rv64::oracle::stream::Group;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let blocks: u64 = arguments.first().ok_or("usage: rv64_differential BLOCKS [FIRST_SEED]")?.parse()?;
-    let first: u64 = arguments.get(1).map_or(Ok(0x0c8d_0000), |seed| seed.parse())?;
+    let blocks: u64 = arguments
+        .first()
+        .ok_or("usage: rv64_differential BLOCKS [FIRST_SEED]")?
+        .parse()?;
+    let first: u64 = arguments
+        .get(1)
+        .map_or(Ok(0x0c8d_0000), |seed| seed.parse())?;
     // Each group takes a quarter of the blocks; the stream sizes of
     // `tests/jit.rs`.
     let plan = [
