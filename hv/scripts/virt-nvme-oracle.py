@@ -7,7 +7,9 @@ own, starting from QEMU's power-on state. Each access and its result is
 recorded as a step, so the NVMe model of vmlab-hv (card Z10 of the asahi
 design) can replay the same sequence and compare every register read, every
 completion entry, every byte the controller wrote into guest memory, and the
-level of the function's INTx line. This is black-box observation only (W8 of
+level of the function's INTx line, read as the interrupt status bit of its
+PCI status register. (On QEMU 11.1.3 the intercepted inputs of the GIC showed
+no INTx change at all, so the script reads the bit and not the line.) This is black-box observation only (W8 of
 the asahi design: the NVM Express base specification 1.4 and the PCI local
 bus specification): no QEMU source is read.
 
@@ -34,9 +36,6 @@ SLOT = 1
 FUNCTION = ECAM + (SLOT << 15)
 # The 32-bit memory window of the host, where the script places the BARs.
 MMIO = 0x1000_0000
-# The GIC input of INTA of slot 1: the four INTx lines of the host are the
-# SPIs 3 to 6, swizzled by the slot.
-INTX = 3 + (SLOT + 0) % 4
 
 # Guest RAM, as the script lays it out.
 ASQ = RAM + 0x10_0000
@@ -76,40 +75,6 @@ def connect(path, process, timeout=10):
         time.sleep(0.01)
 
 
-class Qmp:
-    def __init__(self, stream):
-        self.stream = stream
-        self.reader = stream.makefile("rb")
-        json.loads(self.reader.readline())
-        self.command("qmp_capabilities")
-
-    def command(self, name, **arguments):
-        message = {"execute": name}
-        if arguments:
-            message["arguments"] = arguments
-        self.stream.sendall(json.dumps(message).encode() + b"\n")
-        while True:
-            reply = json.loads(self.reader.readline())
-            if "event" in reply:
-                continue
-            if "error" in reply:
-                raise RuntimeError(f"QMP {name}: {reply['error']}")
-            return reply["return"]
-
-
-def gic_path(qmp):
-    """The QOM path of the interrupt controller, whose inputs carry INTx."""
-    for index in range(64):
-        path = f"/machine/unattached/device[{index}]"
-        try:
-            kind = qmp.command("qom-get", path=path, property="type")
-        except RuntimeError:
-            continue
-        if kind.startswith("arm-gic"):
-            return path
-    raise RuntimeError("no interrupt controller among the unattached devices")
-
-
 class Recorder:
     """A qtest connection that records every access as a replayable step."""
 
@@ -117,7 +82,6 @@ class Recorder:
         self.stream = stream
         self.stream.settimeout(10)
         self.reader = stream.makefile("rb")
-        self.irq = {}
         self.steps = []
         self.bar0 = None
         self.tails = {}
@@ -135,9 +99,6 @@ class Recorder:
             if not line:
                 raise RuntimeError("qtest connection closed")
             response = line.decode("ascii").strip().split()
-            if response and response[0] == "IRQ":
-                self.irq[int(response[2])] = response[1] == "raise"
-                continue
             if not response or response[0] != "OK":
                 raise RuntimeError(f"qtest {command!r}: {line!r}")
             return response[1:]
@@ -154,8 +115,10 @@ class Recorder:
         return bytes.fromhex(self.raw(f"read {address:#x} {length:#x}")[0][2:])
 
     def record(self, step):
-        # Every GIC input that is high: INTx is `INTX`, and nothing else may be.
-        step["irq"] = sorted(line for line, high in self.irq.items() if high)
+        # The interrupt status bit of the PCI status register: the level of
+        # INTx as the function drives it, before the disable bit of the
+        # command register. The read has no side effect.
+        step["intx"] = bool(self.load(FUNCTION + 0x06, 2) & 0x08)
         self.steps.append(step)
         return step
 
@@ -618,15 +581,11 @@ def run(args):
             "-device", f"nvme,drive=disk,serial=vmlab-nvme-0,bus=pcie.0,addr={SLOT}.0",
             "-qtest", f"unix:{directory / 'qtest'},server=on,wait=off",
             "-qtest-log", "/dev/null",
-            "-qmp", f"unix:{directory / 'qmp'},server=on,wait=off",
         ]
         process = subprocess.Popen(argv, stderr=subprocess.PIPE)
         try:
-            qmp = Qmp(connect(directory / "qmp", process))
             recorder = Recorder(connect(directory / "qtest", process))
-            path = gic_path(qmp)
-            recorder.raw(f"irq_intercept_in {path}")
-            result = {"configuration": "nvme", "gic": path, "intx_input": INTX,
+            result = {"configuration": "nvme",
                       "disk_bytes": DISK_BYTES,
                       "argv": [str(part).replace(str(directory), "$DIR") for part in argv[1:]],
                       "steps": recorder.steps}
