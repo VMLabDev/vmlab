@@ -1194,6 +1194,60 @@ mod tests {
 
     /// Run streams on our interpreter alone: the MMU goes on, the stream
     /// reaches its probes at both levels, and every kind of fault is taken.
+    /// Card Y6: the streams against `max` name every system feature of
+    /// `vmlab-v8.5`, and those against `cortex-a53` none.
+    #[test]
+    fn the_streams_of_a_later_leader_name_the_system_features_of_the_model() {
+        use crate::oracle::lead::Lead;
+        let names = |profile: Profile| {
+            let mut seen = BTreeSet::new();
+            for seed in 0..40 {
+                let mut generator = Generator::new(seed);
+                let image = generator.translated_image(LAYOUT, profile, 300);
+                let tcr = image.controls.tcr;
+                let sctlr = image.controls.sctlr;
+                for (name, bit) in [("HPD", tcr & (3 << 41)), ("E0PD", tcr & (3 << 55))] {
+                    if bit != 0 {
+                        seen.insert(name);
+                    }
+                }
+                if sctlr & SCTLR_SPAN == 0 {
+                    seen.insert("SPAN clear");
+                }
+                if sctlr & SCTLR_NAA != 0 {
+                    seen.insert("nAA");
+                }
+                let code = &image.memory[0].1;
+                for word in code.as_chunks::<4>().0.iter().map(|bytes| u32::from_le_bytes(*bytes)) {
+                    let operation = (word >> 5) & 0x3fff;
+                    let sys = word & 0xfff8_0000 == 0xd508_0000;
+                    let name = match word & 0xffff_f0ff {
+                        0xd500_409f => "MSR PAN",
+                        0xd500_407f => "MSR UAO",
+                        _ if sys && AT_PAN.contains(&(operation as u16)) => "AT S1E1xP",
+                        _ if sys && CACHE_PERSIST.contains(&(operation as u16)) => "DC CVAP",
+                        _ if sys && SPECRES_OPS.contains(&(operation as u16)) => "SPECRES",
+                        _ if sys && operation >> 7 == 8 && (operation >> 3) & 15 == 1 => "TLBI OS",
+                        _ if sys && operation >> 7 == 8 && matches!((operation >> 3) & 15, 2 | 5 | 6) => {
+                            "TLBI range"
+                        }
+                        _ if word & 0x3f20_7c00 == 0x0800_7c00 && word & (1 << 23) != 0 => "LDAR STLR",
+                        _ => continue,
+                    };
+                    seen.insert(name);
+                }
+            }
+            seen
+        };
+        let all = BTreeSet::from([
+            "HPD", "E0PD", "SPAN clear", "nAA", "MSR PAN", "MSR UAO", "AT S1E1xP", "DC CVAP",
+            "SPECRES", "TLBI OS", "TLBI range", "LDAR STLR",
+        ]);
+        assert_eq!(names(Lead::Max.profile()), all);
+        // `cortex-a53` (not strict) has the ordered accesses of phase 3d.
+        assert_eq!(names(CORTEX_A53), BTreeSet::from(["LDAR STLR"]));
+    }
+
     #[test]
     fn a_stream_runs_on_our_interpreter_with_the_mmu_on() {
         let mut kinds = std::collections::BTreeMap::new();
