@@ -1504,7 +1504,8 @@ impl Parts {
                         condition: std::ptr::eq(helper.0, &crate::flags::CONDITION),
                         registers: crate::helpers::in_registers_of(helper.0),
                         args: args.iter().map(|arg| lowering.place(*arg)).collect(),
-                        results: std::iter::once((lowering.place(id), result_mask(graph, id))).collect(),
+                        results: std::iter::once((lowering.place(id), result_mask(graph, id)))
+                            .collect(),
                     };
                     self.call(lowering, call)?;
                 }
@@ -1557,7 +1558,8 @@ impl Parts {
                             condition: std::ptr::eq(helper.0, &crate::flags::CONDITION),
                             registers: crate::helpers::in_registers_of(helper.0),
                             args: args.iter().map(|arg| lowering.place(*arg)).collect(),
-                            results: std::iter::once((lowering.place(id), result_mask(graph, id))).collect(),
+                            results: std::iter::once((lowering.place(id), result_mask(graph, id)))
+                            .collect(),
                         };
                         if let Err(stop) = self.call(lowering, call) {
                             done = Err(stop);

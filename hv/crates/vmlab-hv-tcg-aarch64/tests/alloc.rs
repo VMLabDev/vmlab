@@ -6,14 +6,15 @@
 //! JIT off and once with it on: their difference is what the compiles
 //! make, and it is none. What a translation makes is the lists that the
 //! block it makes keeps, and the box of the block: 13.5 a block of this
-//! program when card J11 measured it, 71.2 before, and 6.2 after card #1282
+//! program when card J11 measured it, 71.2 before, and 5.5 after card #1282
 //! made the lists of the leaves lists of the block, put the arguments of a
 //! helper call in place, made the outputs of an exit only where a list
 //! takes them, and kept the lifter's list of aligned addresses.
 //!
 //! Linking and unlinking (card #1282): a run that links the blocks again
 //! after every link was undone makes no heap call, and frees nothing,
-//! once the lists of the linked jumps have grown.
+//! once the lists of the linked jumps, and the list of the spare ones, have
+//! grown: the run of the program and one run that links again.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -171,19 +172,20 @@ fn linking_again_after_unlinking_makes_no_heap_call() {
     cpu.set_jit(true).expect("a code region");
     cpu.set_chaining(true).expect("a code region");
     let mut counts = Vec::new();
-    for round in 0..4 {
+    for round in 0..5 {
         cpu.state.set_pc(BASE);
         CALLS.with(|calls| calls.set(0));
         FREES.with(|frees| frees.set(0));
         let translations = cpu.translations;
-        // The later rounds count: the run starts a new epoch, which undoes
-        // every link (`Cpu::settle`), and links the blocks again.
-        ON.with(|on| on.set(round > 0));
+        // The rounds after the first two count: the run starts a new epoch,
+        // which undoes every link (`Cpu::settle`), and links the blocks
+        // again.
+        ON.with(|on| on.set(round > 1));
         let stop = cpu.run(1_000_000);
         ON.with(|on| on.set(false));
         assert!(matches!(stop, Stop::Hypercall { .. }), "{stop:?}");
         assert!(cpu.jit_links() >= PIECES, "{}", cpu.jit_links());
-        if round > 0 {
+        if round > 1 {
             assert_eq!(cpu.translations, translations, "the blocks stay");
             counts.push((CALLS.with(Cell::get), FREES.with(Cell::get)));
         }
