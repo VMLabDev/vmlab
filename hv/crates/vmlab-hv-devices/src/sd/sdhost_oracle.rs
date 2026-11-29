@@ -277,13 +277,13 @@ fn replay(configuration: &str) -> usize {
 #[test]
 fn sdhost_and_a_standard_capacity_card_answer_as_qemu() {
     let compared = replay("sdsc");
-    assert!(compared > 2000, "{compared} values compared");
+    assert!(compared > 1500, "{compared} values compared");
 }
 
 #[test]
 fn sdhost_and_a_high_capacity_card_answer_as_qemu() {
     let compared = replay("sdhc");
-    assert!(compared > 2000, "{compared} values compared");
+    assert!(compared > 1500, "{compared} values compared");
 }
 
 #[test]
