@@ -52,7 +52,8 @@ the design. Every number is *measured* on helios (QEMU 11.1.3) on
   now takes its SD card; it still refuses `board_firmware` (its firmware
   stage is not here yet) and more than one disk.
 - **RO2's harness**: `a64_boot_lockstep --raspi-sd <image>` gives QEMU's
-  leader the image as its SD card (`snapshot=on`); `RaspiKernel` in
+  leader the image as its SD card (`snapshot=on`), and `--past-missing 1`
+  goes past a read of a device that our machine lacks; `RaspiKernel` in
   `oracle/boot.rs` gains the field `sd`.
 
 Shared interfaces that changed: `Dma::new` takes 11 or 15 lines (the number
@@ -133,7 +134,47 @@ drains the last three words and stops with CMD12.
 
 ### RO2 to the mount of the root
 
-RO2_PLACEHOLDER
+`just raspi3b-sd-lockstep` (hv/) runs `a64_boot_lockstep` with
+`--raspi-board pi3b --raspi-sd <image>`: QEMU's `raspi3b` held at EL1 with
+no PMU leads, with the image's `kernel8.img` (6.18.50), the image's
+`bcm2710-rpi-3-b.dtb` with one CPU node and the Bluetooth node disabled,
+the image's root on its command line and the pinned image as its SD card
+(`snapshot=on`); our Pi 3B with one vCPU and QEMU's dumped tree follows,
+taking the leader's device reads and the RAM that its devices wrote, as
+the runs of RC1 and RC10 do. Our machine has no disk in this run: what
+SDHOST and the DMA engine of the leader answer is a device read, and the
+blocks that its DMA engine writes into RAM are adopted.
+
+Run 1 ended where RC10's design ends a run, at the first read of a device
+that our Pi 3B lacks: the RNG at `0x3f10_4000` (tier T3 until a later
+card), after 1,256,567,010 instructions with no CPU difference (2,227 s),
+before the kernel probes SDHOST. So the harness gained `--past-missing
+1`: a read of a device that our machine lacks takes the leader's answer,
+as every device read does, each such page is named once, and the run ends
+at `--until`. Run 2, with it and `--until "EXT4-fs (mmcblk0p2): mounted
+filesystem"`:
+
+- the two runs meet at the kernel's first instruction, `0x200000`, as in
+  RC10 (X4 taken from the leader);
+- it went past three devices that B1 does not have yet: the RNG
+  (`0x3f10_4000`), the DWC2 (`0x3f98_0044`, RC12) and the thermal sensor
+  (`0x3f21_2004`);
+- it ended because our serial log held the text, after **1,722,613,760
+  instructions with no CPU difference**, in 3,440 s (0.50 million a
+  second); 730 interrupts, 41,285 device reads taken from the leader, 272
+  loads (2,838 bytes) of RAM adopted in 8 pages;
+- the log on both sides: `sdhost-bcm2835 3f202000.mmc: loaded - DMA
+  enabled (>1)`, `mmc0: new high speed SDHC card at address bd71` (QEMU's
+  card), `mmcblk0: p1 p2` and `EXT4-fs (mmcblk0p2): mounted filesystem
+  ... ro` at 1.79 s.
+
+The device findings of the run are the pages where our device would have
+answered otherwise. SDHOST's (`0x3f20_2000`, 2,309 reads) and the DMA
+engine's (`0x3f00_7000`, 158 reads) come from our machine having no card in
+this run: its commands fail (`FAIL_FLAG` in `SDCMD`) and its channel 4
+waits for a DREQ that never comes, which is our model doing what it should
+without a card. The rest are the T3 pages above, the radio's SDHCI, the
+mini UART and the two controllers, as in RC10.
 
 ### S1: Raspberry Pi OS Lite on the Pi 3B to the login
 
@@ -207,7 +248,7 @@ clock and sets the divider itself), `0x00040010` and `0x00048020`.
 | Proof | Status |
 |---|---|
 | RO1 for SDHOST and the DMA engine | Holds: three replays in `just ci::check`; the DMA run with no allowed difference, the card runs with the differences above. |
-| RO2 to the mount of the root | RO2_STATUS |
+| RO2 to the mount of the root | Holds: from the kernel entry to the mount of the root, 1,722,613,760 instructions with no CPU difference (`just raspi3b-sd-lockstep`, outside `just ci::check`), past the three T3 devices of B1 with `--past-missing 1`. |
 | S1, Raspberry Pi OS Lite to the serial login on the Pi 3B | Holds (`just raspi3b-sd-s1`, outside `just ci::check`: its inputs are fetched): the login in 41.6 s. |
 | Speed before and after (#1205) | The aarch64 boot row does not move: 40.21 s before, 36.35 s after. |
 
