@@ -455,6 +455,17 @@ fn stage(
         }
     };
     push(&tree_args);
+    // RF6 enables the mini UART for the agent, and an 8250 port is what
+    // the kernel registers it as: the trees of the boards whose mini UART is
+    // the console have `8250.nr_uarts=1` in their `bootargs`, those of the
+    // CM3 and the CM3+ do not, and without it the kernel has no port for it
+    // (`unable to register 8250 port`, card RC13).
+    if !tree_args.contains("8250.nr_uarts=") && !cmdline_txt.contains("8250.nr_uarts=") {
+        push("8250.nr_uarts=1");
+        log.honoured(
+            "command line: 8250.nr_uarts=1, the port of the agent's mini UART (RF6)".into(),
+        );
+    }
     if config.flag("disable_commandline_tags") == Some(true) {
         log.honoured(
             "disable_commandline_tags=1: the firmware adds nothing to the command line".into(),
