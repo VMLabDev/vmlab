@@ -531,7 +531,8 @@ fn round_in_range(
 
 /// `FJCVTZS` (Armv8.3 JSCVT): the double `a` to a 32-bit integer toward
 /// zero, modulo 2^32, as JavaScript converts a number. Gives the integer,
-/// the Z flag (the conversion was exact, in range and not of minus zero),
+/// the Z flag (the conversion was exact, in range, of no flushed denormal
+/// and not of minus zero),
 /// and the bits for FPSR: invalid for a NaN, an infinity and a value
 /// outside the range of a 32-bit integer, else inexact where a fraction was
 /// cut off.
@@ -543,7 +544,9 @@ pub fn javascript_convert(a: u64, fpcr: u32) -> (u32, bool, u8) {
         return (0, false, flags | fpsr::IOC);
     }
     if format.is_zero(a) {
-        return (0, !format.sign(a), flags);
+        // A denormal that FZ flushed raised IDC, and is not exact (the
+        // lockstep of card Y8 against `max`).
+        return (0, !format.sign(a) && flags == 0, flags);
     }
     let (significand, exponent) = unpack(format, a);
     // The integer part, and whether a fraction was cut off.
