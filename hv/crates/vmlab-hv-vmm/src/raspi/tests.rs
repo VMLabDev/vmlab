@@ -654,6 +654,8 @@ fn a_firmware_boot_needs_its_one_sd_card() {
     let mut desc = firmware_description(dir.path(), 1, &image);
     desc.machine = vmlab_hv_proto::machine::Machine::Virt;
     desc.memory_mib = 64;
+    // An SD card is no disk of `virt` (RC2): without it the boot is refused.
+    desc.disks.clear();
     assert!(
         refused(&desc).contains("board_firmware"),
         "{}",
