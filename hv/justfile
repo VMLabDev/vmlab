@@ -331,6 +331,26 @@ raspi-lockstep dir='target/raspi-s1' resync='0': tcg-a64-plugin-build
 	for cpu in 1 2 3; do fdtput -r "$work/one-cpu.dtb" "/cpus/cpu@$cpu"; done
 	cargo run --release -p vmlab-hv-vmm --example a64_boot_lockstep -- --plugin "$PWD/target/tcg/a64lock.so" --dir "$work" --raspi-kernel "$inputs/Image" --raspi-dtb "$work/one-cpu.dtb" --append "console=ttyAMA0,115200 earlycon=pl011,mmio32,0xfe201000 ignore_loglevel" --resync "{{resync}}"
 
+# Run RO2 of raspi RC10: the boot lockstep of the pinned Raspberry Pi OS kernel on our Pi 3B against QEMU's raspi3b at EL1, with one CPU in the tree, from the kernel entry to the first read of a device that our machine lacks; dir caches the inputs, resync is how many CPU differences the run goes past
+[group('test')]
+raspi3b-lockstep dir='target/raspi-s1' resync='0' counter='62500000': tcg-a64-plugin-build
+	#!/usr/bin/env bash
+	set -euo pipefail
+	inputs=$(realpath "$(scripts/raspi-s1-inputs.sh "{{dir}}")")
+	[ -n "$inputs" ] && [ -d "$inputs" ] || exit 1
+	work=$(mktemp -d "${TMPDIR:-/tmp}/raspi3b-lockstep.XXXXXX")
+	[ -n "$work" ] && [ -d "$work" ] || exit 1
+	trap '[ -n "$work" ] && [ -d "$work" ] && rm -rf -- "$work"' EXIT
+	# One CPU in the tree, as for the Pi 4B.
+	cp -- "$inputs/bcm2710-rpi-3-b.dtb" "$work/one-cpu.dtb"
+	for cpu in 1 2 3; do fdtput -r "$work/one-cpu.dtb" "/cpus/cpu@$cpu"; done
+	cargo run --release -p vmlab-hv-vmm --example a64_boot_lockstep -- --plugin "$PWD/target/tcg/a64lock.so" --dir "$work" --raspi-board pi3b --counter-hz "{{counter}}" --raspi-kernel "$inputs/Image" --raspi-dtb "$work/one-cpu.dtb" --append "console=ttyAMA0,115200 earlycon=pl011,mmio32,0x3f201000 ignore_loglevel" --resync "{{resync}}"
+
+# Record the two interrupt controllers of QEMU's raspi3b through qtest (raspi RO1, card RC10) into docs/hwref/raspi3b-intc-oracle.json, which the bcm2836 replay test reads
+[group('test')]
+raspi3b-oracle:
+	python3 scripts/raspi3b-intc-oracle.py --output docs/hwref/raspi3b-intc-oracle.json
+
 # Record the devices of QEMU's raspi4b through qtest (raspi RO1) into docs/hwref/raspi4b-devices-oracle.json and its SDHCI and SD card into docs/hwref/raspi4b-sd-oracle.json, which the bcm2835 and sd replay tests read
 [group('test')]
 raspi-oracle:
