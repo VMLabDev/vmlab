@@ -3062,9 +3062,9 @@ impl LabRuntime {
         };
         // Autologon runs once the machine's own steps are done, so a step
         // can create the account it logs on (apps console H7).
-        let autologon = self.machine(&work.machine).is_ok_and(|m| {
-            super::autologon::wanted(&m.logins()).is_some()
-        });
+        let autologon = self
+            .machine(&work.machine)
+            .is_ok_and(|m| super::autologon::wanted(&m.logins()).is_some());
         if work.steps.is_empty() && !awaited && !autologon {
             done.send_replace(true);
             return;
