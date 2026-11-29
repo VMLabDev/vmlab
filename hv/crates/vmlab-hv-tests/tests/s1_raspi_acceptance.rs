@@ -36,8 +36,10 @@
 //! error on a device of tier T1, except the lines of [`ALLOWED`], each with
 //! its reason.
 //!
-//! Items 4 and 5 of RO7 (a lease from the lab's DHCP with `apt update`, and
-//! the keyboard and pointer at the framebuffer) need a lab with a network
+//! 4. The GENET gets a lease from the DHCP of the test's peer (RC6's).
+//!
+//! What else items 4 and 5 of RO7 ask (`apt update` through a lab's NAT,
+//! the keyboard and pointer at the framebuffer) needs a lab with a way out
 //! and a person at the screen: `RC9-REPORT.md` records them.
 //!
 //! The images are not committed: `just ci::hv-gate` (and `just raspi-ro4`
@@ -58,6 +60,8 @@ use vmlab_hv_proto::client::Client;
 use vmlab_hv_proto::control::{Command as Ctrl, Outcome};
 use vmlab_hv_tests::agent::{AgentClient, ExecOutput};
 use vmlab_hv_tests::hv_binary;
+use vmlab_hv_tests::switch::LEASE_IP;
+use vmlab_hv_tests::tcp_peer::TcpPeer;
 
 /// What a call to the agent may take: not a limit of the test, which waits
 /// on the guest, only what the client's calls are given so they return at
@@ -527,6 +531,9 @@ fn acceptance(image: &Image, board: &Board) {
     write_first_boot(&path, &card, &agent_bin, dir.path());
     let (_, _, root_before) = partitions(&path);
 
+    // The board's GENET on a peer that gives the lease (RC6's).
+    let switch = dir.path().join("switch.sock");
+    let _peer = TcpPeer::bind(&switch, 4096).expect("the test peer");
     let serial_log = dir.path().join("serial.log");
     let agent_sock = dir.path().join("agent.sock");
     let desc = serde_json::json!({
@@ -536,8 +543,11 @@ fn acceptance(image: &Image, board: &Board) {
         "boot": {"kind": "board_firmware"},
         "disks": [{"bus": "sd", "id": "sd0", "path": card, "format": "qcow2",
                    "read_only": false, "vmstate": true}],
-        "nics": [],
+        "nics": [{"model": "genet", "mac": "52:54:00:52:c9:04",
+                  "attachment": {"kind": "stream", "socket": switch}}],
         "ports": [{"name": "vmlab.agent.0", "socket": agent_sock, "transport": "com2"}],
+        "display": {"device": "bcm2835-fb", "pci": {"bus": 0, "device": 0, "function": 0},
+                    "rom": null},
         "serial_log": serial_log,
     });
     let machine = dir.path().join("machine.json");
@@ -640,12 +650,6 @@ fn acceptance(image: &Image, board: &Board) {
 
     // RO3 without the QEMU side.
     let dmesg = ok(&mut agent, "dmesg");
-    let errors = probe_errors(&dmesg);
-    assert!(
-        errors.is_empty(),
-        "RO3: probe errors of T1 devices:\n{}",
-        errors.join("\n")
-    );
     if let Some(out) = std::env::var_os("VMLAB_HV_TEST_RASPI_RO4_OUT") {
         let out = PathBuf::from(out);
         std::fs::create_dir_all(&out).unwrap();
@@ -656,7 +660,24 @@ fn acceptance(image: &Image, board: &Board) {
         );
         std::fs::write(out.join(format!("{name}.dmesg")), &dmesg).unwrap();
         std::fs::write(out.join(format!("{name}.serial")), run.serial()).unwrap();
+        let _ = std::fs::copy(&run.hv_log, out.join(format!("{name}.hv.log")));
+        let probe = exec(&mut agent, "ls -l /dev/vcio /dev/vchiq 2>&1; vcgencmd version 2>&1; vcgencmd measure_temp 2>&1");
+        std::fs::write(out.join(format!("{name}.vc")), probe.stdout).unwrap();
     }
+    let errors = probe_errors(&dmesg);
+    assert!(
+        errors.is_empty(),
+        "RO3: probe errors of T1 devices:\n{}",
+        errors.join("\n")
+    );
+
+    // RO7 4, its machine half: the GENET gets the peer's lease.
+    let lease = LEASE_IP.to_string();
+    let address = ok(
+        &mut agent,
+        &format!("while ! ip -4 -o addr show | grep -q 'inet {lease}/'; do sleep 1; done; ip -4 -o addr show | grep 'inet {lease}/'"),
+    );
+    eprintln!("RO7 4 {tag}: the lease: {}", address.trim());
 
     // RO7 3 on the framebuffer.
     let (width, height, pixels) = frame(&run.dir.path().join("display.sock"));
