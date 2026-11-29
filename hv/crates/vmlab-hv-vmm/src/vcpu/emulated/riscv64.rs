@@ -110,6 +110,9 @@ pub struct Rv64Vcpu {
     /// The windows of the boot lockstep that this hart still writes
     /// (`VMLAB_HV_RV64_WINDOWS`, DESIGN.md O3).
     windows: Option<super::super::windows::Windows>,
+    /// The last PCs of a traced run, for the log of a page fault.
+    recent: [u64; 48],
+    recent_at: usize,
 }
 
 impl Rv64Vcpu {
@@ -144,6 +147,8 @@ impl Rv64Vcpu {
             paused_at: 0,
             trace: std::env::var_os("VMLAB_HV_RV64_TRAPS").is_some(),
             windows: super::super::windows::Windows::from_variable("VMLAB_HV_RV64_WINDOWS", id),
+            recent: [0; 48],
+            recent_at: 0,
         }
     }
 
@@ -287,6 +292,8 @@ impl Rv64Vcpu {
         for _ in 0..slice {
             let before = traps(&self.cpu.state);
             let pc = self.cpu.state.pc;
+            self.recent[self.recent_at % self.recent.len()] = pc;
+            self.recent_at += 1;
             let instret = self.cpu.state.instret;
             if let Some(trap) = self.cpu.step() {
                 return CoreExit::Trap(trap);
@@ -307,7 +314,15 @@ impl Rv64Vcpu {
             }
             if after != before && matches!(self.cpu.state.csr.scause, 12 | 13 | 15) {
                 let walk = self.walk(self.cpu.state.csr.stval);
-                log::info!("vcpu {} page fault walk: {walk}", self.id);
+                let n = self.recent.len();
+                let recent: Vec<String> = (0..n)
+                    .map(|i| format!("{:#x}", self.recent[(self.recent_at + i) % n]))
+                    .collect();
+                log::info!(
+                    "vcpu {} page fault walk: {walk}; the last PCs: {}",
+                    self.id,
+                    recent.join(" ")
+                );
             }
             if self.cpu.waiting {
                 return CoreExit::Wait;
