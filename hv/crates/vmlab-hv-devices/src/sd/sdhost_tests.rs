@@ -130,7 +130,8 @@ impl Rig {
 
     /// The card to `tran`, and the driver's reset of the controller.
     fn selected(&mut self) {
-        self.w(SDEDM, self.r(SDEDM));
+        let edm = self.r(SDEDM);
+        self.w(SDEDM, edm);
         self.w(SDHCFG, hcfg::BUSY_EN);
         assert_eq!(self.command(0, 0, NONE) & cmd::FAIL, 0);
         assert_eq!(self.command(8, 0x1aa, R1) & cmd::FAIL, 0);
@@ -171,7 +172,8 @@ impl Rig {
 fn commands_answer_and_a_missing_response_fails_with_a_time_out() {
     let mut rig = rig();
     assert_eq!(rig.r(SDEDM), 0xc60f, "QEMU's reset value");
-    rig.w(SDEDM, rig.r(SDEDM));
+    let edm = rig.r(SDEDM);
+    rig.w(SDEDM, edm);
     assert_eq!(rig.r(SDEDM) & edm::FSM, edm::IDENTMODE);
     rig.command(0, 0, NONE);
     // CMD5 is no command of an SD memory card.
