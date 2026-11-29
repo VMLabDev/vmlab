@@ -754,6 +754,9 @@ pub fn follow<R: std::io::Read>(
     };
     let mut started = false;
     let mut last_pc = 0;
+    // The last changes of `satp` and `sfence.vma`s, for the text of a
+    // difference of translation (C10).
+    let mut fences: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     let end = loop {
         let record = match stream.next_record()? {
             None => break End::Stream,
@@ -828,6 +831,10 @@ pub fn follow<R: std::io::Read>(
                 && compared(state)[cause] != theirs[cause]
             {
                 what.push(leaf_report(&cpu.memory, state.csr.satp, theirs[tval]));
+                what.push(format!(
+                    "the last changes of translation: {}",
+                    fences.iter().cloned().collect::<Vec<_>>().join("; ")
+                ));
             }
             break End::Difference {
                 pc,
@@ -844,7 +851,30 @@ pub fn follow<R: std::io::Read>(
         last_pc = pc;
         let cause = (cpu.state.csr.mcause, cpu.state.csr.scause);
         let (mepc, sepc) = (cpu.state.csr.mepc, cpu.state.csr.sepc);
+        let satp = cpu.state.csr.satp;
+        let fence = (encoding & 0xfe00_7fff == 0x1200_0073).then(|| {
+            let register = |at: u32| match encoding >> at & 0x1f {
+                0 => None,
+                r => Some(cpu.state.x[r as usize]),
+            };
+            (register(15), register(20))
+        });
         cpu.step();
+        if let Some((address, asid)) = fence {
+            fences.push_back(format!(
+                "sfence.vma {address:x?} {asid:x?} at {pc:#x} after {}",
+                outcome.compared
+            ));
+        }
+        if cpu.state.csr.satp != satp {
+            fences.push_back(format!(
+                "satp {:#x} at {pc:#x} after {}",
+                cpu.state.csr.satp, outcome.compared
+            ));
+        }
+        while fences.len() > 12 {
+            fences.pop_front();
+        }
         adopt = adopted_read(encoding);
         // An access fault outside RAM: a device that the follower lacks.
         let c = &cpu.state.csr;
