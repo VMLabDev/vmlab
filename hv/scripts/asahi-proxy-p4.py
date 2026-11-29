@@ -8,9 +8,14 @@ v1.9.9), which is fetched with the m1n1 source and never committed
 gets a unix socket in its place, whose reads wait for the bytes they ask for
 with no time limit: the machine runs on the emulator.
 
-Usage: python3 -I asahi-proxy-p4.py <proxyclient directory> <serial socket>
+Usage: python3 -I asahi-proxy-p4.py <proxyclient directory> <serial socket> [cpus]
 Run it with pyserial and construct (uv run --with pyserial --with
 construct). It prints one line per check and exits 0 when all pass.
+
+With a CPU count (card Z2), it also starts the other CPUs through the proxy
+and calls a function on each, which wakes it from its WFI with a fast IPI,
+and arms the virtual timer of the boot CPU, whose FIQ m1n1's handler takes
+and masks.
 """
 
 import socket
@@ -86,7 +91,42 @@ def main():
     # empty (UTRSTAT, TXBE and TXE).
     status = proxy.read32(0x2_3520_0010)
     check(f"UTRSTAT of the serial port reads {status:#x}", status & 0x6 == 0x6)
+    if len(sys.argv) > 3:
+        z2(proxy, int(sys.argv[3]))
     print("P4 passed", flush=True)
+
+
+def affinity(cpu):
+    """MPIDR_EL1 of an M1 core, without its fixed bits."""
+    return cpu if cpu < 4 else 0x10100 | (cpu - 4)
+
+
+def z2(proxy, cpus):
+    """An IPI and a timer FIQ through the proxy (P4 of card Z2)."""
+    from m1n1.proxyutils import ProxyUtils
+
+    utils = ProxyUtils(proxy)
+    proxy.smp_start_secondaries()
+    for cpu in range(1, cpus):
+        check(f"CPU {cpu} started", proxy.smp_is_alive(cpu))
+    # Each secondary waits in m1n1's deep WFI until a fast IPI: a call is
+    # an IPI to it, and the function reads its MPIDR_EL1.
+    for cpu in range(1, cpus):
+        mpidr = utils.mrs(
+            "MPIDR_EL1", call=lambda address, *args, cpu=cpu: proxy.smp_call_sync(cpu, address, *args)
+        )
+        check(f"CPU {cpu} woke by a fast IPI and read MPIDR_EL1 {mpidr:#x}", mpidr & 0xFFFFFF == affinity(cpu))
+    midr = utils.mrs("MIDR_EL1")
+    check(f"the boot CPU is an Icestorm: MIDR_EL1 {midr:#x}", (midr >> 4) & 0xFFF == 0x22 and midr >> 24 == 0x61)
+    # The virtual timer of the boot CPU, which runs with its FIQs unmasked:
+    # due at once, enabled and unmasked. m1n1's FIQ handler masks it
+    # (CNTV_CTL_EL0 reads 7 afterwards) and counts an exception.
+    now = utils.mrs("CNTVCT_EL0")
+    utils.msr("CNTV_CVAL_EL0", now)
+    op = 0xD5000000 | (3 << 19) | (3 << 16) | (14 << 12) | (3 << 8) | (1 << 5)
+    utils.exec(op, 1, ignore_exceptions=True)
+    control = utils.mrs("CNTV_CTL_EL0")
+    check(f"the timer FIQ was taken and masked: CNTV_CTL_EL0 {control:#x}", control == 7)
 
 
 if __name__ == "__main__":
