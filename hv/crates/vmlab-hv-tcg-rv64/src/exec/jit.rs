@@ -108,9 +108,8 @@ pub struct JitCounts {
     /// interpreter).
     pub compiled: u64,
     pub refused: u64,
-    /// Runs of compiled code, and the blocks that they ran.
+    /// Runs of compiled code.
     pub runs: u64,
-    pub blocks: u64,
     /// Exits through a linked jump or a stub, and hits of the jump cache.
     pub chained: u64,
     pub hits: u64,
