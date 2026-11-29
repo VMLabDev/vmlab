@@ -420,6 +420,7 @@ mod tests {
             password: Some("template-secret".into()),
             elevated: Some(false),
             default: Some(true),
+            autologon: false,
             origin: Default::default(),
             span: (0, 0),
         }];

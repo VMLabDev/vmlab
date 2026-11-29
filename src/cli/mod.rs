@@ -576,6 +576,16 @@ pub enum MachineCmd {
         #[arg(long)]
         package: Option<std::path::PathBuf>,
     },
+    /// Install the Red Hat IVSHMEM driver alone on a Windows 11 or Server
+    /// 2022 VM with Secure Boot off, for the window device of shared apps
+    /// in the console session; a second run changes nothing
+    InstallWindowDriver {
+        machine: String,
+        /// Signed display package directory whose `ivshmem/` holds the
+        /// driver; defaults to the installed guest bundle
+        #[arg(long)]
+        package: Option<std::path::PathBuf>,
+    },
     /// What a machine can do beyond the universal commands, probed live: a
     /// display, a console log, in-place reboot, a healthcheck, and whichever
     /// features its agent negotiated
@@ -836,6 +846,9 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
         Command::Machine { cmd } => match cmd {
             MachineCmd::InstallDisplay { machine, package } => {
                 display_install::install(&machine, package.as_deref())
+            }
+            MachineCmd::InstallWindowDriver { machine, package } => {
+                display_install::install_window_driver(&machine, package.as_deref())
             }
             MachineCmd::Capabilities { machine, json } => machine::cmd_capabilities(&machine, json),
             MachineCmd::Stats { machine, json } => machine::cmd_stats(&machine, json),

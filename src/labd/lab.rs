@@ -2659,7 +2659,12 @@ impl LabRuntime {
                 // machine nothing waits for — one whose guest can never answer
                 // would hold it for the whole ready timeout.
                 let first_boot = me.machine(&n)?.pending_first_boot().is_some();
+                // Autologon of the default login waits on the agent too
+                // (apps console H7).
+                let autologon =
+                    super::autologon::wanted(&me.machine(&n)?.logins()).is_some();
                 let waited = first_boot
+                    || autologon
                     || plan
                         .provisioning_of(&n)
                         .is_some_and(|p| !p.steps.is_empty())
@@ -2689,13 +2694,25 @@ impl LabRuntime {
                     // leaf timing is unchanged. It refreshes the agent itself,
                     // between the script and readiness.
                     me.run_first_boot(&m, &out).await?;
+                    // After first-boot, before any provision (§19.4): the
+                    // first-boot script is the template's and runs under the
+                    // agent the template sealed; every provision after it
+                    // sees the current one. Never fails the wave.
+                    if waited && !first_boot {
+                        me.refresh_agent(&m, &out).await;
+                        me.release_inline_refresh(&n, hold);
+                    }
+                    // After the refresh, which brings an agent that can set
+                    // it, and before the mounts: it may restart the guest
+                    // (apps console H7).
+                    super::autologon::apply(&m, &out).await?;
                     // Detached, so the wave does not block on the mount
                     // retry window; this machine's provisions and playbooks
                     // wait for it instead, and `up` reports what it did before
                     // it returns (§7.5). Only now: a first-boot script may run
                     // for as long as half an hour, past the mount task's own
                     // wait for readiness, and may reboot the guest under a
-                    // mount made before it. A machine whose guest mounts for
+                    // mount made before it, as autologon may. A machine whose guest mounts for
                     // itself does nothing here.
                     let report = Arc::new(MountReport::default());
                     let task = tokio::spawn({
@@ -2722,14 +2739,6 @@ impl LabRuntime {
                         report,
                         task,
                     });
-                    // After first-boot, before any provision (§19.4): the
-                    // first-boot script is the template's and runs under the
-                    // agent the template sealed; every provision after it
-                    // sees the current one. Never fails the wave.
-                    if waited && !first_boot {
-                        me.refresh_agent(&m, &out).await;
-                        me.release_inline_refresh(&n, hold);
-                    }
                     // See `LabRuntime::pre_provision`.
                     let hook = me.pre_provision.read().expect("pre_provision lock").clone();
                     if let Some(hook) = hook {

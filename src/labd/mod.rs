@@ -5,6 +5,7 @@
 
 pub mod agent_repair;
 pub mod app_share;
+pub mod autologon;
 pub mod boot_clock;
 pub mod boot_id;
 pub mod build_lab;

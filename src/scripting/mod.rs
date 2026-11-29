@@ -1802,6 +1802,7 @@ fn main(lab: Lab) {
             password: password.map(str::to_string),
             elevated,
             default,
+            autologon: false,
             span: (0, 0),
         };
 
