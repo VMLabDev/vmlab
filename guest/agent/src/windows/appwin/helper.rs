@@ -908,7 +908,14 @@ fn focus(hwnd: HWND) -> (bool, String) {
         // activation, which can come a moment after the call.
         for wait in 0..5u64 {
             if has() {
-                return (true, if wait == 0 { name.into() } else { format!("{name} after {} ms", wait * 10) });
+                return (
+                    true,
+                    if wait == 0 {
+                        name.into()
+                    } else {
+                        format!("{name} after {} ms", wait * 10)
+                    },
+                );
             }
             thread::sleep(Duration::from_millis(10));
         }
