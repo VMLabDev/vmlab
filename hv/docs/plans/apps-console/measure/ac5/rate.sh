@@ -19,7 +19,7 @@ pid=$(pgrep -u "$(id -u)" -f "vmlab-hv.*--machine.*$name" | head -n 1)
 vmlab cp "$exe" "$vm:C:/ac5/capture.exe"
 cpu() {
     vmlab exec --timeout 60 "$vm" -- powershell.exe -NoProfile -NonInteractive -Command \
-        'Get-CimInstance Win32_Process -Filter "Name=''vmlab-agent.exe''" | Where-Object { $_.CommandLine -match "--app-helper" } | ForEach-Object { ($_.KernelModeTime + $_.UserModeTime) / 1e7 }' | tr -d '\r' | head -n 1
+        'Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "--app-helper" } | ForEach-Object { ($_.KernelModeTime + $_.UserModeTime) / 1e7 }' | tr -d '\r' | head -n 1
 }
 vmlab exec --timeout 120 "$vm" -- 'C:\ac5\vmlab-agent.exe' --app-console-probe --seconds 55 --close \
     -- 'C:\ac5\capture.exe' mover --seconds 70 --pattern full 2>&1 | tr -d '\r' > "$results/$tag-probe.jsonl" &
