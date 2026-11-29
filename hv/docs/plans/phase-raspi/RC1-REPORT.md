@@ -139,7 +139,7 @@ kernel's first instruction: the leader's stub runs 6 instructions to it, and
 of the compared registers only X4 differs there (the stub's branch register,
 which the boot protocol leaves open); our CPU takes it.
 
-Three runs, each a finding:
+Four runs, each a finding:
 
 1. With `maxcpus=1` and four CPUs in the tree: 97,441,616 instructions in
    step, then the stream carried the registers of the leader's CPU 1 at the
@@ -155,18 +155,39 @@ Three runs, each a finding:
    then on without a CPU difference for at least 1,275,068,416
    instructions, when the run was stopped to end the card (0.5 million
    instructions a second). Both serial logs were identical, 8,162 bytes;
-   the leader's guest wrote no further line in the last 1.1 billion
-   instructions, where QEMU's own boot of the same tree goes on to the
-   network initcalls. The run did not reach the first read of a device
-   that this machine lacks, so RO2 holds from the kernel entry for those
-   1.27 billion instructions, and not to its end point. Why the leader's
-   kernel goes silent there under the plugin and `-icount` is open.
+   the leader's guest had written no further line in the last 1.1 billion
+   instructions. The run was stopped inside a quiet stretch of the boot
+   that is about 1.36 billion instructions long (run 4). The lead
+   accepted RO2 to there for RC1, and card #1270 ran it on.
+4. Card #1270, the same run, not stopped: it ends at the end point of RO2,
+   the first read of a device that this machine lacks, after 1,564,001,535
+   instructions in 2,820 s (0.55 million a second), with 0 CPU
+   differences. The read is of `0xfe00a020`, in the ASB block of the power
+   manager (the `asb` range of `watchdog@7e100000`), which the kernel reads
+   after `bcm2835-wdt bcm2835-wdt: Broadcom BCM2835 watchdog timer`. Both
+   serial logs are identical, 15,207 bytes. The leader took 454
+   interrupts, 410 of them where our controller did not have one pending
+   (the stream leads interrupts); 7,236 counter reads and 82 RAM loads
+   (1,312 bytes, the mailbox) were taken from the leader. The device
+   findings are the two of the GIC (`GICD_TYPER`'s `CPUNumber` above, and
+   `GICC_IAR` read where the stream took the interrupt and our controller
+   had none pending), and the ID registers of the allow-list below.
 
-The lead of the board accepted RO2 as far as run 3 reached for RC1, and
-files a follow-up card for the open question: QEMU's `raspi4b` goes silent
-under the lockstep plugin after `clocksource: Switched to clocksource
-arch_sys_counter`. That card runs `just raspi-lockstep` on to the first
-device that this machine lacks.
+The quiet stretch is not caused by the plugin. QEMU's own boot of the same
+one-CPU tree with the same `-icount shift=0,sleep=off` and no plugin also
+writes no line from `[0.052497] clocksource: Switched to clocksource
+arch_sys_counter` to `[1.416758] NET: Registered PF_INET protocol family`,
+and a run with the plugin at its smallest (`vectors=off`, no reads) and the
+FIFO drained by `cat` stops at the same 8,162 bytes. The CPU is busy all
+that time: samples of its registers through the monitor are in one loop
+that walks the print formats of the trace events, character by character,
+with its quote and backslash handling (`X19` pointed at text such as
+`{ NFS4ERR_PNFS_IO_HOLE, "PNFS_IO_HOLE" }` and `{ 36, "ENAMETOOLONG" }`):
+the kernel's rewrite of the enum names in those formats. With one CPU in
+the tree it runs on CPU 0. That is the likely reason why RU3 counts only
+193 million instructions on CPU 0 to the root panic on the four vCPUs of
+S1, where the work can run on another CPU, while the one-CPU leader runs
+more than 1.5 billion to the end point of RO2. This was not measured.
 
 Before these, a run stopped after 8,883,321 instructions and 279 bytes of
 log: the harness emptied the leader's serial socket only between two
@@ -235,7 +256,7 @@ kernel reads and does not act on at EL1.
 | Proof | Status |
 |---|---|
 | RO1 for each device that QEMU has | Holds: six replays in `just ci::check`, nine allowed differences with reasons. |
-| RO2 from the kernel entry to the first access to a device that RC1 lacks | Holds for 1.27 billion instructions from the entry with no CPU difference; the end point was not reached (above). Accepted for RC1 by the lead; the silent leader goes to a follow-up card. |
+| RO2 from the kernel entry to the first access to a device that RC1 lacks | Holds to its end point: 1,564,001,535 instructions from the entry to the first read of a device that this machine lacks (`0xfe00a020`, the ASB of the power manager) with no CPU difference, run 4 above (card #1270). RC1 itself reached 1.27 billion of them. |
 | S1, the kernel to "no root device" | Holds (`just raspi-s1`, outside `just ci::check`: its inputs are fetched). |
 | RU3, RU5 | Measured for Raspberry Pi OS on QEMU and on our machine; Ubuntu with RC3. |
 | Speed before and after (#1205) | The aarch64 boot row does not move: 33.00 s before, 32.76 s after (above). |
