@@ -185,11 +185,16 @@ impl Virt {
     /// The devices of the machine that are no PCI function, in the order of
     /// a restore.
     fn devices(&self) -> Vec<&parking_lot::Mutex<dyn Snapshot>> {
-        let mut devices: Vec<&parking_lot::Mutex<dyn Snapshot>> = vec![self.gic.snapshot()];
-        if let Some(its) = self.gic.its() {
-            devices.push(&**its);
+        let mut devices: Vec<&parking_lot::Mutex<dyn Snapshot>> = Vec::new();
+        if let Some(gic) = &self.gic {
+            devices.push(gic.snapshot());
+            if let Some(its) = gic.its() {
+                devices.push(&**its);
+            }
         }
-        devices.push(&*self.uart);
+        if let Some(uart) = &self.uart {
+            devices.push(&**uart);
+        }
         if let Some(rtc) = &self.rtc {
             devices.push(&**rtc);
         }
@@ -214,6 +219,10 @@ impl Virt {
         // raspi brings them (RG7).
         if self.raspi.is_some() {
             return Err("a Raspberry Pi machine takes no snapshot yet".into());
+        }
+        // Nor does an Apple M1 before card Z5 of phase asahi.
+        if self.apple.is_some() {
+            return Err("an Apple M1 machine takes no snapshot yet".into());
         }
         let bridge = self
             .bridge
@@ -242,6 +251,10 @@ impl Virt {
     pub(crate) fn restore_sections(&self, sections: &SavedSections) -> Result<(), String> {
         if self.raspi.is_some() {
             return Err("a Raspberry Pi machine takes no snapshot yet".into());
+        }
+        // Nor does an Apple M1 before card Z5 of phase asahi.
+        if self.apple.is_some() {
+            return Err("an Apple M1 machine takes no snapshot yet".into());
         }
         let bridge_device = self
             .bridge

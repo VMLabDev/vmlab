@@ -29,6 +29,9 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     if matches!(desc.machine, Machine::Raspi(_)) {
         return crate::raspi::validate(desc);
     }
+    if matches!(desc.machine, Machine::Apple(_)) {
+        return crate::apple::validate(desc);
+    }
     // The aarch64 machine has its own checks: nothing of an x86 chipset
     // applies to it.
     if desc.arch == Arch::Aarch64 || desc.machine == Machine::Virt {
@@ -621,6 +624,9 @@ pub fn build(
 ) -> Result<Vm, VmmError> {
     if matches!(desc.machine, Machine::Raspi(_)) {
         return crate::raspi::build(desc, paused);
+    }
+    if matches!(desc.machine, Machine::Apple(_)) {
+        return crate::apple::build(desc, paused);
     }
     if desc.arch == Arch::Aarch64 || desc.machine == Machine::Virt {
         return crate::virt::build(desc, factory, paused);

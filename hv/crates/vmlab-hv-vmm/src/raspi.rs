@@ -956,10 +956,10 @@ pub fn assemble(
         vcpus: vcpus.clone(),
         powered: Mutex::new(vec![false; cpus]),
         clock,
-        gic: crate::virt::Controller::V2(gic),
+        gic: Some(crate::virt::Controller::V2(gic)),
         ged: None,
         rtc: None,
-        uart,
+        uart: Some(uart),
         console,
         fw_cfg: None,
         flash: None,
@@ -985,6 +985,7 @@ pub fn assemble(
             agent,
             absent: Mutex::new(BTreeSet::new()),
         }),
+        apple: None,
     });
     virt.power_on(&ram)?;
     shared
