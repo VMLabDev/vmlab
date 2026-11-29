@@ -664,8 +664,9 @@ pub enum End {
     Stream,
     Wfi,
     Interrupt,
-    /// An access that RAM does not answer.
-    Device,
+    /// An access that RAM does not answer: the address, and the PC of the
+    /// instruction.
+    Device { address: u64, pc: u64 },
     /// The first difference: what differs, before the instruction at `pc`.
     Difference { pc: u64, what: String },
 }
@@ -728,6 +729,7 @@ pub fn follow<R: std::io::Read>(
         (0x1000..0x2000).contains(&pc) || (FLASH..FLASH + LOW_IN_FLASH + LOW_MAX).contains(&pc)
     };
     let mut started = false;
+    let mut last_pc = 0;
     let end = loop {
         let record = match stream.next_record()? {
             None => break End::Stream,
@@ -750,7 +752,12 @@ pub fn follow<R: std::io::Read>(
                 compared,
             } => (encoding, pc, x, f, compared),
             Record::Discontinuity { kind: 1, .. } => break End::Interrupt,
-            Record::DeviceRead { .. } => break End::Device,
+            Record::DeviceRead { address } => {
+                break End::Device {
+                    address,
+                    pc: last_pc,
+                };
+            }
             Record::Write { .. } | Record::Discontinuity { .. } => continue,
         };
         if let Some((rd, name)) = adopt.take() {
@@ -798,6 +805,7 @@ pub fn follow<R: std::io::Read>(
             break End::Wfi;
         }
         outcome.compared += 1;
+        last_pc = pc;
         let cause = (cpu.state.csr.mcause, cpu.state.csr.scause);
         let (mepc, sepc) = (cpu.state.csr.mepc, cpu.state.csr.sepc);
         cpu.step();
@@ -809,10 +817,17 @@ pub fn follow<R: std::io::Read>(
                 && matches!(cause, 1 | 5 | 7)
                 && !(ram.0..ram.1).contains(&tval)
         };
-        if took(c.mcause, c.mepc, c.mtval, (cause.0, mepc))
-            || took(c.scause, c.sepc, c.stval, (cause.1, sepc))
-        {
-            break End::Device;
+        if took(c.mcause, c.mepc, c.mtval, (cause.0, mepc)) {
+            break End::Device {
+                address: c.mtval,
+                pc,
+            };
+        }
+        if took(c.scause, c.sepc, c.stval, (cause.1, sepc)) {
+            break End::Device {
+                address: c.stval,
+                pc,
+            };
         }
     };
     outcome.end = end;
