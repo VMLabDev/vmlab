@@ -206,6 +206,9 @@ impl Running {
             if log.matches(line).count() >= count {
                 return log;
             }
+            if log.contains("Kernel panic") {
+                panic!("the guest kernel panicked\n{}", self.diagnostics());
+            }
             if self.child.0.try_wait().unwrap().is_some() {
                 panic!(
                     "the machine ended before {line:?} came {count} times\n{}",
@@ -227,6 +230,9 @@ impl Running {
                 .into_owned();
             if lines.iter().any(|line| log.contains(line)) {
                 return log;
+            }
+            if log.contains("Kernel panic") {
+                panic!("the guest kernel panicked before {lines:?}\n{}", self.diagnostics());
             }
             if self.child.0.try_wait().unwrap().is_some() {
                 panic!("the machine ended before {lines:?}\n{}", self.diagnostics());

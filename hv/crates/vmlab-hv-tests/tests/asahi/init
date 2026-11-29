@@ -8,4 +8,5 @@ mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
 echo "asahi init: $(nproc) CPUs online"
 echo "asahi init: shell"
-exec setsid cttyhack sh
+# A session of its own with the serial port as its controlling terminal.
+exec setsid sh -c 'exec sh </dev/ttySAC0 >/dev/ttySAC0 2>&1'
