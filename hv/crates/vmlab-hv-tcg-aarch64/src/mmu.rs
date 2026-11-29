@@ -80,6 +80,10 @@ pub mod flag {
     pub const UX: u8 = 32;
     /// Device memory: an access that is not aligned to its size faults.
     pub const DEVICE: u8 = 64;
+    /// EL0 may read the page by its descriptors, and E0PD takes that away
+    /// (N15): PAN still takes a privileged access to it (N1). Only an entry
+    /// of the TLB has it (`Mmu::page`).
+    pub const E0PD_USER: u8 = 128;
 }
 
 /// The bit of `flags` that an access of `kind` needs. `user`: the access is
@@ -93,6 +97,23 @@ pub fn needed(kind: Kind, user: bool) -> u8 {
     };
     if user { bit << 3 } else { bit }
 }
+
+/// The bit of a need (`Mmu::need`) that says that PSTATE.PAN is set and the
+/// access is a privileged data access (N1 of phase-aarch64-v8x): it is not
+/// made to a page that EL0 can read. No bit of `flag` has it.
+pub const PAN: u8 = 128;
+
+/// Whether a page of `flags` lets an access of `need` through: `flags` has
+/// a bit of `need`, and with `PAN` in `need` the page is not one that EL0
+/// can read by its descriptors (`flag::UR`, or `flag::E0PD_USER` where E0PD
+/// took that away). The test has no branch.
+#[inline(always)]
+pub fn allows(flags: u8, need: u8) -> bool {
+    let pan = 0u8.wrapping_sub(need >> 7) & (flag::UR | flag::E0PD_USER);
+    flags & need & !PAN != 0 && flags & pan == 0
+}
+
+const _: () = assert!(PAN == 128 && flag::DEVICE < PAN);
 
 /// Why a translation or an access fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +182,8 @@ pub struct Controls {
     pub pa_bits: u32,
     /// The granules that the CPU has, by their shift: bit 12, 14 and 16.
     pub granules: u32,
+    /// The CPU has E0PD (N15): TCR.E0PD0 and E0PD1 act.
+    pub e0pd: bool,
 }
 
 impl Controls {
@@ -191,7 +214,20 @@ impl Controls {
             mair: regs[reg::MAIR_EL1],
             pa_bits: state.physical_address_bits(),
             granules,
+            e0pd: state
+                .system
+                .model
+                .extensions
+                .contains(sysreg::Extensions::E0PD),
         }
+    }
+
+    /// Whether an access of EL0 to `va`, which is untagged already, takes a
+    /// translation fault at level 0 before any walk (E0PD, N15): the MMU is
+    /// on and TCR.E0PD of the half of `va` is set (the bits 55 and 56).
+    pub fn e0pd_faults(&self, va: u64) -> bool {
+        let upper = va & (1 << 55) != 0;
+        self.e0pd && self.enabled && self.tcr & (1 << (55 + u32::from(upper))) != 0
     }
 
     /// TCR.TBI0 and TBI1 as the bits 0 and 1.
@@ -527,6 +563,31 @@ const TLB_BITS: u32 = 11;
 /// address bits 55 to 12.
 const TLBI_PAGE_BITS: u64 = (1 << 44) - 1;
 
+/// The pages of 4K up to which a `TLBI` by range drops page by page
+/// (`Mmu::flush_range`), and past which it drops every entry. 512 is one
+/// block of 2 MiB of the 4K granule.
+const RANGE_PAGES: u64 = 512;
+
+/// The first address and the count of 4K pages of the argument of a `TLBI`
+/// by range (`Mmu::flush_range`). `None`: TG is 0, which names no granule.
+pub fn range_of(argument: u64) -> Option<(u64, u64)> {
+    let shift = match (argument >> 46) & 3 {
+        1 => 12,
+        2 => 14,
+        3 => 16,
+        _ => return None,
+    };
+    let scale = (argument >> 44) & 3;
+    let num = (argument >> 39) & 0x1f;
+    let base = argument & ((1 << 37) - 1);
+    // The base is a page number of 37 bits: the address has 37 + shift
+    // bits, and its top bit says which half.
+    let bits = 37 + shift;
+    let first = (((base << shift) << (64 - bits)) as i64 >> (64 - bits)) as u64;
+    let pages = (num + 1) << (5 * scale + 1);
+    Some((first, pages << (shift - PAGE_BITS)))
+}
+
 /// The translation state of one CPU: the TLB of each regime, and the
 /// controls that its entries were made under.
 pub struct Mmu {
@@ -546,6 +607,16 @@ pub struct Mmu {
     mapping: Option<(u64, u64)>,
     /// The fast TLB of compiled code, while the JIT is on.
     fast: Option<Box<FastTlb>>,
+    /// PSTATE.PAN as the accesses see it (N1): the need of a privileged data
+    /// access has `PAN` while it is set (`need`).
+    pan: bool,
+    /// The fast TLB may hold an EL1 entry of a page of EL0, filled while
+    /// PAN was clear (`note_user_fill`).
+    pan_dirty: bool,
+    /// The changes of PSTATE.PAN, and those that dropped the fast TLB
+    /// (`set_pan`): the measurement of R3.
+    pan_changes: u64,
+    pan_drops: u64,
 }
 
 impl Mmu {
@@ -559,7 +630,61 @@ impl Mmu {
             spaces: 0,
             mapping: None,
             fast: None,
+            pan: state.pan,
+            pan_dirty: false,
+            pan_changes: 0,
+            pan_drops: 0,
         }
+    }
+
+    /// What an access of `kind` needs of a page, made as EL0 when `user`:
+    /// `needed`, and `PAN` for a data access of EL1 while PSTATE.PAN is set.
+    #[inline(always)]
+    pub fn need(&self, kind: Kind, user: bool) -> u8 {
+        let pan = self.pan && !user && kind != Kind::Execute;
+        needed(kind, user) | if pan { PAN } else { 0 }
+    }
+
+    /// Take PSTATE.PAN (N1). The entries of the TLB hold the rights of a
+    /// page for both values: `allows` reads PAN from the need. The fast TLB
+    /// of compiled code does not: an EL1 entry there is a right that a
+    /// privileged access had when it was filled. While PAN is set no entry
+    /// of a page of EL0 goes into its EL1 tables, and a change to clear
+    /// drops nothing. A change to set drops the fast TLB when an entry of a
+    /// page of EL0 went into those tables since the last drop
+    /// (`note_user_fill`): a kernel that runs with PAN set and reaches the
+    /// pages of a process through `LDTR` and `STTR` (Linux) drops nothing
+    /// at its entries from EL0, where PAN is set every time. The jump cache
+    /// keeps its entries: an instruction fetch does not ask PAN.
+    #[inline]
+    pub fn set_pan(&mut self, pan: bool) {
+        if pan == self.pan {
+            return;
+        }
+        self.pan_changes += 1;
+        if pan && self.pan_dirty {
+            if let Some(fast) = &mut self.fast {
+                fast.flush();
+                self.pan_drops += 1;
+            }
+            self.pan_dirty = false;
+        }
+        self.pan = pan;
+    }
+
+    /// The fast TLB takes an EL1 entry for a page with the flags `flags`:
+    /// one of a page of EL0 while PAN is clear makes the next change of PAN
+    /// to set drop the fast TLB (`set_pan`).
+    #[inline(always)]
+    pub fn note_fill(&mut self, flags: u8) {
+        if flags & (flag::UR | flag::E0PD_USER) != 0 {
+            self.pan_dirty = true;
+        }
+    }
+
+    /// The changes of PSTATE.PAN, and the drops of the fast TLB at one.
+    pub fn pan_counts(&self) -> (u64, u64) {
+        (self.pan_changes, self.pan_drops)
     }
 
     /// Keep a fast TLB for compiled code from now on, or drop it.
@@ -634,6 +759,7 @@ impl Mmu {
     /// it changes.
     #[inline]
     pub fn sync(&mut self, state: &State) {
+        self.set_pan(state.pan);
         let regs = &state.system.regs;
         let old = &self.controls;
         if regs[reg::TTBR0_EL1] == old.ttbr[0]
@@ -694,7 +820,7 @@ impl Mmu {
     pub fn hit(&self, va: u64, bytes: u64, need: u8) -> Option<(u64, u8)> {
         let entry = self.tlbs[0].lookup(va >> PAGE_BITS, self.asid)?;
         let offset = va & 0xfff;
-        (entry.flags as u8 & need != 0 && offset + bytes <= 0x1000)
+        (allows(entry.flags as u8, need) && offset + bytes <= 0x1000)
             .then_some((entry.phys | offset, entry.flags as u8))
     }
 
@@ -705,7 +831,7 @@ impl Mmu {
     pub fn hit_host(&self, va: u64, bytes: u64, need: u8) -> Option<&Entry> {
         let entry = self.tlbs[0].lookup(va >> PAGE_BITS, self.asid)?;
         let offset = va & 0xfff;
-        (entry.host != 0 && entry.flags as u8 & need != 0 && offset + bytes <= 0x1000)
+        (entry.host != 0 && allows(entry.flags as u8, need) && offset + bytes <= 0x1000)
             .then_some(entry)
     }
 
@@ -736,7 +862,20 @@ impl Mmu {
                 shareability: 0,
             });
         }
-        let translation = self.walk(memory, va, execute)?;
+        let mut translation = self.walk(memory, va, execute)?;
+        // Under E0PD (N15) the half gives EL0 nothing, and an access of EL0
+        // finds no right in the entry: `translate` faults it. PAN still
+        // sees a page that EL0 could read (`flag::E0PD_USER`), as QEMU's
+        // `max` does (the lockstep of card Y6).
+        if self
+            .controls
+            .e0pd_faults(self.controls.untagged(va, execute))
+        {
+            if translation.flags & flag::UR != 0 {
+                translation.flags |= flag::E0PD_USER;
+            }
+            translation.flags &= !(flag::UR | flag::UW | flag::UX);
+        }
         // The entry keeps the host page only for the memory that the
         // entries were synchronised with.
         let host = if memory.host_mapping() == self.mapping {
@@ -814,8 +953,16 @@ impl Mmu {
         kind: Kind,
         user: bool,
     ) -> Result<(u64, u8), Miss> {
+        // E0PD (N15): a fault at level 0 before the walk.
+        if user
+            && self
+                .controls
+                .e0pd_faults(self.controls.untagged(va, kind == Kind::Execute))
+        {
+            return Err(Miss::Fault(fault(FaultKind::Translation, 0)));
+        }
         let translation = self.page(memory, va, kind)?;
-        if translation.flags & needed(kind, user) == 0 {
+        if !allows(translation.flags, self.need(kind, user)) {
             return Err(Miss::Fault(fault(FaultKind::Permission, translation.level)));
         }
         Ok((translation.page | (va & 0xfff), translation.flags))
@@ -824,6 +971,7 @@ impl Mmu {
     /// Drop every entry of every regime.
     pub fn flush(&mut self) {
         self.changes += 1;
+        self.pan_dirty = false;
         for tlb in &mut self.tlbs {
             tlb.flush();
         }
@@ -842,6 +990,29 @@ impl Mmu {
         // In every set, without the ASID: more goes than must.
         if let Some(fast) = &mut self.fast {
             fast.flush_page(argument & TLBI_PAGE_BITS, TLBI_PAGE_BITS);
+        }
+    }
+
+    /// Drop the entries of the range of a `TLBI` by range (N11): the
+    /// register of the operation holds the granule in TG (the bits 47 and
+    /// 46), SCALE (45 and 44), NUM (43 to 39) and the base address in
+    /// pages of that granule (36 to 0), sign-extended from its top bit for
+    /// the upper half. The range is (NUM + 1) * 2^(5 * SCALE + 1) pages.
+    /// A range of more than `RANGE_PAGES` pages of 4K, and a TG of 0, drop
+    /// every entry: more goes than must, which is always allowed. `asid`:
+    /// only the global entries and those of this ASID.
+    pub fn flush_range(&mut self, regime: Regime, argument: u64, asid: Option<u16>) {
+        let Some((first, pages)) = range_of(argument) else {
+            self.flush();
+            return;
+        };
+        if pages > RANGE_PAGES {
+            self.flush();
+            return;
+        }
+        for page in 0..pages {
+            let va = first.wrapping_add(page << PAGE_BITS);
+            self.flush_page(regime, (va >> PAGE_BITS) & TLBI_PAGE_BITS, asid);
         }
     }
 
@@ -970,11 +1141,44 @@ mod tests {
             mair: 0x0000_0000_0000_04ff,
             pa_bits: 48,
             granules: 1 << 12 | 1 << 14 | 1 << 16,
+            e0pd: false,
         }
     }
 
     fn fault_of(kind: FaultKind, level: u8) -> Result<Translation, Fault> {
         Err(Fault { kind, level })
+    }
+
+    #[test]
+    fn a_tlbi_range_names_its_first_address_and_its_pages() {
+        // TG 4K, SCALE 0, NUM 1: (1 + 1) * 2 pages from the page of the
+        // base.
+        assert_eq!(range_of(1 << 46 | 1 << 39 | 0x123), Some((0x12_3000, 4)));
+        // TG 64K, SCALE 1, NUM 0: 64 pages of 64K, 1,024 pages of 4K.
+        assert_eq!(range_of(3 << 46 | 1 << 44 | 0x10), Some((0x10_0000, 1024)));
+        // The top bit of the base is the half: sign-extended from bit 48.
+        let upper = 1 << 46 | (0xffff_ff80_0000_0000u64 >> 12) & ((1 << 37) - 1);
+        assert_eq!(range_of(upper), Some((0xffff_ff80_0000_0000, 2)));
+        // TG 0 names no granule.
+        assert_eq!(range_of(0x123), None);
+    }
+
+    #[test]
+    fn pan_takes_away_a_privileged_data_access_to_a_page_of_el0() {
+        let user = flag::PR | flag::PW | flag::UR | flag::UW;
+        let kernel = flag::PR | flag::PW;
+        assert!(allows(user, needed(Kind::Read, false)));
+        assert!(!allows(user, needed(Kind::Read, false) | PAN));
+        assert!(!allows(user, needed(Kind::Write, false) | PAN));
+        assert!(allows(kernel, needed(Kind::Write, false) | PAN));
+        assert!(allows(user, needed(Kind::Read, true)));
+        // An execute-only page of EL0 keeps EL1's reads under PAN.
+        assert!(allows(flag::PR | flag::UX, needed(Kind::Read, false) | PAN));
+        // A page that E0PD took from EL0 is still one of EL0 for PAN.
+        let taken = kernel | flag::E0PD_USER;
+        assert!(allows(taken, needed(Kind::Read, false)));
+        assert!(!allows(taken, needed(Kind::Read, false) | PAN));
+        assert!(!allows(taken, needed(Kind::Read, true)));
     }
 
     #[test]

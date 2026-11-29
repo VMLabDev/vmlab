@@ -289,7 +289,7 @@ class HvBackend:
     name = "vmlab-hv"
 
     def __init__(self, run_dir, arch, smp, pin, overlay, code_fd, vars_fd, log, hv_bin,
-                 gic=None):
+                 gic=None, cpu_model=None):
         if not os.path.isfile(hv_bin):
             raise lib.BenchError(
                 f"{hv_bin} not built; run `cargo build --release -p vmlab-hv`"
@@ -304,6 +304,8 @@ class HvBackend:
         desc = hv_machine_description(run_dir, arch, smp, overlay, code_fd, vars_fd)
         if gic is not None:
             desc["gic"] = gic
+        if cpu_model is not None:
+            desc["cpu_model"] = cpu_model
         with open(self.machine_path, "w") as f:
             json.dump(desc, f, indent=1)
         self.vm_argv = lib.taskset_prefix(pin) + [

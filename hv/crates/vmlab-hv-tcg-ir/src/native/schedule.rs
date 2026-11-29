@@ -96,6 +96,18 @@ pub fn schedule<X>(block: &BlockOf<X>) -> Vec<Vec<ScalarId>> {
                         seen[result] = true;
                     }
                 }
+                Event::AtomicMemory {
+                    address,
+                    operands,
+                    result,
+                    ..
+                } => {
+                    visit(&block.graph, address, &mut seen, &mut output);
+                    for operand in operands {
+                        visit(&block.graph, operand, &mut seen, &mut output);
+                    }
+                    seen[result] = true;
+                }
                 Event::Call {
                     ref args,
                     ref results,

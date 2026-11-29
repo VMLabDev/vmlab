@@ -93,7 +93,7 @@ use crate::error::VmmError;
 use crate::layout::MemLayout;
 use crate::memory::GuestRam;
 use crate::pci::PciRoot;
-use crate::snapshot::{DiskNode, SnapshotRegistry};
+use crate::snapshot::{DeviceNode, DiskNode, SnapshotRegistry};
 use crate::vcpu::VcpuHost;
 use crate::vcpu::emulated::{EmulatedVcpu, TimerLines};
 use crate::vcpu::guest_bus::GuestBus;
@@ -154,6 +154,13 @@ pub mod map {
     /// and the line of its MSI controller.
     pub const PCIE_INTA_SPI: u32 = 143;
     pub const PCIE_MSI_SPI: u32 = 148;
+    /// The xHCI of the SoC, the USB host of the CM4 with `otg_mode=1`
+    /// (`xhci@7e9c0000` under `/scb` of `bcm2711-rpi-cm4.dtb`: bus
+    /// 0x7e9c_0000 through the `ranges` of `/scb`, 1 MiB, SPI 176; card
+    /// RC7, RG4).
+    pub const SOC_XHCI: u64 = 0xfe9c_0000;
+    pub const SOC_XHCI_SIZE: u64 = 0x10_0000;
+    pub const SOC_XHCI_SPI: u32 = 176;
     /// The `dma-ranges` of `emmc2bus` in the tree of the Pi 4B: the EMMC2
     /// sees the first GiB of RAM at bus address 0xc000_0000.
     pub const EMMC2_DMA_BUS: u64 = 0xc000_0000;
@@ -253,13 +260,25 @@ pub fn models(address: u64) -> bool {
 /// Whether a device of `board` decodes `address`: the boot lockstep ends
 /// where the leader reads a device that this machine lacks (RO2).
 pub fn models_on(board: RaspiBoard, address: u64) -> bool {
-    let devices = match board {
-        RaspiBoard::Pi4b => DEVICES,
-        RaspiBoard::Pi3b => B1_DEVICES,
+    let within = |devices: &[(u64, u64)]| {
+        devices
+            .iter()
+            .any(|(base, size)| (*base..base + size).contains(&address))
     };
-    devices
-        .iter()
-        .any(|(base, size)| (*base..base + size).contains(&address))
+    match board {
+        RaspiBoard::Pi4b | RaspiBoard::Pi400 => within(DEVICES),
+        RaspiBoard::Cm4 => within(DEVICES) || within(&[(map::SOC_XHCI, map::SOC_XHCI_SIZE)]),
+        RaspiBoard::Pi3b => within(B1_DEVICES),
+    }
+}
+
+/// Whether a board is of group B2, the BCM2711: the Pi 4B, the Pi 400 and
+/// the CM4 share its map, its devices and its CPU (RD2, card RC7).
+pub fn is_b2(board: RaspiBoard) -> bool {
+    matches!(
+        board,
+        RaspiBoard::Pi4b | RaspiBoard::Pi400 | RaspiBoard::Cm4
+    )
 }
 
 /// The board of a description of a Raspberry Pi machine.
@@ -274,6 +293,8 @@ fn board_of(desc: &MachineDescription) -> Option<RaspiBoard> {
 fn board_name(board: RaspiBoard) -> &'static str {
     match board {
         RaspiBoard::Pi4b => "Pi 4B",
+        RaspiBoard::Pi400 => "Pi 400",
+        RaspiBoard::Cm4 => "CM4",
         RaspiBoard::Pi3b => "Pi 3B",
     }
 }
@@ -281,9 +302,10 @@ fn board_name(board: RaspiBoard) -> &'static str {
 /// The range of addresses whose devices are the board's: an access there
 /// that no device decodes is tier T3.
 fn peripheral_range(board: RaspiBoard) -> (u64, u64) {
-    match board {
-        RaspiBoard::Pi4b => (map::PERIPHERAL_BASE, map::PERIPHERAL_END),
-        RaspiBoard::Pi3b => (b1::PERIPHERAL_BASE, b1::PERIPHERAL_END),
+    if is_b2(board) {
+        (map::PERIPHERAL_BASE, map::PERIPHERAL_END)
+    } else {
+        (b1::PERIPHERAL_BASE, b1::PERIPHERAL_END)
     }
 }
 
@@ -297,9 +319,10 @@ pub const B1_COUNTER_FREQUENCY: u64 = 19_200_000;
 
 /// The counter frequency of a board.
 pub fn counter_frequency(board: RaspiBoard) -> u64 {
-    match board {
-        RaspiBoard::Pi4b => COUNTER_FREQUENCY,
-        RaspiBoard::Pi3b => B1_COUNTER_FREQUENCY,
+    if is_b2(board) {
+        COUNTER_FREQUENCY
+    } else {
+        B1_COUNTER_FREQUENCY
     }
 }
 
@@ -307,12 +330,21 @@ pub fn counter_frequency(board: RaspiBoard) -> u64 {
 /// the size.
 pub const PI4B_RAM_MIB: [u64; 4] = [1024, 2048, 4096, 8192];
 
+/// The Pi 400 is made with 4 GiB (its revision code `c03130`).
+pub const PI400_RAM_MIB: [u64; 1] = [4096];
+
+/// The CM4 is made with 1, 2, 4 or 8 GiB (`a03140` to `d03140`).
+pub const CM4_RAM_MIB: [u64; 4] = [1024, 2048, 4096, 8192];
+
 /// The Pi 3B is made with 1 GiB (RD3).
 pub const PI3B_RAM_MIB: [u64; 1] = [1024];
 
-fn ram_sizes(board: RaspiBoard) -> &'static [u64] {
+/// The RAM sizes that a board is made with (Q6).
+pub fn ram_sizes(board: RaspiBoard) -> &'static [u64] {
     match board {
         RaspiBoard::Pi4b => &PI4B_RAM_MIB,
+        RaspiBoard::Pi400 => &PI400_RAM_MIB,
+        RaspiBoard::Cm4 => &CM4_RAM_MIB,
         RaspiBoard::Pi3b => &PI3B_RAM_MIB,
     }
 }
@@ -336,18 +368,20 @@ const STUB_CODE: [u32; 6] = [
 
 const MAX_DTB: u64 = 2 << 20;
 
-/// The CPU of a board (RK1, RK2): the Cortex-A72 of the Pi 4B, the
+/// The CPU of a board (RK1, RK2): the Cortex-A72 of group B2, the
 /// Cortex-A53 of the Pi 3B.
 pub fn cpu_model(board: RaspiBoard) -> &'static CpuModel {
-    match board {
-        RaspiBoard::Pi4b => &vmlab_hv_tcg_aarch64::sysreg::CORTEX_A72,
-        RaspiBoard::Pi3b => &vmlab_hv_tcg_aarch64::sysreg::CORTEX_A53,
+    if is_b2(board) {
+        &vmlab_hv_tcg_aarch64::sysreg::CORTEX_A72
+    } else {
+        &vmlab_hv_tcg_aarch64::sysreg::CORTEX_A53
     }
 }
 
 /// The peripherals of a board that are not a part of `virt`, and what the
 /// machine does with them each millisecond and at a reset.
 pub struct Peripherals {
+    board: RaspiBoard,
     systimer: Arc<Mutex<SystemTimer>>,
     mailbox: Arc<Mutex<Mailbox>>,
     dma: Arc<Mutex<Dma>>,
@@ -362,6 +396,9 @@ pub struct Peripherals {
     /// NIC. The Pi 3B's network function is on the DWC2 (RC12).
     genet: Option<Arc<Mutex<Genet>>>,
     pcie: Option<Arc<Mutex<pcie::Bcm2711Pcie>>>,
+    /// The SoC's xHCI of the CM4 behind its MMIO front end (RG4). The
+    /// VL805 of the Pi 4B and the Pi 400 is a function of the PCI root.
+    soc_xhci: Option<Arc<Mutex<XhciController>>>,
     files: Vec<Arc<Mutex<RegisterFile>>>,
     /// The ARM-local controller of the Pi 3B, whose local timer the poll
     /// advances.
@@ -472,6 +509,9 @@ impl Peripherals {
         if let Some(pcie) = &self.pcie {
             pcie.lock().reset();
         }
+        if let Some(xhci) = &self.soc_xhci {
+            xhci.lock().reset().map_err(device)?;
+        }
         for file in &self.files {
             file.lock().reset().map_err(device)?;
         }
@@ -493,8 +533,21 @@ impl Peripherals {
         Ok(Some(images))
     }
 
-    /// Fire the timers, feed the mini UART, and say what the power manager
-    /// asks for.
+    /// Whether the machine takes snapshots: group B2 does (RG7, card RC7),
+    /// the Pi 3B not yet (RC13).
+    pub(crate) fn snapshots(&self) -> Result<(), String> {
+        if is_b2(self.board) {
+            Ok(())
+        } else {
+            Err(format!(
+                "a {} takes no snapshot yet: its devices keep none until RC13",
+                board_name(self.board)
+            ))
+        }
+    }
+
+    /// Fire the timers, feed the mini UART, and say what the power manager,
+    /// or the power-off pin of a Pi 400, asks for.
     pub(crate) fn poll(&self) -> Option<Action> {
         self.systimer.lock().tick();
         if let Some(local) = &self.local {
@@ -506,6 +559,9 @@ impl Peripherals {
             let room = aux.can_receive().min(bytes.len());
             let count = agent.read(&mut bytes[..room]);
             aux.receive(&bytes[..count]);
+        }
+        if self.mailbox.lock().property_mut().take_power_off() {
+            return Some(Action::PowerOff);
         }
         self.pm.lock().take_action()
     }
@@ -630,10 +686,10 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                     disk.id
                 )));
             }
-            if disk.vmstate {
-                return Err(invalid(
-                    "a Raspberry Pi machine takes no snapshot yet (RC7): no disk carries `vmstate`",
-                ));
+            if disk.vmstate && !is_b2(board) {
+                return Err(invalid(format!(
+                    "a {name} takes no snapshot yet (RC13): no disk carries `vmstate`"
+                )));
             }
         }
         _ => return Err(invalid(format!("a {name} has one disk, its SD card"))),
@@ -671,21 +727,23 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         [] => {}
         [nic] => {
             if nic.model != NicModel::Genet {
-                return Err(invalid(
-                    "the NIC of a Pi 4B is its GENET: `model = \"genet\"`",
-                ));
+                return Err(invalid(format!(
+                    "the NIC of a {name} is its GENET: `model = \"genet\"`"
+                )));
             }
             if nic.pci.is_some() || nic.rom.is_some() || nic.mtu.is_some_and(|mtu| mtu != 1500) {
-                return Err(invalid(
-                    "the GENET of a Pi 4B has no PCI address, no option ROM and an MTU of 1500",
-                ));
+                return Err(invalid(format!(
+                    "the GENET of a {name} has no PCI address, no option ROM and an MTU of 1500"
+                )));
             }
             if !matches!(nic.attachment, NicAttachment::Stream { .. }) {
-                return Err(invalid("the GENET of a Pi 4B uses the stream attachment"));
+                return Err(invalid(format!(
+                    "the GENET of a {name} uses the stream attachment"
+                )));
             }
             crate::builder::parse_nic_mac(&nic.mac)?;
         }
-        _ => return Err(invalid("a Pi 4B has one NIC, its GENET")),
+        _ => return Err(invalid(format!("a {name} has one NIC, its GENET"))),
     }
     // The display is the framebuffer of the firmware (RD7).
     if let Some(display) = &desc.display
@@ -852,7 +910,22 @@ fn board_info(desc: &MachineDescription, board: RaspiBoard) -> BoardInfo {
         // `brcm,dma-channel-mask` of the board's tree.
         dma_channels: 0x7f5,
         expander_outputs: property::PI4B_EXPANDER,
+        power_off_pin: None,
     };
+    match board {
+        // A Pi 400 1.0 made by Sony UK (type 0x13): 0xc03130. Its tree's
+        // `gpio-poweroff` is pin 5 of the expander, GLOBAL_SHUTDOWN.
+        RaspiBoard::Pi400 => {
+            info.revision = property::revision_code(desc.memory_mib, 3, 0x13, 0);
+            info.power_off_pin = Some(5);
+        }
+        // A CM4 1.0 made by Sony UK (type 0x14): 0xa03140 to 0xd03140.
+        RaspiBoard::Cm4 => {
+            info.revision = property::revision_code(desc.memory_mib, 3, 0x14, 0);
+            info.expander_outputs = property::CM4_EXPANDER;
+        }
+        RaspiBoard::Pi4b | RaspiBoard::Pi3b => {}
+    }
     if board == RaspiBoard::Pi3b {
         // A Pi 3B 1.2 made by Sony UK (BCM2837, type 0x08): 0xa02082.
         info.revision = property::revision_code(desc.memory_mib, 2, 0x08, 2);
@@ -867,9 +940,24 @@ fn board_info(desc: &MachineDescription, board: RaspiBoard) -> BoardInfo {
 }
 
 /// The board as the firmware stage knows it.
-fn stage_board(desc: &MachineDescription, info: &BoardInfo, ram: &[(u64, u64)]) -> stage::Board {
-    stage::Board {
-        model: stage::Model::Pi4b,
+fn stage_board(
+    desc: &MachineDescription,
+    board: RaspiBoard,
+    info: &BoardInfo,
+    ram: &[(u64, u64)],
+) -> Result<stage::Board, VmmError> {
+    let model = match board {
+        RaspiBoard::Pi4b => stage::Model::Pi4b,
+        RaspiBoard::Pi400 => stage::Model::Pi400,
+        RaspiBoard::Cm4 => stage::Model::Cm4,
+        RaspiBoard::Pi3b => {
+            return Err(invalid(
+                "a Pi 3B has no firmware stage yet: it boots a kernel with its tree (RF8)",
+            ));
+        }
+    };
+    Ok(stage::Board {
+        model,
         memory_mib: desc.memory_mib,
         vcpus: desc.vcpus,
         revision: info.revision,
@@ -877,7 +965,7 @@ fn stage_board(desc: &MachineDescription, info: &BoardInfo, ram: &[(u64, u64)]) 
         mac: info.mac,
         ram: ram.to_vec(),
         seed: [0; 72],
-    }
+    })
 }
 
 /// The VL805 of the Pi 4B: the xHCI with the VL805's IDs, a USB keyboard
@@ -1092,7 +1180,7 @@ pub fn assemble(
         (Boot::BoardFirmware {}, Some(card)) => {
             let stage = Stage {
                 card: card.clone(),
-                board: stage_board(desc, &info, &ram_regions),
+                board: stage_board(desc, board, &info, &ram_regions)?,
                 vcpus: desc.vcpus as u64,
             };
             let (images, prepared) = stage.run()?;
@@ -1117,15 +1205,13 @@ pub fn assemble(
         .unwrap_or_else(|| counter_frequency(board));
     let clock = Arc::new(MachineClock::new(frequency));
     let late: Vec<[Arc<LateLine>; 2]> = (0..cpus).map(|_| Default::default()).collect();
-    let interrupts = match board {
-        RaspiBoard::Pi4b => gic_interrupts(&mut on_bus, &late)?,
-        RaspiBoard::Pi3b => b1_interrupts(&mut on_bus, &late, clock.clone())?,
+    let interrupts = if is_b2(board) {
+        gic_interrupts(&mut on_bus, &late)?
+    } else {
+        b1_interrupts(&mut on_bus, &late, clock.clone())?
     };
     // The address of each shared peripheral on this board.
-    let at = |b2: u64, b1: u64| match board {
-        RaspiBoard::Pi4b => b2,
-        RaspiBoard::Pi3b => b1,
-    };
+    let at = |b2: u64, b1: u64| if is_b2(board) { b2 } else { b1 };
 
     // The PL011 is the console: the serial log, and com1 as a socket.
     let log =
@@ -1239,7 +1325,7 @@ pub fn assemble(
             regfile::GPIO_RESET,
         ),
     ];
-    if board == RaspiBoard::Pi4b {
+    if is_b2(board) {
         file_blocks.push((map::AVS, 0xf00, Kind::Avs, &[][..]));
         file_blocks.push((map::ARM_LOCAL, 0x100, Kind::Plain, &[][..]));
     }
@@ -1250,9 +1336,10 @@ pub fn assemble(
     }
 
     let mut disks = Vec::new();
-    let pi4b = match interrupts.gic {
-        Some((gic, emmc2_line)) => Some(pi4b_devices(
+    let b2 = match interrupts.gic {
+        Some((gic, emmc2_line)) => Some(b2_devices(
             desc,
+            board,
             &ram,
             &gic,
             emmc2_line,
@@ -1264,18 +1351,52 @@ pub fn assemble(
     };
     drop(on_bus);
 
-    let (pci_root, functions, bars, rng, emmc2, genet, pcie_host, xhci) = match pi4b {
+    // The devices of the machine that a snapshot keeps besides the GIC, the
+    // PL011, the CPUs and the counter, which `virt/snapshot.rs` keeps
+    // (RG7). The Pi 3B refuses a snapshot until RC13, so it has none.
+    let mut nodes: Vec<DeviceNode> = Vec::new();
+    if b2.is_some() {
+        nodes.extend([
+            DeviceNode::Plain(systimer.clone()),
+            DeviceNode::Plain(mailbox.clone()),
+            DeviceNode::Plain(dma.clone()),
+            DeviceNode::Plain(pm.clone()),
+            DeviceNode::Plain(aux.clone()),
+            DeviceNode::Plain(mmcnr.clone()),
+        ]);
+        nodes.extend(files.iter().map(|file| DeviceNode::Plain(file.clone())));
+    }
+    let (pci_root, functions, bars, rng, emmc2, genet, pcie_host, xhci, soc_xhci) = match b2 {
         Some(devices) => {
+            nodes.extend([
+                DeviceNode::Plain(devices.rng.clone()),
+                DeviceNode::Plain(devices.emmc2.clone()),
+                DeviceNode::Plain(devices.genet.clone()),
+                DeviceNode::Plain(devices.pcie.clone()),
+            ]);
             let bars = devices.pci_root.lock().save_bar_states();
+            let mut functions: Vec<Arc<Mutex<dyn vmlab_hv_devices::PciSnapshot>>> = Vec::new();
+            let (xhci, soc_xhci) = match devices.usb {
+                Usb::Vl805(xhci) => {
+                    functions.push(xhci.clone());
+                    nodes.push(DeviceNode::Virtio(xhci.clone()));
+                    (xhci, None)
+                }
+                Usb::Soc(xhci) => {
+                    nodes.push(DeviceNode::Plain(xhci.clone()));
+                    (xhci.clone(), Some(xhci))
+                }
+            };
             (
                 devices.pci_root,
-                vec![devices.xhci.clone() as Arc<Mutex<dyn vmlab_hv_devices::PciSnapshot>>],
+                functions,
                 bars,
                 Some(devices.rng),
                 Some(devices.emmc2),
                 Some(devices.genet),
                 Some(devices.pcie),
-                Some(devices.xhci),
+                Some(xhci),
+                soc_xhci,
             )
         }
         // The Pi 3B has no PCI host: its root has nothing on it.
@@ -1288,16 +1409,20 @@ pub fn assemble(
             None,
             None,
             None,
+            None,
         ),
     };
     let shared = VmShared::emulated(IoBus::new(), mmio_bus, pci_root, ((0, 0), (0, 0)));
     *shared.xhci.lock() = xhci;
     *shared.vga.lock() = framebuffer.map(crate::display::Video::Raspi);
     shared.set_reset_description(desc.clone());
+    crate::snapshot::remove_stale_checkpoints(&disks).map_err(|error| {
+        VmmError::Other(format!("cleaning stale rollback checkpoints: {error}"))
+    })?;
     shared.set_snapshot_registry(Arc::new(SnapshotRegistry {
         digest: crate::builder::machine_digest(desc),
         disks,
-        nodes: Vec::new(),
+        nodes,
     }));
 
     let host: Arc<dyn VcpuHost> = shared.clone();
@@ -1346,6 +1471,7 @@ pub fn assemble(
         audio_ns: Mutex::new(None),
         model: options.model.unwrap_or_else(|| cpu_model(board)),
         raspi: Some(Peripherals {
+            board,
             systimer,
             mailbox,
             dma,
@@ -1356,6 +1482,7 @@ pub fn assemble(
             mmcnr,
             genet,
             pcie: pcie_host,
+            soc_xhci,
             files,
             local: interrupts.local,
             range,
@@ -1373,26 +1500,37 @@ pub fn assemble(
     Ok(crate::virt::Assembled { shared, vcpus, ram })
 }
 
-/// The devices that only the Pi 4B has: the RNG200, the EMMC2 with the SD
-/// card, and the PCIe host with the VL805 behind it.
-struct Pi4bDevices {
+/// The USB host of a board of group B2, which carries its keyboard and
+/// tablet.
+enum Usb {
+    /// The VL805 behind the PCIe host: the Pi 4B and the Pi 400.
+    Vl805(Arc<Mutex<XhciController>>),
+    /// The SoC's xHCI behind an MMIO front end: the CM4 (RG4).
+    Soc(Arc<Mutex<XhciController>>),
+}
+
+/// The devices that group B2 has and the Pi 3B has not: the RNG200, the
+/// EMMC2 with the SD card, GENET, the PCIe host, and the USB host.
+struct B2Devices {
     rng: Arc<Mutex<Rng200>>,
     emmc2: Arc<Mutex<Sdhci>>,
     genet: Arc<Mutex<Genet>>,
     pcie: Arc<Mutex<pcie::Bcm2711Pcie>>,
     pci_root: Arc<Mutex<PciRoot>>,
-    xhci: Arc<Mutex<XhciController>>,
+    usb: Usb,
 }
 
-fn pi4b_devices(
+#[allow(clippy::too_many_arguments)]
+fn b2_devices(
     desc: &MachineDescription,
+    board: RaspiBoard,
     ram: &GuestRam,
     gic: &Arc<Mutex<Gic>>,
     emmc2_line: Arc<dyn IrqLine>,
     card_image: Option<crate::factory::SharedImage>,
     on_bus: &mut OnBus<'_>,
     disks: &mut Vec<DiskNode>,
-) -> Result<Pi4bDevices, VmmError> {
+) -> Result<B2Devices, VmmError> {
     let spi = |spi: u32| Gic::spi_line(gic, spi as usize);
     let rng = Arc::new(Mutex::new(Rng200::new()));
     on_bus(map::RNG, rng200::SIZE, rng.clone())?;
@@ -1409,7 +1547,7 @@ fn pi4b_devices(
             disks.push(DiskNode {
                 id: disk.id.clone(),
                 writable: !disk.read_only,
-                vmstate: false,
+                vmstate: disk.vmstate,
                 image,
             });
             Some(card)
@@ -1433,14 +1571,17 @@ fn pi4b_devices(
     let (mac, socket) = match desc.nics.first() {
         Some(nic) => {
             let NicAttachment::Stream { socket } = &nic.attachment else {
-                return Err(invalid("the GENET of a Pi 4B uses the stream attachment"));
+                return Err(invalid(format!(
+                    "the GENET of a {} uses the stream attachment",
+                    board_name(board)
+                )));
             };
             (
                 crate::builder::parse_nic_mac(&nic.mac)?,
                 Some(socket.clone()),
             )
         }
-        None => (board_info(desc, RaspiBoard::Pi4b).mac, None),
+        None => (board_info(desc, board).mac, None),
     };
     let genet = Genet::new(
         "genet",
@@ -1452,6 +1593,12 @@ fn pi4b_devices(
         device: "nic",
         reason: format!("genet: {e}"),
     })?;
+    let mut genet = genet;
+    // The CM4's tree has its PHY at MDIO address 0 (`ethernet-phy@0`), the
+    // 4B's and the 400's at 1 (RS3, card RC7).
+    if board == RaspiBoard::Cm4 {
+        genet.set_phy_address(0);
+    }
     let genet = Arc::new(Mutex::new(genet));
     if let Some(socket) = socket {
         Genet::start(&genet, socket);
@@ -1479,19 +1626,57 @@ fn pi4b_devices(
             map::PCIE_WINDOW,
         ))),
     )?;
-    let xhci = vl805(ram.device_mem.clone(), msi, spi(map::PCIE_INTA_SPI))?;
-    pci_root
-        .lock()
-        .add_device_at(0, 0, xhci.clone())
-        .map_err(VmmError::Other)?;
-    Ok(Pi4bDevices {
+    let usb = match board {
+        // The CM4 has no VL805: the PCIe host is there, with nothing
+        // behind it, as a CM4 on an IO board with its slot empty. Its USB
+        // host is the SoC's xHCI, the same controller as the VL805's,
+        // behind an MMIO front end: its registers at the block's base, its
+        // interrupt the line of the tree, which the controller drives as
+        // the INTx of a function whose MSI-X the guest never turns on, and
+        // bus mastering on, as no guest reaches its command register
+        // (RG4).
+        RaspiBoard::Cm4 => {
+            let address = PciAddress {
+                bus: 0,
+                device: 0,
+                function: 0,
+            };
+            let xhci = crate::builder::input_xhci(
+                address,
+                ram.device_mem.clone(),
+                Arc::new(NoMsi),
+                Some(spi(map::SOC_XHCI_SPI)),
+                true,
+            )?;
+            xhci.lock().as_platform_device();
+            on_bus(map::SOC_XHCI, map::SOC_XHCI_SIZE, xhci.clone())?;
+            Usb::Soc(xhci)
+        }
+        _ => {
+            let xhci = vl805(ram.device_mem.clone(), msi, spi(map::PCIE_INTA_SPI))?;
+            pci_root
+                .lock()
+                .add_device_at(0, 0, xhci.clone())
+                .map_err(VmmError::Other)?;
+            Usb::Vl805(xhci)
+        }
+    };
+    Ok(B2Devices {
         rng,
         emmc2,
         genet,
         pcie: pcie_host,
         pci_root,
-        xhci,
+        usb,
     })
+}
+
+/// The MSI sink of the CM4's xHCI, which no guest can turn on: the MMIO
+/// front end has no configuration space for the guest to reach.
+struct NoMsi;
+
+impl vmlab_hv_devices::MsiSink for NoMsi {
+    fn signal(&self, _: vmlab_hv_devices::MsiMessage) {}
 }
 
 pub mod pcie;

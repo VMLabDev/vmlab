@@ -527,6 +527,12 @@ pub enum AppleBoard {
 pub enum RaspiBoard {
     /// The Raspberry Pi 4 Model B: a BCM2711 with four Cortex-A72.
     Pi4b,
+    /// The Raspberry Pi 400: the Pi 4B's SoC and VL805 in a keyboard, with
+    /// 4 GiB (card RC7).
+    Pi400,
+    /// The Compute Module 4: the BCM2711 without the VL805, whose USB host
+    /// is the SoC's own xHCI behind an MMIO front end (card RC7, RG4).
+    Cm4,
     /// The Raspberry Pi 3 Model B: a BCM2837 with four Cortex-A53 and the
     /// two interrupt controllers of the BCM2836 family (group B1, RC10).
     Pi3b,

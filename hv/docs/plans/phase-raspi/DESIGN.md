@@ -302,7 +302,7 @@ channel 8. vmlab-hv answers each tag as the firmware would:
 | SDHCI of the radio | `0xfe30_0000` | T2 | No card present. |
 | PCIe host | `0xfd50_0000` | T1, new | Not an ECAM: an index register selects the function, a data window reads its configuration space. Link-up status, the bridge reset, one outbound window, and its own MSI controller of 32 vectors. A front end of the existing `PciRoot`. |
 | VL805 xHCI | bus 1 of the PCIe host | T1, exists | The existing xHCI function with the IDs of the VL805 (`1106:3483`). Pi 4B and Pi 400. |
-| xHCI of the SoC | `0xfe9c_0000` (*from memory*) | T1, new front end | CM4, which has no VL805: the same xHCI core behind an MMIO front end. RC7 checks the address and which USB host the CM4 tree and the default `config.txt` of the images select. |
+| xHCI of the SoC | `0xfe9c_0000` (*measured*, RC7: `xhci@7e9c0000` under `/scb`, SPI 176) | T1, new front end | CM4, which has no VL805: the same xHCI core behind an MMIO front end. The CM4 tree has it and the DWC2 disabled. Raspberry Pi OS turns it on with `otg_mode=1` under `[cm4]`, which the firmware stage honours; Ubuntu asks for the DWC2 in host mode (`dtoverlay=dwc2,dr_mode=host`), which waits for RC12 and RC18 (`RC7-REPORT.md`). |
 | DWC2 | `0xfe98_0000` | T3 | The USB-C port in device mode. Not used as a host on the 4B. |
 | GENET v5 | `0xfd58_0000` | T1, new | With MDIO and a Gigabit PHY that reports link up. Not in QEMU (RM2). |
 | RNG200 | `0xfe10_4000` | T1, new | Small. It gives the kernel entropy early. |

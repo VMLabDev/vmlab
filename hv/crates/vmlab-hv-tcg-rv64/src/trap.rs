@@ -66,10 +66,25 @@ impl Trap {
 /// DESIGN.md V2) or a test harness, and the clock that `time` reads
 /// (`mtime` of the CLINT, G7a). A device sets a line from its own thread;
 /// the core looks at the lines between two blocks.
-#[derive(Debug, Default)]
+///
+/// The clock is a stored value that a harness sets (`set_time`), or a
+/// source that the machine gives once (`set_clock`, card C6): then `time`
+/// reads `mtime` of the CLINT at the moment of the read.
+#[derive(Default)]
 pub struct Lines {
     pending: AtomicU64,
     time: AtomicU64,
+    clock: std::sync::OnceLock<Box<dyn Fn() -> u64 + Send + Sync>>,
+}
+
+impl std::fmt::Debug for Lines {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Lines")
+            .field("pending", &self.pending)
+            .field("time", &self.time())
+            .field("clock", &self.clock.get().is_some())
+            .finish()
+    }
 }
 
 impl Lines {
@@ -94,7 +109,16 @@ impl Lines {
 
     /// The value that `time` reads.
     pub fn time(&self) -> u64 {
-        self.time.load(Ordering::SeqCst)
+        match self.clock.get() {
+            Some(clock) => clock(),
+            None => self.time.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Read `time` from `clock` from now on, in place of the stored value.
+    /// The first source given stays: `false` when one was set before.
+    pub fn set_clock(&self, clock: impl Fn() -> u64 + Send + Sync + 'static) -> bool {
+        self.clock.set(Box::new(clock)).is_ok()
     }
 
     pub fn set_time(&self, value: u64) {

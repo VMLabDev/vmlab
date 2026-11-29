@@ -35,7 +35,7 @@ use super::leader::{Ahead, Leader, VECTOR};
 use super::{Compared, Core, Trace, Vectors, normalise, system_difference, system_of};
 use crate::exception::{Cause, Exception};
 use crate::exec::{Access, Cpu, Stop, Taken};
-use crate::generated::decode::{Record, decode};
+use crate::generated::decode::{Record, decode, decode_for};
 use crate::state::State;
 use crate::sysreg::QEMU_CORTEX_A53;
 use crate::timer::Clock;
@@ -174,7 +174,8 @@ impl std::fmt::Display for Difference {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(f, "difference: {}", self.what)?;
         if let Some((encoding, before)) = &self.instruction {
-            let name = decode(*encoding).map_or("(undefined)", |decoded| decoded.record.name());
+            let name = decode_for(*encoding, crate::Features::ALL)
+                .map_or("(undefined)", |decoded| decoded.record.name());
             writeln!(f, "  instruction {encoding:08x} {name}")?;
             writeln!(f, "  before {before}")?;
         }
@@ -471,6 +472,16 @@ fn describe(bytes: &BTreeMap<u64, u8>) -> String {
 }
 
 impl Follower {
+    /// Our registers as the compare sees them: PSTATE under the mask of the
+    /// leader (T4), as the leader's are. Bit 13, which our core keeps from
+    /// an illegal return as QEMU's `cortex-a53` does, is no bit of the model
+    /// that a later leader compares (the lockstep of card Y6).
+    fn ours(&self) -> Core {
+        let mut core = Core::of(&self.cpu.state);
+        core.cpsr &= self.pstate_mask;
+        core
+    }
+
     /// `cpu` holds the memory that mirrors the RAM of the leader.
     pub fn new(leader: Leader, mut cpu: Cpu<FlatMemory>) -> Self {
         cpu.log_accesses(true);
@@ -840,7 +851,7 @@ impl Follower {
             })
         };
         let result = loop {
-            let ours = Core::of(&self.cpu.state);
+            let ours = self.ours();
             match self.leader.next_record(RECORD_TIMEOUT)? {
                 Trace::Instruction {
                     encoding,
@@ -894,12 +905,21 @@ impl Follower {
                     if let Some(theirs) = vectors {
                         let ours_vectors = Vectors::of(&self.cpu.state);
                         if theirs != ours_vectors {
-                            let mut difference = differed(
-                                "the vector and FP registers before an instruction".into(),
-                                &last,
-                                ours,
-                                Some(core),
-                            );
+                            // Our walk for the X0 before the instruction, the
+                            // base of the accesses of a stream with the MMU on,
+                            // and the accesses that we made.
+                            let what = match &last {
+                                Some(last) if self.translated => {
+                                    let x0 = last.before.x[0];
+                                    let (descriptors, phys) = self.cpu.walk_trace(x0);
+                                    format!(
+                                        "the vector and FP registers before an instruction; our walk for X0 {x0:#x} reads {descriptors:x?} and gives {phys:x?}; our accesses {:x?}",
+                                        last.accesses
+                                    )
+                                }
+                                _ => "the vector and FP registers before an instruction".into(),
+                            };
+                            let mut difference = differed(what, &last, ours, Some(core));
                             difference.vectors = Some((ours_vectors, theirs));
                             difference.vectors_before = last.as_ref().and_then(|last| last.vectors);
                             break Err(difference);
@@ -967,7 +987,7 @@ impl Follower {
                     );
                     match stepped {
                         Ok(()) => {
-                            if let Some(decoded) = decode(encoding) {
+                            if let Some(decoded) = decode_for(encoding, self.model.features) {
                                 last = Some(Last {
                                     encoding,
                                     record: decoded.record,
@@ -1197,7 +1217,7 @@ impl Follower {
             // The breakpoint stopped QEMU before the first instruction of
             // the vector, so its registers are those after the entry.
             let stopped = self.leader.core()?;
-            let ours = Core::of(&self.cpu.state);
+            let ours = self.ours();
             if stopped != ours {
                 return Ok(Stepped::Differ(format!(
                     "the registers at the vector of an exception: {}",
@@ -1415,7 +1435,7 @@ impl Follower {
                 // QEMU stands still, for example in a WFI: the round names
                 // the instruction that it ran last.
                 Err(error) => {
-                    let ours = Core::of(&self.cpu.state);
+                    let ours = self.ours();
                     let mut difference = differed(error.to_string(), &last, ours, None);
                     difference.taken = self.cpu.taken;
                     break Err(difference);
@@ -1441,7 +1461,7 @@ impl Follower {
                     if self.lead.masked()
                         && let Some(theirs) = vectors.as_mut()
                     {
-                        theirs.fpcr &= crate::sysreg::FPCR_MASK as u32;
+                        theirs.fpcr &= crate::sysreg::fpcr_mask(self.model.features) as u32;
                     }
                     // What QEMU leads in: a counter, the answer of a call.
                     match last.as_ref().map_or(Adopt::Nothing, |last| last.adopt) {
@@ -1463,7 +1483,7 @@ impl Follower {
                             }
                         }
                     }
-                    let ours = Core::of(&self.cpu.state);
+                    let ours = self.ours();
                     if core != ours {
                         let mut difference = differed(
                             "the registers before an instruction".into(),
@@ -1542,6 +1562,11 @@ impl Follower {
                                 difference.what.push_str(&format!(
                                     "; our walk for {address:#x} reads {descriptors:x?} and gives {phys:x?}"
                                 ));
+                                let sctlr =
+                                    self.cpu.state.system.regs[crate::sysreg::reg::SCTLR_EL1];
+                                difference
+                                    .what
+                                    .push_str(&format!("; our SCTLR_EL1 {sctlr:#x}"));
                             }
                             break Err(difference);
                         }
@@ -1591,8 +1616,10 @@ impl Follower {
                     // of that RAM is from the first reset. A branch of the
                     // stream that lands there runs data on both sides: the
                     // round ends, as at a PC outside the mirrored memory.
+                    // Also where the words agree: data can be a store into
+                    // QEMU's flash, which our side does not have (card Y3,
+                    // an `STLURB` of the device tree at 0x40000208).
                     if core.pc & 3 == 0
-                        && word != encoding
                         && round.reset
                         && !self.translated
                         && !round.memory.iter().any(|(address, bytes)| {
@@ -1658,7 +1685,8 @@ impl Follower {
                     if let Stepped::On(adopt) = reaction {
                         last = Some(SystemLast {
                             encoding,
-                            record: decode(encoding).map(|decoded| decoded.record),
+                            record: decode_for(encoding, self.model.features)
+                                .map(|decoded| decoded.record),
                             before: core,
                             vectors: ours_vectors,
                             system: ours_system,
@@ -1690,16 +1718,27 @@ impl Follower {
                     from_pc,
                     to_pc,
                 } => {
-                    let ours = Core::of(&self.cpu.state);
+                    let ours = self.ours();
                     if from_pc != ours.pc {
                         // Our system registers that are not at their reset
                         // value.
                         let reset = super::corpus::reset_system(&self.compared);
                         let now = system_of(&self.cpu.state, &self.compared);
                         let named = super::corpus::named(&self.compared, &reset, &now);
+                        // Our walk for X0, the base of the accesses of a
+                        // stream with the MMU on.
+                        let walk = if self.translated {
+                            let x0 = self.cpu.state.x(0);
+                            let (descriptors, phys) = self.cpu.walk_trace(x0);
+                            format!(
+                                "; our walk for X0 {x0:#x} reads {descriptors:x?} and gives {phys:x?}"
+                            )
+                        } else {
+                            String::new()
+                        };
                         break Err(differed(
                             format!(
-                                "QEMU took a discontinuity of the kind {kind} from {from_pc:#x} to {to_pc:#x} and we are at {:#x}; {}",
+                                "QEMU took a discontinuity of the kind {kind} from {from_pc:#x} to {to_pc:#x} and we are at {:#x}; {}{walk}",
                                 ours.pc,
                                 super::corpus::named_text("sys", &named)
                             ),
@@ -1737,7 +1776,7 @@ impl Follower {
                     Stepped::On(Adopt::Nothing)
                 }
                 Trace::Write { address, size, .. } => {
-                    let ours = Core::of(&self.cpu.state);
+                    let ours = self.ours();
                     break Err(differed(
                         format!(
                             "QEMU wrote {size} bytes at {address:#x} in a round that holds no store"
@@ -1752,7 +1791,7 @@ impl Follower {
                 Stepped::On(_) => {}
                 Stepped::End(end) => break Ok(end),
                 Stepped::Differ(mut what) => {
-                    let ours = Core::of(&self.cpu.state);
+                    let ours = self.ours();
                     if self.translated {
                         let (descriptors, phys) = self.cpu.walk_trace(ours.pc);
                         what.push_str(&format!(

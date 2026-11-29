@@ -30,6 +30,7 @@ pub mod nvme;
 pub mod pflash;
 pub mod pl011;
 pub mod pl031;
+pub mod riscv;
 pub mod sd;
 pub mod serial;
 pub mod tpm;
@@ -41,6 +42,8 @@ pub mod virtio;
 
 #[cfg(test)]
 mod qtest_oracle;
+#[cfg(test)]
+mod riscv_virt_oracle;
 #[cfg(test)]
 mod virt_oracle;
 

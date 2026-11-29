@@ -38,6 +38,11 @@
 //! hold, or at the zero word behind the image. The memory writes and the
 //! vector registers are compared after every instruction.
 //!
+//! The group `atomic` (card Y4 of phase-aarch64-v8x, also `y4`) runs the
+//! four format classes of the LSE atomics as `loadstore` runs its own, for
+//! a leader that has them (`neoverse-n1` or `max`). The report counts the
+//! compares and swaps that wrote and those that found another value.
+//!
 //! The group `mmu` (card C8) runs streams with the MMU on, over random
 //! translation tables for the 4K and the 64K granule (`oracle/translate.rs`):
 //! loads, stores and calls at addresses that the tables map, do not map or
@@ -70,21 +75,24 @@ use std::path::PathBuf;
 use std::time::Instant;
 use vmlab_hv_tcg::FlatMemory;
 use vmlab_hv_tcg_aarch64::lift::{
-    BRANCH_FORMATS, CRYPTO_FORMATS, FP_FORMATS, IMMEDIATE_FORMATS, LIFTED_FORMATS,
-    LOAD_STORE_FORMATS, REGISTER_FORMATS, SIMD_FORMATS,
+    ATOMIC_FORMATS, BRANCH_FORMATS, CRYPTO_FORMATS, FLAG_FORMATS, FP_FORMATS, IMMEDIATE_FORMATS,
+    LIFTED_FORMATS, LOAD_STORE_FORMATS, REGISTER_FORMATS, SHA3_FORMATS, SIMD_FORMATS,
+    V8X_LOAD_FORMATS, V8X_SIMD_FORMATS,
 };
 use vmlab_hv_tcg_aarch64::oracle::corpus::Entry;
 use vmlab_hv_tcg_aarch64::oracle::follow::{End, Follower, Outcome, Round, Verified};
 use vmlab_hv_tcg_aarch64::oracle::lead::Lead;
 use vmlab_hv_tcg_aarch64::oracle::leader::{Leader, Options, RAM_BASE};
-use vmlab_hv_tcg_aarch64::oracle::stream::{Generator, Rng, executed_encodings, records_of};
+use vmlab_hv_tcg_aarch64::oracle::stream::{
+    Generator, Rng, executed_encodings, records_for, records_of,
+};
 use vmlab_hv_tcg_aarch64::oracle::system::{
     STREAM_FORMATS, TABLE_BYTES, agreed, directed, vector_table,
 };
 use vmlab_hv_tcg_aarch64::oracle::translate::{self, Layout, Profile};
 use vmlab_hv_tcg_aarch64::oracle::{CPSR_EL1H, Compared, Core, Vectors, asm, compared};
 use vmlab_hv_tcg_aarch64::sysreg;
-use vmlab_hv_tcg_aarch64::{Cpu, FormatClass, Record, State, decode};
+use vmlab_hv_tcg_aarch64::{Cpu, Features, FormatClass, Record, State, decode};
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -128,6 +136,11 @@ const SYSTEM_BUDGET: u64 = 3000;
 const TRANSLATED_ITEMS: usize = 260;
 const TRANSLATED_BUDGET: u64 = 6000;
 
+/// Records of a group's classes that no model has and that both sides take
+/// as Undefined, so that no round verifies them: `MSR SVCR*` of SME, in the
+/// class of AXFLAG and XAFLAG (group flags, card Y3).
+const UNDEFINED_BY_DECISION: [&str; 1] = ["MSRpstatesvcrImm1"];
+
 fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
     Ok(match name {
         "dp-immediate" => IMMEDIATE_FORMATS.to_vec(),
@@ -137,11 +150,36 @@ fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
         "fp" => FP_FORMATS.to_vec(),
         "all" => LIFTED_FORMATS.to_vec(),
         "loadstore" => LOAD_STORE_FORMATS.to_vec(),
+        "atomic" | "y4" => ATOMIC_FORMATS.to_vec(),
         "system" | "c6" => STREAM_FORMATS.to_vec(),
         "mmu" | "c8" | "walk" => vec![FormatClass::SystemXtI],
         "simd" => SIMD_FORMATS.to_vec(),
         "crypto" => CRYPTO_FORMATS.to_vec(),
         "c7" => [SIMD_FORMATS.as_slice(), CRYPTO_FORMATS.as_slice()].concat(),
+        // Card Y3 of phase-aarch64-v8x: the ordered loads and stores of LOR,
+        // LRCPC and LRCPC2 with the classes of LDAR, STLR and LDUR that they
+        // share, run as the group loadstore; the flag manipulation and SB
+        // with the conditional branch and select that read the flags.
+        "ordered" => {
+            use FormatClass::*;
+            [
+                [LoadAcquire, StoreRelease, BaseLoadStoreUnscale].as_slice(),
+                V8X_LOAD_FORMATS.as_slice(),
+            ]
+            .concat()
+        }
+        "flags" => [
+            FLAG_FORMATS.as_slice(),
+            [FormatClass::BranchCond, FormatClass::BaseCondSelect].as_slice(),
+        ]
+        .concat(),
+        // The AdvSIMD classes of RDM, DotProd, FHM and FCMA, and those of
+        // SHA3 and SHA512 (card Y8 of phase-aarch64-v8x). Half precision is
+        // in the classes of `fp` and `simd`, against a leader whose model
+        // has it.
+        "v8x-simd" => V8X_SIMD_FORMATS.to_vec(),
+        "sha3" => SHA3_FORMATS.to_vec(),
+        "y8" => [V8X_SIMD_FORMATS.as_slice(), SHA3_FORMATS.as_slice()].concat(),
         // One format class of AdvSIMD or crypto by its name, for a longer
         // run of a class with many records.
         other
@@ -159,7 +197,7 @@ fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
         }
         other => {
             return Err(format!(
-                "the group {other} is not known: dp-immediate, branch, c1, dp-register, c2, fp, all, loadstore, system, c6, mmu, c8, walk, simd, crypto, c7, or one format class of c7 by its name"
+                "the group {other} is not known: dp-immediate, branch, c1, dp-register, c2, fp, all, loadstore, ordered, flags, atomic, y4, system, c6, mmu, c8, walk, simd, crypto, c7, v8x-simd, sha3, y8, or one format class of c7 by its name"
             )
             .into());
         }
@@ -187,6 +225,9 @@ struct Counts {
     compared: Vec<Compared>,
     /// Corpus entries kept per record.
     keep: usize,
+    /// The sets of the CPU that the streams are for: the records of a
+    /// class that a round can verify (card Y3).
+    features: Option<Features>,
     /// A corpus entry holds the vector registers that its instruction can
     /// name or that it changed, and zero for the others. Without this it
     /// holds all of them.
@@ -197,6 +238,9 @@ struct Counts {
     /// Exclusive stores that wrote, and that did not.
     exclusive_wrote: u64,
     exclusive_failed: u64,
+    /// `CAS` and `CASP` that wrote, and that found another value.
+    compare_wrote: u64,
+    compare_failed: u64,
     /// Verified instructions that wrote memory, and the bytes.
     stores: u64,
     stored_bytes: u64,
@@ -207,6 +251,31 @@ struct Counts {
     /// Verified instructions that took an exception, by ESR_EL1 without the
     /// bits of the instruction: the class and the low byte.
     syndromes: BTreeMap<u64, u64>,
+    /// Verified accesses of the system state that only some models have
+    /// (card Y3): `MRS` and `MSR` of a row with an ID field, and `MSR
+    /// SSBS, #imm` and `MSR DIT, #imm`, by name.
+    later_state: BTreeMap<String, u64>,
+}
+
+/// The name of a register of the rows with an ID field, or of a PSTATE
+/// field of card Y3, that the word reads or writes.
+fn later_state(encoding: u32) -> Option<String> {
+    match encoding & 0xffff_f0ff {
+        0xd503_403f => return Some("MSR SSBS, #imm".into()),
+        0xd503_405f => return Some("MSR DIT, #imm".into()),
+        _ => {}
+    }
+    if encoding & 0xffd0_0000 != 0xd510_0000 {
+        return None;
+    }
+    let row = sysreg::find((encoding >> 5) as u16)?;
+    let info = &sysreg::ROWS[row];
+    let verb = if encoding & (1 << 21) != 0 {
+        "MRS"
+    } else {
+        "MSR"
+    };
+    info.requires.map(|_| format!("{verb} {}", info.name))
 }
 
 /// The key of the samples of an instruction, and how many are kept of the
@@ -245,7 +314,7 @@ fn entry(item: &Verified, few_vectors: bool) -> Entry {
     let format = item.record.info().format;
     // An AdvSIMD or crypto instruction names Rd, Rn, Rm and, for a table,
     // the three registers after Rn.
-    let lanes = SIMD_FORMATS.contains(&format) || CRYPTO_FORMATS.contains(&format);
+    let lanes = is_lanes(format);
     let vector_data = lanes || has_field("vt") || item.encoding & (1 << 26) != 0;
     let first = item.encoding & 31;
     let second = (item.encoding >> 10) & 31;
@@ -280,6 +349,15 @@ fn entry(item: &Verified, few_vectors: bool) -> Entry {
     entry
 }
 
+/// A format class of AdvSIMD or crypto, whose rounds start from vector
+/// registers made for lanes.
+fn is_lanes(format: FormatClass) -> bool {
+    SIMD_FORMATS.contains(&format)
+        || CRYPTO_FORMATS.contains(&format)
+        || V8X_SIMD_FORMATS.contains(&format)
+        || SHA3_FORMATS.contains(&format)
+}
+
 fn is_exclusive_store(record: Record) -> bool {
     matches!(
         record.info().format,
@@ -296,6 +374,9 @@ impl Counts {
                 .insert(item.encoding);
             let count = self.verified.entry(item.record).or_default();
             *count += 1;
+            if let Some(name) = later_state(item.encoding) {
+                *self.later_state.entry(name).or_default() += 1;
+            }
             let wrote: u64 = item
                 .accesses
                 .iter()
@@ -312,6 +393,16 @@ impl Counts {
                     continue;
                 }
                 self.exclusive_failed += 1;
+            }
+            if matches!(
+                item.record.info().format,
+                FormatClass::BaseCAS | FormatClass::BaseCASP
+            ) {
+                if wrote != 0 {
+                    self.compare_wrote += 1;
+                } else {
+                    self.compare_failed += 1;
+                }
             }
             if !item.replayable {
                 self.led += 1;
@@ -377,7 +468,7 @@ impl Counts {
     }
 
     fn of_format(&self, format: FormatClass) -> u64 {
-        records_of(format)
+        records_for(format, self.features.unwrap_or(Features::SET_3D))
             .iter()
             .map(|record| self.verified.get(record).copied().unwrap_or(0))
             .sum()
@@ -545,21 +636,34 @@ fn main() -> Result<(), Failure> {
             other => return Err(format!("unknown argument {other}").into()),
         }
     }
-    if lead != Lead::CortexA53 && corpus_out.is_some() {
+    // A corpus replays as QEMU's cortex-a53, and a word of the LSE atomics
+    // as its neoverse-n1 (`corpus::replay`, card Y4).
+    let atomic = matches!(group_name.as_str(), "atomic" | "y4");
+    if corpus_out.is_some() && lead != Lead::CortexA53 && !(atomic && lead == Lead::NeoverseN1) {
         return Err(
-            "a corpus replays as QEMU's cortex-a53: no --corpus-out with another leader".into(),
+            "a corpus replays as QEMU's cortex-a53, and the group atomic as its neoverse-n1: no --corpus-out with another leader".into(),
         );
     }
     let plugin = plugin.ok_or("give --plugin <a64lock.so>")?;
     let directory = directory.ok_or("give --dir <scratch directory>")?;
-    let formats = group(&group_name)?;
+    // A class without a record of the leader's model is no part of the
+    // group for it (card Y3).
+    let formats: Vec<FormatClass> = group(&group_name)?
+        .into_iter()
+        .filter(|format| !records_for(*format, lead.model().features).is_empty())
+        .collect();
+    if formats.is_empty() {
+        return Err(format!(
+            "the group {group_name} has no record of {}",
+            lead.model().name
+        )
+        .into());
+    }
     let started = Instant::now();
     // A group of FP instructions compares the vector and FP registers.
     // A group of AdvSIMD or crypto instructions does too, from vector
     // registers that are made for lanes.
-    let lanes = formats
-        .iter()
-        .any(|format| SIMD_FORMATS.contains(format) || CRYPTO_FORMATS.contains(format));
+    let lanes = formats.iter().any(|format| is_lanes(*format));
     let vectors = lanes || formats.iter().any(|format| FP_FORMATS.contains(format));
     let start_vectors = |generator: &mut Generator| {
         if lanes {
@@ -572,7 +676,10 @@ fn main() -> Result<(), Failure> {
 
     // The group of the loads and stores compares them too, and its rounds
     // work on memory.
-    let memory_group = group_name == "loadstore";
+    let memory_group = matches!(
+        group_name.as_str(),
+        "loadstore" | "ordered" | "atomic" | "y4"
+    );
     // A group with the MMU on runs as a group of system instructions, with
     // its own streams. The walk test runs against another CPU of QEMU.
     let walk = group_name == "walk";
@@ -668,6 +775,7 @@ fn main() -> Result<(), Failure> {
         follower,
         counts: Counts {
             keep: samples,
+            features: Some(lead.model().features),
             few_vectors: memory_group || lanes,
             sampled: if system && !translated {
                 formats.clone()
@@ -682,6 +790,7 @@ fn main() -> Result<(), Failure> {
     };
     let mut generator = Generator::new(seed);
     generator.lead = lead;
+    generator.features = lead.model().features;
     println!("leader: {} as {}", lead.name(), run.follower.model.name);
     if lead.masked() {
         print_mask(lead);
@@ -1074,7 +1183,7 @@ fn print_formats(counts: &Counts, formats: &[FormatClass]) {
             format.name(),
             counts.of_format(*format)
         );
-        for record in records_of(*format) {
+        for record in records_for(*format, counts.features.unwrap_or(Features::SET_3D)) {
             println!(
                 "    {:<26} {:>9}, {:>9} distinct encodings",
                 record.name(),
@@ -1104,6 +1213,12 @@ fn finish(
             println!("  {count:>9} {record}");
         }
     }
+    if !counts.later_state.is_empty() {
+        println!("verified accesses of the state that only some models have:");
+        for (name, count) in &counts.later_state {
+            println!("  {count:>9} {name}");
+        }
+    }
     let total: u64 = counts.verified.values().sum();
     println!(
         "total: {total} instructions verified in {} rounds, no difference, {:.0} s",
@@ -1112,8 +1227,9 @@ fn finish(
     );
     let missing: Vec<&str> = formats
         .iter()
-        .flat_map(|format| records_of(*format))
+        .flat_map(|format| records_for(*format, counts.features.unwrap_or(Features::SET_3D)))
         .filter(|record| !counts.verified.contains_key(record))
+        .filter(|record| !UNDEFINED_BY_DECISION.contains(&record.name()))
         .map(Record::name)
         .collect();
     if !missing.is_empty() {
@@ -1461,6 +1577,12 @@ fn memory_rounds(
         "memory: {} verified instructions wrote {} bytes, every byte compared",
         run.counts.stores, run.counts.stored_bytes
     );
+    if formats.contains(&FormatClass::BaseCAS) {
+        println!(
+            "compare and swap: {} wrote, {} found another value",
+            run.counts.compare_wrote, run.counts.compare_failed
+        );
+    }
     println!(
         "exclusive stores: {} wrote, {} did not",
         run.counts.exclusive_wrote, run.counts.exclusive_failed
