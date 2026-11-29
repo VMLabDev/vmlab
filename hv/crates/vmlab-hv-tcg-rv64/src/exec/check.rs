@@ -130,8 +130,9 @@ impl Replay<'_> {
                 Event::Write { .. } => continue,
             }
         }
-        self.wrong
-            .get_or_insert(format!("a read of {len} bytes at {address:#x} past the log"));
+        self.wrong.get_or_insert(format!(
+            "a read of {len} bytes at {address:#x} past the log"
+        ));
         None
     }
 }
@@ -235,10 +236,7 @@ pub(super) fn replay(
         found.push(wrong);
     }
     if exit != ran.exit {
-        found.push(format!(
-            "exit: compiled {}, interpreted {exit}",
-            ran.exit
-        ));
+        found.push(format!("exit: compiled {}, interpreted {exit}", ran.exit));
     }
     if state.pc != ran.state.pc {
         found.push(format!(
@@ -264,7 +262,9 @@ pub(super) fn replay(
         .iter()
         .filter(|event| matches!(event, Event::Write { .. }))
         .collect();
-    if written.len() != memory.writes.len() || written.iter().zip(&memory.writes).any(|(a, b)| *a != b) {
+    if written.len() != memory.writes.len()
+        || written.iter().zip(&memory.writes).any(|(a, b)| *a != b)
+    {
         found.push(format!(
             "writes: compiled {written:x?}, interpreted {:x?}",
             memory.writes

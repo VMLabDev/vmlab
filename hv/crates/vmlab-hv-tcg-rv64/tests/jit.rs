@@ -326,7 +326,14 @@ fn the_fast_tlb_follows_a_new_mapping_after_sfence_vma() {
         cpu
     };
     let (interpreted, compiled) = (run(false), run(true));
-    assert_eq!((interpreted.state.x[10], interpreted.state.x[11]), (0x1111, 0x2222));
+    assert_eq!(
+        (interpreted.state.x[10], interpreted.state.x[11]),
+        (0x1111, 0x2222)
+    );
     assert_eq!(compiled.state, interpreted.state);
-    assert!(compiled.jit_counts().inline > 0, "{:?}", compiled.jit_counts());
+    assert!(
+        compiled.jit_counts().inline > 0,
+        "{:?}",
+        compiled.jit_counts()
+    );
 }

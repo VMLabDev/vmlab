@@ -44,11 +44,11 @@ use vmlab_hv_tcg::{CodeStamp, Memory};
 mod check;
 mod jit;
 pub use jit::JitCounts;
-/// A defect that a test puts into the JIT (`Cpu::seed_jit_defect`).
-pub use vmlab_hv_tcg_jit::Defect as JitDefect;
 use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Place};
 use vmlab_hv_tcg_ir::native::block::Event;
 use vmlab_hv_tcg_ir::native::{Graph, HelperFn, Operation, ScalarId, ScalarType, dce, schedule};
+/// A defect that a test puts into the JIT (`Cpu::seed_jit_defect`).
+pub use vmlab_hv_tcg_jit::Defect as JitDefect;
 
 /// The most instructions in one block.
 pub const BLOCK_LIMIT: u32 = 64;

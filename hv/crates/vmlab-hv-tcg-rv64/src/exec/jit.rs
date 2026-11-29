@@ -992,9 +992,14 @@ impl<M: Memory> Cpu<M> {
             exit,
             failed,
         };
-        if let Err(differences) =
-            check::replay(owner, state, mmu, reservation, &log.unwrap_or_default(), &ran)
-        {
+        if let Err(differences) = check::replay(
+            owner,
+            state,
+            mmu,
+            reservation,
+            &log.unwrap_or_default(),
+            &ran,
+        ) {
             panic!("the replay check of the compiled block at {pc:#x} differs:\n{differences}");
         }
     }
