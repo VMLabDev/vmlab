@@ -508,8 +508,16 @@ pub fn ordered(b: &mut Builder, record: Record, rn: u32, rt: u32) -> Lifted {
         load: bit(record.info().value, 22),
     };
     let address = b.x_or_sp(rn, 64);
-    // On every memory, not only where the memory asks for it.
-    b.require_aligned(address, bytes, bytes, !access.load, true);
+    let context = b.context();
+    if context.naa && !context.strict {
+        // LSE2 with SCTLR_EL1.nAA (N10): inside 16 bytes no fault, but
+        // where the memory asks for the alignment.
+        b.require_within_16(address, bytes, !access.load);
+        b.require_aligned(address, bytes, bytes, !access.load, false);
+    } else {
+        // On every memory, not only where the memory asks for it.
+        b.require_aligned(address, bytes, bytes, !access.load, true);
+    }
     transfer(b, access, rt, address);
     Lifted::Next
 }

@@ -81,8 +81,11 @@ pub fn lift(builder: &mut Builder, decoded: &Decoded) -> Lifted {
             loadstore::signed_offset(builder, record, Index::Offset, f.offset, f.rn, f.rt)
         }
         Fields::BaseLoadStoreUnprivileged(f) => {
-            // `LDTR` and `STTR`: the access is made as EL0 (card C8).
-            builder.unprivileged();
+            // `LDTR` and `STTR`: the access is made as EL0 (card C8), but
+            // at EL1 with PSTATE.UAO set, where it is an access of EL1 (N6).
+            if !builder.context().uao {
+                builder.unprivileged();
+            }
             loadstore::signed_offset(builder, record, Index::Offset, f.offset, f.rn, f.rt)
         }
         Fields::LoadPreIdx(f) => {

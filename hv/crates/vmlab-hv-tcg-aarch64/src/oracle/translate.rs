@@ -43,6 +43,7 @@ use super::system::EXIT_CALL;
 use crate::generated::decode::{FormatClass, decode};
 use crate::lift::{IMMEDIATE_FORMATS, LOAD_STORE_FORMATS, REGISTER_FORMATS};
 use crate::mmu::geometry;
+use crate::sysreg::Extensions;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Where the parts of an image are, from its base, which is a multiple of
@@ -88,6 +89,9 @@ pub struct Profile {
     /// of a TCR field, no bit that a later extension gives a meaning, and
     /// no block at a level that a later extension allows.
     pub strict: bool,
+    /// The system features of section N of phase-aarch64-v8x that both
+    /// sides have (card Y6): the stream names their bits and operations.
+    pub extensions: Extensions,
 }
 
 /// QEMU's `cortex-a53`: 4K and 64K, 40 bits.
@@ -95,6 +99,7 @@ pub const CORTEX_A53: Profile = Profile {
     granules: &[12, 16],
     pa_bits: 40,
     strict: false,
+    extensions: Extensions::NONE,
 };
 
 /// The walk test against QEMU's `-cpu max`: 16K and 64K, 48 bits.
@@ -102,6 +107,7 @@ pub const MAX_WALK: Profile = Profile {
     granules: &[14, 16],
     pa_bits: 48,
     strict: true,
+    extensions: Extensions::NONE,
 };
 
 /// The bits 47 to 12 of a descriptor.
@@ -359,6 +365,21 @@ const CACHE_OTHER: [u16; 5] = [
     0x03a8, // ic iallu
 ];
 
+/// The cache operations of DPB and DPB2 (N7, card Y6): `DC CVAP` and
+/// `DC CVADP`.
+const CACHE_PERSIST: [u16; 2] = [0x1be1, 0x1be9];
+
+/// The operations of SPECRES (N14, card Y6): `CFP`, `DVP` and `CPP RCTX`.
+const SPECRES_OPS: [u16; 3] = [0x1b9c, 0x1b9d, 0x1b9f];
+
+/// `AT S1E1RP` and `AT S1E1WP` (PAN2, N1, card Y6).
+const AT_PAN: [u16; 2] = [0x03c8, 0x03c9];
+
+/// SCTLR_EL1.SPAN, nAA and EnRCTX (card Y6).
+const SCTLR_SPAN: u64 = 1 << 23;
+const SCTLR_NAA: u64 = 1 << 6;
+const SCTLR_ENRCTX: u64 = 1 << 10;
+
 /// The TLBI operations of the EL1&0 regime in Armv8.0, by op2. Each exists
 /// for this CPU (CRm 7) and for all of them (CRm 3).
 const TLBI_OP2: [u16; 6] = [0, 1, 2, 3, 5, 7];
@@ -569,7 +590,45 @@ impl Builder<'_> {
                 value |= bit;
             }
         }
+        // The bits of the system features of the profile (card Y6): SPAN
+        // clear makes every exception set PSTATE.PAN.
+        let extensions = self.profile.extensions;
+        if extensions.contains(Extensions::PAN) && self.chance(1, 2) {
+            value &= !SCTLR_SPAN;
+        }
+        if extensions.contains(Extensions::LSE2) && self.chance(1, 2) {
+            value |= SCTLR_NAA;
+        }
+        if extensions.contains(Extensions::SPECRES) && self.chance(1, 2) {
+            value |= SCTLR_ENRCTX;
+        }
         value
+    }
+
+    /// A word that sets PSTATE.PAN or UAO (card Y6), where the profile has
+    /// them: `MSR PAN, #imm`, `MSR UAO, #imm` or an `MSR` of the register
+    /// from X16. `None`: the profile has neither.
+    fn pstate_write(&mut self, words: &mut Vec<u32>) -> Option<()> {
+        let extensions = self.profile.extensions;
+        let mut fields = Vec::new();
+        if extensions.contains(Extensions::PAN) {
+            fields.push((0xd500_409fu32, 0xc213u16, 22));
+        }
+        if extensions.contains(Extensions::UAO) {
+            fields.push((0xd500_407f, 0xc214, 23));
+        }
+        if fields.is_empty() {
+            return None;
+        }
+        let (immediate, register, bit) = fields[self.below(fields.len() as u64) as usize];
+        let on = self.below(2);
+        if self.chance(1, 3) {
+            words.extend(asm::load(16, on << bit));
+            words.push(asm::msr(register, 16));
+        } else {
+            words.push(immediate | (on as u32) << 8);
+        }
+        Some(())
     }
 
     fn mair(&mut self) -> u64 {
@@ -718,6 +777,14 @@ impl Generator {
             // EPD1: no walk through the upper half.
             tcr |= 1 << 23;
         }
+        // HPD0 and HPD1 (N3), E0PD0 and E0PD1 (N15), where the profile has
+        // them (card Y6).
+        if profile.extensions.contains(Extensions::HPDS) && builder.chance(1, 3) {
+            tcr |= builder.below(4) << 41;
+        }
+        if profile.extensions.contains(Extensions::E0PD) && builder.chance(1, 3) {
+            tcr |= builder.below(4) << 55;
+        }
         if !profile.strict && builder.chance(1, 8) {
             // Bits that Armv8.0 reserves.
             tcr |= builder.generator.rng.next_u64() & 0xffff_ff80_0000_0000 & !(3 << 37);
@@ -788,6 +855,28 @@ impl Generator {
 }
 
 impl Builder<'_> {
+    /// The argument of a `TLBI` by range without its ASID (N11): a range
+    /// that starts at the page of `va` in the granule of `granule` (by its
+    /// shift, 0: any of the three), of 2 to 8 pages at scale 0 most of the
+    /// time, at another scale or with another TTL sometimes.
+    fn range_argument(&mut self, va: u64, granule: u32) -> u64 {
+        let shift = match granule {
+            0 => [12, 14, 16][self.below(3) as usize],
+            other => other,
+        };
+        let tg = match shift {
+            12 => 1,
+            14 => 2,
+            _ => 3,
+        };
+        let (scale, num) = if self.chance(3, 4) {
+            (0, self.below(4))
+        } else {
+            (self.below(4), self.below(32))
+        };
+        tg << 46 | scale << 44 | num << 39 | (va >> shift) & ((1 << 37) - 1)
+    }
+
     /// An address of a probe, or beside one: mostly at its start or near
     /// its end, where an access crosses into the next page.
     fn address(&mut self) -> u64 {
@@ -851,7 +940,12 @@ impl Builder<'_> {
                 );
                 let usable = decode(word)
                     .is_some_and(|decoded| decoded.record == record && !unpredictable(&decoded));
-                if usable && !(self.profile.strict && exclusive) {
+                // With LSE2 both sides fault an ordered load or store that is
+                // not aligned the same way (N10, card Y6).
+                let ordered =
+                    matches!(format, FormatClass::LoadAcquire | FormatClass::StoreRelease);
+                let lse2 = self.profile.extensions.contains(Extensions::LSE2) && ordered;
+                if usable && !(self.profile.strict && exclusive && !lse2) {
                     words.push(word);
                 }
             }
@@ -878,21 +972,38 @@ impl Builder<'_> {
             42..=49 => {
                 let va = self.address();
                 words.extend(asm::load(1, va));
-                words.push(asm::sys(op::AT_S1E1R + self.below(4) as u16, 1));
+                let operation = if self.profile.extensions.contains(Extensions::PAN2)
+                    && self.chance(1, 3)
+                {
+                    AT_PAN[self.below(2) as usize]
+                } else {
+                    op::AT_S1E1R + self.below(4) as u16
+                };
+                words.push(asm::sys(operation, 1));
                 words.push(asm::mrs(2, reg::PAR_EL1));
             }
             // A cache operation, and DC ZVA most of all.
             50..=55 => {
                 let va = self.address();
                 words.extend(asm::load(0, va));
+                let extensions = self.profile.extensions;
                 let operation = if self.chance(1, 2) {
                     op::DC_ZVA
+                } else if extensions.contains(Extensions::DPB) && self.chance(1, 3) {
+                    let persist = if extensions.contains(Extensions::DPB2) { 2 } else { 1 };
+                    CACHE_PERSIST[self.below(persist) as usize]
                 } else {
                     CACHE_BY_ADDRESS[self.below(CACHE_BY_ADDRESS.len() as u64) as usize]
                 };
                 words.push(asm::sys(operation, 0));
             }
             56 | 57 => {
+                if self.profile.extensions.contains(Extensions::SPECRES) && self.chance(1, 3) {
+                    // The context of `CFP`, `DVP` and `CPP`: any value.
+                    let operation = SPECRES_OPS[self.below(3) as usize];
+                    words.push(asm::sys(operation, self.below(31) as u32));
+                    return;
+                }
                 let operation = CACHE_OTHER[self.below(CACHE_OTHER.len() as u64) as usize];
                 let rt = if operation & 7 == 0 {
                     31
@@ -904,10 +1015,24 @@ impl Builder<'_> {
             // A TLBI of the regime. It only drops translations.
             58..=62 => {
                 let va = self.address();
+                let extensions = self.profile.extensions;
+                if extensions.contains(Extensions::TLBI_RANGE) && self.chance(1, 3) {
+                    // A range form (N11): CRm 6, 2 or 5, op2 1, 3, 5 or 7.
+                    let argument = self.range_argument(va, 0) | self.generator.rng.next_u64() << 48;
+                    words.extend(asm::load(1, argument));
+                    let crm = [6, 2, 5][self.below(3) as usize];
+                    let op2 = 1 + 2 * self.below(4) as u16;
+                    words.push(asm::sys(8 << 7 | crm << 3 | op2, 1));
+                    return;
+                }
                 let argument = (va >> 12) & ((1 << 44) - 1) | self.generator.rng.next_u64() << 48;
                 words.extend(asm::load(1, argument));
                 let op2 = TLBI_OP2[self.below(TLBI_OP2.len() as u64) as usize];
-                let crm = if self.chance(1, 2) { 7 } else { 3 };
+                let crm = match self.below(if extensions.contains(Extensions::TLBI_OS) { 3 } else { 2 }) {
+                    0 => 7,
+                    1 => 3,
+                    _ => 1,
+                };
                 let rt = if op2 == 0 { 31 } else { 1 };
                 words.push(asm::sys(8 << 7 | crm << 3 | op2, rt));
             }
@@ -931,6 +1056,17 @@ impl Builder<'_> {
                 words.push(0xf900_0001); // str x1, [x0]
                 if self.chance(1, 2) {
                     words.push(asm::sys(op::TLBI_VMALLE1, 31));
+                } else if self.profile.extensions.contains(Extensions::TLBI_RANGE)
+                    && self.chance(1, 2)
+                {
+                    // A range of every ASID that holds the probe's address
+                    // (N11): RVAAE1 or RVAALE1, on this CPU, the Inner or
+                    // the Outer Shareable domain. A range that misses it
+                    // leaves our TLB with the old descriptor.
+                    words.extend(asm::load(1, self.range_argument(probe.va, probe.granule)));
+                    let crm = [6, 2, 5][self.below(3) as usize];
+                    let op2 = if self.chance(1, 2) { 3 } else { 7 };
+                    words.push(asm::sys(8 << 7 | crm << 3 | op2, 1));
                 } else {
                     words.extend(asm::load(1, (probe.va >> 12) & ((1 << 44) - 1)));
                     let operation = if self.chance(1, 2) {
@@ -989,6 +1125,8 @@ impl Builder<'_> {
                 words.push(asm::sys(op::TLBI_VMALLE1, 31));
                 words.push(asm::ISB);
             }
+            // PSTATE.PAN or UAO (card Y6), where the profile has them.
+            90 | 91 if self.pstate_write(words).is_some() => {}
             // An instruction of the integer groups, between the others.
             _ => {
                 let formats = [IMMEDIATE_FORMATS.as_slice(), REGISTER_FORMATS.as_slice()].concat();

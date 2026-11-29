@@ -19,6 +19,10 @@ pub enum PstateField {
     SpSel,
     DaifSet,
     DaifClr,
+    /// PSTATE.PAN (N1 of phase-aarch64-v8x), on a CPU model that has it.
+    Pan,
+    /// PSTATE.UAO (N6), on a CPU model that has it.
+    Uao,
 }
 
 /// What the last instruction of a block does outside the graph (DESIGN.md
@@ -1338,6 +1342,37 @@ impl Builder {
         let exit = self.exit_before(class, Some(address));
         self.block.events.push(Event::Guard {
             condition: aligned,
+            expected: true,
+            exit,
+        });
+    }
+
+    /// LSE2 with SCTLR_EL1.nAA (N10 of phase-aarch64-v8x): leave the block
+    /// with an alignment fault before this instruction unless the `bytes`
+    /// bytes at `address` stay inside one aligned block of 16 bytes. What
+    /// Device memory asks comes from `require_aligned` beside it.
+    pub fn require_within_16(&mut self, address: ScalarId, bytes: u8, write: bool) {
+        if bytes == 1 {
+            return;
+        }
+        let last = self.imm(64, u64::from(bytes) - 1);
+        let end = self.binary(64, Binary::Add, address, last);
+        let changed = self.binary(64, Binary::Xor, address, end);
+        let mask = self.imm(64, !15);
+        let high = self.binary(64, Binary::And, changed, mask);
+        let inside = self.is_zero(64, high);
+        if self.block.graph.literal(inside) == Some(1) {
+            return;
+        }
+        let class = ExceptionClass::Alignment {
+            write,
+            always: true,
+            unprivileged: self.unprivileged,
+            device: bytes,
+        };
+        let exit = self.exit_before(class, Some(address));
+        self.block.events.push(Event::Guard {
+            condition: inside,
             expected: true,
             exit,
         });

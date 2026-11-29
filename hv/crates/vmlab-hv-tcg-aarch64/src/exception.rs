@@ -14,7 +14,7 @@
 //!   the architecture. QEMU's source was not read (X1).
 
 use crate::state::State;
-use crate::sysreg::reg;
+use crate::sysreg::{Extensions, reg, sctlr};
 
 /// A synchronous exception.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +184,13 @@ pub fn enter(state: &mut State, cause: Cause, pc: u64) {
     state.daif = 0xf;
     state.il = false;
     state.pstate13 = false;
+    // PAN (N1): set unless SCTLR_EL1.SPAN says to keep it. UAO (N6): clear.
+    if state.system.model.extensions.contains(Extensions::PAN)
+        && state.system.regs[reg::SCTLR_EL1] & sctlr::SPAN == 0
+    {
+        state.pan = true;
+    }
+    state.uao = false;
     state.context.el = target;
     state.context.sp_sel = true;
     state.refresh();
@@ -209,6 +216,7 @@ pub fn exception_return(state: &mut State) {
     let target = state.system.regs[reg::ELR_EL1];
     state.set_nzcv((spsr >> 28) as u8 & 15);
     state.daif = (spsr >> 6) as u8 & 15;
+    state.set_pan_uao(spsr as u32);
     if return_is_legal(spsr, from) {
         state.context.el = (spsr >> 2) as u8 & 3;
         state.context.sp_sel = spsr & 1 != 0;

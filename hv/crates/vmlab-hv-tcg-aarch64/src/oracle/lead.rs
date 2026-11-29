@@ -21,7 +21,7 @@ use super::probe::{self, Probe};
 use super::translate::{self, Profile};
 use crate::generated::decode::{FEATURE_NAMES, Features, decode_for};
 use crate::state::State;
-use crate::sysreg::{self, CpuModel, Kind, ROWS, Rw, System};
+use crate::sysreg::{self, CpuModel, Extensions, Kind, ROWS, Rw, System};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -51,6 +51,21 @@ pub const PSTATE_V8_0: u32 = 0xf010_03cf;
 /// nTLSMD, LSMAOE), which keep the value of our reset. SPSR_EL1: N, Z, C
 /// and V, SS, IL, D, A, I and F and M[4:0].
 const MEANING: [(&str, u64); 2] = [("SCTLR_EL1", 0x070d_d3bf), ("SPSR_EL1", 0xf030_03df)];
+
+/// The bits that the system features of a model (card Y6) add to the
+/// meaning of a register (`MEANING`), and to PSTATE: SPAN, nAA and EnRCTX
+/// in SCTLR_EL1, PAN and UAO in PSTATE and SPSR_EL1.
+fn meaning_of(model: &CpuModel, name: &str) -> u64 {
+    let has = |extension| model.extensions.contains(extension);
+    let bit = |extension, bit: u32| if has(extension) { 1u64 << bit } else { 0 };
+    match name {
+        "SCTLR_EL1" => {
+            bit(Extensions::PAN, 23) | bit(Extensions::LSE2, 6) | bit(Extensions::SPECRES, 10)
+        }
+        "SPSR_EL1" | "PSTATE" => bit(Extensions::PAN, 22) | bit(Extensions::UAO, 23),
+        _ => 0,
+    }
+}
 
 /// The rows of our table that a leader's machine gives another value than
 /// ours, which is no part of the CPU model: the frequency of the generic
@@ -127,7 +142,11 @@ impl Lead {
 
     /// The bits of PSTATE and of SPSR_EL1 that are compared.
     pub fn pstate_mask(self) -> u32 {
-        if self.masked() { PSTATE_V8_0 } else { u32::MAX }
+        if self.masked() {
+            PSTATE_V8_0 | meaning_of(self.model(), "PSTATE") as u32
+        } else {
+            u32::MAX
+        }
     }
 
     /// The bits of the register in row `row` that the model has, and the
@@ -141,7 +160,7 @@ impl Lead {
         let mut mask =
             probe::model_mask(row).or_else(|| (name == "SPSR_EL1").then_some(u64::MAX))?;
         if let Some((_, meaning)) = MEANING.iter().find(|(named, _)| *named == name) {
-            mask &= meaning;
+            mask &= meaning | meaning_of(self.model(), name);
         }
         let fixed = match ROWS[row].kind {
             Kind::Stored => System::reset(self.model()).regs[row] & !mask,
@@ -285,12 +304,15 @@ impl Lead {
                 granules: &[12, 16],
                 pa_bits: 40,
                 strict: true,
+                extensions: sysreg::NEOVERSE_N1_EXTENSIONS,
             },
-            // `vmlab-v8.0`: the 4K granule only, and 40 bits.
+            // `vmlab-v8.0`: the 4K granule only, and 40 bits, with the
+            // system features of `vmlab-v8.5` (card Y6).
             Self::Max => Profile {
                 granules: &[12],
                 pa_bits: 40,
                 strict: true,
+                extensions: sysreg::V8_5_EXTENSIONS,
             },
         }
     }
