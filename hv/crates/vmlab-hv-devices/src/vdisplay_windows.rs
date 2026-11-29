@@ -634,31 +634,31 @@ mod tests {
         let cases: Vec<(Refusal, Spoil)> = vec![
             (
                 Refusal::Window,
-                Box::new(|r| r.store_u64(base + slot::WINDOW, 0)),
+                Box::new(move |r| r.store_u64(base + slot::WINDOW, 0)),
             ),
             (
                 Refusal::Front,
-                Box::new(|r| r.store_u32(base + slot::FRONT, 2)),
+                Box::new(move |r| r.store_u32(base + slot::FRONT, 2)),
             ),
             (
                 Refusal::Size,
-                Box::new(|r| r.store_u32(base + slot::WIDTH, 0)),
+                Box::new(move |r| r.store_u32(base + slot::WIDTH, 0)),
             ),
             (
                 Refusal::Size,
-                Box::new(|r| r.store_u32(base + slot::HEIGHT, 2161)),
+                Box::new(move |r| r.store_u32(base + slot::HEIGHT, 2161)),
             ),
             (
                 Refusal::Size,
-                Box::new(|r| r.store_u32(base + slot::WIDTH, 3841)),
+                Box::new(move |r| r.store_u32(base + slot::WIDTH, 3841)),
             ),
             (
                 Refusal::Stride,
-                Box::new(|r| r.store_u32(base + slot::STRIDE, 15)),
+                Box::new(move |r| r.store_u32(base + slot::STRIDE, 15)),
             ),
             (
                 Refusal::Stride,
-                Box::new(|r| r.store_u32(base + slot::STRIDE, 18)),
+                Box::new(move |r| r.store_u32(base + slot::STRIDE, 18)),
             ),
             (
                 Refusal::Extent,
@@ -674,29 +674,29 @@ mod tests {
             ),
             (
                 Refusal::Extent,
-                Box::new(|r| r.store_u64(base + slot::BUFFER1 + 8, u64::MAX)),
+                Box::new(move |r| r.store_u64(base + slot::BUFFER1 + 8, u64::MAX)),
             ),
             (
                 Refusal::Length,
-                Box::new(|r| {
+                Box::new(move |r| {
                     let front = r.load_u32(base + slot::FRONT) as u64;
                     r.store_u64(base + slot::BUFFER0 + 16 * front + 8, 31);
                 }),
             ),
             (
                 Refusal::Format,
-                Box::new(|r| r.store_u32(base + slot::FORMAT, 0x34324241)),
+                Box::new(move |r| r.store_u32(base + slot::FORMAT, 0x34324241)),
             ),
             (
                 Refusal::Damage,
-                Box::new(|r| {
+                Box::new(move |r| {
                     r.store_u32(base + slot::DAMAGE, 3);
                     r.store_u32(base + slot::DAMAGE + 8, 2);
                 }),
             ),
             (
                 Refusal::Damage,
-                Box::new(|r| {
+                Box::new(move |r| {
                     r.store_u32(base + slot::DAMAGE + 4, 1);
                     r.store_u32(base + slot::DAMAGE + 12, 2);
                 }),
