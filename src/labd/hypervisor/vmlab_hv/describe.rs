@@ -1335,7 +1335,11 @@ mod tests {
             let d = vm("l", &r, &aavmf_paths(), QemuAccel::Tcg, &roms()).unwrap();
             assert_eq!((d.vcpus, d.gic), (cpus, gic));
             let json = serde_json::to_value(&d).unwrap();
-            assert_eq!(json.get("gic").is_some(), gic.is_some(), "{cpus} vCPUs: {json}");
+            assert_eq!(
+                json.get("gic").is_some(),
+                gic.is_some(),
+                "{cpus} vCPUs: {json}"
+            );
         }
     }
 
