@@ -51,6 +51,8 @@ vm "<name>" {
   tpm         = false
   audio       = false
   microphone  = false
+  window_device = false
+  window_device_memory = 256MiB
   secure_boot = false
   qemu_args   = []
   hypervisor  = "qemu"
@@ -98,6 +100,8 @@ SRC
       | "`tpm`" | "bool" | "inherited" | "Enable a TPM 2.0 device. Inherited from template, then profile." |
       | "`audio`" | "bool" | "`false`" | "A sound card (Intel HDA) whose playback is the host audio node `vmlab.<lab>.<machine>`. The VM's own; never inherited. Needs `hypervisor = \"vmlab\"`. See [Guest audio](guide_audio)." |
       | "`microphone`" | "bool" | "`false`" | "The host's default microphone as the sound card's capture stream. Needs `audio = true` and `hypervisor = \"vmlab\"`." |
+      | "`window_device`" | "bool" | "`false`" | "The window device of the apps console: a second shared-memory PCI device (version 2 of the VMLABDSP layout, 32 window slots) that a helper in a Windows guest publishes app windows into, one surface each. Needs `hypervisor = \"vmlab\"`, a Windows profile on q35 and **Secure Boot off**, because the guest's IVSHMEM driver does not load under Secure Boot. Allowed with every `gpu {}` mode and with none, and beside `virtual_display`. The VM's own; never inherited. Changes the VM's hardware, so online snapshots taken without it no longer restore, and the reverse. See the notes below." |
+      | "`window_device_memory`" | "std.ByteSize" | "`256MiB`" | "The window device's shared memory: a power of two of at least `64MiB`. Two buffers of a window take 16.6MiB at 1920x1080 and 66.4MiB at 3840x2160; a window that does not fit gets no slot. Needs `window_device = true`." |
       | "`usb`" | "bool" | "inherited" | "Boot with a hot-plug xHCI controller so [vmlab usb](cmd_usb) can pass host USB devices in. Inherited from the profile only — a template has no say; off when neither sets it. Changes the VM's hardware, so online snapshots taken without it no longer restore." |
       | "`secure_boot`" | "bool" | "inherited, else `false`" | "Enable secure boot; OVMF only. Inherited from template, then profile; no shipped profile turns it on (see [Profiles](guide_profiles)). On aarch64 the guest's own kernel can rewrite the key store, and `up` warns about it; see the notes below." |
       | "`secure_boot_keys`" | "utf8" | "inherited, else `microsoft`" | "The key store secure boot starts from. `microsoft`: the bundled store with Microsoft's keys enrolled. `setup`: the blank store, so the firmware starts in setup mode and the guest enrolls its own keys on first boot; the VM's `OVMF_VARS.fd` keeps them. Inherited from template, then profile. Needs `secure_boot = true`. See [Host and firmware](guide_host)." |
@@ -140,6 +144,7 @@ SRC
     li "`profile`, if set, names a known profile."
     li "A VM on `hypervisor = \"vmlab\"`, declared or from the host default, is refused anything vmlab-hv cannot run yet, one line per reason naming the phase that brings it: on the pc machine, a virtio-net NIC and a pinned `tsc` (the machine core, IDE, `isa-serial`, a named CPU, e1000, PCnet, the floppy, the UHCI tablet and Cirrus are delivered, 4a to 4d); a floppy on a machine other than pc; `accel = \"tcg\"` (3); a display device other than std VGA or virtio-vga, a NIC model other than virtio-net, a `cpu_model` or `input = \"usb\"`, except on a macOS guest; and `qemu_args`, in every phase. Every x86 VM is on vmlab-hv, so for one of them each of these is an error with no QEMU fallback, and so is a host without usable KVM. A pinned `tsc` is supported on q35 under KVM. A macOS guest runs with the `macos` profile's hardware: its VMware SVGA, USB keyboard and CPU model; another `cpu_model` for it is refused. Firmware, display and machine usually come from the template, so validation reads them where the template is in the store, and `up` checks again."
     li "`audio = true` or `microphone = true` on a VM that runs on QEMU is refused, naming vmlab-hv; `microphone = true` without `audio = true` is refused on either."
+    li "`window_device = true` is refused on a VM that runs on QEMU, on a profile that is not Windows, on the pc machine, and where `secure_boot` resolves to `true` (from the VM, its template or its profile); each message names the fix. `window_device_memory` without `window_device = true`, or of a size that is not a power of two of at least `64MiB`, is refused. At `up`, a VM whose UEFI variable store was booted with Secure Boot on is refused too: that store keeps its enrolled keys, so the secure-boot firmware still enforces Secure Boot with `secure_boot = false`. vmlab does not replace the store; move its `OVMF_VARS.fd` aside to start on a fresh one (the VM loses its UEFI boot entries and variables), or drop `window_device`."
     li "`cdrom` and `floppy` name files that exist under the lab root."
     li "`clock` is `host`, `snapshot`, or an RFC 3339 date-time such as `2020-01-01T00:00:00Z`."
     li "`secure_boot = true` is rejected when the firmware resolves to `seabios`. Either value may have been inherited, so the message names the layer each came from."
