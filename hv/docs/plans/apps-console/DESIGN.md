@@ -475,6 +475,10 @@ control socket of `vmlab-hv` (S1 of the hv specification).
   guest core for the helper. On a win3d guest: at least 60 frames per second.
   P1 starts when `P0-REPORT.md` shows these numbers. A number under the bar
   goes back to the operator with the report, and P1 waits.
+- **Result (AC2, 2026-11-29).** `P0-REPORT.md`: the gate is not passed. R1
+  happened (the pinned IVSHMEM driver does not load with Secure Boot on),
+  and the win3d guest reached 28.6 frames per second on the guest side. The
+  2D path met the 2D bar with Secure Boot off. P1 waits for the operator.
 
 ### P1. Windows MVP
 
