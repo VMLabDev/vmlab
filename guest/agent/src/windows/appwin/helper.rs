@@ -840,10 +840,12 @@ fn focus(hwnd: HWND) -> (bool, String) {
             ShowWindow(hwnd, SW_RESTORE);
         }
     }
-    let ways: [(&str, &dyn Fn()); 4] = [
+    let error = || std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    let ways: [(&str, &dyn Fn() -> String); 4] = [
         ("direct", &|| {
             // SAFETY: as above.
-            unsafe { SetForegroundWindow(hwnd) };
+            let ok = unsafe { SetForegroundWindow(hwnd) };
+            format!("SetForegroundWindow {ok} error {}", error())
         }),
         ("alt", &|| {
             let key = |vk: u16, flags| INPUT {
@@ -867,35 +869,62 @@ fn focus(hwnd: HWND) -> (bool, String) {
             // SAFETY: input arrays of the sizes given; the Alt is released
             // whatever SetForegroundWindow does.
             unsafe {
-                SendInput(down.len() as u32, down.as_ptr(), size_of::<INPUT>() as i32);
-                SetForegroundWindow(hwnd);
+                let sent = SendInput(down.len() as u32, down.as_ptr(), size_of::<INPUT>() as i32);
+                let sent_error = error();
+                let ok = SetForegroundWindow(hwnd);
                 SendInput(up.len() as u32, up.as_ptr(), size_of::<INPUT>() as i32);
+                format!("SendInput {sent} error {sent_error}, SetForegroundWindow {ok}")
             }
         }),
         ("switch", &|| {
             // SAFETY: as above.
             unsafe { SwitchToThisWindow(hwnd, TRUE) };
+            "SwitchToThisWindow".into()
         }),
         ("attach", &|| {
             // SAFETY: as above; the input is detached again at once.
             unsafe {
                 let theirs = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
                 let ours = GetCurrentThreadId();
-                if theirs != 0 && theirs != ours && AttachThreadInput(ours, theirs, TRUE) != 0 {
-                    BringWindowToTop(hwnd);
-                    SetForegroundWindow(hwnd);
-                    AttachThreadInput(ours, theirs, FALSE);
+                if theirs == 0 || theirs == ours {
+                    return format!("no foreground thread to attach to ({theirs})");
                 }
+                if AttachThreadInput(ours, theirs, TRUE) == 0 {
+                    return format!("AttachThreadInput error {}", error());
+                }
+                BringWindowToTop(hwnd);
+                let ok = SetForegroundWindow(hwnd);
+                AttachThreadInput(ours, theirs, FALSE);
+                format!("SetForegroundWindow {ok}")
             }
         }),
     ];
+    // SAFETY: plain query.
+    let before = describe_foreground(unsafe { GetForegroundWindow() });
     let mut tried = Vec::new();
     for (name, way) in ways {
-        way();
-        if has() {
-            return (true, name.into());
+        let said = way();
+        // The foreground moves when the target's thread takes the
+        // activation, which can come a moment after the call.
+        for wait in 0..5u64 {
+            if has() {
+                return (true, if wait == 0 { name.into() } else { format!("{name} after {} ms", wait * 10) });
+            }
+            thread::sleep(Duration::from_millis(10));
         }
-        tried.push(name);
+        tried.push(format!("{name} ({said})"));
     }
-    (false, format!("none of {}", tried.join(", ")))
+    (
+        false,
+        format!("none of: {}; the foreground was {before}", tried.join("; ")),
+    )
+}
+
+/// The foreground window in words, for a focus that failed.
+fn describe_foreground(hwnd: HWND) -> String {
+    if hwnd.is_null() {
+        return "none".into();
+    }
+    let seen = describe(hwnd, hwnd);
+    format!("{:#x} pid {} {:?}", seen.hwnd, seen.pid, seen.title)
 }
