@@ -1650,6 +1650,8 @@ fn dwc2_s1(nic: &str, on_the_way: &[&str]) {
     let tail = log.len().saturating_sub(8000);
     eprintln!("{}", &log[log.floor_char_boundary(tail)..]);
     if let Some(out) = std::env::var_os("VMLAB_HV_TEST_RASPI3B_USB_LOG_DIR") {
-        std::fs::write(PathBuf::from(out).join(format!("usb3b-{nic}.log")), &log).unwrap();
+        let out = PathBuf::from(out);
+        std::fs::write(out.join(format!("usb3b-{nic}.log")), &log).unwrap();
+        std::fs::copy(&hv_log, out.join(format!("usb3b-{nic}-hv.log"))).unwrap();
     }
 }
