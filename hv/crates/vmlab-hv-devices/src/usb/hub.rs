@@ -92,8 +92,9 @@ impl Port {
             status |= 1 << 8;
         }
         match self.device.as_ref().map(|d| d.device.speed()) {
-            Some(UsbSpeed::Low) if self.connected() => status |= 1 << 9,
-            Some(UsbSpeed::High | UsbSpeed::Super) if self.connected() => status |= 1 << 10,
+            // The speed is reported for an enabled port (USB 2.0 11.24.2.7).
+            Some(UsbSpeed::Low) if self.enabled => status |= 1 << 9,
+            Some(UsbSpeed::High | UsbSpeed::Super) if self.enabled => status |= 1 << 10,
             _ => {}
         }
         if self.indicator {

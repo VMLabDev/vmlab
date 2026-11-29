@@ -129,6 +129,8 @@ fn replay(configuration: &str) -> usize {
 
     let base = if configuration == "dwc2" { DWC2 } else { MPHI };
     let mut compare = Comparison::new(configuration);
+    let mut section = String::new();
+    let mut allowed = 0;
     for step in run["steps"].as_array().unwrap() {
         let number = |key: &str| step[key].as_u64().unwrap();
         let bytes = |key: &str| -> Vec<u8> {
@@ -139,7 +141,8 @@ fn replay(configuration: &str) -> usize {
         };
         match step["op"].as_str().unwrap() {
             "note" => {
-                compare.section(step["text"].as_str().unwrap());
+                section = step["text"].as_str().unwrap().to_string();
+                compare.section(&section);
                 continue;
             }
             "read" => {
@@ -178,6 +181,9 @@ fn replay(configuration: &str) -> usize {
                 if let Some(dwc2) = &mut dwc2 {
                     dwc2.advance();
                 }
+                // QEMU raises the line of a transfer that ends in a step
+                // after the step's answer: the next read compares it.
+                continue;
             }
             other => panic!("unknown oracle op {other}"),
         }
@@ -188,9 +194,22 @@ fn replay(configuration: &str) -> usize {
             .iter()
             .map(|n| n.as_u64().unwrap())
             .collect();
+        if compare_irq_allowed(&section, &high, &expected) {
+            allowed += 1;
+            continue;
+        }
         compare.check("irq", high, expected);
     }
+    assert!(allowed <= 1, "{allowed} allowed differences");
     compare.finish()
+}
+
+/// The one allowed difference: QEMU's line stays high when the driver
+/// clears the global interrupt mask of GAHBCFG, until the next change of
+/// the interrupt status; ours drops at once, as the mask is defined. Ours
+/// must be low there.
+fn compare_irq_allowed(section: &str, ours: &[u64], qemu: &[u64]) -> bool {
+    section == "the global enable off drops the line" && ours.is_empty() && qemu == [0]
 }
 
 #[test]

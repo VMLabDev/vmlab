@@ -176,6 +176,7 @@ fn reset_registers() -> Vec<u32> {
     let mut regs = vec![0u32; 0x1000 / 4];
     for (offset, value) in [
         (0x000, 0x000d_0000),
+        (GRSTCTL, AHBIDLE),
         (0x00c, 0x0000_1400),
         (0x024, 0x0000_0400),
         (0x028, 0x0400_0000),
