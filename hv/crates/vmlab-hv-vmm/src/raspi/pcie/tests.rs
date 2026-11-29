@@ -33,6 +33,7 @@ const VL805: PciIdentity = PciIdentity {
     id: 0x3483_1106,
     revision: 1,
     subsystem: 0x3483_1106,
+    endpoint: true,
 };
 
 struct Host {

@@ -174,6 +174,9 @@ pub struct PciIdentity {
     pub revision: u8,
     /// The subsystem ID in the upper half, its vendor in the lower.
     pub subsystem: u32,
+    /// A PCI Express Endpoint behind a link, in place of qemu-xhci's
+    /// integrated endpoint of the root complex.
+    pub endpoint: bool,
 }
 
 impl XhciController {
@@ -216,6 +219,11 @@ impl XhciController {
             pci[0..4].copy_from_slice(&identity.id.to_le_bytes());
             pci[8] = identity.revision;
             pci[0x2c..0x30].copy_from_slice(&identity.subsystem.to_le_bytes());
+            if identity.endpoint {
+                // The device/port type of the PCI Express capability at
+                // 0xa0: 0 is an Endpoint, 9 an integrated endpoint.
+                pci[0xa2] &= 0x0f;
+            }
         }
     }
     fn initial_state() -> ControllerState {

@@ -1778,11 +1778,13 @@ fn a_controller_presented_as_another_keeps_that_identity_across_a_reset() {
         id: 0x3483_1106,
         revision: 1,
         subsystem: 0x3483_1106,
+        endpoint: true,
     });
     for _ in 0..2 {
         assert_eq!(hc.config_read(0), 0x3483_1106);
         assert_eq!(hc.config_read(2), 0x0c03_3001, "class 0c0330, revision 1");
         assert_eq!(hc.config_read(11), 0x3483_1106);
+        assert_eq!(hc.config_read(0xa0 / 4) >> 20 & 0xf, 0, "a PCI Express Endpoint");
         // A write to the IDs is ignored.
         hc.config_write(0, 0, &0xffff_ffffu32.to_le_bytes());
         hc.reset().unwrap();

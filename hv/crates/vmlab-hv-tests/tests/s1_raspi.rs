@@ -319,7 +319,7 @@ fn raspberry_pi_os_lite_boots_from_its_sd_card_to_the_login() {
 const USB_ON_THE_WAY: &[&str] = &[
     "brcm-pcie fd500000.pcie: link up, 5.0 GT/s PCIe x1 (SSC)",
     "pci 0000:00:00.0: [14e4:2711] type 01 class 0x060400 PCIe Root Port",
-    "pci 0000:01:00.0: [1106:3483] type 00 class 0x0c0330",
+    "pci 0000:01:00.0: [1106:3483] type 00 class 0x0c0330 PCIe Endpoint",
     "xhci_hcd 0000:01:00.0: xHCI Host Controller",
     "[QEMU QEMU USB Keyboard] on usb-0000:01:00.0",
     "[QEMU QEMU USB Tablet] on usb-0000:01:00.0",
