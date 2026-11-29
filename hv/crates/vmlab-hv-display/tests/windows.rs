@@ -500,11 +500,7 @@ fn a_window_pointer_lands_at_the_window_position_on_the_desktop() {
     assert!(server.place_window(5, 20, 30));
     assert!(!server.place_window(6, 1, 1), "window 6 is not live");
     let (client, worker) = connect(&server, C::INPUT | C::WINDOWS);
-    let pointer = |window, x, y| {
-        client
-            .send(&M::WindowPointer { window, x, y })
-            .unwrap()
-    };
+    let pointer = |window, x, y| client.send(&M::WindowPointer { window, x, y }).unwrap();
     let abs = |x, y| M::PointerAbs {
         x,
         y,

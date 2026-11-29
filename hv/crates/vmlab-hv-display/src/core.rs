@@ -585,7 +585,11 @@ impl DisplayServer {
     /// that holds a window subscription gets this cursor in its CursorShape
     /// and CursorState, with the position 0, in place of the console's.
     pub fn set_window_cursor(&self, cursor: Cursor) -> io::Result<()> {
-        let cursor = Cursor { x: 0, y: 0, ..cursor };
+        let cursor = Cursor {
+            x: 0,
+            y: 0,
+            ..cursor
+        };
         validate_cursor(&cursor)?;
         let mut state = self.shared.state.lock().unwrap();
         if state.window_cursor == cursor {
@@ -974,8 +978,7 @@ impl DisplayServer {
                 let can_send_frame = caps.has(Capabilities::FRAMES) && l.held.len() < 3;
                 // A connection with a window subscription shows app windows:
                 // its cursor is the window device's (W5).
-                let window_cursor =
-                    caps.has(Capabilities::WINDOWS) && !l.subscriptions.is_empty();
+                let window_cursor = caps.has(Capabilities::WINDOWS) && !l.subscriptions.is_empty();
                 let (cursor, cursor_seq) = if window_cursor {
                     (s.window_cursor.clone(), (true, s.window_cursor_seq))
                 } else {

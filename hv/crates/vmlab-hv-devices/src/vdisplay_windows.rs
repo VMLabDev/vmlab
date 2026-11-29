@@ -126,7 +126,11 @@ pub enum WindowEvent {
     Gone(u64),
     /// The geometry sequence of a served window moved without a new frame:
     /// the window has a new position on the guest desktop (L3 `0x70`).
-    Moved { window: u64, x: i32, y: i32 },
+    Moved {
+        window: u64,
+        x: i32,
+        y: i32,
+    },
 }
 
 /// What a slot held at the last poll.

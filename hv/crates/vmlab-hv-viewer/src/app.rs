@@ -357,7 +357,9 @@ impl AppCore {
         for (id, mut window) in std::mem::take(&mut self.windows) {
             window.surfaces.clear();
             window.current = None;
-            fresh.client.send(&Message::WindowSubscribe { window: id })?;
+            fresh
+                .client
+                .send(&Message::WindowSubscribe { window: id })?;
             fresh.windows.insert(id, window);
         }
         fresh.focus_seq = self.focus_seq;
@@ -423,7 +425,8 @@ impl AppCore {
             }
             AppEvent::WindowClosed { id } => {
                 if self.windows.contains_key(&id) {
-                    self.client.send(&Message::WindowUnsubscribe { window: id })?;
+                    self.client
+                        .send(&Message::WindowUnsubscribe { window: id })?;
                 }
                 self.forget(id)?
             }
@@ -584,7 +587,12 @@ impl AppCore {
 
     /// The pointer moved to `position`, in physical pixels of the host
     /// window of `window`, whose inner size is `inner` (W4).
-    pub fn pointer(&mut self, window: u64, position: (f64, f64), inner: (u32, u32)) -> io::Result<()> {
+    pub fn pointer(
+        &mut self,
+        window: u64,
+        position: (f64, f64),
+        inner: (u32, u32),
+    ) -> io::Result<()> {
         let Some(size) = self
             .windows
             .get(&window)
@@ -611,7 +619,12 @@ impl AppCore {
     }
 
     /// A host window gained or lost the host's focus.
-    pub fn focus(&mut self, window: u64, focused: bool, now: Instant) -> io::Result<Vec<AppRequest>> {
+    pub fn focus(
+        &mut self,
+        window: u64,
+        focused: bool,
+        now: Instant,
+    ) -> io::Result<Vec<AppRequest>> {
         if !self.windows.contains_key(&window) {
             return Ok(Vec::new());
         }

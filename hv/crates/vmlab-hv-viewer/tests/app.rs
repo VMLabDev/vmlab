@@ -140,7 +140,10 @@ fn next_frame(core: &mut AppCore) -> (u64, u8, u32, u32) {
     };
     let surface = core.windows[&window].surface().unwrap();
     let seen = (window, surface.pixels[0], surface.width, surface.height);
-    assert!(surface.pixels.iter().all(|p| *p == seen.1), "complete pixels");
+    assert!(
+        surface.pixels.iter().all(|p| *p == seen.1),
+        "complete pixels"
+    );
     core.release(&frame).unwrap();
     seen
 }

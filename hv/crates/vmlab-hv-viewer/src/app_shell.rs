@@ -263,10 +263,7 @@ impl App {
             Event::Disconnected(generation, error) if generation == self.generation => {
                 eprintln!("display disconnected; waiting to reconnect: {error}");
             }
-            Event::Gone => self.finish(
-                event_loop,
-                Err(anyhow!("the machine's display went away")),
-            ),
+            Event::Gone => self.finish(event_loop, Err(anyhow!("the machine's display went away"))),
             Event::Failed(error) => self.finish(event_loop, Err(error.into())),
             _ => {}
         }
@@ -395,12 +392,10 @@ impl ApplicationHandler<UserEvent> for App {
         {
             self.finish(event_loop, Err(error.into()));
         }
-        event_loop.set_control_flow(
-            match self.core.as_ref().and_then(AppCore::deadline) {
-                Some(deadline) => ControlFlow::WaitUntil(deadline),
-                None => ControlFlow::Wait,
-            },
-        );
+        event_loop.set_control_flow(match self.core.as_ref().and_then(AppCore::deadline) {
+            Some(deadline) => ControlFlow::WaitUntil(deadline),
+            None => ControlFlow::Wait,
+        });
     }
 }
 
@@ -458,9 +453,12 @@ fn read_control(
 
 /// Run app mode. Returns the program's exit code (B3).
 pub fn run(options: Options) -> Result<i32> {
-    let path = options.app_control.clone().context("app mode needs --app-control")?;
-    let control = UnixStream::connect(&path)
-        .with_context(|| format!("connecting to {}", path.display()))?;
+    let path = options
+        .app_control
+        .clone()
+        .context("app mode needs --app-control")?;
+    let control =
+        UnixStream::connect(&path).with_context(|| format!("connecting to {}", path.display()))?;
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     let clipboard = match (&options.lab_socket, &options.machine, options.clipboard) {
         (Some(socket), Some(machine), true) => {
