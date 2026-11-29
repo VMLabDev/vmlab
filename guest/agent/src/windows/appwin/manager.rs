@@ -277,7 +277,9 @@ pub fn watch(job: &Owned, events: mpsc::Sender<FromHelper>) -> Result<Watch, Str
         )
     } == 0
     {
-        return Err(os_failure("DuplicateHandle of the job into the capture helper"));
+        return Err(os_failure(
+            "DuplicateHandle of the job into the capture helper",
+        ));
     }
     let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
     state().lock().unwrap().sessions.insert(session, events);
@@ -401,9 +403,14 @@ fn start_helper(session: u32, token: &Owned) -> Result<Owned, String> {
         "--app-helper".into(),
         request_path.clone(),
     ]);
-    let (process, pid) =
-        start_as_console_user(token, Some(&application), &command_line, CREATE_NO_WINDOW, None)
-            .map_err(|e| format!("capture helper in console session {session}: {e}"))?;
+    let (process, pid) = start_as_console_user(
+        token,
+        Some(&application),
+        &command_line,
+        CREATE_NO_WINDOW,
+        None,
+    )
+    .map_err(|e| format!("capture helper in console session {session}: {e}"))?;
     let (connected_tx, connected_rx) = mpsc::channel();
     thread::spawn(move || {
         let result = connect(&requests, pid)

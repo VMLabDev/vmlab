@@ -111,14 +111,14 @@ impl Capturer {
             .map_err(err("CreateFreeThreaded"))?;
         let wake = self.wake;
         let token = pool
-            .FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(
-                move |_, _| {
+            .FrameArrived(
+                &TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |_, _| {
                     // SAFETY: the event outlives every capture: the helper
                     // closes it only after the captures are dropped.
                     unsafe { windows_sys::Win32::System::Threading::SetEvent(wake as _) };
                     Ok(())
-                },
-            ))
+                }),
+            )
             .map_err(err("FrameArrived"))?;
         let session = pool
             .CreateCaptureSession(&item)
@@ -223,9 +223,7 @@ impl Capture {
         let source = unsafe {
             std::slice::from_raw_parts(mapped.pData as *const u8, pitch * height as usize)
         };
-        let changed = self
-            .shadow
-            .update(width, height, |y| &source[y * pitch..]);
+        let changed = self.shadow.update(width, height, |y| &source[y * pitch..]);
         // SAFETY: mapped above.
         unsafe { context.Unmap(staged, 0) };
         Ok(Some(Frame {

@@ -40,11 +40,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, DispatchMessageW, EVENT_MAX, EVENT_MIN, EnumWindows, GW_OWNER, GWL_EXSTYLE,
     GWL_STYLE, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_TOP, IsIconic,
-    IsWindow, IsWindowVisible, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW,
-    PostMessageW, QS_ALLINPUT, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_EX_TOOLWINDOW, WS_THICKFRAME,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow,
+    IsWindowVisible, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW,
+    QS_ALLINPUT, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
+    SetWindowPos, ShowWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_CLOSE, WS_EX_TOOLWINDOW, WS_THICKFRAME,
 };
 
 use super::capture::{Capture, Capturer};
@@ -120,7 +120,8 @@ fn send(pipe: &mut File, line: &FromHelper) -> Result<(), String> {
 
 fn run(request_path: &str) -> Result<(), String> {
     use crate::clipboard::helper::{PIPE_READ, PIPE_WRITE};
-    let requests = open_pipe(request_path, PIPE_READ).map_err(|e| format!("{request_path}: {e}"))?;
+    let requests =
+        open_pipe(request_path, PIPE_READ).map_err(|e| format!("{request_path}: {e}"))?;
     let reply_path = request_path
         .strip_suffix("-requests")
         .ok_or("a request pipe path ends in -requests")?;
@@ -264,7 +265,13 @@ impl Helper {
         loop {
             // SAFETY: one valid event handle; messages are pumped below.
             unsafe {
-                MsgWaitForMultipleObjects(1, &self.wake, FALSE, TICK.as_millis() as u32, QS_ALLINPUT)
+                MsgWaitForMultipleObjects(
+                    1,
+                    &self.wake,
+                    FALSE,
+                    TICK.as_millis() as u32,
+                    QS_ALLINPUT,
+                )
             };
             pump_messages();
             loop {
@@ -415,10 +422,7 @@ impl Helper {
         if self.suspended {
             flags |= SUSPENDED;
         }
-        let parent = self
-            .served
-            .get(&seen.owner)
-            .map_or(0, |s| s.window.id());
+        let parent = self.served.get(&seen.owner).map_or(0, |s| s.window.id());
         // SAFETY: a window handle; a closed one answers 0.
         let dpi = unsafe { GetDpiForWindow(seen.hwnd as HWND) };
         Geometry {
@@ -551,10 +555,13 @@ impl Helper {
             self.writer.free(served.window);
         }
         self.refused.insert(hwnd);
-        send(replies, &FromHelper::Closed {
-            session: served.session,
-            id,
-        })?;
+        send(
+            replies,
+            &FromHelper::Closed {
+                session: served.session,
+                id,
+            },
+        )?;
         send(
             replies,
             &FromHelper::Refused {
@@ -575,7 +582,11 @@ impl Helper {
         let geometries: Vec<(u64, Geometry)> = self
             .served
             .keys()
-            .filter_map(|hwnd| self.tracker.get(*hwnd).map(|seen| (*hwnd, self.geometry(seen))))
+            .filter_map(|hwnd| {
+                self.tracker
+                    .get(*hwnd)
+                    .map(|seen| (*hwnd, self.geometry(seen)))
+            })
             .collect();
         let mut moved = false;
         for (hwnd, geometry) in geometries {
@@ -601,15 +612,18 @@ impl Helper {
                 }
             };
             if self.writer.size(&served.window) != (frame.width, frame.height)
-                && let Err(refusal) = self.writer.resize(&served.window, frame.width, frame.height)
+                && let Err(refusal) = self
+                    .writer
+                    .resize(&served.window, frame.width, frame.height)
             {
                 lost.push((served.window.id(), refusal));
                 continue;
             }
-            match self
-                .writer
-                .publish(&served.window, served.capture.shadow.pixels(), frame.changed)
-            {
+            match self.writer.publish(
+                &served.window,
+                served.capture.shadow.pixels(),
+                frame.changed,
+            ) {
                 Ok(Published::Frame { .. }) => published = true,
                 Ok(Published::Unchanged) => {}
                 Err(refusal) => lost.push((served.window.id(), refusal)),
@@ -788,7 +802,10 @@ fn focus(hwnd: HWND) -> (bool, String) {
         let foreground = GetForegroundWindow();
         let theirs = GetWindowThreadProcessId(foreground, std::ptr::null_mut());
         let ours = GetCurrentThreadId();
-        if theirs != 0 && theirs != ours && windows_sys::Win32::System::Threading::AttachThreadInput(ours, theirs, TRUE) != 0 {
+        if theirs != 0
+            && theirs != ours
+            && windows_sys::Win32::System::Threading::AttachThreadInput(ours, theirs, TRUE) != 0
+        {
             BringWindowToTop(hwnd);
             SetForegroundWindow(hwnd);
             windows_sys::Win32::System::Threading::AttachThreadInput(ours, theirs, FALSE);

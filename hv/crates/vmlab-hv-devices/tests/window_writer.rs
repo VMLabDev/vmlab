@@ -59,7 +59,10 @@ fn the_host_reads_every_window_that_the_agent_writes() {
     };
     let a = writer.claim(320, 200, at(10, 20)).unwrap();
     let b = writer.claim(64, 48, at(-8, 400)).unwrap();
-    assert!(reader.poll().unwrap().is_empty(), "no frame before a publication");
+    assert!(
+        reader.poll().unwrap().is_empty(),
+        "no frame before a publication"
+    );
     let pa = picture(320, 200, 1);
     let pb = picture(64, 48, 2);
     writer.publish(&a, &pa, Some((0, 199))).unwrap();
@@ -68,9 +71,15 @@ fn the_host_reads_every_window_that_the_agent_writes() {
     assert_eq!(got.len(), 2);
     let fa = got.iter().find(|f| f.window == a.id()).unwrap();
     let fb = got.iter().find(|f| f.window == b.id()).unwrap();
-    assert_eq!((fa.width, fa.height, fa.stride, fa.x, fa.y), (320, 200, 1280, 10, 20));
+    assert_eq!(
+        (fa.width, fa.height, fa.stride, fa.x, fa.y),
+        (320, 200, 1280, 10, 20)
+    );
     assert_eq!(fa.pixels, pa);
-    assert_eq!((fb.width, fb.height, fb.x, fb.y, fb.dpi), (64, 48, -8, 400, 96));
+    assert_eq!(
+        (fb.width, fb.height, fb.x, fb.y, fb.dpi),
+        (64, 48, -8, 400, 96)
+    );
     assert_eq!(fb.pixels, pb);
 
     // A change of rows 50 to 59 of window a: the damage says so, and the
@@ -98,7 +107,10 @@ fn the_host_reads_every_window_that_the_agent_writes() {
     assert_eq!(got[0].pixels, big);
     writer.publish(&a, &big, None).unwrap();
     let got = frames(reader.poll().unwrap());
-    assert_eq!(got[0].pixels, big, "the other buffer got the whole frame too");
+    assert_eq!(
+        got[0].pixels, big,
+        "the other buffer got the whole frame too"
+    );
     assert_eq!(
         writer.publish(&a, &big, None).unwrap(),
         Published::Unchanged
