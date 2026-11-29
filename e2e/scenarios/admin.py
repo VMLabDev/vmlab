@@ -148,7 +148,7 @@ def down_isolation(h, attempts=1):
 
 
 def emulated_aarch64(h):
-    """`arch.emulated`: the aarch64 guest of `admin-lab`, in a lab of its own.
+    """`arch.emulated`: the aarch64 guests of `admin-lab`, in a lab of their own.
     A vmlab run leaves it to automatic selection, which puts it on vmlab-hv's
     emulated `virt` machine (PRD §22, phase 3d), whose virtio GPU the
     firmware draws on. A QEMU run pins it to QEMU under TCG, the
@@ -176,10 +176,20 @@ def emulated_aarch64(h):
             h.vmlab("vm", "screenshot", "arm01", str(png), cwd=lab)
             data = png.read_bytes()
             assert data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) > 1000, f"{len(data)} bytes"
+            # Up to 8 vCPUs no `gic` key: vmlab-hv's GICv2, and the
+            # description an existing machine's snapshots know.
+            assert desc["vcpus"] == 1 and "gic" not in desc, desc
+            # More than 8 vCPUs: the GICv3 with its ITS (phase-aarch64-v8x V8).
+            assert machine_pid(LAB, "arm16"), "no vmlab-hv process for arm16"
+            big = json.loads(machine_json(LAB, "arm16").read_text())
+            assert (big["vcpus"], big.get("gic")) == (16, "v3"), big
+            h.wait_until(lambda: "UEFI" in h.vmlab("logs", "arm16", "-n", "200", cwd=lab, check=False).out,
+                         timeout=180, what="the 16-vCPU aarch64 firmware on the serial console")
             return True
 
         def on_qemu():
-            h.vmlab("up", cwd=lab, timeout=300)
+            # arm16 stays down: QEMU's `virt` argv has the GICv2 of 8 vCPUs.
+            h.vmlab("up", "arm01", cwd=lab, timeout=300)
             qemu = [p for p in pids(QEMU_NAME) if alive(p)]
             assert qemu, "no QEMU process for arm01"
             argv = argv_of(qemu[0])
@@ -208,7 +218,8 @@ def emulated_aarch64(h):
         else:
             h.check("arch.emulated", on_vmlab_hv,
                     "vmlab-hv's emulated virt machine on the bundled AAVMF reached UEFI on serial; "
-                    "no QEMU; vm screenshot of its virtio GPU wrote a PNG")
+                    "no QEMU; vm screenshot of its virtio GPU wrote a PNG; "
+                    "a 16-vCPU machine got the GICv3 and reached UEFI on serial")
         # Both labs are `e2e-admin`: this one goes before the next comes up.
         h.destroy(lab)
 

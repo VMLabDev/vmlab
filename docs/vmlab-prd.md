@@ -3120,8 +3120,10 @@ QEMU stays available for aarch64 as a troubleshooting tool, selected by a
 setting, and not as a product path. riscv64 stays on QEMU until phase 3b.
 
 - **The machine.** vmlab-hv runs an aarch64 VM on its emulator, on an x86_64
-  host, with or without `/dev/kvm`: the `virt` machine with a GICv2 of one to
-  eight vCPUs, an Armv8.0-A CPU with CRC32, AES, SHA1 and SHA2 and no PMU,
+  host, with or without `/dev/kvm`: the `virt` machine of one to 32 vCPUs,
+  with a GICv2 up to eight and a GICv3 with its ITS above (the vCPU count
+  alone chooses it, and no lab-file key does; a machine of eight or fewer
+  keeps the GICv2 its guest and its snapshots know), an Armv8.0-A CPU with CRC32, AES, SHA1 and SHA2 and no PMU,
   AAVMF on two flash banks, a PL011 serial console, PSCI, and the agent's
   virtio-serial port, virtio-blk disks and virtio-net NICs as PCI functions
   in the slots QEMU's `virt` argv gives them, so a template built under QEMU
@@ -3155,7 +3157,7 @@ setting, and not as a product path. riscv64 stays on QEMU until phase 3b.
   host node `vmlab.<lab>.<machine>`; `microphone` adds its capture stream.
 - **Refusals.** vmlab-hv refuses, for an aarch64 VM: a host that is not
   x86_64; `accel = "kvm"`; `qemu_args`; a machine other than `virt`; firmware
-  other than UEFI; more than eight vCPUs or less than 64 MiB; a display
+  other than UEFI; more than 32 vCPUs or less than 64 MiB; a display
   device other than the virtio-gpu; a `gpu {}` block; a TPM; a `cpu_model`; a NIC model other than
   virtio-net; `agent_transport = "isa-serial"`; an Apple SMC; and a floppy.
   `accel = "tcg"` is accepted and changes nothing.
