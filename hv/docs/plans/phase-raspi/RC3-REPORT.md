@@ -70,9 +70,9 @@ says otherwise.
   UART, and `/chosen/vmlab,agent-uart` names the mini UART.
 - **RG6 and RF9.** `Boot::BoardFirmware {}` (`"kind": "board_firmware"`)
   is a new form in `vmlab-hv-proto`. Only a `raspi` machine takes it, with
-  exactly one disk, the SD card image. The disk is opened read-only for
-  each run of the stage. RC2 attaches it to the EMMC2. A direct boot still
-  takes no disk. The machine runs the stage at build and again at each
+  exactly one disk, the SD card (`bus = "sd"`, RC2). The stage reads the
+  card through the same open image that the EMMC2 holds, so a reset reads
+  what the guest wrote, through qcow2 as well as raw. The machine runs the stage at build and again at each
   reset: `Virt::images` is behind a lock, and `Peripherals::restage` puts
   the new images and the new command line and memory split into the
   mailbox (`Property::set_boot`). If the stage fails at a reset, the reset
@@ -155,42 +155,53 @@ edit it the way the firmware does.
   its reason.
 - A guest reset through `PM_RSTC` boots through the stage again.
 - `board_firmware` is refused without its one disk, with two disks, with a
-  missing image, and on `virt`. A direct boot is refused with a disk, and a
+  missing image, and on `virt` (where an SD card is refused too). A
   32-bit kernel on the card fails the build by its name.
 
 ### S1: the two unmodified images
 
 `just raspi-s1-firmware` (hv/) fetches the two images above by sha256
-(`scripts/raspi-images.sh`, cached, nothing committed) and runs
-`vmlab-hv-tests/tests/s1_raspi_firmware.rs`. That test boots each image
-with `"boot": {"kind": "board_firmware"}`, gives no kernel and no tree, and
-stops the machine with `quit` on the control socket. Result: 2 passed
-(debug build of vmlab-hv, 4 vCPUs, 2 GiB).
+(`scripts/raspi-images.sh`, cached, nothing committed), builds vmlab-hv in
+release, and runs `vmlab-hv-tests/tests/s1_raspi_firmware.rs`. That test
+puts a qcow2 overlay on each image as the SD card (the image is never
+written), boots it with `"boot": {"kind": "board_firmware"}`, gives no
+kernel and no tree, and waits for `login:` on the serial console. Then it
+types Alt+SysRq+B on the VL805's USB keyboard (RC5) over the display
+socket: the guest kernel restarts the board through the power manager's
+watchdog, the path `reboot` takes at its end. The test waits for the next
+`Booting Linux` and the next `login:`, checks that the stage ran twice
+(once at power-on, once at the reset) and that the second boot shows the
+same board, console and command line, and stops the machine with `quit`.
 
-- Raspberry Pi OS Lite reaches `Run /init as init process` in 19.7 s. The
-  log shows `Machine model: Raspberry Pi 4 Model B`, the command line of
-  the stage (`... vc_mem.mem_base=0x3b400000 vc_mem.mem_size=0x40000000
-  console=ttyAMA0,115200 console=tty1 root=PARTUUID=27b94958-02 ...`),
-  `Freeing initrd memory`, `fe215040.serial: ttyS0 at MMIO 0xfe215040 ...
-  is a 16550` (the agent's port has a clock now; in RC1 it failed with
-  -EINVAL), and `printk: console [ttyAMA0] enabled`.
-- Ubuntu Server reaches `systemd[1]: Running in initrd.` in 93.5 s, with
-  `kernel: current/vmlinuz`, `initramfs: current/initrd.img`, `device tree:
-  current/bcm2711-rpi-4-b.dtb` and `command line: current/cmdline.txt` in
-  the log of the stage. Its command line ends in `root=LABEL=writable
-  rootfstype=ext4 panic=10 rootwait fixrtc`.
+Result on helios, commit `e342c488`, 4 vCPUs, 2 GiB: 2 passed.
 
-**What the row asks and this card cannot show yet.** The two boots stop
-where each guest waits for its root file system: Raspberry Pi OS for
-`PARTUUID=27b94958-02`, and Ubuntu for `dev-disk-by-label-writable.device`.
-The machine has no SD host controller until RC2 (`DiskBus::Sd`, the EMMC2),
-so "to the login" does not hold on this card. For the same reason a reboot
-started from inside the guest was not run on a real image. Both images
-send their initial-RAM-disk shell to `tty1`, the last `console=`, and not
-to the serial port. The reboot path is proved by the machine tests: the
-stage runs again at a guest reset through `PM_RSTC`, and it loads a new
-kernel. When RC2 has merged, `just raspi-s1-firmware` with `until` set to
-the login prompt proves the rest of S1 on these images.
+| Image | Power-on to the login | Keys to the kernel again | Keys to the second login |
+|---|---|---|---|
+| Raspberry Pi OS Lite 2026-10-06 | 59.1 s | 3.8 s | 49.3 s |
+| Ubuntu Server 26.04.1 | 103.7 s | 6.3 s | 87.3 s |
+
+An earlier run on the same host (load 10 to 15) gave 65.1, 3.8 and 52.8 s,
+and 105.7, 6.8 and 98.8 s.
+
+- Raspberry Pi OS Lite: the log shows `Machine model: Raspberry Pi 4
+  Model B`, the command line of the stage (`... vc_mem.mem_base=0x3b400000
+  vc_mem.mem_size=0x40000000 console=ttyAMA0,115200 console=tty1
+  root=PARTUUID=27b94958-02 ...`), `Freeing initrd memory`,
+  `fe215040.serial: ttyS0 at MMIO 0xfe215040` (the agent's port), `printk:
+  console [ttyAMA0] enabled`, and `raspberrypi login:`.
+- Ubuntu Server: `kernel: current/vmlinuz`, `initramfs: current/initrd.img`,
+  `device tree: current/bcm2711-rpi-4-b.dtb` and `command line:
+  current/cmdline.txt` in the log of the stage, `Running in initrd.`, a
+  command line that ends in `root=LABEL=writable rootfstype=ext4 panic=10
+  rootwait fixrtc`, and the login.
+- SysRq's own line (`sysrq: Resetting`) does not reach the serial log: an
+  emergency restart resets the board before the console prints it. The
+  kernel is back 4 to 7 s after the keys. systemd's hardware watchdog, the
+  other way this board resets, has a timeout of a minute.
+
+The recipe builds vmlab-hv in release, as RC2's `raspi-sd-s1` does: RC2
+found that under a debug build systemd loads its units for longer than
+the 1-minute watchdog that it arms. That was not run again here.
 
 ## Speed (the bench pin of #1205)
 
