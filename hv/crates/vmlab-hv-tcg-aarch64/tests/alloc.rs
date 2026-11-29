@@ -6,11 +6,19 @@
 //! JIT off and once with it on: their difference is what the compiles
 //! make, and it is none. What a translation makes is the lists that the
 //! block it makes keeps, and the box of the block: 13.5 a block of this
-//! program when card J11 measured it, 71.2 before.
+//! program when card J11 measured it, 71.2 before, and 5.5 after card #1282
+//! made the lists of the leaves lists of the block, put the arguments of a
+//! helper call in place, made the outputs of an exit only where a list
+//! takes them, and kept the lifter's list of aligned addresses.
+//!
+//! Linking and unlinking (card #1282): a run that links the blocks again
+//! after every link was undone makes no heap call, and frees nothing,
+//! once the lists of the linked jumps, and the list of the spare ones, have
+//! grown: the run of the program and one run that links again.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use vmlab_hv_tcg::FlatMemory;
+use vmlab_hv_tcg::{FlatMemory, Memory};
 use vmlab_hv_tcg_aarch64::{Cpu, State, Stop};
 
 /// Counts the allocations and reallocations of the thread that turned it
@@ -20,11 +28,18 @@ struct Counting;
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     static CALLS: Cell<u64> = const { Cell::new(0) };
+    static FREES: Cell<u64> = const { Cell::new(0) };
 }
 
 fn count() {
     if ON.with(Cell::get) {
         CALLS.with(|calls| calls.set(calls.get() + 1));
+    }
+}
+
+fn count_free() {
+    if ON.with(Cell::get) {
+        FREES.with(|frees| frees.set(frees.get() + 1));
     }
 }
 
@@ -49,6 +64,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        count_free();
         // SAFETY: the caller's promise.
         unsafe { System.dealloc(ptr, layout) }
     }
@@ -83,9 +99,8 @@ const PIECE: [u32; 12] = [
 ];
 const PIECES: usize = 300;
 
-/// The heap calls of a run of the copy at `COPY`, after a run of the copy
-/// at 0, and the blocks that it translated.
-fn second_run(jit: bool) -> (u64, u64, u64) {
+/// The CPU of the program, with both copies in its memory.
+fn program_cpu() -> Cpu<FlatMemory> {
     let mut program = Vec::new();
     for _ in 0..PIECES {
         program.extend_from_slice(&PIECE);
@@ -96,12 +111,19 @@ fn second_run(jit: bool) -> (u64, u64, u64) {
     data[..code.len()].copy_from_slice(&code);
     data[COPY as usize..COPY as usize + code.len()].copy_from_slice(&code);
     let mut cpu = Cpu::new(FlatMemory::new(BASE, data), State::reset(BASE));
+    cpu.state.set_x(1, BASE + DATA);
+    cpu
+}
+
+/// The heap calls of a run of the copy at `COPY`, after a run of the copy
+/// at 0, and the blocks that it translated.
+fn second_run(jit: bool) -> (u64, u64, u64) {
+    let mut cpu = program_cpu();
     cpu.set_jit(jit).expect("a code region");
     cpu.set_chaining(false).expect("a code region");
     // The two runs translate the same blocks: superblocks, which only a
     // CPU with the JIT makes (J14), would make other ones.
     cpu.set_superblocks(false);
-    cpu.state.set_x(1, BASE + DATA);
     assert!(matches!(cpu.run(1_000_000), Stop::Hypercall { .. }));
     let (translations, compiled) = (cpu.translations, cpu.jit_counts().compiled);
     cpu.state.set_pc(BASE + COPY);
@@ -139,7 +161,43 @@ fn a_compile_makes_no_heap_call_once_the_buffers_have_grown() {
         "the compiles of {blocks} blocks made heap calls"
     );
     assert!(
-        interpreted < translations * 16,
+        interpreted < translations * 8,
         "a translation makes heap calls beside the lists of its block"
+    );
+}
+
+#[test]
+fn linking_again_after_unlinking_makes_no_heap_call() {
+    let mut cpu = program_cpu();
+    cpu.set_jit(true).expect("a code region");
+    cpu.set_chaining(true).expect("a code region");
+    let mut counts = Vec::new();
+    for round in 0..5 {
+        cpu.state.set_pc(BASE);
+        CALLS.with(|calls| calls.set(0));
+        FREES.with(|frees| frees.set(0));
+        let translations = cpu.translations;
+        // The rounds after the first two count: the run starts a new epoch,
+        // which undoes every link (`Cpu::settle`), and links the blocks
+        // again.
+        ON.with(|on| on.set(round > 1));
+        let stop = cpu.run(1_000_000);
+        ON.with(|on| on.set(false));
+        assert!(matches!(stop, Stop::Hypercall { .. }), "{stop:?}");
+        assert!(cpu.jit_links() >= PIECES, "{}", cpu.jit_links());
+        if round > 1 {
+            assert_eq!(cpu.translations, translations, "the blocks stay");
+            counts.push((CALLS.with(Cell::get), FREES.with(Cell::get)));
+        }
+        // A write that the CPU did not make: the next run starts an epoch.
+        cpu.memory
+            .write(BASE + DATA + 0x800, &[round])
+            .expect("in the memory");
+    }
+    assert_eq!(
+        counts,
+        [(0, 0); 3],
+        "heap calls and frees of {} links made again",
+        cpu.jit_links()
     );
 }

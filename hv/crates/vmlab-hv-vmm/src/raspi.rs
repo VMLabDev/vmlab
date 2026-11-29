@@ -6,7 +6,8 @@
 //! radio's SDHCI without one (card RC2), the framebuffer of the firmware
 //! with the memory copies of the DMA engine that its console uses (RD7,
 //! card RC4), the PCIe host with the VL805 xHCI behind it, which carries
-//! a USB keyboard and tablet (card RC5), and the register files of tier
+//! a USB keyboard and tablet (card RC5), the GENET network device with its
+//! PHY on the machine's one NIC (card RC6), and the register files of tier
 //! T2 (RD2). Every
 //! other address of the peripheral range reads 0 and ignores a write (tier
 //! T3); the first access to each page of it is logged.
@@ -51,6 +52,7 @@ use vmlab_hv_devices::bcm2835::{
     systimer::{self, SystemTimer},
 };
 use vmlab_hv_devices::gic::{self, Gic};
+use vmlab_hv_devices::nic::genet::{self, Genet};
 use vmlab_hv_devices::pl011::{self, Pl011};
 use vmlab_hv_devices::sd::card::SdCard;
 use vmlab_hv_devices::sd::sdhci::{self, DmaWindow, Sdhci};
@@ -59,7 +61,8 @@ use vmlab_hv_devices::usb::{PciIdentity, XhciController};
 use vmlab_hv_devices::{BusDevice, IrqLine, Resettable};
 use vmlab_hv_firmware::raspi as stage;
 use vmlab_hv_proto::machine::{
-    Accel, Arch, Boot, DiskBus, DisplayDevice, Machine, MachineDescription, PciAddress, RaspiBoard,
+    Accel, Arch, Boot, DiskBus, DisplayDevice, Machine, MachineDescription, NicAttachment,
+    NicModel, PciAddress, RaspiBoard,
 };
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::sysreg::CpuModel;
@@ -99,6 +102,8 @@ pub mod map {
     pub const MMCNR: u64 = 0xfe30_0000;
     /// The EMMC2, the SDHCI of the SD card slot (RD2, card RC2).
     pub const EMMC2: u64 = 0xfe34_0000;
+    /// GENET v5, the wired NIC (RD2, card RC6).
+    pub const GENET: u64 = 0xfd58_0000;
     pub const AVS: u64 = 0xfd5d_2000;
     /// The PCIe host's registers, and the CPU's side of its outbound
     /// window (the `ranges` of `pcie@7d500000`: 1 GiB at PCI 0xc000_0000).
@@ -123,6 +128,8 @@ pub mod map {
     /// The line of the EMMC2 and of the radio's SDHCI: the tree gives both
     /// the same.
     pub const EMMC2_SPI: u32 = 126;
+    /// GENET's two level-2 interrupt controllers, `INTRL2_0` and `INTRL2_1`.
+    pub const GENET_SPI: [u32; 2] = [157, 158];
     /// INTA of the functions behind the PCIe host (its `interrupt-map`),
     /// and the line of its MSI controller.
     pub const PCIE_INTA_SPI: u32 = 143;
@@ -162,6 +169,7 @@ pub const DEVICES: &[(u64, u64)] = &[
     (map::AUX, aux::SIZE),
     (map::MMCNR, sdhci::SIZE),
     (map::EMMC2, sdhci::SIZE),
+    (map::GENET, genet::SIZE),
     (map::AVS, 0xf00),
     (map::PCIE, pcie::SIZE),
     (map::PCIE_WINDOW, map::PCIE_WINDOW_SIZE),
@@ -221,6 +229,8 @@ pub struct Peripherals {
     rng: Arc<Mutex<Rng200>>,
     emmc2: Arc<Mutex<Sdhci>>,
     mmcnr: Arc<Mutex<Sdhci>>,
+    /// The NIC, connected to the switch when the machine has a NIC.
+    genet: Arc<Mutex<Genet>>,
     pcie: Arc<Mutex<pcie::Bcm2711Pcie>>,
     files: Vec<Arc<Mutex<RegisterFile>>>,
     /// The host end of the mini UART, the agent's port.
@@ -318,6 +328,7 @@ impl Peripherals {
         self.rng.lock().reset().map_err(device)?;
         self.emmc2.lock().reset().map_err(device)?;
         self.mmcnr.lock().reset().map_err(device)?;
+        self.genet.lock().reset().map_err(device)?;
         self.pcie.lock().reset();
         for file in &self.files {
             file.lock().reset().map_err(device)?;
@@ -474,7 +485,6 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         _ => return Err(invalid("a Pi 4B has one disk, its SD card")),
     }
     let unsupported = [
-        (!desc.nics.is_empty(), "nics"),
         (!desc.shares.is_empty(), "shares"),
         (desc.audio.is_some(), "audio"),
         (desc.tablet.is_some() || desc.usb.is_some(), "usb"),
@@ -494,6 +504,28 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         return Err(invalid(format!(
             "`{name}` is not a part of the Pi 4B machine yet"
         )));
+    }
+    // One NIC, the GENET of the board, on the stream attachment that e1000
+    // and PCnet use (RC6).
+    match desc.nics.as_slice() {
+        [] => {}
+        [nic] => {
+            if nic.model != NicModel::Genet {
+                return Err(invalid(
+                    "the NIC of a Pi 4B is its GENET: `model = \"genet\"`",
+                ));
+            }
+            if nic.pci.is_some() || nic.rom.is_some() || nic.mtu.is_some_and(|mtu| mtu != 1500) {
+                return Err(invalid(
+                    "the GENET of a Pi 4B has no PCI address, no option ROM and an MTU of 1500",
+                ));
+            }
+            if !matches!(nic.attachment, NicAttachment::Stream { .. }) {
+                return Err(invalid("the GENET of a Pi 4B uses the stream attachment"));
+            }
+            crate::builder::parse_nic_mac(&nic.mac)?;
+        }
+        _ => return Err(invalid("a Pi 4B has one NIC, its GENET")),
     }
     // The display is the framebuffer of the firmware (RD7).
     if let Some(display) = &desc.display
@@ -925,6 +957,36 @@ pub fn assemble(
     )));
     on_bus(map::EMMC2, sdhci::SIZE, emmc2.clone())?;
 
+    // The GENET is always there, as on the board. With the machine's NIC it
+    // is connected to the switch; without one it is a port with no cable.
+    let (mac, socket) = match desc.nics.first() {
+        Some(nic) => {
+            let NicAttachment::Stream { socket } = &nic.attachment else {
+                return Err(invalid("the GENET of a Pi 4B uses the stream attachment"));
+            };
+            (
+                crate::builder::parse_nic_mac(&nic.mac)?,
+                Some(socket.clone()),
+            )
+        }
+        None => (board_info(desc).mac, None),
+    };
+    let genet = Genet::new(
+        "genet",
+        mac,
+        ram.device_mem.clone(),
+        [spi(map::GENET_SPI[0]), spi(map::GENET_SPI[1])],
+    )
+    .map_err(|e| VmmError::DeviceUnavailable {
+        device: "nic",
+        reason: format!("genet: {e}"),
+    })?;
+    let genet = Arc::new(Mutex::new(genet));
+    if let Some(socket) = socket {
+        Genet::start(&genet, socket);
+    }
+    on_bus(map::GENET, genet::SIZE, genet.clone())?;
+
     let mut files = Vec::new();
     for (base, size, kind, reset) in [
         (map::CPRMAN, 0x2000, Kind::Cprman, regfile::CPRMAN_RESET),
@@ -1031,6 +1093,7 @@ pub fn assemble(
             rng,
             emmc2,
             mmcnr,
+            genet,
             pcie: pcie_host,
             files,
             agent,
