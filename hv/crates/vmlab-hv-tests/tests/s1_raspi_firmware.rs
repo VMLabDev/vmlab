@@ -336,7 +336,11 @@ fn raspberry_pi_os_lite_boots_on_the_cm4() {
         "{}",
         firmware_lines(&run.hv)
     );
-    assert!(run.first.contains("xhci-hcd fe9c0000.xhci"), "{}", run.first);
+    assert!(
+        run.first.contains("xhci-hcd fe9c0000.xhci"),
+        "{}",
+        run.first
+    );
 }
 
 /// The Raspberry Pi OS Lite boot of `board`, or `None` when the test
@@ -512,7 +516,12 @@ fn online_snapshot_on(board: &Board) {
     assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
     let status = child.0.wait().unwrap();
     assert!(status.success(), "quit must exit 0: {status}");
-    eprintln!("{}", serial().get(login.saturating_sub(200)..).unwrap_or_default());
+    eprintln!(
+        "{}",
+        serial()
+            .get(login.saturating_sub(200)..)
+            .unwrap_or_default()
+    );
 }
 
 #[test]

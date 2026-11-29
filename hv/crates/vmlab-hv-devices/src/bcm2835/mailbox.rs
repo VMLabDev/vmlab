@@ -229,4 +229,3 @@ impl Snapshot for Mailbox {
         Ok(())
     }
 }
-

@@ -76,7 +76,10 @@ fn the_system_timer_keeps_its_compares_and_raises_a_pending_match() {
     let fresh: [Arc<Level>; 4] = Default::default();
     let mut into = timer(&fresh);
     round_trip(&from, &mut into);
-    assert!(fresh[0].0.load(Ordering::SeqCst), "the match of C0 is pending");
+    assert!(
+        fresh[0].0.load(Ordering::SeqCst),
+        "the match of C0 is pending"
+    );
     assert_eq!(read(&mut into, 0x10), 5_000);
     // C1 still fires at its time.
     clock.0.store(5_000_000, Ordering::SeqCst);
@@ -107,7 +110,10 @@ fn the_mini_uart_keeps_its_settings_and_what_it_received() {
     let fresh = Arc::new(Level::default());
     let mut into = Aux::new(sink(), fresh.clone());
     round_trip(&from, &mut into);
-    assert!(fresh.0.load(Ordering::SeqCst), "a byte waits, its interrupt on");
+    assert!(
+        fresh.0.load(Ordering::SeqCst),
+        "a byte waits, its interrupt on"
+    );
     assert_eq!(read(&mut into, 0x40), u32::from(b'a'));
     assert_eq!(read(&mut into, 0x5c), 0x5a);
 }
@@ -115,7 +121,11 @@ fn the_mini_uart_keeps_its_settings_and_what_it_received() {
 #[test]
 fn the_dma_engine_keeps_its_channels() {
     let memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
-    let lines = || (0..11).map(|_| Arc::new(Level::default()) as Arc<dyn IrqLine>).collect();
+    let lines = || {
+        (0..11)
+            .map(|_| Arc::new(Level::default()) as Arc<dyn IrqLine>)
+            .collect()
+    };
     let mut from = Dma::new(memory.clone(), 0x3fff_ffff, lines());
     write(&mut from, 0xff0, 0x7f5);
     write(&mut from, 0x104, 0x8000);

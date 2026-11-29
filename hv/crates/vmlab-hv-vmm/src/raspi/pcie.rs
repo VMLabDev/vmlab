@@ -529,14 +529,17 @@ impl Snapshot for Bcm2711Pcie {
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
         let saved = Saved {
             regs: self.regs.clone(),
-            mdio: self.mdio.iter().map(|(key, value)| (*key, *value)).collect(),
+            mdio: self
+                .mdio
+                .iter()
+                .map(|(key, value)| (*key, *value))
+                .collect(),
             mdio_block: self.mdio_block,
             inbound_logged: self.inbound_logged,
             msi: *self.msi.state.lock(),
         };
         let mut bytes = MAGIC.to_vec();
-        serde_json::to_writer(&mut bytes, &saved)
-            .map_err(|e| DeviceError::State(e.to_string()))?;
+        serde_json::to_writer(&mut bytes, &saved).map_err(|e| DeviceError::State(e.to_string()))?;
         Ok(bytes)
     }
 
@@ -553,7 +556,9 @@ impl Snapshot for Bcm2711Pcie {
             return Err(invalid("the state has another register block"));
         }
         if saved.mdio.len() > 1024 {
-            return Err(invalid("the state has more SerDes registers than a guest writes"));
+            return Err(invalid(
+                "the state has more SerDes registers than a guest writes",
+            ));
         }
         self.regs = saved.regs;
         self.mdio = saved.mdio.into_iter().collect();

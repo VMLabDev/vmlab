@@ -673,11 +673,17 @@ mod tests {
         ] {
             property.process(&mut buffer(tag, size, values));
         }
-        property.set_boot("root=/dev/mmcblk0p2".into(), (0, 0x3b40_0000), (0x3b40_0000, 0x4c0_0000));
+        property.set_boot(
+            "root=/dev/mmcblk0p2".into(),
+            (0, 0x3b40_0000),
+            (0x3b40_0000, 0x4c0_0000),
+        );
         let saved = property.save();
         let bytes = serde_json::to_vec(&saved).unwrap();
         let mut other = Property::new(board());
-        other.restore(serde_json::from_slice(&bytes).unwrap()).unwrap();
+        other
+            .restore(serde_json::from_slice(&bytes).unwrap())
+            .unwrap();
         assert_eq!(other.save(), saved);
         for (tag, values, word, expected) in [
             (0x0003_0002, &[3u32][..], 6, 900_000_000),
