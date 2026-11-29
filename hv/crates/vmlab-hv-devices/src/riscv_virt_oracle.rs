@@ -389,3 +389,198 @@ fn the_plic_answers_as_qemu() {
 fn each_context_of_the_plic_answers_as_qemu() {
     assert!(replay("plic-contexts") > 60);
 }
+
+// ---- two PCI functions on one INTx line (DESIGN.md R4) ---------------------
+
+use crate::virtio::pci::VirtioPciDevice;
+use crate::{DeviceError, GuestMemory, PciDevice, Snapshot, VirtioDevice, VirtioInterrupt};
+
+/// A virtio device without queues whose interrupt handle the test keeps,
+/// to raise a configuration change.
+#[derive(Clone, Default)]
+struct Signal(Arc<Mutex<Option<Arc<dyn VirtioInterrupt>>>>);
+
+impl Signal {
+    fn raise(&self) {
+        self.0.lock().as_ref().expect("activated").notify_config();
+    }
+}
+
+impl Snapshot for Signal {
+    fn state_id(&self) -> String {
+        "signal".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        Ok(Vec::new())
+    }
+
+    fn restore_state(&mut self, _state: &[u8]) -> Result<(), DeviceError> {
+        Ok(())
+    }
+}
+
+impl VirtioDevice for Signal {
+    fn device_type(&self) -> u32 {
+        3
+    }
+
+    fn queue_max_sizes(&self) -> &[u16] {
+        &[]
+    }
+
+    fn features(&self) -> u64 {
+        0
+    }
+
+    fn ack_features(&mut self, _features: u64) {}
+
+    fn read_config(&self, _offset: u64, _data: &mut [u8]) {}
+
+    fn write_config(&mut self, _offset: u64, _data: &[u8]) {}
+
+    fn activate(
+        &mut self,
+        _mem: GuestMemory,
+        interrupt: Arc<dyn VirtioInterrupt>,
+        _queues: Vec<virtio_queue::Queue>,
+    ) -> Result<(), DeviceError> {
+        *self.0.lock() = Some(interrupt);
+        Ok(())
+    }
+
+    fn queue_notify(&mut self, _index: u16) {}
+
+    fn reset(&mut self) {
+        *self.0.lock() = None;
+    }
+}
+
+/// The BAR of the transport, and where its common configuration and its
+/// ISR byte are: the offsets of its vendor capabilities of type 1 and 3.
+struct Function {
+    pci: VirtioPciDevice,
+    signal: Signal,
+    common: u64,
+    isr: u64,
+}
+
+impl Function {
+    fn new(memory: &GuestMemory, intx: Arc<dyn IrqLine>) -> Self {
+        let signal = Signal::default();
+        let mut pci = VirtioPciDevice::new(
+            "pci",
+            Box::new(signal.clone()),
+            memory.clone(),
+            None,
+            Some(intx),
+        );
+        let byte = |pci: &mut VirtioPciDevice, at: usize| {
+            (pci.config_read(at / 4) >> (8 * (at % 4))) as u8
+        };
+        let (mut common, mut isr) = (None, None);
+        let mut at = usize::from(byte(&mut pci, 0x34));
+        while at != 0 {
+            if byte(&mut pci, at) == 0x09 {
+                let offset = u64::from(pci.config_read((at + 8) / 4));
+                match byte(&mut pci, at + 3) {
+                    1 => common = Some(offset),
+                    3 => isr = Some(offset),
+                    _ => {}
+                }
+            }
+            at = usize::from(byte(&mut pci, at + 1));
+        }
+        let mut function = Self {
+            pci,
+            signal,
+            common: common.expect("a common configuration"),
+            isr: isr.expect("an ISR byte"),
+        };
+        // ACKNOWLEDGE, DRIVER, FEATURES_OK on no feature, DRIVER_OK; the
+        // MSI-X capability stays off, so the function interrupts on INTx.
+        for status in [0x01, 0x03, 0x0b, 0x0f] {
+            function.pci.bar_write(4, function.common + 0x14, &[status]);
+        }
+        function
+    }
+
+    /// The driver's interrupt handler reads the ISR byte, which lowers the
+    /// function's INTx.
+    fn read_isr(&mut self) -> u8 {
+        let mut byte = [0];
+        self.pci.bar_read(4, self.isr, &mut byte);
+        byte[0]
+    }
+}
+
+#[test]
+fn two_pci_functions_share_one_intx_line_through_the_plic() {
+    const SOURCE: usize = 33;
+    let lines = Arc::new(Lines::default());
+    let outputs: Vec<Arc<dyn IrqLine>> = vec![
+        Arc::new(Line(lines.clone(), 0)),
+        Arc::new(Line(lines.clone(), 1)),
+    ];
+    let plic = Plic::new(outputs);
+    let mut registers = PlicRegisters(plic.clone());
+    let read = |registers: &mut PlicRegisters, offset| {
+        let mut data = [0; 4];
+        registers.read(offset, &mut data);
+        u32::from_le_bytes(data)
+    };
+    let write = |registers: &mut PlicRegisters, offset, value: u32| {
+        registers.write(offset, &value.to_le_bytes())
+    };
+    let memory = GuestMemory::from_ranges(&[(vm_memory::GuestAddress(0), 1 << 16)]).unwrap();
+    let mut a = Function::new(&memory, Plic::input(&plic, SOURCE));
+    let mut b = Function::new(&memory, Plic::input(&plic, SOURCE));
+    // The source on the M-mode context of hart 0.
+    write(&mut registers, 4 * SOURCE as u64, 1);
+    write(&mut registers, 0x2000 + 4 * (SOURCE as u64 / 32), 1 << (SOURCE % 32));
+    write(&mut registers, 0x20_0000, 0);
+    let claim = 0x20_0004;
+    let output = || lines.high.lock().clone();
+    assert!(output().is_empty());
+
+    // A interrupts; B interrupts while A's line is still high, which is no
+    // edge of the source. The handler serves both before it completes.
+    a.signal.raise();
+    assert_eq!(output(), [0]);
+    assert_eq!(read(&mut registers, claim), SOURCE as u32);
+    assert!(output().is_empty());
+    b.signal.raise();
+    assert!(output().is_empty());
+    assert_eq!(a.read_isr(), 2);
+    assert_eq!(b.read_isr(), 2);
+    write(&mut registers, claim, SOURCE as u32);
+    assert!(output().is_empty());
+    assert_eq!(read(&mut registers, claim), 0);
+
+    // Both interrupt. A's handler lowers A, and the line stays high for B:
+    // no new edge, and no pending source after the completion.
+    a.signal.raise();
+    b.signal.raise();
+    assert_eq!(output(), [0]);
+    assert_eq!(read(&mut registers, claim), SOURCE as u32);
+    assert_eq!(a.read_isr(), 2);
+    write(&mut registers, claim, SOURCE as u32);
+    assert!(output().is_empty());
+    // A interrupts again while B holds the line: still no edge. This is
+    // QEMU's PLIC too (the run `plic`): a source is pending at an edge
+    // only. A guest serves every function of a shared line at each claim
+    // (Linux runs each handler of the line), which reads both ISRs.
+    a.signal.raise();
+    assert!(output().is_empty());
+    assert_eq!(read(&mut registers, claim), 0);
+    // Only when both are low does the next interrupt make an edge.
+    assert_eq!(b.read_isr(), 2);
+    assert_eq!(a.read_isr(), 2);
+    b.signal.raise();
+    assert_eq!(output(), [0]);
+    assert_eq!(read(&mut registers, claim), SOURCE as u32);
+    assert_eq!(b.read_isr(), 2);
+    write(&mut registers, claim, SOURCE as u32);
+    assert!(output().is_empty());
+    assert!(lines.edges.lock().iter().all(|(line, _)| *line == 0));
+}
