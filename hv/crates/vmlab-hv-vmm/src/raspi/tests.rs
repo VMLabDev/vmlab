@@ -636,12 +636,12 @@ fn the_pi_3b_starts_at_el1_on_a_cortex_a53_with_its_counter_at_19_2_mhz() {
     program.expect(5, 0x410f_d034);
     program.push([asm::mrs(5, CNTFRQ_EL0)]);
     program.expect(5, super::B1_COUNTER_FREQUENCY);
-    // The DWC2 (RC12) answers its identity; the RNG, not modelled yet,
-    // reads 0 (T3).
+    // The DWC2 (RC12) answers its identity; the RNG (RC13) has a word in
+    // its FIFO.
     program.load(5, b1::DWC2 + 0x40);
     program.expect(5, 0x4f54_294a);
-    program.load(5, 0x3f10_4004);
-    program.expect(5, 0);
+    program.load(5, b1::RNG + 4);
+    program.expect(5, 0x0100_0000);
     // The mailbox at the B1 base answers the revision of a Pi 3B 1.2 with
     // 1 GiB made by Sony UK.
     for (index, word) in [32u64, 0, 0x0001_0002, 4, 0, 0, 0, 0].iter().enumerate() {

@@ -43,9 +43,17 @@
 //! blocks the DMA engine moves through DREQ 13 (card RC11). The DWC2 at
 //! 0x3f98_0000 has the LAN9514's hub on its root port, with the network
 //! function, the USB keyboard and the tablet behind it, and the MPHI beside
-//! it (RC12). The RNG and the thermal sensor are not here yet: they are
-//! tier T3. Its kernel and its tree load
-//! where the Pi 4B's do, and its counter runs at 19.2 MHz (RK5).
+//! it (RC12). The RNG and the thermal sensor's file complete the map
+//! (RC13). A direct boot loads its kernel and its tree where the Pi 4B's
+//! do, and its counter runs at 19.2 MHz (RK5).
+//!
+//! The other boards of B1 (card RC13) are the Pi 3B's machine with their
+//! own table: the RAM sizes, the revision code, the tree that the firmware
+//! stage loads, and the USB devices on the DWC2 (`b1_usb`): the 3B+ has
+//! its LAN7800 behind two LAN7515 hubs, and the 3A+, the CM3, the CM3+ and
+//! the Zero 2 W, which have no wired network, get the LAN9514's network
+//! function as a USB adapter behind a generic hub (Q4). Every board takes
+//! snapshots (RG7): group B2 since RC7, group B1 since RC13.
 //!
 //! Sources read: RS3 (the device tree `bcm2711-rpi-4-b.dtb`: the map, its
 //! `ranges` and the GIC interrupt numbers), RS1 *from memory* (the low
@@ -70,6 +78,7 @@ use vmlab_hv_devices::bcm2835::{
     pm::{self, Action, PowerManager},
     property::{self, BoardInfo, Property},
     regfile::{self, Kind, RegisterFile},
+    rng::{self, Rng},
     rng200::{self, Rng200},
     systimer::{self, SystemTimer},
 };
@@ -234,6 +243,9 @@ pub mod b1 {
     pub const MAILBOX: u64 = 0x3f00_b880;
     pub const PM: u64 = 0x3f10_0000;
     pub const CPRMAN: u64 = 0x3f10_1000;
+    /// The RNG and the temperature sensor of the BCM2837 (RD3, card RC13).
+    pub const RNG: u64 = 0x3f10_4000;
+    pub const THERMAL: u64 = 0x3f21_2000;
     pub const GPIO: u64 = 0x3f20_0000;
     pub const UART0: u64 = 0x3f20_1000;
     pub const AUX: u64 = 0x3f21_5000;
@@ -273,6 +285,8 @@ pub const B1_DEVICES: &[(u64, u64)] = &[
     (b1::MAILBOX, mailbox::SIZE),
     (b1::PM, pm::SIZE),
     (b1::CPRMAN, 0x2000),
+    (b1::RNG, rng::SIZE),
+    (b1::THERMAL, 0x100),
     (b1::GPIO, 0x100),
     (b1::UART0, pl011::SIZE),
     (b1::AUX, aux::SIZE),
@@ -444,8 +458,10 @@ pub struct Peripherals {
     dma: Arc<Mutex<Dma>>,
     pm: Arc<Mutex<PowerManager>>,
     aux: Arc<Mutex<Aux>>,
-    /// The RNG200 of the Pi 4B. The RNG of the Pi 3B is not here yet (T3).
+    /// The RNG200 of group B2.
     rng: Option<Arc<Mutex<Rng200>>>,
+    /// The RNG of the BCM2837, on group B1 (RC13).
+    b1_rng: Option<Arc<Mutex<Rng>>>,
     /// The EMMC2 of the Pi 4B.
     emmc2: Option<Arc<Mutex<Sdhci>>>,
     /// SDHOST of the Pi 3B.
@@ -559,6 +575,9 @@ impl Peripherals {
         self.pm.lock().reset().map_err(device)?;
         self.aux.lock().reset().map_err(device)?;
         if let Some(rng) = &self.rng {
+            rng.lock().reset().map_err(device)?;
+        }
+        if let Some(rng) = &self.b1_rng {
             rng.lock().reset().map_err(device)?;
         }
         if let Some(emmc2) = &self.emmc2 {
@@ -1460,12 +1479,24 @@ pub fn assemble(
     if is_b2(board) {
         file_blocks.push((map::AVS, 0xf00, Kind::Avs, &[][..]));
         file_blocks.push((map::ARM_LOCAL, 0x100, Kind::Plain, &[][..]));
+    } else {
+        file_blocks.push((b1::THERMAL, 0x100, Kind::Thermal, &[][..]));
     }
     for (base, size, kind, reset) in file_blocks {
         let file = Arc::new(Mutex::new(RegisterFile::new(kind, size, reset)));
         on_bus(base, size, file.clone())?;
         files.push(file);
     }
+
+    // The RNG of group B1, which `/dev/hwrng` reads: the first boot of
+    // Raspberry Pi OS takes its new disk ID from it (RC13).
+    let b1_rng = if is_b2(board) {
+        None
+    } else {
+        let rng = Arc::new(Mutex::new(Rng::new()));
+        on_bus(b1::RNG, rng::SIZE, rng.clone())?;
+        Some(rng)
+    };
 
     // The DWC2 of the Pi 3B with the board's USB devices, and the MPHI
     // that its driver wakes its slow handler with (RC12).
@@ -1519,6 +1550,9 @@ pub fn assemble(
     nodes.extend(files.iter().map(|file| DeviceNode::Plain(file.clone())));
     if let Some(sdhost) = &sdhost {
         nodes.push(DeviceNode::Plain(sdhost.clone()));
+    }
+    if let Some(rng) = &b1_rng {
+        nodes.push(DeviceNode::Plain(rng.clone()));
     }
     if let Some(mphi) = &mphi {
         nodes.push(DeviceNode::Plain(mphi.clone()));
@@ -1638,6 +1672,7 @@ pub fn assemble(
             pm,
             aux,
             rng,
+            b1_rng,
             emmc2,
             sdhost,
             mmcnr,
