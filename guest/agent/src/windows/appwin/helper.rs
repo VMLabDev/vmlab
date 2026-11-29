@@ -165,6 +165,11 @@ impl Helper {
     fn new() -> Result<Self, String> {
         // Window bounds in physical pixels, as the capture's frames are.
         super::late::per_monitor_dpi_awareness();
+        // The frame pools are polled every few milliseconds, which the
+        // default timer resolution of 15.6 ms would stretch. The helper runs
+        // only while app windows are open.
+        // SAFETY: plain call; the period ends with the process.
+        unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) };
         let build = windows_build();
         if build < OLDEST_BUILD {
             return Err(format!(
