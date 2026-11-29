@@ -770,3 +770,151 @@ fn a_tree_reads_back_as_it_was_written() {
     assert_eq!(tree.to_blob(), blob);
     assert!(Tree::parse(&blob[..20]).is_err());
 }
+
+// ---- RC7: the Pi 400 and the CM4 -------------------------------------------
+
+/// The Raspberry Pi OS boot partition with the tree of `model` under its own
+/// name.
+fn files_for(model: Model) -> Vec<(String, Vec<u8>)> {
+    let kernel = gzip(&arm64_kernel(0, 0x20_0000, 4096));
+    let mut files = raspios_files(&kernel, b"initramfs", &pi4_tree());
+    for (name, _) in &mut files {
+        if name == "bcm2711-rpi-4-b.dtb" {
+            *name = model.tree().into();
+        }
+    }
+    files
+}
+
+#[test]
+fn the_pi_400_and_the_cm4_read_their_own_sections_and_trees() {
+    let text = "\
+[pi4]
+gpu_mem=40
+total_mem=4096
+[pi400]
+gpu_mem=400
+[cm4]
+gpu_mem=41
+[all]
+[board-type=0x13]
+kernel=type13.img
+[board-type=0x14]
+kernel=type14.img
+";
+    let at = |model: Model| {
+        let mut log = Log::default();
+        let mut read = |_: &str| None;
+        let mut board = board(4096, 4);
+        board.model = model;
+        config::parse(text, &board, &mut read, &mut log)
+    };
+    let pi4b = at(Model::Pi4b);
+    assert_eq!(pi4b.get("gpu_mem"), Some("40"));
+    assert_eq!(pi4b.get("kernel"), None);
+    // [pi4] holds on all three; [pi400] and [cm4] each on its own board.
+    let pi400 = at(Model::Pi400);
+    assert_eq!(pi400.get("gpu_mem"), Some("400"));
+    assert_eq!(pi400.get("total_mem"), Some("4096"));
+    assert_eq!(pi400.get("kernel"), Some("type13.img"));
+    let cm4 = at(Model::Cm4);
+    assert_eq!(cm4.get("gpu_mem"), Some("41"));
+    assert_eq!(cm4.get("kernel"), Some("type14.img"));
+    for (model, tree) in [
+        (Model::Pi4b, "bcm2711-rpi-4-b.dtb"),
+        (Model::Pi400, "bcm2711-rpi-400.dtb"),
+        (Model::Cm4, "bcm2711-rpi-cm4.dtb"),
+    ] {
+        assert_eq!(model.tree(), tree);
+        let mut board = board(4096, 4);
+        board.model = model;
+        let prepared = run(&files_for(model), &board).unwrap();
+        assert!(
+            prepared
+                .log
+                .honoured
+                .contains(&format!("device tree: {tree}")),
+            "{:?}",
+            prepared.log
+        );
+        // The console and the agent's port are where they are on a 4B.
+        assert_eq!(
+            prepared.tree.node("/aliases").unwrap().string("serial1"),
+            Some("/soc/serial@7e215040")
+        );
+    }
+    // A Pi 400 does not read the tree of a 4B.
+    let mut pi400 = board(4096, 4);
+    pi400.model = Model::Pi400;
+    assert_eq!(
+        run(&files_for(Model::Pi4b), &pi400).unwrap_err(),
+        Error::NotFound("bcm2711-rpi-400.dtb".into())
+    );
+}
+
+#[test]
+fn otg_mode_makes_the_socs_xhci_the_usb_host_of_a_cm4_only() {
+    let status = |prepared: &Prepared, path: &str| {
+        prepared
+            .tree
+            .node(path)
+            .and_then(|n| n.string("status"))
+            .map(str::to_string)
+    };
+    // The `config.txt` of Raspberry Pi OS says otg_mode=1 under [cm4].
+    let mut cm4 = board(4096, 4);
+    cm4.model = Model::Cm4;
+    let prepared = run(&files_for(Model::Cm4), &cm4).unwrap();
+    assert_eq!(
+        status(&prepared, "/scb/xhci@7e9c0000").as_deref(),
+        Some("okay")
+    );
+    assert_eq!(
+        status(&prepared, "/soc/usb@7e980000").as_deref(),
+        Some("disabled")
+    );
+    assert!(
+        prepared.log.honoured.iter().any(|l| l
+            == "tree: otg_mode=1: /scb/xhci@7e9c0000 is the USB host, /soc/usb@7e980000 is off"),
+        "{:?}",
+        prepared.log
+    );
+    // The 4B and the 400 skip the [cm4] section: both hosts stay off.
+    for model in [Model::Pi4b, Model::Pi400] {
+        let mut board = board(4096, 4);
+        board.model = model;
+        let prepared = run(&files_for(model), &board).unwrap();
+        assert_eq!(
+            status(&prepared, "/scb/xhci@7e9c0000").as_deref(),
+            Some("disabled")
+        );
+    }
+    // otg_mode=1 where it holds on a 4B is named and not applied.
+    let mut files = files_for(Model::Pi4b);
+    files[0].1 = b"otg_mode=1\n".to_vec();
+    let prepared = run(&files, &board(4096, 4)).unwrap();
+    assert_eq!(
+        status(&prepared, "/scb/xhci@7e9c0000").as_deref(),
+        Some("disabled")
+    );
+    assert!(
+        prepared
+            .log
+            .ignored
+            .iter()
+            .any(|l| l.contains("otg_mode=1 is not applied")),
+        "{:?}",
+        prepared.log
+    );
+    // A CM4 without the key keeps both hosts off; otg_mode=0 too.
+    for text in ["", "otg_mode=0\n"] {
+        let mut files = files_for(Model::Cm4);
+        files[0].1 = text.as_bytes().to_vec();
+        let prepared = run(&files, &cm4).unwrap();
+        assert_eq!(
+            status(&prepared, "/scb/xhci@7e9c0000").as_deref(),
+            Some("disabled"),
+            "{text:?}"
+        );
+    }
+}

@@ -48,7 +48,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use vm_memory::{Bytes, GuestAddress};
 
-use crate::{BusDevice, DeviceError, GuestMemory, IrqLine, Resettable};
+use crate::{BusDevice, DeviceError, GuestMemory, IrqLine, Resettable, Snapshot};
 
 /// The size of the register block of the channels 0 to 14 and the global
 /// registers.
@@ -114,7 +114,7 @@ struct Port {
     port: Arc<Mutex<dyn DreqPort>>,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Channel {
     cs: u32,
     conblk: u32,
@@ -619,6 +619,55 @@ impl Resettable for Dma {
         self.enable = ENABLE_RESET;
         self.upper.fill(0);
         self.warned = false;
+        self.update();
+        Ok(())
+    }
+}
+
+const MAGIC: &[u8; 8] = b"RPIDMA01";
+
+/// The engine in a snapshot. A chain runs inside the write that starts it,
+/// to its end or to a block that waits for its DREQ, whose progress is in
+/// the channel's registers and its `held` flag.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    channels: Vec<Channel>,
+    enable: u32,
+    upper: Vec<u32>,
+}
+
+impl Snapshot for Dma {
+    fn state_id(&self) -> String {
+        "raspi/dma".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        super::save_state(
+            MAGIC,
+            &Saved {
+                channels: self.channels.to_vec(),
+                enable: self.enable,
+                upper: self.upper.clone(),
+            },
+        )
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let saved: Saved = super::load_state(MAGIC, bytes, "raspi/dma")?;
+        if saved.channels.len() != self.channels.len() {
+            return Err(DeviceError::State(
+                "raspi/dma: the state has another count of channels".into(),
+            ));
+        }
+        let channels = saved.channels;
+        if saved.upper.len() != self.upper.len() {
+            return Err(DeviceError::State(
+                "raspi/dma: the state has another register block".into(),
+            ));
+        }
+        self.channels = channels;
+        self.enable = saved.enable;
+        self.upper = saved.upper;
         self.update();
         Ok(())
     }

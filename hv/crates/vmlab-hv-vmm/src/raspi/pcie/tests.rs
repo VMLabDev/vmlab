@@ -284,3 +284,47 @@ fn the_serdes_enters_ssc_through_mdio() {
     host.write(reg::MDIO_ADDR, packet(1, true));
     assert_eq!(host.read(reg::MDIO_RD_DATA) & 0x0c00, 0x0c00);
 }
+
+#[test]
+fn a_snapshot_keeps_the_link_the_window_the_msi_and_the_serdes() {
+    use vmlab_hv_devices::Snapshot;
+    let mut from = host();
+    from.link();
+    from.outbound(CPU, PCI, 1 << 30);
+    let target = 0xf_ffff_fffc_u64;
+    from.write(reg::MSI_BAR_LO, target as u32 | 1);
+    from.write(reg::MSI_BAR_HI, (target >> 32) as u32);
+    from.write(reg::MSI_DATA_CONFIG, 0xffe0_6540);
+    from.write(reg::MSI_MASK_CLEAR, 1 << 3);
+    from.msi.signal(MsiMessage {
+        address: target,
+        data: 0x6543,
+    });
+    from.write(reg::MDIO_ADDR, 0x1f);
+    from.write(reg::MDIO_WR_DATA, 0x8000_0000 | 0x1100);
+    let bytes = from.pcie.save_state().unwrap();
+
+    let mut other = host();
+    assert!(!other.line.high());
+    other.pcie.restore_state(&bytes).unwrap();
+    assert_eq!(other.pcie.save_state().unwrap(), bytes);
+    assert!(other.pcie.link_up());
+    assert_eq!(other.pcie.outbound_window(), from.pcie.outbound_window());
+    assert_eq!(other.window_translate(CPU), Some(PCI));
+    assert!(other.line.high(), "the raised vector is unmasked");
+    assert_eq!(other.msi.status(), 1 << 3);
+    // Another device's section, or a shorter register block, is refused.
+    assert!(other.pcie.restore_state(b"RPIDMA01{}").is_err());
+    let mut short: serde_json::Value = serde_json::from_slice(&bytes[8..]).unwrap();
+    short["regs"].as_array_mut().unwrap().pop();
+    let mut bad = b"RPIPCI01".to_vec();
+    bad.extend(serde_json::to_vec(&short).unwrap());
+    assert!(other.pcie.restore_state(&bad).is_err());
+}
+
+impl Host {
+    /// The PCI address that the outbound window gives a CPU address.
+    fn window_translate(&self, cpu: u64) -> Option<u64> {
+        self.pcie.outbound.lock().translate(cpu)
+    }
+}

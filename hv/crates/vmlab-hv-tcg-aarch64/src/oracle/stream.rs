@@ -576,6 +576,12 @@ impl Generator {
                 fpcr |= 1 << bit;
             }
         }
+        // FZ16 one time in four, for streams of a model with half
+        // precision (phase-aarch64-v8x L4).
+        let fz16 = crate::sysreg::FPCR_FZ16 as u32;
+        if self.features.contains(crate::Features::SET_FP16) && self.rng.chance(1, 4) {
+            fpcr |= fz16;
+        }
         vectors.fpcr = fpcr;
         // IOC, DZC, OFC, UFC, IXC, IDC and QC.
         if self.rng.chance(1, 2) {

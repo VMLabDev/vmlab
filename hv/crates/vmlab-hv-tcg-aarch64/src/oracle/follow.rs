@@ -1461,7 +1461,7 @@ impl Follower {
                     if self.lead.masked()
                         && let Some(theirs) = vectors.as_mut()
                     {
-                        theirs.fpcr &= crate::sysreg::FPCR_MASK as u32;
+                        theirs.fpcr &= crate::sysreg::fpcr_mask(self.model.features) as u32;
                     }
                     // What QEMU leads in: a counter, the answer of a call.
                     match last.as_ref().map_or(Adopt::Nothing, |last| last.adopt) {

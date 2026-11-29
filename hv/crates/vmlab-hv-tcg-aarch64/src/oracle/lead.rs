@@ -377,8 +377,10 @@ mod tests {
             assert!(lead.probe().len() > 150, "{}", lead.name());
             assert!(lead.model().features.contains(Features::SET_3D));
         }
+        // The sets that each leader leads (T1, T2): card Y3 gave
+        // `neoverse-n1` LOR and LRCPC, card Y4 LSE, card Y8 half precision,
+        // RDM and DotProd, and `max` all of the sets of the three cards.
         assert_eq!(Lead::CortexA53.model().features, Features::SET_3D);
-        // Cards Y3 and Y4: the sets of the model that `neoverse-n1` has (M2d).
         assert_eq!(
             Lead::NeoverseN1.model().features,
             Features(
@@ -386,10 +388,12 @@ mod tests {
                     | Features::SET_LOR.0
                     | Features::SET_RCPC.0
                     | Features::SET_LSE.0
+                    | sysreg::Y8_SETS_NEOVERSE_N1.0
             )
         );
         assert!(Lead::Max.model().features.contains(Features::SET_LSE));
         assert!(Lead::Max.model().features.contains(Features::SET_SB));
+        assert!(Lead::Max.model().features.contains(sysreg::Y8_SETS));
         assert_eq!(Lead::named("cortex-a72"), None);
         assert_eq!(Lead::Max.model().name, "vmlab-v8.5");
     }
@@ -515,12 +519,13 @@ mod tests {
 
     #[test]
     fn t3_names_a_word_of_a_feature_outside_the_model() {
-        // SDOT (DotProd) is in the decoder and not in the model.
-        let sdot = 0x0e82_9420;
-        assert!(decode_for(sdot, Features::SET_3D).is_none());
-        assert!(Lead::Max.outside(sdot).unwrap().contains("DotProd"));
-        assert!(Lead::NeoverseN1.outside(sdot).unwrap().contains("DotProd"));
-        assert_eq!(Lead::CortexA53.outside(sdot), None);
+        // EOR3 (SHA3) is in the decoder, in `vmlab-v8.5` since card Y8, and
+        // not in the model of `neoverse-n1`.
+        let eor3 = 0xce02_0c20;
+        assert!(decode_for(eor3, Features::SET_3D).is_none());
+        assert_eq!(Lead::Max.outside(eor3), None);
+        assert!(Lead::NeoverseN1.outside(eor3).unwrap().contains("SHA3"));
+        assert_eq!(Lead::CortexA53.outside(eor3), None);
         // CAS (LSE) is in the model since card Y4.
         let cas = 0x88a0_7c41;
         assert!(decode_for(cas, Features::SET_3D).is_none());

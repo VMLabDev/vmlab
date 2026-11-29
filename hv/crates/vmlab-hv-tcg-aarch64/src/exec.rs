@@ -6161,6 +6161,7 @@ impl<M: Memory> Cpu<M> {
             context,
             pc,
         );
+        builder.set_features(features);
         let mut at = pc;
         let mut count = 0;
         let mut ldp_x = 0;

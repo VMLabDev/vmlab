@@ -8,6 +8,7 @@
 use crate::exception::Exception;
 use crate::fields::Condition;
 use crate::flags;
+use crate::generated::decode::Features;
 use crate::state::{Context, REGISTER_FILE, slot};
 use vmlab_hv_tcg_ir::native::block::{BlockOf, Event, ExitId, ExitScalars};
 use vmlab_hv_tcg_ir::native::regfile::Writeback;
@@ -230,6 +231,9 @@ pub struct Builder {
     /// The lists of the exits of earlier blocks, for the exits of this one
     /// (3e DESIGN.md J11).
     spare: Spare,
+    /// The instruction sets of the CPU model (phase-aarch64-v8x E1): what
+    /// an `MSR FPCR` keeps.
+    features: Features,
 }
 
 /// The lists of the exits of a block that its translator keeps for the
@@ -306,7 +310,20 @@ impl Builder {
             unprivileged: false,
             flags: None,
             spare,
+            features: Features::SET_3D,
         }
+    }
+
+    /// The block is lifted for a CPU model with the sets `features`. The
+    /// model of a CPU never changes, so a block needs no key for it
+    /// (phase-aarch64-v8x E5).
+    pub fn set_features(&mut self, features: Features) {
+        self.features = features;
+    }
+
+    /// The instruction sets of the CPU model.
+    pub fn features(&self) -> Features {
+        self.features
     }
 
     /// Start the instruction at `pc`. The instruction before it is complete.

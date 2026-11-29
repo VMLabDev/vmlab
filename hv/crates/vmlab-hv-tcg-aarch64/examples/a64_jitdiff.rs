@@ -4,7 +4,7 @@
 //! Usage: `a64_jitdiff [ROUNDS] [SEED] [flags|v8x]`. With `flags` it runs
 //! the rounds of the flags (card J5): the integer and branch classes on
 //! registers at the edges. With `v8x` it runs the rounds of the sets of
-//! card Y3 of phase-aarch64-v8x on the model `vmlab-v8.5`. It prints one line of JSON with the seed and the
+//! cards Y3 and Y8 of phase-aarch64-v8x on the model `vmlab-v8.5`. It prints one line of JSON with the seed and the
 //! counts, or the first difference and exit code 1.
 
 use vmlab_hv_tcg_aarch64::oracle::jitdiff;

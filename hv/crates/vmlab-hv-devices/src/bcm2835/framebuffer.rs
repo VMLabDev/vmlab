@@ -48,7 +48,7 @@ const ALPHA_IGNORED: u32 = 2;
 const TILE: (u32, u32) = (16, 16);
 
 /// A mode as the tags set it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Config {
     pub width: u32,
     pub height: u32,
@@ -91,6 +91,18 @@ impl Config {
         u32::try_from(size).unwrap_or(u32::MAX)
     }
 
+    /// Whether a mode is one that the tags can set: in range as `clip`
+    /// leaves it, with a pitch from a row to [`MAX_PITCH`]. A snapshot is
+    /// checked with it (RG7).
+    fn valid(&self) -> bool {
+        let mut clipped = *self;
+        clipped.clip();
+        clipped.pitch = self.pitch;
+        clipped == *self
+            && matches!(self.depth, 8 | 16 | 24 | 32)
+            && (self.natural_pitch()..=MAX_PITCH).contains(&self.pitch)
+    }
+
     /// Bring a mode into range, as the firmware does with what it is given,
     /// and compute its pitch.
     fn clip(&mut self) {
@@ -112,6 +124,15 @@ impl Config {
         }
         self.pitch = self.natural_pitch();
     }
+}
+
+/// The framebuffer in a snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SavedFramebuffer {
+    config: Config,
+    base: Option<u32>,
+    blank: bool,
+    palette: Vec<u32>,
 }
 
 /// The framebuffer of one display.
@@ -181,6 +202,38 @@ impl Framebuffer {
 
     pub fn config(&self) -> Config {
         self.config
+    }
+
+    /// What a snapshot keeps of the framebuffer (RG7, card RC7): the mode,
+    /// the buffer, the blank and the palette. The first size and where the
+    /// VideoCore's memory is are the machine's.
+    pub fn save(&self) -> SavedFramebuffer {
+        SavedFramebuffer {
+            config: self.config,
+            base: self.base,
+            blank: self.blank,
+            palette: self.palette.to_vec(),
+        }
+    }
+
+    /// Put back what [`Framebuffer::save`] kept. The scan-out starts a new
+    /// surface: what it showed last is of another time.
+    pub fn restore(&mut self, saved: SavedFramebuffer) -> Result<(), String> {
+        if !saved.config.valid() {
+            return Err("the framebuffer's mode is outside what the tags set".into());
+        }
+        let palette: [u32; 256] = saved
+            .palette
+            .try_into()
+            .map_err(|_| "the framebuffer's palette has no 256 entries".to_string())?;
+        self.config = saved.config;
+        self.base = saved.base;
+        self.blank = saved.blank;
+        self.palette = palette;
+        self.generation = self.generation.wrapping_add(1);
+        self.cached = None;
+        self.warned = false;
+        Ok(())
     }
 
     /// The bus address of the buffer, while one is allocated.
@@ -459,6 +512,57 @@ mod tests {
 
     fn read(bytes: &[u8], word: usize) -> u32 {
         u32::from_le_bytes(bytes[word * 4..word * 4 + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn a_snapshot_keeps_the_mode_the_buffer_and_the_palette_and_refuses_a_bad_mode() {
+        let mut fb = framebuffer();
+        fb.answer(0x0004_8003, &words(&[640, 480])).unwrap();
+        fb.answer(0x0004_8005, &words(&[8])).unwrap();
+        fb.answer(0x0004_800b, &words(&[3, 2, 0x11, 0x22])).unwrap();
+        fb.answer(0x0004_0001, &words(&[16, 0])).unwrap();
+        let saved = fb.save();
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        let mut other = framebuffer();
+        let generation = other.generation();
+        other
+            .restore(serde_json::from_slice(&bytes).unwrap())
+            .unwrap();
+        assert_eq!(other.config(), fb.config());
+        assert_eq!(other.base(), fb.base());
+        assert_eq!(other.save(), saved);
+        assert_ne!(other.generation(), generation, "a new surface");
+        // A mode the tags cannot set, and a short palette, are refused.
+        for bad in [
+            SavedFramebuffer {
+                config: Config {
+                    pitch: MAX_PITCH + 4,
+                    ..saved.config
+                },
+                ..saved.clone()
+            },
+            SavedFramebuffer {
+                config: Config {
+                    width: MAX_SIZE.0 + 1,
+                    ..saved.config
+                },
+                ..saved.clone()
+            },
+            SavedFramebuffer {
+                config: Config {
+                    depth: 12,
+                    ..saved.config
+                },
+                ..saved.clone()
+            },
+            SavedFramebuffer {
+                palette: vec![0; 3],
+                ..saved.clone()
+            },
+        ] {
+            assert!(other.restore(bad).is_err());
+        }
+        assert_eq!(other.save(), saved, "a refused state changes nothing");
     }
 
     #[test]
