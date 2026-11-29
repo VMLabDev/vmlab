@@ -509,10 +509,10 @@ pub fn ordered(b: &mut Builder, record: Record, rn: u32, rt: u32) -> Lifted {
     };
     let address = b.x_or_sp(rn, 64);
     let context = b.context();
-    if context.naa && !context.strict {
-        // LSE2 with SCTLR_EL1.nAA (N10): inside 16 bytes no fault, but
-        // where the memory asks for the alignment.
-        b.require_within_16(address, bytes, !access.load);
+    if context.lse2 && !context.strict {
+        // LSE2 (N10): the walk first, and with SCTLR_EL1.nAA no fault inside
+        // 16 bytes, but where the memory asks for the alignment.
+        b.require_lse2(address, bytes, !access.load);
         b.require_aligned(address, bytes, bytes, !access.load, false);
     } else {
         // On every memory, not only where the memory asks for it.

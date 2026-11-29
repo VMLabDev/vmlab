@@ -2553,6 +2553,7 @@ impl Compiled {
         let ExceptionClass::Alignment {
             write,
             always,
+            walk_first,
             device,
             ..
         } = leave.class
@@ -2561,6 +2562,10 @@ impl Compiled {
         };
         let address = leave.address.map_or(0, |slot| frame[usize::from(slot)]);
         let kind = if write { Kind::Write } else { Kind::Read };
+        // LSE2 (N10): a fault of the walk for the page comes first.
+        if walk_first && let Err(miss) = side.mmu.page(memory, address, kind) {
+            return Err((exit, Failed::Access(Fault::of(miss, address), write)));
+        }
         if always || side.unaligned_faults(memory, address, kind, device) {
             let fault = Fault::Abort(mmu::Fault::ALIGNMENT, address);
             return Err((exit, Failed::Access(fault, write)));
@@ -4024,6 +4029,7 @@ fn context_key(context: Context) -> u64 {
         | u64::from(context.strict) << 24
         | u64::from(context.uao) << 25
         | u64::from(context.naa) << 26
+        | u64::from(context.lse2) << 27
 }
 
 /// How a run of compiled code ended, for the link that the next block
@@ -6807,7 +6813,20 @@ fn operation<M: Memory>(
             Some(if el0 && sctlr & sctlr::UCI == 0 {
                 Err(trapped)
             } else {
-                Ok(())
+                // Unlike the cleans to the point of coherency, these
+                // translate their address and fault as a cache maintenance
+                // of a read, as on QEMU's `neoverse-n1` (the lockstep of
+                // card Y6).
+                match side.mmu.translate(memory, value, Kind::Read, el0) {
+                    Ok(_) => Ok(()),
+                    Err(Miss::Fault(fault)) => Err(Exception::DataAbort {
+                        status: fault.status(),
+                        write: true,
+                        cache: true,
+                        address: value,
+                    }),
+                    Err(Miss::Host(message)) => return Err(Stop::Host(message)),
+                }
             })
         }
         // CFP, DVP and CPP RCTX on a CPU with SPECRES (N14): this CPU

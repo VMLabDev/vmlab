@@ -144,6 +144,9 @@ pub struct Context {
     pub strict: bool,
     /// PSTATE.UAO at EL1 (N6): `LDTR` and `STTR` are accesses of EL1.
     pub uao: bool,
+    /// The CPU has LSE2 (N10): the alignment fault of an ordered load or
+    /// store comes after the faults of the walk.
+    pub lse2: bool,
     /// SCTLR_EL1.nAA on a CPU with LSE2 (N10): an ordered load or store
     /// that is not aligned to its size faults only where it leaves its 16
     /// bytes, or where the memory asks for the alignment.
@@ -220,6 +223,7 @@ impl State {
                 tbi: 0,
                 strict: true,
                 uao: false,
+                lse2: false,
                 naa: false,
             },
             daif: 0xf,
@@ -243,8 +247,9 @@ impl State {
         self.context.tbi = crate::mmu::tbi_of_instructions(self.system.regs[reg::TCR_EL1]);
         self.context.strict = strict_alignment(self.system.regs[reg::SCTLR_EL1]);
         self.context.uao = self.uao && self.context.el != 0;
-        self.context.naa = self.system.regs[reg::SCTLR_EL1] & crate::sysreg::sctlr::NAA != 0
-            && self.system.model.extensions.contains(Extensions::LSE2);
+        self.context.lse2 = self.system.model.extensions.contains(Extensions::LSE2);
+        self.context.naa =
+            self.context.lse2 && self.system.regs[reg::SCTLR_EL1] & crate::sysreg::sctlr::NAA != 0;
     }
 
     /// `address` as a PC: with TCR.TBI of its half set, the top byte is the
@@ -462,6 +467,7 @@ mod tests {
             tbi: 0,
             strict: true,
             uao: false,
+            lse2: false,
             naa: false,
         };
         assert_eq!(context(0).sp_slot(), slot::SP_EL0);
