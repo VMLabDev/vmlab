@@ -253,7 +253,11 @@ fn later_state(encoding: u32) -> Option<String> {
     }
     let row = sysreg::find((encoding >> 5) as u16)?;
     let info = &sysreg::ROWS[row];
-    let verb = if encoding & (1 << 21) != 0 { "MRS" } else { "MSR" };
+    let verb = if encoding & (1 << 21) != 0 {
+        "MRS"
+    } else {
+        "MSR"
+    };
     info.requires.map(|_| format!("{verb} {}", info.name))
 }
 
