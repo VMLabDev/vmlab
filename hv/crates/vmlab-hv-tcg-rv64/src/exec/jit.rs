@@ -43,6 +43,7 @@
 //! Sources read: none beyond the design and the documentation of
 //! `vmlab-hv-tcg-jit`. No code of another JIT was read.
 
+use super::check::{self, CHECK_RUNS, Event, Logged};
 use super::{
     BLOCK_LIMIT, Cpu, LoweredNext, Outcome, Translated, access, access_bytes, is_load, mmu,
 };
@@ -129,6 +130,8 @@ pub struct JitCounts {
     pub kicks: u64,
     /// New code marks: every link and the jump cache dropped.
     pub epochs: u64,
+    /// Runs that the replay check compared with the interpreter (O2).
+    pub checked: u64,
 }
 
 /// The fast TLB entries of a level are valid for the data accesses of one
@@ -174,6 +177,8 @@ pub(super) struct Compiled {
     /// The instructions that its head takes from the budget: those of its
     /// last exit.
     instructions: u32,
+    /// Its runs that the replay check compared (O2).
+    checks: u32,
 }
 
 impl Forms {
@@ -286,6 +291,7 @@ fn compile(jit: &mut jit::Jit, owner: &Translated, pc: u64, key: u32) -> Option<
         ops,
         entry: None,
         instructions: last.completed,
+        checks: 0,
     });
     let inputs: Vec<(Place, u32)> = owner
         .inputs
@@ -453,6 +459,8 @@ struct Env<M> {
     watched: bool,
     mark: u64,
     pending_lines: u64,
+    /// The log of the memory calls of a checked run (O2).
+    log: Option<Vec<Event>>,
     /// The exception of the access that left the block.
     failed: Option<crate::trap::Trap>,
     served: u64,
@@ -588,14 +596,27 @@ unsafe extern "sysv64" fn thunk<M: Memory>(env: *mut c_void, index: u64, tag: *m
             let address = frame[usize::from(op.a)];
             // SAFETY: as in `Env::look`.
             let done = unsafe {
-                access(
-                    &op,
-                    frame,
-                    &mut *env.memory,
-                    &mut *env.mmu,
-                    &mut *env.reservation,
-                    &*env.state,
-                )
+                match &mut env.log {
+                    Some(log) => access(
+                        &op,
+                        frame,
+                        &mut Logged {
+                            memory: &mut *env.memory,
+                            log,
+                        },
+                        &mut *env.mmu,
+                        &mut *env.reservation,
+                        &*env.state,
+                    ),
+                    None => access(
+                        &op,
+                        frame,
+                        &mut *env.memory,
+                        &mut *env.mmu,
+                        &mut *env.reservation,
+                        &*env.state,
+                    ),
+                }
             };
             match done {
                 Ok(()) => {
@@ -682,11 +703,18 @@ impl<M: Memory> Cpu<M> {
             return;
         };
         let mapping = self.memory.host_mapping();
-        if mapping != forms.mapping {
+        // Under the replay check every access goes through the thunk, which
+        // logs it.
+        let kind = if self.jit_check {
+            jit::Memory::Thunk
+        } else {
+            memory_kind(&self.memory)
+        };
+        if mapping != forms.mapping || kind != forms.jit.memory() {
             forms.mapping = mapping;
             forms.fast.flush();
             forms.fast_keys = [None; 2];
-            forms.jit.set_memory(memory_kind(&self.memory));
+            forms.jit.set_memory(kind);
         }
         let mark = code_mark(&self.memory, forms.watched);
         if mark != forms.mark {
@@ -760,6 +788,7 @@ impl<M: Memory> Cpu<M> {
                         ops: Vec::new(),
                         entry: None,
                         instructions: 0,
+                        checks: 0,
                     })
                 },
             ));
@@ -784,7 +813,17 @@ impl<M: Memory> Cpu<M> {
         let privilege = mmu::data_privilege(state);
         let level = usize::from(privilege != Privilege::User);
         let inline = forms.jit.memory() == jit::Memory::Inline;
-        let run_budget = budget.min(CHUNK);
+        // A checked run runs its block alone, from a copy of what the
+        // interpreter starts from (O2).
+        // SAFETY: as above.
+        let checked = self.jit_check && unsafe { (*compiled).checks } < CHECK_RUNS;
+        let before = checked.then(|| (self.state.clone(), self.mmu.clone(), self.reservation));
+        let run_budget = if checked {
+            // SAFETY: as above.
+            u64::from(unsafe { (*compiled).instructions })
+        } else {
+            budget.min(CHUNK)
+        };
         let mut env = Env::<M> {
             memory: &mut self.memory,
             mmu: &mut self.mmu,
@@ -802,6 +841,7 @@ impl<M: Memory> Cpu<M> {
             watched: forms.watched,
             mark: forms.mark,
             pending_lines: self.lines.pending(),
+            log: checked.then(Vec::new),
             failed: None,
             served: 0,
             misses: 0,
@@ -854,6 +894,7 @@ impl<M: Memory> Cpu<M> {
         forms.counts.inline += accesses.saturating_sub(env.misses);
         forms.counts.kicks += env.kicks;
         let failed = env.failed.take();
+        let log = env.log.take();
         for slot in 1..SLOTS {
             self.state.set_slot(slot, forms.slots[slot] as u64);
         }
@@ -883,20 +924,28 @@ impl<M: Memory> Cpu<M> {
                         .set_slot(usize::from(*register), place.read(&last.frame) as u64);
                 }
                 let completed = taken - (last.instructions - exit.completed);
+                self.state.pc = match &exit.next {
+                    LoweredNext::Pc(place) => place.read(&last.frame) as u64,
+                    LoweredNext::Stop { pc, .. } => *pc,
+                };
+                if let Some(before) = before {
+                    self.check(compiled, before, log, (code - LEAVE) as usize, failed);
+                }
                 self.retire(u64::from(completed));
                 return Some(match &exit.next {
-                    LoweredNext::Pc(place) => {
-                        self.state.pc = place.read(&last.frame) as u64;
-                        Outcome::Steps(completed)
-                    }
+                    LoweredNext::Pc(_) => Outcome::Steps(completed),
                     LoweredNext::Stop { pc, stop } => {
-                        self.state.pc = *pc;
                         self.pending = failed;
                         self.stop(*pc, *stop, completed, budget)
                     }
                 });
             }
             other => panic!("compiled code left with {other:#x} at {:#x}", self.state.pc),
+        }
+        if let Some(before) = before {
+            // SAFETY: as above.
+            let exit = unsafe { (*(*compiled).owner).last };
+            self.check(compiled, before, log, exit, None);
         }
         self.retire(u64::from(taken));
         if code == jit::DONE
@@ -905,5 +954,40 @@ impl<M: Memory> Cpu<M> {
             return Some(self.stop(*pc, *stop, taken, budget));
         }
         Some(Outcome::Steps(taken))
+    }
+}
+
+impl<M: Memory> Cpu<M> {
+    /// Compare the checked run of `compiled`, which left through `exit`
+    /// with the exception `failed`, with the interpreter (O2). The state of
+    /// the hart is the one after the exit.
+    fn check(
+        &mut self,
+        compiled: *mut Compiled,
+        before: (State, mmu::Mmu, Option<super::Reservation>),
+        log: Option<Vec<Event>>,
+        exit: usize,
+        failed: Option<crate::trap::Trap>,
+    ) {
+        // SAFETY: the block lives in the store.
+        let compiled = unsafe { &mut *compiled };
+        compiled.checks += 1;
+        if let Some(forms) = self.forms.as_mut() {
+            forms.counts.checked += 1;
+        }
+        let (state, mmu, reservation) = before;
+        let pc = state.pc;
+        // SAFETY: as above.
+        let owner = unsafe { &*compiled.owner };
+        let ran = check::Ran {
+            state: &self.state,
+            exit,
+            failed,
+        };
+        if let Err(differences) =
+            check::replay(owner, state, mmu, reservation, &log.unwrap_or_default(), &ran)
+        {
+            panic!("the replay check of the compiled block at {pc:#x} differs:\n{differences}");
+        }
     }
 }

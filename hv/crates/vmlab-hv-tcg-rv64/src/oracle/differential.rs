@@ -93,6 +93,19 @@ pub fn differential(
     count: usize,
     steps: u64,
 ) -> Result<Differential, String> {
+    differential_with(group, seed, count, steps, false)
+}
+
+/// `differential` with the replay check of the JIT side on or off (O2): on,
+/// the first runs of each compiled block are also replayed on the
+/// interpreter, and a difference panics.
+pub fn differential_with(
+    group: Group,
+    seed: u64,
+    count: usize,
+    steps: u64,
+    check: bool,
+) -> Result<Differential, String> {
     let stream = stream::stream(group, seed, count);
     let state = from_lockstep(&stream.initial).map_err(|e| e.0)?;
     let context = |run: u64, why: String| {
@@ -105,6 +118,7 @@ pub fn differential(
             let mut cpu = Cpu::new(OracleMemory::new(stream.memory.clone()));
             cpu.state = state.clone();
             cpu.set_jit(jit);
+            cpu.set_jit_check(jit && check);
             cpu
         };
         let (mut jit, mut interpreter) = (make(true), make(false));
@@ -143,6 +157,7 @@ pub fn differential(
         ));
         cpu.state = state.clone();
         cpu.set_jit(jit);
+        cpu.set_jit_check(jit && check);
         cpu
     };
     let (mut jit, mut interpreter) = (make(true), make(false));

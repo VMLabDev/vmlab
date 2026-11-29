@@ -39,6 +39,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 use vmlab_hv_tcg::{CodeStamp, Memory};
 
+mod check;
 mod jit;
 pub use jit::JitCounts;
 use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Place};
@@ -248,6 +249,8 @@ pub struct Cpu<M> {
     pub unknown: std::collections::BTreeSet<Unknown>,
     /// The JIT forms are on (G8, `set_jit`).
     jit_on: bool,
+    /// The replay check of the compiled blocks is on (O2, `set_jit_check`).
+    jit_check: bool,
     /// The JIT of the hart, made at its first compile.
     forms: Option<Box<jit::Forms>>,
     /// Why the JIT could not start, when it could not: the blocks then run
@@ -274,6 +277,7 @@ impl<M: Memory> Cpu<M> {
             fetched: None,
             unknown: std::collections::BTreeSet::new(),
             jit_on: jit::on_from_environment(),
+            jit_check: check::on_from_environment(),
             forms: None,
             jit_error: None,
             clock: 0,
@@ -294,6 +298,15 @@ impl<M: Memory> Cpu<M> {
     /// the interpreter of the block form.
     pub fn set_jit(&mut self, on: bool) {
         self.jit_on = on;
+    }
+
+    /// Turn the replay check of the compiled blocks on or off (O2): the
+    /// first runs of every compiled block are replayed on the interpreter
+    /// and compared, every access of them through the thunk. On when
+    /// `VMLAB_HV_JIT_CHECK` is `1`. A difference panics: it is a defect of
+    /// the JIT forms.
+    pub fn set_jit_check(&mut self, on: bool) {
+        self.jit_check = on;
     }
 
     /// Whether the JIT forms are on.
@@ -473,53 +486,15 @@ impl<M: Memory> Cpu<M> {
             }
         }
         let mut frame = std::mem::take(&mut self.frame);
-        frame.clear();
-        frame.extend_from_slice(&block_ref.frame);
-        for (place, register) in &block_ref.inputs {
-            place.write(
-                &mut frame,
-                u128::from(self.state.slot(usize::from(*register))),
-            );
-        }
-        let mut exit = block_ref.last;
-        for op in &block_ref.ops {
-            if (op.code as u8) < FIRST_EFFECT {
-                // SAFETY: `translate` checked every word and generic index
-                // that the operation names against this frame.
-                let done = unsafe { block::step_unchecked(op, &mut frame, &block_ref.generics) };
-                assert!(
-                    done,
-                    "an operation of the block outside its domain at {pc:#x}"
-                );
-                continue;
-            }
-            match op.code {
-                Code::Guard => {
-                    if (frame[usize::from(op.a)] != 0) != (op.aux == 1) {
-                        exit = op.imm as usize;
-                        break;
-                    }
-                    continue;
-                }
-                Code::Call => {
-                    block_ref.calls[op.imm as usize].run(&mut frame);
-                    continue;
-                }
-                _ => {}
-            }
-            if let Err(trap) = access(
-                op,
-                &mut frame,
-                &mut self.memory,
-                &mut self.mmu,
-                &mut self.reservation,
-                &self.state,
-            ) {
-                self.pending = Some(trap);
-                exit = op.imm as usize;
-                break;
-            }
-        }
+        let exit = interpret(
+            block_ref,
+            &mut frame,
+            &self.state,
+            &mut self.memory,
+            &mut self.mmu,
+            &mut self.reservation,
+            &mut self.pending,
+        );
         let exit = &block_ref.exits[exit];
         for (register, place) in &exit.writes {
             self.state
@@ -897,6 +872,56 @@ impl<M: Memory> Cpu<M> {
         }
         Ok(translated)
     }
+}
+
+/// Run the operations of `block` on `frame` from the registers of `state`,
+/// as the interpreter of the block form: the index of the exit that it
+/// leaves through, with the exception of a refused access in `pending`.
+fn interpret<M: Memory>(
+    block: &Translated,
+    frame: &mut Vec<u64>,
+    state: &State,
+    memory: &mut M,
+    mmu: &mut Mmu,
+    reservation: &mut Option<Reservation>,
+    pending: &mut Option<Trap>,
+) -> usize {
+    frame.clear();
+    frame.extend_from_slice(&block.frame);
+    for (place, register) in &block.inputs {
+        place.write(frame, u128::from(state.slot(usize::from(*register))));
+    }
+    for op in &block.ops {
+        if (op.code as u8) < FIRST_EFFECT {
+            // SAFETY: `translate` checked every word and generic index that
+            // the operation names against this frame.
+            let done = unsafe { block::step_unchecked(op, frame, &block.generics) };
+            assert!(
+                done,
+                "an operation of the block outside its domain at {:#x}",
+                state.pc
+            );
+            continue;
+        }
+        match op.code {
+            Code::Guard => {
+                if (frame[usize::from(op.a)] != 0) != (op.aux == 1) {
+                    return op.imm as usize;
+                }
+                continue;
+            }
+            Code::Call => {
+                block.calls[op.imm as usize].run(frame);
+                continue;
+            }
+            _ => {}
+        }
+        if let Err(trap) = access(op, frame, memory, mmu, reservation, state) {
+            *pending = Some(trap);
+            return op.imm as usize;
+        }
+    }
+    block.last
 }
 
 /// The bytes of a load or a store of a block.

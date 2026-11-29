@@ -9,7 +9,7 @@
 //! harts with the JIT on is in `tests/atomics.rs`.
 use vmlab_hv_tcg::{FlatMemory, Memory};
 use vmlab_hv_tcg_rv64::decode::Mnemonic::*;
-use vmlab_hv_tcg_rv64::oracle::differential::{Differential, differential};
+use vmlab_hv_tcg_rv64::oracle::differential::{Differential, differential, differential_with};
 use vmlab_hv_tcg_rv64::oracle::stream::{Group, encode};
 use vmlab_hv_tcg_rv64::{Cpu, Exception, Exit, Privilege, Trap};
 
@@ -168,4 +168,36 @@ fn a_loop_runs_chained_and_stops_at_its_budget() {
     let mut bytes = [0u8; 8];
     compiled.memory.read(BASE + 0x2000, &mut bytes).unwrap();
     assert_eq!(u64::from_le_bytes(bytes), 1000);
+}
+
+#[test]
+fn the_replay_check_holds_on_every_group_and_on_the_programs_above() {
+    for (group, count) in [
+        (Group::Integer, 120),
+        (Group::Memory, 80),
+        (Group::Fp, 120),
+        (Group::Privileged, 60),
+    ] {
+        for seed in 0..20 {
+            differential_with(group, 0xc8_1000 + seed, count, count as u64 * 6, true)
+                .unwrap_or_else(|error| panic!("{error}"));
+        }
+    }
+    // A loop and a store into code, every block replayed twice.
+    let words = [
+        insn(Addi, 10, 10, 0, 1),
+        insn(Sd, 0, 5, 10, 0),
+        insn(Blt, 0, 10, 11, -8),
+        ECALL,
+    ];
+    let mut cpu = hart(&words, true);
+    cpu.set_jit_check(true);
+    cpu.state.x[5] = BASE + 0x2000;
+    cpu.state.x[11] = 100;
+    assert_eq!(
+        cpu.run(10_000),
+        Exit::Trap(Trap::new(Exception::MachineCall, 0))
+    );
+    assert_eq!(cpu.state.x[10], 100);
+    assert!(cpu.jit_counts().checked >= 2, "{:?}", cpu.jit_counts());
 }
