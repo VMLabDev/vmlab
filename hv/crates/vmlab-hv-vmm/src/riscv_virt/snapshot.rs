@@ -299,7 +299,8 @@ impl RiscvVirt {
         restore_device(&mut *self.fw_cfg.lock(), sections)?;
         restore_device(&mut *self.flash.lock(), sections)?;
         for (vcpu, state) in self.vcpus.iter().zip(states) {
-            vcpu.lock().set_state(&VcpuState::Riscv64(Box::new(state)))?;
+            vcpu.lock()
+                .set_state(&VcpuState::Riscv64(Box::new(state)))?;
         }
         Ok(())
     }

@@ -664,7 +664,10 @@ fn a_snapshot_brings_the_machine_back(jit: bool) {
     );
     // The CLINT holds the timer line of the hart high.
     assert_ne!(hart_at_save.csr.mip & vmlab_hv_tcg_rv64::csr::MTI, 0);
-    let keys: Vec<&str> = devices_at_save.iter().map(|(key, _)| key.as_str()).collect();
+    let keys: Vec<&str> = devices_at_save
+        .iter()
+        .map(|(key, _)| key.as_str())
+        .collect();
     assert_eq!(
         keys,
         [
@@ -684,7 +687,11 @@ fn a_snapshot_brings_the_machine_back(jit: bool) {
     handle.resume().unwrap();
     counted_past(&handle, at_save + 100_000);
     handle.pause().unwrap();
-    assert_ne!(device_states(&handle)[0], devices_at_save[0], "the clock ran");
+    assert_ne!(
+        device_states(&handle)[0],
+        devices_at_save[0],
+        "the clock ran"
+    );
     crate::snapshot::load(&handle, "counted").unwrap();
     // The save was of a paused machine.
     assert_eq!(handle.status(), RunState::Paused);
@@ -696,13 +703,20 @@ fn a_snapshot_brings_the_machine_back(jit: bool) {
     assert_eq!(device_states(&handle), devices_at_save);
     assert_eq!(harts[0].lock().cpu().mmu.len(), (0, 0));
     let compiled_at_load = harts[0].lock().cpu().jit_counts().runs;
-    assert_eq!(compiled_at_load > 0, jit, "{compiled_at_load} runs of compiled code");
+    assert_eq!(
+        compiled_at_load > 0,
+        jit,
+        "{compiled_at_load} runs of compiled code"
+    );
 
     // The hart runs on from the save, on compiled code again with the JIT.
     handle.resume().unwrap();
     counted_past(&handle, at_save + 1000);
     handle.pause().unwrap();
-    assert_eq!(harts[0].lock().cpu().jit_counts().runs > compiled_at_load, jit);
+    assert_eq!(
+        harts[0].lock().cpu().jit_counts().runs > compiled_at_load,
+        jit
+    );
     handle.resume().unwrap();
     handle.quit();
     vm.wait();

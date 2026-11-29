@@ -106,7 +106,11 @@ pub(super) fn set(state: &mut State, values: &BTreeMap<String, u64>) -> Result<(
                 0 => Privilege::User,
                 1 => Privilege::Supervisor,
                 3 => Privilege::Machine,
-                _ => return Err(invalid(format!("privilege {value} names no mode: 0, 1 or 3"))),
+                _ => {
+                    return Err(invalid(format!(
+                        "privilege {value} names no mode: 0, 1 or 3"
+                    )));
+                }
             };
         } else {
             let (number, _) = csrs()
