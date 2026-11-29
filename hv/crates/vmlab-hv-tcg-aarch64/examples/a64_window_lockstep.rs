@@ -520,10 +520,12 @@ fn run_window(
                     .map(|access| (access.address, access.value, usize::from(access.bytes))),
             );
             let agree = mine.keys().all(|address| theirs.contains_key(address))
-                && theirs.iter().all(|(address, byte)| match mine.get(address) {
-                    Some(ours) => ours == byte,
-                    None => read.get(address) == Some(byte),
-                });
+                && theirs
+                    .iter()
+                    .all(|(address, byte)| match mine.get(address) {
+                        Some(ours) => ours == byte,
+                        None => read.get(address) == Some(byte),
+                    });
             if !agree {
                 println!(
                     "window {number}: memory writes of {} ({:08x}) at {:#x} differ: ours {mine:x?}, the leader {theirs:x?}",
