@@ -503,6 +503,15 @@ impl Run {
         format!("== serial (tail) ==\n{tail}\n== vmlab-hv (tail) ==\n{hv_tail}")
     }
 
+    /// How many times the firmware stage has run: once at power-on and
+    /// once at each reset.
+    fn stage_runs(&self) -> usize {
+        std::fs::read_to_string(&self.hv_log)
+            .unwrap_or_default()
+            .matches("raspi firmware stage: device tree:")
+            .count()
+    }
+
     fn ended(&mut self) -> bool {
         self.child.0.try_wait().unwrap().is_some()
     }
@@ -789,6 +798,18 @@ fn acceptance(image: &Image, board: &Board) {
         );
     } else {
         let (width, height, pixels) = frame(&display);
+        if let Some(out) = std::env::var_os("VMLAB_HV_TEST_RASPI_RO4_OUT") {
+            let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
+            for px in pixels.chunks(4) {
+                ppm.extend_from_slice(&[px[2], px[1], px[0]]);
+            }
+            let name = format!(
+                "{}-{}.ppm",
+                path.file_stem().unwrap().to_string_lossy(),
+                board.name
+            );
+            std::fs::write(PathBuf::from(out).join(name), ppm).unwrap();
+        }
         eprintln!(
             "RO7 3 {tag}: no keys on this one (see Board::keys); the framebuffer, {width}x{height}, reads:\n{}",
             recognize(width, height, &pixels).unwrap_or_else(|| "(no tesseract)".into())
@@ -840,12 +861,20 @@ fn acceptance(image: &Image, board: &Board) {
     ok(&mut agent, "rm -f /var/tmp/ro7.src /var/tmp/ro7.dst /var/tmp/ro7.done");
     eprintln!("RO7 8 {tag}: the copy ended with the right sum after the save and after the load");
 
-    // RO7 7: reboot, then power off.
+    // RO7 7: reboot, then power off. The reset runs the firmware stage
+    // again (RF9); the kernel's first line is not on the serial console of
+    // an image whose command line says `quiet`.
     let before = run.serial().len().max(login);
+    let stages = run.stage_runs();
     agent.shutdown("reboot", NO_LIMIT).expect("the agent reboots");
     drop(agent);
-    let again = run.wait(before, BOOTING);
-    run.wait(again, LOGIN);
+    while run.stage_runs() == stages {
+        if run.ended() {
+            panic!("the machine ended instead of rebooting\n{}", run.diagnostics());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    run.wait(before, LOGIN);
     let mut agent = run.agent();
     let model = ok(&mut agent, "tr -d '\\0' < /proc/device-tree/model");
     assert!(model.starts_with(board.model), "{model}");
