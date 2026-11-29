@@ -538,9 +538,7 @@ fn a_write_that_ends_no_code_keeps_the_links_of_compiled_code() {
         return;
     }
     let generation = cpu.memory.generation();
-    memory
-        .write_slice(&[7; 64], GuestAddress(DATA))
-        .unwrap();
+    memory.write_slice(&[7; 64], GuestAddress(DATA)).unwrap();
     other.write(0x1000, &[1]).unwrap();
     assert!(cpu.memory.generation() > generation);
     call(&mut cpu);
