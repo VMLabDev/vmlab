@@ -85,6 +85,9 @@ const BUS_WIDTH: usize = 8;
 struct Stamps {
     /// The generation of the whole memory: the count of its stamped writes.
     generation: Arc<AtomicU64>,
+    /// The count of the writes, of any CPU or device, that made a watch
+    /// word even (`Memory::code_ends`, card #1284).
+    ends: Arc<AtomicU64>,
     /// For each page, the generation of its last stamped write.
     pages: Vec<AtomicU64>,
     /// For each page, its watch word: odd while a CPU holds code that it
@@ -114,6 +117,9 @@ impl Stamps {
                     .compare_exchange(now, now.wrapping_add(1), Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok();
             }
+        }
+        if ended {
+            self.ends.fetch_add(1, Ordering::SeqCst);
         }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         for page in &self.pages[pages] {
@@ -408,6 +414,8 @@ struct Shared {
     memory: GuestMemory,
     regions: Vec<Region>,
     generation: Arc<AtomicU64>,
+    /// `Stamps::ends`, which every region shares.
+    ends: Arc<AtomicU64>,
     identity: u64,
     host: Arc<dyn VcpuHost>,
     transaction: Arc<ReentrantMutex<()>>,
@@ -647,11 +655,13 @@ impl GuestBus {
         roms: &[(u64, u64)],
     ) -> std::result::Result<Self, String> {
         let generation = Arc::new(AtomicU64::new(0));
+        let ends = Arc::new(AtomicU64::new(0));
         let mut regions = Vec::new();
         for region in memory.iter() {
             let pages = region.len().div_ceil(PAGE);
             let stamps = Arc::new(Stamps {
                 generation: generation.clone(),
+                ends: ends.clone(),
                 pages: (0..pages).map(|_| AtomicU64::new(0)).collect(),
                 watch: (0..pages).map(|_| AtomicU32::new(0)).collect(),
             });
@@ -686,6 +696,7 @@ impl GuestBus {
                 memory,
                 regions,
                 generation,
+                ends,
                 identity: vmlab_hv_tcg::next_identity(),
                 host,
                 transaction: Arc::new(ReentrantMutex::new(())),
@@ -893,6 +904,15 @@ impl Memory for GuestBus {
 
     fn own_generation(&self) -> Option<u64> {
         self.shared.direct.then_some(self.own)
+    }
+
+    /// Only with the watch words in use: a block whose stamp holds has an
+    /// odd word, so the first write that changes its bytes makes the word
+    /// even and is counted here, also when a device makes it.
+    fn code_ends(&self) -> Option<u64> {
+        self.shared
+            .direct
+            .then(|| self.shared.ends.load(Ordering::SeqCst))
     }
 
     fn compare_and_store(&mut self, address: u64, expected: &[u8], new: &[u8]) -> Result<bool> {

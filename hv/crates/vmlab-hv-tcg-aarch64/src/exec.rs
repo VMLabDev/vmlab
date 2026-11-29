@@ -2794,6 +2794,8 @@ struct Terminal {
     /// would start no new epoch.
     generation: u64,
     own_generation: u64,
+    /// `Memory::code_ends` at that settle (card #1284).
+    code_ends: u64,
     /// The system counter, and the interrupt lines: those of a machine,
     /// else the levels that the owner set before the run.
     clock: Clock,
@@ -2872,6 +2874,50 @@ fn terminal_kind(trap: &Trap) -> usize {
 /// # Safety
 /// As for `serve_jump`, and `terminal` holds pointers into the CPU that
 /// nothing else touches while the code runs.
+/// What `Cpu::settle` reads of the memory, each once: the write
+/// generation, `Memory::own_generation` and `Memory::code_ends`.
+#[derive(Clone, Copy)]
+struct Marks {
+    generation: u64,
+    own_generation: Option<u64>,
+    code_ends: Option<u64>,
+}
+
+impl Marks {
+    #[inline]
+    fn of<M: Memory>(memory: &M) -> Self {
+        Self {
+            code_ends: memory.code_ends(),
+            own_generation: memory.own_generation(),
+            generation: memory.generation(),
+        }
+    }
+
+    /// Whether the memory moved since the marks of the last `Cpu::settle`
+    /// (`generation`, `own_generation`, `code_ends`) in a way that starts a
+    /// new epoch, beside a store of this CPU into its code
+    /// (`Side::code_written`). A memory whose CPUs keep their code under
+    /// watch words counts the writes that ended translated code
+    /// (`Memory::code_ends`): only such a write can change the bytes of a
+    /// block whose stamp holds. A write of a device or of another CPU into a
+    /// page without code, and a write to a device, move the generation and
+    /// leave every block as it was (card #1284). Any other memory: the
+    /// generation moved by more than the writes of this CPU.
+    #[inline]
+    fn moved(&self, generation: u64, own_generation: u64, code_ends: u64, own_writes: u64) -> bool {
+        if let Some(ends) = self.code_ends {
+            return ends != code_ends;
+        }
+        // A memory that counts the moves of its own writes knows them better
+        // than the CPU: a store into a page without code moves nothing.
+        let own = match self.own_generation {
+            Some(count) => count.wrapping_sub(own_generation),
+            None => own_writes,
+        };
+        self.generation != generation.wrapping_add(own)
+    }
+}
+
 unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void) -> u64 {
     let Some(lookup) = env.lookup else {
         return 0;
@@ -2887,11 +2933,14 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
     // What `Cpu::settle` would find now: a new epoch, which the loop
     // starts. Every kind is held to it, so that a fault of an operation
     // can be taken here too.
-    let own = match env.memory.own_generation() {
-        Some(count) => count.wrapping_sub(terminal.own_generation),
-        None => env.side.own_writes,
-    };
-    if env.side.code_written || env.memory.generation() != terminal.generation.wrapping_add(own) {
+    if env.side.code_written
+        || Marks::of(&*env.memory).moved(
+            terminal.generation,
+            terminal.own_generation,
+            terminal.code_ends,
+            env.side.own_writes,
+        )
+    {
         env.epoch_left += 1;
         return 0;
     }
@@ -5136,6 +5185,8 @@ pub struct Cpu<M> {
     generation: u64,
     /// `Memory::own_generation` at that check.
     own_generation: u64,
+    /// `Memory::code_ends` at that check (card #1284).
+    code_ends: u64,
     /// A block whose epoch is this one is known to hold the code that the
     /// memory holds.
     epoch: u64,
@@ -5231,6 +5282,7 @@ impl<M: Memory> Cpu<M> {
     pub fn new(memory: M, state: State) -> Self {
         let generation = memory.generation();
         let own_generation = memory.own_generation().unwrap_or(0);
+        let code_ends = memory.code_ends().unwrap_or(0);
         let side = Side::new(&state);
         let mut cpu = Self {
             state,
@@ -5257,6 +5309,7 @@ impl<M: Memory> Cpu<M> {
             singles: Cache::new(),
             generation,
             own_generation,
+            code_ends,
             epoch: 1,
             side,
             jit: None,
@@ -5530,6 +5583,7 @@ impl<M: Memory> Cpu<M> {
         self.singles = Cache::new();
         self.generation = self.memory.generation();
         self.own_generation = self.memory.own_generation().unwrap_or(0);
+        self.code_ends = self.memory.code_ends().unwrap_or(0);
         self.epoch += 1;
         self.taken = None;
     }
@@ -5935,8 +5989,11 @@ impl<M: Memory> Cpu<M> {
         compiled.stamp = stamp.filter(|_| held);
         // Its epoch ends after this run: with chaining it would not end
         // before the next check of the memory, which can be a whole run
-        // away, and the bytes that it holds may be the old ones.
-        if !held {
+        // away, and the bytes that it holds may be the old ones. So does
+        // that of a block without a stamp in a memory that counts only the
+        // writes into watched code (`Memory::code_ends`): no write that
+        // changes its bytes would start a new epoch (card #1284).
+        if !held || (compiled.stamp.is_none() && self.memory.code_ends().is_some()) {
             self.side.code_written = true;
         }
         compiled.epoch = self.epoch;
@@ -5974,25 +6031,23 @@ impl<M: Memory> Cpu<M> {
     /// Account for the writes to the memory since the last check. The
     /// stores of this CPU moved the write generation of the memory by their
     /// count. When one of them went into a page of translated code, or the
-    /// generation moved by more than that count, a new epoch starts: a block
-    /// of an older epoch is used again only when the code stamp of the
-    /// memory for its bytes still holds. A memory whose generation does not
-    /// count writes one by one starts an epoch here every time, which is
-    /// slow and correct.
+    /// memory moved by another write that can have changed code
+    /// (`memory_moved`), a new epoch starts: a block of an older epoch is
+    /// used again only when the code stamp of the memory for its bytes
+    /// still holds. A memory whose generation does not count writes one by
+    /// one starts an epoch here every time, which is slow and correct.
     fn settle(&mut self) {
-        // A memory that counts the moves of its own writes knows them better
-        // than the CPU: a store into a page without code moves nothing.
-        let own = match self.memory.own_generation() {
-            Some(count) => {
-                let moved = count.wrapping_sub(self.own_generation);
-                self.own_generation = count;
-                moved
-            }
-            None => self.side.own_writes,
-        };
-        let expected = self.generation.wrapping_add(own);
-        let generation = self.memory.generation();
-        if self.side.code_written || generation != expected {
+        let marks = Marks::of(&self.memory);
+        let moved = marks.moved(
+            self.generation,
+            self.own_generation,
+            self.code_ends,
+            self.side.own_writes,
+        );
+        self.own_generation = marks.own_generation.unwrap_or(0);
+        self.code_ends = marks.code_ends.unwrap_or(0);
+        let generation = marks.generation;
+        if self.side.code_written || moved {
             if self.side.code_written {
                 self.jit_counts.epochs_written += 1;
             } else {
@@ -6190,6 +6245,7 @@ impl<M: Memory> Cpu<M> {
         Terminal {
             generation: self.generation,
             own_generation: self.own_generation,
+            code_ends: self.code_ends,
             clock: self.clock,
             lines: self
                 .lines

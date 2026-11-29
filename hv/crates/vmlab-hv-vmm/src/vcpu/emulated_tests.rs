@@ -435,6 +435,8 @@ fn a_store_moves_the_stamps_only_where_a_cpu_holds_code() {
     assert_eq!(bus.generation(), start + 1);
     assert_eq!(bus.own_generation(), Some(1));
     assert_eq!(bus.code_stamp(RAM, 8), Some(code));
+    // Neither ended code (card #1284).
+    assert_eq!(bus.code_ends(), Some(0));
 
     // A translator watches the first page: a store there moves its stamp,
     // makes the word even, and the translator sees that.
@@ -448,15 +450,18 @@ fn a_store_moves_the_stamps_only_where_a_cpu_holds_code() {
     assert_eq!(bus.own_generation(), Some(2));
     assert_ne!(bus.code_stamp(RAM, 8), Some(code));
     assert!(!bus.watch_holds(RAM, word));
+    assert_eq!(bus.code_ends(), Some(1));
     // Unwatched again: the next store moves nothing.
     let code = bus.code_stamp(RAM, 8).unwrap();
     bus.write(RAM + 0x10, &[4]).unwrap();
     assert_eq!(bus.code_stamp(RAM, 8), Some(code));
+    assert_eq!(bus.code_ends(), Some(1));
     // A CPU that wrote straight and found the word odd after its write.
     let word = bus.watch_code(RAM).unwrap();
     bus.wrote_straight(RAM + 0x20, 8);
     assert_ne!(bus.code_stamp(RAM, 8), Some(code));
     assert!(!bus.watch_holds(RAM, word));
+    assert_eq!(bus.code_ends(), Some(2));
 
     // A device writes into the second page, through vm-memory: always a
     // stamp, and it ends a watch there.
@@ -470,8 +475,92 @@ fn a_store_moves_the_stamps_only_where_a_cpu_holds_code() {
     assert!(!bus.watch_holds(RAM + 0x1000, word));
     assert!(bus.code_bytes(RAM + 0x1800, &mut bytes));
     assert_eq!(bytes, [9; 4]);
-    // The device's write is not this CPU's.
+    // The device's write is not this CPU's, and it ended code.
     assert_eq!(bus.own_generation(), Some(3));
+    assert_eq!(bus.code_ends(), Some(3));
+    // A device write into a page without code moves the generation and
+    // ends nothing.
+    memory
+        .write_slice(&[1; 4], GuestAddress(RAM + 0x5000))
+        .unwrap();
+    assert_eq!(bus.generation(), before + 2);
+    assert_eq!(bus.code_ends(), Some(3));
+}
+
+/// Card #1284: a write that ends no translated code, of a device into a
+/// page without code or of another CPU to a device, leaves the links of
+/// compiled code as they are. Before, it moved the generation of the
+/// memory, and the next exception, exception return or run of every CPU
+/// started a new epoch and unlinked every jump. A device write into the
+/// code still does, and the new code runs.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn a_write_that_ends_no_code_keeps_the_links_of_compiled_code() {
+    const MAIN: u64 = RAM + 0x10_0000;
+    const FUNCTION: u64 = RAM + 0x11_0000;
+    const DATA: u64 = RAM + 0x12_0000;
+    const CALLS: u64 = 200;
+    let memory = ram();
+    let bus = GuestBus::new(memory.clone(), host_with_latch(), 2).unwrap();
+    let mut other = bus.clone();
+    let main = [
+        asm::blr(2),    // 0 the function
+        sub64(3, 3, 1), // 1
+        cbnz32(3, -2),  // 2
+        asm::hvc(0),    // 3
+    ];
+    memory
+        .write_slice(&asm::bytes(&main), GuestAddress(MAIN))
+        .unwrap();
+    let function = |value: u16| asm::bytes(&[asm::movz(1, value, 0), asm::RET]);
+    memory
+        .write_slice(&function(1), GuestAddress(FUNCTION))
+        .unwrap();
+    let mut cpu = vmlab_hv_tcg_aarch64::Cpu::new(bus, State::reset(MAIN));
+    cpu.set_jit(true).unwrap();
+    let call = |cpu: &mut vmlab_hv_tcg_aarch64::Cpu<GuestBus>| {
+        cpu.state.set_pc(MAIN);
+        cpu.state.set_x(2, FUNCTION);
+        cpu.state.set_x(3, CALLS);
+        match cpu.run(1 << 20) {
+            vmlab_hv_tcg_aarch64::Stop::Hypercall { immediate: 0, .. } => {}
+            other => panic!("{other:?}"),
+        }
+    };
+    call(&mut cpu);
+    call(&mut cpu);
+    assert_eq!(cpu.state.x(1), 1);
+    let before = cpu.jit_counts();
+    assert!(cpu.jit_links() > 0, "{before:?}");
+    if !cpu.memory.writes_straight() {
+        // A host without the barrier stamps every write and keeps the
+        // generation: nothing to see here.
+        return;
+    }
+    let generation = cpu.memory.generation();
+    memory
+        .write_slice(&[7; 64], GuestAddress(DATA))
+        .unwrap();
+    other.write(0x1000, &[1]).unwrap();
+    assert!(cpu.memory.generation() > generation);
+    call(&mut cpu);
+    let after = cpu.jit_counts();
+    assert_eq!(
+        (after.epochs_moved, after.unlinks),
+        (before.epochs_moved, before.unlinks),
+        "{after:?}"
+    );
+    assert!(cpu.jit_links() > 0);
+    // The device writes the function anew: a new epoch, every jump
+    // unlinked, and the new code runs.
+    memory
+        .write_slice(&function(2), GuestAddress(FUNCTION))
+        .unwrap();
+    call(&mut cpu);
+    let last = cpu.jit_counts();
+    assert_eq!(last.epochs_moved, before.epochs_moved + 1, "{last:?}");
+    assert!(last.unlinks > before.unlinks, "{last:?}");
+    assert_eq!(cpu.state.x(1), 2);
 }
 
 #[test]
