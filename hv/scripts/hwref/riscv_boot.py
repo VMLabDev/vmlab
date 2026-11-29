@@ -88,6 +88,10 @@ def normalize(key: str, lines: list[str]) -> list[str]:
         if key == "cpuinfo" and line.startswith("BogoMIPS"):
             continue
         if key == "sbi_log":
+            # A process number, and the ratio that the kernel measures for
+            # unaligned accesses at each boot.
+            line = re.sub(r"\[\d+\]", "[<pid>]", line)
+            line = re.sub(r"access is \d+\.\d+,", "access is <n>,", line)
             line = re.sub(r"\b\d+(\.\d+)? ?(ms|us|ns|MHz|KHz|kHz)\b", "<n> \\2", line)
             line = re.sub(r"0x[0-9a-f]{8,16}", "<address>", line)
             line = re.sub(r"\b[0-9a-f]{16}\b", "<address>", line)
@@ -197,6 +201,8 @@ def main() -> int:
     parser.add_argument("--smp", type=int, default=1)
     parser.add_argument("--deadline", type=float, default=600)
     parser.add_argument("--hv-bin", default=os.path.join(lib.REPO_DIR, "target/release/vmlab-hv"))
+    parser.add_argument("--again", action="store_true",
+                        help="compare the answers already in --output, boot nothing")
     parser.add_argument("--approved", type=Path,
                         default=HERE / "approved-differences-riscv.json")
     args = parser.parse_args()
@@ -206,6 +212,9 @@ def main() -> int:
     version = lib.latest_template("riscv64", args.template)
     results = {}
     for kind in ("qemu", "vmlab-hv"):
+        if args.again:
+            results[kind] = json.loads((args.output / f"{kind}.json").read_text())
+            continue
         # A short run directory: the sockets must fit in a sun_path.
         run = tempfile.mkdtemp(prefix="rb-")
         try:
