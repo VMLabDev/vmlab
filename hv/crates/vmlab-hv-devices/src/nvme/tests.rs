@@ -149,8 +149,15 @@ impl Rig {
             read_only,
             flushes: flushes.clone(),
         });
-        let nvme = Nvme::new("nvme0", memory.clone(), line.clone(), msi.clone(), disk, SERIAL)
-            .unwrap();
+        let nvme = Nvme::new(
+            "nvme0",
+            memory.clone(),
+            line.clone(),
+            msi.clone(),
+            disk,
+            SERIAL,
+        )
+        .unwrap();
         Self {
             nvme,
             memory,
@@ -181,16 +188,21 @@ impl Rig {
     }
 
     fn write(&mut self, offset: u64, width: usize, value: u64) {
-        self.nvme.bar_write(0, offset, &value.to_le_bytes()[..width]);
+        self.nvme
+            .bar_write(0, offset, &value.to_le_bytes()[..width]);
     }
 
     fn put(&self, address: u64, bytes: &[u8]) {
-        self.memory.write_slice(bytes, GuestAddress(address)).unwrap();
+        self.memory
+            .write_slice(bytes, GuestAddress(address))
+            .unwrap();
     }
 
     fn get(&self, address: u64, len: usize) -> Vec<u8> {
         let mut bytes = vec![0; len];
-        self.memory.read_slice(&mut bytes, GuestAddress(address)).unwrap();
+        self.memory
+            .read_slice(&mut bytes, GuestAddress(address))
+            .unwrap();
         bytes
     }
 
@@ -246,7 +258,10 @@ fn excuse(actual: &mut [u8], expected: &[u8], differences: &[(usize, usize, &str
 #[test]
 fn the_model_matches_qemu_nvme_on_virt_through_qtest() {
     let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
-    assert!(oracle.get("error").is_none(), "the oracle recorded an error");
+    assert!(
+        oracle.get("error").is_none(),
+        "the oracle recorded an error"
+    );
     let run = &oracle["runs"][0];
     assert_eq!(run["disk_bytes"].as_u64(), Some(DISK_BYTES as u64));
     let mut rig = Rig::new(false);
@@ -254,7 +269,12 @@ fn the_model_matches_qemu_nvme_on_virt_through_qtest() {
         panic!("one BAR")
     };
     assert_eq!(bar.index, 0);
-    assert_eq!(bar.kind, BarKind::Mmio64 { prefetchable: false });
+    assert_eq!(
+        bar.kind,
+        BarKind::Mmio64 {
+            prefetchable: false
+        }
+    );
     let mut bars = BarRegisters {
         size: bar.size,
         low: 0,
@@ -303,7 +323,11 @@ fn the_model_matches_qemu_nvme_on_virt_through_qtest() {
                 let offset = number(step, "offset");
                 let width = number(step, "width") as usize;
                 let actual = rig.read(offset, width);
-                compare.check(&format!("BAR0 {offset:#x}/{width}"), actual, number(step, "value"));
+                compare.check(
+                    &format!("BAR0 {offset:#x}/{width}"),
+                    actual,
+                    number(step, "value"),
+                );
             }
             "bar_write" => {
                 let offset = number(step, "offset");
@@ -312,7 +336,11 @@ fn the_model_matches_qemu_nvme_on_virt_through_qtest() {
                 // read the status register is a race. The model runs them
                 // inside the write.
                 compare_intx = !(0x1000..0x2000).contains(&offset) || offset % 8 != 0;
-                rig.write(offset, number(step, "width") as usize, number(step, "value"));
+                rig.write(
+                    offset,
+                    number(step, "width") as usize,
+                    number(step, "value"),
+                );
             }
             "put" => {
                 rig.put(number(step, "address"), &hex(step));
@@ -363,11 +391,7 @@ fn the_model_matches_qemu_nvme_on_virt_through_qtest() {
                             compare.check("both completions", a, e);
                             unordered.clear();
                         }
-                        compare.check(
-                            "INTx",
-                            rig.intx(),
-                            step["intx"].as_bool().unwrap(),
-                        );
+                        compare.check("INTx", rig.intx(), step["intx"].as_bool().unwrap());
                         continue;
                     }
                     _ => {}
@@ -425,10 +449,17 @@ impl Driver {
             cid: 0,
         };
         assert_eq!(
-            driver.command(0, 0x05, 0, [1 | (cq_entries - 1) << 16, 3, 0, 0], CQ1, 0).1,
+            driver
+                .command(0, 0x05, 0, [1 | (cq_entries - 1) << 16, 3, 0, 0], CQ1, 0)
+                .1,
             0
         );
-        assert_eq!(driver.command(0, 0x01, 0, [1 | 15 << 16, 1 << 16 | 1, 0, 0], SQ1, 0).1, 0);
+        assert_eq!(
+            driver
+                .command(0, 0x01, 0, [1 | 15 << 16, 1 << 16 | 1, 0, 0], SQ1, 0)
+                .1,
+            0
+        );
         driver
     }
 
@@ -473,7 +504,15 @@ impl Driver {
             .write(0x1004 + 8 * qid as u64, 4, u64::from(self.heads[qid]));
     }
 
-    fn command(&mut self, qid: usize, opcode: u8, nsid: u32, cdw: [u32; 4], prp1: u64, prp2: u64) -> (u32, u16) {
+    fn command(
+        &mut self,
+        qid: usize,
+        opcode: u8,
+        nsid: u32,
+        cdw: [u32; 4],
+        prp1: u64,
+        prp2: u64,
+    ) -> (u32, u16) {
         self.submit(qid, opcode, nsid, cdw, prp1, prp2);
         self.ring(qid);
         let done = self.take(qid).expect("a completion");
@@ -506,8 +545,14 @@ fn a_read_only_namespace_refuses_writes_and_says_so_in_identify() {
     d.rig.put(DATA, &data);
     assert_eq!(d.command(0, 0x06, 1, [0; 4], DATA, 0), (0, 0));
     assert_eq!(d.rig.get(DATA + 99, 1), [1]);
-    assert_eq!(d.command(1, 0x01, 1, [0, 0, 0, 0], DATA, 0).1, status::WRITE_PROTECTED);
-    assert_eq!(d.command(1, 0x08, 1, [0, 0, 0, 0], 0, 0).1, status::WRITE_PROTECTED);
+    assert_eq!(
+        d.command(1, 0x01, 1, [0, 0, 0, 0], DATA, 0).1,
+        status::WRITE_PROTECTED
+    );
+    assert_eq!(
+        d.command(1, 0x08, 1, [0, 0, 0, 0], 0, 0).1,
+        status::WRITE_PROTECTED
+    );
     assert_eq!(d.command(1, 0x02, 1, [3, 0, 0, 0], DATA, 0), (0, 0));
     data.truncate(512);
     data.copy_from_slice(&d.rig.get(DATA, 512));
@@ -548,7 +593,10 @@ fn a_snapshot_restores_the_queues_mid_stream_and_reset_forgets_them() {
     d.acknowledge(1);
     assert!(!d.rig.intx());
     // The restored controller goes on from the same queue positions.
-    assert_eq!(d.command(1, 0x02, 1, [40, 0, 0, 0], DATA + 0x1000, 0), (0, 0));
+    assert_eq!(
+        d.command(1, 0x02, 1, [40, 0, 0, 0], DATA + 0x1000, 0),
+        (0, 0)
+    );
     assert_eq!(d.rig.get(DATA + 0x1000, 512), vec![0x5a; 512]);
     d.rig.nvme.reset().unwrap();
     assert_eq!(d.rig.read(0x1c, 4), 0);
@@ -570,7 +618,17 @@ fn the_serial_number_must_fit_identify() {
         })
     };
     for serial in ["", "123456789012345678901", "tab\there"] {
-        assert!(Nvme::new("n", memory.clone(), line.clone(), msi.clone(), disk(), serial).is_err());
+        assert!(
+            Nvme::new(
+                "n",
+                memory.clone(),
+                line.clone(),
+                msi.clone(),
+                disk(),
+                serial
+            )
+            .is_err()
+        );
     }
     assert!(Nvme::new("n", memory, line, msi, disk(), "12345678901234567890").is_ok());
 }

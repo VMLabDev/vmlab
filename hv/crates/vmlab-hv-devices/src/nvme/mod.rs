@@ -114,9 +114,6 @@ struct Cq {
 }
 
 impl Cq {
-    fn full(&self) -> bool {
-        (self.tail + 1) % self.size == self.head
-    }
     fn pending(&self) -> bool {
         self.head != self.tail
     }
@@ -353,8 +350,7 @@ impl Nvme {
             });
         self.intx = level;
         self.config[6] = 0x10 | if level { 0x08 } else { 0 };
-        self.irq
-            .set_level(level && self.config[5] & 0x04 == 0);
+        self.irq.set_level(level && self.config[5] & 0x04 == 0);
     }
 
     /// A completion queue with interrupts on received an entry.
@@ -816,7 +812,11 @@ impl Nvme {
         if qid == 0 || qid > IO_QUEUES || self.cqs[qid].is_none() {
             return done(status::INVALID_CQ);
         }
-        if self.sqs[1..].iter().flatten().any(|sq| usize::from(sq.cqid) == qid) {
+        if self.sqs[1..]
+            .iter()
+            .flatten()
+            .any(|sq| usize::from(sq.cqid) == qid)
+        {
             return done(status::INVALID_DELETION);
         }
         self.cqs[qid] = None;
@@ -886,9 +886,11 @@ impl Nvme {
             _ => Err(status::INVALID_FIELD),
         };
         match result {
-            Ok(()) | Err(status::SUCCESS) => {
-                done(self.to_guest(command, &data).err().unwrap_or(status::SUCCESS))
-            }
+            Ok(()) | Err(status::SUCCESS) => done(
+                self.to_guest(command, &data)
+                    .err()
+                    .unwrap_or(status::SUCCESS),
+            ),
             Err(status) => done(status),
         }
     }
@@ -938,10 +940,18 @@ impl Nvme {
         d[0x44..0x46].copy_from_slice(&7u16.to_le_bytes());
         d[0x46..0x48].copy_from_slice(&7u16.to_le_bytes());
         d[99] = u8::from(self.disk.read_only());
-        for (index, (metadata, shift)) in
-            [(0u16, 9u8), (8, 9), (16, 9), (64, 9), (0, 12), (8, 12), (16, 12), (64, 12)]
-                .into_iter()
-                .enumerate()
+        for (index, (metadata, shift)) in [
+            (0u16, 9u8),
+            (8, 9),
+            (16, 9),
+            (64, 9),
+            (0, 12),
+            (8, 12),
+            (16, 12),
+            (64, 12),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let at = 0x80 + 4 * index;
             d[at..at + 2].copy_from_slice(&metadata.to_le_bytes());
@@ -971,7 +981,11 @@ impl Nvme {
         }
         log.drain(..offset as usize);
         log.truncate(len.min(log.len() as u64) as usize);
-        done(self.to_guest(command, &log).err().unwrap_or(status::SUCCESS))
+        done(
+            self.to_guest(command, &log)
+                .err()
+                .unwrap_or(status::SUCCESS),
+        )
     }
 
     fn smart(&self) -> Vec<u8> {
@@ -1199,7 +1213,10 @@ impl Nvme {
         for range in data.chunks_exact(16) {
             let count = u64::from(le32(&range[4..]));
             let slba = le64(&range[8..]);
-            if slba.checked_add(count).is_none_or(|end| end > self.blocks()) {
+            if slba
+                .checked_add(count)
+                .is_none_or(|end| end > self.blocks())
+            {
                 return status::LBA_RANGE;
             }
             if count != 0 && self.disk.discard(slba * BLOCK, count * BLOCK).is_err() {
@@ -1410,8 +1427,13 @@ impl Nvme {
         let f: Vec<u32> = (0..8).map(|_| le32(take(4))).collect();
         let c: Vec<u64> = (0..4).map(|_| le64(take(8))).collect();
         self.config = config;
-        [self.intms, self.cc, self.csts, self.aqa, self.events] =
-            [words[0], words[1], words[2], words[3], words[4].min(AER_LIMIT)];
+        [self.intms, self.cc, self.csts, self.aqa, self.events] = [
+            words[0],
+            words[1],
+            words[2],
+            words[3],
+            words[4].min(AER_LIMIT),
+        ];
         self.asq = asq;
         self.acq = acq;
         self.sqs = sqs;
