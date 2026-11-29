@@ -28,6 +28,8 @@ pub struct Differential {
     pub runs: u64,
     /// Steps that each side was given (the runs of `RUN` steps).
     pub steps: u64,
+    /// Loads and stores of the compiled side inline over the fast TLB.
+    pub inline: u64,
 }
 
 impl std::ops::AddAssign for Differential {
@@ -35,6 +37,7 @@ impl std::ops::AddAssign for Differential {
         self.blocks += other.blocks;
         self.runs += other.runs;
         self.steps += other.steps;
+        self.inline += other.inline;
     }
 }
 
@@ -113,6 +116,10 @@ pub fn differential_with(
             "{group:?} seed {seed:#x} count {count}, after the run that ends at step {run}: {why}"
         )
     };
+    // The privileged streams run on the platform of the model, and then
+    // again over a `FlatMemory`, whose host pages put the fast TLB under
+    // translation (the platform's accesses fault there, on both sides).
+    let mut platform = Differential::default();
     if group == Group::Privileged {
         let make = |jit: bool| {
             let mut cpu = Cpu::new(OracleMemory::new(stream.memory.clone()));
@@ -144,11 +151,12 @@ pub fn differential_with(
             }
         }
         let counts = jit.jit_counts();
-        return Ok(Differential {
+        platform = Differential {
             blocks: counts.compiled,
             runs: counts.runs,
             steps: done,
-        });
+            inline: counts.inline,
+        };
     }
     let make = |jit: bool| {
         let mut cpu = Cpu::new(FlatMemory::new(
@@ -179,9 +187,12 @@ pub fn differential_with(
         }
     }
     let counts = jit.jit_counts();
-    Ok(Differential {
+    let mut flat = Differential {
         blocks: counts.compiled,
         runs: counts.runs,
         steps: done,
-    })
+        inline: counts.inline,
+    };
+    flat += platform;
+    Ok(flat)
 }

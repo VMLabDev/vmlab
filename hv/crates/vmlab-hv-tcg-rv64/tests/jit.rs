@@ -56,6 +56,10 @@ fn the_block_differential_holds_for_every_group() {
         }
         eprintln!("{group:?}: {sum:?}");
         assert!(sum.blocks > 0 && sum.runs > 0, "{group:?} compiled nothing");
+        // The fast TLB served loads and stores, under translation too.
+        if matches!(group, Group::Memory | Group::Privileged) {
+            assert!(sum.inline > 0, "{group:?}: nothing inline");
+        }
         total += sum;
     }
     eprintln!("total: {total:?}");
