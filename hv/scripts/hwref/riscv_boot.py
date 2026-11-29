@@ -162,10 +162,12 @@ def boot(kind: str, run: str, template: str, version: str, smp: int, deadline: f
         desc["disks"][0]["pci"] = {"bus": 0, "device": 2, "function": 0}
         with open(backend.machine_path, "w") as f:
             json.dump(desc, f, indent=1)
-    result: dict = {"backend": kind, "version": backend.backend_version()}
+    result: dict = {"backend": kind}
     session = backend.launch()
     try:
         backend.release_cpus()
+        # vmlab-hv names its version in the handshake of `release_cpus`.
+        result["version"] = backend.backend_version()
         agent, hello = lib.wait_for_agent(backend.agent_socket(), deadline,
                                           vm_exited=session.exit_code)
         result["boot_to_agent_ready_s"] = round(session.elapsed(), 2)
