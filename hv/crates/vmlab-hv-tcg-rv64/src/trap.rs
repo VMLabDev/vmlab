@@ -125,10 +125,11 @@ impl Lines {
         self.time.store(value, Ordering::SeqCst);
     }
 
-    /// The address of the clock that `time` reads, which a block passes to
-    /// the helper `helpers::TIME` (G7c). It lives as long as these lines.
+    /// The address of these lines, which a block passes to the helper
+    /// `helpers::TIME` (G7c), which reads `time` through them: the clock of
+    /// `set_clock` when the machine gave one, else the stored value.
     pub(crate) fn clock_address(&self) -> u64 {
-        std::ptr::from_ref(&self.time) as u64
+        std::ptr::from_ref(self) as u64
     }
 }
 

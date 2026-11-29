@@ -140,6 +140,30 @@ fn time_is_a_helper_and_its_refusal_traps() {
 }
 
 #[test]
+fn time_reads_the_clock_that_the_machine_gave() {
+    // The clock of `set_clock` (card C6) counts its reads: the two reads of
+    // one block see two values, in the interpreter and in compiled code.
+    let words = [csr_read(10, 0xc01), csr_read(11, 0xc01), ECALL];
+    for jit in [false, true] {
+        let mut cpu = hart(&words, jit);
+        cpu.lines.set_time(7);
+        let ticks = std::sync::atomic::AtomicU64::new(500);
+        assert!(cpu.lines.set_clock(move || {
+            ticks.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        }));
+        assert_eq!(
+            cpu.run(100),
+            Exit::Trap(Trap::new(Exception::MachineCall, 0))
+        );
+        assert_eq!((cpu.state.x[10], cpu.state.x[11]), (500, 501), "jit {jit}");
+        assert_eq!(cpu.translations, 1, "jit {jit}");
+        if jit {
+            assert!(cpu.jit_counts().compiled > 0);
+        }
+    }
+}
+
+#[test]
 fn a_loop_runs_chained_and_stops_at_its_budget() {
     // x10 counts to 1000 in a loop of two blocks: a store and a branch back.
     let words = [
