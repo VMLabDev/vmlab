@@ -541,6 +541,35 @@ control socket of `vmlab-hv` (S1 of the hv specification).
     capability that carries window frames, and releases them unread. A
     capability for window frames without the console is a later step.
 
+- **Result (AC6, 2026-11-29).** The proof holds. H7: `autologon = true` on
+  the default `login {}` (Windows only, the default login only, never a
+  template's). At `up`, once the machine's provisions and playbooks are done,
+  the agent's `set_autologon` stores the LSA secret `DefaultPassword` and the
+  Winlogon values, writing only what differs, and `console_session` says who
+  holds the console (`src/labd/autologon.rs`, `guest/agent/src/autologon.rs`).
+  `up` restarts the guest when the values changed, or when nobody logged on
+  within two minutes, at most twice, and mounts the shares again after a
+  restart. H8: `vmlab machine install-window-driver` (the verb name of U4)
+  installs the Red Hat IVSHMEM driver alone as SYSTEM with
+  `guest/vdisplay-windows/install-ivshmem.ps1`: the signer pin, no Test Mode
+  check, and refusals of a build before 20348 (Q6, also checked on the host),
+  Secure Boot on, and no device, each before any change. The run on helios
+  (`x86_64/windows-11#standard`, build 26100, `secure_boot = false`, the
+  window device added by a test launcher, vmlab and vmlab-hv from the branch):
+  the first `up` created the account in a provision and printed `win:
+  autologon: b1314u is logged on at the console (after 1 guest restart)`;
+  `query user` showed it on console session 1, with no plain
+  `DefaultPassword` value. A second `up`, and a fresh boot, needed no
+  restart. The first driver install published `oem13.inf` ("IVSHMEM Device",
+  status OK, service `IVSHMEM` running); the second said it was already
+  installed and changed nothing. Found on the way: `machine.push_file`
+  wrote as the machine's default login, which may not write under
+  `ProgramData`; it now takes `user`, and both installers push as SYSTEM.
+  Left to AC7: the refusal of `app run --user` for another account (Q3) and
+  the install on the first `app run` (U4) belong to the mode `console`,
+  which does not exist yet; `console_session` is what they ask. Left open:
+  the install at template build.
+
 ### P2. The rest of a desktop
 
 Host resize (`resize`, W9). Popups and menus as surfaces with a parent.
