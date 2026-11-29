@@ -555,7 +555,10 @@ impl Side {
         let waits = &mut self.machine.waits;
         match invalidation {
             Some(Invalidation::All) => waits.all.add(waited, ns),
-            Some(Invalidation::Page { .. }) => waits.page.add(waited, ns),
+            // A range is pages too.
+            Some(Invalidation::Page { .. } | Invalidation::Range { .. }) => {
+                waits.page.add(waited, ns)
+            }
             Some(Invalidation::Asid(_)) => waits.asid.add(waited, ns),
             Some(Invalidation::CodePage(_)) => waits.code_page.add(waited, ns),
             None => waits.code_mail.add(waited, ns),
