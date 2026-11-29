@@ -509,7 +509,22 @@ fn run_window(
         };
         if !writes.is_empty() && !ours().eq(writes.iter().copied()) {
             let (mine, theirs) = (written(ours()), written(writes.iter().copied()));
-            if mine != theirs {
+            // QEMU reports a compare of `CAS` that fails as a write of the
+            // bytes that were there (the instruction lockstep allows it in
+            // `follow::writes_differ`): a byte that only the leader wrote
+            // agrees when it is what our side read there.
+            let read = written(
+                accesses
+                    .iter()
+                    .filter(|access| !access.write)
+                    .map(|access| (access.address, access.value, usize::from(access.bytes))),
+            );
+            let agree = mine.keys().all(|address| theirs.contains_key(address))
+                && theirs.iter().all(|(address, byte)| match mine.get(address) {
+                    Some(ours) => ours == byte,
+                    None => read.get(address) == Some(byte),
+                });
+            if !agree {
                 println!(
                     "window {number}: memory writes of {} ({:08x}) at {:#x} differ: ours {mine:x?}, the leader {theirs:x?}",
                     name_of(current.encoding),
