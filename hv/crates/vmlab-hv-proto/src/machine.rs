@@ -595,6 +595,9 @@ pub enum NicModel {
     Virtio,
     E1000,
     Pcnet,
+    /// The GENET v5 of the BCM2711, the wired NIC of the Raspberry Pi 4B
+    /// (phase raspi, RC6): no PCI address, the stream attachment.
+    Genet,
 }
 
 impl NicModel {

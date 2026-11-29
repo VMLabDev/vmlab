@@ -26,7 +26,7 @@ pub const LEASE_IP: Ipv4Addr = Ipv4Addr::new(10, 42, 0, 50);
 /// Our address: server id, router, DNS.
 pub const SERVER_IP: Ipv4Addr = Ipv4Addr::new(10, 42, 0, 1);
 /// The switch port's own MAC on the wire.
-const SWITCH_MAC: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01];
+pub(crate) const SWITCH_MAC: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01];
 const MASK: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 0);
 
 /// What the switch observed.
@@ -372,14 +372,14 @@ fn udp_checksum(ip: &[u8], udp: &[u8]) -> u16 {
 
 // ---- DHCP -------------------------------------------------------------------
 
-struct DhcpRequest {
+pub(crate) struct DhcpRequest {
     xid: u32,
     flags: u16,
     chaddr: [u8; 16],
-    message_type: u8,
+    pub(crate) message_type: u8,
 }
 
-fn parse_dhcp(frame: &[u8]) -> Option<DhcpRequest> {
+pub(crate) fn parse_dhcp(frame: &[u8]) -> Option<DhcpRequest> {
     if frame.len() < 14 + 20 + 8 + 240 {
         return None;
     }
@@ -428,7 +428,7 @@ fn parse_dhcp(frame: &[u8]) -> Option<DhcpRequest> {
     })
 }
 
-fn build_dhcp_reply(req: &DhcpRequest, message_type: u8, yiaddr: Ipv4Addr) -> Vec<u8> {
+pub(crate) fn build_dhcp_reply(req: &DhcpRequest, message_type: u8, yiaddr: Ipv4Addr) -> Vec<u8> {
     let client_mac: [u8; 6] = req.chaddr[..6].try_into().unwrap();
 
     // BOOTP reply, then options.
@@ -488,7 +488,7 @@ fn build_dhcp_reply(req: &DhcpRequest, message_type: u8, yiaddr: Ipv4Addr) -> Ve
     out
 }
 
-fn ip_checksum(header: &[u8]) -> u16 {
+pub(crate) fn ip_checksum(header: &[u8]) -> u16 {
     let mut sum: u32 = header
         .chunks(2)
         .map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)]) as u32)
