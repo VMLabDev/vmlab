@@ -103,7 +103,34 @@ under `target/arm` was read (X1).
 
 ### The e2e scenario
 
-See "Status of the proofs" for the run on helios.
+`just e2e::run --only raspi` on helios (images `vmlab-e2e-b1347` and
+`vmlab-build-b1347`, the tree of commit `712b6e73`, run 4): **pass, 1 of 1**, 197 s for the scenario. In order:
+
+- `vmlab template build`: the pinned image from the artefact cache, unpacked
+  to `sdcard.img`, `pi4b: writing the agent's first-boot files to the boot
+  partition`, the build VM booted, `agent: verified (linux agent=unknown,
+  agent answering)` (the e2e image's agent stamp), `sealing: graceful
+  shutdown` (through the agent: the board has no ACPI), installed; 158 s.
+- `vmlab up` 13.7 s; `status -v` shows `ready=yes hypervisor=vmlab
+  arch=aarch64 cpus=4 memory=2GiB`.
+- `vmlab exec pi -- cat /proc/device-tree/model`: `Raspberry Pi 4 Model B`.
+  `vmlab exec pi -- nproc`: `4`. `vmlab down` 9.0 s.
+
+Findings on the way, each fixed in this card:
+
+1. The e2e image had no `linux-aarch64` agent to stage; it builds one now.
+2. A NAT segment is jumbo (9000), and vmlab-hv's `raspi` machine takes an
+   MTU of 1500 only: the board's NIC is described without the segment MTU,
+   as an emulated pc NIC is.
+3. Run 3 reached the serial login with a lease from the lab's DHCP over
+   GENET, and cloud-init read vmlab's `user-data` from `/boot/firmware`
+   (3548 bytes, the image's 3277 plus the entry), but never ran `runcmd`:
+   its final stage is `After=multi-user.target`, and Raspberry Pi OS's
+   `userconfig.service`, the interactive first-user dialog, holds that
+   target on an image with no user. cloud-init's `raspberry-pi-os` distro
+   masks that service when it adds a user, so the entry now also asks for
+   `users: [default]` (the image's `pi`, password locked). Read from the
+   guest's disk with `debugfs`, read only, after the run.
 
 ### Unit tests (in `just ci::check`)
 
@@ -143,12 +170,12 @@ See "Status of the proofs" for the run on helios.
 | Proof | Status |
 |---|---|
 | RV1: schema, validation, `describe.rs` | Holds: unit tests in `just ci::check`. |
-| RV2: template from an image, first-boot files | Unit tests of the pure parts in `just ci::check`; the build itself in the e2e run. |
-| RV3: the agent's port | Unit test of the lookup; the handshake in the e2e run. |
+| RV2: template from an image, first-boot files | Holds: unit tests in `just ci::check`, and the e2e build. |
+| RV3: the agent's port | Holds: unit test of the lookup, and the handshake in the e2e run. |
 | RV4: profiles | Holds: unit test. |
 | RV5: the clock | `clock = "host"` through the agent; fixed clock refused (unit test of validation not separate). |
 | RU2 | Answered above. |
-| e2e: a lab with a Pi 4B reaches agent ready and `vmlab exec` runs | See below. |
+| e2e: a lab with a Pi 4B reaches agent ready and `vmlab exec` runs | Holds: `vm.raspi` passed on helios (run 4). The scenario is outside `just ci::check`. |
 | `just ci::check` | See the card's result. |
 
 ## Left for later cards
