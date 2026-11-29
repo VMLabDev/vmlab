@@ -860,6 +860,7 @@ impl<M: Memory> Cpu<M> {
         self.state.pc = forms.slots[PC_SLOT] as u64;
         // SAFETY: the block that ran last, in the store.
         let last = unsafe { &*tag };
+        // SAFETY: its block, which owns it, in the store.
         let owner = unsafe { &*last.owner };
         match code {
             jit::BUDGET if taken == 0 => {
