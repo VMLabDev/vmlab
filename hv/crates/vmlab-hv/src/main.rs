@@ -300,13 +300,12 @@ fn run(desc: MachineDescription, args: Args) -> Result<ExitReason, String> {
                 .clone()
                 .unwrap_or_else(|| directory.join("vnc.sock")),
         )),
-        // A Pi 4B has its display sockets at the defaults: the input of
-        // its VL805's keyboard and tablet (raspi RC5). The Pi 3B has no USB
-        // host yet (RC12).
-        (
-            None,
-            vmlab_hv_proto::machine::Machine::Raspi(vmlab_hv_proto::machine::RaspiBoard::Pi4b),
-        ) => Some((directory.join("display.sock"), directory.join("vnc.sock"))),
+        // A Raspberry Pi has its display sockets at the defaults: the input
+        // of the keyboard and tablet of the Pi 4B's VL805 (raspi RC5) or of
+        // the hub on the Pi 3B's DWC2 (RC12).
+        (None, vmlab_hv_proto::machine::Machine::Raspi(_)) => {
+            Some((directory.join("display.sock"), directory.join("vnc.sock")))
+        }
         (None, _) => None,
     };
     if let Some((native, rfb)) = &display_paths {
