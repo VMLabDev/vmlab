@@ -3638,6 +3638,144 @@ after, and the median over the eight rounds:
   which now spins without taking the lock and so runs more of them in the
   same wait.
 
+### F6, measured by card #1284: entering and leaving compiled code
+
+F6 of card #1212 (P5b above): entering and leaving compiled code was 17.7
+and 18.3 % of a boot at four vCPUs against 10.1 and 10.2 % at one. Helios,
+2026-11-29, *measured*. Before is `7210445f`, `next` at `9dcf46d5` with only
+the counters of F6a added. After is `c0918da8`, whose code is that of the
+card (the commit after it formats a test). One clone and one target
+directory a side, the reserved-core pin of card #1205 (no `--cpus`), one VM
+at a time, the full suite (`--suite full`, Debian 13) run from the before
+tree with `--hv-bin` of each side. Other cards ran builds and VMs at the
+same time: the load average at the start of a run was 9.9 to 26.3, and
+other work kept 5.3 to 11.2 CPUs busy (`other_busy_cpus`). The rows are in
+`bench/history/aarch64.jsonl` with the note "card #1284". No QEMU source
+was read (X1). Sources read: this document, the code of `exec.rs`, `mmu.rs`
+and `seat.rs`, `lib.rs` of `vmlab-hv-tcg-jit`, `memory.rs` of
+`vmlab-hv-tcg`, `guest_bus.rs` and `emulated.rs` of `vmlab-hv-vmm`, and
+`bench/lib.py`.
+
+- **F6a. The counters.** The JIT line ends with why compiled code unlinked
+  its jumps: new epochs after a store of the CPU into its code (with code
+  mail and a translation that a write raced), new epochs after another
+  write moved the memory, unlinks for blocks dropped from the caches, and
+  the last instructions that the thunk left to the loop because the loop
+  would start a new epoch there (`JitCounts::epochs_written`,
+  `epochs_moved`, `unlinks_dropped`, `terminal_epoch`). `bench/lib.py`
+  reads them.
+- **F6b. Why it grows with the vCPU count.** It is not a shared cache line
+  on the entry. A vCPU of four entered compiled code once in 159 to 301
+  instructions against once in 830 to 839 at one vCPU. The entries came
+  from the epochs. `Cpu::settle` (at
+  each exception and exception return the loop takes, and at each run)
+  started a new epoch, which unlinks every jump and empties the jump cache,
+  whenever the write generation of the memory had moved by more than the
+  writes of the CPU. The generation is one counter of the machine, and it
+  moves at every write of a device into RAM, at every write of any CPU to a
+  device (`device_write`), and at every stamped write of another CPU. At
+  four vCPUs each vCPU started 18,000 to 26,000 such epochs in a boot
+  (3,437 to 3,551 at one vCPU, from the disk), each unlinking about 500
+  jumps: 11.2 to 14.5 million unlinks, and as many returns to the loop to link
+  them again (`unlinked`), plus the jump cache misses after each empty
+  cache. The thunk serves the last instruction of a block only where the
+  loop would start no epoch (T3-D2), and checked the same generation: 3.1
+  to 8.3 million of the returns at a block that the loop ends were the
+  thunk refusing for that reason. A boot at one vCPU had 0.21 to 0.23
+  million of them.
+- **F6c. What was built.** A memory whose CPUs keep their code under watch
+  words (`GuestBus` with straight writes, card S3) counts the writes of any
+  CPU or device that made a watch word even (`Memory::code_ends`). A block
+  whose stamp holds has an odd word, so the first write that changes its
+  bytes moves that count. `Cpu::settle` and `serve_terminal` start an epoch
+  when the count moved, or the CPU wrote into its own code, and no longer
+  for a write into a page without code or a write to a device. A memory
+  without the count (the test memories, a host without the barrier) keeps
+  the generation. The count moves after the page stamps of its write: a
+  CPU that sees it move and starts an epoch finds the new stamp in
+  `usable` (the first build counted before the stamps, `c0918da8` fixes
+  that). A block with no stamp at all (code outside RAM) ends its epoch
+  after its run, as a block whose translation a write raced does.
+- **F6d. The counts**, from the last JIT line of the boot rows (one vCPU of
+  the machine at four vCPUs):
+
+| Count | 1 vCPU, before | 1 vCPU, after | 4 vCPUs, before | 4 vCPUs, after |
+|---|---|---|---|---|
+| Instructions per run of compiled code | 830 to 839 | 1,386 to 1,480 | 159 to 301 | 734 to 1,578 |
+| Epochs after another write | 3,437 to 3,551 | 0 | 18,133 to 25,870 | 60 to 111 |
+| Epochs after a store into code | 2,547 to 2,784 | 2,548 to 2,791 | 767 to 1,040 | 607 to 2,945 |
+| Links made, each unlinked again | 13.6 to 14.2 million | 6.9 to 7.4 million | 11.2 to 14.5 million | 2.9 to 3.5 million |
+| Terminals left to an epoch | 0.21 to 0.23 million | 0 | 3.1 to 8.3 million | 15,426 to 34,949 |
+
+- **F6e. The shares.** The W1 builds of both sides (line tables, frame
+  pointers), `VMLAB_HV_JIT_PERF_MAP=1`, sampled and classed as P1 to P5
+  were, one full suite a side and vCPU count. The boot window is from the
+  release of the CPUs to agent ready, `sha256` the part of its run that the
+  log puts inside it for certain:
+
+| Share of the vCPU samples | Boot, 1 vCPU | Boot, 4 vCPUs | `sha256`, 1 vCPU | `sha256`, 4 vCPUs |
+|---|---|---|---|---|
+| Entering and leaving compiled code, before | 11.4 % | 18.9 % | 9.5 % | 1.1 % |
+| Entering and leaving compiled code, after | 6.2 % (+0.9 % libc under it) | 7.5 % (+0.8 %) | 1.6 % (+0.4 %) | 0.1 % (+0.1 %) |
+| The thunk, the pure calls and the serving, before | 11.0 % | 8.3 % | 11.7 % | 11.7 % |
+| The thunk, the pure calls and the serving, after | 19.5 % | 14.2 % | 14.9 % | 11.8 % |
+| The block lookup and the checks of the loop, before | 11.8 % | 14.3 % | 8.2 % | 1.6 % |
+| The block lookup and the checks of the loop, after | 10.8 % | 10.9 % | 4.6 % | 1.5 % |
+| Compiled code: the blocks, before | 27.9 % | 19.5 % | 21.4 % | |
+| Compiled code: the blocks, after | 30.9 % | 25.8 % | 21.5 % | |
+| vCPU samples in the window, before | 37,960 | 55,639 | 2,640 | 810 |
+| vCPU samples in the window, after | 41,065 | 43,313 | 1,892 | 821 |
+
+  The serving grew because the thunk now serves the last instructions and
+  jump cache misses that went to the loop before (`serve_terminal` 5.0 %
+  of the boot at four vCPUs, `serve_jump` 3.1 %). The samples count the
+  user time of the vCPU threads in the window: at four vCPUs the boot took
+  22 % less of it. The one-vCPU boot after took 119.1 s of wall time
+  against 45.1 s before, with 8 % more samples: its vCPU thread ran on a
+  loaded host and waited for a CPU. The before W1 builds of card #1212 gave
+  10.1 and 10.2 % at one vCPU and 17.7 and 18.3 % at four.
+- **F6f. The proof.**
+
+| Proof | Result |
+|---|---|
+| `a_write_that_ends_no_code_keeps_the_links_of_compiled_code` (`emulated_tests.rs`): two CPUs on `GuestBus`, a device writes RAM without code and the other CPU writes to a device, then the device writes the function that the loop calls | No epoch and no unlink for the first two writes, one epoch and the new code for the last. Not run against the before code, whose first two writes start an epoch at the next run. |
+| `a_store_moves_the_stamps_only_where_a_cpu_holds_code` | `code_ends` moves for a store into watched code, a straight write that found the word odd and a device write into watched code, and not for a store into a page without code, a write to a device or a device write into a page without code. |
+| The stress tests of J7 at 10 million rounds, and the new test | `a_cpu_in_chained_code_runs_the_code_that_another_cpu_stored`, `two_cpus_count_under_a_spinlock_and_with_exclusives_and_lose_nothing` and the new test pass at `VMLAB_HV_J7_ROUNDS=10000000`, the release build (37.0 s together). |
+| K3 on a Debian 13 boot at 2 vCPUs (`VMLAB_HV_JIT_CHECK=1`, `VMLAB_HV_JIT_CHECK_RUNS=1000`, `--timeout-scale 4`), the after build | Agent ready after 44.3 s at a load of 11.0, no difference: vCPU 0 checked 29.7 million blocks (216.6 million instructions) at 12.0e9 instructions, vCPU 1 21.9 million (160.6 million) at 6.0e9. |
+
+**F6g. The rows**, three rounds, the order of the sides turned each round
+(before then after, after then before, before then after), s:
+
+| Row | Before 1, 2, 3 | Median | After 1, 2, 3 | Median |
+|---|---|---|---|---|
+| Boot to agent ready, 1 vCPU | 40.28, 54.63, 36.21 | 40.28 | 38.72, 77.73, 33.03 | 38.72 |
+| Boot to agent ready, 4 vCPUs | 46.11, 28.43, 35.05 | 35.05 | 29.28, 30.91, 28.34 | 29.28 |
+| Boot MIPS, 4 vCPUs | 438.1, 682.1, 568.3 | 568.3 | 673.1, 631.5, 691.2 | 673.1 |
+| `sha256_256M`, 1 vCPU | 2.01, 2.27, 2.24 | 2.24 | 2.29, 2.68, 2.09 | 2.29 |
+| `sha256_256M`, 4 vCPUs | 1.70, 1.90, 1.72 | 1.72 | 1.66, 1.91, 1.91 | 1.91 |
+| Load (1 min) at the start, 1 vCPU | 9.9, 26.3, 14.7 | | 16.3, 11.7, 12.3 | |
+| Load (1 min) at the start, 4 vCPUs | 10.6, 17.0, 12.7 | | 12.5, 17.3, 9.9 | |
+
+- **F6h. Verdict.** The cause of the growth is removed: the epochs that
+  writes of other CPUs and devices started are 60 to 111 a vCPU from 18,133
+  to 25,870, a vCPU of four runs 3 to 5 times as many instructions per
+  entry, and entering and leaving compiled code is 7.5 % of a boot at four
+  vCPUs against 6.2 % at one (18.9 and 11.4 % before). The time moved
+  partly into the thunk, which now serves what it refused. The wall-clock
+  rows do not separate the sides on this host: the medians are 1.20 times
+  at four vCPUs and 1.04 at one, the after side's three boots at four vCPUs
+  sit within 28.3 to 30.9 s while the before side's spread is 28.4 to 46.1
+  s, and the fastest boots of the sides are within 0.1 s. `sha256` moves inside
+  the noise. The user time of the vCPU threads of a boot at four vCPUs is
+  22 % lower (F6e).
+- **F6i. Left, not drafted.** The unlinks that stay are 2.9 to 3.5
+  million a vCPU at four vCPUs and 6.9 to 7.4 million at one. Most come
+  from blocks dropped from the caches (`unlinks_dropped`, 8,389 to 8,482 a
+  boot at one vCPU, each unlinking every jump because a dropped
+  block does not say which jumps reach it) and from the CPU's stores into
+  its own code (2,500 to 2,900 epochs). Unlinking only the jumps into the
+  dropped block (`Jit::unlink_to`) would remove most of the first.
+
 ## 8. The cards
 
 The order is the number. "With" names the cards that can run at the same
@@ -3955,6 +4093,25 @@ python3 bench/run.py --backend vmlab-hv --arch aarch64 --vcpus 1 --repeats 1 --g
 # X1232h: exclusive_loads and exclusive_stores in env.jit_reports of each boot_mips row
 # X1232d and X1232e: the tests and K3 at two vCPUs
 cargo test --release -p vmlab-hv-vmm --lib -- cpus_count an_exclusive
+VMLAB_HV_JIT_CHECK=1 VMLAB_HV_JIT_CHECK_RUNS=1000 python3 bench/run.py --backend vmlab-hv --arch aarch64 \
+  --vcpus 2 --repeats 1 --guest debian-13 --suite boot --keep --timeout-scale 4 --hv-bin <after>
+```
+
+Card #1284 (F6), one clone and one target directory a side, release and W1
+builds of each, the firmware of J12, the reserved cores of #1205 (no
+`--cpus`), one VM at a time, every run from the before tree:
+
+```sh
+# F6g: the rows, three rounds, the order of the sides turned each round
+python3 bench/run.py --backend vmlab-hv --arch aarch64 --vcpus 1,4 --repeats 1 --guest debian-13 \
+  --suite full --keep --hv-bin <side>/release/vmlab-hv
+# F6d: epochs_written, epochs_moved, unlinks_dropped, terminal_epoch, entered and links
+#      in env.jit_reports of each boot row
+# F6e: the profile of P1 to P5 with the W1 build of each side, --vcpus 1 and 4, --suite full
+# F6f: the tests, the stress tests of J7 and K3 at two vCPUs
+cargo test --release -p vmlab-hv-vmm --lib -- a_write_that_ends_no_code a_store_moves_the_stamps
+VMLAB_HV_J7_ROUNDS=10000000 cargo test --release -p vmlab-hv-vmm --lib -- \
+  a_cpu_in_chained_code_runs_the_code_that_another_cpu_stored two_cpus_count_under_a_spinlock
 VMLAB_HV_JIT_CHECK=1 VMLAB_HV_JIT_CHECK_RUNS=1000 python3 bench/run.py --backend vmlab-hv --arch aarch64 \
   --vcpus 2 --repeats 1 --guest debian-13 --suite boot --keep --timeout-scale 4 --hv-bin <after>
 ```
