@@ -9,6 +9,7 @@ so no guest executes: every access and every input level below is the
 script's own, from QEMU's power-on state. The inputs of a controller are
 driven with `set_irq_in`, and its outputs are intercepted with
 `irq_intercept_out`: the legacy controller's IRQ (line 0) and FIQ (line 1),
+which QEMU's peripherals block passes out as its own,
 and the IRQ or the FIQ of each of the four cores of the local controller
 (two runs, as qtest intercepts one named output of a device). Each access,
 each input and the levels of the intercepted outputs after it is a step
@@ -35,6 +36,9 @@ LOCAL = 0x4000_0000
 ARMCTRL = 0x3F00_B200
 LOCAL_PATH = "/machine/soc/control"
 ARMCTRL_PATH = "/machine/soc/peripherals/ic"
+# The peripherals pass the IRQ and the FIQ of the legacy controller out as
+# their own two outputs.
+PERIPHERALS_PATH = "/machine/soc/peripherals"
 # The shortcut interrupts of the basic pending register, bits 10 to 20.
 SHORTCUTS = [7, 9, 10, 18, 19, 53, 54, 55, 56, 57, 62]
 
@@ -318,13 +322,13 @@ def observe_local(q):
 
 
 RUNS = [
-    ("armctrl", observe_armctrl, ARMCTRL_PATH, "sysbus-irq"),
-    ("local-irq", observe_local, LOCAL_PATH, "irq"),
-    ("local-fiq", observe_local, LOCAL_PATH, "fiq"),
+    ("armctrl", observe_armctrl, ARMCTRL_PATH, "sysbus-irq", PERIPHERALS_PATH),
+    ("local-irq", observe_local, LOCAL_PATH, "irq", LOCAL_PATH),
+    ("local-fiq", observe_local, LOCAL_PATH, "fiq", LOCAL_PATH),
 ]
 
 
-def run(args, name, observe, path, output):
+def run(args, name, observe, path, output, outputs):
     with tempfile.TemporaryDirectory(prefix="raspi3b-oracle-") as directory:
         directory = Path(directory)
         argv = [
@@ -336,8 +340,8 @@ def run(args, name, observe, path, output):
         process = subprocess.Popen(argv, stderr=subprocess.PIPE)
         try:
             recorder = Recorder(virt.connect(directory / "qtest", process), path)
-            recorder.raw(f"irq_intercept_out {path} {output}")
-            result = {"configuration": name, "intercept": f"out {path} {output}",
+            recorder.raw(f"irq_intercept_out {outputs} {output}")
+            result = {"configuration": name, "intercept": f"out {outputs} {output}",
                       "argv": [str(part).replace(str(directory), "$DIR") for part in argv[1:]],
                       "steps": recorder.steps}
             try:
