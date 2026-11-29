@@ -144,6 +144,11 @@ fn run(args: &Args, number: u32) -> Result<(String, bool), String> {
     );
     let reader = std::fs::File::open(&fifo).map_err(|e| e.to_string())?;
     let mut stream = Stream::new(std::io::BufReader::with_capacity(1 << 20, reader))?;
+    // RV64_WINDOW_TRACE=N prints the first N records of the stream.
+    stream.trace = std::env::var("RV64_WINDOW_TRACE")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
     let memory = FlatMemory::new(RAM_BASE, ram);
     let outcome = window::follow(&start, memory, &mut stream, args.budget)?;
     let failed = matches!(outcome.end, End::Difference { .. });

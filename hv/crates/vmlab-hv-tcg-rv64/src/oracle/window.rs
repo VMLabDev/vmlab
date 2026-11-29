@@ -519,6 +519,9 @@ pub enum Record {
 pub struct Stream<R> {
     reader: R,
     count: usize,
+    /// Print this many more records to standard error, for a look at a
+    /// window that does not start.
+    pub trace: usize,
 }
 
 fn read_exact<R: std::io::Read>(reader: &mut R, bytes: &mut [u8]) -> Result<bool, String> {
@@ -545,11 +548,32 @@ impl<R: std::io::Read> Stream<R> {
         if count != 31 + 32 + COMPARED.len() {
             return Err(format!("the stream has {count} registers"));
         }
-        Ok(Self { reader, count })
+        Ok(Self {
+            reader,
+            count,
+            trace: 0,
+        })
     }
 
     /// The next record, or `None` at the end of the stream.
     pub fn next_record(&mut self) -> Result<Option<Record>, String> {
+        let record = self.read_record()?;
+        if self.trace > 0 {
+            self.trace -= 1;
+            match &record {
+                Some(Record::Instruction {
+                    encoding,
+                    pc,
+                    compared,
+                    ..
+                }) => eprintln!("insn {pc:#x} {encoding:#010x} priv {}", compared[0]),
+                other => eprintln!("{other:?}"),
+            }
+        }
+        Ok(record)
+    }
+
+    fn read_record(&mut self) -> Result<Option<Record>, String> {
         let mut head = [0u8; 8];
         if !read_exact(&mut self.reader, &mut head)? {
             return Ok(None);
