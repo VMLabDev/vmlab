@@ -113,13 +113,18 @@ fn time_is_a_helper_and_its_refusal_traps() {
         // One block to the `ecall`: the reads do not end it (G7c).
         assert_eq!(cpu.translations, 1, "jit {jit}");
 
-        // S-mode with `mcounteren.TM` clear: the read is illegal.
+        // S-mode, PMP open, `mcounteren.TM` clear: the read is illegal.
+        let supervisor = |cpu: &mut Cpu<FlatMemory>| {
+            cpu.state.privilege = Privilege::Supervisor;
+            cpu.state.csr.pmpcfg[0] = 3 << 3 | 7;
+            cpu.state.csr.pmpaddr[0] = u64::MAX >> 10;
+        };
         let mut cpu = hart(&words, jit);
-        cpu.state.privilege = Privilege::Supervisor;
+        supervisor(&mut cpu);
         assert_eq!(cpu.run(100), Exit::Trap(Trap::illegal(words[0])));
         // With TM set it reads.
         let mut cpu = hart(&words, jit);
-        cpu.state.privilege = Privilege::Supervisor;
+        supervisor(&mut cpu);
         cpu.state.csr.mcounteren = 2;
         cpu.lines.set_time(99);
         assert_eq!(
