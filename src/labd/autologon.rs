@@ -127,12 +127,18 @@ struct Live<'a> {
 
 impl Console for Live<'_> {
     async fn set(&self) -> Result<bool> {
-        let agent = self.machine.wait_agent(self.machine.ready_timeout()).await?;
+        let agent = self
+            .machine
+            .wait_agent(self.machine.ready_timeout())
+            .await?;
         agent.set_autologon(self.logon.clone(), REQUEST).await
     }
 
     async fn console(&self) -> Result<Option<String>> {
-        let agent = self.machine.wait_agent(self.machine.ready_timeout()).await?;
+        let agent = self
+            .machine
+            .wait_agent(self.machine.ready_timeout())
+            .await?;
         agent.console_user(REQUEST).await
     }
 

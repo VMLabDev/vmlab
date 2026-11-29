@@ -4632,8 +4632,9 @@ lab "l" { vm "a" { template = "x86_64/t" profile = "linux-modern"
                login "admin" { user = "admin" password = "pw" autologon = true }"#,
         ));
         assert!(
-            es.iter()
-                .any(|m| m.contains("login \"admin\" declares `autologon` but is not the machine's default login")),
+            es.iter().any(|m| m.contains(
+                "login \"admin\" declares `autologon` but is not the machine's default login"
+            )),
             "{es:#?}"
         );
         let es = errs(&lab(
@@ -4641,7 +4642,8 @@ lab "l" { vm "a" { template = "x86_64/t" profile = "linux-modern"
             r#"login "dev" { user = "dev" autologon = true }"#,
         ));
         assert!(
-            es.iter().any(|m| m.contains("`autologon`, which is Windows-only")),
+            es.iter()
+                .any(|m| m.contains("`autologon`, which is Windows-only")),
             "{es:#?}"
         );
         assert_err(

@@ -2661,8 +2661,7 @@ impl LabRuntime {
                 let first_boot = me.machine(&n)?.pending_first_boot().is_some();
                 // Autologon of the default login waits on the agent too
                 // (apps console H7).
-                let autologon =
-                    super::autologon::wanted(&me.machine(&n)?.logins()).is_some();
+                let autologon = super::autologon::wanted(&me.machine(&n)?.logins()).is_some();
                 let waited = first_boot
                     || autologon
                     || plan

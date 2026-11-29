@@ -13,8 +13,8 @@ use windows_sys::Win32::Security::Authentication::Identity::{
     POLICY_CREATE_SECRET, POLICY_GET_PRIVATE_INFORMATION,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_SZ,
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_SZ, RegCloseKey,
+    RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SERVER_HANDLE, WTSDomainName, WTSFreeMemory, WTSGetActiveConsoleSessionId,
@@ -69,7 +69,13 @@ fn session_string(session: u32, class: i32) -> Result<String, String> {
     let mut len = 0u32;
     // SAFETY: out-buffer freed with WTSFreeMemory below.
     let ok = unsafe {
-        WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session, class, &mut buf, &mut len)
+        WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            session,
+            class,
+            &mut buf,
+            &mut len,
+        )
     };
     if ok == 0 {
         return Err(format!(

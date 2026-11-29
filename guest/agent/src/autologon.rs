@@ -109,7 +109,10 @@ mod tests {
             split_account(r"PROBE\dev", "WIN11"),
             ("dev".into(), "PROBE".into())
         );
-        assert_eq!(split_account("dev", "WIN11"), ("dev".into(), "WIN11".into()));
+        assert_eq!(
+            split_account("dev", "WIN11"),
+            ("dev".into(), "WIN11".into())
+        );
         assert_eq!(
             split_account(r".\dev", "WIN11"),
             ("dev".into(), "WIN11".into())

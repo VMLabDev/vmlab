@@ -183,7 +183,10 @@ pub(super) fn install_window_driver(machine: &str, package: Option<&Path>) -> Re
     rt()?.block_on(async {
         let (_, client) = lab_client_for(None).await?;
         let info = client
-            .send(LabRequest::MachineOsInfo { machine: machine.into(), timeout: 30 })
+            .send(LabRequest::MachineOsInfo {
+                machine: machine.into(),
+                timeout: 30,
+            })
             .await
             .map_err(remote)?;
         if info["id"].as_str() != Some("windows") || info["arch"].as_str() != Some("x86_64") {
@@ -270,9 +273,11 @@ mod tests {
         for entry in std::fs::read_dir(root).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
-                out.extend(walk(&path).into_iter().map(|p| {
-                    format!("{}/{p}", path.file_name().unwrap().to_string_lossy())
-                }));
+                out.extend(
+                    walk(&path)
+                        .into_iter()
+                        .map(|p| format!("{}/{p}", path.file_name().unwrap().to_string_lossy())),
+                );
             } else {
                 out.push(path.file_name().unwrap().to_string_lossy().into_owned());
             }
