@@ -267,7 +267,12 @@ impl Helper {
                     1,
                     &self.wake,
                     FALSE,
-                    if self.served.is_empty() { IDLE } else { FRAME_POLL }.as_millis() as u32,
+                    if self.served.is_empty() {
+                        IDLE
+                    } else {
+                        FRAME_POLL
+                    }
+                    .as_millis() as u32,
                     QS_ALLINPUT,
                 )
             };

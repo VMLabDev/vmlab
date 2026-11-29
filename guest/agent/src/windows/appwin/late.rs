@@ -71,11 +71,9 @@ impl Late {
 static RO_INITIALIZE: Late = Late::new("combase.dll", c"RoInitialize");
 static RO_GET_ACTIVATION_FACTORY: Late = Late::new("combase.dll", c"RoGetActivationFactory");
 static D3D11_CREATE_DEVICE: Late = Late::new("d3d11.dll", c"D3D11CreateDevice");
-static CREATE_WINRT_DEVICE: Late =
-    Late::new("d3d11.dll", c"CreateDirect3D11DeviceFromDXGIDevice");
+static CREATE_WINRT_DEVICE: Late = Late::new("d3d11.dll", c"CreateDirect3D11DeviceFromDXGIDevice");
 static GET_DPI_FOR_WINDOW: Late = Late::new("user32.dll", c"GetDpiForWindow");
-static SET_DPI_AWARENESS_CONTEXT: Late =
-    Late::new("user32.dll", c"SetProcessDpiAwarenessContext");
+static SET_DPI_AWARENESS_CONTEXT: Late = Late::new("user32.dll", c"SetProcessDpiAwarenessContext");
 
 fn hresult(what: &str, hr: HRESULT) -> Result<(), String> {
     hr.ok().map_err(|e| format!("{what}: {e}"))
