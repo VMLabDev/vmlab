@@ -29,7 +29,8 @@ fetch() {
 		fi
 		mv -- "$dir/$name.img.xz.part" "$dir/$name.img.xz"
 	fi
-	xz -dc "$dir/$name.img.xz" > "$dir/$name.img.part"
+	# Sparse: the zeros of the images take no space in the cache.
+	xz -dc "$dir/$name.img.xz" | dd of="$dir/$name.img.part" bs=1M conv=sparse iflag=fullblock status=none
 	mv -- "$dir/$name.img.part" "$dir/$name.img"
 	echo "$sum" > "$dir/$name.sha256"
 	rm -f -- "$dir/$name.img.xz"
