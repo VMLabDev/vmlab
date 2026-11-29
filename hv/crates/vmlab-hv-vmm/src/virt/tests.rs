@@ -430,6 +430,7 @@ fn a_firmware_runs_from_flash_and_reads_fw_cfg_the_tree_and_its_variables() {
             vars: Some(vars.clone()),
             secure_boot: false,
             bootorder: Vec::new(),
+            sbi: None,
         },
     );
     let (reason, log) = run(&desc);
@@ -487,6 +488,7 @@ fn a_description_that_is_not_a_virt_machine_is_refused_by_name() {
                 vars: None,
                 secure_boot: false,
                 bootorder: Vec::new(),
+                sbi: None,
             }
         },
         "aavmf",

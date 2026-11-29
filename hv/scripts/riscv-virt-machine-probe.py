@@ -3,7 +3,7 @@
 instruction (phase 3b, DESIGN.md V1, V3 and O4, card C7).
 
 For each size of RAM and each count of harts, QEMU 11 starts under qtest
-with vmlab's firmware argv (OpenSBI by `-bios`, EDK2 in the two flash
+with the CPU of M2 stopped (`-S`, the CPU properties do not apply under `accel=qtest`), vmlab's firmware argv (OpenSBI by `-bios`, EDK2 in the two flash
 banks) and no instruction runs. The script reads, through qtest:
 
 - the reset ROM at 0x1000: its words, the address of the device tree that
@@ -31,7 +31,7 @@ import subprocess
 import tempfile
 
 ROM = 0x1000
-ROM_WORDS = 16
+ROM_WORDS = 32
 FW_CFG = 0x1010_0000
 CPU = (
     "rv64,h=off,zbc=off,zfa=off,zawrs=off,zicbom=off,zicbop=off,zicboz=off,"
@@ -45,7 +45,6 @@ class Qtest:
             argv,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
             text=True,
         )
 
@@ -56,7 +55,7 @@ class Qtest:
             answer = self.process.stdout.readline()
             if not answer:
                 raise RuntimeError(f"QEMU closed qtest at {line!r}")
-            if answer.startswith("IRQ"):
+            if answer.startswith(("IRQ", "[")):
                 continue
             if not answer.startswith("OK"):
                 raise RuntimeError(f"{line!r}: {answer.strip()}")
@@ -76,7 +75,9 @@ class Qtest:
         return int.from_bytes(self.read(address, 8), "little")
 
     def close(self):
+        # A stopped machine outlives the end of its qtest stream.
         self.process.stdin.close()
+        self.process.terminate()
         self.process.wait(timeout=10)
 
 
@@ -88,10 +89,14 @@ def fw_cfg_select(q, key):
 
 def fw_cfg_bytes(q, key, size):
     fw_cfg_select(q, key)
+    # The data register reads up to 8 bytes of the stream at once, in
+    # stream order.
     out = bytearray()
-    for _ in range(size):
-        (value,) = q.command(f"readb {FW_CFG:#x}")
-        out.append(int(value, 16))
+    while len(out) < size:
+        n = min(8, size - len(out))
+        n = 1 << (n.bit_length() - 1)
+        (value,) = q.command(f"read {FW_CFG:#x} {n}")
+        out += bytes.fromhex(value[2:])
     return bytes(out)
 
 
@@ -132,7 +137,8 @@ def probe(qemu, bios, code, vars_, memory, harts, work):
     argv = [
         qemu,
         "-machine", "virt,acpi=off",
-        "-accel", "qtest",
+        "-accel", "tcg",
+        "-S",
         "-qtest", "stdio",
         "-cpu", CPU,
         "-m", str(memory),
@@ -154,10 +160,13 @@ def probe(qemu, bios, code, vars_, memory, harts, work):
         )
         dtb_size = int.from_bytes(q.read(dtb_at + 4, 4), "big")
         dtb = q.read(dtb_at, dtb_size)
-        info_at = next(
-            w
-            for w in words
-            if ROM <= w < ROM + 0x1000 and q.u64(w) == 0x4942534F
+        # The record is in the ROM after the code: found by its magic
+        # ("OSBI"), at an 8-byte boundary.
+        page = q.read(ROM, 0x200)
+        info_at = ROM + next(
+            at
+            for at in range(0, len(page) - 8, 8)
+            if int.from_bytes(page[at : at + 8], "little") == 0x4942534F
         )
         info = [q.u64(info_at + 8 * i) for i in range(5)]
         record = {

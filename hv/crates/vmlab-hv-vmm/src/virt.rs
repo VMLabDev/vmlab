@@ -139,7 +139,7 @@ impl MachineClock {
         }
     }
 
-    fn set_running(&self, running: bool) {
+    pub(crate) fn set_running(&self, running: bool) {
         let mut state = self.state.lock();
         if state.0 == running {
             return;
@@ -292,7 +292,7 @@ impl Controller {
 /// `assemble`). Without it, QEMU's `its=off`, the machine has no MSI
 /// controller and its guest uses INTx, so a message reaches nothing
 /// (DESIGN.md V7).
-struct NoMsi;
+pub(crate) struct NoMsi;
 
 impl MsiSink for NoMsi {
     fn signal(&self, _msg: MsiMessage) {}
@@ -358,7 +358,7 @@ impl HostBridge {
     /// For each register that a guest can write, the bits that it can.
     const WRITABLE: [(usize, u32); 3] = [(1, 0x507), (3, 0xff), (15, 0xff)];
 
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut registers = [0; 16];
         // Red Hat's generic PCIe host bridge, class 06 00.
         registers[0] = 0x0008_1b36;

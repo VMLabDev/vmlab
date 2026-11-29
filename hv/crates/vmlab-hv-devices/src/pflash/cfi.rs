@@ -78,15 +78,29 @@ impl CfiFlash {
     /// after it. A writable bank keeps the file in step with every program
     /// and erase inside the length of the file.
     pub fn open(path: &Path, writable: bool) -> Result<Self, DeviceError> {
+        Self::open_sized(path, writable, BANK_SIZE)
+    }
+
+    /// As `open`, for a bank of `size` bytes, a power of two of whole
+    /// erase blocks: the riscv64 `virt` machine has banks of 32 MiB (phase
+    /// 3b, DESIGN.md V1), and its CFI query says so.
+    pub fn open_sized(path: &Path, writable: bool, size: usize) -> Result<Self, DeviceError> {
+        if !size.is_power_of_two() || size < BLOCK_SIZE || size > BANK_SIZE {
+            return Err(DeviceError::Other(format!(
+                "a flash bank of {size} bytes is not a power of two of whole blocks"
+            )));
+        }
         let file = OpenOptions::new().read(true).write(writable).open(path)?;
         let len = file.metadata()?.len();
-        if len == 0 || len > BANK_SIZE as u64 {
+        if len == 0 || len > size as u64 {
             return Err(DeviceError::Other(format!(
-                "a flash bank of virt takes an image of 1 byte to 64 MiB, and {} has {len} bytes",
+                "a flash bank of {} MiB takes an image of 1 byte to {} MiB, and {} has {len} bytes",
+                size >> 20,
+                size >> 20,
                 path.display()
             )));
         }
-        let mut bytes = vec![0xff; BANK_SIZE];
+        let mut bytes = vec![0xff; size];
         file.read_exact_at(&mut bytes[..len as usize], 0)?;
         Ok(Self::with(bytes, writable.then_some(file)))
     }
@@ -226,11 +240,11 @@ impl CfiFlash {
     }
 
     /// The CFI query table of one chip, by its index.
-    fn query(index: usize) -> u8 {
+    fn query(bank: usize, index: usize) -> u8 {
         // The size of one chip is half of the bank.
-        let chip_bits = (BANK_SIZE / (BANK_WIDTH / DEVICE_WIDTH)).trailing_zeros() as u8;
+        let chip_bits = (bank / (BANK_WIDTH / DEVICE_WIDTH)).trailing_zeros() as u8;
         let chip_block = BLOCK_SIZE / (BANK_WIDTH / DEVICE_WIDTH);
-        let blocks = BANK_SIZE / BLOCK_SIZE;
+        let blocks = bank / BLOCK_SIZE;
         match index {
             0x10 => b'Q',
             0x11 => b'R',
@@ -269,7 +283,7 @@ impl CfiFlash {
     }
 
     fn read_byte(&self, address: usize) -> u8 {
-        if address >= BANK_SIZE {
+        if address >= self.bytes.len() {
             return 0xff;
         }
         // Each chip answers in the low byte of its 16 bits.
@@ -282,7 +296,7 @@ impl CfiFlash {
                 (true, 1) => 0x18,
                 _ => 0,
             },
-            Mode::Query if low => Self::query(index & 0xff),
+            Mode::Query if low => Self::query(self.bytes.len(), index & 0xff),
             Mode::Query => 0,
             _ if low => self.status,
             _ => 0,
@@ -310,7 +324,7 @@ impl BusDevice for CfiFlash {
         let Some(end) = start.checked_add(data.len()) else {
             return;
         };
-        if data.is_empty() || end > BANK_SIZE || data.len() > BANK_WIDTH {
+        if data.is_empty() || end > self.bytes.len() || data.len() > BANK_WIDTH {
             return;
         }
         match self.mode {
@@ -457,11 +471,13 @@ impl Snapshot for CfiFlash {
             || saved
                 .buffer
                 .iter()
-                .any(|(start, data)| data.len() > BANK_WIDTH || start + data.len() > BANK_SIZE)
+                .any(|(start, data)| {
+                    data.len() > BANK_WIDTH || start + data.len() > self.bytes.len()
+                })
         {
             return Err(invalid("the program buffer is outside the bank"));
         }
-        let count = BANK_SIZE / BLOCK_SIZE;
+        let count = self.bytes.len() / BLOCK_SIZE;
         let mut array: Vec<Option<&[u8]>> = vec![None; count];
         while !blocks.is_empty() {
             let (index, rest) = blocks

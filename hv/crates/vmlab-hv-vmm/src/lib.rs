@@ -32,6 +32,7 @@ pub mod pci;
 pub mod pm;
 pub mod q35;
 pub mod raspi;
+pub mod riscv_virt;
 mod reset;
 pub mod serial_log;
 pub mod smm;
