@@ -128,7 +128,7 @@ fn the_smsc95xx_gives_received_frames_behind_status_words_with_their_sums() {
     let size = (u32::from_le_bytes(urb[0..4].try_into().unwrap()) >> 16) as usize;
     assert_eq!(size, one.len() + 2 + 4);
     assert_eq!(&urb[4..4 + one.len()], &one[..]);
-    let sum = u16::from_be_bytes([urb[4 + one.len()], urb[5 + one.len()]]);
+    let sum = u16::from_be_bytes([urb[8 + one.len()], urb[9 + one.len()]]);
     assert_eq!(sum, receive_sum(&one));
     let next = (4 + size).next_multiple_of(4);
     let size2 = (u32::from_le_bytes(urb[next..next + 4].try_into().unwrap()) >> 16) as usize;

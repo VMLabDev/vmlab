@@ -12,9 +12,9 @@
 //!   where it goes in its high half).
 //! - Bulk IN endpoint 1 gives frames behind a status word (the length with
 //!   the frame check sequence in bits 29:16) and the receive offset of
-//!   HW_CFG, each followed by two bytes of the sum past its Ethernet header
-//!   when the receive checksum is on and by the four bytes of the FCS, and
-//!   padded to four bytes; more than one in a transfer when HW_CFG asks.
+//!   HW_CFG, each followed by the four bytes of the FCS and, when the
+//!   receive checksum is on, by two bytes of the sum past its Ethernet
+//!   header, and padded to four bytes; more than one in a transfer when HW_CFG asks.
 //! - Interrupt IN endpoint 3 has nothing to report: the guest's PHY driver
 //!   polls.
 //! - The EEPROM holds the MAC at offset 1 (behind the signature 0xa5), and
@@ -275,10 +275,12 @@ impl Smsc95xx {
             out.extend(((size as u32) << 16).to_le_bytes());
             out.resize(out.len() + offset, 0);
             out.extend_from_slice(&frame);
+            out.extend(crate::nic::fcs(&frame));
+            // The sum follows the FCS: the driver takes the last two bytes
+            // of the frame, then the four before them.
             if coe {
                 out.extend(receive_sum(&frame).to_be_bytes());
             }
-            out.extend(crate::nic::fcs(&frame));
             out.resize(out.len().next_multiple_of(4), 0);
         }
         if out.is_empty() {

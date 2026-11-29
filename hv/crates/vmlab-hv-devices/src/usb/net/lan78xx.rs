@@ -17,7 +17,7 @@
 //!   disabled state, the FIFO resets end at once, the data port is always
 //!   ready, and the lite reset and the PHY reset are done at once. The MAC
 //!   is in RX_ADDRL and RX_ADDRH from the reset, as the chip loads it from
-//!   its EEPROM, so the guest reads no EEPROM or OTP.
+//!   its EEPROM; the EEPROM reads blank (0xff) and the OTP 0.
 //! - The internal Gigabit PHY answers on MDIO address 1 through MII_ACC and
 //!   MII_DATA.
 //!
@@ -39,6 +39,7 @@ const HW_CFG: u32 = 0x010;
 const PMT_CTL: u32 = 0x014;
 const DP_SEL: u32 = 0x024;
 const E2P_CMD: u32 = 0x040;
+const E2P_DATA: u32 = 0x044;
 const RFE_CTL: u32 = 0x0b0;
 const FCT_RX_CTL: u32 = 0x0c0;
 const FCT_TX_CTL: u32 = 0x0c4;
@@ -61,8 +62,6 @@ const PMT_CTL_PHY_RST: u32 = 1 << 4;
 const PMT_CTL_READY: u32 = 1 << 7;
 const DP_SEL_DPRDY: u32 = 1 << 31;
 const E2P_CMD_BUSY: u32 = 1 << 31;
-/// No EEPROM answers: a command times out at once.
-const E2P_CMD_TIMEOUT: u32 = 1 << 10;
 const MAC_CR_RST: u32 = 1 << 0;
 const ENABLE: u32 = 1 << 0;
 /// MAC_RX and MAC_TX: the block is disabled.
@@ -166,9 +165,11 @@ impl Lan78xx {
             }
             DP_SEL => *slot = value & !DP_SEL_DPRDY,
             E2P_CMD => {
+                // The EEPROM is blank: a read gives 0xff, so the guest finds
+                // no signature, and a write changes nothing.
                 *slot = value & !E2P_CMD_BUSY;
-                if value & E2P_CMD_BUSY != 0 {
-                    *slot |= E2P_CMD_TIMEOUT;
+                if value & E2P_CMD_BUSY != 0 && (value >> 28) & 7 == 0 {
+                    self.regs[(E2P_DATA / 4) as usize] = 0xff;
                 }
             }
             MAC_CR => *slot = value & !MAC_CR_RST,
