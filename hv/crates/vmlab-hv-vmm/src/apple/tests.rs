@@ -188,6 +188,11 @@ fn the_adt_of_card_z1_has_what_m1n1_reads_on_its_way_to_the_proxy() {
     assert_eq!(string("/cpus/cpu0", "state"), "running");
     assert_eq!(word("/cpus/cpu0", "cpu-id"), 0);
     assert_eq!(resolve(&back, "/arm-io/uart0"), (map::UART0, uart::SIZE));
+    // The node that ends the tree is a leaf of the root: m1n1 walks the
+    // children of `/cpus` and `/arm-io` one header past their last.
+    let last = back.children.last().unwrap();
+    assert_eq!(last.name(), Some("chosen"));
+    assert!(last.children.is_empty());
 }
 
 #[test]

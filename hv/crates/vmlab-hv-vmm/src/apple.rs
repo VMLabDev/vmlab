@@ -278,32 +278,35 @@ pub fn tree(desc: &MachineDescription) -> Node {
     let mut reg = Vec::new();
     reg.extend(cells64(map::UART0 - map::ARM_IO));
     reg.extend(cells64(uart::SIZE));
+    let chosen = Node::new("chosen")
+        .u32("board-id", BOARD_ID)
+        .u32("chip-id", CHIP_ID)
+        .string("firmware-version", FIRMWARE_VERSION)
+        .string("system-firmware-version", FIRMWARE_VERSION)
+        .u64("dram-base", map::RAM)
+        .u64("dram-size", ram);
+    let arm_io = Node::new("arm-io")
+        .u32("#address-cells", 2)
+        .u32("#size-cells", 2)
+        .cells("ranges", &ranges)
+        .with(
+            Node::new("uart0")
+                .string("device_type", "uart")
+                .cells("reg", &reg),
+        );
+    // `/chosen` is the last node of the tree. m1n1's loop over the
+    // children of a node (`ADT_FOREACH_CHILD`) reads the header after its
+    // last child, and its reader refuses one past the end of the tree with
+    // a panic: so the last node is in no node whose children m1n1 walks
+    // (`/cpus`, `/arm-io`), and has no children (finding of card Z1, U1).
     Node::new("device-tree")
         .u32("#address-cells", 2)
         .u32("#size-cells", 2)
         .string("model", MODEL)
         .string("target-type", TARGET_TYPE)
-        .with(
-            Node::new("chosen")
-                .u32("board-id", BOARD_ID)
-                .u32("chip-id", CHIP_ID)
-                .string("firmware-version", FIRMWARE_VERSION)
-                .string("system-firmware-version", FIRMWARE_VERSION)
-                .u64("dram-base", map::RAM)
-                .u64("dram-size", ram),
-        )
         .with(cpus)
-        .with(
-            Node::new("arm-io")
-                .u32("#address-cells", 2)
-                .u32("#size-cells", 2)
-                .cells("ranges", &ranges)
-                .with(
-                    Node::new("uart0")
-                        .string("device_type", "uart")
-                        .cells("reg", &reg),
-                ),
-        )
+        .with(arm_io)
+        .with(chosen)
 }
 
 /// What the boot stage writes into RAM, and where the CPU starts: a value
