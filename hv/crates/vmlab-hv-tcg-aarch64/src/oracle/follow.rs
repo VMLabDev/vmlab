@@ -1707,9 +1707,18 @@ impl Follower {
                         let reset = super::corpus::reset_system(&self.compared);
                         let now = system_of(&self.cpu.state, &self.compared);
                         let named = super::corpus::named(&self.compared, &reset, &now);
+                        // Our walk for X0, the base of the accesses of a
+                        // stream with the MMU on.
+                        let walk = if self.translated {
+                            let x0 = self.cpu.state.x(0);
+                            let (descriptors, phys) = self.cpu.walk_trace(x0);
+                            format!("; our walk for X0 {x0:#x} reads {descriptors:x?} and gives {phys:x?}")
+                        } else {
+                            String::new()
+                        };
                         break Err(differed(
                             format!(
-                                "QEMU took a discontinuity of the kind {kind} from {from_pc:#x} to {to_pc:#x} and we are at {:#x}; {}",
+                                "QEMU took a discontinuity of the kind {kind} from {from_pc:#x} to {to_pc:#x} and we are at {:#x}; {}{walk}",
                                 ours.pc,
                                 super::corpus::named_text("sys", &named)
                             ),
