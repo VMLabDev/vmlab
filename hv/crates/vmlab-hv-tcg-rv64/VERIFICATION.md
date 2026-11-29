@@ -1042,7 +1042,7 @@ By hand, outside the test, the first boot of the template (with the host
 otherwise quiet) went on to systemd's `debian login:` on ttyS0 in under
 600 s. The boot of the windows, with a QEMU of the lockstep, a bench and a
 build beside it, went to emergency mode instead: systemd timed out after
-90 s waiting for the partition of `/boot/efi` (kernel time 91.8 s at its
+90 s waiting for the partition of `/boot/efi` (kernel time about 91 s at its
 generators in both boots). Whether that is speed, which C8 brings, or an
 interrupt lost on the shared INTx line (R4), is left to C10, which owns
 the boots to agent ready; the test ends at systemd for that reason.
