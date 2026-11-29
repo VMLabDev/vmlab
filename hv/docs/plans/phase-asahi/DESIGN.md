@@ -786,7 +786,9 @@ D2 asks that the design stops where only an Apple binary could answer.
 ### Unknowns, and the card that settles each
 
 - **U1.** Whether m1n1 reaches its proxy with the ADT of V4, and which
-  missing node it stops at. Z1.
+  missing node it stops at. Z1. Settled in `Z1-REPORT.md`: it reaches the
+  proxy once the boot stage hands it a framebuffer in the video record and
+  the ADT ends in a leaf of the root; every missing node is a message.
 - **U2.** The exact Apple registers that a Linux boot at EL2 touches. Z3,
   from the loud log.
 - **U3.** The ID register fields that C2 leaves open. Z3 lists each with its

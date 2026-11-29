@@ -263,16 +263,66 @@ fn an_access_of_el0_fills_the_tables_of_el0() {
 }
 
 #[test]
-fn an_unprivileged_access_fills_nothing() {
+fn an_unprivileged_access_of_el1_fills_the_tables_of_el0_and_then_hits() {
+    // Card #1221: `LDTR` and `STTR` at EL1 are made as EL0, so they fill
+    // the tables of EL0 and hit there, inline, from then on.
     let mut machine = Machine::new(&[ldtr(1, 0), sttr(1, 2), HVC]);
     machine.map(VA, DATA | AF | USER | NO_EXECUTE);
+    machine
+        .cpu
+        .memory
+        .write(DATA + 0x10, &0x7788u64.to_le_bytes())
+        .unwrap();
     machine.cpu.state.set_x(0, VA + 0x10);
     machine.cpu.state.set_x(2, VA + 0x20);
     machine.run();
     assert_eq!(machine.cpu.taken, None);
-    assert!(machine.cpu.fast_tlb().expect("the JIT is on").is_empty());
-    // They take the thunk, which is not a miss of the fast TLB.
-    assert_eq!(machine.misses(), 0);
+    assert_eq!(machine.word(DATA + 0x20), 0x7788);
+    assert!(machine.holds(EL0, false, VA) && machine.holds(EL0, true, VA));
+    assert!(!machine.holds(EL1, false, VA) && !machine.holds(EL1, true, VA));
+    assert_eq!(machine.misses(), 2);
+    // Again: both hit, and both reach the memory.
+    machine
+        .cpu
+        .memory
+        .write(DATA + 0x10, &0x99aau64.to_le_bytes())
+        .unwrap();
+    machine.run();
+    assert_eq!(machine.cpu.taken, None);
+    assert_eq!(machine.misses(), 2);
+    assert_eq!(machine.cpu.jit_counts().tlb_accesses, 4);
+    assert_eq!(machine.word(DATA + 0x20), 0x99aa);
+}
+
+#[test]
+fn an_unprivileged_access_does_not_hit_the_entries_of_el1() {
+    // A page of EL1 alone: the load of EL1 fills the read table of EL1, and
+    // the `LDTR` after it misses in the tables of EL0 and takes the
+    // permission fault of EL0, filling nothing there.
+    let mut machine = Machine::new(&[ldr(1, 0), ldtr(3, 0), HVC]);
+    machine.map(VA, DATA | AF | NO_EXECUTE);
+    machine.cpu.state.set_x(0, VA + 0x10);
+    machine.cpu.state.set_x(3, 0x55);
+    for _ in 0..2 {
+        machine.cpu.taken = None;
+        machine.cpu.state.set_pc(CODE);
+        assert!(matches!(machine.cpu.run(100), Stop::Hypercall { .. }));
+        let taken = machine.cpu.taken.expect("the LDTR faults");
+        assert_eq!(taken.from, CODE + 4);
+        assert_eq!(machine.cpu.state.x(3), 0x55);
+        assert!(machine.holds(EL1, false, VA));
+        assert!(!machine.holds(EL0, false, VA) && !machine.holds(EL0, true, VA));
+    }
+    // A page that EL0 may read and not write: `STTR` faults after an
+    // `LDTR` filled the read table of EL0, and fills no write entry.
+    let mut machine = Machine::new(&[ldtr(1, 0), sttr(1, 0), HVC]);
+    machine.map(VA, DATA | AF | USER | READ_ONLY | NO_EXECUTE);
+    machine.cpu.state.set_x(0, VA + 0x10);
+    assert!(matches!(machine.cpu.run(100), Stop::Hypercall { .. }));
+    let taken = machine.cpu.taken.expect("the STTR faults");
+    assert_eq!(taken.from, CODE + 4);
+    assert!(machine.holds(EL0, false, VA));
+    assert!(!machine.holds(EL0, true, VA) && !machine.holds(EL1, true, VA));
 }
 
 #[test]

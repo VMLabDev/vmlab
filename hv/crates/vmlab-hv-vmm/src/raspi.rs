@@ -1330,10 +1330,10 @@ pub fn assemble(
         vcpus: vcpus.clone(),
         powered: Mutex::new(vec![false; cpus]),
         clock,
-        gic: interrupts.controller,
+        gic: Some(interrupts.controller),
         ged: None,
         rtc: None,
-        uart,
+        uart: Some(uart),
         console,
         fw_cfg: None,
         flash: None,
@@ -1362,6 +1362,7 @@ pub fn assemble(
             absent: Mutex::new(BTreeSet::new()),
             stage,
         }),
+        apple: None,
     });
     virt.power_on(&ram)?;
     shared
