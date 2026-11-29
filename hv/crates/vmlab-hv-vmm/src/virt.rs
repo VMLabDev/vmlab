@@ -222,13 +222,21 @@ pub(crate) enum Controller {
     V2(Arc<Mutex<Gic>>),
     /// A GICv3, with its ITS or without (QEMU's `its=off`).
     V3(Arc<Mutex<Gicv3>>, Option<Arc<Mutex<Its>>>),
+    /// The ARM-local and the legacy controller of a Raspberry Pi of group
+    /// B1 (phase raspi RG2), which wires its own lines (`raspi.rs`).
+    Bcm2836(
+        Arc<Mutex<vmlab_hv_devices::bcm2836::local::LocalController>>,
+        Arc<Mutex<vmlab_hv_devices::bcm2836::armctrl::ArmController>>,
+    ),
 }
 
 impl Controller {
+    /// The line of an SPI of a GIC. The `virt` machine has a GIC.
     fn spi_line(&self, spi: u32) -> Arc<dyn IrqLine> {
         match self {
             Self::V2(gic) => Gic::spi_line(gic, spi as usize),
             Self::V3(gic, _) => Gicv3::spi_line(gic, spi as usize),
+            Self::Bcm2836(..) => unreachable!("the virt machine has a GIC"),
         }
     }
 
@@ -236,13 +244,17 @@ impl Controller {
         match self {
             Self::V2(gic) => Gic::ppi_line(gic, cpu, intid),
             Self::V3(gic, _) => Gicv3::ppi_line(gic, cpu, intid),
+            Self::Bcm2836(..) => unreachable!("the virt machine has a GIC"),
         }
     }
 
-    fn snapshot(&self) -> &Mutex<dyn Snapshot> {
+    /// The state of the controller in a snapshot. The controllers of a
+    /// Raspberry Pi keep none yet (RG7): such a machine takes no snapshot.
+    fn snapshot(&self) -> Option<&Mutex<dyn Snapshot>> {
         match self {
-            Self::V2(gic) => &**gic,
-            Self::V3(gic, _) => &**gic,
+            Self::V2(gic) => Some(&**gic),
+            Self::V3(gic, _) => Some(&**gic),
+            Self::Bcm2836(..) => None,
         }
     }
 
@@ -250,7 +262,7 @@ impl Controller {
     fn its(&self) -> Option<&Arc<Mutex<Its>>> {
         match self {
             Self::V3(_, its) => its.as_ref(),
-            Self::V2(_) => None,
+            Self::V2(_) | Self::Bcm2836(..) => None,
         }
     }
 
@@ -262,6 +274,10 @@ impl Controller {
                     its.lock().reset()?;
                 }
                 gic.lock().reset()
+            }
+            Self::Bcm2836(local, armctrl) => {
+                armctrl.lock().reset()?;
+                local.lock().reset()
             }
         }
     }
