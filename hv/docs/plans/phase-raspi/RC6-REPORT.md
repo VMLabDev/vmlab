@@ -92,7 +92,7 @@ lease. At a root shell on the PL011 (`systemd.debug_shell`) bash's
 `/dev/tcp` sends 100 MiB from `/dev/urandom` to the peer's sink, and reads
 100 MiB of the peer's source into `sha256sum`.
 
-Result (release build, commit `df16806d` and later, run on 2026-11-29):
+Result (release build of commit `95628585`, run on 2026-11-29; the later commits change formatting, tests and documents only):
 1 passed in 74.8 s.
 
 | Step | Measured |
