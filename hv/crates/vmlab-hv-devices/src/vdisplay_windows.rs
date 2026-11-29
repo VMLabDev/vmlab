@@ -505,7 +505,7 @@ mod tests {
         assert_eq!(r.load_u32(HOST_EPOCH), 1);
         assert_eq!(device.state_id(), "vdisplay-windows");
         assert!(
-            Device::new_windows(64 << 20, 1).is_err(),
+            Device::new_windows(32 << 20, 1).is_err(),
             "no room for a 4K window"
         );
         assert!(Device::new_windows(SIZE, 0).is_err());
@@ -608,7 +608,8 @@ mod tests {
         assert_eq!(frames(&events)[0].seq, 2);
         assert_eq!(reader.retries(), 1);
         // A writer that never stops moving the sequence: no frame, no refusal.
-        let mut seq = 2;
+        let mut seq = 3;
+        region.store_u32(WindowDisplay::TABLE_OFFSET + slot::FRAME_SEQ, seq);
         let events = reader
             .poll_with_hook(|_| {
                 seq += 1;
