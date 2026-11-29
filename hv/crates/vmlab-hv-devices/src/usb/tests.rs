@@ -1813,6 +1813,8 @@ fn a_suspended_keyboard_with_remote_wakeup_resumes_its_port_on_a_key() {
                 &[],
             );
         }
+        // The port of the controller's default tablet.
+        let _ = driver.hc.detach(KEYBOARD_PORT);
         driver
             .hc
             .attach(KEYBOARD_PORT, Box::new(keyboard))
