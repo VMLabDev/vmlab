@@ -301,6 +301,13 @@ fn m1n1_prints_its_banner_and_runs_its_proxy_which_reads_and_writes_memory() {
         );
     }
     eprintln!("== m1n1 ==\n{log}");
+    // The accesses that no device of the machine decoded, and each system
+    // register that the CPU lacks (R1): the log of vmlab-hv at warn, and
+    // the machine's own lines.
+    eprintln!(
+        "== vmlab-hv ==\n{}",
+        std::fs::read_to_string(&machine.hv_log).unwrap_or_default()
+    );
     match (
         input("VMLAB_HV_TEST_APPLE_PROXYCLIENT"),
         std::env::var("VMLAB_HV_TEST_APPLE_P4").ok(),
