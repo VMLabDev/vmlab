@@ -357,12 +357,11 @@ impl Bcm2711Pcie {
             reg::MSI_SET | reg::MSI_CLEAR | reg::MSI_MASK_SET | reg::MSI_MASK_CLEAR => 0,
             o if (reg::EXT_CFG_DATA..reg::EXT_CFG_DATA + 0x1000).contains(&o) => {
                 match self.selected() {
-                    Some((slot, function)) => self.root.lock().config_read(
-                        0,
-                        slot,
-                        function,
-                        (o - reg::EXT_CFG_DATA) / 4,
-                    ),
+                    Some((slot, function)) => {
+                        self.root
+                            .lock()
+                            .config_read(0, slot, function, (o - reg::EXT_CFG_DATA) / 4)
+                    }
                     None => u32::MAX,
                 }
             }
@@ -392,8 +391,8 @@ impl Bcm2711Pcie {
                 state.bar = (state.bar & !0xffff_ffff) | u64::from(merged(state.bar as u32));
             }),
             reg::MSI_BAR_HI => self.msi.change(|state| {
-                state.bar = (state.bar & 0xffff_ffff)
-                    | (u64::from(merged((state.bar >> 32) as u32)) << 32);
+                state.bar =
+                    (state.bar & 0xffff_ffff) | (u64::from(merged((state.bar >> 32) as u32)) << 32);
             }),
             reg::MSI_DATA_CONFIG => self.msi.change(|state| {
                 state.data_config = merged(state.data_config);
@@ -456,8 +455,7 @@ impl Bcm2711Pcie {
         Outbound {
             cpu_base: base_mb << 20,
             cpu_limit: (limit_mb << 20) | 0xf_ffff,
-            pci_base: u64::from(self.get(reg::WIN0_LO))
-                | (u64::from(self.get(reg::WIN0_HI)) << 32),
+            pci_base: u64::from(self.get(reg::WIN0_LO)) | (u64::from(self.get(reg::WIN0_HI)) << 32),
         }
     }
 

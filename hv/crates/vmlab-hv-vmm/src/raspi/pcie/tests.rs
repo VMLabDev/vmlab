@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
+use vm_memory::GuestAddress;
 use vmlab_hv_devices::usb::{PciIdentity, XhciController};
 use vmlab_hv_devices::{BusDevice, GuestMemory, IrqLine, MsiMessage, MsiSink, PciDevice};
-use vm_memory::GuestAddress;
 
 use super::*;
 

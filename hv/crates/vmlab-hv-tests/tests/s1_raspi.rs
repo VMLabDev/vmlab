@@ -330,7 +330,14 @@ const USB_ON_THE_WAY: &[&str] = &[
 const PROBE_ERRORS: &[&str] = &["error", "fail", "timeout", "timed out", "not found"];
 
 /// The drivers of the lines that [`PROBE_ERRORS`] applies to.
-const USB_DRIVERS: &[&str] = &["brcm-pcie", "pcieport", "0000:01:00.0", "xhci", "usb 1-", "usb 2-"];
+const USB_DRIVERS: &[&str] = &[
+    "brcm-pcie",
+    "pcieport",
+    "0000:01:00.0",
+    "xhci",
+    "usb 1-",
+    "usb 2-",
+];
 
 /// Lines of those drivers that name an error and are expected, each with
 /// its reason.
@@ -412,8 +419,8 @@ fn the_vl805_lists_its_xhci_and_carries_keys_to_the_console() {
             .spawn()
             .expect("spawn vmlab-hv"),
     );
-    let serial = || String::from_utf8_lossy(&std::fs::read(&serial_log).unwrap_or_default())
-        .into_owned();
+    let serial =
+        || String::from_utf8_lossy(&std::fs::read(&serial_log).unwrap_or_default()).into_owned();
     let diagnostics = || {
         format!(
             "== serial ==\n{}\n== vmlab-hv ==\n{}",
@@ -440,8 +447,11 @@ fn the_vl805_lists_its_xhci_and_carries_keys_to_the_console() {
         "{:?}",
         control.capabilities()
     );
-    let keys = Display::connect(dir.path().join("display.sock"), Capabilities(Capabilities::INPUT))
-        .expect("the display socket");
+    let keys = Display::connect(
+        dir.path().join("display.sock"),
+        Capabilities(Capabilities::INPUT),
+    )
+    .expect("the display socket");
     let log = loop {
         let log = serial();
         if log.contains(LOGIN) {

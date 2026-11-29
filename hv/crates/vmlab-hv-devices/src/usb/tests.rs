@@ -1784,7 +1784,11 @@ fn a_controller_presented_as_another_keeps_that_identity_across_a_reset() {
         assert_eq!(hc.config_read(0), 0x3483_1106);
         assert_eq!(hc.config_read(2), 0x0c03_3001, "class 0c0330, revision 1");
         assert_eq!(hc.config_read(11), 0x3483_1106);
-        assert_eq!(hc.config_read(0xa0 / 4) >> 20 & 0xf, 0, "a PCI Express Endpoint");
+        assert_eq!(
+            hc.config_read(0xa0 / 4) >> 20 & 0xf,
+            0,
+            "a PCI Express Endpoint"
+        );
         // A write to the IDs is ignored.
         hc.config_write(0, 0, &0xffff_ffffu32.to_le_bytes());
         hc.reset().unwrap();
@@ -1817,10 +1821,7 @@ fn a_suspended_keyboard_with_remote_wakeup_resumes_its_port_on_a_key() {
         }
         // The port of the controller's default tablet.
         let _ = driver.hc.detach(KEYBOARD_PORT);
-        driver
-            .hc
-            .attach(KEYBOARD_PORT, Box::new(keyboard))
-            .unwrap();
+        driver.hc.attach(KEYBOARD_PORT, Box::new(keyboard)).unwrap();
         driver.hc.config_write(1, 0, &6u16.to_le_bytes());
         driver.write(0x40, 1);
         let portsc = 0x440 + (u64::from(KEYBOARD_PORT) - 1) * 16;
