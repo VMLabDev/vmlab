@@ -76,6 +76,10 @@ pub struct MachineDescription {
     /// Optional shared-memory virtual monitor. Absent means disabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub virtual_display: Option<VirtualDisplay>,
+    /// Optional shared-memory window device (apps console, version 2 of the
+    /// VMLABDSP layout). Absent means disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_display: Option<WindowDisplay>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tablet: Option<PciAddress>,
     /// The xHCI controller for host USB passthrough (the VM's `usb = true`):
@@ -226,6 +230,58 @@ impl VirtualDisplay {
 
     pub fn valid_memory_bytes(size: u64) -> bool {
         size.is_power_of_two() && size >= Self::MIN_MEMORY_BYTES && size <= isize::MAX as u64
+    }
+}
+
+/// Version-two VMLABDSP window device: one slot per guest window
+/// (`hv/docs/plans/apps-console/CONTRACT.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowDisplay {
+    pub pci: PciAddress,
+    #[serde(default = "WindowDisplay::default_memory_bytes")]
+    pub memory_bytes: u64,
+    #[serde(default = "WindowDisplay::default_slots")]
+    pub slots: u32,
+}
+
+impl WindowDisplay {
+    pub const MAX_WIDTH: u32 = 3840;
+    pub const MAX_HEIGHT: u32 = 2160;
+    pub const MAX_SLOTS: u32 = 32;
+    /// The header page and the cursor page of version 1, then the slot table.
+    pub const TABLE_OFFSET: u64 = 4096 + 256 * 256 * 4;
+    pub const SLOT_SIZE: u64 = 128;
+    /// Two buffers of the largest window, page aligned.
+    pub const LARGEST_WINDOW_BYTES: u64 =
+        2 * ((Self::MAX_WIDTH as u64 * Self::MAX_HEIGHT as u64 * 4 + 4095) & !4095);
+
+    pub const fn default_memory_bytes() -> u64 {
+        256 << 20
+    }
+
+    /// One slot until the P1 build of the apps console (U1).
+    pub const fn default_slots() -> u32 {
+        1
+    }
+
+    /// Where the buffer heap starts for a slot count: after the table, page
+    /// aligned.
+    pub const fn heap_offset(slots: u32) -> u64 {
+        (Self::TABLE_OFFSET + slots as u64 * Self::SLOT_SIZE + 4095) & !4095
+    }
+
+    pub fn valid_slots(slots: u32) -> bool {
+        (1..=Self::MAX_SLOTS).contains(&slots)
+    }
+
+    /// A power of two that holds the header, the cursor, the table and the
+    /// two buffers of one window of the largest size.
+    pub fn valid_memory_bytes(size: u64, slots: u32) -> bool {
+        Self::valid_slots(slots)
+            && size.is_power_of_two()
+            && size >= Self::heap_offset(slots) + Self::LARGEST_WINDOW_BYTES
+            && size <= isize::MAX as u64
     }
 }
 
@@ -471,6 +527,12 @@ pub enum AppleBoard {
 pub enum RaspiBoard {
     /// The Raspberry Pi 4 Model B: a BCM2711 with four Cortex-A72.
     Pi4b,
+    /// The Raspberry Pi 400: the Pi 4B's SoC and VL805 in a keyboard, with
+    /// 4 GiB (card RC7).
+    Pi400,
+    /// The Compute Module 4: the BCM2711 without the VL805, whose USB host
+    /// is the SoC's own xHCI behind an MMIO front end (card RC7, RG4).
+    Cm4,
     /// The Raspberry Pi 3 Model B: a BCM2837 with four Cortex-A53 and the
     /// two interrupt controllers of the BCM2836 family (group B1, RC10).
     Pi3b,

@@ -23,7 +23,7 @@
 //! tree with `console=tty1`) and reads the screen with `tesseract`: the text
 //! console shows what the kernel printed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -259,18 +259,88 @@ fn raspberry_pi_os_lite_boots_from_its_sd_card_to_the_login() {
         );
         return;
     };
+    boot_from_sd(
+        "pi4b",
+        2048,
+        &image,
+        &kernel,
+        &dtb,
+        SD_ON_THE_WAY,
+        "VMLAB_HV_TEST_RASPI_SD_LOG_OUT",
+    );
+}
+
+/// S1 of card RC11: Raspberry Pi OS Lite boots from its SD card on the Pi
+/// 3B, through SDHOST and the DMA engine, to the login on the serial
+/// console. The kernel is the image's own; the tree is the image's
+/// `bcm2710-rpi-3-b.dtb` as QEMU's `raspi3b` hands it over with the root of
+/// the image's `cmdline.txt` (RF8). `just raspi3b-sd-s1` in `hv/` fetches
+/// the inputs and sets `VMLAB_HV_TEST_RASPI_SD_IMAGE`,
+/// `VMLAB_HV_TEST_RASPI_SD_KERNEL` and `VMLAB_HV_TEST_RASPI3B_SD_DTB`;
+/// without them it skips with a printed reason. It waits with no time limit
+/// of its own.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires Raspberry Pi OS Lite (just raspi3b-sd-s1)"
+)]
+fn raspberry_pi_os_lite_boots_from_sdhost_to_the_login_on_the_pi_3b() {
+    let (Some(image), Some(kernel), Some(dtb)) = (
+        input("VMLAB_HV_TEST_RASPI_SD_IMAGE"),
+        input("VMLAB_HV_TEST_RASPI_SD_KERNEL"),
+        input("VMLAB_HV_TEST_RASPI3B_SD_DTB"),
+    ) else {
+        eprintln!(
+            "skipping S1 raspi3b SD: set VMLAB_HV_TEST_RASPI_SD_IMAGE, \
+             VMLAB_HV_TEST_RASPI_SD_KERNEL and VMLAB_HV_TEST_RASPI3B_SD_DTB (just raspi3b-sd-s1)"
+        );
+        return;
+    };
+    boot_from_sd(
+        "pi3b",
+        1024,
+        &image,
+        &kernel,
+        &dtb,
+        SDHOST_ON_THE_WAY,
+        "VMLAB_HV_TEST_RASPI3B_SD_LOG_OUT",
+    );
+}
+
+/// What the kernel of the Pi 3B says on its way to the login: SDHOST bound
+/// with its DMA channel, the card, its partitions and the root.
+const SDHOST_ON_THE_WAY: &[&str] = &[
+    "3f202000.mmc: loaded - DMA enabled (>1)",
+    "new high speed SDHC card at address b368",
+    "mmcblk0: p1 p2",
+    "EXT4-fs (mmcblk0p2): mounted filesystem",
+];
+
+/// Boot `board` with `memory_mib` from a qcow2 overlay on `image`, with
+/// `kernel` and `dtb` (RF8), to the serial login; check `on_the_way` in the
+/// log, quit through the control socket, and keep the log at the path that
+/// the variable `log_out` names.
+fn boot_from_sd(
+    board: &str,
+    memory_mib: u64,
+    image: &Path,
+    kernel: &Path,
+    dtb: &Path,
+    on_the_way: &[&str],
+    log_out: &str,
+) {
     let dir = tempfile::Builder::new()
         .prefix("hv-s1-raspi-sd-")
         .tempdir()
         .unwrap();
     let card = dir.path().join("sd.qcow2");
-    let size = std::fs::metadata(&image).unwrap().len();
-    vmlab_disk::ops::create_qcow2(&card, size, Some(&image), Some("raw"))
+    let size = std::fs::metadata(image).unwrap().len();
+    vmlab_disk::ops::create_qcow2(&card, size, Some(image), Some("raw"))
         .expect("an overlay on the image");
     let serial_log = dir.path().join("serial.log");
     let desc = serde_json::json!({
-        "name": "pi4b", "arch": "aarch64", "accel": "tcg", "machine": {"raspi": "pi4b"},
-        "vcpus": 4, "memory_mib": 2048,
+        "name": board, "arch": "aarch64", "accel": "tcg", "machine": {"raspi": board},
+        "vcpus": 4, "memory_mib": memory_mib,
         "boot": {"kind": "kernel", "kernel": kernel, "initrd": null, "cmdline": "",
                  "dtb": dtb},
         "disks": [{"bus": "sd", "id": "sd0", "path": card, "format": "qcow2",
@@ -334,7 +404,7 @@ fn raspberry_pi_os_lite_boots_from_its_sd_card_to_the_login() {
         "the login came after {:.1} s",
         started.elapsed().as_secs_f64()
     );
-    for line in SD_ON_THE_WAY {
+    for line in on_the_way {
         assert!(
             log.contains(line),
             "the log lacks {line:?}\n{}",
@@ -359,7 +429,7 @@ fn raspberry_pi_os_lite_boots_from_its_sd_card_to_the_login() {
     eprintln!("the overlay after the boot: {written:?}");
     // The log of the boot, for RU4 and RO3, and the instruction counts.
     std::fs::write(
-        std::env::var_os("VMLAB_HV_TEST_RASPI_SD_LOG_OUT")
+        std::env::var_os(log_out)
             .map(PathBuf::from)
             .unwrap_or_else(|| dir.path().join("kept.log")),
         &log,

@@ -140,6 +140,9 @@ pub struct RaspiKernel {
     /// QEMU's machine: `raspi4b` (group B2, card RC1) or `raspi3b` (group
     /// B1, card RC10).
     pub board: String,
+    /// An SD card image that the leader boots its root from (card RC11),
+    /// raw, which QEMU never writes (`snapshot=on`).
+    pub sd: Option<PathBuf>,
 }
 
 impl RaspiKernel {
@@ -181,6 +184,12 @@ impl RaspiKernel {
         ]
         .into_iter()
         .map(String::from)
+        .chain(self.sd.iter().flat_map(|sd| {
+            [
+                "-drive".to_string(),
+                format!("if=sd,index=0,format=raw,snapshot=on,file={}", sd.display()),
+            ]
+        }))
         .collect()
     }
 }
@@ -1035,6 +1044,7 @@ mod tests {
                 dtb: "/k/fw.dtb".into(),
                 append: "console=ttyAMA0".into(),
                 board: "raspi4b".into(),
+                sd: None,
             }),
         };
         let argv = options.argv().join(" ");
@@ -1054,6 +1064,13 @@ mod tests {
             "-machine raspi3b -global cortex-a53-arm-cpu.has_el2=off \
              -global cortex-a53-arm-cpu.pmu=off"
         ));
+        // With its SD card (card RC11), which QEMU does not write.
+        b1.raspi.as_mut().unwrap().sd = Some("/i/sd.img".into());
+        assert!(
+            b1.argv()
+                .join(" ")
+                .contains("-drive if=sd,index=0,format=raw,snapshot=on,file=/i/sd.img")
+        );
     }
 
     #[test]

@@ -301,8 +301,8 @@ fn run(desc: MachineDescription, args: Args) -> Result<ExitReason, String> {
                 .unwrap_or_else(|| directory.join("vnc.sock")),
         )),
         // A Raspberry Pi has its display sockets at the defaults: the input
-        // of the keyboard and tablet of the Pi 4B's VL805 (raspi RC5) or of
-        // the hub on the Pi 3B's DWC2 (RC12).
+        // of the keyboard and tablet on the xHCI of a board of group B2
+        // (raspi RC5, RC7) or on the hub of the Pi 3B's DWC2 (RC12).
         (None, vmlab_hv_proto::machine::Machine::Raspi(_)) => {
             Some((directory.join("display.sock"), directory.join("vnc.sock")))
         }

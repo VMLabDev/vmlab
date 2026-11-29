@@ -18,7 +18,7 @@
 //!   whose interrupts the GIC carries.
 
 use super::PASSWORD;
-use crate::{BusDevice, DeviceError, Resettable};
+use crate::{BusDevice, DeviceError, Resettable, Snapshot};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -259,6 +259,31 @@ impl BusDevice for RegisterFile {
 impl Resettable for RegisterFile {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.power_on();
+        Ok(())
+    }
+}
+
+const MAGIC: &[u8; 8] = b"RPIREG01";
+
+impl Snapshot for RegisterFile {
+    /// One file of each kind is on a machine.
+    fn state_id(&self) -> String {
+        format!("raspi/regfile-{:?}", self.kind).to_ascii_lowercase()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        super::save_state(MAGIC, &self.registers)
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let registers: Vec<u32> = super::load_state(MAGIC, bytes, &self.state_id())?;
+        if registers.len() != self.registers.len() {
+            return Err(DeviceError::State(format!(
+                "{}: the state has another count of registers",
+                self.state_id()
+            )));
+        }
+        self.registers = registers;
         Ok(())
     }
 }

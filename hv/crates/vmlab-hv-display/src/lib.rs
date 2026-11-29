@@ -14,7 +14,7 @@ mod transport;
 pub use client::Client;
 pub use core::{
     Cursor, DisplayServer, Frame, FrameSource, HANDSHAKE_TIMEOUT, InputSink, MAX_HANDSHAKES,
-    MAX_SESSIONS, Pixels,
+    MAX_SESSIONS, MAX_SUBSCRIPTIONS, MAX_WINDOWS, Pixels,
 };
 pub use lease::{BufferGuard, BufferLease, REVOKE_AFTER};
 pub use protocol::{Capabilities, FrameFlags, Message, Rect, SurfaceKind};

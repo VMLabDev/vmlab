@@ -1,0 +1,488 @@
+//! Window surfaces (apps console W1 to W3): the `windows` capability, the
+//! subscription, one surface per window and `WindowGone`. No test here waits
+//! on a clock: an absence is shown by the order of what does arrive.
+
+mod common;
+use common::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::FileExt;
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use vmlab_hv_display::{
+    Capabilities as C, Client, DisplayServer, Frame, Message as M, Pixels, Rect, SurfaceKind,
+};
+
+fn connect(
+    server: &DisplayServer,
+    caps: u32,
+) -> (Client, std::thread::JoinHandle<std::io::Result<()>>) {
+    let (a, b) = UnixStream::pair().unwrap();
+    let serving = server.clone();
+    let worker = std::thread::spawn(move || serving.serve_native(a));
+    (Client::from_stream(b, C(caps)).unwrap(), worker)
+}
+
+fn window_frame(fill: u8, width: u32, height: u32, damage: Option<Rect>) -> Frame {
+    let mut frame = frame(fill, width, height);
+    frame.damage = vec![damage.unwrap_or(Rect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    })];
+    frame
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Seen {
+    Configure {
+        window: u64,
+        surface: u64,
+        width: u32,
+        height: u32,
+    },
+    Frame {
+        window: u64,
+        surface: u64,
+        buffer: u32,
+        seq: u64,
+        damage: Vec<Rect>,
+        fill: u8,
+    },
+    Gone(u64),
+}
+
+/// A client that keeps the descriptors of each window surface and releases
+/// the console's own frames as they come.
+struct Viewer {
+    client: Client,
+    surfaces: BTreeMap<u64, (u64, Vec<OwnedFd>)>,
+    console: BTreeSet<u64>,
+}
+
+impl Viewer {
+    fn new(client: Client) -> Self {
+        Self {
+            client,
+            surfaces: BTreeMap::new(),
+            console: BTreeSet::new(),
+        }
+    }
+
+    fn next(&mut self) -> Seen {
+        loop {
+            let packet = self.client.receive().unwrap();
+            match packet.message {
+                M::SurfaceConfigure { surface_id, .. } => {
+                    self.console.insert(surface_id);
+                }
+                M::FrameReady {
+                    surface_id,
+                    buffer,
+                    seq,
+                    ..
+                } if self.console.contains(&surface_id) => {
+                    self.client.release(surface_id, buffer, seq).unwrap();
+                }
+                M::WindowConfigure {
+                    window,
+                    surface_id,
+                    width,
+                    height,
+                    drm_fourcc,
+                    stride,
+                    modifier,
+                    kind,
+                    buffers,
+                } => {
+                    assert_eq!(
+                        (drm_fourcc, stride, modifier, kind, buffers),
+                        (
+                            vmlab_hv_display::protocol::XRGB8888,
+                            width * 4,
+                            0,
+                            SurfaceKind::Shm,
+                            3
+                        )
+                    );
+                    assert_eq!(packet.fds.len(), 3);
+                    assert!(
+                        !self.console.contains(&surface_id)
+                            && !self.surfaces.contains_key(&surface_id),
+                        "surface ids are unique in a connection"
+                    );
+                    self.surfaces.insert(surface_id, (window, packet.fds));
+                    return Seen::Configure {
+                        window,
+                        surface: surface_id,
+                        width,
+                        height,
+                    };
+                }
+                M::FrameReady {
+                    surface_id,
+                    buffer,
+                    seq,
+                    damage,
+                    ..
+                } => {
+                    let (window, fds) = &self.surfaces[&surface_id];
+                    let mut first = [0];
+                    File::from(fds[buffer as usize].try_clone().unwrap())
+                        .read_exact_at(&mut first, 0)
+                        .unwrap();
+                    return Seen::Frame {
+                        window: *window,
+                        surface: surface_id,
+                        buffer,
+                        seq,
+                        damage,
+                        fill: first[0],
+                    };
+                }
+                M::WindowGone { window } => return Seen::Gone(window),
+                M::CursorShape { .. } | M::CursorState { .. } | M::LedState { .. } => {}
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    fn release(&self, seen: &Seen) {
+        let Seen::Frame {
+            surface,
+            buffer,
+            seq,
+            ..
+        } = seen
+        else {
+            panic!("not a frame: {seen:?}")
+        };
+        self.client.release(*surface, *buffer, *seq).unwrap();
+    }
+
+    fn subscribe(&self, window: u64) {
+        self.client.send(&M::WindowSubscribe { window }).unwrap();
+    }
+}
+
+fn full(width: u32, height: u32) -> Vec<Rect> {
+    vec![Rect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    }]
+}
+
+#[test]
+fn one_surface_per_window_damage_resize_and_gone() {
+    let (server, ..) = server();
+    let (client, worker) = connect(&server, C::FRAMES | C::WINDOWS);
+    assert!(client.capabilities.has(C::WINDOWS));
+    let mut viewer = Viewer::new(client);
+    viewer.subscribe(1);
+    viewer.subscribe(2);
+    // A subscription to a window that is not live yet waits for it.
+    viewer.subscribe(3);
+    server
+        .publish_window(1, window_frame(10, 4, 2, None))
+        .unwrap();
+    server
+        .publish_window(2, window_frame(20, 2, 2, None))
+        .unwrap();
+    let mut seen = Vec::new();
+    while seen.len() < 4 {
+        seen.push(viewer.next());
+    }
+    let surface = |window| {
+        seen.iter()
+            .find_map(|s| match s {
+                Seen::Configure {
+                    window: w, surface, ..
+                } if *w == window => Some(*surface),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (one, two) = (surface(1), surface(2));
+    assert_ne!(one, two);
+    for (window, fill, width, height) in [(1, 10, 4, 2), (2, 20, 2, 2)] {
+        assert!(seen.contains(&Seen::Configure {
+            window,
+            surface: surface(window),
+            width,
+            height
+        }));
+        let frame = seen
+            .iter()
+            .find(|s| matches!(s, Seen::Frame { window: w, .. } if *w == window))
+            .unwrap();
+        assert!(
+            matches!(frame, Seen::Frame { fill: f, damage, seq: 1, .. } if *f == fill && *damage == full(width, height)),
+            "{frame:?}"
+        );
+        viewer.release(frame);
+    }
+    // Damage of the next frame of the same window, on the same surface.
+    let damage = Rect {
+        x: 1,
+        y: 0,
+        width: 1,
+        height: 1,
+    };
+    server
+        .publish_window(1, window_frame(11, 4, 2, Some(damage)))
+        .unwrap();
+    let next = viewer.next();
+    assert!(
+        matches!(&next, Seen::Frame { window: 1, surface: s, seq: 2, damage: d, fill: 11, .. } if *s == one && *d == vec![damage]),
+        "{next:?}"
+    );
+    viewer.release(&next);
+    // A size change gets a new surface of the same window.
+    server
+        .publish_window(1, window_frame(12, 8, 4, None))
+        .unwrap();
+    let Seen::Configure {
+        window: 1,
+        surface: resized,
+        width: 8,
+        height: 4,
+    } = viewer.next()
+    else {
+        panic!("expected a new configure of window 1")
+    };
+    assert!(resized != one && resized != two);
+    let next = viewer.next();
+    assert!(matches!(&next, Seen::Frame { surface, fill: 12, seq: 3, .. } if *surface == resized));
+    viewer.release(&next);
+    // The window that was waited for.
+    server
+        .publish_window(3, window_frame(30, 1, 1, None))
+        .unwrap();
+    assert!(matches!(viewer.next(), Seen::Configure { window: 3, .. }));
+    let next = viewer.next();
+    assert!(matches!(
+        &next,
+        Seen::Frame {
+            window: 3,
+            fill: 30,
+            ..
+        }
+    ));
+    viewer.release(&next);
+    server.window_gone(2);
+    assert_eq!(viewer.next(), Seen::Gone(2));
+    assert_eq!(server.windows(), vec![1, 3]);
+    drop(viewer);
+    server.shutdown();
+    let _ = worker.join().unwrap();
+}
+
+#[test]
+fn a_client_gets_only_the_windows_it_subscribed_to() {
+    let (server, ..) = server();
+    let (client, worker) = connect(&server, C::FRAMES | C::WINDOWS);
+    let mut viewer = Viewer::new(client);
+    viewer.subscribe(1);
+    // Window 2 is published first, each time: if the client could get it, it
+    // would come before the frame of window 1 that follows it.
+    server
+        .publish_window(2, window_frame(20, 1, 1, None))
+        .unwrap();
+    server
+        .publish_window(1, window_frame(10, 1, 1, None))
+        .unwrap();
+    assert!(matches!(viewer.next(), Seen::Configure { window: 1, .. }));
+    let next = viewer.next();
+    assert!(matches!(
+        &next,
+        Seen::Frame {
+            window: 1,
+            fill: 10,
+            ..
+        }
+    ));
+    viewer.release(&next);
+    server
+        .publish_window(2, window_frame(21, 1, 1, None))
+        .unwrap();
+    server.window_gone(2);
+    server
+        .publish_window(1, window_frame(11, 1, 1, None))
+        .unwrap();
+    let next = viewer.next();
+    assert!(
+        matches!(
+            &next,
+            Seen::Frame {
+                window: 1,
+                fill: 11,
+                ..
+            }
+        ),
+        "{next:?}"
+    );
+    viewer.release(&next);
+    // An unsubscribed window is forgotten: its end sends nothing either.
+    viewer
+        .client
+        .send(&M::WindowUnsubscribe { window: 1 })
+        .unwrap();
+    viewer.subscribe(4);
+    // Window 4's configure shows that the server has read both requests.
+    server
+        .publish_window(4, window_frame(40, 1, 1, None))
+        .unwrap();
+    assert!(matches!(viewer.next(), Seen::Configure { window: 4, .. }));
+    let next = viewer.next();
+    assert!(matches!(
+        &next,
+        Seen::Frame {
+            window: 4,
+            fill: 40,
+            ..
+        }
+    ));
+    viewer.release(&next);
+    server
+        .publish_window(1, window_frame(12, 1, 1, None))
+        .unwrap();
+    server.window_gone(1);
+    server
+        .publish_window(4, window_frame(41, 1, 1, None))
+        .unwrap();
+    let next = viewer.next();
+    assert!(
+        matches!(
+            &next,
+            Seen::Frame {
+                window: 4,
+                fill: 41,
+                ..
+            }
+        ),
+        "{next:?}"
+    );
+    drop(viewer);
+    server.shutdown();
+    let _ = worker.join().unwrap();
+}
+
+#[test]
+fn held_window_frames_wait_for_a_release_and_skips_get_full_damage() {
+    let (server, ..) = server();
+    let (client, worker) = connect(&server, C::FRAMES | C::WINDOWS);
+    let mut viewer = Viewer::new(client);
+    viewer.subscribe(7);
+    let damage = Some(Rect {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    });
+    let mut held = Vec::new();
+    server
+        .publish_window(7, window_frame(1, 2, 2, None))
+        .unwrap();
+    assert!(matches!(viewer.next(), Seen::Configure { window: 7, .. }));
+    held.push(viewer.next());
+    for fill in [2, 3] {
+        server
+            .publish_window(7, window_frame(fill, 2, 2, damage))
+            .unwrap();
+        held.push(viewer.next());
+    }
+    let buffers: BTreeSet<_> = held
+        .iter()
+        .map(|s| match s {
+            Seen::Frame { buffer, .. } => *buffer,
+            _ => panic!("{s:?}"),
+        })
+        .collect();
+    assert_eq!(buffers.len(), 3, "three buffers, none reused while held");
+    // All three are held: frames 4 and 5 wait, and only the newest is sent.
+    server
+        .publish_window(7, window_frame(4, 2, 2, damage))
+        .unwrap();
+    server
+        .publish_window(7, window_frame(5, 2, 2, damage))
+        .unwrap();
+    viewer.release(&held[0]);
+    let next = viewer.next();
+    assert!(
+        matches!(&next, Seen::Frame { seq: 5, fill: 5, damage: d, .. } if *d == full(2, 2)),
+        "{next:?}"
+    );
+    // A release that names no held frame closes the connection.
+    viewer.release(&held[0]);
+    assert!(viewer.client.receive().is_err());
+    let _ = worker.join().unwrap();
+    server.shutdown();
+}
+
+#[test]
+fn without_the_capability_a_client_sees_no_window_and_may_not_subscribe() {
+    let (server, ..) = server();
+    server
+        .publish_window(1, window_frame(10, 1, 1, None))
+        .unwrap();
+    let (client, worker) = connect(&server, C::FRAMES);
+    assert!(!client.capabilities.has(C::WINDOWS));
+    assert!(matches!(
+        client.receive().unwrap().message,
+        M::SurfaceConfigure { .. }
+    ));
+    assert!(matches!(
+        client.receive().unwrap().message,
+        M::FrameReady { .. }
+    ));
+    client.send(&M::WindowSubscribe { window: 1 }).unwrap();
+    assert!(client.receive().is_err());
+    assert!(worker.join().unwrap().is_err());
+    server.shutdown();
+}
+
+#[test]
+fn window_publications_are_checked() {
+    let (server, ..) = server();
+    assert!(
+        server
+            .publish_window(0, window_frame(1, 1, 1, None))
+            .is_err()
+    );
+    let mut dma = window_frame(1, 1, 1, None);
+    dma.pixels = Pixels::Dmabuf {
+        fd: Arc::new(OwnedFd::from(tempfile::tempfile().unwrap())),
+        acquire: None,
+    };
+    assert!(server.publish_window(1, dma).is_err());
+    for window in 1..=vmlab_hv_display::MAX_WINDOWS as u64 {
+        server
+            .publish_window(window, window_frame(1, 1, 1, None))
+            .unwrap();
+    }
+    assert!(
+        server
+            .publish_window(1000, window_frame(1, 1, 1, None))
+            .is_err()
+    );
+    server.window_gone(1);
+    server
+        .publish_window(1000, window_frame(1, 1, 1, None))
+        .unwrap();
+    // A connection may hold a bounded number of subscriptions.
+    let (client, worker) = connect(&server, C::WINDOWS);
+    for window in 0..=vmlab_hv_display::MAX_SUBSCRIPTIONS as u64 {
+        client
+            .send(&M::WindowSubscribe {
+                window: 5000 + window,
+            })
+            .unwrap();
+    }
+    assert!(client.receive().is_err());
+    assert!(worker.join().unwrap().is_err());
+    server.shutdown();
+}

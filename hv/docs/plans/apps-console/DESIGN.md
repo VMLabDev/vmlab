@@ -53,6 +53,10 @@ the tree does not prove is marked *unproven*, with the card that proves it.
 - **D8.** Control goes through the labd broker (`machine.app_open` with a new
   mode), so ADR-0013 stands. Pixels never go through labd or the agent
   channel.
+- **D9.** Option O4 of the AC1 report (thread 4, after R1 happened): Secure
+  Boot off is a requirement of the window device. The guest uses the Red Hat
+  IVSHMEM driver with Secure Boot off, and no signed driver is made. AC1
+  proved the guest facts under it (`AC1-REPORT.md`).
 
 ## Summary
 
@@ -457,8 +461,8 @@ control socket of `vmlab-hv` (S1 of the hv specification).
   frames with damage, a size change with new extents, a free, a host epoch
   after reset and after restore, and each wrong field of L5 refused. A unit
   test of the reader with a writer in the same process for the retry path.
-- **Proof 2, the guest facts.** On Windows 11 with Secure Boot on and Test
-  Mode off: the IVSHMEM driver loads, a process of a standard user maps the
+- **Proof 2, the guest facts.** On Windows 11 with Secure Boot off (D9) and
+  Test Mode off: the IVSHMEM driver loads, a process of a standard user maps the
   BAR (or the inherited handle of H4 does), a second map of the same device
   is refused, and Windows.Graphics.Capture delivers frames of a window to a
   process started from the SYSTEM agent with the user token.
@@ -521,7 +525,8 @@ the guest family that has no usable one.
   G6 fails at its first step. AC1 finds it in the first day, and the work
   stops at AC1. The options that AC1 brings back to the operator are a newer
   signed build of the same driver, a vmlab-signed driver with an attestation
-  signature, and another transport (Q7, answered).
+  signature, and another transport (Q7, answered). It happened in AC1, and
+  the operator took D9: Secure Boot off.
 - **R2.** Capture on a 2D guest through WARP is too slow or does not work.
   AC2 measures it. The way out is a GDI capture (`PrintWindow`) for 2D guests
   only.
@@ -580,7 +585,7 @@ can run at the same time.
 | AC3 | viewer: several surfaces and app mode | W7 to W11 in the core and the shell, `WindowPointer` and the cursor shape in the display server (W4, W5), the edit of `../hv-viewer/SPEC.md`. | The viewer core tests of P1. | AC1, the gate of P0 | AC4 to AC7 |
 | AC4 | vmlab: the window device on a Windows machine | The member of the machine description, the machine setting that is off by default (Q1), validation without the passthrough rule, `describe.rs`, the manual page. U1, U11. | Validation and describe tests. A seam test that a machine with a monitor device and a window device serves both. | AC1 | AC3, AC5 to AC7 |
 | AC5 | agent: the capture helper in the console session | H1 to H6 with many slots, the pipes to the agent, raise and focus (U3). | `guest-windows-check`. Unit tests of the slot writer and the heap on the host. A run on the Windows guest recorded on the card. | AC2 | AC3, AC4, AC6, AC7 |
-| AC6 | agent and vmlab: autologon of the default login, and the IVSHMEM driver alone | H7 as a setting on the default `login {}` that the agent applies at `up` (Q2), with the refusal of `--user` for another account (Q3). H8, with the refusal of a Windows older than 11 or Server 2022 (Q6). | A Windows guest reaches a console session of the login after `up` with Secure Boot on. The driver install is idempotent. | AC1 for H8; H7 can start at once | AC3 to AC5, AC7 |
+| AC6 | agent and vmlab: autologon of the default login, and the IVSHMEM driver alone | H7 as a setting on the default `login {}` that the agent applies at `up` (Q2), with the refusal of `--user` for another account (Q3). H8, with the refusal of a Windows older than 11 or Server 2022 (Q6). | A Windows guest reaches a console session of the login after `up` with Secure Boot off (D9). The driver install is idempotent. | AC1 for H8; H7 can start at once | AC3 to AC5, AC7 |
 | AC7 | apps: the mode `console` in the vocabulary, the broker and the CLI | B1 to B7, `docs/protocol.md`, the manual page of `app run`. The median of the focus round trip, measured and written on the card: over 30 ms, the card moves focus to the region field of B6 (Q4). | Broker tests, agent conformance, the refusals by name. | AC5 for the agent half | AC3, AC4, AC6 |
 | AC8 | e2e: a Windows guest and the feature `app.console` | D5: the template, the lab, the scenario of P1, and `app.rdp` on the same guest while RDP exists. The manual checklist of P1. | The e2e feature green on helios. The checklist filled in. | AC3 to AC7 | none |
 | AC9 | apps console P2: host resize and popups | `resize`, W9, popups with a parent. U7, U8. | Core tests, an e2e step, checklist lines. | AC8 | AC10 |
@@ -617,7 +622,8 @@ places of this document that it settles.
 - **Q7. If the IVSHMEM driver does not load with Secure Boot on.** Answer: a
   vmlab-signed driver is not ruled out for good. The work stops at AC1, and
   a vmlab-signed driver with an attestation signature is one of the options
-  brought back to the operator. Settles G6 and R1. Shapes AC1.
+  brought back to the operator. Settles G6 and R1. Shapes AC1. AC1 stopped
+  there, and the operator's answer is D9.
 - **Q8. One device or two.** Answer: two. A separate window device of the
   same model (L1), so that the monitor and the window path stay independent.
   Settles L1.

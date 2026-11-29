@@ -1,4 +1,11 @@
-//! KVM memory and doorbell registrations for the shared-memory monitor.
+//! KVM memory and doorbell registrations for the shared-memory devices: the
+//! monitor and the window device of the apps console.
+
+/// The KVM memory slot of the monitor's BAR2.
+pub(crate) const MONITOR_SLOT: u32 = 129;
+/// The KVM memory slot of the window device's BAR2. GPU blob mappings start
+/// after it (`gpu.rs`).
+pub(crate) const WINDOWS_SLOT: u32 = 130;
 
 use kvm_ioctls::{IoEventAddress, NoDatamatch, VmFd};
 use std::io;
@@ -11,22 +18,29 @@ pub(crate) struct Mapping {
     region: Arc<Region>,
     doorbell: Arc<EventFd>,
     bases: [Option<u64>; 2],
+    slot: u32,
 }
 
 impl Mapping {
-    pub(crate) fn new(vm: Arc<VmFd>, region: Arc<Region>, doorbell: Arc<EventFd>) -> Self {
+    pub(crate) fn new(
+        vm: Arc<VmFd>,
+        region: Arc<Region>,
+        doorbell: Arc<EventFd>,
+        slot: u32,
+    ) -> Self {
         Self {
             vm,
             region,
             doorbell,
             bases: [None; 2],
+            slot,
         }
     }
 
     fn memory(&self, base: Option<u64>) -> io::Result<()> {
         for space in [0, 1 << 16] {
             let registration = kvm_bindings::kvm_userspace_memory_region {
-                slot: space | 129,
+                slot: space | self.slot,
                 guest_phys_addr: base.unwrap_or(0),
                 memory_size: base.map_or(0, |_| self.region.size()),
                 userspace_addr: self.region.host_address(),
@@ -114,7 +128,12 @@ mod tests {
         let kvm = crate::kvm::KvmVm::new().unwrap();
         let region = Region::new(VirtualDisplay::default_memory_bytes()).unwrap();
         let doorbell = Arc::new(EventFd::new(libc::EFD_NONBLOCK).unwrap());
-        let mut mapping = Mapping::new(kvm.vm.clone(), region.clone(), doorbell.clone());
+        let mut mapping = Mapping::new(
+            kvm.vm.clone(),
+            region.clone(),
+            doorbell.clone(),
+            MONITOR_SLOT,
+        );
         mapping.set_bar(2, Some(1 << 32)).unwrap();
         mapping.set_bar(2, Some(2 << 32)).unwrap();
         assert!(mapping.set_bar(2, Some(0x1000)).is_err());
