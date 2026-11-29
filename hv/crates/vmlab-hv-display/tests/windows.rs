@@ -507,20 +507,23 @@ fn a_window_pointer_lands_at_the_window_position_on_the_desktop() {
         width: 100,
         height: 80,
     };
-    pointer(5, 3, 4);
+    // The server reads the window's position when the message arrives, and
+    // the input queue merges pointer moves in a row: each move is followed
+    // by a mark and seen before the next.
+    let mark = M::Buttons { mask: 1 };
+    let moved = |window, x, y| {
+        pointer(window, x, y);
+        client.send(&mark).unwrap();
+        up_to(&messages, &mark)
+    };
+    assert_eq!(moved(5, 3, 4), vec![abs(23, 34)]);
     // Past the window's own edge: clamped to its last pixel.
-    pointer(5, 50, 50);
+    assert_eq!(moved(5, 50, 50), vec![abs(29, 39)]);
     // A window that is not live: the move goes nowhere.
-    pointer(9, 1, 1);
+    assert_eq!(moved(9, 1, 1), vec![]);
     // A window partly off the desktop: clamped to the console's frame.
     assert!(server.place_window(5, -5, 75));
-    pointer(5, 0, 9);
-    let mark = M::Buttons { mask: 1 };
-    client.send(&mark).unwrap();
-    assert_eq!(
-        up_to(&messages, &mark),
-        vec![abs(23, 34), abs(29, 39), abs(0, 79)]
-    );
+    assert_eq!(moved(5, 0, 9), vec![abs(0, 79)]);
     drop(client);
     let _ = worker.join().unwrap();
 
