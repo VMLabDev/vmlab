@@ -581,7 +581,16 @@ fn main() -> Result<(), Failure> {
     }
     let plugin = plugin.ok_or("give --plugin <a64lock.so>")?;
     let directory = directory.ok_or("give --dir <scratch directory>")?;
-    let formats = group(&group_name)?;
+    let mut formats = group(&group_name)?;
+    // A class that the model of the leader has no record of is left out:
+    // the classes of FHM and FCMA against `neoverse-n1` (T1).
+    formats.retain(|format| {
+        let kept = !records_for(*format, lead.model().features).is_empty();
+        if !kept {
+            println!("left out: {}, no record for the model of {}", format.name(), lead.name());
+        }
+        kept
+    });
     let started = Instant::now();
     // A group of FP instructions compares the vector and FP registers.
     // A group of AdvSIMD or crypto instructions does too, from vector
