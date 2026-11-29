@@ -343,3 +343,47 @@ fn large_send_leaves_a_frame_whose_tcp_header_is_short_whole() {
     assert_eq!(nic.transfer(0x02, &urb, 0), UsbTransfer::Ack(vec![]));
     assert_eq!(nic.connection().take_sent().len(), 1);
 }
+
+#[test]
+fn an_ipv4_header_shorter_than_20_bytes_is_left_as_it_is() {
+    // Frames that end inside or just past a header of 0 to 16 bytes: no
+    // checksum is inserted, and nothing panics.
+    for ihl in 0..5u8 {
+        for len in 15..40 {
+            let mut frame = vec![0xff; 6];
+            frame.extend([2, 0, 0, 0, 0, 1, 0x08, 0x00]);
+            frame.push(0x40 | ihl);
+            frame.resize(len, 0x11);
+            frame[14 + 9.min(len - 15)] = 6;
+            let before = frame.clone();
+            insert_ipv4_checksum(&mut frame);
+            insert_l4_checksum(&mut frame);
+            assert_eq!(frame, before, "ihl {ihl}, {len} bytes");
+            assert_eq!(segment(&frame, 1), vec![before.clone()]);
+        }
+    }
+    // The same through the LAN7800's bulk OUT endpoint with the IP and
+    // TCP/UDP checksum insertion and large send.
+    let mut nic = Lan78xx::new(MAC, Connection::new(None).unwrap());
+    configure(&mut nic);
+    write(&mut nic, 0x108, 1);
+    write(&mut nic, 0x0c4, 1 << 31);
+    for ihl in 0..5u8 {
+        for (len, lso) in [(15usize, false), (18, false), (15, true), (34, true)] {
+            let mut frame = vec![0xff; 6];
+            frame.extend([2, 0, 0, 0, 0, 1, 0x08, 0x00]);
+            frame.push(0x40 | ihl);
+            frame.resize(len, 0x22);
+            let mut a = frame.len() as u32 | (1 << 22) | (1 << 25) | (1 << 26);
+            if lso {
+                a |= 1 << 27;
+            }
+            let mut urb = Vec::new();
+            urb.extend(a.to_le_bytes());
+            urb.extend((1u32 << 16).to_le_bytes());
+            urb.extend_from_slice(&frame);
+            assert_eq!(nic.transfer(0x02, &urb, 0), UsbTransfer::Ack(vec![]));
+            assert_eq!(nic.connection().take_sent(), vec![frame]);
+        }
+    }
+}

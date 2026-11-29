@@ -321,7 +321,8 @@ pub(crate) fn insert_ipv4_checksum(frame: &mut [u8]) {
         return;
     }
     let header = usize::from(frame[l3] & 0x0f) * 4;
-    if frame[l3] >> 4 != 4 || frame.len() < l3 + header {
+    // A header shorter than its 20 bytes has no checksum field to fill.
+    if frame[l3] >> 4 != 4 || header < 20 || frame.len() < l3 + header {
         return;
     }
     frame[l3 + 10..l3 + 12].fill(0);
@@ -346,6 +347,9 @@ fn l4_of(frame: &[u8]) -> Option<(usize, u8, usize, u32)> {
     match frame[l3] >> 4 {
         4 => {
             let header = usize::from(frame[l3] & 0x0f) * 4;
+            if header < 20 {
+                return None;
+            }
             let protocol = *frame.get(l3 + 9)?;
             Some((
                 l3,
