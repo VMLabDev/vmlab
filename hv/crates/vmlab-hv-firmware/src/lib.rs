@@ -8,6 +8,7 @@ pub mod fw_cfg;
 pub mod loader;
 pub mod pc;
 pub mod platform;
+pub mod raspi;
 pub mod smbios;
 pub mod virt;
 

@@ -476,7 +476,9 @@ pub struct Virt {
     pub(crate) functions: Vec<Arc<Mutex<dyn PciSnapshot>>>,
     /// The BARs of the PCI root at power-on.
     pub(crate) bars: Vec<(u8, Vec<(u64, bool)>)>,
-    pub(crate) images: Images,
+    /// Behind a lock: a firmware stage of the machine's own makes them
+    /// again at each reset (phase raspi, RF9).
+    pub(crate) images: Mutex<Images>,
     /// The sound card, which the poll advances by the time of the machine.
     pub(crate) audio: Option<Arc<Mutex<dyn vmlab_hv_devices::audio::AudioClock>>>,
     /// The time of the machine at the last advance of the sound card.
@@ -687,6 +689,11 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             }
             code
         }
+        Boot::BoardFirmware {} => {
+            return Err(invalid(
+                "board_firmware is the boot of a raspi machine: virt boots a kernel or AAVMF",
+            ));
+        }
     };
     if !image.is_file() {
         return Err(invalid(format!(
@@ -857,7 +864,7 @@ pub fn assemble(
         performance_interrupt: options.performance_interrupt,
         bootorder: match &desc.boot {
             Boot::Firmware { bootorder, .. } => bootorder.clone(),
-            Boot::Kernel { .. } => Vec::new(),
+            Boot::Kernel { .. } | Boot::BoardFirmware {} => Vec::new(),
         },
         gicv3: gicv3(desc),
         its: its(desc),
@@ -1379,7 +1386,7 @@ pub fn assemble(
         bridge: Some(bridge),
         functions,
         bars,
-        images,
+        images: Mutex::new(images),
         audio,
         audio_ns: Mutex::new(None),
         model: model.unwrap_or(&vmlab_hv_tcg_aarch64::sysreg::V8_0),
@@ -1450,15 +1457,16 @@ impl Virt {
     /// entry and every other CPU off. The threads of the vCPUs are parked,
     /// or do not run yet.
     pub(crate) fn power_on(&self, ram: &GuestRam) -> Result<(), VmmError> {
-        for (address, bytes) in &self.images.loads {
+        let images = self.images.lock();
+        for (address, bytes) in &images.loads {
             ram.mem
                 .write_slice(bytes, GuestAddress(*address))
                 .map_err(|e| VmmError::Memory(format!("loading the boot images: {e}")))?;
         }
         let mut powered = self.powered.lock();
         for (id, vcpu) in self.vcpus.iter().enumerate() {
-            let state = match (id, &self.images.secondary) {
-                (0, _) => self.start_state(id, self.images.entry, self.images.x0),
+            let state = match (id, &images.secondary) {
+                (0, _) => self.start_state(id, images.entry, images.x0),
                 (_, Some(secondary)) => {
                     let mut state = self.start_state(id, secondary.entry, 0);
                     state.set_x(1, secondary.release.get(id).copied().unwrap_or(0));
@@ -1508,6 +1516,11 @@ impl Virt {
         }
         if let Some(raspi) = &self.raspi {
             raspi.reset()?;
+            // The firmware stage runs again: a guest update may have
+            // written a new kernel to its boot partition (RF9).
+            if let Some(images) = raspi.restage()? {
+                *self.images.lock() = images;
+            }
         }
         for function in &self.functions {
             function.lock().reset().map_err(device)?;
@@ -1532,7 +1545,8 @@ impl Virt {
     /// there: the wait of the stub is done here, parked, and not as a loop
     /// of `WFE` that the emulator would run without end (`WFE` is a `NOP`).
     fn release_secondaries(&self, shared: &VmShared) {
-        let Some(secondary) = &self.images.secondary else {
+        let images = self.images.lock();
+        let Some(secondary) = &images.secondary else {
             return;
         };
         let Some(ram) = shared.ram() else {
@@ -1556,6 +1570,7 @@ impl Virt {
             }
         }
         drop(powered);
+        drop(images);
         if woke {
             shared.wake_parked();
         }
