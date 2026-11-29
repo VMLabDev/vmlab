@@ -221,7 +221,7 @@ impl Tlb {
         // Every entry of one page that the invalidation names has the low
         // bits of `page`, and so its place. An entry of a small mapping that
         // holds `page` has the low bits of its own page, inside the mapping.
-        let mut drop_at = |tlb: &mut Self, page: u64| {
+        let drop_at = |tlb: &mut Self, page: u64| {
             let index = tlb.index(page);
             let entry = &mut tlb.entries[index];
             if entry.page != EMPTY && matches(entry) {
@@ -384,12 +384,15 @@ mod tests {
         assert_eq!(tlb.len(), 1184);
         // A 4K page among them is still one entry, and a look at every
         // entry keeps the size.
-        tlb.insert(entry(0x10, 1, false, 12));
+        // Its place is free: the pages of the mappings fold onto others.
+        let lone = 0x4_0000 + 1500;
+        tlb.insert(entry(lone, 1, false, 12));
+        assert_eq!(tlb.len(), 1185);
         tlb.flush_asid(9);
         assert_eq!(tlb.small, 1 << 2);
-        tlb.flush_page(0x11, u64::MAX, None);
+        tlb.flush_page(lone + 1, u64::MAX, None);
         assert_eq!(tlb.len(), 1185);
-        tlb.flush_page(0x10, u64::MAX, None);
+        tlb.flush_page(lone, u64::MAX, None);
         assert_eq!(tlb.len(), 1184);
         tlb.flush();
         assert_eq!(tlb.small, 0);
