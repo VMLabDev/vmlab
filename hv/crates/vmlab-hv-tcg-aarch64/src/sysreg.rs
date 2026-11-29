@@ -1414,10 +1414,7 @@ pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
     ],
     ccsidr: CCSIDR_NEOVERSE_N1,
     features: Features(
-        Features::SET_3D.0
-            | Features::SET_LOR.0
-            | Features::SET_RCPC.0
-            | Y8_SETS_NEOVERSE_N1.0,
+        Features::SET_3D.0 | Features::SET_LOR.0 | Features::SET_RCPC.0 | Y8_SETS_NEOVERSE_N1.0,
     ),
 };
 
