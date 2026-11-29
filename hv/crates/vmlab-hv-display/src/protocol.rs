@@ -21,7 +21,10 @@ impl Capabilities {
     pub const FRAME_FLAGS: u32 = 32;
     /// Version 1 extension: reuse configured dma-buf indices until reconfigure.
     pub const STABLE_BUFFERS: u32 = 64;
-    pub const ALL: Self = Self(127);
+    /// Version 1 extension: one surface per guest window of the window
+    /// device, by subscription (apps console, W1 to W3).
+    pub const WINDOWS: u32 = 128;
+    pub const ALL: Self = Self(255);
     pub fn has(self, bit: u32) -> bool {
         self.0 & bit != 0
     }
@@ -120,6 +123,27 @@ pub enum Message {
         width: u32,
         height: u32,
     },
+    WindowSubscribe {
+        window: u64,
+    },
+    WindowUnsubscribe {
+        window: u64,
+    },
+    /// A SurfaceConfigure of one window's surface: the same descriptors.
+    WindowConfigure {
+        window: u64,
+        surface_id: u64,
+        width: u32,
+        height: u32,
+        drm_fourcc: u32,
+        stride: u32,
+        modifier: u64,
+        kind: SurfaceKind,
+        buffers: u32,
+    },
+    WindowGone {
+        window: u64,
+    },
 }
 
 fn u32put(out: &mut Vec<u8>, v: u32) {
@@ -137,6 +161,13 @@ fn u64get(input: &mut &[u8]) -> io::Result<u64> {
     let mut b = [0; 8];
     input.read_exact(&mut b)?;
     Ok(u64::from_le_bytes(b))
+}
+fn surface_kind(input: &mut &[u8]) -> io::Result<SurfaceKind> {
+    match u32get(input)? {
+        0 => Ok(SurfaceKind::Shm),
+        1 => Ok(SurfaceKind::Dmabuf),
+        _ => Err(invalid("invalid surface kind")),
+    }
 }
 fn boolean(input: &mut &[u8]) -> io::Result<bool> {
     match u32get(input)? {
@@ -268,6 +299,39 @@ impl Message {
                 u32put(&mut p, *height);
                 13
             }
+            Self::WindowSubscribe { window } => {
+                u64put(&mut p, *window);
+                14
+            }
+            Self::WindowUnsubscribe { window } => {
+                u64put(&mut p, *window);
+                15
+            }
+            Self::WindowConfigure {
+                window,
+                surface_id,
+                width,
+                height,
+                drm_fourcc,
+                stride,
+                modifier,
+                kind,
+                buffers,
+            } => {
+                u64put(&mut p, *window);
+                u64put(&mut p, *surface_id);
+                for v in [width, height, drm_fourcc, stride] {
+                    u32put(&mut p, *v);
+                }
+                u64put(&mut p, *modifier);
+                u32put(&mut p, *kind as u32);
+                u32put(&mut p, *buffers);
+                16
+            }
+            Self::WindowGone { window } => {
+                u64put(&mut p, *window);
+                17
+            }
         };
         if p.len() + 8 > MAX_MESSAGE {
             return Err(invalid("message too large"));
@@ -310,11 +374,7 @@ impl Message {
                 drm_fourcc: u32get(&mut p)?,
                 stride: u32get(&mut p)?,
                 modifier: u64get(&mut p)?,
-                kind: match u32get(&mut p)? {
-                    0 => SurfaceKind::Shm,
-                    1 => SurfaceKind::Dmabuf,
-                    _ => return Err(invalid("invalid surface kind")),
-                },
+                kind: surface_kind(&mut p)?,
                 buffers: u32get(&mut p)?,
             },
             3 => {
@@ -418,6 +478,26 @@ impl Message {
             13 => Self::RequestSize {
                 width: u32get(&mut p)?,
                 height: u32get(&mut p)?,
+            },
+            14 => Self::WindowSubscribe {
+                window: u64get(&mut p)?,
+            },
+            15 => Self::WindowUnsubscribe {
+                window: u64get(&mut p)?,
+            },
+            16 => Self::WindowConfigure {
+                window: u64get(&mut p)?,
+                surface_id: u64get(&mut p)?,
+                width: u32get(&mut p)?,
+                height: u32get(&mut p)?,
+                drm_fourcc: u32get(&mut p)?,
+                stride: u32get(&mut p)?,
+                modifier: u64get(&mut p)?,
+                kind: surface_kind(&mut p)?,
+                buffers: u32get(&mut p)?,
+            },
+            17 => Self::WindowGone {
+                window: u64get(&mut p)?,
             },
             _ => return Err(invalid("unknown message kind or flags")),
         };
