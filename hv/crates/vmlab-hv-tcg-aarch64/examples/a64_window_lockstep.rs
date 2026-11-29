@@ -45,7 +45,7 @@ use vmlab_hv_tcg_aarch64::oracle::{
 };
 use vmlab_hv_tcg_aarch64::sysreg::reg;
 use vmlab_hv_tcg_aarch64::timer::Clock;
-use vmlab_hv_tcg_aarch64::{Cpu, Stop, decode};
+use vmlab_hv_tcg_aarch64::{Cpu, Features, Stop, decode_for};
 
 type Error = Box<dyn std::error::Error>;
 
@@ -143,8 +143,10 @@ fn arguments() -> Result<Arguments, Error> {
     Ok(parsed)
 }
 
+/// The name of the record of a word, in any set of the decoder: a window
+/// led by `max` runs the sets of `vmlab-v8.5`.
 fn name_of(encoding: u32) -> String {
-    decode(encoding).map_or_else(
+    decode_for(encoding, Features::ALL).map_or_else(
         || "an undefined word".to_string(),
         |decoded| decoded.record.name().to_string(),
     )
@@ -172,6 +174,10 @@ struct Outcome {
     counters: u64,
     timed: u64,
     identity: BTreeMap<String, u64>,
+    /// `MRS` of SPSR_EL1 whose value the leader had with bits that the
+    /// model does not have (T4: BTYPE, which QEMU's `max` sets at every
+    /// indirect branch), taken from the leader.
+    masked_reads: u64,
     ended: String,
 }
 
@@ -542,6 +548,18 @@ fn run_window(
             }
             Some(Adopt::Call) | None => {}
         }
+        // `MRS Xt, SPSR_EL1` against a later leader: the bits outside the
+        // mask of the model are the leader's (T4), as the instruction
+        // lockstep takes them (`follow::Expect::Masked`).
+        let rt = (current.encoding & 31) as usize;
+        if lead.masked() && current.encoding & 0xffff_ffe0 == 0xd538_4000 && rt != 31 {
+            let (ours, theirs) = (cpu.state.x(rt), next.core.x[rt]);
+            let outside = !(u64::from(lead.pstate_mask()) | !0xffff_ffff);
+            if ours != theirs && (ours ^ theirs) & !outside == 0 && cpu.taken.is_none() {
+                outcome.masked_reads += 1;
+                cpu.state.set_x(rt, theirs);
+            }
+        }
         // The leader took an exception at the fetch of the next instruction
         // (an instruction abort): it has no record of its own, and the next
         // record is at the vector. Our CPU takes it in its next step.
@@ -585,6 +603,7 @@ fn main() -> Result<(), Error> {
     let mut ends: BTreeMap<String, u32> = BTreeMap::new();
     let mut identity: BTreeMap<String, u64> = BTreeMap::new();
     let mut counters = 0u64;
+    let mut masked_reads = 0u64;
     for number in &numbers {
         let text = std::fs::read_to_string(arguments.windows.join(format!("window-{number}.txt")))?;
         let start = Start::parse(&text)?;
@@ -607,6 +626,7 @@ fn main() -> Result<(), Error> {
                 total += outcome.instructions;
                 differences += outcome.differences;
                 counters += outcome.counters + outcome.timed;
+                masked_reads += outcome.masked_reads;
                 let kind = outcome
                     .ended
                     .split(" by ")
@@ -643,6 +663,11 @@ fn main() -> Result<(), Error> {
     );
     for (kind, count) in &ends {
         println!("  ended at {kind}: {count}");
+    }
+    if arguments.lead.masked() {
+        println!(
+            "  reads of SPSR_EL1 with bits outside the model taken from the leader (T4): {masked_reads}"
+        );
     }
     for (name, count) in &identity {
         println!(
