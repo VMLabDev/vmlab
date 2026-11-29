@@ -806,7 +806,10 @@ pub fn follow<R: std::io::Read>(
             && cpu.state.pc != pc
         {
             cpu.step();
-            *outcome.adopted.entry("fetch fault".to_string()).or_default() += 1;
+            *outcome
+                .adopted
+                .entry("fetch fault".to_string())
+                .or_default() += 1;
             what = differences(&cpu.state, pc, &x, &f, &theirs);
         }
         let state = &cpu.state;
