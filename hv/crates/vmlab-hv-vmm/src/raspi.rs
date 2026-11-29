@@ -801,6 +801,12 @@ struct Lines {
     mmcnr: Arc<dyn IrqLine>,
 }
 
+/// What puts a device on the bus at a base, with a size.
+type OnBus<'a> = dyn FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError> + 'a;
+
+/// The GIC of the Pi 4B, and the line of its EMMC2.
+type GicParts = (Arc<Mutex<Gic>>, Arc<dyn IrqLine>);
+
 /// The interrupt controller of a board, the lines of its peripherals, and
 /// the timer lines and the IRQ and FIQ of each CPU.
 struct Interrupts {
@@ -810,13 +816,13 @@ struct Interrupts {
     timers: Vec<TimerLines>,
     /// What the Pi 4B's own devices need: the line of the EMMC2 (shared
     /// with the radio's SDHCI) and the GIC's SPIs.
-    gic: Option<(Arc<Mutex<Gic>>, Arc<dyn IrqLine>)>,
+    gic: Option<GicParts>,
     local: Option<Arc<Mutex<LocalController>>>,
 }
 
 /// The GIC-400 of the Pi 4B, and its wiring (RD2).
 fn gic_interrupts(
-    on_bus: &mut dyn FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
+    on_bus: &mut OnBus<'_>,
     late: &[[Arc<LateLine>; 2]],
 ) -> Result<Interrupts, VmmError> {
     let gic = Gic::new(
@@ -871,7 +877,7 @@ fn gic_interrupts(
 /// (the tree's lines 1 and 3 for the non-secure physical and the virtual
 /// timer) and drives the IRQ and the FIQ of each CPU.
 fn b1_interrupts(
-    on_bus: &mut dyn FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
+    on_bus: &mut OnBus<'_>,
     late: &[[Arc<LateLine>; 2]],
     clock: Arc<MachineClock>,
 ) -> Result<Interrupts, VmmError> {
@@ -1217,7 +1223,7 @@ fn pi4b_devices(
     ram: &GuestRam,
     gic: &Arc<Mutex<Gic>>,
     emmc2_line: Arc<dyn IrqLine>,
-    on_bus: &mut dyn FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
+    on_bus: &mut OnBus<'_>,
     disks: &mut Vec<DiskNode>,
 ) -> Result<Pi4bDevices, VmmError> {
     let spi = |spi: u32| Gic::spi_line(gic, spi as usize);
