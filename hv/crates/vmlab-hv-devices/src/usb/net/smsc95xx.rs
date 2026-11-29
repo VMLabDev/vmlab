@@ -30,7 +30,10 @@ use super::{
     Connection, PHY_ADDRESS, Phy, Standard, device_descriptor, insert_l4_checksum, receive_sum,
 };
 use crate::nic::{fold, ones_sum};
-use crate::usb::{SetupPacket, UsbDevice, UsbSpeed, UsbTransfer, state::invalid};
+use crate::usb::{
+    SetupPacket, UsbDevice, UsbSpeed, UsbTransfer,
+    state::{Reader, Writer, invalid},
+};
 use crate::{DeviceError, Snapshot};
 
 const ID_REV: u32 = 0x00;
@@ -373,17 +376,39 @@ impl UsbDevice for Smsc95xx {
     }
 }
 
+/// The function in a snapshot (RG7, card RC13): its device state, its
+/// register file, the EEPROM, the PHY and a frame whose segments are not
+/// all in. Frames received from the switch and not yet handed to the guest
+/// are not kept: a restore loses them, as a cable pulled for a moment would.
 impl Snapshot for Smsc95xx {
     fn state_id(&self) -> String {
         "usb-smsc95xx".into()
     }
-    /// A Raspberry Pi takes no snapshot yet (RG7, card RC13).
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
-        Err(DeviceError::State(
-            "the LAN9514 of a Raspberry Pi takes no snapshot yet (RG7)".into(),
-        ))
+        let mut w = Writer(b"VHVSMS01".to_vec());
+        self.standard.save(&mut w);
+        super::save_words(&mut w, &self.regs);
+        w.bytes(&self.eeprom);
+        self.phy.save(&mut w);
+        w.bytes(&self.partial);
+        Ok(w.0)
     }
-    fn restore_state(&mut self, _state: &[u8]) -> Result<(), DeviceError> {
-        Err(invalid())
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let mut r = Reader(bytes);
+        if r.take(8)? != b"VHVSMS01" {
+            return Err(invalid());
+        }
+        let standard = Standard::restore(&mut r)?;
+        let mut regs = vec![0; self.regs.len()];
+        super::restore_words(&mut r, &mut regs)?;
+        let eeprom: [u8; 512] = r.bytes(512)?.try_into().map_err(|_| invalid())?;
+        self.phy.restore(&mut r)?;
+        let partial = r.bytes(1 << 16)?.to_vec();
+        r.end()?;
+        self.standard = standard;
+        self.regs = regs;
+        self.eeprom = eeprom;
+        self.partial = partial;
+        Ok(())
     }
 }

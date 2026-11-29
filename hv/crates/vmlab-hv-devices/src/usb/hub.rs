@@ -13,7 +13,8 @@
 //! and 3B+ names (`usb424,9514`, `usb424,2514`).
 
 use super::{
-    Attached, PointerEvent, SetupPacket, UsbDevice, UsbSpeed, UsbTransfer, state::invalid,
+    Attached, PointerEvent, SetupPacket, UsbDevice, UsbSpeed, UsbTransfer,
+    state::{Reader, Writer, invalid},
 };
 use crate::{DeviceError, Snapshot};
 
@@ -392,18 +393,80 @@ impl UsbDevice for Hub {
     }
 }
 
+/// The hub in a snapshot (RG7, card RC13): its device state, each port's
+/// bits, and the device on each port with its own section.
 impl Snapshot for Hub {
     fn state_id(&self) -> String {
         "usb-hub".into()
     }
-    /// A Raspberry Pi takes no snapshot yet (RG7, card RC13).
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
-        Err(DeviceError::State(
-            "the USB hub of a Raspberry Pi takes no snapshot yet (RG7)".into(),
-        ))
+        let mut w = Writer(b"VHVHUB01".to_vec());
+        w.u64(u64::from(self.configuration));
+        w.u64(u64::from(self.remote_wakeup));
+        w.u64(u64::from(self.halted));
+        w.u64(self.ports.len() as u64);
+        for port in &self.ports {
+            for bit in [
+                port.power,
+                port.enabled,
+                port.suspended,
+                port.indicator,
+                port.connect_change,
+                port.enable_change,
+                port.suspend_change,
+                port.reset_change,
+            ] {
+                w.u64(u64::from(bit));
+            }
+            w.u64(u64::from(port.device.is_some()));
+            if let Some(device) = &port.device {
+                device.save(&mut w)?;
+            }
+        }
+        Ok(w.0)
     }
-    fn restore_state(&mut self, _state: &[u8]) -> Result<(), DeviceError> {
-        Err(invalid())
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let mut r = Reader(bytes);
+        if r.take(8)? != b"VHVHUB01" {
+            return Err(invalid());
+        }
+        let configuration = u8::try_from(r.u64()?).map_err(|_| invalid())?;
+        if configuration > 1 {
+            return Err(invalid());
+        }
+        let remote_wakeup = r.bool()?;
+        let halted = r.bool()?;
+        if r.u64()? != self.ports.len() as u64 {
+            return Err(invalid());
+        }
+        for port in &mut self.ports {
+            let mut bits = [false; 8];
+            for bit in &mut bits {
+                *bit = r.bool()?;
+            }
+            if r.bool()? != port.device.is_some() {
+                return Err(DeviceError::State(
+                    "the hub of the snapshot has its devices on other ports".into(),
+                ));
+            }
+            if let Some(device) = &mut port.device {
+                device.restore(&mut r)?;
+            }
+            let [power, enabled, suspended, indicator, connect, enable, suspend, reset] = bits;
+            port.power = power;
+            port.enabled = enabled;
+            port.suspended = suspended;
+            port.indicator = indicator;
+            port.connect_change = connect;
+            port.enable_change = enable;
+            port.suspend_change = suspend;
+            port.reset_change = reset;
+        }
+        r.end()?;
+        self.configuration = configuration;
+        self.remote_wakeup = remote_wakeup;
+        self.halted = halted;
+        Ok(())
     }
 }
 

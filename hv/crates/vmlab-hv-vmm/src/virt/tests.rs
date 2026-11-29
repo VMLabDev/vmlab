@@ -769,8 +769,7 @@ fn gic_state(handle: &crate::vm::VmHandle) -> Vec<u8> {
         .gic
         .as_ref()
         .unwrap()
-        .snapshot()
-        .unwrap()
+        .snapshot()[0]
         .lock()
         .save_state()
         .unwrap()

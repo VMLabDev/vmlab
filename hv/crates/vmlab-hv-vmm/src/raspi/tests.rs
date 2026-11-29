@@ -771,14 +771,36 @@ fn the_pi_3b_refuses_what_it_does_not_have() {
         "{}",
         refused(&desc)
     );
+    // The Pi 3B boots through its firmware stage (RC13): a card with no
+    // boot partition is the stage's refusal, not the board's.
     let mut desc = b1_description(dir.path(), 1, &words);
     let image = with_card(&mut desc, dir.path(), 1 << 20);
     desc.boot = Boot::BoardFirmware {};
     assert!(
-        refused(&desc).contains("its firmware stage is not here yet"),
+        refused(&desc).contains("the firmware stage: "),
         "{}",
         refused(&desc)
     );
+    // The 3A+ and the Zero 2 W are made with 512 MiB, the other boards of
+    // B1 with 1 GiB (Q6).
+    for (board, name, sizes) in [
+        (RaspiBoard::Pi3bplus, "Pi 3B+", "1024"),
+        (RaspiBoard::Pi3aplus, "Pi 3A+", "512"),
+        (RaspiBoard::Cm3, "CM3", "1024"),
+        (RaspiBoard::Cm3plus, "CM3+", "1024"),
+        (RaspiBoard::Zero2w, "Zero 2 W", "512"),
+    ] {
+        let mut desc = b1_description(dir.path(), 1, &words);
+        desc.machine = vmlab_hv_proto::machine::Machine::Raspi(board);
+        desc.memory_mib = sizes.parse().unwrap();
+        super::validate(&desc).unwrap();
+        desc.memory_mib = 2048;
+        assert!(
+            refused(&desc).contains(&format!("no size of a {name}: {sizes}")),
+            "{}",
+            refused(&desc)
+        );
+    }
     let mut desc = b1_description(dir.path(), 1, &words);
     with_card(&mut desc, dir.path(), 1 << 20);
     desc.disks.push(desc.disks[0].clone());
@@ -1253,18 +1275,38 @@ fn the_nic_of_a_pi_3b_is_a_usb_function() {
         },
     };
     let mut desc = b1_description(dir.path(), 1, &words);
-    for model in [NicModel::Lan9514, NicModel::Lan7800] {
+    desc.nics = vec![nic.clone()];
+    assert_eq!(refused(&desc), "", "the LAN9514 is a Pi 3B's NIC");
+    for model in [NicModel::Genet, NicModel::Lan7800] {
         desc.nics = vec![Nic {
             model,
             ..nic.clone()
         }];
-        assert_eq!(refused(&desc), "", "{model:?} is a Pi 3B's NIC");
+        assert!(refused(&desc).contains("LAN9514"), "{}", refused(&desc));
     }
-    desc.nics = vec![Nic {
-        model: NicModel::Genet,
+    // The 3B+'s NIC is its LAN7800 (RC13); the boards without a wired
+    // network take the LAN9514's network function as a USB adapter (Q4).
+    let lan7800 = Nic {
+        model: NicModel::Lan7800,
         ..nic.clone()
-    }];
-    assert!(refused(&desc).contains("LAN9514"), "{}", refused(&desc));
+    };
+    for (board, fits) in [
+        (RaspiBoard::Pi3bplus, &lan7800),
+        (RaspiBoard::Pi3aplus, &nic),
+        (RaspiBoard::Cm3, &nic),
+        (RaspiBoard::Cm3plus, &nic),
+        (RaspiBoard::Zero2w, &nic),
+    ] {
+        let mut desc = b1_description(dir.path(), 1, &words);
+        desc.machine = vmlab_hv_proto::machine::Machine::Raspi(board);
+        desc.memory_mib = super::ram_sizes(board)[0];
+        desc.nics = vec![fits.clone()];
+        assert_eq!(refused(&desc), "", "{board:?}");
+        let other = if fits.model == NicModel::Lan7800 { &nic } else { &lan7800 };
+        desc.nics = vec![other.clone()];
+        assert!(!refused(&desc).is_empty(), "{board:?}");
+    }
+    let mut desc = b1_description(dir.path(), 1, &words);
     desc.nics = vec![Nic {
         attachment: NicAttachment::Tap { queue_pairs: 1 },
         ..nic.clone()
@@ -1314,4 +1356,39 @@ fn an_initrd_loads_beside_the_tree_that_names_it() {
     );
     std::fs::remove_file(&initrd).unwrap();
     assert!(super::validate(&desc).is_err());
+}
+
+// ---- RC13: the six boards of group B1 --------------------------------------
+
+/// Each board of B1 tells its own revision code through the mailbox (the
+/// documentation of revision codes, each made by Sony UK), runs on the
+/// Cortex-A53 at 19.2 MHz, and decodes the map of RD3.
+#[test]
+fn each_board_of_b1_has_its_revision_code_cpu_and_map() {
+    let dir = tempfile::tempdir().unwrap();
+    let words = Program::b1().finish();
+    for (board, memory, revision) in [
+        (RaspiBoard::Pi3b, 1024, 0x00a0_2082),
+        (RaspiBoard::Pi3bplus, 1024, 0x00a0_20d3),
+        (RaspiBoard::Pi3aplus, 512, 0x0090_20e0),
+        (RaspiBoard::Cm3, 1024, 0x00a0_20a0),
+        (RaspiBoard::Cm3plus, 1024, 0x00a0_2100),
+        (RaspiBoard::Zero2w, 512, 0x0090_2120),
+    ] {
+        let mut desc = b1_description(dir.path(), 1, &words);
+        desc.machine = vmlab_hv_proto::machine::Machine::Raspi(board);
+        desc.memory_mib = memory;
+        assert_eq!(super::ram_sizes(board), [memory]);
+        let info = super::board_info(&desc, board);
+        assert_eq!(info.revision, revision, "{board:?}");
+        assert_eq!(&info.mac[..3], &[0xb8, 0x27, 0xeb]);
+        assert!(!super::is_b2(board));
+        assert_eq!(super::counter_frequency(board), super::B1_COUNTER_FREQUENCY);
+        assert!(std::ptr::eq(
+            super::cpu_model(board),
+            &vmlab_hv_tcg_aarch64::sysreg::CORTEX_A53
+        ));
+        assert!(super::models_on(board, b1::DWC2));
+        assert!(!super::models_on(board, map::GICD));
+    }
 }

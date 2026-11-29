@@ -939,6 +939,97 @@ fn otg_mode_makes_the_socs_xhci_the_usb_host_of_a_cm4_only() {
     }
 }
 
+/// The six boards of group B1 (card RC13): each reads its own sections of
+/// `config.txt` and its own tree, keeps 64 MiB for the VideoCore without
+/// `gpu_mem`, and on 512 MiB gives the ARM what is below it.
+#[test]
+fn the_boards_of_group_b1_read_their_sections_trees_and_memory() {
+    let text = "\
+[pi4]
+kernel=pi4.img
+[pi3]
+kernel=pi3.img
+[pi3+]
+kernel=pi3plus.img
+[pi02]
+kernel=pi02.img
+[all]
+[board-type=0xa]
+initramfs cm3.img followkernel
+";
+    let at = |model: Model| {
+        let mut log = Log::default();
+        let mut read = |_: &str| None;
+        let mut board = board(1024, 4);
+        board.model = model;
+        config::parse(text, &board, &mut read, &mut log)
+    };
+    for (model, kernel, tree, board_type) in [
+        (Model::Pi3b, "pi3.img", "bcm2710-rpi-3-b.dtb", 0x08),
+        (Model::Pi3bplus, "pi3plus.img", "bcm2710-rpi-3-b-plus.dtb", 0x0d),
+        (Model::Pi3aplus, "pi3plus.img", "bcm2710-rpi-3-b-plus.dtb", 0x0e),
+        (Model::Cm3, "pi3.img", "bcm2710-rpi-cm3.dtb", 0x0a),
+        (Model::Cm3plus, "pi3.img", "bcm2710-rpi-cm3.dtb", 0x10),
+        (Model::Zero2w, "pi02.img", "bcm2710-rpi-zero-2-w.dtb", 0x12),
+    ] {
+        assert!(!model.is_b2());
+        assert_eq!(model.tree(), tree);
+        assert_eq!(model.board_type(), board_type);
+        let config = at(model);
+        assert_eq!(config.get("kernel"), Some(kernel), "{model:?}");
+        assert_eq!(
+            config.initramfs.is_some(),
+            model == Model::Cm3,
+            "{model:?}"
+        );
+        let memory = if matches!(model, Model::Pi3aplus | Model::Zero2w) {
+            512
+        } else {
+            1024
+        };
+        let mut board = board(memory, 4);
+        board.model = model;
+        let prepared = run(&files_for(model), &board).unwrap();
+        assert!(
+            prepared
+                .log
+                .honoured
+                .contains(&format!("device tree: {tree}")),
+            "{:?}",
+            prepared.log
+        );
+        // 64 MiB for the VideoCore at the top of the RAM.
+        let vc_base = ((memory - 64) << 20) as u32;
+        assert_eq!(prepared.arm_memory, (0, vc_base), "{model:?}");
+        assert_eq!(prepared.vc_memory, (vc_base, 64 << 20), "{model:?}");
+        assert_eq!(
+            reg_of(&prepared.tree, "/memory@0"),
+            [0, vc_base],
+            "{model:?}"
+        );
+        // RF6 as on B2: the PL011 is the console, the mini UART the agent's.
+        let aliases = prepared.tree.node("/aliases").unwrap();
+        assert_eq!(aliases.string("serial0"), Some("/soc/serial@7e201000"));
+        assert_eq!(aliases.string("serial1"), Some("/soc/serial@7e215040"));
+    }
+    // otg_mode on a board of B1 is named and not applied: its USB host is
+    // the DWC2.
+    let mut files = files_for(Model::Pi3b);
+    files[0].1 = b"otg_mode=1\n".to_vec();
+    let mut pi3b = board(1024, 4);
+    pi3b.model = Model::Pi3b;
+    let prepared = run(&files, &pi3b).unwrap();
+    assert!(
+        prepared
+            .log
+            .ignored
+            .iter()
+            .any(|l| l.contains("otg_mode=1 is not applied: the USB host of this board is its DWC2")),
+        "{:?}",
+        prepared.log
+    );
+}
+
 // ---- RF7: dtparam and dtoverlay --------------------------------------------
 
 fn status_of(tree: &Tree, path: &str) -> Option<String> {

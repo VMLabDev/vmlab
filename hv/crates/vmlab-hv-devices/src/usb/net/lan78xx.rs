@@ -30,7 +30,10 @@ use super::{
     Connection, PHY_ADDRESS, Phy, Standard, device_descriptor, insert_ipv4_checksum,
     insert_l4_checksum, receive_sum, segment,
 };
-use crate::usb::{SetupPacket, UsbDevice, UsbSpeed, UsbTransfer, state::invalid};
+use crate::usb::{
+    SetupPacket, UsbDevice, UsbSpeed, UsbTransfer,
+    state::{Reader, Writer, invalid},
+};
 use crate::{DeviceError, Snapshot};
 
 const ID_REV: u32 = 0x000;
@@ -344,17 +347,32 @@ impl UsbDevice for Lan78xx {
     }
 }
 
+/// The LAN7800 in a snapshot (RG7, card RC13): its device state, its
+/// register file and the PHY. Frames received and not yet handed to the
+/// guest are not kept, as for the LAN9514.
 impl Snapshot for Lan78xx {
     fn state_id(&self) -> String {
         "usb-lan78xx".into()
     }
-    /// A Raspberry Pi takes no snapshot yet (RG7, card RC13).
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
-        Err(DeviceError::State(
-            "the LAN7800 of a Raspberry Pi takes no snapshot yet (RG7)".into(),
-        ))
+        let mut w = Writer(b"VHVL7801".to_vec());
+        self.standard.save(&mut w);
+        super::save_words(&mut w, &self.regs);
+        self.phy.save(&mut w);
+        Ok(w.0)
     }
-    fn restore_state(&mut self, _state: &[u8]) -> Result<(), DeviceError> {
-        Err(invalid())
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let mut r = Reader(bytes);
+        if r.take(8)? != b"VHVL7801" {
+            return Err(invalid());
+        }
+        let standard = Standard::restore(&mut r)?;
+        let mut regs = vec![0; self.regs.len()];
+        super::restore_words(&mut r, &mut regs)?;
+        self.phy.restore(&mut r)?;
+        r.end()?;
+        self.standard = standard;
+        self.regs = regs;
+        Ok(())
     }
 }

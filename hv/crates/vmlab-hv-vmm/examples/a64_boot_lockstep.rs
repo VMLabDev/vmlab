@@ -754,10 +754,8 @@ fn run(arguments: &Arguments) -> Result<bool, Error> {
                     host: Some(Box::new(wrap)),
                     // The CPU and the counter of the leader.
                     model: Some(match arguments.raspi_board {
-                        RaspiBoard::Pi4b | RaspiBoard::Pi400 | RaspiBoard::Cm4 => {
-                            &sysreg::QEMU_CORTEX_A72
-                        }
-                        RaspiBoard::Pi3b => &sysreg::QEMU_CORTEX_A53,
+                        board if raspi::is_b2(board) => &sysreg::QEMU_CORTEX_A72,
+                        _ => &sysreg::QEMU_CORTEX_A53,
                     }),
                     counter_frequency: Some(arguments.counter_hz),
                 },
