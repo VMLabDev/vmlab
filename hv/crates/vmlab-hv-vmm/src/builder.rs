@@ -2130,6 +2130,7 @@ mod tests {
             vars: None,
             secure_boot: false,
             bootorder: vec![],
+            sbi: None,
         };
         let at = |device| PciAddress {
             bus: 0,
