@@ -128,7 +128,7 @@ impl Channel {
     fn endpoint(&self) -> u8 {
         ((self.hcchar >> 11) & 0xf) as u8
     }
-    fn into_host(&self) -> bool {
+    fn is_in(&self) -> bool {
         self.hcchar & (1 << 15) != 0
     }
     fn kind(&self) -> u32 {
@@ -352,7 +352,7 @@ impl Dwc2 {
         let endpoint = channel.endpoint();
         let mps = channel.max_packet().max(1);
         let capacity = channel.size().min(channel.packets() as usize * mps);
-        let into = channel.into_host();
+        let into = channel.is_in();
         let answer = if into {
             let answer = if endpoint == 0 {
                 device.control_in(capacity)

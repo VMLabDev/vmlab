@@ -1076,13 +1076,14 @@ fn b1_interrupts(
             virtual_: LocalController::timer_line(&local, id, Timer::Virtual),
         })
         .collect();
+    let usb = [gpu(b1::DWC2_GPU), gpu(b1::MPHI_GPU)];
     Ok(Interrupts {
         controller: crate::virt::Controller::Bcm2836(local.clone(), armctrl),
         lines,
         timers,
         gic: None,
         local: Some(local),
-        usb: Some([gpu(b1::DWC2_GPU), gpu(b1::MPHI_GPU)]),
+        usb: Some(usb),
     })
 }
 

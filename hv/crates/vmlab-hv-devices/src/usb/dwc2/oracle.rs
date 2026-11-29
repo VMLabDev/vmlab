@@ -124,7 +124,7 @@ fn replay(configuration: &str) -> usize {
         ..Default::default()
     }))
     .unwrap();
-    let mut dwc2 = Some(dwc2).filter(|_| configuration == "dwc2");
+    let mut dwc2 = (configuration == "dwc2").then_some(dwc2);
     let mut mphi = Mphi::new(line.clone());
 
     let base = if configuration == "dwc2" { DWC2 } else { MPHI };
