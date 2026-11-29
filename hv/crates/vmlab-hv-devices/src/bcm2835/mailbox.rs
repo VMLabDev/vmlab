@@ -74,6 +74,10 @@ impl Mailbox {
         &self.property
     }
 
+    pub fn property_mut(&mut self) -> &mut Property {
+        &mut self.property
+    }
+
     fn update(&self) {
         self.irq
             .set_level(!self.answers.is_empty() && self.config & CONFIG_IRQ != 0);
