@@ -49,7 +49,7 @@ pub fn lift(builder: &mut Builder, decoded: &Decoded) -> Lifted {
     // A record of a set after Armv8.0 decodes only for a model that has
     // the set, and has no lifter until the card of its group
     // (phase-aarch64-v8x, Y1): it takes the Undefined Instruction exception.
-    if !Features::SET_3D.contains(record.info().features) {
+    if !LIFTED_SETS.contains(record.info().features) {
         return system::undefined(builder);
     }
     // An FP or AdvSIMD instruction while CPACR_EL1.FPEN disables them.
@@ -364,6 +364,45 @@ pub fn lift(builder: &mut Builder, decoded: &Decoded) -> Lifted {
         }
         Fields::SIMDSMov(f) => simd::lift(builder, record, word!(record, f; idx, rd, rn)),
         Fields::SIMDUMov(f) => simd::lift(builder, record, word!(record, f; idx, rd, rn)),
+        // The AdvSIMD classes of Armv8.1 to v8.3 (phase-aarch64-v8x L5 to L7).
+        Fields::BaseSIMDThreeSameVectorTiedR0(f) => {
+            simd::lift(builder, record, word!(record, f; rd, rm, rn))
+        }
+        Fields::BaseSIMDThreeScalarTied(f) => {
+            simd::lift(builder, record, word!(record, f; rd, rm, rn))
+        }
+        Fields::BaseSIMDThreeSameVectorDot(f) => {
+            simd::lift(builder, record, word!(record, f; rd, rm, rn))
+        }
+        Fields::BaseSIMDThreeSameVectorFML(f) => {
+            simd::lift(builder, record, word!(record, f; rd, rm, rn))
+        }
+        Fields::BaseSIMDThreeSameVectorComplex(f) => {
+            simd::lift(builder, record, word!(record, f; rd, rm, rn, rot))
+        }
+        Fields::BaseSIMDThreeSameVectorTiedComplex(f) => {
+            simd::lift(builder, record, word!(record, f; rd, rm, rn, rot))
+        }
+        Fields::BaseSIMDThreeSameVectorIndexS(f) => {
+            simd::lift(builder, record, word!(record, f; idx, rd, rm, rn))
+        }
+        Fields::BaseSIMDThreeSameVectorIndexH(f) => {
+            simd::lift(builder, record, word!(record, f; idx, rd, rm, rn))
+        }
+        Fields::BaseSIMDIndexedTiedComplex(f) => {
+            simd::lift(builder, record, word!(record, f; idx, rd, rm, rn, rot))
+        }
+        // SHA3 and SHA512 (L8).
+        Fields::CryptoRRRR_16B(f) => crypto::lift_sha3(builder, record, word!(record, f; va, vd, vm, vn)),
+        Fields::CryptoRRRTied(f) => crypto::lift_sha3(builder, record, word!(record, f; vd, vm, vn)),
+        Fields::CryptoRRRTied_2D(f) => {
+            crypto::lift_sha3(builder, record, word!(record, f; vd, vm, vn))
+        }
+        Fields::CryptoRRR_2D(f) => crypto::lift_sha3(builder, record, word!(record, f; vd, vm, vn)),
+        Fields::CryptoRRRi6(f) => {
+            crypto::lift_sha3(builder, record, word!(record, f; imm, vd, vm, vn))
+        }
+        Fields::CryptoRRTied_2D(f) => crypto::lift_sha3(builder, record, word!(record, f; vd, vn)),
         Fields::ExceptionGeneration(fields) => system::exception(builder, record, fields),
         Fields::UDFType(fields) => system::udf(builder, record, fields),
         Fields::SpecialReturn(_) => system::special_return(builder, record),
@@ -383,6 +422,10 @@ pub fn lift(builder: &mut Builder, decoded: &Decoded) -> Lifted {
         _ => Lifted::Unsupported,
     }
 }
+
+/// The instruction sets that have lifters: the 3d set and the sets of the
+/// cards of phase-aarch64-v8x that have landed.
+pub const LIFTED_SETS: Features = Features::SET_3D.union(crate::sysreg::Y8_SETS);
 
 /// The format classes of the loads and stores (card C3).
 pub const LOAD_STORE_FORMATS: [crate::FormatClass; 49] = {
@@ -522,6 +565,8 @@ pub fn needs_fp(format: crate::FormatClass) -> bool {
     FP_FORMATS.contains(&format)
         || SIMD_FORMATS.contains(&format)
         || CRYPTO_FORMATS.contains(&format)
+        || V8X_SIMD_FORMATS.contains(&format)
+        || SHA3_FORMATS.contains(&format)
 }
 
 /// The format classes that have a lifter, for the tests and the lockstep.
@@ -632,5 +677,35 @@ pub const CRYPTO_FORMATS: [crate::FormatClass; 7] = {
         SHATiedInstQSV,
         SHATiedInstVV,
         SHATiedInstVVV,
+    ]
+};
+
+/// The AdvSIMD format classes that the sets of Armv8.1 to v8.3 add
+/// (phase-aarch64-v8x L5 to L7): RDM, DotProd, FHM and FCMA.
+pub const V8X_SIMD_FORMATS: [crate::FormatClass; 9] = {
+    use crate::FormatClass::*;
+    [
+        BaseSIMDThreeSameVectorTiedR0,
+        BaseSIMDThreeScalarTied,
+        BaseSIMDThreeSameVectorDot,
+        BaseSIMDThreeSameVectorIndexS,
+        BaseSIMDThreeSameVectorFML,
+        BaseSIMDThreeSameVectorIndexH,
+        BaseSIMDIndexedTiedComplex,
+        BaseSIMDThreeSameVectorComplex,
+        BaseSIMDThreeSameVectorTiedComplex,
+    ]
+};
+
+/// The format classes of SHA3 and SHA512 (phase-aarch64-v8x L8).
+pub const SHA3_FORMATS: [crate::FormatClass; 6] = {
+    use crate::FormatClass::*;
+    [
+        CryptoRRRR_16B,
+        CryptoRRRTied,
+        CryptoRRRTied_2D,
+        CryptoRRR_2D,
+        CryptoRRRi6,
+        CryptoRRTied_2D,
     ]
 };

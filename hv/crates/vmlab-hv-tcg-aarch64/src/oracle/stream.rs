@@ -37,12 +37,16 @@ impl Rng {
 /// The records of a format class that the base set holds: the streams
 /// run the CPU of phase 3d.
 pub fn records_of(format: FormatClass) -> Vec<Record> {
+    records_for(format, crate::Features::SET_3D)
+}
+
+/// The records of `format` that a CPU with the sets `features` decodes
+/// (phase-aarch64-v8x E1).
+pub fn records_for(format: FormatClass, features: crate::Features) -> Vec<Record> {
     RECORDS
         .iter()
         .enumerate()
-        .filter(|(_, info)| {
-            info.format == format && crate::Features::SET_3D.contains(info.features)
-        })
+        .filter(|(_, info)| info.format == format && features.contains(info.features))
         .filter_map(|(index, _)| Record::from_index(index))
         .collect()
 }
@@ -150,6 +154,12 @@ impl Generator {
         }
     }
 
+    /// `word` as the CPU of the leader decodes it: with the sets of its
+    /// model (phase-aarch64-v8x E1).
+    fn decode(&self, word: u32) -> Option<crate::Decoded> {
+        crate::decode_for(word, self.lead.model().features)
+    }
+
     /// The fixed bits of `record` with random free bits.
     fn raw(&mut self, record: Record) -> u32 {
         let info = record.info();
@@ -188,7 +198,7 @@ impl Generator {
         if self.unconstrained_one_in != 0 && self.rng.chance(1, self.unconstrained_one_in) {
             for _ in 0..1000 {
                 let word = self.raw(record);
-                if !decode(word).is_some_and(|decoded| unpredictable(&decoded)) {
+                if !self.decode(word).is_some_and(|decoded| unpredictable(&decoded)) {
                     return (word, Kind::Unconstrained);
                 }
             }
@@ -237,7 +247,8 @@ impl Generator {
             {
                 word = with_field(record, "label", word, label & !3).unwrap_or(word);
             }
-            if decode(word)
+            if self
+                .decode(word)
                 .is_some_and(|decoded| decoded.record == record && !unpredictable(&decoded))
             {
                 return (word, Kind::Valid);
@@ -274,7 +285,7 @@ impl Generator {
         while words.len() < count {
             let at = base + 4 * words.len() as u64;
             let format = choose(&mut self.rng);
-            let records = records_of(format);
+            let records = records_for(format, self.lead.model().features);
             let record = records[self.rng.below(records.len() as u64) as usize];
             let (word, kind) = self.instruction(record, at, (base, size));
             // A register branch goes where its register points. Most of the
@@ -528,6 +539,13 @@ impl Generator {
             if self.rng.chance(1, 4) {
                 fpcr |= 1 << bit;
             }
+        }
+        // FZ16 one time in four, for a leader whose model has half
+        // precision (phase-aarch64-v8x L4).
+        let fz16 = crate::sysreg::FPCR_FZ16 as u32;
+        if self.lead.model().features.contains(crate::Features::SET_FP16) && self.rng.chance(1, 4)
+        {
+            fpcr |= fz16;
         }
         vectors.fpcr = fpcr;
         // IOC, DZC, OFC, UFC, IXC, IDC and QC.

@@ -1,9 +1,10 @@
 //! The block differential of the JIT (3e DESIGN.md K2) for as many rounds
 //! as asked: `just tcg-a64-jit-diff` runs this.
 //!
-//! Usage: `a64_jitdiff [ROUNDS] [SEED] [flags]`. With `flags` it runs the
+//! Usage: `a64_jitdiff [ROUNDS] [SEED] [flags|v8x]`. With `flags` it runs the
 //! rounds of the flags (card J5): the integer and branch classes on
-//! registers at the edges. It prints one line of JSON with the seed and the
+//! registers at the edges. With `v8x` it runs the FP, AdvSIMD and crypto
+//! classes on the model `vmlab-v8.5` (card Y8 of phase-aarch64-v8x). It prints one line of JSON with the seed and the
 //! counts, or the first difference and exit code 1.
 
 use vmlab_hv_tcg_aarch64::oracle::jitdiff;
@@ -22,9 +23,12 @@ fn main() {
         })
         .unwrap_or(0x3e_0001);
     let flags = arguments.get(2).is_some_and(|mode| mode == "flags");
+    let v8x = arguments.get(2).is_some_and(|mode| mode == "v8x");
     let started = std::time::Instant::now();
     let result = if flags {
         jitdiff::run_flags(seed, rounds)
+    } else if v8x {
+        jitdiff::run_v8x(seed, rounds)
     } else {
         jitdiff::run(seed, rounds)
     };

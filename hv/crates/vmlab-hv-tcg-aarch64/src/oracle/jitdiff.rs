@@ -239,12 +239,34 @@ pub fn run_joins(seed: u64, rounds: u64, options: Options) -> Result<Report, Dif
     run_rounds(seed, rounds, options, Rounds::Joins)
 }
 
+/// Run `rounds` rounds of the FP, AdvSIMD and crypto classes on the model
+/// `vmlab-v8.5` from `seed` (card Y8 of phase-aarch64-v8x): with half
+/// precision, RDM, DotProd, FHM, FCMA, FRINTTS, JSCVT, SHA3 and SHA512.
+pub fn run_v8x(seed: u64, rounds: u64) -> Result<Report, Difference> {
+    run_rounds(seed, rounds, Options::default(), Rounds::V8x)
+}
+
 /// What the images of a run of rounds hold.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Rounds {
     Plain,
     Flags,
     Joins,
+    /// The FP and vector classes on `vmlab-v8.5`.
+    V8x,
+}
+
+/// The classes of the rounds of `Rounds::V8x`.
+fn v8x_formats() -> Vec<FormatClass> {
+    use crate::lift::{CRYPTO_FORMATS, SHA3_FORMATS, V8X_SIMD_FORMATS};
+    [
+        FP_FORMATS.as_slice(),
+        SIMD_FORMATS.as_slice(),
+        CRYPTO_FORMATS.as_slice(),
+        V8X_SIMD_FORMATS.as_slice(),
+        SHA3_FORMATS.as_slice(),
+    ]
+    .concat()
 }
 
 /// A direct branch from the instruction `from` of an image to its
@@ -282,7 +304,17 @@ fn run_rounds(
 ) -> Result<Report, Difference> {
     let flags = kind == Rounds::Flags;
     let mut generator = Generator::new(seed);
-    let formats = if flags { flag_formats() } else { formats() };
+    let v8x = kind == Rounds::V8x;
+    if v8x {
+        generator.lead = super::lead::Lead::Max;
+    }
+    let formats = if flags {
+        flag_formats()
+    } else if v8x {
+        v8x_formats()
+    } else {
+        formats()
+    };
     let mut report = Report::default();
     for round in 0..rounds {
         let count = 1 + generator.rng.below(64) as usize;
@@ -324,14 +356,18 @@ fn run_rounds(
         } else {
             generator.registers((IMAGE, 4 * count as u64))
         };
-        let mut state = State::reset(IMAGE);
+        let mut state = if v8x {
+            State::reset_as(IMAGE, &crate::sysreg::V8_5)
+        } else {
+            State::reset(IMAGE)
+        };
         state.system.regs[reg::VBAR_EL1] = VECTORS;
         for (n, value) in x.iter().enumerate() {
             state.set_x(n, *value);
         }
         state.set_sp(sp);
         state.set_nzcv(nzcv);
-        if generator.rng.chance(1, 2) {
+        if v8x || generator.rng.chance(1, 2) {
             state.enable_fp();
             let vectors = if generator.rng.chance(1, 2) {
                 generator.vectors()

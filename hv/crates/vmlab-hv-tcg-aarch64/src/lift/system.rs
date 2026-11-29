@@ -25,7 +25,7 @@ use crate::generated::decode::{
     CRmSystemI, ExceptionGeneration, HintI, MRSI, MSRI, MSRpstateImm0_15, Record, UDFType,
 };
 use crate::state::slot;
-use crate::sysreg::{self, FPCR_MASK, FPSR_MASK};
+use crate::sysreg::{self, FPSR_MASK};
 use vmlab_hv_tcg_ir::native::Binary;
 
 /// The encodings of the three registers that are register slots.
@@ -154,7 +154,7 @@ pub fn msr(b: &mut Builder, _record: Record, f: &MSRI) -> Lifted {
         FPCR | FPSR if !fp => trap(b, Trap::Exception(Exception::FpAccess)),
         FPCR | FPSR => {
             let (slot, mask) = if f.systemreg == FPCR {
-                (slot::FPCR, FPCR_MASK)
+                (slot::FPCR, sysreg::fpcr_mask(b.features()))
             } else {
                 (slot::FPSR, FPSR_MASK)
             };

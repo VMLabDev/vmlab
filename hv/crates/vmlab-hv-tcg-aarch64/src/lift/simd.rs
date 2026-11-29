@@ -28,7 +28,7 @@
 //! Arm's ASL or pseudocode (X1, X2).
 
 use super::{Builder, Lifted};
-use crate::generated::decode::{FormatClass, Record};
+use crate::generated::decode::{Features, FormatClass, Record};
 use crate::helpers::fp::{self, DOUBLE, SINGLE, ToInteger};
 use crate::helpers::simd::{Code, Op, QC, SIMD, SIMD_FLAGS, SIMD_LOW, SIMD_TABLE, table_code};
 use crate::state::slot;
@@ -559,14 +559,32 @@ fn logic(b: &mut Builder, word: Word, operation: Logic) {
     b.set_v(word.rd, width, result);
 }
 
+/// The fixed bits of the group "three same" that `three_same_plan` takes:
+/// `U`, `size` and the opcode. The half-precision group of Armv8.2 has a
+/// three-bit opcode, the bits 13 to 11, and its `a` in bit 23: the same
+/// operations as the opcodes from 0b11000 of the single and double group.
+fn three_same_bits(word: Word, half: bool) -> (bool, u32, u32) {
+    if half {
+        (word.u, word.size & 2, 0b11000 | bits(word.word, 11, 3))
+    } else {
+        (word.u, word.size, bits(word.word, 11, 5))
+    }
+}
+
+/// The lane size of a floating-point operation: 16 bits for the
+/// half-precision groups, else 32 or 64 by bit 22.
+fn float_size(word: Word, half: bool) -> u32 {
+    if half { 1 } else { 2 + (word.size & 1) }
+}
+
 /// `BaseSIMDThreeSameVector`, its tied form and `BaseSIMDThreeScalar`.
-fn three_same(b: &mut Builder, word: Word) -> Lifted {
-    let Some((_, plan, floating)) = three_same_plan(word.u, word.size, bits(word.word, 11, 5))
-    else {
+fn three_same(b: &mut Builder, word: Word, half: bool) -> Lifted {
+    let (u, size_bits, opcode) = three_same_bits(word, half);
+    let Some((_, plan, floating)) = three_same_plan(u, size_bits, opcode) else {
         return Lifted::Unsupported;
     };
     let size = if floating {
-        2 + (word.size & 1)
+        float_size(word, half)
     } else {
         word.size
     };
@@ -669,6 +687,10 @@ fn two_misc_plan(u: bool, size: u32, opcode: u32) -> Option<(&'static str, Two, 
             (false, 1, 0b11100) => ("URECPE", Lanes(URecpE)),
             (false, 1, 0b11101) => ("FRECPE", Lanes(FRecpE)),
             (false, 1, 0b11111) => ("FRECPX", Lanes(FRecpX)),
+            (false, 0, 0b11110) => ("FRINT32Z", Lanes(FRint32Z)),
+            (true, 0, 0b11110) => ("FRINT32X", Lanes(FRint32X)),
+            (false, 0, 0b11111) => ("FRINT64Z", Lanes(FRint64Z)),
+            (true, 0, 0b11111) => ("FRINT64X", Lanes(FRint64X)),
             (true, 1, 0b11001) => ("FRINTI", Lanes(FRintI)),
             (true, 1, 0b11010) => ("FCVTPU", to_integer(FCvtU, ToInteger::Up)),
             (true, 1, 0b11011) => ("FCVTZU", to_integer(FCvtU, ToInteger::ToZero)),
@@ -715,12 +737,13 @@ fn two_misc_plan(u: bool, size: u32, opcode: u32) -> Option<(&'static str, Two, 
 
 /// The groups "two-register miscellaneous" of vectors and of scalars: twelve
 /// format classes.
-fn two_misc(b: &mut Builder, word: Word) -> Lifted {
-    let Some((_, plan, floating)) = two_misc_plan(word.u, word.size, bits(word.word, 12, 5)) else {
+fn two_misc(b: &mut Builder, word: Word, half: bool) -> Lifted {
+    let size_bits = if half { word.size & 2 } else { word.size };
+    let Some((_, plan, floating)) = two_misc_plan(word.u, size_bits, bits(word.word, 12, 5)) else {
         return Lifted::Unsupported;
     };
     let size = if floating {
-        2 + (word.size & 1)
+        float_size(word, half)
     } else {
         word.size
     };
@@ -810,13 +833,15 @@ fn across_plan(u: bool, high: bool, opcode: u32) -> Option<(&'static str, Op, bo
     })
 }
 
-fn across_lanes(b: &mut Builder, word: Word) -> Lifted {
+/// The half-precision forms of `FMAXV` and the others have `U` clear,
+/// where the single-precision forms have it set.
+fn across_lanes(b: &mut Builder, word: Word, half: bool) -> Lifted {
     let opcode = bits(word.word, 12, 5);
-    let Some((_, op, floating)) = across_plan(word.u, bit(word.word, 23), opcode) else {
+    let Some((_, op, floating)) = across_plan(word.u || half, bit(word.word, 23), opcode) else {
         return Lifted::Unsupported;
     };
     let size = if floating {
-        2 + (word.size & 1)
+        float_size(word, half)
     } else {
         word.size
     };
@@ -841,12 +866,17 @@ fn pairwise_plan(u: bool, high: bool, opcode: u32) -> Option<(&'static str, Op, 
     })
 }
 
-fn pairwise_scalar(b: &mut Builder, word: Word) -> Lifted {
+/// The half-precision forms have `U` clear, as those across lanes.
+fn pairwise_scalar(b: &mut Builder, word: Word, half: bool) -> Lifted {
     let opcode = bits(word.word, 12, 5);
-    let Some((_, op, floating)) = pairwise_plan(word.u, bit(word.word, 23), opcode) else {
+    let Some((_, op, floating)) = pairwise_plan(word.u || half, bit(word.word, 23), opcode) else {
         return Lifted::Unsupported;
     };
-    let size = if floating { 2 + (word.size & 1) } else { 3 };
+    let size = if floating {
+        float_size(word, half)
+    } else {
+        3
+    };
     let n = b.v(word.rn, 128);
     let result = unary(b, Code::new(op, size as u8, 1).pairwise(), n);
     b.set_v(word.rd, 128, result);
@@ -1015,12 +1045,15 @@ fn indexed_plan(u: bool, opcode: u32) -> Option<(&'static str, Indexed, bool)> {
         (0b0101, false) => ("FMLS", Indexed::Same(Three::Fused(FMls)), true),
         (0b1001, false) => ("FMUL", lanes(FMul), true),
         (0b1001, true) => ("FMULX", lanes(FMulX), true),
+        // Armv8.1 RDM (phase-aarch64-v8x L6).
+        (0b1101, true) => ("SQRDMLAH", Indexed::Same(Three::Fused(SQRDMlaH)), false),
+        (0b1111, true) => ("SQRDMLSH", Indexed::Same(Three::Fused(SQRDMlsH)), false),
         _ => return None,
     })
 }
 
 /// `BaseSIMDIndexed` and its tied form: `Rn` with one lane of `Rm`.
-fn indexed(b: &mut Builder, word: Word) -> Lifted {
+fn indexed(b: &mut Builder, word: Word, half: bool) -> Lifted {
     let Some((_, plan, floating)) = indexed_plan(word.u, bits(word.word, 12, 4)) else {
         return Lifted::Unsupported;
     };
@@ -1030,7 +1063,9 @@ fn indexed(b: &mut Builder, word: Word) -> Lifted {
         u32::from(bit(word.word, 20)),
     );
     // The index takes the bits that the register number does not need.
-    let (size, index, rm) = if floating {
+    let (size, index, rm) = if floating && half {
+        (1, h << 2 | l << 1 | m, word.rm & 15)
+    } else if floating {
         if word.size & 1 == 0 {
             (2, h << 1 | l, word.rm)
         } else {
@@ -1387,7 +1422,17 @@ pub fn modified_immediate(op: bool, cmode: u32, imm8: u32) -> Option<Immediate> 
 /// The seven format classes of the modified immediates.
 fn immediate(b: &mut Builder, word: Word) -> Lifted {
     let imm8 = bits(word.word, 16, 3) << 5 | bits(word.word, 5, 5);
-    let Some(plan) = modified_immediate(word.u, bits(word.word, 12, 4), imm8) else {
+    let cmode = bits(word.word, 12, 4);
+    // `FMOV` of half precision (Armv8.2): bit 11 set with cmode 0b1111.
+    let half = cmode == 0b1111 && !word.u && bit(word.word, 11);
+    let plan = if half {
+        Some(Immediate::Move(
+            fp::expand_immediate(fp::HALF, imm8) * 0x0001_0001_0001_0001,
+        ))
+    } else {
+        modified_immediate(word.u, cmode, imm8)
+    };
+    let Some(plan) = plan else {
         return Lifted::Unsupported;
     };
     let width = word.width();
@@ -1416,13 +1461,182 @@ fn immediate(b: &mut Builder, word: Word) -> Lifted {
     Lifted::Next
 }
 
+// --- the groups of Armv8.1 to v8.3 (phase-aarch64-v8x L5 to L7) --------------------
+
+/// What a record of the group "three same (extra)" and of `FMLAL` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Extra {
+    /// `SQRDMLAH`, `SQRDMLSH`, `SDOT` and `UDOT`: `Rd` accumulates.
+    Accumulate(Op),
+    /// `FCADD`, with the rotation in quarter turns.
+    ComplexAdd(u16),
+    /// `FCMLA`, with the rotation in quarter turns.
+    ComplexMultiply(u16),
+    /// `FMLAL` and `FMLSL`, of the upper half of the halves for a "2" form.
+    Long { op: Op, upper: bool },
+}
+
+/// The operation of a record of the six classes of `three_same_extra`,
+/// from its name and its fixed bits.
+fn extra_plan(record: Record, word: Word) -> Option<Extra> {
+    let name = record.name();
+    let w = word.word;
+    let long = |op: Op| Extra::Long {
+        op,
+        upper: name.as_bytes().get(5) == Some(&b'2'),
+    };
+    Some(if name.starts_with("SQRDMLAH") {
+        Extra::Accumulate(Op::SQRDMlaH)
+    } else if name.starts_with("SQRDMLSH") {
+        Extra::Accumulate(Op::SQRDMlsH)
+    } else if name.starts_with("SDOT") {
+        Extra::Accumulate(Op::SDot)
+    } else if name.starts_with("UDOT") {
+        Extra::Accumulate(Op::UDot)
+    } else if name.starts_with("FCADD") {
+        // Bit 12: 90 or 270 degrees.
+        Extra::ComplexAdd(if bit(w, 12) { 3 } else { 1 })
+    } else if name.starts_with("FCMLA") {
+        // The bits 12 and 11 of the vector form, 14 and 13 of the indexed.
+        let rotation = if record.info().format == FormatClass::BaseSIMDIndexedTiedComplex {
+            bits(w, 13, 2)
+        } else {
+            bits(w, 11, 2)
+        };
+        Extra::ComplexMultiply(rotation as u16)
+    } else if name.starts_with("FMLAL") {
+        long(Op::FMlal)
+    } else if name.starts_with("FMLSL") {
+        long(Op::FMlsl)
+    } else {
+        return None;
+    })
+}
+
+/// The lane size of a plan of `extra_plan`: the bits 23 and 22 for the
+/// saturating and the complex forms, bytes in lanes of 32 bits for a dot
+/// product, half precision for `FMLAL`.
+fn extra_size(plan: Extra, word: Word) -> u32 {
+    match plan {
+        Extra::Accumulate(Op::SDot | Op::UDot) => 2,
+        Extra::Long { .. } => 1,
+        _ => word.size,
+    }
+}
+
+/// Run a plan of `extra_plan` on `n`, `m` (one lane of `Rm` already in
+/// every lane for an indexed form) and `Rd`.
+fn run_extra(b: &mut Builder, word: Word, plan: Extra, n: ScalarId, m: ScalarId) -> Lifted {
+    let size = extra_size(plan, word);
+    let d = b.v(word.rd, 128);
+    let lanes = word.lanes(size);
+    let result = match plan {
+        Extra::Accumulate(op) => apply(b, Code::new(op, size as u8, lanes), n, m, d),
+        Extra::ComplexAdd(rotation) => {
+            let nothing = zero(b);
+            let code = Code::new(Op::FCAdd, size as u8, lanes).imm(rotation);
+            apply(b, code, n, m, nothing)
+        }
+        Extra::ComplexMultiply(rotation) => {
+            let code = Code::new(Op::FCMla, size as u8, lanes).imm(rotation);
+            apply(b, code, n, m, d)
+        }
+        // The results are single precision: two or four lanes, from as
+        // many halves of each source, which the callers moved down already
+        // for a "2" form.
+        Extra::Long { op, .. } => {
+            let results = if word.q { 4 } else { 2 };
+            apply(b, Code::new(op, 1, results), n, m, d)
+        }
+    };
+    b.set_v(word.rd, 128, result);
+    Lifted::Next
+}
+
+/// The halves that a "2" form of `FMLAL` reads, moved down: the upper 32
+/// bits of a 64-bit vector, or the upper 64 bits of a 128-bit vector.
+fn upper_halves(b: &mut Builder, word: Word, value: ScalarId) -> ScalarId {
+    let from: u16 = if word.q { 64 } else { 32 };
+    let part = b.slice(value, from, 128 - from);
+    b.zero_extend(part, 128)
+}
+
+/// `BaseSIMDThreeSameVectorTiedR0`, `BaseSIMDThreeScalarTied` (RDM),
+/// `BaseSIMDThreeSameVectorDot` (DotProd), the two vector classes of FCMA
+/// and `BaseSIMDThreeSameVectorFML` (FHM).
+fn three_same_extra(b: &mut Builder, record: Record, word: Word) -> Lifted {
+    let Some(plan) = extra_plan(record, word) else {
+        return Lifted::Unsupported;
+    };
+    let n = b.v(word.rn, 128);
+    let m = b.v(word.rm, 128);
+    if let Extra::Long { upper: true, .. } = plan {
+        // Both sources are cut the same way.
+        let n = upper_halves(b, word, n);
+        let m = upper_halves(b, word, m);
+        let plan = match plan {
+            Extra::Long { op, .. } => Extra::Long { op, upper: false },
+            other => other,
+        };
+        return run_extra(b, word, plan, n, m);
+    }
+    run_extra(b, word, plan, n, m)
+}
+
+/// `BaseSIMDThreeSameVectorIndexS` (`SDOT` and `UDOT` by element),
+/// `BaseSIMDThreeSameVectorIndexH` (`FMLAL` by element) and
+/// `BaseSIMDIndexedTiedComplex` (`FCMLA` by element): one element of `Rm`,
+/// named by `H`, `L` and `M` (the bits 11, 21 and 20), in every lane.
+fn indexed_extra(b: &mut Builder, record: Record, word: Word) -> Lifted {
+    let Some(plan) = extra_plan(record, word) else {
+        return Lifted::Unsupported;
+    };
+    let w = word.word;
+    let (h, l, m) = (
+        u32::from(bit(w, 11)),
+        u32::from(bit(w, 21)),
+        u32::from(bit(w, 20)),
+    );
+    // The element: its width in bits, its index, and the register.
+    let (width, index, rm) = match plan {
+        // Four bytes, the index H:L, and five bits of Rm.
+        Extra::Accumulate(_) => (32u32, h << 1 | l, word.rm),
+        // One half, the index H:L:M, and four bits of Rm.
+        Extra::Long { .. } => (16, h << 2 | l << 1 | m, word.rm & 15),
+        // A complex number of two halves (index H:L) or two singles
+        // (index H), and five bits of Rm.
+        _ if word.size == 1 => (32, h << 1 | l, word.rm),
+        _ => (64, h, word.rm),
+    };
+    let position = index * width;
+    if position + width > 128 {
+        return Lifted::Unsupported;
+    }
+    let register = b.v(rm, 128);
+    let element = b.slice(register, position as u16, width as u16);
+    let every = replicate(b, element, width as u16, 128);
+    let n = b.v(word.rn, 128);
+    let n = match plan {
+        Extra::Long { upper: true, .. } => upper_halves(b, word, n),
+        _ => n,
+    };
+    let plan = match plan {
+        Extra::Long { op, .. } => Extra::Long { op, upper: false },
+        other => other,
+    };
+    run_extra(b, word, plan, n, every)
+}
+
 /// Lift the AdvSIMD instruction `word` of `record`.
 pub fn lift(b: &mut Builder, record: Record, word: u32) -> Lifted {
     use FormatClass::*;
     let fields = Word::new(word);
+    // A record of the half-precision groups of Armv8.2 (phase-aarch64-v8x
+    // L5).
+    let half = record.info().features.contains(Features::FULLFP16);
     match record.info().format {
         BaseSIMDThreeSameVector | BaseSIMDThreeSameVectorTied | BaseSIMDThreeScalar => {
-            three_same(b, fields)
+            three_same(b, fields, half)
         }
         BaseSIMDTwoSameVector
         | BaseSIMDTwoSameVectorTied
@@ -1435,13 +1649,22 @@ pub fn lift(b: &mut Builder, record: Record, word: u32) -> Lifted {
         | BaseSIMDFPCvtTwoVector
         | BaseSIMDFPCvtTwoVectorTied
         | SIMDInexactCvtTwoScalar
-        | BaseSIMDVectorLShiftLongBySize => two_misc(b, fields),
-        BaseSIMDAcrossLanes => across_lanes(b, fields),
-        BaseSIMDPairwiseScalar => pairwise_scalar(b, fields),
+        | BaseSIMDVectorLShiftLongBySize => two_misc(b, fields, half),
+        BaseSIMDAcrossLanes => across_lanes(b, fields, half),
+        BaseSIMDPairwiseScalar => pairwise_scalar(b, fields, half),
         BaseSIMDDifferentThreeVector
         | BaseSIMDDifferentThreeVectorTied
         | BaseSIMDThreeScalarMixed => three_different(b, fields),
-        BaseSIMDIndexed | BaseSIMDIndexedTied => indexed(b, fields),
+        BaseSIMDIndexed | BaseSIMDIndexedTied => indexed(b, fields, half),
+        BaseSIMDThreeSameVectorTiedR0
+        | BaseSIMDThreeScalarTied
+        | BaseSIMDThreeSameVectorDot
+        | BaseSIMDThreeSameVectorComplex
+        | BaseSIMDThreeSameVectorTiedComplex
+        | BaseSIMDThreeSameVectorFML => three_same_extra(b, record, fields),
+        BaseSIMDThreeSameVectorIndexS
+        | BaseSIMDThreeSameVectorIndexH
+        | BaseSIMDIndexedTiedComplex => indexed_extra(b, record, fields),
         BaseSIMDVectorShift
         | BaseSIMDVectorShiftTied
         | BaseSIMDScalarShift
@@ -1470,9 +1693,11 @@ pub fn planned_mnemonic(record: Record) -> Option<&'static str> {
     use FormatClass::*;
     let word = Word::new(record.info().value);
     let w = word.word;
+    let half = record.info().features.contains(Features::FULLFP16);
     match record.info().format {
         BaseSIMDThreeSameVector | BaseSIMDThreeSameVectorTied | BaseSIMDThreeScalar => {
-            three_same_plan(word.u, word.size, bits(w, 11, 5)).map(|plan| plan.0)
+            let (u, size, opcode) = three_same_bits(word, half);
+            three_same_plan(u, size, opcode).map(|plan| plan.0)
         }
         BaseSIMDTwoSameVector
         | BaseSIMDTwoSameVectorTied
@@ -1486,11 +1711,14 @@ pub fn planned_mnemonic(record: Record) -> Option<&'static str> {
         | BaseSIMDFPCvtTwoVectorTied
         | SIMDInexactCvtTwoScalar
         | BaseSIMDVectorLShiftLongBySize => {
-            two_misc_plan(word.u, word.size, bits(w, 12, 5)).map(|plan| plan.0)
+            let size = if half { word.size & 2 } else { word.size };
+            two_misc_plan(word.u, size, bits(w, 12, 5)).map(|plan| plan.0)
         }
-        BaseSIMDAcrossLanes => across_plan(word.u, bit(w, 23), bits(w, 12, 5)).map(|plan| plan.0),
+        BaseSIMDAcrossLanes => {
+            across_plan(word.u || half, bit(w, 23), bits(w, 12, 5)).map(|plan| plan.0)
+        }
         BaseSIMDPairwiseScalar => {
-            pairwise_plan(word.u, bit(w, 23), bits(w, 12, 5)).map(|plan| plan.0)
+            pairwise_plan(word.u || half, bit(w, 23), bits(w, 12, 5)).map(|plan| plan.0)
         }
         BaseSIMDDifferentThreeVector
         | BaseSIMDDifferentThreeVectorTied
@@ -1624,6 +1852,81 @@ mod tests {
             }
         }
         assert_eq!(records, 1426);
+    }
+
+    /// Card Y8 of phase-aarch64-v8x: every record of its sets in the
+    /// classes of FP, AdvSIMD and crypto is generated for the model
+    /// `vmlab-v8.5`, decodes to itself, and has a lifter.
+    #[test]
+    fn every_record_of_the_y8_sets_is_generated_and_has_a_lifter() {
+        use crate::lift::{FP_FORMATS, SHA3_FORMATS, V8X_SIMD_FORMATS};
+        use crate::oracle::lead::Lead;
+        use crate::oracle::stream::records_for;
+        use crate::sysreg::{V8_5, Y8_SETS};
+        let mut generator = Generator::new(8);
+        generator.unconstrained_one_in = 0;
+        generator.lead = Lead::Max;
+        let mut context = crate::State::reset(0).context;
+        context.fp = true;
+        let mut records = 0;
+        let classes = FP_FORMATS
+            .iter()
+            .chain(&SIMD_FORMATS)
+            .chain(&CRYPTO_FORMATS)
+            .chain(&V8X_SIMD_FORMATS)
+            .chain(&SHA3_FORMATS);
+        for format in classes {
+            for record in records_for(*format, V8_5.features) {
+                if record.info().features.0 & Y8_SETS.0 == 0 {
+                    continue;
+                }
+                records += 1;
+                for _ in 0..50 {
+                    let (word, kind) =
+                        generator.instruction(record, 0x4200_0000, (0x4200_0000, 64));
+                    assert_eq!(kind, Kind::Valid, "{}", record.name());
+                    let decoded = crate::decode_for(word, V8_5.features).unwrap();
+                    assert_eq!(decoded.record, record);
+                    let mut builder = Builder::new(context, 0x4200_0000);
+                    builder.set_features(V8_5.features);
+                    builder.begin(0x4200_0000);
+                    assert_eq!(
+                        lift_any(&mut builder, &decoded),
+                        Lifted::Next,
+                        "{} {word:08x}",
+                        record.name()
+                    );
+                }
+            }
+        }
+        // FullFP16 242 and the six of FCMA on half precision, FHM 16, RDM
+        // 24, DotProd 8, SHA3 8, JSCVT 1, FCMA 7, FRINTTS 20 (M1).
+        assert_eq!(records, 248 + 16 + 24 + 8 + 8 + 1 + 7 + 20);
+    }
+
+    /// The plans of the half-precision records say what their names say.
+    #[test]
+    fn the_fixed_bits_of_a_half_precision_record_say_what_its_name_says() {
+        use crate::oracle::stream::records_for;
+        let mut checked = 0;
+        for format in SIMD_FORMATS {
+            for record in records_for(format, crate::sysreg::V8_5.features) {
+                if !record.info().features.contains(Features::FULLFP16) {
+                    continue;
+                }
+                if format == FormatClass::SIMDModifiedImmVectorNoShift {
+                    continue;
+                }
+                assert_eq!(
+                    planned_mnemonic(record),
+                    Some(mnemonic_of(record.name())),
+                    "{}",
+                    record.name()
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 150, "{checked}");
     }
 
     #[test]

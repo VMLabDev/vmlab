@@ -49,6 +49,18 @@ pub mod fpcr {
     pub const DN: u32 = 1 << 25;
     /// Alternative half-precision.
     pub const AHP: u32 = 1 << 26;
+    /// Flush-to-zero of half precision (Armv8.2, phase-aarch64-v8x L4). A
+    /// CPU without the half-precision arithmetic keeps the bit at zero.
+    pub const FZ16: u32 = 1 << 19;
+}
+
+/// Whether FPCR flushes a denormal of `format` to zero: FZ16 for half
+/// precision, FZ for the two other formats. The conversions between
+/// formats (`FCVT`) do not flush a half-precision value: `convert` clears
+/// FZ16 first.
+fn flushes(format: Format, fpcr: u32) -> bool {
+    let bit = if format.bits == 16 { fpcr::FZ16 } else { fpcr::FZ };
+    fpcr & bit != 0
 }
 
 /// The rounding mode that FPCR selects.
@@ -202,9 +214,9 @@ pub fn cumulative(flags: u8) -> u8 {
 
 /// An operand as the operation sees it. With flush-to-zero a denormal
 /// operand is a zero of its sign, and FPSR.IDC records that. A half-precision
-/// operand is never flushed.
+/// operand is flushed by FZ16 (`flushes`).
 fn operand(format: Format, value: u64, fpcr: u32, flags: &mut u8) -> u64 {
-    if fpcr & fpcr::FZ != 0 && format.bits != 16 && format.is_denormal(value) {
+    if flushes(format, fpcr) && format.is_denormal(value) {
         *flags |= fpsr::IDC;
         format.zero(format.sign(value))
     } else {
@@ -244,7 +256,7 @@ fn nan_of(format: Format, operands: &[u64], fpcr: u32, flags: &mut u8) -> Option
 /// tiny exactly when it is a denormal or underflow is raised.
 fn result(format: Format, (value, raised): (u64, u8), fpcr: u32, flags: &mut u8) -> u64 {
     let tiny = format.is_denormal(value) || raised & sf::flag::UNDERFLOW != 0;
-    if fpcr & fpcr::FZ != 0 && format.bits != 16 && tiny {
+    if flushes(format, fpcr) && tiny {
         *flags |= fpsr::UFC;
         return format.zero(format.sign(value));
     }
@@ -264,7 +276,17 @@ struct Operations {
 }
 
 const fn operations(format: Format) -> Operations {
-    if format.bits == 64 {
+    if format.bits == 16 {
+        Operations {
+            add: sf::F16_ADD,
+            sub: sf::F16_SUB,
+            mul: sf::F16_MUL,
+            div: sf::F16_DIV,
+            sqrt: sf::F16_SQRT,
+            mul_add: sf::F16_MULADD,
+            round_to_int: sf::F16_ROUNDTOINT,
+        }
+    } else if format.bits == 64 {
         Operations {
             add: sf::F64_ADD,
             sub: sf::F64_SUB,
@@ -391,10 +413,19 @@ pub enum Unary {
     RoundExact,
     /// In the mode of FPCR (`FRINTI`).
     RoundCurrent,
+    /// To an integral value in the range of a 32-bit integer, toward zero
+    /// (`FRINT32Z`, Armv8.5 FRINTTS).
+    Round32ToZero,
+    /// The same in the mode of FPCR (`FRINT32X`).
+    Round32Current,
+    /// In the range of a 64-bit integer, toward zero (`FRINT64Z`).
+    Round64ToZero,
+    /// The same in the mode of FPCR (`FRINT64X`).
+    Round64Current,
 }
 
 impl Unary {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 12] = [
         Self::Sqrt,
         Self::RoundNearEven,
         Self::RoundUp,
@@ -403,13 +434,24 @@ impl Unary {
         Self::RoundTiesAway,
         Self::RoundExact,
         Self::RoundCurrent,
+        Self::Round32ToZero,
+        Self::Round32Current,
+        Self::Round64ToZero,
+        Self::Round64Current,
     ];
 }
 
 pub fn unary(operation: Unary, format: Format, a: u64, fpcr: u32) -> (u64, u8) {
     let mut flags = 0;
     let a = operand(format, a, fpcr, &mut flags);
-    if let Some(value) = nan_of(format, &[a], fpcr, &mut flags) {
+    let in_range = matches!(
+        operation,
+        Unary::Round32ToZero | Unary::Round32Current | Unary::Round64ToZero | Unary::Round64Current
+    );
+    if let Some(value) = (!in_range)
+        .then(|| nan_of(format, &[a], fpcr, &mut flags))
+        .flatten()
+    {
         return (value, flags);
     }
     let table = operations(format);
@@ -431,6 +473,10 @@ pub fn unary(operation: Unary, format: Format, a: u64, fpcr: u32) -> (u64, u8) {
         Unary::RoundTiesAway => (Rounding::NearMaxMag, false),
         Unary::RoundExact => (current, true),
         Unary::RoundCurrent => (current, false),
+        Unary::Round32ToZero => return round_in_range(format, a, 32, Rounding::MinMag, flags),
+        Unary::Round32Current => return round_in_range(format, a, 32, current, flags),
+        Unary::Round64ToZero => return round_in_range(format, a, 64, Rounding::MinMag, flags),
+        Unary::Round64Current => return round_in_range(format, a, 64, current, flags),
     };
     let raw = sf::call(
         table.round_to_int,
@@ -441,6 +487,114 @@ pub fn unary(operation: Unary, format: Format, a: u64, fpcr: u32) -> (u64, u8) {
     );
     (result(format, raw, fpcr, &mut flags), flags)
 }
+
+/// `FRINT32Z`, `FRINT32X`, `FRINT64Z` and `FRINT64X` (Armv8.5 FRINTTS) of
+/// the operand `a`, flushed already: `a` rounded to an integral value in
+/// `mode`, which must fit an integer of `integer_bits` bits. A NaN, an
+/// infinity and a value outside that range give the most negative integer
+/// of the range, with an invalid operation. An inexact result raises
+/// inexact in both modes.
+fn round_in_range(
+    format: Format,
+    a: u64,
+    integer_bits: u32,
+    mode: Rounding,
+    mut flags: u8,
+) -> (u64, u8) {
+    // -2^(integer_bits - 1): the exponent field of the bias plus the bits
+    // less one, and a zero fraction.
+    let most_negative = format.zero(true)
+        | ((format.bias() as u64 + u64::from(integer_bits) - 1) << format.fraction_bits());
+    if format.is_nan(a) || format.is_infinity(a) {
+        return (most_negative, flags | fpsr::IOC);
+    }
+    let (rounded, _) = sf::call(operations(format).round_to_int, mode, a, mode as u64, 0);
+    if !format.is_zero(rounded) {
+        // An integral value: its magnitude is below 2^(integer_bits - 1)
+        // when its exponent is, and -2^(integer_bits - 1) itself fits.
+        let exponent = format.exponent(rounded) as i32 - format.bias();
+        let fits = exponent < integer_bits as i32 - 1
+            || (format.sign(rounded) && rounded == most_negative);
+        if !fits {
+            return (most_negative, flags | fpsr::IOC);
+        }
+    }
+    if rounded != a {
+        flags |= fpsr::IXC;
+    }
+    (rounded, flags)
+}
+
+/// `FJCVTZS` (Armv8.3 JSCVT): the double `a` to a 32-bit integer toward
+/// zero, modulo 2^32, as JavaScript converts a number. Gives the integer,
+/// the Z flag (the conversion was exact, in range and not of minus zero),
+/// and the bits for FPSR: invalid for a NaN, an infinity and a value
+/// outside the range of a 32-bit integer, else inexact where a fraction was
+/// cut off.
+pub fn javascript_convert(a: u64, fpcr: u32) -> (u32, bool, u8) {
+    let format = DOUBLE;
+    let mut flags = 0;
+    let a = operand(format, a, fpcr, &mut flags);
+    if format.is_nan(a) || format.is_infinity(a) {
+        return (0, false, flags | fpsr::IOC);
+    }
+    if format.is_zero(a) {
+        return (0, !format.sign(a), flags);
+    }
+    let (significand, exponent) = unpack(format, a);
+    // The integer part, and whether a fraction was cut off.
+    let (integer, inexact): (u128, bool) = if exponent >= 0 {
+        if exponent >= 64 {
+            // A multiple of 2^64: zero modulo 2^32, and out of range.
+            return (0, false, flags | fpsr::IOC);
+        }
+        (u128::from(significand) << exponent, false)
+    } else {
+        let shift = exponent.unsigned_abs();
+        if shift >= 64 {
+            (0, true)
+        } else {
+            (
+                u128::from(significand >> shift),
+                significand & ((1u64 << shift) - 1) != 0,
+            )
+        }
+    };
+    let sign = format.sign(a);
+    let in_range = if sign {
+        integer <= 1 << 31
+    } else {
+        integer < 1 << 31
+    };
+    let value = if sign {
+        (integer as u32).wrapping_neg()
+    } else {
+        integer as u32
+    };
+    if !in_range {
+        return (value, false, flags | fpsr::IOC);
+    }
+    if inexact {
+        flags |= fpsr::IXC;
+    }
+    (value, !inexact, flags)
+}
+
+fn helper_javascript(args: &[u128]) -> u128 {
+    let (value, z, flags) = javascript_convert(args[0] as u64, args[1] as u32);
+    u128::from(value) | u128::from(z) << 34 | u128::from(flags) << 64
+}
+
+/// `(a, fpcr)`: the integer of `FJCVTZS` in the bits 31 to 0, N, Z, C and
+/// V in the bits 35 to 32 (Z alone can be set) and the bits for FPSR in the
+/// bits 71 to 64.
+pub static FP_JAVASCRIPT: Helper = Helper {
+    name: "fp_javascript",
+    args: 2,
+    results: 1,
+    effects: Effects::NONE,
+    function: HelperFn::Pure(helper_javascript),
+};
 
 /// `addend + n * m` as one operation with one rounding. `negate_addend` and
 /// `negate_product` change the sign of the addend and of `n` before the
@@ -641,6 +795,9 @@ pub fn from_fixed(
     fraction_bits: u32,
     fpcr: u32,
 ) -> (u64, u8) {
+    if format.bits == 16 {
+        return from_fixed_half(x, integer_bits, unsigned, fraction_bits, fpcr);
+    }
     let operation = match (format.bits == 64, integer_bits == 64, unsigned) {
         (false, false, false) => sf::I32_TO_F32,
         (false, false, true) => sf::UI32_TO_F32,
@@ -666,6 +823,41 @@ pub fn from_fixed(
         value - (u64::from(fraction_bits) << format.fraction_bits())
     };
     (value, cumulative(raised))
+}
+
+/// `from_fixed` to half precision. The division by `2^fraction_bits` is not
+/// exact here, as the smallest result is far below the denormals of half
+/// precision, so the value is rounded once, from the integer and the
+/// exponent, by `round_to_half`. FZ16 flushes a tiny result to zero.
+fn from_fixed_half(
+    x: u64,
+    integer_bits: u32,
+    unsigned: bool,
+    fraction_bits: u32,
+    fpcr: u32,
+) -> (u64, u8) {
+    // An integer of 16 (an AdvSIMD lane), 32 or 64 bits.
+    let shift = 64 - integer_bits;
+    let (sign, magnitude) = if unsigned {
+        (false, (x << shift) >> shift)
+    } else {
+        let value = ((x << shift) as i64) >> shift;
+        (value < 0, value.unsigned_abs())
+    };
+    if magnitude == 0 {
+        return (0, 0);
+    }
+    let (value, flags) = round_to_half(
+        sign,
+        magnitude,
+        -(fraction_bits as i32),
+        rounding(fpcr),
+        false,
+    );
+    if flushes(HALF, fpcr) && (HALF.is_denormal(value) || flags & fpsr::UFC != 0) {
+        return (HALF.zero(sign), fpsr::UFC);
+    }
+    (value, flags)
 }
 
 /// A NaN of `from` in the format `to`: the sign, and the top bits of the
@@ -763,6 +955,8 @@ pub fn round_to_half(
 
 /// Convert `a` from the format `from` to the format `to` (`FCVT`).
 pub fn convert(from: Format, to: Format, a: u64, fpcr: u32) -> (u64, u8) {
+    // FZ16 does not act on a conversion between formats.
+    let fpcr = fpcr & !fpcr::FZ16;
     let mut flags = 0;
     let alternative = fpcr & fpcr::AHP != 0;
     let a = operand(from, a, fpcr, &mut flags);

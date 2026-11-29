@@ -549,14 +549,38 @@ pub static V8_0: CpuModel = CpuModel {
 /// sets of Armv8.1 to v8.5 that the cards of that design turn on one by
 /// one. A card that adds a set adds its `Features` here and sets its ID
 /// field in `resets`, and no ID field is set before the lockstep of its set
-/// passes. At its first state (card Y2) it has none: it is `vmlab-v8.0`
-/// under another name. No machine of vmlab asks for it yet (Q1).
+/// passes. No machine of vmlab asks for it yet (Q1).
+///
+/// Card Y8 turned on half precision (I4), FHM (I5), RDM (I2), DotProd
+/// (I6), SHA3 and SHA512 (I7), JSCVT (I8), FCMA (I9) and FRINTTS (I14):
+/// FP and AdvSIMD 1 in `ID_AA64PFR0_EL1`, RDM, SHA2 2, SHA3, DP and FHM in
+/// `ID_AA64ISAR0_EL1`, JSCVT, FCMA and FRINTTS in `ID_AA64ISAR1_EL1`.
 pub static V8_5: CpuModel = CpuModel {
     name: "vmlab-v8.5",
-    resets: &[],
+    resets: &[
+        ("ID_AA64PFR0_EL1", 0x11_0011),
+        ("ID_AA64ISAR0_EL1", 0x0001_1001_1001_2120),
+        ("ID_AA64ISAR1_EL1", 0x1_0001_1000),
+    ],
     ccsidr: CCSIDR,
-    features: Features::SET_3D,
+    features: Features::SET_3D.union(Y8_SETS),
 };
+
+/// The sets of card Y8 (phase-aarch64-v8x L4 to L8).
+pub const Y8_SETS: Features = Features::SET_FP16
+    .union(Features::SET_FHM)
+    .union(Features::SET_RDM)
+    .union(Features::SET_DOTPROD)
+    .union(Features::SET_SHA3)
+    .union(Features::SET_JSCVT)
+    .union(Features::SET_FCMA)
+    .union(Features::SET_FRINT);
+
+/// The sets of card Y8 that QEMU's `neoverse-n1` has (M2d): it leads them
+/// (T1).
+pub const Y8_SETS_NEOVERSE_N1: Features = Features::SET_FP16
+    .union(Features::SET_RDM)
+    .union(Features::SET_DOTPROD);
 
 /// The CPU models that a machine description can name (B3).
 pub static MODELS: [&CpuModel; 2] = [&V8_0, &V8_5];
@@ -658,6 +682,19 @@ pub fn check(row: usize, write: bool, state: &State) -> Result<(), Denied> {
 /// The bits of FPCR and FPSR that a write changes.
 pub const FPCR_MASK: u64 = 0x07f7_0000;
 pub const FPSR_MASK: u64 = 0xf800_009f;
+/// FPCR.FZ16: flush-to-zero of half precision, for a CPU with the
+/// half-precision arithmetic of Armv8.2 (I4 of phase-aarch64-v8x).
+pub const FPCR_FZ16: u64 = 1 << 19;
+
+/// The bits of FPCR that a write changes on a CPU with the sets
+/// `features`: FZ16 with half precision.
+pub const fn fpcr_mask(features: Features) -> u64 {
+    if features.contains(Features::SET_FP16) {
+        FPCR_MASK | FPCR_FZ16
+    } else {
+        FPCR_MASK
+    }
+}
 
 /// The value that `MRS` of the row gives. The access is checked already.
 pub fn read(row: usize, state: &State, environment: &Environment) -> u64 {
@@ -705,7 +742,7 @@ pub fn write(row: usize, state: &mut State, environment: &Environment, value: u6
         Special::Nzcv => state.set_nzcv((value >> 28) as u8 & 15),
         Special::Daif => state.daif = (value >> 6) as u8 & 15,
         Special::SpSel => state.context.sp_sel = value & 1 != 0,
-        Special::Fpcr => state.set_fpcr((value & FPCR_MASK) as u32),
+        Special::Fpcr => state.set_fpcr((value & fpcr_mask(state.system.model.features)) as u32),
         Special::Fpsr => state.set_fpsr((value & FPSR_MASK) as u32),
         Special::SpEl0 => state.slots[crate::state::slot::SP_EL0] = value.into(),
         Special::Oslar => {
@@ -1231,7 +1268,7 @@ const CCSIDR_NEOVERSE_N1: [u64; 16] = {
 /// is compared under the mask of the model (T4) and keeps our reset. The
 /// lockstep against that leader runs our core as this CPU, so that an
 /// `MRS` of an ID register agrees. Its `features` grow with the sets of `V8_5` that this leader
-/// has (M2d): none yet.
+/// has (M2d): those of card Y8 are half precision, RDM and DotProd.
 pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
     name: "qemu-neoverse-n1",
     resets: &[
@@ -1267,7 +1304,7 @@ pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
         ("CTR_EL0", 0x8444_c004),
     ],
     ccsidr: CCSIDR_NEOVERSE_N1,
-    features: Features::SET_3D,
+    features: Features::SET_3D.union(Y8_SETS_NEOVERSE_N1),
 };
 
 /// The CPU of the walk test against QEMU's `-cpu max` (card C8): QEMU's
