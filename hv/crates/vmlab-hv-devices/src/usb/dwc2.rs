@@ -384,10 +384,10 @@ impl Dwc2 {
         };
         match answer {
             UsbTransfer::Ack(bytes) => {
-                if into && bytes.is_empty() && endpoint != 0 {
+                if into && endpoint != 0 && endpoint != 1 || into && endpoint == 1 && (bytes.len() < 14 || capacity < 4096) {
                     static EMPTY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                     if EMPTY.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40 {
-                        log::info!("dwc2 debug: empty IN ch{n} hcchar={:#x}", channel.hcchar);
+                        log::info!("dwc2 debug: IN ch{n} hcchar={:#x} tsiz={:#x} got={} capacity={capacity}", channel.hcchar, channel.hctsiz, bytes.len());
                     }
                 }
                 let moved = if into {
