@@ -917,7 +917,7 @@ impl VmInstance {
         let arch = qemu::qemu_arch(&t.resolved.arch);
         let firmware_dir = (self.host_config)()?.firmware_dir;
         let sources = qemu::firmware::Sources::installed(firmware_dir);
-        let pairing = qemu::firmware::Pairing::of(t.resolved.secure_boot, &t.resolved.key_store);
+        let pairing = qemu::firmware::Pairing::of(&t.resolved);
         let context = || format!("{}: UEFI firmware", self.cfg.name);
         // vmlab-hv's x86 flash takes one OVMF layout; its aarch64 `virt`
         // takes AAVMF's 64 MiB banks, as QEMU's does.
@@ -1509,6 +1509,25 @@ impl VmInstance {
             self.ensure_disks().await?;
             remove_stale_restore_snapshots(&self.all_disk_paths()).await?;
 
+            // A profile's `secure_boot_capable` boots the secure-boot build
+            // with secure boot off, but an existing store last booted by the
+            // plain build keeps it: a new CODE image changes what the TPM
+            // measures. Settled before the firmware lookup and the launch,
+            // which both read it.
+            let record = self.dirs.ovmf_vars_boot();
+            let last = super::vars_boot::read(&record)?;
+            let store_exists = self.dirs.ovmf_vars().exists();
+            let t = if t.resolved.secure_boot_firmware
+                && !t.resolved.secure_boot
+                && super::vars_boot::keeps_plain_build(store_exists, last)
+            {
+                let mut plain = TemplateParts::clone(&t);
+                plain.resolved.secure_boot_firmware = false;
+                Arc::new(plain)
+            } else {
+                Arc::clone(&t)
+            };
+
             // Per-VM writable OVMF VARS from the firmware template — copied
             // once, at the VM's first start; an existing copy is never
             // replaced, so a VM keeps its enrolled keys and boot entries.
@@ -1519,9 +1538,18 @@ impl VmInstance {
             // never saw.
             let firmware = self.uefi_firmware(&t)?;
             if let Some(fw) = &firmware {
-                let boot = super::vars_boot::LastBoot::of(t.resolved.secure_boot);
-                let record = self.dirs.ovmf_vars_boot();
-                if boot == super::vars_boot::LastBoot::Plain {
+                let boot = super::vars_boot::LastBoot::of(
+                    t.resolved.secure_boot,
+                    t.resolved.secure_boot_firmware,
+                );
+                // The secure-boot build without secure boot keeps an existing
+                // store as SMM-only flash, as a secure-boot start does: a
+                // store enrolled under secure boot keeps its record, and so
+                // stays one secure boot may start on again.
+                let still_protected = boot == super::vars_boot::LastBoot::Setup
+                    && store_exists
+                    && last == Some(super::vars_boot::LastBoot::Secure);
+                if boot != super::vars_boot::LastBoot::Secure && !still_protected {
                     super::vars_boot::write(&record, boot)?;
                 }
                 let store = self.dirs.ovmf_vars();

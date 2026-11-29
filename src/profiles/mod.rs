@@ -115,6 +115,11 @@ pub struct Profile {
     pub machine: Option<Machine>,
     pub firmware: Option<FirmwareKind>,
     pub secure_boot: Option<bool>,
+    /// Under OVMF with secure boot off, boot the secure-boot firmware build
+    /// on a blank store (setup mode, enforcing nothing) rather than the plain
+    /// build, so the guest sees firmware that can do secure boot — what
+    /// Windows 11 setup checks for. None = the plain build.
+    pub secure_boot_capable: Option<bool>,
     /// The key store secure boot starts from (§5.2): `microsoft` or `setup`.
     /// None = Microsoft's, unless a higher layer names one.
     pub secure_boot_keys: Option<crate::config::model::SecureBootKeys>,
@@ -299,6 +304,7 @@ fn extract_profile(b: &Block, issues: &mut IssueList) -> Option<Profile> {
             )
             .unspan(),
         secure_boot: r.bool("secure_boot").unspan(),
+        secure_boot_capable: r.bool("secure_boot_capable").unspan(),
         secure_boot_keys: r
             .keyword("secure_boot_keys", crate::config::model::SECURE_BOOT_KEYS)
             .unspan(),
@@ -500,7 +506,8 @@ mod tests {
         let win11 = set.get("windows-11").unwrap();
         assert_eq!(win11.machine, Some(Machine::Q35));
         assert_eq!(win11.firmware, Some(FirmwareKind::Ovmf));
-        assert_eq!(win11.secure_boot, Some(true));
+        assert_eq!(win11.secure_boot, Some(false));
+        assert_eq!(win11.secure_boot_capable, Some(true));
         assert_eq!(win11.tpm, Some(true));
         assert_eq!(win11.memory, Some(8 << 30));
 
