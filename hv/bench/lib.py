@@ -1166,11 +1166,14 @@ def read_history(arch):
     return records
 
 
-# The CPU model that QEMU TCG presents to an aarch64 guest when the run
-# names none: `max` for the VM templates (vmlab's argv), `cortex-a53` for the
-# flat images (the lockstep oracle's CPU). `--qemu-cpu` chooses another one
-# (3e DESIGN.md P6), and its rows are kept apart from the default's.
-QEMU_CPU_DEFAULT = {"flat-a64": "cortex-a53"}
+# The CPU model that QEMU TCG presents to an aarch64 or riscv64 guest when
+# the run names none: `max` for the VM templates (vmlab's argv), `cortex-a53`
+# for the flat aarch64 images (the lockstep oracle's CPU) and `rv64` for the
+# flat rv64gc images (micro.QEMU_MACHINE_ARGS). `--qemu-cpu` chooses another
+# one (3e DESIGN.md P6, 3b card C5), and its rows are kept apart from the
+# default's.
+QEMU_CPU_DEFAULT = {"flat-a64": "cortex-a53", "flat-rv64gc": "rv64"}
+QEMU_CPU_ARCHES = ("aarch64", "riscv64")
 QEMU_CPU_VM_DEFAULT = "max"
 
 
@@ -1179,9 +1182,9 @@ def default_qemu_cpu(guest):
 
 
 def qemu_cpu(record):
-    """The CPU model of an aarch64 QEMU record, or "" for every other
-    record. A record that names none ran its guest's default model."""
-    if record.get("backend") != "qemu" or record.get("arch") != "aarch64":
+    """The CPU model of an aarch64 or riscv64 QEMU record, or "" for every
+    other record. A record that names none ran its guest's default model."""
+    if record.get("backend") != "qemu" or record.get("arch") not in QEMU_CPU_ARCHES:
         return ""
     env = record.get("env") or {}
     named = env.get("qemu_cpu") or (env.get("qemu") or {}).get("cpu")
@@ -1190,7 +1193,8 @@ def qemu_cpu(record):
 
 def latest_baseline(records, arch, guest, vcpus, workload):
     """The newest QEMU-backend record for this config, for hv history lines.
-    On aarch64 only the guest's default CPU model counts (QEMU_CPU_DEFAULT):
+    On aarch64 and riscv64 only the guest's default CPU model counts
+    (QEMU_CPU_DEFAULT):
     a row of another model is a measurement, not the baseline."""
     for rec in reversed(records):
         if (
@@ -1222,7 +1226,8 @@ def jit_mode(record):
     DESIGN.md card J8): `jit`, `interpreter`, or `jit-check` for a run of K3,
     which measures the check and no speed. A record that names no JIT ran
     the interpreter, its default before J8. An aarch64 QEMU record's mode is
-    its CPU model (qemu_cpu, P6). Other records have no mode."""
+    its CPU model (qemu_cpu, P6), and so is a riscv64 one's. Other records
+    have no mode."""
     if record.get("backend") == "qemu":
         return qemu_cpu(record)
     if record.get("backend") != "vmlab-hv" or record.get("arch") != "aarch64":

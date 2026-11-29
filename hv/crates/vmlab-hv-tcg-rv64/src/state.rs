@@ -1,10 +1,12 @@
-//! The architectural state of one hart that the core of card C1 holds: the
-//! integer registers, the PC, the privilege mode and the two counters
-//! (DESIGN.md G1, G7b). The FP registers and the CSR store come with cards
-//! C3 and C4.
+//! The architectural state of one hart that the core holds: the integer
+//! registers, the PC, the privilege mode, the two counters (DESIGN.md G1,
+//! G7b), and from card C3 the FP registers, `fcsr` and `mstatus`, whose FS
+//! field the FP instructions read and set (G3c, R7). Card C4 adds the store
+//! of the machine and supervisor CSRs (`csr::Csrs`).
 //!
-//! Sources read: L2 (volume I, "Programmers' Model for Base Integer ISA";
-//! volume II, "Machine Counter/Timers").
+//! Sources read: L2 (volume I, "Programmers' Model for Base Integer ISA",
+//! "F Standard Extension"; volume II, "Machine Counter/Timers", "Machine
+//! Status Register"), L1 (`mstatus` at its reset in `sys_regs.sail`).
 
 use vmlab_hv_tcg_ir::native::ScalarType;
 use vmlab_hv_tcg_ir::native::regfile::{RegisterFile, Slot};
@@ -16,8 +18,19 @@ const fn x(name: &'static str) -> Slot {
     }
 }
 
-/// The register file of a block: slot `n` is `xn`. The slot of `x0` exists
-/// so that the numbers match, and no block reads or writes it (G3b).
+/// The slot of `f0`: slot `F0 + n` is `fn`, the raw 64 bits with the NaN
+/// box of a single.
+pub const F0: usize = 32;
+/// The slot of `fcsr`: `frm` in bits 7 to 5, `fflags` in bits 4 to 0.
+pub const FCSR_SLOT: usize = 64;
+/// The slot of `mstatus`.
+pub const MSTATUS_SLOT: usize = 65;
+/// The count of slots.
+pub const SLOTS: usize = 66;
+
+/// The register file of a block: slot `n` is `xn`, then `f0` to `f31`,
+/// `fcsr` and `mstatus`. The slot of `x0` exists so that the numbers match,
+/// and no block reads or writes it (G3b).
 pub const REGISTER_FILE: RegisterFile = RegisterFile {
     slots: &[
         x("x0"),
@@ -52,6 +65,40 @@ pub const REGISTER_FILE: RegisterFile = RegisterFile {
         x("x29"),
         x("x30"),
         x("x31"),
+        x("f0"),
+        x("f1"),
+        x("f2"),
+        x("f3"),
+        x("f4"),
+        x("f5"),
+        x("f6"),
+        x("f7"),
+        x("f8"),
+        x("f9"),
+        x("f10"),
+        x("f11"),
+        x("f12"),
+        x("f13"),
+        x("f14"),
+        x("f15"),
+        x("f16"),
+        x("f17"),
+        x("f18"),
+        x("f19"),
+        x("f20"),
+        x("f21"),
+        x("f22"),
+        x("f23"),
+        x("f24"),
+        x("f25"),
+        x("f26"),
+        x("f27"),
+        x("f28"),
+        x("f29"),
+        x("f30"),
+        x("f31"),
+        x("fcsr"),
+        x("mstatus"),
     ],
 };
 
@@ -67,6 +114,20 @@ pub enum Privilege {
 /// The CSR numbers of the two counters that the core of C1 keeps.
 pub const MCYCLE: u16 = 0xb00;
 pub const MINSTRET: u16 = 0xb02;
+/// The CSR numbers of the FP CSRs (card C3) and of `mstatus`.
+pub const FFLAGS: u16 = 0x001;
+pub const FRM: u16 = 0x002;
+pub const FCSR: u16 = 0x003;
+pub const MSTATUS: u16 = 0x300;
+
+/// `mstatus` at the reset of the model: SXL and UXL of RV64, every other
+/// field zero, so FS is Off.
+pub const MSTATUS_RESET: u64 = 0xa_0000_0000;
+/// The FS field of `mstatus`.
+pub const MSTATUS_FS: u64 = 3 << 13;
+/// What an FP instruction that changes the FP state sets in `mstatus`: FS
+/// Dirty, and SD (the model's `dirty_fd_context`).
+pub const MSTATUS_FP_DIRTY: u64 = MSTATUS_FS | 1 << 63;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
@@ -78,6 +139,14 @@ pub struct State {
     pub cycle: u64,
     /// `minstret`.
     pub instret: u64,
+    /// `f0` to `f31`, raw: a single is NaN-boxed (G3c).
+    pub f: [u64; 32],
+    /// `fcsr`: `frm` and `fflags`, 8 bits.
+    pub fcsr: u64,
+    /// `mstatus`, as one stored value (G4): `sstatus` is a view of it.
+    pub mstatus: u64,
+    /// The other machine and supervisor CSRs (card C4).
+    pub csr: crate::csr::Csrs,
 }
 
 impl Default for State {
@@ -88,11 +157,37 @@ impl Default for State {
             privilege: Privilege::Machine,
             cycle: 0,
             instret: 0,
+            f: [0; 32],
+            fcsr: 0,
+            mstatus: MSTATUS_RESET,
+            csr: crate::csr::Csrs::default(),
         }
     }
 }
 
 impl State {
+    /// The value of the register slot `slot` of `REGISTER_FILE`.
+    pub fn slot(&self, slot: usize) -> u64 {
+        match slot {
+            0..F0 => self.x[slot],
+            F0..FCSR_SLOT => self.f[slot - F0],
+            FCSR_SLOT => self.fcsr,
+            MSTATUS_SLOT => self.mstatus,
+            _ => unreachable!("no register slot {slot}"),
+        }
+    }
+
+    /// Write the register slot `slot` of `REGISTER_FILE`.
+    pub fn set_slot(&mut self, slot: usize, value: u64) {
+        match slot {
+            0..F0 => self.x[slot] = value,
+            F0..FCSR_SLOT => self.f[slot - F0] = value,
+            FCSR_SLOT => self.fcsr = value,
+            MSTATUS_SLOT => self.mstatus = value,
+            _ => unreachable!("no register slot {slot}"),
+        }
+    }
+
     /// Count `n` retired instructions.
     pub fn retire(&mut self, n: u64) {
         self.cycle = self.cycle.wrapping_add(n);

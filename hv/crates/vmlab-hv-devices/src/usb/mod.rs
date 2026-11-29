@@ -17,7 +17,7 @@ pub use keyboard::{KEYBOARD_PORT, KEYBOARD_REPORT_DESCRIPTOR, Keyboard};
 
 pub use tablet::{PointerEvent, TABLET_REPORT_DESCRIPTOR, Tablet};
 pub use uhci::{UHCI_BAR_SIZE, UHCI_PORTS, UhciController};
-pub use xhci::{BAR_SIZE, TABLET_PORT, XhciController};
+pub use xhci::{BAR_SIZE, PciIdentity, TABLET_PORT, XhciController};
 
 use crate::{DeviceError, Snapshot};
 
@@ -74,6 +74,12 @@ pub trait UsbDevice: Snapshot {
         ))
     }
     fn speed(&self) -> UsbSpeed;
+    /// Whether the device signals a resume from suspend now: the guest
+    /// enabled its remote wakeup, and it has input waiting (USB 2.0
+    /// 9.1.1.6). A HID device that Linux autosuspends wakes so.
+    fn remote_wakeup(&self) -> bool {
+        false
+    }
     fn reset(&mut self);
     fn control(&mut self, setup: SetupPacket, data: &[u8]) -> UsbTransfer;
     fn transfer(&mut self, endpoint: u8, data: &[u8], max_length: usize) -> UsbTransfer;

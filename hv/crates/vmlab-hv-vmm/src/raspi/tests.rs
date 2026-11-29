@@ -302,6 +302,18 @@ fn what_a_pi_4b_does_not_have_is_refused() {
         *cmdline = "console=ttyAMA0".into();
     }
     assert!(refused(&desc).contains("loads the tree as it is"));
+    // The display is the framebuffer of the firmware, at no PCI address.
+    let mut desc = description(dir.path(), 1, 1024, &words);
+    desc.display = serde_json::from_value(serde_json::json!({
+        "device": "virtio-gpu", "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null,
+    }))
+    .unwrap();
+    assert!(refused(&desc).contains("`bcm2835-fb` at pci 00:00.0"));
+    if let Some(display) = &mut desc.display {
+        display.device = vmlab_hv_proto::machine::DisplayDevice::Bcm2835Fb;
+        display.pci.device = 2;
+    }
+    assert!(refused(&desc).contains("`bcm2835-fb` at pci 00:00.0"));
     // A 32-bit kernel.
     let mut desc = description(dir.path(), 1, 1024, &words);
     std::fs::write(dir.path().join("kernel8.img"), [0u8; 256]).unwrap();
@@ -336,10 +348,166 @@ fn the_map_says_which_devices_the_machine_has() {
     assert!(super::models(map::UART0 + 0x18));
     assert!(super::models(map::MAILBOX + 0x38));
     assert!(super::models(map::GICC + 0x1000));
-    // The EMMC2 and the DWC2 come with later cards; RAM is no device.
-    assert!(!super::models(0xfe34_0000));
+    // The EMMC2 is there (RC2); the DWC2 comes with a later card; RAM is
+    // no device.
+    assert!(super::models(map::EMMC2 + 0x24));
+    // The PCIe host and its window are there (RC5).
+    assert!(super::models(map::PCIE + 0x4068));
+    assert!(super::models(map::PCIE_WINDOW + 0x1000));
     assert!(!super::models(0xfe98_0000));
     assert!(!super::models(0x1000));
+}
+
+/// A raw SD card image of `size` bytes in `dir`, as the disk of `desc`.
+fn with_card(desc: &mut MachineDescription, dir: &Path, size: u64) -> std::path::PathBuf {
+    let image = dir.join("sd.img");
+    let file = std::fs::File::create(&image).unwrap();
+    file.set_len(size).unwrap();
+    desc.disks = vec![
+        serde_json::from_value(serde_json::json!({
+            "bus": "sd", "id": "sd0", "path": image, "format": "raw", "read_only": false,
+        }))
+        .unwrap(),
+    ];
+    image
+}
+
+#[test]
+fn the_emmc2_has_the_card_of_the_machine_and_none_without_one() {
+    let dir = tempfile::tempdir().unwrap();
+    // With a card: inserted and writable; and what the capabilities say.
+    let mut program = Program::new();
+    program
+        .load(5, map::EMMC2 + 0x24)
+        .expect(5, 0x01ff_0000)
+        .load(5, map::EMMC2 + 0x40)
+        .expect(5, 0x0569_34b4)
+        .print("card\n");
+    let mut desc = description(dir.path(), 1, 1024, &program.finish());
+    with_card(&mut desc, dir.path(), 64 << 20);
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "card\n");
+    assert_eq!(reason, OFF);
+    // Without: the slot is empty, as QEMU's EMMC2 is.
+    let mut program = Program::new();
+    program
+        .load(5, map::EMMC2 + 0x24)
+        .expect(5, 0x01fa_0000)
+        .print("empty\n");
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), 1, 1024, &program.finish());
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "empty\n");
+    assert_eq!(reason, OFF);
+}
+
+#[test]
+fn the_disk_of_a_pi_4b_is_one_sd_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let words = Program::new().finish();
+    let refused = |desc: &MachineDescription| {
+        crate::build(desc, &NoDevices, true)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    };
+    let mut desc = description(dir.path(), 1, 1024, &words);
+    with_card(&mut desc, dir.path(), 1 << 20);
+    desc.disks[0].bus = vmlab_hv_proto::machine::DiskBus::Virtio;
+    assert!(
+        refused(&desc).contains("is its SD card"),
+        "{}",
+        refused(&desc)
+    );
+    desc.disks[0].bus = vmlab_hv_proto::machine::DiskBus::Sd;
+    desc.disks.push(desc.disks[0].clone());
+    assert!(refused(&desc).contains("one disk"));
+    desc.disks.pop();
+    desc.disks[0].vmstate = true;
+    assert!(refused(&desc).contains("no snapshot yet"));
+    desc.disks[0].vmstate = false;
+    // An SD card is no disk of another machine.
+    let mut virt = desc.clone();
+    virt.machine = vmlab_hv_proto::machine::Machine::Virt;
+    virt.boot = Boot::Kernel {
+        kernel: dir.path().join("kernel8.img"),
+        initrd: None,
+        cmdline: String::new(),
+        dtb: None,
+    };
+    virt.memory_mib = 64;
+    assert!(!refused(&virt).is_empty());
+    // An empty image is no card.
+    std::fs::File::create(dir.path().join("sd.img"))
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    assert!(refused(&desc).contains("0 bytes"), "{}", refused(&desc));
+}
+
+#[test]
+fn a_shared_line_is_high_while_any_input_is() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use vmlab_hv_devices::IrqLine;
+    #[derive(Default)]
+    struct Level(AtomicBool);
+    impl IrqLine for Level {
+        fn set_level(&self, high: bool) {
+            self.0.store(high, Ordering::SeqCst);
+        }
+    }
+    let output = std::sync::Arc::new(Level::default());
+    let inputs = super::shared(output.clone(), 2);
+    inputs[0].set_level(true);
+    inputs[1].set_level(true);
+    inputs[0].set_level(false);
+    assert!(output.0.load(Ordering::SeqCst));
+    inputs[1].set_level(false);
+    assert!(!output.0.load(Ordering::SeqCst));
+}
+
+/// RC5: the guest takes the PCIe host out of reset, finds the VL805 on
+/// the root port's secondary bus through the index and the data window,
+/// places its BAR in the outbound window of the tree, and reads its
+/// capability registers through the CPU's side of that window.
+#[test]
+fn the_vl805_answers_behind_the_pcie_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = map::PCIE;
+    let mut program = Program::new();
+    program
+        // In reset: a root complex, the link down.
+        .load(5, host + 0x4068)
+        .expect(5, 0x80)
+        .load(5, host)
+        .expect(5, 0x2711_14e4)
+        .store(host + 0x9210, 0)
+        .load(5, host + 0x4068)
+        .expect(5, 0xb0)
+        // Bus 1 behind the root port, its device 0 selected.
+        .store(host + 0x18, 0x0001_0100)
+        .store(host + 0x9000, 1 << 20)
+        .load(5, host + 0x8000)
+        .expect(5, 0x3483_1106)
+        // BAR 0 at PCI 0xc000_0000, memory decoding on.
+        .store(host + 0x8010, 0xc000_0000)
+        .store(host + 0x8014, 0)
+        .store(host + 0x8004, 6)
+        // The window of the tree: CPU 0x6_0000_0000, 1 GiB, at PCI
+        // 0xc000_0000.
+        .store(host + 0x400c, 0xc000_0000)
+        .store(host + 0x4010, 0)
+        .store(host + 0x4070, 0x3ff0_0000)
+        .store(host + 0x4080, 6)
+        .store(host + 0x4084, 6)
+        // CAPLENGTH and HCIVERSION of the xHCI.
+        .load(5, map::PCIE_WINDOW)
+        .expect(5, 0x0100_0040)
+        .print("vl805\n");
+    let desc = description(dir.path(), 1, 1024, &program.finish());
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "vl805\n");
+    assert_eq!(reason, OFF);
 }
 
 // ---- The firmware stage (RF, card RC3) ---------------------------------
@@ -372,7 +540,7 @@ fn firmware_description(dir: &Path, vcpus: u32, image: &Path) -> MachineDescript
         "name": "pi", "arch": "aarch64", "accel": "tcg", "machine": {"raspi": "pi4b"},
         "vcpus": vcpus, "memory_mib": 1024,
         "boot": {"kind": "board_firmware"},
-        "disks": [{"id": "sd", "path": image, "format": "raw", "read_only": true}],
+        "disks": [{"bus": "sd", "id": "sd", "path": image, "format": "raw", "read_only": true}],
         "nics": [], "ports": [],
         "serial_log": dir.join("serial.log"),
     }))
@@ -482,10 +650,6 @@ fn a_firmware_boot_needs_its_one_sd_card() {
     let mut desc = firmware_description(dir.path(), 1, &image);
     desc.disks[0].path = Some(dir.path().join("gone.img"));
     assert!(refused(&desc).contains("does not exist"));
-    // A direct boot takes no disk yet.
-    let mut desc = description(dir.path(), 1, 1024, &Program::new().finish());
-    desc.disks = firmware_description(dir.path(), 1, &image).disks;
-    assert!(refused(&desc).contains("`disks`"), "{}", refused(&desc));
     // The firmware stage is a raspi machine's.
     let mut desc = firmware_description(dir.path(), 1, &image);
     desc.machine = vmlab_hv_proto::machine::Machine::Virt;

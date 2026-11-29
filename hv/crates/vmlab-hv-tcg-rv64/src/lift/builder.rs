@@ -1,33 +1,38 @@
-//! The builder that the lifters share (DESIGN.md G3): the integer registers
-//! of one block as scalars of a `native::Graph`, and its exits.
+//! The builder that the lifters share (DESIGN.md G3): the register slots of
+//! one block (the integer and FP registers, `fcsr` and `mstatus`) as scalars
+//! of a `native::Graph`, its guards, its helper calls and its exits.
 //!
 //! Sources read: none. This file holds no instruction semantics.
 
-use crate::state::REGISTER_FILE;
+use crate::state::{F0, FCSR_SLOT, MSTATUS_SLOT, REGISTER_FILE, SLOTS};
 use vmlab_hv_tcg_ir::native::block::{BlockOf, Event, ExitId, ExitScalars};
 use vmlab_hv_tcg_ir::native::regfile::Writeback;
-use vmlab_hv_tcg_ir::native::{Binary, ScalarId, ScalarType, Unary};
+use vmlab_hv_tcg_ir::native::{Binary, Helper, ScalarId, ScalarType, Unary};
 
 const B64: ScalarType = ScalarType::Bits(64);
 
 /// Why a block leaves to the loop instead of to the next PC: what the core
-/// of C1 does not run in the graph (G3d).
+/// does not run in the graph (G3d). The loop takes the trap of `Ecall`,
+/// `Ebreak`, `Illegal` and `AccessFault`, and runs `System` and `Atomic`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
     Ecall,
     Ebreak,
-    /// An encoding outside G2 (G3e), with its bits: 16 or 32 of them.
+    /// An encoding outside G2 (G3e), with its bits: 16 or 32 of them. Also
+    /// an FP instruction while FS is Off, and one whose dynamic rounding
+    /// mode is `frm` with a reserved value, which the model makes an
+    /// Illegal Instruction too.
     Illegal(u32),
-    /// An instruction of G2 that this core does not run yet (a CSR access,
-    /// `mret`, `sret`, `wfi`, `sfence.vma` or an FP instruction), with its
-    /// bits.
-    Unsupported(u32),
+    /// A CSR access other than to `fflags`, `frm` and `fcsr`, `mret`,
+    /// `sret`, `wfi` or `sfence.vma`, with its bits: the loop runs it as
+    /// one step in Rust (card C4).
+    System(u32),
     /// An instruction of A (`lr`, `sc`, an AMO), with its bits. The block
     /// ends before it, and the run loop runs it as one step in Rust (G9):
     /// the loop never returns this stop.
     Atomic(u32),
-    /// A load or a store that the memory refused, with the address that the
-    /// exit carries.
+    /// A load or a store that the translation, PMP or the memory refused.
+    /// The loop holds the exception, with its `xtval`.
     AccessFault {
         store: bool,
     },
@@ -72,9 +77,10 @@ impl ExitScalars for RvExit {
 
 pub struct Builder {
     pub block: BlockOf<RvExit>,
-    /// The value of each register now. `None`: not read and not written.
-    current: [Option<ScalarId>; 32],
-    written: [bool; 32],
+    /// The value of each register slot now. `None`: not read and not
+    /// written.
+    current: [Option<ScalarId>; SLOTS],
+    written: [bool; SLOTS],
     /// The address of the instruction that is being lifted.
     pub pc: u64,
     /// Its length in bytes.
@@ -83,6 +89,9 @@ pub struct Builder {
     pub completed: u32,
     /// Set when the instruction ends the block.
     pub ended: bool,
+    /// Set once the block has checked that FS is not Off: nothing inside a
+    /// block can turn it off, because a CSR access to `mstatus` ends one.
+    pub fp_checked: bool,
     effects: usize,
 }
 
@@ -90,14 +99,30 @@ impl Builder {
     pub fn new(entry: u64) -> Self {
         Self {
             block: BlockOf::default(),
-            current: [None; 32],
-            written: [false; 32],
+            current: [None; SLOTS],
+            written: [false; SLOTS],
             pc: entry,
             len: 4,
             completed: 0,
             ended: false,
+            fp_checked: false,
             effects: 0,
         }
+    }
+
+    /// The value of the register slot `slot`.
+    fn slot(&mut self, slot: usize) -> ScalarId {
+        if let Some(value) = self.current[slot] {
+            return value;
+        }
+        let value = REGISTER_FILE.read(&mut self.block.graph, slot);
+        self.current[slot] = Some(value);
+        value
+    }
+
+    fn set_slot(&mut self, slot: usize, value: ScalarId) {
+        self.current[slot] = Some(value);
+        self.written[slot] = true;
     }
 
     /// The value of `xn`. `x0` is the constant zero (G3b).
@@ -105,21 +130,59 @@ impl Builder {
         if n == 0 {
             return self.constant(0);
         }
-        let n = usize::from(n);
-        if let Some(value) = self.current[n] {
-            return value;
-        }
-        let value = REGISTER_FILE.read(&mut self.block.graph, n);
-        self.current[n] = Some(value);
-        value
+        self.slot(usize::from(n))
     }
 
     /// Write `xn`. A write of `x0` is dropped.
     pub fn set_x(&mut self, n: u8, value: ScalarId) {
         if n != 0 {
-            self.current[usize::from(n)] = Some(value);
-            self.written[usize::from(n)] = true;
+            self.set_slot(usize::from(n), value);
         }
+    }
+
+    /// The raw 64 bits of `fn`.
+    pub fn f(&mut self, n: u8) -> ScalarId {
+        self.slot(F0 + usize::from(n))
+    }
+
+    /// Write the raw 64 bits of `fn`.
+    pub fn set_f(&mut self, n: u8, value: ScalarId) {
+        self.set_slot(F0 + usize::from(n), value);
+    }
+
+    pub fn fcsr(&mut self) -> ScalarId {
+        self.slot(FCSR_SLOT)
+    }
+
+    pub fn set_fcsr(&mut self, value: ScalarId) {
+        self.set_slot(FCSR_SLOT, value);
+    }
+
+    pub fn mstatus(&mut self) -> ScalarId {
+        self.slot(MSTATUS_SLOT)
+    }
+
+    pub fn set_mstatus(&mut self, value: ScalarId) {
+        self.set_slot(MSTATUS_SLOT, value);
+    }
+
+    /// Stop the block at this instruction with `stop` unless the Bool
+    /// `condition` holds.
+    pub fn guard(&mut self, condition: ScalarId, stop: Stop) {
+        let exit = self.stop_exit(stop, None);
+        self.block.events.push(Event::Guard {
+            condition,
+            expected: true,
+            exit,
+        });
+    }
+
+    /// The result, of the type `ty`, of the pure helper `helper` on `args`.
+    pub fn call(&mut self, ty: ScalarType, helper: &'static Helper, args: &[ScalarId]) -> ScalarId {
+        self.block
+            .graph
+            .call(ty, helper, args)
+            .expect("a pure helper with its count of arguments")
     }
 
     pub fn constant(&mut self, value: u64) -> ScalarId {
@@ -214,7 +277,7 @@ impl Builder {
     /// The registers that the block has written so far, for an exit.
     pub fn writeback(&self) -> Writeback {
         Writeback {
-            writes: (1..32)
+            writes: (1..SLOTS)
                 .filter(|n| self.written[*n])
                 .map(|n| (n, self.current[n].expect("written register")))
                 .collect(),

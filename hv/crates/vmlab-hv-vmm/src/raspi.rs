@@ -2,20 +2,26 @@
 //! DESIGN.md`, RG1). The first board is the Pi 4B of group B2: a BCM2711
 //! with four Cortex-A72 cores, its GIC-400, its PL011, the aux block with
 //! the mini UART, the system timer, the VideoCore mailbox, the power
-//! manager, the RNG200, and the register files of tier T2 (RD2). Every
+//! manager, the RNG200, the EMMC2 with the machine's SD card and the
+//! radio's SDHCI without one (card RC2), the framebuffer of the firmware
+//! with the memory copies of the DMA engine that its console uses (RD7,
+//! card RC4), the PCIe host with the VL805 xHCI behind it, which carries
+//! a USB keyboard and tablet (card RC5), and the register files of tier
+//! T2 (RD2). Every
 //! other address of the peripheral range reads 0 and ignores a write (tier
 //! T3); the first access to each page of it is logged.
 //!
 //! The vCPUs run on the emulator, as on `virt`, and the machine is a
-//! `Virt` with a board of its own: no RTC, no GED, no fw_cfg, no PCI host
-//! yet (RC5), no PSCI. It boots in one of two ways. `Boot::BoardFirmware`
-//! runs the firmware stage of `vmlab_hv_firmware::raspi` (RF, card RC3)
-//! over the machine's one disk, the SD card image, at power-on and again at
-//! each reset: the kernel, the initial RAM disk and the edited tree that
-//! the image's `config.txt` names. `Boot::Kernel` with a device tree loads
-//! the kernel and the tree as they are (RF8): the kernel at 0x20_0000 and
-//! the tree at 0x0800_0000, where QEMU's `raspi4b` puts them, so that the
-//! boot lockstep compares the same addresses. The first CPU enters the kernel at EL1
+//! `Virt` with a board of its own: no RTC, no GED, no fw_cfg, no PSCI, and
+//! its one PCI host is the BCM2711's (`pcie.rs`), not an ECAM. It boots in
+//! one of two ways. `Boot::BoardFirmware` runs the firmware stage of
+//! `vmlab_hv_firmware::raspi` (RF, card RC3) over the machine's one disk,
+//! the SD card, at power-on and again at each reset: the kernel, the initial
+//! RAM disk and the edited tree that the card's `config.txt` names.
+//! `Boot::Kernel` with a device tree loads the kernel and the tree as they
+//! are (RF8): the kernel at 0x20_0000 and the tree at 0x0800_0000, where
+//! QEMU's `raspi4b` puts them, so that the boot lockstep compares the same
+//! addresses. The first CPU enters the kernel at EL1
 //! (RK2). The others start in a stub of the machine's own at address 0,
 //! which reads the CPU's release address of the spin table of the tree
 //! (`0xd8 + 8 * n`) and jumps to what the kernel wrote there (RK6). The
@@ -35,6 +41,8 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use vmlab_hv_devices::bcm2835::{
     aux::{self, Aux},
+    dma::{self, Dma},
+    framebuffer::{self, Framebuffer},
     mailbox::{self, Mailbox},
     pm::{self, Action, PowerManager},
     property::{self, BoardInfo, Property},
@@ -44,11 +52,14 @@ use vmlab_hv_devices::bcm2835::{
 };
 use vmlab_hv_devices::gic::{self, Gic};
 use vmlab_hv_devices::pl011::{self, Pl011};
+use vmlab_hv_devices::sd::card::SdCard;
+use vmlab_hv_devices::sd::sdhci::{self, DmaWindow, Sdhci};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
+use vmlab_hv_devices::usb::{PciIdentity, XhciController};
 use vmlab_hv_devices::{BusDevice, IrqLine, Resettable};
 use vmlab_hv_firmware::raspi as stage;
 use vmlab_hv_proto::machine::{
-    Accel, Arch, Boot, DiskFormat, Machine, MachineDescription, RaspiBoard,
+    Accel, Arch, Boot, DiskBus, DisplayDevice, Machine, MachineDescription, PciAddress, RaspiBoard,
 };
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::sysreg::CpuModel;
@@ -59,7 +70,7 @@ use crate::error::VmmError;
 use crate::layout::MemLayout;
 use crate::memory::GuestRam;
 use crate::pci::PciRoot;
-use crate::snapshot::SnapshotRegistry;
+use crate::snapshot::{DiskNode, SnapshotRegistry};
 use crate::vcpu::VcpuHost;
 use crate::vcpu::emulated::{EmulatedVcpu, TimerLines};
 use crate::vcpu::guest_bus::GuestBus;
@@ -86,7 +97,14 @@ pub mod map {
     pub const UART0: u64 = 0xfe20_1000;
     pub const AUX: u64 = 0xfe21_5000;
     pub const MMCNR: u64 = 0xfe30_0000;
+    /// The EMMC2, the SDHCI of the SD card slot (RD2, card RC2).
+    pub const EMMC2: u64 = 0xfe34_0000;
     pub const AVS: u64 = 0xfd5d_2000;
+    /// The PCIe host's registers, and the CPU's side of its outbound
+    /// window (the `ranges` of `pcie@7d500000`: 1 GiB at PCI 0xc000_0000).
+    pub const PCIE: u64 = 0xfd50_0000;
+    pub const PCIE_WINDOW: u64 = 0x6_0000_0000;
+    pub const PCIE_WINDOW_SIZE: u64 = 1 << 30;
     pub const ARM_LOCAL: u64 = 0xff80_0000;
     pub const GICD: u64 = 0xff84_1000;
     pub const GICC: u64 = 0xff84_2000;
@@ -95,6 +113,24 @@ pub mod map {
     pub const MAILBOX_SPI: u32 = 33;
     pub const AUX_SPI: u32 = 93;
     pub const UART0_SPI: u32 = 121;
+    /// The interrupts of the DMA channels 0 to 10: 80 to 87 for channels 0
+    /// to 7, then two channels on each of 87 and 88 (the tree's
+    /// `interrupts` of `dma-controller@7e007000`).
+    pub const DMA_SPIS: [u32; 11] = [80, 81, 82, 83, 84, 85, 86, 87, 87, 88, 88];
+    /// The alias of RAM in the bus addresses that the firmware answers with:
+    /// the uncached alias of the ARM's view (`dma-ranges` of `/soc`).
+    pub const BUS_RAM_ALIAS: u32 = 0xc000_0000;
+    /// The line of the EMMC2 and of the radio's SDHCI: the tree gives both
+    /// the same.
+    pub const EMMC2_SPI: u32 = 126;
+    /// INTA of the functions behind the PCIe host (its `interrupt-map`),
+    /// and the line of its MSI controller.
+    pub const PCIE_INTA_SPI: u32 = 143;
+    pub const PCIE_MSI_SPI: u32 = 148;
+    /// The `dma-ranges` of `emmc2bus` in the tree of the Pi 4B: the EMMC2
+    /// sees the first GiB of RAM at bus address 0xc000_0000.
+    pub const EMMC2_DMA_BUS: u64 = 0xc000_0000;
+    pub const EMMC2_DMA_SIZE: u64 = 1 << 30;
     /// The GIC-400 of the BCM2711 has 192 SPIs: `GICD_TYPER` of QEMU's
     /// `raspi4b` says 224 interrupt IDs (a finding of the boot lockstep).
     pub const SPIS: usize = 192;
@@ -116,7 +152,7 @@ pub mod map {
 /// size. The rest of the peripheral range is tier T3.
 pub const DEVICES: &[(u64, u64)] = &[
     (map::SYSTEM_TIMER, systimer::SIZE),
-    (map::DMA, 0x1000),
+    (map::DMA, dma::SIZE),
     (map::MAILBOX, mailbox::SIZE),
     (map::PM, pm::SIZE),
     (map::CPRMAN, 0x2000),
@@ -124,8 +160,11 @@ pub const DEVICES: &[(u64, u64)] = &[
     (map::GPIO, 0x100),
     (map::UART0, pl011::SIZE),
     (map::AUX, aux::SIZE),
-    (map::MMCNR, 0x100),
+    (map::MMCNR, sdhci::SIZE),
+    (map::EMMC2, sdhci::SIZE),
     (map::AVS, 0xf00),
+    (map::PCIE, pcie::SIZE),
+    (map::PCIE_WINDOW, map::PCIE_WINDOW_SIZE),
     (map::ARM_LOCAL, 0x100),
     (map::GICD, gic::DISTRIBUTOR_SIZE),
     (map::GICC, gic::CPU_INTERFACE_SIZE),
@@ -176,9 +215,13 @@ pub fn cpu_model() -> &'static CpuModel {
 pub struct Peripherals {
     systimer: Arc<Mutex<SystemTimer>>,
     mailbox: Arc<Mutex<Mailbox>>,
+    dma: Arc<Mutex<Dma>>,
     pm: Arc<Mutex<PowerManager>>,
     aux: Arc<Mutex<Aux>>,
     rng: Arc<Mutex<Rng200>>,
+    emmc2: Arc<Mutex<Sdhci>>,
+    mmcnr: Arc<Mutex<Sdhci>>,
+    pcie: Arc<Mutex<pcie::Bcm2711Pcie>>,
     files: Vec<Arc<Mutex<RegisterFile>>>,
     /// The host end of the mini UART, the agent's port.
     agent: Option<HostSocket>,
@@ -190,28 +233,23 @@ pub struct Peripherals {
     stage: Option<Stage>,
 }
 
-/// The inputs of the firmware stage: the SD card image and the board.
+/// The inputs of the firmware stage: the SD card and the board.
 #[derive(Clone)]
 struct Stage {
-    disk: std::path::PathBuf,
-    format: DiskFormat,
+    /// The image of the EMMC2's card: a reset reads what the guest wrote.
+    card: crate::factory::SharedImage,
     board: stage::Board,
     vcpus: u64,
 }
 
 impl Stage {
     /// Run the stage: the RAM contents of the boot, and what the mailbox
-    /// reports of it. The SD card image is opened read-only for the run.
+    /// reports of it. It reads the card through the image the EMMC2 has.
     fn run(&self) -> Result<(Images, stage::Prepared), VmmError> {
-        let format = match self.format {
-            DiskFormat::Raw => vmlab_disk::Format::Raw,
-            DiskFormat::Qcow2 => vmlab_disk::Format::Qcow2,
-        };
-        let mut disk = vmlab_disk::open(&self.disk, format, true)
-            .map_err(|e| invalid(format!("the SD card image {}: {e}", self.disk.display())))?;
+        let mut disk = crate::factory::SharedDisk(self.card.clone());
         let mut board = self.board.clone();
         board.seed = seed();
-        let prepared = stage::prepare(disk.as_mut(), &board)
+        let prepared = stage::prepare(&mut disk, &board)
             .map_err(|e| invalid(format!("the firmware stage: {e}")))?;
         for line in &prepared.log.honoured {
             log::info!("raspi firmware stage: {line}");
@@ -274,9 +312,13 @@ impl Peripherals {
         let device = |e: vmlab_hv_devices::DeviceError| e.to_string();
         self.systimer.lock().reset().map_err(device)?;
         self.mailbox.lock().reset().map_err(device)?;
+        self.dma.lock().reset().map_err(device)?;
         self.pm.lock().reset().map_err(device)?;
         self.aux.lock().reset().map_err(device)?;
         self.rng.lock().reset().map_err(device)?;
+        self.emmc2.lock().reset().map_err(device)?;
+        self.mmcnr.lock().reset().map_err(device)?;
+        self.pcie.lock().reset();
         for file in &self.files {
             file.lock().reset().map_err(device)?;
         }
@@ -339,6 +381,46 @@ impl Peripherals {
     }
 }
 
+/// One interrupt input that several devices drive: high while any is.
+struct SharedLine {
+    output: Arc<dyn IrqLine>,
+    levels: Mutex<u32>,
+}
+
+/// The part of a [`SharedLine`] that one device drives.
+struct SharedInput {
+    line: Arc<SharedLine>,
+    bit: u32,
+}
+
+impl IrqLine for SharedInput {
+    fn set_level(&self, high: bool) {
+        let mut levels = self.line.levels.lock();
+        if high {
+            *levels |= self.bit;
+        } else {
+            *levels &= !self.bit;
+        }
+        self.line.output.set_level(*levels != 0);
+    }
+}
+
+/// `count` inputs onto `output`.
+fn shared(output: Arc<dyn IrqLine>, count: u32) -> Vec<Arc<dyn IrqLine>> {
+    let line = Arc::new(SharedLine {
+        output,
+        levels: Mutex::new(0),
+    });
+    (0..count)
+        .map(|index| {
+            Arc::new(SharedInput {
+                line: line.clone(),
+                bit: 1 << index,
+            }) as Arc<dyn IrqLine>
+        })
+        .collect()
+}
+
 fn invalid(message: impl Into<String>) -> VmmError {
     VmmError::InvalidMachine(message.into())
 }
@@ -365,12 +447,35 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             desc.memory_mib
         )));
     }
-    let firmware = matches!(desc.boot, Boot::BoardFirmware {});
+    // One disk, the SD card in the EMMC2's slot (RD5).
+    match desc.disks.as_slice() {
+        [] => {}
+        [disk] => {
+            if disk.bus != DiskBus::Sd
+                || disk.cdrom
+                || disk.path.is_none()
+                || disk.pci.is_some()
+                || disk.port.is_some()
+                || disk.channel.is_some()
+                || disk.unit.is_some()
+            {
+                return Err(invalid(format!(
+                    "disk `{}`: the disk of a Pi 4B is its SD card, `bus = \"sd\"` with an \
+                     image and no CD-ROM, PCI address, port, channel or unit",
+                    disk.id
+                )));
+            }
+            if disk.vmstate {
+                return Err(invalid(
+                    "a Raspberry Pi machine takes no snapshot yet (RC7): no disk carries `vmstate`",
+                ));
+            }
+        }
+        _ => return Err(invalid("a Pi 4B has one disk, its SD card")),
+    }
     let unsupported = [
-        (!firmware && !desc.disks.is_empty(), "disks"),
         (!desc.nics.is_empty(), "nics"),
         (!desc.shares.is_empty(), "shares"),
-        (desc.display.is_some(), "display"),
         (desc.audio.is_some(), "audio"),
         (desc.tablet.is_some() || desc.usb.is_some(), "usb"),
         (desc.usb_keyboard, "usb_keyboard"),
@@ -389,6 +494,25 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         return Err(invalid(format!(
             "`{name}` is not a part of the Pi 4B machine yet"
         )));
+    }
+    // The display is the framebuffer of the firmware (RD7).
+    if let Some(display) = &desc.display
+        && (display.device != DisplayDevice::Bcm2835Fb
+            || display.gpu.is_some()
+            || display.render_node.is_some()
+            || display.rom.is_some()
+            || display.vram_bytes != vmlab_hv_proto::machine::default_gpu_vram_bytes()
+            || display.pci
+                != (PciAddress {
+                    bus: 0,
+                    device: 0,
+                    function: 0,
+                }))
+    {
+        return Err(invalid(
+            "the display of a raspi machine is `bcm2835-fb` at pci 00:00.0, with no ROM and \
+             no GPU acceleration",
+        ));
     }
     // com1 is the PL011, the console; com2 the mini UART, the agent's port.
     let mut seen = BTreeSet::new();
@@ -411,12 +535,8 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                      card image",
                 ));
             };
-            if disk.cdrom {
-                return Err(invalid("the SD card of a raspi machine is no CD-ROM"));
-            }
-            let Some(path) = &disk.path else {
-                return Err(invalid("the SD card of a raspi machine needs a path"));
-            };
+            // Its bus, its path and no CD-ROM are checked above.
+            let path = disk.path.as_ref().expect("checked above");
             if !path.is_file() {
                 return Err(invalid(format!(
                     "the SD card image {} does not exist",
@@ -557,6 +677,46 @@ fn stage_board(desc: &MachineDescription, info: &BoardInfo, ram: &[(u64, u64)]) 
     }
 }
 
+/// The VL805 of the Pi 4B: the xHCI with the VL805's IDs, a USB keyboard
+/// on its first port and the tablet on its second, as on `virt` (RD2, RD7:
+/// the input of the board's desktop).
+fn vl805(
+    mem: vmlab_hv_devices::GuestMemory,
+    msi: Arc<pcie::Msi>,
+    inta: Arc<dyn IrqLine>,
+) -> Result<Arc<Mutex<XhciController>>, VmmError> {
+    let address = vmlab_hv_proto::machine::PciAddress {
+        bus: 1,
+        device: 0,
+        function: 0,
+    };
+    let controller = crate::builder::input_xhci(address, mem, msi, Some(inta), true)?;
+    controller.lock().present_as(VL805);
+    Ok(controller)
+}
+
+/// The IDs of the VL805: VIA Labs' 3483, its subsystem the same.
+pub const VL805: PciIdentity = PciIdentity {
+    id: 0x3483_1106,
+    revision: 1,
+    subsystem: 0x3483_1106,
+    endpoint: true,
+};
+
+/// The interrupt line of each DMA channel: two channels on one SPI share
+/// one line, so that the engine raises it while either interrupts.
+fn dma_lines(spi: impl Fn(u32) -> Arc<dyn IrqLine>) -> Vec<Arc<dyn IrqLine>> {
+    let mut lines: Vec<(u32, Arc<dyn IrqLine>)> = Vec::new();
+    for number in map::DMA_SPIS {
+        let line = match lines.iter().find(|(known, _)| *known == number) {
+            Some((_, line)) => line.clone(),
+            None => spi(number),
+        };
+        lines.push((number, line));
+    }
+    lines.into_iter().map(|(_, line)| line).collect()
+}
+
 /// Build the machine without its vCPU threads.
 pub fn assemble(
     desc: &MachineDescription,
@@ -578,13 +738,21 @@ pub fn assemble(
         mmio64_size: 0,
     };
     let ram = GuestRam::anonymous(layout)?;
+    // The SD card, which the firmware stage reads and the EMMC2 holds.
+    let card_image = match desc.disks.first() {
+        Some(disk) => Some(crate::factory::open_image(disk).map_err(|e| {
+            VmmError::DeviceUnavailable {
+                device: "sd",
+                reason: e.reason,
+            }
+        })?),
+        None => None,
+    };
     let mut info = board_info(desc);
-    let (images, stage) = match &desc.boot {
-        Boot::BoardFirmware {} => {
-            let disk = &desc.disks[0];
+    let (images, stage) = match (&desc.boot, &card_image) {
+        (Boot::BoardFirmware {}, Some(card)) => {
             let stage = Stage {
-                disk: disk.path.clone().expect("validated"),
-                format: disk.format,
+                card: card.clone(),
                 board: stage_board(desc, &info, &ram_regions),
                 vcpus: desc.vcpus as u64,
             };
@@ -594,6 +762,7 @@ pub fn assemble(
             info.vc_memory = prepared.vc_memory;
             (images, Some(stage))
         }
+        (Boot::BoardFirmware {}, None) => unreachable!("validated: one disk"),
         _ => (images(desc)?, None),
     };
 
@@ -673,13 +842,36 @@ pub fn assemble(
     let systimer = Arc::new(Mutex::new(SystemTimer::new(clock.clone(), timer_lines)));
     on_bus(map::SYSTEM_TIMER, systimer::SIZE, systimer.clone())?;
 
+    // The framebuffer, on a machine with a display: the scan-out of the
+    // frame protocol reads it.
+    let board = info;
+    let framebuffer = desc.display.as_ref().map(|_| {
+        Arc::new(Mutex::new(Framebuffer::new(
+            ram.device_mem.clone(),
+            map::BUS_RAM_MASK,
+            map::BUS_RAM_ALIAS,
+            board.vc_memory,
+            framebuffer::DEFAULT_SIZE,
+        )))
+    });
+    let property = match &framebuffer {
+        Some(framebuffer) => Property::with_framebuffer(board, framebuffer.clone()),
+        None => Property::new(board),
+    };
     let mailbox = Arc::new(Mutex::new(Mailbox::new(
         ram.device_mem.clone(),
         map::BUS_RAM_MASK,
         spi(map::MAILBOX_SPI),
-        Property::new(info),
+        property,
     )));
     on_bus(map::MAILBOX, mailbox::SIZE, mailbox.clone())?;
+
+    let dma = Arc::new(Mutex::new(Dma::new(
+        ram.device_mem.clone(),
+        map::BUS_RAM_MASK,
+        dma_lines(spi),
+    )));
+    on_bus(map::DMA, dma::SIZE, dma.clone())?;
 
     let pm = Arc::new(Mutex::new(PowerManager::new(clock.clone())));
     on_bus(map::PM, pm::SIZE, pm.clone())?;
@@ -687,12 +879,54 @@ pub fn assemble(
     let rng = Arc::new(Mutex::new(Rng200::new()));
     on_bus(map::RNG, rng200::SIZE, rng.clone())?;
 
+    // The EMMC2, with the SD card when the machine has one.
+    let mut disks = Vec::new();
+    let card = match desc.disks.first().zip(card_image) {
+        Some((disk, image)) => {
+            let card = SdCard::new(Box::new(crate::factory::SharedDisk(image.clone()))).map_err(
+                |reason| VmmError::DeviceUnavailable {
+                    device: "sd",
+                    reason: format!("disk `{}`: {reason}", disk.id),
+                },
+            )?;
+            disks.push(DiskNode {
+                id: disk.id.clone(),
+                writable: !disk.read_only,
+                vmstate: false,
+                image,
+            });
+            Some(card)
+        }
+        None => None,
+    };
+    // The radio's SDHCI has no card and no radio behind it: its commands
+    // time out at once (RU4: as a register file that never interrupts,
+    // each command of Linux's `mmc-bcm2835` waited 10 s).
+    let lines = shared(spi(map::EMMC2_SPI), 2);
+    let mmcnr = Arc::new(Mutex::new(Sdhci::new(
+        "mmcnr",
+        ram.device_mem.clone(),
+        lines[1].clone(),
+        None,
+        None,
+    )));
+    on_bus(map::MMCNR, sdhci::SIZE, mmcnr.clone())?;
+    let emmc2 = Arc::new(Mutex::new(Sdhci::new(
+        "emmc2",
+        ram.device_mem.clone(),
+        lines[0].clone(),
+        Some(DmaWindow {
+            bus: map::EMMC2_DMA_BUS,
+            size: map::EMMC2_DMA_SIZE,
+        }),
+        card,
+    )));
+    on_bus(map::EMMC2, sdhci::SIZE, emmc2.clone())?;
+
     let mut files = Vec::new();
     for (base, size, kind, reset) in [
         (map::CPRMAN, 0x2000, Kind::Cprman, regfile::CPRMAN_RESET),
         (map::GPIO, 0x100, Kind::Gpio, regfile::GPIO_RESET),
-        (map::DMA, 0x1000, Kind::Dma, &[][..]),
-        (map::MMCNR, 0x100, Kind::SdhciNoCard, &[][..]),
         (map::AVS, 0xf00, Kind::Avs, &[][..]),
         (map::ARM_LOCAL, 0x100, Kind::Plain, &[][..]),
     ] {
@@ -701,17 +935,40 @@ pub fn assemble(
         files.push(file);
     }
 
-    // No PCI host yet (RC5): an empty root with no window.
-    let shared = VmShared::emulated(
-        IoBus::new(),
-        mmio_bus,
-        Arc::new(Mutex::new(PciRoot::virt(0))),
-        ((0, 0), (0, 0)),
-    );
+    // The PCIe host and the VL805 behind it (RC5). The root's bus 0 is
+    // the root port's secondary bus; the CPU reaches it through the
+    // host's outbound window, which is no window of `VmShared`.
+    let pci_root = Arc::new(Mutex::new(PciRoot::virt(0)));
+    let msi = Arc::new(pcie::Msi::new(spi(map::PCIE_MSI_SPI)));
+    let outbound = Arc::new(Mutex::new(pcie::Outbound::default()));
+    let pcie_host = Arc::new(Mutex::new(pcie::Bcm2711Pcie::new(
+        pci_root.clone(),
+        msi.clone(),
+        outbound.clone(),
+    )));
+    on_bus(map::PCIE, pcie::SIZE, pcie_host.clone())?;
+    on_bus(
+        map::PCIE_WINDOW,
+        map::PCIE_WINDOW_SIZE,
+        Arc::new(Mutex::new(pcie::Window::new(
+            pci_root.clone(),
+            outbound,
+            map::PCIE_WINDOW,
+        ))),
+    )?;
+    let xhci = vl805(ram.device_mem.clone(), msi, spi(map::PCIE_INTA_SPI))?;
+    pci_root
+        .lock()
+        .add_device_at(0, 0, xhci.clone())
+        .map_err(VmmError::Other)?;
+    let bars = pci_root.lock().save_bar_states();
+    let shared = VmShared::emulated(IoBus::new(), mmio_bus, pci_root, ((0, 0), (0, 0)));
+    *shared.xhci.lock() = Some(xhci.clone());
+    *shared.vga.lock() = framebuffer.map(crate::display::Video::Raspi);
     shared.set_reset_description(desc.clone());
     shared.set_snapshot_registry(Arc::new(SnapshotRegistry {
         digest: crate::builder::machine_digest(desc),
-        disks: Vec::new(),
+        disks,
         nodes: Vec::new(),
     }));
 
@@ -757,8 +1014,8 @@ pub fn assemble(
         fw_cfg: None,
         flash: None,
         bridge: None,
-        functions: Vec::new(),
-        bars: Vec::new(),
+        functions: vec![xhci],
+        bars,
         images: Mutex::new(images),
         audio: None,
         audio_ns: Mutex::new(None),
@@ -766,9 +1023,13 @@ pub fn assemble(
         raspi: Some(Peripherals {
             systimer,
             mailbox,
+            dma,
             pm,
             aux,
             rng,
+            emmc2,
+            mmcnr,
+            pcie: pcie_host,
             files,
             agent,
             absent: Mutex::new(BTreeSet::new()),
@@ -782,6 +1043,8 @@ pub fn assemble(
         .map_err(|_| VmmError::Other("the machine has a virt half already".into()))?;
     Ok(crate::virt::Assembled { shared, vcpus, ram })
 }
+
+pub mod pcie;
 
 #[cfg(test)]
 mod tests;

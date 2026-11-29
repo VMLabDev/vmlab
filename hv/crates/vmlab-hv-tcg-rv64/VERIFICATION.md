@@ -1,4 +1,7 @@
-# Verification of the riscv64 core, cards C1 (#1251) and C2 (#1256)
+# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256), C3 (#1257) and C4 (#1276)
+
+Card C3 (F and D) follows the part of C2, and card C4 (privilege, the CSRs,
+PMP and translation) is the last part of this file.
 
 The proof of row C1 of `hv/docs/plans/phase-3b-riscv64/DESIGN.md`: the
 decoder against the Sail decoder, O1 for the integer group against the Sail
@@ -308,3 +311,499 @@ L1 (sail-riscv: the `LOADRES`, `STORECON` and `AMO` clauses of `execute`,
 toolchain image) and L2 (volume I, the A extension). riscv-tests rv64ua and
 riscv-arch-test A (L6, L7) were built at test time and not committed. Not
 read: QEMU (X1), Unicorn or any GPL emulator (X2).
+
+# Card C3 (#1257): F and D
+
+The proof of row C3 of the design: O1 for the FP group with `fcsr` and
+`mstatus` compared, in all five rounding modes, `rv64uf` and `rv64ud`, and
+riscv-arch-test for F and D. All numbers come from helios on 2026-11-28,
+under the load of other cards.
+
+## What C3 holds
+
+- `state.rs`: `f0` to `f31` (raw, a single NaN-boxed), `fcsr` (`frm` and
+  `fflags`) and `mstatus` as register slots 32 to 65 of the blocks, so the
+  lifters read and write them as they do the integer registers. `mstatus`
+  is one stored value that the core of C3 only reads and sets FS and SD in.
+  Its reset value is the model's (SXL and UXL of RV64, FS Off).
+- `helpers/fp.rs`: one pure helper for every SoftFloat operation (the
+  RISC-V specialisation that `vmlab-hv-tcg` vendors and the Sail model of
+  3a calls, picked by the index of the model's `riscv_*` name, which
+  `vmlab-hv-tcg` now exports), and `fmin`/`fmax` and `fclass` as the model
+  writes them. The rounding mode is an argument and the flags are bits of
+  the result (G3c).
+- `lift/fp.rs`: the lifters of all of F and D, the compressed FP loads and
+  stores (`c.fld`, `c.fsd`, `c.fldsp`, `c.fsdsp`, expanded to `fld` and
+  `fsd`), and `csrrw`, `csrrs`, `csrrc` and their immediate forms on
+  `fflags`, `frm` and `fcsr`, which end their block (G3d). The accrual of
+  the flags and FS are pure IR: FS becomes Dirty on a write of an FP
+  register, on an accrual that changes `fflags` (the `Fflags_Dirty_Precise`
+  policy of `rv64-3b.json`), and on every write of an FP CSR, as the
+  model's `dirty_fd_context` does (R7). Two guards stop at the instruction
+  with Illegal: FS Off (checked once per block, because nothing inside a
+  block can turn it off), and the dynamic rounding mode with a reserved
+  `frm`.
+- `exec.rs`: the block form's `Call` and `Guard` operations in the loop.
+- `oracle/`: the FP group of the stream generator (below), the FP state in
+  the `StepCpu` seam, the FP fields of the regression corpus, and the
+  rounding modes counted on the path of each stream.
+
+What C3 leaves to C4: the trap entry (an FP instruction while FS is Off,
+and a reserved `frm` under the dynamic mode, stop the loop as Illegal
+instead of trapping), CSR accesses to `mstatus` itself, and the CSR store
+that `mstatus` and `fcsr` move into.
+
+## O1: the FP group against the Sail C model
+
+The streams (`oracle::stream::fp_stream`): 512 instructions of F and D,
+one in eight a compressed load or store and one in twelve an access of
+`fflags`, `frm` or `fcsr`; every rounding mode field (the five modes and
+the dynamic one) at random; the FP registers and a data window of 1 KiB
+after the code filled with boundary values of singles and doubles (zeros,
+infinities, quiet and signalling NaNs, subnormals, the greatest finite,
+the powers of two at the integer bounds), boxed singles and singles under
+a wrong box; `frm` one of the five modes and FS Initial, Clean or Dirty at
+the start. No CSR access leaves a reserved value in `frm`. Compared after
+every instruction: the PC, `x1` to `x31`, `f0` to `f31`, `fflags`, `frm`,
+`fcsr`, `mstatus`, `mcycle`, `minstret` and the ordered physical writes.
+
+- `just tcg-rv64-lockstep group=fp per_form=100000 seed=1`: 22,538 streams,
+  11,699,174 instructions, no difference, 426.3 s. Every one of the 70
+  forms (62 mnemonics of F and D, the six CSR forms, `c.fld` and `c.fsd`)
+  ran at least 100,000 times, the least `flw` 145,807; `c.fld` 721,376 and `c.fsd` 720,399.
+  The rounding modes, in the field: RNE 884,391, RTZ 884,100, RDN 883,516,
+  RUP 883,862, RMM 885,057; dynamic under `frm`: RNE 446,360, RTZ 114,492,
+  RDN 114,693, RUP 100,006, RMM 107,383.
+- seed 2, 2,000 per form: 478 streams, 248,207 instructions, no
+  difference.
+- The executed encodings of the three boots (the list of C1, M2): 856 are
+  in the FP group, each run one step from random registers, FP registers
+  and `fcsr` with FS on, the base register of a load or a store set so that
+  the access lands in the image: no difference. They are 39 forms: the
+  boots execute D far more than F (`fld` 197, `fsd` 118, `c.fsd` 100,
+  `c.fld` 86), and no `fsqrt`, fused multiply-add of F, `fmax`, `fsgnjn` or
+  `fclass`; those are covered by the streams above.
+
+`oracle/corpus-fp.txt` holds 48 streams of seed 1 with the state the Sail C
+model ended in, the FP registers, `fcsr` and `mstatus` included, and the
+model's ordered writes (the corpus format of C2). It was made again after
+the merge of C2, with the adapter library built from the merged source:
+the same 48 streams, and seed 2 (248,207 instructions) and the 856 boot
+encodings again without a difference.
+`tests/corpus.rs` replays them in `just ci::check` (48 cases, 24,921
+instructions, 71 forms) and checks that they hold every form of the group.
+`tests/lockstep_model.rs` runs four FP streams in lockstep against the
+model as the 3a interpreter runs it, live in `just ci::check`. The model
+of 3a, built with more extensions, agrees on all of them.
+
+No difference was found while this card was written: the first lockstep
+run of the group, 121,522 instructions, had none. The two sides share
+SoftFloat 3e with the RISC-V specialisation, so the lockstep tests the
+lifters, the NaN boxing, FS and `fcsr`, and not SoftFloat itself.
+
+## The test suites
+
+`just tcg-rv64-corpus` builds and runs `rv64uf` and `rv64ud` of
+riscv-tests under `corpus/env/riscv_test.h`, whose `RVTEST_RV64UF` now
+does nothing, and riscv-arch-test F and D from copies of their sources
+without `RVTEST_FP_ENABLE()`. Both set FS with a CSR access to `mstatus`,
+which is C4's; the lockstep starts every ELF with FS Initial and `fcsr`
+zero instead, and compares `fflags`, `frm`, `fcsr` and `mstatus` after each
+instruction.
+
+- 274 ELFs, 274 pass, 663,675 instructions in lockstep, no difference. The
+  68 of C3: `rv64uf` 11 (1,702 instructions), `rv64ud` 12 (2,706),
+  riscv-arch-test F 18 (9,610) and D 27 (13,199).
+- riscv-arch-test at `eb66181d` has in `rv64i_m/F` and `rv64i_m/D` only the
+  instructions that RV64 adds (`fcvt.l`, `fcvt.lu`, the conversions from
+  64-bit integers, `fmv.x.d`, `fmv.d.x`). The tests of the other F and D
+  instructions are under `rv32i_m` with RV32 signatures and are not built.
+
+## Speed
+
+`examples/rv64_speed.rs` under `scripts/pinned.py` (the reserved-core pin
+of #1205), three runs each of the base commit (`10042c7e`) and of C3,
+alternating, the host busy with 7.6 to 12.4 other CPUs. The pin was
+`free` in four runs and `loaded` in two (before 3, after 2):
+
+| Workload | Before (3 runs) | After (3 runs) |
+|---|---|---|
+| Core, three-instruction loop | 79.8, 76.0, 81.1 MIPS | 85.3, 86.7, 91.3 MIPS |
+| Core, 2,000 integer streams, each once | 1.3, 1.4, 1.4 MIPS | 1.3, 1.4, 1.4 MIPS |
+| Core, 2,000 FP streams, each once | (none) | 0.4, 0.5, 0.5 MIPS |
+| Sail C model, FP streams | (none) | 0.044, 0.046, 0.046 MIPS |
+
+The integer paths did not slow down: the new slots are inputs of a block
+only where it reads them. The FP streams run once each, so their speed is
+that of the translation, with a helper call for every operation.
+
+## Sources
+
+L1 (`fext_insts.sail`, `dext_insts.sail`, `fdext_regs.sail`,
+`fdext_control.sail`, `zcd_insts.sail`, `float_classify.sail`,
+`softfloat_interface.sail` and `mstatus` in `sys_regs.sail` of the pinned
+sail-riscv), L2 (volume I, the F and D extensions and Zicsr; volume II,
+`mstatus`), L6 and L7 (built at test time, never committed), L9 (the
+vendored SoftFloat, unchanged). Not read: QEMU (X1), Unicorn or any GPL
+emulator (X2).
+
+## What C5 holds
+
+Card #1277. A flat backend of `bench/` for the new core beside the two of
+3a (`interpreter`, `interpreter-specialized`): `interpreter-block`
+(`bench/micro_rv64.py`), which runs the flat images of `bench/rv64` on
+the run loop of this crate, the interpreter of the block form, through
+`examples/rv64_flat.rs`. The images and the workload keys are those of
+QEMU's flat rows, so `just bench-report` sets the two side by side. The
+QEMU baseline of the three templates is in the same history.
+
+- `rv64_flat` loads the image at 0x80000000 in 16 MiB of RAM and runs it in
+  M-mode from its first word. A run ends with the image's HTIF exit store
+  to `tohost`: CoreMark's image stops at the `ecall` after it, and the loop
+  image is given its exact count as the budget. A run that ends otherwise,
+  or with an exit code other than 0, fails.
+- CoreMark's own checksums: `bench/rv64/coremark.c` returns non-zero unless
+  the list, matrix and state CRCs are 0xe714, 0x1fd7 and 0x8e3a and the
+  error count is 0, and the image stores that as its exit code. All six
+  CoreMark runs of the new core below exited with 0, as did every QEMU run
+  (QEMU fails a non-zero exit in `micro.measure_qemu`).
+- The count of the loop is the known 30,000,008 on every run. CoreMark
+  retires 304,258,501 instructions on every run (the 3a count, 304,258,499,
+  stops at the store; this one includes the two instructions to the
+  `ecall`).
+- The flat QEMU rows take their instruction count from this core now. The
+  3a `interpreter-specialized` count of CoreMark ran for more than 20
+  minutes on helios without an end (6 s in its October row), so it was
+  stopped and not used. Why the 3a path is that slow now is not looked at
+  here.
+- `--qemu-cpu` takes a riscv64 VM template (`bench/run.py`), and `lib.qemu_cpu`
+  keeps the rows of each riscv64 model apart, as it does for aarch64: `max`
+  stays the baseline of a template, `rv64` that of `flat-rv64gc`.
+- The QEMU flat rows and `interpreter-block` take the bench's reserved
+  whole core (`lib.reserve_cores`, card #1205), and each row of the new
+  core records the host load of each repeat.
+
+### Flat rows (pinned, measured)
+
+helios, pin 14-15,30-31 (`chosen: free`), 2026-11-29. Three repeats for
+the new core, 15 for QEMU (`micro.FLAT_QEMU_MIN_REPEATS`), QEMU 11.1.3 on
+`spike` with `-cpu rv64`, its startup median (31.2 ms) taken off each wall.
+Other busy CPUs during the new core's repeats: 3.6 to 10.4 of 28.
+
+| Workload | New core, 07:35 (median) | New core, 08:46 (median) | QEMU, 07:58 (median) | QEMU, Oct (`E2`) |
+|---|---|---|---|---|
+| CoreMark, 1,000 iterations | 3.346 s, 90.9 MIPS | 3.396 s, 89.6 MIPS | 0.0876 s, 3,475 MIPS | 4,082 MIPS |
+| Scalar loop, 30,000,008 | 0.368 s, 81.5 MIPS | 0.385 s, 77.9 MIPS | 1.8 ms (spread 9.7 ms) | 6,346 MIPS |
+
+- CoreMark on the interpreter of the block form is 38 times slower than
+  QEMU's TCG today (3,475 MIPS against 90), and 45 times against the 4,082
+  of E2. It is 1.8 times the 51 MIPS of the 3a interpreter of the Sail IR.
+- QEMU runs the loop in about 2 ms, below the jitter of its own 31 ms
+  startup: its net median is not a measurement (two of 15 repeats were
+  negative in the run before). Against E2's 6,346 MIPS the loop is about 80
+  times slower. A QEMU loop row needs more iterations than the 3a key allows.
+- Both rows are far from D1. The fast paths are card C8's (the JIT forms).
+
+### QEMU baseline of the three templates (pinned, measured)
+
+`bench/run.py --backend qemu --arch riscv64 --suite boot --vcpus 1,2
+--repeats 3 --qemu-cpu CPU --guest G`, boot to agent ready, a fresh
+overlay per repeat, QEMU 11.1.3, vmlab's argv, EDK2 of the host, pinned by
+`lib.reserve_cores`. The CPU of M2 is
+`rv64,h=off,zbc=off,zfa=off,zawrs=off,zicbom=off,zicbop=off,zicboz=off,sstc=off,svadu=off,svvptc=off,zihintntl=off,sv57=off,sdtrig=off`.
+Median (spread) of three repeats, seconds. The pin was `free` for ten rows
+and `loaded` for two (fedora-42 on M2 at 2 vCPUs, ubuntu-24.04 on `max` at
+1 vCPU). Other busy CPUs: 3.8 to 11.4 of 28.
+
+| Template | CPU of M2, 1 vCPU | CPU of M2, 2 vCPUs | `max`, 1 vCPU | `max`, 2 vCPUs |
+|---|---|---|---|---|
+| debian-13 | 25.20 (3.36) | 20.21 (2.58) | 49.19 (7.98) | 36.31 (0.84) |
+| fedora-42 | 54.85 (3.74) | 41.53 (4.95) | 102.41 (18.33) | 72.37 (9.56) |
+| ubuntu-24.04 | 53.01 (22.10) | 36.33 (3.64) | 74.60 (5.54) | 56.29 (11.66) |
+
+- M3a holds with three repeats taken in the same load: `max` takes 1.95,
+  1.87 and 1.41 times as long as the CPU of M2 at one vCPU, and 1.80, 1.74
+  and 1.55 times at two. The faster column, the CPU of M2, is the yardstick.
+- Debian on `max` at one vCPU (49.19 s) is within the noise of its October
+  row (52.36 s); `bench-check` finds no regression.
+- One ubuntu-24.04 repeat on the CPU of M2 at one vCPU took 71.2 s against
+  49.1 and 53.0: the spread of that row is that repeat.
+
+### Sources
+
+No source of the table L was read for this card. CoreMark is the pinned
+revision that the bench already used. QEMU ran as a program only (X1), and
+no GPL emulator was used (X2).
+
+# Card C4 (#1276): privilege, the CSRs, PMP and translation
+
+The proof of row C4 of the design: O1 for the privileged group (O1, step
+5), `rv64mi` and `rv64si`, a row and a test for each of the 104 CSRs that
+the boots touch, and the unit tests of the TLB rules. All numbers come from
+helios on 2026-11-29 (AEST), under the load of other cards.
+
+## What C4 holds
+
+- `csr.rs`: one table of every CSR of the hart (`TABLE`: number, name,
+  access rule), the storage of the machine and supervisor CSRs (`Csrs`),
+  and reads and writes as the model's `read_CSR` and `write_CSR` make them
+  under `rv64-3b.json`: the WARL masks of `mstatus` (MPP 2 becomes U, SD
+  from FS), `sstatus`, `sie` and `sip` as views of the machine registers
+  through `mideleg`, `mideleg` 0x222 and `medeleg` 0xb3ff, `mtvec` and
+  `stvec` (a reserved mode keeps the old mode), `mcause` and `scause` (a
+  code that the hart cannot raise keeps the old value; `scause` takes every
+  code up to 31), `xepc` without bit 0, `satp` (Bare, Sv39 and Sv48; Sv57
+  and Sv32 leave it as it was), PMP (16 entries, a locked entry and the
+  address below a locked TOR stay, W without R clears R, W and X), the
+  counter enables, `mcountinhibit` (TM read-only zero), the 29 HPM
+  counters and events (they hold what is written and count nothing), and
+  `menvcfg` and `senvcfg` (FIOM alone). The access rule of `check_CSR`:
+  the privilege bits of the number, the read-only bits against a write,
+  the counter enables, FS for the FP CSRs, and TVM for `satp` in S-mode.
+- `trap.rs`: the target of an exception (`medeleg`, never below the mode
+  it is raised in), the interrupt that is taken (`mideleg`, the global
+  enables of the model's `getPendingSet`, the order MEI, MSI, MTI, SEI,
+  SSI, STI), the entry into M or S (vectored for interrupts), `mret` and
+  `sret` (TSR, MPRV cleared below M), and `Lines`: the interrupt inputs as
+  levels (MSIP, MTIP, MEIP, SEIP and the platform's SSIP) and the clock
+  that `time` reads. MSIP and MTIP are copied into the stored `mip` at the
+  start of each step; MEIP, SEIP and SSIP of the platform are added at the
+  dispatch and at a read by an instruction, as on the model, and are not
+  stored (the model's CSR snapshot of `mip` leaves them out).
+- `pmp.rs`: the check of an access (a partial match refuses, M is bound by
+  locked entries only, no match allows M alone) and the rights of a whole
+  page for the fill of a TLB entry, or none when the entries split the page.
+- `mmu.rs`: the walk of Sv39 and Sv48 with the level count as data (a
+  non-canonical address, V clear, W without R, a bit of 63 to 54 set, A,
+  D or U in a pointer, a misaligned superpage: a page fault; a PTE read
+  that PMP at S-mode or the memory refuses: an access fault of the
+  access), the permission of a leaf (U, SUM never for a fetch, MXR, A and D
+  as Svade asks: a page fault when one is clear), and two TLBs of
+  `vmlab-hv-tcg` (E3c): M-mode, and S and U together. An entry keeps the
+  leaf flags and the PMP rights of its physical page, so a change of mode,
+  `SUM`, `MXR` or `MPRV` flushes nothing; an entry made in Bare serves only
+  in Bare. A PMP write flushes both TLBs; `sfence.vma` drops every entry,
+  those of an address (the whole mapping that holds it), or those of an
+  ASID that are not global; a write of `satp` flushes nothing, as on the
+  model. In front of the TLB, the last translation of each kind of access
+  until the next flush. PMP for a misaligned access that the model splits
+  is checked piece by piece, and the fault names the first refused piece.
+- `exec.rs`: every fetch, load, store and AMO is translated (`MPRV` with
+  MPP for loads, stores and AMOs, the model's `effectivePrivilege`); an
+  access that crosses a page under translation is two accesses, the first
+  written before the second is translated; a fetch that crosses a page
+  translates its second half for its own page, alone in its block (R6);
+  blocks are found by their virtual and physical PC and are not kept
+  across a page boundary or on a page that PMP splits. The traps are taken
+  (`Exit::Trap` returns them instead under `trap_exits`, for flat
+  programs). CSR accesses other than the FP ones, `mret`, `sret`, `wfi` and
+  `sfence.vma` end their block and run in Rust (G3d); `time` too, for now
+  (C8 makes it a helper, G7c). `wfi` with no enabled interrupt pending is
+  `Exit::Wait`, and the hart retires it when one is pending, as the model
+  leaves its wait. `mcycle` counts every step of the model (a trap, an
+  interrupt and a step of a wait included), `minstret` every retired
+  instruction, both under `mcountinhibit`; a write of `minstret` does not
+  count its own instruction, a write of `mcycle` does. Unknown is loud
+  (G3e): an encoding outside G2 and a CSR without a row trap and are kept
+  in `Cpu::unknown` for the VMM's log.
+- The A extension in C4's order: a misaligned `lr` or `sc` faults before
+  its translation, a misaligned AMO after it (the `amo` of the RAM region);
+  an `sc` without a reservation still faults outside RAM.
+
+## Two changes to `rv64-3b.json`
+
+`scripts/oracle-config.py` now writes `mutable_misa` false for every
+extension (a write of `misa` changes nothing, as QEMU's `misa` without
+`misa-w`) and `mstatus.vs_legal_states` `ExtContext_Off` (VS read-only
+zero: no V, as QEMU without V). The model's default left VS writable. The
+earlier corpora replay unchanged: they compare neither.
+
+## The model decides (R3)
+
+Choices that the specification leaves open and that the core takes from the
+model, for the boot lockstep of C7 to list where QEMU differs: A and D are
+Svade (a page fault, no hardware update); `mip` as a CSR snapshot leaves
+out MEIP and the platform's SEIP and SSIP (an instruction's read of `mip`
+and `sip` has them); `wfi` in M and S waits also under TW (the model checks
+TW only when a wait times out, which never happens in a lockstep); a
+misaligned load or store is split at the 16-byte granule and checked by PMP
+piece by piece; `misa` is RV64 with A, B, C, D, F, I, M, S, U
+(0x800000000014112f); `mvendorid`, `marchid`, `mimpid`, `mhartid` and
+`mconfigptr` read zero.
+
+## The stream generator of the privileged group
+
+`oracle::privileged`: a stream is a chain of 24 items. Each item has a setup
+in M-mode that writes a random configuration (`mtvec` at the next setup,
+vectored or not, `stvec` at a stub of `ebreak`, `satp` with one of an Sv39
+and an Sv48 tree that map the same addresses alike or Bare or a refused
+mode, PMP entries, `medeleg` and `mideleg`, `mie`, `mip`, the timer through
+the CLINT, the interrupt generator of the model's platform, the counter
+enables, `mstatus`) and leaves with `mret` into its body in M, S or U. A
+body starts with one of the 13 forms of the group, each as often (the six
+CSR forms on any CSR number of the table, the probes of the boots and
+numbers that no CSR has, `ecall`, `ebreak`, `c.ebreak`, `mret`, `sret`,
+`wfi`, `sfence.vma`), then up to five more of them, loads, stores and AMOs
+through a data window across two pages that the trees map in either
+order or not at all, through a 2 MiB mapping and a misaligned one, at
+addresses outside the memory map, and illegal words; it ends with `ecall`.
+The code pages are user pages or not, some without X or A, some at copies
+in other physical pages, one sometimes unmapped, and bodies start just
+before a page boundary so that 32-bit instructions cross it. Interrupts
+come from both sides at the same step: the timer of the CLINT (armed a few
+steps into a body that waits) and the levels of the interrupt generator,
+which `oracle::Platform` keeps for this core as the model keeps them.
+
+What a stream keeps away from, and why, is in the head of the module: no
+access reaches RAM outside the image (the model would read outside it), the
+page tables never change, every PMP and `satp` write is followed by
+`sfence.vma` (the model's TLB keeps translations that PMP now refuses, or
+of the old tree, until the fence, as the architecture allows), no PMP entry
+is locked, the CSRs that hold an address take whole values of the stream,
+and a body never sets MPP to M or SPP to S. Each of these was found as a
+divergence or a stream that does not end while the generator was written;
+the core differences found are below.
+
+## O1: the privileged group against the Sail C model
+
+Compared after every step: the PC, `x1` to `x31`, `f0` to `f31`, the
+privilege, the ordered physical writes, and 50 CSRs (`PRIVILEGED_CSRS`:
+the FP CSRs, every supervisor and machine CSR with a write clause in the
+model, `pmpcfg0`, `pmpcfg2`, `pmpaddr0` to `pmpaddr15`, `mcycle`,
+`minstret`, `mhpmevent3`, `mhpmcounter3`). The adapter of the oracle now
+accepts that set (`native/oracle.cpp`) and reads only the CSRs that the
+initial state of a run names (`sail.rs`).
+
+- `just tcg-rv64-lockstep privileged 100000 1` (core and generator of
+  `0e36a7e3`): 126,472 streams, 115,207,377 steps, no difference, 2,942.5 s
+  (39,152 lockstep steps/s). Every form of the group ran at least 100,000
+  times: `wfi` 100,000 (a run ends when the last form reaches the count),
+  `csrrwi` 108,245, `csrrsi` 108,686, `c.ebreak` 112,879, `sret` 130,104,
+  `ecall` 159,603, `ebreak` 524,301, `csrrs` 1,170,853, `sfence.vma`
+  2,219,403, `csrrci` 3,143,889, `mret` 3,161,078, `csrrc` 3,166,775,
+  `csrrw` 21,379,333. On the same path: 1,908,067 steps that took a trap
+  without an instruction (an interrupt, a fetch fault), 764,815 steps of a
+  wait in `wfi`, 14,158,074 `ld` and 2,467,295 `sd` (the constants and the
+  timer of the setups, and the accesses of the bodies), the other loads,
+  stores and AMOs of the bodies 1,290 to 1,468 each.
+- Seed 5, 10,000 per form, the core of `2488f8ca` (the last change to the
+  core; `67966494` only formats it): 12,740 streams, 11,612,339 steps, no
+  difference. Seed 4, 5,000 per form (`1fd245e3`): 5,844,612 steps, no
+  difference.
+
+Differences found and fixed in the core while the runs were made: a
+misaligned AMO is translated before it faults; `satp` traps in S-mode under
+TVM; an `sc` without a reservation faults outside RAM; PMP checks a
+misaligned access piece by piece, and an AMO whole; a write of `satp`
+flushes no TLB entry (an entry made in Bare serves only in Bare); the
+initial state of a run names each CSR as it reads after the writes of a
+reset.
+
+The executed encodings of the three boots (M2), recorded again for this
+card with `measure/probe.py` and the plugin of 1242 on QEMU 11.1.3, the
+CPU of M2, one vCPU, to agent ready (Debian 13: 23.96e9 instructions, agent
+ready at 40 s; Fedora 42: 35.69e9, 78 s; Ubuntu 24.04: 40.98e9, 70 s):
+595,513 distinct encodings, of which 382 are in the privileged group (every
+SYSTEM instruction but the FP CSR accesses of C3: `csrrs` 164, `csrrw` 136,
+`csrrc` 25, `csrrci` 25, `sfence.vma` 14, `csrrwi` 9, `csrrsi` 4, and one
+each of `ecall`, `ebreak`, `mret`, `sret` and `wfi`). `rv64_lockstep
+--group privileged --encodings ...` runs each one step in M, S and U from
+random registers and random legal CSRs, PMP open and `satp` Bare: seeds 100
+to 139, 45,840 steps, no difference. No boot executes `c.ebreak`; the
+streams above cover it.
+
+`oracle/corpus-privileged.txt` holds 48 streams of seed 7 (24 items each)
+by their seed, with the state and the writes of the Sail C model at their
+end: the image of 128 KiB is made again by the generator, so a change of
+the generator needs a new corpus. `tests/corpus.rs` replays them in `just
+ci::check` and checks that they run every form of the group.
+
+## The CSR table
+
+`tests/csrs.rs`, in `just ci::check`:
+
+- Each of the 104 CSRs of the measured list has its row, with its name,
+  or none: `sstateen0`, `stimecmp`, `scountovf`, `mstateen0`, `mcyclecfg`,
+  `tselect`, `mtopi` and `pmpaddr16` have no row and trap, as on the model
+  with Smstateen, Sstc, Sscofpmf, Smcntrpmf, Sdtrig and AIA off and 16 PMP
+  entries.
+- The probes of `oracle/csrs.txt` (`just tcg-rv64-csr-probe`), each made in
+  lockstep against the Sail C model with every CSR of `PRIVILEGED_CSRS`
+  compared after each step, and replayed: all 4096 CSR numbers read in M,
+  S and U, with every counter enabled and with none (5 probes, 43,912 to
+  45,032 steps, 3,953 to 4,093 traps each), and every row and every probe
+  number written with four patterns, read back and restored, in M, S and U
+  (3 probes, 8,736 to 18,784 steps). No difference.
+- An access of a CSR without a row, and an encoding outside G2, trap and
+  are kept once for the log.
+
+## The test suites
+
+`just tcg-rv64-corpus` builds `rv64mi` and `rv64si` of riscv-tests under
+their own environment (`env/p`, from a copy whose two handlers come from a
+macro, because the assembler of clang refuses the weak handler that a test
+makes global), and runs every ELF in lockstep against the Sail C model with
+every CSR of `PRIVILEGED_CSRS` compared. 334 ELFs, 334 pass, 694,056
+instructions in lockstep, no difference. New in C4: `rv64mi` 16 of 17
+(`breakpoint` is left out: it writes `tselect`, which traps on this hart,
+no Sdtrig by G2, and the model fails it the same way), `rv64si` 7 of 7.
+
+## The unit tests of the TLB rules
+
+`mmu.rs`: a walk fills and a hit needs no walk; a change of ASID flushes
+nothing, `sfence.vma` by ASID keeps the global entries, by address it
+drops every ASID's entry; a stale entry stays until `sfence.vma`; SUM, MXR,
+user pages and the accessed and dirty bits; MPRV takes the translation of
+MPP; superpages (one entry per 4 KiB page used, `sfence.vma` of an address
+drops the whole mapping), a misaligned superpage and a non-canonical
+address; PMP at the fill and the flush of a PMP write, the PTE reads under
+PMP; a change between Bare and Sv39 takes effect at once. `pmp.rs` and
+`trap.rs` have their own.
+
+## Speed
+
+`examples/rv64_speed.rs` under `scripts/pinned.py` (the reserved-core pin
+of #1205), three runs each of the merge base (`2835aad5`, built from an
+archive of that commit in the work folder) and of C4, alternating. The pin
+was `free` in four runs and `loaded` in two (base 3, C4 2); the host was
+busy with 6.9 to 9.6 other CPUs of 28.
+
+| Workload | Before (3 runs) | After (3 runs) |
+|---|---|---|
+| Core, three-instruction loop (60,000,000) | 84.0, 85.2, 87.8 MIPS | 117.7, 115.4, 116.3 MIPS |
+| Core, 2,000 integer streams, each once | 1.4, 1.4, 1.4 MIPS | 1.3, 1.4, 1.4 MIPS |
+| Core, 2,000 FP streams, each once | 0.5, 0.5, 0.5 MIPS | 0.5, 0.5, 0.5 MIPS |
+| Core, load, store and AMO loop (12,000,000) | 33.9, 35.2, 34.6 MIPS | 38.0, 39.5, 37.8 MIPS |
+| Core, 2,000 memory streams, each once | 2.8, 3.0, 2.9 MIPS | 2.8, 2.9, 2.9 MIPS |
+| Sail C model, loop | 0.154, 0.147, 0.153 MIPS | 0.152, 0.158, 0.153 MIPS |
+
+C4 adds work to every block (the translation of the PC, the look at the
+interrupt lines) and to every access (the translation and PMP). The first
+measurement of C4, before two changes, gave 64.6 to 65.8 MIPS on the loop
+and 27.3 MIPS on the memory loop: the block store's SipHash of its wider
+key was most of the cost. A multiply-and-fold hasher for the block keys,
+the last translation of each kind of access in front of the TLB, and a
+quick test that no enabled interrupt is pending made the loops faster than
+before. The streams run once each, so their speed is that of the
+translation, which did not change.
+
+## Left to later cards
+
+- C8: `time` as a helper without a block end (G7c), the fast TLB of the JIT
+  from these entries (G8b), the context key of a block.
+- C6 and C7: the CLINT and the PLIC drive `Lines`; the clock of `time` comes
+  from the CLINT; the VMM logs `Cpu::unknown` and halts on `Exit::Wait`.
+
+## Sources
+
+L1 (sail-riscv at `fc074f99`, read in the toolchain image: `sys_regs.sail`,
+`interrupt_regs.sail`, `counters.sail`, `sys_control.sail`,
+`sys_exceptions.sail`, `zicsr_insts.sail`, `base_insts.sail`, `step.sail`,
+`fetch.sail`, `vmem.sail`, `vmem_pte.sail`, `vmem_tlb.sail`, `vmem_ptw.sail`,
+`vmem_utils.sail`, `mem.sail`, `pma.sail`, `split_access_utils.sail`,
+`pmp_regs.sail`, `pmp_control.sail`, `platform.sail` for the CLINT,
+`simple_interrupt_generator.sail`, `zaamo_insts.sail`, and
+`c_emulator/riscv_model_impl.cpp` for the HPM events) and L2 (volume II).
+riscv-tests `rv64mi` and `rv64si` (L6) were built at test time and not
+committed. Not read: QEMU (X1), Unicorn or any GPL emulator (X2). QEMU ran
+only as a program, for the boot encodings of M2.
