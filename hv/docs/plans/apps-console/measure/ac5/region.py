@@ -9,6 +9,7 @@ import json
 import mmap
 import os
 import struct
+import time
 import zlib
 
 TABLE = 0x41000
@@ -43,6 +44,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--pid", type=int, required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--no-png", action="store_true", help="only the fields, for a rate sample")
     args = parser.parse_args()
     os.makedirs(args.out, exist_ok=True)
     m = region(args.pid)
@@ -50,6 +52,7 @@ def main():
     i32 = lambda o: struct.unpack_from("<i", m, o)[0]
     u64 = lambda o: struct.unpack_from("<Q", m, o)[0]
     report = {
+        "time": time.monotonic(),
         "slots": u32(0x44), "host_epoch": u32(0x60), "helper_active": u32(0x300),
         "heartbeat": u64(0x308), "table_seq": u32(0x310), "helper_epoch": u32(0x314), "live": [],
     }
@@ -66,7 +69,7 @@ def main():
             "parent": hex(u64(b + 0x40)), "dpi": u32(b + 0x48), "geometry_seq": u32(b + 0x70),
             "damage": [u32(b + 0x24 + 4 * k) for k in range(4)],
         }
-        if u32(b + 4) and 0 < w <= 3840 and 0 < h <= 2160:
+        if not args.no_png and u32(b + 4) and 0 < w <= 3840 and 0 < h <= 2160:
             name = os.path.join(args.out, f"slot-{i}.png")
             png(name, w, h, stride, m[offset:offset + stride * h])
             slot["png"] = name
