@@ -451,7 +451,6 @@ fn secondaries(vcpus: u64) -> Secondary {
     }
 }
 
-
 impl Peripherals {
     pub(crate) fn reset(&self) -> Result<(), String> {
         let device = |e: vmlab_hv_devices::DeviceError| e.to_string();
