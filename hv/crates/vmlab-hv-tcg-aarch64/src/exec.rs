@@ -1185,7 +1185,7 @@ struct Leave {
 
 /// The items of `list` in `range`, a range of a leave (`Leave::ops`).
 #[inline]
-fn part<T>(list: &[T], range: &std::ops::Range<u32>) -> &[T] {
+fn part<'a, T>(list: &'a [T], range: &std::ops::Range<u32>) -> &'a [T] {
     &list[range.start as usize..range.end as usize]
 }
 
