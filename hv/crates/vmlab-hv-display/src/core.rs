@@ -914,7 +914,7 @@ impl DisplayServer {
                 let s = self.shared.state.lock().unwrap();
                 let l = local.lock().unwrap();
                 let can_send_frame = caps.has(Capabilities::FRAMES) && l.held.len() < 3;
-                let windows: Vec<(u64, Option<(Arc<Frame>, u64)>)> =
+                let windows: Vec<SubscribedWindow> =
                     if caps.has(Capabilities::FRAMES) && caps.has(Capabilities::WINDOWS) {
                         l.subscriptions
                             .iter()
@@ -1239,7 +1239,7 @@ impl DisplayServer {
         stream: &UnixStream,
         caps: Capabilities,
         local: &Mutex<ClientState>,
-        windows: Vec<(u64, Option<(Arc<Frame>, u64)>)>,
+        windows: Vec<SubscribedWindow>,
         client_windows: &mut BTreeMap<u64, ClientWindow>,
         next_surface: &mut u64,
     ) -> io::Result<()> {
@@ -1336,6 +1336,8 @@ impl DisplayServer {
     }
 }
 type HeldFrame = (Arc<Frame>, Option<crate::BufferGuard>);
+/// A subscribed window and its latest frame with its sequence, if it is live.
+type SubscribedWindow = (u64, Option<(Arc<Frame>, u64)>);
 
 pub(crate) struct CpuClient(DisplayServer);
 impl Drop for CpuClient {
