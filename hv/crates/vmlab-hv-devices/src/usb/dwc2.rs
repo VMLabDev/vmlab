@@ -230,11 +230,6 @@ impl Dwc2 {
         Ok(())
     }
 
-    /// Whether a keyboard sits behind the root port.
-    pub fn has_input(&self) -> bool {
-        self.root.is_some()
-    }
-
     pub fn inject_key(&mut self, qcode: &str, down: bool) -> Result<(), DeviceError> {
         match &mut self.root {
             Some(root) => root.device.inject_key(qcode, down),

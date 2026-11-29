@@ -314,3 +314,32 @@ fn the_smsc95xx_packs_frames_that_the_driver_walks_without_an_error() {
         assert_eq!(&got[..frame.len()], &frame[..]);
     }
 }
+
+#[test]
+fn large_send_leaves_a_frame_whose_tcp_header_is_short_whole() {
+    // An IPv4 TCP frame with a data offset of 0 and 13 bytes of TCP header,
+    // cut at an MSS of 1: it goes whole, as it came, and nothing panics.
+    let mut frame = vec![0xff; 6];
+    frame.extend([2, 0, 0, 0, 0, 1, 0x08, 0x00]);
+    frame.extend([0x45, 0, 0, 33, 0, 1, 0, 0, 64, 6, 0, 0]);
+    frame.extend([10, 42, 0, 50, 10, 42, 0, 1]);
+    frame.extend([0x30, 0x39, 0x23, 0x28, 0, 0, 0x10, 0, 0, 0, 0, 0, 0x00]);
+    assert_eq!(frame.len(), 47);
+    for offset in 0..5u8 {
+        frame[46] = offset << 4;
+        let pieces = segment(&frame, 1);
+        assert_eq!(pieces.len(), 1);
+        assert_eq!(pieces[0].len(), frame.len());
+    }
+    // The same through the LAN7800's bulk OUT endpoint with large send.
+    let mut nic = Lan78xx::new(MAC, Connection::new(None).unwrap());
+    configure(&mut nic);
+    write(&mut nic, 0x108, 1);
+    write(&mut nic, 0x0c4, 1 << 31);
+    let mut urb = Vec::new();
+    urb.extend((frame.len() as u32 | (1 << 22) | (1 << 27)).to_le_bytes());
+    urb.extend((1u32 << 16).to_le_bytes());
+    urb.extend_from_slice(&frame);
+    assert_eq!(nic.transfer(0x02, &urb, 0), UsbTransfer::Ack(vec![]));
+    assert_eq!(nic.connection().take_sent().len(), 1);
+}

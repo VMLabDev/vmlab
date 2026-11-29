@@ -371,7 +371,8 @@ fn l4_of(frame: &[u8]) -> Option<(usize, u8, usize, u32)> {
 /// offload): each with its IPv4 length, identification and checksum (or
 /// IPv6 payload length), its sequence number, FIN and PSH on the last
 /// only, and its TCP checksum. A frame that is not TCP over IPv4 or IPv6,
-/// or has no payload past `mss`, comes back whole with its checksums.
+/// has a TCP data offset below 5, or has no payload past `mss`, comes back
+/// whole with its checksums.
 pub(crate) fn segment(frame: &[u8], mss: usize) -> Vec<Vec<u8>> {
     let whole = |frame: &[u8]| {
         let mut frame = frame.to_vec();
@@ -386,7 +387,9 @@ pub(crate) fn segment(frame: &[u8], mss: usize) -> Vec<Vec<u8>> {
         return whole(frame);
     };
     let payload = l4 + usize::from(offset >> 4) * 4;
-    if mss == 0 || frame.len() <= payload + mss {
+    // A TCP header shorter than its 20 bytes is no segment to cut: the
+    // frame goes whole, as it came.
+    if payload < l4 + 20 || mss == 0 || frame.len() <= payload + mss {
         return whole(frame);
     }
     let v4 = frame[l3] >> 4 == 4;
