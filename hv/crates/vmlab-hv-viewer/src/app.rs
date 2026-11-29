@@ -253,15 +253,15 @@ impl HostCursor {
         // Premultiplied B G R A words to straight R G B A.
         let rgba = cursor
             .argb
-            .chunks_exact(4)
-            .flat_map(|p| {
-                let (b, g, r, a) = (p[0] as u32, p[1] as u32, p[2] as u32, p[3] as u32);
-                let straight = |c: u32| {
-                    if a == 0 {
-                        0
-                    } else {
-                        ((c * 255 + a / 2) / a).min(255) as u8
-                    }
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&[b, g, r, a]| {
+                let a = u32::from(a);
+                let straight = |c: u8| {
+                    (u32::from(c) * 255 + a / 2)
+                        .checked_div(a)
+                        .map_or(0, |c| c.min(255) as u8)
                 };
                 [straight(r), straight(g), straight(b), a as u8]
             })
@@ -279,8 +279,10 @@ impl HostCursor {
 /// The pixels of a suspended window, dimmed to half (W11).
 pub fn dimmed(pixels: &[u8]) -> Vec<u8> {
     pixels
-        .chunks_exact(4)
-        .flat_map(|p| [p[0] / 2, p[1] / 2, p[2] / 2, p[3]])
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[b, g, r, a]| [b / 2, g / 2, r / 2, a])
         .collect()
 }
 
