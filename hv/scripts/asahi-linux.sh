@@ -99,11 +99,18 @@ ln -s busybox "$root/bin/sh"
 install -m 0755 "$init" "$root/init"
 (cd "$root" && find . | LC_ALL=C sort | cpio -o -H newc --quiet -R 0:0 | gzip -9n) > "$dir/initramfs.cpio.gz"
 
+# The tree of the J274 without its `gpu` alias: m1n1 v1.9.9 stops preparing
+# a tree with one when the ADT has no `/arm-io/sgx`, and the machine has no
+# GPU (DESIGN.md X4; finding of card Z2).
+command -v fdtput >/dev/null || { echo "asahi-linux: fdtput (dtc) is missing" >&2; exit 1; }
+cp -- "$build/arch/arm64/boot/dts/apple/t8103-j274.dtb" "$dir/t8103-j274.dtb"
+fdtput -d "$dir/t8103-j274.dtb" /aliases gpu
+
 # m1n1 and its payloads, as Asahi appends them, and the command line as a
 # variable of m1n1 (`chosen.bootargs`).
 out=$dir/m1n1-linux.macho
 {
-	cat "$m1n1" "$build/arch/arm64/boot/dts/apple/t8103-j274.dtb" "$build/arch/arm64/boot/Image.gz" "$dir/initramfs.cpio.gz"
+	cat "$m1n1" "$dir/t8103-j274.dtb" "$build/arch/arm64/boot/Image.gz" "$dir/initramfs.cpio.gz"
 	printf 'chosen.bootargs=%s\n' "$bootargs"
 } > "$out.part"
 mv -- "$out.part" "$out"
