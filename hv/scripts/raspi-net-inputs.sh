@@ -16,6 +16,7 @@
 set -euo pipefail
 
 dir=$(scripts/raspi-sd-inputs.sh "${1:?give a directory}")
+[ -n "$dir" ] && [ -d "$dir" ] || exit 1
 tree=$dir/raspi4b-net.dtb
 cp -- "$dir/raspi4b.dtb" "$tree"
 genet=/scb/ethernet@7d580000
