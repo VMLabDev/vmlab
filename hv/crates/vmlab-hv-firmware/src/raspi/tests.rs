@@ -1114,30 +1114,34 @@ fn hostile_offsets_and_phandles_are_refused() {
     assert!(err.contains("past the last phandle"), "{err}");
     assert_eq!(t, base);
     let mut overlay = Tree::parse(&dwc2_overlay()).unwrap();
-    overlay.root.children[1].set("dr_mode", super::testing::override_entry(u32::MAX - 1, "dr_mode"));
+    overlay.root.children[1].set(
+        "dr_mode",
+        super::testing::override_entry(u32::MAX - 1, "dr_mode"),
+    );
     let mut t = base.clone();
     let err = overlay::apply_overlay(&mut t, overlay).unwrap_err();
     assert!(err.contains("past the last phandle"), "{err}");
     // A base tree whose largest phandle leaves no room for a new one,
     // where a fixup names a label without a phandle.
     let mut t = base.clone();
-    t.node_mut("/soc/serial@7e215040").unwrap().remove("phandle");
+    t.node_mut("/soc/serial@7e215040")
+        .unwrap()
+        .remove("phandle");
     t.node_mut("/soc/spi@7e204000")
         .unwrap()
         .set_cells("phandle", &[u32::MAX - 1]);
     let before = t.clone();
-    let err = overlay::apply_overlay(&mut t, Tree::parse(&disable_bt_overlay()).unwrap())
-        .unwrap_err();
+    let err =
+        overlay::apply_overlay(&mut t, Tree::parse(&disable_bt_overlay()).unwrap()).unwrap_err();
     assert!(err.contains("past the last phandle"), "{err}");
     assert_eq!(t, before);
     // Through the stage, a hostile overlay is one line of the log and the
     // boot goes on with the tree RF6 gives.
     let mut hostile = Tree::parse(&disable_bt_overlay()).unwrap();
-    hostile
-        .root
-        .child_mut("__fixups__")
-        .unwrap()
-        .set("uart1", b"/fragment@0:target:18446744073709551612\0".to_vec());
+    hostile.root.child_mut("__fixups__").unwrap().set(
+        "uart1",
+        b"/fragment@0:target:18446744073709551612\0".to_vec(),
+    );
     let files = raspios_with(&[("overlays/disable-bt.dtbo", hostile.to_blob())]);
     let p = run(
         &with_config(files, "arm_64bit=1\ndtoverlay=disable-bt\n"),
@@ -1152,7 +1156,10 @@ fn hostile_offsets_and_phandles_are_refused() {
         "{:?}",
         p.log
     );
-    assert_eq!(p.tree.alias("serial0").as_deref(), Some("/soc/serial@7e201000"));
+    assert_eq!(
+        p.tree.alias("serial0").as_deref(),
+        Some("/soc/serial@7e201000")
+    );
 }
 
 /// Fragments that a parameter turns on and off (phandle 0).
