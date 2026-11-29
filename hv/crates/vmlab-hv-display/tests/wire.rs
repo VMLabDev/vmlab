@@ -138,6 +138,14 @@ fn every_message_has_a_pinned_wire_layout() {
             Message::WindowGone { window: 4 },
             "10 00 00 00 11 00 00 00 04 00 00 00 00 00 00 00",
         ),
+        (
+            Message::WindowPointer {
+                window: 0x1_0000_0002,
+                x: 3,
+                y: 4,
+            },
+            "18 00 00 00 12 00 00 00 02 00 00 00 01 00 00 00 03 00 00 00 04 00 00 00",
+        ),
     ];
     for (message, fixture) in fixtures {
         let bytes = hex(fixture);
