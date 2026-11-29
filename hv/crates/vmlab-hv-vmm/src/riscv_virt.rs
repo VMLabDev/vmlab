@@ -49,7 +49,7 @@ use crate::layout::MemLayout;
 use crate::memory::GuestRam;
 use crate::pci::{PciEcam, PciRoot};
 use crate::snapshot::{DeviceNode, DiskNode, SnapshotRegistry};
-use crate::vcpu::VcpuHost;
+use crate::vcpu::{VcpuBackend, VcpuHost};
 use crate::vcpu::emulated::riscv64::Rv64Vcpu;
 use crate::vcpu::guest_bus::GuestBus;
 use crate::virt::{HostBridge, MachineClock, NoMsi, Tee};
