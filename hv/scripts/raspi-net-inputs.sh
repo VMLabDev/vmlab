@@ -6,7 +6,7 @@
 # the values of the image's own bcm2711-rpi-4-b.dtb, and with the
 # `local-mac-address` that the firmware writes (RF5), the MAC of the test.
 # The command line has the root shell of systemd's debug-shell on the
-# console in place of its getty, which the test types at, and turns off
+# console in place of its getty, which the test types at, and masks
 # systemd-firstboot, whose wizard otherwise waits on the console for an
 # answer and holds sysinit.target, and with it NetworkManager, back. Nothing here is
 # committed: the files go to the directory given, which is a cache.
@@ -39,5 +39,5 @@ fdtput -t x "$tree" "$phy" phandle 0x7f000001
 fdtput -t x "$tree" "$genet" phy-handle 0x7f000001
 fdtput -t s "$tree" /aliases ethernet0 "$genet"
 root=$(tr ' ' '\n' < "$dir/cmdline.txt" | grep '^root=')
-fdtput -t s "$tree" /chosen bootargs "console=ttyAMA1,115200 earlycon=pl011,mmio32,0xfe201000 $root rootfstype=ext4 fsck.repair=yes rootwait systemd.show_status=0 systemd.firstboot=off systemd.mask=userconfig.service systemd.mask=serial-getty@ttyAMA1.service systemd.debug_shell=/dev/ttyAMA1"
+fdtput -t s "$tree" /chosen bootargs "console=ttyAMA1,115200 earlycon=pl011,mmio32,0xfe201000 $root rootfstype=ext4 fsck.repair=yes rootwait systemd.show_status=0 systemd.mask=systemd-firstboot.service systemd.mask=userconfig.service systemd.mask=serial-getty@ttyAMA1.service systemd.debug_shell=/dev/ttyAMA1"
 echo "$dir"

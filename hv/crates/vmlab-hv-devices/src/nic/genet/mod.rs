@@ -30,6 +30,8 @@
 //!   consumer and it, gathered from its descriptors (start of packet to end
 //!   of packet). Received frames go to ring 16, which is where frames land
 //!   that no filter of the filter block steers, and that has no filter here.
+//! - `DMA_STATUS` says which parts of an engine are off: bit 0 the engine,
+//!   bit `n + 1` ring `n`, from the enables of `DMA_CTRL`.
 //! - The 64-byte status blocks: with `TBUF_CTRL` bit 0 each transmitted
 //!   frame starts with one, whose checksum word asks for the insertion of a
 //!   TCP or UDP checksum (a start, the place of the field, the UDP rule that
@@ -137,6 +139,8 @@ const DMA_CTRL: usize = DMA_REGS + 0x04;
 const DMA_STATUS: usize = DMA_REGS + 0x08;
 const DMA_EN: u32 = 1 << 0;
 const DMA_DISABLED: u32 = 1 << 0;
+/// The engine's bit and the bits of the 17 rings in `DMA_STATUS`.
+const DMA_STATUS_ALL: u32 = (1 << (DEFAULT_RING + 2)) - 1;
 // Ring registers. The receive ring's engine pointer is its write pointer
 // (0x00), the transmit ring's its read pointer (0x00); the producer and the
 // consumer sit in the other order on the two engines.
@@ -370,10 +374,13 @@ impl Genet {
                 }
             }
             o if o == RDMA + DMA_STATUS || o == TDMA + DMA_STATUS => {
-                if self.reg(o - DMA_STATUS + DMA_CTRL) & DMA_EN == 0 {
-                    DMA_DISABLED
+                // Bit 0: the engine is off; bit `n + 1`: ring `n` is off
+                // (Linux waits for both before it sets the rings up).
+                let ctrl = self.reg(o - DMA_STATUS + DMA_CTRL);
+                if ctrl & DMA_EN == 0 {
+                    DMA_STATUS_ALL
                 } else {
-                    0
+                    !ctrl & DMA_STATUS_ALL & !DMA_DISABLED
                 }
             }
             o => self.reg(o),

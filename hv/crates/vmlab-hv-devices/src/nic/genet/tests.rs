@@ -186,10 +186,13 @@ fn the_identity_is_genet_5_0_and_the_mac_registers_hold_the_station() {
     // Both interrupt controllers start with every source masked.
     assert_eq!(nic.read(INTRL2_0 + CPU_MASK_STATUS), u32::MAX);
     assert_eq!(nic.read(INTRL2_1 + CPU_MASK_STATUS), u32::MAX);
-    // Both engines report themselves disabled until enabled.
-    assert_eq!(nic.read(RDMA + DMA_STATUS) & DMA_DISABLED, DMA_DISABLED);
-    nic.write(TDMA + DMA_CTRL, DMA_EN);
-    assert_eq!(nic.read(TDMA + DMA_STATUS) & DMA_DISABLED, 0);
+    // Both engines report themselves and every ring off until enabled:
+    // Linux waits for the engine's bit and the bits of rings 0 to 4.
+    assert_eq!(nic.read(RDMA + DMA_STATUS), 0x3_ffff);
+    nic.write(TDMA + DMA_CTRL, DMA_EN | 1 << 1 | 1 << 17);
+    assert_eq!(nic.read(TDMA + DMA_STATUS), 0x3_ffff & !(1 | 1 << 1 | 1 << 17));
+    nic.write(TDMA + DMA_CTRL, 1 << 1);
+    assert_eq!(nic.read(TDMA + DMA_STATUS) & 0x3f, 0x3f);
     // Registers that no rule names keep what is written.
     nic.write(0x08c, 0x0001_0040);
     assert_eq!(nic.read(0x08c), 0x0001_0040);
