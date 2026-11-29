@@ -181,6 +181,9 @@ pub struct Serial {
     last_irq_level: Option<bool>,
     state: State,
     socket: Option<Arc<Mutex<SocketBackend>>>,
+    /// What MCR holds after a reset: zero on `pc` and `q35`, OUT2 on the
+    /// riscv64 `virt` machine (`riscv::uart`).
+    reset_mcr: u8,
 }
 
 impl Serial {
@@ -193,6 +196,7 @@ impl Serial {
             last_irq_level: None,
             state: State::default(),
             socket: None,
+            reset_mcr: 0,
         };
         serial.update_irq();
         serial
@@ -209,6 +213,16 @@ impl Serial {
         );
         serial.socket = Some(backend);
         Ok(serial)
+    }
+
+    /// Set what MCR holds after a reset, and reset the UART to it.
+    pub fn set_reset_mcr(&mut self, mcr: u8) {
+        self.reset_mcr = mcr & 31;
+        self.state = State::default();
+        self.modem_control(self.reset_mcr);
+        self.state.msr &= 0xf0;
+        self.last_irq_level = None;
+        self.update_irq();
     }
 
     /// Offer host bytes without overrunning the receive FIFO.
@@ -422,6 +436,10 @@ impl BusDevice for Serial {
 impl Resettable for Serial {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.state = State::default();
+        if self.reset_mcr != 0 {
+            self.modem_control(self.reset_mcr);
+            self.state.msr &= 0xf0;
+        }
         self.last_irq_level = None;
         self.update_irq();
         Ok(())
