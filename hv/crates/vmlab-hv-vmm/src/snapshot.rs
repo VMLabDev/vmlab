@@ -352,6 +352,13 @@ pub fn save(handle: &VmHandle, name: &str) -> Result<(), SnapshotError> {
 /// [`save`] for a caller that holds the snapshot-op lock.
 pub(crate) fn save_locked(handle: &VmHandle, name: &str) -> Result<(), SnapshotError> {
     let shared = handle.shared();
+    // The state of a riscv64 hart and of its devices has no snapshot
+    // format yet (phase 3b, card C9).
+    if shared.riscv.get().is_some() {
+        return Err(SnapshotError::Unsupported(
+            "online snapshots of a riscv64 machine are not built yet".into(),
+        ));
+    }
     if !shared.vfio.lock().is_empty() {
         return Err(SnapshotError::Unsupported(
             "online snapshots are unavailable with assigned VFIO devices".into(),
@@ -696,6 +703,13 @@ pub fn load(handle: &VmHandle, name: &str) -> Result<(), SnapshotError> {
 /// [`load`] for a caller that holds the snapshot-op lock.
 pub(crate) fn load_locked(handle: &VmHandle, name: &str) -> Result<(), SnapshotError> {
     let shared = handle.shared();
+    // The state of a riscv64 hart and of its devices has no snapshot
+    // format yet (phase 3b, card C9).
+    if shared.riscv.get().is_some() {
+        return Err(SnapshotError::Unsupported(
+            "online snapshots of a riscv64 machine are not built yet".into(),
+        ));
+    }
     if !shared.vfio.lock().is_empty() {
         return Err(SnapshotError::Unsupported(
             "online snapshots are unavailable with assigned VFIO devices".into(),

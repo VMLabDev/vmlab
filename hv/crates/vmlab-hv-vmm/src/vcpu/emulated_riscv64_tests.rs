@@ -529,3 +529,40 @@ fn the_test_device_resets_and_fails_the_machine() {
     );
     assert_eq!(*vm.host.resets.lock(), 1);
 }
+
+/// `jalr rd, imm(rs1)`
+fn jalr(rd: u32, rs1: u32, imm: i32) -> u32 {
+    i_type(0x67, 0, rd, rs1, imm)
+}
+
+const FENCE_I: u32 = 0x0000_100f;
+
+#[test]
+fn a_store_into_code_that_the_hart_ran_is_seen_at_the_next_call() {
+    // A function in a page of its own: written, called, written again
+    // with another body, called again. `GuestBus` lets a hart write a page
+    // that holds no translated code without a stamp, so the second call
+    // runs the new body only if the translation said that the page holds
+    // code (card C7: EDK2 loads a driver over freed code and jumps in).
+    const FUNCTION: u64 = RAM + 0x1_0000;
+    const RA: u32 = 1;
+    const A0: u32 = 10;
+    let body = |digit: i32| [addi(A0, ZERO, digit), jalr(ZERO, RA, 0)];
+    let mut program = Asm::at(RAM);
+    for (round, digit) in [0x31, 0x32].into_iter().enumerate() {
+        program.la(T1, FUNCTION);
+        for (index, word) in body(digit).into_iter().enumerate() {
+            program
+                .li(T2, u64::from(word))
+                .push([sw(T2, T1, 4 * index as i32)]);
+        }
+        if round > 0 {
+            program.push([FENCE_I]);
+        }
+        program.push([jalr(RA, T1, 0)]).putc(A0);
+    }
+    program.power_off();
+    let mut vm = TestVm::start(&program, &Asm::at(HANDLER), &[]);
+    assert_eq!(vm.finish(), POWERED_OFF);
+    assert_eq!(vm.output.text(), "12");
+}
