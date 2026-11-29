@@ -77,8 +77,8 @@ use crate::vcpu::VcpuHost;
 use crate::vcpu::emulated::{EmulatedVcpu, TimerLines};
 use crate::vcpu::guest_bus::GuestBus;
 use crate::virt::{Images, LateLine, MachineClock, Tee, Virt};
-use cpu::{CoreFiq, Cores, FiqSource};
 use crate::vm::{Vm, VmShared};
+use cpu::{CoreFiq, Cores, FiqSource};
 
 /// The map of the T8103, as far as cards Z1 and Z2 use it.
 pub mod map {
@@ -583,7 +583,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
 
     let mut mmio_bus = MmioBus::new();
     let mut place = |base: u64, size: u64, device: Arc<Mutex<dyn BusDevice>>| {
-        mmio_bus.register(base, size, device).map_err(VmmError::Other)
+        mmio_bus
+            .register(base, size, device)
+            .map_err(VmmError::Other)
     };
 
     // The AIC, before the CPUs whose IRQ lines it drives (H4).

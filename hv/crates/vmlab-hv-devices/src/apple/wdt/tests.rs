@@ -112,7 +112,8 @@ fn the_interrupt_status_is_set_at_the_compare_value_and_cleared_by_a_write_of_on
         CTRL_IRQ_EN | CTRL_IRQ_STATUS
     );
     f.wdt.write_register(0x20 + COUNT, 0);
-    f.wdt.write_register(0x20 + CTRL, CTRL_IRQ_EN | CTRL_IRQ_STATUS);
+    f.wdt
+        .write_register(0x20 + CTRL, CTRL_IRQ_EN | CTRL_IRQ_STATUS);
     assert!(!line.0.load(Ordering::SeqCst));
 }
 

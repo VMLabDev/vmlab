@@ -23,7 +23,11 @@ fn a_register_file_keeps_what_is_written_at_every_width() {
     file.write(0x10, &[0xaa]);
     assert_eq!(read64(&mut file, 0x10), 0x1122_3344_5566_77aa);
     write64(&mut file, 0xffc, u64::MAX);
-    assert_eq!(read64(&mut file, 0xff8) >> 32, 0xffff_ffff, "the end is kept");
+    assert_eq!(
+        read64(&mut file, 0xff8) >> 32,
+        0xffff_ffff,
+        "the end is kept"
+    );
     file.reset().unwrap();
     assert_eq!(read64(&mut file, 0x10), 0);
 }

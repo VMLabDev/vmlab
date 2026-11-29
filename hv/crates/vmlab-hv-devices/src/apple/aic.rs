@@ -271,11 +271,7 @@ impl Aic {
             INFO => IRQS as u32,
             CONFIG => state.config,
             0x2000..0x2080 => self.view_read(cpu, offset - 0x2000),
-            TARGET_CPU..SW_SET => state
-                .target
-                .get(word(TARGET_CPU))
-                .copied()
-                .unwrap_or(0),
+            TARGET_CPU..SW_SET => state.target.get(word(TARGET_CPU)).copied().unwrap_or(0),
             SW_SET..SW_CLR => state.sw.get(word(SW_SET)).copied().unwrap_or(0),
             SW_CLR..MASK_SET => state.sw.get(word(SW_CLR)).copied().unwrap_or(0),
             MASK_SET..MASK_CLR => state.mask.get(word(MASK_SET)).copied().unwrap_or(0),

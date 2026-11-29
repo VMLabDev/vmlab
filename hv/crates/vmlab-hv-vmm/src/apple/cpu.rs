@@ -279,7 +279,9 @@ impl Cores {
         assert!((1..=MAX_CPUS).contains(&cpus));
         Self {
             fiq,
-            stored: (0..cpus).map(|_| Mutex::new(vec![0; STORED.len()])).collect(),
+            stored: (0..cpus)
+                .map(|_| Mutex::new(vec![0; STORED.len()]))
+                .collect(),
             ipi_cr: Mutex::new(0),
             deferred: Mutex::new(vec![None; cpus]),
             counter,

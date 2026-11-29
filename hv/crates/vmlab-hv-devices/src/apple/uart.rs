@@ -123,9 +123,9 @@ impl S5lUart {
 
     /// Whether the interrupt line is high.
     pub fn interrupt(&self) -> bool {
-        ENABLES
-            .iter()
-            .any(|(status, enable)| self.state.utrstat & status != 0 && self.state.ucon & enable != 0)
+        ENABLES.iter().any(|(status, enable)| {
+            self.state.utrstat & status != 0 && self.state.ucon & enable != 0
+        })
     }
 
     fn update(&mut self) {

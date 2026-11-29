@@ -138,7 +138,11 @@ fn the_interrupt_follows_linux_s_apple_flow_for_transmit_and_receive() {
     assert_eq!(uart.receive(b"xy"), 2);
     assert!(high(&line));
     // The handler clears the status first, then drains the FIFO.
-    write(&mut uart, UTRSTAT, UTRSTAT_RXTO | UTRSTAT_RXTHRESH | UTRSTAT_RXTO_LEGACY);
+    write(
+        &mut uart,
+        UTRSTAT,
+        UTRSTAT_RXTO | UTRSTAT_RXTHRESH | UTRSTAT_RXTO_LEGACY,
+    );
     assert!(high(&line), "bytes wait: the status stays");
     assert_eq!(read(&mut uart, URXH), u32::from(b'x'));
     assert_eq!(read(&mut uart, URXH), u32::from(b'y'));

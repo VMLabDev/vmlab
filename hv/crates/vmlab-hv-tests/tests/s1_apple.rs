@@ -492,7 +492,9 @@ fn interrupts(table: &str, name: &str) -> (u64, Vec<u64>) {
 )]
 fn linux_reaches_the_initramfs_shell_at_1_2_and_8_vcpus_and_a_watchdog_reboot_comes_back() {
     let Some(boot) = input("VMLAB_HV_TEST_APPLE_LINUX") else {
-        eprintln!("skipping the Linux boot of apple Z2: set VMLAB_HV_TEST_APPLE_LINUX (just asahi-z2)");
+        eprintln!(
+            "skipping the Linux boot of apple Z2: set VMLAB_HV_TEST_APPLE_LINUX (just asahi-z2)"
+        );
         return;
     };
     for vcpus in [1u32, 2, 8] {
@@ -523,11 +525,19 @@ fn linux_reaches_the_initramfs_shell_at_1_2_and_8_vcpus_and_a_watchdog_reboot_co
         let mut serial = UnixStream::connect(&console).unwrap();
         let mut n = 0;
         let first = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
-        let second = shell(&mut machine, &mut serial, &mut n, "sleep 1; cat /proc/interrupts");
+        let second = shell(
+            &mut machine,
+            &mut serial,
+            &mut n,
+            "sleep 1; cat /proc/interrupts",
+        );
         eprintln!("== /proc/interrupts at {vcpus} vCPUs ==\n{second}");
         let (timer_before, _) = interrupts(&first, "arch_timer");
         let (timer_after, timer_per_cpu) = interrupts(&second, "arch_timer");
-        assert!(timer_after > timer_before, "the timer FIQ counts up\n{second}");
+        assert!(
+            timer_after > timer_before,
+            "the timer FIQ counts up\n{second}"
+        );
         assert_eq!(timer_per_cpu.len(), vcpus as usize, "{second}");
         assert!(
             timer_per_cpu.iter().all(|count| *count > 0),
@@ -535,7 +545,10 @@ fn linux_reaches_the_initramfs_shell_at_1_2_and_8_vcpus_and_a_watchdog_reboot_co
         );
         let (serial_before, _) = interrupts(&first, "serial");
         let (serial_after, _) = interrupts(&second, "serial");
-        assert!(serial_after > serial_before, "the serial IRQ counts up\n{second}");
+        assert!(
+            serial_after > serial_before,
+            "the serial IRQ counts up\n{second}"
+        );
         if vcpus > 1 {
             let (ipis, _) = interrupts(&second, "IPI");
             assert!(ipis > 0, "the IPIs have counts\n{second}");
@@ -543,7 +556,9 @@ fn linux_reaches_the_initramfs_shell_at_1_2_and_8_vcpus_and_a_watchdog_reboot_co
         let log = machine.serial();
         let failed: Vec<&str> = log
             .lines()
-            .filter(|line| line.contains("probe") && (line.contains("fail") || line.contains("error")))
+            .filter(|line| {
+                line.contains("probe") && (line.contains("fail") || line.contains("error"))
+            })
             .collect();
         assert!(failed.is_empty(), "failed probes: {failed:?}");
         if vcpus == 1 {

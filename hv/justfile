@@ -354,7 +354,9 @@ asahi-z2 dir='target/asahi-z2':
 	[ -n "$src" ] && [ -d "$src" ] || exit 1
 	boot=$(scripts/asahi-linux.sh "{{dir}}/linux" "$src/build/m1n1.macho")
 	[ -n "$boot" ] && [ -s "$boot" ] || exit 1
-	VMLAB_HV_TEST_APPLE_M1N1="$src/build/m1n1.macho" VMLAB_HV_TEST_APPLE_LINUX="$boot" VMLAB_HV_TEST_APPLE_PROXYCLIENT="$src/proxyclient" VMLAB_HV_TEST_APPLE_P4="uv run --no-project --with pyserial==3.5 --with construct==2.10.70 python3 -I $PWD/scripts/asahi-proxy-p4.py" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_M1N1="$src/build/m1n1.macho" VMLAB_HV_TEST_APPLE_LINUX="$boot" VMLAB_HV_TEST_APPLE_PROXYCLIENT="$src/proxyclient" VMLAB_HV_TEST_APPLE_P4="uv run --no-project --with pyserial==3.5 --with construct==2.10.70 python3 -I $PWD/scripts/asahi-proxy-p4.py" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1
 
 # Run S1 of the firmware stage (raspi RC3): the pinned Raspberry Pi OS Lite and Ubuntu Server images, cached in dir, boot on the Pi 4B (a release build) through the firmware stage, with no kernel and no tree given from outside, to the serial login, reboot from inside with Alt+SysRq+B and reach the login again
 [group('test')]

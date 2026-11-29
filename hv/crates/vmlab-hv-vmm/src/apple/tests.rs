@@ -287,7 +287,8 @@ fn the_adt_of_card_z2_names_each_cpu_and_the_aic_the_power_manager_and_the_watch
     desc.vcpus = 8;
     let back = adt::decode(&adt::encode(&tree(&desc)).unwrap()).unwrap();
     let property = |path: &str, name: &str| back.at(path).unwrap().property(name).unwrap().to_vec();
-    let word = |path: &str, name: &str| u32::from_le_bytes(property(path, name).try_into().unwrap());
+    let word =
+        |path: &str, name: &str| u32::from_le_bytes(property(path, name).try_into().unwrap());
     for id in 0..8usize {
         let path = format!("/cpus/cpu{id}");
         assert_eq!(word(&path, "cpu-id"), id as u32);
@@ -298,7 +299,14 @@ fn the_adt_of_card_z2_names_each_cpu_and_the_aic_the_power_manager_and_the_watch
         let address = u64::from_le_bytes(impl_reg[..8].try_into().unwrap());
         assert_eq!(address, cpu_impl(id));
         let state = property(&path, "state");
-        assert_eq!(state, if id == 0 { &b"running\0"[..] } else { &b"waiting\0"[..] });
+        assert_eq!(
+            state,
+            if id == 0 {
+                &b"running\0"[..]
+            } else {
+                &b"waiting\0"[..]
+            }
+        );
     }
     assert_eq!(property("/arm-io/aic", "compatible"), b"aic,1\0");
     assert_eq!(resolve(&back, "/arm-io/aic"), (map::AIC, aic::SIZE));
@@ -324,10 +332,16 @@ fn the_cpu_start_block_starts_a_cpu_at_the_reset_address_in_its_implementation_r
     assert!(virt.powered(0) && !virt.powered(5));
     let entry = map::IMAGE + 0x8000;
     bus.write(cpu_impl(5), &entry.to_le_bytes());
-    bus.write(map::PMGR + pmgr::CPU_START + pmgr::START_SYSTEM, &(1u32 << 5).to_le_bytes());
+    bus.write(
+        map::PMGR + pmgr::CPU_START + pmgr::START_SYSTEM,
+        &(1u32 << 5).to_le_bytes(),
+    );
     virt.poll(shared).unwrap();
     assert!(!virt.powered(5), "the system word starts nothing");
-    bus.write(map::PMGR + pmgr::CPU_START + pmgr::START_CLUSTER + 4, &(1u32 << 1).to_le_bytes());
+    bus.write(
+        map::PMGR + pmgr::CPU_START + pmgr::START_CLUSTER + 4,
+        &(1u32 << 1).to_le_bytes(),
+    );
     virt.poll(shared).unwrap();
     assert!(virt.powered(5));
     let crate::vcpu::VcpuState::Aarch64(state) = assembled.vcpus[5].lock().state().unwrap() else {
@@ -336,11 +350,19 @@ fn the_cpu_start_block_starts_a_cpu_at_the_reset_address_in_its_implementation_r
     assert_eq!(state.pc(), entry);
     use vmlab_hv_tcg_aarch64::sysreg::{index, reg};
     assert_eq!(state.system.regs[reg::MPIDR_EL1] & 0xff_ffff, 0x10101);
-    assert_eq!(state.system.regs[index("MIDR_EL1")] >> 4 & 0xfff, 0x23, "a Firestorm");
+    assert_eq!(
+        state.system.regs[index("MIDR_EL1")] >> 4 & 0xfff,
+        0x23,
+        "a Firestorm"
+    );
     let crate::vcpu::VcpuState::Aarch64(boot) = assembled.vcpus[0].lock().state().unwrap() else {
         panic!("no aarch64 CPU");
     };
-    assert_eq!(boot.system.regs[index("MIDR_EL1")] >> 4 & 0xfff, 0x22, "an Icestorm");
+    assert_eq!(
+        boot.system.regs[index("MIDR_EL1")] >> 4 & 0xfff,
+        0x22,
+        "an Icestorm"
+    );
     // A reset leaves only the first CPU on, and its reset address locked.
     assembled.reset().unwrap();
     assert!(virt.powered(0) && !virt.powered(5));
@@ -363,8 +385,14 @@ fn the_watchdog_runs_at_power_on_and_the_uart_reaches_the_aic() {
     // the AIC on IRQ 605.
     let irq = map::UART0_IRQ as u64;
     bus.write(map::AIC + aic::TARGET_CPU + irq * 4, &1u32.to_le_bytes());
-    bus.write(map::AIC + aic::MASK_CLR + irq / 32 * 4, &(1u32 << (irq % 32)).to_le_bytes());
-    bus.write(map::UART0 + uart::UCON, &uart::UCON_TXTHRESH_ENA.to_le_bytes());
+    bus.write(
+        map::AIC + aic::MASK_CLR + irq / 32 * 4,
+        &(1u32 << (irq % 32)).to_le_bytes(),
+    );
+    bus.write(
+        map::UART0 + uart::UCON,
+        &uart::UCON_TXTHRESH_ENA.to_le_bytes(),
+    );
     bus.write(map::UART0 + uart::UTXH, &u32::from(b'z').to_le_bytes());
     bus.read(map::AIC + aic::EVENT, &mut word);
     assert_eq!(u32::from_le_bytes(word), aic::EVENT_IRQ | 605);

@@ -60,7 +60,10 @@ impl Fixture {
 fn the_cores_have_the_part_numbers_and_affinities_of_an_m1() {
     let midrs: Vec<u64> = (0..8).map(|id| midr(id) >> 4 & 0xfff).collect();
     assert_eq!(midrs, [0x22, 0x22, 0x22, 0x22, 0x23, 0x23, 0x23, 0x23]);
-    assert!((0..8).all(|id| midr(id) >> 24 == 0x61), "Apple's implementer");
+    assert!(
+        (0..8).all(|id| midr(id) >> 24 == 0x61),
+        "Apple's implementer"
+    );
     let affinities: Vec<u64> = (0..8).map(affinity).collect();
     assert_eq!(
         affinities,

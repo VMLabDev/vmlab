@@ -14,7 +14,11 @@ fn a_power_state_reaches_its_target_at_once_and_starts_active() {
     pmgr.write_register(0x1c0, PS_WAS_GATED | 0x0);
     assert_eq!(pmgr.read_register(0x1c0), 0, "power gated, flags read 0");
     pmgr.write_register(0x1c0, 1 << 31 | PS_ACTIVE);
-    assert_eq!(pmgr.read_register(0x1c0), 1 << 31 | 0xff, "the reset bit is kept");
+    assert_eq!(
+        pmgr.read_register(0x1c0),
+        1 << 31 | 0xff,
+        "the reset bit is kept"
+    );
     let mut mini = PowerManager::mini();
     assert_eq!(mini.read_register(0x58), 0xff);
     assert_eq!(mini.size(), MINI_STATES);
