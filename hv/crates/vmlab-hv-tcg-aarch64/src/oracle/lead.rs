@@ -356,8 +356,15 @@ mod tests {
         for lead in Lead::ALL {
             assert_eq!(Lead::named(lead.name()), Some(lead));
             assert!(lead.probe().len() > 150, "{}", lead.name());
-            assert_eq!(lead.model().features, Features::SET_3D);
+            assert!(lead.model().features.contains(Features::SET_3D));
         }
+        assert_eq!(Lead::CortexA53.model().features, Features::SET_3D);
+        // Card Y3: the sets of the model that `neoverse-n1` has (M2d).
+        assert_eq!(
+            Lead::NeoverseN1.model().features,
+            Features(Features::SET_3D.0 | Features::SET_LOR.0 | Features::SET_RCPC.0)
+        );
+        assert!(Lead::Max.model().features.contains(Features::SET_SB));
         assert_eq!(Lead::named("cortex-a72"), None);
         assert_eq!(Lead::Max.model().name, "vmlab-v8.5");
     }
@@ -393,16 +400,22 @@ mod tests {
     fn the_mask_of_t4_comes_from_the_rows_of_the_model() {
         let row = |name: &str| sysreg::index(name);
         assert_eq!(Lead::CortexA53.write_mask(row("SCTLR_EL1")), None);
-        for lead in [Lead::NeoverseN1, Lead::Max] {
+        // Both models have SSBS (card Y3): DSSBS in SCTLR_EL1, SSBS in
+        // SPSR_EL1. Only `vmlab-v8.5` has DIT.
+        for (lead, spsr) in [
+            (Lead::NeoverseN1, 0xf030_13df),
+            (Lead::Max, 0xf130_13df),
+        ] {
             // SPAN, EIS and EOS keep the value of our reset: one.
             let (mask, fixed) = lead.write_mask(row("SCTLR_EL1")).unwrap();
-            assert_eq!(mask, 0x070d_d3bf);
+            assert_eq!(mask, 0x070d_d3bf | sysreg::sctlr::DSSBS);
             assert_eq!(
                 fixed & (1 << 23 | 1 << 22 | 1 << 11),
                 1 << 23 | 1 << 22 | 1 << 11
             );
             assert_eq!(lead.write_mask(row("FPCR")), Some((sysreg::FPCR_MASK, 0)));
-            assert_eq!(lead.write_mask(row("SPSR_EL1")), Some((0xf030_03df, 0)));
+            assert_eq!(lead.write_mask(row("SPSR_EL1")), Some((spsr, 0)));
+            assert_eq!(lead.pstate_mask(), PSTATE_V8_0 | (spsr as u32 & 0x0100_1000));
             // A register that the model stores whole is not masked.
             assert_eq!(lead.write_mask(row("TPIDR_EL1")), None);
             assert_eq!(lead.compare_mask(Some(row("TPIDR_EL1"))), u64::MAX);
@@ -490,7 +503,7 @@ mod tests {
     /// a reason, and the counts are pinned, so that a change shows.
     #[test]
     fn every_register_that_answers_otherwise_has_its_reason() {
-        for (lead, expected) in [(Lead::NeoverseN1, [28, 22, 0]), (Lead::Max, [28, 163, 68])] {
+        for (lead, expected) in [(Lead::NeoverseN1, [28, 16, 0]), (Lead::Max, [28, 156, 68])] {
             let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
             for (encoding, name) in lead.excluded() {
                 let why = lead

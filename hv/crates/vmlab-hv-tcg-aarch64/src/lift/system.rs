@@ -153,9 +153,34 @@ pub fn mrs(b: &mut Builder, _record: Record, f: &MRSI) -> Lifted {
     }
 }
 
-/// `MSR` of a register.
+/// `MSR` of a register. The PSTATE forms `MSR SSBS, #imm` and `MSR DIT,
+/// #imm` arrive here too: LLVM's PSTATE table gives them features that are
+/// no set of the decoder, so its `MSRpstateImm4` refuses them and the word
+/// falls through to this record (op0 0, CRn 4, Rt 31, the immediate in
+/// CRm). The loop refuses them on a model without the field.
 pub fn msr(b: &mut Builder, _record: Record, f: &MSRI) -> Lifted {
     let fp = b.context().fp;
+    let (op0, op1, crn, crm, op2) = (
+        f.systemreg >> 14,
+        (f.systemreg >> 11) & 7,
+        (f.systemreg >> 7) & 15,
+        (f.systemreg >> 3) & 15,
+        f.systemreg & 7,
+    );
+    if op0 == 0 && crn == 4 && f.rt == 31 && op1 == 3 && matches!(op2, 1 | 2) {
+        let field = if op2 == 1 {
+            PstateField::Ssbs
+        } else {
+            PstateField::Dit
+        };
+        return trap(
+            b,
+            Trap::MsrPstate {
+                field,
+                immediate: crm as u8,
+            },
+        );
+    }
     match f.systemreg {
         NZCV => {
             let value = b.x(f.rt, 64);

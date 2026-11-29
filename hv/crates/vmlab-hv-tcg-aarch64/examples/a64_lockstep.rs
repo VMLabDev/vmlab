@@ -70,21 +70,23 @@ use std::path::PathBuf;
 use std::time::Instant;
 use vmlab_hv_tcg::FlatMemory;
 use vmlab_hv_tcg_aarch64::lift::{
-    BRANCH_FORMATS, CRYPTO_FORMATS, FP_FORMATS, IMMEDIATE_FORMATS, LIFTED_FORMATS,
-    LOAD_STORE_FORMATS, REGISTER_FORMATS, SIMD_FORMATS,
+    BRANCH_FORMATS, CRYPTO_FORMATS, FLAG_FORMATS, FP_FORMATS, IMMEDIATE_FORMATS, LIFTED_FORMATS,
+    LOAD_STORE_FORMATS, REGISTER_FORMATS, SIMD_FORMATS, V8X_LOAD_FORMATS,
 };
 use vmlab_hv_tcg_aarch64::oracle::corpus::Entry;
 use vmlab_hv_tcg_aarch64::oracle::follow::{End, Follower, Outcome, Round, Verified};
 use vmlab_hv_tcg_aarch64::oracle::lead::Lead;
 use vmlab_hv_tcg_aarch64::oracle::leader::{Leader, Options, RAM_BASE};
-use vmlab_hv_tcg_aarch64::oracle::stream::{Generator, Rng, executed_encodings, records_of};
+use vmlab_hv_tcg_aarch64::oracle::stream::{
+    Generator, Rng, executed_encodings, records_for, records_of,
+};
 use vmlab_hv_tcg_aarch64::oracle::system::{
     STREAM_FORMATS, TABLE_BYTES, agreed, directed, vector_table,
 };
 use vmlab_hv_tcg_aarch64::oracle::translate::{self, Layout, Profile};
 use vmlab_hv_tcg_aarch64::oracle::{CPSR_EL1H, Compared, Core, Vectors, asm, compared};
 use vmlab_hv_tcg_aarch64::sysreg;
-use vmlab_hv_tcg_aarch64::{Cpu, FormatClass, Record, State, decode};
+use vmlab_hv_tcg_aarch64::{Cpu, Features, FormatClass, Record, State, decode};
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -142,6 +144,23 @@ fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
         "simd" => SIMD_FORMATS.to_vec(),
         "crypto" => CRYPTO_FORMATS.to_vec(),
         "c7" => [SIMD_FORMATS.as_slice(), CRYPTO_FORMATS.as_slice()].concat(),
+        // Card Y3 of phase-aarch64-v8x: the ordered loads and stores of LOR,
+        // LRCPC and LRCPC2 with the classes of LDAR, STLR and LDUR that they
+        // share, run as the group loadstore; the flag manipulation and SB
+        // with the conditional branch and select that read the flags.
+        "ordered" => {
+            use FormatClass::*;
+            [
+                [LoadAcquire, StoreRelease, BaseLoadStoreUnscale].as_slice(),
+                V8X_LOAD_FORMATS.as_slice(),
+            ]
+            .concat()
+        }
+        "flags" => [
+            FLAG_FORMATS.as_slice(),
+            [FormatClass::BranchCond, FormatClass::BaseCondSelect].as_slice(),
+        ]
+        .concat(),
         // One format class of AdvSIMD or crypto by its name, for a longer
         // run of a class with many records.
         other
@@ -159,7 +178,7 @@ fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
         }
         other => {
             return Err(format!(
-                "the group {other} is not known: dp-immediate, branch, c1, dp-register, c2, fp, all, loadstore, system, c6, mmu, c8, walk, simd, crypto, c7, or one format class of c7 by its name"
+                "the group {other} is not known: dp-immediate, branch, c1, dp-register, c2, fp, all, loadstore, ordered, flags, system, c6, mmu, c8, walk, simd, crypto, c7, or one format class of c7 by its name"
             )
             .into());
         }
@@ -187,6 +206,9 @@ struct Counts {
     compared: Vec<Compared>,
     /// Corpus entries kept per record.
     keep: usize,
+    /// The sets of the CPU that the streams are for: the records of a
+    /// class that a round can verify (card Y3).
+    features: Option<Features>,
     /// A corpus entry holds the vector registers that its instruction can
     /// name or that it changed, and zero for the others. Without this it
     /// holds all of them.
@@ -377,7 +399,7 @@ impl Counts {
     }
 
     fn of_format(&self, format: FormatClass) -> u64 {
-        records_of(format)
+        records_for(format, self.features.unwrap_or(Features::SET_3D))
             .iter()
             .map(|record| self.verified.get(record).copied().unwrap_or(0))
             .sum()
@@ -552,7 +574,19 @@ fn main() -> Result<(), Failure> {
     }
     let plugin = plugin.ok_or("give --plugin <a64lock.so>")?;
     let directory = directory.ok_or("give --dir <scratch directory>")?;
-    let formats = group(&group_name)?;
+    // A class without a record of the leader's model is no part of the
+    // group for it (card Y3).
+    let formats: Vec<FormatClass> = group(&group_name)?
+        .into_iter()
+        .filter(|format| !records_for(*format, lead.model().features).is_empty())
+        .collect();
+    if formats.is_empty() {
+        return Err(format!(
+            "the group {group_name} has no record of {}",
+            lead.model().name
+        )
+        .into());
+    }
     let started = Instant::now();
     // A group of FP instructions compares the vector and FP registers.
     // A group of AdvSIMD or crypto instructions does too, from vector
@@ -572,7 +606,7 @@ fn main() -> Result<(), Failure> {
 
     // The group of the loads and stores compares them too, and its rounds
     // work on memory.
-    let memory_group = group_name == "loadstore";
+    let memory_group = matches!(group_name.as_str(), "loadstore" | "ordered");
     // A group with the MMU on runs as a group of system instructions, with
     // its own streams. The walk test runs against another CPU of QEMU.
     let walk = group_name == "walk";
@@ -668,6 +702,7 @@ fn main() -> Result<(), Failure> {
         follower,
         counts: Counts {
             keep: samples,
+            features: Some(lead.model().features),
             few_vectors: memory_group || lanes,
             sampled: if system && !translated {
                 formats.clone()
@@ -682,6 +717,7 @@ fn main() -> Result<(), Failure> {
     };
     let mut generator = Generator::new(seed);
     generator.lead = lead;
+    generator.features = lead.model().features;
     println!("leader: {} as {}", lead.name(), run.follower.model.name);
     if lead.masked() {
         print_mask(lead);
@@ -1074,7 +1110,7 @@ fn print_formats(counts: &Counts, formats: &[FormatClass]) {
             format.name(),
             counts.of_format(*format)
         );
-        for record in records_of(*format) {
+        for record in records_for(*format, counts.features.unwrap_or(Features::SET_3D)) {
             println!(
                 "    {:<26} {:>9}, {:>9} distinct encodings",
                 record.name(),
@@ -1112,7 +1148,7 @@ fn finish(
     );
     let missing: Vec<&str> = formats
         .iter()
-        .flat_map(|format| records_of(*format))
+        .flat_map(|format| records_for(*format, counts.features.unwrap_or(Features::SET_3D)))
         .filter(|record| !counts.verified.contains_key(record))
         .map(Record::name)
         .collect();
