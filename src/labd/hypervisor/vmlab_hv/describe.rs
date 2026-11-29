@@ -1178,9 +1178,8 @@ fn raspi(
                      socket only, not a TAP"
                 );
             };
-            if nic.mtu.is_some_and(|mtu| mtu != 1500) {
-                bail!("vm \"{name}\": the NIC of a board = \"{b}\" machine has an MTU of 1500");
-            }
+            // The board's NIC is a 1500-byte Ethernet, as an emulated pc
+            // NIC is: a NAT segment's jumbo MTU is not described for it.
             vec![Nic {
                 model: board.nic_model(),
                 rom: None,
@@ -1709,6 +1708,11 @@ mod tests {
         };
         assert_eq!((nic.model, nic.pci), (NicModel::Genet, None));
         assert!(matches!(nic.attachment, NicAttachment::Stream { .. }));
+        // A NAT segment's jumbo MTU is not described for the board's NIC.
+        let mut jumbo = vm_paths();
+        jumbo.nics[0].mtu = Some(9000);
+        let j = vm("l", &r, &jumbo, QemuAccel::Tcg, &roms()).unwrap();
+        assert_eq!(j.nics[0].mtu, None);
         assert_eq!(
             d.display.as_ref().map(|d| d.device),
             Some(DisplayDevice::Bcm2835Fb)
