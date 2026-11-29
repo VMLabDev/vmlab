@@ -414,6 +414,9 @@ mod tests {
 
     const SIZE: u64 = 256 << 20;
 
+    /// A change that spoils one field of a published slot.
+    type Spoil = Box<dyn Fn(&Region)>;
+
     /// A guest writer in the same process: the helper's side of L4.
     struct Writer {
         region: Arc<Region>,
@@ -628,7 +631,7 @@ mod tests {
         let mut a = Writer::new(&r, 0);
         let base = WindowDisplay::TABLE_OFFSET;
         let good = [(0, 1 << 20), (1 << 20, 1 << 20)];
-        let cases: Vec<(Refusal, Box<dyn Fn(&Region)>)> = vec![
+        let cases: Vec<(Refusal, Spoil)> = vec![
             (
                 Refusal::Window,
                 Box::new(|r| r.store_u64(base + slot::WINDOW, 0)),
