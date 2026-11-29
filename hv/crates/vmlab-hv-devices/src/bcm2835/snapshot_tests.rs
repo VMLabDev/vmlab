@@ -194,3 +194,78 @@ fn the_mailbox_keeps_its_answers_and_its_channel() {
     assert_eq!(read(&mut into, 0x00), 0x1008);
     assert!(!fresh.0.load(Ordering::SeqCst));
 }
+
+/// RG7 for B1 (card RC13): the MPHI keeps its registers and its interrupt.
+#[test]
+fn the_mphi_keeps_its_registers_and_raises_its_interrupt_again() {
+    use super::mphi::Mphi;
+    let line = Arc::new(Level::default());
+    let mut from = Mphi::new(line.clone());
+    write(&mut from, 0x4c, 0x55);
+    write(&mut from, 0x2c, 1);
+    assert!(line.0.load(Ordering::SeqCst));
+    let fresh = Arc::new(Level::default());
+    let mut into = Mphi::new(fresh.clone());
+    round_trip(&from, &mut into);
+    assert!(fresh.0.load(Ordering::SeqCst));
+    assert_eq!(read(&mut into, 0x4c), 0x55 | 1 << 17);
+}
+
+/// RG7 for B1 (card RC13): the legacy controller keeps its enables, its
+/// FIQ source and the levels of its inputs, and drives its IRQ again.
+#[test]
+fn the_legacy_controller_keeps_its_enables_and_drives_its_irq_again() {
+    use crate::bcm2836::armctrl::ArmController;
+    use parking_lot::Mutex;
+    let (irq, fiq) = (Arc::new(Level::default()), Arc::new(Level::default()));
+    let from = Arc::new(Mutex::new(ArmController::new(irq.clone(), fiq.clone())));
+    // GPU interrupt 9 (the DWC2's) enabled and high; FIQ from GPU 57.
+    write(&mut *from.lock(), 0x10, 1 << 9);
+    write(&mut *from.lock(), 0x0c, 0x80 | 57);
+    ArmController::gpu_line(&from, 9).set_level(true);
+    assert!(irq.0.load(Ordering::SeqCst));
+    let (irq2, fiq2) = (Arc::new(Level::default()), Arc::new(Level::default()));
+    let mut into = ArmController::new(irq2.clone(), fiq2.clone());
+    round_trip(&*from.lock(), &mut into);
+    assert!(irq2.0.load(Ordering::SeqCst));
+    assert!(!fiq2.0.load(Ordering::SeqCst));
+    assert_eq!(read(&mut into, 0x04), 1 << 9);
+    assert_eq!(read(&mut into, 0x0c), 0x80 | 57);
+}
+
+/// RG7 for B1 (card RC13): the ARM-local controller keeps its routes, the
+/// mailboxes that carry the IPIs and its local timer, and drives each
+/// core's lines again.
+#[test]
+fn the_local_controller_keeps_its_mailboxes_and_timer_and_drives_the_cores() {
+    use crate::bcm2836::local::{CoreLines, LocalController};
+    let clock = Arc::new(TestClock::default());
+    let lines = |levels: &[Arc<Level>]| -> Vec<CoreLines> {
+        (0..4)
+            .map(|n| CoreLines {
+                irq: levels[2 * n].clone(),
+                fiq: levels[2 * n + 1].clone(),
+            })
+            .collect()
+    };
+    let levels: Vec<Arc<Level>> = (0..8).map(|_| Default::default()).collect();
+    let mut from = LocalController::new(clock.clone(), lines(&levels));
+    // Mailbox 0 of core 1 raises its IRQ (an IPI); the local timer runs.
+    write(&mut from, 0x54, 0x1);
+    write(&mut from, 0x90, 0x2);
+    write(&mut from, 0x34, 1 << 28 | 1 << 29 | 1000);
+    clock.0.store(30_000, Ordering::SeqCst);
+    assert!(levels[2].0.load(Ordering::SeqCst));
+    let fresh: Vec<Arc<Level>> = (0..8).map(|_| Default::default()).collect();
+    let mut into = LocalController::new(clock.clone(), lines(&fresh));
+    round_trip(&from, &mut into);
+    assert!(fresh[2].0.load(Ordering::SeqCst), "core 1's IRQ");
+    assert!(!fresh[0].0.load(Ordering::SeqCst), "core 0's IRQ");
+    assert_eq!(read(&mut into, 0xd0), 0x2);
+    assert_eq!(read(&mut into, 0x34) & 0x3fff_ffff, 1 << 28 | 1 << 29 | 1000);
+    // The timer goes on from its start: 1000 counts at 38.4 MHz have run
+    // out, so the flag is up and routed to core 0.
+    into.tick();
+    assert_ne!(read(&mut into, 0x34) & 1 << 31, 0);
+    assert!(fresh[0].0.load(Ordering::SeqCst));
+}

@@ -439,7 +439,6 @@ pub fn cpu_model(board: RaspiBoard) -> &'static CpuModel {
 /// The peripherals of a board that are not a part of `virt`, and what the
 /// machine does with them each millisecond and at a reset.
 pub struct Peripherals {
-    board: RaspiBoard,
     systimer: Arc<Mutex<SystemTimer>>,
     mailbox: Arc<Mutex<Mailbox>>,
     dma: Arc<Mutex<Dma>>,
@@ -1633,7 +1632,6 @@ pub fn assemble(
         audio_ns: Mutex::new(None),
         model: options.model.unwrap_or_else(|| cpu_model(board)),
         raspi: Some(Peripherals {
-            board,
             systimer,
             mailbox,
             dma,
