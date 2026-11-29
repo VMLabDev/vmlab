@@ -4,11 +4,16 @@
 //! image's boot partition, its `config.txt` (Ubuntu's `os_prefix`, Raspberry
 //! Pi OS's `auto_initramfs`), loads the kernel, the initial RAM disk and the
 //! edited tree, and the kernel runs its `/init` with the console on the
-//! PL011 and the mini UART registered for the agent.
+//! PL011 and the mini UART registered for the agent, mounts its root from
+//! the EMMC2 (card RC2) and reaches the login on the serial console.
 //!
-//! The machine has no SD host controller until card RC2, so a boot ends
-//! where the guest waits for its root file system; each test stops the
-//! machine there with `quit` on the control socket.
+//! Then the guest reboots itself: Alt+SysRq+B, typed on the VL805's USB
+//! keyboard (card RC5) over the display socket, makes the guest kernel
+//! restart the machine through the power manager's watchdog, as `reboot`
+//! does at its end. The reset runs the firmware stage again (RF9), and the
+//! second boot reaches the login again. Each test then stops the machine
+//! with `quit` on the control socket. The card is a qcow2 overlay on the
+//! image, so the image is never written.
 //!
 //! The images are not committed: `just raspi-s1-firmware` in `hv/` fetches
 //! them pinned by sha256 and runs this test with
@@ -41,20 +46,43 @@ fn input(name: &str) -> Option<PathBuf> {
         .filter(|path| path.is_file())
 }
 
-/// Boot `image` through the firmware stage until the serial log has
-/// `until`, stop the machine, and give the serial log and the log of
-/// vmlab-hv.
-fn boot(image: &Path, until: &str) -> (String, String) {
+/// The prompt of the serial console's getty.
+const LOGIN: &str = "login:";
+
+/// The first line of each boot of the kernel.
+const BOOTING: &str = "Booting Linux on physical CPU";
+
+/// What a run of the firmware stage logs in vmlab-hv's log, once a run.
+const STAGE_RUN: &str = "raspi firmware stage: device tree:";
+
+/// What one test saw: the serial log of the first boot, the whole serial
+/// log, and the log of vmlab-hv.
+struct Run {
+    first: String,
+    log: String,
+    hv: String,
+}
+
+/// Boot `image` through the firmware stage to the login, reboot it from
+/// inside with Alt+SysRq+B, wait for the login of the second boot, stop
+/// the machine, and give what the logs hold.
+fn boot(image: &Path) -> Run {
+    use vmlab_hv_display::{Capabilities, Client as Display, Message};
     let dir = tempfile::Builder::new()
         .prefix("hv-s1-raspi-firmware-")
         .tempdir()
         .unwrap();
+    let card = dir.path().join("sd.qcow2");
+    let size = std::fs::metadata(image).unwrap().len();
+    vmlab_disk::ops::create_qcow2(&card, size, Some(image), Some("raw"))
+        .expect("an overlay on the image");
     let serial_log = dir.path().join("serial.log");
     let desc = serde_json::json!({
         "name": "pi4b", "arch": "aarch64", "accel": "tcg", "machine": {"raspi": "pi4b"},
         "vcpus": 4, "memory_mib": 2048,
         "boot": {"kind": "board_firmware"},
-        "disks": [{"id": "sd", "path": image, "format": "raw", "read_only": true}],
+        "disks": [{"bus": "sd", "id": "sd0", "path": card, "format": "qcow2",
+                   "read_only": false}],
         "nics": [], "ports": [],
         "serial_log": serial_log,
     });
@@ -76,12 +104,28 @@ fn boot(image: &Path, until: &str) -> (String, String) {
             .spawn()
             .expect("spawn vmlab-hv"),
     );
+    let serial =
+        || String::from_utf8_lossy(&std::fs::read(&serial_log).unwrap_or_default()).into_owned();
     let diagnostics = || {
         format!(
             "== serial ==\n{}\n== vmlab-hv ==\n{}",
-            std::fs::read_to_string(&serial_log).unwrap_or_default(),
+            serial(),
             firmware_lines(&std::fs::read_to_string(&hv_log).unwrap_or_default())
         )
+    };
+    // Wait until the serial log, past `from`, has `line`; give where it
+    // ends.
+    let wait = |child: &mut Machine, from: usize, line: &str| -> usize {
+        loop {
+            let log = serial();
+            if let Some(at) = log.get(from..).and_then(|rest| rest.find(line)) {
+                return from + at + line.len();
+            }
+            if child.0.try_wait().unwrap().is_some() {
+                panic!("the machine ended before {line:?}\n{}", diagnostics());
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
     };
     let mut control = loop {
         if let Ok(client) = Client::connect(&control_path) {
@@ -95,21 +139,47 @@ fn boot(image: &Path, until: &str) -> (String, String) {
         }
         std::thread::sleep(Duration::from_millis(25));
     };
-    let log = loop {
-        let log = std::fs::read_to_string(&serial_log).unwrap_or_default();
-        if log.contains(until) {
-            break log;
-        }
-        if child.0.try_wait().unwrap().is_some() {
-            panic!("the machine ended before {until:?}\n{}", diagnostics());
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    };
+    let keys = Display::connect(
+        dir.path().join("display.sock"),
+        Capabilities(Capabilities::INPUT),
+    )
+    .expect("the display socket");
+    let login = wait(&mut child, 0, LOGIN);
     eprintln!(
-        "{} reached {until:?} in {:.1} s",
+        "{} reached the login in {:.1} s",
         image.display(),
         started.elapsed().as_secs_f64()
     );
+    let first = serial().get(..login).map(str::to_string).unwrap_or_else(serial);
+    // Alt+SysRq+B on the USB keyboard: SysRq is Alt with Print Screen.
+    let typed = Instant::now();
+    for (qcode, down) in [
+        ("alt", true),
+        ("print", true),
+        ("b", true),
+        ("b", false),
+        ("print", false),
+        ("alt", false),
+    ] {
+        keys.send(&Message::Key {
+            qcode: qcode.into(),
+            down,
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let again = wait(&mut child, login, BOOTING);
+    eprintln!(
+        "the reboot started inside the guest reached the kernel again {:.1} s after the keys",
+        typed.elapsed().as_secs_f64()
+    );
+    wait(&mut child, again, LOGIN);
+    eprintln!(
+        "the second boot reached the login {:.1} s after the keys",
+        typed.elapsed().as_secs_f64()
+    );
+    drop(keys);
+    let log = serial();
     let outcome = control.call(Ctrl::Quit).expect("quit");
     assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
     let status = loop {
@@ -125,7 +195,28 @@ fn boot(image: &Path, until: &str) -> (String, String) {
     );
     let hv = std::fs::read_to_string(&hv_log).unwrap_or_default();
     eprintln!("{log}\n{}", firmware_lines(&hv));
-    (log, hv)
+    Run { first, log, hv }
+}
+
+/// What the reboot shows: the guest asked for it, the firmware stage ran
+/// once at power-on and once at the reset, and the second boot went the
+/// same way to the login.
+fn assert_rebooted(run: &Run) {
+    let reboot = "sysrq: Emergency Boot";
+    assert!(
+        run.log.contains(reboot),
+        "the log lacks {reboot:?}\n{}",
+        run.log
+    );
+    assert_eq!(
+        run.hv.matches(STAGE_RUN).count(),
+        2,
+        "the firmware stage runs at power-on and at the reset\n{}",
+        firmware_lines(&run.hv)
+    );
+    let second = &run.log[run.log.find(reboot).unwrap()..];
+    assert_common(second);
+    assert!(second.contains(LOGIN), "{second}");
 }
 
 /// The lines of the firmware stage in the log of vmlab-hv.
@@ -176,9 +267,10 @@ fn raspberry_pi_os_lite_boots_from_its_sd_card_through_the_firmware_stage() {
         eprintln!("skipping: set VMLAB_HV_TEST_RASPIOS_IMAGE (just raspi-s1-firmware)");
         return;
     };
-    let (log, hv) = boot(&image, "Run /init as init process");
-    assert_common(&log);
-    assert!(command_line(&log).contains("root=PARTUUID=27b94958-02"));
+    let run = boot(&image);
+    let (log, hv) = (&run.first, &run.hv);
+    assert_common(log);
+    assert!(command_line(log).contains("root=PARTUUID=27b94958-02"));
     for line in [
         "raspi firmware stage: kernel: kernel8.img",
         "raspi firmware stage: initramfs: initramfs8",
@@ -187,6 +279,7 @@ fn raspberry_pi_os_lite_boots_from_its_sd_card_through_the_firmware_stage() {
     ] {
         assert!(hv.contains(line), "the log of vmlab-hv lacks {line:?}");
     }
+    assert_rebooted(&run);
 }
 
 #[test]
@@ -199,9 +292,11 @@ fn ubuntu_server_boots_from_its_os_prefix_through_the_firmware_stage() {
         eprintln!("skipping: set VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE (just raspi-s1-firmware)");
         return;
     };
-    let (log, hv) = boot(&image, "Running in initrd.");
-    assert_common(&log);
-    let cmdline = command_line(&log);
+    let run = boot(&image);
+    let (log, hv) = (&run.first, &run.hv);
+    assert_common(log);
+    assert!(log.contains("Running in initrd."), "{log}");
+    let cmdline = command_line(log);
     assert!(cmdline.contains("root=LABEL=writable"), "{cmdline}");
     assert!(cmdline.contains("panic=10"), "{cmdline}");
     for line in [
@@ -213,4 +308,5 @@ fn ubuntu_server_boots_from_its_os_prefix_through_the_firmware_stage() {
     ] {
         assert!(hv.contains(line), "the log of vmlab-hv lacks {line:?}");
     }
+    assert_rebooted(&run);
 }
