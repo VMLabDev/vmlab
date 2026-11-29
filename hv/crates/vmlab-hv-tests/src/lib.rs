@@ -13,6 +13,7 @@ pub mod ctl;
 pub mod host_key;
 pub mod process;
 pub mod switch;
+pub mod tcp_peer;
 
 use process::ManagedChild;
 use std::path::{Path, PathBuf};
