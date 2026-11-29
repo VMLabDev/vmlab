@@ -1,0 +1,286 @@
+//! Unit tests of the BCM2711 PCIe host (raspi RC5), driven in the order
+//! that RS5's drivers drive it: the bridge out of reset, PERST# released,
+//! the link up, the root port's bus numbers, the function behind it
+//! through the index and the data window, the outbound window, and the
+//! MSI controller.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use parking_lot::Mutex;
+use vm_memory::GuestAddress;
+use vmlab_hv_devices::usb::{PciIdentity, XhciController};
+use vmlab_hv_devices::{BusDevice, GuestMemory, IrqLine, MsiMessage, MsiSink, PciDevice};
+
+use super::*;
+
+#[derive(Default)]
+struct Level(AtomicBool);
+
+impl IrqLine for Level {
+    fn set_level(&self, high: bool) {
+        self.0.store(high, Ordering::SeqCst);
+    }
+}
+
+impl Level {
+    fn high(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+const VL805: PciIdentity = PciIdentity {
+    id: 0x3483_1106,
+    revision: 1,
+    subsystem: 0x3483_1106,
+    endpoint: true,
+};
+
+struct Host {
+    pcie: Bcm2711Pcie,
+    window: Window,
+    msi: Arc<Msi>,
+    line: Arc<Level>,
+    xhci: Arc<Mutex<XhciController>>,
+}
+
+/// The CPU address of the window in the tree of the Pi 4B, and the PCI
+/// address it maps to.
+const CPU: u64 = 0x6_0000_0000;
+const PCI: u64 = 0xc000_0000;
+
+fn host() -> Host {
+    let line = Arc::new(Level::default());
+    let msi = Arc::new(Msi::new(line.clone()));
+    let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10_0000)]).unwrap();
+    let mut xhci = XhciController::new("vl805", mem, msi.clone(), None);
+    xhci.present_as(VL805);
+    let xhci = Arc::new(Mutex::new(xhci));
+    let root = Arc::new(Mutex::new(PciRoot::virt(0)));
+    root.lock().add_device_at(0, 0, xhci.clone()).unwrap();
+    let outbound = Arc::new(Mutex::new(Outbound::default()));
+    Host {
+        pcie: Bcm2711Pcie::new(root.clone(), msi.clone(), outbound.clone()),
+        window: Window::new(root, outbound, CPU),
+        msi,
+        line,
+        xhci,
+    }
+}
+
+impl Host {
+    fn read(&mut self, offset: usize) -> u32 {
+        let mut data = [0u8; 4];
+        self.pcie.read(offset as u64, &mut data);
+        u32::from_le_bytes(data)
+    }
+
+    fn read16(&mut self, offset: usize) -> u16 {
+        let mut data = [0u8; 2];
+        self.pcie.read(offset as u64, &mut data);
+        u16::from_le_bytes(data)
+    }
+
+    fn write(&mut self, offset: usize, value: u32) {
+        self.pcie.write(offset as u64, &value.to_le_bytes());
+    }
+
+    /// The bridge out of reset and PERST# released, as the driver does.
+    fn link(&mut self) {
+        let init = self.read(reg::SW_INIT);
+        self.write(reg::SW_INIT, init & !0x2);
+        let init = self.read(reg::SW_INIT);
+        self.write(reg::SW_INIT, init & !0x1);
+    }
+
+    /// Config dword `register` of bus 1, device `slot`.
+    fn config(&mut self, bus: u32, slot: u32, register: usize) -> u32 {
+        self.write(reg::EXT_CFG_INDEX, (bus << 20) | (slot << 15));
+        self.read(reg::EXT_CFG_DATA + register * 4)
+    }
+
+    fn config_write(&mut self, register: usize, value: u32) {
+        self.write(reg::EXT_CFG_INDEX, 1 << 20);
+        self.write(reg::EXT_CFG_DATA + register * 4, value);
+    }
+
+    /// The outbound window as the driver writes it: PCI address, then the
+    /// CPU base and limit in MiB.
+    fn outbound(&mut self, cpu: u64, pci: u64, size: u64) {
+        self.write(reg::WIN0_LO, pci as u32);
+        self.write(reg::WIN0_HI, (pci >> 32) as u32);
+        let base_mb = cpu >> 20;
+        let limit_mb = (cpu + size - 1) >> 20;
+        self.write(
+            reg::WIN0_BASE_LIMIT,
+            (((base_mb & 0xfff) as u32) << 4) | (((limit_mb & 0xfff) as u32) << 20),
+        );
+        self.write(reg::WIN0_BASE_HI, (base_mb >> 12) as u32);
+        self.write(reg::WIN0_LIMIT_HI, (limit_mb >> 12) as u32);
+    }
+}
+
+#[test]
+fn the_root_port_is_a_broadcom_bridge_with_its_capabilities() {
+    let mut host = host();
+    assert_eq!(host.read(0), ROOT_PORT_ID);
+    assert_eq!(host.read(0x0c) >> 16 & 0x7f, 1, "a type 1 header");
+    assert_eq!(host.read(reg::HW_REV), HW_REVISION);
+    // The driver writes the class code of a PCI bridge through ID_VAL3.
+    host.write(reg::ID_VAL3, 0x06_0400);
+    assert_eq!(host.read(0x08) >> 8, 0x06_0400);
+    // No BAR, no I/O and no prefetchable window: a write is not kept.
+    for offset in [0x10, 0x14, 0x1c, 0x24] {
+        host.write(offset, 0xffff_ffff);
+        assert_eq!(host.read(offset), 0, "{offset:#x}");
+    }
+    // The capability list: power management, then PCI Express, a root
+    // port.
+    assert_ne!(host.read(0x04) & 0x0010_0000, 0);
+    let pm = host.read(0x34) as usize & 0xfc;
+    assert_eq!(host.read(pm) & 0xff, 1);
+    let pcie = (host.read(pm) >> 8) as usize & 0xfc;
+    assert_eq!(pcie, reg::PCIE_CAP);
+    assert_eq!(host.read(pcie) & 0xff, 0x10);
+    assert_eq!(host.read(pcie) >> 16 >> 4 & 0xf, 4, "a root port");
+    // Bus 1 behind bus 0 after a reset; the bus numbers and the memory
+    // window are kept.
+    assert_eq!(host.read(0x18) & 0xff_ffff, 0x01_0100);
+    host.write(0x18, 0x0002_0200);
+    assert_eq!(host.read(0x18) & 0xff_ffff, 0x02_0200);
+    host.write(0x18, 0x0001_0100);
+    host.write(0x20, 0x6000_6000);
+    assert_eq!(host.read(0x20), 0x6000_6000);
+}
+
+#[test]
+fn the_link_comes_up_when_the_bridge_and_perst_are_released() {
+    let mut host = host();
+    let lnksta = reg::PCIE_CAP + 0x12;
+    // In reset: a root complex, the link down.
+    assert_eq!(host.read(reg::STATUS), 0x80);
+    assert_eq!(host.read16(lnksta), 0);
+    host.link();
+    assert_eq!(host.read(reg::STATUS) & 0xb0, 0xb0);
+    // 5.0 GT/s, x1, the data link layer active.
+    let status = host.read16(lnksta);
+    assert_eq!(status & 0xf, 2);
+    assert_eq!(status >> 4 & 0x3f, 1);
+    assert_ne!(status & 0x2000, 0);
+    // PERST# again: the link goes down.
+    host.write(reg::SW_INIT, 1);
+    assert_eq!(host.read(reg::STATUS) & 0x30, 0);
+}
+
+#[test]
+fn the_vl805_answers_behind_the_root_port_through_the_data_window() {
+    let mut host = host();
+    host.write(0x18, 0x0001_0100);
+    // The link is down: no answer.
+    assert_eq!(host.config(1, 0, 0), u32::MAX);
+    host.link();
+    assert_eq!(host.config(1, 0, 0), 0x3483_1106);
+    assert_eq!(host.config(1, 0, 2) >> 8, 0x0c_0330);
+    // Only device 0 of the secondary bus is there.
+    assert_eq!(host.config(1, 1, 0), u32::MAX);
+    assert_eq!(host.config(2, 0, 0), u32::MAX);
+    // A narrow read of the window.
+    host.write(reg::EXT_CFG_INDEX, 1 << 20);
+    assert_eq!(host.read16(reg::EXT_CFG_DATA + 2), 0x3483);
+}
+
+#[test]
+fn the_outbound_window_reaches_the_bar_of_the_xhci() {
+    let mut host = host();
+    host.write(0x18, 0x0001_0100);
+    host.link();
+    // Size BAR 0: a 64-bit memory BAR.
+    host.config_write(4, u32::MAX);
+    let size = !(host.config(1, 0, 4) & !0xf) + 1;
+    assert_eq!(host.config(1, 0, 4) & 0x6, 0x4);
+    host.config_write(4, PCI as u32);
+    host.config_write(5, 0);
+    host.config_write(1, 0x0006);
+    // Nothing is mapped before the window is set.
+    let mut data = [0u8; 4];
+    host.window.read(0, &mut data);
+    assert_eq!(u32::from_le_bytes(data), u32::MAX);
+    host.outbound(CPU, PCI, 1 << 30);
+    assert_eq!(
+        host.pcie.outbound_window(),
+        Outbound {
+            cpu_base: CPU,
+            cpu_limit: CPU + (1 << 30) - 1,
+            pci_base: PCI,
+        }
+    );
+    // CAPLENGTH and HCIVERSION, read through the window and directly.
+    host.window.read(0, &mut data);
+    let mut direct = [0u8; 4];
+    host.xhci.lock().bar_read(0, 0, &mut direct);
+    assert_eq!(data, direct);
+    assert_ne!(u32::from_le_bytes(data), u32::MAX);
+    // Past the BAR, inside the window: a master abort.
+    host.window.read(u64::from(size) + 0x1000, &mut data);
+    assert_eq!(u32::from_le_bytes(data), u32::MAX);
+}
+
+#[test]
+fn an_msi_raises_the_line_until_it_is_cleared() {
+    let mut host = host();
+    let target = 0xf_ffff_fffc_u64;
+    host.write(reg::MSI_BAR_LO, target as u32 | 1);
+    host.write(reg::MSI_BAR_HI, (target >> 32) as u32);
+    host.write(reg::MSI_DATA_CONFIG, 0xffe0_6540);
+    // Masked after a reset: raised, but the line stays low.
+    host.msi.signal(MsiMessage {
+        address: target,
+        data: 0x6543,
+    });
+    assert_eq!(host.read(reg::MSI_STATUS), 1 << 3);
+    assert!(!host.line.high());
+    host.write(reg::MSI_MASK_CLEAR, 1 << 3);
+    assert_eq!(host.read(reg::MSI_MASK_STATUS), !(1 << 3));
+    assert!(host.line.high());
+    host.write(reg::MSI_CLEAR, 1 << 3);
+    assert!(!host.line.high());
+    assert_eq!(host.msi.status(), 0);
+    // A write to another address, or with other data, is no MSI.
+    for (address, data) in [(target - 4, 0x6543), (target, 0x7543)] {
+        host.msi.signal(MsiMessage { address, data });
+        assert_eq!(host.msi.status(), 0);
+    }
+    // The end of an interrupt leaves a vector still raised raised.
+    host.msi.signal(MsiMessage {
+        address: target,
+        data: 0x6543,
+    });
+    host.write(reg::MSI_EOI, 1);
+    assert!(host.line.high());
+    // A reset of the machine masks and clears everything.
+    host.pcie.reset();
+    assert!(!host.line.high());
+    assert_eq!(host.read(reg::MSI_MASK_STATUS), u32::MAX);
+}
+
+#[test]
+fn the_serdes_enters_ssc_through_mdio() {
+    let mut host = host();
+    let packet = |register: u32, read: bool| (u32::from(read) << 20) | register;
+    // Select the SSC block.
+    host.write(reg::MDIO_ADDR, packet(0x1f, false));
+    let _ = host.read(reg::MDIO_ADDR);
+    host.write(reg::MDIO_WR_DATA, 0x8000_0000 | 0x1100);
+    assert_eq!(host.read(reg::MDIO_WR_DATA) & 0x8000_0000, 0, "write done");
+    // Read SSC_CNTL, set its override bits, write it back.
+    host.write(reg::MDIO_ADDR, packet(2, true));
+    let control = host.read(reg::MDIO_RD_DATA);
+    assert_ne!(control & 0x8000_0000, 0, "read done");
+    host.write(reg::MDIO_ADDR, packet(2, false));
+    host.write(reg::MDIO_WR_DATA, 0x8000_0000 | (control & 0xffff) | 0xc000);
+    host.write(reg::MDIO_ADDR, packet(2, true));
+    assert_eq!(host.read(reg::MDIO_RD_DATA) & 0xffff, 0xc000);
+    // SSC_STATUS: SSC on and the PLL locked.
+    host.write(reg::MDIO_ADDR, packet(1, true));
+    assert_eq!(host.read(reg::MDIO_RD_DATA) & 0x0c00, 0x0c00);
+}

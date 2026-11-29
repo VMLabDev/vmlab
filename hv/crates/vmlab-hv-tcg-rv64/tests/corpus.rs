@@ -118,3 +118,34 @@ fn the_fp_regression_corpus_of_the_sail_model_replays() {
         held.len()
     );
 }
+
+/// The corpus of the privileged group (card C4): streams that the generator
+/// makes again from their seeds, with the state and the writes of the Sail
+/// C model at their end. They hold every form of the group on their path.
+#[test]
+fn the_privileged_corpus_of_the_sail_model_replays() {
+    use vmlab_hv_tcg_rv64::oracle::corpus::{parse_seeds, replay_seed};
+    use vmlab_hv_tcg_rv64::oracle::privileged::{FORMS, stream};
+    let cases = parse_seeds(include_str!("../oracle/corpus-privileged.txt")).unwrap();
+    assert!(cases.len() >= 24, "{} cases", cases.len());
+    let failures: Vec<String> = cases
+        .iter()
+        .filter_map(|case| replay_seed(case).err())
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let mut forms = std::collections::BTreeMap::new();
+    let mut steps = 0;
+    for case in &cases {
+        let executed = vmlab_hv_tcg_rv64::oracle::executed(&stream(case.seed, case.items), 1 << 20)
+            .expect("the stream ends");
+        assert_eq!(executed.steps, case.steps, "stream {}", case.seed);
+        steps += executed.steps;
+        for (form, count) in executed.forms {
+            *forms.entry(form).or_insert(0u64) += count;
+        }
+    }
+    for form in FORMS {
+        assert!(forms.contains_key(*form), "the corpus runs no {form}");
+    }
+    eprintln!("{} privileged cases, {steps} instructions", cases.len());
+}

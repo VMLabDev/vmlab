@@ -1765,3 +1765,78 @@ fn a_streams_endpoint_is_refused() {
         assert_eq!(u32::from_le(state) & 7, 0, "the endpoint stays disabled");
     }
 }
+
+/// The VL805 of the Pi 4B (raspi RC5) is this controller with its own IDs,
+/// and a reset of the controller keeps them.
+#[test]
+fn a_controller_presented_as_another_keeps_that_identity_across_a_reset() {
+    use crate::Resettable;
+    let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
+    let mut hc = XhciController::new("vl805", mem, Arc::new(Interrupts::default()), None);
+    assert_eq!(hc.config_read(0), 0x000d_1b36);
+    hc.present_as(super::PciIdentity {
+        id: 0x3483_1106,
+        revision: 1,
+        subsystem: 0x3483_1106,
+        endpoint: true,
+    });
+    for _ in 0..2 {
+        assert_eq!(hc.config_read(0), 0x3483_1106);
+        assert_eq!(hc.config_read(2), 0x0c03_3001, "class 0c0330, revision 1");
+        assert_eq!(hc.config_read(11), 0x3483_1106);
+        assert_eq!(
+            hc.config_read(0xa0 / 4) >> 20 & 0xf,
+            0,
+            "a PCI Express Endpoint"
+        );
+        // A write to the IDs is ignored.
+        hc.config_write(0, 0, &0xffff_ffffu32.to_le_bytes());
+        hc.reset().unwrap();
+    }
+}
+
+/// A keyboard that the guest suspended with remote wakeup enabled wakes
+/// its port when a key comes: the port goes from U3 to Resume with a link
+/// state change, as Linux's autosuspend of a HID device needs (raspi
+/// RC5: Raspberry Pi OS suspends the keyboard of the VL805). Without
+/// remote wakeup enabled the port stays suspended.
+#[test]
+fn a_suspended_keyboard_with_remote_wakeup_resumes_its_port_on_a_key() {
+    use super::{KEYBOARD_PORT, Keyboard, SetupPacket, UsbDevice};
+    for enabled in [true, false] {
+        let mut driver = Driver::new();
+        let mut keyboard = Keyboard::new("kbd");
+        if enabled {
+            // SET_FEATURE(DEVICE_REMOTE_WAKEUP).
+            keyboard.control(
+                SetupPacket {
+                    request_type: 0,
+                    request: 3,
+                    value: 1,
+                    index: 0,
+                    length: 0,
+                },
+                &[],
+            );
+        }
+        // The port of the controller's default tablet.
+        let _ = driver.hc.detach(KEYBOARD_PORT);
+        driver.hc.attach(KEYBOARD_PORT, Box::new(keyboard)).unwrap();
+        driver.hc.config_write(1, 0, &6u16.to_le_bytes());
+        driver.write(0x40, 1);
+        let portsc = 0x440 + (u64::from(KEYBOARD_PORT) - 1) * 16;
+        // Clear the connect change, then suspend: U3 with LWS.
+        driver.write(portsc, 0x200 | (1 << 17));
+        driver.write(portsc, 0x200 | (1 << 16) | (3 << 5));
+        driver.write(portsc, 0x200 | (1 << 22));
+        assert_eq!(driver.read(portsc) >> 5 & 15, 3);
+        driver.hc.inject_key("a", true).unwrap();
+        let value = driver.read(portsc);
+        if enabled {
+            assert_eq!(value >> 5 & 15, 15, "resume: {value:#x}");
+            assert_ne!(value & (1 << 22), 0, "a link state change: {value:#x}");
+        } else {
+            assert_eq!(value >> 5 & 15, 3, "still suspended: {value:#x}");
+        }
+    }
+}

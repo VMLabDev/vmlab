@@ -12,6 +12,16 @@
 //! `VMLAB_HV_TEST_RASPI_DTB`. Without them it skips with a printed reason.
 //! It needs no KVM. It waits for the kernel with no time limit of its own:
 //! it ends when the log has the line, or when the machine ends.
+//!
+//! The framebuffer of card RC4 (RD7) has two tests at the same seam. One
+//! needs no inputs and runs in `just ci::check`: a small program of ours,
+//! in the place of the kernel, sets a mode through the mailbox, fills it,
+//! waits for a byte on the console, and sets a second mode; the native frame
+//! protocol shows the first mode's colour, then resizes to the second. The
+//! other boots the Raspberry Pi OS kernel with its console on the
+//! framebuffer (`just raspi-s1` gives it `VMLAB_HV_TEST_RASPI_DTB_TTY`, the
+//! tree with `console=tty1`) and reads the screen with `tesseract`: the text
+//! console shows what the kernel printed.
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -312,6 +322,666 @@ fn raspberry_pi_os_lite_boots_from_its_sd_card_to_the_login() {
         log,
         std::fs::read_to_string(&hv_log).unwrap_or_default()
     );
+}
+
+/// The program of the mode test, at the kernel's address 0x20_0000 behind
+/// the header of an arm64 image (assembled with `llvm-mc -triple=aarch64`).
+/// It sends the buffer at 0x20_0400, fills the buffer that the firmware
+/// gave with red (32 bits, RGB order: red in the low byte), waits for a
+/// byte on the PL011, sends the buffer at 0x20_0500, fills that one with
+/// green (16 bits, RGB565), prints "ok" and waits.
+const MODE_PROGRAM: &[u32] = &[
+    0x5297_1001, // movz w1, #0xb880           the mailbox
+    0x72bf_c001, // movk w1, #0xfe00, lsl #16
+    0x5282_0007, // movz w7, #0x1000           the PL011
+    0x72bf_c407, // movk w7, #0xfe20, lsl #16
+    0x5280_8102, // movz w2, #0x0408           0xc020_0400 | channel 8
+    0x72b8_0402, // movk w2, #0xc020, lsl #16
+    0xb900_2022, // str w2, [x1, #0x20]
+    0xb940_0023, // ldr w3, [x1]               take the answer
+    0x5280_8009, // movz w9, #0x0400
+    0x72a0_0409, // movk w9, #0x0020, lsl #16
+    0xb940_4d24, // ldr w4, [x9, #76]          the base that came back
+    0x1200_7484, // and w4, w4, #0x3fffffff
+    0xb940_5125, // ldr w5, [x9, #80]          its size
+    0x5280_1fe6, // movz w6, #0x00ff
+    0xb800_4486, // str w6, [x4], #4
+    0x7100_10a5, // subs w5, w5, #4
+    0x54ff_ffc1, // b.ne the str
+    0xb940_18e8, // ldr w8, [x7, #0x18]        FR
+    0x3727_ffe8, // tbnz w8, #4, the ldr        until the FIFO has a byte
+    0xb940_00e8, // ldr w8, [x7]
+    0x5280_a102, // movz w2, #0x0508
+    0x72b8_0402, // movk w2, #0xc020, lsl #16
+    0xb900_2022, // str w2, [x1, #0x20]
+    0xb940_0023, // ldr w3, [x1]
+    0x5280_a009, // movz w9, #0x0500
+    0x72a0_0409, // movk w9, #0x0020, lsl #16
+    0xb940_4d24, // ldr w4, [x9, #76]
+    0x1200_7484, // and w4, w4, #0x3fffffff
+    0xb940_5125, // ldr w5, [x9, #80]
+    0x5280_fc06, // movz w6, #0x07e0
+    0x72a0_fc06, // movk w6, #0x07e0, lsl #16
+    0xb800_4486, // str w6, [x4], #4
+    0x7100_10a5, // subs w5, w5, #4
+    0x54ff_ffc1, // b.ne the str
+    0x528d_6de2, // movz w2, #0x6b6f           "o", then "k"
+    0x3900_00e2, // strb w2, [x7]
+    0x5308_7c42, // lsr w2, w2, #8
+    0x3900_00e2, // strb w2, [x7]
+    0x5280_0142, // movz w2, #0x0a
+    0x3900_00e2, // strb w2, [x7]
+    0xd503_205f, // wfe
+    0x17ff_ffff, // b the wfe
+];
+
+/// A property buffer that sets a mode and allocates its buffer: the
+/// physical and the virtual size, the depth, the allocation (alignment 16,
+/// no buffer of the guest's) and the pitch. Word 19 is the base of the
+/// answer and word 20 its size, where `MODE_PROGRAM` reads them.
+fn mode_buffer(width: u32, height: u32, depth: u32) -> Vec<u32> {
+    let mut words = vec![
+        0,
+        0, //
+        0x0004_8003,
+        8,
+        8,
+        width,
+        height, //
+        0x0004_8004,
+        8,
+        8,
+        width,
+        height, //
+        0x0004_8005,
+        4,
+        4,
+        depth, //
+        0x0004_0001,
+        8,
+        4,
+        16,
+        0, //
+        0x0004_0008,
+        4,
+        0,
+        0, //
+        0,
+    ];
+    words[0] = 4 * words.len() as u32;
+    words
+}
+
+/// The kernel image of the mode test.
+fn mode_image() -> Vec<u8> {
+    // The header of an arm64 image: a branch to the code at 0x40, the
+    // text offset 0, the image size, and the magic at 0x38.
+    let mut words = vec![0x1400_0010, 0xd503_201f, 0, 0, 0x10_0000, 0, 0, 0];
+    words.extend([0; 6]);
+    words.extend([0x644d_5241, 0]);
+    words.extend(MODE_PROGRAM);
+    words.resize(0x400 / 4, 0);
+    words.extend(mode_buffer(720, 480, 32));
+    words.resize(0x500 / 4, 0);
+    words.extend(mode_buffer(800, 600, 16));
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+/// One image of the frame stream: its size and its pixels as XRGB8888.
+struct Shown {
+    placeholder: bool,
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+impl Shown {
+    fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        let at = ((y * self.width + x) * 4) as usize;
+        self.pixels[at..at + 4].try_into().unwrap()
+    }
+}
+
+/// The frames of the native frame protocol, one at a time: each is read
+/// out of its buffer and released.
+struct Frames {
+    client: vmlab_hv_display::Client,
+    buffers: Vec<std::os::fd::OwnedFd>,
+    size: (u32, u32, u32),
+    configures: usize,
+}
+
+impl Frames {
+    fn connect(path: &std::path::Path) -> Self {
+        use vmlab_hv_display::{Capabilities, Client};
+        let client = Client::connect(
+            path,
+            Capabilities(Capabilities::FRAMES | Capabilities::FRAME_FLAGS),
+        )
+        .expect("connect to display.sock");
+        Self {
+            client,
+            buffers: Vec::new(),
+            size: (0, 0, 0),
+            configures: 0,
+        }
+    }
+
+    fn next(&mut self) -> Shown {
+        use std::os::unix::fs::FileExt;
+        use vmlab_hv_display::{FrameFlags, Message, SurfaceKind};
+        loop {
+            let packet = self.client.receive().expect("a display message");
+            match packet.message {
+                Message::SurfaceConfigure {
+                    width,
+                    height,
+                    stride,
+                    kind: SurfaceKind::Shm,
+                    ..
+                } => {
+                    self.buffers = packet.fds;
+                    self.size = (width, height, stride);
+                    self.configures += 1;
+                }
+                Message::FrameReady {
+                    flags,
+                    surface_id,
+                    buffer,
+                    seq,
+                    ..
+                } => {
+                    let (width, height, stride) = self.size;
+                    let mut raw = vec![0; stride as usize * height as usize];
+                    std::fs::File::from(self.buffers[buffer as usize].try_clone().unwrap())
+                        .read_exact_at(&mut raw, 0)
+                        .unwrap();
+                    self.client.release(surface_id, buffer, seq).unwrap();
+                    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+                    for row in raw.chunks(stride as usize) {
+                        pixels.extend_from_slice(&row[..width as usize * 4]);
+                    }
+                    return Shown {
+                        placeholder: flags.0 & FrameFlags::PLACEHOLDER != 0,
+                        width,
+                        height,
+                        pixels,
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The next frame that `done` accepts.
+    fn until(&mut self, done: impl Fn(&Shown) -> bool) -> Shown {
+        loop {
+            let shown = self.next();
+            if done(&shown) {
+                return shown;
+            }
+        }
+    }
+}
+
+/// Launch `vmlab-hv` on `desc` in `dir`, and wait for its control socket.
+fn launch(dir: &std::path::Path, desc: &serde_json::Value) -> (Machine, Client) {
+    let machine = dir.join("machine.json");
+    std::fs::write(&machine, serde_json::to_vec_pretty(desc).unwrap()).unwrap();
+    let control_path = dir.join("control.sock");
+    let log_file = std::fs::File::create(dir.join("hv.log")).unwrap();
+    let mut child = Machine(
+        Command::new(hv_binary())
+            .arg("--machine")
+            .arg(&machine)
+            .arg("--control")
+            .arg(&control_path)
+            .stdout(Stdio::from(log_file.try_clone().unwrap()))
+            .stderr(Stdio::from(log_file))
+            .spawn()
+            .expect("spawn vmlab-hv"),
+    );
+    let control = loop {
+        if let Ok(client) = Client::connect(&control_path) {
+            break client;
+        }
+        if child.0.try_wait().unwrap().is_some() {
+            panic!(
+                "vmlab-hv ended before it served its control socket\n{}",
+                std::fs::read_to_string(dir.join("hv.log")).unwrap_or_default()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    (child, control)
+}
+
+/// Quit the machine on its control socket; it exits 0.
+fn quit(mut child: Machine, mut control: Client, dir: &std::path::Path) {
+    let outcome = control.call(Ctrl::Quit).expect("quit");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    let status = child.0.wait().unwrap();
+    assert!(
+        status.success(),
+        "quit must exit 0: {status}\n{}",
+        std::fs::read_to_string(dir.join("hv.log")).unwrap_or_default()
+    );
+}
+
+fn framebuffer_display() -> serde_json::Value {
+    serde_json::json!({
+        "device": "bcm2835-fb", "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null,
+    })
+}
+
+#[test]
+fn a_mode_set_through_the_mailbox_is_shown_and_a_second_mode_resizes_the_frames() {
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-raspi-fb-")
+        .tempdir()
+        .unwrap();
+    let kernel = dir.path().join("kernel8.img");
+    std::fs::write(&kernel, mode_image()).unwrap();
+    // The machine reads only the magic of a tree: this kernel reads none.
+    let dtb = dir.path().join("tree.dtb");
+    std::fs::write(&dtb, [0xd0, 0x0d, 0xfe, 0xed, 0, 0, 0, 0x40]).unwrap();
+    let console = dir.path().join("console.sock");
+    let serial_log = dir.path().join("serial.log");
+    let desc = serde_json::json!({
+        "name": "pi4b-fb", "arch": "aarch64", "accel": "tcg", "machine": {"raspi": "pi4b"},
+        "vcpus": 1, "memory_mib": 1024,
+        "boot": {"kind": "kernel", "kernel": kernel, "initrd": null, "cmdline": "",
+                 "dtb": dtb},
+        "disks": [], "nics": [],
+        "ports": [{"name": "console", "socket": console, "transport": "com1"}],
+        "display": framebuffer_display(),
+        "serial_log": serial_log,
+    });
+    let (child, control) = launch(dir.path(), &desc);
+    let mut frames = Frames::connect(&dir.path().join("display.sock"));
+    // The first mode, 720 x 480 in 32 bits, filled with red.
+    const RED: [u8; 4] = [0, 0, 0xff, 0];
+    const GREEN: [u8; 4] = [0, 0xff, 0, 0];
+    let first = frames.until(|shown| {
+        !shown.placeholder
+            && (shown.width, shown.height) == (720, 480)
+            && shown.pixel(719, 479) == RED
+    });
+    assert_eq!(first.pixel(0, 0), RED);
+    let configures = frames.configures;
+    // A byte on the console lets the program set the second mode.
+    let mut socket = std::os::unix::net::UnixStream::connect(&console).unwrap();
+    std::io::Write::write_all(&mut socket, b"x").unwrap();
+    let second = frames
+        .until(|shown| (shown.width, shown.height) == (800, 600) && shown.pixel(799, 599) == GREEN);
+    assert!(!second.placeholder);
+    assert_eq!(second.pixel(0, 0), GREEN);
+    assert!(
+        frames.configures > configures,
+        "the new mode is a new surface of the frame protocol"
+    );
+    loop {
+        let log = std::fs::read_to_string(&serial_log).unwrap_or_default();
+        if log.contains("ok\n") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    quit(child, control, dir.path());
+}
+
+/// The text of an image as `tesseract` reads it, the image doubled in both
+/// directions first: the console's 8 x 16 font is small for it.
+fn recognize(shown: &Shown) -> String {
+    use std::io::Write;
+    let (width, height) = (shown.width * 2, shown.height * 2);
+    let mut pgm = format!("P5\n{width} {height}\n255\n").into_bytes();
+    for y in 0..height {
+        for x in 0..width {
+            let [b, g, r, _] = shown.pixel(x / 2, y / 2);
+            pgm.push(255 - ((u16::from(r) + u16::from(g) + u16::from(b)) / 3) as u8);
+        }
+    }
+    let mut child = Command::new("tesseract")
+        .args(["stdin", "stdout", "--psm", "6"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("tesseract reads the screen (just raspi-s1 needs it)");
+    child.stdin.take().unwrap().write_all(&pgm).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success());
+    String::from_utf8_lossy(&result.stdout).into_owned()
+}
+
+/// Lower case, with every run of other characters one space.
+fn words_of(text: &str) -> String {
+    text.to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the kernel of Raspberry Pi OS, a device tree and tesseract (just raspi-s1)"
+)]
+fn the_text_console_of_the_raspberry_pi_os_kernel_shows_what_it_printed() {
+    let (Some(kernel), Some(dtb)) = (
+        input("VMLAB_HV_TEST_RASPI_KERNEL"),
+        input("VMLAB_HV_TEST_RASPI_DTB_TTY"),
+    ) else {
+        eprintln!(
+            "skipping S1 raspi framebuffer: set VMLAB_HV_TEST_RASPI_KERNEL and \
+             VMLAB_HV_TEST_RASPI_DTB_TTY (just raspi-s1)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-raspi-tty-")
+        .tempdir()
+        .unwrap();
+    let serial_log = dir.path().join("serial.log");
+    let desc = serde_json::json!({
+        "name": "pi4b-tty", "arch": "aarch64", "accel": "tcg", "machine": {"raspi": "pi4b"},
+        "vcpus": 4, "memory_mib": 2048,
+        "boot": {"kind": "kernel", "kernel": kernel, "initrd": null, "cmdline": "",
+                 "dtb": dtb},
+        "disks": [], "nics": [], "ports": [],
+        "display": framebuffer_display(),
+        "serial_log": serial_log,
+    });
+    let started = Instant::now();
+    let (mut child, control) = launch(dir.path(), &desc);
+    // The last lines of the log, as the console shows them. A new
+    // connection starts with the whole screen: one is made for each look,
+    // as the stream sends nothing once the screen stops changing.
+    // `tesseract` reads the "VFS" of the panic line as "ufs" in the 8 x 16
+    // font: the words after it are compared.
+    let expected = [
+        words_of("Kernel panic - not syncing"),
+        words_of("Unable to mount root fs on unknown-block(0,0)"),
+        words_of("end Kernel panic"),
+    ];
+    let mut last = String::new();
+    let shown = loop {
+        if child.0.try_wait().unwrap().is_some() {
+            panic!(
+                "the machine ended before its console showed the root panic\n{}",
+                std::fs::read_to_string(&serial_log).unwrap_or_default()
+            );
+        }
+        let shown = Frames::connect(&dir.path().join("display.sock")).next();
+        if !shown.placeholder {
+            let text = words_of(&recognize(&shown));
+            if expected.iter().all(|line| text.contains(line.as_str())) {
+                break shown;
+            }
+            if text != last {
+                eprintln!(
+                    "the console at {:.1} s, {}x{}: {text}",
+                    started.elapsed().as_secs_f64(),
+                    shown.width,
+                    shown.height
+                );
+                last = text;
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    };
+    assert_eq!((shown.width, shown.height), (1024, 768));
+    let log = loop {
+        let log = std::fs::read_to_string(&serial_log).unwrap_or_default();
+        if log.contains(ROOT_PANIC) {
+            break log;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    for line in [
+        "bcm2708_fb soc:fb: FB found 1 display(s)",
+        "Registered framebuffer for display 0, size 1024x768",
+    ] {
+        assert!(log.contains(line), "the log lacks {line:?}\n{log}");
+    }
+    eprintln!(
+        "the console after {:.1} s:\n{}",
+        started.elapsed().as_secs_f64(),
+        recognize(&shown)
+    );
+    quit(child, control, dir.path());
+}
+
+/// What the kernel prints of the PCIe host, the VL805 and the devices on
+/// it (card RC5), as the log of a real Pi 4B prints it.
+const USB_ON_THE_WAY: &[&str] = &[
+    "brcm-pcie fd500000.pcie: link up, 5.0 GT/s PCIe x1 (SSC)",
+    "pci 0000:00:00.0: [14e4:2711] type 01 class 0x060400 PCIe Root Port",
+    "pci 0000:01:00.0: [1106:3483] type 00 class 0x0c0330 PCIe Endpoint",
+    "xhci_hcd 0000:01:00.0: xHCI Host Controller",
+    "[QEMU QEMU USB Keyboard] on usb-0000:01:00.0",
+    "[QEMU QEMU USB Tablet] on usb-0000:01:00.0",
+];
+
+/// Words that a line of the host, the xHCI or the USB core must not hold
+/// (RO3: a device of tier T1 has no probe error).
+const PROBE_ERRORS: &[&str] = &["error", "fail", "timeout", "timed out", "not found"];
+
+/// The drivers of the lines that [`PROBE_ERRORS`] applies to.
+const USB_DRIVERS: &[&str] = &[
+    "brcm-pcie",
+    "pcieport",
+    "0000:01:00.0",
+    "xhci",
+    "usb 1-",
+    "usb 2-",
+];
+
+/// Lines of those drivers that name an error and are expected, each with
+/// its reason.
+const USB_ALLOWED: &[(&str, &str)] = &[(
+    "supply vpcie",
+    "the tree gives the PCIe host no regulators: the log of a real Pi 4B has the same lines",
+)];
+
+/// Where the help of SysRq starts in the kernel's log.
+const SYSRQ_HELP: &str = "sysrq: HELP";
+
+/// S1 of card RC5: Raspberry Pi OS Lite boots from its SD card with the
+/// image's own tree, which keeps the PCIe host (QEMU's `raspi4b` deletes
+/// it from its tree), to the serial login. On the way the kernel brings
+/// the link up, finds the VL805 behind the root port and binds the xHCI,
+/// and the keyboard and the tablet on it. Then Alt+SysRq+H, typed on that
+/// keyboard over the display socket, reaches the kernel's console, which
+/// prints the help of SysRq to the serial log. `just raspi-usb-s1` in
+/// `hv/` fetches the inputs and sets `VMLAB_HV_TEST_RASPI_SD_IMAGE`,
+/// `VMLAB_HV_TEST_RASPI_SD_KERNEL` and `VMLAB_HV_TEST_RASPI_USB_DTB`;
+/// without them it skips with a printed reason. It waits with no time
+/// limit of its own.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires Raspberry Pi OS Lite (just raspi-usb-s1)"
+)]
+fn the_vl805_lists_its_xhci_and_carries_keys_to_the_console() {
+    use vmlab_hv_display::{Capabilities, Client as Display, Message};
+    use vmlab_hv_proto::control::Capability;
+    let (Some(image), Some(kernel), Some(dtb)) = (
+        input("VMLAB_HV_TEST_RASPI_SD_IMAGE"),
+        input("VMLAB_HV_TEST_RASPI_SD_KERNEL"),
+        input("VMLAB_HV_TEST_RASPI_USB_DTB"),
+    ) else {
+        eprintln!(
+            "skipping S1 raspi USB: set VMLAB_HV_TEST_RASPI_SD_IMAGE, \
+             VMLAB_HV_TEST_RASPI_SD_KERNEL and VMLAB_HV_TEST_RASPI_USB_DTB (just raspi-usb-s1)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-raspi-usb-")
+        .tempdir()
+        .unwrap();
+    let card = dir.path().join("sd.qcow2");
+    let size = std::fs::metadata(&image).unwrap().len();
+    vmlab_disk::ops::create_qcow2(&card, size, Some(&image), Some("raw"))
+        .expect("an overlay on the image");
+    let serial_log = dir.path().join("serial.log");
+    let desc = serde_json::json!({
+        "name": "pi4b", "arch": "aarch64", "accel": "tcg", "machine": {"raspi": "pi4b"},
+        "vcpus": 4, "memory_mib": 2048,
+        "boot": {"kind": "kernel", "kernel": kernel, "initrd": null, "cmdline": "",
+                 "dtb": dtb},
+        "disks": [{"bus": "sd", "id": "sd0", "path": card, "format": "qcow2",
+                   "read_only": false}],
+        "nics": [], "ports": [],
+        "serial_log": serial_log,
+    });
+    let machine = dir.path().join("machine.json");
+    std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
+    let control_path = dir.path().join("control.sock");
+    let hv_log = dir.path().join("hv.log");
+    let log_file = std::fs::File::create(&hv_log).unwrap();
+    let started = Instant::now();
+    let mut child = Machine(
+        Command::new(hv_binary())
+            .env(
+                "RUST_LOG",
+                std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()),
+            )
+            .arg("--machine")
+            .arg(&machine)
+            .arg("--control")
+            .arg(&control_path)
+            .stdout(Stdio::from(log_file.try_clone().unwrap()))
+            .stderr(Stdio::from(log_file))
+            .spawn()
+            .expect("spawn vmlab-hv"),
+    );
+    let serial =
+        || String::from_utf8_lossy(&std::fs::read(&serial_log).unwrap_or_default()).into_owned();
+    let diagnostics = || {
+        format!(
+            "== serial ==\n{}\n== vmlab-hv ==\n{}",
+            serial(),
+            std::fs::read_to_string(&hv_log).unwrap_or_default()
+        )
+    };
+    let mut control = loop {
+        if let Ok(client) = Client::connect(&control_path) {
+            break client;
+        }
+        if child.0.try_wait().unwrap().is_some() {
+            panic!(
+                "vmlab-hv ended before it served its control socket\n{}",
+                diagnostics()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    // The keyboard's input arrives over the display socket beside the
+    // control socket, which says so.
+    assert!(
+        control.has_capability(Capability::Input),
+        "{:?}",
+        control.capabilities()
+    );
+    let keys = Display::connect(
+        dir.path().join("display.sock"),
+        Capabilities(Capabilities::INPUT),
+    )
+    .expect("the display socket");
+    let log = loop {
+        let log = serial();
+        if log.contains(LOGIN) {
+            break log;
+        }
+        if child.0.try_wait().unwrap().is_some() {
+            panic!("the machine ended before the login\n{}", diagnostics());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    eprintln!(
+        "the login came after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    for line in USB_ON_THE_WAY {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            diagnostics()
+        );
+    }
+    let errors: Vec<&str> = log
+        .lines()
+        .filter(|line| USB_DRIVERS.iter().any(|driver| line.contains(driver)))
+        .filter(|line| {
+            let lower = line.to_lowercase();
+            PROBE_ERRORS.iter().any(|word| lower.contains(word))
+        })
+        .filter(|line| !USB_ALLOWED.iter().any(|(part, _)| line.contains(part)))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "probe errors of the host or the xHCI: {errors:#?}\n{}",
+        diagnostics()
+    );
+    // Alt+SysRq+H on the USB keyboard: SysRq is Alt with Print Screen.
+    for (qcode, down) in [
+        ("alt", true),
+        ("print", true),
+        ("h", true),
+        ("h", false),
+        ("print", false),
+        ("alt", false),
+    ] {
+        keys.send(&Message::Key {
+            qcode: qcode.into(),
+            down,
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let typed = Instant::now();
+    loop {
+        if serial().contains(SYSRQ_HELP) {
+            break;
+        }
+        if child.0.try_wait().unwrap().is_some() {
+            panic!(
+                "the machine ended before the SysRq reached the console\n{}",
+                diagnostics()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    eprintln!(
+        "the SysRq reached the console {:.1} s after it was typed",
+        typed.elapsed().as_secs_f64()
+    );
+    drop(keys);
+    let outcome = control.call(Ctrl::Quit).expect("quit");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    let status = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(
+        status.success(),
+        "quit must exit 0: {status}\n{}",
+        diagnostics()
+    );
+    std::fs::write(
+        std::env::var_os("VMLAB_HV_TEST_RASPI_USB_LOG_OUT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dir.path().join("kept.log")),
+        serial(),
+    )
+    .unwrap();
+    eprintln!("{}", serial());
 }
 
 /// The MAC of the GENET in the network S1: the OUI of Raspberry Pi

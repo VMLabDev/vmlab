@@ -11,7 +11,7 @@ use vmlab_hv_lockstep::sail::Sail;
 use vmlab_hv_lockstep::{Memory, StepCpu};
 use vmlab_hv_tcg_rv64::oracle::stream::{self, Group};
 use vmlab_hv_tcg_rv64::oracle::{Compared, Rv64, executed};
-use vmlab_hv_tcg_rv64::{Cpu, Exit};
+use vmlab_hv_tcg_rv64::{Cpu, Exception, Exit};
 
 /// `loop: addi x2, x2, 1; addi x1, x1, -1; bnez x1, loop; ecall`, with x1
 /// the count of iterations.
@@ -47,9 +47,10 @@ fn main() {
     let mut cpu = Cpu::new(vmlab_hv_tcg_rv64::oracle::OracleMemory::new(memory.clone()));
     cpu.state.x[1] = iterations;
     let started = Instant::now();
-    let exit = cpu.run(u64::MAX).unwrap();
+    cpu.trap_exits = true;
+    let exit = cpu.run(u64::MAX);
     let seconds = started.elapsed().as_secs_f64();
-    assert_eq!(exit, Exit::Stop(vmlab_hv_tcg_rv64::Stop::Ecall));
+    assert!(matches!(exit, Exit::Trap(trap) if trap.cause == Exception::MachineCall));
     let instructions = cpu.state.instret;
     println!(
         "core loop: {instructions} instructions in {seconds:.3} s, {:.1} MIPS",
@@ -72,9 +73,10 @@ fn main() {
     cpu.state.x[10] = stream::BASE + 0x8000;
     cpu.state.x[11] = stream::BASE + 0x8008;
     let started = Instant::now();
-    let exit = cpu.run(u64::MAX).unwrap();
+    cpu.trap_exits = true;
+    let exit = cpu.run(u64::MAX);
     let seconds = started.elapsed().as_secs_f64();
-    assert_eq!(exit, Exit::Stop(vmlab_hv_tcg_rv64::Stop::Ecall));
+    assert!(matches!(exit, Exit::Trap(trap) if trap.cause == Exception::MachineCall));
     println!(
         "core memory loop: {} instructions in {seconds:.3} s, {:.1} MIPS",
         cpu.state.instret,
@@ -98,7 +100,7 @@ fn main() {
             s.memory.clone(),
         ));
         core.state = cpu.cpu().state.clone();
-        core.run(*n).unwrap();
+        core.run(*n);
     }
     let seconds = started.elapsed().as_secs_f64();
     println!(
@@ -165,7 +167,7 @@ impl Streams {
                 s.memory.clone(),
             ));
             core.state = cpu.cpu().state.clone();
-            core.run(*n).unwrap();
+            core.run(*n);
         }
         let seconds = started.elapsed().as_secs_f64();
         println!(
