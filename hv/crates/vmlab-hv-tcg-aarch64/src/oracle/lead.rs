@@ -494,12 +494,13 @@ mod tests {
 
     #[test]
     fn t3_names_a_word_of_a_feature_outside_the_model() {
-        // SDOT (DotProd) is in the decoder and not in the model.
-        let sdot = 0x0e82_9420;
-        assert!(decode_for(sdot, Features::SET_3D).is_none());
-        assert!(Lead::Max.outside(sdot).unwrap().contains("DotProd"));
-        assert!(Lead::NeoverseN1.outside(sdot).unwrap().contains("DotProd"));
-        assert_eq!(Lead::CortexA53.outside(sdot), None);
+        // EOR3 (SHA3) is in the decoder, in `vmlab-v8.5` since card Y8, and
+        // not in the model of `neoverse-n1`.
+        let eor3 = 0xce02_0c20;
+        assert!(decode_for(eor3, Features::SET_3D).is_none());
+        assert_eq!(Lead::Max.outside(eor3), None);
+        assert!(Lead::NeoverseN1.outside(eor3).unwrap().contains("SHA3"));
+        assert_eq!(Lead::CortexA53.outside(eor3), None);
         // CAS (LSE) is in the model since card Y4.
         let cas = 0x88a0_7c41;
         assert!(decode_for(cas, Features::SET_3D).is_none());
