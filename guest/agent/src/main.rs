@@ -10,6 +10,10 @@
 //! installed by the template build) or in the foreground for debugging.
 
 mod app;
+// The apps console's capture helper, its portable half (slot writer, heap,
+// pipe lines, window tracker): tested on any host, used on Windows.
+#[cfg(any(windows, test))]
+mod appwin;
 mod clipboard;
 // What a macOS guest's own answers mean: portable like `rdp`, so the build
 // host's tests reach it.
