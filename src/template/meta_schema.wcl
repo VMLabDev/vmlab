@@ -33,6 +33,7 @@ type TemplateMeta {
   input: utf8?        // "ps2" | "usb"
   tsc: utf8?          // "host"
   accel: utf8?        // "kvm" | "tcg"
+  board: utf8?        // "pi4b" … — the single-board computer the disk is the SD card of
   created: utf8       // RFC 3339
   origin: utf8?       // source ISO URL / registry reference
   registry: utf8?     // full OCI repo this template publishes to

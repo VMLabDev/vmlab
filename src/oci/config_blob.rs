@@ -76,6 +76,10 @@ pub struct TemplateConfig {
     /// spelling a newer build wrote reads as unset rather than failing.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub accel: Option<String>,
+    /// The single-board computer (phase raspi RV1), by its schema spelling.
+    /// Free text, like `accel`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub board: Option<String>,
     /// RFC 3339 creation timestamp.
     pub created: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -143,6 +147,7 @@ impl TemplateConfig {
             input: meta.input.map(|i| i.as_str().to_string()),
             tsc: meta.tsc.map(|t| t.as_str().to_string()),
             accel: meta.accel.map(|a| a.as_str().to_string()),
+            board: meta.board.map(|b| b.as_str().to_string()),
             created: meta.created.to_rfc3339(),
             origin: meta.origin.clone(),
             registry: meta.registry.clone(),
@@ -265,6 +270,10 @@ impl TemplateConfig {
                 .accel
                 .as_deref()
                 .and_then(crate::config::model::AccelMode::parse),
+            board: self
+                .board
+                .as_deref()
+                .and_then(crate::config::model::Board::parse),
             created,
             origin: origin_override.or(self.origin),
             registry: self.registry,
@@ -375,6 +384,7 @@ mod tests {
             input: Some(crate::config::model::InputDevices::Usb),
             tsc: Some(crate::config::model::TscMode::Host),
             accel: Some(crate::config::model::AccelMode::Tcg),
+            board: None,
             created: "2026-06-12T10:20:30.123456Z".parse().unwrap(),
             origin: Some("https://example.com/win11.iso".into()),
             registry: Some("ghcr.io/vmlabdev/vmlab-templates/win11".into()),

@@ -55,9 +55,32 @@ pub(super) const ROOT_HOME: &str = "/root";
 /// The interactive shells tried, in order, for a terminal that names none.
 pub(super) const SHELLS: &[&str] = &["/bin/bash", "/usr/bin/bash", "/bin/sh"];
 
-/// The agent port: the virtio-serial port by name, or COM1 on a machine with
-/// no virtio-serial controller but a UART (PRD §7.4).
+/// The property vmlab-hv's firmware stage writes on a board machine (phase
+/// raspi RV3): the path of the device tree node of the agent's UART, the
+/// mini UART of a Raspberry Pi of group B1 or B2.
+const AGENT_UART_PROPERTY: &str = "/sys/firmware/devicetree/base/chosen/vmlab,agent-uart";
+
+/// Where the kernel shows the device tree it booted with.
+const DEVICE_TREE: &str = "/sys/firmware/devicetree/base";
+
+/// The agent port: the UART a board's device tree names, the virtio-serial
+/// port by name, or COM1 on a machine with no virtio-serial controller but a
+/// UART (PRD §7.4).
 pub(super) fn find_port() -> Option<Port> {
+    if let Ok(node) = fs::read(AGENT_UART_PROPERTY) {
+        // Named, but no tty of it yet: its driver has not bound. The caller
+        // retries; the virtio port and COM1 are not this machine's.
+        let path = tty_of_node(Path::new("/sys/class/tty"), Path::new(DEVICE_TREE), &node)?;
+        return Some(Port {
+            note: Some(format!(
+                "the board's tree names {} for the agent; serving on {}",
+                dt_string(&node),
+                path.display()
+            )),
+            path,
+            tty: true,
+        });
+    }
     let com1 = PathBuf::from("/dev/ttyS0");
     if !has_virtio_serial_controller() && com1.exists() {
         return Some(Port {
@@ -70,6 +93,26 @@ pub(super) fn find_port() -> Option<Port> {
         path,
         tty: false,
         note: None,
+    })
+}
+
+/// A device tree string property: its bytes up to the terminating NUL.
+fn dt_string(value: &[u8]) -> String {
+    let end = value.iter().position(|b| *b == 0).unwrap_or(value.len());
+    String::from_utf8_lossy(&value[..end]).into_owned()
+}
+
+/// The `/dev` node of the tty whose device is the device tree node `node`
+/// (a property value, `/soc/serial@7e215040`): the entry of `class`
+/// (`/sys/class/tty`) whose `device/of_node` is that node under `tree`.
+fn tty_of_node(class: &Path, tree: &Path, node: &[u8]) -> Option<PathBuf> {
+    let node = dt_string(node);
+    let want = fs::canonicalize(tree.join(node.trim_start_matches('/'))).ok()?;
+    let mut entries: Vec<_> = fs::read_dir(class).ok()?.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    entries.into_iter().find_map(|entry| {
+        let of_node = fs::canonicalize(entry.path().join("device").join("of_node")).ok()?;
+        (of_node == want).then(|| PathBuf::from("/dev").join(entry.file_name()))
     })
 }
 
@@ -523,6 +566,47 @@ fn set_fs_ids(uid: u32, gid: u32) -> (u32, u32) {
 mod tests {
     use super::{ThreadIds, set_thread_groups, thread_groups};
     use std::os::unix::fs::PermissionsExt;
+
+    /// Phase raspi RV3: the tty of the node the board's tree names is the
+    /// one whose `device/of_node` resolves to it, found in a sysfs laid out
+    /// as a Raspberry Pi 4B's kernel lays it out: the mini UART is ttyS0,
+    /// the PL011 ttyAMA0, and the 8250 placeholders have no node.
+    #[test]
+    fn the_board_uart_is_the_tty_of_the_named_node() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("devicetree/base");
+        let devices = dir.path().join("devices");
+        let class = dir.path().join("class/tty");
+        for node in ["soc/serial@7e215040", "soc/serial@7e201000"] {
+            std::fs::create_dir_all(tree.join(node)).unwrap();
+        }
+        std::fs::create_dir_all(&class).unwrap();
+        for (tty, device, node) in [
+            ("ttyAMA0", "fe201000.serial", Some("soc/serial@7e201000")),
+            ("ttyS0", "fe215040.serial", Some("soc/serial@7e215040")),
+            ("ttyS1", "serial8250", None),
+        ] {
+            let dev = devices.join(device);
+            std::fs::create_dir_all(&dev).unwrap();
+            if let Some(node) = node {
+                symlink(tree.join(node), dev.join("of_node")).unwrap();
+            }
+            std::fs::create_dir_all(class.join(tty)).unwrap();
+            symlink(&dev, class.join(tty).join("device")).unwrap();
+        }
+        let found = |node: &[u8]| super::tty_of_node(&class, &tree, node);
+        assert_eq!(
+            found(b"/soc/serial@7e215040\0"),
+            Some(std::path::PathBuf::from("/dev/ttyS0"))
+        );
+        assert_eq!(
+            found(b"/soc/serial@7e201000"),
+            Some(std::path::PathBuf::from("/dev/ttyAMA0"))
+        );
+        assert_eq!(found(b"/soc/serial@7e340000\0"), None);
+        assert_eq!(super::dt_string(b"/soc/serial@7e215040\0"), "/soc/serial@7e215040");
+    }
 
     /// Without the privilege to change groups the agent must not read as an
     /// account with its own groups instead: that is the read the account

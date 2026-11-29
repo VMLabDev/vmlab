@@ -1215,7 +1215,7 @@ impl AgentSlot {
 
     pub fn set_transport(&self, transport: crate::profiles::AgentTransport) {
         self.guest_first.store(
-            transport == crate::profiles::AgentTransport::IsaSerial,
+            transport.is_uart(),
             std::sync::atomic::Ordering::Relaxed,
         );
     }

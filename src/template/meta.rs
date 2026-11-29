@@ -55,6 +55,9 @@ pub struct TemplateMeta {
     pub tsc: Option<crate::config::model::TscMode>,
     /// QEMU accelerator the template pins for its clones (§5.2).
     pub accel: Option<crate::config::model::AccelMode>,
+    /// The single-board computer the template's disk is the SD card of
+    /// (phase raspi RV1). A variant cannot change it: it is the same card.
+    pub board: Option<crate::config::model::Board>,
     pub created: DateTime<Utc>,
     /// Where the template came from — source ISO URL, registry ref, …
     pub origin: Option<String>,
@@ -423,6 +426,9 @@ impl TemplateMeta {
         if let Some(a) = self.accel {
             let _ = writeln!(out, "  accel = {}", quote(a.as_str()));
         }
+        if let Some(b) = self.board {
+            let _ = writeln!(out, "  board = {}", quote(b.as_str()));
+        }
         let _ = writeln!(out, "  created = {}", quote(&self.created.to_rfc3339()));
         if let Some(o) = &self.origin {
             let _ = writeln!(out, "  origin = {}", quote(o));
@@ -696,6 +702,11 @@ fn extract(b: &Block, issues: &mut IssueList) -> Option<TemplateMeta> {
         .string("accel")
         .unspan()
         .and_then(|s| crate::config::model::AccelMode::parse(&s));
+    // Lenient too: a board this build does not know reads as unset.
+    let board = r
+        .string("board")
+        .unspan()
+        .and_then(|s| crate::config::model::Board::parse(&s));
     let origin = r.string("origin").unspan();
     let registry = r.string("registry").unspan();
     let pulled_from = r.string("pulled_from").unspan();
@@ -733,6 +744,7 @@ fn extract(b: &Block, issues: &mut IssueList) -> Option<TemplateMeta> {
         input,
         tsc,
         accel,
+        board,
         origin,
         registry,
         pulled_from,
@@ -993,6 +1005,7 @@ login "dev" { user = "dev" }
             input: Some(crate::config::model::InputDevices::Usb),
             tsc: Some(crate::config::model::TscMode::Host),
             accel: Some(crate::config::model::AccelMode::Tcg),
+            board: Some(crate::config::model::Board::Pi4b),
             created: "2026-06-12T10:20:30.123456Z".parse().unwrap(),
             origin: Some("https://example.com/win11.iso".into()),
             registry: Some("ghcr.io/vmlabdev/vmlab-templates/win11".into()),
@@ -1029,6 +1042,7 @@ login "dev" { user = "dev" }
             input: None,
             tsc: None,
             accel: None,
+            board: None,
             created: "2026-01-02T03:04:05Z".parse().unwrap(),
             origin: None,
             registry: None,
