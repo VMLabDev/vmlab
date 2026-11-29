@@ -215,6 +215,21 @@ class JitReportTests(unittest.TestCase):
                          (50, 11, 3, 9, 2, 17))
         self.assertEqual((report["wait_ms"], report["translation_ms"]), (2, 6))
 
+    def test_a_report_with_why_the_links_were_unlinked(self):
+        line = ('{"level":"INFO","message":"vcpu 1: JIT: 1000 instructions, 7 of them in the '
+                'interpreter in 2 blocks; 30 blocks compiled, 1 refused, 900 bytes of code, '
+                '0 resets of the region, 3 ms of compiling; superblocks: 4 joins, 2 side exits; '
+                'terminals: 60 served in code, 8 served then left; epochs: 12 after a store '
+                'into code, 345 after another write, 6 unlinks for dropped blocks, 78 '
+                'terminals left to an epoch; by kind, returned/served: eret 1/2"}\n')
+        with tempfile.TemporaryDirectory() as run_dir:
+            with open(Path(run_dir) / "stderr.log", "w") as log:
+                log.write(line)
+            report = lib.last_jit_report(run_dir)
+        self.assertEqual((report["returns_trapped"], report["epochs_written"],
+                          report["epochs_moved"], report["unlinks_dropped"],
+                          report["terminal_epoch"]), (8, 12, 345, 6, 78))
+
 
 if __name__ == "__main__":
     unittest.main()
