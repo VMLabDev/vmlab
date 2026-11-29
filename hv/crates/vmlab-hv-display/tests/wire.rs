@@ -110,6 +110,32 @@ fn every_message_has_a_pinned_wire_layout() {
             },
             "10 00 00 00 0d 00 00 00 01 00 00 00 02 00 00 00",
         ),
+        (
+            Message::WindowSubscribe { window: 0x1_0000_0002 },
+            "10 00 00 00 0e 00 00 00 02 00 00 00 01 00 00 00",
+        ),
+        (
+            Message::WindowUnsubscribe { window: 3 },
+            "10 00 00 00 0f 00 00 00 03 00 00 00 00 00 00 00",
+        ),
+        (
+            Message::WindowConfigure {
+                window: 9,
+                surface_id: 1,
+                width: 2,
+                height: 3,
+                drm_fourcc: 4,
+                stride: 5,
+                modifier: 6,
+                kind: SurfaceKind::Shm,
+                buffers: 7,
+            },
+            "38 00 00 00 10 00 00 00 09 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 02 00 00 00 03 00 00 00 04 00 00 00 05 00 00 00 06 00 00 00 00 00 00 00 00 00 00 00 07 00 00 00",
+        ),
+        (
+            Message::WindowGone { window: 4 },
+            "10 00 00 00 11 00 00 00 04 00 00 00 00 00 00 00",
+        ),
     ];
     for (message, fixture) in fixtures {
         let bytes = hex(fixture);
