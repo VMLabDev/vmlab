@@ -997,6 +997,8 @@ fn the_pi_400_and_the_cm4_report_their_revisions_and_ram_sizes() {
         (RaspiBoard::Cm4, 1024, 0x00a0_3140),
         (RaspiBoard::Cm4, 8192, 0x00d0_3140),
     ] {
+        // The serial log of each run in a directory of its own.
+        let dir = tempfile::tempdir().unwrap();
         let words = revision_program(revision);
         let desc = on_board(description(dir.path(), 2, memory_mib, &words), board);
         let (reason, log) = run(&desc);
@@ -1055,6 +1057,7 @@ fn the_cm4_has_the_socs_xhci_where_its_tree_says_and_the_pi_4b_has_not() {
     assert_eq!(reason, OFF);
 
     // On a Pi 4B the address is tier T3 and reads 0.
+    let dir = tempfile::tempdir().unwrap();
     let mut program = Program::new();
     program.load(5, map::SOC_XHCI).expect(5, 0).print("t3\n");
     let (reason, log) = run(&description(dir.path(), 1, 2048, &program.finish()));
