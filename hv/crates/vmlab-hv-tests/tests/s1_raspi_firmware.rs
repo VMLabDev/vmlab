@@ -15,6 +15,11 @@
 //! with `quit` on the control socket. The card is a qcow2 overlay on the
 //! image, so the image is never written.
 //!
+//! RO4 on the three boards of group B2 (card RC7): Raspberry Pi OS Lite
+//! boots the same way on the Pi 400 and on the CM4, each with its own tree;
+//! on the CM4 the `otg_mode=1` of the image makes the SoC's xHCI the USB
+//! host that the reboot's keys arrive on.
+//!
 //! The images are not committed: `just raspi-s1-firmware` in `hv/` fetches
 //! them pinned by sha256 and runs this test with
 //! `VMLAB_HV_TEST_RASPIOS_IMAGE` and `VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE`.
@@ -63,10 +68,41 @@ struct Run {
     hv: String,
 }
 
-/// Boot `image` through the firmware stage to the login, reboot it from
-/// inside with Alt+SysRq+B, wait for the login of the second boot, stop
-/// the machine, and give what the logs hold.
-fn boot(image: &Path) -> Run {
+/// A board of group B2 as the test boots it: its name in the description,
+/// its RAM, and what its kernel prints as the model.
+struct Board {
+    name: &'static str,
+    memory_mib: u64,
+    model: &'static str,
+    tree: &'static str,
+}
+
+const PI4B: Board = Board {
+    name: "pi4b",
+    memory_mib: 2048,
+    model: "Raspberry Pi 4 Model B",
+    tree: "bcm2711-rpi-4-b.dtb",
+};
+
+/// The Pi 400 and the CM4 of card RC7 (RO4 on the three boards).
+const PI400: Board = Board {
+    name: "pi400",
+    memory_mib: 4096,
+    model: "Raspberry Pi 400",
+    tree: "bcm2711-rpi-400.dtb",
+};
+
+const CM4: Board = Board {
+    name: "cm4",
+    memory_mib: 2048,
+    model: "Raspberry Pi Compute Module 4",
+    tree: "bcm2711-rpi-cm4.dtb",
+};
+
+/// Boot `image` on `board` through the firmware stage to the login, reboot
+/// it from inside with Alt+SysRq+B, wait for the login of the second boot,
+/// stop the machine, and give what the logs hold.
+fn boot(image: &Path, board: &Board) -> Run {
     use vmlab_hv_display::{Capabilities, Client as Display, Message};
     let dir = tempfile::Builder::new()
         .prefix("hv-s1-raspi-firmware-")
@@ -78,8 +114,9 @@ fn boot(image: &Path) -> Run {
         .expect("an overlay on the image");
     let serial_log = dir.path().join("serial.log");
     let desc = serde_json::json!({
-        "name": "pi4b", "arch": "aarch64", "accel": "tcg", "machine": {"raspi": "pi4b"},
-        "vcpus": 4, "memory_mib": 2048,
+        "name": board.name, "arch": "aarch64", "accel": "tcg",
+        "machine": {"raspi": board.name},
+        "vcpus": 4, "memory_mib": board.memory_mib,
         "boot": {"kind": "board_firmware"},
         "disks": [{"bus": "sd", "id": "sd0", "path": card, "format": "qcow2",
                    "read_only": false}],
@@ -207,7 +244,7 @@ fn boot(image: &Path) -> Run {
 /// reach the serial log: an emergency restart resets the board before the
 /// console prints it. A reset by systemd's watchdog would come a minute
 /// later; the test prints how long after the keys the kernel came back.
-fn assert_rebooted(run: &Run) {
+fn assert_rebooted(run: &Run, board: &Board) {
     assert_eq!(
         run.hv.matches(STAGE_RUN).count(),
         2,
@@ -216,7 +253,7 @@ fn assert_rebooted(run: &Run) {
     );
     let after = run.log.get(run.first.len()..).unwrap_or_default();
     let second = &after[after.find(BOOTING).expect("a second boot")..];
-    assert_common(second);
+    assert_common(second, board);
     assert!(second.contains(LOGIN), "{second}");
 }
 
@@ -236,10 +273,11 @@ fn command_line(log: &str) -> &str {
 
 /// What both images show of the stage: the board, the console on the PL011
 /// and the agent's mini UART with a clock, the initial RAM disk.
-fn assert_common(log: &str) {
+fn assert_common(log: &str, board: &Board) {
+    let model = format!("Machine model: {}", board.model);
     for line in [
         "Booting Linux on physical CPU 0x0000000000 [0x410fd083]",
-        "Machine model: Raspberry Pi 4 Model B",
+        model.as_str(),
         "CPU: All CPU(s) started at EL1",
         "Freeing initrd memory",
         "fe215040.serial: ttyS0 at MMIO 0xfe215040",
@@ -264,23 +302,62 @@ fn assert_common(log: &str) {
     ignore = "requires the Raspberry Pi OS Lite image (just raspi-s1-firmware)"
 )]
 fn raspberry_pi_os_lite_boots_from_its_sd_card_through_the_firmware_stage() {
-    let Some(image) = input("VMLAB_HV_TEST_RASPIOS_IMAGE") else {
-        eprintln!("skipping: set VMLAB_HV_TEST_RASPIOS_IMAGE (just raspi-s1-firmware)");
+    raspberry_pi_os_lite_on(&PI4B);
+}
+
+/// RO4 on the Pi 400 and the CM4 (card RC7): the same image boots on each
+/// with its own tree, and on the CM4 the `otg_mode=1` of the image's
+/// `config.txt` makes the SoC's xHCI the USB host that the reboot's keys
+/// arrive on.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Raspberry Pi OS Lite image (just raspi-s1-firmware)"
+)]
+fn raspberry_pi_os_lite_boots_on_the_pi_400() {
+    raspberry_pi_os_lite_on(&PI400);
+}
+
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Raspberry Pi OS Lite image (just raspi-s1-firmware)"
+)]
+fn raspberry_pi_os_lite_boots_on_the_cm4() {
+    let Some(run) = raspberry_pi_os_lite_on(&CM4) else {
         return;
     };
-    let run = boot(&image);
+    assert!(
+        run.hv
+            .contains("tree: otg_mode=1: /scb/xhci@7e9c0000 is the USB host"),
+        "{}",
+        firmware_lines(&run.hv)
+    );
+    assert!(run.first.contains("xhci-hcd fe9c0000.xhci"), "{}", run.first);
+}
+
+/// The Raspberry Pi OS Lite boot of `board`, or `None` when the test
+/// skips for want of the image.
+fn raspberry_pi_os_lite_on(board: &Board) -> Option<Run> {
+    let Some(image) = input("VMLAB_HV_TEST_RASPIOS_IMAGE") else {
+        eprintln!("skipping: set VMLAB_HV_TEST_RASPIOS_IMAGE (just raspi-s1-firmware)");
+        return None;
+    };
+    let run = boot(&image, board);
     let (log, hv) = (&run.first, &run.hv);
-    assert_common(log);
+    assert_common(log, board);
     assert!(command_line(log).contains("root=PARTUUID=27b94958-02"));
+    let tree = format!("raspi firmware stage: device tree: {}", board.tree);
     for line in [
         "raspi firmware stage: kernel: kernel8.img",
         "raspi firmware stage: initramfs: initramfs8",
-        "raspi firmware stage: device tree: bcm2711-rpi-4-b.dtb",
+        tree.as_str(),
         "dtoverlay=vc4-kms-v3d is not applied",
     ] {
         assert!(hv.contains(line), "the log of vmlab-hv lacks {line:?}");
     }
-    assert_rebooted(&run);
+    assert_rebooted(&run, board);
+    Some(run)
 }
 
 #[test]
@@ -293,9 +370,9 @@ fn ubuntu_server_boots_from_its_os_prefix_through_the_firmware_stage() {
         eprintln!("skipping: set VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE (just raspi-s1-firmware)");
         return;
     };
-    let run = boot(&image);
+    let run = boot(&image, &PI4B);
     let (log, hv) = (&run.first, &run.hv);
-    assert_common(log);
+    assert_common(log, &PI4B);
     assert!(log.contains("Running in initrd."), "{log}");
     let cmdline = command_line(log);
     assert!(cmdline.contains("root=LABEL=writable"), "{cmdline}");
@@ -309,5 +386,5 @@ fn ubuntu_server_boots_from_its_os_prefix_through_the_firmware_stage() {
     ] {
         assert!(hv.contains(line), "the log of vmlab-hv lacks {line:?}");
     }
-    assert_rebooted(&run);
+    assert_rebooted(&run, &PI4B);
 }

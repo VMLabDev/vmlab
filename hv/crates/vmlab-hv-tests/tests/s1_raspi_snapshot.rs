@@ -24,7 +24,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use vmlab_disk::DiskImage as _;
 use vmlab_hv_firmware::raspi::testing::{FatKind, Table, build, pi4_tree};
 use vmlab_hv_proto::client::Client;
 use vmlab_hv_proto::control::{Command as Ctrl, ErrorCode, Outcome};
