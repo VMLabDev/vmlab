@@ -18,10 +18,17 @@
 //! With the agent the test runs what RO7 asks of the machine (each step is
 //! named by its item of RO7 in the output):
 //!
-//! 1. The serial console has the kernel log from its first line.
+//! 1. The kernel's log starts at its first line, and the serial console
+//!    shows it from there unless the image's command line says `quiet` (the
+//!    desktop's does).
 //! 2. The root is the SD card's second partition, and the first boot grew it.
-//! 3. The login prompt is on the serial console; the framebuffer is read
-//!    back through `tesseract` where the host has it.
+//! 3. The login prompt is on the serial console, and on the framebuffer
+//!    once Enter is typed there (read back through `tesseract`, where the
+//!    host has it).
+//! 4. The GENET gets a lease from the DHCP of the test's peer (RC6's).
+//! 5. A name typed on the USB keyboard reaches the getty of tty1, which
+//!    asks for its password (not on the desktop, whose tty1 is the display
+//!    manager's, nor Ubuntu on the CM4: [`Board::keys`]).
 //! 6. `/proc/cpuinfo` names the board and its revision, and `vcgencmd
 //!    get_throttled` answers `throttled=0x0` where the image has it.
 //! 8. A file copy runs while an online snapshot is saved; the copy ends,
@@ -36,11 +43,9 @@
 //! error on a device of tier T1, except the lines of [`ALLOWED`], each with
 //! its reason.
 //!
-//! 4. The GENET gets a lease from the DHCP of the test's peer (RC6's).
-//!
 //! What else items 4 and 5 of RO7 ask (`apt update` through a lab's NAT,
-//! the keyboard and pointer at the framebuffer) needs a lab with a way out
-//! and a person at the screen: `RC9-REPORT.md` records them.
+//! the pointer on the desktop) needs a lab with a way out and a person at
+//! the screen: `RC9-REPORT.md` records them.
 //!
 //! The images are not committed: `just ci::hv-gate` (and `just raspi-ro4`
 //! in `hv/`) fetch them pinned by sha256 (`hv/scripts/raspi-images.sh`),
@@ -83,6 +88,43 @@ const MARKER: &str = "# vmlab: install the vmlab agent from the boot partition (
 
 /// The installer of the bootstrap ISO, which the first-boot entry runs.
 const INSTALL_SH: &str = include_str!("../../../../src/template/bootstrap/install.sh");
+
+/// Type `qcodes` on the board's USB keyboard over `display.sock`.
+fn type_keys(display: &Path, qcodes: &[&str]) {
+    use vmlab_hv_display::{Capabilities, Client, Message};
+    let keys = Client::connect(display, Capabilities(Capabilities::INPUT)).expect("display.sock");
+    for qcode in qcodes {
+        for down in [true, false] {
+            keys.send(&Message::Key {
+                qcode: (*qcode).into(),
+                down,
+            })
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// How many screens [`screen_shows`] reads before it gives up: the screen
+/// is read once a second, and the guest has already done what it shows.
+const SCREENS: usize = 30;
+
+/// Read the framebuffer until `tesseract` finds `word` on it, and give the
+/// text; `None` when the host has no `tesseract`. Panics when `word` does
+/// not come.
+fn screen_shows(display: &Path, word: &str) -> Option<String> {
+    let mut last = String::new();
+    for _ in 0..SCREENS {
+        let (width, height, pixels) = frame(display);
+        let text = recognize(width, height, &pixels)?;
+        if text.to_lowercase().contains(word) {
+            return Some(text);
+        }
+        last = text;
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    panic!("the framebuffer does not show {word:?}:\n{last}");
+}
 
 /// The process of the machine, killed when the test ends early.
 struct Machine(std::process::Child);
@@ -138,27 +180,42 @@ const CM4: Board = Board {
     revision: "b03140",
 };
 
-/// An image of RO4: the variable that names it, and whether it is the
-/// desktop, whose framebuffer shows no text login.
+/// An image of RO4: the variable that names it, and whether the getty of
+/// its tty1 takes keys at the framebuffer (the desktop's tty1 is the
+/// display manager's).
 struct Image {
     var: &'static str,
-    desktop: bool,
+    keys: bool,
+    ubuntu: bool,
 }
 
 const LITE: Image = Image {
     var: "VMLAB_HV_TEST_RASPIOS_IMAGE",
-    desktop: false,
+    keys: true,
+    ubuntu: false,
 };
 
 const DESKTOP: Image = Image {
     var: "VMLAB_HV_TEST_RASPIOS_DESKTOP_IMAGE",
-    desktop: true,
+    keys: false,
+    ubuntu: false,
 };
 
 const UBUNTU: Image = Image {
     var: "VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE",
-    desktop: false,
+    keys: true,
+    ubuntu: true,
 };
+
+impl Board {
+    /// Whether the board has a USB host for `image`'s keyboard: the CM4's is
+    /// the SoC's xHCI, which Raspberry Pi OS turns on (`otg_mode=1`), while
+    /// Ubuntu asks for the DWC2 in host mode, which group B2 does not model
+    /// (RD2, tier T3; RC7-REPORT.md).
+    fn keys(&self, image: &Image) -> bool {
+        !(self.name == "cm4" && image.ubuntu)
+    }
+}
 
 /// Words that a kernel line of a device of tier T1 must not hold (RO3).
 const PROBE_ERRORS: &[&str] = &["error", "fail", "timeout", "timed out", "not found"];
@@ -591,16 +648,9 @@ fn acceptance(image: &Image, board: &Board) {
     };
     let tag = format!("{} on {}", path.display(), board.name);
 
-    // RO7 1 and 3: the kernel log from its first line, the serial login.
+    // RO7 3: the serial login.
     let login = run.wait(0, LOGIN);
     let first = run.serial();
-    assert!(
-        first.trim_start().starts_with("[") && first.contains(BOOTING),
-        "the serial console has the kernel log from its first line\n{}",
-        first.get(..first.len().min(2048)).unwrap_or_default()
-    );
-    let model_line = format!("Machine model: {}", board.model);
-    assert!(first.contains(&model_line), "{model_line:?}\n{}", run.diagnostics());
     eprintln!("RO4 {tag}: the serial login at {:.1} s", run.secs());
 
     // RO4: agent ready with the first-boot files (RO7 9).
@@ -610,6 +660,35 @@ fn acceptance(image: &Image, board: &Board) {
         run.secs(),
         agent.info().os,
         agent.info().agent_version
+    );
+    // RO7 1: the kernel's log from its first line, on the serial console
+    // unless the image's command line says `quiet` (the desktop's does,
+    // as on a real board), and whole in the kernel's buffer.
+    let cmdline = ok(&mut agent, "cat /proc/cmdline");
+    let dmesg_head = ok(&mut agent, "dmesg | head -n 5");
+    let model_line = format!("Machine model: {}", board.model);
+    assert!(
+        dmesg_head.lines().next().is_some_and(|l| l.contains(BOOTING))
+            && dmesg_head.contains(&model_line),
+        "RO7 1: the kernel's log starts with its first line\n{dmesg_head}"
+    );
+    let quiet = cmdline.split_whitespace().any(|word| word == "quiet");
+    if !quiet {
+        assert!(
+            first.trim_start().starts_with('[')
+                && first.contains(BOOTING)
+                && first.contains(&model_line),
+            "RO7 1: the serial console has the kernel log from its first line\n{}",
+            first.get(..first.len().min(2048)).unwrap_or_default()
+        );
+    }
+    eprintln!(
+        "RO7 1 {tag}: the kernel log from its first line in dmesg; on the serial console: {}",
+        if quiet {
+            "no, the command line says quiet"
+        } else {
+            "yes"
+        }
     );
     // RO7 10.
     assert_eq!(ok(&mut agent, "nproc").trim(), "4", "RO7 10: four cores");
@@ -688,19 +767,32 @@ fn acceptance(image: &Image, board: &Board) {
     );
     eprintln!("RO7 4 {tag}: the lease: {}", address.trim());
 
-    // RO7 3 on the framebuffer.
-    let (width, height, pixels) = frame(&run.dir.path().join("display.sock"));
-    match recognize(width, height, &pixels) {
-        Some(text) => {
-            eprintln!("RO7 3 {tag}: the framebuffer, {width}x{height}, reads:\n{text}");
-            if !image.desktop {
-                assert!(
-                    text.to_lowercase().contains("login"),
-                    "RO7 3: the framebuffer shows the login\n{text}"
-                );
-            }
-        }
-        None => eprintln!("RO7 3 {tag}: no tesseract on this host; the framebuffer is not read"),
+    // RO7 3 and 5 on the framebuffer, once cloud-init has stopped writing
+    // to it: Enter on the USB keyboard makes the getty of tty1 print its
+    // prompt again, and a name typed there makes it ask for the password.
+    ok(&mut agent, "cloud-init status --wait >/dev/null 2>&1 || true");
+    let display = run.dir.path().join("display.sock");
+    let keys = image.keys && board.keys(image);
+    if keys {
+        type_keys(&display, &["ret"]);
+        let text = screen_shows(&display, "login");
+        eprintln!("RO7 3 {tag}: the framebuffer reads:\n{}", text.unwrap_or_default());
+        type_keys(&display, &["v", "m", "l", "a", "b", "ret"]);
+        ok(
+            &mut agent,
+            "until ps -eo args | grep -v grep | grep -q 'login -- vmlab'; do sleep 1; done",
+        );
+        let text = screen_shows(&display, "password");
+        eprintln!(
+            "RO7 5 {tag}: the name typed on the USB keyboard reached the getty of tty1, which asks for the password:\n{}",
+            text.unwrap_or_default()
+        );
+    } else {
+        let (width, height, pixels) = frame(&display);
+        eprintln!(
+            "RO7 3 {tag}: no keys on this one (see Board::keys); the framebuffer, {width}x{height}, reads:\n{}",
+            recognize(width, height, &pixels).unwrap_or_else(|| "(no tesseract)".into())
+        );
     }
 
     // RO7 8: an online snapshot while a copy runs.
