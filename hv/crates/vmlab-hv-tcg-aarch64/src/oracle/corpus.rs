@@ -40,8 +40,9 @@
 use super::follow::ROUND_COUNT;
 use super::{Compared, Core, Vectors, apply_system, compared, system_of};
 use crate::exec::Cpu;
+use crate::generated::decode::decode_for;
 use crate::state::State;
-use crate::sysreg::QEMU_CORTEX_A53;
+use crate::sysreg::{CpuModel, QEMU_CORTEX_A53, QEMU_NEOVERSE_N1};
 use crate::timer::Clock;
 use std::collections::BTreeMap;
 use vmlab_hv_tcg::FlatMemory;
@@ -72,6 +73,19 @@ pub struct Entry {
     /// The compared system registers that do not hold their reset value
     /// before the instruction, and those that it changed.
     pub system: Option<(Named, Named)>,
+}
+
+/// The CPU that an entry replays on: QEMU's `cortex-a53`, the leader of
+/// phase 3d, and `neoverse-n1` for a word of a set that only that later
+/// leader has (the LSE atomics, card Y4 of phase-aarch64-v8x).
+fn replay_model(encoding: u32) -> &'static CpuModel {
+    if decode_for(encoding, QEMU_CORTEX_A53.features).is_none()
+        && decode_for(encoding, QEMU_NEOVERSE_N1.features).is_some()
+    {
+        &QEMU_NEOVERSE_N1
+    } else {
+        &QEMU_CORTEX_A53
+    }
 }
 
 /// The values of the compared registers after a reset.
@@ -434,7 +448,7 @@ impl Entry {
         // registers of the entry.
         let compared = compared();
         let reset = reset_system(&compared);
-        let mut state = State::reset_as(self.before.pc, &QEMU_CORTEX_A53);
+        let mut state = State::reset_as(self.before.pc, replay_model(self.encoding));
         if let Some((before, _)) = &self.system {
             let values = with_named(&compared, &reset, before)?;
             apply_system(&mut state, &compared, &values);
