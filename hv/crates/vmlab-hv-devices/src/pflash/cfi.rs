@@ -85,7 +85,7 @@ impl CfiFlash {
     /// erase blocks: the riscv64 `virt` machine has banks of 32 MiB (phase
     /// 3b, DESIGN.md V1), and its CFI query says so.
     pub fn open_sized(path: &Path, writable: bool, size: usize) -> Result<Self, DeviceError> {
-        if !size.is_power_of_two() || size < BLOCK_SIZE || size > BANK_SIZE {
+        if !size.is_power_of_two() || !(BLOCK_SIZE..=BANK_SIZE).contains(&size) {
             return Err(DeviceError::Other(format!(
                 "a flash bank of {size} bytes is not a power of two of whole blocks"
             )));

@@ -520,8 +520,10 @@ fn compared(state: &State) -> [u64; 19] {
     ]
 }
 
-/// One record of the leader's stream.
+/// One record of the leader's stream. A record lives until the next one
+/// is read, millions a second: the large variant is not boxed.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Record {
     /// Before an instruction: its first 32 bits, its PC, and the registers.
     Instruction {
