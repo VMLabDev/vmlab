@@ -288,18 +288,25 @@ fn run(desc: MachineDescription, args: Args) -> Result<ExitReason, String> {
     );
 
     check_socket_path(&args.control)?;
-    let display_paths = desc.display.as_ref().map(|display| {
-        let directory = args.control.parent().unwrap_or(Path::new("."));
-        let native = display
-            .socket
-            .clone()
-            .unwrap_or_else(|| directory.join("display.sock"));
-        let rfb = display
-            .vnc_socket
-            .clone()
-            .unwrap_or_else(|| directory.join("vnc.sock"));
-        (native, rfb)
-    });
+    let directory = args.control.parent().unwrap_or(Path::new("."));
+    let display_paths = match (&desc.display, &desc.machine) {
+        (Some(display), _) => Some((
+            display
+                .socket
+                .clone()
+                .unwrap_or_else(|| directory.join("display.sock")),
+            display
+                .vnc_socket
+                .clone()
+                .unwrap_or_else(|| directory.join("vnc.sock")),
+        )),
+        // A Raspberry Pi has its display sockets at the defaults: the
+        // input of its VL805's keyboard and tablet (raspi RC5).
+        (None, vmlab_hv_proto::machine::Machine::Raspi(_)) => {
+            Some((directory.join("display.sock"), directory.join("vnc.sock")))
+        }
+        (None, _) => None,
+    };
     if let Some((native, rfb)) = &display_paths {
         check_socket_path(native)?;
         check_socket_path(rfb)?;
