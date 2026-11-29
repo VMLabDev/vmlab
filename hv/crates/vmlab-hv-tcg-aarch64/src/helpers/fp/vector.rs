@@ -274,9 +274,9 @@ pub fn recip_exponent(format: Format, a: u64, control: u32) -> (u64, u8) {
 /// `FMLAL` and `FMLSL` (Armv8.2 FHM, phase-aarch64-v8x L5): the single
 /// `addend` plus (or, `negate`, minus) the product of the half-precision
 /// `n` and `m`, rounded once. FZ flushes the addend and the result. FZ16
-/// flushes a denormal factor to a zero of its sign and raises no IDC for
-/// it: what QEMU's `max` does (the lockstep of card Y8, two rounds of seed
-/// 1). A half-precision factor is exact in single precision, and a NaN
+/// flushes a denormal factor to a zero of its sign, with no IDC, as for
+/// every half-precision operand (`operand`). A half-precision factor is
+/// exact in single precision, and a NaN
 /// keeps its payload and whether it signals, so the NaN rules of the fused
 /// operation hold as they are.
 pub fn mul_add_long(addend: u64, n: u64, m: u64, negate: bool, control: u32) -> (u64, u8) {

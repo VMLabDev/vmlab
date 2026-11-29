@@ -214,10 +214,14 @@ pub fn cumulative(flags: u8) -> u8 {
 
 /// An operand as the operation sees it. With flush-to-zero a denormal
 /// operand is a zero of its sign, and FPSR.IDC records that. A half-precision
-/// operand is flushed by FZ16 (`flushes`).
+/// operand is flushed by FZ16 (`flushes`), and QEMU's `max` raises no IDC
+/// for it (the lockstep of card Y8 of phase-aarch64-v8x), so neither does
+/// this.
 fn operand(format: Format, value: u64, fpcr: u32, flags: &mut u8) -> u64 {
     if flushes(format, fpcr) && format.is_denormal(value) {
-        *flags |= fpsr::IDC;
+        if format.bits != 16 {
+            *flags |= fpsr::IDC;
+        }
         format.zero(format.sign(value))
     } else {
         value
