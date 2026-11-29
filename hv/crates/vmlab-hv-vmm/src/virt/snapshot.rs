@@ -187,7 +187,7 @@ impl Virt {
     fn devices(&self) -> Vec<&parking_lot::Mutex<dyn Snapshot>> {
         let mut devices: Vec<&parking_lot::Mutex<dyn Snapshot>> = Vec::new();
         if let Some(gic) = &self.gic {
-            devices.push(gic.snapshot());
+            devices.extend(gic.snapshot());
             if let Some(its) = gic.its() {
                 devices.push(&**its);
             }
