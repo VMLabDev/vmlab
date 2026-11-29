@@ -40,9 +40,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow,
     IsWindowVisible, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW,
-    QS_ALLINPUT, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SwitchToThisWindow,
-    SetWindowPos, ShowWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
-    WM_CLOSE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME,
+    QS_ALLINPUT, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
+    SetWindowPos, ShowWindow, SwitchToThisWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME,
 };
 
 use super::capture::{Capture, Capturer};
@@ -668,8 +668,14 @@ impl Helper {
             replies,
             &FromHelper::Log(format!(
                 "input desktop {}: windows {}",
-                desktop.as_deref().unwrap_or("not readable (a secure desktop)"),
-                if suspended { "suspended" } else { "served again" }
+                desktop
+                    .as_deref()
+                    .unwrap_or("not readable (a secure desktop)"),
+                if suspended {
+                    "suspended"
+                } else {
+                    "served again"
+                }
             )),
         )?;
         let hwnds: Vec<(u64, u32)> = self.served.iter().map(|(&h, s)| (h, s.session)).collect();
