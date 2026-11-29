@@ -481,6 +481,20 @@ fn render(response: &DebugResponse) -> String {
                 let _ = writeln!(output, "{name:<8} {value:#018x}");
             }
         }
+        DebugResponse::Riscv64Registers { vcpu, registers } => {
+            let _ = writeln!(output, "vCPU {vcpu}");
+            for (n, value) in registers.x.iter().enumerate() {
+                let _ = writeln!(output, "{:<8} {value:#018x}", format!("x{n}"));
+            }
+            let _ = writeln!(output, "{:<8} {:#018x}", "pc", registers.pc);
+            let _ = writeln!(output, "{:<8} {}", "privilege", registers.privilege);
+            for (n, value) in registers.f.iter().enumerate() {
+                let _ = writeln!(output, "{:<8} {value:#018x}", format!("f{n}"));
+            }
+            for (name, value) in &registers.csr {
+                let _ = writeln!(output, "{name:<8} {value:#018x}");
+            }
+        }
     }
     output
 }

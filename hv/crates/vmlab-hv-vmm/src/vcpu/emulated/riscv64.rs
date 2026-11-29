@@ -177,6 +177,50 @@ impl Rv64Vcpu {
         self.cpu.state.instret
     }
 
+    /// One instruction of the hart, on the thread of the debug port while
+    /// the machine stays paused (card C9). The CLINT drives the lines of
+    /// the hart before and after it, as around a slice.
+    pub fn debug_step(&mut self) -> Result<(), String> {
+        self.tick();
+        let trap = self.cpu.step();
+        self.tick();
+        self.log_unknown();
+        match trap {
+            None => Ok(()),
+            Some(trap) => Err(format!(
+                "vcpu {}: the hart stopped at the exception {trap:?} at {:#x}",
+                self.id, self.cpu.state.pc
+            )),
+        }
+    }
+
+    /// The physical address of the virtual address `va` of a load in the
+    /// mode that the hart runs in now, by the walk of its page tables.
+    /// `None`: no valid mapping. PMP is not asked: the debug port reads
+    /// RAM, not what the hart may.
+    pub fn physical_address(&mut self, va: u64) -> Option<u64> {
+        use vmlab_hv_tcg_rv64::mmu;
+        let levels = mmu::levels(&self.cpu.state.csr, self.cpu.state.privilege);
+        if levels == 0 {
+            return Some(va);
+        }
+        let csrs = self.cpu.state.csr.clone();
+        mmu::walk(
+            &mut self.cpu.memory,
+            &csrs,
+            levels,
+            va,
+            vmlab_hv_tcg_rv64::pmp::Kind::Load,
+        )
+        .ok()
+        .map(|walked| walked.page | (va & 0xfff))
+    }
+
+    /// `time` now, as the hart reads it.
+    pub fn time(&self) -> u64 {
+        self.cpu.lines.time()
+    }
+
     fn tick(&self) {
         if let Some(clint) = &self.clint {
             clint.tick();
