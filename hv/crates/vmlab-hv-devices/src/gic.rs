@@ -88,7 +88,10 @@ pub fn set_current_cpu(cpu: usize) {
     CURRENT_CPU.with(|current| current.set(cpu));
 }
 
-fn current_cpu() -> usize {
+/// The vCPU that this thread runs, as [`set_current_cpu`] said: 0 on any
+/// other thread. The AIC of the Apple M1 has a per-CPU view too
+/// (`apple::aic`).
+pub fn current_cpu() -> usize {
     CURRENT_CPU.with(Cell::get)
 }
 
