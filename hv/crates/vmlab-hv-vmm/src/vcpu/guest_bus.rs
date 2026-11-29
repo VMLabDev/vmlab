@@ -118,12 +118,17 @@ impl Stamps {
                     .is_ok();
             }
         }
-        if ended {
-            self.ends.fetch_add(1, Ordering::SeqCst);
-        }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         for page in &self.pages[pages] {
             page.store(generation, Ordering::SeqCst);
+        }
+        // After the stamps: a CPU that sees the count move starts a new
+        // epoch and checks the stamp of each block again, which must then
+        // be the new one. Before them, a CPU between the two would keep the
+        // old stamp for the new epoch, and no later move would come for
+        // that write (card #1284).
+        if ended {
+            self.ends.fetch_add(1, Ordering::SeqCst);
         }
         ended
     }
