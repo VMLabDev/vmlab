@@ -194,7 +194,10 @@ impl Run {
         let serial_log = run_dir.join("serial.log");
         let console = run_dir.join("console.sock");
         let control_path = run_dir.join("control.sock");
-        for path in [&serial_log, &console, &control_path] {
+        // A B2 board serves its display sockets beside the control socket.
+        let display = run_dir.join("display.sock");
+        let vnc = run_dir.join("vnc.sock");
+        for path in [&serial_log, &console, &control_path, &display, &vnc] {
             match std::fs::remove_file(path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
