@@ -1,7 +1,9 @@
 import <vmlab.wcl>
 
 // The 2D guest of the capture spike (AC2): Windows 11 on vmlab-hv with no
-// gpu {}, so Direct3D is WARP. Secure Boot is on (the profile's default).
+// gpu {}, so Direct3D is WARP. Secure Boot is off: the Red Hat IVSHMEM driver
+// does not load with it on (P0-REPORT.md, K1), and the operator made Secure
+// Boot off a requirement of the window device (D9).
 // The window region comes from hv-launch.py, the host config's vmlab_hv.
 lab "ac2-2d" {
   vm "win" {
@@ -9,6 +11,7 @@ lab "ac2-2d" {
     template     = "x86_64/windows-11@26100.1742.11#standard"
     cpus         = 4
     memory       = 8GiB
+    secure_boot  = false
     agent_update = false
     nic { nat = true }
   }

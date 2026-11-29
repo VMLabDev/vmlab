@@ -11,7 +11,7 @@ These are the tools of P0 proof 3 of `../DESIGN.md`. Their numbers are in
 | `hv-launch.py` | The host config's `vmlab_hv` for the spike. It gives the machine the shared-memory device with a 256 MiB region. |
 | `fetch-ivshmem.sh` | Downloads the Red Hat IVSHMEM driver that `guest/vdisplay-windows/dependencies.json` pins and checks its sha256. |
 | `install-ivshmem.ps1` | Installs that driver alone in the guest, with the Red Hat signer check and without the Test Mode check (H8). |
-| `lab-2d/`, `lab-win3d/` | The two guests: Windows 11 with no `gpu {}` and Secure Boot on (WARP), and Windows 11 with the win3d driver on a host GPU. |
+| `lab-2d/`, `lab-win3d/` | The two guests: Windows 11 with no `gpu {}` (WARP), and Windows 11 with the win3d driver on a host GPU. Both with Secure Boot off (D9). |
 | `prepare.sh` | Readies a running VM: the program, the driver, and a logged-on standard user `spike` on the console. |
 | `run.sh` | One measurement: the mover and the capture run in the console session as `spike`, the reader runs on the host. |
 | `start-in-console.ps1` | Starts a command file in the console session as the logged-on user, through a scheduled task with an interactive principal. `run.sh` copies it into the guest. |
@@ -72,7 +72,10 @@ Mover options: `--pattern full|box`, `--width`, `--height`, `--seconds`,
 Capture options: `--standalone`, `--memory` (the region in the program's own
 memory: the guest side alone, for a guest without a working IVSHMEM device),
 `--buffers 2|3`, `--no-compare`, `--adapter hardware|warp`, `--class`,
-`--hwnd`.
+`--hwnd`, `--pipeline` (two staging textures: a frame's copy is issued when
+it arrives and mapped without waiting once the GPU has done it, O3a) and
+`--from-shadow` (with the compare, the rows go into the buffer from the
+compare's copy of the frame, not from the mapped staging memory again).
 
 For a guest without the device, `SPIKE_NO_DRIVER=1 prepare.sh ...` skips the
 driver and `SPIKE_READER=none run.sh ... -- --memory` skips the reader. This
@@ -80,6 +83,8 @@ is how the win3d numbers were taken: vmlab-hv refuses the shared-memory
 device beside Venus, so `lab-win3d` runs with the real vmlab-hv as
 `vmlab_hv`, not `hv-launch.py`.
 
-The IVSHMEM driver does not load on `lab-2d` as it is, with Secure Boot on
-(`../P0-REPORT.md`, K1). The runs over the BAR set `secure_boot = false` in
-`lab-2d/vmlab.wcl` and restarted the machine.
+The IVSHMEM driver does not load with Secure Boot on (`../P0-REPORT.md`,
+K1), so `lab-2d` sets `secure_boot = false` (D9). Its first boot with Secure
+Boot off failed once in Windows setup (M6). The runs of the report booted the
+machine first without the line, then put it back and restarted the machine
+(`vmlab vm stop win`, `vmlab vm start win`).

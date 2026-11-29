@@ -1,5 +1,6 @@
 //! The Windows half: the IVSHMEM device, the mover window and the capture loop.
 
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr::{read_volatile, write_volatile};
 use std::sync::atomic::{Ordering, fence};
@@ -20,11 +21,12 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_FLAG_DO_NOT_WAIT,
+    D3D11_MAP_READ,
     D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
-use windows::Win32::Graphics::Dxgi::{DXGI_ADAPTER_DESC, IDXGIDevice};
+use windows::Win32::Graphics::Dxgi::{DXGI_ADAPTER_DESC, DXGI_ERROR_WAS_STILL_DRAWING, IDXGIDevice};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CDS_FULLSCREEN, ChangeDisplaySettingsExW,
     CreateCompatibleDC, CreateDIBSection, DEVMODEW, DIB_RGB_COLORS, DM_PELSHEIGHT, DM_PELSWIDTH,
@@ -715,6 +717,216 @@ impl Slot {
     }
 }
 
+fn staging_texture(d3d: &ID3D11Device, width: u32, height: u32) -> Result<ID3D11Texture2D> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        MiscFlags: 0,
+    };
+    let mut texture = None;
+    // SAFETY: a valid description and out pointer.
+    unsafe { d3d.CreateTexture2D(&desc, None, Some(&mut texture)) }
+        .map_err(err("CreateTexture2D"))?;
+    texture.ok_or_else(|| "no staging texture".into())
+}
+
+/// A frame whose copy into a staging texture is issued and not yet read.
+struct Pending {
+    index: usize,
+    /// QPC when the frame was taken from the pool, and when its copy was issued.
+    t0: i64,
+    issued: i64,
+    host_at_t0: u64,
+    wgc_qpc: i64,
+}
+
+/// The state of the capture loop that a frame's reading changes.
+struct Run<'a> {
+    device: &'a Device,
+    clock: &'a Clock,
+    compare: bool,
+    from_shadow: bool,
+    stamp_row: usize,
+    count: usize,
+    helper_epoch: u32,
+    window_counter: u64,
+    slot: Option<Slot>,
+    shadow: Vec<u8>,
+    gpu_copy: Samples,
+    copy_to_map: Samples,
+    row_compare: Samples,
+    bar_copy: Samples,
+    publish: Samples,
+    total: Samples,
+    app_to_publish: Samples,
+    wgc_to_publish: Samples,
+    published: u64,
+    unchanged: u64,
+    stamped: u64,
+}
+
+impl Run<'_> {
+    /// A new window size: a new shadow and the slot claimed with new extents.
+    fn claim(&mut self, width: u32, height: u32) -> Result<()> {
+        self.shadow = vec![0; (width * 4 * height) as usize];
+        self.window_counter += 1;
+        self.slot = Some(Slot::claim(
+            self.device,
+            width,
+            height,
+            self.count,
+            (self.helper_epoch as u64) << 32 | self.window_counter,
+        )?);
+        Ok(())
+    }
+
+    /// Maps the staging texture of `p` and publishes its frame (H3, L4).
+    /// With `wait` false, returns false while the GPU has not done the copy.
+    fn finish(
+        &mut self,
+        context: &ID3D11DeviceContext,
+        staged: &ID3D11Texture2D,
+        p: &Pending,
+        (width, height): (u32, u32),
+        wait: bool,
+    ) -> Result<bool> {
+        let clock = self.clock;
+        let device = self.device;
+        let tm = clock.now();
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        let flags = if wait {
+            0
+        } else {
+            D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32
+        };
+        // SAFETY: a live staging texture with CPU read access.
+        match unsafe { context.Map(staged, 0, D3D11_MAP_READ, flags, Some(&mut mapped)) } {
+            Ok(()) => {}
+            Err(e) if !wait && e.code() == DXGI_ERROR_WAS_STILL_DRAWING => return Ok(false),
+            Err(e) => return Err(format!("Map: {e}")),
+        }
+        let t1 = clock.now();
+        let pitch = mapped.RowPitch as usize;
+        let row_bytes = width as usize * 4;
+        // SAFETY: the mapping covers RowPitch * height bytes until the Unmap.
+        let source = unsafe {
+            std::slice::from_raw_parts(mapped.pData as *const u8, pitch * height as usize)
+        };
+        let row = |y: usize| &source[y * pitch..y * pitch + row_bytes];
+        let stamp = (self.stamp_row < height as usize
+            && width as usize >= STAMP_BITS + STAMP_MARKER)
+            .then(|| read_stamp(row(self.stamp_row)))
+            .flatten();
+        // H3: compare rows with the last frame while keeping a copy of it.
+        let damage = if self.compare {
+            let (mut first, mut last) = (None, 0u32);
+            for y in 0..height as usize {
+                let old = &mut self.shadow[y * row_bytes..(y + 1) * row_bytes];
+                if old != row(y) {
+                    old.copy_from_slice(row(y));
+                    first.get_or_insert(y as u32);
+                    last = y as u32;
+                }
+            }
+            first.map(|f| (f, last))
+        } else {
+            Some((0, height - 1))
+        };
+        let t2 = clock.now();
+        let Some(damage) = damage else {
+            self.unchanged += 1;
+            // SAFETY: mapped above.
+            unsafe { context.Unmap(staged, 0) };
+            return Ok(true);
+        };
+        let slot = self.slot.as_mut().ok_or("no slot")?;
+        for owed in slot.owed.iter_mut() {
+            *owed = union(*owed, Some(damage));
+        }
+        let back = (slot.front + 1) % self.count;
+        let rows = slot.owed[back].take().unwrap();
+        let base = slot.buffers[back];
+        for y in rows.0..=rows.1 {
+            let y = y as usize;
+            let from = if self.from_shadow {
+                &self.shadow[y * row_bytes..(y + 1) * row_bytes]
+            } else {
+                row(y)
+            };
+            // SAFETY: the extent holds stride * height bytes inside the region.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    from.as_ptr(),
+                    device
+                        .base
+                        .add((base + y as u64 * slot.stride as u64) as usize),
+                    row_bytes,
+                );
+            }
+        }
+        // SAFETY: mapped above.
+        unsafe { context.Unmap(staged, 0) };
+        let t3 = clock.now();
+        // Publication (L4): fields, front buffer, a full fence, the sequence, the doorbell.
+        let table = device.r64(H_TABLE);
+        device.w32(table + S_DAMAGE, 0);
+        device.w32(table + S_DAMAGE + 4, damage.0);
+        device.w32(table + S_DAMAGE + 8, width);
+        device.w32(table + S_DAMAGE + 12, damage.1 - damage.0 + 1);
+        device.w32(table + S_FRONT, back as u32);
+        slot.front = back;
+        slot.seq = slot.seq.wrapping_add(1).max(1);
+        let entry = ring_entry(slot.seq);
+        let at = |qpc: i64| -> u64 {
+            if p.host_at_t0 == 0 {
+                0
+            } else {
+                (p.host_at_t0 as i64 - clock.ns(p.t0 - qpc) as i64).max(0) as u64
+            }
+        };
+        device.w32(entry + R_SEQ, 0);
+        fence(Ordering::SeqCst);
+        device.w64(entry + R_APP_PRESENT, stamp.map_or(0, at));
+        device.w64(entry + R_WGC_PRESENT, at(p.wgc_qpc));
+        device.w32(entry + R_ROWS_COPIED, rows.1 - rows.0 + 1);
+        device.w32(entry + R_ROWS_DAMAGED, damage.1 - damage.0 + 1);
+        let t4 = clock.now();
+        device.w64(entry + R_PUBLISH, at(t4));
+        fence(Ordering::SeqCst);
+        device.w32(entry + R_SEQ, slot.seq);
+        fence(Ordering::SeqCst);
+        device.w32(table + S_SEQ, slot.seq);
+        fence(Ordering::SeqCst);
+        device.ring();
+        let t5 = clock.now();
+        self.published += 1;
+        // The CPU's own time: issuing the copy, then from the Map to the doorbell.
+        let issue = clock.us(p.issued - p.t0);
+        self.gpu_copy.push(issue + clock.us(t1 - tm));
+        self.copy_to_map.push(clock.us(t1 - p.issued));
+        self.row_compare.push(clock.us(t2 - t1));
+        self.bar_copy.push(clock.us(t3 - t2));
+        self.publish.push(clock.us(t5 - t3));
+        self.total.push(issue + clock.us(t5 - tm));
+        self.wgc_to_publish.push(clock.us(t4 - p.wgc_qpc));
+        if let Some(stamp) = stamp {
+            self.stamped += 1;
+            self.app_to_publish.push(clock.us(t4 - stamp));
+        }
+        Ok(true)
+    }
+}
+
 fn capture(args: &[String]) -> Result<()> {
     let seconds = number(args, "--seconds", 30)?;
     let count = number(args, "--buffers", 2)? as usize;
@@ -722,6 +934,10 @@ fn capture(args: &[String]) -> Result<()> {
         return Err("--buffers: 2 or 3".into());
     }
     let compare = !flag(args, "--no-compare");
+    let pipeline = flag(args, "--pipeline");
+    // `--from-shadow`: copy the rows into the buffer from the compare's copy
+    // of the frame (cached memory), not from the mapped staging texture again.
+    let from_shadow = compare && flag(args, "--from-shadow");
     let stamp_row = number(args, "--stamp-row", 400)? as usize;
     let kind = match option(args, "--adapter").unwrap_or("hardware") {
         "hardware" => D3D_DRIVER_TYPE_HARDWARE,
@@ -782,20 +998,39 @@ fn capture(args: &[String]) -> Result<()> {
     let border_off = session.SetIsBorderRequired(false).is_ok();
     session.StartCapture().map_err(err("StartCapture"))?;
 
-    let mut slot: Option<Slot> = None;
-    let mut window_counter = 0u64;
-    let mut staging: Option<(ID3D11Texture2D, u32, u32)> = None;
-    let mut shadow: Vec<u8> = Vec::new();
-    let mut gpu_copy = Samples::default();
-    let mut row_compare = Samples::default();
-    let mut bar_copy = Samples::default();
-    let mut publish = Samples::default();
-    let mut total = Samples::default();
-    let mut app_to_publish = Samples::default();
-    let mut wgc_to_publish = Samples::default();
-    let (mut arrived, mut published, mut unchanged, mut skipped, mut resized) =
-        (0u64, 0u64, 0u64, 0u64, 0u64);
-    let mut stamped = 0u64;
+    // `--pipeline` (O3a): two staging textures. A frame's copy is issued when
+    // the frame arrives and mapped once the GPU has done it (Map with
+    // D3D11_MAP_FLAG_DO_NOT_WAIT), so the copy of one frame runs while the
+    // CPU reads the frame before it. Without it, the copy is mapped at once.
+    let depth = if pipeline { 2 } else { 1 };
+    let mut run = Run {
+        device: &device,
+        clock: &clock,
+        compare,
+        from_shadow,
+        stamp_row,
+        count,
+        helper_epoch,
+        window_counter: 0,
+        slot: None,
+        shadow: Vec::new(),
+        gpu_copy: Samples::default(),
+        copy_to_map: Samples::default(),
+        row_compare: Samples::default(),
+        bar_copy: Samples::default(),
+        publish: Samples::default(),
+        total: Samples::default(),
+        app_to_publish: Samples::default(),
+        wgc_to_publish: Samples::default(),
+        published: 0,
+        unchanged: 0,
+        stamped: 0,
+    };
+    let mut staging: Vec<ID3D11Texture2D> = Vec::new();
+    let mut staged_size = (0u32, 0u32);
+    let mut pending: VecDeque<Pending> = VecDeque::new();
+    let mut next = 0usize;
+    let (mut arrived, mut skipped, mut resized, mut dropped) = (0u64, 0u64, 0u64, 0u64);
     let reader_alive = || device.r32(M_READER) == READER_ALIVE;
     let host_now = || device.r64(M_HOST_NOW);
     let mut heartbeat = 0u64;
@@ -806,6 +1041,13 @@ fn capture(args: &[String]) -> Result<()> {
     while clock.now() < end {
         heartbeat += 1;
         device.w64(G_HEARTBEAT, heartbeat);
+        // The copies that the GPU has finished.
+        while let Some(p) = pending.front() {
+            if !run.finish(&context, &staging[p.index], p, staged_size, false)? {
+                break;
+            }
+            pending.pop_front();
+        }
         let mut latest = None;
         while let Ok(frame) = pool.TryGetNextFrame() {
             if latest.is_some() {
@@ -814,7 +1056,8 @@ fn capture(args: &[String]) -> Result<()> {
             latest = Some(frame);
         }
         let Some(frame) = latest else {
-            std::thread::sleep(Duration::from_micros(500));
+            let pause = if pending.is_empty() { 500 } else { 100 };
+            std::thread::sleep(Duration::from_micros(pause));
             continue;
         };
         arrived += 1;
@@ -846,148 +1089,58 @@ fn capture(args: &[String]) -> Result<()> {
             // SAFETY: a live surface of this device.
             unsafe { access.GetInterface() }.map_err(err("GetInterface"))?
         };
-        if staging
-            .as_ref()
-            .is_none_or(|s| s.1 != width || s.2 != height)
-        {
-            let desc = D3D11_TEXTURE2D_DESC {
-                Width: width,
-                Height: height,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                Usage: D3D11_USAGE_STAGING,
-                BindFlags: 0,
-                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                MiscFlags: 0,
-            };
-            let mut texture = None;
-            // SAFETY: a valid description and out pointer.
-            unsafe { d3d.CreateTexture2D(&desc, None, Some(&mut texture)) }
-                .map_err(err("CreateTexture2D"))?;
-            staging = Some((texture.ok_or("no staging texture")?, width, height));
-            shadow = vec![0; (width * 4 * height) as usize];
-            window_counter += 1;
-            slot = Some(Slot::claim(
-                &device,
-                width,
-                height,
-                count,
-                (helper_epoch as u64) << 32 | window_counter,
-            )?);
+        if staged_size != (width, height) {
+            dropped += pending.len() as u64;
+            pending.clear();
+            next = 0;
+            staging = (0..depth)
+                .map(|_| staging_texture(&d3d, width, height))
+                .collect::<Result<_>>()?;
+            staged_size = (width, height);
+            run.claim(width, height)?;
         }
-        let staged = &staging.as_ref().unwrap().0;
-        let slot_ref = slot.as_mut().unwrap();
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        if pending.len() == depth {
+            let p = pending.pop_front().unwrap();
+            run.finish(&context, &staging[p.index], &p, staged_size, true)?;
+        }
+        let index = next;
+        next = (next + 1) % depth;
         // SAFETY: both textures are live and of the same size and format.
         unsafe {
-            context.CopyResource(staged, &texture);
-            context
-                .Map(staged, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                .map_err(err("Map"))?;
-        }
-        let t1 = clock.now();
-        let pitch = mapped.RowPitch as usize;
-        let row_bytes = width as usize * 4;
-        // SAFETY: the mapping covers RowPitch * height bytes.
-        let source = unsafe {
-            std::slice::from_raw_parts(mapped.pData as *const u8, pitch * height as usize)
-        };
-        let row = |y: usize| &source[y * pitch..y * pitch + row_bytes];
-        let stamp = (stamp_row < height as usize && width as usize >= STAMP_BITS + STAMP_MARKER)
-            .then(|| read_stamp(row(stamp_row)))
-            .flatten();
-        // H3: compare rows with the last frame while keeping a copy of it.
-        let damage = if compare {
-            let (mut first, mut last) = (None, 0u32);
-            for y in 0..height as usize {
-                let old = &mut shadow[y * row_bytes..(y + 1) * row_bytes];
-                if old != row(y) {
-                    old.copy_from_slice(row(y));
-                    first.get_or_insert(y as u32);
-                    last = y as u32;
-                }
-            }
-            first.map(|f| (f, last))
-        } else {
-            Some((0, height - 1))
-        };
-        let t2 = clock.now();
-        let Some(damage) = damage else {
-            unchanged += 1;
-            // SAFETY: mapped above.
-            unsafe { context.Unmap(staged, 0) };
-            continue;
-        };
-        for owed in slot_ref.owed.iter_mut() {
-            *owed = union(*owed, Some(damage));
-        }
-        let back = (slot_ref.front + 1) % count;
-        let rows = slot_ref.owed[back].take().unwrap();
-        let base = slot_ref.buffers[back];
-        for y in rows.0..=rows.1 {
-            // SAFETY: the extent holds stride * height bytes inside the region.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    row(y as usize).as_ptr(),
-                    device
-                        .base
-                        .add((base + y as u64 * slot_ref.stride as u64) as usize),
-                    row_bytes,
-                );
+            context.CopyResource(&staging[index], &texture);
+            if pipeline {
+                context.Flush();
             }
         }
-        // SAFETY: mapped above.
-        unsafe { context.Unmap(staged, 0) };
-        let t3 = clock.now();
-        // Publication (L4): fields, front buffer, a full fence, the sequence, the doorbell.
-        let table = device.r64(H_TABLE);
-        device.w32(table + S_DAMAGE, 0);
-        device.w32(table + S_DAMAGE + 4, damage.0);
-        device.w32(table + S_DAMAGE + 8, width);
-        device.w32(table + S_DAMAGE + 12, damage.1 - damage.0 + 1);
-        device.w32(table + S_FRONT, back as u32);
-        slot_ref.front = back;
-        slot_ref.seq = slot_ref.seq.wrapping_add(1).max(1);
-        let entry = ring_entry(slot_ref.seq);
-        let at = |qpc: i64| -> u64 {
-            if host_at_t0 == 0 {
-                0
-            } else {
-                (host_at_t0 as i64 - clock.ns(t0 - qpc) as i64).max(0) as u64
-            }
-        };
-        device.w32(entry + R_SEQ, 0);
-        fence(Ordering::SeqCst);
-        device.w64(entry + R_APP_PRESENT, stamp.map_or(0, at));
-        device.w64(entry + R_WGC_PRESENT, at(wgc_qpc));
-        device.w32(entry + R_ROWS_COPIED, rows.1 - rows.0 + 1);
-        device.w32(entry + R_ROWS_DAMAGED, damage.1 - damage.0 + 1);
-        let t4 = clock.now();
-        device.w64(entry + R_PUBLISH, at(t4));
-        fence(Ordering::SeqCst);
-        device.w32(entry + R_SEQ, slot_ref.seq);
-        fence(Ordering::SeqCst);
-        device.w32(table + S_SEQ, slot_ref.seq);
-        fence(Ordering::SeqCst);
-        device.ring();
-        let t5 = clock.now();
-        published += 1;
-        gpu_copy.push(clock.us(t1 - t0));
-        row_compare.push(clock.us(t2 - t1));
-        bar_copy.push(clock.us(t3 - t2));
-        publish.push(clock.us(t5 - t3));
-        total.push(clock.us(t5 - t0));
-        wgc_to_publish.push(clock.us(t4 - wgc_qpc));
-        if let Some(stamp) = stamp {
-            stamped += 1;
-            app_to_publish.push(clock.us(t4 - stamp));
+        drop(texture);
+        let _ = frame.Close();
+        let issued = clock.now();
+        pending.push_back(Pending {
+            index,
+            t0,
+            issued,
+            host_at_t0,
+            wgc_qpc,
+        });
+        if !pipeline {
+            let p = pending.pop_front().unwrap();
+            run.finish(&context, &staging[p.index], &p, staged_size, true)?;
         }
     }
+    let Run {
+        gpu_copy,
+        copy_to_map,
+        row_compare,
+        bar_copy,
+        publish,
+        total,
+        app_to_publish,
+        wgc_to_publish,
+        published,
+        unchanged,
+        stamped,
+        ..
+    } = run;
     let wall = clock.ns(clock.now() - start) / 1e9;
     let cpu = cpu_seconds() - cpu0;
     let table = device.r64(H_TABLE);
@@ -1003,16 +1156,17 @@ fn capture(args: &[String]) -> Result<()> {
     let region = &device.path;
     let summary = format!(
         "{{\"region\":{region:?},\"adapter\":{adapter:?},\"width\":{},\"height\":{},\"buffers\":{count},\"compare\":{compare},\
-\"cursor_off\":{cursor_off},\"border_off\":{border_off},\"seconds\":{wall:.3},\"arrived\":{arrived},\
-\"published\":{published},\"unchanged\":{unchanged},\"skipped\":{skipped},\"resized\":{resized},\
+\"pipeline\":{pipeline},\"from_shadow\":{from_shadow},\"cursor_off\":{cursor_off},\"border_off\":{border_off},\"seconds\":{wall:.3},\"arrived\":{arrived},\
+\"published\":{published},\"unchanged\":{unchanged},\"skipped\":{skipped},\"resized\":{resized},\"dropped\":{dropped},\
 \"stamped\":{stamped},\"fps\":{:.2},\"cpu_seconds\":{cpu:.3},\"cpu_cores\":{:.3},\"exe_bytes\":{exe},\
-\"us\":{{\"gpu_copy_map\":{},\"row_compare\":{},\"bar_copy\":{},\"publish\":{},\"total\":{},\
+\"us\":{{\"gpu_copy_map\":{},\"copy_to_map\":{},\"row_compare\":{},\"bar_copy\":{},\"publish\":{},\"total\":{},\
 \"app_to_publish\":{},\"wgc_to_publish\":{}}}}}",
         size.Width,
         size.Height,
         published as f64 / wall,
         cpu / wall,
         gpu_copy.json(),
+        copy_to_map.json(),
         row_compare.json(),
         bar_copy.json(),
         publish.json(),

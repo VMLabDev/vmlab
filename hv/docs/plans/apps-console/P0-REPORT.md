@@ -7,7 +7,8 @@ card: 1310
 
 # P0 report: the capture spike and its numbers (AC2)
 
-This is P0 proof 3 of `DESIGN.md`, measured on helios on 2026-11-29 with the
+This is P0 proof 3 of `DESIGN.md`, measured on helios on 2026-11-29 in two
+rounds (sections 1 to 6, then section 7 after D9 and D10) with the
 tools under `measure/` (`measure/README.md`). The raw numbers of every run
 are in `measure/results/`. The codes `D`, `F`, `H`, `L`, `R`, `U`, `W`, `Q`
 are the design's. The new codes of this report are `M` (measurements), `K`
@@ -15,29 +16,47 @@ are the design's. The new codes of this report are `M` (measurements), `K`
 
 ## Result
 
-**The gate of P0 is not passed, and P1 waits.** Two reasons:
+**The gate of P0 passes on the operator's decisions D9 and D10, with the
+win3d number measured on the guest side only.** The first round (sections 1
+to 6) did not pass it, for two reasons: **K1**, R1 happened (the pinned Red
+Hat IVSHMEM driver does not load on Windows 11 with Secure Boot on, the stop
+of Q7), and **K2**, the win3d guest reached 28.6 frames per second against a
+bar of 60, the helper at 0.84 core (M5). The operator then decided (thread 4,
+2026-11-29):
 
-- **K1. R1 happened.** On Windows 11 with Secure Boot on and Test Mode off,
-  the pinned Red Hat IVSHMEM driver does not load. This is the stop of Q7. The
-  card rule says: stop and report. The options are in section 5.
-- **K2. The win3d guest misses its bar by half.** On a win3d guest the
-  synchronous capture reaches 28.6 frames per second for a 1080p window, not
-  60, and the helper uses 0.84 of a guest core. The cause is the readback
-  through the guest GPU driver (M5).
+- **D9** (the option O4 of thread 4): Secure Boot off is a requirement of the
+  window device. The Red Hat IVSHMEM driver is used with Secure Boot off, with
+  no signed driver.
+- **D10:** the bar of a win3d guest is 30 frames per second in P1, and the
+  pipelined readback (O3a, the first way of O3) goes into AC5.
 
-On the 2D guest, with Secure Boot off so that the driver loads, the whole
-path of P0 meets the 2D bar of Q5, with a small margin on the frame rate:
+The second round (section 7) ran the rest of the proof under these rules:
 
-| Bar of Q5, 2D guest, 1080p moving window | Measured (M3) | Holds |
+| Bar | Measured | Holds |
 |---|---|---|
-| at least 30 frames per second | 31.1 | yes, by 1.1 |
-| at most 50 ms from present to display client | p50 13.6 ms, p95 21.5 ms, max 24.3 ms | yes |
-| at most one guest core for the helper | 0.098 core | yes |
-| win3d guest: at least 60 frames per second | 28.6, guest side only (M5) | no |
+| 2D, 1080p moving window: at least 30 frames per second | 31.0 (M6) | yes, by 1.0 |
+| 2D: at most 50 ms from present to display client | p50 14.3 ms, p95 22.1 ms, max 32.4 ms (M6) | yes |
+| 2D: at most one guest core for the helper | 0.10 core (M6) | yes |
+| win3d (D10): at least 30 frames per second | 38.8 and 45.3 with a WARP capture device, 0.16 to 0.19 core (M8) | yes, guest side only |
 
-The 2D numbers count only with Secure Boot off, which the design does not
-allow (G6, D3). So they say that the path is worth a signed driver on 2D
-guests. They do not open P1.
+- **K1 still holds, and D9 answers it.** With Secure Boot off the driver
+  loads with Test Mode off, a standard user maps the region and a second map
+  is refused (K4 to K6, again in round 2).
+- **K10. O3a does not help win3d.** With two staging textures and a Map that
+  does not wait, the readback costs the same and the rate stays at 29 frames
+  per second (M7): the win3d driver does the whole readback inside
+  `CopyResource`, on the CPU, before the call returns.
+- **K11. Capture on a WARP device does.** A frame pool on a WARP D3D11 device
+  in a win3d guest gets each window frame through a copy that the system
+  makes between the adapters. That copy costs the guest less than the win3d
+  driver's readback: 38.8 and 45.3 frames per second, the helper at 0.16 to
+  0.19 core, the whole guest at 1.09 cores against 1.87 (M8, M9).
+  **Recommended for AC5:** the helper captures on a WARP device on every
+  guest, in place of O3a.
+- **The win3d host side is not measured.** vmlab-hv still refuses the
+  shared-memory device beside Venus (K8). AC1 and AC4 lift that. Per frame
+  the guest side of win3d now costs about what that of the 2D guest costs
+  (3.2 to 3.4 ms against 3.6 ms), where the host side was measured (M6).
 
 ## 1. What was built
 
@@ -230,3 +249,90 @@ first option of R1, a newer signed build of the same driver, empty.
   that device's reader will do, in a process of its own.
 - No number for a virgl guest: Windows has no virgl driver.
 - The 2D desktop stayed at 1024x768 (M2).
+
+## 7. Round 2: after D9 and D10
+
+The same tools, with two more options in the capture program
+(`measure/README.md`): `--pipeline` (O3a: two staging textures, the copy of a
+frame issued when it arrives and mapped with `D3D11_MAP_FLAG_DO_NOT_WAIT` when
+the GPU has done it) and `--from-shadow` (the rows go into the buffer from the
+compare's copy of the frame in cached memory, not from the mapped staging
+memory again). The files are `measure/results/r2-*`. In every run the mover
+drew 3 598 to 3 601 frames in 60 s.
+
+- **M6. 2D, the whole path, Secure Boot off, the program of round 2.**
+  `lab-2d` now sets `secure_boot = false` (D9). Its first boot with Secure
+  Boot off failed in Windows setup ("Why did my PC restart?"), once, cause not
+  looked into, so the machine booted first with Secure Boot on and then
+  restarted with it off, as in round 1. `Confirm-SecureBootUEFI`: the
+  variable is undefined. The driver loaded (`status=OK`, Test Mode off) and
+  the second map was refused (`0x80070224`).
+
+  | Run | guest fps | host fps | core | staging copy and map | rows | BAR | present to host copy done | host copy full / damage | L4 retries |
+  |---|---|---|---|---|---|---|---|---|---|
+  | `r2-bar-full-2b` | 31.0 | 31.1 | 0.102 | 2.86 ms | 0.48 ms | 0.23 ms | 14.3 / 22.1, max 32.4 ms | 0.62 / 0.29 ms | 0 |
+  | `r2-bar-box-2b` | 31.0 | 31.0 | 0.085 | 2.69 ms | 0.40 ms | 0.07 ms | 13.9 / 21.3, max 30.8 ms | 0.57 / 0.09 ms | 0 |
+  | `r2-bar-full-pipe` | 30.9 | 30.9 | 0.106 | 0.17 ms | 0.62 ms | 0.26 ms | 15.2 / 23.3, max 31.8 ms | 0.71 / 0.36 ms | 1 |
+
+  These agree with M3. On WARP the copy is really asynchronous: with
+  `--pipeline` the helper's own time per frame falls from 3.6 ms to 1.1 ms,
+  and the copy takes 3.1 ms on the GPU side meanwhile. The rate stays the
+  compositor's (M2), and the guest core is the same. The one L4 retry of the
+  pipelined run was read again with success (`torn` 0).
+- **M7. win3d, the hardware device, Secure Boot off** (`--memory`, as M5).
+
+  | Run | fps | core | issue of the copy and map | copy issued to map done | rows | copy | total per frame | app draw to publish |
+  |---|---|---|---|---|---|---|---|---|
+  | `r2-w3-sync` | 28.2 | 0.911 | 22.5 ms | 0.11 ms | 9.59 ms | 2.99 ms | 35.2 / 39.4 ms | 78.7 / 93.9 ms |
+  | `r2-w3-shadow` | 29.3 | 0.753 | 25.0 ms | 0.05 ms | 2.87 ms | 1.02 ms | 29.1 / 36.7 ms | 59.9 / 73.3 ms |
+  | `r2-w3-pipe` | 29.1 | 0.758 | 28.6 ms | 0.05 ms | 2.59 ms | 1.40 ms | 32.6 / 38.7 ms | 63.1 / 88.1 ms |
+  | `r2-w3-box` (`--from-shadow`) | 23.7 | 0.809 | 29.3 ms | 0.12 ms | 12.0 ms | 0.57 ms | 41.9 / 49.4 ms | 91.5 / 111.9 ms |
+
+  The time from issuing the copy to a finished Map is 0.05 to 0.12 ms even
+  with `--pipeline`, while issuing it (`CopyResource` and `Flush`) takes 22 to
+  29 ms. So the readback is done before `CopyResource` returns, and two
+  staging textures cannot hide it (K10). `--from-shadow` saves the second
+  slow read of the staging memory (copy 1.0 ms instead of 3.0 ms), which is
+  worth about one frame per second. The time of the row compare varies from
+  2.6 to 12 ms between runs on the same frames, because the staging memory is
+  read at its own slow rate (M5). No run reaches 30.
+- **M8. win3d, a WARP capture device** (`--memory --adapter warp`). The
+  window is drawn by the win3d driver, and the frame pool sits on a WARP
+  device, so the system copies each frame between the adapters.
+
+  | Run | fps | core | staging copy and map | rows | copy | total per frame | app draw to publish |
+  |---|---|---|---|---|---|---|---|
+  | `r2-w3-warp` | 38.8 | 0.158 | 1.96 ms | 0.72 ms | 0.47 ms | 3.2 / 5.7 ms | 11.8 / 19.1 ms |
+  | `r2-w3-warp-cpu` | 45.3 | 0.190 | 2.15 ms | 0.70 ms | 0.44 ms | 3.4 / 4.6 ms | 7.1 / 10.3 ms |
+
+  The rate varies between runs and stays under the desktop's 60 Hz, with the
+  helper busy only 3 to 4 ms of each frame, so the limit is the system's copy
+  between the adapters and not the helper. The frame's `SystemRelativeTime`
+  is later than the publication on this path, so K9 holds even more here.
+  Both runs meet the win3d bar of D10. The first `r2-w3-warp-cpu` run read
+  50.0 frames per second, but its CPU sample failed and the repeat replaced
+  its files, so only the two runs above count.
+- **M9. The cost moves nowhere else.** `typeperf` in the guest, 15 one-second
+  samples in the middle of each run (`r2-w3-*-typeperf.csv`, 6 vCPUs):
+
+  | Run | whole guest | dwm | mover | helper |
+  |---|---|---|---|---|
+  | mover alone (`r2-w3-idle-cpu`) | 8.4 % (0.50 core) | 25.0 % | 8.9 % | none |
+  | hardware device (`r2-w3-sync-cpu`, `--from-shadow`, 28.6 fps) | 31.1 % (1.87 cores) | 62.2 % | 24.6 % | 51.8 % |
+  | WARP device (`r2-w3-warp-cpu`, 45.3 fps) | 18.1 % (1.09 cores) | 52.8 % | 9.4 % | 18.1 % |
+
+  With the WARP device the guest spends 0.78 core less, at about 1.6 times
+  the rate, and DWM spends less than with the hardware device.
+
+What this means for the cards after P0 (for the lead and the operator; the
+design is not changed here):
+
+- **AC5:** capture on a WARP D3D11 device on win3d guests too, which also
+  makes the 2D and the win3d helper one code path. O3a as D10 places it in
+  AC5 brings nothing on the numbers of M7. The second way of O3 (the win3d
+  driver hands the window's texture to the host) is still the only way known
+  to reach 60.
+- **AC1 and AC4** must lift K8, so the win3d host side can be measured.
+- The first boot of a Windows 11 26100 guest with `secure_boot = false` failed
+  in setup once (M6). A template that D9 makes the default for the window
+  device should be checked for this.

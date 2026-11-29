@@ -6,7 +6,8 @@
 //! latency from the app's own draw can be measured.
 //!
 //! `capture capture [--class NAME | --hwnd HEX] [--seconds S] [--buffers 2|3]
-//! [--standalone] [--adapter hardware|warp] [--no-compare] [--out FILE]`
+//! [--standalone] [--adapter hardware|warp] [--no-compare] [--pipeline]
+//! [--from-shadow] [--out FILE]`
 //! captures that window with Windows.Graphics.Capture into slot 0 of the
 //! version-2 window region and prints a JSON summary of what it measured.
 //!
