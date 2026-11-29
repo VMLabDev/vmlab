@@ -510,7 +510,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         bridge: None,
         functions: Vec::new(),
         bars,
-        images,
+        images: Mutex::new(images),
         audio: None,
         audio_ns: Mutex::new(None),
         model: &vmlab_hv_tcg_aarch64::sysreg::V8_0,
