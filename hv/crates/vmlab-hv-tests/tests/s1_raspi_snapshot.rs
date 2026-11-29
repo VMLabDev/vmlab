@@ -17,7 +17,8 @@
 //! snapshot of the card, a new `cmdline.txt` written over the card, a boot
 //! that prints it, the machine stopped, the snapshot applied, and a boot
 //! that prints the first one again; a `snapshot_load` of the disk-only
-//! snapshot is refused. A test waits with no time limit of its own: it
+//! snapshot is refused. Then the debug port reads the count in guest RAM
+//! and the registers of a CPU while the machine is paused. A test waits with no time limit of its own: it
 //! ends when the log has the line, or when the machine ends.
 
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ use std::time::Duration;
 use vmlab_hv_firmware::raspi::testing::{FatKind, Table, build, pi4_tree};
 use vmlab_hv_proto::client::Client;
 use vmlab_hv_proto::control::{Command as Ctrl, ErrorCode, Outcome};
+use vmlab_hv_proto::debug::{AddressSpace, DebugRequest, DebugResponse};
 use vmlab_hv_tests::hv_binary;
 
 /// The process of the machine, killed when the test ends early.
@@ -372,6 +374,31 @@ fn snapshots_on(board: &Board) {
         name: "online".into(),
     }));
     run.count('4');
+
+    // The debug port (RG7): paused, the count reads 4 in guest RAM and CPU
+    // 0 is at EL1; continued, the count goes on.
+    let debug = |run: &mut Run, request: DebugRequest| match run.call(Ctrl::Debug { request }) {
+        Outcome::Debug { response } => response,
+        other => panic!("{other:?}"),
+    };
+    debug(&mut run, DebugRequest::Pause);
+    match debug(
+        &mut run,
+        DebugRequest::ReadMemory {
+            space: AddressSpace::Physical,
+            address: 0x20_0930,
+            length: 4,
+        },
+    ) {
+        DebugResponse::Memory { data } => assert_eq!(data, [4, 0, 0, 0]),
+        other => panic!("{other:?}"),
+    }
+    match debug(&mut run, DebugRequest::ReadRegisters { vcpu: 0 }) {
+        DebugResponse::Aarch64Registers { vcpu: 0, .. } => {}
+        other => panic!("{other:?}"),
+    }
+    debug(&mut run, DebugRequest::Detach { resume: true });
+    run.count('5');
     run.quit();
 }
 
