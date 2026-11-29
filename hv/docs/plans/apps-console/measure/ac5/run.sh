@@ -43,7 +43,7 @@ probe() {
     wait "$job" || echo "probe $tag: exit $?" >> "$results/$tag-probe.jsonl"
     python3 "$here/region.py" --pid "$pid" --out "$results/$tag-after" > "$results/$tag-after-region.json" || true
 }
-probe charmap 25 15 charmap.exe
+probe charmap 35 15 charmap.exe
 probe two 25 15 powershell.exe -NoProfile -WindowStyle Hidden -Command 'Start-Process charmap.exe; Start-Process winver.exe; Start-Sleep 60'
 probe notepad 40 15 notepad.exe
 ls -l "$results"

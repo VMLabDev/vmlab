@@ -515,7 +515,12 @@ fn read_lines(replies: File, pid: u32) {
                     let _ = sender.send(msg.clone());
                 }
             }
-            FromHelper::Log(text) => eprintln!("vmlab-agent: capture helper: {text}"),
+            FromHelper::Log(text) => {
+                eprintln!("vmlab-agent: capture helper: {text}");
+                for sender in inner.sessions.values() {
+                    let _ = sender.send(msg.clone());
+                }
+            }
             FromHelper::Focused { id, .. } => {
                 if let Some(sender) = inner.windows.get(id).and_then(|s| inner.sessions.get(s)) {
                     let _ = sender.send(msg.clone());

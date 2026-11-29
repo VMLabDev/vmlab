@@ -28,7 +28,8 @@ use windows_sys::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_READOBJECTS, GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, CreateEventW, GetCurrentThreadId, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -39,9 +40,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow,
     IsWindowVisible, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW,
-    QS_ALLINPUT, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
+    QS_ALLINPUT, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SwitchToThisWindow,
     SetWindowPos, ShowWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
-    WM_CLOSE, WS_EX_TOOLWINDOW, WS_THICKFRAME,
+    WM_CLOSE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME,
 };
 
 use super::capture::{Capture, Capturer};
@@ -68,6 +69,7 @@ const CONNECT: Duration = Duration::from_secs(5);
 /// An unassigned virtual key: the input that makes the helper the process
 /// that received the last input event, so that it may set the foreground.
 const VK_UNASSIGNED: u16 = 0xE8;
+const VK_MENU: u16 = 0x12;
 
 /// Set by the WinEvent hook: some window opened, closed, moved or changed.
 static WINDOWS_CHANGED: AtomicBool = AtomicBool::new(true);
@@ -656,11 +658,20 @@ impl Helper {
     /// lock screen and on a UAC prompt it is not, and every window is
     /// suspended until it is again.
     fn check_desktop(&mut self, replies: &mut File) -> Result<(), String> {
-        let suspended = input_desktop().as_deref() != Some("Default");
+        let desktop = input_desktop();
+        let suspended = desktop.as_deref() != Some("Default");
         if suspended == self.suspended {
             return Ok(());
         }
         self.suspended = suspended;
+        send(
+            replies,
+            &FromHelper::Log(format!(
+                "input desktop {}: windows {}",
+                desktop.as_deref().unwrap_or("not readable (a secure desktop)"),
+                if suspended { "suspended" } else { "served again" }
+            )),
+        )?;
         let hwnds: Vec<(u64, u32)> = self.served.iter().map(|(&h, s)| (h, s.session)).collect();
         for (hwnd, session) in hwnds {
             self.apply(Change::Changed { hwnd, session }, replies)?;
@@ -743,6 +754,11 @@ fn describe(hwnd: HWND, foreground: HWND) -> Seen {
         let mut title = vec![0u16; length + 1];
         let got = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32).max(0) as usize;
         let minimized = IsIconic(hwnd) != 0;
+        let owner = GetWindow(hwnd, GW_OWNER);
+        // An owned popup with no caption is a menu, a tooltip or a drop-down
+        // of its owner: those come in P2, as surfaces with a parent (H5).
+        let owned_popup =
+            style & WS_POPUP != 0 && style & WS_CAPTION != WS_CAPTION && !owner.is_null();
         Seen {
             hwnd: hwnd as u64,
             pid,
@@ -752,13 +768,14 @@ fn describe(hwnd: HWND, foreground: HWND) -> Seen {
             y: rect.top,
             width,
             height,
-            owner: GetWindow(hwnd, GW_OWNER) as u64,
+            owner: owner as u64,
             minimized,
             focused: hwnd == foreground,
             resizable: style & WS_THICKFRAME != 0,
             eligible: IsWindowVisible(hwnd) != 0
                 && cloaked == 0
                 && exstyle & WS_EX_TOOLWINDOW == 0
+                && !owned_popup
                 && (minimized || (width > 0 && height > 0)),
         }
     }
@@ -791,58 +808,88 @@ fn input_desktop() -> Option<String> {
     }
 }
 
-/// Gives a window of another process the foreground (B6, U3), trying the
-/// ways that Windows' foreground rules leave a background process in order:
-/// a plain `SetForegroundWindow`, the same with the foreground thread's input
-/// attached, and the same after an input event of the helper's own. Returns
-/// whether the window has the foreground, and the way that got it there or
-/// the last one tried.
+/// Gives a window of another process the foreground (B6, U3). Windows lets
+/// a background process take the foreground only in some states, so the ways
+/// are tried in order, each checked with `GetForegroundWindow`: a plain
+/// `SetForegroundWindow`; the same while the Alt key is held, with an
+/// unassigned key pressed in between so that the Alt alone does not open the
+/// window's menu; `SwitchToThisWindow`, the call of the task switcher; and
+/// `SetForegroundWindow` with the foreground thread's input attached.
+/// Returns whether the window has the foreground and the way that got it
+/// there, or every way tried.
 fn focus(hwnd: HWND) -> (bool, String) {
+    let has = || {
+        // SAFETY: plain query.
+        unsafe { GetForegroundWindow() == hwnd }
+    };
     // SAFETY: calls on a window handle of this desktop; a closed one fails.
     unsafe {
         if IsWindow(hwnd) == 0 {
             return (false, "the window is gone".into());
         }
-        if GetForegroundWindow() == hwnd {
+        if has() {
             return (true, "already".into());
         }
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
         }
-        SetForegroundWindow(hwnd);
-        if GetForegroundWindow() == hwnd {
-            return (true, "direct".into());
-        }
-        let foreground = GetForegroundWindow();
-        let theirs = GetWindowThreadProcessId(foreground, std::ptr::null_mut());
-        let ours = GetCurrentThreadId();
-        if theirs != 0
-            && theirs != ours
-            && windows_sys::Win32::System::Threading::AttachThreadInput(ours, theirs, TRUE) != 0
-        {
-            BringWindowToTop(hwnd);
-            SetForegroundWindow(hwnd);
-            windows_sys::Win32::System::Threading::AttachThreadInput(ours, theirs, FALSE);
-            if GetForegroundWindow() == hwnd {
-                return (true, "attach".into());
-            }
-        }
-        let key = |flags| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VK_UNASSIGNED,
-                    wScan: 0,
-                    dwFlags: flags,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        };
-        let inputs = [key(0), key(KEYEVENTF_KEYUP)];
-        SendInput(2, inputs.as_ptr(), size_of::<INPUT>() as i32);
-        SetForegroundWindow(hwnd);
-        let ok = GetForegroundWindow() == hwnd;
-        (ok, "input".into())
     }
+    let ways: [(&str, &dyn Fn()); 4] = [
+        ("direct", &|| {
+            // SAFETY: as above.
+            unsafe { SetForegroundWindow(hwnd) };
+        }),
+        ("alt", &|| {
+            let key = |vk: u16, flags| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: vk,
+                        wScan: 0,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            };
+            let down = [
+                key(VK_MENU, 0),
+                key(VK_UNASSIGNED, 0),
+                key(VK_UNASSIGNED, KEYEVENTF_KEYUP),
+            ];
+            let up = [key(VK_MENU, KEYEVENTF_KEYUP)];
+            // SAFETY: input arrays of the sizes given; the Alt is released
+            // whatever SetForegroundWindow does.
+            unsafe {
+                SendInput(down.len() as u32, down.as_ptr(), size_of::<INPUT>() as i32);
+                SetForegroundWindow(hwnd);
+                SendInput(up.len() as u32, up.as_ptr(), size_of::<INPUT>() as i32);
+            }
+        }),
+        ("switch", &|| {
+            // SAFETY: as above.
+            unsafe { SwitchToThisWindow(hwnd, TRUE) };
+        }),
+        ("attach", &|| {
+            // SAFETY: as above; the input is detached again at once.
+            unsafe {
+                let theirs = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
+                let ours = GetCurrentThreadId();
+                if theirs != 0 && theirs != ours && AttachThreadInput(ours, theirs, TRUE) != 0 {
+                    BringWindowToTop(hwnd);
+                    SetForegroundWindow(hwnd);
+                    AttachThreadInput(ours, theirs, FALSE);
+                }
+            }
+        }),
+    ];
+    let mut tried = Vec::new();
+    for (name, way) in ways {
+        way();
+        if has() {
+            return (true, name.into());
+        }
+        tried.push(name);
+    }
+    (false, format!("none of {}", tried.join(", ")))
 }
