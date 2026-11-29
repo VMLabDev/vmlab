@@ -144,6 +144,12 @@ pub enum Message {
     WindowGone {
         window: u64,
     },
+    /// A pointer position in pixels of one window's surface (W4).
+    WindowPointer {
+        window: u64,
+        x: u32,
+        y: u32,
+    },
 }
 
 fn u32put(out: &mut Vec<u8>, v: u32) {
@@ -332,6 +338,12 @@ impl Message {
                 u64put(&mut p, *window);
                 17
             }
+            Self::WindowPointer { window, x, y } => {
+                u64put(&mut p, *window);
+                u32put(&mut p, *x);
+                u32put(&mut p, *y);
+                18
+            }
         };
         if p.len() + 8 > MAX_MESSAGE {
             return Err(invalid("message too large"));
@@ -498,6 +510,11 @@ impl Message {
             },
             17 => Self::WindowGone {
                 window: u64get(&mut p)?,
+            },
+            18 => Self::WindowPointer {
+                window: u64get(&mut p)?,
+                x: u32get(&mut p)?,
+                y: u32get(&mut p)?,
             },
             _ => return Err(invalid("unknown message kind or flags")),
         };

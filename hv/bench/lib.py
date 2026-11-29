@@ -28,7 +28,11 @@ REPO_DIR = os.path.dirname(BENCH_DIR)
 HISTORY_DIR = os.path.join(BENCH_DIR, "history")
 RUN_DIR = os.path.join(BENCH_DIR, "run")
 
-TEMPLATE_ROOT = os.path.expanduser("~/.local/share/vmlab/templates")
+# VMLAB_BENCH_TEMPLATE_ROOT names another root, for a guest made for one
+# card (phase-aarch64-v8x K6: `measure/disk16k.py` writes `debian-13-16k`).
+TEMPLATE_ROOT = os.environ.get(
+    "VMLAB_BENCH_TEMPLATE_ROOT", os.path.expanduser("~/.local/share/vmlab/templates")
+)
 # What vmlab's firmware::Sources::installed picks on this host (notes/03).
 # VMLAB_HV_FIRMWARE_DIR_AARCH64 names another directory of the AAVMF pair,
 # as for the virt tests of vmlab-hv (guest/build-firmware.sh aarch64).

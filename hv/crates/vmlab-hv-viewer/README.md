@@ -87,6 +87,27 @@ the lab alternates its error messages. Temporary busy, EAGAIN, and timeout
 errors retry quietly. Failed reads and writes do not consume pending changes.
 Changing focus does not bypass an active backoff.
 
+## App mode
+
+`--app-control PATH` runs the viewer in app mode for the console path of
+shared apps (`../../docs/plans/apps-console/DESIGN.md`, W7 to W11). PATH is
+the control socket of an app session of the mode `console`. The viewer opens
+one host window for each guest window that the session reports, subscribes to
+it on the display socket, and closes the host window with the guest window.
+It exits with the program's exit code. `--clipboard` turns the text clipboard
+on, and needs `--lab-socket` and `--machine`.
+
+An app window does not grab the keyboard: it sends keys while it has the
+host's focus, and the host keeps its shortcuts. The release chord is for the
+console window only. A pointer position goes out as `WindowPointer` with the
+window's id. The guest's cursor shape is the host cursor over an app window.
+When a window takes the host's focus, its clicks and keys wait up to 100 ms
+for the guest to focus the guest window, so that they reach it. The host window
+has the guest window's size and is not resizable from the host. A window that
+the guest suspends (lock screen, UAC prompt) is dimmed, and its title says to
+use `vmlab console`. The core is `src/app.rs`, tested in `tests/app.rs`
+against the display server with a fake frame source.
+
 ## Frame ownership and rendering
 
 The viewer requests frames, cursor, input, frame flags, stable buffers, and CPU-copy support.
@@ -182,6 +203,9 @@ the guest, host GPU, compositor, selected frame path, and any CpuCopy diagnostic
 - [ ] Frame pacing stays within one refresh interval during sustained animation.
 - [ ] `--shm` uploads partial damage correctly, including alongside a recorder.
 - [ ] WSL2 with WSLg negotiates shared memory and passes input/clipboard checks.
+- [ ] App mode: two app windows open as two host windows with their titles, and close with their guest windows.
+- [ ] App mode: a click lands on the control under the pointer, typing reaches the focused app window, and host shortcuts stay with the host.
+- [ ] App mode: the guest cursor shape shows over an app window, and a lock screen dims every app window.
 
 ## vmlab integration contract
 

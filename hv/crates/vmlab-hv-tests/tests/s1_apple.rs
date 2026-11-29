@@ -14,8 +14,16 @@
 //! proxy with m1n1's own client library. Without
 //! `VMLAB_HV_TEST_APPLE_M1N1` it skips with a printed reason.
 //!
-//! Neither test has a time limit of its own: each waits for its line, or
-//! for the machine to end.
+//! Card Z2 adds two proofs of its row, each skipped with a printed reason
+//! without its inputs (`just asahi-z2` in `hv/` builds them): m1n1 starts
+//! the other CPUs through its proxy, wakes each with a fast IPI and takes a
+//! timer FIQ (P4); and Linux, appended to m1n1 with its tree and an
+//! initramfs (P7), reaches the shell of the initramfs at 1, 2 and 8 vCPUs,
+//! its `/proc/interrupts` counts move for the IRQs, the FIQs and the IPIs
+//! (P6), and a reboot through the watchdog comes back to the shell.
+//!
+//! No test has a time limit of its own: each waits for its line, or for the
+//! machine to end.
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -55,7 +63,7 @@ const PROGRAM: [u32; 26] = [
     0x1000_0222, // adr x2, ok
     0x7100_08bf, // cmp w5, #2
     0x5400_0061, // b.ne bad
-    0x7100_153f, // cmp w9, #5
+    0x7100_1d3f, // cmp w9, #7                the root's properties (card Z2)
     0x5400_0040, // b.eq print
     0x5000_0222, // bad: adr x2, no
     0x3840_1443, // print: ldrb w3, [x2], #1
@@ -123,10 +131,14 @@ struct Running {
 
 impl Running {
     fn start(dir: &Path, kernel: &Path, console: &Path) -> Self {
+        Self::start_with(dir, kernel, console, 1)
+    }
+
+    fn start_with(dir: &Path, kernel: &Path, console: &Path, vcpus: u32) -> Self {
         let serial_log = dir.join("serial.log");
         let desc = serde_json::json!({
             "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
-            "vcpus": 1, "memory_mib": 8192,
+            "vcpus": vcpus, "memory_mib": 8192,
             "boot": {"kind": "kernel", "kernel": kernel, "initrd": null, "cmdline": ""},
             "disks": [], "nics": [],
             "ports": [{"transport": "com1", "name": "console", "socket": console}],
@@ -141,8 +153,9 @@ impl Running {
             Command::new(hv_binary())
                 .env(
                     "VMLAB_HV_LOG",
-                    std::env::var("VMLAB_HV_LOG")
-                        .unwrap_or_else(|_| "warn,vmlab_hv_vmm::apple=info".into()),
+                    std::env::var("VMLAB_HV_LOG").unwrap_or_else(|_| {
+                        "warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info".into()
+                    }),
                 )
                 .arg("--machine")
                 .arg(&machine)
@@ -187,6 +200,60 @@ impl Running {
         self.wait_for_any(&[line])
     }
 
+    /// The serial log once it holds `line` `count` times.
+    fn wait_for_count(&mut self, line: &str, count: usize) -> String {
+        loop {
+            let log = self.serial();
+            if log.matches(line).count() >= count {
+                return log;
+            }
+            if log.contains("Kernel panic") {
+                panic!("the guest kernel panicked\n{}", self.diagnostics());
+            }
+            if self.child.0.try_wait().unwrap().is_some() {
+                panic!(
+                    "the machine ended before {line:?} came {count} times\n{}",
+                    self.diagnostics()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// The CPU time that the process of the machine has used, in seconds
+    /// (`/proc/<pid>/stat`, in ticks of 100 Hz).
+    fn cpu_seconds(&self) -> f64 {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", self.child.0.id())).unwrap();
+        let after = &stat[stat.rfind(')').unwrap() + 2..];
+        let fields: Vec<&str> = after.split_whitespace().collect();
+        let ticks: u64 = fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap();
+        ticks as f64 / 100.0
+    }
+
+    /// The instructions of each vCPU up to a pause, from the lines that
+    /// the vCPUs log when they park (U8).
+    fn instructions_at_pause(&mut self) -> Vec<u64> {
+        let outcome = self.control.call(Ctrl::Pause).expect("pause");
+        assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+        // Each vCPU logs as it parks, after the reply.
+        std::thread::sleep(Duration::from_millis(500));
+        let log = std::fs::read_to_string(&self.hv_log).unwrap_or_default();
+        let counts: Vec<u64> = log
+            .lines()
+            .filter_map(|line| {
+                let at = line.find("paused after ")? + "paused after ".len();
+                line[at..].split_whitespace().next()?.parse().ok()
+            })
+            .collect();
+        let outcome = self.control.call(Ctrl::Resume).expect("resume");
+        assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+        counts
+    }
+
+    fn serial(&self) -> String {
+        String::from_utf8_lossy(&std::fs::read(&self.serial_log).unwrap_or_default()).into_owned()
+    }
+
     /// The serial log once it holds one of `lines`.
     fn wait_for_any(&mut self, lines: &[&str]) -> String {
         loop {
@@ -194,6 +261,12 @@ impl Running {
                 .into_owned();
             if lines.iter().any(|line| log.contains(line)) {
                 return log;
+            }
+            if log.contains("Kernel panic") {
+                panic!(
+                    "the guest kernel panicked before {lines:?}\n{}",
+                    self.diagnostics()
+                );
             }
             if self.child.0.try_wait().unwrap().is_some() {
                 panic!("the machine ended before {lines:?}\n{}", self.diagnostics());
@@ -339,4 +412,229 @@ fn m1n1_prints_its_banner_and_runs_its_proxy_which_reads_and_writes_memory() {
         ),
     }
     machine.quit();
+}
+
+/// The P4 command of `just asahi-z1` and `just asahi-z2`, with its inputs.
+fn p4_command() -> Option<(PathBuf, String)> {
+    match (
+        input("VMLAB_HV_TEST_APPLE_PROXYCLIENT"),
+        std::env::var("VMLAB_HV_TEST_APPLE_P4").ok(),
+    ) {
+        (Some(proxyclient), Some(p4)) => Some((proxyclient, p4)),
+        _ => None,
+    }
+}
+
+/// P4 of row Z2: m1n1 v1.9.9 on 8 vCPUs, without a payload, runs its proxy;
+/// the P4 script starts the other CPUs through it, calls a function on each
+/// (an IPI that wakes it from its WFI), and takes a timer FIQ on the boot
+/// CPU. `just asahi-z2` sets the inputs of the Z1 test.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 built from its pinned source (just asahi-z2)"
+)]
+fn m1n1_starts_the_cpus_and_takes_a_fast_ipi_and_a_timer_fiq_through_its_proxy() {
+    let (Some(m1n1), Some((proxyclient, p4))) = (input("VMLAB_HV_TEST_APPLE_M1N1"), p4_command())
+    else {
+        eprintln!(
+            "skipping P4 of apple Z2: set VMLAB_HV_TEST_APPLE_M1N1, \
+             VMLAB_HV_TEST_APPLE_PROXYCLIENT and VMLAB_HV_TEST_APPLE_P4 (just asahi-z2)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z2-p4-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let mut machine = Running::start_with(dir.path(), &m1n1, &console, 8);
+    machine.wait_for("Running proxy...");
+    let mut words = p4.split_whitespace();
+    let program = words.next().expect("a P4 command");
+    let output = Command::new(program)
+        .args(words)
+        .arg(&proxyclient)
+        .arg(&console)
+        .arg("8")
+        .output()
+        .expect("run the P4 script");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    eprintln!("== P4 ==\n{text}");
+    let log = machine.serial();
+    eprintln!("== m1n1 ==\n{log}");
+    assert!(
+        output.status.success() && text.contains("P4 passed"),
+        "P4 failed\n{text}\n{}",
+        machine.diagnostics()
+    );
+    for cpu in 1..8 {
+        assert!(
+            log.contains(&format!("Starting CPU {cpu} (0:{}:{})", cpu / 4, cpu % 4)),
+            "m1n1 did not start CPU {cpu}\n{log}"
+        );
+    }
+    assert!(!log.contains("Failed!"), "{log}");
+    assert!(log.contains("VIRT timer IRQ, masking"), "{log}");
+    machine.quit();
+}
+
+/// One command typed into the shell of the initramfs, and its output: the
+/// text between two markers that the shell prints and its echo of the
+/// command does not hold (`$((...))` is expanded only in the output).
+fn shell(machine: &mut Running, serial: &mut UnixStream, n: &mut u32, command: &str) -> String {
+    *n += 1;
+    let (begin, end) = (format!("@@B{}@@", *n), format!("@@E{}@@", *n));
+    let line = format!("echo @@B$(({}))@@; {command}; echo @@E$(({}))@@\n", *n, *n);
+    serial.write_all(line.as_bytes()).unwrap();
+    let log = machine.wait_for(&end);
+    let from = log.rfind(&begin).expect("the begin marker") + begin.len();
+    let to = log.rfind(&end).unwrap();
+    log[from..to].to_string()
+}
+
+/// The sum over the CPUs of each line of `/proc/interrupts` that holds
+/// `name`, and the count of each CPU.
+fn interrupts(table: &str, name: &str) -> (u64, Vec<u64>) {
+    let mut per_cpu: Vec<u64> = Vec::new();
+    for line in table.lines().filter(|line| line.contains(name)) {
+        let counts: Vec<u64> = line
+            .split_whitespace()
+            .skip(1)
+            .map_while(|word| word.parse().ok())
+            .collect();
+        if per_cpu.len() < counts.len() {
+            per_cpu.resize(counts.len(), 0);
+        }
+        for (sum, count) in per_cpu.iter_mut().zip(counts) {
+            *sum += count;
+        }
+    }
+    (per_cpu.iter().sum(), per_cpu)
+}
+
+/// The proof of row Z2: m1n1 starts the vCPUs and Linux, appended to it
+/// with the tree of the J274 and an initramfs (`just asahi-z2` builds them
+/// and sets `VMLAB_HV_TEST_APPLE_LINUX`), reaches the shell of the
+/// initramfs at 1, 2 and 8 vCPUs. In the shell `/proc/interrupts` is read
+/// twice: the timer FIQ and the serial IRQ count up, on every CPU for the
+/// timer, and with more than one CPU the IPIs have counts (P6). The kernel
+/// log has no failed probe. At 1 vCPU, `reboot -f` resets the machine
+/// through the watchdog, and the boot comes back to the shell.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and Linux built from their pinned sources (just asahi-z2)"
+)]
+fn linux_reaches_the_initramfs_shell_at_1_2_and_8_vcpus_and_a_watchdog_reboot_comes_back() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_LINUX") else {
+        eprintln!(
+            "skipping the Linux boot of apple Z2: set VMLAB_HV_TEST_APPLE_LINUX (just asahi-z2)"
+        );
+        return;
+    };
+    for vcpus in [1u32, 2, 8] {
+        let dir = tempfile::Builder::new()
+            .prefix("hv-s1-apple-linux-")
+            .tempdir()
+            .unwrap();
+        let console = dir.path().join("console.sock");
+        let started = Instant::now();
+        let mut machine = Running::start_with(dir.path(), &boot, &console, vcpus);
+        let log = machine.wait_for("asahi init: shell");
+        eprintln!(
+            "{vcpus} vCPUs: the shell after {:.1} s",
+            started.elapsed().as_secs_f64()
+        );
+        for cpu in 1..vcpus {
+            assert!(
+                log.contains(&format!("Starting CPU {cpu} (0:{}:{})", cpu / 4, cpu % 4)),
+                "m1n1 did not start CPU {cpu}\n{}",
+                machine.diagnostics()
+            );
+        }
+        assert!(
+            log.contains(&format!("asahi init: {vcpus} CPUs online")),
+            "Linux runs another count of CPUs\n{}",
+            machine.diagnostics()
+        );
+        // U8: the instructions of the boot to the shell, by vCPU.
+        let counts = machine.instructions_at_pause();
+        eprintln!(
+            "{vcpus} vCPUs: {} instructions to the shell ({counts:?})",
+            counts.iter().sum::<u64>()
+        );
+        let mut serial = UnixStream::connect(&console).unwrap();
+        let mut n = 0;
+        let first = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
+        let second = shell(
+            &mut machine,
+            &mut serial,
+            &mut n,
+            "sleep 1; cat /proc/interrupts",
+        );
+        eprintln!("== /proc/interrupts at {vcpus} vCPUs ==\n{second}");
+        let (timer_before, _) = interrupts(&first, "arch_timer");
+        let (timer_after, timer_per_cpu) = interrupts(&second, "arch_timer");
+        assert!(
+            timer_after > timer_before,
+            "the timer FIQ counts up\n{second}"
+        );
+        assert_eq!(timer_per_cpu.len(), vcpus as usize, "{second}");
+        assert!(
+            timer_per_cpu.iter().all(|count| *count > 0),
+            "every CPU takes timer FIQs\n{second}"
+        );
+        let (serial_before, _) = interrupts(&first, "serial");
+        let (serial_after, _) = interrupts(&second, "serial");
+        assert!(
+            serial_after > serial_before,
+            "the serial IRQ counts up\n{second}"
+        );
+        if vcpus > 1 {
+            let (ipis, _) = interrupts(&second, "IPI");
+            assert!(ipis > 0, "the IPIs have counts\n{second}");
+        }
+        // U8: the host load of the idle guest at its shell.
+        let before = machine.cpu_seconds();
+        std::thread::sleep(Duration::from_secs(5));
+        let load = (machine.cpu_seconds() - before) / 5.0;
+        eprintln!(
+            "{vcpus} vCPUs: the idle guest takes {:.0} % of one host CPU",
+            load * 100.0
+        );
+        let log = machine.serial();
+        let failed: Vec<&str> = log
+            .lines()
+            .filter(|line| {
+                line.contains("probe") && (line.contains("fail") || line.contains("error"))
+            })
+            .collect();
+        assert!(failed.is_empty(), "failed probes: {failed:?}");
+        if vcpus == 1 {
+            serial.write_all(b"reboot -f\n").unwrap();
+            let log = machine.wait_for_count("asahi init: shell", 2);
+            assert_eq!(log.matches("m1n1 v1.9.9").count(), 2, "m1n1 ran again");
+            let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+            assert!(
+                hv.contains("the watchdog bit"),
+                "the reset came from the watchdog\n{hv}"
+            );
+        }
+        eprintln!("== serial at {vcpus} vCPUs ==\n{}", machine.serial());
+        // R1: the addresses that no device decoded (tier T3) and each
+        // system register that the CPU lacks, from the log of vmlab-hv.
+        let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+        for line in hv
+            .lines()
+            .filter(|line| line.contains("no device") || line.contains("Undefined"))
+        {
+            eprintln!("vmlab-hv at {vcpus} vCPUs: {line}");
+        }
+        machine.quit();
+    }
 }

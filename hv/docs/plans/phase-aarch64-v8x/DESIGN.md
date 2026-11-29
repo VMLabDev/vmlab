@@ -619,6 +619,11 @@ python3 measure/idregs.py max
 python3 measure/idregs.py max,sve=off,sme=off,pauth=off
 python3 measure/idregs.py neoverse-n1 virt 1 'AA64ISAR|AA64PFR|AA64MMFR[012]_'
 
+# K6 (card Y7): the 16K Debian guest, as a qcow2 overlay over the template
+python3 measure/disk16k.py ~/.local/share/vmlab/templates/aarch64/debian-13/<version>/disk.qcow2 <root>/aarch64
+VMLAB_BENCH_TEMPLATE_ROOT=<root> python3 ../../../bench/run.py --backend vmlab-hv --arch aarch64 \
+  --guest debian-13-16k --cpu-model vmlab-v8.5 --suite boot --probe 'getconf PAGESIZE'
+
 # V1: the map of QEMU's virt with a GICv3, and its limits
 qemu-system-aarch64 -machine virt,gic-version=3,dumpdtb=v3.dtb -cpu max -smp 8 -m 256 -display none
 qemu-system-aarch64 -machine virt,gic-version=3,its=off,dumpdtb=v3-noits.dtb -cpu max -smp 8 -m 256 -display none

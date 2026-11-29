@@ -3661,3 +3661,202 @@ translator sets once per block.
   author's general knowledge of the architecture; QEMU as a running program
   only. No QEMU source, no Arm ASL, XML or pseudocode, no Unicorn (X1 to
   X3).
+
+## Card Y7, #1344 (2026-11-30): the 16K granule in a model, and a 16K guest
+
+Scope: K2 to K7 of `hv/docs/plans/phase-aarch64-v8x/DESIGN.md`, with the
+proof of row Y7.
+
+### What changed
+
+- **K2, the model.** `vmlab-v8.5` has `ID_AA64MMFR0_EL1` `0x0f10_0022`:
+  TGran4 0 and TGran16 1, TGran64 15, 16 bits of ASID and 40 bits of
+  physical address, as `vmlab-v8.0` has them. The design's row says
+  "TGran64 0", which in that field would name the 64K granule; the same
+  section keeps 64K out of every model ("no model says it"), and
+  `vmlab-v8.0` has 15 there, so the model keeps 15. No LPA2: at 16K a walk
+  of 48 bits has four levels, the first of two entries, and blocks of 32
+  MiB at level 2 only (`mmu::walk` already refused a level-1 block at 16K).
+  `vmlab-v8.0` is unchanged (B1).
+- **K3, the TLBs.** The unit tests at 14 bits found that the softmmu TLB
+  (`vmlab-hv-tcg/src/tlb.rs`) and the fast TLB of compiled code
+  (`vmlab-hv-tcg-jit/src/tlb.rs`) kept every mapping larger than 4K in
+  their list of large mappings (`LARGE`, 64 of them). A 16K guest has
+  thousands of pages, so past the 64th every `TLBI` by address looked at
+  all 2,048 entries of the softmmu TLB and dropped the whole set of the
+  fast TLB: correct, since more may go than must, and slow. Both now keep
+  the sizes of mappings up to 64K (`SMALL`, 4 bits of page number) as a
+  bit set, and an invalidation drops the entries at the `1 << n` places of
+  the pages of such a mapping: four places for a 16K page. The list stays
+  for the 2 MiB and 32 MiB blocks. The jump cache rule of `3e:H6` holds as
+  before: every flush moves `Mmu::changes`.
+- **K4 and K5, the streams.** `just tcg-a64-lockstep walk ... max` runs the
+  group `walk` with the leader `max` as `vmlab-v8.5` on the 16K granule
+  alone (`translate::V8_5_WALK`), under T2 to T5 and with the system
+  features of the model: the `TLBI` by address with its argument in 4K
+  units, the range forms with TG 2 (16K pages, or another granule's pages
+  where the stream picks one), permission faults from AP, UXN, PXN, the
+  table bits and WXN, and the access flag clear at levels 2 and 3. The
+  group without a leader is still the walk test of card C8. The group
+  `mmu` takes 16K too: 4K and 16K against `max`, 4K, 16K and 64K against
+  `neoverse-n1`.
+- **K6, the guest.** `hv/docs/plans/phase-aarch64-v8x/measure/disk16k.py`
+  makes `debian-13-16k`: a qcow2 overlay over the Debian 13 template (never
+  written) whose only kernel is Debian's `linux-image-arm64-16k`
+  (6.12.118+deb13-arm64-16k), installed with `apt-get` through the agent in
+  a QEMU `virt` with user networking, the 4K cloud kernels purged. Debian
+  13 ships the package, so R6 does not arise. The bench finds it with
+  `VMLAB_BENCH_TEMPLATE_ROOT`, and counts its boot instructions as for
+  `debian-13`.
+- **The window lockstep led by `max`.** `just tcg-a64-window-lockstep
+  <windows> <ram> <budget> max` starts QEMU as
+  `max,sve=off,sme=off,pauth=off` and our CPU as `vmlab-v8.5`, and compares
+  PSTATE, SPSR_EL1, FPCR and the control registers under the mask of the
+  model (T4), on both sides.
+
+### What the lockstep found, and what was changed for it
+
+Nothing in the CPU. The first window run against `max` ended two windows
+at a difference of the harness:
+
+- `MRS X23, SPSR_EL1` read BTYPE (bits 11 and 10) on the leader: QEMU's
+  `max` has BTI, which cannot be turned off, and sets PSTATE.BTYPE at every
+  indirect branch. The window takes the bits of such a read that are
+  outside the mask of the model from the leader, as the instruction
+  lockstep does (`follow::Expect::Masked`), and counts them.
+- A `CASALW` whose compare failed: QEMU reports it as a write of the bytes
+  that were there, our CPU writes nothing. The window takes a byte that only
+  the leader wrote when it is what our side read there, the rule of
+  `follow::writes_differ`.
+
+### The proof
+
+`cargo test` on helios for `vmlab-hv-tcg`, `vmlab-hv-tcg-jit` and
+`vmlab-hv-tcg-aarch64` (`--lib` and `--test fasttlb`): every test passes,
+with the three tests of K3:
+
+- `tlb::tests::an_invalidation_of_a_16k_page_drops_its_four_entries_at_their_places`
+  (softmmu TLB, 300 pages of 16K in two address spaces, global and not, a
+  `TLBI` by each 4K page of a mapping, by ASID, in 44 significant bits);
+- `tlb::tests::an_invalidation_of_a_16k_page_drops_its_four_entries_and_no_other`
+  (fast TLB, 100 pages of 16K over every place of the four tables: one
+  `TLBI` drops 16 entries and keeps the neighbours);
+- `a_tlbi_of_a_16k_page_empties_its_four_entries_from_both_tlbs`
+  (`tests/fasttlb.rs`, H7a and H7b on the CPU with the JIT: `vmlab-v8.5` at
+  16K fills four entries of each TLB from one page, and `TLBI VAAE1`,
+  `VAALE1` of its third and last 4K page and `RVAAE1` with TG 2 drop all
+  four from both; the same operations of the next 16K page drop none).
+
+`just tcg-a64-lockstep <group> 100000 1 "" "" 3 <leader>` on helios (QEMU
+11.1.3), seed 1, on 10d040ab, every record of the group verified, no
+difference:
+
+| Group | Leader as | Granules (halves) | Verified instructions | Rounds | JIT |
+|---|---|---|---|---|---|
+| `walk` | `max` as `vmlab-v8.5` | 16K (2,610) | 5,795,087 (100,080 `SYSxt`) | 1,305 | off |
+| `walk` | `max` as `vmlab-v8.5` | 16K (2,610) | 5,795,087 | 1,305 | on |
+| `mmu` | `max` as `vmlab-v8.5` | 4K (1,282), 16K (1,284) | 5,633,634 | 1,283 | off |
+| `mmu` | `max` as `vmlab-v8.5` | 4K, 16K | 5,633,634 | 1,283 | on |
+| `mmu` | `neoverse-n1` | 4K (704), 16K (732), 64K (764) | 4,496,166 | 1,100 | off |
+| `walk` | `max` as `qemu-max-walk` (C8) | 16K (1,096), 64K (1,102) | 4,454,142 | 1,099 | off |
+
+In the `walk` round against `max` both sides took, with the same
+registers after them, 28,093 permission faults, 5,777 access flag faults,
+25,879 translation faults (4,422 of them at level 0, the level of two
+entries), 15,512 address size faults, 11,355 external aborts on a walk and
+8,590 alignment faults of data. The data abort syndromes at 16K: access
+flag at level 2 (`0x9400000a`) 701 and level 3 (`0x9400000b`) 1,403,
+permission at level 2 (`0x9400000e`) 424 and level 3 (`0x9400000f`) 1,044,
+for the accesses of EL1 (class `0x25`).
+
+K6, the guest: `python3 bench/run.py --backend vmlab-hv --arch aarch64
+--vcpus <n> --repeats 1 --guest debian-13-16k --cpu-model vmlab-v8.5 --suite
+boot --probe 'getconf PAGESIZE; uname -r; nproc; ...'` on helios, the JIT
+on, `vmlab-hv` built from 18fc36a4 (the code of this card; the later
+commits change tests and tools only):
+
+| vCPUs | Agent ready (s) | `getconf PAGESIZE` | `uname -r` | `nproc` |
+|---|---|---|---|---|
+| 1 | 32.84 | 16384 | 6.12.118+deb13-arm64-16k | 1 |
+| 2 | 26.76 | 16384 | 6.12.118+deb13-arm64-16k | 2 |
+
+The window lockstep of `3d:O4w` on that boot: our machine booted
+`debian-13-16k` at one vCPU on `vmlab-v8.5` with
+`VMLAB_HV_A64_WINDOWS=<dir>,2000000000,3000000000,6`, and `just
+tcg-a64-window-lockstep <dir> 2048 20000000 max` on e3c0ae61 compared the
+six windows with the leader `max` (T2 to T5): **no CPU difference**, JIT on
+and JIT off alike, 87,142,047 instructions in 337 s.
+
+| Window | Instruction of the boot | Where | Compared | Exceptions | Ended at |
+|---|---|---|---|---|---|
+| 0 | 2e9 | EL1, firmware or loader (MMU of 4K) | 20,000,000 | 0 | the budget |
+| 1 | 5e9 | EL1, firmware or loader | 20,000,000 | 0 | the budget |
+| 2 | 8e9 | the 16K kernel | 20,000,000 | 0 | the budget |
+| 3 | 11e9 | the 16K kernel and user space | 20,000,000 | 870 | the budget |
+| 4 | 14e9 | the 16K kernel and user space | 6,836,520 | 26 (3 at a fetch) | `WFI` |
+| 5 | 17e9 | the 16K kernel and user space | 305,527 | 73 | a device access |
+
+Taken from the leader: 4,391 counter and timer reads, 172 reads of
+CTR_EL0 (the allow-list), and 3 reads of SPSR_EL1 with BTYPE set (T4). The
+windows 0 and 1 are before the kernel: they prove nothing about 16K.
+
+### K7: the rows of the 16K guest beside the 4K guest
+
+`python3 bench/run.py --backend vmlab-hv --arch aarch64 --vcpus <n>
+--repeats 3 --guest <guest> --cpu-model vmlab-v8.5 --suite <full|boot>` on
+helios, the same build, the JIT on, the pin that the bench picks (#1205),
+the load average 8 to 10. Medians of three, in the history file:
+
+| vCPUs | Workload | `debian-13-16k` | `debian-13` (4K) |
+|---|---|---|---|
+| 1 | `boot_to_agent_ready` (s), boot suite | 32.69 (33.82, 32.69, 32.52) | 32.82 (32.25, 32.82, 33.34) |
+| 1 | `boot_mips`, boot suite | 613.72 | 546.89 |
+| 2 | `boot_to_agent_ready` (s), boot suite | 28.30 (28.31, 28.17, 28.30) | 30.07 (30.07, 28.18, 34.13) |
+| 2 | `boot_mips`, boot suite | 746.45 | 614.09 |
+| 1 | `xz_9_32M` (s) | 2.30 (2.27, 2.30, 2.30) | 2.24 (2.29, 2.20, 2.24) |
+| 1 | `sha256_256M` (s) | 1.15 (1.15, 1.07, 1.46) | 1.03 (1.14, 0.99, 1.03) |
+| 1 | `boot_to_agent_ready` (s), full suite | 32.44 | 44.30 (49.92, 30.71, 44.30) |
+
+The 16K guest boots as fast as the 4K one and runs `xz` 3 % slower, inside
+the spread of a shared host; no bar (K7). Its boot runs more instructions
+(20.1e9 against 18.5e9 at one vCPU: another kernel build) in the same time.
+The rows carry the commit 10d040ab and `dirty`: the bench ran in a worktree
+whose history file it had written.
+
+### The speed
+
+The flat rows with the pin of #1205 (`python3 bench/run.py --backend
+<interpreter|jit> --arch aarch64 --vcpus 1 --repeats 5 --guest flat-a64`,
+pin `16-19`), before on 7b5e78da (`next`) and after on 10d040ab, medians of
+five repeats in seconds:
+
+| Backend | Workload | Before | After | Spread before / after |
+|---|---|---|---|---|
+| interpreter | `scalar_loop_300000000` | 2.3580 | 2.3738 | 0.052 / 0.189 |
+| interpreter | `coremark_algorithms_1000` | 1.8825 | 1.8541 | 0.075 / 0.069 |
+| jit | `scalar_loop_300000000` | 0.02642 | 0.02596 | 0.0008 / 0.0006 |
+| jit | `coremark_algorithms_1000` | 0.08136 | 0.08098 | 0.0010 / 0.0028 |
+
+No row moves past its spread. The flat images run with the MMU off; the
+change of this card on a hot path is in the invalidation by address only,
+which no lookup takes.
+
+### What this card does not do
+
+- No machine of vmlab asks for `vmlab-v8.5` (Q1, card Y9); the 16K guest
+  runs through the bench's `--cpu-model`.
+- 64K stays out of every model; the walk and the lockstep keep it.
+- The contiguous hint is ignored: the TLBs hold 4K entries.
+- The windows compare the CPU only (W1 to W5 of `3d:O4w`).
+
+### Sources read for this card
+
+- The design of this card, this crate and the bench; Debian's package
+  index for the 16K kernel; the layout of `ID_AA64MMFR0_EL1`, TCR_EL1, the
+  translation table descriptors and the `TLBI` operands as general
+  knowledge of the public register formats; QEMU as a running program only
+  (its answers in the lockstep and in the windows). No QEMU source, no Arm
+  ASL, XML or pseudocode, no Unicorn (X1 to X3).
+
+The logs of the lockstep and window runs are on helios under
+`/home/vmlab/src/stc/b1344/`.

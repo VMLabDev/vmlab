@@ -211,7 +211,13 @@ impl Start {
     /// (`QEMU_CORTEX_A53`, whose ID registers are those of the leader).
     /// `None`: the file misses a register, or its CPSR names no state.
     pub fn state(&self) -> Option<State> {
-        let mut state = State::reset_as(self.core.pc, &sysreg::QEMU_CORTEX_A53);
+        self.state_as(&sysreg::QEMU_CORTEX_A53)
+    }
+
+    /// Our CPU at the start of the window as `model`: `vmlab-v8.5` against
+    /// the leader `max` (phase-aarch64-v8x K6, card Y7).
+    pub fn state_as(&self, model: &'static sysreg::CpuModel) -> Option<State> {
+        let mut state = State::reset_as(self.core.pc, model);
         let list = compared();
         let values = self.values(&list)?;
         apply_system(&mut state, &list, &values);

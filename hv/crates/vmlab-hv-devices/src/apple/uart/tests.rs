@@ -99,3 +99,55 @@ fn line_settings_are_stored_and_a_reset_clears_them() {
     assert_eq!(read(&mut uart, UTRSTAT), UTRSTAT_TXBE | UTRSTAT_TXE);
     assert!(sink.0.lock().is_empty());
 }
+
+#[derive(Default)]
+struct Line(std::sync::atomic::AtomicBool);
+
+impl IrqLine for Line {
+    fn set_level(&self, high: bool) {
+        self.0.store(high, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn the_interrupt_follows_linux_s_apple_flow_for_transmit_and_receive() {
+    // W4, samsung_tty.c: the transmit interrupt is an edge, so the driver
+    // enables it and writes the first bytes itself; the handler clears the
+    // status with a write of 1. Received bytes raise the timeout status.
+    let (mut uart, sink) = uart();
+    let line = Arc::new(Line::default());
+    uart.set_irq(line.clone());
+    let high = |line: &Line| line.0.load(std::sync::atomic::Ordering::SeqCst);
+    write(&mut uart, UTXH, u32::from(b'a'));
+    assert!(!high(&line), "no enable bit: no interrupt");
+    assert_ne!(read(&mut uart, UTRSTAT) & UTRSTAT_TXTHRESH, 0);
+    write(&mut uart, UTRSTAT, UTRSTAT_TXTHRESH);
+    write(&mut uart, UCON, UCON_TXTHRESH_ENA);
+    assert!(!high(&line));
+    write(&mut uart, UTXH, u32::from(b'b'));
+    assert!(high(&line), "the FIFO emptied past its threshold");
+    write(&mut uart, UTRSTAT, UTRSTAT_TXTHRESH);
+    assert!(!high(&line));
+    assert_eq!(&*sink.0.lock(), b"ab");
+
+    write(
+        &mut uart,
+        UCON,
+        UCON_RXTO_ENA | UCON_RXTO_LEGACY_ENA | UCON_RXTHRESH_ENA,
+    );
+    assert_eq!(uart.receive(b"xy"), 2);
+    assert!(high(&line));
+    // The handler clears the status first, then drains the FIFO.
+    write(
+        &mut uart,
+        UTRSTAT,
+        UTRSTAT_RXTO | UTRSTAT_RXTHRESH | UTRSTAT_RXTO_LEGACY,
+    );
+    assert!(high(&line), "bytes wait: the status stays");
+    assert_eq!(read(&mut uart, URXH), u32::from(b'x'));
+    assert_eq!(read(&mut uart, URXH), u32::from(b'y'));
+    write(&mut uart, UTRSTAT, UTRSTAT_RXTO);
+    assert!(!high(&line), "the FIFO is empty");
+    uart.reset().unwrap();
+    assert!(!high(&line));
+}

@@ -160,7 +160,8 @@ def check_qemu_cpu(args, arches):
 
 def measures_boot_mips(args, arch):
     return (args.backend == "vmlab-hv" and arch == "aarch64"
-            and args.guest == "debian-13" and args.suite == "boot" and not args.probe)
+            and args.guest in ("debian-13", "debian-13-16k") and args.suite == "boot"
+            and not args.probe)
 
 
 def boot_instructions(stderr, vcpus):
