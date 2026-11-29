@@ -154,7 +154,9 @@ impl Running {
                 .env(
                     "VMLAB_HV_LOG",
                     std::env::var("VMLAB_HV_LOG")
-                        .unwrap_or_else(|_| "warn,vmlab_hv_vmm::apple=info".into()),
+                        .unwrap_or_else(|_| {
+                            "warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info".into()
+                        }),
                 )
                 .arg("--machine")
                 .arg(&machine)
@@ -217,6 +219,36 @@ impl Running {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+
+    /// The CPU time that the process of the machine has used, in seconds
+    /// (`/proc/<pid>/stat`, in ticks of 100 Hz).
+    fn cpu_seconds(&self) -> f64 {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", self.child.0.id())).unwrap();
+        let after = &stat[stat.rfind(')').unwrap() + 2..];
+        let fields: Vec<&str> = after.split_whitespace().collect();
+        let ticks: u64 = fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap();
+        ticks as f64 / 100.0
+    }
+
+    /// The instructions of each vCPU up to a pause, from the lines that
+    /// the vCPUs log when they park (U8).
+    fn instructions_at_pause(&mut self) -> Vec<u64> {
+        let outcome = self.control.call(Ctrl::Pause).expect("pause");
+        assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+        // Each vCPU logs as it parks, after the reply.
+        std::thread::sleep(Duration::from_millis(500));
+        let log = std::fs::read_to_string(&self.hv_log).unwrap_or_default();
+        let counts: Vec<u64> = log
+            .lines()
+            .filter_map(|line| {
+                let at = line.find("paused after ")? + "paused after ".len();
+                line[at..].split_whitespace().next()?.parse().ok()
+            })
+            .collect();
+        let outcome = self.control.call(Ctrl::Resume).expect("resume");
+        assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+        counts
     }
 
     fn serial(&self) -> String {
@@ -528,6 +560,12 @@ fn linux_reaches_the_initramfs_shell_at_1_2_and_8_vcpus_and_a_watchdog_reboot_co
             "Linux runs another count of CPUs\n{}",
             machine.diagnostics()
         );
+        // U8: the instructions of the boot to the shell, by vCPU.
+        let counts = machine.instructions_at_pause();
+        eprintln!(
+            "{vcpus} vCPUs: {} instructions to the shell ({counts:?})",
+            counts.iter().sum::<u64>()
+        );
         let mut serial = UnixStream::connect(&console).unwrap();
         let mut n = 0;
         let first = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
@@ -559,6 +597,14 @@ fn linux_reaches_the_initramfs_shell_at_1_2_and_8_vcpus_and_a_watchdog_reboot_co
             let (ipis, _) = interrupts(&second, "IPI");
             assert!(ipis > 0, "the IPIs have counts\n{second}");
         }
+        // U8: the host load of the idle guest at its shell.
+        let before = machine.cpu_seconds();
+        std::thread::sleep(Duration::from_secs(5));
+        let load = (machine.cpu_seconds() - before) / 5.0;
+        eprintln!(
+            "{vcpus} vCPUs: the idle guest takes {:.0} % of one host CPU",
+            load * 100.0
+        );
         let log = machine.serial();
         let failed: Vec<&str> = log
             .lines()
