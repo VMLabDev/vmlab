@@ -174,7 +174,8 @@ impl std::fmt::Display for Difference {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(f, "difference: {}", self.what)?;
         if let Some((encoding, before)) = &self.instruction {
-            let name = decode(*encoding).map_or("(undefined)", |decoded| decoded.record.name());
+            let name = decode_for(*encoding, crate::Features::ALL)
+                .map_or("(undefined)", |decoded| decoded.record.name());
             writeln!(f, "  instruction {encoding:08x} {name}")?;
             writeln!(f, "  before {before}")?;
         }
