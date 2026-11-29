@@ -83,6 +83,26 @@ pub struct Aarch64Registers {
     pub instructions: u64,
 }
 
+/// The registers of a riscv64 hart (phase 3b, card C9). `SetRegisters`
+/// names `x1` to `x31`, `pc`, `f0` to `f31`, `privilege` and the CSRs of
+/// `csr`, each written as a write of the guest makes it, with the bits that
+/// the CSR holds.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Riscv64Registers {
+    /// `x0` to `x31`; `x0` reads zero.
+    pub x: [u64; 32],
+    pub pc: u64,
+    /// The privilege mode by its encoding: 0 U, 1 S, 3 M.
+    pub privilege: u8,
+    /// `f0` to `f31`, raw: a single is NaN-boxed.
+    pub f: [u64; 32],
+    /// The CSRs by name, as an M-mode read gives them.
+    pub csr: BTreeMap<String, u64>,
+    /// The instructions that the hart has retired. Read only.
+    #[serde(default)]
+    pub instructions: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum StopReason {
@@ -184,6 +204,11 @@ pub enum DebugResponse {
     Aarch64Registers {
         vcpu: u8,
         registers: Box<Aarch64Registers>,
+    },
+    /// `ReadRegisters` on a riscv64 hart.
+    Riscv64Registers {
+        vcpu: u8,
+        registers: Box<Riscv64Registers>,
     },
     Done,
 }

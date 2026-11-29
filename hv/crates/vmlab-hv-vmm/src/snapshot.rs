@@ -352,13 +352,6 @@ pub fn save(handle: &VmHandle, name: &str) -> Result<(), SnapshotError> {
 /// [`save`] for a caller that holds the snapshot-op lock.
 pub(crate) fn save_locked(handle: &VmHandle, name: &str) -> Result<(), SnapshotError> {
     let shared = handle.shared();
-    // The state of a riscv64 hart and of its devices has no snapshot
-    // format yet (phase 3b, card C9).
-    if shared.riscv.get().is_some() {
-        return Err(SnapshotError::Unsupported(
-            "online snapshots of a riscv64 machine are not built yet".into(),
-        ));
-    }
     if !shared.vfio.lock().is_empty() {
         return Err(SnapshotError::Unsupported(
             "online snapshots are unavailable with assigned VFIO devices".into(),
@@ -432,21 +425,30 @@ fn capture_and_write(
     for node in &reg.nodes {
         sections.extend(node.save().map_err(SnapshotError::Internal)?);
     }
-    match shared.virt.get() {
+    match (shared.virt.get(), shared.riscv.get()) {
         // An emulated machine: its CPUs, GIC, timers and the devices that
         // are no PCI function (phase 3d, F6).
-        Some(virt) => {
+        (Some(virt), _) => {
             virt.save_sections(&mut sections)
                 .map_err(SnapshotError::Internal)?;
             sections.push(("pci-root".into(), to_json(&shared.save_pci_bars())?));
         }
-        None => save_kernel_state(shared, &mut sections)?,
+        // The riscv64 machine: its harts, the PLIC, the CLINT with the
+        // clock, and its other devices (phase 3b, E3h).
+        (None, Some(riscv)) => {
+            riscv
+                .save_sections(&mut sections)
+                .map_err(SnapshotError::Internal)?;
+            sections.push(("pci-root".into(), to_json(&shared.save_pci_bars())?));
+        }
+        (None, None) => save_kernel_state(shared, &mut sections)?,
     }
     // A guest reset the events thread has not run yet is machine state. The
     // vCPUs are parked on it and the chipset already latched the request, so
     // a snapshot without it restores a guest that waits for a reset forever.
     sections.push((RESET_PENDING.into(), to_json(&shared.reset_pending())?));
     if shared.virt.get().is_none()
+        && shared.riscv.get().is_none()
         && let Some(pm) = shared
             .save_direct_kernel_pm()
             .map_err(SnapshotError::Internal)?
@@ -703,13 +705,6 @@ pub fn load(handle: &VmHandle, name: &str) -> Result<(), SnapshotError> {
 /// [`load`] for a caller that holds the snapshot-op lock.
 pub(crate) fn load_locked(handle: &VmHandle, name: &str) -> Result<(), SnapshotError> {
     let shared = handle.shared();
-    // The state of a riscv64 hart and of its devices has no snapshot
-    // format yet (phase 3b, card C9).
-    if shared.riscv.get().is_some() {
-        return Err(SnapshotError::Unsupported(
-            "online snapshots of a riscv64 machine are not built yet".into(),
-        ));
-    }
     if !shared.vfio.lock().is_empty() {
         return Err(SnapshotError::Unsupported(
             "online snapshots are unavailable with assigned VFIO devices".into(),
@@ -974,7 +969,15 @@ fn restore(
     .map_err(SnapshotError::from_format)?;
 
     if let Some(virt) = shared.virt.get() {
-        return restore_emulated(shared, reg, virt, &sections, header.run_state);
+        virt.restore_sections(&sections)
+            .map_err(SnapshotError::Internal)?;
+        return restore_emulated(shared, reg, &sections, header.run_state);
+    }
+    if let Some(riscv) = shared.riscv.get() {
+        riscv
+            .restore_sections(&sections)
+            .map_err(SnapshotError::Internal)?;
+        return restore_emulated(shared, reg, &sections, header.run_state);
     }
     // Replacing RAM also replaces page tables. Removing the slots forces
     // KVM to invalidate translations even when the restored CR3 is unchanged.
@@ -1034,19 +1037,17 @@ fn restore(
     Ok(header.run_state)
 }
 
-/// The rest of a load on an emulated machine, after RAM: the machine, the
-/// virtio functions and the BARs. Its CPUs build their caches again from
-/// the restored state and RAM (`Cpu::replace_state`), so no translation of
-/// the running guest survives.
+/// The rest of a load on an emulated machine, after RAM and the machine
+/// (the aarch64 or the riscv64 `virt`): the virtio functions and the BARs.
+/// Its CPUs built their caches again from the restored state and RAM
+/// (`Cpu::replace_state`, `Rv64Vcpu::set_state`), so no translation of the
+/// running guest survives.
 fn restore_emulated(
     shared: &crate::vm::VmShared,
     reg: &SnapshotRegistry,
-    virt: &crate::virt::Virt,
     sections: &SavedSections,
     run_state: u8,
 ) -> Result<u8, SnapshotError> {
-    virt.restore_sections(sections)
-        .map_err(SnapshotError::Internal)?;
     for node in &reg.nodes {
         node.restore(sections).map_err(SnapshotError::Internal)?;
     }

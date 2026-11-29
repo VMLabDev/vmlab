@@ -22,6 +22,36 @@ pub mod sifive_test;
 pub mod uart;
 pub mod virtio_mmio;
 
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::DeviceError;
+
+/// The most bytes of the saved state of one of these devices.
+const STATE_LIMIT: usize = 64 * 1024;
+
+/// The saved state of a device (card C9): `magic`, its layout and version,
+/// then `state` as JSON.
+pub(crate) fn save_json<T: Serialize>(magic: &[u8], state: &T) -> Result<Vec<u8>, DeviceError> {
+    let mut bytes = magic.to_vec();
+    serde_json::to_writer(&mut bytes, state).map_err(|e| DeviceError::State(e.to_string()))?;
+    Ok(bytes)
+}
+
+/// The state that [`save_json`] wrote with `magic`. `id` names the device
+/// in an error.
+pub(crate) fn restore_json<T: DeserializeOwned>(
+    id: &str,
+    magic: &[u8],
+    bytes: &[u8],
+) -> Result<T, DeviceError> {
+    let body = bytes
+        .strip_prefix(magic)
+        .filter(|_| bytes.len() <= STATE_LIMIT)
+        .ok_or_else(|| DeviceError::State(format!("{id}: invalid state or version")))?;
+    serde_json::from_slice(body).map_err(|e| DeviceError::State(format!("{id}: {e}")))
+}
+
 /// Read `data` from registers of 4 bytes: one, or two for 8 bytes.
 pub(crate) fn word_read(offset: u64, data: &mut [u8], mut read: impl FnMut(u64) -> u32) {
     data.fill(0);

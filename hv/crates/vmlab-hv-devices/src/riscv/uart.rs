@@ -12,7 +12,7 @@
 //! - MCR reads 0x08 (OUT2) after a reset.
 
 use crate::serial::{Serial, SerialOut};
-use crate::{BusDevice, DeviceError, Resettable};
+use crate::{BusDevice, DeviceError, Resettable, Snapshot};
 
 /// The size of the window: one register per byte.
 pub const SIZE: u64 = 8;
@@ -87,6 +87,21 @@ impl BusDevice for Uart {
 impl Resettable for Uart {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.0.reset()
+    }
+}
+
+/// The state of the 16550 is the one of [`Serial`], under its id.
+impl Snapshot for Uart {
+    fn state_id(&self) -> String {
+        self.0.state_id()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        self.0.save_state()
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        self.0.restore_state(bytes)
     }
 }
 
