@@ -54,7 +54,11 @@ impl Region {
                 0,
             )
         };
-        assert!(base != libc::MAP_FAILED, "mmap: {}", std::io::Error::last_os_error());
+        assert!(
+            base != libc::MAP_FAILED,
+            "mmap: {}",
+            std::io::Error::last_os_error()
+        );
         Self {
             base: base as *mut u8,
             size,
@@ -139,7 +143,11 @@ fn check(region: &Region, f: &Fields) -> Result<u64, &'static str> {
     if f.front >= count {
         return Err("front buffer");
     }
-    if f.width == 0 || f.height == 0 || f.width > region.r32(H_MAX_WIDTH) || f.height > region.r32(H_MAX_HEIGHT) {
+    if f.width == 0
+        || f.height == 0
+        || f.width > region.r32(H_MAX_WIDTH)
+        || f.height > region.r32(H_MAX_HEIGHT)
+    {
         return Err("size");
     }
     if f.stride < f.width * 4 || f.stride % 4 != 0 {
@@ -185,7 +193,11 @@ fn read_slot(region: &Region, last: u32, out: &mut [u8]) -> Read {
             lengths: [
                 region.r64(table + S_BUF0 + 8),
                 region.r64(table + S_BUF1 + 8),
-                if buf2 != 0 { region.r64(table + S_BUF0 + 8) } else { 0 },
+                if buf2 != 0 {
+                    region.r64(table + S_BUF0 + 8)
+                } else {
+                    0
+                },
             ],
         };
         fence(Ordering::Acquire);
@@ -200,7 +212,13 @@ fn read_slot(region: &Region, last: u32, out: &mut [u8]) -> Read {
         let length = (f.stride as u64 * f.height as u64) as usize;
         let t0 = now_ns();
         // SAFETY: the extent was checked against the heap, which is inside the region.
-        unsafe { std::ptr::copy_nonoverlapping(region.base.add(offset as usize), out.as_mut_ptr(), length) };
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                region.base.add(offset as usize),
+                out.as_mut_ptr(),
+                length,
+            )
+        };
         let t1 = now_ns();
         let [_, y, _, h] = f.damage;
         let (y, h) = if h == 0 { (0, f.height) } else { (y, h) };
@@ -244,7 +262,10 @@ fn find_memfd(pid: &str) -> Result<String, String> {
 }
 
 fn arg<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
 }
 
 fn main() {
@@ -256,16 +277,22 @@ fn main() {
             std::process::exit(1)
         }),
         _ => {
-            eprintln!("usage: reader --pid PID | --region PATH [--seconds S] [--poll-us U] [--out FILE]");
+            eprintln!(
+                "usage: reader --pid PID | --region PATH [--seconds S] [--poll-us U] [--out FILE]"
+            );
             std::process::exit(2)
         }
     };
     let seconds: u64 = arg(&args, "--seconds").map_or(30, |v| v.parse().expect("--seconds"));
     let poll_us: u64 = arg(&args, "--poll-us").map_or(200, |v| v.parse().expect("--poll-us"));
-    let file = OpenOptions::new().read(true).write(true).open(&path).unwrap_or_else(|e| {
-        eprintln!("reader: {path}: {e}");
-        std::process::exit(1)
-    });
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap_or_else(|e| {
+            eprintln!("reader: {path}: {e}");
+            std::process::exit(1)
+        });
     let size = file.metadata().expect("metadata").len();
     let region = Region::map(&file, size);
 
@@ -296,9 +323,15 @@ fn main() {
     // SAFETY: the mapping is out_len bytes and only this thread uses it.
     let out = unsafe { std::slice::from_raw_parts_mut(out_region.base, out_len as usize) };
 
-    let (mut full, mut damage, mut lat_app, mut lat_wgc, mut lat_pub) =
-        (Samples::default(), Samples::default(), Samples::default(), Samples::default(), Samples::default());
-    let (mut frames, mut retries, mut torn, mut missed, mut no_record) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut full, mut damage, mut lat_app, mut lat_wgc, mut lat_pub) = (
+        Samples::default(),
+        Samples::default(),
+        Samples::default(),
+        Samples::default(),
+        Samples::default(),
+    );
+    let (mut frames, mut retries, mut torn, mut missed, mut no_record) =
+        (0u64, 0u64, 0u64, 0u64, 0u64);
     let mut refused: Vec<&'static str> = Vec::new();
     let mut last = 0u32;
     let mut first_at = 0u64;
@@ -362,7 +395,11 @@ fn main() {
 \"retries\":{retries},\"torn\":{torn},\"no_record\":{no_record},\"refused\":{refused:?},\
 \"copy_us\":{{\"full\":{},\"damage\":{}}},\"latency_ms\":{{\"app_present_to_reader\":{},\
 \"wgc_present_to_reader\":{},\"publish_to_reader\":{}}}}}",
-        if span > 0.0 { (frames.saturating_sub(1)) as f64 / span } else { 0.0 },
+        if span > 0.0 {
+            (frames.saturating_sub(1)) as f64 / span
+        } else {
+            0.0
+        },
         full.json(),
         damage.json(),
         lat_app.json(),

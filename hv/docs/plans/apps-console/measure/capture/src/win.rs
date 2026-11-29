@@ -24,7 +24,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
-use windows::Win32::Graphics::Dxgi::{IDXGIDevice, DXGI_ADAPTER_DESC};
+use windows::Win32::Graphics::Dxgi::{DXGI_ADAPTER_DESC, IDXGIDevice};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CDS_FULLSCREEN, ChangeDisplaySettingsExW,
     CreateCompatibleDC, CreateDIBSection, DEVMODEW, DIB_RGB_COLORS, DM_PELSHEIGHT, DM_PELSWIDTH,
@@ -266,12 +266,26 @@ fn mover(args: &[String]) -> Result<()> {
             let stamp = clock.now() as u64;
             let row = &mut pixels[stamp_row as usize * width as usize..];
             for bit in 0..STAMP_BITS {
-                row[bit] = if stamp >> bit & 1 == 1 { 0x00ff_ffff } else { 0 };
+                row[bit] = if stamp >> bit & 1 == 1 {
+                    0x00ff_ffff
+                } else {
+                    0
+                };
             }
             for m in 0..STAMP_MARKER {
                 row[STAMP_BITS + m] = if m % 2 == 0 { 0x00ff_ffff } else { 0 };
             }
-            let _ = BitBlt(window_dc, 0, 0, width, height, Some(memory_dc), 0, 0, SRCCOPY);
+            let _ = BitBlt(
+                window_dc,
+                0,
+                0,
+                width,
+                height,
+                Some(memory_dc),
+                0,
+                0,
+                SRCCOPY,
+            );
         }
         println!("{{\"mover_frames\":{frame},\"display\":{display:?}}}");
     }
@@ -667,7 +681,9 @@ impl Slot {
         let heap = device.r64(H_HEAP);
         let heap_size = device.r64(H_HEAP_SIZE);
         if length * count as u64 > heap_size {
-            return Err(format!("{width}x{height} with {count} buffers does not fit the heap"));
+            return Err(format!(
+                "{width}x{height} with {count} buffers does not fit the heap"
+            ));
         }
         let buffers: Vec<u64> = (0..count as u64).map(|i| heap + i * length).collect();
         let table = device.r64(H_TABLE);
@@ -759,7 +775,9 @@ fn capture(args: &[String]) -> Result<()> {
     let format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
     let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt_device, format, 2, size)
         .map_err(err("CreateFreeThreaded"))?;
-    let session = pool.CreateCaptureSession(&item).map_err(err("CreateCaptureSession"))?;
+    let session = pool
+        .CreateCaptureSession(&item)
+        .map_err(err("CreateCaptureSession"))?;
     let cursor_off = session.SetIsCursorCaptureEnabled(false).is_ok();
     let border_off = session.SetIsBorderRequired(false).is_ok();
     session.StartCapture().map_err(err("StartCapture"))?;
@@ -775,7 +793,8 @@ fn capture(args: &[String]) -> Result<()> {
     let mut total = Samples::default();
     let mut app_to_publish = Samples::default();
     let mut wgc_to_publish = Samples::default();
-    let (mut arrived, mut published, mut unchanged, mut skipped, mut resized) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut arrived, mut published, mut unchanged, mut skipped, mut resized) =
+        (0u64, 0u64, 0u64, 0u64, 0u64);
     let mut stamped = 0u64;
     let reader_alive = || device.r32(M_READER) == READER_ALIVE;
     let host_now = || device.r64(M_HOST_NOW);
@@ -810,7 +829,8 @@ fn capture(args: &[String]) -> Result<()> {
         if content.Width != size.Width || content.Height != size.Height {
             size = content;
             resized += 1;
-            pool.Recreate(&winrt_device, format, 2, size).map_err(err("Recreate"))?;
+            pool.Recreate(&winrt_device, format, 2, size)
+                .map_err(err("Recreate"))?;
             continue;
         }
         let (width, height) = (size.Width as u32, size.Height as u32);
@@ -826,7 +846,10 @@ fn capture(args: &[String]) -> Result<()> {
             // SAFETY: a live surface of this device.
             unsafe { access.GetInterface() }.map_err(err("GetInterface"))?
         };
-        if staging.as_ref().is_none_or(|s| s.1 != width || s.2 != height) {
+        if staging
+            .as_ref()
+            .is_none_or(|s| s.1 != width || s.2 != height)
+        {
             let desc = D3D11_TEXTURE2D_DESC {
                 Width: width,
                 Height: height,
@@ -871,8 +894,9 @@ fn capture(args: &[String]) -> Result<()> {
         let pitch = mapped.RowPitch as usize;
         let row_bytes = width as usize * 4;
         // SAFETY: the mapping covers RowPitch * height bytes.
-        let source =
-            unsafe { std::slice::from_raw_parts(mapped.pData as *const u8, pitch * height as usize) };
+        let source = unsafe {
+            std::slice::from_raw_parts(mapped.pData as *const u8, pitch * height as usize)
+        };
         let row = |y: usize| &source[y * pitch..y * pitch + row_bytes];
         let stamp = (stamp_row < height as usize && width as usize >= STAMP_BITS + STAMP_MARKER)
             .then(|| read_stamp(row(stamp_row)))
@@ -910,7 +934,9 @@ fn capture(args: &[String]) -> Result<()> {
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     row(y as usize).as_ptr(),
-                    device.base.add((base + y as u64 * slot_ref.stride as u64) as usize),
+                    device
+                        .base
+                        .add((base + y as u64 * slot_ref.stride as u64) as usize),
                     row_bytes,
                 );
             }
