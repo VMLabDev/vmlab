@@ -328,6 +328,137 @@ pub static HELPERS: [Helper; 14] = [
     helper("sha256su1", pure::<13>),
 ];
 
+/// The four SHA-256 operations on the host's SHA extension (card P4-D2,
+/// 3e DESIGN.md P4a), for the hosts that have it: `sha256rnds2`,
+/// `sha256msg1` and `sha256msg2`. Each gives what `crypto` gives.
+///
+/// Sources read: volume 2 of the Intel manual for the three SHA
+/// instructions, and the documentation of `std::arch` for their intrinsics.
+#[cfg(target_arch = "x86_64")]
+mod native {
+    use std::arch::x86_64::{
+        __m128i, _mm_add_epi32, _mm_alignr_epi8, _mm_cvtsi128_si64, _mm_set_epi64x,
+        _mm_sha256msg1_epu32, _mm_sha256msg2_epu32, _mm_sha256rnds2_epu32, _mm_shuffle_epi32,
+        _mm_unpackhi_epi64, _mm_unpacklo_epi64,
+    };
+
+    use super::{Crypto, Words};
+
+    /// Whether this host has what the functions of this module use.
+    pub fn host_has() -> bool {
+        std::arch::is_x86_feature_detected!("sha") && std::arch::is_x86_feature_detected!("ssse3")
+    }
+
+    #[target_feature(enable = "sha,ssse3")]
+    fn vector(low: u64, high: u64) -> __m128i {
+        _mm_set_epi64x(high as i64, low as i64)
+    }
+
+    #[target_feature(enable = "sha,ssse3")]
+    fn words(value: __m128i) -> Words {
+        Words {
+            low: _mm_cvtsi128_si64(value) as u64,
+            high: _mm_cvtsi128_si64(_mm_unpackhi_epi64(value, value)) as u64,
+        }
+    }
+
+    /// Four rounds on `a` to `d` in the lanes 0 to 3 of `abcd` and `e` to
+    /// `h` in those of `efgh`: both halves after them, in the same lanes.
+    ///
+    /// `sha256rnds2` runs two rounds on `C D G H` (its first operand, from
+    /// the top lane down) and `A B E F` (its second), with the two words of
+    /// the schedule in the low lanes of its third, and gives the new
+    /// `A B E F`. The old `A B E F` is then the `C D G H` of the next two.
+    #[target_feature(enable = "sha,ssse3")]
+    fn rounds(abcd: __m128i, efgh: __m128i, schedule: __m128i) -> (__m128i, __m128i) {
+        // [b a d c] and [f e h g], lane 0 first.
+        let x = _mm_shuffle_epi32::<0xb1>(abcd);
+        let y = _mm_shuffle_epi32::<0xb1>(efgh);
+        let abef = _mm_unpacklo_epi64(y, x);
+        let cdgh = _mm_unpackhi_epi64(y, x);
+        // Lanes 0 to 3: e1 e2 a1 a2, then e3 e4 a3 a4.
+        let two = _mm_sha256rnds2_epu32(cdgh, abef, schedule);
+        let four = _mm_sha256rnds2_epu32(abef, two, _mm_unpackhi_epi64(schedule, schedule));
+        // [a1 a2 a3 a4] and [e1 e2 e3 e4], each reversed.
+        let a = _mm_shuffle_epi32::<0x1b>(_mm_unpackhi_epi64(two, four));
+        let e = _mm_shuffle_epi32::<0x1b>(_mm_unpacklo_epi64(two, four));
+        (a, e)
+    }
+
+    /// `operation`, one of the four SHA-256 operations, on `d`, `n` and `m`
+    /// as two words each.
+    #[target_feature(enable = "sha,ssse3")]
+    pub fn sha256(operation: Crypto, d: [u64; 2], n: [u64; 2], m: [u64; 2]) -> Words {
+        let (d, n, m) = (vector(d[0], d[1]), vector(n[0], n[1]), vector(m[0], m[1]));
+        let result = match operation {
+            Crypto::Sha256H => rounds(d, n, m).0,
+            Crypto::Sha256H2 => rounds(n, d, m).1,
+            // W0 + sigma0(W1) to W3 + sigma0(W4), with W4 the word 0 of `n`.
+            Crypto::Sha256Su0 => _mm_sha256msg1_epu32(d, n),
+            // The words 1 to 3 of `n` and 0 of `m` added first, then the
+            // sigma1 of the words 2 and 3 of `m` and of the first two
+            // results.
+            Crypto::Sha256Su1 => {
+                _mm_sha256msg2_epu32(_mm_add_epi32(d, _mm_alignr_epi8::<4>(m, n)), m)
+            }
+            other => unreachable!("{other:?} is not a SHA-256 operation"),
+        };
+        words(result)
+    }
+
+    /// What compiled code calls for `Crypto::ALL[OP]`, as `in_registers`.
+    /// Handed out only where `host_has` is true.
+    pub extern "sysv64" fn in_registers<const OP: u8>(
+        d_low: u64,
+        d_high: u64,
+        n_low: u64,
+        n_high: u64,
+        m_low: u64,
+        m_high: u64,
+    ) -> Words {
+        // SAFETY: `super::in_registers_of` hands this function out only when
+        // `host_has` found the SHA extension and SSSE3 on this host.
+        unsafe {
+            sha256(
+                Crypto::ALL[usize::from(OP)],
+                [d_low, d_high],
+                [n_low, n_high],
+                [m_low, m_high],
+            )
+        }
+    }
+}
+
+/// Whether compiled code calls the SHA-256 operations on the host's SHA
+/// extension (card P4-D2): where the host has it, unless
+/// `VMLAB_HV_JIT_SHA` is `0`, `off` or `false`, which keeps the helpers of
+/// J13 (the switch for a bisect, and for K1 on both). The interpreter calls
+/// the helpers of J13 always, so K2 and K3 compare the two.
+pub fn host_sha256() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = !matches!(
+            std::env::var("VMLAB_HV_JIT_SHA").as_deref(),
+            Ok("0" | "off" | "false")
+        );
+        #[cfg(target_arch = "x86_64")]
+        let has = native::host_has();
+        #[cfg(not(target_arch = "x86_64"))]
+        let has = false;
+        asked && has
+    })
+}
+
+/// The functions on the host's SHA extension, for the indices 10 to 13 of
+/// `HELPERS`.
+#[cfg(target_arch = "x86_64")]
+static NATIVE: [RegisterFn; 4] = [
+    native::in_registers::<10>,
+    native::in_registers::<11>,
+    native::in_registers::<12>,
+    native::in_registers::<13>,
+];
+
 /// The functions with their words in registers, as `HELPERS`.
 static IN_REGISTERS: [RegisterFn; 14] = [
     in_registers::<0>,
@@ -354,10 +485,21 @@ pub fn helper_of(operation: Crypto) -> &'static Helper {
 /// The function that compiled code calls with the words of `helper` in
 /// registers, when it is one of `HELPERS`.
 pub fn in_registers_of(helper: &Helper) -> Option<RegisterFn> {
-    HELPERS
-        .iter()
-        .position(|own| std::ptr::eq(own, helper))
-        .map(|index| IN_REGISTERS[index])
+    in_registers_with(helper, host_sha256())
+}
+
+/// `in_registers_of`, with the functions on the host's SHA extension for
+/// the SHA-256 operations when `sha256` is true. Only `host_sha256` may
+/// give it true outside the tests of this file, which check the host first.
+fn in_registers_with(helper: &Helper, sha256: bool) -> Option<RegisterFn> {
+    let index = HELPERS.iter().position(|own| std::ptr::eq(own, helper))?;
+    #[cfg(target_arch = "x86_64")]
+    if sha256 && index >= Crypto::Sha256H as usize {
+        return Some(NATIVE[index - Crypto::Sha256H as usize]);
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = sha256;
+    Some(IN_REGISTERS[index])
 }
 
 #[cfg(test)]
@@ -485,6 +627,64 @@ mod tests {
                 0xf200_15ad
             ]
         );
+    }
+
+    /// Card P4-D2: the functions that compiled code calls for the SHA-256
+    /// operations give what `crypto` gives, on the host's SHA extension and
+    /// without it. Where the host lacks the extension, only the helpers of
+    /// J13 are checked, and the test says so.
+    #[test]
+    fn the_sha256_operations_on_the_host_extension_give_what_crypto_gives() {
+        let mut sides = vec![false];
+        #[cfg(target_arch = "x86_64")]
+        if native::host_has() {
+            sides.push(true);
+        } else {
+            eprintln!("this host has no SHA extension: only the helpers of J13 are checked");
+        }
+        // xorshift64*, a fixed seed.
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        };
+        let operations = [
+            Crypto::Sha256H,
+            Crypto::Sha256H2,
+            Crypto::Sha256Su0,
+            Crypto::Sha256Su1,
+        ];
+        for sha256 in sides {
+            for operation in operations {
+                let function = in_registers_with(helper_of(operation), sha256).unwrap();
+                let edges = [0, u64::MAX, 0x8000_0000_8000_0000, 1];
+                for round in 0..20_000 {
+                    let mut word = |index: usize| {
+                        if round < 64 {
+                            edges[(round >> (index % 3 * 2)) % 4]
+                        } else {
+                            next()
+                        }
+                    };
+                    let v: [u64; 6] = std::array::from_fn(&mut word);
+                    let value = |low: u64, high: u64| u128::from(low) | u128::from(high) << 64;
+                    let expected = crypto(
+                        operation,
+                        value(v[0], v[1]),
+                        value(v[2], v[3]),
+                        value(v[4], v[5]),
+                    );
+                    let got = function(v[0], v[1], v[2], v[3], v[4], v[5]);
+                    assert_eq!(
+                        value(got.low, got.high),
+                        expected,
+                        "{operation:?} native {sha256}: {v:#x?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

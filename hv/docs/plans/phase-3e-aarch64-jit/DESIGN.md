@@ -3920,6 +3920,100 @@ its host load. No QEMU source was read (X1).
   vCPUs: agent ready in 44.67 s, 27.07 million blocks checked, no
   difference.
 
+### P4-D2, measured by card #1283: the SHA-256 instructions on the host's SHA extension
+
+Helios, 2026-11-29, *measured*. Before is `3186950c` (`next`), after is
+`159071f9`, whose code is that of the card (a later commit of the card
+changed its formatting only). One worktree and one target directory a side
+under `b1283`, release builds of `vmlab-hv`, Debian 13 (template
+13.20261001.0) `--suite full` (boot, `sha256`, `xz`), the firmware of card
+#1282, the reserved-core pin of card #1205 (no `--cpus`), one VM at a time,
+the full suite run from the after tree with `--hv-bin` of each side, five
+rounds of one run a side at 1 and 4 vCPUs, the order of the sides turned
+each round. Other cards ran builds and VMs at the same time: a load average
+of 8.1 to 17.4 at the start of a run. The rows are in
+`bench/history/aarch64.jsonl` with the note "card #1283", each with its host
+load; their `commit` is set to the commit of the binary, because both sides
+ran from the after tree. Sources read: this document, the code of
+`helpers/crypto.rs`, `helpers/mod.rs` and `exec.rs` of `vmlab-hv-tcg-aarch64`
+and `lib.rs` of `vmlab-hv-tcg-jit`, volume 2 of the Intel manual for
+`SHA256RNDS2`, `SHA256MSG1` and `SHA256MSG2`, and the documentation of
+`std::arch` for their intrinsics. No QEMU source was read (X1 to X3).
+
+- **P4-D2a. What changed.** `helpers::crypto::native` computes the four
+  SHA-256 operations with the x86 SHA instructions: `SHA256H` and
+  `SHA256H2` are two `sha256rnds2` of two rounds each, the lanes of `a` to
+  `d` and `e` to `h` moved into the `A B E F` and `C D G H` order of the
+  instruction and back with one shuffle and one unpack each; `SHA256SU0` is
+  one `sha256msg1`; `SHA256SU1` is one `sha256msg2` after adding the words 1
+  to 3 of `n` and 0 of `m` (one `palignr`). `in_registers_of`, which gives
+  compiled code the function that it calls with the words in registers
+  (J13), hands out these four where the host has the SHA extension and
+  SSSE3 (`is_x86_feature_detected!`, checked once), and the helpers of J13
+  otherwise. `VMLAB_HV_JIT_SHA=0`, `off` or `false` keeps the helpers of J13
+  on a host that has the extension (the switch for a bisect). The
+  interpreter calls the helpers of J13 always, so K2 and K3 compare the two
+  on a host with the extension.
+- **P4-D2b. Tests.**
+  `the_sha256_operations_on_the_host_extension_give_what_crypto_gives`
+  (`helpers/crypto.rs`): 20,000 inputs an operation (64 of them built from
+  0, 1, `u64::MAX` and the top bit of each word, the rest from a fixed
+  xorshift), through the function that compiled code calls, the extension's
+  and the J13 one, against `crypto`. On a host without the extension it
+  checks the J13 functions and says so. The crypto test of `exec.rs`
+  (interpreter and JIT against `crypto`) and `just ci::check` pass (exit 0).
+- **P4-D2c. K1 for the crypto group with the JIT on**
+  (`VMLAB_HV_JIT=1 just tcg-a64-lockstep crypto 100000 1`, the after
+  build): with the extension, 700,320 instructions verified in 58,360
+  rounds, no difference, `SHA256H` 49,989 times, `SHA256H2` 50,043,
+  `SHA256SU0` 49,962 and `SHA256SU1` 50,126. With `VMLAB_HV_JIT_SHA=0` (the
+  helpers of J13): the same counts, no difference.
+- **P4-D2d. The replay check (J2).** K3 on the after build
+  (`VMLAB_HV_JIT_CHECK=1`, `VMLAB_HV_JIT_CHECK_RUNS=1000`, `--timeout-scale
+  4`, one vCPU). The boot suite (load average 16.3 at the start): agent ready
+  after 148.3 s, no difference, 36.9 million checked blocks (269.3 million
+  instructions) up to the counter line at 18.0e9 instructions. The full
+  suite, so that the blocks of the loop of `sha256sum` are checked against
+  the interpreter too (load average 11.0): agent ready after 60.7 s,
+  `sha256_256M` 2.47 s, no difference,
+  43.3 million checked blocks (321.5 million instructions) at the last
+  counter line, 26.0e9 instructions. The digest of `sha256_256M`
+  (`a6d72ac7...`) is the same in all 21 runs of the suite of this card,
+  before, after and K3.
+
+**P4-D2e. The rows**, seconds, rounds 1 to 5, and the load average (1 min)
+at the start of each run of the suite:
+
+| Workload | vCPUs | Side | Rounds 1 to 5 | Median | Load |
+|---|---|---|---|---|---|
+| `sha256_256M`, s | 1 | before | 1.85, 2.08, 2.07, 2.27, 1.72 | 2.07 | 11.9, 8.4, 8.9, 12.1, 11.1 |
+| `sha256_256M`, s | 1 | after | 1.61, 1.17, 2.95, 1.57, 1.18 | 1.57 | 10.8, 9.4, 12.1, 17.4, 11.1 |
+| `sha256_256M`, s | 4 | before | 1.77, 1.83, 1.88, 2.16, 1.81 | 1.83 | 11.5, 8.2, 9.9, 10.9, 10.6 |
+| `sha256_256M`, s | 4 | after | 1.14, 1.18, 1.23, 1.18, 1.17 | 1.18 | 9.7, 8.1, 17.2, 13.1, 10.4 |
+| Boot to agent ready, s | 1 | before | 36.28, 32.65, 34.62, 36.27, 34.44 | 34.62 (517.8 MIPS) | as `sha256` |
+| Boot to agent ready, s | 1 | after | 34.07, 32.36, 44.75, 36.60, 33.84 | 34.07 (527.0 MIPS) | as `sha256` |
+| Boot to agent ready, s | 4 | before | 26.52, 24.57, 29.11, 24.85, 24.53 | 24.85 (778.6 MIPS) | as `sha256` |
+| Boot to agent ready, s | 4 | after | 25.39, 24.97, 32.64, 24.45, 24.27 | 24.97 (774.4 MIPS) | as `sha256` |
+| `xz_9_32M`, s | 1 | before | 2.32, 2.30, 4.88, 2.59, 2.24 | 2.32 | as `sha256` |
+| `xz_9_32M`, s | 1 | after | 2.25, 2.46, 2.65, 2.32, 2.31 | 2.32 | as `sha256` |
+| `xz_9_32M`, s | 4 | before | 2.33, 2.36, 2.40, 2.24, 2.34 | 2.34 | as `sha256` |
+| `xz_9_32M`, s | 4 | after | 2.28, 2.39, 2.83, 2.55, 2.34 | 2.39 | as `sha256` |
+
+- **P4-D2f. Verdict.** `sha256` is 1.32 times faster at one vCPU in the
+  median (after faster in four pairs of five) and 1.55 times at four (after
+  faster in all five, its spread 1.14 to 1.23 s against 1.77 to 2.16 s):
+  above the estimate of 1.15 to 1.25 times. The slow after run at one vCPU
+  (2.95 s, round 3) ran while a `just ci::check` of this card started on
+  the same host; rounds 4 and 5 were added for it. Against QEMU's 2.01 and
+  2.00 s of T3c (not measured again) the after medians are 128 and 169 % of
+  QEMU. The boot and `xz` do not move beyond their spread, as expected: the
+  card changes only the four SHA-256 operations. The basis of an
+  explanation for the larger gain at four vCPUs, not measured: as in J13c,
+  at one vCPU the same vCPU also serves the interrupts and the reads of the
+  page cache, which this card does not make faster. The profile of P1 to
+  P5 was not taken again, so the share of the helpers after the card is
+  not measured.
+
 ## 8. The cards
 
 The order is the number. "With" names the cards that can run at the same
@@ -4286,4 +4380,21 @@ python3 bench/run.py --backend vmlab-hv --arch aarch64 --vcpus 1 --repeats 1 --g
 VMLAB_HV_JIT_CHECK=1 VMLAB_HV_JIT_CHECK_RUNS=1000 python3 bench/run.py --backend vmlab-hv \
   --arch aarch64 --vcpus 2 --repeats 1 --guest debian-13 --suite boot --keep --timeout-scale 3 \
   --hv-bin <after>/vmlab-hv
+```
+
+Card #1283 (P4-D2), one worktree and one target directory a side under `b1283`, the firmware
+of card #1282, the reserved cores of #1205 (no `--cpus`), one VM at a time, every run from the
+after tree:
+
+```sh
+# P4-D2e: the rows, five rounds, the order of the sides turned each round
+python3 bench/run.py --backend vmlab-hv --arch aarch64 --vcpus 1,4 --repeats 1 --guest debian-13 \
+  --suite full --keep --hv-bin <side>/release/vmlab-hv
+# P4-D2b to P4-D2d: the tests, K1 on both helpers, and K3 at one vCPU on the boot and the full suite
+cargo test --release -p vmlab-hv-tcg-aarch64 --lib -- crypto
+VMLAB_HV_JIT=1 just tcg-a64-lockstep crypto 100000 1
+VMLAB_HV_JIT=1 VMLAB_HV_JIT_SHA=0 just tcg-a64-lockstep crypto 100000 1
+VMLAB_HV_JIT_CHECK=1 VMLAB_HV_JIT_CHECK_RUNS=1000 python3 bench/run.py --backend vmlab-hv --arch aarch64 \
+  --vcpus 1 --repeats 1 --guest debian-13 --suite boot --keep --timeout-scale 4 --hv-bin <after>
+# and the same with --suite full
 ```
