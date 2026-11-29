@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use vmlab_hv_devices::{BusDevice, IrqLine, MsiMessage, MsiSink};
+use vmlab_hv_devices::{BusDevice, DeviceError, IrqLine, MsiMessage, MsiSink, Snapshot};
 
 use crate::pci::PciRoot;
 
@@ -121,7 +121,7 @@ pub struct Msi {
     line: Arc<dyn IrqLine>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct MsiState {
     /// Where an MSI is written, bit 0 the enable.
     bar: u64,
@@ -504,6 +504,64 @@ impl Bcm2711Pcie {
             value |= SSC_LOCKED;
         }
         self.set(reg::MDIO_RD_DATA, value & 0xffff);
+    }
+}
+
+/// The host in a snapshot (RG7, card RC7): its registers, the SerDes
+/// behind MDIO and the MSI controller. The outbound window follows from
+/// the registers. The functions behind it are sections of their own.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    regs: Vec<u32>,
+    mdio: Vec<((u32, u32), u32)>,
+    mdio_block: u32,
+    inbound_logged: bool,
+    msi: MsiState,
+}
+
+const MAGIC: &[u8] = b"RPIPCI01";
+
+impl Snapshot for Bcm2711Pcie {
+    fn state_id(&self) -> String {
+        "raspi/pcie".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        let saved = Saved {
+            regs: self.regs.clone(),
+            mdio: self.mdio.iter().map(|(key, value)| (*key, *value)).collect(),
+            mdio_block: self.mdio_block,
+            inbound_logged: self.inbound_logged,
+            msi: *self.msi.state.lock(),
+        };
+        let mut bytes = MAGIC.to_vec();
+        serde_json::to_writer(&mut bytes, &saved)
+            .map_err(|e| DeviceError::State(e.to_string()))?;
+        Ok(bytes)
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let invalid = |why: &str| DeviceError::State(format!("raspi/pcie: {why}"));
+        if bytes.len() > 1 << 20 {
+            return Err(invalid("the state is too large"));
+        }
+        let body = bytes
+            .strip_prefix(MAGIC)
+            .ok_or_else(|| invalid("another device or version"))?;
+        let saved: Saved = serde_json::from_slice(body).map_err(|e| invalid(&e.to_string()))?;
+        if saved.regs.len() != self.regs.len() {
+            return Err(invalid("the state has another register block"));
+        }
+        if saved.mdio.len() > 1024 {
+            return Err(invalid("the state has more SerDes registers than a guest writes"));
+        }
+        self.regs = saved.regs;
+        self.mdio = saved.mdio.into_iter().collect();
+        self.mdio_block = saved.mdio_block;
+        self.inbound_logged = saved.inbound_logged;
+        *self.outbound.lock() = self.outbound_window();
+        self.msi.change(|state| *state = saved.msi);
+        Ok(())
     }
 }
 

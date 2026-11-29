@@ -25,7 +25,7 @@ use std::io::Write;
 use std::sync::Arc;
 
 use crate::serial::SerialOut;
-use crate::{BusDevice, DeviceError, IrqLine, Resettable};
+use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
 
 /// The size of the whole aux block.
 pub const SIZE: u64 = 0x100;
@@ -193,6 +193,69 @@ impl Resettable for Aux {
     fn reset(&mut self) -> Result<(), DeviceError> {
         let (out, irq) = (self.out.clone(), self.irq.clone());
         *self = Self::new(out, irq);
+        self.update();
+        Ok(())
+    }
+}
+
+const MAGIC: &[u8; 8] = b"RPIAUX01";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    enables: u32,
+    ier: u32,
+    lcr: u32,
+    mcr: u32,
+    scratch: u32,
+    cntl: u32,
+    baud: u32,
+    fifo: Vec<u8>,
+}
+
+impl Snapshot for Aux {
+    fn state_id(&self) -> String {
+        "raspi/aux".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        super::save_state(
+            MAGIC,
+            &Saved {
+                enables: self.enables,
+                ier: self.ier,
+                lcr: self.lcr,
+                mcr: self.mcr,
+                scratch: self.scratch,
+                cntl: self.cntl,
+                baud: self.baud,
+                fifo: self.fifo.iter().copied().collect(),
+            },
+        )
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let saved: Saved = super::load_state(MAGIC, bytes, "raspi/aux")?;
+        if saved.fifo.len() > FIFO
+            || saved.enables > 7
+            || saved.ier & !(IER_RX | IER_TX) != 0
+            || saved.lcr > 0xff
+            || saved.mcr > 0xff
+            || saved.scratch > 0xff
+            || saved.cntl > 0xff
+            || saved.baud > 0xffff
+        {
+            return Err(DeviceError::State(
+                "raspi/aux: the state is outside what the mini UART holds".into(),
+            ));
+        }
+        self.enables = saved.enables;
+        self.ier = saved.ier;
+        self.lcr = saved.lcr;
+        self.mcr = saved.mcr;
+        self.scratch = saved.scratch;
+        self.cntl = saved.cntl;
+        self.baud = saved.baud;
+        self.fifo = saved.fifo.into();
         self.update();
         Ok(())
     }

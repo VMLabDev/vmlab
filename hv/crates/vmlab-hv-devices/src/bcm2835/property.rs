@@ -62,6 +62,10 @@ pub struct BoardInfo {
     /// For each pin of the firmware GPIO expander (128 and on): whether it
     /// is an output.
     pub expander_outputs: &'static [bool],
+    /// The pin of the expander whose rise powers the board off, on a board
+    /// whose tree has a `gpio-poweroff` on it: pin 5, `GLOBAL_SHUTDOWN`,
+    /// of the Pi 400 (RS3, `bcm2711-rpi-400.dtb`; card RC7).
+    pub power_off_pin: Option<u32>,
 }
 
 /// The clocks of the Pi 4B (*from memory*, the `vcgencmd measure_clock`
@@ -108,6 +112,11 @@ const fn clock(id: u32, rate: u32, min: u32, max: u32) -> ClockInfo {
     ClockInfo { id, rate, min, max }
 }
 
+/// The eight pins of the expander of the CM4 (`bcm2711-rpi-cm4.dtb`):
+/// BT_ON, WL_ON, PWR_LED_OFF, ANT1, VDD_SD_IO_SEL, CAM_GPIO, SD_PWR_ON
+/// and ANT2, all outputs.
+pub const CM4_EXPANDER: &[bool] = &[true; 8];
+
 /// The base of the pins of the expander.
 const EXPANDER_BASE: u32 = 128;
 
@@ -117,7 +126,7 @@ pub const PROCESSED: u32 = 0x8000_0000;
 /// The largest buffer that the channel reads.
 pub const MAX_BUFFER: usize = 64 * 1024;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ExpanderPin {
     output: bool,
     polarity: u32,
@@ -139,6 +148,27 @@ pub struct Property {
     framebuffer: Option<Arc<Mutex<Framebuffer>>>,
     /// Every tag that a buffer carried, for the log of RU5.
     seen: BTreeSet<u32>,
+    /// The guest raised the power-off pin of the board, and the machine
+    /// has not taken it yet.
+    power_off: bool,
+}
+
+/// What a snapshot keeps of the channel (RG7, card RC7): what the guest set
+/// through the tags, the framebuffer, and what the firmware stage of the
+/// last boot made of the boot partition.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SavedProperty {
+    rates: BTreeMap<u32, u32>,
+    clock_on: BTreeMap<u32, bool>,
+    turbo: BTreeMap<u32, u32>,
+    power: BTreeMap<u32, u32>,
+    domains: BTreeMap<u32, u32>,
+    expander: Vec<ExpanderPin>,
+    cmdline: String,
+    arm_memory: (u32, u32),
+    vc_memory: (u32, u32),
+    power_off: bool,
+    framebuffer: Option<super::framebuffer::SavedFramebuffer>,
 }
 
 /// The words of a value buffer as little-endian bytes.
@@ -158,6 +188,7 @@ impl Property {
             expander: Vec::new(),
             framebuffer: None,
             seen: BTreeSet::new(),
+            power_off: false,
         };
         property.reset();
         property
@@ -199,6 +230,72 @@ impl Property {
         if let Some(framebuffer) = &self.framebuffer {
             framebuffer.lock().reset();
         }
+        self.power_off = false;
+    }
+
+    /// Whether the guest raised the board's power-off pin since the last
+    /// call: the machine ends as at a power-off.
+    pub fn take_power_off(&mut self) -> bool {
+        std::mem::take(&mut self.power_off)
+    }
+
+    /// A pin of the expander took `state`: the board's power-off pin going
+    /// high is a power-off.
+    fn pin_set(&mut self, gpio: u32, state: u32) {
+        let pin = gpio.wrapping_sub(EXPANDER_BASE);
+        if state == 1 && self.board.power_off_pin == Some(pin) {
+            log::info!("raspi mailbox: the guest raised the power-off pin {gpio}");
+            self.power_off = true;
+        }
+    }
+
+    pub fn save(&self) -> SavedProperty {
+        SavedProperty {
+            rates: self.rates.clone(),
+            clock_on: self.clock_on.clone(),
+            turbo: self.turbo.clone(),
+            power: self.power.clone(),
+            domains: self.domains.clone(),
+            expander: self.expander.clone(),
+            cmdline: self.board.cmdline.clone(),
+            arm_memory: self.board.arm_memory,
+            vc_memory: self.board.vc_memory,
+            power_off: self.power_off,
+            framebuffer: self.framebuffer.as_ref().map(|fb| fb.lock().save()),
+        }
+    }
+
+    /// Put back what [`Property::save`] kept, on a channel of the same
+    /// board: its clocks and its expander have the board's shape. Nothing
+    /// changes when the state is refused.
+    pub fn restore(&mut self, saved: SavedProperty) -> Result<(), String> {
+        let known = |id: &u32| self.clock(*id).is_some();
+        if !saved.rates.keys().all(known) || !saved.clock_on.keys().all(known) {
+            return Err("the state names a clock this board does not have".into());
+        }
+        if saved.expander.len() != self.board.expander_outputs.len() {
+            return Err("the state has another count of expander pins".into());
+        }
+        let collections = saved.turbo.len() + saved.power.len() + saved.domains.len();
+        if collections > 3 * 64 || saved.cmdline.len() > MAX_BUFFER {
+            return Err("the state is larger than the channel keeps".into());
+        }
+        match (&self.framebuffer, saved.framebuffer) {
+            (Some(framebuffer), Some(state)) => framebuffer.lock().restore(state)?,
+            (None, None) => {}
+            _ => return Err("the state and the machine differ in their display".into()),
+        }
+        self.rates = saved.rates;
+        self.clock_on = saved.clock_on;
+        self.turbo = saved.turbo;
+        self.power = saved.power;
+        self.domains = saved.domains;
+        self.expander = saved.expander;
+        self.board.cmdline = saved.cmdline;
+        self.board.arm_memory = saved.arm_memory;
+        self.board.vc_memory = saved.vc_memory;
+        self.power_off = saved.power_off;
+        Ok(())
     }
 
     /// What the firmware stage of the machine made of the boot partition at
@@ -349,6 +446,7 @@ impl Property {
             0x0003_8041 => match self.pin(id) {
                 Some(pin) => {
                     pin.state = value & 1;
+                    self.pin_set(id, value & 1);
                     words(&[0, value & 1])
                 }
                 None => words(&[1, 0]),
@@ -374,6 +472,9 @@ impl Property {
                             term_pull_up,
                             state: state & 1,
                         };
+                        if value != 0 {
+                            self.pin_set(id, state & 1);
+                        }
                         words(&[0, value, polarity, term_en, term_pull_up, state & 1])
                     }
                     None => words(&[1, value, polarity, term_en, term_pull_up, state]),
@@ -484,6 +585,7 @@ mod tests {
             clocks: PI4B_CLOCKS,
             dma_channels: 0x7f5,
             expander_outputs: PI4B_EXPANDER,
+            power_off_pin: None,
         }
     }
 
@@ -557,6 +659,77 @@ mod tests {
         let mut bytes = buffer(0x0003_0041, 8, &[130]);
         property.process(&mut bytes);
         assert_eq!(read(&bytes, 6), 0);
+    }
+
+    #[test]
+    fn a_snapshot_keeps_what_the_guest_set_and_the_boot_and_refuses_another_board() {
+        let mut property = Property::new(board());
+        for (tag, size, values) in [
+            (0x0003_8002, 12, &[3u32, 900_000_000, 0][..]),
+            (0x0003_8001, 8, &[4, 0]),
+            (0x0002_8001, 8, &[3, 1]),
+            (0x0003_8030, 8, &[6, 1]),
+            (0x0003_8041, 8, &[130, 1]),
+        ] {
+            property.process(&mut buffer(tag, size, values));
+        }
+        property.set_boot("root=/dev/mmcblk0p2".into(), (0, 0x3b40_0000), (0x3b40_0000, 0x4c0_0000));
+        let saved = property.save();
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        let mut other = Property::new(board());
+        other.restore(serde_json::from_slice(&bytes).unwrap()).unwrap();
+        assert_eq!(other.save(), saved);
+        for (tag, values, word, expected) in [
+            (0x0003_0002, &[3u32][..], 6, 900_000_000),
+            (0x0003_0001, &[4], 6, 0),
+            (0x0002_0001, &[3], 6, 1),
+            (0x0003_0030, &[6], 6, 1),
+            (0x0003_0041, &[130], 6, 1),
+            (0x0001_0005, &[], 6, 0x3b40_0000),
+        ] {
+            let mut bytes = buffer(tag, 8, values);
+            other.process(&mut bytes);
+            assert_eq!(read(&bytes, word), expected, "{tag:#x}");
+        }
+        let mut bytes = buffer(0x0005_0001, 64, &[]);
+        other.process(&mut bytes);
+        assert!(bytes[20..].starts_with(b"root=/dev/mmcblk0p2\0"));
+        // A clock or an expander of another board is refused, and nothing
+        // changes.
+        let mut pi3b = board();
+        pi3b.clocks = PI3B_CLOCKS;
+        let mut wrong = Property::new(pi3b);
+        assert!(wrong.restore(saved.clone()).is_err());
+        let mut short = board();
+        short.expander_outputs = &[true; 4];
+        let mut wrong = Property::new(short);
+        let before = wrong.save();
+        assert!(wrong.restore(saved).is_err());
+        assert_eq!(wrong.save(), before);
+    }
+
+    #[test]
+    fn the_power_off_pin_of_a_pi_400_ends_the_machine_when_it_rises() {
+        let mut info = board();
+        info.power_off_pin = Some(5);
+        let mut property = Property::new(info);
+        // `gpio-poweroff` takes its pin as an output, low, as it probes.
+        property.process(&mut buffer(0x0003_8043, 24, &[133, 1, 0, 0, 0, 0]));
+        assert!(!property.take_power_off());
+        // Another pin rising is nothing.
+        property.process(&mut buffer(0x0003_8041, 8, &[130, 1]));
+        assert!(!property.take_power_off());
+        // The pin rising is a power-off, taken once.
+        property.process(&mut buffer(0x0003_8041, 8, &[133, 1]));
+        assert!(property.take_power_off());
+        assert!(!property.take_power_off());
+        // As an output in one configuration message too.
+        property.process(&mut buffer(0x0003_8043, 24, &[133, 1, 0, 0, 0, 1]));
+        assert!(property.take_power_off());
+        // A board without the pin has none.
+        let mut property = Property::new(board());
+        property.process(&mut buffer(0x0003_8041, 8, &[133, 1]));
+        assert!(!property.take_power_off());
     }
 
     #[test]
