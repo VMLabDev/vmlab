@@ -306,13 +306,25 @@ fn dit_and_ssbs_are_bits_of_pstate_that_both_msr_forms_write() {
                 // EL0 with SP_EL0: both are open to it.
                 assert!(cpu.state.set_cpsr(0));
             }
-            assert_eq!(run(&mut cpu), None, "{runner:?} {el0} {:x?}", cpu.taken);
+            // `HVC` is undefined at EL0: the run ends at the end word with
+            // the exception, and the vector table ends it.
+            let end = el0.then_some(Exception::Undefined);
+            assert_eq!(run(&mut cpu), end, "{runner:?} {el0} {:x?}", cpu.taken);
+            if el0 {
+                assert_eq!(cpu.taken.unwrap().from, BASE + 4 * 6);
+                // The exception saved both bits and kept DIT, as it was.
+                let spsr = cpu.state.system.regs[reg::SPSR_EL1];
+                assert_eq!(spsr & (1 << 24 | 1 << 12), 1 << 12);
+            }
             assert_eq!(
                 (cpu.state.x(0), cpu.state.x(1), cpu.state.x(3)),
                 (1 << 24, 1 << 12, 0)
             );
-            assert!(!cpu.state.dit && cpu.state.ssbs);
-            assert_eq!(cpu.state.cpsr() & (1 << 24 | 1 << 12), 1 << 12);
+            assert!(!cpu.state.dit);
+            // At EL1 SSBS stays set. The exception from EL0 took DSSBS,
+            // which is clear.
+            assert_eq!(cpu.state.ssbs, !el0);
+            assert_eq!(cpu.state.cpsr() & (1 << 24 | 1 << 12), u32::from(!el0) << 12);
         }
         for word in [MSR_DIT_1, MSR_SSBS_1, asm::mrs(0, DIT), asm::mrs(0, SSBS)] {
             let mut old = cpu_old(word, runner);
