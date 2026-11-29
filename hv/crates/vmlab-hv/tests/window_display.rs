@@ -481,6 +481,9 @@ fn linux_helper_window_slots_refusals_reset_and_restore() {
     );
 }
 
+/// The console's surface: its id, size, stride and buffers.
+type ConsoleSurface = (u64, (u32, u32), u32, Vec<OwnedFd>);
+
 /// AC4: one machine with the monitor device (version 1) and the window
 /// device (version 2) serves both. Each guest writer finds its own device
 /// by the header version; the monitor's frames reach the console surface
@@ -529,7 +532,7 @@ fn monitor_and_window_devices_serve_both() {
                     .unwrap();
                 (agent, output)
             });
-            let mut console: Option<(u64, (u32, u32), u32, Vec<OwnedFd>)> = None;
+            let mut console: Option<ConsoleSurface> = None;
             let mut monitor_frames = 0;
             while monitor_frames < 3 || !monitor.is_finished() {
                 let packet = viewer.client.receive().unwrap();
@@ -581,24 +584,17 @@ fn monitor_and_window_devices_serve_both() {
                 &mut agent,
                 json!({"op":"publish", "slot":0, "window":A, "width":16, "height":16, "fill":0x12}),
             );
-            loop {
-                match viewer.next() {
-                    Seen::Frame {
-                        window: A,
-                        fill: 0x12,
-                        uniform: true,
-                        damage,
-                    } => {
-                        assert_eq!(damage, full(16, 16));
-                        break;
-                    }
-                    Seen::Configure {
-                        window: A, surface, ..
-                    } => {
-                        panic!("window A reconfigured: {window_surface} became {surface}")
-                    }
-                    other => panic!("unexpected {other:?}"),
-                }
+            match viewer.next() {
+                Seen::Frame {
+                    window: A,
+                    fill: 0x12,
+                    uniform: true,
+                    damage,
+                } => assert_eq!(damage, full(16, 16)),
+                Seen::Configure {
+                    window: A, surface, ..
+                } => panic!("window A reconfigured: {window_surface} became {surface}"),
+                other => panic!("unexpected {other:?}"),
             }
             println!("window: its surface outlived the monitor's frames and fallback");
         },
