@@ -6,7 +6,7 @@
 //! on: the fast TLB of compiled code holds the rights of a page too.
 
 use vmlab_hv_tcg::{FlatMemory, Memory};
-use vmlab_hv_tcg_aarch64::oracle::asm::{self, op};
+use vmlab_hv_tcg_aarch64::oracle::asm::{self, op, reg as enc};
 use vmlab_hv_tcg_aarch64::sysreg::{self, CpuModel, V8_0, V8_5, reg};
 use vmlab_hv_tcg_aarch64::{Cpu, State, Stop};
 
@@ -219,9 +219,9 @@ fn an_exception_sets_pan_unless_span_is_set_and_a_return_restores_it() {
         }
         // ERET takes PAN and UAO from SPSR_EL1.
         let mut words = asm::load(0, 0x00c0_03c5).to_vec();
-        words.push(asm::msr(reg::SPSR_EL1, 0));
+        words.push(asm::msr(enc::SPSR_EL1, 0));
         words.extend(asm::load(0, CODE + 4 * (words.len() as u64 + 6)));
-        words.push(asm::msr(reg::ELR_EL1, 0));
+        words.push(asm::msr(enc::ELR_EL1, 0));
         words.push(asm::ERET);
         words.push(HVC);
         let mut machine = Machine::new(&V8_5, &words, jit);
@@ -267,7 +267,7 @@ fn e0pd_faults_el0_at_level_0_before_the_walk() {
         // 0 in PAR_EL1 with TCR_EL1.E0PD0, the page without it.
         let words = program(
             &[(0, VA)],
-            &[asm::sys(op::AT_S1E1R + 2, 0), asm::mrs(2, reg::PAR_EL1)],
+            &[asm::sys(op::AT_S1E1R + 2, 0), asm::mrs(2, enc::PAR_EL1)],
         );
         for (model, e0pd, faults) in [
             (&V8_5, true, true),
@@ -289,9 +289,9 @@ fn e0pd_faults_el0_at_level_0_before_the_walk() {
         // An instruction fetch of EL0 in that half: the instruction abort
         // of a translation fault at level 0, from EL0.
         let mut words = asm::load(0, 0).to_vec();
-        words.push(asm::msr(reg::SPSR_EL1, 0));
+        words.push(asm::msr(enc::SPSR_EL1, 0));
         words.extend(asm::load(0, CODE + 4 * (words.len() as u64 + 6)));
-        words.push(asm::msr(reg::ELR_EL1, 0));
+        words.push(asm::msr(enc::ELR_EL1, 0));
         words.push(asm::ERET);
         words.push(asm::NOP);
         words.push(HVC);
