@@ -111,7 +111,9 @@ fn every_message_has_a_pinned_wire_layout() {
             "10 00 00 00 0d 00 00 00 01 00 00 00 02 00 00 00",
         ),
         (
-            Message::WindowSubscribe { window: 0x1_0000_0002 },
+            Message::WindowSubscribe {
+                window: 0x1_0000_0002,
+            },
             "10 00 00 00 0e 00 00 00 02 00 00 00 01 00 00 00",
         ),
         (

@@ -14,7 +14,10 @@ use vmlab_hv_display::{
     Capabilities as C, Client, DisplayServer, Frame, Message as M, Pixels, Rect, SurfaceKind,
 };
 
-fn connect(server: &DisplayServer, caps: u32) -> (Client, std::thread::JoinHandle<std::io::Result<()>>) {
+fn connect(
+    server: &DisplayServer,
+    caps: u32,
+) -> (Client, std::thread::JoinHandle<std::io::Result<()>>) {
     let (a, b) = UnixStream::pair().unwrap();
     let serving = server.clone();
     let worker = std::thread::spawn(move || serving.serve_native(a));
@@ -96,7 +99,13 @@ impl Viewer {
                 } => {
                     assert_eq!(
                         (drm_fourcc, stride, modifier, kind, buffers),
-                        (vmlab_hv_display::protocol::XRGB8888, width * 4, 0, SurfaceKind::Shm, 3)
+                        (
+                            vmlab_hv_display::protocol::XRGB8888,
+                            width * 4,
+                            0,
+                            SurfaceKind::Shm,
+                            3
+                        )
                     );
                     assert_eq!(packet.fds.len(), 3);
                     assert!(
@@ -177,8 +186,12 @@ fn one_surface_per_window_damage_resize_and_gone() {
     viewer.subscribe(2);
     // A subscription to a window that is not live yet waits for it.
     viewer.subscribe(3);
-    server.publish_window(1, window_frame(10, 4, 2, None)).unwrap();
-    server.publish_window(2, window_frame(20, 2, 2, None)).unwrap();
+    server
+        .publish_window(1, window_frame(10, 4, 2, None))
+        .unwrap();
+    server
+        .publish_window(2, window_frame(20, 2, 2, None))
+        .unwrap();
     let mut seen = Vec::new();
     while seen.len() < 4 {
         seen.push(viewer.next());
@@ -229,7 +242,9 @@ fn one_surface_per_window_damage_resize_and_gone() {
     );
     viewer.release(&next);
     // A size change gets a new surface of the same window.
-    server.publish_window(1, window_frame(12, 8, 4, None)).unwrap();
+    server
+        .publish_window(1, window_frame(12, 8, 4, None))
+        .unwrap();
     let Seen::Configure {
         window: 1,
         surface: resized,
@@ -244,10 +259,19 @@ fn one_surface_per_window_damage_resize_and_gone() {
     assert!(matches!(&next, Seen::Frame { surface, fill: 12, seq: 3, .. } if *surface == resized));
     viewer.release(&next);
     // The window that was waited for.
-    server.publish_window(3, window_frame(30, 1, 1, None)).unwrap();
+    server
+        .publish_window(3, window_frame(30, 1, 1, None))
+        .unwrap();
     assert!(matches!(viewer.next(), Seen::Configure { window: 3, .. }));
     let next = viewer.next();
-    assert!(matches!(&next, Seen::Frame { window: 3, fill: 30, .. }));
+    assert!(matches!(
+        &next,
+        Seen::Frame {
+            window: 3,
+            fill: 30,
+            ..
+        }
+    ));
     viewer.release(&next);
     server.window_gone(2);
     assert_eq!(viewer.next(), Seen::Gone(2));
@@ -265,17 +289,42 @@ fn a_client_gets_only_the_windows_it_subscribed_to() {
     viewer.subscribe(1);
     // Window 2 is published first, each time: if the client could get it, it
     // would come before the frame of window 1 that follows it.
-    server.publish_window(2, window_frame(20, 1, 1, None)).unwrap();
-    server.publish_window(1, window_frame(10, 1, 1, None)).unwrap();
+    server
+        .publish_window(2, window_frame(20, 1, 1, None))
+        .unwrap();
+    server
+        .publish_window(1, window_frame(10, 1, 1, None))
+        .unwrap();
     assert!(matches!(viewer.next(), Seen::Configure { window: 1, .. }));
     let next = viewer.next();
-    assert!(matches!(&next, Seen::Frame { window: 1, fill: 10, .. }));
+    assert!(matches!(
+        &next,
+        Seen::Frame {
+            window: 1,
+            fill: 10,
+            ..
+        }
+    ));
     viewer.release(&next);
-    server.publish_window(2, window_frame(21, 1, 1, None)).unwrap();
+    server
+        .publish_window(2, window_frame(21, 1, 1, None))
+        .unwrap();
     server.window_gone(2);
-    server.publish_window(1, window_frame(11, 1, 1, None)).unwrap();
+    server
+        .publish_window(1, window_frame(11, 1, 1, None))
+        .unwrap();
     let next = viewer.next();
-    assert!(matches!(&next, Seen::Frame { window: 1, fill: 11, .. }), "{next:?}");
+    assert!(
+        matches!(
+            &next,
+            Seen::Frame {
+                window: 1,
+                fill: 11,
+                ..
+            }
+        ),
+        "{next:?}"
+    );
     viewer.release(&next);
     // An unsubscribed window is forgotten: its end sends nothing either.
     viewer
@@ -284,16 +333,39 @@ fn a_client_gets_only_the_windows_it_subscribed_to() {
         .unwrap();
     viewer.subscribe(4);
     // Window 4's configure shows that the server has read both requests.
-    server.publish_window(4, window_frame(40, 1, 1, None)).unwrap();
+    server
+        .publish_window(4, window_frame(40, 1, 1, None))
+        .unwrap();
     assert!(matches!(viewer.next(), Seen::Configure { window: 4, .. }));
     let next = viewer.next();
-    assert!(matches!(&next, Seen::Frame { window: 4, fill: 40, .. }));
+    assert!(matches!(
+        &next,
+        Seen::Frame {
+            window: 4,
+            fill: 40,
+            ..
+        }
+    ));
     viewer.release(&next);
-    server.publish_window(1, window_frame(12, 1, 1, None)).unwrap();
+    server
+        .publish_window(1, window_frame(12, 1, 1, None))
+        .unwrap();
     server.window_gone(1);
-    server.publish_window(4, window_frame(41, 1, 1, None)).unwrap();
+    server
+        .publish_window(4, window_frame(41, 1, 1, None))
+        .unwrap();
     let next = viewer.next();
-    assert!(matches!(&next, Seen::Frame { window: 4, fill: 41, .. }), "{next:?}");
+    assert!(
+        matches!(
+            &next,
+            Seen::Frame {
+                window: 4,
+                fill: 41,
+                ..
+            }
+        ),
+        "{next:?}"
+    );
     drop(viewer);
     server.shutdown();
     let _ = worker.join().unwrap();
@@ -312,7 +384,9 @@ fn held_window_frames_wait_for_a_release_and_skips_get_full_damage() {
         height: 1,
     });
     let mut held = Vec::new();
-    server.publish_window(7, window_frame(1, 2, 2, None)).unwrap();
+    server
+        .publish_window(7, window_frame(1, 2, 2, None))
+        .unwrap();
     assert!(matches!(viewer.next(), Seen::Configure { window: 7, .. }));
     held.push(viewer.next());
     for fill in [2, 3] {
@@ -352,7 +426,9 @@ fn held_window_frames_wait_for_a_release_and_skips_get_full_damage() {
 #[test]
 fn without_the_capability_a_client_sees_no_window_and_may_not_subscribe() {
     let (server, ..) = server();
-    server.publish_window(1, window_frame(10, 1, 1, None)).unwrap();
+    server
+        .publish_window(1, window_frame(10, 1, 1, None))
+        .unwrap();
     let (client, worker) = connect(&server, C::FRAMES);
     assert!(!client.capabilities.has(C::WINDOWS));
     assert!(matches!(
@@ -372,7 +448,11 @@ fn without_the_capability_a_client_sees_no_window_and_may_not_subscribe() {
 #[test]
 fn window_publications_are_checked() {
     let (server, ..) = server();
-    assert!(server.publish_window(0, window_frame(1, 1, 1, None)).is_err());
+    assert!(
+        server
+            .publish_window(0, window_frame(1, 1, 1, None))
+            .is_err()
+    );
     let mut dma = window_frame(1, 1, 1, None);
     dma.pixels = Pixels::Dmabuf {
         fd: Arc::new(OwnedFd::from(tempfile::tempfile().unwrap())),
@@ -380,15 +460,27 @@ fn window_publications_are_checked() {
     };
     assert!(server.publish_window(1, dma).is_err());
     for window in 1..=vmlab_hv_display::MAX_WINDOWS as u64 {
-        server.publish_window(window, window_frame(1, 1, 1, None)).unwrap();
+        server
+            .publish_window(window, window_frame(1, 1, 1, None))
+            .unwrap();
     }
-    assert!(server.publish_window(1000, window_frame(1, 1, 1, None)).is_err());
+    assert!(
+        server
+            .publish_window(1000, window_frame(1, 1, 1, None))
+            .is_err()
+    );
     server.window_gone(1);
-    server.publish_window(1000, window_frame(1, 1, 1, None)).unwrap();
+    server
+        .publish_window(1000, window_frame(1, 1, 1, None))
+        .unwrap();
     // A connection may hold a bounded number of subscriptions.
     let (client, worker) = connect(&server, C::WINDOWS);
     for window in 0..=vmlab_hv_display::MAX_SUBSCRIPTIONS as u64 {
-        client.send(&M::WindowSubscribe { window: 5000 + window }).unwrap();
+        client
+            .send(&M::WindowSubscribe {
+                window: 5000 + window,
+            })
+            .unwrap();
     }
     assert!(client.receive().is_err());
     assert!(worker.join().unwrap().is_err());
