@@ -376,11 +376,14 @@ impl VcpuBackend for Rv64Vcpu {
             return;
         }
         self.paused_at = instructions;
+        let jit = self.cpu.jit_counts();
         log::info!(
-            "vcpu {}: paused after {} instructions, {} translated blocks",
+            "vcpu {}: paused after {} instructions, {} translated blocks, {} compiled, {} runs of compiled code",
             self.id,
             instructions,
-            self.cpu.translations
+            self.cpu.translations,
+            jit.compiled,
+            jit.runs
         );
     }
 
