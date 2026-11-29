@@ -183,8 +183,10 @@ fn get_value(name: &str) -> Result<Option<String>, String> {
     buf.truncate(len as usize);
     if kind == REG_SZ {
         let wide: Vec<u16> = buf
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         return Ok(Some(
             String::from_utf16_lossy(&wide)
