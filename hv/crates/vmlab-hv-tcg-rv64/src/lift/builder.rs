@@ -92,6 +92,11 @@ pub struct Builder {
     /// Set once the block has checked that FS is not Off: nothing inside a
     /// block can turn it off, because a CSR access to `mstatus` ends one.
     pub fp_checked: bool,
+    /// The address of the clock of the hart when the context of the block
+    /// lets it read `time` (`Lines::clock_address`, G7c): the read is then
+    /// a helper call and does not end the block. `None`: it ends the block
+    /// as every other CSR access does.
+    pub time: Option<u64>,
     effects: usize,
 }
 
@@ -106,6 +111,7 @@ impl Builder {
             completed: 0,
             ended: false,
             fp_checked: false,
+            time: None,
             effects: 0,
         }
     }

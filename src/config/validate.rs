@@ -2674,16 +2674,26 @@ lab "l" { vm "a" { template = "x86_64/t" profile = "windows-legacy" secure_boot 
             .as_slice(),
         );
 
-        // VM block supplies SeaBIOS, profile floor asks for secure boot.
+        // VM block supplies SeaBIOS, the template records secure boot.
+        let mut meta = blank_meta("x86_64", "t", None);
+        meta.secure_boot = Some(true);
         assert_secure_boot_conflict(
-            &Hardware::blank(),
+            &Hardware::with_meta(meta),
             r#"import <vmlab.wcl>
-lab "l" { vm "a" { template = "x86_64/t" profile = "windows-11" firmware = "seabios" } }"#,
+lab "l" { vm "a" { template = "x86_64/t" firmware = "seabios" } }"#,
             [
-                "secure_boot = true (from profile \"windows-11\")",
+                "secure_boot = true (from the template)",
                 "firmware = \"seabios\" (from the vm block)",
             ]
             .as_slice(),
+        );
+
+        // No shipped profile turns secure boot on, so windows-11 on SeaBIOS
+        // is no conflict.
+        assert_no_secure_boot_conflict(
+            &Hardware::blank(),
+            r#"import <vmlab.wcl>
+lab "l" { vm "a" { template = "x86_64/t" profile = "windows-11" firmware = "seabios" } }"#,
         );
 
         // The template records SeaBIOS; the VM asks for secure boot.
@@ -2779,7 +2789,7 @@ lab "l" { vm "a" { template = "x86_64/t" profile = "windows-legacy" secure_boot_
                 &Hardware::blank(),
                 &format!(
                     "import <vmlab.wcl>\nlab \"l\" {{ vm \"a\" {{ template = \"x86_64/t\" \
-                     profile = \"windows-11\" {decl} }} }}"
+                     profile = \"windows-11\" secure_boot = true {decl} }} }}"
                 ),
             );
             assert!(
@@ -2805,7 +2815,7 @@ lab "l" { vm "a" { template = "x86_64/t" secure_boot_keys = "setup" } }"#,
         let es = key_store_errs(
             &Hardware::blank(),
             r#"import <vmlab.wcl>
-lab "l" { vm "a" { template = "x86_64/t" profile = "windows-11"
+lab "l" { vm "a" { template = "x86_64/t" profile = "windows-11" secure_boot = true
   secure_boot_keys = "setup" secure_boot_vars = "keys/v.fd" } }"#,
         );
         assert!(
@@ -2817,7 +2827,7 @@ lab "l" { vm "a" { template = "x86_64/t" profile = "windows-11"
         let es = key_store_errs(
             &Hardware::blank(),
             r#"import <vmlab.wcl>
-lab "l" { vm "a" { template = "x86_64/t" profile = "windows-11"
+lab "l" { vm "a" { template = "x86_64/t" profile = "windows-11" secure_boot = true
   secure_boot_vars = "keys/missing.fd" } }"#,
         );
         assert!(
@@ -2828,7 +2838,7 @@ lab "l" { vm "a" { template = "x86_64/t" profile = "windows-11"
         let es = key_store_errs(
             &Hardware::blank(),
             r#"import <vmlab.wcl>
-lab "l" { vm "a" { template = "x86_64/t" profile = "windows-11"
+lab "l" { vm "a" { template = "x86_64/t" profile = "windows-11" secure_boot = true
   secure_boot_vars = "keys" } }"#,
         );
         assert!(es.iter().any(|m| m.contains("is not a file")), "{es:#?}");
@@ -2894,11 +2904,16 @@ lab "l" { vm "a" { template = "aarch64/t" profile = "custom" secure_boot = true 
 
     #[test]
     fn uefi_secure_boot_and_plain_seabios_validate() {
-        // The whole point of windows-11: OVMF plus secure boot.
+        // windows-11: OVMF, with secure boot off by default or turned on.
         assert_no_secure_boot_conflict(
             &Hardware::blank(),
             r#"import <vmlab.wcl>
 lab "l" { vm "a" { template = "x86_64/t" profile = "windows-11" } }"#,
+        );
+        assert_no_secure_boot_conflict(
+            &Hardware::blank(),
+            r#"import <vmlab.wcl>
+lab "l" { vm "a" { template = "x86_64/t" profile = "windows-11" secure_boot = true } }"#,
         );
         // SeaBIOS with secure boot switched off at the VM is fine.
         assert_no_secure_boot_conflict(

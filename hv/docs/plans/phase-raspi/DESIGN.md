@@ -241,6 +241,7 @@ kernel to the boot partition.
   they turn on hardware that RQ3 leaves out: `vc4-kms-v3d`, `vc4-fkms-v3d`,
   and what `camera_auto_detect` and `display_auto_detect` would load. Without
   `vc4-kms-v3d` the kernel keeps the firmware framebuffer of the base tree.
+  Built by RC18 (`RC18-REPORT.md`).
 - **RF8. Direct boot for tests.** `Boot::Kernel` with a device tree file loads
   exactly the given bytes and edits nothing. The oracle runs use it (RO2).
 - **RF9. Reset and power-off.** B1 and B2: a write of the full-reset command
