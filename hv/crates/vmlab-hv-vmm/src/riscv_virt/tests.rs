@@ -469,7 +469,8 @@ fn a_description_that_is_not_a_riscv64_virt_machine_is_refused_by_name() {
     let dir = tempfile::tempdir().unwrap();
     let base = description(dir.path(), 1, &[0x73, 0, 0x10, 0x10]);
     super::validate(&base).unwrap();
-    let cases: Vec<(Box<dyn Fn(&mut MachineDescription)>, &str)> = vec![
+    type Change = Box<dyn Fn(&mut MachineDescription)>;
+    let cases: Vec<(Change, &str)> = vec![
         (Box::new(|d| d.vcpus = 9), "vcpus in 1..=8"),
         (Box::new(|d| d.memory_mib = 32), "out of range"),
         (
