@@ -226,7 +226,9 @@ impl Start {
         if self.state.privilege != Privilege::Machine {
             mstatus &= !MSTATUS_MPRV;
         }
-        state.mstatus = mstatus;
+        // SD says whether FS (or XS) is Dirty, as a write of `mstatus`
+        // computes it.
+        state.mstatus = crate::csr::with_sd(mstatus);
         state.csr.mepc = self.state.pc;
         state
     }
