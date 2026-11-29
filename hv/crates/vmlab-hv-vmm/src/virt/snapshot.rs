@@ -2,7 +2,9 @@
 //! D13): each emulated CPU with its system registers and its generic
 //! timers, which CPUs are on, the system counter, and the devices that are
 //! no PCI function: the GICv2 or the GICv3, the PL011, the PL031, the GED, fw_cfg, the
-//! flash bank of the variables and the host bridge. The virtio functions,
+//! flash bank of the variables and the host bridge. A Raspberry Pi of group
+//! B2 (phase raspi, RG7) has the GIC and the PL011 here, and its other
+//! devices as nodes of the registry (`raspi.rs`). The virtio functions,
 //! the BARs of the PCI root and RAM go through the common path of
 //! `snapshot.rs`.
 //!
@@ -237,19 +239,22 @@ impl Virt {
         &self,
         sections: &mut Vec<(String, Vec<u8>)>,
     ) -> Result<(), String> {
-        // The devices of a Raspberry Pi keep no snapshot yet: RC7 of phase
-        // raspi brings them (RG7).
-        if self.raspi.is_some() {
-            return Err("a Raspberry Pi machine takes no snapshot yet".into());
+        // A Raspberry Pi of group B2 keeps its devices as sections of the
+        // registry (raspi RG7, card RC7); the Pi 3B none yet (RC13).
+        if let Some(raspi) = &self.raspi {
+            raspi.snapshots()?;
         }
         // Nor does an Apple M1 before card Z5 of phase asahi.
         if self.apple.is_some() {
             return Err("an Apple M1 machine takes no snapshot yet".into());
         }
-        let bridge = self
-            .bridge
-            .as_ref()
-            .ok_or("the machine has no PCI host bridge")?;
+        // A Raspberry Pi has no ECAM host bridge: its PCIe host is a
+        // section of the registry.
+        let bridge = match &self.bridge {
+            Some(bridge) => Some(bridge),
+            None if self.raspi.is_some() => None,
+            None => return Err("the machine has no PCI host bridge".into()),
+        };
         for (id, vcpu) in self.vcpus.iter().enumerate() {
             let VcpuState::Aarch64(state) = vcpu.lock().state()? else {
                 return Err(format!("vcpu {id} is no aarch64 CPU"));
@@ -258,7 +263,9 @@ impl Virt {
         }
         sections.push((POWERED.into(), json(&*self.powered.lock(), POWERED)?));
         sections.push((CLOCK.into(), json(&self.clock.now_ns(), CLOCK)?));
-        sections.push((BRIDGE.into(), json(&bridge.lock().registers, BRIDGE)?));
+        if let Some(bridge) = bridge {
+            sections.push((BRIDGE.into(), json(&bridge.lock().registers, BRIDGE)?));
+        }
         for device in self.devices() {
             let device = device.lock();
             let id = device.state_id();
@@ -271,17 +278,18 @@ impl Virt {
     /// Put the machine into the state of `sections`. Every vCPU thread is
     /// parked. Nothing is changed when a section of a CPU cannot be read.
     pub(crate) fn restore_sections(&self, sections: &SavedSections) -> Result<(), String> {
-        if self.raspi.is_some() {
-            return Err("a Raspberry Pi machine takes no snapshot yet".into());
+        if let Some(raspi) = &self.raspi {
+            raspi.snapshots()?;
         }
         // Nor does an Apple M1 before card Z5 of phase asahi.
         if self.apple.is_some() {
             return Err("an Apple M1 machine takes no snapshot yet".into());
         }
-        let bridge_device = self
-            .bridge
-            .as_ref()
-            .ok_or("the machine has no PCI host bridge")?;
+        let bridge_device = match &self.bridge {
+            Some(bridge) => Some(bridge),
+            None if self.raspi.is_some() => None,
+            None => return Err("the machine has no PCI host bridge".into()),
+        };
         let mut states = Vec::with_capacity(self.vcpus.len());
         for id in 0..self.vcpus.len() {
             let key = cpu_key(id);
@@ -296,12 +304,17 @@ impl Virt {
             return Err(format!("{POWERED}: the snapshot has another count of CPUs"));
         }
         let clock: u64 = parse(sections, CLOCK)?;
-        let bridge: [u32; 16] = parse(sections, BRIDGE)?;
+        let bridge: Option<[u32; 16]> = match bridge_device {
+            Some(_) => Some(parse(sections, BRIDGE)?),
+            None => None,
+        };
 
         self.clock.set_now_ns(clock);
         // The sound card goes on from the restored time.
         *self.audio_ns.lock() = None;
-        bridge_device.lock().registers = bridge;
+        if let (Some(device), Some(bridge)) = (bridge_device, bridge) {
+            device.lock().registers = bridge;
+        }
         for device in self.devices() {
             let mut device = device.lock();
             let id = device.state_id();

@@ -56,3 +56,37 @@ pub(crate) fn take(offset: u64, data: &[u8]) -> u32 {
 /// The password that the power manager and the clock manager want in the
 /// top byte of every write.
 pub const PASSWORD: u32 = 0x5a00_0000;
+
+/// The largest snapshot section of a device of this family.
+const MAX_STATE: usize = 256 << 10;
+
+/// A snapshot section (RG7 of phase raspi, card RC7): a magic of eight
+/// bytes that names the device and the version of its layout, then JSON.
+pub(crate) fn save_state<T: serde::Serialize>(
+    magic: &[u8; 8],
+    state: &T,
+) -> Result<Vec<u8>, crate::DeviceError> {
+    let mut bytes = magic.to_vec();
+    serde_json::to_writer(&mut bytes, state)
+        .map_err(|e| crate::DeviceError::State(e.to_string()))?;
+    Ok(bytes)
+}
+
+/// Read a section that [`save_state`] wrote with `magic`.
+pub(crate) fn load_state<T: serde::de::DeserializeOwned>(
+    magic: &[u8; 8],
+    bytes: &[u8],
+    what: &str,
+) -> Result<T, crate::DeviceError> {
+    let invalid = |why: String| crate::DeviceError::State(format!("{what}: {why}"));
+    if bytes.len() > MAX_STATE {
+        return Err(invalid("the state is too large".into()));
+    }
+    let body = bytes
+        .strip_prefix(magic.as_slice())
+        .ok_or_else(|| invalid("another device or version".into()))?;
+    serde_json::from_slice(body).map_err(|e| invalid(e.to_string()))
+}
+
+#[cfg(test)]
+mod snapshot_tests;

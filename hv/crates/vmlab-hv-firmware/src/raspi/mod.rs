@@ -50,24 +50,36 @@ pub const MAX_INITRAMFS: u64 = 512 << 20;
 pub const MAX_DTB: u64 = 2 << 20;
 const MAX_TEXT: u64 = 1 << 20;
 
-/// A board of the phase. Only the Pi 4B has a machine yet (RC1).
+/// A board of the phase that has a machine: the three boards of group B2
+/// (RC1, RC7). The Pi 3B of B1 boots with a tree given from outside (RF8)
+/// until its SD card host comes (RC11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Model {
     Pi4b,
+    Pi400,
+    Cm4,
 }
 
 impl Model {
-    /// The model filters of `config.txt` that hold on this board.
+    /// The model filters of `config.txt` that hold on this board: `[pi4]`
+    /// holds on the whole BCM2711 family, `[pi400]` and `[cm4]` on their
+    /// own board (the "Conditional filters" of the documentation).
     pub fn filters(self) -> &'static [&'static str] {
         match self {
             Model::Pi4b => &["pi4"],
+            Model::Pi400 => &["pi4", "pi400"],
+            Model::Cm4 => &["pi4", "cm4"],
         }
     }
 
-    /// The type field of the revision code (`[board-type=]`).
+    /// The type field of the revision code (`[board-type=]`): 0x11 for the
+    /// 4B, 0x13 for the 400, 0x14 for the CM4 (the documentation of
+    /// revision codes).
     pub fn board_type(self) -> u32 {
         match self {
             Model::Pi4b => 0x11,
+            Model::Pi400 => 0x13,
+            Model::Cm4 => 0x14,
         }
     }
 
@@ -75,31 +87,34 @@ impl Model {
     pub fn tree(self) -> &'static str {
         match self {
             Model::Pi4b => "bcm2711-rpi-4-b.dtb",
+            Model::Pi400 => "bcm2711-rpi-400.dtb",
+            Model::Cm4 => "bcm2711-rpi-cm4.dtb",
         }
     }
 
     /// The kernels that the firmware tries without `kernel`, in order.
     pub fn kernels(self) -> &'static [&'static str] {
-        match self {
-            Model::Pi4b => &["kernel8.img"],
-        }
+        &["kernel8.img"]
     }
 
-    /// The unit names of the console's PL011 and of the agent's UART (RF6).
+    /// The unit names of the console's PL011 and of the agent's UART (RF6):
+    /// the same on the three boards of B2.
     fn uarts(self) -> (&'static str, &'static str) {
-        match self {
-            Model::Pi4b => ("serial@7e201000", "serial@7e215040"),
-        }
+        ("serial@7e201000", "serial@7e215040")
     }
 
     /// The default `gpu_mem` in MiB (*from memory* of the `config.txt`
-    /// documentation: 76 on a Pi 4).
+    /// documentation: 76 on a Pi 4, the 400 and the CM4 among them).
     fn gpu_mem(self) -> u64 {
-        match self {
-            Model::Pi4b => 76,
-        }
+        76
     }
 }
+
+/// The unit names of the two USB hosts of the BCM2711 that `otg_mode`
+/// chooses between on a CM4 (RS3: `bcm2711-rpi-cm4.dtb` has both disabled,
+/// the SoC's xHCI under `/scb` and the DWC2 under `/soc`).
+pub const SOC_XHCI: &str = "xhci@7e9c0000";
+pub const DWC2: &str = "usb@7e980000";
 
 /// What the firmware knows of the board it runs on.
 #[derive(Debug, Clone)]
@@ -439,6 +454,7 @@ fn stage(
         initrd.as_ref(),
         &mut log,
     )?;
+    usb_host(&mut tree, board, config.flag("otg_mode"), &mut log);
     let blob = tree.to_blob();
     if blob.len() as u64 > MAX_DTB {
         return Err(Error::Tree("the edited tree is larger than 2 MiB".into()));
@@ -693,6 +709,48 @@ fn edit(
         "tree: no radio; serial0 is {console}, the console; serial1 is {agent}, the agent's port"
     ));
     Ok(())
+}
+
+/// `otg_mode=1` on a CM4: the firmware turns on the SoC's xHCI in host
+/// mode and leaves the DWC2 off (*from memory* of the documentation of
+/// `otg_mode`, and the comment of the `[cm4]` section in the `config.txt`
+/// of Raspberry Pi OS: "Enable host mode on the 2711 built-in XHCI USB
+/// controller"). The machine has that xHCI behind an MMIO front end
+/// (RC7, RG4). Without the key both stay as the tree has them, disabled,
+/// and the CM4 has no USB host. On the other boards the key is named and
+/// ignored: their USB host is the VL805.
+fn usb_host(tree: &mut Tree, board: &Board, otg_mode: Option<bool>, log: &mut Log) {
+    let Some(otg) = otg_mode else {
+        return;
+    };
+    if board.model != Model::Cm4 {
+        log.ignored(format!(
+            "config.txt: otg_mode={} is not applied: the USB host of this board is its VL805",
+            u8::from(otg)
+        ));
+        return;
+    }
+    if !otg {
+        return;
+    }
+    let Some(xhci) = find_unit(tree, SOC_XHCI) else {
+        log.ignored(format!(
+            "config.txt: otg_mode=1 is not applied: the tree has no {SOC_XHCI}"
+        ));
+        return;
+    };
+    if let Some(node) = tree.node_mut(&xhci) {
+        node.set_string("status", "okay");
+    }
+    let dwc2 = find_unit(tree, DWC2);
+    if let Some(node) = dwc2.as_ref().and_then(|path| tree.node_mut(path)) {
+        node.set_string("status", "disabled");
+    }
+    log.honoured(format!(
+        "tree: otg_mode=1: {xhci} is the USB host{}",
+        dwc2.map(|path| format!(", {path} is off"))
+            .unwrap_or_default()
+    ));
 }
 
 #[cfg(test)]
