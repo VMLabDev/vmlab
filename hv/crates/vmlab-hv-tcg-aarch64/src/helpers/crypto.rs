@@ -346,8 +346,7 @@ mod native {
 
     /// Whether this host has what the functions of this module use.
     pub fn host_has() -> bool {
-        std::arch::is_x86_feature_detected!("sha")
-            && std::arch::is_x86_feature_detected!("ssse3")
+        std::arch::is_x86_feature_detected!("sha") && std::arch::is_x86_feature_detected!("ssse3")
     }
 
     #[target_feature(enable = "sha,ssse3")]
@@ -399,7 +398,9 @@ mod native {
             // The words 1 to 3 of `n` and 0 of `m` added first, then the
             // sigma1 of the words 2 and 3 of `m` and of the first two
             // results.
-            Crypto::Sha256Su1 => _mm_sha256msg2_epu32(_mm_add_epi32(d, _mm_alignr_epi8::<4>(m, n)), m),
+            Crypto::Sha256Su1 => {
+                _mm_sha256msg2_epu32(_mm_add_epi32(d, _mm_alignr_epi8::<4>(m, n)), m)
+            }
             other => unreachable!("{other:?} is not a SHA-256 operation"),
         };
         words(result)
@@ -669,7 +670,12 @@ mod tests {
                     };
                     let v: [u64; 6] = std::array::from_fn(&mut word);
                     let value = |low: u64, high: u64| u128::from(low) | u128::from(high) << 64;
-                    let expected = crypto(operation, value(v[0], v[1]), value(v[2], v[3]), value(v[4], v[5]));
+                    let expected = crypto(
+                        operation,
+                        value(v[0], v[1]),
+                        value(v[2], v[3]),
+                        value(v[4], v[5]),
+                    );
                     let got = function(v[0], v[1], v[2], v[3], v[4], v[5]);
                     assert_eq!(
                         value(got.low, got.high),
