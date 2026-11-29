@@ -14,7 +14,7 @@
 //!   the architecture. QEMU's source was not read (X1).
 
 use crate::state::State;
-use crate::sysreg::reg;
+use crate::sysreg::{self, reg, sctlr};
 
 /// A synchronous exception.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +184,13 @@ pub fn enter(state: &mut State, cause: Cause, pc: u64) {
     state.daif = 0xf;
     state.il = false;
     state.pstate13 = false;
+    // DIT clears, as the leader `max` clears it (the lockstep of card Y3
+    // of phase-aarch64-v8x, group system). SSBS takes SCTLR_EL1.DSSBS
+    // (N13).
+    state.dit = false;
+    if sysreg::SSBS.holds(&state.system) {
+        state.ssbs = state.system.regs[reg::SCTLR_EL1] & sctlr::DSSBS != 0;
+    }
     state.context.el = target;
     state.context.sp_sel = true;
     state.refresh();
@@ -210,6 +217,9 @@ pub fn exception_return(state: &mut State) {
     state.set_nzcv((spsr >> 28) as u8 & 15);
     state.daif = (spsr >> 6) as u8 & 15;
     if return_is_legal(spsr, from) {
+        // A return to an illegal state leaves DIT and SSBS as they are, as
+        // the leaders do (the lockstep of card Y3, group system).
+        state.take_dit_ssbs(spsr);
         state.context.el = (spsr >> 2) as u8 & 3;
         state.context.sp_sel = spsr & 1 != 0;
         state.il = spsr & (1 << 20) != 0;

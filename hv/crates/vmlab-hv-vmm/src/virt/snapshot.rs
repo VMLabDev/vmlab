@@ -58,6 +58,12 @@ pub(crate) struct SavedCpu {
     daif: u8,
     il: bool,
     pstate13: bool,
+    /// PSTATE.DIT and PSTATE.SSBS (phase-aarch64-v8x N9, N13). A snapshot
+    /// from before they existed has neither, and both are clear there.
+    #[serde(default)]
+    dit: bool,
+    #[serde(default)]
+    ssbs: bool,
     /// The system registers as (row name, value), in the order of the table.
     regs: Vec<(String, u64)>,
     /// The physical and the virtual timer: control and compare value.
@@ -84,6 +90,8 @@ impl SavedCpu {
             daif: state.daif,
             il: state.il,
             pstate13: state.pstate13,
+            dit: state.dit,
+            ssbs: state.ssbs,
             regs: sysreg::ROWS
                 .iter()
                 .zip(state.system.regs)
@@ -94,6 +102,25 @@ impl SavedCpu {
                 .timers
                 .map(|timer| (timer.control, timer.compare)),
         }
+    }
+
+    /// The row of each saved register, in the order of the save: the saved
+    /// names are the rows of the table in order, but for rows that the
+    /// model of `state` does not have (phase-aarch64-v8x B2), which a
+    /// snapshot from before their card leaves out and which keep their
+    /// reset. `None`: another register file.
+    fn rows(&self, state: &State) -> Option<Vec<usize>> {
+        let mut saved = self.regs.iter().peekable();
+        let mut rows = Vec::with_capacity(self.regs.len());
+        for (at, row) in sysreg::ROWS.iter().enumerate() {
+            if saved.peek().is_some_and(|(name, _)| name == row.name) {
+                saved.next();
+                rows.push(at);
+            } else if row.requires.is_none_or(|field| field.holds(&state.system)) {
+                return None;
+            }
+        }
+        saved.next().is_none().then_some(rows)
     }
 
     /// The state of a CPU of `model`.
@@ -110,16 +137,11 @@ impl SavedCpu {
                 self.model, model.name
             ));
         }
-        if self.slots.len() != SAVED_SLOTS
-            || self.regs.len() != sysreg::COUNT
-            || self
-                .regs
-                .iter()
-                .zip(sysreg::ROWS)
-                .any(|((name, _), row)| name != row.name)
-        {
-            return Err("the snapshot has another register file than this CPU".into());
-        }
+        let mut state = State::reset_as(0, model);
+        let rows = match self.rows(&state) {
+            Some(rows) if self.slots.len() == SAVED_SLOTS => rows,
+            _ => return Err("the snapshot has another register file than this CPU".into()),
+        };
         if self.el > 1 || self.daif > 0xf || self.timers.iter().any(|(control, _)| *control > 3) {
             return Err("the CPU state is outside what this CPU can be in".into());
         }
@@ -128,7 +150,6 @@ impl SavedCpu {
         if flags.iter().any(|saved| value(saved) > 1) {
             return Err("the CPU state is outside what this CPU can be in".into());
         }
-        let mut state = State::reset_as(0, model);
         let others = self.slots[..FLAG_SLOT]
             .iter()
             .chain(&self.slots[FLAG_SLOT + 4..]);
@@ -154,9 +175,10 @@ impl SavedCpu {
         state.daif = self.daif;
         state.il = self.il;
         state.pstate13 = self.pstate13;
-        for (word, (_, value)) in state.system.regs.iter_mut().zip(&self.regs) {
-            *word = *value;
+        for (row, (_, value)) in rows.into_iter().zip(&self.regs) {
+            state.system.regs[row] = *value;
         }
+        state.take_dit_ssbs(u64::from(self.dit) << 24 | u64::from(self.ssbs) << 12);
         for (timer, (control, compare)) in state.system.timers.iter_mut().zip(self.timers) {
             *timer = Timer { control, compare };
         }
