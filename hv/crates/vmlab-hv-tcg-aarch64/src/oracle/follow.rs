@@ -1552,6 +1552,8 @@ impl Follower {
                                 difference.what.push_str(&format!(
                                     "; our walk for {address:#x} reads {descriptors:x?} and gives {phys:x?}"
                                 ));
+                                let sctlr = self.cpu.state.system.regs[crate::sysreg::reg::SCTLR_EL1];
+                                difference.what.push_str(&format!("; our SCTLR_EL1 {sctlr:#x}"));
                             }
                             break Err(difference);
                         }
