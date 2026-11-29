@@ -188,6 +188,8 @@ profile "raspios" {
   agent_transport = "board-uart"
   cpus   = 4
   memory = 2GiB
+  // A board has no ACPI power button: a graceful stop is the agent's.
+  acpi_shutdown = false
   workspace_guest = "/src"
 }
 
@@ -196,6 +198,8 @@ profile "ubuntu-raspi" {
   agent_transport = "board-uart"
   cpus   = 4
   memory = 2GiB
+  // A board has no ACPI power button: a graceful stop is the agent's.
+  acpi_shutdown = false
   workspace_guest = "/src"
 }
 
