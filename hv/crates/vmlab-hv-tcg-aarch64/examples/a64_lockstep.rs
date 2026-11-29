@@ -234,6 +234,27 @@ struct Counts {
     /// Verified instructions that took an exception, by ESR_EL1 without the
     /// bits of the instruction: the class and the low byte.
     syndromes: BTreeMap<u64, u64>,
+    /// Verified accesses of the system state that only some models have
+    /// (card Y3): `MRS` and `MSR` of a row with an ID field, and `MSR
+    /// SSBS, #imm` and `MSR DIT, #imm`, by name.
+    later_state: BTreeMap<String, u64>,
+}
+
+/// The name of a register of the rows with an ID field, or of a PSTATE
+/// field of card Y3, that the word reads or writes.
+fn later_state(encoding: u32) -> Option<String> {
+    match encoding & 0xffff_f0ff {
+        0xd503_403f => return Some("MSR SSBS, #imm".into()),
+        0xd503_405f => return Some("MSR DIT, #imm".into()),
+        _ => {}
+    }
+    if encoding & 0xffd0_0000 != 0xd510_0000 {
+        return None;
+    }
+    let row = sysreg::find((encoding >> 5) as u16)?;
+    let info = &sysreg::ROWS[row];
+    let verb = if encoding & (1 << 21) != 0 { "MRS" } else { "MSR" };
+    info.requires.map(|_| format!("{verb} {}", info.name))
 }
 
 /// The key of the samples of an instruction, and how many are kept of the
@@ -323,6 +344,9 @@ impl Counts {
                 .insert(item.encoding);
             let count = self.verified.entry(item.record).or_default();
             *count += 1;
+            if let Some(name) = later_state(item.encoding) {
+                *self.later_state.entry(name).or_default() += 1;
+            }
             let wrote: u64 = item
                 .accesses
                 .iter()
@@ -1143,6 +1167,12 @@ fn finish(
         println!("words undefined on our side only that the leader ran (T3), by record:");
         for (record, count) in outside {
             println!("  {count:>9} {record}");
+        }
+    }
+    if !counts.later_state.is_empty() {
+        println!("verified accesses of the state that only some models have:");
+        for (name, count) in &counts.later_state {
+            println!("  {count:>9} {name}");
         }
     }
     let total: u64 = counts.verified.values().sum();
