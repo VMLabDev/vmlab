@@ -734,3 +734,133 @@ fn k6_a_loop_of_stores_into_data_keeps_its_blocks_with_the_jit_on() {
     assert!(matches!(cpu.run(u64::MAX), Stop::Hypercall { .. }));
     assert_eq!(cpu.translations, 4);
 }
+
+/// H7a and H7b at 14 bits (phase-aarch64-v8x K3, card Y7): on `vmlab-v8.5`
+/// with the 16K granule, the four 4K pages of one 16K page each fill an
+/// entry of the TLB and of the fast TLB, and a `TLBI` that names the page,
+/// by address in 4K units (K4) or as a range in 16K pages (N11), drops all
+/// four from both. One that names the next 16K page drops none.
+#[test]
+fn a_tlbi_of_a_16k_page_empties_its_four_entries_from_both_tlbs() {
+    // 48 bits in each half and the 16K granule: four levels, the first of
+    // two entries (VA bit 47), then 11 bits a level.
+    const VA16: u64 = 0x80_0012_4000;
+    const GRANULE: u64 = 0x4000;
+    let rvaae1 = 8 << 7 | 6 << 3 | 3;
+    // TG 2 (16K), SCALE 0, NUM 0: two pages of 16K from the base.
+    let range = |va: u64| 2 << 46 | (va >> 14);
+    let cases: [(&str, u32, u64, bool); 5] = [
+        (
+            "TLBI VAAE1 of the third 4K page",
+            asm::sys(op::TLBI_VAAE1, 4),
+            (VA16 + 0x2000) >> 12,
+            true,
+        ),
+        (
+            "TLBI VAALE1 of the last 4K page",
+            asm::sys(op::TLBI_VAALE1, 4),
+            (VA16 + 0x3000) >> 12,
+            true,
+        ),
+        ("TLBI RVAAE1 from the page", asm::sys(rvaae1, 4), range(VA16), true),
+        (
+            "TLBI VAAE1 of the next 16K page",
+            asm::sys(op::TLBI_VAAE1, 4),
+            (VA16 + GRANULE) >> 12,
+            false,
+        ),
+        (
+            "TLBI RVAAE1 from the next page",
+            asm::sys(rvaae1, 4),
+            range(VA16 + GRANULE),
+            false,
+        ),
+    ];
+    for (name, operation, argument, flushed) in cases {
+        let words = [
+            ldr(5, 0),
+            ldr(5, 1),
+            ldr(5, 2),
+            ldr(5, 3),
+            operation,
+            asm::ISB,
+            HVC,
+        ];
+        let mut data = vec![0u8; 0x10_0000];
+        data[..words.len() * 4].copy_from_slice(&asm::bytes(&words));
+        for word in data[0x1000..0x2000].as_chunks_mut::<4>().0 {
+            *word = HVC.to_le_bytes();
+        }
+        // The tables, each 16K: level 0 at ROOT16, then one table a level
+        // for the code, and one more a level below level 0 for the data.
+        const ROOT16: u64 = RAM + 0x4_0000;
+        let mut next = ROOT16 + GRANULE;
+        let write = |data: &mut Vec<u8>, address: u64, value: u64| {
+            let at = (address - RAM) as usize;
+            data[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        };
+        let mut map = |data: &mut Vec<u8>, va: u64, leaf: u64| {
+            let mut table = ROOT16;
+            for (shift, bits) in [(47, 1), (36, 11), (25, 11)] {
+                let entry = table + ((va >> shift) & ((1 << bits) - 1)) * 8;
+                let at = (entry - RAM) as usize;
+                let found = u64::from_le_bytes(data[at..at + 8].try_into().unwrap());
+                table = if found == 0 {
+                    let table = next;
+                    next += GRANULE;
+                    write(data, entry, table | 3);
+                    table
+                } else {
+                    found & 0x0000_ffff_ffff_c000
+                };
+            }
+            let entry = table + ((va >> 14) & 0x7ff) * 8;
+            write(data, entry, leaf | VALID_PAGE);
+        };
+        // The code and the vectors in one 16K page, the data in another.
+        map(&mut data, CODE, CODE | AF | READ_ONLY);
+        map(&mut data, VA16, DATA | AF | NOT_GLOBAL | NO_EXECUTE);
+        let mut state = State::reset_as(CODE, &sysreg::V8_5);
+        let regs = &mut state.system.regs;
+        regs[sysreg::reg::VBAR_EL1] = VECTORS;
+        regs[sysreg::reg::TTBR0_EL1] = ROOT16 | 1 << 48;
+        regs[sysreg::reg::TTBR1_EL1] = ROOT16;
+        // T0SZ and T1SZ 16, TG0 2 and TG1 1 (16K), IPS 40 bits, 16-bit ASID.
+        regs[sysreg::reg::TCR_EL1] = 16 | 2 << 14 | 16 << 16 | 1 << 30 | 2 << 32 | 1 << 36;
+        regs[sysreg::reg::MAIR_EL1] = 0x04ff;
+        regs[sysreg::reg::SCTLR_EL1] |= sysreg::sctlr::M;
+        state.refresh();
+        let mut cpu = Cpu::new(FlatMemory::new(RAM, data), state);
+        cpu.set_jit(true).expect("the JIT starts");
+        for quarter in 0..4u64 {
+            cpu.state.set_x(quarter as usize, VA16 + quarter * 0x1000 + 8);
+        }
+        cpu.state.set_x(4, argument);
+        cpu.state.set_pc(CODE);
+        for _ in 0..4 {
+            cpu.step().unwrap();
+        }
+        assert_eq!(cpu.taken, None, "{name}");
+        let holds = |cpu: &Cpu<FlatMemory>, va: u64| {
+            cpu.fast_tlb()
+                .expect("the JIT is on")
+                .lookup(EL1, false, va, 8)
+                .is_some()
+        };
+        for quarter in 0..4 {
+            assert!(holds(&cpu, VA16 + quarter * 0x1000), "{name}: {quarter}");
+        }
+        let entries = cpu.tlb_entries();
+        assert!(
+            matches!(cpu.run(10), Stop::Hypercall { .. }),
+            "{name}: {:?}",
+            cpu.taken
+        );
+        assert_eq!(cpu.taken, None, "{name}");
+        for quarter in 0..4 {
+            assert_eq!(!holds(&cpu, VA16 + quarter * 0x1000), flushed, "{name}: {quarter}");
+        }
+        let dropped = if flushed { 4 } else { 0 };
+        assert_eq!(cpu.tlb_entries(), entries - dropped, "{name}");
+    }
+}

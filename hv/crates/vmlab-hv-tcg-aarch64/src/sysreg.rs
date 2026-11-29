@@ -735,6 +735,9 @@ pub const V8_5_EXTENSIONS: Extensions = Extensions(
 /// FP and AdvSIMD 1 in `ID_AA64PFR0_EL1`, RDM, SHA2 2, SHA3, DP and FHM in
 /// `ID_AA64ISAR0_EL1`, JSCVT, FCMA and FRINTTS in `ID_AA64ISAR1_EL1`.
 ///
+/// Card Y7 turned on the 16K granule (K2): TGran16 1 in
+/// `ID_AA64MMFR0_EL1`.
+///
 /// No machine of vmlab asks for it yet (Q1).
 pub static V8_5: CpuModel = CpuModel {
     name: "vmlab-v8.5",
@@ -754,6 +757,11 @@ pub static V8_5: CpuModel = CpuModel {
         // LO 1: the LORegions registers and `LDLAR`, `STLLR`; HPDS 1, PAN 2.
         ("ID_AA64MMFR1_EL1", 0x0021_1000),
         ("ID_AA64MMFR2_EL1", 0x1000_0011_0000_0010),
+        // TGran16 1 beside the 4K granule (K2, card Y7): TGran4 0, TGran64
+        // 15 (no 64K, which no model says), 16 bits of ASID and 40 bits of
+        // physical address, as `vmlab-v8.0`. No LPA2: at 16K and 48 bits
+        // of input a walk has four levels and blocks of 32 MiB at level 2.
+        ("ID_AA64MMFR0_EL1", 0x0f10_0022),
     ],
     ccsidr: CCSIDR,
     features: Features(

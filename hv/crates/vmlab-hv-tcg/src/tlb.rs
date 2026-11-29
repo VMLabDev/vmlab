@@ -70,6 +70,14 @@ const NOTHING: Entry = Entry {
 /// empty again.
 const LARGE: usize = 64;
 
+/// The largest mapping, as the bits of a page number inside it, whose
+/// entries an invalidation by address finds at their places: `1 << SMALL`
+/// places at most, 16 for a page of 64K. A guest with the 16K granule
+/// (phase-aarch64-v8x K3, card Y7) has each of its pages in four entries,
+/// and far more than `LARGE` such pages: kept in `large`, they made every
+/// invalidation by address look at every entry.
+const SMALL: u32 = 4;
+
 /// A direct-mapped TLB.
 #[derive(Clone, Debug)]
 pub struct Tlb {
@@ -82,6 +90,10 @@ pub struct Tlb {
     /// page of it and the bits of a page number inside it. There can be
     /// some that no entry holds any more. `None`: more than `LARGE`.
     large: Option<Vec<(u64, u32)>>,
+    /// The sizes of the mappings not larger than `SMALL` and larger than a
+    /// page that entries came from: bit `n` for a mapping of `1 << n`
+    /// pages. There can be some that no entry holds any more.
+    small: u32,
 }
 
 impl Tlb {
@@ -97,6 +109,7 @@ impl Tlb {
             mask: count - 1,
             used: 0,
             large: Some(Vec::new()),
+            small: 0,
         }
     }
 
@@ -124,7 +137,9 @@ impl Tlb {
         }
         *place = entry;
         let within = u32::from(entry.span) - PAGE_BITS;
-        if within != 0
+        if (1..=SMALL).contains(&within) {
+            self.small |= 1 << within;
+        } else if within != 0
             && let Some(large) = &mut self.large
             && !large
                 .iter()
@@ -145,6 +160,7 @@ impl Tlb {
             self.used = 0;
         }
         self.large = Some(Vec::new());
+        self.small = 0;
     }
 
     fn drop_where(&mut self, mut gone: impl FnMut(&Entry) -> bool) {
@@ -152,6 +168,7 @@ impl Tlb {
             return;
         }
         let mut large = Vec::new();
+        let mut small = 0;
         for entry in self.entries.iter_mut() {
             if entry.page == EMPTY {
                 continue;
@@ -162,7 +179,9 @@ impl Tlb {
                 continue;
             }
             let within = u32::from(entry.span) - PAGE_BITS;
-            if within != 0
+            if (1..=SMALL).contains(&within) {
+                small |= 1 << within;
+            } else if within != 0
                 && large.len() <= LARGE
                 && !large
                     .iter()
@@ -173,6 +192,7 @@ impl Tlb {
         }
         // A look at every entry knows the larger mappings again.
         self.large = (large.len() <= LARGE).then_some(large);
+        self.small = small;
     }
 
     /// Drop the entries of the mapping that holds `page`. `significant`: the
@@ -199,12 +219,25 @@ impl Tlb {
             return;
         }
         // Every entry of one page that the invalidation names has the low
-        // bits of `page`, and so its place.
-        let index = self.index(page);
-        let entry = &mut self.entries[index];
-        if entry.page != EMPTY && matches(entry) {
-            *entry = NOTHING;
-            self.used -= 1;
+        // bits of `page`, and so its place. An entry of a small mapping that
+        // holds `page` has the low bits of its own page, inside the mapping.
+        let mut drop_at = |tlb: &mut Self, page: u64| {
+            let index = tlb.index(page);
+            let entry = &mut tlb.entries[index];
+            if entry.page != EMPTY && matches(entry) {
+                *entry = NOTHING;
+                tlb.used -= 1;
+            }
+        };
+        drop_at(self, page);
+        let mut sizes = self.small;
+        while sizes != 0 {
+            let within = sizes.trailing_zeros();
+            sizes &= sizes - 1;
+            let first = page & !((1 << within) - 1);
+            for other in 0..1u64 << within {
+                drop_at(self, first | other);
+            }
         }
     }
 
@@ -305,6 +338,61 @@ mod tests {
         assert!(tlb.lookup(100, 1).is_some());
         tlb.flush();
         assert_eq!(tlb.large, Some(Vec::new()));
+    }
+
+    /// K3 of phase-aarch64-v8x (card Y7): a page of the 16K granule is four
+    /// entries, an invalidation that names any of its 4K pages drops the
+    /// four, and many such pages keep the invalidation at their places.
+    #[test]
+    fn an_invalidation_of_a_16k_page_drops_its_four_entries_at_their_places() {
+        let mut tlb = Tlb::new(11);
+        // 300 pages of 16K, 1,200 entries, of two address spaces, one in
+        // ten global.
+        for mapping in 0..300u64 {
+            for quarter in 0..4 {
+                let asid = 1 + (mapping & 1) as u16;
+                let global = mapping % 10 == 0;
+                tlb.insert(entry(0x4_0000 + mapping * 4 + quarter, asid, global, 14));
+            }
+        }
+        assert_eq!(tlb.len(), 1200);
+        // No list of larger mappings to look through: one bit of size.
+        assert_eq!(tlb.large, Some(Vec::new()));
+        assert_eq!(tlb.small, 1 << 2);
+        // The third 4K page of the mapping 7 (address space 2) names all
+        // four of its entries.
+        let first = 0x4_0000 + 7 * 4;
+        tlb.flush_page(first + 2, u64::MAX, Some(2));
+        assert_eq!(tlb.len(), 1196);
+        assert!((0..4).all(|quarter| tlb.lookup(first + quarter, 2).is_none()));
+        assert!((0..4).all(|quarter| tlb.lookup(first + 4 + quarter, 1).is_some()));
+        assert!((0..4).all(|quarter| tlb.lookup(first - 4 + quarter, 1).is_some()));
+        // The mapping 9 belongs to address space 2: an invalidation for 1
+        // keeps it, one for every space drops it.
+        let ninth = 0x4_0000 + 9 * 4;
+        tlb.flush_page(ninth, u64::MAX, Some(1));
+        assert_eq!(tlb.len(), 1196);
+        tlb.flush_page(ninth + 3, u64::MAX, None);
+        assert_eq!(tlb.len(), 1192);
+        // A global mapping goes for any address space.
+        let tenth = 0x4_0000 + 10 * 4;
+        tlb.flush_page(tenth + 1, u64::MAX, Some(7));
+        assert_eq!(tlb.len(), 1188);
+        // With fewer significant bits, as the TLBI of aarch64 names them.
+        let eleventh = 0x4_0000 + 11 * 4;
+        tlb.flush_page(eleventh | 0xff << 44, (1 << 44) - 1, None);
+        assert_eq!(tlb.len(), 1184);
+        // A 4K page among them is still one entry, and a look at every
+        // entry keeps the size.
+        tlb.insert(entry(0x10, 1, false, 12));
+        tlb.flush_asid(9);
+        assert_eq!(tlb.small, 1 << 2);
+        tlb.flush_page(0x11, u64::MAX, None);
+        assert_eq!(tlb.len(), 1185);
+        tlb.flush_page(0x10, u64::MAX, None);
+        assert_eq!(tlb.len(), 1184);
+        tlb.flush();
+        assert_eq!(tlb.small, 0);
     }
 
     #[test]
