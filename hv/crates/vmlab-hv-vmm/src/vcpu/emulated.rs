@@ -370,6 +370,14 @@ impl EmulatedVcpu {
                 .collect::<Vec<_>>()
                 .join(", "),
         );
+        if jit.pan_changes > 0 {
+            log::info!(
+                "vcpu {}: PAN: {} changes, {} drops of the fast TLB",
+                self.id,
+                jit.pan_changes,
+                jit.pan_drops
+            );
+        }
         let waits = &jit.machine.waits;
         if waits.code_page.count + waits.code_mail.count + waits.all.count > 0
             || waits.page.count + waits.asid.count > 0

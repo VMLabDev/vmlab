@@ -19,6 +19,10 @@ pub enum PstateField {
     SpSel,
     DaifSet,
     DaifClr,
+    /// PSTATE.PAN (N1 of phase-aarch64-v8x), on a CPU model that has it.
+    Pan,
+    /// PSTATE.UAO (N6), on a CPU model that has it.
+    Uao,
     /// PSTATE.SSBS (phase-aarch64-v8x N13).
     Ssbs,
     /// PSTATE.DIT (phase-aarch64-v8x N9).
@@ -1370,6 +1374,40 @@ impl Builder {
         let exit = self.exit_before(class, Some(address));
         self.block.events.push(Event::Guard {
             condition: aligned,
+            expected: true,
+            exit,
+        });
+    }
+
+    /// An ordered load or store of a CPU with LSE2 (N10 of
+    /// phase-aarch64-v8x) in a block lifted without `Context::strict`: leave
+    /// the block with an alignment fault before this instruction where the
+    /// `bytes` bytes at `address` leave their aligned block of 16 bytes and
+    /// SCTLR_EL1.nAA is clear. Inside 16 bytes, or with nAA, no fault. The
+    /// fault comes before the walk, as on QEMU's `max` (the lockstep of card
+    /// Y6). What Device memory asks comes from `require_aligned` beside it.
+    pub fn require_lse2(&mut self, address: ScalarId, bytes: u8, write: bool) {
+        if bytes == 1 || self.context.naa {
+            return;
+        }
+        let last = self.imm(64, u64::from(bytes) - 1);
+        let end = self.binary(64, Binary::Add, address, last);
+        let changed = self.binary(64, Binary::Xor, address, end);
+        let mask = self.imm(64, !15);
+        let high = self.binary(64, Binary::And, changed, mask);
+        let inside = self.is_zero(64, high);
+        if self.block.graph.literal(inside) == Some(1) {
+            return;
+        }
+        let class = ExceptionClass::Alignment {
+            write,
+            always: true,
+            unprivileged: self.unprivileged,
+            device: bytes,
+        };
+        let exit = self.exit_before(class, Some(address));
+        self.block.events.push(Event::Guard {
+            condition: inside,
             expected: true,
             exit,
         });
