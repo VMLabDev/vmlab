@@ -199,6 +199,17 @@ windows come back with the next shared app for that account on that machine.
 Close the program's own windows to end it.
 DOC
 
+  p <<'DOC'
+The console path for Windows apps, which needs no RDP, is being built. Its
+window device needs the Red Hat IVSHMEM driver in the guest, on Windows 11 or
+Windows Server 2022 with Secure Boot off. `vmlab machine install-window-driver
+<machine>` installs that driver alone through the agent, from the guest
+bundle's display package (`--package` names another). It refuses an older
+Windows, Secure Boot on, a missing IVSHMEM device or a catalog without the
+pinned Red Hat signature, each before it changes anything, and a second run
+reports that the driver is installed and changes nothing.
+DOC
+
   h2 "X11 and the host display"
 
   p <<'DOC'

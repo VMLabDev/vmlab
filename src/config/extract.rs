@@ -408,6 +408,7 @@ pub(crate) fn extract_login(b: &Block, issues: &mut IssueList) -> Option<Login> 
         password: r.string("password").unspan(),
         elevated: r.bool("elevated").unspan(),
         default: r.bool("default").unspan(),
+        autologon: r.bool("autologon").unspan().unwrap_or(false),
         origin: LoginOrigin::Machine,
         span,
     })

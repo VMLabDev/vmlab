@@ -177,6 +177,7 @@ mod tests {
             password: password.map(str::to_string),
             elevated: None,
             default: None,
+            autologon: false,
             origin: Default::default(),
             span: NO_SPAN,
         }

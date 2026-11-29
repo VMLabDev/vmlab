@@ -1592,6 +1592,46 @@ fn check_logins(
                 default = Some(login);
             }
         }
+        // Autologon is Winlogon's (apps console H7), and it logs on the one
+        // account the console session belongs to.
+        if login.autologon {
+            if matches!(family, LoginFamily::Linux | LoginFamily::Macos) {
+                issues.push(Issue::at(
+                    login.span,
+                    format!(
+                        "{kind} \"{machine}\": login \"{}\" declares `autologon`, which is \
+                         Windows-only",
+                        login.label
+                    ),
+                ));
+            } else if kind == "template" {
+                issues.push(Issue::at(
+                    login.span,
+                    format!(
+                        "{kind} \"{machine}\": login \"{}\" declares `autologon`, which only a \
+                         machine's default login can — a template login is never one (PRD §19.2)",
+                        login.label
+                    ),
+                ));
+            }
+        }
+    }
+    // Only the default login may log on at the console: `app run` without
+    // `--user` runs as the default login, and in the console session.
+    if kind != "template" {
+        let chosen = crate::config::model::default_login(logins).map(|l| l.label.as_str());
+        for login in logins.iter().filter(|l| l.autologon) {
+            if Some(login.label.as_str()) != chosen {
+                issues.push(Issue::at(
+                    login.span,
+                    format!(
+                        "{kind} \"{machine}\": login \"{}\" declares `autologon` but is not the \
+                         machine's default login — set `default = true` on it",
+                        login.label
+                    ),
+                ));
+            }
+        }
     }
 }
 
@@ -4598,6 +4638,61 @@ lab "l" { vm "a" { template = "x86_64/t" profile = "linux-modern"
   login "admin" { user = "admin" } } }"#
             )
             .is_empty()
+        );
+    }
+
+    /// Autologon is Windows-only, and only on the machine's default login.
+    #[test]
+    fn autologon_is_on_a_windows_machines_default_login_only() {
+        let lab = |profile: &str, logins: &str| {
+            format!(
+                "import <vmlab.wcl>\nlab \"l\" {{ vm \"a\" {{ template = \"x86_64/t\" \
+                 profile = \"{profile}\"\n{logins} }} }}"
+            )
+        };
+        assert!(
+            errs(&lab(
+                "windows-11",
+                r#"login "dev" { user = "dev" password = "pw" autologon = true }"#
+            ))
+            .is_empty(),
+            "a lone Windows login is the default"
+        );
+        assert!(
+            errs(&lab(
+                "windows-11",
+                r#"login "dev" { user = "dev" password = "pw" default = true autologon = true }
+                   login "admin" { user = "admin" password = "pw" }"#
+            ))
+            .is_empty()
+        );
+        let es = errs(&lab(
+            "windows-11",
+            r#"login "dev" { user = "dev" password = "pw" default = true }
+               login "admin" { user = "admin" password = "pw" autologon = true }"#,
+        ));
+        assert!(
+            es.iter().any(|m| m.contains(
+                "login \"admin\" declares `autologon` but is not the machine's default login"
+            )),
+            "{es:#?}"
+        );
+        let es = errs(&lab(
+            "linux-modern",
+            r#"login "dev" { user = "dev" autologon = true }"#,
+        ));
+        assert!(
+            es.iter()
+                .any(|m| m.contains("`autologon`, which is Windows-only")),
+            "{es:#?}"
+        );
+        assert_err(
+            r#"import <vmlab.wcl>
+lab "l" {}
+template "t" { arch = "x86_64" version = "1" profile = "windows-11" source "scratch" {}
+  login "dev" { user = "dev" password = "pw" autologon = true }
+}"#,
+            "a template login is never one",
         );
     }
 

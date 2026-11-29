@@ -8,6 +8,7 @@
 pub mod corpus;
 pub mod differential;
 pub mod stream;
+pub mod window;
 
 use crate::exec::Cpu;
 use crate::state::{FCSR, FFLAGS, FRM, MCYCLE, MINSTRET, MSTATUS, Privilege, State};

@@ -122,7 +122,7 @@ The conformance runner flags them as untested instead of certifying them.
 | Tier | Required current advertisement | Conditional or unavailable |
 |---|---|---|
 | Full Linux | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `watch`, `tree`, `set_time`, `get_time`, `app_waypipe`, `app_x11`, `app_log_split` | `clipboard` and `clipboard_reply` depend on the startup display-server probe. No `eventlog` or `app_rdp`. |
-| Full Windows | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `watch`, `tree`, `set_time`, `get_time`, `clipboard`, `clipboard_reply`, `eventlog`, `app_rdp` | Clipboard can fail while nobody is logged on. RDP can fail for guest edition, policy, logon, or listener readiness. |
+| Full Windows | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `watch`, `tree`, `set_time`, `get_time`, `clipboard`, `clipboard_reply`, `eventlog`, `app_rdp`, `autologon` | Clipboard can fail while nobody is logged on. RDP can fail for guest edition, policy, logon, or listener readiness. |
 | Full macOS | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `set_time`, `get_time` | Clipboard and reply depend on platform probe. No watch, tree, eventlog, or apps. |
 | Legacy C | `exec`, `set_time` | No terminal, files, watch, metrics, clipboard, tree, get_time, or apps. No logon minting. |
 | TempleOS | `exec` | No optional vocabularies or logon minting. Commands are HolyC source. |
@@ -141,6 +141,7 @@ The host's degradation rules are operation-specific:
 | `tree` | Tree-dependent operations refuse; ordinary exec remains usable. |
 | `set_time` | Clock setting refuses. Restore cannot use this capability. |
 | `get_time` | Initial clock validation is skipped. |
+| `autologon` | `up` fails a machine whose default login sets `autologon`, naming the feature. |
 | `clipboard` | Gets and sets refuse immediately in the client. |
 | `clipboard_reply`, with clipboard present | Set is fire-and-forget. Get waits for text or its timeout. |
 | Selected `app_*` | Shared-app selection refuses that mode. |
@@ -328,6 +329,21 @@ and discards fractional seconds. Its DOS adapter writes UTC to DOS date/time.
 The host client cannot send a pre-1970 time, even though the wire type is signed.
 Sources: `guest/agent/src/metrics.rs:41`, `guest/agent/src/clipboard.rs:27`,
 `guest/agent-legacy/src/agent.c:247`, `src/labd/vm_agent.rs:852`.
+
+### Autologon
+
+`set_autologon` carries a `logon` (its `elevated` is unused) and returns
+`autologon_set` with `changed`, false when every value was already in place,
+or `autologon_failed` with a guest reason. The Windows agent stores the
+secret as the LSA secret `DefaultPassword`, sets `AutoAdminLogon`,
+`DefaultUserName` and `DefaultDomainName` under Winlogon, and removes a plain
+`DefaultPassword` value and `AutoLogonCount`, writing only what differs. A
+bare account is a local account of the guest's NetBIOS name, and a UPN gets
+an empty domain. `console_session` returns `console_session` with the console
+session's account as `DOMAIN\user`, absent when nobody is logged on. Both
+are always answered and carry no request ID.
+Sources: `guest/agent/src/autologon.rs`, `guest/agent/src/windows/autologon.rs`,
+`src/labd/autologon.rs`.
 
 ### Apps
 
@@ -593,6 +609,7 @@ not binary encodings. Arrays of pairs encode environment entries.
 | `app_log_split` | Shared apps can separate waypipe's diagnostics from program output. Hosts opt in through `split_logs` on [`HostMsg::OpenApp`]. |
 | `app_x11` | Shared apps over X11 (PRD §20): [`HostMsg::OpenApp`] with [`crate::app::AppMode::X11`]. Needs nothing installed in the guest. |
 | `app_rdp` | Shared apps over RDP RemoteApp (PRD §20): [`HostMsg::OpenApp`] with [`crate::app::AppMode::Rdp`]. Advertised by the Windows agent; an edition with no RDP host refuses the open by name. |
+| `autologon` | Autologon of the machine's default login (apps console H7): the agent answers [`HostMsg::SetAutologon`] with [`AgentMsg::AutologonSet`] or [`AgentMsg::AutologonFailed`], and [`HostMsg::ConsoleSession`] with [`AgentMsg::ConsoleSession`]. Advertised by the Windows agent. |
 
 ### lib.Logon
 
@@ -724,6 +741,16 @@ No additional fields.
 | `unix_ms` | `int64` | required |  |
 
 #### `cmd: get_time`
+
+No additional fields.
+
+#### `cmd: set_autologon`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `logon` | `Logon` | required |  |
+
+#### `cmd: console_session`
 
 No additional fields.
 
@@ -860,6 +887,24 @@ No additional fields.
 | Field | JSON type | When absent | Meaning |
 |---|---|---|---|
 | `unix_ms` | `int64` | required |  |
+
+#### `event: autologon_set`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `changed` | `boolean` | required |  |
+
+#### `event: autologon_failed`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `msg` | `string` | required |  |
+
+#### `event: console_session`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `user` | `string or null` | null |  |
 
 #### `event: window_adjust`
 

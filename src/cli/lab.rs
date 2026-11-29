@@ -2170,7 +2170,7 @@ fn cp_push(src: &str, vm_part: &str, guest_dest: &str) -> Result<()> {
     let (lab, vm) = split_vm_ref(vm_part)?;
     rt()?.block_on(async {
         let (_name, client) = lab_client_for(lab).await?;
-        push_via_agent(&client, &vm, src_path, guest_dest).await
+        push_via_agent(&client, &vm, src_path, guest_dest, None).await
     })
 }
 
@@ -2181,6 +2181,7 @@ pub(super) async fn push_via_agent(
     vm: &str,
     src: &std::path::Path,
     guest_dest: &str,
+    user: Option<&str>,
 ) -> Result<()> {
     let entries = crate::labd::vm_agent::walk_tree_for_push(src, guest_dest)?;
     let single = !src.is_dir();
@@ -2196,6 +2197,8 @@ pub(super) async fn push_via_agent(
                 from: Some(from.to_string_lossy().into_owned()),
                 data: None,
                 mode,
+                user: user.map(str::to_string),
+                password: None,
             })
             .await
             .map_err(remote)?;

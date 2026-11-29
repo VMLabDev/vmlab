@@ -32,6 +32,9 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     if matches!(desc.machine, Machine::Apple(_)) {
         return crate::apple::validate(desc);
     }
+    if desc.arch == Arch::Riscv64 {
+        return crate::riscv_virt::validate(desc);
+    }
     // The aarch64 machine has its own checks: nothing of an x86 chipset
     // applies to it.
     if desc.arch == Arch::Aarch64 || desc.machine == Machine::Virt {
@@ -657,6 +660,9 @@ pub fn build(
     }
     if matches!(desc.machine, Machine::Apple(_)) {
         return crate::apple::build(desc, paused);
+    }
+    if desc.arch == Arch::Riscv64 {
+        return crate::riscv_virt::build(desc, factory, paused);
     }
     if desc.arch == Arch::Aarch64 || desc.machine == Machine::Virt {
         return crate::virt::build(desc, factory, paused);
@@ -1993,6 +1999,7 @@ mod tests {
             vars: None,
             secure_boot: false,
             bootorder: vec![],
+            sbi: None,
         };
         validate_fw_cfg(&machine).unwrap();
         let mem =
@@ -2079,6 +2086,7 @@ mod tests {
             vars: None,
             secure_boot: false,
             bootorder: vec![],
+            sbi: None,
         };
         validate(&machine).unwrap();
         machine.vfio.push(machine.vfio[0].clone());
@@ -2409,6 +2417,7 @@ mod tests {
             vars: None,
             secure_boot: false,
             bootorder: vec![],
+            sbi: None,
         };
         machine.ahci_pci = Some(PciAddress {
             bus: 0,
@@ -2451,7 +2460,7 @@ mod tests {
         let mut d = desc();
         d.arch = Arch::Riscv64;
         let err = validate(&d).unwrap_err().to_string();
-        assert!(err.contains("x86_64"), "{err}");
+        assert!(err.contains("riscv64 requires machine=virt"), "{err}");
 
         // An aarch64 machine is the `virt` machine, checked by its module.
         let mut d = desc();
@@ -2522,6 +2531,7 @@ mod tests {
             vars: None,
             secure_boot: false,
             bootorder: vec![],
+            sbi: None,
         };
         machine.audio = Some(section(AudioDevice::Hda, None));
         assert!(
@@ -2666,6 +2676,7 @@ mod tests {
             vars: None,
             secure_boot: false,
             bootorder: vec![],
+            sbi: None,
         };
         machine.tablet = Some(PciAddress {
             bus: 0,

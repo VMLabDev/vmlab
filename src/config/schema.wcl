@@ -354,6 +354,8 @@ type Login {
   @default(true) elevated: bool?
   @doc("Make this the machine's default identity; implied when the machine declares exactly one login")
   default: bool?
+  @doc("Windows: log this account on at the console at boot (the password as the LSA secret, never a registry value), applied by the agent at `vmlab up`; only on the machine's default login")
+  autologon: bool?
 }
 
 @block("nic")

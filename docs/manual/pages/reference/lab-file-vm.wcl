@@ -234,6 +234,7 @@ SRC
       | "`password`" | "utf8" | "none" | "The account's password, written plainly. Required on a Windows-family profile." |
       | "`elevated`" | "bool" | "`true`" | "Run the session elevated. Windows only; declaring it on a Linux-family or macOS-family profile is an error." |
       | "`default`" | "bool" | "implied" | "Make this the machine's default identity. Implied when the machine declares exactly one login." |
+      | "`autologon`" | "bool" | "`false`" | "Windows only: log this account on at the console at boot. The agent applies it at `vmlab up`, with the password as the LSA secret. Only on the machine's default login." |
   }
   p <<DOC
     The family the rules are judged against is the machine's resolved
@@ -245,6 +246,7 @@ SRC
   list {
     li "On a Windows family, every login has a `password`; the agent runs as LocalSystem and there is no credential-free logon."
     li "On a Linux or macOS family, no login declares `elevated`; root is root, and the field would be read nowhere. A login there needs no `password`: the agent is root."
+    li "Only the machine's default login declares `autologon`, never on a Linux or macOS family and never on a template's login."
     li "No two logins on one machine share a label."
     li "At most one login on a machine sets `default = true`; the message names both."
   }

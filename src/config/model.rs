@@ -1149,6 +1149,11 @@ pub struct Login {
     /// Whether this is the machine's default identity. `None` is "not
     /// declared"; [`default_login`] folds in the lone-login case.
     pub default: Option<bool>,
+    /// Whether Windows logs this account on at the console at boot (apps
+    /// console H7). Legal only on a Windows machine's default login; the
+    /// agent applies it at `up`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub autologon: bool,
     /// Where this identity came from. Template identities are selectable,
     /// but never become the machine's default.
     #[serde(skip)]
