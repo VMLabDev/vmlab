@@ -1,6 +1,6 @@
 # Display protocol version 1
 
-This reference covers all 13 `Message` variants in `src/protocol.rs`, the
+This reference covers all 17 `Message` variants in `src/protocol.rs`, the
 native client, and the server integration API. The phase-2 specification's
 2b section defines the fields and semantics. This crate assigns their widths,
 kind numbers, and byte offsets. `tests/wire.rs` pins every variant against
@@ -46,7 +46,7 @@ intersection of the requested capabilities and those it implements.
 Unknown capability bits are ignored. A version mismatch closes the connection.
 
 Capability bits are frames=1, cursor=2, input=4, dmabuf_ok=8, cpu_copy=16,
-frame_flags=32, stable_buffers=64.
+frame_flags=32, stable_buffers=64, windows=128.
 Frames gates surface and frame delivery. Cursor gates shape and state.
 Input gates input acceptance and LED delivery. Dma-buf delivery requires
 frames and dmabuf_ok. CpuCopy requires cpu_copy and a configured surface.
@@ -78,6 +78,52 @@ That frees all frames of those connections. A closed client can connect again.
 
 Without stable_buffers the server keeps the original per-frame dma-buf
 configure behaviour. Shared-memory clients need no new capability.
+
+### Windows extension, version 1
+
+`windows` is an additive v1 capability for the window device of the apps
+console (`hv/docs/plans/apps-console/CONTRACT.md`). A client without it sees
+none of the messages below and no change to any other message. With it, the
+client subscribes to guest windows by id and gets each subscribed window on a
+surface of its own, beside the console's surface. Frames of a window need
+frames as well. The ids come to the client from elsewhere (the app channel of
+`vmlab app run`), never from this protocol.
+
+Surface IDs stay unique within a connection, across the console's surfaces and
+every window's, so FrameReady and Release keep their layouts and meaning. A
+window surface is shared memory, with three memfds and modifier zero, and in
+XRGB8888. Each window keeps at most three frames held per connection, apart
+from the console's three. A window configure supersedes the previous configure
+of the same window only. A size change of a window sends a new configure.
+Skipped publications of a window cause full damage, as on the console.
+
+### WindowSubscribe, kind 14
+
+Payload: `window: u64 @0`. Total length 16. No fds. Client to server.
+Requires windows. The server sends the window's latest frame, then each
+new one. A subscription to an id that is not live waits for it. A connection
+holds at most 64 subscriptions; one more closes it.
+
+### WindowUnsubscribe, kind 15
+
+Payload: `window: u64 @0`. Total length 16. No fds. Client to server.
+Requires windows. No more messages of that window follow, not even its
+WindowGone. Frames already held stay valid until Release.
+
+### WindowConfigure, kind 16
+
+Payload: `window: u64 @0`, then the payload of SurfaceConfigure at @8:
+`surface_id: u64 @8`, `width: u32 @16`, `height: u32 @20`,
+`drm_fourcc: u32 @24`, `stride: u32 @28`, `modifier: u64 @32`,
+`kind: u32 @40`, `buffers: u32 @44`. Total length 56. Server to client,
+with `buffers` fds, as SurfaceConfigure.
+
+### WindowGone, kind 17
+
+Payload: `window: u64 @0`. Total length 16. No fds. Server to client.
+The window has no slot any more, or the machine was reset or restored. Its
+surfaces get no more frames, and the subscription ends: window ids are not
+used twice. Held frames stay valid until Release.
 
 ### SurfaceConfigure, kind 2
 
@@ -263,6 +309,13 @@ updates. Without stable_buffers, each dma-buf publication uses a new configure
 and retains the old allocation until Release. A client that holds frames across
 resize must still
 release those frames before receiving more than three outstanding frames.
+
+`DisplayServer::publish_window(window, Frame)` publishes a frame of one guest
+window to its subscribers. The window id is not zero, the pixels are
+`Pixels::Shm`, and the server holds at most `MAX_WINDOWS` (64) live windows.
+`DisplayServer::window_gone(window)` ends a window. `windows()` lists the live
+ones. The q35 adapter polls the window device with the console, every 16 ms
+and on its doorbell, and copies each new frame out of the region.
 
 `DisplayServer::set_cursor(Cursor)` validates and publishes cursor state.
 `DisplayServer::set_leds(u32)` publishes guest LED changes.

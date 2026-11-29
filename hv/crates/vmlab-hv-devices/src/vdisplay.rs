@@ -1,4 +1,6 @@
-//! The ivshmem-compatible VMLABDSP monitor and its version-one BAR2 layout.
+//! The ivshmem-compatible VMLABDSP devices: the monitor with its version-one
+//! BAR2 layout, and the window device of the apps console with version two
+//! (`hv/docs/plans/apps-console/CONTRACT.md`, read by [`crate::vdisplay_windows`]).
 
 use std::fs::File;
 use std::io;
@@ -8,7 +10,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use std::time::{Duration, Instant};
 
 use vm_memory::{Bytes, FileOffset, GuestAddress, GuestMemoryBackend};
-use vmlab_hv_proto::machine::VirtualDisplay;
+use vmlab_hv_proto::machine::{VirtualDisplay, WindowDisplay};
 use vmm_sys_util::eventfd::EventFd;
 
 use crate::{BarInfo, BarKind, DeviceError, GuestMemory, PciDevice, Resettable, Snapshot};
@@ -19,13 +21,27 @@ pub const FRAME_SEQ: u64 = 0x110;
 pub const CURSOR_SEQ: u64 = 0x200;
 pub const XRGB8888: u32 = 0x34325258;
 
+/// Which layout a region carries: version 1 or version 2 of the header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Monitor,
+    Windows { slots: u32 },
+}
+
 /// Owns both mappings for the entire lifetime of the KVM memory registration.
 pub struct Region {
     memory: GuestMemory,
     file: File,
     size: u64,
+    kind: Kind,
     epoch: AtomicU64,
     restore_sequence: AtomicU32,
+    /// The last host epoch written at `0x60` of a window device. It only
+    /// grows within the process, and a restore first raises it past the
+    /// snapshot's own value (which a new process restoring a snapshot does
+    /// not otherwise know), so the guest never sees a value again after a
+    /// reset or a restore (L6).
+    host_epoch: AtomicU32,
 }
 
 impl Region {
@@ -36,6 +52,21 @@ impl Region {
                 "virtual display memory must be a power of two large enough for three 3840x2160 buffers and the cursor",
             ));
         }
+        Self::create(size, Kind::Monitor)
+    }
+
+    /// A version-two window region with `slots` slots.
+    pub fn new_windows(size: u64, slots: u32) -> io::Result<Arc<Self>> {
+        if !WindowDisplay::valid_memory_bytes(size, slots) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "window display memory must be a power of two that holds the header, the cursor, the slot table and two 3840x2160 buffers, with 1 to 32 slots",
+            ));
+        }
+        Self::create(size, Kind::Windows { slots })
+    }
+
+    fn create(size: u64, kind: Kind) -> io::Result<Arc<Self>> {
         // SAFETY: the name is NUL-terminated and a successful call returns an owned fd.
         let fd = unsafe {
             libc::memfd_create(
@@ -71,8 +102,10 @@ impl Region {
             memory,
             file,
             size,
+            kind,
             epoch: AtomicU64::new(0),
             restore_sequence: AtomicU32::new(0),
+            host_epoch: AtomicU32::new(0),
         });
         region.initialize()?;
         Ok(region)
@@ -86,6 +119,15 @@ impl Region {
         self.size
     }
 
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// Changes on every reset and restore. Readers drop what they served.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
     pub fn host_address(&self) -> u64 {
         self.memory
             .get_host_address(GuestAddress(0))
@@ -93,6 +135,9 @@ impl Region {
     }
 
     fn initialize(&self) -> io::Result<()> {
+        if let Kind::Windows { slots } = self.kind {
+            return self.initialize_windows(slots);
+        }
         self.write(0, &[0; HEADER_SIZE])?;
         self.write(0, b"VMLABDSP")?;
         for (offset, value) in [
@@ -113,6 +158,55 @@ impl Region {
         Ok(())
     }
 
+    /// The header of version 2 (L2) and an empty slot table, under a new
+    /// host epoch.
+    fn initialize_windows(&self, slots: u32) -> io::Result<()> {
+        self.write(0, &[0; HEADER_SIZE])?;
+        self.clear_table(slots)?;
+        self.write(0, b"VMLABDSP")?;
+        let heap = WindowDisplay::heap_offset(slots);
+        for (offset, value) in [
+            (8, 2),
+            (12, HEADER_SIZE as u32),
+            (0x18, WindowDisplay::MAX_WIDTH),
+            (0x1c, WindowDisplay::MAX_HEIGHT),
+            (0x20, 0),
+            (0x40, crate::vdisplay_windows::FEATURE_WINDOWS),
+            (0x44, slots),
+        ] {
+            self.store_u32(offset, value);
+        }
+        self.write(0x10, &self.size.to_le_bytes())?;
+        self.write(0x48, &WindowDisplay::TABLE_OFFSET.to_le_bytes())?;
+        self.write(0x50, &heap.to_le_bytes())?;
+        self.write(0x58, &(self.size - heap).to_le_bytes())?;
+        self.next_host_epoch();
+        self.restore_sequence.store(0, Ordering::Relaxed);
+        self.epoch.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    fn clear_table(&self, slots: u32) -> io::Result<()> {
+        self.write(
+            WindowDisplay::TABLE_OFFSET,
+            &vec![0; (slots as u64 * WindowDisplay::SLOT_SIZE) as usize],
+        )
+    }
+
+    /// Raises the counter to at least `epoch`, the host epoch of a restored
+    /// header, so the next value differs from what the helper saw then.
+    fn raise_host_epoch(&self, epoch: u32) {
+        self.host_epoch.fetch_max(epoch, Ordering::AcqRel);
+    }
+
+    fn next_host_epoch(&self) {
+        let epoch = self
+            .host_epoch
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        self.store_u32(crate::vdisplay_windows::HOST_EPOCH, epoch);
+    }
+
     pub fn read(&self, offset: u64, bytes: &mut [u8]) -> io::Result<()> {
         self.memory
             .read_slice(bytes, GuestAddress(offset))
@@ -126,7 +220,7 @@ impl Region {
     }
 
     pub fn load_u32(&self, offset: u64) -> u32 {
-        assert!(offset.is_multiple_of(4) && offset + 4 <= HEADER_SIZE as u64);
+        assert!(offset.is_multiple_of(4) && offset + 4 <= self.size);
         // SAFETY: the mapping is page aligned, live, and the offset is checked above.
         u32::from_le(
             unsafe { &*((self.host_address() + offset) as *const AtomicU32) }
@@ -135,9 +229,25 @@ impl Region {
     }
 
     pub fn store_u32(&self, offset: u64, value: u32) {
-        assert!(offset.is_multiple_of(4) && offset + 4 <= HEADER_SIZE as u64);
+        assert!(offset.is_multiple_of(4) && offset + 4 <= self.size);
         // SAFETY: the mapping is page aligned, live, and the offset is checked above.
         unsafe { &*((self.host_address() + offset) as *const AtomicU32) }
+            .store(value.to_le(), Ordering::Release);
+    }
+
+    pub fn load_u64(&self, offset: u64) -> u64 {
+        assert!(offset.is_multiple_of(8) && offset + 8 <= self.size);
+        // SAFETY: the mapping is page aligned, live, and the offset is checked above.
+        u64::from_le(
+            unsafe { &*((self.host_address() + offset) as *const AtomicU64) }
+                .load(Ordering::Acquire),
+        )
+    }
+
+    pub fn store_u64(&self, offset: u64, value: u64) {
+        assert!(offset.is_multiple_of(8) && offset + 8 <= self.size);
+        // SAFETY: the mapping is page aligned, live, and the offset is checked above.
+        unsafe { &*((self.host_address() + offset) as *const AtomicU64) }
             .store(value.to_le(), Ordering::Release);
     }
 
@@ -336,8 +446,17 @@ pub struct Device {
 
 impl Device {
     pub fn new(size: u64) -> io::Result<Self> {
+        Self::with_region(Region::new(size)?)
+    }
+
+    /// The window device of the apps console: version 2 with `slots` slots.
+    pub fn new_windows(size: u64, slots: u32) -> io::Result<Self> {
+        Self::with_region(Region::new_windows(size, slots)?)
+    }
+
+    fn with_region(region: Arc<Region>) -> io::Result<Self> {
         Ok(Self {
-            region: Region::new(size)?,
+            region,
             doorbell: Arc::new(EventFd::new(libc::EFD_NONBLOCK | libc::EFD_CLOEXEC)?),
             command: 0,
             intr_mask: 0,
@@ -454,13 +573,16 @@ struct State {
 
 impl Snapshot for Device {
     fn state_id(&self) -> String {
-        "vdisplay".into()
+        match self.region.kind {
+            Kind::Monitor => "vdisplay".into(),
+            Kind::Windows { .. } => "vdisplay-windows".into(),
+        }
     }
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
         let mut header = vec![0; HEADER_SIZE];
         self.region.read(0, &mut header)?;
         serde_json::to_vec(&State {
-            version: 1,
+            version: self.layout_version(),
             command: self.command,
             intr_mask: self.intr_mask,
             intr_status: self.intr_status,
@@ -472,15 +594,26 @@ impl Snapshot for Device {
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
         let state: State =
             serde_json::from_slice(state).map_err(|e| DeviceError::State(e.to_string()))?;
-        if state.version != 1 || state.header.len() != HEADER_SIZE {
+        if state.version != self.layout_version() || state.header.len() != HEADER_SIZE {
             return Err(DeviceError::State(
                 "invalid virtual display snapshot".into(),
             ));
         }
         self.region.write(0, &state.header)?;
-        self.region
-            .restore_sequence
-            .store(self.region.load_u32(FRAME_SEQ), Ordering::Relaxed);
+        match self.region.kind {
+            Kind::Monitor => self
+                .region
+                .restore_sequence
+                .store(self.region.load_u32(FRAME_SEQ), Ordering::Relaxed),
+            // The table and the pixels are not in the snapshot: no window
+            // survives, and the helper sees a host epoch it never saw (L6).
+            Kind::Windows { slots } => {
+                self.region.clear_table(slots)?;
+                self.region
+                    .raise_host_epoch(self.region.load_u32(crate::vdisplay_windows::HOST_EPOCH));
+                self.region.next_host_epoch();
+            }
+        }
         self.region.epoch.fetch_add(1, Ordering::Release);
         self.command = state.command;
         self.intr_mask = state.intr_mask;
@@ -490,6 +623,15 @@ impl Snapshot for Device {
         Ok(())
     }
 }
+impl Device {
+    fn layout_version(&self) -> u32 {
+        match self.region.kind {
+            Kind::Monitor => 1,
+            Kind::Windows { .. } => 2,
+        }
+    }
+}
+
 impl Resettable for Device {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.command = 0;
