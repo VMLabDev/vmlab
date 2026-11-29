@@ -1327,7 +1327,11 @@ JIT_REPORT = re.compile(
     # The last instructions of blocks that the thunk ran (card T3-D2), when the
     # line has them. The counts by kind follow in the line, for a reader of the log.
     r"(?:; terminals: (?P<terminal_served>\d+) served in code, (?P<returns_trapped>\d+) served "
-    r"then left)?")
+    r"then left)?"
+    # Why the links were unlinked (card #1284), when the line has it.
+    r"(?:; epochs: (?P<epochs_written>\d+) after a store into code, (?P<epochs_moved>\d+) after "
+    r"another write, (?P<unlinks_dropped>\d+) unlinks for dropped blocks, (?P<terminal_epoch>\d+) "
+    r"terminals left to an epoch)?")
 
 
 def last_jit_report(run_dir):
