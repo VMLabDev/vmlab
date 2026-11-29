@@ -709,14 +709,14 @@ fn describe(hwnd: HWND, foreground: HWND) -> Seen {
         let mut cloaked = 0u32;
         let _ = DwmGetWindowAttribute(
             hwnd,
-            DWMWA_CLOAKED,
+            DWMWA_CLOAKED as u32,
             &mut cloaked as *mut u32 as *mut c_void,
             4,
         );
         let mut rect: RECT = std::mem::zeroed();
         if DwmGetWindowAttribute(
             hwnd,
-            DWMWA_EXTENDED_FRAME_BOUNDS,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
             &mut rect as *mut RECT as *mut c_void,
             size_of::<RECT>() as u32,
         ) != 0
