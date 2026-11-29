@@ -2908,3 +2908,151 @@ per block, as before.
   exception as general knowledge of the architecture, the latter confirmed
   against the leader. No QEMU source, no Arm ASL, XML or pseudocode, no
   Unicorn (X1 to X3).
+
+## Card Y8, #1328 (2026-11-29): half precision and the remaining AdvSIMD and crypto sets
+
+Scope: L4 to L8 of `hv/docs/plans/phase-aarch64-v8x/DESIGN.md`, the sets
+I2, I4 to I9 and I14 of M1, with the proof of row Y8.
+
+### What changed
+
+- **The model.** `sysreg::V8_5` has the sets of card Y8
+  (`sysreg::Y8_SETS`: FullFP16, FP16FML, RDM, DotProd, SHA3, JS,
+  ComplxNum, FRInt3264) and their ID fields: FP and AdvSIMD 1 in
+  `ID_AA64PFR0_EL1` (`0x110011`), RDM 1, SHA2 2, SHA3 1, DP 1 and FHM 1 in
+  `ID_AA64ISAR0_EL1` (`0x0001_1001_1001_2120`), JSCVT 1, FCMA 1 and FRINTTS 1
+  in `ID_AA64ISAR1_EL1` (`0x1_0001_1000`). `QEMU_NEOVERSE_N1` has the three
+  of them that `neoverse-n1` has (half precision, RDM, DotProd), so that
+  leader leads them (T1). `vmlab-v8.0` is unchanged (B1).
+- **FPCR.FZ16.** `sysreg::fpcr_mask(features)`: a model with half precision
+  keeps bit 19 of a write to FPCR (`MSR`, and the lifted `MSR FPCR` through
+  `Builder::features`, which the translator sets from the model). The
+  lockstep streams set FZ16 one time in four against a leader whose model
+  has half precision.
+- **L4.** The scalar FP lifters take the half-precision records (the
+  `H` forms of the 16 scalar FP classes). `build.rs` compiles the `f16`
+  operations of SoftFloat 3e into the wrapper; `helpers/fp.rs` runs half
+  precision through the same code with FZ16 (`flushes`), not FZ; the
+  conversions between formats (`FCVT`, `FCVTL`, `FCVTN`) ignore FZ16. A
+  conversion from an integer or fixed-point value to half precision rounds
+  once through `round_to_half` (the division by a power of two is not exact
+  there). `FJCVTZS` (`fp::javascript_convert`, `FP_JAVASCRIPT`) and the four
+  `FRINT32/64` forms (`Unary::Round32ToZero` and the three others) are new.
+- **L5.** The AdvSIMD lifters take the 14 classes that FullFP16 adds records
+  to, with lanes of 16 bits in `helpers::simd::eval`: the half-precision
+  group "three same" (a three-bit opcode and `a` in bit 23), "two-register
+  miscellaneous", across lanes and pairwise (`U` clear), by element (index
+  `H:L:M`, four bits of `Rm`), shifts to and from fixed point, and `FMOV`
+  of an immediate. `FMLAL` and `FMLSL` and their "2" and by-element forms
+  are `Op::FMlal` and `Op::FMlsl` (`fp::vector::mul_add_long`).
+- **L6.** `SQRDMLAH` and `SQRDMLSH` (vector, scalar, by element) as
+  `Op::SQRDMlaH` and `Op::SQRDMlsH`, saturated once into FPSR.QC; `SDOT` and
+  `UDOT` (vector, by element) as `Op::SDot` and `Op::UDot`.
+- **L7.** `FCADD` and `FCMLA` (vector, by element) on half, single and
+  double lanes as `Op::FCAdd` and `Op::FCMla` with the rotation in quarter
+  turns (`helpers::simd::complex`). A negated operand is negated before the
+  operation, so a NaN taken from it has the other sign.
+- **L8.** `helpers/sha3.rs`: `EOR3`, `BCAX`, `RAX1`, `XAR`, `SHA512H`,
+  `SHA512H2`, `SHA512SU0` and `SHA512SU1`, one pure helper each, lifted by
+  `lift::crypto::lift_sha3`.
+- **The lockstep.** The stream generator and the follower decode with the
+  sets of the leader's model (`stream::records_for`, `Generator::decode`).
+  New groups of `just tcg-a64-lockstep`: `v8x-simd` (the nine AdvSIMD
+  classes of RDM, DotProd, FHM and FCMA), `sha3` and `y8` (both). Half
+  precision, FRINTTS and JSCVT are records of the classes of `fp` and
+  `simd`, which a leader with them now runs. A class that the leader's model
+  has no record of is left out with a line in the report.
+- **K2.** `jitdiff::run_v8x` and `just tcg-a64-jit-diff <rounds> <seed>
+  v8x`: the block differential on `vmlab-v8.5` over the FP, AdvSIMD, crypto,
+  `v8x-simd` and `sha3` classes. `tests/jit.rs` runs 3,000 rounds of it in
+  `ci::check`.
+
+### What QEMU's `max` does that this core now does too
+
+- FZ16 flushes a denormal half-precision operand to zero and raises **no
+  IDC** (`FMLSL2`, `FCMLA` and `FMLAL2` rounds of seed 1 with FZ16 set and
+  FPSR clear before: QEMU 0x01, ours 0x81). `fp::operand` sets IDC only for
+  single and double precision. The architecture may say otherwise. QEMU is
+  the oracle (3d:P2).
+- `FMLAL` and `FMLSL` flush their half-precision factors by FZ16 the same
+  way (the product of a denormal factor and `-2.07` left the addend as it
+  was on QEMU).
+- `FJCVTZS` of a denormal that FZ flushed gives 0 with Z clear (and IDC).
+
+### The proof
+
+TestFloat (T6): `just tcg-a64-testfloat 1 <sample>` on helios with the
+`f16` functions added to the cases (`oracle::testfloat::cases`, 249 runs):
+76,478,736 test cases the same, 286,752 not compared (the NaN order of a
+fused multiply-add, as before), no difference. `tests/testfloat.txt` is the
+new sample (16 per run, 3,989 lines), which `ci::check` replays.
+
+FIPS (T6): `helpers::sha3::tests` compute SHA-512 of "abc" and of the empty
+message with the four SHA-512 instructions as a guest does (the schedule
+with `SHA512SU0` and `SHA512SU1`, two rounds at a time with `SHA512H` and
+`SHA512H2`), and SHA3-256 of "" and "abc" with Keccak-f[1600] made of
+`EOR3`, `RAX1`, `XAR` and `BCAX`. Both give the published digests.
+
+`3d:O3`: `a64_lockstep --per-class 100000 --seed 1 --samples 3` on helios
+(QEMU 11.1.3), on commit 528ce64f, every record of the model in each class
+verified, V0 to V31, FPSR and FPCR compared before every instruction, FPCR
+in each of the four rounding modes with FZ, DN, AHP and FZ16 one time in
+four. Every round ended at its budget: no Undefined on either side, no T3
+word.
+
+| Leader | Group | Verified instructions | Rounds | Seconds |
+|---|---|---|---|---|
+| `max` | `fp` (scalar FP with half precision, FRINTTS, JSCVT) | 1,600,968 | 133,414 | 67 |
+| `max` | `simd` (AdvSIMD with half precision and FRINTTS) | 4,702,860 | 391,905 | 183 |
+| `max` | `y8` (RDM, DotProd, FHM, FCMA, SHA3, SHA512) | 1,500,684 | 125,057 | 62 |
+| `neoverse-n1` | `fp` | 1,600,968 | 133,414 | 68 |
+| `neoverse-n1` | `simd` | 4,702,860 | 391,905 | 183 |
+| `neoverse-n1` | `v8x-simd` (RDM and DotProd; FHM and FCMA left out) | 400,152 | 33,346 | 16 |
+
+The 15 classes of `y8` against `max` have each from 100,001 to 100,150
+verified instructions, and the four classes of RDM and DotProd against
+`neoverse-n1` from 100,004 to 100,116.
+
+K1 of 3e: the three `max` runs again with `VMLAB_HV_JIT=1` (every
+instruction a compiled block): the same counts, no difference (`fp` 69 s,
+`simd` 187 s, `y8` 65 s).
+
+K2 of 3e: `jitdiff::run_v8x` in `tests/jit.rs` (3,000 rounds, seed
+0x3e0008) passes in `ci::check`. `just tcg-a64-jit-diff 300000 3e0008 v8x`
+on cab39c74: 300,000 rounds, 10,336,931 instructions, 604,583 compiled
+blocks, none refused, no difference, 166 s.
+
+### The speed
+
+`just bench-run interpreter aarch64 1 5 flat-a64` and `just bench-run jit
+aarch64 1 5 flat-a64` (pin 16-19), before on 27b9f9e2 (`next`, a git
+worktree) and after on cab39c74, medians of five repeats in seconds. The
+eight rows are in `hv/bench/history/aarch64.jsonl`.
+
+| Backend | Workload | Before | After | Spread before / after |
+|---|---|---|---|---|
+| interpreter | `scalar_loop_300000000` | 2.3075 | 2.2979 | 0.125 / 0.170 |
+| interpreter | `coremark_algorithms_1000` | 1.9245 | 1.8885 | 0.121 / 0.458 |
+| jit | `scalar_loop_300000000` | 0.02635 | 0.02679 | 0.0029 / 0.0051 |
+| jit | `coremark_algorithms_1000` | 0.08214 | 0.08418 | 0.0050 / 0.0040 |
+
+Each change is inside the spread of the repeats: the rows do not move. The
+one change of this card on a hot path is a field of the builder that the
+translator sets once per block.
+
+### What this card does not do
+
+- No corpus (`--corpus-out`): a corpus replays as `cortex-a53` (card Y2).
+- No executed encodings: the boots of the four templates do not run these
+  sets on `vmlab-v8.0` (T7 is card Y9).
+- The IDC rule of half precision follows QEMU, not a reading of the
+  architecture.
+
+### Sources read for this card
+
+- The design of this card and this crate; FIPS 180-4 and FIPS 202 for the
+  algorithms and their test vectors; SoftFloat 3e and TestFloat 3e; the
+  published definitions of the instructions and the A64 encodings as the
+  author's general knowledge of the architecture; QEMU as a running program
+  only. No QEMU source, no Arm ASL, XML or pseudocode, no Unicorn (X1 to
+  X3).
