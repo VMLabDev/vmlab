@@ -240,7 +240,7 @@ impl Smsc95xx {
         if self.reg(MAC_CR) & MAC_CR_RXEN == 0 {
             return UsbTransfer::Nak;
         }
-        let several = self.reg(HW_CFG) & HW_CFG_MEF != 0;
+        let several = std::env::var_os("VMLAB_DEBUG_ONE").is_none() && self.reg(HW_CFG) & HW_CFG_MEF != 0;
         let offset = ((self.reg(HW_CFG) >> 9) & 3) as usize;
         let coe = self.reg(COE_CR) & RX_COE != 0;
         let mut out = Vec::new();
