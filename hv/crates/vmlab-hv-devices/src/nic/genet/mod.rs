@@ -627,6 +627,15 @@ impl Genet {
         }
         let ctrl = self.reg(RDMA + DMA_CTRL);
         if ctrl & DMA_EN == 0 || ctrl & (1 << (DEFAULT_RING + 1)) == 0 {
+            if self.outcome != "dropped: the receive engine or its ring 16 is off" {
+                log::info!(
+                    "{}: receive DMA_CTRL {ctrl:#x}, DMA_RING_CFG {:#x}; transmit {:#x}, {:#x}",
+                    self.id,
+                    self.reg(RDMA + DMA_REGS),
+                    self.reg(TDMA + DMA_CTRL),
+                    self.reg(TDMA + DMA_REGS)
+                );
+            }
             return self.drop_frame("dropped: the receive engine or its ring 16 is off");
         }
         if input.len() < 14 {
