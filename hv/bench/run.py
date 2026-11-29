@@ -1336,8 +1336,9 @@ def main(argv=None):
         import micro_a64
         commit, dirty = git_commit()
         return micro_a64.run(args, commit, dirty, os.uname().nodename, log)
-    if args.backend == "interpreter-block":
-        # The flat rv64gc images on the run loop of the new core (3b C5).
+    if args.backend == "interpreter-block" or (args.backend == "jit" and args.arch == "riscv64"):
+        # The flat rv64gc images on the run loop of the new core (3b C5),
+        # and on its JIT forms (3b C8).
         if args.suite == "boot":
             raise lib.BenchError("--suite boot requires a TCG VM template")
         if args.qemu_cpu is not None:
@@ -1346,7 +1347,7 @@ def main(argv=None):
         commit, dirty = git_commit()
         return micro_rv64.run(args, commit, dirty, os.uname().nodename, log)
     if args.backend == "jit":
-        raise lib.BenchError("the jit backend runs the flat aarch64 images: --arch aarch64")
+        raise lib.BenchError("the jit backend runs the flat images: --arch aarch64 or riscv64")
     if args.backend in ("interpreter", "interpreter-reference", "interpreter-specialized") or (
             args.backend == "qemu" and args.guest == "flat-rv64gc"):
         if args.suite == "boot":

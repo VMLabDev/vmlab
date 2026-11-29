@@ -3,6 +3,8 @@
 The backend `interpreter-block` runs the images of `bench/rv64` that the 3a
 backends and QEMU's flat rows run (`micro.py`) on `vmlab-hv-tcg-rv64`, the
 interpreter of the block form (3b DESIGN.md E3b, G8f), example `rv64_flat`.
+The backend `jit` runs them on the same loop with its JIT forms (card C8,
+G8), which `VMLAB_HV_JIT` turns on and off.
 Two workloads, under the same keys as the QEMU rows of guest `flat-rv64gc`,
 so that `bench-report` sets them side by side:
 
@@ -26,13 +28,17 @@ import lib
 import micro
 
 BACKEND = "interpreter-block"
+BACKENDS = ("interpreter-block", "jit")
 GUEST = "flat-rv64gc"
 LOOP_ITERATIONS = micro.LOOP_ITERATIONS
 COREMARK_ITERATIONS = 1000
 COREMARK_LIMIT = 1_000_000_000
 WORKLOADS = (f"scalar_loop_{3 * LOOP_ITERATIONS}_warm",
              f"coremark_algorithms_{COREMARK_ITERATIONS}_warm")
-BACKEND_VERSION = "vmlab-hv-tcg-rv64 block-form interpreter (card C2/C3 loop)"
+BACKEND_VERSIONS = {
+    "interpreter-block": "vmlab-hv-tcg-rv64 block-form interpreter (card C2/C3 loop)",
+    "jit": "vmlab-hv-tcg-rv64 JIT forms over the x86-64 emitter (card C8)"}
+BACKEND_VERSION = BACKEND_VERSIONS[BACKEND]
 
 
 def core_binary():
@@ -59,9 +65,9 @@ def check_guest(name, result, expected):
         raise lib.BenchError(f"{name}: count {result['instructions']} != {expected}")
 
 
-def record(name, commit, dirty, host, samples, mips, noise, raw):
+def record(name, commit, dirty, host, samples, mips, noise, raw, backend=BACKEND):
     return {"recorded": datetime.datetime.now().isoformat(timespec="seconds"),
-            "commit": commit, "dirty": dirty, "host": host, "backend": BACKEND,
+            "commit": commit, "dirty": dirty, "host": host, "backend": backend,
             "arch": "riscv64", "guest": GUEST, "vcpus": 1, "workload": name,
             "unit": "s", "direction": "lower", "repeats": len(samples), "samples": samples,
             "median": statistics.median(samples), "spread": max(samples) - min(samples),
@@ -76,18 +82,22 @@ def run(args, commit, dirty, host, log):
         raise lib.BenchError("the flat rv64gc images run on one hart: --vcpus 1")
     if args.repeats < 1:
         raise lib.BenchError("repeats must be positive")
+    backend = getattr(args, "backend", BACKEND)
+    if backend not in BACKENDS:
+        raise lib.BenchError(f"the flat rv64gc images run on {BACKENDS}, not {backend}")
     pin, cores = lib.reserve_cores(1, args.cpus)
-    log(f"flat rv64gc micro-benchmarks: {BACKEND}, pin={pin} chosen={cores['chosen']}")
+    log(f"flat rv64gc micro-benchmarks: {backend}, pin={pin} chosen={cores['chosen']}")
     if args.dry_run:
         return 0
     binary = core_binary()
     environment = dict(os.environ)
+    environment["VMLAB_HV_JIT"] = "1" if backend == "jit" else "0"
     reserved = lib.parse_cpu_list(pin)
     for name, (image, budget, expected) in build_workloads().items():
         noise = {"governor": lib.read_governor(), "loadavg_start": lib.read_loadavg(),
                  "pin": pin, "cores": cores, "memory_max": lib.MEMORY_MAX,
                  "host_cpus": os.cpu_count(), "coremark_revision": micro.COREMARK_REVISION,
-                 "backend_version": BACKEND_VERSION, "warmup_excluded": False,
+                 "backend_version": BACKEND_VERSIONS[backend], "warmup_excluded": False,
                  "repeat_host_load": []}
         samples, mips, raw = [], [], []
         for repeat in range(args.repeats):
@@ -105,8 +115,9 @@ def run(args, commit, dirty, host, log):
         if len({r["instructions"] for r in raw}) != 1:
             raise lib.BenchError(f"nondeterministic instruction count: {name}")
         noise["instruction_count"] = raw[0]["instructions"]
+        noise["jit"] = bool(raw[0].get("jit"))
         noise["loadavg_end"] = lib.read_loadavg()
-        rec = record(name, commit, dirty, host, samples, mips, noise, raw)
+        rec = record(name, commit, dirty, host, samples, mips, noise, raw, backend)
         rec["qemu_baseline"] = lib.latest_baseline(lib.read_history("riscv64"), "riscv64",
                                                    GUEST, 1, name)
         lib.append_history("riscv64", rec)

@@ -15,6 +15,10 @@ class FlatCoreTests(unittest.TestCase):
         self.assertEqual(run.main(["--backend", "interpreter-block", "--arch", "riscv64",
                                    "--vcpus", "1", "--dry-run"]), 0)
 
+    def test_the_jit_backend_takes_the_same_route(self, _):
+        self.assertEqual(run.main(["--backend", "jit", "--arch", "riscv64",
+                                   "--vcpus", "1", "--dry-run"]), 0)
+
     def test_refuses_another_arch_more_harts_and_a_cpu_model(self, _):
         for argv in (["--arch", "aarch64"], ["--arch", "riscv64", "--vcpus", "2"],
                      ["--arch", "riscv64", "--qemu-cpu", "max"],
