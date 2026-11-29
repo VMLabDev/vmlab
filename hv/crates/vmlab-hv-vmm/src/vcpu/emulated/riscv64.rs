@@ -250,7 +250,10 @@ impl Rv64Vcpu {
                 size >> 20
             ),
             Err(error) => {
-                log::error!("vcpu {}: window {number}: {error}: no more windows", self.id);
+                log::error!(
+                    "vcpu {}: window {number}: {error}: no more windows",
+                    self.id
+                );
                 self.windows = None;
             }
         }

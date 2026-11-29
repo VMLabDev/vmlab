@@ -160,7 +160,11 @@ pub fn numeric_items(harts: u8) -> Vec<(u16, Vec<u8>)> {
 }
 
 /// Every file, in directory order.
-pub fn files(harts: u8, ram_size: u64, bootorder: &[String]) -> Result<Vec<(String, Vec<u8>)>, String> {
+pub fn files(
+    harts: u8,
+    ram_size: u64,
+    bootorder: &[String],
+) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut order = Vec::new();
     for path in bootorder {
         if !path.starts_with('/') || !path.is_ascii() || path.contains(['\n', '\r', '\0']) {

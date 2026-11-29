@@ -452,9 +452,8 @@ pub fn prelude(
 /// The registers of each instruction record, by the names of QEMU's plugin
 /// API: x1 to x31, f0 to f31, then the rest of [`COMPARED`].
 pub const X_NAMES: [&str; 31] = [
-    "ra", "sp", "gp", "tp", "t0", "t1", "t2", "fp", "s1", "a0", "a1", "a2", "a3", "a4", "a5",
-    "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5",
-    "t6",
+    "ra", "sp", "gp", "tp", "t0", "t1", "t2", "fp", "s1", "a0", "a1", "a2", "a3", "a4", "a5", "a6",
+    "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6",
 ];
 pub const F_NAMES: [&str; 32] = [
     "ft0", "ft1", "ft2", "ft3", "ft4", "ft5", "ft6", "ft7", "fs0", "fs1", "fa0", "fa1", "fa2",
@@ -538,9 +537,15 @@ pub enum Record {
         value: u64,
     },
     /// A trap: 1 an interrupt, 2 an exception, 4 a host call.
-    Discontinuity { kind: u32, from: u64, to: u64 },
+    Discontinuity {
+        kind: u32,
+        from: u64,
+        to: u64,
+    },
     /// A load that a device answered.
-    DeviceRead { address: u64 },
+    DeviceRead {
+        address: u64,
+    },
 }
 
 /// A reader of the stream.
@@ -666,9 +671,15 @@ pub enum End {
     Interrupt,
     /// An access that RAM does not answer: the address, and the PC of the
     /// instruction.
-    Device { address: u64, pc: u64 },
+    Device {
+        address: u64,
+        pc: u64,
+    },
     /// The first difference: what differs, before the instruction at `pc`.
-    Difference { pc: u64, what: String },
+    Difference {
+        pc: u64,
+        what: String,
+    },
 }
 
 /// What a window did.
@@ -782,7 +793,11 @@ pub fn follow<R: std::io::Read>(
         }
         for i in 1..32 {
             if state.x[i] != x[i - 1] {
-                what.push(format!("x{i} ours {:#x} theirs {:#x}", state.x[i], x[i - 1]));
+                what.push(format!(
+                    "x{i} ours {:#x} theirs {:#x}",
+                    state.x[i],
+                    x[i - 1]
+                ));
             }
         }
         for i in 0..32 {
@@ -824,9 +839,7 @@ pub fn follow<R: std::io::Read>(
         // An access fault outside RAM: a device that the follower lacks.
         let c = &cpu.state.csr;
         let took = |cause: u64, epc: u64, tval: u64, before: (u64, u64)| {
-            (cause, epc) != before
-                && matches!(cause, 1 | 5 | 7)
-                && !(ram.0..ram.1).contains(&tval)
+            (cause, epc) != before && matches!(cause, 1 | 5 | 7) && !(ram.0..ram.1).contains(&tval)
         };
         if took(c.mcause, c.mepc, c.mtval, (cause.0, mepc)) {
             break End::Device {

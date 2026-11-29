@@ -65,7 +65,11 @@ fn the_reset_rom_and_the_place_of_the_tree_are_qemus() {
     for (memory, harts, run) in runs() {
         let size = run["dtb_size"].as_u64().unwrap() as usize;
         let dtb = rom::dtb_address(memory << 20, size);
-        assert_eq!(dtb, hex(run["dtb_address"].as_str().unwrap()), "{memory} MiB");
+        assert_eq!(
+            dtb,
+            hex(run["dtb_address"].as_str().unwrap()),
+            "{memory} MiB"
+        );
         let words: Vec<u32> = run["rom_words"]
             .as_array()
             .unwrap()
@@ -176,7 +180,11 @@ fn the_device_tree_is_qemus_with_the_approved_differences() {
         }));
         assert!(theirs.remove("/pmu").is_some());
         for nodes in [&mut theirs, &mut ours] {
-            let seed = nodes.get_mut("/chosen").unwrap().remove("rng-seed").unwrap();
+            let seed = nodes
+                .get_mut("/chosen")
+                .unwrap()
+                .remove("rng-seed")
+                .unwrap();
             assert_eq!(seed.len(), 32);
         }
         for hart in 0..harts {
@@ -200,7 +208,10 @@ fn the_device_tree_is_qemus_with_the_approved_differences() {
             "{memory} MiB, {harts} harts"
         );
         for (path, properties) in &theirs {
-            assert_eq!(&ours[path], properties, "{path} at {memory} MiB, {harts} harts");
+            assert_eq!(
+                &ours[path], properties,
+                "{path} at {memory} MiB, {harts} harts"
+            );
         }
     }
 }
@@ -337,7 +348,10 @@ impl Program {
         }
         self.print("FAIL\n").test_device(0x5555);
         self.push([jal(ZERO, 0)]);
-        self.words.iter().flat_map(|word| word.to_le_bytes()).collect()
+        self.words
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect()
     }
 }
 
@@ -385,10 +399,14 @@ const OFF: ExitReason = ExitReason::Shutdown(ShutdownReason::GuestShutdown);
 fn handover(program: &mut Program) {
     // The other harts wait: `wfi` with nothing enabled, for ever.
     program.push([bne(A0, ZERO, 4 * 0x3f0)]);
-    program.push([lw(T1, A1, 0)]).expect(T1, 0xedfe_0dd0_u32 as i32);
+    program
+        .push([lw(T1, A1, 0)])
+        .expect(T1, 0xedfe_0dd0_u32 as i32);
     program.push([ld(T1, A2, 0)]).expect(T1, 0x4942_534f);
     program.push([ld(T1, A2, 8)]).expect(T1, 2);
-    program.push([ld(T1, A2, 16)]).expect(T1, map::FLASH_BASE as i32);
+    program
+        .push([ld(T1, A2, 16)])
+        .expect(T1, map::FLASH_BASE as i32);
     program.push([ld(T1, A2, 24)]).expect(T1, 1);
 }
 
@@ -454,8 +472,14 @@ fn a_description_that_is_not_a_riscv64_virt_machine_is_refused_by_name() {
     let cases: Vec<(Box<dyn Fn(&mut MachineDescription)>, &str)> = vec![
         (Box::new(|d| d.vcpus = 9), "vcpus in 1..=8"),
         (Box::new(|d| d.memory_mib = 32), "out of range"),
-        (Box::new(|d| d.accel = vmlab_hv_proto::machine::Accel::Kvm), "accel must be tcg"),
-        (Box::new(|d| d.cpu_model = Some("max".into())), "`cpu_model`"),
+        (
+            Box::new(|d| d.accel = vmlab_hv_proto::machine::Accel::Kvm),
+            "accel must be tcg",
+        ),
+        (
+            Box::new(|d| d.cpu_model = Some("max".into())),
+            "`cpu_model`",
+        ),
         (
             Box::new(|d| {
                 if let Boot::Firmware { sbi, .. } = &mut d.boot {

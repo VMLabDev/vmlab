@@ -212,7 +212,11 @@ pub fn build(tree: &Tree) -> Vec<u8> {
     fdt.begin(&format!("rtc@{:x}", map::RTC_BASE));
     fdt.cells("interrupts", &[map::RTC_SOURCE as u32]);
     fdt.cells("interrupt-parent", &[phandle.plic()]);
-    reg(&mut fdt, map::RTC_BASE, vmlab_hv_devices::riscv::goldfish_rtc::SIZE);
+    reg(
+        &mut fdt,
+        map::RTC_BASE,
+        vmlab_hv_devices::riscv::goldfish_rtc::SIZE,
+    );
     fdt.string("compatible", "google,goldfish-rtc");
     fdt.end();
 
@@ -226,7 +230,11 @@ pub fn build(tree: &Tree) -> Vec<u8> {
 
     fdt.begin(&format!("test@{:x}", map::TEST_BASE));
     fdt.cells("phandle", &[phandle.test()]);
-    reg(&mut fdt, map::TEST_BASE, vmlab_hv_devices::riscv::sifive_test::SIZE);
+    reg(
+        &mut fdt,
+        map::TEST_BASE,
+        vmlab_hv_devices::riscv::sifive_test::SIZE,
+    );
     fdt.strings_list("compatible", &["sifive,test1", "sifive,test0", "syscon"]);
     fdt.end();
 
@@ -244,7 +252,11 @@ pub fn build(tree: &Tree) -> Vec<u8> {
     fdt.begin(&format!("interrupt-controller@{:x}", map::PLIC_BASE));
     fdt.cells("phandle", &[phandle.plic()]);
     fdt.cells("riscv,ndev", &[map::PLIC_SOURCES]);
-    reg(&mut fdt, map::PLIC_BASE, vmlab_hv_devices::riscv::plic::SIZE);
+    reg(
+        &mut fdt,
+        map::PLIC_BASE,
+        vmlab_hv_devices::riscv::plic::SIZE,
+    );
     let contexts: Vec<u32> = (0..harts)
         .flat_map(|hart| {
             [
@@ -274,7 +286,11 @@ pub fn build(tree: &Tree) -> Vec<u8> {
         })
         .collect();
     fdt.cells("interrupts-extended", &lines);
-    reg(&mut fdt, map::CLINT_BASE, vmlab_hv_devices::riscv::clint::SIZE);
+    reg(
+        &mut fdt,
+        map::CLINT_BASE,
+        vmlab_hv_devices::riscv::clint::SIZE,
+    );
     fdt.strings_list("compatible", &["sifive,clint0", "riscv,clint0"]);
     fdt.end();
 

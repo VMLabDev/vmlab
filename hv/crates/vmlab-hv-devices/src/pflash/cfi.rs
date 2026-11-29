@@ -468,12 +468,9 @@ impl Snapshot for CfiFlash {
         let saved: Saved =
             serde_json::from_slice(registers).map_err(|error| invalid(&error.to_string()))?;
         if saved.buffer.len() > BUFFER_WRITES
-            || saved
-                .buffer
-                .iter()
-                .any(|(start, data)| {
-                    data.len() > BANK_WIDTH || start + data.len() > self.bytes.len()
-                })
+            || saved.buffer.iter().any(|(start, data)| {
+                data.len() > BANK_WIDTH || start + data.len() > self.bytes.len()
+            })
         {
             return Err(invalid("the program buffer is outside the bank"));
         }

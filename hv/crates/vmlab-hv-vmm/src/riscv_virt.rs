@@ -50,9 +50,9 @@ use crate::layout::MemLayout;
 use crate::memory::GuestRam;
 use crate::pci::{PciEcam, PciRoot};
 use crate::snapshot::{DeviceNode, DiskNode, SnapshotRegistry};
-use crate::vcpu::{VcpuBackend, VcpuHost};
 use crate::vcpu::emulated::riscv64::Rv64Vcpu;
 use crate::vcpu::guest_bus::GuestBus;
+use crate::vcpu::{VcpuBackend, VcpuHost};
 use crate::virt::{HostBridge, MachineClock, NoMsi, Tee};
 use crate::vm::{ExitReason, Vm, VmShared};
 
@@ -257,7 +257,11 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     let vars = vars
         .as_ref()
         .ok_or_else(|| invalid("riscv_virt requires a writable vars path"))?;
-    for (what, path) in [("firmware code", code), ("firmware vars", vars), ("SBI firmware", sbi)] {
+    for (what, path) in [
+        ("firmware code", code),
+        ("firmware vars", vars),
+        ("SBI firmware", sbi),
+    ] {
         if !path.is_file() {
             return Err(invalid(format!("{what} {} does not exist", path.display())));
         }
@@ -361,7 +365,9 @@ pub fn assemble(
     });
     let dtb_at = rom::dtb_address(ram_size, dtb.len());
     if map::RAM_BASE + sbi.len() as u64 > dtb_at {
-        return Err(invalid("the SBI firmware and the device tree do not fit the RAM"));
+        return Err(invalid(
+            "the SBI firmware and the device tree do not fit the RAM",
+        ));
     }
     let images = Images {
         loads: vec![
@@ -474,7 +480,9 @@ pub fn assemble(
 
     let mut firmware = vmlab_hv_firmware::FwCfg::new(ram.device_mem.clone());
     for (key, data) in fw_cfg::numeric_items(harts as u8) {
-        firmware.add_numeric(key, data).map_err(VmmError::InvalidMachine)?;
+        firmware
+            .add_numeric(key, data)
+            .map_err(VmmError::InvalidMachine)?;
     }
     for (name, data) in
         fw_cfg::files(harts as u8, ram_size, bootorder).map_err(VmmError::InvalidMachine)?
@@ -496,7 +504,11 @@ pub fn assemble(
         }
     })?;
     let flash = Arc::new(Mutex::new(flash));
-    on_bus(map::FLASH_BASE + map::FLASH_BANK, map::FLASH_BANK, flash.clone())?;
+    on_bus(
+        map::FLASH_BASE + map::FLASH_BANK,
+        map::FLASH_BANK,
+        flash.clone(),
+    )?;
     debug_assert!(map::FLASH_BANK as usize <= cfi::BANK_SIZE);
 
     // The PCI host. The firmware, or the kernel, places the BARs.

@@ -800,9 +800,11 @@ impl<M: Memory> Cpu<M> {
         // A block is kept inside the page of its entry. A write that ended
         // the watch while the code was read leaves the block without a
         // stamp: it runs once.
-        let same_page = self.memory.code_stamp(start, len as usize).map(|now| {
-            (now.first_page, now.last_page)
-        }) == stamp.map(|then| (then.first_page, then.last_page));
+        let same_page = self
+            .memory
+            .code_stamp(start, len as usize)
+            .map(|now| (now.first_page, now.last_page))
+            == stamp.map(|then| (then.first_page, then.last_page));
         let held = watch.is_none_or(|word| self.memory.watch_holds(physical, word));
         let mut translated = lower(
             &block,

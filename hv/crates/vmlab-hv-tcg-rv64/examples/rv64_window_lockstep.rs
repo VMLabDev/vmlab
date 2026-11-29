@@ -82,7 +82,8 @@ fn run(args: &Args, number: u32) -> Result<(String, bool), String> {
     let text_path = args.windows.join(format!("window-{number}.txt"));
     let ram_path = args.windows.join(format!("window-{number}.ram"));
     let start = Start::from_text(
-        &std::fs::read_to_string(&text_path).map_err(|e| format!("{}: {e}", text_path.display()))?,
+        &std::fs::read_to_string(&text_path)
+            .map_err(|e| format!("{}: {e}", text_path.display()))?,
     )?;
     let ram_size = args.ram_mib << 20;
     let ram = std::fs::read(&ram_path).map_err(|e| format!("{}: {e}", ram_path.display()))?;

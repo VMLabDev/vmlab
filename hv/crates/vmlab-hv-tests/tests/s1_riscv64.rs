@@ -88,7 +88,9 @@ impl Run {
         let mut disks = Vec::new();
         if let Some(disk) = disk {
             let overlay = dir.path().join("disk.qcow2");
-            let size = vmlab_disk::ops::info(disk).expect("the template").virtual_size;
+            let size = vmlab_disk::ops::info(disk)
+                .expect("the template")
+                .virtual_size;
             vmlab_disk::ops::create_qcow2(&overlay, size, Some(disk), Some("qcow2"))
                 .expect("an overlay on the template");
             disks.push(serde_json::json!({
@@ -206,7 +208,10 @@ fn opensbi_and_edk2_reach_the_front_page_on_the_riscv64_virt_machine() {
     let next = run.wait(banner, "Domain0 Next Address        : 0x0000000020000000");
     run.wait(next, "Boot HART Base ISA          : rv64imafdc");
     let edk2 = run.wait(next, "RISC-V EDK2 firmware version");
-    let prompt = run.wait(edk2, "BdsDxe: Press any key to enter the Boot Manager Menu.");
+    let prompt = run.wait(
+        edk2,
+        "BdsDxe: Press any key to enter the Boot Manager Menu.",
+    );
     // A key on the 16550: the boot manager opens EDK2's front page.
     let mut console = std::os::unix::net::UnixStream::connect(&run.console).unwrap();
     std::io::Write::write_all(&mut console, b" ").unwrap();
