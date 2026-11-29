@@ -549,13 +549,14 @@ pub static V8_0: CpuModel = CpuModel {
 /// sets of Armv8.1 to v8.5 that the cards of that design turn on one by
 /// one. A card that adds a set adds its `Features` here and sets its ID
 /// field in `resets`, and no ID field is set before the lockstep of its set
-/// passes. At its first state (card Y2) it has none: it is `vmlab-v8.0`
-/// under another name. No machine of vmlab asks for it yet (Q1).
+/// passes. At its first state (card Y2) it had none. Card Y4 adds the
+/// LSE atomics: ID_AA64ISAR0_EL1.Atomic is 2 (bits 23 to 20) above the
+/// value of the table. No machine of vmlab asks for it yet (Q1).
 pub static V8_5: CpuModel = CpuModel {
     name: "vmlab-v8.5",
-    resets: &[],
+    resets: &[("ID_AA64ISAR0_EL1", 0x0021_1120)],
     ccsidr: CCSIDR,
-    features: Features::SET_3D,
+    features: Features::SET_3D.union(Features::SET_LSE),
 };
 
 /// The CPU models that a machine description can name (B3).
@@ -1230,8 +1231,8 @@ const CCSIDR_NEOVERSE_N1: [u64; 16] = {
 /// 0x30c50838, with nTLSMD and LSMAOE, which the model does not have: it
 /// is compared under the mask of the model (T4) and keeps our reset. The
 /// lockstep against that leader runs our core as this CPU, so that an
-/// `MRS` of an ID register agrees. Its `features` grow with the sets of `V8_5` that this leader
-/// has (M2d): none yet.
+/// `MRS` of an ID register agrees. Its `features` grow with the sets of
+/// `V8_5` that this leader has (M2d): LSE since card Y4.
 pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
     name: "qemu-neoverse-n1",
     resets: &[
@@ -1267,7 +1268,7 @@ pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
         ("CTR_EL0", 0x8444_c004),
     ],
     ccsidr: CCSIDR_NEOVERSE_N1,
-    features: Features::SET_3D,
+    features: Features::SET_3D.union(Features::SET_LSE),
 };
 
 /// The CPU of the walk test against QEMU's `-cpu max` (card C8): QEMU's

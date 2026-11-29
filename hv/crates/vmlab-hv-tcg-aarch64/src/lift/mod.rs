@@ -2,6 +2,7 @@
 //! (DESIGN.md G3a). A lifter takes the raw fields of a decoded instruction
 //! and appends its semantics to the block of a `Builder`.
 
+pub mod atomic;
 pub mod branch;
 pub mod builder;
 pub mod crypto;
@@ -43,13 +44,18 @@ pub enum Lifted {
     Unsupported,
 }
 
+/// The sets that have lifters: the 3d sets and those of the cards of
+/// phase-aarch64-v8x that have landed. A record of a set that a model lacks
+/// does not decode for it (Y1), so this is no feature test of a model.
+const LIFTED: Features = Features::SET_3D.union(Features::SET_LSE);
+
 /// Lift one decoded instruction at the PC that `builder.begin` set.
 pub fn lift(builder: &mut Builder, decoded: &Decoded) -> Lifted {
     let record = decoded.record;
     // A record of a set after Armv8.0 decodes only for a model that has
     // the set, and has no lifter until the card of its group
     // (phase-aarch64-v8x, Y1): it takes the Undefined Instruction exception.
-    if !Features::SET_3D.contains(record.info().features) {
+    if !LIFTED.contains(record.info().features) {
         return system::undefined(builder);
     }
     // An FP or AdvSIMD instruction while CPACR_EL1.FPEN disables them.
@@ -139,6 +145,10 @@ pub fn lift(builder: &mut Builder, decoded: &Decoded) -> Lifted {
         Fields::StoreExclusivePair(f) => {
             loadstore::store_exclusive_pair(builder, record, f.rn, f.rt, f.rt2, f.ws)
         }
+        Fields::BaseCAS(f) => atomic::cas(builder, record, f),
+        Fields::BaseCASP(f) => atomic::casp(builder, record, f),
+        Fields::BaseLDOPregister(f) => atomic::ldop(builder, record, f),
+        Fields::BaseSWP(f) => atomic::swp(builder, record, f),
         Fields::LoadAcquire(f) => loadstore::ordered(builder, record, f.rn, f.rt),
         Fields::StoreRelease(f) => loadstore::ordered(builder, record, f.rn, f.rt),
         Fields::BaseSIMDLdSt(f) => loadstore::simd_multiple(builder, record, f.rn, f.vt, None),

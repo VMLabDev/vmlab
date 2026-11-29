@@ -337,7 +337,12 @@ mod tests {
         for lead in Lead::ALL {
             assert_eq!(Lead::named(lead.name()), Some(lead));
             assert!(lead.probe().len() > 150, "{}", lead.name());
-            assert_eq!(lead.model().features, Features::SET_3D);
+            assert!(lead.model().features.contains(Features::SET_3D));
+        }
+        // The sets of `vmlab-v8.5` that the leaders run (card Y4: LSE).
+        assert_eq!(Lead::CortexA53.model().features, Features::SET_3D);
+        for lead in [Lead::NeoverseN1, Lead::Max] {
+            assert!(lead.model().features.contains(Features::SET_LSE));
         }
         assert_eq!(Lead::named("cortex-a72"), None);
         assert_eq!(Lead::Max.model().name, "vmlab-v8.5");
@@ -452,12 +457,17 @@ mod tests {
 
     #[test]
     fn t3_names_a_word_of_a_feature_outside_the_model() {
-        // CAS (LSE) is in the decoder and not in the model.
+        // SDOT (DotProd) is in the decoder and not in the model.
+        let sdot = 0x0e82_9420;
+        assert!(decode_for(sdot, Features::SET_3D).is_none());
+        assert!(Lead::Max.outside(sdot).unwrap().contains("DotProd"));
+        assert!(Lead::NeoverseN1.outside(sdot).unwrap().contains("DotProd"));
+        assert_eq!(Lead::CortexA53.outside(sdot), None);
+        // CAS (LSE) is in the model since card Y4.
         let cas = 0x88a0_7c41;
         assert!(decode_for(cas, Features::SET_3D).is_none());
-        assert!(Lead::Max.outside(cas).unwrap().contains("LSE"));
-        assert!(Lead::NeoverseN1.outside(cas).unwrap().contains("LSE"));
-        assert_eq!(Lead::CortexA53.outside(cas), None);
+        assert_eq!(Lead::Max.outside(cas), None);
+        assert_eq!(Lead::NeoverseN1.outside(cas), None);
         // ABS (CSSC) is in no set: only against `max`.
         let abs = 0x5ac0_2000;
         assert!(Lead::Max.outside(abs).unwrap().contains("CSSC"));
