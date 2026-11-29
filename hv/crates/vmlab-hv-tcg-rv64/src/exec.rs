@@ -750,6 +750,14 @@ impl<M: Memory> Cpu<M> {
     /// crosses a page is alone in its block (R6).
     fn translate(&mut self, entry: u64, physical: u64, limit: u32) -> Result<Translated, Trap> {
         self.translations += 1;
+        // The protocol of the code watch (`Memory::watch_code`): the page
+        // says that it holds code before the stamp is taken, and the stamp
+        // before the code is read. Without the watch a memory that lets a
+        // CPU write a page without code straight (`GuestBus`) moves no
+        // stamp for a store into code that this hart translated, and the
+        // block stays valid over the new bytes.
+        let watch = self.memory.watch_code(physical);
+        let stamp = self.memory.code_stamp(physical, 1);
         let mut builder = Builder::new(entry);
         let page = entry / PAGE;
         let mut end = entry;
@@ -789,11 +797,18 @@ impl<M: Memory> Cpu<M> {
         dce::prune_scalars(&mut block);
         let len = end.wrapping_sub(entry).max(2);
         let start = physical;
+        // A block is kept inside the page of its entry. A write that ended
+        // the watch while the code was read leaves the block without a
+        // stamp: it runs once.
+        let same_page = self.memory.code_stamp(start, len as usize).map(|now| {
+            (now.first_page, now.last_page)
+        }) == stamp.map(|then| (then.first_page, then.last_page));
+        let held = watch.is_none_or(|word| self.memory.watch_holds(physical, word));
         let mut translated = lower(
             &block,
             start,
             len,
-            self.memory.code_stamp(start, len as usize),
+            stamp.filter(|_| held && same_page),
             keep,
         );
         translated.first = first.unwrap_or(0);
