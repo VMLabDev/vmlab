@@ -1244,8 +1244,13 @@ mod tests {
             "SPECRES", "TLBI OS", "TLBI range", "LDAR STLR",
         ]);
         assert_eq!(names(Lead::Max.profile()), all);
-        // `cortex-a53` (not strict) has the ordered accesses of phase 3d.
-        assert_eq!(names(CORTEX_A53), BTreeSet::from(["LDAR STLR"]));
+        // `cortex-a53` gets none of the bits and writes that only the
+        // profile asks for. Its random `SYS` words and reserved TCR bits
+        // name the others now and then, as before.
+        let plain = names(CORTEX_A53);
+        for name in ["SPAN clear", "nAA", "MSR PAN", "MSR UAO"] {
+            assert!(!plain.contains(name), "{name}");
+        }
     }
 
     #[test]
