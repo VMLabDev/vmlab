@@ -5,6 +5,8 @@
 use std::path::Path;
 
 use vm_memory::Bytes;
+
+use crate::vcpu::VcpuBackend;
 use vmlab_hv_firmware::apple::adt;
 use vmlab_hv_proto::machine::MachineDescription;
 
