@@ -22,11 +22,14 @@ under `hv/docs` and not under `docs/plans`.
 
 **What was read.** The card #1307 with the decisions D1 to D8, and the tree
 at `883f63fc`. Thread 4 (posts 185, 188, 190) was not readable from the
-worker's sandbox (`threads get 4`: no thread). Where the card text and the
-thread differ, the thread wins and this document needs a correction (Q8).
+worker's sandbox (`threads get 4`: no thread). The operator's answers to Q1
+to Q8 (thread 4, posts 198 and 199) come from the lead's hand-off document of
+the card, of 2026-11-29. They are recorded in section 11 and worked into the
+sections that they settle.
 
 No number in this document is measured. The measurements are the job of the
-P0 spike (AC1 and AC2). A claim about Windows or about the IVSHMEM driver that
+P0 spike (AC1 and AC2). The bar that the numbers must reach is the operator's
+(Q5). A claim about Windows or about the IVSHMEM driver that
 the tree does not prove is marked *unproven*, with the card that proves it.
 
 ## The decisions of the operator (thread 4, as the card gives them)
@@ -41,8 +44,8 @@ the tree does not prove is marked *unproven*, with the card that proves it.
 - **D4.** The display protocol and the viewer may open several host windows
   per machine. This changes `../hv-viewer/SPEC.md`.
 - **D5.** A Windows guest joins the e2e suite.
-- **D6.** Transport T3, shared memory. Finding F5 of the thread: vmlab-hv
-  already has the ivshmem-compatible device
+- **D6.** Transport T3, shared memory. The thread found (its own finding 5,
+  which is not F5 of this document) that vmlab-hv already has the ivshmem-compatible device
   `hv/crates/vmlab-hv-devices/src/vdisplay.rs` (commit `3f63f5ee`), with
   `guest/vdisplay-windows`.
 - **D7.** macOS guests come later on the same path (ScreenCaptureKit). They
@@ -146,8 +149,11 @@ IddCx driver on this path, so the guest needs no Test Mode.
 - **G5.** Every request comes from the host on a channel that the host
   opened. The guest answers and reports on that channel. ADR-0013 needs no
   amendment.
-- **G6.** The console path adds no vmlab kernel driver and no IddCx driver.
-  If a phase finds that it needs one, the phase stops and asks (Q7).
+- **G6.** The console path as designed adds no vmlab kernel driver and no
+  IddCx driver. If a phase finds that it needs one, the phase stops and
+  brings the options back to the operator. A vmlab-signed driver with an
+  attestation signature is one of those options: it is not ruled out for
+  good (Q7, answered).
 - **G7.** The machine's own console keeps working. `vmlab console` shows the
   whole desktop, with the app windows on it, while app windows are open.
 
@@ -167,9 +173,10 @@ helper), or both. The reasons:
 - The window device has no relation to a GPU, so it has no reason to follow
   the passthrough rule (F3).
 
-The card calls this "the v2 window region of the shared-memory device". This
-design reads it as version 2 of the layout on a device of its own. If the
-thread meant one BAR for both writers, F5 is the reason against it (Q8).
+The card calls this "the v2 window region of the shared-memory device". It is
+version 2 of the layout on a device of its own. The operator decided two
+devices, so that the monitor path and the window path stay independent (Q8,
+answered).
 
 In the machine description it is a new optional member beside
 `virtual_display`, with a PCI address, a size and a slot count. vmlab allows
@@ -196,6 +203,8 @@ are little-endian.
 | `0x50` | u64 | host | offset of the buffer heap, page aligned |
 | `0x58` | u64 | host | size of the buffer heap |
 | `0x60` | u32 | host | host epoch (L6) |
+| `0x64` | u32 | host | focus sequence. Reserved, 0, until the fallback of B6 is built. |
+| `0x68` | u64 | host | window id to focus. Reserved, 0, until then. |
 | `0x300` | u32 | guest | helper active, 1 while it runs |
 | `0x308` | u64 | guest | heartbeat, as `0x108` of version 1 |
 | `0x310` | u32 | guest | table sequence: plus one on every slot claim or free |
@@ -374,10 +383,11 @@ The viewer:
   default login's password as the LSA secret `DefaultPassword` and sets the
   Winlogon values, never a plain registry value. Windows reads them at boot
   and after a logoff, so a machine that is already at the logon screen needs
-  one guest restart. Where and when vmlab sets it is Q2. `app run` on a
-  machine with no console logon refuses with a message that names the
-  setting. `app run --user` for a user other than the one at the console
-  refuses and names that user.
+  one guest restart. Autologon is a setting on the default `login {}`,
+  applied by the agent at `up` (Q2, answered). `app run` on a machine with no
+  console logon refuses with a message that names the setting. `app run
+  --user` for a user other than the one at the console refuses and names
+  that user (Q3, answered).
 - **H8. The driver.** The IVSHMEM package of `guest/vdisplay-windows` is
   installed alone, through the SYSTEM agent, with the Red Hat signer check of
   `install.ps1` and without its `testsigning` check. The IddCx parts are not
@@ -389,7 +399,9 @@ The viewer:
 - **B1. A new mode.** `machine.app_open` takes `mode = "console"`, and
   `AppMode` gains `Console`. The agent advertises the feature `app_console`.
   `--via console` selects it; `select_mode` picks it for a Windows guest on
-  vmlab-hv when the device is present (the default comes in P3).
+  vmlab-hv when the device is present. The device is a machine setting that
+  is off until P3, and on by default for Windows profiles from P3 (Q1,
+  answered).
 - **B2. Session shape.** The lab daemon gives the CLI the control socket. A
   console session has no connection socket use: no transport connection
   exists. The CLI starts `vmlab-hv-viewer` in app mode with the control
@@ -414,8 +426,13 @@ The viewer:
   host window the viewer sends `raise`; when a host window gets the host's
   focus the viewer sends `focus`; and the viewer holds button and key events
   for that window until `focused` arrives or 100 ms pass. The round trip goes
-  viewer → labd → agent → helper and back. P1 measures it. If it is over
-  30 ms at the median, Q4 asks for a focus field in the region in its place.
+  viewer → labd → agent → helper and back. P1 measures it (AC7). If the
+  median is over 30 ms, focus moves to a host-written field of the region,
+  which the helper reads on its tick: the operator allowed this fallback
+  (Q4, answered). The fields are reserved in the header for it (L2: a
+  sequence at `0x64` and a window id at `0x68`). The region is not an agent channel,
+  so ADR-0013 still stands. Without that measurement, focus stays on the
+  broker.
   Windows limits which process may take the foreground; the way that works
   from the helper is *unproven* (U3, AC5).
 - **B7. Interrupt.** Interrupting `app run` closes the session and the agent
@@ -452,8 +469,12 @@ control socket of `vmlab-hv` (S1 of the hv specification).
   win3d guest. For each: the cost of the GPU texture to BAR copy alone, the
   cost of the row compare of H3, the cost of the host copy of W6, and the
   retry count of L4.
-- **Gate.** The operator reads the report before P1 starts (Q5 gives the
-  proposed bar).
+- **Gate.** The bar is the operator's (Q5, answered). A 1920x1080 window
+  with moving content on a 2D guest: at least 30 frames per second, at most
+  50 ms from the guest's present to the display client, and at most one
+  guest core for the helper. On a win3d guest: at least 60 frames per second.
+  P1 starts when `P0-REPORT.md` shows these numbers. A number under the bar
+  goes back to the operator with the report, and P1 waits.
 
 ### P1. Windows MVP
 
@@ -497,9 +518,10 @@ the guest family that has no usable one.
 ## 8. Risks
 
 - **R1.** The IVSHMEM binary of 2018 does not load with Secure Boot on. Then
-  G6 fails at its first step. AC1 finds it in the first day. The ways out are
-  a newer signed build of the same driver, or another transport, and both go
-  back to the operator (Q7).
+  G6 fails at its first step. AC1 finds it in the first day, and the work
+  stops at AC1. The options that AC1 brings back to the operator are a newer
+  signed build of the same driver, a vmlab-signed driver with an attestation
+  signature, and another transport (Q7, answered).
 - **R2.** Capture on a 2D guest through WARP is too slow or does not work.
   AC2 measures it. The way out is a GDI capture (`PrintWindow`) for 2D guests
   only.
@@ -522,14 +544,17 @@ the guest family that has no usable one.
 - **U2.** Two or three buffers per slot (L4). AC2.
 - **U3.** How the helper raises and focuses a window of another process
   (B6). AC5.
-- **U4.** The setting names: the machine setting for the device, the
-  autologon setting, `--via console`, and the verb that installs the driver
-  on an existing machine. The proposals are Q1 and Q2. AC6 and AC7.
+- **U4.** The names only. What the settings are is decided: a machine
+  setting for the device, off until P3 (Q1), and an autologon setting on the
+  default `login {}` (Q2). Open are the words for the two settings, for
+  `--via console`, and for the verb that installs the driver on an existing
+  machine. AC4, AC6 and AC7.
 - **U5.** `windows` crate or hand-written COM in the agent, and the size of
   the binary (H1). AC2.
-- **U6.** The oldest Windows build of the console path. Per-window capture
-  without the cursor needs Windows 10 2004; no capture border needs
-  Windows 11. Q6.
+- **U6.** Settled for P1: Windows 11 and Windows Server 2022 (Q6, answered).
+  The helper refuses an older build with its version. Windows 10 2004 and
+  later could capture, with a yellow border around every window, and it
+  stays out until someone asks for it.
 - **U7.** Whether the guest desktop grows when a host window is resized past
   it (P2). AC9.
 - **U8.** How a popup is placed on a Wayland host, where a client cannot
@@ -550,57 +575,49 @@ can run at the same time.
 
 | Card | Title | What to do | Proof | After | With |
 |---|---|---|---|---|---|
-| AC1 | apps console P0: the version-2 window region and one surface per slot | L1 to L6 with one slot, W1 to W3 in the display server, a tracked `CONTRACT.md` for version 2 (F11). The guest facts of proof 2. | P0 proofs 1 and 2. | none | AC2 |
-| AC2 | apps console P0: the capture spike and its numbers | The capture program of P0 and the tools under `measure/`. U2, U5. | P0 proof 3, as `P0-REPORT.md`. | AC1 for the device; the program can start at once | AC1 |
+| AC1 | apps console P0: the version-2 window region and one surface per slot | L1 to L6 with one slot, W1 to W3 in the display server, a tracked `CONTRACT.md` for version 2 (F11). The guest facts of proof 2. If IVSHMEM does not load with Secure Boot on, the card stops and reports the options of R1 (Q7). | P0 proofs 1 and 2. | none | AC2 |
+| AC2 | apps console P0: the capture spike and its numbers | The capture program of P0 and the tools under `measure/`. U2, U5. | P0 proof 3, as `P0-REPORT.md`, against the bar of Q5. | AC1 for the device; the program can start at once | AC1 |
 | AC3 | viewer: several surfaces and app mode | W7 to W11 in the core and the shell, `WindowPointer` and the cursor shape in the display server (W4, W5), the edit of `../hv-viewer/SPEC.md`. | The viewer core tests of P1. | AC1, the gate of P0 | AC4 to AC7 |
-| AC4 | vmlab: the window device on a Windows machine | The member of the machine description, the setting (Q1), validation without the passthrough rule, `describe.rs`, the manual page. U1, U11. | Validation and describe tests. A seam test that a machine with a monitor device and a window device serves both. | AC1 | AC3, AC5 to AC7 |
+| AC4 | vmlab: the window device on a Windows machine | The member of the machine description, the machine setting that is off by default (Q1), validation without the passthrough rule, `describe.rs`, the manual page. U1, U11. | Validation and describe tests. A seam test that a machine with a monitor device and a window device serves both. | AC1 | AC3, AC5 to AC7 |
 | AC5 | agent: the capture helper in the console session | H1 to H6 with many slots, the pipes to the agent, raise and focus (U3). | `guest-windows-check`. Unit tests of the slot writer and the heap on the host. A run on the Windows guest recorded on the card. | AC2 | AC3, AC4, AC6, AC7 |
-| AC6 | agent and vmlab: autologon of the default login, and the IVSHMEM driver alone | H7 and H8, by the answers to Q1 and Q2. | A Windows guest reaches a console session of the login after `up` with Secure Boot on. The driver install is idempotent. | AC1 for H8; H7 can start at once | AC3 to AC5, AC7 |
-| AC7 | apps: the mode `console` in the vocabulary, the broker and the CLI | B1 to B7, `docs/protocol.md`, the manual page of `app run`. | Broker tests, agent conformance, the refusals by name. | AC5 for the agent half | AC3, AC4, AC6 |
+| AC6 | agent and vmlab: autologon of the default login, and the IVSHMEM driver alone | H7 as a setting on the default `login {}` that the agent applies at `up` (Q2), with the refusal of `--user` for another account (Q3). H8, with the refusal of a Windows older than 11 or Server 2022 (Q6). | A Windows guest reaches a console session of the login after `up` with Secure Boot on. The driver install is idempotent. | AC1 for H8; H7 can start at once | AC3 to AC5, AC7 |
+| AC7 | apps: the mode `console` in the vocabulary, the broker and the CLI | B1 to B7, `docs/protocol.md`, the manual page of `app run`. The median of the focus round trip, measured and written on the card: over 30 ms, the card moves focus to the region field of B6 (Q4). | Broker tests, agent conformance, the refusals by name. | AC5 for the agent half | AC3, AC4, AC6 |
 | AC8 | e2e: a Windows guest and the feature `app.console` | D5: the template, the lab, the scenario of P1, and `app.rdp` on the same guest while RDP exists. The manual checklist of P1. | The e2e feature green on helios. The checklist filled in. | AC3 to AC7 | none |
 | AC9 | apps console P2: host resize and popups | `resize`, W9, popups with a parent. U7, U8. | Core tests, an e2e step, checklist lines. | AC8 | AC10 |
 | AC10 | apps console P2: DPI, file drop and several monitors | U9, U10. | Core tests, checklist lines. | AC8 | AC9 |
-| AC11 | apps: the console path by default, RDP as the fallback | `select_mode`, the message when it falls back, the manual. | Selection tests. `app.console` green with no `--via`. | AC9, AC10 | none |
+| AC11 | apps: the console path by default, RDP as the fallback | `select_mode`, the device on by default for Windows profiles on vmlab-hv (Q1), the message when it falls back, the manual. | Selection tests. `app.console` green with no `--via`. | AC9, AC10 | none |
 | AC12 | apps: remove RDP and FreeRDP, amend ADR-0016 and PRD §20 | P3's removal, one release after AC11. | `just ci::check`, the e2e suite without `app.rdp`, no `rdp` in the vocabulary. | AC11 and one release | none |
 
 AC1 and the capture program of AC2 start at once. After the gate of P0, AC3
 to AC7 run at the same time, on up to five agents. The lead files the cards.
 This document creates none.
 
-## 11. Questions for the operator
+## 11. Questions for the operator, as answered on 2026-11-29
 
-- **Q1. Is the window device opt-in or always present?** A machine cannot
-  get a PCI device without a declaration, and §20.4 says today that the lab
-  file needs nothing. Options: (a) a machine setting, off by default, in P0
-  to P2, and on for every Windows profile on vmlab-hv from P3; (b) on for
-  every Windows profile from P1. Recommended: (a). A Windows guest without
-  the driver shows the device as unknown hardware, and (a) keeps that away
-  from users until the path is the default.
-- **Q2. Where is autologon set?** Options: (a) a setting on the default
-  `login {}`, applied by the agent at `up`, with one guest restart when the
-  console has no session; (b) set in the Windows templates at build, for
-  their first login; (c) both. Recommended: (a). It follows the lab file,
-  and a template login is not always the default login.
-- **Q3. Is `app run --user` for another account refused on the console
-  path?** D3 gives the console session to the default login. Recommended:
-  refuse by name. Running a program as a second account inside the first
-  account's desktop is possible with a logon token, but its windows then mix
-  two users' rights on one desktop.
-- **Q4. Focus through the broker, measured in P1.** D8 puts focus on the app
-  channel. B6 holds clicks for up to 100 ms for it. If P1 measures a median
-  over 30 ms, may focus move to a host-written field of the region, which
-  the helper reads on its tick? ADR-0013 does not cover the region.
-  Recommended: yes, as the fallback only.
-- **Q5. The bar of the P0 gate.** Proposed: a 1920x1080 window with moving
-  content reaches 30 frames per second with at most 50 ms from the guest's
-  present to the display client, and the helper uses at most one guest core,
-  on a 2D guest; 60 frames per second on a win3d guest. Is that the bar?
-- **Q6. The oldest Windows.** Recommended: Windows 11 and Server 2022 for
-  P1, because they capture with no border. Windows 10 2004 and later would
-  show a yellow capture border around every app window.
-- **Q7. If the IVSHMEM driver does not load with Secure Boot on (R1).** The
-  design stops at AC1 and comes back with the options. Is a vmlab-signed
-  driver out for good (G6), or only until an attestation signature exists?
-- **Q8. One device or two.** L1 puts the window region on a device of its
-  own, because one IVSHMEM device has one mapping. If thread 4 decided one
-  BAR for the monitor and the windows, this needs the operator's word.
+The operator answered all eight (thread 4, posts 198 and 199, through the
+lead's hand-off of the card). No question is open. Each answer names the
+places of this document that it settles.
+
+- **Q1. Is the window device opt-in or always present?** Answer: (a). A
+  machine setting, off until P3, then on by default for Windows profiles.
+  Settles L1, B1 and U4. Shapes AC4 and AC11.
+- **Q2. Where is autologon set?** Answer: (a). A setting on the default
+  `login {}`, applied by the agent at `up`. Settles H7 and U4. Shapes AC6.
+- **Q3. `app run --user` for another account on the console path.** Answer:
+  refused by name. Settles H7. Shapes AC6 and AC7.
+- **Q4. Focus through the broker.** Answer: focus may fall back to a field in
+  the shared region if the broker median is over 30 ms. Settles B6. Shapes
+  AC7, which measures the median.
+- **Q5. The bar of the P0 gate.** Answer: a 1080p window at 30 frames per
+  second, with at most 50 ms latency and at most one guest core, on a 2D
+  guest, and 60 frames per second on win3d. Settles the gate of P0. Shapes
+  AC2.
+- **Q6. The oldest Windows.** Answer: Windows 11 and Windows Server 2022 for
+  P1. Settles U6. Shapes AC5, AC6 and AC8.
+- **Q7. If the IVSHMEM driver does not load with Secure Boot on.** Answer: a
+  vmlab-signed driver is not ruled out for good. The work stops at AC1, and
+  a vmlab-signed driver with an attestation signature is one of the options
+  brought back to the operator. Settles G6 and R1. Shapes AC1.
+- **Q8. One device or two.** Answer: two. A separate window device of the
+  same model (L1), so that the monitor and the window path stay independent.
+  Settles L1.
