@@ -1333,7 +1333,13 @@ const USB_NET_MAC: &str = "b8:27:eb:76:6d:01";
     ignore = "requires Raspberry Pi OS Lite (just raspi3b-usb-s1)"
 )]
 fn the_dwc2_carries_the_lan9514_and_the_keyboard() {
-    dwc2_s1("lan9514", &["smsc95xx 1-1.1:1.0 eth0: register 'smsc95xx'", "hub 1-1:1.0: 5 ports detected"]);
+    dwc2_s1(
+        "lan9514",
+        &[
+            "smsc95xx 1-1.1:1.0 eth0: register 'smsc95xx'",
+            "hub 1-1:1.0: 5 ports detected",
+        ],
+    );
 }
 
 /// S1 of card RC12 with the 3B+'s LAN7800 behind its two hubs: see
@@ -1344,7 +1350,10 @@ fn the_dwc2_carries_the_lan9514_and_the_keyboard() {
     ignore = "requires Raspberry Pi OS Lite (just raspi3b-usb-s1)"
 )]
 fn the_dwc2_carries_the_lan7800_behind_two_hubs() {
-    dwc2_s1("lan7800", &["hub 1-1.1:1.0: 4 ports detected", "lan78xx 1-1.1.1:1.0"]);
+    dwc2_s1(
+        "lan7800",
+        &["hub 1-1.1:1.0: 4 ports detected", "lan78xx 1-1.1.1:1.0"],
+    );
 }
 
 /// S1 of card RC12: the kernel of Raspberry Pi OS Lite boots on the Pi 3B
@@ -1512,7 +1521,9 @@ fn dwc2_s1(nic: &str, on_the_way: &[&str]) {
         &mut shell,
         &mut child,
         "LEASE-3",
-        Some("\ripconfig -t 30 -c dhcp -d eth0 | grep -q 'address: 10.42.0.50' && echo LEASE-$((1+2))\r"),
+        Some(
+            "\ripconfig -t 30 -c dhcp -d eth0 | grep -q 'address: 10.42.0.50' && echo LEASE-$((1+2))\r",
+        ),
     );
     let leased = started.elapsed();
     let mac: Vec<u8> = USB_NET_MAC
@@ -1619,7 +1630,11 @@ fn dwc2_s1(nic: &str, on_the_way: &[&str]) {
     wait_for(&mut shell, &mut child, "KLOG-6END", None);
     let log = serial_text(&serial_log);
     for line in DWC2_ON_THE_WAY.iter().chain(on_the_way) {
-        assert!(log.contains(line), "the log lacks {line:?}\n{}", diagnostics());
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            diagnostics()
+        );
     }
     let errors: Vec<&str> = log
         .lines()

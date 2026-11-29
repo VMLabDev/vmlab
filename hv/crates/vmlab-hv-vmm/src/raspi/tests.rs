@@ -1045,7 +1045,11 @@ fn the_nic_of_a_pi_3b_is_a_usb_function() {
     // The Pi 4B's NIC is its GENET.
     let mut desc = description(dir.path(), 1, 1024, &words);
     desc.nics = vec![nic.clone()];
-    assert!(refused(&desc).contains("is its GENET"), "{}", refused(&desc));
+    assert!(
+        refused(&desc).contains("is its GENET"),
+        "{}",
+        refused(&desc)
+    );
 }
 
 /// An initial RAM disk of a direct boot loads at `map::INITRD`, and the

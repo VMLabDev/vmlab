@@ -452,7 +452,10 @@ mod tests {
         ack(hub.control(setup(0x23, 1, C_PORT_RESET, 2, 0), &[]));
         assert_eq!(hub.transfer(0x81, &[], 1), UsbTransfer::Nak);
         // Port 7 does not exist.
-        assert_eq!(hub.control(setup(0xa3, 0, 0, 7, 4), &[]), UsbTransfer::Stall);
+        assert_eq!(
+            hub.control(setup(0xa3, 0, 0, 7, 4), &[]),
+            UsbTransfer::Stall
+        );
     }
 
     #[test]

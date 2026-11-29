@@ -102,8 +102,8 @@ impl Attached {
         } else {
             Reply::Pending
         };
-        let address = (setup.request_type == 0 && setup.request == 5)
-            .then_some((setup.value & 0x7f) as u8);
+        let address =
+            (setup.request_type == 0 && setup.request == 5).then_some((setup.value & 0x7f) as u8);
         self.control = Control::Stages {
             setup,
             out: Vec::new(),

@@ -42,7 +42,20 @@ fn udp_frame(destination: [u8; 6], payload: &[u8]) -> Vec<u8> {
     let mut frame = destination.to_vec();
     frame.extend([2, 0, 0, 0, 0, 1, 0x08, 0x00]);
     let total = (20 + 8 + payload.len()) as u16;
-    frame.extend([0x45, 0, (total >> 8) as u8, total as u8, 0, 1, 0, 0, 64, 17, 0, 0]);
+    frame.extend([
+        0x45,
+        0,
+        (total >> 8) as u8,
+        total as u8,
+        0,
+        1,
+        0,
+        0,
+        64,
+        17,
+        0,
+        0,
+    ]);
     frame.extend([10, 42, 0, 1, 10, 42, 0, 50]);
     let udp = (8 + payload.len()) as u16;
     frame.extend([0x30, 0x39, 0x00, 0x35, (udp >> 8) as u8, udp as u8, 0, 0]);
@@ -53,7 +66,10 @@ fn udp_frame(destination: [u8; 6], payload: &[u8]) -> Vec<u8> {
 fn l4_checksum_ok(frame: &[u8]) -> bool {
     let (_, protocol, l4, pseudo) = l4_of(frame).unwrap();
     let length = (frame.len() - l4) as u32;
-    fold(ones_sum(pseudo + u32::from(protocol) + length, &frame[l4..])) == 0xffff
+    fold(ones_sum(
+        pseudo + u32::from(protocol) + length,
+        &frame[l4..],
+    )) == 0xffff
 }
 
 #[test]
@@ -64,7 +80,10 @@ fn the_smsc95xx_identifies_itself_and_its_phy_and_reads_its_eeprom() {
     // A lite reset is done at once; the MAC stays.
     write(&mut nic, 0x14, 1 << 3);
     assert_eq!(read(&mut nic, 0x14) & (1 << 3), 0);
-    assert_eq!(read(&mut nic, 0x108), u32::from_le_bytes([0xb8, 0x27, 0xeb, 0x7a]));
+    assert_eq!(
+        read(&mut nic, 0x108),
+        u32::from_le_bytes([0xb8, 0x27, 0xeb, 0x7a])
+    );
     // The PHY's identifier through MII_ADDR: address 1, register 2.
     write(&mut nic, 0x114, (1 << 11) | (2 << 6) | 1);
     assert_eq!(read(&mut nic, 0x114) & 1, 0);
@@ -149,7 +168,10 @@ fn the_lan7800_resets_reports_its_blocks_and_moves_frames() {
     assert_eq!(read(&mut nic, 0x010) & 2, 0);
     write(&mut nic, 0x014, 1 << 4);
     assert_eq!(read(&mut nic, 0x014) & 0x90, 0x80);
-    assert_eq!(read(&mut nic, 0x11c), u32::from_le_bytes([0xb8, 0x27, 0xeb, 0x7a]));
+    assert_eq!(
+        read(&mut nic, 0x11c),
+        u32::from_le_bytes([0xb8, 0x27, 0xeb, 0x7a])
+    );
     // A gigabit PHY.
     write(&mut nic, 0x120, (1 << 11) | (15 << 6) | 1);
     assert_eq!(read(&mut nic, 0x124), 0x3000);
@@ -198,9 +220,24 @@ fn large_send_cuts_a_tcp_frame_at_the_mss() {
     frame.extend([2, 0, 0, 0, 0, 1, 0x08, 0x00]);
     let payload = 3000usize;
     let total = (20 + 20 + payload) as u16;
-    frame.extend([0x45, 0, (total >> 8) as u8, total as u8, 0x12, 0x34, 0x40, 0, 64, 6, 0, 0]);
+    frame.extend([
+        0x45,
+        0,
+        (total >> 8) as u8,
+        total as u8,
+        0x12,
+        0x34,
+        0x40,
+        0,
+        64,
+        6,
+        0,
+        0,
+    ]);
     frame.extend([10, 42, 0, 50, 10, 42, 0, 1]);
-    frame.extend([0x30, 0x39, 0x23, 0x28, 0, 0, 0x10, 0, 0, 0, 0, 0, 0x50, 0x19, 0xff, 0xff]);
+    frame.extend([
+        0x30, 0x39, 0x23, 0x28, 0, 0, 0x10, 0, 0, 0, 0, 0, 0x50, 0x19, 0xff, 0xff,
+    ]);
     frame.extend([0, 0, 0, 0]);
     frame.extend((0..payload).map(|i| i as u8));
     let pieces = segment(&frame, 1448);
@@ -258,7 +295,9 @@ fn the_smsc95xx_packs_frames_that_the_driver_walks_without_an_error() {
     // Several frames per transfer, a receive offset of 2, the checksum.
     write(&mut nic, 0x14, (1 << 5) | (2 << 9));
     write(&mut nic, 0x130, 1);
-    let sizes: Vec<usize> = (0..200).map(|i| [1514, 60, 1000, 1513, 97, 1514][i % 6]).collect();
+    let sizes: Vec<usize> = (0..200)
+        .map(|i| [1514, 60, 1000, 1513, 97, 1514][i % 6])
+        .collect();
     let mut sent = Vec::new();
     for (i, size) in sizes.iter().enumerate() {
         let frame = udp_frame(MAC, &vec![i as u8; size - 42]);

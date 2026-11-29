@@ -147,7 +147,8 @@ impl Channel {
         (self.hctsiz >> 29) & 3
     }
     fn set_progress(&mut self, size: usize, packets: u32) {
-        self.hctsiz = (self.hctsiz & 0xe000_0000) | (packets & 0x3ff) << 19 | (size as u32 & 0x7_ffff);
+        self.hctsiz =
+            (self.hctsiz & 0xe000_0000) | (packets & 0x3ff) << 19 | (size as u32 & 0x7_ffff);
     }
 }
 
@@ -391,7 +392,10 @@ impl Dwc2 {
                 };
                 let packets = moved.div_ceil(mps) as u32;
                 let channel = &mut self.channels[n];
-                channel.set_progress(channel.size() - moved, channel.packets().saturating_sub(packets));
+                channel.set_progress(
+                    channel.size() - moved,
+                    channel.packets().saturating_sub(packets),
+                );
                 channel.hcdma = channel.hcdma.wrapping_add(moved as u32);
                 self.halt(n, XFERCOMPL);
             }

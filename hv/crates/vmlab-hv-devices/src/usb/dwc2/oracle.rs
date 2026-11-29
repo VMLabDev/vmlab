@@ -50,8 +50,8 @@ struct QemuHub {
 }
 
 const QEMU_HUB_DEVICE: [u8; 18] = [
-    0x12, 0x01, 0x10, 0x01, 0x09, 0x00, 0x00, 0x08, 0x09, 0x04, 0xaa, 0x55, 0x01, 0x01, 0x01,
-    0x02, 0x03, 0x01,
+    0x12, 0x01, 0x10, 0x01, 0x09, 0x00, 0x00, 0x08, 0x09, 0x04, 0xaa, 0x55, 0x01, 0x01, 0x01, 0x02,
+    0x03, 0x01,
 ];
 const QEMU_HUB_CONFIGURATION: [u8; 9] = [0x09, 0x02, 0x19, 0x00, 0x01, 0x01, 0x00, 0xe0, 0x00];
 
@@ -108,7 +108,10 @@ fn bus<'a>(dwc2: &'a mut Option<Dwc2>, mphi: &'a mut Mphi) -> &'a mut dyn BusDev
 
 fn replay(configuration: &str) -> usize {
     let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
-    assert!(oracle.get("error").is_none(), "the oracle recorded an error");
+    assert!(
+        oracle.get("error").is_none(),
+        "the oracle recorded an error"
+    );
     let run = oracle["runs"]
         .as_array()
         .unwrap()
@@ -118,7 +121,13 @@ fn replay(configuration: &str) -> usize {
     let clock = Arc::new(TestClock::default());
     let line = Arc::new(Line::default());
     let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 1 << 20)]).unwrap();
-    let mut dwc2 = Dwc2::new("dwc2", mem.clone(), 0x3fff_ffff, line.clone(), clock.clone());
+    let mut dwc2 = Dwc2::new(
+        "dwc2",
+        mem.clone(),
+        0x3fff_ffff,
+        line.clone(),
+        clock.clone(),
+    );
     dwc2.attach(Box::new(QemuHub {
         connect_change: true,
         ..Default::default()
@@ -173,7 +182,11 @@ fn replay(configuration: &str) -> usize {
                 let mut actual = vec![0u8; expected.len()];
                 mem.read_slice(&mut actual, GuestAddress(number("address")))
                     .unwrap();
-                compare.check(&format!("memory {:#x}", number("address")), actual, expected);
+                compare.check(
+                    &format!("memory {:#x}", number("address")),
+                    actual,
+                    expected,
+                );
             }
             "step" => {
                 clock.0.fetch_add(number("ns"), Ordering::SeqCst);

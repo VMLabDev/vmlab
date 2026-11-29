@@ -117,7 +117,9 @@ pub(crate) fn device_descriptor(vendor: u16, product: u16, release: u16) -> Vec<
     let [vl, vh] = vendor.to_le_bytes();
     let [pl, ph] = product.to_le_bytes();
     let [rl, rh] = release.to_le_bytes();
-    vec![18, 1, 0, 2, 0xff, 0, 0xff, 64, vl, vh, pl, ph, rl, rh, 1, 2, 3, 1]
+    vec![
+        18, 1, 0, 2, 0xff, 0, 0xff, 64, vl, vh, pl, ph, rl, rh, 1, 2, 3, 1,
+    ]
 }
 
 pub(crate) fn configuration_descriptor(kind: u8) -> Vec<u8> {
@@ -354,7 +356,12 @@ fn l4_of(frame: &[u8]) -> Option<(usize, u8, usize, u32)> {
         }
         6 => {
             let protocol = *frame.get(l3 + 6)?;
-            Some((l3, protocol, l3 + 40, ones_sum(0, frame.get(l3 + 8..l3 + 40)?)))
+            Some((
+                l3,
+                protocol,
+                l3 + 40,
+                ones_sum(0, frame.get(l3 + 8..l3 + 40)?),
+            ))
         }
         _ => None,
     }

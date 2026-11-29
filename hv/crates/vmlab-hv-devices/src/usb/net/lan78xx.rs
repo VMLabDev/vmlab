@@ -129,12 +129,8 @@ impl Lan78xx {
             PMT_CTL => value | PMT_CTL_READY,
             DP_SEL => value | DP_SEL_DPRDY,
             MAC_RX | MAC_TX if value & ENABLE == 0 => value | MAC_DISABLED,
-            FCT_RX_CTL => {
-                value | FCT_RX_EMPTY | if value & FCT_EN == 0 { FCT_RX_DIS } else { 0 }
-            }
-            FCT_TX_CTL => {
-                value | FCT_TX_EMPTY | if value & FCT_EN == 0 { FCT_TX_DIS } else { 0 }
-            }
+            FCT_RX_CTL => value | FCT_RX_EMPTY | if value & FCT_EN == 0 { FCT_RX_DIS } else { 0 },
+            FCT_TX_CTL => value | FCT_TX_EMPTY | if value & FCT_EN == 0 { FCT_TX_DIS } else { 0 },
             // The OTP is powered and idle.
             OTP_PWR_DN | OTP_STATUS => 0,
             _ => value,
@@ -184,8 +180,7 @@ impl Lan78xx {
                         self.phy.write(register, self.reg(MII_DATA) as u16);
                     } else {
                         let up = self.connection.up();
-                        self.regs[(MII_DATA / 4) as usize] =
-                            u32::from(self.phy.read(register, up));
+                        self.regs[(MII_DATA / 4) as usize] = u32::from(self.phy.read(register, up));
                     }
                 } else if value & MII_BUSY != 0 && value & MII_WRITE == 0 {
                     self.regs[(MII_DATA / 4) as usize] = 0xffff;
@@ -318,7 +313,10 @@ impl UsbDevice for Lan78xx {
                     .to_vec(),
             ),
             (0x40, 0xa0) if data.len() == 4 => {
-                self.write_register(u32::from(s.index), u32::from_le_bytes(data.try_into().unwrap()));
+                self.write_register(
+                    u32::from(s.index),
+                    u32::from_le_bytes(data.try_into().unwrap()),
+                );
                 UsbTransfer::Ack(Vec::new())
             }
             (0xc0, 0xa2) => UsbTransfer::Ack(vec![0; s.length as usize]),

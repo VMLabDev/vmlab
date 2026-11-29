@@ -44,7 +44,13 @@ impl Host {
         let wire = nic.connection().wire();
         hub.attach(1, Box::new(nic)).unwrap();
         hub.attach(2, Box::new(Keyboard::new("k"))).unwrap();
-        let mut dwc2 = Dwc2::new("dwc2", mem.clone(), 0x3fff_ffff, line.clone(), clock.clone());
+        let mut dwc2 = Dwc2::new(
+            "dwc2",
+            mem.clone(),
+            0x3fff_ffff,
+            line.clone(),
+            clock.clone(),
+        );
         dwc2.attach(Box::new(hub)).unwrap();
         Self {
             dwc2,
@@ -103,13 +109,21 @@ impl Host {
         self.clear(0);
         let mut reply = Vec::new();
         if let Some(length) = data {
-            assert_eq!(self.transfer(0, address, 0, true, 0, length as u32, 2, 0x2000), 0x3);
+            assert_eq!(
+                self.transfer(0, address, 0, true, 0, length as u32, 2, 0x2000),
+                0x3
+            );
             self.clear(0);
             let left = (self.read(Self::channel(0, 0x10)) & 0x7_ffff) as usize;
             reply = vec![0u8; length - left];
-            self.mem.read_slice(&mut reply, GuestAddress(0x2000)).unwrap();
+            self.mem
+                .read_slice(&mut reply, GuestAddress(0x2000))
+                .unwrap();
         }
-        assert_eq!(self.transfer(0, address, 0, data.is_none(), 0, 0, 2, 0x3000), 0x3);
+        assert_eq!(
+            self.transfer(0, address, 0, data.is_none(), 0, 0, 2, 0x3000),
+            0x3
+        );
         self.clear(0);
         reply
     }
@@ -150,7 +164,9 @@ fn a_keyboard_behind_the_hub_is_enumerated_and_types() {
     assert_eq!(host.transfer(1, 1, 1, true, 3, 1, 0, 0x4000), 0x3);
     host.clear(1);
     let mut bitmap = [0u8];
-    host.mem.read_slice(&mut bitmap, GuestAddress(0x4000)).unwrap();
+    host.mem
+        .read_slice(&mut bitmap, GuestAddress(0x4000))
+        .unwrap();
     assert_eq!(bitmap[0], 1 << 2);
     let keyboard = host.enumerate(2);
     assert_eq!(&keyboard[8..12], &[0x27, 0x06, 0x01, 0x00]);
@@ -161,7 +177,9 @@ fn a_keyboard_behind_the_hub_is_enumerated_and_types() {
     host.dwc2.inject_key("a", true).unwrap();
     assert_eq!(host.transfer(2, 2, 1, true, 3, 8, 0, 0x5000), 0x3);
     let mut report = [0u8; 8];
-    host.mem.read_slice(&mut report, GuestAddress(0x5000)).unwrap();
+    host.mem
+        .read_slice(&mut report, GuestAddress(0x5000))
+        .unwrap();
     assert_eq!(report, [0, 0, 4, 0, 0, 0, 0, 0]);
     // An address that nobody has: a transaction error.
     assert_eq!(host.transfer(3, 9, 0, false, 0, 8, 3, 0x1000), 0x82);
@@ -179,7 +197,9 @@ fn a_nakd_bulk_in_waits_on_its_channel_until_a_frame_arrives() {
     let nic = host.enumerate(3);
     assert_eq!(&nic[8..12], &[0x24, 0x04, 0x00, 0xec]);
     // Receive on.
-    host.mem.write_slice(&4u32.to_le_bytes(), GuestAddress(0x6000)).unwrap();
+    host.mem
+        .write_slice(&4u32.to_le_bytes(), GuestAddress(0x6000))
+        .unwrap();
     host.mem
         .write_slice(&[0x40, 0xa0, 0, 0, 0, 1, 4, 0], GuestAddress(0x1000))
         .unwrap();
@@ -209,7 +229,9 @@ fn a_nakd_bulk_in_waits_on_its_channel_until_a_frame_arrives() {
     let left = host.read(Host::channel(1, 0x10)) & 0x7_ffff;
     assert_eq!(left, 4096 - (4 + 60 + 4));
     let mut header = [0u8; 4];
-    host.mem.read_slice(&mut header, GuestAddress(0x8000)).unwrap();
+    host.mem
+        .read_slice(&mut header, GuestAddress(0x8000))
+        .unwrap();
     assert_eq!(u32::from_le_bytes(header) >> 16, 64);
     host.clear(1);
     assert_eq!(host.transfer(1, 3, 1, true, 2, 4096, 0, 0x8000), 0);

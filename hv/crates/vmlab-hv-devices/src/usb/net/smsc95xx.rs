@@ -169,8 +169,7 @@ impl Smsc95xx {
                         self.phy.write(register, self.reg(MII_DATA) as u16);
                     } else {
                         let up = self.connection.up();
-                        self.regs[(MII_DATA / 4) as usize] =
-                            u32::from(self.phy.read(register, up));
+                        self.regs[(MII_DATA / 4) as usize] = u32::from(self.phy.read(register, up));
                     }
                 } else if value & MII_BUSY != 0 && value & MII_WRITE == 0 {
                     self.regs[(MII_DATA / 4) as usize] = 0xffff;
@@ -343,7 +342,10 @@ impl UsbDevice for Smsc95xx {
                     .to_vec(),
             ),
             (0x40, 0xa0) if data.len() == 4 => {
-                self.write_register(u32::from(s.index), u32::from_le_bytes(data.try_into().unwrap()));
+                self.write_register(
+                    u32::from(s.index),
+                    u32::from_le_bytes(data.try_into().unwrap()),
+                );
                 UsbTransfer::Ack(Vec::new())
             }
             (0xc0, 0xa2) => UsbTransfer::Ack(vec![0; s.length as usize]),

@@ -696,7 +696,9 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     // 3B, or the LAN7800 of the 3B+ in its place (RC12).
     let nic_name = match board {
         RaspiBoard::Pi4b => "its GENET: `model = \"genet\"`",
-        RaspiBoard::Pi3b => "the LAN9514's network function or a LAN7800: `model = \"lan9514\"` or `\"lan7800\"`",
+        RaspiBoard::Pi3b => {
+            "the LAN9514's network function or a LAN7800: `model = \"lan9514\"` or `\"lan7800\"`"
+        }
     };
     match desc.nics.as_slice() {
         [] => {}
@@ -838,8 +840,7 @@ fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
     // gets where it is, as the firmware stage writes it (RF8, RC12).
     let dtb = match &desc.boot {
         Boot::Kernel {
-            initrd: Some(path),
-            ..
+            initrd: Some(path), ..
         } => {
             let initrd = std::fs::read(path)
                 .map_err(|e| invalid(format!("initrd {}: {e}", path.display())))?;
@@ -1496,18 +1497,22 @@ fn b1_usb(desc: &MachineDescription, board_mac: [u8; 6]) -> Result<Box<dyn UsbDe
     let mut hub = match model {
         NicModel::Lan7800 => {
             let mut inner = Hub::new(LAN7515_HUB);
-            inner.attach(1, Box::new(Lan78xx::new(mac, connection))).map_err(usb)?;
+            inner
+                .attach(1, Box::new(Lan78xx::new(mac, connection)))
+                .map_err(usb)?;
             let mut outer = Hub::new(LAN7515_HUB);
             outer.attach(1, Box::new(inner)).map_err(usb)?;
             outer
         }
         _ => {
             let mut hub = Hub::new(LAN9514_HUB);
-            hub.attach(1, Box::new(Smsc95xx::new(mac, connection))).map_err(usb)?;
+            hub.attach(1, Box::new(Smsc95xx::new(mac, connection)))
+                .map_err(usb)?;
             hub
         }
     };
-    hub.attach(2, Box::new(Keyboard::new("1-1.2"))).map_err(usb)?;
+    hub.attach(2, Box::new(Keyboard::new("1-1.2")))
+        .map_err(usb)?;
     hub.attach(3, Box::new(Tablet::new("1-1.3"))).map_err(usb)?;
     Ok(Box::new(hub))
 }
