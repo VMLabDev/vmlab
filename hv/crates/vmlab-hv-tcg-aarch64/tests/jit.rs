@@ -141,3 +141,18 @@ fn the_replay_check_finds_no_difference_on_superblocks() {
         Err(difference) => panic!("{difference}"),
     }
 }
+
+/// K2 on the model `vmlab-v8.5` (card Y8 of phase-aarch64-v8x): the FP,
+/// AdvSIMD and crypto classes with half precision, RDM, DotProd, FHM, FCMA,
+/// FRINTTS, JSCVT, SHA3 and SHA512 run compiled as they run interpreted.
+#[test]
+fn compiled_v8x_sets_leave_what_the_interpreter_leaves() {
+    let seed = 0x3e_0008;
+    match jitdiff::run_v8x(seed, 3_000, Options::default()) {
+        Ok(report) => {
+            eprintln!("K2 v8x: seed {seed:#x}: {report:?}");
+            assert!(report.compiled_blocks > report.refused_blocks);
+        }
+        Err(difference) => panic!("{difference}"),
+    }
+}
