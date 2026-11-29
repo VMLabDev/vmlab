@@ -470,6 +470,18 @@ impl Helper {
                         return send(replies, &refuse(format!("capture: {e}")));
                     }
                 };
+                if !capture.cursor_off {
+                    // W5: the host draws the pointer itself.
+                    self.writer.free(window);
+                    self.refused.insert(hwnd);
+                    return send(
+                        replies,
+                        &refuse(format!(
+                            "Windows build {} cannot leave the cursor out of a capture",
+                            self.build
+                        )),
+                    );
+                }
                 let id = window.id();
                 self.served.insert(
                     hwnd,
