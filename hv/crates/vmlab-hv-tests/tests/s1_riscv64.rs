@@ -209,7 +209,10 @@ impl Run {
                 return agent;
             }
             if self.child.0.try_wait().unwrap().is_some() {
-                panic!("the machine ended before agent ready\n{}", self.diagnostics());
+                panic!(
+                    "the machine ended before agent ready\n{}",
+                    self.diagnostics()
+                );
             }
         }
     }
