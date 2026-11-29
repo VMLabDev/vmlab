@@ -171,6 +171,9 @@ pub mod map {
     /// Where a direct boot loads the kernel and the device tree.
     pub const KERNEL: u64 = 0x20_0000;
     pub const DTB: u64 = 0x0800_0000;
+    /// Where a direct boot loads an initial RAM disk, and its largest size.
+    pub const INITRD: u64 = 0x0a00_0000;
+    pub const INITRD_MAX: u64 = 256 << 20;
     /// The stub of the secondary CPUs, and the release address of CPU 0
     /// of the spin table: CPU n waits on the word at `RELEASE + 8 * n`.
     pub const STUB: u64 = 0;
@@ -786,13 +789,14 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
              firmware stage (`board_firmware`)",
         ));
     };
-    if initrd.is_some() || !cmdline.is_empty() {
+    if !cmdline.is_empty() {
         return Err(invalid(
-            "a raspi boot with a device tree loads the tree as it is: its command line and its \
-             initrd are in the tree, so `cmdline` is empty and there is no `initrd`",
+            "a raspi boot with a device tree loads the tree as it is: its command line is in \
+             the tree, so `cmdline` is empty",
         ));
     }
-    for (path, what) in [(kernel, "kernel"), (dtb, "dtb")] {
+    let initrd = initrd.as_ref().map(|path| (path, "initrd"));
+    for (path, what) in [(kernel, "kernel"), (dtb, "dtb")].into_iter().chain(initrd) {
         if !path.is_file() {
             return Err(invalid(format!("{what} {} does not exist", path.display())));
         }
@@ -828,6 +832,34 @@ fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
         return Err(invalid("the kernel reaches the device tree at 0x0800_0000"));
     }
     let mut loads = boot_loads();
+    // An initial RAM disk loads at `map::INITRD`, and the tree's `/chosen`
+    // gets where it is, as the firmware stage writes it (RF8, RC12).
+    let dtb = match &desc.boot {
+        Boot::Kernel {
+            initrd: Some(path),
+            ..
+        } => {
+            let initrd = std::fs::read(path)
+                .map_err(|e| invalid(format!("initrd {}: {e}", path.display())))?;
+            if initrd.len() as u64 > map::INITRD_MAX {
+                return Err(invalid("the initrd is larger than 256 MiB"));
+            }
+            let mut tree = stage::tree::Tree::parse(&dtb).map_err(|e| invalid(e.to_string()))?;
+            let chosen = tree.root.child_or_new("chosen");
+            chosen.set("linux,initrd-start", map::INITRD.to_be_bytes().to_vec());
+            chosen.set(
+                "linux,initrd-end",
+                (map::INITRD + initrd.len() as u64).to_be_bytes().to_vec(),
+            );
+            loads.push((map::INITRD, initrd));
+            let dtb = tree.to_blob();
+            if dtb.len() as u64 > MAX_DTB {
+                return Err(invalid("the dtb with the initrd is larger than 2 MiB"));
+            }
+            dtb
+        }
+        _ => dtb,
+    };
     loads.extend([(kernel_at, kernel), (map::DTB, dtb)]);
     Ok(Images {
         loads,
