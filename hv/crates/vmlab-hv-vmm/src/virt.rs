@@ -1137,8 +1137,8 @@ pub fn assemble(
     for disk in desc.disks.iter().filter(|disk| disk.bus == DiskBus::Nvme) {
         let (slot, function, wiring) = place(disk.pci, 1)?;
         let intx = wiring.intx.expect("a virt function has its INTx line");
-        let image = crate::factory::open_image(disk)
-            .map_err(unavailable(format!("disk `{}`", disk.id)))?;
+        let image =
+            crate::factory::open_image(disk).map_err(unavailable(format!("disk `{}`", disk.id)))?;
         let nvme = vmlab_hv_devices::nvme::Nvme::new(
             format!("nvme-{}", disk.id),
             ram.device_mem.clone(),

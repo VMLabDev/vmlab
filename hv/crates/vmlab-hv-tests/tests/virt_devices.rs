@@ -1261,7 +1261,11 @@ impl Nvme {
         for (i, value) in cdw.iter().enumerate() {
             entry[40 + 4 * i..44 + 4 * i].copy_from_slice(&value.to_le_bytes());
         }
-        let (sq, cq) = if qid == 0 { (N_ASQ, N_ACQ) } else { (N_SQ, N_CQ) };
+        let (sq, cq) = if qid == 0 {
+            (N_ASQ, N_ACQ)
+        } else {
+            (N_SQ, N_CQ)
+        };
         guest.write(sq + u64::from(self.tails[qid]) * 64, &entry);
         self.tails[qid] = (self.tails[qid] + 1) % 16;
         let completion = cq + u64::from(self.heads[qid]) * 16;
@@ -1353,7 +1357,11 @@ fn a_virt_guest_reads_and_writes_an_nvme_disk() {
         "identify the controller"
     );
     let controller = guest.read(N_DATA, 4096);
-    assert_eq!(&controller[4..24], b"nvme-z10            ", "the serial number");
+    assert_eq!(
+        &controller[4..24],
+        b"nvme-z10            ",
+        "the serial number"
+    );
     assert_eq!(controller[77], 7, "MDTS");
     assert_eq!(
         nvme.command(&mut guest, 0, 0x06, 1, [0, 0, 0], N_DATA, 0),
@@ -1367,17 +1375,30 @@ fn a_virt_guest_reads_and_writes_an_nvme_disk() {
         "the namespace's blocks"
     );
     assert_eq!(
-        nvme.command(&mut guest, 0, 0x05, 0, [1 | 15 << 16, 0b11, 0], N_CQ, 0).1,
+        nvme.command(&mut guest, 0, 0x05, 0, [1 | 15 << 16, 0b11, 0], N_CQ, 0)
+            .1,
         0,
         "create the I/O completion queue"
     );
     assert_eq!(
-        nvme.command(&mut guest, 0, 0x01, 0, [1 | 15 << 16, 1 << 16 | 1, 0], N_SQ, 0).1,
+        nvme.command(
+            &mut guest,
+            0,
+            0x01,
+            0,
+            [1 | 15 << 16, 1 << 16 | 1, 0],
+            N_SQ,
+            0
+        )
+        .1,
         0,
         "create the I/O submission queue"
     );
     // Read blocks 5 and 6: what the image holds.
-    assert_eq!(nvme.command(&mut guest, 1, 0x02, 1, [5, 0, 1], N_DATA, 0), (0, 0));
+    assert_eq!(
+        nvme.command(&mut guest, 1, 0x02, 1, [5, 0, 1], N_DATA, 0),
+        (0, 0)
+    );
     assert_eq!(
         guest.read(N_DATA, 1024),
         (5 * 512..7 * 512).map(pattern).collect::<Vec<u8>>()
@@ -1396,11 +1417,18 @@ fn a_virt_guest_reads_and_writes_an_nvme_disk() {
     assert_eq!(nvme.command(&mut guest, 1, 0x00, 1, [0; 3], 0, 0), (0, 0));
     // Past the end of the namespace: LBA Out of Range, Do Not Retry.
     assert_eq!(
-        nvme.command(&mut guest, 1, 0x02, 1, [2047, 0, 1], N_DATA, 0).1,
+        nvme.command(&mut guest, 1, 0x02, 1, [2047, 0, 1], N_DATA, 0)
+            .1,
         0x4080
     );
     guest.quit();
     let disk = std::fs::read(&image).unwrap();
-    assert_eq!(&disk[100 * 512..100 * 512 + written.len()], written.as_slice());
-    assert_eq!(disk[99 * 512..100 * 512], (99 * 512..100 * 512).map(pattern).collect::<Vec<u8>>());
+    assert_eq!(
+        &disk[100 * 512..100 * 512 + written.len()],
+        written.as_slice()
+    );
+    assert_eq!(
+        disk[99 * 512..100 * 512],
+        (99 * 512..100 * 512).map(pattern).collect::<Vec<u8>>()
+    );
 }
