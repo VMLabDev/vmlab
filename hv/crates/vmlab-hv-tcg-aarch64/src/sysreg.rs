@@ -101,6 +101,10 @@ pub enum Special {
     TimerCompare(bool),
     /// CNT[PV]_TVAL_EL0.
     TimerValue(bool),
+    /// PSTATE.DIT in bit 24.
+    Dit,
+    /// PSTATE.SSBS in bit 12.
+    Ssbs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +131,55 @@ pub struct Row {
     /// What a write stores for the value that the guest gives, before the
     /// mask.
     pub hook: Option<fn(u64) -> u64>,
+    /// The ID field that a model must have for the register to exist
+    /// (phase-aarch64-v8x B2: a model names a feature in its ID registers,
+    /// and has all of it). Without it an access is undefined. `None`: every
+    /// model has the register.
+    pub requires: Option<IdField>,
 }
+
+/// A field of four bits of an ID register, and the least value that it
+/// must have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdField {
+    /// The encoding of the ID register.
+    pub register: u16,
+    pub shift: u8,
+    pub least: u8,
+}
+
+impl IdField {
+    /// Whether the registers of `system` have the field at its least value.
+    pub fn holds(self, system: &System) -> bool {
+        let row = find(self.register).expect("an ID field names a register of the table");
+        (system.regs[row] >> self.shift) & 15 >= u64::from(self.least)
+    }
+}
+
+/// ID_AA64MMFR1_EL1.LO: the LORegions registers (LOR, N2).
+pub const LO: IdField = IdField {
+    register: 0xc039,
+    shift: 16,
+    least: 1,
+};
+/// ID_AA64PFR0_EL1.DIT: PSTATE.DIT (N9).
+pub const DIT: IdField = IdField {
+    register: 0xc020,
+    shift: 48,
+    least: 1,
+};
+/// ID_AA64PFR1_EL1.SSBS: PSTATE.SSBS from 1, and `MSR` and `MRS` of it
+/// from 2 (N13).
+pub const SSBS: IdField = IdField {
+    register: 0xc021,
+    shift: 4,
+    least: 1,
+};
+pub const SSBS2: IdField = IdField {
+    register: 0xc021,
+    shift: 4,
+    least: 2,
+};
 
 const ALL: u64 = u64::MAX;
 const PMU: &str = "this CPU has no PMU (DESIGN.md V5)";
@@ -143,6 +195,7 @@ const fn stored(name: &'static str, encoding: u16, reset: u64, mask: u64) -> Row
         reset,
         mask,
         hook: None,
+        requires: None,
     }
 }
 
@@ -191,6 +244,11 @@ impl Row {
     const fn el0(mut self, access: Rw, gate: Gate) -> Self {
         self.el0 = access;
         self.gate = gate;
+        self
+    }
+
+    const fn requires(mut self, field: IdField) -> Self {
+        self.requires = Some(field);
         self
     }
 }
@@ -331,6 +389,20 @@ pub const ROWS: &[Row] = &[
     special("DAIF", 0xda11, Special::Daif, Rw::Rw).el0(Rw::Rw, Gate::Uma),
     special("FPCR", 0xda20, Special::Fpcr, Rw::Rw).el0(Rw::Rw, Gate::Open),
     special("FPSR", 0xda21, Special::Fpsr, Rw::Rw).el0(Rw::Rw, Gate::Open),
+    special("DIT", 0xda15, Special::Dit, Rw::Rw)
+        .el0(Rw::Rw, Gate::Open)
+        .requires(DIT),
+    special("SSBS", 0xda16, Special::Ssbs, Rw::Rw)
+        .el0(Rw::Rw, Gate::Open)
+        .requires(SSBS2),
+    // --- LORegions (N2): no region and no descriptor (LORID_EL1 is 0), so
+    // the four registers read as zero and ignore a write, as the leaders
+    // answer (`tests/qemu-neoverse-n1-sysregs.txt`, `ones=0`).
+    stored("LORSA_EL1", 0xc520, 0, 0).requires(LO),
+    stored("LOREA_EL1", 0xc521, 0, 0).requires(LO),
+    stored("LORN_EL1", 0xc522, 0, 0).requires(LO),
+    stored("LORC_EL1", 0xc523, 0, 0).requires(LO),
+    id("LORID_EL1", 0xc527).requires(LO),
     // --- thread registers ----------------------------------------------------
     stored("TPIDR_EL0", 0xde82, 0, ALL).el0(Rw::Rw, Gate::Open),
     stored("TPIDRRO_EL0", 0xde83, 0, ALL).el0(Rw::Ro, Gate::Open),
@@ -464,6 +536,9 @@ pub mod sctlr {
     pub const UCI: u64 = 1 << 26;
     pub const NTWI: u64 = 1 << 16;
     pub const NTWE: u64 = 1 << 18;
+    /// The value of PSTATE.SSBS at an exception entry (phase-aarch64-v8x
+    /// N13).
+    pub const DSSBS: u64 = 1 << 44;
 }
 
 /// The row of an encoding. `None`: the CPU has no such register.
@@ -549,13 +624,33 @@ pub static V8_0: CpuModel = CpuModel {
 /// sets of Armv8.1 to v8.5 that the cards of that design turn on one by
 /// one. A card that adds a set adds its `Features` here and sets its ID
 /// field in `resets`, and no ID field is set before the lockstep of its set
-/// passes. At its first state (card Y2) it has none: it is `vmlab-v8.0`
-/// under another name. No machine of vmlab asks for it yet (Q1).
+/// passes. Card Y3 adds LOR, LRCPC, LRCPC2, FlagM, FlagM2, SB, DIT and
+/// SSBS. No machine of vmlab asks for it yet (Q1).
 pub static V8_5: CpuModel = CpuModel {
     name: "vmlab-v8.5",
-    resets: &[],
+    resets: &[
+        // `vmlab-v8.0`'s FP and AdvSIMD at EL0 and EL1, and DIT 1.
+        ("ID_AA64PFR0_EL1", 0x0001_0000_0000_0011),
+        // SSBS 2: PSTATE.SSBS with `MSR` and `MRS` of it.
+        ("ID_AA64PFR1_EL1", 0x20),
+        // `vmlab-v8.0`'s AES, PMULL, SHA1, SHA2 and CRC32, and TS 2: FlagM
+        // and FlagM2.
+        ("ID_AA64ISAR0_EL1", 0x0020_0000_0001_1120),
+        // LRCPC 2 (`LDAPR`, `LDAPUR`, `STLUR`) and SB 1.
+        ("ID_AA64ISAR1_EL1", 0x0010_0020_0000),
+        // LO 1: the LORegions registers and `LDLAR`, `STLLR`.
+        ("ID_AA64MMFR1_EL1", 0x1_0000),
+    ],
     ccsidr: CCSIDR,
-    features: Features::SET_3D,
+    features: Features(
+        Features::SET_3D.0
+            | Features::SET_LOR.0
+            | Features::SET_RCPC.0
+            | Features::SET_RCPC2.0
+            | Features::SET_FLAGM.0
+            | Features::SET_FLAGM2.0
+            | Features::SET_SB.0,
+    ),
 };
 
 /// The CPU models that a machine description can name (B3).
@@ -636,7 +731,11 @@ fn gate_open(gate: Gate, state: &State) -> bool {
 /// Whether the level of `state` may read or write the row.
 pub fn check(row: usize, write: bool, state: &State) -> Result<(), Denied> {
     let row = &ROWS[row];
-    if matches!(row.kind, Kind::Absent(_)) {
+    if matches!(row.kind, Kind::Absent(_))
+        || row
+            .requires
+            .is_some_and(|field| !field.holds(&state.system))
+    {
         return Err(Denied::Undefined);
     }
     let el0 = state.context.el == 0;
@@ -689,6 +788,8 @@ pub fn read(row: usize, state: &State, environment: &Environment) -> u64 {
         }
         Special::TimerCompare(which) => system.timers[usize::from(which)].compare,
         Special::TimerValue(which) => system.timers[usize::from(which)].value(environment.count),
+        Special::Dit => u64::from(state.dit) << 24,
+        Special::Ssbs => u64::from(state.ssbs) << 12,
     }
 }
 
@@ -719,6 +820,8 @@ pub fn write(row: usize, state: &mut State, environment: &Environment, value: u6
         Special::TimerValue(which) => {
             state.system.timers[usize::from(which)].set_value(environment.count, value);
         }
+        Special::Dit => state.dit = value >> 24 & 1 != 0,
+        Special::Ssbs => state.ssbs = value >> 12 & 1 != 0,
         Special::CurrentEl | Special::Dczid | Special::Ccsidr | Special::Isr | Special::Counter => {
         }
     }
@@ -730,7 +833,11 @@ pub fn write(row: usize, state: &mut State, environment: &Environment, value: u6
 pub fn reads_stored(row: usize, el: u8) -> bool {
     let info = &ROWS[row];
     let access = if el == 0 { info.el0 } else { info.el1 };
-    info.kind == Kind::Stored && access.allows(false) && (el != 0 || info.gate == Gate::Open)
+    // A register of some models only is read where the model is known.
+    info.kind == Kind::Stored
+        && info.requires.is_none()
+        && access.allows(false)
+        && (el != 0 || info.gate == Gate::Open)
 }
 
 fn read_stored(context: &mut dyn std::any::Any, args: &[u128], results: &mut [u128]) {
@@ -1231,7 +1338,8 @@ const CCSIDR_NEOVERSE_N1: [u64; 16] = {
 /// is compared under the mask of the model (T4) and keeps our reset. The
 /// lockstep against that leader runs our core as this CPU, so that an
 /// `MRS` of an ID register agrees. Its `features` grow with the sets of `V8_5` that this leader
-/// has (M2d): none yet.
+/// has (M2d): LOR and LRCPC since card Y3. Its ID values name SSBS 2 too,
+/// which our core has since that card.
 pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
     name: "qemu-neoverse-n1",
     resets: &[
@@ -1267,7 +1375,7 @@ pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
         ("CTR_EL0", 0x8444_c004),
     ],
     ccsidr: CCSIDR_NEOVERSE_N1,
-    features: Features::SET_3D,
+    features: Features(Features::SET_3D.0 | Features::SET_LOR.0 | Features::SET_RCPC.0),
 };
 
 /// The CPU of the walk test against QEMU's `-cpu max` (card C8): QEMU's

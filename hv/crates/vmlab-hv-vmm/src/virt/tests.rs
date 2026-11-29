@@ -1011,3 +1011,38 @@ fn a_zboot_kernel_is_unpacked_and_boots() {
         .to_string();
     assert!(error.contains("zstd"), "{error}");
 }
+
+/// A CPU state saved before card Y3 of phase-aarch64-v8x has no LORegions
+/// rows and no PSTATE.DIT or SSBS: it restores, the rows that its model
+/// does not have at their reset. A save of `vmlab-v8.5` keeps DIT and SSBS,
+/// and a save that lacks a row of its model is refused.
+#[test]
+fn a_cpu_saved_before_the_lor_rows_restores_and_dit_and_ssbs_are_kept() {
+    use super::snapshot::SavedCpu;
+    use vmlab_hv_tcg_aarch64::State;
+    use vmlab_hv_tcg_aarch64::sysreg::{V8_0, V8_5};
+    let older = |saved: &SavedCpu| {
+        let mut value = serde_json::to_value(saved).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("dit");
+        object.remove("ssbs");
+        object["regs"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|row| !row[0].as_str().unwrap().starts_with("LOR"));
+        serde_json::from_value::<SavedCpu>(value).unwrap()
+    };
+    let mut state = State::reset_as(0x4000_0000, &V8_0);
+    state.set_x(3, 0x1234);
+    let saved = older(&SavedCpu::of(&state));
+    assert_eq!(saved.state(&V8_0).unwrap(), state);
+
+    let mut state = State::reset_as(0x4000_0000, &V8_5);
+    state.dit = true;
+    state.ssbs = true;
+    let saved = SavedCpu::of(&state);
+    assert_eq!(saved.state(&V8_5).unwrap(), state);
+    // `vmlab-v8.5` has the LORegions registers: a save without them is of
+    // another register file.
+    assert!(older(&saved).state(&V8_5).is_err());
+}
