@@ -41,6 +41,9 @@ const SLICE: u64 = 1 << 18;
 /// ends the sleep at once, so this bounds only a wake that was lost.
 const IDLE: Duration = Duration::from_millis(100);
 
+/// Where the RAM of the riscv64 `virt` machine starts.
+const RAM_BASE: u64 = 0x8000_0000;
+
 /// One interrupt input of the hart: a bit of `mip` that any thread sets.
 struct HartLine {
     lines: Arc<Lines>,
@@ -104,6 +107,9 @@ pub struct Rv64Vcpu {
     /// `VMLAB_HV_RV64_TRAPS`: step the hart one instruction at a time and
     /// log each trap it takes, for a comparison with QEMU's `-d int`.
     trace: bool,
+    /// The windows of the boot lockstep that this hart still writes
+    /// (`VMLAB_HV_RV64_WINDOWS`, DESIGN.md O3).
+    windows: Option<super::super::windows::Windows>,
 }
 
 impl Rv64Vcpu {
@@ -137,6 +143,7 @@ impl Rv64Vcpu {
             logged: 0,
             paused_at: 0,
             trace: std::env::var_os("VMLAB_HV_RV64_TRAPS").is_some(),
+            windows: super::super::windows::Windows::from_variable("VMLAB_HV_RV64_WINDOWS", id),
         }
     }
 
@@ -201,6 +208,49 @@ impl Rv64Vcpu {
 }
 
 impl Rv64Vcpu {
+    /// Write the window of the lockstep that is due: the state of the hart
+    /// as text and the RAM of the machine.
+    fn write_window(&mut self) {
+        let Some(windows) = &mut self.windows else {
+            return;
+        };
+        let instructions = self.cpu.state.instret;
+        if !windows.due(instructions) {
+            return;
+        }
+        let number = windows.plan(instructions);
+        let directory = windows.directory().to_path_buf();
+        let start = vmlab_hv_tcg_rv64::oracle::window::Start {
+            instructions,
+            state: self.cpu.state.clone(),
+        };
+        let written = super::super::windows::write_ram(
+            &self.cpu.memory,
+            RAM_BASE,
+            &directory.join(format!("window-{number}.ram")),
+        )
+        .and_then(|size| {
+            // The text last: a window is whole when its text is there.
+            std::fs::write(
+                directory.join(format!("window-{number}.txt")),
+                start.to_text(),
+            )?;
+            Ok(size)
+        });
+        match written {
+            Ok(size) => log::info!(
+                "vcpu {}: window {number} written after {instructions} instructions, at {:#x}, {} MiB of RAM",
+                self.id,
+                start.state.pc,
+                size >> 20
+            ),
+            Err(error) => {
+                log::error!("vcpu {}: window {number}: {error}: no more windows", self.id);
+                self.windows = None;
+            }
+        }
+    }
+
     /// The page-table entries of `vaddr` under `satp`, for the log.
     fn walk(&mut self, vaddr: u64) -> String {
         use vmlab_hv_tcg::Memory;
@@ -229,12 +279,12 @@ impl Rv64Vcpu {
 
     /// One slice a step at a time, with a line in the log for each trap:
     /// the registers that a trap writes, when a step changed them.
-    fn run_traced(&mut self) -> CoreExit {
+    fn run_traced(&mut self, slice: u64) -> CoreExit {
         let traps = |state: &State| {
             let csr = &state.csr;
             (csr.mcause, csr.mepc, csr.scause, csr.sepc)
         };
-        for _ in 0..SLICE {
+        for _ in 0..slice {
             let before = traps(&self.cpu.state);
             let pc = self.cpu.state.pc;
             let instret = self.cpu.state.instret;
@@ -275,11 +325,18 @@ impl VcpuBackend for Rv64Vcpu {
         }
         self.waker.clear();
         self.tick();
+        // A slice ends at the next window of the lockstep.
+        let slice = self
+            .windows
+            .as_ref()
+            .and_then(|windows| windows.left(self.cpu.state.instret))
+            .map_or(SLICE, |left| left.clamp(1, SLICE));
         let exit = if self.trace {
-            self.run_traced()
+            self.run_traced(slice)
         } else {
-            self.cpu.run(SLICE)
+            self.cpu.run(slice)
         };
+        self.write_window();
         self.tick();
         self.log_unknown();
         match exit {
