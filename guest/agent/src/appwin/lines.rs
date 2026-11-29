@@ -141,7 +141,9 @@ impl FromHelper {
                 id,
                 title,
                 reason,
-            } => json!({"refused": {"session": session, "id": id, "title": title, "reason": reason}}),
+            } => {
+                json!({"refused": {"session": session, "id": id, "title": title, "reason": reason}})
+            }
             FromHelper::Focused { id, seq, ok, how } => {
                 json!({"focused": {"id": id, "seq": seq, "ok": ok, "how": how}})
             }

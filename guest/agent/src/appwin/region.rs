@@ -109,14 +109,20 @@ impl Memory {
         self.check(offset, 4);
         assert!(offset.is_multiple_of(4));
         // SAFETY: inside the mapping (checked) and aligned (base is 8-aligned).
-        u32::from_le(unsafe { &*(self.base.add(offset as usize) as *const AtomicU32) }.load(Ordering::Acquire))
+        u32::from_le(
+            unsafe { &*(self.base.add(offset as usize) as *const AtomicU32) }
+                .load(Ordering::Acquire),
+        )
     }
 
     pub fn r64(&self, offset: u64) -> u64 {
         self.check(offset, 8);
         assert!(offset.is_multiple_of(8));
         // SAFETY: as `r32`.
-        u64::from_le(unsafe { &*(self.base.add(offset as usize) as *const AtomicU64) }.load(Ordering::Acquire))
+        u64::from_le(
+            unsafe { &*(self.base.add(offset as usize) as *const AtomicU64) }
+                .load(Ordering::Acquire),
+        )
     }
 
     pub fn w32(&self, offset: u64, value: u32) {
@@ -141,7 +147,11 @@ impl Memory {
         // SAFETY: inside the mapping (checked); `bytes` is ordinary memory
         // and cannot overlap the BAR.
         unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.base.add(offset as usize), bytes.len())
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                self.base.add(offset as usize),
+                bytes.len(),
+            )
         };
     }
 
@@ -326,7 +336,9 @@ impl Refusal {
     pub fn reason(self) -> &'static str {
         match self {
             Refusal::TableFull => "table full: every slot of the window device holds a window",
-            Refusal::HeapFull => "heap full: the window device has no room for the window's buffers",
+            Refusal::HeapFull => {
+                "heap full: the window device has no room for the window's buffers"
+            }
             Refusal::TooLarge => "larger than the largest window of the window device",
         }
     }
@@ -498,7 +510,12 @@ impl Writer {
     }
 
     /// Claims a free slot for a window of this size, with both buffers.
-    pub fn claim(&mut self, width: u32, height: u32, geometry: Geometry) -> Result<Window, Refusal> {
+    pub fn claim(
+        &mut self,
+        width: u32,
+        height: u32,
+        geometry: Geometry,
+    ) -> Result<Window, Refusal> {
         self.check_size(width, height)?;
         let slot = self
             .slots
@@ -635,7 +652,10 @@ impl Writer {
         let back = 1 - live.front as usize;
         let damage = match changed {
             Some((first, last)) => {
-                assert!(first <= last && last < height, "rows {first}..={last} of {height}");
+                assert!(
+                    first <= last && last < height,
+                    "rows {first}..={last} of {height}"
+                );
                 for owed in live.owed.iter_mut() {
                     *owed = Some(union(*owed, (first, last)));
                 }
@@ -744,9 +764,13 @@ impl Writer {
         let mut refused = Vec::new();
         for (index, live) in lives {
             // The same slot, so the caller's handle stays good.
-            if let Err(refusal) =
-                self.claim_in(index as u32, live.id, live.width, live.height, live.geometry)
-            {
+            if let Err(refusal) = self.claim_in(
+                index as u32,
+                live.id,
+                live.width,
+                live.height,
+                live.geometry,
+            ) {
                 refused.push((live.id, refusal));
             }
         }

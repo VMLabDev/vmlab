@@ -36,12 +36,23 @@ pub struct Seen {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
-    Opened { hwnd: u64, session: u32 },
+    Opened {
+        hwnd: u64,
+        session: u32,
+    },
     /// The title, the minimized or the focused state changed.
-    Changed { hwnd: u64, session: u32 },
-    Closed { hwnd: u64, session: u32 },
+    Changed {
+        hwnd: u64,
+        session: u32,
+    },
+    Closed {
+        hwnd: u64,
+        session: u32,
+    },
     /// The session has shown no window for [`NO_WINDOW_AFTER`].
-    NoWindow { session: u32 },
+    NoWindow {
+        session: u32,
+    },
 }
 
 struct Session {
@@ -151,7 +162,8 @@ impl Tracker {
             self.windows.insert(hwnd, new);
         }
         for (&session, s) in self.sessions.iter_mut() {
-            if !s.shown && !s.reported && now.saturating_duration_since(s.since) >= NO_WINDOW_AFTER {
+            if !s.shown && !s.reported && now.saturating_duration_since(s.since) >= NO_WINDOW_AFTER
+            {
                 s.reported = true;
                 changes.push(Change::NoWindow { session });
             }

@@ -101,19 +101,39 @@ fn the_header_is_checked_before_anything_is_written() {
     let mut region = TestRegion::new(4, 64);
     let m = region.memory();
     m.w32(H_VERSION, 1);
-    assert!(Writer::start(region.memory()).unwrap_err().contains("version 1"));
+    assert!(
+        Writer::start(region.memory())
+            .unwrap_err()
+            .contains("version 1")
+    );
     m.w32(H_VERSION, 2);
     m.w32(H_FEATURES, 0);
-    assert!(Writer::start(region.memory()).unwrap_err().contains("windows feature"));
+    assert!(
+        Writer::start(region.memory())
+            .unwrap_err()
+            .contains("windows feature")
+    );
     m.w32(H_FEATURES, FEATURE_WINDOWS);
     m.w64(H_HEAP_SIZE, m.size());
-    assert!(Writer::start(region.memory()).unwrap_err().contains("do not fit"));
+    assert!(
+        Writer::start(region.memory())
+            .unwrap_err()
+            .contains("do not fit")
+    );
     m.w64(H_HEAP_SIZE, m.size() - region.heap());
     m.w64(H_TABLE, region.heap());
-    assert!(Writer::start(region.memory()).unwrap_err().contains("do not fit"));
+    assert!(
+        Writer::start(region.memory())
+            .unwrap_err()
+            .contains("do not fit")
+    );
     m.w64(H_TABLE, TABLE);
     m.copy_in(0, b"VMLABDSQ");
-    assert!(Writer::start(region.memory()).unwrap_err().contains("no VMLABDSP"));
+    assert!(
+        Writer::start(region.memory())
+            .unwrap_err()
+            .contains("no VMLABDSP")
+    );
     m.copy_in(0, MAGIC);
     assert_eq!(m.r32(G_HELPER_EPOCH), 0, "nothing written while refused");
     let writer = start(&mut region);
@@ -140,7 +160,11 @@ fn a_claim_and_a_publication_follow_the_contract() {
     let base = TABLE + window.slot() as u64 * SLOT_SIZE;
     assert_eq!(m.r32(base + S_STATE), STATE_LIVE);
     assert_eq!(m.r64(base + S_WINDOW), window.id());
-    assert_eq!(m.r32(base + S_SEQ), 0, "no frame before the first publication");
+    assert_eq!(
+        m.r32(base + S_SEQ),
+        0,
+        "no frame before the first publication"
+    );
     assert_eq!(m.r32(G_TABLE_SEQ), table_seq + 1);
     assert_eq!(m.r32(base + S_X) as i32, -5);
     assert_eq!(m.r32(base + S_FLAGS), VISIBLE | FOCUSED);
@@ -310,7 +334,10 @@ fn geometry_without_a_frame_moves_the_geometry_sequence() {
         dpi: 120,
     };
     assert!(writer.set_geometry(&window, moved));
-    assert!(!writer.set_geometry(&window, moved), "no change, no sequence");
+    assert!(
+        !writer.set_geometry(&window, moved),
+        "no change, no sequence"
+    );
     assert_eq!(m.r32(base + S_GEOMETRY_SEQ), 1);
     assert_eq!(m.r32(base + S_Y) as i32, -20);
     assert_eq!(m.r32(base + S_FLAGS), VISIBLE | SUSPENDED);
@@ -482,7 +509,10 @@ fn the_pipe_lines_round_trip() {
     ] {
         assert_eq!(FromHelper::parse(&msg.line()), Some(msg));
     }
-    assert_eq!(ToHelper::parse("{\"watch\":{\"session\":-1,\"job\":1}}"), None);
+    assert_eq!(
+        ToHelper::parse("{\"watch\":{\"session\":-1,\"job\":1}}"),
+        None
+    );
     assert_eq!(ToHelper::parse("{\"reboot\":1}"), None);
     assert_eq!(FromHelper::parse("not json"), None);
 }
@@ -589,11 +619,19 @@ fn a_session_with_no_window_in_time_is_reported_once() {
     tracker.watch(2, t0);
     tracker.update(vec![seen(1, Some(2), "b")], t0);
     let just_before = t0 + NO_WINDOW_AFTER - Duration::from_millis(1);
-    assert!(tracker.update(vec![seen(1, Some(2), "b")], just_before).is_empty());
+    assert!(
+        tracker
+            .update(vec![seen(1, Some(2), "b")], just_before)
+            .is_empty()
+    );
     let at = t0 + NO_WINDOW_AFTER;
     assert_eq!(
         tracker.update(vec![seen(1, Some(2), "b")], at),
         vec![Change::NoWindow { session: 1 }]
     );
-    assert!(tracker.update(vec![seen(1, Some(2), "b")], at + Duration::from_secs(60)).is_empty());
+    assert!(
+        tracker
+            .update(vec![seen(1, Some(2), "b")], at + Duration::from_secs(60))
+            .is_empty()
+    );
 }
