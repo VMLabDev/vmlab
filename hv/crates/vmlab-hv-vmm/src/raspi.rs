@@ -1529,12 +1529,13 @@ fn sd_card(
     let Some((disk, image)) = desc.disks.first().zip(card_image) else {
         return Ok(None);
     };
-    let card = SdCard::new(Box::new(crate::factory::SharedDisk(image.clone()))).map_err(
-        |reason| VmmError::DeviceUnavailable {
-            device: "sd",
-            reason: format!("disk `{}`: {reason}", disk.id),
-        },
-    )?;
+    let card =
+        SdCard::new(Box::new(crate::factory::SharedDisk(image.clone()))).map_err(|reason| {
+            VmmError::DeviceUnavailable {
+                device: "sd",
+                reason: format!("disk `{}`: {reason}", disk.id),
+            }
+        })?;
     disks.push(DiskNode {
         id: disk.id.clone(),
         writable: !disk.read_only,

@@ -276,7 +276,10 @@ fn a_dma_read_leaves_the_last_words_for_the_drain_and_stops_with_cmd12() {
             0,
         ],
     );
-    assert_eq!(rig.dma_r(0x400) & (CS_ACTIVE | CS_END | CS_INT), CS_END | CS_INT);
+    assert_eq!(
+        rig.dma_r(0x400) & (CS_ACTIVE | CS_END | CS_INT),
+        CS_END | CS_INT
+    );
     assert!(rig.dma_line.high());
     let edm = rig.r(SDEDM);
     assert_eq!(edm >> edm::COUNT_SHIFT & 0x1f, 3, "the drain's words");
@@ -349,12 +352,12 @@ fn a_channel_started_before_its_command_waits_for_the_dreq() {
     rig.w(SDHBLC, 1);
     rig.command(17, 7 * 512, R1 | cmd::READ);
     rig.dma.poll();
-    assert_eq!(rig.dma_r(0x400) & (CS_ACTIVE | CS_END | CS_INT), CS_END | CS_INT);
-    assert_eq!(rig.dma_r(0x404), 0);
     assert_eq!(
-        rig.ram(0x10_0000, 512),
-        file_bytes(&rig.file, 7 * 512, 512)
+        rig.dma_r(0x400) & (CS_ACTIVE | CS_END | CS_INT),
+        CS_END | CS_INT
     );
+    assert_eq!(rig.dma_r(0x404), 0);
+    assert_eq!(rig.ram(0x10_0000, 512), file_bytes(&rig.file, 7 * 512, 512));
 }
 
 #[test]
@@ -429,7 +432,16 @@ fn a_read_of_1024_blocks_in_a_chain_of_two_blocks_moves_all_of_them() {
     let ti = TI_D_INC | TI_S_DREQ | PERMAP;
     rig.block(
         0x1020,
-        [ti | TI_INT_EN, PORT, BUS | (0x10_0000 + first), total - first - 12, 0, 0, 0, 0],
+        [
+            ti | TI_INT_EN,
+            PORT,
+            BUS | (0x10_0000 + first),
+            total - first - 12,
+            0,
+            0,
+            0,
+            0,
+        ],
     );
     rig.start(
         0x1000,

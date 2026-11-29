@@ -187,10 +187,7 @@ impl RaspiKernel {
         .chain(self.sd.iter().flat_map(|sd| {
             [
                 "-drive".to_string(),
-                format!(
-                    "if=sd,index=0,format=raw,snapshot=on,file={}",
-                    sd.display()
-                ),
+                format!("if=sd,index=0,format=raw,snapshot=on,file={}", sd.display()),
             ]
         }))
         .collect()

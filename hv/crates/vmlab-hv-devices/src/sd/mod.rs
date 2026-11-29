@@ -10,8 +10,8 @@ pub mod sdhost;
 #[cfg(test)]
 mod oracle;
 #[cfg(test)]
-mod tests;
+mod sdhost_oracle;
 #[cfg(test)]
 mod sdhost_tests;
 #[cfg(test)]
-mod sdhost_oracle;
+mod tests;

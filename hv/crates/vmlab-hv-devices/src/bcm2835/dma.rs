@@ -561,8 +561,8 @@ impl Dma {
                         } else {
                             // END and INT clear when 1 is written.
                             let cleared = channel.cs & !(value & (CS_END | CS_INT));
-                            channel.cs = (cleared & !CS_KEPT & !CS_ABORT & !CS_ACTIVE)
-                                | (value & CS_KEPT);
+                            channel.cs =
+                                (cleared & !CS_KEPT & !CS_ABORT & !CS_ACTIVE) | (value & CS_KEPT);
                             // ABORT ends the current block and goes on with
                             // the next.
                             let aborted = value & CS_ABORT != 0 && channel.held;

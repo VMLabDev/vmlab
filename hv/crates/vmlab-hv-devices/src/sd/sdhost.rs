@@ -300,7 +300,8 @@ impl Sdhost {
             match response {
                 Response::None => true,
                 Response::R2(bytes) => {
-                    let word = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+                    let word =
+                        |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
                     self.s.rsp = [word(12), word(8), word(4), word(0)];
                     false
                 }
@@ -345,12 +346,8 @@ impl Sdhost {
                 Direction::Read => self.fill(),
                 Direction::Write => {
                     // Words that were written before the command go first.
-                    let queued: Vec<u8> = self
-                        .s
-                        .fifo
-                        .drain(..)
-                        .flat_map(u32::to_le_bytes)
-                        .collect();
+                    let queued: Vec<u8> =
+                        self.s.fifo.drain(..).flat_map(u32::to_le_bytes).collect();
                     self.to_card(&queued);
                 }
             }
@@ -367,9 +364,7 @@ impl Sdhost {
             SDHSTS => self.s.status | u32::from(self.data_flag()),
             SDVDD => self.s.vdd,
             SDEDM => {
-                self.s.edm
-                    | self.s.fsm
-                    | (self.s.fifo.len() as u32 & 0x1f) << edm::COUNT_SHIFT
+                self.s.edm | self.s.fsm | (self.s.fifo.len() as u32 & 0x1f) << edm::COUNT_SHIFT
             }
             SDHCFG => self.s.config,
             SDHBCT => self.s.hbct,
@@ -514,7 +509,9 @@ impl Snapshot for Sdhost {
             .map_err(|error| invalid(&error.to_string()))?;
         let transfer = u64::from(saved.host.hbct) * u64::from(saved.host.hblc);
         if saved.host.fifo.len() > FIFO_WORDS || saved.host.remaining > transfer {
-            return Err(invalid("the FIFO or the transfer is larger than the controller's"));
+            return Err(invalid(
+                "the FIFO or the transfer is larger than the controller's",
+            ));
         }
         match (&mut self.card, saved.card) {
             (Some(card), Some(state)) => card.restore(state).map_err(|e| invalid(&e))?,

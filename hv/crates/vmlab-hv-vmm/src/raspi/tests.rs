@@ -780,7 +780,11 @@ fn the_pi_3b_refuses_what_it_does_not_have() {
     let mut desc = b1_description(dir.path(), 1, &words);
     with_card(&mut desc, dir.path(), 1 << 20);
     desc.disks.push(desc.disks[0].clone());
-    assert!(refused(&desc).contains("has one disk"), "{}", refused(&desc));
+    assert!(
+        refused(&desc).contains("has one disk"),
+        "{}",
+        refused(&desc)
+    );
     drop(image);
 }
 
@@ -878,9 +882,13 @@ fn sdhost_reads_the_card_of_the_pi_3b_through_a_dma_channel() {
     let image = with_card(&mut desc, dir.path(), 64 << 20);
     {
         use std::os::unix::fs::FileExt;
-        let file = std::fs::OpenOptions::new().write(true).open(&image).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&image)
+            .unwrap();
         file.write_all_at(&0x1234_5678u32.to_le_bytes(), 0).unwrap();
-        file.write_all_at(&0xcafe_f00du32.to_le_bytes(), 1020).unwrap();
+        file.write_all_at(&0xcafe_f00du32.to_le_bytes(), 1020)
+            .unwrap();
     }
     let (reason, log) = run(&desc);
     assert_eq!(log, "sd\n");

@@ -46,8 +46,20 @@ const ALLOWED: &[(&str, &str, u64, usize, &str)] = &[
         "SDHCFG reads what was written, as Linux's driver expects of the \
          hardware; QEMU's SDHOST answers no read of it (0)",
     ),
-    ("*", "*", SDHOST + 0x0c, 0, "SDCDIV keeps what was written; QEMU reads 0"),
-    ("*", "*", SDHOST + 0x08, 0, "SDTOUT keeps what was written; QEMU reads 0"),
+    (
+        "*",
+        "*",
+        SDHOST + 0x0c,
+        0,
+        "SDCDIV keeps what was written; QEMU reads 0",
+    ),
+    (
+        "*",
+        "*",
+        SDHOST + 0x08,
+        0,
+        "SDTOUT keeps what was written; QEMU reads 0",
+    ),
     (
         "*",
         "ACMD41, an inquiry, then with HCS",
@@ -56,7 +68,13 @@ const ALLOWED: &[(&str, &str, u64, usize, &str)] = &[
         "the OCR's voltage window is the spec's 2.7 to 3.6 V (bits 15 to 23); \
          QEMU sets the reserved bits 8 to 14 too (as in RC2)",
     ),
-    ("*", "CMD2: the CID", SDHOST + 0x10, 0, "the CID names vmlab's card"),
+    (
+        "*",
+        "CMD2: the CID",
+        SDHOST + 0x10,
+        0,
+        "the CID names vmlab's card",
+    ),
     ("*", "CMD2: the CID", SDHOST + 0x14, 0, "the CID"),
     ("*", "CMD2: the CID", SDHOST + 0x18, 0, "the CID"),
     ("*", "CMD2: the CID", SDHOST + 0x1c, 0, "the CID"),
