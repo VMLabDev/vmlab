@@ -3638,6 +3638,92 @@ after, and the median over the eight rounds:
   which now spins without taking the lock and so runs more of them in the
   same wait.
 
+### P3-D, measured by card #1282: no heap calls in unlinking and in the translation
+
+Helios, 2026-11-29, *measured*. Before is `9dcf46d5` (`next`), after is
+`b75f5a9f`, whose code is that of the card. One worktree and one target
+directory a side under `b1282`, release builds of `vmlab-hv`, Debian 13
+(template 13.20261001.0) `--suite boot`, the firmware of cards #1220 and #1232, the
+reserved-core pin of card #1205 (no `--cpus`), the sides in turn, one VM at
+a time, four rounds of one boot a side at 1 and at 4 vCPUs. Other cards ran
+builds and VMs at the same time: a load average of 4.4 to 8.6 at the start
+of a boot, and other work kept 2.1 to 5.7 CPUs busy (`other_busy_cpus`).
+The rows are in `bench/history/aarch64.jsonl` with the note "card #1282",
+each with its host load. Sources read: this document, the code of
+`exec.rs`, `lift/builder.rs` and `tests/alloc.rs` of
+`vmlab-hv-tcg-aarch64` and `lib.rs` of `vmlab-hv-tcg-jit`. No QEMU source
+was read (X1 to X3).
+
+- **P3-Da. The heap calls by caller.** A test with an allocator that took
+  a stack trace at each heap call, on the program of J11b (603 blocks, the
+  buffers grown on a first run), not kept in the tree. A translation made
+  13.5 heap calls a block: 4.5 in `compile_with`, most of them the list of
+  the outputs of an exit, made for every load, store and guard and dropped
+  where the exit had its leave already; 5.0 for the cold path of each leave
+  (`split_off` of its operations and a copy of its inputs); 0.5 in
+  `require_aligned`, the list of the aligned addresses of an instruction,
+  which the lifter made new for every block and grew (`finish_grow`); the
+  rest the lists of the block and its box. With chaining, `Jit::link` made
+  one heap call for each block that it linked to (a new list of incoming
+  jumps), and `Jit::unlink_all` freed every list, at every epoch: 9.2 to
+  11.9 million links in a boot at one vCPU.
+- **P3-Db. What changed.** `Jit` keeps the lists of incoming jumps that
+  `unlink_all`, `unlink_to`, `drop_code` and `set_memory` empty in a spare
+  list, and `link` takes one from there: the spare lists and those in use
+  are never more than `incoming` held at once. A leave holds ranges of
+  three lists of the block (`leave_ops`, `leave_inputs`,
+  `leave_outputs`), not three lists of its own. The arguments and the
+  results of a helper call are held in place (`Inline`, at most 8 and 2:
+  the lifter makes calls of one result). The outputs of an exit are made
+  only where a list takes them. The lifter's list of aligned addresses
+  goes back to its `Spare` with the lists of the exits.
+- **P3-Dc. Tests.** `tests/alloc.rs`: a translation of the J11b program
+  makes 5.5 heap calls a block (bound 8, was 16), all of them the lists of
+  the block and its box, and a compile still none.
+  `linking_again_after_unlinking_makes_no_heap_call`: after the run of the
+  program and one run that links again, a run that starts a new epoch
+  undoes every link and links the blocks again with no heap call and no
+  free, three times. K2 (`tests/jit.rs`) and the JIT tests pass
+  (`cargo test --release -p vmlab-hv-tcg-jit -p vmlab-hv-tcg-aarch64`), and
+  `just ci::check` exits 0 on `b75f5a9f`.
+- **P3-Dd. The replay check (J2).** K3 on a Debian 13 boot at one vCPU on
+  the after build (`VMLAB_HV_JIT_CHECK=1`, `VMLAB_HV_JIT_CHECK_RUNS=1000`,
+  `--timeout-scale 4`, load average 5.7 at the start): agent ready after
+  56.6 s, no difference, 38.2 million checked blocks (278.1 million
+  instructions) up to the counter line at 18.0e9 instructions.
+
+**P3-De. The boot rows**, seconds to agent ready and boot MIPS, each round
+before then after, the median over the four rounds, and the load average
+(1 min) at the start of each boot:
+
+| vCPUs | Side | Seconds, rounds 1 to 4 | Median | MIPS, rounds 1 to 4 | Median | Load |
+|---|---|---|---|---|---|---|
+| 1 | before | 33.42, 32.71, 34.44, 38.42 | 33.93 | 538.0, 548.6, 522.1, 467.1 | 530.1 | 8.6, 6.2, 6.8, 6.2 |
+| 1 | after | 33.32, 32.33, 32.21, 32.33 | 32.33 | 542.7, 562.4, 563.2, 563.3 | 562.8 | 7.5, 5.4, 5.8, 5.8 |
+| 4 | before | 26.08, 28.29, 25.93, 25.81 | 26.00 | 750.0, 704.4, 746.5, 754.8 | 748.3 | 6.7, 4.8, 5.4, 4.7 |
+| 4 | after | 25.43, 28.82, 28.16, 25.91 | 27.04 | 766.6, 678.3, 706.4, 750.5 | 728.5 | 6.1, 5.9, 5.4, 4.4 |
+
+- **P3-Df. Verdict.** At one vCPU the boot is 1.05 times faster in the
+  median of the seconds and 1.06 times in the median of the MIPS, and the
+  after side had the higher MIPS in each of the four pairs: inside the
+  estimate of 1.02 to 1.04 times plus the spread of one side (the before
+  MIPS run from 467 to 549). At four vCPUs the medians are 0.96 times in
+  seconds and 0.97 times in MIPS, the after side faster in one pair of
+  four, and the spread of one side (25.4 to 28.8 s) is larger than the
+  difference: these rows show no gain and no loss there. The time of
+  translating did not move measurably: 6.6 and 6.7 µs a block before and
+  after at one vCPU (`translation_ms` over `translations`). Every after
+  boot at one vCPU reached the counter line at 18.0e9 instructions before
+  agent ready and every before boot only the one at 17.0e9, so the counts
+  of the JIT lines (translations 272,000 before against 292,000 to 299,000
+  after) cover different spans. The profile of P1 to P5 was not taken
+  again, so the share of malloc and free after the card is not measured.
+- **P3-Dg. Not done.** A translation still makes one heap call for each
+  list of the block that it makes and one for its box, 5.5 a block of the
+  J11b program; no heap call per block would need the lists of a block in
+  one allocation, or an arena. A compile of a block with a helper that
+  takes its arguments in registers (J13) makes two (`register_call`).
+
 ## 8. The cards
 
 The order is the number. "With" names the cards that can run at the same
@@ -3957,4 +4043,18 @@ python3 bench/run.py --backend vmlab-hv --arch aarch64 --vcpus 1 --repeats 1 --g
 cargo test --release -p vmlab-hv-vmm --lib -- cpus_count an_exclusive
 VMLAB_HV_JIT_CHECK=1 VMLAB_HV_JIT_CHECK_RUNS=1000 python3 bench/run.py --backend vmlab-hv --arch aarch64 \
   --vcpus 2 --repeats 1 --guest debian-13 --suite boot --keep --timeout-scale 4 --hv-bin <after>
+```
+
+Card #1282 (P3-D), one worktree and one target directory a side under `b1282`, the firmware
+of cards #1220 and #1232, the reserved cores of #1205 (no `--cpus`), one VM at a time:
+
+```sh
+# P3-De: the boot rows, before and after in turn, four rounds of one boot a side
+python3 bench/run.py --backend vmlab-hv --arch aarch64 --vcpus 1 --repeats 1 --guest debian-13 \
+  --suite boot --keep --hv-bin <side>/release/vmlab-hv          # and --vcpus 4
+# P3-Dc and P3-Dd: the heap calls, K2, and K3 at one vCPU
+cargo test -p vmlab-hv-tcg-aarch64 --test alloc -- --nocapture
+cargo test --release -p vmlab-hv-tcg-jit -p vmlab-hv-tcg-aarch64
+VMLAB_HV_JIT_CHECK=1 VMLAB_HV_JIT_CHECK_RUNS=1000 python3 bench/run.py --backend vmlab-hv --arch aarch64 \
+  --vcpus 1 --repeats 1 --guest debian-13 --suite boot --keep --timeout-scale 4 --hv-bin <after>
 ```
