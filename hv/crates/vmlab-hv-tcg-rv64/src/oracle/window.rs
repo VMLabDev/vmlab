@@ -817,6 +817,18 @@ pub fn follow<R: std::io::Read>(
             }
         }
         if !what.is_empty() {
+            // Where the leader took a page fault and the follower did not:
+            // the leaf that the page table holds now for its address, which
+            // says whether the follower ran on a translation that it had
+            // cached (C10).
+            if let (Some(cause), Some(tval)) = (
+                COMPARED.iter().position(|name| *name == "scause"),
+                COMPARED.iter().position(|name| *name == "stval"),
+            ) && matches!(theirs[cause], 12 | 13 | 15)
+                && compared(state)[cause] != theirs[cause]
+            {
+                what.push(leaf_report(&cpu.memory, state.csr.satp, theirs[tval]));
+            }
             break End::Difference {
                 pc,
                 what: what.join(", "),
@@ -948,4 +960,33 @@ mod tests {
         let ram = &cpu.memory.bytes()[(low_at - FLASH) as usize..][..4096];
         assert!(ram.iter().all(|byte| *byte == 0xab));
     }
+}
+
+/// The leaf of the page table of `satp` (Sv39 or Sv48) for `address`, as
+/// the text of a difference.
+fn leaf_report(memory: &FlatMemory, satp: u64, address: u64) -> String {
+    let levels = match satp >> 60 {
+        8 => 3,
+        9 => 4,
+        _ => return format!("satp {satp:#x} translates nothing"),
+    };
+    let mut table = (satp & ((1 << 44) - 1)) << 12;
+    for level in (0..levels).rev() {
+        let index = (address >> (12 + 9 * level)) & 0x1ff;
+        let at = table + index * 8;
+        let Some(bytes) = at
+            .checked_sub(memory.base)
+            .and_then(|offset| memory.bytes().get(offset as usize..offset as usize + 8))
+        else {
+            return format!("the table entry of {address:#x} at {at:#x} is outside RAM");
+        };
+        let pte = u64::from_le_bytes(bytes.try_into().expect("eight bytes"));
+        if pte & 1 == 0 || pte & 0xe != 0 {
+            return format!(
+                "the page table now holds {pte:#x} at {at:#x} (level {level}) for {address:#x}"
+            );
+        }
+        table = (pte >> 10 & ((1 << 44) - 1)) << 12;
+    }
+    format!("no leaf for {address:#x}")
 }
