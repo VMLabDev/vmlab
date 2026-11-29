@@ -578,13 +578,13 @@ fn float_size(word: Word, half: bool) -> u32 {
 }
 
 /// `BaseSIMDThreeSameVector`, its tied form and `BaseSIMDThreeScalar`.
-fn three_same(b: &mut Builder, word: Word, half: bool) -> Lifted {
-    let (u, size_bits, opcode) = three_same_bits(word, half);
+fn three_same(b: &mut Builder, word: Word, fp16: bool) -> Lifted {
+    let (u, size_bits, opcode) = three_same_bits(word, fp16);
     let Some((_, plan, floating)) = three_same_plan(u, size_bits, opcode) else {
         return Lifted::Unsupported;
     };
     let size = if floating {
-        float_size(word, half)
+        float_size(word, fp16)
     } else {
         word.size
     };
@@ -737,13 +737,13 @@ fn two_misc_plan(u: bool, size: u32, opcode: u32) -> Option<(&'static str, Two, 
 
 /// The groups "two-register miscellaneous" of vectors and of scalars: twelve
 /// format classes.
-fn two_misc(b: &mut Builder, word: Word, half: bool) -> Lifted {
-    let size_bits = if half { word.size & 2 } else { word.size };
+fn two_misc(b: &mut Builder, word: Word, fp16: bool) -> Lifted {
+    let size_bits = if fp16 { word.size & 2 } else { word.size };
     let Some((_, plan, floating)) = two_misc_plan(word.u, size_bits, bits(word.word, 12, 5)) else {
         return Lifted::Unsupported;
     };
     let size = if floating {
-        float_size(word, half)
+        float_size(word, fp16)
     } else {
         word.size
     };
@@ -835,13 +835,13 @@ fn across_plan(u: bool, high: bool, opcode: u32) -> Option<(&'static str, Op, bo
 
 /// The half-precision forms of `FMAXV` and the others have `U` clear,
 /// where the single-precision forms have it set.
-fn across_lanes(b: &mut Builder, word: Word, half: bool) -> Lifted {
+fn across_lanes(b: &mut Builder, word: Word, fp16: bool) -> Lifted {
     let opcode = bits(word.word, 12, 5);
-    let Some((_, op, floating)) = across_plan(word.u || half, bit(word.word, 23), opcode) else {
+    let Some((_, op, floating)) = across_plan(word.u || fp16, bit(word.word, 23), opcode) else {
         return Lifted::Unsupported;
     };
     let size = if floating {
-        float_size(word, half)
+        float_size(word, fp16)
     } else {
         word.size
     };
@@ -867,13 +867,13 @@ fn pairwise_plan(u: bool, high: bool, opcode: u32) -> Option<(&'static str, Op, 
 }
 
 /// The half-precision forms have `U` clear, as those across lanes.
-fn pairwise_scalar(b: &mut Builder, word: Word, half: bool) -> Lifted {
+fn pairwise_scalar(b: &mut Builder, word: Word, fp16: bool) -> Lifted {
     let opcode = bits(word.word, 12, 5);
-    let Some((_, op, floating)) = pairwise_plan(word.u || half, bit(word.word, 23), opcode) else {
+    let Some((_, op, floating)) = pairwise_plan(word.u || fp16, bit(word.word, 23), opcode) else {
         return Lifted::Unsupported;
     };
     let size = if floating {
-        float_size(word, half)
+        float_size(word, fp16)
     } else {
         3
     };
@@ -1053,7 +1053,7 @@ fn indexed_plan(u: bool, opcode: u32) -> Option<(&'static str, Indexed, bool)> {
 }
 
 /// `BaseSIMDIndexed` and its tied form: `Rn` with one lane of `Rm`.
-fn indexed(b: &mut Builder, word: Word, half: bool) -> Lifted {
+fn indexed(b: &mut Builder, word: Word, fp16: bool) -> Lifted {
     let Some((_, plan, floating)) = indexed_plan(word.u, bits(word.word, 12, 4)) else {
         return Lifted::Unsupported;
     };
@@ -1063,7 +1063,7 @@ fn indexed(b: &mut Builder, word: Word, half: bool) -> Lifted {
         u32::from(bit(word.word, 20)),
     );
     // The index takes the bits that the register number does not need.
-    let (size, index, rm) = if floating && half {
+    let (size, index, rm) = if floating && fp16 {
         (1, h << 2 | l << 1 | m, word.rm & 15)
     } else if floating {
         if word.size & 1 == 0 {
