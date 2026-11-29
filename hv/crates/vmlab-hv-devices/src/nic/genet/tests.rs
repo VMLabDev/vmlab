@@ -190,7 +190,10 @@ fn the_identity_is_genet_5_0_and_the_mac_registers_hold_the_station() {
     // Linux waits for the engine's bit and the bits of rings 0 to 4.
     assert_eq!(nic.read(RDMA + DMA_STATUS), 0x3_ffff);
     nic.write(TDMA + DMA_CTRL, DMA_EN | 1 << 1 | 1 << 17);
-    assert_eq!(nic.read(TDMA + DMA_STATUS), 0x3_ffff & !(1 | 1 << 1 | 1 << 17));
+    assert_eq!(
+        nic.read(TDMA + DMA_STATUS),
+        0x3_ffff & !(1 | 1 << 1 | 1 << 17)
+    );
     nic.write(TDMA + DMA_CTRL, 1 << 1);
     assert_eq!(nic.read(TDMA + DMA_STATUS) & 0x3f, 0x3f);
     // Registers that no rule names keep what is written.
@@ -260,10 +263,7 @@ fn a_frame_in_fragments_leaves_without_its_status_block_and_with_its_checksum() 
     for (index, byte) in frame[udp + 8..].iter_mut().enumerate() {
         *byte = index as u8;
     }
-    let pseudo = ones_sum(
-        ones_sum(0, &frame[ip + 12..ip + 20]),
-        &[0, 17, 0, 38],
-    );
+    let pseudo = ones_sum(ones_sum(0, &frame[ip + 12..ip + 20]), &[0, 17, 0, 38]);
     frame[udp + 6..udp + 8].copy_from_slice(&fold(pseudo).to_be_bytes());
     let info = TX_CSUM_LV | (udp as u32) << 16 | (udp + 6) as u32 | TX_CSUM_PROTO_UDP;
     let block = tsb(info);
@@ -452,10 +452,7 @@ fn the_filters_take_the_match_entries_or_the_station_and_promiscuous_takes_all()
 fn a_frame_too_long_for_the_buffer_is_dropped_and_counted() {
     let mut nic = Nic::new();
     nic.open();
-    nic.write(
-        ring(RDMA, DEFAULT_RING, RING_BUF_SIZE),
-        (256 << 16) | 256,
-    );
+    nic.write(ring(RDMA, DEFAULT_RING, RING_BUF_SIZE), (256 << 16) | 256);
     assert!(nic.dev.receive(&frame_to(MAC, 300)));
     let producer = nic.read(ring(RDMA, DEFAULT_RING, RDMA_PROD_INDEX));
     assert_eq!(producer, 1 << 16, "no buffer used, one discard counted");

@@ -473,16 +473,19 @@ fn raspberry_pi_os_lite_gets_a_lease_and_moves_100_mib_each_way_through_the_gene
     };
 
     // The root shell of systemd's debug-shell on the PL011.
-    wait_for(&mut shell, &mut child, "READY-42", Some("\recho READY-$((6*7))\r"));
+    wait_for(
+        &mut shell,
+        &mut child,
+        "READY-42",
+        Some("\recho READY-$((6*7))\r"),
+    );
     eprintln!("the shell after {:.1} s", started.elapsed().as_secs_f64());
     // NetworkManager asks the peer for a lease.
     wait_for(
         &mut shell,
         &mut child,
         "LEASE-3",
-        Some(
-            "\rip -4 addr show | grep -q 'inet 10.42.0.50/24' && echo LEASE-$((1+2))\r",
-        ),
+        Some("\rip -4 addr show | grep -q 'inet 10.42.0.50/24' && echo LEASE-$((1+2))\r"),
     );
     let leased = started.elapsed();
     let report = peer.report();
@@ -502,10 +505,10 @@ fn raspberry_pi_os_lite_gets_a_lease_and_moves_100_mib_each_way_through_the_gene
     type_line(
         &mut shell,
         &format!(
-                "head -c {TRANSFER} /dev/urandom > /dev/shm/up; \
+            "head -c {TRANSFER} /dev/urandom > /dev/shm/up; \
                  echo UPSUM=$(sha256sum /dev/shm/up | cut -c1-64); \
                  cat /dev/shm/up > /dev/tcp/10.42.0.1/{}; echo UP-$((2+2))DONE\r",
-                vmlab_hv_tests::tcp_peer::SINK_PORT
+            vmlab_hv_tests::tcp_peer::SINK_PORT
         ),
     );
     // The transfer starts when the guest has its sum.
@@ -536,14 +539,13 @@ fn raspberry_pi_os_lite_gets_a_lease_and_moves_100_mib_each_way_through_the_gene
     type_line(
         &mut shell,
         &format!(
-                "echo DOWNSUM=$(cat < /dev/tcp/10.42.0.1/{} | sha256sum | cut -c1-64); \
+            "echo DOWNSUM=$(cat < /dev/tcp/10.42.0.1/{} | sha256sum | cut -c1-64); \
                  echo DOWN-$((2+3))DONE\r",
-                vmlab_hv_tests::tcp_peer::SOURCE_PORT
+            vmlab_hv_tests::tcp_peer::SOURCE_PORT
         ),
     );
     let down_end = wait_for(&mut shell, &mut child, "DOWN-5DONE", None);
-    let down_sum =
-        tagged_sha256(&serial_text(&serial_log), "DOWNSUM=").expect("the guest's sum");
+    let down_sum = tagged_sha256(&serial_text(&serial_log), "DOWNSUM=").expect("the guest's sum");
     assert_eq!(
         down_sum,
         peer.source_sha256(),

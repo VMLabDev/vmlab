@@ -740,7 +740,10 @@ pub fn assemble(
             let NicAttachment::Stream { socket } = &nic.attachment else {
                 return Err(invalid("the GENET of a Pi 4B uses the stream attachment"));
             };
-            (crate::builder::parse_nic_mac(&nic.mac)?, Some(socket.clone()))
+            (
+                crate::builder::parse_nic_mac(&nic.mac)?,
+                Some(socket.clone()),
+            )
         }
         None => (board_info(desc).mac, None),
     };

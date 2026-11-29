@@ -28,9 +28,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 
-use crate::switch::{
-    LEASE_IP, SERVER_IP, SWITCH_MAC, build_dhcp_reply, ip_checksum, parse_dhcp,
-};
+use crate::switch::{LEASE_IP, SERVER_IP, SWITCH_MAC, build_dhcp_reply, ip_checksum, parse_dhcp};
 
 pub const SINK_PORT: u16 = 9000;
 pub const SOURCE_PORT: u16 = 9001;
@@ -200,7 +198,12 @@ impl Peer {
             let stream = client.as_mut().unwrap();
             let mut fd = libc::pollfd {
                 fd: stream.as_raw_fd(),
-                events: libc::POLLIN | if self.out.is_empty() { 0 } else { libc::POLLOUT },
+                events: libc::POLLIN
+                    | if self.out.is_empty() {
+                        0
+                    } else {
+                        libc::POLLOUT
+                    },
                 revents: 0,
             };
             // SAFETY: one valid pollfd.
@@ -223,8 +226,7 @@ impl Peer {
             }
             let mut used = 0;
             while input.len() - used >= 4 {
-                let len =
-                    u32::from_be_bytes(input[used..used + 4].try_into().unwrap()) as usize;
+                let len = u32::from_be_bytes(input[used..used + 4].try_into().unwrap()) as usize;
                 if len > MAX_FRAME {
                     closed = true;
                     break;
@@ -318,9 +320,7 @@ impl Peer {
             return;
         }
         let segment = &ip[header..total];
-        if ip_checksum(&ip[..header]) != 0
-            || tcp_checksum(&ip[12..16], &ip[16..20], segment) != 0
-        {
+        if ip_checksum(&ip[..header]) != 0 || tcp_checksum(&ip[12..16], &ip[16..20], segment) != 0 {
             self.report.lock().bad_checksums += 1;
             return;
         }
@@ -484,11 +484,13 @@ impl Peer {
                     conn.snd_nxt = conn.snd_una;
                     conn.last_progress = now;
                 }
-                let data_end = ISS.wrapping_add(1).wrapping_add(if conn.local_port == SOURCE_PORT {
-                    source_len
-                } else {
-                    0
-                });
+                let data_end =
+                    ISS.wrapping_add(1)
+                        .wrapping_add(if conn.local_port == SOURCE_PORT {
+                            source_len
+                        } else {
+                            0
+                        });
                 let in_flight = conn.snd_nxt.wrapping_sub(conn.snd_una);
                 let room = conn.window.min(WINDOW).saturating_sub(in_flight) as usize;
                 if after(data_end, conn.snd_nxt) {
@@ -534,7 +536,15 @@ impl Peer {
         };
         let (local, rcv_nxt) = (conn.local_port, conn.rcv_nxt);
         if syn_mss {
-            self.raw_segment_options(port, local, seq, rcv_nxt, flags, &[2, 4, 0x05, 0xb4], payload);
+            self.raw_segment_options(
+                port,
+                local,
+                seq,
+                rcv_nxt,
+                flags,
+                &[2, 4, 0x05, 0xb4],
+                payload,
+            );
         } else {
             self.raw_segment(port, local, seq, rcv_nxt, flags, payload);
         }

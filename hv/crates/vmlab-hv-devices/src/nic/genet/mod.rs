@@ -327,7 +327,10 @@ impl Genet {
         self.set(INTRL2_0 + CPU_MASK_STATUS, u32::MAX);
         self.set(INTRL2_1 + CPU_MASK_STATUS, u32::MAX);
         let mac = self.mac;
-        self.set(UMAC_MAC0, u32::from_be_bytes([mac[0], mac[1], mac[2], mac[3]]));
+        self.set(
+            UMAC_MAC0,
+            u32::from_be_bytes([mac[0], mac[1], mac[2], mac[3]]),
+        );
         self.set(UMAC_MAC1, u32::from(u16::from_be_bytes([mac[4], mac[5]])));
         self.set(UMAC_MAX_FRAME_LEN, 1518);
         self.phy = Phy::new();
@@ -481,7 +484,9 @@ impl Genet {
         let base = Self::ring_base(engine, ring);
         let start = self.reg(base + RING_START_ADDR);
         let end = self.reg(base + RING_END_ADDR);
-        let next = self.reg(base + RING_ENGINE_PTR).wrapping_add(DESCRIPTOR_WORDS);
+        let next = self
+            .reg(base + RING_ENGINE_PTR)
+            .wrapping_add(DESCRIPTOR_WORDS);
         let next = if next > end || next < start {
             start
         } else {
@@ -565,11 +570,8 @@ impl Genet {
             if data.len() < STATUS_BLOCK {
                 return;
             }
-            let info = u32::from_le_bytes(
-                data[TSB_CSUM_INFO..TSB_CSUM_INFO + 4]
-                    .try_into()
-                    .unwrap(),
-            );
+            let info =
+                u32::from_le_bytes(data[TSB_CSUM_INFO..TSB_CSUM_INFO + 4].try_into().unwrap());
             data.drain(..STATUS_BLOCK);
             if csum && info & TX_CSUM_LV != 0 {
                 insert_checksum(&mut data, info);
@@ -661,7 +663,10 @@ impl Genet {
             return false;
         }
         let Some(at) = self.descriptor(RDMA, ring) else {
-            log::warn!("{}: the receive ring points outside its descriptors", self.id);
+            log::warn!(
+                "{}: the receive ring points outside its descriptors",
+                self.id
+            );
             return true;
         };
         let rbuf = self.reg(RBUF_CTRL);
@@ -683,7 +688,10 @@ impl Genet {
         if data.len() > buffer || data.len() > DESC_LENGTH_MASK as usize {
             // Too long for one buffer: dropped and counted as a discard.
             let discards = (producer >> 16).wrapping_add(1) & INDEX_MASK;
-            self.set(base + RDMA_PROD_INDEX, (discards << 16) | (producer & INDEX_MASK));
+            self.set(
+                base + RDMA_PROD_INDEX,
+                (discards << 16) | (producer & INDEX_MASK),
+            );
             return self.drop_frame("dropped: longer than a receive buffer");
         }
         let mut status = ((data.len() as u32) << DESC_LENGTH_SHIFT) | DESC_SOP | DESC_EOP;

@@ -465,7 +465,10 @@ fn the_genet_is_there_without_a_nic_and_reports_version_5() {
     program.load(5, map::GENET + 0x80c);
     program.expect(5, 0xdca6_327a);
     // An MDIO read of the PHY's first identifier word is done at once.
-    program.store(map::GENET + 0xe14, (1 << 29) | (1 << 27) | (1 << 21) | (2 << 16));
+    program.store(
+        map::GENET + 0xe14,
+        (1 << 29) | (1 << 27) | (1 << 21) | (2 << 16),
+    );
     program.load(5, map::GENET + 0xe14);
     program.expect(5, (1 << 27) | (1 << 21) | (2 << 16) | 0x766d);
     program.print("genet\n");
@@ -505,7 +508,11 @@ fn the_nic_of_a_pi_4b_is_one_genet_on_the_stream_attachment() {
         model: NicModel::E1000,
         ..nic.clone()
     }];
-    assert!(refused(&desc).contains("is its GENET"), "{}", refused(&desc));
+    assert!(
+        refused(&desc).contains("is its GENET"),
+        "{}",
+        refused(&desc)
+    );
     desc.nics = vec![Nic {
         pci: Some(PciAddress {
             bus: 0,
@@ -514,12 +521,20 @@ fn the_nic_of_a_pi_4b_is_one_genet_on_the_stream_attachment() {
         }),
         ..nic.clone()
     }];
-    assert!(refused(&desc).contains("no PCI address"), "{}", refused(&desc));
+    assert!(
+        refused(&desc).contains("no PCI address"),
+        "{}",
+        refused(&desc)
+    );
     desc.nics = vec![Nic {
         attachment: NicAttachment::Tap { queue_pairs: 1 },
         ..nic.clone()
     }];
-    assert!(refused(&desc).contains("stream attachment"), "{}", refused(&desc));
+    assert!(
+        refused(&desc).contains("stream attachment"),
+        "{}",
+        refused(&desc)
+    );
     desc.nics = vec![Nic {
         mac: "not a mac".into(),
         ..nic.clone()
