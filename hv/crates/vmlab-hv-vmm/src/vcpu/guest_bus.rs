@@ -432,6 +432,7 @@ unsafe fn host_atomic(at: usize, len: usize, op: Rmw, operand: u128) -> Option<u
             // alignment of its size. The guest is little-endian, and so is
             // every host that runs it here (`to_le` is no operation).
             let cell = unsafe { $atomic::from_ptr(at as *mut $unsigned) };
+            // SAFETY: the same bytes as the same size, signed.
             let signed = unsafe { $atomic_signed::from_ptr(at as *mut $signed) };
             let value = (operand as $unsigned).to_le();
             let order = Ordering::SeqCst;
