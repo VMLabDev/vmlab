@@ -12,8 +12,10 @@
 //!
 //! Usage: `rv64_flat IMAGE MAX_INSTRUCTIONS`. It prints one line of JSON:
 //! the instructions retired, the seconds, the MIPS, the exit code of the
-//! guest and the blocks translated. The time holds the translation of the
-//! blocks: nothing is warmed first.
+//! guest and the blocks translated, and with the JIT forms on (card C8, the
+//! default unless `VMLAB_HV_JIT` is `0`) the counts of the JIT. The time
+//! holds the translation and the compiling of the blocks: nothing is warmed
+//! first.
 
 use std::time::Instant;
 use vmlab_hv_tcg::{FlatMemory, Memory};
@@ -61,9 +63,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("tohost {tohost:#x} is not an HTIF exit").into());
     }
     let instructions = cpu.state.instret;
+    let jit = cpu.jit_counts();
     println!(
         "{{\"instructions\": {instructions}, \"seconds\": {seconds}, \"mips\": {}, \
-         \"exit_code\": {}, \"stop\": \"{}\", \"pc\": {pc}, \"translations\": {}}}",
+         \"exit_code\": {}, \"stop\": \"{}\", \"pc\": {pc}, \"translations\": {}, \
+         \"jit\": {}, \"jit_compiled\": {}, \"jit_refused\": {}, \"jit_runs\": {}, \
+         \"jit_chained\": {}, \"jit_hits\": {}, \"jit_served\": {}, \"jit_leaves\": {}, \
+         \"tlb_accesses\": {}, \"tlb_misses\": {}, \"jit_kicks\": {}, \"jit_checked\": {}}}",
         instructions as f64 / seconds / 1e6,
         tohost >> 1,
         if exit == Exit::Budget {
@@ -71,7 +77,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             "ecall"
         },
-        cpu.translations
+        cpu.translations,
+        cpu.jit(),
+        jit.compiled,
+        jit.refused,
+        jit.runs,
+        jit.chained,
+        jit.hits,
+        jit.served,
+        jit.leaves,
+        jit.inline + jit.misses,
+        jit.misses,
+        jit.kicks,
+        jit.checked,
     );
     Ok(())
 }

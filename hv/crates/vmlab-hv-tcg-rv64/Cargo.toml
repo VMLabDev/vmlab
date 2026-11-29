@@ -17,6 +17,8 @@ vmlab-hv-lockstep = { path = "../vmlab-hv-lockstep" }
 # The memory seam (`Memory`, `FlatMemory`, the code stamps) that the core
 # runs over, as the 3d core does (E3c).
 vmlab-hv-tcg = { path = "../vmlab-hv-tcg" }
+# The x86-64 emitter of the block form, for the JIT forms (G8).
+vmlab-hv-tcg-jit = { path = "../vmlab-hv-tcg-jit" }
 parking_lot.workspace = true
 
 [dev-dependencies]
