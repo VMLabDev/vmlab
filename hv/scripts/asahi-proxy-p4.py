@@ -109,6 +109,9 @@ def z2(proxy, cpus):
     proxy.smp_start_secondaries()
     for cpu in range(1, cpus):
         check(f"CPU {cpu} started", proxy.smp_is_alive(cpu))
+        # A secondary starts with its MMU off: m1n1 turns it on in a call
+        # to it, the first IPI that it takes.
+        proxy.mmu_init_secondary(cpu)
     # Each secondary waits in m1n1's deep WFI until a fast IPI: a call is
     # an IPI to it, and the function reads its MPIDR_EL1.
     for cpu in range(1, cpus):
