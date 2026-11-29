@@ -201,6 +201,32 @@ impl Rv64Vcpu {
 }
 
 impl Rv64Vcpu {
+    /// The page-table entries of `vaddr` under `satp`, for the log.
+    fn walk(&mut self, vaddr: u64) -> String {
+        use vmlab_hv_tcg::Memory;
+        let satp = self.cpu.state.csr.satp;
+        let levels = match satp >> 60 {
+            8 => 3,
+            9 => 4,
+            _ => return format!("satp {satp:#x}"),
+        };
+        let mut table = satp & ((1 << 44) - 1);
+        let mut out = format!("satp {satp:#x}");
+        for level in (0..levels).rev() {
+            let index = vaddr >> (12 + 9 * level) & 0x1ff;
+            let address = (table << 12) + index * 8;
+            let mut bytes = [0u8; 8];
+            let _ = self.cpu.memory.read(address, &mut bytes);
+            let entry = u64::from_le_bytes(bytes);
+            out += &format!(" L{level}@{address:#x}={entry:#x}");
+            if entry & 1 == 0 || entry & 0xe != 0 {
+                break;
+            }
+            table = entry >> 10 & ((1 << 44) - 1);
+        }
+        out
+    }
+
     /// One slice a step at a time, with a line in the log for each trap:
     /// the registers that a trap writes, when a step changed them.
     fn run_traced(&mut self) -> CoreExit {
@@ -228,6 +254,10 @@ impl Rv64Vcpu {
                     self.id,
                     self.cpu.state.pc,
                 );
+            }
+            if after != before && matches!(self.cpu.state.csr.scause, 12 | 13 | 15) {
+                let walk = self.walk(self.cpu.state.csr.stval);
+                log::info!("vcpu {} page fault walk: {walk}", self.id);
             }
             if self.cpu.waiting {
                 return CoreExit::Wait;
