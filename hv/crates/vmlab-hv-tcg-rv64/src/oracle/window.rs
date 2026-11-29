@@ -791,34 +791,25 @@ pub fn follow<R: std::io::Read>(
             cpu.state.x[rd] = x[rd - 1];
             *outcome.adopted.entry(name.to_string()).or_default() += 1;
         }
+        let mut what = differences(&cpu.state, pc, &x, &f, &theirs);
+        // The leader reports an instruction whose fetch faults as the first
+        // instruction of the trap handler, after the instruction before it.
+        // The follower takes that fault at its next step: it takes it now
+        // and compares again (C10).
+        if !what.is_empty()
+            && let (Some(cause), Some(tval)) = (
+                COMPARED.iter().position(|name| *name == "scause"),
+                COMPARED.iter().position(|name| *name == "stval"),
+            )
+            && matches!(theirs[cause], 1 | 12)
+            && theirs[tval] == cpu.state.pc
+            && cpu.state.pc != pc
+        {
+            cpu.step();
+            *outcome.adopted.entry("fetch fault".to_string()).or_default() += 1;
+            what = differences(&cpu.state, pc, &x, &f, &theirs);
+        }
         let state = &cpu.state;
-        let mut what = Vec::new();
-        if state.pc != pc {
-            what.push(format!("pc ours {:#x} theirs {pc:#x}", state.pc));
-        }
-        for (i, (ours, theirs)) in state.x[1..].iter().zip(&x).enumerate() {
-            if ours != theirs {
-                what.push(format!("x{} ours {ours:#x} theirs {theirs:#x}", i + 1));
-            }
-        }
-        for (i, (ours, theirs)) in state.f.iter().zip(&f).enumerate() {
-            if ours != theirs {
-                what.push(format!("f{i} ours {ours:#x} theirs {theirs:#x}"));
-            }
-        }
-        for (i, ours) in compared(state).iter().enumerate() {
-            // QEMU's `priv` holds the mode in its low two bits.
-            let theirs = if i == 0 { theirs[i] & 3 } else { theirs[i] };
-            // The enables of counters that QEMU's hart does not have read
-            // zero there (R3).
-            let ours = match COMPARED[i] {
-                "mcounteren" | "scounteren" => *ours & QEMU_COUNTERS,
-                _ => *ours,
-            };
-            if ours != theirs {
-                what.push(format!("{} ours {ours:#x} theirs {theirs:#x}", COMPARED[i]));
-            }
-        }
         if !what.is_empty() {
             // Where the leader took a page fault and the follower did not:
             // the leaf that the page table holds now for its address, which
@@ -990,6 +981,38 @@ mod tests {
         let ram = &cpu.memory.bytes()[(low_at - FLASH) as usize..][..4096];
         assert!(ram.iter().all(|byte| *byte == 0xab));
     }
+}
+
+/// What differs between the follower's `state` and the leader's record.
+fn differences(state: &State, pc: u64, x: &[u64], f: &[u64], theirs: &[u64]) -> Vec<String> {
+    let mut what = Vec::new();
+    if state.pc != pc {
+        what.push(format!("pc ours {:#x} theirs {pc:#x}", state.pc));
+    }
+    for (i, (ours, theirs)) in state.x[1..].iter().zip(x).enumerate() {
+        if ours != theirs {
+            what.push(format!("x{} ours {ours:#x} theirs {theirs:#x}", i + 1));
+        }
+    }
+    for (i, (ours, theirs)) in state.f.iter().zip(f).enumerate() {
+        if ours != theirs {
+            what.push(format!("f{i} ours {ours:#x} theirs {theirs:#x}"));
+        }
+    }
+    for (i, ours) in compared(state).iter().enumerate() {
+        // QEMU's `priv` holds the mode in its low two bits.
+        let theirs = if i == 0 { theirs[i] & 3 } else { theirs[i] };
+        // The enables of counters that QEMU's hart does not have read
+        // zero there (R3).
+        let ours = match COMPARED[i] {
+            "mcounteren" | "scounteren" => *ours & QEMU_COUNTERS,
+            _ => *ours,
+        };
+        if ours != theirs {
+            what.push(format!("{} ours {ours:#x} theirs {theirs:#x}", COMPARED[i]));
+        }
+    }
+    what
 }
 
 /// The leaf of the page table of `satp` (Sv39 or Sv48) for `address`, as
