@@ -11,12 +11,22 @@ import <vmlab-profile.wcl>
 // Every Windows profile from Vista on sets `hyperv`: the enlightenments put
 // Windows' clock on the Hyper-V reference TSC page instead of an emulated
 // timer (§5.2). `windows-xp` and `windows-9x` predate them.
+//
+// No profile turns secure boot on (`secure_boot = false` everywhere): a VM
+// or template that wants it says `secure_boot = true`.
 
 profile "windows-11" {
-  description = "Windows 11: q35, OVMF with secure boot, swtpm 2.0, virtio devices"
+  description = "Windows 11: q35, OVMF (secure boot capable, off by default), swtpm 2.0, virtio devices"
   machine     = "q35"
   firmware    = "ovmf"
-  secure_boot = true
+  // Off in every shipped profile: the apps console's IVSHMEM window driver
+  // and the test-signed win3d driver load only with it off. Windows 11 setup
+  // needs firmware that can do secure boot and a TPM, not secure boot
+  // switched on: `secure_boot_capable` boots OVMF's secure-boot build on a
+  // blank store (setup mode, enforcing nothing). `secure_boot = true` on a VM
+  // or template turns enforcement on.
+  secure_boot = false
+  secure_boot_capable = true
   tpm         = true
   disk_bus    = "virtio"
   nic_model   = "virtio-net-pci"

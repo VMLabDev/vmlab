@@ -12,6 +12,12 @@
 //! record travels with the store: an offline snapshot keeps it, a freeze
 //! carries it.
 //!
+//! A start on the secure-boot build with secure boot off (a profile's
+//! `secure_boot_capable`) says `setup`: like `plain` it vouches for nothing,
+//! but it names the CODE build the store was booted under, so a store last
+//! booted by the plain build keeps that build ([`keeps_plain_build`]) — a
+//! different CODE image changes what the TPM measures, which BitLocker reads.
+//!
 //! A store with no record is one from before vmlab kept it. It is taken at
 //! its word, unless it is byte for byte the blank template under a pairing
 //! that asked for enrolled keys, which no enrolled store is.
@@ -30,14 +36,19 @@ pub(super) enum LastBoot {
     Plain,
     /// With secure boot, from the first start on or since the store was made.
     Secure,
+    /// On the secure-boot build without secure boot (`secure_boot_capable`):
+    /// a blank store in setup mode, where the guest could enroll any key.
+    Setup,
 }
 
 impl LastBoot {
-    pub(super) fn of(secure_boot: bool) -> Self {
-        if secure_boot {
-            LastBoot::Secure
-        } else {
-            LastBoot::Plain
+    /// What a start records: `secure_boot`, else whether it boots the
+    /// secure-boot build (`secure_boot_firmware`).
+    pub(super) fn of(secure_boot: bool, secure_boot_firmware: bool) -> Self {
+        match (secure_boot, secure_boot_firmware) {
+            (true, _) => LastBoot::Secure,
+            (false, true) => LastBoot::Setup,
+            (false, false) => LastBoot::Plain,
         }
     }
 
@@ -45,15 +56,29 @@ impl LastBoot {
         match self {
             LastBoot::Plain => "plain",
             LastBoot::Secure => "secure",
+            LastBoot::Setup => "setup",
         }
     }
 }
 
+/// Whether a start that would boot the secure-boot build with secure boot
+/// off (`secure_boot_capable`) keeps the plain build instead: its store
+/// exists and was last booted by the plain build. Swapping the CODE image
+/// under an existing store changes the TPM's firmware measurement, which
+/// can send BitLocker to recovery, so a store keeps the build it has. A
+/// store with no record predates the record and is taken as the secure-boot
+/// build's, which is what `windows-11` booted then.
+pub(super) fn keeps_plain_build(store_exists: bool, record: Option<LastBoot>) -> bool {
+    store_exists && record == Some(LastBoot::Plain)
+}
+
 /// The record at `path`, or `None` where there is none. A record that does
-/// not say `secure` vouches for nothing, whatever else it says.
+/// not say `secure` vouches for nothing, whatever else it says; one that
+/// says `setup` still names the build it was booted under.
 pub(super) fn read(path: &Path) -> Result<Option<LastBoot>> {
     match std::fs::read_to_string(path) {
         Ok(text) if text.trim() == LastBoot::Secure.word() => Ok(Some(LastBoot::Secure)),
+        Ok(text) if text.trim() == LastBoot::Setup.word() => Ok(Some(LastBoot::Setup)),
         Ok(_) => Ok(Some(LastBoot::Plain)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
@@ -81,7 +106,7 @@ pub(super) fn refusal(
 ) -> Result<Option<String>> {
     let why = match record {
         Some(LastBoot::Secure) => return Ok(None),
-        Some(LastBoot::Plain) => {
+        Some(LastBoot::Plain | LastBoot::Setup) => {
             "was last booted without secure boot, when the guest could write every variable in \
              it, its keys included"
         }
@@ -117,7 +142,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(FILE);
         assert_eq!(read(&path).unwrap(), None);
-        for boot in [LastBoot::Secure, LastBoot::Plain] {
+        for boot in [LastBoot::Secure, LastBoot::Plain, LastBoot::Setup] {
             write(&path, boot).unwrap();
             assert_eq!(read(&path).unwrap(), Some(boot));
         }
@@ -150,9 +175,30 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+        assert!(
+            refusal("dc01", &store, Some(LastBoot::Setup), Some(&blank))
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(
             refusal("dc01", &store, Some(LastBoot::Secure), Some(&blank)).unwrap(),
             None
         );
+    }
+
+    /// A start on the secure-boot build with secure boot off records
+    /// `setup`, and a store last booted by the plain build keeps it; a new
+    /// store, or one booted by the secure-boot build, takes that build.
+    #[test]
+    fn a_store_keeps_the_build_it_was_booted_under() {
+        assert_eq!(LastBoot::of(true, true), LastBoot::Secure);
+        assert_eq!(LastBoot::of(false, true), LastBoot::Setup);
+        assert_eq!(LastBoot::of(false, false), LastBoot::Plain);
+
+        assert!(keeps_plain_build(true, Some(LastBoot::Plain)));
+        for record in [None, Some(LastBoot::Secure), Some(LastBoot::Setup)] {
+            assert!(!keeps_plain_build(true, record), "{record:?}");
+        }
+        assert!(!keeps_plain_build(false, Some(LastBoot::Plain)));
     }
 }
