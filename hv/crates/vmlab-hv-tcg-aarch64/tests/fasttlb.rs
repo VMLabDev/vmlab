@@ -762,7 +762,12 @@ fn a_tlbi_of_a_16k_page_empties_its_four_entries_from_both_tlbs() {
             (VA16 + 0x3000) >> 12,
             true,
         ),
-        ("TLBI RVAAE1 from the page", asm::sys(rvaae1, 4), range(VA16), true),
+        (
+            "TLBI RVAAE1 from the page",
+            asm::sys(rvaae1, 4),
+            range(VA16),
+            true,
+        ),
         (
             "TLBI VAAE1 of the next 16K page",
             asm::sys(op::TLBI_VAAE1, 4),
@@ -833,7 +838,8 @@ fn a_tlbi_of_a_16k_page_empties_its_four_entries_from_both_tlbs() {
         let mut cpu = Cpu::new(FlatMemory::new(RAM, data), state);
         cpu.set_jit(true).expect("the JIT starts");
         for quarter in 0..4u64 {
-            cpu.state.set_x(quarter as usize, VA16 + quarter * 0x1000 + 8);
+            cpu.state
+                .set_x(quarter as usize, VA16 + quarter * 0x1000 + 8);
         }
         cpu.state.set_x(4, argument);
         cpu.state.set_pc(CODE);
@@ -858,7 +864,11 @@ fn a_tlbi_of_a_16k_page_empties_its_four_entries_from_both_tlbs() {
         );
         assert_eq!(cpu.taken, None, "{name}");
         for quarter in 0..4 {
-            assert_eq!(!holds(&cpu, VA16 + quarter * 0x1000), flushed, "{name}: {quarter}");
+            assert_eq!(
+                !holds(&cpu, VA16 + quarter * 0x1000),
+                flushed,
+                "{name}: {quarter}"
+            );
         }
         let dropped = if flushed { 4 } else { 0 };
         assert_eq!(cpu.tlb_entries(), entries - dropped, "{name}");
