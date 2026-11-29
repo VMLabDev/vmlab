@@ -5,7 +5,12 @@
 //!   a64_window_lockstep --plugin <a64lock.so> --dir <scratch directory>
 //!       --windows <directory of VMLAB_HV_A64_WINDOWS> --ram-mib N
 //!       [--qemu <binary>] [--budget N] [--ignore <register>]...
-//!       [--system core|all] [--keep 0|1]
+//!       [--system core|all] [--keep 0|1] [--leader cortex-a53|max]
+//!
+//! With `--leader max` QEMU runs `-cpu max,sve=off,sme=off,pauth=off` and
+//! our CPU `vmlab-v8.5`, and the state is compared under the mask of that
+//! model (T4 of phase-aarch64-v8x): the windows of a boot of the 16K guest
+//! of card Y7 (K6), which `cortex-a53` cannot lead.
 //!
 //! For every `window-<n>.txt` of the directory, in the order of n: QEMU
 //! starts at EL2 from the prelude of the window with our RAM, and our CPU
@@ -33,13 +38,14 @@ use std::time::{Duration, Instant};
 use vmlab_hv_tcg::FlatMemory;
 use vmlab_hv_tcg_aarch64::exec::{Access, machine_jit_from_environment};
 use vmlab_hv_tcg_aarch64::oracle::boot::{self, Adopt, DeviceRead, Leader, Record, WindowImage};
+use vmlab_hv_tcg_aarch64::oracle::lead::Lead;
 use vmlab_hv_tcg_aarch64::oracle::window::{self, Start};
 use vmlab_hv_tcg_aarch64::oracle::{
     Core, Trace, Vectors, compared, normalise, system_difference, system_of,
 };
 use vmlab_hv_tcg_aarch64::sysreg::reg;
 use vmlab_hv_tcg_aarch64::timer::Clock;
-use vmlab_hv_tcg_aarch64::{Cpu, Stop, decode};
+use vmlab_hv_tcg_aarch64::{Cpu, Features, Stop, decode_for};
 
 type Error = Box<dyn std::error::Error>;
 
@@ -85,6 +91,7 @@ struct Arguments {
     ignore: Vec<String>,
     all: bool,
     keep: bool,
+    lead: Lead,
 }
 
 fn arguments() -> Result<Arguments, Error> {
@@ -98,6 +105,7 @@ fn arguments() -> Result<Arguments, Error> {
         ignore: Vec::new(),
         all: false,
         keep: false,
+        lead: Lead::CortexA53,
     };
     let mut args = std::env::args().skip(1);
     while let Some(name) = args.next() {
@@ -112,6 +120,11 @@ fn arguments() -> Result<Arguments, Error> {
             "--ignore" => parsed.ignore.push(value),
             "--system" => parsed.all = value == "all",
             "--keep" => parsed.keep = value == "1",
+            "--leader" => {
+                parsed.lead = Lead::named(&value)
+                    .filter(|lead| *lead != Lead::NeoverseN1)
+                    .ok_or_else(|| format!("the leader {value} is not known: cortex-a53 or max"))?;
+            }
             _ => return Err(format!("unknown argument {name}").into()),
         }
     }
@@ -130,8 +143,10 @@ fn arguments() -> Result<Arguments, Error> {
     Ok(parsed)
 }
 
+/// The name of the record of a word, in any set of the decoder: a window
+/// led by `max` runs the sets of `vmlab-v8.5`.
 fn name_of(encoding: u32) -> String {
-    decode(encoding).map_or_else(
+    decode_for(encoding, Features::ALL).map_or_else(
         || "an undefined word".to_string(),
         |decoded| decoded.record.name().to_string(),
     )
@@ -159,6 +174,10 @@ struct Outcome {
     counters: u64,
     timed: u64,
     identity: BTreeMap<String, u64>,
+    /// `MRS` of SPSR_EL1 whose value the leader had with bits that the
+    /// model does not have (T4: BTYPE, which QEMU's `max` sets at every
+    /// indirect branch), taken from the leader.
+    masked_reads: u64,
     ended: String,
 }
 
@@ -302,7 +321,7 @@ fn run_window(
         qemu: arguments.qemu.clone(),
         plugin: arguments.plugin.clone(),
         directory: directory.clone(),
-        cpu: "cortex-a53".into(),
+        cpu: arguments.lead.cpu().unwrap_or("cortex-a53").into(),
         ram_mib: arguments.ram_mib,
         code: PathBuf::new(),
         vars: PathBuf::new(),
@@ -318,7 +337,10 @@ fn run_window(
         guest: None,
         raspi: None,
     };
-    let state = start.state().ok_or("the window has no state of our CPU")?;
+    let lead = arguments.lead;
+    let state = start
+        .state_as(lead.model())
+        .ok_or("the window has no state of our CPU")?;
     let mut cpu = Cpu::new(FlatMemory::new(RAM_BASE, data), state);
     if machine_jit_from_environment() && !cpu.jit_enabled() {
         cpu.set_jit(true)?;
@@ -358,11 +380,33 @@ fn run_window(
     loop {
         let mut found = {
             let state = &cpu.state;
-            let mut found = Core::of(state).difference(&current.core);
-            found.extend(Vectors::of(state).difference(&current.vectors));
+            let (mut ours, mut leader) = (Core::of(state), current.core);
+            let (mut our_vectors, mut leader_vectors) = (Vectors::of(state), current.vectors);
             let mut theirs = current.system.clone();
             normalise(&mut theirs, &list, &current.core);
-            found.extend(system_difference(&list, &system_of(state, &list), &theirs));
+            let mut mine = system_of(state, &list);
+            // Under the mask of the model against a later leader (T4): the
+            // bits of PSTATE, SPSR_EL1, FPCR and the control registers that
+            // the model does not have, on both sides.
+            if lead.masked() {
+                let pstate = lead.pstate_mask();
+                ours.cpsr &= pstate;
+                leader.cpsr &= pstate;
+                let fpcr = vmlab_hv_tcg_aarch64::sysreg::fpcr_mask(lead.model().features) as u32;
+                our_vectors.fpcr &= fpcr;
+                leader_vectors.fpcr &= fpcr;
+                for values in [&mut mine, &mut theirs] {
+                    for (register, value) in list.iter().zip(values.iter_mut()) {
+                        if register.qemu == "SPSR_EL1" {
+                            *value &= u64::from(pstate) | !0xffff_ffff;
+                        }
+                        *value &= lead.compare_mask(register.row);
+                    }
+                }
+            }
+            let mut found = ours.difference(&leader);
+            found.extend(our_vectors.difference(&leader_vectors));
+            found.extend(system_difference(&list, &mine, &theirs));
             found
         };
         if !last_write_check {
@@ -465,7 +509,24 @@ fn run_window(
         };
         if !writes.is_empty() && !ours().eq(writes.iter().copied()) {
             let (mine, theirs) = (written(ours()), written(writes.iter().copied()));
-            if mine != theirs {
+            // QEMU reports a compare of `CAS` that fails as a write of the
+            // bytes that were there (the instruction lockstep allows it in
+            // `follow::writes_differ`): a byte that only the leader wrote
+            // agrees when it is what our side read there.
+            let read = written(
+                accesses
+                    .iter()
+                    .filter(|access| !access.write)
+                    .map(|access| (access.address, access.value, usize::from(access.bytes))),
+            );
+            let agree = mine.keys().all(|address| theirs.contains_key(address))
+                && theirs
+                    .iter()
+                    .all(|(address, byte)| match mine.get(address) {
+                        Some(ours) => ours == byte,
+                        None => read.get(address) == Some(byte),
+                    });
+            if !agree {
                 println!(
                     "window {number}: memory writes of {} ({:08x}) at {:#x} differ: ours {mine:x?}, the leader {theirs:x?}",
                     name_of(current.encoding),
@@ -503,6 +564,18 @@ fn run_window(
                 }
             }
             Some(Adopt::Call) | None => {}
+        }
+        // `MRS Xt, SPSR_EL1` against a later leader: the bits outside the
+        // mask of the model are the leader's (T4), as the instruction
+        // lockstep takes them (`follow::Expect::Masked`).
+        let rt = (current.encoding & 31) as usize;
+        if lead.masked() && current.encoding & 0xffff_ffe0 == 0xd538_4000 && rt != 31 {
+            let (ours, theirs) = (cpu.state.x(rt), next.core.x[rt]);
+            let outside = !(u64::from(lead.pstate_mask()) | !0xffff_ffff);
+            if ours != theirs && (ours ^ theirs) & !outside == 0 && cpu.taken.is_none() {
+                outcome.masked_reads += 1;
+                cpu.state.set_x(rt, theirs);
+            }
         }
         // The leader took an exception at the fetch of the next instruction
         // (an instruction abort): it has no record of its own, and the next
@@ -547,6 +620,7 @@ fn main() -> Result<(), Error> {
     let mut ends: BTreeMap<String, u32> = BTreeMap::new();
     let mut identity: BTreeMap<String, u64> = BTreeMap::new();
     let mut counters = 0u64;
+    let mut masked_reads = 0u64;
     for number in &numbers {
         let text = std::fs::read_to_string(arguments.windows.join(format!("window-{number}.txt")))?;
         let start = Start::parse(&text)?;
@@ -569,6 +643,7 @@ fn main() -> Result<(), Error> {
                 total += outcome.instructions;
                 differences += outcome.differences;
                 counters += outcome.counters + outcome.timed;
+                masked_reads += outcome.masked_reads;
                 let kind = outcome
                     .ended
                     .split(" by ")
@@ -605,6 +680,11 @@ fn main() -> Result<(), Error> {
     );
     for (kind, count) in &ends {
         println!("  ended at {kind}: {count}");
+    }
+    if arguments.lead.masked() {
+        println!(
+            "  reads of SPSR_EL1 with bits outside the model taken from the leader (T4): {masked_reads}"
+        );
     }
     for (name, count) in &identity {
         println!(

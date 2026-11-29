@@ -110,6 +110,18 @@ pub const MAX_WALK: Profile = Profile {
     extensions: Extensions::NONE,
 };
 
+/// The group walk against the leader `max` (K4 and K5 of phase-aarch64-v8x,
+/// card Y7): `vmlab-v8.5` on the 16K granule alone, at the 40 bits of that
+/// model, with its system features: the `TLBI` by address in 4K units and
+/// the range forms in 16K pages, and the permission and access flag faults
+/// of every level of a 16K walk.
+pub const V8_5_WALK: Profile = Profile {
+    granules: &[14],
+    pa_bits: 40,
+    strict: true,
+    extensions: crate::sysreg::V8_5_EXTENSIONS,
+};
+
 /// The bits 47 to 12 of a descriptor.
 const ADDRESS: u64 = 0x0000_ffff_ffff_f000;
 

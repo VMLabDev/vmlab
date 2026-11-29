@@ -6,6 +6,7 @@
 //! Sources read: none. This file holds no instruction semantics.
 
 pub mod corpus;
+pub mod differential;
 pub mod stream;
 pub mod window;
 
@@ -296,14 +297,27 @@ impl Platform {
 pub struct Rv64 {
     cpu: Cpu<OracleMemory>,
     csrs: Vec<u16>,
+    /// The JIT forms of the core are on (G8, O2): its default unless
+    /// `VMLAB_HV_JIT` turns them off.
+    jit: bool,
 }
 
 impl Rv64 {
     pub fn new(memory: Memory) -> Self {
+        let cpu = Cpu::new(OracleMemory::new(memory));
+        let jit = cpu.jit();
         Self {
-            cpu: Cpu::new(OracleMemory::new(memory)),
+            cpu,
             csrs: COMPARED_CSRS.to_vec(),
+            jit,
         }
+    }
+
+    /// The same core with the JIT forms on or off, for every reset after.
+    pub fn with_jit(mut self, on: bool) -> Self {
+        self.jit = on;
+        self.cpu.set_jit(on);
+        self
     }
 
     pub fn cpu(&self) -> &Cpu<OracleMemory> {
@@ -392,6 +406,7 @@ impl StepCpu for Rv64 {
             return Err(CpuError("the core has no H".into()));
         }
         self.cpu = Cpu::new(OracleMemory::new(memory.clone()));
+        self.cpu.set_jit(self.jit);
         self.cpu.state = from_lockstep(state)?;
         self.csrs = state.csrs.keys().copied().collect();
         self.drive();
@@ -584,8 +599,18 @@ pub fn lockstep_stream(
     oracle: &mut impl StepCpu,
     stream: &stream::Stream,
 ) -> Result<Executed, String> {
+    let jit = Rv64::new(stream.memory.clone()).jit;
+    lockstep_stream_with(oracle, stream, jit)
+}
+
+/// `lockstep_stream` with the JIT forms of this core on or off (O2).
+pub fn lockstep_stream_with(
+    oracle: &mut impl StepCpu,
+    stream: &stream::Stream,
+    jit: bool,
+) -> Result<Executed, String> {
     let executed = executed(stream, 1 << 20)?;
-    let mut core = Rv64::new(stream.memory.clone());
+    let mut core = Rv64::new(stream.memory.clone()).with_jit(jit);
     vmlab_hv_lockstep::run(
         &mut core,
         oracle,

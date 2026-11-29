@@ -2,7 +2,9 @@
 //! it into the pre-decoded block form of `vmlab-hv-tcg-ir` (3d M6, 3e H15),
 //! run it, write the registers back, and take the traps. The FP helpers of
 //! card C3 run as the `Call` operations of a block, and its guards as
-//! `Guard`. Card C8 replaces this loop with the shared one.
+//! `Guard`. Card C8 runs a block that the store keeps as compiled code
+//! where the JIT forms are on (`jit`), and keeps this loop for the rest and
+//! for the replay check (`check`).
 //!
 //! Card C2 adds the A extension (G9): an instruction of A ends its block and
 //! runs here as one step, `lr` and `sc` on the reservation of the hart and
@@ -38,9 +40,15 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 use vmlab_hv_tcg::{CodeStamp, Memory};
+
+mod check;
+mod jit;
+pub use jit::JitCounts;
 use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Place};
 use vmlab_hv_tcg_ir::native::block::Event;
 use vmlab_hv_tcg_ir::native::{Graph, HelperFn, Operation, ScalarId, ScalarType, dce, schedule};
+/// A defect that a test puts into the JIT (`Cpu::seed_jit_defect`).
+pub use vmlab_hv_tcg_jit::Defect as JitDefect;
 
 /// The most instructions in one block.
 pub const BLOCK_LIMIT: u32 = 64;
@@ -98,7 +106,7 @@ struct LoweredExit {
 }
 
 /// One translated block in the block form.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Translated {
     frame: Vec<u64>,
     ops: Vec<Op>,
@@ -118,6 +126,16 @@ struct Translated {
     /// second page, whose translation the key does not name, and not on a
     /// page that PMP does not give one answer.
     keep: bool,
+    /// It ends at `fence.i`: its compiled form goes to no block itself, so
+    /// that the loop looks at the code stamps first (G8c).
+    fence: bool,
+    /// The watch word of its page held from before its stamp to after its
+    /// bytes were read (`Memory::watch_code`), or the memory has none: a
+    /// write into it from now on moves the code mark that the compiled
+    /// forms follow (G8f). Only such a block is compiled.
+    watched: bool,
+    /// Its compiled form (G8), once the JIT ran it.
+    compiled: Option<Box<jit::Compiled>>,
 }
 
 /// The bytes of a reservation set of the model of `rv64-3b.json`: its
@@ -168,6 +186,9 @@ impl Hasher for KeyHasher {
     }
 }
 
+/// The block store of a hart.
+type Blocks = HashMap<jit::BlockKey, Box<Translated>, BuildHasherDefault<KeyHasher>>;
+
 /// What the guest asked for that this hart does not have (DESIGN.md G3e):
 /// it took the Illegal Instruction exception, as the architecture says, and
 /// the VMM logs each kind once.
@@ -217,7 +238,9 @@ pub struct Cpu<M> {
     /// Return an exception from `run` and `step` instead of taking it: for
     /// flat programs that end at an `ecall`.
     pub trap_exits: bool,
-    blocks: HashMap<(u64, u64, u32), Translated, BuildHasherDefault<KeyHasher>>,
+    /// The blocks, by their virtual and physical PC, their limit and the
+    /// key of their context (`jit::context_key`).
+    blocks: Blocks,
     frame: Vec<u64>,
     /// Blocks translated since the CPU was made.
     pub translations: u64,
@@ -228,6 +251,19 @@ pub struct Cpu<M> {
     pub fetched: Option<u32>,
     /// Everything that the guest asked for and the hart does not have.
     pub unknown: std::collections::BTreeSet<Unknown>,
+    /// The JIT forms are on (G8, `set_jit`).
+    jit_on: bool,
+    /// The replay check of the compiled blocks is on (O2, `set_jit_check`).
+    jit_check: bool,
+    /// The defect of the JIT of the tests of O2 (`seed_jit_defect`).
+    jit_defect: JitDefect,
+    /// The JIT of the hart, made at its first compile.
+    forms: Option<Box<jit::Forms>>,
+    /// Why the JIT could not start, when it could not: the blocks then run
+    /// in the interpreter, and the owner of the CPU logs it.
+    pub jit_error: Option<String>,
+    /// The address of the clock of `lines` that the blocks read (G7c).
+    clock: u64,
 }
 
 impl<M: Memory> Cpu<M> {
@@ -246,17 +282,85 @@ impl<M: Memory> Cpu<M> {
             pending: None,
             fetched: None,
             unknown: std::collections::BTreeSet::new(),
+            jit_on: jit::on_from_environment(),
+            jit_check: check::on_from_environment(),
+            jit_defect: JitDefect::None,
+            forms: None,
+            jit_error: None,
+            clock: 0,
         }
     }
 
     /// Drop every translation and every TLB entry.
     pub fn flush(&mut self) {
+        if let Some(forms) = &mut self.forms {
+            forms.forget();
+        }
         self.blocks.clear();
         self.mmu.flush();
     }
 
+    /// Turn the JIT forms on or off (G8). On is the default unless
+    /// `VMLAB_HV_JIT` is `0`, `off` or `false`. Off: every block runs in
+    /// the interpreter of the block form.
+    pub fn set_jit(&mut self, on: bool) {
+        self.jit_on = on;
+    }
+
+    /// Turn the replay check of the compiled blocks on or off (O2): the
+    /// first runs of every compiled block are replayed on the interpreter
+    /// and compared, every access of them through the thunk. On when
+    /// `VMLAB_HV_JIT_CHECK` is `1`. A difference panics: it is a defect of
+    /// the JIT forms.
+    pub fn set_jit_check(&mut self, on: bool) {
+        self.jit_check = on;
+    }
+
+    /// Put `defect` into every block that the JIT compiles from now on: for
+    /// the tests that show that the differential and the replay check catch
+    /// a wrong form (3e DESIGN.md J2). A guest never runs with one.
+    pub fn seed_jit_defect(&mut self, defect: JitDefect) {
+        self.jit_defect = defect;
+        if let Some(forms) = &mut self.forms {
+            forms.seed_defect(defect);
+        }
+    }
+
+    /// Whether the JIT forms are on.
+    pub fn jit(&self) -> bool {
+        self.jit_on
+    }
+
+    /// The counts of the JIT forms since the CPU was made.
+    pub fn jit_counts(&self) -> JitCounts {
+        self.forms
+            .as_ref()
+            .map(|forms| forms.counts())
+            .unwrap_or_default()
+    }
+
+    /// A block left the store: its compiled form is no code to go to.
+    fn dropped(&mut self, old: &Translated) {
+        if let (Some(forms), Some(compiled)) = (&mut self.forms, &old.compiled) {
+            forms.drop_compiled(compiled);
+        }
+    }
+
+    /// The blocks read the clock of `lines` by its address (G7c): new lines
+    /// drop them.
+    fn check_clock(&mut self) {
+        let clock = self.lines.clock_address();
+        if clock != self.clock {
+            if self.clock != 0 {
+                self.flush();
+            }
+            self.clock = clock;
+        }
+    }
+
     /// Run at most `budget` steps.
     pub fn run(&mut self, budget: u64) -> Exit {
+        self.check_clock();
         let mut left = budget;
         while left > 0 {
             // A whole block where the budget allows one, else single steps:
@@ -266,7 +370,7 @@ impl<M: Memory> Cpu<M> {
             } else {
                 1
             };
-            match self.advance(limit, false) {
+            match self.advance(limit, false, left) {
                 Outcome::Steps(steps) => left = left.saturating_sub(u64::from(steps.max(1))),
                 Outcome::Wait => return Exit::Wait,
                 Outcome::Trap(trap) => return Exit::Trap(trap),
@@ -279,7 +383,8 @@ impl<M: Memory> Cpu<M> {
     /// interrupt, or wait one step in `wfi`. `Some` with `trap_exits` set
     /// when the instruction at the PC raises an exception instead.
     pub fn step(&mut self) -> Option<Trap> {
-        match self.advance(1, true) {
+        self.check_clock();
+        match self.advance(1, true, 1) {
             Outcome::Trap(trap) => Some(trap),
             _ => None,
         }
@@ -315,13 +420,13 @@ impl<M: Memory> Cpu<M> {
         Outcome::Steps(completed + 1)
     }
 
-    fn advance(&mut self, limit: u32, stepping: bool) -> Outcome {
+    fn advance(&mut self, limit: u32, stepping: bool, budget: u64) -> Outcome {
         self.fetched = None;
         let lines = self.lines.pending();
         trap::update_mip(&mut self.state, lines);
         // The common case: nothing pending that is enabled, no wait.
         if !self.waiting && csr::mip_with_platform(&self.state, lines) & self.state.csr.mie == 0 {
-            return self.run_block(limit);
+            return self.run_block(limit, budget);
         }
         if self.waiting {
             if trap::wakes(&self.state, lines) {
@@ -342,10 +447,10 @@ impl<M: Memory> Cpu<M> {
             self.tick();
             return Outcome::Steps(1);
         }
-        self.run_block(limit)
+        self.run_block(limit, budget)
     }
 
-    fn run_block(&mut self, limit: u32) -> Outcome {
+    fn run_block(&mut self, limit: u32, budget: u64) -> Outcome {
         let pc = self.state.pc;
         let privilege = self.state.privilege;
         let width = if pc.is_multiple_of(4) { 4 } else { 2 };
@@ -362,130 +467,96 @@ impl<M: Memory> Cpu<M> {
         };
         let physical = fetched.address;
         let limit = if fetched.page_uniform { limit } else { 1 };
-        let key = (pc, physical, limit);
+        let context = jit::context_key(&self.state);
+        let key = (pc, physical, limit, context);
         let valid = self.blocks.get(&key).is_some_and(|block| {
             block.stamp.is_some()
                 && block.stamp == self.memory.code_stamp(block.start, block.len as usize)
         });
         let fresh;
-        let block = if valid {
-            &self.blocks[&key]
+        let block: *const Translated = if valid {
+            &*self.blocks[&key]
         } else {
-            let block = match self.translate(pc, physical, limit) {
+            let block = match self.translate(pc, physical, limit, context) {
                 Ok(block) => block,
                 Err(trap) => return self.raise(trap, 0),
             };
             if block.keep && fetched.page_uniform {
-                self.blocks.insert(key, block);
-                &self.blocks[&key]
+                if let Some(old) = self.blocks.insert(key, Box::new(block)) {
+                    self.dropped(&old);
+                }
+                &*self.blocks[&key]
             } else {
                 fresh = block;
                 &fresh
             }
         };
-        self.fetched = Some(block.first);
-        let frame = &mut self.frame;
-        frame.clear();
-        frame.extend_from_slice(&block.frame);
-        for (place, register) in &block.inputs {
-            place.write(frame, u128::from(self.state.slot(usize::from(*register))));
-        }
-        let mut exit = block.last;
-        for op in &block.ops {
-            if (op.code as u8) < FIRST_EFFECT {
-                // SAFETY: `translate` checked every word and generic index
-                // that the operation names against this frame.
-                let done = unsafe { block::step_unchecked(op, frame, &block.generics) };
-                assert!(
-                    done,
-                    "an operation of the block outside its domain at {pc:#x}"
-                );
-                continue;
-            }
-            match op.code {
-                Code::Guard => {
-                    if (frame[usize::from(op.a)] != 0) != (op.aux == 1) {
-                        exit = op.imm as usize;
-                        break;
-                    }
-                    continue;
-                }
-                Code::Call => {
-                    block.calls[op.imm as usize].run(frame);
-                    continue;
-                }
-                _ => {}
-            }
-            let address = frame[usize::from(op.a)];
-            let bytes = match op.code {
-                Code::Load1 | Code::Store1 => 1,
-                Code::Load2 | Code::Store2 => 2,
-                Code::Load4 | Code::Store4 => 4,
-                Code::Load8 | Code::Store8 => 8,
-                other => unreachable!("not an effect of this core: {other:?}"),
-            };
-            let result = if matches!(
-                op.code,
-                Code::Load1 | Code::Load2 | Code::Load4 | Code::Load8
-            ) {
-                load(&mut self.memory, &mut self.mmu, &self.state, address, bytes)
-                    .map(|value| frame[usize::from(op.dst)] = value)
-            } else {
-                let value = frame[usize::from(op.b)].to_le_bytes();
-                store_data(
-                    &mut self.memory,
-                    &mut self.mmu,
-                    &mut self.reservation,
-                    &self.state,
-                    address,
-                    &value[..bytes],
-                )
-            };
-            if let Err(trap) = result {
-                self.pending = Some(trap);
-                exit = op.imm as usize;
-                break;
+        // SAFETY: the block is in the store or in `fresh`, and nothing below
+        // inserts into the store or removes from it before it is used for
+        // the last time.
+        let block_ref = unsafe { &*block };
+        self.fetched = Some(block_ref.first);
+        if self.jit_on && block_ref.keep && fetched.page_uniform {
+            let key_block = key;
+            if let Some(outcome) = self.run_compiled(key_block, budget) {
+                return outcome;
             }
         }
-        let exit = &block.exits[exit];
+        let mut frame = std::mem::take(&mut self.frame);
+        let exit = interpret(
+            block_ref,
+            &mut frame,
+            &self.state,
+            &mut self.memory,
+            &mut self.mmu,
+            &mut self.reservation,
+            &mut self.pending,
+        );
+        let exit = &block_ref.exits[exit];
         for (register, place) in &exit.writes {
             self.state
-                .set_slot(usize::from(*register), place.read(frame) as u64);
+                .set_slot(usize::from(*register), place.read(&frame) as u64);
         }
         let completed = exit.completed;
-        let next = exit.next.clone();
-        let next_pc = match &next {
-            LoweredNext::Pc(place) => Some(place.read(frame) as u64),
-            LoweredNext::Stop { .. } => None,
-        };
         self.retire(u64::from(completed));
-        match next {
-            LoweredNext::Pc(_) => {
-                self.state.pc = next_pc.expect("a PC exit");
+        let outcome = match &exit.next {
+            LoweredNext::Pc(place) => {
+                self.state.pc = place.read(&frame) as u64;
                 Outcome::Steps(completed)
             }
             LoweredNext::Stop { pc, stop } => {
-                self.state.pc = pc;
-                let result = match stop {
-                    Stop::Atomic(raw) => self.atomic(raw),
-                    Stop::System(raw) => self.system(raw),
-                    Stop::AccessFault { .. } => Err(self.pending.take().expect("a refused access")),
-                    Stop::Ecall => Err(Trap::new(trap::ecall(self.state.privilege), 0)),
-                    Stop::Ebreak => Err(Trap::new(Exception::Breakpoint, pc)),
-                    Stop::Illegal(raw) => {
-                        if decode::decode(raw as u16, (raw >> 16) as u16).mnemonic
-                            == Mnemonic::Illegal
-                        {
-                            self.unknown.insert(Unknown::Encoding(raw));
-                        }
-                        Err(Trap::illegal(raw))
-                    }
-                };
-                match result {
-                    Ok(()) => Outcome::Steps(completed + 1),
-                    Err(trap) => self.raise(trap, completed),
-                }
+                self.state.pc = *pc;
+                self.stop(*pc, *stop, completed, budget)
             }
+        };
+        self.frame = frame;
+        outcome
+    }
+
+    /// Run the instruction at `pc` that ended a block, `stop`, after the
+    /// `completed` steps of the block (and of the blocks chained before it)
+    /// retired. Not when those steps used the budget: the instruction then
+    /// waits for the next call, as the budget of the loop asks.
+    fn stop(&mut self, pc: u64, stop: Stop, completed: u32, budget: u64) -> Outcome {
+        if completed > 0 && u64::from(completed) >= budget {
+            return Outcome::Steps(completed);
+        }
+        let result = match stop {
+            Stop::Atomic(raw) => self.atomic(raw),
+            Stop::System(raw) => self.system(raw),
+            Stop::AccessFault { .. } => Err(self.pending.take().expect("a refused access")),
+            Stop::Ecall => Err(Trap::new(trap::ecall(self.state.privilege), 0)),
+            Stop::Ebreak => Err(Trap::new(Exception::Breakpoint, pc)),
+            Stop::Illegal(raw) => {
+                if decode::decode(raw as u16, (raw >> 16) as u16).mnemonic == Mnemonic::Illegal {
+                    self.unknown.insert(Unknown::Encoding(raw));
+                }
+                Err(Trap::illegal(raw))
+            }
+        };
+        match result {
+            Ok(()) => Outcome::Steps(completed + 1),
+            Err(trap) => self.raise(trap, completed),
         }
     }
 
@@ -748,7 +819,13 @@ impl<M: Memory> Cpu<M> {
     /// Translate the block at the virtual `entry`, which is at the physical
     /// `physical`. A block holds one page of code; an instruction that
     /// crosses a page is alone in its block (R6).
-    fn translate(&mut self, entry: u64, physical: u64, limit: u32) -> Result<Translated, Trap> {
+    fn translate(
+        &mut self,
+        entry: u64,
+        physical: u64,
+        limit: u32,
+        context: u32,
+    ) -> Result<Translated, Trap> {
         self.translations += 1;
         // The protocol of the code watch (`Memory::watch_code`): the page
         // says that it holds code before the stamp is taken, and the stamp
@@ -759,6 +836,13 @@ impl<M: Memory> Cpu<M> {
         let watch = self.memory.watch_code(physical);
         let stamp = self.memory.code_stamp(physical, 1);
         let mut builder = Builder::new(entry);
+        if jit::context_reads_time(context) {
+            builder.time = Some(self.lines.clock_address());
+        }
+        // The watch of the page comes before its stamp, which comes before
+        // its bytes are read (`Memory::watch_code`).
+        let watch = self.memory.watch_code(physical);
+        let mut fence = false;
         let page = entry / PAGE;
         let mut end = entry;
         let mut keep = true;
@@ -782,6 +866,7 @@ impl<M: Memory> Cpu<M> {
                 break;
             }
             first.get_or_insert(raw);
+            fence = insn.mnemonic == Mnemonic::FenceI;
             end = end.max(pc + u64::from(insn.len).min(PAGE - pc % PAGE));
             keep &= !crosses;
             lift::lift(&mut builder, &insn, raw);
@@ -814,7 +899,99 @@ impl<M: Memory> Cpu<M> {
             keep,
         );
         translated.first = first.unwrap_or(0);
+        translated.fence = fence;
+        translated.watched = watch.is_none_or(|word| self.memory.watch_holds(physical, word));
+        if let (Some(forms), true) = (&mut self.forms, watch.is_some()) {
+            forms.code_page(physical);
+        }
         Ok(translated)
+    }
+}
+
+/// Run the operations of `block` on `frame` from the registers of `state`,
+/// as the interpreter of the block form: the index of the exit that it
+/// leaves through, with the exception of a refused access in `pending`.
+fn interpret<M: Memory>(
+    block: &Translated,
+    frame: &mut Vec<u64>,
+    state: &State,
+    memory: &mut M,
+    mmu: &mut Mmu,
+    reservation: &mut Option<Reservation>,
+    pending: &mut Option<Trap>,
+) -> usize {
+    frame.clear();
+    frame.extend_from_slice(&block.frame);
+    for (place, register) in &block.inputs {
+        place.write(frame, u128::from(state.slot(usize::from(*register))));
+    }
+    for op in &block.ops {
+        if (op.code as u8) < FIRST_EFFECT {
+            // SAFETY: `translate` checked every word and generic index that
+            // the operation names against this frame.
+            let done = unsafe { block::step_unchecked(op, frame, &block.generics) };
+            assert!(
+                done,
+                "an operation of the block outside its domain at {:#x}",
+                state.pc
+            );
+            continue;
+        }
+        match op.code {
+            Code::Guard => {
+                if (frame[usize::from(op.a)] != 0) != (op.aux == 1) {
+                    return op.imm as usize;
+                }
+                continue;
+            }
+            Code::Call => {
+                block.calls[op.imm as usize].run(frame);
+                continue;
+            }
+            _ => {}
+        }
+        if let Err(trap) = access(op, frame, memory, mmu, reservation, state) {
+            *pending = Some(trap);
+            return op.imm as usize;
+        }
+    }
+    block.last
+}
+
+/// The bytes of a load or a store of a block.
+fn access_bytes(code: Code) -> usize {
+    match code {
+        Code::Load1 | Code::Store1 => 1,
+        Code::Load2 | Code::Store2 => 2,
+        Code::Load4 | Code::Store4 => 4,
+        Code::Load8 | Code::Store8 => 8,
+        other => unreachable!("not an access of this core: {other:?}"),
+    }
+}
+
+/// Whether the operation is a load.
+fn is_load(code: Code) -> bool {
+    matches!(code, Code::Load1 | Code::Load2 | Code::Load4 | Code::Load8)
+}
+
+/// Run the load or the store `op` of a block on `frame`: the interpreter
+/// and the thunk of compiled code make every access through here.
+fn access<M: Memory>(
+    op: &Op,
+    frame: &mut [u64],
+    memory: &mut M,
+    mmu: &mut Mmu,
+    reservation: &mut Option<Reservation>,
+    state: &State,
+) -> Result<(), Trap> {
+    let address = frame[usize::from(op.a)];
+    let bytes = access_bytes(op.code);
+    if is_load(op.code) {
+        frame[usize::from(op.dst)] = load(memory, mmu, state, address, bytes)?;
+        Ok(())
+    } else {
+        let value = frame[usize::from(op.b)].to_le_bytes();
+        store_data(memory, mmu, reservation, state, address, &value[..bytes])
     }
 }
 
@@ -1143,6 +1320,9 @@ fn lower(
         stamp,
         first: 0,
         keep,
+        fence: false,
+        watched: false,
+        compiled: None,
     }
 }
 

@@ -102,7 +102,7 @@ tcg-a64-plugin-build:
 	@mkdir -p target/tcg
 	gcc -O2 -Wall -Werror -shared -fPIC $(pkg-config --cflags glib-2.0) -o target/tcg/a64lock.so {{a64_crate}}/plugin/a64lock.c
 
-# Run the aarch64 instruction lockstep against QEMU for a group (DESIGN.md O3: c1, dp-immediate, branch, fp, which also compares V0 to V31, FPSR and FPCR, simd, crypto and c7, which do too, system, which also takes the exceptions and compares the system registers, mmu, which runs with the MMU on over random translation tables of the 4K and 64K granules and also compares the memory writes, walk, which does that for the 16K and 64K granules against QEMU's -cpu max, or atomic, the LSE atomics with their memory compared, for the leaders neoverse-n1 and max, card Y4); leader is the CPU of QEMU (cortex-a53, neoverse-n1, or max without SVE, SME and pointer authentication, card Y2); traces are files of the measure plugin with the executed encodings, separated by spaces
+# Run the aarch64 instruction lockstep against QEMU for a group (DESIGN.md O3: c1, dp-immediate, branch, fp, which also compares V0 to V31, FPSR and FPCR, simd, crypto and c7, which do too, system, which also takes the exceptions and compares the system registers, mmu, which runs with the MMU on over random translation tables of the 4K and 64K granules and also compares the memory writes, walk, which does that for the 16K and 64K granules against QEMU's -cpu max, and with the leader max for vmlab-v8.5 on the 16K granule alone (phase-aarch64-v8x K4, K5), or atomic, the LSE atomics with their memory compared, for the leaders neoverse-n1 and max, card Y4); leader is the CPU of QEMU (cortex-a53, neoverse-n1, or max without SVE, SME and pointer authentication, card Y2); traces are files of the measure plugin with the executed encodings, separated by spaces
 [group('tcg')]
 tcg-a64-lockstep group='c1' per_class='100000' seed='1' traces='' corpus='' samples='3' leader='cortex-a53': tcg-a64-plugin-build
 	#!/usr/bin/env bash
@@ -209,14 +209,14 @@ tcg-a64-k4-nightly-install clone results branch='next' at='*-*-* 20:00':
 		flock -n "$results/.lock" bash -c "$job"
 	systemctl --user list-timers vmlab-k4-nightly.timer --no-pager
 
-# Run the windows of a boot against QEMU (card C13b, the O4 form that ends in under two hours): windows is the directory that VMLAB_HV_A64_WINDOWS=<dir>,<first>,<every>,<count> made a boot of our machine write, ram_mib the RAM of that machine, budget the most instructions of one window
+# Run the windows of a boot against QEMU (card C13b, the O4 form that ends in under two hours): windows is the directory that VMLAB_HV_A64_WINDOWS=<dir>,<first>,<every>,<count> made a boot of our machine write, ram_mib the RAM of that machine, budget the most instructions of one window, leader cortex-a53, or max for a boot on vmlab-v8.5 (phase-aarch64-v8x K6)
 [group('tcg')]
-tcg-a64-window-lockstep windows ram_mib budget='20000000': tcg-a64-plugin-build
+tcg-a64-window-lockstep windows ram_mib budget='20000000' leader='cortex-a53': tcg-a64-plugin-build
 	#!/usr/bin/env bash
 	set -euo pipefail
 	dir=$(mktemp -d "${TMPDIR:-/tmp}/a64window.XXXXXX")
 	trap '[ -n "$dir" ] && [ -d "$dir" ] && rm -rf -- "$dir"' EXIT
-	cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_window_lockstep -- --plugin "$PWD/target/tcg/a64lock.so" --dir "$dir" --windows "{{windows}}" --ram-mib "{{ram_mib}}" --budget "{{budget}}" --keep 1
+	cargo run --release -p vmlab-hv-tcg-aarch64 --example a64_window_lockstep -- --plugin "$PWD/target/tcg/a64lock.so" --dir "$dir" --windows "{{windows}}" --ram-mib "{{ram_mib}}" --budget "{{budget}}" --keep 1 --leader "{{leader}}"
 
 # Run kvm-unit-tests for arm64 on QEMU and on vmlab-hv and compare the result lines (DESIGN.md O5; card C10: selftest, gic, timer, psci); it fetches and builds kvm-unit-tests under target/kvm-unit-tests, and tests names the ones to run, separated by spaces
 [group('tcg')]
@@ -344,6 +344,19 @@ asahi-z1 dir='target/asahi-z1':
 	src=$(scripts/asahi-m1n1.sh "{{dir}}")
 	[ -n "$src" ] && [ -d "$src" ] || exit 1
 	VMLAB_HV_TEST_APPLE_M1N1="$src/build/m1n1.macho" VMLAB_HV_TEST_APPLE_PROXYCLIENT="$src/proxyclient" VMLAB_HV_TEST_APPLE_P4="uv run --no-project --with pyserial==3.5 --with construct==2.10.70 python3 -I $PWD/scripts/asahi-proxy-p4.py" cargo test -p vmlab-hv-tests --test s1_apple -- --nocapture
+
+# Run the proofs of asahi Z2: m1n1 v1.9.9 and Linux with its initramfs built from their pinned sources in dir (P7); m1n1 starts the CPUs, takes a fast IPI and a timer FIQ through its proxy (P4), and Linux reaches the initramfs shell at 1, 2 and 8 vCPUs and comes back after a watchdog reboot
+[group('test')]
+asahi-z2 dir='target/asahi-z2':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	boot=$(scripts/asahi-linux.sh "{{dir}}/linux" "$src/build/m1n1.macho")
+	[ -n "$boot" ] && [ -s "$boot" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_M1N1="$src/build/m1n1.macho" VMLAB_HV_TEST_APPLE_LINUX="$boot" VMLAB_HV_TEST_APPLE_PROXYCLIENT="$src/proxyclient" VMLAB_HV_TEST_APPLE_P4="uv run --no-project --with pyserial==3.5 --with construct==2.10.70 python3 -I $PWD/scripts/asahi-proxy-p4.py" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1
 
 # Run S1 of the DWC2 (raspi RC12): the kernel of Raspberry Pi OS Lite, pinned and cached in dir, boots on our Pi 3B (a release build) into the image's initial RAM disk, gets a DHCP lease through the LAN9514 behind the DWC2's hub, then through the 3B+'s LAN7800, and moves 100 MiB each way over TCP, checked by SHA-256, and a SysRq typed on the hub's USB keyboard reaches the console; the serial logs go to dir/usb3b-<nic>.log
 [group('test')]
