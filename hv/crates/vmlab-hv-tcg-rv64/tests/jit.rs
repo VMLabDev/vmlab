@@ -7,6 +7,7 @@
 //! O1 with the JIT on is `tests/lockstep_model.rs` and `tests/corpus.rs`,
 //! which run every stream and every case on both; the stress test of two
 //! harts with the JIT on is in `tests/atomics.rs`.
+use std::sync::atomic::{AtomicU64, Ordering};
 use vmlab_hv_tcg::{FlatMemory, Memory};
 use vmlab_hv_tcg_rv64::decode::Mnemonic::*;
 use vmlab_hv_tcg_rv64::oracle::differential::{Differential, differential, differential_with};
@@ -147,10 +148,9 @@ fn time_reads_the_clock_that_the_machine_gave() {
     for jit in [false, true] {
         let mut cpu = hart(&words, jit);
         cpu.lines.set_time(7);
-        let ticks = std::sync::atomic::AtomicU64::new(500);
-        assert!(cpu.lines.set_clock(move || {
-            ticks.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-        }));
+        let ticks = AtomicU64::new(500);
+        let clock = move || ticks.fetch_add(1, Ordering::SeqCst);
+        assert!(cpu.lines.set_clock(clock));
         assert_eq!(
             cpu.run(100),
             Exit::Trap(Trap::new(Exception::MachineCall, 0))
