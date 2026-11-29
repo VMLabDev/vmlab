@@ -2763,6 +2763,8 @@ struct Env<'a, M> {
     trapped: [u64; TERMINAL_KINDS],
     clears: u64,
     spaces: u64,
+    /// `JitCounts::terminal_epoch` of this run.
+    epoch_left: u64,
 }
 
 /// What a run of compiled code serves a miss of the jump cache from (card
@@ -2890,6 +2892,7 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
         None => env.side.own_writes,
     };
     if env.side.code_written || env.memory.generation() != terminal.generation.wrapping_add(own) {
+        env.epoch_left += 1;
         return 0;
     }
     // SAFETY: the state of the CPU, which compiled code does not touch
@@ -3982,6 +3985,7 @@ unsafe fn run_chained<M: Memory>(
         trapped: [0; TERMINAL_KINDS],
         clears: 0,
         spaces: 0,
+        epoch_left: 0,
     };
     let thunk: jit::Thunk = if env.replay.is_some() {
         replay_thunk::<M>
@@ -4039,6 +4043,7 @@ unsafe fn run_chained<M: Memory>(
     }
     counts.shared_clears += env.clears;
     counts.shared_spaces += env.spaces;
+    counts.terminal_epoch += env.epoch_left;
     // SAFETY: as above.
     let kicked = unsafe { jit::seat::kicked(context) };
     // SAFETY: as above.
@@ -4584,6 +4589,16 @@ pub struct JitCounts {
     pub tlb_flush_ns: u64,
     /// What this CPU and the others of its machine told each other (J7).
     pub machine: MachineCounts,
+    /// Why every link was unlinked (card #1284): a new epoch after a store
+    /// of this CPU into its code (or code mail, or a translation that a
+    /// write raced), a new epoch after the memory moved by a write that is
+    /// not this CPU's, and blocks dropped from the caches. `terminal_epoch`:
+    /// last instructions that the thunk left to the loop because the loop
+    /// would start a new epoch there.
+    pub epochs_written: u64,
+    pub epochs_moved: u64,
+    pub unlinks_dropped: u64,
+    pub terminal_epoch: u64,
 }
 
 /// Make the link that the run before left for `block`, whose code is
@@ -5362,6 +5377,7 @@ impl<M: Memory> Cpu<M> {
         if self.blocks.dropped || self.singles.dropped {
             self.blocks.dropped = false;
             self.singles.dropped = false;
+            self.jit_counts.unlinks_dropped += 1;
             self.unlink_all();
         }
     }
@@ -5977,6 +5993,11 @@ impl<M: Memory> Cpu<M> {
         let expected = self.generation.wrapping_add(own);
         let generation = self.memory.generation();
         if self.side.code_written || generation != expected {
+            if self.side.code_written {
+                self.jit_counts.epochs_written += 1;
+            } else {
+                self.jit_counts.epochs_moved += 1;
+            }
             self.epoch += 1;
             // Chained code skips the check of `usable`: no link may outlive
             // the epoch in which both of its blocks were seen to hold the
