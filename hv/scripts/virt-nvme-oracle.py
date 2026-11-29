@@ -76,6 +76,40 @@ def connect(path, process, timeout=10):
         time.sleep(0.01)
 
 
+class Qmp:
+    def __init__(self, stream):
+        self.stream = stream
+        self.reader = stream.makefile("rb")
+        json.loads(self.reader.readline())
+        self.command("qmp_capabilities")
+
+    def command(self, name, **arguments):
+        message = {"execute": name}
+        if arguments:
+            message["arguments"] = arguments
+        self.stream.sendall(json.dumps(message).encode() + b"\n")
+        while True:
+            reply = json.loads(self.reader.readline())
+            if "event" in reply:
+                continue
+            if "error" in reply:
+                raise RuntimeError(f"QMP {name}: {reply['error']}")
+            return reply["return"]
+
+
+def gic_path(qmp):
+    """The QOM path of the interrupt controller, whose inputs carry INTx."""
+    for index in range(64):
+        path = f"/machine/unattached/device[{index}]"
+        try:
+            kind = qmp.command("qom-get", path=path, property="type")
+        except RuntimeError:
+            continue
+        if kind.startswith("arm-gic"):
+            return path
+    raise RuntimeError("no interrupt controller among the unattached devices")
+
+
 class Recorder:
     """A qtest connection that records every access as a replayable step."""
 
@@ -382,7 +416,7 @@ def observe(q):
 
     q.note("an unknown admin opcode")
     q.submit(0, 0xFF)
-    q.submit(0, 0x80)
+    q.submit(0, 0xC0)
 
     q.note("INTx masked by INTMS and unmasked by INTMC")
     q.bar_write(0x0C, 1)
@@ -395,6 +429,16 @@ def observe(q):
     q.complete(0, acknowledge=False)
     q.bar_write(0x1004, q.heads[0])
     q.bar_read(0x1C)
+
+    q.note("INTx held back by the interrupt disable bit of the command register")
+    q.cfg_write(0x04, 0x0406, 2)
+    q.submit(0, 0x0A, cdw=(0x07,), wait=False)
+    q.settle(0)
+    q.cfg_read(0x04)
+    q.cfg_write(0x04, 0x0006, 2)
+    q.cfg_read(0x04)
+    q.complete(0)
+    q.cfg_read(0x04)
 
     q.note("create I/O queue pair 1 on vector 0")
     q.queue(1, IOSQ1, IOCQ1)
@@ -441,7 +485,8 @@ def observe(q):
     q.submit(1, 0x02, nsid=2, cdw=(0, 0, 0), prp1=DATA)
     q.submit(1, 0x02, nsid=0, cdw=(0, 0, 0), prp1=DATA)
     q.submit(1, 0x7F, nsid=1)
-    q.submit(1, 0x02, nsid=1, cdw=(0, 0, 1023), prp1=DATA, prp2=PRPS)
+    q.note("a transfer one block longer than MDTS allows")
+    q.submit(1, 0x02, nsid=1, cdw=(0, 0, 1024), prp1=DATA, prp2=PRPS)
 
     q.note("the completion queue wraps")
     for _ in range(QUEUE + 4):
@@ -572,19 +617,14 @@ def run(args):
             "-device", f"nvme,drive=disk,serial=vmlab-nvme-0,bus=pcie.0,addr={SLOT}.0",
             "-qtest", f"unix:{directory / 'qtest'},server=on,wait=off",
             "-qtest-log", "/dev/null",
+            "-qmp", f"unix:{directory / 'qmp'},server=on,wait=off",
         ]
         process = subprocess.Popen(argv, stderr=subprocess.PIPE)
         try:
+            qmp = Qmp(connect(directory / "qmp", process))
             recorder = Recorder(connect(directory / "qtest", process))
-            path = None
-            # The GIC: the first unattached device whose inputs take INTx.
-            for index in range(64):
-                try:
-                    recorder.raw(f"irq_intercept_in /machine/unattached/device[{index}]")
-                except RuntimeError:
-                    continue
-                path = index
-                break
+            path = gic_path(qmp)
+            recorder.raw(f"irq_intercept_in {path}")
             result = {"configuration": "nvme", "gic": path, "intx_input": INTX,
                       "disk_bytes": DISK_BYTES,
                       "argv": [str(part).replace(str(directory), "$DIR") for part in argv[1:]],
