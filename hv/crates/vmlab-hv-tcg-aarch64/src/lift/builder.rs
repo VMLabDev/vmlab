@@ -8,6 +8,7 @@
 use crate::exception::Exception;
 use crate::fields::Condition;
 use crate::flags;
+use crate::generated::decode::Features;
 use crate::state::{Context, REGISTER_FILE, slot};
 use vmlab_hv_tcg_ir::native::block::{BlockOf, Event, ExitId, ExitScalars};
 use vmlab_hv_tcg_ir::native::regfile::Writeback;
@@ -19,6 +20,10 @@ pub enum PstateField {
     SpSel,
     DaifSet,
     DaifClr,
+    /// PSTATE.PAN (N1 of phase-aarch64-v8x), on a CPU model that has it.
+    Pan,
+    /// PSTATE.UAO (N6), on a CPU model that has it.
+    Uao,
     /// PSTATE.SSBS (phase-aarch64-v8x N13).
     Ssbs,
     /// PSTATE.DIT (phase-aarch64-v8x N9).
@@ -226,6 +231,9 @@ pub struct Builder {
     /// The lists of the exits of earlier blocks, for the exits of this one
     /// (3e DESIGN.md J11).
     spare: Spare,
+    /// The instruction sets of the CPU model (phase-aarch64-v8x E1): what
+    /// an `MSR FPCR` keeps.
+    features: Features,
 }
 
 /// The lists of the exits of a block that its translator keeps for the
@@ -302,7 +310,20 @@ impl Builder {
             unprivileged: false,
             flags: None,
             spare,
+            features: Features::SET_3D,
         }
+    }
+
+    /// The block is lifted for a CPU model with the sets `features`. The
+    /// model of a CPU never changes, so a block needs no key for it
+    /// (phase-aarch64-v8x E5).
+    pub fn set_features(&mut self, features: Features) {
+        self.features = features;
+    }
+
+    /// The instruction sets of the CPU model.
+    pub fn features(&self) -> Features {
+        self.features
     }
 
     /// Start the instruction at `pc`. The instruction before it is complete.
@@ -1370,6 +1391,40 @@ impl Builder {
         let exit = self.exit_before(class, Some(address));
         self.block.events.push(Event::Guard {
             condition: aligned,
+            expected: true,
+            exit,
+        });
+    }
+
+    /// An ordered load or store of a CPU with LSE2 (N10 of
+    /// phase-aarch64-v8x) in a block lifted without `Context::strict`: leave
+    /// the block with an alignment fault before this instruction where the
+    /// `bytes` bytes at `address` leave their aligned block of 16 bytes and
+    /// SCTLR_EL1.nAA is clear. Inside 16 bytes, or with nAA, no fault. The
+    /// fault comes before the walk, as on QEMU's `max` (the lockstep of card
+    /// Y6). What Device memory asks comes from `require_aligned` beside it.
+    pub fn require_lse2(&mut self, address: ScalarId, bytes: u8, write: bool) {
+        if bytes == 1 || self.context.naa {
+            return;
+        }
+        let last = self.imm(64, u64::from(bytes) - 1);
+        let end = self.binary(64, Binary::Add, address, last);
+        let changed = self.binary(64, Binary::Xor, address, end);
+        let mask = self.imm(64, !15);
+        let high = self.binary(64, Binary::And, changed, mask);
+        let inside = self.is_zero(64, high);
+        if self.block.graph.literal(inside) == Some(1) {
+            return;
+        }
+        let class = ExceptionClass::Alignment {
+            write,
+            always: true,
+            unprivileged: self.unprivileged,
+            device: bytes,
+        };
+        let exit = self.exit_before(class, Some(address));
+        self.block.events.push(Event::Guard {
+            condition: inside,
             expected: true,
             exit,
         });

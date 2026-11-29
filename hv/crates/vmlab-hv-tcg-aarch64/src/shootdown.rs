@@ -47,6 +47,10 @@ pub enum Invalidation {
     Page { argument: u64, asid: Option<u16> },
     /// The entries of one ASID (`ASIDE1`).
     Asid(u16),
+    /// The entries of a range of addresses, of one ASID or of every ASID
+    /// (`RVAE1`, `RVALE1`, `RVAAE1`, `RVAALE1`, N11 of phase-aarch64-v8x).
+    /// `argument` is the register of the operation (`mmu::range_of`).
+    Range { argument: u64, asid: Option<u16> },
     /// The write entries of the fast TLB for the physical page at this
     /// address: another CPU translates code there (H11c).
     CodePage(u64),

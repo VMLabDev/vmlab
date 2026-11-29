@@ -521,7 +521,7 @@ pub fn ordered_unscaled(b: &mut Builder, record: Record, offset: u32, rn: u32, r
     let bytes = access.bytes();
     let offset = sign_extend(u64::from(offset & 0x1ff), 9);
     with_base(b, rn, offset, Index::Offset, |b, address| {
-        b.require_aligned(address, bytes, bytes, !access.load, true);
+        require_ordered_alignment(b, address, bytes, !access.load);
         transfer(b, access, rt, address)
     });
     Lifted::Next
@@ -538,10 +538,24 @@ fn ordered_access(b: &mut Builder, record: Record, rn: u32, rt: u32, load: bool)
         load,
     };
     let address = b.x_or_sp(rn, 64);
-    // On every memory, not only where the memory asks for it.
-    b.require_aligned(address, bytes, bytes, !access.load, true);
+    require_ordered_alignment(b, address, bytes, !access.load);
     transfer(b, access, rt, address);
     Lifted::Next
+}
+
+/// The alignment rule of an ordered load or store (`LDAR`, `STLR`, `LDAPR`,
+/// `LDAPUR`, `STLUR`, `LDLAR`, `STLLR`) of `bytes` bytes at `address`.
+fn require_ordered_alignment(b: &mut Builder, address: ScalarId, bytes: u8, write: bool) {
+    let context = b.context();
+    if context.lse2 && !context.strict {
+        // LSE2 (N10): no fault inside 16 bytes, none with SCTLR_EL1.nAA,
+        // but where the memory asks for the alignment.
+        b.require_lse2(address, bytes, write);
+        b.require_aligned(address, bytes, bytes, write, false);
+    } else {
+        // On every memory, not only where the memory asks for it.
+        b.require_aligned(address, bytes, bytes, write, true);
+    }
 }
 
 /// The register `index` of a list of vector registers that starts at `vt`:
