@@ -824,8 +824,10 @@ fn the_pi_3b_map_says_which_devices_the_machine_has() {
     // The DWC2 and the MPHI (RC12).
     assert!(pi3b(b1::DWC2 + 0x440));
     assert!(pi3b(b1::MPHI + 0x50));
-    // The RNG is not here yet.
-    assert!(!pi3b(0x3f10_4000));
+    // The RNG and the thermal sensor (RC13); the VideoCore's HVS is not.
+    assert!(pi3b(b1::RNG + 0x10));
+    assert!(pi3b(b1::THERMAL + 4));
+    assert!(!pi3b(0x3f40_0000));
     assert!(!pi3b(map::UART0));
 }
 
