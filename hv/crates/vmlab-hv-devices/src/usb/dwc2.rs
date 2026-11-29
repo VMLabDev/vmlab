@@ -73,6 +73,8 @@ const PRTINT: u32 = 1 << 24;
 const HCHINT: u32 = 1 << 25;
 const PTXFEMP: u32 = 1 << 26;
 const CONIDSTSCHNG: u32 = 1 << 28;
+/// The remote wakeup of the device on a suspended port (`WkUpInt`).
+const WKUPINT: u32 = 1 << 31;
 /// The bits that the core computes: a write leaves them.
 const GINTSTS_READ_ONLY: u32 = CURMOD | (1 << 4) | NPTXFEMP | 0xc0 | PRTINT | HCHINT | PTXFEMP;
 
@@ -265,7 +267,26 @@ impl Dwc2 {
                 self.run(n);
             }
         }
+        self.wake();
         self.update_irq();
+    }
+
+    /// The remote wakeup of a suspended device (card RC13): the hubs resume
+    /// the ports whose device signals it, and when the root port is
+    /// suspended and its device signals it the core detects the wakeup: it
+    /// drives resume (`PRTRES`) and raises `WkUpInt`. The driver ends the
+    /// resume by clearing `PRTRES`, which leaves the port out of suspend.
+    /// Without it a keyboard that Linux autosuspends behind the hub never
+    /// types again.
+    fn wake(&mut self) {
+        let Some(root) = &mut self.root else {
+            return;
+        };
+        root.device.resume_ports();
+        if self.hprt & PRTSUSP != 0 && self.hprt & PRTRES == 0 && root.device.remote_wakeup() {
+            self.hprt |= PRTRES;
+            self.gintsts |= WKUPINT;
+        }
     }
 
     fn connected(&self) -> bool {
@@ -428,6 +449,10 @@ impl Dwc2 {
         }
         hprt = (hprt & !(PRTPWR | PRTRST | PRTSUSP | PRTRES | PRTTSTCTL))
             | (value & (PRTPWR | PRTSUSP | PRTRES | PRTTSTCTL));
+        // The end of a resume leaves the port out of suspend.
+        if self.hprt & PRTRES != 0 && value & PRTRES == 0 {
+            hprt &= !PRTSUSP;
+        }
         let was_reset = self.hprt & PRTRST != 0;
         if value & PRTPWR == 0 {
             hprt &= !(PRTENA | PRTRST);

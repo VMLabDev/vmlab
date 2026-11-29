@@ -341,6 +341,7 @@ impl UsbDevice for Hub {
         if self.configuration == 0 {
             return UsbTransfer::Nak;
         }
+        self.resume_ports();
         let mut bitmap = vec![0u8; self.ports.len() / 8 + 1];
         for (index, port) in self.ports.iter().enumerate() {
             if port.changed() {
@@ -353,6 +354,19 @@ impl UsbDevice for Hub {
         }
         bitmap.truncate(max_length);
         UsbTransfer::Ack(bitmap)
+    }
+
+    fn resume_ports(&mut self) {
+        for port in &mut self.ports {
+            let Some(device) = &mut port.device else {
+                continue;
+            };
+            device.device.resume_ports();
+            if port.suspended && device.device.remote_wakeup() {
+                port.suspended = false;
+                port.suspend_change = true;
+            }
+        }
     }
 
     fn downstream(&mut self) -> Vec<&mut Attached> {
@@ -519,6 +533,42 @@ mod tests {
             hub.control(setup(0xa3, 0, 0, 7, 4), &[]),
             UsbTransfer::Stall
         );
+    }
+
+    /// A keyboard on a suspended port that has a key to report wakes: the
+    /// hub resumes the port, sets its suspend change, and with its own
+    /// remote wakeup on signals upstream (card RC13).
+    #[test]
+    fn a_suspended_keyboard_with_a_key_resumes_its_port() {
+        let mut hub = Hub::new(LAN9514_HUB);
+        hub.attach(2, Box::new(Keyboard::new("k"))).unwrap();
+        ack(hub.control(setup(0, 9, 1, 0, 0), &[]));
+        ack(hub.control(setup(0x23, 3, PORT_POWER, 2, 0), &[]));
+        ack(hub.control(setup(0x23, 1, C_PORT_CONNECTION, 2, 0), &[]));
+        ack(hub.control(setup(0x23, 3, PORT_RESET, 2, 0), &[]));
+        ack(hub.control(setup(0x23, 1, C_PORT_RESET, 2, 0), &[]));
+        // The keyboard configured with its remote wakeup on, as Linux
+        // does before it autosuspends a HID device that is open.
+        {
+            let keyboard = &mut hub.downstream()[0].device;
+            ack(keyboard.control(setup(0, 9, 1, 0, 0), &[]));
+            ack(keyboard.control(setup(0, 3, 1, 0, 0), &[]));
+        }
+        ack(hub.control(setup(0, 3, 1, 0, 0), &[]));
+        ack(hub.control(setup(0x23, 3, PORT_SUSPEND, 2, 0), &[]));
+        let status = ack(hub.control(setup(0xa3, 0, 0, 2, 4), &[]));
+        assert_eq!(status[0] & 0x04, 0x04, "suspended");
+        hub.resume_ports();
+        assert!(!hub.remote_wakeup(), "nothing to report yet");
+        hub.inject_key("a", true).unwrap();
+        hub.resume_ports();
+        let status = ack(hub.control(setup(0xa3, 0, 0, 2, 4), &[]));
+        assert_eq!(status[0] & 0x04, 0, "resumed");
+        assert_eq!(status[2] & 0x04, 0x04, "the suspend changed");
+        assert!(hub.remote_wakeup());
+        assert_eq!(hub.transfer(0x81, &[], 1), UsbTransfer::Ack(vec![1 << 2]));
+        ack(hub.control(setup(0x23, 1, C_PORT_SUSPEND, 2, 0), &[]));
+        assert_eq!(hub.transfer(0x81, &[], 1), UsbTransfer::Nak);
     }
 
     #[test]
