@@ -276,11 +276,14 @@ def observe_uart(q):
     q.read(reg(0), 1)
     q.read(reg(5), 1)
     q.read(reg(2), 1)
-    q.receive(b"bc", ready)
+    # One byte at a time: with two, when QEMU's main loop hands the UART
+    # the second one after the first is read varies from run to run.
+    q.receive(b"b", ready)
     q.read(reg(5), 1)
     q.read(reg(0), 4)
     q.read(reg(5), 1)
-    time.sleep(0.2)
+    q.receive(b"c", ready)
+    q.read(reg(5), 1)
     q.read(reg(0), 1)
     q.read(reg(5), 1)
 

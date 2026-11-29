@@ -847,7 +847,7 @@ so the CLINT and PLIC runs use `accel=tcg` with the vCPUs stopped (`-S`,
 
 | Run | Accel | Lines intercepted | Steps |
 |---|---|---|---|
-| `uart` | qtest | PLIC inputs (source 10) | 174 |
+| `uart` | qtest | PLIC inputs (source 10) | 176 |
 | `rtc` | qtest | PLIC inputs (source 11) | 152 |
 | `test` | qtest | none, QMP events | 31 |
 | `virtio-mmio` | qtest | none | 236 |
