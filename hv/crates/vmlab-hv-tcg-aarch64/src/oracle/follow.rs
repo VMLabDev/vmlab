@@ -35,7 +35,7 @@ use super::leader::{Ahead, Leader, VECTOR};
 use super::{Compared, Core, Trace, Vectors, normalise, system_difference, system_of};
 use crate::exception::{Cause, Exception};
 use crate::exec::{Access, Cpu, Stop, Taken};
-use crate::generated::decode::{Features, Record, decode, decode_for};
+use crate::generated::decode::{Record, decode, decode_for};
 use crate::state::State;
 use crate::sysreg::QEMU_CORTEX_A53;
 use crate::timer::Clock;
@@ -174,7 +174,7 @@ impl std::fmt::Display for Difference {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(f, "difference: {}", self.what)?;
         if let Some((encoding, before)) = &self.instruction {
-            let name = decode_for(*encoding, Features::ALL)
+            let name = decode_for(*encoding, crate::Features::ALL)
                 .map_or("(undefined)", |decoded| decoded.record.name());
             writeln!(f, "  instruction {encoding:08x} {name}")?;
             writeln!(f, "  before {before}")?;
@@ -1592,8 +1592,10 @@ impl Follower {
                     // of that RAM is from the first reset. A branch of the
                     // stream that lands there runs data on both sides: the
                     // round ends, as at a PC outside the mirrored memory.
+                    // Also where the words agree: data can be a store into
+                    // QEMU's flash, which our side does not have (card Y3,
+                    // an `STLURB` of the device tree at 0x40000208).
                     if core.pc & 3 == 0
-                        && word != encoding
                         && round.reset
                         && !self.translated
                         && !round.memory.iter().any(|(address, bytes)| {

@@ -6852,6 +6852,13 @@ fn pstate(state: &mut State, field: PstateField, immediate: u8) -> Result<(), Ex
                 state.daif &= !immediate;
             }
         }
+        // At EL0 too. The bit is CRm<0> (phase-aarch64-v8x N9, N13).
+        PstateField::Dit if !sysreg::DIT.holds(&state.system) => return Err(Exception::Undefined),
+        PstateField::Dit => state.dit = immediate & 1 != 0,
+        PstateField::Ssbs if !sysreg::SSBS2.holds(&state.system) => {
+            return Err(Exception::Undefined);
+        }
+        PstateField::Ssbs => state.ssbs = immediate & 1 != 0,
     }
     Ok(())
 }

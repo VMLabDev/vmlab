@@ -505,20 +505,24 @@ fn loopback_overrun_has_highest_interrupt_priority_and_lsr_clears_it() {
 }
 
 #[test]
-fn modem_loopback_routes_pins_and_latches_deltas_until_read() {
+fn modem_loopback_routes_pins_without_deltas_as_qemu() {
+    // QEMU 11.1.3 (`docs/hwref/riscv-virt-devices-oracle.json`, run
+    // `uart`): MSR follows the pins of MCR in loopback, sets no delta bit
+    // and raises no modem status interrupt, and reads the host's lines
+    // again after it.
     let (mut serial, rec) = make();
     write(&mut serial, 1, 8);
     write(&mut serial, 4, 0x10);
-    assert!(irq(&rec));
-    assert_eq!(read(&mut serial, 6), 0x0b);
     assert!(!irq(&rec));
-    write(&mut serial, 4, 0x1f);
-    assert_eq!(read(&mut serial, 6), 0xfb);
-    write(&mut serial, 4, 0x10);
-    assert_eq!(read(&mut serial, 6), 0x0f);
     assert_eq!(read(&mut serial, 6), 0);
+    write(&mut serial, 4, 0x1f);
+    assert_eq!(read(&mut serial, 6), 0xf0);
+    assert_eq!(read(&mut serial, 6), 0xf0);
+    write(&mut serial, 4, 0x12);
+    assert_eq!(read(&mut serial, 6), 0x10);
     write(&mut serial, 4, 0);
-    assert_eq!(read(&mut serial, 6), 0xbb);
+    assert_eq!(read(&mut serial, 6), 0xb0);
+    assert!(!irq(&rec));
 }
 
 #[test]
