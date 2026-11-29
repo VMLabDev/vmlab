@@ -12,11 +12,12 @@
 //! bank, with its variables in the second (DESIGN.md F4, F5). A write of
 //! the test device powers the machine off or resets it in place.
 //!
-//! Sources read (DESIGN.md, "Sources and licences"): L4, OpenSBI's
-//! documentation of `fw_dynamic`; L10, the map, the tree, the reset ROM
-//! and the fw_cfg items of a running QEMU 11.1.3
-//! (`docs/hwref/riscv-virt-machine.json`); L11, the documents that
-//! `tree.rs` names. No QEMU source was read.
+//! Sources read (DESIGN.md, "Sources and licences"): L10, the map, the
+//! tree, the reset ROM with its `fw_dynamic_info` record, and the fw_cfg
+//! items of a running QEMU 11.1.3 (`docs/hwref/riscv-virt-machine.json`),
+//! and L2 for the encodings of the ROM. OpenSBI's documentation (L4) was
+//! not needed: the record is pinned by what QEMU hands OpenSBI. No QEMU
+//! source was read.
 
 mod fw_cfg;
 pub mod rom;

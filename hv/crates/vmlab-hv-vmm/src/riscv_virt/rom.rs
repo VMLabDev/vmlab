@@ -4,9 +4,8 @@
 //! Every hart starts at 0x1000. The ROM sets `a0` to the hart's
 //! `mhartid`, `a1` to the address of the device tree and `a2` to the
 //! address of a `fw_dynamic_info` record, and jumps to the SBI firmware at
-//! the base of RAM in M-mode. The record (OpenSBI's `fw_dynamic`
-//! documentation, L4) names the next stage: the first flash bank, in
-//! S-mode.
+//! the base of RAM in M-mode. The record names the next stage: the first
+//! flash bank, in S-mode.
 //!
 //! What QEMU 11.1.3 puts there was read from a running QEMU through qtest
 //! (`docs/hwref/riscv-virt-machine.json`, L10): the same registers, the

@@ -721,6 +721,17 @@ pub fn follow<R: std::io::Read>(
         end: End::Stream,
         adopted: BTreeMap::new(),
     };
+    // A window whose first instruction is outside RAM without translation
+    // (EDK2's PEI runs from the flash) has nothing to follow: the leader's
+    // flash holds the prelude.
+    let bare = cpu.state.privilege == Privilege::Machine || cpu.state.csr.satp >> 60 == 0;
+    if bare && !(ram.0..ram.1).contains(&cpu.state.pc) {
+        outcome.end = End::Device {
+            address: cpu.state.pc,
+            pc: cpu.state.pc,
+        };
+        return Ok(outcome);
+    }
     // The register to take from the leader at the next record.
     let mut adopt: Option<(usize, &'static str)> = None;
     // The leader runs its reset ROM and the prelude first: the window

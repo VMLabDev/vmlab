@@ -930,6 +930,18 @@ line asserts at each change of a function that leaves it high), the speeds
 before and after,
 and what it left to C7 and C9.
 
+C7 is done (card #1338): the module `riscv_virt` of `vmlab-hv-vmm` (the map,
+the tree, the reset ROM, the two flash banks, fw_cfg, the devices of C6 and
+the PCI host on INTx), the proto kind `riscv_virt` with its `sbi` path (F4),
+and the window boot lockstep (O3: `plugin/rv64lock.c`, `oracle/window.rs`,
+`just tcg-rv64-window-lockstep`). What QEMU puts in place before the first
+instruction is recorded in `docs/hwref/riscv-virt-machine.json`; the tree
+goes at the last 2 MiB boundary below the end of RAM that leaves room for
+it. The Debian build of `RISCV_VIRT` of F5 has no internal shell, so S1 ends
+at EDK2's front page, as QEMU's run does. Its proof, the translator fix that
+the boot needed, and what it left to C8 to C10 are in the C7 part of
+`crates/vmlab-hv-tcg-rv64/VERIFICATION.md`.
+
 Side by side: after C1, two agents (C2, C3). After C2, three (C3, C4, C5),
 and C6 as soon as C4 gives it a test VM. C7 and C8 run together. The longest
 chain is C1, C2, C4, C7, C10, C11, C12.

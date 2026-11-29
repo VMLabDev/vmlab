@@ -10,12 +10,8 @@
 //! is absent. `/chosen` carries a fresh `rng-seed`, as QEMU's does.
 //!
 //! Sources read (DESIGN.md, "Sources and licences"): L10, the tree of a
-//! running QEMU; L11, the Devicetree Specification 0.4 and the binding
-//! documents of the Linux tree for `riscv,cpus`, `riscv,cpu-intc`,
-//! `sifive,plic-1.0.0`, `sifive,clint0`, `google,goldfish-rtc`,
-//! `ns16550a`, `syscon-poweroff`, `syscon-reboot`, `qemu,fw-cfg-mmio`,
-//! `cfi-flash`, `virtio,mmio` and `pci-host-ecam-generic`. No QEMU source
-//! was read.
+//! running QEMU, node for node and property for property. No binding
+//! document was needed beyond it, and no QEMU source was read.
 
 use super::map;
 use crate::virt::fdt::Fdt;
