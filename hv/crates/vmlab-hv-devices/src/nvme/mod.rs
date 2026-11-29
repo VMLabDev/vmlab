@@ -426,9 +426,12 @@ impl Nvme {
             self.dma_read(list, &mut entry)?;
             let entry = u64::from_le_bytes(entry);
             // The last entry of a list page points to the next list page
-            // while more than one page is left.
+            // while more than one page is left. The link names the start of
+            // a page, so each list page after the first gives at least one
+            // data page before its own link: a list that links to itself
+            // cannot hold the loop.
             if (list + 8).is_multiple_of(page) && left > page {
-                if entry % 8 != 0 {
+                if !entry.is_multiple_of(page) {
                     return Err(status::INVALID_PRP_OFFSET);
                 }
                 list = entry;

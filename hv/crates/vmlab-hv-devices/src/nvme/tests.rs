@@ -632,3 +632,28 @@ fn the_serial_number_must_fit_identify() {
     }
     assert!(Nvme::new("n", memory, line, msi, disk(), "12345678901234567890").is_ok());
 }
+
+#[test]
+fn a_prp_list_that_links_to_itself_is_refused() {
+    let mut d = Driver::new(false, 16);
+    // PRP2 is the last entry of a list page and holds its own address: a
+    // link that is not the start of a page.
+    let link = RAM + 0x40_0000 - 8;
+    d.rig.put(link, &link.to_le_bytes());
+    assert_eq!(
+        d.command(1, 0x02, 1, [0, 0, 23, 0], DATA, link).1,
+        status::INVALID_PRP_OFFSET
+    );
+    // A link to the start of its own page goes forward through the entries
+    // of that page, so the transfer ends: here at a misaligned entry.
+    let page = RAM + 0x50_0000;
+    d.rig.put(page + 4096 - 8, &page.to_le_bytes());
+    d.rig.put(page, &(DATA + 0x1000).to_le_bytes());
+    d.rig.put(page + 8, &(DATA + 0x2001).to_le_bytes());
+    assert_eq!(
+        d.command(1, 0x02, 1, [0, 0, 23, 0], DATA, page + 4096 - 8).1,
+        status::INVALID_PRP_OFFSET
+    );
+    // The controller still answers.
+    assert_eq!(d.command(1, 0x00, 1, [0; 4], 0, 0), (0, 0));
+}
