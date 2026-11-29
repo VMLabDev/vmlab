@@ -154,7 +154,8 @@ class Recorder:
         return bytes.fromhex(self.raw(f"read {address:#x} {length:#x}")[0][2:])
 
     def record(self, step):
-        step["intx"] = bool(self.irq.get(INTX))
+        # Every GIC input that is high: INTx is `INTX`, and nothing else may be.
+        step["irq"] = sorted(line for line, high in self.irq.items() if high)
         self.steps.append(step)
         return step
 
