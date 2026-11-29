@@ -193,6 +193,10 @@ class Recorder:
                 raise TimeoutError("the UART did not take the bytes")
             time.sleep(0.01)
         time.sleep(0.1)
+        # The UART raised its line from QEMU's main loop: a read without a
+        # side effect (the scratch register) takes the report of the line
+        # before the step is recorded.
+        self.peek(UART + 7)
         self.record({"op": "rx", "hex": data.hex()})
 
     def events(self):

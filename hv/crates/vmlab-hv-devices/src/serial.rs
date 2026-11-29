@@ -220,7 +220,6 @@ impl Serial {
         self.reset_mcr = mcr & 31;
         self.state = State::default();
         self.modem_control(self.reset_mcr);
-        self.state.msr &= 0xf0;
         self.last_irq_level = None;
         self.update_irq();
     }
@@ -318,17 +317,21 @@ impl Serial {
         }
     }
 
+    /// MCR. In loopback MSR reads the pins that MCR drives, and outside it
+    /// the lines of the host end, which no backend changes. Neither sets a
+    /// delta bit: QEMU 11.1.3 reads 0xf0 entering loopback with MCR 0x1f
+    /// and 0xb0 leaving it, with no modem status interrupt
+    /// (`docs/hwref/riscv-virt-devices-oracle.json`, run `uart`).
     fn modem_control(&mut self, value: u8) {
         self.state.mcr = value & 31;
-        let pins = if value & 0x10 != 0 {
-            ((value & 2) << 3) | ((value & 1) << 5) | ((value & 4) << 4) | ((value & 8) << 4)
-        } else {
-            0xb0
-        };
-        let changed = self.state.msr ^ pins;
-        let deltas = ((changed >> 4) & 0x0b)
-            | (u8::from(self.state.msr & 0x40 != 0 && pins & 0x40 == 0) << 2);
-        self.state.msr = pins | (self.state.msr & 15) | deltas;
+    }
+
+    fn modem_status(&self) -> u8 {
+        let mcr = self.state.mcr;
+        if mcr & 0x10 == 0 {
+            return self.state.msr;
+        }
+        ((mcr & 2) << 3) | ((mcr & 1) << 5) | ((mcr & 4) << 4) | ((mcr & 8) << 4)
     }
 
     fn read_register(&mut self, register: u64) -> u8 {
@@ -359,8 +362,10 @@ impl Serial {
                 lsr
             }
             6 => {
-                let msr = self.state.msr;
-                self.state.msr &= 0xf0;
+                let msr = self.modem_status();
+                if self.state.mcr & 0x10 == 0 {
+                    self.state.msr &= 0xf0;
+                }
                 msr
             }
             7 => self.state.scratch,
@@ -379,7 +384,11 @@ impl Serial {
                 self.state.divisor = (self.state.divisor & 0xff) | (u16::from(value) << 8);
             }
             0 => {
+                // The write ends the transmit interrupt before the byte
+                // goes out and raises it again: an edge on the line, as on
+                // QEMU.
                 self.state.thre_pending = false;
+                self.update_irq();
                 if self.state.tx.len() == self.state.capacity() {
                     // QEMU discards the oldest queued byte on FIFO overflow.
                     self.state.tx.pop_front();
@@ -438,7 +447,6 @@ impl Resettable for Serial {
         self.state = State::default();
         if self.reset_mcr != 0 {
             self.modem_control(self.reset_mcr);
-            self.state.msr &= 0xf0;
         }
         self.last_irq_level = None;
         self.update_irq();
