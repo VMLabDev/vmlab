@@ -153,10 +153,9 @@ impl Running {
             Command::new(hv_binary())
                 .env(
                     "VMLAB_HV_LOG",
-                    std::env::var("VMLAB_HV_LOG")
-                        .unwrap_or_else(|_| {
-                            "warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info".into()
-                        }),
+                    std::env::var("VMLAB_HV_LOG").unwrap_or_else(|_| {
+                        "warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info".into()
+                    }),
                 )
                 .arg("--machine")
                 .arg(&machine)
@@ -264,7 +263,10 @@ impl Running {
                 return log;
             }
             if log.contains("Kernel panic") {
-                panic!("the guest kernel panicked before {lines:?}\n{}", self.diagnostics());
+                panic!(
+                    "the guest kernel panicked before {lines:?}\n{}",
+                    self.diagnostics()
+                );
             }
             if self.child.0.try_wait().unwrap().is_some() {
                 panic!("the machine ended before {lines:?}\n{}", self.diagnostics());

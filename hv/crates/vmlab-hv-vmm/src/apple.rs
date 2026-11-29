@@ -172,9 +172,11 @@ pub const MANUFACTURER: &str = "vmlab-hv";
 /// The serial number and the unique chip number of the ADT are made from
 /// it (V5).
 fn identity(desc: &MachineDescription) -> u64 {
-    desc.name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    })
+    desc.name
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
 }
 
 /// The board number in `/chosen`. vmlab-hv's own value (V3, source 4): no
@@ -458,7 +460,10 @@ pub fn tree(desc: &MachineDescription) -> Node {
         .string("target-type", TARGET_TYPE)
         // m1n1 copies both into the Linux tree, and stops without them.
         .string("manufacturer", MANUFACTURER)
-        .string("serial-number", &format!("VM{:010X}", identity(desc) & 0xff_ffff_ffff))
+        .string(
+            "serial-number",
+            &format!("VM{:010X}", identity(desc) & 0xff_ffff_ffff),
+        )
         .with(cpus)
         .with(arm_io)
         .with(chosen)
