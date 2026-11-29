@@ -552,18 +552,42 @@ fn log_tail(path: &Path) -> Result<String> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn freerdp_output_is_logged_in_the_session_directory() {
+    /// Write an executable fake FreeRDP and wait until it can be executed.
+    /// A fork in a parallel test can inherit the write handle `fs::write`
+    /// held, and exec then fails with ETXTBSY until that child execs or
+    /// exits. `Server::start` cannot be retried (it takes the prepared
+    /// command and creates the log), so run the fake once here instead,
+    /// retrying only that error. Once one exec succeeds no write handle is
+    /// left anywhere, because ours is closed and no new fork can inherit it.
+    fn write_fake_freerdp(bin: &Path, script: &str) {
         use std::os::unix::fs::PermissionsExt;
 
+        std::fs::write(bin, script).unwrap();
+        std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for attempt in 0..50 {
+            match std::process::Command::new(bin)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+            {
+                Ok(_) => return,
+                Err(e) if attempt < 49 && e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(e) => panic!("running fake FreeRDP {}: {e}", bin.display()),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn freerdp_output_is_logged_in_the_session_directory() {
         let scratch = tempfile::tempdir().unwrap();
         let bin = scratch.path().join("freerdp");
-        std::fs::write(
+        write_fake_freerdp(
             &bin,
             "#!/bin/sh\ncat >/dev/null\necho client-info\necho client-diagnostic >&2\nexit 147\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let mut server = Server::bind().unwrap();
         let log = server.socket.with_file_name("freerdp.log");
         let req = Request {
@@ -604,12 +628,10 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let bin = scratch.path().join("freerdp");
         for code in [0, 1, 2, 11, 12, 147] {
-            std::fs::write(
+            write_fake_freerdp(
                 &bin,
-                format!("#!/bin/sh\ncat >/dev/null\necho diagnostic >&2\nexit {code}\n"),
-            )
-            .unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+                &format!("#!/bin/sh\ncat >/dev/null\necho diagnostic >&2\nexit {code}\n"),
+            );
             let mut server = Server::bind().unwrap();
             let dir = server.socket.parent().unwrap().to_path_buf();
             let log = server.log.clone();
@@ -662,12 +684,9 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_an_exit_event_keeps_the_stderr_drain_attached() {
-        use std::os::unix::fs::PermissionsExt;
-
         let scratch = tempfile::tempdir().unwrap();
         let bin = scratch.path().join("freerdp");
-        std::fs::write(&bin, "#!/bin/sh\ncat >/dev/null\nexit 0\n").unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_fake_freerdp(&bin, "#!/bin/sh\ncat >/dev/null\nexit 0\n");
         let req = Request {
             machine: "win".into(),
             argv: vec!["notepad.exe".into()],
