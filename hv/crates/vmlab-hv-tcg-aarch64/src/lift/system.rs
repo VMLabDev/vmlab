@@ -86,6 +86,18 @@ pub fn no_operands(_b: &mut Builder, _record: Record) -> Lifted {
     Lifted::Next
 }
 
+/// The two records of `SimpleSystemI`: `CFINV` of FlagM, and `SB`, the
+/// speculation barrier of Armv8.5 (L9 of phase-aarch64-v8x). This core
+/// does not speculate, so `SB` does what `ISB` does here: nothing, and the
+/// block goes on.
+pub fn simple(b: &mut Builder, record: Record) -> Lifted {
+    match record {
+        Record::CFINV => super::flagm::cfinv(b),
+        Record::SB => Lifted::Next,
+        _ => Lifted::Unsupported,
+    }
+}
+
 /// `CLREX`, `DSB`, `DMB` and `ISB`. The interpreter runs one instruction
 /// after the other and has no cache, so the barriers do nothing. `CLREX`
 /// ends the exclusive mark of the CPU, which the loop holds.
@@ -191,10 +203,14 @@ pub fn sys(b: &mut Builder, op1: u32, cn: u32, cm: u32, op2: u32, rt: u32, read:
 }
 
 /// `MSR` of a PSTATE field with an immediate: `SPSel`, `DAIFSet` and
-/// `DAIFClr` in the 3d set. The field is op1:op2.
+/// `DAIFClr` in the 3d set, and `SSBS` and `DIT` (phase-aarch64-v8x N9,
+/// N13), which the loop refuses on a model without them. The field is
+/// op1:op2.
 pub fn msr_pstate(b: &mut Builder, _record: Record, f: &MSRpstateImm0_15) -> Lifted {
     let field = match f.pstatefield {
         0b000_101 => PstateField::SpSel,
+        0b011_001 => PstateField::Ssbs,
+        0b011_010 => PstateField::Dit,
         0b011_110 => PstateField::DaifSet,
         0b011_111 => PstateField::DaifClr,
         _ => return undefined(b),

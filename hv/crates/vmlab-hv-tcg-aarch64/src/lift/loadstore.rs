@@ -9,7 +9,10 @@
 //!   `StorePairPostIdx`.
 //! - Exclusive and ordered: `LoadExclusive`, `StoreExclusive`,
 //!   `LoadExclusivePair`, `StoreExclusivePair`, `LoadAcquire`,
-//!   `StoreRelease`.
+//!   `StoreRelease`, which also hold `LDLAR` and `STLLR` (LOR), and
+//!   `RCPCLoad` (`LDAPR`, LRCPC). `LDAPUR` and `STLUR` (LRCPC2) are records
+//!   of `BaseLoadStoreUnscale` with the alignment rule of the ordered ones
+//!   (L2 of phase-aarch64-v8x).
 //! - AdvSIMD structures: `BaseSIMDLdSt` and `BaseSIMDLdStPost` (`LD1` to
 //!   `LD4`, `ST1` to `ST4` of whole registers), `BaseSIMDLdR` and
 //!   `BaseSIMDLdRPost` (`LD1R` to `LD4R`), and the sixteen `SIMDLdStSingle*`
@@ -498,6 +501,33 @@ pub fn store_exclusive_pair(
 /// `LoadAcquire` and `StoreRelease`: `LDAR` and `STLR`. On one flat memory
 /// with every access in order, the ordering asks for nothing more.
 pub fn ordered(b: &mut Builder, record: Record, rn: u32, rt: u32) -> Lifted {
+    ordered_access(b, record, rn, rt, bit(record.info().value, 22))
+}
+
+/// `RCPCLoad`: `LDAPR` of 1, 2, 4 or 8 bytes (LRCPC, L2 of
+/// phase-aarch64-v8x). Every load of this core is ordered already, so it is
+/// the load of `LDAR`, with its alignment rule.
+pub fn load_acquire_pc(b: &mut Builder, record: Record, rn: u32, rt: u32) -> Lifted {
+    ordered_access(b, record, rn, rt, true)
+}
+
+/// `LDAPUR`, `LDAPURS` and `STLUR` of `BaseLoadStoreUnscale` (LRCPC2): the
+/// access of the unscaled lifter, with a nine-bit signed offset, and the
+/// alignment rule of the ordered accesses on every memory.
+pub fn ordered_unscaled(b: &mut Builder, record: Record, offset: u32, rn: u32, rt: u32) -> Lifted {
+    let Some(access) = register_access(record) else {
+        return Lifted::Unsupported;
+    };
+    let bytes = access.bytes();
+    let offset = sign_extend(u64::from(offset & 0x1ff), 9);
+    with_base(b, rn, offset, Index::Offset, |b, address| {
+        b.require_aligned(address, bytes, bytes, !access.load, true);
+        transfer(b, access, rt, address)
+    });
+    Lifted::Next
+}
+
+fn ordered_access(b: &mut Builder, record: Record, rn: u32, rt: u32, load: bool) -> Lifted {
     let bytes = ordered_bytes(record);
     let access = Access {
         data: Data::Integer {
@@ -505,7 +535,7 @@ pub fn ordered(b: &mut Builder, record: Record, rn: u32, rt: u32) -> Lifted {
             signed: false,
             register: if bytes == 8 { 64 } else { 32 },
         },
-        load: bit(record.info().value, 22),
+        load,
     };
     let address = b.x_or_sp(rn, 64);
     // On every memory, not only where the memory asks for it.

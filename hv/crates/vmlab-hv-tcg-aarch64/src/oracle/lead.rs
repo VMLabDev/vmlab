@@ -125,9 +125,21 @@ impl Lead {
         self != Self::CortexA53
     }
 
-    /// The bits of PSTATE and of SPSR_EL1 that are compared.
+    /// The bits of PSTATE and of SPSR_EL1 that are compared: those of
+    /// Armv8.0, and DIT and SSBS where the model has them (card Y3).
     pub fn pstate_mask(self) -> u32 {
-        if self.masked() { PSTATE_V8_0 } else { u32::MAX }
+        if self.masked() {
+            PSTATE_V8_0 | self.later_pstate() as u32
+        } else {
+            u32::MAX
+        }
+    }
+
+    /// The bits of PSTATE after Armv8.0 that the model has, in the layout
+    /// of an SPSR: DIT (bit 24) and SSBS (bit 12).
+    fn later_pstate(self) -> u64 {
+        let system = System::reset(self.model());
+        u64::from(sysreg::DIT.holds(&system)) << 24 | u64::from(sysreg::SSBS.holds(&system)) << 12
     }
 
     /// The bits of the register in row `row` that the model has, and the
@@ -141,7 +153,14 @@ impl Lead {
         let mut mask =
             probe::model_mask(row).or_else(|| (name == "SPSR_EL1").then_some(u64::MAX))?;
         if let Some((_, meaning)) = MEANING.iter().find(|(named, _)| *named == name) {
-            mask &= meaning;
+            // The bits of a later version that the model has (card Y3):
+            // DIT and SSBS in SPSR_EL1, DSSBS in SCTLR_EL1.
+            let later = match name {
+                "SPSR_EL1" => self.later_pstate(),
+                _ if self.later_pstate() & 1 << 12 != 0 => sysreg::sctlr::DSSBS,
+                _ => 0,
+            };
+            mask &= meaning | later;
         }
         let fixed = match ROWS[row].kind {
             Kind::Stored => System::reset(self.model()).regs[row] & !mask,
