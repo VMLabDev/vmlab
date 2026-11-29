@@ -15,6 +15,7 @@ vmlab-hv-firmware.workspace = true
 vmlab-hv-display = { path = "../vmlab-hv-display" }
 vmlab-hv-tcg = { path = "../vmlab-hv-tcg" }
 vmlab-hv-tcg-aarch64 = { path = "../vmlab-hv-tcg-aarch64" }
+vmlab-hv-tcg-rv64 = { path = "../vmlab-hv-tcg-rv64" }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 vmlab-disk.workspace = true
 vm-memory.workspace = true

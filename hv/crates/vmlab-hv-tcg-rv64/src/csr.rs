@@ -170,6 +170,9 @@ pub struct Csrs {
     /// written and do not count (DESIGN.md G2): no event selector of the
     /// platform reaches them.
     pub mhpmcounter: [u64; 32],
+    /// What `mhartid` reads: the index of the hart in its machine (card
+    /// C6). Read-only to the guest; zero on the model's single hart.
+    pub mhartid: u64,
 }
 
 /// How the access of a CSR is decided, beyond the privilege bits and the
@@ -390,7 +393,8 @@ pub fn read(state: &State, csr: u16, time: u64) -> u64 {
         0xb03..=0xb1f => c.mhpmcounter[usize::from(csr - MCYCLE)],
         0xc03..=0xc1f => c.mhpmcounter[usize::from(csr - CYCLE)],
         TIME => time,
-        MVENDORID | MARCHID | MIMPID | MHARTID | MCONFIGPTR => 0,
+        MHARTID => c.mhartid,
+        MVENDORID | MARCHID | MIMPID | MCONFIGPTR => 0,
         _ => unreachable!("no CSR {csr:#x}"),
     }
 }
