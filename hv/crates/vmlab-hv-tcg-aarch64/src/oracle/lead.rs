@@ -402,10 +402,7 @@ mod tests {
         assert_eq!(Lead::CortexA53.write_mask(row("SCTLR_EL1")), None);
         // Both models have SSBS (card Y3): DSSBS in SCTLR_EL1, SSBS in
         // SPSR_EL1. Only `vmlab-v8.5` has DIT.
-        for (lead, spsr) in [
-            (Lead::NeoverseN1, 0xf030_13df),
-            (Lead::Max, 0xf130_13df),
-        ] {
+        for (lead, spsr) in [(Lead::NeoverseN1, 0xf030_13df), (Lead::Max, 0xf130_13df)] {
             // SPAN, EIS and EOS keep the value of our reset: one.
             let (mask, fixed) = lead.write_mask(row("SCTLR_EL1")).unwrap();
             assert_eq!(mask, 0x070d_d3bf | sysreg::sctlr::DSSBS);
@@ -415,7 +412,10 @@ mod tests {
             );
             assert_eq!(lead.write_mask(row("FPCR")), Some((sysreg::FPCR_MASK, 0)));
             assert_eq!(lead.write_mask(row("SPSR_EL1")), Some((spsr, 0)));
-            assert_eq!(lead.pstate_mask(), PSTATE_V8_0 | (spsr as u32 & 0x0100_1000));
+            assert_eq!(
+                lead.pstate_mask(),
+                PSTATE_V8_0 | (spsr as u32 & 0x0100_1000)
+            );
             // A register that the model stores whole is not masked.
             assert_eq!(lead.write_mask(row("TPIDR_EL1")), None);
             assert_eq!(lead.compare_mask(Some(row("TPIDR_EL1"))), u64::MAX);

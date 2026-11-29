@@ -54,7 +54,8 @@ fn names_the_record_that_llvm_names(
         // Undefined, or the record of a fallback takes it (`MSR` for CFINV,
         // SB, AXFLAG and XAFLAG with a CRm that is not zero, card Y3).
         let record = decode_unconstrained_for(word, features);
-        let fallback = decode_for(word, features).is_none_or(|decoded| decoded.record.info().fallback);
+        let fallback =
+            decode_for(word, features).is_none_or(|decoded| decoded.record.info().fallback);
         assert!(
             fallback
                 && record

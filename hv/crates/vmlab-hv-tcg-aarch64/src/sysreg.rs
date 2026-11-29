@@ -732,7 +732,9 @@ fn gate_open(gate: Gate, state: &State) -> bool {
 pub fn check(row: usize, write: bool, state: &State) -> Result<(), Denied> {
     let row = &ROWS[row];
     if matches!(row.kind, Kind::Absent(_))
-        || row.requires.is_some_and(|field| !field.holds(&state.system))
+        || row
+            .requires
+            .is_some_and(|field| !field.holds(&state.system))
     {
         return Err(Denied::Undefined);
     }

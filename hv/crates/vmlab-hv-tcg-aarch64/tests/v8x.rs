@@ -235,11 +235,16 @@ fn the_flag_instructions_write_the_flags_of_their_definition() {
         (Record::AXFLAG, word(Record::AXFLAG, &[]), (0, 0)),
         (Record::XAFLAG, word(Record::XAFLAG, &[]), (0, 0)),
     ];
-    for (shift, mask) in [(0, 15), (1, 5), (3, 10), (17, 8), (63, 1), (32, 0), (60, 15)] {
-        let rmif = word(
-            Record::RMIF,
-            &[("rn", 1), ("imm", shift), ("mask", mask)],
-        );
+    for (shift, mask) in [
+        (0, 15),
+        (1, 5),
+        (3, 10),
+        (17, 8),
+        (63, 1),
+        (32, 0),
+        (60, 15),
+    ] {
+        let rmif = word(Record::RMIF, &[("rn", 1), ("imm", shift), ("mask", mask)]);
         cases.push((Record::RMIF, rmif, (shift, mask)));
     }
     for runner in Runner::ALL {
@@ -260,11 +265,20 @@ fn the_flag_instructions_write_the_flags_of_their_definition() {
                     inside.state.set_x(1, x);
                     inside.state.set_x(2, u64::from(nzcv) << 28);
                     assert_eq!(run(&mut inside), None);
-                    assert_eq!(inside.state.x(0), u64::from(want) << 28, "{what} in a block");
+                    assert_eq!(
+                        inside.state.x(0),
+                        u64::from(want) << 28,
+                        "{what} in a block"
+                    );
                 }
             }
             let mut old = cpu(&V8_0, &[*instruction, END], runner);
-            assert_eq!(run(&mut old), Some(Exception::Undefined), "{}", record.name());
+            assert_eq!(
+                run(&mut old),
+                Some(Exception::Undefined),
+                "{}",
+                record.name()
+            );
         }
     }
 }
@@ -324,7 +338,10 @@ fn dit_and_ssbs_are_bits_of_pstate_that_both_msr_forms_write() {
             // At EL1 SSBS stays set. The exception from EL0 took DSSBS,
             // which is clear.
             assert_eq!(cpu.state.ssbs, !el0);
-            assert_eq!(cpu.state.cpsr() & (1 << 24 | 1 << 12), u32::from(!el0) << 12);
+            assert_eq!(
+                cpu.state.cpsr() & (1 << 24 | 1 << 12),
+                u32::from(!el0) << 12
+            );
         }
         for word in [MSR_DIT_1, MSR_SSBS_1, asm::mrs(0, DIT), asm::mrs(0, SSBS)] {
             let mut old = cpu_old(word, runner);
