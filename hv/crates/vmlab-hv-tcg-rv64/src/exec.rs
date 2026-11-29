@@ -152,6 +152,10 @@ pub struct Reservation {
     pub address: u64,
     pub len: usize,
     pub generation: u64,
+    /// The bytes that the `lr` read, as this hart's own stores since left
+    /// them (`own_write`): the value that an `sc` at the same address and
+    /// size exchanges against (C10).
+    pub value: [u8; 8],
 }
 
 impl Reservation {
@@ -736,6 +740,7 @@ impl<M: Memory> Cpu<M> {
                     address,
                     len,
                     generation,
+                    value: buffer,
                 });
                 extend(u64::from_le_bytes(buffer), len)
             }
@@ -756,6 +761,20 @@ impl<M: Memory> Cpu<M> {
                             return Err(fault);
                         }
                         false
+                    }
+                    // The `sc` of its own `lr`: no stamped write reached
+                    // the granules, and then one compare and exchange of
+                    // the host against the value of the `lr`. Another hart
+                    // writes RAM straight and moves no stamp (card S3), so
+                    // the exchange is what fails the `sc` after its store
+                    // (C10); one that wrote the same value back is taken
+                    // as made before the `lr`, as for aarch64 (card #1232).
+                    Some(held) if held.address == address && held.len == len => {
+                        memory_intact(&self.memory, &held)
+                            && self
+                                .memory
+                                .compare_and_store(address, &held.value[..len], &bytes[..len])
+                                .map_err(|_| fault)?
                     }
                     Some(held) => self
                         .memory
@@ -1150,15 +1169,25 @@ fn own_write<M: Memory, T>(
     };
     let lock = memory.transaction_lock();
     let _atomic = lock.as_ref().map(|lock| lock.lock());
-    let intact = memory.reservation_generation(held.address, held.len) == held.generation;
+    let intact = memory_intact(memory, &held);
     let result = write(memory);
     if intact {
+        let mut value = held.value;
+        if memory.read(held.address, &mut value[..held.len]).is_err() {
+            value = held.value;
+        }
         *reservation = Some(Reservation {
             generation: memory.reservation_generation(held.address, held.len),
+            value,
             ..held
         });
     }
     result
+}
+
+/// Whether no stamped write reached the granules of `held` since its `lr`.
+fn memory_intact<M: Memory>(memory: &M, held: &Reservation) -> bool {
+    memory.reservation_generation(held.address, held.len) == held.generation
 }
 
 /// Store `value` at `address` as the Sail model does: an aligned store, or a
