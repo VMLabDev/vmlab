@@ -101,6 +101,9 @@ pub struct Rv64Vcpu {
     logged: usize,
     /// The instruction count that the last pause logged.
     paused_at: u64,
+    /// `VMLAB_HV_RV64_TRAPS`: step the hart one instruction at a time and
+    /// log each trap it takes, for a comparison with QEMU's `-d int`.
+    trace: bool,
 }
 
 impl Rv64Vcpu {
@@ -133,6 +136,7 @@ impl Rv64Vcpu {
             clint: None,
             logged: 0,
             paused_at: 0,
+            trace: std::env::var_os("VMLAB_HV_RV64_TRAPS").is_some(),
         }
     }
 
@@ -196,6 +200,43 @@ impl Rv64Vcpu {
     }
 }
 
+impl Rv64Vcpu {
+    /// One slice a step at a time, with a line in the log for each trap:
+    /// the registers that a trap writes, when a step changed them.
+    fn run_traced(&mut self) -> CoreExit {
+        let traps = |state: &State| {
+            let csr = &state.csr;
+            (csr.mcause, csr.mepc, csr.scause, csr.sepc)
+        };
+        for _ in 0..SLICE {
+            let before = traps(&self.cpu.state);
+            let pc = self.cpu.state.pc;
+            let instret = self.cpu.state.instret;
+            if let Some(trap) = self.cpu.step() {
+                return CoreExit::Trap(trap);
+            }
+            let after = traps(&self.cpu.state);
+            if after != before {
+                let csr = &self.cpu.state.csr;
+                let (mode, cause, epc, tval) = if (after.0, after.1) != (before.0, before.1) {
+                    ("m", csr.mcause, csr.mepc, csr.mtval)
+                } else {
+                    ("s", csr.scause, csr.sepc, csr.stval)
+                };
+                log::info!(
+                    "vcpu {} trap {mode}: cause {cause:#x} epc {epc:#x} tval {tval:#x} from {pc:#x} to {:#x} at {instret}",
+                    self.id,
+                    self.cpu.state.pc,
+                );
+            }
+            if self.cpu.waiting {
+                return CoreExit::Wait;
+            }
+        }
+        CoreExit::Budget
+    }
+}
+
 impl VcpuBackend for Rv64Vcpu {
     fn run(&mut self, running: bool) -> Exit {
         // No exit of this backend leaves an access open.
@@ -204,7 +245,11 @@ impl VcpuBackend for Rv64Vcpu {
         }
         self.waker.clear();
         self.tick();
-        let exit = self.cpu.run(SLICE);
+        let exit = if self.trace {
+            self.run_traced()
+        } else {
+            self.cpu.run(SLICE)
+        };
         self.tick();
         self.log_unknown();
         match exit {
