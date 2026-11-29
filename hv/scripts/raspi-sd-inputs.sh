@@ -5,7 +5,8 @@
 # hands that kernel with the command line of the boot (RF8 loads it as it
 # is): the console on the PL011 and the root of the image's cmdline.txt,
 # without its `resize` (the first boot's resize of the root partition),
-# and the Bluetooth node disabled. Nothing here is committed: the files go to
+# and the Bluetooth node disabled, and the image's own tree with the same
+# edits for the VL805 (card RC5). Nothing here is committed: the files go to
 # the directory given, which is a cache.
 #
 # Usage: scripts/raspi-sd-inputs.sh <directory>
@@ -62,4 +63,15 @@ fi
 # a serdev and leaves no tty for a getty on the console; the tree that the
 # test hands over disables it, as the firmware stage does (RF6, card RC3).
 fdtput -t s "$dir/raspi4b.dtb" /soc/serial@7e201000/bluetooth status disabled
+# The tree of S1 of the VL805 (card RC5): the image's own base tree, which
+# keeps the PCIe host that QEMU's raspi4b deletes from its tree, with the
+# memory and the command line that QEMU writes, `sysrq_always_enabled`, so
+# that a SysRq typed on the USB keyboard reaches the kernel's log whatever
+# the image's sysctl says, and the Bluetooth node disabled as above.
+cp -- "$dir/bcm2711-rpi-4-b.dtb" "$dir/pi4b-usb.dtb.part"
+fdtput -p -t x "$dir/pi4b-usb.dtb.part" /memory@0 reg 0 0 3c000000
+fdtput -t s "$dir/pi4b-usb.dtb.part" /memory@0 device_type memory
+fdtput -t s "$dir/pi4b-usb.dtb.part" /chosen bootargs "$bootargs sysrq_always_enabled"
+fdtput -t s "$dir/pi4b-usb.dtb.part" /soc/serial@7e201000/bluetooth status disabled
+mv -- "$dir/pi4b-usb.dtb.part" "$dir/pi4b-usb.dtb"
 echo "$dir"

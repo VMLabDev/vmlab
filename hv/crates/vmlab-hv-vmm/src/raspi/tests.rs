@@ -351,6 +351,12 @@ fn the_map_says_which_devices_the_machine_has() {
     // The EMMC2 is there (RC2); the DWC2 comes with a later card; RAM is
     // no device.
     assert!(super::models(map::EMMC2 + 0x24));
+    // GENET (RC6), its MDIO controller at 0xe14 and its DMA rings too.
+    assert!(super::models(map::GENET + 0xe14));
+    assert!(super::models(map::GENET + 0x4c00));
+    // The PCIe host and its window are there (RC5).
+    assert!(super::models(map::PCIE + 0x4068));
+    assert!(super::models(map::PCIE_WINDOW + 0x1000));
     assert!(!super::models(0xfe98_0000));
     assert!(!super::models(0x1000));
 }
@@ -461,4 +467,136 @@ fn a_shared_line_is_high_while_any_input_is() {
     assert!(output.0.load(Ordering::SeqCst));
     inputs[1].set_level(false);
     assert!(!output.0.load(Ordering::SeqCst));
+}
+
+#[test]
+fn the_genet_is_there_without_a_nic_and_reports_version_5() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::new();
+    // SYS_REV_CTRL: GENET 5.0, EPHY 0.
+    program.load(5, map::GENET);
+    program.expect(5, 0x0600_0000);
+    // UMAC_MAC0 holds the station of the board: the OUI of Raspberry Pi.
+    program.load(5, map::GENET + 0x80c);
+    program.expect(5, 0xdca6_327a);
+    // An MDIO read of the PHY's first identifier word is done at once.
+    program.store(
+        map::GENET + 0xe14,
+        (1 << 29) | (1 << 27) | (1 << 21) | (2 << 16),
+    );
+    program.load(5, map::GENET + 0xe14);
+    program.expect(5, (1 << 27) | (1 << 21) | (2 << 16) | 0x766d);
+    program.print("genet\n");
+    let desc = description(dir.path(), 1, 1024, &program.finish());
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "genet\n");
+    assert_eq!(reason, OFF);
+}
+
+#[test]
+fn the_nic_of_a_pi_4b_is_one_genet_on_the_stream_attachment() {
+    use vmlab_hv_proto::machine::{Nic, NicAttachment, NicModel, PciAddress};
+    let dir = tempfile::tempdir().unwrap();
+    let words = Program::new().finish();
+    let refused = |desc: &MachineDescription| {
+        crate::build(desc, &NoDevices, true)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    };
+    let nic = Nic {
+        model: NicModel::Genet,
+        rom: None,
+        pci: None,
+        mac: "dc:a6:32:00:00:02".into(),
+        mtu: None,
+        attachment: NicAttachment::Stream {
+            socket: dir.path().join("switch.sock"),
+        },
+    };
+    let mut desc = description(dir.path(), 1, 1024, &words);
+    desc.nics = vec![nic.clone()];
+    assert_eq!(refused(&desc), "", "one GENET on a stream is a Pi 4B's NIC");
+    desc.nics = vec![nic.clone(), nic.clone()];
+    assert!(refused(&desc).contains("one NIC"), "{}", refused(&desc));
+    desc.nics = vec![Nic {
+        model: NicModel::E1000,
+        ..nic.clone()
+    }];
+    assert!(
+        refused(&desc).contains("is its GENET"),
+        "{}",
+        refused(&desc)
+    );
+    desc.nics = vec![Nic {
+        pci: Some(PciAddress {
+            bus: 0,
+            device: 3,
+            function: 0,
+        }),
+        ..nic.clone()
+    }];
+    assert!(
+        refused(&desc).contains("no PCI address"),
+        "{}",
+        refused(&desc)
+    );
+    desc.nics = vec![Nic {
+        attachment: NicAttachment::Tap { queue_pairs: 1 },
+        ..nic.clone()
+    }];
+    assert!(
+        refused(&desc).contains("stream attachment"),
+        "{}",
+        refused(&desc)
+    );
+    desc.nics = vec![Nic {
+        mac: "not a mac".into(),
+        ..nic.clone()
+    }];
+    assert!(!refused(&desc).is_empty());
+}
+
+/// RC5: the guest takes the PCIe host out of reset, finds the VL805 on
+/// the root port's secondary bus through the index and the data window,
+/// places its BAR in the outbound window of the tree, and reads its
+/// capability registers through the CPU's side of that window.
+#[test]
+fn the_vl805_answers_behind_the_pcie_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = map::PCIE;
+    let mut program = Program::new();
+    program
+        // In reset: a root complex, the link down.
+        .load(5, host + 0x4068)
+        .expect(5, 0x80)
+        .load(5, host)
+        .expect(5, 0x2711_14e4)
+        .store(host + 0x9210, 0)
+        .load(5, host + 0x4068)
+        .expect(5, 0xb0)
+        // Bus 1 behind the root port, its device 0 selected.
+        .store(host + 0x18, 0x0001_0100)
+        .store(host + 0x9000, 1 << 20)
+        .load(5, host + 0x8000)
+        .expect(5, 0x3483_1106)
+        // BAR 0 at PCI 0xc000_0000, memory decoding on.
+        .store(host + 0x8010, 0xc000_0000)
+        .store(host + 0x8014, 0)
+        .store(host + 0x8004, 6)
+        // The window of the tree: CPU 0x6_0000_0000, 1 GiB, at PCI
+        // 0xc000_0000.
+        .store(host + 0x400c, 0xc000_0000)
+        .store(host + 0x4010, 0)
+        .store(host + 0x4070, 0x3ff0_0000)
+        .store(host + 0x4080, 6)
+        .store(host + 0x4084, 6)
+        // CAPLENGTH and HCIVERSION of the xHCI.
+        .load(5, map::PCIE_WINDOW)
+        .expect(5, 0x0100_0040)
+        .print("vl805\n");
+    let desc = description(dir.path(), 1, 1024, &program.finish());
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "vl805\n");
+    assert_eq!(reason, OFF);
 }

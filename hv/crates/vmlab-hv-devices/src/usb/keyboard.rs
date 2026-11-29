@@ -139,6 +139,9 @@ impl UsbDevice for Keyboard {
     fn speed(&self) -> UsbSpeed {
         UsbSpeed::High
     }
+    fn remote_wakeup(&self) -> bool {
+        self.control.remote_wakeup && !self.reports.is_empty()
+    }
     fn reset(&mut self) {
         self.control.reset();
         self.keys.clear();
