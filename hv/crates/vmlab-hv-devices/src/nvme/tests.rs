@@ -335,7 +335,7 @@ fn the_model_matches_qemu_nvme_on_virt_through_qtest() {
                 // loop, so whether the completion was there when the script
                 // read the status register is a race. The model runs them
                 // inside the write.
-                compare_intx = !(0x1000..0x2000).contains(&offset) || offset % 8 != 0;
+                compare_intx = !(0x1000..0x2000).contains(&offset) || !offset.is_multiple_of(8);
                 rig.write(
                     offset,
                     number(step, "width") as usize,

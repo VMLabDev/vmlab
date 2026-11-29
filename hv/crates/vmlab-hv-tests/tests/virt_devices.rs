@@ -1248,8 +1248,7 @@ impl Nvme {
         opcode: u8,
         nsid: u32,
         cdw: [u32; 3],
-        prp1: u64,
-        prp2: u64,
+        (prp1, prp2): (u64, u64),
     ) -> (u32, u16) {
         self.cid += 1;
         let mut entry = [0u8; 64];
@@ -1352,7 +1351,7 @@ fn a_virt_guest_reads_and_writes_an_nvme_disk() {
         cid: 0,
     };
     assert_eq!(
-        nvme.command(&mut guest, 0, 0x06, 0, [1, 0, 0], N_DATA, 0),
+        nvme.command(&mut guest, 0, 0x06, 0, [1, 0, 0], (N_DATA, 0)),
         (0, 0),
         "identify the controller"
     );
@@ -1364,7 +1363,7 @@ fn a_virt_guest_reads_and_writes_an_nvme_disk() {
     );
     assert_eq!(controller[77], 7, "MDTS");
     assert_eq!(
-        nvme.command(&mut guest, 0, 0x06, 1, [0, 0, 0], N_DATA, 0),
+        nvme.command(&mut guest, 0, 0x06, 1, [0, 0, 0], (N_DATA, 0)),
         (0, 0),
         "identify namespace 1"
     );
@@ -1375,7 +1374,7 @@ fn a_virt_guest_reads_and_writes_an_nvme_disk() {
         "the namespace's blocks"
     );
     assert_eq!(
-        nvme.command(&mut guest, 0, 0x05, 0, [1 | 15 << 16, 0b11, 0], N_CQ, 0)
+        nvme.command(&mut guest, 0, 0x05, 0, [1 | 15 << 16, 0b11, 0], (N_CQ, 0))
             .1,
         0,
         "create the I/O completion queue"
@@ -1387,8 +1386,7 @@ fn a_virt_guest_reads_and_writes_an_nvme_disk() {
             0x01,
             0,
             [1 | 15 << 16, 1 << 16 | 1, 0],
-            N_SQ,
-            0
+            (N_SQ, 0)
         )
         .1,
         0,
@@ -1396,7 +1394,7 @@ fn a_virt_guest_reads_and_writes_an_nvme_disk() {
     );
     // Read blocks 5 and 6: what the image holds.
     assert_eq!(
-        nvme.command(&mut guest, 1, 0x02, 1, [5, 0, 1], N_DATA, 0),
+        nvme.command(&mut guest, 1, 0x02, 1, [5, 0, 1], (N_DATA, 0)),
         (0, 0)
     );
     assert_eq!(
@@ -1411,13 +1409,13 @@ fn a_virt_guest_reads_and_writes_an_nvme_disk() {
     list.extend((N_DATA + 0x2000).to_le_bytes());
     guest.write(N_LIST, &list);
     assert_eq!(
-        nvme.command(&mut guest, 1, 0x01, 1, [100, 0, 23], N_DATA, N_LIST),
+        nvme.command(&mut guest, 1, 0x01, 1, [100, 0, 23], (N_DATA, N_LIST)),
         (0, 0)
     );
-    assert_eq!(nvme.command(&mut guest, 1, 0x00, 1, [0; 3], 0, 0), (0, 0));
+    assert_eq!(nvme.command(&mut guest, 1, 0x00, 1, [0; 3], (0, 0)), (0, 0));
     // Past the end of the namespace: LBA Out of Range, Do Not Retry.
     assert_eq!(
-        nvme.command(&mut guest, 1, 0x02, 1, [2047, 0, 1], N_DATA, 0)
+        nvme.command(&mut guest, 1, 0x02, 1, [2047, 0, 1], (N_DATA, 0))
             .1,
         0x4080
     );

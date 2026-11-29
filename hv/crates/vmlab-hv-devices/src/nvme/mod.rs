@@ -411,13 +411,13 @@ impl Nvme {
             return Ok(segments);
         }
         if left <= page {
-            if prp2 % page != 0 {
+            if !prp2.is_multiple_of(page) {
                 return Err(status::INVALID_PRP_OFFSET);
             }
             segments.push((prp2, left));
             return Ok(segments);
         }
-        if prp2 % 8 != 0 {
+        if !prp2.is_multiple_of(8) {
             return Err(status::INVALID_PRP_OFFSET);
         }
         let mut list = prp2;
@@ -427,7 +427,7 @@ impl Nvme {
             let entry = u64::from_le_bytes(entry);
             // The last entry of a list page points to the next list page
             // while more than one page is left.
-            if (list + 8) % page == 0 && left > page {
+            if (list + 8).is_multiple_of(page) && left > page {
                 if entry % 8 != 0 {
                     return Err(status::INVALID_PRP_OFFSET);
                 }
@@ -445,7 +445,7 @@ impl Nvme {
         Ok(segments)
     }
 
-    fn to_guest(&self, command: &Command, data: &[u8]) -> Result<(), u16> {
+    fn write_data(&self, command: &Command, data: &[u8]) -> Result<(), u16> {
         let mut offset = 0;
         for (address, len) in self.prps(command.prp1, command.prp2, data.len() as u64)? {
             let len = len as usize;
@@ -455,7 +455,7 @@ impl Nvme {
         Ok(())
     }
 
-    fn from_guest(&self, command: &Command, data: &mut [u8]) -> Result<(), u16> {
+    fn read_data(&self, command: &Command, data: &mut [u8]) -> Result<(), u16> {
         let mut offset = 0;
         for (address, len) in self.prps(command.prp1, command.prp2, data.len() as u64)? {
             let len = len as usize;
@@ -494,7 +494,7 @@ impl Nvme {
 
     fn register_write(&mut self, offset: u64, data: &[u8]) {
         if offset >= 0x1000 {
-            if data.len() >= 4 || offset % 4 == 0 {
+            if data.len() >= 4 || offset.is_multiple_of(4) {
                 let mut value = [0; 4];
                 let len = data.len().min(4);
                 value[..len].copy_from_slice(&data[..len]);
@@ -502,7 +502,7 @@ impl Nvme {
             }
             return;
         }
-        if data.len() == 8 && offset % 8 == 0 {
+        if data.len() == 8 && offset.is_multiple_of(8) {
             self.register_write32(offset, le32(data));
             self.register_write32(offset + 4, le32(&data[4..]));
             return;
@@ -591,14 +591,14 @@ impl Nvme {
     // ---- queues --------------------------------------------------------
 
     fn doorbell(&mut self, offset: u64, value: u32) {
-        if self.csts & 1 == 0 || self.csts & 2 != 0 || offset % 4 != 0 {
+        if self.csts & 1 == 0 || self.csts & 2 != 0 || !offset.is_multiple_of(4) {
             return;
         }
         let qid = (offset / 8) as usize;
         if qid > IO_QUEUES {
             return;
         }
-        if offset % 8 == 0 {
+        if offset.is_multiple_of(8) {
             let Some(sq) = self.sqs[qid].as_mut() else {
                 return;
             };
@@ -750,13 +750,13 @@ impl Nvme {
         if qid == 0 || qid > IO_QUEUES || self.cqs[qid].is_some() {
             return done(status::INVALID_QID);
         }
-        if size < 2 || size > MAX_ENTRIES {
+        if !(2..=MAX_ENTRIES).contains(&size) {
             return done(status::INVALID_QSIZE);
         }
         if usize::from(vector) >= VECTORS {
             return done(status::INVALID_VECTOR);
         }
-        if flags & 1 == 0 || command.prp1 == 0 || command.prp1 % self.page_size() != 0 {
+        if flags & 1 == 0 || command.prp1 == 0 || !command.prp1.is_multiple_of(self.page_size()) {
             return done(status::INVALID_FIELD);
         }
         self.cqs[qid] = Some(Cq {
@@ -782,10 +782,10 @@ impl Nvme {
         if cqid == 0 || cqid > IO_QUEUES || self.cqs[cqid].is_none() {
             return done(status::INVALID_CQ);
         }
-        if size < 2 || size > MAX_ENTRIES {
+        if !(2..=MAX_ENTRIES).contains(&size) {
             return done(status::INVALID_QSIZE);
         }
-        if flags & 1 == 0 || command.prp1 == 0 || command.prp1 % self.page_size() != 0 {
+        if flags & 1 == 0 || command.prp1 == 0 || !command.prp1.is_multiple_of(self.page_size()) {
             return done(status::INVALID_FIELD);
         }
         self.sqs[qid] = Some(Sq {
@@ -887,7 +887,7 @@ impl Nvme {
         };
         match result {
             Ok(()) | Err(status::SUCCESS) => done(
-                self.to_guest(command, &data)
+                self.write_data(command, &data)
                     .err()
                     .unwrap_or(status::SUCCESS),
             ),
@@ -982,7 +982,7 @@ impl Nvme {
         log.drain(..offset as usize);
         log.truncate(len.min(log.len() as u64) as usize);
         done(
-            self.to_guest(command, &log)
+            self.write_data(command, &log)
                 .err()
                 .unwrap_or(status::SUCCESS),
         )
@@ -1156,7 +1156,7 @@ impl Nvme {
         }
         let mut data = vec![0; (count * BLOCK) as usize];
         let result = if write {
-            self.from_guest(command, &mut data).and_then(|()| {
+            self.read_data(command, &mut data).and_then(|()| {
                 self.disk
                     .write_at(slba * BLOCK, &data)
                     .map_err(|_| status::INTERNAL)
@@ -1165,7 +1165,7 @@ impl Nvme {
             self.disk
                 .read_at(slba * BLOCK, &mut data)
                 .map_err(|_| status::INTERNAL)
-                .and_then(|()| self.to_guest(command, &data))
+                .and_then(|()| self.write_data(command, &data))
         };
         if let Err(status) = result {
             return status;
@@ -1199,7 +1199,7 @@ impl Nvme {
     fn dataset_management(&mut self, command: &Command) -> u16 {
         let ranges = (command.cdw[0] & 0xff) as usize + 1;
         let mut data = vec![0; ranges * 16];
-        if let Err(status) = self.from_guest(command, &mut data) {
+        if let Err(status) = self.read_data(command, &mut data) {
             return status;
         }
         // Only deallocation does anything, and it is a hint: DLFEAT says
@@ -1210,7 +1210,7 @@ impl Nvme {
         if self.disk.read_only() {
             return status::WRITE_PROTECTED;
         }
-        for range in data.chunks_exact(16) {
+        for range in data.as_chunks::<16>().0 {
             let count = u64::from(le32(&range[4..]));
             let slba = le64(&range[8..]);
             if slba
@@ -1258,7 +1258,7 @@ impl Nvme {
 
     fn bar0_write(&mut self, offset: u64, data: &[u8]) {
         if (MSIX_TABLE..MSIX_TABLE + 16 * VECTORS as u64).contains(&offset) {
-            if offset % 4 != 0 {
+            if !offset.is_multiple_of(4) {
                 return;
             }
             for (i, chunk) in data.chunks(4).enumerate() {
