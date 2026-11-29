@@ -144,7 +144,9 @@ fn operations() -> Vec<(String, String)> {
     let mut operations = Vec::new();
     let float =
         |width: u32, value: &str| format!("(float{width}_t){{ .v = (uint{width}_t){value} }}");
-    for width in [32, 64] {
+    // Half precision too (phase-aarch64-v8x L4): SoftFloat 3e has every
+    // operation of the two other widths for `float16_t`.
+    for width in [16, 32, 64] {
         let (a, b, c) = (float(width, "a"), float(width, "b"), float(width, "c"));
         for name in ["add", "sub", "mul", "div"] {
             operations.push((

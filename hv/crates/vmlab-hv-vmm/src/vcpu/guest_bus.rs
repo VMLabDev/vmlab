@@ -68,12 +68,15 @@
 //! runs a machine of more than one CPU as before: every write is stamped.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, compiler_fence};
+use std::sync::atomic::{
+    AtomicI8, AtomicI16, AtomicI32, AtomicI64, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering,
+    compiler_fence,
+};
 
 use parking_lot::ReentrantMutex;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryRegion};
 use vmlab_hv_devices::GuestMemory;
-use vmlab_hv_tcg::{CodeStamp, Error, HostPage, Memory, Quiesce, Result};
+use vmlab_hv_tcg::{CodeStamp, Error, HostPage, Memory, Quiesce, Result, Rmw};
 
 use super::VcpuHost;
 
@@ -412,6 +415,57 @@ unsafe fn compare_exchange(at: usize, len: usize, expected: u128, new: u128) -> 
             16 if has_cas16() => cas16(at, expected.to_le(), new.to_le()),
             _ => return None,
         })
+    }
+}
+
+/// One read-modify-write of the host on `len` bytes at `at` (`Rmw`): the
+/// value that was there, little-endian in its low bytes. `lock xadd`,
+/// `xchg` and `lock cmpxchg` (a loop of it for the others) on x86-64.
+/// `None`: the host has no such operation, which is the case for 16 bytes.
+///
+/// # Safety
+/// `at` is a live, writable host address aligned to `len`.
+unsafe fn host_atomic(at: usize, len: usize, op: Rmw, operand: u128) -> Option<u128> {
+    macro_rules! run {
+        ($unsigned:ty, $signed:ty, $atomic:ident, $atomic_signed:ident) => {{
+            // SAFETY: the caller's promise, and every atomic type has the
+            // alignment of its size. The guest is little-endian, and so is
+            // every host that runs it here (`to_le` is no operation).
+            let cell = unsafe { $atomic::from_ptr(at as *mut $unsigned) };
+            // SAFETY: the same bytes as the same size, signed.
+            let signed = unsafe { $atomic_signed::from_ptr(at as *mut $signed) };
+            let value = (operand as $unsigned).to_le();
+            let order = Ordering::SeqCst;
+            let old = match op {
+                Rmw::Add => cell.fetch_add(value, order),
+                Rmw::Clear => cell.fetch_and(!value, order),
+                Rmw::Xor => cell.fetch_xor(value, order),
+                Rmw::Set => cell.fetch_or(value, order),
+                Rmw::SignedMax => signed.fetch_max(value as $signed, order) as $unsigned,
+                Rmw::SignedMin => signed.fetch_min(value as $signed, order) as $unsigned,
+                Rmw::UnsignedMax => cell.fetch_max(value, order),
+                Rmw::UnsignedMin => cell.fetch_min(value, order),
+                Rmw::Swap => cell.swap(value, order),
+                Rmw::Compare { expected } => {
+                    match cell.compare_exchange(
+                        (expected as $unsigned).to_le(),
+                        value,
+                        order,
+                        order,
+                    ) {
+                        Ok(old) | Err(old) => old,
+                    }
+                }
+            };
+            Some(u128::from(<$unsigned>::from_le(old)))
+        }};
+    }
+    match len {
+        1 => run!(u8, i8, AtomicU8, AtomicI8),
+        2 => run!(u16, i16, AtomicU16, AtomicI16),
+        4 => run!(u32, i32, AtomicU32, AtomicI32),
+        8 => run!(u64, i64, AtomicU64, AtomicI64),
+        _ => None,
     }
 }
 
@@ -965,6 +1019,41 @@ impl Memory for GuestBus {
         }
         shared.write(tally, address, new)?;
         Ok(true)
+    }
+
+    /// The host's own read-modify-write where `compare_and_store` makes its
+    /// compare and exchange (`host_atomic`), else the loop of the default.
+    fn atomic(&mut self, address: u64, bytes: usize, op: Rmw, operand: u128) -> Result<u128> {
+        let (shared, tally) = self.split();
+        if shared.direct
+            && !shared.is_rom(address)
+            && let Some((region, offset)) = shared.ram(address, bytes)
+            && (region.host + offset as usize).is_multiple_of(bytes)
+        {
+            // SAFETY: as for `compare_and_store`.
+            let old = unsafe { host_atomic(region.host + offset as usize, bytes, op, operand) };
+            if let Some(old) = old {
+                let wrote = op.apply(old, operand, bytes).is_some();
+                if wrote && region.stamps.watched(offset, bytes) {
+                    *tally.ended += u64::from(region.stamps.wrote(offset as usize, bytes));
+                    *tally.own += 1;
+                }
+                return Ok(old);
+            }
+        }
+        let mut old = [0u8; 16];
+        loop {
+            self.read(address, &mut old[..bytes])?;
+            let value = u128::from_le_bytes(old);
+            let new = op.apply(value, operand, bytes).unwrap_or(value);
+            if self.compare_and_store(
+                address,
+                &value.to_le_bytes()[..bytes],
+                &new.to_le_bytes()[..bytes],
+            )? {
+                return Ok(value);
+            }
+        }
     }
 }
 

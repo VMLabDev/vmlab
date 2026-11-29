@@ -38,6 +38,11 @@
 //! hold, or at the zero word behind the image. The memory writes and the
 //! vector registers are compared after every instruction.
 //!
+//! The group `atomic` (card Y4 of phase-aarch64-v8x, also `y4`) runs the
+//! four format classes of the LSE atomics as `loadstore` runs its own, for
+//! a leader that has them (`neoverse-n1` or `max`). The report counts the
+//! compares and swaps that wrote and those that found another value.
+//!
 //! The group `mmu` (card C8) runs streams with the MMU on, over random
 //! translation tables for the 4K and the 64K granule (`oracle/translate.rs`):
 //! loads, stores and calls at addresses that the tables map, do not map or
@@ -70,8 +75,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 use vmlab_hv_tcg::FlatMemory;
 use vmlab_hv_tcg_aarch64::lift::{
-    BRANCH_FORMATS, CRYPTO_FORMATS, FLAG_FORMATS, FP_FORMATS, IMMEDIATE_FORMATS, LIFTED_FORMATS,
-    LOAD_STORE_FORMATS, REGISTER_FORMATS, SIMD_FORMATS, V8X_LOAD_FORMATS,
+    ATOMIC_FORMATS, BRANCH_FORMATS, CRYPTO_FORMATS, FLAG_FORMATS, FP_FORMATS, IMMEDIATE_FORMATS,
+    LIFTED_FORMATS, LOAD_STORE_FORMATS, REGISTER_FORMATS, SHA3_FORMATS, SIMD_FORMATS,
+    V8X_LOAD_FORMATS, V8X_SIMD_FORMATS,
 };
 use vmlab_hv_tcg_aarch64::oracle::corpus::Entry;
 use vmlab_hv_tcg_aarch64::oracle::follow::{End, Follower, Outcome, Round, Verified};
@@ -144,6 +150,7 @@ fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
         "fp" => FP_FORMATS.to_vec(),
         "all" => LIFTED_FORMATS.to_vec(),
         "loadstore" => LOAD_STORE_FORMATS.to_vec(),
+        "atomic" | "y4" => ATOMIC_FORMATS.to_vec(),
         "system" | "c6" => STREAM_FORMATS.to_vec(),
         "mmu" | "c8" | "walk" => vec![FormatClass::SystemXtI],
         "simd" => SIMD_FORMATS.to_vec(),
@@ -166,6 +173,13 @@ fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
             [FormatClass::BranchCond, FormatClass::BaseCondSelect].as_slice(),
         ]
         .concat(),
+        // The AdvSIMD classes of RDM, DotProd, FHM and FCMA, and those of
+        // SHA3 and SHA512 (card Y8 of phase-aarch64-v8x). Half precision is
+        // in the classes of `fp` and `simd`, against a leader whose model
+        // has it.
+        "v8x-simd" => V8X_SIMD_FORMATS.to_vec(),
+        "sha3" => SHA3_FORMATS.to_vec(),
+        "y8" => [V8X_SIMD_FORMATS.as_slice(), SHA3_FORMATS.as_slice()].concat(),
         // One format class of AdvSIMD or crypto by its name, for a longer
         // run of a class with many records.
         other
@@ -183,7 +197,7 @@ fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
         }
         other => {
             return Err(format!(
-                "the group {other} is not known: dp-immediate, branch, c1, dp-register, c2, fp, all, loadstore, ordered, flags, system, c6, mmu, c8, walk, simd, crypto, c7, or one format class of c7 by its name"
+                "the group {other} is not known: dp-immediate, branch, c1, dp-register, c2, fp, all, loadstore, ordered, flags, atomic, y4, system, c6, mmu, c8, walk, simd, crypto, c7, v8x-simd, sha3, y8, or one format class of c7 by its name"
             )
             .into());
         }
@@ -224,6 +238,9 @@ struct Counts {
     /// Exclusive stores that wrote, and that did not.
     exclusive_wrote: u64,
     exclusive_failed: u64,
+    /// `CAS` and `CASP` that wrote, and that found another value.
+    compare_wrote: u64,
+    compare_failed: u64,
     /// Verified instructions that wrote memory, and the bytes.
     stores: u64,
     stored_bytes: u64,
@@ -297,7 +314,7 @@ fn entry(item: &Verified, few_vectors: bool) -> Entry {
     let format = item.record.info().format;
     // An AdvSIMD or crypto instruction names Rd, Rn, Rm and, for a table,
     // the three registers after Rn.
-    let lanes = SIMD_FORMATS.contains(&format) || CRYPTO_FORMATS.contains(&format);
+    let lanes = is_lanes(format);
     let vector_data = lanes || has_field("vt") || item.encoding & (1 << 26) != 0;
     let first = item.encoding & 31;
     let second = (item.encoding >> 10) & 31;
@@ -330,6 +347,15 @@ fn entry(item: &Verified, few_vectors: bool) -> Entry {
     }
     entry.vectors = any.then_some(kept);
     entry
+}
+
+/// A format class of AdvSIMD or crypto, whose rounds start from vector
+/// registers made for lanes.
+fn is_lanes(format: FormatClass) -> bool {
+    SIMD_FORMATS.contains(&format)
+        || CRYPTO_FORMATS.contains(&format)
+        || V8X_SIMD_FORMATS.contains(&format)
+        || SHA3_FORMATS.contains(&format)
 }
 
 fn is_exclusive_store(record: Record) -> bool {
@@ -367,6 +393,16 @@ impl Counts {
                     continue;
                 }
                 self.exclusive_failed += 1;
+            }
+            if matches!(
+                item.record.info().format,
+                FormatClass::BaseCAS | FormatClass::BaseCASP
+            ) {
+                if wrote != 0 {
+                    self.compare_wrote += 1;
+                } else {
+                    self.compare_failed += 1;
+                }
             }
             if !item.replayable {
                 self.led += 1;
@@ -600,9 +636,12 @@ fn main() -> Result<(), Failure> {
             other => return Err(format!("unknown argument {other}").into()),
         }
     }
-    if lead != Lead::CortexA53 && corpus_out.is_some() {
+    // A corpus replays as QEMU's cortex-a53, and a word of the LSE atomics
+    // as its neoverse-n1 (`corpus::replay`, card Y4).
+    let atomic = matches!(group_name.as_str(), "atomic" | "y4");
+    if corpus_out.is_some() && lead != Lead::CortexA53 && !(atomic && lead == Lead::NeoverseN1) {
         return Err(
-            "a corpus replays as QEMU's cortex-a53: no --corpus-out with another leader".into(),
+            "a corpus replays as QEMU's cortex-a53, and the group atomic as its neoverse-n1: no --corpus-out with another leader".into(),
         );
     }
     let plugin = plugin.ok_or("give --plugin <a64lock.so>")?;
@@ -624,9 +663,7 @@ fn main() -> Result<(), Failure> {
     // A group of FP instructions compares the vector and FP registers.
     // A group of AdvSIMD or crypto instructions does too, from vector
     // registers that are made for lanes.
-    let lanes = formats
-        .iter()
-        .any(|format| SIMD_FORMATS.contains(format) || CRYPTO_FORMATS.contains(format));
+    let lanes = formats.iter().any(|format| is_lanes(*format));
     let vectors = lanes || formats.iter().any(|format| FP_FORMATS.contains(format));
     let start_vectors = |generator: &mut Generator| {
         if lanes {
@@ -639,7 +676,10 @@ fn main() -> Result<(), Failure> {
 
     // The group of the loads and stores compares them too, and its rounds
     // work on memory.
-    let memory_group = matches!(group_name.as_str(), "loadstore" | "ordered");
+    let memory_group = matches!(
+        group_name.as_str(),
+        "loadstore" | "ordered" | "atomic" | "y4"
+    );
     // A group with the MMU on runs as a group of system instructions, with
     // its own streams. The walk test runs against another CPU of QEMU.
     let walk = group_name == "walk";
@@ -1537,6 +1577,12 @@ fn memory_rounds(
         "memory: {} verified instructions wrote {} bytes, every byte compared",
         run.counts.stores, run.counts.stored_bytes
     );
+    if formats.contains(&FormatClass::BaseCAS) {
+        println!(
+            "compare and swap: {} wrote, {} found another value",
+            run.counts.compare_wrote, run.counts.compare_failed
+        );
+    }
     println!(
         "exclusive stores: {} wrote, {} did not",
         run.counts.exclusive_wrote, run.counts.exclusive_failed

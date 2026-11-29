@@ -55,6 +55,12 @@ operations! {
     // A shift by the signed low byte of `y`: left, or right when negative.
     SShl, UShl, SRShl, URShl, SQShl, UQShl, SQRShl, UQRShl, SQShlU,
     SQDMulH, SQRDMulH,
+    // `z` plus or minus the rounded doubled high half of `x * y`, saturated
+    // once (Armv8.1 RDM, phase-aarch64-v8x L6).
+    SQRDMlaH, SQRDMlsH,
+    // `z` plus the products of the four bytes of `x` and `y` in each lane
+    // of 32 bits (Armv8.2 DotProd, L6).
+    SDot, UDot,
     // `x` is the accumulator and is signed, `y` is unsigned, and the other
     // way round.
     SuQAdd, USqAdd,
@@ -85,6 +91,15 @@ operations! {
     // fraction bits, and for the first two the rounding above it.
     FCvtS, FCvtU, SCvtF, UCvtF,
     FRecpE, FRSqrtE, FRecpX,
+    // Armv8.5 FRINTTS (L4): to an integral value in the range of a 32-bit
+    // or a 64-bit integer, toward zero or in the mode of FPCR.
+    FRint32Z, FRint32X, FRint64Z, FRint64X,
+    // `z` plus or minus `x * y` of half-precision lanes, widened to single
+    // precision and rounded once (Armv8.2 FHM, L5). Long.
+    FMlal, FMlsl,
+    // Complex numbers in neighbouring lanes, the real part first (Armv8.3
+    // FCMA, L7). The immediate is the rotation in quarter turns.
+    FCAdd, FCMla,
 }
 
 /// What the lanes of an operation are.
@@ -96,6 +111,8 @@ enum Shape {
     PairLong,
     Reduce,
     Whole,
+    /// Pairs of lanes: a real and an imaginary part.
+    Complex,
 }
 
 impl Op {
@@ -103,7 +120,8 @@ impl Op {
         use Op::*;
         match self {
             SAddL | UAddL | SSubL | USubL | SAbdL | UAbdL | SMulL | UMulL | SQDMulL | PMulL
-            | SShlL | UShlL | FCvtL => Shape::Long,
+            | SShlL | UShlL | FCvtL | FMlal | FMlsl => Shape::Long,
+            FCAdd | FCMla => Shape::Complex,
             AddHn | SubHn | RAddHn | RSubHn | ShrN | RShrN | SQShrN | UQShrN | SQRShrN
             | UQRShrN | SQShrUN | SQRShrUN | FCvtN | FCvtXN => Shape::Narrow,
             SAddLP | UAddLP => Shape::PairLong,
@@ -119,8 +137,8 @@ impl Op {
         use Op::*;
         match self {
             SQAdd | UQAdd | SQSub | UQSub | SQShl | UQShl | SQRShl | UQRShl | SQShlU | SQDMulH
-            | SQRDMulH | SuQAdd | USqAdd | SQAbs | SQNeg | SQDMulL | SQShrN | UQShrN | SQRShrN
-            | UQRShrN | SQShrUN | SQRShrUN => true,
+            | SQRDMulH | SQRDMlaH | SQRDMlsH | SuQAdd | USqAdd | SQAbs | SQNeg | SQDMulL
+            | SQShrN | UQShrN | SQRShrN | UQRShrN | SQShrUN | SQRShrUN => true,
             FAbs | FNeg => false,
             other => other.is_fp(),
         }
@@ -196,7 +214,9 @@ impl Code {
     pub fn result_bits(self) -> u32 {
         let lane = 8u32 << self.size;
         match self.op.shape() {
-            Shape::Same | Shape::Narrow | Shape::Whole => lane * u32::from(self.lanes),
+            Shape::Same | Shape::Narrow | Shape::Whole | Shape::Complex => {
+                lane * u32::from(self.lanes)
+            }
             Shape::Long | Shape::PairLong => 2 * lane * u32::from(self.lanes),
             Shape::Reduce => 2 * lane,
         }
@@ -399,6 +419,32 @@ fn same(op: Op, bits: u32, x: u64, y: u64, z: u64, imm: u16, fpcr: u32, flags: &
         SQShlU => saturate_unsigned(sx << amount.clamp(0, 63), bits, flags),
         SQDMulH => saturate_signed((2 * sx * sy) >> bits, bits, flags),
         SQRDMulH => saturate_signed((2 * sx * sy + (1i128 << (bits - 1))) >> bits, bits, flags),
+        SQRDMlaH | SQRDMlsH => {
+            let product = if op == SQRDMlaH {
+                2 * sx * sy
+            } else {
+                -2 * sx * sy
+            };
+            let sz = signed(z, bits);
+            saturate_signed(
+                ((sz << bits) + product + (1i128 << (bits - 1))) >> bits,
+                bits,
+                flags,
+            )
+        }
+        SDot | UDot => {
+            let mut sum = z;
+            for byte in 0..4 {
+                let (a, b) = ((x >> (8 * byte)) & 0xff, (y >> (8 * byte)) & 0xff);
+                let product = if op == SDot {
+                    (i64::from(a as u8 as i8) * i64::from(b as u8 as i8)) as u64
+                } else {
+                    a * b
+                };
+                sum = sum.wrapping_add(product);
+            }
+            sum & m
+        }
         SuQAdd => saturate_signed(sx + uy, bits, flags),
         USqAdd => saturate_unsigned(ux + sy, bits, flags),
         Sli => {
@@ -483,12 +529,18 @@ fn same(op: Op, bits: u32, x: u64, y: u64, z: u64, imm: u16, fpcr: u32, flags: &
         FRecpE => fp(flags, fpv::recip_estimate(format, x, fpcr)),
         FRSqrtE => fp(flags, fpv::rsqrt_estimate(format, x, fpcr)),
         FRecpX => fp(flags, fpv::recip_exponent(format, x, fpcr)),
+        FRint32Z => fp(flags, fp::unary(FpUnary::Round32ToZero, format, x, fpcr)),
+        FRint32X => fp(flags, fp::unary(FpUnary::Round32Current, format, x, fpcr)),
+        FRint64Z => fp(flags, fp::unary(FpUnary::Round64ToZero, format, x, fpcr)),
+        FRint64X => fp(flags, fp::unary(FpUnary::Round64Current, format, x, fpcr)),
         _ => unreachable!("{} has lanes of more than one size", op.name()),
     }
 }
 
-/// One lane of twice `bits` bits from two lanes of `bits` bits.
-fn long(op: Op, bits: u32, x: u64, y: u64, imm: u16, fpcr: u32, flags: &mut u8) -> u64 {
+/// One lane of twice `bits` bits from two lanes of `bits` bits, and the
+/// lane `z` of the wide accumulator.
+#[allow(clippy::too_many_arguments)]
+fn long(op: Op, bits: u32, x: u64, y: u64, z: u64, imm: u16, fpcr: u32, flags: &mut u8) -> u64 {
     use Op::*;
     let wide = mask(2 * bits);
     let (sx, sy) = (signed(x, bits), signed(y, bits));
@@ -508,6 +560,11 @@ fn long(op: Op, bits: u32, x: u64, y: u64, imm: u16, fpcr: u32, flags: &mut u8) 
         UShlL => (ux << imm) as u64 & wide,
         FCvtL => {
             let (value, raised) = fp::convert(format_of(bits), format_of(2 * bits), x, fpcr);
+            *flags |= raised;
+            value
+        }
+        FMlal | FMlsl => {
+            let (value, raised) = fpv::mul_add_long(z, x, y, op == FMlsl, fpcr);
             *flags |= raised;
             value
         }
@@ -591,7 +648,8 @@ pub fn eval(code: Code, a: u128, b: u128, c: u128, fpcr: u32) -> (u128, u8) {
         Shape::Long => {
             for index in 0..lanes {
                 let (x, y) = (lane(a, bits, index), lane(b, bits, index));
-                let value = long(op, bits, x, y, code.imm, fpcr, &mut flags);
+                let z = lane(c, 2 * bits, index);
+                let value = long(op, bits, x, y, z, code.imm, fpcr, &mut flags);
                 put(&mut result, 2 * bits, index, value);
             }
         }
@@ -614,9 +672,72 @@ pub fn eval(code: Code, a: u128, b: u128, c: u128, fpcr: u32) -> (u128, u8) {
             }
         }
         Shape::Reduce => result = u128::from(reduce(op, bits, lanes, a, fpcr, &mut flags)),
+        Shape::Complex => {
+            for pair in 0..lanes / 2 {
+                let (real, imaginary) = (2 * pair, 2 * pair + 1);
+                let n = (lane(a, bits, real), lane(a, bits, imaginary));
+                let m = (lane(b, bits, real), lane(b, bits, imaginary));
+                let d = (lane(c, bits, real), lane(c, bits, imaginary));
+                let (re, im) = complex(op, format_of(bits), code.imm, n, m, d, fpcr, &mut flags);
+                put(&mut result, bits, real, re);
+                put(&mut result, bits, imaginary, im);
+            }
+        }
         Shape::Whole => result = whole(code, bits, lanes, a, b),
     }
     (result, flags)
+}
+
+/// One complex number of `FCADD` or `FCMLA`: `n`, `m` and the accumulator
+/// `d` as (real, imaginary), and the rotation in quarter turns. The
+/// negation is that of an operand, before the operation, so a NaN taken
+/// from a negated operand has the other sign.
+#[allow(clippy::too_many_arguments)]
+fn complex(
+    op: Op,
+    format: Format,
+    rotation: u16,
+    n: (u64, u64),
+    m: (u64, u64),
+    d: (u64, u64),
+    fpcr: u32,
+    flags: &mut u8,
+) -> (u64, u64) {
+    let neg = |value: u64| value ^ format.sign_bit();
+    let mut run = |(value, raised): (u64, u8)| {
+        *flags |= raised;
+        value
+    };
+    if op == Op::FCAdd {
+        // A quarter turn adds i times m, three quarters minus i times m.
+        let (to_real, to_imaginary) = if rotation == 1 {
+            (neg(m.1), m.0)
+        } else {
+            (m.1, neg(m.0))
+        };
+        let re = run(fp::binary(FpBinary::Add, format, n.0, to_real, fpcr));
+        let im = run(fp::binary(FpBinary::Add, format, n.1, to_imaginary, fpcr));
+        return (re, im);
+    }
+    // The factors of the real and of the imaginary part: a part of n and
+    // a part of m, maybe negated.
+    let (n_part, m_real, m_imaginary) = match rotation & 3 {
+        0 => (n.0, m.0, m.1),
+        1 => (n.1, neg(m.1), m.0),
+        2 => (n.0, neg(m.0), neg(m.1)),
+        _ => (n.1, m.1, neg(m.0)),
+    };
+    let re = run(fp::mul_add(format, d.0, n_part, m_real, false, false, fpcr));
+    let im = run(fp::mul_add(
+        format,
+        d.1,
+        n_part,
+        m_imaginary,
+        false,
+        false,
+        fpcr,
+    ));
+    (re, im)
 }
 
 /// Every lane of `a` to one value.

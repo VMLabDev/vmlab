@@ -304,7 +304,7 @@ impl EmulatedVcpu {
         self.jit_report = self.cpu.instructions + JIT_REPORT;
         let jit = self.cpu.jit_counts();
         log::info!(
-            "vcpu {}: JIT: {} instructions, {} of them in the interpreter in {} blocks; {} blocks compiled, {} refused, {} bytes of code, {} resets of the region, {} ms of compiling; fallbacks: {} runs of refused blocks, {} at the budget; exits: {} at the end, {} exceptions, {} stores into code, {} stops; K3: {} blocks checked, {} instructions; chaining: {} chained, {} jump cache hits, {} unlinked, {} jump cache misses, {} runs entered; {} links, {} unlinks, {} fills, {} clears of the jump cache; fast TLB: {} accesses, {} misses, {} flushes, {} scans, {} ms flushing; machine: {} exclusive loads, {} exclusive stores, {} code mails, {} code pages, {} ms waiting; compiles: {} first, {} after a drop of the region, {} after an invalidation, {} after an eviction, {} drops for the memory; translations: {} blocks, {} ms; returns: {} jump cache misses served in code, {} at a block that the loop ends, {} with nothing to chain to, {} at the budget, {} kicked; {} changes of the address space kept the jump cache; superblocks: {} joins, {} side exits; terminals: {} served in code, {} served then left; epochs: {} after a store into code, {} after another write, {} unlinks for dropped blocks, {} terminals left to an epoch; by kind, returned/served: {}",
+            "vcpu {}: JIT: {} instructions, {} of them in the interpreter in {} blocks; {} blocks compiled, {} refused, {} bytes of code, {} resets of the region, {} ms of compiling; fallbacks: {} runs of refused blocks, {} at the budget; exits: {} at the end, {} exceptions, {} stores into code, {} stops; K3: {} blocks checked, {} instructions; chaining: {} chained, {} jump cache hits, {} unlinked, {} jump cache misses, {} runs entered; {} links, {} unlinks, {} fills, {} clears of the jump cache; fast TLB: {} accesses, {} misses, {} flushes, {} scans, {} ms flushing; machine: {} exclusive loads, {} exclusive stores, {} atomics, {} code mails, {} code pages, {} ms waiting; compiles: {} first, {} after a drop of the region, {} after an invalidation, {} after an eviction, {} drops for the memory; translations: {} blocks, {} ms; returns: {} jump cache misses served in code, {} at a block that the loop ends, {} with nothing to chain to, {} at the budget, {} kicked; {} changes of the address space kept the jump cache; superblocks: {} joins, {} side exits; terminals: {} served in code, {} served then left; epochs: {} after a store into code, {} after another write, {} unlinks for dropped blocks, {} terminals left to an epoch; by kind, returned/served: {}",
             self.id,
             self.cpu.instructions,
             jit.interpreted_instructions,
@@ -338,6 +338,7 @@ impl EmulatedVcpu {
             jit.tlb_flush_ns / 1_000_000,
             jit.machine.exclusive_loads,
             jit.machine.exclusive_stores,
+            jit.machine.atomics,
             jit.machine.code_mails,
             jit.machine.code_pages,
             jit.machine.wait_ns / 1_000_000,
@@ -369,6 +370,14 @@ impl EmulatedVcpu {
                 .collect::<Vec<_>>()
                 .join(", "),
         );
+        if jit.pan_changes > 0 {
+            log::info!(
+                "vcpu {}: PAN: {} changes, {} drops of the fast TLB",
+                self.id,
+                jit.pan_changes,
+                jit.pan_drops
+            );
+        }
         let waits = &jit.machine.waits;
         if waits.code_page.count + waits.code_mail.count + waits.all.count > 0
             || waits.page.count + waits.asid.count > 0

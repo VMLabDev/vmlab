@@ -26,8 +26,9 @@ use crate::generated::decode::{
     BaseUnscaledConversionToHigh, Record,
 };
 use crate::helpers::fp::{
-    self, Binary as FpBinary, DOUBLE, FP_BINARY, FP_COMPARE, FP_CONVERT, FP_FROM_FIXED, FP_MUL_ADD,
-    FP_TO_FIXED, FP_UNARY, Format, HALF, RESULT_BITS, SINGLE, ToInteger, Unary as FpUnary,
+    self, Binary as FpBinary, DOUBLE, FP_BINARY, FP_COMPARE, FP_CONVERT, FP_FROM_FIXED,
+    FP_JAVASCRIPT, FP_MUL_ADD, FP_TO_FIXED, FP_UNARY, Format, HALF, RESULT_BITS, SINGLE, ToInteger,
+    Unary as FpUnary,
 };
 use vmlab_hv_tcg_ir::native::{Binary, Helper, ScalarId};
 
@@ -95,6 +96,27 @@ pub fn single_operand(b: &mut Builder, record: Record, f: &BaseSingleOperandFPDa
         FRINTXDr => (DOUBLE, Single::Helper(FpUnary::RoundExact)),
         FRINTISr => (SINGLE, Single::Helper(FpUnary::RoundCurrent)),
         FRINTIDr => (DOUBLE, Single::Helper(FpUnary::RoundCurrent)),
+        // Half precision (phase-aarch64-v8x L4).
+        FMOVHr => (HALF, Single::Move),
+        FABSHr => (HALF, Single::Abs),
+        FNEGHr => (HALF, Single::Neg),
+        FSQRTHr => (HALF, Single::Helper(FpUnary::Sqrt)),
+        FRINTNHr => (HALF, Single::Helper(FpUnary::RoundNearEven)),
+        FRINTPHr => (HALF, Single::Helper(FpUnary::RoundUp)),
+        FRINTMHr => (HALF, Single::Helper(FpUnary::RoundDown)),
+        FRINTZHr => (HALF, Single::Helper(FpUnary::RoundToZero)),
+        FRINTAHr => (HALF, Single::Helper(FpUnary::RoundTiesAway)),
+        FRINTXHr => (HALF, Single::Helper(FpUnary::RoundExact)),
+        FRINTIHr => (HALF, Single::Helper(FpUnary::RoundCurrent)),
+        // FRINTTS of Armv8.5 (I14).
+        FRINT32ZSr => (SINGLE, Single::Helper(FpUnary::Round32ToZero)),
+        FRINT32ZDr => (DOUBLE, Single::Helper(FpUnary::Round32ToZero)),
+        FRINT32XSr => (SINGLE, Single::Helper(FpUnary::Round32Current)),
+        FRINT32XDr => (DOUBLE, Single::Helper(FpUnary::Round32Current)),
+        FRINT64ZSr => (SINGLE, Single::Helper(FpUnary::Round64ToZero)),
+        FRINT64ZDr => (DOUBLE, Single::Helper(FpUnary::Round64ToZero)),
+        FRINT64XSr => (SINGLE, Single::Helper(FpUnary::Round64Current)),
+        FRINT64XDr => (DOUBLE, Single::Helper(FpUnary::Round64Current)),
         _ => return Lifted::Unsupported,
     };
     let bits = width(format);
@@ -144,6 +166,15 @@ pub fn two_operand(b: &mut Builder, record: Record, f: &BaseTwoOperandFPData) ->
         FMAXNMDrr => (DOUBLE, FpBinary::MaxNumber),
         FMINNMSrr => (SINGLE, FpBinary::MinNumber),
         FMINNMDrr => (DOUBLE, FpBinary::MinNumber),
+        FADDHrr => (HALF, FpBinary::Add),
+        FSUBHrr => (HALF, FpBinary::Sub),
+        FMULHrr => (HALF, FpBinary::Mul),
+        FDIVHrr => (HALF, FpBinary::Div),
+        FNMULHrr => (HALF, FpBinary::NegMul),
+        FMAXHrr => (HALF, FpBinary::Max),
+        FMINHrr => (HALF, FpBinary::Min),
+        FMAXNMHrr => (HALF, FpBinary::MaxNumber),
+        FMINNMHrr => (HALF, FpBinary::MinNumber),
         _ => return Lifted::Unsupported,
     };
     let bits = width(format);
@@ -168,6 +199,10 @@ pub fn three_operand(b: &mut Builder, record: Record, f: &BaseThreeOperandFPData
         FNMADDDrrr => (DOUBLE, true, true),
         FNMSUBSrrr => (SINGLE, true, false),
         FNMSUBDrrr => (DOUBLE, true, false),
+        FMADDHrrr => (HALF, false, false),
+        FMSUBHrrr => (HALF, false, true),
+        FNMADDHrrr => (HALF, true, true),
+        FNMSUBHrrr => (HALF, true, false),
         _ => return Lifted::Unsupported,
     };
     let bits = width(format);
@@ -205,6 +240,8 @@ pub fn compare_registers(
         FCMPDrr => (DOUBLE, false),
         FCMPESrr => (SINGLE, true),
         FCMPEDrr => (DOUBLE, true),
+        FCMPHrr => (HALF, false),
+        FCMPEHrr => (HALF, true),
         _ => return Lifted::Unsupported,
     };
     let n = b.v(f.rn, width(format));
@@ -221,6 +258,8 @@ pub fn compare_zero(b: &mut Builder, record: Record, f: &BaseOneOperandFPCompari
         FCMPDri => (DOUBLE, false),
         FCMPESri => (SINGLE, true),
         FCMPEDri => (DOUBLE, true),
+        FCMPHri => (HALF, false),
+        FCMPEHri => (HALF, true),
         _ => return Lifted::Unsupported,
     };
     let n = b.v(f.rn, width(format));
@@ -239,6 +278,8 @@ pub fn conditional_compare(b: &mut Builder, record: Record, f: &BaseFPCondCompar
         FCCMPDrr => (DOUBLE, false),
         FCCMPESrr => (SINGLE, true),
         FCCMPEDrr => (DOUBLE, true),
+        FCCMPHrr => (HALF, false),
+        FCCMPEHrr => (HALF, true),
         _ => return Lifted::Unsupported,
     };
     let holds = b.condition(Condition::from_bits(f.cond));
@@ -265,6 +306,7 @@ pub fn conditional_select(b: &mut Builder, record: Record, f: &BaseFPCondSelect)
     let format = match record {
         Record::FCSELSrrr => SINGLE,
         Record::FCSELDrrr => DOUBLE,
+        Record::FCSELHrrr => HALF,
         _ => return Lifted::Unsupported,
     };
     let bits = width(format);
@@ -300,6 +342,7 @@ pub fn move_immediate(b: &mut Builder, record: Record, f: &BaseFPMoveImmediate) 
     let format = match record {
         Record::FMOVSi => SINGLE,
         Record::FMOVDi => DOUBLE,
+        Record::FMOVHi => HALF,
         _ => return Lifted::Unsupported,
     };
     let result = b.imm(width(format), fp::expand_immediate(format, f.imm));
@@ -332,13 +375,14 @@ pub enum IntegerKind {
 }
 
 /// The form of a record of that group, from its fixed bits. `None` for a
-/// combination that the group does not define, or a half-precision one.
+/// combination that the group does not define.
 pub fn integer_form(record: Record) -> Option<IntegerForm> {
     let word = record.info().value;
     let integer_bits = if word >> 31 != 0 { 64 } else { 32 };
     let format = match (word >> 22) & 3 {
         0 => SINGLE,
         1 => DOUBLE,
+        3 => HALF,
         _ => return None,
     };
     let rmode = (word >> 19) & 3;
@@ -416,9 +460,26 @@ fn fraction_bits(integer_bits: u32, scale: u32) -> u32 {
     }
 }
 
-/// `FCVT[NPMZA][SU]` to a general register.
+/// `FCVT[NPMZA][SU]` to a general register, and `FJCVTZS`.
 pub fn to_integer_unscaled(b: &mut Builder, record: Record, f: &BaseFPToIntegerUnscaled) -> Lifted {
+    if record == Record::FJCVTZS {
+        return javascript(b, f);
+    }
     to_integer(b, record, f.rd, f.rn, 0)
+}
+
+/// `FJCVTZS Wd, Dn` (Armv8.3 JSCVT, phase-aarch64-v8x L4): the integer, and
+/// the flags 0, Z, 0, 0 where Z says that the conversion was exact.
+fn javascript(b: &mut Builder, f: &BaseFPToIntegerUnscaled) -> Lifted {
+    let operand = b.v(f.rn, 64);
+    let control = b.fpcr();
+    let packed = b.call(RESULT_BITS, &FP_JAVASCRIPT, &[operand, control]);
+    let result = b.slice(packed, 0, 32);
+    b.set_x(f.rd, 32, result);
+    let flags = b.slice(packed, 32, 4);
+    b.set_flags(Flags::Explicit(flags));
+    raise(b, packed);
+    Lifted::Next
 }
 
 /// `FCVTZS` and `FCVTZU` to a fixed-point value in a general register.
@@ -457,17 +518,21 @@ pub fn move_general(b: &mut Builder, record: Record, f: &BaseUnscaledConversion)
         return Lifted::Unsupported;
     };
     let bits = form.integer_bits as u16;
-    if bits != width(form.format) {
+    let fp_bits = width(form.format);
+    // A half-precision register moves to and from the low 16 bits of a
+    // general register of either width, the other bits zero.
+    if bits != fp_bits && fp_bits != 16 {
         return Lifted::Unsupported;
     }
     match form.kind {
         IntegerKind::MoveToGeneral => {
-            let value = b.v(f.rn, bits);
+            let value = b.v(f.rn, fp_bits);
+            let value = b.zero_extend(value, bits);
             b.set_x(f.rd, bits, value);
         }
         IntegerKind::MoveFromGeneral => {
-            let value = b.x(f.rn, bits);
-            b.set_v(f.rd, bits, value);
+            let value = b.x(f.rn, fp_bits);
+            b.set_v(f.rd, fp_bits, value);
         }
         _ => return Lifted::Unsupported,
     }

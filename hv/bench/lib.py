@@ -1309,7 +1309,10 @@ JIT_REPORT = re.compile(
     r"flushing)?)?"
     # What the CPUs of a machine told each other (card J7), when the line has it.
     r"(?:; machine: (?P<exclusive_loads>\d+) exclusive loads, (?P<exclusive_stores>\d+) "
-    r"exclusive stores, (?P<code_mails>\d+) code mails, (?P<code_pages>\d+) code pages, "
+    r"exclusive stores, "
+    # The LSE atomics (phase-aarch64-v8x Y4), when the line has them.
+    r"(?:(?P<atomics>\d+) atomics, )?"
+    r"(?P<code_mails>\d+) code mails, (?P<code_pages>\d+) code pages, "
     r"(?P<wait_ms>\d+) ms waiting)?"
     # The compiles by cause and the translations (card J11), when the line has them.
     r"(?:; compiles: (?P<compiles_first>\d+) first, (?P<compiles_region>\d+) after a drop of "

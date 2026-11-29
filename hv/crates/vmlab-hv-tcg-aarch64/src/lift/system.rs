@@ -25,7 +25,7 @@ use crate::generated::decode::{
     CRmSystemI, ExceptionGeneration, HintI, MRSI, MSRI, MSRpstateImm0_15, Record, UDFType,
 };
 use crate::state::slot;
-use crate::sysreg::{self, FPCR_MASK, FPSR_MASK};
+use crate::sysreg::{self, FPSR_MASK};
 use vmlab_hv_tcg_ir::native::Binary;
 
 /// The encodings of the three registers that are register slots.
@@ -189,9 +189,28 @@ pub fn msr(b: &mut Builder, _record: Record, f: &MSRI) -> Lifted {
             Lifted::Next
         }
         FPCR | FPSR if !fp => trap(b, Trap::Exception(Exception::FpAccess)),
+        // `MSR <field>, #imm` of a PSTATE field that LLVM's decoder gives to
+        // a feature that the decoder does not select (op0 0, CRn 4, Rt 31):
+        // PAN and UAO (N1, N6). The field is op1:op2 and the value CRm<0>.
+        // The loop runs it for a CPU model that has the field, and takes
+        // any other as undefined.
+        encoding if encoding >> 14 == 0 && (encoding >> 7) & 15 == 4 && f.rt == 31 => {
+            let field = match (encoding >> 11 & 7) << 3 | (encoding & 7) {
+                0b000_100 => PstateField::Pan,
+                0b000_011 => PstateField::Uao,
+                _ => return undefined(b),
+            };
+            trap(
+                b,
+                Trap::MsrPstate {
+                    field,
+                    immediate: (encoding >> 3) as u8 & 15,
+                },
+            )
+        }
         FPCR | FPSR => {
             let (slot, mask) = if f.systemreg == FPCR {
-                (slot::FPCR, FPCR_MASK)
+                (slot::FPCR, sysreg::fpcr_mask(b.features()))
             } else {
                 (slot::FPSR, FPSR_MASK)
             };
