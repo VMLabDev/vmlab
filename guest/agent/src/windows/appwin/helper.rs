@@ -56,7 +56,7 @@ use crate::windows::port::wide;
 const OLDEST_BUILD: u32 = 20348;
 /// How often the frame pools are polled while windows are served, and the
 /// longest wait for a request while none is.
-const FRAME_POLL: Duration = Duration::from_millis(4);
+const FRAME_POLL: Duration = Duration::from_millis(1);
 const IDLE: Duration = Duration::from_millis(50);
 /// How often the window list is read with no window event in between.
 const LIST_EVERY: Duration = Duration::from_millis(250);
