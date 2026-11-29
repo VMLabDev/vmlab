@@ -181,6 +181,19 @@ pub(super) struct Compiled {
     checks: u32,
 }
 
+// SAFETY: `owner` points at the block of the store that holds this form
+// (`Translated::compiled`), inside the same `Cpu`: the two move between
+// threads together, and only that `Cpu`, from the thread that runs it,
+// reads through the pointer. The vCPU of a machine moves its hart to its
+// own thread (card C6).
+unsafe impl Send for Compiled {}
+
+/// A hart with the JIT forms can move to the thread of its vCPU.
+const _: () = {
+    const fn send<T: Send>() {}
+    send::<Cpu<vmlab_hv_tcg::FlatMemory>>();
+};
+
 impl Forms {
     fn new<M: Memory>(memory: &M) -> std::io::Result<Self> {
         let mut jit = jit::Jit::new()?;
