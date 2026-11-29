@@ -1002,9 +1002,10 @@ initramfs cm3.img followkernel
         let vc_base = ((memory - 64) << 20) as u32;
         assert_eq!(prepared.arm_memory, (0, vc_base), "{model:?}");
         assert_eq!(prepared.vc_memory, (vc_base, 64 << 20), "{model:?}");
+        // Two address cells and one size cell, as the test tree has them.
         assert_eq!(
             reg_of(&prepared.tree, "/memory@0"),
-            [0, vc_base],
+            [0, 0, vc_base],
             "{model:?}"
         );
         // RF6 as on B2: the PL011 is the console, the mini UART the agent's.
