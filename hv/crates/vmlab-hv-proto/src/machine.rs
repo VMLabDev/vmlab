@@ -531,6 +531,11 @@ pub enum DiskBus {
     Ide,
     /// The SD card of a Raspberry Pi machine (phase raspi, RD5).
     Sd,
+    /// The namespace of an NVMe controller, one PCI function per disk, at
+    /// `pci` or in the next free slot. A `virt` machine takes it (card Z10
+    /// of phase asahi). The disk's `id` is the controller's serial number,
+    /// so it is 1 to 20 bytes of printable ASCII.
+    Nvme,
 }
 
 impl DiskBus {

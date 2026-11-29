@@ -25,6 +25,7 @@ pub mod gicv3_its;
 pub mod hda;
 pub mod ide;
 pub mod nic;
+pub mod nvme;
 pub mod pflash;
 pub mod pl011;
 pub mod pl031;
