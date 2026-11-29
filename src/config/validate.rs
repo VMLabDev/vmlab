@@ -2193,7 +2193,10 @@ fn board_template_refusals(t: &TemplateDef, board: crate::config::model::Board) 
             t.arch
         ));
     }
-    if matches!(t.source, TemplateSource::Iso(_) | TemplateSource::Scratch { .. }) {
+    if matches!(
+        t.source,
+        TemplateSource::Iso(_) | TemplateSource::Scratch { .. }
+    ) {
         why.push(format!(
             "template \"{name}\": a board = \"{b}\" build boots its SD card and has no CD \
              drive — start it from a published image (`source \"image\" {{ url = … }}`), a \
@@ -5579,8 +5582,13 @@ lab "l" {
         let es = pi(r#"profile = "raspios""#);
         assert!(es.is_empty(), "{es:#?}");
         let es = pi(r#"profile = "raspios" memory = 3GiB"#);
-        assert!(es.iter().any(|e| e.contains("3072 MiB of memory")), "{es:#?}");
-        let es = pi(r#"profile = "raspios" audio = true tpm = true firmware = "ovmf" disk "d" { size = 1GiB }"#);
+        assert!(
+            es.iter().any(|e| e.contains("3072 MiB of memory")),
+            "{es:#?}"
+        );
+        let es = pi(
+            r#"profile = "raspios" audio = true tpm = true firmware = "ovmf" disk "d" { size = 1GiB }"#,
+        );
         for want in ["a sound card", "a TPM", "`firmware`", "a second disk"] {
             assert!(es.iter().any(|e| e.contains(want)), "{want}: {es:#?}");
         }
@@ -5588,7 +5596,8 @@ lab "l" {
         assert!(es.iter().any(|e| e.contains("vmlab-hv only")), "{es:#?}");
         let es = pi(r#"profile = "linux-modern""#);
         assert!(
-            es.iter().any(|e| e.contains("agent_transport = \"virtio-serial\"")),
+            es.iter()
+                .any(|e| e.contains("agent_transport = \"virtio-serial\"")),
             "{es:#?}"
         );
         let es = hv_errs(

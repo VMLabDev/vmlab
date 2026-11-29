@@ -399,11 +399,21 @@ fn board_refusals(vm: &Vm, board: super::model::Board, arch: Option<&str>, why: 
         );
     }
     if !vm.extra_disks.is_empty() {
-        refuse("a second disk", "its one disk is the SD card; remove the `disk {}` blocks");
+        refuse(
+            "a second disk",
+            "its one disk is the SD card; remove the `disk {}` blocks",
+        );
     }
-    let has_floppy = vm.floppy.is_some() || vm.media.iter().any(|m| m.kind == super::model::MediaKind::Floppy);
+    let has_floppy = vm.floppy.is_some()
+        || vm
+            .media
+            .iter()
+            .any(|m| m.kind == super::model::MediaKind::Floppy);
     if vm.cdrom.is_some() || !vm.media.is_empty() || has_floppy {
-        refuse("a CD-ROM or floppy drive", "copy the files in with `vmlab cp` instead");
+        refuse(
+            "a CD-ROM or floppy drive",
+            "copy the files in with `vmlab cp` instead",
+        );
     }
     if vm.nics.len() > 1 {
         refuse(
@@ -412,7 +422,10 @@ fn board_refusals(vm: &Vm, board: super::model::Board, arch: Option<&str>, why: 
         );
     }
     if vm.gpu.is_some() {
-        refuse("a `gpu {}` block", "its display is the firmware's framebuffer; remove it");
+        refuse(
+            "a `gpu {}` block",
+            "its display is the firmware's framebuffer; remove it",
+        );
     }
     if vm.audio || vm.microphone {
         refuse("a sound card", "remove `audio` and `microphone`");
@@ -430,18 +443,26 @@ fn board_refusals(vm: &Vm, board: super::model::Board, arch: Option<&str>, why: 
         (vm.secure_boot_vars.is_some(), "secure_boot_vars"),
         (vm.firmware_network_stack, "firmware_network_stack"),
         (vm.firmware_debug, "firmware_debug"),
-        (vm.firmware_width.is_some() || vm.firmware_height.is_some(), "firmware_width"),
+        (
+            vm.firmware_width.is_some() || vm.firmware_height.is_some(),
+            "firmware_width",
+        ),
     ];
     for (set, key) in firmware_keys {
         if set {
             refuse(
                 &format!("`{key}`"),
-                &format!("vmlab-hv boots the board from its SD card's boot partition; remove `{key}`"),
+                &format!(
+                    "vmlab-hv boots the board from its SD card's boot partition; remove `{key}`"
+                ),
             );
         }
     }
     if vm.cpu_model.is_some() {
-        refuse("a `cpu_model`", "the board's own core is its CPU; remove it");
+        refuse(
+            "a `cpu_model`",
+            "the board's own core is its CPU; remove it",
+        );
     }
 }
 

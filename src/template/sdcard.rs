@@ -50,8 +50,8 @@ fn unpack_blocking(src: &Path, dest: &Path) -> Result<()> {
             .with_context(|| format!("copying {} to {}", src.display(), dest.display()))?;
         return Ok(());
     }
-    let out = std::fs::File::create(dest)
-        .with_context(|| format!("creating {}", dest.display()))?;
+    let out =
+        std::fs::File::create(dest).with_context(|| format!("creating {}", dest.display()))?;
     let status = std::process::Command::new("xz")
         .arg("-dc")
         .arg(src)

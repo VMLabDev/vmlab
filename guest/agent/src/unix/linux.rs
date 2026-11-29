@@ -605,7 +605,10 @@ mod tests {
             Some(std::path::PathBuf::from("/dev/ttyAMA0"))
         );
         assert_eq!(found(b"/soc/serial@7e340000\0"), None);
-        assert_eq!(super::dt_string(b"/soc/serial@7e215040\0"), "/soc/serial@7e215040");
+        assert_eq!(
+            super::dt_string(b"/soc/serial@7e215040\0"),
+            "/soc/serial@7e215040"
+        );
     }
 
     /// Without the privilege to change groups the agent must not read as an

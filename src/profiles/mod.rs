@@ -511,7 +511,11 @@ mod tests {
         for name in set.names() {
             let want = matches!(name, "raspios" | "ubuntu-raspi");
             let p = set.get(name).unwrap();
-            assert_eq!(p.agent_transport == AgentTransport::BoardUart, want, "{name}");
+            assert_eq!(
+                p.agent_transport == AgentTransport::BoardUart,
+                want,
+                "{name}"
+            );
             if want {
                 assert_eq!((p.machine, p.firmware), (None, None), "{name}");
             }

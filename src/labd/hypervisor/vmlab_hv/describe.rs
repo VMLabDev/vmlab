@@ -1681,7 +1681,10 @@ mod tests {
     #[test]
     fn a_pi4b_vm_is_the_raspi_machine_of_its_board() {
         let r = aarch64(r#"profile = "raspios" board = "pi4b""#);
-        assert_eq!((r.cpus, r.memory, r.machine.as_str()), (4, 2 << 30, "raspi"));
+        assert_eq!(
+            (r.cpus, r.memory, r.machine.as_str()),
+            (4, 2 << 30, "raspi")
+        );
         assert_eq!(r.firmware, None);
         let d = vm("l", &r, &vm_paths(), QemuAccel::Tcg, &roms()).unwrap();
         assert_eq!(
@@ -1715,7 +1718,10 @@ mod tests {
         };
         assert_eq!(port.transport, SerialTransport::Com2);
         assert_eq!(port.name, vmlab_agent_proto::PORT_NAME);
-        assert_eq!((d.tablet, d.usb, d.console_pci, d.rtc_base.clone()), (None, None, None, None));
+        assert_eq!(
+            (d.tablet, d.usb, d.console_pci, d.rtc_base.clone()),
+            (None, None, None, None)
+        );
         // The Pi 3B takes no snapshot yet (RC13) and its NIC is the LAN9514.
         let r = aarch64(r#"profile = "raspios" board = "pi3b""#);
         assert_eq!(r.memory, 1 << 30);

@@ -589,11 +589,8 @@ async fn build_variant(
         let agent_version = agent_version.clone();
         // A board boots on the emulator, and its first boot resizes the
         // card and runs cloud-init before the agent is installed.
-        let agent_wait = std::time::Duration::from_secs(if hw.board.is_some() {
-            1800
-        } else {
-            600
-        });
+        let agent_wait =
+            std::time::Duration::from_secs(if hw.board.is_some() { 1800 } else { 600 });
         *runtime.pre_provision.write().expect("pre_provision lock") =
             Some(Arc::new(move |machine, out| {
                 let staged = staged.clone();
@@ -1180,7 +1177,11 @@ async fn run_build(
         TemplateSource::Image(src) => {
             let img = cancelable(&run.control.cancel, resolve_artefact(src, root, log)).await?;
             let card = work.join("sdcard.img");
-            log(format!("unpacking {} to {}\n", img.display(), card.display()));
+            log(format!(
+                "unpacking {} to {}\n",
+                img.display(),
+                card.display()
+            ));
             cancelable(&run.control.cancel, super::sdcard::unpack(&img, &card)).await?;
             (None, SeedDisk::Image(card))
         }
@@ -1319,11 +1320,8 @@ async fn run_build(
         let agent_version = agent_version.clone();
         // A board boots on the emulator, and its first boot resizes the
         // card and runs cloud-init before the agent is installed.
-        let agent_wait = std::time::Duration::from_secs(if hw.board.is_some() {
-            1800
-        } else {
-            600
-        });
+        let agent_wait =
+            std::time::Duration::from_secs(if hw.board.is_some() { 1800 } else { 600 });
         *runtime.pre_provision.write().expect("pre_provision lock") =
             Some(Arc::new(move |machine, out| {
                 let staged = staged.clone();
