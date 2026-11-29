@@ -218,3 +218,54 @@ fn large_send_cuts_a_tcp_frame_at_the_mss() {
     }
     assert_eq!(payloads, frame[54..]);
 }
+
+/// Linux's `smsc95xx_rx_fixup`, as the driver walks one bulk IN transfer
+/// with NET_IP_ALIGN 2: the frames it takes, or `None` where it gives the
+/// whole transfer up as an error.
+fn smsc95xx_frames(mut urb: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut frames = Vec::new();
+    if urb.len() < 14 {
+        return None;
+    }
+    while !urb.is_empty() {
+        let header = u32::from_le_bytes(urb.get(0..4)?.try_into().unwrap());
+        urb = urb.get(6..)?;
+        let size = ((header >> 16) & 0x3fff) as usize;
+        let align = (4 - ((size + 2) % 4)) % 4;
+        if size > urb.len() || size > 1514 + 12 {
+            return None;
+        }
+        frames.push(urb[..size - 6].to_vec());
+        urb = &urb[size..];
+        if !urb.is_empty() {
+            urb = urb.get(align..)?;
+        }
+    }
+    Some(frames)
+}
+
+#[test]
+fn the_smsc95xx_packs_frames_that_the_driver_walks_without_an_error() {
+    let mut nic = Smsc95xx::new(MAC, Connection::new(None).unwrap());
+    configure(&mut nic);
+    write(&mut nic, 0x100, 1 << 2);
+    // Several frames per transfer, a receive offset of 2, the checksum.
+    write(&mut nic, 0x14, (1 << 5) | (2 << 9));
+    write(&mut nic, 0x130, 1);
+    let sizes: Vec<usize> = (0..200).map(|i| [1514, 60, 1000, 1513, 97, 1514][i % 6]).collect();
+    let mut sent = Vec::new();
+    for (i, size) in sizes.iter().enumerate() {
+        let frame = udp_frame(MAC, &vec![i as u8; size - 42]);
+        nic.connection().inject(&frame);
+        sent.push(frame);
+    }
+    let mut received = Vec::new();
+    while let UsbTransfer::Ack(urb) = nic.transfer(0x81, &[], 18944) {
+        assert!(urb.len() <= 18944);
+        received.extend(smsc95xx_frames(&urb).expect("the driver takes the transfer"));
+    }
+    assert_eq!(received.len(), sent.len());
+    for (got, frame) in received.iter().zip(&sent) {
+        assert_eq!(&got[..frame.len()], &frame[..]);
+    }
+}
