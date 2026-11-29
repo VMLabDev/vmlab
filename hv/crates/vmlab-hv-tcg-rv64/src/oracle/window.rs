@@ -363,9 +363,9 @@ pub fn prelude(start: &Start, low: &[u8], low_at: u64) -> Result<Vec<u8>, String
     data.push(FLASH + LOW_IN_FLASH);
     data.push(low_at);
     data.push(low.len() as u64 / 8);
-    let csrs = csr_values(start);
+    let writes = csr_values(start);
     let csr_at = data.len();
-    data.extend(csrs.iter().map(|(_, value)| *value));
+    data.extend(writes.iter().map(|(_, value)| *value));
     if 8 * data.len() > 2047 {
         return Err("the data of the prelude does not fit its loads".into());
     }
@@ -393,7 +393,7 @@ pub fn prelude(start: &Start, low: &[u8], low_at: u64) -> Result<Vec<u8>, String
         addi(T2, T2, -1),
         bne(T2, 0, -20),
     ]);
-    for (index, (csr, _)) in csrs.iter().enumerate() {
+    for (index, (csr, _)) in writes.iter().enumerate() {
         code.extend([ld(T0, T6, at(csr_at + index)), csrw(*csr, T0)]);
     }
     for i in 1..31 {
