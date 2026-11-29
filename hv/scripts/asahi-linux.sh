@@ -60,7 +60,9 @@ done
 # The host tools: bc from busybox when the host has none.
 mkdir -p "$dir/hostbin"
 if ! command -v bc >/dev/null; then
-	"$dir/busybox-x86_64/bin/busybox.static" --list | grep -qx bc || { echo "asahi-linux: busybox has no bc" >&2; exit 1; }
+	# grep reads the whole list: -q would close the pipe early, and the
+	# busybox that writes into it fail under pipefail.
+	"$dir/busybox-x86_64/bin/busybox.static" --list | grep -x bc >/dev/null || { echo "asahi-linux: busybox has no bc" >&2; exit 1; }
 	ln -sf "$dir/busybox-x86_64/bin/busybox.static" "$dir/hostbin/bc"
 fi
 export PATH=$dir/hostbin:$PATH

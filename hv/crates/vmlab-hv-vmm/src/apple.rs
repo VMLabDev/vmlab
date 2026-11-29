@@ -163,6 +163,20 @@ pub const TARGET_TYPE: &str = "J274";
 pub const FIRMWARE_VERSION: &str = "iBoot-7429.61.2";
 /// The chip number in `/chosen`: m1n1 selects its per-chip paths by it.
 pub const CHIP_ID: u32 = 0x8103;
+/// The manufacturer in the root of the ADT, which m1n1 copies into the
+/// SMBIOS node of the Linux tree and selects nothing by (`src/kboot.c`):
+/// vmlab-hv's own value (V3 source 4, V6 keeps the Apple strings to three).
+pub const MANUFACTURER: &str = "vmlab-hv";
+
+/// The identity of a machine in the lab as a number: FNV-1a of its name.
+/// The serial number and the unique chip number of the ADT are made from
+/// it (V5).
+fn identity(desc: &MachineDescription) -> u64 {
+    desc.name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 /// The board number in `/chosen`. vmlab-hv's own value (V3, source 4): no
 /// open text that this card read fixes it, and m1n1 only prints it on the
 /// way to its proxy.
@@ -402,9 +416,13 @@ pub fn tree(desc: &MachineDescription) -> Node {
     ranges.extend(cells64(0));
     ranges.extend(cells64(map::ARM_IO));
     ranges.extend(cells64(map::ARM_IO_SIZE));
+    // m1n1 needs a unique chip number to make the USB4 router's UUID, and
+    // stops the preparation of the Linux tree without one (`src/kboot.c`,
+    // `rust/src/usb4.rs`).
     let chosen = Node::new("chosen")
         .u32("board-id", BOARD_ID)
         .u32("chip-id", CHIP_ID)
+        .u64("unique-chip-id", identity(desc))
         .string("firmware-version", FIRMWARE_VERSION)
         .string("system-firmware-version", FIRMWARE_VERSION)
         .u64("dram-base", map::RAM)
@@ -438,6 +456,9 @@ pub fn tree(desc: &MachineDescription) -> Node {
         .u32("#size-cells", 2)
         .string("model", MODEL)
         .string("target-type", TARGET_TYPE)
+        // m1n1 copies both into the Linux tree, and stops without them.
+        .string("manufacturer", MANUFACTURER)
+        .string("serial-number", &format!("VM{:010X}", identity(desc) & 0xff_ffff_ffff))
         .with(cpus)
         .with(arm_io)
         .with(chosen)

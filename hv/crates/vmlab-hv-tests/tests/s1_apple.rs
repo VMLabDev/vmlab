@@ -63,7 +63,7 @@ const PROGRAM: [u32; 26] = [
     0x1000_0222, // adr x2, ok
     0x7100_08bf, // cmp w5, #2
     0x5400_0061, // b.ne bad
-    0x7100_153f, // cmp w9, #5
+    0x7100_1d3f, // cmp w9, #7                the root's properties (card Z2)
     0x5400_0040, // b.eq print
     0x5000_0222, // bad: adr x2, no
     0x3840_1443, // print: ldrb w3, [x2], #1
