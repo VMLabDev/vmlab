@@ -629,38 +629,53 @@ impl Nvme {
         }
     }
 
-    /// Run the commands of submission queue `sqid` up to its tail, while its
-    /// completion queue has room.
+    /// Run the commands of submission queue `sqid` up to its tail, as many
+    /// as its completion queue has room for. The completions are posted
+    /// after the batch, each with the head the batch left, as QEMU's do.
     fn process(&mut self, sqid: usize) {
         loop {
             let Some(sq) = self.sqs[sqid] else {
                 return;
             };
             let cqid = usize::from(sq.cqid);
-            if sq.head == sq.tail || self.cqs[cqid].is_none_or(|cq| cq.full()) {
+            let Some(cq) = self.cqs[cqid] else {
                 return;
-            }
-            let mut entry = [0; 64];
-            if self
-                .dma_read(sq.base + u64::from(sq.head) * 64, &mut entry)
-                .is_err()
-            {
-                // The queue is unreadable: the controller fails.
-                self.csts |= 0x2;
-                return;
-            }
-            let head = (sq.head + 1) % sq.size;
-            if let Some(sq) = self.sqs[sqid].as_mut() {
-                sq.head = head;
-            }
-            let command = Command::parse(&entry);
-            let outcome = if sqid == 0 {
-                self.admin(&command)
-            } else {
-                self.io(&command)
             };
-            if let Outcome::Done(result, status) = outcome {
-                self.complete(cqid, sqid as u16, head, &command, result, status);
+            let room = (cq.head + cq.size - cq.tail - 1) % cq.size;
+            let mut finished = Vec::new();
+            let mut head = sq.head;
+            while head != sq.tail && (finished.len() as u32) < room {
+                let mut entry = [0; 64];
+                if self
+                    .dma_read(sq.base + u64::from(head) * 64, &mut entry)
+                    .is_err()
+                {
+                    // The queue is unreadable: the controller fails.
+                    self.csts |= 0x2;
+                    return;
+                }
+                head = (head + 1) % sq.size;
+                if let Some(sq) = self.sqs[sqid].as_mut() {
+                    sq.head = head;
+                }
+                let command = Command::parse(&entry);
+                let outcome = if sqid == 0 {
+                    self.admin(&command)
+                } else {
+                    self.io(&command)
+                };
+                if let Outcome::Done(result, status) = outcome {
+                    finished.push((command.cid, result, status));
+                }
+                if self.csts & 1 == 0 || self.sqs[sqid].is_none() {
+                    break;
+                }
+            }
+            if finished.is_empty() {
+                return;
+            }
+            for (cid, result, status) in finished {
+                self.complete(cqid, sqid as u16, head, cid, result, status);
             }
             if self.csts & 1 == 0 {
                 return;
@@ -668,7 +683,7 @@ impl Nvme {
         }
     }
 
-    fn complete(&mut self, cqid: usize, sqid: u16, head: u32, command: &Command, result: u32, status: u16) {
+    fn complete(&mut self, cqid: usize, sqid: u16, head: u32, cid: u16, result: u32, status: u16) {
         let Some(cq) = self.cqs[cqid] else {
             return;
         };
@@ -676,7 +691,7 @@ impl Nvme {
         entry[0..4].copy_from_slice(&result.to_le_bytes());
         entry[8..10].copy_from_slice(&(head as u16).to_le_bytes());
         entry[10..12].copy_from_slice(&sqid.to_le_bytes());
-        entry[12..14].copy_from_slice(&command.cid.to_le_bytes());
+        entry[12..14].copy_from_slice(&cid.to_le_bytes());
         entry[14..16].copy_from_slice(&(status << 1 | u16::from(cq.phase)).to_le_bytes());
         if self
             .dma_write(cq.base + u64::from(cq.tail) * 16, &entry)
@@ -709,10 +724,11 @@ impl Nvme {
             0x06 => self.identify(command),
             0x08 => {
                 let sqid = (command.cdw[0] & 0xffff) as usize;
+                // DW0 bit 0: not aborted. Every command has completed by the
+                // time an abort runs.
                 if sqid > IO_QUEUES || self.sqs[sqid].is_none() {
-                    done(status::INVALID_FIELD)
+                    Outcome::Done(1, status::INVALID_FIELD)
                 } else {
-                    // Every command has completed by the time an abort runs.
                     Outcome::Done(1, status::SUCCESS)
                 }
             }
@@ -844,7 +860,13 @@ impl Nvme {
                 data[0] = 0x04;
                 data[1] = 0x01;
             }),
-            (0x05, 0) | (0x08, _) => namespace(&mut data),
+            (0x05, 0) => namespace(&mut data).map(|()| {
+                // The NVM command set's structure of namespace 1, as QEMU
+                // presents it: two bytes of 8 and nothing else.
+                data[0x10c] = 8;
+                data[0x11c] = 8;
+            }),
+            (0x08, _) => namespace(&mut data),
             (0x06, 0) => {
                 data[..12].copy_from_slice(&[
                     0x07, 0, 0, 0xff, 0xff, 0xff, 0x3f, 0, 0x01, 0xff, 0xbf, 0x3f,
