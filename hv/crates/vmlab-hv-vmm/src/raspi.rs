@@ -1625,7 +1625,8 @@ fn b2_devices(
         // host is the SoC's xHCI, the same controller as the VL805's,
         // behind an MMIO front end: its registers at the block's base, its
         // interrupt the line of the tree, which the controller drives as
-        // the INTx of a function whose MSI-X the guest never turns on
+        // the INTx of a function whose MSI-X the guest never turns on, and
+        // bus mastering on, as no guest reaches its command register
         // (RG4).
         RaspiBoard::Cm4 => {
             let address = PciAddress {
@@ -1640,6 +1641,7 @@ fn b2_devices(
                 Some(spi(map::SOC_XHCI_SPI)),
                 true,
             )?;
+            xhci.lock().as_platform_device();
             on_bus(map::SOC_XHCI, map::SOC_XHCI_SIZE, xhci.clone())?;
             Usb::Soc(xhci)
         }
