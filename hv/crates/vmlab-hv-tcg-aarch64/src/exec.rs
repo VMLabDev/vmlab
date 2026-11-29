@@ -2562,8 +2562,10 @@ impl Compiled {
         };
         let address = leave.address.map_or(0, |slot| frame[usize::from(slot)]);
         let kind = if write { Kind::Write } else { Kind::Read };
-        // LSE2 (N10): a fault of the walk for the page comes first.
-        if walk_first && let Err(miss) = side.mmu.page(memory, address, kind) {
+        // LSE2 (N10): a fault of the walk for the page and of its
+        // permission come first, as on QEMU's `max` (the lockstep of card
+        // Y6). An ordered access is never unprivileged.
+        if walk_first && let Err(miss) = side.mmu.translate(memory, address, kind, side.user) {
             return Err((exit, Failed::Access(Fault::of(miss, address), write)));
         }
         if always || side.unaligned_faults(memory, address, kind, device) {

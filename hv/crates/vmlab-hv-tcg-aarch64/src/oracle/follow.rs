@@ -471,6 +471,16 @@ fn describe(bytes: &BTreeMap<u64, u8>) -> String {
 }
 
 impl Follower {
+    /// Our registers as the compare sees them: PSTATE under the mask of the
+    /// leader (T4), as the leader's are. Bit 13, which our core keeps from
+    /// an illegal return as QEMU's `cortex-a53` does, is no bit of the model
+    /// that a later leader compares (the lockstep of card Y6).
+    fn ours(&self) -> Core {
+        let mut core = Core::of(&self.cpu.state);
+        core.cpsr &= self.pstate_mask;
+        core
+    }
+
     /// `cpu` holds the memory that mirrors the RAM of the leader.
     pub fn new(leader: Leader, mut cpu: Cpu<FlatMemory>) -> Self {
         cpu.log_accesses(true);
@@ -840,7 +850,7 @@ impl Follower {
             })
         };
         let result = loop {
-            let ours = Core::of(&self.cpu.state);
+            let ours = self.ours();
             match self.leader.next_record(RECORD_TIMEOUT)? {
                 Trace::Instruction {
                     encoding,
@@ -1197,7 +1207,7 @@ impl Follower {
             // The breakpoint stopped QEMU before the first instruction of
             // the vector, so its registers are those after the entry.
             let stopped = self.leader.core()?;
-            let ours = Core::of(&self.cpu.state);
+            let ours = self.ours();
             if stopped != ours {
                 return Ok(Stepped::Differ(format!(
                     "the registers at the vector of an exception: {}",
@@ -1415,7 +1425,7 @@ impl Follower {
                 // QEMU stands still, for example in a WFI: the round names
                 // the instruction that it ran last.
                 Err(error) => {
-                    let ours = Core::of(&self.cpu.state);
+                    let ours = self.ours();
                     let mut difference = differed(error.to_string(), &last, ours, None);
                     difference.taken = self.cpu.taken;
                     break Err(difference);
@@ -1463,7 +1473,7 @@ impl Follower {
                             }
                         }
                     }
-                    let ours = Core::of(&self.cpu.state);
+                    let ours = self.ours();
                     if core != ours {
                         let mut difference = differed(
                             "the registers before an instruction".into(),
@@ -1690,7 +1700,7 @@ impl Follower {
                     from_pc,
                     to_pc,
                 } => {
-                    let ours = Core::of(&self.cpu.state);
+                    let ours = self.ours();
                     if from_pc != ours.pc {
                         // Our system registers that are not at their reset
                         // value.
@@ -1737,7 +1747,7 @@ impl Follower {
                     Stepped::On(Adopt::Nothing)
                 }
                 Trace::Write { address, size, .. } => {
-                    let ours = Core::of(&self.cpu.state);
+                    let ours = self.ours();
                     break Err(differed(
                         format!(
                             "QEMU wrote {size} bytes at {address:#x} in a round that holds no store"
@@ -1752,7 +1762,7 @@ impl Follower {
                 Stepped::On(_) => {}
                 Stepped::End(end) => break Ok(end),
                 Stepped::Differ(mut what) => {
-                    let ours = Core::of(&self.cpu.state);
+                    let ours = self.ours();
                     if self.translated {
                         let (descriptors, phys) = self.cpu.walk_trace(ours.pc);
                         what.push_str(&format!(
