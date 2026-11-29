@@ -198,23 +198,21 @@ fn boot(image: &Path) -> Run {
     Run { first, log, hv }
 }
 
-/// What the reboot shows: the guest asked for it, the firmware stage ran
-/// once at power-on and once at the reset, and the second boot went the
-/// same way to the login.
+/// What the reboot shows: after the keys the kernel booted again, the
+/// firmware stage ran once at power-on and once at the reset, and the
+/// second boot went the same way to the login. SysRq's own line does not
+/// reach the serial log: an emergency restart resets the board before the
+/// console prints it. A reset by systemd's watchdog would come a minute
+/// later; the test prints how long after the keys the kernel came back.
 fn assert_rebooted(run: &Run) {
-    let reboot = "sysrq: Emergency Boot";
-    assert!(
-        run.log.contains(reboot),
-        "the log lacks {reboot:?}\n{}",
-        run.log
-    );
     assert_eq!(
         run.hv.matches(STAGE_RUN).count(),
         2,
         "the firmware stage runs at power-on and at the reset\n{}",
         firmware_lines(&run.hv)
     );
-    let second = &run.log[run.log.find(reboot).unwrap()..];
+    let after = run.log.get(run.first.len()..).unwrap_or_default();
+    let second = &after[after.find(BOOTING).expect("a second boot")..];
     assert_common(second);
     assert!(second.contains(LOGIN), "{second}");
 }
