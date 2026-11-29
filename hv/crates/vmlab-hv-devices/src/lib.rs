@@ -10,10 +10,12 @@
 use std::sync::Arc;
 
 pub mod ahci;
+pub mod apple;
 pub mod applesmc;
 pub mod ata;
 pub mod audio;
 pub mod bcm2835;
+pub mod bcm2836;
 pub mod chipset;
 pub mod display;
 pub mod floppy;

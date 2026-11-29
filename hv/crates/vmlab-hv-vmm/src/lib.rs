@@ -4,6 +4,7 @@
 
 pub mod a20;
 pub mod acpi;
+pub mod apple;
 pub mod audio;
 pub mod builder;
 pub mod bus;

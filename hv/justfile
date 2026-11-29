@@ -283,14 +283,14 @@ s1-rootfs-build: s1-tarball
 s1-tests-run: s1-rootfs-build
 	cargo test -p vmlab-hv-tests -- --nocapture
 
-# Run S1 of the Pi 4B (raspi RC1, RC4): the pinned Raspberry Pi OS kernel and QEMU's raspi4b tree, cached in dir, boot on our machine to the root panic, once with the console on the framebuffer read back through tesseract
+# Run S1 of the Pi 4B (raspi RC1, RC4) and the Pi 3B (RC10): the pinned Raspberry Pi OS kernel and QEMU's raspi4b and raspi3b trees, cached in dir, boot on our machines to the root panic, once with the console on the framebuffer read back through tesseract
 [group('test')]
 raspi-s1 dir='target/raspi-s1':
 	#!/usr/bin/env bash
 	set -euo pipefail
 	inputs=$(scripts/raspi-s1-inputs.sh "{{dir}}")
 	[ -n "$inputs" ] && [ -d "$inputs" ] || exit 1
-	VMLAB_HV_TEST_RASPI_KERNEL="$(realpath "$inputs/kernel8.img")" VMLAB_HV_TEST_RASPI_DTB="$(realpath "$inputs/raspi4b.dtb")" VMLAB_HV_TEST_RASPI_DTB_TTY="$(realpath "$inputs/raspi4b-tty.dtb")" cargo test -p vmlab-hv-tests --test s1_raspi -- --nocapture
+	VMLAB_HV_TEST_RASPI_KERNEL="$(realpath "$inputs/kernel8.img")" VMLAB_HV_TEST_RASPI_DTB="$(realpath "$inputs/raspi4b.dtb")" VMLAB_HV_TEST_RASPI_DTB_TTY="$(realpath "$inputs/raspi4b-tty.dtb")" VMLAB_HV_TEST_RASPI3B_DTB="$(realpath "$inputs/raspi3b.dtb")" cargo test -p vmlab-hv-tests --test s1_raspi -- --nocapture
 
 # Run S1 of the SD card (raspi RC2): Raspberry Pi OS Lite, pinned and cached in dir, boots from its SD card on the EMMC2 of our Pi 4B (a release build) to the serial login, with the image's kernel and QEMU's raspi4b tree; the kernel log goes to dir/boot.log
 [group('test')]
@@ -325,6 +325,15 @@ raspi-usb-s1 dir='target/raspi-sd':
 	target=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 	VMLAB_HV_BIN="$target/release/vmlab-hv" VMLAB_HV_TEST_RASPI_SD_IMAGE="$(ls "$inputs"/*-lite.img)" VMLAB_HV_TEST_RASPI_SD_KERNEL="$inputs/kernel8.img" VMLAB_HV_TEST_RASPI_USB_DTB="$inputs/pi4b-usb.dtb" VMLAB_HV_TEST_RASPI_USB_LOG_OUT="$inputs/usb-boot.log" cargo test -p vmlab-hv-tests --test s1_raspi the_vl805 -- --nocapture
 
+# Run the proof of asahi Z1: m1n1 v1.9.9 built from its pinned source in dir (P7) boots on the Apple M1 machine to its banner and its proxy, and the P4 script reads and writes memory through the proxy with m1n1's client library (pyserial and construct through uv)
+[group('test')]
+asahi-z1 dir='target/asahi-z1':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	VMLAB_HV_TEST_APPLE_M1N1="$src/build/m1n1.macho" VMLAB_HV_TEST_APPLE_PROXYCLIENT="$src/proxyclient" VMLAB_HV_TEST_APPLE_P4="uv run --no-project --with pyserial==3.5 --with construct==2.10.70 python3 -I $PWD/scripts/asahi-proxy-p4.py" cargo test -p vmlab-hv-tests --test s1_apple -- --nocapture
+
 # Run S1 of the firmware stage (raspi RC3): the pinned Raspberry Pi OS Lite and Ubuntu Server images, cached in dir, boot on the Pi 4B (a release build) through the firmware stage, with no kernel and no tree given from outside, to the serial login, reboot from inside with Alt+SysRq+B and reach the login again
 [group('test')]
 raspi-s1-firmware dir='target/raspi-images':
@@ -353,6 +362,26 @@ raspi-lockstep dir='target/raspi-s1' resync='0': tcg-a64-plugin-build
 	cp -- "$inputs/bcm2711-rpi-4-b.dtb" "$work/one-cpu.dtb"
 	for cpu in 1 2 3; do fdtput -r "$work/one-cpu.dtb" "/cpus/cpu@$cpu"; done
 	cargo run --release -p vmlab-hv-vmm --example a64_boot_lockstep -- --plugin "$PWD/target/tcg/a64lock.so" --dir "$work" --raspi-kernel "$inputs/Image" --raspi-dtb "$work/one-cpu.dtb" --append "console=ttyAMA0,115200 earlycon=pl011,mmio32,0xfe201000 ignore_loglevel" --resync "{{resync}}"
+
+# Run RO2 of raspi RC10: the boot lockstep of the pinned Raspberry Pi OS kernel on our Pi 3B against QEMU's raspi3b at EL1, with one CPU in the tree, from the kernel entry to the first read of a device that our machine lacks; dir caches the inputs, resync is how many CPU differences the run goes past
+[group('test')]
+raspi3b-lockstep dir='target/raspi-s1' resync='0' counter='62500000': tcg-a64-plugin-build
+	#!/usr/bin/env bash
+	set -euo pipefail
+	inputs=$(realpath "$(scripts/raspi-s1-inputs.sh "{{dir}}")")
+	[ -n "$inputs" ] && [ -d "$inputs" ] || exit 1
+	work=$(mktemp -d "${TMPDIR:-/tmp}/raspi3b-lockstep.XXXXXX")
+	[ -n "$work" ] && [ -d "$work" ] || exit 1
+	trap '[ -n "$work" ] && [ -d "$work" ] && rm -rf -- "$work"' EXIT
+	# One CPU in the tree, as for the Pi 4B.
+	cp -- "$inputs/bcm2710-rpi-3-b.dtb" "$work/one-cpu.dtb"
+	for cpu in 1 2 3; do fdtput -r "$work/one-cpu.dtb" "/cpus/cpu@$cpu"; done
+	cargo run --release -p vmlab-hv-vmm --example a64_boot_lockstep -- --plugin "$PWD/target/tcg/a64lock.so" --dir "$work" --raspi-board pi3b --counter-hz "{{counter}}" --raspi-kernel "$inputs/Image" --raspi-dtb "$work/one-cpu.dtb" --append "console=ttyAMA0,115200 earlycon=pl011,mmio32,0x3f201000 ignore_loglevel" --resync "{{resync}}"
+
+# Record the two interrupt controllers of QEMU's raspi3b through qtest (raspi RO1, card RC10) into docs/hwref/raspi3b-intc-oracle.json, which the bcm2836 replay test reads
+[group('test')]
+raspi3b-oracle:
+	python3 scripts/raspi3b-intc-oracle.py --output docs/hwref/raspi3b-intc-oracle.json
 
 # Record the devices of QEMU's raspi4b through qtest (raspi RO1) into docs/hwref/raspi4b-devices-oracle.json and its SDHCI and SD card into docs/hwref/raspi4b-sd-oracle.json, which the bcm2835 and sd replay tests read
 [group('test')]
