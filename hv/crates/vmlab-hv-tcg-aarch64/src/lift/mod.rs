@@ -393,8 +393,12 @@ pub fn lift(builder: &mut Builder, decoded: &Decoded) -> Lifted {
             simd::lift(builder, record, word!(record, f; idx, rd, rm, rn, rot))
         }
         // SHA3 and SHA512 (L8).
-        Fields::CryptoRRRR_16B(f) => crypto::lift_sha3(builder, record, word!(record, f; va, vd, vm, vn)),
-        Fields::CryptoRRRTied(f) => crypto::lift_sha3(builder, record, word!(record, f; vd, vm, vn)),
+        Fields::CryptoRRRR_16B(f) => {
+            crypto::lift_sha3(builder, record, word!(record, f; va, vd, vm, vn))
+        }
+        Fields::CryptoRRRTied(f) => {
+            crypto::lift_sha3(builder, record, word!(record, f; vd, vm, vn))
+        }
         Fields::CryptoRRRTied_2D(f) => {
             crypto::lift_sha3(builder, record, word!(record, f; vd, vm, vn))
         }

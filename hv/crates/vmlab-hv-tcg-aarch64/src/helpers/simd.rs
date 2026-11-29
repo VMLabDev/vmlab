@@ -137,8 +137,8 @@ impl Op {
         use Op::*;
         match self {
             SQAdd | UQAdd | SQSub | UQSub | SQShl | UQShl | SQRShl | UQRShl | SQShlU | SQDMulH
-            | SQRDMulH | SQRDMlaH | SQRDMlsH | SuQAdd | USqAdd | SQAbs | SQNeg | SQDMulL | SQShrN | UQShrN | SQRShrN
-            | UQRShrN | SQShrUN | SQRShrUN => true,
+            | SQRDMulH | SQRDMlaH | SQRDMlsH | SuQAdd | USqAdd | SQAbs | SQNeg | SQDMulL
+            | SQShrN | UQShrN | SQRShrN | UQRShrN | SQShrUN | SQRShrUN => true,
             FAbs | FNeg => false,
             other => other.is_fp(),
         }
@@ -728,7 +728,15 @@ fn complex(
         _ => (n.1, m.1, neg(m.0)),
     };
     let re = run(fp::mul_add(format, d.0, n_part, m_real, false, false, fpcr));
-    let im = run(fp::mul_add(format, d.1, n_part, m_imaginary, false, false, fpcr));
+    let im = run(fp::mul_add(
+        format,
+        d.1,
+        n_part,
+        m_imaginary,
+        false,
+        false,
+        fpcr,
+    ));
     (re, im)
 }
 

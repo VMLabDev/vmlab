@@ -139,9 +139,11 @@ pub fn sha3(operation: Sha3, x: u128, y: u128, z: u128) -> u128 {
         // `n` holds W[t-2] and W[t-1], `m` W[t-7] and W[t-6].
         Sha3::Sha512Su1 => {
             let (d, n, m) = (x, y, z);
-            lanes(d, lanes(n, m, |n, m| small_sigma1(n).wrapping_add(m)), |d, s| {
-                d.wrapping_add(s)
-            })
+            lanes(
+                d,
+                lanes(n, m, |n, m| small_sigma1(n).wrapping_add(m)),
+                |d, s| d.wrapping_add(s),
+            )
         }
     }
 }
@@ -478,10 +480,7 @@ mod tests {
     fn the_lane_operations_keep_their_lanes_apart() {
         let x = join(0x8000_0000_0000_0001, 0x0123_4567_89ab_cdef);
         let y = join(1, 0xffff_0000_ffff_0000);
-        assert_eq!(
-            sha3(Sha3::Rax1, 0, x, 0),
-            join(3, 0x0246_8acf_1357_9bde)
-        );
+        assert_eq!(sha3(Sha3::Rax1, 0, x, 0), join(3, 0x0246_8acf_1357_9bde));
         assert_eq!(
             sha3(Sha3::Xar, x, y, 4),
             join(0x0800_0000_0000_0000, 0xffed_c456_7765_4cde)

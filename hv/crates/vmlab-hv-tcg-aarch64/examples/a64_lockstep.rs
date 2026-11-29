@@ -587,7 +587,11 @@ fn main() -> Result<(), Failure> {
     formats.retain(|format| {
         let kept = !records_for(*format, lead.model().features).is_empty();
         if !kept {
-            println!("left out: {}, no record for the model of {}", format.name(), lead.name());
+            println!(
+                "left out: {}, no record for the model of {}",
+                format.name(),
+                lead.name()
+            );
         }
         kept
     });
@@ -595,9 +599,7 @@ fn main() -> Result<(), Failure> {
     // A group of FP instructions compares the vector and FP registers.
     // A group of AdvSIMD or crypto instructions does too, from vector
     // registers that are made for lanes.
-    let lanes = formats
-        .iter()
-        .any(|format| is_lanes(*format));
+    let lanes = formats.iter().any(|format| is_lanes(*format));
     let vectors = lanes || formats.iter().any(|format| FP_FORMATS.contains(format));
     let start_vectors = |generator: &mut Generator| {
         if lanes {

@@ -198,7 +198,10 @@ impl Generator {
         if self.unconstrained_one_in != 0 && self.rng.chance(1, self.unconstrained_one_in) {
             for _ in 0..1000 {
                 let word = self.raw(record);
-                if !self.decode(word).is_some_and(|decoded| unpredictable(&decoded)) {
+                if !self
+                    .decode(word)
+                    .is_some_and(|decoded| unpredictable(&decoded))
+                {
                     return (word, Kind::Unconstrained);
                 }
             }
@@ -543,7 +546,12 @@ impl Generator {
         // FZ16 one time in four, for a leader whose model has half
         // precision (phase-aarch64-v8x L4).
         let fz16 = crate::sysreg::FPCR_FZ16 as u32;
-        if self.lead.model().features.contains(crate::Features::SET_FP16) && self.rng.chance(1, 4)
+        if self
+            .lead
+            .model()
+            .features
+            .contains(crate::Features::SET_FP16)
+            && self.rng.chance(1, 4)
         {
             fpcr |= fz16;
         }

@@ -872,11 +872,7 @@ fn pairwise_scalar(b: &mut Builder, word: Word, fp16: bool) -> Lifted {
     let Some((_, op, floating)) = pairwise_plan(word.u || fp16, bit(word.word, 23), opcode) else {
         return Lifted::Unsupported;
     };
-    let size = if floating {
-        float_size(word, fp16)
-    } else {
-        3
-    };
+    let size = if floating { float_size(word, fp16) } else { 3 };
     let n = b.v(word.rn, 128);
     let result = unary(b, Code::new(op, size as u8, 1).pairwise(), n);
     b.set_v(word.rd, 128, result);

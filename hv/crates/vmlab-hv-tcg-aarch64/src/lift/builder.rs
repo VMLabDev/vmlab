@@ -8,8 +8,8 @@
 use crate::exception::Exception;
 use crate::fields::Condition;
 use crate::flags;
-use crate::state::{Context, REGISTER_FILE, slot};
 use crate::generated::decode::Features;
+use crate::state::{Context, REGISTER_FILE, slot};
 use vmlab_hv_tcg_ir::native::block::{BlockOf, Event, ExitId, ExitScalars};
 use vmlab_hv_tcg_ir::native::regfile::Writeback;
 use vmlab_hv_tcg_ir::native::{Binary, Helper, HelperRef, Operation, ScalarId, ScalarType, Unary};

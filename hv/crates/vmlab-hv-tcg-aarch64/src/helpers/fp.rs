@@ -59,7 +59,11 @@ pub mod fpcr {
 /// formats (`FCVT`) do not flush a half-precision value: `convert` clears
 /// FZ16 first.
 fn flushes(format: Format, fpcr: u32) -> bool {
-    let bit = if format.bits == 16 { fpcr::FZ16 } else { fpcr::FZ };
+    let bit = if format.bits == 16 {
+        fpcr::FZ16
+    } else {
+        fpcr::FZ
+    };
     fpcr & bit != 0
 }
 
