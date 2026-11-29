@@ -1,0 +1,268 @@
+//! The second core behind the emulator backend (phase 3b, DESIGN.md E3e,
+//! card C6): a riscv64 hart of `vmlab-hv-tcg-rv64` behind the same vCPU
+//! loop as KVM and the aarch64 core.
+//!
+//! The hart runs on a [`GuestBus`], so a load or a store of a device
+//! register is a bus access inside the instruction and no exit. A riscv64
+//! hart has no call to the machine (E3m): SBI is OpenSBI's, in M-mode in
+//! the guest, so the only exits are the halt of `wfi` and what stops the
+//! core for good.
+//!
+//! The hart has the interrupt inputs of G4 as levels: the machine software
+//! and timer lines, which the CLINT drives, and the machine and supervisor
+//! external lines, which the PLIC drives ([`Rv64Vcpu::lines`]). Any thread
+//! sets them. The core looks at them between two blocks, so an interrupt
+//! waits for the end of the block that runs.
+//!
+//! The CLINT is the clock (G7a): `time` reads its `mtime`, and the vCPU
+//! drives the CLINT's timer lines before and after each slice, and wakes
+//! from `wfi` at the deadline of its hart's timer.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use vmlab_hv_devices::IrqLine;
+use vmlab_hv_devices::riscv::clint::{Clint, HartLines};
+use vmlab_hv_tcg_rv64::csr::{MEI, MSI, MTI, SEI};
+use vmlab_hv_tcg_rv64::trap::{self, Lines};
+use vmlab_hv_tcg_rv64::{Cpu, Exit as CoreExit, State, Unknown};
+
+use super::super::guest_bus::GuestBus;
+use super::super::{Exit, Kick, VcpuBackend, VcpuState, Waker};
+use crate::vm::ExitReason;
+
+/// The most steps of one slice. An interrupt is taken inside the slice, at
+/// the next block. The slice bounds how late a pause, a kick, and a timer
+/// line of the CLINT that rises while the hart runs, are seen: 2^18 steps
+/// are a few milliseconds of the interpreter.
+const SLICE: u64 = 1 << 18;
+
+/// The longest sleep of a halted hart whose timer has no deadline. A wake
+/// ends the sleep at once, so this bounds only a wake that was lost.
+const IDLE: Duration = Duration::from_millis(100);
+
+/// One interrupt input of the hart: a bit of `mip` that any thread sets.
+struct HartLine {
+    lines: Arc<Lines>,
+    mask: u64,
+    waker: Arc<Waker>,
+}
+
+impl IrqLine for HartLine {
+    fn set_level(&self, high: bool) {
+        let was = self.lines.pending() & self.mask != 0;
+        self.lines.set(self.mask, high);
+        if high && !was {
+            // A halted hart looks at its lines again.
+            self.waker.notify();
+        }
+    }
+}
+
+/// The interrupt inputs of one hart, for the devices of the machine.
+#[derive(Clone)]
+pub struct Rv64Lines {
+    /// The machine software interrupt (MSIP), from the CLINT.
+    pub software: Arc<dyn IrqLine>,
+    /// The machine timer interrupt (MTIP), from the CLINT.
+    pub timer: Arc<dyn IrqLine>,
+    /// The machine external interrupt (MEIP), from the PLIC.
+    pub machine_external: Arc<dyn IrqLine>,
+    /// The supervisor external interrupt (SEIP), from the PLIC.
+    pub supervisor_external: Arc<dyn IrqLine>,
+}
+
+impl Rv64Lines {
+    /// The two lines that the CLINT drives.
+    pub fn clint(&self) -> HartLines {
+        HartLines {
+            software: self.software.clone(),
+            timer: self.timer.clone(),
+        }
+    }
+}
+
+pub struct Rv64Vcpu {
+    id: u8,
+    cpu: Cpu<GuestBus>,
+    waker: Arc<Waker>,
+    lines: Rv64Lines,
+    clint: Option<Arc<Clint>>,
+    /// What the guest asked for and the hart does not have, as logged.
+    logged: usize,
+    /// The instruction count that the last pause logged.
+    paused_at: u64,
+}
+
+impl Rv64Vcpu {
+    /// The hart `id` in the state `state`, on `memory`. Its `mhartid` reads
+    /// `id`.
+    pub fn new(id: u8, memory: GuestBus, mut state: State) -> Self {
+        state.csr.mhartid = u64::from(id);
+        let waker = Arc::new(Waker::default());
+        let mut cpu = Cpu::new(memory);
+        cpu.state = state;
+        let line = |mask| -> Arc<dyn IrqLine> {
+            Arc::new(HartLine {
+                lines: cpu.lines.clone(),
+                mask,
+                waker: waker.clone(),
+            })
+        };
+        let lines = Rv64Lines {
+            software: line(MSI),
+            timer: line(MTI),
+            machine_external: line(MEI),
+            supervisor_external: line(SEI),
+        };
+        log::info!("vcpu {id}: a riscv64 hart on the interpreter of the block form");
+        Self {
+            id,
+            cpu,
+            waker,
+            lines,
+            clint: None,
+            logged: 0,
+            paused_at: 0,
+        }
+    }
+
+    /// The interrupt inputs, for the CLINT and the PLIC of the machine.
+    pub fn lines(&self) -> Rv64Lines {
+        self.lines.clone()
+    }
+
+    /// Take `time` from the CLINT, and drive its timer lines from this
+    /// vCPU. The first CLINT given stays.
+    pub fn set_clint(&mut self, clint: Arc<Clint>) {
+        let source = clint.clone();
+        if self.cpu.lines.set_clock(move || source.mtime()) {
+            self.clint = Some(clint);
+        }
+    }
+
+    /// The core, for a harness that steps it and for the machine that
+    /// resets it. The thread of the vCPU is parked.
+    pub fn cpu(&mut self) -> &mut Cpu<GuestBus> {
+        &mut self.cpu
+    }
+
+    /// The instructions that the hart has retired.
+    pub fn instructions(&self) -> u64 {
+        self.cpu.state.instret
+    }
+
+    fn tick(&self) {
+        if let Some(clint) = &self.clint {
+            clint.tick();
+        }
+    }
+
+    /// How long until the timer line of this hart rises, when it can.
+    fn timer_wait(&self) -> Option<Duration> {
+        let clint = self.clint.as_ref()?;
+        let deadline = clint.deadline(usize::from(self.id))?;
+        Some(Duration::from_nanos(
+            deadline.saturating_sub(clint.now_ns()),
+        ))
+    }
+
+    fn wakes(&self) -> bool {
+        trap::wakes(&self.cpu.state, self.cpu.lines.pending())
+    }
+
+    /// Write what the guest asked for and this hart does not have to the
+    /// log, each once (DESIGN.md G3e).
+    fn log_unknown(&mut self) {
+        if self.cpu.unknown.len() == self.logged {
+            return;
+        }
+        self.logged = self.cpu.unknown.len();
+        let unknown: Vec<String> = self.cpu.unknown.iter().map(Unknown::to_string).collect();
+        log::warn!(
+            "vcpu {}: the guest took the Illegal Instruction exception for: {}",
+            self.id,
+            unknown.join("; ")
+        );
+    }
+}
+
+impl VcpuBackend for Rv64Vcpu {
+    fn run(&mut self, running: bool) -> Exit {
+        // No exit of this backend leaves an access open.
+        if !running {
+            return Exit::Again;
+        }
+        self.waker.clear();
+        self.tick();
+        let exit = self.cpu.run(SLICE);
+        self.tick();
+        self.log_unknown();
+        match exit {
+            CoreExit::Budget => Exit::Again,
+            CoreExit::Wait => Exit::Halt,
+            // `trap_exits` is off on a machine: the core takes every trap.
+            CoreExit::Trap(trap) => Exit::Fail(ExitReason::Error(format!(
+                "vcpu {}: the hart stopped at the exception {:?} at {:#x}",
+                self.id, trap, self.cpu.state.pc
+            ))),
+        }
+    }
+
+    /// Say what the hart ran up to the pause, once for each pause after
+    /// instructions ran.
+    fn parking(&mut self) {
+        let instructions = self.instructions();
+        if instructions == self.paused_at {
+            return;
+        }
+        self.paused_at = instructions;
+        log::info!(
+            "vcpu {}: paused after {} instructions, {} translated blocks",
+            self.id,
+            instructions,
+            self.cpu.translations
+        );
+    }
+
+    /// `wfi`: sleep until an enabled interrupt is pending, the timer of the
+    /// hart rises, or a kick. The lines are levels, so a wake that comes
+    /// first is seen.
+    fn wait(&mut self) {
+        loop {
+            self.tick();
+            if self.wakes() || self.waker.kicked() {
+                return;
+            }
+            let timeout = self.timer_wait().unwrap_or(IDLE).min(IDLE);
+            let waker = &self.waker;
+            let state = &self.cpu.state;
+            let lines = &self.cpu.lines;
+            waker.wait(timeout, || {
+                waker.kicked() || trap::wakes(state, lines.pending())
+            });
+        }
+    }
+
+    fn kick(&self) -> Kick {
+        Kick::Wake(self.waker.clone())
+    }
+
+    fn state(&mut self) -> Result<VcpuState, String> {
+        Ok(VcpuState::Riscv64(Box::new(self.cpu.state.clone())))
+    }
+
+    fn set_state(&mut self, state: &VcpuState) -> Result<(), String> {
+        let VcpuState::Riscv64(state) = state else {
+            return Err("an emulated riscv64 vCPU takes the state of a riscv64 hart".into());
+        };
+        // A restore and a write of the debug port: the translations and
+        // the TLBs are built again from the new state.
+        self.cpu.state = (**state).clone();
+        self.cpu.state.csr.mhartid = u64::from(self.id);
+        self.cpu.waiting = false;
+        self.cpu.reservation = None;
+        self.cpu.flush();
+        Ok(())
+    }
+}

@@ -41,6 +41,9 @@ fn state(vcpu: &Mutex<EmulatedVcpu>) -> Result<State> {
     match vcpu.lock().state().map_err(internal)? {
         VcpuState::Aarch64(state) => Ok(*state),
         VcpuState::X86 { .. } => Err(internal("an emulated vCPU gave an x86 state")),
+        VcpuState::Riscv64(_) => Err(internal(
+            "an emulated aarch64 vCPU gave the state of a riscv64 hart",
+        )),
     }
 }
 
