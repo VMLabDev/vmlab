@@ -466,7 +466,16 @@ impl Snapshot for Hub {
             if let Some(device) = &mut port.device {
                 device.restore(&mut r)?;
             }
-            let [power, enabled, suspended, indicator, connect, enable, suspend, reset] = bits;
+            let [
+                power,
+                enabled,
+                suspended,
+                indicator,
+                connect,
+                enable,
+                suspend,
+                reset,
+            ] = bits;
             port.power = power;
             port.enabled = enabled;
             port.suspended = suspended;

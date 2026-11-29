@@ -1774,7 +1774,12 @@ mod tests {
             assert_eq!(d.nics[0].model, nic, "{board}");
             assert_eq!(
                 d.machine,
-                Machine::Raspi(crate::config::model::Board::parse(board).unwrap().raspi().unwrap())
+                Machine::Raspi(
+                    crate::config::model::Board::parse(board)
+                        .unwrap()
+                        .raspi()
+                        .unwrap()
+                )
             );
         }
     }

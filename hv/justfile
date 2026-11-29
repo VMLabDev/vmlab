@@ -369,7 +369,7 @@ raspi3b-usb-s1 dir='target/raspi-sd':
 	target=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 	VMLAB_HV_BIN="$target/release/vmlab-hv" VMLAB_HV_TEST_RASPI_SD_KERNEL="$inputs/kernel8.img" VMLAB_HV_TEST_RASPI3B_USB_DTB="$inputs/raspi3b-usb.dtb" VMLAB_HV_TEST_RASPI3B_INITRD="$inputs/initramfs8" VMLAB_HV_TEST_RASPI3B_USB_LOG_DIR="$inputs" cargo test --release -p vmlab-hv-tests --test s1_raspi the_dwc2 -- --nocapture --test-threads 1
 
-# Run S1 of the firmware stage (raspi RC3): the pinned Raspberry Pi OS Lite and Ubuntu Server images, cached in dir, boot on the Pi 4B (a release build) through the firmware stage, with no kernel and no tree given from outside, to the serial login, reboot from inside with Alt+SysRq+B and reach the login again
+# Run S1 of the firmware stage (raspi RC3) and RO4 of groups B2 and B1 (RC7, RC13): the pinned Raspberry Pi OS Lite and Ubuntu Server images, cached in dir, boot on the Pi 4B and Raspberry Pi OS Lite also on the Pi 400, the CM4 and the six boards of B1 (a release build) through the firmware stage, with no kernel and no tree given from outside, to the serial login, reboot from inside with Alt+SysRq+B and reach the login again
 [group('test')]
 raspi-s1-firmware dir='target/raspi-images':
 	#!/usr/bin/env bash

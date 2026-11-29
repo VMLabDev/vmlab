@@ -966,8 +966,18 @@ initramfs cm3.img followkernel
     };
     for (model, kernel, tree, board_type) in [
         (Model::Pi3b, "pi3.img", "bcm2710-rpi-3-b.dtb", 0x08),
-        (Model::Pi3bplus, "pi3plus.img", "bcm2710-rpi-3-b-plus.dtb", 0x0d),
-        (Model::Pi3aplus, "pi3plus.img", "bcm2710-rpi-3-b-plus.dtb", 0x0e),
+        (
+            Model::Pi3bplus,
+            "pi3plus.img",
+            "bcm2710-rpi-3-b-plus.dtb",
+            0x0d,
+        ),
+        (
+            Model::Pi3aplus,
+            "pi3plus.img",
+            "bcm2710-rpi-3-b-plus.dtb",
+            0x0e,
+        ),
         (Model::Cm3, "pi3.img", "bcm2710-rpi-cm3.dtb", 0x0a),
         (Model::Cm3plus, "pi3.img", "bcm2710-rpi-cm3.dtb", 0x10),
         (Model::Zero2w, "pi02.img", "bcm2710-rpi-zero-2-w.dtb", 0x12),
@@ -977,11 +987,7 @@ initramfs cm3.img followkernel
         assert_eq!(model.board_type(), board_type);
         let config = at(model);
         assert_eq!(config.get("kernel"), Some(kernel), "{model:?}");
-        assert_eq!(
-            config.initramfs.is_some(),
-            model == Model::Cm3,
-            "{model:?}"
-        );
+        assert_eq!(config.initramfs.is_some(), model == Model::Cm3, "{model:?}");
         let memory = if matches!(model, Model::Pi3aplus | Model::Zero2w) {
             512
         } else {
@@ -1021,11 +1027,9 @@ initramfs cm3.img followkernel
     pi3b.model = Model::Pi3b;
     let prepared = run(&files, &pi3b).unwrap();
     assert!(
-        prepared
-            .log
-            .ignored
-            .iter()
-            .any(|l| l.contains("otg_mode=1 is not applied: the USB host of this board is its DWC2")),
+        prepared.log.ignored.iter().any(
+            |l| l.contains("otg_mode=1 is not applied: the USB host of this board is its DWC2")
+        ),
         "{:?}",
         prepared.log
     );
@@ -1037,9 +1041,10 @@ initramfs cm3.img followkernel
 #[test]
 fn the_agents_mini_uart_has_an_8250_port_on_every_board() {
     let mut tree = Tree::parse(&pi4_tree()).unwrap();
-    tree.root
-        .child_or_new("chosen")
-        .set_string("bootargs", "coherent_pool=1M snd_bcm2835.enable_headphones=0");
+    tree.root.child_or_new("chosen").set_string(
+        "bootargs",
+        "coherent_pool=1M snd_bcm2835.enable_headphones=0",
+    );
     let mut files = files_for(Model::Cm3);
     for (name, bytes) in &mut files {
         if name == Model::Cm3.tree() {
@@ -1051,7 +1056,10 @@ fn the_agents_mini_uart_has_an_8250_port_on_every_board() {
     let prepared = run(&files, &cm3).unwrap();
     // After the tree's arguments (and what `dtparam` added to them), before
     // what the firmware adds.
-    let at = prepared.cmdline.find(" 8250.nr_uarts=1 ").expect("the port");
+    let at = prepared
+        .cmdline
+        .find(" 8250.nr_uarts=1 ")
+        .expect("the port");
     assert!(prepared.cmdline.starts_with("coherent_pool=1M "));
     assert!(at < prepared.cmdline.find("vc_mem.mem_base").unwrap());
     assert_eq!(prepared.cmdline.matches("8250.nr_uarts=").count(), 1);

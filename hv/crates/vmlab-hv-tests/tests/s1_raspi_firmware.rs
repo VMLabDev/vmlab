@@ -453,7 +453,8 @@ fn raspberry_pi_os_lite_boots_on_the_pi_3b_plus() {
     };
     // Its LAN7800 behind the two LAN7515 hubs.
     assert!(
-        run.first.contains("usb 1-1.1.1: New USB device found, idVendor=0424, idProduct=7800"),
+        run.first
+            .contains("usb 1-1.1.1: New USB device found, idVendor=0424, idProduct=7800"),
         "{}",
         run.first
     );
@@ -507,7 +508,11 @@ fn usb_adapter(run: Option<Run>) {
         "usb 1-1.1: New USB device found, idVendor=0424, idProduct=ec00",
         "smsc95xx 1-1.1:1.0 eth0: register 'smsc95xx'",
     ] {
-        assert!(run.first.contains(line), "the log lacks {line:?}\n{}", run.first);
+        assert!(
+            run.first.contains(line),
+            "the log lacks {line:?}\n{}",
+            run.first
+        );
     }
 }
 

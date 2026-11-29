@@ -1304,7 +1304,11 @@ fn the_nic_of_a_pi_3b_is_a_usb_function() {
         desc.memory_mib = super::ram_sizes(board)[0];
         desc.nics = vec![fits.clone()];
         assert_eq!(refused(&desc), "", "{board:?}");
-        let other = if fits.model == NicModel::Lan7800 { &nic } else { &lan7800 };
+        let other = if fits.model == NicModel::Lan7800 {
+            &nic
+        } else {
+            &lan7800
+        };
         desc.nics = vec![other.clone()];
         assert!(!refused(&desc).is_empty(), "{board:?}");
     }

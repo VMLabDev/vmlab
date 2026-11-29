@@ -262,7 +262,10 @@ fn the_local_controller_keeps_its_mailboxes_and_timer_and_drives_the_cores() {
     assert!(fresh[2].0.load(Ordering::SeqCst), "core 1's IRQ");
     assert!(!fresh[0].0.load(Ordering::SeqCst), "core 0's IRQ");
     assert_eq!(read(&mut into, 0xd0), 0x2);
-    assert_eq!(read(&mut into, 0x34) & 0x3fff_ffff, 1 << 28 | 1 << 29 | 1000);
+    assert_eq!(
+        read(&mut into, 0x34) & 0x3fff_ffff,
+        1 << 28 | 1 << 29 | 1000
+    );
     // The timer goes on from its start: 1000 counts at 38.4 MHz have run
     // out, so the flag is up and routed to core 0.
     into.tick();
