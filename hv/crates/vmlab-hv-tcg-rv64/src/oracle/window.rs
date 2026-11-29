@@ -300,6 +300,9 @@ fn bne(rs1: u32, rs2: u32, offset: i32) -> u32 {
 
 const MRET: u32 = 0x3020_0073;
 
+/// The last hardware counter of the leader's hart.
+const QEMU_LAST_COUNTER: u16 = 18;
+
 /// The CSRs that the prelude writes from a window, in its order: the PMP
 /// addresses before their configuration, `mip` and `mie` late, `mepc` and
 /// `mstatus` last.
@@ -327,7 +330,9 @@ fn csr_values(start: &Start) -> Vec<(u16, u64)> {
         (0xb00, s.cycle),
         (0xb02, s.instret),
     ];
-    for i in 3..32u16 {
+    // QEMU's hart has the counters 3 to 18 (OpenSBI reports 16): a write
+    // of a higher one is an Illegal Instruction there. Ours has 3 to 31.
+    for i in 3..=QEMU_LAST_COUNTER {
         out.push((0x320 + i, c.mhpmevent[usize::from(i)]));
         out.push((0xb00 + i, c.mhpmcounter[usize::from(i)]));
     }
