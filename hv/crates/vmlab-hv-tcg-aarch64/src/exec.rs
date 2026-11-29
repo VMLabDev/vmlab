@@ -1151,8 +1151,7 @@ const UNPRIVILEGED: u8 = jit::emit::USER_ACCESS;
 /// gets no entry in the fast TLB (`Side::fill_fast`), so an access of one
 /// always reaches the Rust path, which checks them.
 const DEVICE_MASK: u8 = 0x0f;
-const _: () =
-    assert!(UNPRIVILEGED & jit::emit::OWNER == 0 && DEVICE_MASK & !jit::emit::OWNER == 0);
+const _: () = assert!(UNPRIVILEGED & jit::emit::OWNER == 0 && DEVICE_MASK & !jit::emit::OWNER == 0);
 
 /// Where a block can leave before its end.
 #[derive(Clone, Debug)]
