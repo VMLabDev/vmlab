@@ -1,4 +1,4 @@
-# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256), C3 (#1257), C4 (#1276) and C6 (#1322)
+# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256), C3 (#1257), C4 (#1276), C6 (#1322) and C7 (#1338)
 
 Card C3 (F and D) follows the part of C2, and card C4 (privilege, the CSRs,
 PMP and translation) is the last part of this file.
@@ -964,3 +964,187 @@ parameters; L12 had no text to check. L1 and L2 were not read beyond what
 C4 read. No QEMU source was read (X1 covers the core; the device rule of
 `hv/AGENTS.md` allowed reading device source, which was not needed). No GPL
 emulator was used (X2).
+
+# Card C7 (#1338): the `virt` machine, OpenSBI and EDK2, and the window boot lockstep
+
+The proof of row C7 of the design: S1, the OpenSBI banner and EDK2 on the
+serial log; the device tree diff of O4; a Debian kernel that reaches its
+first user process; and O3, windows of that boot against QEMU. All numbers
+come from helios on 2026-11-30.
+
+## What C7 holds
+
+- `vmlab-hv-vmm/src/riscv_virt.rs` and its modules: the machine of V1 and
+  V3 behind `builder::build` for `arch = riscv64`. The map of M1; the
+  harts of C6 at the reset vector; the PLIC (two contexts per hart), the
+  CLINT as the clock of `time`, the goldfish RTC, the test device (a
+  power-off, a reset in place, a failure with its code, acted on at the
+  write), the 16550 over MMIO on the serial log and an optional `com1`
+  socket, the eight empty virtio-mmio slots, fw_cfg over MMIO, the two
+  flash banks of 32 MiB (the code as ROM, the variables as a CFI bank whose
+  query now says 32 MiB: `CfiFlash::open_sized`), and the PCI host with its
+  ECAM, whose virtio-blk, virtio-net and virtio-serial functions take INTx
+  of their slot on PLIC 32 to 35, each function its own handle of the
+  source (R4). There is no MSI controller. What 3b does not present (V4)
+  is refused by name; snapshots and the debug port refuse a riscv64
+  machine until C9.
+- `riscv_virt/rom.rs`: the reset ROM. `a0` the hart, `a1` the tree, `a2`
+  the `fw_dynamic_info` record of version 2 (next stage `0x20000000` in
+  S-mode, boot hart 0), then a jump to OpenSBI at `0x80000000`.
+- `riscv_virt/tree.rs`: the tree of QEMU node for node, with the approved
+  differences of V1 and G2.
+- `riscv_virt/fw_cfg.rs`: the numeric items and the five files of QEMU
+  with `acpi=off`.
+- `vmlab-hv-proto`: `FirmwareKind::RiscvVirt` and the `sbi` path of
+  `Boot::Firmware` (F4). The firmware of the tests is the pair of F5.
+- The window boot lockstep of O3: `plugin/rv64lock.c`, `oracle/window.rs`
+  (the window text, the prelude, the stream and the follower), the example
+  `rv64_window_lockstep`, `VMLAB_HV_RV64_WINDOWS` in the vCPU, and `just
+  tcg-rv64-window-lockstep`.
+- `VMLAB_HV_RV64_TRAPS`: the vCPU steps one instruction at a time and logs
+  each trap, and at a page fault the walk and the last 48 PCs. It found the
+  bug below.
+
+## What QEMU puts in place (measured)
+
+`scripts/riscv-virt-machine-probe.py` starts QEMU 11.1.3 with vmlab's
+firmware argv and the CPU of M2, stopped, and reads through qtest the
+reset ROM, the tree in RAM and every fw_cfg item, at 64, 1024, 2048, 3072,
+4096 and 8192 MiB and one and two harts
+(`docs/hwref/riscv-virt-machine.json`). Three unit tests compare ours with
+every run:
+
+- The ROM is the same 32 words. The tree goes at the last 2 MiB boundary
+  below the end of RAM that leaves room for it (`0x83e00000` for 64 MiB,
+  `0xffe00000` for 2 GiB, `0x27fe00000` for 8 GiB): there is no 3 GiB cap.
+- fw_cfg: `bios-geometry` and `bootorder` empty, `etc/boot-fail-wait`
+  all ones, and SMBIOS 3.0 (types 1, 3, 4, 16, 17, 19, 32, 127) whose bytes
+  depend on the RAM and the count of harts only, with the checksum of the
+  entry point left zero. The same bytes.
+- O4, the tree: the same nodes and properties after the approved
+  differences are taken out, which are the ISA strings (QEMU's hart names
+  twelve `sh*` and `ss*` and `zic64b`, `ziccamoa`, `ziccif`, `zicclsm`,
+  `ziccrse`, `za64rs` that add no instruction), the `riscv,pmu` node, and
+  the random `rng-seed`. The MMU type is `riscv,sv48` on both. Phandles are
+  QEMU's: the harts from the last, each with its controller, then the PLIC
+  and the test device.
+
+## S1
+
+`vmlab-hv-tests/tests/s1_riscv64.rs`, through the control socket:
+
+| Test | What it waits for | Time |
+|---|---|---|
+| `opensbi_and_edk2_reach_the_front_page_on_the_riscv64_virt_machine` | the OpenSBI v1.8.1 banner with the next stage `0x20000000` in S-mode, `RISC-V EDK2 firmware version 2.7`, `BdsDxe: Press any key`, then a key on the `com1` socket and EDK2's front page | banner 0.5 s, EDK2 5.0 s, `BdsDxe` 11.0 s, front page 13.0 s |
+| `a_debian_kernel_reaches_its_first_user_process_on_the_riscv64_virt_machine` | `debian-13` (13.20261001.0): grub's `Loading Linux 6.12.111+deb13-riscv64`, the initramfs (the first user process) with its `GROWROOT:` line, and systemd from the root file system | grub 12.6 s, initrd 17.1 s, `GROWROOT` 92.6 s, systemd 117.6 s |
+
+By hand, outside the test, the first boot of the template (with the host
+otherwise quiet) went on to systemd's `debian login:` on ttyS0 in under
+600 s. The boot of the windows, with a QEMU of the lockstep, a bench and a
+build beside it, went to emergency mode instead: systemd timed out after
+90 s waiting for the partition of `/boot/efi` (kernel time 91.8 s at its
+generators in both boots). Whether that is speed, which C8 brings, or an
+interrupt lost on the shared INTx line (R4), is left to C10, which owns
+the boots to agent ready; the test ends at systemd for that reason.
+
+The Debian build of `RISCV_VIRT` (EDK2 2026.08) that F5 takes has no
+internal shell: on QEMU its boot manager lists no boot option either, and a
+key opens the front page. So the "UEFI shell" of the row is the front page
+here; the shell comes with the EDK2 build of F1 (C11). Both tests skip
+without their inputs and are not in `ci::check` (`vmlab_ci_no_host_assets`).
+They passed on `ceb83571` with the release binary (`VMLAB_HV_BIN`), 2 of 2,
+in 130.7 s.
+
+## The bug that the boot found
+
+The first boot faulted in EDK2 after 440,810,585 instructions: an
+instruction page fault at `0xff2eda80`, in memory that EDK2 had freed and
+filled with `0xaf`. The windows around it showed no CPU difference, and the
+trap trace showed why: the hart ran `auipc t1, 0` and then the `jr` after
+it as a two-byte instruction. EDK2 had loaded `SmbiosPlatformDxe` over code
+that it had run and freed, and the hart ran stale blocks over the new
+bytes.
+
+The riscv64 translator never made the page's watch word odd
+(`Memory::watch_code`, the protocol of card S3). `GuestBus` lets a hart
+write a page with no watched code straight, without a stamp, so the store
+that put the new code there moved no stamp, and the old block passed its
+check. `exec.rs` now takes the watch, then the stamp, then reads the code,
+and keeps the stamp only if the watch held, as the aarch64 core does. The
+flat memories of C1 to C5 stamp every write, which is why no earlier test
+saw it. `a_store_into_code_that_the_hart_ran_is_seen_at_the_next_call`
+writes a function, calls it, writes it again and calls it, on `GuestBus`.
+
+## O3: windows of the Debian boot
+
+Two boots of our machine wrote windows (`VMLAB_HV_RV64_WINDOWS`), and
+`rv64_window_lockstep` followed each against QEMU 11.1.3 with the CPU of
+M2, at most 20,000,000 instructions a window. No window ended at a CPU
+difference.
+
+The Debian boot (`debian-13`, windows every 400,000,000 instructions from
+300,000,000; RAM files 1.3 GB with holes):
+
+| Window | Instructions before | PC | Where | Compared | End |
+|---|---|---|---|---|---|
+| 0 | 300,000,000 | `0x20005560` | EDK2 PEI, in the flash | 0 | starts outside RAM |
+| 1 | 700,000,000 | `0x831b8e42` | EDK2 DXE | 20,000,000 | budget |
+| 2 | 1,100,000,000 | `0xfe99b042` | grub | 206,716 | the I/O window of the PCI host (`0x3000010`) |
+| 3 | 1,500,000,000 | `0xfe99b068` | grub | 22,722 | the same |
+| 4 | 1,900,000,000 | `0xfe99b054` | grub | 365,585 | the same |
+| 5 | 2,300,000,000 | `0xfe99b068` | grub | 177,405 | the same |
+| 6 | 2,700,000,000 | `0xffffffff80135576` | Linux | 20,000,000 | budget |
+| 7 | 3,100,000,000 | `0xffffffff804a16fe` | Linux | 20,000,000 | budget, 428 `time` reads adopted |
+| 8 | 3,500,000,000 | `0xffffffff80a5e7ec` | Linux | 20,000,000 | budget |
+| 9 | 3,900,000,000 | `0xffffffff80536226` | Linux | 20,000,000 | budget |
+| 10 | 4,300,000,000 | `0xffffffff80a5e7f4` | Linux | 20,000,000 | budget |
+
+120,772,428 instructions compared. The boot went to systemd's emergency
+mode after window 10 (below), so it wrote no more windows. Ten windows of
+the first EDK2 boot, every 200,000 instructions from 439,000,000, compared
+2,442,446 more, each up to a 16550 or fw_cfg access, all in EDK2 DXE.
+
+The prelude writes only the hardware counters 3 to 18 that QEMU's hart
+has (a write of a higher one traps there), stops the leader's CLINT timer
+(`mtimecmp` of hart 0 at all ones), and puts back the last 2 MiB of RAM,
+where QEMU writes its own tree. The follower adopts the reads of `time`,
+the counters, `mip`, `sip` and `misa`, and compares `mcounteren` and
+`scounteren` on the counters that QEMU has.
+
+Differences from QEMU that the windows and the boot showed, each a choice
+of the model (R3) or of G2: 29 hardware counters against 16 (OpenSBI
+prints `MHPM Info: 29`); `misa` with B (`rv64imafdcb` in OpenSBI's
+banner); `medeleg` without bit 18 (`0xb109` against QEMU's `0x4b109`).
+
+## Speed
+
+`bench/run.py --backend interpreter-block --arch riscv64 --vcpus 1
+--repeats 3` on the merge base (`5a1c298d`) and on this card (`f435e81e`),
+each built from an archive in the work folder, alternating twice, pinned by
+`lib.reserve_cores` (#1205: 6-7,22-23 `loaded` for the first base row,
+14-15,30-31 `free` for the others), while a boot of the windows ran beside
+it. The rows are in `bench/history/riscv64.jsonl`.
+
+| Workload | Before (median MIPS) | After (median MIPS) |
+|---|---|---|
+| Scalar loop, 30,000,008 | 119.3, 117.8 | 120.5, 121.9 |
+| CoreMark, 1,000 iterations | 114.7, 112.8 | 111.6, 112.4 |
+
+The watch costs one call per translation. The difference is within the
+spread of the rows.
+
+## Left to later cards
+
+- C8: the JIT replay check on the boot of C7, which the leader asked for
+  when C8 is in `next` (decision on #1323). C8 is not in `next`, so it is
+  left to C10.
+- C9: snapshots and the debug port, which refuse a riscv64 machine now.
+- C10: two harts, the whole Debian boot under O3, Fedora and Ubuntu.
+- C11: the EDK2 build of F1, which can carry the shell.
+
+## Sources
+
+L10: the reset ROM, the tree, the fw_cfg items and the behaviour of a
+running QEMU 11.1.3, and its plugin stream. L2: the encodings of the ROM
+and of the prelude. No QEMU source was read (X1), no GPL emulator was used
+(X2). OpenSBI and EDK2 ran as binaries of the host.
