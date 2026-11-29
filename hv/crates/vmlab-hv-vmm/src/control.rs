@@ -287,6 +287,9 @@ pub fn serve_with_network(
     }
     if vm.shared().vga.lock().is_some() {
         capabilities.extend([Capability::Display, Capability::Input]);
+    } else if vm.shared().is_raspi() {
+        // The VL805's keyboard and tablet, with no screen yet (RC4).
+        capabilities.push(Capability::Input);
     }
     if vm.shared().usb_hotplug() {
         capabilities.push(Capability::Hotplug);

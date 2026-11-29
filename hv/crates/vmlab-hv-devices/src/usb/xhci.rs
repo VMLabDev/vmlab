@@ -160,6 +160,23 @@ pub struct XhciController {
     /// `ENDPOINTS`. It moves only when a poll runs out of reads, so that an
     /// endpoint whose ring never runs dry cannot starve the ones behind it.
     first: usize,
+    /// The PCI identity in place of qemu-xhci's, kept across a reset.
+    identity: Option<PciIdentity>,
+}
+
+/// A PCI identity that an xHCI presents in place of qemu-xhci's: the VL805
+/// of the Raspberry Pi 4B (phase raspi, card RC5) is the same controller
+/// with the IDs that the guest's quirks look for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PciIdentity {
+    /// The device ID in the upper half, the vendor ID in the lower.
+    pub id: u32,
+    pub revision: u8,
+    /// The subsystem ID in the upper half, its vendor in the lower.
+    pub subsystem: u32,
+    /// A PCI Express Endpoint behind a link, in place of qemu-xhci's
+    /// integrated endpoint of the root complex.
+    pub endpoint: bool,
 }
 
 impl XhciController {
@@ -184,9 +201,30 @@ impl XhciController {
             interrupter: 0,
             reads: 0,
             first: 0,
+            identity: None,
         };
         this.reset_ports();
         this
+    }
+
+    /// Present `identity` in config space from now on, a reset included.
+    pub fn present_as(&mut self, identity: PciIdentity) {
+        self.identity = Some(identity);
+        self.apply_identity();
+    }
+
+    fn apply_identity(&mut self) {
+        if let Some(identity) = self.identity {
+            let pci = &mut self.state.pci;
+            pci[0..4].copy_from_slice(&identity.id.to_le_bytes());
+            pci[8] = identity.revision;
+            pci[0x2c..0x30].copy_from_slice(&identity.subsystem.to_le_bytes());
+            if identity.endpoint {
+                // The device/port type of the PCI Express capability at
+                // 0xa0: 0 is an Endpoint, 9 an integrated endpoint.
+                pci[0xa2] &= 0x0f;
+            }
+        }
     }
     fn initial_state() -> ControllerState {
         let mut pci = [0u8; 256];
@@ -403,6 +441,22 @@ impl XhciController {
         self.poll();
         Ok(())
     }
+    /// A device on a suspended port (U3) that signals a remote wakeup puts
+    /// its port in Resume, with a port link state change (xHCI 4.15.2).
+    /// The guest then drives the port back to U0.
+    fn remote_wakeups(&mut self) {
+        for p in 0..PORTS {
+            let off = PORT + p * 16;
+            let value = self.get(off);
+            let waking = self.devices[p]
+                .as_ref()
+                .is_some_and(|device| device.remote_wakeup());
+            if waking && (value >> 5) & 15 == 3 {
+                self.set(off, (value & !(15 << 5)) | (15 << 5) | (1 << 22));
+                self.port_event(p);
+            }
+        }
+    }
     fn port_event(&mut self, p: usize) {
         self.set(STS, self.get(STS) | (1 << 4));
         if self.get(CMD) & 1 != 0 {
@@ -600,6 +654,7 @@ impl XhciController {
         if !self.running() {
             return;
         }
+        self.remote_wakeups();
         for index in 0..INTERRUPTERS {
             self.interrupter = index;
             if self.flush_events().is_err() {
@@ -1706,6 +1761,7 @@ impl crate::Resettable for XhciController {
             self.drop_endpoints(port, 1..32);
         }
         self.state = Self::initial_state();
+        self.apply_identity();
         self.interrupter = 0;
         self.reset_ports();
         self.clock = Instant::now();
