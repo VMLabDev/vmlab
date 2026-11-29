@@ -1,5 +1,5 @@
 //! vmlab-hv as the firmware stage of a Raspberry Pi (phase raspi, RF1 to
-//! RF6, `hv/docs/plans/phase-raspi/DESIGN.md`).
+//! RF7, `hv/docs/plans/phase-raspi/DESIGN.md`).
 //!
 //! A real board runs `start.elf` on the VideoCore, which reads `config.txt`
 //! from the boot partition, loads the kernel, the initial RAM disk and the
@@ -22,6 +22,7 @@
 
 pub mod config;
 pub mod fat;
+pub mod overlay;
 #[doc(hidden)]
 pub mod testing;
 pub mod tree;
@@ -351,6 +352,18 @@ fn stage(
         .ok_or_else(|| Error::NotFound(tree_name.clone()))?;
     let mut tree = Tree::parse(&blob)?;
     log.honoured(format!("device tree: {tree_name}"));
+
+    // `dtparam` and `dtoverlay` (RF7), before the stage's own edits, as
+    // the firmware of a board applies them.
+    let overlay_dir = prefixed(config.get("overlay_prefix").unwrap_or("overlays/"));
+    let mut read = |name: &str| fat.read_file(name, MAX_DTB).ok().flatten();
+    overlay::apply_all(
+        &mut tree,
+        &config.overlays,
+        &overlay_dir,
+        &mut read,
+        &mut log,
+    );
 
     let cmdline_name = prefixed(config.get("cmdline").unwrap_or("cmdline.txt"));
     let cmdline_txt = match fat.read_file(&cmdline_name, MAX_TEXT)? {
