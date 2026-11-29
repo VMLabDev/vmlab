@@ -39,7 +39,10 @@ enum Device {
 
 fn replay(configuration: &str) -> usize {
     let oracle: serde_json::Value = serde_json::from_str(ORACLE).unwrap();
-    assert!(oracle.get("error").is_none(), "the oracle recorded an error");
+    assert!(
+        oracle.get("error").is_none(),
+        "the oracle recorded an error"
+    );
     let run = oracle["runs"]
         .as_array()
         .unwrap()
@@ -66,7 +69,11 @@ fn replay(configuration: &str) -> usize {
                 })
                 .collect();
             let local = Arc::new(Mutex::new(LocalController::new(clock.clone(), lines)));
-            let observed = if configuration == "local-irq" { irq.clone() } else { fiq.clone() };
+            let observed = if configuration == "local-irq" {
+                irq.clone()
+            } else {
+                fiq.clone()
+            };
             (Device::Local(local), observed)
         }
     };
@@ -105,7 +112,9 @@ fn replay(configuration: &str) -> usize {
                 let address = number("address");
                 let width = number("width") as usize;
                 let mut data = [0u8; 8];
-                bus(address, &mut |device, offset| device.read(offset, &mut data[..width]));
+                bus(address, &mut |device, offset| {
+                    device.read(offset, &mut data[..width])
+                });
                 compare.check(
                     &format!("read {address:#x}"),
                     u64::from_le_bytes(data),
@@ -116,7 +125,9 @@ fn replay(configuration: &str) -> usize {
                 let address = number("address");
                 let width = number("width") as usize;
                 let value = number("value").to_le_bytes();
-                bus(address, &mut |device, offset| device.write(offset, &value[..width]));
+                bus(address, &mut |device, offset| {
+                    device.write(offset, &value[..width])
+                });
             }
             "input" => {
                 input(step["name"].as_str().unwrap(), number("number") as u32)

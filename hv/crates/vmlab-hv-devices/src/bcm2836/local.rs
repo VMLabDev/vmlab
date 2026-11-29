@@ -260,9 +260,7 @@ impl LocalController {
         match offset {
             GPU_ROUTE => self.gpu_route,
             LOCAL_TIMER_ROUTE => self.timer_route,
-            LOCAL_TIMER_CONTROL => {
-                self.timer_control | if self.timer_flag { FLAG } else { 0 }
-            }
+            LOCAL_TIMER_CONTROL => self.timer_control | if self.timer_flag { FLAG } else { 0 },
             TIMER_CONTROL..=0x4f => self.cores[core].timer_control,
             MAILBOX_CONTROL..=0x5f => self.cores[core].mailbox_control,
             IRQ_SOURCE..=0x6f => self.sources(core).0,
@@ -446,7 +444,10 @@ mod tests {
         bench.write(TIMER_CONTROL + 4, 0x88);
         assert_eq!(bench.read(IRQ_SOURCE + 4), 0);
         assert_eq!(bench.read(FIQ_SOURCE + 4), 1 << 3);
-        assert_eq!(bench.levels(), (vec![false; 4], vec![false, true, false, false]));
+        assert_eq!(
+            bench.levels(),
+            (vec![false; 4], vec![false, true, false, false])
+        );
         line.set_level(false);
         assert_eq!(bench.levels(), (vec![false; 4], vec![false; 4]));
     }
@@ -472,24 +473,42 @@ mod tests {
         let bench = Bench::new();
         LocalController::gpu_irq_line(&bench.controller).set_level(true);
         LocalController::gpu_fiq_line(&bench.controller).set_level(true);
-        assert_eq!(bench.levels(), (vec![true, false, false, false], vec![true, false, false, false]));
+        assert_eq!(
+            bench.levels(),
+            (
+                vec![true, false, false, false],
+                vec![true, false, false, false]
+            )
+        );
         bench.write(GPU_ROUTE, 0xfe);
         assert_eq!(bench.read(GPU_ROUTE), 0xe);
         assert_eq!(bench.read(IRQ_SOURCE + 8), GPU_BIT);
         assert_eq!(bench.read(FIQ_SOURCE + 12), GPU_BIT);
-        assert_eq!(bench.levels(), (vec![false, false, true, false], vec![false, false, false, true]));
+        assert_eq!(
+            bench.levels(),
+            (
+                vec![false, false, true, false],
+                vec![false, false, false, true]
+            )
+        );
     }
 
     #[test]
     fn the_local_timer_counts_down_at_38_4_mhz_and_repeats() {
         let bench = Bench::new();
         bench.write(LOCAL_TIMER_ROUTE, 5);
-        bench.write(LOCAL_TIMER_CONTROL, TIMER_ENABLE | INTERRUPT_ENABLE | 38_400);
+        bench.write(
+            LOCAL_TIMER_CONTROL,
+            TIMER_ENABLE | INTERRUPT_ENABLE | 38_400,
+        );
         bench.clock.0.store(999_000, Ordering::SeqCst);
         assert_eq!(bench.read(LOCAL_TIMER_CONTROL) & FLAG, 0);
         bench.clock.0.store(1_000_000, Ordering::SeqCst);
         bench.controller.lock().tick();
-        assert_eq!(bench.levels(), (vec![false; 4], vec![false, true, false, false]));
+        assert_eq!(
+            bench.levels(),
+            (vec![false; 4], vec![false, true, false, false])
+        );
         assert_eq!(bench.read(FIQ_SOURCE + 4), LOCAL_TIMER_BIT);
         bench.write(LOCAL_TIMER_FLAGS, CLEAR_FLAG);
         assert_eq!(bench.levels().1, [false; 4]);

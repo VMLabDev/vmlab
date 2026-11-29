@@ -673,10 +673,18 @@ fn the_pi_3b_refuses_what_it_does_not_have() {
     };
     let mut desc = b1_description(dir.path(), 1, &words);
     desc.memory_mib = 2048;
-    assert!(refused(&desc).contains("no size of a Pi 3B: 1024"), "{}", refused(&desc));
+    assert!(
+        refused(&desc).contains("no size of a Pi 3B: 1024"),
+        "{}",
+        refused(&desc)
+    );
     let mut desc = b1_description(dir.path(), 1, &words);
     with_card(&mut desc, dir.path(), 1 << 20);
-    assert!(refused(&desc).contains("comes with RC11"), "{}", refused(&desc));
+    assert!(
+        refused(&desc).contains("comes with RC11"),
+        "{}",
+        refused(&desc)
+    );
 }
 
 #[test]

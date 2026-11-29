@@ -306,9 +306,7 @@ fn run(desc: MachineDescription, args: Args) -> Result<ExitReason, String> {
         (
             None,
             vmlab_hv_proto::machine::Machine::Raspi(vmlab_hv_proto::machine::RaspiBoard::Pi4b),
-        ) => {
-            Some((directory.join("display.sock"), directory.join("vnc.sock")))
-        }
+        ) => Some((directory.join("display.sock"), directory.join("vnc.sock"))),
         (None, _) => None,
     };
     if let Some((native, rfb)) = &display_paths {

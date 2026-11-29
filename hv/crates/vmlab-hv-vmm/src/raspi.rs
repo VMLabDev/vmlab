@@ -1031,7 +1031,11 @@ pub fn assemble(
         lines.mailbox,
         property,
     )));
-    on_bus(at(map::MAILBOX, b1::MAILBOX), mailbox::SIZE, mailbox.clone())?;
+    on_bus(
+        at(map::MAILBOX, b1::MAILBOX),
+        mailbox::SIZE,
+        mailbox.clone(),
+    )?;
 
     let dma = Arc::new(Mutex::new(Dma::new(
         ram.device_mem.clone(),
@@ -1063,7 +1067,12 @@ pub fn assemble(
             Kind::Cprman,
             regfile::CPRMAN_RESET,
         ),
-        (at(map::GPIO, b1::GPIO), 0x100, Kind::Gpio, regfile::GPIO_RESET),
+        (
+            at(map::GPIO, b1::GPIO),
+            0x100,
+            Kind::Gpio,
+            regfile::GPIO_RESET,
+        ),
     ];
     if board == RaspiBoard::Pi4b {
         file_blocks.push((map::AVS, 0xf00, Kind::Avs, &[][..]));

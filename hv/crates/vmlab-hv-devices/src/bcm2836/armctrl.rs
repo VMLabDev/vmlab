@@ -211,7 +211,9 @@ struct Input {
 
 impl IrqLine for Input {
     fn set_level(&self, high: bool) {
-        self.controller.lock().set_input(self.gpu, self.number, high);
+        self.controller
+            .lock()
+            .set_input(self.gpu, self.number, high);
     }
 }
 
