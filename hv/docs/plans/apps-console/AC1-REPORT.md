@@ -8,8 +8,11 @@ card: 1309
 # AC1: the version-2 window region and one surface per slot
 
 This is the report of AC1 (`DESIGN.md`, section 10). Proof 1 holds. Proof 2
-stops at its first step: the IVSHMEM driver does not load with Secure Boot on.
-That is R1, and by Q7 the work stops there and goes back to the operator.
+first stopped at its first step: the IVSHMEM driver does not load with Secure
+Boot on. That is R1, and by Q7 the work stopped there and went back to the
+operator. The operator took D9 (option O4): Secure Boot off is a requirement
+of the window device, with the Red Hat driver. Proof 2 holds with Secure Boot
+off and Test Mode off (the second run below).
 
 ## What was built
 
@@ -48,7 +51,34 @@ That is R1, and by Q7 the work stops there and goes back to the operator.
   debian-13 template and the host's edk2 firmware:
   `cargo test -p vmlab-hv --test window_display`, 1 passed, in 23.7 s.
 
-## Proof 2, the guest facts
+## Proof 2, the guest facts, second run: Secure Boot off (D9)
+
+The machine: the same template, on vmlab-hv from this branch merged with
+`next` (`781f632e`), through vmlab with the same test launcher, `secure_boot =
+false` on the machine (the release bundle's plain `OVMF_CODE_4M.fd`), no GPU.
+Run on helios on 2026-11-29. The probe is `b1309probe.exe` (`map`, `spawn`,
+`capture`), built for `x86_64-pc-windows-gnu`. The SYSTEM steps ran through
+`vmlab exec`. `b1309u` is a new local account in `Users` only, logged on at
+the console by autologon.
+
+| Step | Result |
+|---|---|
+| Secure Boot off | yes: `Confirm-SecureBootUEFI` says "Variable is currently undefined", `UEFISecureBootEnabled` is absent |
+| Test Mode off | yes: `bcdedit /enum {current}` has no `testsigning` and no `nointegritychecks` |
+| Virtualization-based security | off (`Win32_DeviceGuard` status 0) |
+| `pnputil /add-driver ivshmem.inf /install` | the first try refuses: "The publisher of an Authenticode(tm) signed catalog has not yet been established as trusted". After the pinned Red Hat signer is added to `LocalMachine\TrustedPublisher`, as `guest/vdisplay-windows/install.ps1` does, exit 0, published as `oem13.inf` |
+| **The driver loads** | **yes.** "IVSHMEM Device", status `OK`, `CM_PROB_NONE`, driver 100.76.104.16100 from `oem13.inf`. The `ivshmem` service is `RUNNING`. No Code Integrity event. |
+| SYSTEM maps the BAR | yes: 256 MiB, magic `VMLABDSP`, version 2, features 2 (windows), 1 slot, host epoch 1. A write at 0x300 reads back. |
+| **A standard user maps the BAR** | **yes, directly**: a process of `b1309u` in the console session, started from the SYSTEM agent with the user token, opens and maps it. Host epoch 2, after the guest's reboot. The inherited handle of H4 is not needed. |
+| **A second map is refused** | **yes**, with Win32 error 548, in three cases: a second map in the same process, a map from SYSTEM while a process of `b1309u` holds the map, and a map from a second process of `b1309u` at the same time. After the holder closes its handle, SYSTEM maps again. |
+| **Windows.Graphics.Capture from the SYSTEM agent with the user token** | **yes**: the probe, started in session 1 as `b1309u` from the SYSTEM agent, creates a window and captures it with `CreateForWindow`: `IsSupported` true, a hardware D3D11 device (the basic render driver, no GPU), the cursor excluded, 30 frames of 626x353 in 961 ms. |
+
+What this settles for the design: H4 can map from the helper itself, F5's one
+mapping per device holds for this binary (so the helper and the monitor
+driver need their own devices, as Q8 has it), and the `install.ps1` step that
+trusts the publisher is needed for an unattended install (AC6, H8).
+
+## Proof 2, first run: Secure Boot on (stopped at Q7)
 
 The machine: the `x86_64/windows-11@26100.1742` template (Windows 11
 Enterprise Evaluation, build 26100), on vmlab-hv from this branch, through
@@ -90,9 +120,15 @@ it.
 Recommendation: O1 first, because it changes nothing in the design and one
 run of the table above settles it.
 
+The operator's answer is none of these: D9, option O4, keeps the Red Hat
+driver and makes Secure Boot off a requirement of the window device.
+
 ## How the checks were run
 
-The guest steps ran through `vmlab exec --user SYSTEM` in an isolated vmlab
-runtime under `b1309` on helios. The probe program for the later steps
-(`map`, `spawn`, `capture`) was built but not run, because its first step
-needs the driver.
+The guest steps ran through `vmlab exec` (SYSTEM) in an isolated vmlab
+runtime under `b1309` on helios. In the first run the probe program was built
+but not run, because its first step needs the driver. Its first build, with
+llvm-mingw, faulted at start (`0xc0000005`, BEX64) before `main`. The second
+run rebuilt it with Rust 1.99 for `x86_64-pc-windows-gnu` and the distro's
+mingw-w64 linker. The probe stays outside the tree: AC2 writes the capture
+program.
