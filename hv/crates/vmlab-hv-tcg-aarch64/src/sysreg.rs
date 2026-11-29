@@ -625,7 +625,8 @@ pub static V8_0: CpuModel = CpuModel {
 /// one. A card that adds a set adds its `Features` here and sets its ID
 /// field in `resets`, and no ID field is set before the lockstep of its set
 /// passes. Card Y3 adds LOR, LRCPC, LRCPC2, FlagM, FlagM2, SB, DIT and
-/// SSBS. No machine of vmlab asks for it yet (Q1).
+/// SSBS. Card Y4 adds the LSE atomics. No machine of vmlab asks for it yet
+/// (Q1).
 pub static V8_5: CpuModel = CpuModel {
     name: "vmlab-v8.5",
     resets: &[
@@ -633,9 +634,9 @@ pub static V8_5: CpuModel = CpuModel {
         ("ID_AA64PFR0_EL1", 0x0001_0000_0000_0011),
         // SSBS 2: PSTATE.SSBS with `MSR` and `MRS` of it.
         ("ID_AA64PFR1_EL1", 0x20),
-        // `vmlab-v8.0`'s AES, PMULL, SHA1, SHA2 and CRC32, and TS 2: FlagM
-        // and FlagM2.
-        ("ID_AA64ISAR0_EL1", 0x0020_0000_0001_1120),
+        // `vmlab-v8.0`'s AES, PMULL, SHA1, SHA2 and CRC32, TS 2: FlagM
+        // and FlagM2, and Atomic 2: the LSE atomics (card Y4).
+        ("ID_AA64ISAR0_EL1", 0x0020_0000_0021_1120),
         // LRCPC 2 (`LDAPR`, `LDAPUR`, `STLUR`) and SB 1.
         ("ID_AA64ISAR1_EL1", 0x0010_0020_0000),
         // LO 1: the LORegions registers and `LDLAR`, `STLLR`.
@@ -649,7 +650,8 @@ pub static V8_5: CpuModel = CpuModel {
             | Features::SET_RCPC2.0
             | Features::SET_FLAGM.0
             | Features::SET_FLAGM2.0
-            | Features::SET_SB.0,
+            | Features::SET_SB.0
+            | Features::SET_LSE.0,
     ),
 };
 
@@ -1338,8 +1340,8 @@ const CCSIDR_NEOVERSE_N1: [u64; 16] = {
 /// is compared under the mask of the model (T4) and keeps our reset. The
 /// lockstep against that leader runs our core as this CPU, so that an
 /// `MRS` of an ID register agrees. Its `features` grow with the sets of `V8_5` that this leader
-/// has (M2d): LOR and LRCPC since card Y3. Its ID values name SSBS 2 too,
-/// which our core has since that card.
+/// has (M2d): LOR and LRCPC since card Y3, LSE since card Y4. Its ID values
+/// name SSBS 2 too, which our core has since card Y3.
 pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
     name: "qemu-neoverse-n1",
     resets: &[
@@ -1375,7 +1377,9 @@ pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
         ("CTR_EL0", 0x8444_c004),
     ],
     ccsidr: CCSIDR_NEOVERSE_N1,
-    features: Features(Features::SET_3D.0 | Features::SET_LOR.0 | Features::SET_RCPC.0),
+    features: Features(
+        Features::SET_3D.0 | Features::SET_LOR.0 | Features::SET_RCPC.0 | Features::SET_LSE.0,
+    ),
 };
 
 /// The CPU of the walk test against QEMU's `-cpu max` (card C8): QEMU's

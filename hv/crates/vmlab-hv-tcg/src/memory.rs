@@ -58,6 +58,81 @@ pub struct CodeStamp {
     pub generation: u64,
 }
 
+/// What an atomic read-modify-write (`Memory::atomic`) makes of the value
+/// that the memory holds, `old`, and its operand. The values are
+/// little-endian in the low bytes of a `u128`, with zeros above the size of
+/// the access, as the bytes of `compare_and_store` are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rmw {
+    /// `old + operand`, modulo the size.
+    Add,
+    /// `old & !operand`.
+    Clear,
+    /// `old ^ operand`.
+    Xor,
+    /// `old | operand`.
+    Set,
+    /// The larger, as signed numbers of the size.
+    SignedMax,
+    /// The smaller, as signed numbers of the size.
+    SignedMin,
+    /// The larger, unsigned.
+    UnsignedMax,
+    /// The smaller, unsigned.
+    UnsignedMin,
+    /// `operand`.
+    Swap,
+    /// `operand` where the memory holds `expected`, else no write.
+    Compare { expected: u128 },
+}
+
+impl Rmw {
+    /// The value to write in place of `old` for an access of `bytes` bytes,
+    /// or `None` for no write (a compare that fails).
+    pub fn apply(self, old: u128, operand: u128, bytes: usize) -> Option<u128> {
+        let mask = if bytes >= 16 {
+            u128::MAX
+        } else {
+            (1u128 << (bytes * 8)) - 1
+        };
+        let signed = |value: u128| {
+            let shift = 128 - bytes as u32 * 8;
+            ((value << shift) as i128) >> shift
+        };
+        let (old, operand) = (old & mask, operand & mask);
+        let new = match self {
+            Self::Add => old.wrapping_add(operand),
+            Self::Clear => old & !operand,
+            Self::Xor => old ^ operand,
+            Self::Set => old | operand,
+            Self::SignedMax => {
+                if signed(old) >= signed(operand) {
+                    old
+                } else {
+                    operand
+                }
+            }
+            Self::SignedMin => {
+                if signed(old) <= signed(operand) {
+                    old
+                } else {
+                    operand
+                }
+            }
+            Self::UnsignedMax => old.max(operand),
+            Self::UnsignedMin => old.min(operand),
+            Self::Swap => operand,
+            Self::Compare { expected } => {
+                if old != expected & mask {
+                    return None;
+                }
+                operand
+            }
+        };
+        Some(new & mask)
+    }
+}
+
 /// A CPU of a machine of several, which a memory takes out of its run loop
 /// for the time of a device access (aarch64 3e card T3-D4): a CPU there
 /// holds no translation that it uses, so the other CPUs do not wait for it
@@ -212,6 +287,36 @@ pub trait Memory {
         }
         self.write(address, new)?;
         Ok(true)
+    }
+    /// One atomic read-modify-write of `bytes` bytes (1, 2, 4, 8 or 16) at
+    /// `address`, aligned to its size: the value that the memory held, and
+    /// the memory holds what `op` makes of it and `operand` afterwards, as
+    /// one operation against the writes of every other CPU (the LSE atomics
+    /// of aarch64, phase-aarch64-v8x Y4). A compare that fails writes
+    /// nothing. The caller need not hold `transaction_lock`.
+    ///
+    /// The default is a loop of a read and `compare_and_store`, again until
+    /// no write came between the two. A compare that fails confirms the
+    /// value it read with a `compare_and_store` of that value onto itself,
+    /// so that the old value it reports was in the memory as a whole, also
+    /// for 16 bytes, which the host may read in two parts.
+    fn atomic(&mut self, address: u64, bytes: usize, op: Rmw, operand: u128) -> Result<u128> {
+        let mut old = [0u8; 16];
+        loop {
+            self.read(address, &mut old[..bytes])?;
+            let value = u128::from_le_bytes(old);
+            let (expected, new) = match op.apply(value, operand, bytes) {
+                Some(new) => (value, new),
+                None => (value, value),
+            };
+            if self.compare_and_store(
+                address,
+                &expected.to_le_bytes()[..bytes],
+                &new.to_le_bytes()[..bytes],
+            )? {
+                return Ok(value);
+            }
+        }
     }
 }
 
@@ -614,5 +719,44 @@ mod tests {
                 .store_conditional(0, &11u64.to_le_bytes(), generation)
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn an_atomic_gives_the_old_value_and_writes_what_its_operation_makes() {
+        use super::Rmw;
+        // The sizes and the signedness of each operation.
+        assert_eq!(Rmw::Add.apply(0xff, 1, 1), Some(0));
+        assert_eq!(Rmw::Clear.apply(0xf0f0, 0xff00, 2), Some(0x00f0));
+        assert_eq!(Rmw::Xor.apply(0b1010, 0b0110, 4), Some(0b1100));
+        assert_eq!(Rmw::Set.apply(1, 2, 8), Some(3));
+        assert_eq!(Rmw::SignedMax.apply(0xff, 1, 1), Some(1));
+        assert_eq!(Rmw::SignedMin.apply(0xffff_ffff, 1, 4), Some(0xffff_ffff));
+        assert_eq!(Rmw::UnsignedMax.apply(0xff, 1, 1), Some(0xff));
+        assert_eq!(Rmw::UnsignedMin.apply(u64::MAX.into(), 7, 8), Some(7));
+        assert_eq!(Rmw::Swap.apply(5, 9, 8), Some(9));
+        assert_eq!(Rmw::Compare { expected: 0x105 }.apply(5, 9, 1), Some(9));
+        assert_eq!(Rmw::Compare { expected: 6 }.apply(5, 9, 1), None);
+        assert_eq!(Rmw::Add.apply(u128::MAX, 1, 16), Some(0));
+        // The default of the trait, on a flat memory.
+        let mut memory = FlatMemory::new(0, vec![0; 64]);
+        memory.write(16, &7u64.to_le_bytes()).unwrap();
+        assert_eq!(memory.atomic(16, 8, Rmw::Add, 3).unwrap(), 7);
+        assert_eq!(
+            memory
+                .atomic(16, 8, Rmw::Compare { expected: 9 }, 1)
+                .unwrap(),
+            10
+        );
+        assert_eq!(
+            memory
+                .atomic(16, 8, Rmw::Compare { expected: 10 }, 1)
+                .unwrap(),
+            10
+        );
+        let mut now = [0u8; 8];
+        memory.read(16, &mut now).unwrap();
+        assert_eq!(u64::from_le_bytes(now), 1);
+        assert_eq!(memory.atomic(32, 16, Rmw::Swap, u128::MAX).unwrap(), 0);
+        assert!(memory.atomic(64, 8, Rmw::Add, 1).is_err());
     }
 }
