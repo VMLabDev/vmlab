@@ -830,6 +830,7 @@ pub(crate) fn vm(
             } else {
                 Vec::new()
             },
+            sbi: None,
         },
         disks,
         nics,
@@ -1076,6 +1077,7 @@ fn virt(
             secure_boot: resolved.secure_boot_firmware,
             // Under UEFI the guest's own boot order decides, as under QEMU.
             bootorder: Vec::new(),
+            sbi: None,
         },
         disks,
         nics,
@@ -1823,6 +1825,7 @@ mod tests {
                 vars: None,
                 secure_boot: false,
                 bootorder: vec!["/pci@i0cf8/scsi@2/disk@0,0".into()],
+                sbi: None,
             }
         );
         // disk0 is the linked clone and carries the vmstate.
@@ -2139,6 +2142,7 @@ mod tests {
                 vars: Some("/lab/.vmlab/vms/v/OVMF_VARS.fd".into()),
                 secure_boot: true,
                 bootorder: Vec::new(),
+                sbi: None,
             }
         );
         assert_eq!(

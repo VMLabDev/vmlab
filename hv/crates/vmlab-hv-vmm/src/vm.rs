@@ -159,6 +159,8 @@ pub struct VmShared {
     /// The aarch64 `virt` machine, when this is one: its emulated vCPUs,
     /// PSCI, the power button and the reset.
     pub(crate) virt: std::sync::OnceLock<Arc<crate::virt::Virt>>,
+    /// The riscv64 `virt` machine, when this is one (phase 3b).
+    pub(crate) riscv: std::sync::OnceLock<Arc<crate::riscv_virt::RiscvVirt>>,
     io_bus: Mutex<IoBus>,
     /// The chipset's fixed MMIO. Its regions do not change after the build,
     /// so the dispatch takes no bus lock: a device call that waits (a TPM
@@ -314,6 +316,7 @@ impl VmShared {
             memory_writer: Mutex::new(()),
             kvm: KvmHandle(kvm.map(Arc::new)),
             virt: std::sync::OnceLock::new(),
+            riscv: std::sync::OnceLock::new(),
             io_bus: Mutex::new(io_bus),
             mmio_bus,
             pci_root,
@@ -453,6 +456,8 @@ impl VmShared {
             }
             if let Some(virt) = self.virt.get() {
                 virt.reset(self)?;
+            } else if let Some(riscv) = self.riscv.get() {
+                riscv.reset(self)?;
             } else {
                 let mut reset = self.reset_state.lock();
                 reset
@@ -828,9 +833,10 @@ impl VmShared {
 
     /// How many vCPUs the machine has.
     fn vcpu_count(&self) -> usize {
-        match self.virt.get() {
-            Some(virt) => virt.vcpus(),
-            None => self.vcpus.lock().len(),
+        match (self.virt.get(), self.riscv.get()) {
+            (Some(virt), _) => virt.vcpus(),
+            (None, Some(riscv)) => riscv.vcpus(),
+            (None, None) => self.vcpus.lock().len(),
         }
     }
 
@@ -1474,6 +1480,9 @@ impl VmShared {
         if let Some(virt) = self.virt.get() {
             virt.clock_running(running);
         }
+        if let Some(riscv) = self.riscv.get() {
+            riscv.clock_running(running);
+        }
         self.advance_serials(Some(running));
         if let Some(chipset) = self.chipset.lock().as_ref() {
             chipset.set_running(running);
@@ -1592,6 +1601,11 @@ impl VmShared {
         self.detach_lost_usb();
         if let Some(virt) = self.virt.get()
             && let Err(error) = virt.poll(self)
+        {
+            self.request_exit(ExitReason::Error(error));
+        }
+        if let Some(riscv) = self.riscv.get()
+            && let Err(error) = riscv.poll(self)
         {
             self.request_exit(ExitReason::Error(error));
         }
@@ -1868,11 +1882,14 @@ impl Vm {
     /// A machine whose vCPUs run on the emulator. Each backend is shared
     /// with the machine, which reaches a vCPU while its thread is parked:
     /// PSCI turns one on, and a reset puts each back.
-    pub(crate) fn from_emulated(
+    pub(crate) fn from_emulated<B>(
         shared: Arc<VmShared>,
-        vcpus: Vec<(u8, Arc<Mutex<crate::vcpu::emulated::EmulatedVcpu>>)>,
+        vcpus: Vec<(u8, Arc<Mutex<B>>)>,
         ram: GuestRam,
-    ) -> Result<Self, VmmError> {
+    ) -> Result<Self, VmmError>
+    where
+        B: crate::vcpu::VcpuBackend + Send + 'static,
+    {
         let ram = Arc::new(ram);
         *shared.ram.lock() = Some(ram.clone());
         let mut machine = Self {
@@ -1957,6 +1974,11 @@ impl Vm {
                 reason.cleanup_error("flash flush at VM exit", &VmmError::Other(error));
             }
         }
+        if let Some(riscv) = self.shared.riscv.get()
+            && let Err(error) = riscv.flush()
+        {
+            reason.cleanup_error("flash flush at VM exit", &VmmError::Other(error));
+        }
         for device in self.shared.vfio.lock().iter() {
             if let Err(error) = device.lock().reset() {
                 reason.cleanup_error("VFIO reset at VM exit", &VmmError::Other(error));
@@ -2024,6 +2046,12 @@ impl Drop for Vm {
         if !finished
             && let Some(virt) = self.shared.virt.get()
             && let Err(error) = virt.flush()
+        {
+            log::error!("flash flush while dropping VM: {error}");
+        }
+        if !finished
+            && let Some(riscv) = self.shared.riscv.get()
+            && let Err(error) = riscv.flush()
         {
             log::error!("flash flush while dropping VM: {error}");
         }
@@ -2121,6 +2149,8 @@ impl VmHandle {
         }
         if let Some(virt) = self.0.virt.get() {
             virt.power_button();
+        } else if self.0.riscv.get().is_some() {
+            return Err("the riscv64 virt machine has no power button".to_string());
         } else if let Some(chipset) = self.0.chipset.lock().as_ref() {
             chipset.lpc.lock().power_button();
         } else {

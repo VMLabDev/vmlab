@@ -496,6 +496,7 @@ fn pinned_firmware_boot() {
             vars: None,
             secure_boot: false,
             bootorder: vec!["/pci@i0cf8/scsi@2/disk@0,0".into()],
+            sbi: None,
         },
         r#"{"kind":"firmware","firmware":"seabios","code":"/firmware/bios.bin","vars":null,"secure_boot":false,"bootorder":["/pci@i0cf8/scsi@2/disk@0,0"]}"#,
     );
@@ -507,6 +508,7 @@ fn pinned_firmware_boot() {
             vars: Some("/vm/OVMF_VARS.fd".into()),
             secure_boot: true,
             bootorder: vec![],
+            sbi: None,
         },
         r#"{"kind":"firmware","firmware":"ovmf","code":"/firmware/OVMF_CODE.fd","vars":"/vm/OVMF_VARS.fd","secure_boot":true,"bootorder":[]}"#,
     );

@@ -76,6 +76,13 @@ fn internal(error: impl std::fmt::Display) -> (ErrorCode, String) {
 }
 
 pub(crate) fn handle(shared: &Arc<VmShared>, request: DebugRequest) -> Outcome {
+    // The debug port of a riscv64 hart is card C9 of phase 3b.
+    if shared.riscv.get().is_some() {
+        return Outcome::Error {
+            code: ErrorCode::Unsupported,
+            message: "the debug port does not serve a riscv64 machine yet".into(),
+        };
+    }
     if shared.virt.get().is_none()
         && !shared
             .kvm

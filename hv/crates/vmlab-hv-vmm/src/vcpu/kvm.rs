@@ -379,6 +379,9 @@ impl VcpuHost for VmShared {
         if let Some(virt) = self.virt.get() {
             return virt.mmio_read(self, address, data);
         }
+        if let Some(riscv) = self.riscv.get() {
+            return riscv.mmio_read(self, address, data);
+        }
         VmShared::mmio_read(self, address, data);
         true
     }
@@ -386,6 +389,9 @@ impl VcpuHost for VmShared {
     fn mmio_write(&self, address: u64, data: &[u8]) -> bool {
         if let Some(virt) = self.virt.get() {
             return virt.mmio_write(self, address, data);
+        }
+        if let Some(riscv) = self.riscv.get() {
+            return riscv.mmio_write(self, address, data);
         }
         VmShared::mmio_write(self, address, data);
         true

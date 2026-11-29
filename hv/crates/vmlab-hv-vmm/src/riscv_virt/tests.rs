@@ -1,0 +1,507 @@
+//! The riscv64 `virt` machine without KVM and without host assets: what it
+//! puts in place before the first instruction against what QEMU 11.1.3
+//! puts there (`docs/hwref/riscv-virt-machine.json`, recorded by
+//! `scripts/riscv-virt-machine-probe.py`), and small M-mode programs in
+//! place of OpenSBI that check what the reset ROM hands them, write the
+//! UART, reset the machine and power it off through the test device.
+//!
+//! The tests wait for each guest to end itself, with no time limit.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use vmlab_hv_proto::control::ShutdownReason;
+use vmlab_hv_proto::machine::{Boot, FirmwareKind, MachineDescription};
+
+use super::{fw_cfg, map, rom, tree};
+use crate::factory::NoDevices;
+use crate::vm::ExitReason;
+
+const RECORDING: &str = include_str!("../../../../docs/hwref/riscv-virt-machine.json");
+
+fn recording() -> serde_json::Value {
+    serde_json::from_str(RECORDING).unwrap()
+}
+
+fn base64(text: &str) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::new();
+    let mut bits = 0u32;
+    let mut count = 0;
+    for byte in text.bytes().filter(|byte| *byte != b'=') {
+        let value = ALPHABET.iter().position(|c| *c == byte).unwrap() as u32;
+        bits = bits << 6 | value;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+        }
+    }
+    out
+}
+
+fn hex(text: &str) -> u64 {
+    u64::from_str_radix(text.trim_start_matches("0x"), 16).unwrap()
+}
+
+/// The runs of the recording: (memory in MiB, harts, the run).
+fn runs() -> Vec<(u64, u8, serde_json::Value)> {
+    recording()["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|run| {
+            (
+                run["memory_mib"].as_u64().unwrap(),
+                run["harts"].as_u64().unwrap() as u8,
+                run.clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_reset_rom_and_the_place_of_the_tree_are_qemus() {
+    for (memory, harts, run) in runs() {
+        let size = run["dtb_size"].as_u64().unwrap() as usize;
+        let dtb = rom::dtb_address(memory << 20, size);
+        assert_eq!(
+            dtb,
+            hex(run["dtb_address"].as_str().unwrap()),
+            "{memory} MiB"
+        );
+        let words: Vec<u32> = run["rom_words"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|word| hex(word.as_str().unwrap()) as u32)
+            .collect();
+        let ours = rom::words(dtb, map::RAM_BASE, map::FLASH_BASE);
+        assert_eq!(ours[..], words[..ours.len()], "{memory} MiB, {harts} harts");
+        assert!(words[ours.len()..].iter().all(|word| *word == 0));
+        let info = hex(run["fw_dynamic_info_address"].as_str().unwrap());
+        assert_eq!(info, rom::RESET_VECTOR + 0x28);
+    }
+}
+
+#[test]
+fn the_fw_cfg_items_are_qemus() {
+    for (memory, harts, run) in runs() {
+        let fw_cfg_run = &run["fw_cfg"];
+        let files = fw_cfg::files(harts, memory << 20, &[]).unwrap();
+        let recorded = fw_cfg_run["files"].as_array().unwrap();
+        assert_eq!(files.len(), recorded.len());
+        for ((name, data), file) in files.iter().zip(recorded) {
+            assert_eq!(name, file["name"].as_str().unwrap());
+            assert_eq!(
+                *data,
+                base64(file["data"].as_str().unwrap()),
+                "{name} at {memory} MiB, {harts} harts"
+            );
+        }
+        for (key, data) in fw_cfg::numeric_items(harts) {
+            let recorded = fw_cfg_run["numeric"][format!("{key:#06x}")]
+                .as_str()
+                .unwrap();
+            let recorded: Vec<u8> = (0..recorded.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&recorded[at..at + 2], 16).unwrap())
+                .collect();
+            assert_eq!(data, recorded, "item {key:#x}");
+        }
+    }
+}
+
+/// A tree as path → property → bytes.
+type Nodes = BTreeMap<String, BTreeMap<String, Vec<u8>>>;
+
+fn parse(blob: &[u8]) -> Nodes {
+    let word = |at: usize| u32::from_be_bytes(blob[at..at + 4].try_into().unwrap()) as usize;
+    assert_eq!(word(0), 0xd00d_feed);
+    let (structure, strings) = (word(8), word(12));
+    let name = |offset: usize| {
+        let start = strings + offset;
+        let end = start + blob[start..].iter().position(|b| *b == 0).unwrap();
+        String::from_utf8(blob[start..end].to_vec()).unwrap()
+    };
+    let mut nodes = Nodes::new();
+    let mut path: Vec<String> = Vec::new();
+    let mut at = structure;
+    loop {
+        let token = word(at);
+        at += 4;
+        match token {
+            1 => {
+                let end = at + blob[at..].iter().position(|b| *b == 0).unwrap();
+                path.push(String::from_utf8(blob[at..end].to_vec()).unwrap());
+                at = (end + 4) & !3;
+                nodes.entry(path.join("/")).or_default();
+            }
+            2 => {
+                path.pop();
+            }
+            3 => {
+                let (len, offset) = (word(at), word(at + 4));
+                at += 8;
+                let value = blob[at..at + len].to_vec();
+                at = (at + len + 3) & !3;
+                let previous = nodes
+                    .get_mut(&path.join("/"))
+                    .unwrap()
+                    .insert(name(offset), value);
+                assert!(previous.is_none());
+            }
+            4 => {}
+            9 => break,
+            other => panic!("token {other}"),
+        }
+    }
+    nodes
+}
+
+fn strings(list: &[&str]) -> Vec<u8> {
+    list.iter()
+        .flat_map(|text| text.bytes().chain([0]))
+        .collect()
+}
+
+/// O4: our tree against QEMU's, at every size of the recording. The
+/// differences that the design approves (V1, G2) are taken out: the ISA
+/// strings and the MMU type of each hart, the `riscv,pmu` node, and the
+/// random `rng-seed`.
+#[test]
+fn the_device_tree_is_qemus_with_the_approved_differences() {
+    for (memory, harts, run) in runs() {
+        let mut theirs = parse(&base64(run["dtb"].as_str().unwrap()));
+        let mut ours = parse(&tree::build(&tree::Tree {
+            harts,
+            ram_size: memory << 20,
+            rng_seed: [7; 32],
+        }));
+        assert!(theirs.remove("/pmu").is_some());
+        for nodes in [&mut theirs, &mut ours] {
+            let seed = nodes
+                .get_mut("/chosen")
+                .unwrap()
+                .remove("rng-seed")
+                .unwrap();
+            assert_eq!(seed.len(), 32);
+        }
+        for hart in 0..harts {
+            let path = format!("/cpus/cpu@{hart:x}");
+            let theirs = theirs.get_mut(&path).unwrap();
+            let ours = ours.get_mut(&path).unwrap();
+            assert_eq!(ours.remove("riscv,isa").unwrap(), strings(&[tree::ISA]));
+            assert_eq!(
+                ours.remove("riscv,isa-extensions").unwrap(),
+                strings(tree::ISA_EXTENSIONS)
+            );
+            assert_eq!(ours["mmu-type"], strings(&[tree::MMU_TYPE]));
+            // QEMU's hart has the same instructions under more names.
+            let isa = theirs.remove("riscv,isa").unwrap();
+            assert!(isa.starts_with(b"rv64imafdc_zic64b_"), "{isa:?}");
+            theirs.remove("riscv,isa-extensions").unwrap();
+        }
+        assert_eq!(
+            ours.keys().collect::<Vec<_>>(),
+            theirs.keys().collect::<Vec<_>>(),
+            "{memory} MiB, {harts} harts"
+        );
+        for (path, properties) in &theirs {
+            assert_eq!(
+                &ours[path], properties,
+                "{path} at {memory} MiB, {harts} harts"
+            );
+        }
+    }
+}
+
+// ---- small M-mode programs in place of OpenSBI ------------------------------
+
+const ZERO: u32 = 0;
+const T0: u32 = 5;
+const T1: u32 = 6;
+const T2: u32 = 7;
+const A0: u32 = 10;
+const A1: u32 = 11;
+const A2: u32 = 12;
+const S0: u32 = 8;
+
+fn i_type(opcode: u32, funct3: u32, rd: u32, rs1: u32, imm: i32) -> u32 {
+    ((imm as u32 & 0xfff) << 20) | rs1 << 15 | funct3 << 12 | rd << 7 | opcode
+}
+
+fn addi(rd: u32, rs1: u32, imm: i32) -> u32 {
+    i_type(0x13, 0, rd, rs1, imm)
+}
+
+fn addiw(rd: u32, rs1: u32, imm: i32) -> u32 {
+    i_type(0x1b, 0, rd, rs1, imm)
+}
+
+fn lui(rd: u32, imm: u32) -> u32 {
+    imm << 12 | rd << 7 | 0x37
+}
+
+fn auipc(rd: u32, imm: u32) -> u32 {
+    imm << 12 | rd << 7 | 0x17
+}
+
+fn lw(rd: u32, rs1: u32, imm: i32) -> u32 {
+    i_type(0x03, 2, rd, rs1, imm)
+}
+
+fn ld(rd: u32, rs1: u32, imm: i32) -> u32 {
+    i_type(0x03, 3, rd, rs1, imm)
+}
+
+fn store(funct3: u32, rs2: u32, rs1: u32, imm: i32) -> u32 {
+    let imm = imm as u32;
+    ((imm >> 5) & 0x7f) << 25 | rs2 << 20 | rs1 << 15 | funct3 << 12 | (imm & 0x1f) << 7 | 0x23
+}
+
+fn sb(rs2: u32, rs1: u32, imm: i32) -> u32 {
+    store(0, rs2, rs1, imm)
+}
+
+fn sw(rs2: u32, rs1: u32, imm: i32) -> u32 {
+    store(2, rs2, rs1, imm)
+}
+
+fn bne(rs1: u32, rs2: u32, offset: i32) -> u32 {
+    let imm = offset as u32;
+    ((imm >> 12) & 1) << 31
+        | ((imm >> 5) & 0x3f) << 25
+        | rs2 << 20
+        | rs1 << 15
+        | 1 << 12
+        | ((imm >> 1) & 0xf) << 8
+        | ((imm >> 11) & 1) << 7
+        | 0x63
+}
+
+fn jal(rd: u32, offset: i32) -> u32 {
+    let imm = offset as u32;
+    ((imm >> 20) & 1) << 31
+        | ((imm >> 1) & 0x3ff) << 21
+        | ((imm >> 11) & 1) << 20
+        | ((imm >> 12) & 0xff) << 12
+        | rd << 7
+        | 0x6f
+}
+
+const WFI: u32 = 0x1050_0073;
+
+/// A program as words, with forward branches to the failure at its end.
+#[derive(Default)]
+struct Program {
+    words: Vec<u32>,
+    /// The words that branch to the failure.
+    to_failure: Vec<usize>,
+}
+
+impl Program {
+    fn push(&mut self, words: impl IntoIterator<Item = u32>) -> &mut Self {
+        self.words.extend(words);
+        self
+    }
+
+    /// `rd` = the sign extension of `value`.
+    fn li(&mut self, rd: u32, value: i32) -> &mut Self {
+        let low = (value << 20) >> 20;
+        let high = (value.wrapping_sub(low) as u32) >> 12;
+        self.push([lui(rd, high), addiw(rd, rd, low)])
+    }
+
+    /// Go to the failure when `rs` is not `value` (sign-extended).
+    fn expect(&mut self, rs: u32, value: i32) -> &mut Self {
+        self.li(T2, value);
+        // A placeholder that names the two registers, made a branch by
+        // `finish`.
+        self.to_failure.push(self.words.len());
+        self.push([rs | T2 << 20])
+    }
+
+    /// Write `text` to the UART.
+    fn print(&mut self, text: &str) -> &mut Self {
+        self.li(T0, map::UART_BASE as i32);
+        for byte in text.bytes() {
+            self.push([addi(T1, ZERO, i32::from(byte)), sb(T1, T0, 0)]);
+        }
+        self
+    }
+
+    /// A write of `value` to the test device.
+    fn test_device(&mut self, value: i32) -> &mut Self {
+        self.li(T0, map::TEST_BASE as i32);
+        self.li(T1, value);
+        self.push([sw(T1, T0, 0)])
+    }
+
+    /// The program, with its failure: "FAIL" and a power-off.
+    fn finish(mut self) -> Vec<u8> {
+        let failure = self.words.len();
+        for at in std::mem::take(&mut self.to_failure) {
+            let word = self.words[at];
+            let (rs1, rs2) = (word & 31, word >> 20);
+            self.words[at] = bne(rs1, rs2, 4 * (failure - at) as i32);
+        }
+        self.print("FAIL\n").test_device(0x5555);
+        self.push([jal(ZERO, 0)]);
+        self.words
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect()
+    }
+}
+
+fn description(dir: &Path, harts: u32, sbi: &[u8]) -> MachineDescription {
+    let code = dir.join("code.fd");
+    std::fs::write(&code, [0x73, 0, 0x10, 0x10]).unwrap();
+    let vars = dir.join("vars.fd");
+    std::fs::write(&vars, vec![0xffu8; 256 << 10]).unwrap();
+    let sbi_path = dir.join("fw_dynamic.bin");
+    std::fs::write(&sbi_path, sbi).unwrap();
+    let mut desc: MachineDescription = serde_json::from_value(serde_json::json!({
+        "name": "riscv", "arch": "riscv64", "accel": "tcg", "machine": "virt",
+        "vcpus": harts, "memory_mib": 64,
+        "boot": {"kind": "kernel", "kernel": "", "initrd": null, "cmdline": ""},
+        "disks": [], "nics": [], "ports": [],
+        "serial_log": dir.join("serial.log"),
+    }))
+    .unwrap();
+    desc.boot = Boot::Firmware {
+        boot_menu: false,
+        firmware: FirmwareKind::RiscvVirt,
+        code,
+        vars: Some(vars),
+        secure_boot: false,
+        bootorder: Vec::new(),
+        sbi: Some(sbi_path),
+    };
+    desc
+}
+
+/// Run the machine to its end: why it ended, and its serial log.
+fn run(desc: &MachineDescription) -> (ExitReason, String) {
+    let vm = crate::build(desc, &NoDevices, false).unwrap();
+    let reason = vm.wait();
+    let log = std::fs::read(&desc.serial_log).unwrap();
+    (reason, String::from_utf8_lossy(&log).into_owned())
+}
+
+const OFF: ExitReason = ExitReason::Shutdown(ShutdownReason::GuestShutdown);
+
+/// The registers that the reset ROM hands the SBI firmware, checked by the
+/// firmware: `a0` the hart, `a1` the tree, `a2` the `fw_dynamic_info`
+/// record that names the first flash bank in S-mode. Every other hart
+/// waits in `wfi`.
+fn handover(program: &mut Program) {
+    // The other harts wait: `wfi` with nothing enabled, for ever.
+    program.push([bne(A0, ZERO, 4 * 0x3f0)]);
+    program
+        .push([lw(T1, A1, 0)])
+        .expect(T1, 0xedfe_0dd0_u32 as i32);
+    program.push([ld(T1, A2, 0)]).expect(T1, 0x4942_534f);
+    program.push([ld(T1, A2, 8)]).expect(T1, 2);
+    program
+        .push([ld(T1, A2, 16)])
+        .expect(T1, map::FLASH_BASE as i32);
+    program.push([ld(T1, A2, 24)]).expect(T1, 1);
+}
+
+/// Pad the program so that the `wfi` loop of the other harts sits at the
+/// word that `handover` branches to.
+fn with_parking(program: Vec<u8>) -> Vec<u8> {
+    let mut bytes = program;
+    assert!(bytes.len() <= 4 * 0x3f0);
+    bytes.resize(4 * 0x3f0, 0);
+    bytes.extend_from_slice(&WFI.to_le_bytes());
+    bytes.extend_from_slice(&jal(ZERO, -4).to_le_bytes());
+    bytes
+}
+
+#[test]
+fn the_reset_rom_hands_the_sbi_firmware_the_tree_and_the_next_stage() {
+    for harts in [1, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut program = Program::default();
+        handover(&mut program);
+        program.print("OK\n").test_device(0x5555);
+        program.push([jal(ZERO, 0)]);
+        let desc = description(dir.path(), harts, &with_parking(program.finish()));
+        let (reason, log) = run(&desc);
+        assert_eq!(log, "OK\n", "{harts} harts");
+        assert_eq!(reason, OFF);
+    }
+}
+
+#[test]
+fn the_test_device_resets_the_machine_in_place_and_fails_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::default();
+    handover(&mut program);
+    // A counter 1 MiB past this instruction, in RAM that a reset keeps.
+    program.push([auipc(S0, 0x100)]);
+    program.push([lw(T1, S0, 0), addi(T1, T1, 1), sw(T1, S0, 0)]);
+    program.print("boot\n");
+    // The first boot resets; the second fails the machine with code 3.
+    program.push([lw(T1, S0, 0), addi(T2, ZERO, 1)]);
+    let branch = program.words.len();
+    program.push([0]);
+    program.test_device(0x7777);
+    program.push([jal(ZERO, 0)]);
+    let second = program.words.len();
+    program.words[branch] = bne(T1, T2, 4 * (second - branch) as i32);
+    program.test_device(0x3333 | 3 << 16);
+    program.push([jal(ZERO, 0)]);
+    let desc = description(dir.path(), 1, &with_parking(program.finish()));
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "boot\nboot\n");
+    assert_eq!(
+        reason,
+        ExitReason::Error("the guest failed with 3 through the test device".into())
+    );
+}
+
+#[test]
+fn a_description_that_is_not_a_riscv64_virt_machine_is_refused_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = description(dir.path(), 1, &[0x73, 0, 0x10, 0x10]);
+    super::validate(&base).unwrap();
+    type Change = Box<dyn Fn(&mut MachineDescription)>;
+    let cases: Vec<(Change, &str)> = vec![
+        (Box::new(|d| d.vcpus = 9), "vcpus in 1..=8"),
+        (Box::new(|d| d.memory_mib = 32), "out of range"),
+        (
+            Box::new(|d| d.accel = vmlab_hv_proto::machine::Accel::Kvm),
+            "accel must be tcg",
+        ),
+        (
+            Box::new(|d| d.cpu_model = Some("max".into())),
+            "`cpu_model`",
+        ),
+        (
+            Box::new(|d| {
+                if let Boot::Firmware { sbi, .. } = &mut d.boot {
+                    *sbi = None;
+                }
+            }),
+            "SBI firmware",
+        ),
+        (
+            Box::new(|d| {
+                if let Boot::Firmware { firmware, .. } = &mut d.boot {
+                    *firmware = FirmwareKind::Aavmf;
+                }
+            }),
+            "riscv_virt",
+        ),
+    ];
+    for (change, expected) in cases {
+        let mut desc = base.clone();
+        change(&mut desc);
+        let error = super::validate(&desc).unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+}

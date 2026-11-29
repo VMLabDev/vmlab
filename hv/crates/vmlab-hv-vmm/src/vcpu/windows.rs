@@ -42,14 +42,20 @@ impl Windows {
     /// The windows of `VMLAB_HV_A64_WINDOWS`, for the vCPU `id`: only vCPU
     /// 0 writes them.
     pub(crate) fn from_environment(id: u8) -> Option<Self> {
+        Self::from_variable("VMLAB_HV_A64_WINDOWS", id)
+    }
+
+    /// The windows of the variable `name` (the riscv64 hart reads
+    /// `VMLAB_HV_RV64_WINDOWS`), for the vCPU `id`.
+    pub(crate) fn from_variable(name: &str, id: u8) -> Option<Self> {
         if id != 0 {
             return None;
         }
-        let value = std::env::var("VMLAB_HV_A64_WINDOWS").ok()?;
+        let value = std::env::var(name).ok()?;
         let windows = Self::parse(&value);
         if windows.is_none() {
             log::warn!(
-                "VMLAB_HV_A64_WINDOWS is <dir>,<first>,<every>,<count>, not {value:?}: no window is written"
+                "{name} is <dir>,<first>,<every>,<count>, not {value:?}: no window is written"
             );
         }
         windows
@@ -90,36 +96,10 @@ impl Windows {
 
     /// Write the window of the CPU as it is now, and plan the next one.
     pub(crate) fn write(&mut self, cpu: &Cpu<GuestBus>) -> io::Result<()> {
-        let number = self.written;
-        self.written += 1;
-        self.left -= 1;
-        self.next = cpu.instructions + self.every;
+        let number = self.plan(cpu.instructions);
         let start = Start::of(&cpu.state, cpu.instructions, cpu.clock.count());
         let ram = self.directory.join(format!("window-{number}.ram"));
-        let (base, last) = cpu
-            .memory
-            .ram_bounds(RAM_BASE)
-            .ok_or_else(|| io::Error::other("the machine has no RAM at 0x40000000"))?;
-        let size = last - base + 1;
-        let file = std::fs::File::create(&ram)?;
-        file.set_len(size)?;
-        let mut chunk = vec![0u8; CHUNK];
-        let mut offset = 0u64;
-        while offset < size {
-            let len = CHUNK.min((size - offset) as usize);
-            if !cpu.memory.code_bytes(base + offset, &mut chunk[..len]) {
-                return Err(io::Error::other(format!(
-                    "the RAM at {:#x} does not read",
-                    base + offset
-                )));
-            }
-            for (index, page) in chunk[..len].chunks(PAGE).enumerate() {
-                if page.iter().any(|byte| *byte != 0) {
-                    file.write_all_at(page, offset + (index * PAGE) as u64)?;
-                }
-            }
-            offset += len as u64;
-        }
+        let size = write_ram(&cpu.memory, RAM_BASE, &ram)?;
         // The text last: a window is whole when its text is there.
         std::fs::write(
             self.directory.join(format!("window-{number}.txt")),
@@ -133,6 +113,50 @@ impl Windows {
         );
         Ok(())
     }
+
+    /// The number of the window that is written now, and the plan of the
+    /// next one.
+    pub(crate) fn plan(&mut self, instructions: u64) -> u32 {
+        let number = self.written;
+        self.written += 1;
+        self.left -= 1;
+        self.next = instructions + self.every;
+        number
+    }
+
+    /// Where the windows go.
+    pub(crate) fn directory(&self) -> &std::path::Path {
+        &self.directory
+    }
+}
+
+/// Write the RAM region of `memory` at `base` to `path`, with a hole for
+/// every page of zeros: its size.
+pub(crate) fn write_ram(memory: &GuestBus, base: u64, path: &std::path::Path) -> io::Result<u64> {
+    let (base, last) = memory
+        .ram_bounds(base)
+        .ok_or_else(|| io::Error::other(format!("the machine has no RAM at {base:#x}")))?;
+    let size = last - base + 1;
+    let file = std::fs::File::create(path)?;
+    file.set_len(size)?;
+    let mut chunk = vec![0u8; CHUNK];
+    let mut offset = 0u64;
+    while offset < size {
+        let len = CHUNK.min((size - offset) as usize);
+        if !memory.code_bytes(base + offset, &mut chunk[..len]) {
+            return Err(io::Error::other(format!(
+                "the RAM at {:#x} does not read",
+                base + offset
+            )));
+        }
+        for (index, page) in chunk[..len].chunks(PAGE).enumerate() {
+            if page.iter().any(|byte| *byte != 0) {
+                file.write_all_at(page, offset + (index * PAGE) as u64)?;
+            }
+        }
+        offset += len as u64;
+    }
+    Ok(size)
 }
 
 #[cfg(test)]
