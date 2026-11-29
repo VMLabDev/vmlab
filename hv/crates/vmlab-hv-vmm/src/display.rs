@@ -318,6 +318,72 @@ impl VirtualSource {
     }
 }
 
+/// Feeds the window device's slots to the display server: each window's
+/// frames on its own surface (apps console W3), copied out of the region
+/// (W6). Polled with the display, and woken by the doorbell of the device.
+pub(crate) struct WindowPump {
+    device: Arc<Mutex<vmlab_hv_devices::vdisplay::Device>>,
+    reader: vmlab_hv_devices::vdisplay_windows::WindowReader,
+    warned: Option<std::time::Instant>,
+}
+
+impl WindowPump {
+    pub(crate) fn new(device: Arc<Mutex<vmlab_hv_devices::vdisplay::Device>>) -> io::Result<Self> {
+        let reader =
+            vmlab_hv_devices::vdisplay_windows::WindowReader::new(device.lock().region.clone())?;
+        Ok(Self {
+            device,
+            reader,
+            warned: None,
+        })
+    }
+
+    pub(crate) fn run(&mut self, server: &DisplayServer) {
+        use vmlab_hv_devices::vdisplay_windows::WindowEvent;
+        let _ = self.device.lock().doorbell.read();
+        let events = match self.reader.poll() {
+            Ok(events) => events,
+            Err(error) => return self.warn(format_args!("window display: {error}")),
+        };
+        for event in events {
+            match event {
+                WindowEvent::Gone(window) => server.window_gone(window),
+                WindowEvent::Frame(published) => {
+                    let frame = Frame {
+                        flags: Default::default(),
+                        generation: 0,
+                        width: published.width,
+                        height: published.height,
+                        stride: published.stride,
+                        drm_fourcc: vmlab_hv_display::protocol::XRGB8888,
+                        modifier: 0,
+                        timestamp_ns: crate::chipset::host_monotonic_ns(),
+                        damage: vec![published.damage],
+                        pixels: Pixels::Shm(Arc::new(published.pixels)),
+                    };
+                    if let Err(error) = server.publish_window(published.window, frame) {
+                        self.warn(format_args!(
+                            "window display: window {:#x}: {error}",
+                            published.window
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    /// At most once per five seconds: this runs every 16 ms.
+    fn warn(&mut self, text: std::fmt::Arguments<'_>) {
+        let now = std::time::Instant::now();
+        if self.warned.is_none_or(|last| {
+            now.saturating_duration_since(last) >= std::time::Duration::from_secs(5)
+        }) {
+            self.warned = Some(now);
+            log::warn!("{text}");
+        }
+    }
+}
+
 impl FrameSource for VirtualSource {
     fn frame(&self) -> io::Result<Frame> {
         let (frame, cursor) = self.select(std::time::Instant::now())?;
@@ -561,6 +627,9 @@ fn pointer_message(pointer: &mut vmlab_hv_devices::usb::PointerEvent, message: M
 /// The guest devices display input reaches, read once for each message.
 struct InputDevices<'a> {
     xhci: Option<Arc<Mutex<vmlab_hv_devices::usb::XhciController>>>,
+    /// The DWC2 of a Raspberry Pi of group B1, whose hub has the keyboard
+    /// and the tablet (raspi RC12).
+    dwc2: Option<Arc<Mutex<vmlab_hv_devices::usb::dwc2::Dwc2>>>,
     /// pc's tablet sits on the PIIX3 UHCI instead.
     uhci: Option<Arc<Mutex<vmlab_hv_devices::usb::UhciController>>>,
     ps2: Option<Arc<Mutex<vmlab_hv_devices::chipset::ps2::I8042>>>,
@@ -578,10 +647,11 @@ impl Input {
         if (devices.exited)() {
             return;
         }
-        let result = match (&devices.xhci, &devices.uhci) {
-            (Some(xhci), _) => xhci.lock().inject_pointer(pointer.event),
-            (None, Some(uhci)) => uhci.lock().inject_pointer(pointer.event),
-            (None, None) => return,
+        let result = match (&devices.xhci, &devices.uhci, &devices.dwc2) {
+            (Some(xhci), _, _) => xhci.lock().inject_pointer(pointer.event),
+            (None, Some(uhci), _) => uhci.lock().inject_pointer(pointer.event),
+            (None, None, Some(dwc2)) => dwc2.lock().inject_pointer(pointer.event),
+            (None, None, None) => return,
         };
         if let Err(error) = result {
             pointer.unsent = matches!(&error, vmlab_hv_devices::DeviceError::Io(error) if error.kind() == io::ErrorKind::WouldBlock);
@@ -609,6 +679,12 @@ impl Input {
                         }
                         return;
                     }
+                }
+                if let Some(dwc2) = &devices.dwc2 {
+                    if let Err(e) = dwc2.lock().inject_key(&qcode, down) {
+                        log::warn!("display key: {e}");
+                    }
+                    return;
                 }
                 if let Some(ps2) = &devices.ps2
                     && let Err(e) = ps2.lock().inject_key(&qcode, down)
@@ -645,6 +721,7 @@ impl InputSink for Input {
         let chipset = shared.chipset.lock().clone();
         let devices = InputDevices {
             xhci: shared.xhci.lock().clone(),
+            dwc2: shared.dwc2.lock().clone(),
             uhci: chipset
                 .as_ref()
                 .and_then(|chipset| chipset.uhci.lock().clone()),
@@ -726,6 +803,12 @@ pub(crate) fn serve(shared: &Arc<VmShared>, native: &Path, rfb: &Path) -> Result
     );
     if let Some(source) = virtual_source {
         let _ = source.server.set(Arc::downgrade(&server));
+    }
+    if let Some(device) = shared.window_display.lock().clone() {
+        *shared.window_pump.lock() = Some(
+            WindowPump::new(device)
+                .map_err(|e| VmmError::Other(format!("reading the window display: {e}")))?,
+        );
     }
     let sink = Arc::new(GpuSink {
         source,
@@ -1281,6 +1364,7 @@ mod tests {
                     message,
                     &InputDevices {
                         xhci: Some(self.xhci.clone()),
+                        dwc2: None,
                         uhci: None,
                         ps2: Some(self.ps2.clone()),
                         exited: &exited,

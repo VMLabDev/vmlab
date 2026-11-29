@@ -13,6 +13,7 @@ description = "S1 integration harness and acceptance tests for vmlab-hv"
 [dependencies]
 vmlab-hv-proto = { workspace = true }
 vmlab-hv-devices = { workspace = true }
+vmlab-hv-firmware = { workspace = true }
 vmlab-hv-display = { path = "../vmlab-hv-display" }
 vmlab-disk = { workspace = true }
 serde = { workspace = true }

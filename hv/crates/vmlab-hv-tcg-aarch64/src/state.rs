@@ -4,7 +4,7 @@
 //! Sources read: none beyond the public register names. The layout is ours.
 //! The system registers are in `sysreg.rs`.
 
-use crate::sysreg::{CpuModel, System, V8_0, reg};
+use crate::sysreg::{self, CpuModel, Extensions, System, V8_0, reg};
 use vmlab_hv_tcg_ir::native::ScalarType;
 use vmlab_hv_tcg_ir::native::regfile::{RegisterFile, Slot};
 
@@ -142,6 +142,15 @@ pub struct Context {
     /// itself asks for the alignment of Device memory where its page is
     /// Device memory (card S4).
     pub strict: bool,
+    /// PSTATE.UAO at EL1 (N6): `LDTR` and `STTR` are accesses of EL1.
+    pub uao: bool,
+    /// The CPU has LSE2 (N10): an ordered load or store that is not
+    /// aligned to its size faults only where it leaves its 16 bytes, or
+    /// where the memory asks for the alignment.
+    pub lse2: bool,
+    /// SCTLR_EL1.nAA on a CPU with LSE2 (N10): not where it leaves its 16
+    /// bytes either.
+    pub naa: bool,
 }
 
 impl Context {
@@ -181,6 +190,18 @@ pub struct State {
     /// next exception (the probe, `tests/qemu-cortex-a53-sysregs.txt`). We
     /// keep it so that our PSTATE is QEMU's (DESIGN.md P2, U1).
     pub pstate13: bool,
+    /// PSTATE.PAN (N1): a privileged data access to a page that EL0 can
+    /// access faults. Only on a CPU model with `Extensions::PAN`.
+    pub pan: bool,
+    /// PSTATE.UAO (N6). Only on a CPU model with `Extensions::UAO`.
+    pub uao: bool,
+    /// PSTATE.DIT (phase-aarch64-v8x N9): stored, and nothing here takes
+    /// a time that depends on data. Bit 24 of an SPSR. Only a model with
+    /// DIT sets it.
+    pub dit: bool,
+    /// PSTATE.SSBS (N13): stored, this core does not speculate. Bit 12 of
+    /// an SPSR. Only a model with SSBS sets it.
+    pub ssbs: bool,
     /// The system registers.
     pub system: System,
 }
@@ -208,10 +229,17 @@ impl State {
                 fp: false,
                 tbi: 0,
                 strict: true,
+                uao: false,
+                lse2: false,
+                naa: false,
             },
             daif: 0xf,
             il: false,
             pstate13: false,
+            pan: false,
+            uao: false,
+            dit: false,
+            ssbs: false,
             system: System::reset(model),
         };
         state.set_pc(pc);
@@ -227,6 +255,10 @@ impl State {
         self.context.fp = fpen == 3 || (fpen == 1 && self.context.el != 0);
         self.context.tbi = crate::mmu::tbi_of_instructions(self.system.regs[reg::TCR_EL1]);
         self.context.strict = strict_alignment(self.system.regs[reg::SCTLR_EL1]);
+        self.context.uao = self.uao && self.context.el != 0;
+        self.context.lse2 = self.system.model.extensions.contains(Extensions::LSE2);
+        self.context.naa =
+            self.context.lse2 && self.system.regs[reg::SCTLR_EL1] & crate::sysreg::sctlr::NAA != 0;
     }
 
     /// `address` as a PC: with TCR.TBI of its half set, the top byte is the
@@ -331,11 +363,16 @@ impl State {
 
     /// PSTATE in the layout of an SPSR, which is also what a debugger calls
     /// CPSR: NZCV in the bits 31 to 28, DAIF in 9 to 6, the level in 3 to 2
-    /// and PSTATE.SP in bit 0. PSTATE.IL is bit 20.
+    /// and PSTATE.SP in bit 0. PSTATE.IL is bit 20, DIT 24, UAO 23, PAN 22
+    /// and SSBS 12.
     pub fn cpsr(&self) -> u32 {
         (u32::from(self.nzcv()) << 28)
+            | (u32::from(self.uao) << 23)
+            | (u32::from(self.pan) << 22)
             | (u32::from(self.il) << 20)
+            | (u32::from(self.dit) << 24)
             | (u32::from(self.pstate13) << 13)
+            | (u32::from(self.ssbs) << 12)
             | (u32::from(self.daif & 0xf) << 6)
             | (u32::from(self.context.el & 3) << 2)
             | u32::from(self.context.sp_sel)
@@ -357,6 +394,10 @@ impl PartialEq for State {
             && self.daif == other.daif
             && self.il == other.il
             && self.pstate13 == other.pstate13
+            && self.pan == other.pan
+            && self.uao == other.uao
+            && self.dit == other.dit
+            && self.ssbs == other.ssbs
             && self.system == other.system
     }
 }
@@ -364,6 +405,13 @@ impl PartialEq for State {
 impl Eq for State {}
 
 impl State {
+    /// PSTATE.DIT and PSTATE.SSBS from a value in the layout of an SPSR,
+    /// each where the model has it.
+    pub fn take_dit_ssbs(&mut self, spsr: u64) {
+        self.dit = spsr & (1 << 24) != 0 && sysreg::DIT.holds(&self.system);
+        self.ssbs = spsr & (1 << 12) != 0 && sysreg::SSBS.holds(&self.system);
+    }
+
     /// Put a PSTATE in the layout of `cpsr` into the state. The stack
     /// pointers stay in their slots. `false`: the value names no state of
     /// this CPU (AArch32, EL2 or EL3, a reserved mode), and nothing changes.
@@ -376,10 +424,22 @@ impl State {
         self.daif = (cpsr >> 6) as u8 & 0xf;
         self.il = cpsr & (1 << 20) != 0;
         self.pstate13 = cpsr & (1 << 13) != 0;
+        self.set_pan_uao(cpsr);
+        self.take_dit_ssbs(cpsr.into());
         self.context.el = level;
         self.context.sp_sel = cpsr & 1 != 0;
         self.refresh();
         true
+    }
+}
+
+impl State {
+    /// PSTATE.PAN and UAO from the bits 22 and 23 of a saved PSTATE, each
+    /// where the CPU model has it. The caller refreshes the context.
+    pub fn set_pan_uao(&mut self, saved: u32) {
+        let extensions = self.system.model.extensions;
+        self.pan = saved & (1 << 22) != 0 && extensions.contains(Extensions::PAN);
+        self.uao = saved & (1 << 23) != 0 && extensions.contains(Extensions::UAO);
     }
 }
 
@@ -428,6 +488,9 @@ mod tests {
             fp: false,
             tbi: 0,
             strict: true,
+            uao: false,
+            lse2: false,
+            naa: false,
         };
         assert_eq!(context(0).sp_slot(), slot::SP_EL0);
         assert_eq!(context(2).sp_slot(), slot::SP_EL2);

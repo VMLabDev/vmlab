@@ -204,7 +204,14 @@ pub struct VmShared {
     pub(crate) chipset: Mutex<Option<Arc<crate::chipset::Chipset>>>,
     pub(crate) vga: Mutex<Option<crate::display::Video>>,
     pub(crate) virtual_display: Mutex<Option<Arc<Mutex<vmlab_hv_devices::vdisplay::Device>>>>,
+    /// The window device of the apps console (version 2 of the layout).
+    pub(crate) window_display: Mutex<Option<Arc<Mutex<vmlab_hv_devices::vdisplay::Device>>>>,
+    /// Feeds the window device's slots to the display server.
+    pub(crate) window_pump: Mutex<Option<crate::display::WindowPump>>,
     pub(crate) xhci: Mutex<Option<Arc<Mutex<vmlab_hv_devices::usb::XhciController>>>>,
+    /// The DWC2 of a Raspberry Pi of group B1, whose hub carries the USB
+    /// keyboard and tablet (raspi RC12).
+    pub(crate) dwc2: Mutex<Option<Arc<Mutex<vmlab_hv_devices::usb::dwc2::Dwc2>>>>,
     /// Whether the machine's description asked for the `usbx` passthrough
     /// controller (`usb = true`): only such machines accept hot-plug.
     pub(crate) usb_hotplug: std::sync::atomic::AtomicBool,
@@ -333,7 +340,10 @@ impl VmShared {
             chipset: Mutex::new(None),
             vga: Mutex::new(None),
             virtual_display: Mutex::new(None),
+            window_display: Mutex::new(None),
+            window_pump: Mutex::new(None),
             xhci: Mutex::new(None),
+            dwc2: Mutex::new(None),
             usb_hotplug: std::sync::atomic::AtomicBool::new(false),
             usb_attachments: Mutex::new(Vec::new()),
             optical: Mutex::new(Vec::new()),
@@ -1200,11 +1210,10 @@ impl VmShared {
         if self.pci_decodes_port(port) {
             let mut root = self.pci_root.lock();
             if root.dispatch_io_write(port, data) {
-                let error = if self.vfio.lock().is_empty() && self.virtual_display.lock().is_none()
-                {
-                    None
-                } else {
+                let error = if self.mapped_bars() {
                     root.take_error()
+                } else {
+                    None
                 };
                 drop(root);
                 if let Some(error) = error {
@@ -1215,7 +1224,7 @@ impl VmShared {
             }
         }
         self.io_bus.lock().write(port, data);
-        if (!self.vfio.lock().is_empty() || self.virtual_display.lock().is_some())
+        if self.mapped_bars()
             && let Some(error) = self.pci_root.lock().take_error()
         {
             self.request_exit(ExitReason::Error(error));
@@ -1275,7 +1284,7 @@ impl VmShared {
             let _memory_update = (!indirect).then(|| self.memory_update());
             use vmlab_hv_devices::BusDevice;
             crate::pci::PciEcam::new(self.pci_root.clone()).write(offset, data);
-            if (!self.vfio.lock().is_empty() || self.virtual_display.lock().is_some())
+            if self.mapped_bars()
                 && let Some(error) = self.pci_root.lock().take_error()
             {
                 self.request_exit(ExitReason::Error(error));
@@ -1508,6 +1517,14 @@ impl VmShared {
         }
     }
 
+    /// Whether a PCI function maps its BARs into KVM, so that a BAR move can
+    /// fail and leave an error to take.
+    fn mapped_bars(&self) -> bool {
+        !self.vfio.lock().is_empty()
+            || self.virtual_display.lock().is_some()
+            || self.window_display.lock().is_some()
+    }
+
     fn poll_display(&self) {
         let Some(mut last) = self.last_frame.try_lock() else {
             return;
@@ -1535,6 +1552,9 @@ impl VmShared {
             }
             if let Some(chipset) = self.chipset.lock().as_ref() {
                 display.set_leds(chipset.ps2.lock().leds() as u32);
+            }
+            if let Some(pump) = self.window_pump.lock().as_mut() {
+                pump.run(display);
             }
         }
         *last = std::time::Instant::now();

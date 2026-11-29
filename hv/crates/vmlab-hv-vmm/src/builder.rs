@@ -61,6 +61,16 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     {
         return Err(VmmError::InvalidMachine("virtual_display requires q35, power-of-two memory sufficient for three 3840x2160 frames, and no virgl/Venus acceleration".into()));
     }
+    if let Some(windows) = &desc.window_display
+        && (desc.machine != Machine::Q35
+            || desc.display.is_none()
+            || !vmlab_hv_proto::machine::WindowDisplay::valid_memory_bytes(
+                windows.memory_bytes,
+                windows.slots,
+            ))
+    {
+        return Err(VmmError::InvalidMachine("window_display requires q35, a display, 1 to 32 slots, and power-of-two memory that holds the slot table and two 3840x2160 buffers".into()));
+    }
     let mut hosts = std::collections::BTreeSet::new();
     for device in &desc.vfio {
         crate::vfio::validate_address(&device.host).map_err(VmmError::InvalidMachine)?;
@@ -377,6 +387,9 @@ fn validate_q35_devices(desc: &MachineDescription) -> Result<(), VmmError> {
     if let Some(display) = &desc.virtual_display {
         add(Some(display.pci), "virtual_display")?;
     }
+    if let Some(windows) = &desc.window_display {
+        add(Some(windows.pci), "window_display")?;
+    }
     if let Some(tablet) = desc.tablet
         && desc.machine != Machine::Pc
     {
@@ -499,8 +512,14 @@ fn validate_legacy_features(desc: &MachineDescription) -> Result<(), VmmError> {
             if nic.model == NicModel::Virtio {
                 return invalid("pc NICs are e1000 or pcnet; virtio-net is a q35 device");
             }
-            if nic.model == NicModel::Genet {
-                return invalid("pc NICs are e1000 or pcnet; GENET is the Raspberry Pi's NIC");
+            if matches!(
+                nic.model,
+                NicModel::Genet | NicModel::Lan9514 | NicModel::Lan7800
+            ) {
+                return invalid(
+                    "pc NICs are e1000 or pcnet; GENET, LAN9514 and LAN7800 are the Raspberry \
+                     Pi's NICs",
+                );
             }
             if !matches!(
                 nic.attachment,
@@ -1083,6 +1102,24 @@ pub fn build(
             vm_fd.clone(),
             device.region.clone(),
             device.doorbell.clone(),
+            crate::vdisplay::MONITOR_SLOT,
+        )));
+        let device = Arc::new(Mutex::new(device));
+        place(device.clone(), Some(config.pci))?;
+        snap_nodes.push(DeviceNode::Resettable(device.clone()));
+        Some(device)
+    } else {
+        None
+    };
+    let window_display = if let Some(config) = &desc.window_display {
+        let mut device =
+            vmlab_hv_devices::vdisplay::Device::new_windows(config.memory_bytes, config.slots)
+                .map_err(|e| VmmError::Other(format!("creating window display: {e}")))?;
+        device.set_mapper(Box::new(crate::vdisplay::Mapping::new(
+            vm_fd.clone(),
+            device.region.clone(),
+            device.doorbell.clone(),
+            crate::vdisplay::WINDOWS_SLOT,
         )));
         let device = Arc::new(Mutex::new(device));
         place(device.clone(), Some(config.pci))?;
@@ -1791,6 +1828,7 @@ pub fn build(
     *shared.chipset.lock() = chipset;
     *shared.vga.lock() = vga;
     *shared.virtual_display.lock() = virtual_display;
+    *shared.window_display.lock() = window_display;
     *shared.xhci.lock() = xhci;
     *shared.optical.lock() = optical;
     shared
@@ -2114,6 +2152,7 @@ mod tests {
     fn desc() -> MachineDescription {
         MachineDescription {
             virtual_display: None,
+            window_display: None,
             fw_cfg: vec![],
             exit_on_reset: false,
             vfio: vec![],

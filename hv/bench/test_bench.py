@@ -590,7 +590,7 @@ class QemuArgvTests(unittest.TestCase):
 MACHINE_FIELDS = {
     "machine", "cpu", "hyperv", "display", "tablet", "usb", "tpm", "console_pci",
     "ahci_pci", "name", "arch", "accel", "vcpus", "memory_mib", "boot",
-    "disks", "nics", "serial_log", "ports", "shares", "audio", "rtc_base",
+    "disks", "nics", "serial_log", "ports", "shares", "audio", "rtc_base", "cpu_model",
 }
 BOOT_FIRMWARE_FIELDS = {"kind", "firmware", "code", "vars", "secure_boot", "bootorder"}
 DISK_FIELDS = {"pci", "bus", "port", "cdrom", "id", "path", "format",
@@ -634,6 +634,21 @@ class HvMachineTests(unittest.TestCase):
         self.assertEqual(desc["machine"], "virt")
         self.assertEqual(desc["boot"]["firmware"], "aavmf")
         self.assertEqual(desc["vcpus"], 2)
+
+
+class HvBackendTests(unittest.TestCase):
+    def test_the_cpu_model_reaches_the_description(self):
+        from backends import HvBackend
+        with tempfile.TemporaryDirectory() as run_dir:
+            hv_bin = os.path.join(run_dir, "vmlab-hv")
+            open(hv_bin, "w").close()
+            for model in (None, "vmlab-v8.5"):
+                HvBackend(run_dir, "aarch64", 2, "0", "/ov.qcow2", "/CODE.fd", "/VARS.fd",
+                          print, hv_bin, cpu_model=model)
+                with open(os.path.join(run_dir, "machine.json")) as f:
+                    desc = json.load(f)
+                self.assertTrue(set(desc) <= MACHINE_FIELDS, set(desc) - MACHINE_FIELDS)
+                self.assertEqual(desc.get("cpu_model"), model)
 
 
 class BootCountersTests(unittest.TestCase):
