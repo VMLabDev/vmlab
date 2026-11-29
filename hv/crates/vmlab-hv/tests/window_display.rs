@@ -61,8 +61,18 @@ fn publish(agent: &mut AgentClient, slot: u32, window: u64, size: (u32, u32), fi
 
 #[derive(Debug, PartialEq, Eq)]
 enum Seen {
-    Configure { window: u64, surface: u64, width: u32, height: u32 },
-    Frame { window: u64, damage: Vec<Rect>, fill: u8, uniform: bool },
+    Configure {
+        window: u64,
+        surface: u64,
+        width: u32,
+        height: u32,
+    },
+    Frame {
+        window: u64,
+        damage: Vec<Rect>,
+        fill: u8,
+        uniform: bool,
+    },
     Gone(u64),
 }
 
@@ -102,8 +112,7 @@ impl Viewer {
                     damage,
                     ..
                 } => {
-                    let Some((window, stride, height, fds)) = self.surfaces.get(&surface_id)
-                    else {
+                    let Some((window, stride, height, fds)) = self.surfaces.get(&surface_id) else {
                         // The console's surface.
                         self.client.release(surface_id, buffer, seq).unwrap();
                         continue;
@@ -292,7 +301,15 @@ fn linux_helper_window_slots_refusals_reset_and_restore() {
             json!({"op":"publish", "slot":1, "window":B, "width":32, "height":16, "fill":0x21,
                    "extents":[[32 * MIB, MIB], [33 * MIB, MIB]]}),
         );
-        assert!(matches!(viewer.next(), Seen::Configure { window: B, width: 32, height: 16, .. }));
+        assert!(matches!(
+            viewer.next(),
+            Seen::Configure {
+                window: B,
+                width: 32,
+                height: 16,
+                ..
+            }
+        ));
         assert_eq!(viewer.next(), frame(0x21, full(32, 16), B));
 
         // Every wrong field of L5. Each bad frame (0xee) is followed by a good
@@ -301,14 +318,35 @@ fn linux_helper_window_slots_refusals_reset_and_restore() {
             ("front buffer not 0 or 1", json!({"front": 2})),
             ("width or height out of range", json!({"width": 0})),
             ("width or height out of range", json!({"height": 2161})),
-            ("stride too small or not a multiple of four", json!({"stride": 124})),
-            ("stride too small or not a multiple of four", json!({"stride": 130})),
-            ("buffer extent unaligned or outside the heap", json!({"buffer0": heap + 32 * MIB + 1})),
-            ("buffer extent unaligned or outside the heap", json!({"buffer1": heap - 4096})),
-            ("buffer extent unaligned or outside the heap", json!({"buffer0": heap + heap_size - 4096})),
-            ("frame larger than its buffer", json!({"front_length": 1024})),
+            (
+                "stride too small or not a multiple of four",
+                json!({"stride": 124}),
+            ),
+            (
+                "stride too small or not a multiple of four",
+                json!({"stride": 130}),
+            ),
+            (
+                "buffer extent unaligned or outside the heap",
+                json!({"buffer0": heap + 32 * MIB + 1}),
+            ),
+            (
+                "buffer extent unaligned or outside the heap",
+                json!({"buffer1": heap - 4096}),
+            ),
+            (
+                "buffer extent unaligned or outside the heap",
+                json!({"buffer0": heap + heap_size - 4096}),
+            ),
+            (
+                "frame larger than its buffer",
+                json!({"front_length": 1024}),
+            ),
             ("unknown pixel format", json!({"format": 0x34324241u32})),
-            ("damage outside the frame", json!({"damage_x": 31, "damage_w": 2})),
+            (
+                "damage outside the frame",
+                json!({"damage_x": 31, "damage_w": 2}),
+            ),
         ];
         for (i, (_, mutate)) in cases.iter().enumerate() {
             helper(
@@ -384,7 +422,11 @@ fn linux_helper_window_slots_refusals_reset_and_restore() {
         assert_eq!(viewer.next(), frame(0x51, full(16, 16), D));
         let reboot = agent
             .exec(
-                &["sh", "-c", "(sleep 1; echo b > /proc/sysrq-trigger) >/dev/null 2>&1 &"],
+                &[
+                    "sh",
+                    "-c",
+                    "(sleep 1; echo b > /proc/sysrq-trigger) >/dev/null 2>&1 &",
+                ],
                 GUARD,
             )
             .unwrap();
