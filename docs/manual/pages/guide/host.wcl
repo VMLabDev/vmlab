@@ -511,8 +511,10 @@ DOC
 
   p <<'DOC'
 vmlab-hv runs an aarch64 VM on its own emulator, on an x86_64 host, with or
-without `/dev/kvm`. The machine is `virt`: a GICv2 with one to eight vCPUs,
-an Armv8.0-A CPU with CRC32, AES, SHA1 and SHA2 and no PMU, AAVMF from the
+without `/dev/kvm`. The machine is `virt` with one to 32 vCPUs: a GICv2
+interrupt controller up to eight vCPUs and a GICv3 with its ITS above, chosen
+by the vCPU count alone. Each vCPU runs on its own host thread, so a count
+above the host's threads runs slower. The machine has an Armv8.0-A CPU with CRC32, AES, SHA1 and SHA2 and no PMU, AAVMF from the
 same firmware lookup as QEMU's, a PL011 serial console, the agent's port,
 virtio disks and virtio-net NICs. Each device takes the PCI slot QEMU gives
 it, so a template built under QEMU boots unchanged. CD-ROMs are drives on
@@ -535,7 +537,7 @@ because the machine has no virtio-fs, and NICs take the stream socket, not
 the kernel fast path.
 
 vmlab-hv refuses, for an aarch64 VM, a display device other than the virtio
-GPU, a `gpu {}` block, a TPM, a `cpu_model`, more than eight vCPUs, `accel = "kvm"` and
+GPU, a `gpu {}` block, a TPM, a `cpu_model`, more than 32 vCPUs, `accel = "kvm"` and
 `qemu_args`. There is no fallback to QEMU: `vmlab validate`, `vmlab up` and
 `vmlab vm start` fail with an error that names the VM and each device the
 `virt` machine lacks. An aarch64 VM that ran on QEMU moves to vmlab-hv at its

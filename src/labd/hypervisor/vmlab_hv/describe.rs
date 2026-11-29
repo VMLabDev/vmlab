@@ -1031,7 +1031,9 @@ fn virt(
         fw_cfg: Vec::new(),
         exit_on_reset: false,
         machine: Machine::Virt,
-        gic: None,
+        // The GICv2 up to 8 vCPUs, the GICv3 with its ITS above
+        // (phase-aarch64-v8x DESIGN.md V8).
+        gic: Some(crate::config::hypervisor::virt_gic(resolved.cpus)),
         cpu_model: None,
         invtsc: false,
         tsc_khz: None,
@@ -1308,6 +1310,25 @@ mod tests {
             extra_disks: vec![("data".into(), "/lab/.vmlab/vms/v/disk1.qcow2".into())],
             cdroms: vec!["/lab/.vmlab/vms/v/seed.iso".into()],
             ..vm_paths()
+        }
+    }
+
+    /// phase-aarch64-v8x V8: the controller follows the vCPU count — the
+    /// GICv2 up to 8, so no existing machine changes, and the GICv3 with
+    /// its ITS above, up to vmlab's limit of 32 (V9).
+    #[test]
+    fn an_aarch64_vm_gets_its_gic_from_its_vcpu_count() {
+        use vmlab_hv_proto::machine::GicVersion;
+        for (cpus, gic) in [
+            (1, GicVersion::V2),
+            (8, GicVersion::V2),
+            (9, GicVersion::V3),
+            (16, GicVersion::V3),
+            (32, GicVersion::V3),
+        ] {
+            let r = aarch64(&format!(r#"profile = "linux-modern" cpus = {cpus}"#));
+            let d = vm("l", &r, &aavmf_paths(), QemuAccel::Tcg, &roms()).unwrap();
+            assert_eq!((d.vcpus, d.gic), (cpus, Some(gic)));
         }
     }
 
