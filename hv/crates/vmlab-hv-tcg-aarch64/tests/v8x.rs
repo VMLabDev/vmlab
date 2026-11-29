@@ -334,7 +334,11 @@ fn a_tlbi_by_range_drops_the_pages_of_its_range() {
                 .unwrap();
         }
         machine.cpu.memory.write(DATA, &1u64.to_le_bytes()).unwrap();
-        machine.cpu.memory.write(OTHER, &2u64.to_le_bytes()).unwrap();
+        machine
+            .cpu
+            .memory
+            .write(OTHER, &2u64.to_le_bytes())
+            .unwrap();
         assert_eq!(machine.run(), None, "jit {jit}");
         assert_eq!((machine.cpu.state.x(1), machine.cpu.state.x(2)), (1, 2));
         // `vmlab-v8.0` has no range form.
@@ -462,7 +466,12 @@ fn the_id_fields_of_the_model_name_its_features() {
     assert_eq!((id("ID_AA64MMFR1_EL1") >> 20) & 15, 2, "PAN");
     let mmfr2 = id("ID_AA64MMFR2_EL1");
     assert_eq!(
-        [(mmfr2 >> 4) & 15, (mmfr2 >> 32) & 15, (mmfr2 >> 36) & 15, mmfr2 >> 60],
+        [
+            (mmfr2 >> 4) & 15,
+            (mmfr2 >> 32) & 15,
+            (mmfr2 >> 36) & 15,
+            mmfr2 >> 60
+        ],
         [1, 1, 1, 1],
         "UAO, AT, IDS, E0PD"
     );

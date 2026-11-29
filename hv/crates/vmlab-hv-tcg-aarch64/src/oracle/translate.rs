@@ -982,13 +982,12 @@ impl Builder<'_> {
             42..=49 => {
                 let va = self.address();
                 words.extend(asm::load(1, va));
-                let operation = if self.profile.extensions.contains(Extensions::PAN2)
-                    && self.chance(1, 3)
-                {
-                    AT_PAN[self.below(2) as usize]
-                } else {
-                    op::AT_S1E1R + self.below(4) as u16
-                };
+                let operation =
+                    if self.profile.extensions.contains(Extensions::PAN2) && self.chance(1, 3) {
+                        AT_PAN[self.below(2) as usize]
+                    } else {
+                        op::AT_S1E1R + self.below(4) as u16
+                    };
                 words.push(asm::sys(operation, 1));
                 words.push(asm::mrs(2, reg::PAR_EL1));
             }
@@ -1000,7 +999,11 @@ impl Builder<'_> {
                 let operation = if self.chance(1, 2) {
                     op::DC_ZVA
                 } else if extensions.contains(Extensions::DPB) && self.chance(1, 3) {
-                    let persist = if extensions.contains(Extensions::DPB2) { 2 } else { 1 };
+                    let persist = if extensions.contains(Extensions::DPB2) {
+                        2
+                    } else {
+                        1
+                    };
                     CACHE_PERSIST[self.below(persist) as usize]
                 } else {
                     CACHE_BY_ADDRESS[self.below(CACHE_BY_ADDRESS.len() as u64) as usize]
@@ -1038,7 +1041,11 @@ impl Builder<'_> {
                 let argument = (va >> 12) & ((1 << 44) - 1) | self.generator.rng.next_u64() << 48;
                 words.extend(asm::load(1, argument));
                 let op2 = TLBI_OP2[self.below(TLBI_OP2.len() as u64) as usize];
-                let crm = match self.below(if extensions.contains(Extensions::TLBI_OS) { 3 } else { 2 }) {
+                let crm = match self.below(if extensions.contains(Extensions::TLBI_OS) {
+                    3
+                } else {
+                    2
+                }) {
                     0 => 7,
                     1 => 3,
                     _ => 1,
@@ -1218,7 +1225,12 @@ mod tests {
                     seen.insert("nAA");
                 }
                 let code = &image.memory[0].1;
-                for word in code.as_chunks::<4>().0.iter().map(|bytes| u32::from_le_bytes(*bytes)) {
+                for word in code
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|bytes| u32::from_le_bytes(*bytes))
+                {
                     let operation = (word >> 5) & 0x3fff;
                     let sys = word & 0xfff8_0000 == 0xd508_0000;
                     let name = match word & 0xffff_f0ff {
@@ -1228,10 +1240,15 @@ mod tests {
                         _ if sys && CACHE_PERSIST.contains(&(operation as u16)) => "DC CVAP",
                         _ if sys && SPECRES_OPS.contains(&(operation as u16)) => "SPECRES",
                         _ if sys && operation >> 7 == 8 && (operation >> 3) & 15 == 1 => "TLBI OS",
-                        _ if sys && operation >> 7 == 8 && matches!((operation >> 3) & 15, 2 | 5 | 6) => {
+                        _ if sys
+                            && operation >> 7 == 8
+                            && matches!((operation >> 3) & 15, 2 | 5 | 6) =>
+                        {
                             "TLBI range"
                         }
-                        _ if word & 0x3f20_7c00 == 0x0800_7c00 && word & (1 << 23) != 0 => "LDAR STLR",
+                        _ if word & 0x3f20_7c00 == 0x0800_7c00 && word & (1 << 23) != 0 => {
+                            "LDAR STLR"
+                        }
                         _ => continue,
                     };
                     seen.insert(name);
@@ -1240,8 +1257,18 @@ mod tests {
             seen
         };
         let all = BTreeSet::from([
-            "HPD", "E0PD", "SPAN clear", "nAA", "MSR PAN", "MSR UAO", "AT S1E1xP", "DC CVAP",
-            "SPECRES", "TLBI OS", "TLBI range", "LDAR STLR",
+            "HPD",
+            "E0PD",
+            "SPAN clear",
+            "nAA",
+            "MSR PAN",
+            "MSR UAO",
+            "AT S1E1xP",
+            "DC CVAP",
+            "SPECRES",
+            "TLBI OS",
+            "TLBI range",
+            "LDAR STLR",
         ]);
         assert_eq!(names(Lead::Max.profile()), all);
         // `cortex-a53` gets none of the bits and writes that only the

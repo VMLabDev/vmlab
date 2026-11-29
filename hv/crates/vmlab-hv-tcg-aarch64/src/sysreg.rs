@@ -915,10 +915,12 @@ pub fn poke(state: &mut State, row: usize, value: u64) {
         }
         Kind::Special(Special::SpEl0) => state.slots[crate::state::slot::SP_EL0] = value.into(),
         Kind::Special(Special::Pan) => {
-            state.pan = value & (1 << 22) != 0 && state.system.model.extensions.contains(Extensions::PAN);
+            state.pan =
+                value & (1 << 22) != 0 && state.system.model.extensions.contains(Extensions::PAN);
         }
         Kind::Special(Special::Uao) => {
-            state.uao = value & (1 << 23) != 0 && state.system.model.extensions.contains(Extensions::UAO);
+            state.uao =
+                value & (1 << 23) != 0 && state.system.model.extensions.contains(Extensions::UAO);
         }
         _ => state.system.regs[row] = value,
     }

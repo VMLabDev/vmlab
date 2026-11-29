@@ -918,12 +918,7 @@ impl Follower {
                                 }
                                 _ => "the vector and FP registers before an instruction".into(),
                             };
-                            let mut difference = differed(
-                                what,
-                                &last,
-                                ours,
-                                Some(core),
-                            );
+                            let mut difference = differed(what, &last, ours, Some(core));
                             difference.vectors = Some((ours_vectors, theirs));
                             difference.vectors_before = last.as_ref().and_then(|last| last.vectors);
                             break Err(difference);
@@ -1566,8 +1561,11 @@ impl Follower {
                                 difference.what.push_str(&format!(
                                     "; our walk for {address:#x} reads {descriptors:x?} and gives {phys:x?}"
                                 ));
-                                let sctlr = self.cpu.state.system.regs[crate::sysreg::reg::SCTLR_EL1];
-                                difference.what.push_str(&format!("; our SCTLR_EL1 {sctlr:#x}"));
+                                let sctlr =
+                                    self.cpu.state.system.regs[crate::sysreg::reg::SCTLR_EL1];
+                                difference
+                                    .what
+                                    .push_str(&format!("; our SCTLR_EL1 {sctlr:#x}"));
                             }
                             break Err(difference);
                         }
@@ -1728,7 +1726,9 @@ impl Follower {
                         let walk = if self.translated {
                             let x0 = self.cpu.state.x(0);
                             let (descriptors, phys) = self.cpu.walk_trace(x0);
-                            format!("; our walk for X0 {x0:#x} reads {descriptors:x?} and gives {phys:x?}")
+                            format!(
+                                "; our walk for X0 {x0:#x} reads {descriptors:x?} and gives {phys:x?}"
+                            )
                         } else {
                             String::new()
                         };
