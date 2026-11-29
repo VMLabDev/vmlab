@@ -245,7 +245,7 @@ fn a_frame_in_fragments_leaves_without_its_status_block_and_with_its_checksum() 
     nic.open();
     // An IPv4 UDP frame whose checksum field holds the pseudo-header's
     // partial sum, as Linux leaves it for CHECKSUM_PARTIAL.
-    let mut frame = vec![0u8; 14 + 20 + 8 + 30];
+    let mut frame = [0u8; 14 + 20 + 8 + 30];
     frame[..6].copy_from_slice(&[2, 0, 0, 0, 0, 1]);
     frame[6..12].copy_from_slice(&MAC);
     frame[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
