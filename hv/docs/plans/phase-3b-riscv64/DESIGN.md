@@ -918,6 +918,16 @@ at 1 and 2 vCPUs, on the CPU of M2 and on `max`, three repeats each, is in
 `bench/history/riscv64.jsonl`. The tables are in the C5 part of the same
 report.
 
+C6 is done (card #1322): the riscv64 hart behind the vCPU seam
+(`vcpu/emulated/riscv64.rs`), the six devices of V2 in
+`vmlab-hv-devices/src/riscv/`, their qtest recordings
+(`docs/hwref/riscv-virt-devices-oracle.json`, eight runs) replayed without
+a difference, two PCI functions on one INTx line through the PLIC, and a
+test VM of one hart that writes to the UART and takes the interrupts of the
+CLINT and the PLIC. Its part of the same report has what the recordings
+pinned (QEMU's PLIC pends at an edge only), the speeds before and after,
+and what it left to C7 and C9.
+
 Side by side: after C1, two agents (C2, C3). After C2, three (C3, C4, C5),
 and C6 as soon as C4 gives it a test VM. C7 and C8 run together. The longest
 chain is C1, C2, C4, C7, C10, C11, C12.
