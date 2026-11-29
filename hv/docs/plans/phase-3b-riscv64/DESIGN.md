@@ -918,6 +918,16 @@ at 1 and 2 vCPUs, on the CPU of M2 and on `max`, three repeats each, is in
 `bench/history/riscv64.jsonl`. The tables are in the C5 part of the same
 report.
 
+C8 is done in part (card #1323): the JIT forms of riscv64 (G8a to G8e,
+the fast TLB, chaining, the jump cache with the ASID as its address space,
+`time` as a helper), on by default, with the block differential of O2 over
+1,000,138 random blocks and the replay check behind `VMLAB_HV_JIT_CHECK`.
+Flat CoreMark runs at 2,510 MIPS (113 on the interpreter). Not done: the
+move of the aarch64 loop behind a trait of G8f (the riscv64 loop of
+compiled code is a second loop, the cost that R1 names), and the replay
+check on the boot of C7, which is not in `next`. Its part of the same
+report has the counts, the speeds and the reasons.
+
 Side by side: after C1, two agents (C2, C3). After C2, three (C3, C4, C5),
 and C6 as soon as C4 gives it a test VM. C7 and C8 run together. The longest
 chain is C1, C2, C4, C7, C10, C11, C12.

@@ -2,7 +2,9 @@
 //! it into the pre-decoded block form of `vmlab-hv-tcg-ir` (3d M6, 3e H15),
 //! run it, write the registers back, and take the traps. The FP helpers of
 //! card C3 run as the `Call` operations of a block, and its guards as
-//! `Guard`. Card C8 replaces this loop with the shared one.
+//! `Guard`. Card C8 runs a block that the store keeps as compiled code
+//! where the JIT forms are on (`jit`), and keeps this loop for the rest and
+//! for the replay check (`check`).
 //!
 //! Card C2 adds the A extension (G9): an instruction of A ends its block and
 //! runs here as one step, `lr` and `sc` on the reservation of the hart and

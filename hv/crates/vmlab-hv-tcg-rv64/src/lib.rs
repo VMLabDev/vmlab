@@ -9,7 +9,9 @@
 //! lockstep. Card C3 adds the FP registers, `fcsr` and FS, the lifters of F
 //! and D and their SoftFloat helpers (`helpers`). Card C4 adds M, S and U:
 //! the CSRs (`csr`), the traps and interrupts (`trap`), PMP (`pmp`) and
-//! translation on the shared TLB (`mmu`).
+//! translation on the shared TLB (`mmu`). Card C8 adds the JIT forms of the
+//! loop (`exec`'s `jit` and `check`, DESIGN.md G8, O2) over the emitter of
+//! `vmlab-hv-tcg-jit`, and the block differential (`oracle::differential`).
 //!
 //! Sources: L1 (sail-riscv, BSD-2-Clause, read as the specification; see
 //! `THIRD_PARTY_NOTICES`) and L2 (the RISC-V Instruction Set Manual,

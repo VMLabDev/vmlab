@@ -807,3 +807,183 @@ L1 (sail-riscv at `fc074f99`, read in the toolchain image: `sys_regs.sail`,
 riscv-tests `rv64mi` and `rv64si` (L6) were built at test time and not
 committed. Not read: QEMU (X1), Unicorn or any GPL emulator (X2). QEMU ran
 only as a program, for the boot encodings of M2.
+
+# Card C8 (#1323): the JIT forms for riscv64
+
+The row of DESIGN.md section 10: G8, the block differential and the replay
+check of O2, the JIT on by default.
+
+## What C8 holds
+
+- `exec/jit.rs`: the JIT forms. A block of the store is compiled by the
+  emitter of `vmlab-hv-tcg-jit` from the block form that the interpreter
+  runs (G8a): its inputs, the outputs of its last exit, the words of every
+  other exit as a leave of the emitter, and its next PC. A branch to a
+  constant target, or a constant next PC, becomes a distance from the entry
+  (new words and a select at the end of the compiled copy of the block),
+  so that the emitter links an exit to a target in its page (G8c). A block
+  that ends at an instruction that the loop runs (a CSR access, `mret`,
+  `sret`, `wfi`, `sfence.vma`, an AMO, `lr`, `sc`, `ecall`, `ebreak`) ends at
+  a fixed PC and leaves, and the loop runs that instruction. A guard that
+  fails and an access that faults leave through the thunk, and the loop
+  writes the registers of that exit back from the frame of the block.
+- The context key of a block (`context_key`): the mode, the translation mode
+  of `satp`, and whether the mode may read `time`. The ASID of `satp` is the
+  address space of the jump cache, so the blocks of a kernel serve every
+  process. The block store is keyed by it too. SUM, MXR and MPRV are not in
+  it: compiled code makes an access through the thunk with the state of
+  now, or inline over a fast TLB that is dropped when they change. FS is not
+  in it: the lifted code reads it from `mstatus` (R7). This is narrower than
+  the list of G8a, which names SUM, MXR, MPRV and FS too; the reason is that
+  no compiled form depends on them.
+- The fast TLB (G8b): the loads and stores of 1 to 8 bytes are inline where
+  the memory hands out host pages (`FlatMemory`, the guest memory of a
+  machine). An entry is filled after the thunk made the access through the
+  TLB of `mmu` and PMP, for a page that PMP gives one answer, with the
+  watch word of the page for a write entry. The whole fast TLB is dropped
+  when the epoch of `mmu` moves (every flush, `sfence.vma` and PMP write),
+  when `satp` changes, and when the data privilege, SUM or MXR of a level
+  changes. A write entry serves no store while the hart holds a
+  reservation, so its own stores keep it through the memory.
+- Chaining and the jump cache (G8c): a linked jump inside the page, the
+  jump cache by the virtual PC and the context key in the address space of
+  the ASID, and a miss that the thunk serves from the block store when the
+  block is compiled and its stamp holds (3e card J10). A block may start at
+  any even address. A block that ends at `fence.i` goes to no block itself.
+  A change of `satp` under the same ASID, and every move of the epoch of
+  `mmu`, empty the jump cache.
+- The code mark (G8f): `Memory::code_ends`, else `Memory::ended_code` of a
+  memory with watch words (each translated page is watched, from before its
+  stamp to after its bytes are read), else the write generation. A store
+  that moves it, or that changes the interrupt lines, kicks the run, which
+  leaves at its next block head; the next run unlinks every block and
+  empties the jump cache. A run is at most 16,384 instructions, so a line
+  that a device raises from another thread waits at most that long.
+- The helpers are direct calls of compiled code (G8d): the FP helpers and
+  `time`. `time`, where `mcounteren` and `scounteren` allow it, is the
+  helper `helpers::TIME` that reads the clock of `Lines` and does not end
+  its block (G7c). The AMOs, `lr` and `sc` stay block ends: they run in the
+  loop as one step, as C2 made them.
+- `exec/check.rs`: the replay check of O2 behind `VMLAB_HV_JIT_CHECK=1`
+  (`Cpu::set_jit_check`). The first two runs of every compiled block run
+  that block alone, every access through the thunk and into a log; the
+  interpreter then runs the block from the same registers, TLBs and
+  reservation over the log. A difference of the exit, a register, the PC,
+  the exception or the writes panics.
+- `oracle/differential.rs`: the block differential of O2, and the example
+  `rv64_differential` that runs it at scale.
+- The JIT is on by default; `VMLAB_HV_JIT=0` turns it off (`Cpu::set_jit`).
+  `Rv64::with_jit` and `lockstep_stream_with` run the lockstep with either.
+  `Cpu::jit_counts` gives the counts, which `rv64_flat` prints.
+
+What C8 did not do:
+
+- G8f's move of the guest-free parts of the aarch64 loop behind a trait in
+  `vmlab-hv-tcg`. The riscv64 loop of compiled code is a second loop over
+  the guest-free pieces that `vmlab-hv-tcg-jit` already holds (the region,
+  linking, the jump cache, the fast TLB, the kick of the seat): about 1,000
+  lines in `exec/jit.rs`, where R1 estimated 3,000 for a second loop. The
+  aarch64 core is unchanged: no file of `vmlab-hv-tcg-aarch64` or of
+  `vmlab-hv-tcg-jit` changed, so its K1 to K3 run unchanged in
+  `just ci::check`, and its bench rows were not taken again.
+- The replay check on the boot of C7. The switch is built and tested; the
+  `virt` machine of C7 is not in `next`, so no boot ran under it.
+- O1 with the JIT on against the Sail C model at scale (`just
+  tcg-rv64-lockstep`): helios has no built oracle library and no toolchain
+  image in the checkout of this card. O1 with the JIT on runs in `just
+  ci::check` against the interpreted model and the corpora of the C model
+  (below).
+- Superblocks (3e:J14), the perf map, and the seat's kick from another
+  thread for a line that rises: a VMM of C6 and C7 can add the kick.
+
+## O2: the block differential
+
+`tests/jit.rs` and the example `rv64_differential`: a random stream of
+each group on two harts of the same state over two copies of its memory,
+one with the JIT forms and one with the interpreter, in runs of 97 steps
+(odd, so that runs end inside blocks), compared after each run: the whole
+state, the reservation, the wait, the unknown encodings and every byte of
+the memory. The integer, memory and FP streams run over a `FlatMemory`, so
+the compiled side's loads and stores are inline. The privileged streams run
+on the platform of the model (`OracleMemory`, the CLINT and the interrupt
+generator driven between runs on both sides) and then again over a
+`FlatMemory`, which puts the fast TLB under Sv39 and Sv48.
+
+`cargo run --release -p vmlab-hv-tcg-rv64 --example rv64_differential
+1000000` on helios, seeds from 210567168:
+
+| Group | Streams | Blocks compiled | Runs | Steps |
+|---|---|---|---|---|
+| Integer (120 instructions) | 3,882 | 250,010 | 277,209 | 3,012,432 |
+| Memory (80) | 1,833 | 250,071 | 255,570 | 889,005 |
+| FP (120) | 3,535 | 250,006 | 274,751 | 2,743,160 |
+| Privileged (60 items, platform only) | 1,196 | 250,051 | 250,051 | 464,048 |
+| Total | 10,446 | 1,000,138 | 1,057,581 | 7,108,645 |
+
+No difference, 7.8 s. (This run was before the privileged streams ran a
+second time over a `FlatMemory`; `tests/jit.rs` runs both.) In `just
+ci::check`, `the_block_differential_holds_for_every_group` runs 1,040
+streams, 104,877 compiled blocks, 9,981 of their accesses inline (1,069
+under translation).
+
+A seeded defect (`Cpu::seed_jit_defect`, an `add` that subtracts) is caught
+by the differential and by the replay check
+(`the_differential_catches_a_defect_of_the_jit`,
+`the_replay_check_catches_a_defect_of_the_jit`).
+
+## O1 with the JIT on
+
+- `tests/lockstep_model.rs`: the integer, memory and FP streams in lockstep
+  against the interpreted Sail model, each stream on the interpreter and
+  then with the JIT on (a step is a compiled block of one instruction).
+- `tests/corpus.rs` and `tests/csrs.rs`: every case of the four corpora of
+  the Sail C model (integer, memory, FP, privileged) and every CSR probe,
+  replayed on both (`corpus::replay` runs `replay_with` twice).
+- `tests/atomics.rs`: the stress test of C2, two harts on two threads over
+  `SharedMemory`, 20,000 iterations each of `amoadd.d`, an `lr`/`sc`
+  increment, a spinlock of `amoswap.w` around a plain load and store, and
+  `amoor.w`, on the interpreter and with the JIT on: no lost update.
+
+## The replay check
+
+`the_replay_check_holds_on_every_group_and_on_the_programs_above`: 80
+streams of the four groups and a loop, every compiled block replayed twice.
+On helios the flat images ran under `VMLAB_HV_JIT_CHECK=1` with exit code 0
+and their counts: the loop (30,000,008 instructions, 8 blocks) and
+CoreMark (304,258,501 instructions, 483 blocks).
+
+## Directed tests
+
+`tests/jit.rs`: a store into code and `fence.i` run the new code; `time`
+read twice in one block (one translation to the `ecall`), refused in S-mode
+with `mcounteren.TM` clear and read with it set; a loop that runs chained
+and stops at an exact budget inside a block; a miss of the jump cache served
+from the block store after each `sfence.vma`; the fast TLB that follows a
+new PTE after `sfence.vma` in S-mode under Sv39.
+
+## Speed
+
+`bench/run.py --backend interpreter-block|jit --arch riscv64 --vcpus 1
+--repeats 3`, the pin of #1205 (`14-15,30-31`, chosen `free` after the
+`13,15,29,31` of the before rows), other busy CPUs 2.0 to 3.8 of 28. Before:
+`next` at `73fa841e`; after: this card's commit `cee762eb`. MIPS of each
+repeat:
+
+| Workload | Before, interpreter | After, interpreter | After, JIT |
+|---|---|---|---|
+| Scalar loop, 30,000,008 | 118.1, 119.5, 120.9 | 118.1, 118.4, 118.5 | 3,591.7, 3,570.0, 3,579.0 |
+| CoreMark, 1,000 iterations | 113.7, 113.0, 113.5 | 112.3, 112.9, 112.2 | 2,523.5, 2,498.0, 2,510.0 |
+
+The JIT runs CoreMark 22 times faster than the interpreter, at 72 % of the
+3,475 MIPS of QEMU's TCG measured by C5 (0.0876 s against 0.1212 s), and
+the loop 30 times faster. The interpreter is about 1 % slower than before
+on both rows (medians 113.5 to 112.3 and 119.5 to 118.4), within the
+spread of a single set of repeats; the likely cost is the context key that
+each block lookup now computes. The rows are in `bench/history/
+riscv64.jsonl`.
+
+## Sources
+
+None beyond the design, the documentation of `vmlab-hv-tcg-jit` and the
+files of this crate. Not read: QEMU (X1), Unicorn or any GPL emulator (X2),
+or the code of another JIT.
