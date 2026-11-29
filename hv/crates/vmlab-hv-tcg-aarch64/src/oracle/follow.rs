@@ -904,8 +904,22 @@ impl Follower {
                     if let Some(theirs) = vectors {
                         let ours_vectors = Vectors::of(&self.cpu.state);
                         if theirs != ours_vectors {
+                            // Our walk for the X0 before the instruction, the
+                            // base of the accesses of a stream with the MMU on,
+                            // and the accesses that we made.
+                            let what = match &last {
+                                Some(last) if self.translated => {
+                                    let x0 = last.before.x[0];
+                                    let (descriptors, phys) = self.cpu.walk_trace(x0);
+                                    format!(
+                                        "the vector and FP registers before an instruction; our walk for X0 {x0:#x} reads {descriptors:x?} and gives {phys:x?}; our accesses {:x?}",
+                                        last.accesses
+                                    )
+                                }
+                                _ => "the vector and FP registers before an instruction".into(),
+                            };
                             let mut difference = differed(
-                                "the vector and FP registers before an instruction".into(),
+                                what,
                                 &last,
                                 ours,
                                 Some(core),
