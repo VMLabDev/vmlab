@@ -24,9 +24,11 @@
 
 use std::sync::Arc;
 
-use super::{set_half, word_read, word_write};
+use serde::{Deserialize, Serialize};
+
+use super::{restore_json, save_json, set_half, word_read, word_write};
 use crate::pl031::Clock;
-use crate::{BusDevice, DeviceError, IrqLine, Resettable};
+use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
 
 /// The size of the register block in the device tree.
 pub const SIZE: u64 = 0x1000;
@@ -40,7 +42,8 @@ const CLEAR_ALARM: u64 = 0x14;
 const ALARM_STATUS: u64 = 0x18;
 const CLEAR_INTERRUPT: u64 = 0x1c;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct State {
     /// The time is this plus the clock.
     offset: u64,
@@ -168,6 +171,32 @@ impl Resettable for GoldfishRtc {
             offset: self.state.offset,
             ..State::default()
         };
+        self.level = None;
+        self.update_irq();
+        Ok(())
+    }
+}
+
+/// The section of the RTC in a snapshot: its layout, version 1.
+const SNAPSHOT_MAGIC: &[u8; 5] = b"GFRT\x01";
+
+/// The section key of the RTC.
+pub const STATE_ID: &str = "riscv-goldfish-rtc";
+
+/// A snapshot keeps the registers and the offset of the time from the
+/// clock of the machine, which a restore puts back first (card C9): the
+/// guest reads the time of day of the save, as the PL031 of `virt` does.
+impl Snapshot for GoldfishRtc {
+    fn state_id(&self) -> String {
+        STATE_ID.into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        save_json(SNAPSHOT_MAGIC, &self.state)
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        self.state = restore_json(STATE_ID, SNAPSHOT_MAGIC, bytes)?;
         self.level = None;
         self.update_irq();
         Ok(())

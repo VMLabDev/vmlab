@@ -155,7 +155,7 @@ impl MachineClock {
 
     /// Put the time back to `ns`, as a snapshot restore does. The clock
     /// goes on from there when it runs.
-    fn set_now_ns(&self, ns: u64) {
+    pub(crate) fn set_now_ns(&self, ns: u64) {
         let mut state = self.state.lock();
         state.1 = ns;
         state.2 = Instant::now();

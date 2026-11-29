@@ -37,9 +37,10 @@
 use std::sync::Arc;
 
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 
-use super::{word_read, word_write};
-use crate::{BusDevice, DeviceError, IrqLine, Resettable};
+use super::{restore_json, save_json, word_read, word_write};
+use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
 
 /// The size of the register block on `virt`.
 pub const SIZE: u64 = 0x60_0000;
@@ -54,7 +55,8 @@ const ENABLE_STRIDE: u64 = 0x80;
 const CONTEXT: u64 = 0x20_0000;
 const CONTEXT_STRIDE: u64 = 0x1000;
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct State {
     priority: Vec<u32>,
     pending: [u32; WORDS],
@@ -282,6 +284,73 @@ impl Plic {
                 }
             }
         }
+    }
+}
+
+/// The section of a PLIC in a snapshot: its layout, version 1.
+const SNAPSHOT_MAGIC: &[u8; 5] = b"PLIC\x01";
+
+/// What a snapshot keeps of a PLIC (card C9): its registers, and the level
+/// of each device's handle of each source, so that a device that drives
+/// its handle again as it restores asserts nothing that it held at the
+/// save.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Saved {
+    state: State,
+    inputs: Vec<u64>,
+}
+
+impl Plic {
+    fn valid(&self, saved: &Saved) -> bool {
+        let contexts = self.contexts();
+        let state = &saved.state;
+        let below = |value: &u32| *value <= PRIORITY_MASK;
+        state.priority.len() == SOURCES
+            && state.priority[0] == 0
+            && state.priority.iter().all(below)
+            && state.threshold.len() == contexts
+            && state.threshold.iter().all(below)
+            && state.enable.len() == contexts
+            // Source 0 is never pending nor claimed.
+            && state.pending[0] & 1 == 0
+            && state.claimed[0] & 1 == 0
+            && saved.inputs.len() == SOURCES
+            && saved.inputs[0] == 0
+    }
+}
+
+/// The section key of the PLIC.
+pub const STATE_ID: &str = "riscv-plic";
+
+impl Snapshot for Plic {
+    fn state_id(&self) -> String {
+        STATE_ID.into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        save_json(
+            SNAPSHOT_MAGIC,
+            &Saved {
+                state: self.state.clone(),
+                inputs: self.inputs.clone(),
+            },
+        )
+    }
+
+    /// The outputs are driven again from the restored registers.
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let saved: Saved = restore_json(STATE_ID, SNAPSHOT_MAGIC, bytes)?;
+        if !self.valid(&saved) {
+            return Err(DeviceError::State(format!(
+                "{STATE_ID}: the state is not of this PLIC"
+            )));
+        }
+        self.state = saved.state;
+        self.inputs = saved.inputs;
+        self.levels = vec![None; self.contexts()];
+        self.update();
+        Ok(())
     }
 }
 
