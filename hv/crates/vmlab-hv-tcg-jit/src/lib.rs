@@ -174,6 +174,15 @@ pub struct Context {
     /// from the budget, so that the head of a block after it in a run of
     /// one block leaves as it would, and the owner counts them apart.
     pub refund: u64,
+    /// The read and the write table of the fast TLB for the lower level
+    /// (`tlb::FastTlb::table` of level 0), or `tlb::EMPTY_TABLE`: what a
+    /// load or a store whose `aux` has `emit::USER_ACCESS` looks up, an
+    /// access made with the rights of the lower level whatever the level
+    /// of the block (`LDTR` and `STTR` of aarch64). At the lower level they
+    /// are `reads` and `writes`. The thunk may change them as it changes
+    /// those.
+    pub user_reads: *const tlb::Entry,
+    pub user_writes: *const tlb::Entry,
 }
 
 pub(crate) const CONTEXT_BUDGET: i32 = 0;
@@ -188,6 +197,8 @@ pub(crate) const CONTEXT_READS: i32 = 64;
 pub(crate) const CONTEXT_WRITES: i32 = 72;
 pub(crate) const CONTEXT_ACCESSES: i32 = 80;
 pub(crate) const CONTEXT_REFUND: i32 = 88;
+pub(crate) const CONTEXT_USER_READS: i32 = 96;
+pub(crate) const CONTEXT_USER_WRITES: i32 = 104;
 
 const _: () = {
     assert!(std::mem::offset_of!(Context, jump_generation) == CONTEXT_JUMP_GENERATION as usize);
@@ -195,6 +206,8 @@ const _: () = {
     assert!(std::mem::offset_of!(Context, writes) == CONTEXT_WRITES as usize);
     assert!(std::mem::offset_of!(Context, accesses) == CONTEXT_ACCESSES as usize);
     assert!(std::mem::offset_of!(Context, refund) == CONTEXT_REFUND as usize);
+    assert!(std::mem::offset_of!(Context, user_reads) == CONTEXT_USER_READS as usize);
+    assert!(std::mem::offset_of!(Context, user_writes) == CONTEXT_USER_WRITES as usize);
 };
 
 /// One entry of the jump cache (H6): the key is that of the context plus
@@ -456,6 +469,8 @@ impl Jit {
             writes: tlb::EMPTY_TABLE.as_ptr(),
             accesses: 0,
             refund: 0,
+            user_reads: tlb::EMPTY_TABLE.as_ptr(),
+            user_writes: tlb::EMPTY_TABLE.as_ptr(),
         }
     }
 

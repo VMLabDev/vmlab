@@ -78,7 +78,7 @@ use crate::tlb::{ADDEND, ENTRIES, ENTRY_BITS, TAG, WATCH};
 use crate::{
     BUDGET, CHAIN, CONTEXT_ACCESSES, CONTEXT_BLOCK, CONTEXT_BUDGET, CONTEXT_CHAINED, CONTEXT_ENV,
     CONTEXT_HITS, CONTEXT_JUMP, CONTEXT_JUMP_GENERATION, CONTEXT_READS, CONTEXT_REFUND,
-    CONTEXT_THUNK, CONTEXT_WRITES, Features, JUMP, JUMP_ENTRIES, JUMP_SHIFT, LOGGED, LOOKUP,
+    CONTEXT_THUNK, CONTEXT_USER_READS, CONTEXT_USER_WRITES, CONTEXT_WRITES, Features, JUMP, JUMP_ENTRIES, JUMP_SHIFT, LOGGED, LOOKUP,
     LOWEST_CODE, MISS, SITES, TERMINAL, VERIFY, WATCHED,
 };
 use vmlab_hv_tcg_ir::block::{Code, FIRST_EFFECT, Generic, Kind as GenericKind, Op, Place, Slot};
@@ -267,15 +267,20 @@ pub enum Memory {
 
 /// The bit of `Op::aux` of a load or a store that goes through the thunk
 /// whatever the block's `Memory` says. The owner sets it where its fast
-/// TLB does not answer for the access (H7a: an unprivileged access of
-/// aarch64).
+/// TLB does not answer for the access.
 pub const THUNK_ACCESS: u8 = 0x80;
+/// The bit of `Op::aux` of a load or a store of 1 to 8 bytes, or a pair,
+/// that is made with the rights of the lower level whatever the level of
+/// the block (`LDTR` and `STTR` of aarch64, card #1221): its inline lookup
+/// reads the tables `Context::user_reads` and `Context::user_writes` in
+/// place of `reads` and `writes`. The owner sees the bit in its thunk too.
+pub const USER_ACCESS: u8 = 0x40;
 /// The bits of `Op::aux` of a load or a store that the emitter does not
 /// read: the owner's, for its thunk (the alignment of Device memory on
 /// aarch64). An inline hit asks only that the bytes of the access are in
 /// the page of the entry (N10), so an owner whose memory asks more of an
 /// address in some page fills no entry for that page.
-pub const OWNER: u8 = 0x7f;
+pub const OWNER: u8 = 0x3f;
 
 /// How a block that can be chained to starts and ends (DESIGN.md H5, H6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1755,7 +1760,8 @@ impl Emitter<'_> {
         };
         let miss = self.asm.label();
         let join = self.asm.label();
-        // RCX: the entry of the page in the table of the block.
+        // RCX: the entry of the page in the table of the block, or of the
+        // lower level for an access with its rights (`USER_ACCESS`).
         match address {
             Address::Word(value) => self.load(RAX, value),
             Address::Sum(x, y) => self.sum(RAX, x, y, RDX),
@@ -1764,7 +1770,12 @@ impl Emitter<'_> {
         self.asm.shift_imm(Shift::Shr, RCX, (12 - ENTRY_BITS) as u8);
         self.asm
             .alu_imm(Alu::And, Rm::Reg(RCX), ((ENTRIES - 1) << ENTRY_BITS) as i32);
-        let table = if store { CONTEXT_WRITES } else { CONTEXT_READS };
+        let table = match (store, op.aux & USER_ACCESS != 0) {
+            (false, false) => CONTEXT_READS,
+            (true, false) => CONTEXT_WRITES,
+            (false, true) => CONTEXT_USER_READS,
+            (true, true) => CONTEXT_USER_WRITES,
+        };
         self.asm.alu(Alu::Add, RCX, Rm::Mem(R13, table));
         // The page of the last byte of the access against the tag (N10).
         // The entry is at the place of the page of the first byte, so a tag
