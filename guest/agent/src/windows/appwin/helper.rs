@@ -835,9 +835,10 @@ fn input_desktop() -> Option<String> {
 /// Gives a window of another process the foreground (B6, U3). Windows lets
 /// a background process take the foreground only in some states, so the ways
 /// are tried in order, each checked with `GetForegroundWindow`: a plain
-/// `SetForegroundWindow`; `SwitchToThisWindow`, the call of the task
-/// switcher; and `SetForegroundWindow` with the foreground thread's input
-/// attached. No way injects input: on the AC5 guest a key the helper sent
+/// `SetForegroundWindow`; the same with the foreground thread's input
+/// attached; and `SwitchToThisWindow`, the call of the task switcher. On the
+/// AC5 guest, with real input a moment before, the first or the second
+/// worked every time (DESIGN.md, the AC5 result). No way injects input: on the AC5 guest a key the helper sent
 /// left the Start menu open, and while it was open no way worked.
 /// Returns whether the window has the foreground and the way that got it
 /// there, or every way tried.
@@ -865,11 +866,6 @@ fn focus(hwnd: HWND) -> (bool, String) {
             let ok = unsafe { SetForegroundWindow(hwnd) };
             format!("SetForegroundWindow {ok} error {}", error())
         }),
-        ("switch", &|| {
-            // SAFETY: as above.
-            unsafe { SwitchToThisWindow(hwnd, TRUE) };
-            "SwitchToThisWindow".into()
-        }),
         ("attach", &|| {
             // SAFETY: as above; the input is detached again at once.
             unsafe {
@@ -886,6 +882,11 @@ fn focus(hwnd: HWND) -> (bool, String) {
                 AttachThreadInput(ours, theirs, FALSE);
                 format!("SetForegroundWindow {ok}")
             }
+        }),
+        ("switch", &|| {
+            // SAFETY: as above.
+            unsafe { SwitchToThisWindow(hwnd, TRUE) };
+            "SwitchToThisWindow".into()
         }),
     ];
     // SAFETY: plain query.
