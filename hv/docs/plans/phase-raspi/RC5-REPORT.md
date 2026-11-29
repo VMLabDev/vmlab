@@ -151,7 +151,28 @@ The `quirks 0x0700240000000890` of `xhci_hcd` are the real board's.
 
 ## Measurements
 
-MEASUREMENTS
+- **Speed (the bench pin of #1205).** The aarch64 boot row (`bench/run.py
+  --backend vmlab-hv --arch aarch64 --vcpus 1 --suite boot --guest
+  debian-13 --repeats 3 --cpus 14-15,30-31`, release builds, the AAVMF
+  pair of `VMLAB_HV_FIRMWARE_DIR_AARCH64`), before on `063eadda` (`next`)
+  and after on `262af7d9` (this card's code), in two rounds: before then
+  after, and after then before. The eight rows are in
+  `hv/bench/history/aarch64.jsonl`.
+
+  | Round | Before `boot_to_agent_ready` (s, median of 3) | After | Before `boot_mips` | After |
+  |---|---|---|---|---|
+  | 1 (before first) | 33.83 (33.83, 33.83, 33.27) | 36.26 (33.33, 36.26, 41.41) | 530.44 | 498.71 |
+  | 2 (after first) | 37.24 (40.14, 35.03, 37.24) | 36.35 (34.17, 36.35, 42.10) | 482.56 | 497.53 |
+
+  The load average was 12.2, 7.1, 7.5 and 6.9 at the start of the four
+  rows (32 CPUs); other cards' builds and VMs ran on helios. Each side
+  has repeats from 33 s to above 40 s, and the order of the rounds does
+  not decide which side is faster: the change does not move the row
+  beyond that noise. On the `virt` path the card adds a scan of eight
+  root ports for a remote wakeup to each poll of the xHCI.
+- **The Pi 4B to the login** with the host and the VL805: 53.6 s and
+  64.1 s in two S1 runs of the release build (RC2: 47.1 s, without
+  them, on another load).
 
 ## Status of the proofs of RC5
 
