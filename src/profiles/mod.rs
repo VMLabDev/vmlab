@@ -56,11 +56,16 @@ pub enum InputTransport {
 /// (NT4 through XP/2003, Windows 9x, DOS, pre-virtio Linux) — the legacy
 /// agent speaks the same protocol over it. `None` is a guest nothing can
 /// run an agent on: never ready by handshake, screen-driven only.
+/// `BoardUart` is the second UART of a board machine (a Raspberry Pi's mini
+/// UART, phase raspi RV3), which the board's tree names in
+/// `/chosen/vmlab,agent-uart`: the Rust agent serves on it with the framing
+/// of its serial fallback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AgentTransport {
     #[default]
     VirtioSerial,
     IsaSerial,
+    BoardUart,
     None,
 }
 
@@ -69,6 +74,22 @@ impl AgentTransport {
     /// consumer short of the QEMU builder actually asks.
     pub fn has_channel(self) -> bool {
         !matches!(self, AgentTransport::None)
+    }
+
+    /// Whether the channel is a UART, where the guest speaks first so the
+    /// host never leaves a hello in the device before an agent reads it.
+    pub fn is_uart(self) -> bool {
+        matches!(self, AgentTransport::IsaSerial | AgentTransport::BoardUart)
+    }
+
+    /// The schema spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentTransport::VirtioSerial => "virtio-serial",
+            AgentTransport::IsaSerial => "isa-serial",
+            AgentTransport::BoardUart => "board-uart",
+            AgentTransport::None => "none",
+        }
     }
 }
 
@@ -347,6 +368,7 @@ fn extract_profile(b: &Block, issues: &mut IssueList) -> Option<Profile> {
                 &[
                     ("virtio-serial", AgentTransport::VirtioSerial),
                     ("isa-serial", AgentTransport::IsaSerial),
+                    ("board-uart", AgentTransport::BoardUart),
                     ("none", AgentTransport::None),
                 ],
             )
@@ -479,6 +501,34 @@ mod tests {
             };
             assert_eq!(shipped.get(name).unwrap().hyperv, want, "{name}");
         }
+    }
+
+    /// Phase raspi RV4: the two Raspberry Pi profiles put the agent on the
+    /// board's UART, and only they do; the keyword reads back.
+    #[test]
+    fn the_raspberry_pi_profiles_put_the_agent_on_the_board_uart() {
+        let set = ProfileSet::shipped().unwrap();
+        for name in set.names() {
+            let want = matches!(name, "raspios" | "ubuntu-raspi");
+            let p = set.get(name).unwrap();
+            assert_eq!(
+                p.agent_transport == AgentTransport::BoardUart,
+                want,
+                "{name}"
+            );
+            if want {
+                assert_eq!((p.machine, p.firmware), (None, None), "{name}");
+            }
+        }
+        assert!(AgentTransport::BoardUart.has_channel());
+        assert!(AgentTransport::BoardUart.is_uart() && AgentTransport::IsaSerial.is_uart());
+        assert!(!AgentTransport::VirtioSerial.is_uart());
+        let ok = parse_profiles(
+            "import <vmlab-profile.wcl>\nprofile \"p\" { agent_transport = \"board-uart\" }\n",
+            "<test>",
+        )
+        .unwrap();
+        assert_eq!(ok[0].agent_transport, AgentTransport::BoardUart);
     }
 
     #[test]

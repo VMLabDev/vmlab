@@ -1214,10 +1214,8 @@ impl AgentSlot {
     }
 
     pub fn set_transport(&self, transport: crate::profiles::AgentTransport) {
-        self.guest_first.store(
-            transport == crate::profiles::AgentTransport::IsaSerial,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        self.guest_first
+            .store(transport.is_uart(), std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Arm the fallback hello for the boot that starts now

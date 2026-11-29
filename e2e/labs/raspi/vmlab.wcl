@@ -1,0 +1,10 @@
+import <vmlab.wcl>
+
+lab "e2e-raspi" {
+  vm "pi" {
+    template = "aarch64/e2e-raspios"
+    board = "pi4b"
+    agent_update = false
+    nic { nat = true }
+  }
+}

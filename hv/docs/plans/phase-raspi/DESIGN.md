@@ -532,6 +532,10 @@ x86_64 host.
   from the kernel configurations in `RC4-REPORT.md`: the Raspberry Pi OS
   kernel has no `simpledrm`.
 - **RU2.** The first-boot mechanism of the current Raspberry Pi OS image. RC8.
+  Answered in `RC8-REPORT.md`: the pinned image (2026-10-06, trixie) carries
+  a cloud-init NoCloud seed on its boot partition (`user-data`, `meta-data`
+  with `dsmode: local`, `network-config`), as Ubuntu for Pi does, so RV2 has
+  one route for both images.
 - **RU3.** The instruction count of each image to agent ready, and the boot
   time on the emulator. Not measured here: no image was fetched. RC1 counts
   it on QEMU `raspi4b` with the plugin of 3d, and sets the time limit of RO4.

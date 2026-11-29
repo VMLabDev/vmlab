@@ -280,6 +280,8 @@ type Vm {
   @options(["host"]) tsc: utf8?
   @doc("Accelerator: `kvm` (required, no fallback) | `tcg` (always emulate, even where KVM works); unset = KVM when usable, else TCG; inherited from template→profile; `tcg` conflicts with `nested`")
   @options(["kvm", "tcg"]) accel: utf8?
+  @doc("Single-board computer this VM is (phase raspi): the board decides the map, devices, CPU and RAM sizes; runs on vmlab-hv only; inherited from the template")
+  @options(["pi3b", "pi3bplus", "pi3aplus", "cm3", "cm3plus", "zero2w", "pi4b", "pi400", "cm4", "pi5", "pi500", "cm5"]) board: utf8?
   @doc("Firmware: `ovmf` | `seabios`; inherited from template→profile")
   @options(["ovmf", "seabios"]) firmware: utf8?
   @doc("Use the bundled OVMF native HTTP/PXE stack; default false uses the reproducible iPXE option ROM. Per VM, not inherited; x86 OVMF only")
@@ -609,6 +611,8 @@ type TemplateDef {
   @options(["host"]) tsc: utf8?
   @doc("Accelerator for the build VM: `kvm` | `tcg`; inherited by clones; `tcg` conflicts with `nested`")
   @options(["kvm", "tcg"]) accel: utf8?
+  @doc("Single-board computer the build VM is (phase raspi); inherited by clones; a board template starts from an `image` source")
+  @options(["pi3b", "pi3bplus", "pi3aplus", "cm3", "cm3plus", "zero2w", "pi4b", "pi400", "cm4", "pi5", "pi500", "cm5"]) board: utf8?
   @doc("Firmware: `ovmf` | `seabios`")
   @options(["ovmf", "seabios"]) firmware: utf8?
   @doc("Enable a TPM 2.0 device")
@@ -629,7 +633,7 @@ type TemplateDef {
   first_boot: utf8?
   @doc("Bake the vmlab-agent service into the image (default true)")
   @default(true) agent: bool?
-  @doc("What the build starts from — exactly one of four forms (required)")
+  @doc("What the build starts from — exactly one of five forms (required)")
   @child("source")       source: TemplateSource
   @doc("ISO/floppy images attached to the build")
   @children("media")     media: list<Media>
@@ -705,14 +709,14 @@ type TemplateVariant {
   @children("nic")       nics: list<Nic>
 }
 
-// Template build source: exactly one of the four forms.
+// Template build source: exactly one of the five forms.
 @block("source")
 type TemplateSource {
-  @doc("Source kind: `iso` | `qcow2` | `template` | `scratch`; the inline label")
-  @options(["iso", "qcow2", "template", "scratch"]) @inline(0) kind: utf8
-  @doc("Local file path — `iso`/`qcow2`; mutually exclusive with `url`")
+  @doc("Source kind: `iso` | `qcow2` | `image` (a raw `.img` or `.img.xz`, the SD card of a `board` template) | `template` | `scratch`; the inline label")
+  @options(["iso", "qcow2", "image", "template", "scratch"]) @inline(0) kind: utf8
+  @doc("Local file path — `iso`/`qcow2`/`image`; mutually exclusive with `url`")
   path: utf8?
-  @doc("Remote artefact URL — `iso`/`qcow2`; requires `sha256`")
+  @doc("Remote artefact URL — `iso`/`qcow2`/`image`; requires `sha256`")
   url: utf8?
   @doc("SHA-256 of the remote artefact; required with `url`")
   sha256: utf8?

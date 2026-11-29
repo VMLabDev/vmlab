@@ -836,7 +836,7 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
                     ));
                 }
             }
-            TemplateSource::Iso(a) | TemplateSource::Qcow2(a) => {
+            TemplateSource::Iso(a) | TemplateSource::Qcow2(a) | TemplateSource::Image(a) => {
                 if let ArtefactSource::Path { path, span } = a
                     && !file.root.join(path).is_file()
                 {
@@ -853,6 +853,11 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
                 ));
             }
             _ => {}
+        }
+        if let Some(board) = t.board {
+            for why in board_template_refusals(t, board) {
+                issues.push(Issue::at(t.span, why));
+            }
         }
         for m in &t.media {
             check_media(&file.root, m, &mut issues);
@@ -2166,6 +2171,47 @@ fn check_hypervisors(lab: &Lab, ctx: &dyn ValidationContext, issues: &mut IssueL
     }
 }
 
+/// What a board template (phase raspi RV1, RV2) declares that a board build
+/// cannot do: a board is aarch64, boots its SD card and has no CD drive, so
+/// its build starts from a published image (or a prepared card, or another
+/// board template) and attaches no media or second disk.
+fn board_template_refusals(t: &TemplateDef, board: crate::config::model::Board) -> Vec<String> {
+    let name = &t.name;
+    let b = board.as_str();
+    let mut why = Vec::new();
+    if board.raspi().is_none() {
+        why.push(format!(
+            "template \"{name}\": board = \"{b}\" — vmlab-hv does not model it yet; card {} of \
+             phase raspi brings it",
+            board.delivered_by()
+        ));
+    }
+    if t.arch != "aarch64" {
+        why.push(format!(
+            "template \"{name}\": board = \"{b}\" is aarch64, and this template is {} — set \
+             arch = \"aarch64\"",
+            t.arch
+        ));
+    }
+    if matches!(
+        t.source,
+        TemplateSource::Iso(_) | TemplateSource::Scratch { .. }
+    ) {
+        why.push(format!(
+            "template \"{name}\": a board = \"{b}\" build boots its SD card and has no CD \
+             drive — start it from a published image (`source \"image\" {{ url = … }}`), a \
+             prepared card (`qcow2`) or another board template"
+        ));
+    }
+    if !t.media.is_empty() || !t.extra_disks.is_empty() {
+        why.push(format!(
+            "template \"{name}\": a board = \"{b}\" build has one disk, its SD card, and no \
+             drive for media — remove the `media` and `disk` blocks"
+        ));
+    }
+    why
+}
+
 fn selected_hypervisor(machine: MachineCfg<'_>, ctx: &dyn ValidationContext) -> HypervisorKind {
     let hardware = match machine {
         MachineCfg::Vm(vm) => vm_hardware(vm, ctx),
@@ -2370,6 +2416,7 @@ pub(crate) mod tests {
             input: None,
             tsc: None,
             accel: None,
+            board: None,
             created: chrono::Utc::now(),
             origin: None,
             registry: None,
@@ -5516,6 +5563,48 @@ lab "l" {
             r#"vm "v" { template = "scratch" arch = "x86_64" disk = 10GiB profile = "linux-modern" hypervisor = "vmlab" tsc = "host" }"#,
         );
         assert!(es.is_empty(), "{es:#?}");
+    }
+
+    /// Phase raspi RV1: a Pi 4B on the `raspios` profile validates, and what
+    /// its board does not have is refused naming the board: a RAM size it is
+    /// not made with, a second disk, a sound card, a TPM, firmware settings,
+    /// QEMU, an agent channel other than the board's UART.
+    #[test]
+    fn a_board_vm_is_refused_what_its_board_does_not_have() {
+        let pi = |extra: &str| {
+            hv_errs(
+                &HvHost::kvm(),
+                &format!(
+                    r#"vm "pi" {{ template = "scratch" arch = "aarch64" disk = 8GiB board = "pi4b" {extra} }}"#
+                ),
+            )
+        };
+        let es = pi(r#"profile = "raspios""#);
+        assert!(es.is_empty(), "{es:#?}");
+        let es = pi(r#"profile = "raspios" memory = 3GiB"#);
+        assert!(
+            es.iter().any(|e| e.contains("3072 MiB of memory")),
+            "{es:#?}"
+        );
+        let es = pi(
+            r#"profile = "raspios" audio = true tpm = true firmware = "ovmf" disk "d" { size = 1GiB }"#,
+        );
+        for want in ["a sound card", "a TPM", "`firmware`", "a second disk"] {
+            assert!(es.iter().any(|e| e.contains(want)), "{want}: {es:#?}");
+        }
+        let es = pi(r#"profile = "raspios" hypervisor = "qemu""#);
+        assert!(es.iter().any(|e| e.contains("vmlab-hv only")), "{es:#?}");
+        let es = pi(r#"profile = "linux-modern""#);
+        assert!(
+            es.iter()
+                .any(|e| e.contains("agent_transport = \"virtio-serial\"")),
+            "{es:#?}"
+        );
+        let es = hv_errs(
+            &HvHost::kvm(),
+            r#"vm "pi" { template = "scratch" arch = "aarch64" disk = 8GiB board = "cm5" profile = "raspios" }"#,
+        );
+        assert!(es.iter().any(|e| e.contains("RC17")), "{es:#?}");
     }
 
     /// Audio is vmlab-hv's (hv-audio D7): on QEMU — named or the host's
