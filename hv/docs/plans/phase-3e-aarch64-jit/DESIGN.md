@@ -407,9 +407,10 @@ size, or crosses its page, misses.
 
 - **H7a.** An entry exists only for a RAM page with the permission, with no
   translated code in it (for the write table), no watch, and no log. MMIO,
-  ROM writes, a page of translated code, an unprivileged access (`LDTR`,
-  `STTR`), an exclusive access and 16-byte accesses call the existing Rust
-  path (`Side::load`, `Side::store`), which also fills the fast TLB.
+  ROM writes, a page of translated code, an exclusive access and 16-byte
+  accesses call the existing Rust path (`Side::load`, `Side::store`), which
+  also fills the fast TLB. An unprivileged access (`LDTR`, `STTR`) looks up
+  the tables of EL0 at either level (card #1221, below).
 - **H7b.** Every flush of the architectural TLB flushes the fast TLB the same
   way: TLBI, a write of `TCR` or `SCTLR`. A
   flush clears the places filled since the last flush, while they are at
@@ -3862,6 +3863,63 @@ before then after, the median over the four rounds, and the load average
   one allocation, or an arena. A compile of a block with a helper that
   takes its arguments in registers (J13) makes two (`register_call`).
 
+### P4-D1, measured by card #1221: `LDTR` and `STTR` inline
+
+P4-D1 of card #1212 (above): the unprivileged stores and loads of the
+kernel's copies to and from user space left compiled code for the general
+path, 21.4 % of `sha256` under the thunk's `store`. Helios, 2026-11-29,
+*measured*, the release build, Debian 13, the pin of card #1205 (no
+`--cpus`). Before is `next` at `ee610d56`. After is `4a7fc26b`, whose code
+is that of the card. One VM of this card at a time, the sides in turn.
+Other cards ran builds and VMs at the same time: a load average of 8.1 to
+17.9 at the starts, 5.4 to 9.3 busy CPUs beside the reserved ones. The rows
+are in `bench/history/aarch64.jsonl` with the note "card #1221", each with
+its host load. No QEMU source was read (X1).
+
+- **P4-D1a. What was built.** The context of compiled code holds the read
+  and the write table of EL0 beside those of the level of the block
+  (`Context::user_reads`, `user_writes`). An access whose `aux` has
+  `emit::USER_ACCESS` looks up those, with the same inline sequence; aarch64
+  sets it for `LDTR` and `STTR`, which went through the thunk before
+  (`THUNK_ACCESS`). The check of the rights of EL0 is the table: the thunk
+  fills an EL0 entry only after an access that the TLB found with the
+  permission of EL0 (`Side::fill_fast` with the level of the access), as
+  for an access of EL0 itself. The CPU model has neither PAN nor UAO, so an
+  unprivileged access is always one of EL0. While an exclusive mark is
+  set, the write table of EL0 is the empty table too, and it comes back
+  with the other one. At EL0 the two pairs of tables are the same.
+- **P4-D1b. The rows.** Seconds; each value is one repeat.
+
+| Row | Before | After |
+|---|---|---|
+| Boot to agent ready, 1 vCPU | 40.19, 32.84, 36.62, 48.53, 36.69 (median 36.69) | 38.35, 34.73, 44.72, 38.63, 33.81 (median 38.35) |
+| Boot to agent ready, 4 vCPUs | 24.28, 24.61, 24.76, 24.47 (median 24.54) | 38.03, 25.05, 25.95, 24.65 (median 25.50) |
+| `sha256_256M`, 1 vCPU | 2.30, 2.07, 2.20 (median 2.20) | 2.49, 1.93, 1.57 (median 1.93) |
+| `sha256_256M`, 4 vCPUs | 1.80, 1.77 | 1.49, 1.57 |
+| `xz_9_32M`, 1 vCPU | 2.29, 2.24, 2.33 | 2.27, 2.48, 2.27 |
+
+- **P4-D1c. What the rows say.** The boot does not move beyond the noise
+  of a loaded host: the 2 to 5 % of the estimate is smaller than the spread
+  of one side (32.84 to 48.53 s at one vCPU), and the after median is the
+  larger by 4.5 %. The 38.03 s at four vCPUs is one slow repeat. The share
+  of a boot's accesses that miss the fast TLB is unchanged (1.00 % on both
+  sides, the last JIT line of the boot rows at one vCPU). `sha256` is
+  faster: 1.14 times at one vCPU by the medians and 1.17 times at four by
+  the means, inside the 1.1 to 1.25 times of P4-D1, with a spread at one
+  vCPU as large as the gain. The inlined accesses of a full run rose from
+  0.262 and 0.260 to 0.267 and 0.268 per instruction (the last JIT line of
+  each run at one vCPU, 26.0e9 instructions): the copies to user space now
+  run in compiled code.
+- **P4-D1d. Proof.** The JIT unit test
+  `an_access_with_the_rights_of_the_lower_level_looks_up_the_user_tables`
+  (the emitter reads the EL0 tables for `USER_ACCESS` and only then), the
+  fast TLB tests `an_unprivileged_access_of_el1_fills_the_tables_of_el0_and_then_hits`
+  and `an_unprivileged_access_does_not_hit_the_entries_of_el1` (a page of
+  EL1 alone and a page that EL0 may only read fault as EL0 though EL1's
+  entries hold them), K2 in `ci::check`, and K3 on a Debian boot at two
+  vCPUs: agent ready in 44.67 s, 27.07 million blocks checked, no
+  difference.
+
 ## 8. The cards
 
 The order is the number. "With" names the cards that can run at the same
@@ -4214,4 +4272,18 @@ cargo test -p vmlab-hv-tcg-aarch64 --test alloc -- --nocapture
 cargo test --release -p vmlab-hv-tcg-jit -p vmlab-hv-tcg-aarch64
 VMLAB_HV_JIT_CHECK=1 VMLAB_HV_JIT_CHECK_RUNS=1000 python3 bench/run.py --backend vmlab-hv --arch aarch64 \
   --vcpus 1 --repeats 1 --guest debian-13 --suite boot --keep --timeout-scale 4 --hv-bin <after>
+```
+
+Card #1221 (P4-D1), the pin of #1205, one release build of each side, the
+firmware of `guest/fetch-firmware.sh aarch64` with its CODE image:
+
+```sh
+export VMLAB_HV_FIRMWARE_DIR_AARCH64=<firmware>
+python3 bench/run.py --backend vmlab-hv --arch aarch64 --vcpus 1 --repeats 1 --guest debian-13 \
+  --suite boot --keep --hv-bin <side>/vmlab-hv      # before, after, after, before; then --vcpus 4
+python3 bench/run.py --backend vmlab-hv --arch aarch64 --vcpus 1 --repeats 1 --guest debian-13 \
+  --suite full --keep --hv-bin <side>/vmlab-hv      # the same order; sha256_256M is in the full suite
+VMLAB_HV_JIT_CHECK=1 VMLAB_HV_JIT_CHECK_RUNS=1000 python3 bench/run.py --backend vmlab-hv \
+  --arch aarch64 --vcpus 2 --repeats 1 --guest debian-13 --suite boot --keep --timeout-scale 3 \
+  --hv-bin <after>/vmlab-hv
 ```

@@ -71,8 +71,10 @@
 //! `Context::strict`, a page of Device memory gets no entry: only the
 //! paths above check the alignment that it asks (card S4). With the MMU
 //! off or SCTLR_EL1.A set, the guards of a strict block check at least
-//! that before every access. An unprivileged access, an exclusive one and one of
-//! 16 bytes into one register (`Access16`) never fill and never hit. A store through the fast TLB reads the watch word after its
+//! that before every access. An unprivileged access (`LDTR`, `STTR`) is made
+//! as EL0 at either level, so it fills and hits the tables of EL0 (card
+//! #1221). An exclusive access and one of 16 bytes into one register
+//! (`Access16`) never fill and never hit. A store through the fast TLB reads the watch word after its
 //! write and tells the memory when it is odd, as a store of the path above
 //! does. The dirty marking of the memory (H7e) is the stamps of card S3:
 //! a write that skips it is one that the path above makes straight too.
@@ -622,10 +624,12 @@ impl Side {
     }
 
     /// Keep the page of `va`, whose TLB entry is `entry`, in the fast TLB
-    /// of compiled code for the level of the block, when H7a lets it (the
-    /// header). The caller found `entry` with the permission of that level.
+    /// of compiled code for the level of the access, when H7a lets it (the
+    /// header): EL0 when `user`, which an unprivileged access of EL1 is too
+    /// (card #1221). The caller found `entry` with the permission of that
+    /// level.
     #[inline]
-    fn fill_fast(&mut self, va: u64, entry: &vmlab_hv_tcg::tlb::Entry, write: bool) {
+    fn fill_fast(&mut self, va: u64, entry: &vmlab_hv_tcg::tlb::Entry, write: bool, user: bool) {
         if self.mmu.fast().is_none() || entry.host == 0 {
             return;
         }
@@ -648,7 +652,7 @@ impl Side {
         {
             return;
         }
-        let level = usize::from(!self.user);
+        let level = usize::from(!user);
         let watch = if write { entry.watch } else { 0 };
         if let Some(fast) = self.mmu.fast_mut() {
             fast.fill(
@@ -664,15 +668,15 @@ impl Side {
         }
     }
 
-    /// `fill_fast` after an access of the general path, which may have
-    /// filled the TLB with the page of `va`.
+    /// `fill_fast` after an access of the general path made as EL0 when
+    /// `user`, which may have filled the TLB with the page of `va`.
     #[cold]
-    fn fill_fast_after(&mut self, va: u64, bytes: u64, kind: Kind) {
+    fn fill_fast_after(&mut self, va: u64, bytes: u64, kind: Kind, user: bool) {
         if self.mmu.fast().is_none() {
             return;
         }
-        if let Some(&entry) = self.mmu.hit_host(va, bytes, mmu::needed(kind, self.user)) {
-            self.fill_fast(va, &entry, kind == Kind::Write);
+        if let Some(&entry) = self.mmu.hit_host(va, bytes, mmu::needed(kind, user)) {
+            self.fill_fast(va, &entry, kind == Kind::Write, user);
         }
     }
 
@@ -1136,9 +1140,10 @@ enum Access16 {
     },
 }
 
-/// The bit of `Op::aux` of a load or a store that is made as EL0. Compiled
-/// code makes such an access through the thunk (H7a).
-const UNPRIVILEGED: u8 = 0x80;
+/// The bit of `Op::aux` of a load or a store that is made as EL0
+/// (`LDTR`, `STTR`). Compiled code looks such an access up in the EL0
+/// tables of the fast TLB, whatever the level of the block (card #1221).
+const UNPRIVILEGED: u8 = jit::emit::USER_ACCESS;
 /// The bits of `Op::aux` of a load or a store that hold the alignment that
 /// Device memory asks of it, less one: a mask of the low bits of the
 /// address (card S4). The emitter does not read them: in a context
@@ -1146,8 +1151,7 @@ const UNPRIVILEGED: u8 = 0x80;
 /// gets no entry in the fast TLB (`Side::fill_fast`), so an access of one
 /// always reaches the Rust path, which checks them.
 const DEVICE_MASK: u8 = 0x0f;
-const _: () =
-    assert!(UNPRIVILEGED == jit::emit::THUNK_ACCESS && DEVICE_MASK & !jit::emit::OWNER == 0);
+const _: () = assert!(UNPRIVILEGED & jit::emit::OWNER == 0 && DEVICE_MASK & !jit::emit::OWNER == 0);
 
 /// Where a block can leave before its end.
 #[derive(Clone, Debug)]
@@ -2216,7 +2220,6 @@ fn load<M: Memory, const N: usize>(
     // is not Device memory (card S4).
     let aligned =
         |flags: u8| flags & mmu::flag::DEVICE == 0 || at & u64::from(op.aux & DEVICE_MASK) == 0;
-    let privileged = op.aux & UNPRIVILEGED == 0;
     // The common case: the TLB holds the page with the permission and its
     // host address, and nothing keeps the accesses.
     if side.log.is_none() {
@@ -2228,8 +2231,8 @@ fn load<M: Memory, const N: usize>(
             let value = unsafe { host_load::<N>(entry.host + (at & 0xfff) as usize) };
             // SAFETY: as above.
             unsafe { block::set_word(frame, usize::from(op.dst), value) };
-            if privileged && side.mmu.fast().is_some() {
-                side.fill_fast(at, &entry, false);
+            if side.mmu.fast().is_some() {
+                side.fill_fast(at, &entry, false, user);
             }
             return Ok(());
         }
@@ -2251,8 +2254,8 @@ fn load<M: Memory, const N: usize>(
     match side.load(memory, at, N as u8, false, user) {
         Ok(value) => {
             frame[usize::from(op.dst)] = value as u64;
-            if privileged && side.mmu.fast().is_some() {
-                side.fill_fast_after(at, N as u64, Kind::Read);
+            if side.mmu.fast().is_some() {
+                side.fill_fast_after(at, N as u64, Kind::Read, user);
             }
             Ok(())
         }
@@ -2297,8 +2300,7 @@ fn load_pair<M: Memory>(
     // from `dst` for this one.
     let at = unsafe { block::word(frame, usize::from(op.a)) };
     let exit = op.imm as u32;
-    let privileged = op.aux & UNPRIVILEGED == 0;
-    let user = side.user || !privileged;
+    let user = side.user || op.aux & UNPRIVILEGED != 0;
     if side.log.is_none()
         && let Some((phys, flags)) = side.mmu.hit(at, 16, mmu::needed(Kind::Read, user))
         && (flags & mmu::flag::DEVICE == 0 || at & u64::from(op.aux & DEVICE_MASK) == 0)
@@ -2316,8 +2318,8 @@ fn load_pair<M: Memory>(
                 block::set_word(frame, usize::from(op.dst) + 1, u64::from_le_bytes(high));
             }
             // Compiled code makes the pair inline from now on (3e J6).
-            if privileged && side.mmu.fast().is_some() {
-                side.fill_fast_after(at, 16, Kind::Read);
+            if side.mmu.fast().is_some() {
+                side.fill_fast_after(at, 16, Kind::Read, user);
             }
             return Ok(());
         }
@@ -2327,8 +2329,8 @@ fn load_pair<M: Memory>(
         Ok(value) => {
             frame[usize::from(op.dst)] = value as u64;
             frame[usize::from(op.dst) + 1] = (value >> 64) as u64;
-            if privileged && side.mmu.fast().is_some() {
-                side.fill_fast_after(at, 16, Kind::Read);
+            if side.mmu.fast().is_some() {
+                side.fill_fast_after(at, 16, Kind::Read, user);
             }
             Ok(())
         }
@@ -2355,8 +2357,7 @@ fn store_pair<M: Memory>(
         )
     };
     let exit = op.imm as u32;
-    let privileged = op.aux & UNPRIVILEGED == 0;
-    let user = side.user || !privileged;
+    let user = side.user || op.aux & UNPRIVILEGED != 0;
     if side.exclusive.is_none()
         && side.log.is_none()
         && let Some((phys, flags)) = side.mmu.hit(at, 16, mmu::needed(Kind::Write, user))
@@ -2374,8 +2375,8 @@ fn store_pair<M: Memory>(
         // Translated code of another CPU can be in the page.
         side.tell_code(memory);
         // Compiled code makes the pair inline from now on (3e J6).
-        if privileged && side.mmu.fast().is_some() {
-            side.fill_fast_after(at, 16, Kind::Write);
+        if side.mmu.fast().is_some() {
+            side.fill_fast_after(at, 16, Kind::Write, user);
         }
         return Ok(());
     }
@@ -2383,8 +2384,8 @@ fn store_pair<M: Memory>(
     let value = u128::from(low) | u128::from(high) << 64;
     side.store(memory, at, 16, value, user, single)
         .map_err(|refused| (exit, Failed::store(refused)))?;
-    if privileged && side.mmu.fast().is_some() {
-        side.fill_fast_after(at, 16, Kind::Write);
+    if side.mmu.fast().is_some() {
+        side.fill_fast_after(at, 16, Kind::Write, user);
     }
     Ok(())
 }
@@ -2406,8 +2407,7 @@ fn store<M: Memory, const N: usize>(
         )
     };
     let exit = op.imm as u32;
-    let privileged = op.aux & UNPRIVILEGED == 0;
-    let user = side.user || !privileged;
+    let user = side.user || op.aux & UNPRIVILEGED != 0;
     let need = mmu::needed(Kind::Write, user);
     // The common case: the TLB holds the page with the permission, the page
     // holds no translated code, there is no exclusive mark to carry over
@@ -2436,8 +2436,8 @@ fn store<M: Memory, const N: usize>(
                 memory.wrote_straight(entry.phys | offset, N);
                 side.own_writes += 1;
                 side.tell_code(memory);
-            } else if privileged && side.mmu.fast().is_some() {
-                side.fill_fast(at, &entry, true);
+            } else if side.mmu.fast().is_some() {
+                side.fill_fast(at, &entry, true, user);
             }
             return Ok(());
         }
@@ -2460,8 +2460,8 @@ fn store<M: Memory, const N: usize>(
     let value = u128::from(value) & bits_mask(N as u8);
     side.store(memory, at, N as u8, value, user, single)
         .map_err(|refused| (exit, Failed::store(refused)))?;
-    if privileged && side.mmu.fast().is_some() {
-        side.fill_fast_after(at, N as u64, Kind::Write);
+    if side.mmu.fast().is_some() {
+        side.fill_fast_after(at, N as u64, Kind::Write, user);
     }
     Ok(())
 }
@@ -2812,6 +2812,9 @@ struct Env<'a, M> {
     /// or null when the run has none (a replay of K3, memory through the
     /// thunk, no fast TLB).
     writes: *const jit::tlb::Entry,
+    /// The write table of EL0, which the unprivileged stores of compiled
+    /// code look up (card #1221), given back with `writes`. Null with it.
+    user_writes: *const jit::tlb::Entry,
     /// The inlined loads and stores that missed the fast TLB.
     misses: u64,
     /// Why the block left, when an effect did not complete.
@@ -3191,15 +3194,19 @@ unsafe fn serve_next<M: Memory>(
         // has none (a replay of K3) keeps none.
         if !env.writes.is_null() {
             env.writes = fast.table(level, true);
+            env.user_writes = fast.table(0, true);
         }
         // SAFETY: as above.
         unsafe {
             (*env.context).reads = fast.table(level, false);
-            (*env.context).writes = if env.side.exclusive.is_none() {
-                fast.table(level, true)
+            (*env.context).user_reads = fast.table(0, false);
+            if env.side.exclusive.is_none() {
+                (*env.context).writes = fast.table(level, true);
+                (*env.context).user_writes = fast.table(0, true);
             } else {
-                jit::tlb::EMPTY_TABLE.as_ptr()
-            };
+                (*env.context).writes = jit::tlb::EMPTY_TABLE.as_ptr();
+                (*env.context).user_writes = jit::tlb::EMPTY_TABLE.as_ptr();
+            }
         }
     }
     let pc = state.pc();
@@ -3332,7 +3339,8 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
             // after its write: the stamps move, as `store` moves them.
             let at = frame[usize::from(op.a)];
             let bytes = bytes();
-            let level = usize::from(!env.side.user);
+            // An unprivileged store hit in the EL0 table (card #1221).
+            let level = usize::from(!env.side.user && op.aux & UNPRIVILEGED == 0);
             // A pair hits as an access of 8 bytes in one page.
             if let Some(phys) = env
                 .side
@@ -3423,16 +3431,20 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
     // inlined stores take the write table again at once, as the next run
     // would (card #1216): `fill_fast` kept it current meanwhile, filling
     // no write entry while the mark was set.
-    let writes = if env.side.exclusive.is_some() {
-        jit::tlb::EMPTY_TABLE.as_ptr()
+    let (writes, user_writes) = if env.side.exclusive.is_some() {
+        let empty = jit::tlb::EMPTY_TABLE.as_ptr();
+        (empty, empty)
     } else {
-        env.writes
+        (env.writes, env.user_writes)
     };
     if !writes.is_null() {
         // SAFETY: the context of the run, which compiled code reads its
         // tables from again at each access, and does not hold while it
         // calls.
-        unsafe { (*env.context).writes = writes };
+        unsafe {
+            (*env.context).writes = writes;
+            (*env.context).user_writes = user_writes;
+        }
     }
     match done {
         Ok(()) => {
@@ -4094,6 +4106,7 @@ unsafe fn run_chained<M: Memory>(
         side,
         context: std::ptr::null_mut(),
         writes: std::ptr::null(),
+        user_writes: std::ptr::null(),
         misses: 0,
         failed: None,
         stop: None,
@@ -4122,9 +4135,12 @@ unsafe fn run_chained<M: Memory>(
     {
         let level = usize::from(context_el != 0);
         fresh.reads = fast.table(level, false);
+        fresh.user_reads = fast.table(0, false);
         env.writes = fast.table(level, true);
+        env.user_writes = fast.table(0, true);
         if env.side.exclusive.is_none() {
             fresh.writes = env.writes;
+            fresh.user_writes = env.user_writes;
         }
     }
     // The context of a CPU of a machine is in its seat, where the other
