@@ -345,6 +345,17 @@ asahi-z1 dir='target/asahi-z1':
 	[ -n "$src" ] && [ -d "$src" ] || exit 1
 	VMLAB_HV_TEST_APPLE_M1N1="$src/build/m1n1.macho" VMLAB_HV_TEST_APPLE_PROXYCLIENT="$src/proxyclient" VMLAB_HV_TEST_APPLE_P4="uv run --no-project --with pyserial==3.5 --with construct==2.10.70 python3 -I $PWD/scripts/asahi-proxy-p4.py" cargo test -p vmlab-hv-tests --test s1_apple -- --nocapture
 
+# Run S1 of the DWC2 (raspi RC12): the kernel of Raspberry Pi OS Lite, pinned and cached in dir, boots on our Pi 3B (a release build) into the image's initial RAM disk, gets a DHCP lease through the LAN9514 behind the DWC2's hub, then through the 3B+'s LAN7800, and moves 100 MiB each way over TCP, checked by SHA-256, and a SysRq typed on the hub's USB keyboard reaches the console; the serial logs go to dir/usb3b-<nic>.log
+[group('test')]
+raspi3b-usb-s1 dir='target/raspi-sd':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	inputs=$(realpath "$(scripts/raspi3b-usb-inputs.sh "{{dir}}")")
+	[ -n "$inputs" ] && [ -d "$inputs" ] || exit 1
+	cargo build --release -p vmlab-hv
+	target=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+	VMLAB_HV_BIN="$target/release/vmlab-hv" VMLAB_HV_TEST_RASPI_SD_KERNEL="$inputs/kernel8.img" VMLAB_HV_TEST_RASPI3B_USB_DTB="$inputs/raspi3b-usb.dtb" VMLAB_HV_TEST_RASPI3B_INITRD="$inputs/initramfs8" VMLAB_HV_TEST_RASPI3B_USB_LOG_DIR="$inputs" cargo test --release -p vmlab-hv-tests --test s1_raspi the_dwc2 -- --nocapture --test-threads 1
+
 # Run S1 of the firmware stage (raspi RC3): the pinned Raspberry Pi OS Lite and Ubuntu Server images, cached in dir, boot on the Pi 4B (a release build) through the firmware stage, with no kernel and no tree given from outside, to the serial login, reboot from inside with Alt+SysRq+B and reach the login again
 [group('test')]
 raspi-s1-firmware dir='target/raspi-images':
@@ -410,6 +421,11 @@ raspi3b-sd-lockstep dir='target/raspi-sd' resync='0' counter='62500000': tcg-a64
 [group('test')]
 raspi3b-oracle:
 	python3 scripts/raspi3b-intc-oracle.py --output docs/hwref/raspi3b-intc-oracle.json
+
+# Record the DWC2 and the MPHI of QEMU's raspi3b through qtest (raspi RO1, card RC12) into docs/hwref/raspi3b-usb-oracle.json, which the dwc2 replay test reads
+[group('test')]
+raspi3b-usb-oracle:
+	python3 scripts/raspi3b-usb-oracle.py --output docs/hwref/raspi3b-usb-oracle.json
 
 # Record SDHOST, its SD card and the DMA engine of QEMU's raspi3b through qtest (raspi RO1, card RC11) into docs/hwref/raspi3b-sdhost-oracle.json, which the sdhost replay test reads
 [group('test')]

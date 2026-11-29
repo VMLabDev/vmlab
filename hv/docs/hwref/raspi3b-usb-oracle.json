@@ -1,0 +1,4617 @@
+{
+ "qemu": "QEMU emulator version 11.1.3",
+ "recorded": "2026-11-29",
+ "script": "hv/scripts/raspi3b-usb-oracle.py",
+ "runs": [
+  {
+   "configuration": "dwc2",
+   "intercept": "out /machine/soc/peripherals/dwc2 sysbus-irq",
+   "argv": [
+    "-machine",
+    "raspi3b,accel=qtest",
+    "-display",
+    "none",
+    "-nodefaults",
+    "-no-shutdown",
+    "-qtest",
+    "unix:$DIR/qtest,server=on,wait=off",
+    "-qtest-log",
+    "/dev/null",
+    "-device",
+    "usb-tablet"
+   ],
+   "steps": [
+    {
+     "op": "note",
+     "text": "reset values"
+    },
+    {
+     "op": "read",
+     "address": 1066926080,
+     "width": 4,
+     "value": 851968,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926084,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926088,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926092,
+     "width": 4,
+     "value": 5120,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926096,
+     "width": 4,
+     "value": 2147483648,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 352321569,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926104,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926108,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926112,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926116,
+     "width": 4,
+     "value": 1024,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926120,
+     "width": 4,
+     "value": 67108864,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926124,
+     "width": 4,
+     "value": 263168,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926128,
+     "width": 4,
+     "value": 285212672,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926132,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926136,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926140,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926144,
+     "width": 4,
+     "value": 1330915658,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926148,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926152,
+     "width": 4,
+     "value": 621658134,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926156,
+     "width": 4,
+     "value": 268435524,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926160,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926164,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926168,
+     "width": 4,
+     "value": 16,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926172,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926176,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926336,
+     "width": 4,
+     "value": 32768000,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926340,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926344,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927104,
+     "width": 4,
+     "value": 512,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927108,
+     "width": 4,
+     "value": 60000,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927112,
+     "width": 4,
+     "value": 786382847,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927116,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927120,
+     "width": 4,
+     "value": 1081344,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927128,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927168,
+     "width": 4,
+     "value": 135171,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927360,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927364,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927368,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927372,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927376,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927380,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927388,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927392,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927396,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927400,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927404,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927408,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927412,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927420,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927424,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927428,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927432,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927436,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927440,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927444,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927452,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927456,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927460,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927464,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927468,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927472,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927476,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927484,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927488,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927492,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927496,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927500,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927504,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927508,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927516,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927520,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927524,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927528,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927532,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927536,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927540,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927548,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927552,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927556,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927560,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927564,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927568,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927572,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927580,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927584,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927588,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927592,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927596,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927600,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927604,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927612,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066929664,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "what each register keeps of a write of all ones, then of zero"
+    },
+    {
+     "op": "write",
+     "address": 1066926084,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926084,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926084,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926084,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926084,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926084,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926088,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926088,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926088,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926088,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926088,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926088,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926104,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926104,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926104,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926104,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926104,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926104,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926116,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926116,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926116,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926116,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926116,
+     "width": 4,
+     "value": 1024,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926116,
+     "width": 4,
+     "value": 1024,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926120,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926120,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926120,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926120,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926120,
+     "width": 4,
+     "value": 67108864,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926120,
+     "width": 4,
+     "value": 67108864,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926128,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926128,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926128,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926128,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926128,
+     "width": 4,
+     "value": 285212672,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926128,
+     "width": 4,
+     "value": 285212672,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926132,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926132,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926132,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926132,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926132,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926132,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926136,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926136,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926136,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926136,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926136,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926136,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926140,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926140,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926140,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926140,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926140,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926140,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926164,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926164,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926164,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926164,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926164,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926164,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926172,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926172,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926172,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926172,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926172,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926172,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926176,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926176,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926176,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926176,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926176,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926176,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926336,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926336,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926336,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926336,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926336,
+     "width": 4,
+     "value": 32768000,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926336,
+     "width": 4,
+     "value": 32768000,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926340,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926340,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926340,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926340,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926340,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926340,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927104,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927104,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927104,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927104,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927104,
+     "width": 4,
+     "value": 512,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927104,
+     "width": 4,
+     "value": 512,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927108,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927108,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927108,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927108,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927108,
+     "width": 4,
+     "value": 60000,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927108,
+     "width": 4,
+     "value": 60000,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927128,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927128,
+     "width": 4,
+     "value": 65535,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927128,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927128,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927128,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927128,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066929664,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066929664,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066929664,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066929664,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066929664,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066929664,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927460,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927460,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927460,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927460,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927468,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927468,
+     "width": 4,
+     "value": 16383,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927468,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927468,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927472,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927472,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927472,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927472,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927476,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927476,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927476,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927476,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927484,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927484,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927484,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927484,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927456,
+     "width": 4,
+     "value": 1073741823,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927456,
+     "width": 4,
+     "value": 1073741823,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927456,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927456,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "the interrupt status: which bits a write of ones clears"
+    },
+    {
+     "op": "write",
+     "address": 1066926100,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 83886113,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927464,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927464,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "the reset control: core soft reset and the FIFO flushes"
+    },
+    {
+     "op": "write",
+     "address": 1066926096,
+     "width": 4,
+     "value": 1056,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926096,
+     "width": 4,
+     "value": 2147484672,
+     "irq": []
+    },
+    {
+     "op": "step",
+     "ns": 1000,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926096,
+     "width": 4,
+     "value": 2147484672,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926096,
+     "width": 4,
+     "value": 16,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926096,
+     "width": 4,
+     "value": 2147483648,
+     "irq": []
+    },
+    {
+     "op": "step",
+     "ns": 1000,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926096,
+     "width": 4,
+     "value": 2147483648,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926096,
+     "width": 4,
+     "value": 4,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926096,
+     "width": 4,
+     "value": 2147483648,
+     "irq": []
+    },
+    {
+     "op": "step",
+     "ns": 1000,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926096,
+     "width": 4,
+     "value": 2147483648,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926096,
+     "width": 4,
+     "value": 2,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926096,
+     "width": 4,
+     "value": 2147483648,
+     "irq": []
+    },
+    {
+     "op": "step",
+     "ns": 1000,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926096,
+     "width": 4,
+     "value": 2147483648,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926096,
+     "width": 4,
+     "value": 1,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926096,
+     "width": 4,
+     "value": 2147483648,
+     "irq": []
+    },
+    {
+     "op": "step",
+     "ns": 1000,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926096,
+     "width": 4,
+     "value": 2147483648,
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "the interrupt line: the global enable and the mask"
+    },
+    {
+     "op": "write",
+     "address": 1066926104,
+     "width": 4,
+     "value": 268435456,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 83886113,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926088,
+     "width": 4,
+     "value": 1,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 83886113,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926100,
+     "width": 4,
+     "value": 268435456,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 83886113,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066926104,
+     "width": 4,
+     "value": 50331648,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 83886113,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "note",
+     "text": "the root port: connect, reset, enable, disable"
+    },
+    {
+     "op": "read",
+     "address": 1066927168,
+     "width": 4,
+     "value": 135171,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927168,
+     "width": 4,
+     "value": 4098,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927168,
+     "width": 4,
+     "value": 135169,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108897,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927168,
+     "width": 4,
+     "value": 4352,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927168,
+     "width": 4,
+     "value": 135425,
+     "irq": []
+    },
+    {
+     "op": "step",
+     "ns": 60000000,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927168,
+     "width": 4,
+     "value": 135425,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927168,
+     "width": 4,
+     "value": 4096,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927168,
+     "width": 4,
+     "value": 135181,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "step",
+     "ns": 1000000,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927168,
+     "width": 4,
+     "value": 135181,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 83886121,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927168,
+     "width": 4,
+     "value": 4104,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927168,
+     "width": 4,
+     "value": 135173,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "a halt of an idle channel"
+    },
+    {
+     "op": "write",
+     "address": 1066927404,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927392,
+     "width": 4,
+     "value": 3221225472,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927392,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927400,
+     "width": 4,
+     "value": 2,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 2,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927128,
+     "width": 4,
+     "value": 255,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927400,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "buffer DMA mode"
+    },
+    {
+     "op": "write",
+     "address": 1066926088,
+     "width": 4,
+     "value": 33,
+     "irq": []
+    },
+    {
+     "op": "poke",
+     "address": 4096,
+     "hex": "8006000100001200",
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "GET_DESCRIPTOR device: setup"
+    },
+    {
+     "op": "write",
+     "address": 1066927372,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1611137032,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221229568,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 8,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 2147483656,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "step",
+     "ns": 10000000,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927360,
+     "width": 4,
+     "value": 8,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927368,
+     "width": 4,
+     "value": 3,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1610612736,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221229576,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927368,
+     "width": 4,
+     "value": 2047,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "GET_DESCRIPTOR device: data"
+    },
+    {
+     "op": "write",
+     "address": 1066927372,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1075314706,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221233664,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 32776,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 2147516424,
+     "irq": []
+    },
+    {
+     "op": "step",
+     "ns": 10000000,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927360,
+     "width": 4,
+     "value": 32776,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927368,
+     "width": 4,
+     "value": 3,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1073741824,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221233682,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927368,
+     "width": 4,
+     "value": 2047,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "memory",
+     "address": 8192,
+     "hex": "12011001090000080904aa55010101020301",
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "GET_DESCRIPTOR device: status"
+    },
+    {
+     "op": "write",
+     "address": 1066927372,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1074266112,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221237760,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 8,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 2147483656,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "step",
+     "ns": 10000000,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927360,
+     "width": 4,
+     "value": 8,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927368,
+     "width": 4,
+     "value": 3,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1074266112,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221237760,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927368,
+     "width": 4,
+     "value": 2047,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "poke",
+     "address": 4096,
+     "hex": "0005050000000000",
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "SET_ADDRESS 5: setup"
+    },
+    {
+     "op": "write",
+     "address": 1066927372,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1611137032,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221229568,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 8,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 2147483656,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "step",
+     "ns": 10000000,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927360,
+     "width": 4,
+     "value": 8,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927368,
+     "width": 4,
+     "value": 3,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1610612736,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221229576,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927368,
+     "width": 4,
+     "value": 2047,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "SET_ADDRESS 5: status"
+    },
+    {
+     "op": "write",
+     "address": 1066927372,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1074266112,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221237760,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 32776,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 2147516424,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "step",
+     "ns": 10000000,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927360,
+     "width": 4,
+     "value": 32776,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927368,
+     "width": 4,
+     "value": 3,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1074266112,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221237760,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927368,
+     "width": 4,
+     "value": 2047,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "poke",
+     "address": 4096,
+     "hex": "8006000200000900",
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "GET_DESCRIPTOR configuration: setup"
+    },
+    {
+     "op": "write",
+     "address": 1066927372,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1611137032,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221229568,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 20971528,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 2168455176,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "step",
+     "ns": 10000000,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927360,
+     "width": 4,
+     "value": 20971528,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927368,
+     "width": 4,
+     "value": 3,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1610612736,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221229576,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927368,
+     "width": 4,
+     "value": 2047,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "GET_DESCRIPTOR configuration: data"
+    },
+    {
+     "op": "write",
+     "address": 1066927372,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1074790409,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221233664,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 21004296,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 2168487944,
+     "irq": []
+    },
+    {
+     "op": "step",
+     "ns": 10000000,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927360,
+     "width": 4,
+     "value": 21004296,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927368,
+     "width": 4,
+     "value": 3,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1073741824,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221233673,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927368,
+     "width": 4,
+     "value": 2047,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "memory",
+     "address": 8192,
+     "hex": "09021900010100e000",
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "GET_DESCRIPTOR configuration: status"
+    },
+    {
+     "op": "write",
+     "address": 1066927372,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1074266112,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221237760,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 20971528,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 2168455176,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "step",
+     "ns": 10000000,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927360,
+     "width": 4,
+     "value": 20971528,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927368,
+     "width": 4,
+     "value": 3,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1074266112,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221237760,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927368,
+     "width": 4,
+     "value": 2047,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "poke",
+     "address": 4096,
+     "hex": "0009010000000000",
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "SET_CONFIGURATION 1: setup"
+    },
+    {
+     "op": "write",
+     "address": 1066927372,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1611137032,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221229568,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 20971528,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 2168455176,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "step",
+     "ns": 10000000,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927360,
+     "width": 4,
+     "value": 20971528,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927368,
+     "width": 4,
+     "value": 3,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1610612736,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221229576,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927368,
+     "width": 4,
+     "value": 2047,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "SET_CONFIGURATION 1: status"
+    },
+    {
+     "op": "write",
+     "address": 1066927372,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1074266112,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221237760,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 21004296,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 2168487944,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "step",
+     "ns": 10000000,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927360,
+     "width": 4,
+     "value": 21004296,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927368,
+     "width": 4,
+     "value": 3,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1074266112,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221237760,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927368,
+     "width": 4,
+     "value": 2047,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "the interrupt endpoint"
+    },
+    {
+     "op": "write",
+     "address": 1066927404,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927408,
+     "width": 4,
+     "value": 524296,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927412,
+     "width": 4,
+     "value": 3221241856,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927392,
+     "width": 4,
+     "value": 21792776,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927392,
+     "width": 4,
+     "value": 2169276424,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "step",
+     "ns": 10000000,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927392,
+     "width": 4,
+     "value": 21792776,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927400,
+     "width": 4,
+     "value": 3,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927408,
+     "width": 4,
+     "value": 6,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927412,
+     "width": 4,
+     "value": 3221241858,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927400,
+     "width": 4,
+     "value": 2047,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "memory",
+     "address": 16384,
+     "hex": "0200000000000000",
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "the interrupt endpoint again"
+    },
+    {
+     "op": "write",
+     "address": 1066927404,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927408,
+     "width": 4,
+     "value": 1074266120,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927412,
+     "width": 4,
+     "value": 3221241856,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927392,
+     "width": 4,
+     "value": 21792776,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927392,
+     "width": 4,
+     "value": 2169276424,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "step",
+     "ns": 10000000,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927392,
+     "width": 4,
+     "value": 21792776,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927400,
+     "width": 4,
+     "value": 3,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927408,
+     "width": 4,
+     "value": 1073741830,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927412,
+     "width": 4,
+     "value": 3221241858,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927400,
+     "width": 4,
+     "value": 2047,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "poke",
+     "address": 4096,
+     "hex": "2301100001000000",
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "CLEAR_FEATURE C_PORT_CONNECTION of port 1: setup"
+    },
+    {
+     "op": "write",
+     "address": 1066927372,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1611137032,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221229568,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 20971528,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 2168455176,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "step",
+     "ns": 10000000,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927360,
+     "width": 4,
+     "value": 20971528,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927368,
+     "width": 4,
+     "value": 3,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1610612736,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221229576,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927368,
+     "width": 4,
+     "value": 2047,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "CLEAR_FEATURE C_PORT_CONNECTION of port 1: status"
+    },
+    {
+     "op": "write",
+     "address": 1066927372,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1074266112,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221237760,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 21004296,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927360,
+     "width": 4,
+     "value": 2168487944,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "step",
+     "ns": 10000000,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927360,
+     "width": 4,
+     "value": 21004296,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927368,
+     "width": 4,
+     "value": 3,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927376,
+     "width": 4,
+     "value": 1074266112,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927380,
+     "width": 4,
+     "value": 3221237760,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927368,
+     "width": 4,
+     "value": 2047,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "the interrupt endpoint with nothing to say"
+    },
+    {
+     "op": "write",
+     "address": 1066927404,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927408,
+     "width": 4,
+     "value": 524296,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927412,
+     "width": 4,
+     "value": 3221241856,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927392,
+     "width": 4,
+     "value": 21792776,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927392,
+     "width": 4,
+     "value": 2169276424,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "step",
+     "ns": 10000000,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927392,
+     "width": 4,
+     "value": 21792776,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927400,
+     "width": 4,
+     "value": 18,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927408,
+     "width": 4,
+     "value": 524296,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927412,
+     "width": 4,
+     "value": 3221241856,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927400,
+     "width": 4,
+     "value": 2047,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "a stall: an endpoint that the hub does not have"
+    },
+    {
+     "op": "note",
+     "text": "bulk endpoint 2"
+    },
+    {
+     "op": "write",
+     "address": 1066927436,
+     "width": 4,
+     "value": 2047,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927440,
+     "width": 4,
+     "value": 524296,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927444,
+     "width": 4,
+     "value": 3221245952,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927424,
+     "width": 4,
+     "value": 21532680,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927424,
+     "width": 4,
+     "value": 2169016328,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "step",
+     "ns": 10000000,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927424,
+     "width": 4,
+     "value": 21532680,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927432,
+     "width": 4,
+     "value": 10,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927440,
+     "width": 4,
+     "value": 524296,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927444,
+     "width": 4,
+     "value": 3221245952,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927432,
+     "width": 4,
+     "value": 2047,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927124,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "the global enable off drops the line"
+    },
+    {
+     "op": "write",
+     "address": 1066926104,
+     "width": 4,
+     "value": 16777216,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927168,
+     "width": 4,
+     "value": 4352,
+     "irq": []
+    },
+    {
+     "op": "step",
+     "ns": 60000000,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1066927168,
+     "width": 4,
+     "value": 4096,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927168,
+     "width": 4,
+     "value": 135181,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 83886121,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066926088,
+     "width": 4,
+     "value": 32,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 83886121,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066926088,
+     "width": 4,
+     "value": 33,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 83886121,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1066927168,
+     "width": 4,
+     "value": 4104,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1066927168,
+     "width": 4,
+     "value": 135173,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "the port disabled by the driver, then the root device's descriptor at address 5"
+    },
+    {
+     "op": "write",
+     "address": 1066927168,
+     "width": 4,
+     "value": 4100,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066927168,
+     "width": 4,
+     "value": 135169,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1066926100,
+     "width": 4,
+     "value": 67108905,
+     "irq": []
+    }
+   ]
+  },
+  {
+   "configuration": "mphi",
+   "intercept": "out /machine/soc/peripherals/mphi sysbus-irq",
+   "argv": [
+    "-machine",
+    "raspi3b,accel=qtest",
+    "-display",
+    "none",
+    "-nodefaults",
+    "-no-shutdown",
+    "-qtest",
+    "unix:$DIR/qtest,server=on,wait=off",
+    "-qtest-log",
+    "/dev/null"
+   ],
+   "steps": [
+    {
+     "op": "note",
+     "text": "reset values"
+    },
+    {
+     "op": "read",
+     "address": 1056989184,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989188,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989192,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989196,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989200,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989204,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989208,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989212,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989216,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989220,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989224,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989228,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989232,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989236,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989240,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989244,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989248,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989252,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989256,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989260,
+     "width": 4,
+     "value": 131072,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989264,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989268,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989272,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989276,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "note",
+     "text": "what the USB driver's fast handler writes, and its slow handler"
+    },
+    {
+     "op": "write",
+     "address": 1056989224,
+     "width": 4,
+     "value": 305419896,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989224,
+     "width": 4,
+     "value": 305419896,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989264,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1056989228,
+     "width": 4,
+     "value": 536870912,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1056989228,
+     "width": 4,
+     "value": 536870912,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1056989264,
+     "width": 4,
+     "value": 0,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1056989264,
+     "width": 4,
+     "value": 65536,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1056989264,
+     "width": 4,
+     "value": 65536,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1056989228,
+     "width": 4,
+     "value": 536870912,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1056989264,
+     "width": 4,
+     "value": 0,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1056989264,
+     "width": 4,
+     "value": 0,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1056989264,
+     "width": 4,
+     "value": 8,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1056989264,
+     "width": 4,
+     "value": 8,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1056989264,
+     "width": 4,
+     "value": 65536,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1056989224,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989264,
+     "width": 4,
+     "value": 65536,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1056989260,
+     "width": 4,
+     "value": 0,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989260,
+     "width": 4,
+     "value": 131072,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1056989228,
+     "width": 4,
+     "value": 536870912,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1056989264,
+     "width": 4,
+     "value": 65536,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1056989260,
+     "width": 4,
+     "value": 2147483648,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1056989260,
+     "width": 4,
+     "value": 2147614720,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1056989264,
+     "width": 4,
+     "value": 65536,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1056989264,
+     "width": 4,
+     "value": 4294967295,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1056989264,
+     "width": 4,
+     "value": 4294967295,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1056989260,
+     "width": 4,
+     "value": 2147614720,
+     "irq": []
+    },
+    {
+     "op": "read",
+     "address": 1056989260,
+     "width": 4,
+     "value": 2147614720,
+     "irq": []
+    },
+    {
+     "op": "write",
+     "address": 1056989228,
+     "width": 4,
+     "value": 536870912,
+     "irq": [
+      0
+     ],
+     "edges": [
+      [
+       0,
+       true
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1056989264,
+     "width": 4,
+     "value": 4294967295,
+     "irq": [
+      0
+     ]
+    },
+    {
+     "op": "write",
+     "address": 1056989264,
+     "width": 4,
+     "value": 65536,
+     "irq": [],
+     "edges": [
+      [
+       0,
+       false
+      ]
+     ]
+    },
+    {
+     "op": "read",
+     "address": 1056989264,
+     "width": 4,
+     "value": 65536,
+     "irq": []
+    }
+   ]
+  }
+ ]
+}

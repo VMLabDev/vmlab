@@ -287,8 +287,11 @@ pub fn serve_with_network(
     }
     if vm.shared().vga.lock().is_some() {
         capabilities.extend([Capability::Display, Capability::Input]);
-    } else if vm.shared().is_raspi() && vm.shared().xhci.lock().is_some() {
-        // The VL805's keyboard and tablet, with no screen yet (RC4).
+    } else if vm.shared().is_raspi()
+        && (vm.shared().xhci.lock().is_some() || vm.shared().dwc2.lock().is_some())
+    {
+        // The keyboard and tablet of the VL805 or of the DWC2's hub, with
+        // no screen (RC4, RC12).
         capabilities.push(Capability::Input);
     }
     if vm.shared().usb_hotplug() {

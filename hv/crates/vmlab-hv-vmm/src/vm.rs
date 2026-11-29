@@ -209,6 +209,9 @@ pub struct VmShared {
     /// Feeds the window device's slots to the display server.
     pub(crate) window_pump: Mutex<Option<crate::display::WindowPump>>,
     pub(crate) xhci: Mutex<Option<Arc<Mutex<vmlab_hv_devices::usb::XhciController>>>>,
+    /// The DWC2 of a Raspberry Pi of group B1, whose hub carries the USB
+    /// keyboard and tablet (raspi RC12).
+    pub(crate) dwc2: Mutex<Option<Arc<Mutex<vmlab_hv_devices::usb::dwc2::Dwc2>>>>,
     /// Whether the machine's description asked for the `usbx` passthrough
     /// controller (`usb = true`): only such machines accept hot-plug.
     pub(crate) usb_hotplug: std::sync::atomic::AtomicBool,
@@ -340,6 +343,7 @@ impl VmShared {
             window_display: Mutex::new(None),
             window_pump: Mutex::new(None),
             xhci: Mutex::new(None),
+            dwc2: Mutex::new(None),
             usb_hotplug: std::sync::atomic::AtomicBool::new(false),
             usb_attachments: Mutex::new(Vec::new()),
             optical: Mutex::new(Vec::new()),
