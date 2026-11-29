@@ -5,14 +5,20 @@
 //! The integration contract and black-box measurements are in
 //! `usb/README.md` beside this module.
 
+mod attached;
+pub mod dwc2;
 mod host;
+mod hub;
 mod keyboard;
+pub mod net;
 mod ring;
 mod state;
 mod tablet;
 mod uhci;
 mod xhci;
+pub use attached::Attached;
 pub use host::HostUsbDevice;
+pub use hub::{Hub, HubIdentity, LAN7515_HUB, LAN9514_HUB};
 pub use keyboard::{KEYBOARD_PORT, KEYBOARD_REPORT_DESCRIPTOR, Keyboard};
 
 pub use tablet::{PointerEvent, TABLET_REPORT_DESCRIPTOR, Tablet};
@@ -125,6 +131,12 @@ pub trait UsbDevice: Snapshot {
     /// refuse online snapshots (D9).
     fn is_host_backed(&self) -> bool {
         false
+    }
+    /// A hub's devices on its enabled downstream ports, through which a
+    /// controller that addresses devices itself (the DWC2) routes a
+    /// transaction by its address (raspi RG5). Other devices have none.
+    fn downstream(&mut self) -> Vec<&mut Attached> {
+        Vec::new()
     }
     /// A full built-in tablet returns Io(WouldBlock) without consuming the event.
     /// Retry that event after the guest has drained interrupt reports.

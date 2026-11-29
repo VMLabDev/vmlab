@@ -20,6 +20,7 @@ pub mod aux;
 pub mod dma;
 pub mod framebuffer;
 pub mod mailbox;
+pub mod mphi;
 pub mod pm;
 pub mod property;
 pub mod regfile;
