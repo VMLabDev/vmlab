@@ -77,7 +77,11 @@ pub fn cas(b: &mut Builder, record: Record, f: &BaseCAS) -> Lifted {
 /// (tables/constraints.toml), and register 31 as the second of a pair is
 /// the zero register.
 pub fn casp(b: &mut Builder, record: Record, f: &BaseCASP) -> Lifted {
-    let one: u8 = if record.info().value >> 30 & 1 == 1 { 8 } else { 4 };
+    let one: u8 = if record.info().value >> 30 & 1 == 1 {
+        8
+    } else {
+        4
+    };
     let width = u16::from(one) * 8;
     let address = b.x_or_sp(f.rn, 64);
     let pair = |b: &mut Builder, n: u32| {
@@ -173,7 +177,10 @@ mod tests {
         assert_eq!(rmw(1, 0).apply(0xff, 0x0f, 1), Some(0xf0));
         assert_eq!(rmw(5, 0).apply(0x80, 0x01, 1), Some(0x80));
         assert_eq!(rmw(7, 0).apply(0x80, 0x01, 1), Some(0x01));
-        assert_eq!(rmw(4, 0).apply(0x7fff_ffff, 0x8000_0000, 4), Some(0x7fff_ffff));
+        assert_eq!(
+            rmw(4, 0).apply(0x7fff_ffff, 0x8000_0000, 4),
+            Some(0x7fff_ffff)
+        );
         assert_eq!(rmw(0, 0).apply(0xffff, 1, 2), Some(0));
         assert_eq!(rmw(COMPARE, 3).apply(4, 9, 8), None);
         assert_eq!(rmw(COMPARE, 4).apply(4, 9, 8), Some(9));

@@ -581,7 +581,9 @@ fn an_atomic_of_the_bus_gives_the_old_value_and_leaves_the_new_one() {
         Rmw::UnsignedMax,
         Rmw::UnsignedMin,
         Rmw::Swap,
-        Rmw::Compare { expected: 0x8070_6050_4030_2010 },
+        Rmw::Compare {
+            expected: 0x8070_6050_4030_2010,
+        },
         Rmw::Compare { expected: 1 },
     ];
     let start: u128 = 0x00f0_e0d0_c0b0_a090_8070_6050_4030_2010;
@@ -591,13 +593,21 @@ fn an_atomic_of_the_bus_gives_the_old_value_and_leaves_the_new_one() {
                 memory
                     .write_slice(&start.to_le_bytes()[..len], GuestAddress(at))
                     .unwrap();
-                let mask = if len == 16 { u128::MAX } else { (1 << (len * 8)) - 1 };
+                let mask = if len == 16 {
+                    u128::MAX
+                } else {
+                    (1 << (len * 8)) - 1
+                };
                 let old = bus.atomic(at, len, op, operand & mask).unwrap();
                 assert_eq!(old, start & mask, "{len} {op:?}");
                 let mut now = [0u8; 16];
                 bus.read(at, &mut now[..len]).unwrap();
                 let expected = op.apply(start, operand & mask, len).unwrap_or(start & mask);
-                assert_eq!(u128::from_le_bytes(now), expected, "{len} {op:?} {operand:#x}");
+                assert_eq!(
+                    u128::from_le_bytes(now),
+                    expected,
+                    "{len} {op:?} {operand:#x}"
+                );
             }
         }
     }
@@ -1193,22 +1203,22 @@ fn lse_stress(threads: usize, jit: bool) {
     let memory = ram();
     let bus = GuestBus::new(memory.clone(), host_with_latch(), threads).unwrap();
     let program = [
-        asm::movz(1, 1, 0),               // 0
-        ldadd64(1, 2, 10),                // 1 the counter
-        asm::movz(4, 0, 0),               // 2 the lock: expect 0
-        casa32(4, 15, 11),                // 3 and put the token
-        asm::cbnz(4, -2),                 // 4 held: again
-        ldr64(5, 12),                     // 5 the guarded counter
-        asm::add(5, 5, 1),                // 6
-        str64(5, 12),                     // 7
-        swpl32(31, 6, 11),                // 8 give the lock back
-        cmp64(6, 15),                     // 9 with our token in it
-        b_cond(true, 5),                  // 10
-        0xf100_0400 | 14 << 5 | 14,       // 11 subs x14, x14, #1
-        b_cond(true, -12),                // 12
-        asm::hvc(0),                      // 13
-        asm::NOP,                         // 14
-        asm::hvc(1),                      // 15 another token
+        asm::movz(1, 1, 0),         // 0
+        ldadd64(1, 2, 10),          // 1 the counter
+        asm::movz(4, 0, 0),         // 2 the lock: expect 0
+        casa32(4, 15, 11),          // 3 and put the token
+        asm::cbnz(4, -2),           // 4 held: again
+        ldr64(5, 12),               // 5 the guarded counter
+        asm::add(5, 5, 1),          // 6
+        str64(5, 12),               // 7
+        swpl32(31, 6, 11),          // 8 give the lock back
+        cmp64(6, 15),               // 9 with our token in it
+        b_cond(true, 5),            // 10
+        0xf100_0400 | 14 << 5 | 14, // 11 subs x14, x14, #1
+        b_cond(true, -12),          // 12
+        asm::hvc(0),                // 13
+        asm::NOP,                   // 14
+        asm::hvc(1),                // 15 another token
     ];
     memory
         .write_slice(&asm::bytes(&program), GuestAddress(CODE))

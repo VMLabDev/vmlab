@@ -741,8 +741,18 @@ mod tests {
         let mut memory = FlatMemory::new(0, vec![0; 64]);
         memory.write(16, &7u64.to_le_bytes()).unwrap();
         assert_eq!(memory.atomic(16, 8, Rmw::Add, 3).unwrap(), 7);
-        assert_eq!(memory.atomic(16, 8, Rmw::Compare { expected: 9 }, 1).unwrap(), 10);
-        assert_eq!(memory.atomic(16, 8, Rmw::Compare { expected: 10 }, 1).unwrap(), 10);
+        assert_eq!(
+            memory
+                .atomic(16, 8, Rmw::Compare { expected: 9 }, 1)
+                .unwrap(),
+            10
+        );
+        assert_eq!(
+            memory
+                .atomic(16, 8, Rmw::Compare { expected: 10 }, 1)
+                .unwrap(),
+            10
+        );
         let mut now = [0u8; 8];
         memory.read(16, &mut now).unwrap();
         assert_eq!(u64::from_le_bytes(now), 1);

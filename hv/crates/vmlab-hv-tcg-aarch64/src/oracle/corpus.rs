@@ -40,8 +40,8 @@
 use super::follow::ROUND_COUNT;
 use super::{Compared, Core, Vectors, apply_system, compared, system_of};
 use crate::exec::Cpu;
-use crate::state::State;
 use crate::generated::decode::decode_for;
+use crate::state::State;
 use crate::sysreg::{CpuModel, QEMU_CORTEX_A53, QEMU_NEOVERSE_N1};
 use crate::timer::Clock;
 use std::collections::BTreeMap;

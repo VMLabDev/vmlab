@@ -218,7 +218,10 @@ impl Generator {
         if self.unconstrained_one_in != 0 && self.rng.chance(1, self.unconstrained_one_in) {
             for _ in 0..1000 {
                 let word = self.raw(record);
-                if !self.decode(word).is_some_and(|decoded| unpredictable(&decoded)) {
+                if !self
+                    .decode(word)
+                    .is_some_and(|decoded| unpredictable(&decoded))
+                {
                     return (word, Kind::Unconstrained);
                 }
             }

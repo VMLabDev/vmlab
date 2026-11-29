@@ -446,7 +446,12 @@ unsafe fn host_atomic(at: usize, len: usize, op: Rmw, operand: u128) -> Option<u
                 Rmw::UnsignedMin => cell.fetch_min(value, order),
                 Rmw::Swap => cell.swap(value, order),
                 Rmw::Compare { expected } => {
-                    match cell.compare_exchange((expected as $unsigned).to_le(), value, order, order) {
+                    match cell.compare_exchange(
+                        (expected as $unsigned).to_le(),
+                        value,
+                        order,
+                        order,
+                    ) {
                         Ok(old) | Err(old) => old,
                     }
                 }
