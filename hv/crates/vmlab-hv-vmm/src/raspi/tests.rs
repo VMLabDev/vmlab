@@ -600,3 +600,175 @@ fn the_vl805_answers_behind_the_pcie_host() {
     assert_eq!(log, "vl805\n");
     assert_eq!(reason, OFF);
 }
+
+// ---- The firmware stage (RF, card RC3) ---------------------------------
+
+use vm_memory::{Bytes, GuestAddress};
+use vmlab_hv_firmware::raspi::testing::{FatKind, Table, build, pi4_tree};
+
+/// Write an SD card image whose boot partition holds `kernel`, the tree of
+/// a Pi 4B and `cmdline`, and a description that boots it through the
+/// firmware stage.
+fn sd_card(dir: &Path, kernel: &[u32], cmdline: &str) -> std::path::PathBuf {
+    let path = dir.join("sd.img");
+    let kernel = asm::bytes(kernel);
+    let tree = pi4_tree();
+    let image = build(
+        &[
+            ("kernel8.img", &kernel),
+            ("bcm2711-rpi-4-b.dtb", &tree),
+            ("cmdline.txt", cmdline.as_bytes()),
+        ],
+        FatKind::Fat32,
+        Table::Mbr,
+    );
+    std::fs::write(&path, image).unwrap();
+    path
+}
+
+fn firmware_description(dir: &Path, vcpus: u32, image: &Path) -> MachineDescription {
+    serde_json::from_value(serde_json::json!({
+        "name": "pi", "arch": "aarch64", "accel": "tcg", "machine": {"raspi": "pi4b"},
+        "vcpus": vcpus, "memory_mib": 1024,
+        "boot": {"kind": "board_firmware"},
+        "disks": [{"bus": "sd", "id": "sd", "path": image, "format": "raw", "read_only": true}],
+        "nics": [], "ports": [],
+        "serial_log": dir.join("serial.log"),
+    }))
+    .unwrap()
+}
+
+#[test]
+fn the_firmware_stage_boots_the_kernel_of_the_sd_card_with_its_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::new();
+    // X0 is the address of the edited tree: its first word is the magic.
+    program.push([ldr32(5, 0)]).expect(5, 0xedfe_0dd0);
+    program.print("tree\n");
+    let image = sd_card(dir.path(), &program.finish(), "root=/dev/mmcblk0p2");
+    let (reason, log) = run(&firmware_description(dir.path(), 2, &image));
+    assert_eq!(log, "tree\n");
+    assert_eq!(reason, OFF);
+}
+
+#[test]
+fn a_reset_runs_the_firmware_stage_again_on_the_kernel_the_card_has_then() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = Program::new();
+    first.print("first\n");
+    let first = first.finish();
+    let image = sd_card(dir.path(), &first, "root=first");
+    let desc = firmware_description(dir.path(), 1, &image);
+    let assembled = super::assemble(&desc, super::Options::default()).unwrap();
+    let kernel_at = |assembled: &crate::virt::Assembled, len: usize| {
+        let mut bytes = vec![0u8; len];
+        assembled
+            .ram
+            .mem
+            .read_slice(
+                &mut bytes,
+                GuestAddress(vmlab_hv_firmware::raspi::KERNEL_BASE),
+            )
+            .unwrap();
+        bytes
+    };
+    let cmdline = |assembled: &crate::virt::Assembled| {
+        let virt = assembled.shared.virt.get().unwrap();
+        let raspi = virt.raspi.as_ref().unwrap();
+        raspi.mailbox.lock().property().board().cmdline.clone()
+    };
+    assert_eq!(kernel_at(&assembled, first.len() * 4), asm::bytes(&first));
+    assert!(
+        cmdline(&assembled).ends_with(" root=first"),
+        "{}",
+        cmdline(&assembled)
+    );
+
+    // A guest update writes a new kernel and a new command line.
+    let mut second = Program::new();
+    second.print("second, a longer kernel\n");
+    let second = second.finish();
+    sd_card(dir.path(), &second, "root=second");
+    assembled.reset().unwrap();
+    assert_eq!(kernel_at(&assembled, second.len() * 4), asm::bytes(&second));
+    assert!(
+        cmdline(&assembled).ends_with(" root=second"),
+        "{}",
+        cmdline(&assembled)
+    );
+
+    // A card that the stage cannot read fails the reset, by its reason.
+    std::fs::write(&image, vec![0u8; 1 << 20]).unwrap();
+    let error = assembled.reset().unwrap_err();
+    assert!(error.contains("no partition table"), "{error}");
+}
+
+#[test]
+fn a_reset_by_the_guest_boots_through_the_firmware_stage_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::new();
+    program.load(5, DATA);
+    let branch = program.words.len();
+    program.push([0]);
+    program.print("first\n");
+    program.store(DATA, 1);
+    program.power(false);
+    let second = program.words.len();
+    program.words[branch] = asm::cbnz(5, (second - branch) as i32);
+    program.print("second\n");
+    let image = sd_card(dir.path(), &program.finish(), "");
+    let (reason, log) = run(&firmware_description(dir.path(), 1, &image));
+    assert_eq!(log, "first\nsecond\n");
+    assert_eq!(reason, OFF);
+}
+
+#[test]
+fn a_firmware_boot_needs_its_one_sd_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = sd_card(dir.path(), &Program::new().finish(), "");
+    let refused = |desc: &MachineDescription| {
+        crate::build(desc, &NoDevices, true)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    };
+    let mut desc = firmware_description(dir.path(), 1, &image);
+    desc.disks.clear();
+    assert!(refused(&desc).contains("one disk"), "{}", refused(&desc));
+    let mut desc = firmware_description(dir.path(), 1, &image);
+    desc.disks.push(desc.disks[0].clone());
+    assert!(refused(&desc).contains("one disk"));
+    let mut desc = firmware_description(dir.path(), 1, &image);
+    desc.disks[0].path = Some(dir.path().join("gone.img"));
+    assert!(refused(&desc).contains("does not exist"));
+    // The firmware stage is a raspi machine's.
+    let mut desc = firmware_description(dir.path(), 1, &image);
+    desc.machine = vmlab_hv_proto::machine::Machine::Virt;
+    desc.memory_mib = 64;
+    // An SD card is no disk of `virt` (RC2): without it the boot is refused.
+    desc.disks.clear();
+    assert!(
+        refused(&desc).contains("board_firmware"),
+        "{}",
+        refused(&desc)
+    );
+    // A kernel the stage refuses fails the build, by its name.
+    std::fs::write(
+        &image,
+        build(
+            &[
+                ("kernel8.img", &[0u8; 256]),
+                ("bcm2711-rpi-4-b.dtb", &pi4_tree()),
+            ],
+            FatKind::Fat16,
+            Table::Gpt,
+        ),
+    )
+    .unwrap();
+    let desc = firmware_description(dir.path(), 1, &image);
+    assert!(
+        refused(&desc).contains("kernel8.img is no arm64 image"),
+        "{}",
+        refused(&desc)
+    );
+}

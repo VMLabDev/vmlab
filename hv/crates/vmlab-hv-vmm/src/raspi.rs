@@ -14,11 +14,15 @@
 //!
 //! The vCPUs run on the emulator, as on `virt`, and the machine is a
 //! `Virt` with a board of its own: no RTC, no GED, no fw_cfg, no PSCI, and
-//! its one PCI host is the BCM2711's (`pcie.rs`), not an ECAM. The firmware stage (RF, card RC3) does not exist
-//! yet, so the machine boots a kernel with the device tree that it is
-//! given, loaded as it is (RF8): the kernel at 0x20_0000 and the tree at
-//! 0x0800_0000, where QEMU's `raspi4b` puts them, so that the boot lockstep
-//! compares the same addresses. The first CPU enters the kernel at EL1
+//! its one PCI host is the BCM2711's (`pcie.rs`), not an ECAM. It boots in
+//! one of two ways. `Boot::BoardFirmware` runs the firmware stage of
+//! `vmlab_hv_firmware::raspi` (RF, card RC3) over the machine's one disk,
+//! the SD card, at power-on and again at each reset: the kernel, the initial
+//! RAM disk and the edited tree that the card's `config.txt` names.
+//! `Boot::Kernel` with a device tree loads the kernel and the tree as they
+//! are (RF8): the kernel at 0x20_0000 and the tree at 0x0800_0000, where
+//! QEMU's `raspi4b` puts them, so that the boot lockstep compares the same
+//! addresses. The first CPU enters the kernel at EL1
 //! (RK2). The others start in a stub of the machine's own at address 0,
 //! which reads the CPU's release address of the spin table of the tree
 //! (`0xd8 + 8 * n`) and jumps to what the kernel wrote there (RK6). The
@@ -55,6 +59,7 @@ use vmlab_hv_devices::sd::sdhci::{self, DmaWindow, Sdhci};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
 use vmlab_hv_devices::usb::{PciIdentity, XhciController};
 use vmlab_hv_devices::{BusDevice, IrqLine, Resettable};
+use vmlab_hv_firmware::raspi as stage;
 use vmlab_hv_proto::machine::{
     Accel, Arch, Boot, DiskBus, DisplayDevice, Machine, MachineDescription, NicAttachment,
     NicModel, PciAddress, RaspiBoard,
@@ -190,7 +195,8 @@ pub const COUNTER_FREQUENCY: u64 = 54_000_000;
 pub const PI4B_RAM_MIB: [u64; 4] = [1024, 2048, 4096, 8192];
 
 /// The memory that the VideoCore keeps at the top of the first gigabyte
-/// (`gpu_mem`), out of `/memory`.
+/// (`gpu_mem`), out of `/memory`, on a direct boot (RF8). The firmware
+/// stage takes it from `config.txt`.
 const GPU_MEM: u32 = 64 << 20;
 
 /// The secondary CPUs' loop: wait, read the release address in X1, go
@@ -205,8 +211,6 @@ const STUB_CODE: [u32; 6] = [
     0xd61f_0040, // br x2
 ];
 
-/// The largest kernel that is unpacked.
-const MAX_KERNEL: u64 = 128 << 20;
 const MAX_DTB: u64 = 2 << 20;
 
 /// The Cortex-A72 of the Pi 4B (RK1, RK2).
@@ -234,6 +238,83 @@ pub struct Peripherals {
     /// The pages of the peripheral range that are not modelled and were
     /// accessed: each is logged once.
     absent: Mutex<BTreeSet<u64>>,
+    /// The firmware stage that a reset runs again (RF9), on a machine that
+    /// boots through it.
+    stage: Option<Stage>,
+}
+
+/// The inputs of the firmware stage: the SD card and the board.
+#[derive(Clone)]
+struct Stage {
+    /// The image of the EMMC2's card: a reset reads what the guest wrote.
+    card: crate::factory::SharedImage,
+    board: stage::Board,
+    vcpus: u64,
+}
+
+impl Stage {
+    /// Run the stage: the RAM contents of the boot, and what the mailbox
+    /// reports of it. It reads the card through the image the EMMC2 has.
+    fn run(&self) -> Result<(Images, stage::Prepared), VmmError> {
+        let mut disk = crate::factory::SharedDisk(self.card.clone());
+        let mut board = self.board.clone();
+        board.seed = seed();
+        let prepared = stage::prepare(&mut disk, &board)
+            .map_err(|e| invalid(format!("the firmware stage: {e}")))?;
+        for line in &prepared.log.honoured {
+            log::info!("raspi firmware stage: {line}");
+        }
+        for line in &prepared.log.ignored {
+            log::info!("raspi firmware stage: ignored: {line}");
+        }
+        let mut loads = boot_loads();
+        loads.extend(prepared.loads.iter().cloned());
+        let images = Images {
+            loads,
+            entry: prepared.entry,
+            x0: prepared.dtb,
+            secondary: Some(secondaries(self.vcpus)),
+        };
+        Ok((images, prepared))
+    }
+}
+
+/// `kaslr-seed` and `rng-seed` from the host's entropy. Without
+/// `/dev/urandom` the seed comes from the clock: the guest boots, with a
+/// guessable layout.
+fn seed() -> [u8; 72] {
+    use std::io::Read;
+    let mut seed = [0u8; 72];
+    if std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut seed))
+        .is_err()
+    {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        for (i, b) in seed.iter_mut().enumerate() {
+            *b = (now >> (8 * (i % 16))) as u8 ^ i as u8;
+        }
+    }
+    seed
+}
+
+/// The stub of the secondary CPUs and their release addresses, which
+/// start at 0: the CPUs wait (RK6).
+fn boot_loads() -> Vec<(u64, Vec<u8>)> {
+    let stub: Vec<u8> = STUB_CODE
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    vec![(map::STUB, stub), (map::RELEASE, vec![0; 32])]
+}
+
+fn secondaries(vcpus: u64) -> Secondary {
+    Secondary {
+        entry: map::STUB,
+        release: (0..vcpus).map(|cpu| map::RELEASE + 8 * cpu).collect(),
+    }
 }
 
 impl Peripherals {
@@ -253,6 +334,21 @@ impl Peripherals {
             file.lock().reset().map_err(device)?;
         }
         Ok(())
+    }
+
+    /// Run the firmware stage again at a reset (RF9): `None` on a machine
+    /// that boots directly (RF8), whose images do not change.
+    pub(crate) fn restage(&self) -> Result<Option<Images>, String> {
+        let Some(stage) = &self.stage else {
+            return Ok(None);
+        };
+        let (images, prepared) = stage.run().map_err(|e| e.to_string())?;
+        self.mailbox.lock().property_mut().set_boot(
+            prepared.cmdline,
+            prepared.arm_memory,
+            prepared.vc_memory,
+        );
+        Ok(Some(images))
     }
 
     /// Fire the timers, feed the mini UART, and say what the power manager
@@ -462,21 +558,42 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             return Err(invalid("a raspi machine has one com1 and one com2"));
         }
     }
-    let Boot::Kernel {
-        kernel,
-        initrd,
-        cmdline,
-        dtb,
-    } = &desc.boot
-    else {
-        return Err(invalid(
-            "a raspi machine boots a kernel with its device tree (RF8): the firmware stage \
-             comes with RC3",
-        ));
+    let (kernel, initrd, cmdline, dtb) = match &desc.boot {
+        Boot::BoardFirmware {} => {
+            // The SD card image: one disk, which the firmware stage reads.
+            let [disk] = desc.disks.as_slice() else {
+                return Err(invalid(
+                    "a raspi machine that boots through its firmware stage has one disk, its SD \
+                     card image",
+                ));
+            };
+            // Its bus, its path and no CD-ROM are checked above.
+            let path = disk.path.as_ref().expect("checked above");
+            if !path.is_file() {
+                return Err(invalid(format!(
+                    "the SD card image {} does not exist",
+                    path.display()
+                )));
+            }
+            return Ok(());
+        }
+        Boot::Kernel {
+            kernel,
+            initrd,
+            cmdline,
+            dtb,
+        } => (kernel, initrd, cmdline, dtb),
+        Boot::Firmware { .. } => {
+            return Err(invalid(
+                "a raspi machine boots through its firmware stage (`board_firmware`) or a \
+                 kernel with its device tree (RF8)",
+            ));
+        }
     };
     let Some(dtb) = dtb else {
         return Err(invalid(
-            "a raspi kernel boot needs `dtb`: the firmware stage that makes a tree comes with RC3",
+            "a raspi kernel boot needs `dtb`: without one the machine boots through its \
+             firmware stage (`board_firmware`)",
         ));
     };
     if initrd.is_some() || !cmdline.is_empty() {
@@ -493,38 +610,6 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     Ok(())
 }
 
-/// The kernel image: a gzip file is unpacked (RF4), and it must be an arm64
-/// image, whose header gives its load offset.
-fn kernel_image(path: &std::path::Path) -> Result<(Vec<u8>, u64), VmmError> {
-    let raw =
-        std::fs::read(path).map_err(|e| invalid(format!("kernel {}: {e}", path.display())))?;
-    let image = if raw.starts_with(&[0x1f, 0x8b]) {
-        use std::io::Read;
-        let mut unpacked = Vec::new();
-        flate2::read::GzDecoder::new(&raw[..])
-            .take(MAX_KERNEL + 1)
-            .read_to_end(&mut unpacked)
-            .map_err(|e| invalid(format!("unpacking kernel {}: {e}", path.display())))?;
-        unpacked
-    } else {
-        raw
-    };
-    if image.len() as u64 > MAX_KERNEL {
-        return Err(invalid(format!(
-            "kernel {} is larger than {MAX_KERNEL} bytes",
-            path.display()
-        )));
-    }
-    if image.get(0x38..0x3c) != Some(b"ARM\x64") {
-        return Err(invalid(format!(
-            "kernel {} is no arm64 image: a 32-bit kernel does not run here",
-            path.display()
-        )));
-    }
-    let offset = u64::from_le_bytes(image[8..16].try_into().unwrap());
-    Ok((image, offset))
-}
-
 /// The RAM contents of a direct boot (RF8) and the entry of each CPU.
 fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
     let Boot::Kernel {
@@ -537,7 +622,11 @@ fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
             "a raspi machine boots a kernel with its device tree",
         ));
     };
-    let (kernel, offset) = kernel_image(kernel)?;
+    let raw =
+        std::fs::read(kernel).map_err(|e| invalid(format!("kernel {}: {e}", kernel.display())))?;
+    let name = kernel.display().to_string();
+    let (kernel, offset, _) =
+        stage::kernel_image(raw, &name).map_err(|e| invalid(e.to_string()))?;
     let dtb = std::fs::read(dtb).map_err(|e| invalid(format!("dtb {}: {e}", dtb.display())))?;
     if dtb.len() as u64 > MAX_DTB || dtb.get(..4) != Some(&[0xd0, 0x0d, 0xfe, 0xed]) {
         return Err(invalid(
@@ -548,26 +637,13 @@ fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
     if kernel_at + kernel.len() as u64 > map::DTB {
         return Err(invalid("the kernel reaches the device tree at 0x0800_0000"));
     }
-    let stub: Vec<u8> = STUB_CODE
-        .iter()
-        .flat_map(|word| word.to_le_bytes())
-        .collect();
+    let mut loads = boot_loads();
+    loads.extend([(kernel_at, kernel), (map::DTB, dtb)]);
     Ok(Images {
-        loads: vec![
-            (map::STUB, stub),
-            // The release addresses start at 0: the CPUs wait.
-            (map::RELEASE, vec![0; 32]),
-            (kernel_at, kernel),
-            (map::DTB, dtb),
-        ],
+        loads,
         entry: kernel_at,
         x0: map::DTB,
-        secondary: Some(Secondary {
-            entry: map::STUB,
-            release: (0..desc.vcpus as u64)
-                .map(|cpu| map::RELEASE + 8 * cpu)
-                .collect(),
-        }),
+        secondary: Some(secondaries(desc.vcpus as u64)),
     })
 }
 
@@ -616,6 +692,20 @@ fn board_info(desc: &MachineDescription) -> BoardInfo {
         // `brcm,dma-channel-mask` of the board's tree.
         dma_channels: 0x7f5,
         expander_outputs: property::PI4B_EXPANDER,
+    }
+}
+
+/// The board as the firmware stage knows it.
+fn stage_board(desc: &MachineDescription, info: &BoardInfo, ram: &[(u64, u64)]) -> stage::Board {
+    stage::Board {
+        model: stage::Model::Pi4b,
+        memory_mib: desc.memory_mib,
+        vcpus: desc.vcpus,
+        revision: info.revision,
+        serial: info.serial,
+        mac: info.mac,
+        ram: ram.to_vec(),
+        seed: [0; 72],
     }
 }
 
@@ -672,6 +762,7 @@ pub fn assemble(
     if ram_size > low {
         regions.push((map::HIGH_RAM_BASE, ram_size - low));
     }
+    let ram_regions = regions.clone();
     let layout = MemLayout {
         regions,
         ram: ram_size,
@@ -679,7 +770,35 @@ pub fn assemble(
         mmio64_size: 0,
     };
     let ram = GuestRam::anonymous(layout)?;
-    let images = images(desc)?;
+    // The SD card, which the firmware stage reads and the EMMC2 holds.
+    let card_image = match desc.disks.first() {
+        Some(disk) => {
+            Some(
+                crate::factory::open_image(disk).map_err(|e| VmmError::DeviceUnavailable {
+                    device: "sd",
+                    reason: e.reason,
+                })?,
+            )
+        }
+        None => None,
+    };
+    let mut info = board_info(desc);
+    let (images, stage) = match (&desc.boot, &card_image) {
+        (Boot::BoardFirmware {}, Some(card)) => {
+            let stage = Stage {
+                card: card.clone(),
+                board: stage_board(desc, &info, &ram_regions),
+                vcpus: desc.vcpus as u64,
+            };
+            let (images, prepared) = stage.run()?;
+            info.cmdline = prepared.cmdline;
+            info.arm_memory = prepared.arm_memory;
+            info.vc_memory = prepared.vc_memory;
+            (images, Some(stage))
+        }
+        (Boot::BoardFirmware {}, None) => unreachable!("validated: one disk"),
+        _ => (images(desc)?, None),
+    };
 
     let mut mmio_bus = MmioBus::new();
     let mut on_bus = |base: u64, len: u64, device: Arc<Mutex<dyn BusDevice>>| {
@@ -759,7 +878,7 @@ pub fn assemble(
 
     // The framebuffer, on a machine with a display: the scan-out of the
     // frame protocol reads it.
-    let board = board_info(desc);
+    let board = info;
     let framebuffer = desc.display.as_ref().map(|_| {
         Arc::new(Mutex::new(Framebuffer::new(
             ram.device_mem.clone(),
@@ -796,13 +915,8 @@ pub fn assemble(
 
     // The EMMC2, with the SD card when the machine has one.
     let mut disks = Vec::new();
-    let card = match desc.disks.first() {
-        Some(disk) => {
-            let image =
-                crate::factory::open_image(disk).map_err(|e| VmmError::DeviceUnavailable {
-                    device: "sd",
-                    reason: e.reason,
-                })?;
+    let card = match desc.disks.first().zip(card_image) {
+        Some((disk, image)) => {
             let card = SdCard::new(Box::new(crate::factory::SharedDisk(image.clone()))).map_err(
                 |reason| VmmError::DeviceUnavailable {
                     device: "sd",
@@ -966,7 +1080,7 @@ pub fn assemble(
         bridge: None,
         functions: vec![xhci],
         bars,
-        images,
+        images: Mutex::new(images),
         audio: None,
         audio_ns: Mutex::new(None),
         model: options.model.unwrap_or_else(cpu_model),
@@ -984,6 +1098,7 @@ pub fn assemble(
             files,
             agent,
             absent: Mutex::new(BTreeSet::new()),
+            stage,
         }),
     });
     virt.power_on(&ram)?;
