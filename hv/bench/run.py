@@ -87,7 +87,7 @@ def parse_args(argv):
                         "(default: by the vCPU count); v3-noits is the INTx shape")
     p.add_argument("--cpu-model", choices=("vmlab-v8.0", "vmlab-v8.5"), default=None,
                    help="aarch64 vmlab-hv: the CPU model of the machine description "
-                        "(default: the machine's, vmlab-v8.0); recorded in the row")
+                        "(default: none, which is vmlab-v8.0); rows record it")
     p.add_argument("--probe", default=None,
                    help="boot suite: a shell command run in the guest at agent ready, "
                         "timed, with its output in the result (no boot MIPS then)")
@@ -132,7 +132,7 @@ def make_backend(args, run_dir, arch, smp, pin, overlay, code_fd, vars_fd):
                            qemu_cpu(args, arch))
     return HvBackend(
         run_dir, arch, smp, pin, overlay, code_fd, vars_fd, log, args.hv_bin, gic=args.gic,
-        cpu_model=args.cpu_model if arch == "aarch64" else None,
+        cpu_model=getattr(args, "cpu_model", None) if arch == "aarch64" else None,
     )
 
 
@@ -362,7 +362,9 @@ def run_config(args, arch, smp, pin, version, commit, dirty, host, cores=None):
         # K3 (J2) checks every compiled block: a boot that measures no speed.
         env["jit_check"] = lib.jit_check_enabled()
         env["jit_reports"] = []
-        if args.cpu_model:
+        # The CPU model of the description (phase-aarch64-v8x Y4), when the
+        # run names one.
+        if getattr(args, "cpu_model", None):
             env["cpu_model"] = args.cpu_model
     if "boot_mips" in workloads:
         env["boot_instruction_counts"] = []

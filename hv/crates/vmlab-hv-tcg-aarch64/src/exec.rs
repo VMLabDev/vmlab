@@ -399,6 +399,8 @@ struct Side {
 pub struct MachineCounts {
     pub exclusive_loads: u64,
     pub exclusive_stores: u64,
+    /// The LSE atomics (phase-aarch64-v8x Y4).
+    pub atomics: u64,
     pub code_mails: u64,
     pub code_pages: u64,
     pub wait_ns: u64,
@@ -995,6 +997,61 @@ impl Side {
         Ok(())
     }
 
+    /// An LSE atomic of `bytes` bytes at `address`, which the guard of its
+    /// instruction found aligned: the value that the memory held. It is
+    /// one access that writes, also for a compare that fails and writes
+    /// nothing, so its permission and its faults are those of a store
+    /// (the leader agrees, phase-aarch64-v8x Y4). It is made by the memory
+    /// as one operation against every other CPU (`Memory::atomic`), and
+    /// keeps the exclusive mark of this CPU as a store of this CPU does.
+    /// The log gets the read and, when it wrote, the write.
+    #[allow(clippy::too_many_arguments)]
+    fn atomic<M: Memory>(
+        &mut self,
+        memory: &mut M,
+        address: u64,
+        bytes: u8,
+        op: vmlab_hv_tcg::Rmw,
+        operand: u128,
+        user: bool,
+        single: bool,
+    ) -> Result<u128, Unstored> {
+        self.machine.atomics += 1;
+        let spot = self.resolve(memory, address, bytes, Kind::Write, user)?;
+        let code = self.is_code(spot, bytes);
+        if code && !single {
+            return Err(Unstored::Retry);
+        }
+        let len = usize::from(bytes);
+        let intact = self.exclusive.map(|reservation| {
+            memory.reservation_generation(reservation.phys, usize::from(reservation.bytes))
+                == reservation.generation
+        });
+        let old = memory
+            .atomic(spot.first, len, op, operand)
+            .map_err(|error| Fault::memory(error, address))?;
+        if let Some(log) = &mut self.log {
+            log.push(Access {
+                address,
+                bytes,
+                value: old,
+                write: false,
+            });
+        }
+        if let Some(new) = op.apply(old, operand, len) {
+            if let (Some(true), Some(reservation)) = (intact, self.exclusive) {
+                self.exclusive = Some(Reservation {
+                    generation: memory
+                        .reservation_generation(reservation.phys, usize::from(reservation.bytes)),
+                    ..reservation
+                });
+            }
+            self.wrote(address, spot, bytes, new, code);
+        }
+        self.tell_code(memory);
+        Ok(old)
+    }
+
     /// `DC ZVA`: zeros in the block of `ZERO_BLOCK` bytes that holds
     /// `address`.
     fn zero<M: Memory>(&mut self, memory: &mut M, address: u64, user: bool) -> Result<(), Fault> {
@@ -1132,9 +1189,21 @@ impl Side {
 }
 
 /// A load or a store that has no code of its own in the block form: one of
-/// 16 bytes, or an exclusive one.
+/// 16 bytes, an exclusive one, or an atomic read-modify-write.
 #[derive(Clone, Copy, Debug)]
 enum Access16 {
+    /// An LSE atomic (`Event::AtomicMemory`): `result` gets the old value.
+    /// `op` is a code of `lift::atomic`. Its alignment is always asked by a
+    /// guard before it, so it asks nothing of Device memory.
+    Atomic {
+        address: Slot,
+        operands: [Place; 2],
+        result: Place,
+        bytes: u8,
+        op: u8,
+        unprivileged: bool,
+        exit: u32,
+    },
     Read {
         address: Slot,
         result: Place,
@@ -1718,6 +1787,12 @@ impl BlockCounts {
                     error,
                     ..
                 } => (Some(*error), vec![*address, *value]),
+                Event::AtomicMemory {
+                    address,
+                    operands,
+                    error,
+                    ..
+                } => (Some(*error), vec![*address, operands[0], operands[1]]),
                 Event::Call { args, .. } => (None, args.clone()),
                 Event::Exit(exit) => (None, exit_roots(&block.exits[*exit])),
                 Event::Checkpoint(_) => continue,
@@ -1833,6 +1908,15 @@ fn compile_with(
                 ..
             } => {
                 roots.extend([*address, *value]);
+                *error
+            }
+            Event::AtomicMemory {
+                address,
+                operands,
+                error,
+                ..
+            } => {
+                roots.extend([*address, operands[0], operands[1]]);
                 *error
             }
             // An ordered helper call, after what its arguments need. It
@@ -2100,6 +2184,26 @@ fn compile_with(
                     let value = lowering.word(*value);
                     lowering.effect(code, mode, 0, at, value, leave.into());
                 }
+            }
+            Event::AtomicMemory {
+                address,
+                operands,
+                bytes,
+                op,
+                result,
+                ..
+            } => {
+                let index = narrow(parts.accesses.len())?;
+                parts.accesses.push(Access16::Atomic {
+                    address: lowering.word(*address),
+                    operands: [lowering.place(operands[0]), lowering.place(operands[1])],
+                    result: lowering.place(*result),
+                    bytes: *bytes,
+                    op: *op,
+                    unprivileged,
+                    exit: leave,
+                });
+                lowering.effect(Code::Access, 0, 0, 0, 0, index.into());
             }
             Event::Call { .. } | Event::Exit(_) | Event::Checkpoint(_) => {}
         }
@@ -2659,6 +2763,25 @@ impl Compiled {
                         frame[usize::from(result)] = u64::from(!succeeded);
                     }
                 }
+            }
+            Access16::Atomic {
+                address,
+                operands,
+                result,
+                bytes,
+                op,
+                unprivileged,
+                exit,
+            } => {
+                let at = frame[usize::from(address)];
+                let mask = bits_mask(bytes);
+                let rmw = crate::lift::atomic::rmw(op, operands[1].read(frame) & mask);
+                let operand = operands[0].read(frame) & mask;
+                let user = side.user || unprivileged;
+                let old = side
+                    .atomic(memory, at, bytes, rmw, operand, user, single)
+                    .map_err(|refused| (exit, Failed::store(refused)))?;
+                result.write(frame, old);
             }
         }
         Ok(())
@@ -3762,6 +3885,30 @@ impl Replay {
                         },
                     }
                 }
+                // The read of the log gives the old value, and the write
+                // that the operation makes of it, if any, is compared with
+                // the next entry (`Side::atomic` logs both).
+                Access16::Atomic {
+                    address,
+                    operands,
+                    result,
+                    bytes,
+                    op,
+                    exit,
+                    ..
+                } => {
+                    let at = frame[usize::from(address)];
+                    let mask = bits_mask(bytes);
+                    let rmw = crate::lift::atomic::rmw(op, operands[1].read(frame) & mask);
+                    let operand = operands[0].read(frame) & mask;
+                    self.load(exit, at, bytes).and_then(|old| {
+                        if let Some(new) = rmw.apply(old, operand, usize::from(bytes)) {
+                            self.store(exit, at, bytes, new)?;
+                        }
+                        result.write(frame, old);
+                        Ok(())
+                    })
+                }
             },
             _ => return None,
         })
@@ -3894,6 +4041,19 @@ impl Compiled {
                     effect.reads.push(address);
                     effect.reads.extend(place_words(value));
                     effect.writes.extend(exclusive);
+                    effect.leave = Some(exit);
+                }
+                Access16::Atomic {
+                    address,
+                    operands,
+                    result,
+                    exit,
+                    ..
+                } => {
+                    effect.reads.push(address);
+                    effect.reads.extend(place_words(operands[0]));
+                    effect.reads.extend(place_words(operands[1]));
+                    effect.writes.extend(place_words(result));
                     effect.leave = Some(exit);
                 }
             }

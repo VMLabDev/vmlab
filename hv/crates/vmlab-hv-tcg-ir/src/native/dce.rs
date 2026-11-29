@@ -72,6 +72,12 @@ pub fn prune_scalars_with<X: ExitScalars>(block: &mut BlockOf<X>, buffers: &mut 
                 roots.extend([address, value]);
                 roots.extend(result);
             }
+            Event::AtomicMemory {
+                address,
+                operands,
+                result,
+                ..
+            } => roots.extend([address, operands[0], operands[1], result]),
             // An ordered call stays, with its arguments and its results.
             Event::Call {
                 ref args,
@@ -110,6 +116,18 @@ pub fn prune_scalars_with<X: ExitScalars>(block: &mut BlockOf<X>, buffers: &mut 
                     *result = map[*result];
                 }
             }
+            Event::AtomicMemory {
+                address,
+                operands,
+                result,
+                ..
+            } => {
+                *address = map[*address];
+                *result = map[*result];
+                for operand in operands {
+                    *operand = map[*operand];
+                }
+            }
             Event::Call { args, results, .. } => {
                 for scalar in args.iter_mut().chain(results.iter_mut()) {
                     *scalar = map[*scalar];
@@ -133,6 +151,9 @@ pub fn prune(block: &mut Block) -> Vec<usize> {
             Event::Guard { exit, .. } | Event::Exit(exit) => exits[exit] = true,
             Event::ReadMemory { error, .. } => exits[error] = true,
             Event::WriteMemory {
+                error, invalidated, ..
+            }
+            | Event::AtomicMemory {
                 error, invalidated, ..
             } => {
                 exits[error] = true;
@@ -183,6 +204,18 @@ pub fn prune(block: &mut Block) -> Vec<usize> {
             } => {
                 scalars.extend([*address, *value]);
                 scalars.extend(*result);
+                *error = exit_map[*error];
+                *invalidated = exit_map[*invalidated];
+            }
+            Event::AtomicMemory {
+                address,
+                operands,
+                result,
+                error,
+                invalidated,
+                ..
+            } => {
+                scalars.extend([*address, operands[0], operands[1], *result]);
                 *error = exit_map[*error];
                 *invalidated = exit_map[*invalidated];
             }
@@ -290,6 +323,18 @@ pub fn prune(block: &mut Block) -> Vec<usize> {
                 *value = scalar_map[*value];
                 if let Some(result) = result {
                     *result = scalar_map[*result];
+                }
+            }
+            Event::AtomicMemory {
+                address,
+                operands,
+                result,
+                ..
+            } => {
+                *address = scalar_map[*address];
+                *result = scalar_map[*result];
+                for operand in operands {
+                    *operand = scalar_map[*operand];
                 }
             }
             _ => {}

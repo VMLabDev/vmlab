@@ -719,8 +719,8 @@ pub const V8_5_EXTENSIONS: Extensions = Extensions(
 /// one. A card that adds a set adds its `Features` here and sets its ID
 /// field in `resets`, and no ID field is set before the lockstep of its set
 /// passes. Card Y3 adds LOR, LRCPC, LRCPC2, FlagM, FlagM2, SB, DIT and
-/// SSBS. Card Y6 put in the system features of section N
-/// (`V8_5_EXTENSIONS`) and their ID fields:
+/// SSBS. Card Y4 adds the LSE atomics. Card Y6 put in the system features
+/// of section N (`V8_5_EXTENSIONS`) and their ID fields:
 ///
 /// - ID_AA64PFR0_EL1: RAS 1 (the bits 31 to 28).
 /// - ID_AA64ISAR0_EL1: TLB 2, the outer-shareable and the range forms (63
@@ -739,8 +739,8 @@ pub static V8_5: CpuModel = CpuModel {
         // SSBS 2: PSTATE.SSBS with `MSR` and `MRS` of it.
         ("ID_AA64PFR1_EL1", 0x20),
         // `vmlab-v8.0`'s AES, PMULL, SHA1, SHA2 and CRC32, TS 2: FlagM
-        // and FlagM2, and TLB 2.
-        ("ID_AA64ISAR0_EL1", 0x0220_0000_0001_1120),
+        // and FlagM2, Atomic 2: the LSE atomics (card Y4), and TLB 2.
+        ("ID_AA64ISAR0_EL1", 0x0220_0000_0021_1120),
         // LRCPC 2 (`LDAPR`, `LDAPUR`, `STLUR`), SB 1, SPECRES 1 and DPB 2.
         ("ID_AA64ISAR1_EL1", 0x0110_0020_0002),
         // LO 1: the LORegions registers and `LDLAR`, `STLLR`; HPDS 1, PAN 2.
@@ -755,7 +755,8 @@ pub static V8_5: CpuModel = CpuModel {
             | Features::SET_RCPC2.0
             | Features::SET_FLAGM.0
             | Features::SET_FLAGM2.0
-            | Features::SET_SB.0,
+            | Features::SET_SB.0
+            | Features::SET_LSE.0,
     ),
     extensions: V8_5_EXTENSIONS,
 };
@@ -1492,9 +1493,9 @@ const CCSIDR_NEOVERSE_N1: [u64; 16] = {
 /// is compared under the mask of the model (T4) and keeps our reset. The
 /// lockstep against that leader runs our core as this CPU, so that an
 /// `MRS` of an ID register agrees. Its `features` grow with the sets of `V8_5` that this leader
-/// has (M2d): LOR and LRCPC since card Y3. Its ID values name SSBS 2 too,
-/// which our core has since that card. Its `extensions` are those of
-/// section N that QEMU's CPU names and `V8_5` has (T1): PAN with
+/// has (M2d): LOR and LRCPC since card Y3, LSE since card Y4. Its ID values
+/// name SSBS 2 too, which our core has since card Y3. Its `extensions` are
+/// those of section N that QEMU's CPU names and `V8_5` has (T1): PAN with
 /// `AT S1E1RP`, HPDS, UAO, DPB and RAS, an Armv8.2 CPU.
 pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
     name: "qemu-neoverse-n1",
@@ -1531,7 +1532,9 @@ pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
         ("CTR_EL0", 0x8444_c004),
     ],
     ccsidr: CCSIDR_NEOVERSE_N1,
-    features: Features(Features::SET_3D.0 | Features::SET_LOR.0 | Features::SET_RCPC.0),
+    features: Features(
+        Features::SET_3D.0 | Features::SET_LOR.0 | Features::SET_RCPC.0 | Features::SET_LSE.0,
+    ),
     extensions: NEOVERSE_N1_EXTENSIONS,
 };
 

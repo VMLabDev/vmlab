@@ -2,6 +2,7 @@
 //! (DESIGN.md G3a). A lifter takes the raw fields of a decoded instruction
 //! and appends its semantics to the block of a `Builder`.
 
+pub mod atomic;
 pub mod branch;
 pub mod builder;
 pub mod crypto;
@@ -146,6 +147,10 @@ pub fn lift(builder: &mut Builder, decoded: &Decoded) -> Lifted {
         Fields::StoreExclusivePair(f) => {
             loadstore::store_exclusive_pair(builder, record, f.rn, f.rt, f.rt2, f.ws)
         }
+        Fields::BaseCAS(f) => atomic::cas(builder, record, f),
+        Fields::BaseCASP(f) => atomic::casp(builder, record, f),
+        Fields::BaseLDOPregister(f) => atomic::ldop(builder, record, f),
+        Fields::BaseSWP(f) => atomic::swp(builder, record, f),
         Fields::LoadAcquire(f) => loadstore::ordered(builder, record, f.rn, f.rt),
         Fields::StoreRelease(f) => loadstore::ordered(builder, record, f.rn, f.rt),
         Fields::RCPCLoad(f) => loadstore::load_acquire_pc(builder, record, f.rn, f.rt),
@@ -397,9 +402,16 @@ pub fn lift(builder: &mut Builder, decoded: &Decoded) -> Lifted {
     }
 }
 
+/// The format classes of the LSE atomics (phase-aarch64-v8x Y4), for the
+/// tests and the lockstep group `atomic`.
+pub const ATOMIC_FORMATS: [crate::FormatClass; 4] = {
+    use crate::FormatClass::*;
+    [BaseCAS, BaseCASP, BaseLDOPregister, BaseSWP]
+};
+
 /// The instruction sets that have lifters: the base of phase 3d, and the
 /// sets of phase-aarch64-v8x whose card has landed (Y3: LOR, LRCPC,
-/// LRCPC2, FlagM, FlagM2 and SB). A record of another set takes the
+/// LRCPC2, FlagM, FlagM2 and SB; Y4: LSE). A record of another set takes the
 /// Undefined Instruction exception, whatever the model decodes.
 pub const LIFTED_SETS: Features = Features(
     Features::SET_3D.0
@@ -408,7 +420,8 @@ pub const LIFTED_SETS: Features = Features(
         | Features::SET_RCPC2.0
         | Features::SET_FLAGM.0
         | Features::SET_FLAGM2.0
-        | Features::SET_SB.0,
+        | Features::SET_SB.0
+        | Features::SET_LSE.0,
 );
 
 /// The format classes of the sets of card Y3 that no set of phase 3d has
