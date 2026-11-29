@@ -130,6 +130,11 @@ const SYSTEM_BUDGET: u64 = 3000;
 const TRANSLATED_ITEMS: usize = 260;
 const TRANSLATED_BUDGET: u64 = 6000;
 
+/// Records of a group's classes that no model has and that both sides take
+/// as Undefined, so that no round verifies them: `MSR SVCR*` of SME, in the
+/// class of AXFLAG and XAFLAG (group flags, card Y3).
+const UNDEFINED_BY_DECISION: [&str; 1] = ["MSRpstatesvcrImm1"];
+
 fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
     Ok(match name {
         "dp-immediate" => IMMEDIATE_FORMATS.to_vec(),
@@ -1150,6 +1155,7 @@ fn finish(
         .iter()
         .flat_map(|format| records_for(*format, counts.features.unwrap_or(Features::SET_3D)))
         .filter(|record| !counts.verified.contains_key(record))
+        .filter(|record| !UNDEFINED_BY_DECISION.contains(&record.name()))
         .map(Record::name)
         .collect();
     if !missing.is_empty() {

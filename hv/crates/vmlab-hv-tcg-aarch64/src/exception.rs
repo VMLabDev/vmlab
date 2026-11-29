@@ -184,7 +184,10 @@ pub fn enter(state: &mut State, cause: Cause, pc: u64) {
     state.daif = 0xf;
     state.il = false;
     state.pstate13 = false;
-    // DIT stays. SSBS takes SCTLR_EL1.DSSBS (phase-aarch64-v8x N13).
+    // DIT clears, as the leader `max` clears it (the lockstep of card Y3
+    // of phase-aarch64-v8x, group system). SSBS takes SCTLR_EL1.DSSBS
+    // (N13).
+    state.dit = false;
     if sysreg::SSBS.holds(&state.system) {
         state.ssbs = state.system.regs[reg::SCTLR_EL1] & sctlr::DSSBS != 0;
     }
@@ -213,8 +216,10 @@ pub fn exception_return(state: &mut State) {
     let target = state.system.regs[reg::ELR_EL1];
     state.set_nzcv((spsr >> 28) as u8 & 15);
     state.daif = (spsr >> 6) as u8 & 15;
-    state.take_dit_ssbs(spsr);
     if return_is_legal(spsr, from) {
+        // A return to an illegal state leaves DIT and SSBS as they are, as
+        // the leaders do (the lockstep of card Y3, group system).
+        state.take_dit_ssbs(spsr);
         state.context.el = (spsr >> 2) as u8 & 3;
         state.context.sp_sel = spsr & 1 != 0;
         state.il = spsr & (1 << 20) != 0;

@@ -326,7 +326,7 @@ fn dit_and_ssbs_are_bits_of_pstate_that_both_msr_forms_write() {
             assert_eq!(run(&mut cpu), end, "{runner:?} {el0} {:x?}", cpu.taken);
             if el0 {
                 assert_eq!(cpu.taken.unwrap().from, BASE + 4 * 6);
-                // The exception saved both bits and kept DIT, as it was.
+                // The exception saved both bits, which were SSBS alone.
                 let spsr = cpu.state.system.regs[reg::SPSR_EL1];
                 assert_eq!(spsr & (1 << 24 | 1 << 12), 1 << 12);
             }
@@ -351,7 +351,7 @@ fn dit_and_ssbs_are_bits_of_pstate_that_both_msr_forms_write() {
 }
 
 #[test]
-fn an_exception_saves_dit_and_ssbs_keeps_dit_and_takes_ssbs_from_dssbs() {
+fn an_exception_saves_dit_and_ssbs_clears_dit_and_takes_ssbs_from_dssbs() {
     for dssbs in [false, true] {
         let mut state = State::reset_as(BASE, &V8_5);
         state.dit = true;
@@ -363,12 +363,17 @@ fn an_exception_saves_dit_and_ssbs_keeps_dit_and_takes_ssbs_from_dssbs() {
         exception::enter(&mut state, cause, BASE);
         let spsr = state.system.regs[reg::SPSR_EL1];
         assert_eq!(spsr & (1 << 24 | 1 << 12), 1 << 24 | 1 << 12);
-        assert!(state.dit);
+        assert!(!state.dit);
         assert_eq!(state.ssbs, dssbs);
         // A return takes both from SPSR_EL1.
-        state.system.regs[reg::SPSR_EL1] = 0x3c5 | 1 << 12;
+        state.system.regs[reg::SPSR_EL1] = 0x3c5 | 1 << 24;
         exception::exception_return(&mut state);
-        assert!(!state.dit && state.ssbs);
+        assert!(state.dit && !state.ssbs);
+        // A return to an illegal state, here AArch32, leaves both as they
+        // are.
+        state.system.regs[reg::SPSR_EL1] = 0x3d0 | 1 << 12;
+        exception::exception_return(&mut state);
+        assert!(state.il && state.dit && !state.ssbs);
     }
     // `vmlab-v8.0` has neither: a saved state with the bits sets nothing.
     let mut state = State::reset_as(BASE, &V8_0);
