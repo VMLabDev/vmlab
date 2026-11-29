@@ -21,9 +21,12 @@ profile "windows-11" {
   firmware    = "ovmf"
   // Off in every shipped profile: the apps console's IVSHMEM window driver
   // and the test-signed win3d driver load only with it off. Windows 11 setup
-  // needs firmware that can do secure boot (OVMF) and a TPM, not secure boot
-  // switched on. `secure_boot = true` on a VM or template turns it on.
+  // needs firmware that can do secure boot and a TPM, not secure boot
+  // switched on: `secure_boot_capable` boots OVMF's secure-boot build on a
+  // blank store (setup mode, enforcing nothing). `secure_boot = true` on a VM
+  // or template turns enforcement on.
   secure_boot = false
+  secure_boot_capable = true
   tpm         = true
   disk_bus    = "virtio"
   nic_model   = "virtio-net-pci"

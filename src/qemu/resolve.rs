@@ -33,6 +33,11 @@ pub struct ResolvedVm {
     pub machine: String,
     pub firmware: Option<FirmwareKind>,
     pub secure_boot: bool,
+    /// The VM boots the UEFI build that can do secure boot: under
+    /// `secure_boot`, or under OVMF with it off where the profile asks for
+    /// `secure_boot_capable` (setup mode on a blank store, enforcing
+    /// nothing). Off for SeaBIOS.
+    pub secure_boot_firmware: bool,
     /// What the VM's UEFI variable store starts from under secure boot
     /// (§5.2). Read only when `secure_boot` is on.
     pub key_store: KeyStore,
@@ -686,6 +691,9 @@ pub fn resolve_vm(
         machine,
         firmware: firmware_choice.firmware,
         secure_boot: firmware_choice.secure_boot,
+        secure_boot_firmware: firmware_choice.secure_boot
+            || (firmware_choice.firmware == Some(FirmwareKind::Ovmf)
+                && profile.secure_boot_capable == Some(true)),
         key_store,
         tpm: lab_vm
             .tpm

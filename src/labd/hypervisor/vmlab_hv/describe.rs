@@ -817,7 +817,9 @@ pub(crate) fn vm(
             firmware: firmware.0,
             code: firmware.1,
             vars: firmware.2,
-            secure_boot: ovmf && resolved.secure_boot,
+            // The secure-boot build needs SMM and an SMM-only store, also
+            // when it boots in setup mode (`secure_boot_capable`).
+            secure_boot: ovmf && resolved.secure_boot_firmware,
             // OVMF uses host paths for selective connection. Its bundled
             // build retains the guest's persistent BootOrder.
             bootorder: if !ovmf || paths.firmware_boot_hints {
@@ -1068,7 +1070,7 @@ fn virt(
             firmware: FirmwareKind::Aavmf,
             code: code.clone(),
             vars: Some(vars.clone()),
-            secure_boot: resolved.secure_boot,
+            secure_boot: resolved.secure_boot_firmware,
             // Under UEFI the guest's own boot order decides, as under QEMU.
             bootorder: Vec::new(),
         },
@@ -1907,10 +1909,13 @@ mod tests {
 
     /// The shipped windows-11 profile keeps UEFI and the TPM but leaves
     /// secure boot off: Windows 11 setup needs firmware that can do it, not
-    /// firmware that enforces it.
+    /// firmware that enforces it. So it boots the secure-boot build, which
+    /// needs SMM and the SMM-only store, on a blank store (setup mode);
+    /// the plain profile `linux-modern` boots neither.
     #[test]
-    fn windows_11_profile_boots_uefi_with_a_tpm_and_secure_boot_off() {
+    fn windows_11_profile_boots_the_secure_boot_build_with_secure_boot_off() {
         let r = declared(r#"profile = "windows-11""#, None);
+        assert!(!r.secure_boot && r.secure_boot_firmware);
         let d = vm("l", &r, &ovmf_paths(true), QemuAccel::Kvm, &roms()).unwrap();
         let Boot::Firmware {
             firmware,
@@ -1921,8 +1926,11 @@ mod tests {
             panic!("windows-11 boots firmware")
         };
         assert_eq!(firmware, FirmwareKind::Ovmf);
-        assert!(!secure_boot);
+        assert!(secure_boot, "the secure-boot build runs under SMM");
         assert!(d.tpm.is_some());
+
+        let r = declared(r#"profile = "linux-modern""#, None);
+        assert!(!r.secure_boot && !r.secure_boot_firmware);
     }
 
     /// The macos profile is described as vmlab-hv's macOS P1 acceptance test

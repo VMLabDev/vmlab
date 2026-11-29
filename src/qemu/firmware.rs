@@ -154,13 +154,15 @@ pub enum Pairing {
 }
 
 impl Pairing {
-    /// The pairing a resolved VM boots: plain without secure boot, else by
-    /// the key store it starts from.
-    pub fn of(secure_boot: bool, store: &crate::qemu::resolve::KeyStore) -> Self {
-        match (secure_boot, store) {
-            (false, _) => Pairing::Plain,
-            (true, crate::qemu::resolve::KeyStore::Microsoft) => Pairing::Enrolled,
-            (true, _) => Pairing::Setup,
+    /// The pairing a resolved VM boots: plain without the secure-boot
+    /// build, setup mode where it boots that build with secure boot off
+    /// (`secure_boot_capable`), else by the key store it starts from.
+    pub fn of(vm: &crate::qemu::resolve::ResolvedVm) -> Self {
+        match (vm.secure_boot_firmware, vm.secure_boot, &vm.key_store) {
+            (false, _, _) => Pairing::Plain,
+            (true, false, _) => Pairing::Setup,
+            (true, true, crate::qemu::resolve::KeyStore::Microsoft) => Pairing::Enrolled,
+            (true, true, _) => Pairing::Setup,
         }
     }
 
@@ -1106,19 +1108,56 @@ mod tests {
         assert_eq!(fw.vars_template, f.path("override/x86_64/OVMF_VARS_4M.fd"));
     }
 
-    /// The pairing a resolved VM boots: plain without secure boot, enrolled
-    /// for Microsoft's keys, setup for every other store.
+    /// The pairing a resolved VM boots, from a real declaration: plain
+    /// without the secure-boot build, enrolled for Microsoft's keys, setup
+    /// for every other store, and setup mode where a profile asks for
+    /// `secure_boot_capable` with secure boot off — the shipped windows-11,
+    /// which must boot firmware that can do secure boot (Windows 11 setup
+    /// checks for it) without enforcing it.
     #[test]
     fn pairing_follows_secure_boot_and_the_key_store() {
-        use crate::qemu::resolve::KeyStore;
-        assert_eq!(Pairing::of(false, &KeyStore::Setup), Pairing::Plain);
-        assert_eq!(Pairing::of(true, &KeyStore::Microsoft), Pairing::Enrolled);
-        assert_eq!(Pairing::of(true, &KeyStore::Setup), Pairing::Setup);
-        assert_eq!(Pairing::of(true, &KeyStore::Template), Pairing::Setup);
+        use crate::qemu::resolve::{resolve_vm, testing::vm};
+        let profiles = crate::profiles::ProfileSet::shipped().unwrap();
+        let pairing = |profile: &str, extra: &str| {
+            let v = vm(&format!(
+                "vm \"t\" {{ template = \"scratch\" arch = \"x86_64\" profile = \"{profile}\" \
+                 disk = 10GiB {extra} }}"
+            ));
+            Pairing::of(&resolve_vm(&v, None, &profiles).unwrap())
+        };
+        let names = |p| bundled_names("x86_64", p).unwrap();
+
+        assert_eq!(pairing("linux-modern", ""), Pairing::Plain);
+        assert_eq!(names(Pairing::Plain), ("OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd"));
+        assert_eq!(pairing("linux-modern", "secure_boot = true"), Pairing::Enrolled);
+        for store in [
+            r#"secure_boot_keys = "setup""#,
+            r#"secure_boot_vars = "k.fd""#,
+        ] {
+            assert_eq!(
+                pairing("linux-modern", &format!("secure_boot = true {store}")),
+                Pairing::Setup,
+                "{store}"
+            );
+        }
+
+        // windows-11: the secure-boot CODE on the blank store, enforcing
+        // nothing; `secure_boot = true` enrolls Microsoft's keys.
+        assert_eq!(pairing("windows-11", ""), Pairing::Setup);
         assert_eq!(
-            Pairing::of(true, &KeyStore::File("k.fd".into())),
-            Pairing::Setup
+            names(pairing("windows-11", "")),
+            ("OVMF_CODE_4M.secboot.fd", "OVMF_VARS_4M.fd")
         );
+        assert_eq!(
+            names(pairing("windows-11", "secure_boot = true")),
+            ("OVMF_CODE_4M.secboot.fd", "OVMF_VARS_4M.ms.fd")
+        );
+        // SeaBIOS has no UEFI build to pick, whatever the profile asks.
+        let v = vm(
+            "vm \"t\" { template = \"scratch\" arch = \"x86_64\" profile = \"windows-11\" \
+             disk = 10GiB firmware = \"seabios\" }",
+        );
+        assert!(!resolve_vm(&v, None, &profiles).unwrap().secure_boot_firmware);
     }
 
     /// A user VARS file replaces the template under the same CODE, when it
