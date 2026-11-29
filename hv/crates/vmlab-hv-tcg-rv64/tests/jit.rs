@@ -105,6 +105,30 @@ fn a_fence_of_stores_before_loads_is_a_step_of_the_loop_and_the_others_are_not()
     assert_eq!(interpreted.state.x[10], 3);
     assert_eq!(interpreted.state.instret, 7);
     assert_eq!(compiled.state, interpreted.state);
+    assert_eq!((interpreted.executed, compiled.executed), (7, 7));
+}
+
+#[test]
+fn the_steps_of_the_hart_count_on_while_minstret_is_inhibited() {
+    // Linux's SBI PMU driver inhibits `minstret` early in a boot; the
+    // windows of a boot count `Cpu::executed`, which goes on (C10).
+    for jit in [false, true] {
+        let mut cpu = hart(
+            &[
+                insn(Addi, 10, 0, 0, 1),
+                insn(Addi, 10, 10, 0, 1),
+                insn(Addi, 10, 10, 0, 1),
+                ECALL,
+            ],
+            jit,
+        );
+        cpu.state.csr.mcountinhibit = 4;
+        assert_eq!(
+            cpu.run(1000),
+            Exit::Trap(Trap::new(Exception::MachineCall, 0))
+        );
+        assert_eq!((cpu.state.instret, cpu.executed), (0, 3), "jit {jit}");
+    }
 }
 
 #[test]

@@ -248,6 +248,11 @@ pub struct Cpu<M> {
     frame: Vec<u64>,
     /// Blocks translated since the CPU was made.
     pub translations: u64,
+    /// Steps made since the CPU was made (`run` and `step`), whatever
+    /// `mcountinhibit` says: the count of the windows of a boot and of the
+    /// log of a pause. `minstret` stops when Linux's SBI PMU driver
+    /// inhibits it, early in a boot (C10).
+    pub executed: u64,
     /// The exception of the access that the last block exit refused.
     pending: Option<Trap>,
     /// The bits of the first instruction of the last block run, or `None`
@@ -283,6 +288,7 @@ impl<M: Memory> Cpu<M> {
             blocks: HashMap::default(),
             frame: Vec::new(),
             translations: 0,
+            executed: 0,
             pending: None,
             fetched: None,
             unknown: std::collections::BTreeSet::new(),
@@ -375,7 +381,11 @@ impl<M: Memory> Cpu<M> {
                 1
             };
             match self.advance(limit, false, left) {
-                Outcome::Steps(steps) => left = left.saturating_sub(u64::from(steps.max(1))),
+                Outcome::Steps(steps) => {
+                    let steps = u64::from(steps.max(1));
+                    self.executed = self.executed.wrapping_add(steps);
+                    left = left.saturating_sub(steps);
+                }
                 Outcome::Wait => return Exit::Wait,
                 Outcome::Trap(trap) => return Exit::Trap(trap),
             }
@@ -390,7 +400,10 @@ impl<M: Memory> Cpu<M> {
         self.check_clock();
         match self.advance(1, true, 1) {
             Outcome::Trap(trap) => Some(trap),
-            _ => None,
+            _ => {
+                self.executed = self.executed.wrapping_add(1);
+                None
+            }
         }
     }
 

@@ -179,9 +179,11 @@ impl Rv64Vcpu {
         &mut self.cpu
     }
 
-    /// The instructions that the hart has retired.
+    /// The steps that the hart has made: its instructions, and the traps
+    /// and the interrupts that it took. Not `minstret`, which the guest
+    /// inhibits (C10).
     pub fn instructions(&self) -> u64 {
-        self.cpu.state.instret
+        self.cpu.executed
     }
 
     fn tick(&self) {
@@ -226,7 +228,7 @@ impl Rv64Vcpu {
         let Some(windows) = &mut self.windows else {
             return;
         };
-        let instructions = self.cpu.state.instret;
+        let instructions = self.cpu.executed;
         if !windows.due(instructions) {
             return;
         }
@@ -354,7 +356,7 @@ impl VcpuBackend for Rv64Vcpu {
         let slice = self
             .windows
             .as_ref()
-            .and_then(|windows| windows.left(self.cpu.state.instret))
+            .and_then(|windows| windows.left(self.cpu.executed))
             .map_or(SLICE, |left| left.clamp(1, SLICE));
         let exit = if self.trace {
             self.run_traced(slice)
