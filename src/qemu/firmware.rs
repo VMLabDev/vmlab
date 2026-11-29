@@ -1128,8 +1128,14 @@ mod tests {
         let names = |p| bundled_names("x86_64", p).unwrap();
 
         assert_eq!(pairing("linux-modern", ""), Pairing::Plain);
-        assert_eq!(names(Pairing::Plain), ("OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd"));
-        assert_eq!(pairing("linux-modern", "secure_boot = true"), Pairing::Enrolled);
+        assert_eq!(
+            names(Pairing::Plain),
+            ("OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd")
+        );
+        assert_eq!(
+            pairing("linux-modern", "secure_boot = true"),
+            Pairing::Enrolled
+        );
         for store in [
             r#"secure_boot_keys = "setup""#,
             r#"secure_boot_vars = "k.fd""#,
@@ -1157,7 +1163,11 @@ mod tests {
             "vm \"t\" { template = \"scratch\" arch = \"x86_64\" profile = \"windows-11\" \
              disk = 10GiB firmware = \"seabios\" }",
         );
-        assert!(!resolve_vm(&v, None, &profiles).unwrap().secure_boot_firmware);
+        assert!(
+            !resolve_vm(&v, None, &profiles)
+                .unwrap()
+                .secure_boot_firmware
+        );
     }
 
     /// A user VARS file replaces the template under the same CODE, when it
