@@ -13,3 +13,5 @@ mod oracle;
 mod tests;
 #[cfg(test)]
 mod sdhost_tests;
+#[cfg(test)]
+mod sdhost_oracle;

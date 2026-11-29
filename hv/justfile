@@ -394,6 +394,11 @@ raspi3b-lockstep dir='target/raspi-s1' resync='0' counter='62500000': tcg-a64-pl
 raspi3b-oracle:
 	python3 scripts/raspi3b-intc-oracle.py --output docs/hwref/raspi3b-intc-oracle.json
 
+# Record SDHOST, its SD card and the DMA engine of QEMU's raspi3b through qtest (raspi RO1, card RC11) into docs/hwref/raspi3b-sdhost-oracle.json, which the sdhost replay test reads
+[group('test')]
+raspi3b-sdhost-oracle:
+	python3 scripts/raspi3b-sdhost-oracle.py --output docs/hwref/raspi3b-sdhost-oracle.json
+
 # Record the devices of QEMU's raspi4b through qtest (raspi RO1) into docs/hwref/raspi4b-devices-oracle.json and its SDHCI and SD card into docs/hwref/raspi4b-sd-oracle.json, which the bcm2835 and sd replay tests read
 [group('test')]
 raspi-oracle:
