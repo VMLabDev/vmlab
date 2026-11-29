@@ -378,7 +378,10 @@ fn the_replay_check_holds_on_a_clock_that_runs() {
     let mut cpu = hart(&words, true);
     let clock = std::sync::Arc::new(AtomicU64::new(1000));
     let source = clock.clone();
-    assert!(cpu.lines.set_clock(move || source.fetch_add(1, Ordering::SeqCst)));
+    assert!(
+        cpu.lines
+            .set_clock(move || source.fetch_add(1, Ordering::SeqCst))
+    );
     cpu.set_jit_check(true);
     cpu.state.x[11] = 100;
     assert_eq!(
