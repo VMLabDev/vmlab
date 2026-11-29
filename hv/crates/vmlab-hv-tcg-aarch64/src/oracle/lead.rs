@@ -337,8 +337,20 @@ mod tests {
         for lead in Lead::ALL {
             assert_eq!(Lead::named(lead.name()), Some(lead));
             assert!(lead.probe().len() > 150, "{}", lead.name());
-            assert_eq!(lead.model().features, Features::SET_3D);
+            assert!(lead.model().features.contains(Features::SET_3D));
         }
+        // The sets that each leader leads (T1, T2): card Y8 gave
+        // `neoverse-n1` half precision, RDM and DotProd, and `max` all of
+        // its sets.
+        assert_eq!(Lead::CortexA53.model().features, Features::SET_3D);
+        assert_eq!(
+            Lead::NeoverseN1.model().features,
+            Features::SET_3D.union(sysreg::Y8_SETS_NEOVERSE_N1)
+        );
+        assert_eq!(
+            Lead::Max.model().features,
+            Features::SET_3D.union(sysreg::Y8_SETS)
+        );
         assert_eq!(Lead::named("cortex-a72"), None);
         assert_eq!(Lead::Max.model().name, "vmlab-v8.5");
     }

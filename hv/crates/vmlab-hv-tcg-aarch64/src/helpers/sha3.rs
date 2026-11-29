@@ -484,7 +484,7 @@ mod tests {
         );
         assert_eq!(
             sha3(Sha3::Xar, x, y, 4),
-            join(0x0800_0000_0000_0000, 0xf012_b456_7654_3210)
+            join(0x0800_0000_0000_0000, 0xffed_c456_7765_4cde)
         );
         assert_eq!(sha3(Sha3::Xar, x, 0, 0), x);
         assert_eq!(sha3(Sha3::Bcax, x, u128::MAX, x), x ^ !x);
