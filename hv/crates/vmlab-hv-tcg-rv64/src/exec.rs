@@ -839,9 +839,6 @@ impl<M: Memory> Cpu<M> {
         if jit::context_reads_time(context) {
             builder.time = Some(self.lines.clock_address());
         }
-        // The watch of the page comes before its stamp, which comes before
-        // its bytes are read (`Memory::watch_code`).
-        let watch = self.memory.watch_code(physical);
         let mut fence = false;
         let page = entry / PAGE;
         let mut end = entry;
@@ -900,7 +897,7 @@ impl<M: Memory> Cpu<M> {
         );
         translated.first = first.unwrap_or(0);
         translated.fence = fence;
-        translated.watched = watch.is_none_or(|word| self.memory.watch_holds(physical, word));
+        translated.watched = held;
         if let (Some(forms), true) = (&mut self.forms, watch.is_some()) {
             forms.code_page(physical);
         }
