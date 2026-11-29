@@ -163,6 +163,7 @@ pub(super) struct Forms {
 }
 
 /// The compiled form of one block of the store.
+#[derive(Debug)]
 pub(super) struct Compiled {
     /// The block that it is the form of, in the store (a `Box`).
     owner: *const Translated,

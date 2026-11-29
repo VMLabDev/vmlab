@@ -101,7 +101,7 @@ struct LoweredExit {
 }
 
 /// One translated block in the block form.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Translated {
     frame: Vec<u64>,
     ops: Vec<Op>,
