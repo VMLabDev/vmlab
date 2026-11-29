@@ -433,6 +433,22 @@ impl XhciController {
         self.poll();
         Ok(())
     }
+    /// A device on a suspended port (U3) that signals a remote wakeup puts
+    /// its port in Resume, with a port link state change (xHCI 4.15.2).
+    /// The guest then drives the port back to U0.
+    fn remote_wakeups(&mut self) {
+        for p in 0..PORTS {
+            let off = PORT + p * 16;
+            let value = self.get(off);
+            let waking = self.devices[p]
+                .as_ref()
+                .is_some_and(|device| device.remote_wakeup());
+            if waking && (value >> 5) & 15 == 3 {
+                self.set(off, (value & !(15 << 5)) | (15 << 5) | (1 << 22));
+                self.port_event(p);
+            }
+        }
+    }
     fn port_event(&mut self, p: usize) {
         self.set(STS, self.get(STS) | (1 << 4));
         if self.get(CMD) & 1 != 0 {
@@ -630,6 +646,7 @@ impl XhciController {
         if !self.running() {
             return;
         }
+        self.remote_wakeups();
         for index in 0..INTERRUPTERS {
             self.interrupter = index;
             if self.flush_events().is_err() {

@@ -65,7 +65,7 @@ pub struct Tablet {
     address: u8,
     pub(super) idle: u8,
     protocol: u8,
-    remote_wakeup: bool,
+    pub(super) remote_wakeup: bool,
     pub(super) halted: bool,
     current: [u8; 6],
     reports: VecDeque<[u8; 6]>,
@@ -155,6 +155,9 @@ impl Tablet {
 }
 
 impl UsbDevice for Tablet {
+    fn remote_wakeup(&self) -> bool {
+        self.remote_wakeup && !self.reports.is_empty()
+    }
     fn speed(&self) -> UsbSpeed {
         if self.full_speed {
             UsbSpeed::Full

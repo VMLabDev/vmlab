@@ -1788,3 +1788,50 @@ fn a_controller_presented_as_another_keeps_that_identity_across_a_reset() {
         hc.reset().unwrap();
     }
 }
+
+/// A keyboard that the guest suspended with remote wakeup enabled wakes
+/// its port when a key comes: the port goes from U3 to Resume with a link
+/// state change, as Linux's autosuspend of a HID device needs (raspi
+/// RC5: Raspberry Pi OS suspends the keyboard of the VL805). Without
+/// remote wakeup enabled the port stays suspended.
+#[test]
+fn a_suspended_keyboard_with_remote_wakeup_resumes_its_port_on_a_key() {
+    use super::{KEYBOARD_PORT, Keyboard, SetupPacket, UsbDevice};
+    for enabled in [true, false] {
+        let mut driver = Driver::new();
+        let mut keyboard = Keyboard::new("kbd");
+        if enabled {
+            // SET_FEATURE(DEVICE_REMOTE_WAKEUP).
+            keyboard.control(
+                SetupPacket {
+                    request_type: 0,
+                    request: 3,
+                    value: 1,
+                    index: 0,
+                    length: 0,
+                },
+                &[],
+            );
+        }
+        driver
+            .hc
+            .attach(KEYBOARD_PORT, Box::new(keyboard))
+            .unwrap();
+        driver.hc.config_write(1, 0, &6u16.to_le_bytes());
+        driver.write(0x40, 1);
+        let portsc = 0x440 + (u64::from(KEYBOARD_PORT) - 1) * 16;
+        // Clear the connect change, then suspend: U3 with LWS.
+        driver.write(portsc, 0x200 | (1 << 17));
+        driver.write(portsc, 0x200 | (1 << 16) | (3 << 5));
+        driver.write(portsc, 0x200 | (1 << 22));
+        assert_eq!(driver.read(portsc) >> 5 & 15, 3);
+        driver.hc.inject_key("a", true).unwrap();
+        let value = driver.read(portsc);
+        if enabled {
+            assert_eq!(value >> 5 & 15, 15, "resume: {value:#x}");
+            assert_ne!(value & (1 << 22), 0, "a link state change: {value:#x}");
+        } else {
+            assert_eq!(value >> 5 & 15, 3, "still suspended: {value:#x}");
+        }
+    }
+}
