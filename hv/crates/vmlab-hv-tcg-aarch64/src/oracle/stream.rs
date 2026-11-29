@@ -7,7 +7,7 @@
 //! branch that leaves it ends the round.
 
 use crate::fields::sign_extend;
-use crate::generated::decode::{Decoded, Fields, FormatClass, RECORDS, Record, decode};
+use crate::generated::decode::{Decoded, Fields, FormatClass, RECORDS, Record, decode, decode_for};
 use crate::{field, field_width, with_field};
 
 /// SplitMix64: small, seedable, and the same on every host.
@@ -34,14 +34,15 @@ impl Rng {
     }
 }
 
-/// The records of a format class that the base set holds: the streams
-/// run the CPU of phase 3d.
+/// The records of a format class that the sets of `vmlab-v8.5` hold: the
+/// base set of phase 3d, and the sets that the cards of phase-aarch64-v8x
+/// turned on (card Y4: LSE, whose format classes are its own).
 pub fn records_of(format: FormatClass) -> Vec<Record> {
     RECORDS
         .iter()
         .enumerate()
         .filter(|(_, info)| {
-            info.format == format && crate::Features::SET_3D.contains(info.features)
+            info.format == format && crate::sysreg::V8_5.features.contains(info.features)
         })
         .filter_map(|(index, _)| Record::from_index(index))
         .collect()
@@ -100,6 +101,29 @@ pub fn unpredictable(decoded: &Decoded) -> bool {
 
 /// The exclusive store that goes with an exclusive load: the same size and
 /// the same ordering.
+/// For a `CAS` or `CASP` word, the load of the value that it compares
+/// with: `LDR` of its size, or `LDP` of the pair, from its base into its
+/// compared register or registers. `None` for another word, and where a
+/// compared register is the base, which the load would move.
+fn compare_load(record: Record, word: u32) -> Option<u32> {
+    let rn = field(record, "rn", word)?;
+    let rs = field(record, "rs", word)?;
+    match record.info().format {
+        FormatClass::BaseCAS if rs != rn => {
+            // LDRB, LDRH, LDR (W), LDR (X) with an offset of zero: the size
+            // in the bits 31 to 30, as in the CAS word.
+            Some(0x3940_0000 | (word & 0xc000_0000) | rn << 5 | rs)
+        }
+        FormatClass::BaseCASP if rs != rn && rs + 1 != rn && rs < 30 => {
+            // LDP of two W or two X registers: bit 30 of CASP is bit 31 of
+            // LDP.
+            let x = (word >> 30) & 1;
+            Some(0x2940_0000 | x << 31 | (rs + 1) << 10 | rn << 5 | rs)
+        }
+        _ => None,
+    }
+}
+
 fn exclusive_store(load: Record) -> Option<Record> {
     let name = match load.name() {
         "LDXRB" => "STXRB",
@@ -150,6 +174,12 @@ impl Generator {
         }
     }
 
+    /// A word as the CPU of the leader decodes it: a record of a set of
+    /// `vmlab-v8.5` is valid for a leader that has it (card Y4).
+    fn decode(&self, word: u32) -> Option<Decoded> {
+        decode_for(word, self.lead.model().features)
+    }
+
     /// The fixed bits of `record` with random free bits.
     fn raw(&mut self, record: Record) -> u32 {
         let info = record.info();
@@ -188,7 +218,7 @@ impl Generator {
         if self.unconstrained_one_in != 0 && self.rng.chance(1, self.unconstrained_one_in) {
             for _ in 0..1000 {
                 let word = self.raw(record);
-                if !decode(word).is_some_and(|decoded| unpredictable(&decoded)) {
+                if !self.decode(word).is_some_and(|decoded| unpredictable(&decoded)) {
                     return (word, Kind::Unconstrained);
                 }
             }
@@ -237,7 +267,8 @@ impl Generator {
             {
                 word = with_field(record, "label", word, label & !3).unwrap_or(word);
             }
-            if decode(word)
+            if self
+                .decode(word)
                 .is_some_and(|decoded| decoded.record == record && !unpredictable(&decoded))
             {
                 return (word, Kind::Valid);
@@ -295,6 +326,17 @@ impl Generator {
                 }
             }
             unconstrained += u64::from(kind == Kind::Unconstrained);
+            // A compare and swap finds the value that it expects only by
+            // chance in random data. One time in two a load of the same
+            // size from its base into its compared register comes first
+            // (card Y4), so that both outcomes are common.
+            if kind == Kind::Valid
+                && words.len() + 2 <= count
+                && self.rng.chance(1, 2)
+                && let Some(load) = compare_load(record, word)
+            {
+                words.push(load);
+            }
             words.push(word);
             // An exclusive load is followed, most of the time, by its
             // exclusive store at the same base, at once or one instruction
@@ -334,7 +376,7 @@ impl Generator {
                             break;
                         };
                         if kind == Kind::Valid
-                            && decode(word).is_some_and(|decoded| {
+                            && self.decode(word).is_some_and(|decoded| {
                                 decoded.record == store && !unpredictable(&decoded)
                             })
                         {

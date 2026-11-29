@@ -35,7 +35,7 @@ use super::leader::{Ahead, Leader, VECTOR};
 use super::{Compared, Core, Trace, Vectors, normalise, system_difference, system_of};
 use crate::exception::{Cause, Exception};
 use crate::exec::{Access, Cpu, Stop, Taken};
-use crate::generated::decode::{Record, decode};
+use crate::generated::decode::{Features, Record, decode, decode_for};
 use crate::state::State;
 use crate::sysreg::QEMU_CORTEX_A53;
 use crate::timer::Clock;
@@ -174,7 +174,8 @@ impl std::fmt::Display for Difference {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(f, "difference: {}", self.what)?;
         if let Some((encoding, before)) = &self.instruction {
-            let name = decode(*encoding).map_or("(undefined)", |decoded| decoded.record.name());
+            let name = decode_for(*encoding, Features::ALL)
+                .map_or("(undefined)", |decoded| decoded.record.name());
             writeln!(f, "  instruction {encoding:08x} {name}")?;
             writeln!(f, "  before {before}")?;
         }
@@ -967,7 +968,7 @@ impl Follower {
                     );
                     match stepped {
                         Ok(()) => {
-                            if let Some(decoded) = decode(encoding) {
+                            if let Some(decoded) = decode_for(encoding, self.model.features) {
                                 last = Some(Last {
                                     encoding,
                                     record: decoded.record,
@@ -1658,7 +1659,8 @@ impl Follower {
                     if let Stepped::On(adopt) = reaction {
                         last = Some(SystemLast {
                             encoding,
-                            record: decode(encoding).map(|decoded| decoded.record),
+                            record: decode_for(encoding, self.model.features)
+                                .map(|decoded| decoded.record),
                             before: core,
                             vectors: ours_vectors,
                             system: ours_system,

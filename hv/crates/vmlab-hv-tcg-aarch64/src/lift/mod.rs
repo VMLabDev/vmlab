@@ -394,6 +394,13 @@ pub fn lift(builder: &mut Builder, decoded: &Decoded) -> Lifted {
     }
 }
 
+/// The format classes of the LSE atomics (phase-aarch64-v8x Y4), for the
+/// tests and the lockstep group `atomic`.
+pub const ATOMIC_FORMATS: [crate::FormatClass; 4] = {
+    use crate::FormatClass::*;
+    [BaseCAS, BaseCASP, BaseLDOPregister, BaseSWP]
+};
+
 /// The format classes of the loads and stores (card C3).
 pub const LOAD_STORE_FORMATS: [crate::FormatClass; 49] = {
     use crate::FormatClass::*;

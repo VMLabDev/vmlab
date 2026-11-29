@@ -1108,6 +1108,141 @@ fn a_cpu_in_chained_code_runs_the_code_that_another_cpu_stored() {
     assert!(counts.chained > rounds, "{counts:?}");
 }
 
+/// `LDADD Xs, Xt, [Xn]`.
+fn ldadd64(rs: u32, rt: u32, rn: u32) -> u32 {
+    0xf820_0000 | rs << 16 | rn << 5 | rt
+}
+
+/// `CASA Ws, Wt, [Xn]`.
+fn casa32(rs: u32, rt: u32, rn: u32) -> u32 {
+    0x88e0_7c00 | rs << 16 | rn << 5 | rt
+}
+
+/// `SWPL Ws, Wt, [Xn]`.
+fn swpl32(rs: u32, rt: u32, rn: u32) -> u32 {
+    0xb860_8000 | rs << 16 | rn << 5 | rt
+}
+
+/// The stress test of T6 of phase-aarch64-v8x (card Y4): `threads` CPUs of
+/// `vmlab-v8.5` on as many host threads, each `rounds` times adding one to
+/// a counter with `LDADD`, taking a lock made of `CASA`, adding one to a
+/// second counter with a plain load and store under it, and giving the
+/// lock back with a `SWPL` that must find its own token there. A CPU that
+/// finds another token stops with `HVC #1`. Both counters end at `threads *
+/// rounds` and the lock at zero. `VMLAB_HV_Y4_ROUNDS` sets the rounds (10
+/// million for the proof of the card).
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn lse_stress(threads: usize, jit: bool) {
+    const CODE: u64 = RAM + 0x10_0000;
+    const COUNTER: u64 = RAM + 0x2000;
+    const LOCK: u64 = RAM + 0x2040;
+    const GUARDED: u64 = RAM + 0x2080;
+    let rounds: u64 = std::env::var("VMLAB_HV_Y4_ROUNDS")
+        .ok()
+        .and_then(|rounds| rounds.parse().ok())
+        .unwrap_or(20_000);
+    let memory = ram();
+    let bus = GuestBus::new(memory.clone(), host_with_latch(), threads).unwrap();
+    let program = [
+        asm::movz(1, 1, 0),               // 0
+        ldadd64(1, 2, 10),                // 1 the counter
+        asm::movz(4, 0, 0),               // 2 the lock: expect 0
+        casa32(4, 15, 11),                // 3 and put the token
+        asm::cbnz(4, -2),                 // 4 held: again
+        ldr64(5, 12),                     // 5 the guarded counter
+        asm::add(5, 5, 1),                // 6
+        str64(5, 12),                     // 7
+        swpl32(31, 6, 11),                // 8 give the lock back
+        cmp64(6, 15),                     // 9 with our token in it
+        b_cond(true, 5),                  // 10
+        0xf100_0400 | 14 << 5 | 14,       // 11 subs x14, x14, #1
+        b_cond(true, -12),                // 12
+        asm::hvc(0),                      // 13
+        asm::NOP,                         // 14
+        asm::hvc(1),                      // 15 another token
+    ];
+    memory
+        .write_slice(&asm::bytes(&program), GuestAddress(CODE))
+        .unwrap();
+    let shootdown = Arc::new(vmlab_hv_tcg_aarch64::shootdown::Shootdown::new(threads));
+    let start = Arc::new(std::sync::Barrier::new(threads));
+    let workers: Vec<_> = (0..threads)
+        .map(|id| {
+            let bus = bus.clone();
+            let shootdown = shootdown.clone();
+            let start = start.clone();
+            std::thread::spawn(move || {
+                let mut state = State::reset_as(CODE, &vmlab_hv_tcg_aarch64::sysreg::V8_5);
+                state.set_x(10, COUNTER);
+                state.set_x(11, LOCK);
+                state.set_x(12, GUARDED);
+                state.set_x(14, rounds);
+                state.set_x(15, id as u64 + 1);
+                let mut cpu = vmlab_hv_tcg_aarch64::Cpu::new(bus, state);
+                if jit {
+                    cpu.set_jit(true).unwrap();
+                    cpu.set_chaining(true).unwrap();
+                }
+                cpu.shootdown = Some((shootdown, id));
+                start.wait();
+                let stop = loop {
+                    match cpu.run(1 << 20) {
+                        vmlab_hv_tcg_aarch64::Stop::Budget => {}
+                        vmlab_hv_tcg_aarch64::Stop::Hypercall { immediate, .. } => {
+                            break immediate;
+                        }
+                        other => panic!("cpu {id}: {other:?}"),
+                    }
+                };
+                (stop, cpu.state.x(14), cpu.state.x(6), cpu.jit_counts())
+            })
+        })
+        .collect();
+    for (id, worker) in workers.into_iter().enumerate() {
+        let (stop, left, found, counts) = worker.join().unwrap();
+        assert_eq!(stop, 0, "cpu {id} found the token {found} in the lock");
+        assert_eq!(left, 0, "cpu {id}");
+        // Three atomics for each round, and one more for each failed CASA.
+        assert!(counts.machine.atomics >= 3 * rounds, "cpu {id}: {counts:?}");
+        if jit {
+            assert!(counts.chained > 0, "cpu {id}: {counts:?}");
+        }
+    }
+    let mut word = [0u8; 8];
+    let total = threads as u64 * rounds;
+    let mut read = |at: u64| {
+        memory.read_slice(&mut word, GuestAddress(at)).unwrap();
+        u64::from_le_bytes(word)
+    };
+    assert_eq!(read(COUNTER), total);
+    assert_eq!(read(GUARDED), total);
+    assert_eq!(read(LOCK), 0);
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn lse_atomics_lose_no_increment_and_keep_the_lock_on_two_cpus_of_the_interpreter() {
+    lse_stress(2, false);
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn lse_atomics_lose_no_increment_and_keep_the_lock_on_four_cpus_of_the_interpreter() {
+    lse_stress(4, false);
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn lse_atomics_lose_no_increment_and_keep_the_lock_on_two_cpus_of_the_jit() {
+    lse_stress(2, true);
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn lse_atomics_lose_no_increment_and_keep_the_lock_on_four_cpus_of_the_jit() {
+    lse_stress(4, true);
+}
+
 // ---- the test VM ------------------------------------------------------------
 
 /// `STRB Wt, [Xn]`.
