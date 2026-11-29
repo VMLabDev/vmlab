@@ -172,8 +172,38 @@ const VMLAB_HOST_ARCH: &str = "x86_64";
 /// a 2D virtio-gpu without VGA.
 const VIRT_DISPLAY: &str = "virtio-gpu-pci";
 
-/// The vCPUs the emulated `virt` machine's GICv2 takes at most.
-const VIRT_MAX_VCPUS: u32 = 8;
+/// The vCPUs the emulated `virt` machine's GICv2 takes at most. A machine
+/// of more gets the GICv3 with its ITS (phase-aarch64-v8x DESIGN.md V8).
+const VIRT_GICV2_MAX_VCPUS: u32 = 8;
+
+/// The vCPUs vmlab gives the emulated `virt` machine at most, with the
+/// GICv3 (DESIGN.md V9, Q6): the emulator runs one host thread per vCPU,
+/// and no count above the 32 host threads of the build host has been
+/// measured. The GICv3's redistributor region has room for 123.
+const VIRT_GICV3_MAX_VCPUS: u32 = 32;
+
+/// The interrupt controller of an emulated aarch64 `virt` machine of `cpus`
+/// vCPUs (DESIGN.md V8, Q5): the GICv2 up to 8, so no existing machine
+/// changes what its guest sees, and the GICv3 with its ITS above. There is
+/// no lab-file key for it.
+pub fn virt_gic(cpus: u32) -> vmlab_hv_proto::machine::GicVersion {
+    if cpus > VIRT_GICV2_MAX_VCPUS {
+        vmlab_hv_proto::machine::GicVersion::V3
+    } else {
+        vmlab_hv_proto::machine::GicVersion::V2
+    }
+}
+
+/// The vCPUs the controller of `gic` takes at most on the emulated `virt`
+/// machine, as vmlab offers it (DESIGN.md V9).
+fn virt_max_vcpus(gic: vmlab_hv_proto::machine::GicVersion) -> u32 {
+    match gic {
+        vmlab_hv_proto::machine::GicVersion::V2 => VIRT_GICV2_MAX_VCPUS,
+        vmlab_hv_proto::machine::GicVersion::V3 | vmlab_hv_proto::machine::GicVersion::V3NoIts => {
+            VIRT_GICV3_MAX_VCPUS
+        }
+    }
+}
 
 /// The least memory vmlab-hv builds a `virt` machine with.
 const VIRT_MIN_MEMORY: u64 = 64 << 20;
@@ -333,8 +363,8 @@ fn vm_refusals(
 }
 
 /// What an aarch64 guest's resolved hardware asks for that vmlab-hv's
-/// emulated `virt` machine (phase 3d) does not present: a GICv2 machine of
-/// one to eight vCPUs on AAVMF, with virtio-blk disks, CD-ROMs in an AHCI
+/// emulated `virt` machine (phase 3d) does not present: a machine of one to
+/// 32 vCPUs (a GICv2 up to eight, a GICv3 with its ITS above) on AAVMF, with virtio-blk disks, CD-ROMs in an AHCI
 /// drive that ejects, virtio-net NICs, the agent's virtio-serial port, a 2D
 /// virtio-gpu (QEMU's `virtio-gpu-pci`, which `virtio-vga` becomes on
 /// `virt`), the xHCI of the USB tablet and keyboard, which is also the
@@ -360,10 +390,15 @@ fn virt_hardware_refusals(name: &str, h: &ResolvedVm, why: &mut Vec<String>) {
     if h.firmware != Some(crate::profiles::FirmwareKind::Ovmf) {
         refuse("a firmware other than UEFI (AAVMF)", "use UEFI firmware");
     }
-    if !(1..=VIRT_MAX_VCPUS).contains(&h.cpus) {
+    let most = virt_max_vcpus(virt_gic(h.cpus));
+    if !(1..=most).contains(&h.cpus) {
         refuse(
-            &format!("{} vCPUs (its GICv2 takes 1 to {VIRT_MAX_VCPUS})", h.cpus),
-            &format!("set cpus to at most {VIRT_MAX_VCPUS}"),
+            &format!(
+                "{} vCPUs (it takes 1 to {most}: a GICv2 up to \
+                 {VIRT_GICV2_MAX_VCPUS}, a GICv3 above)",
+                h.cpus
+            ),
+            &format!("set cpus to at most {most}"),
         );
     }
     if h.memory < VIRT_MIN_MEMORY {
@@ -1463,6 +1498,9 @@ mod tests {
         for body in [
             base.to_string(),
             format!("{base} cpus = 8 secure_boot = true"),
+            format!("{base} cpus = 9"),
+            format!("{base} cpus = 16"),
+            format!("{base} cpus = 32"),
             format!(r#"{base} accel = "tcg""#),
             format!(r#"{base} display = "virtio-gpu""#),
             format!(r#"{base} display = "virtio-vga""#),
@@ -1472,7 +1510,7 @@ mod tests {
             assert!(why.is_empty(), "{body}: {why:?}");
         }
         for (extra, word) in [
-            ("cpus = 9", "GICv2"),
+            ("cpus = 33", "GICv3"),
             ("tpm = true", "TPM"),
             (r#"cpu_model = "cortex-a72""#, "cpu_model"),
             (r#"gpu { mode = "virgl" }"#, "gpu {}"),
