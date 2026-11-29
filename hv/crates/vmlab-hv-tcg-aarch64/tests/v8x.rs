@@ -152,13 +152,13 @@ fn the_ordered_loads_and_stores_move_their_bytes() {
 fn an_ordered_access_that_is_not_aligned_faults_and_vmlab_v8_0_has_none() {
     for runner in Runner::ALL {
         // LDAPUR of four bytes one byte past a multiple of four.
-        let mut cpu = cpu(&V8_5, &[unscaled(Record::LDAPURi, 1, 10, 1), END], runner);
-        cpu.state.set_x(10, DATA);
-        match run(&mut cpu) {
+        let mut unaligned = cpu(&V8_5, &[unscaled(Record::LDAPURi, 1, 10, 1), END], runner);
+        unaligned.state.set_x(10, DATA);
+        match run(&mut unaligned) {
             Some(Exception::DataAbort { status, .. }) => assert_eq!(status, 0x21),
             other => panic!("{other:?}"),
         }
-        assert_eq!(cpu.state.x(1), 0);
+        assert_eq!(unaligned.state.x(1), 0);
         for program in [
             ldapr(Record::LDAPRX, 1, 10),
             lor(Record::LDLARX, 1, 10),
@@ -166,9 +166,9 @@ fn an_ordered_access_that_is_not_aligned_faults_and_vmlab_v8_0_has_none() {
             unscaled(Record::LDAPURXi, 1, 10, 8),
             unscaled(Record::STLURWi, 1, 10, 8),
         ] {
-            let mut cpu = cpu(&V8_0, &[program, END], runner);
-            cpu.state.set_x(10, DATA);
-            assert_eq!(run(&mut cpu), Some(Exception::Undefined), "{program:08x}");
+            let mut old = cpu(&V8_0, &[program, END], runner);
+            old.state.set_x(10, DATA);
+            assert_eq!(run(&mut old), Some(Exception::Undefined), "{program:08x}");
         }
     }
 }
@@ -347,14 +347,14 @@ fn the_loregions_registers_read_as_zero_and_ignore_a_write() {
         END,
     ];
     for runner in Runner::ALL {
-        let mut cpu = cpu(&V8_5, &program, runner);
-        cpu.state.set_x(2, 7);
-        cpu.state.set_x(3, 7);
-        assert_eq!(run(&mut cpu), None);
-        assert_eq!((cpu.state.x(2), cpu.state.x(3)), (0, 0));
-        // EL0 has no access, and `vmlab-v8.0` no register.
-        let mut el0 = cpu_old(asm::mrs(0, LORID_EL1), runner);
-        assert_eq!(run(&mut el0), Some(Exception::Undefined));
+        let mut lor = cpu(&V8_5, &program, runner);
+        lor.state.set_x(2, 7);
+        lor.state.set_x(3, 7);
+        assert_eq!(run(&mut lor), None);
+        assert_eq!((lor.state.x(2), lor.state.x(3)), (0, 0));
+        // `vmlab-v8.0` has no such register, and EL0 has no access.
+        let mut old = cpu_old(asm::mrs(0, LORID_EL1), runner);
+        assert_eq!(run(&mut old), Some(Exception::Undefined));
         let mut user = cpu(&V8_5, &[asm::mrs(0, LORC_EL1), END], runner);
         assert!(user.state.set_cpsr(0));
         assert_eq!(run(&mut user), Some(Exception::Undefined));
