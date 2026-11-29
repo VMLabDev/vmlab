@@ -384,6 +384,12 @@ impl Dwc2 {
         };
         match answer {
             UsbTransfer::Ack(bytes) => {
+                if into && bytes.is_empty() && endpoint != 0 {
+                    static EMPTY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    if EMPTY.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40 {
+                        log::info!("dwc2 debug: empty IN ch{n} hcchar={:#x}", channel.hcchar);
+                    }
+                }
                 let moved = if into {
                     bytes.len().min(capacity)
                 } else {
@@ -406,6 +412,15 @@ impl Dwc2 {
     fn write_hcchar(&mut self, n: usize, value: u32) {
         let channel = &mut self.channels[n];
         let was = channel.enabled();
+        if value & CHEN != 0 && value & CHDIS != 0 {
+            static HALTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if HALTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40 {
+                log::info!(
+                    "dwc2 debug: halt ch{n} active={was} hcchar={:#x} old={:#x} hcint={:#x} tsiz={:#x}",
+                    value, channel.hcchar, channel.hcint, channel.hctsiz
+                );
+            }
+        }
         if value & CHEN != 0 && value & CHDIS != 0 {
             channel.hcchar = value;
             self.halt(n, 0);
