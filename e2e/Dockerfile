@@ -48,7 +48,8 @@ RUN --mount=type=cache,target=/var/cache/vmlab-build/cargo \
     install -D target/release/vmlab-fastpath /out/vmlab-fastpath; \
     VMLAB_SKIP_FIRMWARE=1 ./guest/build-asset.sh x86_64; \
     test ! -e guest/dist/firmware; \
-    ./guest/build-agent.sh linux-x86_64; \
+    # linux-aarch64 for the Raspberry Pi template's boot partition (raspi).
+    ./guest/build-agent.sh linux-x86_64 linux-aarch64; \
     VMLAB_AGENT_STAMP=agent=e2e-stale VMLAB_AGENT_DIST_DIR=/out/stale-agent \
       ./guest/build-agent.sh linux-x86_64; \
     mkdir -p /out/guest; \
@@ -81,7 +82,7 @@ RUN apt-get update \
       libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libgbm1 libopengl0 libepoxy0 libvulkan1 \
       qemu-utils \
       swtpm swtpm-tools virtiofsd \
-      samba xorriso mtools dosfstools squashfs-tools tesseract-ocr ffmpeg \
+      samba xorriso mtools dosfstools squashfs-tools tesseract-ocr ffmpeg xz-utils \
       python3 util-linux procps iproute2 curl ca-certificates git \
       xvfb x11-utils \
  && rm -rf /var/lib/apt/lists/*

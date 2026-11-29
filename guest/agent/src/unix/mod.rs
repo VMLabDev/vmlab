@@ -222,10 +222,11 @@ pub fn open_port() -> (
                         thread::sleep(Duration::from_secs(2));
                         continue;
                     }
-                    SERIAL_PORT.store(
-                        tty && path.to_string_lossy().starts_with("/dev/ttyS"),
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
+                    // A UART: COM1, or a board's UART (phase raspi RV3).
+                    let uart = ["/dev/ttyS", "/dev/ttyAMA"]
+                        .iter()
+                        .any(|p| path.to_string_lossy().starts_with(p));
+                    SERIAL_PORT.store(tty && uart, std::sync::atomic::Ordering::Relaxed);
                     return (port, w);
                 }
                 Err(e) => {

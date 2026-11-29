@@ -114,6 +114,8 @@ pub struct WindowFrame {
     pub y: i32,
     pub parent: u64,
     pub dpi: u32,
+    /// The slot's geometry sequence when the frame was read.
+    pub geometry: u32,
     pub pixels: Vec<u8>,
 }
 
@@ -122,6 +124,13 @@ pub enum WindowEvent {
     Frame(WindowFrame),
     /// The window's slot is free, or the host epoch moved: no more frames.
     Gone(u64),
+    /// The geometry sequence of a served window moved without a new frame:
+    /// the window has a new position on the guest desktop (L3 `0x70`).
+    Moved {
+        window: u64,
+        x: i32,
+        y: i32,
+    },
 }
 
 /// What a slot held at the last poll.
@@ -130,6 +139,9 @@ struct Seen {
     window: u64,
     /// The last sequence read, served or refused.
     seq: u32,
+    /// The geometry sequence of the last served frame or move, `None` while
+    /// the slot has served nothing.
+    geometry: Option<u32>,
 }
 
 /// The fields of a live slot, as read before the pixels.
@@ -148,6 +160,7 @@ struct Fields {
     parent: u64,
     dpi: u32,
     buffers: [(u64, u64); 2],
+    geometry: u32,
 }
 
 /// Reads the slot table of a version-two region.
@@ -232,7 +245,15 @@ impl WindowReader {
                 continue;
             }
             let seq = self.region.load_u32(base + slot::FRAME_SEQ);
-            if seq == 0 || self.seen[index as usize].is_some_and(|seen| seen.seq == seq) {
+            if seq == 0 {
+                continue;
+            }
+            if let Some(seen) = &mut self.seen[index as usize]
+                && seen.seq == seq
+            {
+                if let Some(event) = Self::moved(&self.region, base, seen) {
+                    events.push(event);
+                }
                 continue;
             }
             match self.read_slot(index, base, &mut sampled)? {
@@ -240,6 +261,7 @@ impl WindowReader {
                     self.seen[index as usize] = Some(Seen {
                         window: frame.window,
                         seq: frame.seq,
+                        geometry: Some(frame.geometry),
                     });
                     events.push(WindowEvent::Frame(frame));
                 }
@@ -252,12 +274,38 @@ impl WindowReader {
                     self.warn(index, seq, reason);
                     // Counted once: the same sequence is not read again. A
                     // window id of 0 names no window and never gets a Gone.
-                    self.seen[index as usize] = Some(Seen { window, seq });
+                    self.seen[index as usize] = Some(Seen {
+                        window,
+                        seq,
+                        geometry: None,
+                    });
                 }
                 Read::Torn => {}
             }
         }
         Ok(events)
+    }
+
+    /// A move of a served window with no new frame: the geometry sequence
+    /// changed, and it did not change again while the position was read.
+    fn moved(region: &Region, base: u64, seen: &mut Seen) -> Option<WindowEvent> {
+        let served = seen.geometry?;
+        let geometry = region.load_u32(base + slot::GEOMETRY_SEQ);
+        if geometry == served {
+            return None;
+        }
+        let x = region.load_u32(base + slot::X) as i32;
+        let y = region.load_u32(base + slot::Y) as i32;
+        fence(Ordering::Acquire);
+        if geometry != region.load_u32(base + slot::GEOMETRY_SEQ) {
+            return None;
+        }
+        seen.geometry = Some(geometry);
+        Some(WindowEvent::Moved {
+            window: seen.window,
+            x,
+            y,
+        })
     }
 
     fn warn(&mut self, index: u32, seq: u32, reason: Refusal) {
@@ -293,6 +341,7 @@ impl WindowReader {
                 (load64(slot::BUFFER0), load64(slot::BUFFER0 + 8)),
                 (load64(slot::BUFFER1), load64(slot::BUFFER1 + 8)),
             ],
+            geometry: load(slot::GEOMETRY_SEQ),
         }
     }
 
@@ -394,6 +443,7 @@ impl WindowReader {
                 y: fields.y,
                 parent: fields.parent,
                 dpi: fields.dpi,
+                geometry: fields.geometry,
                 pixels,
             }));
         }
@@ -494,7 +544,7 @@ mod tests {
             .iter()
             .filter_map(|e| match e {
                 WindowEvent::Frame(f) => Some(f),
-                WindowEvent::Gone(_) => None,
+                WindowEvent::Gone(_) | WindowEvent::Moved { .. } => None,
             })
             .collect()
     }
@@ -524,6 +574,38 @@ mod tests {
         assert!(Device::new_windows(SIZE, 0).is_err());
         assert!(Device::new_windows(SIZE, 33).is_err());
         assert!(WindowReader::new(Device::new(128 << 20).unwrap().region).is_err());
+    }
+
+    #[test]
+    fn a_move_without_a_frame_reports_the_new_position_once() {
+        let device = Device::new_windows(SIZE, 1).unwrap();
+        let mut reader = WindowReader::new(device.region.clone()).unwrap();
+        let mut a = Writer::new(&device.region, 0);
+        let r = &device.region;
+        a.claim(7, [(0, 1 << 20), (1 << 20, 1 << 20)]);
+        // A geometry change before the first served frame names nothing.
+        r.store_u32(a.base + slot::GEOMETRY_SEQ, 1);
+        assert!(reader.poll().unwrap().is_empty());
+        r.store_u32(a.base + slot::X, 10);
+        r.store_u32(a.base + slot::Y, 20);
+        a.publish(2, 2, [0; 4], 1);
+        let events = reader.poll().unwrap();
+        let frame = frames(&events)[0];
+        assert_eq!((frame.x, frame.y, frame.geometry), (10, 20, 1));
+        r.store_u32(a.base + slot::X, (-5i32) as u32);
+        r.store_u32(a.base + slot::Y, 30);
+        r.store_u32(a.base + slot::GEOMETRY_SEQ, 2);
+        assert_eq!(
+            reader.poll().unwrap(),
+            vec![WindowEvent::Moved {
+                window: 7,
+                x: -5,
+                y: 30
+            }]
+        );
+        assert!(reader.poll().unwrap().is_empty(), "one move is told once");
+        a.free();
+        assert_eq!(reader.poll().unwrap(), vec![WindowEvent::Gone(7)]);
     }
 
     #[test]

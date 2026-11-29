@@ -602,6 +602,7 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
     let input = r.keyword("input", INPUTS).unspan();
     let tsc = r.keyword("tsc", TSCS).unspan();
     let accel = r.keyword("accel", ACCELS).unspan();
+    let board = r.keyword("board", BOARDS).unspan();
     let firmware = r.keyword("firmware", FIRMWARES).unspan();
     let firmware_network_stack = r.bool("firmware_network_stack").unspan().unwrap_or(false);
     let firmware_debug = r.bool("firmware_debug").unspan().unwrap_or(false);
@@ -691,6 +692,7 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
         input,
         tsc,
         accel,
+        board,
         firmware,
         firmware_network_stack,
         firmware_debug,
@@ -1029,6 +1031,7 @@ fn extract_template(b: &Block, issues: &mut IssueList) -> Option<TemplateDef> {
     let input = r.keyword("input", INPUTS).unspan();
     let tsc = r.keyword("tsc", TSCS).unspan();
     let accel = r.keyword("accel", ACCELS).unspan();
+    let board = r.keyword("board", BOARDS).unspan();
     let firmware = r.keyword("firmware", FIRMWARES).unspan();
     let tpm = r.bool("tpm").unspan();
     let secure_boot = r.bool("secure_boot").unspan();
@@ -1060,6 +1063,7 @@ fn extract_template(b: &Block, issues: &mut IssueList) -> Option<TemplateDef> {
         input,
         tsc,
         accel,
+        board,
         firmware,
         tpm,
         secure_boot,
@@ -1206,6 +1210,7 @@ fn extract_source(b: &Block, issues: &mut IssueList) -> Option<TemplateSource> {
     match kind.as_str() {
         "iso" => artefact(&mut r).map(TemplateSource::Iso),
         "qcow2" => artefact(&mut r).map(TemplateSource::Qcow2),
+        "image" => artefact(&mut r).map(TemplateSource::Image),
         "template" => {
             let Spanned {
                 value: from,

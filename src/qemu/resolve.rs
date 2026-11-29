@@ -11,7 +11,8 @@
 use std::path::PathBuf;
 
 use crate::config::model::{
-    AccelMode, Container, Firmware, Gpu, InputDevices, SecureBootKeys, TemplateRef, TscMode, Vm,
+    AccelMode, Board, Container, Firmware, Gpu, InputDevices, SecureBootKeys, TemplateRef, TscMode,
+    Vm,
 };
 use crate::profiles::{
     AgentTransport, DiskBus, FirmwareKind, InputTransport, Machine, Profile, ProfileSet,
@@ -31,6 +32,11 @@ pub struct ResolvedVm {
     /// Bytes.
     pub memory: u64,
     pub machine: String,
+    /// The single-board computer the VM is (phase raspi RV1), VM >
+    /// template. A board decides its machine, its devices and its boot:
+    /// `machine` is `raspi`, there is no firmware, and its disk is the SD
+    /// card.
+    pub board: Option<Board>,
     pub firmware: Option<FirmwareKind>,
     pub secure_boot: bool,
     /// The VM boots the UEFI build that can do secure boot: under
@@ -573,7 +579,18 @@ pub fn resolve_vm(
         "virt".to_string()
     };
 
-    let firmware_choice = resolve_firmware(lab_vm, template, profile, &arch);
+    let board = lab_vm.board.or(template.and_then(|t| t.board));
+    // A board's machine is the board: the firmware stage of vmlab-hv boots
+    // it from its SD card, with no firmware a layer could choose.
+    let machine = if board.is_some() {
+        "raspi".to_string()
+    } else {
+        machine
+    };
+    let mut firmware_choice = resolve_firmware(lab_vm, template, profile, &arch);
+    if board.is_some() {
+        firmware_choice.firmware = None;
+    }
     if (lab_vm.firmware_network_stack
         || lab_vm.firmware_debug
         || lab_vm.firmware_width.is_some()
@@ -685,13 +702,18 @@ pub fn resolve_vm(
             .cpus
             .or(template.and_then(|t| t.cpus))
             .or(profile.cpus)
-            .unwrap_or(2),
+            .unwrap_or(board.map_or(2, |_| Board::CPUS)),
+        // A board's RAM is one of its sizes (design Q6): the profile's
+        // floor applies only when it is one, else the board's default.
         memory: lab_vm
             .memory
             .or(template.and_then(|t| t.memory))
-            .or(profile.memory)
-            .unwrap_or(2 << 30),
+            .or(profile
+                .memory
+                .filter(|m| board.is_none_or(|b| b.ram_sizes().contains(m))))
+            .unwrap_or(board.map_or(2 << 30, Board::default_ram)),
         machine,
+        board,
         firmware: firmware_choice.firmware,
         secure_boot: firmware_choice.secure_boot,
         secure_boot_firmware: firmware_choice.secure_boot
@@ -884,6 +906,7 @@ mod tests {
             input: None,
             tsc: None,
             accel: None,
+            board: None,
             created: chrono::Utc::now(),
             origin: None,
             registry: None,

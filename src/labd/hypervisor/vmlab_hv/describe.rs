@@ -345,6 +345,9 @@ pub(crate) fn vm(
     roms: &HostRoms,
 ) -> Result<MachineDescription> {
     let name = &resolved.name;
+    if let Some(board) = resolved.board {
+        return raspi(lab, resolved, board, paths, accel);
+    }
     if crate::config::hypervisor::emulated_guest(&resolved.arch) {
         return virt(lab, resolved, paths, accel);
     }
@@ -1116,6 +1119,164 @@ fn virt(
     })
 }
 
+/// A Raspberry Pi VM (phase raspi RV1): vmlab-hv's `raspi` machine of the
+/// board, on its emulator. The board decides the map, the devices and the
+/// CPU, so the description names little else: the SD card (the VM's one
+/// disk, carrying an online snapshot's machine state on group B2), the
+/// board's own NIC on a stream socket, the firmware's framebuffer, the
+/// PL011 console as the serial log, and the agent on the mini UART (`com2`,
+/// RV3). vmlab-hv's firmware stage boots the card's boot partition at
+/// power-on and at each reset (`board_firmware`). The board has no clock
+/// chip on B1 and B2, so the RTC start is not described: `clock = "host"`
+/// sets the time through the agent (RV5).
+fn raspi(
+    lab: &str,
+    resolved: &ResolvedVm,
+    board: crate::config::model::Board,
+    paths: &VmPaths,
+    accel: crate::qemu::Accel,
+) -> Result<MachineDescription> {
+    let name = &resolved.name;
+    let b = board.as_str();
+    if accel != crate::qemu::Accel::Tcg {
+        bail!(
+            "vm \"{name}\": vmlab-hv runs a board = \"{b}\" machine on its emulator, not under \
+             KVM (phase raspi)"
+        );
+    }
+    let Some(machine) = board.raspi() else {
+        bail!(
+            "vm \"{name}\": vmlab-hv does not model board = \"{b}\" yet (card {} of phase raspi)",
+            board.delivered_by()
+        );
+    };
+    let why = crate::config::hypervisor::vmlab_vm_launch_refusals(
+        resolved,
+        !paths.nics.is_empty(),
+        paths.floppy.is_some(),
+    );
+    if !why.is_empty() {
+        bail!("{}", why.join("\n"));
+    }
+    if !paths.extra_disks.is_empty() || !paths.cdroms.is_empty() {
+        bail!("vm \"{name}\": a board = \"{b}\" machine has one disk, its SD card (phase raspi)");
+    }
+    if paths.tpm_sock.is_some() {
+        bail!("vm \"{name}\": a board = \"{b}\" machine has no TPM (phase raspi)");
+    }
+    if !paths.hypervisor_shares.is_empty() {
+        bail!(
+            "vm \"{name}\": a board = \"{b}\" machine has no virtio-fs device; its shares ride \
+             SMB (`transport = \"smb\"`, PRD §7.5)"
+        );
+    }
+    let Some(serial_log) = &paths.serial_log else {
+        bail!("vm \"{name}\": vmlab-hv needs a serial log path");
+    };
+    // com1 is the PL011, the console, which the serial log is; com2 the
+    // mini UART that the firmware stage names in `/chosen/vmlab,agent-uart`.
+    let ports = if resolved.agent_transport == AgentTransport::BoardUart {
+        vec![SerialPort {
+            transport: SerialTransport::Com2,
+            name: vmlab_agent_proto::PORT_NAME.into(),
+            socket: paths.agent_sock.clone(),
+        }]
+    } else {
+        Vec::new()
+    };
+    let disks = vec![Disk {
+        channel: None,
+        unit: None,
+        pci: None,
+        bus: DiskBus::Sd,
+        port: None,
+        cdrom: false,
+        id: VM_VMSTATE_DISK.into(),
+        path: Some(paths.primary_disk.clone()),
+        format: DiskFormat::Qcow2,
+        read_only: false,
+        vmstate: board.snapshots(),
+    }];
+    let nics = match paths.nics.as_slice() {
+        [] => Vec::new(),
+        [nic] => {
+            let NicBackend::Stream { sock } = &nic.backend else {
+                bail!(
+                    "vm \"{name}\": the NIC of a board = \"{b}\" machine attaches by stream \
+                     socket only, not a TAP"
+                );
+            };
+            // The board's NIC is a 1500-byte Ethernet, as an emulated pc
+            // NIC is: a NAT segment's jumbo MTU is not described for it.
+            vec![Nic {
+                model: board.nic_model(),
+                rom: None,
+                pci: None,
+                mac: nic.mac.to_string(),
+                mtu: None,
+                attachment: NicAttachment::Stream {
+                    socket: sock.clone(),
+                },
+            }]
+        }
+        _ => bail!("vm \"{name}\": a board = \"{b}\" machine has one NIC, its own"),
+    };
+    Ok(MachineDescription {
+        fw_cfg: Vec::new(),
+        exit_on_reset: false,
+        vfio: Vec::new(),
+        machine: Machine::Raspi(machine),
+        cpu: CpuPolicy::Host,
+        cpu_model: None,
+        gic: None,
+        invtsc: false,
+        tsc_khz: None,
+        vmware_cpuid_freq: false,
+        msr_policy: MsrPolicy::Fault,
+        applesmc: None,
+        usb_keyboard: false,
+        smbios_type2: false,
+        hyperv: Vec::new(),
+        pit_ticks: PitTicks::Replay,
+        display: Some(Display {
+            device: DisplayDevice::Bcm2835Fb,
+            gpu: None,
+            vram_bytes: vmlab_hv_proto::machine::default_gpu_vram_bytes(),
+            render_node: None,
+            pci: PciAddress {
+                bus: 0,
+                device: 0,
+                function: 0,
+            },
+            rom: None,
+            socket: Some(paths.display_sock.clone()),
+            vnc_socket: Some(paths.vnc_sock.clone()),
+        }),
+        virtual_display: None,
+        window_display: None,
+        tablet: None,
+        usb: None,
+        tpm: None,
+        console_pci: None,
+        ahci_pci: None,
+        name: format!("vmlab:{lab}/{name}"),
+        arch: Arch::Aarch64,
+        accel: Accel::Tcg,
+        vcpus: resolved.cpus,
+        memory_mib: resolved.memory >> 20,
+        boot: Boot::BoardFirmware {},
+        disks,
+        nics,
+        serial_log: serial_log.clone(),
+        serial_log_port: ComPort::Com1,
+        ports,
+        shares: Vec::new(),
+        audio: None,
+        rtc_base: None,
+        floppy: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1536,6 +1697,97 @@ mod tests {
         let tpm = aarch64(r#"profile = "linux-modern" tpm = true"#);
         let err = vm("l", &tpm, &aavmf_paths(), QemuAccel::Tcg, &roms()).unwrap_err();
         assert!(err.to_string().contains("TPM"), "{err}");
+    }
+
+    /// Phase raspi RV1: a `board = "pi4b"` VM is vmlab-hv's `raspi` machine
+    /// of the board, booted by its firmware stage from the VM's one disk as
+    /// the SD card, with the board's GENET on the plain stream, the
+    /// firmware's framebuffer, the PL011 console and the agent on the mini
+    /// UART (com2). The board's defaults fill what the profile leaves: four
+    /// vCPUs and 2 GiB.
+    #[test]
+    fn a_pi4b_vm_is_the_raspi_machine_of_its_board() {
+        let r = aarch64(r#"profile = "raspios" board = "pi4b""#);
+        assert_eq!(
+            (r.cpus, r.memory, r.machine.as_str()),
+            (4, 2 << 30, "raspi")
+        );
+        assert_eq!(r.firmware, None);
+        let d = vm("l", &r, &vm_paths(), QemuAccel::Tcg, &roms()).unwrap();
+        assert_eq!(
+            (d.machine, d.arch, d.accel, d.boot.clone()),
+            (
+                Machine::Raspi(vmlab_hv_proto::machine::RaspiBoard::Pi4b),
+                Arch::Aarch64,
+                Accel::Tcg,
+                Boot::BoardFirmware {}
+            )
+        );
+        assert_eq!((d.vcpus, d.memory_mib), (4, 2048));
+        let [disk] = d.disks.as_slice() else {
+            panic!("{:?}", d.disks)
+        };
+        assert_eq!(
+            (disk.bus, disk.id.as_str(), disk.pci, disk.vmstate),
+            (DiskBus::Sd, "disk0", None, true)
+        );
+        let [nic] = d.nics.as_slice() else {
+            panic!("{:?}", d.nics)
+        };
+        assert_eq!((nic.model, nic.pci), (NicModel::Genet, None));
+        assert!(matches!(nic.attachment, NicAttachment::Stream { .. }));
+        // A NAT segment's jumbo MTU is not described for the board's NIC.
+        let mut jumbo = vm_paths();
+        jumbo.nics[0].mtu = Some(9000);
+        let j = vm("l", &r, &jumbo, QemuAccel::Tcg, &roms()).unwrap();
+        assert_eq!(j.nics[0].mtu, None);
+        assert_eq!(
+            d.display.as_ref().map(|d| d.device),
+            Some(DisplayDevice::Bcm2835Fb)
+        );
+        let [port] = d.ports.as_slice() else {
+            panic!("{:?}", d.ports)
+        };
+        assert_eq!(port.transport, SerialTransport::Com2);
+        assert_eq!(port.name, vmlab_agent_proto::PORT_NAME);
+        assert_eq!(
+            (d.tablet, d.usb, d.console_pci, d.rtc_base.clone()),
+            (None, None, None, None)
+        );
+        // The Pi 3B takes no snapshot yet (RC13) and its NIC is the LAN9514.
+        let r = aarch64(r#"profile = "raspios" board = "pi3b""#);
+        assert_eq!(r.memory, 1 << 30);
+        let d = vm("l", &r, &vm_paths(), QemuAccel::Tcg, &roms()).unwrap();
+        assert!(!d.disks[0].vmstate);
+        assert_eq!(d.nics[0].model, NicModel::Lan9514);
+    }
+
+    /// What a board machine cannot take is refused before a spawn: KVM, a
+    /// TAP, a CD-ROM, a board vmlab-hv does not model yet, a RAM size the
+    /// board is not made with.
+    #[test]
+    fn what_a_board_launch_cannot_describe_is_refused() {
+        let r = aarch64(r#"profile = "raspios" board = "pi4b""#);
+        let refused =
+            |paths: &VmPaths, accel| vm("l", &r, paths, accel, &roms()).unwrap_err().to_string();
+        assert!(refused(&vm_paths(), QemuAccel::Kvm).contains("emulator"));
+        let mut tap = vm_paths();
+        tap.nics[0].backend = NicBackend::TapQueues {
+            tap_fds: vec![3],
+            vhost_fds: vec![],
+        };
+        assert!(refused(&tap, QemuAccel::Tcg).contains("stream socket"));
+        let cd = VmPaths {
+            cdroms: vec!["/iso/a.iso".into()],
+            ..vm_paths()
+        };
+        assert!(refused(&cd, QemuAccel::Tcg).contains("one disk"));
+        let pi5 = aarch64(r#"profile = "raspios" board = "pi5" memory = 4GiB"#);
+        let err = vm("l", &pi5, &vm_paths(), QemuAccel::Tcg, &roms()).unwrap_err();
+        assert!(err.to_string().contains("RC17"), "{err}");
+        let big = aarch64(r#"profile = "raspios" board = "pi400" memory = 2GiB"#);
+        let err = vm("l", &big, &vm_paths(), QemuAccel::Tcg, &roms()).unwrap_err();
+        assert!(err.to_string().contains("4096MiB"), "{err}");
     }
 
     /// The `q35-seabios-linux-modern` shape: linux-modern on SeaBIOS, as the
