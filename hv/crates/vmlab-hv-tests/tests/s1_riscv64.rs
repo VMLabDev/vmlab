@@ -133,6 +133,10 @@ impl Run {
         }
         let serial_log = dir.path().join("serial.log");
         let console = dir.path().join("console.sock");
+        // The sockets of a run that ended.
+        for socket in ["console.sock", "control.sock"] {
+            let _ = std::fs::remove_file(dir.path().join(socket));
+        }
         let desc = serde_json::json!({
             "name": name, "arch": "riscv64", "accel": "tcg", "machine": "virt",
             "vcpus": 1, "memory_mib": 2048,
