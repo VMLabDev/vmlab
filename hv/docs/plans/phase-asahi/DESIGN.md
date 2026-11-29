@@ -840,7 +840,8 @@ named `v8x:Yn`.
 
 Z1 and Z4 have no dependency on each other, and Z4 waits only for cards of
 #1235. So two agents start at once, beside the cards of #1235. Z10 can start
-today. The cards of N25 are written by Z19.
+today. Z10 is built (card #1292): its proof is in
+`verification-z10.md`. The cards of N25 are written by Z19.
 
 The lead files the cards. This document creates none.
 
