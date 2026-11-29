@@ -271,3 +271,62 @@ fn a_miss_of_the_jump_cache_is_served_from_the_block_store() {
     let counts = compiled.jit_counts();
     assert!(counts.served >= 190, "{counts:?}");
 }
+
+#[test]
+fn the_fast_tlb_follows_a_new_mapping_after_sfence_vma() {
+    // S-mode under Sv39: the code in an identity gigapage, and the page at
+    // 0x4000_0000 mapped to `first`, then to `second` by a store into its
+    // PTE and `sfence.vma`. The loads of the page are inline over the fast
+    // TLB, which must not keep the first mapping.
+    const SFENCE_VMA: u32 = 0x1200_0073;
+    const ROOT: u64 = BASE + 0x1_0000;
+    const L1: u64 = BASE + 0x1_1000;
+    const L0: u64 = BASE + 0x1_2000;
+    const FIRST: u64 = BASE + 0x2_0000;
+    const SECOND: u64 = BASE + 0x2_1000;
+    const LEAF: u64 = 0xc7; // V R W A D
+    let words = [
+        insn(Ld, 10, 5, 0, 0),
+        insn(Ld, 10, 5, 0, 0),
+        insn(Sd, 0, 6, 7, 0),
+        SFENCE_VMA,
+        insn(Ld, 11, 5, 0, 0),
+        ECALL,
+    ];
+    let run = |jit: bool| {
+        let mut data = vec![0u8; 0x40_0000];
+        for (at, word) in words.iter().enumerate() {
+            data[at * 4..at * 4 + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        let mut put = |address: u64, value: u64| {
+            let at = (address - BASE) as usize;
+            data[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        };
+        put(ROOT + 2 * 8, (BASE >> 12) << 10 | LEAF | 0x8); // X
+        put(ROOT + 8, (L1 >> 12) << 10 | 1);
+        put(L1, (L0 >> 12) << 10 | 1);
+        put(L0, (FIRST >> 12) << 10 | LEAF);
+        put(FIRST, 0x1111);
+        put(SECOND, 0x2222);
+        let mut cpu = Cpu::new(FlatMemory::new(BASE, data));
+        cpu.set_jit(jit);
+        cpu.trap_exits = true;
+        cpu.state.pc = BASE;
+        cpu.state.privilege = Privilege::Supervisor;
+        cpu.state.csr.pmpcfg[0] = 3 << 3 | 7;
+        cpu.state.csr.pmpaddr[0] = u64::MAX >> 10;
+        cpu.state.csr.satp = 8 << 60 | ROOT >> 12;
+        cpu.state.x[5] = 0x4000_0000;
+        cpu.state.x[6] = L0;
+        cpu.state.x[7] = (SECOND >> 12) << 10 | LEAF;
+        assert_eq!(
+            cpu.run(100),
+            Exit::Trap(Trap::new(Exception::SupervisorCall, 0))
+        );
+        cpu
+    };
+    let (interpreted, compiled) = (run(false), run(true));
+    assert_eq!((interpreted.state.x[10], interpreted.state.x[11]), (0x1111, 0x2222));
+    assert_eq!(compiled.state, interpreted.state);
+    assert!(compiled.jit_counts().inline > 0, "{:?}", compiled.jit_counts());
+}
