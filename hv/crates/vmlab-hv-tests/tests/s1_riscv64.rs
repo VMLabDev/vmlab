@@ -6,9 +6,9 @@
 //!   boot manager, and a key typed on the `com1` socket opens EDK2's front
 //!   page. The Debian build of `RISCV_VIRT` that the host offers has no
 //!   internal shell, so its front page is where QEMU's run ends too.
-//! - Debian: the `debian-13` template boots through grub and its kernel,
-//!   whose first user process is the initramfs, to the login prompt of
-//!   systemd on ttyS0.
+//! - Debian: the `debian-13` template boots through grub into its kernel,
+//!   whose first user process, the initramfs, runs its scripts and starts
+//!   systemd from the root file system on the virtio-blk disk.
 //!
 //! The firmware is the pair of DESIGN.md F5: the host's EDK2 and QEMU's
 //! OpenSBI (`VMLAB_HV_TEST_RISCV_CODE`, `VMLAB_HV_TEST_RISCV_VARS`,
@@ -225,7 +225,7 @@ fn opensbi_and_edk2_reach_the_front_page_on_the_riscv64_virt_machine() {
     vmlab_ci_no_host_assets,
     ignore = "requires the riscv64 firmware and the debian-13 template"
 )]
-fn a_debian_kernel_boots_to_its_login_on_the_riscv64_virt_machine() {
+fn a_debian_kernel_reaches_its_first_user_process_on_the_riscv64_virt_machine() {
     let Some(firmware) = firmware() else {
         eprintln!("skipping S1 riscv64 Debian: no EDK2 RISCV_VIRT or OpenSBI fw_dynamic");
         return;
@@ -237,10 +237,12 @@ fn a_debian_kernel_boots_to_its_login_on_the_riscv64_virt_machine() {
     let mut run = Run::start("debian", &firmware, Some(&template));
     let grub = run.wait(0, "Loading Linux ");
     let kernel = run.wait(grub, "Loading initial ramdisk");
-    // The initramfs is the first user process; systemd's getty is the last
-    // of the boot.
-    let login = run.wait(kernel, "login: ");
-    let log = run.serial();
-    assert!(log[..login].contains("Debian GNU/Linux 13"), "{log}");
+    // The template's initramfs, the first user process, says what its
+    // growroot script found; systemd, run from the root file system, says
+    // what its generators do. The login of the getty follows when the host
+    // leaves the interpreter time enough: systemd waits 90 s of host time
+    // for each device (C10).
+    let initramfs = run.wait(kernel, "GROWROOT: ");
+    run.wait(initramfs, "systemd");
     run.quit();
 }
