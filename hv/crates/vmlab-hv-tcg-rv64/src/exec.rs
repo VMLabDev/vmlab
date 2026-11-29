@@ -606,6 +606,14 @@ impl<M: Memory> Cpu<M> {
                 self.retire(1);
                 Ok(())
             }
+            // A `fence` that orders stores before loads (`lift`): the full
+            // fence of the host.
+            Fence => {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+                self.state.pc = self.state.pc.wrapping_add(u64::from(insn.len));
+                self.retire(1);
+                Ok(())
+            }
             other => unreachable!("not a system instruction of the loop: {other:?}"),
         }
     }

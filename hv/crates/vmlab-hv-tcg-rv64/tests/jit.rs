@@ -68,6 +68,45 @@ fn the_block_differential_holds_for_every_group() {
 }
 
 #[test]
+fn a_fence_of_stores_before_loads_is_a_step_of_the_loop_and_the_others_are_not() {
+    // `fence rw,rw` (0x0330000f) orders a store before a load: the block
+    // ends, and the loop runs it as a full fence of the host (C10).
+    // `fence rw,w` (0x0310000f) and `fence.tso` (0x8330000f) do not, and
+    // stay inside the block.
+    const FENCE_RW_RW: u32 = 0x0330_000f;
+    const FENCE_RW_W: u32 = 0x0310_000f;
+    const FENCE_TSO: u32 = 0x8330_000f;
+    assert!(vmlab_hv_tcg_rv64::lift::orders_store_load(FENCE_RW_RW >> 20));
+    assert!(!vmlab_hv_tcg_rv64::lift::orders_store_load(FENCE_RW_W >> 20));
+    assert!(!vmlab_hv_tcg_rv64::lift::orders_store_load(FENCE_TSO >> 20 & 0xff));
+    let code = |jit: bool| {
+        let mut cpu = hart(
+            &[
+                insn(Addi, 10, 0, 0, 1),
+                insn(Sw, 0, 5, 10, 0),
+                FENCE_RW_RW,
+                insn(Lw, 11, 5, 0, 0),
+                FENCE_RW_W,
+                FENCE_TSO,
+                insn(Addi, 10, 11, 0, 2),
+                ECALL,
+            ],
+            jit,
+        );
+        cpu.state.x[5] = BASE + 0x100;
+        assert_eq!(
+            cpu.run(1000),
+            Exit::Trap(Trap::new(Exception::MachineCall, 0))
+        );
+        cpu
+    };
+    let (interpreted, compiled) = (code(false), code(true));
+    assert_eq!(interpreted.state.x[10], 3);
+    assert_eq!(interpreted.state.instret, 7);
+    assert_eq!(compiled.state, interpreted.state);
+}
+
+#[test]
 fn a_store_into_code_and_fence_i_run_the_new_code() {
     // x5 = the address of the instruction at 6, x6 its new bits.
     let code = |jit: bool| {
