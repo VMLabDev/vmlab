@@ -408,6 +408,7 @@ pub(crate) fn extract_login(b: &Block, issues: &mut IssueList) -> Option<Login> 
         password: r.string("password").unspan(),
         elevated: r.bool("elevated").unspan(),
         default: r.bool("default").unspan(),
+        autologon: r.bool("autologon").unspan().unwrap_or(false),
         origin: LoginOrigin::Machine,
         span,
     })
@@ -602,6 +603,7 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
     let input = r.keyword("input", INPUTS).unspan();
     let tsc = r.keyword("tsc", TSCS).unspan();
     let accel = r.keyword("accel", ACCELS).unspan();
+    let board = r.keyword("board", BOARDS).unspan();
     let firmware = r.keyword("firmware", FIRMWARES).unspan();
     let firmware_network_stack = r.bool("firmware_network_stack").unspan().unwrap_or(false);
     let firmware_debug = r.bool("firmware_debug").unspan().unwrap_or(false);
@@ -611,6 +613,8 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
     let usb = r.bool("usb").unspan();
     let audio = r.bool("audio").unspan().unwrap_or(false);
     let microphone = r.bool("microphone").unspan().unwrap_or(false);
+    let window_device = r.bool("window_device").unspan().unwrap_or(false);
+    let window_device_memory = r.size("window_device_memory").unspan();
     let secure_boot = r.bool("secure_boot").unspan();
     let secure_boot_keys = r.keyword("secure_boot_keys", SECURE_BOOT_KEYS).unspan();
     let secure_boot_vars = r.path("secure_boot_vars").unspan();
@@ -689,6 +693,7 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
         input,
         tsc,
         accel,
+        board,
         firmware,
         firmware_network_stack,
         firmware_debug,
@@ -698,6 +703,8 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
         usb,
         audio,
         microphone,
+        window_device,
+        window_device_memory,
         secure_boot,
         secure_boot_keys,
         secure_boot_vars,
@@ -1025,6 +1032,7 @@ fn extract_template(b: &Block, issues: &mut IssueList) -> Option<TemplateDef> {
     let input = r.keyword("input", INPUTS).unspan();
     let tsc = r.keyword("tsc", TSCS).unspan();
     let accel = r.keyword("accel", ACCELS).unspan();
+    let board = r.keyword("board", BOARDS).unspan();
     let firmware = r.keyword("firmware", FIRMWARES).unspan();
     let tpm = r.bool("tpm").unspan();
     let secure_boot = r.bool("secure_boot").unspan();
@@ -1056,6 +1064,7 @@ fn extract_template(b: &Block, issues: &mut IssueList) -> Option<TemplateDef> {
         input,
         tsc,
         accel,
+        board,
         firmware,
         tpm,
         secure_boot,
@@ -1202,6 +1211,7 @@ fn extract_source(b: &Block, issues: &mut IssueList) -> Option<TemplateSource> {
     match kind.as_str() {
         "iso" => artefact(&mut r).map(TemplateSource::Iso),
         "qcow2" => artefact(&mut r).map(TemplateSource::Qcow2),
+        "image" => artefact(&mut r).map(TemplateSource::Image),
         "template" => {
             let Spanned {
                 value: from,

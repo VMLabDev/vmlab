@@ -719,7 +719,9 @@ impl VmInstance {
     /// Whether this VM is an emulated `virt` machine with no display
     /// device: it runs headless on its serial console.
     fn headless_virt(&self) -> bool {
-        self.emulated_virt() && self.template().resolved.display_device.is_none()
+        // A board always has its firmware's framebuffer (phase raspi RD7).
+        let resolved = &self.template().resolved;
+        self.emulated_virt() && resolved.board.is_none() && resolved.display_device.is_none()
     }
 
     /// One of the running machine's capabilities (ADR-0020). Absent both
@@ -1527,6 +1529,19 @@ impl VmInstance {
             } else {
                 Arc::clone(&t)
             };
+            // The window device needs Secure Boot off (apps console D9),
+            // and a store that still enforces it is not one vmlab replaces.
+            if t.resolved.window_device.is_some()
+                && let Some(why) = super::vars_boot::window_device_refusal(
+                    &self.cfg.name,
+                    &self.dirs.ovmf_vars(),
+                    store_exists,
+                    t.resolved.secure_boot_firmware,
+                    last,
+                )
+            {
+                bail!("{why}");
+            }
 
             // Per-VM writable OVMF VARS from the firmware template — copied
             // once, at the VM's first start; an existing copy is never
@@ -2476,8 +2491,10 @@ impl super::machine::Machine for VmInstance {
         let resolved = &self.template().resolved;
         // vmlab-hv's emulated aarch64 machine takes TAP queues too, served in
         // userspace: `nic_specs` hands it no vhost-net file (#1227).
+        // A board's NIC (GENET, a LAN95xx) attaches by stream socket only.
         self.hypervisor() != HypervisorKind::Vmlab
             || (resolved.nic_model.starts_with("virtio-net")
+                && resolved.board.is_none()
                 && !crate::config::hypervisor::is_macos(resolved))
     }
 
@@ -2487,6 +2504,7 @@ impl super::machine::Machine for VmInstance {
         // vmlab-hv (describe.rs): its port carries plain frames.
         if self.hypervisor() == HypervisorKind::Vmlab
             && resolved.nic_model.starts_with("virtio-net")
+            && resolved.board.is_none()
             && !crate::config::hypervisor::is_macos(resolved)
         {
             crate::net::framing::FramingMode::Vnet {

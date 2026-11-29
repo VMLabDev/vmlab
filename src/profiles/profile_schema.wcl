@@ -30,7 +30,9 @@ type Profile {
   memory: std.ByteSize?  // 4GiB
   // The guest agent's channel device (§7.4): "virtio-serial" (default, the
   // vmlab.agent.0 port) | "isa-serial" (COM1, for guests with no virtio
-  // drivers — the legacy agent) | "none" (no agent possible; screen-driven).
+  // drivers — the legacy agent) | "board-uart" (the second UART of a board
+  // machine, a Raspberry Pi's mini UART) | "none" (no agent possible;
+  // screen-driven).
   agent_transport: utf8?
   agent_channel: bool?  // superseded by agent_transport: true = virtio-serial, false = none
   input_transport: utf8?  // "qmp" (default) | "vnc" — scripted input path (§10.3)

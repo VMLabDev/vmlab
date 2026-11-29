@@ -47,10 +47,13 @@ vm "<name>" {
   input       = "ps2"          // or "usb"
   tsc         = "host"
   accel       = "tcg"
+  board       = "pi4b"         // a Raspberry Pi machine
   firmware    = "ovmf"
   tpm         = false
   audio       = false
   microphone  = false
+  window_device = false
+  window_device_memory = 256MiB
   secure_boot = false
   qemu_args   = []
   hypervisor  = "qemu"
@@ -91,6 +94,7 @@ SRC
       | "`input`" | "utf8" | "inherited, else `ps2`" | "Keyboard and pointer. `ps2`: the PS/2 keyboard and a `usb-tablet` on `-usb`. `usb`: a `usb-kbd` and a `usb-tablet` on an xHCI of their own (`qemu-xhci,id=xhci`, no `-usb`), for a guest that reads no PS/2 keyboard, such as macOS and OpenCore; on a `virt` machine the keyboard joins the tablet's xHCI. Neither is bound to the display, so QMP `send-key` reaches the USB keyboard and `send_keys` works with the default `input_transport`. Inherited from template, then profile; the `macos` profile sets `usb`." |
       | "`tsc`" | "utf8" | "inherited" | "`host`: an invariant TSC pinned at the host's frequency. QEMU uses `,+invtsc,tsc-frequency=<Hz>` on `-cpu`; vmlab-hv uses `invtsc` and `tsc_khz` in its machine description. The first KVM start probes through the selected hypervisor: a paused QEMU or `vmlab-hv --probe`. vmlab-hv requires an invariant, stable host TSC. The pin lives in `.vmlab/vms/<vm>/tsc-hz`; later starts reuse it, and online snapshots require the same guest frequency even on another host. KVM only: under TCG `up` warns and the VM boots with QEMU's default TSC. x86 only. Inherited from template, then profile; the `macos` profile sets it. Unset is the hypervisor's default." |
       | "`accel`" | "utf8" | "inherited" | "Accelerator: `kvm` or `tcg`. An x86 VM runs on vmlab-hv under KVM only, so `tcg` there is an error and a host without usable KVM fails with `KVM is required`. An aarch64 VM on vmlab-hv runs on its emulator: `tcg` changes nothing and `kvm` is refused. For an aarch64 or riscv64 VM on QEMU: unset, KVM when usable, else TCG with a warning; `tcg` always emulates, even where KVM works, for guests KVM cannot run reliably, such as Windows 95 on an AMD host; `-cpu` stays `max` unless `cpu_model` names one. `kvm` refuses to start the VM when KVM is unusable rather than falling back. Inherited from template, then profile. `tcg` cannot be combined with `nested = true`." |
+      | "`board`" | "utf8" | "from template" | "The single-board computer this VM is: `pi4b`, `pi400`, `cm4` or `pi3b`. The board decides the machine, its devices, its CPU (four cores; `cpus` may be fewer) and the RAM sizes it is made with, and vmlab-hv's firmware stage boots it from its one disk, the SD card, at every power-on and reset. It runs on vmlab-hv's emulator only, with no QEMU fallback. The other Raspberry Pi names (`pi3bplus`, `pi3aplus`, `cm3`, `cm3plus`, `zero2w`, `pi5`, `pi500`, `cm5`) are refused naming the card of phase raspi that brings them. Inherited from the template. See the board rules under Validation." |
       | "`firmware`" | "utf8" | "inherited" | "Firmware: `ovmf` or `seabios`. Inherited from template, then profile." |
       | "`firmware_network_stack`" | "bool" | "`false`" | "Select the bundled OVMF variant with edk2 HTTP/PXE networking. The default uses the reproducible iPXE option ROM. x86_64 OVMF only; declared on the VM, never inherited." |
       | "`firmware_debug`" | "bool" | "`false`" | "Select DEBUG OVMF for firmware-hang diagnosis. I/O port 0x402 output joins the machine serial log on QEMU and vmlab-hv. Preserves secure boot, network variant and VARS. x86_64 OVMF only; per VM." |
@@ -98,6 +102,8 @@ SRC
       | "`tpm`" | "bool" | "inherited" | "Enable a TPM 2.0 device. Inherited from template, then profile." |
       | "`audio`" | "bool" | "`false`" | "A sound card (Intel HDA) whose playback is the host audio node `vmlab.<lab>.<machine>`. The VM's own; never inherited. Needs `hypervisor = \"vmlab\"`. See [Guest audio](guide_audio)." |
       | "`microphone`" | "bool" | "`false`" | "The host's default microphone as the sound card's capture stream. Needs `audio = true` and `hypervisor = \"vmlab\"`." |
+      | "`window_device`" | "bool" | "`false`" | "The window device of the apps console: a second shared-memory PCI device (version 2 of the VMLABDSP layout, 32 window slots) that a helper in a Windows guest publishes app windows into, one surface each. Needs `hypervisor = \"vmlab\"`, a Windows profile on q35 and **Secure Boot off**, because the guest's IVSHMEM driver does not load under Secure Boot. Allowed with every `gpu {}` mode and with none, and beside `virtual_display`. The VM's own; never inherited. Changes the VM's hardware, so online snapshots taken without it no longer restore, and the reverse. See the notes below." |
+      | "`window_device_memory`" | "std.ByteSize" | "`256MiB`" | "The window device's shared memory: a power of two of at least `64MiB`. Two buffers of a window take 16.6MiB at 1920x1080 and 66.4MiB at 3840x2160; a window that does not fit gets no slot. Needs `window_device = true`." |
       | "`usb`" | "bool" | "inherited" | "Boot with a hot-plug xHCI controller so [vmlab usb](cmd_usb) can pass host USB devices in. Inherited from the profile only — a template has no say; off when neither sets it. Changes the VM's hardware, so online snapshots taken without it no longer restore." |
       | "`secure_boot`" | "bool" | "inherited, else `false`" | "Enable secure boot; OVMF only. Inherited from template, then profile; no shipped profile turns it on (see [Profiles](guide_profiles)). On aarch64 the guest's own kernel can rewrite the key store, and `up` warns about it; see the notes below." |
       | "`secure_boot_keys`" | "utf8" | "inherited, else `microsoft`" | "The key store secure boot starts from. `microsoft`: the bundled store with Microsoft's keys enrolled. `setup`: the blank store, so the firmware starts in setup mode and the guest enrolls its own keys on first boot; the VM's `OVMF_VARS.fd` keeps them. Inherited from template, then profile. Needs `secure_boot = true`. See [Host and firmware](guide_host)." |
@@ -140,6 +146,8 @@ SRC
     li "`profile`, if set, names a known profile."
     li "A VM on `hypervisor = \"vmlab\"`, declared or from the host default, is refused anything vmlab-hv cannot run yet, one line per reason naming the phase that brings it: on the pc machine, a virtio-net NIC and a pinned `tsc` (the machine core, IDE, `isa-serial`, a named CPU, e1000, PCnet, the floppy, the UHCI tablet and Cirrus are delivered, 4a to 4d); a floppy on a machine other than pc; `accel = \"tcg\"` (3); a display device other than std VGA or virtio-vga, a NIC model other than virtio-net, a `cpu_model` or `input = \"usb\"`, except on a macOS guest; and `qemu_args`, in every phase. Every x86 VM is on vmlab-hv, so for one of them each of these is an error with no QEMU fallback, and so is a host without usable KVM. A pinned `tsc` is supported on q35 under KVM. A macOS guest runs with the `macos` profile's hardware: its VMware SVGA, USB keyboard and CPU model; another `cpu_model` for it is refused. Firmware, display and machine usually come from the template, so validation reads them where the template is in the store, and `up` checks again."
     li "`audio = true` or `microphone = true` on a VM that runs on QEMU is refused, naming vmlab-hv; `microphone = true` without `audio = true` is refused on either."
+    li "`window_device = true` is refused on a VM that runs on QEMU, on a profile that is not Windows, on the pc machine, and where `secure_boot` resolves to `true` (from the VM, its template or its profile); each message names the fix. `window_device_memory` without `window_device = true`, or of a size that is not a power of two of at least `64MiB`, is refused. At `up`, a VM whose UEFI variable store was booted with Secure Boot on is refused too: that store keeps its enrolled keys, so the secure-boot firmware still enforces Secure Boot with `secure_boot = false`. vmlab does not replace the store; move its `OVMF_VARS.fd` aside to start on a fresh one (the VM loses its UEFI boot entries and variables), or drop `window_device`."
+    li "A VM with a `board`, its own or its template's, is refused what the board does not have: a RAM size the board is not made with (`pi4b` and `cm4` 1, 2, 4 or 8 GiB, `pi400` 4 GiB, `pi3b` 1 GiB), more than four vCPUs, a second disk, a CD-ROM, a floppy or `media`, more than one NIC, a `gpu {}`, audio, `usb`, a TPM, a `cpu_model`, any firmware setting, a fixed `clock` (the board has no clock chip; `clock = \"host\"` sets its time through the agent), an agent channel other than the board's UART (use the `raspios` or `ubuntu-raspi` profile), and `hypervisor = \"qemu\"`. Unset `cpus` and `memory` take the profile's where the board has that size, else four and the board's largest size up to 2 GiB. Its NIC is the board's own (GENET on group B2, a LAN9514 on the Pi 3B) on a stream socket, never a TAP. Shares ride SMB: a board has no virtio-fs device."
     li "`cdrom` and `floppy` name files that exist under the lab root."
     li "`clock` is `host`, `snapshot`, or an RFC 3339 date-time such as `2020-01-01T00:00:00Z`."
     li "`secure_boot = true` is rejected when the firmware resolves to `seabios`. Either value may have been inherited, so the message names the layer each came from."
@@ -226,6 +234,7 @@ SRC
       | "`password`" | "utf8" | "none" | "The account's password, written plainly. Required on a Windows-family profile." |
       | "`elevated`" | "bool" | "`true`" | "Run the session elevated. Windows only; declaring it on a Linux-family or macOS-family profile is an error." |
       | "`default`" | "bool" | "implied" | "Make this the machine's default identity. Implied when the machine declares exactly one login." |
+      | "`autologon`" | "bool" | "`false`" | "Windows only: log this account on at the console at boot. The agent applies it at `vmlab up`, with the password as the LSA secret. Only on the machine's default login." |
   }
   p <<DOC
     The family the rules are judged against is the machine's resolved
@@ -237,6 +246,7 @@ SRC
   list {
     li "On a Windows family, every login has a `password`; the agent runs as LocalSystem and there is no credential-free logon."
     li "On a Linux or macOS family, no login declares `elevated`; root is root, and the field would be read nowhere. A login there needs no `password`: the agent is root."
+    li "Only the machine's default login declares `autologon`, never on a Linux or macOS family and never on a template's login."
     li "No two logins on one machine share a label."
     li "At most one login on a machine sets `default = true`; the message names both."
   }

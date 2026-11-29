@@ -402,6 +402,11 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             check_disk_block(&file.root, d, &mut issues);
         }
         check_disk_names(&format!("vm \"{}\"", vm.name), &vm.extra_disks, &mut issues);
+        check_window_device(
+            vm,
+            login_family(effective_profile_name(vm, TemplateLayer::of(vm, ctx).meta()).as_deref()),
+            &mut issues,
+        );
         if let Some(gpu) = &vm.gpu {
             check_virtual_display_family(
                 gpu,
@@ -836,7 +841,7 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
                     ));
                 }
             }
-            TemplateSource::Iso(a) | TemplateSource::Qcow2(a) => {
+            TemplateSource::Iso(a) | TemplateSource::Qcow2(a) | TemplateSource::Image(a) => {
                 if let ArtefactSource::Path { path, span } = a
                     && !file.root.join(path).is_file()
                 {
@@ -853,6 +858,11 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
                 ));
             }
             _ => {}
+        }
+        if let Some(board) = t.board {
+            for why in board_template_refusals(t, board) {
+                issues.push(Issue::at(t.span, why));
+            }
         }
         for m in &t.media {
             check_media(&file.root, m, &mut issues);
@@ -1582,6 +1592,46 @@ fn check_logins(
                 default = Some(login);
             }
         }
+        // Autologon is Winlogon's (apps console H7), and it logs on the one
+        // account the console session belongs to.
+        if login.autologon {
+            if matches!(family, LoginFamily::Linux | LoginFamily::Macos) {
+                issues.push(Issue::at(
+                    login.span,
+                    format!(
+                        "{kind} \"{machine}\": login \"{}\" declares `autologon`, which is \
+                         Windows-only",
+                        login.label
+                    ),
+                ));
+            } else if kind == "template" {
+                issues.push(Issue::at(
+                    login.span,
+                    format!(
+                        "{kind} \"{machine}\": login \"{}\" declares `autologon`, which only a \
+                         machine's default login can — a template login is never one (PRD §19.2)",
+                        login.label
+                    ),
+                ));
+            }
+        }
+    }
+    // Only the default login may log on at the console: `app run` without
+    // `--user` runs as the default login, and in the console session.
+    if kind != "template" {
+        let chosen = crate::config::model::default_login(logins).map(|l| l.label.as_str());
+        for login in logins.iter().filter(|l| l.autologon) {
+            if Some(login.label.as_str()) != chosen {
+                issues.push(Issue::at(
+                    login.span,
+                    format!(
+                        "{kind} \"{machine}\": login \"{}\" declares `autologon` but is not the \
+                         machine's default login — set `default = true` on it",
+                        login.label
+                    ),
+                ));
+            }
+        }
     }
 }
 
@@ -1997,6 +2047,41 @@ fn check_virtual_display_family(gpu: &Gpu, family: LoginFamily, issues: &mut Iss
     }
 }
 
+/// The window device of the apps console, as the vm block declares it: its
+/// memory only with it, a size vmlab-hv takes, and a Windows guest, whose
+/// helper is the only writer there is. What the resolved hardware decides
+/// (the hypervisor, q35, Secure Boot) is in [`super::hypervisor`]'s lists.
+fn check_window_device(vm: &Vm, family: LoginFamily, issues: &mut IssueList) {
+    use vmlab_hv_proto::machine::WindowDisplay;
+    let name = &vm.name;
+    if let Some(size) = vm.window_device_memory {
+        if !vm.window_device {
+            issues.push(Issue::at(
+                vm.span,
+                format!("vm \"{name}\": window_device_memory requires window_device = true"),
+            ));
+        }
+        if !WindowDisplay::valid_memory_bytes(size, WindowDisplay::MAX_SLOTS) {
+            issues.push(Issue::at(
+                vm.span,
+                format!(
+                    "vm \"{name}\": window_device_memory must be a power of two that holds the \
+                     slot table and two 3840x2160 XRGB buffers; use at least 64MiB"
+                ),
+            ));
+        }
+    }
+    if vm.window_device && matches!(family, LoginFamily::Linux | LoginFamily::Macos) {
+        issues.push(Issue::at(
+            vm.span,
+            format!(
+                "vm \"{name}\": window_device = true is for Windows guests (a Linux guest keeps \
+                 waypipe and X11); this guest profile is not Windows"
+            ),
+        ));
+    }
+}
+
 /// A `gpu {}` (PRD §5.2) — a VM's, or the build VM's a template or variant
 /// declares (§6.1): `host_gpu`, when written, names something, and this host
 /// can give the block its host GPU. `who` is the block it sits in, as the
@@ -2164,6 +2249,47 @@ fn check_hypervisors(lab: &Lab, ctx: &dyn ValidationContext, issues: &mut IssueL
             issues.push(Issue::at(m.span(), why));
         }
     }
+}
+
+/// What a board template (phase raspi RV1, RV2) declares that a board build
+/// cannot do: a board is aarch64, boots its SD card and has no CD drive, so
+/// its build starts from a published image (or a prepared card, or another
+/// board template) and attaches no media or second disk.
+fn board_template_refusals(t: &TemplateDef, board: crate::config::model::Board) -> Vec<String> {
+    let name = &t.name;
+    let b = board.as_str();
+    let mut why = Vec::new();
+    if board.raspi().is_none() {
+        why.push(format!(
+            "template \"{name}\": board = \"{b}\" — vmlab-hv does not model it yet; card {} of \
+             phase raspi brings it",
+            board.delivered_by()
+        ));
+    }
+    if t.arch != "aarch64" {
+        why.push(format!(
+            "template \"{name}\": board = \"{b}\" is aarch64, and this template is {} — set \
+             arch = \"aarch64\"",
+            t.arch
+        ));
+    }
+    if matches!(
+        t.source,
+        TemplateSource::Iso(_) | TemplateSource::Scratch { .. }
+    ) {
+        why.push(format!(
+            "template \"{name}\": a board = \"{b}\" build boots its SD card and has no CD \
+             drive — start it from a published image (`source \"image\" {{ url = … }}`), a \
+             prepared card (`qcow2`) or another board template"
+        ));
+    }
+    if !t.media.is_empty() || !t.extra_disks.is_empty() {
+        why.push(format!(
+            "template \"{name}\": a board = \"{b}\" build has one disk, its SD card, and no \
+             drive for media — remove the `media` and `disk` blocks"
+        ));
+    }
+    why
 }
 
 fn selected_hypervisor(machine: MachineCfg<'_>, ctx: &dyn ValidationContext) -> HypervisorKind {
@@ -2370,6 +2496,7 @@ pub(crate) mod tests {
             input: None,
             tsc: None,
             accel: None,
+            board: None,
             created: chrono::Utc::now(),
             origin: None,
             registry: None,
@@ -4514,6 +4641,61 @@ lab "l" { vm "a" { template = "x86_64/t" profile = "linux-modern"
         );
     }
 
+    /// Autologon is Windows-only, and only on the machine's default login.
+    #[test]
+    fn autologon_is_on_a_windows_machines_default_login_only() {
+        let lab = |profile: &str, logins: &str| {
+            format!(
+                "import <vmlab.wcl>\nlab \"l\" {{ vm \"a\" {{ template = \"x86_64/t\" \
+                 profile = \"{profile}\"\n{logins} }} }}"
+            )
+        };
+        assert!(
+            errs(&lab(
+                "windows-11",
+                r#"login "dev" { user = "dev" password = "pw" autologon = true }"#
+            ))
+            .is_empty(),
+            "a lone Windows login is the default"
+        );
+        assert!(
+            errs(&lab(
+                "windows-11",
+                r#"login "dev" { user = "dev" password = "pw" default = true autologon = true }
+                   login "admin" { user = "admin" password = "pw" }"#
+            ))
+            .is_empty()
+        );
+        let es = errs(&lab(
+            "windows-11",
+            r#"login "dev" { user = "dev" password = "pw" default = true }
+               login "admin" { user = "admin" password = "pw" autologon = true }"#,
+        ));
+        assert!(
+            es.iter().any(|m| m.contains(
+                "login \"admin\" declares `autologon` but is not the machine's default login"
+            )),
+            "{es:#?}"
+        );
+        let es = errs(&lab(
+            "linux-modern",
+            r#"login "dev" { user = "dev" autologon = true }"#,
+        ));
+        assert!(
+            es.iter()
+                .any(|m| m.contains("`autologon`, which is Windows-only")),
+            "{es:#?}"
+        );
+        assert_err(
+            r#"import <vmlab.wcl>
+lab "l" {}
+template "t" { arch = "x86_64" version = "1" profile = "windows-11" source "scratch" {}
+  login "dev" { user = "dev" password = "pw" autologon = true }
+}"#,
+            "a template login is never one",
+        );
+    }
+
     #[test]
     fn template_logins_use_the_same_validation_as_machine_logins() {
         assert_err(
@@ -5518,6 +5700,48 @@ lab "l" {
         assert!(es.is_empty(), "{es:#?}");
     }
 
+    /// Phase raspi RV1: a Pi 4B on the `raspios` profile validates, and what
+    /// its board does not have is refused naming the board: a RAM size it is
+    /// not made with, a second disk, a sound card, a TPM, firmware settings,
+    /// QEMU, an agent channel other than the board's UART.
+    #[test]
+    fn a_board_vm_is_refused_what_its_board_does_not_have() {
+        let pi = |extra: &str| {
+            hv_errs(
+                &HvHost::kvm(),
+                &format!(
+                    r#"vm "pi" {{ template = "scratch" arch = "aarch64" disk = 8GiB board = "pi4b" {extra} }}"#
+                ),
+            )
+        };
+        let es = pi(r#"profile = "raspios""#);
+        assert!(es.is_empty(), "{es:#?}");
+        let es = pi(r#"profile = "raspios" memory = 3GiB"#);
+        assert!(
+            es.iter().any(|e| e.contains("3072 MiB of memory")),
+            "{es:#?}"
+        );
+        let es = pi(
+            r#"profile = "raspios" audio = true tpm = true firmware = "ovmf" disk "d" { size = 1GiB }"#,
+        );
+        for want in ["a sound card", "a TPM", "`firmware`", "a second disk"] {
+            assert!(es.iter().any(|e| e.contains(want)), "{want}: {es:#?}");
+        }
+        let es = pi(r#"profile = "raspios" hypervisor = "qemu""#);
+        assert!(es.iter().any(|e| e.contains("vmlab-hv only")), "{es:#?}");
+        let es = pi(r#"profile = "linux-modern""#);
+        assert!(
+            es.iter()
+                .any(|e| e.contains("agent_transport = \"virtio-serial\"")),
+            "{es:#?}"
+        );
+        let es = hv_errs(
+            &HvHost::kvm(),
+            r#"vm "pi" { template = "scratch" arch = "aarch64" disk = 8GiB board = "cm5" profile = "raspios" }"#,
+        );
+        assert!(es.iter().any(|e| e.contains("RC17")), "{es:#?}");
+    }
+
     /// Audio is vmlab-hv's (hv-audio D7): on QEMU — named or the host's
     /// default — each key is refused naming the hypervisor that brings it,
     /// and a microphone with no sound card is refused on either.
@@ -5539,6 +5763,64 @@ lab "l" {
         );
         assert_eq!(es.len(), 1, "{es:#?}");
         assert!(es[0].contains("set audio = true"), "{es:#?}");
+    }
+
+    /// The window device of the apps console (AC4): a Windows VM on
+    /// vmlab-hv takes it beside any `gpu {}` mode or none, with Secure Boot
+    /// off; everything else is refused by name with its fix.
+    #[test]
+    fn the_window_device_is_a_windows_q35_vmlab_hv_setting_with_secure_boot_off() {
+        let base = r#"template = "scratch" arch = "x86_64" disk = 10GiB"#;
+        for gpu in [
+            "",
+            r#"gpu { mode = "virgl" }"#,
+            r#"gpu { mode = "vulkan" }"#,
+            r#"gpu { mode = "passthrough" virtual_display = true }"#,
+        ] {
+            let es = hv_errs(
+                &HvHost::kvm(),
+                &format!(
+                    r#"vm "v" {{ {base} profile = "windows-11" window_device = true window_device_memory = 512MiB {gpu} }}"#
+                ),
+            );
+            assert!(
+                es.iter().all(|e| !e.contains("window_device")),
+                "{gpu}: {es:#?}"
+            );
+        }
+        let refused = |body: &str, want: &[&str]| {
+            let es = hv_errs(&HvHost::kvm(), &format!(r#"vm "v" {{ {base} {body} }}"#));
+            let hits: Vec<_> = es.iter().filter(|e| e.contains("window_device")).collect();
+            assert_eq!(hits.len(), 1, "{body}: {es:#?}");
+            for word in want {
+                assert!(hits[0].contains(word), "{body}: {word}: {es:#?}");
+            }
+        };
+        refused(
+            r#"profile = "windows-11" secure_boot = true window_device = true"#,
+            &["needs Secure Boot off", "set secure_boot = false"],
+        );
+        refused(
+            r#"profile = "windows-11" hypervisor = "qemu" window_device = true"#,
+            &["needs hypervisor = \"vmlab\""],
+        );
+        refused(
+            r#"profile = "linux-modern" window_device = true"#,
+            &["is for Windows guests", "not Windows"],
+        );
+        refused(r#"profile = "windows-xp" window_device = true"#, &["q35"]);
+        refused(
+            r#"profile = "windows-11" window_device_memory = 256MiB"#,
+            &["requires window_device = true"],
+        );
+        for size in ["32MiB", "192MiB"] {
+            refused(
+                &format!(
+                    r#"profile = "windows-11" window_device = true window_device_memory = {size}"#
+                ),
+                &["power of two", "at least 64MiB"],
+            );
+        }
     }
 
     /// vmlab-hv serves a VM's virtio-fs itself, so an explicit virtiofs

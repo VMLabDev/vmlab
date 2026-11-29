@@ -340,6 +340,13 @@ fn vm_refusals(
             .media
             .iter()
             .any(|m| m.kind == crate::config::model::MediaKind::Floppy);
+    if let Some(board) = vm.board.or(hardware.and_then(|h| h.board)) {
+        board_refusals(vm, board, arch.as_deref(), &mut why);
+        if let Some(h) = hardware {
+            board_hardware_refusals(name, board, h, &mut why);
+        }
+        return why;
+    }
     if emulated {
         if has_floppy {
             why.push(format!(
@@ -352,6 +359,11 @@ fn vm_refusals(
         }
         return why;
     }
+    // Without the resolved hardware, the vm block's own setting still says
+    // whether it boots with Secure Boot.
+    if hardware.is_none() && vm.window_device && vm.secure_boot == Some(true) {
+        why.push(window_device_secure_boot(name));
+    }
     why.extend(vm_hardware_refusals(
         name,
         hardware,
@@ -360,6 +372,164 @@ fn vm_refusals(
         delivered,
     ));
     why
+}
+
+/// What a board VM declares that its board does not have (phase raspi RV1):
+/// the board decides the machine, so it takes one disk, its SD card, one
+/// NIC, the board's own, no CD-ROM or floppy, no `gpu {}`, no audio, no USB
+/// passthrough, no TPM and no firmware settings. A board vmlab-hv does not
+/// model yet is named with the card that brings it.
+fn board_refusals(vm: &Vm, board: super::model::Board, arch: Option<&str>, why: &mut Vec<String>) {
+    let name = &vm.name;
+    let b = board.as_str();
+    let mut refuse = |what: &str, fix: &str| {
+        why.push(format!(
+            "vm \"{name}\": {what} — a board = \"{b}\" machine does not have it (phase raspi \
+             RV1); {fix}"
+        ));
+    };
+    if board.raspi().is_none() {
+        refuse(
+            "a board vmlab-hv does not model yet",
+            &format!(
+                "card {} of phase raspi brings it; use pi4b, pi400, cm4 or pi3b",
+                board.delivered_by()
+            ),
+        );
+    }
+    if let Some(arch) = arch.filter(|a| *a != "aarch64") {
+        refuse(
+            &format!("arch = \"{arch}\""),
+            "a Raspberry Pi is aarch64: set arch = \"aarch64\"",
+        );
+    }
+    if !vm.extra_disks.is_empty() {
+        refuse(
+            "a second disk",
+            "its one disk is the SD card; remove the `disk {}` blocks",
+        );
+    }
+    let has_floppy = vm.floppy.is_some()
+        || vm
+            .media
+            .iter()
+            .any(|m| m.kind == super::model::MediaKind::Floppy);
+    if vm.cdrom.is_some() || !vm.media.is_empty() || has_floppy {
+        refuse(
+            "a CD-ROM or floppy drive",
+            "copy the files in with `vmlab cp` instead",
+        );
+    }
+    if vm.nics.len() > 1 {
+        refuse(
+            &format!("{} NICs", vm.nics.len()),
+            "a board has one NIC, its own; keep one `nic {}` block",
+        );
+    }
+    if vm.gpu.is_some() {
+        refuse(
+            "a `gpu {}` block",
+            "its display is the firmware's framebuffer; remove it",
+        );
+    }
+    if vm.audio || vm.microphone {
+        refuse("a sound card", "remove `audio` and `microphone`");
+    }
+    if vm.usb == Some(true) {
+        refuse("USB passthrough", "remove `usb`");
+    }
+    if vm.tpm == Some(true) {
+        refuse("a TPM", "remove `tpm`");
+    }
+    let firmware_keys = [
+        (vm.firmware.is_some(), "firmware"),
+        (vm.secure_boot.is_some(), "secure_boot"),
+        (vm.secure_boot_keys.is_some(), "secure_boot_keys"),
+        (vm.secure_boot_vars.is_some(), "secure_boot_vars"),
+        (vm.firmware_network_stack, "firmware_network_stack"),
+        (vm.firmware_debug, "firmware_debug"),
+        (
+            vm.firmware_width.is_some() || vm.firmware_height.is_some(),
+            "firmware_width",
+        ),
+    ];
+    for (set, key) in firmware_keys {
+        if set {
+            refuse(
+                &format!("`{key}`"),
+                &format!(
+                    "vmlab-hv boots the board from its SD card's boot partition; remove `{key}`"
+                ),
+            );
+        }
+    }
+    if vm.cpu_model.is_some() {
+        refuse(
+            "a `cpu_model`",
+            "the board's own core is its CPU; remove it",
+        );
+    }
+    // Group B1 and B2 have no clock chip to start at an instant (RV5).
+    if matches!(vm.clock, super::model::Clock::Fixed(_)) {
+        refuse(
+            "a fixed `clock`",
+            "the board has no clock chip to start at an instant; use clock = \"host\" or \"snapshot\"",
+        );
+    }
+}
+
+/// What a board VM's resolved hardware asks for that its board does not
+/// have: a RAM size it is not made with (design Q6), more vCPUs than its
+/// four cores (fewer are allowed, RK7), an agent channel other than the
+/// board's UART, a TPM, firmware or a GPU inherited from a template or a
+/// profile.
+fn board_hardware_refusals(
+    name: &str,
+    board: super::model::Board,
+    h: &ResolvedVm,
+    why: &mut Vec<String>,
+) {
+    use crate::profiles::AgentTransport;
+    let b = board.as_str();
+    let mut refuse = |what: &str, fix: &str| {
+        why.push(format!(
+            "vm \"{name}\": {what} — a board = \"{b}\" machine does not have it (phase raspi \
+             RV1); {fix}"
+        ));
+    };
+    let sizes = board.ram_sizes();
+    if !sizes.contains(&h.memory) {
+        let list: Vec<String> = sizes.iter().map(|s| format!("{}MiB", s >> 20)).collect();
+        refuse(
+            &format!("{} MiB of memory", h.memory >> 20),
+            &format!("a {b} is made with {}", list.join(", ")),
+        );
+    }
+    if !(1..=super::model::Board::CPUS).contains(&h.cpus) {
+        refuse(
+            &format!("{} vCPUs", h.cpus),
+            &format!("set cpus to at most {}", super::model::Board::CPUS),
+        );
+    }
+    if matches!(
+        h.agent_transport,
+        AgentTransport::VirtioSerial | AgentTransport::IsaSerial
+    ) {
+        refuse(
+            &format!("agent_transport = \"{}\"", h.agent_transport.as_str()),
+            "use a Raspberry Pi profile (`raspios`, `ubuntu-raspi`), whose agent rides the \
+             board's UART (agent_transport = \"board-uart\")",
+        );
+    }
+    if h.tpm {
+        refuse("a TPM", "set `tpm = false`");
+    }
+    if h.gpu.is_some() {
+        refuse("a `gpu {}` block", "remove it");
+    }
+    if h.cpu_model.is_some() {
+        refuse("a `cpu_model`", "remove it");
+    }
 }
 
 /// What an aarch64 guest's resolved hardware asks for that vmlab-hv's
@@ -374,7 +544,6 @@ fn vm_refusals(
 /// no TPM yet. A VM with no display device runs headless, on its serial
 /// console.
 fn virt_hardware_refusals(name: &str, h: &ResolvedVm, why: &mut Vec<String>) {
-    use crate::profiles::AgentTransport;
     let mut refuse = |what: &str, fix: &str| {
         why.push(format!(
             "vm \"{name}\": {what} — vmlab-hv's emulated aarch64 `virt` machine does not \
@@ -432,14 +601,20 @@ fn virt_hardware_refusals(name: &str, h: &ResolvedVm, why: &mut Vec<String>) {
             "use a virtio-net NIC",
         );
     }
-    if h.agent_transport == AgentTransport::IsaSerial {
+    if h.agent_transport.is_uart() {
         refuse(
-            "agent_transport = \"isa-serial\"",
+            &format!("agent_transport = \"{}\"", h.agent_transport.as_str()),
             "use agent_transport = \"virtio-serial\"",
         );
     }
     if h.apple_smc {
         refuse("an Apple SMC", "remove `apple_smc`");
+    }
+    if h.window_device.is_some() {
+        refuse(
+            "the window device of the apps console",
+            "remove `window_device`; it is for Windows guests on q35",
+        );
     }
 }
 
@@ -451,6 +626,17 @@ pub(crate) fn vmlab_vm_launch_refusals(
     has_nics: bool,
     has_floppy: bool,
 ) -> Vec<String> {
+    if let Some(board) = hardware.board {
+        let mut why = Vec::new();
+        if has_floppy {
+            why.push(format!(
+                "vm \"{}\": a floppy drive — a board machine has none (phase raspi RV1)",
+                hardware.name
+            ));
+        }
+        board_hardware_refusals(&hardware.name, board, hardware, &mut why);
+        return why;
+    }
     if emulated_guest(&hardware.arch) {
         let mut why = Vec::new();
         if has_floppy {
@@ -496,6 +682,18 @@ fn vm_hardware_refusals(
     why
 }
 
+/// The refusal of a window device on a VM that boots with Secure Boot on
+/// (apps console D9): the guest's IVSHMEM driver loads with Secure Boot off
+/// only, and vmlab ships no signed driver.
+fn window_device_secure_boot(name: &str) -> String {
+    format!(
+        "vm \"{name}\": window_device = true needs Secure Boot off — the guest's IVSHMEM driver \
+         does not load under Secure Boot — and this VM boots with secure_boot = true (from the \
+         vm block, its template or its profile); set secure_boot = false on the vm block, or \
+         drop `window_device`"
+    )
+}
+
 /// The macos profile's QEMU CPU string: vmlab-hv's `Skylake-Client-v4` is
 /// this model with these edits, pinned from a capture (HV macOS phase).
 pub const MACOS_CPU_MODEL: &str =
@@ -527,6 +725,17 @@ fn hardware_refusals(
         ));
     }
     let pc = legacy_pc(&h.machine);
+    if h.window_device.is_some() {
+        if pc {
+            why.push(format!(
+                "vm \"{name}\": window_device = true needs vmlab-hv's q35 machine, and this VM \
+                 runs on pc; use a Windows profile on q35, or drop `window_device`"
+            ));
+        }
+        if h.secure_boot {
+            why.push(window_device_secure_boot(name));
+        }
+    }
     if pc {
         if h.usb {
             why.push(format!(
@@ -636,6 +845,13 @@ pub fn qemu_refusals(vm: &Vm) -> Vec<String> {
     if vm.gpu.as_ref().is_some_and(|gpu| gpu.virtual_display) {
         why.push(format!("vm \"{name}\": gpu virtual_display needs hypervisor = \"vmlab\"; QEMU does not support the shared-memory virtual monitor"));
     }
+    if vm.window_device {
+        why.push(format!(
+            "vm \"{name}\": window_device = true needs hypervisor = \"vmlab\" — QEMU has no \
+             window device of the apps console (PRD §22); set hypervisor = \"vmlab\", or drop \
+             `window_device`"
+        ));
+    }
     // vmlab gives QEMU no audio device (hv-audio D7): audio is vmlab-hv's.
     for (key, on) in [("audio", vm.audio), ("microphone", vm.microphone)] {
         if on {
@@ -676,6 +892,19 @@ pub fn qemu_x86_refusals(
     host: &HostFacts,
     hardware: Option<&ResolvedVm>,
 ) -> Vec<String> {
+    // A board machine is vmlab-hv's alone too (phase raspi RV1): QEMU's
+    // raspi machines are not the ones vmlab describes.
+    if let MachineCfg::Vm(vm) = machine
+        && selection.kind == HypervisorKind::Qemu
+        && let Some(board) = vm.board.or(hardware.and_then(|h| h.board))
+    {
+        return vec![format!(
+            "vm \"{}\": board = \"{}\" runs on vmlab-hv only, with no QEMU fallback (phase \
+             raspi RV1) — set hypervisor = \"vmlab\", or remove the line",
+            vm.name,
+            board.as_str()
+        )];
+    }
     if !x86_guest(&guest_arch(machine, host, hardware)) {
         return Vec::new();
     }

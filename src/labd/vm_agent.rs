@@ -390,6 +390,13 @@ struct Inner {
     /// One set_time or get_time request in flight at a time: the answers
     /// carry no id.
     time_op: Mutex<()>,
+    /// Incremented per `autologon_set` / `autologon_failed`: whether
+    /// anything changed, or the failure.
+    autologon: watch::Sender<(u64, Result<bool, String>)>,
+    /// Incremented per `console_session` reply, with the console's account.
+    console_session: watch::Sender<(u64, Option<String>)>,
+    /// One autologon request in flight at a time: the answers carry no id.
+    autologon_op: Mutex<()>,
     /// Whether `subscribe_metrics` has been sent on this connection.
     metrics_subscribed: AtomicBool,
     token: String,
@@ -665,6 +672,9 @@ impl AgentHandle {
             time_set: watch::Sender::new((0, None)),
             guest_time: watch::Sender::new((0, 0)),
             time_op: Mutex::new(()),
+            autologon: watch::Sender::new((0, Ok(false))),
+            console_session: watch::Sender::new((0, None)),
+            autologon_op: Mutex::new(()),
             metrics_subscribed: AtomicBool::new(false),
             token,
         });
@@ -1506,6 +1516,45 @@ impl AgentHandle {
             .map_err(|_| anyhow!("agent did not answer get_time within {timeout:?}"))?
             .map_err(|_| anyhow!("agent channel closed"))?;
         Ok(rx.borrow().1)
+    }
+
+    /// Make the guest log `logon`'s account on at its console at boot
+    /// (apps console H7). Returns whether anything was written. Refused on
+    /// an agent that does not advertise [`features::AUTOLOGON`].
+    pub async fn set_autologon(&self, logon: Logon, timeout: Duration) -> Result<bool> {
+        if !self.has_feature(features::AUTOLOGON) {
+            bail!("the guest's agent cannot set autologon (no `autologon` feature)");
+        }
+        let _op = self.inner.autologon_op.lock().await;
+        let mut rx = self.inner.autologon.subscribe();
+        rx.mark_unchanged();
+        self.send_msg(&HostMsg::SetAutologon { logon }).await?;
+        tokio::time::timeout(timeout, rx.changed())
+            .await
+            .map_err(|_| anyhow!("agent did not answer set_autologon within {timeout:?}"))?
+            .map_err(|_| anyhow!("agent channel closed"))?;
+        rx.borrow()
+            .1
+            .clone()
+            .map_err(|msg| anyhow!("the guest refused autologon: {msg}"))
+    }
+
+    /// The account logged on at the guest's console session, as
+    /// `DOMAIN\user`, or `None` when nobody is. Refused on an agent that
+    /// does not advertise [`features::AUTOLOGON`].
+    pub async fn console_user(&self, timeout: Duration) -> Result<Option<String>> {
+        if !self.has_feature(features::AUTOLOGON) {
+            bail!("the guest's agent cannot report the console session (no `autologon` feature)");
+        }
+        let _op = self.inner.autologon_op.lock().await;
+        let mut rx = self.inner.console_session.subscribe();
+        rx.mark_unchanged();
+        self.send_msg(&HostMsg::ConsoleSession).await?;
+        tokio::time::timeout(timeout, rx.changed())
+            .await
+            .map_err(|_| anyhow!("agent did not answer console_session within {timeout:?}"))?
+            .map_err(|_| anyhow!("agent channel closed"))?;
+        Ok(rx.borrow().1.clone())
     }
 
     /// Ask the guest to shut down. The agent acks and then the whole
@@ -3038,6 +3087,18 @@ async fn handle_ctrl(inner: &Arc<Inner>, msg: AgentMsg) {
             let seq = inner.guest_time.borrow().0 + 1;
             let _ = inner.guest_time.send((seq, unix_ms));
         }
+        AgentMsg::AutologonSet { changed } => {
+            let seq = inner.autologon.borrow().0 + 1;
+            let _ = inner.autologon.send((seq, Ok(changed)));
+        }
+        AgentMsg::AutologonFailed { msg } => {
+            let seq = inner.autologon.borrow().0 + 1;
+            let _ = inner.autologon.send((seq, Err(msg)));
+        }
+        AgentMsg::ConsoleSession { user } => {
+            let seq = inner.console_session.borrow().0 + 1;
+            let _ = inner.console_session.send((seq, user));
+        }
         AgentMsg::Pong { instance } => {
             let seq = inner.pong.borrow().0 + 1;
             let _ = inner.pong.send((seq, instance));
@@ -3689,6 +3750,9 @@ mod tests {
             // The guest clipboard, and whether anyone is logged on to the
             // desktop it belongs to (`mock:no-desktop` says nobody is).
             let mut clip = String::new();
+            // The account the mock's autologon is set to, which is also who
+            // its console reports.
+            let mut autologon: Option<String> = None;
             let desktop = !advertised.iter().any(|f| f == "mock:no-desktop");
             let restarted = advertised.iter().any(|f| f == "mock:restarted");
             let replies = advertised.iter().any(|f| f == features::CLIPBOARD_REPLY);
@@ -3988,6 +4052,26 @@ mod tests {
                                                 .unwrap()
                                                 .as_millis()
                                                 as i64,
+                                    })
+                                    .await;
+                                }
+                                // An empty password is refused; the console
+                                // has whoever autologon names.
+                                HostMsg::SetAutologon { logon } => {
+                                    send(if logon.secret.is_empty() {
+                                        AgentMsg::AutologonFailed {
+                                            msg: "no password".into(),
+                                        }
+                                    } else {
+                                        let changed = autologon.as_deref() != Some(&logon.user);
+                                        autologon = Some(logon.user);
+                                        AgentMsg::AutologonSet { changed }
+                                    })
+                                    .await;
+                                }
+                                HostMsg::ConsoleSession => {
+                                    send(AgentMsg::ConsoleSession {
+                                        user: autologon.as_ref().map(|u| format!(r"MOCK\{u}")),
                                     })
                                     .await;
                                 }
@@ -5995,6 +6079,37 @@ mod tests {
         let wait = Duration::from_secs(5);
         assert_eq!(agent.tree_alive("pb-3", wait).await.unwrap(), 3);
         assert_eq!(agent.tree_alive("pb-0", wait).await.unwrap(), 0);
+    }
+
+    /// `set_autologon` says whether it changed anything, carries the guest's
+    /// refusal back, and both autologon requests are refused by name on an
+    /// agent without the feature.
+    #[tokio::test]
+    async fn autologon_round_trips_and_is_refused_without_the_feature() {
+        let wait = Duration::from_secs(600);
+        let logon = |secret: &str| Logon {
+            user: "dev".into(),
+            secret: secret.into(),
+            elevated: false,
+        };
+        let (_dir, path) = mock_agent_with(true, vec!["exec".into(), "autologon".into()]).await;
+        let agent = AgentHandle::connect(&path, HANDSHAKE).await.unwrap();
+        assert_eq!(agent.console_user(wait).await.unwrap(), None);
+        assert!(agent.set_autologon(logon("pw"), wait).await.unwrap());
+        assert!(!agent.set_autologon(logon("pw"), wait).await.unwrap());
+        assert_eq!(
+            agent.console_user(wait).await.unwrap().as_deref(),
+            Some(r"MOCK\dev")
+        );
+        let refused = agent.set_autologon(logon(""), wait).await.unwrap_err();
+        assert!(refused.to_string().contains("no password"), "{refused}");
+
+        let (_dir, path) = mock_agent_with(true, vec!["exec".into()]).await;
+        let agent = AgentHandle::connect(&path, HANDSHAKE).await.unwrap();
+        let err = agent.set_autologon(logon("pw"), wait).await.unwrap_err();
+        assert!(err.to_string().contains("autologon"), "{err}");
+        let err = agent.console_user(wait).await.unwrap_err();
+        assert!(err.to_string().contains("autologon"), "{err}");
     }
 
     /// `set_time` round-trips, carries the guest's refusal back as an error,

@@ -24,14 +24,30 @@ FIELDS = {
 }
 
 request = json.loads(sys.argv[1])
-device = next(path for path in Path('/sys/bus/pci/devices').iterdir()
-              if (path / 'vendor').read_text().strip() == '0x1af4'
-              and (path / 'device').read_text().strip() == '0x1110')
-with (device / 'config').open('r+b', buffering=0) as config:
-    config.seek(4)
-    command = struct.unpack('<H', config.read(2))[0]
-    config.seek(4)
-    config.write(struct.pack('<H', command | 2))
+
+
+def find(version):
+    """The IVSHMEM function whose region has this VMLABDSP version: a machine
+    can have the monitor (1) and the window device (2) side by side."""
+    for path in sorted(Path('/sys/bus/pci/devices').iterdir()):
+        if (path / 'vendor').read_text().strip() != '0x1af4' \
+                or (path / 'device').read_text().strip() != '0x1110':
+            continue
+        with (path / 'config').open('r+b', buffering=0) as config:
+            config.seek(4)
+            command = struct.unpack('<H', config.read(2))[0]
+            config.seek(4)
+            config.write(struct.pack('<H', command | 2))
+        with (path / 'resource2').open('r+b', buffering=0) as resource:
+            page = mmap.mmap(resource.fileno(), 4096)
+            found = page[:8] == b'VMLABDSP' and struct.unpack_from('<I', page, 8)[0] == version
+            page.close()
+        if found:
+            return path
+    raise SystemExit('no VMLABDSP device of version %d' % version)
+
+
+device = find(2)  # the window device
 line = (device / 'resource').read_text().splitlines()[2].split()
 size = int(line[1], 16) - int(line[0], 16) + 1
 with (device / 'resource2').open('r+b', buffering=0) as resource, \

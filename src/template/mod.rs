@@ -14,6 +14,7 @@ pub mod meta;
 pub mod oci_bridge;
 pub mod qimg;
 pub mod registries;
+pub mod sdcard;
 pub mod store;
 pub mod store_view;
 pub(crate) mod trust;

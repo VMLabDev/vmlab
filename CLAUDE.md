@@ -108,7 +108,15 @@ that eject (#1226), in-process virtio-fs shares and TAP queues served in userspa
 vhost-net (#1227), devices in QEMU's `virt` slots (`describe::virt`), existing QEMU
 identities migrating at the next start; QEMU runs one only to troubleshoot,
 and what vmlab-hv refuses of one fails `up` or `vm start` naming each device,
-with no fallback (#1224). QEMU keeps riscv64 on the `virt` machine
+with no fallback (#1224). **Raspberry Pi machines are declarable** (§22.6, phase raspi RC8): `board =
+"pi4b" | "pi400" | "cm4" | "pi3b"` on a VM or template is vmlab-hv's `raspi`
+machine of the board, booted by its firmware stage from the VM's one disk as
+the SD card, its agent on the board's UART (`agent_transport =
+"board-uart"`, the `raspios` and `ubuntu-raspi` profiles), and a template
+starts from the published image (`source "image"`, `.img.xz`) with the agent
+written to its boot partition as cloud-init first-boot files
+(`template/sdcard.rs`).
+QEMU keeps riscv64 on the `virt` machine
 (`src/qemu/cmdline.rs` composes no q35 or pc argv), which still falls back to
 it automatically with a reason.
 **Existing x86 QEMU identities migrate at the next start** (§22.3), including

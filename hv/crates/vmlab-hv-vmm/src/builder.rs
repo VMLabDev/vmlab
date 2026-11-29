@@ -32,6 +32,9 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     if matches!(desc.machine, Machine::Apple(_)) {
         return crate::apple::validate(desc);
     }
+    if desc.arch == Arch::Riscv64 {
+        return crate::riscv_virt::validate(desc);
+    }
     // The aarch64 machine has its own checks: nothing of an x86 chipset
     // applies to it.
     if desc.arch == Arch::Aarch64 || desc.machine == Machine::Virt {
@@ -657,6 +660,9 @@ pub fn build(
     }
     if matches!(desc.machine, Machine::Apple(_)) {
         return crate::apple::build(desc, paused);
+    }
+    if desc.arch == Arch::Riscv64 {
+        return crate::riscv_virt::build(desc, factory, paused);
     }
     if desc.arch == Arch::Aarch64 || desc.machine == Machine::Virt {
         return crate::virt::build(desc, factory, paused);
@@ -1993,6 +1999,7 @@ mod tests {
             vars: None,
             secure_boot: false,
             bootorder: vec![],
+            sbi: None,
         };
         validate_fw_cfg(&machine).unwrap();
         let mem =
@@ -2079,6 +2086,7 @@ mod tests {
             vars: None,
             secure_boot: false,
             bootorder: vec![],
+            sbi: None,
         };
         validate(&machine).unwrap();
         machine.vfio.push(machine.vfio[0].clone());
@@ -2107,6 +2115,90 @@ mod tests {
                 .contains("reserved for the chipset")
         );
     }
+    /// The window device of the apps console sits beside a virgl or Venus
+    /// display, where the monitor device does not (apps console AC4, K8),
+    /// and it is part of the machine an online snapshot restores against.
+    #[test]
+    fn the_window_device_takes_any_display_and_is_in_the_snapshot_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut machine = desc();
+        machine.machine = Machine::Q35;
+        machine.boot = Boot::Firmware {
+            firmware: FirmwareKind::Seabios,
+            boot_menu: false,
+            code: tiny_bzimage(dir.path()),
+            vars: None,
+            secure_boot: false,
+            bootorder: vec![],
+        };
+        let at = |device| PciAddress {
+            bus: 0,
+            device,
+            function: 0,
+        };
+        machine.window_display = Some(vmlab_hv_proto::machine::WindowDisplay {
+            pci: at(6),
+            memory_bytes: 256 << 20,
+            slots: 32,
+        });
+        assert!(
+            validate(&machine)
+                .unwrap_err()
+                .to_string()
+                .contains("window_display requires q35, a display")
+        );
+        let without = {
+            let mut m = machine.clone();
+            m.window_display = None;
+            m
+        };
+        for gpu in [serde_json::Value::Null, "virgl".into(), "venus".into()] {
+            let render_node = if gpu.is_null() {
+                serde_json::Value::Null
+            } else {
+                "/dev/dri/renderD130".into()
+            };
+            machine.display = Some(
+                serde_json::from_value(serde_json::json!({
+                    "device": "virtio-vga", "gpu": gpu, "render_node": render_node,
+                    "pci": {"bus": 0, "device": 4, "function": 0}, "rom": null,
+                }))
+                .unwrap(),
+            );
+            validate(&machine).unwrap_or_else(|e| panic!("{gpu}: {e}"));
+            // The monitor device still refuses an accelerated display.
+            if !gpu.is_null() {
+                let mut monitor = machine.clone();
+                monitor.virtual_display = Some(vmlab_hv_proto::machine::VirtualDisplay {
+                    pci: at(5),
+                    memory_bytes: 128 << 20,
+                });
+                assert!(
+                    validate(&monitor)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("no virgl/Venus")
+                );
+            }
+        }
+        let mut both = machine.clone();
+        both.display.as_mut().unwrap().gpu = None;
+        both.display.as_mut().unwrap().render_node = None;
+        both.virtual_display = Some(vmlab_hv_proto::machine::VirtualDisplay {
+            pci: at(5),
+            memory_bytes: 128 << 20,
+        });
+        validate(&both).unwrap();
+        // A snapshot taken without the device does not restore with it.
+        let mut plain = without.clone();
+        plain.display = machine.display.clone();
+        assert_ne!(machine_digest(&plain), machine_digest(&machine));
+        machine.window_display.as_mut().unwrap().slots = 1;
+        validate(&machine).unwrap();
+        machine.window_display.as_mut().unwrap().slots = 33;
+        assert!(validate(&machine).is_err());
+    }
+
     #[test]
     fn tablet_serial_uses_the_explicit_controller_address() {
         assert_eq!(
@@ -2325,6 +2417,7 @@ mod tests {
             vars: None,
             secure_boot: false,
             bootorder: vec![],
+            sbi: None,
         };
         machine.ahci_pci = Some(PciAddress {
             bus: 0,
@@ -2367,7 +2460,7 @@ mod tests {
         let mut d = desc();
         d.arch = Arch::Riscv64;
         let err = validate(&d).unwrap_err().to_string();
-        assert!(err.contains("x86_64"), "{err}");
+        assert!(err.contains("riscv64 requires machine=virt"), "{err}");
 
         // An aarch64 machine is the `virt` machine, checked by its module.
         let mut d = desc();
@@ -2438,6 +2531,7 @@ mod tests {
             vars: None,
             secure_boot: false,
             bootorder: vec![],
+            sbi: None,
         };
         machine.audio = Some(section(AudioDevice::Hda, None));
         assert!(
@@ -2582,6 +2676,7 @@ mod tests {
             vars: None,
             secure_boot: false,
             bootorder: vec![],
+            sbi: None,
         };
         machine.tablet = Some(PciAddress {
             bus: 0,

@@ -78,7 +78,8 @@ records on the app channel through the broker.
 
 The guest needs one kernel driver, the Red Hat-signed IVSHMEM driver that
 `guest/vdisplay-windows` already ships. vmlab adds no kernel driver and no
-IddCx driver on this path, so the guest needs no Test Mode.
+IddCx driver on this path, so the guest needs no Test Mode. That driver does
+not load under Secure Boot, so the window device needs Secure Boot off (D9).
 
 ## 1. What the tree has today (findings)
 
@@ -158,7 +159,12 @@ IddCx driver on this path, so the guest needs no Test Mode.
   opened. The guest answers and reports on that channel. ADR-0013 needs no
   amendment.
 - **G6.** The console path as designed adds no vmlab kernel driver and no
-  IddCx driver. If a phase finds that it needs one, the phase stops and
+  IddCx driver. Its one guest driver, the Red Hat IVSHMEM driver, loads with
+  Secure Boot off only, so the window device needs Secure Boot off (D9).
+  vmlab refuses the device on a machine that boots with `secure_boot = true`
+  and on one whose variable store still has Secure Boot on, names the
+  conflict and the fix, and never replaces a variable store. If a phase finds
+  that it needs a driver of its own, the phase stops and
   brings the options back to the operator. A vmlab-signed driver with an
   attestation signature is one of those options: it is not ruled out for
   good (Q7, answered).
@@ -189,7 +195,9 @@ answered).
 In the machine description it is a new optional member beside
 `virtual_display`, with a PCI address, a size and a slot count. vmlab allows
 it for every `gpu` mode and for no `gpu {}` at all: 2D, virgl, Venus and
-win3d guests. It stays vmlab-hv only and Windows only for now (D2, D7).
+win3d guests. It stays vmlab-hv only and Windows only for now (D2, D7), and
+it needs Secure Boot off (D9, G6). The machine setting is `window_device`
+(AC4).
 
 ### L2. The header
 
@@ -515,6 +523,21 @@ control socket of `vmlab-hv` (S1 of the hv specification).
   reset and an online restore under open windows, Wayland and X11 hosts, and
   2D, Venus and win3d guests.
 
+- **Result (AC4, 2026-11-29).** The window device is the vm setting
+  `window_device` (with `window_device_memory`), off by default (Q1), in the
+  machine description of `describe.rs` with 32 slots after every other
+  device, allowed with every `gpu {}` mode and with none, and beside the
+  monitor device. vmlab refuses it on QEMU, on a profile that is not
+  Windows, on the pc machine, with `secure_boot = true` from any layer, and
+  at `up` on a variable store booted with Secure Boot on. Proof: validation
+  and describe tests (`the_window_device_*`), the store refusal in
+  `vars_boot.rs`, the hv builder test that takes the device beside virgl and
+  Venus and puts it in the snapshot digest, and the seam test
+  `monitor_and_window_devices_serve_both` (`vmlab-hv/tests/window_display.rs`):
+  one machine with the monitor at `00:04.0` and the window device at
+  `00:05.0`, 160 monitor frames on the console surface, and the window's
+  surface kept through them and the fallback after them. Run on helios with
+  the debian-13 template: `window_display` 2 passed, `vdisplay` 1 passed.
 - **Result (AC3, 2026-11-29).** The viewer half of the proof holds. W4, W5
   and W7 to W11 are built; `../hv-viewer/SPEC.md` has the change as its D10.
   `crates/vmlab-hv-viewer/tests/app.rs` runs the viewer core against the
@@ -602,6 +625,34 @@ control socket of `vmlab-hv` (S1 of the hv specification).
     readback finishes inside `CopyResource`, and the WARP capture device of
     K11 removes that readback. M10 measures win3d over the real BAR at 57.4
     frames per second, above the D10 bar of 30.
+- **Result (AC6, 2026-11-29).** The proof holds. H7: `autologon = true` on
+  the default `login {}` (Windows only, the default login only, never a
+  template's). At `up`, once the machine's provisions and playbooks are done,
+  the agent's `set_autologon` stores the LSA secret `DefaultPassword` and the
+  Winlogon values, writing only what differs, and `console_session` says who
+  holds the console (`src/labd/autologon.rs`, `guest/agent/src/autologon.rs`).
+  `up` restarts the guest when the values changed, or when nobody logged on
+  within two minutes, at most twice, and mounts the shares again after a
+  restart. H8: `vmlab machine install-window-driver` (the verb name of U4)
+  installs the Red Hat IVSHMEM driver alone as SYSTEM with
+  `guest/vdisplay-windows/install-ivshmem.ps1`: the signer pin, no Test Mode
+  check, and refusals of a build before 20348 (Q6, also checked on the host),
+  Secure Boot on, and no device, each before any change. The run on helios
+  (`x86_64/windows-11#standard`, build 26100, `secure_boot = false`, the
+  window device added by a test launcher, vmlab and vmlab-hv from the branch):
+  the first `up` created the account in a provision and printed `win:
+  autologon: b1314u is logged on at the console (after 1 guest restart)`;
+  `query user` showed it on console session 1, with no plain
+  `DefaultPassword` value. A second `up`, and a fresh boot, needed no
+  restart. The first driver install published `oem13.inf` ("IVSHMEM Device",
+  status OK, service `IVSHMEM` running); the second said it was already
+  installed and changed nothing. Found on the way: `machine.push_file`
+  wrote as the machine's default login, which may not write under
+  `ProgramData`; it now takes `user`, and both installers push as SYSTEM.
+  Left to AC7: the refusal of `app run --user` for another account (Q3) and
+  the install on the first `app run` (U4) belong to the mode `console`,
+  which does not exist yet; `console_session` is what they ask. Left open:
+  the install at template build.
 
 ### P2. The rest of a desktop
 
@@ -645,16 +696,18 @@ the guest family that has no usable one.
 
 ## 9. Spec details still open
 
-- **U1.** Slot count and memory size: 32 and 256 MiB proposed (L7), and
-  whether the size is a setting. AC1 and AC4.
+- **U1.** Settled by AC4: 32 slots, and 256 MiB by default. The size is a
+  setting, `window_device_memory`, a power of two of at least 64 MiB (the
+  table and two buffers of one 3840x2160 window fit in 64 MiB).
 - **U2.** Two or three buffers per slot (L4). AC2.
 - **U3.** How the helper raises and focuses a window of another process
   (B6). AC5.
 - **U4.** The names only. What the settings are is decided: a machine
   setting for the device, off until P3 (Q1), and an autologon setting on the
-  default `login {}` (Q2). Open are the words for the two settings, for
-  `--via console`, and for the verb that installs the driver on an existing
-  machine. AC4, AC6 and AC7.
+  default `login {}` (Q2). The device's words are settled by AC4:
+  `window_device = true` and `window_device_memory` on the vm block. Open are
+  the words for the autologon setting, for `--via console`, and for the verb
+  that installs the driver on an existing machine. AC6 and AC7.
 - **U5.** `windows` crate or hand-written COM in the agent, and the size of
   the binary (H1). AC2.
 - **U6.** Settled for P1: Windows 11 and Windows Server 2022 (Q6, answered).
@@ -669,8 +722,12 @@ the guest family that has no usable one.
   and not through `WM_DROPFILES` (P2). AC10.
 - **U10.** Pointer positions on a guest with more than one monitor (P2).
   AC10.
-- **U11.** Online snapshots across the day the device is added to a machine:
-  a snapshot taken without the device restores a machine without it. AC4.
+- **U11.** Settled by AC4: the window device is part of the machine
+  description, and so of the digest that an online snapshot is restored
+  against. An online snapshot taken without the device does not restore on
+  the machine with it, and the reverse, as with `usb`. Offline snapshots
+  restore across the change. The device is appended after every other PCI
+  device, so adding it moves nothing else.
 - **U12.** Whether ARGB8888 is needed for windows with per-pixel alpha. Not
   before P2.
 
