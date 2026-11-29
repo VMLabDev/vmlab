@@ -1,0 +1,46 @@
+{"ms":54,"watching":1}
+{"ms":59,"started":{"pid":7064}}
+{"ms":2793,"opened":{"height":423,"id":34359738369,"parent":0,"pid":2840,"resizable":false,"session":1,"title":"About Windows","width":460}}
+{"ms":2853,"focused":{"how":"attach","id":34359738369,"ok":true,"seq":1}}
+{"ms":2853,"focus_round_trip_us":{"seq":1,"us":59539}}
+{"ms":2868,"opened":{"height":413,"id":34359738370,"parent":0,"pid":5612,"resizable":false,"session":1,"title":"Character Map","width":477}}
+{"ms":2869,"focused":{"how":"already","id":34359738369,"ok":true,"seq":2}}
+{"ms":2869,"focus_round_trip_us":{"seq":2,"us":15879}}
+{"ms":2869,"focused":{"how":"already","id":34359738369,"ok":true,"seq":3}}
+{"ms":2869,"focus_round_trip_us":{"seq":3,"us":88}}
+{"ms":3326,"changed":{"focused":false,"id":34359738369,"minimized":false,"session":1,"suspended":false,"title":"About Windows"}}
+{"ms":5951,"focused":{"how":"direct after 10 ms","id":34359738369,"ok":true,"seq":4}}
+{"ms":5951,"focus_round_trip_us":{"seq":4,"us":10730}}
+{"ms":5952,"changed":{"focused":true,"id":34359738369,"minimized":false,"session":1,"suspended":false,"title":"About Windows"}}
+{"ms":6625,"changed":{"focused":false,"id":34359738369,"minimized":false,"session":1,"suspended":false,"title":"About Windows"}}
+{"ms":7567,"focused":{"how":"attach","id":34359738370,"ok":true,"seq":5}}
+{"ms":7567,"focus_round_trip_us":{"seq":5,"us":60374}}
+{"ms":7585,"changed":{"focused":true,"id":34359738370,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":7724,"changed":{"focused":false,"id":34359738370,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":9051,"focused":{"how":"direct after 10 ms","id":34359738369,"ok":true,"seq":6}}
+{"ms":9051,"focus_round_trip_us":{"seq":6,"us":10739}}
+{"ms":9052,"changed":{"focused":true,"id":34359738369,"minimized":false,"session":1,"suspended":false,"title":"About Windows"}}
+{"ms":9915,"changed":{"focused":false,"id":34359738369,"minimized":false,"session":1,"suspended":false,"title":"About Windows"}}
+{"ms":10636,"focused":{"how":"attach","id":34359738370,"ok":true,"seq":7}}
+{"ms":10636,"focus_round_trip_us":{"seq":7,"us":60325}}
+{"ms":10654,"changed":{"focused":true,"id":34359738370,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":11012,"changed":{"focused":false,"id":34359738370,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":12121,"focused":{"how":"direct after 10 ms","id":34359738369,"ok":true,"seq":8}}
+{"ms":12121,"focus_round_trip_us":{"seq":8,"us":10888}}
+{"ms":12142,"changed":{"focused":true,"id":34359738369,"minimized":false,"session":1,"suspended":false,"title":"About Windows"}}
+{"ms":13204,"changed":{"focused":false,"id":34359738369,"minimized":false,"session":1,"suspended":false,"title":"About Windows"}}
+{"ms":13705,"focused":{"how":"attach","id":34359738370,"ok":true,"seq":9}}
+{"ms":13705,"focus_round_trip_us":{"seq":9,"us":60888}}
+{"ms":13723,"changed":{"focused":true,"id":34359738370,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":14304,"changed":{"focused":false,"id":34359738370,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":15189,"focused":{"how":"direct after 10 ms","id":34359738369,"ok":true,"seq":10}}
+{"ms":15189,"focus_round_trip_us":{"seq":10,"us":10866}}
+{"ms":15190,"changed":{"focused":true,"id":34359738369,"minimized":false,"session":1,"suspended":false,"title":"About Windows"}}
+{"ms":15397,"changed":{"focused":false,"id":34359738369,"minimized":false,"session":1,"suspended":false,"title":"About Windows"}}
+{"ms":16773,"focused":{"how":"attach","id":34359738370,"ok":true,"seq":11}}
+{"ms":16773,"focus_round_trip_us":{"seq":11,"us":59371}}
+{"ms":16780,"changed":{"focused":true,"id":34359738370,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":17591,"changed":{"focused":false,"id":34359738370,"minimized":false,"session":1,"suspended":false,"title":"Character Map"}}
+{"ms":30092,"closed":{"id":34359738369,"session":1}}
+{"ms":30096,"closed":{"id":34359738370,"session":1}}
+{"ms":30096,"done":true}

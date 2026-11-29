@@ -10,6 +10,10 @@
 //! installed by the template build) or in the foreground for debugging.
 
 mod app;
+// The apps console's capture helper, its portable half (slot writer, heap,
+// pipe lines, window tracker): tested on any host, used on Windows.
+#[cfg(any(windows, test))]
+mod appwin;
 // What autologon of the default login writes on a Windows guest: portable
 // like `rdp`, so the build host's tests reach it.
 #[cfg(any(windows, test))]
@@ -133,6 +137,20 @@ fn main() {
                 };
                 windows::clipboard::helper_main(pipe);
             }
+            // Windows-internal: the apps console's capture helper, which the
+            // agent starts in the console session (windows/appwin).
+            #[cfg(windows)]
+            "--app-helper" => {
+                let Some(pipe) = args_iter.next() else {
+                    eprintln!("vmlab-agent: --app-helper needs a pipe path");
+                    std::process::exit(2);
+                };
+                windows::appwin::helper::helper_main(pipe);
+            }
+            // Undocumented live-test aid: start a program in the console
+            // session and print what the capture helper reports of its windows.
+            #[cfg(windows)]
+            "--app-console-probe" => windows::appwin::probe::main(args_iter.as_slice()),
             // Undocumented live-test aid: run the shared-app RDP preparation
             // once for an account and print what it changed (PRD §20.3).
             #[cfg(windows)]

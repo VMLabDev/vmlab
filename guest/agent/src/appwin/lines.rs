@@ -1,0 +1,221 @@
+//! The JSON lines that the agent service and its console-session capture
+//! helper trade over their two one-way named pipes, one object per line
+//! (DESIGN.md H1, B3 to B6). The agent turns the helper's lines into the
+//! records of the app channel (AC7); the helper turns the agent's into calls.
+//!
+//! - agent → helper: `{"watch":{"session":S,"job":H}}` (serve the windows of
+//!   the processes in the job whose handle `H` the agent duplicated into the
+//!   helper), `{"unwatch":S}`, `{"raise":ID}`, `{"focus":{"id":ID,"seq":N}}`,
+//!   `{"close":ID}`.
+//! - helper → agent: `{"ready":{...}}` once the region is mapped,
+//!   `{"opened":{...}}`, `{"changed":{...}}`, `{"closed":{...}}`,
+//!   `{"refused":{...}}`, `{"focused":{...}}`, `{"log":"..."}`, and
+//!   `{"failed":"..."}` when the helper cannot serve at all and exits.
+
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToHelper {
+    Watch { session: u32, job: u64 },
+    Unwatch { session: u32 },
+    Raise { id: u64 },
+    Focus { id: u64, seq: u64 },
+    Close { id: u64 },
+}
+
+/// A window as the app channel first names it (B3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub session: u32,
+    pub id: u64,
+    pub pid: u32,
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+    /// The window id of its owner window, 0 for none.
+    pub parent: u64,
+    pub resizable: bool,
+}
+
+/// What changed of a window that the app channel reports (B3, W11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub session: u32,
+    pub id: u64,
+    pub title: String,
+    pub minimized: bool,
+    pub focused: bool,
+    pub suspended: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FromHelper {
+    Ready {
+        slots: u32,
+        adapter: String,
+        build: u32,
+    },
+    Opened(Opened),
+    Changed(Changed),
+    Closed {
+        session: u32,
+        id: u64,
+    },
+    /// A window that got no slot, or a session whose program showed no
+    /// window in time (`id` 0) (B4).
+    Refused {
+        session: u32,
+        id: u64,
+        title: String,
+        reason: String,
+    },
+    /// The answer to `focus` (B5): `how` names the way that worked or the
+    /// last one tried (U3).
+    Focused {
+        id: u64,
+        seq: u64,
+        ok: bool,
+        how: String,
+    },
+    Log(String),
+    Failed(String),
+}
+
+impl ToHelper {
+    pub fn line(&self) -> String {
+        match self {
+            ToHelper::Watch { session, job } => json!({"watch": {"session": session, "job": job}}),
+            ToHelper::Unwatch { session } => json!({ "unwatch": session }),
+            ToHelper::Raise { id } => json!({ "raise": id }),
+            ToHelper::Focus { id, seq } => json!({"focus": {"id": id, "seq": seq}}),
+            ToHelper::Close { id } => json!({ "close": id }),
+        }
+        .to_string()
+    }
+
+    pub fn parse(line: &str) -> Option<ToHelper> {
+        let value: Value = serde_json::from_str(line.trim()).ok()?;
+        let (key, body) = value.as_object()?.iter().next()?;
+        let u = |v: &Value, k: &str| v.get(k).and_then(Value::as_u64);
+        Some(match key.as_str() {
+            "watch" => ToHelper::Watch {
+                session: u32::try_from(u(body, "session")?).ok()?,
+                job: u(body, "job")?,
+            },
+            "unwatch" => ToHelper::Unwatch {
+                session: u32::try_from(body.as_u64()?).ok()?,
+            },
+            "raise" => ToHelper::Raise { id: body.as_u64()? },
+            "focus" => ToHelper::Focus {
+                id: u(body, "id")?,
+                seq: u(body, "seq")?,
+            },
+            "close" => ToHelper::Close { id: body.as_u64()? },
+            _ => return None,
+        })
+    }
+}
+
+impl FromHelper {
+    pub fn line(&self) -> String {
+        match self {
+            FromHelper::Ready {
+                slots,
+                adapter,
+                build,
+            } => json!({"ready": {"slots": slots, "adapter": adapter, "build": build}}),
+            FromHelper::Opened(o) => json!({"opened": {
+                "session": o.session, "id": o.id, "pid": o.pid, "title": o.title,
+                "width": o.width, "height": o.height, "parent": o.parent,
+                "resizable": o.resizable,
+            }}),
+            FromHelper::Changed(c) => json!({"changed": {
+                "session": c.session, "id": c.id, "title": c.title,
+                "minimized": c.minimized, "focused": c.focused, "suspended": c.suspended,
+            }}),
+            FromHelper::Closed { session, id } => {
+                json!({"closed": {"session": session, "id": id}})
+            }
+            FromHelper::Refused {
+                session,
+                id,
+                title,
+                reason,
+            } => {
+                json!({"refused": {"session": session, "id": id, "title": title, "reason": reason}})
+            }
+            FromHelper::Focused { id, seq, ok, how } => {
+                json!({"focused": {"id": id, "seq": seq, "ok": ok, "how": how}})
+            }
+            FromHelper::Log(text) => json!({ "log": text }),
+            FromHelper::Failed(text) => json!({ "failed": text }),
+        }
+        .to_string()
+    }
+
+    pub fn parse(line: &str) -> Option<FromHelper> {
+        let value: Value = serde_json::from_str(line.trim()).ok()?;
+        let (key, b) = value.as_object()?.iter().next()?;
+        let u = |k: &str| b.get(k).and_then(Value::as_u64);
+        let u32_ = |k: &str| u(k).and_then(|v| u32::try_from(v).ok());
+        let s = |k: &str| b.get(k).and_then(Value::as_str).map(str::to_string);
+        let f = |k: &str| b.get(k).and_then(Value::as_bool);
+        Some(match key.as_str() {
+            "ready" => FromHelper::Ready {
+                slots: u32_("slots")?,
+                adapter: s("adapter")?,
+                build: u32_("build")?,
+            },
+            "opened" => FromHelper::Opened(Opened {
+                session: u32_("session")?,
+                id: u("id")?,
+                pid: u32_("pid")?,
+                title: s("title")?,
+                width: u32_("width")?,
+                height: u32_("height")?,
+                parent: u("parent")?,
+                resizable: f("resizable")?,
+            }),
+            "changed" => FromHelper::Changed(Changed {
+                session: u32_("session")?,
+                id: u("id")?,
+                title: s("title")?,
+                minimized: f("minimized")?,
+                focused: f("focused")?,
+                suspended: f("suspended")?,
+            }),
+            "closed" => FromHelper::Closed {
+                session: u32_("session")?,
+                id: u("id")?,
+            },
+            "refused" => FromHelper::Refused {
+                session: u32_("session")?,
+                id: u("id")?,
+                title: s("title")?,
+                reason: s("reason")?,
+            },
+            "focused" => FromHelper::Focused {
+                id: u("id")?,
+                seq: u("seq")?,
+                ok: f("ok")?,
+                how: s("how")?,
+            },
+            "log" => FromHelper::Log(b.as_str()?.to_string()),
+            "failed" => FromHelper::Failed(b.as_str()?.to_string()),
+            _ => return None,
+        })
+    }
+
+    /// The app session a line belongs to, for the agent's routing; `None`
+    /// for a line about the helper as a whole or about a window id.
+    pub fn session(&self) -> Option<u32> {
+        match self {
+            FromHelper::Opened(o) => Some(o.session),
+            FromHelper::Changed(c) => Some(c.session),
+            FromHelper::Closed { session, .. } | FromHelper::Refused { session, .. } => {
+                Some(*session)
+            }
+            _ => None,
+        }
+    }
+}
