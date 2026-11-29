@@ -86,6 +86,18 @@ pub fn no_operands(_b: &mut Builder, _record: Record) -> Lifted {
     Lifted::Next
 }
 
+/// The two records of `SimpleSystemI`: `CFINV` of FlagM, and `SB`, the
+/// speculation barrier of Armv8.5 (L9 of phase-aarch64-v8x). This core
+/// does not speculate, so `SB` does what `ISB` does here: nothing, and the
+/// block goes on.
+pub fn simple(b: &mut Builder, record: Record) -> Lifted {
+    match record {
+        Record::CFINV => super::flagm::cfinv(b),
+        Record::SB => Lifted::Next,
+        _ => Lifted::Unsupported,
+    }
+}
+
 /// `CLREX`, `DSB`, `DMB` and `ISB`. The interpreter runs one instruction
 /// after the other and has no cache, so the barriers do nothing. `CLREX`
 /// ends the exclusive mark of the CPU, which the loop holds.
@@ -141,9 +153,34 @@ pub fn mrs(b: &mut Builder, _record: Record, f: &MRSI) -> Lifted {
     }
 }
 
-/// `MSR` of a register.
+/// `MSR` of a register. The PSTATE forms `MSR SSBS, #imm` and `MSR DIT,
+/// #imm` arrive here too: LLVM's PSTATE table gives them features that are
+/// no set of the decoder, so its `MSRpstateImm4` refuses them and the word
+/// falls through to this record (op0 0, CRn 4, Rt 31, the immediate in
+/// CRm). The loop refuses them on a model without the field.
 pub fn msr(b: &mut Builder, _record: Record, f: &MSRI) -> Lifted {
     let fp = b.context().fp;
+    let (op0, op1, crn, crm, op2) = (
+        f.systemreg >> 14,
+        (f.systemreg >> 11) & 7,
+        (f.systemreg >> 7) & 15,
+        (f.systemreg >> 3) & 15,
+        f.systemreg & 7,
+    );
+    if op0 == 0 && crn == 4 && f.rt == 31 && op1 == 3 && matches!(op2, 1 | 2) {
+        let field = if op2 == 1 {
+            PstateField::Ssbs
+        } else {
+            PstateField::Dit
+        };
+        return trap(
+            b,
+            Trap::MsrPstate {
+                field,
+                immediate: crm as u8,
+            },
+        );
+    }
     match f.systemreg {
         NZCV => {
             let value = b.x(f.rt, 64);
@@ -210,10 +247,14 @@ pub fn sys(b: &mut Builder, op1: u32, cn: u32, cm: u32, op2: u32, rt: u32, read:
 }
 
 /// `MSR` of a PSTATE field with an immediate: `SPSel`, `DAIFSet` and
-/// `DAIFClr` in the 3d set. The field is op1:op2.
+/// `DAIFClr` in the 3d set, and `SSBS` and `DIT` (phase-aarch64-v8x N9,
+/// N13), which the loop refuses on a model without them. The field is
+/// op1:op2.
 pub fn msr_pstate(b: &mut Builder, _record: Record, f: &MSRpstateImm0_15) -> Lifted {
     let field = match f.pstatefield {
         0b000_101 => PstateField::SpSel,
+        0b011_001 => PstateField::Ssbs,
+        0b011_010 => PstateField::Dit,
         0b011_110 => PstateField::DaifSet,
         0b011_111 => PstateField::DaifClr,
         _ => return undefined(b),

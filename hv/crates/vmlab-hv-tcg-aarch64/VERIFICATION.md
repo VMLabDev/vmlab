@@ -2909,6 +2909,215 @@ per block, as before.
   against the leader. No QEMU source, no Arm ASL, XML or pseudocode, no
   Unicorn (X1 to X3).
 
+## Card Y3, #1325 (2026-11-29): ordered loads and stores, flags and SB
+
+Scope: L2, L3, L9, N2, N9 and N13 of
+`hv/docs/plans/phase-aarch64-v8x/DESIGN.md`, row Y3 of its cards.
+
+### What changed
+
+- **L2.** `LDLAR` and `STLLR` (LOR) are records of the classes of `LDAR`
+  and `STLR` and take their lifter. `LDAPR` (`RCPCLoad`, LRCPC) is the load
+  of `LDAR`: every load of this core is ordered already. `LDAPUR`,
+  `LDAPURS*` and `STLUR` (LRCPC2) are records of `BaseLoadStoreUnscale` and
+  take the unscaled lifter with the alignment rule of the ordered accesses
+  on every memory (`loadstore::ordered_unscaled`).
+- **L3.** `CFINV`, `RMIF`, `SETF8`, `SETF16` (FlagM), `AXFLAG` and `XAFLAG`
+  (FlagM2) in `lift/flagm.rs`: each reads NZCV as four bits and writes the
+  explicit kind of the lazy flag record. Pure IR.
+- **L9.** `SB` does what `ISB` does here: nothing, and the block goes on.
+  The design says "ends the block as `ISB` does", and `ISB` does not end
+  its block on this core.
+- **N2.** The rows `LORSA_EL1`, `LOREA_EL1`, `LORN_EL1`, `LORC_EL1` and
+  `LORID_EL1`. `LORID_EL1` reads 0 (no region, no descriptor), and the four
+  others read 0 and ignore a write, as both leaders answer (their probe
+  files say `ones=0`). EL0 has no access.
+- **N9, N13.** `State::dit` and `State::ssbs`: bit 24 and bit 12 of CPSR
+  and of an SPSR, `MRS` and `MSR` of the registers `DIT` and `SSBS` (open
+  to EL0), and `MSR DIT, #imm` and `MSR SSBS, #imm` (open to EL0, the bit
+  is CRm<0>). An exception clears DIT and gives SSBS the value of
+  SCTLR_EL1.DSSBS. A legal `ERET` takes both from SPSR_EL1, and a return to
+  an illegal state leaves both as they are. The last two are what the
+  leaders do (below).
+- **Which model has what.** A row of `sysreg::ROWS` can name an ID field
+  (`Row::requires`, `sysreg::IdField`), and an access is undefined on a
+  model whose ID registers lack the field: LO for the LORegions registers,
+  DIT, SSBS 2 for the registers and the `MSR` forms. A row with an ID field
+  is never read inside a block (`reads_stored`). `vmlab-v8.5` sets TS 2
+  (FlagM, FlagM2), LRCPC 2, SB 1, LO 1, DIT 1 and SSBS 2, and the decoder
+  features LOR, RCPC, RCPC_IMMO, FLAGM, ALTFPCMP and SB.
+  `QEMU_NEOVERSE_N1` gets the features LOR and RCPC, and its ID values have
+  named SSBS 2 since card Y2, so our core now has SSBS there too.
+  `vmlab-v8.0` decodes and runs every word as before: each of these words
+  takes the Undefined Instruction exception on it (test `tests/v8x.rs`).
+- **MSR DIT and MSR SSBS with an immediate** reach the record `MSR`: LLVM's
+  PSTATE table gives them the features DIT and SSBS, which are no set of
+  the decoder, so `MSRpstateImm4` refuses them and the word falls through to
+  the fallback record. `lift::system::msr` sends op0 0, op1 3, CRn 4, Rt 31
+  with op2 1 or 2 to the PSTATE trap, which refuses them on a model without
+  the field. The decoder is unchanged for these words.
+- **Constraints** (`tables/constraints.toml`, decoder regenerated with `just
+  tcg-a64-generate`): `LDAPR` needs the bits 20 to 16 ones, and `CFINV`,
+  `SB`, `AXFLAG` and `XAFLAG` need CRm zero. QEMU takes the Undefined
+  Instruction exception otherwise (probes on QEMU 11.1.3: `38bfc141` runs,
+  `38a0c141` and `38bec141` do not; `d500411f`, `d50331ff`, `d500415f` and
+  `d500413f` do not). A refused `CFINV`, `SB`, `AXFLAG` or `XAFLAG` goes to
+  the fallback record `MSR`, which is Undefined here: `tests/vectors.rs`
+  now allows a fallback record where a constraint refuses LLVM's record.
+- **T4.** Where the model has them, the compare of PSTATE and SPSR_EL1 and
+  the write mask of SPSR_EL1 take DIT and SSBS, and the mask of SCTLR_EL1
+  takes DSSBS (`Lead::pstate_mask`, `Lead::write_mask`). The mask as the
+  report prints it against `max` (against `neoverse-n1` SPSR_EL1 is
+  0xf03013df, without DIT):
+
+```
+T4: PSTATE and SPSR_EL1 compared under 0xf11013cf
+T4: SCTLR_EL1 compared and written under 0x00001000070dd3bf, the other bits 0xc00800
+T4: SPSR_EL1 compared and written under 0x00000000f13013df, the other bits 0x0
+```
+
+- **T5.** The registers that the leader has and the model does not: 16
+  against `neoverse-n1` (was 22: SSBS and the five LORegions registers are
+  ours now), 156 against `max` (was 163: DIT, SSBS and the five).
+- **Snapshots.** A saved CPU records DIT and SSBS. A save from before this
+  card has neither, and no LORegions rows: it restores, the rows that its
+  model does not have at their reset (`SavedCpu::rows`), and a save of
+  `vmlab-v8.5` without them is refused. The layout version stays 1.
+- **The lockstep.** The generator takes the records of the leader's model
+  (`Generator::features`, `stream::records_for`), and the follower names a
+  record by the model's decoder. Two groups: `ordered` (the classes of
+  `LDAR`, `STLR` and `LDUR` with `RCPCLoad`, run as the group `loadstore`)
+  and `flags` (the flag classes with `B.cond` and `CSEL`). A class with no
+  record of the leader's model drops out of a group. The system streams
+  write `MSR SSBS, #imm` and `MSR DIT, #imm` where the model has them, and
+  name the new rows as any other. The report counts the verified accesses
+  of that state. `MSRpstatesvcrImm1` (SME) is in the class of `AXFLAG` and
+  no round can verify it: the group `flags` does not ask for it.
+- **K2.** `jitdiff::run_v8x` runs the images of `run` with the classes of
+  this card four times as often, both CPUs `vmlab-v8.5`; `tests/jit.rs`
+  runs 3,000 rounds plain and 1,000 with K3. `just tcg-a64-jit-diff ROUNDS
+  SEED v8x` runs more.
+
+### What the lockstep found, and what was changed for it
+
+- QEMU's `max` clears PSTATE.DIT at an exception entry. Our core kept it.
+  It now clears it (group `system`, seed 1).
+- At an `ERET` to an illegal state `neoverse-n1` keeps PSTATE.SSBS as it
+  was. Our core took it from SPSR_EL1. Now DIT and SSBS change only at a
+  legal return.
+- The should-be bits of `LDAPR`, `CFINV`, `SB`, `AXFLAG` and `XAFLAG`
+  (above), found by `--probe` before the runs.
+- A system round with a stray branch into the device tree at the start of
+  QEMU's RAM ran an `STLURB` there (`19000000` at 0x40000208), which stored
+  into QEMU's flash at 0x730, where our side has no memory. Before this card
+  that word was Undefined on our side. A reset round that leaves its image
+  for other memory now ends there also when the words agree
+  (`follow.rs`), as card Y2 made it end when they differ.
+
+### The proof
+
+`a64_lockstep --group <group> --per-class 100000 --seed 1 --samples 3
+--leader <leader>` on helios (the binary of `just tcg-a64-lockstep`),
+QEMU 11.1.3, 100,000 instructions per format class, every record of the
+group verified, no difference. K1: each run again with `VMLAB_HV_JIT=1`
+(`JIT: on`, every instruction a compiled block of one instruction), with
+the same result.
+
+| Group | Leader | Interpreter: verified, rounds | JIT (K1): verified, rounds | T3 rounds |
+|---|---|---|---|---|
+| `ordered` | `neoverse-n1` | 402,924 in 200,360 | 402,915 in 200,360 | 0 |
+| `ordered` | `max` | 402,860 in 200,619 | 402,868 in 200,672 | 0 |
+| `flags` | `max` | 613,926 in 57,887 | 613,926 in 57,887 | 0 |
+| `system` | `neoverse-n1` | 16,314,636 in 20,236 | 16,315,300 in 20,236 | 0 |
+| `system` | `max` | 18,945,066 in 26,875 | 18,949,029 in 26,883 | 1: SMINWri (CSSC) |
+
+The records of the group `ordered` against `max` (interpreter run):
+`LDLARB` 13,059, `LDLARH` 12,524, `LDLARW` 12,473, `LDLARX` 12,148,
+`STLLRB` 13,065, `STLLRH` 12,705, `STLLRW` 12,272, `STLLRX` 12,402, `LDAPRB`
+26,125, `LDAPRH` 24,963, `LDAPRW` 24,945, `LDAPRX` 24,899, and in
+`BaseLoadStoreUnscale` (100,001 with `LDUR` and `STUR`) `LDAPURBi` 3,110,
+`LDAPURHi` 2,612, `LDAPURSBWi` 3,148, `LDAPURSBXi` 3,185, `LDAPURSHWi`
+2,651, `LDAPURSHXi` 2,596, `LDAPURSWi` 2,495, `LDAPURXi` 2,277, `LDAPURi`
+2,457, `STLURBi` 3,131, `STLURHi` 2,642, `STLURWi` 2,542, `STLURXi` 2,359.
+Against `neoverse-n1` the class holds no LRCPC2 record (the leader has
+LRCPC 1). The group `flags`: `RMIF` 102,729 (26,275 distinct encodings),
+`SETF8` 51,489, `SETF16` 51,219, `AXFLAG` 49,986, `XAFLAG` 50,017, `CFINV`
+51,256, `SB` 51,440, `B.cond` 103,070, `CSEL` and the rest 102,720.
+
+The verified accesses of the new state in the group `system` against
+`max` (interpreter run): `MSR DIT, #imm` 33,615, `MSR SSBS, #imm` 33,580,
+`MRS DIT` 2,891, `MSR DIT` 2,966, `MRS SSBS` 2,842, `MSR SSBS` 3,086, and
+for each of the five LORegions registers about 2,900 `MRS` and 3,000 `MSR`
+(the writes of `LORID_EL1` are Undefined on both sides). Against
+`neoverse-n1`: `MSR SSBS, #imm` 36,709, `MRS SSBS` 1,597, `MSR SSBS` 1,836,
+and about 1,700 to 1,900 `MRS` and `MSR` of each LORegions register. That
+leader has no DIT: the streams write no `MSR DIT, #imm`, and its 1,725
+`MRS DIT` and 1,850 `MSR DIT` are Undefined on both sides.
+
+The 3d groups against the later leaders after the change of the model
+(the PSTATE mask with DIT and SSBS, the records of LRCPC2 in `loadstore`
+against `max`): `c1` 1,439,552 in 71,359 against both, with the 15 T3
+rounds of card Y2 against `max`; `c2` against `max` 1,901,403 in 4,600;
+`mmu` 4,439,701 in 1,093 against `neoverse-n1` and 4,497,634 in 1,101
+against `max`, the counts of card Y2; `loadstore` 5,227,667 in 2,980,526
+against `neoverse-n1` and 5,227,810 in 2,981,302 against `max`, where the
+class `BaseLoadStoreUnscale` now holds the thirteen LRCPC2 records too
+(2,349 to 3,302 each). No T3 round in `c2`, `mmu` and `loadstore`.
+
+Runs and commits: `ordered` on d3381042, `flags` on 42d74df5, `system`
+against both leaders on fe193bc0, `c1`, `c2`, `mmu` and `loadstore` on
+dfda7f81. The later commits change only the system rounds of the harness
+and what the report prints. No `--corpus-out`: a corpus replays as
+`cortex-a53`.
+
+K2 in `ci::check`: `tests/jit.rs`
+`compiled_blocks_of_the_y3_sets_leave_what_the_interpreter_leaves`, seed
+0x3e0a53. The unit tests of `tests/v8x.rs` run every lifter of the card on
+the interpreter, the JIT and the JIT with K3, and the flags of the six
+instructions against a model of them written a second time, for the 16
+values of NZCV, both from the flag slots and from flags that the block set.
+
+### What this card does not do
+
+- No other set of the design is turned on. LSE (Y4), half precision and the
+  other AdvSIMD sets (Y8), and the system features of section N but N2, N9
+  and N13 (Y6, among them the unaligned ordered accesses of LSE2: N10) are
+  later cards. `vmlab-v8.5` is still not selectable outside tests (Q1).
+- Nothing here takes a time that depends on data, so DIT is a stored bit,
+  and this core does not speculate, so SSBS and `SB` change nothing else.
+
+### The speed
+
+The flat rows of the bench with the pin of #1205 (`just bench-run
+interpreter aarch64 1 5 flat-a64` and `just bench-run jit aarch64 1 5
+flat-a64`, pin `16-19`), before on 73fa841e (`next`, a worktree) and after
+on fe193bc0, medians of five repeats in seconds. The eight rows are in
+`hv/bench/history/aarch64.jsonl`. The rows of the before side and the `jit`
+rows of the after side say `dirty`, because a first run of the same
+commands had written the history file of that tree. That first run, with
+four lockstep runs of this card on the host, gave the same picture.
+
+| Backend | Workload | Before | After | Spread before / after |
+|---|---|---|---|---|
+| interpreter | `scalar_loop_300000000` | 2.393 | 2.327 | 0.164 / 1.092 |
+| interpreter | `coremark_algorithms_1000` | 1.907 | 1.849 | 0.100 / 0.063 |
+| jit | `scalar_loop_300000000` | 0.02594 | 0.02620 | 0.00074 / 0.00062 |
+| jit | `coremark_algorithms_1000` | 0.08084 | 0.08072 | 0.00091 / 0.00452 |
+
+Each change is inside the spread of the repeats of its side: the rows do
+not move. The host had a load average of 7. Nothing of this card is on a hot path: the new lifters run at
+a translation, and the checks of an ID field run at a trapped `MRS` or
+`MSR`, an exception entry and an `ERET`.
+
+### Sources read for this card
+
+- The design of this card, this crate, its probe files, and the LLVM tables
+  (S1). The meaning of `CFINV`, `RMIF`, `SETF8`, `SETF16`, `AXFLAG`,
+  `XAFLAG`, `SB`, the ordered loads and stores, PSTATE.DIT and PSTATE.SSBS
+  as general knowledge of the architecture's public descriptions (3d:Q1),
+  each confirmed by the leaders. QEMU as a running program only. No QEMU
+  source, no Arm ASL, XML or pseudocode, no Unicorn (X1 to X3).
+
 ## Card Y6, #1327 (2026-11-29): the system features of v8.1 to v8.5
 
 Scope: N1, N3, N6, N7, N8, N10, N11, N12, N14 and N15 of
@@ -2924,7 +3133,7 @@ Scope: N1, N3, N6, N7, N8, N10, N11, N12, N14 and N15 of
   every other model none. A row of the register table can name the
   extensions that it needs (`Row::needs`): on a model without them an access
   is undefined, as without a row. `vmlab-v8.0` changes in nothing that a
-  guest sees (B1): `tests/v8x.rs` takes every new instruction and register
+  guest sees (B1): `tests/v8x_system.rs` takes every new instruction and register
   as undefined on it.
 - **The ID fields of `vmlab-v8.5`.** ID_AA64PFR0_EL1 RAS 1;
   ID_AA64ISAR0_EL1 TLB 2; ID_AA64ISAR1_EL1 DPB 2 and SPECRES 1;
@@ -3031,7 +3240,7 @@ a feature outside the model (T3: `CBLO`, `SMIN`, three `STLURB`, `SUBG`) and
 and 9,147 alignment faults of data, and 2,974 trapped system instructions.
 
 `cargo test -p vmlab-hv-tcg-aarch64` on helios: every test passes, with the
-nine tests of `tests/v8x.rs` (each feature on `vmlab-v8.5`, its absence on
+nine tests of `tests/v8x_system.rs` (each feature on `vmlab-v8.5`, its absence on
 `vmlab-v8.0`, interpreter and JIT, the drop of the fast TLB at PAN) and the
 unit tests of `mmu::range_of` and `mmu::allows`.
 
@@ -3083,9 +3292,11 @@ test of PSTATE.PAN in the need of a data access.
 ### What this card does not do
 
 - No machine of vmlab asks for `vmlab-v8.5` (Q1, card Y9).
-- N2, N9 and N13 (LOR, DIT, SSBS) are card Y3. The RCPC forms of LSE2
-  (`LDAPR`, `LDAPUR`, `STLUR`) come with their lifters in Y3, which should
-  call `Builder::require_lse2` as `ordered` does.
+- N2, N9 and N13 (LOR, DIT, SSBS) are card Y3. At the merge with Y3 every
+  ordered access takes the rule of LSE2 (`require_ordered_alignment` in
+  `lift/loadstore.rs`): `LDAR`, `STLR`, `LDAPR`, `LDAPUR`, `STLUR`, `LDLAR`
+  and `STLLR`. Both cards keep their own way of naming a feature of a model
+  (`Extensions` here, `IdField` in Y3), and a register row has both.
 - LSE2 also names 16-byte single-copy atomicity of `LDP` and `STP` inside 16
   bytes. A single vCPU cannot show it, and the lockstep runs one; more than
   one vCPU depends on how `Memory` moves 16 bytes, which this card did not

@@ -140,13 +140,21 @@ impl Lead {
         self != Self::CortexA53
     }
 
-    /// The bits of PSTATE and of SPSR_EL1 that are compared.
+    /// The bits of PSTATE and of SPSR_EL1 that are compared: those of
+    /// Armv8.0, and DIT and SSBS where the model has them (card Y3).
     pub fn pstate_mask(self) -> u32 {
         if self.masked() {
-            PSTATE_V8_0 | meaning_of(self.model(), "PSTATE") as u32
+            PSTATE_V8_0 | (self.later_pstate() | meaning_of(self.model(), "PSTATE")) as u32
         } else {
             u32::MAX
         }
+    }
+
+    /// The bits of PSTATE after Armv8.0 that the model has, in the layout
+    /// of an SPSR: DIT (bit 24) and SSBS (bit 12).
+    fn later_pstate(self) -> u64 {
+        let system = System::reset(self.model());
+        u64::from(sysreg::DIT.holds(&system)) << 24 | u64::from(sysreg::SSBS.holds(&system)) << 12
     }
 
     /// The bits of the register in row `row` that the model has, and the
@@ -160,7 +168,15 @@ impl Lead {
         let mut mask =
             probe::model_mask(row).or_else(|| (name == "SPSR_EL1").then_some(u64::MAX))?;
         if let Some((_, meaning)) = MEANING.iter().find(|(named, _)| *named == name) {
-            mask &= meaning | meaning_of(self.model(), name);
+            // The bits of a later version that the model has (card Y3):
+            // DIT and SSBS in SPSR_EL1, DSSBS in SCTLR_EL1; and those of
+            // its system features (card Y6, `meaning_of`).
+            let later = match name {
+                "SPSR_EL1" => self.later_pstate(),
+                _ if self.later_pstate() & 1 << 12 != 0 => sysreg::sctlr::DSSBS,
+                _ => 0,
+            };
+            mask &= meaning | later | meaning_of(self.model(), name);
         }
         let fixed = match ROWS[row].kind {
             Kind::Stored => System::reset(self.model()).regs[row] & !mask,
@@ -359,8 +375,15 @@ mod tests {
         for lead in Lead::ALL {
             assert_eq!(Lead::named(lead.name()), Some(lead));
             assert!(lead.probe().len() > 150, "{}", lead.name());
-            assert_eq!(lead.model().features, Features::SET_3D);
+            assert!(lead.model().features.contains(Features::SET_3D));
         }
+        assert_eq!(Lead::CortexA53.model().features, Features::SET_3D);
+        // Card Y3: the sets of the model that `neoverse-n1` has (M2d).
+        assert_eq!(
+            Lead::NeoverseN1.model().features,
+            Features(Features::SET_3D.0 | Features::SET_LOR.0 | Features::SET_RCPC.0)
+        );
+        assert!(Lead::Max.model().features.contains(Features::SET_SB));
         assert_eq!(Lead::named("cortex-a72"), None);
         assert_eq!(Lead::Max.model().name, "vmlab-v8.5");
     }
@@ -396,17 +419,25 @@ mod tests {
     fn the_mask_of_t4_comes_from_the_rows_of_the_model() {
         let row = |name: &str| sysreg::index(name);
         assert_eq!(Lead::CortexA53.write_mask(row("SCTLR_EL1")), None);
-        // The Armv8.0 fields, and the bits of the system features of the
-        // model (card Y6): SPAN for both, nAA and EnRCTX for `vmlab-v8.5`,
-        // PAN and UAO in SPSR_EL1 and PSTATE.
-        for (lead, sctlr) in [(Lead::NeoverseN1, 0x078d_d3bf), (Lead::Max, 0x078d_d7ff)] {
+        // The Armv8.0 fields; both models have SSBS (card Y3): DSSBS in
+        // SCTLR_EL1, SSBS in SPSR_EL1, and only `vmlab-v8.5` has DIT; and
+        // the bits of the system features of the model (card Y6): SPAN for
+        // both, nAA and EnRCTX for `vmlab-v8.5`, PAN and UAO in SPSR_EL1 and
+        // PSTATE.
+        for (lead, sctlr, spsr) in [
+            (Lead::NeoverseN1, 0x078d_d3bf, 0xf0f0_13df),
+            (Lead::Max, 0x078d_d7ff, 0xf1f0_13df),
+        ] {
             // EIS and EOS keep the value of our reset: one.
             let (mask, fixed) = lead.write_mask(row("SCTLR_EL1")).unwrap();
-            assert_eq!(mask, sctlr, "{}", lead.name());
+            assert_eq!(mask, sctlr | sysreg::sctlr::DSSBS, "{}", lead.name());
             assert_eq!(fixed & (1 << 23 | 1 << 22 | 1 << 11), 1 << 22 | 1 << 11);
             assert_eq!(lead.write_mask(row("FPCR")), Some((sysreg::FPCR_MASK, 0)));
-            assert_eq!(lead.write_mask(row("SPSR_EL1")), Some((0xf0f0_03df, 0)));
-            assert_eq!(lead.pstate_mask(), 0xf0d0_03cf);
+            assert_eq!(lead.write_mask(row("SPSR_EL1")), Some((spsr, 0)));
+            assert_eq!(
+                lead.pstate_mask(),
+                PSTATE_V8_0 | (spsr as u32 & 0x01c0_1000)
+            );
             // A register that the model stores whole is not masked.
             assert_eq!(lead.write_mask(row("TPIDR_EL1")), None);
             assert_eq!(lead.compare_mask(Some(row("TPIDR_EL1"))), u64::MAX);
@@ -512,8 +543,8 @@ mod tests {
         }
         // Card Y6 took PAN, UAO, ERRIDR_EL1 and DISR_EL1 out of the second
         // column for both, and IDS 28 encodings of the ID space out of the
-        // third for `max`.
-        assert_eq!(found, [[28, 18, 0], [28, 159, 40]]);
+        // third for `max`, after card Y3 left 28, 16, 0 and 28, 156, 68.
+        assert_eq!(found, [[28, 12, 0], [28, 152, 40]]);
     }
 
     #[test]

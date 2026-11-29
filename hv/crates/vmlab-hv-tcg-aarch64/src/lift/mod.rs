@@ -5,6 +5,7 @@
 pub mod branch;
 pub mod builder;
 pub mod crypto;
+pub mod flagm;
 pub mod fp;
 pub mod integer;
 pub mod loadstore;
@@ -49,7 +50,7 @@ pub fn lift(builder: &mut Builder, decoded: &Decoded) -> Lifted {
     // A record of a set after Armv8.0 decodes only for a model that has
     // the set, and has no lifter until the card of its group
     // (phase-aarch64-v8x, Y1): it takes the Undefined Instruction exception.
-    if !Features::SET_3D.contains(record.info().features) {
+    if !LIFTED_SETS.contains(record.info().features) {
         return system::undefined(builder);
     }
     // An FP or AdvSIMD instruction while CPACR_EL1.FPEN disables them.
@@ -76,6 +77,9 @@ pub fn lift(builder: &mut Builder, decoded: &Decoded) -> Lifted {
         Fields::BranchReg(fields) => branch::register(builder, record, fields),
         Fields::BaseLoadStoreUI(f) => {
             loadstore::unsigned_offset(builder, record, f.offset, f.rn, f.rt)
+        }
+        Fields::BaseLoadStoreUnscale(f) if record.info().features == Features::RCPC_IMMO => {
+            loadstore::ordered_unscaled(builder, record, f.offset, f.rn, f.rt)
         }
         Fields::BaseLoadStoreUnscale(f) => {
             loadstore::signed_offset(builder, record, Index::Offset, f.offset, f.rn, f.rt)
@@ -144,6 +148,7 @@ pub fn lift(builder: &mut Builder, decoded: &Decoded) -> Lifted {
         }
         Fields::LoadAcquire(f) => loadstore::ordered(builder, record, f.rn, f.rt),
         Fields::StoreRelease(f) => loadstore::ordered(builder, record, f.rn, f.rt),
+        Fields::RCPCLoad(f) => loadstore::load_acquire_pc(builder, record, f.rn, f.rt),
         Fields::BaseSIMDLdSt(f) => loadstore::simd_multiple(builder, record, f.rn, f.vt, None),
         Fields::BaseSIMDLdStPost(f) => {
             loadstore::simd_multiple(builder, record, f.rn, f.vt, Some(f.xm))
@@ -372,6 +377,11 @@ pub fn lift(builder: &mut Builder, decoded: &Decoded) -> Lifted {
         Fields::SpecialReturn(_) => system::special_return(builder, record),
         Fields::HintI(fields) => system::hint(builder, record, fields),
         Fields::SystemNoOperands(_) => system::no_operands(builder, record),
+        Fields::SimpleSystemI(_) => system::simple(builder, record),
+        Fields::FlagRotate(fields) => flagm::rmif(builder, record, fields),
+        Fields::BaseFlagManipulation(fields) => flagm::setf(builder, record, fields),
+        Fields::PstateWriteSimple(_) if record == crate::Record::AXFLAG => flagm::axflag(builder),
+        Fields::PstateWriteSimple(_) if record == crate::Record::XAFLAG => flagm::xaflag(builder),
         Fields::CRmSystemI(fields) => system::barrier(builder, record, fields),
         Fields::MRSI(fields) => system::mrs(builder, record, fields),
         Fields::MSRI(fields) => system::msr(builder, record, fields),
@@ -386,6 +396,34 @@ pub fn lift(builder: &mut Builder, decoded: &Decoded) -> Lifted {
         _ => Lifted::Unsupported,
     }
 }
+
+/// The instruction sets that have lifters: the base of phase 3d, and the
+/// sets of phase-aarch64-v8x whose card has landed (Y3: LOR, LRCPC,
+/// LRCPC2, FlagM, FlagM2 and SB). A record of another set takes the
+/// Undefined Instruction exception, whatever the model decodes.
+pub const LIFTED_SETS: Features = Features(
+    Features::SET_3D.0
+        | Features::SET_LOR.0
+        | Features::SET_RCPC.0
+        | Features::SET_RCPC2.0
+        | Features::SET_FLAGM.0
+        | Features::SET_FLAGM2.0
+        | Features::SET_SB.0,
+);
+
+/// The format classes of the sets of card Y3 that no set of phase 3d has
+/// (phase-aarch64-v8x L2, L3, L9): `LDAPR`, and the flag manipulation with
+/// `SB`, which shares `SimpleSystemI` with `CFINV`.
+pub const V8X_LOAD_FORMATS: [crate::FormatClass; 1] = [crate::FormatClass::RCPCLoad];
+pub const FLAG_FORMATS: [crate::FormatClass; 4] = {
+    use crate::FormatClass::*;
+    [
+        FlagRotate,
+        BaseFlagManipulation,
+        PstateWriteSimple,
+        SimpleSystemI,
+    ]
+};
 
 /// The format classes of the loads and stores (card C3).
 pub const LOAD_STORE_FORMATS: [crate::FormatClass; 49] = {

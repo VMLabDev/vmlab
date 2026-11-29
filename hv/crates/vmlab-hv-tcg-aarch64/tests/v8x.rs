@@ -1,483 +1,428 @@
-//! The system features of Armv8.1 to v8.5 in the model `vmlab-v8.5` (card
-//! Y6, section N of `hv/docs/plans/phase-aarch64-v8x/DESIGN.md`): PAN and
-//! its TLBs, UAO, HPD, E0PD, DPB, RAS, the outer-shareable and range forms
-//! of `TLBI`, IDS, SPECRES and LSE2, each on `vmlab-v8.5` and, where the
-//! feature is absent, on `vmlab-v8.0`. Every test runs with the JIT off and
-//! on: the fast TLB of compiled code holds the rights of a page too.
+//! The sets of card Y3 of phase-aarch64-v8x on the model `vmlab-v8.5`: the
+//! ordered loads and stores of LOR, LRCPC and LRCPC2, the flag manipulation
+//! of FlagM and FlagM2, `SB`, PSTATE.DIT and PSTATE.SSBS, and the LORegions
+//! registers. Each runs on the interpreter, the JIT and the JIT with K3,
+//! and takes the Undefined Instruction exception on `vmlab-v8.0`. The flags
+//! are checked against a model of them written here a second time. The
+//! lockstep against QEMU is the proof (VERIFICATION.md); this test keeps
+//! the lifters where the lockstep left them, without QEMU.
 
 use vmlab_hv_tcg::{FlatMemory, Memory};
-use vmlab_hv_tcg_aarch64::oracle::asm::{self, op, reg as enc};
+use vmlab_hv_tcg_aarch64::exception::{self, Cause, Exception};
+use vmlab_hv_tcg_aarch64::oracle::asm;
+use vmlab_hv_tcg_aarch64::oracle::jitdiff::Runner;
 use vmlab_hv_tcg_aarch64::sysreg::{self, CpuModel, V8_0, V8_5, reg};
-use vmlab_hv_tcg_aarch64::{Cpu, State, Stop};
+use vmlab_hv_tcg_aarch64::{Cpu, Record, State, Stop, decode_for, with_field};
 
-const RAM: u64 = 0x4000_0000;
-const CODE: u64 = RAM;
-const VECTORS: u64 = RAM + 0x1000;
-const ROOT: u64 = RAM + 0x2000;
-const TABLE_PAGES: u64 = 16;
-const DATA: u64 = RAM + 0x2_0000;
-const OTHER: u64 = RAM + 0x2_1000;
-/// Where the tests map their data, in the lower half.
-const VA: u64 = 0x80_0012_3000;
+const BASE: u64 = 0x4000_0000;
+const DATA: u64 = BASE + 0x2000;
+const SIZE: usize = 0x4000;
+const TABLE: u64 = BASE + 0x1000;
+/// `HVC #0`: the end of a program, and every entry of the vector table.
+const END: u32 = 0xd400_0002;
 
-const VALID_PAGE: u64 = 3;
-const AF: u64 = 1 << 10;
-const USER: u64 = 1 << 6;
-const READ_ONLY: u64 = 1 << 7;
-const NO_EXECUTE: u64 = 3 << 53;
+const MRS_NZCV: u32 = 0xd53b_4200;
+const MSR_NZCV: u32 = 0xd51b_4200;
+const DIT: u16 = 0xda15;
+const SSBS: u16 = 0xda16;
+const LORC_EL1: u16 = 0xc523;
+const LORID_EL1: u16 = 0xc527;
 
-const HVC: u32 = 0xd400_0002;
-const IL: u64 = 1 << 25;
-
-/// `MSR PAN, #imm` and `MSR UAO, #imm`.
-fn msr_pan(on: bool) -> u32 {
-    0xd500_409f | u32::from(on) << 8
-}
-
-fn msr_uao(on: bool) -> u32 {
-    0xd500_407f | u32::from(on) << 8
-}
-
-fn ldr(rt: u32, rn: u32) -> u32 {
-    0xf940_0000 | rn << 5 | rt
-}
-
-fn ldtr(rt: u32, rn: u32) -> u32 {
-    0xf840_0800 | rn << 5 | rt
-}
-
-fn ldar(rt: u32, rn: u32) -> u32 {
-    0xc8df_fc00 | rn << 5 | rt
-}
-
-fn encoding(name: &str) -> u16 {
-    sysreg::ROWS[sysreg::index(name)].encoding
-}
-
-struct Machine {
-    cpu: Cpu<FlatMemory>,
-    next_table: u64,
-}
-
-impl Machine {
-    /// A CPU of `model` at EL1 with the MMU on, 48 bits in each half, the
-    /// 4K granule, and `words` at `CODE`, mapped at its own address for
-    /// both levels. Every exception ends a run at the call that fills the
-    /// vector table. `jit`: compiled code runs the blocks.
-    fn new(model: &'static CpuModel, words: &[u32], jit: bool) -> Self {
-        let mut data = vec![0u8; 0x10_0000];
-        data[..words.len() * 4].copy_from_slice(&asm::bytes(words));
-        for word in data[0x1000..0x2000].as_chunks_mut::<4>().0 {
-            *word = HVC.to_le_bytes();
-        }
-        let mut state = State::reset_as(CODE, model);
-        let regs = &mut state.system.regs;
-        regs[reg::VBAR_EL1] = VECTORS;
-        regs[reg::TTBR0_EL1] = ROOT | 1 << 48;
-        regs[reg::TTBR1_EL1] = ROOT;
-        regs[reg::TCR_EL1] = 16 | 16 << 16 | 2 << 30 | 2 << 32 | 1 << 36;
-        regs[reg::MAIR_EL1] = 0x04ff;
-        regs[reg::SCTLR_EL1] |= sysreg::sctlr::M;
-        state.refresh();
-        let mut cpu = Cpu::new(FlatMemory::new(RAM, data), state);
-        if jit {
-            cpu.set_jit(true).expect("the JIT starts");
-        }
-        let mut machine = Self {
-            cpu,
-            next_table: ROOT + 0x1000,
-        };
-        machine.map(CODE, CODE | AF | USER | READ_ONLY);
-        machine.map(VECTORS, VECTORS | AF | READ_ONLY);
-        machine
+/// The word of `record` with these fields and every other free bit zero,
+/// which `vmlab-v8.5` decodes as that record.
+fn word(record: Record, fields: &[(&str, u32)]) -> u32 {
+    let mut word = record.info().value;
+    for (name, value) in fields {
+        word = with_field(record, name, word, *value)
+            .unwrap_or_else(|| panic!("{} has no field {name}", record.name()));
     }
-
-    fn word(&mut self, address: u64) -> u64 {
-        let mut bytes = [0u8; 8];
-        self.cpu.memory.read(address, &mut bytes).unwrap();
-        u64::from_le_bytes(bytes)
-    }
-
-    /// Map the 4K page of `va` with the page descriptor `leaf`.
-    fn map(&mut self, va: u64, leaf: u64) -> u64 {
-        let mut table = ROOT;
-        for level in 0..3 {
-            let entry = table + ((va >> (39 - 9 * level)) & 0x1ff) * 8;
-            let mut next = self.word(entry) & 0x0000_ffff_ffff_f000;
-            if next == 0 {
-                next = self.next_table;
-                self.next_table += 0x1000;
-                assert!(next < ROOT + TABLE_PAGES * 0x1000, "the tables are full");
-                self.cpu
-                    .memory
-                    .write(entry, &(next | 3).to_le_bytes())
-                    .unwrap();
-            }
-            table = next;
-        }
-        let entry = table + ((va >> 12) & 0x1ff) * 8;
-        self.cpu
-            .memory
-            .write(entry, &(leaf | VALID_PAGE).to_le_bytes())
-            .unwrap();
-        entry
-    }
-
-    /// Run from the start of the code until a call: the one at its end, or
-    /// that of the vector table after an exception. The syndrome of the
-    /// exception, or `None`.
-    fn run(&mut self) -> Option<u64> {
-        self.cpu.state.set_pc(CODE);
-        self.cpu.taken = None;
-        let stop = self.cpu.run(1000);
-        let Stop::Hypercall { pc, .. } = stop else {
-            panic!("{stop:?}");
-        };
-        (pc >= VECTORS).then(|| self.cpu.state.system.regs[reg::ESR_EL1])
-    }
+    assert_eq!(
+        decode_for(word, V8_5.features).map(|decoded| decoded.record),
+        Some(record),
+        "{word:08x} is not {}",
+        record.name()
+    );
+    word
 }
 
-/// A data abort of EL1 at EL1 with the status code `status`, `write` or
-/// not.
-fn data_abort(status: u64, write: bool) -> u64 {
-    0x25 << 26 | IL | u64::from(write) << 6 | status
+fn image(words: &[u32]) -> Vec<u8> {
+    let mut data = vec![0u8; SIZE];
+    for index in 0..0x2000 / 4 {
+        let word = words.get(index).copied().unwrap_or(END);
+        data[index * 4..index * 4 + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    // The byte at DATA + n is n.
+    for (index, byte) in data.iter_mut().enumerate().skip(0x2000) {
+        *byte = index as u8;
+    }
+    data
 }
 
-/// The words that load `value` into `rt`, then `words`, then the call.
-fn program(loads: &[(u32, u64)], words: &[u32]) -> Vec<u32> {
-    let mut program = Vec::new();
-    for (rt, value) in loads {
-        program.extend(asm::load(*rt, *value));
-    }
-    program.extend(words);
-    program.push(HVC);
-    program
+fn cpu(model: &'static CpuModel, words: &[u32], runner: Runner) -> Cpu<FlatMemory> {
+    let mut state = State::reset_as(BASE, model);
+    state.system.regs[reg::VBAR_EL1] = TABLE;
+    let mut cpu = Cpu::new(FlatMemory::new(BASE, image(words)), state);
+    runner.apply(&mut cpu);
+    cpu
+}
+
+/// Run to the end word. `Some(exception)`: the guest took one.
+fn run(cpu: &mut Cpu<impl Memory>) -> Option<Exception> {
+    let stop = cpu.run(10_000);
+    assert!(matches!(stop, Stop::Hypercall { .. }), "{stop:?}");
+    cpu.taken.map(|taken| match taken.cause {
+        Cause::Exception(exception) => exception,
+        cause => panic!("{cause:?}"),
+    })
+}
+
+fn pattern(offset: u64, bytes: u32) -> u64 {
+    (0..u64::from(bytes)).fold(0, |value, index| {
+        value | ((offset + index) & 0xff) << (8 * index)
+    })
+}
+
+/// The fixed bits of `record` with `bits`, which `vmlab-v8.5` decodes as
+/// that record.
+fn fixed(record: Record, bits: u32) -> u32 {
+    let word = record.info().value | bits;
+    assert_eq!(
+        decode_for(word, V8_5.features).map(|decoded| decoded.record),
+        Some(record),
+        "{word:08x}"
+    );
+    word
+}
+
+/// `LDLAR`, `STLLR`: the ten should-be-one bits are ones.
+fn lor(record: Record, rt: u32, rn: u32) -> u32 {
+    fixed(record, 0x001f_7c00 | rn << 5 | rt)
+}
+
+/// `LDAPR`: the bits 20 to 16 are ones.
+fn ldapr(record: Record, rt: u32, rn: u32) -> u32 {
+    fixed(record, 0x001f_0000 | rn << 5 | rt)
+}
+
+fn unscaled(record: Record, rt: u32, rn: u32, offset: i32) -> u32 {
+    word(
+        record,
+        &[("rt", rt), ("rn", rn), ("offset", offset as u32 & 0x1ff)],
+    )
 }
 
 #[test]
-fn pan_takes_a_privileged_data_access_to_a_page_of_el0_and_its_fast_entry() {
-    for jit in [false, true] {
-        // A load with PAN clear, which may fill the fast TLB, then PAN, and
-        // the same load again: a permission fault at level 3. `LDTR` is an
-        // access of EL0 and does not care.
-        let words = program(
-            &[(0, VA)],
-            &[ldr(1, 0), ldr(1, 0), msr_pan(true), ldtr(2, 0), ldr(3, 0)],
-        );
-        let mut machine = Machine::new(&V8_5, &words, jit);
-        machine.map(VA, DATA | AF | USER | NO_EXECUTE);
-        machine
-            .cpu
-            .memory
-            .write(DATA, &0x1234u64.to_le_bytes())
-            .unwrap();
-        // The first run compiles the blocks; the second runs them.
-        for _ in 0..2 {
-            machine.cpu.state.pan = false;
-            assert_eq!(machine.run(), Some(data_abort(0x0f, false)), "jit {jit}");
-            assert_eq!(machine.cpu.state.x(2), 0x1234);
-            assert_eq!(machine.cpu.state.system.regs[reg::FAR_EL1], VA);
-            // The exception saved PAN in SPSR_EL1.
-            assert_ne!(machine.cpu.state.system.regs[reg::SPSR_EL1] & 1 << 22, 0);
-        }
-        if jit {
-            let counts = machine.cpu.jit_counts();
-            assert!(counts.pan_drops >= 1, "{counts:?}");
-        }
-        // `MRS` of PAN.
-        let words = program(&[], &[msr_pan(true), asm::mrs(4, encoding("PAN"))]);
-        let mut machine = Machine::new(&V8_5, &words, jit);
-        assert_eq!(machine.run(), None);
-        assert_eq!(machine.cpu.state.x(4), 1 << 22);
-        assert_eq!(machine.cpu.state.cpsr() & 1 << 22, 1 << 22);
-        // A page of EL1 only is no business of PAN.
-        let words = program(&[(0, VA)], &[msr_pan(true), ldr(1, 0)]);
-        let mut machine = Machine::new(&V8_5, &words, jit);
-        machine.map(VA, DATA | AF | NO_EXECUTE);
-        assert_eq!(machine.run(), None);
-        // `vmlab-v8.0` has no PAN: the instruction is undefined.
-        let words = program(&[], &[msr_pan(true)]);
-        let mut machine = Machine::new(&V8_0, &words, jit);
-        assert_eq!(machine.run(), Some(IL));
-        let words = program(&[], &[asm::mrs(4, encoding("PAN"))]);
-        let mut machine = Machine::new(&V8_0, &words, jit);
-        assert_eq!(machine.run(), Some(IL));
+fn the_ordered_loads_and_stores_move_their_bytes() {
+    let program = [
+        ldapr(Record::LDAPRB, 1, 10),
+        ldapr(Record::LDAPRH, 2, 10),
+        ldapr(Record::LDAPRW, 3, 10),
+        ldapr(Record::LDAPRX, 4, 10),
+        lor(Record::LDLARX, 5, 10),
+        lor(Record::LDLARH, 6, 10),
+        unscaled(Record::LDAPURXi, 7, 10, -16),
+        unscaled(Record::LDAPURSBXi, 8, 11, 1),
+        unscaled(Record::LDAPURSHWi, 9, 11, 1),
+        unscaled(Record::LDAPURSWi, 13, 10, 0x70),
+        lor(Record::STLLRW, 20, 12),
+        unscaled(Record::STLURHi, 21, 12, 6),
+        unscaled(Record::STLURXi, 22, 12, -8),
+        END,
+    ];
+    for runner in Runner::ALL {
+        let mut cpu = cpu(&V8_5, &program, runner);
+        cpu.state.set_x(10, DATA + 0x10);
+        cpu.state.set_x(11, DATA + 0x7f);
+        cpu.state.set_x(12, DATA + 0x100);
+        cpu.state.set_x(20, 0xaabb_ccdd_1122_3344);
+        cpu.state.set_x(21, 0x5566);
+        cpu.state.set_x(22, 0x0102_0304_0506_0708);
+        assert_eq!(run(&mut cpu), None, "{runner:?}");
+        let x = |n| cpu.state.x(n);
+        assert_eq!(x(1), pattern(0x10, 1));
+        assert_eq!(x(2), pattern(0x10, 2));
+        assert_eq!(x(3), pattern(0x10, 4));
+        assert_eq!(x(4), pattern(0x10, 8));
+        assert_eq!(x(5), pattern(0x10, 8));
+        assert_eq!(x(6), pattern(0x10, 2));
+        assert_eq!(x(7), pattern(0x00, 8));
+        // The byte 0x80 and the halfword 0x8180 with their sign.
+        assert_eq!(x(8), 0xffff_ffff_ffff_ff80);
+        assert_eq!(x(9), 0xffff_8180);
+        // The word 0x83828180 with its sign into 64 bits.
+        assert_eq!(x(13), 0xffff_ffff_8382_8180);
+        let mut bytes = [0u8; 16];
+        cpu.memory.read(DATA + 0xf8, &mut bytes).unwrap();
+        assert_eq!(&bytes[..8], &0x0102_0304_0506_0708u64.to_le_bytes());
+        assert_eq!(&bytes[8..12], &0x1122_3344u32.to_le_bytes());
+        cpu.memory.read(DATA + 0x106, &mut bytes[..2]).unwrap();
+        assert_eq!(&bytes[..2], &0x5566u16.to_le_bytes());
     }
 }
 
 #[test]
-fn an_exception_sets_pan_unless_span_is_set_and_a_return_restores_it() {
-    for jit in [false, true] {
-        for span in [false, true] {
-            let words = program(&[], &[asm::svc(1)]);
-            let mut machine = Machine::new(&V8_5, &words, jit);
-            if !span {
-                machine.cpu.state.system.regs[reg::SCTLR_EL1] &= !sysreg::sctlr::SPAN;
-            }
-            assert_eq!(machine.run(), Some(0x15 << 26 | IL | 1));
-            assert_eq!(machine.cpu.state.pan, !span, "span {span}");
+fn an_ordered_access_that_is_not_aligned_faults_and_vmlab_v8_0_has_none() {
+    for runner in Runner::ALL {
+        // LDAPUR of four bytes one byte past a multiple of four.
+        let mut unaligned = cpu(&V8_5, &[unscaled(Record::LDAPURi, 1, 10, 1), END], runner);
+        unaligned.state.set_x(10, DATA);
+        match run(&mut unaligned) {
+            Some(Exception::DataAbort { status, .. }) => assert_eq!(status, 0x21),
+            other => panic!("{other:?}"),
         }
-        // ERET takes PAN and UAO from SPSR_EL1.
-        let mut words = asm::load(0, 0x00c0_03c5).to_vec();
-        words.push(asm::msr(enc::SPSR_EL1, 0));
-        words.extend(asm::load(0, CODE + 4 * (words.len() as u64 + 6)));
-        words.push(asm::msr(enc::ELR_EL1, 0));
-        words.push(asm::ERET);
-        words.push(HVC);
-        let mut machine = Machine::new(&V8_5, &words, jit);
-        assert_eq!(machine.run(), None);
-        assert!(machine.cpu.state.pan && machine.cpu.state.uao);
-        // On `vmlab-v8.0` the two bits are not taken.
-        let mut machine = Machine::new(&V8_0, &words, jit);
-        assert_eq!(machine.run(), None);
-        assert!(!machine.cpu.state.pan && !machine.cpu.state.uao);
-    }
-}
-
-#[test]
-fn uao_makes_ldtr_an_access_of_el1() {
-    for jit in [false, true] {
-        for uao in [false, true] {
-            let words = program(&[(0, VA)], &[msr_uao(uao), ldtr(1, 0)]);
-            let mut machine = Machine::new(&V8_5, &words, jit);
-            machine.map(VA, DATA | AF | NO_EXECUTE);
-            machine
-                .cpu
-                .memory
-                .write(DATA, &0x77u64.to_le_bytes())
-                .unwrap();
-            let expected = (!uao).then_some(data_abort(0x0f, false));
-            assert_eq!(machine.run(), expected, "uao {uao} jit {jit}");
-            if uao {
-                assert_eq!(machine.cpu.state.x(1), 0x77);
-            }
-            // An exception clears UAO.
-            assert!(!machine.cpu.state.uao || !uao || expected.is_none());
-        }
-        let words = program(&[], &[msr_uao(true)]);
-        let mut machine = Machine::new(&V8_0, &words, jit);
-        assert_eq!(machine.run(), Some(IL));
-    }
-}
-
-#[test]
-fn e0pd_faults_el0_at_level_0_before_the_walk() {
-    for jit in [false, true] {
-        // AT S1E0R of a page that EL0 can read: a translation fault at level
-        // 0 in PAR_EL1 with TCR_EL1.E0PD0, the page without it.
-        let words = program(
-            &[(0, VA)],
-            &[asm::sys(op::AT_S1E1R + 2, 0), asm::mrs(2, enc::PAR_EL1)],
-        );
-        for (model, e0pd, faults) in [
-            (&V8_5, true, true),
-            (&V8_5, false, false),
-            (&V8_0, true, false),
+        assert_eq!(unaligned.state.x(1), 0);
+        for program in [
+            ldapr(Record::LDAPRX, 1, 10),
+            lor(Record::LDLARX, 1, 10),
+            lor(Record::STLLRX, 1, 10),
+            unscaled(Record::LDAPURXi, 1, 10, 8),
+            unscaled(Record::STLURWi, 1, 10, 8),
         ] {
-            let mut machine = Machine::new(model, &words, jit);
-            machine.map(VA, DATA | AF | USER | NO_EXECUTE);
-            if e0pd {
-                machine.cpu.state.system.regs[reg::TCR_EL1] |= 1 << 55;
-            }
-            assert_eq!(machine.run(), None);
-            let par = machine.cpu.state.x(2);
-            assert_eq!(par & 1 != 0, faults, "{} {e0pd}", model.name);
-            if faults {
-                assert_eq!(par, 1 | 0x04 << 1 | 1 << 11);
-            }
-        }
-        // An instruction fetch of EL0 in that half: the instruction abort
-        // of a translation fault at level 0, from EL0.
-        let mut words = asm::load(0, 0).to_vec();
-        words.push(asm::msr(enc::SPSR_EL1, 0));
-        words.extend(asm::load(0, CODE + 4 * (words.len() as u64 + 6)));
-        words.push(asm::msr(enc::ELR_EL1, 0));
-        words.push(asm::ERET);
-        words.push(asm::NOP);
-        words.push(HVC);
-        let mut machine = Machine::new(&V8_5, &words, jit);
-        machine.cpu.state.system.regs[reg::TCR_EL1] |= 1 << 55;
-        assert_eq!(machine.run(), Some(0x20 << 26 | IL | 0x04));
-    }
-}
-
-#[test]
-fn a_tlbi_by_range_drops_the_pages_of_its_range() {
-    for jit in [false, true] {
-        // A load fills the TLB, the descriptor moves to another page, and a
-        // `TLBI RVAAE1` that holds the address drops the old translation.
-        let argument = 1 << 46 | 1 << 39 | (VA >> 12);
-        let mut words = asm::load(0, VA).to_vec();
-        words.push(ldr(1, 0));
-        let entry_at = words.len();
-        words.extend(asm::load(5, 0));
-        words.extend(asm::load(6, OTHER | AF | NO_EXECUTE | VALID_PAGE));
-        words.push(0xf900_00a6); // str x6, [x5]
-        words.extend(asm::load(7, argument));
-        words.push(asm::sys(8 << 7 | 6 << 3 | 3, 7));
-        words.push(asm::ISB);
-        words.push(ldr(2, 0));
-        words.push(HVC);
-        let mut machine = Machine::new(&V8_5, &words, jit);
-        let entry = machine.map(VA, DATA | AF | NO_EXECUTE);
-        // The table of the descriptor, for EL1 at its own address.
-        machine.map(entry & !0xfff, (entry & !0xfff) | AF | NO_EXECUTE);
-        // The address of the descriptor goes into X5.
-        let load = asm::load(5, entry);
-        assert_eq!(load.len(), asm::load(5, 0).len());
-        for (at, word) in load.iter().enumerate() {
-            let bytes = word.to_le_bytes();
-            machine
-                .cpu
-                .memory
-                .write(CODE + 4 * (entry_at + at) as u64, &bytes)
-                .unwrap();
-        }
-        machine.cpu.memory.write(DATA, &1u64.to_le_bytes()).unwrap();
-        machine
-            .cpu
-            .memory
-            .write(OTHER, &2u64.to_le_bytes())
-            .unwrap();
-        assert_eq!(machine.run(), None, "jit {jit}");
-        assert_eq!((machine.cpu.state.x(1), machine.cpu.state.x(2)), (1, 2));
-        // `vmlab-v8.0` has no range form.
-        let words = program(&[(7, argument)], &[asm::sys(8 << 7 | 6 << 3 | 3, 7)]);
-        let mut machine = Machine::new(&V8_0, &words, jit);
-        assert_eq!(machine.run(), Some(IL));
-        // The outer-shareable forms: VMALLE1OS.
-        let words = program(&[], &[asm::sys(8 << 7 | 1 << 3, 31)]);
-        let mut machine = Machine::new(&V8_5, &words, jit);
-        assert_eq!(machine.run(), None);
-        let mut machine = Machine::new(&V8_0, &words, jit);
-        assert_eq!(machine.run(), Some(IL));
-    }
-}
-
-#[test]
-fn ids_traps_an_el0_read_of_the_id_space() {
-    for jit in [false, true] {
-        let read = asm::mrs(0, encoding("ID_AA64PFR0_EL1"));
-        let words = program(&[], &[read]);
-        for (model, class) in [(&V8_5, 0x18), (&V8_0, 0)] {
-            let mut machine = Machine::new(model, &words, jit);
-            assert!(machine.cpu.state.set_cpsr(0));
-            let esr = machine.run().expect("an exception");
-            assert_eq!(esr >> 26, class, "{}", model.name);
-            if class == 0x18 {
-                // op0 3, op2 0, op1 0, CRn 0, Rt 0, CRm 4, a read.
-                assert_eq!(esr & 0x01ff_ffff, 3 << 20 | 4 << 1 | 1);
-            }
-        }
-        // At EL1 an encoding of the space without a register traps too.
-        let words = program(&[], &[asm::mrs(0, 0xc001)]);
-        let mut machine = Machine::new(&V8_5, &words, jit);
-        assert_eq!(machine.run().map(|esr| esr >> 26), Some(0x18));
-        let mut machine = Machine::new(&V8_0, &words, jit);
-        assert_eq!(machine.run(), Some(IL));
-    }
-}
-
-#[test]
-fn dpb_specres_and_ras_exist_on_the_model_that_names_them() {
-    const CVAP: u16 = 0x1be1;
-    const CVADP: u16 = 0x1be9;
-    const CFP: u16 = 0x1b9c;
-    for jit in [false, true] {
-        let words = program(
-            &[(0, VA), (1, 0x5a)],
-            &[
-                asm::sys(CVAP, 0),
-                asm::sys(CVADP, 0),
-                asm::sys(CFP, 1),
-                0xd503_221f, // esb
-                asm::mrs(2, encoding("ERRIDR_EL1")),
-                asm::msr(encoding("DISR_EL1"), 1),
-                asm::mrs(3, encoding("DISR_EL1")),
-            ],
-        );
-        let mut machine = Machine::new(&V8_5, &words, jit);
-        machine.map(VA, DATA | AF | NO_EXECUTE);
-        machine.cpu.state.set_x(2, 9);
-        assert_eq!(machine.run(), None);
-        assert_eq!((machine.cpu.state.x(2), machine.cpu.state.x(3)), (0, 0x5a));
-        for word in [
-            asm::sys(CVAP, 0),
-            asm::sys(CVADP, 0),
-            asm::sys(CFP, 1),
-            asm::mrs(2, encoding("ERRIDR_EL1")),
-            asm::mrs(2, encoding("DISR_EL1")),
-        ] {
-            let mut machine = Machine::new(&V8_0, &program(&[], &[word]), jit);
-            assert_eq!(machine.run(), Some(IL), "{word:08x}");
-        }
-        // At EL0 `CFP` traps without SCTLR_EL1.EnRCTX.
-        for enabled in [false, true] {
-            let mut machine = Machine::new(&V8_5, &program(&[], &[asm::sys(CFP, 1)]), jit);
-            if enabled {
-                machine.cpu.state.system.regs[reg::SCTLR_EL1] |= sysreg::sctlr::ENRCTX;
-            }
-            assert!(machine.cpu.state.set_cpsr(0));
-            // With it, the call at the end is what is undefined at EL0.
-            let class = if enabled { 0 } else { 0x18 };
-            assert_eq!(machine.run().map(|esr| esr >> 26), Some(class));
+            let mut old = cpu(&V8_0, &[program, END], runner);
+            old.state.set_x(10, DATA);
+            assert_eq!(run(&mut old), Some(Exception::Undefined), "{program:08x}");
         }
     }
 }
 
+/// NZCV after each flag instruction, written a second time.
+fn expected(record: Record, nzcv: u8, x: u64, fields: (u32, u32)) -> u8 {
+    let (n, z, c, v) = (nzcv >> 3 & 1, nzcv >> 2 & 1, nzcv >> 1 & 1, nzcv & 1);
+    let pack = |n: u8, z: u8, c: u8, v: u8| n << 3 | z << 2 | c << 1 | v;
+    match record {
+        Record::CFINV => pack(n, z, c ^ 1, v),
+        Record::RMIF => {
+            let (shift, mask) = fields;
+            let rotated = x.rotate_right(shift) as u8 & 15;
+            (nzcv & !(mask as u8) & 15) | (rotated & mask as u8)
+        }
+        Record::SETF8 | Record::SETF16 => {
+            let width = if record == Record::SETF8 { 8 } else { 16 };
+            let top = (x >> (width - 1) & 1) as u8;
+            let above = (x >> width & 1) as u8;
+            let zero = u8::from(x & ((1 << width) - 1) == 0);
+            pack(top, zero, c, above ^ top)
+        }
+        Record::AXFLAG => pack(0, z | v, c & (v ^ 1), 0),
+        Record::XAFLAG => pack((c ^ 1) & (z ^ 1), z & c, c | z, (c ^ 1) & z),
+        _ => unreachable!(),
+    }
+}
+
 #[test]
-fn lse2_lets_an_ordered_load_inside_16_bytes_through_and_across_with_naa() {
-    for jit in [false, true] {
-        for (model, naa, offset, faults) in [
-            (&V8_5, false, 4, false),
-            (&V8_5, false, 12, true),
-            (&V8_5, true, 12, false),
-            (&V8_5, false, 8, false),
-            (&V8_0, false, 4, true),
-            (&V8_0, true, 4, true),
-        ] {
-            let words = program(&[(0, VA + offset)], &[ldar(1, 0)]);
-            let mut machine = Machine::new(model, &words, jit);
-            machine.map(VA, DATA | AF | NO_EXECUTE);
-            if naa {
-                machine.cpu.state.system.regs[reg::SCTLR_EL1] |= sysreg::sctlr::NAA;
-                machine.cpu.state.refresh();
+fn the_flag_instructions_write_the_flags_of_their_definition() {
+    let values = [
+        0u64,
+        1,
+        0x7f,
+        0x80,
+        0xff,
+        0x100,
+        0x17f,
+        0x180,
+        0x7fff,
+        0x8000,
+        0xffff,
+        0x1_0000,
+        0x1_8000,
+        0xdead_beef_0123_4567,
+        u64::MAX,
+    ];
+    let mut cases = vec![
+        (Record::CFINV, word(Record::CFINV, &[]), (0, 0)),
+        (Record::SETF8, word(Record::SETF8, &[("rn", 1)]), (0, 0)),
+        (Record::SETF16, word(Record::SETF16, &[("rn", 1)]), (0, 0)),
+        (Record::AXFLAG, word(Record::AXFLAG, &[]), (0, 0)),
+        (Record::XAFLAG, word(Record::XAFLAG, &[]), (0, 0)),
+    ];
+    for (shift, mask) in [
+        (0, 15),
+        (1, 5),
+        (3, 10),
+        (17, 8),
+        (63, 1),
+        (32, 0),
+        (60, 15),
+    ] {
+        let rmif = word(Record::RMIF, &[("rn", 1), ("imm", shift), ("mask", mask)]);
+        cases.push((Record::RMIF, rmif, (shift, mask)));
+    }
+    for runner in Runner::ALL {
+        for (record, instruction, fields) in &cases {
+            for nzcv in 0..16u8 {
+                for x in values {
+                    let want = expected(*record, nzcv, x, *fields);
+                    // The flags of the slots, read in the next block.
+                    let mut alone = cpu(&V8_5, &[*instruction, END], runner);
+                    alone.state.set_x(1, x);
+                    alone.state.set_nzcv(nzcv);
+                    assert_eq!(run(&mut alone), None);
+                    let what = format!("{} {nzcv:04b} {x:#x} {runner:?}", record.name());
+                    assert_eq!(alone.state.nzcv(), want, "{what}");
+                    // The flags that the block itself set, read in it.
+                    let program = [MSR_NZCV | 2, *instruction, MRS_NZCV, END];
+                    let mut inside = cpu(&V8_5, &program, runner);
+                    inside.state.set_x(1, x);
+                    inside.state.set_x(2, u64::from(nzcv) << 28);
+                    assert_eq!(run(&mut inside), None);
+                    assert_eq!(
+                        inside.state.x(0),
+                        u64::from(want) << 28,
+                        "{what} in a block"
+                    );
+                }
             }
-            let expected = faults.then_some(data_abort(0x21, false));
+            let mut old = cpu(&V8_0, &[*instruction, END], runner);
             assert_eq!(
-                machine.run(),
-                expected,
-                "{} naa {naa} offset {offset} jit {jit}",
-                model.name
+                run(&mut old),
+                Some(Exception::Undefined),
+                "{}",
+                record.name()
             );
         }
     }
 }
 
 #[test]
-fn the_id_fields_of_the_model_name_its_features() {
-    let state = State::reset_as(0, &V8_5);
-    let id = |name: &str| state.system.regs[sysreg::index(name)];
-    assert_eq!((id("ID_AA64PFR0_EL1") >> 28) & 15, 1, "RAS");
-    assert_eq!((id("ID_AA64ISAR0_EL1") >> 56) & 15, 2, "TLB");
-    assert_eq!(id("ID_AA64ISAR1_EL1") & 15, 2, "DPB");
-    assert_eq!((id("ID_AA64ISAR1_EL1") >> 40) & 15, 1, "SPECRES");
-    assert_eq!((id("ID_AA64MMFR1_EL1") >> 12) & 15, 1, "HPDS");
-    assert_eq!((id("ID_AA64MMFR1_EL1") >> 20) & 15, 2, "PAN");
-    let mmfr2 = id("ID_AA64MMFR2_EL1");
-    assert_eq!(
-        [
-            (mmfr2 >> 4) & 15,
-            (mmfr2 >> 32) & 15,
-            (mmfr2 >> 36) & 15,
-            mmfr2 >> 60
-        ],
-        [1, 1, 1, 1],
-        "UAO, AT, IDS, E0PD"
-    );
-    // `vmlab-v8.0` names none of them.
-    let state = State::reset_as(0, &V8_0);
-    for name in ["ID_AA64MMFR1_EL1", "ID_AA64MMFR2_EL1", "ID_AA64ISAR1_EL1"] {
-        assert_eq!(state.system.regs[sysreg::index(name)], 0, "{name}");
+fn sb_is_a_barrier_that_goes_on() {
+    let sb = word(Record::SB, &[]);
+    for runner in Runner::ALL {
+        let mut cpu = cpu(&V8_5, &[sb, asm::movz(1, 5, 0), END], runner);
+        assert_eq!(run(&mut cpu), None);
+        assert_eq!(cpu.state.x(1), 5);
+        let mut old = cpu_old(sb, runner);
+        assert_eq!(run(&mut old), Some(Exception::Undefined));
+    }
+}
+
+fn cpu_old(word: u32, runner: Runner) -> Cpu<FlatMemory> {
+    cpu(&V8_0, &[word, END], runner)
+}
+
+#[test]
+fn dit_and_ssbs_are_bits_of_pstate_that_both_msr_forms_write() {
+    // MSR DIT, #1 and MSR SSBS, #1: op0 0, op1 3, CRn 4, op2 2 and 1.
+    const MSR_DIT_1: u32 = 0xd503_415f;
+    const MSR_SSBS_1: u32 = 0xd503_413f;
+    let program = [
+        MSR_DIT_1,
+        asm::mrs(0, DIT),
+        MSR_SSBS_1,
+        asm::mrs(1, SSBS),
+        asm::msr(DIT, 31),
+        asm::mrs(3, DIT),
+        END,
+    ];
+    for runner in Runner::ALL {
+        for el0 in [false, true] {
+            let mut cpu = cpu(&V8_5, &program, runner);
+            if el0 {
+                // EL0 with SP_EL0: both are open to it.
+                assert!(cpu.state.set_cpsr(0));
+            }
+            // `HVC` is undefined at EL0: the run ends at the end word with
+            // the exception, and the vector table ends it.
+            let end = el0.then_some(Exception::Undefined);
+            assert_eq!(run(&mut cpu), end, "{runner:?} {el0} {:x?}", cpu.taken);
+            if el0 {
+                assert_eq!(cpu.taken.unwrap().from, BASE + 4 * 6);
+                // The exception saved both bits, which were SSBS alone.
+                let spsr = cpu.state.system.regs[reg::SPSR_EL1];
+                assert_eq!(spsr & (1 << 24 | 1 << 12), 1 << 12);
+            }
+            assert_eq!(
+                (cpu.state.x(0), cpu.state.x(1), cpu.state.x(3)),
+                (1 << 24, 1 << 12, 0)
+            );
+            assert!(!cpu.state.dit);
+            // At EL1 SSBS stays set. The exception from EL0 took DSSBS,
+            // which is clear.
+            assert_eq!(cpu.state.ssbs, !el0);
+            assert_eq!(
+                cpu.state.cpsr() & (1 << 24 | 1 << 12),
+                u32::from(!el0) << 12
+            );
+        }
+        for word in [MSR_DIT_1, MSR_SSBS_1, asm::mrs(0, DIT), asm::mrs(0, SSBS)] {
+            let mut old = cpu_old(word, runner);
+            assert_eq!(run(&mut old), Some(Exception::Undefined), "{word:08x}");
+        }
+    }
+}
+
+#[test]
+fn an_exception_saves_dit_and_ssbs_clears_dit_and_takes_ssbs_from_dssbs() {
+    for dssbs in [false, true] {
+        let mut state = State::reset_as(BASE, &V8_5);
+        state.dit = true;
+        state.ssbs = true;
+        if dssbs {
+            state.system.regs[reg::SCTLR_EL1] |= sysreg::sctlr::DSSBS;
+        }
+        let cause = Cause::Exception(Exception::SupervisorCall(0));
+        exception::enter(&mut state, cause, BASE);
+        let spsr = state.system.regs[reg::SPSR_EL1];
+        assert_eq!(spsr & (1 << 24 | 1 << 12), 1 << 24 | 1 << 12);
+        assert!(!state.dit);
+        assert_eq!(state.ssbs, dssbs);
+        // A return takes both from SPSR_EL1.
+        state.system.regs[reg::SPSR_EL1] = 0x3c5 | 1 << 24;
+        exception::exception_return(&mut state);
+        assert!(state.dit && !state.ssbs);
+        // A return to an illegal state, here AArch32, leaves both as they
+        // are.
+        state.system.regs[reg::SPSR_EL1] = 0x3d0 | 1 << 12;
+        exception::exception_return(&mut state);
+        assert!(state.il && state.dit && !state.ssbs);
+    }
+    // `vmlab-v8.0` has neither: a saved state with the bits sets nothing.
+    let mut state = State::reset_as(BASE, &V8_0);
+    state.system.regs[reg::SPSR_EL1] = 0x3c5 | 1 << 24 | 1 << 12;
+    exception::exception_return(&mut state);
+    assert!(!state.dit && !state.ssbs);
+    assert_eq!(state.cpsr(), 0x3c5);
+}
+
+#[test]
+fn the_loregions_registers_read_as_zero_and_ignore_a_write() {
+    let program = [
+        asm::movz(1, 1, 0),
+        asm::msr(LORC_EL1, 1),
+        asm::mrs(2, LORC_EL1),
+        asm::mrs(3, LORID_EL1),
+        END,
+    ];
+    for runner in Runner::ALL {
+        let mut lor = cpu(&V8_5, &program, runner);
+        lor.state.set_x(2, 7);
+        lor.state.set_x(3, 7);
+        assert_eq!(run(&mut lor), None);
+        assert_eq!((lor.state.x(2), lor.state.x(3)), (0, 0));
+        // `vmlab-v8.0` has no such register, and EL0 has no access.
+        let mut old = cpu_old(asm::mrs(0, LORID_EL1), runner);
+        assert_eq!(run(&mut old), Some(Exception::Undefined));
+        let mut user = cpu(&V8_5, &[asm::mrs(0, LORC_EL1), END], runner);
+        assert!(user.state.set_cpsr(0));
+        assert_eq!(run(&mut user), Some(Exception::Undefined));
+    }
+}
+
+#[test]
+fn the_id_registers_of_vmlab_v8_5_name_the_sets_of_card_y3() {
+    let state = State::reset_as(BASE, &V8_5);
+    let id = |encoding| state.system.regs[sysreg::find(encoding).unwrap()];
+    let field = |value: u64, shift: u32| value >> shift & 15;
+    // TS 2: FlagM and FlagM2. LRCPC 2 and SB 1. LO 1. DIT 1. SSBS 2.
+    assert_eq!(field(id(0xc030), 52), 2);
+    assert_eq!(field(id(0xc031), 20), 2);
+    assert_eq!(field(id(0xc031), 36), 1);
+    assert_eq!(field(id(0xc039), 16), 1);
+    assert_eq!(field(id(0xc020), 48), 1);
+    assert_eq!(field(id(0xc021), 4), 2);
+    // `vmlab-v8.0` is as it was.
+    let old = State::reset_as(BASE, &V8_0);
+    for encoding in [0xc020, 0xc021, 0xc030, 0xc031, 0xc039] {
+        let row = sysreg::find(encoding).unwrap();
+        assert_eq!(old.system.regs[row], sysreg::ROWS[row].reset);
     }
 }

@@ -9434,7 +9434,7 @@ pub static RECORDS: [RecordInfo; 2864] = [
     RecordInfo { name: "AUTIB1716", mask: 0xffffffff, value: 0xd50321df, features: Features(0x0), format: FormatClass::SystemNoOperands, fallback: false, priority: 3, constrained: false, fields: &L23, layout: 23 },
     RecordInfo { name: "AUTIBSP", mask: 0xffffffff, value: 0xd50323ff, features: Features(0x0), format: FormatClass::SystemNoOperands, fallback: false, priority: 4, constrained: false, fields: &L23, layout: 23 },
     RecordInfo { name: "AUTIBZ", mask: 0xffffffff, value: 0xd50323df, features: Features(0x0), format: FormatClass::SystemNoOperands, fallback: false, priority: 5, constrained: false, fields: &L23, layout: 23 },
-    RecordInfo { name: "AXFLAG", mask: 0xfffff0ff, value: 0xd500405f, features: Features(0x20000), format: FormatClass::PstateWriteSimple, fallback: false, priority: 18, constrained: false, fields: &L24, layout: 24 },
+    RecordInfo { name: "AXFLAG", mask: 0xfffff0ff, value: 0xd500405f, features: Features(0x20000), format: FormatClass::PstateWriteSimple, fallback: false, priority: 18, constrained: true, fields: &L24, layout: 24 },
     RecordInfo { name: "B", mask: 0xfc000000, value: 0x14000000, features: Features(0x0), format: FormatClass::BranchImm, fallback: false, priority: 2858, constrained: false, fields: &L25, layout: 25 },
     RecordInfo { name: "BCAX", mask: 0xffe08000, value: 0xce200000, features: Features(0x800), format: FormatClass::CryptoRRRR_16B, fallback: false, priority: 2644, constrained: false, fields: &L26, layout: 26 },
     RecordInfo { name: "BFMWri", mask: 0xffe08000, value: 0x33000000, features: Features(0x0), format: FormatClass::BaseBitfieldImmWith2RegArgs, fallback: false, priority: 2645, constrained: false, fields: &L27, layout: 27 },
@@ -9496,7 +9496,7 @@ pub static RECORDS: [RecordInfo; 2864] = [
     RecordInfo { name: "CCMPWr", mask: 0xffe00c10, value: 0x7a400000, features: Features(0x0), format: FormatClass::BaseCondComparisonReg, fallback: false, priority: 2499, constrained: false, fields: &L40, layout: 40 },
     RecordInfo { name: "CCMPXi", mask: 0xffe00c10, value: 0xfa400800, features: Features(0x0), format: FormatClass::BaseCondComparisonImm, fallback: false, priority: 2500, constrained: false, fields: &L39, layout: 39 },
     RecordInfo { name: "CCMPXr", mask: 0xffe00c10, value: 0xfa400000, features: Features(0x0), format: FormatClass::BaseCondComparisonReg, fallback: false, priority: 2501, constrained: false, fields: &L40, layout: 40 },
-    RecordInfo { name: "CFINV", mask: 0xfffff0ff, value: 0xd500401f, features: Features(0x10000), format: FormatClass::SimpleSystemI, fallback: false, priority: 19, constrained: false, fields: &L41, layout: 41 },
+    RecordInfo { name: "CFINV", mask: 0xfffff0ff, value: 0xd500401f, features: Features(0x10000), format: FormatClass::SimpleSystemI, fallback: false, priority: 19, constrained: true, fields: &L41, layout: 41 },
     RecordInfo { name: "CHKFEAT", mask: 0xffffffff, value: 0xd503251f, features: Features(0x0), format: FormatClass::SystemNoOperands, fallback: false, priority: 6, constrained: false, fields: &L23, layout: 23 },
     RecordInfo { name: "CLREX", mask: 0xfffff0ff, value: 0xd503305f, features: Features(0x0), format: FormatClass::CRmSystemI, fallback: false, priority: 20, constrained: false, fields: &L42, layout: 42 },
     RecordInfo { name: "CLSWr", mask: 0xfffffc00, value: 0x5ac01400, features: Features(0x0), format: FormatClass::BaseOneOperandData, fallback: false, priority: 51, constrained: false, fields: &L43, layout: 43 },
@@ -10549,10 +10549,10 @@ pub static RECORDS: [RecordInfo; 2864] = [
     RecordInfo { name: "LDADDLX", mask: 0xffe0fc00, value: 0xf8600000, features: Features(0x20), format: FormatClass::BaseLDOPregister, fallback: false, priority: 1458, constrained: false, fields: &L122, layout: 122 },
     RecordInfo { name: "LDADDW", mask: 0xffe0fc00, value: 0xb8200000, features: Features(0x20), format: FormatClass::BaseLDOPregister, fallback: false, priority: 1459, constrained: false, fields: &L122, layout: 122 },
     RecordInfo { name: "LDADDX", mask: 0xffe0fc00, value: 0xf8200000, features: Features(0x20), format: FormatClass::BaseLDOPregister, fallback: false, priority: 1460, constrained: false, fields: &L122, layout: 122 },
-    RecordInfo { name: "LDAPRB", mask: 0xffe0fc00, value: 0x38a0c000, features: Features(0x4000), format: FormatClass::RCPCLoad, fallback: false, priority: 1461, constrained: false, fields: &L123, layout: 123 },
-    RecordInfo { name: "LDAPRH", mask: 0xffe0fc00, value: 0x78a0c000, features: Features(0x4000), format: FormatClass::RCPCLoad, fallback: false, priority: 1462, constrained: false, fields: &L123, layout: 123 },
-    RecordInfo { name: "LDAPRW", mask: 0xffe0fc00, value: 0xb8a0c000, features: Features(0x4000), format: FormatClass::RCPCLoad, fallback: false, priority: 1463, constrained: false, fields: &L123, layout: 123 },
-    RecordInfo { name: "LDAPRX", mask: 0xffe0fc00, value: 0xf8a0c000, features: Features(0x4000), format: FormatClass::RCPCLoad, fallback: false, priority: 1464, constrained: false, fields: &L123, layout: 123 },
+    RecordInfo { name: "LDAPRB", mask: 0xffe0fc00, value: 0x38a0c000, features: Features(0x4000), format: FormatClass::RCPCLoad, fallback: false, priority: 1461, constrained: true, fields: &L123, layout: 123 },
+    RecordInfo { name: "LDAPRH", mask: 0xffe0fc00, value: 0x78a0c000, features: Features(0x4000), format: FormatClass::RCPCLoad, fallback: false, priority: 1462, constrained: true, fields: &L123, layout: 123 },
+    RecordInfo { name: "LDAPRW", mask: 0xffe0fc00, value: 0xb8a0c000, features: Features(0x4000), format: FormatClass::RCPCLoad, fallback: false, priority: 1463, constrained: true, fields: &L123, layout: 123 },
+    RecordInfo { name: "LDAPRX", mask: 0xffe0fc00, value: 0xf8a0c000, features: Features(0x4000), format: FormatClass::RCPCLoad, fallback: false, priority: 1464, constrained: true, fields: &L123, layout: 123 },
     RecordInfo { name: "LDAPURBi", mask: 0xffe00c00, value: 0x19400000, features: Features(0x8000), format: FormatClass::BaseLoadStoreUnscale, fallback: false, priority: 2539, constrained: false, fields: &L124, layout: 124 },
     RecordInfo { name: "LDAPURHi", mask: 0xffe00c00, value: 0x59400000, features: Features(0x8000), format: FormatClass::BaseLoadStoreUnscale, fallback: false, priority: 2540, constrained: false, fields: &L124, layout: 124 },
     RecordInfo { name: "LDAPURSBWi", mask: 0xffe00c00, value: 0x19c00000, features: Features(0x8000), format: FormatClass::BaseLoadStoreUnscale, fallback: false, priority: 2541, constrained: false, fields: &L124, layout: 124 },
@@ -11024,7 +11024,7 @@ pub static RECORDS: [RecordInfo; 2864] = [
     RecordInfo { name: "SADDWv4i32_v2i64", mask: 0xffe0fc00, value: 0x4ea01000, features: Features(0x2), format: FormatClass::BaseSIMDDifferentThreeVector, fallback: false, priority: 1666, constrained: false, fields: &L4, layout: 4 },
     RecordInfo { name: "SADDWv8i16_v4i32", mask: 0xffe0fc00, value: 0x4e601000, features: Features(0x2), format: FormatClass::BaseSIMDDifferentThreeVector, fallback: false, priority: 1667, constrained: false, fields: &L4, layout: 4 },
     RecordInfo { name: "SADDWv8i8_v8i16", mask: 0xffe0fc00, value: 0x0e201000, features: Features(0x2), format: FormatClass::BaseSIMDDifferentThreeVector, fallback: false, priority: 1668, constrained: false, fields: &L4, layout: 4 },
-    RecordInfo { name: "SB", mask: 0xfffff0ff, value: 0xd50330ff, features: Features(0x80000), format: FormatClass::SimpleSystemI, fallback: false, priority: 25, constrained: false, fields: &L41, layout: 41 },
+    RecordInfo { name: "SB", mask: 0xfffff0ff, value: 0xd50330ff, features: Features(0x80000), format: FormatClass::SimpleSystemI, fallback: false, priority: 25, constrained: true, fields: &L41, layout: 41 },
     RecordInfo { name: "SBCSWr", mask: 0xffe0fc00, value: 0x7a000000, features: Features(0x0), format: FormatClass::BaseAddSubCarrySetFlags, fallback: false, priority: 1669, constrained: false, fields: &L2, layout: 2 },
     RecordInfo { name: "SBCSXr", mask: 0xffe0fc00, value: 0xfa000000, features: Features(0x0), format: FormatClass::BaseAddSubCarrySetFlags, fallback: false, priority: 1670, constrained: false, fields: &L2, layout: 2 },
     RecordInfo { name: "SBCWr", mask: 0xffe0fc00, value: 0x5a000000, features: Features(0x0), format: FormatClass::BaseAddSubCarry, fallback: false, priority: 1671, constrained: false, fields: &L3, layout: 3 },
@@ -12198,7 +12198,7 @@ pub static RECORDS: [RecordInfo; 2864] = [
     RecordInfo { name: "UZP2v4i32", mask: 0xffe0fc00, value: 0x4e805800, features: Features(0x2), format: FormatClass::BaseSIMDZipVector, fallback: false, priority: 2224, constrained: false, fields: &L226, layout: 226 },
     RecordInfo { name: "UZP2v8i16", mask: 0xffe0fc00, value: 0x4e405800, features: Features(0x2), format: FormatClass::BaseSIMDZipVector, fallback: false, priority: 2225, constrained: false, fields: &L226, layout: 226 },
     RecordInfo { name: "UZP2v8i8", mask: 0xffe0fc00, value: 0x0e005800, features: Features(0x2), format: FormatClass::BaseSIMDZipVector, fallback: false, priority: 2226, constrained: false, fields: &L226, layout: 226 },
-    RecordInfo { name: "XAFLAG", mask: 0xfffff0ff, value: 0xd500403f, features: Features(0x20000), format: FormatClass::PstateWriteSimple, fallback: false, priority: 26, constrained: false, fields: &L24, layout: 24 },
+    RecordInfo { name: "XAFLAG", mask: 0xfffff0ff, value: 0xd500403f, features: Features(0x20000), format: FormatClass::PstateWriteSimple, fallback: false, priority: 26, constrained: true, fields: &L24, layout: 24 },
     RecordInfo { name: "XAR", mask: 0xffe00000, value: 0xce800000, features: Features(0x800), format: FormatClass::CryptoRRRi6, fallback: false, priority: 2723, constrained: false, fields: &L233, layout: 233 },
     RecordInfo { name: "XPACLRI", mask: 0xffffffff, value: 0xd50320ff, features: Features(0x0), format: FormatClass::SystemNoOperands, fallback: false, priority: 17, constrained: false, fields: &L23, layout: 23 },
     RecordInfo { name: "XTNv16i8", mask: 0xfffffc00, value: 0x4e212800, features: Features(0x2), format: FormatClass::BaseSIMDMixedTwoVectorTied, fallback: false, priority: 824, constrained: false, fields: &L200, layout: 200 },
@@ -12393,6 +12393,9 @@ pub fn extract(record: Record, w: u32) -> Option<Fields> {
             Fields::SystemNoOperands(SystemNoOperands {  })
         }
         24 => {
+            if !(((w >> 8) & 0xf == 0)) {
+                return None;
+            }
             Fields::PstateWriteSimple(PstateWriteSimple { ..Default::default() })
         }
         25 => {
@@ -12490,6 +12493,9 @@ pub fn extract(record: Record, w: u32) -> Option<Fields> {
             Fields::BaseCondComparisonReg(BaseCondComparisonReg { cond, nzcv, rm, rn })
         }
         41 => {
+            if !(((w >> 8) & 0xf == 0)) {
+                return None;
+            }
             Fields::SimpleSystemI(SimpleSystemI {  })
         }
         42 => {
@@ -12986,6 +12992,9 @@ pub fn extract(record: Record, w: u32) -> Option<Fields> {
         123 => {
             let rn = ((w >> 5) & 0x1f);
             let rt = (w & 0x1f);
+            if !(((w >> 16) & 0x1f == 0x1f)) {
+                return None;
+            }
             Fields::RCPCLoad(RCPCLoad { rn, rt })
         }
         124 => {

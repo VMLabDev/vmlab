@@ -332,10 +332,18 @@ impl Generator {
                     self.write(words, encoding, rt);
                 }
             }
-            // SPSel, DAIFSet and DAIFClr with any immediate, and PAN and UAO
-            // where the model of the leader has them (card Y6).
+            // SPSel, DAIFSet and DAIFClr with any immediate, SSBS and DIT
+            // (card Y3) and PAN and UAO (card Y6) where the model of the
+            // leader has them.
             43..=50 => {
+                let system = sysreg::System::reset(self.lead.model());
                 let mut fields = vec![0xd500_40bfu32, 0xd503_40df, 0xd503_40ff];
+                if sysreg::SSBS2.holds(&system) {
+                    fields.push(0xd503_403f);
+                }
+                if sysreg::DIT.holds(&system) {
+                    fields.push(0xd503_405f);
+                }
                 let extensions = self.lead.model().extensions;
                 if extensions.contains(sysreg::Extensions::PAN) {
                     fields.push(0xd500_409f);
