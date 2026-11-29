@@ -42,6 +42,8 @@ use vmlab_hv_tcg::{CodeStamp, Memory};
 mod check;
 mod jit;
 pub use jit::JitCounts;
+/// A defect that a test puts into the JIT (`Cpu::seed_jit_defect`).
+pub use vmlab_hv_tcg_jit::Defect as JitDefect;
 use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Place};
 use vmlab_hv_tcg_ir::native::block::Event;
 use vmlab_hv_tcg_ir::native::{Graph, HelperFn, Operation, ScalarId, ScalarType, dce, schedule};
@@ -251,6 +253,8 @@ pub struct Cpu<M> {
     jit_on: bool,
     /// The replay check of the compiled blocks is on (O2, `set_jit_check`).
     jit_check: bool,
+    /// The defect of the JIT of the tests of O2 (`seed_jit_defect`).
+    jit_defect: JitDefect,
     /// The JIT of the hart, made at its first compile.
     forms: Option<Box<jit::Forms>>,
     /// Why the JIT could not start, when it could not: the blocks then run
@@ -278,6 +282,7 @@ impl<M: Memory> Cpu<M> {
             unknown: std::collections::BTreeSet::new(),
             jit_on: jit::on_from_environment(),
             jit_check: check::on_from_environment(),
+            jit_defect: JitDefect::None,
             forms: None,
             jit_error: None,
             clock: 0,
@@ -307,6 +312,16 @@ impl<M: Memory> Cpu<M> {
     /// the JIT forms.
     pub fn set_jit_check(&mut self, on: bool) {
         self.jit_check = on;
+    }
+
+    /// Put `defect` into every block that the JIT compiles from now on: for
+    /// the tests that show that the differential and the replay check catch
+    /// a wrong form (3e DESIGN.md J2). A guest never runs with one.
+    pub fn seed_jit_defect(&mut self, defect: JitDefect) {
+        self.jit_defect = defect;
+        if let Some(forms) = &mut self.forms {
+            forms.seed_defect(defect);
+        }
     }
 
     /// Whether the JIT forms are on.

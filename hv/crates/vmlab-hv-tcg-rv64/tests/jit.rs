@@ -11,7 +11,7 @@ use vmlab_hv_tcg::{FlatMemory, Memory};
 use vmlab_hv_tcg_rv64::decode::Mnemonic::*;
 use vmlab_hv_tcg_rv64::oracle::differential::{Differential, differential, differential_with};
 use vmlab_hv_tcg_rv64::oracle::stream::{Group, encode};
-use vmlab_hv_tcg_rv64::{Cpu, Exception, Exit, Privilege, Trap};
+use vmlab_hv_tcg_rv64::{Cpu, Exception, Exit, JitDefect, Privilege, Trap};
 
 const BASE: u64 = 0x8000_0000;
 const ECALL: u32 = 0x0000_0073;
@@ -200,4 +200,38 @@ fn the_replay_check_holds_on_every_group_and_on_the_programs_above() {
     );
     assert_eq!(cpu.state.x[10], 100);
     assert!(cpu.jit_counts().checked >= 2, "{:?}", cpu.jit_counts());
+}
+
+/// The loop of `the_replay_check_holds...` on a hart with an `add` that
+/// subtracts in every compiled block.
+fn defective(check: bool) -> Cpu<FlatMemory> {
+    let words = [
+        insn(Addi, 10, 10, 0, 1),
+        insn(Add, 12, 12, 10, 0),
+        insn(Blt, 0, 10, 11, -8),
+        ECALL,
+    ];
+    let mut cpu = hart(&words, true);
+    cpu.seed_jit_defect(JitDefect::AddSubtracts);
+    cpu.set_jit_check(check);
+    cpu.state.x[11] = 100;
+    cpu.run(10_000);
+    cpu
+}
+
+#[test]
+fn the_differential_catches_a_defect_of_the_jit() {
+    let compiled = defective(false);
+    let mut interpreted = hart(&[], false);
+    interpreted.memory = FlatMemory::new(BASE, compiled.memory.bytes().to_vec());
+    interpreted.state.x[11] = 100;
+    interpreted.run(10_000);
+    assert_eq!(interpreted.state.x[12], 5050);
+    assert_ne!(compiled.state, interpreted.state);
+}
+
+#[test]
+#[should_panic(expected = "the replay check of the compiled block")]
+fn the_replay_check_catches_a_defect_of_the_jit() {
+    defective(true);
 }

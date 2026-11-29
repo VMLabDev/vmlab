@@ -211,6 +211,11 @@ impl Forms {
         }
     }
 
+    /// Seed the defect of the tests (`Cpu::seed_jit_defect`).
+    pub(super) fn seed_defect(&mut self, defect: jit::Defect) {
+        self.jit.seed_defect(defect);
+    }
+
     /// The store drops every block.
     pub(super) fn forget(&mut self) {
         self.jit.unlink_all();
@@ -758,7 +763,10 @@ impl<M: Memory> Cpu<M> {
     pub(super) fn run_compiled(&mut self, key: BlockKey, budget: u64) -> Option<Outcome> {
         if self.forms.is_none() {
             match Forms::new(&self.memory) {
-                Ok(forms) => self.forms = Some(Box::new(forms)),
+                Ok(mut forms) => {
+                    forms.seed_defect(self.jit_defect);
+                    self.forms = Some(Box::new(forms));
+                }
                 Err(error) => {
                     self.jit_error = Some(format!("the JIT does not start: {error}"));
                     self.jit_on = false;
