@@ -144,12 +144,12 @@ pub struct Context {
     pub strict: bool,
     /// PSTATE.UAO at EL1 (N6): `LDTR` and `STTR` are accesses of EL1.
     pub uao: bool,
-    /// The CPU has LSE2 (N10): the alignment fault of an ordered load or
-    /// store comes after the faults of the walk.
+    /// The CPU has LSE2 (N10): an ordered load or store that is not
+    /// aligned to its size faults only where it leaves its 16 bytes, or
+    /// where the memory asks for the alignment.
     pub lse2: bool,
-    /// SCTLR_EL1.nAA on a CPU with LSE2 (N10): an ordered load or store
-    /// that is not aligned to its size faults only where it leaves its 16
-    /// bytes, or where the memory asks for the alignment.
+    /// SCTLR_EL1.nAA on a CPU with LSE2 (N10): not where it leaves its 16
+    /// bytes either.
     pub naa: bool,
 }
 

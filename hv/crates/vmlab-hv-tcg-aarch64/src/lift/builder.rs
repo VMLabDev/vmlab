@@ -91,9 +91,6 @@ pub enum ExceptionClass {
     Alignment {
         write: bool,
         always: bool,
-        /// With `always`: the faults of the walk for the page come first
-        /// (an ordered access of a CPU with LSE2, N10 of phase-aarch64-v8x).
-        walk_first: bool,
         unprivileged: bool,
         /// The alignment in bytes that Device memory asks of this access. 1:
         /// none.
@@ -1339,7 +1336,6 @@ impl Builder {
         let class = ExceptionClass::Alignment {
             write,
             always,
-            walk_first: false,
             unprivileged: self.unprivileged,
             device,
         };
@@ -1353,35 +1349,27 @@ impl Builder {
 
     /// An ordered load or store of a CPU with LSE2 (N10 of
     /// phase-aarch64-v8x) in a block lifted without `Context::strict`: leave
-    /// the block with an alignment fault before this instruction unless the
-    /// `bytes` bytes at `address` are aligned to their size, or, with
-    /// SCTLR_EL1.nAA, stay inside one aligned block of 16 bytes. The faults
-    /// of the walk for the page come before the alignment fault, as on
-    /// QEMU's `max` (the lockstep of card Y6). What Device memory asks comes
-    /// from `require_aligned` beside it.
+    /// the block with an alignment fault before this instruction where the
+    /// `bytes` bytes at `address` leave their aligned block of 16 bytes and
+    /// SCTLR_EL1.nAA is clear. Inside 16 bytes, or with nAA, no fault. The
+    /// fault comes before the walk, as on QEMU's `max` (the lockstep of card
+    /// Y6). What Device memory asks comes from `require_aligned` beside it.
     pub fn require_lse2(&mut self, address: ScalarId, bytes: u8, write: bool) {
-        if bytes == 1 {
+        if bytes == 1 || self.context.naa {
             return;
         }
-        let inside = if self.context.naa {
-            let last = self.imm(64, u64::from(bytes) - 1);
-            let end = self.binary(64, Binary::Add, address, last);
-            let changed = self.binary(64, Binary::Xor, address, end);
-            let mask = self.imm(64, !15);
-            let high = self.binary(64, Binary::And, changed, mask);
-            self.is_zero(64, high)
-        } else {
-            let mask = self.imm(64, u64::from(bytes) - 1);
-            let low = self.binary(64, Binary::And, address, mask);
-            self.is_zero(64, low)
-        };
+        let last = self.imm(64, u64::from(bytes) - 1);
+        let end = self.binary(64, Binary::Add, address, last);
+        let changed = self.binary(64, Binary::Xor, address, end);
+        let mask = self.imm(64, !15);
+        let high = self.binary(64, Binary::And, changed, mask);
+        let inside = self.is_zero(64, high);
         if self.block.graph.literal(inside) == Some(1) {
             return;
         }
         let class = ExceptionClass::Alignment {
             write,
             always: true,
-            walk_first: true,
             unprivileged: self.unprivileged,
             device: bytes,
         };

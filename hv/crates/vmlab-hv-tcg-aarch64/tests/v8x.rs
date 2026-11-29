@@ -422,14 +422,15 @@ fn dpb_specres_and_ras_exist_on_the_model_that_names_them() {
 }
 
 #[test]
-fn lse2_lets_an_ordered_load_inside_16_bytes_through_with_naa() {
+fn lse2_lets_an_ordered_load_inside_16_bytes_through_and_across_with_naa() {
     for jit in [false, true] {
         for (model, naa, offset, faults) in [
-            (&V8_5, true, 4, false),
-            (&V8_5, true, 12, true),
-            (&V8_5, false, 4, true),
+            (&V8_5, false, 4, false),
+            (&V8_5, false, 12, true),
+            (&V8_5, true, 12, false),
+            (&V8_5, false, 8, false),
+            (&V8_0, false, 4, true),
             (&V8_0, true, 4, true),
-            (&V8_5, true, 8, false),
         ] {
             let words = program(&[(0, VA + offset)], &[ldar(1, 0)]);
             let mut machine = Machine::new(model, &words, jit);

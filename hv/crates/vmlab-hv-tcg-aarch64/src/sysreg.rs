@@ -485,7 +485,7 @@ pub mod sctlr {
     pub const NTWI: u64 = 1 << 16;
     pub const NTWE: u64 = 1 << 18;
     /// nAA (LSE2, N10): an ordered load or store that is not aligned to
-    /// its size and stays inside 16 bytes does not fault.
+    /// its size and leaves its 16 bytes does not fault either.
     pub const NAA: u64 = 1 << 6;
     /// EnRCTX (SPECRES, N14): EL0 runs `CFP`, `DVP` and `CPP`.
     pub const ENRCTX: u64 = 1 << 10;

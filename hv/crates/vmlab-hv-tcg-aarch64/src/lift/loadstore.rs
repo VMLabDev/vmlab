@@ -510,8 +510,8 @@ pub fn ordered(b: &mut Builder, record: Record, rn: u32, rt: u32) -> Lifted {
     let address = b.x_or_sp(rn, 64);
     let context = b.context();
     if context.lse2 && !context.strict {
-        // LSE2 (N10): the walk first, and with SCTLR_EL1.nAA no fault inside
-        // 16 bytes, but where the memory asks for the alignment.
+        // LSE2 (N10): no fault inside 16 bytes, none with SCTLR_EL1.nAA,
+        // but where the memory asks for the alignment.
         b.require_lse2(address, bytes, !access.load);
         b.require_aligned(address, bytes, bytes, !access.load, false);
     } else {
