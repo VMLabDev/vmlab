@@ -1049,13 +1049,11 @@ fn the_agents_mini_uart_has_an_8250_port_on_every_board() {
     let mut cm3 = board(1024, 4);
     cm3.model = Model::Cm3;
     let prepared = run(&files, &cm3).unwrap();
-    assert!(
-        prepared
-            .cmdline
-            .starts_with("coherent_pool=1M snd_bcm2835.enable_headphones=0 8250.nr_uarts=1 "),
-        "{}",
-        prepared.cmdline
-    );
+    // After the tree's arguments (and what `dtparam` added to them), before
+    // what the firmware adds.
+    let at = prepared.cmdline.find(" 8250.nr_uarts=1 ").expect("the port");
+    assert!(prepared.cmdline.starts_with("coherent_pool=1M "));
+    assert!(at < prepared.cmdline.find("vc_mem.mem_base").unwrap());
     assert_eq!(prepared.cmdline.matches("8250.nr_uarts=").count(), 1);
     // The 4B's tree has it: nothing is added.
     let prepared = run(&files_for(Model::Pi4b), &board(4096, 4)).unwrap();
