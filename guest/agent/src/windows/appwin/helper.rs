@@ -56,8 +56,10 @@ use crate::windows::port::wide;
 /// The oldest build the helper serves: Windows Server 2022 is 20348, and
 /// Windows 11 starts at 22000 (Q6, U6).
 const OLDEST_BUILD: u32 = 20348;
-/// The longest wait for a frame, a window event or a request.
-const TICK: Duration = Duration::from_millis(33);
+/// How often the frame pools are polled while windows are served, and the
+/// longest wait for a request while none is.
+const FRAME_POLL: Duration = Duration::from_millis(4);
+const IDLE: Duration = Duration::from_millis(50);
 /// How often the window list is read with no window event in between.
 const LIST_EVERY: Duration = Duration::from_millis(250);
 /// The shortest time between two reads of the window list.
@@ -265,7 +267,7 @@ impl Helper {
                     1,
                     &self.wake,
                     FALSE,
-                    TICK.as_millis() as u32,
+                    if self.served.is_empty() { IDLE } else { FRAME_POLL }.as_millis() as u32,
                     QS_ALLINPUT,
                 )
             };
@@ -284,13 +286,13 @@ impl Helper {
                     self.drop_window(id, refusal, replies)?;
                 }
             }
-            self.check_desktop(replies)?;
             let now = Instant::now();
             let since = now.duration_since(listed);
             if since >= LIST_EVERY
                 || (since >= LIST_AT_MOST && WINDOWS_CHANGED.swap(false, Ordering::AcqRel))
             {
                 listed = now;
+                self.check_desktop(replies)?;
                 if !self.suspended {
                     let list = self.list();
                     let changes = self.tracker.update(list, now);
