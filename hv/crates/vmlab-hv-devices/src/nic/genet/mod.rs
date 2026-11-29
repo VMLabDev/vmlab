@@ -28,8 +28,11 @@
 //!   consumer index of 16 bits, and the engine's own pointer into the range.
 //!   A write of a transmit producer index sends every frame between the
 //!   consumer and it, gathered from its descriptors (start of packet to end
-//!   of packet). Received frames go to ring 16, which is where frames land
-//!   that no filter of the filter block steers, and that has no filter here.
+//!   of packet). Received frames go to the default ring: ring 16, where
+//!   frames land that no filter of the filter block steers, when it is
+//!   enabled, else the lowest enabled ring (Linux 6.12 enables receive ring
+//!   0 alone, and transmit rings 0 to 4). The filter block steers nothing
+//!   here.
 //! - `DMA_STATUS` says which parts of an engine are off: bit 0 the engine,
 //!   bit `n + 1` ring `n`, from the enables of `DMA_CTRL`.
 //! - The 64-byte status blocks: with `TBUF_CTRL` bit 0 each transmitted
@@ -615,6 +618,20 @@ impl Genet {
         }
     }
 
+    /// The ring that takes received frames: 16 when it is enabled, else the
+    /// lowest enabled ring; none while the engine is off.
+    fn receive_ring(&self) -> Option<usize> {
+        let ctrl = self.reg(RDMA + DMA_CTRL);
+        if ctrl & DMA_EN == 0 {
+            return None;
+        }
+        let enabled = |ring: usize| ctrl & (1 << (ring + 1)) != 0;
+        if enabled(DEFAULT_RING) {
+            return Some(DEFAULT_RING);
+        }
+        (0..DEFAULT_RING).find(|ring| enabled(*ring))
+    }
+
     /// Put one frame from the switch into the default receive ring.
     /// `false` keeps it for later: the ring has no free buffer.
     fn receive_frame(&mut self, input: &[u8]) -> bool {
@@ -625,26 +642,16 @@ impl Genet {
         if cmd & CMD_RX_EN == 0 || cmd & CMD_SW_RESET != 0 {
             return self.drop_frame("dropped: the receiver is off or in reset");
         }
-        let ctrl = self.reg(RDMA + DMA_CTRL);
-        if ctrl & DMA_EN == 0 || ctrl & (1 << (DEFAULT_RING + 1)) == 0 {
-            if self.outcome != "dropped: the receive engine or its ring 16 is off" {
-                log::info!(
-                    "{}: receive DMA_CTRL {ctrl:#x}, DMA_RING_CFG {:#x}; transmit {:#x}, {:#x}",
-                    self.id,
-                    self.reg(RDMA + DMA_REGS),
-                    self.reg(TDMA + DMA_CTRL),
-                    self.reg(TDMA + DMA_REGS)
-                );
-            }
-            return self.drop_frame("dropped: the receive engine or its ring 16 is off");
-        }
+        let Some(ring) = self.receive_ring() else {
+            return self.drop_frame("dropped: the receive engine or every ring is off");
+        };
         if input.len() < 14 {
             return self.drop_frame("dropped: shorter than an Ethernet header");
         }
         if !self.accepts(&input[..6]) {
             return self.drop_frame("dropped: no filter takes its destination");
         }
-        let base = Self::ring_base(RDMA, DEFAULT_RING);
+        let base = Self::ring_base(RDMA, ring);
         let size = self.reg(base + RING_BUF_SIZE);
         let (descriptors, buffer) = (size >> 16, (size & 0xffff) as usize);
         let producer = self.reg(base + RDMA_PROD_INDEX);
@@ -653,7 +660,7 @@ impl Genet {
             self.note("held: the receive ring has no free buffer");
             return false;
         }
-        let Some(at) = self.descriptor(RDMA, DEFAULT_RING) else {
+        let Some(at) = self.descriptor(RDMA, ring) else {
             log::warn!("{}: the receive ring points outside its descriptors", self.id);
             return true;
         };
@@ -701,12 +708,12 @@ impl Genet {
             return true;
         }
         self.set(at, status);
-        self.advance(RDMA, DEFAULT_RING);
+        self.advance(RDMA, ring);
         self.set(
             base + RDMA_PROD_INDEX,
             (producer & !INDEX_MASK) | (producer.wrapping_add(1) & INDEX_MASK),
         );
-        self.ring_done(true, DEFAULT_RING);
+        self.ring_done(true, ring);
         self.note("put into the receive ring");
         true
     }

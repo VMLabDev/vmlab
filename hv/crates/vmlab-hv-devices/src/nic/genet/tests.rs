@@ -492,3 +492,29 @@ fn a_snapshot_keeps_the_rings_and_a_reset_clears_them() {
     assert_eq!(nic.read(UMAC_MAC0), 0xdca6_3200);
     assert!(!nic.lines[0].0.load(Ordering::SeqCst));
 }
+
+#[test]
+fn without_ring_16_the_lowest_enabled_ring_receives_and_raises_intrl2_1() {
+    // Linux 6.12: receive ring 0 alone, over all 256 descriptors.
+    let mut nic = Nic::new();
+    nic.open();
+    let rx = |r| ring(RDMA, 0, r);
+    nic.write(rx(RING_BUF_SIZE), (256 << 16) | RX_BUF_LEN);
+    nic.write(rx(RING_START_ADDR), 0);
+    nic.write(rx(RING_END_ADDR), 256 * 3 - 1);
+    nic.write(rx(RING_ENGINE_PTR), 0);
+    nic.write(RDMA + DMA_CTRL, DMA_EN | 1 << 1);
+    nic.write(INTRL2_1 + CPU_MASK_CLEAR, 1 << 16);
+    assert!(nic.dev.receive(&frame_to(MAC, 100)));
+    assert_eq!(nic.read(rx(RDMA_PROD_INDEX)), 1);
+    assert_eq!(nic.read(ring(RDMA, DEFAULT_RING, RDMA_PROD_INDEX)), 0);
+    assert_eq!(nic.read(INTRL2_1 + CPU_STAT), 1 << 16);
+    assert!(nic.lines[1].0.load(Ordering::SeqCst));
+    let (status, data) = nic.received(0);
+    assert_eq!(status >> 16, 166);
+    assert_eq!(data[66..], frame_to(MAC, 100)[..]);
+    // With the engine off nothing is received.
+    nic.write(RDMA + DMA_CTRL, 1 << 1);
+    assert!(nic.dev.receive(&frame_to(MAC, 100)));
+    assert_eq!(nic.read(rx(RDMA_PROD_INDEX)), 1);
+}
