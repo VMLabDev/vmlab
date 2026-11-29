@@ -1,0 +1,904 @@
+//! The JIT forms of the riscv64 core (DESIGN.md G8): the blocks of the
+//! loop compiled by the emitter of `vmlab-hv-tcg-jit`, which knows no guest.
+//!
+//! - G8a. A block is lowered into the block form once (`lower`), and its
+//!   shape here: the inputs and the outputs of its last exit, the words of
+//!   every other exit (a leave of the emitter), and its next PC. A block
+//!   that ends at an instruction that the loop runs (`Stop`) ends at a fixed
+//!   PC and leaves. A guard that fails and an access that faults leave
+//!   through the thunk, and the loop writes the registers of that exit
+//!   back from the frame of the block, as the interpreter does. The key of
+//!   the context of a block (`context_key`) holds the mode, the translation
+//!   mode of `satp` and whether `time` may be read; the ASID of `satp` is
+//!   the address space of the jump cache.
+//! - G8b. The loads and stores of 1 to 8 bytes are inline over the fast TLB
+//!   of the JIT where the memory hands out host pages. An entry is filled
+//!   after the thunk made the access through the TLB of `mmu` with PMP, for
+//!   a page that PMP gives one answer, and the whole fast TLB is dropped
+//!   when the epoch of `mmu` moves (a flush, `sfence.vma`, a PMP write),
+//!   when `satp` changes, and when the privilege of the data accesses, SUM
+//!   or MXR of a level change.
+//! - G8c. A branch to a constant target in its page is a jump that the
+//!   loop links (`jit::Jit::link`), and every other exit looks its target
+//!   up in the jump cache, whose miss the thunk serves from the block store
+//!   (`serve`). A block that ends at `fence.i` goes to no block itself.
+//! - G8d. The helpers of a block (the FP operations and `time`) are direct
+//!   calls of compiled code (`pure_call`). The AMOs, `lr` and `sc` end
+//!   their block and run in the loop: the loop runs them as one step, and
+//!   a stop leaves compiled code once per AMO.
+//! - G8e. No flag maps: a compare-and-branch of riscv64 is the select of the
+//!   next PC that the emitter compiles as host flags.
+//! - G8f. The code mark (`code_mark`): a write that ends translated code
+//!   (`Memory::code_ends`, `Memory::ended_code`, or any write for a memory
+//!   without watch words) kicks the run, and the next run unlinks every
+//!   block and empties the jump cache before it goes on. The stamps of the
+//!   block store decide, as for the interpreter, which block holds the code
+//!   of now.
+//!
+//! The loop of compiled code is a second loop beside that of aarch64, over
+//! the same guest-free pieces of `vmlab-hv-tcg-jit` (the region, linking,
+//! the jump cache, the fast TLB, the seat's kick): card C8 did not move the
+//! aarch64 loop behind a trait (DESIGN.md G8f, R1).
+//!
+//! Sources read: none beyond the design and the documentation of
+//! `vmlab-hv-tcg-jit`. No code of another JIT was read.
+
+use super::{
+    BLOCK_LIMIT, Cpu, LoweredNext, Outcome, Translated, access, access_bytes, is_load, mmu,
+};
+use crate::csr::{self, mstatus};
+use crate::pmp::Kind;
+use crate::state::{Privilege, SLOTS, State};
+use std::ffi::c_void;
+use vmlab_hv_tcg::Memory;
+use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Op, Place, Slot};
+use vmlab_hv_tcg_jit as jit;
+
+/// The register slot of the PC in the slots of compiled code: after those
+/// of `state::REGISTER_FILE`.
+const PC_SLOT: usize = SLOTS;
+/// The slots of compiled code.
+const JIT_SLOTS: usize = SLOTS + 1;
+/// Every slot holds one word (`jit::Shape::narrow`).
+const NARROW: u128 = (1 << JIT_SLOTS) - 1;
+/// What the thunk returns to leave a block through its exit `n`: `LEAVE + n`.
+const LEAVE: u64 = 0x100;
+/// What the thunk returns for a request that it does not know.
+const HOST_ERROR: u64 = 0xff;
+/// The most instructions of one run of compiled code. A line that a device
+/// raises from another thread is looked at between two runs, so this
+/// bounds the time until its interrupt is taken. A store that changes the
+/// lines, or that ends translated code, ends the run at once.
+const CHUNK: u64 = 1 << 14;
+
+/// The key of a block, as `Cpu::blocks` holds it.
+pub(super) type BlockKey = (u64, u64, u32, u32);
+
+/// Whether `VMLAB_HV_JIT` leaves the JIT forms on, their default.
+pub(super) fn on_from_environment() -> bool {
+    !matches!(
+        std::env::var("VMLAB_HV_JIT").as_deref(),
+        Ok("0" | "off" | "false")
+    )
+}
+
+/// The key of the context of a block (G8a): never 0, below 2^32. Bit 0 is
+/// set, bits 1 and 2 hold the mode, bits 3 to 6 the mode of `satp`, and bit
+/// 7 whether the mode may read `time` (the read is then a helper call in
+/// the block, G7c). SUM, MXR and MPRV are not in it: compiled code takes
+/// them where it makes an access, from the state (the thunk) or from a fast
+/// TLB that is dropped when they change. FS is not in it: the lifted code
+/// reads it from `mstatus` (R7). The ASID is the address space of the jump
+/// cache, so that the blocks of a kernel serve every process.
+pub(super) fn context_key(state: &State) -> u32 {
+    let mode = (state.csr.satp >> 60) as u32 & 0xf;
+    let time = csr::counter_enabled(state, 1, state.privilege);
+    1 | (state.privilege as u32) << 1 | mode << 3 | u32::from(time) << 7
+}
+
+/// Whether a block of the context `key` reads `time` with a helper call.
+pub(super) fn context_reads_time(key: u32) -> bool {
+    key >> 7 & 1 == 1
+}
+
+/// The counts of the JIT forms of one hart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JitCounts {
+    /// Blocks compiled, and refused by the emitter (they run in the
+    /// interpreter).
+    pub compiled: u64,
+    pub refused: u64,
+    /// Runs of compiled code, and the blocks that they ran.
+    pub runs: u64,
+    pub blocks: u64,
+    /// Exits through a linked jump or a stub, and hits of the jump cache.
+    pub chained: u64,
+    pub hits: u64,
+    /// Misses of the jump cache that the thunk served.
+    pub served: u64,
+    /// Jumps linked.
+    pub links: u64,
+    /// Exits through a guard that failed or an access that faulted.
+    pub leaves: u64,
+    /// Loads and stores inline over the fast TLB, those that missed it,
+    /// and its fills.
+    pub inline: u64,
+    pub misses: u64,
+    pub fills: u64,
+    /// Runs that a write into translated code or a change of the lines
+    /// ended at the next block head.
+    pub kicks: u64,
+    /// New code marks: every link and the jump cache dropped.
+    pub epochs: u64,
+}
+
+/// The fast TLB entries of a level are valid for the data accesses of one
+/// privilege, `satp`, SUM and MXR (G8b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FastKey {
+    privilege: u8,
+    satp: u64,
+    status: u64,
+}
+
+/// The JIT of one hart and what its runs keep.
+pub(super) struct Forms {
+    jit: jit::Jit,
+    slots: Box<[u128; JIT_SLOTS]>,
+    fast: Box<jit::tlb::FastTlb>,
+    fast_keys: [Option<FastKey>; 2],
+    /// `Mmu::epoch`, `satp`, the host mapping and the code mark at the
+    /// last run.
+    mmu_epoch: u64,
+    satp: u64,
+    mapping: Option<(u64, u64)>,
+    mark: u64,
+    /// The memory has watch words: the blocks' pages are watched, and
+    /// `Memory::ended_code` counts the writes that ended code.
+    watched: bool,
+    /// The exit of the last run through a jump that is not linked: the
+    /// code of its block, the exit, the key and the PC it goes to.
+    pending: Option<(jit::Entry, usize, u32, u64)>,
+    counts: JitCounts,
+}
+
+/// The compiled form of one block of the store.
+pub(super) struct Compiled {
+    /// The block that it is the form of, in the store (a `Box`).
+    owner: *const Translated,
+    /// The frame of the block form with the words of the next PC, which
+    /// compiled code works in.
+    frame: Box<[u64]>,
+    ops: Vec<Op>,
+    entry: Option<jit::Entry>,
+    /// The instructions that its head takes from the budget: those of its
+    /// last exit.
+    instructions: u32,
+}
+
+impl Forms {
+    fn new<M: Memory>(memory: &M) -> std::io::Result<Self> {
+        let mut jit = jit::Jit::new()?;
+        jit.set_memory(memory_kind(memory));
+        Ok(Self {
+            jit,
+            slots: Box::new([0; JIT_SLOTS]),
+            fast: jit::tlb::FastTlb::new(),
+            fast_keys: [None; 2],
+            mmu_epoch: 0,
+            satp: 0,
+            mapping: memory.host_mapping(),
+            mark: 0,
+            watched: false,
+            pending: None,
+            counts: JitCounts::default(),
+        })
+    }
+
+    pub(super) fn counts(&self) -> JitCounts {
+        let stats = self.jit.stats;
+        JitCounts {
+            refused: stats.refused,
+            compiled: stats.compiled,
+            links: stats.links,
+            fills: self.fast.fills,
+            ..self.counts
+        }
+    }
+
+    /// The store drops every block.
+    pub(super) fn forget(&mut self) {
+        self.jit.unlink_all();
+        self.fast.flush();
+        self.pending = None;
+    }
+
+    /// The store dropped the block of `compiled`.
+    pub(super) fn drop_compiled(&mut self, compiled: &Compiled) {
+        if let Some(entry) = compiled.entry
+            && self.jit.current(&entry)
+        {
+            self.jit.unlink_to(entry.address);
+        }
+        if self.pending.is_some_and(|(from, ..)| Some(from) == compiled.entry) {
+            self.pending = None;
+        }
+    }
+
+    /// A block was translated from the physical page of `address`, which
+    /// the memory watches (H11a): a store into it goes through the thunk
+    /// until an entry is filled again.
+    pub(super) fn code_page(&mut self, address: u64) {
+        self.watched = true;
+        self.fast.drop_writes(address);
+    }
+}
+
+/// How compiled code reaches the memory: inline where it hands out host
+/// pages.
+fn memory_kind<M: Memory>(memory: &M) -> jit::Memory {
+    if memory.host_mapping().is_some() {
+        jit::Memory::Inline
+    } else {
+        jit::Memory::Thunk
+    }
+}
+
+/// The value whose change means that a write may have ended translated
+/// code (G8f).
+fn code_mark<M: Memory>(memory: &M, watched: bool) -> u64 {
+    match memory.code_ends() {
+        Some(ends) => ends,
+        None if watched => memory.ended_code(),
+        None => memory.generation(),
+    }
+}
+
+/// The words of a place.
+fn words(place: Place) -> impl Iterator<Item = Slot> {
+    std::iter::once(place.slot).chain(place.wide.then_some(place.slot + 1))
+}
+
+/// Compile the block `owner`, entered at `pc` in the context `key`.
+/// `None`: a block that the JIT does not take (one that ends at its first
+/// instruction, or whose frame has no room for the words of its next PC).
+fn compile(jit: &mut jit::Jit, owner: &Translated, pc: u64, key: u32) -> Option<Box<Compiled>> {
+    let last = &owner.exits[owner.last];
+    if last.completed == 0 {
+        return None;
+    }
+    let mut frame = owner.frame.clone();
+    let mut ops = owner.ops.clone();
+    let next = match &last.next {
+        LoweredNext::Stop { pc: stop, .. } => jit::NextPc::Fixed(stop.wrapping_sub(pc)),
+        LoweredNext::Pc(place) => {
+            match relative(owner, &mut frame, &mut ops, *place, pc) {
+                Some(place) => jit::NextPc::Relative(place),
+                None => jit::NextPc::Absolute(*place),
+            }
+        }
+    };
+    Slot::try_from(frame.len()).ok()?;
+    let mut compiled = Box::new(Compiled {
+        owner,
+        frame: frame.into_boxed_slice(),
+        ops,
+        entry: None,
+        instructions: last.completed,
+    });
+    let inputs: Vec<(Place, u32)> = owner
+        .inputs
+        .iter()
+        .map(|(place, register)| (*place, u32::from(*register)))
+        .collect();
+    let outputs: Vec<(u32, Place)> = last
+        .writes
+        .iter()
+        .map(|(register, place)| (u32::from(*register), *place))
+        .collect();
+    let leaves: Vec<Vec<Slot>> = owner
+        .exits
+        .iter()
+        .map(|exit| {
+            let mut list: Vec<Slot> = exit
+                .writes
+                .iter()
+                .flat_map(|(_, place)| words(*place))
+                .collect();
+            if let LoweredNext::Pc(place) = &exit.next {
+                list.extend(words(*place));
+            }
+            list
+        })
+        .collect();
+    let calls: Vec<jit::Effect> = owner
+        .calls
+        .iter()
+        .enumerate()
+        .map(|(index, call)| jit::Effect {
+            reads: call.args.iter().copied().flat_map(words).collect(),
+            writes: words(call.result).collect(),
+            direct: Some((pure_call as jit::Thunk as usize as u64, index as u64)),
+            ..jit::Effect::default()
+        })
+        .collect();
+    let tag: *mut Compiled = &mut *compiled;
+    let chain = jit::Chain {
+        frame: compiled.frame.as_ptr() as u64,
+        tag: tag as u64,
+        key: u64::from(key),
+        page_offset: (pc & 0xfff) as u32,
+        sites: !owner.fence,
+        jumps: !owner.fence,
+        verify: false,
+        serve: !owner.fence,
+        terminal: false,
+    };
+    let shape = jit::Shape {
+        ops: &compiled.ops,
+        generics: &owner.generics,
+        frame: &compiled.frame,
+        accesses: &[],
+        calls: &calls,
+        leaves: &leaves,
+        inputs: &inputs,
+        outputs: &outputs,
+        instructions: compiled.instructions,
+        chain: Some(chain),
+        next: Some(jit::Next {
+            pc: PC_SLOT as u32,
+            kind: next,
+        }),
+        memory: jit.memory(),
+        sides: &[],
+        narrow: NARROW,
+    };
+    let entry = jit.compile(&shape).ok();
+    compiled.entry = entry;
+    Some(compiled)
+}
+
+/// The next PC of a block as a distance from its entry `pc`, when it is a
+/// constant or a select of two constants (a branch): new words and a new
+/// select at the end of the block, so that the emitter can link the exits
+/// to a target in the page (H5). The frame of the interpreter does not get
+/// them.
+fn relative(
+    owner: &Translated,
+    frame: &mut Vec<u64>,
+    ops: &mut Vec<Op>,
+    place: Place,
+    pc: u64,
+) -> Option<Place> {
+    if place.wide {
+        return None;
+    }
+    // The place that each operation writes.
+    let writes = |op: &Op| -> Option<Place> {
+        match op.code {
+            Code::Generic => Some(owner.generics[op.imm as usize].dst()),
+            Code::Call => Some(owner.calls[op.imm as usize].result),
+            Code::Guard | Code::Store1 | Code::Store2 | Code::Store4 | Code::Store8 => None,
+            Code::Widen => Some(Place {
+                slot: op.dst,
+                wide: true,
+            }),
+            _ => Some(Place {
+                slot: op.dst,
+                wide: false,
+            }),
+        }
+    };
+    let mut written = vec![false; frame.len()];
+    let places = owner
+        .inputs
+        .iter()
+        .map(|(input, _)| *input)
+        .chain(ops.iter().filter_map(writes));
+    for place in places {
+        for word in words(place) {
+            if let Some(written) = written.get_mut(usize::from(word)) {
+                *written = true;
+            }
+        }
+    }
+    let constant = |word: Slot| (!written[usize::from(word)]).then(|| frame[usize::from(word)]);
+    fn push(frame: &mut Vec<u64>, value: u64) -> Option<Slot> {
+        let slot = Slot::try_from(frame.len()).ok()?;
+        frame.push(value);
+        Some(slot)
+    }
+    if let Some(target) = constant(place.slot) {
+        let slot = push(frame, target.wrapping_sub(pc))?;
+        return Some(Place { slot, wide: false });
+    }
+    let select = ops
+        .iter()
+        .rev()
+        .find(|op| writes(op).is_some_and(|written| words(written).any(|w| w == place.slot)))
+        .copied()
+        .filter(|op| op.code == Code::Select)?;
+    let (a, b) = (constant(select.a)?, constant(select.b)?);
+    let a = push(frame, a.wrapping_sub(pc))?;
+    let b = push(frame, b.wrapping_sub(pc))?;
+    let dst = push(frame, 0)?;
+    ops.push(Op { dst, a, b, ..select });
+    Some(Place {
+        slot: dst,
+        wide: false,
+    })
+}
+
+/// What the thunk of a run reaches.
+struct Env<M> {
+    memory: *mut M,
+    mmu: *mut mmu::Mmu,
+    state: *const State,
+    reservation: *mut Option<super::Reservation>,
+    blocks: *const super::Blocks,
+    jit: *const jit::Jit,
+    fast: *mut jit::tlb::FastTlb,
+    slots: *const u128,
+    lines: *const crate::trap::Lines,
+    context: *mut jit::Context,
+    key: u32,
+    level: usize,
+    inline: bool,
+    watched: bool,
+    mark: u64,
+    pending_lines: u64,
+    /// The exception of the access that left the block.
+    failed: Option<crate::trap::Trap>,
+    served: u64,
+    misses: u64,
+    kicks: u64,
+}
+
+impl<M: Memory> Env<M> {
+    /// End the run at the next block head when a write ended translated
+    /// code or the lines changed.
+    fn look(&mut self) {
+        // SAFETY: the pointers of the run, which compiled code does not hold
+        // while it calls the thunk.
+        let (memory, lines) = unsafe { (&*self.memory, &*self.lines) };
+        if code_mark(memory, self.watched) != self.mark || lines.pending() != self.pending_lines
+        {
+            // SAFETY: the context of the run.
+            unsafe { jit::seat::kick(self.context) };
+            self.kicks += 1;
+        }
+    }
+
+    /// Fill the fast TLB for the access `op` that the thunk made (G8b).
+    fn fill(&mut self, op: &Op, address: u64) {
+        if !self.inline {
+            return;
+        }
+        let bytes = access_bytes(op.code) as u64;
+        let load = is_load(op.code);
+        // SAFETY: as in `look`.
+        let (memory, mmu, state, reservation, fast) = unsafe {
+            (
+                &mut *self.memory,
+                &mut *self.mmu,
+                &*self.state,
+                &*self.reservation,
+                &mut *self.fast,
+            )
+        };
+        // A store of the hart keeps its reservation through the memory
+        // (`own_write`), so no write entry serves it while it holds one.
+        if (address & 0xfff) + bytes > 0x1000 || (!load && reservation.is_some()) {
+            return;
+        }
+        let kind = if load { Kind::Load } else { Kind::Store };
+        let privilege = mmu::data_privilege(state);
+        let Ok(translated) = mmu.translate(memory, state, address, bytes, kind, privilege) else {
+            return;
+        };
+        if !translated.page_uniform {
+            return;
+        }
+        let Some(page) = memory.host_page(translated.address & !0xfff) else {
+            return;
+        };
+        if !load && page.watch == 0 {
+            return;
+        }
+        let watch = if load { 0 } else { page.watch };
+        fast.fill(
+            self.level,
+            !load,
+            address,
+            page.base,
+            watch,
+            translated.address,
+            12,
+            false,
+        );
+    }
+}
+
+/// The thunk of compiled code: the operations that it has no inline form
+/// for, the loads and stores that miss the fast TLB or that are not inline,
+/// a guard that fails, a store into a watched page, and a miss of the jump
+/// cache (`jit::JUMP`).
+///
+/// # Safety
+/// `env` is the `Env<M>` of the run, `tag` the `Compiled` whose code runs,
+/// and `index` one of its operations, which the emitter checked against its
+/// frame.
+unsafe extern "sysv64" fn thunk<M: Memory>(env: *mut c_void, index: u64, tag: *mut c_void) -> u64 {
+    // SAFETY: the caller's promise.
+    let env = unsafe { &mut *env.cast::<Env<M>>() };
+    if index == jit::JUMP {
+        // SAFETY: as above.
+        return unsafe { serve(env) };
+    }
+    if index == jit::TERMINAL {
+        return 0;
+    }
+    // SAFETY: the block lives in the store while its code runs.
+    let compiled = unsafe { &mut *tag.cast::<Compiled>() };
+    // SAFETY: as above.
+    let owner = unsafe { &*compiled.owner };
+    let request = index & !u64::from(u32::MAX);
+    let op = compiled.ops[(index & u64::from(u32::MAX)) as usize];
+    let frame = &mut compiled.frame[..];
+    match request {
+        0 => {}
+        jit::MISS => env.misses += 1,
+        jit::WATCHED => {
+            // An inline store into a page whose watch word it found odd
+            // after its write: the stamps move, as `write` moves them.
+            let address = frame[usize::from(op.a)];
+            let bytes = access_bytes(op.code);
+            // SAFETY: as in `Env::look`.
+            let (memory, fast) = unsafe { (&mut *env.memory, &*env.fast) };
+            if let Some(entry) = fast.lookup(env.level, true, address, bytes as u8) {
+                memory.wrote_straight(entry.phys | (address & 0xfff), bytes);
+            }
+            env.look();
+            return 0;
+        }
+        _ => return HOST_ERROR,
+    }
+    if (op.code as u8) < FIRST_EFFECT {
+        // SAFETY: the lowering checked every operation against the frame and
+        // the generic operations of the block; the words of the next PC are
+        // in the frame too.
+        return if unsafe { block::step_unchecked(&op, frame, &owner.generics) } {
+            0
+        } else {
+            HOST_ERROR
+        };
+    }
+    match op.code {
+        Code::Guard => LEAVE + op.imm,
+        Code::Call => {
+            owner.calls[op.imm as usize].run(frame);
+            0
+        }
+        _ => {
+            let address = frame[usize::from(op.a)];
+            // SAFETY: as in `Env::look`.
+            let done = unsafe {
+                access(
+                    &op,
+                    frame,
+                    &mut *env.memory,
+                    &mut *env.mmu,
+                    &mut *env.reservation,
+                    &*env.state,
+                )
+            };
+            match done {
+                Ok(()) => {
+                    env.fill(&op, address);
+                    if !is_load(op.code) {
+                        env.look();
+                    }
+                    0
+                }
+                Err(trap) => {
+                    env.failed = Some(trap);
+                    LEAVE + op.imm
+                }
+            }
+        }
+    }
+}
+
+/// A pure helper call of compiled code (H12): `index` is the call in the
+/// block.
+///
+/// # Safety
+/// As for `thunk`.
+unsafe extern "sysv64" fn pure_call(_env: *mut c_void, index: u64, tag: *mut c_void) -> u64 {
+    // SAFETY: the caller's promise.
+    let compiled = unsafe { &mut *tag.cast::<Compiled>() };
+    // SAFETY: the block lives in the store while its code runs.
+    let owner = unsafe { &*compiled.owner };
+    owner.calls[index as usize].run(&mut compiled.frame);
+    0
+}
+
+/// Serve a miss of the jump cache from the block store (3e card J10): the
+/// code of the block at the PC of the slots in the context of the run, when
+/// it is compiled and its stamp holds. 0: the run leaves with `LOOKUP`.
+///
+/// # Safety
+/// As for `thunk`.
+unsafe fn serve<M: Memory>(env: &mut Env<M>) -> u64 {
+    // SAFETY: as in `Env::look`.
+    let (memory, mmu, state, blocks, jit) = unsafe {
+        (
+            &mut *env.memory,
+            &mut *env.mmu,
+            &*env.state,
+            &*env.blocks,
+            &*env.jit,
+        )
+    };
+    if code_mark(memory, env.watched) != env.mark {
+        return 0;
+    }
+    // SAFETY: the slots of the run.
+    let pc = unsafe { *env.slots.add(PC_SLOT) } as u64;
+    let width = if pc.is_multiple_of(4) { 4 } else { 2 };
+    let Ok(fetched) = mmu.translate(memory, state, pc, width, Kind::Fetch, state.privilege) else {
+        return 0;
+    };
+    if !fetched.page_uniform {
+        return 0;
+    }
+    let Some(block) = blocks.get(&(pc, fetched.address, BLOCK_LIMIT, env.key)) else {
+        return 0;
+    };
+    if block.stamp.is_none() || block.stamp != memory.code_stamp(block.start, block.len as usize)
+    {
+        return 0;
+    }
+    let Some(entry) = block.compiled.as_ref().and_then(|compiled| compiled.entry) else {
+        return 0;
+    };
+    if jit.fill_shared(pc, u64::from(env.key), &entry) {
+        env.served += 1;
+        entry.address
+    } else {
+        0
+    }
+}
+
+impl<M: Memory> Cpu<M> {
+    /// Before a run: follow what changed since the last one (G8b, G8c,
+    /// G8f).
+    fn settle(&mut self) {
+        let Some(forms) = self.forms.as_mut() else {
+            return;
+        };
+        let mapping = self.memory.host_mapping();
+        if mapping != forms.mapping {
+            forms.mapping = mapping;
+            forms.fast.flush();
+            forms.fast_keys = [None; 2];
+            forms.jit.set_memory(memory_kind(&self.memory));
+        }
+        let mark = code_mark(&self.memory, forms.watched);
+        if mark != forms.mark {
+            forms.mark = mark;
+            forms.jit.unlink_all();
+            forms.pending = None;
+            forms.counts.epochs += 1;
+        }
+        let satp = self.state.csr.satp;
+        let epoch = self.mmu.epoch();
+        if epoch != forms.mmu_epoch || satp != forms.satp {
+            let asid = (satp >> 44) as u16;
+            if epoch != forms.mmu_epoch || asid == (forms.satp >> 44) as u16 {
+                forms.jit.clear_jumps();
+            }
+            forms.jit.set_jump_space(asid);
+            forms.fast.flush();
+            forms.fast_keys = [None; 2];
+            forms.mmu_epoch = epoch;
+            forms.satp = satp;
+        }
+        let privilege = mmu::data_privilege(&self.state);
+        let level = usize::from(privilege != Privilege::User);
+        let key = FastKey {
+            privilege: privilege as u8,
+            satp,
+            status: self.state.mstatus & (mstatus::SUM | mstatus::MXR),
+        };
+        if forms.fast_keys[level] != Some(key) {
+            if forms.fast_keys[level].is_some() || forms.fast_keys[1 - level].is_some() {
+                forms.fast.flush();
+            }
+            forms.fast_keys = [None; 2];
+            forms.fast_keys[level] = Some(key);
+        }
+    }
+
+    /// Run the block of `key`, the block at the PC, as compiled code, and
+    /// the blocks that it chains to, within `budget` steps. `None`: it has
+    /// no compiled form, and the interpreter runs it.
+    pub(super) fn run_compiled(&mut self, key: BlockKey, budget: u64) -> Option<Outcome> {
+        if self.forms.is_none() {
+            match Forms::new(&self.memory) {
+                Ok(forms) => self.forms = Some(Box::new(forms)),
+                Err(error) => {
+                    self.jit_error = Some(format!("the JIT does not start: {error}"));
+                    self.jit_on = false;
+                    return None;
+                }
+            }
+        }
+        self.settle();
+        let forms = self.forms.as_mut()?;
+        let block = self.blocks.get_mut(&key)?;
+        if !block.watched {
+            return None;
+        }
+        let current = block
+            .compiled
+            .as_ref()
+            .is_some_and(|compiled| compiled.entry.is_none_or(|entry| forms.jit.current(&entry)));
+        if !current {
+            // A block that the JIT does not take keeps a form without code,
+            // so that it is not tried again.
+            let owner: *const Translated = &**block;
+            block.compiled = Some(
+                compile(&mut forms.jit, block, key.0, key.3).unwrap_or_else(|| {
+                    Box::new(Compiled {
+                        owner,
+                        frame: Box::new([]),
+                        ops: Vec::new(),
+                        entry: None,
+                        instructions: 0,
+                    })
+                }),
+            );
+        }
+        let compiled: *mut Compiled = &mut **block.compiled.as_mut()?;
+        // SAFETY: the block lives in the store for the whole run.
+        let entry = unsafe { (*compiled).entry }?;
+        let pc = key.0;
+        if let Some((from, site, from_key, target)) = forms.pending.take()
+            && from_key == key.3
+            && target == pc
+        {
+            forms.jit.link(&from, site, &entry);
+        }
+        forms.jit.fill(pc, u64::from(key.3), &entry);
+
+        let state = &mut self.state;
+        for (slot, value) in forms.slots.iter_mut().enumerate().take(SLOTS) {
+            *value = u128::from(state.slot(slot));
+        }
+        forms.slots[PC_SLOT] = u128::from(state.pc);
+        let privilege = mmu::data_privilege(state);
+        let level = usize::from(privilege != Privilege::User);
+        let inline = forms.jit.memory() == jit::Memory::Inline;
+        let run_budget = budget.min(CHUNK);
+        let mut env = Env::<M> {
+            memory: &mut self.memory,
+            mmu: &mut self.mmu,
+            state: &self.state,
+            reservation: &mut self.reservation,
+            blocks: &self.blocks,
+            jit: &forms.jit,
+            fast: &mut *forms.fast,
+            slots: forms.slots.as_ptr(),
+            lines: &*self.lines,
+            context: std::ptr::null_mut(),
+            key: key.3,
+            level,
+            inline,
+            watched: forms.watched,
+            mark: forms.mark,
+            pending_lines: self.lines.pending(),
+            failed: None,
+            served: 0,
+            misses: 0,
+            kicks: 0,
+        };
+        let mut context = forms.jit.context(
+            run_budget as i64,
+            thunk::<M> as jit::Thunk,
+            (&raw mut env).cast(),
+        );
+        if inline {
+            context.reads = forms.fast.table(level, false);
+            context.writes = if self.reservation.is_some() {
+                jit::tlb::EMPTY_TABLE.as_ptr()
+            } else {
+                forms.fast.table(level, true)
+            };
+        }
+        let context: *mut jit::Context = &mut context;
+        env.context = context;
+        // SAFETY: the entry is current, its frame and its tag are those of
+        // `compiled`, which lives in the store, the slots are the hart's,
+        // and every block that a link or the jump cache reaches is in the
+        // store too: a block that leaves it is unlinked first.
+        let code = unsafe {
+            forms.jit.enter(
+                &entry,
+                context,
+                forms.slots.as_mut_ptr(),
+                (*compiled).frame.as_mut_ptr(),
+            )
+        };
+        // SAFETY: the context of the run, which no code runs on now.
+        let left = unsafe { jit::seat::left(context) };
+        // SAFETY: as above.
+        let (tag, chained, hits, accesses) = unsafe {
+            (
+                (*context).block.cast::<Compiled>(),
+                (*context).chained,
+                (*context).hits,
+                (*context).accesses,
+            )
+        };
+        let taken = (run_budget as i64 - left) as u32;
+        forms.counts.runs += 1;
+        forms.counts.chained += chained;
+        forms.counts.hits += hits;
+        forms.counts.served += env.served;
+        forms.counts.misses += env.misses;
+        forms.counts.inline += accesses.saturating_sub(env.misses);
+        forms.counts.kicks += env.kicks;
+        let failed = env.failed.take();
+        for slot in 1..SLOTS {
+            self.state.set_slot(slot, forms.slots[slot] as u64);
+        }
+        self.state.pc = forms.slots[PC_SLOT] as u64;
+        // SAFETY: the block that ran last, in the store.
+        let last = unsafe { &*tag };
+        let owner = unsafe { &*last.owner };
+        match code {
+            jit::BUDGET if taken == 0 => {
+                // The head of the first block found the budget too small: the
+                // interpreter runs it.
+                return None;
+            }
+            jit::DONE | jit::BUDGET | jit::LOOKUP => {}
+            code if (jit::CHAIN..jit::CHAIN + jit::SITES as u64).contains(&code) => {
+                if let Some(from) = last.entry {
+                    forms.pending =
+                        Some((from, (code - jit::CHAIN) as usize, key.3, self.state.pc));
+                }
+            }
+            code if code >= LEAVE => {
+                forms.counts.leaves += 1;
+                let exit = &owner.exits[(code - LEAVE) as usize];
+                for (register, place) in &exit.writes {
+                    self.state
+                        .set_slot(usize::from(*register), place.read(&last.frame) as u64);
+                }
+                let completed = taken - (last.instructions - exit.completed);
+                self.retire(u64::from(completed));
+                return Some(match &exit.next {
+                    LoweredNext::Pc(place) => {
+                        self.state.pc = place.read(&last.frame) as u64;
+                        Outcome::Steps(completed)
+                    }
+                    LoweredNext::Stop { pc, stop } => {
+                        self.state.pc = *pc;
+                        self.pending = failed;
+                        self.stop(*pc, *stop, completed, budget)
+                    }
+                });
+            }
+            other => panic!("compiled code left with {other:#x} at {:#x}", self.state.pc),
+        }
+        self.retire(u64::from(taken));
+        if code == jit::DONE
+            && let LoweredNext::Stop { pc, stop } = &owner.exits[owner.last].next
+        {
+            return Some(self.stop(*pc, *stop, taken, budget));
+        }
+        Some(Outcome::Steps(taken))
+    }
+}

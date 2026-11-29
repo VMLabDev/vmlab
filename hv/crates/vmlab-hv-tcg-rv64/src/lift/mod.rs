@@ -40,6 +40,26 @@ pub fn lift(builder: &mut Builder, insn: &Instruction, raw: u32) {
         Csrrw | Csrrs | Csrrc | Csrrwi | Csrrsi | Csrrci if matches!(insn.extra, 1..=3) => {
             fp::csr(builder, insn, raw)
         }
+        // A read of `time` where the context of the block allows it: a
+        // helper call, not a block end (G7c). A write, or a read that the
+        // counter-enable bits refuse, ends the block below.
+        Csrrs | Csrrc | Csrrsi | Csrrci
+            if insn.extra == u32::from(crate::csr::number::TIME)
+                && builder.time.is_some()
+                && match insn.mnemonic {
+                    Csrrs | Csrrc => insn.rs1 == 0,
+                    _ => insn.imm & 0x1f == 0,
+                } =>
+        {
+            let clock = builder.constant(builder.time.unwrap_or(0));
+            let pc = builder.constant(builder.pc);
+            let value = builder.call(
+                vmlab_hv_tcg_ir::native::ScalarType::Bits(64),
+                &crate::helpers::TIME,
+                &[clock, pc],
+            );
+            builder.set_x(insn.rd, value);
+        }
         m if m.is_fp() => fp::lift(builder, insn, raw),
         m if m.format() == crate::decode::Format::Atomic => builder.stop(Stop::Atomic(raw)),
         m if m.is_integer() => integer::lift(builder, insn),
