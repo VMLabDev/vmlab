@@ -892,9 +892,9 @@ mod tests {
         assert_eq!(r.cpus, 2);
         // memory: template wins over the windows-11 profile's 8G.
         assert_eq!(r.memory, 16 << 30);
-        // tpm/secure_boot: profile floor (windows-11 → true).
+        // tpm: profile floor (windows-11 → true); secure boot stays off.
         assert!(r.tpm);
-        assert!(r.secure_boot);
+        assert!(!r.secure_boot);
         assert_eq!(r.machine, "q35");
         assert_eq!(r.firmware, Some(FirmwareKind::Ovmf));
     }
@@ -1224,6 +1224,41 @@ mod tests {
         assert!(resolve_vm(&v, Some(&kvm), &profiles).unwrap().nested);
     }
 
+    /// Secure boot is off in every shipped profile (the apps console's
+    /// IVSHMEM window driver and the test-signed win3d driver need it off),
+    /// and `secure_boot = true` on the vm block still turns it on.
+    #[test]
+    fn every_shipped_profile_resolves_secure_boot_off_unless_the_vm_asks() {
+        let profiles = ProfileSet::shipped().unwrap();
+        let bare = vm("vm \"a\" { template = \"x86_64/t\" }");
+        let asks =
+            vm("vm \"a\" { template = \"x86_64/t\" firmware = \"ovmf\" secure_boot = true }");
+        for name in profiles.names() {
+            let profile = profiles.get(name).unwrap();
+            assert_ne!(profile.secure_boot, Some(true), "profile {name}");
+            for arch in ["x86_64", "aarch64"] {
+                let off = resolve_firmware(&bare, None, profile, arch);
+                assert!(!off.secure_boot, "profile {name} on {arch}");
+                let on = resolve_firmware(&asks, None, profile, arch);
+                assert!(on.secure_boot, "profile {name} on {arch}");
+                assert_eq!(on.secure_boot_layer, Layer::Vm, "profile {name} on {arch}");
+                assert!(!on.secure_boot_unsupported(), "profile {name} on {arch}");
+            }
+        }
+
+        let v = vm(
+            "vm \"a\" { template = \"scratch\" arch = \"x86_64\" profile = \"windows-11\" disk = 10GiB }",
+        );
+        let r = resolve_vm(&v, None, &profiles).unwrap();
+        assert_eq!(r.firmware, Some(FirmwareKind::Ovmf));
+        assert!(r.tpm && !r.secure_boot);
+        let v = vm(
+            "vm \"a\" { template = \"scratch\" arch = \"x86_64\" profile = \"windows-11\" disk = 10GiB secure_boot = true }",
+        );
+        let r = resolve_vm(&v, None, &profiles).unwrap();
+        assert!(r.tpm && r.secure_boot);
+    }
+
     #[test]
     fn scratch_uses_profile_floor() {
         let profiles = ProfileSet::shipped().unwrap();
@@ -1305,7 +1340,7 @@ mod tests {
     fn resolve_refuses_a_key_store_without_secure_boot() {
         let profiles = ProfileSet::shipped().unwrap();
         let v = vm(
-            "vm \"a\" { template = \"scratch\" arch = \"x86_64\" profile = \"windows-11\" disk = 10GiB secure_boot_keys = \"setup\" }",
+            "vm \"a\" { template = \"scratch\" arch = \"x86_64\" profile = \"windows-11\" disk = 10GiB secure_boot = true secure_boot_keys = \"setup\" }",
         );
         let r = resolve_vm(&v, None, &profiles).unwrap();
         assert!(r.secure_boot);

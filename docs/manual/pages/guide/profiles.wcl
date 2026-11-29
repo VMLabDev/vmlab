@@ -57,7 +57,7 @@ DOC
   table {
     rows:
       | "Profile" | "Machine" | "Firmware" | "TPM" | "Devices" | "Workspace" |
-      | "`windows-11`" | "q35" | "OVMF, secure boot" | "yes" | "virtio disk and NIC, virtio-vga" | "`C:\\src`" |
+      | "`windows-11`" | "q35" | "OVMF, secure boot off" | "yes" | "virtio disk and NIC, virtio-vga" | "`C:\\src`" |
       | "`windows-10`" | "q35" | "OVMF" | "no" | "virtio disk and NIC, virtio-vga" | "`C:\\src`" |
       | "`windows-server`" | "q35" | "OVMF" | "yes" | "virtio disk and NIC, virtio-vga" | "`C:\\src`" |
       | "`windows-legacy`" | "pc" | "SeaBIOS" | "no" | "IDE disk, e1000 NIC, std VGA, for Vista/7/2008-era guests; virtio-serial agent" | "`C:\\src`" |
@@ -184,6 +184,33 @@ DOC
     kind = :tip
     body = "Dropping your own `container` profile into the profiles directory raises the micro-VM defaults for every lab on this host, which is simpler than adding `memory = …` to each container block."
   }
+
+  h2 "Secure boot is off by default"
+
+  p <<'DOC'
+No shipped profile turns secure boot on: each sets `secure_boot = false`, so a
+new machine or template build boots with secure boot off unless its own block
+asks for it. Two Windows drivers vmlab uses load only with secure boot off:
+the Red Hat IVSHMEM driver behind the apps console's window device, and the
+test-signed win3d display driver. `windows-11` keeps OVMF and its TPM 2.0,
+because Windows 11 setup needs UEFI firmware that can do secure boot and a
+TPM, not secure boot switched on.
+DOC
+
+  p <<'DOC'
+To turn it on, set `secure_boot = true` on the `vm {}` block, or on the
+`template {}` block so the template records it for its clones. The firmware
+must resolve to OVMF. `secure_boot_keys` and `secure_boot_vars` choose the key
+store it starts from.
+DOC
+
+  p <<'DOC'
+A machine that already exists keeps its UEFI variable store, and with it the
+secure boot state it was made with: vmlab does not rewrite a store, because
+that can break BitLocker and keys sealed in the TPM. Such a machine stays
+with secure boot on until it is made again, for example destroyed and brought
+up again from its template.
+DOC
 
   h2 "Where a profile sits in the chain"
 

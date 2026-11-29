@@ -500,7 +500,7 @@ mod tests {
         let win11 = set.get("windows-11").unwrap();
         assert_eq!(win11.machine, Some(Machine::Q35));
         assert_eq!(win11.firmware, Some(FirmwareKind::Ovmf));
-        assert_eq!(win11.secure_boot, Some(true));
+        assert_eq!(win11.secure_boot, Some(false));
         assert_eq!(win11.tpm, Some(true));
         assert_eq!(win11.memory, Some(8 << 30));
 

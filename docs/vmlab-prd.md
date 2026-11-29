@@ -348,7 +348,7 @@ Profiles bundle known-good hardware defaults. Starter set (final list and exact 
 
 | Profile | Machine | Firmware | TPM | Default devices |
 |---|---|---|---|---|
-| `windows-11` | q35 | OVMF + secure boot | swtpm 2.0 | virtio disk/net (with driver media support during template build), QXL or virtio-gpu, virtio-serial agent channel |
+| `windows-11` | q35 | OVMF, secure boot off | swtpm 2.0 | virtio disk/net (with driver media support during template build), QXL or virtio-gpu, virtio-serial agent channel |
 | `windows-server` | q35 | OVMF | swtpm 2.0 | as above |
 | `windows-legacy` | i440fx or q35 | SeaBIOS | none | IDE/SATA disk, e1000 NIC, std VGA — for Vista/7/2008-era guests with no virtio storage/net drivers at install time; virtio-serial agent channel (virtio-win covers this era) |
 | `windows-xp` | i440fx | SeaBIOS | none | as `windows-legacy`, but `agent_transport = "isa-serial"`: NT4 through XP/2003 have no virtio drivers at all, so the legacy agent (§7.4) speaks over a 16550 on COM1; `rtc = "localtime"` (§7.3) |
@@ -358,6 +358,8 @@ Profiles bundle known-good hardware defaults. Starter set (final list and exact 
 | `linux-generic` | q35 | SeaBIOS | none | virtio disk/net, conservative elsewhere — older or unusual distros |
 | `macos` | q35 | OVMF, no secure boot | none | Intel macOS through OpenCore: AHCI (`sata`) disk, virtio-net, VMware SVGA, USB keyboard and tablet, Apple SMC, pinned invariant TSC, virtio-serial agent channel (below) |
 | `custom` | nothing assumed | — | — | user supplies everything via VM/template attributes and `qemu_args` |
+
+No shipped profile turns secure boot on: the apps console's IVSHMEM window driver and the test-signed win3d driver load only with it off, and Windows 11 setup needs UEFI that can do secure boot and a TPM, not secure boot enforced. `secure_boot = true` on a VM or template turns it on. A machine that already exists keeps its UEFI variable store, so one made while `windows-11` turned secure boot on keeps it on until it is made again.
 
 Profiles are data, not code: shipped as WCL, user-overridable and user-extensible from a profiles directory in XDG config.
 

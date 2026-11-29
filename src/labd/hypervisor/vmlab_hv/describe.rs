@@ -1868,13 +1868,13 @@ mod tests {
         HyperV::Ipi,
     ];
 
-    /// Windows 11 as QEMU runs it: OVMF's secure-boot CODE with the VM's own
-    /// VARS, secure boot on, the TPM on swtpm's socket, QEMU's enlightenments
+    /// Windows 11 with `secure_boot = true`, as QEMU runs it: OVMF's
+    /// secure-boot CODE with the VM's own VARS, secure boot on, the TPM on swtpm's socket, QEMU's enlightenments
     /// in QEMU's order, no `bootorder` (OVMF keeps its own), and the EFI iPXE
     /// image on the NIC. The slots are SeaBIOS's: firmware changes none.
     #[test]
     fn windows_11_is_ovmf_secure_boot_tpm_and_hyperv() {
-        let r = declared(r#"profile = "windows-11""#, None);
+        let r = declared(r#"profile = "windows-11" secure_boot = true"#, None);
         let d = vm("l", &r, &ovmf_paths(true), QemuAccel::Kvm, &roms()).unwrap();
         assert_eq!(
             d.boot,
@@ -1903,6 +1903,26 @@ mod tests {
             (at(1), at(2), at(3), at(5))
         );
         assert_eq!(d.display.unwrap().pci, at(4).unwrap());
+    }
+
+    /// The shipped windows-11 profile keeps UEFI and the TPM but leaves
+    /// secure boot off: Windows 11 setup needs firmware that can do it, not
+    /// firmware that enforces it.
+    #[test]
+    fn windows_11_profile_boots_uefi_with_a_tpm_and_secure_boot_off() {
+        let r = declared(r#"profile = "windows-11""#, None);
+        let d = vm("l", &r, &ovmf_paths(true), QemuAccel::Kvm, &roms()).unwrap();
+        let Boot::Firmware {
+            firmware,
+            secure_boot,
+            ..
+        } = d.boot
+        else {
+            panic!("windows-11 boots firmware")
+        };
+        assert_eq!(firmware, FirmwareKind::Ovmf);
+        assert!(!secure_boot);
+        assert!(d.tpm.is_some());
     }
 
     /// The macos profile is described as vmlab-hv's macOS P1 acceptance test
