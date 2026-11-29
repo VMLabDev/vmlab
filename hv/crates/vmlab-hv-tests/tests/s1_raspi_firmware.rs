@@ -359,7 +359,8 @@ fn raspberry_pi_os_lite_on(board: &Board) -> Option<Run> {
         "raspi firmware stage: kernel: kernel8.img",
         "raspi firmware stage: initramfs: initramfs8",
         tree.as_str(),
-        "dtoverlay=vc4-kms-v3d is not applied",
+        "dtoverlay=vc4-kms-v3d is never applied",
+        "dtparam audio=on of the base tree",
     ] {
         assert!(hv.contains(line), "the log of vmlab-hv lacks {line:?}");
     }
@@ -384,12 +385,22 @@ fn ubuntu_server_boots_from_its_os_prefix_through_the_firmware_stage() {
     let cmdline = command_line(log);
     assert!(cmdline.contains("root=LABEL=writable"), "{cmdline}");
     assert!(cmdline.contains("panic=10"), "{cmdline}");
+    assert!(
+        cmdline.contains("snd_bcm2835.enable_headphones=1 snd_bcm2835.enable_hdmi=1"),
+        "dtparam=audio=on: {cmdline}"
+    );
     for line in [
         "raspi firmware stage: config.txt: os_prefix=current/",
         "raspi firmware stage: kernel: current/vmlinuz",
         "raspi firmware stage: initramfs: current/initrd.img",
         "raspi firmware stage: device tree: current/bcm2711-rpi-4-b.dtb",
         "raspi firmware stage: command line: current/cmdline.txt",
+        // RF7 (card RC18): the image's parameters and overlays.
+        "raspi firmware stage: config.txt: dtparam spi=on of the base tree",
+        "raspi firmware stage: config.txt: dtparam i2c_arm=on of the base tree",
+        "raspi firmware stage: config.txt: dtparam watchdog=on of the base tree",
+        "raspi firmware stage: config.txt: dtoverlay=dwc2 merged into /soc/usb@7e980000",
+        "dtoverlay=vc4-kms-v3d is never applied",
     ] {
         assert!(hv.contains(line), "the log of vmlab-hv lacks {line:?}");
     }
