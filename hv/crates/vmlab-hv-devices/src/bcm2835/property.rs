@@ -75,6 +75,47 @@ pub struct BoardInfo {
     /// whose tree has a `gpio-poweroff` on it: pin 5, `GLOBAL_SHUTDOWN`,
     /// of the Pi 400 (RS3, `bcm2711-rpi-400.dtb`; card RC7).
     pub power_off_pin: Option<u32>,
+    /// Whether the firmware has the real-time clock of the Pi 5
+    /// (`raspberrypi,rpi-rtc`, DESIGN.md RD1, RV5; card RC14).
+    pub rtc: bool,
+}
+
+/// The registers of the real-time clock behind the RTC tags, by the
+/// numbers of Linux's `rtc-rpi` (RS7, Q2): the time in seconds since 1970,
+/// the alarm, whether it is pending and enabled, and the battery's charge
+/// voltage, its range and its voltage in microvolts.
+pub mod rtc {
+    pub const TIME: u32 = 0;
+    pub const ALARM: u32 = 1;
+    pub const ALARM_PENDING: u32 = 2;
+    pub const ALARM_ENABLE: u32 = 3;
+    pub const BBAT_CHG_VOLTS: u32 = 4;
+    pub const BBAT_CHG_VOLTS_MIN: u32 = 5;
+    pub const BBAT_CHG_VOLTS_MAX: u32 = 6;
+    pub const BBAT_VOLTS: u32 = 7;
+    /// The tags that read and write one register: a value buffer of the
+    /// register's number and its value.
+    pub const GET: u32 = 0x0003_0087;
+    pub const SET: u32 = 0x0003_8087;
+}
+
+/// What the guest wrote to the real-time clock: where its time stands
+/// against the host's, and the alarm. A board with no battery charges
+/// nothing and measures no voltage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Rtc {
+    /// Seconds that the guest's time is ahead of the host's.
+    offset: i64,
+    alarm: u32,
+    alarm_enable: u32,
+    charge_microvolts: u32,
+}
+
+/// The seconds since 1970 of the host.
+fn host_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// The clocks of the Pi 4B (*from memory*, the `vcgencmd measure_clock`
@@ -90,6 +131,23 @@ pub const PI4B_CLOCKS: &[ClockInfo] = &[
     clock(8, 3_200_000_000, 3_200_000_000, 3_200_000_000), // SDRAM
     clock(11, 500_000_000, 250_000_000, 500_000_000), // HEVC
     clock(12, 100_000_000, 100_000_000, 100_000_000), // EMMC2
+];
+
+/// The clocks of the Pi 5 (*from memory*, the `vcgencmd measure_clock`
+/// values of a board at rest and the defaults of `config.txt` for the
+/// BCM2712: the ARM at 2.4 GHz, the core at 910 MHz, V3D, the ISP and HEVC
+/// at 960 MHz, the EMMC2 clock of its SD hosts at 200 MHz). It has no
+/// H264 block.
+pub const PI5_CLOCKS: &[ClockInfo] = &[
+    clock(1, 200_000_000, 200_000_000, 200_000_000), // EMMC
+    clock(2, 44_236_800, 44_236_800, 44_236_800),    // UART
+    clock(3, 2_400_000_000, 1_500_000_000, 2_400_000_000), // ARM
+    clock(4, 910_000_000, 500_000_000, 910_000_000), // CORE
+    clock(5, 960_000_000, 500_000_000, 960_000_000), // V3D
+    clock(7, 960_000_000, 500_000_000, 960_000_000), // ISP
+    clock(8, 4_267_000_000, 4_267_000_000, 4_267_000_000), // SDRAM
+    clock(11, 960_000_000, 500_000_000, 960_000_000), // HEVC
+    clock(12, 200_000_000, 200_000_000, 200_000_000), // EMMC2
 ];
 
 /// The eight pins of the expander of the Pi 4B: BT_ON, WL_ON, PWR_LED,
@@ -160,6 +218,9 @@ pub struct Property {
     /// The guest raised the power-off pin of the board, and the machine
     /// has not taken it yet.
     power_off: bool,
+    rtc: Rtc,
+    /// The host's time, in seconds since 1970: the clock of the RTC tags.
+    wall: fn() -> u64,
 }
 
 /// What a snapshot keeps of the channel (RG7, card RC7): what the guest set
@@ -178,6 +239,10 @@ pub struct SavedProperty {
     vc_memory: (u32, u32),
     power_off: bool,
     framebuffer: Option<super::framebuffer::SavedFramebuffer>,
+    /// The real-time clock of the Pi 5 (RC14); a state of an older
+    /// machine has none.
+    #[serde(default)]
+    rtc: Rtc,
 }
 
 /// The words of a value buffer as little-endian bytes.
@@ -198,6 +263,8 @@ impl Property {
             framebuffer: None,
             seen: BTreeSet::new(),
             power_off: false,
+            rtc: Rtc::default(),
+            wall: host_seconds,
         };
         property.reset();
         property
@@ -209,6 +276,12 @@ impl Property {
         let mut property = Self::new(board);
         property.framebuffer = Some(framebuffer);
         property
+    }
+
+    /// The clock that the RTC tags read, in place of the host's: a test
+    /// gives a fixed one.
+    pub fn set_wall_clock(&mut self, wall: fn() -> u64) {
+        self.wall = wall;
     }
 
     pub fn reset(&mut self) {
@@ -271,6 +344,7 @@ impl Property {
             vc_memory: self.board.vc_memory,
             power_off: self.power_off,
             framebuffer: self.framebuffer.as_ref().map(|fb| fb.lock().save()),
+            rtc: self.rtc,
         }
     }
 
@@ -304,6 +378,7 @@ impl Property {
         self.board.arm_memory = saved.arm_memory;
         self.board.vc_memory = saved.vc_memory;
         self.power_off = saved.power_off;
+        self.rtc = saved.rtc;
         Ok(())
     }
 
@@ -505,6 +580,36 @@ impl Property {
                 bytes.push(0);
                 bytes
             }
+            // The real-time clock of the Pi 5 (RV5): the guest's time runs
+            // with the host's from where the guest set it. A reset keeps
+            // it, as the battery would.
+            rtc::GET | rtc::SET if self.board.rtc => {
+                let now = (self.wall)() as i64;
+                if tag == rtc::SET {
+                    match id {
+                        rtc::TIME => self.rtc.offset = i64::from(value) - now,
+                        rtc::ALARM => self.rtc.alarm = value,
+                        rtc::ALARM_ENABLE => self.rtc.alarm_enable = value & 1,
+                        rtc::BBAT_CHG_VOLTS => self.rtc.charge_microvolts = value,
+                        // A write of 1 to the pending flag clears it, and
+                        // it is never set: the alarm wakes nothing here.
+                        rtc::ALARM_PENDING => {}
+                        _ => return Some(words(&[id, value])),
+                    }
+                }
+                let value = match id {
+                    rtc::TIME => (now + self.rtc.offset).clamp(0, i64::from(u32::MAX)) as u32,
+                    rtc::ALARM => self.rtc.alarm,
+                    rtc::ALARM_ENABLE => self.rtc.alarm_enable,
+                    rtc::BBAT_CHG_VOLTS => self.rtc.charge_microvolts,
+                    rtc::ALARM_PENDING
+                    | rtc::BBAT_CHG_VOLTS_MIN
+                    | rtc::BBAT_CHG_VOLTS_MAX
+                    | rtc::BBAT_VOLTS => 0,
+                    _ => value,
+                };
+                words(&[id, value])
+            }
             // The xHCI reset and the reboot notifications are accepted.
             0x0003_0058 => request.get(..4).unwrap_or_default().to_vec(),
             0x0003_0048 => Vec::new(),
@@ -620,6 +725,7 @@ mod tests {
             dma_channels: 0x7f5,
             expander_outputs: PI4B_EXPANDER,
             power_off_pin: None,
+            rtc: false,
         }
     }
 
@@ -901,5 +1007,66 @@ mod tests {
         assert_eq!(read(&bytes, 1), PROCESSED);
         assert_eq!(read(&bytes, 4), PROCESSED | 4);
         assert_eq!(read(&bytes, 5), 1 << 20);
+    }
+
+    /// RC14, RV5: the RTC tags of the Pi 5 read the host's clock until the
+    /// guest sets the time, then run on from there; the alarm is kept, a
+    /// snapshot carries both, and a board without the clock does not
+    /// process the tags.
+    #[test]
+    fn the_rtc_tags_of_the_pi_5_keep_the_time_the_guest_set() {
+        fn wall() -> u64 {
+            1_800_000_000
+        }
+        fn later() -> u64 {
+            1_800_000_100
+        }
+        let mut pi5 = board();
+        pi5.rtc = true;
+        let mut property = Property::new(pi5.clone());
+        property.set_wall_clock(wall);
+        let ask = |property: &mut Property, tag: u32, values: &[u32]| {
+            let mut bytes = buffer(tag, 8, values);
+            assert!(property.process(&mut bytes));
+            assert_eq!(read(&bytes, 4), PROCESSED | 8, "{tag:#x} {values:?}");
+            (read(&bytes, 5), read(&bytes, 6))
+        };
+        assert_eq!(
+            ask(&mut property, rtc::GET, &[rtc::TIME]),
+            (rtc::TIME, 1_800_000_000)
+        );
+        // The guest sets the time 1000 s ahead; it runs with the host's.
+        assert_eq!(
+            ask(&mut property, rtc::SET, &[rtc::TIME, 1_800_001_000]),
+            (rtc::TIME, 1_800_001_000)
+        );
+        property.set_wall_clock(later);
+        assert_eq!(
+            ask(&mut property, rtc::GET, &[rtc::TIME]),
+            (rtc::TIME, 1_800_001_100)
+        );
+        // The alarm and its enable are kept; nothing is ever pending, and
+        // a board with no battery measures none.
+        ask(&mut property, rtc::SET, &[rtc::ALARM, 1_800_002_000]);
+        ask(&mut property, rtc::SET, &[rtc::ALARM_ENABLE, 1]);
+        ask(&mut property, rtc::SET, &[rtc::ALARM_PENDING, 1]);
+        assert_eq!(ask(&mut property, rtc::GET, &[rtc::ALARM]).1, 1_800_002_000);
+        assert_eq!(ask(&mut property, rtc::GET, &[rtc::ALARM_ENABLE]).1, 1);
+        assert_eq!(ask(&mut property, rtc::GET, &[rtc::ALARM_PENDING]).1, 0);
+        assert_eq!(ask(&mut property, rtc::GET, &[rtc::BBAT_VOLTS]).1, 0);
+        // A reset keeps the clock, as its battery would; a snapshot carries it.
+        property.reset();
+        assert_eq!(ask(&mut property, rtc::GET, &[rtc::TIME]).1, 1_800_001_100);
+        let saved = property.save();
+        let mut other = Property::new(pi5);
+        other.set_wall_clock(later);
+        other.restore(saved).unwrap();
+        assert_eq!(ask(&mut other, rtc::GET, &[rtc::TIME]).1, 1_800_001_100);
+        assert_eq!(ask(&mut other, rtc::GET, &[rtc::ALARM]).1, 1_800_002_000);
+        // The Pi 4B has no such clock: the tag keeps its request code.
+        let mut pi4b = Property::new(board());
+        let mut bytes = buffer(rtc::GET, 8, &[rtc::TIME]);
+        assert!(pi4b.process(&mut bytes));
+        assert_eq!(read(&bytes, 4), 4);
     }
 }

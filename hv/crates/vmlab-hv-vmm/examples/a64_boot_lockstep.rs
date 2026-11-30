@@ -758,6 +758,9 @@ fn run(arguments: &Arguments) -> Result<bool, Error> {
                             &sysreg::QEMU_CORTEX_A72
                         }
                         RaspiBoard::Pi3b => &sysreg::QEMU_CORTEX_A53,
+                        // QEMU has no Pi 5 (RO5): `--raspi-board` takes
+                        // `pi4b` and `pi3b` only.
+                        RaspiBoard::Pi5 => unreachable!("QEMU has no Pi 5 to lead"),
                     }),
                     counter_frequency: Some(arguments.counter_hz),
                 },
