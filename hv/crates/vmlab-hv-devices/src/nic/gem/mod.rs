@@ -752,13 +752,10 @@ impl LinkClient for Gem {
     }
 
     fn poll_timers(&mut self, now: Instant) -> Option<Instant> {
-        if self.starved {
-            // Look at the ring again: the guest returns a buffer by
-            // clearing its used bit in memory, which no register reports.
-            self.starved = false;
-            return Some(now + RX_RETRY);
-        }
-        None
+        // While a frame waits, look at the ring again: the guest returns a
+        // buffer by clearing its used bit in memory, which no register
+        // reports.
+        self.starved.then(|| now + RX_RETRY)
     }
 }
 
