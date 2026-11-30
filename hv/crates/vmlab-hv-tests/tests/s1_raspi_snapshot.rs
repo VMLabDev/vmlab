@@ -1,13 +1,15 @@
 //! S1 of the snapshots of the Raspberry Pi machines (phase raspi, RG7): on
-//! the Pi 4B, the Pi 400 and the CM4 of group B2 (card RC7), and on the six
+//! the Pi 4B, the Pi 400 and the CM4 of group B2 (card RC7), on the six
 //! boards of group B1 (card RC13: the Pi 3B, the 3B+, the 3A+, the CM3, the
-//! CM3+ and the Zero 2 W), a small program of ours boots from an SD card
+//! CM3+ and the Zero 2 W), and on the Pi 5, the Pi 500 and the CM5 of group
+//! B3 (card RC17), a small program of ours boots from an SD card
 //! through the firmware stage, with no host assets, so it runs in `just
 //! ci::check`.
 //!
 //! The card is a qcow2 image of a boot partition that the test builds: the
 //! board's own tree (`bcm2711-rpi-4-b.dtb`, `-400.dtb`, `-cm4.dtb`, or a
-//! `bcm2710` tree of B1, each the test tree of the firmware stage), a
+//! `bcm2710` tree of B1, each the test tree of the firmware stage, or a
+//! `bcm2712` tree of B3, the stage's test tree of the Pi 5), a
 //! `cmdline.txt` and the program as `kernel8.img`, with the mailbox and the
 //! PL011 at the base of the board's group. The program asks the mailbox for the board's revision and
 //! the command line and prints both on the PL011, then counts the bytes that
@@ -28,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use vmlab_hv_firmware::raspi::testing::{FatKind, Table, build, pi4_tree};
+use vmlab_hv_firmware::raspi::testing::{FatKind, Table, build, pi4_tree, pi5_tree};
 use vmlab_hv_proto::client::Client;
 use vmlab_hv_proto::control::{Command as Ctrl, ErrorCode, Outcome};
 use vmlab_hv_proto::debug::{AddressSpace, DebugRequest, DebugResponse};
@@ -118,15 +120,33 @@ fn property_buffer() -> Vec<u32> {
 /// The kernel image: the arm64 header, the program at 0x40, the buffer at
 /// 0x800 and the count at 0x930. On group B1 the program reaches the
 /// mailbox at 0x3f00_b880 and the PL011 at 0x3f20_1000: the upper halves
-/// of the two addresses are other `movk` words.
+/// of the two addresses are other `movk` words. On group B3 the mailbox is
+/// at 0x10_7c01_3880 and the debug PL011 at 0x10_7d00_1000: each address
+/// takes three words of 64 bits; no branch reaches across them.
 fn kernel(board: &Board) -> Vec<u8> {
     let mut words = vec![0x1400_0010, 0xd503_201f, 0, 0, 0x10_0000, 0, 0, 0];
     words.extend([0; 6]);
     words.extend([0x644d_5241, 0]);
     let mut program = PROGRAM.to_vec();
-    if board.b1 {
-        program[1] = 0x72a7_e001; // movk w1, #0x3f00, lsl #16
-        program[3] = 0x72a7_e407; // movk w7, #0x3f20, lsl #16
+    match board.group {
+        Group::B1 => {
+            program[1] = 0x72a7_e001; // movk w1, #0x3f00, lsl #16
+            program[3] = 0x72a7_e407; // movk w7, #0x3f20, lsl #16
+        }
+        Group::B2 => {}
+        Group::B3 => {
+            program.splice(
+                0..4,
+                [
+                    0xd287_1001, // movz x1, #0x3880           the mailbox
+                    0xf2af_8021, // movk x1, #0x7c01, lsl #16
+                    0xf2c0_0201, // movk x1, #0x10, lsl #32
+                    0xd282_0007, // movz x7, #0x1000           the PL011
+                    0xf2af_a007, // movk x7, #0x7d00, lsl #16
+                    0xf2c0_0207, // movk x7, #0x10, lsl #32
+                ],
+            );
+        }
     }
     words.extend(program);
     assert!(words.len() <= 0x800 / 4);
@@ -138,7 +158,10 @@ fn kernel(board: &Board) -> Vec<u8> {
 
 /// A boot partition for `board` whose `cmdline.txt` is `cmdline`.
 fn card(board: &Board, cmdline: &str) -> Vec<u8> {
-    let tree = pi4_tree();
+    let tree = match board.group {
+        Group::B3 => pi5_tree(),
+        Group::B1 | Group::B2 => pi4_tree(),
+    };
     let kernel = kernel(board);
     build(
         &[
@@ -164,74 +187,104 @@ struct Board {
     tree: &'static str,
     /// What the program prints of the revision: the board's revision code.
     revision: &'static str,
-    /// Whether the board is of group B1, whose peripherals are at
-    /// 0x3f00_0000.
-    b1: bool,
+    group: Group,
 }
 
-const BOARDS: [Board; 9] = [
+/// The group of a board: where its mailbox and its PL011 are.
+#[derive(Clone, Copy)]
+enum Group {
+    /// At 0x3f00_0000.
+    B1,
+    /// At 0xfe00_0000.
+    B2,
+    /// Above 64 GiB, at 0x10_7c00_0000 and 0x10_7d00_0000.
+    B3,
+}
+
+const BOARDS: [Board; 12] = [
     Board {
         name: "pi4b",
         memory_mib: 2048,
         tree: "bcm2711-rpi-4-b.dtb",
         revision: "00b03115",
-        b1: false,
+        group: Group::B2,
     },
     Board {
         name: "pi400",
         memory_mib: 4096,
         tree: "bcm2711-rpi-400.dtb",
         revision: "00c03130",
-        b1: false,
+        group: Group::B2,
     },
     Board {
         name: "cm4",
         memory_mib: 2048,
         tree: "bcm2711-rpi-cm4.dtb",
         revision: "00b03140",
-        b1: false,
+        group: Group::B2,
     },
     Board {
         name: "pi3b",
         memory_mib: 1024,
         tree: "bcm2710-rpi-3-b.dtb",
         revision: "00a02082",
-        b1: true,
+        group: Group::B1,
     },
     Board {
         name: "pi3bplus",
         memory_mib: 1024,
         tree: "bcm2710-rpi-3-b-plus.dtb",
         revision: "00a020d3",
-        b1: true,
+        group: Group::B1,
     },
     Board {
         name: "pi3aplus",
         memory_mib: 512,
         tree: "bcm2710-rpi-3-b-plus.dtb",
         revision: "009020e0",
-        b1: true,
+        group: Group::B1,
     },
     Board {
         name: "cm3",
         memory_mib: 1024,
         tree: "bcm2710-rpi-cm3.dtb",
         revision: "00a020a0",
-        b1: true,
+        group: Group::B1,
     },
     Board {
         name: "cm3plus",
         memory_mib: 1024,
         tree: "bcm2710-rpi-cm3.dtb",
         revision: "00a02100",
-        b1: true,
+        group: Group::B1,
     },
     Board {
         name: "zero2w",
         memory_mib: 512,
         tree: "bcm2710-rpi-zero-2-w.dtb",
         revision: "00902120",
-        b1: true,
+        group: Group::B1,
+    },
+    Board {
+        name: "pi5",
+        memory_mib: 2048,
+        tree: "bcm2712-rpi-5-b.dtb",
+        revision: "00b04170",
+        group: Group::B3,
+    },
+    Board {
+        name: "pi500",
+        memory_mib: 8192,
+        tree: "bcm2712-rpi-500.dtb",
+        revision: "00d04190",
+        group: Group::B3,
+    },
+    Board {
+        name: "cm5",
+        memory_mib: 2048,
+        tree: "bcm2712-rpi-cm5-cm5io.dtb",
+        revision: "00b04180",
+        group: Group::B3,
     },
 ];
 
@@ -503,4 +556,19 @@ fn a_cm3_plus_restores_its_online_and_its_offline_snapshots() {
 #[test]
 fn a_zero_2_w_restores_its_online_and_its_offline_snapshots() {
     snapshots_on(&BOARDS[8]);
+}
+
+#[test]
+fn a_pi_5_restores_its_online_and_its_offline_snapshots() {
+    snapshots_on(&BOARDS[9]);
+}
+
+#[test]
+fn a_pi_500_restores_its_online_and_its_offline_snapshots() {
+    snapshots_on(&BOARDS[10]);
+}
+
+#[test]
+fn a_cm5_restores_its_online_and_its_offline_snapshots() {
+    snapshots_on(&BOARDS[11]);
 }

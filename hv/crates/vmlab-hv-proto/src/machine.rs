@@ -556,9 +556,15 @@ pub enum RaspiBoard {
     /// network (Q4, card RC13).
     Zero2w,
     /// The Raspberry Pi 5: a BCM2712 with four Cortex-A76, its GIC-400
-    /// and PSCI on `SMC` (group B3, RC14). RP1 behind its PCIe host comes
-    /// with RC15 and RC16.
+    /// and PSCI on `SMC` (group B3, RC14), with RP1 behind its PCIe host
+    /// (RC15, RC16).
     Pi5,
+    /// The Raspberry Pi 500: the Pi 5's machine in a keyboard, on the D0
+    /// stepping of the BCM2712, with 8 GiB (card RC17).
+    Pi500,
+    /// The Compute Module 5 on its IO board: the Pi 5's machine with its
+    /// PHY at MDIO address 0 (card RC17).
+    Cm5,
 }
 
 impl Machine {
