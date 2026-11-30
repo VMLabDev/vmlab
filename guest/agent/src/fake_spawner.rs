@@ -255,14 +255,41 @@ pub struct TestPlatform {
     /// What `app_rdp_prepare` answers: `None` is a guest ready to serve
     /// RemoteApp, `Some` the refusal it fails the open with.
     pub rdp_refusal: Mutex<Option<String>>,
-    /// The console app session `app_console` started, and the sender of its
-    /// records, for the test to drive. `None` until an open.
-    pub console: Mutex<
-        Option<(
-            Arc<FakeConsole>,
-            std::sync::mpsc::Sender<crate::app::ConsoleEvent>,
-        )>,
-    >,
+    /// The console app session `app_console` started last, and the sender
+    /// of its records, for the test to drive. `None` until an open.
+    pub console: Arc<Mutex<Option<(Arc<FakeConsole>, ConsoleEvents)>>>,
+    /// Every console app session started, in the order the starts ended.
+    pub consoles: Arc<Mutex<Vec<Arc<FakeConsole>>>>,
+    /// While shut, every console start waits at it: a guest just restarted,
+    /// whose capture helper is not up yet.
+    pub console_gate: Arc<Gate>,
+}
+
+type ConsoleEvents = std::sync::mpsc::Sender<crate::app::ConsoleEvent>;
+
+/// A gate the console starts wait at while it is shut. Open at first.
+#[derive(Default)]
+pub struct Gate {
+    shut: Mutex<bool>,
+    changed: std::sync::Condvar,
+}
+
+impl Gate {
+    pub fn shut(&self) {
+        *self.shut.lock().unwrap() = true;
+    }
+
+    pub fn open(&self) {
+        *self.shut.lock().unwrap() = false;
+        self.changed.notify_all();
+    }
+
+    fn pass(&self) {
+        let mut shut = self.shut.lock().unwrap();
+        while *shut {
+            shut = self.changed.wait(shut).unwrap();
+        }
+    }
 }
 
 /// A console app session with no Windows under it: it keeps the host's
@@ -285,6 +312,14 @@ impl FakeConsole {
 
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Block until the session is closed.
+    pub fn wait_closed(&self) {
+        let mut exit = self.exit.lock().unwrap();
+        while !self.is_closed() {
+            exit = self.changed.wait(exit).unwrap();
+        }
     }
 }
 
@@ -321,24 +356,30 @@ impl TestPlatform {
             clock: Mutex::new(Vec::new()),
             clock_refusal: Mutex::new(None),
             rdp_refusal: Mutex::new(None),
-            console: Mutex::new(None),
+            console: Arc::default(),
+            consoles: Arc::default(),
+            console_gate: Arc::default(),
         }
     }
 }
 
 impl Platform for TestPlatform {
-    fn app_console(
-        &self,
-        argv: &[String],
-        _cwd: Option<&str>,
-        events: std::sync::mpsc::Sender<crate::app::ConsoleEvent>,
-    ) -> Result<Arc<dyn crate::app::ConsoleApp>, String> {
-        let console = Arc::new(FakeConsole {
-            argv: argv.to_vec(),
-            ..FakeConsole::default()
-        });
-        *self.console.lock().unwrap() = Some((console.clone(), events));
-        Ok(console)
+    fn app_console(&self) -> Result<crate::app::ConsoleStart, String> {
+        let (last, all, gate) = (
+            self.console.clone(),
+            self.consoles.clone(),
+            self.console_gate.clone(),
+        );
+        Ok(Arc::new(move |argv, _cwd, events| {
+            gate.pass();
+            let console = Arc::new(FakeConsole {
+                argv: argv.to_vec(),
+                ..FakeConsole::default()
+            });
+            all.lock().unwrap().push(console.clone());
+            *last.lock().unwrap() = Some((console.clone(), events));
+            Ok(console as Arc<dyn crate::app::ConsoleApp>)
+        }))
     }
     fn os(&self) -> &'static str {
         "test"
