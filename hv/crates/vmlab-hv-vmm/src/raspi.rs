@@ -1291,6 +1291,16 @@ fn board_info(desc: &MachineDescription, board: RaspiBoard) -> BoardInfo {
         info.dma_channels = 0x7f35;
         info.expander_outputs = property::PI3B_EXPANDER;
     }
+    // The board's MAC is its NIC's: what the mailbox reports and what the
+    // firmware stage writes into `local-mac-address`, which the guest's
+    // driver takes before its registers (RC16: the GEM's `macb` does).
+    if let Some(mac) = desc
+        .nics
+        .first()
+        .and_then(|nic| crate::builder::parse_nic_mac(&nic.mac).ok())
+    {
+        info.mac = mac;
+    }
     info
 }
 
