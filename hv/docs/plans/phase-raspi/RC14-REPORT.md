@@ -143,12 +143,13 @@ fetched) boots the unmodified images of RC3 (the copies of
 `scripts/raspi-images.sh`, sha256 as pinned there) through the firmware
 stage on a Pi 5 with four vCPUs and 4 GiB. The test waits for `login:` on
 the serial console and stops the machine with `quit`. The tests are in
-`vmlab-hv-tests/tests/s1_raspi5.rs`. Result on helios at `855e7c52` plus
-the test's last change, a release build, the host under the load of other
-cards: 2 tests, both reached the login.
+`vmlab-hv-tests/tests/s1_raspi5.rs`. Result on helios at `9f5d9976`, a
+release build, with other cards loading the host: 2 passed, 0 failed.
+Raspberry Pi OS Lite reached the login in 47.7 s and Ubuntu Server in
+60.9 s. An earlier run at `855e7c52` gave 43.1 s and 65.2 s.
 
 - **Raspberry Pi OS Lite**, `kernel_2712.img` (`6.18.50+rpt-rpi-2712`, 16K
-  pages) and `initramfs_2712`: the login in 43.1 s. The log has the
+  pages) and `initramfs_2712`. The log has the
   following lines:
   - `Booting Linux on physical CPU 0x0000000000 [0x414fd0b1]`
   - `Machine model: Raspberry Pi 5`
@@ -162,8 +163,7 @@ cards: 2 tests, both reached the login.
   - the watchdog of the power manager under systemd, and
     `raspberrypi login:`.
 - **Ubuntu Server for Pi**, `current/vmlinuz` (`7.0.0-1017-raspi`, 4K
-  pages) from its `os_prefix`, with its `initrd.img`: the login in 55.8 s
-  on the first run and 65.2 s on the second. The log has the same lines up
+  pages) from its `os_prefix`, with its `initrd.img`. The log has the same lines up
   to `/init`. Its `sdhci-brcmstb` is a module, and the console no longer
   prints the lines of that module. The root on `LABEL=writable` is what the
   login stands on: `ubuntu login:`.
@@ -239,9 +239,9 @@ All of the following run inside `just ci::check`:
   the CPU core: it adds a CPU model, which the `virt` rows do not use, and
   on `virt` it adds one match in `start_state` and one check in the PSCI
   path.
-- **Boot to the login**: 43.1 s for Raspberry Pi OS Lite and 55.8 to
-  65.2 s for Ubuntu Server, four vCPUs, release build, on a loaded host
-  (above).
+- **Boot to the login**, on four vCPUs with a release build on a loaded
+  host, over three runs: Raspberry Pi OS Lite took 43.1 to 47.7 s and
+  Ubuntu Server took 55.8 to 65.2 s.
 
 ## Status of the proofs of RC14
 
@@ -250,6 +250,20 @@ All of the following run inside `just ci::check`:
 | The ID registers against QEMU's `cortex-a76`, with the differences of RK2 in the allow-list | Holds in `just ci::check`. The allow-list also names the debug architecture, HAFDBS, HPDS2, CnP, IESB and `MRS SSBS`, each with its reason. |
 | S1: Ubuntu Server for Pi (4K pages) reaches the login | Holds (`just raspi-s1-pi5`). |
 | S1: Raspberry Pi OS Lite (`kernel_2712.img`, 16K pages) reaches the login | Holds (`just raspi-s1-pi5`). |
+
+## The merge bar
+
+`just ci::check` on helios (`stc check card-1388`) at `9f5d9976` exited 0.
+The libtest reports have 5,793 passed, 0 failed and 284 ignored:
+
+- `main`: 2,980
+- `hv`: 2,356
+- `wscript`: 123
+- the guest and agent steps: 327
+- `tap`: 7
+
+This report was changed after that run. The card's result gives the check
+of the last commit.
 
 ## Left for later cards
 
