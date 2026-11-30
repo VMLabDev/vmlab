@@ -1480,30 +1480,21 @@ fn what_a_pi_5_does_not_have_yet_is_refused() {
         "{}",
         refused(&desc)
     );
-    // Its NIC, its agent's UART and its display come with RP1 and RC17.
+    // Its NIC is RP1's Cadence GEM (RC16), and its display comes with
+    // RC17.
     let mut desc = pi5_description(dir.path(), 1, 2048, &words);
     desc.nics = serde_json::from_value(serde_json::json!([{
         "model": "genet", "mac": "52:54:00:12:34:56",
         "attachment": {"kind": "stream", "socket": dir.path().join("net.sock")},
     }]))
     .unwrap();
-    assert!(refused(&desc).contains("RC16"), "{}", refused(&desc));
+    assert!(refused(&desc).contains("Cadence GEM"), "{}", refused(&desc));
     let mut desc = pi5_description(dir.path(), 1, 2048, &words);
     desc.display = serde_json::from_value(serde_json::json!({
         "device": "bcm2835-fb", "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null,
     }))
     .unwrap();
     assert!(refused(&desc).contains("RC17"), "{}", refused(&desc));
-    let mut desc = pi5_description(dir.path(), 1, 2048, &words);
-    desc.ports = serde_json::from_value(serde_json::json!([{
-        "transport": "com2", "name": "agent", "socket": dir.path().join("com2.sock"),
-    }]))
-    .unwrap();
-    assert!(
-        refused(&desc).contains("one port, `com1`"),
-        "{}",
-        refused(&desc)
-    );
 }
 
 #[test]
@@ -1565,5 +1556,45 @@ fn rp1_answers_behind_the_pcie_host_of_the_pi_5() {
     let desc = pi5_description(dir.path(), 1, 2048, &program.finish());
     let (reason, log) = run(&desc);
     assert_eq!(log, "rp1\n");
+    assert_eq!(reason, OFF);
+}
+
+/// RC16: behind RP1's BAR 1 the guest of a Pi 5 finds the Cadence GEM
+/// (its module ID), the two DWC3 hosts (the ID of the core, and the xHCI's
+/// capability registers at the start of the block) and the PL011 `uart0`
+/// (its transmit FIFO empty), each where the tree's `rp1` node puts it.
+#[test]
+fn rp1_has_its_network_usb_and_agent_uart_on_the_pi_5() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = b3::PCIE;
+    let rp1 = b3::PCIE_WINDOW;
+    let mut program = Program::b3();
+    program
+        // Outbound window 0, PERST# released, BAR 1 at PCI 0, memory on,
+        // as in `rp1_answers_behind_the_pcie_host_of_the_pi_5`.
+        .store(host + 0x400c, 0)
+        .store(host + 0x4010, 0)
+        .store(host + 0x4070, 0xfff0_0000)
+        .store(host + 0x4080, 0x1f)
+        .store(host + 0x4084, 0x1f)
+        .store(host + 0x4064, 4)
+        .store(host + 0x9000, 1 << 20)
+        .store(host + 0x8014, 0)
+        .store(host + 0x8010, 0x41_0000)
+        .store(host + 0x8004, 6)
+        .load(5, rp1 + 0x10_0000 + 0xfc)
+        .expect(5, u64::from(vmlab_hv_devices::nic::gem::MODULE_ID))
+        .load(5, rp1 + 0x20_c120)
+        .expect(5, u64::from(vmlab_hv_devices::usb::dwc3::SNPSID))
+        .load(5, rp1 + 0x30_c120)
+        .expect(5, u64::from(vmlab_hv_devices::usb::dwc3::SNPSID))
+        .load(5, rp1 + 0x20_0000)
+        .expect(5, 0x0100_0040)
+        .load(5, rp1 + 0x3_0018)
+        .expect(5, 0x90)
+        .print("rp1 peripherals\n");
+    let desc = pi5_description(dir.path(), 1, 2048, &program.finish());
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "rp1 peripherals\n");
     assert_eq!(reason, OFF);
 }

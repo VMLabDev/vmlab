@@ -119,12 +119,11 @@ impl Model {
 
     /// The unit names of the console's PL011 and of the agent's UART
     /// (RF6): the same on the three boards of B2. On the Pi 5 the console
-    /// is the debug PL011 of the SoC; the agent's UART is the PL011 of RP1
-    /// (`serial@30000`), which comes with RP1 (RC16): until then the Pi 5
-    /// has none.
+    /// is the debug PL011 of the SoC; the agent's UART is the PL011 `uart0`
+    /// of RP1 (`serial@30000`, card RC16).
     fn uarts(self) -> (&'static str, Option<&'static str>) {
         match self {
-            Model::Pi5 => ("serial@7d001000", None),
+            Model::Pi5 => ("serial@7d001000", Some("serial@30000")),
             _ => ("serial@7e201000", Some("serial@7e215040")),
         }
     }
@@ -845,8 +844,7 @@ fn edit(
             ));
         }
         None => log.honoured(format!(
-            "tree: no radio; serial0 is {console}, the console; the agent's UART comes with RP1 \
-             (RC16)"
+            "tree: no radio; serial0 is {console}, the console; the board has no agent's UART"
         )),
     }
     Ok(())

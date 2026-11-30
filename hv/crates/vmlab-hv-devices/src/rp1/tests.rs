@@ -221,3 +221,61 @@ fn the_gpio_banks_keep_functions_and_read_outputs_through_their_aliases() {
     assert_eq!(read(&mut rp1, 1, 0x10_0000), 0);
     assert_eq!(read(&mut rp1, 2, 0), 0);
 }
+
+/// A register file that records the offsets it is given.
+#[derive(Default)]
+struct Probe(Vec<(u64, u32)>);
+
+impl BusDevice for Probe {
+    fn read(&mut self, offset: u64, data: &mut [u8]) {
+        put(offset, 0x5a5a_0000 | offset as u32, data);
+    }
+
+    fn write(&mut self, offset: u64, data: &[u8]) {
+        self.0.push((offset, take(offset, data)));
+    }
+}
+
+/// RC16: a peripheral attached to BAR 1 gets the accesses of its range at
+/// its own offsets; the rest of BAR 1 stays RP1's.
+#[test]
+fn an_attached_peripheral_takes_its_range_of_bar_1() {
+    let (mut rp1, _) = rp1();
+    let gem = Arc::new(Mutex::new(Probe::default()));
+    rp1.attach(map::ETH, 0x4000, gem.clone());
+    assert_eq!(read(&mut rp1, 1, map::ETH + 0xfc), 0x5a5a_00fc);
+    write(&mut rp1, 1, map::ETH + 0x8, 7);
+    assert_eq!(gem.lock().0, vec![(0x8, 7)]);
+    // Past its end, and RP1's own registers, are not its.
+    assert_eq!(read(&mut rp1, 1, map::ETH + 0x4000), 0);
+    assert_eq!(read(&mut rp1, 1, map::SYSINFO), CHIP_ID);
+    // An attached peripheral's interrupt is the vector of its number.
+    let (mut rp1, messages) = self::rp1();
+    enable(&mut rp1, &[irq::ETH]);
+    write(
+        &mut rp1,
+        1,
+        APBS + 8 + 4 * irq::ETH as u64,
+        MSIX_CFG_ENABLE | MSIX_CFG_IACK_EN,
+    );
+    rp1.interrupts().line(irq::ETH).set_level(true);
+    assert_eq!(messages.take(), vec![irq::ETH as u32]);
+}
+
+/// RC16: RP1's bus masters reach RAM at its own address and at PCI
+/// 0x10_0000_0000, the same bytes.
+#[test]
+fn rp1_dma_reaches_ram_at_0_and_at_its_pci_address() {
+    use vm_memory::{Bytes, GuestAddress};
+    let ram = crate::GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+    let dma = dma_memory(&ram);
+    dma.write_obj(0x1234_5678u32, GuestAddress(RAM_ON_PCI + 0x100))
+        .unwrap();
+    assert_eq!(ram.read_obj::<u32>(GuestAddress(0x100)).unwrap(), 0x1234_5678);
+    assert_eq!(dma.read_obj::<u32>(GuestAddress(0x100)).unwrap(), 0x1234_5678);
+    assert!(dma.read_obj::<u32>(GuestAddress(0x10000)).is_err());
+    assert!(
+        dma.read_obj::<u32>(GuestAddress(RAM_ON_PCI + 0x10000))
+            .is_err()
+    );
+}
