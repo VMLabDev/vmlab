@@ -96,16 +96,16 @@ Not read:
 
 | # | Severity | Finding |
 |---|----------|---------|
-| G1 | crash (leak) | The ctl watcher task keeps the channel it waits on open, so it never ends: every container run leaks one task, one socket and the container instance in the lab daemon |
-| G2 | wrong result | cinit's DHCP client exits once bound and never renews, so a container that runs longer than its lease loses its DNS name |
-| G3 | wrong result | A volume's virtiofs tag is `vol-<container>-<n>` with no length cut, so a container whose name has 31 characters or more cannot start with a volume |
-| G4 | wrong result | The micro-VM's DHCP hook ignores option 121, so a container gets none of the segment's `routes {}` |
-| G5 | wrong result | An `image =` that names a multi-arch index by digest asks the registry at every daemon start, and fails offline with the image in the cache |
-| G6 | wrong result | The health verdict of a run survives its stop, so `is_healthy()` answers true for a stopped container |
-| G7 | wrong result | No healthcheck runs during the start period, so a container that is healthy at once is ready only when the whole period is over |
-| G8 | wrong result | A relative `workdir` is taken: the launch fails, or the workload starts with its working directory outside its root |
-| G9 | wrong result | The QEMU argv of a container does not double a comma in a path (the VM argv does) |
-| G10 | cosmetic | `has_healthcheck` reads the lab file only, so a container gated by its image's `HEALTHCHECK` reports no healthcheck |
+| G1 | crash (leak) | The ctl watcher task keeps the channel it waits on open, so it never ends: every container run leaks one task, one socket and the container instance in the lab daemon (fixed, card #1102, `cde244a0`) |
+| G2 | wrong result | cinit's DHCP client exits once bound and never renews, so a container that runs longer than its lease loses its DNS name (fixed, card #1103, `28ab7e21`) |
+| G3 | wrong result | A volume's virtiofs tag is `vol-<container>-<n>` with no length cut, so a container whose name has 31 characters or more cannot start with a volume (fixed, card #1104, `c8d60f78`) |
+| G4 | wrong result | The micro-VM's DHCP hook ignores option 121, so a container gets none of the segment's `routes {}` (fixed, card #1103, `28ab7e21`) |
+| G5 | wrong result | An `image =` that names a multi-arch index by digest asks the registry at every daemon start, and fails offline with the image in the cache (fixed, card #1105, `9869ad11`) |
+| G6 | wrong result | The health verdict of a run survives its stop, so `is_healthy()` answers true for a stopped container (fixed, card #1105, `9869ad11`) |
+| G7 | wrong result | No healthcheck runs during the start period, so a container that is healthy at once is ready only when the whole period is over (fixed, card #1105, `9869ad11`) |
+| G8 | wrong result | A relative `workdir` is taken: the launch fails, or the workload starts with its working directory outside its root (fixed, card #1104, `c8d60f78`) |
+| G9 | wrong result | The QEMU argv of a container does not double a comma in a path (the VM argv does) (fixed, card #1104, `c8d60f78`) |
+| G10 | cosmetic | `has_healthcheck` reads the lab file only, so a container gated by its image's `HEALTHCHECK` reports no healthcheck (fixed, card #1105, `9869ad11`) |
 
 ## Findings
 
@@ -144,6 +144,13 @@ Not read:
   in `src/labd/lifecycle_tests.rs` with the fake hypervisor: start a
   container, stop it, and assert that `Arc::strong_count` of the instance is
   back at its value before the start.
+- Fixed in card #1102 (`cde244a0`). The ctl reader task owns the event sender,
+  so the broadcast channel closes when the reader ends and the watcher ends
+  with the run. The proof tests
+  `a_subscriber_that_holds_the_handle_sees_the_channel_close` in
+  `src/labd/container_ctl.rs` and
+  `a_stopped_container_run_holds_the_instance_no_longer` in
+  `src/labd/lifecycle_tests.rs`.
 
 ### G2. The DHCP lease is never renewed, so the container loses its DNS name (wrong result)
 
@@ -181,6 +188,10 @@ Not read:
 - For the fix: a client that stays also re-runs the hook on `renew`, which
   rewrites the address and the default route. The reaper already parks a
   stale udhcpc exit (`guest/cinit/src/reap.rs:61`).
+- Fixed in card #1103 (`28ab7e21`). cinit runs `udhcpc` without `-q`, so the
+  client stays and renews the lease. The proof test
+  `the_dhcp_client_stays_to_renew` is in `guest/cinit/src/net.rs`, and the e2e
+  scenario `container.idle` checks that `udhcpc` runs.
 
 ### G3. A long container name makes the virtiofs tag longer than 36 bytes (wrong result)
 
@@ -210,6 +221,12 @@ Not read:
   at most 36 bytes, that the two tags differ, and that they equal the tags
   `start_virtiofsds` hands the hypervisor (the fake records them). Today the
   tags have 46 bytes.
+- Fixed in card #1104 (`c8d60f78`). `volume_mount_tag` gives the tag of a
+  container volume through `mount_tag`, as for a VM share, which cuts a long
+  name to 36 bytes and adds a hash. The hypervisor and cinit both take the tag
+  from it. The proof test
+  `a_long_container_name_keeps_its_volume_tags_mountable` is in
+  `src/labd/container.rs`.
 
 ### G4. The micro-VM's DHCP hook ignores option 121 (wrong result)
 
@@ -240,6 +257,11 @@ Not read:
   10.0.0.5"` and event `bound`, and asserts a `route add` for that pair.
   The hook calls `/bin/busybox` by absolute path, so the stub needs the path
   to be a variable first.
+- Fixed in card #1103 (`28ab7e21`). The DHCP hook applies `$staticroutes` when
+  the server sends option 121, and the default route from `$router` otherwise.
+  Each NIC's routes have their own metric and are recorded, so a renew
+  replaces only that NIC's routes. The proof test
+  `dhcp_hook_installs_classless_routes` is in `guest/cinit/src/net.rs`.
 
 ### G5. An index digest in `image =` needs the registry at every daemon start (wrong result)
 
@@ -272,6 +294,11 @@ Not read:
   take the registry offline, then assert that `cached_container_image` for
   the same reference returns the image and that `pull_with_transport`
   succeeds. Today the first returns `None` and the second fails.
+- Fixed in card #1105 (`9869ad11`). A pull records which platform manifest an
+  index digest resolved to (`indexes/sha256/<index>/<arch>` in the image
+  cache), and `cached_container_image` uses that record. The proof test
+  `an_index_digest_resolves_offline_after_its_first_pull` is in
+  `src/oci/image/pull.rs`.
 
 ### G6. The health verdict of a run survives its stop (wrong result)
 
@@ -297,6 +324,9 @@ Not read:
   for readiness, stop it, wait for the `Stopped` state, and assert that
   `health()` is `None` and `is_healthy()` is false. Today they are
   `Some(true)` and true.
+- Fixed in card #1105 (`9869ad11`). The health verdict belongs to the run, and
+  the exit monitor clears it with the other run flags. The proof test
+  `a_stopped_container_reports_no_health` is in `src/labd/lifecycle_tests.rs`.
 
 ### G7. No healthcheck runs during the start period (wrong result)
 
@@ -327,6 +357,12 @@ Not read:
   `the_first_check_does_not_wait_for_the_start_period` (the first delay does
   not depend on `start_period_secs`). The third fails today by
   construction: the delay is the period.
+- Fixed in card #1105 (`9869ad11`). cinit runs the first check at once. Inside
+  the start period a failure does not count until the first pass. The proof
+  tests `a_pass_inside_the_start_period_reports_healthy`,
+  `a_failure_inside_the_start_period_is_not_counted` and
+  `the_first_check_does_not_wait_for_the_start_period` are in
+  `guest/cinit/src/health.rs`.
 
 ### G8. A relative `workdir` is taken (wrong result)
 
@@ -357,6 +393,11 @@ Not read:
   `an_exec_identity_refuses_a_relative_workdir`: assert that
   `ExecIdentity::new(Some("etc"), None)` is an error, which covers an image
   whose `WorkingDir` is relative. Today it is `Ok`.
+- Fixed in card #1104 (`c8d60f78`). Validation refuses a relative `workdir`,
+  and cinit refuses a relative working directory, also one from the image. The
+  proof tests `a_relative_container_workdir_is_refused` in
+  `src/config/validate.rs` and `an_exec_identity_refuses_a_relative_workdir`
+  in `guest/cinit/src/container.rs`.
 
 ### G9. The QEMU argv of a container does not double a comma in a path (wrong result)
 
@@ -380,6 +421,11 @@ Not read:
   VM test: build the argv with every path under `/tmp/with,comma/` and
   assert that no value has `with,comma` without the doubled form. Today
   every path option fails it.
+- Fixed in card #1104 (`c8d60f78`). The container argv doubles the commas of
+  each path in an option value. `-serial file:` takes its path whole, as in
+  the VM argv. The proof test
+  `a_comma_in_a_container_path_is_doubled_in_every_option` is in
+  `src/qemu/container.rs`.
 
 ### G10. `has_healthcheck` reads the lab file only (cosmetic)
 
@@ -399,6 +445,10 @@ Not read:
   `an_image_healthcheck_counts_as_a_healthcheck`: an instance from a config
   with no `healthcheck` and an image config with `Test: ["CMD", "/check"]`
   must answer `has_healthcheck() == true`. Today it answers false.
+- Fixed in card #1105 (`9869ad11`). `has_healthcheck` counts the healthcheck
+  of the spec, the lab's or else the image's. The proof test
+  `an_image_healthcheck_counts_as_a_healthcheck` is in
+  `src/labd/container.rs`.
 
 ## Notes
 
