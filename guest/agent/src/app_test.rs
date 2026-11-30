@@ -1101,3 +1101,174 @@ fn a_sessions_socket_and_cookie_are_private_from_their_creation() {
         .path();
     assert!(private(&socket).file_type().is_socket());
 }
+
+// ---- console mode (apps console B1 to B7) -----------------------------------
+
+/// A console session relays the helper's window records in order, passes
+/// the host's requests of B5 to the helper and nothing else, and reports the
+/// program's exit once its job is empty (AC7).
+#[test]
+fn console_sessions_relay_window_records_requests_and_the_exit() {
+    use crate::app::ConsoleEvent;
+    use vmlab_agent_proto::app::encode_record;
+
+    let p = TestPlatform::new();
+    let (mux, cap) = capture_mux();
+    let mut host = Host::new(cap);
+    send(&mux, &p, open_app(AppMode::Console, vec!["notepad.exe".into()], vec![]));
+    assert_eq!(host.ctrl(|_| true), AgentMsg::Opened { id: 1 });
+    assert_eq!(host.record(), AppRecord::Ready { display: None });
+    let (console, events) = p.console.lock().unwrap().clone().expect("started");
+    assert_eq!(console.argv, vec!["notepad.exe".to_string()]);
+
+    let opened = AppRecord::WindowOpened {
+        id: 1 << 32 | 1,
+        pid: 4242,
+        title: "Untitled - Notepad".into(),
+        width: 800,
+        height: 600,
+        parent: None,
+        resizable: true,
+    };
+    let focused = AppRecord::Focused {
+        id: 1 << 32 | 1,
+        seq: 1,
+        ok: true,
+    };
+    for record in [opened.clone(), focused.clone()] {
+        events.send(ConsoleEvent::Record(record)).unwrap();
+    }
+    assert_eq!(host.record(), opened);
+    assert_eq!(host.record(), focused);
+
+    // A request split across two frames reaches the helper whole.
+    let mut bytes = encode_record(&AppRecord::Focus { id: 9, seq: 1 });
+    bytes.extend(encode_record(&AppRecord::Raise { id: 9 }));
+    bytes.extend(encode_record(&AppRecord::Close { id: 9 }));
+    let (a, b) = bytes.split_at(7);
+    mux.route_input(1, Input::Bytes(a.to_vec()));
+    mux.route_input(1, Input::Bytes(b.to_vec()));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while console.requests.lock().unwrap().len() < 3 {
+        assert!(Instant::now() < deadline, "the requests did not arrive");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        *console.requests.lock().unwrap(),
+        vec![
+            AppRecord::Focus { id: 9, seq: 1 },
+            AppRecord::Raise { id: 9 },
+            AppRecord::Close { id: 9 },
+        ]
+    );
+
+    console.exit(3);
+    assert_eq!(
+        host.ctrl(|m| matches!(m, AgentMsg::Exited { .. })),
+        AgentMsg::Exited { id: 1, code: 3 }
+    );
+    assert!(console.is_closed(), "the session's end closes the job");
+    send(&mux, &p, HostMsg::OpenAppConn { id: 2, app: 1 });
+    assert!(matches!(
+        host.ctrl(|_| true),
+        AgentMsg::Error { id: Some(2), .. }
+    ));
+}
+
+/// A record from the host that is not a request of B5 ends the session; so
+/// does a helper that fails; a host close ends the job and reports no exit.
+#[test]
+fn console_sessions_end_on_a_wrong_record_a_failed_helper_and_a_close() {
+    use crate::app::ConsoleEvent;
+    use vmlab_agent_proto::app::encode_record;
+
+    // A host record that only the agent writes.
+    let p = TestPlatform::new();
+    let (mux, cap) = capture_mux();
+    let mut host = Host::new(cap);
+    send(&mux, &p, open_app(AppMode::Console, vec!["a.exe".into()], vec![]));
+    assert_eq!(host.ctrl(|_| true), AgentMsg::Opened { id: 1 });
+    let (console, _events) = p.console.lock().unwrap().clone().unwrap();
+    mux.route_input(
+        1,
+        Input::Bytes(encode_record(&AppRecord::WindowClosed { id: 1 })),
+    );
+    assert!(matches!(
+        host.ctrl(|m| matches!(m, AgentMsg::Error { .. })),
+        AgentMsg::Error { id: Some(1), msg } if msg.contains("not a request")
+    ));
+    assert!(console.is_closed());
+
+    // The helper fails.
+    let p = TestPlatform::new();
+    let (mux, cap) = capture_mux();
+    let mut host = Host::new(cap);
+    send(&mux, &p, open_app(AppMode::Console, vec!["a.exe".into()], vec![]));
+    assert_eq!(host.ctrl(|_| true), AgentMsg::Opened { id: 1 });
+    let (console, events) = p.console.lock().unwrap().clone().unwrap();
+    events
+        .send(ConsoleEvent::Failed("the capture helper ended".into()))
+        .unwrap();
+    assert_eq!(
+        host.ctrl(|m| matches!(m, AgentMsg::Error { .. })),
+        AgentMsg::Error {
+            id: Some(1),
+            msg: "app: the capture helper ended".into()
+        }
+    );
+    assert!(console.is_closed());
+
+    // The host closes the session.
+    let p = TestPlatform::new();
+    let (mux, cap) = capture_mux();
+    let mut host = Host::new(cap);
+    send(&mux, &p, open_app(AppMode::Console, vec!["a.exe".into()], vec![]));
+    assert_eq!(host.ctrl(|_| true), AgentMsg::Opened { id: 1 });
+    assert_eq!(host.record(), AppRecord::Ready { display: None });
+    let (console, _events) = p.console.lock().unwrap().clone().unwrap();
+    send(&mux, &p, HostMsg::Close { id: 1 });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !console.is_closed() {
+        assert!(Instant::now() < deadline, "the close did not end the job");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The open is refused by name: with a logon (the console's user is the
+/// one there, Q3), with no program, and on a platform with no console path.
+#[test]
+fn console_opens_are_refused_by_name() {
+    let p = TestPlatform::new();
+    let (mux, cap) = capture_mux();
+    let mut host = Host::new(cap);
+    let mut open = open_app(AppMode::Console, vec!["a.exe".into()], vec![]);
+    if let HostMsg::OpenApp { logon: l, .. } = &mut open {
+        *l = Some(Logon {
+            user: "other".into(),
+            secret: "pw".into(),
+            elevated: false,
+        });
+    }
+    send(&mux, &p, open);
+    assert!(matches!(
+        host.ctrl(|_| true),
+        AgentMsg::Error { id: Some(1), msg } if msg.contains("takes no logon")
+    ));
+    send(&mux, &p, open_app(AppMode::Console, vec![], vec![]));
+    assert!(matches!(
+        host.ctrl(|_| true),
+        AgentMsg::Error { id: Some(1), msg } if msg.contains("needs a program")
+    ));
+    assert!(p.console.lock().unwrap().is_none(), "nothing was started");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let linux = platform(tmp.path());
+    send(&mux, &linux, open_app(AppMode::Console, vec!["a.exe".into()], vec![]));
+    assert_eq!(
+        host.ctrl(|_| true),
+        AgentMsg::Error {
+            id: Some(1),
+            msg: "shared apps through the console need a Windows guest".into()
+        }
+    );
+}

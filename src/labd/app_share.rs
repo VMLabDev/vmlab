@@ -15,6 +15,13 @@
 //! - **conns** (`app-<id>-conns.sock`) turns every connection into one
 //!   `open_app_conn` channel and splices the two with half-close.
 //!
+//! A **console** session (apps console B1, B2) has no transport connection,
+//! so it binds no conns socket. Its control socket carries records both
+//! ways: the agent's window records to the client, and the client's
+//! requests of B5 (`focus`, `raise`, `close`) to the agent, each checked to
+//! be one. The reply names the machine's display socket, where the viewer
+//! reads the windows' pixels (D8: pixels never pass through here).
+//!
 //! Both sockets are unlinked when the session ends, however it ends; a
 //! machine stopping ends it, because the agent channel closes under it.
 
@@ -36,6 +43,9 @@ use crate::proto::CommandError;
 /// How long the `waypipe` probe may take. It is one `command -v` in a shell.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// How long the agent has to say who is logged on at the console.
+const CONSOLE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// How many record bytes the control relay holds for a client that has not
 /// connected yet. Records are small and the client connects at once; a
 /// backlog this size means nobody is coming, and the session fails rather
@@ -49,6 +59,10 @@ pub struct Target {
     pub has_logins: bool,
     /// Where the session's sockets go, beside the machine's terminal sockets.
     pub run_dir: PathBuf,
+    /// The machine runs on vmlab-hv (§22), which serves the window device.
+    pub on_vmlab_hv: bool,
+    /// The machine declares `window_device = true` (apps console AC4).
+    pub window_device: bool,
 }
 
 /// `machine.app_open`'s arguments, before any of them is checked.
@@ -57,14 +71,18 @@ pub struct AppRequest {
     pub argv: Vec<String>,
     pub cwd: Option<String>,
     pub cookie: Option<String>,
+    /// The `--user` the caller named, if any: a console session refuses one
+    /// that is not the account at the console (Q3).
+    pub user: Option<String>,
 }
 
-/// The three window protocols, before an X11 cookie is attached.
+/// The four window protocols, before an X11 cookie is attached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Via {
     Waypipe,
     X11,
     Rdp,
+    Console,
 }
 
 impl Via {
@@ -73,6 +91,7 @@ impl Via {
             "waypipe" => Some(Via::Waypipe),
             "x11" => Some(Via::X11),
             "rdp" => Some(Via::Rdp),
+            "console" => Some(Via::Console),
             _ => None,
         }
     }
@@ -82,6 +101,7 @@ impl Via {
             Via::Waypipe => "waypipe",
             Via::X11 => "x11",
             Via::Rdp => "rdp",
+            Via::Console => "console",
         }
     }
 
@@ -89,7 +109,7 @@ impl Via {
     fn family(self) -> GuestOs {
         match self {
             Via::Waypipe | Via::X11 => GuestOs::Linux,
-            Via::Rdp => GuestOs::Windows,
+            Via::Rdp | Via::Console => GuestOs::Windows,
         }
     }
 
@@ -98,6 +118,7 @@ impl Via {
             Via::Waypipe => features::APP_WAYPIPE,
             Via::X11 => features::APP_X11,
             Via::Rdp => features::APP_RDP,
+            Via::Console => features::APP_CONSOLE,
         }
     }
 }
@@ -124,7 +145,7 @@ pub async fn open(
     let machine = target.name.as_str();
     let via = Via::parse(&req.mode).ok_or_else(|| {
         CommandError::invalid(format!(
-            "unknown shared-app mode `{}`: expected `waypipe`, `x11` or `rdp`",
+            "unknown shared-app mode `{}`: expected `waypipe`, `x11`, `rdp` or `console`",
             req.mode
         ))
     })?;
@@ -150,6 +171,10 @@ pub async fn open(
         )));
     }
 
+    if via == Via::Console {
+        return open_console(target, agent, req, logon).await;
+    }
+
     let logon = logon()?;
     if via == Via::Rdp && logon.is_none() {
         if target.has_logins {
@@ -167,6 +192,7 @@ pub async fn open(
     let mode = match via {
         Via::Waypipe => AppMode::Waypipe,
         Via::Rdp => AppMode::Rdp,
+        Via::Console => unreachable!("opened above"),
         Via::X11 => match req.cookie {
             Some(cookie) if app::valid_cookie(&cookie) => AppMode::X11 { cookie },
             Some(_) => {
@@ -211,13 +237,75 @@ pub async fn open(
     let id = session.id;
     let control = target.run_dir.join(format!("app-{id}.sock"));
     let conns = target.run_dir.join(format!("app-{id}-conns.sock"));
-    serve(session, agent.clone(), control.clone(), conns.clone())?;
+    serve(session, agent.clone(), control.clone(), Some(conns.clone()))?;
 
     let mut reply = json!({"session": id, "control": control, "conns": conns});
     if let Some(rdp) = rdp {
         reply["rdp"] = rdp;
     }
     Ok(reply)
+}
+
+/// The console half of [`open`] (apps console B1, B2), past the checks every
+/// mode shares. It refuses by name, in this order: a machine not on
+/// vmlab-hv, one without the window device, no program, nobody logged on at
+/// the console (the fix is the `autologon` setting of the default login),
+/// and a `--user` who is not the account at the console (Q3). The program
+/// runs as the console's user, so the agent is handed no logon.
+async fn open_console(
+    target: &Target,
+    agent: &AgentHandle,
+    req: AppRequest,
+    logon: impl FnOnce() -> Result<Option<Logon>, CommandError>,
+) -> Result<Value, CommandError> {
+    let machine = target.name.as_str();
+    if !target.on_vmlab_hv {
+        return Err(CommandError::unsupported(format!(
+            "`console` shares apps from Windows guests on vmlab-hv; `{machine}` runs on QEMU"
+        )));
+    }
+    if !target.window_device {
+        return Err(CommandError::unsupported(format!(
+            "`console` needs the window device: set `window_device = true` on `{machine}` \
+             (with `secure_boot = false`) and restart it"
+        )));
+    }
+    if req.argv.is_empty() {
+        return Err(CommandError::invalid("`console` needs a program to run"));
+    }
+    let console = agent
+        .console_user(CONSOLE_TIMEOUT)
+        .await
+        .map_err(|e| CommandError::failed(format!("{machine}: {e:#}")))?;
+    let Some(console) = console else {
+        return Err(CommandError::invalid(format!(
+            "nobody is logged on at the console of `{machine}`, where a `console` app runs: \
+             set `autologon = true` on its default `login {{}}` and run `vmlab up`"
+        )));
+    };
+    if let Some(user) = &req.user {
+        let wanted = logon()?;
+        let account = wanted.as_ref().map_or(user.as_str(), |l| l.user.as_str());
+        if !crate::labd::autologon::is_account(&console, account) {
+            return Err(CommandError::invalid(format!(
+                "`{console}` is logged on at the console of `{machine}`, and a `console` app \
+                 runs as that user; `--user {user}` names another account"
+            )));
+        }
+    }
+    let session = agent
+        .open_app(AppMode::Console, req.argv, Vec::new(), req.cwd, None)
+        .await
+        .map_err(|e| CommandError::from(e).prefixed(machine))?;
+    let id = session.id;
+    let control = target.run_dir.join(format!("app-{id}.sock"));
+    serve(session, agent.clone(), control.clone(), None)?;
+    Ok(json!({
+        "session": id,
+        "control": control,
+        "display": target.run_dir.join("display.sock"),
+        "console_user": console,
+    }))
 }
 
 /// Refuse a waypipe session the guest cannot run, as `unsupported` — the one
@@ -244,16 +332,18 @@ async fn probe_waypipe(
     Ok(())
 }
 
-/// Bind both sockets and run the session behind them. Returns once they
-/// exist, since the reply that names them has not been sent yet.
+/// Bind the sockets and run the session behind them. Returns once they
+/// exist, since the reply that names them has not been sent yet. A session
+/// without `conns` is a console session: its client's requests go to the
+/// agent.
 fn serve(
     session: AgentSession,
     agent: AgentHandle,
     control: PathBuf,
-    conns: PathBuf,
+    conns: Option<PathBuf>,
 ) -> Result<()> {
     let control_listener = bind(&control)?;
-    let conns_listener = match bind(&conns) {
+    let conns_listener = match conns.as_deref().map(bind).transpose() {
         Ok(l) => l,
         Err(e) => {
             let _ = std::fs::remove_file(&control);
@@ -263,15 +353,50 @@ fn serve(
     let app = session.id;
     tokio::spawn(async move {
         let (notes_tx, notes) = tokio::sync::mpsc::unbounded_channel();
-        let accepting = tokio::spawn(accept_conns(conns_listener, agent, app, notes_tx));
-        relay_control(session, control_listener, notes).await;
+        let accepting = conns_listener
+            .map(|listener| tokio::spawn(accept_conns(listener, agent, app, notes_tx)));
+        let requests = accepting.is_none();
+        relay_control(session, control_listener, notes, requests).await;
         // Dropping the accept loop drops every splice it runs, and each
         // dropped channel is closed on the agent.
-        accepting.abort();
+        if let Some(accepting) = accepting {
+            accepting.abort();
+        }
         let _ = std::fs::remove_file(&control);
-        let _ = std::fs::remove_file(&conns);
+        if let Some(conns) = conns {
+            let _ = std::fs::remove_file(&conns);
+        }
     });
     Ok(())
+}
+
+/// The client's bytes on a console session's control socket, on their way
+/// to the agent: only the requests of B5 pass, re-encoded. Anything else is
+/// the refusal that ends the session.
+#[derive(Default)]
+struct ClientRequests {
+    decoder: app::RecordDecoder,
+}
+
+impl ClientRequests {
+    fn pass(&mut self, data: &[u8]) -> Result<Vec<u8>, String> {
+        self.decoder.push(data);
+        let mut out = Vec::new();
+        loop {
+            match self.decoder.next_record() {
+                Ok(None) => return Ok(out),
+                Ok(Some(record)) if record.is_host_request() => {
+                    out.extend(app::encode_record(&record))
+                }
+                Ok(Some(_)) => {
+                    return Err(
+                        "the client wrote a record that is not `focus`, `raise` or `close`".into(),
+                    );
+                }
+                Err(e) => return Err(format!("the client's record stream is unusable: {e}")),
+            }
+        }
+    }
 }
 
 /// A private socket at `path`: the same run directory as `term-<id>.sock`,
@@ -323,11 +448,19 @@ impl AgentRecords {
                     record @ (AppRecord::Ready { .. }
                     | AppRecord::Pending
                     | AppRecord::Log { .. }
-                    | AppRecord::Diagnostic { .. }),
+                    | AppRecord::Diagnostic { .. }
+                    | AppRecord::WindowOpened { .. }
+                    | AppRecord::WindowChanged { .. }
+                    | AppRecord::WindowClosed { .. }
+                    | AppRecord::WindowRefused { .. }
+                    | AppRecord::Focused { .. }),
                 )) => {
                     out.extend(app::encode_record(&record));
                     continue;
                 }
+                Ok(Some(
+                    AppRecord::Focus { .. } | AppRecord::Raise { .. } | AppRecord::Close { .. },
+                )) => "the agent wrote a request, which only the host writes".into(),
                 Ok(Some(AppRecord::Exited { .. })) => {
                     "the agent wrote an `exited` record, which only the lab daemon writes".into()
                 }
@@ -364,11 +497,14 @@ impl AgentRecords {
 /// its code.
 ///
 /// `notes` are the daemon's own lines for the CLI — a connection the agent
-/// would not open — sent as `log` records beside the agent's.
+/// would not open — sent as `log` records beside the agent's. With
+/// `requests` (a console session) the client's requests go to the agent;
+/// otherwise what the client writes is read and ignored.
 async fn relay_control(
     mut session: AgentSession,
     listener: UnixListener,
     mut notes: tokio::sync::mpsc::UnboundedReceiver<String>,
+    requests: bool,
 ) {
     let note = |text: String| app::encode_record(&AppRecord::Log { text });
     let grace = tokio::time::sleep(ACCEPT_GRACE);
@@ -425,12 +561,37 @@ async fn relay_control(
     if over {
         return;
     }
-    let mut ignored = [0u8; 1024];
+    let mut from_client = vec![0u8; 16 * 1024];
+    let mut client_requests = ClientRequests::default();
+    let sender = session.sender();
     loop {
         tokio::select! {
-            n = client_rx.read(&mut ignored) => if let Ok(0) | Err(_) = n {
-                session.close().await;
-                return;
+            n = client_rx.read(&mut from_client) => match n {
+                Ok(0) | Err(_) => {
+                    session.close().await;
+                    return;
+                }
+                Ok(n) if requests => match client_requests.pass(&from_client[..n]) {
+                    Ok(bytes) => {
+                        if !bytes.is_empty() && sender.send(&bytes).await.is_err() {
+                            let _ = client_tx
+                                .write_all(&app::encode_record(&AppRecord::Failed {
+                                    msg: "the agent channel closed".into(),
+                                }))
+                                .await;
+                            session.close().await;
+                            return;
+                        }
+                    }
+                    Err(msg) => {
+                        let _ = client_tx
+                            .write_all(&app::encode_record(&AppRecord::Failed { msg }))
+                            .await;
+                        session.close().await;
+                        return;
+                    }
+                },
+                Ok(_) => {}
             },
             Some(text) = notes.recv() => {
                 if client_tx.write_all(&note(text)).await.is_err() {
@@ -764,6 +925,8 @@ mod tests {
             guest_os: os,
             has_logins: false,
             run_dir: dir.join("run"),
+            on_vmlab_hv: true,
+            window_device: true,
         }
     }
 
@@ -773,6 +936,7 @@ mod tests {
             argv: argv.iter().map(|a| a.to_string()).collect(),
             cwd: None,
             cookie: None,
+            user: None,
         }
     }
 
@@ -1403,5 +1567,210 @@ mod tests {
                 format!("`web` has no `waypipe` on PATH for `{who}`")
             );
         }
+    }
+
+    // ---- console mode (apps console B1, B2, B5) -----------------------------
+
+    const CONSOLE: &[&str] = &[features::APP_CONSOLE, features::AUTOLOGON];
+
+    impl Scripted {
+        /// Answer the broker's question of who is at the console.
+        async fn answer_console(&mut self, user: Option<&str>) {
+            assert!(matches!(self.next_ctrl().await, HostMsg::ConsoleSession));
+            self.say(AgentMsg::ConsoleSession {
+                user: user.map(str::to_string),
+            })
+            .await;
+        }
+
+        /// The next record the host wrote on channel `id`.
+        async fn next_record_on(&mut self, id: u32) -> AppRecord {
+            let mut dec = app::RecordDecoder::new();
+            loop {
+                if let Some(r) = dec.next_record().unwrap() {
+                    return r;
+                }
+                match self.next().await {
+                    Seen::Data(channel, bytes) if channel == id => dec.push(&bytes),
+                    other => panic!("expected data on {id}, got {other:?}"),
+                }
+            }
+        }
+    }
+
+    async fn open_console_with(
+        target_of: impl FnOnce(Target) -> Target,
+        req: AppRequest,
+        logon: Option<Logon>,
+        script: impl AsyncFnOnce(Scripted) -> Scripted,
+    ) -> (tempfile::TempDir, Scripted, Result<Value, CommandError>) {
+        let (dir, agent, script_end) = scripted(CONSOLE).await;
+        let target = target_of(target(dir.path(), GuestOs::Windows));
+        let (reply, script_end) =
+            tokio::join!(open(&target, &agent, req, || Ok(logon)), script(script_end));
+        (dir, script_end, reply)
+    }
+
+    /// A console open asks who is at the console, opens the session with no
+    /// logon, and answers with the control socket and the display socket and
+    /// no conns socket (B2). The agent's window records reach the client;
+    /// the client's requests reach the agent, re-encoded; anything else from
+    /// the client ends the session with the reason (B5).
+    #[tokio::test]
+    async fn a_console_open_relays_windows_out_and_requests_in() {
+        let (dir, mut agent, reply) = open_console_with(
+            |t| t,
+            request("console", &["notepad.exe"]),
+            None,
+            async |mut a| {
+                a.answer_console(Some("WIN\\dev")).await;
+                let (_, mode, argv, logon) = a.accept_app().await;
+                assert_eq!(mode, AppMode::Console);
+                assert_eq!(argv, ["notepad.exe"]);
+                assert!(logon.is_none(), "the console's user runs it");
+                a
+            },
+        )
+        .await;
+        let reply = reply.unwrap();
+        let id = reply["session"].as_u64().unwrap() as u32;
+        assert!(reply.get("conns").is_none(), "{reply}");
+        assert!(path_of(&reply, "display").ends_with("run/display.sock"));
+        assert_eq!(reply["console_user"], "WIN\\dev");
+        assert!(!dir.path().join(format!("run/app-{id}-conns.sock")).exists());
+
+        let mut client = UnixStream::connect(path_of(&reply, "control")).await.unwrap();
+        let opened = AppRecord::WindowOpened {
+            id: 5,
+            pid: 9,
+            title: "Notepad".into(),
+            width: 640,
+            height: 480,
+            parent: None,
+            resizable: true,
+        };
+        agent.record(id, AppRecord::Ready { display: None }).await;
+        agent.record(id, opened.clone()).await;
+        assert_eq!(read_record(&mut client).await, AppRecord::Ready { display: None });
+        assert_eq!(read_record(&mut client).await, opened);
+
+        let mut bytes = app::encode_record(&AppRecord::Raise { id: 5 });
+        bytes.extend(app::encode_record(&AppRecord::Focus { id: 5, seq: 1 }));
+        client.write_all(&bytes[..5]).await.unwrap();
+        client.write_all(&bytes[5..]).await.unwrap();
+        assert_eq!(agent.next_record_on(id).await, AppRecord::Raise { id: 5 });
+        assert_eq!(agent.next_record_on(id).await, AppRecord::Focus { id: 5, seq: 1 });
+        let focused = AppRecord::Focused { id: 5, seq: 1, ok: true };
+        agent.record(id, focused.clone()).await;
+        assert_eq!(read_record(&mut client).await, focused);
+
+        // A record only the agent writes, from the client.
+        client
+            .write_all(&app::encode_record(&AppRecord::WindowClosed { id: 5 }))
+            .await
+            .unwrap();
+        assert!(matches!(
+            read_record(&mut client).await,
+            AppRecord::Failed { msg } if msg.contains("not `focus`, `raise` or `close`")
+        ));
+        assert!(matches!(agent.next_ctrl().await, HostMsg::Close { id: c } if c == id));
+    }
+
+    /// An agent that writes a request of the host desyncs the session.
+    #[tokio::test]
+    async fn an_agent_that_writes_a_request_is_refused() {
+        let mut records = AgentRecords::default();
+        let bytes = app::encode_record(&AppRecord::Close { id: 1 });
+        let Relay::Rejected(out) = records.pass(&bytes) else {
+            panic!("a request from the agent was relayed");
+        };
+        let mut dec = app::RecordDecoder::new();
+        dec.push(&out);
+        assert!(matches!(
+            dec.next_record().unwrap(),
+            Some(AppRecord::Failed { msg }) if msg.contains("only the host writes")
+        ));
+    }
+
+    /// The console refusals, each by name and before anything is opened:
+    /// QEMU, no window device, no program, nobody at the console (naming
+    /// `autologon`), and a `--user` who is not the console's account (Q3).
+    #[tokio::test]
+    async fn console_opens_are_refused_by_name() {
+        let refused = |reply: Result<Value, CommandError>| reply.unwrap_err().message;
+
+        let (_d, _a, reply) = open_console_with(
+            |t| Target { on_vmlab_hv: false, ..t },
+            request("console", &["a.exe"]),
+            None,
+            async |a| a,
+        )
+        .await;
+        assert!(refused(reply).contains("runs on QEMU"));
+
+        let (_d, _a, reply) = open_console_with(
+            |t| Target { window_device: false, ..t },
+            request("console", &["a.exe"]),
+            None,
+            async |a| a,
+        )
+        .await;
+        assert!(refused(reply).contains("window_device = true"));
+
+        let (_d, _a, reply) =
+            open_console_with(|t| t, request("console", &[]), None, async |a| a).await;
+        assert!(refused(reply).contains("needs a program"));
+
+        let (_d, _a, reply) = open_console_with(
+            |t| t,
+            request("console", &["a.exe"]),
+            None,
+            async |mut a| {
+                a.answer_console(None).await;
+                a
+            },
+        )
+        .await;
+        let msg = refused(reply);
+        assert!(msg.contains("nobody is logged on") && msg.contains("autologon = true"), "{msg}");
+
+        let mut req = request("console", &["a.exe"]);
+        req.user = Some("ops".into());
+        let ops = Some(Logon {
+            user: "ops".into(),
+            secret: "pw".into(),
+            elevated: false,
+        });
+        let (_d, _a, reply) = open_console_with(|t| t, req, ops, async |mut a| {
+            a.answer_console(Some("WIN\\dev")).await;
+            a
+        })
+        .await;
+        let msg = refused(reply);
+        assert!(msg.contains("`WIN\\dev` is logged on") && msg.contains("--user ops"), "{msg}");
+
+        // `--user` naming the console's own account opens.
+        let mut req = request("console", &["a.exe"]);
+        req.user = Some("dev".into());
+        let (_d, _a, reply) = open_console_with(|t| t, req, dev(), async |mut a| {
+            a.answer_console(Some("WIN\\dev")).await;
+            let (_, mode, _, logon) = a.accept_app().await;
+            assert_eq!(mode, AppMode::Console);
+            assert!(logon.is_none());
+            a
+        })
+        .await;
+        assert!(reply.is_ok());
+
+        // A Linux guest is refused by family, as RDP is.
+        let (dir, agent, _s) = scripted(CONSOLE).await;
+        let reply = open(
+            &target(dir.path(), GuestOs::Linux),
+            &agent,
+            request("console", &["a.exe"]),
+            || Ok(None),
+        )
+        .await;
+        assert!(refused(reply).contains("shares apps from Windows guests"));
     }
 }

@@ -136,12 +136,15 @@ enum AppSession {
     /// Connections are accepted, parked and adopted.
     #[cfg(target_os = "linux")]
     Parking(Arc<parking::Endpoint>),
+    /// A console session (apps console B1): no connections at all.
+    Console(Arc<dyn ConsoleApp>),
 }
 
 impl AppSession {
     fn close(&self) {
         match self {
             AppSession::Rdp => {}
+            AppSession::Console(console) => console.close(),
             #[cfg(target_os = "linux")]
             AppSession::Parking(endpoint) => endpoint.close(),
         }
@@ -184,6 +187,145 @@ pub fn open(
                 "shared apps over waypipe and X11 need a Linux guest",
             )
         }
+        AppMode::Console => open_console(mux, platform, id, spec, logon),
+    }
+}
+
+/// What a console app session reports while it runs (apps console B3, B4).
+pub enum ConsoleEvent {
+    /// A record for the app channel: a `window_*` record, `focused` or `log`.
+    Record(AppRecord),
+    /// The session cannot go on (the capture helper ended or failed).
+    Failed(String),
+}
+
+/// One console app session as the platform runs it: the program in the
+/// console session inside a job, its windows served by the capture helper.
+pub trait ConsoleApp: Send + Sync {
+    /// Pass one host request (`focus`, `raise`, `close`) to the helper.
+    fn request(&self, record: &AppRecord) -> Result<(), String>;
+    /// Block until the job of the session has no process left, and return
+    /// the exit code of the program the session started (B3). Returns at
+    /// once after [`close`](Self::close).
+    fn wait(&self) -> i32;
+    /// End the job and stop serving its windows (B7). Idempotent.
+    fn close(&self);
+}
+
+/// The console half (apps console B1 to B7): start the program through the
+/// platform, relay the helper's records, pass the host's requests to it, and
+/// report the program's exit once its job is empty. The program runs as the
+/// user logged on at the console, so the open takes no logon: the host
+/// refuses `--user` for another account before it asks (Q3).
+fn open_console(mux: &Mux, platform: &dyn Platform, id: u32, spec: AppSpec, logon: Option<Logon>) {
+    if logon.is_some() {
+        mux.send_error(
+            Some(id),
+            "app: a console session runs as the user logged on at the console; it takes no logon",
+        );
+        return;
+    }
+    if spec.argv.is_empty() {
+        mux.send_error(Some(id), "app: a console session needs a program to run");
+        return;
+    }
+    let (events_tx, events) = std::sync::mpsc::channel();
+    let console = match platform.app_console(&spec.argv, spec.cwd.as_deref(), events_tx) {
+        Ok(console) => console,
+        Err(e) => {
+            mux.send_error(Some(id), e);
+            return;
+        }
+    };
+    if !mux
+        .apps()
+        .insert(id, AppSession::Console(Arc::clone(&console)))
+    {
+        console.close();
+        mux.send_error(Some(id), "channel id already in use");
+        return;
+    }
+    let end_mux = mux.clone();
+    let Some((input, credit)) =
+        mux.register(id, None, Some(Box::new(move || end_mux.apps().end(id))))
+    else {
+        mux.apps().end(id);
+        return;
+    };
+    mux.send_ctrl(&AgentMsg::Opened { id });
+    let records = Records::new(mux, id, credit);
+    records.send(&AppRecord::Ready { display: None });
+
+    // The host's requests: decoded, checked and handed to the helper.
+    {
+        let (mux, console) = (mux.clone(), Arc::clone(&console));
+        thread::spawn(move || {
+            let mut window = RecvWindow::default();
+            let mut decoder = app::RecordDecoder::new();
+            for chunk in input {
+                let Input::Bytes(bytes) = chunk else { continue };
+                if let Some(grant) = window.recv(bytes.len()) {
+                    mux.send_ctrl(&AgentMsg::WindowAdjust { id, bytes: grant });
+                }
+                decoder.push(&bytes);
+                loop {
+                    let refusal = match decoder.next_record() {
+                        Ok(None) => break,
+                        Ok(Some(record)) if record.is_host_request() => {
+                            match console.request(&record) {
+                                Ok(()) => continue,
+                                Err(e) => format!("app: {e}"),
+                            }
+                        }
+                        Ok(Some(_)) => {
+                            "app: the host sent a record that is not a request of B5".to_string()
+                        }
+                        Err(e) => format!("app: {e}"),
+                    };
+                    fail_console(&mux, id, refusal);
+                    return;
+                }
+            }
+        });
+    }
+    // The helper's records, relayed in order.
+    {
+        let (mux, records) = (mux.clone(), records.clone());
+        thread::spawn(move || {
+            for event in events {
+                match event {
+                    ConsoleEvent::Record(record) => {
+                        if !records.send(&record) {
+                            return;
+                        }
+                    }
+                    ConsoleEvent::Failed(why) => {
+                        fail_console(&mux, id, format!("app: {why}"));
+                        return;
+                    }
+                }
+            }
+        });
+    }
+    // Reaper: an empty job is the session's end. A session the host closed,
+    // or one that failed, is gone from the table already and says nothing.
+    let mux = mux.clone();
+    thread::spawn(move || {
+        let code = console.wait();
+        if mux.apps().get(id).is_some() {
+            mux.apps().end(id);
+            mux.send_ctrl(&AgentMsg::Exited { id, code });
+            mux.remove_finished(id);
+        }
+    });
+}
+
+/// End a console session with an error, once.
+fn fail_console(mux: &Mux, id: u32, why: String) {
+    if mux.apps().get(id).is_some() {
+        mux.apps().end(id);
+        mux.send_error(Some(id), why);
+        mux.remove_finished(id);
     }
 }
 
@@ -288,6 +430,10 @@ pub fn open_conn(mux: &Mux, id: u32, app: u32) {
     };
     match &*session {
         AppSession::Rdp => dial_rdp(mux, id, mux.apps().tuning().rdp_port),
+        AppSession::Console(_) => mux.send_error(
+            Some(id),
+            format!("app: app session {app} is a console session, which has no connections"),
+        ),
         #[cfg(target_os = "linux")]
         AppSession::Parking(endpoint) => match endpoint.adopt(mux.apps().tuning().grace) {
             Some(stream) => match Conn::unix(stream) {

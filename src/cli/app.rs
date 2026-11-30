@@ -34,8 +34,8 @@ pub struct RunArgs {
     #[arg(long)]
     pub verbose: bool,
     /// Share this desktop's clipboard with the guest, both ways, for an RDP
-    /// session; without it the guest neither reads nor sets it. The other
-    /// protocols ignore it
+    /// or a console session; without it the guest neither reads nor sets it.
+    /// The other protocols ignore it
     #[arg(long)]
     pub clipboard: bool,
     /// Guest working directory for the program
@@ -130,10 +130,10 @@ pub fn cmd_app_run(args: RunArgs) -> Result<()> {
     }
     let (lab, machine) = split_vm_ref(&args.machine)?;
     let rt = rt()?;
-    let family = rt.block_on(guest_family(lab.as_deref(), &machine))?;
+    let (family, console) = rt.block_on(guest_family(lab.as_deref(), &machine))?;
     let host = HostEnv::detect();
-    let selected =
-        appshare::select_mode(&machine, family, args.via, &host).map_err(|msg| anyhow!(msg))?;
+    let selected = appshare::select_mode(&machine, family, console, args.via, &host)
+        .map_err(|msg| anyhow!(msg))?;
     if args.detach {
         spawn_helper(&args)?;
         println!(
@@ -145,7 +145,7 @@ pub fn cmd_app_run(args: RunArgs) -> Result<()> {
     if let Some(notice) = &selected.notice {
         eprintln!("{notice}");
     }
-    let req = appshare::Request {
+    let mut req = appshare::Request {
         machine,
         argv: args.cmd,
         cwd: args.cwd,
@@ -153,10 +153,29 @@ pub fn cmd_app_run(args: RunArgs) -> Result<()> {
         password: args.run_as.password,
         verbose: args.verbose,
         clipboard: args.clipboard,
+        lab_socket: None,
     };
     let code = rt.block_on(async {
-        let (_name, client) = lab_client_for(lab).await?;
-        appshare::run(&client, &req, selected.mode, args.via, &host).await
+        let (name, client) = lab_client_for(lab.clone()).await?;
+        req.lab_socket = Some(crate::paths::lab_socket(&name));
+        match appshare::run(&client, &req, selected.mode, args.via, &host).await {
+            // The first `app run` of a machine without the IVSHMEM driver
+            // installs it, then opens again (apps console U4). Only for a
+            // machine of the lab here, where the installer runs.
+            Err(e)
+                if selected.mode == Mode::Console
+                    && lab.is_none()
+                    && appshare::wants_window_driver(&e) =>
+            {
+                eprintln!(
+                    "{}: the IVSHMEM driver of the window device is not installed; installing it",
+                    req.machine
+                );
+                super::display_install::install_driver(&client, &req.machine, None).await?;
+                appshare::run(&client, &req, selected.mode, args.via, &host).await
+            }
+            other => other,
+        }
     })?;
     // Everything the session held — the host client, the private directory —
     // is gone by now, so exiting directly loses nothing.
@@ -168,8 +187,10 @@ pub fn cmd_app_run(args: RunArgs) -> Result<()> {
 
 /// The machine's guest family, from its effective profile in the lab file:
 /// the cwd's lab, or the root the supervisor registered for a `lab/machine`
-/// reference to another one.
-async fn guest_family(lab: Option<&str>, machine: &str) -> Result<GuestFamily> {
+/// reference to another one. With it, whether the machine can serve the mode
+/// `console`: a VM with `window_device = true`, which validation allows on
+/// vmlab-hv only (apps console B1).
+async fn guest_family(lab: Option<&str>, machine: &str) -> Result<(GuestFamily, bool)> {
     let root = match lab {
         None => current_lab()?.1,
         Some(name) => match current_lab() {
@@ -183,8 +204,10 @@ async fn guest_family(lab: Option<&str>, machine: &str) -> Result<GuestFamily> {
         .lab
         .machine(machine)
         .ok_or_else(|| anyhow!("lab \"{}\" has no machine `{machine}`", file.lab.name))?;
-    Ok(GuestFamily::of_profile(
-        effective_profile_name(cfg).as_deref(),
+    let console = matches!(cfg, crate::config::model::MachineCfg::Vm(vm) if vm.window_device);
+    Ok((
+        GuestFamily::of_profile(effective_profile_name(cfg).as_deref()),
+        console,
     ))
 }
 

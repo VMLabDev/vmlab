@@ -9,6 +9,12 @@
 //! protocol. This module picks the protocol ([`select_mode`]) and drives a
 //! session ([`run`]); [`waypipe`] and [`rdp`] are the two host ends that are
 //! client programs, and the X11 end is a cookie-checking proxy.
+//!
+//! The mode `console` (apps console B1, B2) is the fourth: a Windows guest
+//! on vmlab-hv with the window device. It has no transport connection. The
+//! CLI starts `vmlab-hv-viewer` in app mode on the session's control socket,
+//! the machine's display socket and the lab daemon's socket, and waits for
+//! it; the viewer exits with the program's code.
 
 pub mod rdp;
 pub mod waypipe;
@@ -81,6 +87,8 @@ pub enum Mode {
     Waypipe,
     X11,
     Rdp,
+    /// A Windows guest on vmlab-hv with the window device (apps console).
+    Console,
 }
 
 impl Mode {
@@ -90,6 +98,7 @@ impl Mode {
             Self::Waypipe => "waypipe",
             Self::X11 => "x11",
             Self::Rdp => "rdp",
+            Self::Console => "console",
         }
     }
 
@@ -97,7 +106,7 @@ impl Mode {
     fn family(self) -> GuestFamily {
         match self {
             Self::Waypipe | Self::X11 => GuestFamily::Linux,
-            Self::Rdp => GuestFamily::Windows,
+            Self::Rdp | Self::Console => GuestFamily::Windows,
         }
     }
 }
@@ -118,6 +127,11 @@ pub struct HostEnv {
     /// The host config's `app_x11_fallback`: a guest without waypipe may be
     /// shared over X11 without `--via x11` (PRD §20.1).
     pub x11_fallback: bool,
+    /// The native viewer, which shows a console session's windows: the host
+    /// config's `vmlab_hv_viewer`, else beside `vmlab_hv`, else on `PATH`.
+    pub viewer: Option<PathBuf>,
+    /// The host config's `viewer_release_chord`, handed to the viewer.
+    pub release_chord: Option<String>,
 }
 
 impl HostEnv {
@@ -136,6 +150,8 @@ impl HostEnv {
                 .or_else(|| on_path("xfreerdp3"))
                 .or_else(|| on_path("xfreerdp")),
             x11_fallback: cfg.app_x11_fallback,
+            viewer: crate::viewer::native_binary(&cfg),
+            release_chord: cfg.viewer_release_chord.clone(),
         }
     }
 }
@@ -158,7 +174,9 @@ pub struct Selected {
 
 /// Pick the protocol for one `app run` (PRD §20.1), or the refusal to print.
 ///
-/// Windows is always `rdp`. A Linux guest on a Wayland host is `waypipe`,
+/// Windows is `console` when the machine can serve it (`console`: it runs on
+/// vmlab-hv with the window device, B1) and the host has the native viewer,
+/// else `rdp`. A Linux guest on a Wayland host is `waypipe`,
 /// falling back to `x11` through Xwayland when the host has no waypipe and
 /// `DISPLAY` is set; on an X11 host it is `x11`. `--via` overrides the choice
 /// and never falls back, and one the guest family cannot serve is refused by
@@ -166,6 +184,7 @@ pub struct Selected {
 pub fn select_mode(
     machine: &str,
     family: GuestFamily,
+    console: bool,
     via: Option<Mode>,
     host: &HostEnv,
 ) -> Result<Selected, String> {
@@ -193,6 +212,19 @@ pub fn select_mode(
     let chosen = |mode| Ok(Selected { mode, notice: None });
     match (family, via) {
         (GuestFamily::Macos, _) => Err(unshared(machine)),
+        (GuestFamily::Windows, Some(Mode::Console)) => {
+            if !console {
+                Err(format!(
+                    "`--via console` needs the window device: set `window_device = true` on \
+                     `{machine}` (with `secure_boot = false`)"
+                ))
+            } else if host.viewer.is_none() {
+                Err(NO_HOST_VIEWER.into())
+            } else {
+                chosen(Mode::Console)
+            }
+        }
+        (GuestFamily::Windows, None) if console && host.viewer.is_some() => chosen(Mode::Console),
         (GuestFamily::Windows, _) => match host.freerdp {
             Some(_) => chosen(Mode::Rdp),
             None => Err(
@@ -238,6 +270,9 @@ pub fn select_mode(
         }
     }
 }
+
+const NO_HOST_VIEWER: &str = "this host has no `vmlab-hv-viewer` (beside vmlab-hv, on PATH, or \
+     `vmlab_hv_viewer` in config.wcl), which shows a `console` session's windows";
 
 const NO_HOST_WAYPIPE: &str = "this host has no `waypipe` on PATH (or `waypipe` in config.wcl)";
 
@@ -299,6 +334,9 @@ pub struct Request {
     /// both ways (`--clipboard`). Off unless asked for: a redirected
     /// clipboard lets the guest read every host copy without a paste.
     pub clipboard: bool,
+    /// The lab daemon's socket, which a console session's viewer asks for
+    /// the clipboard.
+    pub lab_socket: Option<PathBuf>,
 }
 
 /// Run one shared-app session to its end and return the exit code `app run`
@@ -339,7 +377,11 @@ enum Attempt {
 
 /// Set up the host end for `mode`, open the session, and drive it.
 async fn attempt(client: &LabClient, req: &Request, mode: Mode, host: &HostEnv) -> Result<Attempt> {
+    if mode == Mode::Console {
+        return console(client, req, host).await;
+    }
     let mut end = match mode {
+        Mode::Console => unreachable!("handled above"),
         Mode::Waypipe => {
             let bin = host
                 .waypipe
@@ -395,6 +437,94 @@ async fn attempt(client: &LabClient, req: &Request, mode: Mode, host: &HostEnv) 
     drive(&req.machine, &control, &conns, &mut end, req.verbose)
         .await
         .map(Attempt::Ran)
+}
+
+/// A console session (B2): open it, start the viewer in app mode on its
+/// sockets, and wait for the viewer, which exits with the program's code.
+/// Interrupting `app run` ends the viewer, whose hang-up closes the session,
+/// and the agent ends the job (B7).
+async fn console(client: &LabClient, req: &Request, host: &HostEnv) -> Result<Attempt> {
+    let viewer = host.viewer.as_deref().ok_or_else(|| anyhow!(NO_HOST_VIEWER))?;
+    let reply = client
+        .send(LabRequest::MachineAppOpen {
+            machine: req.machine.clone(),
+            mode: Mode::Console.as_str().into(),
+            argv: req.argv.clone(),
+            cwd: req.cwd.clone(),
+            cookie: None,
+            user: req.user.clone(),
+            password: req.password.clone(),
+        })
+        .await;
+    let reply = match reply {
+        Ok(reply) => reply,
+        Err(e) => return Ok(Attempt::Refused(CommandError::from(e))),
+    };
+    let path = |key: &str| {
+        reply[key]
+            .as_str()
+            .map(PathBuf::from)
+            .ok_or_else(|| anyhow!("machine.app_open answered without `{key}`"))
+    };
+    let argv = console_viewer_args(
+        &path("control")?,
+        &path("display")?,
+        req,
+        host.release_chord.as_deref(),
+    );
+    let mut child = tokio::process::Command::new(viewer)
+        .args(&argv)
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| format!("starting {}", viewer.display()))?;
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut sigterm = signal(SignalKind::terminate())?;
+    let code = tokio::select! {
+        status = child.wait() => {
+            let status = status.with_context(|| format!("waiting for {}", viewer.display()))?;
+            match status.code() {
+                Some(code) => code,
+                None => bail!("{} ended by a signal ({status})", viewer.display()),
+            }
+        }
+        _ = tokio::signal::ctrl_c() => 130,
+        _ = sigterm.recv() => 143,
+    };
+    Ok(Attempt::Ran(code))
+}
+
+/// The viewer's arguments for a console session: app mode on `control`,
+/// the frames from `display`, and the lab socket for `--clipboard`.
+fn console_viewer_args(
+    control: &Path,
+    display: &Path,
+    req: &Request,
+    release_chord: Option<&str>,
+) -> Vec<std::ffi::OsString> {
+    let mut argv: Vec<std::ffi::OsString> = vec![
+        "--display".into(),
+        display.into(),
+        "--app-control".into(),
+        control.into(),
+        "--machine".into(),
+        req.machine.clone().into(),
+    ];
+    if let Some(lab) = &req.lab_socket {
+        argv.extend(["--lab-socket".into(), lab.into()]);
+        if req.clipboard {
+            argv.push("--clipboard".into());
+        }
+    }
+    if let Some(chord) = release_chord {
+        argv.extend(["--release-chord".into(), chord.into()]);
+    }
+    argv
+}
+
+/// Whether a console open failed because the guest has no IVSHMEM driver,
+/// which the CLI installs on the first `app run` and then retries (U4).
+pub fn wants_window_driver(refusal: &anyhow::Error) -> bool {
+    refusal.to_string().contains("no IVSHMEM device")
 }
 
 /// Adopt one guest-side connection: splice the `conns` stream it arrived on
@@ -491,6 +621,18 @@ async fn drive(
                         }
                         AppRecord::Exited { code } => return Ok(code),
                         AppRecord::Failed { msg } => bail!(printable(&msg).into_owned()),
+                        // The records of a console session, which the viewer
+                        // reads and this loop never drives.
+                        AppRecord::WindowOpened { .. }
+                        | AppRecord::WindowChanged { .. }
+                        | AppRecord::WindowClosed { .. }
+                        | AppRecord::WindowRefused { .. }
+                        | AppRecord::Focused { .. }
+                        | AppRecord::Focus { .. }
+                        | AppRecord::Raise { .. }
+                        | AppRecord::Close { .. } => {
+                            bail!("the agent sent a record of a `console` session on another mode's session")
+                        }
                     }
                 }
             }
@@ -685,6 +827,7 @@ mod tests {
             password: None,
             verbose: false,
             clipboard: false,
+            lab_socket: None,
         };
         let host = host(true, true, false, true);
 
@@ -715,6 +858,8 @@ mod tests {
             waypipe: waypipe.then(|| PathBuf::from("/usr/bin/waypipe")),
             freerdp: freerdp.then(|| PathBuf::from("/usr/bin/xfreerdp3")),
             x11_fallback: false,
+            viewer: None,
+            release_chord: None,
         }
     }
 
@@ -727,7 +872,98 @@ mod tests {
     }
 
     fn pick(family: GuestFamily, via: Option<Mode>, host: &HostEnv) -> Result<Selected, String> {
-        select_mode("web", family, via, host)
+        select_mode("web", family, false, via, host)
+    }
+
+    /// A Windows guest that can serve `console` (vmlab-hv and the window
+    /// device, B1) gets it when the host has the viewer, and `rdp` otherwise;
+    /// `--via console` without the device or without the viewer is refused
+    /// by name, and `--via rdp` still picks RDP.
+    #[test]
+    fn a_windows_guest_with_the_window_device_picks_console() {
+        let with_viewer = HostEnv {
+            viewer: Some(PathBuf::from("/opt/hv/vmlab-hv-viewer")),
+            ..host(true, false, false, true)
+        };
+        let windows = GuestFamily::Windows;
+        assert_eq!(
+            select_mode("win", windows, true, None, &with_viewer),
+            mode(Mode::Console)
+        );
+        assert_eq!(
+            select_mode("win", windows, true, Some(Mode::Rdp), &with_viewer),
+            mode(Mode::Rdp)
+        );
+        assert_eq!(
+            select_mode("win", windows, false, None, &with_viewer),
+            mode(Mode::Rdp)
+        );
+        let no_viewer = host(true, false, false, true);
+        assert_eq!(
+            select_mode("win", windows, true, None, &no_viewer),
+            mode(Mode::Rdp)
+        );
+        let err = select_mode("win", windows, true, Some(Mode::Console), &no_viewer).unwrap_err();
+        assert!(err.contains("vmlab-hv-viewer"), "{err}");
+        let err =
+            select_mode("win", windows, false, Some(Mode::Console), &with_viewer).unwrap_err();
+        assert!(err.contains("window_device = true"), "{err}");
+        let err = select_mode("web", GuestFamily::Linux, false, Some(Mode::Console), &with_viewer)
+            .unwrap_err();
+        assert!(err.contains("Windows guest"), "{err}");
+    }
+
+    /// The viewer of a console session is started in app mode on the
+    /// session's control socket and the machine's display socket, with the
+    /// lab socket, and `--clipboard` only when asked for (B2).
+    #[test]
+    fn the_console_viewer_gets_the_sessions_sockets() {
+        let mut req = Request {
+            machine: "win".into(),
+            argv: vec!["notepad.exe".into()],
+            cwd: None,
+            user: None,
+            password: None,
+            verbose: false,
+            clipboard: false,
+            lab_socket: Some(PathBuf::from("/run/lab.sock")),
+        };
+        let args = |req: &Request, chord| {
+            console_viewer_args(
+                Path::new("/run/app-3.sock"),
+                Path::new("/run/display.sock"),
+                req,
+                chord,
+            )
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            args(&req, None),
+            [
+                "--display",
+                "/run/display.sock",
+                "--app-control",
+                "/run/app-3.sock",
+                "--machine",
+                "win",
+                "--lab-socket",
+                "/run/lab.sock"
+            ]
+        );
+        req.clipboard = true;
+        let with = args(&req, Some("ctrl+alt"));
+        assert!(with.ends_with(&[
+            "--lab-socket".to_string(),
+            "/run/lab.sock".into(),
+            "--clipboard".into(),
+            "--release-chord".into(),
+            "ctrl+alt".into()
+        ]));
+        // The viewer refuses `--clipboard` without the lab socket.
+        req.lab_socket = None;
+        assert!(!args(&req, None).contains(&"--clipboard".to_string()));
     }
 
     fn mode(mode: Mode) -> Result<Selected, String> {
@@ -1060,6 +1296,7 @@ mod tests {
             password: None,
             verbose: false,
             clipboard: false,
+            lab_socket: None,
         };
         let creds = rdp::Credentials {
             user: "dev".into(),

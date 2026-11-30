@@ -84,16 +84,7 @@ fn select_for(
     on_path: &impl Fn(&str) -> bool,
 ) -> ConsoleViewer {
     if hypervisor == HypervisorKind::Vmlab && !tcp {
-        let binary = match &host.vmlab_hv_viewer {
-            Some(binary) => find(binary),
-            None => host
-                .vmlab_hv
-                .as_deref()
-                .and_then(find)
-                .and_then(|hv| find(&hv.with_file_name("vmlab-hv-viewer")))
-                .or_else(|| find(Path::new("vmlab-hv-viewer"))),
-        };
-        if let Some(binary) = binary {
+        if let Some(binary) = native_binary_with(host, find) {
             return ConsoleViewer::Native(NativeViewer {
                 binary,
                 release_chord: host.viewer_release_chord.clone(),
@@ -101,6 +92,25 @@ fn select_for(
         }
     }
     ConsoleViewer::Vnc(detect_vnc(host, on_path))
+}
+
+/// The native viewer binary: the host config's `vmlab_hv_viewer`, else the
+/// one beside `vmlab_hv`, else `vmlab-hv-viewer` on `PATH`. A shared app of
+/// the mode `console` runs it in app mode (apps console B2).
+pub fn native_binary(host: &HostConfig) -> Option<PathBuf> {
+    native_binary_with(host, &find_binary)
+}
+
+fn native_binary_with(host: &HostConfig, find: &impl Fn(&Path) -> Option<PathBuf>) -> Option<PathBuf> {
+    match &host.vmlab_hv_viewer {
+        Some(binary) => find(binary),
+        None => host
+            .vmlab_hv
+            .as_deref()
+            .and_then(find)
+            .and_then(|hv| find(&hv.with_file_name("vmlab-hv-viewer")))
+            .or_else(|| find(Path::new("vmlab-hv-viewer"))),
+    }
 }
 
 /// Resolve a bare binary on PATH, or check a configured path directly.

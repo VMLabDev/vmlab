@@ -517,6 +517,129 @@ fn the_pipe_lines_round_trip() {
     assert_eq!(FromHelper::parse("not json"), None);
 }
 
+/// The helper's lines become the app channel's records of B3 to B5, and the
+/// host's requests become the helper's lines (AC7).
+#[test]
+fn the_helper_lines_become_app_records() {
+    use vmlab_agent_proto::app::AppRecord;
+    let opened = |parent| {
+        FromHelper::Opened(Opened {
+            session: 1,
+            id: 9,
+            pid: 4242,
+            title: "Character Map".into(),
+            width: 500,
+            height: 400,
+            parent,
+            resizable: false,
+        })
+        .record()
+    };
+    assert_eq!(
+        opened(0),
+        Some(Ok(AppRecord::WindowOpened {
+            id: 9,
+            pid: 4242,
+            title: "Character Map".into(),
+            width: 500,
+            height: 400,
+            parent: None,
+            resizable: false,
+        }))
+    );
+    assert!(matches!(
+        opened(3),
+        Some(Ok(AppRecord::WindowOpened { parent: Some(3), .. }))
+    ));
+    assert_eq!(
+        FromHelper::Changed(Changed {
+            session: 1,
+            id: 9,
+            title: "t".into(),
+            minimized: false,
+            focused: true,
+            suspended: true,
+        })
+        .record(),
+        Some(Ok(AppRecord::WindowChanged {
+            id: 9,
+            title: Some("t".into()),
+            minimized: Some(false),
+            focused: Some(true),
+            suspended: Some(true),
+        }))
+    );
+    assert_eq!(
+        FromHelper::Closed { session: 1, id: 9 }.record(),
+        Some(Ok(AppRecord::WindowClosed { id: 9 }))
+    );
+    assert_eq!(
+        FromHelper::Refused {
+            session: 1,
+            id: 9,
+            title: "Big".into(),
+            reason: "larger than the maximum".into(),
+        }
+        .record(),
+        Some(Ok(AppRecord::WindowRefused {
+            reason: "Big: larger than the maximum".into()
+        }))
+    );
+    assert_eq!(
+        FromHelper::Refused {
+            session: 1,
+            id: 0,
+            title: String::new(),
+            reason: "no window in time".into(),
+        }
+        .record(),
+        Some(Ok(AppRecord::WindowRefused {
+            reason: "no window in time".into()
+        }))
+    );
+    assert_eq!(
+        FromHelper::Focused {
+            id: 9,
+            seq: 4,
+            ok: true,
+            how: "plain".into()
+        }
+        .record(),
+        Some(Ok(AppRecord::Focused {
+            id: 9,
+            seq: 4,
+            ok: true
+        }))
+    );
+    assert_eq!(
+        FromHelper::Failed("gone".into()).record(),
+        Some(Err("gone".into()))
+    );
+    let ready = FromHelper::Ready {
+        slots: 32,
+        adapter: String::new(),
+        build: 26100,
+    };
+    assert_eq!(ready.record(), None);
+
+    assert_eq!(
+        ToHelper::of_record(&AppRecord::Focus { id: 9, seq: 4 }),
+        Some(ToHelper::Focus { id: 9, seq: 4 })
+    );
+    assert_eq!(
+        ToHelper::of_record(&AppRecord::Raise { id: 9 }),
+        Some(ToHelper::Raise { id: 9 })
+    );
+    assert_eq!(
+        ToHelper::of_record(&AppRecord::Close { id: 9 }),
+        Some(ToHelper::Close { id: 9 })
+    );
+    assert_eq!(
+        ToHelper::of_record(&AppRecord::WindowClosed { id: 9 }),
+        None
+    );
+}
+
 fn seen(hwnd: u64, session: Option<u32>, title: &str) -> Seen {
     Seen {
         hwnd,
