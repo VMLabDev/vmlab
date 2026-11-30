@@ -153,3 +153,41 @@ fn after_a_reset_the_agent_publishes_every_window_again_under_its_id() {
     assert_eq!(got[0].pixels, pa);
     assert!(reader.refused().is_empty(), "{:?}", reader.refused());
 }
+
+/// U10: the desktop of several guest monitors that the agent writes is the
+/// desktop the host reads, a reset empties it, and the agent's reclaim after
+/// the reset writes it again.
+#[test]
+fn the_host_reads_the_guest_desktop_that_the_agent_writes() {
+    let (mut device, mut reader, mut writer) = device(2);
+    assert_eq!(reader.desktop(), None, "no desktop before the helper's");
+    // A 1920x1080 primary monitor and a 1280x1024 one left of it.
+    let two = region::Desktop {
+        x: -1280,
+        y: 0,
+        width: 3200,
+        height: 1080,
+    };
+    assert!(writer.set_desktop(two));
+    assert!(!writer.set_desktop(two), "the same desktop changes nothing");
+    let read = |d: region::Desktop| vmlab_hv_display::Desktop {
+        x: d.x,
+        y: d.y,
+        width: d.width,
+        height: d.height,
+    };
+    assert_eq!(reader.desktop(), Some(read(two)));
+    let one = region::Desktop {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    assert!(writer.set_desktop(one));
+    assert_eq!(reader.desktop(), Some(read(one)));
+    device.reset().unwrap();
+    assert_eq!(reader.desktop(), None, "a reset empties the header");
+    assert!(writer.host_epoch_moved());
+    assert!(writer.reclaim().is_empty());
+    assert_eq!(reader.desktop(), Some(read(one)), "written again");
+}

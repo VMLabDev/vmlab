@@ -2,18 +2,27 @@
 //! of the app session, no keyboard grab, the window cursor as the host's own.
 //! The state and every decision are in `app.rs`; this file only moves
 //! events between winit, the display connection and the app channel.
+//!
+//! AC10: each host window is sized by its guest window's DPI and the host's
+//! scale (`app::host_size`), and follows a change of either. A file dropped
+//! on a host window (X11 hosts: winit has no drag and drop on Wayland) is
+//! copied into the guest's drop folder by the `dropfiles` thread and then
+//! dropped on the guest window, at the centre of the window, because winit
+//! gives no position for a drop.
 
 use crate::{
     Options,
-    app::{AppCore, AppEvent, AppRequest, Change, HostCursor, Received, RecordDecoder},
+    app::{AppCore, AppEvent, AppRequest, Change, DropPlan, HostCursor, Received, RecordDecoder},
     clipboard::{LabClipboard, Worker},
     connection::{Connection, Event},
+    dropfiles::Pusher,
     render::Renderer,
 };
 use anyhow::{Context, Result, anyhow};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::time::Instant;
 use vmlab_hv_display::Rect;
 use winit::{
@@ -29,6 +38,8 @@ enum UserEvent {
     Display(Event),
     App(AppEvent),
     AppClosed(String),
+    /// The files of a drop are in the guest, or failed to get there.
+    Pushed(DropPlan, Result<(), String>),
 }
 
 /// One host window. The renderer and its borrowed handles die before the
@@ -52,10 +63,54 @@ struct App {
     ids: BTreeMap<WindowId, u64>,
     cursor: Option<CustomCursor>,
     clipboard: Option<Worker>,
+    /// Copies dropped files into the guest; `None` without a lab socket.
+    pusher: Option<Pusher>,
+    /// Files dropped on each host window since the last turn of the loop:
+    /// winit names one file per event.
+    dropped: BTreeMap<u64, Vec<PathBuf>>,
     exit: Option<Result<i32>>,
 }
 
 impl App {
+    /// The physical size the host window of `id` should have (AC10).
+    fn wanted_size(&self, id: u64) -> Option<PhysicalSize<u32>> {
+        let (core, host) = (self.core.as_ref()?, self.windows.get(&id)?);
+        let (width, height) = core.host_size(id, host.window.scale_factor())?;
+        Some(PhysicalSize::new(width, height))
+    }
+
+    /// Ask for the wanted size when the host window has another.
+    fn fit(&self, id: u64) {
+        if let (Some(wanted), Some(host)) = (self.wanted_size(id), self.windows.get(&id))
+            && host.window.inner_size() != wanted
+        {
+            let _ = host.window.request_inner_size(wanted);
+        }
+    }
+
+    /// Plan the drops of this turn and hand them to the copying thread.
+    fn drop_files(&mut self) -> Result<()> {
+        for (id, files) in std::mem::take(&mut self.dropped) {
+            let Some(host) = self.windows.get(&id) else {
+                continue;
+            };
+            let size = host.window.inner_size();
+            let centre = (f64::from(size.width) / 2., f64::from(size.height) / 2.);
+            let Some(pusher) = &self.pusher else {
+                eprintln!("vmlab-hv-viewer: a drop needs --lab-socket and --machine");
+                continue;
+            };
+            let Some(core) = self.core.as_mut() else {
+                continue;
+            };
+            match core.plan_drop(id, &files, centre, (size.width, size.height)) {
+                Ok(plan) => pusher.send(plan)?,
+                Err(why) => eprintln!("vmlab-hv-viewer: drop not taken: {}", printable(&why)),
+            }
+        }
+        Ok(())
+    }
+
     fn finish(&mut self, event_loop: &ActiveEventLoop, result: Result<i32>) {
         if self.exit.is_none() {
             self.exit = Some(result);
@@ -81,6 +136,8 @@ impl App {
             Change::Opened(id) => self.open(event_loop, id)?,
             Change::Closed(id) => self.close(id),
             Change::Changed(id) => {
+                // A new DPI (the guest window moved to another monitor).
+                self.fit(id);
                 let Some(core) = &self.core else {
                     return Ok(());
                 };
@@ -127,7 +184,19 @@ impl App {
             return Ok(());
         };
         let title = entry.host_title(&self.machine);
-        // W9: the size of the guest window, not resizable from the host.
+        // W9: the size of the guest window, not resizable from the host;
+        // AC10: at the host's scale. The primary monitor's scale is a first
+        // guess (Wayland names none); `fit` corrects it once the window has
+        // its own.
+        let scale = event_loop
+            .primary_monitor()
+            .map_or(1., |monitor| monitor.scale_factor());
+        let (width, height) = crate::app::host_size(
+            entry.width.max(1),
+            entry.height.max(1),
+            entry.dpi,
+            scale,
+        );
         let window = event_loop.create_window(
             Window::default_attributes()
                 .with_name("dev.vmlab.viewer", "dev.vmlab.viewer")
@@ -138,7 +207,7 @@ impl App {
                 )?))
                 .with_title(&title)
                 .with_resizable(false)
-                .with_inner_size(PhysicalSize::new(entry.width.max(1), entry.height.max(1))),
+                .with_inner_size(PhysicalSize::new(width, height)),
         )?;
         let renderer = Renderer::new(&window, false)?;
         self.ids.insert(window.id(), id);
@@ -151,6 +220,7 @@ impl App {
         };
         self.windows.insert(id, host);
         self.apply_cursor(id);
+        self.fit(id);
         Ok(())
     }
 
@@ -224,17 +294,11 @@ impl App {
                     Received::Cursor => self.cursor_changed(event_loop),
                     Received::Gone(id) => self.close(id),
                     Received::Frame(id, frame) => {
+                        self.fit(id);
                         let core = self.core.as_ref().context("display not connected")?;
                         let result = match (core.windows.get(&id), self.windows.get_mut(&id)) {
                             (Some(entry), Some(host)) => {
                                 let surface = entry.surface().context("missing surface")?;
-                                let size = host.window.inner_size();
-                                if (size.width, size.height) != (surface.width, surface.height) {
-                                    let _ = host.window.request_inner_size(PhysicalSize::new(
-                                        surface.width,
-                                        surface.height,
-                                    ));
-                                }
                                 let dimmed = entry.dimmed_view();
                                 let mut frame = frame.clone();
                                 if dimmed.is_some() {
@@ -323,6 +387,18 @@ impl App {
                 host.wheel -= steps as f64;
                 self.core()?.scroll(id, -steps)?;
             }
+            WindowEvent::ScaleFactorChanged {
+                scale_factor,
+                mut inner_size_writer,
+            } => {
+                // AC10: the host window moved to a monitor of another scale.
+                if let Some((width, height)) = self.core()?.host_size(id, scale_factor) {
+                    let _ = inner_size_writer.request_inner_size(PhysicalSize::new(width, height));
+                }
+            }
+            WindowEvent::DroppedFile(path) => {
+                self.dropped.entry(id).or_default().push(path);
+            }
             WindowEvent::Resized(_) => {
                 if let Some(host) = self.windows.get_mut(&id) {
                     host.renderer.resize();
@@ -370,6 +446,13 @@ impl ApplicationHandler<UserEvent> for App {
                 self.finish(event_loop, Err(anyhow!("app session ended: {reason}")));
                 Ok(())
             }
+            UserEvent::Pushed(plan, outcome) => match outcome {
+                Ok(()) => self.request(vec![plan.request()]),
+                Err(why) => {
+                    eprintln!("vmlab-hv-viewer: drop not taken: {}", printable(&why));
+                    Ok(())
+                }
+            },
         };
         if let Err(error) = result {
             self.finish(event_loop, Err(error));
@@ -386,6 +469,9 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Err(error) = self.drop_files() {
+            self.finish(event_loop, Err(error));
+        }
         let now = Instant::now();
         if let Some(core) = &mut self.core
             && let Err(error) = core.tick(now)
@@ -466,6 +552,19 @@ pub fn run(options: Options) -> Result<i32> {
         }
         _ => None,
     };
+    let pusher = match (&options.lab_socket, &options.machine) {
+        (Some(socket), Some(machine)) => {
+            let proxy = event_loop.create_proxy();
+            Some(Pusher::start(
+                socket.clone(),
+                machine.clone(),
+                move |plan, outcome| {
+                    let _ = proxy.send_event(UserEvent::Pushed(plan, outcome));
+                },
+            )?)
+        }
+        _ => None,
+    };
     let (connected_tx, connected) = std::sync::mpsc::channel();
     let reader = control.try_clone()?;
     let control_proxy = event_loop.create_proxy();
@@ -497,6 +596,8 @@ pub fn run(options: Options) -> Result<i32> {
         ids: BTreeMap::new(),
         cursor: None,
         clipboard,
+        pusher,
+        dropped: BTreeMap::new(),
         exit: None,
     };
     event_loop.run_app(&mut app)?;
