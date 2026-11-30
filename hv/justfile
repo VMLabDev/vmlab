@@ -382,6 +382,19 @@ raspi-s1-firmware dir='target/raspi-images':
 	target=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 	VMLAB_HV_BIN="$target/release/vmlab-hv" VMLAB_HV_TEST_RASPIOS_IMAGE="$(realpath "$images/raspios.img")" VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE="$(realpath "$images/ubuntu.img")" cargo test -p vmlab-hv-tests --test s1_raspi_firmware -- --nocapture --test-threads 1
 
+# Run RO4 and RO7 of raspi RC9: the three pinned images (Raspberry Pi OS Lite, with desktop, Ubuntu Server), cached in dir, boot on the Pi 4B, the Pi 400 and the CM4 (a release build) through the firmware stage to the serial login and to agent ready with RV2's first-boot files; each run's kernel log and serial log go to dir/ro4
+[group('test')]
+raspi-ro4 dir='target/raspi-images' filter='':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	images=$(scripts/raspi-images.sh "{{dir}}")
+	[ -n "$images" ] && [ -d "$images" ] || exit 1
+	../guest/build-agent.sh linux-aarch64
+	# A release build, as for raspi-s1-firmware.
+	cargo build --release -p vmlab-hv
+	target=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+	VMLAB_HV_TEST_RASPI_HV_BIN="$target/release/vmlab-hv" VMLAB_HV_TEST_RASPIOS_IMAGE="$(realpath "$images/raspios.img")" VMLAB_HV_TEST_RASPIOS_DESKTOP_IMAGE="$(realpath "$images/raspios-desktop.img")" VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE="$(realpath "$images/ubuntu.img")" VMLAB_HV_TEST_RASPI_AGENT="$(realpath ../guest/dist/agent/linux-aarch64/vmlab-agent)" VMLAB_HV_TEST_RASPI_RO4_OUT="$(realpath "$images")/ro4" cargo test -p vmlab-hv-tests --test s1_raspi_acceptance {{filter}} -- --nocapture
+
 # Run S1 of the Pi 5 (raspi RC14): the pinned Ubuntu Server image (4K pages) and Raspberry Pi OS Lite image (kernel_2712.img, 16K pages), cached in dir, boot on the Pi 5 (a release build) through the firmware stage to the serial login
 [group('test')]
 raspi-s1-pi5 dir='target/raspi-images':

@@ -45,6 +45,15 @@ fixtures fail the gate. Successful S1 tests log guest output, including
 `boot-to-agent-ready` and the guest's `uname`. Other host-asset and GPU
 prerequisites still apply, so inspect the log for their skips.
 
+The gate also runs RO4 of phase raspi (`s1_raspi_acceptance.rs`, card RC9):
+it fetches the three pinned Raspberry Pi images with
+`hv/scripts/raspi-images.sh` into `.ci-cache/raspi-images` (about 3.2 GiB to
+download once, kept unpacked and sparse), builds the `linux-aarch64` agent
+with `guest/build-agent.sh` and a release `vmlab-hv`, and boots each image on
+the Pi 4B, the Pi 400 and the CM4 to agent ready. It needs `curl`, `xz`,
+mtools, the `aarch64-unknown-linux-musl` Rust target and, to read the
+framebuffer, `tesseract`.
+
 The real PipeWire and PulseAudio smoke tests inspect sinks with `pw-dump`
 and `pactl --format=json list sinks`, respectively. They print `SKIP` directly
 to the gate log when the session or inspection tool is unavailable, there
