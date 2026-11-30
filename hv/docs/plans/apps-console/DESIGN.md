@@ -712,6 +712,33 @@ control socket of `vmlab-hv` (S1 of the hv specification).
     region field of B6 (L2 `0x64`, `0x68`) stays reserved and unused. The host
     was loaded (load average 24 to 36 on 32 cores) during the run.
 
+- **Result (AC8, 2026-11-30).** D5 is built: the e2e scenario
+  `apps_windows` (`e2e/scenarios/apps_windows.py`, lab
+  `e2e/labs/apps-windows`) on `x86_64/windows-11@26100.1742.11#standard`
+  copied from `VMLAB_E2E_LEGACY_STORE`, with `secure_boot = false`,
+  `window_device = true` and an autologon default login that its provision
+  creates. The template needed no rebuild: `secure_boot = false` on the lab
+  boots the existing image with Secure Boot off. The e2e image now carries the
+  Windows agent, the pinned IVSHMEM driver, `vmlab-hv-viewer` (lavapipe on
+  Xvfb), xdotool, xclip, FreeRDP and openbox. The feature `app.console`
+  installs the driver, runs a WinForms program through `vmlab app run --via
+  console --clipboard`, and checks the host window's title and colour, text
+  typed with xdotool and read back through the agent, a click on a button, the
+  second window it opens as its own host window, the clipboard both ways, and
+  exit code 7. `app.rdp` runs the same program over RemoteApp on the same
+  guest. On helios, `just e2e::run --only apps_windows` at `10481a6f`: pass 2
+  of 2 (`app.console`, `app.rdp`), exit 0. The manual checklist is
+  `CHECKLIST.md`: C1 to C7 and C9 run (two of them findings F1 and F2), the
+  Wayland host and the Venus and win3d guests not run, with the reason. What
+  the runs settled:
+  - **K1.** The first sign-in animation of a new account covers the
+    autologon desktop and takes the keys; the lab turns it off with the
+    policy `EnableFirstLogonAnimation = 0` (F3 of the checklist).
+  - **K2.** RemoteApp needs a window manager and no Composite ARGB visual on
+    the X server, and no session of the same account active at the console:
+    the scenario gives it a second Xvfb with openbox and disconnects the
+    console session first (F4).
+
 ### P2. The rest of a desktop
 
 Host resize (`resize`, W9). Popups and menus as surfaces with a parent.
