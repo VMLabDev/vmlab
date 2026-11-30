@@ -1,0 +1,223 @@
+//! RP1 as the drivers of RU6 drive it: the function's identity and its
+//! BARs, the chip ID, the MSI-X path of an interrupt through `MSIX_CFG`,
+//! the level interrupt's acknowledge, and the T2 files of the clocks and
+//! the GPIO banks.
+
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+
+use super::*;
+
+#[derive(Default)]
+struct Messages(Mutex<Vec<MsiMessage>>);
+
+impl MsiSink for Messages {
+    fn signal(&self, msg: MsiMessage) {
+        self.0.lock().push(msg);
+    }
+}
+
+impl Messages {
+    fn take(&self) -> Vec<u32> {
+        self.0.lock().drain(..).map(|m| m.data).collect()
+    }
+}
+
+fn rp1() -> (Rp1, Arc<Messages>) {
+    let messages = Arc::new(Messages::default());
+    (Rp1::new(messages.clone()), messages)
+}
+
+fn read(rp1: &mut Rp1, bar: u8, offset: u64) -> u32 {
+    let mut data = [0; 4];
+    rp1.bar_read(bar, offset, &mut data);
+    u32::from_le_bytes(data)
+}
+
+fn write(rp1: &mut Rp1, bar: u8, offset: u64, value: u32) {
+    rp1.bar_write(bar, offset, &value.to_le_bytes());
+}
+
+const APBS: u64 = map::PCIE_APBS;
+const SET: u64 = 0x800;
+const CLR: u64 = 0xc00;
+
+/// MSI-X on, with vector `n` at the MIP's address and its data `n`,
+/// unmasked.
+fn enable(rp1: &mut Rp1, vectors: &[usize]) {
+    rp1.config_write(cfg::MSIX_CAP / 4, 2, &0x8000u16.to_le_bytes());
+    for &n in vectors {
+        let at = MSIX_TABLE + 16 * n as u64;
+        write(rp1, 0, at, 0xffff_f000);
+        write(rp1, 0, at + 4, 0xff);
+        write(rp1, 0, at + 8, n as u32);
+        write(rp1, 0, at + 12, 0);
+    }
+}
+
+#[test]
+fn rp1_is_one_function_with_msi_x_and_three_bars() {
+    let (mut rp1, _) = rp1();
+    assert_eq!(rp1.config_read(0), 0x0001_1de4);
+    assert_eq!(rp1.config_read(2), 0x0200_0002);
+    // The capability chain: power management, MSI-X with 64 vectors in
+    // BAR 0, PCI Express endpoint at 5.0 GT/s x4.
+    assert_eq!(rp1.config_read(13), 0x40);
+    assert_eq!(rp1.config_read(0x40 / 4) & 0xffff, 0x5001);
+    let msix = rp1.config_read(0x50 / 4);
+    assert_eq!(msix & 0xffff, 0x7011);
+    assert_eq!(msix >> 16 & 0x7ff, 63);
+    assert_eq!(rp1.config_read(0x54 / 4), 0);
+    assert_eq!(rp1.config_read(0x58 / 4), 0x2000);
+    assert_eq!(rp1.config_read(0x70 / 4) & 0xf0ff, 0x0010);
+    assert_eq!(rp1.config_read(0x80 / 4) >> 16 & 0x3ff, 0x42);
+    let bars: Vec<_> = rp1.bars().iter().map(|b| (b.index, b.size)).collect();
+    assert_eq!(bars, [(0, 0x4000), (1, 0x40_0000), (2, 0x1_0000)]);
+    // What the driver reads first: a C0 RP1 on an ASIC.
+    assert_eq!(read(&mut rp1, 1, 0), CHIP_ID);
+    assert_eq!(read(&mut rp1, 1, 4) & PLATFORM_ASIC, PLATFORM_ASIC);
+    // The IDs are read only; command keeps memory and bus master.
+    rp1.config_write(0, 0, &[0, 0, 0, 0]);
+    assert_eq!(rp1.config_read(0), ID);
+    rp1.config_write(1, 0, &[0x06, 0]);
+    assert_eq!(rp1.config_read(1) & 0xffff, 0x06);
+}
+
+#[test]
+fn an_edge_interrupt_signals_its_vector_at_each_rising_edge_once_enabled() {
+    let (mut rp1, messages) = rp1();
+    let line = rp1.interrupts().line(31);
+    enable(&mut rp1, &[31]);
+    // Not enabled in MSIX_CFG: nothing.
+    line.set_level(true);
+    line.set_level(false);
+    assert!(messages.take().is_empty());
+    write(&mut rp1, 1, APBS + SET + 8 + 4 * 31, MSIX_CFG_ENABLE);
+    assert_eq!(read(&mut rp1, 1, APBS + 8 + 4 * 31), MSIX_CFG_ENABLE);
+    line.set_level(true);
+    line.set_level(true);
+    assert_eq!(messages.take(), [31]);
+    assert_eq!(read(&mut rp1, 1, APBS + 0x108), 1 << 31);
+    line.set_level(false);
+    line.set_level(true);
+    assert_eq!(messages.take(), [31]);
+    // Cleared through the clear alias: silent again.
+    write(&mut rp1, 1, APBS + CLR + 8 + 4 * 31, MSIX_CFG_ENABLE);
+    line.set_level(false);
+    line.set_level(true);
+    assert!(messages.take().is_empty());
+}
+
+#[test]
+fn a_level_interrupt_signals_again_only_after_its_acknowledge() {
+    let (mut rp1, messages) = rp1();
+    let line = rp1.interrupts().line(6);
+    enable(&mut rp1, &[6]);
+    write(
+        &mut rp1,
+        1,
+        APBS + SET + 8 + 4 * 6,
+        MSIX_CFG_IACK_EN | MSIX_CFG_ENABLE,
+    );
+    line.set_level(true);
+    assert_eq!(messages.take(), [6]);
+    line.set_level(false);
+    line.set_level(true);
+    assert!(messages.take().is_empty(), "it waits for its IACK");
+    // The acknowledge with the line still high: one more message, and the
+    // bit is not kept.
+    write(&mut rp1, 1, APBS + SET + 8 + 4 * 6, MSIX_CFG_IACK);
+    assert_eq!(messages.take(), [6]);
+    assert_eq!(
+        read(&mut rp1, 1, APBS + 8 + 4 * 6),
+        MSIX_CFG_IACK_EN | MSIX_CFG_ENABLE
+    );
+    // Acknowledged with the line low: nothing until it rises.
+    line.set_level(false);
+    write(&mut rp1, 1, APBS + SET + 8 + 4 * 6, MSIX_CFG_IACK);
+    assert!(messages.take().is_empty());
+    line.set_level(true);
+    assert_eq!(messages.take(), [6]);
+}
+
+#[test]
+fn a_masked_vector_is_pending_until_it_is_unmasked() {
+    let (mut rp1, messages) = rp1();
+    let line = rp1.interrupts().line(2);
+    enable(&mut rp1, &[2]);
+    write(&mut rp1, 1, APBS + 8 + 4 * 2, MSIX_CFG_ENABLE);
+    write(&mut rp1, 0, MSIX_TABLE + 16 * 2 + 12, 1);
+    line.set_level(true);
+    assert!(messages.take().is_empty());
+    assert_eq!(read(&mut rp1, 0, MSIX_PBA), 1 << 2);
+    write(&mut rp1, 0, MSIX_TABLE + 16 * 2 + 12, 0);
+    assert_eq!(messages.take(), [2]);
+    assert_eq!(read(&mut rp1, 0, MSIX_PBA), 0);
+    // The function mask holds every vector.
+    rp1.config_write(cfg::MSIX_CAP / 4, 2, &0xc000u16.to_le_bytes());
+    line.set_level(false);
+    line.set_level(true);
+    assert!(messages.take().is_empty());
+    rp1.config_write(cfg::MSIX_CAP / 4, 2, &0x8000u16.to_le_bytes());
+    assert_eq!(messages.take(), [2]);
+    // A reset masks the table again and forgets the configuration.
+    rp1.reset().unwrap();
+    assert_eq!(read(&mut rp1, 0, MSIX_TABLE + 16 * 2 + 12), 1);
+    assert_eq!(read(&mut rp1, 1, APBS + 8 + 4 * 2), 0);
+}
+
+#[test]
+fn the_clocks_lock_their_plls_and_finish_each_count() {
+    let (mut rp1, _) = rp1();
+    let clocks = map::CLOCKS;
+    // pll_sys: CS locked even after the driver's reset of it.
+    write(&mut rp1, 1, clocks + 0x8000, 1);
+    assert_eq!(read(&mut rp1, 1, clocks + 0x8000), 1 << 31 | 1);
+    // Its primary divider is not 0 at power-on; its secondary one is
+    // implemented.
+    let prim = read(&mut rp1, 1, clocks + 0x8010);
+    assert_ne!(prim >> 16 & 7, 0);
+    assert_ne!(prim >> 12 & 7, 0);
+    assert_ne!(read(&mut rp1, 1, clocks + 0x8014) & 1 << 31, 0);
+    assert_ne!(read(&mut rp1, 1, clocks + 0xc018) & 1 << 31, 0);
+    // Each frequency counter is idle and done.
+    for counter in 0..8 {
+        let status = read(&mut rp1, 1, clocks + 0x234 + 0x20 * counter);
+        assert_eq!(status & (1 << 8 | 1 << 4), 1 << 4);
+    }
+    // A clock's control and divider are kept.
+    write(&mut rp1, 1, clocks + 0x14, 1 << 11 | 2);
+    write(&mut rp1, 1, clocks + 0x18, 5);
+    assert_eq!(read(&mut rp1, 1, clocks + 0x14), 1 << 11 | 2);
+    assert_eq!(read(&mut rp1, 1, clocks + 0x18), 5);
+}
+
+#[test]
+fn the_gpio_banks_keep_functions_and_read_outputs_through_their_aliases() {
+    let (mut rp1, _) = rp1();
+    let gpio = map::GPIO;
+    let rio = map::GPIO + 0x1_0000;
+    // GPIO 14's control (bank 0): its function kept, its status 0.
+    write(&mut rp1, 1, gpio + 14 * 8 + 4, 0x4);
+    assert_eq!(read(&mut rp1, 1, gpio + 14 * 8 + 4), 0x4);
+    assert_eq!(read(&mut rp1, 1, gpio + 14 * 8), 0);
+    // Pin 3 an output through the set alias, driven high; pin 4 an input.
+    write(&mut rp1, 1, rio + 0x2000 + 0x4, 1 << 3);
+    write(&mut rp1, 1, rio + 0x2000, 1 << 3 | 1 << 4);
+    assert_eq!(read(&mut rp1, 1, rio + 0x8), 1 << 3);
+    write(&mut rp1, 1, rio + 0x3000, 1 << 3);
+    assert_eq!(read(&mut rp1, 1, rio + 0x8), 0);
+    write(&mut rp1, 1, rio + 0x1000, 1 << 3);
+    assert_eq!(read(&mut rp1, 1, rio), 1 << 3 | 1 << 4);
+    // The third bank's pads.
+    write(&mut rp1, 1, map::GPIO + 0x2_8000 + 4, 0x56);
+    assert_eq!(read(&mut rp1, 1, map::GPIO + 0x2_8000 + 4), 0x56);
+    // The interrupt enable of a bank is kept, its status reads 0.
+    write(&mut rp1, 1, gpio + 0x11c, 1 << 14);
+    assert_eq!(read(&mut rp1, 1, gpio + 0x11c), 1 << 14);
+    assert_eq!(read(&mut rp1, 1, gpio + 0x124), 0);
+    // A block that is not modelled reads 0 (T3).
+    assert_eq!(read(&mut rp1, 1, 0x10_0000), 0);
+    assert_eq!(read(&mut rp1, 2, 0), 0);
+}
