@@ -509,7 +509,12 @@ One host thread per hart, with its own block store, code cache and TLB
 - An AMO is one step: a host atomic after a TLB hit, or the lock of
   `SharedMemory`. 3a found lost updates here before it added the lock.
 - Plain loads and stores are plain host accesses. The host's ordering is
-  stronger than RVWMO.
+  stronger than RVWMO, except for a store before a later load: a `fence`
+  whose predecessor set has W and whose successor set has R is a full
+  fence of the host (C10).
+- An `sc` of its own `lr` is the host's compare and exchange against the
+  value that the `lr` read, because another hart's plain store moves no
+  stamp (C10, as card #1232 did for aarch64).
 - Every hart starts at the reset vector and runs OpenSBI, which parks the
   ones that are not the boot hart in `wfi` until an HSM call starts them.
   The machine starts nothing itself, and has no PSCI.
@@ -947,9 +952,14 @@ TLB, chaining, the jump cache with the ASID as its address space, `time` as
 a helper), on by default for riscv64 (`VMLAB_HV_JIT=0` turns them off),
 with the block differential of O2 over 1,000,138 random blocks and the
 replay check behind `VMLAB_HV_JIT_CHECK`. Flat CoreMark runs at 2,510 MIPS
-(113 on the interpreter). The riscv64 loop of compiled code is still a copy
-of the aarch64 one (the cost that R1 names): G8f's move of the aarch64 loop
-behind a trait is the follow-up card "3b C8b". The replay check on the boot
+(113 on the interpreter). C8 left the riscv64 loop of compiled code a
+copy of the aarch64 one (the cost that R1 names); card C8b (#1339) moved
+the guest-free parts of the aarch64 loop behind a trait in
+`vmlab-hv-tcg` (`vmlab_hv_tcg::run`: the entry into compiled code, the
+links of chaining, the jump cache served from the block store, the runs
+that the replay check compares), aarch64 first and riscv64 second, and
+removed the copy (G8f). Its proof is in the C8b parts of both crates'
+`VERIFICATION.md`. The replay check on the boot
 moves to C7, and the Sail lockstep with the JIT on stays outside `just
 ci::check` (O1), with its commands for C10 in the same report, which has
 the counts, the speeds and the reasons.
@@ -965,6 +975,22 @@ with the JIT on: an online snapshot at EDK2's prompt, a load, a guest reset
 in place through the test device, and an offline snapshot, with the
 firmware answering a key on the 16550 after each; the agent's answers wait
 for C10. The proof and the speeds are in the C9 part of the same report.
+
+C10 is done (card #1385): the three templates reach agent ready on
+vmlab-hv at 1 and 2 vCPUs with the JIT on, 18 of 18 boots inside 600 s and
+without emergency mode (the slowest 221 s under the load of other cards).
+The boots found three defects of the core, none of the machine: a `fence`
+that orders stores before loads was lifted as nothing, which G9 allowed on
+the ground that the host orders more strongly than RVWMO, and an x86 host
+does not order a store before a later load (the virtio event index lost a
+kick or an interrupt: the emergency mode of C7 and of Fedora); an `sc`
+overwrote a store of another hart that went straight into RAM (the hard
+lockup at 2 vCPUs); and the windows of O3 counted `minstret`, which Linux
+inhibits. O3 followed 22 windows over the whole Debian boot, 274.9 million
+instructions without a difference; the hwref diff of O4 differs only where
+Q2 and R3 approve; the rows against QEMU are 1.4 to 2.1 times its time on
+the CPU of M2. The proof, with the counts and the rows, is in the C10 part
+of `crates/vmlab-hv-tcg-rv64/VERIFICATION.md`.
 
 Side by side: after C1, two agents (C2, C3). After C2, three (C3, C4, C5),
 and C6 as soon as C4 gives it a test VM. C7 and C8 run together. The longest

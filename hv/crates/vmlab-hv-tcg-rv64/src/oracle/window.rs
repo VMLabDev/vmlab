@@ -754,6 +754,9 @@ pub fn follow<R: std::io::Read>(
     };
     let mut started = false;
     let mut last_pc = 0;
+    // The last changes of `satp` and `sfence.vma`s, for the text of a
+    // difference of translation (C10).
+    let mut fences: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     let end = loop {
         let record = match stream.next_record()? {
             None => break End::Stream,
@@ -788,35 +791,45 @@ pub fn follow<R: std::io::Read>(
             cpu.state.x[rd] = x[rd - 1];
             *outcome.adopted.entry(name.to_string()).or_default() += 1;
         }
+        let mut what = differences(&cpu.state, pc, &x, &f, &theirs);
+        // The leader reports an instruction whose fetch faults as the first
+        // instruction of the trap handler, after the instruction before it.
+        // The follower takes that fault at its next step: it takes it now
+        // and compares again (C10).
+        if !what.is_empty()
+            && let (Some(cause), Some(tval)) = (
+                COMPARED.iter().position(|name| *name == "scause"),
+                COMPARED.iter().position(|name| *name == "stval"),
+            )
+            && matches!(theirs[cause], 1 | 12)
+            && theirs[tval] == cpu.state.pc
+            && cpu.state.pc != pc
+        {
+            cpu.step();
+            *outcome
+                .adopted
+                .entry("fetch fault".to_string())
+                .or_default() += 1;
+            what = differences(&cpu.state, pc, &x, &f, &theirs);
+        }
         let state = &cpu.state;
-        let mut what = Vec::new();
-        if state.pc != pc {
-            what.push(format!("pc ours {:#x} theirs {pc:#x}", state.pc));
-        }
-        for (i, (ours, theirs)) in state.x[1..].iter().zip(&x).enumerate() {
-            if ours != theirs {
-                what.push(format!("x{} ours {ours:#x} theirs {theirs:#x}", i + 1));
-            }
-        }
-        for (i, (ours, theirs)) in state.f.iter().zip(&f).enumerate() {
-            if ours != theirs {
-                what.push(format!("f{i} ours {ours:#x} theirs {theirs:#x}"));
-            }
-        }
-        for (i, ours) in compared(state).iter().enumerate() {
-            // QEMU's `priv` holds the mode in its low two bits.
-            let theirs = if i == 0 { theirs[i] & 3 } else { theirs[i] };
-            // The enables of counters that QEMU's hart does not have read
-            // zero there (R3).
-            let ours = match COMPARED[i] {
-                "mcounteren" | "scounteren" => *ours & QEMU_COUNTERS,
-                _ => *ours,
-            };
-            if ours != theirs {
-                what.push(format!("{} ours {ours:#x} theirs {theirs:#x}", COMPARED[i]));
-            }
-        }
         if !what.is_empty() {
+            // Where the leader took a page fault and the follower did not:
+            // the leaf that the page table holds now for its address, which
+            // says whether the follower ran on a translation that it had
+            // cached (C10).
+            if let (Some(cause), Some(tval)) = (
+                COMPARED.iter().position(|name| *name == "scause"),
+                COMPARED.iter().position(|name| *name == "stval"),
+            ) && matches!(theirs[cause], 12 | 13 | 15)
+                && compared(state)[cause] != theirs[cause]
+            {
+                what.push(leaf_report(&cpu.memory, state.csr.satp, theirs[tval]));
+                what.push(format!(
+                    "the last changes of translation: {}",
+                    fences.iter().cloned().collect::<Vec<_>>().join("; ")
+                ));
+            }
             break End::Difference {
                 pc,
                 what: what.join(", "),
@@ -832,7 +845,30 @@ pub fn follow<R: std::io::Read>(
         last_pc = pc;
         let cause = (cpu.state.csr.mcause, cpu.state.csr.scause);
         let (mepc, sepc) = (cpu.state.csr.mepc, cpu.state.csr.sepc);
+        let satp = cpu.state.csr.satp;
+        let fence = (encoding & 0xfe00_7fff == 0x1200_0073).then(|| {
+            let register = |at: u32| match encoding >> at & 0x1f {
+                0 => None,
+                r => Some(cpu.state.x[r as usize]),
+            };
+            (register(15), register(20))
+        });
         cpu.step();
+        if let Some((address, asid)) = fence {
+            fences.push_back(format!(
+                "sfence.vma {address:x?} {asid:x?} at {pc:#x} after {}",
+                outcome.compared
+            ));
+        }
+        if cpu.state.csr.satp != satp {
+            fences.push_back(format!(
+                "satp {:#x} at {pc:#x} after {}",
+                cpu.state.csr.satp, outcome.compared
+            ));
+        }
+        while fences.len() > 12 {
+            fences.pop_front();
+        }
         adopt = adopted_read(encoding);
         // An access fault outside RAM: a device that the follower lacks.
         let c = &cpu.state.csr;
@@ -854,6 +890,67 @@ pub fn follow<R: std::io::Read>(
     };
     outcome.end = end;
     Ok(outcome)
+}
+
+/// What differs between the follower's `state` and the leader's record.
+fn differences(state: &State, pc: u64, x: &[u64], f: &[u64], theirs: &[u64]) -> Vec<String> {
+    let mut what = Vec::new();
+    if state.pc != pc {
+        what.push(format!("pc ours {:#x} theirs {pc:#x}", state.pc));
+    }
+    for (i, (ours, theirs)) in state.x[1..].iter().zip(x).enumerate() {
+        if ours != theirs {
+            what.push(format!("x{} ours {ours:#x} theirs {theirs:#x}", i + 1));
+        }
+    }
+    for (i, (ours, theirs)) in state.f.iter().zip(f).enumerate() {
+        if ours != theirs {
+            what.push(format!("f{i} ours {ours:#x} theirs {theirs:#x}"));
+        }
+    }
+    for (i, ours) in compared(state).iter().enumerate() {
+        // QEMU's `priv` holds the mode in its low two bits.
+        let theirs = if i == 0 { theirs[i] & 3 } else { theirs[i] };
+        // The enables of counters that QEMU's hart does not have read
+        // zero there (R3).
+        let ours = match COMPARED[i] {
+            "mcounteren" | "scounteren" => *ours & QEMU_COUNTERS,
+            _ => *ours,
+        };
+        if ours != theirs {
+            what.push(format!("{} ours {ours:#x} theirs {theirs:#x}", COMPARED[i]));
+        }
+    }
+    what
+}
+
+/// The leaf of the page table of `satp` (Sv39 or Sv48) for `address`, as
+/// the text of a difference.
+fn leaf_report(memory: &FlatMemory, satp: u64, address: u64) -> String {
+    let levels = match satp >> 60 {
+        8 => 3,
+        9 => 4,
+        _ => return format!("satp {satp:#x} translates nothing"),
+    };
+    let mut table = (satp & ((1 << 44) - 1)) << 12;
+    for level in (0..levels).rev() {
+        let index = (address >> (12 + 9 * level)) & 0x1ff;
+        let at = table + index * 8;
+        let Some(bytes) = at
+            .checked_sub(memory.base)
+            .and_then(|offset| memory.bytes().get(offset as usize..offset as usize + 8))
+        else {
+            return format!("the table entry of {address:#x} at {at:#x} is outside RAM");
+        };
+        let pte = u64::from_le_bytes(bytes.try_into().expect("eight bytes"));
+        if pte & 1 == 0 || pte & 0xe != 0 {
+            return format!(
+                "the page table now holds {pte:#x} at {at:#x} (level {level}) for {address:#x}"
+            );
+        }
+        table = (pte >> 10 & ((1 << 44) - 1)) << 12;
+    }
+    format!("no leaf for {address:#x}")
 }
 
 #[cfg(test)]

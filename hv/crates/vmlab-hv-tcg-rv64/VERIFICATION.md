@@ -1,4 +1,4 @@
-# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256), C3 (#1257), C4 (#1276), C6 (#1322), C7 (#1338) and C9 (#1384)
+# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256), C3 (#1257), C4 (#1276), C6 (#1322), C7 (#1338), C8 (#1323), C8b (#1339), C9 (#1384) and C10 (#1385)
 
 Card C3 (F and D) follows the part of C2, and card C4 (privilege, the CSRs,
 PMP and translation) is the last part of this file.
@@ -1380,6 +1380,82 @@ None beyond the design, the documentation of `vmlab-hv-tcg-jit` and the
 files of this crate. Not read: QEMU (X1), Unicorn or any GPL emulator (X2),
 or the code of another JIT.
 
+# Card C8b (#1339): the guest-free run loop behind a trait
+
+G8f and R1 of DESIGN.md: the parts of the aarch64 loop of compiled code that
+know no guest are in `vmlab_hv_tcg::run`, aarch64 their first user and this
+crate the second, and the copy of that loop that C8 wrote in `exec/jit.rs`
+is gone. All numbers come from helios on 2026-11-30, at the commit
+`dcb2e365` beside `45221e40` (`next`).
+
+## What C8b holds
+
+- `run::enter` makes the run of compiled code: the context on the stack
+  (a hart has no seat), the code entered, what the run left read back, and
+  the exit as a `run::Exit`. `run_compiled` keeps what is riscv64's: the
+  slots in and out, the fast TLB tables, the leave of a block through its
+  exit `LEAVE + n` with its write-back, and a `Stop`.
+- `run::Links` holds the link that an exit leaves for the next block, which
+  was `Forms::pending`. It is made only under the code mark and the
+  `Mmu::epoch` of the exit, which the copy did not ask (`settle` dropped the
+  link on a new code mark, and nothing on a new epoch), and a miss of the
+  jump cache now leaves its target to fill too, as aarch64's does.
+- `run::Store` is `Current`, the block of the key whose stamp holds with
+  its compiled form, and `serve` asks `run::serve` for its code.
+- `run::Block` is `Compiled`, and `run::check_due` counts the runs of a
+  block that the replay check compares (`CHECK_RUNS`).
+
+## The proof
+
+- O2, the block differential: `cargo run --release -p vmlab-hv-tcg-rv64
+  --example rv64_differential 1000000`, the seeds of C8, no difference in
+  7.9 s, with the counts of C8 to the block: 9,832 streams, 1,000,480
+  blocks compiled, 1,057,923 runs, 7,096,229 steps, 86,484 inline
+  accesses.
+- The replay check: the tests of C8 (`tests/jit.rs`) pass, and the flat
+  images ran under `VMLAB_HV_JIT_CHECK=1` with exit code 0: the loop (8
+  blocks, 9 checked runs) and CoreMark (483 blocks, 834 checked runs). On
+  the `debian-13` boot of C7 (the bench, the JIT on,
+  `VMLAB_HV_JIT_CHECK=1`) the hart ran through OpenSBI, EDK2, grub and the
+  kernel into systemd and was paused over the control socket after
+  21,262,357,622 instructions: 4,898,026 translated blocks, 2,380,311
+  compiled, 46,201,081 runs of compiled code, 3,400,536 replay checks and no
+  difference. systemd had gone to emergency mode on the 90 s timeout of
+  `/boot/efi`: a boot under the check is that slow, and C7 stopped at
+  systemd for the same reason.
+- O1 with the JIT on: `tests/lockstep_model.rs`, `tests/corpus.rs`,
+  `tests/csrs.rs` and `tests/atomics.rs` pass (`cargo test --release` of
+  this crate, and `just ci::check`).
+
+## Speed
+
+`python3 bench/run.py --backend jit --arch riscv64 --vcpus 1 --repeats 5
+--guest flat-rv64gc --cpus 16-19`, before and after in their own
+worktrees, medians of five in seconds:
+
+| Workload | Before | After | Spread before / after |
+|---|---|---|---|
+| `scalar_loop_30000000_warm` | 0.00806 | 0.00821 | 0.00009 / 0.00014 |
+| `coremark_algorithms_1000_warm` | 0.11683 | 0.11634 | 0.0064 / 0.0058 |
+
+CoreMark is as fast as before. The loop was 1.9 % slower, past the spread
+of one set of five on a host with a load of 8 to 15, so both ran again
+interleaved (before, after, three times, five repeats each, the same pin):
+
+| Workload | Before, sets | After, sets | Before / after, of 15 |
+|---|---|---|---|
+| `scalar_loop_30000000_warm` | 0.00791, 0.00787, 0.00794 | 0.00791, 0.00789, 0.00791 | 0.00791 / 0.00791 |
+| `coremark_algorithms_1000_warm` | 0.11457, 0.11401, 0.11469 | 0.11327, 0.11417, 0.11321 | 0.11438 / 0.11349 |
+
+The loop is as fast as before and CoreMark 0.8 % faster: the 1.9 % of the
+first set was the host.
+
+## Sources
+
+None beyond the design, `vmlab-hv-tcg-jit`, the aarch64 loop and this
+crate. Not read: QEMU (X1), Unicorn or any GPL emulator (X2), or the code
+of another JIT.
+
 # Card C9 (#1384): snapshots, reset and the debug port
 
 The proof of row C9 of DESIGN.md section 10: O6 on the riscv64 `virt`
@@ -1497,3 +1573,238 @@ commit, so these rows are not appended to `bench/history/riscv64.jsonl`.
 None: the hart record is the state of this crate, field by field, and the
 devices are those of C6. No QEMU source was read (X1), no GPL emulator was
 used (X2).
+
+# Card C10 (#1385): the three templates to agent ready
+
+The proof of row C10 of the design: O5, the 18 boots; O3 over the whole
+Debian boot; the hwref diff of O4; and the rows of the boot, `sha256` and
+`xz` against QEMU at 1 and 4 vCPUs. All numbers come from helios on
+2026-11-30, under the load of other cards (a host load of 4 to 30, and the
+host-wide limit of four project VMs that the bench keeps).
+
+## What the boots missed
+
+Three defects, each found by a boot that failed, and none of them in the
+devices or the machine.
+
+- **F1. A fence of stores before loads was no fence.** The lifter took
+  every `fence` as nothing, on the ground of G9 that the host orders more
+  strongly than RVWMO. An x86 host does not order a store before a later
+  load: the store waits in the store buffer. Linux's virtio ring needs that
+  order (`virtio_mb`, `fence rw,rw`, between its store of the avail index
+  and its load of the device's event index), and the device thread runs on
+  another host CPU. A missed event left a request unkicked or a completion
+  without its interrupt, until the next interrupt of the device took it.
+  Fedora 42 went to emergency mode with its mounts of `/boot`, `/home` and
+  `/var` taking 45 to 80 s of guest time and the hart idle 70 % of the
+  time, and the Debian boots of C7 timed out on the device of `/boot/efi`
+  the same way. A `fence` whose predecessor set has W and whose successor
+  set has R now ends its block, and the loop runs a full fence of the host
+  (`lift::orders_store_load`, `Cpu::system`). The other fences and
+  `fence.tso` stay inside the block. Test:
+  `a_fence_of_stores_before_loads_is_a_step_of_the_loop_and_the_others_are_not`.
+- **F2. An `sc` overwrote the store of another hart.** An `sc` checked only
+  that no stamped write reached its granules since its `lr`. A store of
+  another hart into a page without translated code goes straight into RAM
+  and moves no stamp (card S3), so the `sc` succeeded over it. At two
+  vCPUs a ticket lock lost an update: one hart spun in `_raw_spin_lock`
+  (called from `rcu_report_qs_rdp`) on a lock that nobody held, and the
+  kernel reported a hard lockup at 24 s, on the interpreter too. An `sc` of
+  its own `lr` (the same address and size) is now the host's compare and
+  exchange against the value that the `lr` read, which the hart's own
+  stores keep current (`own_write`), after the check of the stamps: the
+  store-exclusive of aarch64 (card #1232), with the same accepted ABA case.
+  Test: `a_store_of_the_other_hart_after_lr_fails_the_sc_on_a_bus_of_two_harts`.
+- **F3. The windows of a boot stopped at Linux's PMU driver.** The windows
+  of O3 and the pause line counted `minstret`, which Linux's SBI PMU driver
+  inhibits early in the boot (`mcountinhibit.IR`), so C7's windows ended at
+  4.3e9 instructions and no window followed 6.3e9. `Cpu::executed` counts
+  every retired instruction whatever `mcountinhibit` says. Test:
+  `the_steps_of_the_hart_count_on_while_minstret_is_inhibited`.
+
+The unknown-is-loud log (G3e) names, on every boot, eight CSRs that
+OpenSBI 1.8.1 probes and that P2 does not have: `0x10c` (`sstateen0`),
+`0x14d` (`stimecmp`, Sstc), `0x30c` (`mstateen0`), `0x321` (`mcyclecfg`),
+`0x3c0` (`pmpaddr16`), `0x7a0` (`tselect`), `0xda0` (`scountovf`) and
+`0xfb0` (`mtopi`). Each takes the Illegal Instruction exception, as on
+QEMU's CPU of M2, and OpenSBI goes on. No encoding outside G2 was logged
+by any boot.
+
+The pause line of a hart now names its PC, its mode, `mstatus` and `ra`:
+it found F2.
+
+## O5: the 18 boots
+
+`bench/run.py --backend vmlab-hv --arch riscv64 --vcpus 1,2 --repeats 3
+--suite boot --timeout-scale 0.33334` (600 s to agent ready), each boot on a
+fresh overlay of the template, under the memory cap of the bench (24 GiB,
+no swap), with the JIT on (the default). The time is from the spawn of
+`vmlab-hv` to the answered handshake of the agent on `vmlab.agent.0`, the
+readiness of vmlab. The binary was built at `b569bdf0` (F1 and F2). The
+rows are in `bench/history/riscv64.jsonl`.
+
+| Template | vCPUs | Runs (s) | Median (s) |
+|---|---|---|---|
+| debian-13 | 1 | 65.2, 70.8, 54.1 | 65.2 |
+| debian-13 | 2 | 39.1, 42.2, 41.4 | 41.4 |
+| fedora-42 | 1 | 126.8, 221.4, 140.7 | 140.7 |
+| fedora-42 | 2 | 90.8, 96.3, 168.3 | 96.3 |
+| ubuntu-24.04 | 1 | 134.9, 128.4, 124.7 | 128.4 |
+| ubuntu-24.04 | 2 | 80.3, 76.3, 86.5 | 80.3 |
+
+All 18 reached agent ready, the slowest in 221.4 s, and no serial log of
+them has emergency mode. Every boot ran while other cards held up to four
+VMs and builds on the host; the spread of Fedora is that load. The agent
+saw two harts at 2 vCPUs (`nproc`). The margin of M4: the slowest boot used
+37 % of the 600 s of `VM_READY_TIMEOUT`, the slowest median 23 %.
+
+`s1_riscv64.rs` gained the same proof at the seam S1, outside `ci::check`
+(`vmlab_ci_no_host_assets`): `debian_reaches_agent_ready_on_the_riscv64_virt_machine`
+and the two of Fedora and Ubuntu, each given its template
+(`VMLAB_HV_TEST_RISCV_DEBIAN`, `_FEDORA`, `_UBUNTU`) and the count of harts
+(`VMLAB_HV_TEST_RISCV_VCPUS`), wait without a time limit for the agent,
+ask it for `uname -m` and `nproc`, and refuse emergency mode in the serial
+log. The bench boots above are the measurement.
+
+## O3 over the whole Debian boot
+
+A boot of `debian-13` at one vCPU (binary `1490701e`) wrote a window every
+1,000,000,000 instructions from 300,000,000 to agent ready (88 s, 22
+windows, the last at 21.3e9 instructions, which is near QEMU's 23.85e9 of
+M2), and `rv64_window_lockstep` followed each against QEMU 11.1.3 with the
+CPU of M2, at most 20,000,000 instructions a window, at `a21f8179` and its
+two follow-ups.
+
+| Window | Instructions before | Where | Compared | End |
+|---|---|---|---|---|
+| 0 | 0.3e9 | EDK2 PEI, in the flash | 0 | starts outside RAM |
+| 1 | 1.3e9 | EDK2 DXE | 20,000,000 | budget |
+| 2 | 2.3e9 | EDK2 | 20,000,000 | budget |
+| 3 | 3.3e9 | grub | 356,953 | the I/O window of the PCI host |
+| 4 | 4.3e9 | grub | 465,580 | the same |
+| 5 to 9 | 5.3e9 to 9.3e9 | Linux | 20,000,000 each | budget |
+| 10 | 10.3e9 | Linux | 1,470,252 | a device |
+| 11 | 11.3e9 | OpenSBI | 182 | an interrupt of the leader |
+| 12 | 12.3e9 | user | 2,848,379 | a device |
+| 13 | 13.3e9 | Linux | 20,000,000 | budget |
+| 14 | 14.3e9 | Linux | 6,928,483 | a device |
+| 15 | 15.3e9 | user | 16,219,594 | a device |
+| 16 to 19 | 16.3e9 to 19.3e9 | Linux and user | 20,000,000 each | budget |
+| 20 | 20.3e9 | Linux | 5,049,281 | a device |
+| 21 | 21.3e9 | Linux | 1,592,844 | a device |
+
+274,931,548 instructions compared, no difference. 483 reads of `time` were
+adopted from the leader.
+
+The first run of the follower showed a difference in 5 windows, always the
+same: after an `sret` to a user page whose leaf PTE is zero, QEMU's next
+record is the first instruction of the trap handler with an instruction
+page fault at that page, and ours is the user PC. QEMU's plugin reports the
+fetch fault of an instruction as the handler's first instruction; our
+follower takes that fault at its next step. The follower now takes it there
+and compares again (47 such faults in the 22 windows). To find this, a
+difference where the leader took a page fault names the leaf that the page
+table holds for its address and the last writes of `satp` and `sfence.vma`
+(`oracle/window.rs`); with the JIT off the difference was the same.
+
+## O4: the hwref diff of a booted Debian
+
+`scripts/hwref/riscv_boot.py` boots `debian-13` on QEMU (the CPU of M2, the
+xHCI and the tablet of vmlab's argv taken out, which 3b does not present)
+and on vmlab-hv (the PCI slots that QEMU gives: the serial port at 1, the
+disk at 2), asks each agent for its kernel, its PCI functions, the
+interrupts, `/proc/cpuinfo`, the log lines of SBI, the ISA, the timer and
+the harts, and the compatibles of the device tree, takes out counts,
+times and process numbers, and compares
+(`approved-differences-riscv.json`). The answers are in
+`docs/hwref/riscv-boot/`.
+
+The three PCI functions (host bridge, virtio-serial, virtio-blk, with their
+IDs, classes, INTx and drivers), the 14 lines of `/proc/interrupts` and the
+ISA strings are the same. 5 lines differ, all approved: `marchid` (0x2a on
+QEMU, 0 here, Q2), the `riscv,pmu` node (Q2), and the counters of the SBI
+PMU (18 hardware counters on QEMU, 31 here: the 29 of the model, R3).
+
+## The rows against QEMU
+
+`bench/run.py --arch riscv64 --guest debian-13 --vcpus 1,4 --repeats 3`,
+the full suite, on vmlab-hv (`1490701e`, JIT on) and on QEMU 11.1.3 with
+the CPU of M2 (`--qemu-cpu`), recorded without a gate (3e Q4). The window
+lockstep ran beside the vmlab-hv rows. Medians in seconds:
+
+| Workload | vCPUs | vmlab-hv | QEMU, CPU of M2 | Ratio |
+|---|---|---|---|---|
+| boot_to_agent_ready | 1 | 66.0 | 31.0 | 2.1 |
+| sha256_256M | 1 | 5.63 | 3.05 | 1.8 |
+| xz_9_32M | 1 | 10.27 | 7.09 | 1.4 |
+| boot_to_agent_ready | 4 | 36.3 | 16.9 | 2.1 |
+| sha256_256M | 4 | 5.63 | 2.86 | 2.0 |
+| xz_9_32M | 4 | 9.58 | 6.99 | 1.4 |
+
+The digest of `sha256` and the round trip of `xz` held on every repeat.
+`bench/run.py` gained the description of a riscv64 template on vmlab-hv:
+the `virt` machine, `riscv_virt` firmware and the OpenSBI of F5
+(`lib.RISCV_SBI`), and `env.jit` in its rows.
+
+## Speed of the core
+
+`bench/run.py --backend interpreter-block|jit --arch riscv64 --vcpus 1
+--repeats 3`, built from archives of the merge base (`d569fcda`) and of
+this card (`a9ce1e7c`) in the work folder, alternating twice, pinned by
+`lib.reserve_cores` (#1205: 14-15,30-31 `free`, the last pair of the card's
+JIT rows on 9,15,25,31 `loaded`). MIPS of each repeat:
+
+| Workload | Before | After |
+|---|---|---|
+| Scalar loop, interpreter | 116.7, 116.6, 115.8; 116.9, 117.6, 119.0 | 109.5, 117.8, 116.3; 118.1, 111.5, 118.1 |
+| CoreMark, interpreter | 109.5, 109.7, 110.0; 109.0, 108.8, 109.1 | 109.5, 109.5, 110.3; 110.4, 100.1, 102.8 |
+| Scalar loop, JIT | 3502.6, 3483.7, 3482.1; 3442.5, 3437.0, 3483.4 | 3495.3, 3511.6, 3527.7; 3567.2, 3574.5, 3554.7 |
+| CoreMark, JIT | 2473.0, 2482.5, 2476.4; 2497.6, 2466.5, 2414.4 | 2581.4, 2492.6, 2464.4; 2529.7, 2541.4, 2529.5 |
+
+No change beyond the spread: neither program runs a `fence rw,rw` or an
+`sc`, and the count of `Cpu::executed` is one add at retirement.
+
+## Carried over from C7 and C8
+
+- The loaded-host Debian boot of C7 that went to emergency mode after 90 s
+  waiting for the partition of `/boot/efi`: F1. One boot of this card with
+  F1 and before F2 (one vCPU, a probe run) timed out the same way; no boot
+  after F2 did (34 boots of the three templates, 9 of them at one vCPU of
+  Debian). Its cause is not shown: at one hart F2 changes nothing that this
+  card could see, so it may come back (R4 names the INTx path under load).
+- The Sail C-model lockstep with the JIT on (the commands of the C8 part),
+  with the oracle library of card #1257 (`card-1257/oracle2` on helios):
+  the integer group 29,212 streams and 13,496,237 instructions, the memory
+  group 9,966 streams and 15,109,544 instructions, the FP group 22,538
+  streams and 11,699,174 instructions (every rounding mode at least 100,000
+  times), each with every form at least 100,000 times, no difference (seed
+  1; 290.5 s, 272.1 s and 464.6 s). That library predates C4's adapter and
+  stops the privileged group at its first CSR, so the privileged group and
+  the CSR probe ran with a library built from this branch. The privileged
+  group (seed 1) was stopped when every form had run at least 20,000 times
+  (25,200 streams, 22,964,048 steps, the least `wfi` with 20,057, no
+  difference); its 100,000 per form of C4 take about 100 minutes on the
+  loaded host. `rv64_csr_probe` with the JIT on: 8 probes, no difference,
+  and `oracle/csrs.txt` unchanged (`cmp`).
+
+## Left to later cards
+
+- C11: the bundled EDK2 and OpenSBI, the selection of vmlab-hv for riscv64,
+  and the PCI slots of vmlab's description (the bench lets vmlab-hv place
+  the functions; `riscv_boot.py` gives QEMU's).
+- Phase 3c: the speed. A boot is about 2.1 times QEMU's time on the CPU of
+  M2; a first profile of a fork-and-exec loop on Debian spent its time in
+  the interpreter before a block is compiled, in the thunk of compiled
+  accesses and in translation, because a block is keyed by its virtual PC
+  and a library mapped at another address in each process is translated
+  again.
+- The aarch64 core lifts `DMB` as nothing too (`lift/system.rs`); a
+  barrier of stores before loads there has the same exposure as F1 on an
+  x86 host. Not changed here.
+
+## Sources
+
+L2 (the RVWMO memory model and `fence`, the A extension's `lr` and `sc`),
+L10 (QEMU 11.1.3 as a running program, its plugin stream and its guest's
+answers). The x86 store buffer: the Intel SDM, volume 3, "Memory Ordering".
+No QEMU source was read (X1), no GPL emulator was used (X2).

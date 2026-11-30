@@ -1,0 +1,18 @@
+{
+  "cpuinfo": [
+    {"pattern": "^isa\\s*:|^hart isa\\s*:", "reason": "G2/V1: QEMU's hart names zic64b, ziccamoa, ziccif, zicclsm, ziccrse, za64rs and the sh*/ss* names, which add no instruction; vmlab-hv names the extensions it runs"},
+    {"pattern": "^marchid\\s*:", "reason": "Q2: marchid reads zero on vmlab-hv, 0x2a on QEMU"},
+    {"pattern": "^mimpid\\s*:", "reason": "Q2: mimpid is QEMU's version on QEMU and zero on vmlab-hv"}
+  ],
+  "sbi_log": [
+    {"pattern": "riscv-pmu-sbi|sscof|SSCOFPMF|riscv,pmu|Perf sampling", "reason": "Q2: no riscv,pmu node and no Sscofpmf; the SBI PMU counts the 29 counters of the model (R3)"},
+    {"pattern": "riscv: ISA extensions|riscv: ELF capabilities|isa-extensions", "reason": "G2: the ISA strings of the harts, as in cpuinfo"},
+    {"pattern": "SBI implementation ID|SBI.*[Vv]ersion", "reason": "F2: the OpenSBI of both runs is QEMU's v1.8.1; a line that names a version or an ID is approved only if it differs elsewhere"}
+  ],
+  "interrupts": [
+    {"pattern": "riscv-pmu", "reason": "Q2: no Sscofpmf, so no PMU overflow interrupt on vmlab-hv"}
+  ],
+  "device_tree": [
+    {"pattern": "pmu", "reason": "Q2: no riscv,pmu node on vmlab-hv"}
+  ]
+}

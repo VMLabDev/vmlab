@@ -1862,6 +1862,350 @@ pub static CORTEX_A72: CpuModel = CpuModel {
     extensions: Extensions::NONE,
 };
 
+/// The cache geometry of QEMU's `cortex-a76` (`tests/qemu-cortex-a76-sysregs.txt`).
+const CCSIDR_A76: [u64; 16] = {
+    let mut values = [0; 16];
+    values[0] = 0x701f_e01a;
+    values[1] = 0x201f_e01a;
+    values[2] = 0x707f_e03a;
+    values
+};
+
+/// The Cortex-A76 of the Raspberry Pi 5 (phase raspi RK1, RK2, RK4, card
+/// RC14): the ID values that QEMU's `cortex-a76,pmu=off` reports (`just
+/// tcg-a64-sysprobe` into `tests/qemu-cortex-a76-sysregs.txt`), less what
+/// the emulator leaves out, each named in `A76_DIFFERENCES`: EL2, EL3,
+/// AArch32 and the PMU (RK2), the 64K granule and big-endian data, the
+/// hardware update of the access and dirty flags, the hardware-use bits of
+/// HPDS2, CnP, IESB and the debug architecture of Armv8.2. Its sets are
+/// those of `vmlab-v8.5` that the A76 has, Armv8.2 with LRCPC and
+/// DotProd: LSE, RDM, half precision, DotProd, LOR and LRCPC (RK4), the
+/// sets of QEMU's `neoverse-n1`, which leads their lockstep (card Y8); its
+/// system features PAN, UAO, HPDS, DPB and RAS. The PSTATE.SSBS of the
+/// A76 is SSBS 1 in `ID_AA64PFR1_EL1`.
+pub static CORTEX_A76: CpuModel = CpuModel {
+    name: "cortex-a76",
+    resets: &[
+        ("MIDR_EL1", 0x414f_d0b1),
+        // EL0 and EL1 in AArch64 only, FP and AdvSIMD 1 (half precision),
+        // RAS 1, CSV2 and CSV3 1.
+        ("ID_AA64PFR0_EL1", 0x1100_0000_1011_0011),
+        ("ID_AA64PFR1_EL1", 0x10),
+        // AES and PMULL, SHA1, SHA2, CRC32, the LSE atomics, RDM, DotProd.
+        ("ID_AA64ISAR0_EL1", 0x1000_1021_1120),
+        // DPB 1 and LRCPC 1.
+        ("ID_AA64ISAR1_EL1", 0x10_0001),
+        // TGran16 1 beside the 4K granule, no 64K, 16 bits of ASID and 40
+        // bits of physical address, little-endian only.
+        ("ID_AA64MMFR0_EL1", 0x0f10_0022),
+        // HPDS 1, LO 1, PAN 2.
+        ("ID_AA64MMFR1_EL1", 0x0021_1000),
+        // UAO 1.
+        ("ID_AA64MMFR2_EL1", 0x10),
+        ("CLIDR_EL1", 0x8200_0023),
+        ("CTR_EL0", 0x8444_c004),
+    ],
+    ccsidr: CCSIDR_A76,
+    features: Features(
+        Features::SET_3D.0
+            | Features::SET_LOR.0
+            | Features::SET_RCPC.0
+            | Features::SET_LSE.0
+            | Y8_SETS_NEOVERSE_N1.0,
+    ),
+    extensions: NEOVERSE_N1_EXTENSIONS,
+};
+
+/// Where our `cortex-a76` and QEMU's `cortex-a76,pmu=off` differ, and why
+/// (phase raspi RK2, RK4): the allow-list of the test
+/// `the_cortex_a76_is_qemus_outside_what_the_emulator_leaves_out`, which
+/// fails on a difference that is not here and on an entry that is no
+/// difference. `qemu` is what QEMU reads at EL1 after its reset.
+pub const A76_DIFFERENCES: &[Difference] = &[
+    Difference {
+        name: "ID_PFR0_EL1",
+        qemu: Some(0x1001_0131),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "ID_PFR1_EL1",
+        qemu: Some(0x1_0000),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "ID_PFR2_EL1",
+        qemu: Some(0x11),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "ID_DFR0_EL1",
+        qemu: Some(0x8),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "ID_MMFR0_EL1",
+        qemu: Some(0x1020_1105),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "ID_MMFR1_EL1",
+        qemu: Some(0x4000_0000),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "ID_MMFR2_EL1",
+        qemu: Some(0x0126_0000),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "ID_MMFR3_EL1",
+        qemu: Some(0x0212_2211),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "ID_MMFR4_EL1",
+        qemu: Some(0x2_1110),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "ID_ISAR0_EL1",
+        qemu: Some(0x0210_1110),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "ID_ISAR1_EL1",
+        qemu: Some(0x1311_2111),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "ID_ISAR2_EL1",
+        qemu: Some(0x2123_2042),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "ID_ISAR3_EL1",
+        qemu: Some(0x0111_2131),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "ID_ISAR4_EL1",
+        qemu: Some(0x1_0142),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "ID_ISAR5_EL1",
+        qemu: Some(0x0101_1121),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "ID_ISAR6_EL1",
+        qemu: Some(0x10),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "MVFR0_EL1",
+        qemu: Some(0x1011_0222),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "MVFR1_EL1",
+        qemu: Some(0x1321_1111),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "MVFR2_EL1",
+        qemu: Some(0x43),
+        why: NO_AARCH32,
+    },
+    Difference {
+        name: "ID_AA64PFR0_EL1",
+        qemu: Some(0x1100_0000_1011_0012),
+        why: "EL0 in AArch64 only (RK2): no AArch32 at EL0",
+    },
+    Difference {
+        name: "ID_AA64DFR0_EL1",
+        qemu: Some(0x1030_5008),
+        why: "the debug architecture of the 3d CPU, Armv8.0 (DebugVer 6); the A76 has Armv8.2's",
+    },
+    Difference {
+        name: "ID_AA64MMFR0_EL1",
+        qemu: Some(0x10_1122),
+        why: "the 4K and 16K granules only and little-endian only: TGran64 is 0xf, BigEnd and \
+              SNSMem are 0",
+    },
+    Difference {
+        name: "ID_AA64MMFR1_EL1",
+        qemu: Some(0x1021_2122),
+        why: "no hardware update of the access and dirty flags (HAFDBS 0), HPDS 1 without the \
+              hardware-use bits, and no EL2: VMIDBits, VH and XNX are 0",
+    },
+    Difference {
+        name: "ID_AA64MMFR2_EL1",
+        qemu: Some(0x1011),
+        why: "CnP and IESB are not modelled",
+    },
+    Difference {
+        name: "SCTLR_EL1",
+        qemu: Some(0x30c5_0838),
+        why: "nTLSMD and LSMAOE, bits of AArch32 at EL0 (RK2), reset to 1 on QEMU and RES0 here",
+    },
+    Difference {
+        name: "SSBS",
+        qemu: Some(0),
+        why: "`MRS` and `MSR` of SSBS need SSBS 2; the A76 says SSBS 1, which QEMU answers them with",
+    },
+    Difference {
+        name: "RMR_EL1",
+        qemu: Some(1),
+        why: "no warm reset by the guest: a reset is a request of the machine",
+    },
+    Difference {
+        name: "S3_1_C15_C3_0",
+        qemu: Some(0x0800_0000),
+        why: "an IMPLEMENTATION DEFINED register of QEMU's Cortex-A cores, which the 3d CPU is not",
+    },
+    Difference {
+        name: "PMCCFILTR_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMCCNTR_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMCEID0_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMCEID1_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMCNTENCLR_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMCNTENSET_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMCR_EL0",
+        qemu: Some(0x410b_3000),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVCNTR0_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVCNTR1_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVCNTR2_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVCNTR3_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVCNTR4_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVCNTR5_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVTYPER0_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVTYPER1_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVTYPER2_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVTYPER3_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVTYPER4_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVTYPER5_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMINTENCLR_EL1",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMINTENSET_EL1",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMOVSCLR_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMOVSSET_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMSELR_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMSWINC_EL0",
+        qemu: None,
+        why: PMU,
+    },
+    Difference {
+        name: "PMUSERENR_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMXEVCNTR_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMXEVTYPER_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+];
+
 /// QEMU's `cortex-a72,pmu=off` as a CPU model: `CORTEX_A72` with the ID
 /// values that the emulator leaves out put back (its AArch32 registers, EL0
 /// and EL1 in AArch32 too, 44 bits and big-endian in `ID_AA64MMFR0_EL1`).

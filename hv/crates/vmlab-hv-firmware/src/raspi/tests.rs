@@ -9,7 +9,8 @@ use std::io::Write as _;
 
 use super::config::{self, Placement};
 use super::testing::{
-    AUDIO_ON, FatKind, TREE_ARGS, Table, build, disable_bt_overlay, dwc2_overlay, phandle, pi4_tree,
+    AUDIO_ON, FatKind, TREE_ARGS, Table, build, disable_bt_overlay, dwc2_overlay, phandle,
+    pi4_tree, pi5_tree,
 };
 use super::tree::{Node, Tree};
 use super::*;
@@ -937,6 +938,144 @@ fn otg_mode_makes_the_socs_xhci_the_usb_host_of_a_cm4_only() {
             "{text:?}"
         );
     }
+}
+
+// ---- RC14: the Pi 5 ----------------------------------------------------------
+
+/// A Pi 5 with `memory_mib` of RAM from 0 without a hole (RD4).
+fn pi5(memory_mib: u64, vcpus: u32) -> Board {
+    let mut board = board(memory_mib, vcpus);
+    board.model = Model::Pi5;
+    board.revision = 0x00c0_4170;
+    board.ram = vec![(0, memory_mib << 20)];
+    board
+}
+
+/// The boot partition of Raspberry Pi OS Lite for a Pi 5: both kernels and
+/// both initial RAM disks, as the image has them, and the Pi 5's tree.
+fn pi5_files() -> Vec<(String, Vec<u8>)> {
+    let kernel8 = gzip(&arm64_kernel(0, 0x20_0000, 4096));
+    let kernel_2712 = gzip(&arm64_kernel(0, 0x30_0000, 8192));
+    vec![
+        ("config.txt".into(), RASPIOS_CONFIG.as_bytes().to_vec()),
+        ("cmdline.txt".into(), RASPIOS_CMDLINE.as_bytes().to_vec()),
+        ("kernel8.img".into(), kernel8),
+        ("kernel_2712.img".into(), kernel_2712),
+        ("initramfs8".into(), b"initramfs8".to_vec()),
+        ("initramfs_2712".into(), b"initramfs_2712".to_vec()),
+        ("bcm2711-rpi-4-b.dtb".into(), pi4_tree()),
+        ("bcm2712-rpi-5-b.dtb".into(), pi5_tree()),
+    ]
+}
+
+#[test]
+fn a_pi_5_boots_kernel_2712_on_its_own_tree_with_the_debug_uart_as_console() {
+    let prepared = run(&pi5_files(), &pi5(4096, 2)).unwrap();
+    let log = &prepared.log;
+    // RF4: kernel_2712.img before kernel8.img, and its initial RAM disk.
+    assert!(
+        log.honoured.iter().any(|l| l == "kernel: kernel_2712.img"),
+        "{log:?}"
+    );
+    assert!(
+        log.honoured
+            .iter()
+            .any(|l| l.starts_with("initramfs: initramfs_2712 at")),
+        "{log:?}"
+    );
+    assert!(
+        log.honoured
+            .iter()
+            .any(|l| l == "device tree: bcm2712-rpi-5-b.dtb"),
+        "{log:?}"
+    );
+    // The [pi5] section of Raspberry Pi OS holds: its overlay is named.
+    assert!(
+        log.ignored
+            .iter()
+            .chain(&log.honoured)
+            .any(|l| l.contains("nospi10")),
+        "{log:?}"
+    );
+    let tree = &prepared.tree;
+    // RF6: the debug PL011 is serial0 and the console, its other aliases go
+    // and `stdout-path` follows; console=serial0 is ttyAMA0.
+    let aliases = tree.node("/aliases").unwrap();
+    assert_eq!(
+        aliases.string("serial0"),
+        Some("/soc@107c000000/serial@7d001000")
+    );
+    assert_eq!(aliases.string("serial10"), None);
+    assert_eq!(aliases.string("uart10"), None);
+    assert_eq!(aliases.string("serial1"), None);
+    assert_eq!(
+        aliases.string("uart0"),
+        Some("/axi/pcie@1000120000/rp1/serial@30000")
+    );
+    let chosen = tree.node("/chosen").unwrap();
+    assert_eq!(chosen.string("stdout-path"), Some("serial0:115200n8"));
+    // No agent UART before RP1 (RC16).
+    assert_eq!(chosen.string("vmlab,agent-uart"), None);
+    let bootargs = chosen.string("bootargs").unwrap();
+    assert!(
+        bootargs.starts_with("reboot=w coherent_pool=1M"),
+        "{bootargs}"
+    );
+    assert!(bootargs.contains("console=ttyAMA0,115200"), "{bootargs}");
+    // No radio: the Bluetooth UART, its child and the radio's SD host.
+    for path in [
+        "/soc@107c000000/serial@7d50c000",
+        "/soc@107c000000/serial@7d50c000/bluetooth",
+        "/axi/mmc@1100000",
+        "/axi/mmc@1100000/wifi@1",
+        // The SPI of `spi10`, whose `spidev` waits on each transfer.
+        "/soc@107c000000/spi@7d004000",
+    ] {
+        assert_eq!(status_of(tree, path).as_deref(), Some("disabled"), "{path}");
+    }
+    assert_eq!(
+        status_of(tree, "/soc@107c000000/serial@7d001000").as_deref(),
+        Some("okay")
+    );
+    // PSCI, not a spin table: no stub page is reserved.
+    assert!(tree.reservations.is_empty(), "{:?}", tree.reservations);
+    // RK7: the CPUs beyond the vCPUs go, whose `reg` is the MPIDR (n << 8).
+    assert!(tree.node("/cpus/cpu@1").is_some());
+    assert!(tree.node("/cpus/cpu@2").is_none());
+    assert!(tree.node("/arm-pmu").is_none());
+    // RF5: the RAM below the VideoCore's 64 MiB, then the rest from 1 GiB,
+    // in cells of two.
+    assert_eq!(
+        reg_of(tree, "/memory@0"),
+        [0, 0, 0, 0x3c00_0000, 0, 0x4000_0000, 0, 0xc000_0000]
+    );
+    // The revision code of the board.
+    assert_eq!(cells_of(tree, "/system", "linux,revision"), [0x00c0_4170]);
+}
+
+#[test]
+fn a_pi_5_takes_kernel8_without_kernel_2712_and_reads_only_the_pi5_section() {
+    let mut files = pi5_files();
+    files.retain(|(name, _)| name != "kernel_2712.img");
+    files[0].1 = b"[pi4]\ngpu_mem=40\n[pi5]\ngpu_mem=128\n[board-type=0x17]\ntotal_mem=2048\n[all]\nauto_initramfs=1\n".to_vec();
+    let prepared = run(&files, &pi5(4096, 4)).unwrap();
+    let log = &prepared.log;
+    assert!(
+        log.honoured.iter().any(|l| l == "kernel: kernel8.img"),
+        "{log:?}"
+    );
+    assert!(
+        log.honoured
+            .iter()
+            .any(|l| l.starts_with("initramfs: initramfs8 at")),
+        "{log:?}"
+    );
+    // [pi5] and [board-type=0x17] hold, [pi4] does not.
+    assert_eq!(prepared.vc_memory, (0x3800_0000, 128 << 20));
+    assert_eq!(
+        reg_of(&prepared.tree, "/memory@0"),
+        [0, 0, 0, 0x3800_0000, 0, 0x4000_0000, 0, 0x4000_0000]
+    );
 }
 
 // ---- RF7: dtparam and dtoverlay --------------------------------------------

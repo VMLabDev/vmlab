@@ -152,6 +152,10 @@ pub struct Reservation {
     pub address: u64,
     pub len: usize,
     pub generation: u64,
+    /// The bytes that the `lr` read, as this hart's own stores since left
+    /// them (`own_write`): the value that an `sc` at the same address and
+    /// size exchanges against (C10).
+    pub value: [u8; 8],
 }
 
 impl Reservation {
@@ -244,6 +248,11 @@ pub struct Cpu<M> {
     frame: Vec<u64>,
     /// Blocks translated since the CPU was made.
     pub translations: u64,
+    /// Instructions retired since the CPU was made, whatever
+    /// `mcountinhibit` says: the count of the windows of a boot and of the
+    /// log of a pause. `minstret` stops when Linux's SBI PMU driver
+    /// inhibits it, early in a boot (C10).
+    pub executed: u64,
     /// The exception of the access that the last block exit refused.
     pending: Option<Trap>,
     /// The bits of the first instruction of the last block run, or `None`
@@ -279,6 +288,7 @@ impl<M: Memory> Cpu<M> {
             blocks: HashMap::default(),
             frame: Vec::new(),
             translations: 0,
+            executed: 0,
             pending: None,
             fetched: None,
             unknown: std::collections::BTreeSet::new(),
@@ -393,6 +403,7 @@ impl<M: Memory> Cpu<M> {
     /// Count `n` retired instructions in `mcycle` and `minstret`, as
     /// `mcountinhibit` allows.
     fn retire(&mut self, n: u64) {
+        self.executed = self.executed.wrapping_add(n);
         let inhibit = self.state.csr.mcountinhibit;
         if inhibit & 1 == 0 {
             self.state.cycle = self.state.cycle.wrapping_add(n);
@@ -606,6 +617,14 @@ impl<M: Memory> Cpu<M> {
                 self.retire(1);
                 Ok(())
             }
+            // A `fence` that orders stores before loads (`lift`): the full
+            // fence of the host.
+            Fence => {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+                self.state.pc = self.state.pc.wrapping_add(u64::from(insn.len));
+                self.retire(1);
+                Ok(())
+            }
             other => unreachable!("not a system instruction of the loop: {other:?}"),
         }
     }
@@ -664,6 +683,7 @@ impl<M: Memory> Cpu<M> {
         }
         self.state.pc = self.state.pc.wrapping_add(u64::from(insn.len));
         self.tick();
+        self.executed = self.executed.wrapping_add(1);
         if count_instret && !written.minstret {
             self.state.instret = self.state.instret.wrapping_add(1);
         }
@@ -728,6 +748,7 @@ impl<M: Memory> Cpu<M> {
                     address,
                     len,
                     generation,
+                    value: buffer,
                 });
                 extend(u64::from_le_bytes(buffer), len)
             }
@@ -748,6 +769,20 @@ impl<M: Memory> Cpu<M> {
                             return Err(fault);
                         }
                         false
+                    }
+                    // The `sc` of its own `lr`: no stamped write reached
+                    // the granules, and then one compare and exchange of
+                    // the host against the value of the `lr`. Another hart
+                    // writes RAM straight and moves no stamp (card S3), so
+                    // the exchange is what fails the `sc` after its store
+                    // (C10); one that wrote the same value back is taken
+                    // as made before the `lr`, as for aarch64 (card #1232).
+                    Some(held) if held.address == address && held.len == len => {
+                        memory_intact(&self.memory, &held)
+                            && self
+                                .memory
+                                .compare_and_store(address, &held.value[..len], &bytes[..len])
+                                .map_err(|_| fault)?
                     }
                     Some(held) => self
                         .memory
@@ -1142,15 +1177,25 @@ fn own_write<M: Memory, T>(
     };
     let lock = memory.transaction_lock();
     let _atomic = lock.as_ref().map(|lock| lock.lock());
-    let intact = memory.reservation_generation(held.address, held.len) == held.generation;
+    let intact = memory_intact(memory, &held);
     let result = write(memory);
     if intact {
+        let mut value = held.value;
+        if memory.read(held.address, &mut value[..held.len]).is_err() {
+            value = held.value;
+        }
         *reservation = Some(Reservation {
             generation: memory.reservation_generation(held.address, held.len),
+            value,
             ..held
         });
     }
     result
+}
+
+/// Whether no stamped write reached the granules of `held` since its `lr`.
+fn memory_intact<M: Memory>(memory: &M, held: &Reservation) -> bool {
+    memory.reservation_generation(held.address, held.len) == held.generation
 }
 
 /// Store `value` at `address` as the Sail model does: an aligned store, or a
