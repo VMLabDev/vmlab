@@ -52,6 +52,9 @@ pub enum Exception {
     PcAlignment,
     /// `BRK` with its immediate.
     Breakpoint(u16),
+    /// `HVC` with its immediate, on a model with EL2 (E5 of phase asahi):
+    /// an exception to EL2, not a call of the machine.
+    HypervisorCall(u16),
 }
 
 /// The fault status code of an address that is wider than the physical
@@ -67,9 +70,15 @@ pub const EXTERNAL: u8 = 0x10;
 const IL: u32 = 1 << 25;
 
 impl Exception {
-    /// ESR_EL1 for the exception, taken from the level `from`.
+    /// ESR_EL1 for the exception, taken from the level `from` to EL1.
     pub fn syndrome(self, from: u8) -> u32 {
-        let lower = u32::from(from == 0);
+        self.syndrome_to(from, 1)
+    }
+
+    /// The syndrome of the exception taken from the level `from` to the
+    /// level `target`: an abort says whether it came from a lower level.
+    pub fn syndrome_to(self, from: u8, target: u8) -> u32 {
+        let lower = u32::from(from < target);
         let (class, iss) = match self {
             Self::Undefined => (0x00, 0),
             // CV and COND say "always", and bit 0 says which instruction.
@@ -93,6 +102,7 @@ impl Exception {
             ),
             Self::PcAlignment => (0x22, 0),
             Self::Breakpoint(immediate) => (0x3c, u32::from(immediate)),
+            Self::HypervisorCall(immediate) => (0x16, u32::from(immediate)),
         };
         class << 26 | IL | iss
     }
@@ -110,7 +120,7 @@ impl Exception {
     /// instruction after a call, the instruction itself after a fault.
     pub fn return_address(self, pc: u64) -> u64 {
         match self {
-            Self::SupervisorCall(_) => pc.wrapping_add(4),
+            Self::SupervisorCall(_) | Self::HypervisorCall(_) => pc.wrapping_add(4),
             _ => pc,
         }
     }
@@ -131,9 +141,38 @@ pub enum Cause {
 }
 
 /// The level that takes an exception or an interrupt from this state. With
-/// EL0 and EL1 that is EL1 always. A CPU with EL2 routes here.
-pub fn target_el(_cause: Cause, _state: &State) -> u8 {
-    1
+/// EL0 and EL1 that is EL1 always. On a model with EL2 (E5 of phase asahi)
+/// EL2 takes what comes from EL2, from EL0 while HCR_EL2.TGE is set, an
+/// `HVC`, an FP access that CPTR_EL2 traps and CPACR_EL1 does not, and the
+/// interrupts that HCR_EL2 routes there. An interrupt that goes to a lower
+/// level than the current one is not taken (`pending`).
+pub fn target_el(cause: Cause, state: &State) -> u8 {
+    if !state.has_el2() {
+        return 1;
+    }
+    let el = state.context.el;
+    let hcr = state.system.regs[reg::HCR_EL2];
+    let tge = hcr & sysreg::HCR_TGE != 0;
+    match cause {
+        Cause::Interrupt(Interrupt::Irq) if tge || hcr & sysreg::HCR_IMO != 0 => 2,
+        Cause::Interrupt(Interrupt::Fiq) if tge || hcr & sysreg::HCR_FMO != 0 => 2,
+        Cause::Interrupt(_) => 1,
+        _ if el == 2 || state.host() => 2,
+        Cause::Exception(Exception::HypervisorCall(_)) => 2,
+        Cause::Exception(Exception::FpAccess) => {
+            let fpen = (state.system.regs[reg::CPACR_EL1] >> 20) & 3;
+            let el1_allows = fpen == 3 || (fpen == 1 && el != 0);
+            if el1_allows { 2 } else { 1 }
+        }
+        Cause::Exception(_) => 1,
+    }
+}
+
+/// Whether CPTR_EL2 traps an FP access of the current level to EL2 while
+/// the level runs in the regime of EL1 (E5 of phase asahi): FPEN has its
+/// bit 0 clear, in the layout with E2H set.
+pub fn cptr_traps_fp(state: &State) -> bool {
+    state.has_el2() && !state.host() && (state.system.regs[reg::CPTR_EL2] >> 20) & 1 == 0
 }
 
 /// The offset of a vector in the table: the kind of entry in the bits 8 and
@@ -154,28 +193,57 @@ pub fn vector_offset(cause: Cause, from: u8, target: u8, sp_sel: bool) -> u64 {
     source + kind
 }
 
+/// The registers that an exception taken to `target` writes: SPSR, ELR,
+/// ESR, FAR and VBAR of that level.
+fn bank(target: u8) -> [usize; 5] {
+    if target == 2 {
+        [
+            reg::SPSR_EL2,
+            reg::ELR_EL2,
+            reg::ESR_EL2,
+            reg::FAR_EL2,
+            reg::VBAR_EL2,
+        ]
+    } else {
+        [
+            reg::SPSR_EL1,
+            reg::ELR_EL1,
+            reg::ESR_EL1,
+            reg::FAR_EL1,
+            reg::VBAR_EL1,
+        ]
+    }
+}
+
 /// Take `cause` at the instruction `pc`: the registers of the target level
 /// get the state, and the CPU goes on at the vector. For an interrupt `pc`
 /// is the instruction that has not run.
 pub fn enter(state: &mut State, cause: Cause, pc: u64) {
     let target = target_el(cause, state);
-    debug_assert_eq!(target, 1, "only EL1 takes exceptions in phase 3d");
     let from = state.context.el;
     let offset = vector_offset(cause, from, target, state.context.sp_sel);
     let saved = u64::from(state.cpsr());
+    let [spsr, elr, esr, far, vbar] = bank(target);
+    let tge = state.system.regs[reg::HCR_EL2] & sysreg::HCR_TGE != 0;
     let system = &mut state.system;
-    system.regs[reg::SPSR_EL1] = saved;
+    system.regs[spsr] = saved;
     match cause {
         Cause::Exception(exception) => {
-            system.regs[reg::ELR_EL1] = exception.return_address(pc);
-            system.regs[reg::ESR_EL1] = u64::from(exception.syndrome(from));
+            system.regs[elr] = exception.return_address(pc);
+            system.regs[esr] = u64::from(exception.syndrome_to(from, target));
             if let Some(address) = exception.far(pc) {
-                system.regs[reg::FAR_EL1] = address;
+                system.regs[far] = address;
             }
         }
-        Cause::Interrupt(_) => system.regs[reg::ELR_EL1] = pc,
+        Cause::Interrupt(_) => system.regs[elr] = pc,
     }
-    let vector = system.regs[reg::VBAR_EL1].wrapping_add(offset);
+    let vector = system.regs[vbar].wrapping_add(offset);
+    // The SCTLR of the level that takes it: SPAN and DSSBS.
+    let sctlr = system.regs[if target == 2 {
+        reg::SCTLR_EL2
+    } else {
+        reg::SCTLR_EL1
+    }];
     // QEMU clears N, Z, C and V at an entry (the lockstep of card C6 found
     // it at the first exception). The saved PSTATE has them, so a guest
     // sees it only in a handler that reads the flags before it sets them.
@@ -184,19 +252,22 @@ pub fn enter(state: &mut State, cause: Cause, pc: u64) {
     state.daif = 0xf;
     state.il = false;
     state.pstate13 = false;
-    // PAN (N1): set unless SCTLR_EL1.SPAN says to keep it. UAO (N6): clear.
+    // PAN (N1): set unless SCTLR.SPAN of the target says to keep it, at an
+    // entry to EL1, and at one to EL2 while TGE is set, when the regime
+    // EL2&0 has the pages of EL0 (E5 of phase asahi). UAO (N6): clear.
     if state.system.model.extensions.contains(Extensions::PAN)
-        && state.system.regs[reg::SCTLR_EL1] & sctlr::SPAN == 0
+        && (target == 1 || tge)
+        && sctlr & sctlr::SPAN == 0
     {
         state.pan = true;
     }
     state.uao = false;
     // DIT clears, as the leader `max` clears it (the lockstep of card Y3
-    // of phase-aarch64-v8x, group system). SSBS takes SCTLR_EL1.DSSBS
-    // (N13).
+    // of phase-aarch64-v8x, group system). SSBS takes SCTLR.DSSBS of the
+    // target (N13).
     state.dit = false;
     if sysreg::SSBS.holds(&state.system) {
-        state.ssbs = state.system.regs[reg::SCTLR_EL1] & sctlr::DSSBS != 0;
+        state.ssbs = sctlr & sctlr::DSSBS != 0;
     }
     state.context.el = target;
     state.context.sp_sel = true;
@@ -214,16 +285,29 @@ pub fn return_is_legal(spsr: u64, from: u8) -> bool {
     !aarch32 && !reserved && level <= from && !(level == 0 && sp_sel)
 }
 
-/// `ERET` at EL1: PSTATE comes from SPSR_EL1 and the PC from ELR_EL1. A
-/// saved state that EL1 cannot return to sets PSTATE.IL and leaves the level
-/// and the stack pointer as they are.
+/// Whether the current level of `state` can return to a saved PSTATE: as
+/// `return_is_legal`, and never to EL1 while HCR_EL2.TGE is set (E5 of
+/// phase asahi).
+pub fn legal_return(spsr: u64, state: &State) -> bool {
+    let level = (spsr >> 2) as u8 & 3;
+    let tge = state.has_el2() && state.system.regs[reg::HCR_EL2] & sysreg::HCR_TGE != 0;
+    return_is_legal(spsr, state.context.el) && !(level == 1 && tge)
+}
+
+/// `ERET` at EL1 or EL2: PSTATE comes from the SPSR of the level and the PC
+/// from its ELR. A saved state that the level cannot return to sets
+/// PSTATE.IL and leaves the level and the stack pointer as they are.
 pub fn exception_return(state: &mut State) {
-    let from = state.context.el;
-    let spsr = state.system.regs[reg::SPSR_EL1];
-    let target = state.system.regs[reg::ELR_EL1];
+    let (spsr, elr) = if state.context.el == 2 {
+        (reg::SPSR_EL2, reg::ELR_EL2)
+    } else {
+        (reg::SPSR_EL1, reg::ELR_EL1)
+    };
+    let spsr = state.system.regs[spsr];
+    let target = state.system.regs[elr];
     state.set_nzcv((spsr >> 28) as u8 & 15);
     state.daif = (spsr >> 6) as u8 & 15;
-    if return_is_legal(spsr, from) {
+    if legal_return(spsr, state) {
         // PAN and UAO (N1, N6) come back with a legal return only: after
         // one to a state that does not exist QEMU's `max` keeps both (the
         // lockstep of card Y6 found UAO kept).
@@ -245,13 +329,23 @@ pub fn exception_return(state: &mut State) {
 }
 
 /// The interrupt that the CPU takes now, when a line is high and PSTATE
-/// does not mask it. FIQ goes first.
+/// does not mask it. FIQ goes first. On a model with EL2 an interrupt that
+/// goes to a higher level than the current one is not masked by PSTATE,
+/// and one that goes to a lower level is not taken (E5 of phase asahi).
 pub fn pending(state: &State, irq: bool, fiq: bool) -> Option<Interrupt> {
     const I: u8 = 2;
     const F: u8 = 1;
-    if fiq && state.daif & F == 0 {
+    let taken = |interrupt: Interrupt, mask: u8| {
+        if !state.has_el2() {
+            return state.daif & mask == 0;
+        }
+        let target = target_el(Cause::Interrupt(interrupt), state);
+        let el = state.context.el;
+        target > el || (target == el && state.daif & mask == 0)
+    };
+    if fiq && taken(Interrupt::Fiq, F) {
         Some(Interrupt::Fiq)
-    } else if irq && state.daif & I == 0 {
+    } else if irq && taken(Interrupt::Irq, I) {
         Some(Interrupt::Irq)
     } else {
         None

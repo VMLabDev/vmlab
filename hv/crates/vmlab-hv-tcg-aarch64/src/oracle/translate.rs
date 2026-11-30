@@ -813,8 +813,19 @@ impl Generator {
         };
 
         // --- the code -----------------------------------------------------
-        let exit_spsr = [0x3c5, 0x3c4, 0x005, 0x145][builder.below(4) as usize];
+        // At EL2 for the group `el2-mmu` (card Z4 of phase asahi, E8): the
+        // image sets E2H and TGE first, and the EL1 names below reach the
+        // registers of the regime EL2&0.
+        let el2 = builder.generator.el2;
+        let exit_spsr = if el2 {
+            [0x3c9, 0x3c8, 0x009, 0x149][builder.below(4) as usize]
+        } else {
+            [0x3c5, 0x3c4, 0x005, 0x145][builder.below(4) as usize]
+        };
         let mut words = vector_table(exit_spsr, !profile.strict);
+        if el2 {
+            words.extend(super::system::el2::prelude());
+        }
         let write = |words: &mut Vec<u32>, register: u16, value: u64| {
             words.extend(asm::load(16, value));
             words.push(asm::msr(register, 16));
@@ -994,12 +1005,14 @@ impl Builder<'_> {
             42..=49 => {
                 let va = self.address();
                 words.extend(asm::load(1, va));
-                let operation =
-                    if self.profile.extensions.contains(Extensions::PAN2) && self.chance(1, 3) {
-                        AT_PAN[self.below(2) as usize]
-                    } else {
-                        op::AT_S1E1R + self.below(4) as u16
-                    };
+                let operation = if self.generator.el2 && self.chance(1, 4) {
+                    // AT S1E2R and S1E2W (card Z4 of phase asahi).
+                    0x23c0 + self.below(2) as u16
+                } else if self.profile.extensions.contains(Extensions::PAN2) && self.chance(1, 3) {
+                    AT_PAN[self.below(2) as usize]
+                } else {
+                    op::AT_S1E1R + self.below(4) as u16
+                };
                 words.push(asm::sys(operation, 1));
                 words.push(asm::mrs(2, reg::PAR_EL1));
             }
@@ -1041,6 +1054,19 @@ impl Builder<'_> {
             58..=62 => {
                 let va = self.address();
                 let extensions = self.profile.extensions;
+                if self.generator.el2 && self.chance(1, 3) {
+                    // VAE2, VALE2 and ALLE2, here and on every CPU (card Z4
+                    // of phase asahi): with E2H the regime EL2&0 has ASIDs.
+                    let argument =
+                        (va >> 12) & ((1 << 44) - 1) | self.generator.rng.next_u64() << 48;
+                    words.extend(asm::load(1, argument));
+                    let crm = [3u16, 7][self.below(2) as usize];
+                    let op2 = [0u16, 1, 5][self.below(3) as usize];
+                    let rt = if op2 == 0 { 31 } else { 1 };
+                    words.push(asm::sys(4 << 11 | 8 << 7 | crm << 3 | op2, rt));
+                    words.push(asm::ISB);
+                    return;
+                }
                 if extensions.contains(Extensions::TLBI_RANGE) && self.chance(1, 3) {
                     // A range form (N11): CRm 6, 2 or 5, op2 1, 3, 5 or 7.
                     let argument = self.range_argument(va, 0) | self.generator.rng.next_u64() << 48;
@@ -1115,8 +1141,14 @@ impl Builder<'_> {
             // those returns.
             74..=78 => {
                 let flags = self.below(16) << 28 | self.below(16) << 6;
-                let saved =
-                    flags | [0b00000, 0b00000, 0b00000, 0b00101, 0b00100][self.below(5) as usize];
+                // At EL2 the other level is EL2 itself: EL1 is no level
+                // that EL2 returns to while TGE is set.
+                let modes = if self.generator.el2 {
+                    [0b00000, 0b00000, 0b00000, 0b01001, 0b01000]
+                } else {
+                    [0b00000, 0b00000, 0b00000, 0b00101, 0b00100]
+                };
+                let saved = flags | modes[self.below(5) as usize];
                 words.extend(asm::load(16, saved));
                 words.push(asm::msr(reg::SPSR_EL1, 16));
                 let here = at + 4 * 5;
