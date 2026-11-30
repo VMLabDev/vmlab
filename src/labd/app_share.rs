@@ -448,7 +448,8 @@ impl ClientRequests {
                 }
                 Ok(Some(_)) => {
                     return Err(
-                        "the client wrote a record that is not `focus`, `raise` or `close`".into(),
+                        "the client wrote a record that is not `focus`, `raise`, `close` or `drop`"
+                            .into(),
                     );
                 }
                 Err(e) => return Err(format!("the client's record stream is unusable: {e}")),
@@ -511,13 +512,18 @@ impl AgentRecords {
                     | AppRecord::WindowChanged { .. }
                     | AppRecord::WindowClosed { .. }
                     | AppRecord::WindowRefused { .. }
-                    | AppRecord::Focused { .. }),
+                    | AppRecord::Focused { .. }
+                    | AppRecord::DropFolder { .. }
+                    | AppRecord::Dropped { .. }),
                 )) => {
                     out.extend(app::encode_record(&record));
                     continue;
                 }
                 Ok(Some(
-                    AppRecord::Focus { .. } | AppRecord::Raise { .. } | AppRecord::Close { .. },
+                    AppRecord::Focus { .. }
+                    | AppRecord::Raise { .. }
+                    | AppRecord::Close { .. }
+                    | AppRecord::Drop { .. },
                 )) => "the agent wrote a request, which only the host writes".into(),
                 Ok(Some(AppRecord::Exited { .. })) => {
                     "the agent wrote an `exited` record, which only the lab daemon writes".into()
@@ -1791,6 +1797,7 @@ mod tests {
             height: 480,
             parent: None,
             resizable: true,
+            dpi: Some(96),
         };
         // One at a time: `read_record` keeps no bytes past its record.
         agent.record(id, AppRecord::Ready { display: None }).await;
@@ -1820,6 +1827,28 @@ mod tests {
         agent.record(id, focused.clone()).await;
         assert_eq!(read_record(&mut client).await, focused);
 
+        // AC10: the drop folder and the answer go out, a drop goes in.
+        let folder = AppRecord::DropFolder {
+            path: r"C:\Users\dev\Downloads\vmlab-drops\1".into(),
+        };
+        agent.record(id, folder.clone()).await;
+        assert_eq!(read_record(&mut client).await, folder);
+        let drop = AppRecord::Drop {
+            id: 5,
+            x: 3,
+            y: 4,
+            paths: vec![r"C:\Users\dev\Downloads\vmlab-drops\1\a.txt".into()],
+        };
+        client.write_all(&app::encode_record(&drop)).await.unwrap();
+        assert_eq!(agent.records_on(id, 1).await, [drop]);
+        let dropped = AppRecord::Dropped {
+            id: 5,
+            ok: true,
+            detail: "copy".into(),
+        };
+        agent.record(id, dropped.clone()).await;
+        assert_eq!(read_record(&mut client).await, dropped);
+
         // A record only the agent writes, from the client.
         client
             .write_all(&app::encode_record(&AppRecord::WindowClosed { id: 5 }))
@@ -1827,7 +1856,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             read_record(&mut client).await,
-            AppRecord::Failed { msg } if msg.contains("not `focus`, `raise` or `close`")
+            AppRecord::Failed { msg } if msg.contains("not `focus`, `raise`, `close` or `drop`")
         ));
         assert!(matches!(agent.next_ctrl().await, HostMsg::Close { id: c } if c == id));
     }

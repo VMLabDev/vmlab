@@ -132,6 +132,13 @@ Not read:
   and call `listen` with `Protocol::X11`. Assert that the target still reads
   `keep me` and still has mode 0644. The test runs without root because the
   chown is to the test's own ids. It fails today.
+- Fixed in card #939 (`e171b7c5`). The `Xauthority` file is made with `O_EXCL`
+  and chowned through its descriptor, a session socket has mode 0600 from its
+  bind, and the hand-over pins the name without following a link and refuses
+  anything but the agent's own socket with one link. The proof tests
+  `an_app_session_does_not_write_through_a_planted_link` and
+  `a_session_socket_swapped_for_a_link_is_not_handed_over` are in
+  `guest/agent/src/app_test.rs`.
 
 ### G2. Every local account of a Windows guest can replace the SYSTEM agent
 
@@ -172,6 +179,20 @@ Not read:
   a test that the repair plan refuses a staging file that exists before the
   push, and that `install.cmd` sets an explicit access list (no inheritance,
   SYSTEM and Administrators full, Users read and execute) on the directory.
+- Fixed in card #940 (`576fd315`). `install.cmd` gives `C:\ProgramData\vmlab`
+  to Administrators and sets its whole access list before the binary lands:
+  nothing inherited, full control for SYSTEM and Administrators, read and
+  execute for Users. A push sets the same list first, renames a staging file
+  that is already there aside, refuses when the directory cannot be secured,
+  and puts the staged file in place only when Administrators or SYSTEM own it.
+  The proof tests are `windows_secures_the_agent_directory_before_the_push`
+  and `windows_refuses_a_staging_file_it_did_not_create` in
+  `src/labd/agent_repair.rs`,
+  `the_windows_install_secures_its_directory_before_the_service_binary_lands`
+  in `src/template/bootstrap.rs` and
+  `a_windows_push_prepares_the_directory_before_it_writes_and_stops_when_it_cannot`
+  in `src/labd/lifecycle_tests.rs`. Not fixed here: a file that a local
+  account put in the directory before the list was set is not removed.
 
 ### G3. Closing an exec kills only its first process, and on two routes not even that
 
@@ -210,6 +231,12 @@ Not read:
   `kill(child, 0)` fails with `ESRCH`. Today the `sleep` is still there. The
   PAM and container routes need a guest with `su` and PAM, or root for the
   namespaces, and belong in `src/labd/agent_conformance.rs`.
+- Fixed in card #943 (`e7b625b0`). An exec starts in its own process group,
+  also across the container trampoline's fork into the PID namespace, and a
+  close signals the group. On the PAM route the kill stops `su`, finds its
+  child and signals that child's group. The proof test
+  `exec_close_kills_what_the_command_started` is in
+  `guest/agent/src/sessions_test.rs`.
 
 ### G4. `AgentSession::recv` is not safe to cancel, and four `select!` loops cancel it
 
@@ -249,6 +276,11 @@ Not read:
   Release the lock, read the rest, and assert that all three frames arrived
   in order and that the mock agent received a `window_adjust`. Today the
   second frame is missing and no grant reaches the agent.
+- Fixed in card #944 (`ee31342d`). `AgentSession::recv` waits only for the
+  queue and returns an event it took without another wait. The `window_adjust`
+  of a grant is written by a task of its own on the connection's runtime. The
+  proof test `a_cancelled_recv_loses_neither_bytes_nor_credit` is in
+  `src/labd/vm_agent.rs`.
 
 ### G5. An exec's background child is killed by SIGPIPE two seconds after the exec ends
 
@@ -275,6 +307,11 @@ Not read:
   and assert that it reads `0`. One MiB is more than the pipe buffer and a
   pump read together, so a write after the pump has gone is certain. Today
   the status is 141.
+- Fixed in card #943 (`e7b625b0`). A pump that stops forwarding goes on
+  reading its pipe and discards the bytes until the last writer closes it, so
+  a background child gets no SIGPIPE. The proof test
+  `a_background_child_survives_its_execs_drain` is in
+  `guest/agent/src/sessions_test.rs`.
 
 ### G6. An honest guest loses an exec channel when stdout and stderr interleave behind a slow consumer
 
@@ -302,6 +339,14 @@ Not read:
   then `eof` and `exited 0`, while the test does not call `recv`. Then read
   the channel to its end and assert 1100 bytes on each stream and exit code
   0. Today the channel ends with the queue error.
+- Fixed in card #944 (`ee31342d`). At the queue depth a frame joins the newest
+  queued event of its own stream, which need not be the last event, so the
+  queue passes the depth by one event per stream at most. The order between
+  the two streams is given up that far behind, and the order within each
+  stream is kept. The proof tests
+  `interleaved_streams_inside_the_window_keep_the_channel` and
+  `a_full_queue_joins_each_stream_and_stays_bounded` are in
+  `src/labd/vm_agent.rs`.
 
 ### G7. The Windows agent does not refuse a NUL in an argument, a variable or a working directory
 
@@ -329,6 +374,10 @@ Not read:
   Today it returns `Ok`. For the environment, a Windows-only test that
   `env_block` or `with_overrides` refuses a key or value with a NUL or a key
   with `=`.
+- Fixed in card #945 (`90957c59`). The Windows spawn routes refuse a NUL in an
+  argument, in an environment name or value, and in the working directory, and
+  an environment name that is empty or holds `=`. The proof test
+  `a_nul_in_an_argument_is_refused` is in `guest/agent/src/spawn.rs`.
 
 ### G8. A pull fails for a destination whose name is near the file name limit
 
@@ -345,6 +394,9 @@ Not read:
 - Test: `a_pull_onto_a_long_name_succeeds` in `src/labd/vm_agent.rs`. Pull a
   file from the mock agent to `<tmp>/` followed by 250 `a` characters.
   Assert success and the content. Today it fails at the create.
+- Fixed in card #945 (`90957c59`). The name of the part-written file is cut on
+  a character boundary so that it stays within 255 bytes with its suffix. The
+  proof test `a_pull_onto_a_long_name_succeeds` is in `src/labd/vm_agent.rs`.
 
 ### G9. A pull needs write access to the destination's directory, not only to the destination
 
@@ -365,6 +417,12 @@ Not read:
   bar is). Make `<tmp>/ro/f` with mode 0644, set `<tmp>/ro` to 0555, pull
   onto `<tmp>/ro/f`, assert success and the content, then put the mode of
   the directory back. Today it fails.
+- Fixed in card #945 (`90957c59`). When a rename would need a directory the
+  user may not write, or would lose another hard link, the verified bytes are
+  written into the existing destination in place. The proof tests
+  `a_pull_onto_a_writable_file_in_a_read_only_directory_succeeds` and
+  `a_pull_onto_a_hard_linked_file_writes_through_both_names` are in
+  `src/labd/vm_agent.rs`.
 
 ## Notes
 

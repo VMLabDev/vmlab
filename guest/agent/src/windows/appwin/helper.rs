@@ -34,11 +34,12 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, DispatchMessageW, EVENT_MAX, EVENT_MIN, EnumWindows, GW_OWNER, GWL_EXSTYLE,
-    GWL_STYLE, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GWL_STYLE, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow,
     IsWindowVisible, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW,
-    QS_ALLINPUT, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
-    SetWindowPos, ShowWindow, SwitchToThisWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+    QS_ALLINPUT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos,
+    ShowWindow, SwitchToThisWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME,
 };
 
@@ -46,7 +47,7 @@ use super::capture::{Capture, Capturer};
 use super::device::{self, Device};
 use crate::appwin::lines::{Changed, FromHelper, Opened, ToHelper};
 use crate::appwin::region::{
-    FOCUSED, Geometry, MINIMIZED, Published, Refusal, SUSPENDED, VISIBLE, Window, Writer,
+    Desktop, FOCUSED, Geometry, MINIMIZED, Published, Refusal, SUSPENDED, VISIBLE, Window, Writer,
 };
 use crate::appwin::tracker::{Change, Seen, Tracker};
 use crate::windows::port::wide;
@@ -153,6 +154,12 @@ struct Helper {
     unserved: BTreeSet<u64>,
     suspended: bool,
     build: u32,
+    /// The drop folder of each app session (AC10).
+    drop_folders: BTreeMap<u32, String>,
+    /// The drop that runs, if any: one at a time, as there is one cursor.
+    dropping: Option<u64>,
+    drops_tx: mpsc::Sender<(u64, super::drop_files::Outcome)>,
+    drops: mpsc::Receiver<(u64, super::drop_files::Outcome)>,
 }
 
 fn windows_build() -> u32 {
@@ -184,6 +191,7 @@ impl Helper {
             return Err(format!("CreateEventW: {}", std::io::Error::last_os_error()));
         }
         let capturer = Capturer::new()?;
+        let (drops_tx, drops) = mpsc::channel();
         Ok(Self {
             device,
             writer,
@@ -196,6 +204,10 @@ impl Helper {
             unserved: BTreeSet::new(),
             suspended: false,
             build,
+            drop_folders: BTreeMap::new(),
+            dropping: None,
+            drops_tx,
+            drops,
         })
     }
 
@@ -253,6 +265,9 @@ impl Helper {
             // SAFETY: a handle the agent duplicated into this process.
             unsafe { CloseHandle(job) };
         }
+        for (_, folder) in std::mem::take(&mut self.drop_folders) {
+            remove_drop_folder(&folder);
+        }
         self.writer.stop();
         result
     }
@@ -288,6 +303,10 @@ impl Helper {
                     Err(mpsc::TryRecvError::Empty) => break,
                 }
             }
+            while let Ok((id, (ok, detail))) = self.drops.try_recv() {
+                self.dropping = None;
+                send(replies, &FromHelper::Dropped { id, ok, detail })?;
+            }
             self.writer.tick();
             if self.writer.host_epoch_moved() {
                 for (id, refusal) in self.writer.reclaim() {
@@ -312,6 +331,7 @@ impl Helper {
                     }
                 }
                 self.place_all();
+                self.place_desktop();
             }
             if !self.suspended {
                 self.capture_all(replies)?;
@@ -328,6 +348,16 @@ impl Helper {
                 }
                 self.tracker.watch(session, Instant::now());
                 WINDOWS_CHANGED.store(true, Ordering::Release);
+                match make_drop_folder(session) {
+                    Ok(path) => {
+                        self.drop_folders.insert(session, path.clone());
+                        send(replies, &FromHelper::DropFolder { session, path })?;
+                    }
+                    Err(e) => send(
+                        replies,
+                        &FromHelper::Log(format!("no drop folder for files from the host: {e}")),
+                    )?,
+                }
             }
             ToHelper::Unwatch { session } => {
                 for change in self.tracker.unwatch(session) {
@@ -337,7 +367,22 @@ impl Helper {
                     // SAFETY: our duplicate of the session's job.
                     unsafe { CloseHandle(job) };
                 }
+                if let Some(folder) = self.drop_folders.remove(&session) {
+                    remove_drop_folder(&folder);
+                }
             }
+            ToHelper::Drop { id, x, y, paths } => match self.drop_files(id, x, y, paths) {
+                Ok(None) => {}
+                Ok(Some(note)) => send(replies, &FromHelper::Log(note))?,
+                Err(detail) => send(
+                    replies,
+                    &FromHelper::Dropped {
+                        id,
+                        ok: false,
+                        detail,
+                    },
+                )?,
+            },
             ToHelper::Raise { id } => {
                 if let Some(hwnd) = self.hwnd_of(id) {
                     // SAFETY: a window of this desktop; a closed one fails.
@@ -369,6 +414,45 @@ impl Helper {
             }
         }
         Ok(())
+    }
+
+    /// AC10, U9: drops files of the window's session folder on the window at
+    /// pixel `x`, `y` of its frame. The window comes to the front first, so
+    /// that it is the window under the point. The answer comes when the drag
+    /// thread ends; what `Ok` holds is a line to log.
+    fn drop_files(
+        &mut self,
+        id: u64,
+        x: u32,
+        y: u32,
+        paths: Vec<String>,
+    ) -> Result<Option<String>, String> {
+        if let Some(other) = self.dropping {
+            return Err(format!("a drop on window {other:#x} still runs"));
+        }
+        let (hwnd, session) = self
+            .served
+            .iter()
+            .find(|(_, s)| s.window.id() == id)
+            .map(|(&h, s)| (h, s.session))
+            .ok_or("no such window")?;
+        let folder = self
+            .drop_folders
+            .get(&session)
+            .ok_or("the session has no drop folder")?;
+        super::drop_files::inside(folder, &paths)?;
+        let seen = self.tracker.get(hwnd).ok_or("no such window")?;
+        let (width, height) = self.writer.size(&self.served[&hwnd].window);
+        let point = (
+            seen.x + x.min(width.saturating_sub(1)) as i32,
+            seen.y + y.min(height.saturating_sub(1)) as i32,
+        );
+        let (focused, how) = focus(hwnd as HWND);
+        self.dropping = Some(id);
+        super::drop_files::start(id, point, paths, self.drops_tx.clone());
+        Ok((!focused).then(|| {
+            format!("drop on window {id:#x}: it did not come to the front ({how}); dropping anyway")
+        }))
     }
 
     fn hwnd_of(&self, id: u64) -> Option<HWND> {
@@ -448,13 +532,12 @@ impl Helper {
             flags |= SUSPENDED;
         }
         let parent = self.served.get(&seen.owner).map_or(0, |s| s.window.id());
-        let dpi = super::late::dpi_for_window(seen.hwnd as HWND);
         Geometry {
             x: seen.x,
             y: seen.y,
             flags,
             parent,
-            dpi,
+            dpi: seen.dpi,
         }
     }
 
@@ -527,6 +610,7 @@ impl Helper {
                         height: h,
                         parent: geometry.parent,
                         resizable: seen.resizable,
+                        dpi: seen.dpi,
                     }),
                 )?;
             }
@@ -542,6 +626,7 @@ impl Helper {
                             minimized: seen.minimized,
                             focused: seen.focused,
                             suspended: self.suspended,
+                            dpi: seen.dpi,
                         }),
                     )?;
                 }
@@ -631,6 +716,25 @@ impl Helper {
             }
         }
         if moved {
+            self.device.ring();
+        }
+    }
+
+    /// U10: the bounding rectangle of every monitor, in the physical pixels
+    /// that the window positions are in (the helper is per-monitor aware).
+    /// The host scales the absolute pointer to it, which is what the guest's
+    /// absolute pointing device spans.
+    fn place_desktop(&mut self) {
+        // SAFETY: plain queries.
+        let desktop = unsafe {
+            Desktop {
+                x: GetSystemMetrics(SM_XVIRTUALSCREEN),
+                y: GetSystemMetrics(SM_YVIRTUALSCREEN),
+                width: GetSystemMetrics(SM_CXVIRTUALSCREEN).max(0) as u32,
+                height: GetSystemMetrics(SM_CYVIRTUALSCREEN).max(0) as u32,
+            }
+        };
+        if desktop.width > 0 && desktop.height > 0 && self.writer.set_desktop(desktop) {
             self.device.ring();
         }
     }
@@ -804,9 +908,58 @@ fn describe(hwnd: HWND, foreground: HWND) -> (Seen, String) {
             minimized,
             focused: hwnd == foreground,
             resizable: style & WS_THICKFRAME != 0,
+            dpi: super::late::dpi_for_window(hwnd),
             eligible: visible && cloaked == 0 && !toolwindow && !owned_popup && sized,
         };
         (seen, why)
+    }
+}
+
+/// AC10: a new, empty folder of the console user's for the files the host
+/// drops on one app session's windows: `Downloads\vmlab-drops\<session>-<time>`
+/// in the user's profile.
+fn make_drop_folder(session: u32) -> Result<String, String> {
+    let profile = profile_dir().ok_or("the user's profile directory is unknown")?;
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let path = format!(r"{profile}\Downloads\vmlab-drops\{session}-{seconds}");
+    std::fs::create_dir_all(&path).map_err(|e| format!("{path}: {e}"))?;
+    Ok(path)
+}
+
+/// At the end of a session: its drop folder goes when nothing was dropped,
+/// and `vmlab-drops` when it is empty then. A folder with files stays.
+fn remove_drop_folder(folder: &str) {
+    let path = std::path::Path::new(folder);
+    if std::fs::remove_dir(path).is_ok()
+        && let Some(parent) = path.parent()
+    {
+        let _ = std::fs::remove_dir(parent);
+    }
+}
+
+/// The helper's own user's profile directory.
+fn profile_dir() -> Option<String> {
+    use windows_sys::Win32::Security::TOKEN_QUERY;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW;
+    // SAFETY: the process token, closed below; a size query, then a fetch
+    // into a buffer of that size.
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut len: u32 = 0;
+        GetUserProfileDirectoryW(token, std::ptr::null_mut(), &mut len);
+        let mut buf = vec![0u16; len.max(1) as usize];
+        let ok = len != 0 && GetUserProfileDirectoryW(token, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(token);
+        let s = String::from_utf16_lossy(&buf)
+            .trim_end_matches('\0')
+            .to_string();
+        (ok && !s.is_empty()).then_some(s)
     }
 }
 

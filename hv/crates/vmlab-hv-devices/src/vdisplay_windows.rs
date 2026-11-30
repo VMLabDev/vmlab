@@ -24,6 +24,14 @@ pub const HELPER_ACTIVE: u64 = 0x300;
 pub const HEARTBEAT: u64 = 0x308;
 pub const TABLE_SEQUENCE: u64 = 0x310;
 pub const HELPER_EPOCH: u64 = 0x314;
+/// The guest desktop (apps console U10): a sequence, odd while the helper
+/// writes, then x and y (i32) and width and height (u32) of the bounding
+/// rectangle of every guest monitor, in the coordinates of the slots'
+/// positions.
+pub const DESKTOP_SEQ: u64 = 0x318;
+pub const DESKTOP: u64 = 0x320;
+/// The largest desktop side the reader takes: sixteen 4K monitors in a row.
+pub const MAX_DESKTOP: u32 = 16 * WindowDisplay::MAX_WIDTH;
 
 /// Offsets inside one 128-byte slot (L3).
 pub mod slot {
@@ -176,6 +184,8 @@ pub struct WindowReader {
     refused: BTreeMap<Refusal, u64>,
     retries: u64,
     warned: BTreeMap<Refusal, Instant>,
+    /// The last whole read of the guest desktop (U10).
+    desktop: Option<vmlab_hv_display::Desktop>,
 }
 
 impl WindowReader {
@@ -196,6 +206,7 @@ impl WindowReader {
             refused: BTreeMap::new(),
             retries: 0,
             warned: BTreeMap::new(),
+            desktop: None,
         })
     }
 
@@ -207,6 +218,36 @@ impl WindowReader {
     /// Reads that found the sequence moved and read again (L4).
     pub fn retries(&self) -> u64 {
         self.retries
+    }
+
+    /// The guest desktop the helper wrote (U10): `None` before it wrote
+    /// one (and after a reset, which empties the header), and for a size of
+    /// 0 or past [`MAX_DESKTOP`]. While the helper writes it, the last whole
+    /// read stands.
+    pub fn desktop(&mut self) -> Option<vmlab_hv_display::Desktop> {
+        let r = &self.region;
+        let seq = r.load_u32(DESKTOP_SEQ);
+        if seq == 0 {
+            self.desktop = None;
+            return None;
+        }
+        if seq % 2 == 1 {
+            return self.desktop;
+        }
+        let desktop = vmlab_hv_display::Desktop {
+            x: r.load_u32(DESKTOP) as i32,
+            y: r.load_u32(DESKTOP + 4) as i32,
+            width: r.load_u32(DESKTOP + 8),
+            height: r.load_u32(DESKTOP + 12),
+        };
+        fence(Ordering::Acquire);
+        if r.load_u32(DESKTOP_SEQ) != seq {
+            return self.desktop;
+        }
+        self.desktop = Some(desktop).filter(|d| {
+            (1..=MAX_DESKTOP).contains(&d.width) && (1..=MAX_DESKTOP).contains(&d.height)
+        });
+        self.desktop
     }
 
     /// Every change since the last poll: frames of windows with a new
@@ -574,6 +615,43 @@ mod tests {
         assert!(Device::new_windows(SIZE, 0).is_err());
         assert!(Device::new_windows(SIZE, 33).is_err());
         assert!(WindowReader::new(Device::new(128 << 20).unwrap().region).is_err());
+    }
+
+    /// U10: the guest desktop is read whole, never while the helper writes
+    /// it, and never with a size of 0 or past the bound; a reset empties it.
+    #[test]
+    fn the_guest_desktop_is_read_between_writes_and_a_reset_empties_it() {
+        let mut device = Device::new_windows(SIZE, 1).unwrap();
+        let mut reader = WindowReader::new(device.region.clone()).unwrap();
+        let r = device.region.clone();
+        assert_eq!(reader.desktop(), None, "nothing written");
+        let write = |seq: u32, x: i32, y: i32, w: u32, h: u32| {
+            r.store_u32(DESKTOP, x as u32);
+            r.store_u32(DESKTOP + 4, y as u32);
+            r.store_u32(DESKTOP + 8, w);
+            r.store_u32(DESKTOP + 12, h);
+            r.store_u32(DESKTOP_SEQ, seq);
+        };
+        write(1, -1920, 0, 3840, 1080);
+        assert_eq!(reader.desktop(), None, "an odd sequence: being written");
+        write(2, -1920, 0, 3840, 1080);
+        let two = Some(vmlab_hv_display::Desktop {
+            x: -1920,
+            y: 0,
+            width: 3840,
+            height: 1080,
+        });
+        assert_eq!(reader.desktop(), two);
+        write(3, 0, 0, 1, 1);
+        assert_eq!(reader.desktop(), two, "being written: the last read stands");
+        write(4, 0, 0, 0, 1080);
+        assert_eq!(reader.desktop(), None, "a width of 0");
+        write(6, 0, 0, MAX_DESKTOP + 1, 1080);
+        assert_eq!(reader.desktop(), None, "wider than the bound");
+        write(8, 0, 0, 1920, 1080);
+        assert!(reader.desktop().is_some());
+        device.reset().unwrap();
+        assert_eq!(reader.desktop(), None, "a reset writes the header again");
     }
 
     #[test]
