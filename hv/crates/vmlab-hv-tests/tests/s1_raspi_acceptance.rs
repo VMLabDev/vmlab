@@ -877,6 +877,13 @@ fn acceptance(image: &Image, board: &Board) {
     let model = ok(&mut agent, "tr -d '\\0' < /proc/device-tree/model");
     assert!(model.starts_with(board.model), "{model}");
     eprintln!("RO7 7 {tag}: the reboot came back to the login and the agent at {:.1} s", run.secs());
+    // Where a power-off stops, it says so on the serial log: the kernel's
+    // and systemd's messages go to the console from here on.
+    exec(
+        &mut agent,
+        "echo 8 > /proc/sys/kernel/printk; systemd-analyze set-log-target console >/dev/null 2>&1; \
+         systemd-analyze set-log-level info >/dev/null 2>&1; true",
+    );
     agent
         .shutdown("powerdown", NO_LIMIT)
         .expect("the agent powers off");
