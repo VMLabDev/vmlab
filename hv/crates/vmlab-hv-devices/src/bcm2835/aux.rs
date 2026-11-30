@@ -10,10 +10,15 @@
 //! `IER` (and the high byte), `IIR`, `LCR`, `MCR`, `LSR`, `MSR`, scratch,
 //! then the extra control (0x60), status (0x64) and baud (0x68) registers.
 //!
-//! A transmitted byte leaves at once, so the transmitter is always empty
-//! and idle. The receive FIFO holds 8 bytes. The interrupt is a level: a
-//! byte waits with the receive interrupt enabled, or the transmit
-//! interrupt is enabled.
+//! Both FIFOs hold 8 bytes. A transmitted byte goes into the transmit FIFO,
+//! which drains into the host end as fast as it takes bytes: a host end
+//! that is full (a nonblocking socket whose reader is behind) keeps the
+//! bytes in the FIFO, and the guest sees it fill, as a real UART's FIFO
+//! fills at its baud rate, so no byte is lost on the way out (card RC9:
+//! the agent's frames over this port lost bytes when they were dropped
+//! instead). The interrupt is a level: a byte waits with the receive
+//! interrupt enabled, or the transmit FIFO is empty with the transmit
+//! interrupt enabled.
 //!
 //! Where the document and QEMU's model (RS6, RS7) differ this model follows
 //! the document: QEMU reads `LCR`, `MCR`, scratch and baud as 0, keeps no
@@ -48,6 +53,8 @@ pub struct Aux {
     cntl: u32,
     baud: u32,
     fifo: std::collections::VecDeque<u8>,
+    /// The transmit FIFO: what the host end has not taken yet.
+    tx: std::collections::VecDeque<u8>,
 }
 
 impl Aux {
@@ -65,6 +72,35 @@ impl Aux {
             cntl: 3,
             baud: 0,
             fifo: Default::default(),
+            tx: Default::default(),
+        }
+    }
+
+    /// Move what the transmit FIFO holds into the host end, as far as it
+    /// takes bytes, and update the interrupt. The machine calls it at each
+    /// poll, beside [`Aux::receive`].
+    pub fn transmit(&mut self) {
+        self.drain();
+        self.update();
+    }
+
+    fn drain(&mut self) {
+        while let Some(&byte) = self.tx.front() {
+            match self.out.write(&[byte]) {
+                Ok(0) => break,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    break;
+                }
+                // A host end that fails must not stop the guest's UART.
+                Ok(_) | Err(_) => {
+                    self.tx.pop_front();
+                }
+            }
         }
     }
 
@@ -91,7 +127,8 @@ impl Aux {
 
     fn pending(&self) -> bool {
         self.enabled()
-            && ((self.ier & IER_RX != 0 && !self.fifo.is_empty()) || self.ier & IER_TX != 0)
+            && ((self.ier & IER_RX != 0 && !self.fifo.is_empty())
+                || (self.ier & IER_TX != 0 && self.tx.is_empty()))
     }
 
     fn update(&self) {
@@ -121,14 +158,31 @@ impl Aux {
             }
             0x0c => self.lcr,
             0x10 => self.mcr,
-            0x14 => 0x60 | u32::from(!self.fifo.is_empty()),
+            // Bit 5: the transmit FIFO takes a byte; bit 6: it is empty.
+            0x14 => {
+                u32::from(self.tx.len() < FIFO) << 5
+                    | u32::from(self.tx.is_empty()) << 6
+                    | u32::from(!self.fifo.is_empty())
+            }
             // No modem lines.
             0x18 => 0,
             0x1c => self.scratch,
             0x20 => self.cntl,
+            // Bits 0 to 3: a byte waits, the transmit FIFO takes one, the
+            // receiver is idle, the transmitter is idle; 8 and 9: the
+            // transmit FIFO is empty, the transmitter is done; then the
+            // two levels.
             0x24 => {
-                let count = self.fifo.len() as u32;
-                0x30e | u32::from(count != 0) | count << 16
+                let (count, sent) = (self.fifo.len() as u32, self.tx.len() as u32);
+                let empty = u32::from(sent == 0);
+                u32::from(count != 0)
+                    | u32::from(self.tx.len() < FIFO) << 1
+                    | 1 << 2
+                    | empty << 3
+                    | empty << 8
+                    | empty << 9
+                    | count << 16
+                    | sent << 24
             }
             0x28 => self.baud,
             _ => 0,
@@ -139,15 +193,22 @@ impl Aux {
         let dlab = self.lcr & LCR_DLAB != 0;
         match offset {
             0x00 if dlab => self.baud = (self.baud & 0xff00) | (value & 0xff),
+            // A byte written to a full FIFO is lost, as on the board; the
+            // driver waits for bit 5 of `LSR`.
             0x00 => {
-                let _ = self.out.write_all(&[value as u8]);
-                let _ = self.out.flush();
+                if self.tx.len() < FIFO {
+                    self.tx.push_back(value as u8);
+                }
+                self.drain();
             }
             0x04 if dlab => self.baud = (self.baud & 0xff) | (value & 0xff) << 8,
             0x04 => self.ier = value & (IER_RX | IER_TX),
             0x08 => {
                 if value & 0b10 != 0 {
                     self.fifo.clear();
+                }
+                if value & 0b100 != 0 {
+                    self.tx.clear();
                 }
             }
             0x0c => self.lcr = value & 0xff,
@@ -210,6 +271,9 @@ struct Saved {
     cntl: u32,
     baud: u32,
     fifo: Vec<u8>,
+    /// Absent from a section written before card RC9: empty.
+    #[serde(default)]
+    tx: Vec<u8>,
 }
 
 impl Snapshot for Aux {
@@ -229,6 +293,7 @@ impl Snapshot for Aux {
                 cntl: self.cntl,
                 baud: self.baud,
                 fifo: self.fifo.iter().copied().collect(),
+                tx: self.tx.iter().copied().collect(),
             },
         )
     }
@@ -236,6 +301,7 @@ impl Snapshot for Aux {
     fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
         let saved: Saved = super::load_state(MAGIC, bytes, "raspi/aux")?;
         if saved.fifo.len() > FIFO
+            || saved.tx.len() > FIFO
             || saved.enables > 7
             || saved.ier & !(IER_RX | IER_TX) != 0
             || saved.lcr > 0xff
@@ -256,6 +322,7 @@ impl Snapshot for Aux {
         self.cntl = saved.cntl;
         self.baud = saved.baud;
         self.fifo = saved.fifo.into();
+        self.tx = saved.tx.into();
         self.update();
         Ok(())
     }
@@ -284,6 +351,62 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// A host end that takes `room` bytes, then would block.
+    #[derive(Clone)]
+    struct Slow(Arc<Mutex<(Vec<u8>, usize)>>);
+    impl Write for Slow {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let mut inner = self.0.lock();
+            if inner.1 == 0 {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            let count = bytes.len().min(inner.1);
+            inner.1 -= count;
+            inner.0.extend_from_slice(&bytes[..count]);
+            Ok(count)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_host_end_that_is_behind_fills_the_transmit_fifo_and_loses_nothing() {
+        let slow = Slow(Arc::new(Mutex::new((Vec::new(), 2))));
+        let line = Arc::new(Level::default());
+        let mut aux = Aux::new(SerialOut::new(Box::new(slow.clone())), line.clone());
+        write(&mut aux, 0x44, IER_TX);
+        assert!(
+            line.0.load(Ordering::SeqCst),
+            "empty: the transmit interrupt"
+        );
+        for byte in b"0123456789" {
+            write(&mut aux, 0x40, u32::from(*byte));
+        }
+        // Two left, the other eight wait in the FIFO, which is full, and
+        // the driver sees it full.
+        assert_eq!(slow.0.lock().0, b"01");
+        assert_eq!(read(&mut aux, 0x54) & 0x60, 0);
+        assert_eq!(read(&mut aux, 0x64) >> 24, 8);
+        assert!(!line.0.load(Ordering::SeqCst));
+        aux.transmit();
+        assert_eq!(slow.0.lock().0, b"01");
+        slow.0.lock().1 = 100;
+        aux.transmit();
+        assert_eq!(slow.0.lock().0, b"0123456789");
+        assert_eq!(read(&mut aux, 0x54) & 0x60, 0x60);
+        assert!(line.0.load(Ordering::SeqCst));
+        // What waits survives a snapshot.
+        slow.0.lock().1 = 0;
+        write(&mut aux, 0x40, u32::from(b'x'));
+        let saved = aux.save_state().unwrap();
+        let mut copy = Aux::new(SerialOut::new(Box::new(slow.clone())), line.clone());
+        copy.restore_state(&saved).unwrap();
+        slow.0.lock().1 = 100;
+        copy.transmit();
+        assert_eq!(slow.0.lock().0.last(), Some(&b'x'));
     }
 
     fn read(aux: &mut Aux, offset: u64) -> u32 {

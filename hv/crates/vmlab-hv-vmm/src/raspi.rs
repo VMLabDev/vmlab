@@ -142,6 +142,10 @@ pub mod map {
     pub const HIGH_RAM_BASE: u64 = 0x1_0000_0000;
     pub const SYSTEM_TIMER: u64 = 0xfe00_3000;
     pub const DMA: u64 = 0xfe00_7000;
+    /// The AXI bridges of the power manager, its `asb` range (card RC9).
+    pub const ASB: u64 = 0xfe00_a000;
+    /// Its second block on the BCM2711, the `rpivid_asb` range.
+    pub const RPIVID_ASB: u64 = 0xfec1_1000;
     pub const MAILBOX: u64 = 0xfe00_b880;
     pub const PM: u64 = 0xfe10_0000;
     pub const CPRMAN: u64 = 0xfe10_1000;
@@ -220,6 +224,8 @@ pub mod map {
 pub const DEVICES: &[(u64, u64)] = &[
     (map::SYSTEM_TIMER, systimer::SIZE),
     (map::DMA, dma::SIZE),
+    (map::ASB, 0x100),
+    (map::RPIVID_ASB, 0x100),
     (map::MAILBOX, mailbox::SIZE),
     (map::PM, pm::SIZE),
     (map::CPRMAN, 0x2000),
@@ -763,7 +769,7 @@ impl Peripherals {
     }
 
     /// Fire the timers, go on with the DMA channels that wait for a DREQ,
-    /// feed the mini UART, and say what the power manager, or the
+    /// drain and feed the mini UART, and say what the power manager, or the
     /// power-off pin of a Pi 400, asks for.
     pub(crate) fn poll(&self) -> Option<Action> {
         self.systimer.lock().tick();
@@ -775,6 +781,9 @@ impl Peripherals {
         }
         if let Some(dwc2) = &self.dwc2 {
             dwc2.lock().advance();
+        }
+        if let Some(aux) = &self.aux {
+            aux.lock().transmit();
         }
         if let Some((agent, aux)) = self.agent.as_ref().zip(self.aux.as_ref()) {
             let mut aux = aux.lock();
@@ -1745,6 +1754,8 @@ pub fn assemble(
     if is_b2(board) {
         file_blocks.push((map::AVS, 0xf00, Kind::Avs, &[][..]));
         file_blocks.push((map::ARM_LOCAL, 0x100, Kind::Plain, &[][..]));
+        file_blocks.push((map::ASB, 0x100, Kind::Asb, &[][..]));
+        file_blocks.push((map::RPIVID_ASB, 0x100, Kind::RpividAsb, &[][..]));
     }
     for (base, size, kind, reset) in file_blocks {
         let file = Arc::new(Mutex::new(RegisterFile::new(kind, size, reset)));
