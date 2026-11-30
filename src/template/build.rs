@@ -3409,10 +3409,7 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         assert_eq!(lf.lab.vms[0].accel, Some(AccelMode::Tcg));
         let profiles = crate::profiles::ProfileSet::shipped().unwrap();
         let resolved = crate::qemu::resolve::resolve_vm(&lf.lab.vms[0], None, &profiles).unwrap();
-        assert_eq!(
-            crate::qemu::plan_accel(&resolved, true).unwrap(),
-            crate::qemu::AccelPlan::Tcg
-        );
+        assert_eq!(resolved.accel.map(|a| a.mode), Some(AccelMode::Tcg));
     }
 
     /// A `tcg` inherited from a layered source meets the block's own

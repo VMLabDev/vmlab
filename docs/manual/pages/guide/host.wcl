@@ -495,9 +495,9 @@ DOC
 
   h2 "QEMU or vmlab-hv"
 
-  callout "Existing x86 QEMU machines move to vmlab-hv" {
+  callout "Existing QEMU machines move to vmlab-hv" {
     kind = :warning
-    body = "An x86 or x86_64 VM or container with a QEMU identity moves to vmlab-hv at its next start. Explicit machine and host hypervisor settings still take precedence. vmlab-hv requires usable KVM."
+    body = "QEMU runs no machine any more. A VM or container of any architecture with a QEMU identity moves to vmlab-hv at its next start. An x86 or x86_64 machine on vmlab-hv requires usable KVM."
   }
 
   p <<'DOC'
@@ -547,9 +547,6 @@ GPU, a `gpu {}` block, a TPM, a `cpu_model`, more than 32 vCPUs, `accel = "kvm"`
 next start, by the same rules as the x86 move above, and fails its start the
 same way when vmlab-hv refuses it.
 
-QEMU stays available for aarch64 to troubleshoot: set `hypervisor = "qemu"`
-on the VM, or `hypervisor { vm = "qemu" }` in the host config.
-
 Emulation is slow next to KVM. A heavily loaded host can push a guest's
 boot past its own timeouts: Fedora 44 at one vCPU fell into emergency mode on
 systemd's 90 s device timeout at a host load of about 14. Run aarch64 guests
@@ -576,18 +573,16 @@ vmlab-hv refuses, for a riscv64 VM, a `gpu {}` block, `usb = true`, a TPM,
 `audio` or `microphone`, secure boot, a `cpu_model`, more than eight vCPUs,
 `accel = "kvm"` and `qemu_args`, each by name. There is no fallback to QEMU,
 and a riscv64 VM that ran on QEMU moves to vmlab-hv at its next start, as an
-aarch64 one does. QEMU stays available for riscv64 to troubleshoot, with
-`hypervisor = "qemu"`. A boot takes about twice QEMU's time.
+aarch64 one does. A boot takes about twice QEMU's time.
 DOC
 
-  h3 "QEMU runs no x86 guest"
+  h3 "QEMU runs no machine"
 
   p <<'DOC'
-vmlab-hv is the only hypervisor for x86 and x86_64 guests, and it runs
-aarch64 and riscv64 guests on its own emulator (see below). QEMU runs an
-aarch64 or riscv64 guest only when a setting puts it there. Each way an x86 machine used to reach QEMU is now an
-error, from `vmlab validate` and again from `vmlab up` and `vmlab vm start`,
-naming the machine and the fix:
+vmlab-hv is the only hypervisor. It runs x86 and x86_64 guests under KVM,
+and aarch64 and riscv64 guests on its own emulator (see above). Each way a
+machine used to reach QEMU is now an error, from `vmlab validate` and again
+from `vmlab up` and `vmlab vm start`, naming the machine and the fix:
 DOC
 
   table {
@@ -612,11 +607,9 @@ an offline snapshot. Offline snapshots restore under either hypervisor.
 DOC
 
   p <<'DOC'
-Every new x86, aarch64 or riscv64 VM and every container on an x86_64 host
-selects vmlab-hv, and what vmlab-hv refuses of them is an error. Any other
-VM falls back to QEMU, with the reason in `status`, `status --json`, and an info line
-at `up`. Containers require KVM and never
-fall back to TCG.
+Every machine selects vmlab-hv, and what vmlab-hv refuses of it is an error:
+nothing falls back to QEMU. Containers require KVM and never fall back to
+TCG.
 vmlab-hv is vmlab's own
 hypervisor, built a phase at a time, on an x86_64 host with a usable
 `/dev/kvm`; it has no TCG fallback. It runs container micro-VMs, and modern

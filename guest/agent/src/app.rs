@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -30,7 +30,7 @@ use std::time::Duration;
 use vmlab_agent_proto::app::{self, AppMode, AppRecord};
 use vmlab_agent_proto::{AgentMsg, FrameKind, Logon, RecvWindow};
 
-use crate::mux::{Credit, Input, Mux, Platform, pump_out};
+use crate::mux::{Credit, Input, InputRx, Mux, Platform, pump_out};
 
 /// Total time an RDP connection's dial may take. Under the host's wait for
 /// `opened`, so a guest with no RDP listener comes back as an error naming
@@ -83,6 +83,8 @@ impl Default for Tuning {
 pub struct Apps {
     sessions: Mutex<HashMap<u32, Arc<AppSession>>>,
     tuning: Mutex<Tuning>,
+    /// The next ticket of a console start (see [`Apps::reserve`]).
+    next_ticket: AtomicU64,
 }
 
 impl Apps {
@@ -127,6 +129,42 @@ impl Apps {
             session.close();
         }
     }
+
+    /// Hold `id` for a console session whose start is still running, and
+    /// return the ticket [`settle`](Self::settle) names it by. `None` when
+    /// the id is already a session.
+    fn reserve(&self, id: u32) -> Option<u64> {
+        let ticket = self.next_ticket.fetch_add(1, Ordering::Relaxed);
+        self.insert(id, AppSession::Starting(ticket))
+            .then_some(ticket)
+    }
+
+    /// Put the started `session` in the place `ticket` holds. False, with
+    /// nothing changed, when the place is gone: the host closed the channel,
+    /// or a new host connection dropped every start, while it ran.
+    fn settle(&self, id: u32, ticket: u64, session: AppSession) -> bool {
+        let mut sessions = self.sessions.lock().unwrap();
+        match sessions.get(&id).map(|s| &**s) {
+            Some(AppSession::Starting(held)) if *held == ticket => {
+                sessions.insert(id, Arc::new(session));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Give up the place `ticket` holds, after a start that failed. True
+    /// when it was still held, so the host still waits on the open.
+    fn release(&self, id: u32, ticket: u64) -> bool {
+        let mut sessions = self.sessions.lock().unwrap();
+        match sessions.get(&id).map(|s| &**s) {
+            Some(AppSession::Starting(held)) if *held == ticket => {
+                sessions.remove(&id);
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 /// One app session, as `OpenAppConn` needs to find it.
@@ -138,12 +176,16 @@ enum AppSession {
     Parking(Arc<parking::Endpoint>),
     /// A console session (apps console B1): no connections at all.
     Console(Arc<dyn ConsoleApp>),
+    /// A console session whose start runs on its own thread (it can wait
+    /// for the capture helper for many seconds after a guest restart), by
+    /// the ticket of that start.
+    Starting(u64),
 }
 
 impl AppSession {
     fn close(&self) {
         match self {
-            AppSession::Rdp => {}
+            AppSession::Rdp | AppSession::Starting(_) => {}
             AppSession::Console(console) => console.close(),
             #[cfg(target_os = "linux")]
             AppSession::Parking(endpoint) => endpoint.close(),
@@ -201,6 +243,21 @@ pub enum ConsoleEvent {
     Failed(String),
 }
 
+/// How a platform starts a console app session (apps console B1): `argv` in
+/// the console session inside a job, its windows served by the capture
+/// helper, whose records arrive on the sender. The error is what the open
+/// fails with. A value, because the start runs off the thread that reads
+/// the port and can take many seconds.
+pub type ConsoleStart = Arc<
+    dyn Fn(
+            &[String],
+            Option<&str>,
+            std::sync::mpsc::Sender<ConsoleEvent>,
+        ) -> Result<Arc<dyn ConsoleApp>, String>
+        + Send
+        + Sync,
+>;
+
 /// One console app session as the platform runs it: the program in the
 /// console session inside a job, its windows served by the capture helper.
 pub trait ConsoleApp: Send + Sync {
@@ -219,6 +276,13 @@ pub trait ConsoleApp: Send + Sync {
 /// report the program's exit once its job is empty. The program runs as the
 /// user logged on at the console, so the open takes no logon: the host
 /// refuses `--user` for another account before it asks (Q3).
+///
+/// The start runs on a thread of its own and `opened` (or the refusal)
+/// follows it. Right after a guest restart it waits for the new desktop and
+/// the capture helper for many seconds, and on the thread that reads the
+/// port that wait silenced the agent: a second `app run` then found no
+/// answer to its ping, replaced the connection, and so lost the first
+/// open (checklist F1).
 fn open_console(mux: &Mux, platform: &dyn Platform, id: u32, spec: AppSpec, logon: Option<Logon>) {
     if logon.is_some() {
         mux.send_error(
@@ -231,22 +295,20 @@ fn open_console(mux: &Mux, platform: &dyn Platform, id: u32, spec: AppSpec, logo
         mux.send_error(Some(id), "app: a console session needs a program to run");
         return;
     }
-    let (events_tx, events) = std::sync::mpsc::channel();
-    let console = match platform.app_console(&spec.argv, spec.cwd.as_deref(), events_tx) {
-        Ok(console) => console,
+    let start = match platform.app_console() {
+        Ok(start) => start,
         Err(e) => {
             mux.send_error(Some(id), e);
             return;
         }
     };
-    if !mux
-        .apps()
-        .insert(id, AppSession::Console(Arc::clone(&console)))
-    {
-        console.close();
+    let Some(ticket) = mux.apps().reserve(id) else {
         mux.send_error(Some(id), "channel id already in use");
         return;
-    }
+    };
+    // Registered before the start, so the host's close and a new host
+    // connection end it like any channel: either takes the place the start
+    // holds, and the start then ends what it started and says nothing.
     let end_mux = mux.clone();
     let Some((input, credit)) =
         mux.register(id, None, Some(Box::new(move || end_mux.apps().end(id))))
@@ -254,6 +316,40 @@ fn open_console(mux: &Mux, platform: &dyn Platform, id: u32, spec: AppSpec, logo
         mux.apps().end(id);
         return;
     };
+    let mux = mux.clone();
+    thread::spawn(move || {
+        let (events_tx, events) = std::sync::mpsc::channel();
+        match start(&spec.argv, spec.cwd.as_deref(), events_tx) {
+            Ok(console) => {
+                if mux
+                    .apps()
+                    .settle(id, ticket, AppSession::Console(Arc::clone(&console)))
+                {
+                    serve_console(&mux, id, console, events, input, credit);
+                } else {
+                    // Nobody waits on it any more: end what was started.
+                    console.close();
+                }
+            }
+            Err(e) => {
+                if mux.apps().release(id, ticket) {
+                    mux.send_error(Some(id), e);
+                    mux.remove_finished(id);
+                }
+            }
+        }
+    });
+}
+
+/// Serve a started console session on channel `id`, registered already.
+fn serve_console(
+    mux: &Mux,
+    id: u32,
+    console: Arc<dyn ConsoleApp>,
+    events: std::sync::mpsc::Receiver<ConsoleEvent>,
+    input: InputRx,
+    credit: Arc<Credit>,
+) {
     mux.send_ctrl(&AgentMsg::Opened { id });
     let records = Records::new(mux, id, credit);
     records.send(&AppRecord::Ready { display: None });
@@ -432,7 +528,7 @@ pub fn open_conn(mux: &Mux, id: u32, app: u32) {
     };
     match &*session {
         AppSession::Rdp => dial_rdp(mux, id, mux.apps().tuning().rdp_port),
-        AppSession::Console(_) => mux.send_error(
+        AppSession::Console(_) | AppSession::Starting(_) => mux.send_error(
             Some(id),
             format!("app: app session {app} is a console session, which has no connections"),
         ),
