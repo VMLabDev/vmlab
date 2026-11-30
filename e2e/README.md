@@ -111,7 +111,10 @@ features on vmlab-hv without it. `app.console` installs the IVSHMEM driver
 `vmlab app run --via console --clipboard` on Xvfb, where `vmlab-hv-viewer`
 renders with lavapipe, and checks the window's title and colour, text typed
 with xdotool, a click, a second window, the clipboard both ways and the exit
-code. `app.rdp` runs the same program over RemoteApp on a second Xvfb with no
+code. `app.console.p2` opens the program's context menu, which
+must show as a popup host window at the click and take a click, then resizes
+the host window, which the guest window must follow, and resizes it past the
+guest desktop, which the guest clamps and the host window takes back. `app.rdp` runs the same program over RemoteApp on a second Xvfb with no
 Composite extension and openbox, which xfreerdp needs, after it disconnects
 the console session: Windows refuses an RDP logon of the account active at
 the console.

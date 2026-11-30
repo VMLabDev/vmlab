@@ -122,6 +122,7 @@ fn fields(out: &mut String, fields: &Fields) {
                 "boolean" => "false".into(),
                 s if s.starts_with("array<") => "[]".into(),
                 "OpenFlags" => "all flags false".into(),
+                s if s.starts_with("int") || s.starts_with("uint") => "0".into(),
                 _ => panic!("undocumented default for {name}"),
             }
         } else {

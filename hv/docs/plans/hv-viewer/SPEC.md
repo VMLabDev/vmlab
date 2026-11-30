@@ -135,8 +135,8 @@ design's change to this spec (its decision D4). The protocol's own text is in
   socket, in the framing of the agent's app vocabulary (`len u32 LE | JSON`,
   tagged by `record`): `window_opened`, `window_changed` (with `suspended`),
   `window_closed`, `window_refused`, `focused`, `log`, `diagnostic`, `exited`
-  and `failed`. It writes `focus`, `raise` and `close` on the same socket. A
-  record it does not know is skipped.
+  and `failed`. It writes `focus`, `raise`, `close` and `resize` on the same
+  socket. A record it does not know is skipped.
 - **Core.** `app.rs` holds a table of window surfaces keyed by window id where
   the console core holds one surface. A `window_opened` subscribes to the
   window on the display socket, a `window_closed` unsubscribes, and a
@@ -171,9 +171,27 @@ design's change to this spec (its decision D4). The protocol's own text is in
   `focused` with the same id and sequence arrives or 100 ms pass. Pointer
   moves in a row coalesce in the hold. An answer to an older request does
   not end the hold.
-- **Size (W9).** A host window has the size of its guest window and is not
-  resizable from the host. A size change that the guest makes is followed. No
-  RequestSize is sent in app mode.
+- **Size (W9).** A host window opens at the size of its guest window, and a
+  size change that the guest makes is followed. The host window of a guest
+  window that can be resized can be resized on the host: the viewer sends
+  `resize { id, width, height }`, at most one per 50 ms for a window (the
+  last size of a burst goes when that has passed), and keeps the host's size
+  while the guest's frames have another, for 500 ms after the last size it
+  asked. Then it takes the guest window's size: the guest's desktop does not
+  grow, and the agent clamps the size to the work area of the window's
+  monitor (U7). No RequestSize is sent in app mode.
+- **Popups (P2).** A `window_opened` with `popup` and a `parent` is a menu, a
+  drop-down list or a tooltip. Its root is the first window up its parents
+  that is not a popup, and every window record carries the window's position
+  on the guest desktop, so the popup's place against its root is known. On
+  X11 its host window has no frame, is override-redirect with the window type
+  of a popup menu, and lies at the root's host window plus that place; it
+  moves with the root. On Wayland, where a client cannot place a top-level
+  window (U8), the popup gets no host window: it is drawn into its root's
+  host window at its place, cut at the root's edges, and the root's pointer
+  positions reach it in the guest, where it is on top. A popup is never
+  raised, focused or resized from the host. A popup whose parents are gone is
+  a window of its own.
 - **Suspended (W11).** A window whose `suspended` is set is drawn dimmed to half
   brightness, and its title says to use `vmlab console`.
 

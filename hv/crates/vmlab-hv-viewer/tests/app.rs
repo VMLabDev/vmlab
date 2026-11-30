@@ -2,6 +2,8 @@
 //! (apps console P1: the viewer core tests). Several window surfaces, frames
 //! to the right one, a close, a size change, pointer positions that carry
 //! the window id, the focus hold of B6, and a client that did not subscribe.
+//! P2 (AC9): a host resize asked of the guest and the guest's answer
+//! followed, and popups placed against their root and drawn into it.
 //! No test waits on a clock: the hold runs on instants the test makes, and an
 //! absence is shown by the order of what does arrive.
 
@@ -9,13 +11,14 @@ use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use vmlab_hv_display::{
     Capabilities, Client, Cursor, DisplayServer, Frame, FrameSource, InputSink, Message, Pixels,
     Rect,
 };
 use vmlab_hv_viewer::app::{
-    AppCore, AppEvent, AppRequest, Change, DropPlan, HOLD, HostCursor, Received,
+    AppCore, AppEvent, AppRequest, Change, DropPlan, HOLD, HostCursor, RESIZE_EVERY, Received,
+    SETTLE,
 };
 
 struct Source(Mutex<Frame>);
@@ -121,6 +124,25 @@ fn opened(id: u64, title: &str, width: u32, height: u32) -> AppEvent {
         height,
         parent: None,
         resizable: true,
+        popup: false,
+        x: 0,
+        y: 0,
+        dpi: None,
+    }
+}
+
+fn popup(id: u64, parent: u64, x: i32, y: i32) -> AppEvent {
+    AppEvent::WindowOpened {
+        id,
+        pid: Some(4),
+        title: String::new(),
+        width: 2,
+        height: 2,
+        parent: Some(parent),
+        resizable: true,
+        popup: true,
+        x,
+        y,
         dpi: None,
     }
 }
@@ -374,6 +396,175 @@ fn a_client_that_did_not_subscribe_gets_no_window() {
     fixture.stop();
 }
 
+fn resize(id: u64, width: u32, height: u32) -> AppRequest {
+    AppRequest::Resize { id, width, height }
+}
+
+#[test]
+fn a_host_resize_is_asked_of_the_guest_and_its_answer_followed() {
+    let mut fixture = Fixture::new();
+    let mut core = fixture.core();
+    core.event(opened(1, "Notepad", 4, 2)).unwrap();
+    core.event(AppEvent::WindowOpened {
+        id: 2,
+        pid: None,
+        title: "About".into(),
+        width: 2,
+        height: 2,
+        parent: None,
+        resizable: false,
+        popup: false,
+        x: 0,
+        y: 0,
+        dpi: None,
+    })
+    .unwrap();
+    fixture.server.publish_window(1, frame(1, 4, 2)).unwrap();
+    assert_eq!(next_frame(&mut core), (1, 1, 4, 2));
+    let t0 = Instant::now();
+
+    // The guest window's own size, which the shell set, asks nothing; a
+    // window that cannot be resized asks nothing.
+    assert!(core.resized(1, (4, 2), 1., t0).is_empty());
+    assert!(core.resized(2, (8, 8), 1., t0).is_empty());
+    assert!(core.follow(1, t0));
+
+    // A drag: the first size goes at once, the next ones of the burst wait
+    // for RESIZE_EVERY and go as one, the last.
+    assert_eq!(core.resized(1, (8, 4), 1., t0), vec![resize(1, 8, 4)]);
+    let t1 = t0 + RESIZE_EVERY / 5;
+    assert!(core.resized(1, (9, 4), 1., t1).is_empty());
+    assert!(core.resized(1, (10, 5), 1., t1).is_empty());
+    assert_eq!(core.deadline(), Some(t0 + RESIZE_EVERY));
+    assert!(core.resize_requests(t0 + RESIZE_EVERY / 2).is_empty());
+    let t2 = t0 + RESIZE_EVERY;
+    assert_eq!(core.resize_requests(t2), vec![resize(1, 10, 5)]);
+    assert!(core.resize_requests(t2).is_empty());
+
+    // A frame of another size while the host waits: the host window keeps
+    // the size it asked.
+    fixture.server.publish_window(1, frame(2, 8, 4)).unwrap();
+    assert_eq!(next_frame(&mut core), (1, 2, 8, 4));
+    assert!(!core.follow(1, t2));
+    assert_eq!(core.deadline(), Some(t1 + SETTLE));
+    assert!(
+        core.settled(t1 + SETTLE - Duration::from_millis(1))
+            .is_empty()
+    );
+    // The guest kept 8x4 (its work area, U7): after SETTLE the host window
+    // goes back to it, and the size it then has asks nothing.
+    assert_eq!(core.settled(t1 + SETTLE), vec![1]);
+    assert_eq!(core.deadline(), None);
+    assert!(core.resized(1, (8, 4), 1., t1 + SETTLE).is_empty());
+
+    // A frame of the asked size ends the wait at once.
+    let t3 = t1 + SETTLE + RESIZE_EVERY;
+    assert_eq!(core.resized(1, (6, 3), 1., t3), vec![resize(1, 6, 3)]);
+    fixture.server.publish_window(1, frame(3, 6, 3)).unwrap();
+    assert_eq!(next_frame(&mut core), (1, 3, 6, 3));
+    assert!(core.follow(1, t3));
+    assert_eq!(core.deadline(), None);
+
+    // AC10: a host window shows the guest window at the host's scale, and a
+    // host resize asks for guest pixels. A guest window at 192 DPI on a
+    // host at scale 1 has a host window of half its pixels.
+    let mut hidpi = opened(3, "HiDPI", 8, 4);
+    if let AppEvent::WindowOpened { dpi, .. } = &mut hidpi {
+        *dpi = Some(192);
+    }
+    core.event(hidpi).unwrap();
+    assert!(core.resized(3, (4, 2), 1., t3).is_empty(), "its own size");
+    assert_eq!(core.resized(3, (5, 3), 1., t3), vec![resize(3, 10, 6)]);
+    drop(core);
+    fixture.stop();
+}
+
+#[test]
+fn popups_are_placed_against_their_root_and_drawn_into_it() {
+    let mut fixture = Fixture::new();
+    let mut core = fixture.core();
+    let mut root = opened(1, "main", 4, 2);
+    if let AppEvent::WindowOpened { x, y, .. } = &mut root {
+        (*x, *y) = (100, 50);
+    }
+    core.event(root).unwrap();
+    // A menu at (102, 51), and its submenu at (99, 50), past the root's
+    // left edge.
+    assert_eq!(
+        core.event(popup(2, 1, 102, 51)).unwrap(),
+        vec![Change::Opened(2)]
+    );
+    let mut sub = popup(3, 2, 99, 50);
+    if let AppEvent::WindowOpened { width, height, .. } = &mut sub {
+        (*width, *height) = (2, 1);
+    }
+    core.event(sub).unwrap();
+    // A popup whose parent this viewer does not know is a window of its own.
+    core.event(popup(4, 99, 0, 0)).unwrap();
+
+    assert_eq!(core.root(1), None);
+    assert_eq!(core.root(2), Some(1));
+    assert_eq!(core.root(3), Some(1));
+    assert_eq!(core.root(4), None);
+    assert_eq!(core.offset(2), Some((2, 1)));
+    assert_eq!(core.offset(3), Some((-1, 0)));
+    assert_eq!(core.popups_of(1), vec![2, 3]);
+    assert!(!core.windows[&2].resizable, "a popup is never resized");
+    // A popup is neither raised nor focused: its root keeps the guest focus.
+    assert!(core.entered(2).is_empty());
+    assert!(core.focus(2, true, Instant::now()).unwrap().is_empty());
+    assert!(!core.holding(2));
+
+    // Nothing to draw in before the popups have pixels.
+    fixture.server.publish_window(1, frame(10, 4, 2)).unwrap();
+    assert_eq!(next_frame(&mut core), (1, 10, 4, 2));
+    assert!(core.composed(1).is_none());
+    fixture.server.publish_window(2, frame(20, 2, 2)).unwrap();
+    fixture.server.publish_window(3, frame(30, 2, 1)).unwrap();
+    for _ in 0..2 {
+        next_frame(&mut core);
+    }
+    // Drawn in at their places, the newest on top, clipped to the root.
+    let composed = core.composed(1).unwrap();
+    assert_eq!((composed.width, composed.height), (4, 2));
+    let row = |y: usize| -> Vec<u8> {
+        (0..4)
+            .map(|x| composed.pixels[y * composed.stride as usize + x * 4])
+            .collect()
+    };
+    assert_eq!(row(0), vec![30, 10, 10, 10]);
+    assert_eq!(row(1), vec![10, 10, 20, 20]);
+    // The root's own pixels are left alone.
+    assert!(
+        core.windows[&1]
+            .surface()
+            .unwrap()
+            .pixels
+            .iter()
+            .all(|p| *p == 10)
+    );
+
+    // The root moves in the guest: the popups lie elsewhere against it.
+    core.event(AppEvent::WindowChanged {
+        id: 1,
+        title: None,
+        minimized: None,
+        focused: None,
+        suspended: None,
+        x: Some(101),
+        y: None,
+        dpi: None,
+    })
+    .unwrap();
+    assert_eq!(core.offset(2), Some((1, 1)));
+
+    // The root closes: its popups have nothing to be shown against.
+    core.event(AppEvent::WindowClosed { id: 1 }).unwrap();
+    assert_eq!(core.root(2), None);
+    assert_eq!(core.offset(3), None);
+    drop(core);
+}
+
 /// AC10: the guest window's DPI sizes its host window at the host's scale,
 /// from the record that opens it and from a change when it moves to a
 /// monitor of another scale; a window from an agent before AC10 is 96.
@@ -389,6 +580,9 @@ fn the_host_size_follows_the_guest_dpi_and_the_host_scale() {
         height: 150,
         parent: None,
         resizable: true,
+        popup: false,
+        x: 0,
+        y: 0,
         dpi: Some(144),
     })
     .unwrap();
@@ -412,6 +606,8 @@ fn the_host_size_follows_the_guest_dpi_and_the_host_scale() {
             minimized: None,
             focused: None,
             suspended: None,
+            x: None,
+            y: None,
             dpi: Some(96),
         })
         .unwrap(),

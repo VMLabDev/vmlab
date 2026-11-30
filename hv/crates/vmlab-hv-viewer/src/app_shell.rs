@@ -1,5 +1,9 @@
 //! App mode's winit event loop (W7 to W11): one host window per guest window
 //! of the app session, no keyboard grab, the window cursor as the host's own.
+//! P2 (AC9): a host resize asks the guest for the size (W9), and a popup is a
+//! borderless override-redirect window placed against its root on X11, and
+//! drawn into its root's host window on Wayland, where a client cannot place
+//! a window (U8).
 //! The state and every decision are in `app.rs`; this file only moves
 //! events between winit, the display connection and the app channel.
 //!
@@ -27,10 +31,13 @@ use std::time::Instant;
 use vmlab_hv_display::Rect;
 use winit::{
     application::ApplicationHandler,
-    dpi::PhysicalSize,
+    dpi::{PhysicalPosition, PhysicalSize},
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    platform::{scancode::PhysicalKeyExtScancode, wayland::WindowAttributesExtWayland},
+    platform::{
+        scancode::PhysicalKeyExtScancode,
+        wayland::{EventLoopExtWayland, WindowAttributesExtWayland},
+    },
     window::{CustomCursor, Icon, Window, WindowId},
 };
 
@@ -69,6 +76,11 @@ struct App {
     /// winit names one file per event.
     dropped: BTreeMap<u64, Vec<PathBuf>>,
     exit: Option<Result<i32>>,
+    /// Popups are drawn into their root's host window (Wayland, U8).
+    compose: bool,
+    /// The root each drawn-in popup is shown in, to repaint it when the
+    /// popup closes.
+    drawn_in: BTreeMap<u64, u64>,
 }
 
 impl App {
@@ -134,10 +146,20 @@ impl App {
     fn change(&mut self, event_loop: &ActiveEventLoop, change: Change) -> Result<()> {
         match change {
             Change::Opened(id) => self.open(event_loop, id)?,
-            Change::Closed(id) => self.close(id),
+            Change::Closed(id) => self.close(id)?,
             Change::Changed(id) => {
-                // A new DPI (the guest window moved to another monitor).
-                self.fit(id);
+                if let Some(root) = self.drawn_in.get(&id).copied() {
+                    return self.paint(root);
+                }
+                // A new DPI (the guest window moved to another monitor), unless
+                // the host window waits for a size it asked (W9).
+                if self
+                    .core
+                    .as_mut()
+                    .is_some_and(|core| core.follow(id, Instant::now()))
+                {
+                    self.fit(id);
+                }
                 let Some(core) = &self.core else {
                     return Ok(());
                 };
@@ -150,24 +172,12 @@ impl App {
                     host.window.set_title(&title);
                     host.title = title;
                 }
-                host.window.set_minimized(entry.minimized);
-                // A change of `suspended` repaints the whole picture.
-                if let (Some(frame), Some(surface)) = (&entry.current, entry.surface()) {
-                    let dimmed = entry.dimmed_view();
-                    let mut frame = frame.clone();
-                    frame.damage = vec![Rect {
-                        x: 0,
-                        y: 0,
-                        width: surface.width,
-                        height: surface.height,
-                    }];
-                    host.renderer.present(
-                        &host.window,
-                        Some(dimmed.as_ref().unwrap_or(surface)),
-                        Some(&frame),
-                        &crate::Cursor::default(),
-                    )?;
+                if !entry.popup {
+                    host.window.set_minimized(entry.minimized);
                 }
+                // A change of `suspended` repaints the whole picture.
+                self.paint(id)?;
+                self.place_popups(id);
             }
             Change::Exited(code) => self.finish(event_loop, Ok(code)),
             Change::Failed(message) => {
@@ -180,31 +190,53 @@ impl App {
     }
 
     fn open(&mut self, event_loop: &ActiveEventLoop, id: u64) -> Result<()> {
-        let Some(entry) = self.core.as_ref().and_then(|core| core.windows.get(&id)) else {
+        let Some(core) = self.core.as_ref() else {
+            return Ok(());
+        };
+        let Some(entry) = core.windows.get(&id) else {
             return Ok(());
         };
         let title = entry.host_title(&self.machine);
-        // W9: the size of the guest window, not resizable from the host;
-        // AC10: at the host's scale. The primary monitor's scale is a first
-        // guess (Wayland names none); `fit` corrects it once the window has
-        // its own.
+        let root = core.root(id).filter(|root| self.windows.contains_key(root));
+        if let Some(root) = root
+            && self.compose
+        {
+            // U8: drawn into the root's host window, which takes its input.
+            self.drawn_in.insert(id, root);
+            return self.paint(root);
+        }
+        // W9: the size of the guest window, resizable when the guest window
+        // is; AC10: at the host's scale. The primary monitor's scale is a
+        // first guess (Wayland names none); `fit` corrects it once the window
+        // has its own.
         let scale = event_loop
             .primary_monitor()
             .map_or(1., |monitor| monitor.scale_factor());
         let (width, height) =
             crate::app::host_size(entry.width.max(1), entry.height.max(1), entry.dpi, scale);
-        let window = event_loop.create_window(
-            Window::default_attributes()
-                .with_name("dev.vmlab.viewer", "dev.vmlab.viewer")
-                .with_window_icon(Some(Icon::from_rgba(
-                    include_bytes!("../assets/icon.rgba").to_vec(),
-                    64,
-                    64,
-                )?))
-                .with_title(&title)
-                .with_resizable(false)
-                .with_inner_size(PhysicalSize::new(width, height)),
-        )?;
+        let mut attributes = Window::default_attributes()
+            .with_name("dev.vmlab.viewer", "dev.vmlab.viewer")
+            .with_window_icon(Some(Icon::from_rgba(
+                include_bytes!("../assets/icon.rgba").to_vec(),
+                64,
+                64,
+            )?))
+            .with_title(&title)
+            .with_resizable(entry.resizable)
+            .with_inner_size(PhysicalSize::new(width, height));
+        if let Some(position) = root.and_then(|root| self.popup_position(id, root)) {
+            // A popup on X11: no frame, out of the window manager's hands,
+            // at its place against its root.
+            use winit::platform::x11::{WindowAttributesExtX11, WindowType};
+            attributes = WindowAttributesExtX11::with_x11_window_type(
+                attributes,
+                vec![WindowType::PopupMenu],
+            );
+            attributes = WindowAttributesExtX11::with_override_redirect(attributes, true)
+                .with_decorations(false)
+                .with_position(position);
+        }
+        let window = event_loop.create_window(attributes)?;
         let renderer = Renderer::new(&window, false)?;
         self.ids.insert(window.id(), id);
         let host = HostWindow {
@@ -220,10 +252,78 @@ impl App {
         Ok(())
     }
 
-    fn close(&mut self, id: u64) {
+    fn close(&mut self, id: u64) -> Result<()> {
         if let Some(host) = self.windows.remove(&id) {
             self.ids.remove(&host.window.id());
         }
+        if let Some(root) = self.drawn_in.remove(&id) {
+            self.paint(root)?;
+        }
+        Ok(())
+    }
+
+    /// Where the host window of popup `id` goes: its root's host window plus
+    /// the popup's place against the root in the guest.
+    fn popup_position(&self, id: u64, root: u64) -> Option<PhysicalPosition<i32>> {
+        let core = self.core.as_ref()?;
+        let (dx, dy) = core.offset(id)?;
+        let host = self.windows.get(&root)?;
+        let at = host.window.inner_position().ok()?;
+        // Guest pixels to host pixels at the root's DPI and scale (AC10).
+        let factor =
+            crate::app::host_factor(core.windows.get(&root)?.dpi, host.window.scale_factor());
+        let scaled = |d: i32| (f64::from(d) * factor).round() as i32;
+        Some(PhysicalPosition::new(at.x + scaled(dx), at.y + scaled(dy)))
+    }
+
+    /// Put the host windows of the popups of `id` (or of its root, for a
+    /// popup) at their places again: the root moved, on the host or in the
+    /// guest.
+    fn place_popups(&self, id: u64) {
+        let Some(core) = &self.core else {
+            return;
+        };
+        let root = core.root(id).unwrap_or(id);
+        for popup in core.popups_of(root) {
+            if let (Some(host), Some(position)) =
+                (self.windows.get(&popup), self.popup_position(popup, root))
+            {
+                host.window.set_outer_position(position);
+            }
+        }
+    }
+
+    /// Present the whole picture of host window `id` again: with its popups
+    /// drawn in (U8), dimmed when suspended (W11), else its surface.
+    fn paint(&mut self, id: u64) -> Result<()> {
+        let Some(core) = &self.core else {
+            return Ok(());
+        };
+        let (Some(entry), Some(host)) = (core.windows.get(&id), self.windows.get_mut(&id)) else {
+            return Ok(());
+        };
+        let (Some(frame), Some(surface)) = (&entry.current, entry.surface()) else {
+            return Ok(());
+        };
+        let composed = if self.compose {
+            core.composed(id)
+        } else {
+            None
+        };
+        let view = composed.or_else(|| entry.dimmed_view());
+        let mut frame = frame.clone();
+        frame.damage = vec![Rect {
+            x: 0,
+            y: 0,
+            width: surface.width,
+            height: surface.height,
+        }];
+        host.renderer.present(
+            &host.window,
+            Some(view.as_ref().unwrap_or(surface)),
+            Some(&frame),
+            &crate::Cursor::default(),
+        )
     }
 
     /// Set the window cursor (W5) as the host cursor of one host window.
@@ -288,33 +388,10 @@ impl App {
                 match core.receive(packet)? {
                     Received::Nothing => {}
                     Received::Cursor => self.cursor_changed(event_loop),
-                    Received::Gone(id) => self.close(id),
+                    Received::Gone(id) => self.close(id)?,
                     Received::Frame(id, frame) => {
-                        self.fit(id);
+                        let result = self.frame(id, &frame);
                         let core = self.core.as_ref().context("display not connected")?;
-                        let result = match (core.windows.get(&id), self.windows.get_mut(&id)) {
-                            (Some(entry), Some(host)) => {
-                                let surface = entry.surface().context("missing surface")?;
-                                let dimmed = entry.dimmed_view();
-                                let mut frame = frame.clone();
-                                if dimmed.is_some() {
-                                    frame.damage = vec![Rect {
-                                        x: 0,
-                                        y: 0,
-                                        width: surface.width,
-                                        height: surface.height,
-                                    }];
-                                }
-                                // present waits for the GPU before it returns.
-                                host.renderer.present(
-                                    &host.window,
-                                    Some(dimmed.as_ref().unwrap_or(surface)),
-                                    Some(&frame),
-                                    &crate::Cursor::default(),
-                                )
-                            }
-                            _ => Ok(()),
-                        };
                         core.release(&frame)?;
                         result?;
                     }
@@ -328,6 +405,38 @@ impl App {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Show a frame of window `id`: in its own host window, or in its root's
+    /// for a drawn-in popup.
+    fn frame(&mut self, id: u64, frame: &crate::Frame) -> Result<()> {
+        if let Some(root) = self.drawn_in.get(&id).copied() {
+            return self.paint(root);
+        }
+        let now = Instant::now();
+        let core = self.core.as_mut().context("display not connected")?;
+        // W9: the host window follows the guest window's size at the host's
+        // scale (AC10), unless it waits for the guest to take a size the
+        // host asked (U7).
+        if core.follow(id, now) {
+            self.fit(id);
+        }
+        let core = self.core.as_ref().context("display not connected")?;
+        let has_popups = self.compose && !core.popups_of(id).is_empty();
+        let (Some(entry), Some(host)) = (core.windows.get(&id), self.windows.get_mut(&id)) else {
+            return Ok(());
+        };
+        let surface = entry.surface().context("missing surface")?;
+        if has_popups || entry.suspended {
+            return self.paint(id);
+        }
+        // present waits for the GPU before it returns.
+        host.renderer.present(
+            &host.window,
+            Some(surface),
+            Some(frame),
+            &crate::Cursor::default(),
+        )
     }
 
     fn window_event(&mut self, id: u64, event: WindowEvent) -> Result<()> {
@@ -395,12 +504,21 @@ impl App {
             WindowEvent::DroppedFile(path) => {
                 self.dropped.entry(id).or_default().push(path);
             }
-            WindowEvent::Resized(_) => {
+            WindowEvent::Resized(size) => {
                 if let Some(host) = self.windows.get_mut(&id) {
                     host.renderer.resize();
                     host.window.request_redraw();
                 }
+                let scale = self
+                    .windows
+                    .get(&id)
+                    .map_or(1., |host| host.window.scale_factor());
+                let requests = self
+                    .core()?
+                    .resized(id, (size.width, size.height), scale, now);
+                self.request(requests)?;
             }
+            WindowEvent::Moved(_) => self.place_popups(id),
             WindowEvent::Occluded(occluded) => {
                 if let Some(host) = self.windows.get_mut(&id) {
                     host.renderer.occluded(occluded);
@@ -469,10 +587,23 @@ impl ApplicationHandler<UserEvent> for App {
             self.finish(event_loop, Err(error));
         }
         let now = Instant::now();
-        if let Some(core) = &mut self.core
-            && let Err(error) = core.tick(now)
-        {
-            self.finish(event_loop, Err(error.into()));
+        let (mut failed, mut requests, mut settled) = (None, Vec::new(), Vec::new());
+        if let Some(core) = &mut self.core {
+            if let Err(error) = core.tick(now) {
+                failed = Some(anyhow::Error::from(error));
+            }
+            requests = core.resize_requests(now);
+            settled = core.settled(now);
+        }
+        // U7: the guest kept another size; the host window takes it.
+        for id in settled {
+            self.fit(id);
+        }
+        if let Err(error) = self.request(requests) {
+            failed.get_or_insert(error);
+        }
+        if let Some(error) = failed {
+            self.finish(event_loop, Err(error));
         }
         event_loop.set_control_flow(match self.core.as_ref().and_then(AppCore::deadline) {
             Some(deadline) => ControlFlow::WaitUntil(deadline),
@@ -595,6 +726,8 @@ pub fn run(options: Options) -> Result<i32> {
         pusher,
         dropped: BTreeMap::new(),
         exit: None,
+        compose: event_loop.is_wayland(),
+        drawn_in: BTreeMap::new(),
     };
     event_loop.run_app(&mut app)?;
     app.exit.unwrap_or(Ok(0))

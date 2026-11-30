@@ -748,6 +748,43 @@ helper hands it to the window. Multiple monitors in the guest. Each item is a
 card with a core test and a line of the manual checklist. The open points of
 each are U7 to U10.
 
+- **Result (AC9, 2026-11-30).** Host resize (W9) and popups with a parent
+  are built. The vocabulary has the host record `resize { id, width, height
+  }`, `popup`, `x` and `y` on `window_opened`, and `x` and `y` on
+  `window_changed`; the Windows agent advertises `app_console_resize`, and
+  the broker drops a `resize` on its way to an agent without it. The helper
+  serves a popup window or tool window with no caption of a session as a
+  popup, opened after the windows of the same list that are not popups, with
+  the slot flag `popup` and a parent: its owner, else the focused window of
+  its process, else of its session (`tracker::parent_of`). A host resize is
+  `SetWindowPos` on the window rectangle, keeping the invisible borders, with
+  the visible size clamped to the work area and the region
+  (`tracker::outer_size`). The viewer makes a resizable guest window's host
+  window resizable, sends at most one `resize` per 50 ms, keeps the host's
+  size for 500 ms while the guest's frames differ, then takes the guest's
+  (U7); a popup is a borderless override-redirect window at its place on X11
+  and is drawn into its root's host window on Wayland (U8). Proof: the viewer
+  core tests `a_host_resize_is_asked_of_the_guest_and_its_answer_followed`
+  and `popups_are_placed_against_their_root_and_drawn_into_it`, the agent
+  tests `a_popup_opens_after_its_parent_and_finds_it` and
+  `a_host_resize_is_clamped_to_the_work_area_and_the_region`, the broker test
+  `a_resize_to_an_agent_without_it_is_dropped` with `resize` in the console
+  relay test, and the e2e feature `app.console.p2`. On helios, run 7 of `just
+  e2e::run --only apps_windows` (the image of `3ac260e1`, the scenario of
+  `5ede1472`): pass 3 of 3, exit 0. Checklist lines C15 to C18. What the
+  runs settled:
+  - **K1. Windows.Graphics.Capture refuses popups.** `CreateForWindow` on a
+    WinForms context menu failed with `E_INVALIDARG` (0x80070057). A popup is
+    on top of every window by its nature, so the helper copies the screen at
+    its bounds with GDI (`BitBlt` with `CAPTUREBLT`, every 16 ms,
+    `Capture::screen`), which has no cursor in it. A click-through popup
+    (`WS_EX_TRANSPARENT`, the drop shadow of a menu) is not served.
+  - **K2.** The menu opened by a right click at 20,204 of the form's host
+    window got a host window of 72x52 at 20,204, override-redirect, showing
+    the yellow item, and a click on it reached the item. A host resize of
+    the form to 742x552 gave the program a client area of 740x520 from
+    640x480; one to 3000x2000 was clamped by the guest to 1024x720 (client
+    1022x688, the guest's work area) and the host window took that back.
 - **Result (AC10, 2026-11-30).** DPI, file drop and several monitors are
   built; U9 and U10 are settled. The proof is in core tests; the checklist
   lines C12 to C14 of `CHECKLIST.md` were not run on a guest (the reason is
@@ -867,10 +904,14 @@ the guest family that has no usable one.
   The helper refuses an older build with its version. Windows 10 2004 and
   later could capture, with a yellow border around every window, and it
   stays out until someone asks for it.
-- **U7.** Whether the guest desktop grows when a host window is resized past
-  it (P2). AC9.
-- **U8.** How a popup is placed on a Wayland host, where a client cannot
-  place a top-level window (P2). AC9.
+- **U7.** Settled by AC9: the guest desktop does not grow. The helper clamps
+  the visible size of a host resize to the work area of the window's monitor
+  and to the region's largest window, and the host window takes the guest
+  window's size back 500 ms after the last size it asked.
+- **U8.** Settled by AC9: on Wayland a popup gets no host window. It is
+  drawn into its root's host window at its place, cut at the root's edges,
+  and the root's pointer positions reach it in the guest, where it is on top.
+  On X11 it is a borderless override-redirect window at its place.
 - **U9.** Settled by AC10: the helper drops the files with an OLE drag of a
   shell data object, which reaches `IDropTarget` and `WM_DROPFILES`
   windows alike.

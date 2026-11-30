@@ -3,8 +3,21 @@
 //! a win3d guest the system's copy between the adapters costs the guest less
 //! than the win3d driver's readback (P0-REPORT.md K10, K11). Each frame is
 //! copied to a staging texture, mapped, and handed to the row compare (H3).
+//!
+//! Windows.Graphics.Capture refuses popups (menus, drop-down lists,
+//! tooltips): `CreateForWindow` fails with `E_INVALIDARG` on them, as the AC9
+//! run met. A popup is on top of every other window by its nature, so its
+//! picture is the screen at its bounds, which [`Capture::screen`] copies with
+//! GDI (P2).
 
 use std::ffi::c_void;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
+    SRCCOPY, SelectObject,
+};
 
 use winrt::Graphics::Capture::{
     Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
@@ -117,11 +130,13 @@ impl Capturer {
         let _ = session.SetIsBorderRequired(false);
         session.StartCapture().map_err(err("StartCapture"))?;
         Ok(Capture {
-            _item: item,
-            pool,
-            session,
-            size,
-            staging: None,
+            source: Source::Wgc(Wgc {
+                _item: item,
+                pool,
+                session,
+                size,
+                staging: None,
+            }),
             shadow: Shadow::default(),
             cursor_off,
         })
@@ -130,19 +145,143 @@ impl Capturer {
 
 /// The capture of one window, and the row compare's copy of its last frame.
 pub struct Capture {
+    source: Source,
+    pub shadow: Shadow,
+    pub cursor_off: bool,
+}
+
+enum Source {
+    Wgc(Wgc),
+    Screen(Screen),
+}
+
+struct Wgc {
     _item: GraphicsCaptureItem,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     size: SizeInt32,
     staging: Option<(ID3D11Texture2D, u32, u32)>,
-    pub shadow: Shadow,
-    pub cursor_off: bool,
 }
 
-impl Drop for Capture {
+impl Drop for Wgc {
     fn drop(&mut self) {
         let _ = self.session.Close();
         let _ = self.pool.Close();
+    }
+}
+
+/// How often a popup's bounds are copied from the screen.
+const SCREEN_EVERY: Duration = Duration::from_millis(16);
+
+/// A popup's picture copied from the screen at its bounds, into a DIB
+/// section of its size.
+struct Screen {
+    hwnd: *mut c_void,
+    screen: HDC,
+    memory: HDC,
+    /// The DIB section, its pixels and its size, once a copy was made.
+    bitmap: Option<(HBITMAP, HGDIOBJ, *mut u8, u32, u32)>,
+    last: Option<Instant>,
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        // SAFETY: the objects made in `Capture::screen` and `copy`.
+        unsafe {
+            if let Some((bitmap, old, ..)) = self.bitmap.take() {
+                SelectObject(self.memory, old);
+                DeleteObject(bitmap);
+            }
+            DeleteDC(self.memory);
+            ReleaseDC(std::ptr::null_mut(), self.screen);
+        }
+    }
+}
+
+impl Screen {
+    /// Copies the screen at the window's bounds into the shadow.
+    fn copy(&mut self, shadow: &mut Shadow) -> Result<Option<Frame>> {
+        let now = Instant::now();
+        if self.last.is_some_and(|last| now < last + SCREEN_EVERY) {
+            return Ok(None);
+        }
+        self.last = Some(now);
+        let Some((x, y, width, height)) = super::helper::bounds(self.hwnd) else {
+            return Ok(None);
+        };
+        if width == 0 || height == 0 {
+            return Ok(None);
+        }
+        if self
+            .bitmap
+            .as_ref()
+            .is_none_or(|(.., w, h)| (*w, *h) != (width, height))
+        {
+            // SAFETY: GDI objects of this process; the old bitmap goes back
+            // into the memory DC before it is deleted.
+            unsafe {
+                if let Some((bitmap, old, ..)) = self.bitmap.take() {
+                    SelectObject(self.memory, old);
+                    DeleteObject(bitmap);
+                }
+                let mut info: BITMAPINFO = std::mem::zeroed();
+                info.bmiHeader = BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width as i32,
+                    // Top-down rows.
+                    biHeight: -(height as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    ..std::mem::zeroed()
+                };
+                let mut bits = std::ptr::null_mut();
+                let bitmap = CreateDIBSection(
+                    self.memory,
+                    &info,
+                    DIB_RGB_COLORS,
+                    &mut bits,
+                    std::ptr::null_mut(),
+                    0,
+                );
+                if bitmap.is_null() || bits.is_null() {
+                    return Err(format!(
+                        "CreateDIBSection {width}x{height}: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                let old = SelectObject(self.memory, bitmap);
+                self.bitmap = Some((bitmap, old, bits as *mut u8, width, height));
+            }
+        }
+        let (_, _, bits, _, _) = *self.bitmap.as_ref().expect("made above");
+        // SAFETY: both DCs are live and the DIB section has the size copied;
+        // GdiFlush finishes the copy before the bits are read.
+        let pixels = unsafe {
+            if BitBlt(
+                self.memory,
+                0,
+                0,
+                width as i32,
+                height as i32,
+                self.screen,
+                x,
+                y,
+                SRCCOPY | CAPTUREBLT,
+            ) == 0
+            {
+                return Err(format!("BitBlt: {}", std::io::Error::last_os_error()));
+            }
+            GdiFlush();
+            std::slice::from_raw_parts(bits, width as usize * height as usize * 4)
+        };
+        let row = width as usize * 4;
+        let changed = shadow.update(width, height, |y| &pixels[y * row..]);
+        Ok(Some(Frame {
+            width,
+            height,
+            changed,
+        }))
     }
 }
 
@@ -155,10 +294,48 @@ pub struct Frame {
 }
 
 impl Capture {
+    /// The capture of a popup: the screen at its bounds (P2). The cursor is
+    /// never in a GDI copy of the screen.
+    pub fn screen(hwnd: *mut c_void) -> Result<Capture> {
+        // SAFETY: the screen's DC and a memory DC of it, released on drop.
+        let (screen, memory) = unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            if screen.is_null() {
+                return Err("GetDC of the screen failed".into());
+            }
+            let memory = CreateCompatibleDC(screen);
+            if memory.is_null() {
+                ReleaseDC(std::ptr::null_mut(), screen);
+                return Err("CreateCompatibleDC failed".into());
+            }
+            (screen, memory)
+        };
+        Ok(Capture {
+            source: Source::Screen(Screen {
+                hwnd,
+                screen,
+                memory,
+                bitmap: None,
+                last: None,
+            }),
+            shadow: Shadow::default(),
+            cursor_off: true,
+        })
+    }
+
     /// Takes the newest frame, if one came, into the shadow. Frames older
     /// than the newest are dropped. A new content size recreates the pool,
     /// and the next frame has the new size.
     pub fn latest(&mut self, capturer: &Capturer) -> Result<Option<Frame>> {
+        match &mut self.source {
+            Source::Wgc(wgc) => wgc.latest(capturer, &mut self.shadow),
+            Source::Screen(screen) => screen.copy(&mut self.shadow),
+        }
+    }
+}
+
+impl Wgc {
+    fn latest(&mut self, capturer: &Capturer, shadow: &mut Shadow) -> Result<Option<Frame>> {
         let mut latest = None;
         while let Ok(frame) = self.pool.TryGetNextFrame() {
             latest = Some(frame);
@@ -210,7 +387,7 @@ impl Capture {
         let source = unsafe {
             std::slice::from_raw_parts(mapped.pData as *const u8, pitch * height as usize)
         };
-        let changed = self.shadow.update(width, height, |y| &source[y * pitch..]);
+        let changed = shadow.update(width, height, |y| &source[y * pitch..]);
         // SAFETY: mapped above.
         unsafe { context.Unmap(staged, 0) };
         Ok(Some(Frame {
