@@ -464,6 +464,12 @@ fn the_pipe_lines_round_trip() {
         ToHelper::Raise { id: 1 << 33 | 5 },
         ToHelper::Focus { id: 7, seq: 9 },
         ToHelper::Close { id: 7 },
+        ToHelper::Drop {
+            id: 7,
+            x: 12,
+            y: 34,
+            paths: vec!["C:\\Users\\d\\vmlab-drops\\1-2\\a \"b\".txt".into()],
+        },
     ] {
         assert_eq!(ToHelper::parse(&msg.line()), Some(msg));
     }
@@ -482,6 +488,7 @@ fn the_pipe_lines_round_trip() {
             height: 600,
             parent: 0,
             resizable: true,
+            dpi: 144,
         }),
         FromHelper::Changed(Changed {
             session: 1,
@@ -490,7 +497,17 @@ fn the_pipe_lines_round_trip() {
             minimized: true,
             focused: false,
             suspended: true,
+            dpi: 96,
         }),
+        FromHelper::DropFolder {
+            session: 1,
+            path: r"C:\Users\d\Downloads\vmlab-drops\1-2".into(),
+        },
+        FromHelper::Dropped {
+            id: 2,
+            ok: false,
+            detail: "the window took no drop".into(),
+        },
         FromHelper::Closed { session: 1, id: 2 },
         FromHelper::Refused {
             session: 1,
@@ -532,6 +549,7 @@ fn the_helper_lines_become_app_records() {
             height: 400,
             parent,
             resizable: false,
+            dpi: 120,
         })
         .record()
     };
@@ -545,6 +563,7 @@ fn the_helper_lines_become_app_records() {
             height: 400,
             parent: None,
             resizable: false,
+            dpi: Some(120),
         }))
     );
     assert!(matches!(
@@ -562,6 +581,7 @@ fn the_helper_lines_become_app_records() {
             minimized: false,
             focused: true,
             suspended: true,
+            dpi: 144,
         })
         .record(),
         Some(Ok(AppRecord::WindowChanged {
@@ -570,7 +590,47 @@ fn the_helper_lines_become_app_records() {
             minimized: Some(false),
             focused: Some(true),
             suspended: Some(true),
+            dpi: Some(144),
         }))
+    );
+    // AC10: the drop folder and the answer to a drop.
+    let folder = FromHelper::DropFolder {
+        session: 1,
+        path: r"C:\d".into(),
+    };
+    assert_eq!(folder.session(), Some(1));
+    assert_eq!(
+        folder.record(),
+        Some(Ok(AppRecord::DropFolder {
+            path: r"C:\d".into()
+        }))
+    );
+    assert_eq!(
+        FromHelper::Dropped {
+            id: 9,
+            ok: true,
+            detail: "copy".into()
+        }
+        .record(),
+        Some(Ok(AppRecord::Dropped {
+            id: 9,
+            ok: true,
+            detail: "copy".into()
+        }))
+    );
+    assert_eq!(
+        ToHelper::of_record(&AppRecord::Drop {
+            id: 9,
+            x: 1,
+            y: 2,
+            paths: vec![r"C:\d\a".into()],
+        }),
+        Some(ToHelper::Drop {
+            id: 9,
+            x: 1,
+            y: 2,
+            paths: vec![r"C:\d\a".into()],
+        })
     );
     assert_eq!(
         FromHelper::Closed { session: 1, id: 9 }.record(),
@@ -701,6 +761,15 @@ fn the_tracker_serves_eligible_windows_of_watched_sessions() {
         }]
     );
     assert_eq!(tracker.get(5).unwrap().x, 9);
+    // AC10: a move to a monitor of another scale is a change.
+    b.dpi = 144;
+    assert_eq!(
+        tracker.update(vec![a.clone(), b.clone()], t0),
+        vec![Change::Changed {
+            hwnd: 5,
+            session: 2
+        }]
+    );
     b.focused = true;
     assert_eq!(
         tracker.update(vec![a.clone(), b.clone()], t0),
@@ -760,4 +829,35 @@ fn a_session_with_no_window_in_time_is_reported_once() {
             .update(vec![seen(1, Some(2), "b")], at + Duration::from_secs(60))
             .is_empty()
     );
+}
+
+/// U10: the desktop goes into the header under an even sequence, only when
+/// it changed, and again after a host reset emptied the header.
+#[test]
+fn the_desktop_is_written_under_an_even_sequence_and_again_after_a_reset() {
+    let mut region = TestRegion::new(1, 16);
+    let m = region.memory();
+    let mut writer = start(&mut region);
+    assert_eq!(m.r32(G_DESKTOP_SEQ), 0, "nothing before the first desktop");
+    let desktop = Desktop {
+        x: -1280,
+        y: -200,
+        width: 3200,
+        height: 1280,
+    };
+    assert!(writer.set_desktop(desktop));
+    assert_eq!(m.r32(G_DESKTOP_SEQ), 2);
+    assert_eq!(m.r32(G_DESKTOP) as i32, -1280);
+    assert_eq!(m.r32(G_DESKTOP + 4) as i32, -200);
+    assert_eq!((m.r32(G_DESKTOP + 8), m.r32(G_DESKTOP + 12)), (3200, 1280));
+    assert!(!writer.set_desktop(desktop));
+    assert_eq!(m.r32(G_DESKTOP_SEQ), 2, "unchanged: not written");
+    // The host's reset writes the header again with no desktop.
+    region.host_reset();
+    for offset in (G_DESKTOP_SEQ..G_DESKTOP + 16).step_by(4) {
+        m.w32(offset, 0);
+    }
+    writer.reclaim();
+    assert_eq!(m.r32(G_DESKTOP_SEQ), 2);
+    assert_eq!(m.r32(G_DESKTOP + 8), 3200);
 }

@@ -56,7 +56,7 @@ vm "<name>" {
   window_device_memory = 256MiB
   secure_boot = false
   qemu_args   = []
-  hypervisor  = "qemu"
+  hypervisor  = "vmlab"
   gpu       { … }
   nic       { … }
   disk "…"  { … }
@@ -108,8 +108,8 @@ SRC
       | "`secure_boot`" | "bool" | "inherited, else `false`" | "Enable secure boot; OVMF only. Inherited from template, then profile; no shipped profile turns it on (see [Profiles](guide_profiles)). On aarch64 the guest's own kernel can rewrite the key store, and `up` warns about it; see the notes below." |
       | "`secure_boot_keys`" | "utf8" | "inherited, else `microsoft`" | "The key store secure boot starts from. `microsoft`: the bundled store with Microsoft's keys enrolled. `setup`: the blank store, so the firmware starts in setup mode and the guest enrolls its own keys on first boot; the VM's `OVMF_VARS.fd` keeps them. Inherited from template, then profile. Needs `secure_boot = true`. See [Host and firmware](guide_host)." |
       | "`secure_boot_vars`" | "utf8" | "none" | "A pre-enrolled UEFI VARS file, relative to the lab root, copied once at the VM's first start in place of the bundled store, so the guest enforces your keys from its first boot. Must be the size of the secure-boot firmware's VARS template. Needs `secure_boot = true`; exclusive with `secure_boot_keys`. Overrides a template's stored VARS." |
-      | "`qemu_args`" | "list<utf8>" | "none" | "Raw QEMU flags appended last, for an aarch64 or riscv64 VM on QEMU. The escape hatch; they win over everything vmlab generates. A validation error on an x86 VM, which QEMU does not run, and refused on vmlab-hv, so an aarch64 or riscv64 VM that declares it needs `hypervisor = \"qemu\"`." |
-      | "`hypervisor`" | "utf8" | "automatic" | "Explicit `qemu` or `vmlab`. `qemu` is a validation error on an x86 VM: QEMU runs aarch64 and riscv64 guests only, and only to troubleshoot. Unset takes an explicit host VM default, else persisted identity (an existing x86, aarch64 or riscv64 QEMU VM moves to vmlab-hv), else vmlab-hv for every x86, aarch64 and riscv64 VM, whose refusals are errors naming each device, with no fallback to QEMU. Legacy pc VMs run on vmlab-hv: the machine core and IDE (4a), e1000 and PCnet (4b), the floppy and the UHCI tablet (4c) and Cirrus (4d) are delivered. Never inherited through template or profile. Explicit vmlab selections refuse unsupported hardware." |
+      | "`qemu_args`" | "list<utf8>" | "none" | "Raw QEMU flags, from when QEMU ran VMs. Refused on every VM: QEMU runs no machine any more, and vmlab-hv has no argv. Declare the hardware with the vm block's own keys or a profile." |
+      | "`hypervisor`" | "utf8" | "automatic" | "`vmlab`. `qemu` is an error from validation, `up` and `vm start`: QEMU runs no machine any more. Unset takes an explicit host VM default, else vmlab-hv, an existing QEMU VM of any architecture included, which moves at its next start; vmlab-hv's refusals are errors naming each device, with no fallback. Legacy pc VMs run on vmlab-hv: the machine core and IDE (4a), e1000 and PCnet (4b), the floppy and the UHCI tablet (4c) and Cirrus (4d) are delivered. Never inherited through template or profile. Explicit vmlab selections refuse unsupported hardware." |
       | "`gpu {}`" | "child" | "none" | "GPU acceleration: passthrough, virgl or vulkan." |
       | "`nic {}`" | "children" | "none" | "Network interfaces. No NICs means air-gapped. Shares need at least one." |
       | "`disk {}`" | "children" | "none" | "Additional disks beyond the primary disk." |
@@ -394,7 +394,7 @@ SRC
       | "`mode`" | "utf8" | "required" | "`passthrough`, `virgl` or `vulkan`." |
       | "`host_gpu`" | "utf8" | "the host's default GPU" | "Name of a host GPU declared in the host config, matched case-insensitively. Under `passthrough` the device handed to the VM; under `virgl` and `vulkan` the GPU that renders." |
       | "`vram`" | "std.ByteSize" | "`4GiB`" | "Host-visible memory window for `virgl` and `vulkan`, on QEMU and vmlab-hv. A power of two from `256MiB` through `256GiB`. Refused for `passthrough`. Takes effect at the next VM start." |
-      | "`virtual_display`" | "bool" | "false" | "Shared-memory virtual monitor for a Windows guest on vmlab-hv. Requires `mode = \"passthrough\"` and `hypervisor = \"vmlab\"`. Refused for virgl, vulkan, and QEMU." |
+      | "`virtual_display`" | "bool" | "false" | "Shared-memory virtual monitor for a Windows guest on vmlab-hv. Requires `mode = \"passthrough\"`. Refused for virgl and vulkan." |
       | "`virtual_display_memory`" | "std.ByteSize" | "128MiB" | "Shared PCI BAR2 size. Requires `virtual_display = true`. Must be a power of two large enough for three 3840x2160 XRGB8888 buffers, the 4KiB header, and a 256x256 cursor. The smallest accepted power of two is 128MiB." |
   }
   p <<DOC

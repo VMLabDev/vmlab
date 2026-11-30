@@ -6,10 +6,12 @@
 //! - agent → helper: `{"watch":{"session":S,"job":H}}` (serve the windows of
 //!   the processes in the job whose handle `H` the agent duplicated into the
 //!   helper), `{"unwatch":S}`, `{"raise":ID}`, `{"focus":{"id":ID,"seq":N}}`,
-//!   `{"close":ID}`.
+//!   `{"close":ID}`, `{"drop":{"id":ID,"x":X,"y":Y,"paths":[...]}}` (AC10).
 //! - helper → agent: `{"ready":{...}}` once the region is mapped,
 //!   `{"opened":{...}}`, `{"changed":{...}}`, `{"closed":{...}}`,
-//!   `{"refused":{...}}`, `{"focused":{...}}`, `{"log":"..."}`, and
+//!   `{"refused":{...}}`, `{"focused":{...}}`, `{"drops":{...}}` (the
+//!   session's drop folder, after `watch`), `{"dropped":{...}}`,
+//!   `{"log":"..."}`, and
 //!   `{"failed":"..."}` when the helper cannot serve at all and exits.
 
 use serde_json::{Value, json};
@@ -17,11 +19,31 @@ use vmlab_agent_proto::app::AppRecord;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToHelper {
-    Watch { session: u32, job: u64 },
-    Unwatch { session: u32 },
-    Raise { id: u64 },
-    Focus { id: u64, seq: u64 },
-    Close { id: u64 },
+    Watch {
+        session: u32,
+        job: u64,
+    },
+    Unwatch {
+        session: u32,
+    },
+    Raise {
+        id: u64,
+    },
+    Focus {
+        id: u64,
+        seq: u64,
+    },
+    Close {
+        id: u64,
+    },
+    /// Drop files of the session's drop folder on a window, at a pixel of
+    /// its frame (AC10, U9).
+    Drop {
+        id: u64,
+        x: u32,
+        y: u32,
+        paths: Vec<String>,
+    },
 }
 
 /// A window as the app channel first names it (B3).
@@ -36,6 +58,7 @@ pub struct Opened {
     /// The window id of its owner window, 0 for none.
     pub parent: u64,
     pub resizable: bool,
+    pub dpi: u32,
 }
 
 /// What changed of a window that the app channel reports (B3, W11).
@@ -47,6 +70,7 @@ pub struct Changed {
     pub minimized: bool,
     pub focused: bool,
     pub suspended: bool,
+    pub dpi: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +102,17 @@ pub enum FromHelper {
         ok: bool,
         how: String,
     },
+    /// The folder files dropped on the session's windows go into (AC10).
+    DropFolder {
+        session: u32,
+        path: String,
+    },
+    /// The answer to `drop`.
+    Dropped {
+        id: u64,
+        ok: bool,
+        detail: String,
+    },
     Log(String),
     Failed(String),
 }
@@ -86,10 +121,16 @@ impl ToHelper {
     /// The helper request of a host record of the app channel (B5), `None`
     /// for a record the host does not send.
     pub fn of_record(record: &AppRecord) -> Option<ToHelper> {
-        Some(match *record {
-            AppRecord::Focus { id, seq } => ToHelper::Focus { id, seq },
-            AppRecord::Raise { id } => ToHelper::Raise { id },
-            AppRecord::Close { id } => ToHelper::Close { id },
+        Some(match record {
+            &AppRecord::Focus { id, seq } => ToHelper::Focus { id, seq },
+            &AppRecord::Raise { id } => ToHelper::Raise { id },
+            &AppRecord::Close { id } => ToHelper::Close { id },
+            AppRecord::Drop { id, x, y, paths } => ToHelper::Drop {
+                id: *id,
+                x: *x,
+                y: *y,
+                paths: paths.clone(),
+            },
             _ => return None,
         })
     }
@@ -101,6 +142,9 @@ impl ToHelper {
             ToHelper::Raise { id } => json!({ "raise": id }),
             ToHelper::Focus { id, seq } => json!({"focus": {"id": id, "seq": seq}}),
             ToHelper::Close { id } => json!({ "close": id }),
+            ToHelper::Drop { id, x, y, paths } => {
+                json!({"drop": {"id": id, "x": x, "y": y, "paths": paths}})
+            }
         }
         .to_string()
     }
@@ -123,6 +167,17 @@ impl ToHelper {
                 seq: u(body, "seq")?,
             },
             "close" => ToHelper::Close { id: body.as_u64()? },
+            "drop" => ToHelper::Drop {
+                id: u(body, "id")?,
+                x: u32::try_from(u(body, "x")?).ok()?,
+                y: u32::try_from(u(body, "y")?).ok()?,
+                paths: body
+                    .get("paths")?
+                    .as_array()?
+                    .iter()
+                    .map(|p| p.as_str().map(str::to_string))
+                    .collect::<Option<Vec<_>>>()?,
+            },
             _ => return None,
         })
     }
@@ -139,11 +194,12 @@ impl FromHelper {
             FromHelper::Opened(o) => json!({"opened": {
                 "session": o.session, "id": o.id, "pid": o.pid, "title": o.title,
                 "width": o.width, "height": o.height, "parent": o.parent,
-                "resizable": o.resizable,
+                "resizable": o.resizable, "dpi": o.dpi,
             }}),
             FromHelper::Changed(c) => json!({"changed": {
                 "session": c.session, "id": c.id, "title": c.title,
                 "minimized": c.minimized, "focused": c.focused, "suspended": c.suspended,
+                "dpi": c.dpi,
             }}),
             FromHelper::Closed { session, id } => {
                 json!({"closed": {"session": session, "id": id}})
@@ -158,6 +214,12 @@ impl FromHelper {
             }
             FromHelper::Focused { id, seq, ok, how } => {
                 json!({"focused": {"id": id, "seq": seq, "ok": ok, "how": how}})
+            }
+            FromHelper::DropFolder { session, path } => {
+                json!({"drops": {"session": session, "path": path}})
+            }
+            FromHelper::Dropped { id, ok, detail } => {
+                json!({"dropped": {"id": id, "ok": ok, "detail": detail}})
             }
             FromHelper::Log(text) => json!({ "log": text }),
             FromHelper::Failed(text) => json!({ "failed": text }),
@@ -187,6 +249,7 @@ impl FromHelper {
                 height: u32_("height")?,
                 parent: u("parent")?,
                 resizable: f("resizable")?,
+                dpi: u32_("dpi")?,
             }),
             "changed" => FromHelper::Changed(Changed {
                 session: u32_("session")?,
@@ -195,6 +258,7 @@ impl FromHelper {
                 minimized: f("minimized")?,
                 focused: f("focused")?,
                 suspended: f("suspended")?,
+                dpi: u32_("dpi")?,
             }),
             "closed" => FromHelper::Closed {
                 session: u32_("session")?,
@@ -211,6 +275,15 @@ impl FromHelper {
                 seq: u("seq")?,
                 ok: f("ok")?,
                 how: s("how")?,
+            },
+            "drops" => FromHelper::DropFolder {
+                session: u32_("session")?,
+                path: s("path")?,
+            },
+            "dropped" => FromHelper::Dropped {
+                id: u("id")?,
+                ok: f("ok")?,
+                detail: s("detail")?,
             },
             "log" => FromHelper::Log(b.as_str()?.to_string()),
             "failed" => FromHelper::Failed(b.as_str()?.to_string()),
@@ -232,6 +305,7 @@ impl FromHelper {
                 height: o.height,
                 parent: (o.parent != 0).then_some(o.parent),
                 resizable: o.resizable,
+                dpi: Some(o.dpi),
             },
             FromHelper::Changed(c) => AppRecord::WindowChanged {
                 id: c.id,
@@ -239,6 +313,7 @@ impl FromHelper {
                 minimized: Some(c.minimized),
                 focused: Some(c.focused),
                 suspended: Some(c.suspended),
+                dpi: Some(c.dpi),
             },
             FromHelper::Closed { id, .. } => AppRecord::WindowClosed { id: *id },
             FromHelper::Refused { title, reason, .. } => AppRecord::WindowRefused {
@@ -252,6 +327,12 @@ impl FromHelper {
                 seq: *seq,
                 ok: *ok,
             },
+            FromHelper::DropFolder { path, .. } => AppRecord::DropFolder { path: path.clone() },
+            FromHelper::Dropped { id, ok, detail } => AppRecord::Dropped {
+                id: *id,
+                ok: *ok,
+                detail: detail.clone(),
+            },
             FromHelper::Log(text) => AppRecord::Log { text: text.clone() },
             FromHelper::Failed(why) => return Some(Err(why.clone())),
         }))
@@ -263,9 +344,9 @@ impl FromHelper {
         match self {
             FromHelper::Opened(o) => Some(o.session),
             FromHelper::Changed(c) => Some(c.session),
-            FromHelper::Closed { session, .. } | FromHelper::Refused { session, .. } => {
-                Some(*session)
-            }
+            FromHelper::Closed { session, .. }
+            | FromHelper::Refused { session, .. }
+            | FromHelper::DropFolder { session, .. } => Some(*session),
             _ => None,
         }
     }

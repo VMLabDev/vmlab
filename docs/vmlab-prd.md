@@ -2739,26 +2739,24 @@ declaring one fixed port still collide (§3.2).
 
 ## 22. Hypervisors
 
-Every machine runs on exactly one hypervisor: **QEMU**, driven over QMP, or
-**vmlab-hv**, vmlab's own hypervisor under `hv/`,
-driven over its own control protocol. Since §22.4, vmlab-hv is the only
-hypervisor for x86 and x86_64 guests. Since §22.5 it runs aarch64 guests too,
-on its own emulator, and since §22.7 riscv64 guests; QEMU runs an aarch64 or
-riscv64 guest that a setting puts there to troubleshoot. ADR-0021 records the decision; the
-Hypervisor seam (ADR-0001, ADR-0020) is what lets both run behind one
-lifecycle.
+Every machine runs on **vmlab-hv**, vmlab's own hypervisor under `hv/`,
+driven over its own control protocol. **QEMU**, driven over QMP, was the
+other one: since §22.4 it ran no x86 or x86_64 guest, since §22.5 and §22.7
+vmlab-hv runs aarch64 and riscv64 guests on its own emulator, and since §22.8
+QEMU runs no machine at all. ADR-0021 records the decision; the Hypervisor
+seam (ADR-0001, ADR-0020) is what keeps the lifecycle independent of the
+adapter, and lets an in-memory one drive it in tests.
 
 **Selection.** A `vm` or `container` block names its hypervisor with
-`hypervisor = "qemu" | "vmlab"`. One that names none takes the host config's
-default for its kind, `host { hypervisor { container = …  vm = … } }`, which is
-automatic for both kinds. Automatic selection uses the existing identity,
-including the x86 migration (§22.3) and the aarch64 and riscv64 ones (§22.5,
-§22.7), and selects vmlab-hv for every new x86 machine and every new aarch64
-or riscv64 VM, whose refusals are errors, and QEMU for any other (§22.1,
-§22.4, §22.5, §22.7). The field is declared on the machine only and
+`hypervisor = "qemu" | "vmlab"`, and `"qemu"` is an error since §22.8. One
+that names none takes the host config's default for its kind, `host {
+hypervisor { container = …  vm = … } }`, which is automatic for both kinds.
+Automatic selection is vmlab-hv for every machine, an existing QEMU identity
+included, which moves at its next start (§22.3, §22.5, §22.7, §22.8), and
+vmlab-hv's refusals are errors. The field is declared on the machine only and
 never resolves through template or profile. vmlab finds the binary as
 `vmlab-hv` on `PATH`, or at the host config's `vmlab_hv`; `up` checks it is
-there before it starts anything, as it does `qemu-system-<arch>`.
+there before it starts anything.
 `vmlab status -v` shows `hypervisor=` on every machine.
 
 **Debug feature.** A running x86 KVM machine whose hypervisor advertises `debug`
@@ -3109,8 +3107,8 @@ guests, under KVM where the host is that architecture and TCG elsewhere, and
   with a warning that names the field, and still apply to a VM of another
   architecture on QEMU.
 - **What vmlab-hv cannot run yet.** A guest that vmlab-hv refuses, macOS and
-  `accel = "tcg"` among them, does not run on this release.
-  `docs/agents/qemu-removal-remaining.md` lists what still uses QEMU.
+  `accel = "tcg"` among them, does not run on this release. QEMU itself
+  runs no machine since §22.8.
 - **e2e.** A vmlab run leaves both kinds to automatic selection, so the x86
   scenarios run on vmlab-hv and `arch.emulated`'s aarch64 guest runs on QEMU
   (on vmlab-hv since §22.5).
@@ -3323,3 +3321,36 @@ selected by a setting, until its code is removed, as for aarch64 (§22.5).
 - **Known limit.** A riscv64 boot on the emulator takes about twice QEMU's
   time on the same host (phase 3b C10: 40 to 140 s to agent ready on helios
   under load). Phase 3c is about speed.
+
+### 22.8 Amendment: QEMU runs no machine (phase 3d C16)
+
+This amendment removes QEMU as a hypervisor (card C16 of
+`hv/docs/plans/phase-3d-aarch64/DESIGN.md`, held by the operator's decision
+Q3 until riscv64 ran on vmlab-hv, §22.7). vmlab-hv runs every machine.
+`qemu-img` stays an image tool (`VMLAB_IMAGE_TOOL=qemu-img`).
+
+- **Selection.** Every machine that no setting names a hypervisor for runs on
+  vmlab-hv, on any host. There is no fallback: a `vmlab_refusals` reason is
+  an error from validation and from the lab daemon, and a machine whose
+  architecture or host vmlab-hv does not run (a host that is not x86_64
+  among them) does not run.
+- **Settings that name QEMU.** `hypervisor = "qemu"` on any machine, and a
+  host default `hypervisor { vm = "qemu" }` or `{ container = "qemu" }` that
+  reaches one, are errors from validation and from `up` and `vm start` that
+  name the replacement: set `hypervisor = "vmlab"` or remove the setting. The
+  value stays in the schema so that the error can name it. `qemu_args` is
+  refused on every VM, as vmlab-hv's refusals already said (HV-D16).
+- **Existing machines.** An existing QEMU identity of any architecture moves
+  to vmlab-hv at its next start under §22.3, and keeps the old identity when
+  vmlab-hv refuses it. Online QEMU snapshots stay on disk and are refused by
+  name with §22.3's instructions. The orphan reaping of the supervisor still
+  recognises a QEMU an earlier release left running, so an upgrade does not
+  leave one holding a lab's disks.
+- **Code.** The QEMU adapter of the Hypervisor seam, the QMP client, QEMU's
+  argv builders for VMs and containers and the accelerator plan with its TCG
+  fallback are gone. A guest's accelerator follows its architecture: KVM for
+  an x86 guest, vmlab-hv's emulator for an aarch64 or riscv64 one.
+- **Host config.** A host `gpu` block's `qemu_binary` and `qemu_env` still
+  load, and are ignored with a warning that names the field.
+- **e2e.** `--hypervisor qemu` has no machine left to run; the suite runs on
+  vmlab-hv.

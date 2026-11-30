@@ -495,8 +495,8 @@ impl VmInstance {
             snapshot_refusal: std::sync::Mutex::new(None),
             usb: Mutex::new(Vec::new()),
             control: Mutex::new(None),
-            hv: Arc::new(super::hypervisor::Qemu),
-            hypervisor: HypervisorKind::Qemu,
+            hv: Arc::new(super::hypervisor::VmlabHv::for_vm(None, None)),
+            hypervisor: HypervisorKind::Vmlab,
             hypervisor_fallback: None,
             selection_source: None,
             automatic_hypervisor: None,
@@ -573,7 +573,7 @@ impl VmInstance {
 
     fn emulator(&self) -> Arc<dyn Hypervisor> {
         match &self.automatic_hypervisor {
-            Some(host) => super::hypervisor::for_machine(self.hypervisor(), host, true),
+            Some(host) => super::hypervisor::for_machine(host, true),
             None => self.hv.clone(),
         }
     }
@@ -1057,7 +1057,7 @@ impl VmInstance {
         t: &TemplateParts,
         firmware: Option<&qemu::firmware::UefiFirmware>,
         nics: Vec<qemu::NicSpec>,
-        (virtiofs_shares, hypervisor_shares): (Vec<(String, PathBuf)>, Vec<qemu::HypervisorShare>),
+        (_, hypervisor_shares): (Vec<(String, PathBuf)>, Vec<qemu::HypervisorShare>),
         (render, tsc_hz): (&qemu::hostgpu::RenderPlan, Option<u64>),
         (cdroms, floppy): (Vec<PathBuf>, Option<Floppy>),
     ) -> Result<VmPaths> {
@@ -1077,7 +1077,6 @@ impl VmInstance {
             } else {
                 None
             },
-            qmp_sock: self.dirs.qmp_sock(),
             agent_sock: self.dirs.agent_sock(),
             vnc_sock: self.dirs.vnc_sock(),
             display_sock: self.dirs.display_sock(),
@@ -1089,8 +1088,6 @@ impl VmInstance {
                 .map(|d| (d.name.clone(), self.dirs.extra_disk(&d.name)))
                 .collect(),
             cdroms,
-            // The lab builder puts the `cdrom =` attachment first.
-            install_cdrom: self.cfg.cdrom.is_some(),
             floppy: self.floppy_image(floppy)?,
             nics,
             firmware_code: firmware.map(|fw| fw.code.clone()),
@@ -1103,10 +1100,6 @@ impl VmInstance {
             } else {
                 None
             },
-            nic_rom: qemu::firmware::option_rom(
-                (self.host_config)()?.firmware_dir.as_deref(),
-                &t.resolved.nic_model,
-            ),
             firmware_boot_hints: firmware_features.boot_hints,
             ovmf_vars: firmware.map(|_| self.dirs.ovmf_vars()),
             // OpenSBI before EDK2 on vmlab-hv's riscv64 `virt` (phase 3b F4).
@@ -1130,13 +1123,11 @@ impl VmInstance {
             },
             tpm_sock: t.resolved.tpm.then(|| self.dirs.tpm_sock()),
             serial_log: Some(self.dirs.logs.join("serial.log")),
-            virtiofs_shares,
             hypervisor_shares,
             gpu_render_node: render.gpu.as_ref().map(|g| g.render_node.clone()),
             gpu_passthrough: render.passthrough.clone(),
             gpu_passthrough_functions: render.passthrough_functions.clone(),
             tsc_hz,
-            qemu_data_dir: render.data_dir(&t.resolved.arch, std::env::var_os("PATH").as_deref()),
             apic_virtualization: qemu::host_apic_virtualization(),
         })
     }
@@ -1159,17 +1150,9 @@ impl VmInstance {
         if let Some(hz) = qemu::tsc::read_pin(&pin)? {
             return Ok(Some(hz));
         }
-        let hz = match self.hypervisor {
-            // `tsc-frequency` is an x86 CPU property, and QEMU runs no x86
-            // guest (§22).
-            HypervisorKind::Qemu => Err(anyhow::anyhow!(
-                "a pinned TSC is an x86 CPU property, and QEMU runs no x86 guest (PRD §22)"
-            )),
-            HypervisorKind::Vmlab => {
-                super::hypervisor::vmlab_hv::tsc::probe_host_hz(Path::new(emulator)).await
-            }
-        }
-        .with_context(|| format!("{}: tsc = \"host\"", self.cfg.name))?;
+        let hz = super::hypervisor::vmlab_hv::tsc::probe_host_hz(Path::new(emulator))
+            .await
+            .with_context(|| format!("{}: tsc = \"host\"", self.cfg.name))?;
         std::fs::create_dir_all(&self.dirs.local)?;
         qemu::tsc::write_pin(&pin, hz)?;
         Ok(Some(hz))
@@ -1358,38 +1341,28 @@ impl VmInstance {
             let backend = match att {
                 NicAttachment::Stream { sock } => qemu::NicBackend::Stream { sock: sock.clone() },
                 NicAttachment::Tap(tap) => {
-                    if self.hypervisor == HypervisorKind::Qemu {
-                        let child_fd = next_fd;
-                        next_fd += 1;
-                        fds.push(qemu::process::ChildFd {
-                            parent: tap.qemu_fd().context("cloning tap fd for qemu")?,
-                            child: child_fd,
-                        });
-                        qemu::NicBackend::Tap { child_fd }
+                    let mut map = |queues: Vec<std::os::fd::OwnedFd>| {
+                        queues
+                            .into_iter()
+                            .map(|parent| {
+                                let child = next_fd;
+                                next_fd += 1;
+                                fds.push(qemu::process::ChildFd { parent, child });
+                                child
+                            })
+                            .collect()
+                    };
+                    // The kernel's vhost-net writes guest RAM past the
+                    // translated-code tracking of an emulated machine,
+                    // whose queues vmlab-hv serves in userspace (#1227).
+                    let vhost = if self.emulated_virt() {
+                        Vec::new()
                     } else {
-                        let mut map = |queues: Vec<std::os::fd::OwnedFd>| {
-                            queues
-                                .into_iter()
-                                .map(|parent| {
-                                    let child = next_fd;
-                                    next_fd += 1;
-                                    fds.push(qemu::process::ChildFd { parent, child });
-                                    child
-                                })
-                                .collect()
-                        };
-                        // The kernel's vhost-net writes guest RAM past the
-                        // translated-code tracking of an emulated machine,
-                        // whose queues vmlab-hv serves in userspace (#1227).
-                        let vhost = if self.emulated_virt() {
-                            Vec::new()
-                        } else {
-                            tap.vhost_fds().context("cloning vhost-net queues")?
-                        };
-                        qemu::NicBackend::TapQueues {
-                            tap_fds: map(tap.queue_fds().context("cloning TAP queues")?),
-                            vhost_fds: map(vhost),
-                        }
+                        tap.vhost_fds().context("cloning vhost-net queues")?
+                    };
+                    qemu::NicBackend::TapQueues {
+                        tap_fds: map(tap.queue_fds().context("cloning TAP queues")?),
+                        vhost_fds: map(vhost),
                     }
                 }
             };
@@ -1494,36 +1467,32 @@ impl VmInstance {
             // way on every host. This is the one place that finds it.
             let media = self.media_images().await?;
             self.check_apple_smc_osk()?;
-            if self.hypervisor() == HypervisorKind::Qemu {
-                let why = crate::config::hypervisor::qemu_refusals(&self.cfg);
-                if !why.is_empty() {
-                    bail!("{}", why.join("\n"));
-                }
+            // QEMU runs no machine (phase 3d C16): a setting that names it
+            // is refused here as validation refused it.
+            let why = crate::config::hypervisor::qemu_refusals(
+                model::MachineCfg::Vm(&self.cfg),
+                &self.selection(),
+            );
+            if !why.is_empty() {
+                bail!("{}", why.join("\n"));
             }
             // A deferred pull binds its template's hardware after the lab
             // builder checked the placeholder, so vmlab-hv's refusals are
             // asked again of what this start will run (§22).
-            let kvm = if self.hypervisor() == HypervisorKind::Vmlab {
-                let host = (self.host_facts)();
-                let why = crate::config::hypervisor::vmlab_refusals(
-                    model::MachineCfg::Vm(&self.cfg),
-                    &host,
-                    Some(&t.resolved),
-                );
-                if !why.is_empty() {
-                    bail!("{}", why.join("\n"));
-                }
-                // The refusals above vouch for the arch; the host fact is
-                // the one they read. An aarch64 or riscv64 guest runs on
-                // vmlab-hv's emulator, which KVM has no part in (phases 3d
-                // and 3b).
-                host.kvm && !crate::config::hypervisor::emulated_guest(&t.resolved.arch)
-            } else {
-                qemu::kvm_usable(&t.resolved.arch)
-            };
-            // Decided before anything is created or spawned: a declared
-            // `accel = "kvm"` that KVM cannot honour refuses here (§5.2).
-            let plan = qemu::plan_accel(&t.resolved, kvm)?;
+            let host = (self.host_facts)();
+            let why = crate::config::hypervisor::vmlab_refusals(
+                model::MachineCfg::Vm(&self.cfg),
+                &host,
+                Some(&t.resolved),
+            );
+            if !why.is_empty() {
+                bail!("{}", why.join("\n"));
+            }
+            // The refusals above vouch for the arch and for KVM: an x86
+            // guest runs under KVM, and an aarch64 or riscv64 guest on
+            // vmlab-hv's emulator, which KVM has no part in (phases 3d and
+            // 3b). Decided before anything is created or spawned.
+            let accel = qemu::Accel::for_guest(&t.resolved.arch);
             std::fs::create_dir_all(&self.dirs.run)?;
             std::fs::create_dir_all(&self.dirs.logs)?;
             self.ensure_disks().await?;
@@ -1624,21 +1593,14 @@ impl VmInstance {
                 *self.swtpm.lock().await = Some(swtpm);
             }
 
-            let accel = plan.accel();
-            if plan == qemu::AccelPlan::TcgFallback {
-                tracing::warn!(
-                    "{}: KVM unavailable for {} — falling back to TCG (slow)",
-                    self.cfg.name,
-                    t.resolved.arch
-                );
-            } else if plan == qemu::AccelPlan::Kvm
+            if accel == qemu::Accel::Kvm
                 && t.resolved.nested
                 && let Some(problem) = qemu::host_nested_problem()
             {
                 tracing::warn!("{}: {problem}", self.cfg.name);
             }
-            // virtiofsd daemons must be listening before QEMU spawns (its
-            // vhost-user chardevs connect at startup).
+            // virtiofsd daemons must be listening before the hypervisor
+            // spawns (its vhost-user devices connect at startup).
             let vfs_devices = self.start_virtiofsds().await?;
 
             let (nic_specs, nic_fds) = self.nic_specs().await?;
@@ -1650,15 +1612,8 @@ impl VmInstance {
                     format!("{}: installing the Vulkan PCI-filter layer", self.cfg.name)
                 })?;
             }
-            // Use the selected hypervisor, including its configured binary.
-            let emulator = match self.hypervisor {
-                HypervisorKind::Vmlab => self.hv.emulator_binary(&t.resolved.arch),
-                HypervisorKind::Qemu => render
-                    .qemu_binary
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| qemu::emulator_binary(&t.resolved.arch)),
-            };
+            // The selected hypervisor's configured binary.
+            let emulator = self.hv.emulator_binary(&t.resolved.arch);
             let tsc_hz = self.pinned_tsc_hz(&t, accel, &emulator).await?;
             let machine = super::hypervisor::Launch::Vm {
                 lab: self.lab.clone(),
@@ -1672,21 +1627,13 @@ impl VmInstance {
                     media,
                 )?),
                 accel,
-                emulator: render.qemu_binary.clone(),
             };
             // The machine answers control shortly after spawn (-S leaves CPUs
             // paused); the hypervisor returns once it does.
             let super::hypervisor::Running { proc, control } = self
                 .emulator()
                 .start_emulator(super::hypervisor::LaunchSpec {
-                    label: format!(
-                        "{}:{}",
-                        match self.hypervisor() {
-                            HypervisorKind::Qemu => "qemu",
-                            HypervisorKind::Vmlab => "vmlab-hv",
-                        },
-                        self.cfg.name
-                    ),
+                    label: format!("vmlab-hv:{}", self.cfg.name),
                     machine,
                     env: render.env,
                     log: self.dirs.hypervisor_log(self.hypervisor()),
@@ -2377,10 +2324,7 @@ impl super::display::DisplayHost for VmInstance {
     }
 
     fn stream_source(&self) -> crate::record::StreamSource {
-        match self.hypervisor() {
-            HypervisorKind::Qemu => crate::record::StreamSource::Vnc(self.dirs.vnc_sock()),
-            HypervisorKind::Vmlab => crate::record::StreamSource::Native(self.dirs.display_sock()),
-        }
+        crate::record::StreamSource::Native(self.dirs.display_sock())
     }
 
     fn capture_dir(&self) -> PathBuf {
@@ -2566,11 +2510,9 @@ impl super::machine::Machine for VmInstance {
         self.check_clone_source()
     }
 
-    /// The per-arch emulator, `qemu-img` for the clone when it is the image
-    /// tool (`VMLAB_IMAGE_TOOL`), and `swtpm` when the
-    /// resolved hardware wants a TPM. A VM whose host GPU carries its own
-    /// `qemu_binary` needs no emulator on PATH: the start checks that one
-    /// itself, naming the GPU (§5.2).
+    /// vmlab-hv, `qemu-img` for the clone when it is the image tool
+    /// (`VMLAB_IMAGE_TOOL`), and `swtpm` when the resolved hardware wants a
+    /// TPM.
     fn check_host_config(&self) -> Result<()> {
         (self.host_config)().context("the host config is unreadable")?;
         if self.selection().source == SelectionSource::QemuMigration {
@@ -2593,19 +2535,7 @@ impl super::machine::Machine for VmInstance {
             .map(str::to_string)
             .into_iter()
             .collect();
-        let own_qemu = t.resolved.gpu.as_ref().is_some_and(|gpu| {
-            // An unreadable host config is refused by `check_host_config`,
-            // which the pre-flight runs ahead of this.
-            (self.host_config)().is_ok_and(|host| {
-                qemu::hostgpu::pick(gpu, &host)
-                    .is_ok_and(|p| p.gpu.is_some_and(|g| g.qemu_binary.is_some()))
-            })
-        });
-        if self.hypervisor() == HypervisorKind::Vmlab {
-            needed.push(self.emulator().emulator_binary(&t.resolved.arch));
-        } else if !own_qemu {
-            needed.push(qemu::emulator_binary(&t.resolved.arch));
-        }
+        needed.push(self.emulator().emulator_binary(&t.resolved.arch));
         if t.resolved.tpm {
             needed.push("swtpm".to_string());
         }
@@ -2650,19 +2580,6 @@ impl super::machine::Machine for VmInstance {
     async fn eject_cdrom(&self) -> Result<()> {
         if self.cfg.cdrom.is_none() {
             return Err(super::machine::no_install_cdrom(&self.cfg.name));
-        }
-        // QEMU's `virt` argv has no CD-ROM drive: the install medium is a
-        // read-only virtio disk there, which nothing can eject. vmlab-hv's
-        // `virt` puts it in an AHCI CD-ROM drive, which ejects (#1226).
-        if self.hypervisor() == HypervisorKind::Qemu
-            && crate::qemu::qemu_arch(&self.template().resolved.arch) != "x86_64"
-        {
-            bail!(
-                "vm \"{}\": under QEMU the install CD-ROM of a `virt` machine is a read-only \
-                 virtio disk, which cannot be ejected (PRD §22.5); run it on vmlab-hv, or \
-                 remove `cdrom` from the vm block and restart it",
-                self.cfg.name
-            );
         }
         self.capability(|c| c.media())
             .await?
@@ -2825,12 +2742,8 @@ impl super::machine::Machine for VmInstance {
     }
 
     /// A `hyperv = true` the vm block set that this host's launch drops —
-    /// TCG, a named `cpu_model` (§5.2). The accelerator is decided the way
-    /// [`Self::start`] decides it; one `start` would refuse is its to report.
-    ///
-    /// And for a macOS guest on QEMU (§5.2), what the host lacks for it:
-    /// KVM's `ignore_msrs`, without which the guest faults on the Intel MSRs
-    /// it reads, and a pinned TSC, which TCG cannot give it.
+    /// TCG, a named `cpu_model` (§5.2) — and a pinned TSC TCG cannot give.
+    /// The accelerator is decided the way [`Self::start`] decides it.
     ///
     /// And, whatever the accelerator, a secure boot whose key store the
     /// guest's own kernel can rewrite (every arch but x86_64).
@@ -2839,28 +2752,15 @@ impl super::machine::Machine for VmInstance {
         let mut warnings: Vec<String> = qemu::secure_boot_store_unprotected(&t.resolved)
             .into_iter()
             .collect();
-        let kvm = qemu::kvm_usable(&t.resolved.arch);
-        let Ok(plan) = qemu::plan_accel(&t.resolved, kvm) else {
-            return warnings;
-        };
+        let accel = qemu::Accel::for_guest(&t.resolved.arch);
         warnings.extend(
             [
-                qemu::hyperv_not_applied(self.cfg.hyperv, &t.resolved, plan.accel()),
-                qemu::tsc_not_applied(&t.resolved, plan.accel()),
+                qemu::hyperv_not_applied(self.cfg.hyperv, &t.resolved, accel),
+                qemu::tsc_not_applied(&t.resolved, accel),
             ]
             .into_iter()
             .flatten(),
         );
-        let macos = t.resolved.apple_smc || self.guest_os() == super::guest_os::GuestOs::Macos;
-        // vmlab-hv answers the MSRs macOS touches itself (its `macos`
-        // policy); only QEMU needs the host's kvm.ignore_msrs.
-        if macos
-            && self.hypervisor() == HypervisorKind::Qemu
-            && plan.accel() == qemu::Accel::Kvm
-            && let Some(problem) = qemu::host_msrs_problem()
-        {
-            warnings.push(format!("vm \"{}\": {problem}", self.cfg.name));
-        }
         warnings
     }
 

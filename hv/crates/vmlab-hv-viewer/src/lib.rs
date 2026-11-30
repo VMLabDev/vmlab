@@ -4,6 +4,7 @@ pub mod app;
 pub mod app_shell;
 pub mod clipboard;
 mod connection;
+pub mod dropfiles;
 mod grab;
 pub mod input;
 pub mod render;

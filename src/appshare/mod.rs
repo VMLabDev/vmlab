@@ -634,7 +634,10 @@ async fn drive(
                         | AppRecord::Focused { .. }
                         | AppRecord::Focus { .. }
                         | AppRecord::Raise { .. }
-                        | AppRecord::Close { .. } => {
+                        | AppRecord::Close { .. }
+                        | AppRecord::DropFolder { .. }
+                        | AppRecord::Drop { .. }
+                        | AppRecord::Dropped { .. } => {
                             bail!("the agent sent a record of a `console` session on another mode's session")
                         }
                     }

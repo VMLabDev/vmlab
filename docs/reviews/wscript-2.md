@@ -61,14 +61,14 @@ was not read.
 
 | Code | Severity | Fault in one line |
 |------|----------|-------------------|
-| F13 | crash | The instruction budget does not limit memory: a few hundred instructions allocate any amount, and the lab daemon dies (the rest of first-pass F5) |
-| F14 | wrong result | A `Machine` handle keeps the instance it was made from, so after a rebuild it reads and drives a dead machine |
-| F15 | wrong result | A cancelled script runs on through every host call that does not wait, to its end (fix of F5 incomplete) |
-| F16 | wrong result | `vmlab script --record a --record b` leaves `a` recording when the start of `b` fails |
-| F17 | wrong result | The budget of 10,000,000 instructions ends a correct script, is for the whole run, and is in no document |
-| F18 | wrong result | `Term.read` destroys a character split across two reads (fix of F8 incomplete) |
-| F19 | wrong result | The entry point is checked by `vmlab validate` only: `vmlab script` and a first-boot script run to the end and then fail (fix of F9 incomplete) |
-| F20 | wrong result | `m.snapshots()` lists an interrupted capture as a snapshot |
+| F13 | crash | The instruction budget does not limit memory: a few hundred instructions allocate any amount, and the lab daemon dies (the rest of first-pass F5) (fixed, card #1086, `2acd4ec9`, `44c58303`) |
+| F14 | wrong result | A `Machine` handle keeps the instance it was made from, so after a rebuild it reads and drives a dead machine (fixed, card #1087, `c2100893`) |
+| F15 | wrong result | A cancelled script runs on through every host call that does not wait, to its end (fix of F5 incomplete) (fixed, card #1087, `c2100893`) |
+| F16 | wrong result | `vmlab script --record a --record b` leaves `a` recording when the start of `b` fails (fixed, card #1088, `5ade432e`) |
+| F17 | wrong result | The budget of 10,000,000 instructions ends a correct script, is for the whole run, and is in no document (fixed, card #1086, `2acd4ec9`) |
+| F18 | wrong result | `Term.read` destroys a character split across two reads (fix of F8 incomplete) (fixed, card #1089, `ee3f0e6e`) |
+| F19 | wrong result | The entry point is checked by `vmlab validate` only: `vmlab script` and a first-boot script run to the end and then fail (fix of F9 incomplete) (fixed, card #1089, `ee3f0e6e`) |
+| F20 | wrong result | `m.snapshots()` lists an interrupted capture as a snapshot (fixed, card #1088, `5ade432e`) |
 
 ### F13. The instruction budget does not limit memory (crash)
 
@@ -108,6 +108,14 @@ was not read.
   child exits 0. Today (not run): the child dies on SIGABRT with `memory
   allocation of … bytes failed`. The limit on the address space makes the
   test safe to run. Without it the test would take the memory of the host.
+
+- Fixed by card #1086 (`2acd4ec9`, `44c58303`). The vendored `wscript-vm`
+  counts the values a script holds, and a run faults over 1 GiB
+  (`SCRIPT_MEMORY`, `src/scripting/runner.rs`) with a message that names the
+  limit. `join`, `replace`, `repeat`, `chars`, a list concatenation and a
+  rendering ask the limit before they allocate, so a shared string cannot
+  pass it. Proof tests: `a_script_that_allocates_without_end_faults` and the
+  `memory_limit_*` tests in `src/scripting/runner.rs`.
 
 ### F14. A `Machine` handle keeps the instance it was made from (wrong result)
 
@@ -156,6 +164,12 @@ was not read.
 
   Expected: the sink holds `running`. Today: `stopped`.
 
+- Fixed by card #1087 (`c2100893`). `MachineHandle` keeps only the machine's
+  name and looks the machine up again through the lab at each call, so a
+  handle follows a machine that a reload rebuilt, and a call on a removed
+  machine fails with the lookup error. Proof test:
+  `a_script_handle_follows_a_rebuilt_machine` (`src/labd/lab.rs`).
+
 ### F15. A cancelled script runs on through every host call that does not wait (wrong result)
 
 - Where: `src/scripting/cancel.rs:89-93` (`check`) and `:100-115`
@@ -190,6 +204,12 @@ was not read.
   run is `ScriptCancelled` and the sink holds no `second`. Today: the sink
   holds `second`. The test ends in both cases.
 
+- Fixed by card #1087 (`c2100893`). Every registered host function checks
+  the cancel token before it does work (`HostFnEntry::before_call` in
+  `vendor/wscript-core`), and so does the script's output sink, so a cancelled
+  script stops at its next host call or line of output. Proof test:
+  `a_cancelled_script_logs_nothing_more` (`src/labd/lab.rs`).
+
 ### F16. `vmlab script --record` leaves a recording running when a later one fails to start (wrong result)
 
 - Where: `src/labd/mod.rs:608-634` (the `Run` verb: `record_start(…).await?`
@@ -214,6 +234,12 @@ was not read.
   Expected: `lab.recordings.live_machines()` is empty. Today: it holds `a`.
   The verb's body is not a function of its own today, so the test needs the
   handler of `src/labd/mod.rs` or a small function cut out of it.
+
+- Fixed by card #1088 (`5ade432e`). When a `record_start` of the `Run` verb
+  fails, the verb finalises the run before it returns the error, which ends
+  the recordings it had started (`src/labd/mod.rs`). Proof test:
+  `a_script_run_that_cannot_start_a_recording_leaves_none`
+  (`src/labd/lab.rs`).
 
 ### F17. The instruction budget ends a correct script (wrong result)
 
@@ -257,6 +283,15 @@ was not read.
   Today: `fuel exhausted (at main)`. The loop is bounded, so the test ends in
   both cases.
 
+- Fixed by card #1086 (`2acd4ec9`). The instruction budget is filled again
+  when a host call returns and the run was not cancelled, so it ends only a
+  script that runs 10,000,000 instructions without a host call. The fault
+  says that, and names the limit and its size. Both limits are described in
+  `docs/manual/pages/guide/scripting.wcl` and the wscript skill (`1495978b`).
+  Proof tests: `a_long_script_that_calls_the_host_is_not_ended` and
+  `a_script_that_spins_without_the_host_ends_and_names_the_limit`
+  (`src/labd/lab.rs`).
+
 ### F18. `Term.read` destroys a character split across two reads (wrong result)
 
 - Where: `src/scripting/terminal.rs:89-95`.
@@ -275,6 +310,11 @@ was not read.
   `ended: Some("closed")` and `buf = b"ok\xe2\x82"`. `t.read()`, then push
   `0xac` to `state.buf`, then `t.read()`. Expected: `"ok"` and then `"€"`.
   Today: `"ok\u{fffd}"` and `"\u{fffd}"`.
+
+- Fixed by card #1089 (`ee3f0e6e`). `Term.read` returns the complete
+  characters and keeps an incomplete one in the buffer until its other bytes
+  arrive or the session ends. Proof test:
+  `read_keeps_a_character_split_across_reads` (`src/scripting/terminal.rs`).
 
 ### F19. The entry point is checked by `vmlab validate` only (wrong result)
 
@@ -300,6 +340,12 @@ was not read.
   `fn main(lab: Lab) -> int { lab.log("ran") 1 }`. Expected: `Err` that names
   the signature, and the sink holds no `ran`. Today: the sink holds `ran`.
 
+- Fixed by card #1089 (`ee3f0e6e`). `execute` checks the compiled entry
+  point's name and signature (`check_compiled_entry`,
+  `src/scripting/mod.rs`) before the run, so `vmlab script` and a first-boot
+  script with the wrong signature fail before their first line. Proof test:
+  `a_script_with_the_wrong_signature_does_not_run` (`src/labd/lab.rs`).
+
 ### F20. `m.snapshots()` lists an interrupted capture (wrong result)
 
 - Where: `src/scripting/mod.rs:1022-1039` (takes `name` of every entry),
@@ -323,6 +369,11 @@ was not read.
   `fn main(lab: Lab) { for n in lab.vm("b").expect("b").snapshots().expect("list") { lab.log(n) } }`
   with a sink that collects. Expected: the sink is empty. Today: it holds
   `capture`.
+
+- Fixed by card #1088 (`5ade432e`). `m.snapshots()` leaves out every entry
+  that the daemon marks `pending`. Entries marked `unrestorable` or `locked`
+  stay. Proof test: `a_script_does_not_list_a_pending_capture`
+  (`src/labd/lab.rs`).
 
 ## Notes
 

@@ -6,7 +6,7 @@ use std::net::Ipv4Addr;
 use std::path::Path;
 
 use super::hypervisor::{
-    HostFacts, HypervisorDefaults, HypervisorKind, qemu_refusals, qemu_x86_refusals, vmlab_refusals,
+    HostFacts, HypervisorDefaults, HypervisorKind, qemu_refusals, vmlab_refusals,
 };
 use super::model::*;
 use super::{Issue, IssueList};
@@ -45,15 +45,6 @@ pub trait ValidationContext {
     fn check_container_hardware(&self, container: &Container) -> Result<(), String>;
     /// Check a wscript script and its required entry point at an absolute path.
     fn check_script(&self, path: &Path, entry: ScriptEntry) -> Result<(), String>;
-    /// Can the host's virtiofsd serve this `transport = "virtiofs"` share?
-    /// A virtiofsd vmlab cannot drive, or one with no `--readonly` for a
-    /// read-only share, would fail the machine's start; this says so first.
-    /// A host with no virtiofsd at all is left to that start. A permissive
-    /// context answers `Ok`.
-    fn check_virtiofs_share(&self, _share: &Share) -> Result<(), String> {
-        Ok(())
-    }
-
     /// Can this host give a `gpu {}` its host GPU (PRD §5.2)? The same
     /// pick and sysfs resolution a start runs: a passthrough `host_gpu` this
     /// host lacks, or nothing to pick, or a picked GPU sysfs or its
@@ -366,14 +357,8 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             if let Some(problem) = share_over_lab_state(&file.root, &served) {
                 issues.push(Issue::at(share.span, format!("share {problem}")));
             }
-            // vmlab-hv serves its VMs' shares itself (§22, phase 2e): the
-            // host's virtiofsd is not asked.
-            if share.transport == ShareTransport::Virtiofs
-                && vm_hypervisor != HypervisorKind::Vmlab
-                && let Err(why) = ctx.check_virtiofs_share(share)
-            {
-                issues.push(Issue::at(share.span, why));
-            }
+            // vmlab-hv serves a VM's shares itself (§22, phase 2e): the
+            // host's virtiofsd is never asked.
         }
         // The family a VM's logins are judged against is the §5.2 resolved
         // profile, so a lab that names its profile only on the template still
@@ -2107,14 +2092,6 @@ fn check_gpu(
     if gpu.virtual_display && gpu.mode != GpuMode::Passthrough {
         issues.push(Issue::at(gpu.span, format!("{who}: virtual_display requires gpu mode = \"passthrough\"; virgl and vulkan are not supported")));
     }
-    if gpu.virtual_display && hypervisor != HypervisorKind::Vmlab {
-        issues.push(Issue::at(
-            gpu.span,
-            format!(
-                "{who}: virtual_display requires hypervisor = \"vmlab\"; QEMU does not support it"
-            ),
-        ));
-    }
     if let Some(size) = gpu.virtual_display_memory {
         if !gpu.virtual_display {
             issues.push(Issue::at(
@@ -2232,16 +2209,12 @@ fn check_hypervisors(lab: &Lab, ctx: &dyn ValidationContext, issues: &mut IssueL
             hardware.as_ref(),
             ctx.existing_hypervisor(m.name()),
         );
-        // QEMU runs no x86 guest: a setting that puts one there is an error,
-        // and on vmlab-hv what it refuses is one too.
-        for why in qemu_x86_refusals(m, &selection, host, hardware.as_ref()) {
-            issues.push(Issue::at(m.span(), why));
-        }
-        if selection.kind != HypervisorKind::Vmlab {
-            if let MachineCfg::Vm(vm) = m {
-                for why in qemu_refusals(vm) {
-                    issues.push(Issue::at(vm.span, why));
-                }
+        // QEMU runs no machine: a setting that names it is an error, and on
+        // vmlab-hv what it refuses is one too.
+        let removed = qemu_refusals(m, &selection);
+        if !removed.is_empty() {
+            for why in removed {
+                issues.push(Issue::at(m.span(), why));
             }
             continue;
         }
@@ -4225,44 +4198,6 @@ lab "l" {
         );
     }
 
-    /// An explicit virtiofs share the host's virtiofsd cannot serve is a
-    /// validation error, carrying the context's reason; `auto` and `smb`
-    /// shares are not asked about, since they have somewhere else to go.
-    #[test]
-    fn a_virtiofs_share_the_host_cannot_serve_fails_validation() {
-        struct OldVirtiofsd;
-        impl ValidationContext for OldVirtiofsd {
-            fn template_meta(&self, a: &str, n: &str, v: Option<&str>) -> Option<TemplateMeta> {
-                Permissive.template_meta(a, n, v)
-            }
-            fn profile(&self, name: &str) -> Option<Profile> {
-                Permissive.profile(name)
-            }
-            fn check_container_hardware(&self, _: &Container) -> Result<(), String> {
-                Ok(())
-            }
-            fn check_script(&self, _: &Path, _: ScriptEntry) -> Result<(), String> {
-                Ok(())
-            }
-            fn check_virtiofs_share(&self, share: &Share) -> Result<(), String> {
-                Err(format!("{} needs virtiofsd 1.13.0", share.name))
-            }
-        }
-        let f = lab(r#"import <vmlab.wcl>
-lab "l" {
-  segment "s" { }
-  vm "a" { template = "aarch64/t" hypervisor = "qemu" nic { segment = "s" }
-    share { host = "/usr" guest = "/mnt/v" name = "v" transport = "virtiofs" }
-    share { host = "/usr" guest = "/mnt/a" name = "a" }
-    share { host = "/usr" guest = "/mnt/s" name = "s" transport = "smb" } }
-}"#);
-        let es: Vec<String> = validate(&f, &OldVirtiofsd)
-            .into_iter()
-            .map(|i| i.message)
-            .collect();
-        assert_eq!(es, ["v needs virtiofsd 1.13.0"], "{es:#?}");
-    }
-
     /// A context whose host declares this brief's GPUs over a fake sysfs
     /// tree, so `gpu {}` is checked by the same pick and resolution `up`
     /// runs.
@@ -4374,7 +4309,7 @@ lab "l" {{ vm "a" {{ template = "x86_64/t" gpu {{ {gpu} }} }} }}"#
     }
 
     #[test]
-    fn virtual_display_validates_memory_mode_and_hypervisor() {
+    fn virtual_display_validates_memory_and_mode() {
         for (body, kind, expected) in [
             (
                 r#"mode = "virgl" virtual_display = true"#,
@@ -4385,11 +4320,6 @@ lab "l" {{ vm "a" {{ template = "x86_64/t" gpu {{ {gpu} }} }} }}"#
                 r#"mode = "vulkan" virtual_display = true"#,
                 HypervisorKind::Vmlab,
                 "passthrough",
-            ),
-            (
-                r#"mode = "passthrough" virtual_display = true"#,
-                HypervisorKind::Qemu,
-                "QEMU",
             ),
             (
                 r#"mode = "passthrough" virtual_display_memory = 128MiB"#,
@@ -4495,45 +4425,6 @@ template "t" {{
                 && es[1].contains("empty string"),
             "{es:#?}"
         );
-    }
-
-    /// The VM's arch reaches the host GPU check, so a `qemu_binary` for
-    /// another arch, or one that is not there, fails validation (§5.2).
-    #[test]
-    fn a_host_gpus_qemu_binary_is_checked_against_the_vms_arch() {
-        use std::os::unix::fs::PermissionsExt;
-        let sys = crate::qemu::hostgpu::testing::fake_host();
-        let x86 = sys.path().join("qemu-system-x86_64");
-        std::fs::write(&x86, "").unwrap();
-        std::fs::set_permissions(&x86, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let errs = |binary: &Path| -> Vec<String> {
-            let host = crate::config::host::HostConfig::parse(
-                &format!(
-                    "import <vmlab-host.wcl>\ngpu \"Nvidia1\" {{ address = \"0000:01:00.0\"  qemu_binary = \"{}\" }}\n",
-                    binary.display()
-                ),
-                "<host>",
-            )
-            .unwrap();
-            let f = lab(r#"import <vmlab.wcl>
-lab "l" { vm "a" { template = "aarch64/t" hypervisor = "qemu" gpu { mode = "vulkan" } } }"#);
-            validate(
-                &f,
-                &FakeGpus(crate::qemu::hostgpu::Sysfs::new(sys.path()), host),
-            )
-            .into_iter()
-            .map(|i| i.message)
-            .collect()
-        };
-        let es = errs(&x86);
-        assert!(
-            es.len() == 1
-                && es[0].starts_with("vm \"a\": host GPU `Nvidia1`")
-                && es[0].contains("emulates x86_64, but this VM is aarch64"),
-            "{es:#?}"
-        );
-        let es = errs(&sys.path().join("gone/qemu-system-aarch64"));
-        assert!(es.len() == 1 && es[0].contains("does not exist"), "{es:#?}");
     }
 
     /// §19.2's first rule: the Windows agent is LocalSystem and mints the
@@ -5619,22 +5510,24 @@ lab "l" {
             .collect()
     }
 
-    /// QEMU runs no x86 guest: an x86 machine a setting puts there is an
-    /// error naming the replacement, an x86 machine without KVM is an error
-    /// saying KVM is required, and another architecture validates on QEMU.
+    /// QEMU runs no machine (phase 3d C16): a machine a setting puts there
+    /// is an error naming the replacement, whatever its architecture, and an
+    /// x86 machine without KVM is an error saying KVM is required.
     #[test]
-    fn validation_refuses_every_x86_machine_on_qemu() {
+    fn validation_refuses_every_machine_on_qemu() {
         let body = r#"vm "q" { template = "x86_64/t" hypervisor = "qemu" }
   vm "args" { template = "x86_64/t" qemu_args = ["-no-hpet"] }
   vm "arm" { template = "aarch64/t" hypervisor = "qemu" qemu_args = ["-no-hpet"] }
   container "c" { image = "alpine" }"#;
         let es = hv_errs(&HvHost::kvm(), body);
-        assert_eq!(es.len(), 2, "{es:#?}");
-        assert!(
-            es.iter()
-                .any(|e| e.contains("vm \"q\"") && e.contains("set hypervisor = \"vmlab\"")),
-            "{es:#?}"
-        );
+        assert_eq!(es.len(), 3, "{es:#?}");
+        for name in ["q", "arm"] {
+            assert!(
+                es.iter().any(|e| e.contains(&format!("vm \"{name}\""))
+                    && e.contains("set hypervisor = \"vmlab\"")),
+                "{es:#?}"
+            );
+        }
         assert!(
             es.iter()
                 .any(|e| e.contains("vm \"args\"") && e.contains("`qemu_args`")),
@@ -5721,7 +5614,10 @@ lab "l" {
             assert!(es.iter().any(|e| e.contains(want)), "{want}: {es:#?}");
         }
         let es = pi(r#"profile = "raspios" hypervisor = "qemu""#);
-        assert!(es.iter().any(|e| e.contains("vmlab-hv only")), "{es:#?}");
+        assert!(
+            es.iter().any(|e| e.contains("QEMU runs no machine")),
+            "{es:#?}"
+        );
         let es = pi(r#"profile = "linux-modern""#);
         assert!(
             es.iter()
@@ -5749,21 +5645,9 @@ lab "l" {
         );
     }
 
-    /// Audio is vmlab-hv's (hv-audio D7): on QEMU — named or the host's
-    /// default — each key is refused naming the hypervisor that brings it,
-    /// and a microphone with no sound card is refused on either.
+    /// A microphone with no sound card is refused (hv-audio D7).
     #[test]
-    fn audio_needs_vmlab_hv_and_a_microphone_needs_audio() {
-        let es = hv_errs(
-            &HvHost::kvm(),
-            r#"vm "q" { template = "aarch64/t" hypervisor = "qemu" audio = true microphone = true }"#,
-        );
-        assert_eq!(es.len(), 2, "{es:#?}");
-        assert!(
-            es.iter()
-                .all(|e| e.contains("needs hypervisor = \"vmlab\"")),
-            "{es:#?}"
-        );
+    fn a_microphone_needs_audio() {
         let es = hv_errs(
             &HvHost::kvm(),
             r#"vm "v" { template = "x86_64/t" hypervisor = "vmlab" microphone = true }"#,
@@ -5808,10 +5692,6 @@ lab "l" {
             &["needs Secure Boot off", "set secure_boot = false"],
         );
         refused(
-            r#"profile = "windows-11" hypervisor = "qemu" window_device = true"#,
-            &["needs hypervisor = \"vmlab\""],
-        );
-        refused(
             r#"profile = "linux-modern" window_device = true"#,
             &["is for Windows guests", "not Windows"],
         );
@@ -5831,45 +5711,27 @@ lab "l" {
     }
 
     /// vmlab-hv serves a VM's virtio-fs itself, so an explicit virtiofs
-    /// share on it is not checked against the host's virtiofsd.
+    /// share validates whatever the host's virtiofsd.
     #[test]
-    fn a_virtiofs_share_on_vmlab_hv_does_not_ask_the_hosts_virtiofsd() {
-        struct NoVirtiofsd;
-        impl ValidationContext for NoVirtiofsd {
-            fn template_meta(&self, a: &str, n: &str, v: Option<&str>) -> Option<TemplateMeta> {
-                Permissive.template_meta(a, n, v)
-            }
-            fn profile(&self, name: &str) -> Option<Profile> {
-                Permissive.profile(name)
-            }
-            fn check_container_hardware(&self, _: &Container) -> Result<(), String> {
-                Ok(())
-            }
-            fn check_script(&self, _: &Path, _: ScriptEntry) -> Result<(), String> {
-                Ok(())
-            }
-            fn check_virtiofs_share(&self, share: &Share) -> Result<(), String> {
-                Err(format!("{}: no virtiofsd", share.name))
-            }
-        }
+    fn a_vms_virtiofs_share_does_not_ask_the_hosts_virtiofsd() {
         let f = lab(r#"import <vmlab.wcl>
 lab "l" {
   vm "hv" { template = "x86_64/t" hypervisor = "vmlab"
     share { host = "/usr" guest = "/mnt/v" name = "v" transport = "virtiofs" } }
-  vm "q" { template = "aarch64/t" hypervisor = "qemu"
+  vm "auto" { template = "aarch64/t"
     share { host = "/usr" guest = "/mnt/w" name = "w" transport = "virtiofs" } }
 }"#);
-        let es: Vec<String> = validate(&f, &NoVirtiofsd)
+        let es: Vec<String> = validate(&f, &Permissive)
             .into_iter()
             .map(|i| i.message)
             .collect();
-        assert_eq!(es, ["w: no virtiofsd"], "{es:#?}");
+        assert!(es.is_empty(), "{es:#?}");
     }
 
     /// An aarch64 VM vmlab-hv refuses is an error at `up` naming each
     /// device the `virt` machine lacks, with no QEMU fallback (§22.5); one
     /// with USB passthrough and a sound card validates (#1226), and an
-    /// explicit QEMU stays.
+    /// explicit QEMU is refused (phase 3d C16).
     #[test]
     fn an_aarch64_vm_vmlab_hv_refuses_is_an_error_naming_the_device() {
         let base = r#"template = "scratch" arch = "aarch64" profile = "linux-modern" disk = 10GiB"#;
@@ -5881,7 +5743,7 @@ lab "l" {
   vm "pinned" {{ {base} hypervisor = "qemu" cpu_model = "cortex-a72" }}"#
             ),
         );
-        assert_eq!(es.len(), 2, "{es:#?}");
+        assert_eq!(es.len(), 3, "{es:#?}");
         for word in ["a `cpu_model`", "a TPM"] {
             assert!(
                 es.iter()
@@ -5889,6 +5751,11 @@ lab "l" {
                 "{word}: {es:#?}"
             );
         }
+        assert!(
+            es.iter()
+                .any(|e| e.contains("vm \"pinned\"") && e.contains("QEMU runs no machine")),
+            "{es:#?}"
+        );
     }
 
     #[test]
@@ -5902,12 +5769,16 @@ lab "l" {
                 .any(|m| m.contains("`qemu_args`") && m.contains("vm \"v\"")),
             "{es:#?}"
         );
-        // On QEMU it stays the escape hatch for the guests QEMU still runs.
+        // QEMU runs no machine (phase 3d C16), so there is no escape hatch
+        // left: naming it is the error.
         let es = hv_errs(
             &HvHost::kvm(),
             r#"vm "v" { template = "aarch64/t" hypervisor = "qemu" qemu_args = ["-no-hpet"] }"#,
         );
-        assert!(es.is_empty(), "{es:#?}");
+        assert!(
+            es.len() == 1 && es[0].contains("QEMU runs no machine"),
+            "{es:#?}"
+        );
     }
 
     #[test]
@@ -6011,7 +5882,8 @@ lab "l" {
     }
 
     /// A host default puts every machine of its kind on vmlab-hv, and the
-    /// same refusals follow it there; a machine naming QEMU is untouched.
+    /// same refusals follow it there; a machine naming QEMU is refused for
+    /// that alone.
     #[test]
     fn the_hosts_default_is_validated_like_a_declaration() {
         let host = HvHost {
@@ -6027,8 +5899,12 @@ lab "l" {
 vm "v" { template = "x86_64/t" accel = "tcg" }
 vm "q" { template = "aarch64/t" hypervisor = "qemu" accel = "tcg" }"#,
         );
-        assert_eq!(es.len(), 1, "{es:#?}");
+        assert_eq!(es.len(), 2, "{es:#?}");
         assert!(es[0].contains("vm \"v\""), "{es:#?}");
+        assert!(
+            es[1].contains("vm \"q\"") && es[1].contains("QEMU runs no machine"),
+            "{es:#?}"
+        );
     }
 
     #[test]
