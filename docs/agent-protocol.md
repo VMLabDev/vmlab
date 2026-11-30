@@ -122,7 +122,7 @@ The conformance runner flags them as untested instead of certifying them.
 | Tier | Required current advertisement | Conditional or unavailable |
 |---|---|---|
 | Full Linux | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `watch`, `tree`, `set_time`, `get_time`, `app_waypipe`, `app_x11`, `app_log_split` | `clipboard` and `clipboard_reply` depend on the startup display-server probe. No `eventlog` or `app_rdp`. |
-| Full Windows | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `watch`, `tree`, `set_time`, `get_time`, `clipboard`, `clipboard_reply`, `eventlog`, `app_rdp`, `app_console`, `autologon` | Clipboard can fail while nobody is logged on. RDP can fail for guest edition, policy, logon, or listener readiness. A console app fails without the window device, its driver, or a console logon. |
+| Full Windows | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `watch`, `tree`, `set_time`, `get_time`, `clipboard`, `clipboard_reply`, `eventlog`, `app_rdp`, `app_console`, `app_console_resize`, `autologon` | Clipboard can fail while nobody is logged on. RDP can fail for guest edition, policy, logon, or listener readiness. A console app fails without the window device, its driver, or a console logon. |
 | Full macOS | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `set_time`, `get_time` | Clipboard and reply depend on platform probe. No watch, tree, eventlog, or apps. |
 | Legacy C | `exec`, `set_time` | No terminal, files, watch, metrics, clipboard, tree, get_time, or apps. No logon minting. |
 | TempleOS | `exec` | No optional vocabularies or logon minting. Commands are HolyC source. |
@@ -381,8 +381,13 @@ required and logon is refused: the program runs as the user logged on at the
 console, in a job, and the host checks who that is first. The agent's records
 are `ready`, then `window_opened`, `window_changed`, `window_closed`,
 `window_refused`, `focused` and `log`. Only in this mode the host writes records
-too: `focus` (answered by `focused` with the same `id` and `seq`), `raise` and
-`close`. Any other record from the host ends the session with an error. A failed
+too: `focus` (answered by `focused` with the same `id` and `seq`), `raise`,
+`close`, and `resize` from an agent that advertises `app_console_resize` (the
+guest window takes the size, clamped to the work area of its monitor). A menu,
+a drop-down list or a tooltip of the program is a window too, opened with
+`popup` and the `parent` it belongs to, and every window carries its position
+on the guest desktop. Any other record from the host ends the session with an
+error. A failed
 capture helper ends it with an error. The exit is reported when the job has no
 process left, with the started program's code. A host close ends the job. There
 are no connections, so `open_app_conn` fails. Pixels never cross this channel;
@@ -623,6 +628,7 @@ not binary encodings. Arrays of pairs encode environment entries.
 | `app_x11` | Shared apps over X11 (PRD §20): [`HostMsg::OpenApp`] with [`crate::app::AppMode::X11`]. Needs nothing installed in the guest. |
 | `app_rdp` | Shared apps over RDP RemoteApp (PRD §20): [`HostMsg::OpenApp`] with [`crate::app::AppMode::Rdp`]. Advertised by the Windows agent; an edition with no RDP host refuses the open by name. |
 | `app_console` | Shared apps through the console (apps console B1): [`HostMsg::OpenApp`] with [`crate::app::AppMode::Console`]. Advertised by the Windows agent; a guest without the window device or with nobody logged on at the console refuses the open by name. |
+| `app_console_resize` | A console app session takes the host's [`Resize`](crate::app::AppRecord::Resize) record (apps console W9). The lab daemon drops that record on its way to an agent without it, which would end the session on a record it does not know. |
 | `autologon` | Autologon of the machine's default login (apps console H7): the agent answers [`HostMsg::SetAutologon`] with [`AgentMsg::AutologonSet`] or [`AgentMsg::AutologonFailed`], and [`HostMsg::ConsoleSession`] with [`AgentMsg::ConsoleSession`]. Advertised by the Windows agent. |
 
 ### lib.Logon
@@ -1378,6 +1384,9 @@ No additional fields.
 | `height` | `uint32` | required |  |
 | `parent` | `uint64 or null` | null |  |
 | `resizable` | `boolean` | required |  |
+| `popup` | `boolean` | false |  |
+| `x` | `int32` | 0 |  |
+| `y` | `int32` | 0 |  |
 
 #### `record: window_changed`
 
@@ -1388,6 +1397,8 @@ No additional fields.
 | `minimized` | `boolean or null` | null |  |
 | `focused` | `boolean or null` | null |  |
 | `suspended` | `boolean or null` | null |  |
+| `x` | `int32 or null` | null | The new position on the guest desktop, as in `window_opened`. |
+| `y` | `int32 or null` | null |  |
 
 #### `record: window_closed`
 
@@ -1427,5 +1438,13 @@ No additional fields.
 | Field | JSON type | When absent | Meaning |
 |---|---|---|---|
 | `id` | `uint64` | required |  |
+
+#### `record: resize`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `id` | `uint64` | required |  |
+| `width` | `uint32` | required |  |
+| `height` | `uint32` | required |  |
 
 <!-- agent-proto tables end -->
