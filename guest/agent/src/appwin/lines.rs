@@ -19,11 +19,23 @@ use vmlab_agent_proto::app::AppRecord;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToHelper {
-    Watch { session: u32, job: u64 },
-    Unwatch { session: u32 },
-    Raise { id: u64 },
-    Focus { id: u64, seq: u64 },
-    Close { id: u64 },
+    Watch {
+        session: u32,
+        job: u64,
+    },
+    Unwatch {
+        session: u32,
+    },
+    Raise {
+        id: u64,
+    },
+    Focus {
+        id: u64,
+        seq: u64,
+    },
+    Close {
+        id: u64,
+    },
     /// Drop files of the session's drop folder on a window, at a pixel of
     /// its frame (AC10, U9).
     Drop {

@@ -233,10 +233,19 @@ unsafe extern "system" fn add_ref(this: *mut Source) -> u32 {
 
 unsafe extern "system" fn release(this: *mut Source) -> u32 {
     // SAFETY: as above; the memory is the drag thread's, never freed here.
-    unsafe { (*this).refs.fetch_sub(1, Ordering::AcqRel).saturating_sub(1) }
+    unsafe {
+        (*this)
+            .refs
+            .fetch_sub(1, Ordering::AcqRel)
+            .saturating_sub(1)
+    }
 }
 
-unsafe extern "system" fn query_continue_drag(this: *mut Source, escape: i32, _keys: u32) -> HRESULT {
+unsafe extern "system" fn query_continue_drag(
+    this: *mut Source,
+    escape: i32,
+    _keys: u32,
+) -> HRESULT {
     // SAFETY: as above.
     let source = unsafe { &*this };
     let calls = source.calls.fetch_add(1, Ordering::Relaxed) + 1;
