@@ -62,6 +62,9 @@ lab '    login "ac7" {
       password  = "Ac7-console-1!"
       autologon = true
     }'
+# A changed declaration reaches a running machine at its next start, and
+# `up` applies autologon after the start.
+vmlab vm stop win 2>&1 | tee "$results/stop.txt"
 vmlab up 2>&1 | tee "$results/up2.txt"
 vmlab machine install-window-driver win 2>&1 | tr -d '\r' | tee "$results/driver.txt"
 vmlab exec --user SYSTEM win -- powershell.exe -NoProfile -NonInteractive -Command \
