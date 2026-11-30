@@ -966,6 +966,13 @@ impl Handler<LabRequest> for LabdHandler {
                     run_dir: m.run_dir().to_path_buf(),
                     on_vmlab_hv: m.hypervisor() == crate::config::hypervisor::HypervisorKind::Vmlab,
                     window_device: m.window_device(),
+                    state: {
+                        let m = Arc::clone(&m);
+                        Arc::new(move || {
+                            let m = Arc::clone(&m);
+                            Box::pin(async move { m.state().await })
+                        })
+                    },
                 };
                 let req = app_share::AppRequest {
                     mode: mode.clone(),
