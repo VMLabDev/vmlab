@@ -343,7 +343,13 @@ async fn open_console(
         .map_err(|e| CommandError::from(e).prefixed(machine))?;
     let id = session.id;
     let control = target.run_dir.join(format!("app-{id}.sock"));
-    serve(session, agent.clone(), closed_of(target), control.clone(), None)?;
+    serve(
+        session,
+        agent.clone(),
+        closed_of(target),
+        control.clone(),
+        None,
+    )?;
     Ok(json!({
         "session": id,
         "control": control,
