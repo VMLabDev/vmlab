@@ -1,8 +1,9 @@
-//! RO4 and the machine half of RO7 of phase raspi for group B1 (card RC13):
-//! Raspberry Pi OS Lite 64-bit boots unmodified on each of the six boards of
-//! B1 (the Pi 3B, the 3B+, the 3A+, the CM3, the CM3+ and the Zero 2 W)
-//! through the firmware stage to a login on the serial console and then to
-//! agent ready, with the agent brought in by the first-boot files of RV2 as
+//! RO4 and the machine half of RO7 of phase raspi for group B1 (cards RC13
+//! and RC13b): Raspberry Pi OS Lite 64-bit boots unmodified on each of the
+//! six boards of B1 (the Pi 3B, the 3B+, the 3A+, the CM3, the CM3+ and the
+//! Zero 2 W), and Raspberry Pi OS with desktop 64-bit and Ubuntu Server for
+//! Pi on the Pi 3B (RC13b), through the firmware stage to a login on the
+//! serial console and then to agent ready, with the agent brought in by the first-boot files of RV2 as
 //! a vmlab board template writes them (`src/template/sdcard.rs`): the agent
 //! and the bootstrap's `install.sh` under `vmlab/` on the FAT boot
 //! partition, and one `runcmd` entry, with the image's default user, appended
@@ -16,8 +17,9 @@
 //! With the agent the test runs what RO7 asks of the machine (each step is
 //! named by its item of RO7 in the output):
 //!
-//! 1. The kernel's log starts at its first line, on the serial console and
-//!    in the kernel's buffer.
+//! 1. The kernel's log starts at its first line in the kernel's buffer, and
+//!    on the serial console unless the image's command line says `quiet`
+//!    (the desktop's does).
 //! 2. The root is the SD card's second partition, and the first boot grew it.
 //! 3. The login prompt is on the serial console, and on the framebuffer
 //!    once Enter is typed there (read back through `tesseract`, where the
@@ -25,8 +27,11 @@
 //! 4. The board's network function (the LAN9514's on the Pi 3B and on the
 //!    USB adapter of Q4, the LAN7800 on the 3B+) gets a lease from the DHCP
 //!    of the test's peer (RC12's).
-//! 5. A name typed on the USB keyboard behind the DWC2's hub reaches the
-//!    getty of tty1, which asks for its password.
+//! 5. The USB keyboard behind the DWC2's hub enumerates in the kernel's
+//!    log, and a name typed on it reaches the getty of tty1, which asks for
+//!    its password (not on the desktop, whose tty1 is the display
+//!    manager's). Ubuntu's `config.txt` loads the `dwc2` overlay, so there
+//!    the upstream `dwc2` driver runs the controller in place of `dwc_otg`.
 //! 6. `/proc/cpuinfo` names the board and its revision; what `vcgencmd
 //!    get_throttled` answers is printed, and must be `throttled=0x0` when it
 //!    answers with a `throttled=` line.
@@ -43,9 +48,10 @@
 //! each with its reason. With `VMLAB_HV_TEST_RASPI_RO4_OUT` the log is
 //! written there, and `just raspi-ro3` in `hv/` compares it with QEMU's.
 //!
-//! The image is not committed: `just ci::hv-gate` (and `just raspi-b1-ro4`
-//! in `hv/`) fetch it pinned by sha256 (`hv/scripts/raspi-images.sh`),
-//! build the `linux-aarch64` agent, and set `VMLAB_HV_TEST_RASPIOS_IMAGE`
+//! The images are not committed: `just ci::hv-gate` (and `just raspi-b1-ro4`
+//! in `hv/`) fetch them pinned by sha256 (`hv/scripts/raspi-images.sh`),
+//! build the `linux-aarch64` agent, and set `VMLAB_HV_TEST_RASPIOS_IMAGE`,
+//! `VMLAB_HV_TEST_RASPIOS_DESKTOP_IMAGE`, `VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE`
 //! and `VMLAB_HV_TEST_RASPI_AGENT`. Without them a test skips with a printed
 //! reason. It needs no KVM, and it waits for the guest with no time limit of
 //! its own: it ends when the guest has done each step, or when the machine
@@ -156,6 +162,38 @@ const ZERO2W: Board = Board {
     driver: "smsc95xx",
 };
 
+/// An image of RO4: the variable that names it, its name in the output and
+/// in the files of `VMLAB_HV_TEST_RASPI_RO4_OUT`, and whether the getty of
+/// its tty1 takes keys at the framebuffer (the desktop's tty1 is the
+/// display manager's).
+struct Image {
+    var: &'static str,
+    name: &'static str,
+    keys: bool,
+}
+
+const LITE: Image = Image {
+    var: "VMLAB_HV_TEST_RASPIOS_IMAGE",
+    name: "raspios",
+    keys: true,
+};
+
+const DESKTOP: Image = Image {
+    var: "VMLAB_HV_TEST_RASPIOS_DESKTOP_IMAGE",
+    name: "raspios-desktop",
+    keys: false,
+};
+
+const UBUNTU: Image = Image {
+    var: "VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE",
+    name: "ubuntu",
+    keys: true,
+};
+
+/// The line of the kernel log that says the board's USB keyboard, behind
+/// the DWC2's hub, enumerated and bound (RO7 5, RC13b).
+const KEYBOARD: &str = "USB HID v1.11 Keyboard [QEMU QEMU USB Keyboard] on usb-3f980000.usb-1.2";
+
 /// Words that a kernel line of a device of tier T1 must not hold (RO3).
 const PROBE_ERRORS: &[&str] = &["error", "fail", "timeout", "timed out", "not found"];
 
@@ -177,6 +215,7 @@ const T1_DEVICES: &[&str] = &[
     "3f007000.dma",
     "bcm2835-dma",
     "dwc_otg",
+    "dwc2",
     "3f980000.usb",
     "smsc95xx",
     "lan78xx",
@@ -185,8 +224,17 @@ const T1_DEVICES: &[&str] = &[
 ];
 
 /// Lines of those devices that name an error and are expected, each with
-/// its reason (RO3's allow-list). None so far.
-const ALLOWED: &[(&str, &str)] = &[];
+/// its reason (RO3's allow-list).
+const ALLOWED: &[(&str, &str)] = &[
+    (
+        "3f980000.usb: supply vusb_d not found",
+        "the upstream dwc2 driver (Ubuntu) asks for regulators that the board's tree does not give, and takes dummies: a real Pi 3B logs the same",
+    ),
+    (
+        "3f980000.usb: supply vusb_a not found",
+        "the same, for the analog supply",
+    ),
+];
 
 /// What each device of tier T1 prints when its driver binds, on every
 /// board of group B1 (RO3): a device that is missing or fails its probe
@@ -202,6 +250,7 @@ const PROBED: &[&str] = &[
     "3f202000.mmc: loaded - DMA enabled",
     "3f980000.usb: DWC OTG Controller",
     "soc:fb: FB found 1 display(s)",
+    KEYBOARD,
 ];
 
 /// The lines of `dmesg` that RO3 refuses: a T1 device's line with a word
@@ -661,26 +710,28 @@ fn start(image: &Path, agent_bin: &Path, board: &Board, dir: tempfile::TempDir) 
     }
 }
 
-/// RO4 and RO7 of Raspberry Pi OS Lite on `board`.
-fn acceptance(board: &Board) {
-    let (Some(image), Some(agent_bin)) = (
-        input("VMLAB_HV_TEST_RASPIOS_IMAGE"),
-        input("VMLAB_HV_TEST_RASPI_AGENT"),
-    ) else {
+/// RO4 and RO7 of `which` on `board`.
+fn acceptance(which: &Image, board: &Board) {
+    let (Some(image), Some(agent_bin)) = (input(which.var), input("VMLAB_HV_TEST_RASPI_AGENT"))
+    else {
         eprintln!(
-            "skipping: set VMLAB_HV_TEST_RASPIOS_IMAGE and VMLAB_HV_TEST_RASPI_AGENT (just raspi-b1-ro4 in hv/)"
+            "skipping: set {} and VMLAB_HV_TEST_RASPI_AGENT (just raspi-b1-ro4 in hv/)",
+            which.var
         );
         return;
     };
     let dir = tempfile::Builder::new()
-        .prefix(&format!("hv-s1-raspi-b1-ro4-{}-", board.name))
+        .prefix(&format!(
+            "hv-s1-raspi-b1-ro4-{}-{}-",
+            which.name, board.name
+        ))
         .tempdir()
         .unwrap();
     // The board's network function on a peer that gives the lease (RC12's).
     let _peer = TcpPeer::bind(&dir.path().join("switch.sock"), 4096).expect("the test peer");
     let (_, _, root_before) = partitions(&image);
     let mut run = start(&image, &agent_bin, board, dir);
-    let tag = format!("Raspberry Pi OS Lite on {}", board.name);
+    let tag = format!("{} on {}", which.name, board.name);
 
     // RO7 3: the serial login.
     let login = run.wait(0, LOGIN);
@@ -696,7 +747,10 @@ fn acceptance(board: &Board) {
         agent.info().agent_version
     );
     // RO7 1: the kernel's log from its first line, on the serial console
-    // and whole in the kernel's buffer.
+    // unless the image's command line says `quiet` (the desktop's does, as
+    // on a real board), and whole in the kernel's buffer.
+    let cmdline = ok(&mut agent, "cat /proc/cmdline");
+    let quiet = cmdline.split_whitespace().any(|word| word == "quiet");
     let dmesg_head = ok(&mut agent, "dmesg | head -n 5");
     let model_line = format!("Machine model: {}", board.model);
     assert!(
@@ -707,15 +761,22 @@ fn acceptance(board: &Board) {
             && dmesg_head.contains(&model_line),
         "RO7 1: the kernel's log starts with its first line\n{dmesg_head}"
     );
-    assert!(
-        first.trim_start().starts_with('[')
-            && first.contains(BOOTING)
-            && first.contains(&model_line),
-        "RO7 1: the serial console has the kernel log from its first line\n{}",
-        first.get(..first.len().min(2048)).unwrap_or_default()
-    );
+    if !quiet {
+        assert!(
+            first.trim_start().starts_with('[')
+                && first.contains(BOOTING)
+                && first.contains(&model_line),
+            "RO7 1: the serial console has the kernel log from its first line\n{}",
+            first.get(..first.len().min(2048)).unwrap_or_default()
+        );
+    }
     eprintln!(
-        "RO7 1 {tag}: the kernel log from its first line, on the serial console and in dmesg"
+        "RO7 1 {tag}: the kernel log from its first line in dmesg; on the serial console: {}",
+        if quiet {
+            "no, the command line says quiet"
+        } else {
+            "yes"
+        }
     );
     // RO7 10.
     assert_eq!(ok(&mut agent, "nproc").trim(), "4", "RO7 10: four cores");
@@ -763,7 +824,7 @@ fn acceptance(board: &Board) {
     if let Some(out) = std::env::var_os("VMLAB_HV_TEST_RASPI_RO4_OUT") {
         let out = PathBuf::from(out);
         std::fs::create_dir_all(&out).unwrap();
-        let name = format!("raspios-{}", board.name);
+        let name = format!("{}-{}", which.name, board.name);
         std::fs::write(out.join(format!("{name}.dmesg")), &dmesg).unwrap();
         std::fs::write(out.join(format!("{name}.serial")), run.serial()).unwrap();
         let _ = std::fs::copy(&run.hv_log, out.join(format!("{name}.hv.log")));
@@ -783,6 +844,20 @@ fn acceptance(board: &Board) {
     eprintln!(
         "RO3 {tag}: each T1 device bound ({} lines), no probe error",
         PROBED.len()
+    );
+    // RO7 5, the guest's half: which driver runs the DWC2, and the
+    // keyboard's line (one of PROBED).
+    let usb = ok(
+        &mut agent,
+        "basename \"$(readlink /sys/bus/platform/devices/3f980000.usb/driver)\"",
+    );
+    eprintln!(
+        "RO7 5 {tag}: the DWC2 under {}; the keyboard: {}",
+        usb.trim(),
+        dmesg
+            .lines()
+            .find(|line| line.contains(KEYBOARD))
+            .unwrap_or_default()
     );
 
     // RO7 4, its machine half: the board's network function, bound by its
@@ -815,18 +890,26 @@ fn acceptance(board: &Board) {
     );
     eprintln!("RO7 3 {tag}: cloud-init is done at {:.1} s", run.secs());
     let display = run.dir.path().join("display.sock");
-    type_keys(&display, &["ret"]);
-    let text = screen_shows(&display, "login");
-    eprintln!(
-        "RO7 3 {tag}: Enter typed; the framebuffer reads:\n{}",
-        text.as_deref().unwrap_or("(no tesseract)")
-    );
-    type_keys(&display, &["v", "m", "l", "a", "b", "ret"]);
-    let text = screen_shows(&display, "password");
-    eprintln!(
-        "RO7 5 {tag}: the name typed on the USB keyboard reached the getty of tty1; the framebuffer reads:\n{}",
-        text.as_deref().unwrap_or("(no tesseract)")
-    );
+    if which.keys {
+        type_keys(&display, &["ret"]);
+        let text = screen_shows(&display, "login");
+        eprintln!(
+            "RO7 3 {tag}: Enter typed; the framebuffer reads:\n{}",
+            text.as_deref().unwrap_or("(no tesseract)")
+        );
+        type_keys(&display, &["v", "m", "l", "a", "b", "ret"]);
+        let text = screen_shows(&display, "password");
+        eprintln!(
+            "RO7 5 {tag}: the name typed on the USB keyboard reached the getty of tty1; the framebuffer reads:\n{}",
+            text.as_deref().unwrap_or("(no tesseract)")
+        );
+    } else {
+        let (width, height, pixels) = frame(&display);
+        eprintln!(
+            "RO7 3 {tag}: no keys at tty1 on this image (the display manager's); the framebuffer, {width}x{height}, reads:\n{}",
+            recognize(width, height, &pixels).unwrap_or_else(|| "(no tesseract)".into())
+        );
+    }
 
     // RO7 8: an online snapshot while a copy runs.
     let sum = ok(
@@ -893,7 +976,13 @@ fn acceptance(board: &Board) {
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    let again = run.wait(before, BOOTING);
+    // The kernel's first line is not on the serial console of an image
+    // whose command line says `quiet`.
+    let again = if quiet {
+        before
+    } else {
+        run.wait(before, BOOTING)
+    };
     run.wait(again, LOGIN);
     let mut agent = run.agent();
     let model = ok(&mut agent, "tr -d '\\0' < /proc/device-tree/model");
@@ -927,13 +1016,16 @@ fn acceptance(board: &Board) {
 
 macro_rules! ro4 {
     ($name:ident, $board:expr) => {
+        ro4!($name, LITE, $board);
+    };
+    ($name:ident, $image:expr, $board:expr) => {
         #[test]
         #[cfg_attr(
             vmlab_ci_no_host_assets,
-            ignore = "requires Raspberry Pi OS Lite and the linux-aarch64 agent (just raspi-b1-ro4)"
+            ignore = "requires the Raspberry Pi images and the linux-aarch64 agent (just raspi-b1-ro4)"
         )]
         fn $name() {
-            acceptance(&$board);
+            acceptance(&$image, &$board);
         }
     };
 }
@@ -956,6 +1048,12 @@ ro4!(
     raspberry_pi_os_lite_reaches_agent_ready_on_the_zero_2_w,
     ZERO2W
 );
+ro4!(
+    raspberry_pi_os_desktop_reaches_agent_ready_on_the_pi_3b,
+    DESKTOP,
+    PI3B
+);
+ro4!(ubuntu_server_reaches_agent_ready_on_the_pi_3b, UBUNTU, PI3B);
 
 #[test]
 fn the_user_data_gains_the_default_user_and_one_runcmd() {
@@ -964,6 +1062,8 @@ fn the_user_data_gains_the_default_user_and_one_runcmd() {
     assert!(out.starts_with(lite));
     assert!(out.contains("users:\n- default\n"));
     assert_eq!(out.matches("runcmd:").count(), 1);
+    let ubuntu = "#cloud-config\nusers:\n- default\n";
+    assert_eq!(user_data(ubuntu).matches("users:").count(), 1);
 }
 
 #[test]
@@ -974,5 +1074,11 @@ fn a_t1_probe_error_of_group_b1_is_refused() {
     assert_eq!(
         probe_errors(log),
         vec!["[    2.0] mmc0: error -110 whilst initialising SD card"]
+    );
+    let dwc2 = "[    1.0] dwc2 3f980000.usb: supply vusb_d not found, using dummy regulator\n\
+                [    2.0] dwc2 3f980000.usb: dwc2_hcd_init: error -12\n";
+    assert_eq!(
+        probe_errors(dwc2),
+        vec!["[    2.0] dwc2 3f980000.usb: dwc2_hcd_init: error -12"]
     );
 }
