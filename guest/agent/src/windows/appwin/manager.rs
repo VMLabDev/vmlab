@@ -301,7 +301,14 @@ pub fn watch(job: &Owned, events: mpsc::Sender<FromHelper>) -> Result<Watch, Str
 
 /// The running helper in the console session, started when there is none
 /// or when the console session changed. Returns a handle to its process.
+///
+/// One caller at a time: console sessions start on threads of their own,
+/// and two opened together after a guest restart would otherwise each start
+/// a helper, the second replacing the first and every watch on it. The
+/// second waits for the first's helper and uses it.
 fn ensure_helper() -> Result<Owned, String> {
+    static STARTING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = STARTING.lock().unwrap_or_else(|e| e.into_inner());
     let (session, token) = console_token()?;
     {
         let mut inner = state().lock().unwrap();

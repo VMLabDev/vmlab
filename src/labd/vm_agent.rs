@@ -326,6 +326,14 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 /// DOS/9x can take longer than the modern agent to service an open.
 const LEGACY_OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long a console app open waits for `opened`. The agent answers it once
+/// the program has started, which right after a guest restart waits for the
+/// capture helper: up to 20 s for it to connect and 20 s more for it to map
+/// the window device, and a second open waits for the first's helper. Above
+/// all of that, so a start that fails is refused by the agent with its own
+/// reason rather than given up on here (checklist F1).
+const CONSOLE_OPEN_TIMEOUT: Duration = Duration::from_secs(90);
+
 struct Inner {
     /// The connection's runtime, so cleanup can be spawned from any thread
     /// (scripts drop sessions on non-runtime threads).
@@ -915,6 +923,15 @@ impl AgentHandle {
 
     /// Open a channel and wait for the agent's `opened` (or error).
     async fn open(&self, build: impl FnOnce(u32) -> HostMsg) -> Result<AgentSession> {
+        self.open_within(build, Duration::ZERO).await
+    }
+
+    /// [`open`](Self::open), waiting at least `floor` for `opened`.
+    async fn open_within(
+        &self,
+        build: impl FnOnce(u32) -> HostMsg,
+        floor: Duration,
+    ) -> Result<AgentSession> {
         let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
         let queue = Arc::new(SessionQueue::new());
         // The opened/error reply arrives on a oneshot so the session's event
@@ -954,7 +971,8 @@ impl AgentHandle {
             LEGACY_OPEN_TIMEOUT
         } else {
             OPEN_TIMEOUT
-        };
+        }
+        .max(floor);
         let started = tokio::time::Instant::now();
         match tokio::time::timeout(timeout, opened_rx).await {
             Ok(Ok(Ok(()))) => {
@@ -969,7 +987,15 @@ impl AgentHandle {
                 session.forget().await;
                 Err(anyhow!("{refusal}"))
             }
-            Ok(Err(_)) | Err(_) => {
+            // The reader dropped the waiter: the connection ended, or was
+            // replaced, before the agent answered.
+            Ok(Err(_)) => {
+                session.forget().await;
+                Err(anyhow!(
+                    "the agent connection closed before the channel opened"
+                ))
+            }
+            Err(_) => {
                 session.forget().await;
                 let _ = self.send_msg(&HostMsg::Close { id }).await;
                 Err(anyhow!("agent did not open the channel in time"))
@@ -1123,15 +1149,22 @@ impl AgentHandle {
         cwd: Option<String>,
         logon: Option<Logon>,
     ) -> Result<AgentSession> {
-        self.open(|id| HostMsg::OpenApp {
-            id,
-            mode,
-            argv,
-            env,
-            cwd,
-            logon,
-            split_logs: self.has_feature(features::APP_LOG_SPLIT),
-        })
+        let floor = match mode {
+            AppMode::Console => CONSOLE_OPEN_TIMEOUT,
+            _ => Duration::ZERO,
+        };
+        self.open_within(
+            |id| HostMsg::OpenApp {
+                id,
+                mode,
+                argv,
+                env,
+                cwd,
+                logon,
+                split_logs: self.has_feature(features::APP_LOG_SPLIT),
+            },
+            floor,
+        )
         .await
     }
 
