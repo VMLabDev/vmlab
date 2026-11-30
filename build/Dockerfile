@@ -24,6 +24,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     CARGO_HOME=/opt/rust/cargo \
     WATCOM=/opt/open-watcom-v2 \
     AARCH64_GCC_DIR=/opt/arm-gnu-toolchain \
+    RISCV64_GCC_DIR=/opt/riscv64-gnu-toolchain \
     ZIG_DIR=/opt/zig \
     VMLAB_MSVCRT_PREFIX=/opt/mingw-msvcrt \
     PATH=/opt/rust/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -99,6 +100,11 @@ COPY scripts/install-cosign.sh scripts/
 RUN ./scripts/install-cosign.sh /usr/local/bin \
  && cosign version 2>&1 | grep -q 'GitVersion: *v2\.6\.1$'
 LABEL io.vmlab.cosign="v2.6.1"
+
+# EDK2 RISCV_VIRT's cross compiler (guest/build-riscv-virt.sh, phase 3b F1),
+# Bootlin's pinned release. After cosign, so adding it rebuilt none of the
+# layers above.
+RUN ./scripts/guest-toolchains.sh riscv64
 
 # Runtime: any uid. HOME and CARGO_HOME are world-writable cache paths, and
 # build/run.sh mounts named volumes over CARGO_HOME and the checkout's target

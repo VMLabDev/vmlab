@@ -10,7 +10,8 @@
 #   x86_64/{vmlinuz,initramfs.img,VERSION}      container micro-VM asset
 #   aarch64/{vmlinuz,initramfs.img,VERSION}
 #   agent/<key>/<binary> + VERSION              every agent target
-#   firmware/<arch>/*.fd + VERSION, firmware/VERSION
+#   firmware/<arch>/*.fd + VERSION, firmware/VERSION, and riscv64's
+#   fw_dynamic.bin (OpenSBI)
 #                                               the UEFI firmware vmlab ships
 #
 # Strict by default (VMLAB_REQUIRE_ALL_TARGETS=1): a target whose toolchain is
@@ -88,6 +89,10 @@ EXPECTED=(
   firmware/aarch64/AAVMF_CODE.secboot.fd firmware/aarch64/AAVMF_VARS.ms.fd
   firmware/aarch64/VERSION
   firmware/aarch64/COPYRIGHT
+  firmware/riscv64/RISCV_VIRT_CODE.fd firmware/riscv64/RISCV_VIRT_VARS.fd
+  firmware/riscv64/fw_dynamic.bin firmware/riscv64/BUILDINFO
+  firmware/riscv64/VERSION
+  firmware/riscv64/COPYRIGHT
 )
 
 main() {
@@ -100,6 +105,9 @@ main() {
   [ -n "$DIST_DIR" ] && [ "$DIST_DIR" != / ] || { echo "VML-88: DIST_DIR is empty or /" >&2; exit 1; }
   rm -rf "$DIST_DIR"
   "$SCRIPT_DIR/build-asset.sh" x86_64 aarch64
+  # riscv64 has no micro-VM asset, only firmware: OpenSBI and vmlab's EDK2
+  # RISCV_VIRT for vmlab-hv's riscv64 `virt` machine (phase 3b F3).
+  bash "$SCRIPT_DIR/build-firmware.sh" riscv64
   "$SCRIPT_DIR/build-agent.sh"
   # After build-agent.sh: the legacy linux-x86 build shares that directory.
   "$SCRIPT_DIR/build-agent-legacy.sh"

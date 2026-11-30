@@ -62,8 +62,9 @@
 # the owner of its file.
 #
 # The prebuilt binary runs on Linux x86_64, including Windows via WSL 2.
-# x86 guests and lab containers require vmlab-hv and /dev/kvm. QEMU runs
-# aarch64 and riscv64 guests. The installer reports missing runtime tools.
+# x86 guests and lab containers require vmlab-hv and /dev/kvm. vmlab-hv
+# emulates aarch64 and riscv64 guests; QEMU runs them only when a setting
+# names it. The installer reports missing runtime tools.
 
 set -eu
 

@@ -139,6 +139,13 @@ pub trait UsbDevice: Snapshot {
     fn downstream(&mut self) -> Vec<&mut Attached> {
         Vec::new()
     }
+    /// A hub resumes each suspended port whose device signals a remote
+    /// wakeup, as a hub does (USB 2.0 11.4.4, 11.9): the port is enabled
+    /// again and its suspend change is set, which the hub's
+    /// [`UsbDevice::remote_wakeup`] passes upstream. The hubs below it first.
+    /// A controller that addresses its devices itself (the DWC2, raspi RC13)
+    /// calls it at its poll. Other devices have no ports.
+    fn resume_ports(&mut self) {}
     /// A full built-in tablet returns Io(WouldBlock) without consuming the event.
     /// Retry that event after the guest has drained interrupt reports.
     fn inject_pointer(&mut self, _event: PointerEvent) -> Result<(), DeviceError> {

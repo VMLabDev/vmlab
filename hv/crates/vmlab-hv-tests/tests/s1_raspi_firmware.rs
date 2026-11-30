@@ -23,6 +23,13 @@
 //! getty, given a name after the save, is back at its prompt after the
 //! load and asks for the next name's password.
 //!
+//! RO4 on the six boards of group B1 (card RC13): Raspberry Pi OS Lite
+//! boots the same way on the Pi 3B, the 3B+, the 3A+, the CM3, the CM3+
+//! and the Zero 2 W, each with the tree that its firmware loads, its
+//! Cortex-A53 and its RAM, and comes back after Alt+SysRq+B typed on the
+//! USB keyboard behind the DWC2's hub. Its first boot takes the new disk
+//! ID from `/dev/hwrng`, the RNG of the BCM2837.
+//!
 //! The images are not committed: `just raspi-s1-firmware` in `hv/` fetches
 //! them pinned by sha256 and runs this test with
 //! `VMLAB_HV_TEST_RASPIOS_IMAGE` and `VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE`.
@@ -78,13 +85,27 @@ struct Board {
     memory_mib: u64,
     model: &'static str,
     tree: &'static str,
+    /// What the kernel prints of the first CPU, of the agent's mini UART,
+    /// and what the stage adds to the command line of the VideoCore's
+    /// memory.
+    cpu: &'static str,
+    agent_uart: &'static str,
+    vc_mem: &'static str,
 }
+
+/// The lines of group B2, whose boards differ only in their tree and RAM.
+const B2_CPU: &str = "Booting Linux on physical CPU 0x0000000000 [0x410fd083]";
+const B2_UART: &str = "fe215040.serial: ttyS0 at MMIO 0xfe215040";
+const B2_VC_MEM: &str = "vc_mem.mem_base=0x3b400000 vc_mem.mem_size=0x40000000";
 
 const PI4B: Board = Board {
     name: "pi4b",
     memory_mib: 2048,
     model: "Raspberry Pi 4 Model B",
     tree: "bcm2711-rpi-4-b.dtb",
+    cpu: B2_CPU,
+    agent_uart: B2_UART,
+    vc_mem: B2_VC_MEM,
 };
 
 /// The Pi 400 and the CM4 of card RC7 (RO4 on the three boards).
@@ -93,6 +114,9 @@ const PI400: Board = Board {
     memory_mib: 4096,
     model: "Raspberry Pi 400",
     tree: "bcm2711-rpi-400.dtb",
+    cpu: B2_CPU,
+    agent_uart: B2_UART,
+    vc_mem: B2_VC_MEM,
 };
 
 const CM4: Board = Board {
@@ -100,7 +124,76 @@ const CM4: Board = Board {
     memory_mib: 2048,
     model: "Raspberry Pi Compute Module 4",
     tree: "bcm2711-rpi-cm4.dtb",
+    cpu: B2_CPU,
+    agent_uart: B2_UART,
+    vc_mem: B2_VC_MEM,
 };
+
+/// The lines of group B1 (card RC13): the Cortex-A53 and the mini UART at
+/// the B1 base; the VideoCore keeps its 64 MiB at the top of the RAM.
+const B1_CPU: &str = "Booting Linux on physical CPU 0x0000000000 [0x410fd034]";
+const B1_UART: &str = "3f215040.serial: ttyS0 at MMIO 0x3f215040";
+const B1_VC_MEM_1G: &str = "vc_mem.mem_base=0x3c000000 vc_mem.mem_size=0x40000000";
+const B1_VC_MEM_512M: &str = "vc_mem.mem_base=0x1c000000 vc_mem.mem_size=0x20000000";
+
+/// The six boards of group B1. The 3A+ loads the tree of the 3B+, and the
+/// CM3+ that of the CM3, as their firmware does.
+const B1_BOARDS: [Board; 6] = [
+    Board {
+        name: "pi3b",
+        memory_mib: 1024,
+        model: "Raspberry Pi 3 Model B",
+        tree: "bcm2710-rpi-3-b.dtb",
+        cpu: B1_CPU,
+        agent_uart: B1_UART,
+        vc_mem: B1_VC_MEM_1G,
+    },
+    Board {
+        name: "pi3bplus",
+        memory_mib: 1024,
+        model: "Raspberry Pi 3 Model B+",
+        tree: "bcm2710-rpi-3-b-plus.dtb",
+        cpu: B1_CPU,
+        agent_uart: B1_UART,
+        vc_mem: B1_VC_MEM_1G,
+    },
+    Board {
+        name: "pi3aplus",
+        memory_mib: 512,
+        model: "Raspberry Pi 3 Model B+",
+        tree: "bcm2710-rpi-3-b-plus.dtb",
+        cpu: B1_CPU,
+        agent_uart: B1_UART,
+        vc_mem: B1_VC_MEM_512M,
+    },
+    Board {
+        name: "cm3",
+        memory_mib: 1024,
+        model: "Raspberry Pi Compute Module 3",
+        tree: "bcm2710-rpi-cm3.dtb",
+        cpu: B1_CPU,
+        agent_uart: B1_UART,
+        vc_mem: B1_VC_MEM_1G,
+    },
+    Board {
+        name: "cm3plus",
+        memory_mib: 1024,
+        model: "Raspberry Pi Compute Module 3",
+        tree: "bcm2710-rpi-cm3.dtb",
+        cpu: B1_CPU,
+        agent_uart: B1_UART,
+        vc_mem: B1_VC_MEM_1G,
+    },
+    Board {
+        name: "zero2w",
+        memory_mib: 512,
+        model: "Raspberry Pi Zero 2 W",
+        tree: "bcm2710-rpi-zero-2-w.dtb",
+        cpu: B1_CPU,
+        agent_uart: B1_UART,
+        vc_mem: B1_VC_MEM_512M,
+    },
+];
 
 /// Boot `image` on `board` through the firmware stage to the login, reboot
 /// it from inside with Alt+SysRq+B, wait for the login of the second boot,
@@ -279,22 +372,18 @@ fn command_line(log: &str) -> &str {
 fn assert_common(log: &str, board: &Board) {
     let model = format!("Machine model: {}", board.model);
     for line in [
-        "Booting Linux on physical CPU 0x0000000000 [0x410fd083]",
+        board.cpu,
         model.as_str(),
         "CPU: All CPU(s) started at EL1",
         "Freeing initrd memory",
-        "fe215040.serial: ttyS0 at MMIO 0xfe215040",
+        board.agent_uart,
         "printk: console [ttyAMA0] enabled",
         "Run /init as init process",
     ] {
         assert!(log.contains(line), "the log lacks {line:?}\n{log}");
     }
     let cmdline = command_line(log);
-    for part in [
-        "coherent_pool=1M",
-        "vc_mem.mem_base=0x3b400000 vc_mem.mem_size=0x40000000",
-        "console=ttyAMA0,115200",
-    ] {
+    for part in ["coherent_pool=1M", board.vc_mem, "console=ttyAMA0,115200"] {
         assert!(cmdline.contains(part), "{part:?} is not in {cmdline:?}");
     }
 }
@@ -341,6 +430,90 @@ fn raspberry_pi_os_lite_boots_on_the_cm4() {
         "{}",
         run.first
     );
+}
+
+/// RO4 on the six boards of group B1 (card RC13).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Raspberry Pi OS Lite image (just raspi-s1-firmware)"
+)]
+fn raspberry_pi_os_lite_boots_on_the_pi_3b() {
+    raspberry_pi_os_lite_on(&B1_BOARDS[0]);
+}
+
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Raspberry Pi OS Lite image (just raspi-s1-firmware)"
+)]
+fn raspberry_pi_os_lite_boots_on_the_pi_3b_plus() {
+    let Some(run) = raspberry_pi_os_lite_on(&B1_BOARDS[1]) else {
+        return;
+    };
+    // Its LAN7800 behind the two LAN7515 hubs.
+    assert!(
+        run.first
+            .contains("usb 1-1.1.1: New USB device found, idVendor=0424, idProduct=7800"),
+        "{}",
+        run.first
+    );
+}
+
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Raspberry Pi OS Lite image (just raspi-s1-firmware)"
+)]
+fn raspberry_pi_os_lite_boots_on_the_pi_3a_plus() {
+    usb_adapter(raspberry_pi_os_lite_on(&B1_BOARDS[2]));
+}
+
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Raspberry Pi OS Lite image (just raspi-s1-firmware)"
+)]
+fn raspberry_pi_os_lite_boots_on_the_cm3() {
+    usb_adapter(raspberry_pi_os_lite_on(&B1_BOARDS[3]));
+}
+
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Raspberry Pi OS Lite image (just raspi-s1-firmware)"
+)]
+fn raspberry_pi_os_lite_boots_on_the_cm3_plus() {
+    usb_adapter(raspberry_pi_os_lite_on(&B1_BOARDS[4]));
+}
+
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Raspberry Pi OS Lite image (just raspi-s1-firmware)"
+)]
+fn raspberry_pi_os_lite_boots_on_the_zero_2_w() {
+    usb_adapter(raspberry_pi_os_lite_on(&B1_BOARDS[5]));
+}
+
+/// The boards without a wired network (Q4): a generic four-port hub on the
+/// DWC2 with the LAN9514's network function as a USB adapter on its port 1.
+fn usb_adapter(run: Option<Run>) {
+    let Some(run) = run else {
+        return;
+    };
+    for line in [
+        "usb 1-1: New USB device found, idVendor=0424, idProduct=2514",
+        "hub 1-1:1.0: 4 ports detected",
+        "usb 1-1.1: New USB device found, idVendor=0424, idProduct=ec00",
+        "smsc95xx 1-1.1:1.0 eth0: register 'smsc95xx'",
+    ] {
+        assert!(
+            run.first.contains(line),
+            "the log lacks {line:?}\n{}",
+            run.first
+        );
+    }
 }
 
 /// The Raspberry Pi OS Lite boot of `board`, or `None` when the test

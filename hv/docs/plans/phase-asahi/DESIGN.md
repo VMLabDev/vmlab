@@ -800,7 +800,11 @@ D2 asks that the design stops where only an Apple binary could answer.
   that a console and a desktop use is. Z19 is a paper spike before any DCP
   code.
 - **U6.** Whether distribution kernels for these machines have the
-  virtio-mmio driver. Z7.
+  virtio-mmio driver. Z7. Settled in `Z7-REPORT.md` for one: the kernel of Asahi's
+  Arch Linux ARM packages (Linux 7.2.12) has virtio-mmio and virtio-net as
+  modules and virtio-blk built in. The same report has the findings of Z7:
+  the virtio-mmio transport was new work (the slots of `virt` are empty),
+  and m1n1 puts the `virtio@` nodes into the Linux tree in reverse order.
 - **U7.** Which distribution image can be put on the disk without Apple's
   installer steps, and how. Z14.
 - **U8.** The instruction count of each boot and the host load of eight

@@ -43,9 +43,17 @@
 //! blocks the DMA engine moves through DREQ 13 (card RC11). The DWC2 at
 //! 0x3f98_0000 has the LAN9514's hub on its root port, with the network
 //! function, the USB keyboard and the tablet behind it, and the MPHI beside
-//! it (RC12). The RNG and the thermal sensor are not here yet: they are
-//! tier T3. Its kernel and its tree load
-//! where the Pi 4B's do, and its counter runs at 19.2 MHz (RK5).
+//! it (RC12). The RNG and the thermal sensor's file complete the map
+//! (RC13). A direct boot loads its kernel and its tree where the Pi 4B's
+//! do, and its counter runs at 19.2 MHz (RK5).
+//!
+//! The other boards of B1 (card RC13) are the Pi 3B's machine with their
+//! own table: the RAM sizes, the revision code, the tree that the firmware
+//! stage loads, and the USB devices on the DWC2 (`b1_usb`): the 3B+ has
+//! its LAN7800 behind two LAN7515 hubs, and the 3A+, the CM3, the CM3+ and
+//! the Zero 2 W, which have no wired network, get the LAN9514's network
+//! function as a USB adapter behind a generic hub (Q4). Every board takes
+//! snapshots (RG7): group B2 since RC7, group B1 since RC13.
 //!
 //! The third board is the Pi 5 of group B3 (card RC14): a BCM2712 with
 //! four Cortex-A76 cores (the `cortex-a76` model, RK4) and its GIC-400,
@@ -100,6 +108,7 @@ use vmlab_hv_devices::bcm2835::{
     pm::{self, Action, PowerManager},
     property::{self, BoardInfo, Property},
     regfile::{self, Kind, RegisterFile},
+    rng::{self, Rng},
     rng200::{self, Rng200},
     systimer::{self, SystemTimer},
 };
@@ -271,6 +280,9 @@ pub mod b1 {
     pub const MAILBOX: u64 = 0x3f00_b880;
     pub const PM: u64 = 0x3f10_0000;
     pub const CPRMAN: u64 = 0x3f10_1000;
+    /// The RNG and the temperature sensor of the BCM2837 (RD3, card RC13).
+    pub const RNG: u64 = 0x3f10_4000;
+    pub const THERMAL: u64 = 0x3f21_2000;
     pub const GPIO: u64 = 0x3f20_0000;
     pub const UART0: u64 = 0x3f20_1000;
     pub const AUX: u64 = 0x3f21_5000;
@@ -310,6 +322,8 @@ pub const B1_DEVICES: &[(u64, u64)] = &[
     (b1::MAILBOX, mailbox::SIZE),
     (b1::PM, pm::SIZE),
     (b1::CPRMAN, 0x2000),
+    (b1::RNG, rng::SIZE),
+    (b1::THERMAL, 0x100),
     (b1::GPIO, 0x100),
     (b1::UART0, pl011::SIZE),
     (b1::AUX, aux::SIZE),
@@ -446,8 +460,25 @@ pub fn models_on(board: RaspiBoard, address: u64) -> bool {
     match board {
         RaspiBoard::Pi4b | RaspiBoard::Pi400 => within(DEVICES),
         RaspiBoard::Cm4 => within(DEVICES) || within(&[(map::SOC_XHCI, map::SOC_XHCI_SIZE)]),
-        RaspiBoard::Pi3b => within(B1_DEVICES),
         RaspiBoard::Pi5 => within(B3_DEVICES),
+        _ => within(B1_DEVICES),
+    }
+}
+
+/// The NIC model of a board (RD2, RD3, Q4): the GENET of group B2, the
+/// LAN7800 of the 3B+, and the LAN9514's network function of the other
+/// boards of B1, a USB adapter on the boards without a wired network, and
+/// RP1's Cadence GEM on the Pi 5 (RC16).
+pub fn nic_model(board: RaspiBoard) -> Option<NicModel> {
+    match board {
+        RaspiBoard::Pi4b | RaspiBoard::Pi400 | RaspiBoard::Cm4 => Some(NicModel::Genet),
+        RaspiBoard::Pi3bplus => Some(NicModel::Lan7800),
+        RaspiBoard::Pi3b
+        | RaspiBoard::Pi3aplus
+        | RaspiBoard::Cm3
+        | RaspiBoard::Cm3plus
+        | RaspiBoard::Zero2w => Some(NicModel::Lan9514),
+        RaspiBoard::Pi5 => Some(NicModel::CadenceGem),
     }
 }
 
@@ -480,6 +511,11 @@ fn board_name(board: RaspiBoard) -> &'static str {
         RaspiBoard::Pi400 => "Pi 400",
         RaspiBoard::Cm4 => "CM4",
         RaspiBoard::Pi3b => "Pi 3B",
+        RaspiBoard::Pi3bplus => "Pi 3B+",
+        RaspiBoard::Pi3aplus => "Pi 3A+",
+        RaspiBoard::Cm3 => "CM3",
+        RaspiBoard::Cm3plus => "CM3+",
+        RaspiBoard::Zero2w => "Zero 2 W",
         RaspiBoard::Pi5 => "Pi 5",
     }
 }
@@ -524,8 +560,12 @@ pub const PI400_RAM_MIB: [u64; 1] = [4096];
 /// The CM4 is made with 1, 2, 4 or 8 GiB (`a03140` to `d03140`).
 pub const CM4_RAM_MIB: [u64; 4] = [1024, 2048, 4096, 8192];
 
-/// The Pi 3B is made with 1 GiB (RD3).
+/// The Pi 3B is made with 1 GiB (RD3), and so are the 3B+, the CM3 and
+/// the CM3+.
 pub const PI3B_RAM_MIB: [u64; 1] = [1024];
+
+/// The 3A+ and the Zero 2 W are made with 512 MiB (RD3).
+pub const PI3APLUS_RAM_MIB: [u64; 1] = [512];
 
 /// The Pi 5 is made with 2, 4, 8 or 16 GiB (RD4).
 pub const PI5_RAM_MIB: [u64; 4] = [2048, 4096, 8192, 16384];
@@ -536,7 +576,10 @@ pub fn ram_sizes(board: RaspiBoard) -> &'static [u64] {
         RaspiBoard::Pi4b => &PI4B_RAM_MIB,
         RaspiBoard::Pi400 => &PI400_RAM_MIB,
         RaspiBoard::Cm4 => &CM4_RAM_MIB,
-        RaspiBoard::Pi3b => &PI3B_RAM_MIB,
+        RaspiBoard::Pi3b | RaspiBoard::Pi3bplus | RaspiBoard::Cm3 | RaspiBoard::Cm3plus => {
+            &PI3B_RAM_MIB
+        }
+        RaspiBoard::Pi3aplus | RaspiBoard::Zero2w => &PI3APLUS_RAM_MIB,
         RaspiBoard::Pi5 => &PI5_RAM_MIB,
     }
 }
@@ -589,9 +632,10 @@ pub struct Peripherals {
     pm: Arc<Mutex<PowerManager>>,
     /// The aux block with the mini UART of B1 and B2. The Pi 5 has none.
     aux: Option<Arc<Mutex<Aux>>>,
-    /// The RNG200 of the Pi 4B and the Pi 5. The RNG of the Pi 3B is not
-    /// here yet (T3).
+    /// The RNG200 of the Pi 4B and the Pi 5.
     rng: Option<Arc<Mutex<Rng200>>>,
+    /// The RNG of the BCM2837, on group B1 (RC13).
+    b1_rng: Option<Arc<Mutex<Rng>>>,
     /// The EMMC2 of the Pi 4B, and the SDHCI of the Pi 5's SD card.
     emmc2: Option<Arc<Mutex<Sdhci>>>,
     /// SDHOST of the Pi 3B.
@@ -724,6 +768,9 @@ impl Peripherals {
         if let Some(rng) = &self.rng {
             rng.lock().reset().map_err(device)?;
         }
+        if let Some(rng) = &self.b1_rng {
+            rng.lock().reset().map_err(device)?;
+        }
         if let Some(emmc2) = &self.emmc2 {
             emmc2.lock().reset().map_err(device)?;
         }
@@ -776,17 +823,16 @@ impl Peripherals {
         Ok(Some(images))
     }
 
-    /// Whether the machine takes snapshots: group B2 does (RG7, card RC7),
-    /// the Pi 3B not yet (RC13), the Pi 5 not yet (RC17).
+    /// Whether the machine takes snapshots: group B2 does since RC7 and
+    /// group B1 since RC13 (RG7), the Pi 5 not yet (RC17).
     pub(crate) fn snapshots(&self) -> Result<(), String> {
-        if is_b2(self.board) {
-            Ok(())
-        } else {
+        if is_b3(self.board) {
             Err(format!(
-                "a {} takes no snapshot yet: its devices keep none until {}",
-                board_name(self.board),
-                if is_b3(self.board) { "RC17" } else { "RC13" }
+                "a {} takes no snapshot yet: its devices keep none until RC17",
+                board_name(self.board)
             ))
+        } else {
+            Ok(())
         }
     }
 
@@ -958,12 +1004,6 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             sizes.join(", ")
         )));
     }
-    if board == RaspiBoard::Pi3b && matches!(desc.boot, Boot::BoardFirmware {}) {
-        return Err(invalid(
-            "a Pi 3B boots a kernel with its device tree (RF8): its firmware stage is not here \
-             yet",
-        ));
-    }
     // One disk, the SD card in the slot of the EMMC2 or of SDHOST (RD5).
     match desc.disks.as_slice() {
         [] => {}
@@ -980,11 +1020,6 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                     "disk `{}`: the disk of a {name} is its SD card, `bus = \"sd\"` with an \
                      image and no CD-ROM, PCI address, port, channel or unit",
                     disk.id
-                )));
-            }
-            if disk.vmstate && !is_b2(board) {
-                return Err(invalid(format!(
-                    "a {name} takes no snapshot yet (RC13): no disk carries `vmstate`"
                 )));
             }
         }
@@ -1019,27 +1054,20 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         ));
     }
     // One NIC, on the stream attachment that e1000 and PCnet use: the
-    // GENET of the Pi 4B (RC6), RP1's Cadence GEM on the Pi 5 (RC16), the
-    // LAN9514's network function of the Pi 3B, or the LAN7800 of the 3B+
-    // in its place (RC12).
-    let nic_name = if is_b2(board) {
-        "its GENET: `model = \"genet\"`"
-    } else if is_b3(board) {
-        "RP1's Cadence GEM: `model = \"cadence_gem\"`"
-    } else {
-        "the LAN9514's network function or a LAN7800: `model = \"lan9514\"` or `\"lan7800\"`"
+    // GENET of group B2 (RC6), RP1's Cadence GEM on the Pi 5 (RC16), the
+    // LAN7800 of the 3B+, and the LAN9514's network function of the other
+    // boards of B1: the Pi 3B's own, and the USB adapter of the boards
+    // without a wired network (RC12, Q4).
+    let nic_name = match nic_model(board) {
+        Some(NicModel::Genet) => "its GENET: `model = \"genet\"`",
+        Some(NicModel::CadenceGem) => "RP1's Cadence GEM: `model = \"cadence_gem\"`",
+        Some(NicModel::Lan7800) => "its LAN7800: `model = \"lan7800\"`",
+        _ => "the LAN9514's network function: `model = \"lan9514\"`",
     };
     match desc.nics.as_slice() {
         [] => {}
         [nic] => {
-            let fits = if is_b2(board) {
-                nic.model == NicModel::Genet
-            } else if is_b3(board) {
-                nic.model == NicModel::CadenceGem
-            } else {
-                matches!(nic.model, NicModel::Lan9514 | NicModel::Lan7800)
-            };
-            if !fits {
+            if Some(nic.model) != nic_model(board) {
                 return Err(invalid(format!("the NIC of a {name} is {nic_name}")));
             }
             if nic.pci.is_some() || nic.rom.is_some() || nic.mtu.is_some_and(|mtu| mtu != 1500) {
@@ -1279,13 +1307,26 @@ fn board_info(desc: &MachineDescription, board: RaspiBoard) -> BoardInfo {
             info.expander_outputs = &[];
             info.rtc = true;
         }
-        RaspiBoard::Pi4b | RaspiBoard::Pi3b => {}
+        _ => {}
     }
-    if board == RaspiBoard::Pi3b {
-        // A Pi 3B 1.2 made by Sony UK (BCM2837, type 0x08): 0xa02082.
-        info.revision = property::revision_code(desc.memory_mib, 2, 0x08, 2);
-        // The Pi 3B's network function takes its MAC from the OUI of the
-        // Raspberry Pi Foundation.
+    if !is_b2(board) && !is_b3(board) {
+        // The revision codes of the boards of B1, each made by Sony UK, from
+        // the documentation of revision codes (the processor field is 2,
+        // the BCM2837, on every one, the RP3A0 of the Zero 2 W included): a
+        // Pi 3B 1.2 (0xa02082), a 3B+ 1.3 (0xa020d3), a 3A+ 1.0 (0x9020e0),
+        // a CM3 1.0 (0xa020a0), a CM3+ 1.0 (0xa02100), a Zero 2 W 1.0
+        // (0x902120).
+        let (board_type, revision) = match board {
+            RaspiBoard::Pi3bplus => (0x0d, 3),
+            RaspiBoard::Pi3aplus => (0x0e, 0),
+            RaspiBoard::Cm3 => (0x0a, 0),
+            RaspiBoard::Cm3plus => (0x10, 0),
+            RaspiBoard::Zero2w => (0x12, 0),
+            _ => (0x08, 2),
+        };
+        info.revision = property::revision_code(desc.memory_mib, 2, board_type, revision);
+        // The network function takes its MAC from the OUI of the Raspberry
+        // Pi Foundation, as on the boards of B1.
         info.mac = [0xb8, 0x27, 0xeb, 0x7a, 0x6b, 0x01];
         info.clocks = property::PI3B_CLOCKS;
         info.dma_channels = 0x7f35;
@@ -1315,12 +1356,13 @@ fn stage_board(
         RaspiBoard::Pi4b => stage::Model::Pi4b,
         RaspiBoard::Pi400 => stage::Model::Pi400,
         RaspiBoard::Cm4 => stage::Model::Cm4,
+        RaspiBoard::Pi3b => stage::Model::Pi3b,
+        RaspiBoard::Pi3bplus => stage::Model::Pi3bplus,
+        RaspiBoard::Pi3aplus => stage::Model::Pi3aplus,
+        RaspiBoard::Cm3 => stage::Model::Cm3,
+        RaspiBoard::Cm3plus => stage::Model::Cm3plus,
+        RaspiBoard::Zero2w => stage::Model::Zero2w,
         RaspiBoard::Pi5 => stage::Model::Pi5,
-        RaspiBoard::Pi3b => {
-            return Err(invalid(
-                "a Pi 3B has no firmware stage yet: it boots a kernel with its tree (RF8)",
-            ));
-        }
     };
     Ok(stage::Board {
         model,
@@ -1817,12 +1859,24 @@ pub fn assemble(
         file_blocks.push((map::ARM_LOCAL, 0x100, Kind::Plain, &[][..]));
         file_blocks.push((map::ASB, 0x100, Kind::Asb, &[][..]));
         file_blocks.push((map::RPIVID_ASB, 0x100, Kind::RpividAsb, &[][..]));
+    } else if !is_b3(board) {
+        file_blocks.push((b1::THERMAL, 0x100, Kind::Thermal, &[][..]));
     }
     for (base, size, kind, reset) in file_blocks {
         let file = Arc::new(Mutex::new(RegisterFile::new(kind, size, reset)));
         on_bus(base, size, file.clone())?;
         files.push(file);
     }
+
+    // The RNG of group B1, which `/dev/hwrng` reads: the first boot of
+    // Raspberry Pi OS takes its new disk ID from it (RC13).
+    let b1_rng = if is_b2(board) || is_b3(board) {
+        None
+    } else {
+        let rng = Arc::new(Mutex::new(Rng::new()));
+        on_bus(b1::RNG, rng::SIZE, rng.clone())?;
+        Some(rng)
+    };
 
     // The DWC2 of the Pi 3B with the board's USB devices, and the MPHI
     // that its driver wakes its slow handler with (RC12).
@@ -1837,7 +1891,7 @@ pub fn assemble(
                 usb_line,
                 clock.clone(),
             );
-            host.attach(b1_usb(desc, board_mac)?)
+            host.attach(b1_usb(desc, board, board_mac)?)
                 .map_err(|e| VmmError::Other(e.to_string()))?;
             let dwc2 = Arc::new(Mutex::new(host));
             on_bus(b1::DWC2, dwc2::SIZE, dwc2.clone())?;
@@ -1878,15 +1932,16 @@ pub fn assemble(
     };
     drop(on_bus);
 
-    // The devices of the machine that a snapshot keeps besides the GIC, the
-    // PL011, the CPUs and the counter, which `virt/snapshot.rs` keeps
-    // (RG7). The Pi 3B refuses a snapshot until RC13, so it has none.
+    // The devices of the machine that a snapshot keeps besides the
+    // interrupt controllers, the PL011, the CPUs and the counter, which
+    // `virt/snapshot.rs` keeps (RG7: group B2 since RC7, group B1 since
+    // RC13). The Pi 5 refuses a snapshot until RC17, so it has none.
     let mut nodes: Vec<DeviceNode> = Vec::new();
-    if b2.is_some() {
-        // Group B2 has the DMA engine and the aux block: the order is
-        // that of the snapshots of RC7.
+    if !is_b3(board) {
+        // Groups B1 and B2 have the DMA engine and the aux block: the order
+        // is that of the snapshots of RC7.
         let (Some(dma), Some(aux)) = (&dma, &aux) else {
-            unreachable!("group B2 has its DMA engine and its aux block");
+            unreachable!("groups B1 and B2 have their DMA engine and their aux block");
         };
         nodes.extend([
             DeviceNode::Plain(systimer.clone()),
@@ -1897,6 +1952,18 @@ pub fn assemble(
             DeviceNode::Plain(mmcnr.clone()),
         ]);
         nodes.extend(files.iter().map(|file| DeviceNode::Plain(file.clone())));
+        if let Some(sdhost) = &sdhost {
+            nodes.push(DeviceNode::Plain(sdhost.clone()));
+        }
+        if let Some(rng) = &b1_rng {
+            nodes.push(DeviceNode::Plain(rng.clone()));
+        }
+        if let Some(mphi) = &mphi {
+            nodes.push(DeviceNode::Plain(mphi.clone()));
+        }
+        if let Some(dwc2) = &dwc2 {
+            nodes.push(DeviceNode::Plain(dwc2.clone()));
+        }
     }
     let (pci_root, functions, bars, rng, emmc2, genet, pcie_host, xhci, soc_xhci) = match b2 {
         Some(devices) => {
@@ -2029,6 +2096,7 @@ pub fn assemble(
             pm,
             aux,
             rng,
+            b1_rng,
             emmc2,
             sdhost,
             mmcnr,
@@ -2065,33 +2133,44 @@ pub fn assemble(
     Ok(crate::virt::Assembled { shared, vcpus, ram })
 }
 
-/// The USB devices of the Pi 3B on the DWC2's root port (RD3): the hub of
-/// the LAN9514 with its network function on port 1, the keyboard on port 2
-/// and the tablet on port 3. With a LAN7800 NIC the 3B+'s network takes
-/// its place: a LAN7515 hub whose port 1 has the second hub of the LAN7515
-/// with the LAN7800 on its port 1. The network function is there without a
-/// NIC too, as on the board, with no cable.
-fn b1_usb(desc: &MachineDescription, board_mac: [u8; 6]) -> Result<Box<dyn UsbDevice>, VmmError> {
-    let (model, mac, socket) = match desc.nics.first() {
+/// The USB devices of a board of group B1 on the DWC2's root port (RD3,
+/// Q4). The Pi 3B has the hub of its LAN9514 with the network function on
+/// port 1, the keyboard on port 2 and the tablet on port 3. The 3B+ has a
+/// LAN7515 hub whose port 1 has the second hub of the LAN7515 with the
+/// LAN7800 on its port 1, and the keyboard and the tablet on ports 2 and 3
+/// of the first. The 3A+, the Zero 2 W and the CM3 and CM3+ on their IO
+/// board have no wired network and no hub on the board: the machine plugs
+/// a generic USB 2.0 hub (a USB2514, the hub chip of the LAN7515) with the
+/// LAN9514's network function as a USB adapter on its port 1 and the
+/// keyboard and the tablet on ports 2 and 3 (Q4). The network function is
+/// there without a NIC too, as on the board, with no cable.
+fn b1_usb(
+    desc: &MachineDescription,
+    board: RaspiBoard,
+    board_mac: [u8; 6],
+) -> Result<Box<dyn UsbDevice>, VmmError> {
+    let (mac, socket) = match desc.nics.first() {
         Some(nic) => {
             let NicAttachment::Stream { socket } = &nic.attachment else {
-                return Err(invalid("the NIC of a Pi 3B uses the stream attachment"));
+                return Err(invalid(format!(
+                    "the NIC of a {} uses the stream attachment",
+                    board_name(board)
+                )));
             };
             (
-                nic.model,
                 crate::builder::parse_nic_mac(&nic.mac)?,
                 Some(socket.clone()),
             )
         }
-        None => (NicModel::Lan9514, board_mac, None),
+        None => (board_mac, None),
     };
     let connection = Connection::new(socket).map_err(|e| VmmError::DeviceUnavailable {
         device: "nic",
         reason: format!("the USB network function: {e}"),
     })?;
     let usb = |e: vmlab_hv_devices::DeviceError| VmmError::Other(e.to_string());
-    let mut hub = match model {
-        NicModel::Lan7800 => {
+    let mut hub = match board {
+        RaspiBoard::Pi3bplus => {
             let mut inner = Hub::new(LAN7515_HUB);
             inner
                 .attach(1, Box::new(Lan78xx::new(mac, connection)))
@@ -2100,8 +2179,14 @@ fn b1_usb(desc: &MachineDescription, board_mac: [u8; 6]) -> Result<Box<dyn UsbDe
             outer.attach(1, Box::new(inner)).map_err(usb)?;
             outer
         }
-        _ => {
+        RaspiBoard::Pi3b => {
             let mut hub = Hub::new(LAN9514_HUB);
+            hub.attach(1, Box::new(Smsc95xx::new(mac, connection)))
+                .map_err(usb)?;
+            hub
+        }
+        _ => {
+            let mut hub = Hub::new(USB2514_HUB);
             hub.attach(1, Box::new(Smsc95xx::new(mac, connection)))
                 .map_err(usb)?;
             hub
@@ -2112,6 +2197,14 @@ fn b1_usb(desc: &MachineDescription, board_mac: [u8; 6]) -> Result<Box<dyn UsbDe
     hub.attach(3, Box::new(Tablet::new("1-1.3"))).map_err(usb)?;
     Ok(Box::new(hub))
 }
+
+/// The generic USB 2.0 hub that the boards without a hub on the board get
+/// (Q4): the USB2514, a four-port hub chip of its own, which is also the hub
+/// of the LAN7515 (`usb424,2514`). Its ports are all removable.
+pub const USB2514_HUB: vmlab_hv_devices::usb::HubIdentity = vmlab_hv_devices::usb::HubIdentity {
+    fixed: 0,
+    ..LAN7515_HUB
+};
 
 /// The USB host of a board of group B2, which carries its keyboard and
 /// tablet.

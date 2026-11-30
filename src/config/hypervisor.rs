@@ -18,9 +18,9 @@ use crate::qemu::ResolvedVm;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HypervisorKind {
-    /// QEMU, driven over QMP: riscv64 guests, and an aarch64 guest a setting
-    /// puts here to troubleshoot. It runs no x86 guest, and no aarch64 guest
-    /// by fallback (PRD §22).
+    /// QEMU, driven over QMP: an aarch64 or riscv64 guest a setting puts
+    /// here to troubleshoot. It runs no x86 guest, and no VM by fallback
+    /// (PRD §22).
     #[default]
     Qemu,
     /// `vmlab-hv`, driven over its own control protocol.
@@ -53,8 +53,7 @@ impl std::fmt::Display for HypervisorKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct HypervisorDefaults {
     pub container: Option<HypervisorKind>,
-    /// `None` selects vmlab-hv for every x86 and aarch64 VM, and QEMU for
-    /// any other.
+    /// `None` selects vmlab-hv for every x86, aarch64 and riscv64 VM.
     pub vm: Option<HypervisorKind>,
 }
 
@@ -68,10 +67,11 @@ pub enum SelectionSource {
     /// The identity persisted with the machine's disks.
     Existing,
     /// An existing QEMU machine moving to vmlab-hv at its next start: every
-    /// x86 one and every aarch64 VM. One vmlab-hv refuses fails the start.
+    /// x86 one and every aarch64 and riscv64 VM. One vmlab-hv refuses fails
+    /// the start.
     QemuMigration,
-    /// Automatic selection: vmlab-hv for an x86 guest and an aarch64 VM,
-    /// else vmlab-hv unless [`vmlab_refusals`] names a reason.
+    /// Automatic selection: vmlab-hv for an x86 guest and an aarch64 or
+    /// riscv64 VM, else vmlab-hv unless [`vmlab_refusals`] names a reason.
     Automatic,
 }
 
@@ -84,11 +84,12 @@ pub struct HypervisorSelection {
 
 impl HypervisorDefaults {
     /// Explicit settings win over persisted identity. Only automatic
-    /// selection of a guest that is neither x86 nor an aarch64 VM falls back
-    /// to QEMU — a riscv64 guest always. An x86 guest and an aarch64 VM
-    /// select vmlab-hv unless a setting names QEMU, and what vmlab-hv refuses
-    /// of them is an error, never a fallback (§22.4, §22.5); a setting that
-    /// puts an x86 guest on QEMU is refused by [`qemu_x86_refusals`].
+    /// selection of a guest that is neither x86 nor an emulated VM (aarch64,
+    /// riscv64) falls back to QEMU. An x86 guest and an aarch64 or riscv64
+    /// VM select vmlab-hv unless a setting names QEMU, and what vmlab-hv
+    /// refuses of them is an error, never a fallback (§22.4, §22.5); a
+    /// setting that puts an x86 guest on QEMU is refused by
+    /// [`qemu_x86_refusals`].
     pub fn select(
         &self,
         machine: MachineCfg<'_>,
@@ -102,10 +103,11 @@ impl HypervisorDefaults {
         };
         let explicit = own.or(default);
         let arch = guest_arch(machine, host, hardware);
-        // An x86 VM and an aarch64 VM have no QEMU fallback: vmlab-hv is
-        // the hypervisor for both, so what it refuses is an error, said by
-        // validation and again by the daemon at up and start (PRD §22.4,
-        // §22.5). Only an explicit setting puts an aarch64 VM on QEMU.
+        // An x86 VM and an aarch64 or riscv64 VM have no QEMU fallback:
+        // vmlab-hv is their hypervisor, so what it refuses is an error, said
+        // by validation and again by the daemon at up and start (PRD §22.4,
+        // §22.5, phase 3b P5). Only an explicit setting puts an emulated VM
+        // on QEMU.
         let no_fallback =
             x86_guest(&arch) || (matches!(machine, MachineCfg::Vm(_)) && emulated_guest(&arch));
         if explicit.is_none() && existing == Some(HypervisorKind::Qemu) && no_fallback {
@@ -165,7 +167,8 @@ impl HostFacts {
 }
 
 /// The host architecture `vmlab-hv` runs on: x86_64, where it runs x86
-/// guests under KVM and aarch64 guests on its emulator (phase 3d).
+/// guests under KVM and aarch64 (phase 3d) and riscv64 (phase 3b) guests on
+/// its emulator.
 const VMLAB_HOST_ARCH: &str = "x86_64";
 
 /// The one display device of the emulated `virt` machine, by QEMU's name:
@@ -209,10 +212,27 @@ fn virt_max_vcpus(gic: vmlab_hv_proto::machine::GicVersion) -> u32 {
 const VIRT_MIN_MEMORY: u64 = 64 << 20;
 
 /// Whether vmlab-hv runs a guest of `arch` on its own emulator rather than
-/// under KVM: aarch64, since phase 3d (PRD §22).
+/// under KVM: aarch64, since phase 3d, and riscv64, since phase 3b (PRD
+/// §22).
 pub fn emulated_guest(arch: &str) -> bool {
-    crate::qemu::qemu_arch(arch) == "aarch64"
+    matches!(crate::qemu::qemu_arch(arch), "aarch64" | "riscv64")
 }
+
+/// Whether `arch` is a riscv64 guest: vmlab-hv's emulated riscv64 `virt`
+/// machine (phase 3b), which presents less than the aarch64 one
+/// ([`riscv_virt_hardware_refusals`]).
+pub fn riscv_guest(arch: &str) -> bool {
+    crate::qemu::qemu_arch(arch) == "riscv64"
+}
+
+/// The vCPUs of vmlab-hv's riscv64 `virt` machine at most: the number of
+/// the aarch64 machine's GICv2, so that the two lists are one list (phase 3b
+/// DESIGN.md V4).
+const RISCV_VIRT_MAX_VCPUS: u32 = 8;
+
+/// The most memory of the riscv64 `virt` machine: RAM starts at 2 GiB and
+/// ends below the 64-bit window of its PCI host at 16 GiB.
+const RISCV_VIRT_MAX_MEMORY: u64 = (16 << 30) - (2 << 30);
 
 // Flip each flag only once `hv/` delivers that sub-phase (its acceptance and
 // hwref tests pass in-tree), one edit per sub-phase.
@@ -290,8 +310,9 @@ fn vm_refusals(
                 )
             } else if emulated {
                 format!(
-                    "vm \"{name}\": vmlab-hv emulates an aarch64 guest on an x86_64 host only, \
+                    "vm \"{name}\": vmlab-hv emulates {} guests on an x86_64 host only, \
                      and this host is {} (PRD §22) — use hypervisor = \"qemu\"",
+                    arch.as_deref().unwrap_or_default(),
                     host.arch
                 )
             } else {
@@ -317,8 +338,9 @@ fn vm_refusals(
     if emulated {
         if vm.accel == Some(AccelMode::Kvm) {
             why.push(format!(
-                "vm \"{name}\": accel = \"kvm\" — vmlab-hv runs an aarch64 guest on its own \
-                 emulator, not under KVM (PRD §22); remove `accel`"
+                "vm \"{name}\": accel = \"kvm\" — vmlab-hv runs {} guests on its own \
+                 emulator, not under KVM (PRD §22); remove `accel`",
+                arch.as_deref().unwrap_or_default()
             ));
         }
     } else if vm.accel == Some(AccelMode::Tcg) {
@@ -348,14 +370,14 @@ fn vm_refusals(
         return why;
     }
     if emulated {
+        let arch = arch.as_deref().unwrap_or_default();
         if has_floppy {
-            why.push(format!(
-                "vm \"{name}\": a floppy drive is x86 hardware, and vmlab-hv's aarch64 `virt` \
-                 machine has none (PRD §22); attach the files on a CD-ROM"
-            ));
+            why.push(emulated_floppy(name, arch));
         }
-        if let Some(h) = hardware {
-            virt_hardware_refusals(name, h, &mut why);
+        match hardware {
+            Some(h) => emulated_hardware_refusals(name, h, &mut why),
+            None if riscv_guest(arch) => riscv_virt_declared_refusals(vm, &mut why),
+            None => {}
         }
         return why;
     }
@@ -392,7 +414,8 @@ fn board_refusals(vm: &Vm, board: super::model::Board, arch: Option<&str>, why: 
         refuse(
             "a board vmlab-hv does not model yet",
             &format!(
-                "card {} of phase raspi brings it; use pi4b, pi400, cm4 or pi3b",
+                "card {} of phase raspi brings it; use a board of group B1 or B2: pi3b, pi3bplus, \
+                 pi3aplus, cm3, cm3plus, zero2w, pi4b, pi400 or cm4",
                 board.delivered_by()
             ),
         );
@@ -532,6 +555,143 @@ fn board_hardware_refusals(
     }
 }
 
+/// A floppy drive on an emulated `virt` machine, which has none.
+fn emulated_floppy(name: &str, arch: &str) -> String {
+    format!(
+        "vm \"{name}\": a floppy drive is x86 hardware, and vmlab-hv's {} `virt` machine \
+         has none (PRD §22); attach the files on a CD-ROM",
+        crate::qemu::qemu_arch(arch)
+    )
+}
+
+/// The refusals of an emulated guest's resolved hardware: the riscv64
+/// `virt` machine's or the aarch64 one's.
+fn emulated_hardware_refusals(name: &str, h: &ResolvedVm, why: &mut Vec<String>) {
+    if riscv_guest(&h.arch) {
+        riscv_virt_hardware_refusals(name, h, why);
+    } else {
+        virt_hardware_refusals(name, h, why);
+    }
+}
+
+/// What a riscv64 vm block declares that vmlab-hv's riscv64 `virt` machine
+/// does not present (phase 3b DESIGN.md V4), where the resolved hardware
+/// is not at hand: `usb = true` and `audio` or `microphone`. With the
+/// resolved hardware, [`riscv_virt_hardware_refusals`] says them.
+fn riscv_virt_declared_refusals(vm: &Vm, why: &mut Vec<String>) {
+    let name = &vm.name;
+    if vm.usb == Some(true) {
+        why.push(riscv_virt_refusal(
+            name,
+            "USB passthrough (`usb = true`)",
+            "remove `usb`",
+        ));
+    }
+    if vm.audio || vm.microphone {
+        why.push(riscv_virt_refusal(
+            name,
+            "a sound card (`audio`, `microphone`)",
+            "remove `audio` and `microphone`",
+        ));
+    }
+}
+
+fn riscv_virt_refusal(name: &str, what: &str, fix: &str) -> String {
+    format!(
+        "vm \"{name}\": {what} — vmlab-hv's emulated riscv64 `virt` machine does not present \
+         it (PRD §22, phase 3b), and a riscv64 VM has no QEMU fallback; {fix}"
+    )
+}
+
+/// What a riscv64 guest's resolved hardware asks for that vmlab-hv's
+/// emulated riscv64 `virt` machine (phase 3b DESIGN.md V4) does not
+/// present: the machine is `virt` on UEFI (EDK2 after OpenSBI) without
+/// secure boot, of one to eight vCPUs and 64 MiB to 14 GiB of memory, with
+/// virtio-blk disks and CD-ROMs, virtio-net NICs and the agent on
+/// virtio-serial. Refused by name: a `gpu {}` block, `usb = true`, a TPM, a
+/// sound card, a `cpu_model`, a NIC that is not virtio-net, a UART agent,
+/// an Apple SMC and the window device. A display device the profile names
+/// is left out, and the VM runs headless on its serial console.
+fn riscv_virt_hardware_refusals(name: &str, h: &ResolvedVm, why: &mut Vec<String>) {
+    let mut refuse = |what: &str, fix: &str| why.push(riscv_virt_refusal(name, what, fix));
+    if h.machine != "virt" && !h.machine.starts_with("virt,") {
+        refuse(
+            &format!("machine = \"{}\"", h.machine),
+            "use the `virt` machine",
+        );
+    }
+    if h.firmware != Some(crate::profiles::FirmwareKind::Ovmf) {
+        refuse("a firmware other than UEFI (EDK2)", "use UEFI firmware");
+    }
+    if h.secure_boot_firmware {
+        refuse("secure boot", "set `secure_boot = false`");
+    }
+    if !(1..=RISCV_VIRT_MAX_VCPUS).contains(&h.cpus) {
+        refuse(
+            &format!("{} vCPUs (it takes 1 to {RISCV_VIRT_MAX_VCPUS})", h.cpus),
+            &format!("set cpus to at most {RISCV_VIRT_MAX_VCPUS}"),
+        );
+    }
+    if h.memory < VIRT_MIN_MEMORY {
+        refuse(
+            &format!("{} MiB of memory", h.memory >> 20),
+            "give it at least 64MiB",
+        );
+    } else if h.memory > RISCV_VIRT_MAX_MEMORY {
+        refuse(
+            &format!("{} MiB of memory", h.memory >> 20),
+            &format!("give it at most {}MiB", RISCV_VIRT_MAX_MEMORY >> 20),
+        );
+    }
+    if h.gpu.is_some() {
+        refuse("a `gpu {}` block", "remove it");
+    }
+    if h.usb {
+        refuse("USB passthrough (`usb = true`)", "remove `usb`");
+    }
+    if h.audio || h.microphone {
+        refuse(
+            "a sound card (`audio`, `microphone`)",
+            "remove `audio` and `microphone`",
+        );
+    }
+    if h.tpm {
+        refuse("a TPM", "set `tpm = false`");
+    }
+    if h.cpu_model.is_some() {
+        refuse("a `cpu_model`", "remove it; the emulated CPU is RV64GC");
+    }
+    if !h.nic_model.starts_with("virtio-net") {
+        refuse(
+            &format!("nic_model `{}`", h.nic_model),
+            "use a virtio-net NIC",
+        );
+    }
+    if h.agent_transport.is_uart() {
+        refuse(
+            &format!("agent_transport = \"{}\"", h.agent_transport.as_str()),
+            "use agent_transport = \"virtio-serial\"",
+        );
+    }
+    if h.apple_smc {
+        refuse("an Apple SMC", "remove `apple_smc`");
+    }
+    if h.window_device.is_some() {
+        refuse(
+            "the window device of the apps console",
+            "remove `window_device`; it is for Windows guests on q35",
+        );
+    }
+}
+
+/// Whether vmlab-hv's machine for `h` presents a display device: the
+/// riscv64 `virt` machine has none in phase 3b, so a display device the
+/// profile names is left out and the VM runs headless on its serial
+/// console (DESIGN.md V4).
+pub fn emulated_display_left_out(h: &ResolvedVm) -> bool {
+    riscv_guest(&h.arch) && h.display_device.is_some()
+}
+
 /// What an aarch64 guest's resolved hardware asks for that vmlab-hv's
 /// emulated `virt` machine (phase 3d) does not present: a machine of one to
 /// 32 vCPUs (a GICv2 up to eight, a GICv3 with its ITS above) on AAVMF, with virtio-blk disks, CD-ROMs in an AHCI
@@ -640,13 +800,9 @@ pub(crate) fn vmlab_vm_launch_refusals(
     if emulated_guest(&hardware.arch) {
         let mut why = Vec::new();
         if has_floppy {
-            why.push(format!(
-                "vm \"{}\": a floppy drive is x86 hardware, and vmlab-hv's aarch64 `virt` \
-                 machine has none (PRD §22); attach the files on a CD-ROM",
-                hardware.name
-            ));
+            why.push(emulated_floppy(&hardware.name, &hardware.arch));
         }
-        virt_hardware_refusals(&hardware.name, hardware, &mut why);
+        emulated_hardware_refusals(&hardware.name, hardware, &mut why);
         return why;
     }
     vm_hardware_refusals(
@@ -999,8 +1155,8 @@ fn kvm_required(kind: &str, name: &str) -> String {
 
 fn arch_refusal(kind: &str, name: &str, arch: &str) -> String {
     format!(
-        "{kind} \"{name}\": hypervisor = \"vmlab\" runs x86_64 and aarch64 guests only so far, \
-         and this is {arch} (PRD §22) — use hypervisor = \"qemu\""
+        "{kind} \"{name}\": hypervisor = \"vmlab\" runs x86_64, aarch64 and riscv64 guests only \
+         so far, and this is {arch} (PRD §22) — use hypervisor = \"qemu\""
     )
 }
 
@@ -1597,7 +1753,7 @@ mod tests {
     accel = "tcg"
     qemu_args = ["-device", "foo"]
   }
-  vm "rv" { template = "riscv64/t" }
+  vm "ppc" { template = "ppc64/t" }
 }"#);
         let busy = vmlab_refusals(file.lab.machine("busy").unwrap(), &kvm_host(), None);
         assert_eq!(busy.len(), 2, "{busy:?}");
@@ -1611,9 +1767,9 @@ mod tests {
                 .any(|w| w.contains("accel = \"tcg\"") && w.contains("phase 3")),
             "{busy:?}"
         );
-        let rv = vmlab_refusals(file.lab.machine("rv").unwrap(), &kvm_host(), None);
-        assert_eq!(rv.len(), 1, "{rv:?}");
-        assert!(rv[0].contains("riscv64"), "{rv:?}");
+        let ppc = vmlab_refusals(file.lab.machine("ppc").unwrap(), &kvm_host(), None);
+        assert_eq!(ppc.len(), 1, "{ppc:?}");
+        assert!(ppc[0].contains("ppc64"), "{ppc:?}");
     }
 
     /// Phase 3d: an aarch64 VM runs on vmlab-hv's emulator, which needs no
@@ -1989,16 +2145,183 @@ mod tests {
             container: Some(HypervisorKind::Qemu),
         };
         assert!(qemu_refused(&file, "c", by_host, &arm_host).is_empty());
+    }
+
+    /// Phase 3b (H1): automatic selection puts every riscv64 VM on
+    /// vmlab-hv, with no QEMU fallback, and an existing QEMU riscv64 VM
+    /// moves at its next start, also one that vmlab-hv refuses: the refusal
+    /// is the error (P5). `hypervisor = "qemu"` stays a troubleshooting
+    /// setting, and a host default of QEMU still wins.
+    #[test]
+    fn automatic_selection_puts_riscv64_on_vmlab_hv_and_migrates_existing_qemu() {
+        let file = lab(r#"lab "l" {
+  vm "rv" { template = "riscv64/t" }
+  vm "args" { template = "riscv64/t" qemu_args = ["-no-hpet"] }
+  vm "pinned" { template = "riscv64/t" hypervisor = "qemu" qemu_args = ["-no-hpet"] }
+}"#);
+        let none = HypervisorDefaults::default();
+        for name in ["rv", "args"] {
+            let m = file.lab.machine(name).unwrap();
+            let picked = none.select(m, &kvm_host(), None, None);
+            assert_eq!(
+                (picked.kind, picked.source, picked.fallback_reason),
+                (HypervisorKind::Vmlab, SelectionSource::Automatic, None),
+                "{name}"
+            );
+            let moved = none.select(m, &kvm_host(), None, Some(HypervisorKind::Qemu));
+            assert_eq!(
+                (moved.kind, moved.source, moved.fallback_reason),
+                (HypervisorKind::Vmlab, SelectionSource::QemuMigration, None),
+                "{name}"
+            );
+        }
+        let why = vmlab_refusals(file.lab.machine("args").unwrap(), &kvm_host(), None);
+        assert!(
+            why.len() == 1
+                && why[0].contains("`qemu_args`")
+                && why[0].contains("hypervisor = \"qemu\""),
+            "{why:?}"
+        );
+        // An emulated guest needs no KVM.
+        let no_kvm = HostFacts {
+            kvm: false,
+            ..kvm_host()
+        };
+        assert!(vmlab_refusals(file.lab.machine("rv").unwrap(), &no_kvm, None).is_empty());
+        let pinned = file.lab.machine("pinned").unwrap();
+        let picked = none.select(pinned, &kvm_host(), None, Some(HypervisorKind::Qemu));
+        assert_eq!(
+            (picked.kind, picked.source),
+            (HypervisorKind::Qemu, SelectionSource::Machine)
+        );
+        assert!(qemu_x86_refusals(pinned, &picked, &kvm_host(), None).is_empty());
+        let by_host = HypervisorDefaults {
+            vm: Some(HypervisorKind::Qemu),
+            container: None,
+        };
         let rv = file.lab.machine("rv").unwrap();
         assert_eq!(
-            none.select(rv, &kvm_host(), None, None).kind,
+            by_host.select(rv, &kvm_host(), None, None).kind,
             HypervisorKind::Qemu
         );
-        // riscv64 stays on QEMU however it was run before (§22).
-        assert_eq!(
-            none.select(rv, &kvm_host(), None, Some(HypervisorKind::Qemu))
-                .kind,
-            HypervisorKind::Qemu
+    }
+
+    /// Phase 3b (H2, DESIGN.md V4): the riscv64 `virt` machine runs a modern
+    /// Linux VM of one to eight vCPUs, with a display device of the profile
+    /// left out, and refuses each thing it does not present by name, in a
+    /// text that names riscv64.
+    #[test]
+    fn a_riscv64_vm_is_refused_what_its_virt_machine_lacks_by_name() {
+        let base = r#"template = "scratch" arch = "riscv64" profile = "linux-modern" disk = 10GiB"#;
+        for body in [
+            base.to_string(),
+            format!("{base} cpus = 8 memory = 14GiB"),
+            format!(r#"{base} accel = "tcg""#),
+            format!(r#"{base} display = "virtio-gpu""#),
+        ] {
+            let why = refused(&body);
+            assert!(why.is_empty(), "{body}: {why:?}");
+        }
+        for (extra, word) in [
+            ("cpus = 9", "9 vCPUs"),
+            ("memory = 15GiB", "15360 MiB"),
+            ("tpm = true", "TPM"),
+            ("usb = true", "usb = true"),
+            ("audio = true", "sound card"),
+            ("secure_boot = true", "secure boot"),
+            (r#"cpu_model = "rv64""#, "cpu_model"),
+            (r#"gpu { mode = "virgl" }"#, "gpu {}"),
+            (r#"firmware = "seabios""#, "UEFI"),
+            (r#"accel = "kvm""#, "accel = \"kvm\""),
+        ] {
+            let why = refused(&format!("{base} {extra}"));
+            assert!(
+                !why.is_empty()
+                    && why.iter().all(|w| w.contains("riscv64"))
+                    && why.iter().any(|w| w.contains(word)),
+                "{extra}: {why:?}"
+            );
+        }
+        // Without the resolved hardware, the vm block's own `usb` and
+        // `audio` are said.
+        let file = lab(&format!(
+            r#"lab "l" {{ vm "v" {{ {base} usb = true audio = true }} }}"#
+        ));
+        let why = vmlab_refusals(file.lab.machine("v").unwrap(), &kvm_host(), None);
+        assert_eq!(why.len(), 2, "{why:?}");
+        // Everything at once: one sentence per device.
+        let all = refused(&format!(
+            r#"{base} cpus = 9 tpm = true usb = true audio = true cpu_model = "rv64" gpu {{ mode = "virgl" }}"#
+        ));
+        for word in [
+            "vCPUs",
+            "TPM",
+            "usb = true",
+            "sound card",
+            "cpu_model",
+            "gpu {}",
+        ] {
+            assert!(all.iter().any(|w| w.contains(word)), "{word}: {all:?}");
+        }
+        let arm_host = HostFacts {
+            arch: "aarch64".into(),
+            kvm: true,
+        };
+        let file = lab(&format!(r#"lab "l" {{ vm "v" {{ {base} }} }}"#));
+        let why = vmlab_refusals(file.lab.machine("v").unwrap(), &arm_host, None);
+        assert!(
+            why.len() == 1 && why[0].contains("emulates riscv64 guests"),
+            "{why:?}"
         );
+    }
+
+    /// The riscv64 templates of the local store (debian-13, fedora-42,
+    /// ubuntu-24.04, DESIGN.md E1) and examples/riscv64-ubuntu, each at the
+    /// hardware it declares, select vmlab-hv new and existing on QEMU, are
+    /// refused nothing, and run headless: the display device of their
+    /// profile is left out (V4).
+    #[test]
+    fn every_riscv64_linux_template_selects_vmlab_hv_and_runs_headless() {
+        for keys in [
+            "cpus = 2 memory = 2GiB disk = 20GiB",
+            "cpus = 1 memory = 1GiB disk = 10GiB",
+            "cpus = 4 memory = 4GiB disk = 20GiB",
+        ] {
+            let file = lab(&format!(
+                r#"lab "l" {{ vm "v" {{ template = "scratch" arch = "riscv64" profile = "linux-modern" firmware = "ovmf" {keys} }} }}"#
+            ));
+            let m = file.lab.machine("v").unwrap();
+            let crate::config::model::MachineCfg::Vm(vm) = m else {
+                unreachable!()
+            };
+            let hw =
+                crate::qemu::resolve_vm(vm, None, &crate::profiles::ProfileSet::shipped().unwrap())
+                    .unwrap();
+            for (existing, source) in [
+                (None, SelectionSource::Automatic),
+                (Some(HypervisorKind::Qemu), SelectionSource::QemuMigration),
+            ] {
+                let picked =
+                    HypervisorDefaults::default().select(m, &kvm_host(), Some(&hw), existing);
+                assert_eq!(
+                    (picked.kind, picked.source, picked.fallback_reason),
+                    (HypervisorKind::Vmlab, source, None),
+                    "{keys}"
+                );
+            }
+            assert!(
+                vmlab_refusals(m, &kvm_host(), Some(&hw)).is_empty(),
+                "{keys}"
+            );
+            assert!(
+                vmlab_vm_launch_refusals(&hw, true, false).is_empty(),
+                "{keys}"
+            );
+            assert_eq!(
+                emulated_display_left_out(&hw),
+                hw.display_device.is_some(),
+                "{keys}"
+            );
+        }
     }
 }
