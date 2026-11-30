@@ -213,10 +213,12 @@ def console(h, lab) -> bool:
         h.wait_until(lambda: shows(h, second, CYAN, 0.5), timeout=120, what="the second window's picture")
 
         # The clipboard, host to guest and guest to host (--clipboard): the
-        # viewer syncs it while one of its windows has the focus.
-        x(h, "xdotool", "windowfocus", "--sync", wid)
+        # viewer syncs it while one of its windows has the focus, and sends
+        # the host's text when a window gains the focus.
         subprocess.run(["xclip", "-selection", "clipboard", "-i"], input=b"host-clip-71", env=host_env(),
                        timeout=30, check=True)
+        x(h, "xdotool", "windowfocus", "--sync", second)
+        x(h, "xdotool", "windowfocus", "--sync", wid)
         h.wait_until(lambda: h.vmlab("clipboard", "get", M, cwd=lab, check=False).out.strip() == "host-clip-71",
                      timeout=60, what="the host clipboard in the guest")
         h.vmlab("clipboard", "set", M, "guest-clip-93", cwd=lab)
@@ -256,9 +258,11 @@ def rdp(h, lab) -> bool:
         # left in it can hold open: then Ctrl-C ends it (exit 130).
         try:
             code = app.wait(timeout=60)
+            h.log.write(f"[{h.scenario}] app run ended by itself: exit {code}\n")
             if code != 0:
                 raise ScenarioFailed(f"app run exited {code} after the program ended, not 0")
         except subprocess.TimeoutExpired:
+            h.log.write(f"[{h.scenario}] the RemoteApp session outlived the program: Ctrl-C\n")
             app.send_signal(signal.SIGINT)
             code = app.wait(timeout=60)
             if code != 130:
@@ -285,6 +289,7 @@ def run(h):
             prepare(h, lab)
             h.check("app.console", lambda: console(h, lab),
                     "title and picture, typed text, a click, a second surface, clipboard both ways, exit code")
-            h.check("app.rdp", lambda: rdp(h, lab), "the RemoteApp window and the exit code")
+            h.check("app.rdp", lambda: rdp(h, lab),
+                    "the RemoteApp window, gone with the program, and the session's end")
     finally:
         stop(xvfb)
