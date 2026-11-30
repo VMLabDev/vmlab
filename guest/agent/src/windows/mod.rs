@@ -183,13 +183,8 @@ impl crate::mux::Platform for WindowsPlatform {
         rdp::prepare(logon)
     }
 
-    fn app_console(
-        &self,
-        argv: &[String],
-        cwd: Option<&str>,
-        events: std::sync::mpsc::Sender<crate::app::ConsoleEvent>,
-    ) -> Result<std::sync::Arc<dyn crate::app::ConsoleApp>, String> {
-        appwin::console::open(argv, cwd, events)
+    fn app_console(&self) -> Result<crate::app::ConsoleStart, String> {
+        Ok(std::sync::Arc::new(appwin::console::open))
     }
 
     fn set_autologon(&self, logon: &Logon) -> Result<bool, String> {

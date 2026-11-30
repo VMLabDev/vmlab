@@ -44,6 +44,12 @@ or **not run** with the reason.
   and a debug run did not meet it. The cause is not known. It looks like the
   agent's channel opens stall while the new desktop starts; it is not in the
   window path.
+  Cause (#1420): the agent started a console session, which waits for the
+  capture helper after a restart, on the thread that reads the port. The
+  second `app run` found the agent silent to its ping, replaced the
+  connection, and so dropped the first open. The start now runs on a thread
+  of its own, helper starts are serialized, and the host waits 90 s for a
+  console open.
 - **F2.** Right after an online restore, the first console `app run` fails
   with `the agent channel closed`, while the restored agent comes back. A
   user who runs it again a moment later gets the session. The words do not

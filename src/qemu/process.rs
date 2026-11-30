@@ -1,5 +1,7 @@
-//! QEMU (and swtpm) process management: spawn with logs, watch for exit,
-//! kill. Graceful-stop policy lives in the lab daemon's lifecycle (§7.2);
+//! Host process management for vmlab-hv and its helpers (swtpm, virtiofsd):
+//! spawn with logs, watch for exit, kill. The orphan reaping below still
+//! recognises a QEMU a release before the removal of QEMU (phase 3d C16)
+//! left running, so an upgrade does not leave one holding a lab's disks. Graceful-stop policy lives in the lab daemon's lifecycle (§7.2);
 //! this layer is mechanics only.
 //!
 //! The waiter task owns the `Child` exclusively (holding a lock across
@@ -500,9 +502,9 @@ impl LabIdentity {
                     .chain(option_values(args, "--configfile"))
                     .any(|v| under(smb, v))
             }),
-            // A host GPU's `qemu_binary` under another name: our QEMU argv
-            // starts `-name vmlab:<lab>/<machine>` (cmdline.rs, container.rs)
-            // and always has a `-machine`.
+            // A host GPU's `qemu_binary` under another name, left running by
+            // a release before the removal: its argv started
+            // `-name vmlab:<lab>/<machine>` and always had a `-machine`.
             None => {
                 args.first() == Some(&&b"-name"[..])
                     && args.get(1).is_some_and(|v| under(&self.name, v))
@@ -515,12 +517,12 @@ impl LabIdentity {
     /// Whether a QEMU argv's `-qmp unix:<path>` lies under this lab's runtime
     /// directory. The `-name` marker carries only the lab name, which another
     /// vmlab environment (another `XDG_RUNTIME_DIR`) can use too (F5); every
-    /// QEMU vmlab starts has its QMP socket in the machine's runtime directory
-    /// (cmdline.rs, container.rs).
+    /// QEMU a release before the removal started has its QMP socket in the
+    /// machine's runtime directory.
     fn qmp_under_runtime(&self, args: &[&[u8]]) -> bool {
         option_values(args, "-qmp").into_iter().any(|v| {
-            // A VM's argv carries the path with its commas doubled
-            // (`cmdline::opt_path`); a container's does not.
+            // A VM's argv carried the path with its commas doubled; a
+            // container's did not.
             let escaped = self.runtime.replace(',', ",,");
             v.strip_prefix(b"unix:").is_some_and(|path| {
                 path.starts_with(self.runtime.as_bytes()) || path.starts_with(escaped.as_bytes())

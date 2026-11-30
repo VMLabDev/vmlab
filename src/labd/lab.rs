@@ -9634,9 +9634,8 @@ lab "t" {
     vm "a" {
         template = "scratch"
         arch = "aarch64"
-        profile = "linux-generic"
-        hypervisor = "qemu"
-        firmware = "seabios"
+        profile = "linux-modern"
+        hypervisor = "vmlab"
         disk = 1MiB
         media { kind = "iso" from = "./payload" }
     }
@@ -9664,6 +9663,17 @@ lab "t" {
         };
         let hv = FakeHypervisor::new(Script::healthy());
         vm.set_hypervisor(hv.clone());
+        // vmlab-hv's aarch64 `virt` boots UEFI: a firmware pair of its own,
+        // so the test reads nothing of the host's.
+        let firmware = root.join("firmware");
+        std::fs::create_dir_all(firmware.join("aarch64")).unwrap();
+        for name in ["AAVMF_CODE.fd", "AAVMF_VARS.fd"] {
+            std::fs::write(firmware.join("aarch64").join(name), b"fw").unwrap();
+        }
+        vm.set_host_config(crate::config::host::HostConfig {
+            firmware_dir: Some(firmware),
+            ..Default::default()
+        });
         let dirs = &mut Arc::get_mut(&mut vm).unwrap().dirs;
         dirs.run = root.join("run");
         dirs.logs = root.join("logs");

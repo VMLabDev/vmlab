@@ -106,7 +106,7 @@ Paths without a crate name are under `hv/crates/vmlab-hv-devices/src/`.
 | P50 | RFB server messages (QEMU relays guest pixels, cursor, clipboard) | `src/vnc.rs:89`, `:224`, `:267`, `:425` | no |
 | P51 | recorder core: rectangles and cursor shapes | `src/record/core.rs:251`, `:288`, `:295` | no |
 | P52 | native frames as vmlab consumes them | `src/hvdisplay.rs:77`, `:326` | no (the message decode is P30) |
-| P53 | QMP replies and events | `src/qmp/client.rs:474`, `:505` | no |
+| P53 | QMP replies and events | none: the QMP client is removed (phase 3d C16) | no |
 
 ### 2.5 vmlab: what a registry, a template or an image supplies
 
@@ -344,9 +344,9 @@ line.
 
 ### Other notes for the lead
 
-- O1. `src/qmp/client.rs:474` and `guest/cinit/src/ctl.rs:230` read a line
-  with no cap. The peers are QEMU and the host: low hostility, no card
-  drafted.
+- O1. `guest/cinit/src/ctl.rs:230` reads a line with no cap. The peer is
+  the host: low hostility, no card drafted. The QMP client that did the
+  same is removed (phase 3d C16).
 - O2. `net_frame` leaves the NAT engine out because `NatEngine::handle_frame`
   opens host sockets to the destination a frame names. A target for the guest
   TCP state machine (`nat/vtcp.rs`) needs the engine split from its sockets

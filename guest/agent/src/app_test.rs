@@ -1260,6 +1260,123 @@ fn console_sessions_end_on_a_wrong_record_a_failed_helper_and_a_close() {
     }
 }
 
+/// Two console sessions opened together right after a guest restart, while
+/// the capture helper is not up yet (checklist F1): the agent goes on
+/// answering while both starts wait, so the host's ping finds it and keeps
+/// the connection, and both sessions open once the helper is up.
+#[test]
+fn two_console_sessions_opened_together_while_the_helper_starts_both_open() {
+    let p = TestPlatform::new();
+    let (mux, cap) = capture_mux();
+    let mut host = Host::new(cap);
+    p.console_gate.shut();
+    for id in [1, 2] {
+        let mut open = open_app(AppMode::Console, vec![format!("app{id}.exe")], vec![]);
+        if let HostMsg::OpenApp { id: i, .. } = &mut open {
+            *i = id;
+        }
+        send(&mux, &p, open);
+    }
+    send(&mux, &p, HostMsg::Ping);
+    assert!(
+        matches!(host.ctrl(|_| true), AgentMsg::Pong { .. }),
+        "the ping is answered first, while both starts wait"
+    );
+
+    p.console_gate.open();
+    let mut answers: Vec<_> = (0..2)
+        .map(|_| host.ctrl(|m| matches!(m, AgentMsg::Opened { .. } | AgentMsg::Error { .. })))
+        .collect();
+    answers.sort_by_key(|m| match m {
+        AgentMsg::Opened { id } => *id,
+        _ => 0,
+    });
+    assert_eq!(
+        answers,
+        [AgentMsg::Opened { id: 1 }, AgentMsg::Opened { id: 2 }]
+    );
+    assert_eq!(host.record(), AppRecord::Ready { display: None });
+    let mut second = RecordDecoder::new();
+    let ready = loop {
+        if let Some(bytes) = host.bytes.remove(&2) {
+            second.push(&bytes);
+        }
+        if let Some(record) = second.next_record().unwrap() {
+            break record;
+        }
+        host.pull();
+    };
+    assert_eq!(ready, AppRecord::Ready { display: None });
+    let mut argv: Vec<_> = p
+        .consoles
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|c| c.argv[0].clone())
+        .collect();
+    argv.sort();
+    assert_eq!(argv, ["app1.exe", "app2.exe"]);
+}
+
+/// A console start the host stops waiting on ends what it started and says
+/// nothing: closed by the host, or dropped by a new host connection (the
+/// connection the F1 ping replaced).
+#[test]
+fn a_console_start_nobody_waits_on_ends_its_program() {
+    let p = TestPlatform::new();
+    let (mux, cap) = capture_mux();
+    let mut host = Host::new(cap);
+
+    p.console_gate.shut();
+    send(
+        &mux,
+        &p,
+        open_app(AppMode::Console, vec!["a.exe".into()], vec![]),
+    );
+    send(&mux, &p, HostMsg::Close { id: 1 });
+    p.console_gate.open();
+    let closed = loop {
+        if let Some(console) = p.consoles.lock().unwrap().first().cloned() {
+            break console;
+        }
+        std::thread::yield_now();
+    };
+    closed.wait_closed();
+
+    p.console_gate.shut();
+    send(
+        &mux,
+        &p,
+        open_app(AppMode::Console, vec!["b.exe".into()], vec![]),
+    );
+    send(
+        &mux,
+        &p,
+        HostMsg::Hello {
+            proto_version: vmlab_agent_proto::PROTO_VERSION,
+            token: "t1".into(),
+        },
+    );
+    assert!(matches!(host.ctrl(|_| true), AgentMsg::Hello { .. }));
+    p.console_gate.open();
+    let dropped = loop {
+        if let Some(console) = p.consoles.lock().unwrap().get(1).cloned() {
+            break console;
+        }
+        std::thread::yield_now();
+    };
+    dropped.wait_closed();
+
+    // Neither said anything: the next open's `opened` is the first word.
+    send(
+        &mux,
+        &p,
+        open_app(AppMode::Console, vec!["c.exe".into()], vec![]),
+    );
+    assert_eq!(host.ctrl(|_| true), AgentMsg::Opened { id: 1 });
+    assert_eq!(host.record(), AppRecord::Ready { display: None });
+}
+
 /// The open is refused by name: with a logon (the console's user is the
 /// one there, Q3), with no program, and on a platform with no console path.
 #[test]
