@@ -22,6 +22,8 @@
 //!   the kernel's first read there, `RC1-REPORT.md`), and each control
 //!   register acknowledges (bit 1) what it is asked (bit 0, stop) at once
 //!   (*from memory* of the BCM2835 power domain binding's driver).
+//!   `RpividAsb` is the same for the BCM2711's second block, the
+//!   `rpivid_asb` range, which the driver checks the same way.
 
 use super::PASSWORD;
 use crate::{BusDevice, DeviceError, Resettable, Snapshot};
@@ -34,6 +36,7 @@ pub enum Kind {
     Avs,
     SdhciNoCard,
     Asb,
+    RpividAsb,
 }
 
 /// The bridge ID of the ASB block and what it reads: "BRDG".
@@ -183,9 +186,9 @@ impl RegisterFile {
             },
             Kind::Avs if offset == AVS_TEMPERATURE.0 => AVS_TEMPERATURE.1,
             Kind::Avs => value,
-            Kind::Asb if offset == ASB_ID.0 => ASB_ID.1,
+            Kind::Asb | Kind::RpividAsb if offset == ASB_ID.0 => ASB_ID.1,
             // The acknowledgement (bit 1) follows the stop request (bit 0).
-            Kind::Asb => (value & !2) | (value & 1) << 1,
+            Kind::Asb | Kind::RpividAsb => (value & !2) | (value & 1) << 1,
             Kind::SdhciNoCard => match offset {
                 // Present state: no card, nothing in flight.
                 0x24 => 0,
