@@ -1,0 +1,12 @@
+#!/bin/sh
+# What busybox udhcpc runs on each event (card Z7 of phase asahi): a lease
+# configures the interface with its address and the router.
+case "$1" in
+deconfig) ifconfig "$interface" 0.0.0.0 up ;;
+bound | renew)
+	ifconfig "$interface" "$ip" netmask "$subnet" up
+	[ -n "$router" ] && route add default gw "${router%% *}" dev "$interface"
+	echo "asahi z7: $interface has $ip from $serverid"
+	;;
+esac
+exit 0
