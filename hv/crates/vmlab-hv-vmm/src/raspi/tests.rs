@@ -1,4 +1,4 @@
-//! The Pi 4B and Pi 3B machines without host assets: small kernels, written here as
+//! The Pi 4B, Pi 3B and Pi 5 machines without host assets: small kernels, written here as
 //! words with the header of an arm64 image, booted with a device tree file
 //! as RF8 boots one.
 
@@ -8,7 +8,7 @@ use vmlab_hv_proto::control::ShutdownReason;
 use vmlab_hv_proto::machine::{Boot, MachineDescription, RaspiBoard};
 use vmlab_hv_tcg_aarch64::oracle::asm;
 
-use super::{b1, map};
+use super::{b1, b3, map};
 use crate::factory::NoDevices;
 use crate::vm::ExitReason;
 
@@ -1294,7 +1294,7 @@ fn an_initrd_loads_beside_the_tree_that_names_it() {
         *slot = Some(initrd.clone());
     }
     super::validate(&desc).unwrap();
-    let images = super::images(&desc).unwrap();
+    let images = super::images(&desc, RaspiBoard::Pi3b).unwrap();
     let (_, bytes) = images
         .loads
         .iter()
@@ -1314,4 +1314,213 @@ fn an_initrd_loads_beside_the_tree_that_names_it() {
     );
     std::fs::remove_file(&initrd).unwrap();
     assert!(super::validate(&desc).is_err());
+}
+
+// ---- The Pi 5 (group B3, card RC14) -----------------------------------------
+
+const MPIDR_EL1: u16 = 0xc005;
+const SMC: u32 = 0xd400_0003;
+
+impl Program {
+    /// A kernel for the Pi 5, whose console is the debug PL011.
+    fn b3() -> Self {
+        Self {
+            uart: b3::UART10,
+            pm: b3::PM,
+            ..Self::new()
+        }
+    }
+
+    /// A PSCI call on `SMC` with the function and three arguments; X0
+    /// holds the answer.
+    fn smc(&mut self, function: u64, arguments: [u64; 3]) -> &mut Self {
+        self.push(asm::load(0, function));
+        for (register, value) in (1..).zip(arguments) {
+            self.push(asm::load(register, value));
+        }
+        self.push([SMC])
+    }
+
+    /// Give the mailbox a buffer at `DATA` of one tag with `values` in a
+    /// value buffer of eight bytes, and wait for its answer.
+    fn tag(&mut self, mailbox: u64, tag: u64, values: [u64; 2]) -> &mut Self {
+        let buffer = [32, 0, tag, 8, 0, values[0], values[1], 0];
+        for (index, word) in buffer.iter().enumerate() {
+            self.store(DATA + 4 * index as u64, *word);
+        }
+        // The Pi 5's `/soc` has no `dma-ranges`: the bus address of the
+        // buffer is its physical address.
+        let message = DATA | 8;
+        self.store(mailbox + 0x20, message);
+        self.load(5, mailbox);
+        self.expect(5, message)
+    }
+}
+
+fn pi5_description(dir: &Path, vcpus: u32, memory_mib: u64, words: &[u32]) -> MachineDescription {
+    on_board(description(dir, vcpus, memory_mib, words), RaspiBoard::Pi5)
+}
+
+#[test]
+fn the_pi_5_starts_its_a76_at_el1_and_its_second_cpu_through_psci() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::b3();
+    program.push([asm::add(19, 0, 0)]);
+    program.expect(19, map::DTB);
+    program.push([asm::mrs(5, CURRENT_EL)]);
+    program.expect(5, 4);
+    program.push([asm::mrs(5, MIDR_EL1)]);
+    program.expect(5, 0x414f_d0b1);
+    // CPU 0 at affinity level 1, with the MT bit of the A76.
+    program.push([asm::mrs(5, MPIDR_EL1)]);
+    program.expect(5, 0x8100_0000);
+    program.push([asm::mrs(5, CNTFRQ_EL0)]);
+    program.expect(5, super::COUNTER_FREQUENCY);
+    // The mailbox answers the revision of a Pi 5 1.0 with 2 GiB, Sony UK,
+    // and the RTC tag the time.
+    program.tag(b3::MAILBOX, 0x0001_0002, [0, 0]);
+    program.load(5, DATA + 20);
+    program.expect(5, 0x00b0_4170);
+    program.tag(b3::MAILBOX, 0x0003_0087, [0, 0]);
+    program.load(5, DATA + 16);
+    program.expect(5, 0x8000_0008);
+    // The RNG200 and the SD card's SDHCI are there; the RP1 window reads
+    // 0 (T3, RC15).
+    program.load(5, b3::SDIO1 + 0xfc);
+    program.push([asm::add(20, 5, 0)]);
+    program.load(5, 0x1f_0000_0000);
+    program.expect(5, 0);
+    // PSCI on SMC: VERSION is 1.1, CPU 0x100 starts at its entry with its
+    // context in X0, and AFFINITY_INFO then says it is on.
+    program.smc(0x8400_0000, [0; 3]);
+    program.expect(0, 0x1_0001);
+    let entry_load = program.words.len();
+    program.smc(0xc400_0003, [0x100, 0, 0x5150]);
+    program.expect(0, 0);
+    // A CPU the board does not have is an invalid parameter.
+    program.smc(0xc400_0003, [0x400, 0, 0]);
+    program.expect(0, (-2i64) as u64);
+    program.push(asm::load(6, DATA + 0x100));
+    let wait = program.words.len();
+    program.push([ldr32(7, 6)]);
+    program.push([cbz(7, wait as i32 - program.words.len() as i32)]);
+    program.smc(0xc400_0004, [0x100, 0, 0]);
+    program.expect(0, 0);
+    program.print("pi5\n");
+    // SYSTEM_OFF ends the machine.
+    program.smc(0x8400_0008, [0; 3]);
+    let mut words = program.finish();
+    // The second CPU: its context, its MPIDR, then the flag.
+    let entry = map::KERNEL + 4 * words.len() as u64;
+    words[entry_load + 8..entry_load + 12].copy_from_slice(&asm::load(2, entry));
+    let mut secondary = Program {
+        words: Vec::new(),
+        failures: Vec::new(),
+        ..Program::b3()
+    };
+    secondary.push([asm::add(20, 0, 0)]);
+    secondary.expect(20, 0x5150);
+    secondary.push([asm::mrs(5, CURRENT_EL)]);
+    secondary.expect(5, 4);
+    secondary.push([asm::mrs(5, MPIDR_EL1)]);
+    secondary.expect(5, 0x8100_0100);
+    secondary.print("cpu1\n");
+    secondary.store(DATA + 0x100, 1);
+    let at = secondary.words.len() as i32;
+    secondary.push([WFE, asm::b(at - secondary.words.len() as i32 - 1)]);
+    let failure = secondary.words.len();
+    secondary.print("?");
+    let at = secondary.words.len() as i32;
+    secondary.push([WFE, asm::b(at - secondary.words.len() as i32 - 1)]);
+    for at in std::mem::take(&mut secondary.failures) {
+        let rt = secondary.words[at - 1] & 31;
+        secondary.words[at] = asm::cbnz(rt, (failure - at) as i32);
+    }
+    words.extend(&secondary.words);
+    let desc = pi5_description(dir.path(), 2, 2048, &words);
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "cpu1\npi5\n");
+    assert_eq!(reason, OFF);
+}
+
+#[test]
+fn psci_system_reset_restarts_the_pi_5() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::b3();
+    // RAM keeps its contents across the reset: the second boot finds the
+    // mark of the first.
+    program.load(5, DATA);
+    let branch = program.words.len();
+    program.push([0]);
+    program.print("first\n");
+    program.store(DATA, 1);
+    program.smc(0x8400_0009, [0; 3]);
+    let second = program.words.len();
+    program.words[branch] = asm::cbnz(5, (second - branch) as i32);
+    program.print("second\n");
+    let desc = pi5_description(dir.path(), 1, 2048, &program.finish());
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "first\nsecond\n");
+    assert_eq!(reason, OFF);
+}
+
+#[test]
+fn what_a_pi_5_does_not_have_yet_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let words = Program::b3().finish();
+    let refused = |desc: &MachineDescription| {
+        crate::build(desc, &NoDevices, true)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    };
+    let desc = pi5_description(dir.path(), 1, 1024, &words);
+    assert!(
+        refused(&desc).contains("no size of a Pi 5: 2048, 4096, 8192, 16384"),
+        "{}",
+        refused(&desc)
+    );
+    // Its NIC, its agent's UART and its display come with RP1 and RC17.
+    let mut desc = pi5_description(dir.path(), 1, 2048, &words);
+    desc.nics = serde_json::from_value(serde_json::json!([{
+        "model": "genet", "mac": "52:54:00:12:34:56",
+        "attachment": {"kind": "stream", "socket": dir.path().join("net.sock")},
+    }]))
+    .unwrap();
+    assert!(refused(&desc).contains("RC16"), "{}", refused(&desc));
+    let mut desc = pi5_description(dir.path(), 1, 2048, &words);
+    desc.display = serde_json::from_value(serde_json::json!({
+        "device": "bcm2835-fb", "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null,
+    }))
+    .unwrap();
+    assert!(refused(&desc).contains("RC17"), "{}", refused(&desc));
+    let mut desc = pi5_description(dir.path(), 1, 2048, &words);
+    desc.ports = serde_json::from_value(serde_json::json!([{
+        "transport": "com2", "name": "agent", "socket": dir.path().join("com2.sock"),
+    }]))
+    .unwrap();
+    assert!(
+        refused(&desc).contains("one port, `com1`"),
+        "{}",
+        refused(&desc)
+    );
+}
+
+#[test]
+fn the_pi_5_map_says_which_devices_the_machine_has() {
+    let pi5 = |address| super::models_on(RaspiBoard::Pi5, address);
+    assert!(pi5(b3::UART10 + 0x18));
+    assert!(pi5(b3::GICD + 0x4));
+    assert!(pi5(b3::GICC + 0xc));
+    assert!(pi5(b3::MAILBOX + 0x38));
+    assert!(pi5(b3::SDIO1 + 0x24));
+    assert!(pi5(b3::SDIO1_CFG + 0x44));
+    assert!(pi5(b3::PM + 0x1c));
+    assert!(pi5(b3::RNG + 0x20));
+    assert!(pi5(b3::GPIO_AON + 0x4));
+    assert!(pi5(b3::IOMMU[2] + 0x38));
+    // The PCIe host and RP1 come with RC15.
+    assert!(!pi5(0x10_0012_0000));
+    assert!(!pi5(0x1f_0000_0000));
+    assert!(!pi5(map::UART0));
 }
