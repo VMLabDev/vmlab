@@ -148,11 +148,14 @@ def down_isolation(h, attempts=1):
 
 
 def emulated_aarch64(h):
-    """`arch.emulated`: the aarch64 guests of `admin-lab`, in a lab of their own.
-    A vmlab run leaves it to automatic selection, which puts it on vmlab-hv's
-    emulated `virt` machine (PRD §22, phase 3d), whose virtio GPU the
-    firmware draws on. A QEMU run pins it to QEMU under TCG, the
-    troubleshooting route, which draws a screen too."""
+    """`arch.emulated`: the aarch64 and riscv64 guests of `admin-lab`, in a
+    lab of their own. A vmlab run leaves them to automatic selection, which
+    puts the aarch64 guests on vmlab-hv's emulated `virt` machine (PRD §22,
+    phase 3d), whose virtio GPU the firmware draws on, and the riscv64 guest
+    on its emulated riscv64 `virt` machine (§22.7, phase 3b), headless, to
+    the UEFI shell on the serial console. A QEMU run pins the aarch64 guest
+    to QEMU under TCG, the troubleshooting route, which draws a screen too,
+    and starts no riscv64 guest."""
     with h.lab("admin-lab") as lab:
 
         def on_vmlab_hv():
@@ -185,7 +188,32 @@ def emulated_aarch64(h):
             assert (big["vcpus"], big.get("gic")) == (16, "v3"), big
             h.wait_until(lambda: "UEFI" in h.vmlab("logs", "arm16", "-n", "200", cwd=lab, check=False).out,
                          timeout=180, what="the 16-vCPU aarch64 firmware on the serial console")
+            riscv64()
             return True
+
+        def riscv64():
+            # The riscv64 leg (phase 3b O7): vmlab-hv, never QEMU, on the
+            # bundled OpenSBI and EDK2 RISCV_VIRT.
+            pid = machine_pid(LAB, "rv01")
+            assert pid, "no vmlab-hv process for rv01"
+            assert pathlib.Path(argv_of(int(pid))[0]).name == "vmlab-hv", argv_of(int(pid))
+            assert not [p for p in pids("qemu-system-riscv64") if alive(p)], "a qemu-system-riscv64 runs"
+            desc = json.loads(machine_json(LAB, "rv01").read_text())
+            assert (desc["arch"], desc["accel"], desc.get("machine")) == ("riscv64", "tcg", "virt"), desc
+            boot = desc["boot"]
+            fw = "/usr/share/vmlab/guest/firmware/riscv64"
+            assert boot["firmware"] == "riscv_virt", boot
+            assert boot["code"] == f"{fw}/RISCV_VIRT_CODE.fd", boot
+            assert boot["sbi"] == f"{fw}/fw_dynamic.bin", boot
+            # Headless until R2: no display, no tablet, no USB keyboard.
+            assert not desc.get("display") and not desc.get("tablet") and not desc.get("usb_keyboard"), desc
+            assert desc["vcpus"] == 1, desc
+
+            def shell():
+                out = h.vmlab("logs", "rv01", "-n", "2000", cwd=lab, check=False).out
+                return "OpenSBI" in out and "UEFI Interactive Shell" in out and "Shell>" in out
+
+            h.wait_until(shell, timeout=300, what="OpenSBI and the riscv64 UEFI shell on the serial console")
 
         def on_qemu():
             # arm16 stays down: QEMU's `virt` argv has the GICv2 of 8 vCPUs.
@@ -219,7 +247,9 @@ def emulated_aarch64(h):
             h.check("arch.emulated", on_vmlab_hv,
                     "vmlab-hv's emulated virt machine on the bundled AAVMF reached UEFI on serial; "
                     "no QEMU; vm screenshot of its virtio GPU wrote a PNG; "
-                    "a 16-vCPU machine got the GICv3 and reached UEFI on serial")
+                    "a 16-vCPU machine got the GICv3 and reached UEFI on serial; "
+                    "a riscv64 machine on vmlab-hv reached OpenSBI and the UEFI shell on serial, "
+                    "no qemu-system-riscv64")
         # Both labs are `e2e-admin`: this one goes before the next comes up.
         h.destroy(lab)
 
