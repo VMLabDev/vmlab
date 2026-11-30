@@ -886,8 +886,12 @@ fn a_popup_opens_after_its_parent_and_finds_it() {
     let mut owned = menu.clone();
     owned.owner = 11;
     assert_eq!(tracker.parent_of(&owned, all), Some(11));
+    owned.hwnd = 3;
     owned.owner = 2;
     assert_eq!(tracker.parent_of(&owned, all), Some(2));
+    // A window is never its own parent.
+    owned.owner = 3;
+    assert_eq!(tracker.parent_of(&owned, all), Some(9));
     // A window that is not a popup has its owner or nothing.
     assert_eq!(tracker.parent_of(&main, all), None);
     let mut dialog = main.clone();
