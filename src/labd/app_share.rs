@@ -1583,12 +1583,16 @@ mod tests {
             .await;
         }
 
-        /// The next record the host wrote on channel `id`.
-        async fn next_record_on(&mut self, id: u32) -> AppRecord {
+        /// The next `n` records the host wrote on channel `id`.
+        async fn records_on(&mut self, id: u32, n: usize) -> Vec<AppRecord> {
             let mut dec = app::RecordDecoder::new();
+            let mut out = Vec::new();
             loop {
-                if let Some(r) = dec.next_record().unwrap() {
-                    return r;
+                while let Some(r) = dec.next_record().unwrap() {
+                    out.push(r);
+                }
+                if out.len() >= n {
+                    return out;
                 }
                 match self.next().await {
                     Seen::Data(channel, bytes) if channel == id => dec.push(&bytes),
@@ -1664,10 +1668,9 @@ mod tests {
         bytes.extend(app::encode_record(&AppRecord::Focus { id: 5, seq: 1 }));
         client.write_all(&bytes[..5]).await.unwrap();
         client.write_all(&bytes[5..]).await.unwrap();
-        assert_eq!(agent.next_record_on(id).await, AppRecord::Raise { id: 5 });
         assert_eq!(
-            agent.next_record_on(id).await,
-            AppRecord::Focus { id: 5, seq: 1 }
+            agent.records_on(id, 2).await,
+            [AppRecord::Raise { id: 5 }, AppRecord::Focus { id: 5, seq: 1 }]
         );
         let focused = AppRecord::Focused {
             id: 5,
