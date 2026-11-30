@@ -694,9 +694,8 @@ pub const TSCS: &[(&str, TscMode)] = &[("host", TscMode::Host)];
 /// A single-board computer a VM is, rather than a generic machine (phase
 /// raspi of vmlab-hv, RV1): `board = "pi4b"`. The board decides the map, the
 /// devices, the CPU and the RAM sizes, so a board machine declares none of
-/// them; the hypervisor is vmlab-hv with no QEMU fallback. The twelve
-/// Raspberry Pi names of the design are known; [`Board::raspi`] says which of
-/// them vmlab-hv models today.
+/// them; the hypervisor is vmlab-hv with no QEMU fallback. vmlab-hv models
+/// all twelve Raspberry Pi boards of the design (group B3 since RC17).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Board {
@@ -729,30 +728,22 @@ impl Board {
         BOARDS.iter().find(|(k, _)| *k == s).map(|(_, v)| *v)
     }
 
-    /// vmlab-hv's machine for the board, or `None` for a board whose machine
-    /// a later card of phase raspi builds.
-    pub fn raspi(self) -> Option<vmlab_hv_proto::machine::RaspiBoard> {
+    /// vmlab-hv's machine for the board.
+    pub fn raspi(self) -> vmlab_hv_proto::machine::RaspiBoard {
         use vmlab_hv_proto::machine::RaspiBoard;
         match self {
-            Board::Pi4b => Some(RaspiBoard::Pi4b),
-            Board::Pi400 => Some(RaspiBoard::Pi400),
-            Board::Cm4 => Some(RaspiBoard::Cm4),
-            Board::Pi3b => Some(RaspiBoard::Pi3b),
-            Board::Pi3bplus => Some(RaspiBoard::Pi3bplus),
-            Board::Pi3aplus => Some(RaspiBoard::Pi3aplus),
-            Board::Cm3 => Some(RaspiBoard::Cm3),
-            Board::Cm3plus => Some(RaspiBoard::Cm3plus),
-            Board::Zero2w => Some(RaspiBoard::Zero2w),
-            Board::Pi5 | Board::Pi500 | Board::Cm5 => None,
-        }
-    }
-
-    /// The card of phase raspi that brings the machine of a board vmlab-hv
-    /// does not model yet.
-    pub fn delivered_by(self) -> &'static str {
-        match self {
-            Board::Pi5 | Board::Pi500 | Board::Cm5 => "RC17",
-            _ => "none",
+            Board::Pi4b => RaspiBoard::Pi4b,
+            Board::Pi400 => RaspiBoard::Pi400,
+            Board::Cm4 => RaspiBoard::Cm4,
+            Board::Pi3b => RaspiBoard::Pi3b,
+            Board::Pi3bplus => RaspiBoard::Pi3bplus,
+            Board::Pi3aplus => RaspiBoard::Pi3aplus,
+            Board::Cm3 => RaspiBoard::Cm3,
+            Board::Cm3plus => RaspiBoard::Cm3plus,
+            Board::Zero2w => RaspiBoard::Zero2w,
+            Board::Pi5 => RaspiBoard::Pi5,
+            Board::Pi500 => RaspiBoard::Pi500,
+            Board::Cm5 => RaspiBoard::Cm5,
         }
     }
 
@@ -785,9 +776,10 @@ impl Board {
     }
 
     /// Whether vmlab-hv takes snapshots of the board's machine: every
-    /// board it models, group B2 since RC7 and group B1 since RC13.
+    /// board, group B2 since RC7, group B1 since RC13 and group B3 since
+    /// RC17.
     pub fn snapshots(self) -> bool {
-        self.raspi().is_some()
+        true
     }
 
     /// The NIC model the board's machine has, by vmlab-hv's name.
@@ -800,7 +792,9 @@ impl Board {
             Board::Pi3b | Board::Pi3aplus | Board::Cm3 | Board::Cm3plus | Board::Zero2w => {
                 NicModel::Lan9514
             }
-            _ => NicModel::Genet,
+            // Group B3 has RP1's Cadence GEM (RC16, RC17).
+            Board::Pi5 | Board::Pi500 | Board::Cm5 => NicModel::CadenceGem,
+            Board::Pi4b | Board::Pi400 | Board::Cm4 => NicModel::Genet,
         }
     }
 

@@ -75,6 +75,12 @@ or **not run** with the reason.
 - **F5** (from the vmlab-hv log of the debug run). One
   `window display: slot 1 frame 11 refused: frame larger than its buffer`
   warning while a window opened; the window showed normally after it.
+  Cause (#1423): the frame sequence did not guard the fields. A claim of a
+  used slot left the last window's frame sequence and size over the new,
+  smaller extents, and a publication wrote its new size before it moved the
+  sequence, so a host read in either window checked a size that was not
+  that frame's. The slot's publishing sequence at `0x74` (CONTRACT.md) now
+  tells the host to wait.
 
 ## P2 lines of AC10 (DPI, file drop and several monitors)
 

@@ -60,6 +60,9 @@ pub const S_DPI: u64 = 0x48;
 pub const S_BUF0: u64 = 0x50;
 pub const S_BUF1: u64 = 0x60;
 pub const S_GEOMETRY_SEQ: u64 = 0x70;
+/// The frame sequence the helper writes next (F5): the host takes no
+/// fields from a slot while it differs from the frame sequence.
+pub const S_PUBLISHING: u64 = 0x74;
 
 pub const STATE_FREE: u32 = 0;
 pub const STATE_LIVE: u32 = 1;
@@ -512,6 +515,11 @@ impl Writer {
         (self.helper_epoch as u64) << 32 | self.counter as u64
     }
 
+    /// The frame sequence after `seq`: never 0.
+    fn next_seq(seq: u32) -> u32 {
+        seq.wrapping_add(1).max(1)
+    }
+
     fn buffer_len(width: u32, height: u32) -> u64 {
         width as u64 * 4 * height as u64
     }
@@ -561,6 +569,13 @@ impl Writer {
         };
         let base = self.base(slot);
         let m = &self.memory;
+        // The last window's fields stay in the slot until the first frame:
+        // the host reads none of them while this differs from the sequence.
+        m.w32(
+            base + S_PUBLISHING,
+            Self::next_seq(self.seqs[slot as usize]),
+        );
+        fence(Ordering::SeqCst);
         m.w64(base + S_WINDOW, id);
         m.w32(base + S_FRONT, 0);
         m.w32(base + S_FORMAT, XRGB8888);
@@ -688,6 +703,7 @@ impl Writer {
         };
         let need = Self::buffer_len(width, height);
         let (offset, length) = live.extents[back];
+        let mut grown = false;
         if length < need || length / 4 > align_page(need) {
             // The host reads only the front buffer, so the back's extent can
             // go back to the heap before the new one is taken.
@@ -699,9 +715,7 @@ impl Writer {
             };
             live.extents[back] = extent;
             live.owed[back] = Some((0, height - 1));
-            let field = if back == 0 { S_BUF0 } else { S_BUF1 };
-            self.memory.w64(base + field, extent.0);
-            self.memory.w64(base + field + 8, extent.1);
+            grown = true;
         }
         let rows = live.owed[back].take().expect("owed above");
         let buffer = live.extents[back].0;
@@ -711,6 +725,16 @@ impl Writer {
                 .copy_in(buffer + y as u64 * row_bytes as u64, from);
         }
         let m = &self.memory;
+        let seq = Self::next_seq(self.seqs[slot]);
+        // From here to the sequence the slot's fields are half old and half
+        // new: the host waits while the two sequences differ (F5).
+        m.w32(base + S_PUBLISHING, seq);
+        fence(Ordering::SeqCst);
+        if grown {
+            let field = if back == 0 { S_BUF0 } else { S_BUF1 };
+            m.w64(base + field, buffer);
+            m.w64(base + field + 8, live.extents[back].1);
+        }
         m.w32(base + S_WIDTH, width);
         m.w32(base + S_HEIGHT, height);
         m.w32(base + S_STRIDE, width * 4);
@@ -721,7 +745,6 @@ impl Writer {
         m.w32(base + S_DAMAGE + 12, damage.1 - damage.0 + 1);
         m.w32(base + S_FRONT, back as u32);
         fence(Ordering::SeqCst);
-        let seq = self.seqs[slot].wrapping_add(1).max(1);
         self.seqs[slot] = seq;
         m.w32(base + S_SEQ, seq);
         live.front = back as u32;

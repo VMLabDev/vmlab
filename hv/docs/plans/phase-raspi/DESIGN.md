@@ -382,6 +382,12 @@ above `0x10_0000_0000`.
 The second and third PCIe hosts of the SoC are disabled in the base tree. The
 external connector of a Pi 5 (an NVMe drive) is not in this phase.
 
+Built by RC14 to RC17 (`RC17-REPORT.md`): the Pi 500 and the CM5 are the Pi
+5's machine with their own table (the Pi 500's D0 stepping has its debug
+PL011 on SPI 120, the CM5 its PHY at MDIO address 0), every device of B3
+keeps a snapshot, the framebuffer of RD7 is on every board of B3, and vmlab
+declares `pi5`, `pi500` and `cm5`.
+
 ### RD5. The SD card (T1, new, all groups)
 
 One model of an SD memory card in SD mode: the identification and transfer
