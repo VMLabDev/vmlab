@@ -1580,7 +1580,13 @@ No change beyond the spread: neither program runs a `fence rw,rw` or an
   card could see, so it may come back (R4 names the INTx path under load).
 - The Sail C-model lockstep with the JIT on (the commands of the C8 part),
   with the oracle library of card #1257 (`card-1257/oracle2` on helios):
-  SAILRESULTS
+  the integer group 29,212 streams and 13,496,237 instructions, the memory
+  group 9,966 streams and 15,109,544 instructions, the FP group 22,538
+  streams and 11,699,174 instructions (every rounding mode at least 100,000
+  times), each with every form at least 100,000 times, no difference (seed
+  1; 290.5 s, 272.1 s and 464.6 s). That library predates C4's adapter and
+  stops the privileged group at its first CSR, so the privileged group and
+  the CSR probe ran with a library built from this branch: PRIVRESULTS
 
 ## Left to later cards
 
