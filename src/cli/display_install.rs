@@ -84,7 +84,7 @@ pub(super) fn install(machine: &str, package: Option<&Path>) -> Result<()> {
         }
         // The installer runs as SYSTEM and the package goes under
         // ProgramData, which a machine's default login may not write.
-        push_via_agent(client, machine, &package, GUEST_PACKAGE, Some("SYSTEM")).await?;
+        push_via_agent(&client, machine, &package, GUEST_PACKAGE, Some("SYSTEM")).await?;
         let result = client.send(LabRequest::MachineExec {
             machine: machine.into(),
             cmd: "powershell.exe".into(),

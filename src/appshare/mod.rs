@@ -141,6 +141,7 @@ impl HostEnv {
     pub fn detect() -> Self {
         let set = |var| std::env::var_os(var).is_some_and(|v| !v.is_empty());
         let cfg = crate::config::host::HostConfig::load_default_or_warn();
+        let viewer = crate::viewer::native_binary(&cfg);
         Self {
             wayland: set("WAYLAND_DISPLAY"),
             x11: set("DISPLAY"),
@@ -150,8 +151,8 @@ impl HostEnv {
                 .or_else(|| on_path("xfreerdp3"))
                 .or_else(|| on_path("xfreerdp")),
             x11_fallback: cfg.app_x11_fallback,
-            viewer: crate::viewer::native_binary(&cfg),
-            release_chord: cfg.viewer_release_chord.clone(),
+            viewer,
+            release_chord: cfg.viewer_release_chord,
         }
     }
 }

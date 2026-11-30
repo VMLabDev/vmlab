@@ -622,6 +622,7 @@ not binary encodings. Arrays of pairs encode environment entries.
 | `app_log_split` | Shared apps can separate waypipe's diagnostics from program output. Hosts opt in through `split_logs` on [`HostMsg::OpenApp`]. |
 | `app_x11` | Shared apps over X11 (PRD §20): [`HostMsg::OpenApp`] with [`crate::app::AppMode::X11`]. Needs nothing installed in the guest. |
 | `app_rdp` | Shared apps over RDP RemoteApp (PRD §20): [`HostMsg::OpenApp`] with [`crate::app::AppMode::Rdp`]. Advertised by the Windows agent; an edition with no RDP host refuses the open by name. |
+| `app_console` | Shared apps through the console (apps console B1): [`HostMsg::OpenApp`] with [`crate::app::AppMode::Console`]. Advertised by the Windows agent; a guest without the window device or with nobody logged on at the console refuses the open by name. |
 | `autologon` | Autologon of the machine's default login (apps console H7): the agent answers [`HostMsg::SetAutologon`] with [`AgentMsg::AutologonSet`] or [`AgentMsg::AutologonFailed`], and [`HostMsg::ConsoleSession`] with [`AgentMsg::ConsoleSession`]. Advertised by the Windows agent. |
 
 ### lib.Logon
@@ -1326,6 +1327,10 @@ No additional fields.
 
 No additional fields.
 
+#### `mode: console`
+
+No additional fields.
+
 ### app.AppRecord
 
 #### `record: ready`
@@ -1361,5 +1366,66 @@ No additional fields.
 | Field | JSON type | When absent | Meaning |
 |---|---|---|---|
 | `msg` | `string` | required |  |
+
+#### `record: window_opened`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `id` | `uint64` | required |  |
+| `pid` | `uint32` | required |  |
+| `title` | `string` | required |  |
+| `width` | `uint32` | required |  |
+| `height` | `uint32` | required |  |
+| `parent` | `uint64 or null` | null |  |
+| `resizable` | `boolean` | required |  |
+
+#### `record: window_changed`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `id` | `uint64` | required |  |
+| `title` | `string or null` | null |  |
+| `minimized` | `boolean or null` | null |  |
+| `focused` | `boolean or null` | null |  |
+| `suspended` | `boolean or null` | null |  |
+
+#### `record: window_closed`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `id` | `uint64` | required |  |
+
+#### `record: window_refused`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `reason` | `string` | required |  |
+
+#### `record: focused`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `id` | `uint64` | required |  |
+| `seq` | `uint64` | required |  |
+| `ok` | `boolean` | required |  |
+
+#### `record: focus`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `id` | `uint64` | required |  |
+| `seq` | `uint64` | required |  |
+
+#### `record: raise`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `id` | `uint64` | required |  |
+
+#### `record: close`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `id` | `uint64` | required |  |
 
 <!-- agent-proto tables end -->
