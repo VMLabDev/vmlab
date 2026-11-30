@@ -52,6 +52,10 @@ pub mod slot {
     pub const BUFFER0: u64 = 0x50;
     pub const BUFFER1: u64 = 0x60;
     pub const GEOMETRY_SEQ: u64 = 0x70;
+    /// The frame sequence the helper writes next (F5): not 0 and not the
+    /// frame sequence while a publication is written or a claimed slot has
+    /// no frame yet. A helper that does not write it leaves 0.
+    pub const PUBLISHING: u64 = 0x74;
 
     pub const FREE: u32 = 0;
     pub const LIVE: u32 = 1;
@@ -445,6 +449,13 @@ impl WindowReader {
             if seq != self.region.load_u32(base + slot::FRAME_SEQ) {
                 continue;
             }
+            // The helper writes the fields of its next publication before it
+            // moves the sequence, and a claim leaves the last window's fields
+            // in the slot: those are no frame of this sequence (F5).
+            let publishing = self.region.load_u32(base + slot::PUBLISHING);
+            if publishing != 0 && publishing != seq {
+                return Ok(Read::Torn);
+            }
             let (offset, bytes) = match self.check(&fields) {
                 Ok(extent) => extent,
                 Err(reason) => {
@@ -532,6 +543,8 @@ mod tests {
         }
         fn claim(&mut self, window: u64, extents: [(u64, u64); 2]) {
             let r = &self.region;
+            r.store_u32(self.base + slot::PUBLISHING, self.seq + 1);
+            fence(Ordering::SeqCst);
             r.store_u64(self.base + slot::WINDOW, window);
             for (i, (offset, length)) in extents.into_iter().enumerate() {
                 let at = if i == 0 { slot::BUFFER0 } else { slot::BUFFER1 };
@@ -541,6 +554,18 @@ mod tests {
             r.store_u32(self.base + slot::STATE, slot::LIVE);
         }
         fn publish(&mut self, width: u32, height: u32, damage: [u32; 4], fill: u8) {
+            self.begin(width, height, damage, fill, false);
+            self.end();
+        }
+        /// A publication that a resize grew: the back extent is cut to the
+        /// frame, so a front read with the new size overruns it.
+        fn publish_grown(&mut self, width: u32, height: u32, fill: u8) {
+            self.begin(width, height, [0; 4], fill, true);
+            self.end();
+        }
+        /// A publication up to the front buffer index: every field but the
+        /// sequence written.
+        fn begin(&mut self, width: u32, height: u32, damage: [u32; 4], fill: u8, grow: bool) {
             let r = &self.region;
             let front = (self.seq + 1) % 2;
             let at = if front == 0 {
@@ -549,8 +574,13 @@ mod tests {
                 slot::BUFFER1
             };
             let offset = r.load_u64(self.base + at);
-            r.write(offset, &vec![fill; (width * 4 * height) as usize])
-                .unwrap();
+            let bytes = (width * 4 * height) as u64;
+            r.write(offset, &vec![fill; bytes as usize]).unwrap();
+            r.store_u32(self.base + slot::PUBLISHING, self.seq + 1);
+            fence(Ordering::SeqCst);
+            if grow {
+                r.store_u64(self.base + at + 8, bytes.next_multiple_of(PAGE));
+            }
             r.store_u32(self.base + slot::WIDTH, width);
             r.store_u32(self.base + slot::HEIGHT, height);
             r.store_u32(self.base + slot::STRIDE, width * 4);
@@ -559,12 +589,16 @@ mod tests {
                 r.store_u32(self.base + slot::DAMAGE + 4 * i as u64, value);
             }
             r.store_u32(self.base + slot::FRONT, front);
+        }
+        fn end(&mut self) {
             fence(Ordering::SeqCst);
             self.seq += 1;
-            r.store_u32(self.base + slot::FRAME_SEQ, self.seq);
+            self.region.store_u32(self.base + slot::FRAME_SEQ, self.seq);
         }
         fn bump(&mut self) {
             self.seq += 1;
+            self.region
+                .store_u32(self.base + slot::PUBLISHING, self.seq);
             self.region.store_u32(self.base + slot::FRAME_SEQ, self.seq);
         }
         fn free(&mut self) {
@@ -998,5 +1032,104 @@ mod tests {
         );
         fresh.reset().unwrap();
         assert_eq!(fresh.region.load_u32(HOST_EPOCH), 5);
+    }
+
+    /// F5: a resize writes the new size before it moves the sequence. A
+    /// read in between found the new size over the old front's extent and
+    /// refused the frame as larger than its buffer; it now waits.
+    #[test]
+    fn a_read_during_a_resize_waits_for_the_whole_publication() {
+        let device = Device::new_windows(SIZE, 1).unwrap();
+        let mut reader = WindowReader::new(device.region.clone()).unwrap();
+        let mut a = Writer::new(&device.region, 0);
+        a.claim(7, [(0, PAGE), (1 << 20, PAGE)]);
+        a.publish_grown(16, 16, 1);
+        assert_eq!(frames(&reader.poll().unwrap())[0].width, 16);
+        a.begin(200, 100, [0; 4], 2, true);
+        assert!(reader.poll().unwrap().is_empty(), "half written");
+        a.end();
+        let events = reader.poll().unwrap();
+        let frame = frames(&events)[0];
+        assert_eq!((frame.seq, frame.width, frame.height), (2, 200, 100));
+        assert!(frame.pixels.iter().all(|&p| p == 2));
+        assert!(reader.refused().is_empty(), "{:?}", reader.refused());
+        assert_eq!(reader.retries(), 0);
+
+        // A helper that does not write the publishing sequence is read as
+        // before, which is how the refusal of F5 came about.
+        let r = &device.region;
+        a.publish_grown(200, 100, 3);
+        r.store_u32(a.base + slot::PUBLISHING, 0);
+        // The first stores of the next publication, with frame 3 unread.
+        r.store_u32(a.base + slot::WIDTH, 512);
+        r.store_u32(a.base + slot::HEIGHT, 256);
+        r.store_u32(a.base + slot::STRIDE, 2048);
+        assert!(reader.poll().unwrap().is_empty());
+        assert_eq!(reader.refused().get(&Refusal::Length), Some(&1));
+    }
+
+    /// F5: a claim of a used slot keeps the last window's frame sequence and
+    /// fields until the new window's first frame; none of it is served or
+    /// refused as a frame of the new window.
+    #[test]
+    fn a_reused_slot_serves_nothing_until_the_new_window_publishes() {
+        let device = Device::new_windows(SIZE, 1).unwrap();
+        let mut reader = WindowReader::new(device.region.clone()).unwrap();
+        let mut a = Writer::new(&device.region, 0);
+        a.claim(7, [(0, 1 << 20), (1 << 20, 1 << 20)]);
+        for fill in 1..=3 {
+            a.publish(256, 256, [0; 4], fill);
+        }
+        assert_eq!(frames(&reader.poll().unwrap())[0].seq, 3);
+        a.free();
+        a.claim(8, [(2 << 20, PAGE), (3 << 20, PAGE)]);
+        assert_eq!(reader.poll().unwrap(), vec![WindowEvent::Gone(7)]);
+        assert!(reader.poll().unwrap().is_empty());
+        a.publish(16, 16, [0; 4], 9);
+        let events = reader.poll().unwrap();
+        let frame = frames(&events)[0];
+        assert_eq!((frame.window, frame.seq, frame.width), (8, 4, 16));
+        assert!(reader.refused().is_empty(), "{:?}", reader.refused());
+    }
+
+    /// F5: a guest thread resizes the window on every frame while the host
+    /// polls. Every frame served is whole and nothing is refused.
+    #[test]
+    fn resizes_while_frames_flow_are_never_refused_or_torn() {
+        const FRAMES: u32 = 3000;
+        const SIZES: [(u32, u32); 4] = [(16, 8), (200, 100), (64, 300), (512, 256)];
+        let fill = |width: u32, height: u32| (width ^ height) as u8 | 1;
+        let device = Device::new_windows(SIZE, 1).unwrap();
+        let mut reader = WindowReader::new(device.region.clone()).unwrap();
+        let mut a = Writer::new(&device.region, 0);
+        a.claim(7, [(0, PAGE), (8 << 20, PAGE)]);
+        let guest = std::thread::spawn(move || {
+            for i in 0..FRAMES as usize {
+                let (width, height) = SIZES[i % SIZES.len()];
+                a.publish_grown(width, height, fill(width, height));
+            }
+        });
+        let mut last = 0;
+        while last != FRAMES {
+            for event in reader.poll().unwrap() {
+                let WindowEvent::Frame(frame) = event else {
+                    panic!("only frames: {event:?}");
+                };
+                assert!(frame.seq > last, "{} after {last}", frame.seq);
+                last = frame.seq;
+                assert!(SIZES.contains(&(frame.width, frame.height)));
+                assert_eq!(frame.stride, frame.width * 4);
+                let want = fill(frame.width, frame.height);
+                assert!(
+                    frame.pixels.iter().all(|&p| p == want),
+                    "frame {} of {}x{} torn",
+                    frame.seq,
+                    frame.width,
+                    frame.height
+                );
+            }
+            assert!(reader.refused().is_empty(), "{:?}", reader.refused());
+        }
+        guest.join().unwrap();
     }
 }

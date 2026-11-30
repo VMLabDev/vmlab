@@ -132,22 +132,31 @@ writes every field. The table ends before the heap.
 | `0x50` | u64, u64 | offset from the start of the region and length of buffer 0 |
 | `0x60` | u64, u64 | offset and length of buffer 1 |
 | `0x70` | u32 | geometry sequence: plus one when position or flags change without a frame |
+| `0x74` | u32 | publishing sequence: the frame sequence the helper writes next (F5, #1423). 0 from a helper that does not write it |
 
 ## Writing a window
 
 The helper owns the heap and keeps its allocator in its own memory. It gives
 each slot two page-aligned extents inside the heap.
 
-1. **Claim.** Write the window id and both extents, then store state 1 with
-   release, and add one to the table sequence. The frame sequence stays as
-   it was: 0 for a slot never used, or its last value.
+1. **Claim.** Store the frame sequence plus one (1 after 0xffffffff) in
+   the publishing sequence and issue a full fence. Write the window id and
+   both extents, then store state 1 with release, and add one to the table
+   sequence. The frame sequence stays as it was: 0 for a slot never used,
+   or its last value. The fields of the slot's last window are still in
+   it, so the publishing sequence tells the host that the slot has no
+   frame of the new window yet.
 2. **Publish.** Copy the pixels into the buffer that is not the front.
-   Write width, height, stride, format and damage, then the front buffer
-   index. Issue a full fence. Store the frame sequence plus one with
-   release. Write the doorbell.
-3. **Grow.** A window that does not fit its extents gets new ones: write
-   them, then publish. The old extents go back to the allocator after the
-   next publication.
+   Store the frame sequence plus one in the publishing sequence and issue a
+   full fence (after a claim it already holds that value). Write width,
+   height, stride, format and damage, then the front buffer index. Issue a
+   full fence. Store the frame sequence plus one with release. Write the
+   doorbell. The copy comes before the publishing sequence so that the
+   window in which the host waits is a few stores long.
+3. **Grow.** A window that does not fit its extents gets new ones: copy the
+   pixels into the new back extent, store the publishing sequence as in
+   Publish, write the extents, then the rest of Publish. The old extents go
+   back to the allocator after the next publication.
 4. **Free.** Store state 0 with release and add one to the table sequence.
    A slot that names another window id without a free in between ends the
    old window too.
@@ -180,6 +189,17 @@ The host reads the frame sequence, the fields, the sequence again, the
 pixels, and the sequence a third time. When the sequence moved it reads
 again, up to three times in one poll, and counts each retry. A frame still
 torn after three reads waits for the next poll.
+
+The frame sequence alone does not say that the fields are whole: the helper
+writes the fields of the next publication before it moves the sequence, and
+a claim leaves the last window's fields in the slot. So after the second
+read of the sequence the host reads the publishing sequence. When it is not
+0 and not equal to the frame sequence, a publication is being written or a
+claimed slot has no frame yet: the host takes nothing from the slot, counts
+and logs nothing, and reads it again at the next poll. Before this field,
+a read during a resize or of a reused slot was refused as a frame larger
+than its buffer (checklist F5), or served with the wrong size. A helper that
+writes 0 there is read as before.
 
 ## Reset, restore and helper restart
 

@@ -274,6 +274,39 @@ fn a_new_size_reallocates_the_back_buffer_and_keeps_the_front() {
     assert_eq!(m.r32(base + S_STATE), STATE_FREE);
 }
 
+/// F5: a claim of a used slot leaves the last window's fields and frame
+/// sequence in it, so the publishing sequence runs one ahead until the new
+/// window's first frame, and a publication leaves the two equal.
+#[test]
+fn the_publishing_sequence_runs_ahead_until_a_frame_of_the_window_is_whole() {
+    let mut region = TestRegion::new(1, 64);
+    let m = region.memory();
+    let mut writer = start(&mut region);
+    let window = writer.claim(64, 32, Geometry::default()).unwrap();
+    let base = TABLE + window.slot() as u64 * SLOT_SIZE;
+    assert_eq!((m.r32(base + S_SEQ), m.r32(base + S_PUBLISHING)), (0, 1));
+    for (seq, value) in [(1, 1), (2, 2)] {
+        writer
+            .publish(&window, &frame(64, 32, value), Some((0, 31)))
+            .unwrap();
+        assert_eq!((m.r32(base + S_SEQ), m.r32(base + S_PUBLISHING)), (seq, seq));
+    }
+    let slot = window.slot();
+    writer.free(window);
+    let small = writer.claim(8, 4, Geometry::default()).unwrap();
+    assert_eq!(small.slot(), slot);
+    assert_eq!(
+        (m.r32(base + S_SEQ), m.r32(base + S_WIDTH), m.r32(base + S_PUBLISHING)),
+        (2, 64, 3),
+        "the old window's frame is still in the slot, and named as no frame of this one"
+    );
+    writer
+        .publish(&small, &frame(8, 4, 9), Some((0, 3)))
+        .unwrap();
+    assert_eq!((m.r32(base + S_SEQ), m.r32(base + S_PUBLISHING)), (3, 3));
+    assert_eq!(front(&m, small.slot()), (8, 4, 3, frame(8, 4, 9)));
+}
+
 #[test]
 fn windows_that_do_not_fit_are_refused_by_reason() {
     // 3 slots; 4 pages of heap hold two windows of one page a buffer.
