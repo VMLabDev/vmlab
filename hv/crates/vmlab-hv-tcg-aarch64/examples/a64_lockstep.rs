@@ -48,6 +48,9 @@
 //! `vmlab-v8.5-el2` against `max` on `virt,virtualization=on`
 //! (`oracle/system/el2.rs`), and also compares the registers of EL2.
 //!
+//! The group `el2-mmu` runs the streams of `mmu` at EL2 in the regime
+//! EL2&0 the same way, with `TLBI` and `AT` of EL2 among them.
+//!
 //! The group `mmu` (card C8) runs streams with the MMU on, over random
 //! translation tables for the 4K and the 64K granule (`oracle/translate.rs`):
 //! loads, stores and calls at addresses that the tables map, do not map or
@@ -160,7 +163,7 @@ fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
         // Card Z4 of phase asahi (E8): the streams of `system` at EL2 with
         // E2H and TGE, on `virt,virtualization=on`.
         "el2" => STREAM_FORMATS.to_vec(),
-        "mmu" | "c8" | "walk" => vec![FormatClass::SystemXtI],
+        "mmu" | "c8" | "walk" | "el2-mmu" => vec![FormatClass::SystemXtI],
         "simd" => SIMD_FORMATS.to_vec(),
         "crypto" => CRYPTO_FORMATS.to_vec(),
         "c7" => [SIMD_FORMATS.as_slice(), CRYPTO_FORMATS.as_slice()].concat(),
@@ -700,13 +703,13 @@ fn main() -> Result<(), Failure> {
             "the group walk runs with max as the CPU of card C8, or with the leader max".into(),
         );
     }
-    let translated = walk || walk_16k || matches!(group_name.as_str(), "mmu" | "c8");
+    let translated = walk || walk_16k || matches!(group_name.as_str(), "mmu" | "c8" | "el2-mmu");
     // A group of system instructions also compares the system registers, and
     // its streams hold FP instructions too.
     let system = formats == STREAM_FORMATS || translated;
     // The group `el2` (card Z4 of phase asahi, E8) runs `vmlab-v8.5-el2`
     // at EL2 against `max` with `virtualization=on`.
-    let el2 = group_name == "el2";
+    let el2 = matches!(group_name.as_str(), "el2" | "el2-mmu");
     if el2 && lead != Lead::Max {
         return Err("the group el2 runs with the leader max".into());
     }
@@ -802,7 +805,7 @@ fn main() -> Result<(), Failure> {
     }
     let esr = compared
         .iter()
-        .position(|register| register.qemu == "ESR_EL1")
+        .position(|register| register.qemu == if el2 { "ESR_EL2" } else { "ESR_EL1" })
         .unwrap_or(0);
     let mut run = Run {
         memory: memory_group,
@@ -1338,7 +1341,11 @@ fn translated_rounds(
                 x,
                 sp,
                 pc: image.start,
-                cpsr: CPSR_EL1H | u32::from(nzcv) << 28,
+                cpsr: if generator.el2 {
+                    el2::CPSR_EL2H
+                } else {
+                    CPSR_EL1H
+                } | u32::from(nzcv) << 28,
             },
             vectors: Some(Default::default()),
             budget: TRANSLATED_BUDGET,
