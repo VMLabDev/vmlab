@@ -1948,8 +1948,8 @@ mod tests {
             vec![],
             None,
             vec![],
-            HypervisorKind::Qemu,
-            Arc::new(crate::labd::hypervisor::Qemu),
+            HypervisorKind::Vmlab,
+            Arc::new(crate::labd::hypervisor::VmlabHv::new(None)),
         )
     }
 

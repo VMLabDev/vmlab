@@ -154,7 +154,6 @@ async fn tap_descriptors_are_not_inherited_and_attach_precedes_resume() {
             ..Default::default()
         }),
         accel: crate::qemu::Accel::Kvm,
-        emulator: None,
     };
     let socket = run.join("control.sock");
     let marker = argv.clone();
@@ -347,7 +346,6 @@ async fn a_vms_install_cdrom_is_ejected_through_the_media_capability() {
             ..Default::default()
         }),
         accel: crate::qemu::Accel::Kvm,
-        emulator: None,
     };
     let seen = serve_once_spawned(
         argv.clone(),
@@ -421,7 +419,6 @@ async fn an_unsupported_vm_is_refused_before_anything_spawns() {
         )),
         paths,
         accel: crate::qemu::Accel::Kvm,
-        emulator: None,
     };
     let err = VmlabHv::for_vm(Some(bin), None)
         .start_emulator(spec(run, launch))

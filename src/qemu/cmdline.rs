@@ -6,12 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
-use vmlab_agent_proto::PORT_NAME as AGENT_PORT_NAME;
-
 use super::resolve::ResolvedVm;
-use crate::config::model::{AccelMode, GpuMode, InputDevices, MacAddr};
-use crate::profiles::{AgentTransport, FirmwareKind};
+use crate::config::model::MacAddr;
+use crate::profiles::FirmwareKind;
 
 /// One virtio-fs share a hypervisor serves in process
 /// ([`VmPaths::hypervisor_shares`]).

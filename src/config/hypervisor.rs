@@ -1711,9 +1711,7 @@ mod tests {
         );
         let args = vmlab_refusals(file.lab.machine("args").unwrap(), &kvm_host(), None);
         assert!(
-            args.len() == 1
-                && args[0].contains("`qemu_args`")
-                && args[0].contains("hypervisor = \"qemu\""),
+            args.len() == 1 && args[0].contains("`qemu_args`") && !args[0].contains("= \"qemu\""),
             "{args:?}"
         );
         let arm_host = HostFacts {
@@ -1730,7 +1728,7 @@ mod tests {
     /// Automatic selection puts every aarch64 VM on vmlab-hv, and an
     /// existing QEMU aarch64 VM moves at its next start, also one vmlab-hv
     /// refuses: there is no QEMU fallback, and the refusal is an error
-    /// (§22.5). An explicit setting still wins.
+    /// (§22.5). A setting that names QEMU is refused (phase 3d C16).
     #[test]
     fn automatic_selection_puts_aarch64_on_vmlab_hv_and_migrates_existing_qemu() {
         let file = lab(r#"lab "l" {
@@ -1770,18 +1768,19 @@ mod tests {
                 (picked.kind, picked.source),
                 (HypervisorKind::Qemu, SelectionSource::Machine)
             );
-            assert!(qemu_x86_refusals(pinned, &picked, &kvm_host(), None).is_empty());
+            let why = qemu_refusals(pinned, &picked);
+            assert!(
+                why.len() == 1 && why[0].contains("QEMU runs no machine"),
+                "{why:?}"
+            );
         }
         let by_host = HypervisorDefaults {
             vm: Some(HypervisorKind::Qemu),
             container: None,
         };
-        assert_eq!(
-            by_host
-                .select(arm, &kvm_host(), None, Some(HypervisorKind::Qemu))
-                .kind,
-            HypervisorKind::Qemu
-        );
+        let picked = by_host.select(arm, &kvm_host(), None, Some(HypervisorKind::Qemu));
+        assert_eq!(picked.kind, HypervisorKind::Qemu);
+        assert!(qemu_refusals(arm, &picked)[0].contains("remove that default"));
     }
 
     /// The emulated `virt` machine runs a modern aarch64 Linux VM with its
@@ -1907,25 +1906,6 @@ mod tests {
         assert!(vmlab_refusals(plain.lab.machine("v").unwrap(), &kvm_host(), None).is_empty());
     }
 
-    /// Audio is vmlab-hv's alone: on QEMU each key is its own refusal,
-    /// naming the hypervisor that brings it.
-    #[test]
-    fn audio_on_qemu_is_refused_naming_vmlab() {
-        let file = lab(r#"lab "l" {
-  vm "loud" { template = "x86_64/t" audio = true microphone = true }
-  vm "quiet" { template = "x86_64/t" }
-}"#);
-        let vm = |n: &str| match file.lab.machine(n).unwrap() {
-            crate::config::model::MachineCfg::Vm(vm) => vm,
-            _ => unreachable!(),
-        };
-        let why = qemu_refusals(vm("loud"));
-        assert_eq!(why.len(), 2, "{why:?}");
-        assert!(why[0].contains("audio = true") && why[0].contains("hypervisor = \"vmlab\""));
-        assert!(why[1].contains("microphone = true"), "{why:?}");
-        assert!(qemu_refusals(vm("quiet")).is_empty());
-    }
-
     /// D9: an accelerated or passed-through GPU blocks online snapshots on
     /// vmlab-hv, naming which; no GPU blocks nothing.
     #[test]
@@ -1983,7 +1963,7 @@ mod tests {
         assert_eq!(picked.kind, HypervisorKind::Vmlab);
     }
 
-    // -- QEMU runs no x86 guest ---------------------------------------------
+    // -- QEMU runs no machine -----------------------------------------------
 
     fn qemu_refused(
         file: &crate::config::LabFile,
@@ -1993,26 +1973,30 @@ mod tests {
     ) -> Vec<String> {
         let machine = file.lab.machine(name).unwrap();
         let selection = defaults.select(machine, host, None, None);
-        qemu_x86_refusals(machine, &selection, host, None)
+        qemu_refusals(machine, &selection)
     }
 
-    /// Each setting that puts an x86 machine on QEMU is an error naming the
-    /// replacement, and so is `qemu_args` on an x86 VM.
+    /// Each setting that puts a machine on QEMU is an error naming the
+    /// replacement, whatever its architecture (phase 3d C16).
     #[test]
-    fn every_setting_that_puts_an_x86_machine_on_qemu_is_an_error() {
+    fn every_setting_that_puts_a_machine_on_qemu_is_an_error() {
         let file = lab(r#"lab "l" {
   vm "explicit" { template = "x86_64/t" hypervisor = "qemu" }
   vm "plain" { template = "x86_64/t" }
-  vm "args" { template = "x86_64/t" hypervisor = "qemu" qemu_args = ["-no-hpet"] }
+  vm "arm" { template = "aarch64/t" hypervisor = "qemu" qemu_args = ["-no-hpet"] }
+  vm "rv" { template = "riscv64/t" hypervisor = "qemu" }
   container "c" { image = "alpine" }
 }"#);
         let none = HypervisorDefaults::default();
         let host = kvm_host();
 
-        let why = qemu_refused(&file, "explicit", none, &host);
-        assert_eq!(why.len(), 1, "{why:?}");
-        assert!(why[0].contains("vm \"explicit\""), "{why:?}");
-        assert!(why[0].contains("set hypervisor = \"vmlab\""), "{why:?}");
+        for name in ["explicit", "arm", "rv"] {
+            let why = qemu_refused(&file, name, none, &host);
+            assert_eq!(why.len(), 1, "{why:?}");
+            assert!(why[0].contains(&format!("vm \"{name}\"")), "{why:?}");
+            assert!(why[0].contains("QEMU runs no machine"), "{why:?}");
+            assert!(why[0].contains("set hypervisor = \"vmlab\""), "{why:?}");
+        }
 
         let by_host = HypervisorDefaults {
             vm: Some(HypervisorKind::Qemu),
@@ -2022,47 +2006,50 @@ mod tests {
         assert_eq!(why.len(), 1, "{why:?}");
         assert!(why[0].contains("hypervisor { vm = \"qemu\" }"), "{why:?}");
         assert!(why[0].contains("remove that default"), "{why:?}");
-        let why = qemu_refused(&file, "c", by_host, &host);
-        assert!(why[0].contains("{ container = \"qemu\" }"), "{why:?}");
-
-        assert!(qemu_refused(&file, "plain", none, &host).is_empty());
-        assert!(qemu_refused(&file, "c", none, &host).is_empty());
-
-        let why = qemu_refused(&file, "args", none, &host);
-        assert_eq!(why.len(), 2, "{why:?}");
-        assert!(
-            why[1].contains("`qemu_args`") && why[1].contains("remove it"),
-            "{why:?}"
-        );
-    }
-
-    /// QEMU keeps the other architectures, `qemu_args` and settings alike.
-    #[test]
-    fn other_architectures_may_run_on_qemu() {
-        let file = lab(r#"lab "l" {
-  vm "arm" { template = "aarch64/t" hypervisor = "qemu" qemu_args = ["-no-hpet"] }
-  vm "rv" { template = "riscv64/t" }
-  container "c" { image = "alpine" }
-}"#);
-        let none = HypervisorDefaults::default();
-        assert!(qemu_refused(&file, "arm", none, &kvm_host()).is_empty());
-        assert!(qemu_refused(&file, "rv", none, &kvm_host()).is_empty());
         let arm_host = HostFacts {
             arch: "aarch64".into(),
             kvm: true,
         };
-        let by_host = HypervisorDefaults {
-            vm: None,
-            container: Some(HypervisorKind::Qemu),
+        let why = qemu_refused(&file, "c", by_host, &arm_host);
+        assert!(why[0].contains("{ container = \"qemu\" }"), "{why:?}");
+
+        assert!(qemu_refused(&file, "plain", none, &host).is_empty());
+        assert!(qemu_refused(&file, "c", none, &host).is_empty());
+    }
+
+    /// A machine nothing names a hypervisor for selects vmlab-hv on any
+    /// host, never QEMU: a host vmlab-hv cannot run it on is its refusal.
+    #[test]
+    fn automatic_selection_never_falls_back_to_qemu() {
+        let file = lab(r#"lab "l" {
+  vm "arm" { template = "aarch64/t" }
+  container "c" { image = "alpine" }
+}"#);
+        let arm_host = HostFacts {
+            arch: "aarch64".into(),
+            kvm: true,
         };
-        assert!(qemu_refused(&file, "c", by_host, &arm_host).is_empty());
+        for name in ["arm", "c"] {
+            let m = file.lab.machine(name).unwrap();
+            let picked = HypervisorDefaults::default().select(m, &arm_host, None, None);
+            assert_eq!(
+                (picked.kind, picked.fallback_reason),
+                (HypervisorKind::Vmlab, None),
+                "{name}"
+            );
+            let why = vmlab_refusals(m, &arm_host, None);
+            assert!(
+                why.iter().any(|w| w.contains("QEMU runs no machine any more")),
+                "{name}: {why:?}"
+            );
+        }
     }
 
     /// Phase 3b (H1): automatic selection puts every riscv64 VM on
     /// vmlab-hv, with no QEMU fallback, and an existing QEMU riscv64 VM
     /// moves at its next start, also one that vmlab-hv refuses: the refusal
-    /// is the error (P5). `hypervisor = "qemu"` stays a troubleshooting
-    /// setting, and a host default of QEMU still wins.
+    /// is the error (P5). A setting that names QEMU is refused (phase 3d
+    /// C16).
     #[test]
     fn automatic_selection_puts_riscv64_on_vmlab_hv_and_migrates_existing_qemu() {
         let file = lab(r#"lab "l" {
@@ -2087,12 +2074,7 @@ mod tests {
             );
         }
         let why = vmlab_refusals(file.lab.machine("args").unwrap(), &kvm_host(), None);
-        assert!(
-            why.len() == 1
-                && why[0].contains("`qemu_args`")
-                && why[0].contains("hypervisor = \"qemu\""),
-            "{why:?}"
-        );
+        assert!(why.len() == 1 && why[0].contains("`qemu_args`"), "{why:?}");
         // An emulated guest needs no KVM.
         let no_kvm = HostFacts {
             kvm: false,
@@ -2105,16 +2087,7 @@ mod tests {
             (picked.kind, picked.source),
             (HypervisorKind::Qemu, SelectionSource::Machine)
         );
-        assert!(qemu_x86_refusals(pinned, &picked, &kvm_host(), None).is_empty());
-        let by_host = HypervisorDefaults {
-            vm: Some(HypervisorKind::Qemu),
-            container: None,
-        };
-        let rv = file.lab.machine("rv").unwrap();
-        assert_eq!(
-            by_host.select(rv, &kvm_host(), None, None).kind,
-            HypervisorKind::Qemu
-        );
+        assert_eq!(qemu_refusals(pinned, &picked).len(), 1);
     }
 
     /// Phase 3b (H2, DESIGN.md V4): the riscv64 `virt` machine runs a modern
