@@ -146,7 +146,10 @@ impl Nic {
         // The descriptor after the frame stops the engine.
         let after = TX_RING + ((first + parts.len() as u64) % 4) * DESC;
         self.put(after + 4, self.word(after + 4) | TX_USED);
-        self.write(NCR, self.read(NCR) | NCR_TSTART);
+        {
+        let value = self.read(NCR) | NCR_TSTART;
+        self.write(NCR, value);
+    }
     }
 }
 
@@ -274,15 +277,21 @@ fn a_received_frame_lands_after_the_offset_with_its_length_and_raises_rcomp() {
     assert_eq!(nic.word(RX_RING + 2 * DESC) & RX_USED, 0, "both dropped");
     let bit = |n: usize| (multicast[n / 8] >> (n % 8)) & 1;
     let index = (0..6).fold(0, |index, j| {
-        index | ((0..8).fold(0, |p, i| p ^ bit(i * 6 + j)) as usize) << j
+        index | (usize::from((0..8).fold(0, |p, i| p ^ bit(i * 6 + j))) << j)
     });
     let (register, shift) = if index < 32 { (HRB, index) } else { (HRT, index - 32) };
     nic.write(register, 1 << shift);
-    nic.write(NCFGR, nic.read(NCFGR) | NCFGR_MTI);
+    {
+        let value = nic.read(NCFGR) | NCFGR_MTI;
+        nic.write(NCFGR, value);
+    }
     assert!(nic.dev.receive(&frame(multicast, 64)));
     assert_ne!(nic.word(RX_RING + 2 * DESC + 4) & RX_MHASH, 0);
     // Copy all frames takes the other station's unicast too.
-    nic.write(NCFGR, nic.read(NCFGR) | NCFGR_CAF);
+    {
+        let value = nic.read(NCFGR) | NCFGR_CAF;
+        nic.write(NCFGR, value);
+    }
     assert!(nic.dev.receive(&frame([0x52, 0x54, 0, 0, 0, 9], 64)));
     assert_ne!(nic.word(RX_RING + 3 * DESC) & RX_USED, 0);
 }
@@ -294,7 +303,10 @@ fn a_frame_longer_than_a_buffer_spreads_over_descriptors_with_its_fcs() {
     // Buffers of 128 bytes, the FCS kept.
     let dmacfg = nic.read(DMACFG) & !(0xff << DMACFG_RXBS_SHIFT);
     nic.write(DMACFG, dmacfg | 2 << DMACFG_RXBS_SHIFT);
-    nic.write(NCFGR, nic.read(NCFGR) & !NCFGR_DRFCS);
+    {
+        let value = nic.read(NCFGR) & !NCFGR_DRFCS;
+        nic.write(NCFGR, value);
+    }
     let data = frame(MAC, 300);
     assert!(nic.dev.receive(&data));
     let mut expected = data.clone();

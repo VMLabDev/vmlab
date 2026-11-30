@@ -31,8 +31,8 @@ const BMCR_RESTART_AN: u16 = 1 << 9;
 /// 10 and 100 Mb/s in both duplexes, extended status, preamble
 /// suppression, negotiation, extended registers.
 const BMSR_FIXED: u16 = 0x7949;
-const BMSR_LINK: u16 = 1 << 2;
-const BMSR_AN_COMPLETE: u16 = 1 << 5;
+pub(crate) const BMSR_LINK: u16 = 1 << 2;
+pub(crate) const BMSR_AN_COMPLETE: u16 = 1 << 5;
 /// The partner: 10 and 100 Mb/s in both duplexes, acknowledged.
 const ANLPAR_PARTNER: u16 = 0x41e1;
 /// The partner: 1000 Mb/s in both duplexes; both receivers good.

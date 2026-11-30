@@ -74,7 +74,7 @@ use vm_memory::{Bytes, GuestAddress};
 
 use super::phy::Phy;
 #[cfg(test)]
-use super::phy::PHY_ID;
+use super::phy::{BMSR_AN_COMPLETE, BMSR_LINK, PHY_ID};
 use super::{Link, LinkClient, MAX_FRAME, fold, ones_sum};
 use crate::{BusDevice, DeviceError, GuestMemory, IrqLine, Resettable, Snapshot};
 
