@@ -1,0 +1,15 @@
+Normalize compiler source paths in the RiscVVirt platform as
+reproducible-source-path.patch does for OvmfPkgX64.dsc, so the build
+directory leaves no trace in the image. Only RELEASE is built.
+
+--- a/OvmfPkg/RiscVVirt/RiscVVirtQemu.dsc
++++ b/OvmfPkg/RiscVVirt/RiscVVirtQemu.dsc
+@@ -81,7 +81,7 @@
+ !if $(RISCVVIRT_PEI_BOOTING) == TRUE
+   GCC:*_*_*_CC_FLAGS             = -DRISCVVIRT_PEI_BOOTING
+ !endif
+-  GCC:RELEASE_*_*_CC_FLAGS       = -DMDEPKG_NDEBUG
++  GCC:RELEASE_*_*_CC_FLAGS       = -DMDEPKG_NDEBUG -ffile-prefix-map=$(WORKSPACE)/=
+ !ifdef $(SOURCE_DEBUG_ENABLE)
+   GCC:*_*_RISCV64_GENFW_FLAGS    = --keepexceptiontable
+ !endif

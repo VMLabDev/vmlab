@@ -24,7 +24,13 @@ class FirmwareBuildTests(unittest.TestCase):
         self.env.pop("VMLAB_BUILD_ENV", None)
         self.env.pop("VMLAB_BUILD_IMAGE", None)
         shutil.copy(ROOT / "guest/build-firmware.sh", self.root / "guest")
-        for name in ("fetch-firmware.sh", "build-ovmf.sh", "build-seabios.sh", "build-aavmf.sh"):
+        for name in (
+            "fetch-firmware.sh",
+            "build-ovmf.sh",
+            "build-seabios.sh",
+            "build-aavmf.sh",
+            "build-riscv-virt.sh",
+        ):
             self.script(
                 "guest/" + name,
                 'printf "%s\\n" "$(basename "$0") $*" >> "$BUILD_TEST_LOG"\n',
@@ -67,14 +73,21 @@ class FirmwareBuildTests(unittest.TestCase):
         self.env["VMLAB_BUILD_ENV"] = "1"
         self.run_firmware()
         self.assertEqual(self.calls(), [
-            "fetch-firmware.sh x86_64 aarch64",
+            "fetch-firmware.sh x86_64 aarch64 riscv64",
             "build-ovmf.sh ", "ipxe", "build-seabios.sh ", "build-aavmf.sh ",
+            "build-riscv-virt.sh ",
         ])
 
     def test_aarch64_builds_aavmf_and_no_x86_firmware(self):
         self.run_firmware("aarch64")
         self.assertEqual(self.calls(), [
             "container", "fetch-firmware.sh aarch64", "build-aavmf.sh ",
+        ])
+
+    def test_riscv64_builds_its_edk2_and_no_other_firmware(self):
+        self.run_firmware("riscv64")
+        self.assertEqual(self.calls(), [
+            "container", "fetch-firmware.sh riscv64", "build-riscv-virt.sh ",
         ])
 
     def test_failure_stops_remaining_firmware_builds(self):
