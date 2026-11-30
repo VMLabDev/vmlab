@@ -1124,6 +1124,12 @@ pub static V8_5: CpuModel = CpuModel {
 ///
 /// - ID_AA64PFR0_EL1: EL2 1, AArch64 only (the bits 11 to 8).
 /// - ID_AA64MMFR1_EL1: VH 1 (the bits 11 to 8).
+/// - ID_AA64MMFR0_EL1: PARange 6, 52 bits of physical address, as QEMU's
+///   `max` (its probe file): with the MMU off an address above 40 bits is
+///   then an external abort on both sides of the lockstep, not an address
+///   size fault on ours alone (the lockstep of the group `el2`). The walks
+///   of the lockstep stay at 40 bits of output, and no descriptor of LPA
+///   exists. The M1 brings its own size with its model (Z3).
 pub static V8_5_EL2: CpuModel = CpuModel {
     name: "vmlab-v8.5-el2",
     resets: &[
@@ -1133,7 +1139,7 @@ pub static V8_5_EL2: CpuModel = CpuModel {
         ("ID_AA64ISAR1_EL1", 0x0111_0021_1002),
         ("ID_AA64MMFR1_EL1", 0x0021_1100),
         ("ID_AA64MMFR2_EL1", 0x1000_0011_0000_0010),
-        ("ID_AA64MMFR0_EL1", 0x0f10_0022),
+        ("ID_AA64MMFR0_EL1", 0x0f10_0026),
     ],
     ccsidr: CCSIDR,
     features: V8_5.features,

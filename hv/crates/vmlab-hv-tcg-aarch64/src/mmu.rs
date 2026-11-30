@@ -555,7 +555,9 @@ pub fn par_of(translation: &Translation) -> u64 {
     };
     // Bit 11 reads as one, and bit 9 says "not secure": this CPU has no
     // secure state, and QEMU sets it.
-    (translation.page & ADDRESS)
+    // PA[51:48] above PA[47:12] for a CPU of 52 bits (`vmlab-v8.5-el2`
+    // with the MMU off); the walk of a CPU of fewer bits gives none.
+    (translation.page & 0x000f_ffff_ffff_f000)
         | 1 << 11
         | 1 << 9
         | shareability << 7
