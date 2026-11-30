@@ -802,6 +802,9 @@ mod tests {
         let mut a = Writer::new(&region, 0);
         a.claim(5, [(0, 1 << 20), (1 << 20, 1 << 20)]);
         a.publish(2, 1, [0; 4], 4);
+        // The sequence moves below with nothing else written: a helper that
+        // does not write the publishing sequence.
+        region.store_u32(WindowDisplay::TABLE_OFFSET + slot::PUBLISHING, 0);
         let mut samples = 0;
         let events = reader
             .poll_with_hook(|_| {
