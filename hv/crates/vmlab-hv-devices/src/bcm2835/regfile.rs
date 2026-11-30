@@ -136,6 +136,9 @@ pub const GPIO_RESET: &[(u64, u32)] = &[
 
 pub struct RegisterFile {
     kind: Kind,
+    /// What tells the file apart in a snapshot where a machine has several
+    /// of its kind (the Pi 5's, card RC17); `None` names it by its kind.
+    name: Option<String>,
     registers: Vec<u32>,
     reset: &'static [(u64, u32)],
 }
@@ -144,11 +147,19 @@ impl RegisterFile {
     pub fn new(kind: Kind, size: u64, reset: &'static [(u64, u32)]) -> Self {
         let mut file = Self {
             kind,
+            name: None,
             registers: vec![0; (size / 4) as usize],
             reset,
         };
         file.power_on();
         file
+    }
+
+    /// The file named `name` in a snapshot: a machine with several files of
+    /// one kind names each (card RC17).
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
     }
 
     fn power_on(&mut self) {
@@ -291,9 +302,13 @@ impl Resettable for RegisterFile {
 const MAGIC: &[u8; 8] = b"RPIREG01";
 
 impl Snapshot for RegisterFile {
-    /// One file of each kind is on a machine.
+    /// A file of a kind that a machine has once is named by its kind,
+    /// else by the name the machine gave it.
     fn state_id(&self) -> String {
-        format!("raspi/regfile-{:?}", self.kind).to_ascii_lowercase()
+        match &self.name {
+            Some(name) => format!("raspi/regfile-{name}"),
+            None => format!("raspi/regfile-{:?}", self.kind).to_ascii_lowercase(),
+        }
     }
 
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {

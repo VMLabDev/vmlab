@@ -34,7 +34,7 @@
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use vmlab_hv_devices::{BusDevice, IrqLine, MsiMessage, MsiSink};
+use vmlab_hv_devices::{BusDevice, DeviceError, IrqLine, MsiMessage, MsiSink, Snapshot};
 
 use super::pcie::Inbound;
 
@@ -58,6 +58,9 @@ const STATUSH_VPU: u64 = 0xb0;
 
 /// One MIP.
 pub struct Mip {
+    /// The first vector that has a line: the MIP's `brcm,msi-offset`,
+    /// which tells the two MIPs apart in a snapshot.
+    first: usize,
     /// The SPI line of each vector that the MIP has, by vector.
     lines: Vec<Option<Arc<dyn IrqLine>>>,
     raised: u64,
@@ -75,6 +78,7 @@ impl Mip {
             by_vector[first + index] = Some(line);
         }
         Self {
+            first,
             lines: by_vector,
             raised: 0,
             edge: 0,
@@ -182,6 +186,69 @@ impl Mip {
             MASKH_VPU => self.mask_vpu = high(self.mask_vpu),
             _ => {}
         }
+    }
+}
+
+/// A MIP in a snapshot (RG7, card RC17): its raised vectors, its
+/// configuration and its two masks. The lines follow from them.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    raised: u64,
+    edge: u64,
+    mask_host: u64,
+    mask_vpu: u64,
+}
+
+const MAGIC: &[u8] = b"RPIMIP01";
+
+impl Snapshot for Mip {
+    fn state_id(&self) -> String {
+        format!("raspi/mip-{}", self.first)
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        let saved = Saved {
+            raised: self.raised,
+            edge: self.edge,
+            mask_host: self.mask_host,
+            mask_vpu: self.mask_vpu,
+        };
+        let mut bytes = MAGIC.to_vec();
+        serde_json::to_writer(&mut bytes, &saved).map_err(|e| DeviceError::State(e.to_string()))?;
+        Ok(bytes)
+    }
+
+    /// The level vectors that are raised and unmasked drive their SPI
+    /// again; the others are low.
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let id = self.state_id();
+        let invalid = |why: &str| DeviceError::State(format!("{id}: {why}"));
+        if bytes.len() > 4096 {
+            return Err(invalid("the state is too large"));
+        }
+        let body = bytes
+            .strip_prefix(MAGIC)
+            .ok_or_else(|| invalid("another device or version"))?;
+        let saved: Saved = serde_json::from_slice(body).map_err(|e| invalid(&e.to_string()))?;
+        let has = self
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.is_some())
+            .fold(0u64, |mask, (vector, _)| mask | 1 << vector);
+        if saved.raised & !has != 0 {
+            return Err(invalid("a raised vector that this MIP has not"));
+        }
+        self.raised = saved.raised;
+        self.edge = saved.edge;
+        self.mask_host = saved.mask_host;
+        self.mask_vpu = saved.mask_vpu;
+        for vector in 0..64 {
+            let bit = 1u64 << vector;
+            let live = self.raised & !self.mask_host & !self.edge & bit != 0;
+            self.level(vector, live);
+        }
+        Ok(())
     }
 }
 

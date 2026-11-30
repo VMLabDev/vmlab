@@ -78,7 +78,9 @@ use vm_memory::{Bytes, GuestAddress};
 
 use super::phy::Phy;
 use super::{Link, LinkClient, MAX_FRAME};
-use crate::{BusDevice, DeviceError, GuestMemory, IrqLine, Resettable};
+use serde::{Deserialize, Serialize};
+
+use crate::{BusDevice, DeviceError, GuestMemory, IrqLine, Resettable, Snapshot};
 
 /// The size of the register block in the device tree.
 pub const SIZE: u64 = 0x4000;
@@ -208,6 +210,11 @@ pub struct Gem {
     mac: [u8; 6],
     regs: Vec<u32>,
     phy: Phy,
+    /// The MDIO address of the PHY: 1 on the Pi 5 and the Pi 500, 0 on the
+    /// CM5 (`ethernet-phy@0` of its tree, card RC17).
+    phy_address: u32,
+    /// A snapshot is being taken: no frame is written to guest memory.
+    quiesced: bool,
     /// The engines' current descriptors.
     rx_ptr: u64,
     tx_ptr: u64,
@@ -237,6 +244,8 @@ impl Gem {
             mac,
             regs: vec![0; (SIZE / 4) as usize],
             phy: Phy::new(),
+            phy_address: PHY_ADDRESS,
+            quiesced: false,
             rx_ptr: 0,
             tx_ptr: 0,
             starved: false,
@@ -245,6 +254,11 @@ impl Gem {
         };
         device.reset_registers();
         Ok(device)
+    }
+
+    /// Put the PHY at MDIO address `address` (card RC17: the CM5's).
+    pub fn set_phy_address(&mut self, address: u32) {
+        self.phy_address = address & 0x1f;
     }
 
     /// Connect to the switch at `socket` and start passing frames.
@@ -388,13 +402,13 @@ impl Gem {
         let operation = (value >> MAN_RW_SHIFT) & 3;
         let clause22 = value >> MAN_SOF_SHIFT == MAN_C22;
         if operation == MAN_READ {
-            let data = if clause22 && address == PHY_ADDRESS {
+            let data = if clause22 && address == self.phy_address {
                 self.phy.read(reg, self.carrier)
             } else {
                 0xffff
             };
             result = (value & !0xffff) | u32::from(data);
-        } else if operation == MAN_WRITE && clause22 && address == PHY_ADDRESS {
+        } else if operation == MAN_WRITE && clause22 && address == self.phy_address {
             self.phy.write(reg, value as u16);
         }
         self.set(MAN, result);
@@ -614,6 +628,9 @@ impl Gem {
     /// Put one frame from the switch into the receive ring. `false` keeps
     /// it for later: the ring has no free buffer for it.
     fn receive_frame(&mut self, input: &[u8]) -> bool {
+        if self.quiesced {
+            return false;
+        }
         if self.reg(NCR) & NCR_RE == 0 {
             return self.drop_frame("dropped: the receiver is off");
         }
@@ -760,6 +777,83 @@ impl LinkClient for Gem {
         // buffer by clearing its used bit in memory, which no register
         // reports.
         self.starved.then(|| now + RX_RETRY)
+    }
+}
+
+/// The GEM in a snapshot (RG7, card RC17): its registers that are not 0,
+/// the PHY, the engines' descriptors and whether a frame waits for a
+/// buffer. A frame that the link holds for a later offer is not kept; the
+/// guest's stack sends it again.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    regs: Vec<(u32, u32)>,
+    phy: Phy,
+    rx_ptr: u64,
+    tx_ptr: u64,
+    starved: bool,
+}
+
+const MAGIC: &[u8] = b"RPIGEM01";
+
+impl Snapshot for Gem {
+    fn quiesce(&mut self) {
+        self.quiesced = true;
+    }
+
+    fn resume_snapshot(&mut self) {
+        self.quiesced = false;
+        self.link.kick();
+    }
+
+    fn state_id(&self) -> String {
+        self.id.clone()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        let saved = Saved {
+            regs: self
+                .regs
+                .iter()
+                .enumerate()
+                .filter(|(_, value)| **value != 0)
+                .map(|(index, value)| (index as u32, *value))
+                .collect(),
+            phy: self.phy.clone(),
+            rx_ptr: self.rx_ptr,
+            tx_ptr: self.tx_ptr,
+            starved: self.starved,
+        };
+        let mut bytes = MAGIC.to_vec();
+        serde_json::to_writer(&mut bytes, &saved).map_err(|e| DeviceError::State(e.to_string()))?;
+        Ok(bytes)
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let invalid = |why: &str| DeviceError::State(format!("{}: {why}", self.id));
+        if bytes.len() > 64 << 10 {
+            return Err(invalid("the state is too large"));
+        }
+        let body = bytes
+            .strip_prefix(MAGIC)
+            .ok_or_else(|| invalid("another device or version"))?;
+        let saved: Saved = serde_json::from_slice(body).map_err(|e| invalid(&e.to_string()))?;
+        if saved.phy.regs.len() != 32 {
+            return Err(invalid("the PHY has another count of registers"));
+        }
+        let mut regs = vec![0; self.regs.len()];
+        for (index, value) in saved.regs {
+            *regs
+                .get_mut(index as usize)
+                .ok_or_else(|| invalid("a register out of range"))? = value;
+        }
+        self.regs = regs;
+        self.phy = saved.phy;
+        self.rx_ptr = saved.rx_ptr;
+        self.tx_ptr = saved.tx_ptr;
+        self.starved = saved.starved;
+        self.drive_line();
+        self.link.kick();
+        Ok(())
     }
 }
 

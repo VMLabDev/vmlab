@@ -36,7 +36,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use super::xhci::{BAR_SIZE, XhciController};
-use crate::{BusDevice, DeviceError, Resettable};
+use crate::{BusDevice, DeviceError, Resettable, Snapshot};
 
 /// The size of each block in the device tree.
 pub const SIZE: u64 = 0x10_0000;
@@ -149,6 +149,41 @@ impl Resettable for Dwc3 {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.globals.fill(0);
         self.xhci.lock().reset()
+    }
+}
+
+const MAGIC: &[u8; 8] = b"RPIDW301";
+
+/// The front end in a snapshot (RG7, card RC17): the globals that are not
+/// 0. The xHCI core is a section of its own, under its own id.
+impl Snapshot for Dwc3 {
+    fn state_id(&self) -> String {
+        format!("raspi/dwc3-{}", self.xhci.lock().state_id())
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        let saved: Vec<(u32, u32)> = self
+            .globals
+            .iter()
+            .enumerate()
+            .filter(|(_, value)| **value != 0)
+            .map(|(index, value)| (index as u32, *value))
+            .collect();
+        crate::bcm2835::save_state(MAGIC, &saved)
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let id = self.state_id();
+        let saved: Vec<(u32, u32)> = crate::bcm2835::load_state(MAGIC, bytes, &id)?;
+        let mut globals = vec![0; self.globals.len()];
+        for (index, value) in saved {
+            *globals
+                .get_mut(index as usize)
+                .ok_or_else(|| DeviceError::State(format!("{id}: a global out of range")))? =
+                value;
+        }
+        self.globals = globals;
+        Ok(())
     }
 }
 

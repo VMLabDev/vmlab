@@ -1215,6 +1215,62 @@ fn a_pi_5_takes_kernel8_without_kernel_2712_and_reads_only_the_pi5_section() {
     );
 }
 
+// ---- RC17: the Pi 500 and the CM5 ---------------------------------------------
+
+/// The Pi 500 and the CM5 are the Pi 5's stage with their own tree,
+/// filters and board type: `[pi5]` holds on both, `[pi500]` and `[cm5]`
+/// on their own board, `[board-type=]` on their type (0x19, 0x18).
+#[test]
+fn the_pi_500_and_the_cm5_load_their_own_tree_and_read_their_own_sections() {
+    for (model, tree_name, board_type, own, other) in [
+        (Model::Pi500, "bcm2712-rpi-500.dtb", 0x19, "pi500", "cm5"),
+        (Model::Cm5, "bcm2712-rpi-cm5-cm5io.dtb", 0x18, "cm5", "pi500"),
+    ] {
+        assert_eq!(model.tree(), tree_name);
+        assert_eq!(model.board_type(), board_type);
+        assert!(model.is_b3() && !model.spin_table());
+        assert_eq!(model.kernels(), ["kernel_2712.img", "kernel8.img"]);
+        let mut files = pi5_files();
+        files.push((tree_name.into(), pi5_tree()));
+        files[0].1 = format!(
+            "[pi5]\ngpu_mem=96\n[{other}]\ngpu_mem=32\n[{own}]\nauto_initramfs=1\n\
+             [board-type={board_type:#x}]\ngpu_mem=128\n[pi4]\ngpu_mem=40\n"
+        )
+        .into_bytes();
+        let mut board = pi5(4096, 4);
+        board.model = model;
+        let prepared = run(&files, &board).unwrap();
+        let log = &prepared.log;
+        assert!(
+            log.honoured
+                .iter()
+                .any(|l| *l == format!("device tree: {tree_name}")),
+            "{log:?}"
+        );
+        assert!(
+            log.honoured.iter().any(|l| l == "kernel: kernel_2712.img"),
+            "{log:?}"
+        );
+        // [{own}] holds: its `auto_initramfs` loads `initramfs_2712`.
+        assert!(
+            log.honoured
+                .iter()
+                .any(|l| l.starts_with("initramfs: initramfs_2712 at")),
+            "{log:?}"
+        );
+        // [board-type=] holds last; [pi4] and the other board do not.
+        assert_eq!(prepared.vc_memory, (0x3800_0000, 128 << 20), "{model:?}");
+        // RF6 as on the Pi 5: the debug PL011 is the console, RP1's `uart0`
+        // the agent's port.
+        let chosen = prepared.tree.node("/chosen").unwrap();
+        assert_eq!(
+            chosen.string("vmlab,agent-uart"),
+            Some("/axi/pcie@1000120000/rp1/serial@30000")
+        );
+        assert!(prepared.tree.reservations.is_empty());
+    }
+}
+
 // ---- RF7: dtparam and dtoverlay --------------------------------------------
 
 fn status_of(tree: &Tree, path: &str) -> Option<String> {

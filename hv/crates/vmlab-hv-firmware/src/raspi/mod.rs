@@ -52,8 +52,8 @@ pub const MAX_DTB: u64 = 2 << 20;
 const MAX_TEXT: u64 = 1 << 20;
 
 /// A board of the phase that has a machine: the three boards of group B2
-/// (RC1, RC7), the six of group B1 (RC10, RC13) and the Pi 5 of group B3
-/// (RC14).
+/// (RC1, RC7), the six of group B1 (RC10, RC13) and the three of group B3:
+/// the Pi 5 (RC14), the Pi 500 and the CM5 (RC17).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Model {
     Pi4b,
@@ -69,6 +69,10 @@ pub enum Model {
     /// (RK6), and its kernel is `kernel_2712.img` before `kernel8.img`
     /// (RF4).
     Pi5,
+    /// The Pi 500 and the CM5: the Pi 5's stage with their own tree,
+    /// filters and board type (card RC17).
+    Pi500,
+    Cm5,
 }
 
 impl Model {
@@ -77,7 +81,8 @@ impl Model {
     /// holds on the whole BCM2711 family, `[pi400]` and `[cm4]` on their
     /// own board; `[pi3]` on the 3B, the 3B+, the 3A+, the CM3 and the
     /// CM3+, `[pi3+]` on the 3B+ and the 3A+; the Zero 2 W sees `[pi02]`
-    /// and `[pi0]`.
+    /// and `[pi0]`; `[pi5]` holds on the whole BCM2712 family, `[pi500]`
+    /// and `[cm5]` on their own board.
     pub fn filters(self) -> &'static [&'static str] {
         match self {
             Model::Pi4b => &["pi4"],
@@ -87,6 +92,8 @@ impl Model {
             Model::Pi3bplus | Model::Pi3aplus => &["pi3", "pi3+"],
             Model::Zero2w => &["pi0", "pi02"],
             Model::Pi5 => &["pi5"],
+            Model::Pi500 => &["pi5", "pi500"],
+            Model::Cm5 => &["pi5", "cm5"],
         }
     }
 
@@ -94,7 +101,7 @@ impl Model {
     /// documentation of revision codes): 0x11 for the 4B, 0x13 for the 400,
     /// 0x14 for the CM4; 0x08 for the 3B, 0x0d for the 3B+, 0x0e for the
     /// 3A+, 0x0a for the CM3, 0x10 for the CM3+, 0x12 for the Zero 2 W; 0x17
-    /// for the 5.
+    /// for the 5, 0x18 for the CM5, 0x19 for the 500.
     pub fn board_type(self) -> u32 {
         match self {
             Model::Pi4b => 0x11,
@@ -107,12 +114,16 @@ impl Model {
             Model::Cm3plus => 0x10,
             Model::Zero2w => 0x12,
             Model::Pi5 => 0x17,
+            Model::Cm5 => 0x18,
+            Model::Pi500 => 0x19,
         }
     }
 
     /// The device tree that the firmware loads without `device_tree`. The
     /// 3A+ loads the tree of the 3B+, and the CM3+ that of the CM3 (RM1):
-    /// the boot partition of Raspberry Pi OS has no tree of their own.
+    /// the boot partition of Raspberry Pi OS has no tree of their own. The
+    /// CM5 loads the tree of a CM5 with eMMC on its IO board, as the design
+    /// names it (RM1); its SD card is the card in the slot of that eMMC.
     pub fn tree(self) -> &'static str {
         match self {
             Model::Pi4b => "bcm2711-rpi-4-b.dtb",
@@ -123,6 +134,8 @@ impl Model {
             Model::Cm3 | Model::Cm3plus => "bcm2710-rpi-cm3.dtb",
             Model::Zero2w => "bcm2710-rpi-zero-2-w.dtb",
             Model::Pi5 => "bcm2712-rpi-5-b.dtb",
+            Model::Pi500 => "bcm2712-rpi-500.dtb",
+            Model::Cm5 => "bcm2712-rpi-cm5-cm5io.dtb",
         }
     }
 
@@ -131,13 +144,19 @@ impl Model {
         matches!(self, Model::Pi4b | Model::Pi400 | Model::Cm4)
     }
 
+    /// Whether the board is of group B3, the BCM2712.
+    pub fn is_b3(self) -> bool {
+        matches!(self, Model::Pi5 | Model::Pi500 | Model::Cm5)
+    }
+
     /// The kernels that the firmware tries without `kernel`, in order: a
     /// Pi 5 takes `kernel_2712.img`, the kernel with 16K pages, when the
     /// partition has it (RF4, the boot documentation of the Pi 5).
     pub fn kernels(self) -> &'static [&'static str] {
-        match self {
-            Model::Pi5 => &["kernel_2712.img", "kernel8.img"],
-            _ => &["kernel8.img"],
+        if self.is_b3() {
+            &["kernel_2712.img", "kernel8.img"]
+        } else {
+            &["kernel8.img"]
         }
     }
 
@@ -145,7 +164,7 @@ impl Model {
     /// and B2), whose stub page the tree reserves (RK6). The Pi 5 starts
     /// them through PSCI on `SMC`.
     pub fn spin_table(self) -> bool {
-        self != Model::Pi5
+        !self.is_b3()
     }
 
     /// The unit names of the console's PL011 and of the agent's UART
@@ -154,9 +173,10 @@ impl Model {
     /// of the SoC; the agent's UART is the PL011 `uart0` of RP1
     /// (`serial@30000`, card RC16).
     fn uarts(self) -> (&'static str, Option<&'static str>) {
-        match self {
-            Model::Pi5 => ("serial@7d001000", Some("serial@30000")),
-            _ => ("serial@7e201000", Some("serial@7e215040")),
+        if self.is_b3() {
+            ("serial@7d001000", Some("serial@30000"))
+        } else {
+            ("serial@7e201000", Some("serial@7e215040"))
         }
     }
 
@@ -165,28 +185,23 @@ impl Model {
     /// bootloader's flash (`spi10`), whose `spidev` child times out on each
     /// transfer, as the overlay `nospi10` of Raspberry Pi OS turns it off.
     fn idle_units(self) -> &'static [&'static str] {
-        match self {
-            Model::Pi5 => &["spi@7d004000"],
-            _ => &[],
+        if self.is_b3() {
+            &["spi@7d004000"]
+        } else {
+            &[]
         }
     }
 
     /// The number of the CPU whose `reg` (its MPIDR) is `reg`: the Pi 5
     /// numbers its CPUs at affinity level 1 (0x000 to 0x300), B2 at level 0.
     fn cpu_number(self, reg: u32) -> u32 {
-        match self {
-            Model::Pi5 => (reg >> 8) & 0xff,
-            _ => reg,
-        }
+        if self.is_b3() { (reg >> 8) & 0xff } else { reg }
     }
 
     /// The device of the alias `serial1` on the command line: the mini
     /// UART on B2 and B1, and on the Pi 5 the PL011 of RP1, the second PL011.
     fn serial1(self) -> &'static str {
-        match self {
-            Model::Pi5 => "ttyAMA1",
-            _ => "ttyS0",
-        }
+        if self.is_b3() { "ttyAMA1" } else { "ttyS0" }
     }
 
     /// The default `gpu_mem` in MiB (*from memory* of the `config.txt`
@@ -518,7 +533,7 @@ fn stage(
     // CM3 and the CM3+ do not, and without it the kernel has no port for it
     // (`unable to register 8250 port`, card RC13). The Pi 5 has no mini
     // UART: its agent's is RP1's PL011 (RC16).
-    if board.model != Model::Pi5
+    if !board.model.is_b3()
         && board.model.uarts().1.is_some()
         && !tree_args.contains("8250.nr_uarts=")
         && !cmdline_txt.contains("8250.nr_uarts=")
@@ -903,7 +918,8 @@ fn edit(
 /// controller"). The machine has that xHCI behind an MMIO front end
 /// (RC7, RG4). Without the key both stay as the tree has them, disabled,
 /// and the CM4 has no USB host. On the other boards the key is named and
-/// ignored: their USB host is the VL805, or on group B1 the DWC2.
+/// ignored: their USB host is the VL805, on group B1 the DWC2, on group B3
+/// RP1's DWC3.
 fn usb_host(tree: &mut Tree, board: &Board, otg_mode: Option<bool>, log: &mut Log) {
     let Some(otg) = otg_mode else {
         return;
@@ -912,7 +928,13 @@ fn usb_host(tree: &mut Tree, board: &Board, otg_mode: Option<bool>, log: &mut Lo
         log.ignored(format!(
             "config.txt: otg_mode={} is not applied: the USB host of this board is its {}",
             u8::from(otg),
-            if board.model.is_b2() { "VL805" } else { "DWC2" }
+            if board.model.is_b2() {
+                "VL805"
+            } else if board.model.is_b3() {
+                "RP1's DWC3"
+            } else {
+                "DWC2"
+            }
         ));
         return;
     }
