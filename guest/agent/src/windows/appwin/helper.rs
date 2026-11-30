@@ -41,7 +41,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW,
     QS_ALLINPUT, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
     SetWindowPos, ShowWindow, SwitchToThisWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME,
+    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_THICKFRAME,
 };
 
 use super::capture::{Capture, Capturer};
@@ -510,7 +511,14 @@ impl Helper {
                         return send(replies, &refuse(refusal.reason().to_string()));
                     }
                 };
-                let capture = match self.capturer.start(hwnd as *mut c_void) {
+                // Windows.Graphics.Capture refuses popups: theirs is the
+                // screen at their bounds, where they are on top (P2).
+                let started = if seen.popup {
+                    Capture::screen(hwnd as *mut c_void)
+                } else {
+                    self.capturer.start(hwnd as *mut c_void)
+                };
+                let capture = match started {
                     Ok(capture) => capture,
                     Err(e) => {
                         self.writer.free(window);
@@ -816,6 +824,9 @@ fn describe(hwnd: HWND, foreground: HWND) -> (Seen, String) {
         // (P2). A tool window with a caption (a palette) is not served.
         let captionless = style & WS_CAPTION != WS_CAPTION;
         let toolwindow = exstyle & WS_EX_TOOLWINDOW != 0;
+        // A click-through popup (the drop shadow of a menu) shows nothing of
+        // its own and takes no input: it is not served.
+        let clickthrough = exstyle & WS_EX_TRANSPARENT != 0;
         let popup = captionless && (style & WS_POPUP != 0 || toolwindow);
         let visible = IsWindowVisible(hwnd) != 0;
         let sized = minimized || (width > 0 && height > 0);
@@ -836,9 +847,42 @@ fn describe(hwnd: HWND, foreground: HWND) -> (Seen, String) {
             focused: hwnd == foreground,
             resizable: style & WS_THICKFRAME != 0,
             popup,
-            eligible: visible && cloaked == 0 && (!toolwindow || popup) && sized,
+            eligible: visible
+                && cloaked == 0
+                && (!toolwindow || popup)
+                && !(popup && clickthrough)
+                && sized,
         };
         (seen, why)
+    }
+}
+
+/// A window's visible bounds on the desktop, as the tracker has them: its
+/// extended frame bounds, else its window rectangle. `None` for a window
+/// that is gone.
+pub(super) fn bounds(hwnd: *mut c_void) -> Option<(i32, i32, u32, u32)> {
+    // SAFETY: queries on a window handle; a closed one fails.
+    unsafe {
+        if IsWindow(hwnd as HWND) == 0 {
+            return None;
+        }
+        let mut rect: RECT = std::mem::zeroed();
+        if DwmGetWindowAttribute(
+            hwnd as HWND,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            &mut rect as *mut RECT as *mut c_void,
+            size_of::<RECT>() as u32,
+        ) != 0
+            && GetWindowRect(hwnd as HWND, &mut rect) == 0
+        {
+            return None;
+        }
+        Some((
+            rect.left,
+            rect.top,
+            (rect.right - rect.left).max(0) as u32,
+            (rect.bottom - rect.top).max(0) as u32,
+        ))
     }
 }
 
