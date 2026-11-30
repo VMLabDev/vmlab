@@ -395,16 +395,17 @@ raspi-ro4 dir='target/raspi-images' filter='':
 	target=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 	VMLAB_HV_TEST_RASPI_HV_BIN="$target/release/vmlab-hv" VMLAB_HV_TEST_RASPIOS_IMAGE="$(realpath "$images/raspios.img")" VMLAB_HV_TEST_RASPIOS_DESKTOP_IMAGE="$(realpath "$images/raspios-desktop.img")" VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE="$(realpath "$images/ubuntu.img")" VMLAB_HV_TEST_RASPI_AGENT="$(realpath ../guest/dist/agent/linux-aarch64/vmlab-agent)" VMLAB_HV_TEST_RASPI_RO4_OUT="$(realpath "$images")/ro4" cargo test -p vmlab-hv-tests --test s1_raspi_acceptance {{filter}} -- --nocapture
 
-# Run S1 of the Pi 5 (raspi RC14): the pinned Ubuntu Server image (4K pages) and Raspberry Pi OS Lite image (kernel_2712.img, 16K pages), cached in dir, boot on the Pi 5 (a release build) through the firmware stage to the serial login
+# Run S1 of the Pi 5 (raspi RC14 to RC16): the pinned Ubuntu Server image (4K pages) and Raspberry Pi OS Lite image (kernel_2712.img, 16K pages), cached in dir, boot on the Pi 5 (a release build) through the firmware stage to the serial login; with RV2's first-boot files Raspberry Pi OS Lite gets a lease and moves 100 MiB each way through RP1's GEM, takes keys from RP1's USB and serves the agent on RP1's uart0
 [group('test')]
-raspi-s1-pi5 dir='target/raspi-images':
+raspi-s1-pi5 dir='target/raspi-images' filter='':
 	#!/usr/bin/env bash
 	set -euo pipefail
 	images=$(scripts/raspi-images.sh "{{dir}}")
 	[ -n "$images" ] && [ -d "$images" ] || exit 1
+	../guest/build-agent.sh linux-aarch64
 	cargo build --release -p vmlab-hv
 	target=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
-	VMLAB_HV_BIN="$target/release/vmlab-hv" VMLAB_HV_TEST_RASPIOS_IMAGE="$(realpath "$images/raspios.img")" VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE="$(realpath "$images/ubuntu.img")" cargo test -p vmlab-hv-tests --test s1_raspi5 -- --nocapture --test-threads 1
+	VMLAB_HV_BIN="$target/release/vmlab-hv" VMLAB_HV_TEST_RASPIOS_IMAGE="$(realpath "$images/raspios.img")" VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE="$(realpath "$images/ubuntu.img")" VMLAB_HV_TEST_RASPI_AGENT="$(realpath ../guest/dist/agent/linux-aarch64/vmlab-agent)" cargo test -p vmlab-hv-tests --test s1_raspi5 {{filter}} -- --nocapture --test-threads 1
 
 # Run RO2 of raspi RC1: the boot lockstep of the pinned Raspberry Pi OS kernel on our Pi 4B against QEMU's raspi4b at EL1, with one CPU in the tree, from the kernel entry to the first read of a device that our machine lacks; dir caches the inputs, resync is how many CPU differences the run goes past
 [group('test')]
