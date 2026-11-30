@@ -112,6 +112,11 @@ Not read:
   with a directory that has an open directory handle.
 - Confidence: high for the server. Medium for the mixing of written pages in
   the guest, which depends on the client fact above.
+- Fixed in card #893 (`835258a7`). `unlink` and `rmdir` take the removed name
+  out of `by_path`, so a create or a lookup at that name gets a new node id
+  and the held inode keeps describing the removed file. The proof tests
+  `unlink_then_create_at_old_name_keeps_the_open_inode` and
+  `rmdir_then_mkdir_keeps_the_held_directory` are in the passthrough tests.
 
 ### F2. virtio-blk: `T_DISCARD` serves every range of a chain, with no limit, under the device lock
 
@@ -142,6 +147,10 @@ Not read:
   `S_IOERR` or `S_UNSUPP`, or that the discard log holds at most one entry.
   Today the status is `S_OK` and the log holds 2048 entries.
 - Confidence: high.
+- Fixed in card #896 (`15a6bb32`). A discard whose chain holds more ranges
+  than the advertised `max_discard_seg` is refused whole (`S_UNSUPP`) before
+  any range reaches the image. The proof test
+  `discard_serves_at_most_the_advertised_segments` is in the block tests.
 
 ### F3. virtio-fs: a write-only handle is opened write-only on the host while the writeback cache is negotiated
 
@@ -170,6 +179,12 @@ Not read:
   on the host, then run `echo more >> file` in the guest.
 - Confidence: high for the server. Medium to high for the guest: the kernel
   behaviour is from memory of `fuse_write_begin` and was not run.
+- Fixed in card #901 (`34d9e9ca`). Under the writeback cache a handle the
+  guest opens write-only is opened read-write on the host, and write-only
+  again when the file's mode gives no read permission (`EACCES`). This covers
+  open, both branches of create, and restore. The proof test
+  `write_only_handle_under_writeback_serves_reads` is in the passthrough
+  tests.
 
 ### F4. virtio-fs: a share stops answering after the guest has looked at 4096 files
 
@@ -195,6 +210,12 @@ Not read:
   the next use, so the test also reads the first file again at the end.
 - Confidence: high for the server. Medium to high for the guest behaviour
   (see "How the review was done").
+- Fixed in card #901 (`34d9e9ca`). When the table of 4096 open inodes is full,
+  the least recently used inodes without an open handle give up their
+  descriptors. They keep their node id, path and lookup count, and are opened
+  again by walking the path from the share root at their next use. The proof
+  test `a_tree_larger_than_the_inode_table_can_be_walked` is in the
+  passthrough tests.
 
 ### F5. virtio-net: the transmit queue stalls when the switch connection drops while output is held back
 
@@ -229,6 +250,13 @@ Not read:
   reaches the avail index. Today it does not move.
 - Confidence: medium to high. The control flow is confirmed. The behaviour
   of `disable_notification` is from memory (see above).
+- Fixed in card #902 (`22977ea1`, `ebb5078b`). The three link drops of the net
+  worker loop serve the transmit queues once with the link down, so the
+  held-back chains complete, their frames are dropped and the guest's kick is
+  armed again. With a TAP attached the pass does nothing, because the TAP
+  worker owns those queues. The proof test
+  `transmit_resumes_after_the_link_drops_under_backpressure` is in the net
+  tests.
 
 ### F6. virtio-sound: a period larger than the host sink's ring loses audio
 
@@ -261,6 +289,11 @@ Not read:
   Today the sink reports 4096 dropped bytes (1024 frames of S16 stereo).
 - Confidence: high for the mechanism. Medium for how often a real guest
   picks such a period.
+- Fixed in card #902 (`22977ea1`). The device asks the sink for its room
+  (`PlaybackSink::room_bytes`) and moves a message in parts of whole frames.
+  The message stays at the head of the tx queue until the sink has all of it.
+  The proof test `a_period_larger_than_the_sink_ring_is_not_dropped` is in
+  `sound/tests.rs`.
 
 ### F7. virtio-fs: the umask of the host process is applied to every file and directory the guest creates
 
@@ -281,6 +314,11 @@ Not read:
   the `Umask:` line of `/proc/self/status` is 0000. On helios (umask 022)
   the modes are 0644 and 0755 today.
 - Confidence: high.
+- Fixed in card #901 (`34d9e9ca`). `create`, `mkdir` and `mknod` run with
+  umask 0 on the calling thread only. The thread first takes a private copy of
+  its filesystem attributes with `unshare(CLONE_FS)`, so the umask of the
+  process does not change. The proof test
+  `created_nodes_keep_the_mode_the_guest_sent` is in the passthrough tests.
 
 ### F8. virtio-pci: `FEATURES_OK` is still accepted after `DRIVER_OK` (the fix of the first review's F20 is incomplete)
 
@@ -305,6 +343,11 @@ Not read:
   and that bytes 5..13 of the block device's `save_state()` are still 0.
   Today the status has `FEATURES_OK` and the bytes carry the new set.
 - Confidence: high.
+- Fixed in card #897 (`fa3e7878`, `1e59f81f`). `FEATURES_OK` and a
+  `GUEST_FEATURE` write are refused once the device is activated, or once
+  `DRIVER_OK` is set without an accepted feature set. Clearing `DRIVER_OK` in
+  a later status write does not open the feature set again. The proof test
+  `features_cannot_be_accepted_after_driver_ok` is in the `pci.rs` tests.
 
 ### F9. virtio-pci: a one-byte write to the low byte of the MSI-X message control turns MSI-X off
 
@@ -326,6 +369,10 @@ Not read:
   `config_write(16, 2, &[0])`. Assert that bit 31 of `config_read(16)` is
   still set. Today it is clear.
 - Confidence: high.
+- Fixed in card #897 (`fa3e7878`). A partial write of the MSI-X message
+  control starts from the current word, as the transitional path does. The
+  proof test `a_byte_write_to_msix_control_keeps_the_enable_bit` covers a
+  write of the low byte alone and of the high byte alone.
 
 ### F10. Console, sound, virtio-fs and GPU interrupt a driver that turned interrupts off, and the console interrupts for nothing
 
@@ -349,6 +396,14 @@ Not read:
   entry for queue 5. A twin `a_kick_without_work_raises_no_interrupt` kicks
   queue 4 with no staged bytes and asserts no entry for queue 4.
 - Confidence: high.
+- Fixed in card #902 (`22977ea1`). One check, `used_needs_interrupt` in
+  `devices/virtio.rs`, reads `VIRTQ_AVAIL_F_NO_INTERRUPT` when `EVENT_IDX` is
+  off. Console, sound, virtio-fs and GPU use it, and the console asks it only
+  after it used a buffer. The proof tests
+  `completions_respect_avail_no_interrupt` are in the console and sound tests.
+  virtio-fs and GPU have no device-level test of their own: they call the
+  shared check, whose test `used_buffers_respect_avail_no_interrupt` is in
+  `devices/virtio.rs`.
 
 ## Notes
 

@@ -1,4 +1,4 @@
-# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256), C3 (#1257), C4 (#1276), C6 (#1322), C7 (#1338), C8 (#1323), C8b (#1339), C9 (#1384), C10 (#1385) and C11 (#1401)
+# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256), C3 (#1257), C4 (#1276), C6 (#1322), C7 (#1338), C8 (#1323), C8b (#1339), C9 (#1384), C10 (#1385), C11 (#1401) and C12 (#1406)
 
 Card C3 (F and D) follows the part of C2, and card C4 (privilege, the CSRs,
 PMP and translation) is the last part of this file.
@@ -1918,4 +1918,75 @@ the bench rows of the core stand as C10 left them.
 L4 and L5 (the licences of OpenSBI and EDK2, and Debian's `copyright`
 files that ship beside them), Debian's `debian/rules` of `edk2`
 2026.08+ds-2 for the flags. No QEMU source was read (X1), no GPL emulator
+was used (X2).
+
+# Card C12 (#1406): e2e `arch.emulated` for riscv64
+
+The proof of row C12 of the design (O7): `just e2e::run` for
+`arch.emulated` on `--hypervisor vmlab` runs a riscv64 guest on vmlab-hv
+to the UEFI shell on the serial log, and no product path starts a
+`qemu-system-riscv64`. All numbers come from helios on 2026-11-30.
+
+## What C12 holds
+
+- `e2e/labs/admin-lab` gains `rv01`: riscv64, `template = "scratch"`, one
+  vCPU, 512 MiB and a blank 1 GiB disk, beside `arm01` and `arm16`.
+- `emulated_aarch64` in `e2e/scenarios/admin.py` checks, on a vmlab run,
+  that `rv01`'s process is `vmlab-hv`, that no `qemu-system-riscv64` runs,
+  that its description is `riscv64`, `tcg`, `virt` with the `riscv_virt`
+  firmware, the bundled `RISCV_VIRT_CODE.fd` and OpenSBI `fw_dynamic.bin`
+  under `/usr/share/vmlab/guest/firmware/riscv64`, and no display, tablet
+  or USB keyboard, and then waits for `OpenSBI`, `UEFI Interactive Shell`
+  and `Shell>` on its serial log. A QEMU run still starts `arm01` alone,
+  so it starts no riscv64 guest.
+- The firmware stage of `e2e/Dockerfile` builds `riscv64` beside `x86_64`
+  and `aarch64` (`guest/build-riscv-virt.sh` and its patch), so the image
+  carries the bundle that a release installs.
+- The scope tables of `e2e/features.py`: `arch.emulated` and its
+  `EVERY_RUN` reason name the riscv64 guest, which runs on vmlab-hv on a
+  vmlab run and on no QEMU run. No feature needs a QEMU run for riscv64.
+  `e2e/run.py` and `e2e/README.md` say the same. `test_scope.py` counted
+  8 features of phase 4 where `vm.raspi` made 9, a failure that was already
+  in `next`; the count is now 9 and the six tests pass.
+
+## The run
+
+`VMLAB_E2E_IMAGE=vmlab-e2e-b1406 VMLAB_BUILD_IMAGE=vmlab-build-b1406
+just e2e::run --only admin --hypervisor vmlab` at commit `181d5e51`:
+
+- The image's `/usr/share/vmlab/guest/firmware/riscv64` holds
+  `RISCV_VIRT_CODE.fd`, `RISCV_VIRT_VARS.fd`, `fw_dynamic.bin`, `VERSION`,
+  `BUILDINFO` and `COPYRIGHT`. The image has no `qemu-system-riscv64`
+  binary at all (`qemu-system-x86` and `qemu-system-arm` only), so a
+  product path cannot start one there.
+- `vmlab up` of `admin-lab` exit 0 in 20.7 s, with `rv01` as
+  `vmlab-hv --machine …/rv01/machine.json`.
+- `rv01`'s serial log at the first poll: `OpenSBI v1.8` (Base ISA
+  `rv64imafdcb`, `zicntr,zihpm`, 29 MHPM counters), then `RISC-V EDK2
+  firmware version 2026.08+ds-2-vmlab`, `UEFI Interactive Shell v2.2`,
+  `UEFI v2.70 (vmlab, 0x00010000)`, the mapping of its blank disk as
+  `BLK0` and `Shell>`.
+- `[admin] PASS arch.emulated: … a riscv64 machine on vmlab-hv reached
+  OpenSBI and the UEFI shell on serial, no qemu-system-riscv64`.
+
+The suite ended `pass: 12 (of 12) on vmlab-hv through phase 4 excluding
+phase 3`.
+
+The same image with `--hypervisor qemu`: `vmlab up arm01` alone, `PASS
+arch.emulated: qemu-system-aarch64 -accel tcg; the bundled AAVMF reached
+its UEFI shell on serial; vm screenshot wrote a PNG`, `pass: 1, skip: 11
+(of 12) on qemu`. The lab with `rv01` in it validates on a QEMU run, and
+`rv01` is not started.
+
+So riscv64 runs on vmlab-hv in this e2e, and C16 of 3d (#1051) is free
+of it (operator decision Q3).
+
+## Speed
+
+No code of `hv/` changed, so the bench rows of the core stand as C10 left
+them.
+
+## Sources
+
+None beyond those of C11. No QEMU source was read (X1), no GPL emulator
 was used (X2).
