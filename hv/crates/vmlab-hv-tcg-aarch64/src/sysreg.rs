@@ -271,10 +271,12 @@ pub const HCR_AMO: u64 = 1 << 5;
 /// HCR_EL2.HCD: `HVC` is undefined.
 pub const HCR_HCD: u64 = 1 << 29;
 
-/// The bits of HCR_EL2 that a write changes: those of Armv8.0 to v8.5 that
-/// this CPU has, stored, and acted on as far as E1 to E8 of phase asahi
-/// go (TGE, the routing bits, HCD). The traps of a hypervisor are E9.
-const HCR_EL2_MASK: u64 = 0x0000_00ff_ffff_ffff;
+/// The bits of HCR_EL2 that a write changes: the bits 37 to 0, those of
+/// Armv8.0 to v8.5 that QEMU's `max` stores too (the probe
+/// `tests/qemu-max-el2-sysregs.txt`), stored, and acted on as far as E1 to
+/// E8 of phase asahi go (TGE, the routing bits, HCD). The traps of a
+/// hypervisor are E9.
+const HCR_EL2_MASK: u64 = 0x0000_003f_ffff_ffff;
 /// MDCR_EL2: HPMN, TPMCR, TPM, HPME, TDE, TDA, TDOSA, TDRA, without a
 /// PMU the counters field stays at zero.
 const MDCR_EL2_MASK: u64 = 0x0fe0;
@@ -503,10 +505,20 @@ pub const ROWS: &[Row] = &[
     stored("CNTFRQ_EL0", 0xdf00, 62_500_000, ALL).el0(Rw::Ro, Gate::AnyCounter),
     special("CNTPCT_EL0", 0xdf01, Special::Counter, Rw::Ro).el0(Rw::Ro, Gate::PhysicalCounter),
     special("CNTVCT_EL0", 0xdf02, Special::Counter, Rw::Ro).el0(Rw::Ro, Gate::VirtualCounter),
-    special("CNTP_TVAL_EL0", 0xdf10, Special::TimerValue(timer::PHYSICAL), Rw::Rw)
-        .el0(Rw::Rw, Gate::PhysicalTimer),
-    special("CNTP_CTL_EL0", 0xdf11, Special::TimerControl(timer::PHYSICAL), Rw::Rw)
-        .el0(Rw::Rw, Gate::PhysicalTimer),
+    special(
+        "CNTP_TVAL_EL0",
+        0xdf10,
+        Special::TimerValue(timer::PHYSICAL),
+        Rw::Rw,
+    )
+    .el0(Rw::Rw, Gate::PhysicalTimer),
+    special(
+        "CNTP_CTL_EL0",
+        0xdf11,
+        Special::TimerControl(timer::PHYSICAL),
+        Rw::Rw,
+    )
+    .el0(Rw::Rw, Gate::PhysicalTimer),
     special(
         "CNTP_CVAL_EL0",
         0xdf12,
@@ -514,12 +526,27 @@ pub const ROWS: &[Row] = &[
         Rw::Rw,
     )
     .el0(Rw::Rw, Gate::PhysicalTimer),
-    special("CNTV_TVAL_EL0", 0xdf18, Special::TimerValue(timer::VIRTUAL), Rw::Rw)
-        .el0(Rw::Rw, Gate::VirtualTimer),
-    special("CNTV_CTL_EL0", 0xdf19, Special::TimerControl(timer::VIRTUAL), Rw::Rw)
-        .el0(Rw::Rw, Gate::VirtualTimer),
-    special("CNTV_CVAL_EL0", 0xdf1a, Special::TimerCompare(timer::VIRTUAL), Rw::Rw)
-        .el0(Rw::Rw, Gate::VirtualTimer),
+    special(
+        "CNTV_TVAL_EL0",
+        0xdf18,
+        Special::TimerValue(timer::VIRTUAL),
+        Rw::Rw,
+    )
+    .el0(Rw::Rw, Gate::VirtualTimer),
+    special(
+        "CNTV_CTL_EL0",
+        0xdf19,
+        Special::TimerControl(timer::VIRTUAL),
+        Rw::Rw,
+    )
+    .el0(Rw::Rw, Gate::VirtualTimer),
+    special(
+        "CNTV_CVAL_EL0",
+        0xdf1a,
+        Special::TimerCompare(timer::VIRTUAL),
+        Rw::Rw,
+    )
+    .el0(Rw::Rw, Gate::VirtualTimer),
     // --- EL2 (E3 of phase asahi): only a model with EL2 has these rows, and
     // only EL2 reaches them. The control registers of EL2 have their layout
     // with HCR_EL2.E2H set, which this CPU always has (E1 of phase asahi).
@@ -531,7 +558,8 @@ pub const ROWS: &[Row] = &[
     stored("MDCR_EL2", 0xe089, 0, MDCR_EL2_MASK).at_el2(),
     // TCPAC, TTA and FPEN: the layout with E2H set. No SVE, SME or AMU.
     stored("CPTR_EL2", 0xe08a, 0, 0x9030_0000).at_el2(),
-    stored("HSTR_EL2", 0xe08b, 0, 0).at_el2(),
+    // T0 to T15 but T4 and T14: no AArch32 at EL1 makes them do nothing.
+    stored("HSTR_EL2", 0xe08b, 0, 0xbfef).at_el2(),
     stored("HACR_EL2", 0xe08f, 0, 0).at_el2(),
     stored("TTBR0_EL2", 0xe100, 0, ALL).at_el2(),
     stored("TTBR1_EL2", 0xe101, 0, ALL).at_el2(),
@@ -550,6 +578,7 @@ pub const ROWS: &[Row] = &[
     stored("MAIR_EL2", 0xe510, 0, ALL).at_el2(),
     stored("AMAIR_EL2", 0xe518, 0, 0).at_el2(),
     stored("VBAR_EL2", 0xe600, 0, !0x1f).at_el2(),
+    id("RVBAR_EL2", 0xe601).at_el2(),
     // No GICv3 CPU interface: the hypervisor control of its virtual
     // interface reads as zero, which Linux's AIC driver reads at EL2 (E3 of
     // phase asahi).
@@ -560,12 +589,48 @@ pub const ROWS: &[Row] = &[
     // counter of EL2 and EL0 has no offset.
     stored("CNTVOFF_EL2", 0xe703, 0, ALL).at_el2(),
     stored("CNTHCTL_EL2", 0xe708, 0, CNTHCTL_EL2_MASK).at_el2(),
-    special("CNTHP_TVAL_EL2", 0xe710, Special::TimerValue(timer::HYP_PHYSICAL), Rw::Rw).at_el2(),
-    special("CNTHP_CTL_EL2", 0xe711, Special::TimerControl(timer::HYP_PHYSICAL), Rw::Rw).at_el2(),
-    special("CNTHP_CVAL_EL2", 0xe712, Special::TimerCompare(timer::HYP_PHYSICAL), Rw::Rw).at_el2(),
-    special("CNTHV_TVAL_EL2", 0xe718, Special::TimerValue(timer::HYP_VIRTUAL), Rw::Rw).at_el2(),
-    special("CNTHV_CTL_EL2", 0xe719, Special::TimerControl(timer::HYP_VIRTUAL), Rw::Rw).at_el2(),
-    special("CNTHV_CVAL_EL2", 0xe71a, Special::TimerCompare(timer::HYP_VIRTUAL), Rw::Rw).at_el2(),
+    special(
+        "CNTHP_TVAL_EL2",
+        0xe710,
+        Special::TimerValue(timer::HYP_PHYSICAL),
+        Rw::Rw,
+    )
+    .at_el2(),
+    special(
+        "CNTHP_CTL_EL2",
+        0xe711,
+        Special::TimerControl(timer::HYP_PHYSICAL),
+        Rw::Rw,
+    )
+    .at_el2(),
+    special(
+        "CNTHP_CVAL_EL2",
+        0xe712,
+        Special::TimerCompare(timer::HYP_PHYSICAL),
+        Rw::Rw,
+    )
+    .at_el2(),
+    special(
+        "CNTHV_TVAL_EL2",
+        0xe718,
+        Special::TimerValue(timer::HYP_VIRTUAL),
+        Rw::Rw,
+    )
+    .at_el2(),
+    special(
+        "CNTHV_CTL_EL2",
+        0xe719,
+        Special::TimerControl(timer::HYP_VIRTUAL),
+        Rw::Rw,
+    )
+    .at_el2(),
+    special(
+        "CNTHV_CVAL_EL2",
+        0xe71a,
+        Special::TimerCompare(timer::HYP_VIRTUAL),
+        Rw::Rw,
+    )
+    .at_el2(),
     // The names of EL1 and EL0 registers that EL2 reaches them by while
     // E2H is set (E4 of phase asahi): `ALIASES` says which.
     alias("SCTLR_EL12", 0xe880),

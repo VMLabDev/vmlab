@@ -9,6 +9,8 @@
 //! MMU and tagged addresses, which `translate.rs` runs) or what phase 3d
 //! does not have (debug exceptions, V3). `safe_value` holds those limits.
 
+pub mod el2;
+
 use super::asm::{self, reg};
 use super::stream::{Generator, Rng, records_of};
 use crate::generated::decode::{FormatClass, Record};
@@ -161,7 +163,12 @@ pub fn unfollowed(
     translated: bool,
 ) -> Option<&'static str> {
     let el0 = state.context.el == 0;
-    let sctlr = state.system.regs[sysreg::reg::SCTLR_EL1];
+    let sctlr = state.sctlr();
+    let spsr = state.system.regs[if state.context.el == 2 {
+        sysreg::reg::SPSR_EL2
+    } else {
+        sysreg::reg::SPSR_EL1
+    }];
     match encoding {
         0xd503_207f if !el0 || sctlr & sysreg::sctlr::NTWI != 0 => {
             return Some("WFI waits for an interrupt that no round has");
@@ -170,7 +177,7 @@ pub fn unfollowed(
             return Some("WFE waits for an event that no round has");
         }
         // AArch32 at EL0, which QEMU's CPU has and ours does not (G2).
-        asm::ERET if !el0 && state.system.regs[sysreg::reg::SPSR_EL1] & 0x1f == 0x10 => {
+        asm::ERET if !el0 && spsr & 0x1f == 0x10 => {
             return Some("a return to AArch32 at EL0");
         }
         _ => {}
@@ -193,21 +200,34 @@ pub fn unfollowed(
         rt => x[rt as usize],
     };
     let row = sysreg::find((encoding >> 5) as u16)?;
+    // At EL2 the register that the name reaches (E4 of phase asahi).
+    let row = sysreg::redirect_at(row, state.context.el);
+    if state.context.el == 2
+        && let Some(why) = el2::unfollowed(row, value)
+    {
+        return Some(why);
+    }
     match ROWS[row].name {
         // A stream of system instructions has no translation tables.
-        "SCTLR_EL1" if !translated && value & 1 != 0 => Some("the MMU without tables"),
+        "SCTLR_EL1" | "SCTLR_EL2" if !translated && value & 1 != 0 => {
+            Some("the MMU without tables")
+        }
         // The 3d CPU is little-endian only (G2): EE and E0E.
         "SCTLR_EL1" if translated && value & (3 << 24) != 0 => Some("big-endian data"),
-        "TCR_EL1" if !translated && value & (3 << 37) != 0 => {
+        "TCR_EL1" | "TCR_EL2" if !translated && value & (3 << 37) != 0 => {
             Some("tagged addresses, which the rounds with the MMU on follow")
         }
         "MDSCR_EL1" if value & (1 | 1 << 13 | 1 << 15) != 0 => {
             Some("software step and debug exceptions are not in phase 3d (V3)")
         }
-        "CNTV_CVAL_EL0" | "CNTP_CVAL_EL0" if (1 << 16..1 << 63).contains(&value) => {
+        "CNTV_CVAL_EL0" | "CNTP_CVAL_EL0" | "CNTHV_CVAL_EL2" | "CNTHP_CVAL_EL2"
+            if (1 << 16..1 << 63).contains(&value) =>
+        {
             Some("a timer whose status depends on the time of the host")
         }
-        "CNTV_TVAL_EL0" | "CNTP_TVAL_EL0" => Some("a timer value takes the count of the host"),
+        "CNTV_TVAL_EL0" | "CNTP_TVAL_EL0" | "CNTHV_TVAL_EL2" | "CNTHP_TVAL_EL2" => {
+            Some("a timer value takes the count of the host")
+        }
         _ => None,
     }
 }
@@ -252,7 +272,7 @@ impl Generator {
             } else {
                 0x8000 | self.rng.below(0x8000) as u16
             };
-            if self.lead.agreed(encoding) {
+            if self.lead.agreed(encoding) && (!self.el2 || el2::agreed(encoding)) {
                 return (encoding, rt);
             }
         }
@@ -264,8 +284,15 @@ impl Generator {
     /// leader does not act on a bit that our CPU does not have (T4). X17
     /// holds the mask: the handlers of the vector table use it too.
     fn write(&self, words: &mut Vec<u32>, encoding: u16, rt: u32) {
+        let reached = |row| {
+            if self.el2 {
+                sysreg::redirect_at(row, 2)
+            } else {
+                row
+            }
+        };
         if let Some((mask, fixed)) =
-            sysreg::find(encoding).and_then(|row| self.lead.write_mask(row))
+            sysreg::find(encoding).and_then(|row| self.lead.write_mask(reached(row)))
         {
             words.extend(asm::load(17, mask));
             words.push(asm::and(rt, rt, 17));
@@ -300,6 +327,7 @@ impl Generator {
             28..=42 => {
                 let (encoding, rt) = self.register();
                 let value = match sysreg::find(encoding) {
+                    Some(row) if self.el2 => el2::safe_value(row, &mut self.rng, table, image),
                     Some(row) => safe_value(row, &mut self.rng, table, image),
                     // Neither side has the register: any value.
                     None => Some(self.rng.next_u64()),
@@ -308,22 +336,34 @@ impl Generator {
                     return;
                 };
                 let hazard = sysreg::find(encoding).is_some_and(|row| {
-                    matches!(
-                        ROWS[row].name,
-                        "SCTLR_EL1"
-                            | "TCR_EL1"
-                            | "VBAR_EL1"
-                            | "MDSCR_EL1"
-                            | "SPSR_EL1"
-                            | "ELR_EL1"
-                            | "CNTV_CVAL_EL0"
-                            | "CNTP_CVAL_EL0"
-                    )
+                    let row = if self.el2 {
+                        sysreg::redirect_at(row, 2)
+                    } else {
+                        row
+                    };
+                    el2::hazard(row)
+                        || matches!(
+                            ROWS[row].name,
+                            "SCTLR_EL1"
+                                | "TCR_EL1"
+                                | "VBAR_EL1"
+                                | "MDSCR_EL1"
+                                | "SPSR_EL1"
+                                | "ELR_EL1"
+                                | "CNTV_CVAL_EL0"
+                                | "CNTP_CVAL_EL0"
+                        )
                 });
                 // Most writes take the value from the stream. Some take what
                 // a register holds, where any value can be followed.
                 // X17 holds the mask of a masked write.
-                let masked = sysreg::find(encoding).and_then(|row| self.lead.write_mask(row));
+                let masked = sysreg::find(encoding).and_then(|row| {
+                    self.lead.write_mask(if self.el2 {
+                        sysreg::redirect_at(row, 2)
+                    } else {
+                        row
+                    })
+                });
                 if hazard || rt == 31 || (rt == 17 && masked.is_some()) || self.rng.chance(3, 4) {
                     let rt = if rt == 31 || rt == 17 { 16 } else { rt };
                     words.extend(asm::load(rt, value));
@@ -382,7 +422,13 @@ impl Generator {
                     5 => 0xd4a0_0001 | immediate << 5,     // dcps1
                     6 => 0xd4a0_0002 | immediate << 5,     // dcps2
                     8 => 0xd6bf_03e0,                      // drps
-                    9 => 0xd400_0003 | immediate << 5,     // smc
+                    // At EL2 an `SMC` is the call of the leader's PSCI: X0
+                    // below 2^16 names no function of it.
+                    9 if self.el2 => {
+                        words.push(asm::movz(0, self.rng.below(1 << 16) as u16, 0));
+                        0xd400_0003 | immediate << 5
+                    }
+                    9 => 0xd400_0003 | immediate << 5, // smc
                     10 => asm::ERET,
                     // A call that is no PSCI function: X0 is below 2^16.
                     _ => {
@@ -395,7 +441,11 @@ impl Generator {
             // A return to a saved state that the stream makes: to EL0 most
             // of the time. The stream goes on after the ERET.
             89..=93 => {
-                let saved = spsr(&mut self.rng);
+                let saved = if self.el2 {
+                    el2::spsr(&mut self.rng)
+                } else {
+                    spsr(&mut self.rng)
+                };
                 words.extend(asm::load(16, saved));
                 self.write(words, reg::SPSR_EL1, 16);
                 let here = at + 4 * 5;
@@ -426,10 +476,18 @@ impl Generator {
     /// table, a prelude that points VBAR_EL1 at it, and about `count`
     /// instructions. The round starts at `base + TABLE_BYTES`.
     pub fn system_image(&mut self, base: u64, count: usize) -> Vec<u32> {
-        // Back to EL1 with either stack pointer, masked or not.
-        let exit_spsr = [0x3c5, 0x3c4, 0x005, 0x145][self.rng.below(4) as usize];
+        // Back to EL1 with either stack pointer, masked or not, or to EL2
+        // for the group `el2`.
+        let exit_spsr = if self.el2 {
+            [0x3c9, 0x3c8, 0x009, 0x149][self.rng.below(4) as usize]
+        } else {
+            [0x3c5, 0x3c4, 0x005, 0x145][self.rng.below(4) as usize]
+        };
         let mut words = vector_table(exit_spsr);
         let start = words.len();
+        if self.el2 {
+            words.extend(el2::prelude());
+        }
         words.extend(asm::load(16, base));
         words.push(asm::msr(reg::VBAR_EL1, 16));
         let first = base + 4 * words.len() as u64;

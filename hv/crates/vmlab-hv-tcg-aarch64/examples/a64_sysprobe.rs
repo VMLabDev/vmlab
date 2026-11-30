@@ -324,8 +324,8 @@ fn mask_denied(name: &str) -> bool {
 fn unstable(name: &str) -> Option<&'static str> {
     match name {
         "CNTPCT_EL0" | "CNTVCT_EL0" | "CNTP_TVAL_EL0" | "CNTV_TVAL_EL0" => Some("time"),
-        "SPSR_EL1" | "ELR_EL1" | "ESR_EL1" | "VBAR_EL1" | "SPSR_EL2" | "ELR_EL2"
-        | "ESR_EL2" | "VBAR_EL2" | "CNTHP_TVAL_EL2" | "CNTHV_TVAL_EL2" => Some("probe"),
+        "SPSR_EL1" | "ELR_EL1" | "ESR_EL1" | "VBAR_EL1" | "SPSR_EL2" | "ELR_EL2" | "ESR_EL2"
+        | "VBAR_EL2" | "CNTHP_TVAL_EL2" | "CNTHV_TVAL_EL2" => Some("probe"),
         _ => None,
     }
 }
@@ -435,7 +435,9 @@ fn main() -> Result<(), Failure> {
 
     let cpu = arguments.cpu.as_deref().unwrap_or("cortex-a53");
     let cpu = if arguments.el2 {
-        format!("{cpu} at EL2 with E2H and TGE (virtualization=on: the columns el1 are of EL2, el0 of EL0 under TGE)")
+        format!(
+            "{cpu} at EL2 with E2H and TGE (virtualization=on: the columns el1 are of EL2, el0 of EL0 under TGE)"
+        )
     } else {
         cpu.to_string()
     };

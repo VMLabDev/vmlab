@@ -6353,8 +6353,7 @@ impl<M: Memory> Cpu<M> {
     fn check_generation(&mut self) {
         self.side.mmu.sync_memory(&self.memory);
         // The owner can have written SCTLR_EL1 without `State::refresh`.
-        self.state.context.strict =
-            crate::state::strict_alignment(self.state.sctlr());
+        self.state.context.strict = crate::state::strict_alignment(self.state.sctlr());
         self.side.mmu.sync(&self.state);
         self.settle();
     }

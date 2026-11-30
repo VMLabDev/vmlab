@@ -300,10 +300,16 @@ mod tests {
     fn mail_goes_to_every_other_cpu_once() {
         let shootdown = Shootdown::new(3);
         shootdown.post(1, Invalidation::Asid(7, Regime::El10));
-        assert_eq!(shootdown.take(0), Some(mail(vec![Invalidation::Asid(7, Regime::El10)])));
+        assert_eq!(
+            shootdown.take(0),
+            Some(mail(vec![Invalidation::Asid(7, Regime::El10)]))
+        );
         assert_eq!(shootdown.take(0), None);
         assert_eq!(shootdown.take(1), None);
-        assert_eq!(shootdown.take(2), Some(mail(vec![Invalidation::Asid(7, Regime::El10)])));
+        assert_eq!(
+            shootdown.take(2),
+            Some(mail(vec![Invalidation::Asid(7, Regime::El10)]))
+        );
     }
 
     #[test]

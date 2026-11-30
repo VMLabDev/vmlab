@@ -223,7 +223,11 @@ fn with_tge_el0_calls_and_faults_go_to_el2() {
         assert_eq!(machine.regs()[reg::ESR_EL2], 0x1fe0_0000);
         assert_eq!(machine.regs()[reg::CPTR_EL2], 1 << 20);
         // The same at EL2 runs.
-        let words = [asm::movz(1, 0x10, 1), asm::msr(encoding("CPACR_EL1"), 1), FMOV];
+        let words = [
+            asm::movz(1, 0x10, 1),
+            asm::msr(encoding("CPACR_EL1"), 1),
+            FMOV,
+        ];
         let mut machine = Machine::new(&V8_5_EL2, HOST, &words, jit);
         assert_eq!(machine.run(), None);
         // EL0 reads the counter as CNTHCTL_EL2 lets it, not CNTKCTL_EL1.
@@ -250,10 +254,7 @@ fn hvc_is_an_exception_to_el2_and_a_return_to_el1_under_tge_is_illegal() {
         assert_eq!(machine.regs()[reg::ESR_EL2], 0x5800_0099 | IL);
         assert_eq!(machine.regs()[reg::ELR_EL2], CODE + 4);
         // From EL1 with TGE clear: from a lower level.
-        let mut words = vec![
-            asm::movz(16, 0x3c5, 0),
-            asm::msr(encoding("SPSR_EL2"), 16),
-        ];
+        let mut words = vec![asm::movz(16, 0x3c5, 0), asm::msr(encoding("SPSR_EL2"), 16)];
         let target = CODE + 4 * (words.len() as u64 + 6);
         words.extend(asm::load(16, target));
         words.push(asm::msr(encoding("ELR_EL2"), 16));
@@ -337,12 +338,20 @@ fn the_regime_el2_and_0_translates_through_its_own_tables_and_tlb() {
                 if found == 0 {
                     found = next;
                     next += 0x1000;
-                    machine.cpu.memory.write(entry, &(found | 3).to_le_bytes()).unwrap();
+                    machine
+                        .cpu
+                        .memory
+                        .write(entry, &(found | 3).to_le_bytes())
+                        .unwrap();
                 }
                 table = found;
             }
             let entry = table + ((va >> 12) & 0x1ff) * 8;
-            machine.cpu.memory.write(entry, &(leaf | 3).to_le_bytes()).unwrap();
+            machine
+                .cpu
+                .memory
+                .write(entry, &(leaf | 3).to_le_bytes())
+                .unwrap();
             entry
         };
         map(&mut machine, CODE, CODE | 1 << 10 | 1 << 7);
@@ -350,8 +359,16 @@ fn the_regime_el2_and_0_translates_through_its_own_tables_and_tlb() {
         let entry = map(&mut machine, VA, DATA | 1 << 10);
         machine.cpu.state.set_x(6, OTHER | 1 << 10 | 3);
         machine.cpu.state.set_x(7, entry);
-        machine.cpu.memory.write(DATA, &0x1111u64.to_le_bytes()).unwrap();
-        machine.cpu.memory.write(OTHER, &0x2222u64.to_le_bytes()).unwrap();
+        machine
+            .cpu
+            .memory
+            .write(DATA, &0x1111u64.to_le_bytes())
+            .unwrap();
+        machine
+            .cpu
+            .memory
+            .write(OTHER, &0x2222u64.to_le_bytes())
+            .unwrap();
         // The code is identity mapped: the descriptor is written there too.
         map(&mut machine, entry & !0xfff, (entry & !0xfff) | 1 << 10);
         assert_eq!(machine.run(), None, "jit {jit}");

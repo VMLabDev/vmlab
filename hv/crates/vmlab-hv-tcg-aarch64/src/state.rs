@@ -266,9 +266,17 @@ impl State {
         let host = self.host();
         let regs = &self.system.regs;
         let (cpacr, tcr, sctlr) = if host {
-            (regs[reg::CPTR_EL2], regs[reg::TCR_EL2], regs[reg::SCTLR_EL2])
+            (
+                regs[reg::CPTR_EL2],
+                regs[reg::TCR_EL2],
+                regs[reg::SCTLR_EL2],
+            )
         } else {
-            (regs[reg::CPACR_EL1], regs[reg::TCR_EL1], regs[reg::SCTLR_EL1])
+            (
+                regs[reg::CPACR_EL1],
+                regs[reg::TCR_EL1],
+                regs[reg::SCTLR_EL1],
+            )
         };
         // CPTR_EL2 has the layout of CPACR_EL1 with E2H set (E4 of phase
         // asahi): FPEN 1 traps EL0 alone.

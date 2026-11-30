@@ -172,6 +172,9 @@ pub struct Generator {
     /// image holds and how a word decodes. The base set, or the model of
     /// the leader (card Y3).
     pub features: Features,
+    /// The streams of system instructions run at EL2 with E2H and TGE set,
+    /// for the group `el2` (card Z4 of phase asahi, E8): `system::el2`.
+    pub el2: bool,
 }
 
 impl Generator {
@@ -181,6 +184,7 @@ impl Generator {
             unconstrained_one_in: 200,
             lead: super::lead::Lead::CortexA53,
             features: Features::SET_3D,
+            el2: false,
         }
     }
 

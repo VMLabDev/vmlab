@@ -561,3 +561,143 @@ fn the_cortex_a53_is_qemus_outside_what_the_emulator_leaves_out() {
     assert_eq!(a53.regs[index("ID_AA64PFR0_EL1")], 0x11);
     assert_eq!(a53.regs[index("ID_AA64DFR0_EL1")] >> 8 & 0xf, 0);
 }
+
+/// The registers of QEMU's `max` at EL2 that `vmlab-v8.5-el2` leaves out,
+/// with the reason (card Z4 of phase asahi). The probe
+/// `tests/qemu-max-el2-sysregs.txt` was taken at EL2 with E2H and TGE.
+const EL2_LEFT_OUT: &[(&str, &str)] = &[
+    ("SCTLR2_EL2", "Armv8.9 SCTLR2, after v8.5"),
+    ("SCTLR2_EL12", "Armv8.9 SCTLR2, after v8.5"),
+    ("HCRX_EL2", "Armv8.7 HCRX, after v8.5"),
+    ("TCR2_EL2", "Armv8.9 TCR2, after v8.5"),
+    ("TCR2_EL12", "Armv8.9 TCR2, after v8.5"),
+    ("HFGRTR_EL2", "Armv8.6 fine-grained traps, after v8.5"),
+    ("HFGWTR_EL2", "Armv8.6 fine-grained traps, after v8.5"),
+    ("HFGITR_EL2", "Armv8.6 fine-grained traps, after v8.5"),
+    ("HDFGRTR_EL2", "Armv8.6 fine-grained traps, after v8.5"),
+    ("HDFGWTR_EL2", "Armv8.6 fine-grained traps, after v8.5"),
+    (
+        "VNCR_EL2",
+        "Armv8.4 nested virtualization, E9 at the earliest",
+    ),
+    ("GCSCR_EL2", "the guarded control stack, after v8.5"),
+    ("GCSPR_EL2", "the guarded control stack, after v8.5"),
+    ("GCSCR_EL12", "the guarded control stack, after v8.5"),
+    ("GCSPR_EL12", "the guarded control stack, after v8.5"),
+    ("MAIR2_EL2", "Armv8.9 permission indirection, after v8.5"),
+    ("MAIR2_EL12", "Armv8.9 permission indirection, after v8.5"),
+    ("PIRE0_EL2", "Armv8.9 permission indirection, after v8.5"),
+    ("PIR_EL2", "Armv8.9 permission indirection, after v8.5"),
+    ("PIRE0_EL12", "Armv8.9 permission indirection, after v8.5"),
+    ("PIR_EL12", "Armv8.9 permission indirection, after v8.5"),
+    ("S2PIR_EL2", "Armv8.9 permission indirection, after v8.5"),
+    ("AMAIR2_EL2", "Armv8.9 permission indirection, after v8.5"),
+    ("AMAIR2_EL12", "Armv8.9 permission indirection, after v8.5"),
+    (
+        "SCXTNUM_EL2",
+        "Armv8.5 CSV2_2 context numbers, which the model does not name",
+    ),
+    (
+        "SCXTNUM_EL12",
+        "Armv8.5 CSV2_2 context numbers, which the model does not name",
+    ),
+    ("MECIDR_EL2", "Armv9.2 memory encryption contexts"),
+    ("CNTPOFF_EL2", "Armv8.6 ECV, after v8.5"),
+    (
+        "VSESR_EL2",
+        "the virtual SError of RAS, with the traps of E9",
+    ),
+    (
+        "VDISR_EL2",
+        "the virtual SError of RAS, with the traps of E9",
+    ),
+    (
+        "RMR_EL2",
+        "no warm reset by the guest: a reset is a request of the machine",
+    ),
+    ("DACR32_EL2", "no AArch32 at any level"),
+    ("IFSR32_EL2", "no AArch32 at any level"),
+    ("FPEXC32_EL2", "no AArch32 at any level"),
+    ("DBGVCR32_EL2", "no AArch32 at any level"),
+    ("SPSR_irq", "no AArch32 at any level"),
+    ("SPSR_abt", "no AArch32 at any level"),
+    ("SPSR_und", "no AArch32 at any level"),
+    ("SPSR_fiq", "no AArch32 at any level"),
+];
+
+#[test]
+fn at_el2_the_rows_of_el2_are_what_qemus_max_answers_outside_the_allow_list() {
+    let probe = probe_of(include_str!("../../tests/qemu-max-el2-sysregs.txt"));
+    let mut state = State::reset_at_el2(0, &V8_5_EL2);
+    state.system.regs[reg::HCR_EL2] = HCR_E2H | HCR_TGE | HCR_RW;
+    state.refresh();
+    let mut found = BTreeSet::new();
+    let mut checked = 0;
+    // The spaces of EL2 and of the names of E2H: op1 4 and 5, op0 2 and 3.
+    for encoding in 0x8000..=0xffffu16 {
+        let op1 = (encoding >> 11) & 7;
+        if op1 != 4 && op1 != 5 {
+            continue;
+        }
+        let theirs = probe.get(&encoding);
+        let ours = find(encoding)
+            .filter(|row| check(*row, false, &state).is_ok() || check(*row, true, &state).is_ok());
+        let qemu_has =
+            theirs.is_some_and(|(_, columns)| columns["el1r"] != "u" || columns["el1w"] == "ok");
+        match (ours, qemu_has) {
+            (Some(row), true) => {
+                checked += 1;
+                // A write changes no bit that QEMU does not keep.
+                let (_, columns) = theirs.unwrap();
+                if let Some(ones) = columns
+                    .get("ones")
+                    .and_then(|ones| u64::from_str_radix(ones, 16).ok())
+                    && ROWS[row].kind == Kind::Stored
+                {
+                    let mask = ROWS[row].mask & !1;
+                    assert_eq!(
+                        mask & !ones,
+                        0,
+                        "{}: ours {mask:#x}, QEMU {ones:#x}",
+                        ROWS[row].name
+                    );
+                }
+            }
+            (None, false) => {}
+            (Some(row), false) => {
+                found.insert(ROWS[row].name.to_string());
+            }
+            (None, true) => {
+                found.insert(theirs.unwrap().0.clone());
+            }
+        }
+    }
+    let mut allowed: BTreeSet<String> = EL2_LEFT_OUT
+        .iter()
+        .map(|(name, _)| name.to_string())
+        .collect();
+    // Ours alone: no GICv3 on the leader's machine, and Linux's AIC driver
+    // reads it on the M1 (E3 of phase asahi).
+    allowed.insert("ICH_HCR_EL2".into());
+    assert_eq!(found, allowed);
+    assert_eq!(checked, 58);
+    // At EL1 and on a model without EL2 every one of them is undefined.
+    let el1 = State::reset_as(0, &V8_5_EL2);
+    let v85 = State::reset_as(0, &V8_5);
+    for (at, row) in ROWS.iter().enumerate() {
+        if row.needs.contains(Extensions::EL2) {
+            assert_eq!(
+                check(at, false, &el1),
+                Err(Denied::Undefined),
+                "{}",
+                row.name
+            );
+            assert_eq!(
+                check(at, false, &v85),
+                Err(Denied::Undefined),
+                "{}",
+                row.name
+            );
+        }
+    }
+}
