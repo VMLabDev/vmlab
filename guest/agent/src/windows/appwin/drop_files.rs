@@ -24,14 +24,14 @@ use winrt::core::GUID;
 
 use super::late;
 
-/// An HRESULT at the ABI: the vtable entries below return it as it is.
-type HRESULT = i32;
+/// An Hresult at the ABI: the vtable entries below return it as it is.
+type Hresult = i32;
 
-const S_OK: HRESULT = 0;
-const E_NOINTERFACE: HRESULT = 0x8000_4002_u32 as i32;
-const DRAGDROP_S_DROP: HRESULT = 0x0004_0100;
-const DRAGDROP_S_CANCEL: HRESULT = 0x0004_0101;
-const DRAGDROP_S_USEDEFAULTCURSORS: HRESULT = 0x0004_0102;
+const S_OK: Hresult = 0;
+const E_NOINTERFACE: Hresult = 0x8000_4002_u32 as i32;
+const DRAGDROP_S_DROP: Hresult = 0x0004_0100;
+const DRAGDROP_S_CANCEL: Hresult = 0x0004_0101;
+const DRAGDROP_S_USEDEFAULTCURSORS: Hresult = 0x0004_0102;
 const DROPEFFECT_NONE: u32 = 0;
 const DROPEFFECT_COPY: u32 = 1;
 const DROPEFFECT_MOVE: u32 = 2;
@@ -180,11 +180,11 @@ struct Source {
 #[repr(C)]
 struct SourceVtbl {
     query_interface:
-        unsafe extern "system" fn(*mut Source, *const GUID, *mut *mut c_void) -> HRESULT,
+        unsafe extern "system" fn(*mut Source, *const GUID, *mut *mut c_void) -> Hresult,
     add_ref: unsafe extern "system" fn(*mut Source) -> u32,
     release: unsafe extern "system" fn(*mut Source) -> u32,
-    query_continue_drag: unsafe extern "system" fn(*mut Source, i32, u32) -> HRESULT,
-    give_feedback: unsafe extern "system" fn(*mut Source, u32) -> HRESULT,
+    query_continue_drag: unsafe extern "system" fn(*mut Source, i32, u32) -> Hresult,
+    give_feedback: unsafe extern "system" fn(*mut Source, u32) -> Hresult,
 }
 
 static SOURCE_VTBL: SourceVtbl = SourceVtbl {
@@ -211,7 +211,7 @@ unsafe extern "system" fn query_interface(
     this: *mut Source,
     iid: *const GUID,
     out: *mut *mut c_void,
-) -> HRESULT {
+) -> Hresult {
     // SAFETY: OLE passes a valid IID and out pointer.
     unsafe {
         let iid = &*iid;
@@ -245,7 +245,7 @@ unsafe extern "system" fn query_continue_drag(
     this: *mut Source,
     escape: i32,
     _keys: u32,
-) -> HRESULT {
+) -> Hresult {
     // SAFETY: as above.
     let source = unsafe { &*this };
     let calls = source.calls.fetch_add(1, Ordering::Relaxed) + 1;
@@ -261,7 +261,7 @@ unsafe extern "system" fn query_continue_drag(
     S_OK
 }
 
-unsafe extern "system" fn give_feedback(_this: *mut Source, _effect: u32) -> HRESULT {
+unsafe extern "system" fn give_feedback(_this: *mut Source, _effect: u32) -> Hresult {
     DRAGDROP_S_USEDEFAULTCURSORS
 }
 
