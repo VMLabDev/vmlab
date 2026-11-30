@@ -70,8 +70,10 @@ vmlab machine install-window-driver win 2>&1 | tr -d '\r' | tee "$results/driver
 vmlab exec --user SYSTEM win -- powershell.exe -NoProfile -NonInteractive -Command \
     '"console user: " + (Get-CimInstance Win32_ComputerSystem).UserName; "windows: " + (Get-CimInstance Win32_OperatingSystem).Version' \
     2>&1 | tr -d '\r' | tee "$results/guest.txt"
-sock=$(find "$XDG_RUNTIME_DIR" -name control.sock | head -n 1)
-[ -n "$sock" ] || { echo "run.sh: no lab socket" >&2; exit 1; }
+# The lab daemon's socket (vmlab-hv's control socket has the same name, in
+# the machine's directory below it).
+sock=$XDG_RUNTIME_DIR/vmlab/labs/ac7/control.sock
+[ -S "$sock" ] || { echo "run.sh: no lab socket at $sock" >&2; exit 1; }
 # Recent real input, as K3 of the AC5 run needs for the foreground.
 ( for i in $(seq 1 90); do
       vmlab vm mouse-move win $((600 + i % 5 * 40)) 600 >/dev/null 2>&1 || true
