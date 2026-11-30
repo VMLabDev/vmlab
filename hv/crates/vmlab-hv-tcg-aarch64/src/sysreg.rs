@@ -1051,6 +1051,29 @@ pub static V8_5: CpuModel = CpuModel {
     extensions: V8_5_EXTENSIONS,
 };
 
+/// `vmlab-v8.5` with EL2 and VHE (card Z4 of phase asahi, E3 to E8): the
+/// CPU that the lockstep of the group `el2` runs our core as, and the base
+/// of the Apple M1's model. HCR_EL2.E2H is always set (E1). No stage 2 and
+/// no traps of a hypervisor yet (E9). No machine uses it yet.
+///
+/// - ID_AA64PFR0_EL1: EL2 1, AArch64 only (the bits 11 to 8).
+/// - ID_AA64MMFR1_EL1: VH 1 (the bits 11 to 8).
+pub static V8_5_EL2: CpuModel = CpuModel {
+    name: "vmlab-v8.5-el2",
+    resets: &[
+        ("ID_AA64PFR0_EL1", 0x0001_0000_1011_0111),
+        ("ID_AA64PFR1_EL1", 0x20),
+        ("ID_AA64ISAR0_EL1", 0x0221_1001_1021_2120),
+        ("ID_AA64ISAR1_EL1", 0x0111_0021_1002),
+        ("ID_AA64MMFR1_EL1", 0x0021_1100),
+        ("ID_AA64MMFR2_EL1", 0x1000_0011_0000_0010),
+        ("ID_AA64MMFR0_EL1", 0x0f10_0022),
+    ],
+    ccsidr: CCSIDR,
+    features: V8_5.features,
+    extensions: V8_5_EXTENSIONS.with(Extensions::EL2),
+};
+
 /// The sets of card Y8 (phase-aarch64-v8x L4 to L8).
 pub const Y8_SETS: Features = Features::SET_FP16
     .union(Features::SET_FHM)

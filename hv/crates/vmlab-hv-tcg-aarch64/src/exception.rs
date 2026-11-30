@@ -151,11 +151,13 @@ pub fn target_el(cause: Cause, state: &State) -> u8 {
         return 1;
     }
     let el = state.context.el;
-    if el == 2 || state.host() {
-        return 2;
-    }
     let hcr = state.system.regs[reg::HCR_EL2];
+    let tge = hcr & sysreg::HCR_TGE != 0;
     match cause {
+        Cause::Interrupt(Interrupt::Irq) if tge || hcr & sysreg::HCR_IMO != 0 => 2,
+        Cause::Interrupt(Interrupt::Fiq) if tge || hcr & sysreg::HCR_FMO != 0 => 2,
+        Cause::Interrupt(_) => 1,
+        _ if el == 2 || state.host() => 2,
         Cause::Exception(Exception::HypervisorCall(_)) => 2,
         Cause::Exception(Exception::FpAccess) => {
             let fpen = (state.system.regs[reg::CPACR_EL1] >> 20) & 3;
@@ -163,9 +165,6 @@ pub fn target_el(cause: Cause, state: &State) -> u8 {
             if el1_allows { 2 } else { 1 }
         }
         Cause::Exception(_) => 1,
-        Cause::Interrupt(Interrupt::Irq) if hcr & sysreg::HCR_IMO != 0 => 2,
-        Cause::Interrupt(Interrupt::Fiq) if hcr & sysreg::HCR_FMO != 0 => 2,
-        Cause::Interrupt(_) => 1,
     }
 }
 
