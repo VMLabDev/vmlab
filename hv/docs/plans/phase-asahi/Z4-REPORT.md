@@ -16,8 +16,10 @@ entry at EL2 is Z5.
 ## What the card built
 
 The CPU model `vmlab-v8.5-el2` (`sysreg::V8_5_EL2`) is `vmlab-v8.5` with
-`Extensions::EL2`, EL2 1 in `ID_AA64PFR0_EL1` and VH 1 in
-`ID_AA64MMFR1_EL1`. HCR_EL2.E2H reads as one and ignores a write (E1). That
+`Extensions::EL2`, EL2 1 in `ID_AA64PFR0_EL1`, VH 1 in `ID_AA64MMFR1_EL1`,
+and the 52 bits of physical address of its leader (PARange 6), so that an
+address above 40 bits with the MMU off is an external abort on both sides
+(the M1 brings its own size, Z3). HCR_EL2.E2H reads as one and ignores a write (E1). That
 fixes a choice that the rest builds on: at EL2 the redirection of E2H
 depends on the level alone, and the regime of EL2 alone (E2H clear) does
 not exist on this CPU. `vmlab-v8.0` and `vmlab-v8.5` have none of it: every
@@ -84,11 +86,96 @@ row of EL2 needs the extension, and a state of theirs is never at EL2.
 
 ## The proof
 
-PLACEHOLDER
+The row asks for the group `el2` with 100,000 instructions per stream kind
+without a difference, `3e:K1` and `3e:K2` for the changed keys of the TLBs,
+and bench rows that do not move for `vmlab-v8.0`.
 
-## Speed
+**E8, the lockstep**, at `eda8692a`, `just tcg-a64-lockstep <group> 100000
+<seed> '' '' 3 max` in `hv/`, `VMLAB_HV_JIT=1` for K1:
 
-PLACEHOLDER
+| Group | JIT | Seed | Rounds | Instructions verified | Difference |
+|---|---|---|---|---|---|
+| `el2` | off | 1 | 35,407 | 26,026,578 | none |
+| `el2` | on (K1) | 2 | 35,536 | 25,931,298 | none |
+| `el2-mmu` | off | 1 | 1,272 | 5,570,986 | none |
+| `el2-mmu` | on (K1) | 2 | 1,307 | 5,772,733 | none |
+
+Every format class of the streams has at least 100,000 verified
+instructions in each run of `el2` (seed 1: `MRS` 4,892,040, `MSR`
+4,660,191, `ERET` and the other returns 1,490,033, `SVC`, `HVC`, `BRK` and
+the rest of the exception generation 281,576, the PSTATE forms 100,001),
+and `el2-mmu` has 100,018 (seed 1) cache, TLB and address translation
+operations at EL2 and EL0 in the regime EL2&0, beside 117,269 loads and
+stores whose 167,142 written bytes were each compared, over 1,230 halves
+of an address space with the 4K granule and 1,314 with the 16K granule.
+
+The exceptions that both sides took with the same registers after them, in
+`el2` with seed 1: 796,962 undefined instructions, 594,280 instruction
+aborts (external) and 3,423 (address size), 166,089 `SVC`, 98,141 FP
+traps, 70,221 PC alignment faults, 44,866 trapped system instructions,
+37,201 `BRK`, 31,230 illegal execution states (the returns to EL1 under
+TGE among them) and 12,623 `HVC`. In `el2-mmu` with seed 1: 79,271
+instruction aborts (translation), 28,478 data aborts (permission), 25,719
+(translation), 14,597 (address size), 10,632 (external on a walk), 9,102
+(alignment), 5,958 (access flag) and the others of the report. The JIT run
+of `el2` compiled 5,446,480 blocks and refused none.
+
+What the rounds of `el2` with seed 1 did not follow, each named by the
+report: 649 writes of a bit outside the mask of the model (T4), 218 writes
+of HCR_EL2 other than E2H, TGE and RW (E9), 195 SCTLR writes that turn the
+MMU on without tables, 142 bits of CNTHCTL_EL2 that the model does not
+have, 93 traps of CPTR_EL2 beyond FPEN (E9), 85 timers whose status
+depends on the host's time, 46 software steps, 25 tagged addresses.
+Three rounds ended at a word of a feature outside the model (T3: `ADDG`,
+`SMIN`).
+
+**K2**, the block differential: `tests/jit.rs`
+`compiled_blocks_at_el2_leave_what_the_interpreter_leaves`, 3,000 rounds
+of `jitdiff::run_el2` at EL2 and at EL0 under TGE on `vmlab-v8.5-el2`, in
+`just ci::check`. The rounds of `vmlab-v8.0` and `vmlab-v8.5` are those of
+before: their TLB is read as before (the first table of `Mmu::tlbs`).
+
+**The registers against the probe**: `sysreg/tests.rs`
+`at_el2_the_rows_of_el2_are_what_qemus_max_answers_outside_the_allow_list`
+compares every encoding at EL2 with E2H and TGE with the probe of QEMU's
+`max` (166 registers that both have, every row of EL2 writing no bit that
+QEMU does not keep, and the allow-list `EL2_LEFT_OUT`), and checks that
+every row of EL2 is undefined at EL1 and on `vmlab-v8.5`. `tests/el2.rs`
+holds nine tests of E3 to E7 with the JIT off and on: the rows at EL2
+only, E2H reading as one, the names of E2H, the exceptions of EL0 under
+TGE, `HVC` and the illegal return to EL1, the routing of the interrupts,
+the regime EL2&0 with its TLB, a change of regime that keeps the entries
+of each, and the timers of EL2 with their lines.
+
+## Speed (the bench pin of #1205)
+
+The aarch64 boot row, `bench/run.py --backend vmlab-hv --arch aarch64
+--vcpus 1 --suite boot --guest debian-13 --repeats 3` (the bench picks the
+pin: `14-15,30-31`; the CPU model of the machine is `vmlab-v8.0`), release
+builds of `next` at `ccdc62d3` (the base of this card) and of this card at
+`eda8692a`, each in an exported tree with its own target directory, the
+AAVMF pair of `bench-1217/fw` on helios, `VMLAB_HV_TEST_VM_LIMIT=8`, on
+helios on 2026-11-30, alternating:
+
+| Round | Build | Boot to agent ready (s) | Median | Boot MIPS (median) | Load average at the start |
+|---|---|---|---|---|---|
+| 1 | base | 29.95, 32.13, 30.16 | 30.16 | 593 | 9.1 |
+| 1 | branch | 30.51, 31.13, 78.97 | 31.13 | 576 | 5.4 |
+| 2 | base | 36.28, 42.03, 49.22 | 42.03 | 437 | 14.1 |
+| 2 | branch | 32.44, 31.13, 33.95 | 32.44 | 565 | 9.8 |
+
+The quiet medians are 30.16 s and 31.13 s for base and branch in round 1
+and 32.44 s for the branch in round 2. The repeat of 78.97 s and the
+second round of the base ran while other cards' jobs raised the load on
+helios (the load average rose to 14 during the third repeat of round 1 of
+the branch). The rows differ by less than the spread of one build across
+rounds, so the row did not move by more than the noise of the host. What
+the card changes on the path of `vmlab-v8.0`: a test of the level or of
+`HCR_EL2.TGE` where the core reads SCTLR, CNTKCTL or CPACR for EL0
+(`State::sctlr`, `State::cntkctl`, `State::refresh`), a test of the model
+at an exception entry, a return and a pending interrupt, and none in the
+lookup of the TLB, which reads its first table as before. The eight rows
+are in `hv/bench/history/aarch64.jsonl` with the commit of each build.
 
 ## Differences that stay
 
