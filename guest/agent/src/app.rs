@@ -192,6 +192,8 @@ pub fn open(
 }
 
 /// What a console app session reports while it runs (apps console B3, B4).
+/// Only the Windows platform and the tests make one.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub enum ConsoleEvent {
     /// A record for the app channel: a `window_*` record, `focused` or `log`.
     Record(AppRecord),
