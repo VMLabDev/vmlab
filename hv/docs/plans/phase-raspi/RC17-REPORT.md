@@ -78,6 +78,11 @@ says otherwise.
   without reading `TXFF`. A 16-byte FIFO still overflowed on the 8 GiB
   Pi 500 (its `dmesg` arrived cut to 24,576 bytes). The console PL011s of
   `virt` and of every board keep QEMU's behaviour.
+- **The GEM's queue pointers keep their upper half** (a fix of RC16's GEM,
+  found by this card's RO4 on the 8 GiB Pi 500). `macb` writes `TBQPH`,
+  `TBQP`, `RBQPH` and `RBQP` before it sets `DMACFG.ADDR64`. A write of
+  `DMACFG` now puts the upper halves on the current descriptors (below,
+  run 1).
 - **The vmlab side for B3** (RV1 to RV5). `board = "pi5" | "pi500" |
   "cm5"` resolve to vmlab-hv's machine of the board instead of a refusal
   naming RC17, with RP1's Cadence GEM as the NIC (`cadence_gem`), the agent
@@ -143,8 +148,8 @@ Unit tests, all in `just ci::check`:
 - RP1's round trip with a pending vector, the line's level and the files,
   nothing signalled at the restore (`rp1/tests.rs`);
 - an open GEM restored into a new GEM that receives into the next buffer,
-  and refusing a frame while quiesced; the PHY at address 0
-  (`nic/gem/tests.rs`);
+  and refusing a frame while quiesced; the PHY at address 0; a ring above
+  4 GiB whose bases are written before `ADDR64` (`nic/gem/tests.rs`);
 - the DWC3 globals (`usb/dwc3.rs`) and a named register file
   (`bcm2835/regfile.rs`);
 - the held PL011 FIFO: nothing lost while the host end would block, `FR`,
@@ -171,7 +176,55 @@ no change: its image variables are those of RC9. `just raspi-b3-ro4` in
 `hv/` runs it alone. Without the images each test skips with a printed
 reason.
 
-RESULTS_TABLE
+Run on helios at commit `b3a92af1` (the code of the last code commit),
+`cargo test -p vmlab-hv-tests --test s1_raspi_b3_acceptance -- --test-threads
+3` with the variables of `just raspi-b3-ro4`, while `just ci::check` of the
+same commit ran: **6 passed, 0 failed, in 545.0 s** (the five boots and the
+allow-list's unit test).
+
+| Image on board | RAM | Serial login (s) | Agent ready (s) | NIC, lease | Save / load during the copy (s) | Reboot back to the agent (s) | Power-off, exit 0 (s) |
+|---|---|---|---|---|---|---|---|
+| Raspberry Pi OS Lite on `pi5` | 4 GiB | 67.7 | 71.0 | `macb`, 10.42.0.50 | 7.8 / 38.1 | 195.1 | 198.3 |
+| Raspberry Pi OS Lite on `pi500` | 8 GiB | 97.7 | 101.5 | `macb`, 10.42.0.50 | 60.8 / 52.1 | 289.6 | 292.9 |
+| Raspberry Pi OS Lite on `cm5` | 2 GiB | 69.6 | 73.0 | `macb`, 10.42.0.50 | 12.2 / 30.0 | 201.9 | 205.0 |
+| Raspberry Pi OS with desktop on `pi5` | 4 GiB | 114.2 | 117.5 | `macb`, 10.42.0.50 | 11.6 / 29.5 | 303.2 | 321.9 |
+| Ubuntu Server 26.04.1 on `pi5` | 4 GiB | 91.7 | 118.7 | `macb`, 10.42.0.50 | 51.1 / 14.8 | 305.1 | 328.6 |
+
+The times are from the start of `vmlab-hv`, on a shared host. On every
+run `/proc/cpuinfo` gave the board's model and revision (`c04170`,
+`d04190`, `b04180`), `vcgencmd get_throttled` answered `throttled=0x0`, the
+keyboard enumerated on RP1's first DWC3 host under `dwc3`, and the first
+boot grew the root (Lite from 2,533,359,616 to 3,749,707,776 bytes, the
+desktop from 6,199,181,312 to 8,044,675,072, Ubuntu from 4,380,194,816 to
+5,904,514,560). On the desktop image the framebuffer shows the text
+console (`Debian GNU/Linux 13 raspberrypi tty1`, read by `tesseract`): its
+desktop does not start on the firmware framebuffer, as on B2 (RC9, RU1).
+
+Three runs before this one failed, each on a fault that the run found
+and this card fixed:
+
+- **Run 1** (`6221f724`): the desktop's `exec` of `dmesg` never ended,
+  and the Pi 500's `eth0` timed out on every transmit. Two faults, the
+  first two below.
+- **Runs 2 and 3** (`5ad43864`, `09f7250e`): with a 16-byte held FIFO the
+  desktop passed, but the Pi 500's `dmesg` came back cut to 24,576 bytes
+  (and a Pi 5 given 8 GiB for the comparison did the same). Its transmits
+  still timed out.
+
+The three faults:
+
+1. RP1's `uart0` dropped what the host socket did not take (above).
+2. The 16-byte FIFO overflowed: Linux writes 16 bytes at a transmit
+   interrupt into what the tree calls a 32-byte FIFO.
+3. **The GEM's queue pointers lost their upper half.** With 8 GiB Linux puts
+   the GEM's rings above 4 GiB (the transmit ring at DMA address
+   `0x11_077c_8000`). `macb` writes `TBQPH` and `TBQP` before it sets
+   `DMACFG.ADDR64`, and the model computed its current descriptor when
+   `TBQP` was written, so it walked zero descriptors at `0x77c8000` and
+   never sent the driver's frames. A debug build that logged each
+   transmit showed it. A write of `DMACFG` now puts the upper halves
+   (`TBQPH`, `RBQPH`) on both queue pointers. RC16's boards had at most
+   4 GiB, where Linux's rings are below 4 GiB and the upper half is 0.
 
 What the test checks on every image and board, by item of RO7:
 
@@ -241,7 +294,30 @@ desktop.
 
 ## Measurements
 
-MEASUREMENTS
+- **Speed (the bench pin of #1205).** The aarch64 boot row: `bench/run.py
+  --backend vmlab-hv --arch aarch64 --vcpus 1 --suite boot --guest
+  debian-13 --repeats 3 --cpus 14-15,30-31`, release builds, the AAVMF
+  pair of `/usr/share/AAVMF`. Before is `next` at the start (`ae47e70a`),
+  after is this card's code (`b3a92af1`), both given with `--hv-bin`
+  (`b1425/bench.sh` on helios, run from a copy of `hv/bench`, so the rows
+  are not in `hv/bench/history`). The run shared the host with this card's
+  `just ci::check` (load average 14 to 36 on 32 CPUs).
+
+  | Round | Before `boot_to_agent_ready` (s) | After | Before `boot_mips` (median) | After |
+  |---|---|---|---|---|
+  | 1 (before first) | 106.58 (106.58, 44.42, 120.57) | 41.97 (58.87, 33.89, 41.97) | 187.03 | 430.29 |
+  | 2 (after first) | 92.74 (one repeat) | 50.28 (34.09, 50.28, 82.12) | 229.32 | 358.78 |
+
+  The second round's "before" stopped after one repeat: the check's tests
+  held the host's VM slots (`need 1 VM slots`). The spread of each side is
+  larger than any difference between them, so the run shows no slowdown
+  and measures none either. On `virt` the card changes one guard in the
+  PL011's `DR` write (`hold` is false there) and nothing else that runs:
+  the GEM, RP1, the MIPs, the DWC3 and the register files' names are
+  Raspberry Pi devices.
+- **The boots of RO4** are in the table above: 68 to 98 s to the login
+  and 71 to 119 s to agent ready, three machines at a time beside the
+  check. RC16 measured 59 s to the login with RV2's files on a Pi 5.
 
 ## Differences from the board
 
@@ -253,7 +329,17 @@ MEASUREMENTS
 
 ## Status of the proofs of RC17
 
-STATUS_TABLE
+| Proof | Status |
+|---|---|
+| The board tables of the Pi 500 and the CM5 | Built, with unit tests of the stage and the VMM in `just ci::check`. |
+| RG7 for B3 | Holds: S1 snapshot tests on the three boards (online, offline, the debug port) in `just ci::check`; a snapshot during a copy on each board and image in `ci::hv-gate`. |
+| The framebuffer on B3 | Holds: `bcm2708_fb` finds one display, and the login and the typed name are read off it on every image but the desktop's, whose tty1 is the display manager's. |
+| The vmlab side for B3 | Built: the three boards validate, resolve and describe with snapshots, the GEM and com2, in `just ci::check`. |
+| RO4 per board | Holds in `ci::hv-gate`: Raspberry Pi OS Lite on the Pi 5, the Pi 500 and the CM5, and the desktop image and Ubuntu Server on the Pi 5, to agent ready (6 passed). |
+| RO3 per board | Holds without the QEMU side (QEMU has no B3): every T1 device binds and none logs an error, two lines allowed with their reasons. |
+| RO5 | RC14's CPU proof, our side of RO3, and RO4. No board log was available (Q5). |
+| RO7 per board | The items a machine can check are automated in `ci::hv-gate` and hold on the three boards; the person's run (`apt update`, the pointer) comes before B3 is called done. |
+| Speed before and after (#1205) | Measured on a loaded host: no slowdown seen, the spread larger than any difference. |
 
 ## Left for later
 
