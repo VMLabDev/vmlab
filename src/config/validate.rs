@@ -4316,7 +4316,7 @@ lab "l" {{ vm "a" {{ template = "x86_64/t" gpu {{ {gpu} }} }} }}"#
     }
 
     #[test]
-    fn virtual_display_validates_memory_mode_and_hypervisor() {
+    fn virtual_display_validates_memory_and_mode() {
         for (body, kind, expected) in [
             (
                 r#"mode = "virgl" virtual_display = true"#,
@@ -4327,11 +4327,6 @@ lab "l" {{ vm "a" {{ template = "x86_64/t" gpu {{ {gpu} }} }} }}"#
                 r#"mode = "vulkan" virtual_display = true"#,
                 HypervisorKind::Vmlab,
                 "passthrough",
-            ),
-            (
-                r#"mode = "passthrough" virtual_display = true"#,
-                HypervisorKind::Qemu,
-                "QEMU",
             ),
             (
                 r#"mode = "passthrough" virtual_display_memory = 128MiB"#,

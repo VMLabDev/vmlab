@@ -873,8 +873,12 @@ async fn usb_attaches_only_to_a_running_vm_with_the_controller() {
 async fn machines_choose_vnet_framing_only_for_vmlab_virtio_nics() {
     use crate::net::framing::FramingMode;
     let dirs = Dirs::new();
-    let (qemu, _) = vm(&dirs, LINUX_VM, Script::healthy());
-    assert_eq!(qemu.net_framing(), FramingMode::Raw);
+    let (legacy, _) = vm(
+        &dirs,
+        r#"vm "dc01" { template = "scratch" arch = "x86_64" profile = "windows-legacy" disk = 10GiB }"#,
+        Script::healthy(),
+    );
+    assert_eq!(legacy.net_framing(), FramingMode::Raw);
     let mut script = Script::healthy();
     script.vmlab_hv = true;
     let (native, _) = vm(&dirs, LINUX_VM, script.clone());
@@ -3088,16 +3092,29 @@ async fn a_capture_vmlab_hv_refuses_leaves_no_pending_entry() {
 /// template and the one with keys enrolled. The four are the same length, as
 /// the real templates are, so a size check tells them apart no better here
 /// than it does in production.
+/// A firmware image of the flash layout vmlab-hv enforces, told apart by
+/// the `tag` it starts with: a `code:` image is a CODE one, else a VARS one.
+fn fw(tag: &[u8]) -> Vec<u8> {
+    let size = if tag.starts_with(b"code:") {
+        0x37c000
+    } else {
+        0x84000
+    };
+    let mut image = tag.to_vec();
+    image.resize(size, 0);
+    image
+}
+
 fn fake_firmware(dirs: &Dirs) -> crate::config::host::HostConfig {
     let arch = dirs.root.join("firmware/x86_64");
     std::fs::create_dir_all(&arch).expect("firmware dir");
-    for (name, bytes) in [
+    for (name, tag) in [
         ("OVMF_CODE_4M.fd", b"code:plain"),
         ("OVMF_CODE_4M.secboot.fd", b"code:secbt"),
         ("OVMF_VARS_4M.fd", b"vars:blank"),
         ("OVMF_VARS_4M.ms.fd", b"vars:keyed"),
     ] {
-        std::fs::write(arch.join(name), bytes).expect("firmware file");
+        std::fs::write(arch.join(name), fw(tag)).expect("firmware file");
     }
     crate::config::host::HostConfig {
         firmware_dir: Some(dirs.root.join("firmware")),
@@ -3176,7 +3193,7 @@ async fn the_vars_copy_is_writable_whatever_the_template_is() {
 
     let mode = std::fs::metadata(&store).unwrap().permissions().mode();
     assert_ne!(mode & 0o200, 0, "VARS store mode is {mode:o}");
-    assert_eq!(std::fs::read(&store).unwrap(), b"vars:blank");
+    assert_eq!(std::fs::read(&store).unwrap(), fw(b"vars:blank"));
     assert_eq!(
         std::fs::metadata(&template).unwrap().permissions().mode() & 0o777,
         0o444
@@ -3215,10 +3232,10 @@ async fn a_failed_vars_copy_leaves_no_store() {
     assert!(!store.exists(), "failed copy left {}", store.display());
 
     std::fs::remove_file(&template).unwrap();
-    std::fs::write(&template, b"vars:blank").unwrap();
+    std::fs::write(&template, fw(b"vars:blank")).unwrap();
     machine.clone().start(lab, None).await.unwrap();
     machine.stop(true).await.unwrap();
-    assert_eq!(std::fs::read(&store).unwrap(), b"vars:blank");
+    assert_eq!(std::fs::read(&store).unwrap(), fw(b"vars:blank"));
 }
 
 /// A VM started without secure boot has a variable store nothing vouches
@@ -3242,7 +3259,7 @@ async fn turning_secure_boot_on_does_not_boot_an_unenrolled_store() {
     let machine: Arc<dyn Machine> = first;
     machine.clone().start(lab.clone(), None).await.unwrap();
     machine.stop(true).await.unwrap();
-    assert_eq!(std::fs::read(&store).unwrap(), b"vars:blank");
+    assert_eq!(std::fs::read(&store).unwrap(), fw(b"vars:blank"));
     drop(machine);
 
     // The operator's edit: the same VM, the same directory, secure boot on.
@@ -3250,7 +3267,7 @@ async fn turning_secure_boot_on_does_not_boot_an_unenrolled_store() {
     second.set_host_config(firmware);
     let machine: Arc<dyn Machine> = second;
     let outcome = machine.clone().start(lab.clone(), None).await;
-    let enrolled = std::fs::read(&store).unwrap() == b"vars:keyed";
+    let enrolled = std::fs::read(&store).unwrap() == fw(b"vars:keyed");
     match outcome {
         Ok(()) => {
             machine.stop(true).await.unwrap();
@@ -3268,7 +3285,7 @@ async fn turning_secure_boot_on_does_not_boot_an_unenrolled_store() {
                 "the refusal names the machine, the setting and the store: {said}"
             );
             assert_eq!(hv.starts(), 0, "a refused start launches nothing");
-            assert_eq!(std::fs::read(&store).unwrap(), b"vars:blank");
+            assert_eq!(std::fs::read(&store).unwrap(), fw(b"vars:blank"));
             assert_eq!(machine.state().await, PowerState::Stopped);
         }
     }
@@ -3285,7 +3302,7 @@ async fn turning_secure_boot_on_does_not_boot_an_unenrolled_store() {
         let machine: Arc<dyn Machine> = vm;
         machine.clone().start(lab.clone(), None).await.unwrap();
         machine.stop(true).await.unwrap();
-        assert_eq!(std::fs::read(&store).unwrap(), b"vars:keyed");
+        assert_eq!(std::fs::read(&store).unwrap(), fw(b"vars:keyed"));
     }
 }
 
