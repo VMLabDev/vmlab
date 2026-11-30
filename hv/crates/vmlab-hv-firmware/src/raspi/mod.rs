@@ -129,6 +129,15 @@ impl Model {
         }
     }
 
+    /// The number of the CPU whose `reg` (its MPIDR) is `reg`: the Pi 5
+    /// numbers its CPUs at affinity level 1 (0x000 to 0x300), B2 at level 0.
+    fn cpu_number(self, reg: u32) -> u32 {
+        match self {
+            Model::Pi5 => (reg >> 8) & 0xff,
+            _ => reg,
+        }
+    }
+
     /// The device of the alias `serial1` on the command line: the mini
     /// UART on B2, and on the Pi 5 the PL011 of RP1, the second PL011.
     fn serial1(self) -> &'static str {
@@ -698,7 +707,7 @@ fn edit(
             .node(&path)
             .and_then(|n| n.property("reg"))
             .and_then(|r| r.get(r.len().saturating_sub(4)..))
-            .map(|r| u32::from_be_bytes(r.try_into().unwrap()))
+            .map(|r| board.model.cpu_number(u32::from_be_bytes(r.try_into().unwrap())))
             .unwrap_or(0);
         if id >= board.vcpus {
             tree.remove(&path);
@@ -782,6 +791,7 @@ fn edit(
         .filter(|(name, value)| {
             (name.starts_with("serial") || name.starts_with("uart"))
                 && name != "serial0"
+                && name != "serial1"
                 && value.strip_suffix(&[0]).unwrap_or(value) == console.as_bytes()
         })
         .map(|(name, _)| name.clone())
