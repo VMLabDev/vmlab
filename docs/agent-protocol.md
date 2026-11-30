@@ -1385,7 +1385,7 @@ No additional fields.
 | `height` | `uint32` | required |  |
 | `parent` | `uint64 or null` | null |  |
 | `resizable` | `boolean` | required |  |
-| `dpi` | `uint32 or null` | null |  |
+| `dpi` | `uint32 or null` | null | The window's DPI (`GetDpiForWindow`), 96 at 100 %: the viewer sizes the host window by it (apps console AC10). Absent from an agent before AC10, which the viewer takes as 96. |
 
 #### `record: window_changed`
 
@@ -1396,7 +1396,7 @@ No additional fields.
 | `minimized` | `boolean or null` | null |  |
 | `focused` | `boolean or null` | null |  |
 | `suspended` | `boolean or null` | null |  |
-| `dpi` | `uint32 or null` | null |  |
+| `dpi` | `uint32 or null` | null | The window's DPI, when it moved to a monitor of another scale. |
 
 #### `record: window_closed`
 
