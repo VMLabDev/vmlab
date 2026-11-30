@@ -559,10 +559,10 @@ fn the_pipe_lines_round_trip() {
         ToHelper::parse("{\"resize\":{\"id\":1,\"width\":-1,\"height\":2}}"),
         None
     );
-    // A line of a helper before P2: no popup, no position.
+    // A line with no popup and no position (a helper before P2).
     assert!(matches!(
         FromHelper::parse(
-            "{\"opened\":{\"session\":1,\"id\":2,\"pid\":3,\"title\":\"\",\"width\":1,\"height\":1,\"parent\":0,\"resizable\":false}}"
+            "{\"opened\":{\"session\":1,\"id\":2,\"pid\":3,\"title\":\"\",\"width\":1,\"height\":1,\"parent\":0,\"resizable\":false,\"dpi\":96}}"
         ),
         Some(FromHelper::Opened(Opened {
             popup: false,
