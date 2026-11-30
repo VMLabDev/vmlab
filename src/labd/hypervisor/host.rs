@@ -76,3 +76,13 @@ impl Process for HostProcess {
 
     async fn wait_exit(&self, timeout: Duration) -> Result<String> {
         self.0.wait_exit(timeout).await
+    }
+
+    async fn kill(&self) {
+        self.0.kill().await;
+    }
+
+    fn pid(&self) -> Option<u32> {
+        self.0.pid()
+    }
+}
