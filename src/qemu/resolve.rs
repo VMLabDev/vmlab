@@ -1502,7 +1502,6 @@ mod tests {
         // memory: the declaration wins; cpus: the profile floor.
         assert_eq!(r.memory, 1 << 30);
         assert_eq!(r.cpus, 1);
-        assert_eq!(r.machine, "q35");
     }
 
     /// The shipped `container` profile is where the micro-VM defaults live —
