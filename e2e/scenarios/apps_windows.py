@@ -271,8 +271,21 @@ def console_p2(h, lab) -> bool:
         x(h, "xdotool", "mousemove", "--window", wid, "--sync", str(cx), str(cy))
         x(h, "xdotool", "click", "3")
         px, py = wx + cx + 160, wy + cy + 24
-        h.wait_until(lambda: near(pixel(h, px, py), YELLOW), timeout=60,
-                     what="the context menu at its place against the window")
+
+        def menu_shown():
+            got = pixel(h, px, py)
+            h.log.write(f"[{h.scenario}] pixel at {px},{py}: {got}, want {YELLOW}\n")
+            return near(got, YELLOW)
+        try:
+            h.wait_until(menu_shown, timeout=60, what="the context menu at its place against the window")
+        except ScenarioFailed:
+            # Where the viewer's windows are, and what the screen shows
+            # around the point, for the log.
+            x(h, "xwininfo", "-root", "-tree", check=False)
+            for gy in range(wy + cy - 40, wy + cy + 120, 20):
+                row = [pixel(h, gx, gy) for gx in range(wx, wx + 400, 40)]
+                h.log.write(f"[{h.scenario}] row {gy}: {row}\n")
+            raise
         x(h, "xdotool", "mousemove", "--sync", str(px), str(py))
         x(h, "xdotool", "click", "1")
         h.wait_until(lambda: guest_file(h, lab, "picked.txt") == "picked", timeout=60,

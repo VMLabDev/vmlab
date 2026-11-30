@@ -799,10 +799,14 @@ the guest family that has no usable one.
   The helper refuses an older build with its version. Windows 10 2004 and
   later could capture, with a yellow border around every window, and it
   stays out until someone asks for it.
-- **U7.** Whether the guest desktop grows when a host window is resized past
-  it (P2). AC9.
-- **U8.** How a popup is placed on a Wayland host, where a client cannot
-  place a top-level window (P2). AC9.
+- **U7.** Settled by AC9: the guest desktop does not grow. The helper clamps
+  the visible size of a host resize to the work area of the window's monitor
+  and to the region's largest window, and the host window takes the guest
+  window's size back 500 ms after the last size it asked.
+- **U8.** Settled by AC9: on Wayland a popup gets no host window. It is
+  drawn into its root's host window at its place, cut at the root's edges,
+  and the root's pointer positions reach it in the guest, where it is on top.
+  On X11 it is a borderless override-redirect window at its place.
 - **U9.** How a dropped file reaches a program that takes drops through OLE
   and not through `WM_DROPFILES` (P2). AC10.
 - **U10.** Pointer positions on a guest with more than one monitor (P2).
