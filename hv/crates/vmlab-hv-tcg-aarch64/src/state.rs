@@ -282,6 +282,12 @@ impl State {
         // asahi): FPEN 1 traps EL0 alone.
         let fpen = (cpacr >> 20) & 3;
         self.context.fp = fpen == 3 || (fpen == 1 && self.context.el != 0);
+        // In the regime of EL1 on a model with EL2, CPTR_EL2 traps FP to
+        // EL2 too: with E2H set, while FPEN has its bit 0 clear (E5 of phase
+        // asahi). `exception::target_el` sends that trap to EL2.
+        if crate::exception::cptr_traps_fp(self) {
+            self.context.fp = false;
+        }
         self.context.tbi = crate::mmu::tbi_of_instructions(tcr);
         self.context.strict = strict_alignment(sctlr);
         // `LDTR` and `STTR` at EL2 are accesses of EL0 only while TGE is

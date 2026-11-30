@@ -421,3 +421,52 @@ fn the_timers_of_el2_have_their_own_lines() {
     let lines = machine.cpu.timer_lines();
     assert!(lines.hyp_physical && !lines.physical && !lines.virtual_ && !lines.hyp_virtual);
 }
+
+/// E5 of phase asahi: in the regime of EL1, with TGE clear, CPTR_EL2 traps
+/// an FP access of EL1 to EL2 while FPEN has its bit 0 clear, and a trap
+/// of CPACR_EL1 comes first and goes to EL1.
+#[test]
+fn cptr_el2_traps_fp_at_el1_to_el2() {
+    for jit in [false, true] {
+        for (cptr, cpacr, ended) in [
+            // CPTR_EL2 traps, CPACR_EL1 does not: to EL2, from a lower level.
+            (0u64, 3u64, Some((0x400, 2))),
+            (2 << 20, 3 << 20, Some((0x400, 2))),
+            // Neither traps: the FP instruction runs, and the call ends it.
+            (1 << 20, 3 << 20, None),
+            (3 << 20, 1 << 20, None),
+            // CPACR_EL1 traps: to EL1 itself.
+            (0, 0, Some((0x200, 1))),
+        ] {
+            let cpacr = if cpacr == 3 { 3 << 20 } else { cpacr };
+            let mut words = vec![asm::movz(16, 0x3c5, 0), asm::msr(encoding("SPSR_EL2"), 16)];
+            let target = CODE + 4 * (words.len() as u64 + 6);
+            words.extend(asm::load(16, target));
+            words.push(asm::msr(encoding("ELR_EL2"), 16));
+            words.push(asm::ERET);
+            words.push(FMOV);
+            let mut machine = Machine::new(&V8_5_EL2, sysreg::HCR_RW, &words, jit);
+            machine.cpu.state.system.regs[reg::CPTR_EL2] = cptr;
+            machine.cpu.state.system.regs[reg::CPACR_EL1] = cpacr;
+            machine.cpu.state.refresh();
+            let offset = machine.run();
+            let label = format!("CPTR {cptr:#x} CPACR {cpacr:#x} jit {jit}");
+            match ended {
+                None => {
+                    assert_eq!(offset, None, "{label}");
+                    assert_eq!(machine.cpu.state.context.el, 1, "{label}");
+                }
+                Some((vector, level)) => {
+                    assert_eq!(offset, Some(vector), "{label}");
+                    assert_eq!(machine.cpu.state.context.el, level, "{label}");
+                    let esr = if level == 2 {
+                        reg::ESR_EL2
+                    } else {
+                        reg::ESR_EL1
+                    };
+                    assert_eq!(machine.regs()[esr], 0x1fe0_0000, "{label}");
+                }
+            }
+        }
+    }
+}

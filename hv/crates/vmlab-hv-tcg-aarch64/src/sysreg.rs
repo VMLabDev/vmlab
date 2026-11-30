@@ -794,6 +794,24 @@ pub const E2H_PAIRS: [(&str, &str); 22] = [
     ("CNTV_CVAL_EL0", "CNTHV_CVAL_EL2"),
 ];
 
+/// The place in `E2H_PAIRS` of its first timer: the pairs from there on are
+/// the timers of EL0, and none before it is one. The build fails when a
+/// change of the table moves them.
+pub const TIMER_PAIRS: usize = 16;
+const _: () = {
+    let mut at = 0;
+    while at < E2H_PAIRS.len() {
+        let timer = same(E2H_PAIRS[at].0, "CNTP_TVAL_EL0")
+            || same(E2H_PAIRS[at].0, "CNTP_CTL_EL0")
+            || same(E2H_PAIRS[at].0, "CNTP_CVAL_EL0")
+            || same(E2H_PAIRS[at].0, "CNTV_TVAL_EL0")
+            || same(E2H_PAIRS[at].0, "CNTV_CTL_EL0")
+            || same(E2H_PAIRS[at].0, "CNTV_CVAL_EL0");
+        assert!(timer == (at >= TIMER_PAIRS), "the timers close E2H_PAIRS");
+        at += 1;
+    }
+};
+
 /// E4 of phase asahi: the names `_EL12` and `_EL02`, by which EL2 reaches
 /// the registers of EL1 and EL0 that `E2H_PAIRS` takes their own names
 /// from.
@@ -848,7 +866,7 @@ const REDIRECT_HOST_EL0: [u8; COUNT] = {
         table[at] = at as u8;
         at += 1;
     }
-    let mut at = 16;
+    let mut at = TIMER_PAIRS;
     while at < E2H_PAIRS.len() {
         table[index(E2H_PAIRS[at].0)] = index(E2H_PAIRS[at].1) as u8;
         at += 1;

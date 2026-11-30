@@ -239,7 +239,7 @@ pub fn plugin_row(row: usize, state: &State) -> usize {
         return row;
     }
     let name = sysreg::ROWS[row].name;
-    sysreg::E2H_PAIRS[..16]
+    sysreg::E2H_PAIRS[..sysreg::TIMER_PAIRS]
         .iter()
         .find(|(el1, _)| *el1 == name)
         .map_or(row, |(_, el2)| sysreg::index(el2))

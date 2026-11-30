@@ -141,9 +141,10 @@ compares every encoding at EL2 with E2H and TGE with the probe of QEMU's
 `max` (166 registers that both have, every row of EL2 writing no bit that
 QEMU does not keep, and the allow-list `EL2_LEFT_OUT`), and checks that
 every row of EL2 is undefined at EL1 and on `vmlab-v8.5`. `tests/el2.rs`
-holds nine tests of E3 to E7 with the JIT off and on: the rows at EL2
+holds ten tests of E3 to E7 with the JIT off and on: the rows at EL2
 only, E2H reading as one, the names of E2H, the exceptions of EL0 under
-TGE, `HVC` and the illegal return to EL1, the routing of the interrupts,
+TGE, the FP trap of CPTR_EL2 at EL1 with TGE clear (to EL2, or to EL1 where
+CPACR_EL1 traps first), `HVC` and the illegal return to EL1, the routing of the interrupts,
 the regime EL2&0 with its TLB, a change of regime that keeps the entries
 of each, and the timers of EL2 with their lines.
 
