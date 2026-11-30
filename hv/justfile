@@ -358,6 +358,19 @@ asahi-z2 dir='target/asahi-z2':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_M1N1="$src/build/m1n1.macho" VMLAB_HV_TEST_APPLE_LINUX="$boot" VMLAB_HV_TEST_APPLE_PROXYCLIENT="$src/proxyclient" VMLAB_HV_TEST_APPLE_P4="uv run --no-project --with pyserial==3.5 --with construct==2.10.70 python3 -I $PWD/scripts/asahi-proxy-p4.py" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1
 
+# Run the proof of asahi Z7: m1n1 v1.9.9 (a development build) and Linux with virtio-mmio built from their pinned sources in dir (P7), with an ext4 root image; Linux mounts its root from virtio-blk beside the Apple devices and gets a DHCP lease on virtio-net
+[group('test')]
+asahi-z7 dir='target/asahi-z7':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	boot=$(scripts/asahi-linux.sh "{{dir}}/linux" "$src/build/m1n1.macho" z7)
+	[ -n "$boot" ] && [ -s "$boot" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_Z7_LINUX="$boot" VMLAB_HV_TEST_APPLE_Z7_ROOT="$(dirname "$boot")/root.img" cargo test --release -p vmlab-hv-tests --test s1_apple linux_mounts_its_root -- --nocapture --test-threads 1
+
 # Run S1 of the DWC2 (raspi RC12): the kernel of Raspberry Pi OS Lite, pinned and cached in dir, boots on our Pi 3B (a release build) into the image's initial RAM disk, gets a DHCP lease through the LAN9514 behind the DWC2's hub, then through the 3B+'s LAN7800, and moves 100 MiB each way over TCP, checked by SHA-256, and a SysRq typed on the hub's USB keyboard reaches the console; the serial logs go to dir/usb3b-<nic>.log
 [group('test')]
 raspi3b-usb-s1 dir='target/raspi-sd':

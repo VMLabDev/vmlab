@@ -12,17 +12,28 @@
 # (crates/vmlab-hv-tests/tests/asahi/linux-g1.config). Nothing here is
 # committed: the sources and the build go to the directory given, a cache.
 #
-# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho>
+# The stage `z7` (card Z7, K9 of the design) merges linux-z7.config over
+# the configuration of the tests, appends no initramfs, and makes an ext4
+# image `root.img` in the directory with busybox and the init of card Z7
+# (init-z7), which the kernel mounts as its root from the virtio-blk disk.
+# mke2fs makes the image from a directory (`-d`), without root.
+#
+# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z7]
 # Prints the path of the Mach-O with its payloads.
 set -euo pipefail
 
 dir=${1:?give a directory}
 m1n1=${2:?give the m1n1 Mach-O}
+stage=${3:-g1}
 [ "$dir" != "/" ] || { echo "asahi-linux: refusing /" >&2; exit 1; }
 [ -s "$m1n1" ] || { echo "asahi-linux: no m1n1 Mach-O at $m1n1" >&2; exit 1; }
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-config=$here/crates/vmlab-hv-tests/tests/asahi/linux-g1.config
-init=$here/crates/vmlab-hv-tests/tests/asahi/init
+tests=$here/crates/vmlab-hv-tests/tests/asahi
+case "$stage" in
+g1) configs=("$tests/linux-g1.config") ;;
+z7) configs=("$tests/linux-g1.config" "$tests/linux-z7.config") ;;
+*) echo "asahi-linux: the stage is g1 or z7" >&2; exit 1 ;;
+esac
 mkdir -p "$dir"
 dir=$(realpath "$dir")
 [ -n "$dir" ] && [ -d "$dir" ] && [ "$dir" != "/" ] || exit 1
@@ -33,7 +44,10 @@ alpine=https://dl-cdn.alpinelinux.org/alpine/v3.22/main
 busybox=busybox-static-1.37.0-r20
 busybox_x86_64=488ad6efd04b5a722719e79f8e0dcc2c24afd6758867af3ce41b04839e60c74b
 busybox_aarch64=ee469aee2958feffd7f64dd96655704025ff60af614f77a1d7323dc237c34da2
-bootargs="earlycon console=ttySAC0,115200 rdinit=/init"
+case "$stage" in
+g1) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
+z7) bootargs="earlycon console=ttySAC0,115200 root=/dev/vda rootfstype=ext4 rw rootwait init=/init" ;;
+esac
 
 # fetch <url> <file> <sha256>
 fetch() {
@@ -78,27 +92,44 @@ fi
 # The configuration: allnoconfig with ours over it, and every line of ours
 # must hold in the result.
 make_linux() { make -C "$src" O="$build" ARCH=arm64 LLVM=1 "$@" >&2; }
-if ! cmp -s "$config" "$build/.g1.config" 2>/dev/null; then
+merged=$(cat "${configs[@]}")
+if [ "$merged" != "$(cat "$build/.tests.config" 2>/dev/null)" ]; then
 	mkdir -p "$build"
 	make_linux allnoconfig
-	"$src/scripts/kconfig/merge_config.sh" -m -O "$build" "$build/.config" "$config" >&2
+	"$src/scripts/kconfig/merge_config.sh" -m -O "$build" "$build/.config" "${configs[@]}" >&2
 	make_linux olddefconfig
 	while IFS= read -r line; do
 		case "$line" in CONFIG_*=n) grep -qx "# ${line%=n} is not set" "$build/.config" || grep -qx "$line" "$build/.config" ;; CONFIG_*) grep -qx "$line" "$build/.config" ;; *) true ;; esac ||
 			{ echo "asahi-linux: $line does not hold in the configuration" >&2; exit 1; }
-	done < "$config"
-	cp -- "$config" "$build/.g1.config"
+	done <<< "$merged"
+	printf '%s\n' "$merged" > "$build/.tests.config"
 fi
 make_linux -j"$(nproc)" Image.gz apple/t8103-j274.dtb
 
-# The initramfs: busybox and the init of the tests.
+# The root of the stage: busybox and the init of the tests, as an
+# initramfs (g1) or as the ext4 image of the virtio-blk disk (z7).
 root=$dir/initramfs
 case "$root" in "$dir"/initramfs) rm -rf -- "$root" ;; *) exit 1 ;; esac
 mkdir -p "$root/bin" "$root/dev" "$root/proc" "$root/sys"
 install -m 0755 "$dir/busybox-aarch64/bin/busybox.static" "$root/bin/busybox"
 ln -s busybox "$root/bin/sh"
-install -m 0755 "$init" "$root/init"
-(cd "$root" && find . | LC_ALL=C sort | cpio -o -H newc --quiet -R 0:0 | gzip -9n) > "$dir/initramfs.cpio.gz"
+payloads=()
+case "$stage" in
+g1)
+	install -m 0755 "$tests/init" "$root/init"
+	(cd "$root" && find . | LC_ALL=C sort | cpio -o -H newc --quiet -R 0:0 | gzip -9n) > "$dir/initramfs.cpio.gz"
+	payloads=("$dir/initramfs.cpio.gz")
+	;;
+z7)
+	install -m 0755 "$tests/init-z7" "$root/init"
+	mkdir -p "$root/etc" "$root/usr/share/udhcpc"
+	install -m 0755 "$tests/udhcpc.script" "$root/usr/share/udhcpc/default.script"
+	echo "the root file system of card Z7" > "$root/etc/asahi-z7"
+	command -v mke2fs >/dev/null || { echo "asahi-linux: mke2fs (e2fsprogs) is missing" >&2; exit 1; }
+	rm -f -- "$dir/root.img"
+	mke2fs -q -F -t ext4 -L asahi-z7 -E root_owner=0:0 -d "$root" "$dir/root.img" 32M >&2
+	;;
+esac
 
 # The tree of the J274 without its `gpu` alias: m1n1 v1.9.9 stops preparing
 # a tree with one when the ADT has no `/arm-io/sgx`, and the machine has no
@@ -111,7 +142,7 @@ fdtput -d "$dir/t8103-j274.dtb" /aliases gpu
 # variable of m1n1 (`chosen.bootargs`).
 out=$dir/m1n1-linux.macho
 {
-	cat "$m1n1" "$dir/t8103-j274.dtb" "$build/arch/arm64/boot/Image.gz" "$dir/initramfs.cpio.gz"
+	cat "$m1n1" "$dir/t8103-j274.dtb" "$build/arch/arm64/boot/Image.gz" "${payloads[@]}"
 	printf 'chosen.bootargs=%s\n' "$bootargs"
 } > "$out.part"
 mv -- "$out.part" "$out"

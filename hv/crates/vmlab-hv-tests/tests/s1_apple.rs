@@ -22,6 +22,13 @@
 //! its `/proc/interrupts` counts move for the IRQs, the FIQs and the IPIs
 //! (P6), and a reboot through the watchdog comes back to the shell.
 //!
+//! Card Z7 adds the proof of its row, skipped with a printed reason without
+//! its inputs (`just asahi-z7` in `hv/` builds them): Linux, appended to a
+//! development build of m1n1, mounts its root from a virtio-blk disk on
+//! virtio-mmio beside the Apple devices, and busybox's udhcpc gets a lease
+//! on virtio-net from the switch of the test, whose gateway then answers a
+//! ping.
+//!
 //! No test has a time limit of its own: each waits for its line, or for the
 //! machine to end.
 
@@ -135,12 +142,26 @@ impl Running {
     }
 
     fn start_with(dir: &Path, kernel: &Path, console: &Path, vcpus: u32) -> Self {
+        let none = serde_json::json!([]);
+        Self::start_with_devices(dir, kernel, console, vcpus, &none, &none)
+    }
+
+    /// A machine with the `disks` and the `nics` of a description (card
+    /// Z7).
+    fn start_with_devices(
+        dir: &Path,
+        kernel: &Path,
+        console: &Path,
+        vcpus: u32,
+        disks: &serde_json::Value,
+        nics: &serde_json::Value,
+    ) -> Self {
         let serial_log = dir.join("serial.log");
         let desc = serde_json::json!({
             "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
             "vcpus": vcpus, "memory_mib": 8192,
             "boot": {"kind": "kernel", "kernel": kernel, "initrd": null, "cmdline": ""},
-            "disks": [], "nics": [],
+            "disks": disks, "nics": nics,
             "ports": [{"transport": "com1", "name": "console", "socket": console}],
             "serial_log": serial_log,
         });
@@ -637,4 +658,121 @@ fn linux_reaches_the_initramfs_shell_at_1_2_and_8_vcpus_and_a_watchdog_reboot_co
         }
         machine.quit();
     }
+}
+
+/// The proof of row Z7: m1n1 v1.9.9, a development build, copies the
+/// `/arm-io/virtio0` and `virtio1` nodes of the ADT into the Linux tree
+/// (M6), and Linux, appended to it with the tree of the J274 and no
+/// initramfs, finds a virtio-blk disk and a virtio-net NIC on virtio-mmio
+/// with their AIC interrupts, mounts its root from the disk
+/// (`root=/dev/vda`, ext4, read and write) and runs the init there. In its
+/// shell busybox's udhcpc gets a lease on eth0 from the test's switch, and
+/// the switch's gateway answers a ping. `just asahi-z7` builds m1n1, the
+/// kernel and the root image and sets `VMLAB_HV_TEST_APPLE_Z7_LINUX` (the
+/// Mach-O) and `VMLAB_HV_TEST_APPLE_Z7_ROOT` (the image, which the test
+/// copies).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, Linux and a root image built from their pinned sources (just asahi-z7)"
+)]
+fn linux_mounts_its_root_from_virtio_blk_and_gets_a_lease_on_virtio_net() {
+    let (Some(boot), Some(root)) = (
+        input("VMLAB_HV_TEST_APPLE_Z7_LINUX"),
+        input("VMLAB_HV_TEST_APPLE_Z7_ROOT"),
+    ) else {
+        eprintln!(
+            "skipping the virtio boot of apple Z7: set VMLAB_HV_TEST_APPLE_Z7_LINUX and \
+             VMLAB_HV_TEST_APPLE_Z7_ROOT (just asahi-z7)"
+        );
+        return;
+    };
+    use vmlab_hv_tests::switch::{LEASE_IP, MiniSwitch, SERVER_IP};
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z7-")
+        .tempdir()
+        .unwrap();
+    let image = dir.path().join("root.img");
+    std::fs::copy(&root, &image).unwrap();
+    let socket = dir.path().join("switch.sock");
+    let switch = MiniSwitch::bind(&socket).unwrap();
+    let disks = serde_json::json!([
+        {"id": "root", "path": image, "format": "raw", "read_only": false}
+    ]);
+    let mac = vmlab_hv_tests::TEST_MAC
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    let nics = serde_json::json!([
+        {"mac": mac, "attachment": {"kind": "stream", "socket": socket}}
+    ]);
+    let console = dir.path().join("console.sock");
+    let started = Instant::now();
+    let mut machine = Running::start_with_devices(dir.path(), &boot, &console, 1, &disks, &nics);
+    let log = machine.wait_for("asahi init: shell");
+    eprintln!(
+        "the shell of the root on virtio-blk after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    for line in [
+        "FDT: Adding virtio0 found in ADT",
+        "FDT: Adding virtio1 found in ADT",
+        "EXT4-fs (vda): mounted filesystem",
+        "VFS: Mounted root (ext4 filesystem) on device",
+        "asahi z7: / is /dev/root ext4 rw",
+        "asahi z7: the root file system of card Z7",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    // m1n1 adds each node before those it added already, so the order of
+    // the two virtio devices in Linux is not the ADT's.
+    assert!(
+        log.lines()
+            .any(|line| line.contains("virtio_blk virtio") && line.contains("[vda]")),
+        "no virtio-blk disk vda\n{}",
+        machine.diagnostics()
+    );
+    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut n = 0;
+    let lease = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "udhcpc -i eth0 -n -q -t 10",
+    );
+    eprintln!("== udhcpc ==\n{lease}");
+    assert!(
+        lease.contains(&format!("asahi z7: eth0 has {LEASE_IP} from {SERVER_IP}")),
+        "no lease\n{}",
+        machine.diagnostics()
+    );
+    let stats = switch.stats();
+    assert!(
+        stats.dhcp_discover && stats.dhcp_request && stats.dhcp_acked,
+        "{stats:?}"
+    );
+    assert!(stats.frames_from_guest_mac > 0, "{stats:?}");
+    let ping = shell(&mut machine, &mut serial, &mut n, &format!("ping -c 2 {SERVER_IP}"));
+    eprintln!("== ping ==\n{ping}");
+    assert!(ping.contains("2 packets received"), "{ping}");
+    let table = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
+    eprintln!("== /proc/interrupts ==\n{table}");
+    for name in ["virtio0", "virtio1"] {
+        let (count, _) = interrupts(&table, name);
+        assert!(count > 0, "{name} took no interrupt\n{table}");
+    }
+    eprintln!("== serial ==\n{}", machine.serial());
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    for line in hv
+        .lines()
+        .filter(|line| line.contains("no device") || line.contains("Undefined"))
+    {
+        eprintln!("vmlab-hv: {line}");
+    }
+    machine.quit();
 }
