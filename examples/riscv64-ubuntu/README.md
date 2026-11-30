@@ -1,28 +1,27 @@
 # riscv64-ubuntu
 
 A minimal RISC-V (riscv64) lab: one Ubuntu guest on a NAT'd segment with a
-host port-forward to SSH. Demonstrates running an emulated riscv64 VM under
-TCG on an x86 host.
+host port-forward to SSH. Demonstrates running an emulated riscv64 VM on
+vmlab-hv on an x86 host (PRD §22.7).
 
 ## Prerequisites
 
-Host needs `qemu-system-riscv64` (QEMU ≥ 8.1) and the riscv64 UEFI firmware
-(`qemu-efi-riscv64` on Debian/Ubuntu, or edk2's `RISCV_VIRT_CODE.fd` /
-`RISCV_VIRT_VARS.fd`).
+The host needs `vmlab-hv` and vmlab's guest assets, which bundle the riscv64
+firmware: OpenSBI and vmlab's EDK2 `RISCV_VIRT`. No QEMU is needed.
 
 Build the riscv64 Ubuntu template first (from the
 [vmlab-templates](https://github.com/wiltaylor/vmlab) repo):
 
 ```sh
 cd vmlab-templates/ubuntu-riscv64
-vmlab template build          # downloads the cloud image, slow under TCG
+vmlab template build          # downloads the cloud image
 vmlab template list           # confirm riscv64/ubuntu-24.04 landed in the store
 ```
 
 ## Run
 
 ```sh
-vmlab up                          # boots the guest (TCG — give it a minute or two)
+vmlab up                          # boots the guest (emulated: a minute or two)
 ssh vmlab@localhost -p 12322      # password: vmlab
 vmlab down
 ```
@@ -31,5 +30,6 @@ The provision script (`scripts/setup.ws`) waits for the guest agent and
 logs the guest's `uname -m` (should print `riscv64`) and os-release. Watch it
 with `vmlab logs`.
 
-> Note: on x86 hosts there is no KVM for riscv64, so the VM runs under TCG
-> emulation and is slow. That's expected.
+> Note: the machine has no display, so the VM runs headless on its serial
+> console (`vmlab logs ubu`). On x86 hosts there is no KVM for riscv64, so
+> it is emulated and slower than an x86 guest. That's expected.

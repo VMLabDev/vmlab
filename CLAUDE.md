@@ -118,9 +118,16 @@ the SD card, its agent on the board's UART (`agent_transport =
 starts from the published image (`source "image"`, `.img.xz`) with the agent
 written to its boot partition as cloud-init first-boot files
 (`template/sdcard.rs`).
-QEMU keeps riscv64 on the `virt` machine
-(`src/qemu/cmdline.rs` composes no q35 or pc argv), which still falls back to
-it automatically with a reason.
+**riscv64 VMs run on vmlab-hv's emulator** (§22.7, phase 3b C11): the
+riscv64 `virt` machine (`describe::riscv_virt`), OpenSBI in M-mode and then
+vmlab's own EDK2 `RISCV_VIRT` with the vmlab logo and the UEFI shell, both
+bundled under `firmware/riscv64/` (`guest/fetch-firmware.sh riscv64`,
+`guest/build-riscv-virt.sh`, `firmware::Sources::sbi`), virtio disks,
+CD-ROMs and NICs on INTx in QEMU's slots, headless (a display device the
+profile names is left out), one to eight vCPUs, what it refuses failing `up`
+by name with no fallback, and existing QEMU identities migrating at the next
+start. QEMU runs an aarch64 or riscv64 VM only when a setting names it
+(`src/qemu/cmdline.rs` composes no q35 or pc argv).
 **Existing x86 QEMU identities migrate at the next start** (§22.3), including
 identities inferred from old disks and inherited by clones from frozen worktree
 generations. Explicit machine and host settings still take precedence. Machine

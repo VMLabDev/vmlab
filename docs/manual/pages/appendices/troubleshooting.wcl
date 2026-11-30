@@ -44,8 +44,8 @@ page apx_troubleshooting {
   h2 "KVM is unavailable and the guest runs under TCG"
   code text { source = "{machine}: KVM unavailable for {arch} — falling back to TCG (slow)" }
   p <<DOC
-    This is a warning, not an error, for an aarch64 guest, which vmlab-hv
-    runs on its emulator, and a riscv64 guest on QEMU. The
+    This is a warning, not an error, for an aarch64 or riscv64 guest that a
+    setting puts on QEMU; vmlab-hv runs both on its own emulator. The
     [machine](guide_architecture) still boots, and every instruction is
     emulated. Boot takes
     minutes rather than seconds and provisioning runs at the same pace.
@@ -83,7 +83,7 @@ page apx_troubleshooting {
   table {
     rows:
       | "Message" | "Cause" | "Fix" |
-      | "`{arch} UEFI firmware not found; tried: {paths}; vmlab's own firmware was not found either …`" | "The guest assets that carry vmlab's own OVMF and AAVMF are missing from every guest asset directory, and the host has no distribution firmware to fall back to. riscv64 has no bundled firmware, so only the host's counts." | "Reinstall the guest assets (`install.sh`, or `just guest-install` from a checkout), or point `firmware_dir` in the [host config](ref_host) at a copy. For riscv64, install `qemu-efi-riscv64`." |
+      | "`{arch} UEFI firmware not found; tried: {paths}; vmlab's own firmware was not found either …`" | "The guest assets that carry vmlab's own OVMF, AAVMF and riscv64 EDK2 are missing from every guest asset directory, and the host has no distribution firmware to fall back to." | "Reinstall the guest assets (`install.sh`, or `just guest-install` from a checkout), or point `firmware_dir` in the [host config](ref_host) at a copy." |
       | "`{arch} UEFI VARS template not found; tried: {paths}`" | "Host fallback only: a distribution's firmware code was found but its variable-store template was not." | "Reinstall the guest assets, or install the same firmware package; the two ship together." |
       | "`{arch} secure boot needs a UEFI VARS template with keys enrolled …`" | "`secure_boot = true`, the bundled firmware is missing, and the host has a secure-boot build but no variable store with Microsoft's keys enrolled beside it. Arch's `edk2-ovmf` is one such build. A blank store boots in setup mode and enforces nothing, so vmlab refuses it." | "Reinstall the guest assets: they carry `OVMF_VARS_4M.ms.fd` (x86_64) and `AAVMF_VARS.ms.fd` (aarch64), enrolled." |
       | "`firmware_dir {dir} is the {arch} firmware this host config chose, and it lacks …`" | "The host config's `firmware_dir` has a directory for this architecture, which makes it the only place that architecture is looked up, and the pair the VM needs is not in it." | "Add the named file, or remove the architecture's directory to fall back to vmlab's own firmware." |
