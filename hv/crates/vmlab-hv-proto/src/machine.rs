@@ -719,6 +719,9 @@ pub enum NicModel {
     /// The LAN7800 behind the two hubs of a LAN7515 on the DWC2, the NIC of
     /// the Raspberry Pi 3B+; the Pi 3B takes it too (phase raspi, RC12).
     Lan7800,
+    /// The Cadence GEM of RP1, the wired NIC of the Raspberry Pi 5 (phase
+    /// raspi, RC16): no PCI address, the stream attachment.
+    CadenceGem,
 }
 
 impl NicModel {

@@ -7,6 +7,7 @@
 
 mod attached;
 pub mod dwc2;
+pub mod dwc3;
 mod host;
 mod hub;
 mod keyboard;

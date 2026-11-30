@@ -72,6 +72,9 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use vm_memory::{Bytes, GuestAddress};
 
+use super::phy::Phy;
+#[cfg(test)]
+use super::phy::{BMSR_AN_COMPLETE, BMSR_LINK, PHY_ID};
 use super::{Link, LinkClient, MAX_FRAME, fold, ones_sum};
 use crate::{BusDevice, DeviceError, GuestMemory, IrqLine, Resettable, Snapshot};
 
@@ -177,80 +180,9 @@ const TX_CSUM_START_SHIFT: u32 = 16;
 /// The MDIO address of the PHY: `ethernet-phy@1` of the Pi 4B's and the
 /// Pi 400's trees. The CM4's tree has `ethernet-phy@0` (card RC7).
 pub const PHY_ADDRESS: u32 = 1;
-/// The PHY's identifier (registers 2 and 3): no Linux PHY driver claims it.
-const PHY_ID: [u16; 2] = [0x766d, 0x6c01];
 
 /// A frame gathered from transmit descriptors cannot grow past this.
 const MAX_TX_FRAME: usize = MAX_FRAME + STATUS_BLOCK;
-
-/// The clause 22 registers of the PHY.
-#[derive(Clone, Serialize, Deserialize)]
-struct Phy {
-    regs: Vec<u16>,
-}
-
-const BMCR: usize = 0;
-const BMSR: usize = 1;
-const ANLPAR: usize = 5;
-const ANER: usize = 6;
-const GBSR: usize = 10;
-const BMCR_RESET: u16 = 1 << 15;
-const BMCR_POWER_DOWN: u16 = 1 << 11;
-const BMCR_ISOLATE: u16 = 1 << 10;
-const BMCR_RESTART_AN: u16 = 1 << 9;
-/// 10 and 100 Mb/s in both duplexes, extended status, preamble
-/// suppression, negotiation, extended registers.
-const BMSR_FIXED: u16 = 0x7949;
-const BMSR_LINK: u16 = 1 << 2;
-const BMSR_AN_COMPLETE: u16 = 1 << 5;
-/// The partner: 10 and 100 Mb/s in both duplexes, acknowledged.
-const ANLPAR_PARTNER: u16 = 0x41e1;
-/// The partner: 1000 Mb/s in both duplexes; both receivers good.
-const GBSR_PARTNER: u16 = 0x3c00;
-
-impl Phy {
-    fn new() -> Self {
-        let mut regs = vec![0u16; 32];
-        // Negotiation on, full duplex, 1000 Mb/s.
-        regs[BMCR] = 0x1140;
-        regs[2] = PHY_ID[0];
-        regs[3] = PHY_ID[1];
-        // We advertise 10 and 100 Mb/s in both duplexes, and 1000 full and
-        // half; we can do 1000BASE-T in both duplexes.
-        regs[4] = 0x01e1;
-        regs[9] = 0x0300;
-        regs[15] = 0x3000;
-        Self { regs }
-    }
-
-    fn link(&self, carrier: bool) -> bool {
-        carrier && self.regs[BMCR] & (BMCR_POWER_DOWN | BMCR_ISOLATE) == 0
-    }
-
-    fn read(&self, reg: usize, carrier: bool) -> u16 {
-        let up = self.link(carrier);
-        match reg {
-            BMSR if up => BMSR_FIXED | BMSR_LINK | BMSR_AN_COMPLETE,
-            BMSR => BMSR_FIXED,
-            ANLPAR if up => ANLPAR_PARTNER,
-            ANER if up => 0x0001,
-            GBSR if up => GBSR_PARTNER,
-            ANLPAR | ANER | GBSR => 0,
-            2 | 3 | 15 => self.regs[reg],
-            _ => self.regs[reg & 31],
-        }
-    }
-
-    fn write(&mut self, reg: usize, value: u16) {
-        match reg {
-            BMCR if value & BMCR_RESET != 0 => *self = Self::new(),
-            // A restarted negotiation completes at once.
-            BMCR => self.regs[BMCR] = value & !BMCR_RESTART_AN,
-            BMSR | 2 | 3 | ANLPAR | ANER | GBSR | 15 => {}
-            _ => self.regs[reg & 31] = value,
-        }
-    }
-}
 
 /// A frame being gathered from the descriptors of one transmit ring.
 #[derive(Clone, Default, Serialize, Deserialize)]

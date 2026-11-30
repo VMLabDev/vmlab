@@ -1,6 +1,7 @@
 //! Emulated NICs that are not virtio: the e1000 82540EM and the PCnet
 //! Am79C970A of the pc machine (phase 4b), the GENET v5 of the Raspberry
-//! Pi 4B (phase raspi, RC6), and the link they use.
+//! Pi 4B (phase raspi, RC6), the Cadence GEM of RP1 on the Raspberry Pi 5
+//! (RC16), and the link they use.
 //!
 //! A [`Link`] is a NIC's connection to vmlab's switch: whole Ethernet frames
 //! in vmlab's stream framing (a 4-byte big-endian length, then the frame)
@@ -11,8 +12,10 @@
 //! through [`LinkClient`], so a quiesced model touches no guest memory.
 
 pub mod e1000;
+pub mod gem;
 pub mod genet;
 pub mod pcnet;
+pub(crate) mod phy;
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
