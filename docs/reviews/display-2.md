@@ -51,6 +51,11 @@ and to vmlab-hv's own RFB server for a capture of a machine with a `gpu {}`
 
 ### F8. hvdisplay: the damage of one frame is read with no limit (crash, security)
 
+- Status: fixed by card #1071 (`c39851ce`). A `FrameReady` is refused above
+  65535 damage rectangles or 512 MiB of clipped damage, before a byte is read.
+  Proof tests: `the_stream_refuses_more_damage_than_a_server_may_send` and
+  `the_stream_takes_the_most_damage_a_server_may_send`
+  (`src/hvdisplay/tests.rs`).
 - Where: `src/hvdisplay.rs:357-387` (`decode`, the `FrameReady` arm),
   `129-146` (`Surface::read`), `335-342` (`read_frames`),
   `display/protocol.rs:325-328` (the only limit on the damage count),
@@ -89,6 +94,12 @@ and to vmlab-hv's own RFB server for a capture of a machine with a `gpu {}`
 
 ### F9. The console TCP bridge opens the console to every local user (security)
 
+- Status: fixed by card #1070 (`07c15f12`). Each bridge has a random password
+  and asks every TCP peer for it with VNC authentication (security type 2)
+  before it connects to `vnc.sock`. The viewer vmlab starts gets the password.
+  The handshake and its DES are in `src/vnc_auth.rs`. Proof test:
+  `the_console_bridge_does_not_serve_an_unknown_tcp_peer`
+  (`src/cli/console.rs`).
 - Where: `src/cli/console.rs:125-162` (`bridge`), `63-74` (the `--tcp`
   path), `85-89` and `98-119` (the detached helper), `src/viewer.rs:167-177`
   (which viewers get a bridge), `display/rfb.rs:87-91` (security type None).
@@ -127,6 +138,12 @@ and to vmlab-hv's own RFB server for a capture of a machine with a `gpu {}`
 
 ### F10. Keys and buttons stay down after a display client disconnects (wrong result)
 
+- Status: fixed by card #1072 (`98350f65`). The display server records the
+  keys and the button mask each connection holds down. When a native or RFB
+  connection ends, it sends a key up for each key no other connection holds,
+  and the button mask the other connections hold. Proof tests:
+  `a_disconnect_releases_what_the_client_held` in `tests/native.rs` and
+  `tests/rfb.rs` of `hv/crates/vmlab-hv-display`.
 - Where: `display/core.rs:572-632` (`serve_native`, the end of a
   connection), `633-701` (`native_input`), `display/rfb.rs:111-120` and
   `122-190` (the RFB reader and its end), `vmm/display.rs:549-585`
@@ -165,6 +182,16 @@ and to vmlab-hv's own RFB server for a capture of a machine with a `gpu {}`
 
 ### F11. hvdisplay: the handshake has no timeout and holds the input lock (wrong result)
 
+- Status: fixed by card #1071 (`c39851ce`). The Hello exchange ends at a
+  deadline that a watchdog enforces by shutting the socket down, and the
+  capture's one deadline covers it. An input connection bounds the handshake
+  and each write, and keeps no connection that failed, so the input lock is
+  given back. Proof tests:
+  `a_capture_gives_up_on_a_server_that_never_answers_the_hello`,
+  `input_gives_up_on_a_server_that_never_answers_the_hello`,
+  `input_gives_up_on_a_server_that_stops_reading` (`src/hvdisplay/tests.rs`)
+  and `input_to_a_silent_hypervisor_gives_the_lock_back`
+  (`src/labd/hypervisor/vmlab_hv/display.rs`).
 - Where: `src/hvdisplay.rs:42-64` (`connect`), `157-169` (the capture sets
   its deadline after `connect` returns), `235-254` (`InputConn::send`),
   `274-279` (`NativeStream::connect`), `display/client.rs:18-27`
@@ -206,6 +233,10 @@ and to vmlab-hv's own RFB server for a capture of a machine with a `gpu {}`
 
 ### F12. The console TCP bridge does not pass a close (wrong result)
 
+- Status: fixed by card #1070 (`07c15f12`). A bridged connection ends when
+  either copy ends, and both sides are then shut down (`serve_viewer`). Proof
+  tests: `the_bridge_passes_a_server_close_to_the_viewer` and
+  `the_bridge_passes_a_viewer_close_to_the_server` (`src/cli/console.rs`).
 - Where: `src/cli/console.rs:150-157`, `display/core.rs:296-337` (the
   session list that both display sockets share), `display/rfb.rs:82`.
 - Why it is a fault: each bridged connection runs two `tokio::io::copy`
@@ -241,6 +272,11 @@ and to vmlab-hv's own RFB server for a capture of a machine with a `gpu {}`
 
 ### F13. The viewer replaces a non-text host clipboard at focus (wrong result)
 
+- Status: fixed by card #1073 (`de0f189c`). The clipboard bridge keeps a
+  baseline of the guest text. While the host clipboard holds no text, the
+  guest text replaces it only after the guest text changes. Proof test:
+  `focus_does_not_replace_a_host_clipboard_without_text`
+  (`viewer/clipboard.rs`).
 - Where: `viewer/clipboard.rs:109-115` (`focus` forgets what it knew),
   `156-189` (`synchronize`), `170-174` (a host clipboard without text is
   passed over).
@@ -269,6 +305,15 @@ and to vmlab-hv's own RFB server for a capture of a machine with a `gpu {}`
 
 ### F14. A VGA mode of height 0 makes every publish fail (wrong result)
 
+- Status: fixed by card #1072 (`98350f65`). `StandardVga::mode()` keeps the
+  256-colour height at 1 or more. A failing capture no longer refuses a new
+  native or RFB client, which gets the last valid frame, and `poll_display`
+  warns at most once per 5 seconds. Proof tests:
+  `an_active_vga_mode_has_at_least_one_row`
+  (`hv/crates/vmlab-hv-devices/src/display/tests.rs`),
+  `a_failing_source_does_not_refuse_a_new_client` and
+  `a_failing_source_does_not_refuse_a_new_rfb_client` (`tests/native.rs` and
+  `tests/rfb.rs` of `hv/crates/vmlab-hv-display`).
 - Where: `hv/crates/vmlab-hv-devices/src/display/mod.rs:622-648` (`mode`:
   the 256-colour branch divides the height by the scan-line count),
   `282-287` (`scanout_active`), `display/core.rs:105-126` (`validate`
@@ -310,6 +355,13 @@ and to vmlab-hv's own RFB server for a capture of a machine with a `gpu {}`
 
 ### F15. `gui = true` on a template build opens no viewer, and says the wrong thing (cosmetic)
 
+- Status: fixed by card #1073 (`de0f189c`). A `gui = true` build no longer
+  opens a viewer from the build itself. The build's `template.op.console`
+  event carries the machine's hypervisor and `gui`, and the CLI opens it with
+  `viewer::open_for`, the same choice as `vmlab console`, so a discovered TCP
+  viewer is used too. The `open_when_ready` path and its message are gone.
+  Proof test: `a_build_gui_finds_a_viewer_when_remote_viewer_is_installed`
+  (`src/viewer.rs`).
 - Where: `src/viewer.rs:298-317` (`open_when_ready`), `160-187`
   (`detect_vnc`: `remote-viewer` is `Transport::Tcp`), `9-14` (the module
   text), `src/template/build.rs:622-624` and `:1357`,
