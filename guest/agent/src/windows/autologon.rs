@@ -1,6 +1,7 @@
 //! Autologon on a Windows guest (apps console H7): read the Winlogon values
 //! and the LSA secret, perform the steps `crate::autologon::plan` decides,
-//! and say who is logged on at the console session.
+//! and say who is logged on at the console session. The one policy value
+//! the plan sets, `EnableFirstLogonAnimation`, is under [`POLICIES`].
 //!
 //! The agent runs as LocalSystem, which may open the LSA policy for secrets
 //! and write under `HKLM`.
@@ -13,8 +14,9 @@ use windows_sys::Win32::Security::Authentication::Identity::{
     POLICY_CREATE_SECRET, POLICY_GET_PRIVATE_INFORMATION,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_SZ, RegCloseKey,
-    RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_DWORD,
+    REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SERVER_HANDLE, WTSDomainName, WTSFreeMemory, WTSGetActiveConsoleSessionId,
@@ -25,11 +27,13 @@ use windows_sys::Win32::System::SystemInformation::{ComputerNameNetBIOS, GetComp
 use super::port::wide;
 use crate::autologon::{
     AUTO_ADMIN_LOGON, AUTO_LOGON_COUNT, Current, DEFAULT_DOMAIN_NAME, DEFAULT_USER_NAME,
-    PLAIN_PASSWORD, Step, plan,
+    FIRST_LOGON_ANIMATION, PLAIN_PASSWORD, Step, plan,
 };
 
 /// The Winlogon key under `HKLM`.
 const WINLOGON: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
+/// The System policies key under `HKLM`.
+const POLICIES: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
 /// The LSA secret Winlogon reads the autologon password from.
 const SECRET: &str = "DefaultPassword";
 
@@ -44,6 +48,7 @@ pub fn set(logon: &Logon) -> Result<bool, String> {
             Step::StoreSecret(secret) => store_secret(secret)?,
             Step::SetValue(name, data) => set_value(name, data)?,
             Step::DeleteValue(name) => delete_value(name)?,
+            Step::SetPolicy(name, data) => set_policy(name, *data)?,
         }
     }
     Ok(!steps.is_empty())
@@ -116,6 +121,7 @@ fn read_current() -> Result<Current, String> {
         plain_password: get_value(PLAIN_PASSWORD)?.is_some(),
         auto_logon_count: get_value(AUTO_LOGON_COUNT)?.is_some(),
         secret: retrieve_secret()?,
+        first_logon_animation: get_policy(FIRST_LOGON_ANIMATION)?,
     })
 }
 
@@ -129,7 +135,11 @@ impl Drop for Key {
 }
 
 fn open_winlogon(access: u32) -> Result<Key, String> {
-    let path = wide(WINLOGON);
+    open_key(WINLOGON, access)
+}
+
+fn open_key(key_path: &str, access: u32) -> Result<Key, String> {
+    let path = wide(key_path);
     let mut hkey: HKEY = std::ptr::null_mut();
     // SAFETY: out-handle owned by `Key`.
     let rc = unsafe {
@@ -142,9 +152,69 @@ fn open_winlogon(access: u32) -> Result<Key, String> {
         )
     };
     if rc != ERROR_SUCCESS {
-        return Err(format!(r"opening HKLM\{WINLOGON}: {}", win32(rc)));
+        return Err(format!(r"opening HKLM\{key_path}: {}", win32(rc)));
     }
     Ok(Key(hkey))
+}
+
+/// A `DWORD` under [`POLICIES`], `None` where the key or the value is
+/// absent, unreadable or not a `DWORD`: the plan then writes it.
+fn get_policy(name: &str) -> Result<Option<u32>, String> {
+    let key = match open_key(POLICIES, KEY_QUERY_VALUE) {
+        Ok(key) => key,
+        Err(_) => return Ok(None),
+    };
+    let v = wide(name);
+    let mut kind = 0u32;
+    let mut data = [0u8; 4];
+    let mut len = data.len() as u32;
+    // SAFETY: a fetch into a four-byte buffer whose size is passed.
+    let rc = unsafe {
+        RegQueryValueExW(
+            key.0,
+            v.as_ptr(),
+            std::ptr::null(),
+            &mut kind,
+            data.as_mut_ptr(),
+            &mut len,
+        )
+    };
+    if rc != ERROR_SUCCESS || kind != REG_DWORD || len != 4 {
+        return Ok(None);
+    }
+    Ok(Some(u32::from_le_bytes(data)))
+}
+
+/// Write a `DWORD` under [`POLICIES`], creating the key where it is absent.
+fn set_policy(name: &str, data: u32) -> Result<(), String> {
+    let path = wide(POLICIES);
+    let mut hkey: HKEY = std::ptr::null_mut();
+    // SAFETY: out-handle owned by `Key`.
+    let rc = unsafe {
+        RegCreateKeyExW(
+            HKEY_LOCAL_MACHINE,
+            path.as_ptr(),
+            0,
+            std::ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE | KEY_WOW64_64KEY,
+            std::ptr::null(),
+            &mut hkey,
+            std::ptr::null_mut(),
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return Err(format!(r"opening HKLM\{POLICIES}: {}", win32(rc)));
+    }
+    let key = Key(hkey);
+    let v = wide(name);
+    let bytes = data.to_le_bytes();
+    // SAFETY: an open key and a four-byte DWORD with its size.
+    let rc = unsafe { RegSetValueExW(key.0, v.as_ptr(), 0, REG_DWORD, bytes.as_ptr(), 4) };
+    if rc != ERROR_SUCCESS {
+        return Err(format!(r"writing HKLM\{POLICIES}\{name}: {}", win32(rc)));
+    }
+    Ok(())
 }
 
 /// A value of the Winlogon key as text, `None` where it is absent. A

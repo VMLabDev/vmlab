@@ -59,7 +59,8 @@ or **not run** with the reason.
   desktop until it ends, and on this image it did not end by itself; the
   program's window is captured and shown, but keys go to the animation. The
   lab turns it off with the policy `EnableFirstLogonAnimation = 0` in its
-  provision. A lab with `autologon = true` and a fresh account meets it too.
+  provision. A lab with `autologon = true` and a fresh account met it too,
+  until #1422: the agent's autologon now sets the policy itself.
 - **F4** (from the e2e runs). RDP RemoteApp (`app.rdp`) needs three things
   the console path does not: an X server with a window manager and no ARGB
   visual (xfreerdp3 fails with BadAtom and BadMatch on bare Xvfb), no session
