@@ -571,7 +571,10 @@ impl Writer {
         let m = &self.memory;
         // The last window's fields stay in the slot until the first frame:
         // the host reads none of them while this differs from the sequence.
-        m.w32(base + S_PUBLISHING, Self::next_seq(self.seqs[slot as usize]));
+        m.w32(
+            base + S_PUBLISHING,
+            Self::next_seq(self.seqs[slot as usize]),
+        );
         fence(Ordering::SeqCst);
         m.w64(base + S_WINDOW, id);
         m.w32(base + S_FRONT, 0);

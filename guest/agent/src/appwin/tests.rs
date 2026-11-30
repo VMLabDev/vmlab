@@ -289,14 +289,21 @@ fn the_publishing_sequence_runs_ahead_until_a_frame_of_the_window_is_whole() {
         writer
             .publish(&window, &frame(64, 32, value), Some((0, 31)))
             .unwrap();
-        assert_eq!((m.r32(base + S_SEQ), m.r32(base + S_PUBLISHING)), (seq, seq));
+        assert_eq!(
+            (m.r32(base + S_SEQ), m.r32(base + S_PUBLISHING)),
+            (seq, seq)
+        );
     }
     let slot = window.slot();
     writer.free(window);
     let small = writer.claim(8, 4, Geometry::default()).unwrap();
     assert_eq!(small.slot(), slot);
     assert_eq!(
-        (m.r32(base + S_SEQ), m.r32(base + S_WIDTH), m.r32(base + S_PUBLISHING)),
+        (
+            m.r32(base + S_SEQ),
+            m.r32(base + S_WIDTH),
+            m.r32(base + S_PUBLISHING)
+        ),
         (2, 64, 3),
         "the old window's frame is still in the slot, and named as no frame of this one"
     );
