@@ -1,0 +1,22 @@
+import <vmlab.wcl>
+
+// Shared apps from a Windows guest (apps_windows): the console path (D5 of
+// hv/docs/plans/apps-console/DESIGN.md) and RDP RemoteApp on one Windows 11
+// guest. The window device needs Secure Boot off (D9) and a console session,
+// which autologon of the default login gives; the provision creates that
+// account before `up` applies autologon.
+lab "e2e-apps-windows" {
+  vm "win" {
+    template      = "x86_64/windows-11@26100.1742.11#standard"
+    cpus          = 4
+    memory        = 6GiB
+    secure_boot   = false
+    window_device = true
+    login "dev" {
+      user      = "dev"
+      password  = "E2e-console-1!"
+      autologon = true
+    }
+    provision "scripts/account.ws" { }
+  }
+}
