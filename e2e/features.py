@@ -210,7 +210,7 @@ FEATURES: dict[str, str] = {
     "worktree.clone": "`up` in a linked worktree clones each machine from the main checkout's freeze",
     "worktree.clone.macs": "a worktree machine keeps the frozen MACs, and the main and worktree labs run at once",
     # -- architectures -----------------------------------------------------
-    "arch.emulated": "an aarch64 guest under emulation: vmlab-hv's, or QEMU's TCG on a QEMU run",
+    "arch.emulated": "aarch64 and riscv64 guests under emulation: vmlab-hv's, or QEMU's TCG for aarch64 on a QEMU run",
     "vm.legacy.freedos": "FreeDOS 1.3: agent, exec, disk roundtrip, display and stop",
     "vm.legacy.windows98": "Windows 98 SE: agent, exec, disk roundtrip, display and stop",
     "vm.legacy.windows7": "Windows 7 7600.0.1: agent, exec, disk roundtrip, display and stop",
@@ -310,10 +310,12 @@ _GROUPS: dict[str, list[str]] = {
 
 # Features in scope on every run, and why (PRD §22): the aarch64 guest runs
 # on vmlab-hv's emulator on a vmlab run (phase 3d), and a QEMU run pins it to
-# QEMU, the troubleshooting route. QEMU runs no x86 guest, so on a QEMU run
-# nothing else is in scope.
+# QEMU, the troubleshooting route. The riscv64 guest runs on vmlab-hv's
+# emulator on a vmlab run (phase 3b) and on no QEMU run: no run starts a
+# qemu-system-riscv64. QEMU runs no x86 guest, so on a QEMU run nothing else
+# is in scope.
 EVERY_RUN: dict[str, str] = {
-    "arch.emulated": "an aarch64 guest, which vmlab-hv emulates, and QEMU on a QEMU run",
+    "arch.emulated": "aarch64 and riscv64 guests, which vmlab-hv emulates, and the aarch64 one on QEMU on a QEMU run",
 }
 
 # Why a QEMU run skips every other feature.

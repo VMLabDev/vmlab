@@ -1,4 +1,4 @@
-# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256), C3 (#1257), C4 (#1276), C6 (#1322), C7 (#1338), C8 (#1323), C8b (#1339), C9 (#1384) and C10 (#1385)
+# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256), C3 (#1257), C4 (#1276), C6 (#1322), C7 (#1338), C8 (#1323), C8b (#1339), C9 (#1384), C10 (#1385), C11 (#1401) and C12 (#1406)
 
 Card C3 (F and D) follows the part of C2, and card C4 (privilege, the CSRs,
 PMP and translation) is the last part of this file.
@@ -1808,3 +1808,185 @@ L2 (the RVWMO memory model and `fence`, the A extension's `lr` and `sc`),
 L10 (QEMU 11.1.3 as a running program, its plugin stream and its guest's
 answers). The x86 store buffer: the Intel SDM, volume 3, "Memory Ordering".
 No QEMU source was read (X1), no GPL emulator was used (X2).
+
+# Card C11 (#1401): the vmlab side
+
+The proof of row C11 of the design: the firmware bundle gives the same bytes
+twice, the unit tests of the selection, the refusals and the description,
+and a riscv64 lab that comes up with `vmlab up` on vmlab-hv next to one that
+is refused at `up` by name. All numbers come from helios on 2026-11-30.
+
+## What C11 holds
+
+- **F1.** `guest/build-riscv-virt.sh` builds `RISCV_VIRT_CODE.fd` and
+  `RISCV_VIRT_VARS.fd` (32 MiB each) from the edk2 source that
+  `build-ovmf.sh` pins, with Debian's `RISCV64_FLAGS`, `-DBUILD_SHELL=TRUE`,
+  vmlab's vendor and version PCDs, `guest/logo/Logo.bmp`, seeded stack
+  cookies and `-ffile-prefix-map` (`guest/riscv-virt/reproducible-source-path.patch`),
+  by Bootlin's GCC 14.3 (`scripts/guest-toolchains.sh riscv64`, a new last
+  layer of `build/Dockerfile`; Ubuntu's `gcc-riscv64-linux-gnu` conflicts
+  with `gcc-multilib`). The EDK2 build carries the UEFI shell: it is the
+  platform's default, said on the command line, and the script refuses a
+  build without `Shell.efi`. This answers C7's F3: Debian's binary also
+  has the shell compiled in, and a VM with a bootable disk never reaches it.
+- **F2.** `guest/fetch-firmware.sh riscv64` takes `fw_dynamic.bin` from
+  Debian's `opensbi` 1.8.1-1 (sha256 `fc7a5de7…`), the version QEMU 11.1.3
+  loads, from snapshot.debian.org once the pool has dropped it.
+- **F3.** `firmware/riscv64/` holds the three images, `VERSION`,
+  `BUILDINFO` and `COPYRIGHT` (Debian's `copyright` of `opensbi` and then of
+  `edk2`, under a heading each). `guest/package.sh` builds and requires it.
+  `firmware::Sources::sbi` finds OpenSBI as the EDK2 pair is found: the
+  host config's `firmware_dir`, the bundle, then the host's.
+- **H1, H4.** `emulated_guest` is true for riscv64: automatic selection
+  puts every riscv64 VM on vmlab-hv with no fallback, an existing QEMU
+  identity moves at the next start (`QemuMigration`), and `hypervisor =
+  "qemu"` stays a troubleshooting setting.
+- **H2.** `riscv_virt_hardware_refusals` in `src/config/hypervisor.rs`, the
+  one list read by validation and the lab daemon, refuses the list of V4
+  plus secure boot and more than 14 GiB, each in a sentence that names
+  riscv64. A display device the profile names is left out
+  (`emulated_display_left_out`), and the VM is headless.
+- **H3.** `describe::riscv_virt`: `riscv_virt` firmware with `sbi`, the
+  agent's virtio-serial at slot 1, the disks, the CD-ROMs as read-only
+  virtio-blk, then the NICs (stream or TAP queues without vhost-net), as
+  QEMU's argv places them.
+- **H5, H6.** The firmware lookup, `install.sh`, the PRD (§5.2, §22, §22.7),
+  the manual, `CLAUDE.md`, `docs/agents/qemu-removal-remaining.md` and
+  `examples/riscv64-ubuntu`. vmlab has no `vmlab doctor` verb, so there was
+  nothing to change there.
+
+## The same bytes twice
+
+`build/run.sh bash guest/build-firmware.sh riscv64` in the image
+`vmlab-build-b1401` (this branch's `build/Dockerfile`), twice, each from an
+empty `firmware/riscv64/` and in its own temporary edk2 tree:
+
+| File | sha256, both runs |
+|---|---|
+| `RISCV_VIRT_CODE.fd` | `489db47885e292d3be7a3de85a7a1ff7ccab8a3d1503ff86584c9838b057da19` |
+| `RISCV_VIRT_VARS.fd` | `ea8094e953b1215444bd001ee1cf22818f1f7f8abcb158e62180cbaa6c1f70af` |
+| `fw_dynamic.bin` | `fc2f3926245672a08c3d6574875705b6fd7958d25a71952603d851bab51d1e1c` |
+| `COPYRIGHT` | `32a2dba9e396d88e297164d0d60807a1270c326cf6515a0a7fea6d6b4efcf980` |
+
+`cmp` found `VERSION` and `BUILDINFO` the same too.
+
+## The unit tests
+
+- `config::hypervisor`: `automatic_selection_puts_riscv64_on_vmlab_hv_and_migrates_existing_qemu`,
+  `a_riscv64_vm_is_refused_what_its_virt_machine_lacks_by_name`,
+  `every_riscv64_linux_template_selects_vmlab_hv_and_runs_headless`, and the
+  QEMU tests moved from riscv64 to ppc64 as the architecture vmlab-hv does
+  not run.
+- `vmlab_hv::describe`: `a_riscv64_vm_is_the_emulated_riscv_virt_machine_in_qemus_slots`,
+  `what_a_riscv64_launch_cannot_describe_is_refused`.
+- `qemu::firmware`: `riscv64_bundled_pair_and_sbi_beat_the_hosts`.
+- `config::validate`: `tcg_and_another_arch_on_vmlab_are_refused` (riscv64
+  with `accel = "kvm"`).
+- `guest/tests/test_build_firmware.py`: the riscv64 route.
+
+## vmlab up
+
+A release build of the branch, run under its own XDG directories so that it
+started its own supervisor, against the local store's templates:
+
+- A lab whose riscv64 VM declares 9 vCPUs, a TPM, `usb = true`, `audio` and
+  a `cpu_model`: `vmlab validate` and `vmlab up` exit 1 with five errors,
+  one per device, each naming riscv64.
+- `riscv64/debian-13` at 2 vCPUs and 2 GiB with one NIC, on the host's
+  firmware (before the bundle existed): `up` exit 0, `hypervisor=vmlab`,
+  ready 45 s after `up`; `uname -m` is `riscv64`, `nproc` is 2; no
+  `qemu-system-riscv64` ran; `vm screenshot` says the machine has no
+  display. The NIC (slot 3, `enp0s3`) took a DHCP lease from the segment
+  and pinged its gateway once a `.network` file named it: the template's
+  netplan matches its build-time MAC (`enp0s5`), which is the template's
+  matter, not the machine's.
+- The same template on the bundle installed under the data directory: the
+  description names `firmware/riscv64/RISCV_VIRT_CODE.fd` and
+  `fw_dynamic.bin`, and the VM was ready 48 s after `up`.
+- A blank 1 GiB disk on the bundle: OpenSBI v1.8.1, then `RISC-V EDK2
+  firmware version 2026.08+ds-2-vmlab`, `UEFI v2.70 (vmlab, 0x00010000)`,
+  `UEFI Interactive Shell v2.2` and `Shell>` on the serial log, 10 s after
+  `up`. The logo is seen only on a display, which the machine gains with R2.
+
+## Speed
+
+No code of `hv/` changed (the vmlab-hv binary of this branch is next's), so
+the bench rows of the core stand as C10 left them.
+
+## Sources
+
+L4 and L5 (the licences of OpenSBI and EDK2, and Debian's `copyright`
+files that ship beside them), Debian's `debian/rules` of `edk2`
+2026.08+ds-2 for the flags. No QEMU source was read (X1), no GPL emulator
+was used (X2).
+
+# Card C12 (#1406): e2e `arch.emulated` for riscv64
+
+The proof of row C12 of the design (O7): `just e2e::run` for
+`arch.emulated` on `--hypervisor vmlab` runs a riscv64 guest on vmlab-hv
+to the UEFI shell on the serial log, and no product path starts a
+`qemu-system-riscv64`. All numbers come from helios on 2026-11-30.
+
+## What C12 holds
+
+- `e2e/labs/admin-lab` gains `rv01`: riscv64, `template = "scratch"`, one
+  vCPU, 512 MiB and a blank 1 GiB disk, beside `arm01` and `arm16`.
+- `emulated_aarch64` in `e2e/scenarios/admin.py` checks, on a vmlab run,
+  that `rv01`'s process is `vmlab-hv`, that no `qemu-system-riscv64` runs,
+  that its description is `riscv64`, `tcg`, `virt` with the `riscv_virt`
+  firmware, the bundled `RISCV_VIRT_CODE.fd` and OpenSBI `fw_dynamic.bin`
+  under `/usr/share/vmlab/guest/firmware/riscv64`, and no display, tablet
+  or USB keyboard, and then waits for `OpenSBI`, `UEFI Interactive Shell`
+  and `Shell>` on its serial log. A QEMU run still starts `arm01` alone,
+  so it starts no riscv64 guest.
+- The firmware stage of `e2e/Dockerfile` builds `riscv64` beside `x86_64`
+  and `aarch64` (`guest/build-riscv-virt.sh` and its patch), so the image
+  carries the bundle that a release installs.
+- The scope tables of `e2e/features.py`: `arch.emulated` and its
+  `EVERY_RUN` reason name the riscv64 guest, which runs on vmlab-hv on a
+  vmlab run and on no QEMU run. No feature needs a QEMU run for riscv64.
+  `e2e/run.py` and `e2e/README.md` say the same. `test_scope.py` counted
+  8 features of phase 4 where `vm.raspi` made 9, a failure that was already
+  in `next`; the count is now 9 and the six tests pass.
+
+## The run
+
+`VMLAB_E2E_IMAGE=vmlab-e2e-b1406 VMLAB_BUILD_IMAGE=vmlab-build-b1406
+just e2e::run --only admin --hypervisor vmlab` at commit `181d5e51`:
+
+- The image's `/usr/share/vmlab/guest/firmware/riscv64` holds
+  `RISCV_VIRT_CODE.fd`, `RISCV_VIRT_VARS.fd`, `fw_dynamic.bin`, `VERSION`,
+  `BUILDINFO` and `COPYRIGHT`. The image has no `qemu-system-riscv64`
+  binary at all (`qemu-system-x86` and `qemu-system-arm` only), so a
+  product path cannot start one there.
+- `vmlab up` of `admin-lab` exit 0 in 20.7 s, with `rv01` as
+  `vmlab-hv --machine …/rv01/machine.json`.
+- `rv01`'s serial log at the first poll: `OpenSBI v1.8` (Base ISA
+  `rv64imafdcb`, `zicntr,zihpm`, 29 MHPM counters), then `RISC-V EDK2
+  firmware version 2026.08+ds-2-vmlab`, `UEFI Interactive Shell v2.2`,
+  `UEFI v2.70 (vmlab, 0x00010000)`, the mapping of its blank disk as
+  `BLK0` and `Shell>`.
+- `[admin] PASS arch.emulated: … a riscv64 machine on vmlab-hv reached
+  OpenSBI and the UEFI shell on serial, no qemu-system-riscv64`.
+
+The suite ended `pass: 12 (of 12) on vmlab-hv through phase 4 excluding
+phase 3`.
+
+The same image with `--hypervisor qemu`: `vmlab up arm01` alone, `PASS
+arch.emulated: qemu-system-aarch64 -accel tcg; the bundled AAVMF reached
+its UEFI shell on serial; vm screenshot wrote a PNG`, `pass: 1, skip: 11
+(of 12) on qemu`. The lab with `rv01` in it validates on a QEMU run, and
+`rv01` is not started.
+
+So riscv64 runs on vmlab-hv in this e2e, and C16 of 3d (#1051) is free
+of it (operator decision Q3).
+
+## Speed
+
+No code of `hv/` changed, so the bench rows of the core stand as C10 left
+them.
+
+## Sources
+
+None beyond those of C11. No QEMU source was read (X1), no GPL emulator
+was used (X2).

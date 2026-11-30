@@ -10,13 +10,14 @@ ARG VMLAB_BUILD_IMAGE=vmlab-build
 # from the release toolchains, so no nested Docker invocation is needed.
 FROM ${VMLAB_BUILD_IMAGE} AS firmware
 WORKDIR /src
-COPY guest/build-firmware.sh guest/build-ovmf.sh guest/build-aavmf.sh guest/build-secureboot.sh \
-     guest/fetch-firmware.sh guest/build-seabios.sh \
+COPY guest/build-firmware.sh guest/build-ovmf.sh guest/build-aavmf.sh guest/build-riscv-virt.sh \
+     guest/build-secureboot.sh guest/fetch-firmware.sh guest/build-seabios.sh \
      guest/enroll-secureboot.py guest/enroll-secureboot.py.lock guest/
 COPY guest/ovmf/boot-without-waits.patch guest/ovmf/host-resolution.patch \
      guest/ovmf/reproducible-iscsi-pcd.patch guest/ovmf/reproducible-debug-path.patch \
      guest/ovmf/reproducible-source-path.patch guest/ovmf/test-genfw-reproducible.py guest/ovmf/
 COPY guest/aavmf/reproducible-source-path.patch guest/aavmf/
+COPY guest/riscv-virt/reproducible-source-path.patch guest/riscv-virt/
 COPY guest/secureboot/microsoft-2023.json guest/secureboot/
 COPY guest/logo/Logo.bmp guest/logo/
 COPY guest/seabios/* guest/seabios/
@@ -29,7 +30,7 @@ RUN --mount=type=cache,id=vmlab-e2e-firmware-deb,target=/src/guest/.cache/deb,sh
     --mount=type=cache,id=vmlab-e2e-firmware-seabios,target=/src/guest/.cache/seabios,sharing=locked \
     --mount=type=cache,id=vmlab-e2e-firmware-secureboot,target=/src/guest/.cache/secureboot,sharing=locked \
     --mount=type=cache,id=vmlab-e2e-firmware-uv,target=/src/guest/.cache/uv,sharing=locked \
-    UV_CACHE_DIR=/src/guest/.cache/uv bash guest/build-firmware.sh x86_64 aarch64
+    UV_CACHE_DIR=/src/guest/.cache/uv bash guest/build-firmware.sh x86_64 aarch64 riscv64
 
 FROM ${VMLAB_BUILD_IMAGE} AS build
 WORKDIR /src

@@ -19,8 +19,12 @@
 //! the `PCIE_APBS` block, and the register files of tier T2 of the clocks
 //! and of the GPIO, RIO and pad banks ([`files`]). Every other address of
 //! BAR 1, and BAR 2, reads 0 and ignores a write (tier T3); the first
-//! access to each page is logged. The network, USB and the UARTs come with
-//! RC16.
+//! access to each page is logged.
+//!
+//! RC16 adds the peripherals that the machine attaches to BAR 1
+//! ([`Rp1::attach`]): the Cadence GEM, the two DWC3 hosts and the PL011
+//! `uart0`, at their offsets of [`map`] and on their interrupts of
+//! [`irq`]. Their DMA reaches RAM as RP1 does ([`dma_memory`]).
 //!
 //! Sources read: RS3, the tree `bcm2712-rpi-5-b.dtb` of Raspberry Pi OS
 //! 2026-10-06 (the `rp1` node: its `ranges`, its children's `reg` and
@@ -41,7 +45,9 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use crate::bcm2835::{put, take};
-use crate::{BarInfo, BarKind, DeviceError, IrqLine, MsiMessage, MsiSink, PciDevice, Resettable};
+use crate::{
+    BarInfo, BarKind, BusDevice, DeviceError, IrqLine, MsiMessage, MsiSink, PciDevice, Resettable,
+};
 
 /// The IDs of RP1: Raspberry Pi Ltd's `1de4`, device 1, revision 2 (C0).
 pub const ID: u32 = 0x0001_1de4;
@@ -79,6 +85,49 @@ pub mod map {
     pub const GPIO_SIZE: u64 = 0x3_0000;
     pub const PCIE_APBS: u64 = 0x10_8000;
     pub const PCIE_APBS_SIZE: u64 = 0x1000;
+    /// The PL011 `uart0`, the agent's port (RF6): `serial@30000`.
+    pub const UART0: u64 = 0x3_0000;
+    /// The Cadence GEM: `ethernet@100000`.
+    pub const ETH: u64 = 0x10_0000;
+    /// The two DWC3 hosts: `usb@200000` and `usb@300000`.
+    pub const USB0: u64 = 0x20_0000;
+    pub const USB1: u64 = 0x30_0000;
+}
+
+/// The interrupt of each attached peripheral: its number in the
+/// `interrupts` of its node, which is its MSI-X vector (`rp1.h`).
+pub mod irq {
+    pub const ETH: usize = 6;
+    pub const UART0: usize = 25;
+    pub const USB0: usize = 31;
+    pub const USB1: usize = 36;
+}
+
+/// Where RAM is for a bus master of RP1. The `dma-ranges` of the tree's
+/// `rp1` node map RP1's addresses `0x10_0000_0000` and up, and also 0 and
+/// up, onto PCI `0x10_0000_0000`, which the host's inbound window of the
+/// tree's `dma-ranges` maps onto the CPU's 0.
+pub const RAM_ON_PCI: u64 = 0x10_0000_0000;
+
+/// Guest memory as a bus master of RP1 reaches it: each region of `mem`
+/// where it is, and again at [`RAM_ON_PCI`] above it, the address that
+/// Linux gives a peripheral of RP1. The regions share their mappings, and
+/// so what a write tells the emulated CPU about its translated code. The
+/// windows are those that the tree asks the host for; a guest that
+/// programs other inbound windows is not followed (RC16).
+pub fn dma_memory(mem: &crate::GuestMemory) -> crate::GuestMemory {
+    use vm_memory::{GuestMemoryBackend, GuestMemoryRegion};
+    let mut regions = Vec::new();
+    for region in mem.iter() {
+        let base = region.start_addr().0;
+        for at in [base, base + RAM_ON_PCI] {
+            regions.push(
+                crate::GuestRegion::with_arc(region.get_mmap(), vm_memory::GuestAddress(at))
+                    .expect("RAM below 64 GiB stays inside the address space"),
+            );
+        }
+    }
+    crate::GuestMemory::from_regions(regions).expect("the views of RAM do not overlap")
 }
 
 /// The configuration space of the function, as offsets.
@@ -318,6 +367,9 @@ impl IrqLine for Line {
     }
 }
 
+/// A peripheral in BAR 1: its offset, its size, the device.
+type Child = (u64, u64, Arc<Mutex<dyn BusDevice>>);
+
 /// The PCI function of RP1.
 pub struct Rp1 {
     config: Vec<u32>,
@@ -327,6 +379,8 @@ pub struct Rp1 {
     /// The pages of BAR 1 and BAR 2 that are not modelled and were
     /// accessed: each is logged once.
     absent: BTreeSet<(u8, u64)>,
+    /// The peripherals in BAR 1: offset, size, device.
+    children: Vec<Child>,
 }
 
 impl Rp1 {
@@ -338,9 +392,24 @@ impl Rp1 {
             clocks: files::Clocks::new(),
             gpio: files::Gpio::new(),
             absent: BTreeSet::new(),
+            children: Vec::new(),
         };
         rp1.power_on();
         rp1
+    }
+
+    /// Put `device` at `offset` of BAR 1, `size` bytes: an access there
+    /// reaches it at its own offset. The machine resets it.
+    pub fn attach(&mut self, offset: u64, size: u64, device: Arc<Mutex<dyn BusDevice>>) {
+        self.children.push((offset, size, device));
+    }
+
+    /// The attached peripheral at `offset` of BAR 1, and the offset in it.
+    fn child(&self, offset: u64) -> Option<(Arc<Mutex<dyn BusDevice>>, u64)> {
+        self.children
+            .iter()
+            .find(|(base, size, _)| (*base..base + size).contains(&offset))
+            .map(|(base, _, device)| (device.clone(), offset - base))
     }
 
     /// The interrupts, whose lines the peripherals behind RP1 drive.
@@ -496,6 +565,12 @@ impl PciDevice for Rp1 {
     }
 
     fn bar_read(&mut self, bar: u8, offset: u64, data: &mut [u8]) {
+        if bar == 1
+            && let Some((device, at)) = self.child(offset)
+        {
+            device.lock().read(at, data);
+            return;
+        }
         let register = offset & !3;
         let value = match bar {
             0 => self.interrupts.msix_read(register),
@@ -509,6 +584,12 @@ impl PciDevice for Rp1 {
     }
 
     fn bar_write(&mut self, bar: u8, offset: u64, data: &[u8]) {
+        if bar == 1
+            && let Some((device, at)) = self.child(offset)
+        {
+            device.lock().write(at, data);
+            return;
+        }
         let register = offset & !3;
         match bar {
             0 => {

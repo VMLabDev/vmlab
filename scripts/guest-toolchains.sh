@@ -29,12 +29,17 @@
 #           which guest/build-aavmf.sh cross-builds AAVMF with; Ubuntu's own
 #           gcc-aarch64-linux-gnu conflicts with gcc-multilib. Skipped when
 #           present
+#   riscv64 the pinned Bootlin toolchain (x86_64 host, riscv64 glibc GCC)
+#           into $RISCV64_GCC_DIR (default ~/.local/opt/riscv64-gnu-toolchain),
+#           which guest/build-riscv-virt.sh cross-builds EDK2 RISCV_VIRT with;
+#           Ubuntu's gcc-riscv64-linux-gnu conflicts with gcc-multilib, as
+#           the aarch64 one does. Skipped when present
 #   just    the `just` runner, into $VMLAB_BIN_DIR (default ~/.local/bin),
 #           when not already on PATH
 #   ebpf    bpf-linker, built against the nightly ebpf/rust-toolchain.toml
 #           pins (`just ebpf-tools`) — not a bundle toolchain, so not in the
 #           default set; CI's ebpf-verify job and build/Dockerfile run it
-# No stage given: apt, uv, rust, zig, msvcrt, watcom, aarch64, just.
+# No stage given: apt, uv, rust, zig, msvcrt, watcom, aarch64, riscv64, just.
 #
 # Runs as root or as a user with passwordless sudo (apt only).
 
@@ -77,8 +82,15 @@ AARCH64_GCC_VERSION="14.3.rel1"
 AARCH64_GCC_SHA256="ddeaff1ea60d4135acba271b0143d9f5add02b68ab9e9be39672d1965c12e82f"
 AARCH64_GCC_URL="https://developer.arm.com/-/media/Files/downloads/gnu/$AARCH64_GCC_VERSION/binrel/arm-gnu-toolchain-$AARCH64_GCC_VERSION-x86_64-aarch64-none-linux-gnu.tar.xz"
 
+# The EDK2 RISCV_VIRT cross compiler: Bootlin's stable glibc toolchain
+# (GCC 14.3), digest from its .sha256 beside the tarball.
+RISCV64_GCC_VERSION="2025.08-1"
+RISCV64_GCC_SHA256="45209041e9ba5054aa9787c40bce0ac1e48b78528b6635b79dfb4253e1491ff0"
+RISCV64_GCC_URL="https://toolchains.bootlin.com/downloads/releases/toolchains/riscv64-lp64d/tarballs/riscv64-lp64d--glibc--stable-$RISCV64_GCC_VERSION.tar.xz"
+
 WATCOM="${WATCOM:-$HOME/.local/opt/open-watcom-v2}"
 AARCH64_GCC_DIR="${AARCH64_GCC_DIR:-$HOME/.local/opt/arm-gnu-toolchain}"
+RISCV64_GCC_DIR="${RISCV64_GCC_DIR:-$HOME/.local/opt/riscv64-gnu-toolchain}"
 ZIG_DIR="${ZIG_DIR:-$HOME/.local/opt/zig}"
 MSVCRT_PREFIX="${VMLAB_MSVCRT_PREFIX:-$HOME/.local/share/vmlab/toolchains/mingw-msvcrt}"
 
@@ -284,6 +296,28 @@ stage_aarch64() {
   log "aarch64: unpacked into $AARCH64_GCC_DIR"
 }
 
+stage_riscv64() {
+  local gcc="$RISCV64_GCC_DIR/bin/riscv64-buildroot-linux-gnu-gcc"
+  if [[ -x "$gcc" ]] &&
+    grep -qx "$RISCV64_GCC_VERSION" "$RISCV64_GCC_DIR/VMLAB_VERSION" 2>/dev/null; then
+    log "riscv64: Bootlin toolchain $RISCV64_GCC_VERSION present at $RISCV64_GCC_DIR"
+    return
+  fi
+  log "riscv64: fetching Bootlin toolchain $RISCV64_GCC_VERSION"
+  local tmp
+  tmp="$(mktemp -d)"
+  [ -n "$tmp" ] && [ -d "$tmp" ] || { echo "VML-88: tmp is empty or missing" >&2; exit 1; }
+  fetch_pinned "$RISCV64_GCC_URL" "$tmp/gcc.tar.xz" "$RISCV64_GCC_SHA256"
+  [ -n "$RISCV64_GCC_DIR" ] && [ "$RISCV64_GCC_DIR" != / ] || { echo "VML-88: RISCV64_GCC_DIR is empty or /" >&2; exit 1; }
+  rm -rf "$RISCV64_GCC_DIR"
+  mkdir -p "$RISCV64_GCC_DIR"
+  tar -xJf "$tmp/gcc.tar.xz" -C "$RISCV64_GCC_DIR" --strip-components=1
+  rm -rf "$tmp"
+  [[ -x "$gcc" ]] || die "riscv64: no bin/riscv64-buildroot-linux-gnu-gcc in the toolchain"
+  echo "$RISCV64_GCC_VERSION" >"$RISCV64_GCC_DIR/VMLAB_VERSION"
+  log "riscv64: unpacked into $RISCV64_GCC_DIR"
+}
+
 stage_uv() {
   if command -v uv >/dev/null 2>&1 && [[ "$(uv --version)" == "uv $UV_VERSION" ]]; then
     log "uv: $UV_VERSION already on PATH"
@@ -301,12 +335,12 @@ stage_uv() {
 
 main() {
   local -a stages=("$@")
-  [[ ${#stages[@]} -gt 0 ]] || stages=(apt uv rust zig msvcrt watcom aarch64 just)
+  [[ ${#stages[@]} -gt 0 ]] || stages=(apt uv rust zig msvcrt watcom aarch64 riscv64 just)
   local s
   for s in "${stages[@]}"; do
     case "$s" in
-      apt | uv | rust | zig | msvcrt | watcom | aarch64 | just | ebpf) "stage_$s" ;;
-      *) die "unknown stage '$s' (known: apt uv rust zig msvcrt watcom aarch64 just ebpf)" ;;
+      apt | uv | rust | zig | msvcrt | watcom | aarch64 | riscv64 | just | ebpf) "stage_$s" ;;
+      *) die "unknown stage '$s' (known: apt uv rust zig msvcrt watcom aarch64 riscv64 just ebpf)" ;;
     esac
   done
 }

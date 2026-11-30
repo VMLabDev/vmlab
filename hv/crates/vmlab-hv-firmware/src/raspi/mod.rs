@@ -150,13 +150,12 @@ impl Model {
 
     /// The unit names of the console's PL011 and of the agent's UART
     /// (RF6): the same on the boards of B2 and of B1, whose trees name both
-    /// at the same bus addresses. On the Pi 5 the console
-    /// is the debug PL011 of the SoC; the agent's UART is the PL011 of RP1
-    /// (`serial@30000`), which comes with RP1 (RC16): until then the Pi 5
-    /// has none.
+    /// at the same bus addresses. On the Pi 5 the console is the debug PL011
+    /// of the SoC; the agent's UART is the PL011 `uart0` of RP1
+    /// (`serial@30000`, card RC16).
     fn uarts(self) -> (&'static str, Option<&'static str>) {
         match self {
-            Model::Pi5 => ("serial@7d001000", None),
+            Model::Pi5 => ("serial@7d001000", Some("serial@30000")),
             _ => ("serial@7e201000", Some("serial@7e215040")),
         }
     }
@@ -518,8 +517,9 @@ fn stage(
     // the console have `8250.nr_uarts=1` in their `bootargs`, those of the
     // CM3 and the CM3+ do not, and without it the kernel has no port for it
     // (`unable to register 8250 port`, card RC13). The Pi 5 has no mini
-    // UART for the agent (RC16).
-    if board.model.uarts().1.is_some()
+    // UART: its agent's is RP1's PL011 (RC16).
+    if board.model != Model::Pi5
+        && board.model.uarts().1.is_some()
         && !tree_args.contains("8250.nr_uarts=")
         && !cmdline_txt.contains("8250.nr_uarts=")
     {
@@ -890,8 +890,7 @@ fn edit(
             ));
         }
         None => log.honoured(format!(
-            "tree: no radio; serial0 is {console}, the console; the agent's UART comes with RP1 \
-             (RC16)"
+            "tree: no radio; serial0 is {console}, the console; the board has no agent's UART"
         )),
     }
     Ok(())

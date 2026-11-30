@@ -73,9 +73,12 @@
 //! 0x1f_0000_0000, and whose MSI-X messages reach the GIC through the
 //! host's inbound window to the MIP (`mip.rs`); RP1 has its system
 //! information, its MSI-X configuration and the register files of tier T2
-//! of its clocks and GPIO banks (`vmlab_hv_devices::rp1`). RP1's network,
-//! USB and the agent's UART come with RC16: until then they read 0 (tier
-//! T3).
+//! of its clocks and GPIO banks (`vmlab_hv_devices::rp1`). In RP1's BAR 1
+//! are its network, the Cadence GEM with its PHY on the machine's one NIC,
+//! its two DWC3 hosts, the xHCI core behind a DWC3 front end (RG4) with
+//! the USB keyboard and tablet on the first, and its PL011 `uart0`, the
+//! agent's port on com2 (card RC16); their DMA reaches RAM at PCI
+//! 0x10_0000_0000, where the tree's `dma-ranges` put it.
 //!
 //! Sources read: RS3 (the device tree `bcm2711-rpi-4-b.dtb`: the map, its
 //! `ranges` and the GIC interrupt numbers), RS1 *from memory* (the low
@@ -464,8 +467,8 @@ pub fn models_on(board: RaspiBoard, address: u64) -> bool {
 
 /// The NIC model of a board (RD2, RD3, Q4): the GENET of group B2, the
 /// LAN7800 of the 3B+, and the LAN9514's network function of the other
-/// boards of B1, a USB adapter on the boards without a wired network. The
-/// Pi 5 has none yet: its NIC is RP1's (RC16).
+/// boards of B1, a USB adapter on the boards without a wired network, and
+/// RP1's Cadence GEM on the Pi 5 (RC16).
 pub fn nic_model(board: RaspiBoard) -> Option<NicModel> {
     match board {
         RaspiBoard::Pi4b | RaspiBoard::Pi400 | RaspiBoard::Cm4 => Some(NicModel::Genet),
@@ -475,7 +478,7 @@ pub fn nic_model(board: RaspiBoard) -> Option<NicModel> {
         | RaspiBoard::Cm3
         | RaspiBoard::Cm3plus
         | RaspiBoard::Zero2w => Some(NicModel::Lan9514),
-        RaspiBoard::Pi5 => None,
+        RaspiBoard::Pi5 => Some(NicModel::CadenceGem),
     }
 }
 
@@ -648,6 +651,14 @@ pub struct Peripherals {
     /// The SoC's xHCI of the CM4 behind its MMIO front end (RG4). The
     /// VL805 of the Pi 4B and the Pi 400 is a function of the PCI root.
     soc_xhci: Option<Arc<Mutex<XhciController>>>,
+    /// The peripherals of the Pi 5 in RP1's BAR 1 (RC16): the GEM, the two
+    /// DWC3 hosts and `uart0`, which a reset of the machine resets.
+    rp1_parts: Vec<Arc<Mutex<dyn Resettable>>>,
+    /// The xHCI of RP1's second DWC3 host, which the poll serves; the
+    /// first, with the keyboard and the tablet, is the machine's xHCI.
+    rp1_xhci: Option<Arc<Mutex<XhciController>>>,
+    /// RP1's `uart0`, the Pi 5's agent port (RF6), fed from `agent`.
+    agent_uart: Option<Arc<Mutex<Pl011>>>,
     files: Vec<Arc<Mutex<RegisterFile>>>,
     /// The DWC2 of the Pi 3B with its hub, and the MPHI beside it (RC12).
     dwc2: Option<Arc<Mutex<Dwc2>>>,
@@ -657,8 +668,8 @@ pub struct Peripherals {
     local: Option<Arc<Mutex<LocalController>>>,
     /// The range of the board's peripherals.
     range: (u64, u64),
-    /// The host end of the mini UART, the agent's port. The Pi 5's comes
-    /// with RP1 (RC16).
+    /// The host end of the agent's port: the mini UART of B1 and B2, RP1's
+    /// `uart0` on the Pi 5.
     agent: Option<HostSocket>,
     /// The pages of the peripheral range that are not modelled and were
     /// accessed: each is logged once.
@@ -782,6 +793,9 @@ impl Peripherals {
         if let Some(xhci) = &self.soc_xhci {
             xhci.lock().reset().map_err(device)?;
         }
+        for part in &self.rp1_parts {
+            part.lock().reset().map_err(device)?;
+        }
         for file in &self.files {
             file.lock().reset().map_err(device)?;
         }
@@ -876,6 +890,16 @@ impl Peripherals {
             let room = aux.can_receive().min(bytes.len());
             let count = agent.read(&mut bytes[..room]);
             aux.receive(&bytes[..count]);
+        }
+        if let Some((agent, uart)) = self.agent.as_ref().zip(self.agent_uart.as_ref()) {
+            let mut uart = uart.lock();
+            let mut bytes = [0u8; 16];
+            let room = uart.can_receive().min(bytes.len());
+            let count = agent.read(&mut bytes[..room]);
+            uart.receive(&bytes[..count]);
+        }
+        if let Some(xhci) = &self.rp1_xhci {
+            xhci.lock().poll();
         }
         if self.mailbox.lock().property_mut().take_power_off() {
             return Some(Action::PowerOff);
@@ -1023,36 +1047,20 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             "`{field}` is not a part of the {name} machine yet"
         )));
     }
-    // The Pi 5's NIC, its agent's UART and its framebuffer come with RP1
-    // and with RC17: until then it has none of them.
-    if is_b3(board) {
-        if !desc.nics.is_empty() {
-            return Err(invalid(
-                "a Pi 5 has no NIC yet: its network is RP1's Cadence GEM, which comes with RC16",
-            ));
-        }
-        if desc.display.is_some() {
-            return Err(invalid(
-                "a Pi 5 has no display yet: its framebuffer comes with RC17",
-            ));
-        }
-        if desc
-            .ports
-            .iter()
-            .any(|port| !port.transport.com_port().is_some_and(|com| com.is_com1()))
-        {
-            return Err(invalid(
-                "a Pi 5 has one port, `com1`, its debug PL011: the agent's UART is RP1's, \
-                 which comes with RC16",
-            ));
-        }
+    // The Pi 5's framebuffer comes with RC17: until then it has none.
+    if is_b3(board) && desc.display.is_some() {
+        return Err(invalid(
+            "a Pi 5 has no display yet: its framebuffer comes with RC17",
+        ));
     }
     // One NIC, on the stream attachment that e1000 and PCnet use: the
-    // GENET of group B2 (RC6), the LAN7800 of the 3B+, and the LAN9514's
-    // network function of the other boards of B1: the Pi 3B's own, and the
-    // USB adapter of the boards without a wired network (RC12, Q4).
+    // GENET of group B2 (RC6), RP1's Cadence GEM on the Pi 5 (RC16), the
+    // LAN7800 of the 3B+, and the LAN9514's network function of the other
+    // boards of B1: the Pi 3B's own, and the USB adapter of the boards
+    // without a wired network (RC12, Q4).
     let nic_name = match nic_model(board) {
         Some(NicModel::Genet) => "its GENET: `model = \"genet\"`",
+        Some(NicModel::CadenceGem) => "RP1's Cadence GEM: `model = \"cadence_gem\"`",
         Some(NicModel::Lan7800) => "its LAN7800: `model = \"lan7800\"`",
         _ => "the LAN9514's network function: `model = \"lan9514\"`",
     };
@@ -1095,12 +1103,13 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
              no GPU acceleration",
         ));
     }
-    // com1 is the PL011, the console; com2 the mini UART, the agent's port.
+    // com1 is the PL011, the console; com2 the agent's port: the mini UART,
+    // or RP1's `uart0` on the Pi 5 (RC16).
     let mut seen = BTreeSet::new();
     for port in &desc.ports {
         let Some(com) = port.transport.com_port() else {
             return Err(invalid(
-                "a raspi port is `com1` (PL011) or `com2` (mini UART)",
+                "a raspi port is `com1` (the console's PL011) or `com2` (the agent's UART)",
             ));
         };
         if !seen.insert(com.io_base()) {
@@ -1322,6 +1331,16 @@ fn board_info(desc: &MachineDescription, board: RaspiBoard) -> BoardInfo {
         info.clocks = property::PI3B_CLOCKS;
         info.dma_channels = 0x7f35;
         info.expander_outputs = property::PI3B_EXPANDER;
+    }
+    // The board's MAC is its NIC's: what the mailbox reports and what the
+    // firmware stage writes into `local-mac-address`, which the guest's
+    // driver takes before its registers (RC16: the GEM's `macb` does).
+    if let Some(mac) = desc
+        .nics
+        .first()
+        .and_then(|nic| crate::builder::parse_nic_mac(&nic.mac).ok())
+    {
+        info.mac = mac;
     }
     info
 }
@@ -1890,6 +1909,7 @@ pub fn assemble(
                 gic,
                 line.clone(),
                 card_image,
+                agent.as_ref(),
                 &mut on_bus,
                 &mut disks,
             )?;
@@ -1992,7 +2012,7 @@ pub fn assemble(
                     Some(devices.sdio1.clone()),
                     None,
                     Some(devices.pcie.clone()),
-                    None,
+                    Some(devices.usb[0].clone()),
                     None,
                 )
             }
@@ -2088,6 +2108,12 @@ pub fn assemble(
                 .unwrap_or_default(),
             rp1: b3.as_ref().map(|devices| devices.rp1.clone()),
             soc_xhci,
+            rp1_parts: b3
+                .as_ref()
+                .map(|devices| devices.rp1_parts.clone())
+                .unwrap_or_default(),
+            rp1_xhci: b3.as_ref().map(|devices| devices.usb[1].clone()),
+            agent_uart: b3.as_ref().map(|devices| devices.uart0.clone()),
             files,
             dwc2,
             mphi,
@@ -2347,6 +2373,11 @@ struct B3Devices {
     pci_root: Arc<Mutex<PciRoot>>,
     mips: Vec<Arc<Mutex<mip::Mip>>>,
     rp1: Arc<Mutex<Rp1>>,
+    /// RP1's peripherals (RC16): what a reset of the machine resets, the
+    /// xHCIs of its two DWC3 hosts, and `uart0`.
+    rp1_parts: Vec<Arc<Mutex<dyn Resettable>>>,
+    usb: [Arc<Mutex<XhciController>>; 2],
+    uart0: Arc<Mutex<Pl011>>,
 }
 
 /// The register files of tier T2 of the Pi 5 (RD4): what the probes of
@@ -2390,12 +2421,14 @@ fn b3_files() -> Vec<FileBlock> {
 /// `dma-ranges`. The root behind the host decodes a BAR at PCI 0, where
 /// the tree puts RP1's peripherals; the CPU reaches it through the host's
 /// outbound windows, which are no window of `VmShared`.
+#[allow(clippy::too_many_arguments)]
 fn b3_devices(
     desc: &MachineDescription,
     ram: &GuestRam,
     gic: &Arc<Mutex<Gic>>,
     line: Arc<dyn IrqLine>,
     card_image: Option<crate::factory::SharedImage>,
+    agent: Option<&HostSocket>,
     on_bus: &mut OnBus<'_>,
     disks: &mut Vec<DiskNode>,
 ) -> Result<B3Devices, VmmError> {
@@ -2454,6 +2487,7 @@ fn b3_devices(
         .lock()
         .add_device_at(0, 0, rp1.clone())
         .map_err(VmmError::Other)?;
+    let (rp1_parts, usb, uart0) = rp1_peripherals(desc, ram, &rp1, agent)?;
     Ok(B3Devices {
         rng,
         sdio1,
@@ -2461,7 +2495,102 @@ fn b3_devices(
         pci_root,
         mips: vec![mip0, mip1],
         rp1,
+        rp1_parts,
+        usb,
+        uart0,
     })
+}
+
+/// What [`rp1_peripherals`] gives: the parts a reset resets, the xHCIs of
+/// the two DWC3 hosts, and `uart0`.
+type Rp1Peripherals = (
+    Vec<Arc<Mutex<dyn Resettable>>>,
+    [Arc<Mutex<XhciController>>; 2],
+    Arc<Mutex<Pl011>>,
+);
+
+/// RP1's peripherals of RC16 in its BAR 1, each on the MSI-X vector of its
+/// interrupt, their DMA through RP1's view of RAM (`rp1::dma_memory`):
+///
+/// - the Cadence GEM, always there as on the board; with the machine's NIC
+///   it is connected to the switch, without one it is a port with no
+///   cable;
+/// - the two DWC3 hosts, the xHCI core behind the DWC3 front end (RG4):
+///   the first with the USB keyboard and tablet, the input of the
+///   machine, the second with no device, as the board's second pair of
+///   ports;
+/// - the PL011 `uart0`, the agent's port that the firmware stage names
+///   (RF6), on the socket of com2 when the machine has one.
+fn rp1_peripherals(
+    desc: &MachineDescription,
+    ram: &GuestRam,
+    rp1: &Arc<Mutex<Rp1>>,
+    agent: Option<&HostSocket>,
+) -> Result<Rp1Peripherals, VmmError> {
+    use vmlab_hv_devices::nic::gem::{self, Gem};
+    use vmlab_hv_devices::rp1::{self as rp1_map, dma_memory, irq};
+    use vmlab_hv_devices::usb::dwc3::{self, Dwc3};
+    let dma = dma_memory(&ram.device_mem);
+    let lines = rp1.lock().interrupts();
+    let (mac, socket) = match desc.nics.first() {
+        Some(nic) => {
+            let NicAttachment::Stream { socket } = &nic.attachment else {
+                return Err(invalid("the GEM of a Pi 5 uses the stream attachment"));
+            };
+            (
+                crate::builder::parse_nic_mac(&nic.mac)?,
+                Some(socket.clone()),
+            )
+        }
+        None => (board_info(desc, RaspiBoard::Pi5).mac, None),
+    };
+    let gem = Gem::new("gem", mac, dma.clone(), lines.line(irq::ETH)).map_err(|e| {
+        VmmError::DeviceUnavailable {
+            device: "nic",
+            reason: format!("gem: {e}"),
+        }
+    })?;
+    let gem = Arc::new(Mutex::new(gem));
+    if let Some(socket) = socket {
+        Gem::start(&gem, socket);
+    }
+    let address = PciAddress {
+        bus: 1,
+        device: 0,
+        function: 0,
+    };
+    let usb0 = crate::builder::input_xhci(
+        address,
+        dma.clone(),
+        Arc::new(NoMsi),
+        Some(lines.line(irq::USB0)),
+        true,
+    )?;
+    let mut second =
+        XhciController::new("xhci1", dma, Arc::new(NoMsi), Some(lines.line(irq::USB1)));
+    second
+        .detach(vmlab_hv_devices::usb::TABLET_PORT)
+        .map_err(|e| VmmError::Other(e.to_string()))?;
+    let usb1 = Arc::new(Mutex::new(second));
+    let dwc3_0 = Arc::new(Mutex::new(Dwc3::new(usb0.clone())));
+    let dwc3_1 = Arc::new(Mutex::new(Dwc3::new(usb1.clone())));
+    let agent_out: Box<dyn std::io::Write + Send> = match agent {
+        Some(socket) => Box::new(socket.output()),
+        None => Box::new(std::io::sink()),
+    };
+    let uart0 = Arc::new(Mutex::new(Pl011::new(
+        "rp1-uart0",
+        SerialOut::new(agent_out),
+        lines.line(irq::UART0),
+    )));
+    let mut function = rp1.lock();
+    function.attach(rp1_map::map::UART0, pl011::SIZE, uart0.clone());
+    function.attach(rp1_map::map::ETH, gem::SIZE, gem.clone());
+    function.attach(rp1_map::map::USB0, dwc3::SIZE, dwc3_0.clone());
+    function.attach(rp1_map::map::USB1, dwc3::SIZE, dwc3_1.clone());
+    drop(function);
+    let parts: Vec<Arc<Mutex<dyn Resettable>>> = vec![gem, dwc3_0, dwc3_1, uart0.clone()];
+    Ok((parts, [usb0, usb1], uart0))
 }
 
 /// The SD card of the machine on its image, in the disk registry so that it
