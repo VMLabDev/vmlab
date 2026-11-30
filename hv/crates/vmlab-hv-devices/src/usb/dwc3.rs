@@ -36,7 +36,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use super::xhci::{BAR_SIZE, XhciController};
-use crate::{BusDevice, DeviceError, Resettable};
+use crate::{BusDevice, DeviceError, Resettable, Snapshot};
 
 /// The size of each block in the device tree.
 pub const SIZE: u64 = 0x10_0000;
@@ -152,6 +152,40 @@ impl Resettable for Dwc3 {
     }
 }
 
+const MAGIC: &[u8; 8] = b"RPIDW301";
+
+/// The front end in a snapshot (RG7, card RC17): the globals that are not
+/// 0. The xHCI core is a section of its own, under its own id.
+impl Snapshot for Dwc3 {
+    fn state_id(&self) -> String {
+        format!("raspi/dwc3-{}", self.xhci.lock().state_id())
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        let saved: Vec<(u32, u32)> = self
+            .globals
+            .iter()
+            .enumerate()
+            .filter(|(_, value)| **value != 0)
+            .map(|(index, value)| (index as u32, *value))
+            .collect();
+        crate::bcm2835::save_state(MAGIC, &saved)
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let id = self.state_id();
+        let saved: Vec<(u32, u32)> = crate::bcm2835::load_state(MAGIC, bytes, &id)?;
+        let mut globals = vec![0; self.globals.len()];
+        for (index, value) in saved {
+            *globals
+                .get_mut(index as usize)
+                .ok_or_else(|| DeviceError::State(format!("{id}: a global out of range")))? = value;
+        }
+        self.globals = globals;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,5 +261,22 @@ mod tests {
         // CONFIG of the operational registers: the slots enabled.
         write(&mut dev, caplength + 0x38, 4);
         assert_eq!(read(&mut dev, caplength + 0x38), 4);
+    }
+
+    /// RG7 (card RC17): the globals come back in a new front end, under an
+    /// id of their xHCI's; the xHCI core is a section of its own.
+    #[test]
+    fn the_globals_come_back_from_a_snapshot() {
+        let mut dev = dwc3();
+        write(&mut dev, 0xc110, 1 << 12);
+        write(&mut dev, 0xc2c0, 0x0102_0002);
+        assert_eq!(dev.state_id(), "raspi/dwc3-xhci");
+        let saved = dev.save_state().unwrap();
+        let mut back = dwc3();
+        back.restore_state(&saved).unwrap();
+        assert_eq!(read(&mut back, 0xc110), 1 << 12);
+        assert_eq!(read(&mut back, 0xc2c0), 0x0102_0002);
+        assert_eq!(read(&mut back, GSNPSID), SNPSID);
+        assert!(back.restore_state(b"RPIDW301[[99999,1]]").is_err());
     }
 }

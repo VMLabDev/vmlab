@@ -755,7 +755,9 @@ fn run(arguments: &Arguments) -> Result<bool, Error> {
                     // The CPU and the counter of the leader.
                     model: Some(match arguments.raspi_board {
                         // QEMU has no Pi 5 (RO5): `--raspi-board` does not take it.
-                        RaspiBoard::Pi5 => unreachable!("QEMU has no Pi 5 to lead"),
+                        board if raspi::is_b3(board) => {
+                            unreachable!("QEMU has no board of B3 to lead")
+                        }
                         board if raspi::is_b2(board) => &sysreg::QEMU_CORTEX_A72,
                         _ => &sysreg::QEMU_CORTEX_A53,
                     }),

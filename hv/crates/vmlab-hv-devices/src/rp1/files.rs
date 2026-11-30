@@ -35,6 +35,32 @@ const FC_SIZE: u64 = 0x20;
 const FC_COUNT: u64 = 8;
 const FC_STATUS_DONE: u32 = 1 << 4;
 
+/// The words of a block that are not 0, by index.
+fn sparse(registers: &[u32]) -> Vec<(u32, u32)> {
+    registers
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| **value != 0)
+        .map(|(index, value)| (index as u32, *value))
+        .collect()
+}
+
+/// A block of zeros with the words of `saved`; `false`, and the block
+/// unchanged, when an index is outside it.
+fn unsparse(registers: &mut [u32], saved: &[(u32, u32)]) -> bool {
+    if saved
+        .iter()
+        .any(|(index, _)| *index as usize >= registers.len())
+    {
+        return false;
+    }
+    registers.fill(0);
+    for (index, value) in saved {
+        registers[*index as usize] = *value;
+    }
+    true
+}
+
 /// The clocks of RP1.
 pub struct Clocks {
     registers: Vec<u32>,
@@ -47,6 +73,17 @@ impl Clocks {
         };
         clocks.reset();
         clocks
+    }
+
+    /// The registers that are not 0, by index: a snapshot (card RC17).
+    pub fn saved(&self) -> Vec<(u32, u32)> {
+        sparse(&self.registers)
+    }
+
+    /// Put back what [`Self::saved`] gave: `false` when an index is
+    /// outside the block.
+    pub fn restore(&mut self, saved: &[(u32, u32)]) -> bool {
+        unsparse(&mut self.registers, saved)
     }
 
     pub fn reset(&mut self) {
@@ -111,6 +148,17 @@ impl Gpio {
         Self {
             registers: vec![0; (super::map::GPIO_SIZE / 4) as usize],
         }
+    }
+
+    /// The registers that are not 0, by index: a snapshot (card RC17).
+    pub fn saved(&self) -> Vec<(u32, u32)> {
+        sparse(&self.registers)
+    }
+
+    /// Put back what [`Self::saved`] gave: `false` when an index is
+    /// outside the block.
+    pub fn restore(&mut self, saved: &[(u32, u32)]) -> bool {
+        unsparse(&mut self.registers, saved)
     }
 
     pub fn reset(&mut self) {

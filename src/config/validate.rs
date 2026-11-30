@@ -2232,13 +2232,6 @@ fn board_template_refusals(t: &TemplateDef, board: crate::config::model::Board) 
     let name = &t.name;
     let b = board.as_str();
     let mut why = Vec::new();
-    if board.raspi().is_none() {
-        why.push(format!(
-            "template \"{name}\": board = \"{b}\" — vmlab-hv does not model it yet; card {} of \
-             phase raspi brings it",
-            board.delivered_by()
-        ));
-    }
     if t.arch != "aarch64" {
         why.push(format!(
             "template \"{name}\": board = \"{b}\" is aarch64, and this template is {} — set \
@@ -5631,11 +5624,25 @@ lab "l" {
                 .any(|e| e.contains("agent_transport = \"virtio-serial\"")),
             "{es:#?}"
         );
+        // The boards of B3 validate since RC17; the Pi 500 is made with
+        // 8 GiB only.
+        for board in ["pi5", "pi500", "cm5"] {
+            let es = hv_errs(
+                &HvHost::kvm(),
+                &format!(
+                    r#"vm "pi" {{ template = "scratch" arch = "aarch64" disk = 8GiB board = "{board}" profile = "raspios" }}"#
+                ),
+            );
+            assert!(es.is_empty(), "{board}: {es:#?}");
+        }
         let es = hv_errs(
             &HvHost::kvm(),
-            r#"vm "pi" { template = "scratch" arch = "aarch64" disk = 8GiB board = "cm5" profile = "raspios" }"#,
+            r#"vm "pi" { template = "scratch" arch = "aarch64" disk = 8GiB board = "pi500" profile = "raspios" memory = 4GiB }"#,
         );
-        assert!(es.iter().any(|e| e.contains("RC17")), "{es:#?}");
+        assert!(
+            es.iter().any(|e| e.contains("4096 MiB of memory")),
+            "{es:#?}"
+        );
     }
 
     /// A microphone with no sound card is refused (hv-audio D7).
