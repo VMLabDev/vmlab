@@ -182,6 +182,10 @@ pub struct PciRoot {
     /// An I/O BAR at port 0 decodes (the aarch64 `virt` machine, whose
     /// firmware places the first I/O BAR there). Elsewhere 0 is unassigned.
     io_at_zero: bool,
+    /// A memory BAR at PCI address 0 decodes (the PCIe host of the Pi 5,
+    /// whose tree puts RP1's peripherals at PCI 0). Elsewhere 0 is
+    /// unassigned.
+    mmio_at_zero: bool,
     mmio64_end: u64,
     // Cache decoded targets, never register values. Exact addresses retain
     // ROM/BAR overlap priority until a config or topology change invalidates it.
@@ -314,6 +318,7 @@ impl PciRoot {
             mmio64_end: mmio64_base + MMIO64_SIZE,
             firmware: false,
             io_at_zero: false,
+            mmio_at_zero: false,
             mmio_cache: [None; 4],
         }
     }
@@ -334,6 +339,17 @@ impl PciRoot {
         Self {
             io_at_zero: true,
             ..Self::q35(mmio64_base)
+        }
+    }
+
+    /// The root behind the PCIe host of the Pi 5: the root of `virt`,
+    /// whose memory BARs also decode at PCI address 0, where Linux puts
+    /// RP1's peripherals as the `ranges` of its node say (phase raspi,
+    /// RC15).
+    pub fn raspi5() -> Self {
+        Self {
+            mmio_at_zero: true,
+            ..Self::virt(0)
         }
     }
 
@@ -568,7 +584,13 @@ impl PciRoot {
         for bar in &func.bars {
             dev.set_bar_address(
                 bar.info.index,
-                bar_placement(self.firmware, self.io_at_zero, func.command, bar),
+                bar_placement(
+                    self.firmware,
+                    self.io_at_zero,
+                    self.mmio_at_zero,
+                    func.command,
+                    bar,
+                ),
             );
         }
         if log::log_enabled!(target: "vmlab_hv_vmm::pci::bars", log::Level::Debug) {
@@ -698,7 +720,7 @@ impl PciRoot {
             if let Some(bar) = func.bars.iter().find(|bar| {
                 !matches!(bar.info.kind, BarKind::Io)
                     && !bar.sizing
-                    && bar.addr != 0
+                    && (bar.addr != 0 || self.mmio_at_zero)
                     && bar.addr <= addr
                     && addr - bar.addr < bar.info.size
             }) {
@@ -750,7 +772,7 @@ impl PciRoot {
             for bar in &func.bars {
                 if matches!(bar.info.kind, BarKind::Io) == io
                     && !bar.sizing
-                    && (bar.addr != 0 || io && self.io_at_zero)
+                    && (bar.addr != 0 || io && self.io_at_zero || !io && self.mmio_at_zero)
                     && bar.addr <= addr
                     && addr - bar.addr < bar.info.size
                 {
@@ -825,7 +847,13 @@ impl PciRoot {
             for bar in &func.bars {
                 dev.set_bar_address(
                     bar.info.index,
-                    bar_placement(self.firmware, self.io_at_zero, func.command, bar),
+                    bar_placement(
+                        self.firmware,
+                        self.io_at_zero,
+                        self.mmio_at_zero,
+                        func.command,
+                        bar,
+                    ),
                 );
             }
         }
@@ -838,11 +866,20 @@ impl PciRoot {
 /// programs, with the BAR's decode bit of the command register clear. A
 /// function registers kernel-side decoding from this (queue doorbells, direct
 /// mappings), so it must not outlive what `decode_mmio` and `find_bar` decode.
-/// Port 0 is an address only where `io_at_zero` says so.
-fn bar_placement(firmware: bool, io_at_zero: bool, command: u16, bar: &BarState) -> Option<u64> {
+/// Port 0 is an address only where `io_at_zero` says so, and memory address
+/// 0 only where `mmio_at_zero` does.
+fn bar_placement(
+    firmware: bool,
+    io_at_zero: bool,
+    mmio_at_zero: bool,
+    command: u16,
+    bar: &BarState,
+) -> Option<u64> {
     let io = matches!(bar.info.kind, BarKind::Io);
     let enable = if io { 1 } else { 2 };
-    ((bar.addr != 0 || io && io_at_zero) && !bar.sizing && (!firmware || command & enable != 0))
+    ((bar.addr != 0 || io && io_at_zero || !io && mmio_at_zero)
+        && !bar.sizing
+        && (!firmware || command & enable != 0))
         .then_some(bar.addr)
 }
 
