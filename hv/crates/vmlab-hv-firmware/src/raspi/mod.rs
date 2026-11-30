@@ -517,8 +517,9 @@ fn stage(
     // the console have `8250.nr_uarts=1` in their `bootargs`, those of the
     // CM3 and the CM3+ do not, and without it the kernel has no port for it
     // (`unable to register 8250 port`, card RC13). The Pi 5 has no mini
-    // UART for the agent (RC16).
-    if board.model.uarts().1.is_some()
+    // UART: its agent's is RP1's PL011 (RC16).
+    if board.model != Model::Pi5
+        && board.model.uarts().1.is_some()
         && !tree_args.contains("8250.nr_uarts=")
         && !cmdline_txt.contains("8250.nr_uarts=")
     {
