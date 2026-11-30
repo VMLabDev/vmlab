@@ -1,9 +1,10 @@
 // Minimal riscv64 lab: one Ubuntu guest on a NAT'd segment, with a host
-// port-forward to its SSH port. The guest emulates riscv64 under TCG on x86
-// hosts (no KVM), so boot is slow — give it a couple of minutes.
+// port-forward to its SSH port. The guest runs on vmlab-hv's riscv64
+// emulator (PRD §22.7), so boot takes a minute or two.
 //
-// Host needs qemu-system-riscv64 (QEMU >= 8.1) and the riscv64 UEFI firmware
-// (Debian/Ubuntu package qemu-efi-riscv64, or edk2's RISCV_VIRT_*.fd).
+// The host needs vmlab-hv and vmlab's guest assets, which bundle the riscv64
+// firmware (OpenSBI and EDK2). The machine has no display: read its console
+// with `vmlab logs ubu`, and reach it with `vmlab shell ubu`.
 //
 // Build the template first (from the vmlab-templates repo):
 //
@@ -18,8 +19,6 @@
 import <vmlab.wcl>
 
 lab "riscv64-ubuntu" {
-
-  gui = true        // open a VNC viewer on `up` (virtio-gpu framebuffer)
 
   segment "lan" {
     subnet = "10.81.0.0/24"

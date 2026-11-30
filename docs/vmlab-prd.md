@@ -303,7 +303,7 @@ Each VM block can express:
   Validation (§5.1) runs the same pick and resolution a start runs: `host_gpu` must be a non-empty string; a `passthrough` name this host lacks, or nothing to pick, is an error; a `virgl`/`vulkan` name this host lacks is a warning, not an error; and the picked GPU's address must name a PCI device (with a render node and a runtime power state other than `error`, for `virgl`/`vulkan`), its `vulkan_icd` must exist, and its `qemu_binary` must be an executable file for the VM's arch.
 - `display`, `firmware`, `tpm`, `secure_boot` — normally supplied by the profile, overridable per VM. `display` takes vmlab's names (`virtio-vga`, `virtio-gpu`, `qxl`, `std`, `vmware` for `vmware-svga`, the VMware SVGA II macOS drives with no driver of its own) or a QEMU device name as given. A template's `display` is narrower, because template metadata comes from any registry and the string becomes a `-device` value: one of those names or a QEMU display device by name with no properties (`VGA`, `cirrus-vga`, `qxl-vga`, `virtio-gpu-pci`, `vmware-svga`, `bochs-display`, `ramfb`, `ati-vga`); a `template {}` block declaring another string is refused, and so is a pulled or imported template that records one. `secure_boot = true` is enforced: by default the VM's UEFI variable store starts from a template with Microsoft's keys enrolled, and a host with no such template refuses the VM rather than boot one in setup mode, where nothing is verified. **Only an x86_64 guest's variable store is protected from its own OS**: vmlab-hv lets nothing but SMM write it. An aarch64 guest runs on a `virt` machine, vmlab-hv's or QEMU's, which has no secure world, so its store is flash the guest kernel can write: secure boot there verifies the boot chain, but code in the guest kernel can replace PK, KEK, db and dbx or turn secure boot off, and the change survives a reset. `up` says so in a warning for every such VM, under either key store; it is not refused. No other VM and nothing on the host is reachable this way.
 - `secure_boot_keys` and `secure_boot_vars` — the **key store** secure boot starts from, for guests signed with keys that are not Microsoft's (image-based systems that sign their UKI with a key the user generated, and enroll it themselves). `secure_boot_keys = "microsoft"` is the default and today's behaviour. `secure_boot_keys = "setup"` pairs the secure-boot CODE with the **blank** VARS, so the firmware starts in setup mode and the guest enrolls its own keys on first boot (systemd-boot's auto-enroll); the VM's own VARS copy keeps what it enrolled, and every later boot enforces it. Setup mode is only ever this explicit opt-in — the refusal above stands without it. `secure_boot_vars = "<path>"` (relative to the lab file) names a **pre-enrolled** VARS file — PK, KEK and db already set, e.g. by `virt-fw-vars` — copied once at first start in place of the bundled template, so the guest enforces from its first boot; it boots under the secure-boot CODE and must be the size of that CODE's VARS template (a start refuses another size). `secure_boot_keys` resolves VM > template > profile like the rest of this list; `secure_boot_vars` is declared on a vm or template block. The two are exclusive on one block, and both need `secure_boot = true` under OVMF: validation rejects either where secure boot resolves off, naming the layer each side came from — except a key store inherited from below the layer that turned secure boot off, which that layer has made moot. A template built with either records it in its metadata (`secure_boot_keys = "setup"`, or `"vars"` with the file stored beside its disk as `OVMF_VARS.fd`, carried by export/import and in the OCI config blob), so its clones start from the same store unless the VM names its own; a variant may override `secure_boot_keys` but carries no file of its own. Like every VARS copy, an existing VM's store is never replaced: update existing keys through authenticated guest-side servicing, without deleting or replacing `OVMF_VARS.fd`. A firmware asset update never changes an existing store.
-- **UEFI firmware ships with vmlab.** The guest asset set carries firmware under `firmware/<arch>/`, pinned by version and sha256. For x86_64, vmlab builds the 4 MiB OVMF CODE and secure-boot CODE from the same pinned edk2 revision and configuration as Debian, with the vmlab wordmark replacing TianoCore's logo. The default `OVMF_VARS_4M.ms.fd` is rebuilt from Debian's store with the pinned current Microsoft x64 dbx, retaining Debian's PK and the full 2011 and 2023 KEK/db sets. The unchanged original remains selectable as `OVMF_VARS_4M.ms.debian.fd` through `secure_boot_vars`; the blank template stays unchanged. `SECUREBOOT-BUILDINFO.json` records source URLs, hashes, inventory and licensing. The flash layout remains compatible with existing per-VM VARS. `BUILDINFO` records the source commit and build hashes. For aarch64, vmlab builds the 64 MiB AAVMF CODE and secure-boot CODE from the same pinned edk2 revision with Debian's `qemu-efi-aarch64` configuration and the same wordmark, and ships Debian's blank and Microsoft-enrolled AAVMF VARS unchanged. QEMU and vmlab-hv SeaBIOS guests receive the vmlab splash through their firmware inputs. The editable logo is `guest/logo/wordmark.svg`. A host needs no OVMF package, and every host boots the same bytes. The lookup, for plain UEFI and secure boot alike: the host config's `firmware_dir` (laid out `<dir>/<arch>/` like the bundled set, and authoritative for an arch it has a directory for), then the bundled set in the guest asset directories' order, then the host's distro firmware. A secure-boot CODE build is only ever taken with its enrolled VARS, unless the machine asks for setup mode or names its own VARS file (`secure_boot_keys`/`secure_boot_vars` above). Each VM copies its VARS template once, at first start, and keeps that copy. Beside it, `OVMF_VARS.boot` records whether the store's last start had secure boot, because a store is writable by the guest while secure boot is off and an enrolled store cannot be told from a blank one by its size. A start with `secure_boot = true` on a store last booted without it is refused, naming the store: deleting `OVMF_VARS.fd` gives the next start a freshly enrolled one. A store with no record predates it and is accepted, unless it is byte for byte the blank template where enrolled keys were asked for. The record goes where the store goes: into an offline snapshot and a freeze. A VM whose store was created under a firmware of another flash layout keeps booting a build of that layout. Nothing host-specific about firmware enters a template's sealed metadata — it records `firmware`, `secure_boot` and `secure_boot_keys`, never a path.
+- **UEFI firmware ships with vmlab.** The guest asset set carries firmware under `firmware/<arch>/`, pinned by version and sha256. For x86_64, vmlab builds the 4 MiB OVMF CODE and secure-boot CODE from the same pinned edk2 revision and configuration as Debian, with the vmlab wordmark replacing TianoCore's logo. The default `OVMF_VARS_4M.ms.fd` is rebuilt from Debian's store with the pinned current Microsoft x64 dbx, retaining Debian's PK and the full 2011 and 2023 KEK/db sets. The unchanged original remains selectable as `OVMF_VARS_4M.ms.debian.fd` through `secure_boot_vars`; the blank template stays unchanged. `SECUREBOOT-BUILDINFO.json` records source URLs, hashes, inventory and licensing. The flash layout remains compatible with existing per-VM VARS. `BUILDINFO` records the source commit and build hashes. For aarch64, vmlab builds the 64 MiB AAVMF CODE and secure-boot CODE from the same pinned edk2 revision with Debian's `qemu-efi-aarch64` configuration and the same wordmark, and ships Debian's blank and Microsoft-enrolled AAVMF VARS unchanged. For riscv64, vmlab builds the 32 MiB EDK2 `RISCV_VIRT` CODE and VARS from the same pinned edk2 revision with Debian's `qemu-efi-riscv64` configuration, the same wordmark and the UEFI shell, and ships Debian's OpenSBI 1.8.1 `fw_dynamic.bin`, which vmlab-hv starts before EDK2 (§22.7). QEMU and vmlab-hv SeaBIOS guests receive the vmlab splash through their firmware inputs. The editable logo is `guest/logo/wordmark.svg`. A host needs no OVMF package, and every host boots the same bytes. The lookup, for plain UEFI and secure boot alike: the host config's `firmware_dir` (laid out `<dir>/<arch>/` like the bundled set, and authoritative for an arch it has a directory for), then the bundled set in the guest asset directories' order, then the host's distro firmware. A secure-boot CODE build is only ever taken with its enrolled VARS, unless the machine asks for setup mode or names its own VARS file (`secure_boot_keys`/`secure_boot_vars` above). Each VM copies its VARS template once, at first start, and keeps that copy. Beside it, `OVMF_VARS.boot` records whether the store's last start had secure boot, because a store is writable by the guest while secure boot is off and an enrolled store cannot be told from a blank one by its size. A start with `secure_boot = true` on a store last booted without it is refused, naming the store: deleting `OVMF_VARS.fd` gives the next start a freshly enrolled one. A store with no record predates it and is accepted, unless it is byte for byte the blank template where enrolled keys were asked for. The record goes where the store goes: into an offline snapshot and a freeze. A VM whose store was created under a firmware of another flash layout keeps booting a build of that layout. Nothing host-specific about firmware enters a template's sealed metadata — it records `firmware`, `secure_boot` and `secure_boot_keys`, never a path.
 - The bundled x86_64 OVMF uses zero boot-menu wait and selective controller connection without replacing persistent BootOrder. Its default excludes edk2 networking and uses reproducible iPXE; `firmware_network_stack = true` selects native HTTP/PXE instead. `firmware_debug = true` selects DEBUG CODE and records port 0x402 alongside the UART log on either hypervisor. Paired `firmware_width` and `firmware_height` request a transient boot GOP mode on QEMU or vmlab-hv, bounded to 320..8192 by 200..8192. vmlab-hv uses the read-only fw_cfg transport from protocol/binary revision 450de8c or later. These options are per VM and require x86_64 OVMF. Reproducible SeaBIOS has separate q35 and legacy builds and paints the splash on both hypervisors during POST with no added wait. FW7, ARM firmware branding and tuning, is deferred.
 - Optional lab signing trust uses `guest/enroll-secureboot.py` to append caller-provided public certificates to a new Microsoft-enrolled x86_64 VARS copy. PK, KEK, dbx, existing db entries, other variables and the flash layout remain intact. Select it with `secure_boot_vars` on a new VM; existing stores are never replaced. No production vmlab signing certificate or private key is bundled. The default remains Microsoft-only.
 - `usb = true` — boot with a hot-plug xHCI controller that host USB devices can be passed through to at runtime (§5.2.1). Set on the VM or the profile; a template has no say in it. Default off.
@@ -2743,8 +2743,8 @@ Every machine runs on exactly one hypervisor: **QEMU**, driven over QMP, or
 **vmlab-hv**, vmlab's own hypervisor under `hv/`,
 driven over its own control protocol. Since §22.4, vmlab-hv is the only
 hypervisor for x86 and x86_64 guests. Since §22.5 it runs aarch64 guests too,
-on its own emulator, and QEMU runs riscv64 guests and an aarch64 guest that
-a setting puts there to troubleshoot. ADR-0021 records the decision; the
+on its own emulator, and since §22.7 riscv64 guests; QEMU runs an aarch64 or
+riscv64 guest that a setting puts there to troubleshoot. ADR-0021 records the decision; the
 Hypervisor seam (ADR-0001, ADR-0020) is what lets both run behind one
 lifecycle.
 
@@ -2752,9 +2752,10 @@ lifecycle.
 `hypervisor = "qemu" | "vmlab"`. One that names none takes the host config's
 default for its kind, `host { hypervisor { container = …  vm = … } }`, which is
 automatic for both kinds. Automatic selection uses the existing identity,
-including the x86 migration (§22.3) and the aarch64 one (§22.5), and selects
-vmlab-hv for every new x86 machine and every new aarch64 VM, whose refusals
-are errors, and QEMU for any other (§22.1, §22.4, §22.5). The field is declared on the machine only and
+including the x86 migration (§22.3) and the aarch64 and riscv64 ones (§22.5,
+§22.7), and selects vmlab-hv for every new x86 machine and every new aarch64
+or riscv64 VM, whose refusals are errors, and QEMU for any other (§22.1,
+§22.4, §22.5, §22.7). The field is declared on the machine only and
 never resolves through template or profile. vmlab finds the binary as
 `vmlab-hv` on `PATH`, or at the host config's `vmlab_hv`; `up` checks it is
 there before it starts anything, as it does `qemu-system-<arch>`.
@@ -2783,7 +2784,7 @@ default for a phase's machines flips only once that phase has passed its gate:
 | 2e | virtio-fs shares, served in process, and audio (HDA) | Selectable |
 | 2f | Host USB (`usb = true`) and vfio (`gpu { mode = "passthrough" }`) | Selectable |
 | 3d | Emulated aarch64 on the `virt` machine: AAVMF, virtio disks and NICs, the agent port, no display (§22.5) | Default for aarch64 VMs |
-| 3b | Emulated riscv64 | Not started: QEMU runs it |
+| 3b | Emulated riscv64 on the `virt` machine: OpenSBI and EDK2, virtio disks and NICs, the agent port, no display (§22.7) | Default for riscv64 VMs |
 | 4 | Legacy PCs: i440fx, IDE, ISA serial, e1000, PCnet, floppy, UHCI and Cirrus | Selectable (4a to 4d); 4e in progress |
 | macOS | Intel macOS on q35 and OVMF: VMware SVGA, a USB keyboard, the Apple SMC, the SMBIOS baseboard and the profile's Skylake model | Selectable |
 
@@ -3121,7 +3122,8 @@ guests, under KVM where the host is that architecture and TCG elsewhere, and
 This amendment moves aarch64 VMs to vmlab-hv at the end of its phase 3d
 (the operator's decision Q4 of `hv/docs/plans/phase-3d-aarch64/DESIGN.md`).
 QEMU stays available for aarch64 as a troubleshooting tool, selected by a
-setting, and not as a product path. riscv64 stays on QEMU until phase 3b.
+setting, and not as a product path. riscv64 stayed on QEMU until phase 3b
+(§22.7).
 
 - **The machine.** vmlab-hv runs an aarch64 VM on its emulator, on an x86_64
   host, with or without `/dev/kvm`: the `virt` machine of one to 32 vCPUs,
@@ -3261,3 +3263,60 @@ Raspberry Pi board rather than a generic machine.
 - **e2e.** The `raspi` scenario builds a template from Raspberry Pi OS Lite
   on a Pi 4B, brings up a lab VM on it, waits for agent readiness and runs
   `vmlab exec` (`vm.raspi`).
+
+### 22.7 Amendment: vmlab-hv runs riscv64 guests (phase 3b)
+
+This amendment moves riscv64 VMs to vmlab-hv at the end of its phase 3b
+(rows H1 to H6 and F1 to F3 of `hv/docs/plans/phase-3b-riscv64/DESIGN.md`,
+card C11). QEMU stays available for riscv64 as a troubleshooting tool,
+selected by a setting, until its code is removed, as for aarch64 (§22.5).
+
+- **The machine.** vmlab-hv runs a riscv64 VM on its emulator, on an x86_64
+  host, with or without `/dev/kvm`: QEMU's `virt,acpi=off` map of one to
+  eight harts (the limit of the aarch64 machine's GICv2, so that the two
+  lists are one) and 64 MiB to 14 GiB, an RV64GC CPU with Zba, Zbb and Zbs
+  and Sv39 and Sv48, the PLIC, the CLINT, the goldfish RTC, a 16550 serial
+  console, and the agent's virtio-serial port, virtio-blk disks, the CD-ROMs
+  as read-only virtio-blk and virtio-net NICs as PCI functions on INTx, in
+  the slots QEMU's `virt` argv gives them, so a template built under QEMU
+  finds them where it expects. Online and offline snapshots work.
+- **Firmware** (§5.2). OpenSBI runs first, in M-mode from the base of RAM,
+  and then EDK2 `RISCV_VIRT` from the first flash bank with the VM's own
+  variables in the second. vmlab bundles both under `firmware/riscv64/`:
+  OpenSBI 1.8.1's `fw_dynamic.bin` from Debian's `opensbi` package, pinned
+  by version and sha256 (the version QEMU 11.1.3 loads), and its own EDK2
+  build from the edk2 source the x86_64 OVMF build pins, with the vmlab boot
+  logo and the UEFI shell, both images 32 MiB; `COPYRIGHT` holds both
+  packages' Debian notices. Each is looked up as AAVMF is: the host config's
+  `firmware_dir` (`<dir>/riscv64/`, authoritative for the arch), the bundle,
+  then the distro's (`qemu-efi-riscv64` or `edk2`, and QEMU's
+  `opensbi-riscv64-generic-fw_dynamic.bin`).
+- **No display.** The machine presents no display device, no input device
+  and no xHCI in phase 3b. A display device the profile names is left out:
+  the VM runs headless on its serial console (`vmlab logs`), is reached with
+  `vmlab exec` and `vmlab shell`, and its screen, input and recording verbs
+  and `gui = true` say the machine has no display.
+- **Refusals.** vmlab-hv refuses, for a riscv64 VM, each by name with a text
+  that names riscv64: a host that is not x86_64; `accel = "kvm"`;
+  `qemu_args`; a machine other than `virt`; firmware other than UEFI; secure
+  boot; more than eight vCPUs, less than 64 MiB or more than 14 GiB; a
+  `gpu {}` block; `usb = true`; a TPM; `audio` or `microphone`; a
+  `cpu_model`; a NIC model other than virtio-net; a UART agent transport; an
+  Apple SMC; the window device; and a floppy. `accel = "tcg"` is accepted
+  and changes nothing.
+- **Shares and NICs.** The machine has no virtio-fs: `transport = "auto"`
+  places a share on SMB, and `transport = "virtiofs"` fails the start. A
+  NIC takes the stream socket or the kernel fast path's TAP queues, served
+  in userspace with no vhost-net file, as on aarch64.
+- **Selection.** Automatic selection puts every new riscv64 VM on vmlab-hv,
+  with no QEMU fallback: when `vmlab_refusals` names a reason, `vmlab
+  validate`, `up` and `vm start` fail with the refusal. An explicit
+  `hypervisor = "qemu"` or a host default `hypervisor { vm = "qemu" }` puts
+  it on QEMU to troubleshoot.
+- **Existing machines.** A riscv64 VM whose identity is QEMU moves to
+  vmlab-hv at its next start under the rules of §22.3 and §22.5, and keeps
+  the old identity when vmlab-hv refuses it. Offline snapshots carry over;
+  online QEMU snapshots are refused by name, with §22.3's instructions.
+- **Known limit.** A riscv64 boot on the emulator takes about twice QEMU's
+  time on the same host (phase 3b C10: 40 to 140 s to agent ready on helios
+  under load). Phase 3c is about speed.
