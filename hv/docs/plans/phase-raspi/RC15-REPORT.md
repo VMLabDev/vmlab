@@ -211,7 +211,22 @@ These lines of RP1's peripherals are in both logs. Each one is expected:
 
 ## Measurements
 
-- **Speed (the bench pin of #1205).** BENCH_PENDING
+- **Speed (the bench pin of #1205).** The aarch64 boot row (`bench/run.py
+  --backend vmlab-hv --arch aarch64 --vcpus 1 --suite boot --guest
+  debian-13 --repeats 3 --cpus 14-15,30-31`, release builds, the AAVMF
+  pair of `/usr/share/AAVMF`), before on `1b677e46` (`next`) and after on
+  this card's code, given with `--hv-bin`, in two rounds: before then
+  after, and after then before (`b1398/bench2.sh` on helios). The rows are
+  not in `hv/bench/history`. The load average was 5.0 to 6.4 (32 CPUs).
+
+  | Round | Before `boot_to_agent_ready` (s, median of 3) | After | Before `boot_mips` | After |
+  |---|---|---|---|---|
+  | 1 (before first) | 31.15 (31.15, 32.26, 30.73) | 30.78 (30.71, 30.78, 30.83) | 576.28 | 581.78 |
+  | 2 (after first) | 31.02 (32.27, 30.70, 31.02) | 30.85 (32.30, 30.85, 30.81) | 577.52 | 581.04 |
+
+  The two sides are within 0.4 s and 1 % of each other in both rounds,
+  inside the spread of the repeats, so no slowdown is seen. On `virt` the
+  card changes one condition in `PciRoot`'s decode of a memory BAR.
 - **Boot to the login** on four vCPUs with the release build: 44.6 s for
   Raspberry Pi OS Lite and 55.7 s and 64.7 s for Ubuntu Server. RC14
   measured 43.1 to 47.7 s and 55.8 to 65.2 s without RP1, so RP1 adds no
