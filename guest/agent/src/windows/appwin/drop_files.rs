@@ -24,7 +24,7 @@ use winrt::core::GUID;
 
 use super::late;
 
-/// An Hresult at the ABI: the vtable entries below return it as it is.
+/// An HRESULT at the ABI: the vtable entries below return it as it is.
 type Hresult = i32;
 
 const S_OK: Hresult = 0;
