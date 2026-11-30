@@ -886,12 +886,18 @@ mod tests {
             fw.vars_template,
             f.path("guest/firmware/riscv64/RISCV_VIRT_VARS.fd")
         );
-        assert_eq!(s.sbi().unwrap(), f.path("guest/firmware/riscv64/fw_dynamic.bin"));
+        assert_eq!(
+            s.sbi().unwrap(),
+            f.path("guest/firmware/riscv64/fw_dynamic.bin")
+        );
         // An override's riscv64 directory without the SBI firmware is an
         // error naming it, not a fall back.
         f.put("override/riscv64/RISCV_VIRT_CODE.fd", 0);
         let msg = f.sources(true).sbi().unwrap_err().to_string();
-        assert!(msg.contains("firmware_dir") && msg.contains(SBI_NAME), "{msg}");
+        assert!(
+            msg.contains("firmware_dir") && msg.contains(SBI_NAME),
+            "{msg}"
+        );
         f.put("override/riscv64/fw_dynamic.bin", 0);
         assert_eq!(
             f.sources(true).sbi().unwrap(),

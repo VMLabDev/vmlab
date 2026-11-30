@@ -5950,7 +5950,8 @@ lab "l" {
             r#"vm "v" { template = "riscv64/t" hypervisor = "vmlab" accel = "kvm" }"#,
         );
         assert!(
-            es.iter().any(|m| m.contains("accel = \"kvm\"") && m.contains("riscv64")),
+            es.iter()
+                .any(|m| m.contains("accel = \"kvm\"") && m.contains("riscv64")),
             "{es:#?}"
         );
         // vmlab-hv emulates aarch64 (phase 3d): `tcg` is accepted there, and

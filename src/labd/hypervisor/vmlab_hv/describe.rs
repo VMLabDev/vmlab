@@ -1944,8 +1944,14 @@ mod tests {
         };
         assert_eq!(*firmware, FirmwareKind::RiscvVirt);
         assert_eq!(code, Path::new("/fw/riscv64/RISCV_VIRT_CODE.fd"));
-        assert_eq!(vars.as_deref(), Some(Path::new("/lab/.vmlab/vms/v/OVMF_VARS.fd")));
-        assert_eq!(sbi.as_deref(), Some(Path::new("/fw/riscv64/fw_dynamic.bin")));
+        assert_eq!(
+            vars.as_deref(),
+            Some(Path::new("/lab/.vmlab/vms/v/OVMF_VARS.fd"))
+        );
+        assert_eq!(
+            sbi.as_deref(),
+            Some(Path::new("/fw/riscv64/fw_dynamic.bin"))
+        );
         assert!(!secure_boot);
         assert_eq!(d.console_pci, at(1));
         let disks: Vec<_> = d

@@ -580,7 +580,11 @@ fn emulated_hardware_refusals(name: &str, h: &ResolvedVm, why: &mut Vec<String>)
 fn riscv_virt_declared_refusals(vm: &Vm, why: &mut Vec<String>) {
     let name = &vm.name;
     if vm.usb == Some(true) {
-        why.push(riscv_virt_refusal(name, "USB passthrough (`usb = true`)", "remove `usb`"));
+        why.push(riscv_virt_refusal(
+            name,
+            "USB passthrough (`usb = true`)",
+            "remove `usb`",
+        ));
     }
     if vm.audio || vm.microphone {
         why.push(riscv_virt_refusal(
@@ -2172,7 +2176,9 @@ mod tests {
         }
         let why = vmlab_refusals(file.lab.machine("args").unwrap(), &kvm_host(), None);
         assert!(
-            why.len() == 1 && why[0].contains("`qemu_args`") && why[0].contains("hypervisor = \"qemu\""),
+            why.len() == 1
+                && why[0].contains("`qemu_args`")
+                && why[0].contains("hypervisor = \"qemu\""),
             "{why:?}"
         );
         // An emulated guest needs no KVM.
@@ -2193,7 +2199,10 @@ mod tests {
             container: None,
         };
         let rv = file.lab.machine("rv").unwrap();
-        assert_eq!(by_host.select(rv, &kvm_host(), None, None).kind, HypervisorKind::Qemu);
+        assert_eq!(
+            by_host.select(rv, &kvm_host(), None, None).kind,
+            HypervisorKind::Qemu
+        );
     }
 
     /// Phase 3b (H2, DESIGN.md V4): the riscv64 `virt` machine runs a modern
@@ -2243,7 +2252,14 @@ mod tests {
         let all = refused(&format!(
             r#"{base} cpus = 9 tpm = true usb = true audio = true cpu_model = "rv64" gpu {{ mode = "virgl" }}"#
         ));
-        for word in ["vCPUs", "TPM", "usb = true", "sound card", "cpu_model", "gpu {}"] {
+        for word in [
+            "vCPUs",
+            "TPM",
+            "usb = true",
+            "sound card",
+            "cpu_model",
+            "gpu {}",
+        ] {
             assert!(all.iter().any(|w| w.contains(word)), "{word}: {all:?}");
         }
         let arm_host = HostFacts {
@@ -2284,15 +2300,22 @@ mod tests {
                 (None, SelectionSource::Automatic),
                 (Some(HypervisorKind::Qemu), SelectionSource::QemuMigration),
             ] {
-                let picked = HypervisorDefaults::default().select(m, &kvm_host(), Some(&hw), existing);
+                let picked =
+                    HypervisorDefaults::default().select(m, &kvm_host(), Some(&hw), existing);
                 assert_eq!(
                     (picked.kind, picked.source, picked.fallback_reason),
                     (HypervisorKind::Vmlab, source, None),
                     "{keys}"
                 );
             }
-            assert!(vmlab_refusals(m, &kvm_host(), Some(&hw)).is_empty(), "{keys}");
-            assert!(vmlab_vm_launch_refusals(&hw, true, false).is_empty(), "{keys}");
+            assert!(
+                vmlab_refusals(m, &kvm_host(), Some(&hw)).is_empty(),
+                "{keys}"
+            );
+            assert!(
+                vmlab_vm_launch_refusals(&hw, true, false).is_empty(),
+                "{keys}"
+            );
             assert_eq!(
                 emulated_display_left_out(&hw),
                 hw.display_device.is_some(),
