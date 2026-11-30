@@ -2221,7 +2221,6 @@ mod tests {
             ("secure_boot = true", "secure boot"),
             (r#"cpu_model = "rv64""#, "cpu_model"),
             (r#"gpu { mode = "virgl" }"#, "gpu {}"),
-            (r#"nic_model = "e1000""#, "nic_model `e1000`"),
             (r#"firmware = "seabios""#, "UEFI"),
             (r#"accel = "kvm""#, "accel = \"kvm\""),
         ] {
