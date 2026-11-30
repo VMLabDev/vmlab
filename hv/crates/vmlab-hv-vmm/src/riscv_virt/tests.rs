@@ -505,3 +505,356 @@ fn a_description_that_is_not_a_riscv64_virt_machine_is_refused_by_name() {
         assert!(error.contains(expected), "{error}");
     }
 }
+
+fn sd(rs2: u32, rs1: u32, imm: i32) -> u32 {
+    store(3, rs2, rs1, imm)
+}
+
+/// `csrrw x0, csr, rs1`.
+fn csrw(csr: u16, rs1: u32) -> u32 {
+    i_type(0x73, 1, ZERO, rs1, i32::from(csr))
+}
+
+const MSCRATCH: u16 = 0x340;
+/// The word that the counting guest counts in: 1 MiB into RAM.
+const COUNTER: u64 = map::RAM_BASE + 0x10_0000;
+
+/// The program of a hart that arms the CLINT's timer of its hart (so its
+/// line is high), gives PLIC source 10 a priority, and then counts in RAM
+/// for ever, with the count also in `mscratch`. With the PC of the load
+/// that starts the loop.
+fn counting_program() -> (Vec<u8>, u64) {
+    let mut program = Program::default();
+    // `s0` = COUNTER, from the PC of the first word.
+    program.push([auipc(S0, 0x100)]);
+    program
+        .li(T0, (map::CLINT_BASE + 0x4000) as i32)
+        .li(T1, 1)
+        .push([sw(T1, T0, 0)]);
+    program
+        .li(T0, (map::PLIC_BASE + 4 * map::UART_SOURCE as u64) as i32)
+        .li(T1, 5)
+        .push([sw(T1, T0, 0)]);
+    let looped = program.words.len();
+    program.push([
+        ld(T1, S0, 0),
+        addi(T1, T1, 1),
+        sd(T1, S0, 0),
+        csrw(MSCRATCH, T1),
+        jal(ZERO, -16),
+    ]);
+    (program.finish(), map::RAM_BASE + 4 * looped as u64)
+}
+
+type Harts = Vec<std::sync::Arc<parking_lot::Mutex<crate::vcpu::emulated::riscv64::Rv64Vcpu>>>;
+
+/// A machine of one hart that runs `counting_program`, on the JIT or the
+/// interpreter. Its vmstate disk is a qcow2 file in `dir`.
+fn counting(dir: &Path, jit: bool) -> (crate::vm::Vm, Harts, u64) {
+    let (program, looped) = counting_program();
+    let desc = description(dir, 1, &program);
+    let parts = super::assemble(&desc, &NoDevices, super::Options::default()).unwrap();
+    for vcpu in &parts.vcpus {
+        vcpu.lock().cpu().set_jit(jit);
+    }
+    let path = dir.join("vmstate.qcow2");
+    vmlab_disk::ops::create_qcow2(&path, 16 << 20, None, None).unwrap();
+    let image: crate::factory::SharedImage = std::sync::Arc::new(parking_lot::Mutex::new(
+        vmlab_disk::open(&path, vmlab_disk::Format::Qcow2, false).unwrap(),
+    ));
+    let registry = parts.shared.snapshot_registry().unwrap();
+    parts
+        .shared
+        .set_snapshot_registry(std::sync::Arc::new(crate::snapshot::SnapshotRegistry {
+            digest: registry.digest,
+            disks: vec![crate::snapshot::DiskNode {
+                id: "vmstate".into(),
+                writable: true,
+                vmstate: true,
+                image,
+            }],
+            nodes: Vec::new(),
+        }));
+    let harts = parts.vcpus.clone();
+    let numbered = parts
+        .vcpus
+        .into_iter()
+        .enumerate()
+        .map(|(id, vcpu)| (id as u8, vcpu))
+        .collect();
+    let vm = crate::vm::Vm::from_emulated(parts.shared, numbered, parts.ram).unwrap();
+    (vm, harts, looped)
+}
+
+fn count(handle: &crate::vm::VmHandle) -> u64 {
+    use vm_memory::Bytes;
+    handle
+        .shared()
+        .ram()
+        .unwrap()
+        .mem
+        .read_obj::<u64>(vm_memory::GuestAddress(COUNTER))
+        .unwrap()
+}
+
+/// Wait, with no time limit, until the guest counted past `at`.
+fn counted_past(handle: &crate::vm::VmHandle, at: u64) {
+    while count(handle) <= at {
+        assert!(
+            !handle.shared().exited(),
+            "the machine ended at the count {}",
+            count(handle)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn hart_state(
+    vcpu: &parking_lot::Mutex<crate::vcpu::emulated::riscv64::Rv64Vcpu>,
+) -> vmlab_hv_tcg_rv64::State {
+    use crate::vcpu::VcpuBackend;
+    match vcpu.lock().state().unwrap() {
+        crate::vcpu::VcpuState::Riscv64(state) => *state,
+        _ => unreachable!(),
+    }
+}
+
+/// The saved state of each device of the machine that is no PCI function.
+fn device_states(handle: &crate::vm::VmHandle) -> Vec<(String, Vec<u8>)> {
+    let mut sections = Vec::new();
+    handle
+        .shared()
+        .riscv
+        .get()
+        .unwrap()
+        .save_sections(&mut sections)
+        .unwrap();
+    sections.retain(|(key, _)| !key.starts_with("riscv-virt/hart"));
+    sections
+}
+
+/// E3h and O6 below the control socket: a load puts RAM, the hart with its
+/// CSRs, the clock, the PLIC, the CLINT, the RTC, the 16550, fw_cfg and the
+/// variables bank back to the save, keeps the run state of the save, and
+/// the hart runs on from there on translations, TLBs and compiled code
+/// that it built again (D13). With the JIT and on the interpreter.
+#[test]
+fn a_snapshot_of_the_riscv64_machine_brings_its_harts_devices_and_ram_back() {
+    for jit in [true, false] {
+        a_snapshot_brings_the_machine_back(jit);
+    }
+}
+
+fn a_snapshot_brings_the_machine_back(jit: bool) {
+    use vmlab_hv_proto::control::RunState;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut vm, harts, _) = counting(dir.path(), jit);
+    let handle = vm.handle();
+    vm.start();
+    counted_past(&handle, 1000);
+    handle.pause().unwrap();
+    let hart_at_save = hart_state(&harts[0]);
+    let at_save = count(&handle);
+    let devices_at_save = device_states(&handle);
+    // The pause can fall between the store and the CSR write.
+    let mscratch = hart_at_save.csr.mscratch;
+    assert!(
+        mscratch == at_save || mscratch + 1 == at_save,
+        "mscratch {mscratch} follows the count {at_save}"
+    );
+    // The CLINT holds the timer line of the hart high.
+    assert_ne!(hart_at_save.csr.mip & vmlab_hv_tcg_rv64::csr::MTI, 0);
+    let keys: Vec<&str> = devices_at_save
+        .iter()
+        .map(|(key, _)| key.as_str())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "riscv-virt/clock",
+            "riscv-virt/host-bridge",
+            "riscv-plic",
+            "riscv-clint",
+            "riscv-goldfish-rtc",
+            "uart",
+            "fw-cfg",
+            "cfi-flash"
+        ]
+    );
+    crate::snapshot::save(&handle, "counted").unwrap();
+    assert_eq!(handle.status(), RunState::Paused);
+
+    handle.resume().unwrap();
+    counted_past(&handle, at_save + 100_000);
+    handle.pause().unwrap();
+    assert_ne!(
+        device_states(&handle)[0],
+        devices_at_save[0],
+        "the clock ran"
+    );
+    crate::snapshot::load(&handle, "counted").unwrap();
+    // The save was of a paused machine.
+    assert_eq!(handle.status(), RunState::Paused);
+    assert_eq!(count(&handle), at_save);
+    assert_eq!(
+        super::snapshot::SavedHart::of(&hart_state(&harts[0])),
+        super::snapshot::SavedHart::of(&hart_at_save)
+    );
+    assert_eq!(device_states(&handle), devices_at_save);
+    assert_eq!(harts[0].lock().cpu().mmu.len(), (0, 0));
+    let compiled_at_load = harts[0].lock().cpu().jit_counts().runs;
+    assert_eq!(
+        compiled_at_load > 0,
+        jit,
+        "{compiled_at_load} runs of compiled code"
+    );
+
+    // The hart runs on from the save, on compiled code again with the JIT.
+    handle.resume().unwrap();
+    counted_past(&handle, at_save + 1000);
+    handle.pause().unwrap();
+    assert_eq!(
+        harts[0].lock().cpu().jit_counts().runs > compiled_at_load,
+        jit
+    );
+    handle.resume().unwrap();
+    handle.quit();
+    vm.wait();
+}
+
+/// A load of a name that no disk has, and a load of a deleted snapshot,
+/// change nothing: the guest counts on.
+#[test]
+fn a_snapshot_that_the_riscv64_machine_does_not_have_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut vm, _harts, _) = counting(dir.path(), true);
+    let handle = vm.handle();
+    vm.start();
+    counted_past(&handle, 10);
+    assert!(
+        crate::snapshot::load(&handle, "none")
+            .unwrap_err()
+            .is_not_found()
+    );
+    crate::snapshot::save(&handle, "kept").unwrap();
+    crate::snapshot::delete(&handle, "kept").unwrap();
+    assert!(crate::snapshot::load(&handle, "kept").is_err());
+    let at = count(&handle);
+    counted_past(&handle, at + 10);
+    handle.quit();
+    vm.wait();
+}
+
+/// The debug port of the riscv64 machine: pause, the registers, a step,
+/// a write of a register that the hart runs on, a CSR, memory by virtual
+/// address, the refusals, and a detach that resumes. With the JIT and on
+/// the interpreter.
+#[test]
+fn the_debug_port_reads_steps_and_writes_a_riscv64_hart() {
+    for jit in [true, false] {
+        the_debug_port_on(jit);
+    }
+}
+
+fn the_debug_port_on(jit: bool) {
+    use vmlab_hv_proto::control::{ErrorCode, Outcome, RunState};
+    use vmlab_hv_proto::debug::{
+        AddressSpace, Breakpoint, BreakpointKind, DebugRequest, DebugResponse,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (mut vm, _harts, looped) = counting(dir.path(), jit);
+    let handle = vm.handle();
+    vm.start();
+    counted_past(&handle, 100);
+    let debug = |request| match crate::debug::handle(handle.shared(), request) {
+        Outcome::Debug { response } => response,
+        other => panic!("{other:?}"),
+    };
+    let DebugResponse::Status { status } = debug(DebugRequest::Pause) else {
+        panic!()
+    };
+    assert_eq!(status.state, RunState::Paused);
+    assert_eq!(status.vcpus, vec![0]);
+    let read = |debug: &dyn Fn(DebugRequest) -> DebugResponse| {
+        let DebugResponse::Riscv64Registers { registers, .. } =
+            debug(DebugRequest::ReadRegisters { vcpu: 0 })
+        else {
+            panic!()
+        };
+        registers
+    };
+    let before = read(&debug);
+    assert_eq!(before.x[S0 as usize], COUNTER);
+    assert_eq!(before.privilege, 3);
+    assert_eq!(before.csr["mhartid"], 0);
+    assert!(before.instructions > 100);
+    let DebugResponse::Status { status } = debug(DebugRequest::Step { vcpu: 0 }) else {
+        panic!()
+    };
+    assert_eq!(status.state, RunState::Paused);
+    let stop = status.stop.unwrap();
+    let after = read(&debug);
+    assert_eq!(stop.pc, after.pc);
+    assert_ne!(after.pc, before.pc);
+    assert_eq!(after.instructions, before.instructions + 1);
+
+    // The count goes on from a value that the debugger wrote: step to the
+    // load, then set t1 after it.
+    let mut steps = 0;
+    while read(&debug).pc != looped {
+        debug(DebugRequest::Step { vcpu: 0 });
+        steps += 1;
+        assert!(steps < 8, "the loop has five instructions");
+    }
+    debug(DebugRequest::Step { vcpu: 0 });
+    debug(DebugRequest::SetRegisters {
+        vcpu: 0,
+        values: [("x6".to_string(), 1 << 40)].into(),
+    });
+    for _ in 0..3 {
+        debug(DebugRequest::Step { vcpu: 0 });
+    }
+    assert_eq!(count(&handle), (1 << 40) + 1);
+    assert_eq!(read(&debug).csr["mscratch"], (1 << 40) + 1);
+    let DebugResponse::Memory { data } = debug(DebugRequest::ReadMemory {
+        space: AddressSpace::Virtual { vcpu: 0 },
+        address: COUNTER,
+        length: 8,
+    }) else {
+        panic!()
+    };
+    assert_eq!(data, ((1u64 << 40) + 1).to_le_bytes());
+    // A CSR takes what the hart holds of the value.
+    debug(DebugRequest::SetRegisters {
+        vcpu: 0,
+        values: [("mepc".to_string(), 0x8000_0003)].into(),
+    });
+    assert_eq!(read(&debug).csr["mepc"], 0x8000_0002);
+    assert!(matches!(
+        crate::debug::handle(handle.shared(), DebugRequest::ReadRegisters { vcpu: 1 }),
+        Outcome::Error { .. }
+    ));
+    assert!(matches!(
+        crate::debug::handle(
+            handle.shared(),
+            DebugRequest::AddBreakpoint {
+                breakpoint: Breakpoint {
+                    address: looped,
+                    kind: BreakpointKind::Execute,
+                    length: 1,
+                }
+            }
+        ),
+        Outcome::Error {
+            code: ErrorCode::Unsupported,
+            ..
+        }
+    ));
+    let DebugResponse::Status { status } = debug(DebugRequest::Detach { resume: true }) else {
+        panic!()
+    };
+    assert_eq!(status.state, RunState::Running);
+    counted_past(&handle, (1 << 40) + 100);
+    handle.quit();
+    vm.wait();
+}

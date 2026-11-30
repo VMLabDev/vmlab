@@ -1,0 +1,32 @@
+[
+  {
+    "key": "cpuinfo",
+    "only": "qemu",
+    "line": "marchid\t\t: 0x2a",
+    "approved": "Q2: marchid reads zero on vmlab-hv, 0x2a on QEMU"
+  },
+  {
+    "key": "cpuinfo",
+    "only": "vmlab-hv",
+    "line": "marchid\t\t: 0x0",
+    "approved": "Q2: marchid reads zero on vmlab-hv, 0x2a on QEMU"
+  },
+  {
+    "key": "sbi_log",
+    "only": "qemu",
+    "line": "riscv-pmu-sbi: 16 firmware and 18 hardware counters",
+    "approved": "Q2: no riscv,pmu node and no Sscofpmf; the SBI PMU counts the 29 counters of the model (R3)"
+  },
+  {
+    "key": "sbi_log",
+    "only": "vmlab-hv",
+    "line": "riscv-pmu-sbi: 16 firmware and 31 hardware counters",
+    "approved": "Q2: no riscv,pmu node and no Sscofpmf; the SBI PMU counts the 29 counters of the model (R3)"
+  },
+  {
+    "key": "device_tree",
+    "only": "qemu",
+    "line": "./pmu/compatible riscv,pmu",
+    "approved": "Q2: no riscv,pmu node on vmlab-hv"
+  }
+]

@@ -240,11 +240,11 @@ def hv_machine_description(run_dir, arch, smp, overlay, code_fd, vars_fd):
     The guest matches the QEMU backend: `virt` hardware, 2 GiB, one qcow2
     overlay on virtio-blk, edk2 firmware pair, the agent port named
     `vmlab.agent.0`. `accel` is `tcg` — the point of the comparison. An
-    aarch64 guest runs on the `virt` machine of phase 3d with AAVMF. riscv64
-    keeps the default machine until phase 3b adds its `virt`; until then
-    vmlab-hv itself rejects the description, which the backend reports as a
-    skip.
+    aarch64 guest runs on the `virt` machine of phase 3d with AAVMF, a
+    riscv64 guest on the `virt` machine of phase 3b with EDK2 `RISCV_VIRT`
+    and the OpenSBI that QEMU's run loads (DESIGN.md F5, `lib.RISCV_SBI`).
     """
+    firmware = {"aarch64": "aavmf", "riscv64": "riscv_virt"}.get(arch, "ovmf")
     desc = {
         "name": f"vmlab:bench/{arch}",
         "arch": arch,
@@ -253,7 +253,7 @@ def hv_machine_description(run_dir, arch, smp, overlay, code_fd, vars_fd):
         "memory_mib": 2048,
         "boot": {
             "kind": "firmware",
-            "firmware": "aavmf" if arch == "aarch64" else "ovmf",
+            "firmware": firmware,
             "code": code_fd,
             "vars": vars_fd,
             "secure_boot": False,
@@ -273,8 +273,10 @@ def hv_machine_description(run_dir, arch, smp, overlay, code_fd, vars_fd):
             {"name": "vmlab.agent.0", "socket": os.path.join(run_dir, "agent.sock")}
         ],
     }
-    if arch == "aarch64":
+    if arch in ("aarch64", "riscv64"):
         desc["machine"] = "virt"
+    if arch == "riscv64":
+        desc["boot"]["sbi"] = lib.RISCV_SBI
     return desc
 
 

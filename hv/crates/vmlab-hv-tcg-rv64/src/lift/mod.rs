@@ -14,6 +14,13 @@ pub use builder::{Builder, Next, RvExit, Stop};
 
 use crate::decode::{Instruction, Mnemonic};
 
+/// Whether a `fence` whose predecessor and successor sets are `sets`
+/// (bits 27 to 20 of the instruction: PI, PO, PR, PW, SI, SO, SR, SW)
+/// orders a store before a load.
+pub fn orders_store_load(sets: u32) -> bool {
+    sets >> 4 & 0b0001 != 0 && sets & 0b0010 != 0
+}
+
 /// Lift `insn`, whose bits are `raw`, at `builder.pc`. An instruction that
 /// the core does not run in the graph ends the block with a stop.
 pub fn lift(builder: &mut Builder, insn: &Instruction, raw: u32) {
@@ -23,9 +30,15 @@ pub fn lift(builder: &mut Builder, insn: &Instruction, raw: u32) {
         Illegal => builder.stop(Stop::Illegal(raw)),
         Ecall => builder.stop(Stop::Ecall),
         Ebreak => builder.stop(Stop::Ebreak),
-        // The loop makes each access as one call of the memory, in program
-        // order, which orders them more strongly than RVWMO asks (G9): a
-        // fence and the pause hint change nothing that the core holds.
+        // A fence that orders earlier stores before later loads ends the
+        // block, and the loop runs it as a full fence of the host (C10): an
+        // x86 host keeps its own stores in a store buffer past later loads,
+        // so the guest's half of a handshake with a device thread (the
+        // event index of a virtio ring) needs it. The other fences, and the
+        // pause hint, change nothing: the loop makes each access as one
+        // call of the memory, in program order, and the host orders the
+        // other pairs itself (G9).
+        Fence if orders_store_load(insn.extra) => builder.stop(Stop::System(raw)),
         Fence | FenceTso | Pause => {}
         // The block ends, and the code stamps of the next block decide
         // whether a translation is still valid (G6).

@@ -24,10 +24,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 
-use super::{half, set_half, word_read, word_write};
+use super::{half, restore_json, save_json, set_half, word_read, word_write};
 use crate::pl031::Clock;
-use crate::{BusDevice, DeviceError, IrqLine, Resettable};
+use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
 
 /// The size of the register block in the device tree.
 pub const SIZE: u64 = 0x1_0000;
@@ -174,6 +175,82 @@ impl Clint {
             _ => {}
         }
         self.update(&mut harts);
+    }
+}
+
+/// The section of a CLINT in a snapshot: its layout, version 1.
+const SNAPSHOT_MAGIC: &[u8; 5] = b"CLNT\x01";
+
+/// The section key of the CLINT.
+pub const STATE_ID: &str = "riscv-clint";
+
+/// What a snapshot keeps of one hart of a CLINT.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedHart {
+    msip: bool,
+    mtimecmp: u64,
+    armed: bool,
+}
+
+/// What a snapshot keeps of a CLINT (card C9): the offset of `mtime` from
+/// the clock, and the registers of each hart. The clock itself is the
+/// machine's, which a restore puts back first, so `mtime` reads what it
+/// read at the save.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Saved {
+    offset: u64,
+    harts: Vec<SavedHart>,
+}
+
+impl Snapshot for ClintRegisters {
+    fn state_id(&self) -> String {
+        STATE_ID.into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        let harts = self.0.harts.lock();
+        save_json(
+            SNAPSHOT_MAGIC,
+            &Saved {
+                offset: self.0.offset.load(Ordering::SeqCst),
+                harts: harts
+                    .iter()
+                    .map(|hart| SavedHart {
+                        msip: hart.msip,
+                        mtimecmp: hart.mtimecmp,
+                        armed: hart.armed,
+                    })
+                    .collect(),
+            },
+        )
+    }
+
+    /// The lines are driven again from the restored registers and the
+    /// time of the clock.
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let saved: Saved = restore_json(STATE_ID, SNAPSHOT_MAGIC, bytes)?;
+        let mut harts = self.0.harts.lock();
+        if saved.harts.len() != harts.len() {
+            return Err(DeviceError::State(format!(
+                "{STATE_ID}: the snapshot has {} harts, and this CLINT {}",
+                saved.harts.len(),
+                harts.len()
+            )));
+        }
+        self.0.offset.store(saved.offset, Ordering::SeqCst);
+        for (hart, saved) in harts.iter_mut().zip(saved.harts) {
+            *hart = Hart {
+                msip: saved.msip,
+                mtimecmp: saved.mtimecmp,
+                armed: saved.armed,
+                software_level: None,
+                timer_level: None,
+            };
+        }
+        self.0.update(&mut harts);
+        Ok(())
     }
 }
 

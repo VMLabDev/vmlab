@@ -566,3 +566,53 @@ fn a_store_into_code_that_the_hart_ran_is_seen_at_the_next_call() {
     assert_eq!(vm.finish(), POWERED_OFF);
     assert_eq!(vm.output.text(), "12");
 }
+
+/// An `sc` on the bus of a machine of two harts (C10): a store of the other
+/// hart into the reserved word after the `lr` fails it, although that store
+/// went straight into RAM and moved no stamp; without the store it
+/// succeeds. A lost unlock of a ticket lock, and two harts that both took
+/// it, looked like this before.
+#[test]
+fn a_store_of_the_other_hart_after_lr_fails_the_sc_on_a_bus_of_two_harts() {
+    use vmlab_hv_tcg::Memory;
+    use vmlab_hv_tcg_rv64::exec::{Cpu, Exit};
+    const WORD: u64 = RAM + 0x1000;
+    // lr.w a0, (t0); sc.w a1, a2, (t0); ecall
+    const LR_W: u32 = 0x1002_a52f;
+    const SC_W: u32 = 0x18c2_a5af;
+    const ECALL: u32 = 0x0000_0073;
+    let run = |other_stores: bool| {
+        let memory = GuestMemory::from_ranges(&[(GuestAddress(RAM), RAM_SIZE)]).unwrap();
+        for (at, word) in [LR_W, SC_W, ECALL].iter().enumerate() {
+            memory
+                .write_obj(*word, GuestAddress(RAM + at as u64 * 4))
+                .unwrap();
+        }
+        memory.write_obj(5u32, GuestAddress(WORD)).unwrap();
+        let bus = GuestBus::new(memory.clone(), Arc::new(TestHost::default()), 2).unwrap();
+        let mut other = bus.clone();
+        let straight = bus.writes_straight();
+        let mut cpu = Cpu::new(bus);
+        cpu.trap_exits = true;
+        cpu.state = State {
+            pc: RAM,
+            privilege: Privilege::Machine,
+            ..State::default()
+        };
+        cpu.state.x[5] = WORD;
+        cpu.state.x[12] = 7;
+        assert_eq!(cpu.run(1), Exit::Budget);
+        assert_eq!(cpu.state.x[10], 5);
+        if other_stores {
+            other.write(WORD, &6u32.to_le_bytes()).unwrap();
+        }
+        assert!(matches!(cpu.run(10), Exit::Trap(_)));
+        let word: u32 = memory.read_obj(GuestAddress(WORD)).unwrap();
+        (cpu.state.x[11], word, straight)
+    };
+    let (failed, word, straight) = run(true);
+    assert!(straight, "a host with the barrier writes straight");
+    assert_eq!((failed, word), (1, 6), "the store of the other hart stays");
+    let (failed, word, _) = run(false);
+    assert_eq!((failed, word), (0, 7));
+}

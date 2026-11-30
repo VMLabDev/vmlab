@@ -367,6 +367,10 @@ def run_config(args, arch, smp, pin, version, commit, dirty, host, cores=None):
         # run names one.
         if getattr(args, "cpu_model", None):
             env["cpu_model"] = args.cpu_model
+    if args.backend == "vmlab-hv" and arch == "riscv64":
+        # The JIT forms of 3b C8 are on unless VMLAB_HV_JIT=0 turns them off.
+        env["jit"] = lib.jit_enabled()
+        env["jit_check"] = lib.jit_check_enabled()
     if "boot_mips" in workloads:
         env["boot_instruction_counts"] = []
         env["boot_block_counts_enabled"] = "VMLAB_HV_BOOT_BLOCK_COUNTS" in os.environ

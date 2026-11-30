@@ -21,6 +21,7 @@
 
 mod fw_cfg;
 pub mod rom;
+mod snapshot;
 pub mod tree;
 
 use std::sync::Arc;

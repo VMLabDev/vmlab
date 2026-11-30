@@ -136,7 +136,14 @@ impl Rv64Vcpu {
             machine_external: line(MEI),
             supervisor_external: line(SEI),
         };
-        log::info!("vcpu {id}: a riscv64 hart on the interpreter of the block form");
+        log::info!(
+            "vcpu {id}: a riscv64 hart on {}",
+            if cpu.jit() {
+                "the JIT forms"
+            } else {
+                "the interpreter of the block form"
+            }
+        );
         Self {
             id,
             cpu,
@@ -172,9 +179,54 @@ impl Rv64Vcpu {
         &mut self.cpu
     }
 
-    /// The instructions that the hart has retired.
+    /// The instructions that the hart has retired, counted also while the
+    /// guest inhibits `minstret` (C10).
     pub fn instructions(&self) -> u64 {
-        self.cpu.state.instret
+        self.cpu.executed
+    }
+
+    /// One instruction of the hart, on the thread of the debug port while
+    /// the machine stays paused (card C9). The CLINT drives the lines of
+    /// the hart before and after it, as around a slice.
+    pub fn debug_step(&mut self) -> Result<(), String> {
+        self.tick();
+        let trap = self.cpu.step();
+        self.tick();
+        self.log_unknown();
+        match trap {
+            None => Ok(()),
+            Some(trap) => Err(format!(
+                "vcpu {}: the hart stopped at the exception {trap:?} at {:#x}",
+                self.id, self.cpu.state.pc
+            )),
+        }
+    }
+
+    /// The physical address of the virtual address `va` of a load in the
+    /// mode that the hart runs in now, by the walk of its page tables.
+    /// `None`: no valid mapping. PMP is not asked: the debug port reads
+    /// RAM, not what the hart may.
+    pub fn physical_address(&mut self, va: u64) -> Option<u64> {
+        use vmlab_hv_tcg_rv64::mmu;
+        let levels = mmu::levels(&self.cpu.state.csr, self.cpu.state.privilege);
+        if levels == 0 {
+            return Some(va);
+        }
+        let csrs = self.cpu.state.csr.clone();
+        mmu::walk(
+            &mut self.cpu.memory,
+            &csrs,
+            levels,
+            va,
+            vmlab_hv_tcg_rv64::pmp::Kind::Load,
+        )
+        .ok()
+        .map(|walked| walked.page | (va & 0xfff))
+    }
+
+    /// `time` now, as the hart reads it.
+    pub fn time(&self) -> u64 {
+        self.cpu.lines.time()
     }
 
     fn tick(&self) {
@@ -219,7 +271,7 @@ impl Rv64Vcpu {
         let Some(windows) = &mut self.windows else {
             return;
         };
-        let instructions = self.cpu.state.instret;
+        let instructions = self.cpu.executed;
         if !windows.due(instructions) {
             return;
         }
@@ -347,7 +399,7 @@ impl VcpuBackend for Rv64Vcpu {
         let slice = self
             .windows
             .as_ref()
-            .and_then(|windows| windows.left(self.cpu.state.instret))
+            .and_then(|windows| windows.left(self.cpu.executed))
             .map_or(SLICE, |left| left.clamp(1, SLICE));
         let exit = if self.trace {
             self.run_traced(slice)
@@ -378,13 +430,18 @@ impl VcpuBackend for Rv64Vcpu {
         self.paused_at = instructions;
         let jit = self.cpu.jit_counts();
         log::info!(
-            "vcpu {}: paused after {} instructions, {} translated blocks, {} compiled, {} runs of compiled code, {} replay checks",
+            "vcpu {}: paused after {} instructions, {} translated blocks, {} compiled, {} runs of compiled code, {} replay checks; pc {:#x} in {:?}{}, mstatus {:#x}, ra {:#x}",
             self.id,
             instructions,
             self.cpu.translations,
             jit.compiled,
             jit.runs,
-            jit.checked
+            jit.checked,
+            self.cpu.state.pc,
+            self.cpu.state.privilege,
+            if self.cpu.waiting { " (wfi)" } else { "" },
+            self.cpu.state.mstatus,
+            self.cpu.state.x[1]
         );
     }
 

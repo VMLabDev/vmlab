@@ -1,9 +1,11 @@
 //! Host debugger state is separate from the guest's architectural debug registers.
 //!
 //! An x86 machine is debugged through KVM's guest debugging. An emulated
-//! aarch64 machine (`virt`) is debugged in the process (`emulated`).
+//! aarch64 machine (`virt`) is debugged in the process (`emulated`), and
+//! so is the riscv64 `virt` machine (`riscv64`).
 
 mod emulated;
+mod riscv64;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -76,14 +78,8 @@ fn internal(error: impl std::fmt::Display) -> (ErrorCode, String) {
 }
 
 pub(crate) fn handle(shared: &Arc<VmShared>, request: DebugRequest) -> Outcome {
-    // The debug port of a riscv64 hart is card C9 of phase 3b.
-    if shared.riscv.get().is_some() {
-        return Outcome::Error {
-            code: ErrorCode::Unsupported,
-            message: "the debug port does not serve a riscv64 machine yet".into(),
-        };
-    }
     if shared.virt.get().is_none()
+        && shared.riscv.get().is_none()
         && !shared
             .kvm
             .get()
@@ -108,6 +104,8 @@ fn status(shared: &VmShared) -> DebugResponse {
             stepping: shared.debugger.step.load(Ordering::Acquire) != NO_STEP,
             vcpus: if shared.virt.get().is_some() {
                 emulated::ids(shared)
+            } else if shared.riscv.get().is_some() {
+                riscv64::ids(shared)
             } else {
                 shared.vcpus.lock().iter().map(|(id, _)| *id).collect()
             },
@@ -150,6 +148,8 @@ fn cpu(shared: &VmShared, id: u8) -> Result<Arc<Mutex<VcpuFd>>> {
 fn check_vcpu(shared: &VmShared, id: u8) -> Result<()> {
     if shared.virt.get().is_some() {
         emulated::vcpu(shared, id).map(|_| ())
+    } else if shared.riscv.get().is_some() {
+        riscv64::vcpu(shared, id).map(|_| ())
     } else {
         cpu(shared, id).map(|_| ())
     }
@@ -183,6 +183,10 @@ fn execute(shared: &Arc<VmShared>, request: DebugRequest) -> Result<DebugRespons
             *shared.debugger.state.lock() = new;
             if shared.virt.get().is_some() {
                 publish_stop(shared, 0, emulated::pc(shared, 0)?, StopReason::Pause);
+                return Ok(status(shared));
+            }
+            if shared.riscv.get().is_some() {
+                publish_stop(shared, 0, riscv64::pc(shared, 0)?, StopReason::Pause);
                 return Ok(status(shared));
             }
             let id = shared
@@ -220,6 +224,12 @@ fn execute(shared: &Arc<VmShared>, request: DebugRequest) -> Result<DebugRespons
         DebugRequest::Step { vcpu } if shared.virt.get().is_some() => {
             // The step runs here, and the machine stays paused.
             let pc = emulated::step(shared, vcpu)?;
+            shared.debugger.state.lock().enabled = true;
+            publish_stop(shared, vcpu, pc, StopReason::Step);
+            Ok(status(shared))
+        }
+        DebugRequest::Step { vcpu } if shared.riscv.get().is_some() => {
+            let pc = riscv64::step(shared, vcpu)?;
             shared.debugger.state.lock().enabled = true;
             publish_stop(shared, vcpu, pc, StopReason::Step);
             Ok(status(shared))
@@ -355,6 +365,27 @@ fn execute(shared: &Arc<VmShared>, request: DebugRequest) -> Result<DebugRespons
                     .into(),
             ))
         }
+        DebugRequest::ReadRegisters { vcpu } if shared.riscv.get().is_some() => {
+            Ok(DebugResponse::Riscv64Registers {
+                vcpu,
+                registers: Box::new(riscv64::read_registers(shared, vcpu)?),
+            })
+        }
+        DebugRequest::SetRegisters { vcpu, values } if shared.riscv.get().is_some() => {
+            riscv64::set_registers(shared, vcpu, &values)?;
+            Ok(DebugResponse::Done)
+        }
+        DebugRequest::WriteRegisters { .. }
+        | DebugRequest::AddBreakpoint { .. }
+        | DebugRequest::RemoveBreakpoint { .. }
+            if shared.riscv.get().is_some() =>
+        {
+            Err((
+                ErrorCode::Unsupported,
+                "a riscv64 hart takes no x86 registers and no breakpoints: use set_registers"
+                    .into(),
+            ))
+        }
         DebugRequest::ReadRegisters { vcpu } => {
             let fd = cpu(shared, vcpu)?;
             let registers = read_registers(&fd.lock())?;
@@ -438,8 +469,16 @@ fn spans(
         }
         _ => None,
     };
+    let hart = match space {
+        AddressSpace::Virtual { vcpu } if shared.riscv.get().is_some() => {
+            Some(riscv64::vcpu(shared, vcpu)?)
+        }
+        _ => None,
+    };
     let fd = match space {
-        AddressSpace::Virtual { vcpu } if emulated.is_none() => Some(cpu(shared, vcpu)?),
+        AddressSpace::Virtual { vcpu } if emulated.is_none() && hart.is_none() => {
+            Some(cpu(shared, vcpu)?)
+        }
         _ => None,
     };
     let fd = fd.as_ref().map(|fd| fd.lock());
@@ -447,16 +486,17 @@ fn spans(
     let mut offset = 0;
     while offset < length {
         let linear = address + offset as u64;
-        let physical = match (fd.as_ref(), emulated.as_ref()) {
-            (_, Some(vcpu)) => emulated::translate(vcpu, linear)?,
-            (Some(fd), _) => {
+        let physical = match (fd.as_ref(), emulated.as_ref(), hart.as_ref()) {
+            (_, _, Some(hart)) => riscv64::translate(hart, linear)?,
+            (_, Some(vcpu), _) => emulated::translate(vcpu, linear)?,
+            (Some(fd), _, _) => {
                 let translation = fd.translate_gva(linear).map_err(internal)?;
                 if translation.valid == 0 {
                     return Err(invalid(format!("unmapped linear address {linear:#x}")));
                 }
                 translation.physical_address
             }
-            (None, None) => linear,
+            (None, None, None) => linear,
         };
         let count = (4096 - (linear & 4095) as usize).min(length - offset);
         let end = physical
