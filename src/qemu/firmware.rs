@@ -1,9 +1,11 @@
-//! Locate UEFI firmware (OVMF/AAVMF/RiscVVirt) for a VM.
+//! Locate UEFI firmware (OVMF/AAVMF/RiscVVirt) for a VM, and the SBI
+//! firmware a riscv64 `virt` machine starts first ([`Sources::sbi`]).
 //!
-//! vmlab ships branded x86_64 OVMF CODE with Debian-derived VARS, and Debian's
-//! AAVMF under `firmware/<arch>/` (`guest/build-asset.sh` builds or fetches
-//! them from pinned sources), so a host needs no OVMF package and every host boots the same
-//! bytes. The search, highest priority first (PRD §5.2):
+//! vmlab ships branded x86_64 OVMF CODE with Debian-derived VARS, branded
+//! AAVMF, and for riscv64 a branded EDK2 `RISCV_VIRT` with Debian's OpenSBI
+//! under `firmware/<arch>/` (`guest/build-firmware.sh` builds or fetches
+//! them from pinned sources), so a host needs no OVMF package and every host
+//! boots the same bytes. The search, highest priority first (PRD §5.2):
 //!
 //!  1. the host config's `firmware_dir` — `<firmware_dir>/<arch>/`, laid out
 //!     like the bundled set. A directory there is authoritative for that
@@ -190,11 +192,22 @@ pub fn bundled_names(arch: &str, pairing: Pairing) -> Option<(&'static str, &'st
         ("aarch64", Pairing::Plain) => ("AAVMF_CODE.fd", "AAVMF_VARS.fd"),
         ("aarch64", Pairing::Enrolled) => ("AAVMF_CODE.secboot.fd", "AAVMF_VARS.ms.fd"),
         ("aarch64", Pairing::Setup) => ("AAVMF_CODE.secboot.fd", "AAVMF_VARS.fd"),
-        // Not bundled, but an override may carry it.
+        // vmlab's own EDK2 `RISCV_VIRT` build: 32 MiB pflash images.
         ("riscv64", Pairing::Plain) => ("RISCV_VIRT_CODE.fd", "RISCV_VIRT_VARS.fd"),
         _ => return None,
     })
 }
+
+/// The SBI firmware's file name inside `firmware/riscv64/`: OpenSBI's
+/// `fw_dynamic.bin` of the generic platform (phase 3b DESIGN.md F2).
+pub const SBI_NAME: &str = "fw_dynamic.bin";
+
+/// The host's OpenSBI, most specific first: QEMU's own copy (Debian's
+/// `qemu-system-riscv-firmware`, Fedora, Arch), then the `opensbi` package.
+const HOST_SBI: &[&str] = &[
+    "/usr/share/qemu/opensbi-riscv64-generic-fw_dynamic.bin",
+    "/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin",
+];
 
 /// `fw` with a user-supplied VARS file in place of its VARS template — what
 /// `secure_boot_vars` boots (§5.2). A VARS store only works under a CODE
@@ -499,6 +512,46 @@ impl Sources {
         ))
     }
 
+    /// The SBI firmware of a riscv64 `virt` machine, which vmlab-hv loads at
+    /// the base of RAM and starts in M-mode before EDK2 (phase 3b DESIGN.md
+    /// F2, F4). The same order as [`Sources::lookup`]: `<firmware_dir>/
+    /// riscv64/fw_dynamic.bin`, authoritative where that directory exists,
+    /// then vmlab's bundled copy, then the host's.
+    pub fn sbi(&self) -> Result<PathBuf> {
+        if let Some(dir) = self.override_arch_dir("riscv64") {
+            let path = dir.join(SBI_NAME);
+            return if path.is_file() {
+                Ok(path)
+            } else {
+                Err(anyhow!(
+                    "firmware_dir {} is the riscv64 firmware this host config chose, and it \
+                     lacks the SBI firmware {} — add it, or remove the riscv64 directory to fall \
+                     back to vmlab's own",
+                    dir.display(),
+                    path.display()
+                ))
+            };
+        }
+        let bundled = self
+            .bundled
+            .iter()
+            .map(|base| base.join("firmware").join("riscv64").join(SBI_NAME));
+        let host = HOST_SBI.iter().map(|p| self.host(p));
+        let tried: Vec<PathBuf> = bundled.chain(host).collect();
+        tried.iter().find(|p| p.is_file()).cloned().ok_or_else(|| {
+            anyhow!(
+                "riscv64 SBI firmware (OpenSBI `fw_dynamic.bin`) not found; tried: {} — \
+                 reinstall the guest asset bundle, or point `firmware_dir` in the host config at \
+                 a copy",
+                tried
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+    }
+
     fn bundled_pair(&self, arch: &str, pairing: Pairing) -> Option<UefiFirmware> {
         let (code, vars) = bundled_names(arch, pairing)?;
         self.bundled.iter().find_map(|base| {
@@ -799,6 +852,58 @@ mod tests {
         assert_eq!(
             sb.vars_template,
             f.path("guest/firmware/x86_64/OVMF_VARS_4M.ms.fd")
+        );
+    }
+
+    /// riscv64 (phase 3b F3): the bundled EDK2 pair and OpenSBI win over the
+    /// host's, the host's are the fallback, and an override directory for
+    /// riscv64 is authoritative for the SBI firmware too.
+    #[test]
+    fn riscv64_bundled_pair_and_sbi_beat_the_hosts() {
+        let f = Fake::new();
+        f.host(&[
+            "/usr/share/edk2/riscv64/RISCV_VIRT_CODE.fd",
+            "/usr/share/edk2/riscv64/RISCV_VIRT_VARS.fd",
+            "/usr/share/qemu/opensbi-riscv64-generic-fw_dynamic.bin",
+        ]);
+        let s = f.sources(false);
+        let fw = s.lookup("riscv64", Pairing::Plain).unwrap();
+        assert_eq!(
+            fw.code,
+            f.path("root/usr/share/edk2/riscv64/RISCV_VIRT_CODE.fd")
+        );
+        assert_eq!(
+            s.sbi().unwrap(),
+            f.path("root/usr/share/qemu/opensbi-riscv64-generic-fw_dynamic.bin")
+        );
+        f.bundled(
+            "riscv64",
+            &["RISCV_VIRT_CODE.fd", "RISCV_VIRT_VARS.fd", SBI_NAME],
+        );
+        let fw = s.lookup("riscv64", Pairing::Plain).unwrap();
+        assert_eq!(fw.code, f.path("guest/firmware/riscv64/RISCV_VIRT_CODE.fd"));
+        assert_eq!(
+            fw.vars_template,
+            f.path("guest/firmware/riscv64/RISCV_VIRT_VARS.fd")
+        );
+        assert_eq!(s.sbi().unwrap(), f.path("guest/firmware/riscv64/fw_dynamic.bin"));
+        // An override's riscv64 directory without the SBI firmware is an
+        // error naming it, not a fall back.
+        f.put("override/riscv64/RISCV_VIRT_CODE.fd", 0);
+        let msg = f.sources(true).sbi().unwrap_err().to_string();
+        assert!(msg.contains("firmware_dir") && msg.contains(SBI_NAME), "{msg}");
+        f.put("override/riscv64/fw_dynamic.bin", 0);
+        assert_eq!(
+            f.sources(true).sbi().unwrap(),
+            f.path("override/riscv64/fw_dynamic.bin")
+        );
+        // Nothing anywhere names every place tried.
+        let empty = Fake::new();
+        let msg = empty.sources(false).sbi().unwrap_err().to_string();
+        assert!(
+            msg.contains("guest/firmware/riscv64/fw_dynamic.bin")
+                && msg.contains("opensbi-riscv64-generic-fw_dynamic.bin"),
+            "{msg}"
         );
     }
 

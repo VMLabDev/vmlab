@@ -348,13 +348,16 @@ pub(crate) fn vm(
     if let Some(board) = resolved.board {
         return raspi(lab, resolved, board, paths, accel);
     }
+    if crate::config::hypervisor::riscv_guest(&resolved.arch) {
+        return riscv_virt(lab, resolved, paths, accel);
+    }
     if crate::config::hypervisor::emulated_guest(&resolved.arch) {
         return virt(lab, resolved, paths, accel);
     }
     if crate::qemu::qemu_arch(&resolved.arch) != "x86_64" {
         bail!(
-            "vm \"{name}\": vmlab-hv runs x86_64 and aarch64 guests only so far, and this is {} \
-             (PRD §22)",
+            "vm \"{name}\": vmlab-hv runs x86_64, aarch64 and riscv64 guests only so far, and \
+             this is {} (PRD §22)",
             resolved.arch
         );
     }
@@ -1121,6 +1124,197 @@ fn virt(
     })
 }
 
+/// The machine description for a riscv64 VM: vmlab-hv's emulated riscv64
+/// `virt` machine (§22, phase 3b DESIGN.md H3), OpenSBI in M-mode from
+/// `sbi`, then vmlab's EDK2 `RISCV_VIRT` from the first flash bank with the
+/// VM's own variables in the second. Its template was built under QEMU's
+/// `virt,acpi=off`, so each PCI function takes the slot QEMU's argv gave it
+/// ([`crate::qemu::build_args`]): the agent's virtio-serial controller, the
+/// disks, the CD-ROMs as read-only virtio-blk, then the NICs, each on the
+/// INTx line of its slot. The display device and the xHCI QEMU adds after
+/// them are left out — the machine presents neither in phase 3b (V4) — so
+/// the guest runs headless on its 16550 serial console. What
+/// [`vmlab_refusals`] refuses is refused again here, as the last word before
+/// a spawn.
+///
+/// [`vmlab_refusals`]: crate::config::hypervisor::vmlab_refusals
+fn riscv_virt(
+    lab: &str,
+    resolved: &ResolvedVm,
+    paths: &VmPaths,
+    accel: crate::qemu::Accel,
+) -> Result<MachineDescription> {
+    let name = &resolved.name;
+    if accel != crate::qemu::Accel::Tcg {
+        bail!(
+            "vm \"{name}\": vmlab-hv runs riscv64 guests on its emulator, not under KVM \
+             (PRD §22)"
+        );
+    }
+    let why = crate::config::hypervisor::vmlab_vm_launch_refusals(
+        resolved,
+        !paths.nics.is_empty(),
+        paths.floppy.is_some(),
+    );
+    if !why.is_empty() {
+        bail!("{}", why.join("\n"));
+    }
+    let (Some(code), Some(vars)) = (&paths.firmware_code, &paths.ovmf_vars) else {
+        bail!("vm \"{name}\": EDK2 RISCV_VIRT needs its CODE image and the VM's own VARS file");
+    };
+    let Some(sbi) = &paths.sbi_firmware else {
+        bail!("vm \"{name}\": the riscv64 `virt` machine needs its SBI firmware (OpenSBI)");
+    };
+    let Some(serial_log) = &paths.serial_log else {
+        bail!("vm \"{name}\": vmlab-hv needs a serial log path");
+    };
+    if paths.tpm_sock.is_some() || !paths.hypervisor_shares.is_empty() {
+        bail!(
+            "vm \"{name}\": vmlab-hv's riscv64 `virt` machine has no TPM and no virtio-fs \
+             (PRD §22, phase 3b)"
+        );
+    }
+    let mut slots = Slots(1);
+    let agent = resolved.agent_transport == AgentTransport::VirtioSerial;
+    let console_pci = agent.then(|| slots.next());
+    let ports = if agent {
+        vec![SerialPort {
+            transport: SerialTransport::Virtio,
+            name: vmlab_agent_proto::PORT_NAME.into(),
+            socket: paths.agent_sock.clone(),
+        }]
+    } else {
+        Vec::new()
+    };
+    // `disk0`, `disk1`…, then `cd0`…: the node names QMP snapshots address
+    // under QEMU, so a snapshot's disks are named alike on either.
+    let mut disks = Vec::new();
+    let all_disks = std::iter::once(paths.primary_disk.as_path())
+        .chain(paths.extra_disks.iter().map(|(_, p)| p.as_path()));
+    for (i, path) in all_disks.enumerate() {
+        let id = format!("disk{i}");
+        disks.push(Disk {
+            channel: None,
+            unit: None,
+            pci: Some(slots.next()),
+            bus: DiskBus::Virtio,
+            port: None,
+            cdrom: false,
+            vmstate: id == VM_VMSTATE_DISK,
+            id,
+            path: Some(path.to_path_buf()),
+            format: DiskFormat::Qcow2,
+            read_only: false,
+        });
+    }
+    for (i, iso) in paths.cdroms.iter().enumerate() {
+        disks.push(Disk {
+            channel: None,
+            unit: None,
+            pci: Some(slots.next()),
+            bus: DiskBus::Virtio,
+            port: None,
+            cdrom: true,
+            id: format!("cd{i}"),
+            path: Some(iso.clone()),
+            format: DiskFormat::Raw,
+            read_only: true,
+            vmstate: false,
+        });
+    }
+    let mut nics = Vec::new();
+    for nic in &paths.nics {
+        let pairs = crate::net::framing::queue_pairs(resolved.cpus);
+        let attachment = match &nic.backend {
+            NicBackend::Stream { sock } => NicAttachment::StreamVnet {
+                socket: sock.clone(),
+                queue_pairs: pairs,
+            },
+            // TAP queues served in userspace, as on aarch64 (#1227): a
+            // vhost-net backend would write guest RAM past the emulator's
+            // translated-code tracking.
+            NicBackend::TapQueues { tap_fds, vhost_fds } => {
+                if !vhost_fds.is_empty() {
+                    bail!(
+                        "vm \"{name}\": vmlab-hv's emulated riscv64 machine takes TAP queues \
+                         without vhost-net"
+                    );
+                }
+                if tap_fds.len() != usize::from(pairs) {
+                    bail!(
+                        "vm \"{name}\": TAP queue count does not match its {pairs} virtio queue pairs"
+                    );
+                }
+                NicAttachment::TapRaw { queue_pairs: pairs }
+            }
+            NicBackend::Tap { .. } => {
+                bail!("vm \"{name}\": vmlab-hv requires typed TAP queue descriptors")
+            }
+        };
+        nics.push(Nic {
+            model: NicModel::Virtio,
+            rom: None,
+            pci: Some(slots.next()),
+            mac: nic.mac.to_string(),
+            mtu: nic.mtu.filter(|m| *m != 1500),
+            attachment,
+        });
+    }
+    if slots.0 > 32 {
+        bail!("vm \"{name}\": more PCI devices than `virt`'s bus 0 has slots for under vmlab-hv");
+    }
+    Ok(MachineDescription {
+        virtual_display: None,
+        window_display: None,
+        fw_cfg: Vec::new(),
+        exit_on_reset: false,
+        machine: Machine::Virt,
+        gic: None,
+        cpu_model: None,
+        invtsc: false,
+        tsc_khz: None,
+        vmware_cpuid_freq: false,
+        msr_policy: MsrPolicy::Fault,
+        applesmc: None,
+        usb_keyboard: false,
+        smbios_type2: false,
+        pit_ticks: PitTicks::Replay,
+        cpu: CpuPolicy::Host,
+        hyperv: Vec::new(),
+        display: None,
+        tablet: None,
+        tpm: None,
+        console_pci,
+        ahci_pci: None,
+        name: format!("vmlab:{lab}/{name}"),
+        arch: Arch::Riscv64,
+        accel: Accel::Tcg,
+        vcpus: resolved.cpus,
+        memory_mib: resolved.memory >> 20,
+        boot: Boot::Firmware {
+            boot_menu: false,
+            firmware: FirmwareKind::RiscvVirt,
+            code: code.clone(),
+            vars: Some(vars.clone()),
+            secure_boot: false,
+            // Under UEFI the guest's own boot order decides, as under QEMU.
+            bootorder: Vec::new(),
+            sbi: Some(sbi.clone()),
+        },
+        disks,
+        nics,
+        serial_log: serial_log.clone(),
+        serial_log_port: ComPort::Com1,
+        ports,
+        shares: Vec::new(),
+        audio: None,
+        vfio: Vec::new(),
+        usb: None,
+        rtc_base: rtc_base("vm", name, &resolved.rtc_base)?,
+        floppy: None,
+    })
+}
+
 /// A Raspberry Pi VM (phase raspi RV1): vmlab-hv's `raspi` machine of the
 /// board, on its emulator. The board decides the map, the devices and the
 /// CPU, so the description names little else: the SD card (the VM's one
@@ -1699,6 +1893,138 @@ mod tests {
         let tpm = aarch64(r#"profile = "linux-modern" tpm = true"#);
         let err = vm("l", &tpm, &aavmf_paths(), QemuAccel::Tcg, &roms()).unwrap_err();
         assert!(err.to_string().contains("TPM"), "{err}");
+    }
+
+    /// A riscv64 VM declared with `body`, resolved against the shipped
+    /// profiles.
+    fn riscv64(body: &str) -> Resolved {
+        let v = crate::qemu::resolve::testing::vm(&format!(
+            "vm \"t\" {{ template = \"scratch\" arch = \"riscv64\" disk = 10GiB {body} }}"
+        ));
+        crate::qemu::resolve_vm(&v, None, &crate::profiles::ProfileSet::shipped().unwrap()).unwrap()
+    }
+
+    fn riscv_paths() -> VmPaths {
+        VmPaths {
+            firmware_code: Some("/fw/riscv64/RISCV_VIRT_CODE.fd".into()),
+            ovmf_vars: Some("/lab/.vmlab/vms/v/OVMF_VARS.fd".into()),
+            sbi_firmware: Some("/fw/riscv64/fw_dynamic.bin".into()),
+            extra_disks: vec![("data".into(), "/lab/.vmlab/vms/v/disk1.qcow2".into())],
+            cdroms: vec!["/lab/.vmlab/vms/v/seed.iso".into()],
+            ..vm_paths()
+        }
+    }
+
+    /// Phase 3b (H3): a riscv64 VM is vmlab-hv's emulated riscv64 `virt`
+    /// machine with OpenSBI and vmlab's EDK2, each PCI function in the slot
+    /// of QEMU's argv — the agent's virtio-serial at 1, the disks, the
+    /// CD-ROM as read-only virtio-blk, then the NIC — and headless: the
+    /// display device of the profile and the xHCI QEMU adds after them are
+    /// left out (V4).
+    #[test]
+    fn a_riscv64_vm_is_the_emulated_riscv_virt_machine_in_qemus_slots() {
+        let r = riscv64(r#"profile = "linux-modern" cpus = 2 memory = 2GiB"#);
+        assert_eq!(r.machine, "virt,acpi=off");
+        let d = vm("l", &r, &riscv_paths(), QemuAccel::Tcg, &roms()).unwrap();
+        assert_eq!(
+            (d.machine, d.arch, d.accel, d.vcpus, d.memory_mib),
+            (Machine::Virt, Arch::Riscv64, Accel::Tcg, 2, 2048)
+        );
+        assert_eq!(d.name, "vmlab:l/t");
+        let Boot::Firmware {
+            firmware,
+            code,
+            vars,
+            sbi,
+            secure_boot,
+            ..
+        } = &d.boot
+        else {
+            panic!("a riscv64 VM boots its firmware: {:?}", d.boot)
+        };
+        assert_eq!(*firmware, FirmwareKind::RiscvVirt);
+        assert_eq!(code, Path::new("/fw/riscv64/RISCV_VIRT_CODE.fd"));
+        assert_eq!(vars.as_deref(), Some(Path::new("/lab/.vmlab/vms/v/OVMF_VARS.fd")));
+        assert_eq!(sbi.as_deref(), Some(Path::new("/fw/riscv64/fw_dynamic.bin")));
+        assert!(!secure_boot);
+        assert_eq!(d.console_pci, at(1));
+        let disks: Vec<_> = d
+            .disks
+            .iter()
+            .map(|d| (d.id.as_str(), d.pci, d.bus, d.cdrom, d.read_only, d.vmstate))
+            .collect();
+        assert_eq!(
+            disks,
+            vec![
+                ("disk0", at(2), DiskBus::Virtio, false, false, true),
+                ("disk1", at(3), DiskBus::Virtio, false, false, false),
+                ("cd0", at(4), DiskBus::Virtio, true, true, false),
+            ]
+        );
+        assert_eq!(d.nics.len(), 1);
+        assert_eq!(d.nics[0].pci, at(5));
+        assert_eq!(d.nics[0].model, NicModel::Virtio);
+        assert_eq!(
+            d.nics[0].attachment,
+            NicAttachment::StreamVnet {
+                socket: "/run/l/v/nic0.sock".into(),
+                queue_pairs: 2,
+            }
+        );
+        assert_eq!(d.ports.len(), 1);
+        assert_eq!(d.ports[0].name, vmlab_agent_proto::PORT_NAME);
+        assert!(r.display_device.is_some(), "the profile names a display");
+        assert!(d.display.is_none() && d.tablet.is_none() && d.usb.is_none());
+        assert!(!d.usb_keyboard && d.ahci_pci.is_none() && d.gic.is_none());
+        assert!(d.shares.is_empty() && d.audio.is_none() && d.tpm.is_none());
+        assert_eq!(d.serial_log_port, ComPort::Com1);
+        // The description vmlab-hv reads round-trips.
+        let json = serde_json::to_string(&d).unwrap();
+        let back: MachineDescription = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, d);
+    }
+
+    /// What the riscv64 machine cannot take is refused before a spawn: KVM,
+    /// vhost-net, a missing VARS or SBI firmware, virtio-fs shares, and what
+    /// validation refuses (a TPM, more than eight vCPUs).
+    #[test]
+    fn what_a_riscv64_launch_cannot_describe_is_refused() {
+        let r = riscv64(r#"profile = "linux-modern""#);
+        let refused =
+            |paths: &VmPaths, accel| vm("l", &r, paths, accel, &roms()).unwrap_err().to_string();
+        assert!(refused(&riscv_paths(), QemuAccel::Kvm).contains("emulator"));
+        let mut tap = riscv_paths();
+        tap.nics[0].backend = NicBackend::TapQueues {
+            tap_fds: vec![3],
+            vhost_fds: vec![4],
+        };
+        assert!(refused(&tap, QemuAccel::Tcg).contains("without vhost-net"));
+        let no_vars = VmPaths {
+            ovmf_vars: None,
+            ..riscv_paths()
+        };
+        assert!(refused(&no_vars, QemuAccel::Tcg).contains("VARS"));
+        let no_sbi = VmPaths {
+            sbi_firmware: None,
+            ..riscv_paths()
+        };
+        assert!(refused(&no_sbi, QemuAccel::Tcg).contains("SBI"));
+        let shares = VmPaths {
+            hypervisor_shares: vec![crate::qemu::HypervisorShare {
+                tag: "s".into(),
+                host: "/h".into(),
+                readonly: false,
+            }],
+            ..riscv_paths()
+        };
+        assert!(refused(&shares, QemuAccel::Tcg).contains("virtio-fs"));
+        for body in ["tpm = true", "cpus = 9", "usb = true"] {
+            let bad = riscv64(&format!(r#"profile = "linux-modern" {body}"#));
+            let err = vm("l", &bad, &riscv_paths(), QemuAccel::Tcg, &roms())
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("riscv64"), "{body}: {err}");
+        }
     }
 
     /// Phase raspi RV1: a `board = "pi4b"` VM is vmlab-hv's `raspi` machine

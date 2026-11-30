@@ -709,19 +709,24 @@ impl VmInstance {
         self.template().first_boot.is_some() && !self.dirs.firstboot_sentinel().exists()
     }
 
-    /// Whether this VM is vmlab-hv's emulated aarch64 `virt` machine (§22,
-    /// phase 3d), whose RAM no vhost backend may write (#1227).
+    /// Whether this VM is vmlab-hv's emulated aarch64 or riscv64 `virt`
+    /// machine (§22, phases 3d and 3b), whose RAM no vhost backend may write
+    /// (#1227).
     fn emulated_virt(&self) -> bool {
         self.hypervisor() == HypervisorKind::Vmlab
             && crate::config::hypervisor::emulated_guest(&self.template().resolved.arch)
     }
 
     /// Whether this VM is an emulated `virt` machine with no display
-    /// device: it runs headless on its serial console.
+    /// device: it runs headless on its serial console. The riscv64 one
+    /// leaves out a display device its profile names (phase 3b V4).
     fn headless_virt(&self) -> bool {
         // A board always has its firmware's framebuffer (phase raspi RD7).
         let resolved = &self.template().resolved;
-        self.emulated_virt() && resolved.board.is_none() && resolved.display_device.is_none()
+        self.emulated_virt()
+            && resolved.board.is_none()
+            && (resolved.display_device.is_none()
+                || crate::config::hypervisor::emulated_display_left_out(resolved))
     }
 
     /// One of the running machine's capabilities (ADR-0020). Absent both
@@ -1104,6 +1109,18 @@ impl VmInstance {
             ),
             firmware_boot_hints: firmware_features.boot_hints,
             ovmf_vars: firmware.map(|_| self.dirs.ovmf_vars()),
+            // OpenSBI before EDK2 on vmlab-hv's riscv64 `virt` (phase 3b F4).
+            sbi_firmware: if self.hypervisor() == HypervisorKind::Vmlab
+                && crate::config::hypervisor::riscv_guest(&t.resolved.arch)
+            {
+                Some(
+                    qemu::firmware::Sources::installed((self.host_config)()?.firmware_dir)
+                        .sbi()
+                        .with_context(|| format!("{}: SBI firmware", self.cfg.name))?,
+                )
+            } else {
+                None
+            },
             bootsplash: if qemu::qemu_arch(&t.resolved.arch) == "x86_64"
                 && t.resolved.firmware != Some(crate::profiles::FirmwareKind::Ovmf)
             {
@@ -1497,8 +1514,9 @@ impl VmInstance {
                     bail!("{}", why.join("\n"));
                 }
                 // The refusals above vouch for the arch; the host fact is
-                // the one they read. An aarch64 guest runs on vmlab-hv's
-                // emulator, which KVM has no part in (phase 3d).
+                // the one they read. An aarch64 or riscv64 guest runs on
+                // vmlab-hv's emulator, which KVM has no part in (phases 3d
+                // and 3b).
                 host.kvm && !crate::config::hypervisor::emulated_guest(&t.resolved.arch)
             } else {
                 qemu::kvm_usable(&t.resolved.arch)
@@ -2971,10 +2989,11 @@ impl super::machine::Machine for VmInstance {
         self.usb.lock().await.clone()
     }
 
-    /// None on vmlab-hv's emulated aarch64 `virt` machine when it has no
-    /// display device and runs headless on its serial console (§22, phase
-    /// 3d): every screen, input and recording verb says the machine has no
-    /// display. With one it has its virtio GPU and USB input (#1225).
+    /// None on vmlab-hv's emulated `virt` machine when it has no display
+    /// device and runs headless on its serial console (§22, phases 3d and
+    /// 3b): every screen, input and recording verb says the machine has no
+    /// display. An aarch64 one with a display device has its virtio GPU and
+    /// USB input (#1225); a riscv64 one leaves the device out (3b V4).
     fn display(self: Arc<Self>) -> Option<super::display::Display> {
         if self.headless_virt() {
             return None;
