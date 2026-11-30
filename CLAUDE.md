@@ -108,9 +108,11 @@ that eject (#1226), in-process virtio-fs shares and TAP queues served in userspa
 vhost-net (#1227), devices in QEMU's `virt` slots (`describe::virt`), existing QEMU
 identities migrating at the next start; QEMU runs one only to troubleshoot,
 and what vmlab-hv refuses of one fails `up` or `vm start` naming each device,
-with no fallback (#1224). **Raspberry Pi machines are declarable** (§22.6, phase raspi RC8): `board =
-"pi4b" | "pi400" | "cm4" | "pi3b"` on a VM or template is vmlab-hv's `raspi`
-machine of the board, booted by its firmware stage from the VM's one disk as
+with no fallback (#1224). **Raspberry Pi machines are declarable** (§22.6, phase raspi RC8, RC13):
+`board = "pi4b" | "pi400" | "cm4"` (group B2) or `"pi3b" | "pi3bplus" |
+"pi3aplus" | "cm3" | "cm3plus" | "zero2w"` (group B1, the boards without a
+wired network given a USB network adapter) on a VM or template is
+vmlab-hv's `raspi` machine of the board, booted by its firmware stage from the VM's one disk as
 the SD card, its agent on the board's UART (`agent_transport =
 "board-uart"`, the `raspios` and `ubuntu-raspi` profiles), and a template
 starts from the published image (`source "image"`, `.img.xz`) with the agent

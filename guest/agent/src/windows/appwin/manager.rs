@@ -3,7 +3,7 @@
 //! to it over two one-way named pipes as the clipboard helper does (F7), hands
 //! it each app session's job, and routes its lines back to the session they
 //! belong to. One helper serves every app session of the machine. The app
-//! channel's mode `console` (AC7) is the user of this module.
+//! channel's mode `console` (`console.rs`) is the user of this module.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -195,8 +195,10 @@ fn start_as_console_user(
     command_line: &str,
     flags: u32,
     job: Option<&Owned>,
+    cwd: Option<&str>,
 ) -> Result<(Owned, u32), String> {
     let mut cmd = wide(command_line);
+    let cwd = cwd.map(wide);
     let mut desktop = wide("winsta0\\default");
     // SAFETY: the console user's profile is loaded; every buffer and the
     // environment block outlive CreateProcessAsUserW.
@@ -218,7 +220,7 @@ fn start_as_console_user(
             0,
             flags | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
             environment,
-            std::ptr::null(),
+            cwd.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
             &si,
             &mut pi,
         ) != 0;
@@ -245,8 +247,13 @@ fn start_as_console_user(
     }
 }
 
-/// Starts a program of an app session in the console session, in its job.
-pub fn launch_in_console(argv: &[String], job: &Owned) -> Result<(Owned, u32), String> {
+/// Starts a program of an app session in the console session, in its job,
+/// in `cwd` when one is given.
+pub fn launch_in_console(
+    argv: &[String],
+    cwd: Option<&str>,
+    job: &Owned,
+) -> Result<(Owned, u32), String> {
     let (_, token) = console_token()?;
     start_as_console_user(
         &token,
@@ -254,6 +261,7 @@ pub fn launch_in_console(argv: &[String], job: &Owned) -> Result<(Owned, u32), S
         &crate::spawn::command_line(argv),
         CREATE_NEW_CONSOLE,
         Some(job),
+        cwd,
     )
 }
 
@@ -408,6 +416,7 @@ fn start_helper(session: u32, token: &Owned) -> Result<Owned, String> {
         Some(&application),
         &command_line,
         CREATE_NO_WINDOW,
+        None,
         None,
     )
     .map_err(|e| format!("capture helper in console session {session}: {e}"))?;

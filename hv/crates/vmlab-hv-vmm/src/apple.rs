@@ -7,6 +7,11 @@
 //! the CPU start block (H6), the watchdog (H7), the CPU implementation
 //! registers (H8) and the register files of H9 and H10, and up to eight
 //! vCPUs. The CPU model `apple-m1` comes with Z3, EL2 with Z4 and Z5.
+//! Card Z7 puts the description's disks and NICs on virtio-mmio transports
+//! beside the Apple devices (K9, N26): `/arm-io/virtio0` and on in the
+//! ADT, which a development build of m1n1 copies into the Linux tree as
+//! `virtio,mmio` nodes on the AIC (M6). It is not the real machine: the
+//! faithful disk and network are K1 to K8.
 //!
 //! The boot stage loads the m1n1 Mach-O that the description names as its
 //! kernel (B3, B4), writes the device tree in Apple's format (V4) below it
@@ -43,7 +48,8 @@
 //! `src/memory.c`, `src/payload.c`, `m1n1.ld`), and for card Z2 what it
 //! reads of the nodes of the AIC, the power manager, the watchdog and the
 //! CPUs (`src/aic.c`, `src/pmgr.c`, `src/wdt.c`, `src/smp.c`,
-//! `src/kboot.c`, `src/cpufreq.c`); W4, `t8103.dtsi` of Linux for the
+//! `src/kboot.c`, `src/cpufreq.c`), and for card Z7 its
+//! `dt_transfer_virtios` (`src/kboot.c`); W4, `t8103.dtsi` of Linux for the
 //! addresses and the interrupt numbers. Read for facts, nothing copied. No
 //! Apple file and no Apple device tree (D1, V3).
 
@@ -59,11 +65,17 @@ use vmlab_hv_devices::apple::regfile::{self, Cpufreq, RegisterFile};
 use vmlab_hv_devices::apple::uart::{self, S5lUart};
 use vmlab_hv_devices::apple::wdt::{self, Watchdog};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
-use vmlab_hv_devices::{BusDevice, IrqLine, Resettable};
+use vmlab_hv_devices::virtio::block::Block;
+use vmlab_hv_devices::virtio::mmio::{self, VirtioMmio};
+use vmlab_hv_devices::virtio::net::{Net, NetConfig};
+use vmlab_hv_devices::virtio::worker::QueueWorker;
+use vmlab_hv_devices::{BusDevice, IrqLine, Resettable, VirtioDevice};
 use vmlab_hv_firmware::apple::adt::{self, Node, cells64};
 use vmlab_hv_firmware::apple::boot_args::{self, BootArgs};
 use vmlab_hv_firmware::apple::macho;
-use vmlab_hv_proto::machine::{Accel, AppleBoard, Arch, Boot, Machine, MachineDescription};
+use vmlab_hv_proto::machine::{
+    Accel, AppleBoard, Arch, Boot, Machine, MachineDescription, NicAttachment,
+};
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::timer::Clock;
 
@@ -126,6 +138,25 @@ pub mod map {
     pub const ADT: u64 = RAM + (4 << 20);
     pub const ADT_MAX: u64 = 4 << 20;
     pub const IMAGE: u64 = RAM + (8 << 20);
+    /// The virtio-mmio transports of card Z7 (K9): vmlab-hv's own addresses
+    /// in `/arm-io` (V3 source 4), one 16K page each, above every device of
+    /// `t8103.dtsi` (whose highest is the PCIe host at `0x6_9000_0000`).
+    pub const VIRTIO: u64 = 0x7_0000_0000;
+    pub const VIRTIO_STRIDE: u64 = 0x4000;
+    /// m1n1 copies `/arm-io/virtio0` to `virtio15` and stops at the first
+    /// that is missing (`dt_transfer_virtios`).
+    pub const VIRTIO_COUNT: usize = 16;
+    /// Their interrupts: the last 16 of the AIC's 896, which no node of
+    /// `t8103.dtsi` uses (its highest is 704).
+    pub const VIRTIO_IRQ: usize = 880;
+}
+
+/// The place and the interrupt of virtio-mmio transport `slot`.
+pub fn virtio_slot(slot: usize) -> (u64, usize) {
+    (
+        map::VIRTIO + slot as u64 * map::VIRTIO_STRIDE,
+        map::VIRTIO_IRQ + slot,
+    )
 }
 
 /// The RAM sizes of a Mac mini M1 (H1).
@@ -314,8 +345,6 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         )));
     }
     let unsupported = [
-        (!desc.disks.is_empty(), "disks"),
-        (!desc.nics.is_empty(), "nics"),
         (desc.display.is_some(), "display"),
         (!desc.shares.is_empty(), "shares"),
         (desc.audio.is_some(), "audio"),
@@ -339,6 +368,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             "`{name}` is not a part of the Apple M1 machine yet"
         )));
     }
+    validate_virtio(desc)?;
     match desc.ports.as_slice() {
         [] => {}
         [port] if port.transport.com_port().is_some_and(|com| com.is_com1()) => {}
@@ -378,6 +408,111 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         )));
     }
     Ok(())
+}
+
+/// The disks and the NICs of card Z7: each on a virtio-mmio transport, the
+/// disks first, at most 16 together (K9).
+fn validate_virtio(desc: &MachineDescription) -> Result<(), VmmError> {
+    if desc.disks.len() + desc.nics.len() > map::VIRTIO_COUNT {
+        return Err(invalid(format!(
+            "an apple machine has at most {} disks and NICs together: m1n1 copies 16 \
+             virtio-mmio nodes into the Linux tree",
+            map::VIRTIO_COUNT
+        )));
+    }
+    for disk in &desc.disks {
+        if !disk.bus.is_virtio()
+            || disk.cdrom
+            || disk.pci.is_some()
+            || disk.channel.is_some()
+            || disk.unit.is_some()
+            || disk.port.is_some()
+        {
+            return Err(invalid(format!(
+                "disk `{}`: a disk of an apple machine is a virtio-blk disk on virtio-mmio, \
+                 with no bus, pci, channel, unit, port or cdrom (the NVMe disk of the real \
+                 machine is K5)",
+                disk.id
+            )));
+        }
+        if disk.path.is_none() {
+            return Err(invalid(format!(
+                "disk `{}`: a disk of an apple machine needs an image path",
+                disk.id
+            )));
+        }
+    }
+    for nic in &desc.nics {
+        let stream = matches!(
+            nic.attachment,
+            NicAttachment::Stream { .. } | NicAttachment::StreamVnet { .. }
+        );
+        if !nic.model.is_virtio() || nic.rom.is_some() || nic.pci.is_some() || !stream {
+            return Err(invalid(format!(
+                "nic {}: a NIC of an apple machine is a virtio-net NIC on virtio-mmio, on a \
+                 switch socket (`stream` or `stream_vnet`), with no rom and no pci",
+                nic.mac
+            )));
+        }
+        parse_mac(&nic.mac)?;
+    }
+    Ok(())
+}
+
+/// `aa:bb:cc:dd:ee:ff` to bytes.
+fn parse_mac(mac: &str) -> Result<[u8; 6], VmmError> {
+    let bytes = mac
+        .split(':')
+        .map(|part| u8::from_str_radix(part, 16))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()
+        .and_then(|bytes| <[u8; 6]>::try_from(bytes).ok());
+    bytes.ok_or_else(|| invalid(format!("nic {mac:?}: not a MAC address")))
+}
+
+/// A virtio device with the id that the log names it by.
+type NamedDevice = (String, Box<dyn VirtioDevice>);
+
+/// The virtio devices of the description in the order of their slots: the
+/// disks, then the NICs.
+fn virtio_devices(desc: &MachineDescription) -> Result<Vec<NamedDevice>, VmmError> {
+    let unavailable =
+        |device: &'static str| move |reason: String| VmmError::DeviceUnavailable { device, reason };
+    let mut devices: Vec<NamedDevice> = Vec::new();
+    for disk in &desc.disks {
+        let image = crate::factory::open_image(disk).map_err(|e| VmmError::DeviceUnavailable {
+            device: e.device,
+            reason: e.reason,
+        })?;
+        let block = Block::new(disk.id.clone(), Box::new(crate::factory::SharedDisk(image)))
+            .with_serial(&disk.id);
+        let worker = QueueWorker::new(Box::new(block))
+            .map_err(|e| unavailable("virtio-blk worker")(format!("disk `{}`: {e}", disk.id)))?;
+        devices.push((disk.id.clone(), Box::new(worker)));
+    }
+    for nic in &desc.nics {
+        let id = format!("nic-{}", nic.mac);
+        let (NicAttachment::Stream { socket } | NicAttachment::StreamVnet { socket, .. }) =
+            &nic.attachment
+        else {
+            return Err(invalid("a NIC of an apple machine is on a switch socket"));
+        };
+        let config = NetConfig {
+            id: id.clone(),
+            mac: parse_mac(&nic.mac)?,
+            mtu: nic.mtu.unwrap_or(1500),
+            switch: socket.clone(),
+        };
+        let net = match nic.attachment {
+            NicAttachment::StreamVnet { .. } => {
+                Net::with_offload(config, nic.attachment.queue_pairs())
+            }
+            _ => Net::new(config),
+        }
+        .map_err(|e| unavailable("virtio-net")(format!("nic {}: cannot connect: {e}", nic.mac)))?;
+        devices.push((id, Box::new(net)));
+    }
+    Ok(devices)
 }
 
 /// `reg` of a node of `/arm-io`: its address in the child addresses of the
@@ -448,6 +583,17 @@ pub fn tree(desc: &MachineDescription) -> Node {
         )
         .with(Node::new("pmgr").cells("reg", &arm_io_reg(map::PMGR, pmgr::PMGR_SIZE)))
         .with(Node::new("wdt").cells("reg", &arm_io_reg(map::WDT, wdt::SIZE)));
+    // The virtio-mmio transports of card Z7, each with the AIC interrupt
+    // that m1n1 reads as one word (`dt_transfer_virtios`).
+    let arm_io = (0..desc.disks.len() + desc.nics.len()).fold(arm_io, |arm_io, slot| {
+        let (base, irq) = virtio_slot(slot);
+        arm_io.with(
+            Node::new(&format!("virtio{slot}"))
+                .string("compatible", "virtio,mmio")
+                .cells("reg", &arm_io_reg(base, mmio::SIZE))
+                .u32("interrupts", irq as u32),
+        )
+    });
     // `/chosen` is the last node of the tree. m1n1's loop over the
     // children of a node (`ADT_FOREACH_CHILD`) reads the header after its
     // last child, and its reader refuses one past the end of the tree with
@@ -687,6 +833,21 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         let block = Arc::new(Mutex::new(block));
         place(cpu_impl(id), map::CPU_IMPL_SIZE, block.clone())?;
         cpu_impls.push(block);
+    }
+
+    // The disks and the NICs on virtio-mmio (K9, card Z7). A reset of the
+    // machine resets each transport, and its device with it.
+    for (slot, (id, device)) in virtio_devices(desc)?.into_iter().enumerate() {
+        let (base, irq) = virtio_slot(slot);
+        log::info!("apple: virtio{slot} ({id}) at {base:#x}, AIC IRQ {irq}");
+        let transport = Arc::new(Mutex::new(VirtioMmio::new(
+            format!("virtio{slot} ({id})"),
+            device,
+            ram.device_mem.clone(),
+            Aic::irq_line(&aic, irq),
+        )));
+        place(base, mmio::SIZE, transport.clone())?;
+        files.push(transport);
     }
 
     let pci_root = Arc::new(Mutex::new(PciRoot::virt(0)));

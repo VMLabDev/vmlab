@@ -60,12 +60,22 @@ pub enum AppMode {
     /// `127.0.0.1:`[`RDP_PORT`]. It starts no process: the RDP client names
     /// the program.
     Rdp,
+    /// Windows guest on vmlab-hv with the window device (apps console B1).
+    /// The agent starts `argv` in the console session with the token of the
+    /// user logged on there, inside a job, and its capture helper copies each
+    /// top-level window of the job into a slot of the window device. Pixels
+    /// never cross this channel (D8): it carries the window records of B3 and
+    /// B4 one way and the requests of B5 the other. No transport connection
+    /// exists, so [`OpenAppConn`](crate::HostMsg::OpenAppConn) is refused.
+    Console,
 }
 
 /// One record on an app channel. Each variant travels in one direction only.
 ///
 /// The agent writes `Ready`, `Pending`, `Log` and negotiated `Diagnostic`
-/// records. `Exited` and `Failed` are
+/// records, and in [`AppMode::Console`] the `window_*` records and
+/// `focused`. The host writes `focus`, `raise` and `close`, in
+/// [`AppMode::Console`] only. `Exited` and `Failed` are
 /// written by the lab daemon on its relay to the CLI, translating the
 /// control-channel [`AgentMsg::Exited`](crate::AgentMsg::Exited) and
 /// [`AgentMsg::Error`](crate::AgentMsg::Error) the CLI never sees; an agent
@@ -97,6 +107,64 @@ pub enum AppRecord {
     Exited { code: i32 },
     /// **daemon→CLI**: the session failed and is over.
     Failed { msg: String },
+    /// **agent→host**, console mode (B3): a top-level window of the
+    /// session's job got slot `id` of the window device. `id` is the window
+    /// id of the region, which the host subscribes to on the display socket
+    /// (W2). `parent` is the window id of its owner window, if it has one.
+    WindowOpened {
+        id: u64,
+        pid: u32,
+        title: String,
+        width: u32,
+        height: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<u64>,
+        resizable: bool,
+    },
+    /// **agent→host**, console mode (B3): what changed of window `id`. An
+    /// absent field did not change. `suspended` is the slot flag of H6: the
+    /// input desktop is not `Default` (lock screen, UAC, nobody logged on).
+    WindowChanged {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        minimized: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focused: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suspended: Option<bool>,
+    },
+    /// **agent→host**, console mode (B3): window `id` closed; its slot is
+    /// free.
+    WindowClosed { id: u64 },
+    /// **agent→host**, console mode (B4): a window that got no slot (table
+    /// full, heap full, larger than the maximum), or a session whose program
+    /// showed no window in time.
+    WindowRefused { reason: String },
+    /// **agent→host**, console mode (B5): the answer to `focus` with the
+    /// same `id` and `seq`; `ok` is whether the window has the foreground.
+    Focused { id: u64, seq: u64, ok: bool },
+    /// **host→agent**, console mode (B5, B6): give window `id` the
+    /// foreground and answer with `focused` carrying `seq`.
+    Focus { id: u64, seq: u64 },
+    /// **host→agent**, console mode (B5): put window `id` on top without the
+    /// focus.
+    Raise { id: u64 },
+    /// **host→agent**, console mode (B5): post `WM_CLOSE` to window `id`.
+    Close { id: u64 },
+}
+
+impl AppRecord {
+    /// Whether the host writes this record (B5): the requests a console
+    /// session's viewer sends. Every other record is the agent's or the lab
+    /// daemon's, and a host record from the agent is a desynced stream.
+    pub fn is_host_request(&self) -> bool {
+        matches!(
+            self,
+            AppRecord::Focus { .. } | AppRecord::Raise { .. } | AppRecord::Close { .. }
+        )
+    }
 }
 
 /// Encode one record for an app channel's byte stream.
@@ -186,6 +254,34 @@ mod tests {
             },
             AppRecord::Exited { code: 3 },
             AppRecord::Failed { msg: "gone".into() },
+            AppRecord::WindowOpened {
+                id: 7,
+                pid: 4242,
+                title: "Notepad".into(),
+                width: 640,
+                height: 480,
+                parent: None,
+                resizable: true,
+            },
+            AppRecord::WindowChanged {
+                id: 7,
+                title: None,
+                minimized: Some(false),
+                focused: None,
+                suspended: Some(true),
+            },
+            AppRecord::WindowClosed { id: 7 },
+            AppRecord::WindowRefused {
+                reason: "the slot table is full".into(),
+            },
+            AppRecord::Focused {
+                id: 7,
+                seq: 2,
+                ok: true,
+            },
+            AppRecord::Focus { id: 7, seq: 2 },
+            AppRecord::Raise { id: 7 },
+            AppRecord::Close { id: 7 },
         ];
         let bytes: Vec<u8> = records.iter().flat_map(encode_record).collect();
         for chunk in [1, 3, 7, 64, bytes.len()] {
@@ -215,6 +311,61 @@ mod tests {
             serde_json::to_string(&AppMode::Rdp).unwrap(),
             r#"{"mode":"rdp"}"#
         );
+        assert_eq!(
+            serde_json::to_string(&AppMode::Console).unwrap(),
+            r#"{"mode":"console"}"#
+        );
+    }
+
+    /// The console records are spelled as the viewer reads and writes them
+    /// (`hv/crates/vmlab-hv-viewer/src/app.rs`, B3 to B5).
+    #[test]
+    fn the_console_records_are_spelled_as_the_viewer_has_them() {
+        let spelled = |r: &AppRecord| serde_json::to_string(r).unwrap();
+        assert_eq!(
+            spelled(&AppRecord::WindowOpened {
+                id: 5,
+                pid: 9,
+                title: "Notepad".into(),
+                width: 640,
+                height: 480,
+                parent: Some(4),
+                resizable: true,
+            }),
+            r#"{"record":"window_opened","id":5,"pid":9,"title":"Notepad","width":640,"height":480,"parent":4,"resizable":true}"#
+        );
+        assert_eq!(
+            spelled(&AppRecord::WindowChanged {
+                id: 5,
+                title: None,
+                minimized: None,
+                focused: Some(true),
+                suspended: None,
+            }),
+            r#"{"record":"window_changed","id":5,"focused":true}"#
+        );
+        assert_eq!(
+            spelled(&AppRecord::Focused {
+                id: 5,
+                seq: 3,
+                ok: false
+            }),
+            r#"{"record":"focused","id":5,"seq":3,"ok":false}"#
+        );
+        // What the viewer sends.
+        for (json, record) in [
+            (
+                r#"{"record":"focus","id":5,"seq":1}"#,
+                AppRecord::Focus { id: 5, seq: 1 },
+            ),
+            (r#"{"record":"raise","id":5}"#, AppRecord::Raise { id: 5 }),
+            (r#"{"record":"close","id":5}"#, AppRecord::Close { id: 5 }),
+        ] {
+            assert_eq!(serde_json::from_str::<AppRecord>(json).unwrap(), record);
+            assert!(record.is_host_request());
+        }
+        assert!(!AppRecord::WindowClosed { id: 5 }.is_host_request());
+        assert!(!AppRecord::Ready { display: None }.is_host_request());
     }
 
     /// An oversized length prefix is a desynced stream, not a huge record.

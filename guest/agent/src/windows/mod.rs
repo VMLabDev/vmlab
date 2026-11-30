@@ -131,6 +131,7 @@ impl crate::mux::Platform for WindowsPlatform {
             features::SET_TIME.to_string(),
             features::GET_TIME.to_string(),
             features::APP_RDP.to_string(),
+            features::APP_CONSOLE.to_string(),
             features::AUTOLOGON.to_string(),
         ]
     }
@@ -180,6 +181,15 @@ impl crate::mux::Platform for WindowsPlatform {
 
     fn app_rdp_prepare(&self, logon: &Logon) -> Result<(), String> {
         rdp::prepare(logon)
+    }
+
+    fn app_console(
+        &self,
+        argv: &[String],
+        cwd: Option<&str>,
+        events: std::sync::mpsc::Sender<crate::app::ConsoleEvent>,
+    ) -> Result<std::sync::Arc<dyn crate::app::ConsoleApp>, String> {
+        appwin::console::open(argv, cwd, events)
     }
 
     fn set_autologon(&self, logon: &Logon) -> Result<bool, String> {

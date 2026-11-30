@@ -940,6 +940,144 @@ fn otg_mode_makes_the_socs_xhci_the_usb_host_of_a_cm4_only() {
     }
 }
 
+/// The six boards of group B1 (card RC13): each reads its own sections of
+/// `config.txt` and its own tree, keeps 64 MiB for the VideoCore without
+/// `gpu_mem`, and on 512 MiB gives the ARM what is below it.
+#[test]
+fn the_boards_of_group_b1_read_their_sections_trees_and_memory() {
+    let text = "\
+[pi4]
+kernel=pi4.img
+[pi3]
+kernel=pi3.img
+[pi3+]
+kernel=pi3plus.img
+[pi02]
+kernel=pi02.img
+[all]
+[board-type=0xa]
+initramfs cm3.img followkernel
+";
+    let at = |model: Model| {
+        let mut log = Log::default();
+        let mut read = |_: &str| None;
+        let mut board = board(1024, 4);
+        board.model = model;
+        config::parse(text, &board, &mut read, &mut log)
+    };
+    for (model, kernel, tree, board_type) in [
+        (Model::Pi3b, "pi3.img", "bcm2710-rpi-3-b.dtb", 0x08),
+        (
+            Model::Pi3bplus,
+            "pi3plus.img",
+            "bcm2710-rpi-3-b-plus.dtb",
+            0x0d,
+        ),
+        (
+            Model::Pi3aplus,
+            "pi3plus.img",
+            "bcm2710-rpi-3-b-plus.dtb",
+            0x0e,
+        ),
+        (Model::Cm3, "pi3.img", "bcm2710-rpi-cm3.dtb", 0x0a),
+        (Model::Cm3plus, "pi3.img", "bcm2710-rpi-cm3.dtb", 0x10),
+        (Model::Zero2w, "pi02.img", "bcm2710-rpi-zero-2-w.dtb", 0x12),
+    ] {
+        assert!(!model.is_b2());
+        assert_eq!(model.tree(), tree);
+        assert_eq!(model.board_type(), board_type);
+        let config = at(model);
+        assert_eq!(config.get("kernel"), Some(kernel), "{model:?}");
+        assert_eq!(config.initramfs.is_some(), model == Model::Cm3, "{model:?}");
+        let memory = if matches!(model, Model::Pi3aplus | Model::Zero2w) {
+            512
+        } else {
+            1024
+        };
+        let mut board = board(memory, 4);
+        board.model = model;
+        let prepared = run(&files_for(model), &board).unwrap();
+        assert!(
+            prepared
+                .log
+                .honoured
+                .contains(&format!("device tree: {tree}")),
+            "{:?}",
+            prepared.log
+        );
+        // 64 MiB for the VideoCore at the top of the RAM.
+        let vc_base = ((memory - 64) << 20) as u32;
+        assert_eq!(prepared.arm_memory, (0, vc_base), "{model:?}");
+        assert_eq!(prepared.vc_memory, (vc_base, 64 << 20), "{model:?}");
+        // Two address cells and one size cell, as the test tree has them.
+        assert_eq!(
+            reg_of(&prepared.tree, "/memory@0"),
+            [0, 0, vc_base],
+            "{model:?}"
+        );
+        // RF6 as on B2: the PL011 is the console, the mini UART the agent's.
+        let aliases = prepared.tree.node("/aliases").unwrap();
+        assert_eq!(aliases.string("serial0"), Some("/soc/serial@7e201000"));
+        assert_eq!(aliases.string("serial1"), Some("/soc/serial@7e215040"));
+    }
+    // otg_mode on a board of B1 is named and not applied: its USB host is
+    // the DWC2.
+    let mut files = files_for(Model::Pi3b);
+    files[0].1 = b"otg_mode=1\n".to_vec();
+    let mut pi3b = board(1024, 4);
+    pi3b.model = Model::Pi3b;
+    let prepared = run(&files, &pi3b).unwrap();
+    assert!(
+        prepared.log.ignored.iter().any(
+            |l| l.contains("otg_mode=1 is not applied: the USB host of this board is its DWC2")
+        ),
+        "{:?}",
+        prepared.log
+    );
+}
+
+/// RF6 on a tree whose `bootargs` lack `8250.nr_uarts` (the CM3's, card
+/// RC13): the stage adds one port for the agent's mini UART; a tree or a
+/// `cmdline.txt` that has the key keeps its own.
+#[test]
+fn the_agents_mini_uart_has_an_8250_port_on_every_board() {
+    let mut tree = Tree::parse(&pi4_tree()).unwrap();
+    tree.root.child_or_new("chosen").set_string(
+        "bootargs",
+        "coherent_pool=1M snd_bcm2835.enable_headphones=0",
+    );
+    let mut files = files_for(Model::Cm3);
+    for (name, bytes) in &mut files {
+        if name == Model::Cm3.tree() {
+            *bytes = tree.to_blob();
+        }
+    }
+    let mut cm3 = board(1024, 4);
+    cm3.model = Model::Cm3;
+    let prepared = run(&files, &cm3).unwrap();
+    // After the tree's arguments (and what `dtparam` added to them), before
+    // what the firmware adds.
+    let at = prepared
+        .cmdline
+        .find(" 8250.nr_uarts=1 ")
+        .expect("the port");
+    assert!(prepared.cmdline.starts_with("coherent_pool=1M "));
+    assert!(at < prepared.cmdline.find("vc_mem.mem_base").unwrap());
+    assert_eq!(prepared.cmdline.matches("8250.nr_uarts=").count(), 1);
+    // The 4B's tree has it: nothing is added.
+    let prepared = run(&files_for(Model::Pi4b), &board(4096, 4)).unwrap();
+    assert_eq!(prepared.cmdline.matches("8250.nr_uarts=1").count(), 1);
+    assert!(
+        !prepared
+            .log
+            .honoured
+            .iter()
+            .any(|line| line.contains("8250.nr_uarts=1, the port")),
+        "{:?}",
+        prepared.log
+    );
+}
+
 // ---- RC14: the Pi 5 ----------------------------------------------------------
 
 /// A Pi 5 with `memory_mib` of RAM from 0 without a hole (RD4).

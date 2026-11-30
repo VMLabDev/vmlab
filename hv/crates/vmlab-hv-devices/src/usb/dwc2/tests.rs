@@ -242,3 +242,74 @@ fn a_nakd_bulk_in_waits_on_its_channel_until_a_frame_arrives() {
     host.dwc2.reset().unwrap();
     assert_eq!(host.read(0x440) & 0x7, 0x3);
 }
+
+/// RG7 for B1 (card RC13): a snapshot of the DWC2 holds its registers, its
+/// channels, and the hub with its devices at their addresses. Restored into
+/// a new machine of the same board, the keyboard at address 3 types at
+/// once, the network function keeps what the driver set, and a board with
+/// other devices refuses the section.
+#[test]
+fn a_snapshot_brings_the_dwc2_its_hub_and_their_devices_back() {
+    use crate::Snapshot;
+    let mut host = Host::new();
+    host.write(0x008, 0x21);
+    host.write(0x018, 1 << 25);
+    host.write(0x440, 1 << 12 | 1 << 8);
+    host.write(0x440, 1 << 12);
+    host.enumerate(1);
+    // The network function on port 1 at address 2, the keyboard on port 2
+    // at address 3: one port reset at a time, as the hub driver does.
+    for (port, address) in [(1u8, 2u8), (2, 3)] {
+        host.control(1, [0x23, 3, 8, 0, port, 0, 0, 0], None);
+        host.control(1, [0x23, 3, 4, 0, port, 0, 0, 0], None);
+        host.control(1, [0x23, 1, 20, 0, port, 0, 0, 0], None);
+        host.enumerate(address);
+    }
+    // The driver writes MAC_CR (0x100) of the network function.
+    host.mem
+        .write_slice(&0x0c_u32.to_le_bytes(), GuestAddress(0x6000))
+        .unwrap();
+    host.mem
+        .write_slice(&[0x40, 0xa0, 0, 0, 0, 1, 4, 0], GuestAddress(0x1000))
+        .unwrap();
+    assert_eq!(host.transfer(0, 2, 0, false, 0, 8, 3, 0x1000), 0x3);
+    host.clear(0);
+    assert_eq!(host.transfer(0, 2, 0, false, 0, 4, 2, 0x6000), 0x3);
+    host.clear(0);
+    assert_eq!(host.transfer(0, 2, 0, true, 0, 0, 2, 0x3000), 0x3);
+    host.clear(0);
+    host.clock.0.store(5_000_000, Ordering::SeqCst);
+    let saved = host.dwc2.save_state().unwrap();
+
+    let mut back = Host::new();
+    back.clock.0.store(5_000_000, Ordering::SeqCst);
+    back.dwc2.restore_state(&saved).unwrap();
+    assert_eq!(back.dwc2.save_state().unwrap(), saved);
+    assert_eq!(back.read(0x008), 0x21);
+    assert_eq!(back.read(0x440) & 0x5, 0x5, "the port is still enabled");
+    back.dwc2.inject_key("a", true).unwrap();
+    assert_eq!(back.transfer(2, 3, 1, true, 3, 8, 0, 0x5000), 0x3);
+    let mut report = [0u8; 8];
+    back.mem
+        .read_slice(&mut report, GuestAddress(0x5000))
+        .unwrap();
+    assert_eq!(report, [0, 0, 4, 0, 0, 0, 0, 0]);
+    let mac_cr = back.control(2, [0xc0, 0xa1, 0, 0, 0, 1, 4, 0], Some(4));
+    assert_eq!(mac_cr, 0x0c_u32.to_le_bytes());
+
+    // A hub with no network function on port 1 is another board.
+    let mut other = Host::new();
+    let mut hub = Hub::new(LAN9514_HUB);
+    hub.attach(2, Box::new(Keyboard::new("k"))).unwrap();
+    let mut dwc2 = Dwc2::new(
+        "dwc2",
+        other.mem.clone(),
+        0x3fff_ffff,
+        other.line.clone(),
+        other.clock.clone(),
+    );
+    dwc2.attach(Box::new(hub)).unwrap();
+    other.dwc2 = dwc2;
+    assert!(other.dwc2.restore_state(&saved).is_err());
+    assert!(other.dwc2.restore_state(&saved[..saved.len() - 1]).is_err());
+}

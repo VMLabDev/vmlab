@@ -164,9 +164,20 @@ impl Lead {
         if !self.masked() {
             return None;
         }
-        let name = ROWS[row].name;
+        // A register of EL2 with E2H set has the layout of its EL1 twin
+        // (card Z4 of phase asahi).
+        let name = match ROWS[row].name {
+            "SCTLR_EL2" => "SCTLR_EL1",
+            "SPSR_EL2" => "SPSR_EL1",
+            name => name,
+        };
         let mut mask =
             probe::model_mask(row).or_else(|| (name == "SPSR_EL1").then_some(u64::MAX))?;
+        // E2H reads as one on our side (E1 of phase asahi), and the leader
+        // has it clear until the image sets it.
+        if ROWS[row].name == "HCR_EL2" {
+            mask &= !sysreg::HCR_E2H;
+        }
         if let Some((_, meaning)) = MEANING.iter().find(|(named, _)| *named == name) {
             // The bits of a later version that the model has (card Y3):
             // DIT and SSBS in SPSR_EL1, DSSBS in SCTLR_EL1; and those of
@@ -277,10 +288,15 @@ impl Lead {
     /// to X30 before it. The text says why.
     pub fn unfollowed(self, encoding: u32, x: &[u64; 31], state: &State) -> Option<&'static str> {
         // QEMU's `max` has AArch32 at EL1, and the model has no AArch32.
+        let spsr = if state.context.el == 2 {
+            sysreg::reg::SPSR_EL2
+        } else {
+            sysreg::reg::SPSR_EL1
+        };
         if self == Self::Max
             && encoding == super::asm::ERET
-            && state.context.el == 1
-            && state.system.regs[sysreg::reg::SPSR_EL1] & 0x10 != 0
+            && state.context.el != 0
+            && state.system.regs[spsr] & 0x10 != 0
         {
             return Some("a return to AArch32, which max has at EL1 and the model does not");
         }
@@ -290,13 +306,15 @@ impl Lead {
         // itself. SPSR_EL1 is left alone: the vector table writes back what
         // an exception saved, and the bits that a later leader adds there
         // are compared under the mask.
-        if self.masked() && encoding & 0xffe0_0000 == 0xd500_0000 && state.context.el == 1 {
+        if self.masked() && encoding & 0xffe0_0000 == 0xd500_0000 && state.context.el != 0 {
             let value = match encoding & 31 {
                 31 => 0,
                 rt => x[rt as usize],
             };
             if let Some(row) = sysreg::find((encoding >> 5) as u16)
+                && let row = sysreg::redirect_at(row, state.context.el)
                 && ROWS[row].name != "SPSR_EL1"
+                && ROWS[row].name != "SPSR_EL2"
                 && let Some((mask, fixed)) = self.write_mask(row)
                 && value & !mask != fixed
             {

@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use crate::{BusDevice, DeviceError, IrqLine, Resettable};
+use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
 
 pub const SIZE: u64 = 0x1000;
 
@@ -27,6 +27,8 @@ const CLEAR: u32 = 1 << 16;
 pub struct Mphi {
     regs: Vec<u32>,
     irq: Arc<dyn IrqLine>,
+    /// The level of the interrupt, which a snapshot keeps.
+    level: bool,
 }
 
 impl Mphi {
@@ -34,7 +36,13 @@ impl Mphi {
         Self {
             regs: vec![0; 0x60 / 4],
             irq,
+            level: false,
         }
+    }
+
+    fn set_level(&mut self, high: bool) {
+        self.level = high;
+        self.irq.set_level(high);
     }
 }
 
@@ -58,8 +66,8 @@ impl BusDevice for Mphi {
             *slot = value;
         }
         match word {
-            OUTDDB => self.irq.set_level(true),
-            INTSTAT if value & CLEAR != 0 => self.irq.set_level(false),
+            OUTDDB => self.set_level(true),
+            INTSTAT if value & CLEAR != 0 => self.set_level(false),
             _ => {}
         }
     }
@@ -68,7 +76,44 @@ impl BusDevice for Mphi {
 impl Resettable for Mphi {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.regs.fill(0);
-        self.irq.set_level(false);
+        self.set_level(false);
+        Ok(())
+    }
+}
+
+const MAGIC: &[u8; 8] = b"RPIMPH01";
+
+/// The block in a snapshot (RG7, card RC13).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    regs: Vec<u32>,
+    level: bool,
+}
+
+impl Snapshot for Mphi {
+    fn state_id(&self) -> String {
+        "raspi/mphi".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        super::save_state(
+            MAGIC,
+            &Saved {
+                regs: self.regs.clone(),
+                level: self.level,
+            },
+        )
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let saved: Saved = super::load_state(MAGIC, bytes, "raspi/mphi")?;
+        if saved.regs.len() != self.regs.len() {
+            return Err(DeviceError::State(
+                "raspi/mphi: the state has another register block".into(),
+            ));
+        }
+        self.regs = saved.regs;
+        self.set_level(saved.level);
         Ok(())
     }
 }

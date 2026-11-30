@@ -802,7 +802,15 @@ vocabulary! {
         /// by the caller to end the session; every connection to `conns`
         /// becomes one transport connection of the session. In `waypipe`
         /// mode a guest with no `waypipe` for that identity answers
-        /// `unsupported`.
+        /// `unsupported`. In `console` mode (a Windows guest on vmlab-hv
+        /// with the window device) the reply is `{"session", "control",
+        /// "display", "console_user"}`: no `conns`, since no transport
+        /// connection exists; `control` carries the window records to the
+        /// caller and the caller's `focus`, `raise` and `close` to the guest;
+        /// `display` is the machine's display socket, where the windows'
+        /// pixels are read. The program runs as `console_user`, the account
+        /// logged on at the console; nobody there, or a `user` that names
+        /// another account, is refused by name.
         #[one_way(
             "cli",
             "The host end of a shared app is a window-protocol client running \
@@ -811,7 +819,7 @@ vocabulary! {
         )]
         MachineAppOpen = "machine.app_open" {
             #[serde(alias = "vm", alias = "container")] machine: String,
-            /// `waypipe`, `x11` or `rdp`.
+            /// `waypipe`, `x11`, `rdp` or `console`.
             mode: String,
             /// The program and its arguments. Empty for `rdp`, whose client
             /// names the program itself.

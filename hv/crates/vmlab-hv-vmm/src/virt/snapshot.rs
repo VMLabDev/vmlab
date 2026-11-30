@@ -2,9 +2,10 @@
 //! D13): each emulated CPU with its system registers and its generic
 //! timers, which CPUs are on, the system counter, and the devices that are
 //! no PCI function: the GICv2 or the GICv3, the PL011, the PL031, the GED, fw_cfg, the
-//! flash bank of the variables and the host bridge. A Raspberry Pi of group
-//! B2 (phase raspi, RG7) has the GIC and the PL011 here, and its other
-//! devices as nodes of the registry (`raspi.rs`). The virtio functions,
+//! flash bank of the variables and the host bridge. A Raspberry Pi (phase
+//! raspi, RG7) has its interrupt controllers and the PL011 here: the GIC of
+//! group B2 (RC7), or the ARM-local and the legacy controller of group B1
+//! (RC13); its other devices are nodes of the registry (`raspi.rs`). The virtio functions,
 //! the BARs of the PCI root and RAM go through the common path of
 //! `snapshot.rs`.
 //!
@@ -99,10 +100,12 @@ impl SavedCpu {
                 .zip(state.system.regs)
                 .map(|(row, value)| (row.name.into(), value))
                 .collect(),
-            timers: state
-                .system
-                .timers
-                .map(|timer| (timer.control, timer.compare)),
+            // The timers of EL2 belong to a model with EL2, whose snapshots
+            // come with its entry at EL2 (card Z5 of phase asahi).
+            timers: [0, 1].map(|at| {
+                let timer = state.system.timers[at];
+                (timer.control, timer.compare)
+            }),
         }
     }
 
@@ -118,7 +121,9 @@ impl SavedCpu {
             if saved.peek().is_some_and(|(name, _)| name == row.name) {
                 saved.next();
                 rows.push(at);
-            } else if row.requires.is_none_or(|field| field.holds(&state.system)) {
+            } else if row.requires.is_none_or(|field| field.holds(&state.system))
+                && state.system.model.extensions.contains(row.needs)
+            {
                 return None;
             }
         }
@@ -240,7 +245,7 @@ impl Virt {
         sections: &mut Vec<(String, Vec<u8>)>,
     ) -> Result<(), String> {
         // A Raspberry Pi of group B2 keeps its devices as sections of the
-        // registry (raspi RG7, card RC7); the Pi 3B none yet (RC13).
+        // registry (raspi RG7, cards RC7 and RC13).
         if let Some(raspi) = &self.raspi {
             raspi.snapshots()?;
         }

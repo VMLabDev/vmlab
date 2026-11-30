@@ -18,7 +18,7 @@
 
 use crate::generated::decode::Features;
 use crate::state::State;
-use crate::timer::Timer;
+use crate::timer::{self, Timer};
 
 /// The 16-bit encoding of a register: op0:op1:CRn:CRm:op2.
 pub const fn encoding(op0: u16, op1: u16, crn: u16, crm: u16, op2: u16) -> u16 {
@@ -95,12 +95,18 @@ pub enum Special {
     ClaimClear,
     /// CNTPCT_EL0 and CNTVCT_EL0.
     Counter,
-    /// CNT[PV]_CTL_EL0. `true`: the virtual timer.
-    TimerControl(bool),
-    /// CNT[PV]_CVAL_EL0.
-    TimerCompare(bool),
-    /// CNT[PV]_TVAL_EL0.
-    TimerValue(bool),
+    /// CNT[PV]_CTL_EL0 and CNTH[PV]_CTL_EL2, by the timer of `timer`:
+    /// `timer::PHYSICAL`, `VIRTUAL`, `HYP_PHYSICAL` or `HYP_VIRTUAL`.
+    TimerControl(u8),
+    /// CNT[PV]_CVAL_EL0 and CNTH[PV]_CVAL_EL2.
+    TimerCompare(u8),
+    /// CNT[PV]_TVAL_EL0 and CNTH[PV]_TVAL_EL2.
+    TimerValue(u8),
+    /// SP_EL1, which EL2 reaches by name (E3 of phase asahi).
+    SpEl1,
+    /// A name of another register (`ALIASES`). An access reaches that
+    /// register: `redirect` turns the row into its row first.
+    Alias,
     /// PSTATE.PAN in the bit 22 (N1).
     Pan,
     /// PSTATE.UAO in the bit 23 (N6).
@@ -128,6 +134,10 @@ pub struct Row {
     pub kind: Kind,
     pub el1: Rw,
     pub el0: Rw,
+    /// The access of EL2, on a model with EL2 (`Extensions::EL2`). Every
+    /// register of EL1 is one of EL2 too, with the access of EL1, and a
+    /// register of EL2 has no access below it.
+    pub el2: Rw,
     pub gate: Gate,
     pub reset: u64,
     /// The bits that a write changes.
@@ -199,6 +209,7 @@ const fn stored(name: &'static str, encoding: u16, reset: u64, mask: u64) -> Row
         kind: Kind::Stored,
         el1: Rw::Rw,
         el0: Rw::None,
+        el2: Rw::Rw,
         gate: Gate::Open,
         reset,
         mask,
@@ -227,6 +238,7 @@ const fn bcr(name: &'static str, encoding: u16) -> Row {
 const fn id(name: &'static str, encoding: u16) -> Row {
     let mut row = stored(name, encoding, 0, 0);
     row.el1 = Rw::Ro;
+    row.el2 = Rw::Ro;
     row
 }
 
@@ -234,6 +246,57 @@ const fn special(name: &'static str, encoding: u16, what: Special, el1: Rw) -> R
     let mut row = stored(name, encoding, 0, ALL);
     row.kind = Kind::Special(what);
     row.el1 = el1;
+    row.el2 = el1;
+    row
+}
+
+/// A name that EL2 reaches another register by (`ALIASES`). It has no
+/// storage of its own.
+const fn alias(name: &'static str, encoding: u16) -> Row {
+    special(name, encoding, Special::Alias, Rw::Rw).at_el2()
+}
+
+/// HCR_EL2.E2H (E1 of phase asahi): reads as one and ignores a write, as
+/// Linux says of the Apple cores.
+pub const HCR_E2H: u64 = 1 << 34;
+/// HCR_EL2.TGE: EL0 runs in the regime of EL2, and every exception from it
+/// goes to EL2.
+pub const HCR_TGE: u64 = 1 << 27;
+/// HCR_EL2.RW: EL1 is AArch64, which it always is on this CPU.
+pub const HCR_RW: u64 = 1 << 31;
+/// HCR_EL2.FMO, IMO and AMO: FIQ, IRQ and SError go to EL2.
+pub const HCR_FMO: u64 = 1 << 3;
+pub const HCR_IMO: u64 = 1 << 4;
+pub const HCR_AMO: u64 = 1 << 5;
+/// HCR_EL2.HCD: `HVC` is undefined.
+pub const HCR_HCD: u64 = 1 << 29;
+
+/// The bits of HCR_EL2 that a write changes: the bits 37 to 0, those of
+/// Armv8.0 to v8.5 that QEMU's `max` stores too (the probe
+/// `tests/qemu-max-el2-sysregs.txt`), stored, and acted on as far as E1 to
+/// E8 of phase asahi go (TGE, the routing bits, HCD). The traps of a
+/// hypervisor are E9.
+const HCR_EL2_MASK: u64 = 0x0000_003f_ffff_ffff;
+/// MDCR_EL2: HPMN, TPMCR, TPM, HPME, TDE, TDA, TDOSA, TDRA, without a
+/// PMU the counters field stays at zero.
+const MDCR_EL2_MASK: u64 = 0x0fe0;
+/// VTCR_EL2 of Armv8.0: T0SZ, SL0, IRGN0, ORGN0, SH0, TG0, PS, VS, and
+/// bit 31, which reads as one.
+const VTCR_EL2_MASK: u64 = 0x000f_ffff;
+/// HPFAR_EL2.FIPA: the bits 47 to 12 of a faulting IPA, in 43 to 4.
+const HPFAR_EL2_MASK: u64 = 0x0000_0fff_ffff_fff0;
+/// CNTHCTL_EL2 with E2H set: EL0PCTEN, EL0VCTEN, EVNTEN, EVNTDIR, EVNTI,
+/// EL0VTEN, EL0PTEN, EL1PCTEN and EL1PTEN.
+const CNTHCTL_EL2_MASK: u64 = 0x0fff;
+
+/// The value that a write of HCR_EL2 stores: E2H stays set.
+fn hcr_write(value: u64) -> u64 {
+    value | HCR_E2H
+}
+
+const fn hcr() -> Row {
+    let mut row = stored("HCR_EL2", 0xe088, HCR_E2H, HCR_EL2_MASK).at_el2();
+    row.hook = Some(hcr_write);
     row
 }
 
@@ -241,6 +304,7 @@ const fn absent(name: &'static str, encoding: u16, why: &'static str) -> Row {
     let mut row = stored(name, encoding, 0, 0);
     row.kind = Kind::Absent(why);
     row.el1 = Rw::None;
+    row.el2 = Rw::None;
     row
 }
 
@@ -263,6 +327,17 @@ impl Row {
 
     const fn requires(mut self, field: IdField) -> Self {
         self.requires = Some(field);
+        self
+    }
+
+    /// A register of EL2: EL2 has the access that the row gave EL1, EL1
+    /// and EL0 have none, and only a model with EL2 has it.
+    const fn at_el2(mut self) -> Self {
+        self.el2 = self.el1;
+        self.el1 = Rw::None;
+        self.el0 = Rw::None;
+        self.gate = Gate::Open;
+        self.needs = self.needs.with(Extensions::EL2);
         self
     }
 }
@@ -430,23 +505,156 @@ pub const ROWS: &[Row] = &[
     stored("CNTFRQ_EL0", 0xdf00, 62_500_000, ALL).el0(Rw::Ro, Gate::AnyCounter),
     special("CNTPCT_EL0", 0xdf01, Special::Counter, Rw::Ro).el0(Rw::Ro, Gate::PhysicalCounter),
     special("CNTVCT_EL0", 0xdf02, Special::Counter, Rw::Ro).el0(Rw::Ro, Gate::VirtualCounter),
-    special("CNTP_TVAL_EL0", 0xdf10, Special::TimerValue(false), Rw::Rw)
-        .el0(Rw::Rw, Gate::PhysicalTimer),
-    special("CNTP_CTL_EL0", 0xdf11, Special::TimerControl(false), Rw::Rw)
-        .el0(Rw::Rw, Gate::PhysicalTimer),
     special(
-        "CNTP_CVAL_EL0",
-        0xdf12,
-        Special::TimerCompare(false),
+        "CNTP_TVAL_EL0",
+        0xdf10,
+        Special::TimerValue(timer::PHYSICAL),
         Rw::Rw,
     )
     .el0(Rw::Rw, Gate::PhysicalTimer),
-    special("CNTV_TVAL_EL0", 0xdf18, Special::TimerValue(true), Rw::Rw)
-        .el0(Rw::Rw, Gate::VirtualTimer),
-    special("CNTV_CTL_EL0", 0xdf19, Special::TimerControl(true), Rw::Rw)
-        .el0(Rw::Rw, Gate::VirtualTimer),
-    special("CNTV_CVAL_EL0", 0xdf1a, Special::TimerCompare(true), Rw::Rw)
-        .el0(Rw::Rw, Gate::VirtualTimer),
+    special(
+        "CNTP_CTL_EL0",
+        0xdf11,
+        Special::TimerControl(timer::PHYSICAL),
+        Rw::Rw,
+    )
+    .el0(Rw::Rw, Gate::PhysicalTimer),
+    special(
+        "CNTP_CVAL_EL0",
+        0xdf12,
+        Special::TimerCompare(timer::PHYSICAL),
+        Rw::Rw,
+    )
+    .el0(Rw::Rw, Gate::PhysicalTimer),
+    special(
+        "CNTV_TVAL_EL0",
+        0xdf18,
+        Special::TimerValue(timer::VIRTUAL),
+        Rw::Rw,
+    )
+    .el0(Rw::Rw, Gate::VirtualTimer),
+    special(
+        "CNTV_CTL_EL0",
+        0xdf19,
+        Special::TimerControl(timer::VIRTUAL),
+        Rw::Rw,
+    )
+    .el0(Rw::Rw, Gate::VirtualTimer),
+    special(
+        "CNTV_CVAL_EL0",
+        0xdf1a,
+        Special::TimerCompare(timer::VIRTUAL),
+        Rw::Rw,
+    )
+    .el0(Rw::Rw, Gate::VirtualTimer),
+    // --- EL2 (E3 of phase asahi): only a model with EL2 has these rows, and
+    // only EL2 reaches them. The control registers of EL2 have their layout
+    // with HCR_EL2.E2H set, which this CPU always has (E1 of phase asahi).
+    stored("VPIDR_EL2", 0xe000, 0, 0xffff_ffff).at_el2(),
+    stored("VMPIDR_EL2", 0xe005, 0x8000_0000, 0xff_41ff_ffff).at_el2(),
+    stored("SCTLR_EL2", 0xe080, 0x00c5_0838, 0xf3ff_f01f_ffff_ffff).at_el2(),
+    stored("ACTLR_EL2", 0xe081, 0, 0).at_el2(),
+    hcr(),
+    stored("MDCR_EL2", 0xe089, 0, MDCR_EL2_MASK).at_el2(),
+    // TCPAC, TTA and FPEN: the layout with E2H set. No SVE, SME or AMU.
+    stored("CPTR_EL2", 0xe08a, 0, 0x9030_0000).at_el2(),
+    // T0 to T15 but T4 and T14: no AArch32 at EL1 makes them do nothing.
+    stored("HSTR_EL2", 0xe08b, 0, 0xbfef).at_el2(),
+    stored("HACR_EL2", 0xe08f, 0, 0).at_el2(),
+    stored("TTBR0_EL2", 0xe100, 0, ALL).at_el2(),
+    stored("TTBR1_EL2", 0xe101, 0, ALL).at_el2(),
+    stored("TCR_EL2", 0xe102, 0, ALL).at_el2(),
+    // Stage 2 is stored until E9 of phase asahi acts on it.
+    stored("VTTBR_EL2", 0xe108, 0, ALL).at_el2(),
+    stored("VTCR_EL2", 0xe10a, 0x8000_0000, VTCR_EL2_MASK).at_el2(),
+    stored("SPSR_EL2", 0xe200, 0, ALL).at_el2(),
+    stored("ELR_EL2", 0xe201, 0, ALL).at_el2(),
+    special("SP_EL1", 0xe208, Special::SpEl1, Rw::Rw).at_el2(),
+    stored("AFSR0_EL2", 0xe288, 0, 0).at_el2(),
+    stored("AFSR1_EL2", 0xe289, 0, 0).at_el2(),
+    stored("ESR_EL2", 0xe290, 0, ALL).at_el2(),
+    stored("FAR_EL2", 0xe300, 0, ALL).at_el2(),
+    stored("HPFAR_EL2", 0xe304, 0, HPFAR_EL2_MASK).at_el2(),
+    stored("MAIR_EL2", 0xe510, 0, ALL).at_el2(),
+    stored("AMAIR_EL2", 0xe518, 0, 0).at_el2(),
+    stored("VBAR_EL2", 0xe600, 0, !0x1f).at_el2(),
+    id("RVBAR_EL2", 0xe601).at_el2(),
+    // No GICv3 CPU interface: the hypervisor control of its virtual
+    // interface reads as zero, which Linux's AIC driver reads at EL2 (E3 of
+    // phase asahi).
+    stored("ICH_HCR_EL2", 0xe658, 0, 0).at_el2(),
+    stored("CONTEXTIDR_EL2", 0xe681, 0, 0xffff_ffff).at_el2(),
+    stored("TPIDR_EL2", 0xe682, 0, ALL).at_el2(),
+    // Stored until E9 of phase asahi: with E2H and TGE set the virtual
+    // counter of EL2 and EL0 has no offset.
+    stored("CNTVOFF_EL2", 0xe703, 0, ALL).at_el2(),
+    stored("CNTHCTL_EL2", 0xe708, 0, CNTHCTL_EL2_MASK).at_el2(),
+    special(
+        "CNTHP_TVAL_EL2",
+        0xe710,
+        Special::TimerValue(timer::HYP_PHYSICAL),
+        Rw::Rw,
+    )
+    .at_el2(),
+    special(
+        "CNTHP_CTL_EL2",
+        0xe711,
+        Special::TimerControl(timer::HYP_PHYSICAL),
+        Rw::Rw,
+    )
+    .at_el2(),
+    special(
+        "CNTHP_CVAL_EL2",
+        0xe712,
+        Special::TimerCompare(timer::HYP_PHYSICAL),
+        Rw::Rw,
+    )
+    .at_el2(),
+    special(
+        "CNTHV_TVAL_EL2",
+        0xe718,
+        Special::TimerValue(timer::HYP_VIRTUAL),
+        Rw::Rw,
+    )
+    .at_el2(),
+    special(
+        "CNTHV_CTL_EL2",
+        0xe719,
+        Special::TimerControl(timer::HYP_VIRTUAL),
+        Rw::Rw,
+    )
+    .at_el2(),
+    special(
+        "CNTHV_CVAL_EL2",
+        0xe71a,
+        Special::TimerCompare(timer::HYP_VIRTUAL),
+        Rw::Rw,
+    )
+    .at_el2(),
+    // The names of EL1 and EL0 registers that EL2 reaches them by while
+    // E2H is set (E4 of phase asahi): `ALIASES` says which.
+    alias("SCTLR_EL12", 0xe880),
+    alias("CPACR_EL12", 0xe882),
+    alias("TTBR0_EL12", 0xe900),
+    alias("TTBR1_EL12", 0xe901),
+    alias("TCR_EL12", 0xe902),
+    alias("SPSR_EL12", 0xea00),
+    alias("ELR_EL12", 0xea01),
+    alias("AFSR0_EL12", 0xea88),
+    alias("AFSR1_EL12", 0xea89),
+    alias("ESR_EL12", 0xea90),
+    alias("FAR_EL12", 0xeb00),
+    alias("MAIR_EL12", 0xed10),
+    alias("AMAIR_EL12", 0xed18),
+    alias("VBAR_EL12", 0xee00),
+    alias("CONTEXTIDR_EL12", 0xee81),
+    alias("CNTKCTL_EL12", 0xef08),
+    alias("CNTP_TVAL_EL02", 0xef10),
+    alias("CNTP_CTL_EL02", 0xef11),
+    alias("CNTP_CVAL_EL02", 0xef12),
+    alias("CNTV_TVAL_EL02", 0xef18),
+    alias("CNTV_CTL_EL02", 0xef19),
+    alias("CNTV_CVAL_EL02", 0xef1a),
     // --- the PMU: rows so that an access is known by name ---------------------
     absent("PMINTENSET_EL1", 0xc4f1, PMU),
     absent("PMINTENCLR_EL1", 0xc4f2, PMU),
@@ -541,6 +749,151 @@ pub mod reg {
     pub const MPIDR_EL1: usize = index("MPIDR_EL1");
     pub const DBGCLAIMCLR_EL1: usize = index("DBGCLAIMCLR_EL1");
     pub const ID_RESERVED: usize = index(super::ID_RESERVED);
+    pub const RVBAR_EL1: usize = index("RVBAR_EL1");
+    pub const HCR_EL2: usize = index("HCR_EL2");
+    pub const SCTLR_EL2: usize = index("SCTLR_EL2");
+    pub const CPTR_EL2: usize = index("CPTR_EL2");
+    pub const TTBR0_EL2: usize = index("TTBR0_EL2");
+    pub const TTBR1_EL2: usize = index("TTBR1_EL2");
+    pub const TCR_EL2: usize = index("TCR_EL2");
+    pub const MAIR_EL2: usize = index("MAIR_EL2");
+    pub const SPSR_EL2: usize = index("SPSR_EL2");
+    pub const ELR_EL2: usize = index("ELR_EL2");
+    pub const ESR_EL2: usize = index("ESR_EL2");
+    pub const FAR_EL2: usize = index("FAR_EL2");
+    pub const VBAR_EL2: usize = index("VBAR_EL2");
+    pub const CNTHCTL_EL2: usize = index("CNTHCTL_EL2");
+}
+
+/// E4 of phase asahi: the registers of EL1 and EL0 whose name reaches a
+/// register of EL2 in an access of EL2 while HCR_EL2.E2H is set, which it
+/// always is on a model with EL2. The timers of EL0 are reached so from
+/// EL0 too while HCR_EL2.TGE is set.
+pub const E2H_PAIRS: [(&str, &str); 22] = [
+    ("SCTLR_EL1", "SCTLR_EL2"),
+    ("CPACR_EL1", "CPTR_EL2"),
+    ("TTBR0_EL1", "TTBR0_EL2"),
+    ("TTBR1_EL1", "TTBR1_EL2"),
+    ("TCR_EL1", "TCR_EL2"),
+    ("SPSR_EL1", "SPSR_EL2"),
+    ("ELR_EL1", "ELR_EL2"),
+    ("AFSR0_EL1", "AFSR0_EL2"),
+    ("AFSR1_EL1", "AFSR1_EL2"),
+    ("ESR_EL1", "ESR_EL2"),
+    ("FAR_EL1", "FAR_EL2"),
+    ("MAIR_EL1", "MAIR_EL2"),
+    ("AMAIR_EL1", "AMAIR_EL2"),
+    ("VBAR_EL1", "VBAR_EL2"),
+    ("CONTEXTIDR_EL1", "CONTEXTIDR_EL2"),
+    ("CNTKCTL_EL1", "CNTHCTL_EL2"),
+    ("CNTP_TVAL_EL0", "CNTHP_TVAL_EL2"),
+    ("CNTP_CTL_EL0", "CNTHP_CTL_EL2"),
+    ("CNTP_CVAL_EL0", "CNTHP_CVAL_EL2"),
+    ("CNTV_TVAL_EL0", "CNTHV_TVAL_EL2"),
+    ("CNTV_CTL_EL0", "CNTHV_CTL_EL2"),
+    ("CNTV_CVAL_EL0", "CNTHV_CVAL_EL2"),
+];
+
+/// The place in `E2H_PAIRS` of its first timer: the pairs from there on are
+/// the timers of EL0, and none before it is one. The build fails when a
+/// change of the table moves them.
+pub const TIMER_PAIRS: usize = 16;
+const _: () = {
+    let mut at = 0;
+    while at < E2H_PAIRS.len() {
+        let timer = same(E2H_PAIRS[at].0, "CNTP_TVAL_EL0")
+            || same(E2H_PAIRS[at].0, "CNTP_CTL_EL0")
+            || same(E2H_PAIRS[at].0, "CNTP_CVAL_EL0")
+            || same(E2H_PAIRS[at].0, "CNTV_TVAL_EL0")
+            || same(E2H_PAIRS[at].0, "CNTV_CTL_EL0")
+            || same(E2H_PAIRS[at].0, "CNTV_CVAL_EL0");
+        assert!(timer == (at >= TIMER_PAIRS), "the timers close E2H_PAIRS");
+        at += 1;
+    }
+};
+
+/// E4 of phase asahi: the names `_EL12` and `_EL02`, by which EL2 reaches
+/// the registers of EL1 and EL0 that `E2H_PAIRS` takes their own names
+/// from.
+pub const ALIASES: [(&str, &str); 22] = [
+    ("SCTLR_EL12", "SCTLR_EL1"),
+    ("CPACR_EL12", "CPACR_EL1"),
+    ("TTBR0_EL12", "TTBR0_EL1"),
+    ("TTBR1_EL12", "TTBR1_EL1"),
+    ("TCR_EL12", "TCR_EL1"),
+    ("SPSR_EL12", "SPSR_EL1"),
+    ("ELR_EL12", "ELR_EL1"),
+    ("AFSR0_EL12", "AFSR0_EL1"),
+    ("AFSR1_EL12", "AFSR1_EL1"),
+    ("ESR_EL12", "ESR_EL1"),
+    ("FAR_EL12", "FAR_EL1"),
+    ("MAIR_EL12", "MAIR_EL1"),
+    ("AMAIR_EL12", "AMAIR_EL1"),
+    ("VBAR_EL12", "VBAR_EL1"),
+    ("CONTEXTIDR_EL12", "CONTEXTIDR_EL1"),
+    ("CNTKCTL_EL12", "CNTKCTL_EL1"),
+    ("CNTP_TVAL_EL02", "CNTP_TVAL_EL0"),
+    ("CNTP_CTL_EL02", "CNTP_CTL_EL0"),
+    ("CNTP_CVAL_EL02", "CNTP_CVAL_EL0"),
+    ("CNTV_TVAL_EL02", "CNTV_TVAL_EL0"),
+    ("CNTV_CTL_EL02", "CNTV_CTL_EL0"),
+    ("CNTV_CVAL_EL02", "CNTV_CVAL_EL0"),
+];
+
+/// The row that an access of EL2 by the name of each row reaches.
+const REDIRECT_EL2: [u8; COUNT] = {
+    let mut table = [0u8; COUNT];
+    let mut at = 0;
+    while at < COUNT {
+        table[at] = at as u8;
+        at += 1;
+    }
+    let mut at = 0;
+    while at < E2H_PAIRS.len() {
+        table[index(E2H_PAIRS[at].0)] = index(E2H_PAIRS[at].1) as u8;
+        table[index(ALIASES[at].0)] = index(ALIASES[at].1) as u8;
+        at += 1;
+    }
+    table
+};
+
+/// The row that an access of EL0 by the name of each row reaches while
+/// HCR_EL2.TGE is set: the timers of EL2 for those of EL0.
+const REDIRECT_HOST_EL0: [u8; COUNT] = {
+    let mut table = [0u8; COUNT];
+    let mut at = 0;
+    while at < COUNT {
+        table[at] = at as u8;
+        at += 1;
+    }
+    let mut at = TIMER_PAIRS;
+    while at < E2H_PAIRS.len() {
+        table[index(E2H_PAIRS[at].0)] = index(E2H_PAIRS[at].1) as u8;
+        at += 1;
+    }
+    table
+};
+
+/// The row that an access by the name of `row` reaches in `state`, which
+/// `check` let through (E4 of phase asahi). The row itself on a model
+/// without EL2 and at EL1.
+#[inline]
+pub fn redirect(row: usize, state: &State) -> usize {
+    match state.context.el {
+        2 => usize::from(REDIRECT_EL2[row]),
+        0 if state.host() => usize::from(REDIRECT_HOST_EL0[row]),
+        _ => row,
+    }
+}
+
+/// The row that an `MRS` or `MSR` at the level `el` by the name of `row`
+/// reaches where that does not depend on HCR_EL2: at EL1 and EL2.
+pub fn redirect_at(row: usize, el: u8) -> usize {
+    if el == 2 {
+        usize::from(REDIRECT_EL2[row])
+    } else {
+        row
+    }
 }
 
 /// Bits of SCTLR_EL1 that the core acts on.
@@ -602,6 +955,10 @@ impl Extensions {
     pub const SPECRES: Self = Self(1 << 11);
     /// N15: TCR_EL1.E0PD0 and E0PD1.
     pub const E0PD: Self = Self(1 << 12);
+    /// E1 to E8 of phase asahi: EL2 with VHE, HCR_EL2.E2H always set, the
+    /// registers of EL2, the regime EL2&0 and the timers of EL2. No stage 2
+    /// and no traps of a hypervisor (E9).
+    pub const EL2: Self = Self(1 << 13);
 
     /// Whether every extension of `other` is in `self`.
     pub const fn contains(self, other: Self) -> bool {
@@ -778,6 +1135,35 @@ pub static V8_5: CpuModel = CpuModel {
     extensions: V8_5_EXTENSIONS,
 };
 
+/// `vmlab-v8.5` with EL2 and VHE (card Z4 of phase asahi, E3 to E8): the
+/// CPU that the lockstep of the group `el2` runs our core as, and the base
+/// of the Apple M1's model. HCR_EL2.E2H is always set (E1). No stage 2 and
+/// no traps of a hypervisor yet (E9). No machine uses it yet.
+///
+/// - ID_AA64PFR0_EL1: EL2 1, AArch64 only (the bits 11 to 8).
+/// - ID_AA64MMFR1_EL1: VH 1 (the bits 11 to 8).
+/// - ID_AA64MMFR0_EL1: PARange 6, 52 bits of physical address, as QEMU's
+///   `max` (its probe file): with the MMU off an address above 40 bits is
+///   then an external abort on both sides of the lockstep, not an address
+///   size fault on ours alone (the lockstep of the group `el2`). The walks
+///   of the lockstep stay at 40 bits of output, and no descriptor of LPA
+///   exists. The M1 brings its own size with its model (Z3).
+pub static V8_5_EL2: CpuModel = CpuModel {
+    name: "vmlab-v8.5-el2",
+    resets: &[
+        ("ID_AA64PFR0_EL1", 0x0001_0000_1011_0111),
+        ("ID_AA64PFR1_EL1", 0x20),
+        ("ID_AA64ISAR0_EL1", 0x0221_1001_1021_2120),
+        ("ID_AA64ISAR1_EL1", 0x0111_0021_1002),
+        ("ID_AA64MMFR1_EL1", 0x0021_1100),
+        ("ID_AA64MMFR2_EL1", 0x1000_0011_0000_0010),
+        ("ID_AA64MMFR0_EL1", 0x0f10_0026),
+    ],
+    ccsidr: CCSIDR,
+    features: V8_5.features,
+    extensions: V8_5_EXTENSIONS.with(Extensions::EL2),
+};
+
 /// The sets of card Y8 (phase-aarch64-v8x L4 to L8).
 pub const Y8_SETS: Features = Features::SET_FP16
     .union(Features::SET_FHM)
@@ -808,8 +1194,10 @@ pub struct System {
     /// One word per row of `ROWS`. A row that is not `Stored` leaves its
     /// word unused.
     pub regs: [u64; COUNT],
-    /// The physical timer and the virtual timer.
-    pub timers: [Timer; 2],
+    /// The physical timer, the virtual timer, and on a model with EL2 the
+    /// physical and the virtual timer of EL2 (`timer::PHYSICAL` to
+    /// `timer::HYP_VIRTUAL`).
+    pub timers: [Timer; timer::COUNT],
     pub model: &'static CpuModel,
 }
 
@@ -826,7 +1214,7 @@ impl System {
         }
         Self {
             regs,
-            timers: [Timer::default(); 2],
+            timers: [Timer::default(); timer::COUNT],
             model,
         }
     }
@@ -854,8 +1242,10 @@ pub struct Environment {
 }
 
 fn gate_open(gate: Gate, state: &State) -> bool {
-    let sctlr = state.system.regs[reg::SCTLR_EL1];
-    let cntkctl = state.system.regs[reg::CNTKCTL_EL1];
+    // The controls of the regime that EL0 runs in: those of EL2 while
+    // HCR_EL2.TGE is set (E4 of phase asahi).
+    let sctlr = state.sctlr();
+    let cntkctl = state.cntkctl();
     match gate {
         Gate::Open => true,
         Gate::Uma => sctlr & sctlr::UMA != 0,
@@ -865,7 +1255,10 @@ fn gate_open(gate: Gate, state: &State) -> bool {
         Gate::AnyCounter => cntkctl & 3 != 0,
         Gate::VirtualTimer => cntkctl & (1 << 8) != 0,
         Gate::PhysicalTimer => cntkctl & (1 << 9) != 0,
-        Gate::Dcc => state.system.regs[reg::MDSCR_EL1] & (1 << 12) == 0,
+        // With TGE set MDCR_EL2.TDE acts as set, and with it TDA: EL0's
+        // access to the debug channel traps to EL2 (the lockstep of the
+        // group `el2`, card Z4 of phase asahi).
+        Gate::Dcc => !state.host() && state.system.regs[reg::MDSCR_EL1] & (1 << 12) == 0,
     }
 }
 
@@ -881,8 +1274,17 @@ pub fn check(row: usize, write: bool, state: &State) -> Result<(), Denied> {
     {
         return Err(Denied::Undefined);
     }
+    // RVBAR_EL1 exists where EL1 is the highest level only: with EL2 it
+    // is RVBAR_EL2 (the probe `tests/qemu-max-el2-sysregs.txt`).
+    if std::ptr::eq(row, &ROWS[reg::RVBAR_EL1]) && extensions.contains(Extensions::EL2) {
+        return Err(Denied::Undefined);
+    }
     let el0 = state.context.el == 0;
-    let access = if el0 { row.el0 } else { row.el1 };
+    let access = match state.context.el {
+        0 => row.el0,
+        1 => row.el1,
+        _ => row.el2,
+    };
     if !access.allows(write) {
         // IDS (N12): an `MRS` of the ID space that EL0 may not make traps
         // to EL1 as a system instruction, where an Armv8.0 CPU takes it as
@@ -943,7 +1345,7 @@ pub fn read(row: usize, state: &State, environment: &Environment) -> u64 {
         Special::SpEl0 => state.slots[crate::state::slot::SP_EL0] as u64,
         // Blocks of 64 bytes. DZP: DC ZVA is not allowed at this level.
         Special::Dczid => {
-            let prohibited = state.context.el == 0 && system.regs[reg::SCTLR_EL1] & sctlr::DZE == 0;
+            let prohibited = state.context.el == 0 && state.sctlr() & sctlr::DZE == 0;
             4 | u64::from(prohibited) << 4
         }
         Special::Ccsidr => system.model.ccsidr[(system.regs[reg::CSSELR_EL1] & 15) as usize],
@@ -961,6 +1363,9 @@ pub fn read(row: usize, state: &State, environment: &Environment) -> u64 {
         Special::Uao => u64::from(state.uao) << 23,
         Special::Dit => u64::from(state.dit) << 24,
         Special::Ssbs => u64::from(state.ssbs) << 12,
+        Special::SpEl1 => state.slots[crate::state::slot::SP_EL1] as u64,
+        // `redirect` took the access to the register of the name.
+        Special::Alias => unreachable!("an access of an alias is redirected first"),
     }
 }
 
@@ -996,6 +1401,8 @@ pub fn write(row: usize, state: &mut State, environment: &Environment, value: u6
         Special::Uao => state.uao = value & (1 << 23) != 0,
         Special::Dit => state.dit = value >> 24 & 1 != 0,
         Special::Ssbs => state.ssbs = value >> 12 & 1 != 0,
+        Special::SpEl1 => state.slots[crate::state::slot::SP_EL1] = value.into(),
+        Special::Alias => unreachable!("an access of an alias is redirected first"),
         Special::CurrentEl | Special::Dczid | Special::Ccsidr | Special::Isr | Special::Counter => {
         }
     }
@@ -1008,9 +1415,18 @@ pub fn write(row: usize, state: &mut State, environment: &Environment, value: u6
 /// lifter does not know the model, and the trap checks it.
 pub fn reads_stored(row: usize, el: u8) -> bool {
     let info = &ROWS[row];
-    let access = if el == 0 { info.el0 } else { info.el1 };
-    // A register of some models only is read where the model is known.
-    info.kind == Kind::Stored
+    let access = match el {
+        0 => info.el0,
+        1 => info.el1,
+        _ => info.el2,
+    };
+    // A register of some models only is read where the model is known, and
+    // a name that reaches another register at EL2 (E4 of phase asahi) by
+    // the loop.
+    redirect_at(row, el) == row
+        // RVBAR_EL1 is undefined on a model with EL2 (`check`).
+        && row != reg::RVBAR_EL1
+        && info.kind == Kind::Stored
         && info.needs == Extensions::NONE
         && info.requires.is_none()
         && access.allows(false)
@@ -1047,6 +1463,7 @@ pub fn peek(state: &State, row: usize) -> u64 {
             u64::from(state.system.timers[usize::from(which)].control)
         }
         Kind::Special(Special::SpEl0) => state.slots[crate::state::slot::SP_EL0] as u64,
+        Kind::Special(Special::SpEl1) => state.slots[crate::state::slot::SP_EL1] as u64,
         Kind::Special(Special::Pan) => u64::from(state.pan) << 22,
         Kind::Special(Special::Uao) => u64::from(state.uao) << 23,
         _ => state.system.regs[row],
@@ -1063,6 +1480,7 @@ pub fn poke(state: &mut State, row: usize, value: u64) {
             state.system.timers[usize::from(which)].set_control(value);
         }
         Kind::Special(Special::SpEl0) => state.slots[crate::state::slot::SP_EL0] = value.into(),
+        Kind::Special(Special::SpEl1) => state.slots[crate::state::slot::SP_EL1] = value.into(),
         Kind::Special(Special::Pan) => {
             state.pan =
                 value & (1 << 22) != 0 && state.system.model.extensions.contains(Extensions::PAN);

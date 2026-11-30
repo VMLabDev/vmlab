@@ -13,6 +13,7 @@
 //!   `{"failed":"..."}` when the helper cannot serve at all and exits.
 
 use serde_json::{Value, json};
+use vmlab_agent_proto::app::AppRecord;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToHelper {
@@ -82,6 +83,17 @@ pub enum FromHelper {
 }
 
 impl ToHelper {
+    /// The helper request of a host record of the app channel (B5), `None`
+    /// for a record the host does not send.
+    pub fn of_record(record: &AppRecord) -> Option<ToHelper> {
+        Some(match *record {
+            AppRecord::Focus { id, seq } => ToHelper::Focus { id, seq },
+            AppRecord::Raise { id } => ToHelper::Raise { id },
+            AppRecord::Close { id } => ToHelper::Close { id },
+            _ => return None,
+        })
+    }
+
     pub fn line(&self) -> String {
         match self {
             ToHelper::Watch { session, job } => json!({"watch": {"session": session, "job": job}}),
@@ -204,6 +216,45 @@ impl FromHelper {
             "failed" => FromHelper::Failed(b.as_str()?.to_string()),
             _ => return None,
         })
+    }
+
+    /// What a line means on the app channel of its session (B3, B4, B5):
+    /// `Some(Ok(record))` to relay, `Some(Err(why))` when the helper cannot
+    /// serve at all, `None` for a line the channel does not carry (`ready`).
+    pub fn record(&self) -> Option<Result<AppRecord, String>> {
+        Some(Ok(match self {
+            FromHelper::Ready { .. } => return None,
+            FromHelper::Opened(o) => AppRecord::WindowOpened {
+                id: o.id,
+                pid: o.pid,
+                title: o.title.clone(),
+                width: o.width,
+                height: o.height,
+                parent: (o.parent != 0).then_some(o.parent),
+                resizable: o.resizable,
+            },
+            FromHelper::Changed(c) => AppRecord::WindowChanged {
+                id: c.id,
+                title: Some(c.title.clone()),
+                minimized: Some(c.minimized),
+                focused: Some(c.focused),
+                suspended: Some(c.suspended),
+            },
+            FromHelper::Closed { id, .. } => AppRecord::WindowClosed { id: *id },
+            FromHelper::Refused { title, reason, .. } => AppRecord::WindowRefused {
+                reason: match title.is_empty() {
+                    true => reason.clone(),
+                    false => format!("{title}: {reason}"),
+                },
+            },
+            FromHelper::Focused { id, seq, ok, .. } => AppRecord::Focused {
+                id: *id,
+                seq: *seq,
+                ok: *ok,
+            },
+            FromHelper::Log(text) => AppRecord::Log { text: text.clone() },
+            FromHelper::Failed(why) => return Some(Err(why.clone())),
+        }))
     }
 
     /// The app session a line belongs to, for the agent's routing; `None`

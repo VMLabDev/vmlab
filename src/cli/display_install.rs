@@ -181,53 +181,64 @@ pub(super) fn install_window_driver(machine: &str, package: Option<&Path>) -> Re
         .iter()
         .find(|vm| vm.name == machine)
         .with_context(|| format!("no VM named {machine}"))?;
-    let stage = stage_driver(&driver_path(package)?)?;
     rt()?.block_on(async {
         let (_, client) = lab_client_for(None).await?;
-        let info = client
-            .send(LabRequest::MachineOsInfo {
-                machine: machine.into(),
-                timeout: 30,
-            })
-            .await
-            .map_err(remote)?;
-        if info["id"].as_str() != Some("windows") || info["arch"].as_str() != Some("x86_64") {
-            bail!("the IVSHMEM driver needs an x86_64 Windows guest; no guest changes made");
-        }
-        supported_windows(info["kernel"].as_str().unwrap_or(""))?;
-        // As SYSTEM, which runs the script: a standard default login can
-        // neither write under ProgramData nor be trusted with what SYSTEM runs.
-        push_via_agent(&client, machine, stage.path(), GUEST_DRIVER, Some("SYSTEM")).await?;
-        let result = client
-            .send(LabRequest::MachineExec {
-                machine: machine.into(),
-                cmd: "powershell.exe".into(),
-                args: vec![
-                    "-NoProfile".into(),
-                    "-NonInteractive".into(),
-                    "-ExecutionPolicy".into(),
-                    "Bypass".into(),
-                    "-File".into(),
-                    format!(r"{GUEST_DRIVER}\install-ivshmem.ps1"),
-                ],
-                timeout: 180,
-                user: Some("SYSTEM".into()),
-                password: None,
-            })
-            .await
-            .map_err(remote)?;
-        print!("{}", result["stdout"].as_str().unwrap_or(""));
-        let code = result["exit_code"]
-            .as_i64()
-            .context("agent omitted installer exit code")?;
-        if code != 0 {
-            bail!(
-                "IVSHMEM driver installation exited {code}: {}",
-                result["stderr"].as_str().unwrap_or("")
-            );
-        }
-        Ok(())
+        install_driver(&client, machine, package).await
     })
+}
+
+/// The install of [`install_window_driver`] on the lab daemon `client`
+/// serves, for `machine` of that lab. `vmlab app run` calls it on the first
+/// console session of a machine without the driver (apps console U4).
+pub(super) async fn install_driver(
+    client: &crate::proto::client::LabClient,
+    machine: &str,
+    package: Option<&Path>,
+) -> Result<()> {
+    let stage = stage_driver(&driver_path(package)?)?;
+    let info = client
+        .send(LabRequest::MachineOsInfo {
+            machine: machine.into(),
+            timeout: 30,
+        })
+        .await
+        .map_err(remote)?;
+    if info["id"].as_str() != Some("windows") || info["arch"].as_str() != Some("x86_64") {
+        bail!("the IVSHMEM driver needs an x86_64 Windows guest; no guest changes made");
+    }
+    supported_windows(info["kernel"].as_str().unwrap_or(""))?;
+    // As SYSTEM, which runs the script: a standard default login can
+    // neither write under ProgramData nor be trusted with what SYSTEM runs.
+    push_via_agent(client, machine, stage.path(), GUEST_DRIVER, Some("SYSTEM")).await?;
+    let result = client
+        .send(LabRequest::MachineExec {
+            machine: machine.into(),
+            cmd: "powershell.exe".into(),
+            args: vec![
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-ExecutionPolicy".into(),
+                "Bypass".into(),
+                "-File".into(),
+                format!(r"{GUEST_DRIVER}\install-ivshmem.ps1"),
+            ],
+            timeout: 180,
+            user: Some("SYSTEM".into()),
+            password: None,
+        })
+        .await
+        .map_err(remote)?;
+    print!("{}", result["stdout"].as_str().unwrap_or(""));
+    let code = result["exit_code"]
+        .as_i64()
+        .context("agent omitted installer exit code")?;
+    if code != 0 {
+        bail!(
+            "IVSHMEM driver installation exited {code}: {}",
+            result["stderr"].as_str().unwrap_or("")
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

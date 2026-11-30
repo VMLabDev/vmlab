@@ -248,13 +248,15 @@ impl Controller {
         }
     }
 
-    /// The state of the controller in a snapshot. The controllers of a
-    /// Raspberry Pi keep none yet (RG7): such a machine takes no snapshot.
-    fn snapshot(&self) -> Option<&Mutex<dyn Snapshot>> {
+    /// The state of the controller in a snapshot, in the order of a
+    /// restore. A Raspberry Pi of group B1 has two (RG7, card RC13): the
+    /// ARM-local controller, then the legacy controller, which drives the
+    /// GPU lines of the first.
+    fn snapshot(&self) -> Vec<&Mutex<dyn Snapshot>> {
         match self {
-            Self::V2(gic) => Some(&**gic),
-            Self::V3(gic, _) => Some(&**gic),
-            Self::Bcm2836(..) => None,
+            Self::V2(gic) => vec![&**gic],
+            Self::V3(gic, _) => vec![&**gic],
+            Self::Bcm2836(local, armctrl) => vec![&**local, &**armctrl],
         }
     }
 

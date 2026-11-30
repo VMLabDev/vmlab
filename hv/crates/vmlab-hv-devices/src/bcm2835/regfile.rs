@@ -12,10 +12,22 @@
 //! - `Gpio`: the function selects and the pulls are kept. A pin that is an
 //!   output reads the level last set, an input reads 0 (RQ1).
 //! - `Avs`: the temperature monitor reads a valid 45 degrees.
+//! - `Thermal`: the temperature sensor of the BCM2837 (group B1, card
+//!   RC13) reads valid, with the value that QEMU's `raspi3b` reads over
+//!   qtest (`0x6cf`: the valid bit 10 and 719, 25 degrees with the slope
+//!   and offset of the BCM2837 in Linux's `bcm2835_thermal`).
 //! - `SdhciNoCard`: an SD host with no card: a reset ends at once, an
 //!   internal clock is stable as soon as it runs, and no card is present.
 //! - `Plain`: keeps what is written, as the ARM-local block of the BCM2711,
 //!   whose interrupts the GIC carries.
+//! - `Asb`: the AXI bridges of the power manager (the `asb` range of
+//!   `watchdog@7e100000`; card RC9). The bridge ID at 0x20 reads `BRDG`,
+//!   which `bcm2835-power` checks before it registers its domains (RS6:
+//!   the kernel's first read there, `RC1-REPORT.md`), and each control
+//!   register acknowledges (bit 1) what it is asked (bit 0, stop) at once
+//!   (*from memory* of the BCM2835 power domain binding's driver).
+//!   `RpividAsb` is the same for the BCM2711's second block, the
+//!   `rpivid_asb` range, which the driver checks the same way.
 
 use super::PASSWORD;
 use crate::{BusDevice, DeviceError, Resettable, Snapshot};
@@ -26,8 +38,14 @@ pub enum Kind {
     Cprman,
     Gpio,
     Avs,
+    Thermal,
     SdhciNoCard,
+    Asb,
+    RpividAsb,
 }
+
+/// The bridge ID of the ASB block and what it reads: "BRDG".
+const ASB_ID: (u64, u32) = (0x20, 0x6272_6467);
 
 /// `CM_LOCK` and its lock bits of PLLA to PLLH.
 const CM_LOCK: u64 = 0x114;
@@ -39,6 +57,8 @@ const CM_ENAB: u32 = 1 << 4;
 /// and 10) and the raw value of 45 degrees, as the BCM2711 thermal driver
 /// computes it (slope -487, offset 410040).
 const AVS_TEMPERATURE: (u64, u32) = (0x200, 1 << 16 | 1 << 10 | 749);
+/// What the status register of the BCM2837's sensor reads (`TSENSSTAT`).
+const THERMAL_STATUS: (u64, u32) = (0x04, 0x6cf);
 
 /// The power-on values of the clock manager of QEMU's `raspi4b` (the reads
 /// at reset of `docs/hwref/raspi4b-devices-oracle.json`, the run `cprman`):
@@ -173,6 +193,11 @@ impl RegisterFile {
             },
             Kind::Avs if offset == AVS_TEMPERATURE.0 => AVS_TEMPERATURE.1,
             Kind::Avs => value,
+            Kind::Thermal if offset == THERMAL_STATUS.0 => THERMAL_STATUS.1,
+            Kind::Thermal => value,
+            Kind::Asb | Kind::RpividAsb if offset == ASB_ID.0 => ASB_ID.1,
+            // The acknowledgement (bit 1) follows the stop request (bit 0).
+            Kind::Asb | Kind::RpividAsb => (value & !2) | (value & 1) << 1,
             Kind::SdhciNoCard => match offset {
                 // Present state: no card, nothing in flight.
                 0x24 => 0,
@@ -303,6 +328,17 @@ mod tests {
     }
 
     #[test]
+    fn the_asb_names_its_bridge_and_acknowledges_a_stop_at_once() {
+        let mut file = RegisterFile::new(Kind::Asb, 0x100, &[]);
+        assert_eq!(read(&mut file, 0x20), 0x6272_6467);
+        assert_eq!(read(&mut file, 0x08), 0);
+        write(&mut file, 0x08, 1);
+        assert_eq!(read(&mut file, 0x08), 0b11);
+        write(&mut file, 0x08, 0);
+        assert_eq!(read(&mut file, 0x08), 0);
+    }
+
+    #[test]
     fn the_clock_manager_wants_the_password_and_is_locked_and_never_busy() {
         let mut file = RegisterFile::new(Kind::Cprman, 0x2000, &[]);
         write(&mut file, 0xf0, 0x91);
@@ -343,5 +379,18 @@ mod tests {
         assert_eq!(read(&mut file, 0x2c), 0x0007);
         let mut avs = RegisterFile::new(Kind::Avs, 0xf00, &[]);
         assert_eq!(read(&mut avs, 0x200) & 0x3ff, 749);
+    }
+
+    /// The BCM2837's sensor reads as QEMU's `raspi3b` does (card RC13):
+    /// valid, 719, whatever is written; its control register is kept.
+    #[test]
+    fn the_thermal_sensor_of_b1_reads_valid() {
+        let mut thermal = RegisterFile::new(Kind::Thermal, 0x100, &[]);
+        assert_eq!(read(&mut thermal, 0x00), 0);
+        assert_eq!(read(&mut thermal, 0x04), 0x6cf);
+        thermal.write(0x00, &0x0300_0001u32.to_le_bytes());
+        thermal.write(0x04, &0u32.to_le_bytes());
+        assert_eq!(read(&mut thermal, 0x00), 0x0300_0001);
+        assert_eq!(read(&mut thermal, 0x04), 0x6cf);
     }
 }
