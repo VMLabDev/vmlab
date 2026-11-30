@@ -65,7 +65,7 @@ SH
     One Alpine Linux guest on an aarch64 machine, on a NAT'd segment with a
     host [forward](guide_networking) to its SSH port. On an x86 host there is
     no KVM for aarch64, so the VM runs on vmlab-hv's emulator and boots in
-    minutes; the [TCG warning](apx_troubleshooting) is expected here. The
+    minutes. The
     provision script waits for the [agent](guide_architecture) and logs the
     guest's `uname -m`, which should print `aarch64`.
   DOC
