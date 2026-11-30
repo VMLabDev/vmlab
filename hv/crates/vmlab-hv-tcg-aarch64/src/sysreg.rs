@@ -1400,6 +1400,8 @@ pub fn reads_stored(row: usize, el: u8) -> bool {
     // a name that reaches another register at EL2 (E4 of phase asahi) by
     // the loop.
     redirect_at(row, el) == row
+        // RVBAR_EL1 is undefined on a model with EL2 (`check`).
+        && row != reg::RVBAR_EL1
         && info.kind == Kind::Stored
         && info.needs == Extensions::NONE
         && info.requires.is_none()
