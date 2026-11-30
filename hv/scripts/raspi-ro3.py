@@ -167,9 +167,13 @@ def main():
     extract(image, work, ["kernel8.img", "cmdline.txt"] + sorted({t for _, t, _ in BOARDS.values()}))
     failed = False
     for board in boards:
-        ours_path = os.path.join(ours_dir, f"raspios-{board}.dmesg")
-        ours = driver_lines(open(ours_path, errors="replace").read())
         qemu = driver_lines(open(qemu_boot(image, work, board), errors="replace").read())
+        ours_path = os.path.join(ours_dir, f"raspios-{board}.dmesg")
+        if not os.path.exists(ours_path):
+            print(f"{board}: no {ours_path}: run just raspi-b1-ro4 first")
+            failed = True
+            continue
+        ours = driver_lines(open(ours_path, errors="replace").read())
         same = ours & qemu
         print(f"\n== {board} (QEMU {BOARDS[board][0]}): {len(ours)} driver lines of ours, "
               f"{len(qemu)} of QEMU, {len(same)} the same")

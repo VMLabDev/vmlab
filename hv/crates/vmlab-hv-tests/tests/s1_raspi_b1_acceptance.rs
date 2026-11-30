@@ -190,17 +190,18 @@ const ALLOWED: &[(&str, &str)] = &[];
 
 /// What each device of tier T1 prints when its driver binds, on every
 /// board of group B1 (RO3): a device that is missing or fails its probe
-/// has no such line. The network function is checked by the driver that
-/// binds `eth0`.
+/// has no such line. Each is the end of its line, which the kernel prints
+/// whole even where another CPU's line cuts into its start. The network
+/// function is checked by the driver that binds `eth0`.
 const PROBED: &[&str] = &[
-    "raspberrypi-firmware soc:firmware: Attached to firmware",
-    "bcm2835-wdt bcm2835-wdt: Broadcom BCM2835 watchdog timer",
-    "bcm2835-rng 3f104000.rng: hwrng registered",
-    "3f201000.serial: ttyAMA0 at MMIO 0x3f201000",
-    "3f215040.serial: ttyS0 at MMIO 0x3f215040",
-    "sdhost-bcm2835 3f202000.mmc: loaded - DMA enabled",
-    "dwc_otg 3f980000.usb: DWC OTG Controller",
-    "bcm2708_fb soc:fb: FB found 1 display(s)",
+    "soc:firmware: Attached to firmware",
+    "Broadcom BCM2835 watchdog timer",
+    "3f104000.rng: hwrng registered",
+    "ttyAMA0 at MMIO 0x3f201000",
+    "ttyS0 at MMIO 0x3f215040",
+    "3f202000.mmc: loaded - DMA enabled",
+    "3f980000.usb: DWC OTG Controller",
+    "soc:fb: FB found 1 display(s)",
 ];
 
 /// The lines of `dmesg` that RO3 refuses: a T1 device's line with a word
