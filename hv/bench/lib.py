@@ -50,6 +50,11 @@ FIRMWARE = {
         "/usr/share/edk2/riscv64/RISCV_VIRT_VARS.fd",
     ),
 }
+# The OpenSBI of a riscv64 vmlab-hv run: the one that QEMU's `-bios default`
+# loads, so both backends boot the same firmware (3b DESIGN.md F5).
+RISCV_SBI = os.environ.get(
+    "VMLAB_HV_RISCV_SBI", "/usr/share/qemu/opensbi-riscv64-generic-fw_dynamic.bin"
+)
 MACHINE_ARG = {"aarch64": "virt", "riscv64": "virt,acpi=off"}
 
 # The safety cap every VM-booting command runs under (wave-4 common brief).

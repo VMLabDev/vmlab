@@ -52,7 +52,8 @@ pub const MAX_DTB: u64 = 2 << 20;
 const MAX_TEXT: u64 = 1 << 20;
 
 /// A board of the phase that has a machine: the three boards of group B2
-/// (RC1, RC7) and the six of group B1 (RC10, RC13).
+/// (RC1, RC7), the six of group B1 (RC10, RC13) and the Pi 5 of group B3
+/// (RC14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Model {
     Pi4b,
@@ -64,6 +65,10 @@ pub enum Model {
     Cm3,
     Cm3plus,
     Zero2w,
+    /// The Pi 5: its secondary CPUs start through PSCI, not a spin table
+    /// (RK6), and its kernel is `kernel_2712.img` before `kernel8.img`
+    /// (RF4).
+    Pi5,
 }
 
 impl Model {
@@ -81,13 +86,15 @@ impl Model {
             Model::Pi3b | Model::Cm3 | Model::Cm3plus => &["pi3"],
             Model::Pi3bplus | Model::Pi3aplus => &["pi3", "pi3+"],
             Model::Zero2w => &["pi0", "pi02"],
+            Model::Pi5 => &["pi5"],
         }
     }
 
     /// The type field of the revision code (`[board-type=]`, the
     /// documentation of revision codes): 0x11 for the 4B, 0x13 for the 400,
     /// 0x14 for the CM4; 0x08 for the 3B, 0x0d for the 3B+, 0x0e for the
-    /// 3A+, 0x0a for the CM3, 0x10 for the CM3+, 0x12 for the Zero 2 W.
+    /// 3A+, 0x0a for the CM3, 0x10 for the CM3+, 0x12 for the Zero 2 W; 0x17
+    /// for the 5.
     pub fn board_type(self) -> u32 {
         match self {
             Model::Pi4b => 0x11,
@@ -99,6 +106,7 @@ impl Model {
             Model::Cm3 => 0x0a,
             Model::Cm3plus => 0x10,
             Model::Zero2w => 0x12,
+            Model::Pi5 => 0x17,
         }
     }
 
@@ -114,6 +122,7 @@ impl Model {
             Model::Pi3bplus | Model::Pi3aplus => "bcm2710-rpi-3-b-plus.dtb",
             Model::Cm3 | Model::Cm3plus => "bcm2710-rpi-cm3.dtb",
             Model::Zero2w => "bcm2710-rpi-zero-2-w.dtb",
+            Model::Pi5 => "bcm2712-rpi-5-b.dtb",
         }
     }
 
@@ -122,21 +131,70 @@ impl Model {
         matches!(self, Model::Pi4b | Model::Pi400 | Model::Cm4)
     }
 
-    /// The kernels that the firmware tries without `kernel`, in order.
+    /// The kernels that the firmware tries without `kernel`, in order: a
+    /// Pi 5 takes `kernel_2712.img`, the kernel with 16K pages, when the
+    /// partition has it (RF4, the boot documentation of the Pi 5).
     pub fn kernels(self) -> &'static [&'static str] {
-        &["kernel8.img"]
+        match self {
+            Model::Pi5 => &["kernel_2712.img", "kernel8.img"],
+            _ => &["kernel8.img"],
+        }
     }
 
-    /// The unit names of the console's PL011 and of the agent's UART (RF6):
-    /// the same on the boards of B2 and of B1, whose trees name both at the
-    /// same bus addresses.
-    fn uarts(self) -> (&'static str, &'static str) {
-        ("serial@7e201000", "serial@7e215040")
+    /// Whether the secondary CPUs wait in the spin table of the tree (B1
+    /// and B2), whose stub page the tree reserves (RK6). The Pi 5 starts
+    /// them through PSCI on `SMC`.
+    pub fn spin_table(self) -> bool {
+        self != Model::Pi5
+    }
+
+    /// The unit names of the console's PL011 and of the agent's UART
+    /// (RF6): the same on the boards of B2 and of B1, whose trees name both
+    /// at the same bus addresses. On the Pi 5 the console
+    /// is the debug PL011 of the SoC; the agent's UART is the PL011 of RP1
+    /// (`serial@30000`), which comes with RP1 (RC16): until then the Pi 5
+    /// has none.
+    fn uarts(self) -> (&'static str, Option<&'static str>) {
+        match self {
+            Model::Pi5 => ("serial@7d001000", None),
+            _ => ("serial@7e201000", Some("serial@7e215040")),
+        }
+    }
+
+    /// The units that the stage turns off because nothing answers behind
+    /// them and their driver waits (RF6, RD4): the Pi 5's SPI to the
+    /// bootloader's flash (`spi10`), whose `spidev` child times out on each
+    /// transfer, as the overlay `nospi10` of Raspberry Pi OS turns it off.
+    fn idle_units(self) -> &'static [&'static str] {
+        match self {
+            Model::Pi5 => &["spi@7d004000"],
+            _ => &[],
+        }
+    }
+
+    /// The number of the CPU whose `reg` (its MPIDR) is `reg`: the Pi 5
+    /// numbers its CPUs at affinity level 1 (0x000 to 0x300), B2 at level 0.
+    fn cpu_number(self, reg: u32) -> u32 {
+        match self {
+            Model::Pi5 => (reg >> 8) & 0xff,
+            _ => reg,
+        }
+    }
+
+    /// The device of the alias `serial1` on the command line: the mini
+    /// UART on B2 and B1, and on the Pi 5 the PL011 of RP1, the second PL011.
+    fn serial1(self) -> &'static str {
+        match self {
+            Model::Pi5 => "ttyAMA1",
+            _ => "ttyS0",
+        }
     }
 
     /// The default `gpu_mem` in MiB (*from memory* of the `config.txt`
-    /// documentation): 76 on a Pi 4, the 400 and the CM4 among them, 64 on
-    /// the boards of B1.
+    /// documentation: 76 on a Pi 4, the 400 and the CM4 among them, 64 on
+    /// the boards of B1). The
+    /// Pi 5's firmware keeps no such split; the stage keeps 64 MiB at the
+    /// top of the first gigabyte for the framebuffer of RC17.
     fn gpu_mem(self) -> u64 {
         if self.is_b2() { 76 } else { 64 }
     }
@@ -459,8 +517,12 @@ fn stage(
     // the kernel registers it as: the trees of the boards whose mini UART is
     // the console have `8250.nr_uarts=1` in their `bootargs`, those of the
     // CM3 and the CM3+ do not, and without it the kernel has no port for it
-    // (`unable to register 8250 port`, card RC13).
-    if !tree_args.contains("8250.nr_uarts=") && !cmdline_txt.contains("8250.nr_uarts=") {
+    // (`unable to register 8250 port`, card RC13). The Pi 5 has no mini
+    // UART for the agent (RC16).
+    if board.model.uarts().1.is_some()
+        && !tree_args.contains("8250.nr_uarts=")
+        && !cmdline_txt.contains("8250.nr_uarts=")
+    {
         push("8250.nr_uarts=1");
         log.honoured(
             "command line: 8250.nr_uarts=1, the port of the agent's mini UART (RF6)".into(),
@@ -500,7 +562,7 @@ fn stage(
     }
     let dtb_at = end.next_multiple_of(2 << 20);
 
-    let cmdline = serial_consoles(&cmdline, &mut log);
+    let cmdline = serial_consoles(&cmdline, board.model, &mut log);
     edit(
         &mut tree,
         board,
@@ -543,9 +605,10 @@ fn stage(
 
 /// `console=serial0` and `console=serial1` name the device of the alias, as
 /// the firmware of a Pi writes them (*from memory*): after RF6 `serial0` is
-/// the PL011, `ttyAMA0`, and `serial1` the mini UART, `ttyS0`. The kernel
-/// knows no console of the name `serial0`.
-fn serial_consoles(cmdline: &str, log: &mut Log) -> String {
+/// the PL011, `ttyAMA0`, and `serial1` the mini UART, `ttyS0` (the PL011 of
+/// RP1, `ttyAMA1`, on a Pi 5). The kernel knows no console of the name
+/// `serial0`.
+fn serial_consoles(cmdline: &str, model: Model, log: &mut Log) -> String {
     let words: Vec<String> = cmdline
         .split_whitespace()
         .map(|word| {
@@ -557,7 +620,7 @@ fn serial_consoles(cmdline: &str, log: &mut Log) -> String {
                 .map_or((rest, None), |(n, o)| (n, Some(o)));
             let device = match name {
                 "serial0" => "ttyAMA0",
-                "serial1" => "ttyS0",
+                "serial1" => model.serial1(),
                 _ => return word.to_string(),
             };
             log.honoured(format!("command line: console={name} is console={device}"));
@@ -684,8 +747,9 @@ fn edit(
         node.set("local-mac-address", board.mac.to_vec());
     }
 
-    // The page of the stub of the secondary CPUs (RK6).
-    if !tree.reservations.contains(&STUB_PAGE) {
+    // The page of the stub of the secondary CPUs (RK6), on a board whose
+    // CPUs wait in a spin table.
+    if board.model.spin_table() && !tree.reservations.contains(&STUB_PAGE) {
         tree.reservations.insert(0, STUB_PAGE);
     }
     // The CPUs that have no vCPU (RK7), and the PMU the CPU lacks (RK2).
@@ -699,7 +763,11 @@ fn edit(
             .node(&path)
             .and_then(|n| n.property("reg"))
             .and_then(|r| r.get(r.len().saturating_sub(4)..))
-            .map(|r| u32::from_be_bytes(r.try_into().unwrap()))
+            .map(|r| {
+                board
+                    .model
+                    .cpu_number(u32::from_be_bytes(r.try_into().unwrap()))
+            })
             .unwrap_or(0);
         if id >= board.vcpus {
             tree.remove(&path);
@@ -726,6 +794,20 @@ fn edit(
     // serial1 and the agent's port.
     let mut radios =
         tree.paths(|node| node.name.starts_with("bluetooth") || node.name.starts_with("wifi@"));
+    // The UART of the radio goes with it where it is no console: the
+    // Bluetooth UART of the Pi 5 (`brcm,bcm7271-uart`, RD4), whose driver
+    // has nothing to talk to. On B2 the radio's UART is the PL011, the
+    // console, which is turned on again below.
+    let uarts: Vec<String> = radios
+        .iter()
+        .filter(|path| {
+            path.rsplit('/')
+                .next()
+                .is_some_and(|n| n.starts_with("bluetooth"))
+        })
+        .filter_map(|path| path.rsplit_once('/').map(|(parent, _)| parent.to_string()))
+        .filter(|parent| !parent.is_empty())
+        .collect();
     // The SD host of the radio goes with it, as the overlay `disable-wifi`
     // does: with no card behind it its driver waits on each command.
     let hosts: Vec<String> = radios
@@ -739,30 +821,79 @@ fn edit(
         .filter(|parent| !parent.is_empty())
         .collect();
     radios.extend(hosts);
+    radios.extend(uarts);
     for path in radios {
         if let Some(node) = tree.node_mut(&path) {
             node.set_string("status", "disabled");
         }
     }
+    for unit in board.model.idle_units() {
+        if let Some(path) = find_unit(tree, unit)
+            && let Some(node) = tree.node_mut(&path)
+        {
+            node.set_string("status", "disabled");
+            log.honoured(format!("tree: {path} is off: nothing answers behind it"));
+        }
+    }
     let (console, agent) = board.model.uarts();
     let console = find_unit(tree, console)
         .ok_or_else(|| Error::Tree(format!("the tree has no {console}, the console's PL011")))?;
-    let agent = find_unit(tree, agent)
-        .ok_or_else(|| Error::Tree(format!("the tree has no {agent}, the agent's UART")))?;
-    for path in [&console, &agent] {
+    let agent = agent
+        .map(|agent| {
+            find_unit(tree, agent)
+                .ok_or_else(|| Error::Tree(format!("the tree has no {agent}, the agent's UART")))
+        })
+        .transpose()?;
+    for path in std::iter::once(&console).chain(agent.as_ref()) {
         if let Some(node) = tree.node_mut(path) {
             node.set_string("status", "okay");
         }
     }
     let aliases = tree.root.child_or_new("aliases");
+    // The other aliases of the console go: the PL011 takes the line of
+    // `serial0`, `ttyAMA0` (the Pi 5's tree names its debug PL011
+    // `serial10` and `uart10`, and its `stdout-path` too).
+    let others: Vec<String> = aliases
+        .properties
+        .iter()
+        .filter(|(name, value)| {
+            (name.starts_with("serial") || name.starts_with("uart"))
+                && name != "serial0"
+                && name != "serial1"
+                && value.strip_suffix(&[0]).unwrap_or(value) == console.as_bytes()
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    for name in &others {
+        aliases.remove(name);
+    }
     aliases.set_string("serial0", &console);
-    aliases.set_string("serial1", &agent);
-    tree.root
-        .child_or_new("chosen")
-        .set_string("vmlab,agent-uart", &agent);
-    log.honoured(format!(
-        "tree: no radio; serial0 is {console}, the console; serial1 is {agent}, the agent's port"
-    ));
+    let chosen = tree.root.child_or_new("chosen");
+    if others.iter().any(|name| {
+        chosen
+            .string("stdout-path")
+            .is_some_and(|s| s.split(':').next() == Some(name))
+    }) {
+        chosen.set_string("stdout-path", "serial0:115200n8");
+    }
+    match &agent {
+        Some(agent) => {
+            tree.root
+                .child_or_new("aliases")
+                .set_string("serial1", agent);
+            tree.root
+                .child_or_new("chosen")
+                .set_string("vmlab,agent-uart", agent);
+            log.honoured(format!(
+                "tree: no radio; serial0 is {console}, the console; serial1 is {agent}, the \
+                 agent's port"
+            ));
+        }
+        None => log.honoured(format!(
+            "tree: no radio; serial0 is {console}, the console; the agent's UART comes with RP1 \
+             (RC16)"
+        )),
+    }
     Ok(())
 }
 

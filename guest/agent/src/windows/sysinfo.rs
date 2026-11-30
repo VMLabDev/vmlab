@@ -276,7 +276,7 @@ fn hostname() -> String {
     String::from_utf16_lossy(&buf[..len as usize])
 }
 
-fn reg_str(value: &str) -> Option<String> {
+pub(crate) fn reg_str(value: &str) -> Option<String> {
     let key = wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
     let val = wide(value);
     let mut len: u32 = 0;

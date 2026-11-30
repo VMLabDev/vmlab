@@ -1,0 +1,257 @@
+//! S1 of the Pi 5 machine (phase raspi, card RC14): the unmodified SD card
+//! images of Ubuntu Server for Pi (its one kernel, 4K pages) and of
+//! Raspberry Pi OS Lite (`kernel_2712.img`, 16K pages) boot on the Pi 5
+//! through the firmware stage to the login on the serial console. vmlab-hv
+//! reads each image's boot partition, takes the Pi 5's tree
+//! (`bcm2712-rpi-5-b.dtb`) and the Pi 5's kernel, and the kernel runs on
+//! the four Cortex-A76 of the machine, which it starts through PSCI on
+//! `SMC`, with its console on the debug PL011, its clock from the RTC tags
+//! of the mailbox, and its root on the SD card behind the brcmstb SDHCI.
+//!
+//! The Pi 5 has no USB host before RP1 (RC15, RC16), so no keyboard to
+//! reboot it from inside as the test of the Pi 4B does: each test ends the
+//! machine with `quit` on the control socket. The card is a qcow2 overlay
+//! on the image, so the image is never written.
+//!
+//! The images are not committed: `just raspi-s1-pi5` in `hv/` fetches them
+//! pinned by sha256 (`scripts/raspi-images.sh`) and runs this test with
+//! `VMLAB_HV_TEST_RASPIOS_IMAGE` and `VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE`.
+//! Without them a test skips with a printed reason. It needs no KVM, and it
+//! waits for the guest with no time limit of its own: it ends when the log
+//! has the line, or when the machine ends.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use vmlab_hv_proto::client::Client;
+use vmlab_hv_proto::control::{Command as Ctrl, Outcome};
+use vmlab_hv_tests::hv_binary;
+
+/// The process of the machine, killed when the test ends early.
+struct Machine(std::process::Child);
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn input(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+}
+
+/// The prompt of the serial console's getty.
+const LOGIN: &str = "login:";
+
+/// What one boot left: the serial log up to the login, and the log of
+/// vmlab-hv.
+struct Run {
+    log: String,
+    hv: String,
+}
+
+/// Boot `image` on a Pi 5 of 4 GiB through the firmware stage to the login,
+/// stop the machine, and give what the logs hold.
+fn boot(image: &Path) -> Run {
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-raspi5-")
+        .tempdir()
+        .unwrap();
+    let card = dir.path().join("sd.qcow2");
+    let size = std::fs::metadata(image).unwrap().len();
+    vmlab_disk::ops::create_qcow2(&card, size, Some(image), Some("raw"))
+        .expect("an overlay on the image");
+    let serial_log = dir.path().join("serial.log");
+    let desc = serde_json::json!({
+        "name": "pi5", "arch": "aarch64", "accel": "tcg",
+        "machine": {"raspi": "pi5"},
+        "vcpus": 4, "memory_mib": 4096,
+        "boot": {"kind": "board_firmware"},
+        "disks": [{"bus": "sd", "id": "sd0", "path": card, "format": "qcow2",
+                   "read_only": false}],
+        "nics": [], "ports": [],
+        "serial_log": serial_log,
+    });
+    let machine = dir.path().join("machine.json");
+    std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
+    let control_path = dir.path().join("control.sock");
+    let hv_log = dir.path().join("hv.log");
+    let log_file = std::fs::File::create(&hv_log).unwrap();
+    let started = Instant::now();
+    let mut child = Machine(
+        Command::new(hv_binary())
+            .env("RUST_LOG", "info")
+            .arg("--machine")
+            .arg(&machine)
+            .arg("--control")
+            .arg(&control_path)
+            .stdout(Stdio::from(log_file.try_clone().unwrap()))
+            .stderr(Stdio::from(log_file))
+            .spawn()
+            .expect("spawn vmlab-hv"),
+    );
+    let serial =
+        || String::from_utf8_lossy(&std::fs::read(&serial_log).unwrap_or_default()).into_owned();
+    let hv = || std::fs::read_to_string(&hv_log).unwrap_or_default();
+    let mut control = loop {
+        if let Ok(client) = Client::connect(&control_path) {
+            break client;
+        }
+        if child.0.try_wait().unwrap().is_some() {
+            panic!(
+                "vmlab-hv ended before it served its control socket\n{}",
+                hv()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    loop {
+        if serial().contains(LOGIN) {
+            break;
+        }
+        if child.0.try_wait().unwrap().is_some() {
+            panic!(
+                "the machine ended before the login\n== serial ==\n{}\n== vmlab-hv ==\n{}",
+                serial(),
+                hv()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    eprintln!(
+        "{} reached the login on the Pi 5 in {:.1} s",
+        image.display(),
+        started.elapsed().as_secs_f64()
+    );
+    let log = serial();
+    let outcome = control.call(Ctrl::Quit).expect("quit");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    let status = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let hv = hv();
+    assert!(status.success(), "quit must exit 0: {status}\n{hv}");
+    eprintln!("{log}");
+    for line in hv.lines().filter(|line| {
+        line.contains("raspi firmware stage") || line.contains("no device of this machine")
+    }) {
+        eprintln!("{line}");
+    }
+    Run { log, hv }
+}
+
+fn command_line(log: &str) -> &str {
+    log.lines()
+        .find_map(|line| line.split_once("Kernel command line: ").map(|(_, c)| c))
+        .unwrap_or_else(|| panic!("the log has no command line\n{log}"))
+}
+
+/// What both images show: the Pi 5's identity and its four A76 started
+/// through PSCI at EL1, the console on the debug PL011 and the initial RAM
+/// disk. The root on the SD card is what the login stands on: Ubuntu's
+/// `sdhci-brcmstb` is a module, whose lines its console no longer prints.
+fn assert_common(run: &Run) {
+    let log = &run.log;
+    for line in [
+        "Booting Linux on physical CPU 0x0000000000 [0x414fd0b1]",
+        "Machine model: Raspberry Pi 5",
+        "psci: PSCIv1.1 detected in firmware.",
+        "CPU: All CPU(s) started at EL1",
+        "smp: Brought up 1 node, 4 CPUs",
+        "printk: console [ttyAMA0] enabled",
+        "Freeing initrd memory",
+        "Run /init as init process",
+    ] {
+        assert!(log.contains(line), "the log lacks {line:?}\n{log}");
+    }
+    let cmdline = command_line(log);
+    assert!(
+        cmdline.contains("console=ttyAMA0,115200"),
+        "console=serial0 is the debug PL011: {cmdline:?}"
+    );
+    assert!(
+        run.hv
+            .contains("raspi firmware stage: device tree: bcm2712-rpi-5-b.dtb")
+            || run
+                .hv
+                .contains("raspi firmware stage: device tree: current/bcm2712-rpi-5-b.dtb"),
+        "the stage takes the Pi 5's tree"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Ubuntu Server for Pi image (just raspi-s1-pi5)"
+)]
+fn ubuntu_server_reaches_the_login_on_the_pi_5() {
+    let Some(image) = input("VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE") else {
+        eprintln!("skipped: VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE names no image");
+        return;
+    };
+    let run = boot(&image);
+    assert_common(&run);
+    // Ubuntu's one kernel, from its `os_prefix`, with 4K pages.
+    assert!(
+        run.hv
+            .contains("raspi firmware stage: kernel: current/vmlinuz"),
+        "{}",
+        run.hv
+    );
+}
+
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Raspberry Pi OS Lite image (just raspi-s1-pi5)"
+)]
+fn raspberry_pi_os_lite_reaches_the_login_on_the_pi_5_with_kernel_2712() {
+    let Some(image) = input("VMLAB_HV_TEST_RASPIOS_IMAGE") else {
+        eprintln!("skipped: VMLAB_HV_TEST_RASPIOS_IMAGE names no image");
+        return;
+    };
+    let run = boot(&image);
+    assert_common(&run);
+    // RF4: the kernel with 16K pages, which the emulator walks with the
+    // granule of the A76 (RK4), and its own initial RAM disk.
+    assert!(
+        run.hv
+            .contains("raspi firmware stage: kernel: kernel_2712.img"),
+        "{}",
+        run.hv
+    );
+    assert!(
+        run.hv
+            .contains("raspi firmware stage: initramfs: initramfs_2712"),
+        "{}",
+        run.hv
+    );
+    // The SD card on the brcmstb SDHCI, the root mounted from it, and the
+    // clock of the firmware's RTC tags.
+    for line in [
+        "mmc0: SDHCI controller on 1000fff000.mmc",
+        "mmc0: new high speed SDHC card",
+        "EXT4-fs (mmcblk0p2): mounted filesystem",
+        "rpi-rtc soc@107c000000:rpi_rtc: registered as rtc0",
+    ] {
+        assert!(
+            run.log.contains(line),
+            "the log lacks {line:?}\n{}",
+            run.log
+        );
+    }
+    // The release of Raspberry Pi OS's kernel of the BCM2712, which has 16K
+    // pages.
+    assert!(
+        run.log.contains("+rpt-rpi-2712 "),
+        "the 16K kernel's release\n{}",
+        run.log
+    );
+}

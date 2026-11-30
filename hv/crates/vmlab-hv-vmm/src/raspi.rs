@@ -55,6 +55,22 @@
 //! function as a USB adapter behind a generic hub (Q4). Every board takes
 //! snapshots (RG7): group B2 since RC7, group B1 since RC13.
 //!
+//! The third board is the Pi 5 of group B3 (card RC14): a BCM2712 with
+//! four Cortex-A76 cores (the `cortex-a76` model, RK4) and its GIC-400,
+//! above 64 GiB of address space (the map of RD4: `/soc` is bus 0 at
+//! 0x10_0000_0000), with its RAM from 0 without a hole. It has the debug
+//! PL011 as its console, the system timer, the mailbox with the RTC tags,
+//! the power manager, the RNG200, the SDHCI of the SD card in its brcmstb
+//! form (its second register range, `cfg`, a register file), the radio's
+//! SDHCI with no card, and the register files of tier T2 that the probes of
+//! its drivers read: the two `brcmstb-gpio` blocks, the two pin
+//! controllers, the level-2 interrupt controllers, the DVP clock, the reset
+//! controllers and the AVS monitor. Its secondary CPUs start through PSCI on
+//! `SMC`, which `virt/psci.rs` serves, and each CPU's MPIDR names it at
+//! affinity level 1 (`reg` of its CPU nodes: 0x000, 0x100, 0x200, 0x300).
+//! The PCIe host, the MIP and RP1 (the network, USB and the agent's UART)
+//! come with RC15 and RC16: until then their range reads 0 (tier T3).
+//!
 //! Sources read: RS3 (the device tree `bcm2711-rpi-4-b.dtb`: the map, its
 //! `ranges` and the GIC interrupt numbers), RS1 *from memory* (the low
 //! peripheral mode of the BCM2711), RS6 (QEMU's `raspi4b`: where it
@@ -63,7 +79,12 @@
 //! Pi 3B, RS3 (the tree `bcm2710-rpi-3-b.dtb`: the map, the `ranges` and
 //! `dma-ranges` of `/soc`, the interrupt specifiers of each device, the
 //! spin table at 0xd8, the DMA channel mask and the names of the
-//! expander's pins) and RS6 (QEMU's `raspi3b`: its controllers over qtest).
+//! expander's pins) and RS6 (QEMU's `raspi3b`: its controllers over qtest);
+//! for the Pi 5, RS3 (the tree `bcm2712-rpi-5-b.dtb` of Raspberry Pi OS
+//! 2026-10-06: the map, the `ranges` of `/soc`, the interrupt specifiers,
+//! the `reg` of the CPUs and `/psci`) and RS7 (Linux's `sdhci-brcmstb.c`,
+//! `rtc-rpi.c` and `bcm2835-pm.c`, read for which registers their probes
+//! touch, Q2).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -297,6 +318,93 @@ pub const B1_DEVICES: &[(u64, u64)] = &[
     (b1::LOCAL, local::SIZE),
 ];
 
+/// The addresses and the interrupts of the Pi 5 (group B3, RD4), as the
+/// ARM sees them: `/soc` maps bus 0 to 0x10_0000_0000 (its `ranges`), and
+/// `/axi` maps its bus 0x10_0000_0000 to the same place.
+pub mod b3 {
+    pub const PERIPHERAL_BASE: u64 = 0x10_0000_0000;
+    /// The peripherals, the PCIe windows and RP1 behind them.
+    pub const PERIPHERAL_END: u64 = 0x20_0000_0000;
+    /// The three IOMMUs of the BCM2712 (`brcm,bcm2712-iommu`, under
+    /// `/axi`) and their shared cache (`brcm,bcm2712-iommuc`).
+    pub const IOMMU: [u64; 3] = [0x10_0000_5100, 0x10_0000_5200, 0x10_0000_5280];
+    pub const IOMMUC: u64 = 0x10_0000_5b00;
+    /// The reset of the PCIe and SATA PHYs (`brcm,bcm7216-pcie-sata-rescal`).
+    pub const RESCAL: u64 = 0x10_0011_9500;
+    /// The SDHCI of the SD card (`mmc@fff000`, `sdio1`): its standard
+    /// registers, and its `cfg` range.
+    pub const SDIO1: u64 = 0x10_00ff_f000;
+    pub const SDIO1_CFG: u64 = 0x10_00ff_f400;
+    pub const SDIO1_CFG_SIZE: u64 = 0x200;
+    /// The SDHCI of the radio (`mmc@1100000` under `/axi`), with no card.
+    pub const MMCNR: u64 = 0x10_0110_0000;
+    /// `brcm,brcmstb-reset`.
+    pub const RESET: u64 = 0x10_0150_4318;
+    pub const SYSTEM_TIMER: u64 = 0x10_7c00_3000;
+    pub const MAILBOX: u64 = 0x10_7c01_3880;
+    /// The DVP clock and reset (`brcm,brcm2711-dvp`).
+    pub const DVP: u64 = 0x10_7c70_0000;
+    /// The debug PL011, the console (`serial10` of the tree).
+    pub const UART10: u64 = 0x10_7d00_1000;
+    /// The power manager and its watchdog (`brcm,bcm2712-pm`).
+    pub const PM: u64 = 0x10_7d20_0000;
+    pub const RNG: u64 = 0x10_7d20_8000;
+    /// The level-2 interrupt controller of the CPU (`brcm,l2-intc`) and the
+    /// three `brcm,bcm7271-l2-intc`.
+    pub const L2_CPU: u64 = 0x10_7d50_3000;
+    pub const L2_GIO: u64 = 0x10_7d50_8380;
+    pub const L2_GIO_2: u64 = 0x10_7d50_8400;
+    pub const L2_AON: u64 = 0x10_7d51_7000;
+    /// The pin controllers, and the two `brcmstb-gpio` banks.
+    pub const PINCTRL: u64 = 0x10_7d50_4100;
+    pub const GPIO: u64 = 0x10_7d50_8500;
+    pub const PINCTRL_AON: u64 = 0x10_7d51_0700;
+    pub const GPIO_AON: u64 = 0x10_7d51_7c00;
+    /// The AVS monitor with the thermal sensor.
+    pub const AVS: u64 = 0x10_7d54_2000;
+    pub const GICD: u64 = 0x10_7fff_9000;
+    pub const GICC: u64 = 0x10_7fff_a000;
+    /// The interrupts as SPIs of the GIC (the device tree's numbers).
+    pub const SYSTEM_TIMER_SPI: u32 = 64;
+    pub const MAILBOX_SPI: u32 = 33;
+    pub const UART10_SPI: u32 = 121;
+    pub const SDIO1_SPI: u32 = 273;
+    pub const MMCNR_SPI: u32 = 274;
+    /// The GIC-400 of the BCM2712: the highest SPI of the tree is 276 (the
+    /// Bluetooth UART), so 288 SPIs, interrupt IDs up to 319.
+    pub const SPIS: usize = 288;
+}
+
+/// Each block of the map of the Pi 5 that a device decodes.
+pub const B3_DEVICES: &[(u64, u64)] = &[
+    (b3::IOMMU[0], 0x80),
+    (b3::IOMMU[1], 0x80),
+    (b3::IOMMU[2], 0x80),
+    (b3::IOMMUC, 0x80),
+    (b3::RESCAL, 0x10),
+    (b3::SDIO1, sdhci::SIZE),
+    (b3::SDIO1_CFG, b3::SDIO1_CFG_SIZE),
+    (b3::MMCNR, sdhci::SIZE),
+    (b3::RESET, 0x30),
+    (b3::SYSTEM_TIMER, systimer::SIZE),
+    (b3::MAILBOX, mailbox::SIZE),
+    (b3::DVP, 0x10),
+    (b3::UART10, pl011::SIZE),
+    (b3::PM, pm::SIZE),
+    (b3::RNG, rng200::SIZE),
+    (b3::L2_CPU, 0x30),
+    (b3::L2_GIO, 0x10),
+    (b3::L2_GIO_2, 0x10),
+    (b3::L2_AON, 0x10),
+    (b3::PINCTRL, 0x30),
+    (b3::GPIO, 0x40),
+    (b3::PINCTRL_AON, 0x20),
+    (b3::GPIO_AON, 0x40),
+    (b3::AVS, 0xf00),
+    (b3::GICD, gic::DISTRIBUTOR_SIZE),
+    (b3::GICC, gic::CPU_INTERFACE_SIZE),
+];
+
 /// Whether a device of the Pi 4B decodes `address`.
 pub fn models(address: u64) -> bool {
     models_on(RaspiBoard::Pi4b, address)
@@ -313,22 +421,25 @@ pub fn models_on(board: RaspiBoard, address: u64) -> bool {
     match board {
         RaspiBoard::Pi4b | RaspiBoard::Pi400 => within(DEVICES),
         RaspiBoard::Cm4 => within(DEVICES) || within(&[(map::SOC_XHCI, map::SOC_XHCI_SIZE)]),
+        RaspiBoard::Pi5 => within(B3_DEVICES),
         _ => within(B1_DEVICES),
     }
 }
 
 /// The NIC model of a board (RD2, RD3, Q4): the GENET of group B2, the
 /// LAN7800 of the 3B+, and the LAN9514's network function of the other
-/// boards of B1, a USB adapter on the boards without a wired network.
-pub fn nic_model(board: RaspiBoard) -> NicModel {
+/// boards of B1, a USB adapter on the boards without a wired network. The
+/// Pi 5 has none yet: its NIC is RP1's (RC16).
+pub fn nic_model(board: RaspiBoard) -> Option<NicModel> {
     match board {
-        RaspiBoard::Pi4b | RaspiBoard::Pi400 | RaspiBoard::Cm4 => NicModel::Genet,
-        RaspiBoard::Pi3bplus => NicModel::Lan7800,
+        RaspiBoard::Pi4b | RaspiBoard::Pi400 | RaspiBoard::Cm4 => Some(NicModel::Genet),
+        RaspiBoard::Pi3bplus => Some(NicModel::Lan7800),
         RaspiBoard::Pi3b
         | RaspiBoard::Pi3aplus
         | RaspiBoard::Cm3
         | RaspiBoard::Cm3plus
-        | RaspiBoard::Zero2w => NicModel::Lan9514,
+        | RaspiBoard::Zero2w => Some(NicModel::Lan9514),
+        RaspiBoard::Pi5 => None,
     }
 }
 
@@ -339,6 +450,11 @@ pub fn is_b2(board: RaspiBoard) -> bool {
         board,
         RaspiBoard::Pi4b | RaspiBoard::Pi400 | RaspiBoard::Cm4
     )
+}
+
+/// Whether a board is of group B3, the BCM2712: the Pi 5 (RD4, card RC14).
+pub fn is_b3(board: RaspiBoard) -> bool {
+    board == RaspiBoard::Pi5
 }
 
 /// The board of a description of a Raspberry Pi machine.
@@ -361,6 +477,7 @@ fn board_name(board: RaspiBoard) -> &'static str {
         RaspiBoard::Cm3 => "CM3",
         RaspiBoard::Cm3plus => "CM3+",
         RaspiBoard::Zero2w => "Zero 2 W",
+        RaspiBoard::Pi5 => "Pi 5",
     }
 }
 
@@ -369,13 +486,16 @@ fn board_name(board: RaspiBoard) -> &'static str {
 fn peripheral_range(board: RaspiBoard) -> (u64, u64) {
     if is_b2(board) {
         (map::PERIPHERAL_BASE, map::PERIPHERAL_END)
+    } else if is_b3(board) {
+        (b3::PERIPHERAL_BASE, b3::PERIPHERAL_END)
     } else {
         (b1::PERIPHERAL_BASE, b1::PERIPHERAL_END)
     }
 }
 
-/// What `CNTFRQ_EL0` reads on group B2: the 54 MHz crystal (RK5). QEMU's
-/// `raspi4b` reads 62.5 MHz; the board 54 MHz.
+/// What `CNTFRQ_EL0` reads on groups B2 and B3: the 54 MHz crystal (RK5,
+/// and `clk-osc` of the Pi 5's tree). QEMU's `raspi4b` reads 62.5 MHz; the
+/// board 54 MHz.
 pub const COUNTER_FREQUENCY: u64 = 54_000_000;
 
 /// What `CNTFRQ_EL0` reads on group B1: the 19.2 MHz crystal (RK5), which
@@ -384,7 +504,7 @@ pub const B1_COUNTER_FREQUENCY: u64 = 19_200_000;
 
 /// The counter frequency of a board.
 pub fn counter_frequency(board: RaspiBoard) -> u64 {
-    if is_b2(board) {
+    if is_b2(board) || is_b3(board) {
         COUNTER_FREQUENCY
     } else {
         B1_COUNTER_FREQUENCY
@@ -408,6 +528,9 @@ pub const PI3B_RAM_MIB: [u64; 1] = [1024];
 /// The 3A+ and the Zero 2 W are made with 512 MiB (RD3).
 pub const PI3APLUS_RAM_MIB: [u64; 1] = [512];
 
+/// The Pi 5 is made with 2, 4, 8 or 16 GiB (RD4).
+pub const PI5_RAM_MIB: [u64; 4] = [2048, 4096, 8192, 16384];
+
 /// The RAM sizes that a board is made with (Q6).
 pub fn ram_sizes(board: RaspiBoard) -> &'static [u64] {
     match board {
@@ -418,6 +541,7 @@ pub fn ram_sizes(board: RaspiBoard) -> &'static [u64] {
             &PI3B_RAM_MIB
         }
         RaspiBoard::Pi3aplus | RaspiBoard::Zero2w => &PI3APLUS_RAM_MIB,
+        RaspiBoard::Pi5 => &PI5_RAM_MIB,
     }
 }
 
@@ -440,29 +564,40 @@ const STUB_CODE: [u32; 6] = [
 
 const MAX_DTB: u64 = 2 << 20;
 
-/// The CPU of a board (RK1, RK2): the Cortex-A72 of group B2, the
-/// Cortex-A53 of the Pi 3B.
+/// The CPU of a board (RK1, RK2, RK4): the Cortex-A72 of group B2, the
+/// Cortex-A53 of the Pi 3B, the Cortex-A76 of the Pi 5.
 pub fn cpu_model(board: RaspiBoard) -> &'static CpuModel {
     if is_b2(board) {
         &vmlab_hv_tcg_aarch64::sysreg::CORTEX_A72
+    } else if is_b3(board) {
+        &vmlab_hv_tcg_aarch64::sysreg::CORTEX_A76
     } else {
         &vmlab_hv_tcg_aarch64::sysreg::CORTEX_A53
     }
 }
 
+/// Whether a board's secondary CPUs wait in the spin table of the machine's
+/// stub (RK6): B1 and B2. The Pi 5's start through PSCI.
+fn spin_table(board: RaspiBoard) -> bool {
+    !is_b3(board)
+}
+
 /// The peripherals of a board that are not a part of `virt`, and what the
 /// machine does with them each millisecond and at a reset.
 pub struct Peripherals {
+    board: RaspiBoard,
     systimer: Arc<Mutex<SystemTimer>>,
     mailbox: Arc<Mutex<Mailbox>>,
-    dma: Arc<Mutex<Dma>>,
+    /// The DMA engine of B1 and B2. The Pi 5's DMA engines are tier T3.
+    dma: Option<Arc<Mutex<Dma>>>,
     pm: Arc<Mutex<PowerManager>>,
-    aux: Arc<Mutex<Aux>>,
-    /// The RNG200 of group B2.
+    /// The aux block with the mini UART of B1 and B2. The Pi 5 has none.
+    aux: Option<Arc<Mutex<Aux>>>,
+    /// The RNG200 of the Pi 4B and the Pi 5.
     rng: Option<Arc<Mutex<Rng200>>>,
     /// The RNG of the BCM2837, on group B1 (RC13).
     b1_rng: Option<Arc<Mutex<Rng>>>,
-    /// The EMMC2 of the Pi 4B.
+    /// The EMMC2 of the Pi 4B, and the SDHCI of the Pi 5's SD card.
     emmc2: Option<Arc<Mutex<Sdhci>>>,
     /// SDHOST of the Pi 3B.
     sdhost: Option<Arc<Mutex<Sdhost>>>,
@@ -483,7 +618,8 @@ pub struct Peripherals {
     local: Option<Arc<Mutex<LocalController>>>,
     /// The range of the board's peripherals.
     range: (u64, u64),
-    /// The host end of the mini UART, the agent's port.
+    /// The host end of the mini UART, the agent's port. The Pi 5's comes
+    /// with RP1 (RC16).
     agent: Option<HostSocket>,
     /// The pages of the peripheral range that are not modelled and were
     /// accessed: each is logged once.
@@ -516,13 +652,14 @@ impl Stage {
         for line in &prepared.log.ignored {
             log::info!("raspi firmware stage: ignored: {line}");
         }
-        let mut loads = boot_loads();
+        let spin = self.board.model.spin_table();
+        let mut loads = if spin { boot_loads() } else { Vec::new() };
         loads.extend(prepared.loads.iter().cloned());
         let images = Images {
             loads,
             entry: prepared.entry,
             x0: prepared.dtb,
-            secondary: Some(secondaries(self.vcpus)),
+            secondary: spin.then(|| secondaries(self.vcpus)),
         };
         Ok((images, prepared))
     }
@@ -571,9 +708,13 @@ impl Peripherals {
         let device = |e: vmlab_hv_devices::DeviceError| e.to_string();
         self.systimer.lock().reset().map_err(device)?;
         self.mailbox.lock().reset().map_err(device)?;
-        self.dma.lock().reset().map_err(device)?;
+        if let Some(dma) = &self.dma {
+            dma.lock().reset().map_err(device)?;
+        }
         self.pm.lock().reset().map_err(device)?;
-        self.aux.lock().reset().map_err(device)?;
+        if let Some(aux) = &self.aux {
+            aux.lock().reset().map_err(device)?;
+        }
         if let Some(rng) = &self.rng {
             rng.lock().reset().map_err(device)?;
         }
@@ -623,10 +764,48 @@ impl Peripherals {
         Ok(Some(images))
     }
 
-    /// Whether the machine takes snapshots: every board does, group B2
-    /// since RC7 and group B1 since RC13 (RG7).
+    /// Whether the machine takes snapshots: group B2 does since RC7 and
+    /// group B1 since RC13 (RG7), the Pi 5 not yet (RC17).
     pub(crate) fn snapshots(&self) -> Result<(), String> {
-        Ok(())
+        if is_b3(self.board) {
+            Err(format!(
+                "a {} takes no snapshot yet: its devices keep none until RC17",
+                board_name(self.board)
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Whether the board has PSCI on `SMC`: the Pi 5 (RK6).
+    pub(crate) fn psci(&self) -> bool {
+        is_b3(self.board)
+    }
+
+    /// The affinity fields of the MPIDR of CPU `id`: its number at level 0
+    /// on B1 and B2, as the `reg` of their CPU nodes; at level 1 on the Pi
+    /// 5, with the MT bit of the Cortex-A76 (its tree's `reg` 0x000 to
+    /// 0x300).
+    pub(crate) fn affinity(&self, id: usize) -> u64 {
+        if is_b3(self.board) {
+            1 << 24 | (id as u64) << 8
+        } else {
+            id as u64
+        }
+    }
+
+    /// The MPIDR of a PSCI call's target on the Pi 5 as `psci::decide`
+    /// reads it, the CPU at level 0: a target that names no CPU of the
+    /// board stays one that names none.
+    pub(crate) fn psci_target(&self, affinity: u64) -> u64 {
+        if !is_b3(self.board) {
+            return affinity;
+        }
+        if affinity & 0xff_0000_00ff == 0 && (affinity >> 8) & 0xff < 16 {
+            (affinity >> 8) & 0xff
+        } else {
+            u64::MAX
+        }
     }
 
     /// Fire the timers, go on with the DMA channels that wait for a DREQ,
@@ -634,15 +813,17 @@ impl Peripherals {
     /// power-off pin of a Pi 400, asks for.
     pub(crate) fn poll(&self) -> Option<Action> {
         self.systimer.lock().tick();
-        self.dma.lock().poll();
+        if let Some(dma) = &self.dma {
+            dma.lock().poll();
+        }
         if let Some(local) = &self.local {
             local.lock().tick();
         }
         if let Some(dwc2) = &self.dwc2 {
             dwc2.lock().advance();
         }
-        if let Some(agent) = &self.agent {
-            let mut aux = self.aux.lock();
+        if let Some((agent, aux)) = self.agent.as_ref().zip(self.aux.as_ref()) {
+            let mut aux = aux.lock();
             let mut bytes = [0u8; 8];
             let room = aux.can_receive().min(bytes.len());
             let count = agent.read(&mut bytes[..room]);
@@ -794,19 +975,43 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             "`{field}` is not a part of the {name} machine yet"
         )));
     }
+    // The Pi 5's NIC, its agent's UART and its framebuffer come with RP1
+    // and with RC17: until then it has none of them.
+    if is_b3(board) {
+        if !desc.nics.is_empty() {
+            return Err(invalid(
+                "a Pi 5 has no NIC yet: its network is RP1's Cadence GEM, which comes with RC16",
+            ));
+        }
+        if desc.display.is_some() {
+            return Err(invalid(
+                "a Pi 5 has no display yet: its framebuffer comes with RC17",
+            ));
+        }
+        if desc
+            .ports
+            .iter()
+            .any(|port| !port.transport.com_port().is_some_and(|com| com.is_com1()))
+        {
+            return Err(invalid(
+                "a Pi 5 has one port, `com1`, its debug PL011: the agent's UART is RP1's, \
+                 which comes with RC16",
+            ));
+        }
+    }
     // One NIC, on the stream attachment that e1000 and PCnet use: the
     // GENET of group B2 (RC6), the LAN7800 of the 3B+, and the LAN9514's
     // network function of the other boards of B1: the Pi 3B's own, and the
     // USB adapter of the boards without a wired network (RC12, Q4).
     let nic_name = match nic_model(board) {
-        NicModel::Genet => "its GENET: `model = \"genet\"`",
-        NicModel::Lan7800 => "its LAN7800: `model = \"lan7800\"`",
+        Some(NicModel::Genet) => "its GENET: `model = \"genet\"`",
+        Some(NicModel::Lan7800) => "its LAN7800: `model = \"lan7800\"`",
         _ => "the LAN9514's network function: `model = \"lan9514\"`",
     };
     match desc.nics.as_slice() {
         [] => {}
         [nic] => {
-            if nic.model != nic_model(board) {
+            if Some(nic.model) != nic_model(board) {
                 return Err(invalid(format!("the NIC of a {name} is {nic_name}")));
             }
             if nic.pci.is_some() || nic.rom.is_some() || nic.mtu.is_some_and(|mtu| mtu != 1500) {
@@ -908,7 +1113,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
 }
 
 /// The RAM contents of a direct boot (RF8) and the entry of each CPU.
-fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
+fn images(desc: &MachineDescription, board: RaspiBoard) -> Result<Images, VmmError> {
     let Boot::Kernel {
         kernel,
         dtb: Some(dtb),
@@ -934,7 +1139,8 @@ fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
     if kernel_at + kernel.len() as u64 > map::DTB {
         return Err(invalid("the kernel reaches the device tree at 0x0800_0000"));
     }
-    let mut loads = boot_loads();
+    let spin = spin_table(board);
+    let mut loads = if spin { boot_loads() } else { Vec::new() };
     // An initial RAM disk loads at `map::INITRD`, and the tree's `/chosen`
     // gets where it is, as the firmware stage writes it (RF8, RC12).
     let dtb = match &desc.boot {
@@ -967,7 +1173,7 @@ fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
         loads,
         entry: kernel_at,
         x0: map::DTB,
-        secondary: Some(secondaries(desc.vcpus as u64)),
+        secondary: spin.then(|| secondaries(desc.vcpus as u64)),
     })
 }
 
@@ -1017,6 +1223,7 @@ fn board_info(desc: &MachineDescription, board: RaspiBoard) -> BoardInfo {
         dma_channels: 0x7f5,
         expander_outputs: property::PI4B_EXPANDER,
         power_off_pin: None,
+        rtc: false,
     };
     match board {
         // A Pi 400 1.0 made by Sony UK (type 0x13): 0xc03130. Its tree's
@@ -1030,9 +1237,22 @@ fn board_info(desc: &MachineDescription, board: RaspiBoard) -> BoardInfo {
             info.revision = property::revision_code(desc.memory_mib, 3, 0x14, 0);
             info.expander_outputs = property::CM4_EXPANDER;
         }
+        // A Pi 5 1.0 made by Sony UK (BCM2712, type 0x17): 0xb04170 to
+        // 0xe04170. Its MAC is of the OUI of Raspberry Pi Trading that the
+        // Pi 5 uses; its clocks those of RD1; it has no expander, and its
+        // firmware has the real-time clock (RV5). `brcm,dma-channel-mask`
+        // of its first DMA engine.
+        RaspiBoard::Pi5 => {
+            info.revision = property::revision_code(desc.memory_mib, 4, 0x17, 0);
+            info.mac = [0x2c, 0xcf, 0x67, 0x7a, 0x6b, 0x01];
+            info.clocks = property::PI5_CLOCKS;
+            info.dma_channels = 0x3f;
+            info.expander_outputs = &[];
+            info.rtc = true;
+        }
         _ => {}
     }
-    if !is_b2(board) {
+    if !is_b2(board) && !is_b3(board) {
         // The revision codes of the boards of B1, each made by Sony UK, from
         // the documentation of revision codes (the processor field is 2,
         // the BCM2837, on every one, the RP3A0 of the Zero 2 W included): a
@@ -1075,6 +1295,7 @@ fn stage_board(
         RaspiBoard::Cm3 => stage::Model::Cm3,
         RaspiBoard::Cm3plus => stage::Model::Cm3plus,
         RaspiBoard::Zero2w => stage::Model::Zero2w,
+        RaspiBoard::Pi5 => stage::Model::Pi5,
     };
     Ok(stage::Board {
         model,
@@ -1133,9 +1354,11 @@ fn dma_lines(spi: impl Fn(u32) -> Arc<dyn IrqLine>) -> Vec<Arc<dyn IrqLine>> {
 struct Lines {
     system_timer: [Arc<dyn IrqLine>; 4],
     mailbox: Arc<dyn IrqLine>,
-    aux: Arc<dyn IrqLine>,
+    /// The mini UART's, on B1 and B2.
+    aux: Option<Arc<dyn IrqLine>>,
     uart0: Arc<dyn IrqLine>,
-    dma: Vec<Arc<dyn IrqLine>>,
+    /// The DMA engine's, on B1 and B2.
+    dma: Option<Vec<Arc<dyn IrqLine>>>,
     mmcnr: Arc<dyn IrqLine>,
     /// The line of SDHOST, on the Pi 3B.
     sdhost: Option<Arc<dyn IrqLine>>,
@@ -1193,9 +1416,9 @@ fn gic_interrupts(
     let lines = Lines {
         system_timer: std::array::from_fn(|index| spi(map::SYSTEM_TIMER_SPI + index as u32)),
         mailbox: spi(map::MAILBOX_SPI),
-        aux: spi(map::AUX_SPI),
+        aux: Some(spi(map::AUX_SPI)),
         uart0: spi(map::UART0_SPI),
-        dma: dma_lines(spi),
+        dma: Some(dma_lines(spi)),
         mmcnr: sd[1].clone(),
         sdhost: None,
     };
@@ -1210,6 +1433,59 @@ fn gic_interrupts(
         lines,
         timers,
         gic: Some((gic, sd[0].clone())),
+        local: None,
+        usb: None,
+    })
+}
+
+/// The GIC-400 of the Pi 5, and its wiring (RD4): the line of its SD
+/// card's SDHCI is its own, not shared with the radio's.
+fn b3_interrupts(
+    on_bus: &mut OnBus<'_>,
+    late: &[[Arc<LateLine>; 2]],
+) -> Result<Interrupts, VmmError> {
+    let gic = Gic::new(
+        "gic",
+        late.iter()
+            .map(|[irq, fiq]| gic::CpuLines {
+                irq: irq.clone(),
+                fiq: fiq.clone(),
+            })
+            .collect(),
+        b3::SPIS,
+    );
+    let spi = |spi: u32| Gic::spi_line(&gic, spi as usize);
+    on_bus(
+        b3::GICD,
+        gic::DISTRIBUTOR_SIZE,
+        Arc::new(Mutex::new(gic::Distributor(gic.clone()))),
+    )?;
+    on_bus(
+        b3::GICC,
+        gic::CPU_INTERFACE_SIZE,
+        Arc::new(Mutex::new(gic::CpuInterface(gic.clone()))),
+    )?;
+    let lines = Lines {
+        system_timer: std::array::from_fn(|index| spi(b3::SYSTEM_TIMER_SPI + index as u32)),
+        mailbox: spi(b3::MAILBOX_SPI),
+        aux: None,
+        uart0: spi(b3::UART10_SPI),
+        dma: None,
+        mmcnr: spi(b3::MMCNR_SPI),
+        sdhost: None,
+    };
+    let timers = (0..late.len())
+        .map(|id| TimerLines {
+            physical: Gic::ppi_line(&gic, id, map::TIMER_PHYSICAL_INTID),
+            virtual_: Gic::ppi_line(&gic, id, map::TIMER_VIRTUAL_INTID),
+        })
+        .collect();
+    let sdio1 = spi(b3::SDIO1_SPI);
+    Ok(Interrupts {
+        controller: crate::virt::Controller::V2(gic.clone()),
+        lines,
+        timers,
+        gic: Some((gic, sdio1)),
         local: None,
         usb: None,
     })
@@ -1244,9 +1520,9 @@ fn b1_interrupts(
     let lines = Lines {
         system_timer: std::array::from_fn(|index| gpu(b1::SYSTEM_TIMER_GPU + index as u32)),
         mailbox: ArmController::arm_line(&armctrl, b1::MAILBOX_ARM),
-        aux: gpu(b1::AUX_GPU),
+        aux: Some(gpu(b1::AUX_GPU)),
         uart0: gpu(b1::UART0_GPU),
-        dma: {
+        dma: Some({
             let shared = gpu(b1::DMA_SHARED_GPU);
             (0..dma::BCM2835_CHANNELS as u32)
                 .map(|channel| match channel {
@@ -1254,7 +1530,7 @@ fn b1_interrupts(
                     _ => shared.clone(),
                 })
                 .collect()
-        },
+        }),
         mmcnr: gpu(b1::MMCNR_GPU),
         sdhost: Some(gpu(b1::SDHOST_GPU)),
     };
@@ -1325,7 +1601,7 @@ pub fn assemble(
             (images, Some(stage))
         }
         (Boot::BoardFirmware {}, None) => unreachable!("validated: one disk"),
-        _ => (images(desc)?, None),
+        _ => (images(desc, board)?, None),
     };
 
     let mut mmio_bus = MmioBus::new();
@@ -1342,11 +1618,21 @@ pub fn assemble(
     let late: Vec<[Arc<LateLine>; 2]> = (0..cpus).map(|_| Default::default()).collect();
     let interrupts = if is_b2(board) {
         gic_interrupts(&mut on_bus, &late)?
+    } else if is_b3(board) {
+        b3_interrupts(&mut on_bus, &late)?
     } else {
         b1_interrupts(&mut on_bus, &late, clock.clone())?
     };
     // The address of each shared peripheral on this board.
-    let at = |b2: u64, b1: u64| if is_b2(board) { b2 } else { b1 };
+    let at = |b2: u64, b1: u64, b3: u64| {
+        if is_b2(board) {
+            b2
+        } else if is_b3(board) {
+            b3
+        } else {
+            b1
+        }
+    };
 
     // The PL011 is the console: the serial log, and com1 as a socket.
     let log =
@@ -1375,22 +1661,33 @@ pub fn assemble(
         SerialOut::new(Box::new(Tee(outputs))),
         lines.uart0,
     )));
-    on_bus(at(map::UART0, b1::UART0), pl011::SIZE, uart.clone())?;
+    on_bus(
+        at(map::UART0, b1::UART0, b3::UART10),
+        pl011::SIZE,
+        uart.clone(),
+    )?;
 
-    // The mini UART: its socket when the machine has com2, else nowhere.
-    let agent_out: Box<dyn std::io::Write + Send> = match &agent {
-        Some(socket) => Box::new(socket.output()),
-        None => Box::new(std::io::sink()),
+    // The mini UART of B1 and B2: its socket when the machine has com2,
+    // else nowhere.
+    let aux = match lines.aux {
+        Some(line) => {
+            let agent_out: Box<dyn std::io::Write + Send> = match &agent {
+                Some(socket) => Box::new(socket.output()),
+                None => Box::new(std::io::sink()),
+            };
+            let aux = Arc::new(Mutex::new(Aux::new(SerialOut::new(agent_out), line)));
+            on_bus(at(map::AUX, b1::AUX, 0), aux::SIZE, aux.clone())?;
+            Some(aux)
+        }
+        None => None,
     };
-    let aux = Arc::new(Mutex::new(Aux::new(SerialOut::new(agent_out), lines.aux)));
-    on_bus(at(map::AUX, b1::AUX), aux::SIZE, aux.clone())?;
 
     let systimer = Arc::new(Mutex::new(SystemTimer::new(
         clock.clone(),
         lines.system_timer,
     )));
     on_bus(
-        at(map::SYSTEM_TIMER, b1::SYSTEM_TIMER),
+        at(map::SYSTEM_TIMER, b1::SYSTEM_TIMER, b3::SYSTEM_TIMER),
         systimer::SIZE,
         systimer.clone(),
     )?;
@@ -1419,23 +1716,29 @@ pub fn assemble(
         property,
     )));
     on_bus(
-        at(map::MAILBOX, b1::MAILBOX),
+        at(map::MAILBOX, b1::MAILBOX, b3::MAILBOX),
         mailbox::SIZE,
         mailbox.clone(),
     )?;
 
-    let dma = Arc::new(Mutex::new(Dma::new(
-        ram.device_mem.clone(),
-        map::BUS_RAM_MASK,
-        lines.dma,
-    )));
-    on_bus(at(map::DMA, b1::DMA), dma::SIZE, dma.clone())?;
+    let dma = match lines.dma {
+        Some(dma_lines) => {
+            let dma = Arc::new(Mutex::new(Dma::new(
+                ram.device_mem.clone(),
+                map::BUS_RAM_MASK,
+                dma_lines,
+            )));
+            on_bus(at(map::DMA, b1::DMA, 0), dma::SIZE, dma.clone())?;
+            Some(dma)
+        }
+        None => None,
+    };
 
     let mut disks = Vec::new();
     // SDHOST of the Pi 3B, with the SD card when the machine has one; the
     // DMA engine moves its blocks through DREQ 13.
-    let (sdhost, card_image) = match lines.sdhost {
-        Some(line) => {
+    let (sdhost, card_image) = match (lines.sdhost, &dma) {
+        (Some(line), Some(dma)) => {
             let card = sd_card(desc, card_image, &mut disks)?;
             let sdhost = Arc::new(Mutex::new(Sdhost::new("sdhost", line, card)));
             on_bus(b1::SDHOST, sdhost::SIZE, sdhost.clone())?;
@@ -1443,11 +1746,11 @@ pub fn assemble(
                 .attach(sdhost::DREQ, b1::SDHOST_DATA_BUS, sdhost.clone());
             (Some(sdhost), None)
         }
-        None => (None, card_image),
+        _ => (None, card_image),
     };
 
     let pm = Arc::new(Mutex::new(PowerManager::new(clock.clone())));
-    on_bus(at(map::PM, b1::PM), pm::SIZE, pm.clone())?;
+    on_bus(at(map::PM, b1::PM, b3::PM), pm::SIZE, pm.clone())?;
 
     // The radio's SDHCI has no card and no radio behind it: its commands
     // time out at once (RU4: as a register file that never interrupts,
@@ -1459,27 +1762,35 @@ pub fn assemble(
         None,
         None,
     )));
-    on_bus(at(map::MMCNR, b1::MMCNR), sdhci::SIZE, mmcnr.clone())?;
+    on_bus(
+        at(map::MMCNR, b1::MMCNR, b3::MMCNR),
+        sdhci::SIZE,
+        mmcnr.clone(),
+    )?;
 
     let mut files = Vec::new();
-    let mut file_blocks = vec![
-        (
-            at(map::CPRMAN, b1::CPRMAN),
-            0x2000,
-            Kind::Cprman,
-            regfile::CPRMAN_RESET,
-        ),
-        (
-            at(map::GPIO, b1::GPIO),
-            0x100,
-            Kind::Gpio,
-            regfile::GPIO_RESET,
-        ),
-    ];
+    let mut file_blocks = if is_b3(board) {
+        b3_files()
+    } else {
+        vec![
+            (
+                at(map::CPRMAN, b1::CPRMAN, 0),
+                0x2000,
+                Kind::Cprman,
+                regfile::CPRMAN_RESET,
+            ),
+            (
+                at(map::GPIO, b1::GPIO, 0),
+                0x100,
+                Kind::Gpio,
+                regfile::GPIO_RESET,
+            ),
+        ]
+    };
     if is_b2(board) {
         file_blocks.push((map::AVS, 0xf00, Kind::Avs, &[][..]));
         file_blocks.push((map::ARM_LOCAL, 0x100, Kind::Plain, &[][..]));
-    } else {
+    } else if !is_b3(board) {
         file_blocks.push((b1::THERMAL, 0x100, Kind::Thermal, &[][..]));
     }
     for (base, size, kind, reset) in file_blocks {
@@ -1490,7 +1801,7 @@ pub fn assemble(
 
     // The RNG of group B1, which `/dev/hwrng` reads: the first boot of
     // Raspberry Pi OS takes its new disk ID from it (RC13).
-    let b1_rng = if is_b2(board) {
+    let b1_rng = if is_b2(board) || is_b3(board) {
         None
     } else {
         let rng = Arc::new(Mutex::new(Rng::new()));
@@ -1520,7 +1831,22 @@ pub fn assemble(
         None => (None, None),
     };
 
-    let b2 = match interrupts.gic {
+    // The RNG200 and the SD card's SDHCI of the Pi 5.
+    let (b3_rng, b3_sdio1, card_image) = match (&interrupts.gic, is_b3(board)) {
+        (Some((_, line)), true) => {
+            let (rng, sdio1) = b3_devices(
+                desc,
+                &ram,
+                line.clone(),
+                card_image,
+                &mut on_bus,
+                &mut disks,
+            )?;
+            (Some(rng), Some(sdio1), None)
+        }
+        _ => (None, None, card_image),
+    };
+    let b2 = match interrupts.gic.filter(|_| is_b2(board)) {
         Some((gic, emmc2_line)) => Some(b2_devices(
             desc,
             board,
@@ -1538,27 +1864,35 @@ pub fn assemble(
     // The devices of the machine that a snapshot keeps besides the
     // interrupt controllers, the PL011, the CPUs and the counter, which
     // `virt/snapshot.rs` keeps (RG7: group B2 since RC7, group B1 since
-    // RC13).
-    let mut nodes: Vec<DeviceNode> = vec![
-        DeviceNode::Plain(systimer.clone()),
-        DeviceNode::Plain(mailbox.clone()),
-        DeviceNode::Plain(dma.clone()),
-        DeviceNode::Plain(pm.clone()),
-        DeviceNode::Plain(aux.clone()),
-        DeviceNode::Plain(mmcnr.clone()),
-    ];
-    nodes.extend(files.iter().map(|file| DeviceNode::Plain(file.clone())));
-    if let Some(sdhost) = &sdhost {
-        nodes.push(DeviceNode::Plain(sdhost.clone()));
-    }
-    if let Some(rng) = &b1_rng {
-        nodes.push(DeviceNode::Plain(rng.clone()));
-    }
-    if let Some(mphi) = &mphi {
-        nodes.push(DeviceNode::Plain(mphi.clone()));
-    }
-    if let Some(dwc2) = &dwc2 {
-        nodes.push(DeviceNode::Plain(dwc2.clone()));
+    // RC13). The Pi 5 refuses a snapshot until RC17, so it has none.
+    let mut nodes: Vec<DeviceNode> = Vec::new();
+    if !is_b3(board) {
+        // Groups B1 and B2 have the DMA engine and the aux block: the order
+        // is that of the snapshots of RC7.
+        let (Some(dma), Some(aux)) = (&dma, &aux) else {
+            unreachable!("groups B1 and B2 have their DMA engine and their aux block");
+        };
+        nodes.extend([
+            DeviceNode::Plain(systimer.clone()),
+            DeviceNode::Plain(mailbox.clone()),
+            DeviceNode::Plain(dma.clone()),
+            DeviceNode::Plain(pm.clone()),
+            DeviceNode::Plain(aux.clone()),
+            DeviceNode::Plain(mmcnr.clone()),
+        ]);
+        nodes.extend(files.iter().map(|file| DeviceNode::Plain(file.clone())));
+        if let Some(sdhost) = &sdhost {
+            nodes.push(DeviceNode::Plain(sdhost.clone()));
+        }
+        if let Some(rng) = &b1_rng {
+            nodes.push(DeviceNode::Plain(rng.clone()));
+        }
+        if let Some(mphi) = &mphi {
+            nodes.push(DeviceNode::Plain(mphi.clone()));
+        }
+        if let Some(dwc2) = &dwc2 {
+            nodes.push(DeviceNode::Plain(dwc2.clone()));
+        }
     }
     let (pci_root, functions, bars, rng, emmc2, genet, pcie_host, xhci, soc_xhci) = match b2 {
         Some(devices) => {
@@ -1593,13 +1927,14 @@ pub fn assemble(
                 soc_xhci,
             )
         }
-        // The Pi 3B has no PCI host: its root has nothing on it.
+        // The Pi 3B has no PCI host, and the Pi 5's comes with RC15: the
+        // root has nothing on it.
         None => (
             Arc::new(Mutex::new(PciRoot::virt(0))),
             Vec::new(),
             Vec::new(),
-            None,
-            None,
+            b3_rng,
+            b3_sdio1,
             None,
             None,
             None,
@@ -1666,6 +2001,7 @@ pub fn assemble(
         audio_ns: Mutex::new(None),
         model: options.model.unwrap_or_else(|| cpu_model(board)),
         raspi: Some(Peripherals {
+            board,
             systimer,
             mailbox,
             dma,
@@ -1923,6 +2259,73 @@ fn b2_devices(
         pci_root,
         usb,
     })
+}
+
+/// A register file of tier T2: its base, its size, its kind and its
+/// values at power-on.
+type FileBlock = (u64, u64, Kind, &'static [(u64, u32)]);
+
+/// The RNG200 and the SD card's SDHCI of the Pi 5.
+type B3Devices = (Arc<Mutex<Rng200>>, Arc<Mutex<Sdhci>>);
+
+/// The register files of tier T2 of the Pi 5 (RD4): what the probes of
+/// their drivers write is kept and read back. The calibration of the PCIe
+/// and SATA PHYs reports done at once (`BRCM_RESCAL_STATUS`, bit 0 of the
+/// word at 8, read by Linux's `reset-brcmstb-rescal`, RS7). The AVS
+/// monitor reads a constant temperature, as on B2. Each IOMMU reads a
+/// `DEBUG_INFO` (at 0x38) that its driver's probe takes without a warning
+/// (Linux's `bcm2712-iommu.c`, RS7): version 4, 36 bits of virtual and of
+/// physical address, big pages of 64K and super pages of 1M (16 and 256
+/// pages of 4K), and the bypass of both; no IOMMU translates here, as no
+/// device behind one is modelled.
+fn b3_files() -> Vec<FileBlock> {
+    const RESCAL_DONE: &[(u64, u32)] = &[(0x8, 1)];
+    const IOMMU_INFO: &[(u64, u32)] = &[(0x38, 4 | 6 << 4 | 6 << 8 | 4 << 12 | 8 << 20 | 3 << 28)];
+    vec![
+        (b3::IOMMU[0], 0x80, Kind::Plain, IOMMU_INFO),
+        (b3::IOMMU[1], 0x80, Kind::Plain, IOMMU_INFO),
+        (b3::IOMMU[2], 0x80, Kind::Plain, IOMMU_INFO),
+        (b3::IOMMUC, 0x80, Kind::Plain, &[]),
+        (b3::RESCAL, 0x10, Kind::Plain, RESCAL_DONE),
+        (b3::SDIO1_CFG, b3::SDIO1_CFG_SIZE, Kind::Plain, &[]),
+        (b3::RESET, 0x30, Kind::Plain, &[]),
+        (b3::DVP, 0x10, Kind::Plain, &[]),
+        (b3::L2_CPU, 0x30, Kind::Plain, &[]),
+        (b3::L2_GIO, 0x10, Kind::Plain, &[]),
+        (b3::L2_GIO_2, 0x10, Kind::Plain, &[]),
+        (b3::L2_AON, 0x10, Kind::Plain, &[]),
+        (b3::PINCTRL, 0x30, Kind::Plain, &[]),
+        (b3::GPIO, 0x40, Kind::Plain, &[]),
+        (b3::PINCTRL_AON, 0x20, Kind::Plain, &[]),
+        (b3::GPIO_AON, 0x40, Kind::Plain, &[]),
+        (b3::AVS, 0xf00, Kind::Avs, &[]),
+    ]
+}
+
+/// The devices that the Pi 5 has of its own: the RNG200, and the SDHCI of
+/// its SD card in the brcmstb form (its `cfg` range is a register file of
+/// `b3_files`). The SDHCI's DMA reaches RAM at its own addresses: `/soc`
+/// of the Pi 5 has no `dma-ranges`.
+fn b3_devices(
+    desc: &MachineDescription,
+    ram: &GuestRam,
+    line: Arc<dyn IrqLine>,
+    card_image: Option<crate::factory::SharedImage>,
+    on_bus: &mut OnBus<'_>,
+    disks: &mut Vec<DiskNode>,
+) -> Result<B3Devices, VmmError> {
+    let rng = Arc::new(Mutex::new(Rng200::new()));
+    on_bus(b3::RNG, rng200::SIZE, rng.clone())?;
+    let card = sd_card(desc, card_image, disks)?;
+    let sdio1 = Arc::new(Mutex::new(Sdhci::new(
+        "sdio1",
+        ram.device_mem.clone(),
+        line,
+        None,
+        card,
+    )));
+    on_bus(b3::SDIO1, sdhci::SIZE, sdio1.clone())?;
+    Ok((rng, sdio1))
 }
 
 /// The SD card of the machine on its image, in the disk registry so that it

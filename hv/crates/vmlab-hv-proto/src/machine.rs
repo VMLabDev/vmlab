@@ -527,7 +527,7 @@ pub enum AppleBoard {
 }
 
 /// The Raspberry Pi boards that the `raspi` machine models (phase raspi,
-/// RQ2). Group B2 comes first, then B1.
+/// RQ2). Group B2 comes first, then B1, then B3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RaspiBoard {
@@ -555,6 +555,10 @@ pub enum RaspiBoard {
     /// The Raspberry Pi Zero 2 W: the RP3A0 with 512 MiB and no wired
     /// network (Q4, card RC13).
     Zero2w,
+    /// The Raspberry Pi 5: a BCM2712 with four Cortex-A76, its GIC-400
+    /// and PSCI on `SMC` (group B3, RC14). RP1 behind its PCIe host comes
+    /// with RC15 and RC16.
+    Pi5,
 }
 
 impl Machine {

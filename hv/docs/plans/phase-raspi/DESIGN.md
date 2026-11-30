@@ -179,7 +179,11 @@ serial console and a framebuffer needs, and for nothing of B3 except the CPU.
   SSBS. Raspberry Pi OS selects `kernel_2712.img` on a Pi 5, a kernel with
   16K pages, so F4 is needed for RQ1 on B3. Ubuntu for Pi uses 4K pages. The
   exact list is the diff of the ID registers of QEMU's `cortex-a76` against
-  `vmlab-v8.0`, made in card RC14.
+  `vmlab-v8.0`, made in card RC14. Built by RC14 (`RC14-REPORT.md`):
+  `CORTEX_A76` has LSE, RDM, FP16, DotProd, LOR and LRCPC, PAN, UAO, HPDS,
+  DPB and RAS, the 16K granule, and SSBS 1. Its allow-list against QEMU
+  adds the debug architecture of Armv8.2, HAFDBS, HPDS2, CnP, IESB and
+  `MRS SSBS` to the four of RK2.
 - **RK5. The counter frequency** (`CNTFRQ_EL0`) is 19.2 MHz on B1 and 54 MHz
   on B2 and B3 (*from memory*, checked against QEMU and the device tree of
   the image in RC1 and RC10). The machine sets it, as V4 of 3d.

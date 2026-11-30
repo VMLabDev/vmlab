@@ -1,0 +1,14 @@
+{"ms":59,"watching":1}
+{"ms":230,"started":{"pid":1896}}
+{"ms":871,"opened":{"height":514,"id":12884901889,"parent":0,"pid":7856,"resizable":true,"session":1,"title":"Notepad","width":758}}
+{"ms":877,"focused":{"how":"direct","id":12884901889,"ok":true,"seq":1}}
+{"ms":877,"focus_round_trip_us":{"seq":1,"us":5875}}
+{"ms":879,"changed":{"focused":true,"id":12884901889,"minimized":false,"session":1,"suspended":false,"title":"Notepad"}}
+{"ms":879,"focused":{"how":"already","id":12884901889,"ok":true,"seq":2}}
+{"ms":879,"focus_round_trip_us":{"seq":2,"us":2713}}
+{"ms":880,"focused":{"how":"already","id":12884901889,"ok":true,"seq":3}}
+{"ms":880,"focus_round_trip_us":{"seq":3,"us":117}}
+{"ms":1568,"changed":{"focused":true,"id":12884901889,"minimized":false,"session":1,"suspended":false,"title":"Untitled - Notepad"}}
+{"ms":1632,"log":"window 0x40214 of pid 7856 \"PopupHost\" is not served: visible true, cloaked 0x0, tool window false, owned popup true, 355x162"}
+{"ms":40057,"closed":{"id":12884901889,"session":1}}
+{"ms":40057,"done":true}

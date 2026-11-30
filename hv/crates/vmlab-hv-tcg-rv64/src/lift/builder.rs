@@ -24,8 +24,9 @@ pub enum Stop {
     /// Illegal Instruction too.
     Illegal(u32),
     /// A CSR access other than to `fflags`, `frm` and `fcsr`, `mret`,
-    /// `sret`, `wfi` or `sfence.vma`, with its bits: the loop runs it as
-    /// one step in Rust (card C4).
+    /// `sret`, `wfi`, `sfence.vma`, or a `fence` that orders stores before
+    /// loads, with its bits: the loop runs it as one step in Rust (cards C4
+    /// and C10).
     System(u32),
     /// An instruction of A (`lr`, `sc`, an AMO), with its bits. The block
     /// ends before it, and the run loop runs it as one step in Rust (G9):

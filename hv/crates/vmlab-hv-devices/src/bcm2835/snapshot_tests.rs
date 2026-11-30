@@ -170,6 +170,7 @@ fn the_mailbox_keeps_its_answers_and_its_channel() {
         dma_channels: 0x7f5,
         expander_outputs: property::PI4B_EXPANDER,
         power_off_pin: Some(5),
+        rtc: false,
     };
     let line = Arc::new(Level::default());
     let mut from = Mailbox::new(
