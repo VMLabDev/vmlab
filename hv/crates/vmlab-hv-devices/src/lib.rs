@@ -31,6 +31,7 @@ pub mod pflash;
 pub mod pl011;
 pub mod pl031;
 pub mod riscv;
+pub mod rp1;
 pub mod sd;
 pub mod serial;
 pub mod tpm;

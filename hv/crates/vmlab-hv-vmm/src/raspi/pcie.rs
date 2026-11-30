@@ -1,5 +1,5 @@
-//! The PCIe host of the BCM2711 (phase raspi, card RC5, RG3): a front end
-//! of the machine's [`PciRoot`]. It is not an ECAM. The root port's own
+//! The PCIe host of the BCM2711 (phase raspi, card RC5, RG3) and of the
+//! BCM2712 (card RC15): a front end of the machine's [`PciRoot`]. It is not an ECAM. The root port's own
 //! configuration space is the first 4 KiB of the register block; a
 //! function behind it is reached through an index register (`0x9000`)
 //! that selects bus, device and function, and a 4 KiB data window
@@ -22,7 +22,25 @@
 //! `brcm,enable-ssc`). RS4: the PCI Express base specification's type 1
 //! header and capability layout. The log of a real Pi 4B (operator PQ5)
 //! for what the kernel prints. No QEMU source (QEMU has no such host) and
-//! no Linux source was read.
+//! no Linux source was read for the BCM2711 form.
+//!
+//! The BCM2712 form (RD4, the Pi 5's host of RP1) differs where its driver
+//! does (RU6): PERST# is `PERSTB` of `PCIE_CTRL` (`0x4064`, bit 2, 1
+//! releases it) and the bridge reset is a line of the SoC's reset
+//! controller, so the link is up when `PERSTB` is set. It has no MSI
+//! controller of its own: its functions signal through the MIP, a write
+//! that its inbound windows carry to the MIP's registers (`mip.rs`). Its
+//! inbound windows are the `RC_BARn` registers (the PCI address and the
+//! size) with the CPU address of the `UBUS_BARn_CONFIG_REMAP` registers
+//! beside them. Its root port is `14e4:2712` on a link of 5.0 GT/s x4.
+//! Sources read for it: RS3, the node `pcie@1000120000` of
+//! `bcm2712-rpi-5-b.dtb` (its `ranges`, `dma-ranges`, `msi-parent`,
+//! `resets`); RS7 under Q2, Linux's `drivers/pci/controller/pcie-brcmstb.c`
+//! of the `rpi-6.12.y` branch (the BCM2712 configuration: the offsets,
+//! `perst_set_7278`, the inbound windows of the 7712 family, the post
+//! setup through MDIO and the AXI registers), read for which registers it
+//! writes and waits on, not copied. The root port's revision `0x21` is
+//! *from memory* of a Pi 5's `lspci`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -88,10 +106,90 @@ pub mod reg {
     pub const EXT_CFG_INDEX: usize = 0x9000;
     /// Bit 1 holds the bridge in reset, bit 0 asserts PERST#.
     pub const SW_INIT: usize = 0x9210;
+    /// The BCM2712's control of the port: bit 2, `PERSTB`, releases
+    /// PERST#.
+    pub const PCIE_CTRL: usize = 0x4064;
+    pub const PCIE_CTRL_PERSTB: u32 = 1 << 2;
+
+    /// The registers of outbound window `win` (0 to 3).
+    pub const fn win_lo(win: usize) -> usize {
+        WIN0_LO + 8 * win
+    }
+    pub const fn win_hi(win: usize) -> usize {
+        WIN0_HI + 8 * win
+    }
+    pub const fn win_base_limit(win: usize) -> usize {
+        WIN0_BASE_LIMIT + 4 * win
+    }
+    pub const fn win_base_hi(win: usize) -> usize {
+        WIN0_BASE_HI + 8 * win
+    }
+    pub const fn win_limit_hi(win: usize) -> usize {
+        WIN0_LIMIT_HI + 8 * win
+    }
+
+    /// The BCM2712's inbound window `bar` (1 to 10): its PCI address and
+    /// size code (`RC_BARn_CONFIG_LO`, then `_HI`), and the CPU address
+    /// that it maps onto (`UBUS_BARn_CONFIG_REMAP`, bit 0 the access
+    /// enable, then `_HI`).
+    pub const fn rc_bar(bar: usize) -> usize {
+        if bar <= 3 {
+            0x402c + 8 * (bar - 1)
+        } else {
+            0x40d4 + 8 * (bar - 4)
+        }
+    }
+    pub const fn ubus_remap(bar: usize) -> usize {
+        if bar <= 3 {
+            0x40ac + 8 * (bar - 1)
+        } else {
+            0x410c + 8 * (bar - 4)
+        }
+    }
+}
+
+/// The two register forms of the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// The Pi 4B's, with the VL805 behind it (RC5).
+    Bcm2711,
+    /// The Pi 5's, with RP1 behind it (RC15).
+    Bcm2712,
+}
+
+/// The outbound windows of the host.
+pub const WINDOWS: usize = 4;
+pub type Outbounds = [Outbound; WINDOWS];
+
+/// The BCM2712's inbound windows: 10.
+pub const INBOUND_WINDOWS: usize = 10;
+
+/// An inbound window of the BCM2712: `size` bytes at PCI address `pci`
+/// reach the CPU's address `cpu`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Inbound {
+    pub pci: u64,
+    pub size: u64,
+    pub cpu: u64,
+}
+
+impl Inbound {
+    /// The CPU address of PCI address `pci`, through the first window
+    /// that covers it.
+    pub fn translate(windows: &[Inbound], pci: u64) -> Option<u64> {
+        windows
+            .iter()
+            .find(|w| (w.pci..w.pci + w.size).contains(&pci))
+            .map(|w| pci - w.pci + w.cpu)
+    }
 }
 
 /// The root port's IDs: Broadcom's 2711.
 pub const ROOT_PORT_ID: u32 = 0x2711_14e4;
+/// The BCM2712's root port, and its revision.
+pub const ROOT_PORT_ID_2712: u32 = 0x2712_14e4;
+const REVISION_2711: u32 = 0x20;
+const REVISION_2712: u32 = 0x21;
 /// The revision of the controller (hardware revision 3.4: its MSI
 /// controller is the one at `0x4500`).
 pub const HW_REVISION: u32 = 0x0304;
@@ -101,9 +199,12 @@ const STATUS_LINK: u32 = (1 << 5) | (1 << 4);
 /// The link status of the PCIe capability with the link up: 5.0 GT/s,
 /// x1, the slot clock and the data link layer active.
 const LINK_STATUS_UP: u32 = 0x3012;
+/// The BCM2712's to RP1: 5.0 GT/s, x4.
+const LINK_STATUS_UP_X4: u32 = 0x3042;
 /// The link capabilities after a reset: 5.0 GT/s, x1, L0s and L1, and the
 /// reporting of the data link layer's state.
 const LINK_CAPABILITY_RESET: u32 = 0x0010_0c12;
+const LINK_CAPABILITY_RESET_X4: u32 = 0x0010_0c42;
 /// The SSC and PLL lock bits of the SerDes' SSC status (block 0x1100,
 /// register 1).
 const SSC_LOCKED: u32 = 0x0c00;
@@ -206,13 +307,25 @@ impl Outbound {
         (self.cpu_limit > self.cpu_base && (self.cpu_base..=self.cpu_limit).contains(&cpu))
             .then(|| cpu - self.cpu_base + self.pci_base)
     }
+
+    /// The PCI address of `cpu` through the first of `windows` that
+    /// covers it.
+    pub fn translate_any(windows: &Outbounds, cpu: u64) -> Option<u64> {
+        windows.iter().find_map(|window| window.translate(cpu))
+    }
 }
 
 /// The register block of the host.
-pub struct Bcm2711Pcie {
+pub struct BrcmPcie {
+    form: Form,
     root: Arc<Mutex<PciRoot>>,
-    msi: Arc<Msi>,
-    outbound: Arc<Mutex<Outbound>>,
+    /// The BCM2711's MSI controller. The BCM2712's functions signal
+    /// through the MIP.
+    msi: Option<Arc<Msi>>,
+    outbound: Arc<Mutex<Outbounds>>,
+    /// The BCM2712's inbound windows, which carry its functions' MSI
+    /// writes to the MIP.
+    inbound: Arc<Mutex<Vec<Inbound>>>,
     regs: Vec<u32>,
     /// The SerDes registers behind MDIO, by block and register.
     mdio: BTreeMap<(u32, u32), u32>,
@@ -221,12 +334,44 @@ pub struct Bcm2711Pcie {
     inbound_logged: bool,
 }
 
-impl Bcm2711Pcie {
-    pub fn new(root: Arc<Mutex<PciRoot>>, msi: Arc<Msi>, outbound: Arc<Mutex<Outbound>>) -> Self {
+impl BrcmPcie {
+    /// The BCM2711's host with its MSI controller.
+    pub fn bcm2711(
+        root: Arc<Mutex<PciRoot>>,
+        msi: Arc<Msi>,
+        outbound: Arc<Mutex<Outbounds>>,
+    ) -> Self {
+        Self::new(
+            Form::Bcm2711,
+            root,
+            Some(msi),
+            outbound,
+            Arc::new(Mutex::new(Vec::new())),
+        )
+    }
+
+    /// The BCM2712's host, whose inbound windows `inbound` holds.
+    pub fn bcm2712(
+        root: Arc<Mutex<PciRoot>>,
+        outbound: Arc<Mutex<Outbounds>>,
+        inbound: Arc<Mutex<Vec<Inbound>>>,
+    ) -> Self {
+        Self::new(Form::Bcm2712, root, None, outbound, inbound)
+    }
+
+    fn new(
+        form: Form,
+        root: Arc<Mutex<PciRoot>>,
+        msi: Option<Arc<Msi>>,
+        outbound: Arc<Mutex<Outbounds>>,
+        inbound: Arc<Mutex<Vec<Inbound>>>,
+    ) -> Self {
         let mut this = Self {
+            form,
             root,
             msi,
             outbound,
+            inbound,
             regs: vec![0; SIZE as usize / 4],
             mdio: BTreeMap::new(),
             mdio_block: 0,
@@ -241,10 +386,18 @@ impl Bcm2711Pcie {
     pub fn reset(&mut self) {
         self.regs.fill(0);
         self.set(reg::SW_INIT, 0x3);
+        let x4 = self.form == Form::Bcm2712;
         // The bus numbers that the root port has before the kernel looks:
         // bus 1 behind bus 0, as a real Pi 4B's log reads them.
         self.set(0x18, 0x0001_0100);
-        self.set(reg::LINK_CAPABILITY, LINK_CAPABILITY_RESET);
+        self.set(
+            reg::LINK_CAPABILITY,
+            if x4 {
+                LINK_CAPABILITY_RESET_X4
+            } else {
+                LINK_CAPABILITY_RESET
+            },
+        );
         // A root port's class code until the driver writes its own.
         self.set(reg::ID_VAL3, 0x06_0400);
         // The power management capability: D0 and D3hot, PME# from both.
@@ -252,8 +405,11 @@ impl Bcm2711Pcie {
         self.mdio.clear();
         self.mdio_block = 0;
         self.inbound_logged = false;
-        *self.outbound.lock() = Outbound::default();
-        self.msi.reset();
+        *self.outbound.lock() = Outbounds::default();
+        self.inbound.lock().clear();
+        if let Some(msi) = &self.msi {
+            msi.reset();
+        }
     }
 
     fn get(&self, offset: usize) -> u32 {
@@ -264,10 +420,14 @@ impl Bcm2711Pcie {
         self.regs[offset / 4] = value;
     }
 
-    /// Whether the link is up: the bridge out of reset and PERST#
-    /// released.
+    /// Whether the link is up: on the BCM2711 the bridge out of reset
+    /// and PERST# released, on the BCM2712 `PERSTB` set (its bridge reset
+    /// is the SoC reset controller's).
     pub fn link_up(&self) -> bool {
-        self.get(reg::SW_INIT) & 0x3 == 0
+        match self.form {
+            Form::Bcm2711 => self.get(reg::SW_INIT) & 0x3 == 0,
+            Form::Bcm2712 => self.get(reg::PCIE_CTRL) & reg::PCIE_CTRL_PERSTB != 0,
+        }
     }
 
     /// The bus number behind the root port.
@@ -289,10 +449,19 @@ impl Bcm2711Pcie {
     fn root_config(&self, offset: usize) -> u32 {
         let pcie = reg::PCIE_CAP;
         match offset {
-            0x00 => ROOT_PORT_ID,
+            0x00 => match self.form {
+                Form::Bcm2711 => ROOT_PORT_ID,
+                Form::Bcm2712 => ROOT_PORT_ID_2712,
+            },
             // Status: a capability list. Command as written.
             0x04 => (self.get(0x04) & 0xffff) | 0x0010_0000,
-            0x08 => (self.get(reg::ID_VAL3) << 8) | 0x20,
+            0x08 => {
+                (self.get(reg::ID_VAL3) << 8)
+                    | match self.form {
+                        Form::Bcm2711 => REVISION_2711,
+                        Form::Bcm2712 => REVISION_2712,
+                    }
+            }
             // Type 1 header, the cache line size and timer as written.
             0x0c => 0x0001_0000 | (self.get(0x0c) & 0xffff),
             // No BAR, no I/O window, no prefetchable window, no ROM.
@@ -308,10 +477,10 @@ impl Bcm2711Pcie {
             o if o == pcie + 0x0c => self.get(reg::LINK_CAPABILITY),
             o if o == pcie + 0x10 => {
                 (self.get(offset) & 0xffff)
-                    | if self.link_up() {
-                        LINK_STATUS_UP << 16
-                    } else {
-                        0
+                    | match (self.link_up(), self.form) {
+                        (false, _) => 0,
+                        (true, Form::Bcm2711) => LINK_STATUS_UP << 16,
+                        (true, Form::Bcm2712) => LINK_STATUS_UP_X4 << 16,
                     }
             }
             // Link capabilities 2: 2.5 and 5.0 GT/s.
@@ -341,20 +510,63 @@ impl Bcm2711Pcie {
         }
     }
 
+    /// A read of the BCM2711's MSI controller.
+    fn msi_read(&self, offset: usize) -> Option<u32> {
+        let msi = self.msi.as_ref()?;
+        let state = msi.state.lock();
+        Some(match offset {
+            reg::MSI_BAR_LO => state.bar as u32,
+            reg::MSI_BAR_HI => (state.bar >> 32) as u32,
+            reg::MSI_DATA_CONFIG => state.data_config,
+            reg::MSI_STATUS => state.status,
+            reg::MSI_MASK_STATUS => state.mask,
+            reg::MSI_SET | reg::MSI_CLEAR | reg::MSI_MASK_SET | reg::MSI_MASK_CLEAR => 0,
+            _ => return None,
+        })
+    }
+
+    /// A write of the BCM2711's MSI controller: `false` when the offset
+    /// is not one of its registers, or the host has none.
+    fn msi_write(&self, offset: usize, value: u32, mask: u32) -> bool {
+        let Some(msi) = &self.msi else {
+            return false;
+        };
+        let merged = |old: u32| (old & !mask) | (value & mask);
+        match offset {
+            reg::MSI_BAR_LO => msi.change(|state| {
+                state.bar = (state.bar & !0xffff_ffff) | u64::from(merged(state.bar as u32));
+            }),
+            reg::MSI_BAR_HI => msi.change(|state| {
+                state.bar =
+                    (state.bar & 0xffff_ffff) | (u64::from(merged((state.bar >> 32) as u32)) << 32);
+            }),
+            reg::MSI_DATA_CONFIG => msi.change(|state| {
+                state.data_config = merged(state.data_config);
+            }),
+            // The end of an interrupt: a vector still raised and unmasked
+            // raises the line again, as the level does.
+            reg::MSI_EOI => msi.change(|_| {}),
+            reg::MSI_STATUS | reg::MSI_MASK_STATUS => {}
+            reg::MSI_SET => msi.change(|state| state.status |= value & mask),
+            reg::MSI_CLEAR => msi.change(|state| state.status &= !(value & mask)),
+            reg::MSI_MASK_SET => msi.change(|state| state.mask |= value & mask),
+            reg::MSI_MASK_CLEAR => msi.change(|state| state.mask &= !(value & mask)),
+            _ => return false,
+        }
+        true
+    }
+
     /// Read the dword at `offset` of the block.
     fn read_dword(&mut self, offset: usize) -> u32 {
+        if let Some(value) = self.msi_read(offset) {
+            return value;
+        }
         match offset {
             o if o < reg::CONFIG_END => self.root_config(o),
             reg::MDIO_WR_DATA => self.get(offset) & !MDIO_DONE,
             reg::MDIO_RD_DATA => self.get(offset) | MDIO_DONE,
             reg::STATUS => STATUS_RC | if self.link_up() { STATUS_LINK } else { 0 },
             reg::HW_REV => HW_REVISION,
-            reg::MSI_BAR_LO => self.msi.state.lock().bar as u32,
-            reg::MSI_BAR_HI => (self.msi.state.lock().bar >> 32) as u32,
-            reg::MSI_DATA_CONFIG => self.msi.state.lock().data_config,
-            reg::MSI_STATUS => self.msi.state.lock().status,
-            reg::MSI_MASK_STATUS => self.msi.state.lock().mask,
-            reg::MSI_SET | reg::MSI_CLEAR | reg::MSI_MASK_SET | reg::MSI_MASK_CLEAR => 0,
             o if (reg::EXT_CFG_DATA..reg::EXT_CFG_DATA + 0x1000).contains(&o) => {
                 match self.selected() {
                     Some((slot, function)) => {
@@ -371,6 +583,9 @@ impl Bcm2711Pcie {
 
     /// Write `value` to the dword at `offset`, the bits of `mask` only.
     fn write_dword(&mut self, offset: usize, value: u32, mask: u32) {
+        if self.msi_write(offset, value, mask) {
+            return;
+        }
         let merged = |old: u32| (old & !mask) | (value & mask);
         match offset {
             o if o < reg::CONFIG_END => {
@@ -387,24 +602,6 @@ impl Bcm2711Pcie {
                 }
             }
             reg::MDIO_RD_DATA | reg::STATUS | reg::HW_REV => {}
-            reg::MSI_BAR_LO => self.msi.change(|state| {
-                state.bar = (state.bar & !0xffff_ffff) | u64::from(merged(state.bar as u32));
-            }),
-            reg::MSI_BAR_HI => self.msi.change(|state| {
-                state.bar =
-                    (state.bar & 0xffff_ffff) | (u64::from(merged((state.bar >> 32) as u32)) << 32);
-            }),
-            reg::MSI_DATA_CONFIG => self.msi.change(|state| {
-                state.data_config = merged(state.data_config);
-            }),
-            // The end of an interrupt: a vector still raised and unmasked
-            // raises the line again, as the level does.
-            reg::MSI_EOI => self.msi.change(|_| {}),
-            reg::MSI_STATUS | reg::MSI_MASK_STATUS => {}
-            reg::MSI_SET => self.msi.change(|state| state.status |= value & mask),
-            reg::MSI_CLEAR => self.msi.change(|state| state.status &= !(value & mask)),
-            reg::MSI_MASK_SET => self.msi.change(|state| state.mask |= value & mask),
-            reg::MSI_MASK_CLEAR => self.msi.change(|state| state.mask &= !(value & mask)),
             o if (reg::EXT_CFG_DATA..reg::EXT_CFG_DATA + 0x1000).contains(&o) => {
                 if let Some((slot, function)) = self.selected() {
                     let bytes = value.to_le_bytes();
@@ -432,31 +629,74 @@ impl Bcm2711Pcie {
             }
             _ => {
                 self.set(offset, merged(self.get(offset)));
-                match offset {
-                    reg::WIN0_LO
-                    | reg::WIN0_HI
-                    | reg::WIN0_BASE_LIMIT
-                    | reg::WIN0_BASE_HI
-                    | reg::WIN0_LIMIT_HI => *self.outbound.lock() = self.outbound_window(),
-                    reg::RC_BAR2_LO | reg::RC_BAR2_HI => self.check_inbound(),
+                if (reg::WIN0_LO..=reg::win_hi(WINDOWS - 1)).contains(&offset)
+                    || (reg::WIN0_BASE_LIMIT..=reg::win_limit_hi(WINDOWS - 1)).contains(&offset)
+                {
+                    *self.outbound.lock() = self.outbound_windows();
+                }
+                match self.form {
+                    Form::Bcm2711 if offset == reg::RC_BAR2_LO || offset == reg::RC_BAR2_HI => {
+                        self.check_inbound()
+                    }
+                    Form::Bcm2712
+                        if (1..=INBOUND_WINDOWS).any(|bar| {
+                            (reg::rc_bar(bar)..reg::rc_bar(bar) + 8).contains(&offset)
+                                || (reg::ubus_remap(bar)..reg::ubus_remap(bar) + 8)
+                                    .contains(&offset)
+                        }) =>
+                    {
+                        *self.inbound.lock() = self.inbound_windows();
+                    }
                     _ => {}
                 }
             }
         }
     }
 
-    /// The outbound window that the registers describe.
-    pub fn outbound_window(&self) -> Outbound {
-        let base_limit = self.get(reg::WIN0_BASE_LIMIT);
+    /// The outbound window `win` that the registers describe.
+    pub fn outbound_window(&self, win: usize) -> Outbound {
+        let base_limit = self.get(reg::win_base_limit(win));
         let base_mb = u64::from((base_limit & 0xfff0) >> 4)
-            | (u64::from(self.get(reg::WIN0_BASE_HI) & 0xff) << 12);
-        let limit_mb =
-            u64::from(base_limit >> 20) | (u64::from(self.get(reg::WIN0_LIMIT_HI) & 0xff) << 12);
+            | (u64::from(self.get(reg::win_base_hi(win)) & 0xff) << 12);
+        let limit_mb = u64::from(base_limit >> 20)
+            | (u64::from(self.get(reg::win_limit_hi(win)) & 0xff) << 12);
         Outbound {
             cpu_base: base_mb << 20,
             cpu_limit: (limit_mb << 20) | 0xf_ffff,
-            pci_base: u64::from(self.get(reg::WIN0_LO)) | (u64::from(self.get(reg::WIN0_HI)) << 32),
+            pci_base: u64::from(self.get(reg::win_lo(win)))
+                | (u64::from(self.get(reg::win_hi(win))) << 32),
         }
+    }
+
+    /// The four outbound windows.
+    pub fn outbound_windows(&self) -> Outbounds {
+        std::array::from_fn(|win| self.outbound_window(win))
+    }
+
+    /// The BCM2712's inbound windows that the registers enable: a size
+    /// code of 4 KiB to 32 KiB (0x1c to 0x1f) or of 64 KiB to 64 GiB (1 to
+    /// 21), and the access enable of the remap.
+    pub fn inbound_windows(&self) -> Vec<Inbound> {
+        (1..=INBOUND_WINDOWS)
+            .filter_map(|bar| {
+                let lo = self.get(reg::rc_bar(bar));
+                let log2 = match lo & 0x1f {
+                    code @ 0x1c..=0x1f => code - 0x1c + 12,
+                    code @ 1..=21 => code + 15,
+                    _ => return None,
+                };
+                let remap = self.get(reg::ubus_remap(bar));
+                if remap & 1 == 0 {
+                    return None;
+                }
+                let size = 1u64 << log2;
+                let pci = (u64::from(lo) | u64::from(self.get(reg::rc_bar(bar) + 4)) << 32)
+                    & !(size - 1);
+                let cpu = u64::from(remap & !0xfff)
+                    | u64::from(self.get(reg::ubus_remap(bar) + 4)) << 32;
+                Some(Inbound { pci, size, cpu })
+            })
+            .collect()
     }
 
     /// The inbound window: the functions' DMA reaches guest RAM at the
@@ -521,9 +761,12 @@ struct Saved {
 
 const MAGIC: &[u8] = b"RPIPCI01";
 
-impl Snapshot for Bcm2711Pcie {
+impl Snapshot for BrcmPcie {
     fn state_id(&self) -> String {
-        "raspi/pcie".into()
+        match self.form {
+            Form::Bcm2711 => "raspi/pcie".into(),
+            Form::Bcm2712 => "raspi/pcie-bcm2712".into(),
+        }
     }
 
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
@@ -536,7 +779,11 @@ impl Snapshot for Bcm2711Pcie {
                 .collect(),
             mdio_block: self.mdio_block,
             inbound_logged: self.inbound_logged,
-            msi: *self.msi.state.lock(),
+            msi: self
+                .msi
+                .as_ref()
+                .map(|msi| *msi.state.lock())
+                .unwrap_or(MsiState::RESET),
         };
         let mut bytes = MAGIC.to_vec();
         serde_json::to_writer(&mut bytes, &saved).map_err(|e| DeviceError::State(e.to_string()))?;
@@ -564,13 +811,20 @@ impl Snapshot for Bcm2711Pcie {
         self.mdio = saved.mdio.into_iter().collect();
         self.mdio_block = saved.mdio_block;
         self.inbound_logged = saved.inbound_logged;
-        *self.outbound.lock() = self.outbound_window();
-        self.msi.change(|state| *state = saved.msi);
+        *self.outbound.lock() = self.outbound_windows();
+        *self.inbound.lock() = if self.form == Form::Bcm2712 {
+            self.inbound_windows()
+        } else {
+            Vec::new()
+        };
+        if let Some(msi) = &self.msi {
+            msi.change(|state| *state = saved.msi);
+        }
         Ok(())
     }
 }
 
-impl BusDevice for Bcm2711Pcie {
+impl BusDevice for BrcmPcie {
     fn read(&mut self, offset: u64, data: &mut [u8]) {
         let offset = offset as usize;
         let aligned = offset & !3;
@@ -604,13 +858,13 @@ impl BusDevice for Bcm2711Pcie {
 /// PCI memory address that the window maps it to.
 pub struct Window {
     root: Arc<Mutex<PciRoot>>,
-    outbound: Arc<Mutex<Outbound>>,
+    outbound: Arc<Mutex<Outbounds>>,
     /// The CPU address that offset 0 of this device is.
     base: u64,
 }
 
 impl Window {
-    pub fn new(root: Arc<Mutex<PciRoot>>, outbound: Arc<Mutex<Outbound>>, base: u64) -> Self {
+    pub fn new(root: Arc<Mutex<PciRoot>>, outbound: Arc<Mutex<Outbounds>>, base: u64) -> Self {
         Self {
             root,
             outbound,
@@ -621,17 +875,17 @@ impl Window {
 
 impl BusDevice for Window {
     fn read(&mut self, offset: u64, data: &mut [u8]) {
-        let window = *self.outbound.lock();
-        // A read that the window or no BAR takes ends in a master abort.
-        match window.translate(self.base + offset) {
+        let windows = *self.outbound.lock();
+        // A read that no window or no BAR takes ends in a master abort.
+        match Outbound::translate_any(&windows, self.base + offset) {
             Some(pci) if PciRoot::read_mmio(&self.root, pci, data) => {}
             _ => data.fill(0xff),
         }
     }
 
     fn write(&mut self, offset: u64, data: &[u8]) {
-        let window = *self.outbound.lock();
-        if let Some(pci) = window.translate(self.base + offset) {
+        let windows = *self.outbound.lock();
+        if let Some(pci) = Outbound::translate_any(&windows, self.base + offset) {
             PciRoot::write_mmio(&self.root, pci, data);
         }
     }

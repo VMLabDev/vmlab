@@ -60,8 +60,14 @@
 //! controllers and the AVS monitor. Its secondary CPUs start through PSCI on
 //! `SMC`, which `virt/psci.rs` serves, and each CPU's MPIDR names it at
 //! affinity level 1 (`reg` of its CPU nodes: 0x000, 0x100, 0x200, 0x300).
-//! The PCIe host, the MIP and RP1 (the network, USB and the agent's UART)
-//! come with RC15 and RC16: until then their range reads 0 (tier T3).
+//! Its PCIe host is the BCM2712's (`pcie.rs`, card RC15) with RP1 behind
+//! it, a PCI function whose BAR 1 the tree puts at PCI 0 and the CPU's
+//! 0x1f_0000_0000, and whose MSI-X messages reach the GIC through the
+//! host's inbound window to the MIP (`mip.rs`); RP1 has its system
+//! information, its MSI-X configuration and the register files of tier T2
+//! of its clocks and GPIO banks (`vmlab_hv_devices::rp1`). RP1's network,
+//! USB and the agent's UART come with RC16: until then they read 0 (tier
+//! T3).
 //!
 //! Sources read: RS3 (the device tree `bcm2711-rpi-4-b.dtb`: the map, its
 //! `ranges` and the GIC interrupt numbers), RS1 *from memory* (the low
@@ -99,6 +105,7 @@ use vmlab_hv_devices::bcm2836::local::{self, CoreLines, LocalController, Timer};
 use vmlab_hv_devices::gic::{self, Gic};
 use vmlab_hv_devices::nic::genet::{self, Genet};
 use vmlab_hv_devices::pl011::{self, Pl011};
+use vmlab_hv_devices::rp1::Rp1;
 use vmlab_hv_devices::sd::card::SdCard;
 use vmlab_hv_devices::sd::sdhci::{self, DmaWindow, Sdhci};
 use vmlab_hv_devices::sd::sdhost::{self, Sdhost};
@@ -350,6 +357,24 @@ pub mod b3 {
     pub const AVS: u64 = 0x10_7d54_2000;
     pub const GICD: u64 = 0x10_7fff_9000;
     pub const GICC: u64 = 0x10_7fff_a000;
+    /// The PCIe host of RP1 (`pcie@1000120000`, `pcie2`), and the two
+    /// MIPs (`msi-controller@1000130000` and `@1000131000`).
+    pub const PCIE: u64 = 0x10_0012_0000;
+    pub const MIP0: u64 = 0x10_0013_0000;
+    pub const MIP1: u64 = 0x10_0013_1000;
+    /// The `ranges` of the host: RP1's 32-bit window (CPU
+    /// 0x1f_0000_0000, 4 GiB, at PCI 0) and the 64-bit one (CPU
+    /// 0x1c_0000_0000, 12 GiB, at PCI 0x4_0000_0000).
+    pub const PCIE_WINDOW: u64 = 0x1f_0000_0000;
+    pub const PCIE_WINDOW_SIZE: u64 = 0x1_0000_0000;
+    pub const PCIE_WINDOW64: u64 = 0x1c_0000_0000;
+    pub const PCIE_WINDOW64_SIZE: u64 = 0x3_0000_0000;
+    /// The `msi-ranges` and `brcm,msi-offset` of each MIP: MIP0's vectors
+    /// 0 to 63 are SPIs 128 to 191, MIP1's 8 to 15 SPIs 255 to 262.
+    pub const MIP0_SPI: u32 = 128;
+    pub const MIP0_VECTORS: (usize, usize) = (0, 64);
+    pub const MIP1_SPI: u32 = 247;
+    pub const MIP1_VECTORS: (usize, usize) = (8, 8);
     /// The interrupts as SPIs of the GIC (the device tree's numbers).
     pub const SYSTEM_TIMER_SPI: u32 = 64;
     pub const MAILBOX_SPI: u32 = 33;
@@ -389,6 +414,11 @@ pub const B3_DEVICES: &[(u64, u64)] = &[
     (b3::AVS, 0xf00),
     (b3::GICD, gic::DISTRIBUTOR_SIZE),
     (b3::GICC, gic::CPU_INTERFACE_SIZE),
+    (b3::PCIE, pcie::SIZE),
+    (b3::MIP0, mip::SIZE),
+    (b3::MIP1, mip::SIZE),
+    (b3::PCIE_WINDOW, b3::PCIE_WINDOW_SIZE),
+    (b3::PCIE_WINDOW64, b3::PCIE_WINDOW64_SIZE),
 ];
 
 /// Whether a device of the Pi 4B decodes `address`.
@@ -561,7 +591,10 @@ pub struct Peripherals {
     /// The NIC of the Pi 4B, connected to the switch when the machine has a
     /// NIC. The Pi 3B's network function is behind the DWC2's hub (RC12).
     genet: Option<Arc<Mutex<Genet>>>,
-    pcie: Option<Arc<Mutex<pcie::Bcm2711Pcie>>>,
+    pcie: Option<Arc<Mutex<pcie::BrcmPcie>>>,
+    /// The Pi 5's MIPs and RP1 behind its host (RC15).
+    mips: Vec<Arc<Mutex<mip::Mip>>>,
+    rp1: Option<Arc<Mutex<Rp1>>>,
     /// The SoC's xHCI of the CM4 behind its MMIO front end (RG4). The
     /// VL805 of the Pi 4B and the Pi 400 is a function of the PCI root.
     soc_xhci: Option<Arc<Mutex<XhciController>>>,
@@ -686,6 +719,12 @@ impl Peripherals {
         }
         if let Some(pcie) = &self.pcie {
             pcie.lock().reset();
+        }
+        for mip in &self.mips {
+            mip.lock().reset();
+        }
+        if let Some(rp1) = &self.rp1 {
+            rp1.lock().reset().map_err(device)?;
         }
         if let Some(xhci) = &self.soc_xhci {
             xhci.lock().reset().map_err(device)?;
@@ -1775,19 +1814,20 @@ pub fn assemble(
     };
 
     // The RNG200 and the SD card's SDHCI of the Pi 5.
-    let (b3_rng, b3_sdio1, card_image) = match (&interrupts.gic, is_b3(board)) {
-        (Some((_, line)), true) => {
-            let (rng, sdio1) = b3_devices(
+    let (b3, card_image) = match (&interrupts.gic, is_b3(board)) {
+        (Some((gic, line)), true) => {
+            let devices = b3_devices(
                 desc,
                 &ram,
+                gic,
                 line.clone(),
                 card_image,
                 &mut on_bus,
                 &mut disks,
             )?;
-            (Some(rng), Some(sdio1), None)
+            (Some(devices), None)
         }
-        _ => (None, None, card_image),
+        _ => (None, card_image),
     };
     let b2 = match interrupts.gic.filter(|_| is_b2(board)) {
         Some((gic, emmc2_line)) => Some(b2_devices(
@@ -1857,19 +1897,36 @@ pub fn assemble(
                 soc_xhci,
             )
         }
-        // The Pi 3B has no PCI host, and the Pi 5's comes with RC15: the
-        // root has nothing on it.
-        None => (
-            Arc::new(Mutex::new(PciRoot::virt(0))),
-            Vec::new(),
-            Vec::new(),
-            b3_rng,
-            b3_sdio1,
-            None,
-            None,
-            None,
-            None,
-        ),
+        // The Pi 5's root has RP1 on it, which its reset puts back with
+        // the root's BARs; the Pi 3B has no PCI host, so its root has
+        // nothing on it.
+        None => match &b3 {
+            Some(devices) => {
+                let bars = devices.pci_root.lock().save_bar_states();
+                (
+                    devices.pci_root.clone(),
+                    Vec::new(),
+                    bars,
+                    Some(devices.rng.clone()),
+                    Some(devices.sdio1.clone()),
+                    None,
+                    Some(devices.pcie.clone()),
+                    None,
+                    None,
+                )
+            }
+            None => (
+                Arc::new(Mutex::new(PciRoot::virt(0))),
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ),
+        },
     };
     let shared = VmShared::emulated(IoBus::new(), mmio_bus, pci_root, ((0, 0), (0, 0)));
     *shared.xhci.lock() = xhci;
@@ -1943,6 +2000,11 @@ pub fn assemble(
             mmcnr,
             genet,
             pcie: pcie_host,
+            mips: b3
+                .as_ref()
+                .map(|devices| devices.mips.clone())
+                .unwrap_or_default(),
+            rp1: b3.as_ref().map(|devices| devices.rp1.clone()),
             soc_xhci,
             files,
             dwc2,
@@ -2026,7 +2088,7 @@ struct B2Devices {
     rng: Arc<Mutex<Rng200>>,
     emmc2: Arc<Mutex<Sdhci>>,
     genet: Arc<Mutex<Genet>>,
-    pcie: Arc<Mutex<pcie::Bcm2711Pcie>>,
+    pcie: Arc<Mutex<pcie::BrcmPcie>>,
     pci_root: Arc<Mutex<PciRoot>>,
     usb: Usb,
 }
@@ -2104,8 +2166,8 @@ fn b2_devices(
     // host's outbound window, which is no window of `VmShared`.
     let pci_root = Arc::new(Mutex::new(PciRoot::virt(0)));
     let msi = Arc::new(pcie::Msi::new(spi(map::PCIE_MSI_SPI)));
-    let outbound = Arc::new(Mutex::new(pcie::Outbound::default()));
-    let pcie_host = Arc::new(Mutex::new(pcie::Bcm2711Pcie::new(
+    let outbound = Arc::new(Mutex::new(pcie::Outbounds::default()));
+    let pcie_host = Arc::new(Mutex::new(pcie::BrcmPcie::bcm2711(
         pci_root.clone(),
         msi.clone(),
         outbound.clone(),
@@ -2169,8 +2231,16 @@ fn b2_devices(
 /// values at power-on.
 type FileBlock = (u64, u64, Kind, &'static [(u64, u32)]);
 
-/// The RNG200 and the SD card's SDHCI of the Pi 5.
-type B3Devices = (Arc<Mutex<Rng200>>, Arc<Mutex<Sdhci>>);
+/// The devices of the Pi 5 that the other groups have not: the RNG200,
+/// the SD card's SDHCI, and the PCIe host with the MIPs and RP1.
+struct B3Devices {
+    rng: Arc<Mutex<Rng200>>,
+    sdio1: Arc<Mutex<Sdhci>>,
+    pcie: Arc<Mutex<pcie::BrcmPcie>>,
+    pci_root: Arc<Mutex<PciRoot>>,
+    mips: Vec<Arc<Mutex<mip::Mip>>>,
+    rp1: Arc<Mutex<Rp1>>,
+}
 
 /// The register files of tier T2 of the Pi 5 (RD4): what the probes of
 /// their drivers write is kept and read back. The calibration of the PCIe
@@ -2206,13 +2276,17 @@ fn b3_files() -> Vec<FileBlock> {
     ]
 }
 
-/// The devices that the Pi 5 has of its own: the RNG200, and the SDHCI of
+/// The devices that the Pi 5 has of its own: the RNG200, the SDHCI of
 /// its SD card in the brcmstb form (its `cfg` range is a register file of
-/// `b3_files`). The SDHCI's DMA reaches RAM at its own addresses: `/soc`
-/// of the Pi 5 has no `dma-ranges`.
+/// `b3_files`), and the PCIe host of RP1 with the two MIPs (RC15). The
+/// SDHCI's DMA reaches RAM at its own addresses: `/soc` of the Pi 5 has no
+/// `dma-ranges`. The root behind the host decodes a BAR at PCI 0, where
+/// the tree puts RP1's peripherals; the CPU reaches it through the host's
+/// outbound windows, which are no window of `VmShared`.
 fn b3_devices(
     desc: &MachineDescription,
     ram: &GuestRam,
+    gic: &Arc<Mutex<Gic>>,
     line: Arc<dyn IrqLine>,
     card_image: Option<crate::factory::SharedImage>,
     on_bus: &mut OnBus<'_>,
@@ -2229,7 +2303,58 @@ fn b3_devices(
         card,
     )));
     on_bus(b3::SDIO1, sdhci::SIZE, sdio1.clone())?;
-    Ok((rng, sdio1))
+
+    let spi = |spi: u32| Gic::spi_line(gic, spi as usize);
+    let new_mip = |base: u32, (first, count): (usize, usize)| {
+        let lines = (first..first + count)
+            .map(|vector| spi(base + vector as u32))
+            .collect();
+        Arc::new(Mutex::new(mip::Mip::new(first, lines)))
+    };
+    let mip0 = new_mip(b3::MIP0_SPI, b3::MIP0_VECTORS);
+    let mip1 = new_mip(b3::MIP1_SPI, b3::MIP1_VECTORS);
+    on_bus(b3::MIP0, mip::SIZE, mip0.clone())?;
+    on_bus(b3::MIP1, mip::SIZE, mip1.clone())?;
+    let inbound = Arc::new(Mutex::new(Vec::new()));
+    let router = Arc::new(mip::MsiRouter::new(
+        inbound.clone(),
+        vec![(b3::MIP0, mip0.clone()), (b3::MIP1, mip1.clone())],
+    ));
+    let pci_root = Arc::new(Mutex::new(PciRoot::raspi5()));
+    let outbound = Arc::new(Mutex::new(pcie::Outbounds::default()));
+    let host = Arc::new(Mutex::new(pcie::BrcmPcie::bcm2712(
+        pci_root.clone(),
+        outbound.clone(),
+        inbound,
+    )));
+    on_bus(b3::PCIE, pcie::SIZE, host.clone())?;
+    for (base, size) in [
+        (b3::PCIE_WINDOW, b3::PCIE_WINDOW_SIZE),
+        (b3::PCIE_WINDOW64, b3::PCIE_WINDOW64_SIZE),
+    ] {
+        on_bus(
+            base,
+            size,
+            Arc::new(Mutex::new(pcie::Window::new(
+                pci_root.clone(),
+                outbound.clone(),
+                base,
+            ))),
+        )?;
+    }
+    let rp1 = Arc::new(Mutex::new(Rp1::new(router)));
+    pci_root
+        .lock()
+        .add_device_at(0, 0, rp1.clone())
+        .map_err(VmmError::Other)?;
+    Ok(B3Devices {
+        rng,
+        sdio1,
+        pcie: host,
+        pci_root,
+        mips: vec![mip0, mip1],
+        rp1,
+    })
 }
 
 /// The SD card of the machine on its image, in the disk registry so that it
@@ -2266,6 +2391,7 @@ impl vmlab_hv_devices::MsiSink for NoMsi {
     fn signal(&self, _: vmlab_hv_devices::MsiMessage) {}
 }
 
+pub mod mip;
 pub mod pcie;
 
 #[cfg(test)]
