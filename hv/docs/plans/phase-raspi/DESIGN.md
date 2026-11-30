@@ -346,7 +346,9 @@ The 3A+, the Zero 2 W, and the CM3 and CM3+ on their IO board have no wired
 network. Their machine gets the LAN9514 network function as a USB adapter on
 the DWC2 port, so that a lab network reaches them (Q4). The 3A+ and the Zero
 2 W have no hub on the board: the machine plugs a generic USB 2.0 hub when it
-needs more than one USB device.
+needs more than one USB device. Built by RC13 (`RC13-REPORT.md`): the six
+board tables, the adapter (a USB2514 hub with the LAN9514's function on port
+1), the RNG and the thermal file, and snapshots of every device of B1.
 
 ### RD4. Group B3: BCM2712 and RP1 (third)
 
@@ -550,7 +552,11 @@ x86_64 host.
   child of the PL011 waits on two timeouts of 2 s until RF6 disables it.
 - **RU5.** The full list of mailbox tags that the images send. RC1.
 - **RU6.** Which registers the RP1 clock driver and the BCM2712 PCIe driver
-  wait on. RC15.
+  wait on. RC15. Answered in `RC15-REPORT.md`: the PCIe driver waits on the root
+  complex bit and the link bits of `0x4068` (after `PERSTB` of `0x4064`)
+  and on the MDIO write's done bit. The clock driver waits on each PLL's
+  `LOCK` and on each frequency counter's `DONE`, and it needs `IMPL` on
+  the PLL dividers.
 - **RU7.** Which keys the `config.txt` of each image has, and whether Ubuntu
   uses `os_prefix`. RC3 reads the two images and adds their files as test
   fixtures (text files only).

@@ -31,7 +31,10 @@ use std::sync::Arc;
 
 use vm_memory::{Bytes, GuestAddress};
 
-use super::{Attached, PointerEvent, UsbDevice, UsbSpeed, UsbTransfer, state::invalid};
+use super::{
+    Attached, PointerEvent, UsbDevice, UsbSpeed, UsbTransfer,
+    state::{Reader, Writer, invalid},
+};
 use crate::pl031::Clock;
 use crate::{BusDevice, DeviceError, GuestMemory, IrqLine, Resettable, Snapshot};
 
@@ -70,6 +73,8 @@ const PRTINT: u32 = 1 << 24;
 const HCHINT: u32 = 1 << 25;
 const PTXFEMP: u32 = 1 << 26;
 const CONIDSTSCHNG: u32 = 1 << 28;
+/// The remote wakeup of the device on a suspended port (`WkUpInt`).
+const WKUPINT: u32 = 1 << 31;
 /// The bits that the core computes: a write leaves them.
 const GINTSTS_READ_ONLY: u32 = CURMOD | (1 << 4) | NPTXFEMP | 0xc0 | PRTINT | HCHINT | PTXFEMP;
 
@@ -262,7 +267,26 @@ impl Dwc2 {
                 self.run(n);
             }
         }
+        self.wake();
         self.update_irq();
+    }
+
+    /// The remote wakeup of a suspended device (card RC13): the hubs resume
+    /// the ports whose device signals it, and when the root port is
+    /// suspended and its device signals it the core detects the wakeup: it
+    /// drives resume (`PRTRES`) and raises `WkUpInt`. The driver ends the
+    /// resume by clearing `PRTRES`, which leaves the port out of suspend.
+    /// Without it a keyboard that Linux autosuspends behind the hub never
+    /// types again.
+    fn wake(&mut self) {
+        let Some(root) = &mut self.root else {
+            return;
+        };
+        root.device.resume_ports();
+        if self.hprt & PRTSUSP != 0 && self.hprt & PRTRES == 0 && root.device.remote_wakeup() {
+            self.hprt |= PRTRES;
+            self.gintsts |= WKUPINT;
+        }
     }
 
     fn connected(&self) -> bool {
@@ -425,6 +449,10 @@ impl Dwc2 {
         }
         hprt = (hprt & !(PRTPWR | PRTRST | PRTSUSP | PRTRES | PRTTSTCTL))
             | (value & (PRTPWR | PRTSUSP | PRTRES | PRTTSTCTL));
+        // The end of a resume leaves the port out of suspend.
+        if self.hprt & PRTRES != 0 && value & PRTRES == 0 {
+            hprt &= !PRTSUSP;
+        }
         let was_reset = self.hprt & PRTRST != 0;
         if value & PRTPWR == 0 {
             hprt &= !(PRTENA | PRTRST);
@@ -563,18 +591,93 @@ impl Resettable for Dwc2 {
     }
 }
 
+/// The controller in a snapshot (RG7, card RC13): its registers, its
+/// channels, the frame counter's start, which is a time of the machine's
+/// clock that the machine restores before its devices, and the device on
+/// the root port with the devices behind it. A channel runs its transfer
+/// when it is enabled, so no transfer is in flight at a save: a NAKed one
+/// stays enabled and the poll asks again after the restore.
 impl Snapshot for Dwc2 {
     fn state_id(&self) -> String {
         self.id.clone()
     }
-    /// A Raspberry Pi takes no snapshot yet (RG7, card RC13).
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
-        Err(DeviceError::State(
-            "the DWC2 of a Raspberry Pi takes no snapshot yet (RG7)".into(),
-        ))
+        let mut w = Writer(b"VHVDWC01".to_vec());
+        w.u64(self.regs.len() as u64);
+        for &value in &self.regs {
+            w.u64(u64::from(value));
+        }
+        w.u64(u64::from(self.gintsts));
+        w.u64(u64::from(self.hprt));
+        for channel in &self.channels {
+            for value in [
+                channel.hcchar,
+                channel.hcsplt,
+                channel.hcint,
+                channel.hcintmsk,
+                channel.hctsiz,
+                channel.hcdma,
+            ] {
+                w.u64(u64::from(value));
+            }
+        }
+        w.u64(self.frame_start);
+        w.u64(u64::from(self.last_frame));
+        w.u64(u64::from(self.root.is_some()));
+        if let Some(root) = &self.root {
+            root.save(&mut w)?;
+        }
+        Ok(w.0)
     }
-    fn restore_state(&mut self, _state: &[u8]) -> Result<(), DeviceError> {
-        Err(invalid())
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let mut r = Reader(bytes);
+        if r.take(8)? != b"VHVDWC01" {
+            return Err(invalid());
+        }
+        if r.u64()? != self.regs.len() as u64 {
+            return Err(invalid());
+        }
+        let mut regs = vec![0u32; self.regs.len()];
+        for value in &mut regs {
+            *value = r.u32()?;
+        }
+        let gintsts = r.u32()?;
+        let hprt = r.u32()?;
+        let mut channels = [Channel::default(); CHANNELS];
+        for channel in &mut channels {
+            let mut values = [0u32; 6];
+            for value in &mut values {
+                *value = r.u32()?;
+            }
+            let [hcchar, hcsplt, hcint, hcintmsk, hctsiz, hcdma] = values;
+            *channel = Channel {
+                hcchar,
+                hcsplt,
+                hcint,
+                hcintmsk,
+                hctsiz,
+                hcdma,
+            };
+        }
+        let frame_start = r.u64()?;
+        let last_frame = r.u32()?;
+        if r.bool()? != self.root.is_some() {
+            return Err(DeviceError::State(
+                "the DWC2 of the snapshot has another device on its root port".into(),
+            ));
+        }
+        if let Some(root) = &mut self.root {
+            root.restore(&mut r)?;
+        }
+        r.end()?;
+        self.regs = regs;
+        self.gintsts = gintsts;
+        self.hprt = hprt;
+        self.channels = channels;
+        self.frame_start = frame_start;
+        self.last_frame = last_frame;
+        self.update_irq();
+        Ok(())
     }
 }
 

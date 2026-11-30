@@ -54,6 +54,10 @@ the Pi 4B, the Pi 400 and the CM4 to agent ready. It needs `curl`, `xz`,
 mtools, the `aarch64-unknown-linux-musl` Rust target and, to read the
 framebuffer, `tesseract`.
 
+With the same image and agent it runs RO4 and RO7 of group B1
+(`s1_raspi_b1_acceptance.rs`, card RC13): Raspberry Pi OS Lite on the Pi 3B,
+the 3B+, the 3A+, the CM3, the CM3+ and the Zero 2 W to agent ready.
+
 The real PipeWire and PulseAudio smoke tests inspect sinks with `pw-dump`
 and `pactl --format=json list sinks`, respectively. They print `SKIP` directly
 to the gate log when the session or inspection tool is unavailable, there

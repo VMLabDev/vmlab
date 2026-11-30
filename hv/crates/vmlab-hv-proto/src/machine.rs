@@ -542,6 +542,19 @@ pub enum RaspiBoard {
     /// The Raspberry Pi 3 Model B: a BCM2837 with four Cortex-A53 and the
     /// two interrupt controllers of the BCM2836 family (group B1, RC10).
     Pi3b,
+    /// The Raspberry Pi 3 Model B+: the BCM2837B0, its LAN7800 behind two
+    /// LAN7515 hubs (card RC13).
+    Pi3bplus,
+    /// The Raspberry Pi 3 Model A+: the BCM2837B0 with 512 MiB and no wired
+    /// network, which gets a USB network adapter (Q4, card RC13).
+    Pi3aplus,
+    /// The Compute Module 3 on its IO board: no wired network (Q4, RC13).
+    Cm3,
+    /// The Compute Module 3+ on its IO board: no wired network (Q4, RC13).
+    Cm3plus,
+    /// The Raspberry Pi Zero 2 W: the RP3A0 with 512 MiB and no wired
+    /// network (Q4, card RC13).
+    Zero2w,
     /// The Raspberry Pi 5: a BCM2712 with four Cortex-A76, its GIC-400
     /// and PSCI on `SMC` (group B3, RC14). RP1 behind its PCIe host comes
     /// with RC15 and RC16.

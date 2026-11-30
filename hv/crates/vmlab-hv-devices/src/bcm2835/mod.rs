@@ -24,6 +24,7 @@ pub mod mphi;
 pub mod pm;
 pub mod property;
 pub mod regfile;
+pub mod rng;
 pub mod rng200;
 pub mod systimer;
 

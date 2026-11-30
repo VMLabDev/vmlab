@@ -42,7 +42,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use crate::pl031::Clock;
-use crate::{BusDevice, DeviceError, IrqLine, Resettable};
+use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
 
 /// The size of the register block.
 pub const SIZE: u64 = 0x100;
@@ -364,6 +364,105 @@ impl Resettable for LocalController {
         self.timer_flag = false;
         self.timer_start_ns = self.clock.now_ns();
         self.update();
+        Ok(())
+    }
+}
+
+const MAGIC: &[u8; 8] = b"RPILIC01";
+
+/// One core in a snapshot.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedCore {
+    timer_control: u32,
+    mailbox_control: u32,
+    mailboxes: [u32; 4],
+    timers: u32,
+}
+
+/// The controller in a snapshot (RG7, card RC13): its registers, the
+/// levels of its inputs at the save, and the local timer, whose start is a
+/// time of the machine's clock, which the machine restores before its
+/// devices.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    cores: Vec<SavedCore>,
+    gpu_route: u32,
+    gpu_irq: bool,
+    gpu_fiq: bool,
+    timer_route: u32,
+    timer_control: u32,
+    timer_flag: bool,
+    timer_start_ns: u64,
+}
+
+impl Snapshot for LocalController {
+    fn state_id(&self) -> String {
+        "raspi/local-intc".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        crate::bcm2835::save_state(
+            MAGIC,
+            &Saved {
+                cores: self
+                    .cores
+                    .iter()
+                    .map(|core| SavedCore {
+                        timer_control: core.timer_control,
+                        mailbox_control: core.mailbox_control,
+                        mailboxes: core.mailboxes,
+                        timers: core.timers,
+                    })
+                    .collect(),
+                gpu_route: self.gpu_route,
+                gpu_irq: self.gpu_irq,
+                gpu_fiq: self.gpu_fiq,
+                timer_route: self.timer_route,
+                timer_control: self.timer_control,
+                timer_flag: self.timer_flag,
+                timer_start_ns: self.timer_start_ns,
+            },
+        )
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let saved: Saved = crate::bcm2835::load_state(MAGIC, bytes, "raspi/local-intc")?;
+        let fits = saved.cores.len() == CORES
+            && saved.cores.iter().all(|core| {
+                core.timer_control <= 0xff && core.mailbox_control <= 0xff && core.timers <= 0xf
+            })
+            && saved.gpu_route <= 0xf
+            && saved.timer_route <= 7
+            && saved.timer_control & (FLAG | RELOAD_NOW) == 0;
+        if !fits {
+            return Err(DeviceError::State(
+                "raspi/local-intc: the state has bits or cores the controller lacks".into(),
+            ));
+        }
+        for (core, saved) in self.cores.iter_mut().zip(&saved.cores) {
+            core.timer_control = saved.timer_control;
+            core.mailbox_control = saved.mailbox_control;
+            core.mailboxes = saved.mailboxes;
+            core.timers = saved.timers;
+        }
+        self.gpu_route = saved.gpu_route;
+        self.gpu_irq = saved.gpu_irq;
+        self.gpu_fiq = saved.gpu_fiq;
+        self.timer_route = saved.timer_route;
+        self.timer_control = saved.timer_control;
+        self.timer_flag = saved.timer_flag;
+        self.timer_start_ns = saved.timer_start_ns;
+        // Drive each core's lines, whatever they were before the restore.
+        for n in 0..CORES {
+            let (irq, fiq) = self.sources(n);
+            let (irq, fiq) = (irq != 0, fiq != 0);
+            self.cores[n].irq = irq;
+            self.cores[n].fiq = fiq;
+            if let Some(lines) = self.lines.get(n) {
+                lines.irq.set_level(irq);
+                lines.fiq.set_level(fiq);
+            }
+        }
         Ok(())
     }
 }

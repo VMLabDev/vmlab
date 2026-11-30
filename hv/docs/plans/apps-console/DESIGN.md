@@ -654,6 +654,64 @@ control socket of `vmlab-hv` (S1 of the hv specification).
   which does not exist yet; `console_session` is what they ask. Left open:
   the install at template build.
 
+- **Result (AC7, 2026-11-30).** B1 to B7 are built. The vocabulary
+  (`guest/agent-proto/src/app.rs`) has `AppMode::Console`, the agent records
+  `window_opened`, `window_changed` (with `suspended`, for W11),
+  `window_closed`, `window_refused` and `focused`, the host records `focus`,
+  `raise` and `close`, and the feature `app_console`, which the Windows agent
+  advertises. The agent (`guest/agent/src/app.rs`, `open_console`, over
+  `Platform::app_console`; the Windows half is
+  `guest/agent/src/windows/appwin/console.rs`) makes the job, has the helper
+  watch it, starts the program in the console session in it (with `--cwd`),
+  relays the helper's lines as records, passes the host's requests to the
+  helper and ends the session on any other host record, reports the started
+  program's code once the job is empty (B3), and closes the job on a host
+  close (B7). The broker (`src/labd/app_share.rs`) takes `mode = "console"`,
+  binds no conns socket, relays the client's `focus`, `raise` and `close` to
+  the agent and nothing else, and answers with the control socket, the
+  machine's `display.sock` and `console_user`. It refuses by name, before it
+  opens anything: a machine on QEMU, one without `window_device`, no
+  program, nobody logged on at the console (naming `autologon = true`), and
+  `--user` for an account other than the console's (Q3, which AC6 left
+  here). The CLI (`src/appshare/mod.rs`) takes `--via console`; `select_mode`
+  picks it for a Windows VM with `window_device = true` when the host has
+  `vmlab-hv-viewer`, else RDP as before. It starts the viewer with
+  `--display`, `--app-control`, `--machine`, `--lab-socket` and
+  `--clipboard` when asked, waits for it and exits with its code; Ctrl-C
+  ends the viewer, whose hang-up closes the session. U4: the words are
+  `--via console`; the first console `app run` of a machine whose helper
+  finds no IVSHMEM device installs the driver as `vmlab machine
+  install-window-driver` does (when the driver files are among the guest
+  assets) and opens again. The proof: broker tests
+  (`a_console_open_relays_windows_out_and_requests_in`,
+  `an_agent_that_writes_a_request_is_refused`,
+  `console_opens_are_refused_by_name`), agent tests over a fake console
+  (`app_test::console_*`) and the translation of the helper's lines
+  (`appwin::tests::the_helper_lines_become_app_records`), the conformance
+  case `app_console` (an open with a logon or with no program is refused),
+  the CLI tests of the selection and the viewer's arguments, and
+  `docs/protocol.md`, `docs/agent-protocol.md` and the manual page of
+  `app run`. The live run is `measure/ac7/` on helios: Windows 11 26100,
+  Secure Boot off, a 2D guest, the window device, the agent, vmlab and
+  vmlab-hv of the card (`results/`). `vmlab up` updated the template's agent
+  to the card's, logged `ac7` on at the console after one guest restart, and
+  `install-window-driver` published the IVSHMEM driver. Before the logon,
+  the open was refused by name ("nobody is logged on at the console of
+  `win`"). With it, one `machine.app_open` of mode `console` started
+  `charmap.exe` and `winver.exe` through PowerShell in one job; the session
+  answered with `console_user` `...\ac7`, the control socket and
+  `display.sock`, and the agent sent `window_opened` for "About Windows" and
+  "Character Map" (two slots, two ids), `window_changed` as the focus moved,
+  and `window_closed` for both after `close`.
+  - **K1. The focus round trip through the broker** (B6, Q4), from writing
+    `focus` on the control socket to reading `focused`, over viewer → labd →
+    agent → helper and back (`focus.py`), 30 requests alternating between
+    the two windows while the host clicked the guest desktop once a second:
+    **median 24.4 ms**, mean 26.5 ms, min 11.1 ms, max 77.1 ms, 30 of 30
+    `ok`. The median is under 30 ms, so focus stays on the broker and the
+    region field of B6 (L2 `0x64`, `0x68`) stays reserved and unused. The host
+    was loaded (load average 24 to 36 on 32 cores) during the run.
+
 ### P2. The rest of a desktop
 
 Host resize (`resize`, W9). Popups and menus as surfaces with a parent.

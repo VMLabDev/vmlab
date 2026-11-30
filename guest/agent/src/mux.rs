@@ -893,6 +893,17 @@ pub trait Platform: Sync {
     /// (apps console H7), writing only what differs; `Ok(true)` when
     /// something was written. Only asked of a platform advertising
     /// `features::AUTOLOGON`.
+    /// Start a console app session (apps console B1): `argv` in the console
+    /// session inside a job, its windows served by the capture helper, whose
+    /// records arrive on `events`. The error is what the open fails with.
+    fn app_console(
+        &self,
+        _argv: &[String],
+        _cwd: Option<&str>,
+        _events: std::sync::mpsc::Sender<crate::app::ConsoleEvent>,
+    ) -> Result<Arc<dyn crate::app::ConsoleApp>, String> {
+        Err("shared apps through the console need a Windows guest".into())
+    }
     fn set_autologon(&self, _logon: &Logon) -> Result<bool, String> {
         Err("autologon needs a Windows guest".into())
     }

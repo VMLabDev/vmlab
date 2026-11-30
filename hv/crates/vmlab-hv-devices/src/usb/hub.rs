@@ -13,7 +13,8 @@
 //! and 3B+ names (`usb424,9514`, `usb424,2514`).
 
 use super::{
-    Attached, PointerEvent, SetupPacket, UsbDevice, UsbSpeed, UsbTransfer, state::invalid,
+    Attached, PointerEvent, SetupPacket, UsbDevice, UsbSpeed, UsbTransfer,
+    state::{Reader, Writer, invalid},
 };
 use crate::{DeviceError, Snapshot};
 
@@ -340,6 +341,7 @@ impl UsbDevice for Hub {
         if self.configuration == 0 {
             return UsbTransfer::Nak;
         }
+        self.resume_ports();
         let mut bitmap = vec![0u8; self.ports.len() / 8 + 1];
         for (index, port) in self.ports.iter().enumerate() {
             if port.changed() {
@@ -352,6 +354,19 @@ impl UsbDevice for Hub {
         }
         bitmap.truncate(max_length);
         UsbTransfer::Ack(bitmap)
+    }
+
+    fn resume_ports(&mut self) {
+        for port in &mut self.ports {
+            let Some(device) = &mut port.device else {
+                continue;
+            };
+            device.device.resume_ports();
+            if port.suspended && device.device.remote_wakeup() {
+                port.suspended = false;
+                port.suspend_change = true;
+            }
+        }
     }
 
     fn downstream(&mut self) -> Vec<&mut Attached> {
@@ -392,18 +407,89 @@ impl UsbDevice for Hub {
     }
 }
 
+/// The hub in a snapshot (RG7, card RC13): its device state, each port's
+/// bits, and the device on each port with its own section.
 impl Snapshot for Hub {
     fn state_id(&self) -> String {
         "usb-hub".into()
     }
-    /// A Raspberry Pi takes no snapshot yet (RG7, card RC13).
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
-        Err(DeviceError::State(
-            "the USB hub of a Raspberry Pi takes no snapshot yet (RG7)".into(),
-        ))
+        let mut w = Writer(b"VHVHUB01".to_vec());
+        w.u64(u64::from(self.configuration));
+        w.u64(u64::from(self.remote_wakeup));
+        w.u64(u64::from(self.halted));
+        w.u64(self.ports.len() as u64);
+        for port in &self.ports {
+            for bit in [
+                port.power,
+                port.enabled,
+                port.suspended,
+                port.indicator,
+                port.connect_change,
+                port.enable_change,
+                port.suspend_change,
+                port.reset_change,
+            ] {
+                w.u64(u64::from(bit));
+            }
+            w.u64(u64::from(port.device.is_some()));
+            if let Some(device) = &port.device {
+                device.save(&mut w)?;
+            }
+        }
+        Ok(w.0)
     }
-    fn restore_state(&mut self, _state: &[u8]) -> Result<(), DeviceError> {
-        Err(invalid())
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let mut r = Reader(bytes);
+        if r.take(8)? != b"VHVHUB01" {
+            return Err(invalid());
+        }
+        let configuration = u8::try_from(r.u64()?).map_err(|_| invalid())?;
+        if configuration > 1 {
+            return Err(invalid());
+        }
+        let remote_wakeup = r.bool()?;
+        let halted = r.bool()?;
+        if r.u64()? != self.ports.len() as u64 {
+            return Err(invalid());
+        }
+        for port in &mut self.ports {
+            let mut bits = [false; 8];
+            for bit in &mut bits {
+                *bit = r.bool()?;
+            }
+            if r.bool()? != port.device.is_some() {
+                return Err(DeviceError::State(
+                    "the hub of the snapshot has its devices on other ports".into(),
+                ));
+            }
+            if let Some(device) = &mut port.device {
+                device.restore(&mut r)?;
+            }
+            let [
+                power,
+                enabled,
+                suspended,
+                indicator,
+                connect,
+                enable,
+                suspend,
+                reset,
+            ] = bits;
+            port.power = power;
+            port.enabled = enabled;
+            port.suspended = suspended;
+            port.indicator = indicator;
+            port.connect_change = connect;
+            port.enable_change = enable;
+            port.suspend_change = suspend;
+            port.reset_change = reset;
+        }
+        r.end()?;
+        self.configuration = configuration;
+        self.remote_wakeup = remote_wakeup;
+        self.halted = halted;
+        Ok(())
     }
 }
 
@@ -456,6 +542,42 @@ mod tests {
             hub.control(setup(0xa3, 0, 0, 7, 4), &[]),
             UsbTransfer::Stall
         );
+    }
+
+    /// A keyboard on a suspended port that has a key to report wakes: the
+    /// hub resumes the port, sets its suspend change, and with its own
+    /// remote wakeup on signals upstream (card RC13).
+    #[test]
+    fn a_suspended_keyboard_with_a_key_resumes_its_port() {
+        let mut hub = Hub::new(LAN9514_HUB);
+        hub.attach(2, Box::new(Keyboard::new("k"))).unwrap();
+        ack(hub.control(setup(0, 9, 1, 0, 0), &[]));
+        ack(hub.control(setup(0x23, 3, PORT_POWER, 2, 0), &[]));
+        ack(hub.control(setup(0x23, 1, C_PORT_CONNECTION, 2, 0), &[]));
+        ack(hub.control(setup(0x23, 3, PORT_RESET, 2, 0), &[]));
+        ack(hub.control(setup(0x23, 1, C_PORT_RESET, 2, 0), &[]));
+        // The keyboard configured with its remote wakeup on, as Linux
+        // does before it autosuspends a HID device that is open.
+        {
+            let keyboard = &mut hub.downstream()[0].device;
+            ack(keyboard.control(setup(0, 9, 1, 0, 0), &[]));
+            ack(keyboard.control(setup(0, 3, 1, 0, 0), &[]));
+        }
+        ack(hub.control(setup(0, 3, 1, 0, 0), &[]));
+        ack(hub.control(setup(0x23, 3, PORT_SUSPEND, 2, 0), &[]));
+        let status = ack(hub.control(setup(0xa3, 0, 0, 2, 4), &[]));
+        assert_eq!(status[0] & 0x04, 0x04, "suspended");
+        hub.resume_ports();
+        assert!(!hub.remote_wakeup(), "nothing to report yet");
+        hub.inject_key("a", true).unwrap();
+        hub.resume_ports();
+        let status = ack(hub.control(setup(0xa3, 0, 0, 2, 4), &[]));
+        assert_eq!(status[0] & 0x04, 0, "resumed");
+        assert_eq!(status[2] & 0x04, 0x04, "the suspend changed");
+        assert!(hub.remote_wakeup());
+        assert_eq!(hub.transfer(0x81, &[], 1), UsbTransfer::Ack(vec![1 << 2]));
+        ack(hub.control(setup(0x23, 1, C_PORT_SUSPEND, 2, 0), &[]));
+        assert_eq!(hub.transfer(0x81, &[], 1), UsbTransfer::Nak);
     }
 
     #[test]

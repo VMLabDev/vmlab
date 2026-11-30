@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use crate::{BusDevice, DeviceError, IrqLine, Resettable};
+use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
 
 /// The size of the register block.
 pub const SIZE: u64 = 0x28;
@@ -241,6 +241,63 @@ impl Resettable for ArmController {
         self.arm_enable = 0;
         self.fiq_control = 0;
         self.update();
+        Ok(())
+    }
+}
+
+const MAGIC: &[u8; 8] = b"RPIAIC01";
+
+/// The controller in a snapshot (RG7, card RC13): its registers and the
+/// levels of its inputs at the save, which the devices restored after it
+/// drive again.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    gpu_levels: u64,
+    arm_levels: u32,
+    gpu_enable: u64,
+    arm_enable: u32,
+    fiq_control: u32,
+}
+
+impl Snapshot for ArmController {
+    fn state_id(&self) -> String {
+        "raspi/armctrl".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        crate::bcm2835::save_state(
+            MAGIC,
+            &Saved {
+                gpu_levels: self.gpu_levels,
+                arm_levels: self.arm_levels,
+                gpu_enable: self.gpu_enable,
+                arm_enable: self.arm_enable,
+                fiq_control: self.fiq_control,
+            },
+        )
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let saved: Saved = crate::bcm2835::load_state(MAGIC, bytes, "raspi/armctrl")?;
+        if saved.arm_levels > 0xff
+            || saved.arm_enable > 0xff
+            || saved.fiq_control > 0xff
+            || saved.fiq_control & 0x7f > LAST_FIQ_SOURCE
+        {
+            return Err(DeviceError::State(
+                "raspi/armctrl: the state has bits the controller lacks".into(),
+            ));
+        }
+        self.gpu_levels = saved.gpu_levels;
+        self.arm_levels = saved.arm_levels;
+        self.gpu_enable = saved.gpu_enable;
+        self.arm_enable = saved.arm_enable;
+        self.fiq_control = saved.fiq_control;
+        // Drive both outputs, whatever they were before the restore.
+        self.irq_level = self.pending() != 0 || self.arm_levels & self.arm_enable != 0;
+        self.fiq_level = self.fiq_source_high();
+        self.irq.set_level(self.irq_level);
+        self.fiq.set_level(self.fiq_level);
         Ok(())
     }
 }

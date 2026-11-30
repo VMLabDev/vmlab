@@ -358,6 +358,19 @@ asahi-z2 dir='target/asahi-z2':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_M1N1="$src/build/m1n1.macho" VMLAB_HV_TEST_APPLE_LINUX="$boot" VMLAB_HV_TEST_APPLE_PROXYCLIENT="$src/proxyclient" VMLAB_HV_TEST_APPLE_P4="uv run --no-project --with pyserial==3.5 --with construct==2.10.70 python3 -I $PWD/scripts/asahi-proxy-p4.py" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1
 
+# Run the proof of asahi Z7: m1n1 v1.9.9 (a development build) and Linux with virtio-mmio built from their pinned sources in dir (P7), with an ext4 root image; Linux mounts its root from virtio-blk beside the Apple devices and gets a DHCP lease on virtio-net
+[group('test')]
+asahi-z7 dir='target/asahi-z7':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	boot=$(scripts/asahi-linux.sh "{{dir}}/linux" "$src/build/m1n1.macho" z7)
+	[ -n "$boot" ] && [ -s "$boot" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_Z7_LINUX="$boot" VMLAB_HV_TEST_APPLE_Z7_ROOT="$(dirname "$boot")/root.img" cargo test --release -p vmlab-hv-tests --test s1_apple linux_mounts_its_root -- --nocapture --test-threads 1
+
 # Run S1 of the DWC2 (raspi RC12): the kernel of Raspberry Pi OS Lite, pinned and cached in dir, boots on our Pi 3B (a release build) into the image's initial RAM disk, gets a DHCP lease through the LAN9514 behind the DWC2's hub, then through the 3B+'s LAN7800, and moves 100 MiB each way over TCP, checked by SHA-256, and a SysRq typed on the hub's USB keyboard reaches the console; the serial logs go to dir/usb3b-<nic>.log
 [group('test')]
 raspi3b-usb-s1 dir='target/raspi-sd':
@@ -369,7 +382,7 @@ raspi3b-usb-s1 dir='target/raspi-sd':
 	target=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 	VMLAB_HV_BIN="$target/release/vmlab-hv" VMLAB_HV_TEST_RASPI_SD_KERNEL="$inputs/kernel8.img" VMLAB_HV_TEST_RASPI3B_USB_DTB="$inputs/raspi3b-usb.dtb" VMLAB_HV_TEST_RASPI3B_INITRD="$inputs/initramfs8" VMLAB_HV_TEST_RASPI3B_USB_LOG_DIR="$inputs" cargo test --release -p vmlab-hv-tests --test s1_raspi the_dwc2 -- --nocapture --test-threads 1
 
-# Run S1 of the firmware stage (raspi RC3): the pinned Raspberry Pi OS Lite and Ubuntu Server images, cached in dir, boot on the Pi 4B (a release build) through the firmware stage, with no kernel and no tree given from outside, to the serial login, reboot from inside with Alt+SysRq+B and reach the login again
+# Run S1 of the firmware stage (raspi RC3) and RO4 of groups B2 and B1 (RC7, RC13): the pinned Raspberry Pi OS Lite and Ubuntu Server images, cached in dir, boot on the Pi 4B and Raspberry Pi OS Lite also on the Pi 400, the CM4 and the six boards of B1 (a release build) through the firmware stage, with no kernel and no tree given from outside, to the serial login, reboot from inside with Alt+SysRq+B and reach the login again
 [group('test')]
 raspi-s1-firmware dir='target/raspi-images':
 	#!/usr/bin/env bash
@@ -406,6 +419,28 @@ raspi-s1-pi5 dir='target/raspi-images':
 	target=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 	VMLAB_HV_BIN="$target/release/vmlab-hv" VMLAB_HV_TEST_RASPIOS_IMAGE="$(realpath "$images/raspios.img")" VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE="$(realpath "$images/ubuntu.img")" cargo test -p vmlab-hv-tests --test s1_raspi5 -- --nocapture --test-threads 1
 
+# Run RO4 and RO7 of raspi RC13 on group B1: Raspberry Pi OS Lite, pinned and cached in dir, boots on the six boards of B1 (a release build) through the firmware stage to the serial login and to agent ready with RV2's first-boot files; each run's kernel log and serial log go to dir/ro4-b1, which `just raspi-ro3` reads
+[group('test')]
+raspi-b1-ro4 dir='target/raspi-images' filter='':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	images=$(scripts/raspi-images.sh "{{dir}}")
+	[ -n "$images" ] && [ -d "$images" ] || exit 1
+	../guest/build-agent.sh linux-aarch64
+	# A release build, as for raspi-s1-firmware.
+	cargo build --release -p vmlab-hv
+	target=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+	VMLAB_HV_TEST_RASPI_HV_BIN="$target/release/vmlab-hv" VMLAB_HV_TEST_RASPIOS_IMAGE="$(realpath "$images/raspios.img")" VMLAB_HV_TEST_RASPI_AGENT="$(realpath ../guest/dist/agent/linux-aarch64/vmlab-agent)" VMLAB_HV_TEST_RASPI_RO4_OUT="$(realpath "$images")/ro4-b1" cargo test -p vmlab-hv-tests --test s1_raspi_b1_acceptance {{filter}} -- --nocapture
+
+# Run RO3 of raspi RC13 with the QEMU side: Raspberry Pi OS Lite, cached in dir, boots on QEMU's raspi3b and raspi3ap with the image's kernel and tree and ignore_loglevel, and the driver lines of its log are compared with those of the dmesg that `just raspi-b1-ro4` wrote for the Pi 3B and the 3A+, against the allow-list of scripts/raspi-ro3.py
+[group('test')]
+raspi-ro3 dir='target/raspi-images':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	images=$(scripts/raspi-images.sh "{{dir}}")
+	[ -n "$images" ] && [ -d "$images" ] || exit 1
+	python3 scripts/raspi-ro3.py "$images/raspios.img" "$images/ro4-b1" "$images/ro3"
+
 # Run RO2 of raspi RC1: the boot lockstep of the pinned Raspberry Pi OS kernel on our Pi 4B against QEMU's raspi4b at EL1, with one CPU in the tree, from the kernel entry to the first read of a device that our machine lacks; dir caches the inputs, resync is how many CPU differences the run goes past
 [group('test')]
 raspi-lockstep dir='target/raspi-s1' resync='0': tcg-a64-plugin-build
@@ -437,9 +472,9 @@ raspi3b-lockstep dir='target/raspi-s1' resync='0' counter='62500000': tcg-a64-pl
 	for cpu in 1 2 3; do fdtput -r "$work/one-cpu.dtb" "/cpus/cpu@$cpu"; done
 	cargo run --release -p vmlab-hv-vmm --example a64_boot_lockstep -- --plugin "$PWD/target/tcg/a64lock.so" --dir "$work" --raspi-board pi3b --counter-hz "{{counter}}" --raspi-kernel "$inputs/Image" --raspi-dtb "$work/one-cpu.dtb" --append "console=ttyAMA0,115200 earlycon=pl011,mmio32,0x3f201000 ignore_loglevel" --resync "{{resync}}"
 
-# Run RO2 of raspi RC11: the boot lockstep of Raspberry Pi OS Lite's kernel on our Pi 3B against QEMU's raspi3b at EL1 with the image as its SD card, with one CPU in the tree, from the kernel entry to the mount of the root from SDHOST, past the devices of B1 that are not here yet (the RNG, the DWC2, the thermal sensor), whose answers are taken from the leader; dir caches the inputs, resync is how many CPU differences the run goes past
+# Run RO2 of raspi RC11 and RC13: the boot lockstep of Raspberry Pi OS Lite's kernel on our Pi 3B against QEMU's raspi3b at EL1 with the image as its SD card, with one CPU in the tree, from the kernel entry until the serial log holds `until` (RC11: the mount of the root from SDHOST) or after max instructions (0: no limit); past 1 takes the answers of a device that our machine lacks from the leader (RC11 ran past the RNG, the DWC2 and the thermal sensor, which RC13 added); dir caches the inputs, resync is how many CPU differences the run goes past
 [group('test')]
-raspi3b-sd-lockstep dir='target/raspi-sd' resync='0' counter='62500000': tcg-a64-plugin-build
+raspi3b-sd-lockstep dir='target/raspi-sd' resync='0' counter='62500000' until='EXT4-fs (mmcblk0p2): mounted filesystem' max='0' past='0': tcg-a64-plugin-build
 	#!/usr/bin/env bash
 	set -euo pipefail
 	inputs=$(realpath "$(scripts/raspi-sd-inputs.sh "{{dir}}")")
@@ -452,7 +487,8 @@ raspi3b-sd-lockstep dir='target/raspi-sd' resync='0' counter='62500000': tcg-a64
 	for cpu in 1 2 3; do fdtput -r "$work/one-cpu.dtb" "/cpus/cpu@$cpu"; done
 	fdtput -t s "$work/one-cpu.dtb" /soc/serial@7e201000/bluetooth status disabled
 	root=$(tr ' ' '\n' < "$inputs/cmdline.txt" | grep '^root=')
-	cargo run --release -p vmlab-hv-vmm --example a64_boot_lockstep -- --plugin "$PWD/target/tcg/a64lock.so" --dir "$work" --raspi-board pi3b --counter-hz "{{counter}}" --raspi-kernel "$inputs/Image" --raspi-dtb "$work/one-cpu.dtb" --raspi-sd "$(ls "$inputs"/*-lite.img)" --append "console=ttyAMA1,115200 earlycon=pl011,mmio32,0x3f201000 $root rootfstype=ext4 rootwait ignore_loglevel" --until "EXT4-fs (mmcblk0p2): mounted filesystem" --past-missing 1 --resync "{{resync}}"
+	max=(); [ "{{max}}" = 0 ] || max=(--max-instructions "{{max}}")
+	cargo run --release -p vmlab-hv-vmm --example a64_boot_lockstep -- --plugin "$PWD/target/tcg/a64lock.so" --dir "$work" --raspi-board pi3b --counter-hz "{{counter}}" --raspi-kernel "$inputs/Image" --raspi-dtb "$work/one-cpu.dtb" --raspi-sd "$(ls "$inputs"/*-lite.img)" --append "console=ttyAMA1,115200 earlycon=pl011,mmio32,0x3f201000 $root rootfstype=ext4 rootwait ignore_loglevel" --until "{{until}}" --past-missing "{{past}}" --resync "{{resync}}" "${max[@]}"
 
 # Record the two interrupt controllers of QEMU's raspi3b through qtest (raspi RO1, card RC10) into docs/hwref/raspi3b-intc-oracle.json, which the bcm2836 replay test reads
 [group('test')]

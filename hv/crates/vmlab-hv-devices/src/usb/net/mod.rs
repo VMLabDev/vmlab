@@ -21,7 +21,9 @@ use std::time::Instant;
 
 use parking_lot::Mutex;
 
+use super::state::{Reader, Writer, invalid};
 use super::{SetupPacket, UsbTransfer};
+use crate::DeviceError;
 use crate::nic::{Link, LinkClient, fold, ones_sum};
 
 /// Received frames that wait for a bulk IN transfer. Past this the link
@@ -141,6 +143,25 @@ fn string_descriptor(text: &str) -> Vec<u8> {
     bytes
 }
 
+/// A register file in a snapshot.
+fn save_words(w: &mut Writer, words: &[u32]) {
+    w.u64(words.len() as u64);
+    for &word in words {
+        w.u64(u64::from(word));
+    }
+}
+
+/// Read what [`save_words`] wrote into `words`, which must have its length.
+fn restore_words(r: &mut Reader, words: &mut [u32]) -> Result<(), DeviceError> {
+    if r.u64()? != words.len() as u64 {
+        return Err(invalid());
+    }
+    for word in words {
+        *word = r.u32()?;
+    }
+    Ok(())
+}
+
 /// The standard requests of a function (USB 2.0 9.4), on its device state.
 #[derive(Default)]
 pub(crate) struct Standard {
@@ -153,6 +174,32 @@ pub(crate) struct Standard {
 impl Standard {
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// The device state in a snapshot (RG7, card RC13).
+    pub(super) fn save(&self, w: &mut Writer) {
+        w.u64(u64::from(self.configuration));
+        w.u64(u64::from(self.remote_wakeup));
+        for halted in self.halted {
+            w.u64(u64::from(halted));
+        }
+    }
+
+    pub(super) fn restore(r: &mut Reader) -> Result<Self, DeviceError> {
+        let configuration = u8::try_from(r.u64()?).map_err(|_| invalid())?;
+        if configuration > 1 {
+            return Err(invalid());
+        }
+        let remote_wakeup = r.bool()?;
+        let mut halted = [false; 4];
+        for halt in &mut halted {
+            *halt = r.bool()?;
+        }
+        Ok(Self {
+            configuration,
+            remote_wakeup,
+            halted,
+        })
     }
 
     /// Answer `s` when it is a standard request; `None` for the rest.
@@ -233,6 +280,22 @@ impl Phy {
         };
         phy.reset();
         phy
+    }
+
+    /// The registers in a snapshot (RG7, card RC13).
+    pub(super) fn save(&self, w: &mut Writer) {
+        for value in self.regs {
+            w.u64(u64::from(value));
+        }
+    }
+
+    pub(super) fn restore(&mut self, r: &mut Reader) -> Result<(), DeviceError> {
+        let mut regs = [0u16; 32];
+        for value in &mut regs {
+            *value = u16::try_from(r.u64()?).map_err(|_| invalid())?;
+        }
+        self.regs = regs;
+        Ok(())
     }
 
     pub fn reset(&mut self) {

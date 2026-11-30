@@ -2088,12 +2088,32 @@ mod tests {
             (d.tablet, d.usb, d.console_pci, d.rtc_base.clone()),
             (None, None, None, None)
         );
-        // The Pi 3B takes no snapshot yet (RC13) and its NIC is the LAN9514.
-        let r = aarch64(r#"profile = "raspios" board = "pi3b""#);
-        assert_eq!(r.memory, 1 << 30);
-        let d = vm("l", &r, &vm_paths(), QemuAccel::Tcg, &roms()).unwrap();
-        assert!(!d.disks[0].vmstate);
-        assert_eq!(d.nics[0].model, NicModel::Lan9514);
+        // The boards of B1 take snapshots since RC13; the 3B+'s NIC is its
+        // LAN7800, the others' the LAN9514's network function, a USB
+        // adapter on the boards without a wired network (Q4).
+        for (board, memory, nic) in [
+            ("pi3b", 1 << 30, NicModel::Lan9514),
+            ("pi3bplus", 1 << 30, NicModel::Lan7800),
+            ("pi3aplus", 1 << 29, NicModel::Lan9514),
+            ("cm3", 1 << 30, NicModel::Lan9514),
+            ("cm3plus", 1 << 30, NicModel::Lan9514),
+            ("zero2w", 1 << 29, NicModel::Lan9514),
+        ] {
+            let r = aarch64(&format!(r#"profile = "raspios" board = "{board}""#));
+            assert_eq!(r.memory, memory, "{board}");
+            let d = vm("l", &r, &vm_paths(), QemuAccel::Tcg, &roms()).unwrap();
+            assert!(d.disks[0].vmstate, "{board}");
+            assert_eq!(d.nics[0].model, nic, "{board}");
+            assert_eq!(
+                d.machine,
+                Machine::Raspi(
+                    crate::config::model::Board::parse(board)
+                        .unwrap()
+                        .raspi()
+                        .unwrap()
+                )
+            );
+        }
     }
 
     /// What a board machine cannot take is refused before a spawn: KVM, a

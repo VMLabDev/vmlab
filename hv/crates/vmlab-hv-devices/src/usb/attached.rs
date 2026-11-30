@@ -7,7 +7,9 @@
 //! the stages in between, and the address that SET_ADDRESS gave the device,
 //! which takes effect after its status stage (USB 2.0 9.4.6).
 
+use super::state::{Reader, Writer, invalid};
 use super::{SetupPacket, UsbDevice, UsbTransfer};
+use crate::DeviceError;
 
 /// What a control transfer's data stage answers from.
 #[derive(Debug)]
@@ -185,6 +187,94 @@ impl Attached {
                 UsbTransfer::Ack(Vec::new())
             }
         }
+    }
+}
+
+impl Attached {
+    /// The device in a snapshot (RG7 of phase raspi, card RC13): its
+    /// address, the stage of its control transfer, and the device's own
+    /// section under its id. A hub's section holds its downstream devices
+    /// the same way.
+    pub(super) fn save(&self, w: &mut Writer) -> Result<(), DeviceError> {
+        w.u64(u64::from(self.address));
+        match &self.control {
+            Control::Idle => w.u64(0),
+            Control::Stages {
+                setup,
+                out,
+                reply,
+                sent,
+                address,
+            } => {
+                w.u64(1);
+                let mut packet = vec![setup.request_type, setup.request];
+                packet.extend(setup.value.to_le_bytes());
+                packet.extend(setup.index.to_le_bytes());
+                packet.extend(setup.length.to_le_bytes());
+                w.bytes(&packet);
+                w.bytes(out);
+                match reply {
+                    Reply::Pending => w.u64(0),
+                    Reply::Data(bytes) => {
+                        w.u64(1);
+                        w.bytes(bytes);
+                    }
+                    Reply::Stalled => w.u64(2),
+                }
+                w.u64(*sent as u64);
+                w.u64(address.map_or(0x100, u64::from));
+            }
+        }
+        w.bytes(self.device.state_id().as_bytes());
+        w.bytes(&self.device.save_state()?);
+        Ok(())
+    }
+
+    /// Put back what [`Attached::save`] wrote. The device must be the one
+    /// that was saved: the same id.
+    pub(super) fn restore(&mut self, r: &mut Reader) -> Result<(), DeviceError> {
+        let address = u8::try_from(r.u64()?).map_err(|_| invalid())?;
+        if address > 127 {
+            return Err(invalid());
+        }
+        let control = match r.u64()? {
+            0 => Control::Idle,
+            1 => {
+                let packet: [u8; 8] = r.bytes(8)?.try_into().map_err(|_| invalid())?;
+                let setup = SetupPacket::from_bytes(packet);
+                let out = r.bytes(usize::from(u16::MAX))?.to_vec();
+                let reply = match r.u64()? {
+                    0 => Reply::Pending,
+                    1 => Reply::Data(r.bytes(usize::from(u16::MAX))?.to_vec()),
+                    2 => Reply::Stalled,
+                    _ => return Err(invalid()),
+                };
+                let sent = usize::try_from(r.u64()?).map_err(|_| invalid())?;
+                let address = match r.u64()? {
+                    0x100 => None,
+                    a @ 0..=127 => Some(a as u8),
+                    _ => return Err(invalid()),
+                };
+                Control::Stages {
+                    setup,
+                    out,
+                    reply,
+                    sent,
+                    address,
+                }
+            }
+            _ => return Err(invalid()),
+        };
+        if r.bytes(256)? != self.device.state_id().as_bytes() {
+            return Err(DeviceError::State(format!(
+                "the USB device of the snapshot is not {}",
+                self.device.state_id()
+            )));
+        }
+        self.device.restore_state(r.bytes(1 << 20)?)?;
+        self.address = address;
+        self.control = control;
+        Ok(())
     }
 }
 

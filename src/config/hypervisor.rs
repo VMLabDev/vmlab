@@ -414,7 +414,8 @@ fn board_refusals(vm: &Vm, board: super::model::Board, arch: Option<&str>, why: 
         refuse(
             "a board vmlab-hv does not model yet",
             &format!(
-                "card {} of phase raspi brings it; use pi4b, pi400, cm4 or pi3b",
+                "card {} of phase raspi brings it; use a board of group B1 or B2: pi3b, pi3bplus, \
+                 pi3aplus, cm3, cm3plus, zero2w, pi4b, pi400 or cm4",
                 board.delivered_by()
             ),
         );
