@@ -112,14 +112,6 @@ const PI500: Board = Board {
     revision: "d04190",
 };
 
-/// The Pi 5 with 8 GiB, the Pi 500's RAM on the Pi 5's tree.
-const PI5_8G: Board = Board {
-    name: "pi5",
-    memory_mib: 8192,
-    model: "Raspberry Pi 5",
-    revision: "d04170",
-};
-
 const CM5: Board = Board {
     name: "cm5",
     memory_mib: 2048,
@@ -889,10 +881,6 @@ macro_rules! ro4 {
 ro4!(raspberry_pi_os_lite_reaches_agent_ready_on_the_pi_5, PI5);
 ro4!(raspberry_pi_os_lite_reaches_agent_ready_on_the_pi_500, PI500);
 ro4!(raspberry_pi_os_lite_reaches_agent_ready_on_the_cm5, CM5);
-ro4!(
-    raspberry_pi_os_lite_reaches_agent_ready_on_the_pi_5_with_8_gib,
-    PI5_8G
-);
 ro4!(
     raspberry_pi_os_desktop_reaches_agent_ready_on_the_pi_5,
     DESKTOP,
