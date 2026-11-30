@@ -56,7 +56,7 @@
 //! its own: it ends when the guest has done each step, or when the machine
 //! ends.
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
