@@ -1,26 +1,19 @@
 //! The **Hypervisor** seam: the host's ability to actually run a machine.
 //!
-//! Deciding a machine should run and making the host run it used to be the
-//! same 260 lines. `VmInstance::start` reached straight for `spawn_swtpm`,
-//! `virtiofsd::spawn`, `Proc::spawn_with_fds` and `QmpClient::connect`, so the
-//! parts with real logic — the power-state machine, the exit monitor that
-//! classifies *why* the emulator ended, readiness gating and the stop ladder —
-//! could only be exercised by booting real QEMU on a real host.
-//!
 //! Everything that touches the host sits below this seam; everything that
-//! decides what the machine's state *means* sits above it. The seam is stated
-//! in terms of **what running means** — the machine is up ([`Process`]), it
-//! answers control ([`Control`]), it exited for this reason
-//! ([`classify_exit`]) — rather than which executable was launched, and it
-//! hands back handle types it owns rather than the QEMU module's concrete
-//! `Proc` and `QmpClient`. That is what lets an adapter be entirely
-//! in-memory (ADR-0001).
+//! decides what the machine's state *means* sits above it — the power-state
+//! machine, the exit monitor that classifies *why* the hypervisor ended,
+//! readiness gating and the stop ladder. The seam is stated in terms of
+//! **what running means** — the machine is up ([`Process`]), it answers
+//! control ([`Control`]), it exited for this reason ([`classify_exit`]) —
+//! rather than which executable was launched, and it hands back handle types
+//! it owns rather than a concrete process or protocol client. That is what
+//! lets an adapter be entirely in-memory (ADR-0001).
 //!
-//! Three adapters: [`Qemu`] runs the real thing in production, [`VmlabHv`]
-//! runs vmlab's own hypervisor for a machine that names it (PRD §22,
-//! ADR-0021), and [`fake::FakeHypervisor`] runs a scripted machine with no
-//! subprocess at all, which is what every lifecycle test drives. Which of the
-//! first two a machine gets is [`for_machine`]'s answer.
+//! Two adapters: [`VmlabHv`] runs vmlab's own hypervisor in production (PRD
+//! §22, ADR-0021), and [`fake::FakeHypervisor`] runs a scripted machine with
+//! no subprocess at all, which is what every lifecycle test drives. QEMU is
+//! no longer one of them (phase 3d C16): it runs no machine.
 //!
 //! What a running machine can do beyond the lifecycle — online snapshots,
 //! scripted input, framebuffer capture, device hot-plug — is a set of
@@ -30,10 +23,8 @@
 //!
 //! The seam receives a typed [`Launch`] — the resolved machine and the
 //! runtime paths its caller computed — and each adapter composes its own
-//! launch from it. QEMU's composes an argv by calling the same pure builders
-//! in [`crate::qemu`] (ADR-0003, ADR-0008); resolving hardware stays above
-//! the seam, and only turning the result into a command line moved below it
-//! (ADR-0020, amending ADR-0001).
+//! launch from it; resolving hardware stays above the seam (ADR-0020,
+//! amending ADR-0001).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -46,11 +37,8 @@ use crate::qemu::container::ContainerVmPaths;
 use crate::qemu::process::{ChildEnv, ChildFd};
 use crate::qemu::{Accel, ResolvedContainer, ResolvedVm, VmPaths};
 
-mod qemu;
-pub use qemu::Qemu;
+mod host;
 pub(crate) mod vmlab_hv;
-#[cfg(test)]
-pub(crate) use qemu::QmpCapabilities;
 pub use vmlab_hv::VmlabHv;
 
 #[cfg(test)]
@@ -90,8 +78,8 @@ pub trait Process: Send + Sync + 'static {
 /// do once it is up, what it can learn about how the guest is behaving, and
 /// which capabilities this machine has.
 ///
-/// The QMP client sits *behind* this rather than being handed out, so an
-/// adapter does not have to stand up a QMP server to be usable.
+/// The protocol client sits *behind* this rather than being handed out, so
+/// an adapter does not have to stand up a protocol server to be usable.
 #[async_trait::async_trait]
 pub trait Control: Send + Sync + 'static {
     /// Whole-machine debugging, when the running backend advertises it.
@@ -121,16 +109,15 @@ pub trait Control: Send + Sync + 'static {
 
     /// The guest's in-place resets, as a count that grows by one with each:
     /// the machine keeps running, its sockets stay open, and the guest boots
-    /// again behind them (PRD §22). `None` from an adapter that reports none
-    /// — QEMU's, whose resets the machine leaves to the agent's lazy
-    /// reconnect.
+    /// again behind them (PRD §22). `None` from an adapter that reports none,
+    /// whose resets the machine leaves to the agent's lazy reconnect.
     fn reset_watch(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None
     }
 
     /// Whether the guest is asleep — suspended to RAM (ACPI S3), the emulator
     /// alive with its vCPUs stopped — as a channel that changes on every
-    /// transition. QEMU's q35 machine advertises S3, and a Windows client
+    /// transition. A q35 machine advertises S3, and a Windows client
     /// edition takes it after an idle timeout.
     ///
     /// `None` from an adapter whose guests cannot sleep. Subscribed before
@@ -255,8 +242,8 @@ pub trait Media: Send + Sync {
 
 /// The guest channels a machine answers on once it is up.
 ///
-/// QEMU binds these from the argv, so its adapter ignores them; an in-memory
-/// adapter has to stand them up itself. Naming them here rather than leaving
+/// vmlab-hv binds these from its machine description, so its adapter
+/// ignores them; an in-memory adapter has to stand them up itself. Naming them here rather than leaving
 /// them buried in the composed launch is what lets the fake speak the real
 /// ctl and agent protocols over a socket, the way the agent client's own
 /// tests already do.
@@ -277,11 +264,9 @@ pub enum Launch {
         lab: String,
         resolved: Box<ResolvedVm>,
         paths: Box<VmPaths>,
-        /// The accelerator [`crate::qemu::plan_accel`] decided on.
+        /// The accelerator the VM runs under: KVM for an x86 guest, TCG
+        /// for an emulated aarch64 or riscv64 one.
         accel: Accel,
-        /// The host GPU's own emulator build, run in place of the stock one
-        /// (`gpu {}`'s `qemu_binary`, §5.2). `None` runs the stock emulator.
-        emulator: Option<PathBuf>,
     },
     /// A container micro-VM (§18), booting the host's guest asset.
     Container {
@@ -293,7 +278,7 @@ pub enum Launch {
 
 /// A prepared machine start.
 pub struct LaunchSpec {
-    /// Process label for logs and diagnostics (`qemu:dc01`).
+    /// Process label for logs and diagnostics (`vmlab-hv:dc01`).
     pub label: String,
     /// The machine to launch.
     pub machine: Launch,
@@ -303,10 +288,10 @@ pub struct LaunchSpec {
     /// Where the emulator's stdout/stderr goes.
     pub log: PathBuf,
     /// The control socket the hypervisor will bind, connected once it is up
-    /// — QMP for QEMU, the vmlab-hv control protocol for vmlab-hv.
+    /// — the vmlab-hv control protocol.
     pub control_sock: PathBuf,
-    /// Pre-opened NIC descriptors. QEMU inherits the fixed mappings;
-    /// vmlab-hv consumes the typed TAP lists and sends them over control.
+    /// Pre-opened NIC descriptors. vmlab-hv consumes the typed TAP lists and
+    /// sends them over control.
     pub fds: Vec<ChildFd>,
     /// The guest channels this machine exposes — see [`GuestChannels`].
     pub channels: GuestChannels,
@@ -383,31 +368,27 @@ pub trait Hypervisor: Send + Sync + 'static {
     fn guest_asset(&self, arch: &str) -> Result<GuestAsset>;
 }
 
-/// The adapter for a machine on `kind` (PRD §22): QEMU, or vmlab-hv at the
-/// host config's `vmlab_hv` path (else on `PATH`). `vm` says the machine is a
-/// VM rather than a container, which vmlab-hv runs differently.
-pub fn for_machine(
-    kind: crate::config::hypervisor::HypervisorKind,
-    host: &crate::config::host::HostConfig,
-    vm: bool,
-) -> Arc<dyn Hypervisor> {
-    use crate::config::hypervisor::HypervisorKind;
-    match kind {
-        HypervisorKind::Qemu => Arc::new(Qemu),
-        HypervisorKind::Vmlab if vm => Arc::new(VmlabHv::for_vm(
+/// The adapter for a machine (PRD §22): vmlab-hv at the host config's
+/// `vmlab_hv` path (else on `PATH`). `vm` says the machine is a VM rather
+/// than a container, which vmlab-hv runs differently. QEMU runs no machine
+/// (phase 3d C16), so there is no other production adapter.
+pub fn for_machine(host: &crate::config::host::HostConfig, vm: bool) -> Arc<dyn Hypervisor> {
+    if vm {
+        Arc::new(VmlabHv::for_vm(
             host.vmlab_hv.clone(),
             host.firmware_dir.clone(),
-        )),
-        HypervisorKind::Vmlab => Arc::new(VmlabHv::new(host.vmlab_hv.clone())),
+        ))
+    } else {
+        Arc::new(VmlabHv::new(host.vmlab_hv.clone()))
     }
 }
 
-/// What one QMP event says about whether the guest is asleep: `Some(true)`
+/// What one control event says about whether the guest is asleep: `Some(true)`
 /// as it suspends, `Some(false)` for anything that means its vCPUs run again,
 /// `None` for an event that says nothing either way.
 ///
 /// `WAKEUP` is the ordinary way out of S3. A reset or a `cont` also leaves
-/// the guest running whatever state it was in, and QEMU emits no `WAKEUP` for
+/// the guest running whatever state it was in, and the hypervisor emits no `WAKEUP` for
 /// either, so they count as waking too — a watch that missed them would
 /// report a running guest asleep for the rest of its life.
 pub fn sleep_transition(event: &str) -> Option<bool> {

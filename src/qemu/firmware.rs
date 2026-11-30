@@ -102,27 +102,6 @@ impl UefiFirmware {
     }
 }
 
-/// Option ROMs follow the firmware override and guest asset lookup order.
-pub fn option_rom(firmware_dir: Option<&Path>, model: &str) -> Option<PathBuf> {
-    let name = match model {
-        "virtio-net-pci" | "virtio-net" => "virtio-net.rom",
-        "e1000" => "e1000.rom",
-        "rtl8139" => "rtl8139.rom",
-        "pcnet" => "pcnet.rom",
-        _ => return None,
-    };
-    firmware_dir
-        .into_iter()
-        .map(|dir| dir.join("x86_64"))
-        .chain(
-            crate::guest_asset::candidate_dirs()
-                .into_iter()
-                .map(|dir| dir.join("firmware/x86_64")),
-        )
-        .map(|dir| dir.join(name))
-        .find(|path| path.is_file())
-}
-
 pub fn seabios(firmware_dir: Option<&Path>, machine: &str) -> Option<PathBuf> {
     let name = if machine.contains("q35") {
         "bios-vmlab-q35.bin"

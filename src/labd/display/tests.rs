@@ -1,5 +1,5 @@
-//! Which capture path [`Display::grab`] takes, against a mock QMP socket and
-//! the fake RFB server.
+//! Which capture path [`Display::grab`] takes, against in-memory frames and
+//! input capabilities and the fake RFB server.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -7,89 +7,77 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use image::RgbImage;
-use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixListener;
 
 use super::{Display, DisplayHost};
-use crate::labd::hypervisor::{Frames, Input, QmpCapabilities};
+use crate::labd::hypervisor::{Frames, Input};
 use crate::profiles::InputTransport;
-use crate::qmp::QmpClient;
 use crate::vnc::fake::{self, FakeRfb, pattern, raw_rect, update};
 
-/// How the mock QMP server answers `screendump`.
+/// How the fake frames capability answers `screendump`.
 #[derive(Clone)]
 enum Screendump {
     /// Write this image as a PPM to the requested file.
     Writes(RgbImage),
-    /// Fail with this `GenericError` description.
+    /// Fail with this message.
     Fails(&'static str),
 }
 
-/// A mock QMP server answering `qmp_capabilities` and `screendump`, counting
-/// the screendumps it was asked for.
-fn spawn_qmp(dir: &std::path::Path, answer: Screendump) -> (PathBuf, Arc<AtomicUsize>) {
-    let path = dir.join("qmp.sock");
-    let listener = UnixListener::bind(&path).expect("bind mock qmp");
-    let dumps = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&dumps);
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let (r, mut w) = stream.into_split();
-            let mut r = BufReader::new(r);
-            w.write_all(b"{\"QMP\":{\"version\":{},\"capabilities\":[]}}\n")
-                .await
-                .unwrap();
-            let mut line = String::new();
-            while r.read_line(&mut line).await.unwrap_or(0) > 0 {
-                let msg: Value = serde_json::from_str(line.trim()).unwrap();
-                line.clear();
-                let reply = match msg["execute"].as_str() {
-                    Some("screendump") => {
-                        counted.fetch_add(1, Ordering::SeqCst);
-                        match &answer {
-                            Screendump::Writes(img) => {
-                                let file = msg["arguments"]["filename"].as_str().unwrap();
-                                let mut ppm =
-                                    format!("P6\n{} {}\n255\n", img.width(), img.height())
-                                        .into_bytes();
-                                ppm.extend_from_slice(img.as_raw());
-                                std::fs::write(file, ppm).unwrap();
-                                json!({"return": {}, "id": msg["id"]})
-                            }
-                            Screendump::Fails(desc) => json!({
-                                "error": {"class": "GenericError", "desc": desc},
-                                "id": msg["id"],
-                            }),
-                        }
-                    }
-                    _ => json!({"return": {}, "id": msg["id"]}),
-                };
-                w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+/// The machine's frames and input capabilities, in memory, counting the
+/// screendumps it was asked for.
+struct FakeCaps {
+    answer: Screendump,
+    dumps: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl Frames for FakeCaps {
+    async fn screendump(&self, to: &std::path::Path) -> Result<()> {
+        self.dumps.fetch_add(1, Ordering::SeqCst);
+        match &self.answer {
+            Screendump::Writes(img) => {
+                let mut ppm = format!("P6\n{} {}\n255\n", img.width(), img.height()).into_bytes();
+                ppm.extend_from_slice(img.as_raw());
+                std::fs::write(to, ppm)?;
+                Ok(())
             }
+            Screendump::Fails(desc) => anyhow::bail!("{desc}"),
         }
-    });
-    (path, dumps)
+    }
+}
+
+#[async_trait::async_trait]
+impl Input for FakeCaps {
+    async fn send_keys(&self, _keys: &[&str]) -> Result<()> {
+        Ok(())
+    }
+    async fn pointer_to(&self, _x: u32, _y: u32, _width: u32, _height: u32) -> Result<()> {
+        Ok(())
+    }
+    async fn button(&self, _button: &str, _down: bool) -> Result<()> {
+        Ok(())
+    }
 }
 
 struct FakeHost {
     dir: tempfile::TempDir,
-    qmp: PathBuf,
+    caps: Option<Arc<FakeCaps>>,
     frames: Option<Arc<dyn Frames>>,
     vnc: PathBuf,
     gl: bool,
     native: bool,
     transport: InputTransport,
-    qmp_opens: Mutex<usize>,
+    opens: Mutex<usize>,
     tap: Arc<crate::record::InputTap>,
 }
 
 impl FakeHost {
-    /// The QEMU adapter's own capabilities, over a fresh connection to the
-    /// mock server — what a running VM hands its display.
-    async fn qmp(&self) -> Result<QmpCapabilities> {
-        *self.qmp_opens.lock().unwrap() += 1;
-        Ok(QmpCapabilities(QmpClient::connect(&self.qmp).await?))
+    /// The machine's capabilities, counted per open — what a running VM
+    /// hands its display.
+    fn caps(&self) -> Result<Arc<FakeCaps>> {
+        *self.opens.lock().unwrap() += 1;
+        self.caps
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("no capabilities"))
     }
 }
 
@@ -99,13 +87,13 @@ impl DisplayHost for FakeHost {
         "fake"
     }
     async fn input(&self) -> Result<Arc<dyn Input>> {
-        Ok(Arc::new(self.qmp().await?))
+        Ok(self.caps()?)
     }
     async fn frames(&self) -> Result<Arc<dyn Frames>> {
         if let Some(frames) = &self.frames {
             return Ok(frames.clone());
         }
-        Ok(Arc::new(self.qmp().await?))
+        Ok(self.caps()?)
     }
     fn vnc_sock(&self) -> PathBuf {
         self.vnc.clone()
@@ -132,34 +120,38 @@ impl DisplayHost for FakeHost {
     }
 }
 
-/// A display whose QMP answers `screendump` with `answer` and whose VNC
-/// serves `vnc_img`. Returns the fake RFB server for its message log.
+/// A display whose frames capability answers `screendump` with `answer` and
+/// whose VNC serves `vnc_img`. Returns the fake RFB server for its message
+/// log.
 fn display(
     gl: bool,
     answer: Screendump,
     vnc_img: &RgbImage,
 ) -> (Display, Arc<FakeHost>, FakeRfb, Arc<AtomicUsize>) {
     let dir = tempfile::tempdir().unwrap();
-    let (qmp, dumps) = spawn_qmp(dir.path(), answer);
+    let dumps = Arc::new(AtomicUsize::new(0));
     let (w, h) = (vnc_img.width() as u16, vnc_img.height() as u16);
     let rfb = fake::spawn(w, h, vec![update(&[raw_rect(vnc_img, 0, 0, w, h)])]);
     let host = Arc::new(FakeHost {
         dir,
-        qmp,
+        caps: Some(Arc::new(FakeCaps {
+            answer,
+            dumps: dumps.clone(),
+        })),
         frames: None,
         vnc: rfb.path.clone(),
         gl,
         native: false,
         transport: InputTransport::Qmp,
-        qmp_opens: Mutex::new(0),
+        opens: Mutex::new(0),
         tap: Arc::default(),
     });
     (Display::new(host.clone()), host, rfb, dumps)
 }
 
-/// The image QMP writes, distinct from the VNC one so a test can tell which
-/// path produced its result.
-fn qmp_image() -> RgbImage {
+/// The image the frames capability writes, distinct from the VNC one so a
+/// test can tell which path produced its result.
+fn frames_image() -> RgbImage {
     RgbImage::from_pixel(6, 4, image::Rgb([200, 10, 10]))
 }
 
@@ -176,7 +168,7 @@ impl Frames for GatedFrames {
         use std::io::Write;
 
         let call = self.calls.fetch_add(1, Ordering::Relaxed);
-        let img = qmp_image();
+        let img = frames_image();
         let mut file = std::fs::File::create(to)?;
         write!(file, "P6\n{} {}\n255\n", img.width(), img.height())?;
         if call == 1 {
@@ -201,13 +193,13 @@ async fn two_captures_at_once_both_decode() {
         let frames = Arc::new(GatedFrames::default());
         let display = Display::new(Arc::new(FakeHost {
             dir,
-            qmp: PathBuf::new(),
+            caps: None,
             frames: Some(frames.clone()),
             vnc: PathBuf::new(),
             gl: false,
             native: false,
             transport: InputTransport::Qmp,
-            qmp_opens: Mutex::new(0),
+            opens: Mutex::new(0),
             tap: Arc::default(),
         }));
         let mut first = std::pin::pin!(display.grab());
@@ -228,7 +220,7 @@ async fn two_captures_at_once_both_decode() {
         let scratch_entries = std::fs::read_dir(capture_dir).unwrap().count();
         captures.push((first, second, scratch_entries));
     }
-    let expected = qmp_image();
+    let expected = frames_image();
     assert!(
         captures.iter().all(|(first, second, scratch_entries)| {
             matches!(first, Ok(img) if *img == expected)
@@ -239,65 +231,31 @@ async fn two_captures_at_once_both_decode() {
     );
 }
 
-/// A GL display is captured over VNC and never asks QMP for a screendump.
+/// A GL display is captured over VNC and never asks for a screendump.
 #[tokio::test]
 async fn grab_reads_a_gl_display_over_vnc() {
     let vnc_img = pattern(10, 6);
-    let (d, host, _rfb, dumps) = display(true, Screendump::Writes(qmp_image()), &vnc_img);
+    let (d, host, _rfb, dumps) = display(true, Screendump::Writes(frames_image()), &vnc_img);
 
     assert_eq!(d.grab().await.unwrap(), vnc_img);
     assert_eq!(dumps.load(Ordering::SeqCst), 0);
-    assert_eq!(*host.qmp_opens.lock().unwrap(), 0);
+    assert_eq!(*host.opens.lock().unwrap(), 0);
 }
 
-/// A 2D display is captured by QMP screendump and VNC is not touched.
+/// A 2D display is captured by the frames capability and VNC is not touched.
 #[tokio::test]
-async fn grab_uses_qmp_screendump_for_a_2d_display() {
-    let (d, _host, rfb, dumps) = display(false, Screendump::Writes(qmp_image()), &pattern(10, 6));
+async fn grab_uses_the_frames_capability_for_a_2d_display() {
+    let (d, _host, rfb, dumps) =
+        display(false, Screendump::Writes(frames_image()), &pattern(10, 6));
 
-    assert_eq!(d.grab().await.unwrap(), qmp_image());
+    assert_eq!(d.grab().await.unwrap(), frames_image());
     assert_eq!(dumps.load(Ordering::SeqCst), 1);
     assert!(rfb.received.lock().unwrap().is_empty());
 }
 
-/// A machine not known to be GL whose screendump answers `no surface` is
-/// captured over VNC instead.
+/// A screendump failure is returned as-is, without a VNC attempt.
 #[tokio::test]
-async fn grab_falls_back_to_vnc_when_qmp_has_no_surface() {
-    let vnc_img = pattern(10, 6);
-    let (d, _host, _rfb, dumps) = display(false, Screendump::Fails("no surface"), &vnc_img);
-
-    assert_eq!(d.grab().await.unwrap(), vnc_img);
-    assert_eq!(dumps.load(Ordering::SeqCst), 1);
-}
-
-/// When the VNC fallback fails as well, the QMP error is what the caller
-/// sees, with the VNC failure beside it.
-#[tokio::test]
-async fn grab_reports_no_surface_when_the_vnc_fallback_fails_too() {
-    let dir = tempfile::tempdir().unwrap();
-    let (qmp, _dumps) = spawn_qmp(dir.path(), Screendump::Fails("no surface"));
-    let vnc = dir.path().join("nobody-listens.sock");
-    let d = Display::new(Arc::new(FakeHost {
-        dir,
-        qmp,
-        frames: None,
-        vnc,
-        gl: false,
-        native: false,
-        transport: InputTransport::Qmp,
-        qmp_opens: Mutex::new(0),
-        tap: Arc::default(),
-    }));
-
-    let err = format!("{:#}", d.grab().await.unwrap_err());
-    assert!(err.contains("no surface"), "{err}");
-    assert!(err.contains("VNC capture fallback failed too"), "{err}");
-}
-
-/// Any other screendump failure is returned as-is, without a VNC attempt.
-#[tokio::test]
-async fn grab_does_not_fall_back_on_other_qmp_errors() {
+async fn grab_does_not_fall_back_to_vnc_on_a_screendump_error() {
     let (d, _host, rfb, _dumps) = display(false, Screendump::Fails("device busy"), &pattern(4, 4));
 
     let err = format!("{:#}", d.grab().await.unwrap_err());
@@ -311,7 +269,8 @@ async fn grab_does_not_fall_back_on_other_qmp_errors() {
 #[tokio::test]
 async fn inputs_are_published_to_the_tap() {
     use crate::record::InputEvent;
-    let (d, host, _rfb, _dumps) = display(false, Screendump::Writes(qmp_image()), &qmp_image());
+    let (d, host, _rfb, _dumps) =
+        display(false, Screendump::Writes(frames_image()), &frames_image());
     let mut rx = host.tap.attach();
     d.send_keys("ctrl-c").await.unwrap();
     d.type_text("hi", 0).await.unwrap();
@@ -353,7 +312,8 @@ async fn inputs_are_published_to_the_tap() {
 
 #[tokio::test]
 async fn a_native_display_routes_a_vnc_profile_through_its_input_capability() {
-    let (mut d, mut host, rfb, _) = display(false, Screendump::Writes(qmp_image()), &qmp_image());
+    let (mut d, mut host, rfb, _) =
+        display(false, Screendump::Writes(frames_image()), &frames_image());
     drop(d);
     let h = Arc::get_mut(&mut host).unwrap();
     h.native = true;
@@ -364,18 +324,18 @@ async fn a_native_display_routes_a_vnc_profile_through_its_input_capability() {
     d.mouse_move(1, 2).await.unwrap();
     d.mouse_click("left", None).await.unwrap();
     d.mouse_drag(1, 1, 2, 2).await.unwrap();
-    assert!(*host.qmp_opens.lock().unwrap() >= 5);
+    assert!(*host.opens.lock().unwrap() >= 5);
     assert!(rfb.received.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn a_qemu_display_keeps_vnc_input_for_a_vnc_profile() {
-    let (d, mut host, rfb, _) = display(false, Screendump::Writes(qmp_image()), &qmp_image());
+async fn a_vnc_streamed_display_keeps_vnc_input_for_a_vnc_profile() {
+    let (d, mut host, rfb, _) = display(false, Screendump::Writes(frames_image()), &frames_image());
     drop(d);
     Arc::get_mut(&mut host).unwrap().transport = InputTransport::Vnc;
     let d = Display::new(host.clone());
     assert!(d.input_vnc());
     d.send_keys("ctrl-c").await.unwrap();
-    assert_eq!(*host.qmp_opens.lock().unwrap(), 0);
+    assert_eq!(*host.opens.lock().unwrap(), 0);
     assert!(!rfb.received.lock().unwrap().is_empty());
 }

@@ -304,7 +304,7 @@ impl Hypervisor for VmlabHv {
         ctrl_sock: &Path,
         log: &Path,
     ) -> Result<Arc<dyn Process>> {
-        super::qemu::start_host_swtpm(machine, state_dir, ctrl_sock, log).await
+        super::host::start_host_swtpm(machine, state_dir, ctrl_sock, log).await
     }
 
     fn virtiofsd(&self) -> Option<crate::qemu::virtiofsd::Virtiofsd> {
@@ -326,7 +326,7 @@ impl Hypervisor for VmlabHv {
         readonly: bool,
         log: &Path,
     ) -> Result<Arc<dyn Process>> {
-        super::qemu::start_host_virtiofsd(machine, socket, shared_dir, readonly, log).await
+        super::host::start_host_virtiofsd(machine, socket, shared_dir, readonly, log).await
     }
 
     async fn start_emulator(&self, spec: LaunchSpec) -> Result<Running> {
@@ -419,7 +419,7 @@ impl Hypervisor for VmlabHv {
         crate::qemu::process::write_launch_header(&spec.log, &binary, &args, &spec.env)?;
         let log_from = crate::qemu::process::log_offset(&spec.log);
         let proc = Proc::spawn(&spec.label, &binary, &args, &spec.env, &spec.log).await?;
-        let proc: Arc<dyn Process> = super::qemu::host_process(proc);
+        let proc: Arc<dyn Process> = super::host::host_process(proc);
         let handing = handover.map(SecretHandover::start);
         let connected = connect_retry(control_sock, &proc, &spec.log, log_from).await;
         if let Some(handing) = handing {

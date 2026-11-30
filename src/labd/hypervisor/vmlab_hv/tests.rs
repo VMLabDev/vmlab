@@ -39,7 +39,6 @@ fn container_launch(run: &Path) -> Launch {
             rootfs_image: "/cache/rootfs.sqfs".into(),
             scratch_disk: run.join("scratch.qcow2"),
             nics: vec![],
-            qmp_sock: run.join("qmp.sock"),
             ctl_sock: run.join("ctl.sock"),
             agent_sock: run.join("agent.sock"),
             serial_log: run.join("console.log"),
@@ -149,14 +148,12 @@ async fn tap_descriptors_are_not_inherited_and_attach_precedes_resume() {
             nics: vec![tap_spec(1, vec![117], vec![])],
             primary_disk: run.join("disk.qcow2"),
             agent_sock: run.join("agent.sock"),
-            qmp_sock: run.join("control.sock"),
             display_sock: run.join("display.sock"),
             vnc_sock: run.join("vnc.sock"),
             serial_log: Some(run.join("serial.log")),
             ..Default::default()
         }),
         accel: crate::qemu::Accel::Kvm,
-        emulator: None,
     };
     let socket = run.join("control.sock");
     let marker = argv.clone();
@@ -342,16 +339,13 @@ async fn a_vms_install_cdrom_is_ejected_through_the_media_capability() {
         paths: Box::new(crate::qemu::VmPaths {
             primary_disk: run.join("disk.qcow2"),
             cdroms: vec![install.clone(), run.join("media.iso")],
-            install_cdrom: true,
             agent_sock: run.join("agent.sock"),
-            qmp_sock: run.join("control.sock"),
             display_sock: run.join("display.sock"),
             vnc_sock: run.join("vnc.sock"),
             serial_log: Some(run.join("serial.log")),
             ..Default::default()
         }),
         accel: crate::qemu::Accel::Kvm,
-        emulator: None,
     };
     let seen = serve_once_spawned(
         argv.clone(),
@@ -425,7 +419,6 @@ async fn an_unsupported_vm_is_refused_before_anything_spawns() {
         )),
         paths,
         accel: crate::qemu::Accel::Kvm,
-        emulator: None,
     };
     let err = VmlabHv::for_vm(Some(bin), None)
         .start_emulator(spec(run, launch))
