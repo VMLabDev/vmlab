@@ -1499,7 +1499,11 @@ fn what_a_pi_5_does_not_have_yet_is_refused() {
         "transport": "com2", "name": "agent", "socket": dir.path().join("com2.sock"),
     }]))
     .unwrap();
-    assert!(refused(&desc).contains("one port, `com1`"), "{}", refused(&desc));
+    assert!(
+        refused(&desc).contains("one port, `com1`"),
+        "{}",
+        refused(&desc)
+    );
 }
 
 #[test]

@@ -1625,7 +1625,8 @@ pub const A76_DIFFERENCES: &[Difference] = &[
         name: "ID_AA64MMFR2_EL1",
         qemu: Some(0x1011),
         why: "CnP and IESB are not modelled",
-    },    Difference {
+    },
+    Difference {
         name: "SCTLR_EL1",
         qemu: Some(0x30c5_0838),
         why: "nTLSMD and LSMAOE, bits of AArch32 at EL0 (RK2), reset to 1 on QEMU and RES0 here",

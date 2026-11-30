@@ -548,7 +548,11 @@ fn the_cortex_a76_is_qemus_outside_what_the_emulator_leaves_out() {
         .iter()
         .map(|difference| difference.name.to_string())
         .collect();
-    assert_eq!(allowed.len(), A76_DIFFERENCES.len(), "a name is there twice");
+    assert_eq!(
+        allowed.len(),
+        A76_DIFFERENCES.len(),
+        "a name is there twice"
+    );
     assert_eq!(found, allowed);
     for difference in A76_DIFFERENCES {
         let (_, columns) = probe

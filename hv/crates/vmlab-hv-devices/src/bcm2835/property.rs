@@ -967,14 +967,20 @@ mod tests {
             assert_eq!(read(&bytes, 4), PROCESSED | 8, "{tag:#x} {values:?}");
             (read(&bytes, 5), read(&bytes, 6))
         };
-        assert_eq!(ask(&mut property, rtc::GET, &[rtc::TIME]), (rtc::TIME, 1_800_000_000));
+        assert_eq!(
+            ask(&mut property, rtc::GET, &[rtc::TIME]),
+            (rtc::TIME, 1_800_000_000)
+        );
         // The guest sets the time 1000 s ahead; it runs with the host's.
         assert_eq!(
             ask(&mut property, rtc::SET, &[rtc::TIME, 1_800_001_000]),
             (rtc::TIME, 1_800_001_000)
         );
         property.set_wall_clock(later);
-        assert_eq!(ask(&mut property, rtc::GET, &[rtc::TIME]), (rtc::TIME, 1_800_001_100));
+        assert_eq!(
+            ask(&mut property, rtc::GET, &[rtc::TIME]),
+            (rtc::TIME, 1_800_001_100)
+        );
         // The alarm and its enable are kept; nothing is ever pending, and
         // a board with no battery measures none.
         ask(&mut property, rtc::SET, &[rtc::ALARM, 1_800_002_000]);

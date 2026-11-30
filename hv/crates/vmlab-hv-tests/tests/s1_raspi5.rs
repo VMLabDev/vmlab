@@ -102,7 +102,10 @@ fn boot(image: &Path) -> Run {
             break client;
         }
         if child.0.try_wait().unwrap().is_some() {
-            panic!("vmlab-hv ended before it served its control socket\n{}", hv());
+            panic!(
+                "vmlab-hv ended before it served its control socket\n{}",
+                hv()
+            );
         }
         std::thread::sleep(Duration::from_millis(25));
     };
@@ -197,7 +200,8 @@ fn ubuntu_server_reaches_the_login_on_the_pi_5() {
     assert_common(&run);
     // Ubuntu's one kernel, from its `os_prefix`, with 4K pages.
     assert!(
-        run.hv.contains("raspi firmware stage: kernel: current/vmlinuz"),
+        run.hv
+            .contains("raspi firmware stage: kernel: current/vmlinuz"),
         "{}",
         run.hv
     );
@@ -218,12 +222,14 @@ fn raspberry_pi_os_lite_reaches_the_login_on_the_pi_5_with_kernel_2712() {
     // RF4: the kernel with 16K pages, which the emulator walks with the
     // granule of the A76 (RK4), and its own initial RAM disk.
     assert!(
-        run.hv.contains("raspi firmware stage: kernel: kernel_2712.img"),
+        run.hv
+            .contains("raspi firmware stage: kernel: kernel_2712.img"),
         "{}",
         run.hv
     );
     assert!(
-        run.hv.contains("raspi firmware stage: initramfs: initramfs_2712"),
+        run.hv
+            .contains("raspi firmware stage: initramfs: initramfs_2712"),
         "{}",
         run.hv
     );
@@ -235,7 +241,11 @@ fn raspberry_pi_os_lite_reaches_the_login_on_the_pi_5_with_kernel_2712() {
         "EXT4-fs (mmcblk0p2): mounted filesystem",
         "rpi-rtc soc@107c000000:rpi_rtc: registered as rtc0",
     ] {
-        assert!(run.log.contains(line), "the log lacks {line:?}\n{}", run.log);
+        assert!(
+            run.log.contains(line),
+            "the log lacks {line:?}\n{}",
+            run.log
+        );
     }
     // The release of Raspberry Pi OS's kernel of the BCM2712, which has 16K
     // pages.

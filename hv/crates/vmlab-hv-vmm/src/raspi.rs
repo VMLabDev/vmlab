@@ -1777,7 +1777,14 @@ pub fn assemble(
     // The RNG200 and the SD card's SDHCI of the Pi 5.
     let (b3_rng, b3_sdio1, card_image) = match (&interrupts.gic, is_b3(board)) {
         (Some((_, line)), true) => {
-            let (rng, sdio1) = b3_devices(desc, &ram, line.clone(), card_image, &mut on_bus, &mut disks)?;
+            let (rng, sdio1) = b3_devices(
+                desc,
+                &ram,
+                line.clone(),
+                card_image,
+                &mut on_bus,
+                &mut disks,
+            )?;
             (Some(rng), Some(sdio1), None)
         }
         _ => (None, None, card_image),

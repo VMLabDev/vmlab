@@ -1819,9 +1819,10 @@ impl Virt {
         // Neither has the Apple M1 (phase asahi B7).
         // `HVC` stays undefined there: the board has no EL2.
         if self.apple.is_some()
-            || self.raspi.as_ref().is_some_and(|raspi| {
-                !raspi.psci() || call.conduit != crate::vcpu::Conduit::Smc
-            })
+            || self
+                .raspi
+                .as_ref()
+                .is_some_and(|raspi| !raspi.psci() || call.conduit != crate::vcpu::Conduit::Smc)
         {
             return HypercallOutcome::Refused;
         }
@@ -1836,8 +1837,7 @@ impl Virt {
         }
         // The call returns in X0 and keeps X1 to X3.
         let kept = [call.arguments[1], call.arguments[2], call.arguments[3]];
-        let returns =
-            |value: u64| HypercallOutcome::Return([value, kept[0], kept[1], kept[2]]);
+        let returns = |value: u64| HypercallOutcome::Return([value, kept[0], kept[1], kept[2]]);
         let mut powered = self.powered.lock();
         match psci::decide(function, arguments, &powered) {
             psci::Action::Return(value) => returns(value),

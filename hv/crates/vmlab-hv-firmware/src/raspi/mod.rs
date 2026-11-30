@@ -718,7 +718,11 @@ fn edit(
             .node(&path)
             .and_then(|n| n.property("reg"))
             .and_then(|r| r.get(r.len().saturating_sub(4)..))
-            .map(|r| board.model.cpu_number(u32::from_be_bytes(r.try_into().unwrap())))
+            .map(|r| {
+                board
+                    .model
+                    .cpu_number(u32::from_be_bytes(r.try_into().unwrap()))
+            })
             .unwrap_or(0);
         if id >= board.vcpus {
             tree.remove(&path);
@@ -820,15 +824,18 @@ fn edit(
     }
     aliases.set_string("serial0", &console);
     let chosen = tree.root.child_or_new("chosen");
-    if others
-        .iter()
-        .any(|name| chosen.string("stdout-path").is_some_and(|s| s.split(':').next() == Some(name)))
-    {
+    if others.iter().any(|name| {
+        chosen
+            .string("stdout-path")
+            .is_some_and(|s| s.split(':').next() == Some(name))
+    }) {
         chosen.set_string("stdout-path", "serial0:115200n8");
     }
     match &agent {
         Some(agent) => {
-            tree.root.child_or_new("aliases").set_string("serial1", agent);
+            tree.root
+                .child_or_new("aliases")
+                .set_string("serial1", agent);
             tree.root
                 .child_or_new("chosen")
                 .set_string("vmlab,agent-uart", agent);
