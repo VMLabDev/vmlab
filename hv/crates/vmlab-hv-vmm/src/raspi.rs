@@ -121,6 +121,8 @@ pub mod map {
     pub const HIGH_RAM_BASE: u64 = 0x1_0000_0000;
     pub const SYSTEM_TIMER: u64 = 0xfe00_3000;
     pub const DMA: u64 = 0xfe00_7000;
+    /// The AXI bridges of the power manager, its `asb` range (card RC9).
+    pub const ASB: u64 = 0xfe00_a000;
     pub const MAILBOX: u64 = 0xfe00_b880;
     pub const PM: u64 = 0xfe10_0000;
     pub const CPRMAN: u64 = 0xfe10_1000;
@@ -199,6 +201,7 @@ pub mod map {
 pub const DEVICES: &[(u64, u64)] = &[
     (map::SYSTEM_TIMER, systimer::SIZE),
     (map::DMA, dma::SIZE),
+    (map::ASB, 0x100),
     (map::MAILBOX, mailbox::SIZE),
     (map::PM, pm::SIZE),
     (map::CPRMAN, 0x2000),
@@ -1443,6 +1446,7 @@ pub fn assemble(
     if is_b2(board) {
         file_blocks.push((map::AVS, 0xf00, Kind::Avs, &[][..]));
         file_blocks.push((map::ARM_LOCAL, 0x100, Kind::Plain, &[][..]));
+        file_blocks.push((map::ASB, 0x100, Kind::Asb, &[][..]));
     }
     for (base, size, kind, reset) in file_blocks {
         let file = Arc::new(Mutex::new(RegisterFile::new(kind, size, reset)));

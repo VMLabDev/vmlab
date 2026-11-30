@@ -39,9 +39,9 @@
 //!    and a power-off ends the machine with exit 0.
 //!
 //! RO3 without the QEMU side: the kernel log, read whole through the agent
-//! (`dmesg`, so the console's log level does not hide a line), has no probe
-//! error on a device of tier T1, except the lines of [`ALLOWED`], each with
-//! its reason.
+//! (`dmesg`, so the console's log level does not hide a line), has the
+//! line of each device of tier T1 that binds ([`PROBED`]) and no probe
+//! error on one, except the lines of [`ALLOWED`], each with its reason.
 //!
 //! What else items 4 and 5 of RO7 ask (`apt update` through a lab's NAT,
 //! the pointer on the desktop) needs a lab with a way out and a person at
@@ -256,6 +256,21 @@ const ALLOWED: &[(&str, &str)] = &[(
     "supply vpcie",
     "the tree gives the PCIe host no regulators: the log of a real Pi 4B has the same lines",
 )];
+
+/// What each device of tier T1 prints when its driver binds, on every
+/// image and board of group B2 (RO3): a device that is missing or fails
+/// its probe has no such line.
+const PROBED: &[&str] = &[
+    "raspberrypi-firmware soc:firmware: Attached to firmware",
+    "bcm2835-power bcm2835-power: Broadcom BCM2835 power domains driver",
+    "bcm2835-wdt bcm2835-wdt: Broadcom BCM2835 watchdog timer",
+    "iproc-rng200 fe104000.rng: hwrng registered",
+    "fe201000.serial: ttyAMA0 at MMIO 0xfe201000",
+    "fe215040.serial: ttyS0 at MMIO 0xfe215040",
+    "mmc0: SDHCI controller on fe340000.mmc",
+    "bcmgenet fd580000.ethernet: GENET 5.0",
+    "bcm2708_fb soc:fb: FB found 1 display(s)",
+];
 
 /// The lines of `dmesg` that RO3 refuses: a T1 device's line with a word
 /// of [`PROBE_ERRORS`], not in [`ALLOWED`].
@@ -760,6 +775,12 @@ fn acceptance(image: &Image, board: &Board) {
         let _ = std::fs::copy(&run.hv_log, out.join(format!("{name}.hv.log")));
         let probe = exec(&mut agent, "ls -l /dev/vcio /dev/vchiq 2>&1; vcgencmd version 2>&1; vcgencmd measure_temp 2>&1");
         std::fs::write(out.join(format!("{name}.vc")), probe.stdout).unwrap();
+    }
+    for line in PROBED {
+        assert!(
+            dmesg.contains(line),
+            "RO3: a T1 device has not bound: no {line:?}\n{dmesg}"
+        );
     }
     let errors = probe_errors(&dmesg);
     assert!(

@@ -16,6 +16,12 @@
 //!   internal clock is stable as soon as it runs, and no card is present.
 //! - `Plain`: keeps what is written, as the ARM-local block of the BCM2711,
 //!   whose interrupts the GIC carries.
+//! - `Asb`: the AXI bridges of the power manager (the `asb` range of
+//!   `watchdog@7e100000`; card RC9). The bridge ID at 0x20 reads `BRDG`,
+//!   which `bcm2835-power` checks before it registers its domains (RS6:
+//!   the kernel's first read there, `RC1-REPORT.md`), and each control
+//!   register acknowledges (bit 1) what it is asked (bit 0, stop) at once
+//!   (*from memory* of the BCM2835 power domain binding's driver).
 
 use super::PASSWORD;
 use crate::{BusDevice, DeviceError, Resettable, Snapshot};
@@ -27,7 +33,11 @@ pub enum Kind {
     Gpio,
     Avs,
     SdhciNoCard,
+    Asb,
 }
+
+/// The bridge ID of the ASB block and what it reads: "BRDG".
+const ASB_ID: (u64, u32) = (0x20, 0x6272_6467);
 
 /// `CM_LOCK` and its lock bits of PLLA to PLLH.
 const CM_LOCK: u64 = 0x114;
@@ -173,6 +183,9 @@ impl RegisterFile {
             },
             Kind::Avs if offset == AVS_TEMPERATURE.0 => AVS_TEMPERATURE.1,
             Kind::Avs => value,
+            Kind::Asb if offset == ASB_ID.0 => ASB_ID.1,
+            // The acknowledgement (bit 1) follows the stop request (bit 0).
+            Kind::Asb => (value & !2) | (value & 1) << 1,
             Kind::SdhciNoCard => match offset {
                 // Present state: no card, nothing in flight.
                 0x24 => 0,
@@ -300,6 +313,17 @@ mod tests {
 
     fn write(file: &mut RegisterFile, offset: u64, value: u32) {
         file.write(offset, &value.to_le_bytes());
+    }
+
+    #[test]
+    fn the_asb_names_its_bridge_and_acknowledges_a_stop_at_once() {
+        let mut file = RegisterFile::new(Kind::Asb, 0x100, &[]);
+        assert_eq!(read(&mut file, 0x20), 0x6272_6467);
+        assert_eq!(read(&mut file, 0x08), 0);
+        write(&mut file, 0x08, 1);
+        assert_eq!(read(&mut file, 0x08), 0b11);
+        write(&mut file, 0x08, 0);
+        assert_eq!(read(&mut file, 0x08), 0);
     }
 
     #[test]
