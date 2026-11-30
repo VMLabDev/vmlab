@@ -122,7 +122,7 @@ The conformance runner flags them as untested instead of certifying them.
 | Tier | Required current advertisement | Conditional or unavailable |
 |---|---|---|
 | Full Linux | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `watch`, `tree`, `set_time`, `get_time`, `app_waypipe`, `app_x11`, `app_log_split` | `clipboard` and `clipboard_reply` depend on the startup display-server probe. No `eventlog` or `app_rdp`. |
-| Full Windows | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `watch`, `tree`, `set_time`, `get_time`, `clipboard`, `clipboard_reply`, `eventlog`, `app_rdp`, `autologon` | Clipboard can fail while nobody is logged on. RDP can fail for guest edition, policy, logon, or listener readiness. |
+| Full Windows | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `watch`, `tree`, `set_time`, `get_time`, `clipboard`, `clipboard_reply`, `eventlog`, `app_rdp`, `app_console`, `autologon` | Clipboard can fail while nobody is logged on. RDP can fail for guest edition, policy, logon, or listener readiness. A console app fails without the window device, its driver, or a console logon. |
 | Full macOS | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `set_time`, `get_time` | Clipboard and reply depend on platform probe. No watch, tree, eventlog, or apps. |
 | Legacy C | `exec`, `set_time` | No terminal, files, watch, metrics, clipboard, tree, get_time, or apps. No logon minting. |
 | TempleOS | `exec` | No optional vocabularies or logon minting. Commands are HolyC source. |
@@ -375,6 +375,19 @@ open dials guest loopback port 3389, with a ten-second dial budget. It cannot di
 an arbitrary guest or host destination. Each app connection has independent
 credit and independent half-closes. Adopted connections can outlive the app
 session. Sources: `guest/agent/src/app.rs:35`, `:483`, `:609`.
+
+For console (`app_console`, a Windows guest with the window device), argv is
+required and logon is refused: the program runs as the user logged on at the
+console, in a job, and the host checks who that is first. The agent's records
+are `ready`, then `window_opened`, `window_changed`, `window_closed`,
+`window_refused`, `focused` and `log`. Only in this mode the host writes records
+too: `focus` (answered by `focused` with the same `id` and `seq`), `raise` and
+`close`. Any other record from the host ends the session with an error. A failed
+capture helper ends it with an error. The exit is reported when the job has no
+process left, with the started program's code. A host close ends the job. There
+are no connections, so `open_app_conn` fails. Pixels never cross this channel;
+the window ids name slots of the window device. Sources:
+`guest/agent/src/app.rs`, `guest/agent/src/windows/appwin/console.rs`.
 
 ### Logins and logon lifetime
 
