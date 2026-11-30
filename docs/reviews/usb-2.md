@@ -117,6 +117,13 @@ shows.
 
 ### F14. A mounted btrfs disk is taken without `--force` (data loss)
 
+- Status: fixed by card #1078 (`88dc6a7d`). `host_mounts` also matches a block
+  device by its name in the mount source after the ` - ` mark, after the match
+  by `major:minor`. It takes `/dev/sdb1`, a `/dev/mapper/<name>` read from
+  sysfs `dm/name`, and each member of a colon-separated source as bcachefs
+  writes it. Proof tests:
+  `a_mounted_btrfs_filesystem_is_refused_without_force` and
+  `the_mount_source_names_the_block_device` (`src/usb/tests.rs`).
 - Where: `src/usb/mod.rs:505-527` (`host_mounts`: field three of each
   mountinfo line, `major:minor`, is compared with the `dev` files of the block
   devices below the USB device), used by `plan_attach` at
@@ -142,6 +149,17 @@ shows.
 
 ### F15. Stop Endpoint throws away a completed host transfer (wrong result)
 
+- Status: fixed by card #1079 (`89441d7c`). Stop Endpoint asks the backend
+  through the new `UsbDevice::endpoint_stopped` for a transfer that has
+  finished and that no poll has collected, and completes the TD at the dequeue
+  pointer with it ahead of the Stopped event. The host backend reaps before it
+  drops, so a completed URB keeps its data. A finished stall halts the
+  endpoint and the command answers Context State Error. Proof tests:
+  `a_completed_urb_survives_stop_endpoint`,
+  `a_filed_completion_survives_stop_endpoint` and
+  `stop_endpoint_discards_an_unfinished_urb` (`usb/host/mod.rs`),
+  `stop_endpoint_delivers_a_finished_backend_transfer` and
+  `stop_endpoint_reports_a_finished_stall` (`usb/tests.rs`).
 - Where: `usb/host/mod.rs:903-918` (`endpoint_dropped`: an `InFlight` entry
   is marked discarded with no reap first, and a `Done` entry is removed),
   `usb/host/mod.rs:393` (`reap` drops the completion of a discarded endpoint
@@ -181,6 +199,12 @@ shows.
 
 ### F16. An endpoint with Max Burst Size 4 or more is refused (wrong result)
 
+- Status: fixed by card #1080 (`841eb4f9`). Configure Endpoint reads
+  MaxPStreams from dword 0 of the endpoint context, where it checks the
+  contexts and where it applies them. A Max Burst Size up to 15 is accepted,
+  and an endpoint that asks for streams gets TRB Error. Proof tests:
+  `a_superspeed_burst_endpoint_is_configured` and
+  `a_streams_endpoint_is_refused` (`usb/tests.rs`).
 - Where: `usb/xhci.rs:811` and `usb/xhci.rs:884`
   (`(ctx[1] >> 10) & 31 != 0` answers TRB Error).
 - Why it is a fault: bits 10 to 14 of dword 0 of an endpoint context are
@@ -212,6 +236,12 @@ shows.
 
 ### F17. A forced stop waits behind a pending attach (wrong result)
 
+- Status: fixed by card #1081 (`ea77a915`). `usb_return_before_kill` starts
+  its 5 s deadline before it takes the lock on `self.usb` and waits for the
+  lock with `timeout_at`. When the lock is not free in time it warns and the
+  Kill rung goes on to the kill. This covers a pending detach too. Proof test:
+  `a_forced_stop_kills_behind_an_attach_that_never_returns`
+  (`src/labd/lifecycle_tests.rs`).
 - Where: `src/labd/vm.rs:2831-2845` (`usb_attach` holds the lock on
   `self.usb` across `hotplug.attach_usb(plan).await`), `src/labd/vm.rs:2847-2872`
   (`usb_detach` the same across `hotplug.detach`),
@@ -244,6 +274,11 @@ shows.
 
 ### F18. A high-bandwidth isochronous TD is cut into packets (wrong result)
 
+- Status: fixed by card #1080 (`841eb4f9`). `HostUsbDevice::transfer_iso`
+  submits one usbdevfs packet descriptor of the whole TD length. The
+  `packet_size` argument of the trait method stays and the host backend does
+  not use it. Proof test: `one_isochronous_td_is_one_usbdevfs_packet`
+  (`usb/host/mod.rs`).
 - Where: `usb/xhci.rs:1063-1067` (the Max Packet Size field of the endpoint
   context is passed as the packet size), `usb/host/mod.rs:891-897`, and
   `usb/host/device.rs:126-154` (`new_isochronous` makes
@@ -272,6 +307,11 @@ shows.
 
 ### F19. `usb = true` on a `pc` machine fails at start (wrong result)
 
+- Status: fixed by card #1081 (`ea77a915`). `hardware_refusals` refuses
+  `usb = true` on a `pc` machine and names the setting, so validation and the
+  lab daemon both refuse it. Proof test:
+  `usb_passthrough_on_the_pc_machine_is_refused_by_name`
+  (`src/config/hypervisor.rs`), for `windows-xp`.
 - Where: `src/config/hypervisor.rs:325-420` (`hardware_refusals` has no
   entry for `usb` on a `pc` machine),
   `src/labd/hypervisor/vmlab_hv/describe.rs:678-679` (a `pc` machine with
@@ -294,6 +334,13 @@ shows.
 
 ### F20. Device strings are printed raw (security)
 
+- Status: fixed by card #1078 (`88dc6a7d`). `clean_device_string` turns every
+  control character, other white space and invisible formatting character into
+  a plain space and trims the ends. It runs in `read_device` on
+  `manufacturer`, `product` and `serial`, and again when a `HostDevice` is
+  decoded from a daemon reply. A string that is not valid UTF-8 is read
+  lossily. Proof test: `device_strings_reach_no_terminal_raw`
+  (`src/usb/tests.rs`).
 - Where: `src/usb/mod.rs:197-203` (`read_device` trims the ends of
   `manufacturer`, `product` and `serial` and keeps every other byte),
   `src/usb/mod.rs:129-142` (`describe`), `src/cli/usb.rs:91-143`
@@ -323,6 +370,11 @@ shows.
 
 ### F21. SET_INTERFACE leaves the old URBs in flight (wrong result)
 
+- Status: fixed by card #1079 (`89441d7c`). `set_interface` discards the
+  transfers of the endpoints of the interface at the alternate setting it
+  leaves. Other interfaces keep theirs. The fake usbdevfs now cancels those
+  URBs as the kernel does. Proof test: `set_interface_forgets_in_flight_work`
+  (`usb/host/mod.rs`).
 - Where: `usb/host/mod.rs:605-622` (`set_interface` starts the job and drops
   nothing), against `usb/host/mod.rs:590-595` (`set_config` drops every
   transfer first, with the reason in its comment), and `usb/host/mod.rs:411`
