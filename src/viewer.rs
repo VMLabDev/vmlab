@@ -83,13 +83,14 @@ fn select_for(
     find: &impl Fn(&Path) -> Option<PathBuf>,
     on_path: &impl Fn(&str) -> bool,
 ) -> ConsoleViewer {
-    if hypervisor == HypervisorKind::Vmlab && !tcp {
-        if let Some(binary) = native_binary_with(host, find) {
-            return ConsoleViewer::Native(NativeViewer {
-                binary,
-                release_chord: host.viewer_release_chord.clone(),
-            });
-        }
+    if hypervisor == HypervisorKind::Vmlab
+        && !tcp
+        && let Some(binary) = native_binary_with(host, find)
+    {
+        return ConsoleViewer::Native(NativeViewer {
+            binary,
+            release_chord: host.viewer_release_chord.clone(),
+        });
     }
     ConsoleViewer::Vnc(detect_vnc(host, on_path))
 }
