@@ -102,6 +102,7 @@ use crate::state::{Context, State};
 use crate::sysreg::{self, Denied, Environment, reg, sctlr};
 use crate::timer::{self, Clock};
 use std::sync::atomic::{AtomicU32, Ordering, compiler_fence};
+use vmlab_hv_tcg::run::{self, Exit, Pending};
 use vmlab_hv_tcg::{CodeStamp, Error, Memory};
 use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Place, Slot};
 use vmlab_hv_tcg_ir::native::block::{BlockOf, Event};
@@ -3364,20 +3365,12 @@ unsafe fn serve_next<M: Memory>(
     let Some((phys, _)) = env.side.mmu.hit(pc, 4, need) else {
         return 0;
     };
-    let Some(block) = cache.entries[Cache::index(phys)].as_deref() else {
-        return 0;
+    let seen = Seen {
+        cache,
+        epoch: lookup.epoch,
+        check: lookup.check,
     };
-    if block.phys != phys
-        || block.context != context
-        || block.epoch != lookup.epoch
-        || block.checks < lookup.check
-    {
-        return 0;
-    }
-    match block.code {
-        Some(code) if jit.fill_shared(pc, context_key(context), &code) => code.address,
-        _ => 0,
-    }
+    run::serve(&seen, jit, &(phys, context), pc, context_key(context))
 }
 
 /// Serve a miss of the jump cache from the thunk (`jit::JUMP`, card J10):
@@ -3419,23 +3412,14 @@ unsafe fn serve_jump<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void) ->
     };
     // SAFETY: the caller's promise. Only the entry is read.
     let (cache, jit) = unsafe { (&*lookup.blocks, &*lookup.jit) };
-    let Some(block) = cache.entries[Cache::index(phys)].as_deref() else {
-        return 0;
+    let seen = Seen {
+        cache,
+        epoch: lookup.epoch,
+        check: lookup.check,
     };
-    if block.phys != phys
-        || block.context != context
-        || block.epoch != lookup.epoch
-        || block.checks < lookup.check
-    {
-        return 0;
-    }
-    match block.code {
-        Some(code) if jit.fill_shared(pc, key, &code) => {
-            env.served += 1;
-            code.address
-        }
-        _ => 0,
-    }
+    let code = run::serve(&seen, jit, &(phys, context), pc, key);
+    env.served += u64::from(code != 0);
+    code
 }
 
 /// What the thunk returns when the block leaves.
@@ -4196,25 +4180,6 @@ fn context_key(context: Context) -> u64 {
         | u64::from(context.lse2) << 27
 }
 
-/// How a run of compiled code ended, for the link that the next block
-/// makes (3e DESIGN.md H5, H6).
-#[derive(Clone, Copy, Debug)]
-enum Pending {
-    /// The exit `site` of the code `from` has no link: the block at `pc`
-    /// in the context of `key` is its target.
-    Site {
-        from: jit::Entry,
-        site: usize,
-        pc: u64,
-        key: u64,
-    },
-    /// The jump cache had no entry for `pc` in the context of `key`.
-    Lookup { pc: u64, key: u64 },
-    /// The jump cache had an entry for `pc` in the context of `key`, with
-    /// the code `code`, and did not take it (`Chain::verify`).
-    Verify { pc: u64, key: u64, code: u64 },
-}
-
 /// The chaining of a CPU: whether it is on, the link that the next block
 /// makes, and what it must agree with to make it.
 struct Chaining {
@@ -4232,13 +4197,9 @@ struct Chaining {
     /// unless `VMLAB_HV_JIT_TERMINAL` is `0`, `off` or `false`. Only where
     /// `serve` is on.
     terminal: bool,
-    /// Hits that named other code than the lookup found.
-    mismatches: u64,
-    pending: Option<Pending>,
-    /// The epoch and the count of changes of the MMU at the exit that left
-    /// `pending`. A link is made in the same of both.
-    epoch: u64,
-    mmu: u64,
+    /// The link that the next block makes, under the epoch and the count
+    /// of changes of the MMU at the exit that left it (3b G8f).
+    links: run::Links,
     /// The count of changes of the MMU that the jump cache holds entries
     /// of (`Mmu::jump_changes`).
     seen: u64,
@@ -4281,12 +4242,10 @@ unsafe fn run_chained<M: Memory>(
     let context_el = unsafe { (*first).context.el };
     side.user = context_el == 0;
     let state_pointer: *mut State = state;
-    // SAFETY: as above.
-    let frame = unsafe { (*first).frame.as_mut_ptr() };
     // The count of a run is a `u32`: a run of more instructions counted
     // `u32::MAX` for them, so a flat image of more than 2^32 instructions
     // on one run lost the rest from its count (found by card J14).
-    let budget = budget.min(jit::seat::MOST).min(u64::from(u32::MAX)) as i64;
+    let budget = run::budget(budget);
     let mut env = Env {
         state: state_pointer,
         memory,
@@ -4311,8 +4270,8 @@ unsafe fn run_chained<M: Memory>(
     } else {
         thunk::<M>
     };
-    let mut fresh = jit.context(budget, thunk, (&raw mut env).cast());
-    fresh.block = first.cast();
+    let env_pointer = &raw mut env;
+    let mut fresh = jit.context(budget, thunk, env_pointer.cast());
     // The tables of the fast TLB for the level of the blocks (H7). A replay
     // of K3 keeps the empty ones, so that every access comes to its thunk,
     // and so does a run while an exclusive mark is set, for the stores.
@@ -4332,27 +4291,24 @@ unsafe fn run_chained<M: Memory>(
     }
     // The context of a CPU of a machine is in its seat, where the other
     // threads kick it (H10c). Another run has it on the stack.
-    let mut local = None;
-    let context: *mut jit::Context = match seat {
-        Some(seat) => {
-            seat.prepare(fresh);
-            seat.context()
-        }
-        None => local.insert(fresh),
+    let bind = |context| {
+        // SAFETY: `env` lives to the end of the function, and nothing holds
+        // a reference into it here.
+        unsafe { (*env_pointer).context = context };
     };
-    env.context = context;
     // SAFETY: `entry` is current and was compiled from `first`, whose frame
     // and register slots are as large as its shape names. While the code
     // runs, only it and the thunk touch the frames and the state, and the
-    // thunk reaches them through `env` and the tag of the block alone. The
-    // context lives to the end of the function; other threads touch only
-    // its budget, with atomic operations.
-    let code = unsafe {
-        jit.enter(
+    // thunk reaches them through `env` and the tag of the block alone.
+    let entered = unsafe {
+        run::enter(
+            jit,
+            first,
             entry,
-            context,
             (&raw mut (*state_pointer).slots).cast(),
-            frame,
+            fresh,
+            seat,
+            bind,
         )
     };
     let failed = env.failed.take();
@@ -4366,36 +4322,23 @@ unsafe fn run_chained<M: Memory>(
     counts.shared_clears += env.clears;
     counts.shared_spaces += env.spaces;
     counts.terminal_epoch += env.epoch_left;
-    // SAFETY: as above.
-    let kicked = unsafe { jit::seat::kicked(context) };
-    // SAFETY: as above.
-    let left = unsafe { jit::seat::left(context) };
-    // SAFETY: as above. Only the budget is shared.
-    let (chained, hits, accesses, last, refund) = unsafe {
-        (
-            (*context).chained,
-            (*context).hits,
-            (*context).accesses,
-            (*context).block,
-            (*context).refund,
-        )
-    };
     // Every block head took its instructions from the budget, and gave them
     // back when they did not fit. A side exit of a superblock counts those
     // after it apart, in `refund` (J14).
-    let taken = u32::try_from((budget - left).saturating_sub(refund as i64)).unwrap_or(u32::MAX);
-    counts.chained += chained;
-    counts.jump_hits += hits;
-    counts.tlb_accesses += accesses;
+    let taken = entered.taken;
+    counts.chained += entered.chained;
+    counts.jump_hits += entered.hits;
+    counts.tlb_accesses += entered.accesses;
     counts.tlb_misses += env.misses;
-    let last = last.cast::<Compiled>();
+    let pc = state.pc();
     // SAFETY: the head of the block that ran last stored it, and it is
     // alive (above). Nothing else refers to it now.
-    let last = unsafe { &mut *last };
-    let key = context_key(last.context);
-    let pc = state.pc();
-    let ran = match code {
-        jit::DONE => {
+    let key = context_key(unsafe { (*entered.last).context });
+    let pending = entered.pending(jit, pc, key);
+    // SAFETY: as above.
+    let last = unsafe { &mut *entered.last };
+    let ran = match entered.exit {
+        Exit::Done => {
             // The exit of a block that the loop ends itself (H5c), else of
             // one whose next PC is a constant distance or that has no link.
             if let Some((_, trap)) = &last.terminal {
@@ -4413,17 +4356,17 @@ unsafe fn run_chained<M: Memory>(
         }
         // The thunk ran the last instruction of `last` (card T3-D2): the
         // loop has nothing of it left to run.
-        jit::TRAPPED => Ran {
+        Exit::Trapped => Ran {
             count: taken,
             halt: None,
             terminal: None,
             pending: None,
         },
-        jit::BUDGET if taken == 0 => return None,
+        Exit::Budget if taken == 0 => return None,
         // The run stopped at the head of `last`, which did not run: the PC
         // is its entry.
-        jit::BUDGET => {
-            if kicked {
+        Exit::Budget => {
+            if entered.kicked {
                 counts.returns_kicked += 1;
             } else {
                 counts.returns_budget += 1;
@@ -4435,40 +4378,20 @@ unsafe fn run_chained<M: Memory>(
                 pending: None,
             }
         }
-        jit::VERIFY => Ran {
-            count: taken,
-            halt: None,
-            terminal: None,
-            pending: Some(Pending::Verify {
-                pc,
-                key,
-                code: jit.jump_target(pc, key).unwrap_or(0),
-            }),
-        },
-        jit::LOOKUP => {
-            counts.lookups += 1;
+        Exit::Verify | Exit::Lookup | Exit::Chain(_) => {
+            if entered.exit == Exit::Lookup {
+                counts.lookups += 1;
+            } else if entered.exit != Exit::Verify {
+                counts.unlinked += 1;
+            }
             Ran {
                 count: taken,
                 halt: None,
                 terminal: None,
-                pending: Some(Pending::Lookup { pc, key }),
+                pending,
             }
         }
-        code if (jit::CHAIN..jit::CHAIN + jit::SITES as u64).contains(&code) => {
-            counts.unlinked += 1;
-            Ran {
-                count: taken,
-                halt: None,
-                terminal: None,
-                pending: last.code.map(|from| Pending::Site {
-                    from,
-                    site: (code - jit::CHAIN) as usize,
-                    pc,
-                    key,
-                }),
-            }
-        }
-        _ => {
+        Exit::Left(_) => {
             let (completed, halt) = match (failed, stop) {
                 (Some((exit, failed)), _) => last.leave(state, exit, failed),
                 (None, stop) => (
@@ -4942,37 +4865,21 @@ fn make_link(
     let Some(to) = block.code else {
         return;
     };
-    if chaining.epoch != epoch || chaining.mmu != mmu {
-        return;
-    }
     let key = context_key(block.context);
-    match pending {
-        Pending::Site {
-            from,
-            site,
+    let marks = (epoch, mmu);
+    if let Some(code) = chaining.links.link(jit, pending, &to, pc, key, marks)
+        && chaining.links.mismatches <= 50
+        && let Pending::Verify {
             pc: target,
             key: from_key,
-        } if target == pc && from_key == key => {
-            jit.link(&from, site, &to);
-        }
-        Pending::Lookup {
-            pc: target,
-            key: from_key,
-        } if target == pc && from_key == key => jit.fill(pc, key, &to),
-        Pending::Verify {
-            pc: target,
-            key: from_key,
-            code,
-        } if target != pc || from_key != key || code != to.address => {
-            chaining.mismatches += 1;
-            if chaining.mismatches <= 50 {
-                eprintln!(
-                    "jit verify: the jump cache named {code:#x} for pc {target:#x} key {from_key:#x}; the loop runs {:#x} at pc {pc:#x} key {key:#x}, phys {:#x}, epoch {epoch}/{}, mmu {mmu}/{}/{}",
-                    to.address, block.phys, chaining.epoch, chaining.mmu, chaining.seen
-                );
-            }
-        }
-        _ => {}
+            ..
+        } = pending
+    {
+        let (left_epoch, left_mmu) = chaining.links.marks();
+        eprintln!(
+            "jit verify: the jump cache named {code:#x} for pc {target:#x} key {from_key:#x}; the loop runs {:#x} at pc {pc:#x} key {key:#x}, phys {:#x}, epoch {epoch}/{left_epoch}, mmu {mmu}/{left_mmu}/{}",
+            to.address, block.phys, chaining.seen
+        );
     }
 }
 
@@ -5100,8 +5007,8 @@ unsafe fn execute<M: Memory>(
         {
             make_link(jit, chaining, pending, compiled, state.pc(), epoch, mmu);
         } else if !single && let Some(Pending::Verify { pc, key, code }) = pending {
-            chaining.mismatches += 1;
-            if chaining.mismatches <= 50 {
+            chaining.links.mismatches += 1;
+            if chaining.links.mismatches <= 50 {
                 eprintln!(
                     "jit verify: the jump cache named {code:#x} for pc {pc:#x} key {key:#x}; the loop runs a block without code at pc {:#x}, single {single}",
                     state.pc()
@@ -5112,9 +5019,8 @@ unsafe fn execute<M: Memory>(
         // time.
         if let Some(entry) = compiled.code
             && jit.current(&entry)
-            && compiled.checks < check
+            && run::check_due(compiled, check)
         {
-            compiled.checks += 1;
             let (count, halt) = compiled.check(&entry, jit, state, memory, side);
             counts.checked_runs += 1;
             counts.checked_instructions += u64::from(count);
@@ -5166,10 +5072,6 @@ unsafe fn execute<M: Memory>(
         );
         if let Some(ran) = ran {
             counts.exit(&ran.halt);
-            if ran.pending.is_some() {
-                chaining.epoch = epoch;
-                chaining.mmu = side.mmu.changes();
-            }
             return ran;
         }
         counts.exits_budget += 1;
@@ -5366,6 +5268,51 @@ impl Cache {
         };
         self.put(index, block);
         true
+    }
+}
+
+/// A block of the loop is the tag of its code for the guest-free run loop
+/// (3b DESIGN.md G8f).
+impl run::Block for Compiled {
+    #[inline(always)]
+    fn code(&self) -> Option<jit::Entry> {
+        self.code
+    }
+
+    #[inline(always)]
+    fn frame(&mut self) -> *mut u64 {
+        self.frame.as_mut_ptr()
+    }
+
+    #[inline(always)]
+    fn checks(&mut self) -> &mut u32 {
+        &mut self.checks
+    }
+}
+
+/// The entries of the cache as a miss of the jump cache looks in them
+/// (card J10): the block of the physical address and the context in its
+/// entry, seen in the epoch of the run, with no check of K3 left.
+struct Seen<'a> {
+    cache: &'a Cache,
+    epoch: u64,
+    check: u32,
+}
+
+impl run::Store for Seen<'_> {
+    type Key = BlockKey;
+    type Block = Compiled;
+
+    #[inline(always)]
+    fn current(&self, &(phys, context): &BlockKey) -> Option<&Compiled> {
+        self.cache.entries[Cache::index(phys)]
+            .as_deref()
+            .filter(|block| {
+                block.phys == phys
+                    && block.context == context
+                    && block.epoch == self.epoch
+                    && block.checks >= self.check
+            })
     }
 }
 
@@ -5607,10 +5554,7 @@ impl<M: Memory> Cpu<M> {
                     std::env::var("VMLAB_HV_JIT_TERMINAL").as_deref(),
                     Ok("0" | "off" | "false")
                 ),
-                mismatches: 0,
-                pending: None,
-                epoch: 0,
-                mmu: 0,
+                links: run::Links::default(),
                 seen: 0,
             },
             shape_buffers: ShapeBuffers::default(),
@@ -5647,7 +5591,7 @@ impl<M: Memory> Cpu<M> {
             None
         };
         self.side.mmu.set_fast(on);
-        self.chaining.pending = None;
+        self.chaining.links.forget();
         Ok(())
     }
 
@@ -5674,7 +5618,7 @@ impl<M: Memory> Cpu<M> {
         }
         self.chaining.sites = on;
         self.chaining.jumps = on;
-        self.chaining.pending = None;
+        self.chaining.links.forget();
         if self.jit.is_some() {
             let mut jit = jit::Jit::new()?;
             jit.set_perf_map(self.jit_perf_map)?;
@@ -5695,7 +5639,7 @@ impl<M: Memory> Cpu<M> {
     /// Set every linked jump back to its stub and empty the jump cache:
     /// blocks are dropped, or the code under them may have changed.
     fn unlink_all(&mut self) {
-        self.chaining.pending = None;
+        self.chaining.links.forget();
         if let Some(jit) = &mut self.jit {
             jit.unlink_all();
         }
@@ -6529,7 +6473,9 @@ impl<M: Memory> Cpu<M> {
                 single,
             )
         };
-        self.chaining.pending = ran.pending;
+        self.chaining
+            .links
+            .leave(ran.pending, (self.epoch, self.side.mmu.changes()));
         // The loop runs the last instruction at the PC that the block left.
         let terminal = ran.terminal.map(|trap| (self.state.pc(), trap));
         Ok((ran.count, self.finish(ran.halt, terminal)))
@@ -6687,7 +6633,7 @@ impl<M: Memory> Cpu<M> {
             }
             // The link that the run before left, for the block that runs
             // next and no other.
-            let pending = self.chaining.pending.take();
+            let pending = self.chaining.links.take();
             // Another CPU invalidated translations: no block starts before
             // this CPU has dropped them too. Code mail: another CPU wrote
             // into a page of translated code, and the blocks are looked at
@@ -6753,7 +6699,9 @@ impl<M: Memory> Cpu<M> {
                         false,
                     )
                 };
-                self.chaining.pending = ran.pending;
+                self.chaining
+                    .links
+                    .leave(ran.pending, (self.epoch, self.side.mmu.changes()));
                 let terminal = ran.terminal.map(|trap| (self.state.pc(), trap));
                 (ran.count, self.finish(ran.halt, terminal))
             } else {

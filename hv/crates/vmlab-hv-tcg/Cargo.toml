@@ -15,6 +15,7 @@ sail = ["lockstep", "vmlab-hv-lockstep/sail"]
 log = "0.4"
 vmlab-hv-tcg-ir = { path = "../vmlab-hv-tcg-ir" }
 vmlab-hv-tcg-riscv64 = { path = "../vmlab-hv-tcg-riscv64" }
+vmlab-hv-tcg-jit = { path = "../vmlab-hv-tcg-jit" }
 num-bigint = "0.4.8"
 num-traits = "0.2"
 thiserror.workspace = true
