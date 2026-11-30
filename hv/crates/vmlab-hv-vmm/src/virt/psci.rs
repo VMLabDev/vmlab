@@ -69,6 +69,16 @@ fn cpu_of(affinity: u64, count: usize) -> Option<u8> {
     (affinity & 0xff_00ff_0000 == 0 && aff0 < 16 && cpu < count).then_some(cpu as u8)
 }
 
+/// Whether the first argument of `function` is the MPIDR of a CPU: a
+/// machine that numbers its CPUs otherwise than `cpu_of` reads them maps it
+/// first (the Pi 5 of phase raspi, RK6).
+pub fn takes_affinity(function: u32) -> bool {
+    matches!(
+        function,
+        CPU_ON | CPU_ON64 | AFFINITY_INFO | AFFINITY_INFO64
+    )
+}
+
 fn known(function: u32) -> bool {
     matches!(
         function,

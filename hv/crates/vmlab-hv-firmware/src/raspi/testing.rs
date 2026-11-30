@@ -579,6 +579,164 @@ pub fn pi4_tree() -> Vec<u8> {
     .to_blob()
 }
 
+/// A tree with the parts of `bcm2712-rpi-5-b` that the stage edits, as
+/// the tree of Raspberry Pi OS 2026-10-06 has them (RM1, `dtc -I dtb -O
+/// dts` of it, RC14): two cells of address and of size, its aliases with
+/// the debug PL011 as `serial10` and `uart10` and RP1's PL011 as
+/// `serial0`, `stdout-path` on `serial10`, the placeholder `/memory@0`,
+/// four CPUs started through PSCI with their MPIDRs in `reg`, the PMU, the
+/// Bluetooth UART with its `bluetooth` child, the radio's SD host with
+/// `wifi@1`, and RP1's PL011 behind the PCIe host. It has no
+/// `/memreserve/`: its firmware keeps its own `reserved-memory`.
+pub fn pi5_tree() -> Vec<u8> {
+    let cpu = |n: u32| {
+        node(
+            &format!("cpu@{n}"),
+            &[
+                ("device_type", &s("cpu")),
+                ("compatible", &s("arm,cortex-a76")),
+                ("reg", &be(&[n << 8])),
+                ("enable-method", &s("psci")),
+            ],
+            vec![],
+        )
+    };
+    let debug_uart = "/soc@107c000000/serial@7d001000";
+    let root = node(
+        "",
+        &[
+            ("compatible", b"raspberrypi,5-model-b\0brcm,bcm2712\0"),
+            ("#address-cells", &be(&[2])),
+            ("#size-cells", &be(&[2])),
+        ],
+        vec![
+            node(
+                "chosen",
+                &[
+                    ("bootargs", &s("reboot=w coherent_pool=1M 8250.nr_uarts=1")),
+                    ("stdout-path", &s("serial10:115200n8")),
+                ],
+                vec![],
+            ),
+            node(
+                "aliases",
+                &[
+                    ("bluetooth", &s("/soc@107c000000/serial@7d50c000/bluetooth")),
+                    ("console", &s(debug_uart)),
+                    ("serial0", &s("/axi/pcie@1000120000/rp1/serial@30000")),
+                    ("serial10", &s(debug_uart)),
+                    ("uart0", &s("/axi/pcie@1000120000/rp1/serial@30000")),
+                    ("uart10", &s(debug_uart)),
+                    ("wifi0", &s("/axi/mmc@1100000/wifi@1")),
+                ],
+                vec![],
+            ),
+            node(
+                "memory@0",
+                &[
+                    ("device_type", &s("memory")),
+                    ("reg", &be(&[0, 0, 0, 0x2800_0000])),
+                ],
+                vec![],
+            ),
+            node(
+                "psci",
+                &[
+                    ("method", &s("smc")),
+                    ("compatible", b"arm,psci-1.0\0arm,psci-0.2\0"),
+                ],
+                vec![],
+            ),
+            node(
+                "cpus",
+                &[("#address-cells", &be(&[1])), ("#size-cells", &be(&[0]))],
+                (0..4).map(cpu).collect(),
+            ),
+            node(
+                "arm-pmu",
+                &[("compatible", &s("arm,cortex-a76-pmu"))],
+                vec![],
+            ),
+            node(
+                "soc@107c000000",
+                &[
+                    ("compatible", &s("simple-bus")),
+                    ("ranges", &be(&[0, 0x10, 0, 0x8000_0000])),
+                    ("#address-cells", &be(&[1])),
+                    ("#size-cells", &be(&[1])),
+                ],
+                vec![
+                    node(
+                        "serial@7d001000",
+                        &[
+                            ("compatible", b"arm,pl011-axi\0arm,pl011\0arm,primecell\0"),
+                            ("reg", &be(&[0x7d00_1000, 0x200])),
+                            ("status", &s("okay")),
+                        ],
+                        vec![],
+                    ),
+                    node(
+                        "serial@7d50c000",
+                        &[
+                            ("compatible", &s("brcm,bcm7271-uart")),
+                            ("reg", &be(&[0x7d50_c000, 0x20])),
+                            ("status", &s("okay")),
+                        ],
+                        vec![node(
+                            "bluetooth",
+                            &[
+                                ("compatible", &s("brcm,bcm43438-bt")),
+                                ("status", &s("okay")),
+                            ],
+                            vec![],
+                        )],
+                    ),
+                ],
+            ),
+            node(
+                "axi",
+                &[("#address-cells", &be(&[2])), ("#size-cells", &be(&[2]))],
+                vec![
+                    node(
+                        "mmc@1100000",
+                        &[
+                            ("compatible", &s("brcm,bcm2712-sdhci")),
+                            ("status", &s("okay")),
+                        ],
+                        vec![node(
+                            "wifi@1",
+                            &[("compatible", &s("brcm,bcm4329-fmac")), ("reg", &be(&[1]))],
+                            vec![],
+                        )],
+                    ),
+                    node(
+                        "pcie@1000120000",
+                        &[("compatible", &s("brcm,bcm2712-pcie"))],
+                        vec![node(
+                            "rp1",
+                            &[("compatible", &s("simple-bus"))],
+                            vec![node(
+                                "serial@30000",
+                                &[
+                                    ("compatible", b"arm,pl011-axi\0arm,pl011\0arm,primecell\0"),
+                                    ("status", &s("disabled")),
+                                ],
+                                vec![],
+                            )],
+                        )],
+                    ),
+                ],
+            ),
+        ],
+    );
+    Tree {
+        reservations: vec![],
+        root,
+        boot_cpu: 0,
+    }
+    .to_blob()
+}
+
 /// A target that a fixup fills: dtc writes `0xffffffff`.
 const UNRESOLVED: u32 = 0xffff_ffff;
 

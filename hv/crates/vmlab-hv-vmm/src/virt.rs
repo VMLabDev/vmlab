@@ -500,7 +500,8 @@ pub struct Virt {
     /// The time of the machine at the last advance of the sound card.
     pub(crate) audio_ns: Mutex<Option<u64>>,
     pub(crate) model: &'static CpuModel,
-    /// The peripherals of a Raspberry Pi board. Such a machine has no PSCI.
+    /// The peripherals of a Raspberry Pi board. Such a machine has no PSCI
+    /// but on group B3, the Pi 5 (phase raspi RK6).
     pub(crate) raspi: Option<crate::raspi::Peripherals>,
     /// The peripherals of the Apple M1 (phase asahi). Such a machine has no
     /// PSCI either.
@@ -1495,9 +1496,13 @@ impl Virt {
         state.set_x(0, x0);
         // The affinity of the CPU: its number at level 0 under a GICv2, 16
         // to a cluster under a GICv3.
+        // A Raspberry Pi gives its own: the Pi 5 numbers its CPUs at level 1
+        // (phase raspi RD4, the `reg` of its CPU nodes).
         let gicv3 = self.gic.as_ref().is_some_and(Controller::gicv3);
-        state.system.regs[vmlab_hv_tcg_aarch64::sysreg::reg::MPIDR_EL1] |=
-            vmlab_hv_firmware::virt::cpu_affinity(id as u64, gicv3);
+        state.system.regs[vmlab_hv_tcg_aarch64::sysreg::reg::MPIDR_EL1] |= match &self.raspi {
+            Some(raspi) => raspi.affinity(id),
+            None => vmlab_hv_firmware::virt::cpu_affinity(id as u64, gicv3),
+        };
         // The Apple M1 gives each CPU the part number and the affinity of
         // its core (phase asahi, card Z2).
         if self.apple.is_some() {
@@ -1809,17 +1814,30 @@ impl Virt {
         call: &Hypercall,
     ) -> HypercallOutcome {
         // A Raspberry Pi of groups B1 and B2 has no PSCI, and no EL2 or EL3
-        // to take a call: `HVC` and `SMC` are undefined.
+        // to take a call: `HVC` and `SMC` are undefined. The Pi 5 of group
+        // B3 has PSCI on `SMC` (phase raspi RK6, its tree's `/psci`).
         // Neither has the Apple M1 (phase asahi B7).
-        if self.raspi.is_some() || self.apple.is_some() {
+        // `HVC` stays undefined there: the board has no EL2.
+        if self.apple.is_some()
+            || self.raspi.as_ref().is_some_and(|raspi| {
+                !raspi.psci() || call.conduit != crate::vcpu::Conduit::Smc
+            })
+        {
             return HypercallOutcome::Refused;
         }
         let function = call.arguments[0] as u32;
-        let arguments = [call.arguments[1], call.arguments[2], call.arguments[3]];
+        let mut arguments = [call.arguments[1], call.arguments[2], call.arguments[3]];
+        // The Pi 5 names its CPUs at affinity level 1: the target of a call
+        // becomes the number that `psci::decide` reads.
+        if let Some(raspi) = &self.raspi
+            && psci::takes_affinity(function)
+        {
+            arguments[0] = raspi.psci_target(arguments[0]);
+        }
         // The call returns in X0 and keeps X1 to X3.
-        let returns = |value: u64| {
-            HypercallOutcome::Return([value, arguments[0], arguments[1], arguments[2]])
-        };
+        let kept = [call.arguments[1], call.arguments[2], call.arguments[3]];
+        let returns =
+            |value: u64| HypercallOutcome::Return([value, kept[0], kept[1], kept[2]]);
         let mut powered = self.powered.lock();
         match psci::decide(function, arguments, &powered) {
             psci::Action::Return(value) => returns(value),

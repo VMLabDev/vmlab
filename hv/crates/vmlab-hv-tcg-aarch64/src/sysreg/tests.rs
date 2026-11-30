@@ -537,6 +537,66 @@ fn the_cortex_a72_is_qemus_outside_what_the_emulator_leaves_out() {
 }
 
 #[test]
+fn the_cortex_a76_is_qemus_outside_what_the_emulator_leaves_out() {
+    // Phase raspi RK1, RK2 and RK4 (card RC14): every row where our
+    // `cortex-a76` answers otherwise than QEMU's is in `A76_DIFFERENCES`,
+    // and every entry there is a difference with the value of the probe.
+    let text = include_str!("../../tests/qemu-cortex-a76-sysregs.txt");
+    let probe = probe_of(text);
+    let found = differences_from(&probe, &CORTEX_A76);
+    let allowed: BTreeSet<String> = A76_DIFFERENCES
+        .iter()
+        .map(|difference| difference.name.to_string())
+        .collect();
+    assert_eq!(allowed.len(), A76_DIFFERENCES.len(), "a name is there twice");
+    assert_eq!(found, allowed);
+    for difference in A76_DIFFERENCES {
+        let (_, columns) = probe
+            .values()
+            .find(|(name, _)| name == difference.name)
+            .unwrap_or_else(|| panic!("the probe has no {}", difference.name));
+        let expected = match difference.qemu {
+            Some(value) => format!("{value:x}"),
+            None => "u".into(),
+        };
+        assert_eq!(columns["el1r"], expected, "{}", difference.name);
+        assert!(!difference.why.is_empty());
+    }
+    for line in text.lines().filter(|line| line.starts_with("ccsidr")) {
+        let field = |key: &str| {
+            let value = line
+                .split_whitespace()
+                .find_map(|part| part.strip_prefix(key))
+                .unwrap();
+            u64::from_str_radix(value, 16).unwrap()
+        };
+        let select = field("select=") as usize;
+        assert_eq!(CORTEX_A76.ccsidr[select], field("value="), "{line}");
+    }
+    let a76 = System::reset(&CORTEX_A76);
+    assert_eq!(a76.regs[index("MIDR_EL1")], 0x414f_d0b1);
+    // No EL2, no EL3, no AArch32, no PMU (RK2).
+    assert_eq!(a76.regs[index("ID_AA64PFR0_EL1")] & 0xffff, 0x11);
+    assert_eq!(a76.regs[index("ID_AA64DFR0_EL1")] >> 8 & 0xf, 0);
+    // RK4: the 16K granule of `kernel_2712.img`, and the sets that the Pi 5
+    // reports to Linux: atomics, fphp and asimdhp, asimdrdm, lrcpc, dcpop,
+    // asimddp.
+    assert_eq!(a76.regs[index("ID_AA64MMFR0_EL1")] >> 20 & 0xf, 1);
+    for set in [
+        Features::SET_LSE,
+        Features::SET_FP16,
+        Features::SET_RDM,
+        Features::SET_RCPC,
+        Features::SET_DOTPROD,
+    ] {
+        assert!(CORTEX_A76.features.contains(set));
+    }
+    assert!(CORTEX_A76.extensions.contains(Extensions::DPB));
+    // A set of `vmlab-v8.5` that the A76 lacks.
+    assert!(!CORTEX_A76.features.contains(Features::SET_SHA3));
+}
+
+#[test]
 fn the_cortex_a53_is_qemus_outside_what_the_emulator_leaves_out() {
     // Phase raspi RK1 and RK2 for group B1: the identity of QEMU's
     // `cortex-a53`, and every other difference one of the allow-list.
