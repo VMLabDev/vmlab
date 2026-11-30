@@ -470,14 +470,15 @@ fn parse_mac(mac: &str) -> Result<[u8; 6], VmmError> {
     bytes.ok_or_else(|| invalid(format!("nic {mac:?}: not a MAC address")))
 }
 
+/// A virtio device with the id that the log names it by.
+type NamedDevice = (String, Box<dyn VirtioDevice>);
+
 /// The virtio devices of the description in the order of their slots: the
 /// disks, then the NICs.
-fn virtio_devices(
-    desc: &MachineDescription,
-) -> Result<Vec<(String, Box<dyn VirtioDevice>)>, VmmError> {
+fn virtio_devices(desc: &MachineDescription) -> Result<Vec<NamedDevice>, VmmError> {
     let unavailable =
         |device: &'static str| move |reason: String| VmmError::DeviceUnavailable { device, reason };
-    let mut devices: Vec<(String, Box<dyn VirtioDevice>)> = Vec::new();
+    let mut devices: Vec<NamedDevice> = Vec::new();
     for disk in &desc.disks {
         let image = crate::factory::open_image(disk).map_err(|e| VmmError::DeviceUnavailable {
             device: e.device,
