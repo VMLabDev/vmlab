@@ -959,6 +959,18 @@ moves to C7, and the Sail lockstep with the JIT on stays outside `just
 ci::check` (O1), with its commands for C10 in the same report, which has
 the counts, the speeds and the reasons.
 
+C9 is done (card #1384): the state of the riscv64 hart, the PLIC (with the
+level of each handle of its sources), the CLINT with the clock, the RTC,
+the 16550, fw_cfg and the variables bank in the snapshot format of E3h
+(`riscv_virt/snapshot.rs`), restored clock first, then the PLIC, then the
+devices, then the harts, which drop their translations, TLBs, links and
+jump cache. The debug port serves riscv64 harts
+(`DebugResponse::Riscv64Registers`). O6 ran through the control socket
+with the JIT on: an online snapshot at EDK2's prompt, a load, a guest reset
+in place through the test device, and an offline snapshot, with the
+firmware answering a key on the 16550 after each; the agent's answers wait
+for C10. The proof and the speeds are in the C9 part of the same report.
+
 C10 is done (card #1385): the three templates reach agent ready on
 vmlab-hv at 1 and 2 vCPUs with the JIT on, 18 of 18 boots inside 600 s and
 without emergency mode (the slowest 221 s under the load of other cards).

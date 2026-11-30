@@ -1,0 +1,13 @@
+{"ms":45,"watching":1}
+{"ms":82,"started":{"pid":5004}}
+{"ms":329,"opened":{"height":514,"id":38654705665,"parent":0,"pid":2336,"resizable":true,"session":1,"title":"Notepad","width":758}}
+{"ms":330,"focused":{"how":"direct","id":38654705665,"ok":true,"seq":1}}
+{"ms":330,"focus_round_trip_us":{"seq":1,"us":1330}}
+{"ms":334,"changed":{"focused":true,"id":38654705665,"minimized":false,"session":1,"suspended":false,"title":"Notepad"}}
+{"ms":336,"focused":{"how":"already","id":38654705665,"ok":true,"seq":2}}
+{"ms":336,"focus_round_trip_us":{"seq":2,"us":6016}}
+{"ms":337,"focused":{"how":"already","id":38654705665,"ok":true,"seq":3}}
+{"ms":337,"focus_round_trip_us":{"seq":3,"us":297}}
+{"ms":396,"changed":{"focused":true,"id":38654705665,"minimized":false,"session":1,"suspended":false,"title":"Untitled - Notepad"}}
+{"ms":40127,"closed":{"id":38654705665,"session":1}}
+{"ms":40127,"done":true}

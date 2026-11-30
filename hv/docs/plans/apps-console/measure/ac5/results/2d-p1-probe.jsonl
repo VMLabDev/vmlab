@@ -1,0 +1,11 @@
+{"ms":48,"watching":1}
+{"ms":239,"started":{"pid":3144}}
+{"ms":716,"opened":{"height":1080,"id":73014444033,"parent":0,"pid":3144,"resizable":false,"session":1,"title":"vmlab capture spike: mover","width":1920}}
+{"ms":719,"focused":{"how":"already","id":73014444033,"ok":true,"seq":1}}
+{"ms":719,"focus_round_trip_us":{"seq":1,"us":2115}}
+{"ms":719,"focused":{"how":"already","id":73014444033,"ok":true,"seq":2}}
+{"ms":719,"focus_round_trip_us":{"seq":2,"us":89}}
+{"ms":719,"focused":{"how":"already","id":73014444033,"ok":true,"seq":3}}
+{"ms":719,"focus_round_trip_us":{"seq":3,"us":84}}
+{"ms":55010,"closed":{"id":73014444033,"session":1}}
+{"ms":55010,"done":true}

@@ -1,4 +1,4 @@
-# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256), C3 (#1257), C4 (#1276), C6 (#1322), C7 (#1338), C8 (#1323) and C10 (#1385)
+# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256), C3 (#1257), C4 (#1276), C6 (#1322), C7 (#1338), C8 (#1323), C9 (#1384) and C10 (#1385)
 
 Card C3 (F and D) follows the part of C2, and card C4 (privilege, the CSRs,
 PMP and translation) is the last part of this file.
@@ -1379,6 +1379,124 @@ riscv64.jsonl`.
 None beyond the design, the documentation of `vmlab-hv-tcg-jit` and the
 files of this crate. Not read: QEMU (X1), Unicorn or any GPL emulator (X2),
 or the code of another JIT.
+
+# Card C9 (#1384): snapshots, reset and the debug port
+
+The proof of row C9 of DESIGN.md section 10: O6 on the riscv64 `virt`
+machine with the JIT on (its default). All numbers come from helios on
+2026-11-29.
+
+## What C9 holds
+
+- `vmlab-hv-vmm/src/riscv_virt/snapshot.rs`: the sections of the machine
+  in the snapshot format of E3h. Each hart (`riscv-virt/hart<n>`) is a
+  versioned record of its whole state, field by field: `x`, `pc`, the
+  mode, `mcycle`, `minstret`, `f`, `fcsr`, `mstatus` and every field of
+  `Csrs` but `mhartid`, which is the place of the hart. A record that the
+  hart cannot be in is refused: another version, another register file, a
+  mode of 2, `x0` not zero, an odd `pc`, an `mstatus` that
+  `legalize_mstatus` changes, a `satp` mode other than Bare, Sv39 or Sv48.
+  Then the clock of the machine (`riscv-virt/clock`), the host bridge,
+  and the devices: the PLIC (`riscv-plic`: its registers and the level of
+  every device's handle of every source), the CLINT (`riscv-clint`: the
+  offset of `mtime` from the clock, and `msip`, `mtimecmp` and whether the
+  timer is armed for each hart), the goldfish RTC (`riscv-goldfish-rtc`),
+  the 16550 (`uart`, the state of `Serial`), fw_cfg and the variables bank.
+  The test device holds nothing between two accesses. The virtio functions,
+  the BARs and RAM take the common path of `snapshot.rs`.
+- The order of a restore: the clock first, so that `mtime` and the RTC read
+  the time of the save; then the PLIC with the levels of the handles, so
+  that a device that drives its handle again as it restores asserts
+  nothing that it held at the save (the PLIC pends at each assert, C6);
+  then the devices, which drive the lines of the harts again; then the
+  harts. `Rv64Vcpu::set_state` drops the blocks, the TLBs, the fast TLB,
+  every link of compiled code and the jump cache (D13).
+- A guest reset in place is the one of C7 (the test device, `reset` of
+  `riscv_virt.rs`); C9 adds no other path to it.
+- The debug port (`vmlab-hv-vmm/src/debug/riscv64.rs`): status, pause, a
+  step of one instruction on the thread of the request, the registers as
+  the new `DebugResponse::Riscv64Registers` (`x`, `pc`, the mode, `f`, the
+  CSRs by name as an M-mode read gives them, the retired instructions),
+  `SetRegisters` of `x1` to `x31`, `pc`, `f0` to `f31`, `privilege` and any
+  writable CSR (written as a guest write in M-mode makes it), memory by
+  physical address and by virtual address through the walk of the hart's
+  page tables, continue and detach. Breakpoints and the x86 register
+  write are refused as on the aarch64 machine. `vmlab debug` prints the new
+  response. This is a change of a shared interface: `vmlab-hv-proto`
+  gains the struct and the variant.
+
+## O6
+
+`vmlab-hv-tests/tests/s1_riscv64.rs`,
+`the_riscv64_virt_machine_answers_after_a_snapshot_load_a_reset_and_an_offline_snapshot`,
+through the control socket of `vmlab-hv`, with the host's EDK2 and QEMU's
+OpenSBI (F5) and an empty qcow2 disk that holds the machine state:
+
+1. The firmware reaches EDK2's boot manager prompt (9.8 s). An online
+   snapshot is saved there, and the machine runs on.
+2. A key on the 16550 opens EDK2's front page. The snapshot is loaded: the
+   machine is back at the prompt, running, and a key opens the front page
+   again, 4.6 s after the load.
+3. A guest reset in place: the hart, paused on the debug port, is put into
+   M-mode with MIE and MPRV clear at a program written to RAM by the
+   debug port, which stores 0x7777 to the test device. OpenSBI prints its
+   banner again in the same process, EDK2 reaches the prompt, and a key
+   opens the front page.
+4. An offline snapshot: with the machine stopped, the disk takes an
+   internal snapshot and has it applied (`vmlab_disk::ops`, as vmlab does
+   while a machine is down). The next start reaches the prompt and answers
+   a key. A load of the offline snapshot over the control socket refuses
+   (it carries no machine state), and the refused load restores the
+   rollback checkpoint that it took first: a second online save and load
+   of the riscv64 machine, after which the guest still answers.
+
+The run passed in 37.3 s. The agent of a template answers on riscv64 only
+from card C10 on (O5), so the 16550 and EDK2 stand in for it here. The
+same steps with the agent belong to C10's boots.
+
+Below the control socket, in `riscv_virt/tests.rs`, on the JIT and on the
+interpreter: a hart that arms its CLINT timer, gives PLIC source 10 a
+priority and counts in RAM and in `mscratch` is saved paused, runs on
+100,000 counts, and is loaded. RAM, the record of the hart and the bytes of
+every device section are those of the save, the TLBs are empty, the run
+state is the save's, and the hart counts on from there, on compiled code
+again with the JIT. A load of a name that no disk has, and of a deleted
+snapshot, changes nothing. The debug port test pauses the hart, reads it,
+steps it, writes `t1` between the load and the store of the count and sees
+the count and `mscratch` follow, reads the count by virtual address, writes
+`mepc` (bit 0 dropped), and detaches with a resume. Unit tests: the hart
+record round trip and its refusals, and the register names of the debug
+port.
+
+## Speed
+
+C9 changes no code of the core: `vmlab-hv-tcg-rv64` and `vmlab-hv-tcg-jit`
+are the same before and after. `bench/run.py --backend jit --arch riscv64
+--vcpus 1 --repeats 3`, before (`next` at `d569fcda`) and after (this
+card), each from an archive in the work folder, alternating twice, pinned
+by `lib.reserve_cores` (#1205: `13,15,29,31`, chosen `free`). Medians in
+MIPS:
+
+| Workload | Before | After |
+|---|---|---|
+| Scalar loop, 30,000,008 | 3,529.0, 3,499.6 | 3,510.1, 3,475.1 |
+| CoreMark, 1,000 iterations | 2,490.8, 2,473.8 | 2,483.2, 2,483.1 |
+
+The difference is within the spread of the rows. An archive has no git
+commit, so these rows are not appended to `bench/history/riscv64.jsonl`.
+
+## Left to later cards
+
+- C10: the agent of the three templates, and with it O6's agent answers on
+  a booted Linux.
+- vmlab's side of riscv64 snapshots (C11): the selection of vmlab-hv for
+  riscv64 and its refusals.
+
+## Sources
+
+None: the hart record is the state of this crate, field by field, and the
+devices are those of C6. No QEMU source was read (X1), no GPL emulator was
+used (X2).
 
 # Card C10 (#1385): the three templates to agent ready
 
