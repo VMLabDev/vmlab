@@ -8,7 +8,8 @@ card: 1316
 # The manual checklist of P1 (apps console)
 
 The checklist that P1 of `DESIGN.md` asks for, filled in by AC8 on
-2026-11-30 on helios. Every item ran in the e2e image of the card
+2026-11-30 on helios. C15 to C18 are the lines of AC9 (P2: host resize and
+popups), run the same day in the same lab with the program's context menu. Every item ran in the e2e image of the card
 (`e2e/Dockerfile`, commit `10481a6f`) with the lab of the scenario
 `apps_windows` (`e2e/labs/apps-windows`): Windows 11 Enterprise Evaluation
 26100.1742 (`x86_64/windows-11@26100.1742.11#standard`), Secure Boot off, the
@@ -34,6 +35,10 @@ or **not run** with the reason.
 | C9. 2D guest | Every item above: no `gpu {}`, the capture on WARP. | See above. | pass |
 | C10. Venus guest | | | not run: the e2e run has no host render node (`VMLAB_E2E_RENDER_NODE` unset), and the card used no host GPU. AC5's M10 measured the window device beside Venus (win3d variant). |
 | C11. win3d guest | | | not run: as C10. |
+| C15. A host resize (AC9, W9) | `xdotool windowsize` of the host window of `vmlab-e2e-console` from 642x512 to 742x552 (the feature `app.console.p2`, run 7). | The guest window took the size: the program's client area went from 640x480 to 740x520, and the host window kept 742x552. | pass |
+| C16. A host resize past the guest desktop (AC9, U7) | The same host window resized to 3000x2000. | The guest clamped its window to its work area, 1024x720 (client 1022x688), and the host window went back to 1024x720 half a second later. The guest desktop did not grow. | as designed |
+| C17. A popup on an X11 host (AC9) | A right click on the form's background at 20,204 of its host window opens a yellow `ContextMenuStrip`; a click on its item. | A host window of 72x52 at 20,204, override-redirect and untitled, showed the yellow item; the click reached the item (`picked.txt`), and the host window closed with the menu. Windows.Graphics.Capture refuses the menu (K1 of the AC9 result), so the helper copies it from the screen. | pass |
+| C18. A popup on a Wayland host (AC9, U8) | | | not run: as C8. The drawing into the root is covered by the viewer core test `popups_are_placed_against_their_root_and_drawn_into_it`. |
 
 ## Findings
 

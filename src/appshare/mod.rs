@@ -635,6 +635,7 @@ async fn drive(
                         | AppRecord::Focus { .. }
                         | AppRecord::Raise { .. }
                         | AppRecord::Close { .. }
+                        | AppRecord::Resize { .. }
                         | AppRecord::DropFolder { .. }
                         | AppRecord::Drop { .. }
                         | AppRecord::Dropped { .. } => {

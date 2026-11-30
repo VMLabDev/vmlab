@@ -116,6 +116,11 @@ impl Watch {
         send(&ToHelper::Close { id })
     }
 
+    /// Sizes the window to its host window (W9, `resize`).
+    pub fn resize(&self, id: u64, width: u32, height: u32) -> Result<(), String> {
+        send(&ToHelper::Resize { id, width, height })
+    }
+
     /// Drops files of the session's drop folder on the window (AC10); the
     /// helper answers `dropped`.
     pub fn drop_files(&self, id: u64, x: u32, y: u32, paths: Vec<String>) -> Result<(), String> {

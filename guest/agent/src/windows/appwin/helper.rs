@@ -3,7 +3,9 @@
 //! maps the window device, lists the top-level windows of the desktop, serves
 //! those of the processes in each app session's job (H5), captures each one
 //! into a slot (H2, H3), stops publishing while the input desktop is not
-//! `Default` (H6), and answers raise, focus and close (B5, B6, U3).
+//! `Default` (H6), and answers raise, focus, close and resize (B5, B6, U3,
+//! W9). Menus, drop-down lists and tooltips of a session are served too, as
+//! popups with a parent (P2).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
@@ -40,14 +42,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     QS_ALLINPUT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
     SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos,
     ShowWindow, SwitchToThisWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME,
+    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_THICKFRAME,
 };
 
 use super::capture::{Capture, Capturer};
 use super::device::{self, Device};
 use crate::appwin::lines::{Changed, FromHelper, Opened, ToHelper};
 use crate::appwin::region::{
-    Desktop, FOCUSED, Geometry, MINIMIZED, Published, Refusal, SUSPENDED, VISIBLE, Window, Writer,
+    Desktop, FOCUSED, Geometry, MINIMIZED, POPUP, Published, Refusal, SUSPENDED, VISIBLE, Window,
+    Writer,
 };
 use crate::appwin::tracker::{Change, Seen, Tracker};
 use crate::windows::port::wide;
@@ -137,6 +141,8 @@ struct Served {
     session: u32,
     window: Window,
     capture: Capture,
+    /// The window id of its parent, picked when it opened, 0 for none.
+    parent: u64,
 }
 
 struct Helper {
@@ -412,6 +418,19 @@ impl Helper {
                     unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
                 }
             }
+            ToHelper::Resize { id, width, height } => {
+                if let Some(hwnd) = self.hwnd_of(id) {
+                    let layout = self.writer.layout();
+                    if let Err(e) =
+                        resize(hwnd, (width, height), (layout.max_width, layout.max_height))
+                    {
+                        send(
+                            replies,
+                            &FromHelper::Log(format!("resize of window {id:#x}: {e}")),
+                        )?;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -520,8 +539,11 @@ impl Helper {
         found
     }
 
-    fn geometry(&self, seen: &Seen) -> Geometry {
+    fn geometry(&self, seen: &Seen, parent: u64) -> Geometry {
         let mut flags = VISIBLE;
+        if seen.popup && parent != 0 {
+            flags |= POPUP;
+        }
         if seen.focused {
             flags |= FOCUSED;
         }
@@ -531,7 +553,6 @@ impl Helper {
         if self.suspended {
             flags |= SUSPENDED;
         }
-        let parent = self.served.get(&seen.owner).map_or(0, |s| s.window.id());
         Geometry {
             x: seen.x,
             y: seen.y,
@@ -555,7 +576,12 @@ impl Helper {
                     seen.width.clamp(1, max.max_width),
                     seen.height.clamp(1, max.max_height),
                 );
-                let geometry = self.geometry(&seen);
+                let parent = self
+                    .tracker
+                    .parent_of(&seen, |h| self.served.contains_key(&h))
+                    .and_then(|h| self.served.get(&h))
+                    .map_or(0, |s| s.window.id());
+                let geometry = self.geometry(&seen, parent);
                 let refuse = |reason: String| FromHelper::Refused {
                     session,
                     id: 0,
@@ -569,7 +595,14 @@ impl Helper {
                         return send(replies, &refuse(refusal.reason().to_string()));
                     }
                 };
-                let capture = match self.capturer.start(hwnd as *mut c_void) {
+                // Windows.Graphics.Capture refuses popups: theirs is the
+                // screen at their bounds, where they are on top (P2).
+                let started = if seen.popup {
+                    Capture::screen(hwnd as *mut c_void)
+                } else {
+                    self.capturer.start(hwnd as *mut c_void)
+                };
+                let capture = match started {
                     Ok(capture) => capture,
                     Err(e) => {
                         self.writer.free(window);
@@ -597,6 +630,7 @@ impl Helper {
                         session,
                         window,
                         capture,
+                        parent,
                     },
                 );
                 send(
@@ -608,8 +642,11 @@ impl Helper {
                         title: seen.title,
                         width: w,
                         height: h,
-                        parent: geometry.parent,
-                        resizable: seen.resizable,
+                        parent,
+                        resizable: seen.resizable && !seen.popup,
+                        popup: seen.popup && parent != 0,
+                        x: seen.x,
+                        y: seen.y,
                         dpi: seen.dpi,
                     }),
                 )?;
@@ -626,6 +663,8 @@ impl Helper {
                             minimized: seen.minimized,
                             focused: seen.focused,
                             suspended: self.suspended,
+                            x: seen.x,
+                            y: seen.y,
                             dpi: seen.dpi,
                         }),
                     )?;
@@ -702,11 +741,11 @@ impl Helper {
     fn place_all(&mut self) {
         let geometries: Vec<(u64, Geometry)> = self
             .served
-            .keys()
-            .filter_map(|hwnd| {
+            .iter()
+            .filter_map(|(hwnd, served)| {
                 self.tracker
                     .get(*hwnd)
-                    .map(|seen| (*hwnd, self.geometry(seen)))
+                    .map(|seen| (*hwnd, self.geometry(seen, served.parent)))
             })
             .collect();
         let mut moved = false;
@@ -885,15 +924,19 @@ fn describe(hwnd: HWND, foreground: HWND) -> (Seen, String) {
         let got = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32).max(0) as usize;
         let minimized = IsIconic(hwnd) != 0;
         let owner = GetWindow(hwnd, GW_OWNER);
-        // An owned popup with no caption is a menu, a tooltip or a drop-down
-        // of its owner: those come in P2, as surfaces with a parent (H5).
-        let owned_popup =
-            style & WS_POPUP != 0 && style & WS_CAPTION != WS_CAPTION && !owner.is_null();
-        let visible = IsWindowVisible(hwnd) != 0;
+        // A popup window or a tool window with no caption is a menu, a
+        // tooltip or a drop-down list: served as a surface with a parent
+        // (P2). A tool window with a caption (a palette) is not served.
+        let captionless = style & WS_CAPTION != WS_CAPTION;
         let toolwindow = exstyle & WS_EX_TOOLWINDOW != 0;
+        // A click-through popup (the drop shadow of a menu) shows nothing of
+        // its own and takes no input: it is not served.
+        let clickthrough = exstyle & WS_EX_TRANSPARENT != 0;
+        let popup = captionless && (style & WS_POPUP != 0 || toolwindow);
+        let visible = IsWindowVisible(hwnd) != 0;
         let sized = minimized || (width > 0 && height > 0);
         let why = format!(
-            "visible {visible}, cloaked {cloaked:#x}, tool window {toolwindow}, owned popup {owned_popup}, {width}x{height}"
+            "visible {visible}, cloaked {cloaked:#x}, tool window {toolwindow}, popup {popup}, {width}x{height}"
         );
         let seen = Seen {
             hwnd: hwnd as u64,
@@ -908,11 +951,119 @@ fn describe(hwnd: HWND, foreground: HWND) -> (Seen, String) {
             minimized,
             focused: hwnd == foreground,
             resizable: style & WS_THICKFRAME != 0,
+            popup,
             dpi: super::late::dpi_for_window(hwnd),
-            eligible: visible && cloaked == 0 && !toolwindow && !owned_popup && sized,
+            eligible: visible
+                && cloaked == 0
+                && (!toolwindow || popup)
+                && !(popup && clickthrough)
+                && sized,
         };
         (seen, why)
     }
+}
+
+/// A window's visible bounds on the desktop, as the tracker has them: its
+/// extended frame bounds, else its window rectangle. `None` for a window
+/// that is gone.
+pub(super) fn bounds(hwnd: *mut c_void) -> Option<(i32, i32, u32, u32)> {
+    // SAFETY: queries on a window handle; a closed one fails.
+    unsafe {
+        if IsWindow(hwnd as HWND) == 0 {
+            return None;
+        }
+        let mut rect: RECT = std::mem::zeroed();
+        if DwmGetWindowAttribute(
+            hwnd as HWND,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            &mut rect as *mut RECT as *mut c_void,
+            size_of::<RECT>() as u32,
+        ) != 0
+            && GetWindowRect(hwnd as HWND, &mut rect) == 0
+        {
+            return None;
+        }
+        Some((
+            rect.left,
+            rect.top,
+            (rect.right - rect.left).max(0) as u32,
+            (rect.bottom - rect.top).max(0) as u32,
+        ))
+    }
+}
+
+/// Sizes a window to a host window of `want` pixels (W9): its visible bounds
+/// become `want`, clamped to the work area of its monitor and to the
+/// region's largest window, which `outer_size` decides (U7). A maximized or
+/// minimized window, and one that cannot be resized, is left alone.
+fn resize(hwnd: HWND, want: (u32, u32), max: (u32, u32)) -> Result<(), String> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsZoomed, SWP_NOZORDER};
+    let size = |r: &RECT| {
+        (
+            (r.right - r.left).max(0) as u32,
+            (r.bottom - r.top).max(0) as u32,
+        )
+    };
+    // SAFETY: queries and one SetWindowPos on a window of this desktop; a
+    // closed one fails.
+    unsafe {
+        if IsWindow(hwnd) == 0 {
+            return Err("the window is gone".into());
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        if style & WS_THICKFRAME == 0 || IsZoomed(hwnd) != 0 || IsIconic(hwnd) != 0 {
+            return Ok(());
+        }
+        let mut outer: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut outer) == 0 {
+            return Err(format!(
+                "GetWindowRect: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let mut frame: RECT = std::mem::zeroed();
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            &mut frame as *mut RECT as *mut c_void,
+            size_of::<RECT>() as u32,
+        ) != 0
+        {
+            frame = outer;
+        }
+        let mut monitor: MONITORINFO = std::mem::zeroed();
+        monitor.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+            &mut monitor,
+        ) == 0
+        {
+            return Err("GetMonitorInfoW failed".into());
+        }
+        let (w, h) = crate::appwin::tracker::outer_size(
+            want,
+            size(&frame),
+            size(&outer),
+            size(&monitor.rcWork),
+            max,
+        );
+        if SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            0,
+            0,
+            w as i32,
+            h as i32,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        ) == 0
+        {
+            return Err(format!("SetWindowPos: {}", std::io::Error::last_os_error()));
+        }
+    }
+    Ok(())
 }
 
 /// AC10: a new, empty folder of the console user's for the files the host

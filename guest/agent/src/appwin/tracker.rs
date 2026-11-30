@@ -2,8 +2,9 @@
 //! the helper lists the top-level windows of the desktop on every tick and
 //! hands the list here, and the tracker says which windows of which app
 //! session opened, changed and closed since the last list, and which session
-//! has shown no window in time. Testable on any host: the Windows calls that
-//! fill the list stay in the helper.
+//! has shown no window in time. It also picks the window a popup belongs to,
+//! and the size a host resize asks of a guest window (P2: AC9). Testable on
+//! any host: the Windows calls that fill the list stay in the helper.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -33,7 +34,13 @@ pub struct Seen {
     /// The window's DPI: it changes when the window moves to a monitor of
     /// another scale (AC10).
     pub dpi: u32,
-    /// Shown, not cloaked, not a tool window, with an area.
+    /// A menu, a drop-down list or a tooltip: a popup window with no
+    /// caption, or a tool window with none (P2). It is served as a surface
+    /// with a parent, and opens after the windows of the same list that are
+    /// not popups, so that its parent has a slot first.
+    pub popup: bool,
+    /// Shown, not cloaked, with an area, and not a tool window unless it is
+    /// a popup.
     pub eligible: bool,
 }
 
@@ -43,7 +50,8 @@ pub enum Change {
         hwnd: u64,
         session: u32,
     },
-    /// The title, the minimized or the focused state, or the DPI changed.
+    /// The title, the position, the minimized or the focused state, or the
+    /// DPI changed.
     Changed {
         hwnd: u64,
         session: u32,
@@ -146,8 +154,11 @@ impl Tracker {
             self.windows.remove(&hwnd);
             changes.push(Change::Closed { hwnd, session });
         }
-        for (hwnd, new) in current {
-            let session = new.session.expect("filtered above");
+        // Popups last: a popup's parent opens first in the same list.
+        let mut current: Vec<Seen> = current.into_values().collect();
+        current.sort_by_key(|seen| seen.popup);
+        for new in current {
+            let (hwnd, session) = (new.hwnd, new.session.expect("filtered above"));
             if let Some(s) = self.sessions.get_mut(&session) {
                 s.shown = true;
             }
@@ -157,6 +168,7 @@ impl Tracker {
                     if old.title != new.title
                         || old.minimized != new.minimized
                         || old.focused != new.focused
+                        || (old.x, old.y) != (new.x, new.y)
                         || old.dpi != new.dpi =>
                 {
                     changes.push(Change::Changed { hwnd, session });
@@ -180,4 +192,55 @@ impl Tracker {
     pub fn forget(&mut self, hwnd: u64) {
         self.windows.remove(&hwnd);
     }
+}
+
+impl Tracker {
+    /// The hwnd of the window that `seen` belongs to, among the windows that
+    /// `served` says have a slot: its owner, else, for a popup with no
+    /// owner (a menu of `TrackPopupMenu`, which Windows gives none), the
+    /// focused window of its process, else the first of its process, else
+    /// the focused or the first of its app session. Never a popup, unless
+    /// it is the owner, and never itself.
+    pub fn parent_of(&self, seen: &Seen, served: impl Fn(u64) -> bool) -> Option<u64> {
+        if seen.owner != 0 && seen.owner != seen.hwnd && served(seen.owner) {
+            return Some(seen.owner);
+        }
+        if !seen.popup {
+            return None;
+        }
+        let candidates: Vec<&Seen> = self
+            .windows
+            .values()
+            .filter(|w| w.hwnd != seen.hwnd && !w.popup && served(w.hwnd))
+            .collect();
+        let pick = |same: &dyn Fn(&Seen) -> bool| {
+            let mut of = candidates.iter().filter(|w| same(w));
+            let first = of.clone().next().map(|w| w.hwnd);
+            of.find(|w| w.focused).map(|w| w.hwnd).or(first)
+        };
+        pick(&|w| w.pid == seen.pid)
+            .or_else(|| pick(&|w| seen.session.is_some() && w.session == seen.session))
+    }
+}
+
+/// The outer size to give a guest window whose host window was resized to
+/// `want` (W9, U7). `frame` is its visible bounds and `outer` its window
+/// rectangle (the visible bounds plus the invisible resize borders), so the
+/// borders are kept. The guest desktop does not grow: the visible size is
+/// clamped to `work`, the work area of the window's monitor, and to `max`,
+/// the largest window of the region, and is at least one pixel.
+pub fn outer_size(
+    want: (u32, u32),
+    frame: (u32, u32),
+    outer: (u32, u32),
+    work: (u32, u32),
+    max: (u32, u32),
+) -> (u32, u32) {
+    let axis = |want: u32, frame: u32, outer: u32, work: u32, max: u32| {
+        want.min(work).min(max).max(1) + outer.saturating_sub(frame)
+    };
+    (
+        axis(want.0, frame.0, outer.0, work.0, max.0),
+        axis(want.1, frame.1, outer.1, work.1, max.1),
+    )
 }

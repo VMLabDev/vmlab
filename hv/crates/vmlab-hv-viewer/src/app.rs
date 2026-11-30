@@ -8,6 +8,16 @@
 //! keys of a window that just took the host's focus until the guest says it
 //! has the focus too, or until [`HOLD`] has passed (B6).
 //!
+//! P2 (AC9) adds two things. A host window of a resizable guest window can
+//! be resized, and the core asks the guest for that size with `resize` (W9);
+//! the guest's desktop does not grow, so the guest may answer with a smaller
+//! size, which the host window takes once [`SETTLE`] has passed (U7). And a
+//! popup (a menu, a drop-down list, a tooltip) is a window with a parent:
+//! the core knows where it lies against its root window, so the shell can
+//! place its host window there where the host lets a client place windows
+//! (X11), or draw it into its root's host window where it does not
+//! (Wayland, U8) with [`AppCore::composed`].
+//!
 //! The app channel's records travel in the framing of the agent's app
 //! vocabulary, `len u32 LE | JSON`, with the record names of the design's B3
 //! and B5. Time is a parameter of every call that needs it, so the tests
@@ -34,6 +44,16 @@ pub const HOLD: Duration = Duration::from_millis(100);
 pub const HOLD_LIMIT: usize = 256;
 /// Largest record of the app channel, as the agent's vocabulary has it.
 pub const MAX_RECORD: usize = 1024 * 1024;
+/// The shortest time between two `resize` requests of one window. A drag of
+/// the host window's edge sends many sizes; the last one in a burst is sent
+/// when this has passed (W9).
+pub const RESIZE_EVERY: Duration = Duration::from_millis(50);
+/// How long a host window keeps a size it asked of the guest while the
+/// guest's frames have another size. After it, the host window takes the
+/// guest's size: the guest refused or clamped the size (U7).
+pub const SETTLE: Duration = Duration::from_millis(500);
+/// How many parents the core follows to a popup's root window.
+const MAX_DEPTH: usize = 8;
 
 /// A record from the app channel (B3, B4, and the records of today).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -55,6 +75,12 @@ pub enum AppEvent {
         parent: Option<u64>,
         #[serde(default)]
         resizable: bool,
+        #[serde(default)]
+        popup: bool,
+        #[serde(default)]
+        x: i32,
+        #[serde(default)]
+        y: i32,
         /// Absent from an agent before AC10: 96.
         #[serde(default)]
         dpi: Option<u32>,
@@ -72,6 +98,9 @@ pub enum AppEvent {
         #[serde(default)]
         suspended: Option<bool>,
         #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
         dpi: Option<u32>,
     },
     WindowClosed {
@@ -135,6 +164,11 @@ pub enum AppRequest {
         y: u32,
         paths: Vec<String>,
     },
+    Resize {
+        id: u64,
+        width: u32,
+        height: u32,
+    },
 }
 
 pub fn encode_request(request: &AppRequest) -> Vec<u8> {
@@ -187,6 +221,22 @@ pub struct AppWindow {
     pub suspended: bool,
     /// The guest window's DPI, 96 at 100 % (AC10).
     pub dpi: u32,
+    /// Whether the host may resize it (W9). Never a popup.
+    pub resizable: bool,
+    /// A menu, a drop-down list or a tooltip of `parent` (P2).
+    pub popup: bool,
+    /// The window it belongs to, as the app channel gave it.
+    pub parent: Option<u64>,
+    /// Its top left pixel on the guest desktop.
+    pub x: i32,
+    pub y: i32,
+    /// The size the host window took from the host and asked of the guest,
+    /// and when; cleared when a frame has that size or [`SETTLE`] passes.
+    pub asked: Option<((u32, u32), Instant)>,
+    /// A size not yet sent, for [`RESIZE_EVERY`].
+    pending: Option<(u32, u32)>,
+    /// When the last `resize` went.
+    sent: Option<Instant>,
     /// The displayed surface and at most one pending replacement.
     pub surfaces: BTreeMap<u64, Surface>,
     /// The frame last taken, which names the displayed surface.
@@ -194,9 +244,39 @@ pub struct AppWindow {
 }
 
 impl AppWindow {
+    /// A window with no surface yet, as `window_opened` names it.
+    pub fn new(id: u64, title: String, width: u32, height: u32) -> Self {
+        Self {
+            id,
+            title,
+            width,
+            height,
+            minimized: false,
+            suspended: false,
+            dpi: BASE_DPI,
+            resizable: false,
+            popup: false,
+            parent: None,
+            x: 0,
+            y: 0,
+            asked: None,
+            pending: None,
+            sent: None,
+            surfaces: BTreeMap::new(),
+            current: None,
+        }
+    }
+
     /// The surface on show, once a frame has arrived.
     pub fn surface(&self) -> Option<&Surface> {
         self.surfaces.get(&self.current.as_ref()?.surface)
+    }
+
+    /// The guest window's size: its surface's, else what the app channel
+    /// said.
+    pub fn size(&self) -> (u32, u32) {
+        self.surface()
+            .map_or((self.width, self.height), |s| (s.width, s.height))
     }
 
     /// For a suspended window, a dimmed copy of the surface on show (W11),
@@ -243,6 +323,23 @@ pub const BASE_DPI: u32 = 96;
 /// scale 2 at twice them. Where the two scales agree (`dpi` is 96 times
 /// `scale`) the pixels map one to one, which is the sharp picture.
 pub fn host_size(width: u32, height: u32, dpi: u32, scale: f64) -> (u32, u32) {
+    let factor = host_factor(dpi, scale);
+    let side = |pixels: u32| ((f64::from(pixels) * factor).round() as u32).max(1);
+    (side(width), side(height))
+}
+
+/// The size of a guest window that a host window of `width` by `height`
+/// physical pixels shows, the inverse of [`host_size`]: what a host resize
+/// asks of the guest (W9).
+pub fn guest_size(width: u32, height: u32, dpi: u32, scale: f64) -> (u32, u32) {
+    let factor = host_factor(dpi, scale);
+    let side = |pixels: u32| ((f64::from(pixels) / factor).round() as u32).max(1);
+    (side(width), side(height))
+}
+
+/// Host pixels per guest pixel, with a DPI out of range taken as 96 and a
+/// scale that is not positive as 1.
+pub fn host_factor(dpi: u32, scale: f64) -> f64 {
     let dpi = if (48..=960).contains(&dpi) {
         dpi
     } else {
@@ -253,9 +350,7 @@ pub fn host_size(width: u32, height: u32, dpi: u32, scale: f64) -> (u32, u32) {
     } else {
         1.
     };
-    let factor = scale * f64::from(BASE_DPI) / f64::from(dpi);
-    let side = |pixels: u32| ((f64::from(pixels) * factor).round() as u32).max(1);
-    (side(width), side(height))
+    scale * f64::from(BASE_DPI) / f64::from(dpi)
 }
 
 /// A guest file name for a host file name (AC10): the characters Windows
@@ -398,6 +493,31 @@ impl HostCursor {
     }
 }
 
+/// Copy `popup`'s pixels into `pixels`, a picture of `base`'s size and
+/// stride, with its top left at `dx`, `dy`, clipped to `base`.
+fn compose(pixels: &mut [u8], base: &Surface, popup: &Surface, dx: i32, dy: i32) {
+    let x0 = i64::from(dx).max(0);
+    let x1 = (i64::from(dx) + i64::from(popup.width)).min(i64::from(base.width));
+    if x1 <= x0 {
+        return;
+    }
+    for row in 0..popup.height {
+        let y = i64::from(dy) + i64::from(row);
+        if y < 0 || y >= i64::from(base.height) {
+            continue;
+        }
+        let src = row as usize * popup.stride as usize + (x0 - i64::from(dx)) as usize * 4;
+        let dst = y as usize * base.stride as usize + x0 as usize * 4;
+        let len = (x1 - x0) as usize * 4;
+        if let (Some(from), Some(to)) = (
+            popup.pixels.get(src..src + len),
+            pixels.get_mut(dst..dst + len),
+        ) {
+            to.copy_from_slice(from);
+        }
+    }
+}
+
 /// The pixels of a suspended window, dimmed to half (W11).
 pub fn dimmed(pixels: &[u8]) -> Vec<u8> {
     pixels
@@ -508,6 +628,11 @@ impl AppCore {
                 title,
                 width,
                 height,
+                parent,
+                resizable,
+                popup,
+                x,
+                y,
                 dpi,
                 ..
             } => {
@@ -521,20 +646,13 @@ impl AppCore {
                     ))]);
                 }
                 self.client.send(&Message::WindowSubscribe { window: id })?;
-                self.windows.insert(
-                    id,
-                    AppWindow {
-                        id,
-                        title,
-                        width,
-                        height,
-                        minimized: false,
-                        suspended: false,
-                        dpi: dpi.unwrap_or(BASE_DPI),
-                        surfaces: BTreeMap::new(),
-                        current: None,
-                    },
-                );
+                let mut window = AppWindow::new(id, title, width, height);
+                window.parent = parent.filter(|p| *p != id);
+                window.popup = popup && window.parent.is_some();
+                window.resizable = resizable && !window.popup;
+                (window.x, window.y) = (x, y);
+                window.dpi = dpi.unwrap_or(BASE_DPI);
+                self.windows.insert(id, window);
                 vec![Change::Opened(id)]
             }
             AppEvent::WindowChanged {
@@ -542,12 +660,20 @@ impl AppCore {
                 title,
                 minimized,
                 suspended,
+                x,
+                y,
                 dpi,
                 ..
             } => {
                 let Some(window) = self.windows.get_mut(&id) else {
                     return Ok(Vec::new());
                 };
+                if let Some(x) = x {
+                    window.x = x;
+                }
+                if let Some(y) = y {
+                    window.y = y;
+                }
                 if let Some(title) = title {
                     window.title = title;
                 }
@@ -844,7 +970,8 @@ impl AppCore {
     /// The pointer entered a host window: raise its guest window, so that a
     /// click lands on it and not on a guest window above it (B6).
     pub fn entered(&self, window: u64) -> Vec<AppRequest> {
-        if self.windows.contains_key(&window) {
+        // A popup is on top already, and raising a menu may close it.
+        if self.windows.get(&window).is_some_and(|w| !w.popup) {
             vec![AppRequest::Raise { id: window }]
         } else {
             Vec::new()
@@ -858,7 +985,8 @@ impl AppCore {
         focused: bool,
         now: Instant,
     ) -> io::Result<Vec<AppRequest>> {
-        if !self.windows.contains_key(&window) {
+        // A popup takes no focus of its own: its root keeps it in the guest.
+        if self.windows.get(&window).is_none_or(|w| w.popup) {
             return Ok(Vec::new());
         }
         if focused {
@@ -937,9 +1065,187 @@ impl AppCore {
         Ok(())
     }
 
-    /// When the shell must call [`tick`](Self::tick) next.
+    /// When the shell must call [`tick`](Self::tick),
+    /// [`resize_requests`](Self::resize_requests) and
+    /// [`settled`](Self::settled) next.
     pub fn deadline(&self) -> Option<Instant> {
-        self.hold.as_ref().map(|hold| hold.until)
+        let sizes = self.windows.values().flat_map(|w| {
+            let pending = w
+                .pending
+                .and_then(|_| w.sent.map(|sent| sent + RESIZE_EVERY));
+            let settle = w.asked.map(|(_, at)| at + SETTLE);
+            [pending, settle].into_iter().flatten()
+        });
+        self.hold
+            .as_ref()
+            .map(|hold| hold.until)
+            .into_iter()
+            .chain(sizes)
+            .min()
+    }
+
+    /// The host window of `window` has the inner size `size`, in physical
+    /// pixels of a monitor of `scale` (W9). A size the host chose (a drag of
+    /// its edge) is asked of the guest in guest pixels ([`guest_size`], at
+    /// the window's DPI, AC10), at most one `resize` per [`RESIZE_EVERY`];
+    /// the size the shell gave it for the guest window asks nothing.
+    pub fn resized(
+        &mut self,
+        window: u64,
+        size: (u32, u32),
+        scale: f64,
+        now: Instant,
+    ) -> Vec<AppRequest> {
+        let Some(w) = self.windows.get_mut(&window) else {
+            return Vec::new();
+        };
+        if !w.resizable || size.0 == 0 || size.1 == 0 {
+            return Vec::new();
+        }
+        let current = w.size();
+        if size == host_size(current.0, current.1, w.dpi, scale) {
+            (w.asked, w.pending) = (None, None);
+            return Vec::new();
+        }
+        let size = guest_size(size.0, size.1, w.dpi, scale);
+        if w.asked.is_some_and(|(asked, _)| asked == size) {
+            return Vec::new();
+        }
+        w.asked = Some((size, now));
+        if w.sent.is_some_and(|sent| now < sent + RESIZE_EVERY) {
+            w.pending = Some(size);
+            return Vec::new();
+        }
+        (w.sent, w.pending) = (Some(now), None);
+        vec![AppRequest::Resize {
+            id: window,
+            width: size.0,
+            height: size.1,
+        }]
+    }
+
+    /// The `resize` requests whose [`RESIZE_EVERY`] has passed.
+    pub fn resize_requests(&mut self, now: Instant) -> Vec<AppRequest> {
+        let mut out = Vec::new();
+        for (&id, w) in &mut self.windows {
+            if let Some(size) = w.pending
+                && w.sent.is_none_or(|sent| now >= sent + RESIZE_EVERY)
+            {
+                (w.sent, w.pending) = (Some(now), None);
+                out.push(AppRequest::Resize {
+                    id,
+                    width: size.0,
+                    height: size.1,
+                });
+            }
+        }
+        out
+    }
+
+    /// Whether the host window of `window` takes the size of its guest
+    /// window now ([`host_size`]): not while the host keeps a size it asked
+    /// and the guest has not answered for [`SETTLE`]. A frame of the asked
+    /// size ends the wait.
+    pub fn follow(&mut self, window: u64, now: Instant) -> bool {
+        let Some(w) = self.windows.get_mut(&window) else {
+            return false;
+        };
+        let size = w.size();
+        match w.asked {
+            Some((asked, at)) if asked != size && (w.pending.is_some() || now < at + SETTLE) => {
+                false
+            }
+            _ => {
+                w.asked = None;
+                true
+            }
+        }
+    }
+
+    /// The windows whose asked size the guest did not take within
+    /// [`SETTLE`]: their host windows go back to the guest's size (U7).
+    pub fn settled(&mut self, now: Instant) -> Vec<u64> {
+        let due: Vec<u64> = self
+            .windows
+            .iter()
+            .filter(|(_, w)| {
+                w.pending.is_none() && w.asked.is_some_and(|(_, at)| now >= at + SETTLE)
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for &id in &due {
+            self.follow(id, now);
+        }
+        due
+    }
+
+    /// The window a popup is shown against: the first window up its parents
+    /// that is not a popup. `None` for a window that is not a popup, and for
+    /// a popup whose parents have gone.
+    pub fn root(&self, window: u64) -> Option<u64> {
+        let mut id = window;
+        for _ in 0..MAX_DEPTH {
+            let w = self.windows.get(&id)?;
+            if !w.popup {
+                return (id != window).then_some(id);
+            }
+            id = w.parent?;
+        }
+        None
+    }
+
+    /// Where a popup lies against its root window, in guest pixels.
+    pub fn offset(&self, window: u64) -> Option<(i32, i32)> {
+        let root = &self.windows[&self.root(window)?];
+        let popup = &self.windows[&window];
+        Some((popup.x - root.x, popup.y - root.y))
+    }
+
+    /// The popups shown against `root`, oldest first.
+    pub fn popups_of(&self, root: u64) -> Vec<u64> {
+        self.windows
+            .keys()
+            .copied()
+            .filter(|&id| self.root(id) == Some(root))
+            .collect()
+    }
+
+    /// The picture of `root` with its popups drawn over it at their places,
+    /// clipped to it (U8: a host where a client cannot place a window). With
+    /// no popup that has pixels, or a surface that is not shared memory,
+    /// `None`: the root's own surface is the picture. A suspended root is
+    /// dimmed with its popups (W11).
+    pub fn composed(&self, root: u64) -> Option<Surface> {
+        let window = self.windows.get(&root)?;
+        let base = window.surface()?;
+        let popups: Vec<(&Surface, (i32, i32))> = self
+            .popups_of(root)
+            .into_iter()
+            .filter_map(|id| Some((self.windows[&id].surface()?, self.offset(id)?)))
+            .filter(|(s, _)| s.kind == vmlab_hv_display::SurfaceKind::Shm)
+            .collect();
+        if popups.is_empty() || base.kind != vmlab_hv_display::SurfaceKind::Shm {
+            return None;
+        }
+        let mut pixels = base.pixels.clone();
+        for (popup, (dx, dy)) in popups {
+            compose(&mut pixels, base, popup, dx, dy);
+        }
+        if window.suspended {
+            pixels = dimmed(&pixels);
+        }
+        Some(Surface {
+            id: base.id,
+            width: base.width,
+            height: base.height,
+            fourcc: base.fourcc,
+            stride: base.stride,
+            modifier: base.modifier,
+            kind: base.kind,
+            buffers: Vec::new(),
+            pixels,
+            initialized: true,
+        })
     }
 
     /// Whether input of `window` waits for the guest's focus answer.
@@ -1027,6 +1333,9 @@ mod tests {
                     height: 480,
                     parent: None,
                     resizable: true,
+                    popup: false,
+                    x: 0,
+                    y: 0,
                     dpi: None,
                 },
                 AppEvent::WindowChanged {
@@ -1035,6 +1344,8 @@ mod tests {
                     minimized: None,
                     focused: None,
                     suspended: Some(true),
+                    x: None,
+                    y: None,
                     dpi: None,
                 },
                 AppEvent::Focused {
@@ -1064,6 +1375,14 @@ mod tests {
         assert_eq!(
             encode_request(&AppRequest::Close { id: 1 })[..4],
             25u32.to_le_bytes()
+        );
+        assert_eq!(
+            encode_request(&AppRequest::Resize {
+                id: 5,
+                width: 800,
+                height: 600
+            })[4..],
+            *br#"{"record":"resize","id":5,"width":800,"height":600}"#
         );
     }
 
@@ -1125,17 +1444,7 @@ mod tests {
     #[test]
     fn suspended_windows_are_dimmed_and_say_so() {
         assert_eq!(dimmed(&[200, 100, 51, 255]), vec![100, 50, 25, 255]);
-        let mut window = AppWindow {
-            id: 1,
-            title: String::new(),
-            width: 1,
-            height: 1,
-            minimized: false,
-            suspended: false,
-            dpi: BASE_DPI,
-            surfaces: BTreeMap::new(),
-            current: None,
-        };
+        let mut window = AppWindow::new(1, String::new(), 1, 1);
         assert_eq!(window.host_title("win11"), "untitled - win11");
         window.title = "Notepad".into();
         window.suspended = true;

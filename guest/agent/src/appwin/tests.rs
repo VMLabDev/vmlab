@@ -504,6 +504,11 @@ fn the_pipe_lines_round_trip() {
         ToHelper::Raise { id: 1 << 33 | 5 },
         ToHelper::Focus { id: 7, seq: 9 },
         ToHelper::Close { id: 7 },
+        ToHelper::Resize {
+            id: 7,
+            width: 1024,
+            height: 700,
+        },
         ToHelper::Drop {
             id: 7,
             x: 12,
@@ -528,6 +533,23 @@ fn the_pipe_lines_round_trip() {
             height: 600,
             parent: 0,
             resizable: true,
+            popup: false,
+            x: -7,
+            y: 0,
+            dpi: 144,
+        }),
+        FromHelper::Opened(Opened {
+            session: 1,
+            id: 1 << 32 | 2,
+            pid: 4242,
+            title: String::new(),
+            width: 120,
+            height: 90,
+            parent: 1 << 32 | 1,
+            resizable: false,
+            popup: true,
+            x: 300,
+            y: 200,
             dpi: 144,
         }),
         FromHelper::Changed(Changed {
@@ -537,6 +559,8 @@ fn the_pipe_lines_round_trip() {
             minimized: true,
             focused: false,
             suspended: true,
+            x: 5,
+            y: -3,
             dpi: 96,
         }),
         FromHelper::DropFolder {
@@ -571,6 +595,22 @@ fn the_pipe_lines_round_trip() {
         None
     );
     assert_eq!(ToHelper::parse("{\"reboot\":1}"), None);
+    assert_eq!(
+        ToHelper::parse("{\"resize\":{\"id\":1,\"width\":-1,\"height\":2}}"),
+        None
+    );
+    // A line with no popup and no position (a helper before P2).
+    assert!(matches!(
+        FromHelper::parse(
+            "{\"opened\":{\"session\":1,\"id\":2,\"pid\":3,\"title\":\"\",\"width\":1,\"height\":1,\"parent\":0,\"resizable\":false,\"dpi\":96}}"
+        ),
+        Some(FromHelper::Opened(Opened {
+            popup: false,
+            x: 0,
+            y: 0,
+            ..
+        }))
+    ));
     assert_eq!(FromHelper::parse("not json"), None);
 }
 
@@ -589,6 +629,9 @@ fn the_helper_lines_become_app_records() {
             height: 400,
             parent,
             resizable: false,
+            popup: parent != 0,
+            x: 10,
+            y: 20,
             dpi: 120,
         })
         .record()
@@ -603,6 +646,9 @@ fn the_helper_lines_become_app_records() {
             height: 400,
             parent: None,
             resizable: false,
+            popup: false,
+            x: 10,
+            y: 20,
             dpi: Some(120),
         }))
     );
@@ -610,6 +656,7 @@ fn the_helper_lines_become_app_records() {
         opened(3),
         Some(Ok(AppRecord::WindowOpened {
             parent: Some(3),
+            popup: true,
             ..
         }))
     ));
@@ -621,6 +668,8 @@ fn the_helper_lines_become_app_records() {
             minimized: false,
             focused: true,
             suspended: true,
+            x: -4,
+            y: 8,
             dpi: 144,
         })
         .record(),
@@ -630,6 +679,8 @@ fn the_helper_lines_become_app_records() {
             minimized: Some(false),
             focused: Some(true),
             suspended: Some(true),
+            x: Some(-4),
+            y: Some(8),
             dpi: Some(144),
         }))
     );
@@ -738,6 +789,18 @@ fn the_helper_lines_become_app_records() {
         Some(ToHelper::Close { id: 9 })
     );
     assert_eq!(
+        ToHelper::of_record(&AppRecord::Resize {
+            id: 9,
+            width: 640,
+            height: 480
+        }),
+        Some(ToHelper::Resize {
+            id: 9,
+            width: 640,
+            height: 480
+        })
+    );
+    assert_eq!(
         ToHelper::of_record(&AppRecord::WindowClosed { id: 9 }),
         None
     );
@@ -787,20 +850,29 @@ fn the_tracker_serves_eligible_windows_of_watched_sessions() {
             },
         ]
     );
-    // A new title and a new focus are changes; a new position is not.
+    // A new title, a new position and a new focus are changes; a new size
+    // is not, since frames carry it.
     let mut a = seen(1, Some(1), "a*");
-    a.x = 40;
+    a.width = 400;
     let mut b = seen(5, Some(2), "b");
     b.x = 9;
     let changes = tracker.update(vec![a.clone(), b.clone()], t0);
     assert_eq!(
         changes,
-        vec![Change::Changed {
-            hwnd: 1,
-            session: 1
-        }]
+        vec![
+            Change::Changed {
+                hwnd: 1,
+                session: 1
+            },
+            Change::Changed {
+                hwnd: 5,
+                session: 2
+            }
+        ]
     );
     assert_eq!(tracker.get(5).unwrap().x, 9);
+    a.width = 500;
+    assert!(tracker.update(vec![a.clone(), b.clone()], t0).is_empty());
     // AC10: a move to a monitor of another scale is a change.
     b.dpi = 144;
     assert_eq!(
@@ -868,6 +940,109 @@ fn a_session_with_no_window_in_time_is_reported_once() {
         tracker
             .update(vec![seen(1, Some(2), "b")], at + Duration::from_secs(60))
             .is_empty()
+    );
+}
+
+/// A popup opens after the windows that are not popups, whatever its hwnd,
+/// and finds its parent among them (P2: AC9).
+#[test]
+fn a_popup_opens_after_its_parent_and_finds_it() {
+    let t0 = Instant::now();
+    let mut tracker = Tracker::default();
+    tracker.watch(1, t0);
+    let mut menu = seen(2, Some(1), "");
+    menu.popup = true;
+    menu.pid = 50;
+    let mut main = seen(7, Some(1), "main");
+    main.pid = 50;
+    let mut other = seen(9, Some(1), "other");
+    other.pid = 50;
+    other.focused = true;
+    let mut helper = seen(11, Some(1), "helper");
+    helper.pid = 51;
+    assert_eq!(
+        tracker.update(
+            vec![menu.clone(), main.clone(), other.clone(), helper.clone()],
+            t0
+        ),
+        vec![
+            Change::Opened {
+                hwnd: 7,
+                session: 1
+            },
+            Change::Opened {
+                hwnd: 9,
+                session: 1
+            },
+            Change::Opened {
+                hwnd: 11,
+                session: 1
+            },
+            Change::Opened {
+                hwnd: 2,
+                session: 1
+            },
+        ]
+    );
+    let all = |_| true;
+    // No owner: the focused window of its process.
+    assert_eq!(tracker.parent_of(&menu, all), Some(9));
+    // Without a slot, a window is no parent: the first of the process.
+    assert_eq!(tracker.parent_of(&menu, |h| h != 9), Some(7));
+    // Nothing of the process: the session's.
+    assert_eq!(tracker.parent_of(&menu, |h| h == 11), Some(11));
+    assert_eq!(tracker.parent_of(&menu, |_| false), None);
+    // An owner with a slot wins, a popup owner too.
+    let mut owned = menu.clone();
+    owned.owner = 11;
+    assert_eq!(tracker.parent_of(&owned, all), Some(11));
+    owned.hwnd = 3;
+    owned.owner = 2;
+    assert_eq!(tracker.parent_of(&owned, all), Some(2));
+    // A window is never its own parent.
+    owned.owner = 3;
+    assert_eq!(tracker.parent_of(&owned, all), Some(9));
+    // A window that is not a popup has its owner or nothing.
+    assert_eq!(tracker.parent_of(&main, all), None);
+    let mut dialog = main.clone();
+    dialog.hwnd = 12;
+    dialog.owner = 7;
+    assert_eq!(tracker.parent_of(&dialog, all), Some(7));
+}
+
+/// A host resize keeps the invisible borders and never grows the guest
+/// desktop (W9, U7).
+#[test]
+fn a_host_resize_is_clamped_to_the_work_area_and_the_region() {
+    use super::tracker::outer_size;
+    // 7 px of invisible border left and right, 7 at the bottom.
+    let (frame, outer) = ((640, 480), (654, 487));
+    assert_eq!(
+        outer_size((800, 600), frame, outer, (1920, 1040), (3840, 2160)),
+        (814, 607)
+    );
+    assert_eq!(
+        outer_size((2500, 1500), frame, outer, (1920, 1040), (3840, 2160)),
+        (1934, 1047)
+    );
+    assert_eq!(
+        outer_size((2500, 1500), frame, outer, (4000, 3000), (2048, 1024)),
+        (2062, 1031)
+    );
+    assert_eq!(
+        outer_size((0, 0), frame, outer, (1920, 1040), (3840, 2160)),
+        (15, 8)
+    );
+    // A window rectangle smaller than its bounds adds nothing.
+    assert_eq!(
+        outer_size(
+            (800, 600),
+            (640, 480),
+            (600, 400),
+            (1920, 1040),
+            (3840, 2160)
+        ),
+        (800, 600)
     );
 }
 
