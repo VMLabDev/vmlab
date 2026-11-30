@@ -367,6 +367,9 @@ impl IrqLine for Line {
     }
 }
 
+/// A peripheral in BAR 1: its offset, its size, the device.
+type Child = (u64, u64, Arc<Mutex<dyn BusDevice>>);
+
 /// The PCI function of RP1.
 pub struct Rp1 {
     config: Vec<u32>,
@@ -377,7 +380,7 @@ pub struct Rp1 {
     /// accessed: each is logged once.
     absent: BTreeSet<(u8, u64)>,
     /// The peripherals in BAR 1: offset, size, device.
-    children: Vec<(u64, u64, Arc<Mutex<dyn BusDevice>>)>,
+    children: Vec<Child>,
 }
 
 impl Rp1 {

@@ -97,7 +97,7 @@ impl Nic {
         self.write(NCFGR, 2 << NCFGR_RBOF_SHIFT | NCFGR_DRFCS | 1 << 3);
         self.write(
             DMACFG,
-            (RX_BUF_LEN / 64) as u32 << DMACFG_RXBS_SHIFT
+            ((RX_BUF_LEN / 64) as u32) << DMACFG_RXBS_SHIFT
                 | DMACFG_ADDR64
                 | DMACFG_RXEXT
                 | DMACFG_TXEXT,
