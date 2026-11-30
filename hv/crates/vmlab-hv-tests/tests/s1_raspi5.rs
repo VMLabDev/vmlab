@@ -8,7 +8,15 @@
 //! `SMC`, with its console on the debug PL011, its clock from the RTC tags
 //! of the mailbox, and its root on the SD card behind the brcmstb SDHCI.
 //!
-//! The Pi 5 has no USB host before RP1 (RC15, RC16), so no keyboard to
+//! RC15 adds the PCIe host of RP1, the MIP and RP1 as a PCI function with
+//! its clocks and GPIO: Raspberry Pi OS's kernel brings the link up, finds
+//! RP1 behind the root port and binds its `rp1` driver, which reads the
+//! chip ID and populates RP1's peripherals, with no probe error of the
+//! host, RP1, its clocks or its GPIO ([`assert_rp1_bound`]). Ubuntu's host
+//! and `rp1` drivers are modules, whose lines its console does not print:
+//! that RP1's peripherals probe at all is the sign that `rp1` bound there.
+//!
+//! The Pi 5 has no USB host before RP1's USB (RC16), so no keyboard to
 //! reboot it from inside as the test of the Pi 4B does: each test ends the
 //! machine with `quit` on the control socket. The card is a qcow2 overlay
 //! on the image, so the image is never written.
@@ -186,6 +194,52 @@ fn assert_common(run: &Run) {
     );
 }
 
+/// What the drivers of the host, RP1, its clocks and its GPIO print when
+/// one fails (RC15): a line of theirs that says error, fail, timeout or
+/// can't. RP1's network (`macb`), USB (`dwc3`) and PIO (`rp1-pio`) are
+/// not among them: the first two come with RC16, the PIO is tier T3 and
+/// asks RP1's firmware, which is not there.
+fn rp1_failures(log: &str) -> Vec<&str> {
+    const SUBJECTS: [&str; 9] = [
+        "brcm-pcie",
+        "pcieport 0002",
+        "pci 0002",
+        "rp1 0002",
+        "rp1-clk",
+        "clocks@18000",
+        "pinctrl-rp1",
+        "gpio@d0000",
+        "MIP",
+    ];
+    const FAILURES: [&str; 5] = ["error", "fail", "timeout", "can't", "Can't"];
+    log.lines()
+        .filter(|line| SUBJECTS.iter().any(|subject| line.contains(subject)))
+        .filter(|line| FAILURES.iter().any(|failure| line.contains(failure)))
+        .chain(
+            log.lines()
+                .filter(|line| line.contains("FC0 ") || line.contains("lock PLL")),
+        )
+        .collect()
+}
+
+/// RC15's proof on a console that prints the drivers' lines: the link to
+/// RP1 is up, RP1 is enumerated behind the root port, its `rp1` driver
+/// binds and reads the chip ID, and no driver of the host, RP1, its
+/// clocks or its GPIO fails.
+fn assert_rp1_bound(log: &str) {
+    for line in [
+        "brcm-pcie 1000120000.pcie: link up, 5.0 GT/s PCIe x4 (!SSC)",
+        "pci 0002:00:00.0: [14e4:2712] type 01 class 0x060400 PCIe Root Port",
+        "pci 0002:01:00.0: [1de4:0001] type 00 class 0x020000 PCIe Endpoint",
+        "rp1 0002:01:00.0: bar1 len 0x400000, start 0x1f00000000",
+        "rp1 0002:01:00.0: chip_id 0x20001927",
+    ] {
+        assert!(log.contains(line), "the log lacks {line:?}\n{log}");
+    }
+    let failures = rp1_failures(log);
+    assert!(failures.is_empty(), "{failures:#?}\n{log}");
+}
+
 #[test]
 #[cfg_attr(
     vmlab_ci_no_host_assets,
@@ -205,6 +259,16 @@ fn ubuntu_server_reaches_the_login_on_the_pi_5() {
         "{}",
         run.hv
     );
+    // RP1's peripherals probe, which only the bound `rp1` driver makes
+    // them do, and no driver of the host, RP1, its clocks or its GPIO
+    // fails (RC15).
+    assert!(
+        run.log.contains("dwc3 1f00200000.usb"),
+        "RP1's peripherals probe\n{}",
+        run.log
+    );
+    let failures = rp1_failures(&run.log);
+    assert!(failures.is_empty(), "{failures:#?}\n{}", run.log);
 }
 
 #[test]
@@ -247,6 +311,8 @@ fn raspberry_pi_os_lite_reaches_the_login_on_the_pi_5_with_kernel_2712() {
             run.log
         );
     }
+    // RP1 behind the PCIe host, its driver bound (RC15).
+    assert_rp1_bound(&run.log);
     // The release of Raspberry Pi OS's kernel of the BCM2712, which has 16K
     // pages.
     assert!(

@@ -550,7 +550,11 @@ x86_64 host.
   child of the PL011 waits on two timeouts of 2 s until RF6 disables it.
 - **RU5.** The full list of mailbox tags that the images send. RC1.
 - **RU6.** Which registers the RP1 clock driver and the BCM2712 PCIe driver
-  wait on. RC15.
+  wait on. RC15. Answered in `RC15-REPORT.md`: the PCIe driver waits on the root
+  complex bit and the link bits of `0x4068` (after `PERSTB` of `0x4064`)
+  and on the MDIO write's done bit. The clock driver waits on each PLL's
+  `LOCK` and on each frequency counter's `DONE`, and it needs `IMPL` on
+  the PLL dividers.
 - **RU7.** Which keys the `config.txt` of each image has, and whether Ubuntu
   uses `os_prefix`. RC3 reads the two images and adds their files as test
   fixtures (text files only).
