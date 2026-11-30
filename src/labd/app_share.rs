@@ -1702,10 +1702,7 @@ mod tests {
             y: 4,
             paths: vec![r"C:\Users\dev\Downloads\vmlab-drops\1\a.txt".into()],
         };
-        client
-            .write_all(&app::encode_record(&drop))
-            .await
-            .unwrap();
+        client.write_all(&app::encode_record(&drop)).await.unwrap();
         assert_eq!(agent.records_on(id, 1).await, [drop]);
         let dropped = AppRecord::Dropped {
             id: 5,

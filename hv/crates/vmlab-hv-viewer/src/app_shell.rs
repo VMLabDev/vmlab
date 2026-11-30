@@ -191,12 +191,8 @@ impl App {
         let scale = event_loop
             .primary_monitor()
             .map_or(1., |monitor| monitor.scale_factor());
-        let (width, height) = crate::app::host_size(
-            entry.width.max(1),
-            entry.height.max(1),
-            entry.dpi,
-            scale,
-        );
+        let (width, height) =
+            crate::app::host_size(entry.width.max(1), entry.height.max(1), entry.dpi, scale);
         let window = event_loop.create_window(
             Window::default_attributes()
                 .with_name("dev.vmlab.viewer", "dev.vmlab.viewer")

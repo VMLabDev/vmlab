@@ -117,9 +117,16 @@ pub enum AppEvent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "record", rename_all = "snake_case")]
 pub enum AppRequest {
-    Focus { id: u64, seq: u64 },
-    Raise { id: u64 },
-    Close { id: u64 },
+    Focus {
+        id: u64,
+        seq: u64,
+    },
+    Raise {
+        id: u64,
+    },
+    Close {
+        id: u64,
+    },
     /// Drop `paths`, copied into the drop folder, on window `id` at pixel
     /// `x`, `y` of its surface (AC10).
     Drop {
@@ -271,7 +278,11 @@ pub fn guest_file_name(name: &str) -> String {
     if out.is_empty() {
         return "dropped".into();
     }
-    let stem = out.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    let stem = out
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
     let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (stem.len() == 4
             && (stem.starts_with("COM") || stem.starts_with("LPT"))

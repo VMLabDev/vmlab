@@ -143,7 +143,10 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(format!("{refused:#}").contains("access denied"), "{refused:#}");
+        assert!(
+            format!("{refused:#}").contains("access denied"),
+            "{refused:#}"
+        );
         let seen = daemon.join().unwrap();
         assert_eq!(seen[0]["cmd"], "machine.push_file");
         assert_eq!(

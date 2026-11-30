@@ -398,7 +398,10 @@ fn the_host_size_follows_the_guest_dpi_and_the_host_scale() {
     assert_eq!(core.host_size(1, 1.5), Some((300, 150)), "pixel for pixel");
     assert_eq!(core.host_size(2, 2.), Some((600, 300)));
     // After a frame: the surface's size.
-    fixture.server.publish_window(1, frame(10, 600, 300)).unwrap();
+    fixture
+        .server
+        .publish_window(1, frame(10, 600, 300))
+        .unwrap();
     assert_eq!(next_frame(&mut core), (1, 10, 600, 300));
     assert_eq!(core.host_size(1, 1.), Some((400, 200)));
     // The window moved to a monitor at 100 %.
@@ -458,8 +461,14 @@ fn a_drop_is_planned_into_the_drop_folder_and_lands_under_the_point() {
             x: 20,
             y: 10,
             copies: vec![
-                (a.clone(), r"C:\Users\dev\Downloads\vmlab-drops\1-9\notes_1.txt".into()),
-                (b.clone(), r"C:\Users\dev\Downloads\vmlab-drops\1-9\b.txt".into()),
+                (
+                    a.clone(),
+                    r"C:\Users\dev\Downloads\vmlab-drops\1-9\notes_1.txt".into()
+                ),
+                (
+                    b.clone(),
+                    r"C:\Users\dev\Downloads\vmlab-drops\1-9\b.txt".into()
+                ),
             ],
         }
     );
@@ -498,8 +507,7 @@ fn a_drop_is_planned_into_the_drop_folder_and_lands_under_the_point() {
         })
         .unwrap(),
         vec![Change::Log(
-            "the drop on \"Notepad\" failed: the window under the drop point took no files"
-                .into()
+            "the drop on \"Notepad\" failed: the window under the drop point took no files".into()
         )]
     );
     fixture.stop();
