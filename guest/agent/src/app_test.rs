@@ -1115,7 +1115,11 @@ fn console_sessions_relay_window_records_requests_and_the_exit() {
     let p = TestPlatform::new();
     let (mux, cap) = capture_mux();
     let mut host = Host::new(cap);
-    send(&mux, &p, open_app(AppMode::Console, vec!["notepad.exe".into()], vec![]));
+    send(
+        &mux,
+        &p,
+        open_app(AppMode::Console, vec!["notepad.exe".into()], vec![]),
+    );
     assert_eq!(host.ctrl(|_| true), AgentMsg::Opened { id: 1 });
     assert_eq!(host.record(), AppRecord::Ready { display: None });
     let (console, events) = p.console.lock().unwrap().clone().expect("started");
@@ -1186,7 +1190,11 @@ fn console_sessions_end_on_a_wrong_record_a_failed_helper_and_a_close() {
     let p = TestPlatform::new();
     let (mux, cap) = capture_mux();
     let mut host = Host::new(cap);
-    send(&mux, &p, open_app(AppMode::Console, vec!["a.exe".into()], vec![]));
+    send(
+        &mux,
+        &p,
+        open_app(AppMode::Console, vec!["a.exe".into()], vec![]),
+    );
     assert_eq!(host.ctrl(|_| true), AgentMsg::Opened { id: 1 });
     let (console, _events) = p.console.lock().unwrap().clone().unwrap();
     mux.route_input(
@@ -1203,7 +1211,11 @@ fn console_sessions_end_on_a_wrong_record_a_failed_helper_and_a_close() {
     let p = TestPlatform::new();
     let (mux, cap) = capture_mux();
     let mut host = Host::new(cap);
-    send(&mux, &p, open_app(AppMode::Console, vec!["a.exe".into()], vec![]));
+    send(
+        &mux,
+        &p,
+        open_app(AppMode::Console, vec!["a.exe".into()], vec![]),
+    );
     assert_eq!(host.ctrl(|_| true), AgentMsg::Opened { id: 1 });
     let (console, events) = p.console.lock().unwrap().clone().unwrap();
     events
@@ -1222,7 +1234,11 @@ fn console_sessions_end_on_a_wrong_record_a_failed_helper_and_a_close() {
     let p = TestPlatform::new();
     let (mux, cap) = capture_mux();
     let mut host = Host::new(cap);
-    send(&mux, &p, open_app(AppMode::Console, vec!["a.exe".into()], vec![]));
+    send(
+        &mux,
+        &p,
+        open_app(AppMode::Console, vec!["a.exe".into()], vec![]),
+    );
     assert_eq!(host.ctrl(|_| true), AgentMsg::Opened { id: 1 });
     assert_eq!(host.record(), AppRecord::Ready { display: None });
     let (console, _events) = p.console.lock().unwrap().clone().unwrap();
@@ -1263,7 +1279,11 @@ fn console_opens_are_refused_by_name() {
 
     let tmp = tempfile::tempdir().unwrap();
     let linux = platform(tmp.path());
-    send(&mux, &linux, open_app(AppMode::Console, vec!["a.exe".into()], vec![]));
+    send(
+        &mux,
+        &linux,
+        open_app(AppMode::Console, vec!["a.exe".into()], vec![]),
+    );
     assert_eq!(
         host.ctrl(|_| true),
         AgentMsg::Error {

@@ -444,7 +444,10 @@ async fn attempt(client: &LabClient, req: &Request, mode: Mode, host: &HostEnv) 
 /// Interrupting `app run` ends the viewer, whose hang-up closes the session,
 /// and the agent ends the job (B7).
 async fn console(client: &LabClient, req: &Request, host: &HostEnv) -> Result<Attempt> {
-    let viewer = host.viewer.as_deref().ok_or_else(|| anyhow!(NO_HOST_VIEWER))?;
+    let viewer = host
+        .viewer
+        .as_deref()
+        .ok_or_else(|| anyhow!(NO_HOST_VIEWER))?;
     let reply = client
         .send(LabRequest::MachineAppOpen {
             machine: req.machine.clone(),
@@ -908,8 +911,14 @@ mod tests {
         let err =
             select_mode("win", windows, false, Some(Mode::Console), &with_viewer).unwrap_err();
         assert!(err.contains("window_device = true"), "{err}");
-        let err = select_mode("web", GuestFamily::Linux, false, Some(Mode::Console), &with_viewer)
-            .unwrap_err();
+        let err = select_mode(
+            "web",
+            GuestFamily::Linux,
+            false,
+            Some(Mode::Console),
+            &with_viewer,
+        )
+        .unwrap_err();
         assert!(err.contains("Windows guest"), "{err}");
     }
 

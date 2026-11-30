@@ -549,7 +549,10 @@ fn the_helper_lines_become_app_records() {
     );
     assert!(matches!(
         opened(3),
-        Some(Ok(AppRecord::WindowOpened { parent: Some(3), .. }))
+        Some(Ok(AppRecord::WindowOpened {
+            parent: Some(3),
+            ..
+        }))
     ));
     assert_eq!(
         FromHelper::Changed(Changed {

@@ -257,7 +257,12 @@ pub struct TestPlatform {
     pub rdp_refusal: Mutex<Option<String>>,
     /// The console app session `app_console` started, and the sender of its
     /// records, for the test to drive. `None` until an open.
-    pub console: Mutex<Option<(Arc<FakeConsole>, std::sync::mpsc::Sender<crate::app::ConsoleEvent>)>>,
+    pub console: Mutex<
+        Option<(
+            Arc<FakeConsole>,
+            std::sync::mpsc::Sender<crate::app::ConsoleEvent>,
+        )>,
+    >,
 }
 
 /// A console app session with no Windows under it: it keeps the host's

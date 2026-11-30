@@ -1639,7 +1639,9 @@ mod tests {
         assert_eq!(reply["console_user"], "WIN\\dev");
         assert!(!dir.path().join(format!("run/app-{id}-conns.sock")).exists());
 
-        let mut client = UnixStream::connect(path_of(&reply, "control")).await.unwrap();
+        let mut client = UnixStream::connect(path_of(&reply, "control"))
+            .await
+            .unwrap();
         let opened = AppRecord::WindowOpened {
             id: 5,
             pid: 9,
@@ -1651,7 +1653,10 @@ mod tests {
         };
         agent.record(id, AppRecord::Ready { display: None }).await;
         agent.record(id, opened.clone()).await;
-        assert_eq!(read_record(&mut client).await, AppRecord::Ready { display: None });
+        assert_eq!(
+            read_record(&mut client).await,
+            AppRecord::Ready { display: None }
+        );
         assert_eq!(read_record(&mut client).await, opened);
 
         let mut bytes = app::encode_record(&AppRecord::Raise { id: 5 });
@@ -1659,8 +1664,15 @@ mod tests {
         client.write_all(&bytes[..5]).await.unwrap();
         client.write_all(&bytes[5..]).await.unwrap();
         assert_eq!(agent.next_record_on(id).await, AppRecord::Raise { id: 5 });
-        assert_eq!(agent.next_record_on(id).await, AppRecord::Focus { id: 5, seq: 1 });
-        let focused = AppRecord::Focused { id: 5, seq: 1, ok: true };
+        assert_eq!(
+            agent.next_record_on(id).await,
+            AppRecord::Focus { id: 5, seq: 1 }
+        );
+        let focused = AppRecord::Focused {
+            id: 5,
+            seq: 1,
+            ok: true,
+        };
         agent.record(id, focused.clone()).await;
         assert_eq!(read_record(&mut client).await, focused);
 
@@ -1700,7 +1712,10 @@ mod tests {
         let refused = |reply: Result<Value, CommandError>| reply.unwrap_err().message;
 
         let (_d, _a, reply) = open_console_with(
-            |t| Target { on_vmlab_hv: false, ..t },
+            |t| Target {
+                on_vmlab_hv: false,
+                ..t
+            },
             request("console", &["a.exe"]),
             None,
             async |a| a,
@@ -1709,7 +1724,10 @@ mod tests {
         assert!(refused(reply).contains("runs on QEMU"));
 
         let (_d, _a, reply) = open_console_with(
-            |t| Target { window_device: false, ..t },
+            |t| Target {
+                window_device: false,
+                ..t
+            },
             request("console", &["a.exe"]),
             None,
             async |a| a,
@@ -1732,7 +1750,10 @@ mod tests {
         )
         .await;
         let msg = refused(reply);
-        assert!(msg.contains("nobody is logged on") && msg.contains("autologon = true"), "{msg}");
+        assert!(
+            msg.contains("nobody is logged on") && msg.contains("autologon = true"),
+            "{msg}"
+        );
 
         let mut req = request("console", &["a.exe"]);
         req.user = Some("ops".into());
@@ -1741,24 +1762,37 @@ mod tests {
             secret: "pw".into(),
             elevated: false,
         });
-        let (_d, _a, reply) = open_console_with(|t| t, req, ops, async |mut a| {
-            a.answer_console(Some("WIN\\dev")).await;
-            a
-        })
+        let (_d, _a, reply) = open_console_with(
+            |t| t,
+            req,
+            ops,
+            async |mut a| {
+                a.answer_console(Some("WIN\\dev")).await;
+                a
+            },
+        )
         .await;
         let msg = refused(reply);
-        assert!(msg.contains("`WIN\\dev` is logged on") && msg.contains("--user ops"), "{msg}");
+        assert!(
+            msg.contains("`WIN\\dev` is logged on") && msg.contains("--user ops"),
+            "{msg}"
+        );
 
         // `--user` naming the console's own account opens.
         let mut req = request("console", &["a.exe"]);
         req.user = Some("dev".into());
-        let (_d, _a, reply) = open_console_with(|t| t, req, dev(), async |mut a| {
-            a.answer_console(Some("WIN\\dev")).await;
-            let (_, mode, _, logon) = a.accept_app().await;
-            assert_eq!(mode, AppMode::Console);
-            assert!(logon.is_none());
-            a
-        })
+        let (_d, _a, reply) = open_console_with(
+            |t| t,
+            req,
+            dev(),
+            async |mut a| {
+                a.answer_console(Some("WIN\\dev")).await;
+                let (_, mode, _, logon) = a.accept_app().await;
+                assert_eq!(mode, AppMode::Console);
+                assert!(logon.is_none());
+                a
+            },
+        )
         .await;
         assert!(reply.is_ok());
 

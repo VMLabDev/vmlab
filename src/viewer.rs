@@ -101,7 +101,10 @@ pub fn native_binary(host: &HostConfig) -> Option<PathBuf> {
     native_binary_with(host, &find_binary)
 }
 
-fn native_binary_with(host: &HostConfig, find: &impl Fn(&Path) -> Option<PathBuf>) -> Option<PathBuf> {
+fn native_binary_with(
+    host: &HostConfig,
+    find: &impl Fn(&Path) -> Option<PathBuf>,
+) -> Option<PathBuf> {
     match &host.vmlab_hv_viewer {
         Some(binary) => find(binary),
         None => host
