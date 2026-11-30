@@ -365,8 +365,10 @@ fn counter_read(encoding: u32) -> Adopt {
     match (encoding >> 5) & 0xffff {
         // CNTPCT_EL0 and CNTVCT_EL0.
         0xdf01 | 0xdf02 => Adopt::Counter(rt, true),
-        // CNTP_TVAL_EL0 and CNTV_TVAL_EL0.
-        0xdf10 | 0xdf18 => Adopt::Counter(rt, false),
+        // CNTP_TVAL_EL0 and CNTV_TVAL_EL0, and at EL2 CNTHP_TVAL_EL2,
+        // CNTHV_TVAL_EL2, CNTP_TVAL_EL02 and CNTV_TVAL_EL02 (card Z4 of
+        // phase asahi).
+        0xdf10 | 0xdf18 | 0xe710 | 0xe718 | 0xef10 | 0xef18 => Adopt::Counter(rt, false),
         _ => Adopt::Nothing,
     }
 }
