@@ -50,6 +50,8 @@ RUN --mount=type=cache,target=/var/cache/vmlab-build/cargo \
     test ! -e guest/dist/firmware; \
     # linux-aarch64 for the Raspberry Pi template's boot partition (raspi).
     ./guest/build-agent.sh linux-x86_64 linux-aarch64; \
+    # The Windows agent, for the Windows 11 guest of apps_windows.
+    ./guest/build-agent.sh windows-x86_64; \
     VMLAB_AGENT_STAMP=agent=e2e-stale VMLAB_AGENT_DIST_DIR=/out/stale-agent \
       ./guest/build-agent.sh linux-x86_64; \
     mkdir -p /out/guest; \
@@ -68,7 +70,10 @@ RUN --mount=type=cache,target=/var/cache/vmlab-build/cargo \
     export PKG_CONFIG_PATH=/opt/virgl/lib/pkgconfig \
       RUSTFLAGS="-C link-arg=-Wl,-rpath,/opt/virgl/lib"; \
     cargo build --release --locked --no-default-features -p vmlab-hv; \
-    install -D target/release/vmlab-hv /out/vmlab-hv
+    install -D target/release/vmlab-hv /out/vmlab-hv; \
+    # The native viewer, which shows a console app session's windows.
+    cargo build --release --locked -p vmlab-hv-viewer; \
+    install -D target/release/vmlab-hv-viewer /out/vmlab-hv-viewer
 
 FROM registry:2 AS registry
 
@@ -85,6 +90,9 @@ RUN apt-get update \
       samba xorriso mtools dosfstools squashfs-tools tesseract-ocr ffmpeg xz-utils \
       python3 util-linux procps iproute2 curl ca-certificates git \
       xvfb x11-utils \
+      mesa-vulkan-drivers libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 \
+      libx11-6 libxcursor1 libxrandr2 libxi6 libxfixes3 libxtst6 \
+      xdotool xclip freerdp3-x11 \
  && rm -rf /var/lib/apt/lists/*
 # Ubuntu 24.04's virtiofsd 1.10.0, which predates --migration-mode and
 # --readonly, for the old-virtiofsd snapshot check. Pinned by digest.
@@ -100,16 +108,34 @@ COPY --from=build /out/vmlab /usr/local/bin/vmlab
 # The fast path's privileged helper, found beside vmlab (F21).
 COPY --from=build /out/vmlab-fastpath /usr/local/bin/vmlab-fastpath
 COPY --from=build /out/vmlab-hv /usr/local/bin/vmlab-hv
+# Beside vmlab-hv, where `vmlab app run` finds it.
+COPY --from=build /out/vmlab-hv-viewer /usr/local/bin/vmlab-hv-viewer
 COPY --from=build /opt/virgl /opt/virgl
 COPY --from=build /out/guest /usr/share/vmlab/guest
 COPY --from=firmware /src/guest/dist/firmware /usr/share/vmlab/guest/firmware
+# The Red Hat IVSHMEM driver that guest/vdisplay-windows pins, which `vmlab
+# machine install-window-driver` puts into the Windows 11 guest of
+# apps_windows: Win10/amd64's inf, cat and sys, checked against the pin.
+COPY guest/vdisplay-windows/dependencies.json /tmp/vdisplay-dependencies.json
+RUN python3 - <<'PY'
+import hashlib, io, json, pathlib, urllib.request, zipfile
+pin = json.load(open("/tmp/vdisplay-dependencies.json"))["ivshmem"]
+data = urllib.request.urlopen(pin["url"], timeout=300).read()
+assert hashlib.sha256(data).hexdigest() == pin["sha256"], "IVSHMEM zip does not match its pin"
+out = pathlib.Path("/usr/share/vmlab/guest/vdisplay-windows/x86_64/ivshmem")
+out.mkdir(parents=True)
+archive = zipfile.ZipFile(io.BytesIO(data))
+for name in ("ivshmem.inf", "ivshmem.cat", "ivshmem.sys"):
+    member = next(m for m in archive.namelist() if m.lower().endswith(f"win10/amd64/{name}"))
+    (out / name).write_bytes(archive.read(member))
+PY
 # A second Linux agent with a different stamp, for the agent-refresh check.
 COPY --from=build /out/stale-agent /usr/share/vmlab/e2e/stale-agent
 COPY e2e /e2e
 COPY guest/agent-templeos/VmlabAgt.HC /guest/agent-templeos/VmlabAgt.HC
 # Catch missing runtime libraries before a suite waits for guests that cannot
 # start. The hypervisor has no host audio session and uses its null backend.
-RUN vmlab --version && vmlab-hv --help > /dev/null
+RUN vmlab --version && vmlab-hv --help > /dev/null && vmlab-hv-viewer --help > /dev/null
 ENV XDG_RUNTIME_DIR=/run/user/0 \
     PYTHONUNBUFFERED=1
 WORKDIR /work
