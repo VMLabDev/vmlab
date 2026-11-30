@@ -16,14 +16,19 @@
 //! and `rp1` drivers are modules, whose lines its console does not print:
 //! that RP1's peripherals probe at all is the sign that `rp1` bound there.
 //!
-//! The Pi 5 has no USB host before RP1's USB (RC16), so no keyboard to
-//! reboot it from inside as the test of the Pi 4B does: each test ends the
-//! machine with `quit` on the control socket. The card is a qcow2 overlay
-//! on the image, so the image is never written.
+//! RC16 adds RP1's network, USB and the agent's UART: with RV2's
+//! first-boot files Raspberry Pi OS Lite gets a lease through the Cadence
+//! GEM and moves 100 MiB each way, takes keys from the USB keyboard of the
+//! first DWC3 host, and serves the agent on `uart0`
+//! ([`rp1_carries_a_lease_100_mib_each_way_keys_and_the_agent_on_the_pi_5`]).
+//!
+//! Each test ends the machine with `quit` on the control socket. The card
+//! is a qcow2 overlay on the image, so the image is never written.
 //!
 //! The images are not committed: `just raspi-s1-pi5` in `hv/` fetches them
 //! pinned by sha256 (`scripts/raspi-images.sh`) and runs this test with
-//! `VMLAB_HV_TEST_RASPIOS_IMAGE` and `VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE`.
+//! `VMLAB_HV_TEST_RASPIOS_IMAGE`, `VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE` and
+//! `VMLAB_HV_TEST_RASPI_AGENT`.
 //! Without them a test skips with a printed reason. It needs no KVM, and it
 //! waits for the guest with no time limit of its own: it ends when the log
 //! has the line, or when the machine ends.
@@ -194,13 +199,17 @@ fn assert_common(run: &Run) {
     );
 }
 
-/// What the drivers of the host, RP1, its clocks and its GPIO print when
-/// one fails (RC15): a line of theirs that says error, fail, timeout or
-/// can't. RP1's network (`macb`), USB (`dwc3`) and PIO (`rp1-pio`) are
-/// not among them: the first two come with RC16, the PIO is tier T3 and
-/// asks RP1's firmware, which is not there.
+/// What the drivers of the host, RP1, its clocks and its GPIO (RC15), and
+/// of RP1's network, USB and `uart0` (RC16), print when one fails: a line
+/// of theirs that says error, fail, timeout or can't. RP1's PIO
+/// (`rp1-pio`) is not among them: it is tier T3 and asks RP1's firmware,
+/// which is not there.
 fn rp1_failures(log: &str) -> Vec<&str> {
-    const SUBJECTS: [&str; 9] = [
+    const SUBJECTS: [&str; 13] = [
+        "macb",
+        "dwc3",
+        "xhci-hcd",
+        "ttyAMA1",
         "brcm-pcie",
         "pcieport 0002",
         "pci 0002",
@@ -260,10 +269,11 @@ fn ubuntu_server_reaches_the_login_on_the_pi_5() {
         run.hv
     );
     // RP1's peripherals probe, which only the bound `rp1` driver makes
-    // them do, and no driver of the host, RP1, its clocks or its GPIO
-    // fails (RC15).
+    // them do (its PIO, tier T3, says so on the console; since RC16 the
+    // DWC3 hosts probe without a line there), and no driver of the host,
+    // RP1, its clocks, its GPIO, its network or its USB fails.
     assert!(
-        run.log.contains("dwc3 1f00200000.usb"),
+        run.log.contains("rp1-pio 1f00178000.pio"),
         "RP1's peripherals probe\n{}",
         run.log
     );
@@ -320,4 +330,326 @@ fn raspberry_pi_os_lite_reaches_the_login_on_the_pi_5_with_kernel_2712() {
         "the 16K kernel's release\n{}",
         run.log
     );
+}
+
+#[path = "support/raspi_first_boot.rs"]
+mod raspi_first_boot;
+
+/// The MAC of the GEM in RC16's S1: the OUI of Raspberry Pi Ltd, a host
+/// part of vmlab's own.
+const GEM_MAC: &str = "2c:cf:67:76:6d:05";
+/// The length of each transfer: 100 MiB, as RC6's.
+const TRANSFER: usize = 100 << 20;
+/// What Alt+SysRq+H on the USB keyboard prints on the console.
+const SYSRQ_HELP: &str = "sysrq: HELP";
+/// What a call to the agent may take: no limit of the test, which waits
+/// on the guest, only what the client's calls are given so they return.
+const NO_LIMIT: Duration = Duration::from_secs(24 * 3600);
+
+/// The kernel's lines of RP1's peripherals that RC16 brings: the GEM bound
+/// to its PHY, both DWC3 hosts with their xHCI, the keyboard and the tablet
+/// on the first, and `uart0`.
+const RP1_PERIPHERALS: &[&str] = &[
+    "macb 1f00100000.ethernet eth0: Cadence GEM rev 0x00070109 at 0x1f00100000",
+    "xhci-hcd xhci-hcd.0: xHCI Host Controller",
+    "xhci-hcd xhci-hcd.1: xHCI Host Controller",
+    "QEMU QEMU USB Keyboard",
+    "QEMU QEMU USB Tablet",
+    "1f00030000.serial: ttyAMA1",
+];
+
+/// The drivers whose lines must say no error (RC16).
+const RP1_DRIVERS: &[&str] = &["macb", "dwc3", "xhci", "usb 1-", "usb 3-", "ttyAMA1"];
+
+fn probe_errors(dmesg: &str) -> Vec<&str> {
+    const ERRORS: [&str; 5] = ["error", "fail", "timeout", "timed out", "can't"];
+    dmesg
+        .lines()
+        .filter(|line| RP1_DRIVERS.iter().any(|driver| line.contains(driver)))
+        .filter(|line| {
+            let lower = line.to_lowercase();
+            ERRORS.iter().any(|error| lower.contains(error))
+        })
+        .collect()
+}
+
+/// S1 of card RC16: Raspberry Pi OS Lite on the Pi 5 with the machine's
+/// NIC on RP1's Cadence GEM, the agent's port on RP1's `uart0` (com2) and
+/// RV2's first-boot files, which install the agent. The test hosts the
+/// switch socket: a DHCP server and a TCP peer
+/// (`vmlab_hv_tests::tcp_peer`). In order:
+///
+/// 1. The serial login (the image boots through the firmware stage).
+/// 2. Keys at the console: Alt+SysRq+H typed on the USB keyboard of the
+///    first DWC3 host through `display.sock` prints the SysRq help on the
+///    console.
+/// 3. The agent on the UART: it answers on com2, the tty of the node that
+///    `/chosen/vmlab,agent-uart` names.
+/// 4. A DHCP lease: the image's NetworkManager gets the peer's address
+///    through the GEM, for the GEM's MAC.
+/// 5. The transfer test of RC6: 100 MiB up and 100 MiB down over TCP, each
+///    checked by its SHA-256 on both ends.
+/// 6. The kernel's log, read whole through the agent, has the line of each
+///    of RP1's peripherals ([`RP1_PERIPHERALS`]) and no error of their
+///    drivers.
+///
+/// `just raspi-s1-pi5` in `hv/` sets the image and the agent
+/// (`VMLAB_HV_TEST_RASPIOS_IMAGE`, `VMLAB_HV_TEST_RASPI_AGENT`); without
+/// them it skips with a printed reason. It waits with no time limit of its
+/// own.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Raspberry Pi OS Lite image and the agent (just raspi-s1-pi5)"
+)]
+fn rp1_carries_a_lease_100_mib_each_way_keys_and_the_agent_on_the_pi_5() {
+    use vmlab_hv_display::{Capabilities, Client as Display, Message};
+    use vmlab_hv_tests::agent::AgentClient;
+    use vmlab_hv_tests::tcp_peer::{SINK_PORT, SOURCE_PORT, TcpPeer};
+
+    let (Some(image), Some(agent_bin)) = (
+        input("VMLAB_HV_TEST_RASPIOS_IMAGE"),
+        input("VMLAB_HV_TEST_RASPI_AGENT"),
+    ) else {
+        eprintln!(
+            "skipped: set VMLAB_HV_TEST_RASPIOS_IMAGE and VMLAB_HV_TEST_RASPI_AGENT \
+             (just raspi-s1-pi5)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-raspi5-rp1-")
+        .tempdir()
+        .unwrap();
+    let card = dir.path().join("sd.qcow2");
+    let gib = 1u64 << 30;
+    let size = std::fs::metadata(&image).unwrap().len();
+    vmlab_disk::ops::create_qcow2(
+        &card,
+        size.div_ceil(gib) * gib + gib,
+        Some(&image),
+        Some("raw"),
+    )
+    .expect("an overlay on the image");
+    raspi_first_boot::write_first_boot(&image, &card, &agent_bin, dir.path());
+    let switch = dir.path().join("switch.sock");
+    let peer = TcpPeer::bind(&switch, TRANSFER).expect("the test peer");
+    let serial_log = dir.path().join("serial.log");
+    let agent_sock = dir.path().join("agent.sock");
+    let desc = serde_json::json!({
+        "name": "pi5", "arch": "aarch64", "accel": "tcg",
+        "machine": {"raspi": "pi5"},
+        "vcpus": 4, "memory_mib": 4096,
+        "boot": {"kind": "board_firmware"},
+        "disks": [{"bus": "sd", "id": "sd0", "path": card, "format": "qcow2",
+                   "read_only": false}],
+        "nics": [{"model": "cadence_gem", "mac": GEM_MAC,
+                  "attachment": {"kind": "stream", "socket": switch}}],
+        "ports": [{"name": "vmlab.agent.0", "socket": agent_sock, "transport": "com2"}],
+        "serial_log": serial_log,
+    });
+    let machine = dir.path().join("machine.json");
+    std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
+    let control_path = dir.path().join("control.sock");
+    let hv_log = dir.path().join("hv.log");
+    let log_file = std::fs::File::create(&hv_log).unwrap();
+    let started = Instant::now();
+    let mut child = Machine(
+        Command::new(hv_binary())
+            .env("RUST_LOG", "info")
+            .arg("--machine")
+            .arg(&machine)
+            .arg("--control")
+            .arg(&control_path)
+            .stdout(Stdio::from(log_file.try_clone().unwrap()))
+            .stderr(Stdio::from(log_file))
+            .spawn()
+            .expect("spawn vmlab-hv"),
+    );
+    let serial =
+        || String::from_utf8_lossy(&std::fs::read(&serial_log).unwrap_or_default()).into_owned();
+    let diagnostics = || {
+        let serial = serial();
+        let tail = serial
+            .get(serial.len().saturating_sub(16 * 1024)..)
+            .unwrap_or(&serial);
+        let hv = std::fs::read_to_string(&hv_log).unwrap_or_default();
+        let hv_tail = hv.get(hv.len().saturating_sub(8 * 1024)..).unwrap_or(&hv);
+        format!(
+            "== serial (tail) ==\n{tail}\n== vmlab-hv (tail) ==\n{hv_tail}\n== peer ==\n{:?}",
+            peer.report()
+        )
+    };
+    let mut control = loop {
+        if let Ok(client) = Client::connect(&control_path) {
+            break client;
+        }
+        if child.0.try_wait().unwrap().is_some() {
+            panic!(
+                "vmlab-hv ended before it served its control socket\n{}",
+                diagnostics()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    let alive = |child: &mut Machine| {
+        if child.0.try_wait().unwrap().is_some() {
+            panic!("the machine ended\n{}", diagnostics());
+        }
+    };
+
+    // 1. The serial login.
+    while !serial().contains(LOGIN) {
+        alive(&mut child);
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    eprintln!(
+        "RC16: the serial login at {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+
+    // 2. Alt+SysRq+H on the USB keyboard: SysRq is Alt with Print Screen.
+    let keys = Display::connect(
+        dir.path().join("display.sock"),
+        Capabilities(Capabilities::INPUT),
+    )
+    .expect("the display socket");
+    for (qcode, down) in [
+        ("alt", true),
+        ("print", true),
+        ("h", true),
+        ("h", false),
+        ("print", false),
+        ("alt", false),
+    ] {
+        keys.send(&Message::Key {
+            qcode: qcode.into(),
+            down,
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let typed = Instant::now();
+    while !serial().contains(SYSRQ_HELP) {
+        alive(&mut child);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    eprintln!(
+        "RC16: the SysRq typed on RP1's USB reached the console in {:.1} s",
+        typed.elapsed().as_secs_f64()
+    );
+    drop(keys);
+
+    // 3. The agent on RP1's uart0.
+    let mut agent = loop {
+        match AgentClient::connect(&agent_sock, Duration::from_secs(20)) {
+            Ok(agent) => break agent,
+            Err(_) => alive(&mut child),
+        }
+    };
+    eprintln!(
+        "RC16: the agent answered on RP1's uart0 at {:.1} s ({} {})",
+        started.elapsed().as_secs_f64(),
+        agent.info().os,
+        agent.info().agent_version
+    );
+    let mut run = |script: &str| -> String {
+        let out = agent
+            .exec(&["bash", "-c", script], NO_LIMIT)
+            .unwrap_or_else(|e| panic!("exec {script:?}: {e}"));
+        assert_eq!(
+            out.exit_code,
+            0,
+            "{script:?}\n== stdout ==\n{}\n== stderr ==\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let tree_port = run("tr -d '\\0' < /sys/firmware/devicetree/base/chosen/vmlab,agent-uart");
+    assert_eq!(tree_port, "/axi/pcie@1000120000/rp1/serial@30000");
+
+    // 4. The lease through the GEM.
+    run("until ip -4 addr show | grep -q 'inet 10.42.0.50/24'; do sleep 1; done");
+    eprintln!(
+        "RC16: the lease at {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    let mac: Vec<u8> = GEM_MAC
+        .split(':')
+        .map(|part| u8::from_str_radix(part, 16).unwrap())
+        .collect();
+    assert_eq!(
+        peer.report().leased_to.map(|m| m.to_vec()),
+        Some(mac),
+        "the lease went to the GEM's MAC\n{}",
+        diagnostics()
+    );
+
+    // 5. Up: 100 MiB of the guest's randomness to the sink; down: the
+    // peer's source to the guest.
+    let up_sum = run(&format!(
+        "head -c {TRANSFER} /dev/urandom > /dev/shm/up && sha256sum /dev/shm/up | cut -c1-64"
+    ));
+    let up = Instant::now();
+    run(&format!("cat /dev/shm/up > /dev/tcp/10.42.0.1/{SINK_PORT}"));
+    while peer.report().sunk.is_empty() {
+        alive(&mut child);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let up_secs = up.elapsed().as_secs_f64();
+    let (up_len, up_peer_sum) = peer.report().sunk[0].clone();
+    assert_eq!(up_len, TRANSFER as u64, "{}", diagnostics());
+    assert_eq!(up_peer_sum, up_sum.trim(), "the upload arrived intact");
+    eprintln!(
+        "RC16 up: {TRANSFER} bytes in {up_secs:.1} s ({:.1} MiB/s), sha256 {up_peer_sum}",
+        100.0 / up_secs
+    );
+    let down = Instant::now();
+    let down_sum = run(&format!(
+        "cat < /dev/tcp/10.42.0.1/{SOURCE_PORT} | sha256sum | cut -c1-64"
+    ));
+    let down_secs = down.elapsed().as_secs_f64();
+    assert_eq!(
+        down_sum.trim(),
+        peer.source_sha256(),
+        "the download arrived intact\n{}",
+        diagnostics()
+    );
+    eprintln!(
+        "RC16 down: {TRANSFER} bytes in {down_secs:.1} s ({:.1} MiB/s), sha256 {}",
+        100.0 / down_secs,
+        down_sum.trim()
+    );
+    assert_eq!(peer.report().bad_checksums, 0, "{:?}", peer.report());
+
+    // 6. The kernel's log of RP1's peripherals, read whole.
+    let dmesg = run("dmesg");
+    for line in RP1_PERIPHERALS {
+        assert!(
+            dmesg.contains(line),
+            "the kernel log lacks {line:?}\n{dmesg}"
+        );
+    }
+    let errors = probe_errors(&dmesg);
+    assert!(errors.is_empty(), "{errors:#?}\n{dmesg}");
+    for line in dmesg.lines().filter(|line| {
+        RP1_DRIVERS.iter().any(|driver| line.contains(driver)) || line.contains("rp1")
+    }) {
+        eprintln!("KLOG {line}");
+    }
+    eprintln!("the peer: {:?}", peer.report());
+    if let Some(out) = std::env::var_os("VMLAB_HV_TEST_RASPI5_RP1_LOG_OUT") {
+        std::fs::write(out, format!("{dmesg}\n== serial ==\n{}", serial())).unwrap();
+    }
+
+    let outcome = control.call(Ctrl::Quit).expect("quit");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    let status = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "quit must exit 0: {status}");
 }

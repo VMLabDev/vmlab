@@ -1145,15 +1145,14 @@ fn a_pi_5_boots_kernel_2712_on_its_own_tree_with_the_debug_uart_as_console() {
     );
     assert_eq!(aliases.string("serial10"), None);
     assert_eq!(aliases.string("uart10"), None);
-    assert_eq!(aliases.string("serial1"), None);
-    assert_eq!(
-        aliases.string("uart0"),
-        Some("/axi/pcie@1000120000/rp1/serial@30000")
-    );
+    // RC16: RP1's `uart0` is serial1, on and named as the agent's port.
+    const UART0: &str = "/axi/pcie@1000120000/rp1/serial@30000";
+    assert_eq!(aliases.string("serial1"), Some(UART0));
+    assert_eq!(aliases.string("uart0"), Some(UART0));
+    assert_eq!(tree.node(UART0).unwrap().string("status"), Some("okay"));
     let chosen = tree.node("/chosen").unwrap();
     assert_eq!(chosen.string("stdout-path"), Some("serial0:115200n8"));
-    // No agent UART before RP1 (RC16).
-    assert_eq!(chosen.string("vmlab,agent-uart"), None);
+    assert_eq!(chosen.string("vmlab,agent-uart"), Some(UART0));
     let bootargs = chosen.string("bootargs").unwrap();
     assert!(
         bootargs.starts_with("reboot=w coherent_pool=1M"),
