@@ -67,6 +67,7 @@ const IMAGE: u64 = RAM_BASE + 0x1_0000;
 /// The window of data that the loads and stores mostly reach.
 const WINDOW: (u64, u64) = (RAM_BASE + 0x4_0000, 0x1_0000);
 const HVC: u32 = 0xd400_0002;
+const SMC: u32 = 0xd400_0003;
 /// The instructions of a run: a round that loops ends here.
 const BUDGET: u64 = 300;
 
@@ -248,6 +249,15 @@ pub fn run_v8x(seed: u64, rounds: u64, options: Options) -> Result<Report, Diffe
     run_rounds(seed, rounds, options, Rounds::V8x)
 }
 
+/// Run `rounds` rounds of the classes of `run_v8x` on the model
+/// `vmlab-v8.5-el2` (card Z4 of phase asahi, 3e K2 for the regime in the
+/// keys): each round starts at EL2 or at EL0 with HCR_EL2.E2H and TGE set,
+/// and its exceptions go to EL2, where the vector table holds `SMC`, which
+/// stops the run (an `HVC` is an exception at EL2).
+pub fn run_el2(seed: u64, rounds: u64, options: Options) -> Result<Report, Difference> {
+    run_rounds(seed, rounds, options, Rounds::El2)
+}
+
 /// Run `rounds` rounds of superblocks from `seed` (J14): direct branches
 /// between the instructions of each image.
 pub fn run_joins(seed: u64, rounds: u64, options: Options) -> Result<Report, Difference> {
@@ -263,6 +273,8 @@ enum Rounds {
     /// The classes of `run` and of the sets of phase-aarch64-v8x on
     /// `vmlab-v8.5`.
     V8x,
+    /// Those of `V8x` at EL2 and at EL0 under TGE on `vmlab-v8.5-el2`.
+    El2,
 }
 
 /// A direct branch from the instruction `from` of an image to its
@@ -300,8 +312,15 @@ fn run_rounds(
 ) -> Result<Report, Difference> {
     let flags = kind == Rounds::Flags;
     let mut generator = Generator::new(seed);
-    let v8x = kind == Rounds::V8x;
-    let model = if v8x { &sysreg::V8_5 } else { &sysreg::V8_0 };
+    let el2 = kind == Rounds::El2;
+    let v8x = kind == Rounds::V8x || el2;
+    let model = if el2 {
+        &sysreg::V8_5_EL2
+    } else if v8x {
+        &sysreg::V8_5
+    } else {
+        &sysreg::V8_0
+    };
     generator.features = model.features;
     let formats = if flags {
         flag_formats()
@@ -345,9 +364,10 @@ fn run_rounds(
             what,
         };
         let mut bytes = vec![0u8; RAM_BYTES];
+        let stop = if el2 { SMC } else { HVC };
         for entry in 0..16 {
             let at = entry * 0x80;
-            bytes[at..at + 4].copy_from_slice(&HVC.to_le_bytes());
+            bytes[at..at + 4].copy_from_slice(&stop.to_le_bytes());
         }
         let data = generator.memory_bytes(WINDOW, WINDOW.1 as usize);
         let window = (WINDOW.0 - RAM_BASE) as usize;
@@ -363,8 +383,25 @@ fn run_rounds(
         } else {
             generator.registers((IMAGE, 4 * count as u64))
         };
-        let mut state = State::reset_as(IMAGE, model);
+        let mut state = if el2 {
+            State::reset_at_el2(IMAGE, model)
+        } else {
+            State::reset_as(IMAGE, model)
+        };
         state.system.regs[reg::VBAR_EL1] = VECTORS;
+        if el2 {
+            state.system.regs[reg::VBAR_EL2] = VECTORS;
+            state.system.regs[reg::HCR_EL2] = sysreg::HCR_E2H | sysreg::HCR_TGE | sysreg::HCR_RW;
+            // FP at both levels through CPTR_EL2, which governs EL0 too.
+            state.system.regs[reg::CPTR_EL2] = 3 << 20;
+            // EL2 with SP_EL2, or EL0, which runs in the regime EL2&0.
+            let cpsr = if generator.rng.chance(1, 2) {
+                0x3c9
+            } else {
+                0x3c0
+            };
+            assert!(state.set_cpsr(cpsr));
+        }
         for (n, value) in x.iter().enumerate() {
             state.set_x(n, *value);
         }

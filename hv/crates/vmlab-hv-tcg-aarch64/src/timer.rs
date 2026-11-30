@@ -6,6 +6,15 @@
 //! the timer registers (`tests/qemu-cortex-a53-sysregs.txt`, and the
 //! lockstep). No file of S2 to S5 was opened.
 
+/// The timers of `System::timers`: the physical and the virtual timer of
+/// EL1 and EL0, and the physical and the virtual timer of EL2 (E7 of phase
+/// asahi), which only a model with EL2 reaches.
+pub const PHYSICAL: u8 = 0;
+pub const VIRTUAL: u8 = 1;
+pub const HYP_PHYSICAL: u8 = 2;
+pub const HYP_VIRTUAL: u8 = 3;
+pub const COUNT: usize = 4;
+
 /// One timer: the physical one or the virtual one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Timer {
@@ -60,25 +69,32 @@ impl Timer {
     }
 }
 
-/// The output lines of the two timers. On the `virt` machine the physical
-/// line is PPI 30 and the virtual line PPI 27.
+/// The output lines of the four timers. On the `virt` machine the physical
+/// line is PPI 30, the virtual line PPI 27, the physical line of EL2 PPI
+/// 26 and the virtual line of EL2 PPI 28. A machine without EL2 wires the
+/// first two: the timers of EL2 cannot be enabled there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Lines {
     pub physical: bool,
     pub virtual_: bool,
+    pub hyp_physical: bool,
+    pub hyp_virtual: bool,
 }
 
-/// The lines of the timers `[physical, virtual]` at `count`.
-pub fn lines(timers: &[Timer; 2], count: u64) -> Lines {
+/// The lines of the timers `[physical, virtual, hyp physical, hyp
+/// virtual]` at `count`.
+pub fn lines(timers: &[Timer; COUNT], count: u64) -> Lines {
     Lines {
         physical: timers[0].line(count),
         virtual_: timers[1].line(count),
+        hyp_physical: timers[2].line(count),
+        hyp_virtual: timers[3].line(count),
     }
 }
 
 /// The earliest count at which a line rises. `None`: no line can rise
 /// without a write to a timer register.
-pub fn deadline(timers: &[Timer; 2], count: u64) -> Option<u64> {
+pub fn deadline(timers: &[Timer; COUNT], count: u64) -> Option<u64> {
     timers
         .iter()
         .filter_map(|timer| timer.deadline(count))
@@ -175,8 +191,8 @@ mod tests {
     }
 
     #[test]
-    fn the_two_lines_and_the_next_deadline() {
-        let mut timers = [Timer::default(); 2];
+    fn the_four_lines_and_the_next_deadline() {
+        let mut timers = [Timer::default(); COUNT];
         timers[0].compare = 300;
         timers[0].set_control(1);
         timers[1].compare = 200;
@@ -186,12 +202,27 @@ mod tests {
         assert_eq!(
             lines(&timers, 250),
             Lines {
-                physical: false,
-                virtual_: true
+                virtual_: true,
+                ..Lines::default()
             }
         );
         assert_eq!(deadline(&timers, 250), Some(300));
         assert_eq!(deadline(&timers, 300), None);
+        // The timers of EL2 (E7 of phase asahi) have lines of their own.
+        timers[usize::from(HYP_PHYSICAL)].compare = 400;
+        timers[usize::from(HYP_PHYSICAL)].set_control(1);
+        timers[usize::from(HYP_VIRTUAL)].compare = 500;
+        timers[usize::from(HYP_VIRTUAL)].set_control(3);
+        assert_eq!(deadline(&timers, 300), Some(400));
+        assert_eq!(
+            lines(&timers, 600),
+            Lines {
+                physical: true,
+                virtual_: true,
+                hyp_physical: true,
+                hyp_virtual: false,
+            }
+        );
     }
 
     #[test]
