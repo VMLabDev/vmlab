@@ -374,9 +374,13 @@ impl Helper {
             ToHelper::Resize { id, width, height } => {
                 if let Some(hwnd) = self.hwnd_of(id) {
                     let layout = self.writer.layout();
-                    if let Err(e) = resize(hwnd, (width, height), (layout.max_width, layout.max_height))
+                    if let Err(e) =
+                        resize(hwnd, (width, height), (layout.max_width, layout.max_height))
                     {
-                        send(replies, &FromHelper::Log(format!("resize of window {id:#x}: {e}")))?;
+                        send(
+                            replies,
+                            &FromHelper::Log(format!("resize of window {id:#x}: {e}")),
+                        )?;
                     }
                 }
             }
@@ -865,7 +869,10 @@ fn resize(hwnd: HWND, want: (u32, u32), max: (u32, u32)) -> Result<(), String> {
         }
         let mut outer: RECT = std::mem::zeroed();
         if GetWindowRect(hwnd, &mut outer) == 0 {
-            return Err(format!("GetWindowRect: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "GetWindowRect: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         let mut frame: RECT = std::mem::zeroed();
         if DwmGetWindowAttribute(
@@ -879,7 +886,11 @@ fn resize(hwnd: HWND, want: (u32, u32), max: (u32, u32)) -> Result<(), String> {
         }
         let mut monitor: MONITORINFO = std::mem::zeroed();
         monitor.cbSize = size_of::<MONITORINFO>() as u32;
-        if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut monitor) == 0 {
+        if GetMonitorInfoW(
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+            &mut monitor,
+        ) == 0
+        {
             return Err("GetMonitorInfoW failed".into());
         }
         let (w, h) = crate::appwin::tracker::outer_size(

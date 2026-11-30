@@ -826,7 +826,12 @@ impl AppCore {
             let settle = w.asked.map(|(_, at)| at + SETTLE);
             [pending, settle].into_iter().flatten()
         });
-        self.hold.as_ref().map(|hold| hold.until).into_iter().chain(sizes).min()
+        self.hold
+            .as_ref()
+            .map(|hold| hold.until)
+            .into_iter()
+            .chain(sizes)
+            .min()
     }
 
     /// The host window of `window` has the inner size `size` (W9). A size

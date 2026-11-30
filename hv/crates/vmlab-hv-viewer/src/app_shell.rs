@@ -226,7 +226,11 @@ impl App {
         let (Some(frame), Some(surface)) = (&entry.current, entry.surface()) else {
             return Ok(());
         };
-        let composed = if self.compose { core.composed(id) } else { None };
+        let composed = if self.compose {
+            core.composed(id)
+        } else {
+            None
+        };
         let view = composed.or_else(|| entry.dimmed_view());
         let mut frame = frame.clone();
         frame.damage = vec![Rect {

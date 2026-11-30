@@ -443,7 +443,10 @@ fn a_host_resize_is_asked_of_the_guest_and_its_answer_followed() {
     assert_eq!(next_frame(&mut core), (1, 2, 8, 4));
     assert_eq!(core.follow(1, t2), None);
     assert_eq!(core.deadline(), Some(t1 + SETTLE));
-    assert!(core.settled(t1 + SETTLE - Duration::from_millis(1)).is_empty());
+    assert!(
+        core.settled(t1 + SETTLE - Duration::from_millis(1))
+            .is_empty()
+    );
     // The guest kept 8x4 (its work area, U7): after SETTLE the host window
     // goes back to it, and the size it then has asks nothing.
     assert_eq!(core.settled(t1 + SETTLE), vec![(1, (8, 4))]);
@@ -472,7 +475,10 @@ fn popups_are_placed_against_their_root_and_drawn_into_it() {
     core.event(root).unwrap();
     // A menu at (102, 51), and its submenu at (99, 50), past the root's
     // left edge.
-    assert_eq!(core.event(popup(2, 1, 102, 51)).unwrap(), vec![Change::Opened(2)]);
+    assert_eq!(
+        core.event(popup(2, 1, 102, 51)).unwrap(),
+        vec![Change::Opened(2)]
+    );
     let mut sub = popup(3, 2, 99, 50);
     if let AppEvent::WindowOpened { width, height, .. } = &mut sub {
         (*width, *height) = (2, 1);
@@ -514,7 +520,14 @@ fn popups_are_placed_against_their_root_and_drawn_into_it() {
     assert_eq!(row(0), vec![30, 10, 10, 10]);
     assert_eq!(row(1), vec![10, 10, 20, 20]);
     // The root's own pixels are left alone.
-    assert!(core.windows[&1].surface().unwrap().pixels.iter().all(|p| *p == 10));
+    assert!(
+        core.windows[&1]
+            .surface()
+            .unwrap()
+            .pixels
+            .iter()
+            .all(|p| *p == 10)
+    );
 
     // The root moves in the guest: the popups lie elsewhere against it.
     core.event(AppEvent::WindowChanged {

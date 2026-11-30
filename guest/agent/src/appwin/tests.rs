@@ -851,7 +851,10 @@ fn a_popup_opens_after_its_parent_and_finds_it() {
     let mut helper = seen(11, Some(1), "helper");
     helper.pid = 51;
     assert_eq!(
-        tracker.update(vec![menu.clone(), main.clone(), other.clone(), helper.clone()], t0),
+        tracker.update(
+            vec![menu.clone(), main.clone(), other.clone(), helper.clone()],
+            t0
+        ),
         vec![
             Change::Opened {
                 hwnd: 7,
@@ -918,7 +921,13 @@ fn a_host_resize_is_clamped_to_the_work_area_and_the_region() {
     );
     // A window rectangle smaller than its bounds adds nothing.
     assert_eq!(
-        outer_size((800, 600), (640, 480), (600, 400), (1920, 1040), (3840, 2160)),
+        outer_size(
+            (800, 600),
+            (640, 480),
+            (600, 400),
+            (1920, 1040),
+            (3840, 2160)
+        ),
         (800, 600)
     );
 }
