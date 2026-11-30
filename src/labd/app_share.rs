@@ -26,9 +26,11 @@
 //! machine stopping ends it, because the agent channel closes under it.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
@@ -39,6 +41,7 @@ use crate::labd::guest_os::GuestOs;
 use crate::labd::one_shot::ACCEPT_GRACE;
 use crate::labd::vm_agent::{AgentHandle, AgentSession, Logon, SessionEvent};
 use crate::proto::CommandError;
+use crate::status::PowerState;
 
 /// How long the `waypipe` probe may take. It is one `command -v` in a shell.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -63,6 +66,41 @@ pub struct Target {
     pub on_vmlab_hv: bool,
     /// The machine declares `window_device = true` (apps console AC4).
     pub window_device: bool,
+    /// The machine's power state, asked when the agent channel closes under
+    /// a session, so the words say whether to wait or that it stopped.
+    pub state: StateProbe,
+}
+
+/// Reads a machine's power state on demand.
+pub type StateProbe = Arc<dyn Fn() -> BoxFuture<'static, PowerState> + Send + Sync>;
+
+/// The words of a session whose agent channel closed under it, with the
+/// machine `state` read at that moment. A machine that still runs is one
+/// whose agent is reconnecting: the Windows agent reopens its port after an
+/// online snapshot restore, and a host connection open across that reopen
+/// ends with every session on it (apps console checklist F2). Running the
+/// app again a moment later reaches the reconnected agent.
+fn channel_closed(machine: &str, state: PowerState) -> String {
+    match state {
+        PowerState::Running => format!(
+            "the agent channel closed while `{machine}` kept running: its agent is \
+             reconnecting, as it does after a snapshot restore; wait a moment and run the \
+             app again"
+        ),
+        state => format!("the agent channel closed: `{machine}` is {state}"),
+    }
+}
+
+/// What [`relay_control`] needs to word a closed agent channel.
+struct Closed {
+    machine: String,
+    state: StateProbe,
+}
+
+impl Closed {
+    async fn words(&self) -> String {
+        channel_closed(&self.machine, (self.state)().await)
+    }
 }
 
 /// `machine.app_open`'s arguments, before any of them is checked.
@@ -237,7 +275,13 @@ pub async fn open(
     let id = session.id;
     let control = target.run_dir.join(format!("app-{id}.sock"));
     let conns = target.run_dir.join(format!("app-{id}-conns.sock"));
-    serve(session, agent.clone(), control.clone(), Some(conns.clone()))?;
+    serve(
+        session,
+        agent.clone(),
+        closed_of(target),
+        control.clone(),
+        Some(conns.clone()),
+    )?;
 
     let mut reply = json!({"session": id, "control": control, "conns": conns});
     if let Some(rdp) = rdp {
@@ -299,7 +343,13 @@ async fn open_console(
         .map_err(|e| CommandError::from(e).prefixed(machine))?;
     let id = session.id;
     let control = target.run_dir.join(format!("app-{id}.sock"));
-    serve(session, agent.clone(), control.clone(), None)?;
+    serve(
+        session,
+        agent.clone(),
+        closed_of(target),
+        control.clone(),
+        None,
+    )?;
     Ok(json!({
         "session": id,
         "control": control,
@@ -336,9 +386,17 @@ async fn probe_waypipe(
 /// exist, since the reply that names them has not been sent yet. A session
 /// without `conns` is a console session: its client's requests go to the
 /// agent.
+fn closed_of(target: &Target) -> Closed {
+    Closed {
+        machine: target.name.clone(),
+        state: Arc::clone(&target.state),
+    }
+}
+
 fn serve(
     session: AgentSession,
     agent: AgentHandle,
+    closed: Closed,
     control: PathBuf,
     conns: Option<PathBuf>,
 ) -> Result<()> {
@@ -356,7 +414,7 @@ fn serve(
         let accepting = conns_listener
             .map(|listener| tokio::spawn(accept_conns(listener, agent, app, notes_tx)));
         let requests = accepting.is_none();
-        relay_control(session, control_listener, notes, requests).await;
+        relay_control(session, control_listener, notes, requests, closed).await;
         // Dropping the accept loop drops every splice it runs, and each
         // dropped channel is closed on the agent.
         if let Some(accepting) = accepting {
@@ -480,14 +538,14 @@ impl AgentRecords {
         }
     }
 
-    fn relay_of(&mut self, ev: Option<SessionEvent>) -> Option<Relay> {
+    async fn relay_of(&mut self, ev: Option<SessionEvent>, closed: &Closed) -> Option<Relay> {
         let last = |record| Some(Relay::Last(app::encode_record(&record)));
         match ev {
             Some(SessionEvent::Data(bytes)) => Some(self.pass(&bytes)),
             Some(SessionEvent::Exited(code)) => last(AppRecord::Exited { code }),
             Some(SessionEvent::Error(msg)) => last(AppRecord::Failed { msg }),
             None => last(AppRecord::Failed {
-                msg: "the agent channel closed".into(),
+                msg: closed.words().await,
             }),
             Some(SessionEvent::Stderr(_) | SessionEvent::Eof) => None,
         }
@@ -511,6 +569,7 @@ async fn relay_control(
     listener: UnixListener,
     mut notes: tokio::sync::mpsc::UnboundedReceiver<String>,
     requests: bool,
+    closed: Closed,
 ) {
     let note = |text: String| app::encode_record(&AppRecord::Log { text });
     let grace = tokio::time::sleep(ACCEPT_GRACE);
@@ -523,7 +582,7 @@ async fn relay_control(
             accepted = listener.accept() => break accepted.ok().map(|(stream, _)| stream),
             _ = &mut grace => break None,
             Some(text) = notes.recv(), if !over => backlog.extend(note(text)),
-            ev = session.recv(), if !over => match records.relay_of(ev) {
+            ev = session.recv(), if !over => match records.relay_of(ev, &closed).await {
                 Some(Relay::More(bytes)) => {
                     backlog.extend(bytes);
                     if backlog.len() > BACKLOG_LIMIT {
@@ -582,7 +641,7 @@ async fn relay_control(
                         if !bytes.is_empty() && sender.send(&bytes).await.is_err() {
                             let _ = client_tx
                                 .write_all(&app::encode_record(&AppRecord::Failed {
-                                    msg: "the agent channel closed".into(),
+                                    msg: closed.words().await,
                                 }))
                                 .await;
                             session.close().await;
@@ -605,7 +664,7 @@ async fn relay_control(
                     return;
                 }
             }
-            ev = session.recv() => match records.relay_of(ev) {
+            ev = session.recv() => match records.relay_of(ev, &closed).await {
                 Some(Relay::More(bytes)) => {
                     if client_tx.write_all(&bytes).await.is_err() {
                         session.close().await;
@@ -933,7 +992,12 @@ mod tests {
             run_dir: dir.join("run"),
             on_vmlab_hv: true,
             window_device: true,
+            state: state_of(PowerState::Running),
         }
+    }
+
+    fn state_of(state: PowerState) -> StateProbe {
+        Arc::new(move || Box::pin(async move { state }))
     }
 
     fn request(mode: &str, argv: &[&str]) -> AppRequest {
@@ -1402,8 +1466,9 @@ mod tests {
         ));
     }
 
-    /// The machine stopping closes the agent channel under the session: the
-    /// CLI is told, and both sockets go.
+    /// The agent channel closing under a session while the machine runs (the
+    /// agent reconnecting after an online restore, checklist F2): the CLI is
+    /// told to wait and run the app again, and both sockets go.
     #[tokio::test]
     async fn the_agent_going_away_fails_the_session() {
         let (_dir, agent, _id, reply) = x11_session().await;
@@ -1414,11 +1479,83 @@ mod tests {
         assert_eq!(
             read_record(&mut control).await,
             AppRecord::Failed {
-                msg: "the agent channel closed".into()
+                msg: channel_closed("web", PowerState::Running)
             }
         );
         assert!(gone(&path_of(&reply, "control")).await);
         assert!(gone(&path_of(&reply, "conns")).await);
+    }
+
+    /// The words of a closed agent channel follow the machine's state when
+    /// it closed: a running machine's agent is reconnecting, so they say to
+    /// wait and try again; a stopped one says so instead.
+    #[test]
+    fn a_closed_channel_says_to_wait_only_while_the_machine_runs() {
+        let running = channel_closed("win", PowerState::Running);
+        assert!(running.contains("`win` kept running"), "{running}");
+        assert!(running.contains("reconnecting"), "{running}");
+        assert!(running.contains("run the app again"), "{running}");
+        assert_eq!(
+            channel_closed("win", PowerState::Stopping),
+            "the agent channel closed: `win` is stopping"
+        );
+        assert_eq!(
+            channel_closed("win", PowerState::Stopped),
+            "the agent channel closed: `win` is stopped"
+        );
+    }
+
+    /// A console session on a machine in `state`, cut by its agent channel
+    /// closing: the record the CLI reads. The control socket goes too.
+    async fn console_cut_while(state: PowerState) -> AppRecord {
+        let (_dir, agent, reply) = open_console_with(
+            |t| Target {
+                state: state_of(state),
+                ..t
+            },
+            request("console", &["notepad.exe"]),
+            None,
+            async |mut a| {
+                a.answer_console(Some("WIN\\dev")).await;
+                a.accept_app().await;
+                a
+            },
+        )
+        .await;
+        let reply = reply.unwrap();
+        let mut control = UnixStream::connect(path_of(&reply, "control"))
+            .await
+            .unwrap();
+        let _ = agent.tx.lock().await.shutdown().await;
+        let record = read_record(&mut control).await;
+        assert!(gone(&path_of(&reply, "control")).await);
+        record
+    }
+
+    /// A console session whose agent channel closes while the machine still
+    /// runs — the first `app run` after an online restore (checklist F2) —
+    /// ends with words that say the agent is reconnecting, read from the
+    /// machine's state at that moment.
+    #[tokio::test]
+    async fn a_console_session_cut_by_a_reconnect_says_to_run_it_again() {
+        assert_eq!(
+            console_cut_while(PowerState::Running).await,
+            AppRecord::Failed {
+                msg: channel_closed("web", PowerState::Running)
+            }
+        );
+    }
+
+    /// The same close on a machine that is stopping names the state and
+    /// does not say to wait.
+    #[tokio::test]
+    async fn a_session_cut_by_a_stop_names_the_state() {
+        assert_eq!(
+            console_cut_while(PowerState::Stopping).await,
+            AppRecord::Failed {
+                msg: "the agent channel closed: `web` is stopping".into()
+            }
+        );
     }
 
     /// Every refusal before the session opens, with its code and words.
