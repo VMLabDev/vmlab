@@ -93,21 +93,24 @@ first release**: the host-side SSH facade (ADR-0012, superseded), `vmlab ssh`,
 `ssh-config` and `ssh-proxy`, the managed `~/.ssh/config` block, `dev attach`
 and `dev use`, `attachable`, and the agent's `tunnel` vocabulary. A dev
 machine is reached with `vmlab shell` and `vmlab exec`.
-**A second hypervisor is selectable** (§22, ADR-0021): `hypervisor = "qemu" |
-"vmlab"` on a machine, else an explicit host default, else the VM's persisted
-identity, selects its hypervisor. **QEMU runs no x86 guest** (§22.4, HV-D29):
-every x86 and x86_64 VM, and every container on an x86_64 host, runs on
-vmlab-hv under KVM only. `hypervisor = "qemu"`, a host default of `qemu` that
-reaches an x86 machine, and `qemu_args` on one are validation errors naming the
-replacement; what vmlab-hv refuses is an error with no fallback; a host
-without usable `/dev/kvm` fails with `KVM is required`. **aarch64 VMs run on
+**vmlab-hv runs every machine** (§22, ADR-0021). **QEMU runs no machine**
+(§22.8, phase 3d C16): its adapter, the QMP client, its argv builders and the
+TCG fallback (`plan_accel`) are gone, `hypervisor = "qemu"` and a host default
+of `qemu` are errors from validation, `up` and `vm start` naming the
+replacement (`config::hypervisor::qemu_refusals`), `qemu_args` is refused on
+every VM, an existing QEMU identity of any arch moves to vmlab-hv at its next
+start; `qemu-img`, the `qemu/` module name of the shared launch code and
+the orphan reaping of a QEMU an older release left running stay. Every
+x86 and x86_64 VM and every container runs under KVM; what vmlab-hv refuses is
+an error with no fallback; a host without usable `/dev/kvm` fails with `KVM is
+required`. **aarch64 VMs run on
 vmlab-hv's emulator** (§22.5, phase 3d): the `virt` machine on AAVMF, a 2D
 virtio-gpu (`virtio-gpu-pci`) and an xHCI with the USB tablet and keyboard
 (#1225), USB passthrough on that xHCI, a virtio-snd and CD-ROMs on an AHCI
 that eject (#1226), in-process virtio-fs shares and TAP queues served in userspace, never
 vhost-net (#1227), devices in QEMU's `virt` slots (`describe::virt`), existing QEMU
-identities migrating at the next start; QEMU runs one only to troubleshoot,
-and what vmlab-hv refuses of one fails `up` or `vm start` naming each device,
+identities migrating at the next start, and what vmlab-hv refuses of one
+fails `up` or `vm start` naming each device,
 with no fallback (#1224). **Raspberry Pi machines are declarable** (§22.6, phase raspi RC8, RC13):
 `board = "pi4b" | "pi400" | "cm4"` (group B2) or `"pi3b" | "pi3bplus" |
 "pi3aplus" | "cm3" | "cm3plus" | "zero2w"` (group B1, the boards without a
@@ -126,8 +129,7 @@ bundled under `firmware/riscv64/` (`guest/fetch-firmware.sh riscv64`,
 CD-ROMs and NICs on INTx in QEMU's slots, headless (a display device the
 profile names is left out), one to eight vCPUs, what it refuses failing `up`
 by name with no fallback, and existing QEMU identities migrating at the next
-start. QEMU runs an aarch64 or riscv64 VM only when a setting names it
-(`src/qemu/cmdline.rs` composes no q35 or pc argv).
+start.
 **Existing x86 QEMU identities migrate at the next start** (§22.3), including
 identities inferred from old disks and inherited by clones from frozen worktree
 generations. Explicit machine and host settings still take precedence. Machine
@@ -136,8 +138,7 @@ reports any vmlab-hv refusal and keeps the old identity on refusal. After
 the checks pass, `up` saves the identity before boot and announces the switch
 once. Offline snapshots carry over. `snapshot list` names unrestorable online
 QEMU snapshots, and restore refuses them with offline conversion instructions.
-The removal warning of §22.2 is gone with the removal it announced, and
-`docs/agents/qemu-removal-remaining.md` lists what still uses QEMU. Phase 1
+The removal warning of §22.2 is gone with the removal it announced. Phase 1
 runs container micro-VMs; phases 2a to 2f a
 modern VM on q35, SeaBIOS or OVMF with secure boot, a TPM and Hyper-V, Linux
 or Windows (`vmlab_hv/describe.rs` places every device where QEMU's q35 would;
@@ -154,7 +155,7 @@ it serves in process (no virtiofsd; the share plan asks each machine what
 serves its virtio-fs), `usb = true` (attach/detach as `device_add` and
 `device_del`, waiting on `device_deleted`), and **guest audio** — `audio` and
 `microphone` on a VM (§11, hv-audio D7), an HDA on the host node
-`vmlab.<lab>.<machine>`, refused on QEMU. A pinned TSC uses `vmlab-hv --probe`
+`vmlab.<lab>.<machine>`. A pinned TSC uses `vmlab-hv --probe`
 at the first KVM start, keeps `tsc-hz`, and passes `invtsc` and `tsc_khz`
 in the machine description. N6-N8 networking supplies offloaded multiqueue
 virtio-net streams and passed TAP/vhost-net descriptors; the e2e `fastpath`
@@ -230,17 +231,16 @@ Module map under `src/`:
   argument, `VMLAB_DEV_MACHINE`, the default `@dev`, else an error listing
   the candidates.
 - `profiles/` — guest OS profiles (WCL data, user-overridable).
-- `qemu/` — hardware resolution (VM>template>profile), cmdline builder,
-  firmware lookup, process management; `container.rs` builds the micro-VM
-  argv for lab containers (§18); `hostgpu.rs` picks a VM's host GPU and its
+- `qemu/` — the launch code shared by every machine, named for QEMU before
+  its removal: hardware resolution (VM>template>profile), the launch inputs
+  (`cmdline.rs`'s `VmPaths`, `container.rs`'s `ContainerVmPaths`, §18),
+  firmware lookup, process management; `hostgpu.rs` picks a VM's host GPU and its
   emulator environment, and `vk_layer.rs` embeds the Vulkan PCI filter
   (`vk_pci_filter.c`, compiled by `build.rs`) that leaves a Venus guest only
   that GPU (§5.2); `keepawake.rs` embeds `vmlab-gpu-keepawake`
   (`gpu_keepawake.c`, also compiled by `build.rs`), the helper the
   supervisor's `supervisor/keepawake.rs` runs to hold a host GPU out of
   runtime suspend between labs (ADR-0018).
-- `qmp/` — the QMP client, used only below the Hypervisor seam by its QEMU
-  adapter.
 - `appshare/` — shared apps (§20): the CLI-side host end, because only the
   user's desktop session reaches the compositor. `select_mode` picks the
   protocol from the guest family and the host session; `waypipe.rs` and
@@ -340,12 +340,12 @@ Module map under `src/`:
   `hypervisor/` is the Hypervisor seam (ADR-0001, ADR-0020): it receives a
   typed `Launch` (resolved machine plus runtime paths) and hands back a
   `Process` and a `Control`, whose capabilities — snapshots, input, frames,
-  hot-plug, media — are reported or `None`; `qemu.rs` composes the argv with
-  the pure builders in `qemu/` and translates each capability to QMP;
-  `vmlab_hv/` is the second production adapter (§22, ADR-0021) — `describe.rs`
+  hot-plug, media — are reported or `None`; `host.rs` is the swtpm, virtiofsd
+  and hypervisor process as a `Process`;
+  `vmlab_hv/` is the production adapter (§22, ADR-0021) — `describe.rs`
   composes vmlab-hv's `MachineDescription` from a container or VM launch,
   `control.rs` is its control protocol as a `Control` (two connections, one
-  for commands and one read for events; hot-plug among its capabilities) — chosen per machine by
+  for commands and one read for events; hot-plug among its capabilities) — built per machine by
   `for_machine`; and `fake.rs` is the in-memory adapter the lifecycle tests
   drive, which can also put the vmlab-hv control client in front of a fake
   protocol server;
@@ -434,9 +434,9 @@ throughout the code and commit messages.
   `e2e/features.py`, driven through the CLI inside a privileged container
   with /dev/kvm (`e2e/README.md`). It sits outside the merge bar.
   `--hypervisor vmlab`, the default, runs it on vmlab-hv, skipping each
-  feature past the phase vmlab-hv has delivered (its tag in `features.py`);
-  automatic selection puts `arch.emulated`'s aarch64 guest on QEMU. QEMU runs
-  no x86 guest, so `--hypervisor qemu` runs `arch.emulated` alone.
+  feature past the phase vmlab-hv has delivered (its tag in `features.py`).
+  QEMU runs no machine (§22.8), so `--hypervisor qemu` has nothing left to
+  run.
 - `just release::local` builds one version on the build host (helios) into a
   release directory — the four assets, `SHA256SUMS`, `provenance.json` and the
   signature of `scripts/release-sign.sh` — and `just release::publish` uploads

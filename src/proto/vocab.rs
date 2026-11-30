@@ -806,7 +806,8 @@ vocabulary! {
         /// with the window device) the reply is `{"session", "control",
         /// "display", "console_user"}`: no `conns`, since no transport
         /// connection exists; `control` carries the window records to the
-        /// caller and the caller's `focus`, `raise`, `close` and `resize` to the guest;
+        /// caller and the caller's `focus`, `raise`, `close`, `resize` and
+        /// `drop` to the guest;
         /// `display` is the machine's display socket, where the windows'
         /// pixels are read. The program runs as `console_user`, the account
         /// logged on at the console; nobody there, or a `user` that names

@@ -31,6 +31,9 @@ pub struct Seen {
     pub minimized: bool,
     pub focused: bool,
     pub resizable: bool,
+    /// The window's DPI: it changes when the window moves to a monitor of
+    /// another scale (AC10).
+    pub dpi: u32,
     /// A menu, a drop-down list or a tooltip: a popup window with no
     /// caption, or a tool window with none (P2). It is served as a surface
     /// with a parent, and opens after the windows of the same list that are
@@ -47,7 +50,8 @@ pub enum Change {
         hwnd: u64,
         session: u32,
     },
-    /// The title, the position, the minimized or the focused state changed.
+    /// The title, the position, the minimized or the focused state, or the
+    /// DPI changed.
     Changed {
         hwnd: u64,
         session: u32,
@@ -164,7 +168,8 @@ impl Tracker {
                     if old.title != new.title
                         || old.minimized != new.minimized
                         || old.focused != new.focused
-                        || (old.x, old.y) != (new.x, new.y) =>
+                        || (old.x, old.y) != (new.x, new.y)
+                        || old.dpi != new.dpi =>
                 {
                     changes.push(Change::Changed { hwnd, session });
                 }

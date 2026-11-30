@@ -23,8 +23,8 @@ page apx_troubleshooting {
   h2 "KVM is required"
   code text { source = "vm \"{machine}\": KVM is required — x86 guests run on vmlab-hv under KVM only, and /dev/kvm is not usable on this host (PRD §22); …" }
   p <<DOC
-    An x86 or x86_64 machine runs on vmlab-hv, which has no emulation, and
-    QEMU no longer runs x86 guests. `vmlab validate`, `vmlab up` and the start
+    An x86 or x86_64 machine runs on vmlab-hv, which has no x86 emulation,
+    and QEMU runs no machine any more. `vmlab validate`, `vmlab up` and the start
     of the machine refuse it while the daemon user cannot open `/dev/kvm` for
     reading and writing, and on a host that is not x86_64. Add your user to
     the `kvm` group and log in again, load the `kvm_intel` or `kvm_amd`
@@ -32,46 +32,23 @@ page apx_troubleshooting {
     [Nested virtualisation is off on WSL 2](apx_troubleshooting) below.
   DOC
 
-  h2 "QEMU no longer runs x86 guests"
-  code text { source = "vm \"{machine}\": hypervisor = \"qemu\" no longer runs x86 guests (PRD §22) — set hypervisor = \"vmlab\", or remove the line; vmlab-hv runs every x86 machine" }
+  h2 "QEMU runs no machine any more"
+  code text { source = "vm \"{machine}\": hypervisor = \"qemu\" — QEMU runs no machine any more (PRD §22); set hypervisor = \"vmlab\", or remove the line" }
   p <<DOC
-    The same error names `hypervisor { vm = "qemu" }` in the host config, or
-    `qemu_args`, when that is what put the machine on QEMU. Remove the
-    setting; for `qemu_args`, declare the hardware with the vm block's own
-    keys or a profile. See [QEMU or vmlab-hv](guide_host).
-  DOC
-
-  h2 "KVM is unavailable and the guest runs under TCG"
-  code text { source = "{machine}: KVM unavailable for {arch} — falling back to TCG (slow)" }
-  p <<DOC
-    This is a warning, not an error, for an aarch64 or riscv64 guest that a
-    setting puts on QEMU; vmlab-hv runs both on its own emulator. The
-    [machine](guide_architecture) still boots, and every instruction is
-    emulated. Boot takes
-    minutes rather than seconds and provisioning runs at the same pace.
-  DOC
-  p <<DOC
-    vmlab uses KVM only when it can open `/dev/kvm` for reading and writing
-    and the guest's architecture matches the host's. So there are two causes.
-    Either the daemon user cannot open the device (the device is absent, or
-    the user is not in the `kvm` group), or the lab asks for a foreign
-    architecture, as `examples/alpine-arm64` and `examples/riscv64-ubuntu` do
-    on an x86 host. The second case is expected and has no fix.
-  DOC
-  p <<DOC
-    For the first case, add your user to the `kvm` group and log in again,
-    then restart the daemons with `vmlab lab restart`. On WSL 2, see
-    [Nested virtualisation is off on WSL 2](apx_troubleshooting) below.
+    The same error names `hypervisor { vm = "qemu" }` or `{ container =
+    "qemu" }` in the host config when that is what put the machine on QEMU.
+    Remove the setting. `qemu_args` is refused on its own: declare the
+    hardware with the vm block's own keys or a profile. See
+    [QEMU or vmlab-hv](guide_host).
   DOC
 
   h2 "A runtime binary is missing"
   code text { source = "missing required binaries on PATH: {names} — install the QEMU/swtpm packages (PRD §14 lists the runtime dependencies)" }
   p <<DOC
     `vmlab up` and `vmlab machine start` check the binaries every targeted
-    machine needs before anything boots. A VM needs the
-    `qemu-system-<arch>` for its architecture, and `swtpm` when its resolved
-    hardware has a TPM. A [lab container](guide_containers) needs the host
-    architecture's `qemu-system`. Both need `qemu-img` when
+    machine needs before anything boots. Every machine needs `vmlab-hv`, and
+    a VM needs `swtpm` when its resolved hardware has a TPM. Both kinds need
+    `qemu-img` when
     `VMLAB_IMAGE_TOOL=qemu-img` selects it. `vmlab validate` does not run
     this check, so a lab that validates can still fail here.
   DOC
@@ -803,8 +780,9 @@ MSG
   h2 "Nested virtualisation is off on WSL 2"
   p <<'DOC'
     vmlab prints nothing specific to WSL 2. When nested virtualisation is
-    disabled in `.wslconfig`, `/dev/kvm` does not open and every machine gets
-    the [TCG warning](apx_troubleshooting) at the top of this chapter. Enable
+    disabled in `.wslconfig`, `/dev/kvm` does not open and every x86 machine
+    and container fails with [KVM is required](apx_troubleshooting) at the
+    top of this chapter. Enable
     it under `[wsl2]` in `%USERPROFILE%\.wslconfig`, run `wsl --shutdown` from
     Windows, and start again. [Host configuration and WSL 2](guide_host) has
     the full setup.
@@ -945,11 +923,8 @@ MSG
     profile. vmlab reads the host's TSC frequency from KVM, so under TCG
     there is nothing to pin: the VM boots with QEMU's default TSC and no
     `+invtsc`, and macOS does not boot that way. The VM runs under TCG
-    because KVM is unusable (see
-    [KVM is unavailable and the guest runs under TCG](apx_troubleshooting)),
-    because the guest architecture is not the host's, or because a layer
-    sets `accel = "tcg"`. Fix the cause and start the VM again; the
-    frequency is read and pinned at its first KVM start.
+    because the guest architecture is not x86, which vmlab-hv emulates.
+    `tsc = "host"` is for an x86 guest.
   DOC
 
   h2 "apple_smc or tsc on a VM that is not x86"

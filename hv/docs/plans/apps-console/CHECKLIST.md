@@ -8,7 +8,7 @@ card: 1316
 # The manual checklist of P1 (apps console)
 
 The checklist that P1 of `DESIGN.md` asks for, filled in by AC8 on
-2026-11-30 on helios. C12 to C15 are the lines of AC9 (P2: host resize and
+2026-11-30 on helios. C15 to C18 are the lines of AC9 (P2: host resize and
 popups), run the same day in the same lab with the program's context menu. Every item ran in the e2e image of the card
 (`e2e/Dockerfile`, commit `10481a6f`) with the lab of the scenario
 `apps_windows` (`e2e/labs/apps-windows`): Windows 11 Enterprise Evaluation
@@ -35,10 +35,10 @@ or **not run** with the reason.
 | C9. 2D guest | Every item above: no `gpu {}`, the capture on WARP. | See above. | pass |
 | C10. Venus guest | | | not run: the e2e run has no host render node (`VMLAB_E2E_RENDER_NODE` unset), and the card used no host GPU. AC5's M10 measured the window device beside Venus (win3d variant). |
 | C11. win3d guest | | | not run: as C10. |
-| C12. A host resize (AC9, W9) | `xdotool windowsize` of the host window of `vmlab-e2e-console` from 642x512 to 742x552 (the feature `app.console.p2`, run 7). | The guest window took the size: the program's client area went from 640x480 to 740x520, and the host window kept 742x552. | pass |
-| C13. A host resize past the guest desktop (AC9, U7) | The same host window resized to 3000x2000. | The guest clamped its window to its work area, 1024x720 (client 1022x688), and the host window went back to 1024x720 half a second later. The guest desktop did not grow. | as designed |
-| C14. A popup on an X11 host (AC9) | A right click on the form's background at 20,204 of its host window opens a yellow `ContextMenuStrip`; a click on its item. | A host window of 72x52 at 20,204, override-redirect and untitled, showed the yellow item; the click reached the item (`picked.txt`), and the host window closed with the menu. Windows.Graphics.Capture refuses the menu (K1 of the AC9 result), so the helper copies it from the screen. | pass |
-| C15. A popup on a Wayland host (AC9, U8) | | | not run: as C8. The drawing into the root is covered by the viewer core test `popups_are_placed_against_their_root_and_drawn_into_it`. |
+| C15. A host resize (AC9, W9) | `xdotool windowsize` of the host window of `vmlab-e2e-console` from 642x512 to 742x552 (the feature `app.console.p2`, run 7). | The guest window took the size: the program's client area went from 640x480 to 740x520, and the host window kept 742x552. | pass |
+| C16. A host resize past the guest desktop (AC9, U7) | The same host window resized to 3000x2000. | The guest clamped its window to its work area, 1024x720 (client 1022x688), and the host window went back to 1024x720 half a second later. The guest desktop did not grow. | as designed |
+| C17. A popup on an X11 host (AC9) | A right click on the form's background at 20,204 of its host window opens a yellow `ContextMenuStrip`; a click on its item. | A host window of 72x52 at 20,204, override-redirect and untitled, showed the yellow item; the click reached the item (`picked.txt`), and the host window closed with the menu. Windows.Graphics.Capture refuses the menu (K1 of the AC9 result), so the helper copies it from the screen. | pass |
+| C18. A popup on a Wayland host (AC9, U8) | | | not run: as C8. The drawing into the root is covered by the viewer core test `popups_are_placed_against_their_root_and_drawn_into_it`. |
 
 ## Findings
 
@@ -49,6 +49,12 @@ or **not run** with the reason.
   and a debug run did not meet it. The cause is not known. It looks like the
   agent's channel opens stall while the new desktop starts; it is not in the
   window path.
+  Cause (#1420): the agent started a console session, which waits for the
+  capture helper after a restart, on the thread that reads the port. The
+  second `app run` found the agent silent to its ping, replaced the
+  connection, and so dropped the first open. The start now runs on a thread
+  of its own, helper starts are serialized, and the host waits 90 s for a
+  console open.
 - **F2.** Right after an online restore, the first console `app run` fails
   with `the agent channel closed`, while the restored agent comes back. A
   user who runs it again a moment later gets the session. The words do not
@@ -58,7 +64,8 @@ or **not run** with the reason.
   desktop until it ends, and on this image it did not end by itself; the
   program's window is captured and shown, but keys go to the animation. The
   lab turns it off with the policy `EnableFirstLogonAnimation = 0` in its
-  provision. A lab with `autologon = true` and a fresh account meets it too.
+  provision. A lab with `autologon = true` and a fresh account met it too,
+  until #1422: the agent's autologon now sets the policy itself.
 - **F4** (from the e2e runs). RDP RemoteApp (`app.rdp`) needs three things
   the console path does not: an X server with a window manager and no ARGB
   visual (xfreerdp3 fails with BadAtom and BadMatch on bare Xvfb), no session
@@ -68,3 +75,15 @@ or **not run** with the reason.
 - **F5** (from the vmlab-hv log of the debug run). One
   `window display: slot 1 frame 11 refused: frame larger than its buffer`
   warning while a window opened; the window showed normally after it.
+
+## P2 lines of AC10 (DPI, file drop and several monitors)
+
+Added by AC10 on 2026-11-30. The behaviour is proven by core tests (the AC10
+result in `DESIGN.md`); these lines are the run on a guest that P2 asks for
+beside them.
+
+| Item | What to do | What to see | Verdict |
+|---|---|---|---|
+| C12. DPI | Set the guest's display scale to 150 % and run `app run --via console` of `charmap.exe` on a host at scale 1, then on a host at scale 2; move the window to a monitor of another scale where the guest has one. | The host window has two thirds of the guest window's pixels at scale 1 and four thirds at scale 2, and follows the move. | not run: the card ran in one agent turn without a Windows guest of its own; the e2e lab of AC8 (`apps_windows`) runs at 100 % on an Xvfb at scale 1, where the size is the size of before. |
+| C13. File drop | Drop a text file from an X11 file manager on the host window of Notepad (an OLE drop target) and on the window of a program that only calls `DragAcceptFiles`; drop a folder; drop two files of the same name one after the other. | The file opens in Notepad and in the other program; the folder is refused by name; the second file is `name (2).ext` in `Downloads\vmlab-drops\<session>-<time>`; an empty drop folder is gone after the session. | not run: as C12. The OLE drag is compiled by `guest-windows-check` and is unproven on a guest. |
+| C14. Several monitors | A guest with two monitors, a window of the session on the second one; move the host pointer over it and click a control. | The click lands on the control, not at the edge of the first monitor. | not run: the card found no machine setting that gives a Windows guest on vmlab-hv a second monitor, and had no Windows guest of its own (as C12). |

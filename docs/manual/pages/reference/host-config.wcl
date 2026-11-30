@@ -99,7 +99,7 @@ SRC
       | "`vmlab_hv_viewer`" | "utf8" | "`vmlab-hv-viewer` beside configured `vmlab_hv`, then on `PATH`" | "Native viewer binary for vmlab-hv machines. A path or a binary name, without arguments. Overrides discovery; a missing or non-executable binary falls back to VNC with an installation notice." |
       | "`viewer_release_chord`" | "utf8" | "viewer's left Ctrl+Alt" | "Native viewer grab release chord, passed as `--release-chord`. Example: `ctrl_r+alt_r`. The viewer validates chord syntax; this key does not affect VNC viewers." |
       | "`btrfs_nocow`" | "bool" | "`true`" | "On btrfs, set NOCOW (`chattr +C`) on each machine's disk directory before its first disk is created, so online snapshots do not fragment the disks. NOCOW files have no btrfs checksums or compression. `false` keeps them copy-on-write. Ignored on other filesystems." |
-      | "`hypervisor {}`" | "child" | "automatic VMs and containers" | "Explicit per-kind defaults, each `qemu` or `vmlab`. A machine's own setting wins. With neither setting, existing x86 QEMU identities select vmlab-hv. Containers require KVM." |
+      | "`hypervisor {}`" | "child" | "automatic VMs and containers" | "Explicit per-kind defaults, `vmlab`; `qemu` loads, and is an error on every machine it reaches. A machine's own setting wins. With neither setting, every machine selects vmlab-hv, existing QEMU identities included. Containers require KVM." |
   }
   p "The parser enforces these rules, and reports every violation in one pass:"
   list {
@@ -108,7 +108,7 @@ SRC
     li "`trunk_port` is between 1 and 65535."
     li "`fastpath` is one of `auto`, `off`, `sockmap`, `afxdp`. The `VMLAB_FASTPATH` environment variable selects the same values."
     li "`oci_chunk_size` and `workspace_max_file` are non-negative sizes."
-    li "`hypervisor { container, vm }` are each `qemu` or `vmlab`."
+    li "`hypervisor { container, vm }` are each `qemu` or `vmlab`; `qemu` is an error on every machine it reaches, because QEMU runs no machine any more."
     li "A field the schema does not name is rejected with its position."
     li "`gpu_address`, removed after v0.24, is rejected with a message naming the `gpu` block that replaced it."
   }
@@ -187,16 +187,16 @@ SRC
     The hypervisor a machine runs on when its own `vm {}` or `container {}`
     names none, one default per machine kind. It is a child of `host {}`, at
     most one. An explicit setting overrides a VM's persisted identity.
-    With neither setting, selection uses the existing identity and applies
-    the x86 QEMU migration rule below. Supported new x86_64 KVM VMs select
-    vmlab-hv. Refused new VMs select QEMU.
+    With neither setting, every machine selects vmlab-hv, and an existing
+    QEMU identity moves to it at the next start. A default of `qemu` is an
+    error on every machine it reaches: QEMU runs no machine any more.
   DOC
   code wcl { source = <<'SRC'
 host {
   vmlab_hv = "/opt/vmlab-hv/bin/vmlab-hv"
   hypervisor {
     container = "vmlab"
-    vm        = "qemu"
+    vm        = "vmlab"
   }
 }
 SRC

@@ -7,6 +7,10 @@
 //! the steps. The password goes into the LSA secret `DefaultPassword` and
 //! never into a registry value: a plain `DefaultPassword` value is removed,
 //! because Winlogon prefers it to the secret.
+//!
+//! The policy `EnableFirstLogonAnimation` is set to 0 too: on a fresh
+//! account the first sign-in animation covers the autologon desktop and
+//! takes the keys (apps console checklist F3).
 
 pub const AUTO_ADMIN_LOGON: &str = "AutoAdminLogon";
 pub const DEFAULT_USER_NAME: &str = "DefaultUserName";
@@ -15,6 +19,9 @@ pub const DEFAULT_DOMAIN_NAME: &str = "DefaultDomainName";
 pub const PLAIN_PASSWORD: &str = "DefaultPassword";
 /// Counts autologons down and turns autologon off at zero.
 pub const AUTO_LOGON_COUNT: &str = "AutoLogonCount";
+/// The policy that shows the first sign-in animation of a new account. It
+/// lives under the System policies key, not under Winlogon.
+pub const FIRST_LOGON_ANIMATION: &str = "EnableFirstLogonAnimation";
 
 /// What the guest holds now. `None` is a value or secret that is absent.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -25,6 +32,8 @@ pub struct Current {
     pub plain_password: bool,
     pub auto_logon_count: bool,
     pub secret: Option<String>,
+    /// `EnableFirstLogonAnimation` under the System policies key.
+    pub first_logon_animation: Option<u32>,
 }
 
 /// One write the guest needs.
@@ -36,6 +45,8 @@ pub enum Step {
     DeleteValue(&'static str),
     /// Store the LSA secret `DefaultPassword`.
     StoreSecret(String),
+    /// Set a `REG_DWORD` value under the System policies key.
+    SetPolicy(&'static str, u32),
 }
 
 /// The Winlogon user and domain for a declared account: `DOMAIN\user` gives
@@ -72,6 +83,9 @@ pub fn plan(current: &Current, account: &str, secret: &str, computer: &str) -> V
     if !same_name(current.domain_name.as_deref(), &domain) {
         steps.push(Step::SetValue(DEFAULT_DOMAIN_NAME, domain));
     }
+    if current.first_logon_animation != Some(0) {
+        steps.push(Step::SetPolicy(FIRST_LOGON_ANIMATION, 0));
+    }
     if current.auto_admin_logon.as_deref() != Some("1") {
         steps.push(Step::SetValue(AUTO_ADMIN_LOGON, "1".to_string()));
     }
@@ -95,6 +109,7 @@ mod tests {
             plain_password: false,
             auto_logon_count: false,
             secret: Some(secret.into()),
+            first_logon_animation: Some(0),
         }
     }
 
@@ -126,6 +141,7 @@ mod tests {
                 Step::StoreSecret("pw".into()),
                 Step::SetValue(DEFAULT_USER_NAME, "dev".into()),
                 Step::SetValue(DEFAULT_DOMAIN_NAME, "WIN11".into()),
+                Step::SetPolicy(FIRST_LOGON_ANIMATION, 0),
                 Step::SetValue(AUTO_ADMIN_LOGON, "1".into()),
             ]
         );
@@ -162,5 +178,17 @@ mod tests {
                 Step::SetValue(AUTO_ADMIN_LOGON, "1".into()),
             ]
         );
+    }
+
+    #[test]
+    fn the_first_sign_in_animation_is_turned_off() {
+        for value in [None, Some(1)] {
+            let mut current = set("dev", "WIN11", "pw");
+            current.first_logon_animation = value;
+            assert_eq!(
+                plan(&current, "dev", "pw", "WIN11"),
+                vec![Step::SetPolicy(FIRST_LOGON_ANIMATION, 0)]
+            );
+        }
     }
 }

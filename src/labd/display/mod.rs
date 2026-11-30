@@ -63,9 +63,8 @@ pub trait DisplayHost: Send + Sync + 'static {
     /// Whether input goes over QMP or VNC — a resolved hardware fact, not a
     /// preference (the profile's `input_transport`).
     fn input_transport(&self) -> InputTransport;
-    /// Whether the scanout is a host GL texture (`gpu.mode` virgl or vulkan
-    /// under egl-headless). QMP `screendump` answers `no surface` there, so
-    /// captures go over VNC, which reads the texture back.
+    /// Whether the scanout is a host GL texture (`gpu.mode` virgl or
+    /// vulkan): captures go over VNC, which reads the texture back.
     fn gl_display(&self) -> bool;
     /// Where every input this display sends is published, for the machine's
     /// console recorder (§11.1, D12): one per machine, for its lifetime.
@@ -74,8 +73,8 @@ pub trait DisplayHost: Send + Sync + 'static {
 
 /// A machine's display, with the operations that read and drive it.
 ///
-/// Concrete rather than a trait: QEMU's is the only one that ever satisfies
-/// it, and the part that *does* vary per machine sits behind [`DisplayHost`].
+/// Concrete rather than a trait: the part that varies per machine sits
+/// behind [`DisplayHost`].
 #[derive(Clone)]
 pub struct Display {
     host: Arc<dyn DisplayHost>,
@@ -86,8 +85,9 @@ impl Display {
         Self { host }
     }
 
-    /// VNC input is QEMU-specific. A native display uses its input capability
-    /// even when the guest's profile selects VNC (HV phase-4 D4).
+    /// VNC input needs a VNC-streamed display. A native display uses its
+    /// input capability even when the guest's profile selects VNC (HV
+    /// phase-4 D4).
     fn input_vnc(&self) -> bool {
         matches!(self.host.input_transport(), InputTransport::Vnc)
             && matches!(self.host.stream_source(), StreamSource::Vnc(_))
@@ -118,19 +118,12 @@ impl Display {
     }
 
     /// Capture the framebuffer. A GL display is read over VNC; anything else
-    /// through QMP `screendump`, falling back to VNC once if QEMU answers
-    /// `no surface` (a GL scanout the host did not report).
+    /// through the frames capability.
     pub async fn grab(&self) -> Result<RgbImage> {
         if self.host.gl_display() {
             return self.grab_vnc().await;
         }
-        match self.grab_frames().await {
-            Err(e) if is_no_surface(&e) => self
-                .grab_vnc()
-                .await
-                .map_err(|vnc| e.context(format!("VNC capture fallback failed too: {vnc:#}"))),
-            other => other,
-        }
+        self.grab_frames().await
     }
 
     /// The frames capability's screendump → decoded image.
@@ -335,16 +328,6 @@ impl Display {
         })
         .await?
     }
-}
-
-/// Whether a capture failed because QEMU's console has no 2D surface — the
-/// answer `screendump` gives for a GL scanout. The frames capability keeps
-/// QEMU's error inside the one it returns, so it still reads here.
-fn is_no_surface(e: &anyhow::Error) -> bool {
-    matches!(
-        e.downcast_ref::<crate::qmp::QmpError>(),
-        Some(crate::qmp::QmpError::Command { desc, .. }) if desc == "no surface"
-    )
 }
 
 /// RFB button mask for a button name.

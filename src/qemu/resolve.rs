@@ -115,16 +115,16 @@ pub struct ResolvedVm {
     /// from KVM by the lab daemon at start and handed to the builder.
     pub tsc: Option<TscMode>,
     /// The accelerator a layer asked for (§5.2), VM > template > profile,
-    /// with the layer that asked. `None` keeps vmlab's choice — KVM when
-    /// usable, TCG otherwise; the launch decision itself is
-    /// [`crate::qemu::plan_accel`]'s.
+    /// with the layer that asked. vmlab-hv takes none as a choice: what a
+    /// guest runs under is [`crate::qemu::Accel::for_guest`], and a request
+    /// that disagrees is one of the refusals of §22.
     pub accel: Option<AccelRequest>,
     pub gpu: Option<Gpu>,
     pub qemu_args: Vec<String>,
 }
 
-/// Fully resolved hardware for one container micro-VM — input to the
-/// container cmdline builder.
+/// Fully resolved hardware for one container micro-VM — input to vmlab-hv's
+/// container description.
 ///
 /// Deliberately smaller than [`ResolvedVm`]: firmware, secure boot, TPM,
 /// disk bus, NIC model, display and GPU do not apply to a micro-VM that
@@ -137,8 +137,7 @@ pub struct ResolvedContainer {
     pub cpus: u32,
     /// Bytes.
     pub memory: u64,
-    pub machine: String,
-    /// QEMU `-rtc base=` for a fixed clock (§7.3).
+    /// The RTC base for a fixed clock (§7.3).
     pub rtc_base: Option<String>,
 }
 
@@ -787,15 +786,12 @@ pub fn resolve_container(
         None => None,
     };
 
-    // A container micro-VM direct-boots the guest asset, so the machine is
-    // fixed per arch: no profile layer, no firmware to match, and nothing
-    // for a lab author to choose between.
-    let machine = match arch {
-        "x86_64" => "q35",
-        "aarch64" => "virt",
-        "riscv64" => "virt,acpi=off",
-        other => anyhow::bail!("containers do not run on arch {other} (x86_64, aarch64, riscv64)"),
-    };
+    // A container micro-VM direct-boots the guest asset on a machine fixed
+    // per arch: no profile layer, no firmware to match, and nothing for a
+    // lab author to choose between.
+    if !matches!(arch, "x86_64" | "aarch64" | "riscv64") {
+        anyhow::bail!("containers do not run on arch {arch} (x86_64, aarch64, riscv64)");
+    }
 
     let required = |field: &str| {
         anyhow::anyhow!(
@@ -817,7 +813,6 @@ pub fn resolve_container(
             .ok_or_else(|| required("cpus"))?,
         memory: layered(container.memory, profile.and_then(|p| p.memory))
             .ok_or_else(|| required("memory"))?,
-        machine: machine.to_string(),
         rtc_base: container.clock.rtc_base(),
     })
 }
@@ -856,17 +851,6 @@ pub(crate) mod testing {
         let profiles = ProfileSet::shipped().unwrap();
         let v = vm(&format!(
             "vm \"t\" {{ template = \"scratch\" arch = \"{arch}\" profile = \"{profile}\" disk = 10GiB }}"
-        ));
-        resolve_vm(&v, None, &profiles).unwrap()
-    }
-
-    /// [`resolved_vm`] on the `linux-modern` profile with a `gpu {}` of
-    /// `mode`.
-    pub fn resolved_gpu_vm(mode: &str, arch: &str) -> ResolvedVm {
-        let profiles = ProfileSet::shipped().unwrap();
-        let v = vm(&format!(
-            "vm \"t\" {{ template = \"scratch\" arch = \"{arch}\" profile = \"linux-modern\" \
-             disk = 10GiB gpu {{ mode = \"{mode}\" }} }}"
         ));
         resolve_vm(&v, None, &profiles).unwrap()
     }
@@ -1518,7 +1502,6 @@ mod tests {
         // memory: the declaration wins; cpus: the profile floor.
         assert_eq!(r.memory, 1 << 30);
         assert_eq!(r.cpus, 1);
-        assert_eq!(r.machine, "q35");
     }
 
     /// The shipped `container` profile is where the micro-VM defaults live —
@@ -1558,16 +1541,12 @@ mod tests {
     }
 
     #[test]
-    fn container_machine_is_arch_derived() {
+    fn a_container_runs_on_the_three_arches_only() {
         let profiles = ProfileSet::shipped().unwrap();
         let c = container("container \"web\" { image = \"nginx\" profile = \"container\" }");
-        for (arch, machine) in [
-            ("x86_64", "q35"),
-            ("aarch64", "virt"),
-            ("riscv64", "virt,acpi=off"),
-        ] {
+        for arch in ["x86_64", "aarch64", "riscv64"] {
             let r = resolve_container(&c, arch, &profiles).unwrap();
-            assert_eq!(r.machine, machine, "{arch}");
+            assert_eq!(r.arch, arch);
         }
         let err = resolve_container(&c, "s390x", &profiles).unwrap_err();
         assert!(err.to_string().contains("s390x"), "{err}");

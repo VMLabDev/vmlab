@@ -22,6 +22,11 @@
 //! vocabulary, `len u32 LE | JSON`, with the record names of the design's B3
 //! and B5. Time is a parameter of every call that needs it, so the tests
 //! drive the hold with instants of their own.
+//!
+//! AC10 adds the guest window's DPI, by which the host window is sized
+//! ([`host_size`]), and files dropped on a host window, which go into the
+//! session's drop folder in the guest and are then dropped on the guest
+//! window ([`AppCore::plan_drop`]).
 
 use crate::{Cursor, Frame, Surface, invalid};
 use serde::{Deserialize, Serialize};
@@ -76,6 +81,9 @@ pub enum AppEvent {
         x: i32,
         #[serde(default)]
         y: i32,
+        /// Absent from an agent before AC10: 96.
+        #[serde(default)]
+        dpi: Option<u32>,
     },
     /// A field that is absent did not change. `suspended` is the slot flag
     /// of H6, which the viewer shows as W11 says.
@@ -93,6 +101,7 @@ pub enum AppEvent {
         x: Option<i32>,
         #[serde(default)]
         y: Option<i32>,
+        dpi: Option<u32>,
     },
     WindowClosed {
         id: u64,
@@ -117,6 +126,17 @@ pub enum AppEvent {
     Failed {
         msg: String,
     },
+    /// The guest folder that files dropped on this session's windows go
+    /// into (AC10).
+    DropFolder {
+        path: String,
+    },
+    /// The answer to a drop (AC10).
+    Dropped {
+        id: u64,
+        ok: bool,
+        detail: String,
+    },
     /// A record this viewer does not know. A newer agent may send one.
     #[serde(other)]
     Other,
@@ -126,10 +146,29 @@ pub enum AppEvent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "record", rename_all = "snake_case")]
 pub enum AppRequest {
-    Focus { id: u64, seq: u64 },
-    Raise { id: u64 },
-    Close { id: u64 },
-    Resize { id: u64, width: u32, height: u32 },
+    Focus {
+        id: u64,
+        seq: u64,
+    },
+    Raise {
+        id: u64,
+    },
+    Close {
+        id: u64,
+    },
+    /// Drop `paths`, copied into the drop folder, on window `id` at pixel
+    /// `x`, `y` of its surface (AC10).
+    Drop {
+        id: u64,
+        x: u32,
+        y: u32,
+        paths: Vec<String>,
+    },
+    Resize {
+        id: u64,
+        width: u32,
+        height: u32,
+    },
 }
 
 pub fn encode_request(request: &AppRequest) -> Vec<u8> {
@@ -180,6 +219,8 @@ pub struct AppWindow {
     pub height: u32,
     pub minimized: bool,
     pub suspended: bool,
+    /// The guest window's DPI, 96 at 100 % (AC10).
+    pub dpi: u32,
     /// Whether the host may resize it (W9). Never a popup.
     pub resizable: bool,
     /// A menu, a drop-down list or a tooltip of `parent` (P2).
@@ -212,6 +253,7 @@ impl AppWindow {
             height,
             minimized: false,
             suspended: false,
+            dpi: BASE_DPI,
             resizable: false,
             popup: false,
             parent: None,
@@ -266,6 +308,105 @@ impl AppWindow {
             format!("{title} - {machine} - suspended, use vmlab console")
         } else {
             format!("{title} - {machine}")
+        }
+    }
+}
+
+/// The DPI of a guest window at 100 %, and the DPI taken when the agent
+/// gives none or a value out of range.
+pub const BASE_DPI: u32 = 96;
+
+/// The size of a host window, in physical pixels, that shows a guest window
+/// of `width` by `height` pixels at `dpi` at the size the host's own windows
+/// have on a monitor of `scale` (AC10). A guest at 144 DPI (150 %) on a host
+/// at scale 1 shows at two thirds of its pixels; a guest at 96 on a host at
+/// scale 2 at twice them. Where the two scales agree (`dpi` is 96 times
+/// `scale`) the pixels map one to one, which is the sharp picture.
+pub fn host_size(width: u32, height: u32, dpi: u32, scale: f64) -> (u32, u32) {
+    let factor = host_factor(dpi, scale);
+    let side = |pixels: u32| ((f64::from(pixels) * factor).round() as u32).max(1);
+    (side(width), side(height))
+}
+
+/// The size of a guest window that a host window of `width` by `height`
+/// physical pixels shows, the inverse of [`host_size`]: what a host resize
+/// asks of the guest (W9).
+pub fn guest_size(width: u32, height: u32, dpi: u32, scale: f64) -> (u32, u32) {
+    let factor = host_factor(dpi, scale);
+    let side = |pixels: u32| ((f64::from(pixels) / factor).round() as u32).max(1);
+    (side(width), side(height))
+}
+
+/// Host pixels per guest pixel, with a DPI out of range taken as 96 and a
+/// scale that is not positive as 1.
+pub fn host_factor(dpi: u32, scale: f64) -> f64 {
+    let dpi = if (48..=960).contains(&dpi) {
+        dpi
+    } else {
+        BASE_DPI
+    };
+    let scale = if scale.is_finite() && scale > 0. {
+        scale
+    } else {
+        1.
+    };
+    scale * f64::from(BASE_DPI) / f64::from(dpi)
+}
+
+/// A guest file name for a host file name (AC10): the characters Windows
+/// refuses in a name become `_`, as do control characters, trailing dots and
+/// spaces go, and a device name (`CON`, `COM1`, ...) gets a `_` in front.
+pub fn guest_file_name(name: &str) -> String {
+    let mut out: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    while out.ends_with(['.', ' ']) {
+        out.pop();
+    }
+    if out.is_empty() {
+        return "dropped".into();
+    }
+    let stem = out
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0');
+    if device {
+        out.insert(0, '_');
+    }
+    out
+}
+
+/// Files dropped on a host window, as the shell copies them (AC10): each
+/// host file and the guest path it goes to, then the drop on the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DropPlan {
+    pub window: u64,
+    pub x: u32,
+    pub y: u32,
+    pub copies: Vec<(std::path::PathBuf, String)>,
+}
+
+impl DropPlan {
+    /// The request to send once every copy is in the guest.
+    pub fn request(&self) -> AppRequest {
+        AppRequest::Drop {
+            id: self.window,
+            x: self.x,
+            y: self.y,
+            paths: self.copies.iter().map(|(_, guest)| guest.clone()).collect(),
         }
     }
 }
@@ -411,6 +552,11 @@ pub struct AppCore {
     hold: Option<Hold>,
     keys: BTreeSet<&'static str>,
     buttons: u32,
+    /// The session's drop folder in the guest (AC10), once the agent said.
+    drop_folder: Option<String>,
+    /// Guest names already given in the drop folder: a second file of the
+    /// same name gets a number, never the first one's place.
+    dropped_names: BTreeSet<String>,
 }
 
 impl AppCore {
@@ -450,6 +596,8 @@ impl AppCore {
             hold: None,
             keys: BTreeSet::new(),
             buttons: 0,
+            drop_folder: None,
+            dropped_names: BTreeSet::new(),
         })
     }
 
@@ -466,6 +614,8 @@ impl AppCore {
             fresh.windows.insert(id, window);
         }
         fresh.focus_seq = self.focus_seq;
+        fresh.drop_folder = self.drop_folder.take();
+        fresh.dropped_names = std::mem::take(&mut self.dropped_names);
         *self = fresh;
         Ok(())
     }
@@ -483,6 +633,7 @@ impl AppCore {
                 popup,
                 x,
                 y,
+                dpi,
                 ..
             } => {
                 if id == 0 || self.windows.contains_key(&id) {
@@ -500,6 +651,7 @@ impl AppCore {
                 window.popup = popup && window.parent.is_some();
                 window.resizable = resizable && !window.popup;
                 (window.x, window.y) = (x, y);
+                window.dpi = dpi.unwrap_or(BASE_DPI);
                 self.windows.insert(id, window);
                 vec![Change::Opened(id)]
             }
@@ -510,6 +662,7 @@ impl AppCore {
                 suspended,
                 x,
                 y,
+                dpi,
                 ..
             } => {
                 let Some(window) = self.windows.get_mut(&id) else {
@@ -529,6 +682,9 @@ impl AppCore {
                 }
                 if let Some(suspended) = suspended {
                     window.suspended = suspended;
+                }
+                if let Some(dpi) = dpi {
+                    window.dpi = dpi;
                 }
                 vec![Change::Changed(id)]
             }
@@ -555,6 +711,18 @@ impl AppCore {
             AppEvent::Log { text } | AppEvent::Diagnostic { text } => vec![Change::Log(text)],
             AppEvent::Exited { code } => vec![Change::Exited(code)],
             AppEvent::Failed { msg } => vec![Change::Failed(msg)],
+            AppEvent::DropFolder { path } => {
+                self.drop_folder = Some(path);
+                Vec::new()
+            }
+            AppEvent::Dropped { id, ok, detail } => {
+                let title = self.windows.get(&id).map_or("", |w| w.title.as_str());
+                vec![Change::Log(if ok {
+                    format!("dropped on {title:?}: {detail}")
+                } else {
+                    format!("the drop on {title:?} failed: {detail}")
+                })]
+            }
             AppEvent::Ready { .. } | AppEvent::Other => Vec::new(),
         })
     }
@@ -717,6 +885,88 @@ impl AppCore {
         self.dispatch(window, Message::WindowPointer { window, x, y })
     }
 
+    /// The physical size of the host window of `window` on a monitor of
+    /// `scale` (AC10), from the size of its surface, else the size the app
+    /// channel gave.
+    pub fn host_size(&self, window: u64, scale: f64) -> Option<(u32, u32)> {
+        let entry = self.windows.get(&window)?;
+        let (width, height) = entry
+            .surface()
+            .map_or((entry.width, entry.height), |s| (s.width, s.height));
+        Some(host_size(width.max(1), height.max(1), entry.dpi, scale))
+    }
+
+    /// Files dropped at `position`, in physical pixels of the host window of
+    /// `window`, whose inner size is `inner` (AC10): where each goes in the
+    /// guest's drop folder, and where on the guest window it is dropped. A
+    /// file that is not a regular file (a folder) is refused by name, and so
+    /// is a drop before the agent named a drop folder.
+    pub fn plan_drop(
+        &mut self,
+        window: u64,
+        files: &[std::path::PathBuf],
+        position: (f64, f64),
+        inner: (u32, u32),
+    ) -> Result<DropPlan, String> {
+        let folder = self.drop_folder.clone().ok_or(
+            "the guest named no folder for dropped files (an agent before AC10?)".to_string(),
+        )?;
+        let size = self
+            .windows
+            .get(&window)
+            .and_then(AppWindow::surface)
+            .map(|s| (s.width, s.height))
+            .ok_or("the window shows nothing yet")?;
+        let Some(Message::PointerAbs { x, y, .. }) = crate::input::pointer(position, inner, size)
+        else {
+            return Err("the drop point is not on the window".into());
+        };
+        let mut copies = Vec::new();
+        for file in files {
+            let shown = file.display();
+            if !file.is_file() {
+                return Err(format!("{shown}: only files are dropped, not folders"));
+            }
+            let host = file
+                .to_str()
+                .ok_or_else(|| format!("{shown}: the path is not UTF-8"))?;
+            let name = file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| format!("{shown}: the name is not UTF-8"))?;
+            let name = self.unique_name(&guest_file_name(name));
+            copies.push((
+                std::path::PathBuf::from(host),
+                format!("{}\\{name}", folder.trim_end_matches('\\')),
+            ));
+        }
+        if copies.is_empty() {
+            return Err("nothing was dropped".into());
+        }
+        Ok(DropPlan {
+            window,
+            x,
+            y,
+            copies,
+        })
+    }
+
+    /// `name`, or `stem (2).ext`, `stem (3).ext`, ... when a file of the
+    /// session already took it. Windows compares names without case.
+    fn unique_name(&mut self, name: &str) -> String {
+        let (stem, ext) = match name.rfind('.') {
+            Some(dot) if dot > 0 => name.split_at(dot),
+            _ => (name, ""),
+        };
+        let mut candidate = name.to_string();
+        let mut n = 1;
+        while !self.dropped_names.insert(candidate.to_lowercase()) {
+            n += 1;
+            candidate = format!("{stem} ({n}){ext}");
+        }
+        candidate
+    }
+
     /// The pointer entered a host window: raise its guest window, so that a
     /// click lands on it and not on a guest window above it (B6).
     pub fn entered(&self, window: u64) -> Vec<AppRequest> {
@@ -834,21 +1084,30 @@ impl AppCore {
             .min()
     }
 
-    /// The host window of `window` has the inner size `size` (W9). A size
-    /// the host chose (a drag of its edge) is asked of the guest, at most
-    /// one `resize` per [`RESIZE_EVERY`]; the guest window's own size, which
-    /// the shell set, asks nothing.
-    pub fn resized(&mut self, window: u64, size: (u32, u32), now: Instant) -> Vec<AppRequest> {
+    /// The host window of `window` has the inner size `size`, in physical
+    /// pixels of a monitor of `scale` (W9). A size the host chose (a drag of
+    /// its edge) is asked of the guest in guest pixels ([`guest_size`], at
+    /// the window's DPI, AC10), at most one `resize` per [`RESIZE_EVERY`];
+    /// the size the shell gave it for the guest window asks nothing.
+    pub fn resized(
+        &mut self,
+        window: u64,
+        size: (u32, u32),
+        scale: f64,
+        now: Instant,
+    ) -> Vec<AppRequest> {
         let Some(w) = self.windows.get_mut(&window) else {
             return Vec::new();
         };
         if !w.resizable || size.0 == 0 || size.1 == 0 {
             return Vec::new();
         }
-        if size == w.size() {
+        let current = w.size();
+        if size == host_size(current.0, current.1, w.dpi, scale) {
             (w.asked, w.pending) = (None, None);
             return Vec::new();
         }
+        let size = guest_size(size.0, size.1, w.dpi, scale);
         if w.asked.is_some_and(|(asked, _)| asked == size) {
             return Vec::new();
         }
@@ -883,26 +1142,29 @@ impl AppCore {
         out
     }
 
-    /// The size the host window of `window` takes now, from its latest
-    /// frame: `None` while the host keeps a size it asked and the guest has
-    /// not answered for [`SETTLE`]. A frame of the asked size ends the wait.
-    pub fn follow(&mut self, window: u64, now: Instant) -> Option<(u32, u32)> {
-        let w = self.windows.get_mut(&window)?;
-        let size = w.surface().map(|s| (s.width, s.height))?;
+    /// Whether the host window of `window` takes the size of its guest
+    /// window now ([`host_size`]): not while the host keeps a size it asked
+    /// and the guest has not answered for [`SETTLE`]. A frame of the asked
+    /// size ends the wait.
+    pub fn follow(&mut self, window: u64, now: Instant) -> bool {
+        let Some(w) = self.windows.get_mut(&window) else {
+            return false;
+        };
+        let size = w.size();
         match w.asked {
             Some((asked, at)) if asked != size && (w.pending.is_some() || now < at + SETTLE) => {
-                None
+                false
             }
             _ => {
                 w.asked = None;
-                Some(size)
+                true
             }
         }
     }
 
     /// The windows whose asked size the guest did not take within
-    /// [`SETTLE`], with the size their host windows go back to (U7).
-    pub fn settled(&mut self, now: Instant) -> Vec<(u64, (u32, u32))> {
+    /// [`SETTLE`]: their host windows go back to the guest's size (U7).
+    pub fn settled(&mut self, now: Instant) -> Vec<u64> {
         let due: Vec<u64> = self
             .windows
             .iter()
@@ -911,15 +1173,10 @@ impl AppCore {
             })
             .map(|(&id, _)| id)
             .collect();
-        let mut out = Vec::new();
-        for id in due {
-            match self.follow(id, now) {
-                Some(size) => out.push((id, size)),
-                // No frame yet: nothing to go back to, and nothing to wait on.
-                None => self.windows.get_mut(&id).expect("listed above").asked = None,
-            }
+        for &id in &due {
+            self.follow(id, now);
         }
-        out
+        due
     }
 
     /// The window a popup is shown against: the first window up its parents
@@ -1079,6 +1336,7 @@ mod tests {
                     popup: false,
                     x: 0,
                     y: 0,
+                    dpi: None,
                 },
                 AppEvent::WindowChanged {
                     id: 5,
@@ -1088,6 +1346,7 @@ mod tests {
                     suspended: Some(true),
                     x: None,
                     y: None,
+                    dpi: None,
                 },
                 AppEvent::Focused {
                     id: 5,
@@ -1125,6 +1384,38 @@ mod tests {
             })[4..],
             *br#"{"record":"resize","id":5,"width":800,"height":600}"#
         );
+    }
+
+    /// AC10: a host window shows a guest window at the host's scale.
+    #[test]
+    fn the_host_window_follows_the_guest_dpi_and_the_host_scale() {
+        // The same scale on both sides: pixel for pixel.
+        assert_eq!(host_size(800, 600, 96, 1.), (800, 600));
+        assert_eq!(host_size(1200, 900, 192, 2.), (1200, 900));
+        // A guest at 150 % on a host at 100 %: two thirds.
+        assert_eq!(host_size(1200, 900, 144, 1.), (800, 600));
+        // A guest at 100 % on a host at 200 %: twice.
+        assert_eq!(host_size(800, 600, 96, 2.), (1600, 1200));
+        // A guest at 125 % on a host at 150 %.
+        assert_eq!(host_size(1000, 500, 120, 1.5), (1200, 600));
+        // No DPI or nonsense: 96; a bad scale: 1; never a zero side.
+        assert_eq!(host_size(800, 600, 0, 1.), (800, 600));
+        assert_eq!(host_size(800, 600, 96, f64::NAN), (800, 600));
+        assert_eq!(host_size(1, 1, 960, 1.), (1, 1));
+    }
+
+    /// AC10: host names become names Windows takes.
+    #[test]
+    fn dropped_names_are_names_windows_takes() {
+        assert_eq!(guest_file_name("report.pdf"), "report.pdf");
+        assert_eq!(guest_file_name("a:b*c?.txt"), "a_b_c_.txt");
+        assert_eq!(guest_file_name("tab\there"), "tab_here");
+        assert_eq!(guest_file_name("trailing. . "), "trailing");
+        assert_eq!(guest_file_name("..."), "dropped");
+        assert_eq!(guest_file_name("con.txt"), "_con.txt");
+        assert_eq!(guest_file_name("COM3"), "_COM3");
+        assert_eq!(guest_file_name("COM0.txt"), "COM0.txt");
+        assert_eq!(guest_file_name("console.log"), "console.log");
     }
 
     #[test]

@@ -105,6 +105,7 @@ impl ConsoleApp for Console {
             ToHelper::Focus { id, seq } => held.watch.focus(id, seq),
             ToHelper::Close { id } => held.watch.close(id),
             ToHelper::Resize { id, width, height } => held.watch.resize(id, width, height),
+            ToHelper::Drop { id, x, y, paths } => held.watch.drop_files(id, x, y, paths),
             _ => Err("not a request of the host".into()),
         }
     }

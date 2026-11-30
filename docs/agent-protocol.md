@@ -337,7 +337,10 @@ Sources: `guest/agent/src/metrics.rs:41`, `guest/agent/src/clipboard.rs:27`,
 or `autologon_failed` with a guest reason. The Windows agent stores the
 secret as the LSA secret `DefaultPassword`, sets `AutoAdminLogon`,
 `DefaultUserName` and `DefaultDomainName` under Winlogon, and removes a plain
-`DefaultPassword` value and `AutoLogonCount`, writing only what differs. A
+`DefaultPassword` value and `AutoLogonCount`, and sets the `REG_DWORD`
+policy `EnableFirstLogonAnimation` to 0 under
+`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, writing
+only what differs. A
 bare account is a local account of the guest's NetBIOS name, and a UPN gets
 an empty domain. `console_session` returns `console_session` with the console
 session's account as `DOMAIN\user`, absent when nobody is logged on. Both
@@ -380,14 +383,21 @@ For console (`app_console`, a Windows guest with the window device), argv is
 required and logon is refused: the program runs as the user logged on at the
 console, in a job, and the host checks who that is first. The agent's records
 are `ready`, then `window_opened`, `window_changed`, `window_closed`,
-`window_refused`, `focused` and `log`. Only in this mode the host writes records
-too: `focus` (answered by `focused` with the same `id` and `seq`), `raise`,
-`close`, and `resize` from an agent that advertises `app_console_resize` (the
-guest window takes the size, clamped to the work area of its monitor). A menu,
-a drop-down list or a tooltip of the program is a window too, opened with
-`popup` and the `parent` it belongs to, and every window carries its position
-on the guest desktop. Any other record from the host ends the session with an
-error. A failed
+`window_refused`, `focused`, `drop_folder`, `dropped` and `log`.
+`window_opened` and `window_changed` carry the window's `dpi` (96 at 100 %).
+`drop_folder`, once after `ready`, names the new empty folder of the console
+user's (`Downloads\vmlab-drops\<session>-<time>`) that files dropped on the
+session's windows are copied into; it is removed at the session's end if it is
+still empty. Only in this mode the host writes records too: `focus` (answered
+by `focused` with the same `id` and `seq`), `raise`, `close`, `resize` from an
+agent that advertises `app_console_resize` (the guest window takes the size,
+clamped to the work area of its monitor), and `drop`
+(answered by `dropped`): the files named, inside the drop folder, are dropped
+on the window at a pixel of its frame by an OLE drag of a shell data object,
+which reaches `IDropTarget` and `WM_DROPFILES` windows alike. A menu, a
+drop-down list or a tooltip of the program is a window too, opened with `popup`
+and the `parent` it belongs to, and every window carries its position on the
+guest desktop. Any other record from the host ends the session with an error. A failed
 capture helper ends it with an error. The exit is reported when the job has no
 process left, with the started program's code. A host close ends the job. There
 are no connections, so `open_app_conn` fails. Pixels never cross this channel;
@@ -1387,6 +1397,7 @@ No additional fields.
 | `popup` | `boolean` | false |  |
 | `x` | `int32` | 0 |  |
 | `y` | `int32` | 0 |  |
+| `dpi` | `uint32 or null` | null | The window's DPI (`GetDpiForWindow`), 96 at 100 %: the viewer sizes the host window by it (apps console AC10). Absent from an agent before AC10, which the viewer takes as 96. |
 
 #### `record: window_changed`
 
@@ -1399,6 +1410,7 @@ No additional fields.
 | `suspended` | `boolean or null` | null |  |
 | `x` | `int32 or null` | null | The new position on the guest desktop, as in `window_opened`. |
 | `y` | `int32 or null` | null |  |
+| `dpi` | `uint32 or null` | null | The window's DPI, when it moved to a monitor of another scale. |
 
 #### `record: window_closed`
 
@@ -1446,5 +1458,28 @@ No additional fields.
 | `id` | `uint64` | required |  |
 | `width` | `uint32` | required |  |
 | `height` | `uint32` | required |  |
+
+#### `record: drop_folder`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `path` | `string` | required |  |
+
+#### `record: drop`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `id` | `uint64` | required |  |
+| `x` | `uint32` | required |  |
+| `y` | `uint32` | required |  |
+| `paths` | `array<string>` | required |  |
+
+#### `record: dropped`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `id` | `uint64` | required |  |
+| `ok` | `boolean` | required |  |
+| `detail` | `string` | required |  |
 
 <!-- agent-proto tables end -->

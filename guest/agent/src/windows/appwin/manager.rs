@@ -120,6 +120,12 @@ impl Watch {
     pub fn resize(&self, id: u64, width: u32, height: u32) -> Result<(), String> {
         send(&ToHelper::Resize { id, width, height })
     }
+
+    /// Drops files of the session's drop folder on the window (AC10); the
+    /// helper answers `dropped`.
+    pub fn drop_files(&self, id: u64, x: u32, y: u32, paths: Vec<String>) -> Result<(), String> {
+        send(&ToHelper::Drop { id, x, y, paths })
+    }
 }
 
 impl Drop for Watch {
@@ -306,7 +312,14 @@ pub fn watch(job: &Owned, events: mpsc::Sender<FromHelper>) -> Result<Watch, Str
 
 /// The running helper in the console session, started when there is none
 /// or when the console session changed. Returns a handle to its process.
+///
+/// One caller at a time: console sessions start on threads of their own,
+/// and two opened together after a guest restart would otherwise each start
+/// a helper, the second replacing the first and every watch on it. The
+/// second waits for the first's helper and uses it.
 fn ensure_helper() -> Result<Owned, String> {
+    static STARTING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = STARTING.lock().unwrap_or_else(|e| e.into_inner());
     let (session, token) = console_token()?;
     {
         let mut inner = state().lock().unwrap();
@@ -535,7 +548,7 @@ fn read_lines(replies: File, pid: u32) {
                     let _ = sender.send(msg.clone());
                 }
             }
-            FromHelper::Focused { id, .. } => {
+            FromHelper::Focused { id, .. } | FromHelper::Dropped { id, .. } => {
                 if let Some(sender) = inner.windows.get(id).and_then(|s| inner.sessions.get(s)) {
                     let _ = sender.send(msg.clone());
                 }

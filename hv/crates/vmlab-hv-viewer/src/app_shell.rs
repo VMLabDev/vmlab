@@ -6,18 +6,27 @@
 //! a window (U8).
 //! The state and every decision are in `app.rs`; this file only moves
 //! events between winit, the display connection and the app channel.
+//!
+//! AC10: each host window is sized by its guest window's DPI and the host's
+//! scale (`app::host_size`), and follows a change of either. A file dropped
+//! on a host window (X11 hosts: winit has no drag and drop on Wayland) is
+//! copied into the guest's drop folder by the `dropfiles` thread and then
+//! dropped on the guest window, at the centre of the window, because winit
+//! gives no position for a drop.
 
 use crate::{
     Options,
-    app::{AppCore, AppEvent, AppRequest, Change, HostCursor, Received, RecordDecoder},
+    app::{AppCore, AppEvent, AppRequest, Change, DropPlan, HostCursor, Received, RecordDecoder},
     clipboard::{LabClipboard, Worker},
     connection::{Connection, Event},
+    dropfiles::Pusher,
     render::Renderer,
 };
 use anyhow::{Context, Result, anyhow};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::time::Instant;
 use vmlab_hv_display::Rect;
 use winit::{
@@ -36,6 +45,8 @@ enum UserEvent {
     Display(Event),
     App(AppEvent),
     AppClosed(String),
+    /// The files of a drop are in the guest, or failed to get there.
+    Pushed(DropPlan, Result<(), String>),
 }
 
 /// One host window. The renderer and its borrowed handles die before the
@@ -59,6 +70,11 @@ struct App {
     ids: BTreeMap<WindowId, u64>,
     cursor: Option<CustomCursor>,
     clipboard: Option<Worker>,
+    /// Copies dropped files into the guest; `None` without a lab socket.
+    pusher: Option<Pusher>,
+    /// Files dropped on each host window since the last turn of the loop:
+    /// winit names one file per event.
+    dropped: BTreeMap<u64, Vec<PathBuf>>,
     exit: Option<Result<i32>>,
     /// Popups are drawn into their root's host window (Wayland, U8).
     compose: bool,
@@ -68,6 +84,45 @@ struct App {
 }
 
 impl App {
+    /// The physical size the host window of `id` should have (AC10).
+    fn wanted_size(&self, id: u64) -> Option<PhysicalSize<u32>> {
+        let (core, host) = (self.core.as_ref()?, self.windows.get(&id)?);
+        let (width, height) = core.host_size(id, host.window.scale_factor())?;
+        Some(PhysicalSize::new(width, height))
+    }
+
+    /// Ask for the wanted size when the host window has another.
+    fn fit(&self, id: u64) {
+        if let (Some(wanted), Some(host)) = (self.wanted_size(id), self.windows.get(&id))
+            && host.window.inner_size() != wanted
+        {
+            let _ = host.window.request_inner_size(wanted);
+        }
+    }
+
+    /// Plan the drops of this turn and hand them to the copying thread.
+    fn drop_files(&mut self) -> Result<()> {
+        for (id, files) in std::mem::take(&mut self.dropped) {
+            let Some(host) = self.windows.get(&id) else {
+                continue;
+            };
+            let size = host.window.inner_size();
+            let centre = (f64::from(size.width) / 2., f64::from(size.height) / 2.);
+            let Some(pusher) = &self.pusher else {
+                eprintln!("vmlab-hv-viewer: a drop needs --lab-socket and --machine");
+                continue;
+            };
+            let Some(core) = self.core.as_mut() else {
+                continue;
+            };
+            match core.plan_drop(id, &files, centre, (size.width, size.height)) {
+                Ok(plan) => pusher.send(plan)?,
+                Err(why) => eprintln!("vmlab-hv-viewer: drop not taken: {}", printable(&why)),
+            }
+        }
+        Ok(())
+    }
+
     fn finish(&mut self, event_loop: &ActiveEventLoop, result: Result<i32>) {
         if self.exit.is_none() {
             self.exit = Some(result);
@@ -95,6 +150,15 @@ impl App {
             Change::Changed(id) => {
                 if let Some(root) = self.drawn_in.get(&id).copied() {
                     return self.paint(root);
+                }
+                // A new DPI (the guest window moved to another monitor), unless
+                // the host window waits for a size it asked (W9).
+                if self
+                    .core
+                    .as_mut()
+                    .is_some_and(|core| core.follow(id, Instant::now()))
+                {
+                    self.fit(id);
                 }
                 let Some(core) = &self.core else {
                     return Ok(());
@@ -141,7 +205,15 @@ impl App {
             self.drawn_in.insert(id, root);
             return self.paint(root);
         }
-        // W9: the size of the guest window; resizable when the guest window is.
+        // W9: the size of the guest window, resizable when the guest window
+        // is; AC10: at the host's scale. The primary monitor's scale is a
+        // first guess (Wayland names none); `fit` corrects it once the window
+        // has its own.
+        let scale = event_loop
+            .primary_monitor()
+            .map_or(1., |monitor| monitor.scale_factor());
+        let (width, height) =
+            crate::app::host_size(entry.width.max(1), entry.height.max(1), entry.dpi, scale);
         let mut attributes = Window::default_attributes()
             .with_name("dev.vmlab.viewer", "dev.vmlab.viewer")
             .with_window_icon(Some(Icon::from_rgba(
@@ -151,7 +223,7 @@ impl App {
             )?))
             .with_title(&title)
             .with_resizable(entry.resizable)
-            .with_inner_size(PhysicalSize::new(entry.width.max(1), entry.height.max(1)));
+            .with_inner_size(PhysicalSize::new(width, height));
         if let Some(position) = root.and_then(|root| self.popup_position(id, root)) {
             // A popup on X11: no frame, out of the window manager's hands,
             // at its place against its root.
@@ -176,6 +248,7 @@ impl App {
         };
         self.windows.insert(id, host);
         self.apply_cursor(id);
+        self.fit(id);
         Ok(())
     }
 
@@ -192,9 +265,15 @@ impl App {
     /// Where the host window of popup `id` goes: its root's host window plus
     /// the popup's place against the root in the guest.
     fn popup_position(&self, id: u64, root: u64) -> Option<PhysicalPosition<i32>> {
-        let (dx, dy) = self.core.as_ref()?.offset(id)?;
-        let at = self.windows.get(&root)?.window.inner_position().ok()?;
-        Some(PhysicalPosition::new(at.x + dx, at.y + dy))
+        let core = self.core.as_ref()?;
+        let (dx, dy) = core.offset(id)?;
+        let host = self.windows.get(&root)?;
+        let at = host.window.inner_position().ok()?;
+        // Guest pixels to host pixels at the root's DPI and scale (AC10).
+        let factor =
+            crate::app::host_factor(core.windows.get(&root)?.dpi, host.window.scale_factor());
+        let scaled = |d: i32| (f64::from(d) * factor).round() as i32;
+        Some(PhysicalPosition::new(at.x + scaled(dx), at.y + scaled(dy)))
     }
 
     /// Put the host windows of the popups of `id` (or of its root, for a
@@ -336,22 +415,18 @@ impl App {
         }
         let now = Instant::now();
         let core = self.core.as_mut().context("display not connected")?;
-        // W9: the host window follows the guest window's size, unless it
-        // waits for the guest to take a size the host asked (U7).
-        let follow = core.follow(id, now);
+        // W9: the host window follows the guest window's size at the host's
+        // scale (AC10), unless it waits for the guest to take a size the
+        // host asked (U7).
+        if core.follow(id, now) {
+            self.fit(id);
+        }
+        let core = self.core.as_ref().context("display not connected")?;
         let has_popups = self.compose && !core.popups_of(id).is_empty();
         let (Some(entry), Some(host)) = (core.windows.get(&id), self.windows.get_mut(&id)) else {
             return Ok(());
         };
         let surface = entry.surface().context("missing surface")?;
-        let size = host.window.inner_size();
-        if let Some((width, height)) = follow
-            && (size.width, size.height) != (width, height)
-        {
-            let _ = host
-                .window
-                .request_inner_size(PhysicalSize::new(width, height));
-        }
         if has_popups || entry.suspended {
             return self.paint(id);
         }
@@ -417,12 +492,30 @@ impl App {
                 host.wheel -= steps as f64;
                 self.core()?.scroll(id, -steps)?;
             }
+            WindowEvent::ScaleFactorChanged {
+                scale_factor,
+                mut inner_size_writer,
+            } => {
+                // AC10: the host window moved to a monitor of another scale.
+                if let Some((width, height)) = self.core()?.host_size(id, scale_factor) {
+                    let _ = inner_size_writer.request_inner_size(PhysicalSize::new(width, height));
+                }
+            }
+            WindowEvent::DroppedFile(path) => {
+                self.dropped.entry(id).or_default().push(path);
+            }
             WindowEvent::Resized(size) => {
                 if let Some(host) = self.windows.get_mut(&id) {
                     host.renderer.resize();
                     host.window.request_redraw();
                 }
-                let requests = self.core()?.resized(id, (size.width, size.height), now);
+                let scale = self
+                    .windows
+                    .get(&id)
+                    .map_or(1., |host| host.window.scale_factor());
+                let requests = self
+                    .core()?
+                    .resized(id, (size.width, size.height), scale, now);
                 self.request(requests)?;
             }
             WindowEvent::Moved(_) => self.place_popups(id),
@@ -467,6 +560,13 @@ impl ApplicationHandler<UserEvent> for App {
                 self.finish(event_loop, Err(anyhow!("app session ended: {reason}")));
                 Ok(())
             }
+            UserEvent::Pushed(plan, outcome) => match outcome {
+                Ok(()) => self.request(vec![plan.request()]),
+                Err(why) => {
+                    eprintln!("vmlab-hv-viewer: drop not taken: {}", printable(&why));
+                    Ok(())
+                }
+            },
         };
         if let Err(error) = result {
             self.finish(event_loop, Err(error));
@@ -483,6 +583,9 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Err(error) = self.drop_files() {
+            self.finish(event_loop, Err(error));
+        }
         let now = Instant::now();
         let (mut failed, mut requests, mut settled) = (None, Vec::new(), Vec::new());
         if let Some(core) = &mut self.core {
@@ -493,12 +596,8 @@ impl ApplicationHandler<UserEvent> for App {
             settled = core.settled(now);
         }
         // U7: the guest kept another size; the host window takes it.
-        for (id, (width, height)) in settled {
-            if let Some(host) = self.windows.get(&id) {
-                let _ = host
-                    .window
-                    .request_inner_size(PhysicalSize::new(width, height));
-            }
+        for id in settled {
+            self.fit(id);
         }
         if let Err(error) = self.request(requests) {
             failed.get_or_insert(error);
@@ -580,6 +679,19 @@ pub fn run(options: Options) -> Result<i32> {
         }
         _ => None,
     };
+    let pusher = match (&options.lab_socket, &options.machine) {
+        (Some(socket), Some(machine)) => {
+            let proxy = event_loop.create_proxy();
+            Some(Pusher::start(
+                socket.clone(),
+                machine.clone(),
+                move |plan, outcome| {
+                    let _ = proxy.send_event(UserEvent::Pushed(plan, outcome));
+                },
+            )?)
+        }
+        _ => None,
+    };
     let (connected_tx, connected) = std::sync::mpsc::channel();
     let reader = control.try_clone()?;
     let control_proxy = event_loop.create_proxy();
@@ -611,6 +723,8 @@ pub fn run(options: Options) -> Result<i32> {
         ids: BTreeMap::new(),
         cursor: None,
         clipboard,
+        pusher,
+        dropped: BTreeMap::new(),
         exit: None,
         compose: event_loop.is_wayland(),
         drawn_in: BTreeMap::new(),

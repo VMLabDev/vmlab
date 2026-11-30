@@ -733,7 +733,8 @@ control socket of `vmlab-hv` (S1 of the hv specification).
   the runs settled:
   - **K1.** The first sign-in animation of a new account covers the
     autologon desktop and takes the keys; the lab turns it off with the
-    policy `EnableFirstLogonAnimation = 0` (F3 of the checklist).
+    policy `EnableFirstLogonAnimation = 0` (F3 of the checklist), which the
+    agent's autologon now sets itself (#1422).
   - **K2.** RemoteApp needs a window manager and no Composite ARGB visual on
     the X server, and no session of the same account active at the console:
     the scenario gives it a second Xvfb with openbox and disconnects the
@@ -770,7 +771,7 @@ each are U7 to U10.
   `a_resize_to_an_agent_without_it_is_dropped` with `resize` in the console
   relay test, and the e2e feature `app.console.p2`. On helios, run 7 of `just
   e2e::run --only apps_windows` (the image of `3ac260e1`, the scenario of
-  `5ede1472`): pass 3 of 3, exit 0. Checklist lines C12 to C15. What the
+  `5ede1472`): pass 3 of 3, exit 0. Checklist lines C15 to C18. What the
   runs settled:
   - **K1. Windows.Graphics.Capture refuses popups.** `CreateForWindow` on a
     WinForms context menu failed with `E_INVALIDARG` (0x80070057). A popup is
@@ -784,6 +785,72 @@ each are U7 to U10.
     the form to 742x552 gave the program a client area of 740x520 from
     640x480; one to 3000x2000 was clamped by the guest to 1024x720 (client
     1022x688, the guest's work area) and the host window took that back.
+- **Result (AC10, 2026-11-30).** DPI, file drop and several monitors are
+  built; U9 and U10 are settled. The proof is in core tests; the checklist
+  lines C12 to C14 of `CHECKLIST.md` were not run on a guest (the reason is
+  there).
+  - **DPI.** `window_opened` and `window_changed` carry the window's `dpi`
+    (`GetDpiForWindow`), and a change of it is a change of the tracker, so a
+    window that moves to a monitor of another scale is told again. The viewer
+    sizes each host window by `host_size`: the guest's pixels times the
+    host's scale over the guest's scale (`dpi / 96`), so a guest window shows
+    at the size of the host's own windows, and one to one where the two
+    scales agree. It follows a change of either (`ScaleFactorChanged`). The
+    pointer mapping already scaled the window to its surface. An agent
+    before AC10 sends no `dpi`, which the viewer takes as 96. Proof:
+    `the_host_window_follows_the_guest_dpi_and_the_host_scale` and
+    `the_host_size_follows_the_guest_dpi_and_the_host_scale` (viewer),
+    the tracker test, and the record and line tests.
+  - **U9, file drop.** The helper makes a new empty folder of the console
+    user's per app session, `Downloads\vmlab-drops\<session>-<time>`, and
+    names it in a `drop_folder` record; it removes it at the session's end
+    when it is still empty. A file dropped on a host window (`DroppedFile`,
+    X11 only: winit has no drag and drop on Wayland) is planned by the core
+    (`plan_drop`: a name Windows takes, a number for a second file of the
+    same name, folders refused by name), copied there by a viewer thread
+    through the lab daemon's `machine.push_file` (fileops), and then the
+    viewer sends `drop { id, x, y, paths }`, which the broker relays like the
+    other requests. The helper checks that every path is a file directly in
+    the session's folder, brings the window to the front, and drops the files
+    at the window's position plus `x`, `y` with an OLE drag (`DoDragDrop`) of
+    a shell data object of the files (`SHCreateDataObject` over absolute item
+    ids). Its own `IDropSource` drops once the cursor has rested on the point
+    for 150 ms and gives up after 5 s; a thread nudges the cursor by one pixel
+    every 20 ms so that OLE's loop keeps asking. OLE gives such a drop to an
+    `IDropTarget` window and, through its own target for `DragAcceptFiles`
+    windows, as `WM_DROPFILES`, which answers U9: a program that takes drops
+    only through OLE gets them, and so does one that takes only
+    `WM_DROPFILES`. A posted `WM_DROPFILES` would reach only the second kind,
+    and with an `HDROP` the target cannot read. The answer is `dropped { id,
+    ok, detail }`, which the viewer prints. Every OLE and shell call is bound
+    late (`late.rs`), so the agent's imports do not change (K1 of AC5). The
+    drop lands at the centre of the host window, because winit gives no drop
+    position. The copy runs as the machine's default login, which is the
+    console user under `autologon`. Proof: `plan_drop` in
+    `a_drop_is_planned_into_the_drop_folder_and_lands_under_the_point`,
+    `dropped_names_are_names_windows_takes`, the copy requests in
+    `dropfiles::tests`, the broker relay in
+    `a_console_open_relays_windows_out_and_requests_in`, the agent's relay to
+    the helper in `app_test`, and the lines in `appwin::tests`. The OLE drag
+    itself is compiled by `guest-windows-check` and is *unproven* on a guest
+    (C13).
+  - **U10, several monitors.** The guest's absolute pointer spans the
+    bounding rectangle of every monitor, while vmlab-hv used to clamp and
+    scale a window pointer to the console's frame, which shows one monitor:
+    a window on a second monitor got the pointer at the edge of the first.
+    The helper now writes the guest desktop (`SM_XVIRTUALSCREEN` to
+    `SM_CYVIRTUALSCREEN`, physical pixels) into the header at `0x318` and
+    `0x320` under a sequence that is odd while it writes (CONTRACT.md), and
+    writes it again after a host reset. vmlab-hv reads it with each poll of
+    the window device and gives a window pointer relative to the desktop's
+    corner and scaled to its size; with no desktop it keeps the console's
+    frame. That the guest's tablet spans the whole virtual desktop is what
+    Windows does with an absolute HID pointer; it is *unproven* on a guest
+    with two monitors (C14). Proof:
+    `a_window_pointer_spans_the_guest_desktop_of_several_monitors`
+    (display server), `the_guest_desktop_is_read_between_writes_and_a_reset_empties_it`
+    (device), `the_host_reads_the_guest_desktop_that_the_agent_writes`
+    (agent writer against vmlab-hv's reader), and the agent's writer test.
 
 ### P3. The default, then the removal
 
@@ -845,10 +912,11 @@ the guest family that has no usable one.
   drawn into its root's host window at its place, cut at the root's edges,
   and the root's pointer positions reach it in the guest, where it is on top.
   On X11 it is a borderless override-redirect window at its place.
-- **U9.** How a dropped file reaches a program that takes drops through OLE
-  and not through `WM_DROPFILES` (P2). AC10.
-- **U10.** Pointer positions on a guest with more than one monitor (P2).
-  AC10.
+- **U9.** Settled by AC10: the helper drops the files with an OLE drag of a
+  shell data object, which reaches `IDropTarget` and `WM_DROPFILES`
+  windows alike.
+- **U10.** Settled by AC10: the helper writes the guest desktop into the
+  header, and vmlab-hv scales a window pointer to it.
 - **U11.** Settled by AC4: the window device is part of the machine
   description, and so of the digest that an online snapshot is restored
   against. An online snapshot taken without the device does not restore on
