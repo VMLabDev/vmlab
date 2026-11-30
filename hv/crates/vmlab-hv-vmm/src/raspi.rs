@@ -809,7 +809,7 @@ impl Peripherals {
     }
 
     /// Fire the timers, go on with the DMA channels that wait for a DREQ,
-    /// feed the mini UART, and say what the power manager, or the
+    /// drain and feed the mini UART, and say what the power manager, or the
     /// power-off pin of a Pi 400, asks for.
     pub(crate) fn poll(&self) -> Option<Action> {
         self.systimer.lock().tick();
@@ -821,6 +821,9 @@ impl Peripherals {
         }
         if let Some(dwc2) = &self.dwc2 {
             dwc2.lock().advance();
+        }
+        if let Some(aux) = &self.aux {
+            aux.lock().transmit();
         }
         if let Some((agent, aux)) = self.agent.as_ref().zip(self.aux.as_ref()) {
             let mut aux = aux.lock();
