@@ -263,34 +263,25 @@ def console_p2(h, lab) -> bool:
         x(h, "xdotool", "windowfocus", "--sync", wid)
 
         # The popup: a right click on the form's background opens the menu at
-        # the guest pointer. Its host window lies at the same place against
-        # the form's host window, so a point inside the item, right of its
-        # text, is yellow on the host screen; a click there picks the item.
+        # the guest pointer. Its host window (untitled: the menu has no title)
+        # lies at the same place against the form's host window and shows
+        # the yellow item, and a click on it picks the item.
         wx, wy, ww, wh = geometry(h, wid)
         cx, cy = 20, wh * 2 // 5
         x(h, "xdotool", "mousemove", "--window", wid, "--sync", str(cx), str(cy))
         x(h, "xdotool", "click", "3")
-        px, py = wx + cx + 160, wy + cy + 24
-
-        def menu_shown():
-            got = pixel(h, px, py)
-            h.log.write(f"[{h.scenario}] pixel at {px},{py}: {got}, want {YELLOW}\n")
-            return near(got, YELLOW)
-        try:
-            h.wait_until(menu_shown, timeout=60, what="the context menu at its place against the window")
-        except ScenarioFailed:
-            # Where the viewer's windows are, and what the screen shows
-            # around the point, for the log.
-            x(h, "xwininfo", "-root", "-tree", check=False)
-            for gy in range(wy + cy - 40, wy + cy + 120, 20):
-                row = [pixel(h, gx, gy) for gx in range(wx, wx + 400, 40)]
-                h.log.write(f"[{h.scenario}] row {gy}: {row}\n")
-            raise
+        menu = h.wait_until(lambda: window(h, "untitled"), timeout=60, what="the context menu's host window")
+        mx, my, mw, mh = geometry(h, menu)
+        h.log.write(f"[{h.scenario}] menu host window {mw}x{mh} at {mx},{my}; clicked at {wx + cx},{wy + cy}\n")
+        if abs(mx - (wx + cx)) > 4 or abs(my - (wy + cy)) > 4:
+            raise ScenarioFailed(f"the menu's host window is at {mx},{my}, not at the click {wx + cx},{wy + cy}")
+        px, py = mx + mw - 8, my + mh // 2
+        h.wait_until(lambda: near(pixel(h, px, py), YELLOW), timeout=60, what="the menu's yellow item")
         x(h, "xdotool", "mousemove", "--sync", str(px), str(py))
         x(h, "xdotool", "click", "1")
         h.wait_until(lambda: guest_file(h, lab, "picked.txt") == "picked", timeout=60,
                      what="the click on the menu item")
-        h.wait_until(lambda: near(pixel(h, px, py), MAGENTA), timeout=60,
+        h.wait_until(lambda: not window(h, "untitled"), timeout=60,
                      what="the menu's host window to close with the menu")
 
         # A host resize: the guest window takes the size, and the host window

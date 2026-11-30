@@ -41,8 +41,8 @@ $button.Add_Click({
     $second.Show()
 })
 
-# A popup with a parent (P2): one wide yellow item, no image margin, drawn
-# by the system renderer, so that a point well right of the text is yellow.
+# A popup with a parent (P2): one tall yellow item, no image margin, drawn
+# by the system renderer, so that the item's right end is yellow.
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $menu.ShowImageMargin = $false
 $menu.RenderMode = 'System'
@@ -50,7 +50,7 @@ $menu.BackColor = [System.Drawing.Color]::FromArgb(255, 255, 0)
 $item = New-Object System.Windows.Forms.ToolStripMenuItem
 $item.Text = 'Pick'
 $item.AutoSize = $false
-$item.Size = New-Object System.Drawing.Size(240, 48)
+$item.Size = New-Object System.Drawing.Size(120, 48)
 $item.BackColor = [System.Drawing.Color]::FromArgb(255, 255, 0)
 $item.Add_Click({ [IO.File]::WriteAllText("$Dir\picked.txt", 'picked') })
 [void]$menu.Items.Add($item)
