@@ -584,7 +584,13 @@ impl PciRoot {
         for bar in &func.bars {
             dev.set_bar_address(
                 bar.info.index,
-                bar_placement(self.firmware, self.io_at_zero, self.mmio_at_zero, func.command, bar),
+                bar_placement(
+                    self.firmware,
+                    self.io_at_zero,
+                    self.mmio_at_zero,
+                    func.command,
+                    bar,
+                ),
             );
         }
         if log::log_enabled!(target: "vmlab_hv_vmm::pci::bars", log::Level::Debug) {
@@ -841,7 +847,13 @@ impl PciRoot {
             for bar in &func.bars {
                 dev.set_bar_address(
                     bar.info.index,
-                    bar_placement(self.firmware, self.io_at_zero, self.mmio_at_zero, func.command, bar),
+                    bar_placement(
+                        self.firmware,
+                        self.io_at_zero,
+                        self.mmio_at_zero,
+                        func.command,
+                        bar,
+                    ),
                 );
             }
         }
@@ -865,7 +877,9 @@ fn bar_placement(
 ) -> Option<u64> {
     let io = matches!(bar.info.kind, BarKind::Io);
     let enable = if io { 1 } else { 2 };
-    ((bar.addr != 0 || io && io_at_zero || !io && mmio_at_zero) && !bar.sizing && (!firmware || command & enable != 0))
+    ((bar.addr != 0 || io && io_at_zero || !io && mmio_at_zero)
+        && !bar.sizing
+        && (!firmware || command & enable != 0))
         .then_some(bar.addr)
 }
 

@@ -690,10 +690,10 @@ impl BrcmPcie {
                     return None;
                 }
                 let size = 1u64 << log2;
-                let pci = (u64::from(lo) | u64::from(self.get(reg::rc_bar(bar) + 4)) << 32)
-                    & !(size - 1);
-                let cpu = u64::from(remap & !0xfff)
-                    | u64::from(self.get(reg::ubus_remap(bar) + 4)) << 32;
+                let pci =
+                    (u64::from(lo) | u64::from(self.get(reg::rc_bar(bar) + 4)) << 32) & !(size - 1);
+                let cpu =
+                    u64::from(remap & !0xfff) | u64::from(self.get(reg::ubus_remap(bar) + 4)) << 32;
                 Some(Inbound { pci, size, cpu })
             })
             .collect()
