@@ -311,6 +311,10 @@ pub mod b3 {
     pub const PERIPHERAL_BASE: u64 = 0x10_0000_0000;
     /// The peripherals, the PCIe windows and RP1 behind them.
     pub const PERIPHERAL_END: u64 = 0x20_0000_0000;
+    /// The three IOMMUs of the BCM2712 (`brcm,bcm2712-iommu`, under
+    /// `/axi`) and their shared cache (`brcm,bcm2712-iommuc`).
+    pub const IOMMU: [u64; 3] = [0x10_0000_5100, 0x10_0000_5200, 0x10_0000_5280];
+    pub const IOMMUC: u64 = 0x10_0000_5b00;
     /// The reset of the PCIe and SATA PHYs (`brcm,bcm7216-pcie-sata-rescal`).
     pub const RESCAL: u64 = 0x10_0011_9500;
     /// The SDHCI of the SD card (`mmc@fff000`, `sdio1`): its standard
@@ -359,6 +363,10 @@ pub mod b3 {
 
 /// Each block of the map of the Pi 5 that a device decodes.
 pub const B3_DEVICES: &[(u64, u64)] = &[
+    (b3::IOMMU[0], 0x80),
+    (b3::IOMMU[1], 0x80),
+    (b3::IOMMU[2], 0x80),
+    (b3::IOMMUC, 0x80),
     (b3::RESCAL, 0x10),
     (b3::SDIO1, sdhci::SIZE),
     (b3::SDIO1_CFG, b3::SDIO1_CFG_SIZE),
@@ -2154,10 +2162,20 @@ fn b2_devices(
 /// their drivers write is kept and read back. The calibration of the PCIe
 /// and SATA PHYs reports done at once (`BRCM_RESCAL_STATUS`, bit 0 of the
 /// word at 8, read by Linux's `reset-brcmstb-rescal`, RS7). The AVS
-/// monitor reads a constant temperature, as on B2.
+/// monitor reads a constant temperature, as on B2. Each IOMMU reads a
+/// `DEBUG_INFO` (at 0x38) that its driver's probe takes without a warning
+/// (Linux's `bcm2712-iommu.c`, RS7): version 4, 36 bits of virtual and of
+/// physical address, big pages of 64K and super pages of 1M (16 and 256
+/// pages of 4K), and the bypass of both; no IOMMU translates here, as no
+/// device behind one is modelled.
 fn b3_files() -> Vec<(u64, u64, Kind, &'static [(u64, u32)])> {
     const RESCAL_DONE: &[(u64, u32)] = &[(0x8, 1)];
+    const IOMMU_INFO: &[(u64, u32)] = &[(0x38, 4 | 6 << 4 | 6 << 8 | 4 << 12 | 8 << 20 | 3 << 28)];
     vec![
+        (b3::IOMMU[0], 0x80, Kind::Plain, IOMMU_INFO),
+        (b3::IOMMU[1], 0x80, Kind::Plain, IOMMU_INFO),
+        (b3::IOMMU[2], 0x80, Kind::Plain, IOMMU_INFO),
+        (b3::IOMMUC, 0x80, Kind::Plain, &[]),
         (b3::RESCAL, 0x10, Kind::Plain, RESCAL_DONE),
         (b3::SDIO1_CFG, b3::SDIO1_CFG_SIZE, Kind::Plain, &[]),
         (b3::RESET, 0x30, Kind::Plain, &[]),

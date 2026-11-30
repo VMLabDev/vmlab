@@ -129,6 +129,17 @@ impl Model {
         }
     }
 
+    /// The units that the stage turns off because nothing answers behind
+    /// them and their driver waits (RF6, RD4): the Pi 5's SPI to the
+    /// bootloader's flash (`spi10`), whose `spidev` child times out on each
+    /// transfer, as the overlay `nospi10` of Raspberry Pi OS turns it off.
+    fn idle_units(self) -> &'static [&'static str] {
+        match self {
+            Model::Pi5 => &["spi@7d004000"],
+            _ => &[],
+        }
+    }
+
     /// The number of the CPU whose `reg` (its MPIDR) is `reg`: the Pi 5
     /// numbers its CPUs at affinity level 1 (0x000 to 0x300), B2 at level 0.
     fn cpu_number(self, reg: u32) -> u32 {
@@ -765,6 +776,14 @@ fn edit(
     for path in radios {
         if let Some(node) = tree.node_mut(&path) {
             node.set_string("status", "disabled");
+        }
+    }
+    for unit in board.model.idle_units() {
+        if let Some(path) = find_unit(tree, unit)
+            && let Some(node) = tree.node_mut(&path)
+        {
+            node.set_string("status", "disabled");
+            log.honoured(format!("tree: {path} is off: nothing answers behind it"));
         }
     }
     let (console, agent) = board.model.uarts();

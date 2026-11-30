@@ -1009,6 +1009,8 @@ fn a_pi_5_boots_kernel_2712_on_its_own_tree_with_the_debug_uart_as_console() {
         "/soc@107c000000/serial@7d50c000/bluetooth",
         "/axi/mmc@1100000",
         "/axi/mmc@1100000/wifi@1",
+        // The SPI of `spi10`, whose `spidev` waits on each transfer.
+        "/soc@107c000000/spi@7d004000",
     ] {
         assert_eq!(status_of(tree, path).as_deref(), Some("disabled"), "{path}");
     }

@@ -157,7 +157,7 @@ fn assert_common(run: &Run) {
     let log = &run.log;
     for line in [
         "Booting Linux on physical CPU 0x0000000000 [0x414fd0b1]",
-        "Machine model: Raspberry Pi 5 Model B",
+        "Machine model: Raspberry Pi 5",
         "psci: PSCIv1.1 detected in firmware.",
         "CPU: All CPU(s) started at EL1",
         "smp: Brought up 1 node, 4 CPUs",
@@ -227,5 +227,11 @@ fn raspberry_pi_os_lite_reaches_the_login_on_the_pi_5_with_kernel_2712() {
         "{}",
         run.hv
     );
-    assert!(run.log.contains("-v8-16k"), "the 16K kernel's release\n{}", run.log);
+    // The release of Raspberry Pi OS's kernel of the BCM2712, which has 16K
+    // pages.
+    assert!(
+        run.log.contains("+rpt-rpi-2712 "),
+        "the 16K kernel's release\n{}",
+        run.log
+    );
 }

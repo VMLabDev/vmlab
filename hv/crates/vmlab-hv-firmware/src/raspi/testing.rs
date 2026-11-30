@@ -585,9 +585,10 @@ pub fn pi4_tree() -> Vec<u8> {
 /// the debug PL011 as `serial10` and `uart10` and RP1's PL011 as
 /// `serial0`, `stdout-path` on `serial10`, the placeholder `/memory@0`,
 /// four CPUs started through PSCI with their MPIDRs in `reg`, the PMU, the
-/// Bluetooth UART with its `bluetooth` child, the radio's SD host with
-/// `wifi@1`, and RP1's PL011 behind the PCIe host. It has no
-/// `/memreserve/`: its firmware keeps its own `reserved-memory`.
+/// SPI of `spi10` with its `spidev`, the Bluetooth UART with its
+/// `bluetooth` child, the radio's SD host with `wifi@1`, and RP1's PL011
+/// behind the PCIe host. It has no `/memreserve/`: its firmware keeps its
+/// own `reserved-memory`.
 pub fn pi5_tree() -> Vec<u8> {
     let cpu = |n: u32| {
         node(
@@ -674,6 +675,14 @@ pub fn pi5_tree() -> Vec<u8> {
                             ("status", &s("okay")),
                         ],
                         vec![],
+                    ),
+                    node(
+                        "spi@7d004000",
+                        &[
+                            ("compatible", &s("brcm,bcm2835-spi")),
+                            ("status", &s("okay")),
+                        ],
+                        vec![node("spidev@0", &[("compatible", &s("spidev"))], vec![])],
                     ),
                     node(
                         "serial@7d50c000",

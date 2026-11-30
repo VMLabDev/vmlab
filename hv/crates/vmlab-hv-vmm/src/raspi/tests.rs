@@ -1294,7 +1294,7 @@ fn an_initrd_loads_beside_the_tree_that_names_it() {
         *slot = Some(initrd.clone());
     }
     super::validate(&desc).unwrap();
-    let images = super::images(&desc, RaspiBoard::Pi4b).unwrap();
+    let images = super::images(&desc, RaspiBoard::Pi3b).unwrap();
     let (_, bytes) = images
         .loads
         .iter()
@@ -1514,6 +1514,7 @@ fn the_pi_5_map_says_which_devices_the_machine_has() {
     assert!(pi5(b3::PM + 0x1c));
     assert!(pi5(b3::RNG + 0x20));
     assert!(pi5(b3::GPIO_AON + 0x4));
+    assert!(pi5(b3::IOMMU[2] + 0x38));
     // The PCIe host and RP1 come with RC15.
     assert!(!pi5(0x10_0012_0000));
     assert!(!pi5(0x1f_0000_0000));
