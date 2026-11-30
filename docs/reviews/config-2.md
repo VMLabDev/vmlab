@@ -38,19 +38,19 @@ limit.
 
 | Code | Severity | Fault in one line |
 |------|----------|-------------------|
-| F17 | wrong result | A host config that does not load is replaced by the defaults at eleven sites without a word; the supervisor then runs on the defaults until it is restarted |
-| F18 | crash, wrong result | An issue in an imported WCL file carries that file's byte offsets, which are applied to the top file: a wrong `file:line:col`, no excerpt, and a panic for a profile file |
-| F19 | wrong result | A share `host = "~/…"` is served from the home directory and checked under the lab root, so the example of the PRD and the manual fails `vmlab validate` |
-| F20 | wrong result | `@dev(workspace_guest = "/.")`, `"/tmp/.."` and `"C:\\."` pass the root check (F13 fix incomplete) |
-| F21 | wrong result | `workspace_max_file = 0` loads, and the syncer then refuses every file that is not empty (F15 fix incomplete) |
-| F22 | wrong result | `subnet_pool` of any prefix and any range loads: a `/28` fails every `up`, and `0.0.0.0/0` hands out `0.0.0.0/24` (brought in by the F7 fix) |
-| F23 | wrong result | A NIC `mac` that no NIC can hold passes: a multicast address, all zeros, the broadcast address |
-| F24 | wrong result | A share's `guest` path is not checked: a relative path, an empty one, a Unix path on a Windows guest |
-| F25 | wrong result | A registry template reference that the pull refuses passes `vmlab validate` |
-| F26 | wrong result | `dns_upstream` with port 0 or the address `0.0.0.0` loads (F11 fix incomplete), and `dns_suffix` is any string |
-| F27 | security | A secret under a mistyped field name is printed by the diagnostic that reports the mistake (F5 fix incomplete) |
-| F28 | wrong result | Two instance ids that differ only in punctuation or case give one effective lab name |
-| F29 | wrong result | A TCP forward and a UDP forward on one host port are refused as duplicates |
+| F17 | wrong result | A host config that does not load is replaced by the defaults at eleven sites without a word; the supervisor then runs on the defaults until it is restarted (fixed, card #976, `6a173b30`) |
+| F18 | crash, wrong result | An issue in an imported WCL file carries that file's byte offsets, which are applied to the top file: a wrong `file:line:col`, no excerpt, and a panic for a profile file (fixed, card #976, `6a173b30`) |
+| F19 | wrong result | A share `host = "~/…"` is served from the home directory and checked under the lab root, so the example of the PRD and the manual fails `vmlab validate` (fixed, card #977, `6c919b59`) |
+| F20 | wrong result | `@dev(workspace_guest = "/.")`, `"/tmp/.."` and `"C:\\."` pass the root check (F13 fix incomplete) (fixed, card #977, `6c919b59`) |
+| F21 | wrong result | `workspace_max_file = 0` loads, and the syncer then refuses every file that is not empty (F15 fix incomplete) (fixed, card #978, `1b92f696`) |
+| F22 | wrong result | `subnet_pool` of any prefix and any range loads: a `/28` fails every `up`, and `0.0.0.0/0` hands out `0.0.0.0/24` (brought in by the F7 fix) (fixed, card #978, `1b92f696`) |
+| F23 | wrong result | A NIC `mac` that no NIC can hold passes: a multicast address, all zeros, the broadcast address (fixed, card #979, `cc13d3f8`) |
+| F24 | wrong result | A share's `guest` path is not checked: a relative path, an empty one, a Unix path on a Windows guest (fixed, card #977, `6c919b59`) |
+| F25 | wrong result | A registry template reference that the pull refuses passes `vmlab validate` (fixed, card #979, `cc13d3f8`) |
+| F26 | wrong result | `dns_upstream` with port 0 or the address `0.0.0.0` loads (F11 fix incomplete), and `dns_suffix` is any string (fixed, card #978, `1b92f696`) |
+| F27 | security | A secret under a mistyped field name is printed by the diagnostic that reports the mistake (F5 fix incomplete) (fixed, card #975, `df634e56`) |
+| F28 | wrong result | Two instance ids that differ only in punctuation or case give one effective lab name (fixed, card #979, `cc13d3f8`) |
+| F29 | wrong result | A TCP forward and a UDP forward on one host port are refused as duplicates (fixed, card #979, `cc13d3f8`) |
 
 ### F17. An unreadable host config becomes the defaults (wrong result)
 
@@ -96,6 +96,11 @@ limit.
      `decide_on_host` has no such seam, and `.unwrap_or(true)` is the fault.
 - I did not run a supervisor under a broken file. The statement about the
   trunk and the resolver is from the code named above.
+- Fixed in card #976, `6a173b30`. A host config that does not load is an
+  error: the supervisor and the lab daemon refuse to start on it,
+  `vmlab validate` reports it for every lab, a template push fails on it, the NOCOW
+  decision leaves the directory as it is and warns, and the viewer, the
+  shared-app clients and the build log warn that the defaults are used.
 
 ### F18. An issue in an imported file is placed in the top file (crash, wrong result)
 
@@ -136,6 +141,10 @@ limit.
      definition with `arch = "bogus"`. No issue may carry a span that is
      outside the top file. Today the span is at offset 1754 of a top file of
      176 bytes.
+- Fixed in card #976, `6a173b30`. A span of an imported file is an address
+  past the end of the top file (`src/config/sources.rs`), and each loader
+  gives an issue the name, line, column and excerpt of its own file.
+  `line_col` no longer panics on an offset inside a character.
 
 ### F19. A `~` share is checked under the lab root (wrong result)
 
@@ -158,6 +167,8 @@ limit.
   `share { host = "~" guest = "/mnt/h" }` must give no "is not a directory"
   issue when the home directory exists. Today it gives one, and it gives none
   after `<root>/~` is created.
+- Fixed in card #977, `6c919b59`. The share existence check tests the path the
+  runtime serves (`resolve_share_host`).
 
 ### F20. A guest root spelled with dots passes (wrong result, F13 fix incomplete)
 
@@ -175,6 +186,8 @@ limit.
   issue. Today each gives none.
 - I did not trace what the agent does with such a path. I assume the guest's
   file system resolves it to the root.
+- Fixed in card #977, `6c919b59`. A guest root spelled with `.` or `..`
+  components is read as a root and refused.
 
 ### F21. `workspace_max_file = 0` loads (wrong result, F15 fix incomplete)
 
@@ -187,6 +200,8 @@ limit.
 - Proof: unit test `a_zero_workspace_cap_is_refused_at_load` in
   `src/config/host.rs`: `host_err("host { workspace_max_file = 0 }\n")` must
   name the field. Today `HostConfig::parse` returns `Ok`.
+- Fixed in card #978, `1b92f696`. Host config loading refuses
+  `workspace_max_file = 0`.
 
 ### F22. Any `subnet_pool` loads (wrong result, brought in by the F7 fix)
 
@@ -204,6 +219,8 @@ limit.
   `src/config/host.rs`: `host_err` for `subnet_pool = "10.0.0.0/28"`,
   `"0.0.0.0/0"` and `"224.0.0.0/4"` must name the field. Today all three
   parse.
+- Fixed in card #978, `1b92f696`. Host config loading refuses a `subnet_pool`
+  that cannot supply a usable `/24` or that overlaps a reserved range.
 
 ### F23. A MAC that no NIC can hold passes (wrong result)
 
@@ -223,6 +240,8 @@ limit.
   an issue. Today none does.
 - I did not start a guest with such an address. The statement about Linux is
   from the kernel's `eth_validate_addr`, not from a run.
+- Fixed in card #979, `cc13d3f8`. Validation refuses an all-zero, multicast,
+  broadcast or malformed MAC.
 
 ### F24. A share's `guest` path is not checked (wrong result)
 
@@ -240,6 +259,8 @@ limit.
   `src/config/validate.rs`: `guest = "mnt/src"` and `guest = ""` on a
   `linux` profile, and `guest = "/mnt/x"` on `windows-11`, each with
   `name = "n"`, must each give an issue. Today none does.
+- Fixed in card #977, `6c919b59`. A share `guest` must be an absolute path for
+  the machine's family. A Windows guest also takes a bare drive letter.
 
 ### F25. A registry reference the pull refuses passes validation (wrong result)
 
@@ -255,6 +276,8 @@ limit.
   `src/config/validate.rs`: a VM with that template and an `arch` must give
   an issue. Today `validate` returns none, and `Reference::parse` of the same
   text is an error.
+- Fixed in card #979, `cc13d3f8`. Validation parses a registry template
+  reference with the parser the pull uses.
 
 ### F26. `dns_upstream` port 0 and any `dns_suffix` load (wrong result, F11 fix incomplete)
 
@@ -271,6 +294,9 @@ limit.
   `src/config/host.rs`: `host_err` for `dns_upstream = "10.0.0.1:0"`,
   `dns_upstream = "0.0.0.0"`, `dns_suffix = ""` and
   `dns_suffix = "has space"` must name the field. Today all four parse.
+- Fixed in card #978, `1b92f696`. Host config loading refuses a `dns_upstream`
+  with port 0 or an unspecified address, and a `dns_suffix` that is not a
+  valid name.
 
 ### F27. A secret under a mistyped field name is printed (security, F5 fix incomplete)
 
@@ -289,6 +315,8 @@ limit.
   `password`. The rendered report must not hold the value. Today it does.
 - How bad: low. It needs a mistake in the one field, and the output goes to
   the terminal or the CI log of the person who wrote the file.
+- Fixed in card #975, `df634e56`. Every field the schema does not declare is
+  starred in a diagnostic.
 
 ### F28. Two instance ids give one effective name (wrong result)
 
@@ -305,6 +333,9 @@ limit.
 - Proof: unit test `two_instances_have_two_names` in `src/instance.rs`:
   `effective_name("demo", "fix_1")` and `effective_name("demo", "fix-1")`
   must differ. Today they are equal.
+- Fixed in card #979, `cc13d3f8`. The effective name takes a hash when
+  slugging changes the instance id, the declared name holds a hyphen, or the
+  name is shortened.
 
 ### F29. TCP and UDP forwards on one host port are duplicates (wrong result)
 
@@ -321,6 +352,9 @@ limit.
 - I did not read `src/labd/forward_plan.rs` to see that the install keys on
   the protocol too. If it does not, the rule is right and the fault is
   there.
+- Fixed in card #979, `cc13d3f8`. A TCP and a UDP forward may share a host
+  port, in validation and in the forward plan. Overlapping protocols still
+  conflict.
 
 ## Notes
 
