@@ -35,16 +35,16 @@ F20 again and nothing else.
 
 | Code | Severity | Fault in one line |
 |------|----------|-------------------|
-| F12 | wrong result | A backing chain of more than 9 files is refused, and nothing limits how often a lab is frozen |
-| F13 | wrong result | Refcount recovery refuses an image whose last compressed cluster ends inside the last sector of the file, so the image cannot be opened for writing (F7 fix incomplete) |
-| F14 | data loss | `convert` deletes an existing destination before it knows that the source opens |
-| F15 | wrong result | `resize` to 2 EiB or more succeeds without growing the L1 table, and QEMU then refuses the image |
-| F16 | wrong result | `create` writes a backing file name of more than 1023 bytes, which no open accepts |
-| F17 | wrong result | A safe rebase with a relative backing path compares against one file and records a name that resolves to another |
-| F18 | wrong result | `create` and `convert` accept a size that is not a multiple of 512, and the last part of a sector is cut off |
-| F19 | cosmetic | An online snapshot of a version 2 image writes zero-flag entries, which QEMU reports as corruption |
-| F20 | cosmetic | Applying a snapshot with a shorter L1 table leaks the clusters of the longer table |
-| F21 | cosmetic | A failed `create` leaves a file at the destination, and `up` takes an existing file as the machine's disk |
+| F12 | wrong result | A backing chain of more than 9 files is refused, and nothing limits how often a lab is frozen (fixed, card #1057, `d93fa6ce`) |
+| F13 | wrong result | Refcount recovery refuses an image whose last compressed cluster ends inside the last sector of the file, so the image cannot be opened for writing (F7 fix incomplete) (fixed, card #1058, `a11b0c25`) |
+| F14 | data loss | `convert` deletes an existing destination before it knows that the source opens (fixed, card #1055, `f9ab395e`) |
+| F15 | wrong result | `resize` to 2 EiB or more succeeds without growing the L1 table, and QEMU then refuses the image (fixed, card #1056, `f29c35f1`) |
+| F16 | wrong result | `create` writes a backing file name of more than 1023 bytes, which no open accepts (fixed, card #1057, `d93fa6ce`) |
+| F17 | wrong result | A safe rebase with a relative backing path compares against one file and records a name that resolves to another (fixed, card #1057, `d93fa6ce`) |
+| F18 | wrong result | `create` and `convert` accept a size that is not a multiple of 512, and the last part of a sector is cut off (fixed, card #1056, `f29c35f1`) |
+| F19 | cosmetic | An online snapshot of a version 2 image writes zero-flag entries, which QEMU reports as corruption (fixed, card #1059, `25799220`) |
+| F20 | cosmetic | Applying a snapshot with a shorter L1 table leaks the clusters of the longer table (fixed, card #1059, `25799220`) |
+| F21 | cosmetic | A failed `create` leaves a file at the destination, and `up` takes an existing file as the machine's disk (fixed, card #1058, `a11b0c25`) |
 
 F14 has the strongest severity word and is third, because no vmlab caller
 gives it a destination that holds data which is not about to be replaced. F12
@@ -85,6 +85,8 @@ in a way that is not common.
   gives without a depth limit. When the limit stays, the test is a plan test
   in `src/freeze/plan.rs`: a freeze of a disk whose chain is at the limit is
   refused before the first step, with a message that names `thaw`.
+- Fixed in card #1057, `d93fa6ce`. Backing chains open without the depth
+  limit, and a check on device and inode refuses a loop.
 
 ### F13. Recovery refuses a compressed cluster that ends the file (wrong result)
 
@@ -123,6 +125,8 @@ in a way that is not common.
   cluster and `flush`. Expected: success, `qemu-img check` exits 0, and the
   first cluster still reads 64 KiB of `0x03`. Today: the open fails. The same
   test for a version 3 image with the dirty bit set in the header.
+- Fixed in card #1058, `a11b0c25`. Recovery counts a compressed cluster only
+  up to the end of the file when the file ends inside its last sector.
 
 ### F14. `convert` deletes the destination before the source opens (data loss)
 
@@ -150,6 +154,8 @@ in a way that is not common.
   `convert_of_a_missing_snapshot_keeps_the_destination`: a destination made
   with the `patterned` helper, the failing convert, then `first_bytes(dest)`.
   Expected: the pattern. Today: the file is gone.
+- Fixed in card #1055, `f9ab395e`. `convert` opens the source before it
+  removes the destination.
 
 ### F15. `resize` to 2 EiB or more does not grow the L1 table (wrong result)
 
@@ -181,6 +187,9 @@ in a way that is not common.
   `1 << 60`, `1 << 61` and `1 << 62` on a `testsupport::blank` image,
   `resize_grow` returns an error and `size()` is unchanged. Today the second
   and third calls succeed.
+- Fixed in card #1056, `f29c35f1`. `ensure_l1_covers` compares the L1 entry
+  count with `MAX_L1_ENTRIES` before the cast, so a resize to 2 EiB or more is
+  refused and the image stays as it was.
 
 ### F16. `create` writes a backing name that no open accepts (wrong result)
 
@@ -205,6 +214,8 @@ in a way that is not common.
   under nested directories with a path of 1100 bytes, then
   `create_linked_clone`. Expected: an error, and no file at the destination.
   Today: success, and `Qcow2Image::open` of the clone fails.
+- Fixed in card #1057, `d93fa6ce`. `create` and `set_backing` refuse a backing
+  name of more than 1023 bytes before the file is made.
 
 ### F17. A safe rebase resolves a relative backing path in two ways (wrong result)
 
@@ -242,6 +253,8 @@ in a way that is not common.
   the rebase that names the relative path. Today: the content of
   `sub/new.qcow2`. The test changes the working directory, so it must run
   in a child process or hold a lock that other tests of the crate share.
+- Fixed in card #1057, `d93fa6ce`. A safe rebase resolves a relative backing
+  name against the directory of the image.
 
 ### F18. A size that is not a multiple of 512 loses the end of the disk (wrong result)
 
@@ -275,6 +288,8 @@ in a way that is not common.
   bytes. Run it on both image tools (`on_both_tools!` in
   `src/template/qimg.rs`) with `image_info` after `convert_to_qcow2`:
   expected is the same `virtual_size` from both.
+- Fixed in card #1056, `f29c35f1`. `Qcow2Image::create` rounds the size up to
+  a multiple of 512.
 
 ### F19. An online snapshot of a version 2 image writes zero-flag entries (cosmetic)
 
@@ -307,6 +322,8 @@ in a way that is not common.
   table it points at. Expected: no entry has bit 0. Today: the first entry
   is 1. The snapshot must still hold the vmstate: `snapshot_apply("s")` and
   `read_vmstate` give the 4096 bytes.
+- Fixed in card #1059, `25799220`. An online snapshot of a version 2 image
+  clears the vmstate mappings without the version 3 zero flag.
 
 ### F20. Applying a snapshot with a shorter L1 leaks the longer table (cosmetic)
 
@@ -335,6 +352,8 @@ in a way that is not common.
 - Proof: S2 test `applying_a_snapshot_from_before_a_large_grow_leaks_nothing`:
   the commands above through `Qcow2Image`, then `qemu-img check`. Expected:
   exit 0. Today: exit 3.
+- Fixed in card #1059, `25799220`. Applying a snapshot with a shorter L1 table
+  frees the clusters of the longer one.
 
 ### F21. A failed `create` leaves a file that `up` takes as the disk (cosmetic)
 
@@ -365,6 +384,8 @@ in a way that is not common.
   is a qcow2 image with an unknown incompatible feature bit set in its
   header. Expected: an error and no file at the destination. Today: the file
   exists.
+- Fixed in card #1058, `a11b0c25`. `create` removes the file when a later step
+  fails, and leaves a file that existed before alone.
 
 ## Notes
 
