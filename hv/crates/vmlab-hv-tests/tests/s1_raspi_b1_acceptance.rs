@@ -721,7 +721,10 @@ fn acceptance(which: &Image, board: &Board) {
         return;
     };
     let dir = tempfile::Builder::new()
-        .prefix(&format!("hv-s1-raspi-b1-ro4-{}-{}-", which.name, board.name))
+        .prefix(&format!(
+            "hv-s1-raspi-b1-ro4-{}-{}-",
+            which.name, board.name
+        ))
         .tempdir()
         .unwrap();
     // The board's network function on a peer that gives the lease (RC12's).
