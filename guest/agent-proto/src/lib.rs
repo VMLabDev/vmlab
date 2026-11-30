@@ -572,7 +572,9 @@ pub enum HostMsg {
     /// a logoff (apps console H7): the password is stored as the LSA secret
     /// `DefaultPassword`, never as a registry value, and the Winlogon values
     /// `AutoAdminLogon`, `DefaultUserName` and `DefaultDomainName` are set.
-    /// A plain `DefaultPassword` value and `AutoLogonCount` are removed.
+    /// A plain `DefaultPassword` value and `AutoLogonCount` are removed, and
+    /// the policy `EnableFirstLogonAnimation` is set to 0 so the first
+    /// sign-in animation of a fresh account does not cover the desktop.
     /// Written only where they differ. The agent replies
     /// [`AgentMsg::AutologonSet`] or [`AgentMsg::AutologonFailed`]. Only sent
     /// to an agent advertising [`features::AUTOLOGON`]; `elevated` is unused.
