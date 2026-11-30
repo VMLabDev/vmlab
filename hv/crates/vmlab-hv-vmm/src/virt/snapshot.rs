@@ -100,10 +100,12 @@ impl SavedCpu {
                 .zip(state.system.regs)
                 .map(|(row, value)| (row.name.into(), value))
                 .collect(),
-            timers: state
-                .system
-                .timers
-                .map(|timer| (timer.control, timer.compare)),
+            // The timers of EL2 belong to a model with EL2, whose snapshots
+            // come with its entry at EL2 (card Z5 of phase asahi).
+            timers: [0, 1].map(|at| {
+                let timer = state.system.timers[at];
+                (timer.control, timer.compare)
+            }),
         }
     }
 
@@ -119,7 +121,9 @@ impl SavedCpu {
             if saved.peek().is_some_and(|(name, _)| name == row.name) {
                 saved.next();
                 rows.push(at);
-            } else if row.requires.is_none_or(|field| field.holds(&state.system)) {
+            } else if row.requires.is_none_or(|field| field.holds(&state.system))
+                && state.system.model.extensions.contains(row.needs)
+            {
                 return None;
             }
         }

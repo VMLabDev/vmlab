@@ -261,9 +261,11 @@ impl Leader {
         }
         self.rsp.monitor("system_reset")?;
         let core = self.rsp.core()?;
-        if core.cpsr & 0xf != 5 {
+        // EL1 with SP_EL1, or EL2 with SP_EL2 on `virt,virtualization=on`
+        // (the group `el2`, card Z4 of phase asahi).
+        if core.cpsr & 0xf != 5 && core.cpsr & 0xf != 9 {
             return Err(other(format!(
-                "QEMU is at CPSR {:#x} after a reset, not at EL1 with SP_EL1",
+                "QEMU is at CPSR {:#x} after a reset, not at EL1 with SP_EL1 or EL2 with SP_EL2",
                 core.cpsr
             )));
         }

@@ -268,6 +268,11 @@ pub struct Follower {
     pub lead: super::lead::Lead,
     /// The rounds that ended at a word of T3, by its record and features.
     pub outside: BTreeMap<String, u64>,
+    /// The records of a round at EL2 until our side takes the leader's
+    /// values of the registers of EL2 (`load`): the prelude that sets E2H
+    /// and TGE runs without a compare of the system registers, and the
+    /// record after it gives the values. 0: none.
+    adopt_el2: usize,
 }
 
 /// What our side expects from QEMU next, after it stopped at an instruction.
@@ -360,8 +365,10 @@ fn counter_read(encoding: u32) -> Adopt {
     match (encoding >> 5) & 0xffff {
         // CNTPCT_EL0 and CNTVCT_EL0.
         0xdf01 | 0xdf02 => Adopt::Counter(rt, true),
-        // CNTP_TVAL_EL0 and CNTV_TVAL_EL0.
-        0xdf10 | 0xdf18 => Adopt::Counter(rt, false),
+        // CNTP_TVAL_EL0 and CNTV_TVAL_EL0, and at EL2 CNTHP_TVAL_EL2,
+        // CNTHV_TVAL_EL2, CNTP_TVAL_EL02 and CNTV_TVAL_EL02 (card Z4 of
+        // phase asahi).
+        0xdf10 | 0xdf18 | 0xe710 | 0xe718 | 0xef10 | 0xef18 => Adopt::Counter(rt, false),
         _ => Adopt::Nothing,
     }
 }
@@ -393,6 +400,7 @@ fn kind_of(cause: Cause) -> &'static str {
             Exception::FpAccess => "FP access trap",
             Exception::IllegalState => "illegal execution state",
             Exception::SupervisorCall(_) => "SVC",
+            Exception::HypervisorCall(_) => "HVC",
             Exception::SystemTrap(_) => "trapped system instruction",
             Exception::InstructionAbort(status) => match status >> 2 {
                 0 => "instruction abort, address size fault",
@@ -502,6 +510,7 @@ impl Follower {
             pstate_mask: u32::MAX,
             lead: super::lead::Lead::CortexA53,
             outside: BTreeMap::new(),
+            adopt_el2: 0,
         }
     }
 
@@ -529,11 +538,32 @@ impl Follower {
         for (address, bytes) in &round.memory {
             self.load_memory(*address, bytes)?;
         }
-        if round.start.cpsr & 0x0fff_ffff != super::CPSR_EL1H {
-            return Err(io::Error::other("a round must start at EL1 with SP_EL1"));
+        let el2 = round.start.cpsr & 0x0fff_ffff == super::system::el2::CPSR_EL2H
+            && self
+                .model
+                .extensions
+                .contains(crate::sysreg::Extensions::EL2);
+        if round.start.cpsr & 0x0fff_ffff != super::CPSR_EL1H && !el2 {
+            return Err(io::Error::other(
+                "a round must start at EL1 with SP_EL1, or at EL2 with SP_EL2 on a model with EL2",
+            ));
         }
         // Our CPU after a reset, as the CPU of the lockstep.
-        let mut state = State::reset_as(round.start.pc, self.model);
+        let mut state = if el2 {
+            State::reset_at_el2(round.start.pc, self.model)
+        } else {
+            State::reset_as(round.start.pc, self.model)
+        };
+        // The registers of EL2 have no architectural reset: a round at EL2
+        // takes the leader's after its prelude (card Z4 of phase asahi).
+        // Until the prelude has set E2H, the leader's plugin reads an EL1
+        // name as the register of EL1, and ours, whose E2H is always set,
+        // as the register of EL2.
+        self.adopt_el2 = if el2 && round.reset {
+            super::system::el2::prelude().len() + 1
+        } else {
+            0
+        };
         for (name, value) in self.lead.resets() {
             state.system.regs[crate::sysreg::index(name)] = *value;
         }
@@ -1406,6 +1436,30 @@ impl Follower {
 
     /// A round of system instructions: both sides start from a reset and
     /// take the exceptions of the stream (card C6).
+    /// Take the leader's values of the compared registers of EL2 (card Z4
+    /// of phase asahi): their reset is no part of the architecture. E2H
+    /// stays set on our side (E1).
+    fn adopt_el2_registers(&mut self, system: &[u64]) {
+        let state = &mut self.cpu.state;
+        for (register, value) in self.compared.iter().zip(system) {
+            let Some(row) = register.row else {
+                continue;
+            };
+            if crate::sysreg::ROWS[row]
+                .needs
+                .contains(crate::sysreg::Extensions::EL2)
+            {
+                let value = if row == crate::sysreg::reg::HCR_EL2 {
+                    value | crate::sysreg::HCR_E2H
+                } else {
+                    *value
+                };
+                crate::sysreg::poke(state, row, value);
+            }
+        }
+        state.refresh();
+    }
+
     fn run_system(&mut self, round: &Round) -> io::Result<Outcome> {
         self.monitor_stale = false;
         self.load(round)?;
@@ -1451,11 +1505,24 @@ impl Follower {
                     // The bits of PSTATE that our CPU does not have, and the
                     // bits of a register outside the mask of the model (T4).
                     core.cpsr &= self.pstate_mask;
+                    let mut settling = false;
+                    if self.adopt_el2 > 0 {
+                        self.adopt_el2 -= 1;
+                        if self.adopt_el2 == 0 {
+                            self.adopt_el2_registers(&system);
+                        } else {
+                            settling = true;
+                        }
+                    }
                     for (register, value) in self.compared.iter().zip(system.iter_mut()) {
-                        if register.qemu == "SPSR_EL1" {
+                        if matches!(register.qemu, "SPSR_EL1" | "SPSR_EL2") {
                             *value &= u64::from(self.pstate_mask) | !0xffff_ffff;
                         }
-                        *value &= self.lead.compare_mask(register.row);
+                        *value &= self.lead.compare_mask(
+                            register
+                                .row
+                                .map(|row| super::plugin_row(row, &self.cpu.state)),
+                        );
                     }
                     let mut vectors = vectors;
                     if self.lead.masked()
@@ -1529,13 +1596,17 @@ impl Follower {
                             break Err(difference);
                         }
                     }
-                    let ours_system = compare_system.then(|| {
+                    let ours_system = (compare_system && !settling).then(|| {
                         let mut ours = system_of(&self.cpu.state, &self.compared);
                         for (register, value) in self.compared.iter().zip(ours.iter_mut()) {
-                            if register.qemu == "SPSR_EL1" {
+                            if matches!(register.qemu, "SPSR_EL1" | "SPSR_EL2") {
                                 *value &= u64::from(self.pstate_mask) | !0xffff_ffff;
                             }
-                            *value &= self.lead.compare_mask(register.row);
+                            *value &= self.lead.compare_mask(
+                                register
+                                    .row
+                                    .map(|row| super::plugin_row(row, &self.cpu.state)),
+                            );
                         }
                         ours
                     });

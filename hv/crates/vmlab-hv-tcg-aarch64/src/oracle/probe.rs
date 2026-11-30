@@ -158,7 +158,11 @@ pub fn parse(text: &str) -> Probe {
 pub fn model_mask(row: usize) -> Option<u64> {
     let info = &ROWS[row];
     match info.kind {
-        Kind::Stored if info.el1 == Rw::Rw && info.mask != 0 && info.mask != u64::MAX => {
+        Kind::Stored
+            if (info.el1 == Rw::Rw || info.el2 == Rw::Rw)
+                && info.mask != 0
+                && info.mask != u64::MAX =>
+        {
             Some(info.mask)
         }
         Kind::Special(sysreg::Special::Fpcr) => Some(sysreg::FPCR_MASK),

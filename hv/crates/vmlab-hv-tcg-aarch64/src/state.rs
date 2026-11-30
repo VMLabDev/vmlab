@@ -215,6 +215,8 @@ impl Default for State {
 impl State {
     /// The state after a reset into EL1 with SP_EL1 and every interrupt
     /// masked, as the `virt` machine starts its firmware (DESIGN.md G4, V2).
+    /// A model with EL2 starts at EL1 too: the entry level is the machine's
+    /// (`reset_at_el2`).
     pub fn reset(pc: u64) -> Self {
         Self::reset_as(pc, &V8_0)
     }
@@ -247,18 +249,96 @@ impl State {
         state
     }
 
+    /// As `reset_as`, at EL2 with SP_EL2, for a model with EL2 (E1 of phase
+    /// asahi): where the real chip starts its boot stage.
+    pub fn reset_at_el2(pc: u64, model: &'static CpuModel) -> Self {
+        let mut state = Self::reset_as(pc, model);
+        assert!(state.has_el2(), "{} has no EL2", model.name);
+        state.context.el = 2;
+        state.refresh();
+        state
+    }
+
     /// Bring the part of the context that follows from the system registers
-    /// up to date. Whoever changes the level, CPACR_EL1 or TCR_EL1 calls
-    /// this.
+    /// up to date. Whoever changes the level, CPACR_EL1, TCR_EL1, or on a
+    /// model with EL2 HCR_EL2 and the registers of EL2, calls this.
     pub fn refresh(&mut self) {
-        let fpen = (self.system.regs[reg::CPACR_EL1] >> 20) & 3;
+        let host = self.host();
+        let regs = &self.system.regs;
+        let (cpacr, tcr, sctlr) = if host {
+            (
+                regs[reg::CPTR_EL2],
+                regs[reg::TCR_EL2],
+                regs[reg::SCTLR_EL2],
+            )
+        } else {
+            (
+                regs[reg::CPACR_EL1],
+                regs[reg::TCR_EL1],
+                regs[reg::SCTLR_EL1],
+            )
+        };
+        // CPTR_EL2 has the layout of CPACR_EL1 with E2H set (E4 of phase
+        // asahi): FPEN 1 traps EL0 alone.
+        let fpen = (cpacr >> 20) & 3;
         self.context.fp = fpen == 3 || (fpen == 1 && self.context.el != 0);
-        self.context.tbi = crate::mmu::tbi_of_instructions(self.system.regs[reg::TCR_EL1]);
-        self.context.strict = strict_alignment(self.system.regs[reg::SCTLR_EL1]);
-        self.context.uao = self.uao && self.context.el != 0;
+        // In the regime of EL1 on a model with EL2, CPTR_EL2 traps FP to
+        // EL2 too: with E2H set, while FPEN has its bit 0 clear (E5 of phase
+        // asahi). `exception::target_el` sends that trap to EL2.
+        if crate::exception::cptr_traps_fp(self) {
+            self.context.fp = false;
+        }
+        self.context.tbi = crate::mmu::tbi_of_instructions(tcr);
+        self.context.strict = strict_alignment(sctlr);
+        // `LDTR` and `STTR` at EL2 are accesses of EL0 only while TGE is
+        // set: EL0 then runs in the regime of EL2 (E5 of phase asahi).
+        let el2_privileged = self.context.el == 2 && regs[reg::HCR_EL2] & sysreg::HCR_TGE == 0;
+        self.context.uao = (self.uao || el2_privileged) && self.context.el != 0;
         self.context.lse2 = self.system.model.extensions.contains(Extensions::LSE2);
-        self.context.naa =
-            self.context.lse2 && self.system.regs[reg::SCTLR_EL1] & crate::sysreg::sctlr::NAA != 0;
+        self.context.naa = self.context.lse2 && sctlr & crate::sysreg::sctlr::NAA != 0;
+    }
+
+    /// Whether the current level runs in the regime of EL2 (E6 of phase
+    /// asahi): at EL2, and at EL0 while HCR_EL2.TGE is set. Its control
+    /// registers are then those of EL2: SCTLR_EL2, TCR_EL2, CPTR_EL2,
+    /// CNTHCTL_EL2. Never on a model without EL2, where nothing writes
+    /// HCR_EL2.
+    #[inline]
+    pub fn host(&self) -> bool {
+        match self.context.el {
+            0 => self.system.regs[reg::HCR_EL2] & sysreg::HCR_TGE != 0,
+            1 => false,
+            _ => true,
+        }
+    }
+
+    /// The SCTLR of the regime of the current level: its EL0 controls
+    /// (UMA, UCT, DZE, UCI, nTWI, nTWE) are those that EL0 runs under.
+    #[inline]
+    pub fn sctlr(&self) -> u64 {
+        self.system.regs[if self.host() {
+            reg::SCTLR_EL2
+        } else {
+            reg::SCTLR_EL1
+        }]
+    }
+
+    /// The control of EL0's access to the counters and timers of the
+    /// regime: CNTHCTL_EL2 (with E2H set) in the regime of EL2, else
+    /// CNTKCTL_EL1.
+    #[inline]
+    pub fn cntkctl(&self) -> u64 {
+        self.system.regs[if self.host() {
+            reg::CNTHCTL_EL2
+        } else {
+            reg::CNTKCTL_EL1
+        }]
+    }
+
+    /// Whether the model has EL2 (phase asahi E3 to E8).
+    #[inline]
+    pub fn has_el2(&self) -> bool {
+        self.system.model.extensions.contains(Extensions::EL2)
     }
 
     /// `address` as a PC: with TCR.TBI of its half set, the top byte is the
@@ -414,10 +494,12 @@ impl State {
 
     /// Put a PSTATE in the layout of `cpsr` into the state. The stack
     /// pointers stay in their slots. `false`: the value names no state of
-    /// this CPU (AArch32, EL2 or EL3, a reserved mode), and nothing changes.
+    /// this CPU (AArch32, EL3, EL2 on a model without it, a reserved mode),
+    /// and nothing changes.
     pub fn set_cpsr(&mut self, cpsr: u32) -> bool {
         let level = (cpsr >> 2) as u8 & 3;
-        if cpsr & 0x12 != 0 || level > 1 || (level == 0 && cpsr & 1 != 0) {
+        let highest = if self.has_el2() { 2 } else { 1 };
+        if cpsr & 0x12 != 0 || level > highest || (level == 0 && cpsr & 1 != 0) {
             return false;
         }
         self.set_nzcv((cpsr >> 28) as u8);

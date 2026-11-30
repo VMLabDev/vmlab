@@ -1467,12 +1467,12 @@ fn the_pi_5_starts_its_a76_at_el1_and_its_second_cpu_through_psci() {
     program.tag(b3::MAILBOX, 0x0003_0087, [0, 0]);
     program.load(5, DATA + 16);
     program.expect(5, 0x8000_0008);
-    // The RNG200 and the SD card's SDHCI are there; the RP1 window reads
-    // 0 (T3, RC15).
+    // The RNG200 and the SD card's SDHCI are there; RP1's window reads
+    // all ones while the host maps nothing (RC15).
     program.load(5, b3::SDIO1 + 0xfc);
     program.push([asm::add(20, 5, 0)]);
-    program.load(5, 0x1f_0000_0000);
-    program.expect(5, 0);
+    program.load(5, b3::PCIE_WINDOW);
+    program.expect(5, 0xffff_ffff);
     // PSCI on SMC: VERSION is 1.1, CPU 0x100 starts at its entry with its
     // context in X0, and AFFINITY_INFO then says it is on.
     program.smc(0x8400_0000, [0; 3]);
@@ -1602,8 +1602,51 @@ fn the_pi_5_map_says_which_devices_the_machine_has() {
     assert!(pi5(b3::RNG + 0x20));
     assert!(pi5(b3::GPIO_AON + 0x4));
     assert!(pi5(b3::IOMMU[2] + 0x38));
-    // The PCIe host and RP1 come with RC15.
-    assert!(!pi5(0x10_0012_0000));
-    assert!(!pi5(0x1f_0000_0000));
+    // The PCIe host, the MIPs and RP1's windows (RC15).
+    assert!(pi5(b3::PCIE + 0x4068));
+    assert!(pi5(b3::MIP0 + 0x40));
+    assert!(pi5(b3::MIP1 + 0x40));
+    assert!(pi5(b3::PCIE_WINDOW));
+    assert!(pi5(b3::PCIE_WINDOW64 + 0x1000));
     assert!(!pi5(map::UART0));
+}
+
+/// RC15: the guest of a Pi 5 maps RP1's window as the host's driver does,
+/// releases PERST# through `PERSTB`, finds RP1 behind the root port of the
+/// BCM2712, puts its BAR 1 at PCI 0 and reads RP1's chip ID at the CPU's
+/// 0x1f_0000_0000, where the tree's `rp1` node puts it.
+#[test]
+fn rp1_answers_behind_the_pcie_host_of_the_pi_5() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = b3::PCIE;
+    let mut program = Program::b3();
+    program
+        .load(5, host)
+        .expect(5, 0x2712_14e4)
+        .load(5, host + 0x4068)
+        .expect(5, 0x80)
+        // Outbound window 0: CPU 0x1f_0000_0000, 4 GiB, at PCI 0.
+        .store(host + 0x400c, 0)
+        .store(host + 0x4010, 0)
+        .store(host + 0x4070, 0xfff0_0000)
+        .store(host + 0x4080, 0x1f)
+        .store(host + 0x4084, 0x1f)
+        // PERST# released: the link is up.
+        .store(host + 0x4064, 4)
+        .load(5, host + 0x4068)
+        .expect(5, 0xb0)
+        .store(host + 0x9000, 1 << 20)
+        .load(5, host + 0x8000)
+        .expect(5, 0x0001_1de4)
+        // BAR 1 at PCI 0, BAR 0 above it, memory decoding on.
+        .store(host + 0x8014, 0)
+        .store(host + 0x8010, 0x41_0000)
+        .store(host + 0x8004, 6)
+        .load(5, b3::PCIE_WINDOW)
+        .expect(5, 0x2000_1927)
+        .print("rp1\n");
+    let desc = pi5_description(dir.path(), 1, 2048, &program.finish());
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "rp1\n");
+    assert_eq!(reason, OFF);
 }
