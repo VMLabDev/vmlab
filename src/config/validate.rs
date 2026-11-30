@@ -6,7 +6,7 @@ use std::net::Ipv4Addr;
 use std::path::Path;
 
 use super::hypervisor::{
-    HostFacts, HypervisorDefaults, HypervisorKind, qemu_refusals, qemu_x86_refusals, vmlab_refusals,
+    HostFacts, HypervisorDefaults, HypervisorKind, qemu_refusals, vmlab_refusals,
 };
 use super::model::*;
 use super::{Issue, IssueList};
@@ -2232,16 +2232,12 @@ fn check_hypervisors(lab: &Lab, ctx: &dyn ValidationContext, issues: &mut IssueL
             hardware.as_ref(),
             ctx.existing_hypervisor(m.name()),
         );
-        // QEMU runs no x86 guest: a setting that puts one there is an error,
-        // and on vmlab-hv what it refuses is one too.
-        for why in qemu_x86_refusals(m, &selection, host, hardware.as_ref()) {
-            issues.push(Issue::at(m.span(), why));
-        }
-        if selection.kind != HypervisorKind::Vmlab {
-            if let MachineCfg::Vm(vm) = m {
-                for why in qemu_refusals(vm) {
-                    issues.push(Issue::at(vm.span, why));
-                }
+        // QEMU runs no machine: a setting that names it is an error, and on
+        // vmlab-hv what it refuses is one too.
+        let removed = qemu_refusals(m, &selection);
+        if !removed.is_empty() {
+            for why in removed {
+                issues.push(Issue::at(m.span(), why));
             }
             continue;
         }

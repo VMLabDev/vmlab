@@ -697,7 +697,6 @@ impl ContainerInstance {
                 .enumerate()
                 .map(|(i, mac)| (*mac, self.dirs.nic_sock(i), self.nic_mtus.get(i).copied()))
                 .collect(),
-            qmp_sock: self.dirs.qmp_sock(),
             ctl_sock: self.dirs.ctl_sock(),
             agent_sock: self.dirs.agent_sock(),
             serial_log: self.dirs.console_log(),
@@ -1518,19 +1517,16 @@ impl super::machine::Machine for ContainerInstance {
         Ok(())
     }
 
-    /// A micro-VM needs the host-arch emulator, and `qemu-img` when it is the
-    /// image tool (`VMLAB_IMAGE_TOOL`): the image tool makes the scratch disk
-    /// and takes the offline snapshots, whichever hypervisor runs the micro-VM.
+    /// A micro-VM needs vmlab-hv, and `qemu-img` when it is the image tool
+    /// (`VMLAB_IMAGE_TOOL`): the image tool makes the scratch disk and takes
+    /// the offline snapshots.
     fn required_binaries(&self) -> Vec<String> {
         let mut needed: Vec<String> = crate::template::qimg::backend()
             .required_binary()
             .map(str::to_string)
             .into_iter()
             .collect();
-        needed.push(match self.hypervisor {
-            HypervisorKind::Qemu => qemu::emulator_binary(&self.resolved.arch),
-            HypervisorKind::Vmlab => self.hv.emulator_binary(&self.resolved.arch),
-        });
+        needed.push(self.hv.emulator_binary(&self.resolved.arch));
         needed
     }
 

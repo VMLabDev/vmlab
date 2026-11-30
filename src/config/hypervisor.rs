@@ -1,11 +1,11 @@
 //! Which hypervisor runs a machine (PRD §22, ADR-0021), and what the second
 //! one cannot run yet.
 //!
-//! A machine names its hypervisor with `hypervisor = "qemu" | "vmlab"`; one
-//! that names none takes an explicit host default, its existing hypervisor,
-//! or automatic selection for new VMs and containers.
-//! `vmlab` is `vmlab-hv`, vmlab's own hypervisor,
-//! which grows phase by phase. [`vmlab_refusals`] is **the** list of what it
+//! Every machine runs on `vmlab-hv`, vmlab's own hypervisor (phase 3d C16):
+//! QEMU runs no machine any more. `hypervisor = "qemu"` on a machine, and a
+//! host default naming QEMU, are refused by [`qemu_refusals`] with the
+//! replacement; an existing QEMU machine moves to vmlab-hv at its next start.
+//! vmlab-hv grows phase by phase. [`vmlab_refusals`] is **the** list of what it
 //! cannot run yet — validation reads it, and so does the lab daemon before
 //! it builds a machine — so a phase that lands shrinks one function.
 
@@ -18,9 +18,11 @@ use crate::qemu::ResolvedVm;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HypervisorKind {
-    /// QEMU, driven over QMP: an aarch64 or riscv64 guest a setting puts
-    /// here to troubleshoot. It runs no x86 guest, and no VM by fallback
-    /// (PRD §22).
+    /// QEMU, which runs no machine any more (phase 3d C16). The name stays
+    /// for what records it: an identity persisted before the removal, which
+    /// moves to vmlab-hv at the next start, an online snapshot QEMU took,
+    /// and a setting [`qemu_refusals`] refuses. The default, because a
+    /// record from before the field existed was QEMU's.
     #[default]
     Qemu,
     /// `vmlab-hv`, driven over its own control protocol.
@@ -53,7 +55,7 @@ impl std::fmt::Display for HypervisorKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct HypervisorDefaults {
     pub container: Option<HypervisorKind>,
-    /// `None` selects vmlab-hv for every x86, aarch64 and riscv64 VM.
+    /// `None` selects vmlab-hv, which runs every VM.
     pub vm: Option<HypervisorKind>,
 }
 
@@ -66,12 +68,10 @@ pub enum SelectionSource {
     HostDefault,
     /// The identity persisted with the machine's disks.
     Existing,
-    /// An existing QEMU machine moving to vmlab-hv at its next start: every
-    /// x86 one and every aarch64 and riscv64 VM. One vmlab-hv refuses fails
-    /// the start.
+    /// An existing QEMU machine moving to vmlab-hv at its next start. One
+    /// vmlab-hv refuses fails the start.
     QemuMigration,
-    /// Automatic selection: vmlab-hv for an x86 guest and an aarch64 or
-    /// riscv64 VM, else vmlab-hv unless [`vmlab_refusals`] names a reason.
+    /// Automatic selection: vmlab-hv, whose refusals are errors.
     Automatic,
 }
 
@@ -83,66 +83,42 @@ pub struct HypervisorSelection {
 }
 
 impl HypervisorDefaults {
-    /// Explicit settings win over persisted identity. Only automatic
-    /// selection of a guest that is neither x86 nor an emulated VM (aarch64,
-    /// riscv64) falls back to QEMU. An x86 guest and an aarch64 or riscv64
-    /// VM select vmlab-hv unless a setting names QEMU, and what vmlab-hv
-    /// refuses of them is an error, never a fallback (§22.4, §22.5); a
-    /// setting that puts an x86 guest on QEMU is refused by
-    /// [`qemu_x86_refusals`].
+    /// Explicit settings win; everything else selects vmlab-hv, an existing
+    /// QEMU machine included, which moves at its next start (§22.3). What
+    /// vmlab-hv refuses is an error, never a fallback: QEMU runs no machine
+    /// (phase 3d C16), and a setting that names it is refused by
+    /// [`qemu_refusals`]. `host` and `hardware` decide nothing any more; the
+    /// refusals read them.
     pub fn select(
         &self,
         machine: MachineCfg<'_>,
-        host: &HostFacts,
-        hardware: Option<&ResolvedVm>,
+        _host: &HostFacts,
+        _hardware: Option<&ResolvedVm>,
         existing: Option<HypervisorKind>,
     ) -> HypervisorSelection {
         let (own, default) = match machine {
             MachineCfg::Vm(vm) => (vm.hypervisor, self.vm),
             MachineCfg::Container(c) => (c.hypervisor, self.container),
         };
-        let explicit = own.or(default);
-        let arch = guest_arch(machine, host, hardware);
-        // An x86 VM and an aarch64 or riscv64 VM have no QEMU fallback:
-        // vmlab-hv is their hypervisor, so what it refuses is an error, said
-        // by validation and again by the daemon at up and start (PRD §22.4,
-        // §22.5, phase 3b P5). Only an explicit setting puts an emulated VM
-        // on QEMU.
-        let no_fallback =
-            x86_guest(&arch) || (matches!(machine, MachineCfg::Vm(_)) && emulated_guest(&arch));
-        if explicit.is_none() && existing == Some(HypervisorKind::Qemu) && no_fallback {
+        if let Some(kind) = own.or(default) {
             return HypervisorSelection {
-                kind: HypervisorKind::Vmlab,
-                source: SelectionSource::QemuMigration,
+                kind,
+                source: if own.is_some() {
+                    SelectionSource::Machine
+                } else {
+                    SelectionSource::HostDefault
+                },
                 fallback_reason: None,
             };
         }
-        if let Some(kind) = explicit.or(existing) {
-            return HypervisorSelection {
-                kind,
-                source: match (own, default) {
-                    (Some(_), _) => SelectionSource::Machine,
-                    (None, Some(_)) => SelectionSource::HostDefault,
-                    (None, None) => SelectionSource::Existing,
-                },
-                fallback_reason: (explicit.is_none() && kind == HypervisorKind::Qemu)
-                    .then(|| format!("{}: keeping existing QEMU machine until destroy or an explicit hypervisor setting", machine.name())),
-            };
-        }
-        // Another architecture falls back to QEMU, saying why.
-        let why = if no_fallback {
-            Vec::new()
-        } else {
-            vmlab_refusals(machine, host, hardware)
-        };
         HypervisorSelection {
-            kind: if why.is_empty() {
-                HypervisorKind::Vmlab
-            } else {
-                HypervisorKind::Qemu
+            kind: HypervisorKind::Vmlab,
+            source: match existing {
+                Some(HypervisorKind::Qemu) => SelectionSource::QemuMigration,
+                Some(HypervisorKind::Vmlab) => SelectionSource::Existing,
+                None => SelectionSource::Automatic,
             },
-            source: SelectionSource::Automatic,
-            fallback_reason: (!why.is_empty()).then(|| why.join("; ")),
+            fallback_reason: None,
         }
     }
 }
@@ -311,29 +287,21 @@ fn vm_refusals(
             } else if emulated {
                 format!(
                     "vm \"{name}\": vmlab-hv emulates {} guests on an x86_64 host only, \
-                     and this host is {} (PRD §22) — use hypervisor = \"qemu\"",
+                     and this host is {} (PRD §22); QEMU runs no machine any more",
                     arch.as_deref().unwrap_or_default(),
                     host.arch
                 )
             } else {
                 format!(
                     "vm \"{name}\": vmlab-hv runs on an x86_64 host only so far, and this host \
-                     is {} (PRD §22) — use hypervisor = \"qemu\"",
+                     is {} (PRD §22); QEMU runs no machine any more",
                     host.arch
                 )
             },
         );
     }
     if !vm.qemu_args.is_empty() {
-        why.push(if emulated {
-            format!(
-                "vm \"{name}\": `qemu_args` is QEMU's own argv, and vmlab-hv has none (PRD §22, \
-                 HV-D16) — remove it and declare the hardware with the vm block's own keys, \
-                 or set hypervisor = \"qemu\" to troubleshoot on QEMU"
-            )
-        } else {
-            qemu_args_refusal(name)
-        });
+        why.push(qemu_args_refusal(name));
     }
     if emulated {
         if vm.accel == Some(AccelMode::Kvm) {
@@ -599,7 +567,7 @@ fn riscv_virt_declared_refusals(vm: &Vm, why: &mut Vec<String>) {
 fn riscv_virt_refusal(name: &str, what: &str, fix: &str) -> String {
     format!(
         "vm \"{name}\": {what} — vmlab-hv's emulated riscv64 `virt` machine does not present \
-         it (PRD §22, phase 3b), and a riscv64 VM has no QEMU fallback; {fix}"
+         it (PRD §22, phase 3b), and QEMU runs no machine any more; {fix}"
     )
 }
 
@@ -992,34 +960,6 @@ fn hardware_refusals(
     }
 }
 
-/// Why QEMU cannot run `vm` as declared — what only vmlab-hv brings, one
-/// sentence per reason; empty when it can. Read by validation for every VM
-/// that runs on QEMU, as [`vmlab_refusals`] is for every one that does not.
-pub fn qemu_refusals(vm: &Vm) -> Vec<String> {
-    let name = &vm.name;
-    let mut why = Vec::new();
-    if vm.gpu.as_ref().is_some_and(|gpu| gpu.virtual_display) {
-        why.push(format!("vm \"{name}\": gpu virtual_display needs hypervisor = \"vmlab\"; QEMU does not support the shared-memory virtual monitor"));
-    }
-    if vm.window_device {
-        why.push(format!(
-            "vm \"{name}\": window_device = true needs hypervisor = \"vmlab\" — QEMU has no \
-             window device of the apps console (PRD §22); set hypervisor = \"vmlab\", or drop \
-             `window_device`"
-        ));
-    }
-    // vmlab gives QEMU no audio device (hv-audio D7): audio is vmlab-hv's.
-    for (key, on) in [("audio", vm.audio), ("microphone", vm.microphone)] {
-        if on {
-            why.push(format!(
-                "vm \"{name}\": {key} = true needs hypervisor = \"vmlab\" — vmlab gives a QEMU \
-                 machine no sound card (PRD §11, §22); set hypervisor = \"vmlab\", or drop `{key}`"
-            ));
-        }
-    }
-    why
-}
-
 /// Whether `arch` is an x86 guest, which runs on vmlab-hv only.
 pub fn x86_guest(arch: &str) -> bool {
     crate::qemu::qemu_arch(arch) == VMLAB_HOST_ARCH
@@ -1037,58 +977,29 @@ fn guest_arch(machine: MachineCfg<'_>, host: &HostFacts, hardware: Option<&Resol
     }
 }
 
-/// Why `machine` may not run as `selection` puts it on QEMU — one sentence
-/// per reason, each naming the replacement; empty when it may. QEMU runs no
-/// x86 or x86_64 guest (HV-D29, MEM-40): vmlab-hv is their only hypervisor,
-/// so an x86 machine that a setting puts on QEMU, or that declares
-/// `qemu_args`, is an error. Other architectures stay on QEMU.
-pub fn qemu_x86_refusals(
-    machine: MachineCfg<'_>,
-    selection: &HypervisorSelection,
-    host: &HostFacts,
-    hardware: Option<&ResolvedVm>,
-) -> Vec<String> {
-    // A board machine is vmlab-hv's alone too (phase raspi RV1): QEMU's
-    // raspi machines are not the ones vmlab describes.
-    if let MachineCfg::Vm(vm) = machine
-        && selection.kind == HypervisorKind::Qemu
-        && let Some(board) = vm.board.or(hardware.and_then(|h| h.board))
-    {
-        return vec![format!(
-            "vm \"{}\": board = \"{}\" runs on vmlab-hv only, with no QEMU fallback (phase \
-             raspi RV1) — set hypervisor = \"vmlab\", or remove the line",
-            vm.name,
-            board.as_str()
-        )];
-    }
-    if !x86_guest(&guest_arch(machine, host, hardware)) {
+/// Why `machine` may not run as `selection` puts it on QEMU — one sentence,
+/// naming the replacement; empty when the selection is vmlab-hv. QEMU runs
+/// no machine any more (phase 3d C16), so a machine's `hypervisor = "qemu"`
+/// and a host default naming QEMU are errors.
+pub fn qemu_refusals(machine: MachineCfg<'_>, selection: &HypervisorSelection) -> Vec<String> {
+    if selection.kind != HypervisorKind::Qemu {
         return Vec::new();
     }
     let (kind, name) = match machine {
         MachineCfg::Vm(vm) => ("vm", &vm.name),
         MachineCfg::Container(c) => ("container", &c.name),
     };
-    // On vmlab-hv, `qemu_args` is one of [`vmlab_refusals`]'s.
-    if selection.kind != HypervisorKind::Qemu {
-        return Vec::new();
-    }
-    let mut why = vec![match selection.source {
+    vec![match selection.source {
         SelectionSource::HostDefault => format!(
             "{kind} \"{name}\": the host config sets `hypervisor {{ {kind} = \"qemu\" }}`, \
-                 and QEMU no longer runs x86 guests (PRD §22) — remove that default or set it \
-                 to \"vmlab\", which runs them"
+             and QEMU runs no machine any more (PRD §22) — remove that default or set it to \
+             \"vmlab\""
         ),
         _ => format!(
-            "{kind} \"{name}\": hypervisor = \"qemu\" no longer runs x86 guests (PRD §22) — \
-                 set hypervisor = \"vmlab\", or remove the line; vmlab-hv runs every x86 machine"
+            "{kind} \"{name}\": hypervisor = \"qemu\" — QEMU runs no machine any more \
+             (PRD §22); set hypervisor = \"vmlab\", or remove the line"
         ),
-    }];
-    if let MachineCfg::Vm(vm) = machine
-        && !vm.qemu_args.is_empty()
-    {
-        why.push(qemu_args_refusal(name));
-    }
-    why
+    }]
 }
 
 /// Why an online snapshot of a running vmlab-hv VM with `hardware` cannot be
@@ -1124,7 +1035,7 @@ fn container_refusals(c: &Container, host: &HostFacts) -> Vec<String> {
     if host.arch != VMLAB_HOST_ARCH {
         why.push(format!(
             "container \"{name}\": vmlab-hv runs containers under KVM on x86_64 only so far, \
-             and this host is {} (PRD §22) — use hypervisor = \"qemu\"",
+             and this host is {} (PRD §22); QEMU runs no machine any more",
             host.arch
         ));
     } else if !host.kvm {
@@ -1156,7 +1067,7 @@ fn kvm_required(kind: &str, name: &str) -> String {
 fn arch_refusal(kind: &str, name: &str, arch: &str) -> String {
     format!(
         "{kind} \"{name}\": hypervisor = \"vmlab\" runs x86_64, aarch64 and riscv64 guests only \
-         so far, and this is {arch} (PRD §22) — use hypervisor = \"qemu\""
+         so far, and this is {arch} (PRD §22); QEMU runs no machine any more"
     )
 }
 

@@ -115,9 +115,9 @@ pub struct ResolvedVm {
     /// from KVM by the lab daemon at start and handed to the builder.
     pub tsc: Option<TscMode>,
     /// The accelerator a layer asked for (§5.2), VM > template > profile,
-    /// with the layer that asked. `None` keeps vmlab's choice — KVM when
-    /// usable, TCG otherwise; the launch decision itself is
-    /// [`crate::qemu::plan_accel`]'s.
+    /// with the layer that asked. vmlab-hv takes none as a choice: what a
+    /// guest runs under is [`crate::qemu::Accel::for_guest`], and a request
+    /// that disagrees is one of the refusals of §22.
     pub accel: Option<AccelRequest>,
     pub gpu: Option<Gpu>,
     pub qemu_args: Vec<String>,

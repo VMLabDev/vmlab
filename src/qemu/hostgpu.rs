@@ -440,33 +440,6 @@ pub struct RenderPlan {
     pub env: ChildEnv,
 }
 
-impl RenderPlan {
-    /// The `-L` directory a host GPU's own QEMU is handed (§5.2): the stock
-    /// QEMU's data directory, so a minimal build finds the firmware and
-    /// option ROMs it was never installed beside. QEMU still searches its
-    /// own data directory after `-L`, so a full build loses nothing. `None`
-    /// for the stock emulator, which needs no help, and when `PATH` holds
-    /// no stock QEMU with a data directory.
-    pub fn data_dir(&self, arch: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-        self.qemu_binary.as_ref()?;
-        stock_data_dir(arch, path)
-    }
-}
-
-/// The stock QEMU's data directory: `<prefix>/share/qemu` for the
-/// `qemu-system-<arch>` the search path `path` finds (symlinks followed,
-/// so a `/usr/local/bin` link into `/opt/qemu/bin` reads `/opt/qemu`), and
-/// only when that directory exists.
-pub fn stock_data_dir(arch: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    let bin = super::emulator_binary(arch);
-    let found = std::env::split_paths(path?)
-        .map(|d| d.join(&bin))
-        .find(|p| p.is_file())?;
-    let real = found.canonicalize().unwrap_or(found);
-    let dir = real.parent()?.parent()?.join("share/qemu");
-    dir.is_dir().then_some(dir)
-}
-
 /// A host GPU's `qemu_binary` must be a runnable file, and one named
 /// `qemu-system-<a>` must be for the VM's QEMU arch; a name of any other
 /// form is taken as given. `arch` is `None` where the VM's arch is not
@@ -514,15 +487,6 @@ pub fn apply_qemu_env(gpu: &str, env: &mut ChildEnv, extra: &[(String, String)])
         env.set.push((key.clone(), value.clone()));
     }
     Ok(())
-}
-
-/// The emulator to spawn: a host GPU's `qemu_binary` (a
-/// [`RenderPlan::qemu_binary`]), else `qemu-system-<arch>` from PATH.
-pub fn emulator(qemu_binary: Option<&Path>, arch: &str) -> String {
-    match qemu_binary {
-        Some(path) => path.display().to_string(),
-        None => super::emulator_binary(arch),
-    }
 }
 
 /// The functions of a passed-through card that go to the guest with it, in
@@ -1599,10 +1563,6 @@ mod tests {
         h.gpus[1].address = "0000:03:00.0".into();
         let pt = render_plan(Some(&gpu(GpuMode::Passthrough, None)), &h, &sysfs).unwrap();
         assert_eq!(pt.qemu_binary.as_deref(), Some(bin.as_path()));
-        assert_eq!(
-            emulator(pt.qemu_binary.as_deref(), "x86_64"),
-            bin.display().to_string()
-        );
         let h = host_with_qemu(&bin, &[]);
         for mode in [GpuMode::Virgl, GpuMode::Vulkan] {
             let plan = render_plan(Some(&gpu(mode, None)), &h, &sysfs).unwrap();
@@ -1610,10 +1570,6 @@ mod tests {
         }
         let amd = render_plan(Some(&gpu(GpuMode::Vulkan, Some("AMD1"))), &h, &sysfs).unwrap();
         assert_eq!(amd.qemu_binary, None);
-        assert_eq!(
-            emulator(amd.qemu_binary.as_deref(), "x86_64"),
-            "qemu-system-x86_64"
-        );
         assert_eq!(render_plan(None, &h, &sysfs).unwrap().qemu_binary, None);
     }
 
@@ -1877,53 +1833,6 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(e.contains("is not an executable file"), "{e}");
-    }
-
-    /// `-L` is the stock QEMU's `<prefix>/share/qemu`, handed only to a
-    /// host GPU's own QEMU and only when the directory exists.
-    #[test]
-    fn data_dir_is_the_stock_prefix_and_only_for_a_host_gpus_qemu() {
-        let sys = fake_host();
-        let sysfs = Sysfs::new(sys.path());
-        let prefix = sys.path().join("usr");
-        fake_qemu(&prefix.join("bin"), "qemu-system-x86_64");
-        let path = std::env::join_paths([sys.path().join("empty"), prefix.join("bin")]).unwrap();
-        let path = Some(path.as_os_str());
-        let own = fake_qemu(&sys.path().join("opt/bin"), "qemu-system-x86_64");
-        let h = host_with_qemu(&own, &[]);
-        let plan = render_plan(Some(&gpu(GpuMode::Vulkan, None)), &h, &sysfs).unwrap();
-        // No share/qemu under the stock prefix: nothing to hand over.
-        assert_eq!(plan.data_dir("x86_64", path), None);
-        std::fs::create_dir_all(prefix.join("share/qemu")).unwrap();
-        assert_eq!(
-            plan.data_dir("x86_64", path),
-            Some(prefix.join("share/qemu").canonicalize().unwrap())
-        );
-        // The stock emulator finds its own data; no stock QEMU, no `-L`.
-        let amd = render_plan(Some(&gpu(GpuMode::Vulkan, Some("AMD1"))), &h, &sysfs).unwrap();
-        assert_eq!(amd.data_dir("x86_64", path), None);
-        assert_eq!(plan.data_dir("aarch64", path), None);
-        assert_eq!(plan.data_dir("x86_64", None), None);
-    }
-
-    /// A stock QEMU reached through a symlink reads the prefix it lives in.
-    #[test]
-    fn the_stock_data_dir_follows_a_symlinked_emulator() {
-        let tmp = tempfile::tempdir().unwrap();
-        let real = fake_qemu(&tmp.path().join("opt/qemu/bin"), "qemu-system-x86_64");
-        std::fs::create_dir_all(tmp.path().join("opt/qemu/share/qemu")).unwrap();
-        std::fs::create_dir_all(tmp.path().join("local/bin")).unwrap();
-        std::os::unix::fs::symlink(&real, tmp.path().join("local/bin/qemu-system-x86_64")).unwrap();
-        let path = tmp.path().join("local/bin");
-        assert_eq!(
-            stock_data_dir("x86_64", Some(path.as_os_str())),
-            Some(
-                tmp.path()
-                    .join("opt/qemu/share/qemu")
-                    .canonicalize()
-                    .unwrap()
-            )
-        );
     }
 
     /// `qemu_env` lands after the derived loader filter and wins over it:

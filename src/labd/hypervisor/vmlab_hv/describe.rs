@@ -1,15 +1,15 @@
 //! The launch `vmlab-hv` reads: a [`MachineDescription`] composed from the
-//! typed launch, the way the QEMU adapter composes an argv from the same one
-//! (ADR-0020). Pure, so the shape is pinned by tests rather than by booting.
+//! typed launch (ADR-0020). Pure, so the shape is pinned by tests rather
+//! than by booting.
 //!
-//! A container's guest side is the one the QEMU argv serves — `guest/cinit`
-//! finds its rootfs and scratch disk by the virtio-blk order and the kernel
-//! command line, and its two channels by port name — so [`container`]
-//! mirrors [`crate::qemu::container::build_container_args`], device for
-//! device. A VM's guest is a template built under QEMU, which has to find the
-//! same hardware at the same addresses (HV-D30), so [`vm`] places every PCI
-//! device in the slot QEMU's q35 or pc gave the same machine, before QEMU
-//! stopped running x86 guests (§22).
+//! A container's guest side is the one QEMU's micro-VM argv served before
+//! QEMU was removed (phase 3d C16) — `guest/cinit` finds its rootfs and
+//! scratch disk by the virtio-blk order and the kernel command line, and its
+//! two channels by port name — so [`container`] keeps that device order. A
+//! VM's guest is a template that may have been built under QEMU, which has
+//! to find the same hardware at the same addresses (HV-D30), so [`vm`]
+//! places every PCI device in the slot QEMU's q35, pc or `virt` gave the
+//! same machine.
 
 use std::path::{Path, PathBuf};
 
@@ -594,12 +594,12 @@ pub(crate) fn vm(
                 socket: sock.clone(),
                 queue_pairs: crate::net::framing::queue_pairs(resolved.cpus),
             },
-            NicBackend::TapQueues { .. } | NicBackend::Tap { .. } if model != NicModel::Virtio => {
+            NicBackend::TapQueues { .. } if model != NicModel::Virtio => {
                 bail!(
                     "vm \"{name}\": vmlab-hv attaches an emulated pc NIC by stream socket only, not a TAP"
                 )
             }
-            NicBackend::TapQueues { .. } | NicBackend::Tap { .. } if macos => {
+            NicBackend::TapQueues { .. } if macos => {
                 bail!(
                     "vm \"{name}\": vmlab-hv attaches a macOS guest's NIC by stream socket only, not a TAP"
                 )
@@ -616,9 +616,6 @@ pub(crate) fn vm(
                 // The AF_XDP redirect and host punt carry raw Ethernet,
                 // without the checksum/GSO metadata a capable TAP can carry.
                 NicAttachment::TapRaw { queue_pairs: pairs }
-            }
-            NicBackend::Tap { .. } => {
-                bail!("vm \"{name}\": vmlab-hv requires typed TAP queue descriptors")
             }
         };
         let pci = slots.next();
@@ -1011,9 +1008,6 @@ fn virt(
                 }
                 NicAttachment::TapRaw { queue_pairs: pairs }
             }
-            NicBackend::Tap { .. } => {
-                bail!("vm \"{name}\": vmlab-hv requires typed TAP queue descriptors")
-            }
         };
         nics.push(Nic {
             model: NicModel::Virtio,
@@ -1246,9 +1240,6 @@ fn riscv_virt(
                     );
                 }
                 NicAttachment::TapRaw { queue_pairs: pairs }
-            }
-            NicBackend::Tap { .. } => {
-                bail!("vm \"{name}\": vmlab-hv requires typed TAP queue descriptors")
             }
         };
         nics.push(Nic {
@@ -1497,7 +1488,6 @@ mod tests {
                     Some(9000),
                 ),
             ],
-            qmp_sock: "/run/l/web/qmp.sock".into(),
             ctl_sock: "/run/l/web/ctl.sock".into(),
             agent_sock: "/run/l/web/agent.sock".into(),
             serial_log: "/logs/l/web/console.log".into(),
@@ -1641,7 +1631,6 @@ mod tests {
 
     fn vm_paths() -> VmPaths {
         VmPaths {
-            qmp_sock: "/run/l/v/control.sock".into(),
             agent_sock: "/run/l/v/agent.sock".into(),
             vnc_sock: "/run/l/v/vnc.sock".into(),
             display_sock: "/run/l/v/display.sock".into(),

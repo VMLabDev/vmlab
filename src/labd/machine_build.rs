@@ -255,7 +255,7 @@ pub(super) async fn build_vm(
     )
     .on_hypervisor(
         hypervisor,
-        super::hypervisor::for_machine(hypervisor, cx.host, true),
+        super::hypervisor::for_machine(cx.host, true),
     );
     // No media folder is hashed or built here: a folder that cannot be built
     // fails the start of its machine, not the load of the lab. What the lab
@@ -389,7 +389,7 @@ pub(super) fn build_container(
         image,
         volumes,
         hypervisor,
-        super::hypervisor::for_machine(hypervisor, cx.host, false),
+        super::hypervisor::for_machine(cx.host, false),
     );
     Ok((
         container
@@ -400,36 +400,25 @@ pub(super) fn build_container(
 }
 
 /// The hypervisor `machine` runs on (§22), refusing — in validation's words,
-/// from the one list — a machine vmlab-hv cannot run yet. Validation said so
-/// first; this is the daemon not taking its word for it, since a host config
-/// edited since can move a machine onto vmlab-hv, or an x86 machine onto
-/// QEMU, without touching the lab file.
+/// from the one list — a machine vmlab-hv cannot run yet, and a setting that
+/// names QEMU, which runs no machine any more. Validation said so first; this
+/// is the daemon not taking its word for it, since a host config edited since
+/// can change either without touching the lab file.
 fn checked_hypervisor(
     machine: MachineCfg<'_>,
     hardware: Option<&crate::qemu::ResolvedVm>,
     selection: &crate::config::hypervisor::HypervisorSelection,
 ) -> Result<HypervisorKind> {
-    let kind = selection.kind;
-    let host = crate::config::hypervisor::HostFacts::probe();
-    let why = crate::config::hypervisor::qemu_x86_refusals(machine, selection, &host, hardware);
+    let why = crate::config::hypervisor::qemu_refusals(machine, selection);
     if !why.is_empty() {
         bail!("{}", why.join("\n"));
     }
-    if kind == HypervisorKind::Vmlab {
-        let why = crate::config::hypervisor::vmlab_refusals(machine, &host, hardware);
-        if !why.is_empty() {
-            bail!("{}", why.join("\n"));
-        }
+    let host = crate::config::hypervisor::HostFacts::probe();
+    let why = crate::config::hypervisor::vmlab_refusals(machine, &host, hardware);
+    if !why.is_empty() {
+        bail!("{}", why.join("\n"));
     }
-    if kind == HypervisorKind::Qemu
-        && let MachineCfg::Vm(vm) = machine
-    {
-        let why = crate::config::hypervisor::qemu_refusals(vm);
-        if !why.is_empty() {
-            bail!("{}", why.join("\n"));
-        }
-    }
-    Ok(kind)
+    Ok(selection.kind)
 }
 
 /// Build one machine of either kind from its declaration.
