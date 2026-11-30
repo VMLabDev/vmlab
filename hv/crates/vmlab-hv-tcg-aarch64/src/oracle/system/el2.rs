@@ -83,17 +83,24 @@ pub fn compared() -> Vec<Compared> {
 }
 
 /// A saved PSTATE for a return from EL2: mostly EL0, some EL2, some EL1,
-/// which EL2 cannot return to under TGE, and some that no level can.
+/// which EL2 cannot return to under TGE, and some that no level can. Never
+/// AArch32: QEMU 11.1.3 stops on an assertion
+/// (`get_a32_user_mem_index: code should not be reached`) when such a
+/// return from EL2 under E2H and TGE goes on into A32 code.
 pub fn spsr(rng: &mut Rng) -> u64 {
-    match rng.below(10) {
+    let saved = match rng.below(10) {
         0..=1 => {
             let flags = rng.below(16) << 28 | rng.below(16) << 6;
             let il = u64::from(rng.chance(1, 10)) << 20;
             flags | il | [0b01000, 0b01001][rng.below(2) as usize]
         }
         _ => el1_spsr(rng),
-    }
+    };
+    saved & !AARCH32
 }
+
+/// SPSR.M[4]: the saved state is AArch32.
+pub const AARCH32: u64 = 0x10;
 
 /// A value for a write at EL2 by the name of `row`, inside what the
 /// lockstep follows. `None`: the stream does not write the register.
@@ -188,6 +195,9 @@ mod tests {
             assert_eq!(value("CPACR_EL1", &mut rng).unwrap() & !(3 << 20), 0);
             assert_eq!(value("MDCR_EL2", &mut rng), None);
             assert_eq!(value("CNTP_TVAL_EL0", &mut rng), None);
+        }
+        for _ in 0..4000 {
+            assert_eq!(spsr(&mut rng) & AARCH32, 0);
         }
         assert!(unfollowed(sysreg::reg::HCR_EL2, 0).is_some());
         assert!(unfollowed(sysreg::reg::HCR_EL2, HOST).is_none());

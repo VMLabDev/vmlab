@@ -291,9 +291,13 @@ impl Generator {
                 row
             }
         };
-        if let Some((mask, fixed)) =
+        if let Some((mut mask, fixed)) =
             sysreg::find(encoding).and_then(|row| self.lead.write_mask(reached(row)))
         {
+            // No AArch32 in a saved state at EL2 (`el2::spsr`).
+            if self.el2 && sysreg::find(encoding).map(reached) == Some(sysreg::reg::SPSR_EL2) {
+                mask &= !el2::AARCH32;
+            }
             words.extend(asm::load(17, mask));
             words.push(asm::and(rt, rt, 17));
             if fixed != 0 {
