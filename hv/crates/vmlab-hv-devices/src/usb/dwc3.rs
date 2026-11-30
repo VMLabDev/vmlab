@@ -263,4 +263,21 @@ mod tests {
         write(&mut dev, caplength + 0x38, 4);
         assert_eq!(read(&mut dev, caplength + 0x38), 4);
     }
+
+    /// RG7 (card RC17): the globals come back in a new front end, under an
+    /// id of their xHCI's; the xHCI core is a section of its own.
+    #[test]
+    fn the_globals_come_back_from_a_snapshot() {
+        let mut dev = dwc3();
+        write(&mut dev, 0xc110, 1 << 12);
+        write(&mut dev, 0xc2c0, 0x0102_0002);
+        assert_eq!(dev.state_id(), "raspi/dwc3-xhci");
+        let saved = dev.save_state().unwrap();
+        let mut back = dwc3();
+        back.restore_state(&saved).unwrap();
+        assert_eq!(read(&mut back, 0xc110), 1 << 12);
+        assert_eq!(read(&mut back, 0xc2c0), 0x0102_0002);
+        assert_eq!(read(&mut back, GSNPSID), SNPSID);
+        assert!(back.restore_state(b"RPIDW301[[99999,1]]").is_err());
+    }
 }

@@ -408,4 +408,20 @@ mod tests {
         assert_eq!(read(&mut thermal, 0x00), 0x0300_0001);
         assert_eq!(read(&mut thermal, 0x04), 0x6cf);
     }
+
+    /// A machine with several files of one kind names each in a snapshot
+    /// (the Pi 5's, card RC17); a file it has once keeps its kind's id.
+    #[test]
+    fn a_named_file_has_its_own_snapshot_section() {
+        use crate::Snapshot;
+        let plain = RegisterFile::new(Kind::Plain, 0x10, &[]);
+        assert_eq!(plain.state_id(), "raspi/regfile-plain");
+        let mut named = RegisterFile::new(Kind::Plain, 0x10, &[]).named("107d508500");
+        assert_eq!(named.state_id(), "raspi/regfile-107d508500");
+        write(&mut named, 4, 0x55);
+        let saved = named.save_state().unwrap();
+        let mut back = RegisterFile::new(Kind::Plain, 0x10, &[]).named("107d508500");
+        back.restore_state(&saved).unwrap();
+        assert_eq!(read(&mut back, 4), 0x55);
+    }
 }

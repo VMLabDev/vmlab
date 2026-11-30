@@ -306,3 +306,60 @@ impl MsiSink for MsiRouter {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Level(AtomicBool);
+
+    impl IrqLine for Level {
+        fn set_level(&self, high: bool) {
+            self.0.store(high, Ordering::SeqCst);
+        }
+    }
+
+    fn mip(first: usize, count: usize) -> (Mip, Vec<Arc<Level>>) {
+        let levels: Vec<Arc<Level>> = (0..count).map(|_| Arc::default()).collect();
+        let lines = levels
+            .iter()
+            .map(|level| level.clone() as Arc<dyn IrqLine>)
+            .collect();
+        (Mip::new(first, lines), levels)
+    }
+
+    /// RG7 (card RC17): the raised vectors, the configuration and both
+    /// masks come back, a raised level vector drives its SPI again, and
+    /// the two MIPs have sections of their own.
+    #[test]
+    fn a_mip_comes_back_from_a_snapshot() {
+        let (mut first, _) = mip(0, 64);
+        // Vector 3 a level, unmasked and raised; vector 5 an edge, masked
+        // and raised.
+        first.write_register(CFGL_HOST, 1 << 5);
+        first.write_register(MASKL_HOST, !(1 << 3));
+        first.raise(3);
+        first.raise(5);
+        first.write_register(MASKL_VPU, 0x0f);
+        let saved = first.save_state().unwrap();
+        assert_eq!(first.state_id(), "raspi/mip-0");
+        let (mut back, levels) = mip(0, 64);
+        back.restore_state(&saved).unwrap();
+        assert!(levels[3].0.load(Ordering::SeqCst), "the level vector");
+        assert!(!levels[5].0.load(Ordering::SeqCst), "the masked edge");
+        assert_eq!(back.raised(), 1 << 3 | 1 << 5);
+        assert_eq!(back.read_register(MASKL_VPU), 0x0f);
+        assert_eq!(back.read_register(STATUSL_HOST), 1 << 3);
+        // The edge vector signals at its unmask, as before the save.
+        back.write_register(MASKL_HOST, 0);
+        assert_eq!(back.raised(), 1 << 3);
+        // MIP1 names itself by its first vector, and refuses a vector it
+        // has not.
+        let (mut second, _) = mip(8, 8);
+        assert_eq!(second.state_id(), "raspi/mip-8");
+        assert!(second.restore_state(&saved).is_err());
+    }
+}

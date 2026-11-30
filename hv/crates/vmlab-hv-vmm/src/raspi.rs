@@ -53,7 +53,8 @@
 //! its LAN7800 behind two LAN7515 hubs, and the 3A+, the CM3, the CM3+ and
 //! the Zero 2 W, which have no wired network, get the LAN9514's network
 //! function as a USB adapter behind a generic hub (Q4). Every board takes
-//! snapshots (RG7): group B2 since RC7, group B1 since RC13.
+//! snapshots (RG7): group B2 since RC7, group B1 since RC13, group B3 since
+//! RC17.
 //!
 //! The third board is the Pi 5 of group B3 (card RC14): a BCM2712 with
 //! four Cortex-A76 cores (the `cortex-a76` model, RK4) and its GIC-400,
@@ -78,7 +79,13 @@
 //! its two DWC3 hosts, the xHCI core behind a DWC3 front end (RG4) with
 //! the USB keyboard and tablet on the first, and its PL011 `uart0`, the
 //! agent's port on com2 (card RC16); their DMA reaches RAM at PCI
-//! 0x10_0000_0000, where the tree's `dma-ranges` put it.
+//! 0x10_0000_0000, where the tree's `dma-ranges` put it. The Pi 500 and the
+//! CM5 (card RC17) are the Pi 5's machine with their own table: the RAM
+//! sizes, the revision code, the tree that the firmware stage loads, the
+//! debug PL011's line on the Pi 500's D0 stepping of the BCM2712 (SPI 120),
+//! and the CM5's PHY at MDIO address 0. With a display, the framebuffer of
+//! the mailbox (RD7) is in the stage's 64 MiB below the first gigabyte, as
+//! on the other groups (RC17).
 //!
 //! Sources read: RS3 (the device tree `bcm2711-rpi-4-b.dtb`: the map, its
 //! `ranges` and the GIC interrupt numbers), RS1 *from memory* (the low
