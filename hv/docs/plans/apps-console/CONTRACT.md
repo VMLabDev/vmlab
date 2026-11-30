@@ -77,6 +77,8 @@ memory model. A field that this contract does not name is 0 and reserved.
 | `0x308` | u64 | guest | heartbeat, any value that changes |
 | `0x310` | u32 | guest | table sequence: plus one on every claim or free |
 | `0x314` | u32 | guest | helper epoch: plus one on every helper start |
+| `0x318` | u32 | guest | desktop sequence: odd while the helper writes the desktop, 0 before the first (AC10) |
+| `0x320` | i32, i32, u32, u32 | guest | the guest desktop: x, y, width and height of the bounding rectangle of every monitor, in the coordinates of the slots' positions (AC10) |
 
 The host writes its fields when the device is created, on every machine
 reset, and the host epoch again on every restore. A guest validates the
@@ -85,6 +87,21 @@ and the heap lie inside the region before it writes anything. The host
 never reads its own fields back from the region: the guest can write the
 whole BAR, so the host checks every extent against its own layout, not
 against `0x50` and `0x58`.
+
+The guest desktop (U10, from AC10) is how the host reaches a window on any
+guest monitor. The guest's absolute pointer spans the bounding rectangle of
+every monitor, which the slots' positions are relative to (the origin is the
+primary monitor's top left corner, so a monitor left of or above it has
+negative coordinates). The helper writes the sequence plus one (odd), the
+four fields, the sequence plus one again (even), with a full fence between,
+and writes the desktop again after the host epoch moved. The host takes a
+read only when the sequence is even, not 0, and the same before and after
+the fields, and keeps its last whole read while the sequence is odd. A width
+or height of 0 or over 61440 is no desktop. With a desktop, the host gives a
+window pointer as the window's position plus the pointer, minus the
+desktop's corner, clamped to the desktop and scaled to its size; with none,
+as before, clamped to the console's frame. A reset empties the header and so
+the desktop.
 
 The cursor page is `0x1000` to `0x40fff`: 256x256 premultiplied ARGB8888
 pixels, bytes B G R A, written by the helper with the version-1 cursor
