@@ -230,15 +230,28 @@ fn sp_slot(register: &Compared) -> usize {
     }
 }
 
-/// Our values of the compared registers. The plugin reads a register by
-/// its name as an access at the current level does: at EL2 an EL1 name
-/// gives the register of EL2 that it reaches with E2H set (the group `el2`,
-/// card Z4 of phase asahi), and so do we.
+/// The row whose word QEMU's plugin gives for the name of `row` (the group
+/// `el2`, card Z4 of phase asahi): at EL2 an EL1 name of `E2H_PAIRS` gives
+/// the register of EL2 that it reaches with E2H set, as an `MRS` would,
+/// but for the timers of EL0, whose names give their own words.
+pub fn plugin_row(row: usize, state: &State) -> usize {
+    if state.context.el != 2 {
+        return row;
+    }
+    let name = sysreg::ROWS[row].name;
+    sysreg::E2H_PAIRS[..16]
+        .iter()
+        .find(|(el1, _)| *el1 == name)
+        .map_or(row, |(_, el2)| sysreg::index(el2))
+}
+
+/// Our values of the compared registers, as the plugin reads them
+/// (`plugin_row`).
 pub fn system_of(state: &State, compared: &[Compared]) -> Vec<u64> {
     compared
         .iter()
         .map(|register| match register.row {
-            Some(row) => sysreg::peek(state, sysreg::redirect(row, state)),
+            Some(row) => sysreg::peek(state, plugin_row(row, state)),
             None => state.slots[sp_slot(register)] as u64,
         })
         .collect()

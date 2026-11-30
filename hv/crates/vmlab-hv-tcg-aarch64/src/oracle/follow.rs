@@ -1519,7 +1519,7 @@ impl Follower {
                         *value &= self.lead.compare_mask(
                             register
                                 .row
-                                .map(|row| crate::sysreg::redirect(row, &self.cpu.state)),
+                                .map(|row| super::plugin_row(row, &self.cpu.state)),
                         );
                     }
                     let mut vectors = vectors;
@@ -1603,7 +1603,7 @@ impl Follower {
                             *value &= self.lead.compare_mask(
                                 register
                                     .row
-                                    .map(|row| crate::sysreg::redirect(row, &self.cpu.state)),
+                                    .map(|row| super::plugin_row(row, &self.cpu.state)),
                             );
                         }
                         ours
