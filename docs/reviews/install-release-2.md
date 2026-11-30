@@ -111,6 +111,16 @@ stub answers `sha256:<B>` from the first `run` on, as after a retag. Expected:
 the release stops. Observed (by reading): it builds and signs in `<B>` and the
 provenance says `<A>`.
 
+Fixed in card #1096 (`f36d4cd1`). `scripts/release-local.sh` builds the
+image with `--iidfile` and starts every container of the release, the cosign
+one included, by that id, which is the id `provenance.json` holds. A retag
+during the release no longer changes the image any step uses.
+`--image-as-is` is refused for a real version and is for the dry-run version
+only. Proof tests:
+`test_a_release_builds_and_signs_in_the_one_image_of_its_provenance` and
+`test_a_real_version_does_not_take_the_image_tag_as_it_is` in
+`scripts/test_release_workflow.py`.
+
 ### F13. The hypervisor bundle takes built binaries from a cache in the checkout (security, wrong result). F3's fix is incomplete
 
 F3's fix gives a release fresh docker volumes. The first pass recorded that
@@ -159,6 +169,17 @@ Observed: `cache_key` has no such parameter. For the release as a whole, in
 checkout and run `release-local.sh`. Expected: a refusal that names it, as for
 an untracked file. Observed: the check lists nothing (run, see above).
 
+Fixed in card #1096 (`f36d4cd1`). The virglrenderer cache key holds the
+meson options, `.complete` holds a manifest of the built tree, and a tree that
+differs from it is built again (`build/hv.py`). `build/dist.sh` packages only
+a virglrenderer built in the same run (`VMLAB_HV_VIRGL=fresh`), and a release
+refuses a checkout with anything in `.ci-cache/`. Proof tests:
+`test_virgl_cache_key_changes_with_a_meson_option`,
+`test_a_planted_virgl_cache_is_rebuilt` and
+`test_a_dist_build_takes_no_virgl_from_the_cache` in `build/test_hv.py`, and
+`test_a_release_refuses_a_cache_in_the_checkout` in
+`scripts/test_release_workflow.py`.
+
 ### F14. The grant hands the capable helper to the owner of the bin directory (security, wrong result). Brought in by F1's fix
 
 `install.sh:446` in the root script of the grant runs
@@ -187,6 +208,13 @@ Run the installer with `--fastpath`. Expected: the helper is given to the uid
 and gid of the installing process, or the grant is refused because the
 directory belongs to another account. Observed (run): `chown 0:50
 ./vmlab-fastpath`, then `setcap`, exit 0, and `Granted`.
+
+Fixed in card #1095 (`fc7dfe14`, `4b0fb255`). The installer reads its own
+uid and gid before `sudo` and passes them to the root script of the grant,
+which gives the helper to that account and refuses any value but two numbers
+(exit 5). Proof tests: `test_grant_gives_the_helper_to_the_installing_account`
+and `test_grant_refuses_an_account_that_is_not_a_number` in
+`scripts/test_release_assets.py`.
 
 ### F15. A failed or interrupted guest swap deletes the old guest directory (data loss)
 
@@ -221,6 +249,17 @@ runs the real `mv` and then sends `TERM` to its parent when the destination
 ends in `/old`. Observed (run): exit 143 and no guest directory. Neither test
 waits on a clock.
 
+Fixed in card #1097 (`958b9edf`). The swap records the old guest directory
+before the first rename and clears the record after the second. A failure or a
+signal between them, here or in the exit trap, moves the old directory back,
+or, when that fails, keeps it in the staging directory under a path the
+warning names. The renames use `mv -T`. Proof tests:
+`test_failed_guest_swap_keeps_the_old_directory`,
+`test_failed_guest_swap_puts_the_old_directory_back`,
+`test_signal_between_guest_renames_puts_the_old_directory_back` and
+`test_guest_directory_made_again_during_the_swap_is_not_nested_into` in
+`scripts/test_release_assets.py`.
+
 ### F16. The version is counted from the nearest tag that HEAD reaches, not from the newest version (wrong result)
 
 `scripts/release-version.sh:67` takes the last version from
@@ -250,6 +289,12 @@ commit `A` tagged `v0.1.0-alpha`, a branch `main` with a merge commit tagged
 merge. Run the script with `--release` and with `--pre-release`. Expected: a
 version above `0.2.0-alpha`, or an error that names the unreachable newer tag.
 Observed (measured on `next`): the promotion `0.1.0` and `0.2.0-alpha`.
+
+Fixed in card #1098 (`da2de1eb`). `scripts/release-version.sh` takes the
+highest version tag of the repository (`git tag --sort=-version:refname`, a
+stable tag sorted ahead of its alpha), not the nearest ancestor of `HEAD`.
+Proof test: `test_newest_release_tag_on_main_is_used_from_release_branch` in
+`scripts/test_release_version.py`.
 
 ### F17. A download that fails is taken for a file that the release does not have (wrong result). Brought in by F5's fix
 
@@ -286,6 +331,16 @@ line. Second test: the key-signed fixture with `FAIL_DOWNLOAD` set to
 and does not name `--insecure-skip-signature`. Observed (run): the unsigned
 release message.
 
+Fixed in card #1098 (`da2de1eb`). `download_file` returns 44 for an HTTP 404
+and 1 for every other failure, with curl and with wget. The helper is
+downloaded only when `SHA256SUMS` names it, and a failed download of it is an
+error. A failed download of a signature bundle names the failed download and
+does not name `--insecure-skip-signature`. Proof tests:
+`test_failed_helper_download_preserves_the_old_install`,
+`test_failed_key_signature_download_reports_the_transfer_error` and
+`test_release_without_helper_still_installs_the_binary` in
+`scripts/test_release_assets.py`.
+
 ### F18. The installer's report describes QEMU as the x86 hypervisor (wrong result, cosmetic)
 
 Since §22.4 every x86 guest and every container on an x86_64 host runs on
@@ -316,6 +371,15 @@ names `vmlab-hv` and how to get it (`--fetch`), does not give
 `qemu-system-x86_64` as the way to run x86_64 guests, and does not promise
 emulation without `/dev/kvm`. Observed (run): the three lines quoted under
 "How the findings were checked".
+
+Fixed in card #1098 (`da2de1eb`). The report says that x86 guests and lab
+containers need `/dev/kvm` and `vmlab-hv`, and gives the `--fetch` command
+for the vmlab-hv bundle when `vmlab-hv` is not on `PATH`. It no longer lists
+`qemu-system-x86_64`, gives `qemu-img` as an optional fallback, and says that
+KVM is required where `/dev/kvm` is missing. The header and the manual's
+install page say the same. Proof test:
+`test_runtime_report_gives_x86_hypervisor_requirements` in
+`scripts/test_release_assets.py`.
 
 ## Notes
 
