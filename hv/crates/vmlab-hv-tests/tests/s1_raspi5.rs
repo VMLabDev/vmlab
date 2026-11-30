@@ -199,13 +199,17 @@ fn assert_common(run: &Run) {
     );
 }
 
-/// What the drivers of the host, RP1, its clocks and its GPIO print when
-/// one fails (RC15): a line of theirs that says error, fail, timeout or
-/// can't. RP1's network (`macb`), USB (`dwc3`) and PIO (`rp1-pio`) are
-/// not among them: the first two come with RC16, the PIO is tier T3 and
-/// asks RP1's firmware, which is not there.
+/// What the drivers of the host, RP1, its clocks and its GPIO (RC15), and
+/// of RP1's network, USB and `uart0` (RC16), print when one fails: a line
+/// of theirs that says error, fail, timeout or can't. RP1's PIO
+/// (`rp1-pio`) is not among them: it is tier T3 and asks RP1's firmware,
+/// which is not there.
 fn rp1_failures(log: &str) -> Vec<&str> {
-    const SUBJECTS: [&str; 9] = [
+    const SUBJECTS: [&str; 13] = [
+        "macb",
+        "dwc3",
+        "xhci-hcd",
+        "ttyAMA1",
         "brcm-pcie",
         "pcieport 0002",
         "pci 0002",
@@ -265,10 +269,11 @@ fn ubuntu_server_reaches_the_login_on_the_pi_5() {
         run.hv
     );
     // RP1's peripherals probe, which only the bound `rp1` driver makes
-    // them do, and no driver of the host, RP1, its clocks or its GPIO
-    // fails (RC15).
+    // them do (its PIO, tier T3, says so on the console; since RC16 the
+    // DWC3 hosts probe without a line there), and no driver of the host,
+    // RP1, its clocks, its GPIO, its network or its USB fails.
     assert!(
-        run.log.contains("dwc3 1f00200000.usb"),
+        run.log.contains("rp1-pio 1f00178000.pio"),
         "RP1's peripherals probe\n{}",
         run.log
     );
