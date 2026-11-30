@@ -3206,17 +3206,24 @@ async fn the_vars_copy_is_writable_whatever_the_template_is() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_failed_vars_copy_leaves_no_store() {
+    // An aarch64 store: vmlab-hv's x86 flash refuses a VARS template of the
+    // wrong size before any copy, and /proc/self/mem has none.
     let dirs = Dirs::new();
-    let firmware = fake_firmware(&dirs);
-    let template = dirs.root.join("firmware/x86_64/OVMF_VARS_4M.fd");
-    std::fs::remove_file(&template).unwrap();
+    let arch = dirs.root.join("firmware/aarch64");
+    std::fs::create_dir_all(&arch).unwrap();
+    std::fs::write(arch.join("AAVMF_CODE.fd"), b"code:plain").unwrap();
+    let template = arch.join("AAVMF_VARS.fd");
     std::os::unix::fs::symlink("/proc/self/mem", &template).unwrap();
+    let firmware = crate::config::host::HostConfig {
+        firmware_dir: Some(dirs.root.join("firmware")),
+        ..Default::default()
+    };
 
     let (events, _) = EventLog::recording("t", dirs.root.join("events.jsonl"));
     let lab: Arc<dyn LabServices> = Arc::new(TestLab::new(events));
     let (mut vm, hv) = vm(
         &dirs,
-        r#"vm "dc01" { template = "scratch" arch = "x86_64" profile = "linux-generic" disk = 10GiB firmware = "ovmf" secure_boot = false }"#,
+        r#"vm "dc01" { template = "scratch" arch = "aarch64" profile = "linux-modern" disk = 10GiB secure_boot = false }"#,
         Script::healthy(),
     );
     vm.set_host_config(firmware);
@@ -3232,10 +3239,10 @@ async fn a_failed_vars_copy_leaves_no_store() {
     assert!(!store.exists(), "failed copy left {}", store.display());
 
     std::fs::remove_file(&template).unwrap();
-    std::fs::write(&template, fw(b"vars:blank")).unwrap();
+    std::fs::write(&template, b"vars:blank").unwrap();
     machine.clone().start(lab, None).await.unwrap();
     machine.stop(true).await.unwrap();
-    assert_eq!(std::fs::read(&store).unwrap(), fw(b"vars:blank"));
+    assert_eq!(std::fs::read(&store).unwrap(), b"vars:blank");
 }
 
 /// A VM started without secure boot has a variable store nothing vouches

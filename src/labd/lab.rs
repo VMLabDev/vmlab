@@ -9635,6 +9635,7 @@ lab "t" {
         template = "scratch"
         arch = "aarch64"
         profile = "linux-modern"
+        hypervisor = "vmlab"
         disk = 1MiB
         media { kind = "iso" from = "./payload" }
     }
