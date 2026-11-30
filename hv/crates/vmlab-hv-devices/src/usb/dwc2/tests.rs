@@ -270,7 +270,10 @@ fn the_upstream_dwc2_driver_brings_the_host_up() {
     host.clear(0);
     let hcchar = 64 | 1 << 15 | 1 << 22;
     host.write(Host::channel(0, 0x0c), 0x7ff);
-    host.write(Host::channel(0, 0x10), 2 << 29 | max_packets << 19 | 255 * 64);
+    host.write(
+        Host::channel(0, 0x10),
+        2 << 29 | max_packets << 19 | 255 * 64,
+    );
     host.write(Host::channel(0, 0x14), BUS + 0x2000);
     host.write(Host::channel(0, 0x00), hcchar | 1 << 31);
     assert_eq!(host.read(Host::channel(0, 0x08)), 0x3);
