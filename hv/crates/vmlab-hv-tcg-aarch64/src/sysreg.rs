@@ -1498,8 +1498,6 @@ pub static CORTEX_A76: CpuModel = CpuModel {
     extensions: NEOVERSE_N1_EXTENSIONS,
 };
 
-const NO_EL2: &str = "no EL2 (RK2)";
-
 /// Where our `cortex-a76` and QEMU's `cortex-a76,pmu=off` differ, and why
 /// (phase raspi RK2, RK4): the allow-list of the test
 /// `the_cortex_a76_is_qemus_outside_what_the_emulator_leaves_out`, which
@@ -1627,6 +1625,165 @@ pub const A76_DIFFERENCES: &[Difference] = &[
         name: "ID_AA64MMFR2_EL1",
         qemu: Some(0x1011),
         why: "CnP and IESB are not modelled",
+    },    Difference {
+        name: "SCTLR_EL1",
+        qemu: Some(0x30c5_0838),
+        why: "nTLSMD and LSMAOE, bits of AArch32 at EL0 (RK2), reset to 1 on QEMU and RES0 here",
+    },
+    Difference {
+        name: "SSBS",
+        qemu: Some(0),
+        why: "`MRS` and `MSR` of SSBS need SSBS 2; the A76 says SSBS 1, which QEMU answers them with",
+    },
+    Difference {
+        name: "RMR_EL1",
+        qemu: Some(1),
+        why: "no warm reset by the guest: a reset is a request of the machine",
+    },
+    Difference {
+        name: "S3_1_C15_C3_0",
+        qemu: Some(0x0800_0000),
+        why: "an IMPLEMENTATION DEFINED register of QEMU's Cortex-A cores, which the 3d CPU is not",
+    },
+    Difference {
+        name: "PMCCFILTR_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMCCNTR_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMCEID0_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMCEID1_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMCNTENCLR_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMCNTENSET_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMCR_EL0",
+        qemu: Some(0x410b_3000),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVCNTR0_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVCNTR1_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVCNTR2_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVCNTR3_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVCNTR4_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVCNTR5_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVTYPER0_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVTYPER1_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVTYPER2_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVTYPER3_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVTYPER4_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMEVTYPER5_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMINTENCLR_EL1",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMINTENSET_EL1",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMOVSCLR_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMOVSSET_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMSELR_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMSWINC_EL0",
+        qemu: None,
+        why: PMU,
+    },
+    Difference {
+        name: "PMUSERENR_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMXEVCNTR_EL0",
+        qemu: Some(0),
+        why: PMU,
+    },
+    Difference {
+        name: "PMXEVTYPER_EL0",
+        qemu: Some(0),
+        why: PMU,
     },
 ];
 
