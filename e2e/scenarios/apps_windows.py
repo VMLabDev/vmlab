@@ -9,13 +9,17 @@ the X server's CLIPBOARD selection (xclip), and what the program saw is read
 back through the agent: the program (`labs/apps-windows/e2eapp.ps1`) writes
 what was typed and clicked into files.
 
+RemoteApp runs last, on an X server of its own with a window manager, which
+xfreerdp needs. Windows refuses an RDP logon of the account active at the
+console, so the scenario disconnects the console session first.
+
 The template is copied from `VMLAB_E2E_LEGACY_STORE`, as the legacy guests
 are. Without it both features fail on vmlab-hv, naming what is missing.
-RDP runs last: its logon takes the console session of the same account.
 """
 
 import os
 import pathlib
+import signal
 import subprocess
 
 from harness import ScenarioFailed
@@ -27,6 +31,9 @@ DISPLAY = ":98"
 GUEST_DIR = r"C:\Users\Public\e2e"
 PROGRAM = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
            "-File", GUEST_DIR + r"\e2eapp.ps1"]
+# RemoteApp's own X server: xfreerdp's RemoteApp needs a window manager's
+# atoms, and windows of the default depth (no Composite, no ARGB visual).
+RDP_DISPLAY = ":97"
 TITLE = "vmlab-e2e-console"
 SECOND = "vmlab-e2e-second"
 # The program's colours: the first window's background, the second's.
@@ -34,11 +41,29 @@ MAGENTA = (255, 0, 255)
 CYAN = (0, 255, 255)
 
 
-def host_env() -> dict[str, str]:
+def host_env(display: str = DISPLAY) -> dict[str, str]:
     """This process's environment as an X11-only desktop session."""
     env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "XAUTHORITY")}
-    env["DISPLAY"] = DISPLAY
+    env["DISPLAY"] = display
     return env
+
+
+def start_x(h, display: str, *extra: str) -> subprocess.Popen:
+    xvfb = h.background(["Xvfb", display, "-screen", "0", "1920x1080x24", "-nolisten", "tcp", *extra])
+    socket = pathlib.Path(f"/tmp/.X11-unix/X{display[1:]}")
+    h.wait_until(lambda: socket.exists() or xvfb.poll() is not None, timeout=30, what=f"Xvfb {display} to listen")
+    if xvfb.poll() is not None:
+        raise ScenarioFailed(f"Xvfb {display} exited {xvfb.returncode}")
+    return xvfb
+
+
+def stop(proc: subprocess.Popen) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
 
 
 def stage_template(h) -> None:
@@ -54,8 +79,8 @@ def stage_template(h) -> None:
           timeout=3600)
 
 
-def x(h, *argv: str, check: bool = True):
-    return h.run(list(argv), env=host_env(), check=check, timeout=60)
+def x(h, *argv: str, check: bool = True, display: str = DISPLAY):
+    return h.run(list(argv), env=host_env(display), check=check, timeout=60)
 
 
 def window(h, title: str) -> str | None:
@@ -108,6 +133,13 @@ def prepare(h, lab) -> None:
     # template), the account provision and autologon's guest restart.
     h.vmlab("up", cwd=lab, timeout=5400)
     h.wait_ready(lab, M, timeout=900)
+    # The account's desktop: explorer runs, and no first sign-in animation
+    # covers it (the provision turns that off).
+    def desktop():
+        r = h.vmlab("exec", "--user", "SYSTEM", M, "--", "tasklist", "/fi", "SESSION ne 0", "/fo", "csv", "/nh",
+                    cwd=lab, check=False, timeout=60)
+        return r.code == 0 and '"explorer.exe"' in r.out and "FirstLogonAnim" not in r.out
+    h.wait_until(desktop, timeout=600, interval=5, what="the console desktop of dev")
     h.vmlab("machine", "install-window-driver", M, cwd=lab, timeout=600)
     h.vmlab("exec", "--user", "SYSTEM", M, "--", "cmd.exe", "/c", "mkdir", GUEST_DIR, cwd=lab, check=False)
     h.vmlab("cp", str(lab / "e2eapp.ps1"), f"{M}:{GUEST_DIR}\\e2eapp.ps1", cwd=lab)
@@ -119,10 +151,24 @@ def clean_guest_files(h, lab) -> None:
                 f"{GUEST_DIR}\\{name}", cwd=lab, check=False)
 
 
-def start_app(h, lab, *flags: str) -> subprocess.Popen:
+def end_app(h, app: subprocess.Popen) -> None:
+    """End an `app run` that is still running the way a user does, with
+    Ctrl-C, which also ends its viewer; then make sure no viewer is left."""
+    if app.poll() is None:
+        app.send_signal(signal.SIGINT)
+        try:
+            app.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            app.kill()
+            app.wait()
+    h.run(["pkill", "-f", "vmlab-hv-viewer"], check=False)
+
+
+def start_app(h, lab, *flags: str, display: str = DISPLAY) -> subprocess.Popen:
     argv = ["vmlab", "app", "run", *flags, M, "--", *PROGRAM]
-    h.log.write(f"\n[{h.scenario}] $ {' '.join(argv)} &  (DISPLAY={DISPLAY})\n")
-    return subprocess.Popen(argv, cwd=lab, env=host_env(), stdout=h.log, stderr=subprocess.STDOUT, text=True)
+    h.log.write(f"\n[{h.scenario}] $ {' '.join(argv)} &  (DISPLAY={display})\n")
+    return subprocess.Popen(argv, cwd=lab, env=host_env(display), stdout=h.log, stderr=subprocess.STDOUT,
+                            text=True)
 
 
 def quit_app(h, lab, app: subprocess.Popen) -> int:
@@ -184,29 +230,46 @@ def console(h, lab) -> bool:
                      what="the host windows to close")
         return True
     finally:
-        if app.poll() is None:
-            app.kill()
-            app.wait()
+        end_app(h, app)
 
 
 def rdp(h, lab) -> bool:
-    """RemoteApp: the program's window on the host, and its exit code."""
+    """RemoteApp: the program's window on the host, gone when the program
+    exits, and the session's end. Windows takes no RDP logon of an account
+    that is active at the console, so the console session is disconnected
+    first; RDP then logs the account on in a session of its own."""
     clean_guest_files(h, lab)
-    app = start_app(h, lab, "--via", "rdp")
+    h.vmlab("exec", "--user", "SYSTEM", M, "--", "tsdiscon", "console", cwd=lab, check=False)
+    xvfb = start_x(h, RDP_DISPLAY, "-extension", "Composite")
+    wm = subprocess.Popen(["openbox"], env=host_env(RDP_DISPLAY), stdout=h.log, stderr=subprocess.STDOUT)
+    app = start_app(h, lab, "--via", "rdp", display=RDP_DISPLAY)
     try:
         def shown():
-            r = x(h, "xdotool", "search", "--name", TITLE, check=False)
+            r = x(h, "xdotool", "search", "--name", f"^{TITLE}$", check=False, display=RDP_DISPLAY)
             return r.code == 0 and r.out.split() or (app.poll() is not None and "exited")
         if h.wait_until(shown, timeout=300, what=f"the RemoteApp window of `{TITLE}`") == "exited":
             raise ScenarioFailed(f"app run exited {app.returncode} before the window showed")
-        code = quit_app(h, lab, app)
-        if code != 7:
-            raise ScenarioFailed(f"app run exited {code}, the program 7")
+        h.vmlab("exec", "--user", "SYSTEM", M, "--", "cmd.exe", "/c", f"echo quit> {GUEST_DIR}\\quit.txt", cwd=lab)
+        h.wait_until(lambda: not shown() or shown() == "exited", timeout=120,
+                     what="the RemoteApp window to go with the program")
+        # FreeRDP ends when Windows ends the RemoteApp session, which a shell
+        # left in it can hold open: then Ctrl-C ends it (exit 130).
+        try:
+            code = app.wait(timeout=60)
+            if code != 0:
+                raise ScenarioFailed(f"app run exited {code} after the program ended, not 0")
+        except subprocess.TimeoutExpired:
+            app.send_signal(signal.SIGINT)
+            code = app.wait(timeout=60)
+            if code != 130:
+                raise ScenarioFailed(f"app run exited {code} on SIGINT, not 130")
         return True
     finally:
         if app.poll() is None:
             app.kill()
             app.wait()
+        stop(wm)
+        stop(xvfb)
 
 
 def run(h):
@@ -216,18 +279,12 @@ def run(h):
         for feature in ("app.console", "app.rdp"):
             h.ok(feature, False, str(error))
         return
-    socket = pathlib.Path(f"/tmp/.X11-unix/X{DISPLAY[1:]}")
-    xvfb = h.background(["Xvfb", DISPLAY, "-screen", "0", "1920x1080x24", "-nolisten", "tcp"])
+    xvfb = start_x(h, DISPLAY)
     try:
-        h.wait_until(socket.exists, timeout=30, what="Xvfb to listen")
         with h.lab(LAB) as lab:
             prepare(h, lab)
             h.check("app.console", lambda: console(h, lab),
                     "title and picture, typed text, a click, a second surface, clipboard both ways, exit code")
             h.check("app.rdp", lambda: rdp(h, lab), "the RemoteApp window and the exit code")
     finally:
-        xvfb.terminate()
-        try:
-            xvfb.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            xvfb.kill()
+        stop(xvfb)
