@@ -393,6 +393,7 @@ fn kind_of(cause: Cause) -> &'static str {
             Exception::FpAccess => "FP access trap",
             Exception::IllegalState => "illegal execution state",
             Exception::SupervisorCall(_) => "SVC",
+            Exception::HypervisorCall(_) => "HVC",
             Exception::SystemTrap(_) => "trapped system instruction",
             Exception::InstructionAbort(status) => match status >> 2 {
                 0 => "instruction abort, address size fault",

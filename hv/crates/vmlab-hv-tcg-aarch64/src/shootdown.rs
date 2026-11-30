@@ -32,25 +32,36 @@
 //! No file of S2 to S5 was opened, no QEMU source (X1) and no Arm pseudocode
 //! (X2).
 
+use crate::mmu::Regime;
 use std::sync::atomic::{AtomicBool, Ordering, fence};
 use std::sync::{Arc, Mutex};
 use vmlab_hv_tcg_jit::seat::Seat;
 
-/// One TLB invalidation of the EL1&0 regime, as each CPU applies it.
+/// One TLB invalidation of a regime, as each CPU applies it: EL1&0, or
+/// EL2&0 on a model with EL2 (E6 of phase asahi).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Invalidation {
-    /// Every entry (`VMALLE1`).
+    /// Every entry of every regime (`VMALLE1`, `ALLE2`, `ALLE1`).
     All,
     /// The entries of one address, of one ASID or of every ASID (`VAE1`,
-    /// `VALE1`, `VAAE1`, `VAALE1`). `argument` is the register of the
-    /// operation, as the TLB reads it.
-    Page { argument: u64, asid: Option<u16> },
+    /// `VALE1`, `VAAE1`, `VAALE1`, `VAE2`, `VALE2`). `argument` is the
+    /// register of the operation, as the TLB reads it.
+    Page {
+        argument: u64,
+        asid: Option<u16>,
+        regime: Regime,
+    },
     /// The entries of one ASID (`ASIDE1`).
-    Asid(u16),
+    Asid(u16, Regime),
     /// The entries of a range of addresses, of one ASID or of every ASID
-    /// (`RVAE1`, `RVALE1`, `RVAAE1`, `RVAALE1`, N11 of phase-aarch64-v8x).
-    /// `argument` is the register of the operation (`mmu::range_of`).
-    Range { argument: u64, asid: Option<u16> },
+    /// (`RVAE1`, `RVALE1`, `RVAAE1`, `RVAALE1`, N11 of phase-aarch64-v8x,
+    /// and `RVAE2`, `RVALE2`). `argument` is the register of the operation
+    /// (`mmu::range_of`).
+    Range {
+        argument: u64,
+        asid: Option<u16>,
+        regime: Regime,
+    },
     /// The write entries of the fast TLB for the physical page at this
     /// address: another CPU translates code there (H11c).
     CodePage(u64),
@@ -288,11 +299,11 @@ mod tests {
     #[test]
     fn mail_goes_to_every_other_cpu_once() {
         let shootdown = Shootdown::new(3);
-        shootdown.post(1, Invalidation::Asid(7));
-        assert_eq!(shootdown.take(0), Some(mail(vec![Invalidation::Asid(7)])));
+        shootdown.post(1, Invalidation::Asid(7, Regime::El10));
+        assert_eq!(shootdown.take(0), Some(mail(vec![Invalidation::Asid(7, Regime::El10)])));
         assert_eq!(shootdown.take(0), None);
         assert_eq!(shootdown.take(1), None);
-        assert_eq!(shootdown.take(2), Some(mail(vec![Invalidation::Asid(7)])));
+        assert_eq!(shootdown.take(2), Some(mail(vec![Invalidation::Asid(7, Regime::El10)])));
     }
 
     #[test]
@@ -304,6 +315,7 @@ mod tests {
                 Invalidation::Page {
                     argument: page,
                     asid: None,
+                    regime: Regime::El10,
                 },
             );
         }

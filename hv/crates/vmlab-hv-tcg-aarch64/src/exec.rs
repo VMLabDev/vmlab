@@ -485,13 +485,17 @@ impl Side {
     fn invalidate(&mut self, invalidation: Invalidation) {
         match invalidation {
             Invalidation::All => self.mmu.flush(),
-            Invalidation::Page { argument, asid } => {
-                self.mmu.flush_page(Regime::El10, argument, asid)
-            }
-            Invalidation::Asid(asid) => self.mmu.flush_asid(Regime::El10, asid),
-            Invalidation::Range { argument, asid } => {
-                self.mmu.flush_range(Regime::El10, argument, asid)
-            }
+            Invalidation::Page {
+                argument,
+                asid,
+                regime,
+            } => self.mmu.flush_page(regime, argument, asid),
+            Invalidation::Asid(asid, regime) => self.mmu.flush_asid(regime, asid),
+            Invalidation::Range {
+                argument,
+                asid,
+                regime,
+            } => self.mmu.flush_range(regime, argument, asid),
             Invalidation::CodePage(phys) => {
                 if let Some(fast) = self.mmu.fast_mut() {
                     fast.drop_writes(phys);
@@ -561,7 +565,7 @@ impl Side {
             Some(Invalidation::Page { .. } | Invalidation::Range { .. }) => {
                 waits.page.add(waited, ns)
             }
-            Some(Invalidation::Asid(_)) => waits.asid.add(waited, ns),
+            Some(Invalidation::Asid(..)) => waits.asid.add(waited, ns),
             Some(Invalidation::CodePage(_)) => waits.code_page.add(waited, ns),
             None => waits.code_mail.add(waited, ns),
         }
@@ -3176,7 +3180,7 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
     let pc = state.pc();
     let next = pc.wrapping_add(4);
     let el0 = state.context.el == 0;
-    let sctlr = state.system.regs[reg::SCTLR_EL1];
+    let sctlr = state.sctlr();
     let done = match trap {
         Trap::Exception(exception) => Err(exception),
         Trap::Unknown(_) | Trap::Hvc(_) | Trap::Smc(_) | Trap::Wfi => return 0,
@@ -3184,6 +3188,9 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
         Trap::Eret => {
             exception::exception_return(state);
             env.side.mmu.set_pan(state.pan);
+            if state.has_el2() {
+                env.side.mmu.sync(state);
+            }
             env.side.exclusive = None;
             Ok(None)
         }
@@ -3199,8 +3206,9 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
                 return 0;
             };
             match sysreg::check(row, write, state) {
-                Ok(()) if write && timer_row(row) => return 0,
+                Ok(()) if write && timer_row(sysreg::redirect(row, state)) => return 0,
                 Ok(()) => {
+                    let row = sysreg::redirect(row, state);
                     let clock = terminal.clock;
                     access_register(state, env.side, (&clock, irq, fiq), row, rt, write);
                     Ok(Some(next))
@@ -3237,6 +3245,9 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
             let cause = Cause::Exception(exception);
             exception::enter(state, cause, pc);
             env.side.mmu.set_pan(state.pan);
+            if state.has_el2() {
+                env.side.mmu.sync(state);
+            }
             // SAFETY: the caller's promise.
             unsafe {
                 *terminal.exceptions += 1;
@@ -5890,6 +5901,10 @@ impl<M: Memory> Cpu<M> {
         self.settle();
         exception::enter(&mut self.state, cause, pc);
         self.side.mmu.set_pan(self.state.pan);
+        // An entry can change the regime (E6 of phase asahi).
+        if self.state.has_el2() {
+            self.side.mmu.sync(&self.state);
+        }
         self.exceptions += 1;
         self.taken = Some(Taken {
             cause,
@@ -5961,6 +5976,9 @@ impl<M: Memory> Cpu<M> {
             }
             Err(Denied::Fp) => return Err(Exception::FpAccess),
         }
+        // The register that the name reaches at this level (E4 of phase
+        // asahi).
+        let row = sysreg::redirect(row, &self.state);
         if write && timer_row(row) {
             self.timer_written = true;
         }
@@ -6031,7 +6049,8 @@ impl<M: Memory> Cpu<M> {
     fn trap(&mut self, pc: u64, trap: Trap) -> Result<(), Stop> {
         let el0 = self.state.context.el == 0;
         let next = pc.wrapping_add(4);
-        let sctlr = self.state.system.regs[reg::SCTLR_EL1];
+        // The SCTLR of the regime that EL0 runs in (E4 of phase asahi).
+        let sctlr = self.state.sctlr();
         let done = match trap {
             Trap::Exception(exception) => Err(exception),
             Trap::Unknown(word) => {
@@ -6046,6 +6065,17 @@ impl<M: Memory> Cpu<M> {
             }
             // A call from EL0 to what is above EL1 does not exist.
             Trap::Hvc(_) | Trap::Smc(_) if el0 => Err(Exception::Undefined),
+            // On a model with EL2, `HVC` is an exception to EL2 unless
+            // HCR_EL2.HCD makes it undefined (E5 of phase asahi).
+            Trap::Hvc(_)
+                if self.state.has_el2()
+                    && self.state.system.regs[reg::HCR_EL2] & sysreg::HCR_HCD != 0 =>
+            {
+                Err(Exception::Undefined)
+            }
+            Trap::Hvc(immediate) if self.state.has_el2() => {
+                Err(Exception::HypervisorCall(immediate))
+            }
             Trap::Hvc(immediate) | Trap::Smc(immediate) => {
                 self.state.set_pc(next);
                 return Err(Stop::Hypercall {
@@ -6062,6 +6092,10 @@ impl<M: Memory> Cpu<M> {
             Trap::Eret => {
                 exception::exception_return(&mut self.state);
                 self.side.mmu.set_pan(self.state.pan);
+                // A return can change the regime (E6 of phase asahi).
+                if self.state.has_el2() {
+                    self.side.mmu.sync(&self.state);
+                }
                 self.clear_exclusive();
                 // A return is a point where the CPU sees new code.
                 self.settle();
@@ -6320,7 +6354,7 @@ impl<M: Memory> Cpu<M> {
         self.side.mmu.sync_memory(&self.memory);
         // The owner can have written SCTLR_EL1 without `State::refresh`.
         self.state.context.strict =
-            crate::state::strict_alignment(self.state.system.regs[reg::SCTLR_EL1]);
+            crate::state::strict_alignment(self.state.sctlr());
         self.side.mmu.sync(&self.state);
         self.settle();
     }
@@ -6887,7 +6921,7 @@ fn pstate(state: &mut State, field: PstateField, immediate: u8) -> Result<(), Ex
         PstateField::SpSel if el0 => return Err(Exception::Undefined),
         PstateField::SpSel => state.context.sp_sel = immediate & 1 != 0,
         PstateField::DaifSet | PstateField::DaifClr => {
-            if el0 && state.system.regs[reg::SCTLR_EL1] & sctlr::UMA == 0 {
+            if el0 && state.sctlr() & sctlr::UMA == 0 {
                 // op0 0, op1 3, CRn 4, CRm the immediate, Rt 31, a write.
                 // QEMU reports op1 in the place of op2 and op2 in the
                 // place of op1 for this form (the lockstep of card C6
@@ -6946,7 +6980,17 @@ fn operation<M: Memory>(
     read: bool,
 ) -> Result<Option<Result<(), Exception>>, Stop> {
     let el0 = state.context.el == 0;
-    let sctlr = state.system.regs[reg::SCTLR_EL1];
+    let el2 = state.context.el == 2;
+    // The SCTLR of the regime that EL0 runs in (E4 of phase asahi).
+    let sctlr = state.sctlr();
+    let tge = state.system.regs[reg::HCR_EL2] & sysreg::HCR_TGE != 0;
+    // The regime of the EL1 forms of TLBI and AT: EL2&0 at EL2 while TGE
+    // is set (E6 of phase asahi).
+    let el1_regime = if el2 && tge {
+        Regime::El20
+    } else {
+        Regime::El10
+    };
     let extensions = state.system.model.extensions;
     let has = |extension: sysreg::Extensions| extensions.contains(extension);
     let value = match rt {
@@ -7032,19 +7076,34 @@ fn operation<M: Memory>(
         // AT S1E1R, S1E1W, S1E0R and S1E0W: the result is in PAR_EL1. And
         // AT S1E1RP and S1E1WP on a CPU with PAN2 (N1): as S1E1R and S1E1W
         // with PSTATE.PAN.
-        (0, 7, crm @ (8 | 9), op2 @ 0..=3)
-            if !el0 && (crm == 8 || (op2 < 2 && has(sysreg::Extensions::PAN2))) =>
+        // On a model with EL2 (E6 of phase asahi): AT S1E2R and S1E2W in
+        // the regime EL2&0, and AT S12E1R, S12E1W, S12E0R and S12E0W, which
+        // with no stage 2 (E9) are the stage 1 of EL1&0.
+        (op1 @ (0 | 4), 7, crm @ (8 | 9), op2)
+            if (op1 == 0
+                && !el0
+                && op2 <= 3
+                && (crm == 8 || (op2 < 2 && has(sysreg::Extensions::PAN2))))
+                || (op1 == 4 && el2 && crm == 8 && op2 != 2 && op2 != 3) =>
         {
             let kind = if op2 & 1 == 0 {
                 Kind::Read
             } else {
                 Kind::Write
             };
-            let user = op2 & 2 != 0;
+            let (regime, user) = match (op1, op2) {
+                (0, _) => (el1_regime, op2 & 2 != 0),
+                (_, 0 | 1) => (Regime::El20, false),
+                _ => (Regime::El10, op2 & 2 != 0),
+            };
             let pan = crm == 9 && state.pan;
             let need = mmu::needed(kind, user) | if pan { mmu::PAN } else { 0 };
-            let controls = *side.mmu.controls();
-            let par = match side.mmu.walk(memory, value, false) {
+            let controls = if regime == side.mmu.regime() {
+                *side.mmu.controls()
+            } else {
+                mmu::Controls::of(state, regime)
+            };
+            let par = match Mmu::walk_with(&controls, memory, value, false) {
                 // E0PD (N15): the result of an EL0 translation is the fault
                 // at level 0.
                 _ if user && controls.e0pd_faults(controls.untagged(value, false)) => {
@@ -7079,13 +7138,15 @@ fn operation<M: Memory>(
         // TLBI of the EL1&0 regime by range (N11): CRm 6 on this CPU, 2
         // for the Inner and 5 for the Outer Shareable domain, op2 the kind
         // as below.
-        (0, 8, crm @ (2 | 5 | 6), op2 @ (1 | 3 | 5 | 7))
-            if !el0 && has(sysreg::Extensions::TLBI_RANGE) =>
+        (op1 @ (0 | 4), 8, crm @ (2 | 5 | 6), op2 @ (1 | 3 | 5 | 7))
+            if has(sysreg::Extensions::TLBI_RANGE)
+                && ((op1 == 0 && !el0) || (op1 == 4 && el2 && op2 & 2 == 0)) =>
         {
             let asid = (value >> 48) as u16;
             let invalidation = Invalidation::Range {
                 argument: value,
                 asid: (op2 & 2 == 0).then_some(asid),
+                regime: if op1 == 4 { Regime::El20 } else { el1_regime },
             };
             side.invalidate(invalidation);
             if crm != 6 {
@@ -7108,13 +7169,15 @@ fn operation<M: Memory>(
                 1 | 5 => Invalidation::Page {
                     argument: value,
                     asid: Some(asid),
+                    regime: el1_regime,
                 },
                 // ASIDE1.
-                2 => Invalidation::Asid(asid),
+                2 => Invalidation::Asid(asid, el1_regime),
                 // VAAE1 and VAALE1: one address of every ASID.
                 3 | 7 => Invalidation::Page {
                     argument: value,
                     asid: None,
+                    regime: el1_regime,
                 },
                 _ => return Ok(None),
             };
@@ -7124,6 +7187,31 @@ fn operation<M: Memory>(
             }
             Some(Ok(()))
         }
+        // TLBI of EL2 on a model with EL2 (E6 of phase asahi), on this CPU
+        // (CRm 7) or on all of them (CRm 3, and CRm 1 with TLBI_OS):
+        // ALLE2, VAE2 and VALE2 for the regime EL2&0, which has ASIDs with
+        // E2H set; ALLE1 and VMALLS12E1 for every entry of EL1&0, more than
+        // must go. The forms by IPA (CRn 8, CRm 0 and 4) have no stage 2 to
+        // act on until E9.
+        (4, 8, crm @ (1 | 3 | 7), op2 @ (0 | 1 | 4 | 5 | 6))
+            if el2 && (crm != 1 || has(sysreg::Extensions::TLBI_OS)) =>
+        {
+            let asid = (value >> 48) as u16;
+            let invalidation = match op2 {
+                1 | 5 => Invalidation::Page {
+                    argument: value,
+                    asid: Some(asid),
+                    regime: Regime::El20,
+                },
+                _ => Invalidation::All,
+            };
+            side.invalidate(invalidation);
+            if crm != 7 {
+                side.broadcast(Some(invalidation));
+            }
+            Some(Ok(()))
+        }
+        (4, 8, 0 | 4, 1 | 5) if el2 => Some(Ok(())),
         _ => None,
     };
     Ok(done)

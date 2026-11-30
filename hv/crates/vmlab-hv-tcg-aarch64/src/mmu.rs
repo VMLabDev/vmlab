@@ -40,21 +40,52 @@ use vmlab_hv_tcg::tlb::{Entry, PAGE_BITS, Tlb};
 use vmlab_hv_tcg::{Error, Memory};
 use vmlab_hv_tcg_jit::tlb::FastTlb;
 
-/// A translation regime (DESIGN.md G4). EL2 and EL2&0 come with a CPU that
-/// has EL2.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A translation regime (DESIGN.md G4). EL2&0 comes with a CPU that has
+/// EL2 (E6 of phase asahi), whose HCR_EL2.E2H is always set: no CPU here
+/// has the regime of EL2 alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Regime {
     /// EL1 and EL0, through TTBR0_EL1 and TTBR1_EL1.
     El10,
+    /// EL2 and EL0 while HCR_EL2.TGE is set, through TTBR0_EL2 and
+    /// TTBR1_EL2, with an ASID as EL1&0 has.
+    El20,
 }
 
 /// The regimes that a CPU keeps a TLB for.
-pub const REGIMES: usize = 1;
+pub const REGIMES: usize = 2;
 
 impl Regime {
     pub fn index(self) -> usize {
         match self {
             Self::El10 => 0,
+            Self::El20 => 1,
+        }
+    }
+
+    /// The regime that the current level of `state` runs in.
+    #[inline]
+    pub fn of(state: &State) -> Self {
+        if state.host() { Self::El20 } else { Self::El10 }
+    }
+
+    /// The SCTLR, TCR, TTBR0, TTBR1 and MAIR of the regime, as rows.
+    pub fn rows(self) -> [usize; 5] {
+        match self {
+            Self::El10 => [
+                reg::SCTLR_EL1,
+                reg::TCR_EL1,
+                reg::TTBR0_EL1,
+                reg::TTBR1_EL1,
+                reg::MAIR_EL1,
+            ],
+            Self::El20 => [
+                reg::SCTLR_EL2,
+                reg::TCR_EL2,
+                reg::TTBR0_EL2,
+                reg::TTBR1_EL2,
+                reg::MAIR_EL2,
+            ],
         }
     }
 }
@@ -187,9 +218,10 @@ pub struct Controls {
 }
 
 impl Controls {
-    /// The controls of `regime` in `state`.
+    /// The controls of `regime` in `state`. With E2H set the registers of
+    /// EL2&0 have the layout of those of EL1&0 (E6 of phase asahi).
     pub fn of(state: &State, regime: Regime) -> Self {
-        let Regime::El10 = regime;
+        let [sctlr, tcr, ttbr0, ttbr1, mair] = regime.rows();
         let regs = &state.system.regs;
         let features = regs[sysreg::index("ID_AA64MMFR0_EL1")];
         let mut granules = 0;
@@ -204,14 +236,14 @@ impl Controls {
         if (features >> 24) & 15 == 0 {
             granules |= 1 << 16;
         }
-        let sctlr = regs[reg::SCTLR_EL1];
+        let sctlr = regs[sctlr];
         Self {
             enabled: sctlr & sysreg::sctlr::M != 0,
             wxn: sctlr & sysreg::sctlr::WXN != 0,
             strict_alignment: sctlr & sysreg::sctlr::A != 0,
-            tcr: regs[reg::TCR_EL1],
-            ttbr: [regs[reg::TTBR0_EL1], regs[reg::TTBR1_EL1]],
-            mair: regs[reg::MAIR_EL1],
+            tcr: regs[tcr],
+            ttbr: [regs[ttbr0], regs[ttbr1]],
+            mair: regs[mair],
             pa_bits: state.physical_address_bits(),
             granules,
             e0pd: state
@@ -591,7 +623,12 @@ pub fn range_of(argument: u64) -> Option<(u64, u64)> {
 /// The translation state of one CPU: the TLB of each regime, and the
 /// controls that its entries were made under.
 pub struct Mmu {
+    /// The TLB of the regime of now first, and that of the other regime
+    /// second: a change of the regime swaps them (E6 of phase asahi), so
+    /// that a lookup reads the first always.
     tlbs: [Tlb; REGIMES],
+    /// The regime that the first TLB and `controls` belong to.
+    regime: Regime,
     controls: Controls,
     asid: u16,
     /// Changes of what a virtual address translates to: every flush and
@@ -621,9 +658,11 @@ pub struct Mmu {
 
 impl Mmu {
     pub fn new(state: &State) -> Self {
-        let controls = Controls::of(state, Regime::El10);
+        let regime = Regime::of(state);
+        let controls = Controls::of(state, regime);
         Self {
-            tlbs: [Tlb::new(TLB_BITS)],
+            tlbs: [Tlb::new(TLB_BITS), Tlb::new(TLB_BITS)],
+            regime,
             controls,
             asid: controls.asid(),
             changes: 0,
@@ -760,18 +799,24 @@ impl Mmu {
     #[inline]
     pub fn sync(&mut self, state: &State) {
         self.set_pan(state.pan);
+        let regime = Regime::of(state);
+        if regime != self.regime {
+            self.switch(state, regime);
+            return;
+        }
+        let [sctlr, tcr, ttbr0, ttbr1, mair] = regime.rows();
         let regs = &state.system.regs;
         let old = &self.controls;
-        if regs[reg::TTBR0_EL1] == old.ttbr[0]
-            && regs[reg::TTBR1_EL1] == old.ttbr[1]
-            && regs[reg::TCR_EL1] == old.tcr
-            && regs[reg::MAIR_EL1] == old.mair
-            && regs[reg::SCTLR_EL1] & sysreg::sctlr::TRANSLATION == self.sctlr_bits()
+        if regs[ttbr0] == old.ttbr[0]
+            && regs[ttbr1] == old.ttbr[1]
+            && regs[tcr] == old.tcr
+            && regs[mair] == old.mair
+            && regs[sctlr] & sysreg::sctlr::TRANSLATION == self.sctlr_bits()
             && state.physical_address_bits() == old.pa_bits
         {
             return;
         }
-        let new = Controls::of(state, Regime::El10);
+        let new = Controls::of(state, regime);
         self.changes += 1;
         let tables_only = Controls {
             ttbr: new.ttbr,
@@ -798,6 +843,35 @@ impl Mmu {
                 fast.drop_local();
             }
         }
+    }
+
+    /// The regime that the current level runs in.
+    pub fn regime(&self) -> Regime {
+        self.regime
+    }
+
+    /// Take the regime `regime` of `state` (E6 of phase asahi): the TLB of
+    /// each regime keeps its entries, and the first TLB becomes that of
+    /// the new regime. The fast TLB of compiled code and the jump cache
+    /// keep no regime in their entries and are emptied: only a hypervisor
+    /// with a guest at EL1 changes the regime (E9), and the regime EL2&0
+    /// of a host kernel with its programs at EL0 is one regime.
+    fn switch(&mut self, state: &State, regime: Regime) {
+        self.tlbs.swap(0, 1);
+        self.regime = regime;
+        self.controls = Controls::of(state, regime);
+        self.asid = self.controls.asid();
+        self.changes += 1;
+        self.pan_dirty = false;
+        if let Some(fast) = &mut self.fast {
+            fast.flush();
+            fast.switch(self.asid);
+        }
+    }
+
+    /// The place in `tlbs` of the TLB of `regime`.
+    fn slot(&self, regime: Regime) -> usize {
+        usize::from(regime != self.regime)
     }
 
     fn sctlr_bits(&self) -> u64 {
@@ -921,6 +995,18 @@ impl Mmu {
         va: u64,
         execute: bool,
     ) -> Result<Translation, Miss> {
+        Self::walk_with(&self.controls, memory, va, execute)
+    }
+
+    /// As `walk`, under the controls of another regime: an address
+    /// translation instruction of EL2 for the regime EL1&0 (E6 of phase
+    /// asahi).
+    pub fn walk_with<M: Memory>(
+        controls: &Controls,
+        memory: &mut M,
+        va: u64,
+        execute: bool,
+    ) -> Result<Translation, Miss> {
         let mut host = None;
         let mut read = |address: u64| {
             let mut bytes = [0u8; 8];
@@ -933,11 +1019,7 @@ impl Mmu {
                 }
             }
         };
-        let result = walk(
-            &self.controls,
-            self.controls.untagged(va, execute),
-            &mut read,
-        );
+        let result = walk(controls, controls.untagged(va, execute), &mut read);
         match host {
             Some(message) => Err(Miss::Host(message)),
             None => result.map_err(Miss::Fault),
@@ -984,9 +1066,18 @@ impl Mmu {
     /// argument: the address bits 55 to 12 in its bits 43 to 0. `asid`: only
     /// the global entries and those of this ASID.
     pub fn flush_page(&mut self, regime: Regime, argument: u64, asid: Option<u16>) {
-        let asid = asid.map(|asid| self.asid_of(asid));
+        let slot = self.slot(regime);
         self.changes += 1;
-        self.tlbs[regime.index()].flush_page(argument, TLBI_PAGE_BITS, asid);
+        if slot == 0 {
+            let asid = asid.map(|asid| self.asid_of(asid));
+            self.tlbs[0].flush_page(argument, TLBI_PAGE_BITS, asid);
+        } else {
+            // The width of an ASID of the other regime is not at hand: both.
+            self.tlbs[1].flush_page(argument, TLBI_PAGE_BITS, asid);
+            if let Some(asid) = asid {
+                self.tlbs[1].flush_page(argument, TLBI_PAGE_BITS, Some(asid & 0xff));
+            }
+        }
         // In every set, without the ASID: more goes than must.
         if let Some(fast) = &mut self.fast {
             fast.flush_page(argument & TLBI_PAGE_BITS, TLBI_PAGE_BITS);
@@ -1018,9 +1109,15 @@ impl Mmu {
 
     /// Drop the entries of an ASID that are not global.
     pub fn flush_asid(&mut self, regime: Regime, asid: u16) {
+        if self.slot(regime) == 1 {
+            self.changes += 1;
+            self.tlbs[1].flush_asid(asid);
+            self.tlbs[1].flush_asid(asid & 0xff);
+            return;
+        }
         let asid = self.asid_of(asid);
         self.changes += 1;
-        self.tlbs[regime.index()].flush_asid(asid);
+        self.tlbs[0].flush_asid(asid);
         // Only the set of that ASID holds its entries (`sync`).
         if let Some(fast) = &mut self.fast {
             fast.drop_space(asid);
