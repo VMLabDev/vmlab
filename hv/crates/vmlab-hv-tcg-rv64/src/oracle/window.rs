@@ -892,6 +892,67 @@ pub fn follow<R: std::io::Read>(
     Ok(outcome)
 }
 
+/// What differs between the follower's `state` and the leader's record.
+fn differences(state: &State, pc: u64, x: &[u64], f: &[u64], theirs: &[u64]) -> Vec<String> {
+    let mut what = Vec::new();
+    if state.pc != pc {
+        what.push(format!("pc ours {:#x} theirs {pc:#x}", state.pc));
+    }
+    for (i, (ours, theirs)) in state.x[1..].iter().zip(x).enumerate() {
+        if ours != theirs {
+            what.push(format!("x{} ours {ours:#x} theirs {theirs:#x}", i + 1));
+        }
+    }
+    for (i, (ours, theirs)) in state.f.iter().zip(f).enumerate() {
+        if ours != theirs {
+            what.push(format!("f{i} ours {ours:#x} theirs {theirs:#x}"));
+        }
+    }
+    for (i, ours) in compared(state).iter().enumerate() {
+        // QEMU's `priv` holds the mode in its low two bits.
+        let theirs = if i == 0 { theirs[i] & 3 } else { theirs[i] };
+        // The enables of counters that QEMU's hart does not have read
+        // zero there (R3).
+        let ours = match COMPARED[i] {
+            "mcounteren" | "scounteren" => *ours & QEMU_COUNTERS,
+            _ => *ours,
+        };
+        if ours != theirs {
+            what.push(format!("{} ours {ours:#x} theirs {theirs:#x}", COMPARED[i]));
+        }
+    }
+    what
+}
+
+/// The leaf of the page table of `satp` (Sv39 or Sv48) for `address`, as
+/// the text of a difference.
+fn leaf_report(memory: &FlatMemory, satp: u64, address: u64) -> String {
+    let levels = match satp >> 60 {
+        8 => 3,
+        9 => 4,
+        _ => return format!("satp {satp:#x} translates nothing"),
+    };
+    let mut table = (satp & ((1 << 44) - 1)) << 12;
+    for level in (0..levels).rev() {
+        let index = (address >> (12 + 9 * level)) & 0x1ff;
+        let at = table + index * 8;
+        let Some(bytes) = at
+            .checked_sub(memory.base)
+            .and_then(|offset| memory.bytes().get(offset as usize..offset as usize + 8))
+        else {
+            return format!("the table entry of {address:#x} at {at:#x} is outside RAM");
+        };
+        let pte = u64::from_le_bytes(bytes.try_into().expect("eight bytes"));
+        if pte & 1 == 0 || pte & 0xe != 0 {
+            return format!(
+                "the page table now holds {pte:#x} at {at:#x} (level {level}) for {address:#x}"
+            );
+        }
+        table = (pte >> 10 & ((1 << 44) - 1)) << 12;
+    }
+    format!("no leaf for {address:#x}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -984,65 +1045,4 @@ mod tests {
         let ram = &cpu.memory.bytes()[(low_at - FLASH) as usize..][..4096];
         assert!(ram.iter().all(|byte| *byte == 0xab));
     }
-}
-
-/// What differs between the follower's `state` and the leader's record.
-fn differences(state: &State, pc: u64, x: &[u64], f: &[u64], theirs: &[u64]) -> Vec<String> {
-    let mut what = Vec::new();
-    if state.pc != pc {
-        what.push(format!("pc ours {:#x} theirs {pc:#x}", state.pc));
-    }
-    for (i, (ours, theirs)) in state.x[1..].iter().zip(x).enumerate() {
-        if ours != theirs {
-            what.push(format!("x{} ours {ours:#x} theirs {theirs:#x}", i + 1));
-        }
-    }
-    for (i, (ours, theirs)) in state.f.iter().zip(f).enumerate() {
-        if ours != theirs {
-            what.push(format!("f{i} ours {ours:#x} theirs {theirs:#x}"));
-        }
-    }
-    for (i, ours) in compared(state).iter().enumerate() {
-        // QEMU's `priv` holds the mode in its low two bits.
-        let theirs = if i == 0 { theirs[i] & 3 } else { theirs[i] };
-        // The enables of counters that QEMU's hart does not have read
-        // zero there (R3).
-        let ours = match COMPARED[i] {
-            "mcounteren" | "scounteren" => *ours & QEMU_COUNTERS,
-            _ => *ours,
-        };
-        if ours != theirs {
-            what.push(format!("{} ours {ours:#x} theirs {theirs:#x}", COMPARED[i]));
-        }
-    }
-    what
-}
-
-/// The leaf of the page table of `satp` (Sv39 or Sv48) for `address`, as
-/// the text of a difference.
-fn leaf_report(memory: &FlatMemory, satp: u64, address: u64) -> String {
-    let levels = match satp >> 60 {
-        8 => 3,
-        9 => 4,
-        _ => return format!("satp {satp:#x} translates nothing"),
-    };
-    let mut table = (satp & ((1 << 44) - 1)) << 12;
-    for level in (0..levels).rev() {
-        let index = (address >> (12 + 9 * level)) & 0x1ff;
-        let at = table + index * 8;
-        let Some(bytes) = at
-            .checked_sub(memory.base)
-            .and_then(|offset| memory.bytes().get(offset as usize..offset as usize + 8))
-        else {
-            return format!("the table entry of {address:#x} at {at:#x} is outside RAM");
-        };
-        let pte = u64::from_le_bytes(bytes.try_into().expect("eight bytes"));
-        if pte & 1 == 0 || pte & 0xe != 0 {
-            return format!(
-                "the page table now holds {pte:#x} at {at:#x} (level {level}) for {address:#x}"
-            );
-        }
-        table = (pte >> 10 & ((1 << 44) - 1)) << 12;
-    }
-    format!("no leaf for {address:#x}")
 }
