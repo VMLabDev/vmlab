@@ -447,3 +447,37 @@ fn an_open_gem_comes_back_from_a_snapshot() {
     // Another device's section is refused.
     assert!(back.dev.restore_state(b"RPIGEN01{}").is_err());
 }
+
+/// Card RC17: `macb` writes the queue bases and their upper halves before
+/// `DMACFG` with `ADDR64`, and on a Pi 500 with 8 GiB its rings are above
+/// 4 GiB of RAM: the current descriptors take the upper halves from the
+/// write of `DMACFG`, and a frame is sent from the ring where the driver
+/// put it.
+#[test]
+fn the_rings_take_their_upper_halves_when_addr64_comes_after_the_bases() {
+    let mut nic = Nic::new();
+    nic.dev.link_changed(true);
+    for index in 0..4 {
+        let at = TX_RING + index * DESC;
+        nic.put(at, 0);
+        nic.put(at + 4, TX_USED | if index == 3 { TX_WRAP } else { 0 });
+        nic.put(at + 8, 0);
+    }
+    nic.write(TBQPH, (TX_RING >> 32) as u32);
+    nic.write(TBQP, TX_RING as u32);
+    nic.write(RBQPH, (RX_RING >> 32) as u32);
+    nic.write(RBQP, RX_RING as u32);
+    nic.write(
+        DMACFG,
+        ((RX_BUF_LEN / 64) as u32) << DMACFG_RXBS_SHIFT
+            | DMACFG_ADDR64
+            | DMACFG_RXEXT
+            | DMACFG_TXEXT,
+    );
+    nic.write(NCR, NCR_RE | NCR_TE);
+    let data = frame([0xff; 6], 60);
+    nic.send(0, &[&data], false);
+    assert_eq!(nic.dev.link().take_sent(), vec![data]);
+    assert_ne!(nic.read(ISR) & INT_TCOMP, 0);
+    assert_ne!(nic.word(TX_RING + 4) & TX_USED, 0, "the first descriptor is used");
+}

@@ -371,6 +371,15 @@ impl Gem {
                 self.set(TBQPH, value);
                 self.tx_ptr = self.tx_base();
             }
+            DMACFG => {
+                self.set(DMACFG, value);
+                // `macb` writes the queue bases and their upper halves
+                // before it sets `ADDR64`: the upper halves apply to the
+                // current descriptors from the write that sets it (card
+                // RC17, a Pi 500 whose rings are above 4 GiB).
+                self.rx_ptr = self.with_upper(self.rx_ptr, RBQPH);
+                self.tx_ptr = self.with_upper(self.tx_ptr, TBQPH);
+            }
             MAN => self.mdio(value),
             o => self.set(o, value),
         }
@@ -419,6 +428,14 @@ impl Gem {
 
     fn addr64(&self) -> bool {
         self.reg(DMACFG) & DMACFG_ADDR64 != 0
+    }
+
+    /// `pointer` with the upper half of `upper` (RBQPH or TBQPH) under
+    /// 64-bit addressing, and with none without it: the GEM's rings do not
+    /// cross a 4 GiB boundary.
+    fn with_upper(&self, pointer: u64, upper: usize) -> u64 {
+        let high = if self.addr64() { self.reg(upper) } else { 0 };
+        u64::from(high) << 32 | (pointer & 0xffff_ffff)
     }
 
     fn rx_base(&self) -> u64 {
