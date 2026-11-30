@@ -1492,11 +1492,7 @@ impl VmInstance {
             // guest runs under KVM, and an aarch64 or riscv64 guest on
             // vmlab-hv's emulator, which KVM has no part in (phases 3d and
             // 3b). Decided before anything is created or spawned.
-            let accel = if crate::config::hypervisor::emulated_guest(&t.resolved.arch) {
-                qemu::Accel::Tcg
-            } else {
-                qemu::Accel::Kvm
-            };
+            let accel = qemu::Accel::for_guest(&t.resolved.arch);
             std::fs::create_dir_all(&self.dirs.run)?;
             std::fs::create_dir_all(&self.dirs.logs)?;
             self.ensure_disks().await?;
@@ -2756,11 +2752,7 @@ impl super::machine::Machine for VmInstance {
         let mut warnings: Vec<String> = qemu::secure_boot_store_unprotected(&t.resolved)
             .into_iter()
             .collect();
-        let accel = if crate::config::hypervisor::emulated_guest(&t.resolved.arch) {
-            qemu::Accel::Tcg
-        } else {
-            qemu::Accel::Kvm
-        };
+        let accel = qemu::Accel::for_guest(&t.resolved.arch);
         warnings.extend(
             [
                 qemu::hyperv_not_applied(self.cfg.hyperv, &t.resolved, accel),
