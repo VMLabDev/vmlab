@@ -408,3 +408,105 @@ fn boot_rvbar_of(assembled: &crate::virt::Assembled) -> u64 {
     let virt = assembled.shared.virt.get().unwrap();
     virt.apple.as_ref().unwrap().boot_rvbar
 }
+
+/// A description with a raw disk of 1 MiB and a NIC on a switch socket
+/// (card Z7).
+fn with_virtio(dir: &Path) -> MachineDescription {
+    let mut desc = description(dir);
+    let image = dir.join("root.img");
+    std::fs::write(&image, vec![0u8; 1 << 20]).unwrap();
+    desc.disks = serde_json::from_value(serde_json::json!([
+        {"id": "root", "path": image, "format": "raw", "read_only": false}
+    ]))
+    .unwrap();
+    desc.nics = serde_json::from_value(serde_json::json!([
+        {"mac": "52:54:00:12:34:56",
+         "attachment": {"kind": "stream", "socket": dir.join("switch.sock")}}
+    ]))
+    .unwrap();
+    desc
+}
+
+#[test]
+fn disks_and_nics_are_virtio_on_mmio_and_nothing_else_is_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = with_virtio(dir.path());
+    validate(&good).unwrap();
+    crate::builder::validate(&good).unwrap();
+    let refused = |change: &dyn Fn(&mut MachineDescription), words: &str| {
+        let mut desc = good.clone();
+        change(&mut desc);
+        let error = validate(&desc).unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+    };
+    refused(
+        &|d| d.disks[0].bus = vmlab_hv_proto::machine::DiskBus::Nvme,
+        "virtio-blk disk on virtio-mmio",
+    );
+    refused(&|d| d.disks[0].cdrom = true, "virtio-blk disk on virtio-mmio");
+    refused(&|d| d.disks[0].path = None, "needs an image path");
+    refused(
+        &|d| {
+            d.nics[0].attachment =
+                vmlab_hv_proto::machine::NicAttachment::Tap { queue_pairs: 1 }
+        },
+        "on a switch socket",
+    );
+    refused(&|d| d.nics[0].mac = "52:54:00:12:34".into(), "not a MAC");
+    refused(
+        &|d| {
+            let nic = d.nics[0].clone();
+            d.nics = vec![nic; 16];
+        },
+        "at most 16 disks and NICs",
+    );
+}
+
+#[test]
+fn the_adt_of_card_z7_names_a_virtio_node_for_each_disk_then_each_nic() {
+    let dir = tempfile::tempdir().unwrap();
+    let desc = with_virtio(dir.path());
+    let back = adt::decode(&adt::encode(&tree(&desc)).unwrap()).unwrap();
+    for slot in 0..2 {
+        let path = format!("/arm-io/virtio{slot}");
+        let (base, irq) = virtio_slot(slot);
+        assert_eq!(resolve(&back, &path), (base, mmio::SIZE));
+        // m1n1 reads the interrupt as one word.
+        assert_eq!(
+            back.at(&path).unwrap().property("interrupts"),
+            Some(&(irq as u32).to_le_bytes()[..])
+        );
+    }
+    assert_eq!(virtio_slot(1), (0x7_0000_4000, 881));
+    assert!(back.at("/arm-io/virtio2").is_none());
+    assert!(
+        tree(&description(dir.path()))
+            .at("/arm-io/virtio0")
+            .is_none(),
+        "no node without a device"
+    );
+    assert_eq!(back.children.last().unwrap().name(), Some("chosen"));
+}
+
+#[test]
+fn the_machine_places_a_virtio_blk_transport_and_a_reset_returns_it_to_power_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = with_virtio(dir.path());
+    desc.nics.clear();
+    let assembled = assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read = |offset: u64| {
+        let mut word = [0u8; 4];
+        bus.read(map::VIRTIO + offset, &mut word);
+        u32::from_le_bytes(word)
+    };
+    assert_eq!(read(0), 0x7472_6976, "the magic value");
+    assert_eq!(read(4), 2, "version 2");
+    assert_eq!(read(8), 2, "virtio-blk");
+    // The capacity of 1 MiB in sectors, in the device configuration.
+    assert_eq!(read(0x100), 2048);
+    bus.write(map::VIRTIO + 0x70, &3u32.to_le_bytes());
+    assert_eq!(read(0x70), 3);
+    assembled.reset().unwrap();
+    assert_eq!(read(0x70), 0, "a reset of the machine resets the transport");
+}
