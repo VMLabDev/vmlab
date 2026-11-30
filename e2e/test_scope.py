@@ -49,7 +49,7 @@ class ScenarioScopeTests(unittest.TestCase):
     def test_default_vmlab_scope_reports_phase_4_results(self):
         h = self.new_harness("vmlab")
         phase_4 = {feature for feature, phase in PHASES.items() if phase == "4"}
-        self.assertEqual(len(phase_4), 8)
+        self.assertEqual(len(phase_4), 9)
         for feature in phase_4:
             with self.subTest(feature=feature):
                 h.vms_here = h.vms_follow({feature})
@@ -81,8 +81,8 @@ class ScenarioScopeTests(unittest.TestCase):
                         self.assertEqual(h.results[feature][0], "pass")
                     else:
                         self.assertEqual(h.results[feature], ("skip", NO_X86_ON_QEMU))
-        # And on a vmlab run the aarch64 guest is in scope too: automatic
-        # selection puts it on QEMU.
+        # And on a vmlab run the aarch64 and riscv64 guests are in scope too:
+        # automatic selection puts both on vmlab-hv.
         self.assertIsNone(self.new_harness("vmlab").out_of_scope("arch.emulated"))
 
     def test_fastpath_follows_vmlab_and_cannot_overwrite_a_failure(self):
