@@ -1,0 +1,3 @@
+lab "ac7": vmlab.wcl changed — restarting the lab daemon to load it
+win: autologon: ac7 is logged on at the console (after 1 guest restart)
+lab "ac7" is up

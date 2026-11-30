@@ -1,0 +1,97 @@
+{"opened": {"console_user": "VMLABVM-UCDEDKV\\ac7", "control": "/home/vmlab/src/stc/b1315/r/vmlab/labs/ac7/vms/win/app-8.sock", "display": "/home/vmlab/src/stc/b1315/r/vmlab/labs/ac7/vms/win/display.sock", "session": 8}, "ms": 838.074}
+{"record": {"record": "ready"}, "ms": 838.709}
+{"record": {"record": "window_refused", "reason": "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe: capture: CreateForWindow: Could not capture the given window. (0x80070057)"}, "ms": 1769.527}
+{"record": {"record": "window_opened", "id": 4294967298, "pid": 4556, "title": "About Windows", "width": 460, "height": 423, "resizable": false}, "ms": 5456.063}
+{"record": {"record": "window_opened", "id": 4294967299, "pid": 6760, "title": "Character Map", "width": 477, "height": 413, "resizable": false}, "ms": 7631.042}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": false, "suspended": false}, "ms": 7660.996}
+{"record": {"record": "focused", "id": 4294967299, "seq": 1, "ok": true}, "round_trip_ms": 77.133, "ms": 7708.276}
+{"record": {"record": "focused", "id": 4294967298, "seq": 2, "ok": true}, "round_trip_ms": 17.382, "ms": 8377.104}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": false, "suspended": false}, "ms": 8377.21}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": true, "suspended": false}, "ms": 8377.22}
+{"record": {"record": "focused", "id": 4294967299, "seq": 3, "ok": true}, "round_trip_ms": 23.168, "ms": 9102.031}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": true, "suspended": false}, "ms": 9121.64}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": false, "suspended": false}, "ms": 9121.699}
+{"record": {"record": "focused", "id": 4294967298, "seq": 4, "ok": true}, "round_trip_ms": 11.572, "ms": 9834.689}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": false, "suspended": false}, "ms": 9864.301}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": true, "suspended": false}, "ms": 9864.384}
+{"record": {"record": "focused", "id": 4294967299, "seq": 5, "ok": true}, "round_trip_ms": 29.538, "ms": 10595.362}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": true, "suspended": false}, "ms": 10595.451}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": false, "suspended": false}, "ms": 10595.479}
+{"record": {"record": "focused", "id": 4294967298, "seq": 6, "ok": true}, "round_trip_ms": 21.657, "ms": 11318.557}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": false, "suspended": false}, "ms": 11318.626}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": true, "suspended": false}, "ms": 11318.634}
+{"record": {"record": "focused", "id": 4294967299, "seq": 7, "ok": true}, "round_trip_ms": 20.281, "ms": 12040.301}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": true, "suspended": false}, "ms": 12068.173}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": false, "suspended": false}, "ms": 12068.239}
+{"record": {"record": "focused", "id": 4294967298, "seq": 8, "ok": true}, "round_trip_ms": 12.073, "ms": 12781.711}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": false, "suspended": false}, "ms": 12801.119}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": true, "suspended": false}, "ms": 12838.603}
+{"record": {"record": "focused", "id": 4294967299, "seq": 9, "ok": true}, "round_trip_ms": 30.611, "ms": 13520.51}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": true, "suspended": false}, "ms": 13520.575}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": false, "suspended": false}, "ms": 13520.583}
+{"record": {"record": "focused", "id": 4294967298, "seq": 10, "ok": true}, "round_trip_ms": 32.785, "ms": 14254.744}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": false, "suspended": false}, "ms": 14254.811}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": true, "suspended": false}, "ms": 14254.819}
+{"record": {"record": "focused", "id": 4294967299, "seq": 11, "ok": true}, "round_trip_ms": 25.648, "ms": 14981.888}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": true, "suspended": false}, "ms": 15006.137}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": false, "suspended": false}, "ms": 15006.218}
+{"record": {"record": "focused", "id": 4294967298, "seq": 12, "ok": true}, "round_trip_ms": 16.763, "ms": 15674.246}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": false, "suspended": false}, "ms": 15699.403}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": true, "suspended": false}, "ms": 15699.484}
+{"record": {"record": "focused", "id": 4294967299, "seq": 13, "ok": true}, "round_trip_ms": 15.346, "ms": 16416.223}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": true, "suspended": false}, "ms": 16439.702}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": false, "suspended": false}, "ms": 16439.776}
+{"record": {"record": "focused", "id": 4294967298, "seq": 14, "ok": true}, "round_trip_ms": 23.998, "ms": 17165.116}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": false, "suspended": false}, "ms": 17187.227}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": true, "suspended": false}, "ms": 17187.3}
+{"record": {"record": "focused", "id": 4294967299, "seq": 15, "ok": true}, "round_trip_ms": 41.177, "ms": 17929.997}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": true, "suspended": false}, "ms": 17948.659}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": false, "suspended": false}, "ms": 17957.558}
+{"record": {"record": "focused", "id": 4294967298, "seq": 16, "ok": true}, "round_trip_ms": 24.787, "ms": 18633.705}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": false, "suspended": false}, "ms": 18656.467}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": true, "suspended": false}, "ms": 18656.576}
+{"record": {"record": "focused", "id": 4294967299, "seq": 17, "ok": true}, "round_trip_ms": 38.825, "ms": 19396.767}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": true, "suspended": false}, "ms": 19396.836}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": false, "suspended": false}, "ms": 19397.785}
+{"record": {"record": "focused", "id": 4294967298, "seq": 18, "ok": true}, "round_trip_ms": 26.055, "ms": 20125.317}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": false, "suspended": false}, "ms": 20125.386}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": true, "suspended": false}, "ms": 20125.394}
+{"record": {"record": "focused", "id": 4294967299, "seq": 19, "ok": true}, "round_trip_ms": 11.135, "ms": 20837.758}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": true, "suspended": false}, "ms": 20843.549}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": false, "suspended": false}, "ms": 20870.449}
+{"record": {"record": "focused", "id": 4294967298, "seq": 20, "ok": true}, "round_trip_ms": 11.728, "ms": 21583.701}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": false, "suspended": false}, "ms": 21592.519}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": true, "suspended": false}, "ms": 21622.895}
+{"record": {"record": "focused", "id": 4294967299, "seq": 21, "ok": true}, "round_trip_ms": 18.591, "ms": 22293.057}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": true, "suspended": false}, "ms": 22315.457}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": false, "suspended": false}, "ms": 22315.561}
+{"record": {"record": "focused", "id": 4294967298, "seq": 22, "ok": true}, "round_trip_ms": 32.941, "ms": 23049.982}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": false, "suspended": false}, "ms": 23050.07}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": true, "suspended": false}, "ms": 23050.078}
+{"record": {"record": "focused", "id": 4294967299, "seq": 23, "ok": true}, "round_trip_ms": 28.224, "ms": 23779.681}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": true, "suspended": false}, "ms": 23779.841}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": false, "suspended": false}, "ms": 23779.862}
+{"record": {"record": "focused", "id": 4294967298, "seq": 24, "ok": true}, "round_trip_ms": 33.778, "ms": 24515.081}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": false, "suspended": false}, "ms": 24515.152}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": true, "suspended": false}, "ms": 24515.16}
+{"record": {"record": "focused", "id": 4294967299, "seq": 25, "ok": true}, "round_trip_ms": 33.283, "ms": 25249.687}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": true, "suspended": false}, "ms": 25275.186}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": false, "suspended": false}, "ms": 25275.264}
+{"record": {"record": "focused", "id": 4294967298, "seq": 26, "ok": true}, "round_trip_ms": 13.636, "ms": 25940.104}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": false, "suspended": false}, "ms": 25940.177}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": true, "suspended": false}, "ms": 25940.185}
+{"record": {"record": "focused", "id": 4294967299, "seq": 27, "ok": true}, "round_trip_ms": 11.441, "ms": 26653.013}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": true, "suspended": false}, "ms": 26673.847}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": false, "suspended": false}, "ms": 26707.627}
+{"record": {"record": "focused", "id": 4294967298, "seq": 28, "ok": true}, "round_trip_ms": 58.464, "ms": 27417.616}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": false, "suspended": false}, "ms": 27417.688}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": true, "suspended": false}, "ms": 27417.697}
+{"record": {"record": "focused", "id": 4294967299, "seq": 29, "ok": true}, "round_trip_ms": 21.362, "ms": 28090.391}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": true, "suspended": false}, "ms": 28113.824}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": false, "suspended": false}, "ms": 28113.898}
+{"record": {"record": "focused", "id": 4294967298, "seq": 30, "ok": true}, "round_trip_ms": 31.889, "ms": 28847.282}
+{"summary": {"rounds": 30, "ok": 30, "median_ms": 24.393, "min_ms": 11.135, "max_ms": 77.133, "mean_ms": 26.509}, "ms": 28847.511}
+{"record": {"record": "window_changed", "id": 4294967299, "title": "Character Map", "minimized": false, "focused": false, "suspended": false}, "ms": 28868.923}
+{"record": {"record": "window_changed", "id": 4294967298, "title": "About Windows", "minimized": false, "focused": true, "suspended": false}, "ms": 28869.082}
+{"record": {"record": "window_closed", "id": 4294967299}, "ms": 28881.369}
+{"record": {"record": "window_closed", "id": 4294967298}, "ms": 28912.322}

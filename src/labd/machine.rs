@@ -741,6 +741,12 @@ pub trait Machine: Send + Sync + 'static {
         None
     }
 
+    /// Whether the machine declares the window device (apps console AC4),
+    /// which a shared app of the mode `console` needs. A container has none.
+    fn window_device(&self) -> bool {
+        false
+    }
+
     // ---- host USB passthrough (PRD §5.2.1) ---------------------------------
 
     /// Whether this machine can take a host USB device now: running, and
