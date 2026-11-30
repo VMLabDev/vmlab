@@ -126,9 +126,23 @@ settled for one distribution kernel, and Z14 checks the image it picks.
 ## Speed (the bench pin of #1205)
 
 The card changes no path of `virt` and nothing that the aarch64 boot row
-of the bench runs: the transport is new, and the Apple machine places it
-only for a description with disks or NICs. The section below gives the
-measurement on the Apple machine itself.
+of the bench runs (`debian-13` on `virt`): the transport is new, and the
+Apple machine places it only for a description with disks or NICs. So the
+check is on the Apple machine itself, pinned to the bench's CPUs
+(`taskset -c 14-15,30-31`): the time from the start of vmlab-hv to Z2's
+initramfs shell at 1 vCPU, release builds of `next` at `45221e40` (the
+base of this card) and of this card at `99bc5d86`, alternating, five
+rounds, on helios at a load average of 8 to 13 (other cards' work), by a
+script under `b1390` on helios that is not committed:
+
+| Build | Z2's shell (s) | Median |
+|---|---|---|
+| base | 2.09, 2.09, 2.09, 2.09, 2.10 | 2.09 |
+| branch | 2.11, 2.09, 2.11, 2.11, 2.16 | 2.11 |
+
+The two are the same within the noise. Z7's boot to the shell of the root
+on virtio-blk, with the same pin and the card's build: 2.39, 2.33 and
+2.32 s.
 
 ## Shared interfaces changed
 
