@@ -8,7 +8,7 @@ The first pass is `docs/reviews/labd-sync.md` (card #380, findings F1 to F11,
 notes N1 to N13). This document continues its numbering, so a code names one
 finding across both: F12 to F20 and N14 to N22 are new here. A finding of the
 first pass is named again only where its fix is incomplete (F19), and the text
-says so.
+says so. All nine findings of this pass are marked fixed.
 
 Severity words are those of the first pass: **security**, **data loss**,
 **crash**, **wrong result**, **cosmetic**.
@@ -59,17 +59,29 @@ finding says so.
 
 | Code | Fault | How bad |
 |---|---|---|
-| F12 | A guest deletion that passes see in parts is carried out on the host part by part, under the bulk-delete guard | Data loss (host) |
-| F13 | An absence nothing saw is deleted on the host once a host edit of that path is taken back | Data loss (host) |
-| F14 | A host directory that is deleted and made again before the next scan is not watched | Wrong result (host edits stop syncing, with no word) |
-| F15 | A guest file made while a re-seed runs is never seen | Data loss (guest work), wrong result |
-| F16 | A guest file the size guard refused is forgotten by the next pass, and no bracket refuses on it | Data loss (guest work) |
-| F17 | A rule line that git accepts and the glob parser refuses fails every pass | Wrong result (sync stops until the host is cleaned by hand) |
-| F18 | A rule file has no bound, and the prune list costs the square of its lines | Security against a hostile guest (host CPU) |
-| F19 | F4's fix is incomplete: a refused symlink or a case collision still holds a re-seed for ever | Wrong result (sync stops for good after a restore) |
-| F20 | A guest symlink whose `lstat` size is not its target length can never be replaced or removed | Wrong result (Windows guests, modelled) |
+| F12 | A guest deletion that passes see in parts is carried out on the host part by part, under the bulk-delete guard (fixed, card #952, `5c4cd0f0`) | Data loss (host) |
+| F13 | An absence nothing saw is deleted on the host once a host edit of that path is taken back (fixed, card #953, `9552548e`) | Data loss (host) |
+| F14 | A host directory that is deleted and made again before the next scan is not watched (fixed, card #956, `a849079a`) | Wrong result (host edits stop syncing, with no word) |
+| F15 | A guest file made while a re-seed runs is never seen (fixed, card #956, `a849079a`) | Data loss (guest work), wrong result |
+| F16 | A guest file the size guard refused is forgotten by the next pass, and no bracket refuses on it (fixed, card #957, `fa70d598`) | Data loss (guest work) |
+| F17 | A rule line that git accepts and the glob parser refuses fails every pass (fixed, card #960, `e6a0626d`) | Wrong result (sync stops until the host is cleaned by hand) |
+| F18 | A rule file has no bound, and the prune list costs the square of its lines (fixed, card #960, `e6a0626d`) | Security against a hostile guest (host CPU) |
+| F19 | F4's fix is incomplete: a refused symlink or a case collision still holds a re-seed for ever (fixed, card #957, `fa70d598`) | Wrong result (sync stops for good after a restore) |
+| F20 | A guest symlink whose `lstat` size is not its target length can never be replaced or removed (fixed, card #960, `e6a0626d`) | Wrong result (Windows guests, modelled) |
 
 ### F12. The bulk-delete guard counts one pass, so a deletion in slices gets through
+
+**Status.** Fixed by card #952 (`5c4cd0f0`). `withhold_bulk_delete` adds the
+removals that earlier passes carried out in the same run of guest deletions to
+both numbers. A run ends when nothing is held, no bulk halt stands, and no
+removal was carried out for the hold period. More than 20 removals that are
+still under half are held, not carried out, until no new one has joined them
+for `DELETE_HOLD` (2 s). A pass that a verb asked for holds nothing. Proof
+tests: `a_guest_deletion_seen_in_slices_is_counted_as_one`,
+`a_mass_under_the_proportion_waits_for_the_guest_to_stop_deleting`,
+`deletions_under_the_floor_go_at_once_until_they_add_up_past_it`,
+`a_guest_deletion_that_spans_passes_is_held_as_one` and
+`a_held_deletion_is_carried_out_once_the_guest_stops_deleting`.
 
 **Where.** `src/labd/workspace/plan.rs:293-295` (`BulkDelete::triggered`),
 `plan.rs:865-894` (`withhold_bulk_delete`),
@@ -105,6 +117,12 @@ example removals carried out since the last pass that removed nothing.
 for each pass, with no halt.
 
 ### F13. An absence nothing saw is deleted on the host after a host edit is taken back
+
+**Status.** Fixed by card #953 (`9552548e`). The path goes into
+`plan.withheld` whether or not the host also changed it, so the pass after the
+edit is taken back halts on `MissingUnseen` and removes nothing on the host.
+Proof tests: `an_unwitnessed_absence_the_host_also_changed_stays_withheld`
+and `an_unwitnessed_absence_stays_withheld_when_the_host_also_changed_it`.
 
 **Where.** `src/labd/workspace/plan.rs:752-771` (the branch ends at
 `if !host_moved.changed()`), `plan.rs:773-781`,
@@ -147,6 +165,14 @@ file and a host edit of the same path, so it is rare.
 
 ### F14. A host directory deleted and made again is not watched
 
+**Status.** Fixed by card #956 (`a849079a`). `HostWatch::register` asks the
+kernel for a watch on every directory of every scan, and a new descriptor for a
+known name replaces the old one. `decode` handles `IN_IGNORED`: it drops the
+name and reports `Rescan`. Proof tests:
+`a_directory_made_again_is_watched_again`,
+`a_directory_made_again_is_watched_before_its_events_are_read` and
+`a_renamed_directory_and_the_name_it_left_are_both_watched`.
+
 **Where.** `src/labd/workspace/watcher.rs:160-194` (`register`, the test at
 line 177), `watcher.rs:252-287` (`decode`).
 
@@ -182,6 +208,13 @@ until an unrelated event.
 
 ### F15. A guest file made while a re-seed runs is never seen
 
+**Status.** Fixed by card #956 (`a849079a`), not in the way proposed below,
+because PRD §19.6 says the re-seed completes before the watch reopens. The
+first pass under the watch that opens after a re-seed lists the whole guest
+tree against the ledger the re-seed wrote (`Pending::listing`), and hashes
+nothing the ledger vouches for. No verb is answered before that pass. Proof
+test: `a_guest_file_made_during_a_re_seed_reaches_the_host`.
+
 **Where.** `src/labd/workspace/syncer.rs:1057-1099` (the re-seed runs with no
 watch), `syncer.rs:1150-1159` (`rescan = !std::mem::take(&mut seeded)`),
 `syncer.rs:1992-2005` (the probe set), `src/labd/workspace/reseed.rs:278`.
@@ -215,6 +248,15 @@ wrote.
 a wrong result until then.
 
 ### F16. An oversize guest file is forgotten, and no bracket refuses on it
+
+**Status.** Fixed by card #957 (`fa70d598`). The loop keeps the guest files
+the size guard refused and asks about them by name on each pass, so the report
+and `dev sync status` name them until the guest no longer holds them.
+`Outstanding::unsaved` makes a restore and a `destroy` refuse on them, running
+or stopped, and a `down` writes them on the ledger as owed. A capture does not
+refuse on them, because a capture has no escape flag. Proof tests:
+`a_refused_guest_file_stays_reported` and
+`a_restore_and_a_destroy_refuse_on_a_guest_file_the_size_guard_refused`.
 
 **Where.** `src/labd/workspace/syncer.rs:2594-2611` (what stays owed),
 `syncer.rs:1992-2005` (the probe set), `syncer.rs:2631`,
@@ -250,6 +292,14 @@ make again.
 
 ### F17. A rule line the glob parser refuses fails every pass
 
+**Status.** Fixed by card #960 (`e6a0626d`). `read_dir_rules` skips a line the
+glob parser refuses and applies the other lines of the file. The pass reports
+one named skip per file, with the first three line numbers and their reasons
+and a count of the rest. Proof tests:
+`a_rule_line_the_parser_refuses_is_a_named_skip`,
+`a_rule_line_the_parser_refuses_is_skipped_and_named` and
+`many_refused_lines_are_one_refusal`.
+
 **Where.** `src/labd/workspace/ignore.rs:296-301` (`add_line` with `?`),
 `src/labd/workspace/scan.rs:127`.
 
@@ -283,6 +333,13 @@ hand.
 
 ### F18. A rule file has no bound, and the prune list is quadratic in its lines
 
+**Status.** Fixed by card #960 (`e6a0626d`). A rule file over 512 KiB or 8192
+lines is refused by name and none of its rules apply. `prune_list` examines at
+most 4096 prefixes, the shallowest first, and its nested loops are replaced by
+ordered-set lookups. Proof tests:
+`a_rule_file_over_the_bound_is_refused_by_name` and
+`the_prune_list_is_bounded`.
+
 **Where.** `src/labd/workspace/ignore.rs:204-206` (`read_to_end`),
 `ignore.rs:296-302`, `ignore.rs:411-444` (`prune_list`, the nested loop at
 lines 435-443), `src/labd/workspace/syncer.rs:2475`.
@@ -312,6 +369,17 @@ which is safe: pruning less only costs watch descriptors).
 every machine that shares the workspace root waits.
 
 ### F19. F4's fix is incomplete: a refused symlink or a case collision holds a re-seed for ever
+
+**Status.** Fixed by card #957 (`fa70d598`). `Reconverged::complete()` is false
+only on a failed action. A symlink the guest refuses is reported apart
+(`workspace.symlink_refused`), and a colliding name is refused by name, with
+the guest's copy at that name removed. The existing barrier test now uses a
+push failure that does not end. Not fixed here: in the steady state a refused
+symlink still sets `trouble`, so a capture is still refused on such a guest.
+Proof tests:
+`a_re_seed_completes_beside_a_refused_symlink_and_a_case_collision`,
+`a_reseed_collision_is_refused_by_name_and_does_not_hold_the_barrier` and
+`a_reseed_symlink_the_guest_refuses_does_not_hold_the_barrier`.
 
 **Where.** `src/labd/workspace/reseed.rs:224-226` (`Reconverged::complete`),
 `reseed.rs:344-348` (`symlinks_refused` joins `failures`),
@@ -353,6 +421,11 @@ example `fail_push`.
 Windows guest.
 
 ### F20. A guest symlink whose `lstat` size is not its target length cannot be replaced
+
+**Status.** Fixed by card #960 (`e6a0626d`). `verify_copy` and
+`receiving_side` take the size of a guest symlink as the length of its target
+from `readlink`, not the size `lstat` reports. Proof test:
+`a_guest_link_is_compared_by_its_target_not_its_lstat_size`.
 
 **Where.** `src/labd/workspace/scan.rs:534-536` (the probe sets a link's size
 to the length of its target), `src/labd/workspace/apply.rs:612-616` and
