@@ -633,17 +633,22 @@ fn at_el2_the_rows_of_el2_are_what_qemus_max_answers_outside_the_allow_list() {
     state.refresh();
     let mut found = BTreeSet::new();
     let mut checked = 0;
-    // The spaces of EL2 and of the names of E2H: op1 4 and 5, op0 2 and 3.
+    // Every encoding with op0 2 or 3, but those where our CPU answers
+    // otherwise at EL1 already (T5 of phase-aarch64-v8x, `Lead::excluded`).
+    let excluded = crate::oracle::lead::Lead::Max.excluded();
     for encoding in 0x8000..=0xffffu16 {
-        let op1 = (encoding >> 11) & 7;
-        if op1 != 4 && op1 != 5 {
+        if excluded.contains_key(&encoding) {
             continue;
         }
         let theirs = probe.get(&encoding);
-        let ours = find(encoding)
-            .filter(|row| check(*row, false, &state).is_ok() || check(*row, true, &state).is_ok());
+        // An access that runs or traps for FP; an `MRS` of the ID space that
+        // IDS traps is no register on either side.
+        let answers =
+            |row: usize, write: bool| matches!(check(row, write, &state), Ok(()) | Err(Denied::Fp));
+        let ours = find(encoding).filter(|row| answers(*row, false) || answers(*row, true));
+        let has = |column: &String| column != "u" && !column.starts_with("t6");
         let qemu_has =
-            theirs.is_some_and(|(_, columns)| columns["el1r"] != "u" || columns["el1w"] == "ok");
+            theirs.is_some_and(|(_, columns)| has(&columns["el1r"]) || has(&columns["el1w"]));
         match (ours, qemu_has) {
             (Some(row), true) => {
                 checked += 1;
@@ -653,6 +658,7 @@ fn at_el2_the_rows_of_el2_are_what_qemus_max_answers_outside_the_allow_list() {
                     .get("ones")
                     .and_then(|ones| u64::from_str_radix(ones, 16).ok())
                     && ROWS[row].kind == Kind::Stored
+                    && ROWS[row].needs.contains(Extensions::EL2)
                 {
                     let mask = ROWS[row].mask & !1;
                     assert_eq!(
@@ -679,8 +685,9 @@ fn at_el2_the_rows_of_el2_are_what_qemus_max_answers_outside_the_allow_list() {
     // Ours alone: no GICv3 on the leader's machine, and Linux's AIC driver
     // reads it on the M1 (E3 of phase asahi).
     allowed.insert("ICH_HCR_EL2".into());
+    assert!(found.iter().all(|name| allowed.contains(name)), "{found:?}");
     assert_eq!(found, allowed);
-    assert_eq!(checked, 58);
+    assert_eq!(checked, 166);
     // At EL1 and on a model without EL2 every one of them is undefined.
     let el1 = State::reset_as(0, &V8_5_EL2);
     let v85 = State::reset_as(0, &V8_5);

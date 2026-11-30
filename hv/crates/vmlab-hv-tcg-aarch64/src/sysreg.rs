@@ -749,6 +749,7 @@ pub mod reg {
     pub const MPIDR_EL1: usize = index("MPIDR_EL1");
     pub const DBGCLAIMCLR_EL1: usize = index("DBGCLAIMCLR_EL1");
     pub const ID_RESERVED: usize = index(super::ID_RESERVED);
+    pub const RVBAR_EL1: usize = index("RVBAR_EL1");
     pub const HCR_EL2: usize = index("HCR_EL2");
     pub const SCTLR_EL2: usize = index("SCTLR_EL2");
     pub const CPTR_EL2: usize = index("CPTR_EL2");
@@ -1247,6 +1248,11 @@ pub fn check(row: usize, write: bool, state: &State) -> Result<(), Denied> {
             .requires
             .is_some_and(|field| !field.holds(&state.system))
     {
+        return Err(Denied::Undefined);
+    }
+    // RVBAR_EL1 exists where EL1 is the highest level only: with EL2 it
+    // is RVBAR_EL2 (the probe `tests/qemu-max-el2-sysregs.txt`).
+    if std::ptr::eq(row, &ROWS[reg::RVBAR_EL1]) && extensions.contains(Extensions::EL2) {
         return Err(Denied::Undefined);
     }
     let el0 = state.context.el == 0;
