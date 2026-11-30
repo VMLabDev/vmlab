@@ -12,7 +12,7 @@ if [[ "${VMLAB_BUILD_ENV:-}" != 1 ]]; then
 fi
 
 arches=("$@")
-[[ ${#arches[@]} -gt 0 ]] || arches=(x86_64 aarch64)
+[[ ${#arches[@]} -gt 0 ]] || arches=(x86_64 aarch64 riscv64)
 "$SCRIPT_DIR/fetch-firmware.sh" "${arches[@]}"
 for arch in "${arches[@]}"; do
   if [[ "$arch" == x86_64 ]]; then
@@ -21,5 +21,7 @@ for arch in "${arches[@]}"; do
     bash "$SCRIPT_DIR/build-seabios.sh"
   elif [[ "$arch" == aarch64 ]]; then
     "$SCRIPT_DIR/build-aavmf.sh"
+  elif [[ "$arch" == riscv64 ]]; then
+    "$SCRIPT_DIR/build-riscv-virt.sh"
   fi
 done

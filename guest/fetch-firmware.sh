@@ -15,6 +15,12 @@
 #              AAVMF_VARS.ms.fd         Microsoft + distro keys
 #            build-aavmf.sh supplies the two branded CODE images,
 #            AAVMF_CODE.fd and AAVMF_CODE.secboot.fd.
+#   riscv64  Debian `opensbi`, the SBI firmware vmlab-hv's riscv64 `virt`
+#            machine starts in M-mode (phase 3b DESIGN.md F2):
+#              fw_dynamic.bin           the generic platform's fw_dynamic
+#            build-riscv-virt.sh supplies the branded EDK2 pair,
+#            RISCV_VIRT_CODE.fd and RISCV_VIRT_VARS.fd, and adds EDK2's
+#            notices to COPYRIGHT.
 #
 # `secure_boot_keys = "setup"` pairs each secboot CODE with the blank VARS
 # above (setup mode), and `secure_boot_vars` boots a user file under it, so
@@ -26,7 +32,7 @@
 # archive; its data.tar.xz is unpacked without root. The AAVMF stores are
 # 64 MiB of mostly zero padding, so they are copied sparse.
 #
-# Usage: guest/fetch-firmware.sh [arch...]   (default: x86_64 aarch64)
+# Usage: guest/fetch-firmware.sh [arch...]   (default: x86_64 aarch64 riscv64)
 
 set -euo pipefail
 
@@ -40,10 +46,23 @@ SNAPSHOT="https://snapshot.debian.org"
 # with Access Denied by any fresh store made from them. These enrol both the
 # 2011 and the 2023 Microsoft CAs. The x86_64 images moved from `ovmf` to
 # `ovmf-generic`, which `ovmf` now only depends on.
+#
+# OpenSBI 1.8.1 is the version QEMU 11.1.3 loads for its own `virt` machine
+# (DESIGN.md E1), so the banner a riscv64 guest prints is the one it printed
+# under QEMU. Debian's pool has dropped it; snapshot.debian.org keeps it.
 PACKAGES=(
   "x86_64|ovmf-generic|2026.08+ds-2|05c1593998ba58700ff86c062bde306321af1f5a2943ea9ceef6c2332f3f3374"
   "aarch64|qemu-efi-aarch64|2026.08+ds-2|30467a3593c099ea42bd6ff3c4590e4b205edf9a7b98844f4bed17cd8b05eb58"
+  "riscv64|opensbi|1.8.1-1|fc7a5de7627e4307c8f53e622deb3248c6cbc91d16a898f00e30ba78a8946111"
 )
+
+# The pool directory of a binary package: its source package's.
+pool_dir() {
+  case "$1" in
+    opensbi) echo o/opensbi ;;
+    *) echo e/edk2 ;;
+  esac
+}
 
 # What each arch ships: destination name|path inside the package. The
 # destination names are the layout src/qemu/firmware.rs reads.
@@ -59,7 +78,11 @@ files_for() {
       echo "AAVMF_VARS.ms.fd|usr/share/AAVMF/AAVMF_VARS.ms.fd"
       echo "COPYRIGHT|usr/share/doc/qemu-efi-aarch64/copyright"
       ;;
-    *) die "no bundled firmware for arch '$1' (supported: x86_64 aarch64)" ;;
+    riscv64)
+      echo "fw_dynamic.bin|usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin"
+      echo "COPYRIGHT|usr/share/doc/opensbi/copyright"
+      ;;
+    *) die "no bundled firmware for arch '$1' (supported: x86_64 aarch64 riscv64)" ;;
   esac
 }
 
@@ -90,7 +113,7 @@ fetch_deb() {
   local file="$CACHE_DIR/${pkg}_${ver}_all.deb"
   if [[ ! -f "$file" ]]; then
     log "fetching $pkg $ver"
-    local url="$MIRROR/pool/main/e/edk2/${pkg}_${ver//+/%2B}_all.deb"
+    local url="$MIRROR/pool/main/$(pool_dir "$pkg")/${pkg}_${ver//+/%2B}_all.deb"
     if ! curl -fsSL -o "$file.tmp" "$url"; then
       # The pool drops a stable version at the next point release; the
       # snapshot archive keeps every one, addressed by its sha1.
@@ -134,6 +157,11 @@ fetch_arch() {
       cp --sparse=always --dereference "$work/$src" "$out/$dest"
       chmod 0644 "$out/$dest"
     done < <(files_for "$arch")
+    # Each package's notice under a heading: build-riscv-virt.sh appends
+    # EDK2's under its own.
+    if [[ "$arch" == riscv64 ]]; then
+      { printf '== %s %s: debian/copyright ==\n\n' "$pkg" "$ver"; cat "$work/usr/share/doc/opensbi/copyright"; } >"$out/COPYRIGHT"
+    fi
     printf '%s=%s\n' "$pkg" "$ver" >"$out/VERSION"
     log "$arch: $pkg $ver → $out"
   done
@@ -153,7 +181,7 @@ main() {
   need curl ar tar xz sha256sum cp
   mkdir -p "$CACHE_DIR" "$OUT_DIR"
   local -a arches=("$@")
-  [[ ${#arches[@]} -gt 0 ]] || arches=(x86_64 aarch64)
+  [[ ${#arches[@]} -gt 0 ]] || arches=(x86_64 aarch64 riscv64)
   local arch
   for arch in "${arches[@]}"; do
     files_for "$arch" >/dev/null

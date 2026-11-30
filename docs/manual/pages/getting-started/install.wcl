@@ -221,7 +221,6 @@ sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
   qemu-system-arm qemu-system-misc qemu-utils \
   seabios swtpm \
-  qemu-efi-riscv64 \
   tesseract-ocr passt \
   xorriso mtools dosfstools samba
 SRC
@@ -230,11 +229,10 @@ SRC
   table {
     rows:
       | "Package" | "Provides" | "Needed for" |
-      | "`qemu-system-arm`, `qemu-system-misc`" | "`qemu-system-aarch64`, `qemu-system-riscv64`" | "Running riscv64 guests, and aarch64 guests on QEMU to troubleshoot: vmlab-hv runs aarch64 guests. Install only the architectures you use." |
+      | "`qemu-system-arm`, `qemu-system-misc`" | "`qemu-system-aarch64`, `qemu-system-riscv64`" | "Optional: aarch64 and riscv64 guests on QEMU, to troubleshoot. vmlab-hv runs both. Install only the architectures you use." |
       | "`qemu-utils`" | "`qemu-img`" | "Optional. vmlab makes clones, snapshots and template disks itself; `qemu-img` runs them only when `VMLAB_IMAGE_TOOL=qemu-img` selects it as a fallback" |
       | "`seabios`" | "BIOS firmware" | "Booting `firmware = \"seabios\"` guests; usually pulled in by QEMU itself" |
-      | "`qemu-efi-riscv64`" | "UEFI firmware for riscv64" | "riscv64 guests; vmlab bundles no riscv64 firmware" |
-      | "`ovmf`, `qemu-efi-aarch64`" | "The distribution's UEFI firmware" | "Optional. vmlab boots its bundled firmware first and falls back to these only when the guest assets are missing" |
+      | "`ovmf`, `qemu-efi-aarch64`, `qemu-efi-riscv64`" | "The distribution's UEFI firmware" | "Optional. vmlab boots its bundled firmware first and falls back to these only when the guest assets are missing" |
       | "`swtpm`" | "A software TPM 2.0" | "Guests with `tpm = true`, which Windows 11 and Server 2025 require" |
       | "`passt`" | "Userspace networking helper" | "The network fabric" |
       | "`xorriso`, `mtools`, `dosfstools`" | "ISO and floppy builders" | "`media {}` blocks and the bootstrap ISO every template build attaches" |

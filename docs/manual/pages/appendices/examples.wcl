@@ -254,20 +254,19 @@ SH
   h2 "riscv64-ubuntu"
   p <<DOC
     One Ubuntu 24.04 guest on a riscv64 machine, on a NAT'd segment with a
-    host forward to SSH. Like `alpine-arm64` it runs under TCG on an x86
-    host and boots slowly by design. The provision logs `uname -m`, which
-    should print `riscv64`.
+    host forward to SSH. Like `alpine-arm64` it runs on vmlab-hv's emulator
+    on an x86 host, headless on its serial console. The provision logs
+    `uname -m`, which should print `riscv64`.
   DOC
   p <<DOC
     It needs `riscv64/ubuntu-24.04` in the store, which is published (pull
-    it as below), and on the host `qemu-system-riscv64`
-    from QEMU 8.1 or later plus the riscv64 UEFI firmware, `qemu-efi-riscv64`
-    on Debian and Ubuntu.
+    it as below), and on the host `vmlab-hv` and vmlab's guest assets, which
+    bundle the riscv64 firmware (OpenSBI and EDK2).
   DOC
   code sh { source = <<'SH'
 vmlab template pull ghcr.io/vmlabdev/vmlab-templates/ubuntu-24.04 --arch riscv64
 cd examples/riscv64-ubuntu
-vmlab up                          # TCG: give it a minute or two
+vmlab up                          # emulated: give it a minute or two
 ssh vmlab@localhost -p 12322      # password: vmlab
 vmlab down
 SH

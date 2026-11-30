@@ -5941,9 +5941,19 @@ lab "l" {
         assert!(es.iter().any(|m| m.contains("accel = \"tcg\"")), "{es:#?}");
         let es = hv_errs(
             &HvHost::kvm(),
-            r#"vm "v" { template = "riscv64/t" hypervisor = "vmlab" }"#,
+            r#"vm "v" { template = "ppc64/t" hypervisor = "vmlab" }"#,
         );
-        assert!(es.iter().any(|m| m.contains("riscv64")), "{es:#?}");
+        assert!(es.iter().any(|m| m.contains("ppc64")), "{es:#?}");
+        // vmlab-hv emulates riscv64 too (phase 3b): `kvm` is refused there.
+        let es = hv_errs(
+            &HvHost::kvm(),
+            r#"vm "v" { template = "riscv64/t" hypervisor = "vmlab" accel = "kvm" }"#,
+        );
+        assert!(
+            es.iter()
+                .any(|m| m.contains("accel = \"kvm\"") && m.contains("riscv64")),
+            "{es:#?}"
+        );
         // vmlab-hv emulates aarch64 (phase 3d): `tcg` is accepted there, and
         // `kvm` is refused.
         let es = hv_errs(

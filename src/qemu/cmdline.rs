@@ -68,6 +68,11 @@ pub struct VmPaths {
     /// Writable OVMF VARS copy for this VM (created by the lab daemon from
     /// the template in `firmware::UefiFirmware::vars_template`).
     pub ovmf_vars: Option<PathBuf>,
+    /// The SBI firmware a riscv64 VM on vmlab-hv starts in M-mode before
+    /// EDK2: OpenSBI's `fw_dynamic.bin` (`firmware::Sources::sbi`, phase 3b
+    /// DESIGN.md F4). `None` for every other VM, and for a riscv64 VM on
+    /// QEMU, which loads its own.
+    pub sbi_firmware: Option<PathBuf>,
     /// SeaBIOS JPEG splash, staged by the daemon for x86 QEMU guests only.
     pub bootsplash: Option<PathBuf>,
     /// swtpm control socket (when tpm enabled).
