@@ -93,8 +93,23 @@ says otherwise.
   template references, the board rules, the profiles) and `CLAUDE.md` say
   so.
 
+- **The mini UART's transmit FIFO** (round 2). The agent's `dmesg` of a
+  Zero 2 W arrived with bytes missing: the mini UART wrote each byte to its
+  nonblocking host socket and dropped it when the socket was full. The
+  change is RC9's (#1386, its commit `98b390eb`, `aux.rs` taken as it is):
+  an 8-byte transmit FIFO that drains as the socket takes bytes, with
+  `LSR` and `STAT` reporting it. The poll drains it on every board with an
+  aux block.
+- **The merge with RC14** (round 2): `next` brought the Pi 5 into the same
+  tables (`RaspiBoard`, the stage's `Model`, `Peripherals`). Group B1 and
+  the Pi 5 now sit side by side: the B1 RNG, thermal file, revision codes
+  and snapshot nodes are B1's only, the 8250 port of RF6 is added only
+  where the agent's UART is the mini UART, and the Pi 5 still refuses a
+  snapshot (RC17).
+
 Shared interfaces that changed: `RaspiBoard` has five more variants;
-`raspi::Model` six more; `UsbDevice` has the default method
+`raspi::Model` six more; `raspi::nic_model` gives an `Option` (the Pi 5
+has no NIC yet); `UsbDevice` has the default method
 `resume_ports`; `Mphi` keeps its level; `regfile::Kind::Thermal` and
 `bcm2835::rng` are new; `Controller::snapshot` gives a list.
 
@@ -109,7 +124,9 @@ names, the UART clocks and the `bootargs`), and its `config.txt`; Ubuntu's
 (`set_partuuid`, a shell script of Raspberry Pi OS), as data. RS6: QEMU
 11.1.3's `raspi3b` over qtest for the RNG and the thermal sensor. RS5
 *from memory* for the RNG's layout (FreeBSD `bcm2835_rng.c`, not opened).
-USB 2.0 chapter 11 for the hub's resume. No QEMU source was read, no Linux
+USB 2.0 chapter 11 for the hub's resume. Round 2: QEMU 11.1.3's `raspi3b`
+and `raspi3ap` as running programs, for their kernel logs (RO3) and as the
+leader of RO2. No QEMU source was read, no Linux
 source, and no file under `target/arm` (X1).
 
 ## The proofs of the row
@@ -179,53 +196,201 @@ the start, with the agent's `ttyS0`. **Its USB is not up**: Ubuntu's
 mode in place of `dwc_otg`, and no USB device was enumerated. So Ubuntu on
 a board of B1 has no network and no keyboard yet. It is not a test.
 
-Not run: the boot to agent ready with the first-boot files of RV2 on a
-board of B1 (the template build of RC8 with its emulated first boot), and
-Raspberry Pi OS with desktop, which no file of the tests pins yet.
+Ubuntu, Raspberry Pi OS with desktop and USB under the upstream `dwc2`
+driver moved to card RC13b (#1394) by the leader's decision of round 2.
 
-### RO3: the log of the guest (without the QEMU side)
+### RO4 and RO7: Raspberry Pi OS Lite to agent ready on each board (in `just ci::hv-gate`)
 
-The driver lines of the first boot of each board that name a failure,
-from the RO4 logs, each with its reason. No device of tier T1 has a probe
-error.
+Round 2. `vmlab-hv-tests/tests/s1_raspi_b1_acceptance.rs` boots the pinned
+Raspberry Pi OS Lite unmodified on each of the six boards (4 vCPUs, the
+board's RAM, a qcow2 overlay 1 GiB larger than the image, a release
+`vmlab-hv`) through the firmware stage, with RV2's first-boot files written
+into the boot partition as `src/template/sdcard.rs` writes them, the
+board's network function on the test's DHCP peer, the agent on the mini
+UART (`com2`) and the framebuffer as the display. It runs to the serial
+login, to agent ready, and through the machine half of RO7. `just
+ci::hv-gate` runs it: the gate's image fetch, agent build and variables are
+RC9's lines (#1386) taken as they are, so the two cards merge without a
+conflict there; `just raspi-b1-ro4` in `hv/` runs it alone. Without the
+image or the agent each test skips with a printed reason.
 
-| Line | Boards | Reason |
+Run on helios at commit `39947a1c` (`just raspi-b1-ro4`, two tests at a
+time): **8 passed, 0 failed, in 583.7 s**.
+
+| Board | Serial login (s) | Agent ready (s) | NIC driver, lease | Save / load during the copy (s) | Reboot back to the agent (s) | Power-off, exit 0 (s) |
+|---|---|---|---|---|---|---|
+| `pi3b` | 80.6 | 84.0 | `smsc95xx`, 10.42.0.50 | 17.1 / 15.6 | 184.6 | 189.4 |
+| `pi3bplus` | 78.1 | 85.7 | `lan78xx`, 10.42.0.50 | 13.9 / 26.2 | 195.4 | 198.4 |
+| `pi3aplus` | 80.6 | 84.0 | `smsc95xx` (Q4), 10.42.0.50 | 17.7 / 13.0 | 198.4 | 201.6 |
+| `cm3` | 75.6 | 82.4 | `smsc95xx` (Q4), 10.42.0.50 | 5.7 / 14.2 | 171.9 | 175.3 |
+| `cm3plus` | 72.6 | 79.3 | `smsc95xx` (Q4), 10.42.0.50 | 7.1 / 15.6 | 171.9 | 174.9 |
+| `zero2w` | 90.6 | 94.0 | `smsc95xx` (Q4), 10.42.0.50 | 12.8 / 3.8 | 187.9 | 190.8 |
+
+The times are from the start of `vmlab-hv`, on a shared host.
+
+What the test checks on every board, by item of RO7:
+
+1. `dmesg` starts with `Booting Linux on physical CPU` and the board's
+   `Machine model`, and so does the serial log.
+2. The root is `/dev/mmcblk0p2` and the first boot grew it from
+   2,533,359,616 to 3,749,707,776 bytes.
+3. The serial login; Enter typed on the USB keyboard brings the getty's
+   prompt back on the framebuffer, read with `tesseract` (on the Pi 3B:
+   "Debian GNU-Linux 13 raspberrypi tty1 ... My IP address is 10.42.0.50").
+4. `eth0` is bound by the board's driver (`smsc95xx` for the LAN9514's
+   function, the Pi 3B's own and the adapter of Q4; `lan78xx` for the 3B+'s
+   LAN7800) and gets the peer's lease.
+5. A name typed on the USB keyboard behind the DWC2's hub reaches the
+   getty of tty1, which asks for its password (read off the framebuffer).
+6. `/proc/cpuinfo` names the board's model and its revision (`a02082`,
+   `a020d3`, `9020e0`, `a020a0`, `a02100`, `902120`). `vcgencmd
+   get_throttled` exits 0 but prints its own command back: the mailbox tag
+   0x30080 is not answered on this branch. RC9 (#1386) answers it in the
+   shared `property.rs`, and the test then requires `throttled=0x0`.
+7. A reboot through the agent runs the firmware stage again and comes back
+   to the login and to the agent; a power-off through the agent ends
+   `vmlab-hv` with exit 0.
+8. A 256 MiB copy runs while an online snapshot is saved; the copy ends
+   with the right SHA-256, the snapshot is loaded, and the copy ends again
+   with the right sum.
+9. The agent answers and runs every command above.
+10. `nproc` is 4.
+
+Not automated: `apt update` (item 4) needs a lab with a way out, and the
+pointer on the desktop (item 5) needs the desktop image (RC13b). The run
+by a person is before the group is called done, not part of this card.
+
+Two runs before this one failed, and neither failure is in the models:
+
+- **Run 1** (commit `4577f3a9`, three at a time): the Zero 2 W's `dmesg`
+  arrived through the agent with bytes missing, and the 3B+'s test hung in
+  that read. Cause: the mini UART dropped what its host socket could not
+  take. Fixed by RC9's transmit FIFO (above).
+- **Run 2** (commit `39947a1c`, three at a time): at 13:58 the shared disk
+  of helios was full. The guests' SD writes failed with `ENOSPC`
+  (`sd: write at 0x62240000: io: No space left on device`), and the guests
+  then logged `sdhost-bcm2835 3f202000.mmc: timeout waiting for hardware
+  interrupt` and, on the 3A+, an oops in `bcm2835_finish_data`. RO2's run 1
+  ended in the same minute. The rerun with two tests at a time is the run
+  of the table.
+
+### RO3: the log of the guest, with the QEMU side
+
+Our side, in the test on all six boards: the `dmesg` read through the
+agent has the line of each tier-T1 device that binds (the firmware, the
+watchdog, the RNG, both UARTs, SDHOST with DMA, the DWC2, the framebuffer),
+`eth0` is bound by its driver, and no T1 device's line names an error.
+
+The QEMU side: `just raspi-ro3` in `hv/` (`scripts/raspi-ro3.py`) boots the
+same image on QEMU 11.1.3's `raspi3b` and `raspi3ap`, with the image's
+kernel and the board's tree from its boot partition (`bcm2710-rpi-3-b.dtb`,
+and for the 3A+ the 3B+'s, as its firmware loads), the root of
+`cmdline.txt` and `ignore_loglevel`, and compares the driver lines
+(`<driver> <device>: <text>`, time stamps gone, numbers and hex words
+normalised) with the `dmesg` that the RO4 test wrote for that board. QEMU
+has no 3B+, CM3, CM3+ or Zero 2 W: those boards have our side only.
+
+Neither QEMU machine reaches the login with this image. `raspi3b` resets
+itself about 8 s into the first boot, in systemd's start, and boots again
+in a loop (204 boots in 25 minutes). `raspi3ap` stops at a synchronous
+external abort when `bcm2835-power` reads the ASB at 0x3f00a000, which it
+does not map. So the compare covers the kernel's own boot, up to `Freeing
+unused kernel memory`, the line before our initial RAM disk and QEMU's
+init. Result: **exit 0**.
+
+| Board | Driver lines (ours / QEMU) | The same | Only ours, allowed | Only QEMU, allowed | Not allowed |
+|---|---|---|---|---|---|
+| `pi3b` on `raspi3b` | 43 / 55 | 35 | 8 | 20 | 0 |
+| `pi3aplus` on `raspi3ap` | 38 / 48 | 29 | 9 | 19 | 0 |
+
+The allow-list (`ALLOWED` in the script), each line with its reason:
+
+| Line | Side | Reason |
 |---|---|---|
-| `bcm2708_fb soc:fb: Unable to determine number of FBs. Disabling driver.` and its probe error -2 | all | The S1 runs have no `display`: the mailbox reports no display. With one the framebuffer of RC4 probes. |
-| `bcm2835_vchiq 3f00b840.mailbox: failed to set channelbase` | all | `VCHIQ_INIT` answers failure by design (RD1). |
-| `... there is not valid maps for state default` (`bcm2835-aux-uart`, `bcm2835_vchiq`) | all | Pin control: the tree has no pin group for that state; the driver goes on. |
-| `brcmvirt-gpio soc:firmware:virtgpio: Failed to map physical address`, its probe error -2, and `leds: deferred probe pending: ... '/leds/led-act'` | `pi3b`, `cm3`, `cm3plus` | The virtual GPIO of the activity LED (a framebuffer tag that RD1 does not answer); GPIO functions are out of scope (RQ1). |
+| `usb 1-1 ...`, `hub 1-1 ...`, `smsc95xx`, `lan78xx`, `usbhid`, `hid-generic` | ours | The board's hub, network function, keyboard and tablet on our DWC2 (RD3, Q4); QEMU's DWC2 has no device. |
+| `raspberrypi-firmware ... Attached to firmware from ...` | both | Each mailbox answers its own firmware date and variant (RD1). |
+| `bcm2708_fb ... Registered framebuffer ... size` | both | Each mailbox allocates its own size (RD7): 1024x768 on ours, 800x600 on QEMU's. |
+| `bcm2835_vchiq ... failed to set channelbase`, `Could not initialize vchiq platform` | ours | `VCHIQ_INIT` answers failure by design (RD1); QEMU's log has no `bcm2835_vchiq` line before user space. |
+| `raspberrypi-exp-gpio ... Failed to get GPIO`, `reg-fixed-voltage cam1_regulator ...`, `leds-gpio leds ...` | QEMU | QEMU's mailbox does not answer the GPIO expander's tags, which ours answers (RD1). |
+| `platform leds: deferred probe pending ... led-act` | ours | The activity LED is on the firmware's virtual GPIO, a tag ours does not answer (RQ1). |
+| `bcm2835-aux-uart ... unable to register 8250 port` and its probe error | QEMU | QEMU's `-append` replaces the tree's `bootargs` and their `8250.nr_uarts=1`; our stage keeps them, and adds the port where a tree lacks it (RF6). |
+| `serial serial0: tty port ttyAMA1 registered` | QEMU | The Bluetooth node on the PL011, which our stage turns off (RF6: no radio). |
+| `mmc-bcm2835 ...mmcnr: ...` | QEMU | The radio's SDHCI, which our stage turns off (RF6). |
+| `CPU features: ... kernel page table isolation ...` | ours | Our stage writes `kaslr-seed` as the board's firmware does, so KASLR and KPTI are on; QEMU's tree has no seed. |
+| `kvm [1]: ...` | both | QEMU enters the kernel at EL2 and brings up KVM; ours enters at EL1 (RK2). |
+| `CPU features: detected: PMUv3`, `32-bit EL0/EL1 Support`, `hw perfevents: ...` | QEMU | QEMU's cortex-a53 has the PMU and AArch32; our model has neither (RK2). |
+| `EXT4-fs (mmcblk0p2): mounted filesystem`, `orphan cleanup` | QEMU | QEMU mounts the root before init; ours mounts it from `initramfs8` after the end of the compare (RF4). |
+| `Internal error: synchronous external abort`, `Hardware name: ...` | QEMU, `pi3aplus` | QEMU's `raspi3ap` aborts on the ASB it does not map; ours answers it. |
+| `bcm2835-power ... ASB register ID`, `sdhost-bcm2835 ... loaded` | ours, `pi3aplus` | Lines after QEMU's `raspi3ap` stopped. |
 
-The QEMU side of RO3 was not run.
+`bcm2835-power: ASB register ID returned 0x00000000` is the same on both
+`raspi3b` and ours: neither models the ASB's ID, so the power domains
+driver does not register. RC9 (#1386) names the ASB's bridge for B2; B1
+has the same register block at 0x3f00a000 and is not changed here.
 
-### RO2 for Raspberry Pi OS Lite on `raspi3b` to the login
+### RO2: the lockstep of Raspberry Pi OS Lite on `raspi3b`
 
-Not run. RC11's run to the mount of the root took 1,722,613,760
-instructions in 3,440 s (0.50 million a second) on one vCPU; the boot to
-the login executes on the order of 10^10 instructions on each vCPU of our
-machine (the JIT counters of the RO4 runs pass 4.5 x 10^10 per vCPU by the
-first minutes after the login, idle loops included), which in lockstep is
-days. The devices that RC11's run went past (the RNG, the DWC2, the
-thermal sensor) are now all in the machine, so the next run of `just
-raspi3b-sd-lockstep` needs no `--past-missing`.
+The window method of C13b (`VMLAB_HV_A64_WINDOWS`, `a64_window_lockstep`)
+exists for `virt` only: both its writer and its leader put RAM at
+0x4000_0000, where the Pi 3B's RAM starts at 0 and the guest's page tables
+name those addresses. So, as the leader's decision of round 2 says for that
+case, the run is the longest stretch from the kernel's first instruction
+that fits in about two hours: `just raspi3b-sd-lockstep` with QEMU's
+`raspi3b` leading at EL1 on one CPU, the image as its SD card, the tree
+QEMU hands over, `--until login: --max-instructions 3400000000`, and
+`--past-missing 0`: every device the leader reads is now in our machine
+(RC11 ran past the RNG, the DWC2 and the thermal sensor).
+
+Result, run 3 (commit `39947a1c`): **no CPU
+difference in the 1,729,015,184 instructions from the kernel entry** (0.53
+million a second, 54 minutes), through the probes of every driver, the
+root's mount from SDHOST (RC11's end point, about 1.72 billion), `Run
+/sbin/init`, and the first instructions of user space. The run ends there,
+at the first CPU difference:
+
+- **D1, after 1,729,015,185 instructions**, at the `ERET` that returns to
+  `/sbin/init`'s dynamic loader after its third exception (a data abort,
+  `ESR_EL1` 0x96000045, a translation fault at level 1 on a store, which
+  both CPUs took): QEMU takes an instruction abort on the return address
+  (`ESR_EL1` 0x82000007, a translation fault at level 3, `FAR_EL1` the
+  return address), and our CPU runs the instruction there without a fault.
+
+Run 4 (the same commit and inputs, `--resync 4`) met D1 at
+1,729,020,815 instructions (the loader's addresses differ with the RNG's
+words that each run's leader reads) and four more differences in the next
+9 million instructions: three more instruction aborts that the leader takes
+and ours does not (after a `BL`, a `BL` and a `BLR` into code pages that the
+loader had not run yet), and one load that reads other data (`LDP`, x0
+0xcccc_cccc_cccc_cccc against the leader's 0xaec0_0000_0401). After a
+resync our CPU takes the leader's registers but not what the leader's
+kernel wrote while it handled the abort that ours did not take, so
+differences 2 to 5 follow from D1 and say nothing of their own.
+
+**The reason of D1 is not settled.** The RAM of both sides is the same up
+to D1 (every store is compared, and what the leader's SD card wrote is
+adopted), so at the return the leader's walk finds the code page's level-3
+entry invalid, and our CPU reaches the page through a translation it holds
+from before. A CPU may keep a translation until the guest invalidates it,
+and QEMU drops its TLB more widely than the architecture asks; whether
+the kernel's handling of the abort includes a TLB invalidation that ours
+does not honour, which would be our fault, needs the trace of that
+handler. The run kept `last-instructions.txt` (its 4,096 instructions end
+inside user space, after the handler). The next step is a run that keeps
+the TLB maintenance and the translation of that address from the
+`/sbin/init` exec onward.
+
+Runs 1 and 2 do not count: run 1 had the recipe's arguments wrong (it
+started no lockstep), and run 2 died after 1.28 billion instructions when
+the shared disk of helios was full (exit 101, the same minute as the
+`ENOSPC` of the RO4 run).
 
 ### RO7: the manual boot checklist
 
-The checklist is for a person, and no person ran it. What the automated
-runs above show, per item, on all six boards:
-
-| Item | Shown |
-|---|---|
-| 1. The kernel log from its first line on the serial console | Yes (RO4). |
-| 2. The root mounts from the SD card; the first boot resizes it | Yes: the initial RAM disk resizes the partition, sets the disk ID from `/dev/hwrng`, `systemd-growfs-root` runs. |
-| 3. A login on the serial console and on the framebuffer | Serial yes; the framebuffer not checked on B1. |
-| 4. A DHCP lease and `apt update` | Not run here; RC12's S1 has the lease and 100 MiB each way on the Pi 3B (LAN9514) and through the LAN7800. |
-| 5. Keys at the framebuffer console, the pointer on the desktop | Keys yes (SysRq through the hub keyboard after autosuspend); the pointer not checked. |
-| 6. `vcgencmd get_throttled`, `/proc/cpuinfo` | Not run (no login session). The revision codes are tested at the mailbox. |
-| 7. `reboot` comes back; `poweroff` ends the machine | The reboot path yes (SysRq-B, the watchdog reset, the stage again). `poweroff` not run on B1. |
-| 8. A snapshot during a file copy | Snapshots yes on each board (RG7 above), not during a copy. |
-| 9. The agent answers, `vmlab exec` runs | Not run on B1 (needs the template build). The agent's `ttyS0` registers on all six. |
-| 10. Four cores online | Yes: four CPUs start and "All CPU(s) started at EL1". |
+The items of RO7 that a machine can check run in `ci::hv-gate` on all six
+boards (the RO4 test above): 1, 2, 3, 4 (the lease), 5 (the keys), 6
+(`/proc/cpuinfo`; `vcgencmd` with RC9's tag), 7, 8, 9 and 10. What is left
+for the person before group B1 is called done: `apt update` through a lab's
+NAT, the pointer on a desktop, and a look at the framebuffer.
 
 ## Measurements
 
@@ -237,9 +402,13 @@ runs above show, per item, on all six boards:
   helios). The `virt` path does not run the changed code: the emulator,
   the GIC and the xHCI are unchanged; `UsbDevice::resume_ports` is a no-op
   default that only the DWC2 calls; `Controller::snapshot` runs only in a
-  snapshot.
+  snapshot. The leader accepted the speed pair as skipped in round 2 for
+  that reason. The mini UART's transmit FIFO of round 2 runs on the
+  Raspberry Pi machines only.
 - **The boots of RO4** (above): 43 to 51 s to the login, 40 to 54 s from
-  the keys to the second login.
+  the keys to the second login (round 1, no display, no NIC); 73 to 91 s
+  to the login and 79 to 94 s to agent ready (round 2, with the
+  framebuffer, the NIC and the first-boot files, two machines at a time).
 
 ## Differences from the board
 
@@ -258,17 +427,21 @@ runs above show, per item, on all six boards:
 | Proof | Status |
 |---|---|
 | The board tables of the five boards, the adapter of Q4 | Built, with unit tests in `just ci::check`. |
-| RG7 for B1 | Holds: S1 snapshot tests on the six boards (online, offline, the debug port) in `just ci::check`. |
+| RG7 for B1 | Holds: S1 snapshot tests on the six boards (online, offline, the debug port) in `just ci::check`, and a snapshot during a copy on each board in `ci::hv-gate`. |
 | The vmlab side for B1 | Built: the six boards resolve and describe, with snapshots, in `just ci::check`. |
-| RO4 per board | Holds to the serial login and through a reboot from inside on all six, with Raspberry Pi OS Lite (outside `just ci::check`: the image is fetched). Not shown: agent ready, the desktop image, Ubuntu with USB. |
-| RO3 per board | Partly: the failure lines with their reasons, without the QEMU side. |
-| RO2 to the login | Not run (days of lockstep at RC11's rate). |
-| RO7 per board | Not run by a person; the items that the automated runs show are listed. |
-| Speed before and after (#1205) | Not measured: the bench's VM slot gate refused on a shared host. |
+| RO4 per board | Holds for Raspberry Pi OS Lite on all six boards to agent ready, in `ci::hv-gate` (8 passed). The desktop image and Ubuntu are RC13b (#1394). |
+| RO3 per board | Holds: our side on all six in the test; the QEMU side on `raspi3b` and `raspi3ap` over the kernel's own boot, every difference allowed with its reason. QEMU has none of the other four boards. |
+| RO2 | The longest stretch from the kernel entry, as the leader decided where the window method does not reach: 1,729,015,184 instructions with no CPU difference, to the first instructions of `/sbin/init`; then D1 (an instruction abort that QEMU takes and ours does not), whose reason is not settled. |
+| RO7 per board | The items a machine can check are automated in `ci::hv-gate` and hold on all six; the run by a person comes before B1 is called done. |
+| Speed before and after (#1205) | Skipped, accepted by the leader: the changed code does not run on the `virt` path. |
 
 ## Left for later cards
 
-Ubuntu on group B1: the upstream `dwc2` driver that its `dtoverlay=dwc2`
-selects, in OTG mode, on our DWC2. The virtual GPIO tag of the activity
-LED. The agent-ready boot of a B1 template and the RO7 checklist by a
-person. RO2 to the login. The bench pair.
+Card RC13b (#1394): Ubuntu on group B1 (the upstream `dwc2` driver that its
+`dtoverlay=dwc2` selects, in OTG mode, on our DWC2) and Raspberry Pi OS
+with desktop. The virtual GPIO tag of the activity LED. The ASB's ID of
+the BCM2837's power manager (`bcm2835-power` does not register its
+domains, on QEMU as on ours). `vcgencmd`'s tag 0x30080, which RC9 brings.
+The RO7 checklist by a person. RO2 past its stretch: a window method for
+the Raspberry Pi machines, whose RAM starts at 0 where the windows of C13b
+put it at 0x4000_0000.
