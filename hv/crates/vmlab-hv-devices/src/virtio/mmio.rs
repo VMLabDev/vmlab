@@ -214,6 +214,12 @@ impl VirtioMmio {
         self.queues.get_mut(self.queue_sel as usize)
     }
 
+    /// The selected queue while it is not ready: its registers change only
+    /// then (§4.2.3.2).
+    fn writable_queue(&mut self) -> Option<&mut QueueCfg> {
+        self.selected().filter(|queue| !queue.ready)
+    }
+
     /// Back to the state before the driver: Status 0 (§4.2.2.1), or a
     /// reset of the machine.
     fn virtio_reset(&mut self) {
@@ -364,9 +370,6 @@ impl VirtioMmio {
     }
 
     fn register_write(&mut self, offset: u64, value: u32) {
-        // The queue registers change only while the queue is not ready
-        // (§4.2.3.2).
-        let queue_writable = |transport: &mut Self| transport.selected().filter(|q| !q.ready);
         match offset {
             reg::DEVICE_FEATURES_SEL => self.device_features_sel = value,
             reg::DRIVER_FEATURES_SEL => self.driver_features_sel = value,
@@ -391,7 +394,7 @@ impl VirtioMmio {
                     .get(self.queue_sel as usize)
                     .copied()
                     .unwrap_or(0);
-                if let Some(queue) = queue_writable(self)
+                if let Some(queue) = self.writable_queue()
                     && value.is_power_of_two()
                     && value <= u32::from(max)
                 {
@@ -416,7 +419,7 @@ impl VirtioMmio {
             | reg::QUEUE_DRIVER_HIGH
             | reg::QUEUE_DEVICE_LOW
             | reg::QUEUE_DEVICE_HIGH => {
-                let Some(queue) = queue_writable(self) else {
+                let Some(queue) = self.writable_queue() else {
                     return;
                 };
                 let (field, high) = match offset {
