@@ -1283,17 +1283,16 @@ mod tests {
         let picked = defaults.select(machine, &no_kvm, None, None);
         assert_eq!(picked.kind, HypervisorKind::Vmlab);
         assert!(picked.fallback_reason.is_none());
-        // Another architecture's container stays on QEMU.
+        // Another host architecture's container is refused too, not moved
+        // to QEMU, which runs no machine (phase 3d C16).
         let arm = HostFacts {
             arch: "aarch64".into(),
             ..kvm_host()
         };
         let picked = defaults.select(machine, &arm, None, None);
-        assert_eq!(picked.kind, HypervisorKind::Qemu);
-        assert_eq!(
-            picked.fallback_reason,
-            Some(vmlab_refusals(machine, &arm, None).join("; "))
-        );
+        assert_eq!(picked.kind, HypervisorKind::Vmlab);
+        assert!(picked.fallback_reason.is_none());
+        assert!(!vmlab_refusals(machine, &arm, None).is_empty());
     }
 
     #[test]
