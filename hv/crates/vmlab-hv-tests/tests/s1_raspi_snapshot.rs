@@ -138,7 +138,7 @@ fn kernel(board: &Board) -> Vec<u8> {
             program.splice(
                 0..4,
                 [
-                    0xd297_1001, // movz x1, #0xb880           the mailbox
+                    0xd287_1001, // movz x1, #0x3880           the mailbox
                     0xf2af_8021, // movk x1, #0x7c01, lsl #16
                     0xf2c0_0201, // movk x1, #0x10, lsl #32
                     0xd282_0007, // movz x7, #0x1000           the PL011
