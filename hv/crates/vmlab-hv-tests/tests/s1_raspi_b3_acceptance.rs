@@ -112,6 +112,14 @@ const PI500: Board = Board {
     revision: "d04190",
 };
 
+/// The Pi 5 with 8 GiB, the Pi 500's RAM on the Pi 5's tree.
+const PI5_8G: Board = Board {
+    name: "pi5",
+    memory_mib: 8192,
+    model: "Raspberry Pi 5",
+    revision: "d04170",
+};
+
 const CM5: Board = Board {
     name: "cm5",
     memory_mib: 2048,
@@ -202,14 +210,16 @@ const ALLOWED: &[(&str, &str)] = &[
 
 /// What each device of tier T1 prints when its driver binds, on every
 /// image and board of group B3 (RO3): a device that is missing or fails its
-/// probe has no such line. The network is checked by the driver that binds
-/// `eth0`.
+/// probe has no such line. Each is the end of its line, which the kernel
+/// prints whole even where another CPU's line cuts into its start (the
+/// PCIe host's on the Pi 500). The network is checked by the driver that
+/// binds `eth0`.
 const PROBED: &[&str] = &[
     ":firmware: Attached to firmware",
     "107d001000.serial: ttyAMA0 at MMIO 0x107d001000",
     "1f00030000.serial: ttyAMA1 at MMIO 0x1f00030000",
     "mmc0: SDHCI controller on 1000fff000.mmc",
-    "brcm-pcie 1000120000.pcie: link up",
+    "link up, 5.0 GT/s PCIe x4 (!SSC)",
     "macb 1f00100000.ethernet eth0: Cadence GEM rev 0x00070109",
     ":fb: FB found 1 display(s)",
     KEYBOARD,
@@ -879,6 +889,10 @@ macro_rules! ro4 {
 ro4!(raspberry_pi_os_lite_reaches_agent_ready_on_the_pi_5, PI5);
 ro4!(raspberry_pi_os_lite_reaches_agent_ready_on_the_pi_500, PI500);
 ro4!(raspberry_pi_os_lite_reaches_agent_ready_on_the_cm5, CM5);
+ro4!(
+    raspberry_pi_os_lite_reaches_agent_ready_on_the_pi_5_with_8_gib,
+    PI5_8G
+);
 ro4!(
     raspberry_pi_os_desktop_reaches_agent_ready_on_the_pi_5,
     DESKTOP,
