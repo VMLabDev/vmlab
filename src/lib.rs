@@ -35,7 +35,6 @@ pub mod record;
 /// lab daemon, consumed unchanged by the CLI table.
 pub mod status;
 pub use qemu::kvm_available;
-mod qmp;
 mod scripting;
 mod smb;
 mod staging;
