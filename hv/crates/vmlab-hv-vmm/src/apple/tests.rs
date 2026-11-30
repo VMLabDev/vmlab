@@ -443,13 +443,13 @@ fn disks_and_nics_are_virtio_on_mmio_and_nothing_else_is_taken() {
         &|d| d.disks[0].bus = vmlab_hv_proto::machine::DiskBus::Nvme,
         "virtio-blk disk on virtio-mmio",
     );
-    refused(&|d| d.disks[0].cdrom = true, "virtio-blk disk on virtio-mmio");
+    refused(
+        &|d| d.disks[0].cdrom = true,
+        "virtio-blk disk on virtio-mmio",
+    );
     refused(&|d| d.disks[0].path = None, "needs an image path");
     refused(
-        &|d| {
-            d.nics[0].attachment =
-                vmlab_hv_proto::machine::NicAttachment::Tap { queue_pairs: 1 }
-        },
+        &|d| d.nics[0].attachment = vmlab_hv_proto::machine::NicAttachment::Tap { queue_pairs: 1 },
         "on a switch socket",
     );
     refused(&|d| d.nics[0].mac = "52:54:00:12:34".into(), "not a MAC");

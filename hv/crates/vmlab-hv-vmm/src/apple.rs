@@ -475,9 +475,8 @@ fn parse_mac(mac: &str) -> Result<[u8; 6], VmmError> {
 fn virtio_devices(
     desc: &MachineDescription,
 ) -> Result<Vec<(String, Box<dyn VirtioDevice>)>, VmmError> {
-    let unavailable = |device: &'static str| {
-        move |reason: String| VmmError::DeviceUnavailable { device, reason }
-    };
+    let unavailable =
+        |device: &'static str| move |reason: String| VmmError::DeviceUnavailable { device, reason };
     let mut devices: Vec<(String, Box<dyn VirtioDevice>)> = Vec::new();
     for disk in &desc.disks {
         let image = crate::factory::open_image(disk).map_err(|e| VmmError::DeviceUnavailable {
@@ -837,10 +836,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
 
     // The disks and the NICs on virtio-mmio (K9, card Z7). A reset of the
     // machine resets each transport, and its device with it.
-    for (slot, (id, device)) in virtio_devices(desc)?
-        .into_iter()
-        .enumerate()
-    {
+    for (slot, (id, device)) in virtio_devices(desc)?.into_iter().enumerate() {
         let (base, irq) = virtio_slot(slot);
         log::info!("apple: virtio{slot} ({id}) at {base:#x}, AIC IRQ {irq}");
         let transport = Arc::new(Mutex::new(VirtioMmio::new(

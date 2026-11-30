@@ -757,7 +757,12 @@ fn linux_mounts_its_root_from_virtio_blk_and_gets_a_lease_on_virtio_net() {
         "{stats:?}"
     );
     assert!(stats.frames_from_guest_mac > 0, "{stats:?}");
-    let ping = shell(&mut machine, &mut serial, &mut n, &format!("ping -c 2 {SERVER_IP}"));
+    let ping = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("ping -c 2 {SERVER_IP}"),
+    );
     eprintln!("== ping ==\n{ping}");
     assert!(ping.contains("2 packets received"), "{ping}");
     let table = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");

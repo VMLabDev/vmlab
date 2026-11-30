@@ -308,8 +308,10 @@ impl VirtioMmio {
                     Some(cfg.driver as u32),
                     Some((cfg.driver >> 32) as u32),
                 );
-                queue
-                    .set_used_ring_address(Some(cfg.device as u32), Some((cfg.device >> 32) as u32));
+                queue.set_used_ring_address(
+                    Some(cfg.device as u32),
+                    Some((cfg.device >> 32) as u32),
+                );
                 queue.set_event_idx(negotiated & F_RING_EVENT_IDX != 0);
                 queue.set_ready(true);
                 if !queue.is_valid(&self.mem) {
