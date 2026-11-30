@@ -102,7 +102,7 @@ tcg-a64-plugin-build:
 	@mkdir -p target/tcg
 	gcc -O2 -Wall -Werror -shared -fPIC $(pkg-config --cflags glib-2.0) -o target/tcg/a64lock.so {{a64_crate}}/plugin/a64lock.c
 
-# Run the aarch64 instruction lockstep against QEMU for a group (DESIGN.md O3: c1, dp-immediate, branch, fp, which also compares V0 to V31, FPSR and FPCR, simd, crypto and c7, which do too, system, which also takes the exceptions and compares the system registers, mmu, which runs with the MMU on over random translation tables of the 4K and 64K granules and also compares the memory writes, walk, which does that for the 16K and 64K granules against QEMU's -cpu max, and with the leader max for vmlab-v8.5 on the 16K granule alone (phase-aarch64-v8x K4, K5), or atomic, the LSE atomics with their memory compared, for the leaders neoverse-n1 and max, card Y4); leader is the CPU of QEMU (cortex-a53, neoverse-n1, or max without SVE, SME and pointer authentication, card Y2); traces are files of the measure plugin with the executed encodings, separated by spaces
+# Run the aarch64 instruction lockstep against QEMU for a group (DESIGN.md O3: c1, dp-immediate, branch, fp, which also compares V0 to V31, FPSR and FPCR, simd, crypto and c7, which do too, system, which also takes the exceptions and compares the system registers, mmu, which runs with the MMU on over random translation tables of the 4K and 64K granules and also compares the memory writes, walk, which does that for the 16K and 64K granules against QEMU's -cpu max, and with the leader max for vmlab-v8.5 on the 16K granule alone (phase-aarch64-v8x K4, K5), atomic, the LSE atomics with their memory compared, for the leaders neoverse-n1 and max, card Y4, or el2 and el2-mmu, the streams of system and mmu at EL2 with E2H and TGE for the leader max with virtualization=on, asahi Z4); leader is the CPU of QEMU (cortex-a53, neoverse-n1, or max without SVE, SME and pointer authentication, card Y2); traces are files of the measure plugin with the executed encodings, separated by spaces
 [group('tcg')]
 tcg-a64-lockstep group='c1' per_class='100000' seed='1' traces='' corpus='' samples='3' leader='cortex-a53': tcg-a64-plugin-build
 	#!/usr/bin/env bash
@@ -381,6 +381,19 @@ raspi-s1-firmware dir='target/raspi-images':
 	cargo build --release -p vmlab-hv
 	target=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 	VMLAB_HV_BIN="$target/release/vmlab-hv" VMLAB_HV_TEST_RASPIOS_IMAGE="$(realpath "$images/raspios.img")" VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE="$(realpath "$images/ubuntu.img")" cargo test -p vmlab-hv-tests --test s1_raspi_firmware -- --nocapture --test-threads 1
+
+# Run RO4 and RO7 of raspi RC9: the three pinned images (Raspberry Pi OS Lite, with desktop, Ubuntu Server), cached in dir, boot on the Pi 4B, the Pi 400 and the CM4 (a release build) through the firmware stage to the serial login and to agent ready with RV2's first-boot files; each run's kernel log and serial log go to dir/ro4
+[group('test')]
+raspi-ro4 dir='target/raspi-images' filter='':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	images=$(scripts/raspi-images.sh "{{dir}}")
+	[ -n "$images" ] && [ -d "$images" ] || exit 1
+	../guest/build-agent.sh linux-aarch64
+	# A release build, as for raspi-s1-firmware.
+	cargo build --release -p vmlab-hv
+	target=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+	VMLAB_HV_TEST_RASPI_HV_BIN="$target/release/vmlab-hv" VMLAB_HV_TEST_RASPIOS_IMAGE="$(realpath "$images/raspios.img")" VMLAB_HV_TEST_RASPIOS_DESKTOP_IMAGE="$(realpath "$images/raspios-desktop.img")" VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE="$(realpath "$images/ubuntu.img")" VMLAB_HV_TEST_RASPI_AGENT="$(realpath ../guest/dist/agent/linux-aarch64/vmlab-agent)" VMLAB_HV_TEST_RASPI_RO4_OUT="$(realpath "$images")/ro4" cargo test -p vmlab-hv-tests --test s1_raspi_acceptance {{filter}} -- --nocapture
 
 # Run S1 of the Pi 5 (raspi RC14): the pinned Ubuntu Server image (4K pages) and Raspberry Pi OS Lite image (kernel_2712.img, 16K pages), cached in dir, boot on the Pi 5 (a release build) through the firmware stage to the serial login
 [group('test')]

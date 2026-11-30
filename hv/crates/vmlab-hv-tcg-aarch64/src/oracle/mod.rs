@@ -220,13 +220,39 @@ pub fn compared() -> Vec<Compared> {
     list
 }
 
-/// Our values of the compared registers.
+/// The slot of a compared register without a row: SP_EL1, or SP_EL2 for
+/// the group `el2`.
+fn sp_slot(register: &Compared) -> usize {
+    if register.qemu == "SP_EL2" {
+        slot::SP_EL2
+    } else {
+        slot::SP_EL1
+    }
+}
+
+/// The row whose word QEMU's plugin gives for the name of `row` (the group
+/// `el2`, card Z4 of phase asahi): at EL2 an EL1 name of `E2H_PAIRS` gives
+/// the register of EL2 that it reaches with E2H set, as an `MRS` would,
+/// but for the timers of EL0, whose names give their own words.
+pub fn plugin_row(row: usize, state: &State) -> usize {
+    if state.context.el != 2 {
+        return row;
+    }
+    let name = sysreg::ROWS[row].name;
+    sysreg::E2H_PAIRS[..sysreg::TIMER_PAIRS]
+        .iter()
+        .find(|(el1, _)| *el1 == name)
+        .map_or(row, |(_, el2)| sysreg::index(el2))
+}
+
+/// Our values of the compared registers, as the plugin reads them
+/// (`plugin_row`).
 pub fn system_of(state: &State, compared: &[Compared]) -> Vec<u64> {
     compared
         .iter()
         .map(|register| match register.row {
-            Some(row) => sysreg::peek(state, row),
-            None => state.slots[slot::SP_EL1] as u64,
+            Some(row) => sysreg::peek(state, plugin_row(row, state)),
+            None => state.slots[sp_slot(register)] as u64,
         })
         .collect()
 }
@@ -236,7 +262,7 @@ pub fn apply_system(state: &mut State, compared: &[Compared], values: &[u64]) {
     for (register, value) in compared.iter().zip(values) {
         match register.row {
             Some(row) => sysreg::poke(state, row, *value),
-            None => state.slots[slot::SP_EL1] = (*value).into(),
+            None => state.slots[sp_slot(register)] = (*value).into(),
         }
     }
     state.refresh();
@@ -248,12 +274,16 @@ pub fn apply_system(state: &mut State, compared: &[Compared], values: &[u64]) {
 /// A timer control register of QEMU carries the last ISTATUS, which we
 /// compute at a read: only ENABLE and IMASK are compared.
 pub fn normalise(values: &mut [u64], compared: &[Compared], core: &Core) {
-    let el1_sp = core.cpsr & 1 != 0;
+    // The stack pointer in use: SP_EL0, or that of the level.
+    let in_use = match (core.cpsr & 1 != 0, (core.cpsr >> 2) & 3) {
+        (false, _) | (true, 0) => "SP_EL0",
+        (true, 1) => "SP_EL1",
+        _ => "SP_EL2",
+    };
     for (register, value) in compared.iter().zip(values) {
         match register.qemu {
-            "SP_EL1" if el1_sp => *value = core.sp,
-            "SP_EL0" if !el1_sp => *value = core.sp,
-            "CNTV_CTL_EL0" | "CNTP_CTL_EL0" => *value &= 3,
+            name if name == in_use => *value = core.sp,
+            "CNTV_CTL_EL0" | "CNTP_CTL_EL0" | "CNTHV_CTL_EL2" | "CNTHP_CTL_EL2" => *value &= 3,
             _ => {}
         }
     }

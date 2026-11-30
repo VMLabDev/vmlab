@@ -156,3 +156,17 @@ fn compiled_v8x_sets_leave_what_the_interpreter_leaves() {
         Err(difference) => panic!("{difference}"),
     }
 }
+
+/// K2 at EL2 and at EL0 under TGE on `vmlab-v8.5-el2` (card Z4 of phase
+/// asahi): the context and the regime of EL2&0 in the keys of the caches.
+#[test]
+fn compiled_blocks_at_el2_leave_what_the_interpreter_leaves() {
+    let seed = 0x5a_0004;
+    match jitdiff::run_el2(seed, 3_000, Options::default()) {
+        Ok(report) => {
+            eprintln!("K2 el2: seed {seed:#x}: {report:?}");
+            assert!(report.compiled_blocks > report.refused_blocks);
+        }
+        Err(difference) => panic!("{difference}"),
+    }
+}

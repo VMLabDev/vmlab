@@ -24,6 +24,15 @@
 //! 0x40014, 0x48003, 0x48004, 0x48005, 0x48008, 0x48009, 0x48013, and
 //! 0x48010 (`VCHIQ_INIT`). Every tag of that list is answered, with the
 //! tags that the same drivers send once a first answer succeeds.
+//!
+//! `vcgencmd` of the images reaches the firmware through `/dev/vcio` with
+//! the tag 0x30080 (card RC9, measured: the guest sent it for
+//! `vcgencmd get_throttled` on the Pi 4B): the value buffer is a status
+//! word and a command string, and the firmware writes a status of 0 and
+//! its answer string in their place (*from memory* of the public
+//! `raspberrypi/utils` documentation of `vcgencmd`). [`Property::gencmd`]
+//! answers the few commands that a machine without a VideoCore has an
+//! answer for, and a firmware's "not registered" to the others.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -604,11 +613,36 @@ impl Property {
             // The xHCI reset and the reboot notifications are accepted.
             0x0003_0058 => request.get(..4).unwrap_or_default().to_vec(),
             0x0003_0048 => Vec::new(),
+            // vcgencmd: a status word, then the command; a status of 0,
+            // then the answer, both strings ending in a zero byte.
+            0x0003_0080 => {
+                let text = request.get(4..).unwrap_or_default();
+                let text = &text[..text.iter().position(|b| *b == 0).unwrap_or(text.len())];
+                let mut bytes = words(&[0]);
+                bytes.extend_from_slice(self.gencmd(&String::from_utf8_lossy(text)).as_bytes());
+                bytes.push(0);
+                bytes
+            }
             // VCHIQ_INIT: the slot address stays in the answer, which the
             // driver reads as a failure.
             0x0004_8010 => request.get(..4).unwrap_or_default().to_vec(),
             _ => return None,
         })
+    }
+
+    /// The answer of the firmware to a `vcgencmd` command: the throttle
+    /// state of 0x30046 (never throttled), the temperature of 0x30006, the
+    /// memory split of 0x10005 and 0x10006, and the firmware's error for a
+    /// command it has not registered.
+    fn gencmd(&self, command: &str) -> String {
+        let mut words = command.split_whitespace();
+        match (words.next(), words.next()) {
+            (Some("get_throttled"), _) => "throttled=0x0".into(),
+            (Some("measure_temp"), _) => "temp=45.0'C".into(),
+            (Some("get_mem"), Some("arm")) => format!("arm={}M", self.board.arm_memory.1 >> 20),
+            (Some("get_mem"), Some("gpu")) => format!("gpu={}M", self.board.vc_memory.1 >> 20),
+            _ => "error=1 error_msg=\"Command not registered\"".into(),
+        }
     }
 
     /// Process the buffer `bytes` in place. `false`: the buffer is not a
@@ -714,6 +748,36 @@ mod tests {
     fn the_revision_code_of_a_4b_with_4_gib() {
         assert_eq!(revision_code(4096, 3, 0x11, 5), 0x00c0_3115);
         assert_eq!(revision_code(1024, 3, 0x11, 4), 0x00a0_3114);
+    }
+
+    #[test]
+    fn vcgencmd_is_answered_through_its_tag() {
+        let mut property = Property::new(board());
+        let ask = |property: &mut Property, command: &str| {
+            let mut value = vec![0u8; 4];
+            value.extend_from_slice(command.as_bytes());
+            value.resize(64, 0);
+            let values: Vec<u32> = value
+                .chunks(4)
+                .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+                .collect();
+            let mut bytes = buffer(0x0003_0080, 64, &values);
+            assert!(property.process(&mut bytes));
+            let code = u32::from_le_bytes(bytes[16..20].try_into().unwrap());
+            assert_eq!(code & PROCESSED, PROCESSED);
+            assert_eq!(&bytes[20..24], &[0; 4], "a status of 0");
+            let text = &bytes[24..];
+            String::from_utf8_lossy(&text[..text.iter().position(|b| *b == 0).unwrap()])
+                .into_owned()
+        };
+        assert_eq!(ask(&mut property, "get_throttled"), "throttled=0x0");
+        assert_eq!(ask(&mut property, "measure_temp"), "temp=45.0'C");
+        assert_eq!(ask(&mut property, "get_mem arm"), "arm=960M");
+        assert_eq!(ask(&mut property, "get_mem gpu"), "gpu=64M");
+        assert_eq!(
+            ask(&mut property, "codec_enabled H264"),
+            "error=1 error_msg=\"Command not registered\""
+        );
     }
 
     #[test]
