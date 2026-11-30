@@ -733,7 +733,8 @@ control socket of `vmlab-hv` (S1 of the hv specification).
   the runs settled:
   - **K1.** The first sign-in animation of a new account covers the
     autologon desktop and takes the keys; the lab turns it off with the
-    policy `EnableFirstLogonAnimation = 0` (F3 of the checklist).
+    policy `EnableFirstLogonAnimation = 0` (F3 of the checklist), which the
+    agent's autologon now sets itself (#1422).
   - **K2.** RemoteApp needs a window manager and no Composite ARGB visual on
     the X server, and no session of the same account active at the console:
     the scenario gives it a second Xvfb with openbox and disconnects the

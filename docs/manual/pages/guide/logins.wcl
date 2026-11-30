@@ -171,8 +171,11 @@ provision can create the account), the agent stores the password as the LSA secr
 `DefaultPassword`, never as a registry value, and sets `AutoAdminLogon`,
 `DefaultUserName` and `DefaultDomainName` under
 `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon`. It removes a
-plain `DefaultPassword` value and `AutoLogonCount`, and writes only what
-differs. Windows reads these values at boot and after a logoff, so when they
+plain `DefaultPassword` value and `AutoLogonCount`, sets the policy
+`EnableFirstLogonAnimation` to 0 under
+`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, so the
+first sign-in animation of a fresh account does not cover the desktop and take
+the keys, and writes only what differs. Windows reads these values at boot and after a logoff, so when they
 changed and nobody is logged on, `up` restarts the guest once and waits until
 the login holds the console session. It prints
 `<machine>: autologon: <user> is logged on at the console (after 1 guest restart)`
