@@ -365,7 +365,11 @@ fn write_first_boot(image: &Path, card: &Path, agent: &Path, work: &Path) {
     let tree = work.join("firstboot").join("vmlab");
     std::fs::create_dir_all(tree.join("linux").join("aarch64")).unwrap();
     std::fs::write(tree.join("install.sh"), INSTALL_SH).unwrap();
-    std::fs::copy(agent, tree.join("linux").join("aarch64").join("vmlab-agent")).unwrap();
+    std::fs::copy(
+        agent,
+        tree.join("linux").join("aarch64").join("vmlab-agent"),
+    )
+    .unwrap();
     let out = mtool(&[
         "mcopy",
         "-i",
@@ -552,7 +556,10 @@ impl Run {
             match AgentClient::connect(&self.agent_sock, ATTEMPT) {
                 Ok(agent) => return agent,
                 Err(e) if self.ended() => {
-                    panic!("the machine ended before the agent answered: {e}\n{}", self.diagnostics())
+                    panic!(
+                        "the machine ended before the agent answered: {e}\n{}",
+                        self.diagnostics()
+                    )
                 }
                 Err(_) => {}
             }
@@ -692,7 +699,10 @@ fn acceptance(image: &Image, board: &Board) {
     let dmesg_head = ok(&mut agent, "dmesg | head -n 5");
     let model_line = format!("Machine model: {}", board.model);
     assert!(
-        dmesg_head.lines().next().is_some_and(|l| l.contains(BOOTING))
+        dmesg_head
+            .lines()
+            .next()
+            .is_some_and(|l| l.contains(BOOTING))
             && dmesg_head.contains(&model_line),
         "RO7 1: the kernel's log starts with its first line\n{dmesg_head}"
     );
@@ -720,12 +730,18 @@ fn acceptance(image: &Image, board: &Board) {
     let cpuinfo = ok(&mut agent, "cat /proc/cpuinfo");
     let model = cpuinfo
         .lines()
-        .find_map(|l| l.strip_prefix("Model").map(|r| r.trim_start_matches([' ', '\t', ':'])))
+        .find_map(|l| {
+            l.strip_prefix("Model")
+                .map(|r| r.trim_start_matches([' ', '\t', ':']))
+        })
         .unwrap_or_else(|| panic!("RO7 6: /proc/cpuinfo names the model\n{cpuinfo}"));
     assert!(model.starts_with(board.model), "RO7 6: {model:?}");
     let revision = cpuinfo
         .lines()
-        .find_map(|l| l.strip_prefix("Revision").map(|r| r.trim_start_matches([' ', '\t', ':'])))
+        .find_map(|l| {
+            l.strip_prefix("Revision")
+                .map(|r| r.trim_start_matches([' ', '\t', ':']))
+        })
         .unwrap_or_else(|| panic!("RO7 6: /proc/cpuinfo names the revision\n{cpuinfo}"));
     assert_eq!(revision, board.revision, "RO7 6: the revision");
     let throttled = exec(
@@ -749,7 +765,11 @@ fn acceptance(image: &Image, board: &Board) {
     }
     // RO7 2.
     let root = ok(&mut agent, "findmnt -n -o SOURCE /");
-    assert_eq!(root.trim(), "/dev/mmcblk0p2", "RO7 2: the root on the SD card");
+    assert_eq!(
+        root.trim(),
+        "/dev/mmcblk0p2",
+        "RO7 2: the root on the SD card"
+    );
     let root_size: u64 = ok(&mut agent, "blockdev --getsize64 /dev/mmcblk0p2")
         .trim()
         .parse()
@@ -773,7 +793,10 @@ fn acceptance(image: &Image, board: &Board) {
         std::fs::write(out.join(format!("{name}.dmesg")), &dmesg).unwrap();
         std::fs::write(out.join(format!("{name}.serial")), run.serial()).unwrap();
         let _ = std::fs::copy(&run.hv_log, out.join(format!("{name}.hv.log")));
-        let probe = exec(&mut agent, "ls -l /dev/vcio /dev/vchiq 2>&1; vcgencmd version 2>&1; vcgencmd measure_temp 2>&1");
+        let probe = exec(
+            &mut agent,
+            "ls -l /dev/vcio /dev/vchiq 2>&1; vcgencmd version 2>&1; vcgencmd measure_temp 2>&1",
+        );
         std::fs::write(out.join(format!("{name}.vc")), probe.stdout).unwrap();
     }
     for line in PROBED {
@@ -793,14 +816,19 @@ fn acceptance(image: &Image, board: &Board) {
     let lease = LEASE_IP.to_string();
     let address = ok(
         &mut agent,
-        &format!("while ! ip -4 -o addr show | grep -q 'inet {lease}/'; do sleep 1; done; ip -4 -o addr show | grep 'inet {lease}/'"),
+        &format!(
+            "while ! ip -4 -o addr show | grep -q 'inet {lease}/'; do sleep 1; done; ip -4 -o addr show | grep 'inet {lease}/'"
+        ),
     );
     eprintln!("RO7 4 {tag}: the lease: {}", address.trim());
 
     // RO7 3 and 5 on the framebuffer, once cloud-init has stopped writing
     // to it: Enter on the USB keyboard makes the getty of tty1 print its
     // prompt again, and a name typed there makes it ask for the password.
-    ok(&mut agent, "cloud-init status --wait >/dev/null 2>&1 || true");
+    ok(
+        &mut agent,
+        "cloud-init status --wait >/dev/null 2>&1 || true",
+    );
     eprintln!("RO7 3 {tag}: cloud-init is done at {:.1} s", run.secs());
     let display = run.dir.path().join("display.sock");
     let keys = image.keys && board.keys(image);
@@ -808,7 +836,10 @@ fn acceptance(image: &Image, board: &Board) {
         type_keys(&display, &["ret"]);
         eprintln!("RO7 3 {tag}: Enter typed");
         let text = screen_shows(&display, "login");
-        eprintln!("RO7 3 {tag}: the framebuffer reads:\n{}", text.unwrap_or_default());
+        eprintln!(
+            "RO7 3 {tag}: the framebuffer reads:\n{}",
+            text.unwrap_or_default()
+        );
         type_keys(&display, &["v", "m", "l", "a", "b", "ret"]);
         let text = screen_shows(&display, "password");
         eprintln!(
@@ -877,7 +908,10 @@ fn acceptance(image: &Image, board: &Board) {
     }
     let after_load = ok(&mut agent, done);
     assert_eq!(after_load, sum, "RO7 8: the copy after the load");
-    ok(&mut agent, "rm -f /var/tmp/ro7.src /var/tmp/ro7.dst /var/tmp/ro7.done");
+    ok(
+        &mut agent,
+        "rm -f /var/tmp/ro7.src /var/tmp/ro7.dst /var/tmp/ro7.done",
+    );
     eprintln!("RO7 8 {tag}: the copy ended with the right sum after the save and after the load");
 
     // RO7 7: reboot, then power off. The reset runs the firmware stage
@@ -885,11 +919,16 @@ fn acceptance(image: &Image, board: &Board) {
     // an image whose command line says `quiet`.
     let before = run.serial().len().max(login);
     let stages = run.stage_runs();
-    agent.shutdown("reboot", NO_LIMIT).expect("the agent reboots");
+    agent
+        .shutdown("reboot", NO_LIMIT)
+        .expect("the agent reboots");
     drop(agent);
     while run.stage_runs() == stages {
         if run.ended() {
-            panic!("the machine ended instead of rebooting\n{}", run.diagnostics());
+            panic!(
+                "the machine ended instead of rebooting\n{}",
+                run.diagnostics()
+            );
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -897,7 +936,10 @@ fn acceptance(image: &Image, board: &Board) {
     let mut agent = run.agent();
     let model = ok(&mut agent, "tr -d '\\0' < /proc/device-tree/model");
     assert!(model.starts_with(board.model), "{model}");
-    eprintln!("RO7 7 {tag}: the reboot came back to the login and the agent at {:.1} s", run.secs());
+    eprintln!(
+        "RO7 7 {tag}: the reboot came back to the login and the agent at {:.1} s",
+        run.secs()
+    );
     // Where a power-off stops, it says so on the serial log: the kernel's
     // and systemd's messages go to the console from here on.
     exec(
@@ -915,7 +957,10 @@ fn acceptance(image: &Image, board: &Board) {
         "RO7 7: a power-off ends the machine with exit 0: {status}\n{}",
         run.diagnostics()
     );
-    eprintln!("RO7 7 {tag}: the power-off ended the machine at {:.1} s", run.secs());
+    eprintln!(
+        "RO7 7 {tag}: the power-off ended the machine at {:.1} s",
+        run.secs()
+    );
 }
 
 macro_rules! ro4 {
@@ -931,14 +976,42 @@ macro_rules! ro4 {
     };
 }
 
-ro4!(raspberry_pi_os_lite_reaches_agent_ready_on_the_pi_4b, LITE, PI4B);
-ro4!(raspberry_pi_os_lite_reaches_agent_ready_on_the_pi_400, LITE, PI400);
-ro4!(raspberry_pi_os_lite_reaches_agent_ready_on_the_cm4, LITE, CM4);
-ro4!(raspberry_pi_os_desktop_reaches_agent_ready_on_the_pi_4b, DESKTOP, PI4B);
-ro4!(raspberry_pi_os_desktop_reaches_agent_ready_on_the_pi_400, DESKTOP, PI400);
-ro4!(raspberry_pi_os_desktop_reaches_agent_ready_on_the_cm4, DESKTOP, CM4);
+ro4!(
+    raspberry_pi_os_lite_reaches_agent_ready_on_the_pi_4b,
+    LITE,
+    PI4B
+);
+ro4!(
+    raspberry_pi_os_lite_reaches_agent_ready_on_the_pi_400,
+    LITE,
+    PI400
+);
+ro4!(
+    raspberry_pi_os_lite_reaches_agent_ready_on_the_cm4,
+    LITE,
+    CM4
+);
+ro4!(
+    raspberry_pi_os_desktop_reaches_agent_ready_on_the_pi_4b,
+    DESKTOP,
+    PI4B
+);
+ro4!(
+    raspberry_pi_os_desktop_reaches_agent_ready_on_the_pi_400,
+    DESKTOP,
+    PI400
+);
+ro4!(
+    raspberry_pi_os_desktop_reaches_agent_ready_on_the_cm4,
+    DESKTOP,
+    CM4
+);
 ro4!(ubuntu_server_reaches_agent_ready_on_the_pi_4b, UBUNTU, PI4B);
-ro4!(ubuntu_server_reaches_agent_ready_on_the_pi_400, UBUNTU, PI400);
+ro4!(
+    ubuntu_server_reaches_agent_ready_on_the_pi_400,
+    UBUNTU,
+    PI400
+);
 ro4!(ubuntu_server_reaches_agent_ready_on_the_cm4, UBUNTU, CM4);
 
 #[test]

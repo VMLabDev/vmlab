@@ -378,7 +378,10 @@ mod tests {
         let line = Arc::new(Level::default());
         let mut aux = Aux::new(SerialOut::new(Box::new(slow.clone())), line.clone());
         write(&mut aux, 0x44, IER_TX);
-        assert!(line.0.load(Ordering::SeqCst), "empty: the transmit interrupt");
+        assert!(
+            line.0.load(Ordering::SeqCst),
+            "empty: the transmit interrupt"
+        );
         for byte in b"0123456789" {
             write(&mut aux, 0x40, u32::from(*byte));
         }
