@@ -86,6 +86,11 @@ read most of these in full.
   are 100 000.
 - Confidence: high for the code. The disk numbers are an estimate from the
   line format.
+- Fixed by card #941 (`4875fd91`). `answer` logs an index only while the
+  logged set holds fewer than `MSR_LOG_LIMIT` (256) indices. The index that
+  fills the set says so on its own line, and after it the set and the log
+  take nothing more. `merge_logged` keeps the same limit for the set that a
+  snapshot brings.
 
 ### F2. The F12 fix puts every q35 PCI MMIO access behind the chipset MMIO bus lock, which a TPM command holds
 
@@ -122,6 +127,9 @@ read most of these in full.
   `vm.rs` dispatch tests it needs KVM.
 - Confidence: high for the lock order. The swtpm duration depends on the
   command and the host.
+- Fixed by card #942 (`5993a202`). The chipset MMIO bus does not change
+  after the build, so `VmShared` holds it without a mutex. A TPM command no
+  longer stops other vCPUs at the PCI decode or at another chipset device.
 
 ### F3. Device writes to a write-protected PAM bank are read back by devices
 
@@ -148,6 +156,10 @@ read most of these in full.
   `backing(&ram.device_mem, 0xf0000) == [0x22; 512]`. Today it is
   `[0x44; 512]`.
 - Confidence: high.
+- Fixed by card #942 (`5993a202`). The PAM device view is a write-discard
+  mapping: each write to a bank that is not writable gives the pages back
+  with `MADV_DONTNEED`, so a device reads the shadow and not its own dropped
+  write.
 
 ## Notes
 
