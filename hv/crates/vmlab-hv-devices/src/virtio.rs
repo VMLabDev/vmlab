@@ -6,11 +6,14 @@
 //! MSI-X structures, and legacy INTx is available for guests that prefer it.
 //! [`block`] is virtio-blk over the disk-format seam, and [`fs`] is the
 //! vhost-user-fs front-end whose queues an external virtiofsd serves.
+//! [`mmio`] is the virtio-mmio transport (VIRTIO 1.2 §4.2, version 2) of
+//! the virtio devices beside the Apple M1 machine's own.
 
 pub mod block;
 pub mod console;
 pub mod fs;
 pub mod gpu;
+pub mod mmio;
 pub mod net;
 pub mod pci;
 pub mod sound;
