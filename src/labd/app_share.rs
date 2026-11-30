@@ -1670,7 +1670,10 @@ mod tests {
         client.write_all(&bytes[5..]).await.unwrap();
         assert_eq!(
             agent.records_on(id, 2).await,
-            [AppRecord::Raise { id: 5 }, AppRecord::Focus { id: 5, seq: 1 }]
+            [
+                AppRecord::Raise { id: 5 },
+                AppRecord::Focus { id: 5, seq: 1 }
+            ]
         );
         let focused = AppRecord::Focused {
             id: 5,

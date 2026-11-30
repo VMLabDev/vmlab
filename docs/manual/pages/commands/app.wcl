@@ -3,7 +3,7 @@ page cmd_app {
   chapter_header "vmlab app" {
     kicker       = "Commands · reference"
     reading_time = "6 min read"
-    updated      = "2026-10-30"
+    updated      = "2026-11-30"
     version      = "vmlab 0.9"
   }
 
@@ -26,10 +26,10 @@ page cmd_app {
       | "Option" | "Meaning" |
       | "`<MACHINE>`" | "The machine, as `[lab/]name`." |
       | "`[CMD]...`" | "The program and its arguments, after `--`." |
-      | "`--via <VIA>`" | "The window protocol: `waypipe`, `x11` or `rdp`. Default: chosen from the guest family and this desktop session." |
+      | "`--via <VIA>`" | "The window protocol: `waypipe`, `x11`, `rdp` or `console`. Default: chosen from the guest family, the machine and this desktop session." |
       | "`--detach`" | "Hand the session to a background helper and return at once." |
       | "`--verbose`" | "Show FreeRDP and waypipe diagnostics. Application output is always shown." |
-      | "`--clipboard`" | "Share this desktop's clipboard with the guest, both ways, for an RDP session. Without it the guest neither reads nor sets it. The other protocols ignore it." |
+      | "`--clipboard`" | "Share this desktop's clipboard with the guest, both ways, for an RDP or a console session. Without it the guest neither reads nor sets it. The other protocols ignore it." |
       | "`--cwd <DIR>`" | "Guest working directory for the program." |
       | "`--user <LOGIN>`" | "Run as this login: the label a `login {}` block declares, or the account name as an alias. Default: the machine's default login. `SYSTEM` on Windows or `root` on Linux is the agent identity." |
       | "`--password <PASSWORD>`" | "Password for an account the lab file does not declare, or one whose declared password has been rotated. Requires `--user`." |
@@ -55,6 +55,7 @@ page cmd_app {
       | "Linux" | "Wayland, and the host lacks waypipe" | "`x11`, through Xwayland, when `DISPLAY` is set" |
       | "Linux" | "Wayland, the guest lacks waypipe, and the host config sets `app_x11_fallback = true`" | "`x11`, through Xwayland, when `DISPLAY` is set" |
       | "Linux" | "X11" | "`x11`" |
+      | "Windows, with `window_device = true`, and the host has `vmlab-hv-viewer`" | "Wayland or X11" | "`console`, through `vmlab-hv-viewer`" |
       | "Windows" | "Wayland or X11" | "`rdp`, through FreeRDP" |
   }
 
@@ -133,6 +134,32 @@ page cmd_app {
     printed anywhere. Run the command once without `--detach` to see one.
   DOC
 
+  h3 "The console mode"
+
+  p <<DOC
+    `console` shows the windows of a program that runs in the guest's own
+    console session, as the user logged on there, with no RDP. It needs a
+    Windows 11 or Windows Server 2022 guest on vmlab-hv whose `vm` block sets
+    `window_device = true` (with `secure_boot = false`), and somebody logged
+    on at its console: set `autologon = true` on the default `login {}` and
+    `vmlab up` logs that account on. The guest's capture helper copies each
+    window of the program into the window device, and `vmlab-hv-viewer`
+    opens one host window per guest window. The pixels never travel through
+    the agent channel; the titles, the opening and closing of windows and
+    focus do.
+  DOC
+  p <<DOC
+    The command starts `vmlab-hv-viewer` (from `vmlab_hv_viewer` in the
+    [host config](ref_host), beside `vmlab_hv`, or on `PATH`) and waits for
+    it. The program runs as the user at the console, so `--user` may only
+    name that account; another one is refused and the refusal names who is
+    logged on. The first console session of a machine without the IVSHMEM
+    driver installs it, as `vmlab machine install-window-driver` does, and
+    opens again. The session ends when every process the program started
+    has ended, and the command exits with the program's code. Ctrl-C closes
+    the session and ends the program and every process it started.
+  DOC
+
   callout "RDP takes over the console session" {
     kind = :warning
     body = "On a client edition of Windows, and on Server while its single-session-per-user policy is on (the default), one account has one session. The RDP logon disconnects the same account's console session, and `vmlab console` then shows the lock screen. A second `vmlab app run` against the same machine and account moves the first app's windows into the new FreeRDP window, and the first command returns."
@@ -144,6 +171,7 @@ vmlab app run --via x11 nix01 -- xterm
 vmlab app run --detach dev01 -- foot
 vmlab app run --user admin win01 -- notepad.exe
 vmlab app run --cwd 'C:\Users\dev' win01 -- notepad.exe notes.txt
+vmlab app run --via console win11 -- charmap.exe
 SRC
   }
 
@@ -174,13 +202,19 @@ SRC
       | "RDP needs an account: select a login on `{machine}` with --user <label>, or pass --user/--password; no template account was selected" | "Logins exist but no account was selected, such as `--user SYSTEM` or multiple machine logins without a default." |
       | "{machine}: Windows `{edition}` has no Remote Desktop host; shared apps need Pro, Enterprise, Education or Server" | "A Windows Home edition." |
       | "FreeRDP's `/app` option cannot carry `{value}` intact: its comma, quote and backslash rules would change it" | "A Windows argument FreeRDP would split or alter." |
+      | "`--via console` needs the window device: set `window_device = true` on `{machine}` (with `secure_boot = false`)" | "`--via console` on a machine without the window device." |
+      | "this host has no `vmlab-hv-viewer` (beside vmlab-hv, on PATH, or `vmlab_hv_viewer` in config.wcl), which shows a `console` session's windows" | "`--via console` and no native viewer on the host." |
+      | "`console` shares apps from Windows guests on vmlab-hv; `{machine}` runs on QEMU" | "The machine runs on QEMU." |
+      | "nobody is logged on at the console of `{machine}`, where a `console` app runs: set `autologon = true` on its default `login {}` and run `vmlab up`" | "Nobody is logged on at the guest's console." |
+      | "`{account}` is logged on at the console of `{machine}`, and a `console` app runs as that user; `--user {login}` names another account" | "`--user` names an account other than the one at the console." |
   }
 
   p <<DOC
     Exit status is the guest program's exit code for a waypipe or X11
     session, and FreeRDP's for an RDP failure. FreeRDP codes 0, 1, 2, 11,
     and 12 are successful endings and return zero. Ctrl-C exits 130 and SIGTERM
-    143. A refusal from the lab daemon exits with its protocol error code:
+    143. A console session exits with the program's code, which
+    `vmlab-hv-viewer` passes on. A refusal from the lab daemon exits with its protocol error code:
     `invalid_argument` (2) for an RDP session with no account, and
     `unsupported` (6) for a guest with no waypipe or an agent that predates
     shared apps. `failed` (1) covers a refusal the command makes itself, a
