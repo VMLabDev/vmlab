@@ -268,6 +268,9 @@ pub struct Follower {
     pub lead: super::lead::Lead,
     /// The rounds that ended at a word of T3, by its record and features.
     pub outside: BTreeMap<String, u64>,
+    /// The next record of a round at EL2 gives our side the leader's
+    /// values of the registers of EL2 (`load`).
+    adopt_el2: bool,
 }
 
 /// What our side expects from QEMU next, after it stopped at an instruction.
@@ -503,6 +506,7 @@ impl Follower {
             pstate_mask: u32::MAX,
             lead: super::lead::Lead::CortexA53,
             outside: BTreeMap::new(),
+            adopt_el2: false,
         }
     }
 
@@ -530,11 +534,22 @@ impl Follower {
         for (address, bytes) in &round.memory {
             self.load_memory(*address, bytes)?;
         }
-        if round.start.cpsr & 0x0fff_ffff != super::CPSR_EL1H {
-            return Err(io::Error::other("a round must start at EL1 with SP_EL1"));
+        let el2 = round.start.cpsr & 0x0fff_ffff == super::system::el2::CPSR_EL2H
+            && self.model.extensions.contains(crate::sysreg::Extensions::EL2);
+        if round.start.cpsr & 0x0fff_ffff != super::CPSR_EL1H && !el2 {
+            return Err(io::Error::other(
+                "a round must start at EL1 with SP_EL1, or at EL2 with SP_EL2 on a model with EL2",
+            ));
         }
         // Our CPU after a reset, as the CPU of the lockstep.
-        let mut state = State::reset_as(round.start.pc, self.model);
+        let mut state = if el2 {
+            State::reset_at_el2(round.start.pc, self.model)
+        } else {
+            State::reset_as(round.start.pc, self.model)
+        };
+        // The registers of EL2 have no architectural reset: a round at EL2
+        // takes the leader's from its first record (card Z4 of phase asahi).
+        self.adopt_el2 = el2 && round.reset;
         for (name, value) in self.lead.resets() {
             state.system.regs[crate::sysreg::index(name)] = *value;
         }
@@ -1407,6 +1422,27 @@ impl Follower {
 
     /// A round of system instructions: both sides start from a reset and
     /// take the exceptions of the stream (card C6).
+    /// Take the leader's values of the compared registers of EL2 (card Z4
+    /// of phase asahi): their reset is no part of the architecture. E2H
+    /// stays set on our side (E1).
+    fn adopt_el2_registers(&mut self, system: &[u64]) {
+        let state = &mut self.cpu.state;
+        for (register, value) in self.compared.iter().zip(system) {
+            let Some(row) = register.row else {
+                continue;
+            };
+            if crate::sysreg::ROWS[row].needs.contains(crate::sysreg::Extensions::EL2) {
+                let value = if row == crate::sysreg::reg::HCR_EL2 {
+                    value | crate::sysreg::HCR_E2H
+                } else {
+                    *value
+                };
+                crate::sysreg::poke(state, row, value);
+            }
+        }
+        state.refresh();
+    }
+
     fn run_system(&mut self, round: &Round) -> io::Result<Outcome> {
         self.monitor_stale = false;
         self.load(round)?;
@@ -1452,8 +1488,11 @@ impl Follower {
                     // The bits of PSTATE that our CPU does not have, and the
                     // bits of a register outside the mask of the model (T4).
                     core.cpsr &= self.pstate_mask;
+                    if std::mem::take(&mut self.adopt_el2) {
+                        self.adopt_el2_registers(&system);
+                    }
                     for (register, value) in self.compared.iter().zip(system.iter_mut()) {
-                        if register.qemu == "SPSR_EL1" {
+                        if matches!(register.qemu, "SPSR_EL1" | "SPSR_EL2") {
                             *value &= u64::from(self.pstate_mask) | !0xffff_ffff;
                         }
                         *value &= self.lead.compare_mask(register.row);
@@ -1533,7 +1572,7 @@ impl Follower {
                     let ours_system = compare_system.then(|| {
                         let mut ours = system_of(&self.cpu.state, &self.compared);
                         for (register, value) in self.compared.iter().zip(ours.iter_mut()) {
-                            if register.qemu == "SPSR_EL1" {
+                            if matches!(register.qemu, "SPSR_EL1" | "SPSR_EL2") {
                                 *value &= u64::from(self.pstate_mask) | !0xffff_ffff;
                             }
                             *value &= self.lead.compare_mask(register.row);

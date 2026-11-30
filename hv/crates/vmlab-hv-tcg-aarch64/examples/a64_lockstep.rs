@@ -43,6 +43,11 @@
 //! a leader that has them (`neoverse-n1` or `max`). The report counts the
 //! compares and swaps that wrote and those that found another value.
 //!
+//! The group `el2` (card Z4 of phase asahi, E8) runs the streams of
+//! `system` at EL2 with HCR_EL2.E2H and TGE set, our core as
+//! `vmlab-v8.5-el2` against `max` on `virt,virtualization=on`
+//! (`oracle/system/el2.rs`), and also compares the registers of EL2.
+//!
 //! The group `mmu` (card C8) runs streams with the MMU on, over random
 //! translation tables for the 4K and the 64K granule (`oracle/translate.rs`):
 //! loads, stores and calls at addresses that the tables map, do not map or
@@ -87,7 +92,7 @@ use vmlab_hv_tcg_aarch64::oracle::stream::{
     Generator, Rng, executed_encodings, records_for, records_of,
 };
 use vmlab_hv_tcg_aarch64::oracle::system::{
-    STREAM_FORMATS, TABLE_BYTES, agreed, directed, vector_table,
+    STREAM_FORMATS, TABLE_BYTES, agreed, directed, el2, vector_table,
 };
 use vmlab_hv_tcg_aarch64::oracle::translate::{self, Layout, Profile};
 use vmlab_hv_tcg_aarch64::oracle::{CPSR_EL1H, Compared, Core, Vectors, asm, compared};
@@ -152,6 +157,9 @@ fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
         "loadstore" => LOAD_STORE_FORMATS.to_vec(),
         "atomic" | "y4" => ATOMIC_FORMATS.to_vec(),
         "system" | "c6" => STREAM_FORMATS.to_vec(),
+        // Card Z4 of phase asahi (E8): the streams of `system` at EL2 with
+        // E2H and TGE, on `virt,virtualization=on`.
+        "el2" => STREAM_FORMATS.to_vec(),
         "mmu" | "c8" | "walk" => vec![FormatClass::SystemXtI],
         "simd" => SIMD_FORMATS.to_vec(),
         "crypto" => CRYPTO_FORMATS.to_vec(),
@@ -197,7 +205,7 @@ fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
         }
         other => {
             return Err(format!(
-                "the group {other} is not known: dp-immediate, branch, c1, dp-register, c2, fp, all, loadstore, ordered, flags, atomic, y4, system, c6, mmu, c8, walk, simd, crypto, c7, v8x-simd, sha3, y8, or one format class of c7 by its name"
+                "the group {other} is not known: dp-immediate, branch, c1, dp-register, c2, fp, all, loadstore, ordered, flags, atomic, y4, system, c6, el2, mmu, c8, walk, simd, crypto, c7, v8x-simd, sha3, y8, or one format class of c7 by its name"
             )
             .into());
         }
@@ -696,7 +704,24 @@ fn main() -> Result<(), Failure> {
     // A group of system instructions also compares the system registers, and
     // its streams hold FP instructions too.
     let system = formats == STREAM_FORMATS || translated;
-    let mut compared = if system { compared() } else { Vec::new() };
+    // The group `el2` (card Z4 of phase asahi, E8) runs `vmlab-v8.5-el2`
+    // at EL2 against `max` with `virtualization=on`.
+    let el2 = group_name == "el2";
+    if el2 && lead != Lead::Max {
+        return Err("the group el2 runs with the leader max".into());
+    }
+    let mut compared = if el2 {
+        let mut list = el2::compared();
+        list.push(Compared {
+            qemu: "SP_EL2",
+            row: None,
+        });
+        list
+    } else if system {
+        compared()
+    } else {
+        Vec::new()
+    };
     if walk {
         // QEMU's `max` is a later CPU than ours: its control registers hold
         // other bits. The registers of a fault and of a translation are
@@ -733,7 +758,7 @@ fn main() -> Result<(), Failure> {
             } else {
                 lead.cpu().map(str::to_string)
             },
-            machine: None,
+            machine: el2.then(|| el2::MACHINE.to_string()),
         };
         let mut leader = Leader::start_options(&qemu, &plugin, &directory, RAM_MIB, &options)?;
         // The streams have their own vector table.
@@ -766,6 +791,9 @@ fn main() -> Result<(), Failure> {
     follower.model = lead.model();
     follower.lead = lead;
     follower.pstate_mask = lead.pstate_mask();
+    if el2 {
+        follower.model = &sysreg::V8_5_EL2;
+    }
     if walk {
         follower.model = &sysreg::QEMU_MAX_WALK;
         // N, Z, C and V, IL, D, A, I and F, the level and the stack
@@ -797,6 +825,7 @@ fn main() -> Result<(), Failure> {
     let mut generator = Generator::new(seed);
     generator.lead = lead;
     generator.features = lead.model().features;
+    generator.el2 = el2;
     println!("leader: {} as {}", lead.name(), run.follower.model.name);
     if lead.masked() {
         print_mask(lead);
@@ -859,9 +888,13 @@ fn main() -> Result<(), Failure> {
         }
         if system {
             let words = generator.system_image(IMAGE_BASE, SYSTEM_IMAGE_WORDS);
+            let mut first = start(&mut generator, IMAGE_BASE + TABLE_BYTES);
+            if el2 {
+                first.cpsr = first.cpsr & 0xf000_0000 | el2::CPSR_EL2H;
+            }
             let round = Round {
                 memory: vec![(IMAGE_BASE, bytes(&words))],
-                start: start(&mut generator, IMAGE_BASE + TABLE_BYTES),
+                start: first,
                 // The FP group has the FP values (card C4). Here the vector
                 // registers start at zero, and the stream writes FPCR.
                 vectors: Some(Default::default()),
@@ -955,8 +988,8 @@ fn main() -> Result<(), Failure> {
     let mut left_out = 0;
     if system {
         let mut missed = Vec::new();
-        // The rounds that the random streams cannot hold.
-        for (body, must) in directed() {
+        // The rounds that the random streams cannot hold, at EL1.
+        for (body, must) in directed().into_iter().filter(|_| !el2) {
             let mut words = vector_table(0x3c5);
             words.extend(asm::load(16, IMAGE_BASE));
             words.push(asm::msr(asm::reg::VBAR_EL1, 16));
