@@ -15,11 +15,18 @@
 //!   of the stopped machine's disk, applied before the next start. The
 //!   guest answers a key on the 16550 after each. The agent of a template
 //!   answers on riscv64 from card C10 on, so the console stands in for it.
+//! - The templates (card C10, DESIGN.md O5): each template that is given
+//!   reaches agent ready on the `vmlab.agent.0` port, with the JIT on, at
+//!   the count of harts that `VMLAB_HV_TEST_RISCV_VCPUS` names (1 by
+//!   default), and the agent says that the guest is riscv64 and sees that
+//!   many harts. The serial log has no emergency mode.
 //!
 //! The firmware is the pair of DESIGN.md F5: the host's EDK2 and QEMU's
 //! OpenSBI (`VMLAB_HV_TEST_RISCV_CODE`, `VMLAB_HV_TEST_RISCV_VARS`,
 //! `VMLAB_HV_TEST_RISCV_SBI`, else the host paths), and the template is
-//! `VMLAB_HV_TEST_RISCV_DEBIAN`, a qcow2 that the test puts an overlay on.
+//! `VMLAB_HV_TEST_RISCV_DEBIAN`, a qcow2 that the test puts an overlay on
+//! (`VMLAB_HV_TEST_RISCV_FEDORA` and `VMLAB_HV_TEST_RISCV_UBUNTU` the
+//! other two templates).
 //! Without them a test skips with a printed reason. It needs no KVM, and it
 //! waits for the guest with no time limit: it ends when the log has the
 //! line, or when the machine ends.
@@ -31,6 +38,7 @@ use std::time::{Duration, Instant};
 use vmlab_hv_proto::client::Client;
 use vmlab_hv_proto::control::{Command as Ctrl, Outcome, RunState};
 use vmlab_hv_proto::debug::{AddressSpace, DebugRequest, DebugResponse};
+use vmlab_hv_tests::agent::AgentClient;
 use vmlab_hv_tests::hv_binary;
 
 /// The process of the machine, killed when the test ends early.
@@ -80,6 +88,7 @@ struct Run {
     serial_log: PathBuf,
     hv_log: PathBuf,
     console: PathBuf,
+    agent: PathBuf,
     started: Instant,
     dir: tempfile::TempDir,
 }
@@ -95,6 +104,10 @@ enum Disk<'a> {
 
 impl Run {
     fn start(name: &str, firmware: &Firmware, disk: Disk) -> Self {
+        Self::start_with(name, firmware, disk, 1)
+    }
+
+    fn start_with(name: &str, firmware: &Firmware, disk: Disk, vcpus: u32) -> Self {
         let dir = tempfile::Builder::new()
             .prefix(&format!("hv-s1-riscv64-{name}-"))
             .tempdir()
@@ -116,12 +129,22 @@ impl Run {
                     .expect("an empty qcow2");
             }
         }
-        Self::start_in(dir, name, firmware, !matches!(disk, Disk::None))
+        Self::start_in_with(dir, name, firmware, !matches!(disk, Disk::None), vcpus)
     }
 
     /// Start the machine in `dir`, again after a run that ended: its
     /// variables, and its disk when it has one.
     fn start_in(dir: tempfile::TempDir, name: &str, firmware: &Firmware, disk: bool) -> Self {
+        Self::start_in_with(dir, name, firmware, disk, 1)
+    }
+
+    fn start_in_with(
+        dir: tempfile::TempDir,
+        name: &str,
+        firmware: &Firmware,
+        disk: bool,
+        vcpus: u32,
+    ) -> Self {
         let vars = dir.path().join("vars.fd");
         let overlay = dir.path().join("disk.qcow2");
         let mut disks = Vec::new();
@@ -133,17 +156,21 @@ impl Run {
         }
         let serial_log = dir.path().join("serial.log");
         let console = dir.path().join("console.sock");
+        let agent = dir.path().join("agent.sock");
         // The sockets of a run that ended.
-        for socket in ["console.sock", "control.sock"] {
+        for socket in ["console.sock", "control.sock", "agent.sock"] {
             let _ = std::fs::remove_file(dir.path().join(socket));
         }
         let desc = serde_json::json!({
             "name": name, "arch": "riscv64", "accel": "tcg", "machine": "virt",
-            "vcpus": 1, "memory_mib": 2048,
+            "vcpus": vcpus, "memory_mib": 2048,
             "boot": {"kind": "firmware", "firmware": "riscv_virt",
                      "code": firmware.code, "vars": vars, "sbi": firmware.sbi},
             "disks": disks, "nics": [],
-            "ports": [{"transport": "com1", "name": "console", "socket": console}],
+            "ports": [
+                {"transport": "com1", "name": "console", "socket": console},
+                {"name": "vmlab.agent.0", "socket": agent},
+            ],
             "serial_log": serial_log,
         });
         let machine = dir.path().join("machine.json");
@@ -186,6 +213,7 @@ impl Run {
             serial_log,
             hv_log,
             console,
+            agent,
             started,
             dir,
         }
@@ -218,6 +246,26 @@ impl Run {
                 panic!("the machine ended before {line:?}\n{}", self.diagnostics());
             }
             std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    /// Wait until the guest's agent answers its handshake: agent ready, as
+    /// vmlab's readiness poller dials it, a fresh connection each time.
+    fn agent_ready(&mut self) -> AgentClient {
+        loop {
+            if let Ok(agent) = AgentClient::connect(&self.agent, Duration::from_secs(3)) {
+                eprintln!(
+                    "agent ready after {:.1} s",
+                    self.started.elapsed().as_secs_f64()
+                );
+                return agent;
+            }
+            if self.child.0.try_wait().unwrap().is_some() {
+                panic!(
+                    "the machine ended before agent ready\n{}",
+                    self.diagnostics()
+                );
+            }
         }
     }
 
@@ -443,4 +491,65 @@ fn the_riscv64_virt_machine_answers_after_a_snapshot_load_a_reset_and_an_offline
     );
     run.answer(prompt);
     run.quit();
+}
+
+/// One template to agent ready (O5).
+fn template_to_agent_ready(variable: &str, name: &str) {
+    let Some(firmware) = firmware() else {
+        eprintln!("skipping S1 riscv64 {name}: no EDK2 RISCV_VIRT or OpenSBI fw_dynamic");
+        return;
+    };
+    let Some(template) = input(variable, "") else {
+        eprintln!("skipping S1 riscv64 {name}: give {variable}");
+        return;
+    };
+    let vcpus: u32 = std::env::var("VMLAB_HV_TEST_RISCV_VCPUS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1);
+    let mut run = Run::start_with(name, &firmware, Disk::Overlay(&template), vcpus);
+    let mut agent = run.agent_ready();
+    let output = agent
+        .exec(&["sh", "-c", "uname -m; nproc"], Duration::from_secs(120))
+        .unwrap_or_else(|e| panic!("exec: {e}\n{}", run.diagnostics()));
+    assert_eq!(output.exit_code, 0, "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("riscv64\n{vcpus}\n")
+    );
+    let serial = run.serial();
+    assert!(
+        !serial.contains("emergency mode"),
+        "the guest went to emergency mode\n{}",
+        run.diagnostics()
+    );
+    drop(agent);
+    run.quit();
+}
+
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the riscv64 firmware and the debian-13 template"
+)]
+fn debian_reaches_agent_ready_on_the_riscv64_virt_machine() {
+    template_to_agent_ready("VMLAB_HV_TEST_RISCV_DEBIAN", "debian");
+}
+
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the riscv64 firmware and the fedora-42 template"
+)]
+fn fedora_reaches_agent_ready_on_the_riscv64_virt_machine() {
+    template_to_agent_ready("VMLAB_HV_TEST_RISCV_FEDORA", "fedora");
+}
+
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the riscv64 firmware and the ubuntu-24.04 template"
+)]
+fn ubuntu_reaches_agent_ready_on_the_riscv64_virt_machine() {
+    template_to_agent_ready("VMLAB_HV_TEST_RISCV_UBUNTU", "ubuntu");
 }

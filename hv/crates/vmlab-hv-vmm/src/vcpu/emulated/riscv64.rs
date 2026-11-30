@@ -136,7 +136,14 @@ impl Rv64Vcpu {
             machine_external: line(MEI),
             supervisor_external: line(SEI),
         };
-        log::info!("vcpu {id}: a riscv64 hart on the interpreter of the block form");
+        log::info!(
+            "vcpu {id}: a riscv64 hart on {}",
+            if cpu.jit() {
+                "the JIT forms"
+            } else {
+                "the interpreter of the block form"
+            }
+        );
         Self {
             id,
             cpu,
@@ -172,9 +179,10 @@ impl Rv64Vcpu {
         &mut self.cpu
     }
 
-    /// The instructions that the hart has retired.
+    /// The instructions that the hart has retired, counted also while the
+    /// guest inhibits `minstret` (C10).
     pub fn instructions(&self) -> u64 {
-        self.cpu.state.instret
+        self.cpu.executed
     }
 
     /// One instruction of the hart, on the thread of the debug port while
@@ -263,7 +271,7 @@ impl Rv64Vcpu {
         let Some(windows) = &mut self.windows else {
             return;
         };
-        let instructions = self.cpu.state.instret;
+        let instructions = self.cpu.executed;
         if !windows.due(instructions) {
             return;
         }
@@ -391,7 +399,7 @@ impl VcpuBackend for Rv64Vcpu {
         let slice = self
             .windows
             .as_ref()
-            .and_then(|windows| windows.left(self.cpu.state.instret))
+            .and_then(|windows| windows.left(self.cpu.executed))
             .map_or(SLICE, |left| left.clamp(1, SLICE));
         let exit = if self.trace {
             self.run_traced(slice)
@@ -422,13 +430,18 @@ impl VcpuBackend for Rv64Vcpu {
         self.paused_at = instructions;
         let jit = self.cpu.jit_counts();
         log::info!(
-            "vcpu {}: paused after {} instructions, {} translated blocks, {} compiled, {} runs of compiled code, {} replay checks",
+            "vcpu {}: paused after {} instructions, {} translated blocks, {} compiled, {} runs of compiled code, {} replay checks; pc {:#x} in {:?}{}, mstatus {:#x}, ra {:#x}",
             self.id,
             instructions,
             self.cpu.translations,
             jit.compiled,
             jit.runs,
-            jit.checked
+            jit.checked,
+            self.cpu.state.pc,
+            self.cpu.state.privilege,
+            if self.cpu.waiting { " (wfi)" } else { "" },
+            self.cpu.state.mstatus,
+            self.cpu.state.x[1]
         );
     }
 
