@@ -24,6 +24,8 @@ ln -sfn "$HOME/.local/share/vmlab/templates" "$work/data/vmlab/templates"
 ln -sfn "$vmlab_bin" "$work/bin/vmlab"
 export PATH=$work/bin:$PATH
 printf 'import <vmlab-host.wcl>\nhost {\n  vmlab_hv = "%s"\n}\n' "$hv_bin" > "$work/config/vmlab/config.wcl"
+[ -n "$work" ] && [ -d "$work" ] || exit 1
+[ -n "$repo" ] && [ -d "$repo" ] || exit 1
 rm -rf -- "$work/assets/agent/windows-x86_64"
 cp -r "$repo/guest/dist/agent/windows-x86_64" "$work/assets/agent/windows-x86_64"
 if [ ! -f "$work/assets/vdisplay-windows/x86_64/ivshmem/ivshmem.sys" ]; then
