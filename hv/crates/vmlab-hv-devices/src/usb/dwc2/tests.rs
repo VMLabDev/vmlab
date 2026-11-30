@@ -269,16 +269,14 @@ fn the_upstream_dwc2_driver_brings_the_host_up() {
     assert_eq!(host.transfer(0, 1, 0, false, 0, 8, 3, 0x1000), 0x3);
     host.clear(0);
     let hcchar = 64 | 1 << 15 | 1 << 22;
+    let size = 255 * 64;
     host.write(Host::channel(0, 0x0c), 0x7ff);
-    host.write(
-        Host::channel(0, 0x10),
-        2 << 29 | max_packets << 19 | 255 * 64,
-    );
+    host.write(Host::channel(0, 0x10), 2 << 29 | max_packets << 19 | size);
     host.write(Host::channel(0, 0x14), BUS + 0x2000);
     host.write(Host::channel(0, 0x00), hcchar | 1 << 31);
     assert_eq!(host.read(Host::channel(0, 0x08)), 0x3);
     let hctsiz = host.read(Host::channel(0, 0x10));
-    assert_eq!(hctsiz & 0x7_ffff, 255 * 64 - 18);
+    assert_eq!(hctsiz & 0x7_ffff, size - 18);
     assert_eq!((hctsiz >> 19) & 0x3ff, max_packets - 1);
 }
 
