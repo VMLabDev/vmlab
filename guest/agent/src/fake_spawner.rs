@@ -257,7 +257,7 @@ pub struct TestPlatform {
     pub rdp_refusal: Mutex<Option<String>>,
     /// The console app session `app_console` started last, and the sender
     /// of its records, for the test to drive. `None` until an open.
-    pub console: Arc<Mutex<Option<(Arc<FakeConsole>, ConsoleEvents)>>>,
+    pub console: Arc<Mutex<Option<StartedConsole>>>,
     /// Every console app session started, in the order the starts ended.
     pub consoles: Arc<Mutex<Vec<Arc<FakeConsole>>>>,
     /// While shut, every console start waits at it: a guest just restarted,
@@ -265,7 +265,11 @@ pub struct TestPlatform {
     pub console_gate: Arc<Gate>,
 }
 
-type ConsoleEvents = std::sync::mpsc::Sender<crate::app::ConsoleEvent>;
+/// A started console session and the sender of its records.
+pub type StartedConsole = (
+    Arc<FakeConsole>,
+    std::sync::mpsc::Sender<crate::app::ConsoleEvent>,
+);
 
 /// A gate the console starts wait at while it is shut. Open at first.
 #[derive(Default)]
