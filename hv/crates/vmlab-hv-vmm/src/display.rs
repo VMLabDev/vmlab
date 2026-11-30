@@ -328,6 +328,8 @@ pub(crate) struct WindowPump {
     cursor: vmlab_hv_devices::vdisplay::Reader,
     /// The cursor sequence last read, so the page is copied only on a change.
     cursor_seq: Option<u32>,
+    /// The guest desktop last given to the server (U10).
+    desktop: Option<vmlab_hv_display::Desktop>,
     warned: Option<std::time::Instant>,
 }
 
@@ -341,6 +343,7 @@ impl WindowPump {
             reader,
             cursor,
             cursor_seq: None,
+            desktop: None,
             warned: None,
         })
     }
@@ -353,6 +356,13 @@ impl WindowPump {
             Err(error) => return self.warn(format_args!("window display: {error}")),
         };
         self.cursor(server);
+        // Read before the frames: a window on a second monitor is placed in
+        // the desktop it was published under.
+        let desktop = self.reader.desktop();
+        if desktop != self.desktop {
+            self.desktop = desktop;
+            server.set_window_desktop(desktop);
+        }
         for event in events {
             match event {
                 WindowEvent::Gone(window) => server.window_gone(window),

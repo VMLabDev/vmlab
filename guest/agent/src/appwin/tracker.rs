@@ -30,6 +30,9 @@ pub struct Seen {
     pub minimized: bool,
     pub focused: bool,
     pub resizable: bool,
+    /// The window's DPI: it changes when the window moves to a monitor of
+    /// another scale (AC10).
+    pub dpi: u32,
     /// Shown, not cloaked, not a tool window, with an area.
     pub eligible: bool,
 }
@@ -40,7 +43,7 @@ pub enum Change {
         hwnd: u64,
         session: u32,
     },
-    /// The title, the minimized or the focused state changed.
+    /// The title, the minimized or the focused state, or the DPI changed.
     Changed {
         hwnd: u64,
         session: u32,
@@ -153,7 +156,8 @@ impl Tracker {
                 Some(old)
                     if old.title != new.title
                         || old.minimized != new.minimized
-                        || old.focused != new.focused =>
+                        || old.focused != new.focused
+                        || old.dpi != new.dpi =>
                 {
                     changes.push(Change::Changed { hwnd, session });
                 }

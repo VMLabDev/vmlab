@@ -115,6 +115,12 @@ impl Watch {
     pub fn close(&self, id: u64) -> Result<(), String> {
         send(&ToHelper::Close { id })
     }
+
+    /// Drops files of the session's drop folder on the window (AC10); the
+    /// helper answers `dropped`.
+    pub fn drop_files(&self, id: u64, x: u32, y: u32, paths: Vec<String>) -> Result<(), String> {
+        send(&ToHelper::Drop { id, x, y, paths })
+    }
 }
 
 impl Drop for Watch {
@@ -537,7 +543,7 @@ fn read_lines(replies: File, pid: u32) {
                     let _ = sender.send(msg.clone());
                 }
             }
-            FromHelper::Focused { id, .. } => {
+            FromHelper::Focused { id, .. } | FromHelper::Dropped { id, .. } => {
                 if let Some(sender) = inner.windows.get(id).and_then(|s| inner.sessions.get(s)) {
                     let _ = sender.send(msg.clone());
                 }
