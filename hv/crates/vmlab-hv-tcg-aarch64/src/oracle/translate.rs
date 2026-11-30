@@ -1008,8 +1008,7 @@ impl Builder<'_> {
                 let operation = if self.generator.el2 && self.chance(1, 4) {
                     // AT S1E2R and S1E2W (card Z4 of phase asahi).
                     0x23c0 + self.below(2) as u16
-                } else if self.profile.extensions.contains(Extensions::PAN2) && self.chance(1, 3)
-                {
+                } else if self.profile.extensions.contains(Extensions::PAN2) && self.chance(1, 3) {
                     AT_PAN[self.below(2) as usize]
                 } else {
                     op::AT_S1E1R + self.below(4) as u16

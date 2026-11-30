@@ -230,12 +230,15 @@ fn sp_slot(register: &Compared) -> usize {
     }
 }
 
-/// Our values of the compared registers.
+/// Our values of the compared registers. The plugin reads a register by
+/// its name as an access at the current level does: at EL2 an EL1 name
+/// gives the register of EL2 that it reaches with E2H set (the group `el2`,
+/// card Z4 of phase asahi), and so do we.
 pub fn system_of(state: &State, compared: &[Compared]) -> Vec<u64> {
     compared
         .iter()
         .map(|register| match register.row {
-            Some(row) => sysreg::peek(state, row),
+            Some(row) => sysreg::peek(state, sysreg::redirect(row, state)),
             None => state.slots[sp_slot(register)] as u64,
         })
         .collect()

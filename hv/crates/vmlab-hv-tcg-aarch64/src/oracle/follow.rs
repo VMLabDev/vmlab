@@ -535,7 +535,10 @@ impl Follower {
             self.load_memory(*address, bytes)?;
         }
         let el2 = round.start.cpsr & 0x0fff_ffff == super::system::el2::CPSR_EL2H
-            && self.model.extensions.contains(crate::sysreg::Extensions::EL2);
+            && self
+                .model
+                .extensions
+                .contains(crate::sysreg::Extensions::EL2);
         if round.start.cpsr & 0x0fff_ffff != super::CPSR_EL1H && !el2 {
             return Err(io::Error::other(
                 "a round must start at EL1 with SP_EL1, or at EL2 with SP_EL2 on a model with EL2",
@@ -1431,7 +1434,10 @@ impl Follower {
             let Some(row) = register.row else {
                 continue;
             };
-            if crate::sysreg::ROWS[row].needs.contains(crate::sysreg::Extensions::EL2) {
+            if crate::sysreg::ROWS[row]
+                .needs
+                .contains(crate::sysreg::Extensions::EL2)
+            {
                 let value = if row == crate::sysreg::reg::HCR_EL2 {
                     value | crate::sysreg::HCR_E2H
                 } else {
@@ -1495,7 +1501,11 @@ impl Follower {
                         if matches!(register.qemu, "SPSR_EL1" | "SPSR_EL2") {
                             *value &= u64::from(self.pstate_mask) | !0xffff_ffff;
                         }
-                        *value &= self.lead.compare_mask(register.row);
+                        *value &= self.lead.compare_mask(
+                            register
+                                .row
+                                .map(|row| crate::sysreg::redirect(row, &self.cpu.state)),
+                        );
                     }
                     let mut vectors = vectors;
                     if self.lead.masked()
@@ -1575,7 +1585,11 @@ impl Follower {
                             if matches!(register.qemu, "SPSR_EL1" | "SPSR_EL2") {
                                 *value &= u64::from(self.pstate_mask) | !0xffff_ffff;
                             }
-                            *value &= self.lead.compare_mask(register.row);
+                            *value &= self.lead.compare_mask(
+                                register
+                                    .row
+                                    .map(|row| crate::sysreg::redirect(row, &self.cpu.state)),
+                            );
                         }
                         ours
                     });
