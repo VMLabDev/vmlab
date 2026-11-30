@@ -285,3 +285,40 @@ fn rp1_dma_reaches_ram_at_0_and_at_its_pci_address() {
             .is_err()
     );
 }
+
+/// RG7 (card RC17): RP1's configuration space, its MSI-X table, what is
+/// pending and what waits for an acknowledge, and its clocks and banks come
+/// back in a new function; nothing is signalled at the restore, and the
+/// held message goes at the unmask as before the save.
+#[test]
+fn rp1_comes_back_from_a_snapshot_with_its_interrupts_and_files() {
+    use crate::Snapshot;
+    let (mut rp1, messages) = rp1();
+    let line = rp1.interrupts().line(2);
+    enable(&mut rp1, &[2, 6]);
+    write(&mut rp1, 1, APBS + 8 + 4 * 2, MSIX_CFG_ENABLE);
+    write(&mut rp1, 0, MSIX_TABLE + 16 * 2 + 12, 1);
+    line.set_level(true);
+    assert!(messages.take().is_empty());
+    write(&mut rp1, 1, map::CLOCKS + 0x18, 5);
+    write(&mut rp1, 1, map::GPIO + 0x4, 0x15);
+    rp1.config_write(1, 0, &0x0006u16.to_le_bytes());
+    let saved = rp1.save_state().unwrap();
+    assert_eq!(rp1.state_id(), "raspi/rp1");
+
+    let (mut back, messages) = self::rp1();
+    back.restore_state(&saved).unwrap();
+    assert!(messages.take().is_empty(), "a restore signals nothing");
+    assert_eq!(back.config_read(1) & 0xffff, 0x0006);
+    assert_eq!(read(&mut back, 0, MSIX_PBA), 1 << 2);
+    assert_eq!(read(&mut back, 1, APBS + 8 + 4 * 2), MSIX_CFG_ENABLE);
+    assert_eq!(read(&mut back, 1, APBS + 0x108), 1 << 2, "the line's level");
+    assert_eq!(read(&mut back, 1, map::CLOCKS + 0x18), 5);
+    assert_eq!(read(&mut back, 1, map::GPIO + 0x4), 0x15);
+    write(&mut back, 0, MSIX_TABLE + 16 * 2 + 12, 0);
+    assert_eq!(messages.take(), [2]);
+    // Another device's section is refused.
+    let mut other = saved.clone();
+    other[0] ^= 1;
+    assert!(back.restore_state(&other).is_err());
+}

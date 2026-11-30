@@ -34,7 +34,7 @@
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use vmlab_hv_devices::{BusDevice, IrqLine, MsiMessage, MsiSink};
+use vmlab_hv_devices::{BusDevice, DeviceError, IrqLine, MsiMessage, MsiSink, Snapshot};
 
 use super::pcie::Inbound;
 
@@ -58,6 +58,9 @@ const STATUSH_VPU: u64 = 0xb0;
 
 /// One MIP.
 pub struct Mip {
+    /// The first vector that has a line: the MIP's `brcm,msi-offset`,
+    /// which tells the two MIPs apart in a snapshot.
+    first: usize,
     /// The SPI line of each vector that the MIP has, by vector.
     lines: Vec<Option<Arc<dyn IrqLine>>>,
     raised: u64,
@@ -75,6 +78,7 @@ impl Mip {
             by_vector[first + index] = Some(line);
         }
         Self {
+            first,
             lines: by_vector,
             raised: 0,
             edge: 0,
@@ -185,6 +189,69 @@ impl Mip {
     }
 }
 
+/// A MIP in a snapshot (RG7, card RC17): its raised vectors, its
+/// configuration and its two masks. The lines follow from them.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    raised: u64,
+    edge: u64,
+    mask_host: u64,
+    mask_vpu: u64,
+}
+
+const MAGIC: &[u8] = b"RPIMIP01";
+
+impl Snapshot for Mip {
+    fn state_id(&self) -> String {
+        format!("raspi/mip-{}", self.first)
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        let saved = Saved {
+            raised: self.raised,
+            edge: self.edge,
+            mask_host: self.mask_host,
+            mask_vpu: self.mask_vpu,
+        };
+        let mut bytes = MAGIC.to_vec();
+        serde_json::to_writer(&mut bytes, &saved).map_err(|e| DeviceError::State(e.to_string()))?;
+        Ok(bytes)
+    }
+
+    /// The level vectors that are raised and unmasked drive their SPI
+    /// again; the others are low.
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let id = self.state_id();
+        let invalid = |why: &str| DeviceError::State(format!("{id}: {why}"));
+        if bytes.len() > 4096 {
+            return Err(invalid("the state is too large"));
+        }
+        let body = bytes
+            .strip_prefix(MAGIC)
+            .ok_or_else(|| invalid("another device or version"))?;
+        let saved: Saved = serde_json::from_slice(body).map_err(|e| invalid(&e.to_string()))?;
+        let has = self
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.is_some())
+            .fold(0u64, |mask, (vector, _)| mask | 1 << vector);
+        if saved.raised & !has != 0 {
+            return Err(invalid("a raised vector that this MIP has not"));
+        }
+        self.raised = saved.raised;
+        self.edge = saved.edge;
+        self.mask_host = saved.mask_host;
+        self.mask_vpu = saved.mask_vpu;
+        for vector in 0..64 {
+            let bit = 1u64 << vector;
+            let live = self.raised & !self.mask_host & !self.edge & bit != 0;
+            self.level(vector, live);
+        }
+        Ok(())
+    }
+}
+
 impl BusDevice for Mip {
     fn read(&mut self, offset: u64, data: &mut [u8]) {
         let value = self.read_register(offset & !3).to_le_bytes();
@@ -237,5 +304,62 @@ impl MsiSink for MsiRouter {
                 msg.address
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Level(AtomicBool);
+
+    impl IrqLine for Level {
+        fn set_level(&self, high: bool) {
+            self.0.store(high, Ordering::SeqCst);
+        }
+    }
+
+    fn mip(first: usize, count: usize) -> (Mip, Vec<Arc<Level>>) {
+        let levels: Vec<Arc<Level>> = (0..count).map(|_| Arc::default()).collect();
+        let lines = levels
+            .iter()
+            .map(|level| level.clone() as Arc<dyn IrqLine>)
+            .collect();
+        (Mip::new(first, lines), levels)
+    }
+
+    /// RG7 (card RC17): the raised vectors, the configuration and both
+    /// masks come back, a raised level vector drives its SPI again, and
+    /// the two MIPs have sections of their own.
+    #[test]
+    fn a_mip_comes_back_from_a_snapshot() {
+        let (mut first, _) = mip(0, 64);
+        // Vector 3 a level, unmasked and raised; vector 5 an edge, masked
+        // and raised.
+        first.write_register(CFGL_HOST, 1 << 5);
+        first.write_register(MASKL_HOST, !(1 << 3));
+        first.raise(3);
+        first.raise(5);
+        first.write_register(MASKL_VPU, 0x0f);
+        let saved = first.save_state().unwrap();
+        assert_eq!(first.state_id(), "raspi/mip-0");
+        let (mut back, levels) = mip(0, 64);
+        back.restore_state(&saved).unwrap();
+        assert!(levels[3].0.load(Ordering::SeqCst), "the level vector");
+        assert!(!levels[5].0.load(Ordering::SeqCst), "the masked edge");
+        assert_eq!(back.raised(), 1 << 3 | 1 << 5);
+        assert_eq!(back.read_register(MASKL_VPU), 0x0f);
+        assert_eq!(back.read_register(STATUSL_HOST), 1 << 3);
+        // The edge vector signals at its unmask, as before the save.
+        back.write_register(MASKL_HOST, 0);
+        assert_eq!(back.raised(), 1 << 3);
+        // MIP1 names itself by its first vector, and refuses a vector it
+        // has not.
+        let (mut second, _) = mip(8, 8);
+        assert_eq!(second.state_id(), "raspi/mip-8");
+        assert!(second.restore_state(&saved).is_err());
     }
 }

@@ -1331,12 +1331,7 @@ fn raspi(
              KVM (phase raspi)"
         );
     }
-    let Some(machine) = board.raspi() else {
-        bail!(
-            "vm \"{name}\": vmlab-hv does not model board = \"{b}\" yet (card {} of phase raspi)",
-            board.delivered_by()
-        );
-    };
+    let machine = board.raspi();
     let why = crate::config::hypervisor::vmlab_vm_launch_refusals(
         resolved,
         !paths.nics.is_empty(),
@@ -2087,6 +2082,11 @@ mod tests {
             ("cm3", 1 << 30, NicModel::Lan9514),
             ("cm3plus", 1 << 30, NicModel::Lan9514),
             ("zero2w", 1 << 29, NicModel::Lan9514),
+            // Group B3 since RC17: RP1's Cadence GEM, the agent on RP1's
+            // `uart0` (com2); the Pi 500 is made with 8 GiB only.
+            ("pi5", 2 << 30, NicModel::CadenceGem),
+            ("pi500", 8 << 30, NicModel::CadenceGem),
+            ("cm5", 2 << 30, NicModel::CadenceGem),
         ] {
             let r = aarch64(&format!(r#"profile = "raspios" board = "{board}""#));
             assert_eq!(r.memory, memory, "{board}");
@@ -2095,19 +2095,14 @@ mod tests {
             assert_eq!(d.nics[0].model, nic, "{board}");
             assert_eq!(
                 d.machine,
-                Machine::Raspi(
-                    crate::config::model::Board::parse(board)
-                        .unwrap()
-                        .raspi()
-                        .unwrap()
-                )
+                Machine::Raspi(crate::config::model::Board::parse(board).unwrap().raspi())
             );
+            assert_eq!(d.ports[0].transport, SerialTransport::Com2, "{board}");
         }
     }
 
     /// What a board machine cannot take is refused before a spawn: KVM, a
-    /// TAP, a CD-ROM, a board vmlab-hv does not model yet, a RAM size the
-    /// board is not made with.
+    /// TAP, a CD-ROM, a RAM size the board is not made with.
     #[test]
     fn what_a_board_launch_cannot_describe_is_refused() {
         let r = aarch64(r#"profile = "raspios" board = "pi4b""#);
@@ -2125,9 +2120,6 @@ mod tests {
             ..vm_paths()
         };
         assert!(refused(&cd, QemuAccel::Tcg).contains("one disk"));
-        let pi5 = aarch64(r#"profile = "raspios" board = "pi5" memory = 4GiB"#);
-        let err = vm("l", &pi5, &vm_paths(), QemuAccel::Tcg, &roms()).unwrap_err();
-        assert!(err.to_string().contains("RC17"), "{err}");
         let big = aarch64(r#"profile = "raspios" board = "pi400" memory = 2GiB"#);
         let err = vm("l", &big, &vm_paths(), QemuAccel::Tcg, &roms()).unwrap_err();
         assert!(err.to_string().contains("4096MiB"), "{err}");

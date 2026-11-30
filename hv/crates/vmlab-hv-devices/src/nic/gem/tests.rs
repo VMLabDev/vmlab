@@ -402,3 +402,86 @@ fn a_reset_puts_back_the_mac_the_mask_and_the_bases() {
     assert_eq!(nic.read(SA1B), u32::from_le_bytes([0x2c, 0xcf, 0x67, 0x76]));
     assert!(!nic.line.0.load(Ordering::SeqCst));
 }
+
+/// The CM5's tree has its PHY at MDIO address 0 (card RC17).
+#[test]
+fn the_phy_can_answer_at_address_0() {
+    let mut nic = Nic::new();
+    nic.dev.set_phy_address(0);
+    assert_eq!(
+        nic.mdio(true, 0, 2, 0) & 0xffff,
+        u32::from(crate::nic::phy::PHY_ID[0])
+    );
+    assert_eq!(nic.mdio(true, PHY_ADDRESS, 2, 0) & 0xffff, 0xffff);
+}
+
+/// RG7 (card RC17): an open interface comes back in a new GEM with its
+/// registers, its PHY and the engines' descriptors, and receives into the
+/// next buffer; quiesced, it takes no frame.
+#[test]
+fn an_open_gem_comes_back_from_a_snapshot() {
+    use crate::Snapshot;
+    let mut nic = Nic::new();
+    nic.open();
+    nic.mdio(false, PHY_ADDRESS, 4, 0x01e1);
+    assert!(nic.dev.receive(&frame(MAC, 100)));
+    let rbqp = nic.read(RBQP);
+    nic.dev.quiesce();
+    assert!(!nic.dev.receive(&frame(MAC, 100)), "quiesced: held");
+    let saved = nic.dev.save_state().unwrap();
+    nic.dev.resume_snapshot();
+
+    let mut back = Nic::new();
+    back.dev.link_changed(true);
+    // The guest's RAM comes back with the machine's: the rings are copied.
+    let mut ram = vec![0u8; 1 << 20];
+    nic.mem.read_slice(&mut ram, GuestAddress(RAM)).unwrap();
+    back.mem.write_slice(&ram, GuestAddress(RAM)).unwrap();
+    back.dev.restore_state(&saved).unwrap();
+    assert_eq!(back.read(RBQP), rbqp);
+    assert_eq!(back.read(NCR) & (NCR_RE | NCR_TE), NCR_RE | NCR_TE);
+    assert_eq!(back.read(DMACFG) & DMACFG_ADDR64, DMACFG_ADDR64);
+    assert_eq!(back.mdio(true, PHY_ADDRESS, 4, 0) & 0xffff, 0x01e1);
+    assert!(back.dev.receive(&frame(MAC, 100)));
+    assert_eq!(back.read(RBQP), rbqp + DESC as u32);
+    // Another device's section is refused.
+    assert!(back.dev.restore_state(b"RPIGEN01{}").is_err());
+}
+
+/// Card RC17: `macb` writes the queue bases and their upper halves before
+/// `DMACFG` with `ADDR64`, and on a Pi 500 with 8 GiB its rings are above
+/// 4 GiB of RAM: the current descriptors take the upper halves from the
+/// write of `DMACFG`, and a frame is sent from the ring where the driver
+/// put it.
+#[test]
+fn the_rings_take_their_upper_halves_when_addr64_comes_after_the_bases() {
+    let mut nic = Nic::new();
+    nic.dev.link_changed(true);
+    for index in 0..4 {
+        let at = TX_RING + index * DESC;
+        nic.put(at, 0);
+        nic.put(at + 4, TX_USED | if index == 3 { TX_WRAP } else { 0 });
+        nic.put(at + 8, 0);
+    }
+    nic.write(TBQPH, (TX_RING >> 32) as u32);
+    nic.write(TBQP, TX_RING as u32);
+    nic.write(RBQPH, (RX_RING >> 32) as u32);
+    nic.write(RBQP, RX_RING as u32);
+    nic.write(
+        DMACFG,
+        ((RX_BUF_LEN / 64) as u32) << DMACFG_RXBS_SHIFT
+            | DMACFG_ADDR64
+            | DMACFG_RXEXT
+            | DMACFG_TXEXT,
+    );
+    nic.write(NCR, NCR_RE | NCR_TE);
+    let data = frame([0xff; 6], 60);
+    nic.send(0, &[&data], false);
+    assert_eq!(nic.dev.link().take_sent(), vec![data]);
+    assert_ne!(nic.read(ISR) & INT_TCOMP, 0);
+    assert_ne!(
+        nic.word(TX_RING + 4) & TX_USED,
+        0,
+        "the first descriptor is used"
+    );
+}

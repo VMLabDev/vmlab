@@ -136,6 +136,9 @@ pub const GPIO_RESET: &[(u64, u32)] = &[
 
 pub struct RegisterFile {
     kind: Kind,
+    /// What tells the file apart in a snapshot where a machine has several
+    /// of its kind (the Pi 5's, card RC17); `None` names it by its kind.
+    name: Option<String>,
     registers: Vec<u32>,
     reset: &'static [(u64, u32)],
 }
@@ -144,11 +147,19 @@ impl RegisterFile {
     pub fn new(kind: Kind, size: u64, reset: &'static [(u64, u32)]) -> Self {
         let mut file = Self {
             kind,
+            name: None,
             registers: vec![0; (size / 4) as usize],
             reset,
         };
         file.power_on();
         file
+    }
+
+    /// The file named `name` in a snapshot: a machine with several files of
+    /// one kind names each (card RC17).
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
     }
 
     fn power_on(&mut self) {
@@ -291,9 +302,13 @@ impl Resettable for RegisterFile {
 const MAGIC: &[u8; 8] = b"RPIREG01";
 
 impl Snapshot for RegisterFile {
-    /// One file of each kind is on a machine.
+    /// A file of a kind that a machine has once is named by its kind,
+    /// else by the name the machine gave it.
     fn state_id(&self) -> String {
-        format!("raspi/regfile-{:?}", self.kind).to_ascii_lowercase()
+        match &self.name {
+            Some(name) => format!("raspi/regfile-{name}"),
+            None => format!("raspi/regfile-{:?}", self.kind).to_ascii_lowercase(),
+        }
     }
 
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
@@ -392,5 +407,21 @@ mod tests {
         thermal.write(0x04, &0u32.to_le_bytes());
         assert_eq!(read(&mut thermal, 0x00), 0x0300_0001);
         assert_eq!(read(&mut thermal, 0x04), 0x6cf);
+    }
+
+    /// A machine with several files of one kind names each in a snapshot
+    /// (the Pi 5's, card RC17); a file it has once keeps its kind's id.
+    #[test]
+    fn a_named_file_has_its_own_snapshot_section() {
+        use crate::Snapshot;
+        let plain = RegisterFile::new(Kind::Plain, 0x10, &[]);
+        assert_eq!(plain.state_id(), "raspi/regfile-plain");
+        let mut named = RegisterFile::new(Kind::Plain, 0x10, &[]).named("107d508500");
+        assert_eq!(named.state_id(), "raspi/regfile-107d508500");
+        write(&mut named, 4, 0x55);
+        let saved = named.save_state().unwrap();
+        let mut back = RegisterFile::new(Kind::Plain, 0x10, &[]).named("107d508500");
+        back.restore_state(&saved).unwrap();
+        assert_eq!(read(&mut back, 4), 0x55);
     }
 }

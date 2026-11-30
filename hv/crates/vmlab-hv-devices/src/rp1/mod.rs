@@ -47,6 +47,7 @@ use parking_lot::Mutex;
 use crate::bcm2835::{put, take};
 use crate::{
     BarInfo, BarKind, BusDevice, DeviceError, IrqLine, MsiMessage, MsiSink, PciDevice, Resettable,
+    Snapshot,
 };
 
 /// The IDs of RP1: Raspberry Pi Ltd's `1de4`, device 1, revision 2 (C0).
@@ -613,6 +614,84 @@ impl Resettable for Rp1 {
         self.power_on();
         self.clocks.reset();
         self.gpio.reset();
+        Ok(())
+    }
+}
+
+/// RP1 in a snapshot (RG7, card RC17): its configuration space, its
+/// interrupts with the MSI-X table, and the register files of its clocks
+/// and banks, each as the words that are not 0. The peripherals in BAR 1
+/// are sections of their own; the BARs' addresses are the PCI root's.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    config: Vec<u32>,
+    cfg: Vec<u32>,
+    levels: u64,
+    awaiting: u64,
+    table: Vec<[u32; 4]>,
+    pending: u64,
+    enabled: bool,
+    function_mask: bool,
+    clocks: Vec<(u32, u32)>,
+    gpio: Vec<(u32, u32)>,
+}
+
+const MAGIC: &[u8; 8] = b"RPIRP101";
+
+impl Snapshot for Rp1 {
+    fn state_id(&self) -> String {
+        "raspi/rp1".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        let state = self.interrupts.state.lock().clone();
+        let saved = Saved {
+            config: self.config.clone(),
+            cfg: state.cfg.to_vec(),
+            levels: state.levels,
+            awaiting: state.awaiting,
+            table: state.table.to_vec(),
+            pending: state.pending,
+            enabled: state.enabled,
+            function_mask: state.function_mask,
+            clocks: self.clocks.saved(),
+            gpio: self.gpio.saved(),
+        };
+        crate::bcm2835::save_state(MAGIC, &saved)
+    }
+
+    /// Nothing is signalled at a restore: what was pending stays pending
+    /// until its vector is unmasked, and a level interrupt that waits for
+    /// its acknowledge keeps waiting.
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let saved: Saved = crate::bcm2835::load_state(MAGIC, bytes, "raspi/rp1")?;
+        let invalid = |why: &str| DeviceError::State(format!("raspi/rp1: {why}"));
+        if saved.config.len() != self.config.len() {
+            return Err(invalid("the state has another configuration space"));
+        }
+        let (Ok(cfg), Ok(table)) = (
+            <[u32; VECTORS]>::try_from(saved.cfg),
+            <[[u32; 4]; VECTORS]>::try_from(saved.table),
+        ) else {
+            return Err(invalid("the state has another count of vectors"));
+        };
+        let mut clocks = files::Clocks::new();
+        let mut gpio = files::Gpio::new();
+        if !clocks.restore(&saved.clocks) || !gpio.restore(&saved.gpio) {
+            return Err(invalid("a register outside the clocks or the banks"));
+        }
+        self.config = saved.config;
+        *self.interrupts.state.lock() = IrqState {
+            cfg,
+            levels: saved.levels,
+            awaiting: saved.awaiting,
+            table,
+            pending: saved.pending,
+            enabled: saved.enabled,
+            function_mask: saved.function_mask,
+        };
+        self.clocks = clocks;
+        self.gpio = gpio;
         Ok(())
     }
 }
