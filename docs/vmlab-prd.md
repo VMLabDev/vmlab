@@ -3202,9 +3202,10 @@ RV5 of `hv/docs/plans/phase-raspi/DESIGN.md`, card RC8). A VM may be a
 Raspberry Pi board rather than a generic machine.
 
 - **The declaration.** `board = "<name>"` on a `vm` or a `template` names
-  the board: `pi4b`, `pi400`, `cm4` and `pi3b` run today; `pi3bplus`,
-  `pi3aplus`, `cm3`, `cm3plus`, `zero2w`, `pi5`, `pi500` and `cm5` are known
-  names, refused naming the card of the phase that brings each. A template
+  the board: the boards of group B2 (`pi4b`, `pi400`, `cm4`) and of group B1
+  (`pi3b`, `pi3bplus`, `pi3aplus`, `cm3`, `cm3plus`, `zero2w`) run today;
+  `pi5`, `pi500` and `cm5` are known names, refused naming the card of the
+  phase that brings them. A template
   records its board and its clones inherit it. The board decides the
   machine (`machine` resolves to `raspi`), the devices, the CPU and the RAM
   sizes; there is no firmware to choose. The VM is `aarch64` and runs on
@@ -3222,11 +3223,14 @@ Raspberry Pi board rather than a generic machine.
 - **The description.** vmlab-hv's `raspi` machine of the board, booted by
   its firmware stage (`board_firmware`) from the VM's one disk as the SD
   card, at power-on and at each reset; the board's own NIC (GENET on group
-  B2, a LAN9514 on the Pi 3B) on the plain stream socket, never a TAP; the
+  B2, the LAN7800 of the 3B+, the LAN9514's network function on the other
+  boards of B1: the Pi 3B's own, and a USB adapter on the 3A+, the CM3, the
+  CM3+ and the Zero 2 W, which have no wired network) on the plain stream
+  socket, never a TAP; the
   firmware's framebuffer on `display.sock` and `vnc.sock`, so the screen
   verbs work; the PL011 console as the serial log; and the agent on the
   board's second UART. The SD card carries an online snapshot's machine
-  state on group B2; the Pi 3B takes none yet. Shares ride SMB: a board has
+  state on every board. Shares ride SMB: a board has
   no virtio-fs device.
 - **The agent.** `agent_transport = "board-uart"` is the channel of a board.
   vmlab-hv's firmware stage enables the second UART (the mini UART on group

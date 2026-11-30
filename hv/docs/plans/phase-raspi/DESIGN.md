@@ -346,7 +346,9 @@ The 3A+, the Zero 2 W, and the CM3 and CM3+ on their IO board have no wired
 network. Their machine gets the LAN9514 network function as a USB adapter on
 the DWC2 port, so that a lab network reaches them (Q4). The 3A+ and the Zero
 2 W have no hub on the board: the machine plugs a generic USB 2.0 hub when it
-needs more than one USB device.
+needs more than one USB device. Built by RC13 (`RC13-REPORT.md`): the six
+board tables, the adapter (a USB2514 hub with the LAN9514's function on port
+1), the RNG and the thermal file, and snapshots of every device of B1.
 
 ### RD4. Group B3: BCM2712 and RP1 (third)
 

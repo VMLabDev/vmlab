@@ -1,12 +1,15 @@
-//! S1 of the snapshots of group B2 (phase raspi, card RC7, RG7): on the Pi
-//! 4B, the Pi 400 and the CM4, a small program of ours boots from an SD
-//! card through the firmware stage, with no host assets, so it runs in
-//! `just ci::check`.
+//! S1 of the snapshots of the Raspberry Pi machines (phase raspi, RG7): on
+//! the Pi 4B, the Pi 400 and the CM4 of group B2 (card RC7), and on the six
+//! boards of group B1 (card RC13: the Pi 3B, the 3B+, the 3A+, the CM3, the
+//! CM3+ and the Zero 2 W), a small program of ours boots from an SD card
+//! through the firmware stage, with no host assets, so it runs in `just
+//! ci::check`.
 //!
 //! The card is a qcow2 image of a boot partition that the test builds: the
-//! board's own tree (`bcm2711-rpi-4-b.dtb`, `-400.dtb` or `-cm4.dtb`, each
-//! the test tree of the firmware stage), a `cmdline.txt` and the program as
-//! `kernel8.img`. The program asks the mailbox for the board's revision and
+//! board's own tree (`bcm2711-rpi-4-b.dtb`, `-400.dtb`, `-cm4.dtb`, or a
+//! `bcm2710` tree of B1, each the test tree of the firmware stage), a
+//! `cmdline.txt` and the program as `kernel8.img`, with the mailbox and the
+//! PL011 at the base of the board's group. The program asks the mailbox for the board's revision and
 //! the command line and prints both on the PL011, then counts the bytes that
 //! arrive on the console in a word of RAM and echoes each count.
 //!
@@ -113,12 +116,19 @@ fn property_buffer() -> Vec<u32> {
 }
 
 /// The kernel image: the arm64 header, the program at 0x40, the buffer at
-/// 0x800 and the count at 0x930.
-fn kernel() -> Vec<u8> {
+/// 0x800 and the count at 0x930. On group B1 the program reaches the
+/// mailbox at 0x3f00_b880 and the PL011 at 0x3f20_1000: the upper halves
+/// of the two addresses are other `movk` words.
+fn kernel(board: &Board) -> Vec<u8> {
     let mut words = vec![0x1400_0010, 0xd503_201f, 0, 0, 0x10_0000, 0, 0, 0];
     words.extend([0; 6]);
     words.extend([0x644d_5241, 0]);
-    words.extend(PROGRAM);
+    let mut program = PROGRAM.to_vec();
+    if board.b1 {
+        program[1] = 0x72a7_e001; // movk w1, #0x3f00, lsl #16
+        program[3] = 0x72a7_e407; // movk w7, #0x3f20, lsl #16
+    }
+    words.extend(program);
     assert!(words.len() <= 0x800 / 4);
     words.resize(0x800 / 4, 0);
     words.extend(property_buffer());
@@ -129,7 +139,7 @@ fn kernel() -> Vec<u8> {
 /// A boot partition for `board` whose `cmdline.txt` is `cmdline`.
 fn card(board: &Board, cmdline: &str) -> Vec<u8> {
     let tree = pi4_tree();
-    let kernel = kernel();
+    let kernel = kernel(board);
     build(
         &[
             ("kernel8.img", &kernel),
@@ -154,26 +164,74 @@ struct Board {
     tree: &'static str,
     /// What the program prints of the revision: the board's revision code.
     revision: &'static str,
+    /// Whether the board is of group B1, whose peripherals are at
+    /// 0x3f00_0000.
+    b1: bool,
 }
 
-const BOARDS: [Board; 3] = [
+const BOARDS: [Board; 9] = [
     Board {
         name: "pi4b",
         memory_mib: 2048,
         tree: "bcm2711-rpi-4-b.dtb",
         revision: "00b03115",
+        b1: false,
     },
     Board {
         name: "pi400",
         memory_mib: 4096,
         tree: "bcm2711-rpi-400.dtb",
         revision: "00c03130",
+        b1: false,
     },
     Board {
         name: "cm4",
         memory_mib: 2048,
         tree: "bcm2711-rpi-cm4.dtb",
         revision: "00b03140",
+        b1: false,
+    },
+    Board {
+        name: "pi3b",
+        memory_mib: 1024,
+        tree: "bcm2710-rpi-3-b.dtb",
+        revision: "00a02082",
+        b1: true,
+    },
+    Board {
+        name: "pi3bplus",
+        memory_mib: 1024,
+        tree: "bcm2710-rpi-3-b-plus.dtb",
+        revision: "00a020d3",
+        b1: true,
+    },
+    Board {
+        name: "pi3aplus",
+        memory_mib: 512,
+        tree: "bcm2710-rpi-3-b-plus.dtb",
+        revision: "009020e0",
+        b1: true,
+    },
+    Board {
+        name: "cm3",
+        memory_mib: 1024,
+        tree: "bcm2710-rpi-cm3.dtb",
+        revision: "00a020a0",
+        b1: true,
+    },
+    Board {
+        name: "cm3plus",
+        memory_mib: 1024,
+        tree: "bcm2710-rpi-cm3.dtb",
+        revision: "00a02100",
+        b1: true,
+    },
+    Board {
+        name: "zero2w",
+        memory_mib: 512,
+        tree: "bcm2710-rpi-zero-2-w.dtb",
+        revision: "00902120",
+        b1: true,
     },
 ];
 
@@ -196,7 +254,7 @@ impl Run {
         let serial_log = run_dir.join("serial.log");
         let console = run_dir.join("console.sock");
         let control_path = run_dir.join("control.sock");
-        // A B2 board serves its display sockets beside the control socket.
+        // A board serves its display sockets beside the control socket.
         let display = run_dir.join("display.sock");
         let vnc = run_dir.join("vnc.sock");
         for path in [&serial_log, &console, &control_path, &display, &vnc] {
@@ -415,4 +473,34 @@ fn a_pi_400_restores_its_online_and_its_offline_snapshots() {
 #[test]
 fn a_cm4_restores_its_online_and_its_offline_snapshots() {
     snapshots_on(&BOARDS[2]);
+}
+
+#[test]
+fn a_pi_3b_restores_its_online_and_its_offline_snapshots() {
+    snapshots_on(&BOARDS[3]);
+}
+
+#[test]
+fn a_pi_3b_plus_restores_its_online_and_its_offline_snapshots() {
+    snapshots_on(&BOARDS[4]);
+}
+
+#[test]
+fn a_pi_3a_plus_restores_its_online_and_its_offline_snapshots() {
+    snapshots_on(&BOARDS[5]);
+}
+
+#[test]
+fn a_cm3_restores_its_online_and_its_offline_snapshots() {
+    snapshots_on(&BOARDS[6]);
+}
+
+#[test]
+fn a_cm3_plus_restores_its_online_and_its_offline_snapshots() {
+    snapshots_on(&BOARDS[7]);
+}
+
+#[test]
+fn a_zero_2_w_restores_its_online_and_its_offline_snapshots() {
+    snapshots_on(&BOARDS[8]);
 }

@@ -738,7 +738,12 @@ impl Board {
             Board::Pi400 => Some(RaspiBoard::Pi400),
             Board::Cm4 => Some(RaspiBoard::Cm4),
             Board::Pi3b => Some(RaspiBoard::Pi3b),
-            _ => None,
+            Board::Pi3bplus => Some(RaspiBoard::Pi3bplus),
+            Board::Pi3aplus => Some(RaspiBoard::Pi3aplus),
+            Board::Cm3 => Some(RaspiBoard::Cm3),
+            Board::Cm3plus => Some(RaspiBoard::Cm3plus),
+            Board::Zero2w => Some(RaspiBoard::Zero2w),
+            Board::Pi5 | Board::Pi500 | Board::Cm5 => None,
         }
     }
 
@@ -746,9 +751,6 @@ impl Board {
     /// does not model yet.
     pub fn delivered_by(self) -> &'static str {
         match self {
-            Board::Pi3bplus | Board::Pi3aplus | Board::Cm3 | Board::Cm3plus | Board::Zero2w => {
-                "RC13"
-            }
             Board::Pi5 | Board::Pi500 | Board::Cm5 => "RC17",
             _ => "none",
         }
@@ -782,18 +784,22 @@ impl Board {
             .unwrap_or(sizes[0])
     }
 
-    /// Whether vmlab-hv takes snapshots of the board's machine: group B2
-    /// (RC7). The Pi 3B refuses them until RC13.
+    /// Whether vmlab-hv takes snapshots of the board's machine: every
+    /// board it models, group B2 since RC7 and group B1 since RC13.
     pub fn snapshots(self) -> bool {
-        matches!(self, Board::Pi4b | Board::Pi400 | Board::Cm4)
+        self.raspi().is_some()
     }
 
     /// The NIC model the board's machine has, by vmlab-hv's name.
     pub fn nic_model(self) -> vmlab_hv_proto::machine::NicModel {
         use vmlab_hv_proto::machine::NicModel;
         match self {
-            Board::Pi3bplus | Board::Cm3plus => NicModel::Lan7800,
-            Board::Pi3b | Board::Pi3aplus | Board::Cm3 | Board::Zero2w => NicModel::Lan9514,
+            // The 3B+ has its LAN7800; the boards without a wired network
+            // get the LAN9514's network function as a USB adapter (Q4).
+            Board::Pi3bplus => NicModel::Lan7800,
+            Board::Pi3b | Board::Pi3aplus | Board::Cm3 | Board::Cm3plus | Board::Zero2w => {
+                NicModel::Lan9514
+            }
             _ => NicModel::Genet,
         }
     }
