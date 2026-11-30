@@ -713,7 +713,9 @@ fn acceptance(board: &Board) {
         "RO7 1: the serial console has the kernel log from its first line\n{}",
         first.get(..first.len().min(2048)).unwrap_or_default()
     );
-    eprintln!("RO7 1 {tag}: the kernel log from its first line, on the serial console and in dmesg");
+    eprintln!(
+        "RO7 1 {tag}: the kernel log from its first line, on the serial console and in dmesg"
+    );
     // RO7 10.
     assert_eq!(ok(&mut agent, "nproc").trim(), "4", "RO7 10: four cores");
     eprintln!("RO7 10 {tag}: four cores online");
@@ -727,7 +729,9 @@ fn acceptance(board: &Board) {
         &mut agent,
         "command -v vcgencmd >/dev/null || { echo no vcgencmd; exit 127; }; vcgencmd get_throttled",
     );
-    let answer = String::from_utf8_lossy(&throttled.stdout).trim().to_string();
+    let answer = String::from_utf8_lossy(&throttled.stdout)
+        .trim()
+        .to_string();
     eprintln!(
         "RO7 6 {tag}: model {model:?}, revision {revision}, vcgencmd get_throttled: exit {} {answer} {}",
         throttled.exit_code,
