@@ -18,6 +18,11 @@
 //! `--cpu neoverse-n1` and `--cpu max,sve=off,sme=off,pauth=off` read the
 //! two leaders of card Y2 of phase-aarch64-v8x, into
 //! `tests/qemu-neoverse-n1-sysregs.txt` and `tests/qemu-max-sysregs.txt`.
+//!
+//! `--el2` (card Z4 of phase asahi) runs `virt,virtualization=on` and
+//! probes at EL2 with HCR_EL2.E2H and TGE set, and at EL0 under them, in
+//! place of EL1 and EL0: the columns `el1r` and `el1w` are then those of
+//! EL2, into `tests/qemu-max-el2-sysregs.txt`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -66,13 +71,13 @@ fn vector_table() -> Vec<u32> {
 /// Sixteen entries of the handler of the PSTATE pass: note the saved PSTATE
 /// in X1, and return to EL1 with SP_EL1 at the instruction after the one
 /// that faulted.
-fn pstate_table() -> Vec<u32> {
+fn pstate_table(el2: bool) -> Vec<u32> {
     let handler = [
         asm::mrs(1, reg::SPSR_EL1),
         asm::mrs(17, reg::ELR_EL1),
         asm::add(17, 17, 4),
         asm::msr(reg::ELR_EL1, 17),
-        asm::movz(16, 0x3c5, 0),
+        asm::movz(16, if el2 { 0x3c9 } else { 0x3c5 }, 0),
         asm::msr(reg::SPSR_EL1, 16),
         asm::ERET,
     ];
@@ -88,7 +93,11 @@ fn pstate_table() -> Vec<u32> {
 /// each base, the bits above the mode whose value follows SPSR_EL1.
 fn pstate(arguments: &Arguments) -> Result<String, Failure> {
     const CASE: usize = 10;
-    let bases = [("el1h", 0x3c5u64), ("el0t", 0x3c0), ("illegal", 0x3c9)];
+    let bases = if arguments.el2 {
+        [("el2h", 0x3c9u64), ("el0t", 0x3c0), ("illegal", 0x3c5)]
+    } else {
+        [("el1h", 0x3c5u64), ("el0t", 0x3c0), ("illegal", 0x3c9)]
+    };
     let mut body = Vec::new();
     for (_, base) in bases {
         for bit in 5..64 {
@@ -105,7 +114,14 @@ fn pstate(arguments: &Arguments) -> Result<String, Failure> {
             body.push(asm::NOP);
         }
     }
-    let outcomes = phase_with(arguments, &pstate_table(), false, false, &body, None)?;
+    let outcomes = phase_with(
+        arguments,
+        &pstate_table(arguments.el2),
+        false,
+        false,
+        &body,
+        None,
+    )?;
     let mut text = String::new();
     for (number, (name, base)) in bases.iter().enumerate() {
         let (mut kept, mut entry) = (0u64, 0u64);
@@ -157,6 +173,7 @@ fn phase_with(
     let options = Options {
         names: names.map(Path::to_path_buf),
         cpu: arguments.cpu.clone(),
+        machine: arguments.el2.then(|| "virt,virtualization=on".to_string()),
         ..Options::default()
     };
     let mut leader = Leader::start_options(
@@ -167,6 +184,13 @@ fn phase_with(
         &options,
     )?;
     let mut words = Vec::new();
+    if arguments.el2 {
+        // E2H, TGE and RW: the EL1 names below reach the registers of EL2,
+        // and EL0 runs under EL2.
+        words.extend(asm::load(16, 1 << 34 | 1 << 31 | 1 << 27));
+        words.push(asm::msr(0xe088, 16));
+        words.push(0xd503_3fdf); // isb
+    }
     words.extend(asm::load(16, VECTORS));
     words.push(asm::msr(reg::VBAR_EL1, 16));
     if fp {
@@ -192,7 +216,7 @@ fn phase_with(
         x: [0; 31],
         sp: 0,
         pc: CODE,
-        cpsr: CPSR_EL1H,
+        cpsr: if arguments.el2 { 0x3c9 } else { CPSR_EL1H },
     })?;
     leader.resume()?;
     let mut outcomes = HashMap::new();
@@ -258,6 +282,8 @@ struct Arguments {
     directory: PathBuf,
     /// The `-cpu` of QEMU: `cortex-a53` when it is not given.
     cpu: Option<String>,
+    /// Probe at EL2 with E2H and TGE, on `virt,virtualization=on`.
+    el2: bool,
 }
 
 /// The LLVM names of an encoding, or its generic name.
@@ -298,7 +324,8 @@ fn mask_denied(name: &str) -> bool {
 fn unstable(name: &str) -> Option<&'static str> {
     match name {
         "CNTPCT_EL0" | "CNTVCT_EL0" | "CNTP_TVAL_EL0" | "CNTV_TVAL_EL0" => Some("time"),
-        "SPSR_EL1" | "ELR_EL1" | "ESR_EL1" | "VBAR_EL1" => Some("probe"),
+        "SPSR_EL1" | "ELR_EL1" | "ESR_EL1" | "VBAR_EL1" | "SPSR_EL2" | "ELR_EL2"
+        | "ESR_EL2" | "VBAR_EL2" | "CNTHP_TVAL_EL2" | "CNTHV_TVAL_EL2" => Some("probe"),
         _ => None,
     }
 }
@@ -323,6 +350,7 @@ fn main() -> Result<(), Failure> {
     let mut qemu = String::from("qemu-system-aarch64");
     let (mut plugin, mut directory, mut out, mut names_out) = (None, None, None, None);
     let mut cpu = None;
+    let mut el2 = false;
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
         let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
@@ -333,6 +361,7 @@ fn main() -> Result<(), Failure> {
             "--out" => out = Some(value()?),
             "--names-out" => names_out = Some(PathBuf::from(value()?)),
             "--cpu" => cpu = Some(value()?),
+            "--el2" => el2 = true,
             other => return Err(format!("unknown argument {other}").into()),
         }
     }
@@ -341,6 +370,7 @@ fn main() -> Result<(), Failure> {
         plugin: plugin.ok_or("give --plugin <a64lock.so>")?,
         directory: directory.ok_or("give --dir <scratch directory>")?,
         cpu,
+        el2,
     };
     let encodings: Vec<u16> = (FIRST..FIRST + COUNT).map(|value| value as u16).collect();
 
@@ -382,7 +412,7 @@ fn main() -> Result<(), Failure> {
     for index in &masked {
         let encoding = encodings[*index];
         // All ones, but never SCTLR_EL1.M: no page table exists.
-        let ones = if encoding == reg::SCTLR_EL1 {
+        let ones = if [reg::SCTLR_EL1, 0xe080, 0xe880].contains(&encoding) {
             asm::eor(0, 0, 5)
         } else {
             asm::NOP
@@ -404,6 +434,11 @@ fn main() -> Result<(), Failure> {
     let masks = phase(&arguments, false, true, &with_setup, None)?;
 
     let cpu = arguments.cpu.as_deref().unwrap_or("cortex-a53");
+    let cpu = if arguments.el2 {
+        format!("{cpu} at EL2 with E2H and TGE (virtualization=on: the columns el1 are of EL2, el0 of EL0 under TGE)")
+    } else {
+        cpu.to_string()
+    };
     let mut text = format!(
         "# What QEMU's {cpu} on virt answers to MRS and MSR of each register encoding after\n\
          # its reset: el1r and el0r are the value read at EL1 and EL0, el1w and el0w whether a\n\
