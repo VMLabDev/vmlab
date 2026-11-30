@@ -305,6 +305,19 @@ impl Generator {
                 words.push(asm::orr(rt, rt, 17));
             }
         }
+        // At EL2 SPSR_EL2 is written through the routine of the vector
+        // table, which clears its AArch32 bit whatever the register holds:
+        // a branch of the stream that lands on the call still writes no
+        // AArch32 state (`el2::TRAMPOLINE`).
+        if self.el2 && sysreg::find(encoding).map(reached) == Some(sysreg::reg::SPSR_EL2) {
+            if rt != 16 {
+                words.push(0xaa00_03f0 | rt << 16); // mov x16, xRT
+            }
+            let here = self.el2_base + 4 * words.len() as u64;
+            let routine = self.el2_base + el2::TRAMPOLINE;
+            words.push(0x9400_0000 | ((routine.wrapping_sub(here) as u32 >> 2) & 0x3ff_ffff));
+            return;
+        }
         words.push(asm::msr(encoding, rt));
     }
 
@@ -490,6 +503,8 @@ impl Generator {
         let mut words = vector_table(exit_spsr);
         let start = words.len();
         if self.el2 {
+            el2::add_trampoline(&mut words);
+            self.el2_base = base;
             words.extend(el2::prelude());
         }
         words.extend(asm::load(16, base));

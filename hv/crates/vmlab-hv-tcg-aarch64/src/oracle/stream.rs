@@ -175,6 +175,10 @@ pub struct Generator {
     /// The streams of system instructions run at EL2 with E2H and TGE set,
     /// for the group `el2` (card Z4 of phase asahi, E8): `system::el2`.
     pub el2: bool,
+    /// The first address of the image of the stream at EL2 being made: its
+    /// vector table holds the routine that writes SPSR_EL2
+    /// (`system::el2::TRAMPOLINE`).
+    pub el2_base: u64,
 }
 
 impl Generator {
@@ -185,6 +189,7 @@ impl Generator {
             lead: super::lead::Lead::CortexA53,
             features: Features::SET_3D,
             el2: false,
+            el2_base: 0,
         }
     }
 

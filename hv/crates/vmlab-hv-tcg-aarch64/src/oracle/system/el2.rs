@@ -102,6 +102,33 @@ pub fn spsr(rng: &mut Rng) -> u64 {
 /// SPSR.M[4]: the saved state is AArch32.
 pub const AARCH32: u64 = 0x10;
 
+/// Where the vector table of a stream at EL2 holds the routine that writes
+/// SPSR_EL2 from X16 without its AArch32 bit, and returns: in the free
+/// words of its last entry, which no exception and no branch of the stream
+/// reaches. QEMU 11.1.3 stops when a return goes on into A32 code (`spsr`),
+/// and a branch of a stream can land on any word, also on an `MSR` whose
+/// register holds a value that no `AND` cleaned. A stream writes SPSR_EL2
+/// by a call of this routine only.
+pub const TRAMPOLINE: u64 = 0x7e0;
+
+/// Put the routine of `TRAMPOLINE` into a vector table.
+pub fn add_trampoline(table: &mut [u32]) {
+    let at = (TRAMPOLINE / 4) as usize;
+    let routine = [
+        // and x16, x16, #!0x10: 63 ones rotated right by 59.
+        0x9240_0000 | 59 << 16 | 62 << 10 | 16 << 5 | 16,
+        asm::msr(ROWS[sysreg::reg::SPSR_EL2].encoding, 16),
+        0xd65f_03c0, // ret
+    ];
+    assert!(
+        table[at..at + routine.len()]
+            .iter()
+            .all(|word| *word == asm::NOP),
+        "the words of the routine are free"
+    );
+    table[at..at + routine.len()].copy_from_slice(&routine);
+}
+
 /// A value for a write at EL2 by the name of `row`, inside what the
 /// lockstep follows. `None`: the stream does not write the register.
 pub fn safe_value(row: usize, rng: &mut Rng, table: u64, image: (u64, u64)) -> Option<u64> {
@@ -199,6 +226,21 @@ mod tests {
         for _ in 0..4000 {
             assert_eq!(spsr(&mut rng) & AARCH32, 0);
         }
+        let mut table = super::super::vector_table(0x3c9);
+        add_trampoline(&mut table);
+        let and = table[(TRAMPOLINE / 4) as usize];
+        let field = crate::field(crate::Record::ANDXri, "imm", and).unwrap();
+        assert_eq!(crate::fields::logical_immediate(field, 64), Some(!AARCH32));
+        let mut generator = Generator::new(9);
+        generator.lead = crate::oracle::lead::Lead::Max;
+        generator.el2 = true;
+        let words = generator.system_image(BASE, 4000);
+        let direct = |name: &str| asm::msr(ROWS[sysreg::index(name)].encoding, 0) & !31;
+        let writes = words[0x800 / 4..]
+            .iter()
+            .filter(|word| **word & !31 == direct("SPSR_EL2") || **word & !31 == direct("SPSR_EL1"))
+            .count();
+        assert_eq!(writes, 0);
         assert!(unfollowed(sysreg::reg::HCR_EL2, 0).is_some());
         assert!(unfollowed(sysreg::reg::HCR_EL2, HOST).is_none());
         assert!(unfollowed(sysreg::reg::CPTR_EL2, 1 << 28).is_some());
