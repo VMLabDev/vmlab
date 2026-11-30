@@ -74,7 +74,7 @@ pub enum AppMode {
 ///
 /// The agent writes `Ready`, `Pending`, `Log` and negotiated `Diagnostic`
 /// records, and in [`AppMode::Console`] the `window_*` records and
-/// `focused`. The host writes `focus`, `raise` and `close`, in
+/// `focused`. The host writes `focus`, `raise`, `close` and `resize`, in
 /// [`AppMode::Console`] only. `Exited` and `Failed` are
 /// written by the lab daemon on its relay to the CLI, translating the
 /// control-channel [`AgentMsg::Exited`](crate::AgentMsg::Exited) and
@@ -110,7 +110,11 @@ pub enum AppRecord {
     /// **agent→host**, console mode (B3): a top-level window of the
     /// session's job got slot `id` of the window device. `id` is the window
     /// id of the region, which the host subscribes to on the display socket
-    /// (W2). `parent` is the window id of its owner window, if it has one.
+    /// (W2). `parent` is the window id of its owner window, if it has one,
+    /// and for a popup (a menu, a drop-down list, a tooltip) the window it
+    /// belongs to (P2). `x` and `y` are the position of the window's top
+    /// left pixel on the guest desktop, which places a popup against its
+    /// parent on the host. Absent from an older agent: 0, and no popup.
     WindowOpened {
         id: u64,
         pid: u32,
@@ -120,6 +124,12 @@ pub enum AppRecord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<u64>,
         resizable: bool,
+        #[serde(default)]
+        popup: bool,
+        #[serde(default)]
+        x: i32,
+        #[serde(default)]
+        y: i32,
     },
     /// **agent→host**, console mode (B3): what changed of window `id`. An
     /// absent field did not change. `suspended` is the slot flag of H6: the
@@ -134,6 +144,11 @@ pub enum AppRecord {
         focused: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suspended: Option<bool>,
+        /// The new position on the guest desktop, as in `window_opened`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<i32>,
     },
     /// **agent→host**, console mode (B3): window `id` closed; its slot is
     /// free.
@@ -153,6 +168,13 @@ pub enum AppRecord {
     Raise { id: u64 },
     /// **host→agent**, console mode (B5): post `WM_CLOSE` to window `id`.
     Close { id: u64 },
+    /// **host→agent**, console mode (B5, W9): the host window of `id` was
+    /// resized to `width` x `height` pixels; size the guest window to match.
+    /// The guest keeps its desktop and clamps the size to the work area of
+    /// the window's monitor (U7), and the next frame carries the size it
+    /// took. Only to an agent with
+    /// [`APP_CONSOLE_RESIZE`](crate::features::APP_CONSOLE_RESIZE).
+    Resize { id: u64, width: u32, height: u32 },
 }
 
 impl AppRecord {
@@ -162,7 +184,10 @@ impl AppRecord {
     pub fn is_host_request(&self) -> bool {
         matches!(
             self,
-            AppRecord::Focus { .. } | AppRecord::Raise { .. } | AppRecord::Close { .. }
+            AppRecord::Focus { .. }
+                | AppRecord::Raise { .. }
+                | AppRecord::Close { .. }
+                | AppRecord::Resize { .. }
         )
     }
 }
@@ -262,6 +287,9 @@ mod tests {
                 height: 480,
                 parent: None,
                 resizable: true,
+                popup: false,
+                x: -8,
+                y: 40,
             },
             AppRecord::WindowChanged {
                 id: 7,
@@ -269,6 +297,8 @@ mod tests {
                 minimized: Some(false),
                 focused: None,
                 suspended: Some(true),
+                x: Some(10),
+                y: None,
             },
             AppRecord::WindowClosed { id: 7 },
             AppRecord::WindowRefused {
@@ -282,6 +312,11 @@ mod tests {
             AppRecord::Focus { id: 7, seq: 2 },
             AppRecord::Raise { id: 7 },
             AppRecord::Close { id: 7 },
+            AppRecord::Resize {
+                id: 7,
+                width: 800,
+                height: 600,
+            },
         ];
         let bytes: Vec<u8> = records.iter().flat_map(encode_record).collect();
         for chunk in [1, 3, 7, 64, bytes.len()] {
@@ -331,9 +366,25 @@ mod tests {
                 height: 480,
                 parent: Some(4),
                 resizable: true,
+                popup: true,
+                x: 100,
+                y: -20,
             }),
-            r#"{"record":"window_opened","id":5,"pid":9,"title":"Notepad","width":640,"height":480,"parent":4,"resizable":true}"#
+            r#"{"record":"window_opened","id":5,"pid":9,"title":"Notepad","width":640,"height":480,"parent":4,"resizable":true,"popup":true,"x":100,"y":-20}"#
         );
+        // From an agent before P2: no position, no popup.
+        assert!(matches!(
+            serde_json::from_str::<AppRecord>(
+                r#"{"record":"window_opened","id":5,"pid":9,"title":"","width":1,"height":1,"resizable":false}"#
+            )
+            .unwrap(),
+            AppRecord::WindowOpened {
+                popup: false,
+                x: 0,
+                y: 0,
+                ..
+            }
+        ));
         assert_eq!(
             spelled(&AppRecord::WindowChanged {
                 id: 5,
@@ -341,6 +392,8 @@ mod tests {
                 minimized: None,
                 focused: Some(true),
                 suspended: None,
+                x: None,
+                y: None,
             }),
             r#"{"record":"window_changed","id":5,"focused":true}"#
         );
@@ -360,6 +413,14 @@ mod tests {
             ),
             (r#"{"record":"raise","id":5}"#, AppRecord::Raise { id: 5 }),
             (r#"{"record":"close","id":5}"#, AppRecord::Close { id: 5 }),
+            (
+                r#"{"record":"resize","id":5,"width":800,"height":600}"#,
+                AppRecord::Resize {
+                    id: 5,
+                    width: 800,
+                    height: 600,
+                },
+            ),
         ] {
             assert_eq!(serde_json::from_str::<AppRecord>(json).unwrap(), record);
             assert!(record.is_host_request());

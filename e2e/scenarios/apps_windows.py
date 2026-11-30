@@ -36,9 +36,11 @@ PROGRAM = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Windo
 RDP_DISPLAY = ":97"
 TITLE = "vmlab-e2e-console"
 SECOND = "vmlab-e2e-second"
-# The program's colours: the first window's background, the second's.
+# The program's colours: the first window's background, the second's, and
+# its context menu's.
 MAGENTA = (255, 0, 255)
 CYAN = (0, 255, 255)
+YELLOW = (255, 255, 0)
 
 
 def host_env(display: str = DISPLAY) -> dict[str, str]:
@@ -111,6 +113,10 @@ def pixel(h, px: int, py: int) -> tuple[int, int, int]:
     return r.stdout[0], r.stdout[1], r.stdout[2]
 
 
+def near(got: tuple[int, int, int], colour: tuple[int, int, int]) -> bool:
+    return all(abs(a - b) <= 24 for a, b in zip(got, colour))
+
+
 def shows(h, wid: str, colour: tuple[int, int, int], fy: float) -> bool:
     """Whether the window shows `colour` at mid width and `fy` of its height."""
     wx, wy, ww, wh = geometry(h, wid)
@@ -146,7 +152,7 @@ def prepare(h, lab) -> None:
 
 
 def clean_guest_files(h, lab) -> None:
-    for name in ("typed.txt", "clicked.txt", "quit.txt"):
+    for name in ("typed.txt", "clicked.txt", "quit.txt", "picked.txt", "size.txt"):
         h.vmlab("exec", "--user", "SYSTEM", M, "--", "cmd.exe", "/c", "del", "/f", "/q",
                 f"{GUEST_DIR}\\{name}", cwd=lab, check=False)
 
@@ -235,6 +241,76 @@ def console(h, lab) -> bool:
         end_app(h, app)
 
 
+def client_size(h, lab) -> tuple[int, int] | None:
+    """The program's last client size, from size.txt."""
+    width, _, height = guest_file(h, lab, "size.txt").partition("x")
+    return (int(width), int(height)) if width.isdigit() and height.isdigit() else None
+
+
+def console_p2(h, lab) -> bool:
+    """P2 of the console path (AC9): a context menu as a popup with a
+    parent, placed against its window on the host and taking a click; a host
+    resize that the guest window takes; and one past the guest desktop,
+    which the guest clamps and the host window takes back (U7)."""
+    clean_guest_files(h, lab)
+    app = start_app(h, lab, "--via", "console")
+    try:
+        wid = h.wait_until(lambda: window(h, TITLE) or (app.poll() is not None and "exited"),
+                           timeout=300, what=f"the host window of `{TITLE}`")
+        if wid == "exited":
+            raise ScenarioFailed(f"app run exited {app.returncode} before the window showed")
+        h.wait_until(lambda: shows(h, wid, MAGENTA, 0.4), timeout=120, what="the window's picture")
+        x(h, "xdotool", "windowfocus", "--sync", wid)
+
+        # The popup: a right click on the form's background opens the menu at
+        # the guest pointer. Its host window lies at the same place against
+        # the form's host window, so a point inside the item, right of its
+        # text, is yellow on the host screen; a click there picks the item.
+        wx, wy, ww, wh = geometry(h, wid)
+        cx, cy = 20, wh * 2 // 5
+        x(h, "xdotool", "mousemove", "--window", wid, "--sync", str(cx), str(cy))
+        x(h, "xdotool", "click", "3")
+        px, py = wx + cx + 160, wy + cy + 24
+        h.wait_until(lambda: near(pixel(h, px, py), YELLOW), timeout=60,
+                     what="the context menu at its place against the window")
+        x(h, "xdotool", "mousemove", "--sync", str(px), str(py))
+        x(h, "xdotool", "click", "1")
+        h.wait_until(lambda: guest_file(h, lab, "picked.txt") == "picked", timeout=60,
+                     what="the click on the menu item")
+        h.wait_until(lambda: near(pixel(h, px, py), MAGENTA), timeout=60,
+                     what="the menu's host window to close with the menu")
+
+        # A host resize: the guest window takes the size, and the host window
+        # keeps it once the guest's frames have it.
+        before = h.wait_until(lambda: client_size(h, lab), timeout=60, what="the program's first size")
+        want = (ww + 100, wh + 40)
+        x(h, "xdotool", "windowsize", "--sync", wid, *map(str, want))
+        h.wait_until(lambda: (client_size(h, lab) or (0, 0))[0] >= before[0] + 90, timeout=60,
+                     what="the guest window to take the host window's size")
+        h.wait_until(lambda: geometry(h, wid)[2:] == want, timeout=30,
+                     what=f"the host window to keep {want}")
+
+        # Past the guest desktop: the guest clamps the size to its work area,
+        # and the host window takes the guest's size back.
+        x(h, "xdotool", "windowsize", "--sync", wid, "3000", "2000")
+        h.wait_until(lambda: geometry(h, wid)[2] < 3000, timeout=60,
+                     what="the host window to take back the guest's clamped size")
+        clamped = geometry(h, wid)[2:]
+        h.log.write(f"[{h.scenario}] past the desktop: host window {clamped}, guest client {client_size(h, lab)}\n")
+        if clamped[0] <= want[0]:
+            raise ScenarioFailed(f"the clamped window {clamped} is not wider than {want}")
+        # Back to a size that fits, for the exit.
+        x(h, "xdotool", "windowsize", "--sync", wid, *map(str, want))
+        h.wait_until(lambda: geometry(h, wid)[2:] == want, timeout=60, what=f"the host window back at {want}")
+
+        code = quit_app(h, lab, app)
+        if code != 7:
+            raise ScenarioFailed(f"app run exited {code}, the program 7")
+        return True
+    finally:
+        end_app(h, app)
+
+
 def rdp(h, lab) -> bool:
     """RemoteApp: the program's window on the host, gone when the program
     exits, and the session's end. Windows takes no RDP logon of an account
@@ -292,7 +368,7 @@ def run(h):
     try:
         stage_template(h)
     except ScenarioFailed as error:
-        for feature in ("app.console", "app.rdp"):
+        for feature in ("app.console", "app.console.p2", "app.rdp"):
             h.ok(feature, False, str(error))
         return
     xvfb = start_x(h, DISPLAY)
@@ -301,6 +377,8 @@ def run(h):
             prepare(h, lab)
             h.check("app.console", lambda: console(h, lab),
                     "title and picture, typed text, a click, a second surface, clipboard both ways, exit code")
+            h.check("app.console.p2", lambda: console_p2(h, lab),
+                    "a context menu as a popup with a click, a host resize, a resize past the guest desktop")
             h.check("app.rdp", lambda: rdp(h, lab),
                     "the RemoteApp window, gone with the program, and the session's end")
     finally:

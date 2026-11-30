@@ -115,6 +115,11 @@ impl Watch {
     pub fn close(&self, id: u64) -> Result<(), String> {
         send(&ToHelper::Close { id })
     }
+
+    /// Sizes the window to its host window (W9, `resize`).
+    pub fn resize(&self, id: u64, width: u32, height: u32) -> Result<(), String> {
+        send(&ToHelper::Resize { id, width, height })
+    }
 }
 
 impl Drop for Watch {

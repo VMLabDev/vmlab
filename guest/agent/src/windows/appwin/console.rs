@@ -104,6 +104,7 @@ impl ConsoleApp for Console {
             ToHelper::Raise { id } => held.watch.raise(id),
             ToHelper::Focus { id, seq } => held.watch.focus(id, seq),
             ToHelper::Close { id } => held.watch.close(id),
+            ToHelper::Resize { id, width, height } => held.watch.resize(id, width, height),
             _ => Err("not a request of the host".into()),
         }
     }

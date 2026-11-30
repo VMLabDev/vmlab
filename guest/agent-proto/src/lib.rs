@@ -118,6 +118,11 @@ pub mod features {
     /// by the Windows agent; a guest without the window device or with nobody
     /// logged on at the console refuses the open by name.
     pub const APP_CONSOLE: &str = "app_console";
+    /// A console app session takes the host's
+    /// [`Resize`](crate::app::AppRecord::Resize) record (apps console W9).
+    /// The lab daemon drops that record on its way to an agent without it,
+    /// which would end the session on a record it does not know.
+    pub const APP_CONSOLE_RESIZE: &str = "app_console_resize";
     /// Autologon of the machine's default login (apps console H7): the agent
     /// answers [`HostMsg::SetAutologon`] with [`AgentMsg::AutologonSet`] or
     /// [`AgentMsg::AutologonFailed`], and [`HostMsg::ConsoleSession`] with

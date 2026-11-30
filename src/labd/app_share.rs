@@ -351,11 +351,12 @@ fn serve(
         }
     };
     let app = session.id;
+    let resize = agent.has_feature(features::APP_CONSOLE_RESIZE);
     tokio::spawn(async move {
         let (notes_tx, notes) = tokio::sync::mpsc::unbounded_channel();
         let accepting = conns_listener
             .map(|listener| tokio::spawn(accept_conns(listener, agent, app, notes_tx)));
-        let requests = accepting.is_none();
+        let requests = accepting.is_none().then(|| ClientRequests::new(resize));
         relay_control(session, control_listener, notes, requests).await;
         // Dropping the accept loop drops every splice it runs, and each
         // dropped channel is closed on the agent.
@@ -372,25 +373,37 @@ fn serve(
 
 /// The client's bytes on a console session's control socket, on their way
 /// to the agent: only the requests of B5 pass, re-encoded. Anything else is
-/// the refusal that ends the session.
-#[derive(Default)]
+/// the refusal that ends the session. A `resize` (W9) to an agent without
+/// [`features::APP_CONSOLE_RESIZE`] is dropped: that agent would end the
+/// session on it, and the host window then keeps the guest window's size.
 struct ClientRequests {
     decoder: app::RecordDecoder,
+    resize: bool,
 }
 
 impl ClientRequests {
+    fn new(resize: bool) -> Self {
+        Self {
+            decoder: app::RecordDecoder::new(),
+            resize,
+        }
+    }
+
     fn pass(&mut self, data: &[u8]) -> Result<Vec<u8>, String> {
         self.decoder.push(data);
         let mut out = Vec::new();
         loop {
             match self.decoder.next_record() {
                 Ok(None) => return Ok(out),
+                Ok(Some(AppRecord::Resize { .. })) if !self.resize => {}
                 Ok(Some(record)) if record.is_host_request() => {
                     out.extend(app::encode_record(&record))
                 }
                 Ok(Some(_)) => {
                     return Err(
-                        "the client wrote a record that is not `focus`, `raise` or `close`".into(),
+                        "the client wrote a record that is not `focus`, `raise`, `close` or \
+                         `resize`"
+                            .into(),
                     );
                 }
                 Err(e) => return Err(format!("the client's record stream is unusable: {e}")),
@@ -459,7 +472,10 @@ impl AgentRecords {
                     continue;
                 }
                 Ok(Some(
-                    AppRecord::Focus { .. } | AppRecord::Raise { .. } | AppRecord::Close { .. },
+                    AppRecord::Focus { .. }
+                    | AppRecord::Raise { .. }
+                    | AppRecord::Close { .. }
+                    | AppRecord::Resize { .. },
                 )) => "the agent wrote a request, which only the host writes".into(),
                 Ok(Some(AppRecord::Exited { .. })) => {
                     "the agent wrote an `exited` record, which only the lab daemon writes".into()
@@ -504,7 +520,7 @@ async fn relay_control(
     mut session: AgentSession,
     listener: UnixListener,
     mut notes: tokio::sync::mpsc::UnboundedReceiver<String>,
-    requests: bool,
+    mut requests: Option<ClientRequests>,
 ) {
     let note = |text: String| app::encode_record(&AppRecord::Log { text });
     let grace = tokio::time::sleep(ACCEPT_GRACE);
@@ -562,7 +578,6 @@ async fn relay_control(
         return;
     }
     let mut from_client = vec![0u8; 16 * 1024];
-    let mut client_requests = ClientRequests::default();
     let sender = session.sender();
     loop {
         tokio::select! {
@@ -571,7 +586,11 @@ async fn relay_control(
                     session.close().await;
                     return;
                 }
-                Ok(n) if requests => match client_requests.pass(&from_client[..n]) {
+                Ok(n) if requests.is_some() => match requests
+                    .as_mut()
+                    .expect("checked above")
+                    .pass(&from_client[..n])
+                {
                     Ok(bytes) => {
                         if !bytes.is_empty() && sender.send(&bytes).await.is_err() {
                             let _ = client_tx
@@ -1571,7 +1590,11 @@ mod tests {
 
     // ---- console mode (apps console B1, B2, B5) -----------------------------
 
-    const CONSOLE: &[&str] = &[features::APP_CONSOLE, features::AUTOLOGON];
+    const CONSOLE: &[&str] = &[
+        features::APP_CONSOLE,
+        features::APP_CONSOLE_RESIZE,
+        features::AUTOLOGON,
+    ];
 
     impl Scripted {
         /// Answer the broker's question of who is at the console.
@@ -1654,6 +1677,9 @@ mod tests {
             height: 480,
             parent: None,
             resizable: true,
+            popup: false,
+            x: 80,
+            y: 80,
         };
         // One at a time: `read_record` keeps no bytes past its record.
         agent.record(id, AppRecord::Ready { display: None }).await;
@@ -1664,15 +1690,22 @@ mod tests {
         agent.record(id, opened.clone()).await;
         assert_eq!(read_record(&mut client).await, opened);
 
+        let resize = AppRecord::Resize {
+            id: 5,
+            width: 800,
+            height: 600,
+        };
         let mut bytes = app::encode_record(&AppRecord::Raise { id: 5 });
         bytes.extend(app::encode_record(&AppRecord::Focus { id: 5, seq: 1 }));
+        bytes.extend(app::encode_record(&resize));
         client.write_all(&bytes[..5]).await.unwrap();
         client.write_all(&bytes[5..]).await.unwrap();
         assert_eq!(
-            agent.records_on(id, 2).await,
+            agent.records_on(id, 3).await,
             [
                 AppRecord::Raise { id: 5 },
-                AppRecord::Focus { id: 5, seq: 1 }
+                AppRecord::Focus { id: 5, seq: 1 },
+                resize,
             ]
         );
         let focused = AppRecord::Focused {
@@ -1690,9 +1723,27 @@ mod tests {
             .unwrap();
         assert!(matches!(
             read_record(&mut client).await,
-            AppRecord::Failed { msg } if msg.contains("not `focus`, `raise` or `close`")
+            AppRecord::Failed { msg } if msg.contains("not `focus`, `raise`, `close` or `resize`")
         ));
         assert!(matches!(agent.next_ctrl().await, HostMsg::Close { id: c } if c == id));
+    }
+
+    /// A `resize` to an agent that does not take it is dropped, and the
+    /// requests around it pass (W9).
+    #[test]
+    fn a_resize_to_an_agent_without_it_is_dropped() {
+        let resize = AppRecord::Resize {
+            id: 5,
+            width: 800,
+            height: 600,
+        };
+        let mut bytes = app::encode_record(&resize);
+        bytes.extend(app::encode_record(&AppRecord::Raise { id: 5 }));
+        assert_eq!(
+            ClientRequests::new(false).pass(&bytes).unwrap(),
+            app::encode_record(&AppRecord::Raise { id: 5 })
+        );
+        assert_eq!(ClientRequests::new(true).pass(&bytes).unwrap(), bytes);
     }
 
     /// An agent that writes a request of the host desyncs the session.

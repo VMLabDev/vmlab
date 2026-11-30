@@ -159,6 +159,16 @@ page cmd_app {
     has ended, and the command exits with the program's code. Ctrl-C closes
     the session and ends the program and every process it started.
   DOC
+  p <<DOC
+    A host window of a guest window that can be resized can be resized on
+    the host, and the guest window takes that size. The guest's desktop
+    does not grow: a size past the work area of the guest's monitor is
+    clamped there, and the host window takes the guest window's size back
+    half a second later. Menus, drop-down lists and tooltips are shown at
+    their place against their window: on X11 as host windows of their own
+    with no frame, and on Wayland, where a program cannot place its own
+    windows, drawn into their window's host window, cut at its edges.
+  DOC
 
   callout "RDP takes over the console session" {
     kind = :warning

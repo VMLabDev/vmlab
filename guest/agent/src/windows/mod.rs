@@ -132,6 +132,7 @@ impl crate::mux::Platform for WindowsPlatform {
             features::GET_TIME.to_string(),
             features::APP_RDP.to_string(),
             features::APP_CONSOLE.to_string(),
+            features::APP_CONSOLE_RESIZE.to_string(),
             features::AUTOLOGON.to_string(),
         ]
     }

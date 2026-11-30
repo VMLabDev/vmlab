@@ -6,7 +6,7 @@
 //! - agent → helper: `{"watch":{"session":S,"job":H}}` (serve the windows of
 //!   the processes in the job whose handle `H` the agent duplicated into the
 //!   helper), `{"unwatch":S}`, `{"raise":ID}`, `{"focus":{"id":ID,"seq":N}}`,
-//!   `{"close":ID}`.
+//!   `{"close":ID}`, `{"resize":{"id":ID,"width":W,"height":H}}`.
 //! - helper → agent: `{"ready":{...}}` once the region is mapped,
 //!   `{"opened":{...}}`, `{"changed":{...}}`, `{"closed":{...}}`,
 //!   `{"refused":{...}}`, `{"focused":{...}}`, `{"log":"..."}`, and
@@ -22,6 +22,7 @@ pub enum ToHelper {
     Raise { id: u64 },
     Focus { id: u64, seq: u64 },
     Close { id: u64 },
+    Resize { id: u64, width: u32, height: u32 },
 }
 
 /// A window as the app channel first names it (B3).
@@ -33,9 +34,15 @@ pub struct Opened {
     pub title: String,
     pub width: u32,
     pub height: u32,
-    /// The window id of its owner window, 0 for none.
+    /// The window id of its owner window, or of the window a popup
+    /// belongs to, 0 for none.
     pub parent: u64,
     pub resizable: bool,
+    /// A menu, a drop-down list or a tooltip, shown against its parent (P2).
+    pub popup: bool,
+    /// The top left pixel on the guest desktop.
+    pub x: i32,
+    pub y: i32,
 }
 
 /// What changed of a window that the app channel reports (B3, W11).
@@ -47,6 +54,8 @@ pub struct Changed {
     pub minimized: bool,
     pub focused: bool,
     pub suspended: bool,
+    pub x: i32,
+    pub y: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +99,7 @@ impl ToHelper {
             AppRecord::Focus { id, seq } => ToHelper::Focus { id, seq },
             AppRecord::Raise { id } => ToHelper::Raise { id },
             AppRecord::Close { id } => ToHelper::Close { id },
+            AppRecord::Resize { id, width, height } => ToHelper::Resize { id, width, height },
             _ => return None,
         })
     }
@@ -101,6 +111,9 @@ impl ToHelper {
             ToHelper::Raise { id } => json!({ "raise": id }),
             ToHelper::Focus { id, seq } => json!({"focus": {"id": id, "seq": seq}}),
             ToHelper::Close { id } => json!({ "close": id }),
+            ToHelper::Resize { id, width, height } => {
+                json!({"resize": {"id": id, "width": width, "height": height}})
+            }
         }
         .to_string()
     }
@@ -123,6 +136,11 @@ impl ToHelper {
                 seq: u(body, "seq")?,
             },
             "close" => ToHelper::Close { id: body.as_u64()? },
+            "resize" => ToHelper::Resize {
+                id: u(body, "id")?,
+                width: u32::try_from(u(body, "width")?).ok()?,
+                height: u32::try_from(u(body, "height")?).ok()?,
+            },
             _ => return None,
         })
     }
@@ -139,11 +157,12 @@ impl FromHelper {
             FromHelper::Opened(o) => json!({"opened": {
                 "session": o.session, "id": o.id, "pid": o.pid, "title": o.title,
                 "width": o.width, "height": o.height, "parent": o.parent,
-                "resizable": o.resizable,
+                "resizable": o.resizable, "popup": o.popup, "x": o.x, "y": o.y,
             }}),
             FromHelper::Changed(c) => json!({"changed": {
                 "session": c.session, "id": c.id, "title": c.title,
                 "minimized": c.minimized, "focused": c.focused, "suspended": c.suspended,
+                "x": c.x, "y": c.y,
             }}),
             FromHelper::Closed { session, id } => {
                 json!({"closed": {"session": session, "id": id}})
@@ -172,6 +191,11 @@ impl FromHelper {
         let u32_ = |k: &str| u(k).and_then(|v| u32::try_from(v).ok());
         let s = |k: &str| b.get(k).and_then(Value::as_str).map(str::to_string);
         let f = |k: &str| b.get(k).and_then(Value::as_bool);
+        let i = |k: &str| {
+            b.get(k)
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+        };
         Some(match key.as_str() {
             "ready" => FromHelper::Ready {
                 slots: u32_("slots")?,
@@ -187,6 +211,9 @@ impl FromHelper {
                 height: u32_("height")?,
                 parent: u("parent")?,
                 resizable: f("resizable")?,
+                popup: f("popup").unwrap_or(false),
+                x: i("x").unwrap_or(0),
+                y: i("y").unwrap_or(0),
             }),
             "changed" => FromHelper::Changed(Changed {
                 session: u32_("session")?,
@@ -195,6 +222,8 @@ impl FromHelper {
                 minimized: f("minimized")?,
                 focused: f("focused")?,
                 suspended: f("suspended")?,
+                x: i("x").unwrap_or(0),
+                y: i("y").unwrap_or(0),
             }),
             "closed" => FromHelper::Closed {
                 session: u32_("session")?,
@@ -232,6 +261,9 @@ impl FromHelper {
                 height: o.height,
                 parent: (o.parent != 0).then_some(o.parent),
                 resizable: o.resizable,
+                popup: o.popup,
+                x: o.x,
+                y: o.y,
             },
             FromHelper::Changed(c) => AppRecord::WindowChanged {
                 id: c.id,
@@ -239,6 +271,8 @@ impl FromHelper {
                 minimized: Some(c.minimized),
                 focused: Some(c.focused),
                 suspended: Some(c.suspended),
+                x: Some(c.x),
+                y: Some(c.y),
             },
             FromHelper::Closed { id, .. } => AppRecord::WindowClosed { id: *id },
             FromHelper::Refused { title, reason, .. } => AppRecord::WindowRefused {
