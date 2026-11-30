@@ -10,7 +10,8 @@ The first pass is `docs/reviews/lab-lifecycle.md` (card #530, findings F1 to
 F14, notes N1 to N8). All fourteen of its findings are marked fixed. This
 document continues its numbering, so a code names one finding across both:
 F15 to F22 and N9 to N16 are new here. A finding of the first pass is named
-again only where its fix is incomplete, and the text says which.
+again only where its fix is incomplete, and the text says which. All eight
+findings of this pass are marked fixed.
 
 Severity words are those of the first pass: **data loss**, **crash** (of a VM
 or a host process), **security**, **wrong result**, **cosmetic**. No finding
@@ -44,17 +45,25 @@ Three facts are used by several findings:
 
 | Code | Severity | Fault in one line |
 |------|----------|-------------------|
-| F15 | crash | The stop wait a lab daemon reports leaves out the workspace syncer's last pass, so a release can still kill guests in the middle of their shutdown (F6 fix incomplete) |
-| F16 | crash | Every reap of a lab's orphans is SIGKILL at once, and the next `up` of a lab whose daemon crashed does it to guests that run |
-| F17 | wrong result | A start that `up` aborts because another machine failed leaves the machine at `Starting` for the life of the daemon, and a hypervisor that no handle names |
-| F18 | wrong result | A daemon restart for an edited lab file ends a daemon that runs an offline snapshot, a restore or a freeze, because the check sees only power states and downloads |
-| F19 | wrong result | A lab daemon that accepts and does not answer holds the supervisor's registry lock and a release for good, so the release deadline never reaches it (F7 fix incomplete) |
-| F20 | wrong result | Adoption judges a snapshot of the registry while requests are served, and marks a successor daemon `failed` by name |
-| F21 | wrong result | `vm stop` returns success over a start under way, and `vm restart` boots a machine after the `down` that crossed it (F2 fix incomplete) |
-| F22 | wrong result | `vmlab lab destroy` removes the lab directory before any release, and both destroy verbs ignore a release that failed (F7 fix incomplete) |
+| F15 | crash | The stop wait a lab daemon reports leaves out the workspace syncer's last pass, so a release can still kill guests in the middle of their shutdown (F6 fix incomplete, now fixed, card #982, `8860971c`) |
+| F16 | crash | Every reap of a lab's orphans is SIGKILL at once, and the next `up` of a lab whose daemon crashed does it to guests that run (fixed, card #982, `8860971c`) |
+| F17 | wrong result | A start that `up` aborts because another machine failed leaves the machine at `Starting` for the life of the daemon, and a hypervisor that no handle names (fixed, card #980, `7bb81fce`) |
+| F18 | wrong result | A daemon restart for an edited lab file ends a daemon that runs an offline snapshot, a restore or a freeze, because the check sees only power states and downloads (fixed, card #983, `34182df1`) |
+| F19 | wrong result | A lab daemon that accepts and does not answer holds the supervisor's registry lock and a release for good, so the release deadline never reaches it (F7 fix incomplete, now fixed, card #983, `34182df1`) |
+| F20 | wrong result | Adoption judges a snapshot of the registry while requests are served, and marks a successor daemon `failed` by name (fixed, card #983, `34182df1`) |
+| F21 | wrong result | `vm stop` returns success over a start under way, and `vm restart` boots a machine after the `down` that crossed it (F2 fix incomplete, now fixed, card #980, `7bb81fce`) |
+| F22 | wrong result | `vmlab lab destroy` removes the lab directory before any release, and both destroy verbs ignore a release that failed (F7 fix incomplete, now fixed, card #981, `eb0f852f`) |
 
 ### F15. The reported stop wait leaves out the syncer's last pass (crash)
 
+- Status: fixed by card #982 (`8860971c`). `LabRuntime::stop_wait` now
+  starts from `WorkspaceSyncers::stop_wait`, which adds `LAST_PASS_BOUND`
+  (120 s for the last pass and 30 s for the loop to end) for each syncer that
+  runs. `stop_before_machine` waits 30 s for the syncer's loop after its last
+  pass and then aborts the task (`stop_within`), and the stop record is still
+  written after the task has ended. Proof tests:
+  `the_reported_stop_wait_covers_a_last_pass` and
+  `a_stop_ends_within_its_bound_for_a_guest_that_never_answers`.
 - Where: `src/labd/mod.rs:1316-1331` (`Shutdown` answers
   `stop_within_secs`), `src/labd/lab.rs:1446-1452` (`stop_wait`),
   `:3286-3305` (`down` runs each syncer's last pass before any machine
@@ -89,6 +98,14 @@ Three facts are used by several findings:
 
 ### F16. Orphans are reaped with SIGKILL only (crash)
 
+- Status: fixed by card #982 (`8860971c`). `reap_lab_orphans` sends SIGTERM
+  first, waits up to 30 s, then sends SIGKILL to what still runs, and logs a
+  warning with the number of processes it asked to end. The leftovers of a
+  template build still get SIGKILL only, because their disks are thrown away.
+  Not fixed here: the `up` that ends orphaned guests prints nothing at the
+  terminal, and a reap can hold the registry lock for up to 35 s (N10).
+  Proof tests: `a_reap_asks_before_it_kills` and
+  `a_reap_kills_what_does_not_end_when_asked`.
 - Where: `src/qemu/process.rs:592-647` (`reap_lab_orphans`,
   `signal_lab_orphans`), `src/supervisor/mod.rs:707-709`
   (`ensure_lab_locked`), `:581-601` (`daemon_exited`), `:892-894`
@@ -118,6 +135,14 @@ Three facts are used by several findings:
 
 ### F17. An aborted start leaves `Starting` and an unowned hypervisor (wrong result)
 
+- Status: fixed by card #980 (`7bb81fce`). `finish_start`
+  (`src/labd/machine.rs`) runs a start in a task of its own, for the VM boot,
+  the container boot and `start_machine_at`. A caller that is dropped only
+  sets a flag, and the start then stops what it made, under the machine's
+  start lock. So the machine is `Starting` for some seconds after a failed
+  `up` returns. Proof tests: `an_aborted_start_leaves_the_machine_stopped`,
+  `an_aborted_container_start_leaves_it_stopped` and
+  `a_failed_sibling_leaves_no_machine_starting`.
 - Where: `src/labd/lab.rs:417-433` (`abandon_up`: `starting.abort_all()`),
   `:2576-2611` (the wave tasks), `:2701-2703` (a start or a provisioning step
   that fails abandons the `up`), `src/labd/vm.rs:1421-1428` (the state is
@@ -174,6 +199,12 @@ Three facts are used by several findings:
 
 ### F18. A daemon restart ends a daemon that works on stopped machines (wrong result)
 
+- Status: fixed by card #983 (`34182df1`). The lab daemon reports the work
+  it has under way in `LabStatus::working` (a snapshot, a restore, a snapshot
+  removal, a freeze, a thaw, an `up`, a machine start, a script).
+  `daemon_freshness` and `vmlab lab restart` refuse instead of restarting
+  while that list is not empty. Proof test:
+  `a_daemon_at_work_on_stopped_machines_is_not_restarted`.
 - Where: `src/cli/lab.rs:118-134` (`daemon_freshness`), `:255-274` (the
   `Restart` arm), `:1317-1324` (`cmd_lab_restart`), `src/status.rs:710-752`
   (`LabStatus`), `:858-860` (`all_stopped`), `src/supervisor/mod.rs:940-971`
@@ -209,6 +240,11 @@ Three facts are used by several findings:
 
 ### F19. A daemon that accepts and does not answer wedges the supervisor (wrong result)
 
+- Status: fixed by card #983 (`34182df1`). The supervisor pings a lab daemon
+  with a deadline (`PING_DEADLINE`) and not under the registry lock, and a
+  release starts its deadline with the `Shutdown` request. Proof tests:
+  `a_release_reaches_its_deadline_on_a_silent_daemon` and
+  `a_silent_daemon_does_not_hold_the_registry`.
 - Where: `src/supervisor/mod.rs:668-684` (`ensure_lab_locked` pings under
   the registry lock), `:856-860` (`release_lab_locked` sends `Shutdown`
   before it has a deadline), `:469-473` and `:524-527` (adoption pings),
@@ -243,6 +279,10 @@ Three facts are used by several findings:
 
 ### F20. Adoption marks a successor daemon failed (wrong result)
 
+- Status: fixed by card #983 (`34182df1`). Adoption judges each entry as it
+  is now, under its name lock, and removes with
+  `Registry::remove_daemon(name, pid)`, so it marks a crash only on the
+  daemon it looked at. Proof test: `adoption_does_not_fail_a_successor`.
 - Where: `src/supervisor/mod.rs:196-213` (the server is bound, then
   `adopt_existing_labs` runs), `:450-501` (the snapshot at `:451`, the two
   `mark_crashed` calls at `:475` and `:485`), `:603-610` (`mark_crashed`, by
@@ -275,6 +315,13 @@ Three facts are used by several findings:
 
 ### F21. `vm stop` and `vm restart` still cross a start (wrong result)
 
+- Status: fixed by card #980 (`7bb81fce`). `stop_machine` marks the stop, so
+  earlier starts are stale, and waits for the machine's start lock before it
+  stops. The wscript `stop()` and `stop_force()` go the same way through
+  `stop_machine_alone`. `restart_machine` takes its start ticket before its
+  stop, so a `down` that ends during the stop refuses that start. Proof
+  tests: `a_vm_stop_stops_a_start_under_way` and
+  `a_restart_boots_nothing_behind_a_down`.
 - Where: `src/labd/lab.rs:1747-1752` (`stop_machine`), `:2168-2181`
   (`restart_machine`), `:1568-1608` (`start_machine_at`),
   `src/labd/mod.rs:690-709`, `src/labd/start_gate.rs:10-25`.
@@ -304,6 +351,13 @@ Three facts are used by several findings:
 
 ### F22. `lab destroy` removes the directory first, and a failed release is ignored (wrong result)
 
+- Status: fixed by card #981 (`eb0f852f`). `cmd_lab_destroy` asks for the
+  release before it removes `.vmlab/` when no daemon answers. Both destroy
+  verbs go through `release_for_destroy` and stop at a failed release: the
+  error says whether the lab directory was left in place, and no "destroyed"
+  line is printed. Proof tests: `a_lab_destroy_releases_before_it_removes`,
+  `a_destroy_stops_at_a_failed_release` and
+  `a_lab_destroy_stops_at_a_failed_release`.
 - Where: `src/cli/lab.rs:1359-1395` (`cmd_lab_destroy`, the removal at
   `:1373-1378`, the release at `:1386-1392`), `:555-570` and `:576-580`
   (`cmd_destroy`), `src/supervisor/mod.rs:882-894`.

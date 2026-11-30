@@ -205,6 +205,7 @@ FEATURES: dict[str, str] = {
     "app.exit-code": "`vmlab app run` exits with the guest program's code",
     "app.waypipe": "`vmlab app run` over waypipe on a Wayland host",
     "app.rdp": "`vmlab app run` over RDP RemoteApp from a Windows guest",
+    "app.console": "`vmlab app run --via console` shows a Windows guest's windows through the window device: title and picture, typed text, a click, a second surface, the clipboard both ways and the exit code",
     # -- worktree labs -----------------------------------------------------
     "worktree.clone": "`up` in a linked worktree clones each machine from the main checkout's freeze",
     "worktree.clone.macs": "a worktree machine keeps the frozen MACs, and the main and worktree labs run at once",
@@ -293,7 +294,7 @@ _GROUPS: dict[str, list[str]] = {
         "worktree.ports.shift", "worktree.ports.stable", "worktree.clone", "worktree.clone.macs",
         "script.run", "script.provision", "script.as_login", "script.segment-api", "script.vision-api",
         "script.terminal", "script.snapshot-api", "events.handlers", "logs.streams", "logs.follow",
-        "playbook.up", "playbook.list", "playbook.check-apply", "playbook.timeout", "app.rdp",
+        "playbook.up", "playbook.list", "playbook.check-apply", "playbook.timeout", "app.rdp", "app.console",
     ],
     "2d": ["vm.hw.gpu"],
     "2e": ["share.virtiofs", "share.readonly", "share.unmountable", "vm.hw.audio"],

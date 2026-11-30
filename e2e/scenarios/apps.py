@@ -1,7 +1,8 @@
 """Shared apps (PRD §20) over X11: an X11-only host session, which Xvfb is
 here, makes `vmlab app run` pick X11 by itself, and the guest program's window
-appears on that server. Waypipe needs a Wayland compositor and RDP a Windows
-guest, neither of which this container has.
+appears on that server. Waypipe needs a Wayland compositor, which this
+container has not. RDP and the console path are `apps_windows`'s, on its
+Windows guest.
 """
 
 import os
@@ -37,7 +38,6 @@ def guest_has(h, lab, pattern: str) -> bool:
 
 def run(h):
     h.skip("app.waypipe", "no Wayland compositor in the e2e container")
-    h.skip("app.rdp", "no Windows guest in the e2e suite")
 
     socket = pathlib.Path(f"/tmp/.X11-unix/X{DISPLAY[1:]}")
     xvfb = h.background(["Xvfb", DISPLAY, "-screen", "0", "1024x768x24", "-nolisten", "tcp"])
