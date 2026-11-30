@@ -35,26 +35,48 @@ BOARDS = {
     "pi3aplus": ("raspi3ap", "bcm2710-rpi-3-b-plus.dtb", "512M"),
 }
 
-# What the QEMU boot may take before the script stops it: a bound for the
-# script, not for a test.
+# What the QEMU boot may take before the script stops it, and how long its
+# log may stay the same: bounds for the script, not for a test.
 QEMU_LIMIT = 45 * 60
+QEMU_STALL = 10 * 60
 
-# Each expected difference: a pattern of the normalised line, the side that
-# has it (qemu or ours), and the reason.
+# The last line of the kernel's own boot, before it runs the initial RAM
+# disk (ours) or the root's init (QEMU's): where the compare ends when QEMU
+# does not reach the login.
+INIT = "Freeing unused kernel memory"
+
+# The first line of each boot: QEMU's raspi3b resets its machine at about
+# 8 s of the first boot of this image, in systemd's start, and boots again.
+BOOTING = "Booting Linux on physical CPU"
+
+# Each expected difference: a pattern of the normalised line (numbers are
+# N, hex words H), the side that has it (qemu, ours or both), the reason, and
+# the boards it holds on (None: every board).
 ALLOWED = [
     # USB: our DWC2 has the board's devices on its root port (RD3, Q4);
     # QEMU's raspi3b and raspi3ap have none on theirs.
-    (r"^usb 1-1", "ours", "QEMU's DWC2 has no device on its root port: ours has the board's hub, network function, keyboard and tablet (RD3, Q4)"),
-    (r"^hub 1-1", "ours", "the hub behind our DWC2 (RD3, Q4); QEMU has none"),
-    (r"^smsc95xx ", "ours", "the LAN9514's network function behind our hub; QEMU has none"),
-    (r"^lan78xx ", "ours", "the 3B+'s LAN7800 behind our hubs; QEMU has none"),
-    (r"^input: ", "ours", "the USB keyboard and tablet behind our hub; QEMU has none"),
-    (r"^hid-generic ", "ours", "the USB keyboard and tablet behind our hub; QEMU has none"),
-    (r"^usbhid ", "ours", "the USB keyboard and tablet behind our hub; QEMU has none"),
-    # The firmware stage (RF5, RF6) against a tree given as it is.
-    (r"^raspberrypi-firmware soc:firmware: Attached to firmware from", "both", "the firmware date that each mailbox answers (RD1): QEMU's and ours differ by design"),
-    # The framebuffer: our tests have a display, QEMU's mailbox reports one.
-    (r"^bcm2708_fb soc:fb:", "both", "the framebuffer's size and address differ: each mailbox answers its own allocation (RD7)"),
+    (r"^(usb|hub) N-N", "ours", "the hub, the network function, the keyboard and the tablet on our DWC2's root port (RD3, Q4); QEMU's DWC2 has no device", None),
+    (r"^(smsc95xx|lan78xx|usbhid|hid-generic) ", "ours", "the network function and the HID devices behind our hub (RD3, Q4); QEMU has none", None),
+    # What each mailbox answers.
+    (r"^raspberrypi-firmware soc:firmware: Attached to firmware from", "both", "the firmware date and variant that each mailbox answers: QEMU's and ours differ by design (RD1)", None),
+    (r"^bcm2708_fb soc:fb: Registered framebuffer", "both", "each mailbox allocates its own framebuffer size (RD7): 1024x768 on ours, 800x600 on QEMU's", None),
+    (r"^bcm2835_vchiq H\.mailbox: (failed to set channelbase|arm: Could not initialize vchiq platform)", "ours", "VCHIQ_INIT answers failure by design (RD1); QEMU's log has no line of `bcm2835_vchiq` before user space", None),
+    (r"^(raspberrypi-exp-gpio|reg-fixed-voltage cam1_regulator|leds-gpio leds)", "qemu", "QEMU's mailbox does not answer the GPIO expander's tags, which ours answers (RD1, the expander directions of the 3B); the camera regulator and the LEDs hang on the expander", None),
+    (r"^platform leds: deferred probe pending: leds-gpio: Failed to get GPIO '/leds/led-act'", "ours", "the activity LED is on the firmware's virtual GPIO, a tag that our mailbox does not answer (RQ1: GPIO functions are out of scope); QEMU fails the same LEDs on the expander", None),
+    # The firmware stage against a tree given as it is.
+    (r"^bcm2835-aux-uart H\.serial: (error -EINVAL: unable to register N port|probe with driver bcm2835-aux-uart failed)", "qemu", "QEMU's `-append` replaces the tree's `bootargs` and with them `8250.nr_uarts=1`; our firmware stage keeps them and adds the port where a tree lacks it (RF6)", None),
+    (r"^serial serial\w+: tty port ttyAMA\w+ registered", "qemu", "the Bluetooth node on the PL011, which our firmware stage turns off because the board has no radio (RF6)", None),
+    (r"^mmc-bcm2835 H\.mmcnr: ", "qemu", "the radio's SDHCI, whose node our firmware stage turns off (RF6: no radio)", None),
+    (r"^CPU features: (kernel page table isolation forced ON by KASLR|detected: Kernel page table isolation)", "ours", "our firmware stage writes `kaslr-seed` into `/chosen` as the board's firmware does, so KASLR and with it KPTI are on; QEMU's tree has no seed (\"KASLR disabled due to lack of seed\")", None),
+    # The CPU at its entry (RK2).
+    (r"^kvm \[N\]: ", "both", "QEMU enters the kernel at EL2, which brings up KVM; ours enters at EL1 as the board's firmware leaves it (RK2): \"HYP mode not available\"", None),
+    (r"^(CPU features: detected: (PMUv\w+|N-bit EL[01] Support)|hw perfevents: )", "qemu", "QEMU's cortex-a53 has the PMU and AArch32 at EL0 and EL1; our model has neither (RK2, the allow-list of the ID registers)", None),
+    # The root: ours mounts it from the initial RAM disk after the kernel's
+    # own boot; QEMU mounts it before init.
+    (r"^EXT4-fs \(mmcblk\w+\): (mounted filesystem|orphan cleanup)", "qemu", "QEMU's boot has no initial RAM disk and mounts the root before init; ours runs the image's `initramfs8` (the firmware stage loads it, RF4), which mounts it after the end of the compare", None),
+    # QEMU's raspi3ap stops in its probe of the power domains.
+    (r"^(Internal error: synchronous external abort|Hardware name: )", "qemu", "QEMU's raspi3ap takes an external abort when `bcm2835-power` reads the ASB at 0x3f00a000, which it does not map, and its boot stops there; ours answers the ASB (RD3)", ["pi3aplus"]),
+    (r"^(bcm2835-power bcm2835-power: ASB register ID|sdhost-bcm2835 H\.mmc: loaded)", "ours", "lines that come after QEMU's raspi3ap stopped at its external abort", ["pi3aplus"]),
 ]
 
 LINE = re.compile(r"^\[\s*\d+\.\d+\]\s+(.*)$")
@@ -68,7 +90,16 @@ def normalise(text):
     return text.strip()
 
 
-def driver_lines(log):
+def first_boot(log):
+    second = log.find(BOOTING, log.find(BOOTING) + 1)
+    return log[:second] if second > 0 else log
+
+
+def driver_lines(log, to_init=False):
+    """The normalised driver lines of the first boot in `log`."""
+    log = first_boot(log)
+    if to_init and INIT in log:
+        log = log[: log.index(INIT)]
     lines = set()
     for raw in log.splitlines():
         match = LINE.match(raw.strip("\r"))
@@ -81,9 +112,13 @@ def driver_lines(log):
     return lines
 
 
-def allowed(line, side):
-    for pattern, who, reason in ALLOWED:
-        if (who == side or who == "both") and re.search(pattern, line):
+def allowed(line, side, board):
+    for pattern, who, reason, boards in ALLOWED:
+        if (
+            who in (side, "both")
+            and (boards is None or board in boards)
+            and re.search(pattern, line)
+        ):
             return reason
     return None
 
@@ -105,7 +140,7 @@ def extract(image, work, names):
 def qemu_boot(image, work, board):
     machine, tree, ram = BOARDS[board]
     log = os.path.join(work, f"qemu-{board}.log")
-    if os.path.exists(log) and "login:" in open(log, errors="replace").read():
+    if os.path.exists(log) and os.path.exists(log + ".done"):
         return log
     kernel = os.path.join(work, "Image")
     if not os.path.exists(kernel):
@@ -138,19 +173,30 @@ def qemu_boot(image, work, board):
         "-display", "none", "-monitor", "none", "-nodefaults",
     ]
     print("qemu:", " ".join(argv), flush=True)
-    started = time.monotonic()
+    started = changed = time.monotonic()
+    size = -1
     child = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         while True:
             text = open(log, errors="replace").read() if os.path.exists(log) else ""
+            now = time.monotonic()
             if "login:" in text:
-                print(f"qemu {machine}: the login after {time.monotonic() - started:.0f} s", flush=True)
+                print(f"qemu {machine}: the login after {now - started:.0f} s", flush=True)
                 break
+            if text.count(BOOTING) > 1:
+                print(f"qemu {machine}: the machine reset before the login, after "
+                      f"{now - started:.0f} s: the compare ends at {INIT!r}", flush=True)
+                break
+            if len(text) != size:
+                size, changed = len(text), now
             if child.poll() is not None:
                 sys.exit(f"qemu {machine} ended before the login: {child.stderr.read().decode()}")
-            if time.monotonic() - started > QEMU_LIMIT:
-                sys.exit(f"qemu {machine}: no login after {QEMU_LIMIT} s")
+            if now - started > QEMU_LIMIT or now - changed > QEMU_STALL:
+                print(f"qemu {machine}: no login after {now - started:.0f} s, its log the same "
+                      f"for {now - changed:.0f} s: the compare ends at {INIT!r}", flush=True)
+                break
             time.sleep(2)
+        open(log + ".done", "w").close()
     finally:
         child.kill()
         child.wait()
@@ -167,20 +213,23 @@ def main():
     extract(image, work, ["kernel8.img", "cmdline.txt"] + sorted({t for _, t, _ in BOARDS.values()}))
     failed = False
     for board in boards:
-        qemu = driver_lines(open(qemu_boot(image, work, board), errors="replace").read())
+        qemu_log = open(qemu_boot(image, work, board), errors="replace").read()
+        to_init = "login:" not in first_boot(qemu_log)
+        qemu = driver_lines(qemu_log, to_init)
         ours_path = os.path.join(ours_dir, f"raspios-{board}.dmesg")
         if not os.path.exists(ours_path):
             print(f"{board}: no {ours_path}: run just raspi-b1-ro4 first")
             failed = True
             continue
-        ours = driver_lines(open(ours_path, errors="replace").read())
+        ours = driver_lines(open(ours_path, errors="replace").read(), to_init)
         same = ours & qemu
-        print(f"\n== {board} (QEMU {BOARDS[board][0]}): {len(ours)} driver lines of ours, "
+        print(f"\n== {board} (QEMU {BOARDS[board][0]}{', to user space' if to_init else ''}): "
+              f"{len(ours)} driver lines of ours, "
               f"{len(qemu)} of QEMU, {len(same)} the same")
         for side, lines in (("ours", ours - qemu), ("qemu", qemu - ours)):
             explained, unexplained = [], []
             for line in sorted(lines):
-                reason = allowed(line, side)
+                reason = allowed(line, side, board)
                 (explained if reason else unexplained).append((line, reason))
             print(f"-- only {side}: {len(lines)}, {len(explained)} allowed, {len(unexplained)} not")
             for line, reason in explained:
