@@ -1586,7 +1586,12 @@ No change beyond the spread: neither program runs a `fence rw,rw` or an
   times), each with every form at least 100,000 times, no difference (seed
   1; 290.5 s, 272.1 s and 464.6 s). That library predates C4's adapter and
   stops the privileged group at its first CSR, so the privileged group and
-  the CSR probe ran with a library built from this branch: PRIVRESULTS
+  the CSR probe ran with a library built from this branch. The privileged
+  group (seed 1) was stopped when every form had run at least 20,000 times
+  (25,200 streams, 22,964,048 steps, the least `wfi` with 20,057, no
+  difference); its 100,000 per form of C4 take about 100 minutes on the
+  loaded host. `rv64_csr_probe` with the JIT on: 8 probes, no difference,
+  and `oracle/csrs.txt` unchanged (`cmp`).
 
 ## Left to later cards
 
