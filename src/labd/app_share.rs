@@ -1436,7 +1436,7 @@ mod tests {
                 refuse(GuestOs::Linux, ALL, request("vnc", &["x"]), None).await,
                 (
                     InvalidArgument,
-                    "unknown shared-app mode `vnc`: expected `waypipe`, `x11` or `rdp`",
+                    "unknown shared-app mode `vnc`: expected `waypipe`, `x11`, `rdp` or `console`",
                 ),
             ),
             (
@@ -1651,12 +1651,13 @@ mod tests {
             parent: None,
             resizable: true,
         };
+        // One at a time: `read_record` keeps no bytes past its record.
         agent.record(id, AppRecord::Ready { display: None }).await;
-        agent.record(id, opened.clone()).await;
         assert_eq!(
             read_record(&mut client).await,
             AppRecord::Ready { display: None }
         );
+        agent.record(id, opened.clone()).await;
         assert_eq!(read_record(&mut client).await, opened);
 
         let mut bytes = app::encode_record(&AppRecord::Raise { id: 5 });
