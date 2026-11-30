@@ -1000,6 +1000,15 @@ machine, and `vmlab up` of a riscv64 lab to agent ready on vmlab-hv beside
 a lab refused at `up`. The proof is in the C11 part of
 `crates/vmlab-hv-tcg-rv64/VERIFICATION.md`.
 
+C12 is done (card #1406): e2e `arch.emulated` has a riscv64 guest, `rv01`
+of `e2e/labs/admin-lab`, which a vmlab run puts on vmlab-hv and a QEMU run
+does not start. On helios it reached OpenSBI v1.8 and the UEFI shell of
+the bundled EDK2 on its serial log, with no `qemu-system-riscv64` (the e2e
+image has none). The e2e image builds the riscv64 bundle, and the scope
+tables of `e2e/features.py` need no QEMU run for riscv64. So riscv64 no
+longer holds back C16 of 3d (#1051). The proof is in the C12 part of
+`crates/vmlab-hv-tcg-rv64/VERIFICATION.md`.
+
 Side by side: after C1, two agents (C2, C3). After C2, three (C3, C4, C5),
 and C6 as soon as C4 gives it a test VM. C7 and C8 run together. The longest
 chain is C1, C2, C4, C7, C10, C11, C12.
