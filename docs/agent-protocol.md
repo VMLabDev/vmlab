@@ -337,7 +337,10 @@ Sources: `guest/agent/src/metrics.rs:41`, `guest/agent/src/clipboard.rs:27`,
 or `autologon_failed` with a guest reason. The Windows agent stores the
 secret as the LSA secret `DefaultPassword`, sets `AutoAdminLogon`,
 `DefaultUserName` and `DefaultDomainName` under Winlogon, and removes a plain
-`DefaultPassword` value and `AutoLogonCount`, writing only what differs. A
+`DefaultPassword` value and `AutoLogonCount`, and sets the `REG_DWORD`
+policy `EnableFirstLogonAnimation` to 0 under
+`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, writing
+only what differs. A
 bare account is a local account of the guest's NetBIOS name, and a UPN gets
 an empty domain. `console_session` returns `console_session` with the console
 session's account as `DOMAIN\user`, absent when nobody is logged on. Both
