@@ -14,7 +14,8 @@ use std::path::Path;
 use std::process::Command;
 
 /// The first-boot entry of RV2, as `src/template/sdcard.rs` writes it.
-pub const MARKER: &str = "# vmlab: install the vmlab agent from the boot partition (phase raspi RV2)";
+pub const MARKER: &str =
+    "# vmlab: install the vmlab agent from the boot partition (phase raspi RV2)";
 
 /// The installer of the bootstrap ISO, which the first-boot entry runs.
 const INSTALL_SH: &str = include_str!("../../../../../src/template/bootstrap/install.sh");

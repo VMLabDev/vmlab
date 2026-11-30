@@ -87,7 +87,6 @@ const LOGIN: &str = "login:";
 /// The first line of each boot of the kernel.
 const BOOTING: &str = "Booting Linux on physical CPU";
 
-
 /// Type `qcodes` on the board's USB keyboard over `display.sock`.
 fn type_keys(display: &Path, qcodes: &[&str]) {
     use vmlab_hv_display::{Capabilities, Client, Message};
@@ -284,7 +283,6 @@ fn probe_errors(dmesg: &str) -> Vec<&str> {
         .filter(|line| !ALLOWED.iter().any(|(allowed, _)| line.contains(allowed)))
         .collect()
 }
-
 
 /// The text of a frame as `tesseract` reads it, the frame doubled in both
 /// directions, or `None` when the host has no `tesseract`.

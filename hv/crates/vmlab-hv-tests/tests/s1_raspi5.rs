@@ -424,8 +424,13 @@ fn rp1_carries_a_lease_100_mib_each_way_keys_and_the_agent_on_the_pi_5() {
     let card = dir.path().join("sd.qcow2");
     let gib = 1u64 << 30;
     let size = std::fs::metadata(&image).unwrap().len();
-    vmlab_disk::ops::create_qcow2(&card, size.div_ceil(gib) * gib + gib, Some(&image), Some("raw"))
-        .expect("an overlay on the image");
+    vmlab_disk::ops::create_qcow2(
+        &card,
+        size.div_ceil(gib) * gib + gib,
+        Some(&image),
+        Some("raw"),
+    )
+    .expect("an overlay on the image");
     raspi_first_boot::write_first_boot(&image, &card, &agent_bin, dir.path());
     let switch = dir.path().join("switch.sock");
     let peer = TcpPeer::bind(&switch, TRANSFER).expect("the test peer");
@@ -480,7 +485,10 @@ fn rp1_carries_a_lease_100_mib_each_way_keys_and_the_agent_on_the_pi_5() {
             break client;
         }
         if child.0.try_wait().unwrap().is_some() {
-            panic!("vmlab-hv ended before it served its control socket\n{}", diagnostics());
+            panic!(
+                "vmlab-hv ended before it served its control socket\n{}",
+                diagnostics()
+            );
         }
         std::thread::sleep(Duration::from_millis(25));
     };
@@ -495,7 +503,10 @@ fn rp1_carries_a_lease_100_mib_each_way_keys_and_the_agent_on_the_pi_5() {
         alive(&mut child);
         std::thread::sleep(Duration::from_millis(500));
     }
-    eprintln!("RC16: the serial login at {:.1} s", started.elapsed().as_secs_f64());
+    eprintln!(
+        "RC16: the serial login at {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
 
     // 2. Alt+SysRq+H on the USB keyboard: SysRq is Alt with Print Screen.
     let keys = Display::connect(
@@ -560,7 +571,10 @@ fn rp1_carries_a_lease_100_mib_each_way_keys_and_the_agent_on_the_pi_5() {
 
     // 4. The lease through the GEM.
     run("until ip -4 addr show | grep -q 'inet 10.42.0.50/24'; do sleep 1; done");
-    eprintln!("RC16: the lease at {:.1} s", started.elapsed().as_secs_f64());
+    eprintln!(
+        "RC16: the lease at {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
     let mac: Vec<u8> = GEM_MAC
         .split(':')
         .map(|part| u8::from_str_radix(part, 16).unwrap())
@@ -612,7 +626,10 @@ fn rp1_carries_a_lease_100_mib_each_way_keys_and_the_agent_on_the_pi_5() {
     // 6. The kernel's log of RP1's peripherals, read whole.
     let dmesg = run("dmesg");
     for line in RP1_PERIPHERALS {
-        assert!(dmesg.contains(line), "the kernel log lacks {line:?}\n{dmesg}");
+        assert!(
+            dmesg.contains(line),
+            "the kernel log lacks {line:?}\n{dmesg}"
+        );
     }
     let errors = probe_errors(&dmesg);
     assert!(errors.is_empty(), "{errors:#?}\n{dmesg}");
