@@ -21,7 +21,16 @@
 //!
 //! Break and the line errors are not modelled: the host side has no way to
 //! make one.
+//!
+//! A UART whose host end must not lose a byte holds its transmit FIFO
+//! ([`Pl011::hold_transmit`], card RC17: RP1's `uart0`, the agent's port of
+//! a Pi 5): a byte that the host end does not take waits in the FIFO of
+//! 16 bytes, `FR` reports it (`TXFE`, `TXFF`, `BUSY`), the transmit
+//! interrupt rises when the FIFO is at or below half full, and
+//! [`Pl011::transmit`] drains it as the host end takes bytes. Without it a
+//! byte that the host end does not take is lost, as above.
 
+use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::Arc;
 
@@ -52,7 +61,9 @@ const ICR: u64 = 0x44;
 const DMACR: u64 = 0x48;
 const ID: u64 = 0xfe0;
 
+const FR_BUSY: u32 = 1 << 3;
 const FR_RXFE: u32 = 1 << 4;
+const FR_TXFF: u32 = 1 << 5;
 const FR_RXFF: u32 = 1 << 6;
 const FR_TXFE: u32 = 1 << 7;
 const LCR_FEN: u32 = 1 << 4;
@@ -77,6 +88,9 @@ struct State {
     imsc: u32,
     ris: u32,
     dmacr: u32,
+    /// The held transmit FIFO: what the host end has not taken yet.
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    held: VecDeque<u8>,
 }
 
 impl Default for State {
@@ -94,6 +108,7 @@ impl Default for State {
             imsc: 0,
             ris: 0,
             dmacr: 0,
+            held: VecDeque::new(),
         }
     }
 }
@@ -108,7 +123,14 @@ impl State {
     }
 
     fn flags(&self) -> u32 {
-        let mut flags = FR_TXFE;
+        let mut flags = if self.held.is_empty() {
+            FR_TXFE
+        } else {
+            FR_BUSY
+        };
+        if self.held.len() >= self.depth() {
+            flags |= FR_TXFF;
+        }
         if self.read_count == 0 {
             flags |= FR_RXFE;
         }
@@ -125,6 +147,8 @@ pub struct Pl011 {
     out: SerialOut,
     irq: Arc<dyn IrqLine>,
     level: Option<bool>,
+    /// Whether the transmit FIFO holds what the host end does not take.
+    hold: bool,
 }
 
 impl Pl011 {
@@ -135,9 +159,50 @@ impl Pl011 {
             out,
             irq,
             level: None,
+            hold: false,
         };
         uart.update_irq();
         uart
+    }
+
+    /// Hold the transmit FIFO: a byte that the host end does not take
+    /// waits for [`Pl011::transmit`] instead of being lost (card RC17).
+    pub fn hold_transmit(&mut self) {
+        self.hold = true;
+    }
+
+    /// Give the host end what the held transmit FIFO has, as far as it
+    /// takes it, and raise the transmit interrupt once the FIFO is at or
+    /// below half full.
+    pub fn transmit(&mut self) {
+        if !self.hold {
+            return;
+        }
+        self.drain();
+        if self.state.held.len() <= self.state.depth() / 2 {
+            self.state.ris |= INT_TX;
+        }
+        self.update_irq();
+    }
+
+    fn drain(&mut self) {
+        while let Some(&byte) = self.state.held.front() {
+            match self.out.write(&[byte]) {
+                Ok(0) => break,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    break;
+                }
+                // A host end that fails must not stop the guest's UART.
+                Ok(_) | Err(_) => {
+                    self.state.held.pop_front();
+                }
+            }
+        }
     }
 
     /// How many bytes `receive` takes now.
@@ -205,6 +270,20 @@ impl Pl011 {
     fn write_register(&mut self, offset: u64, value: u32) {
         let state = &mut self.state;
         match offset {
+            DR if self.hold => {
+                // A write to a full FIFO is lost, as on the UART; the
+                // driver waits for `TXFF` to clear.
+                if state.held.len() < state.depth() {
+                    state.held.push_back(value as u8);
+                }
+                self.drain();
+                let state = &mut self.state;
+                if state.held.len() <= state.depth() / 2 {
+                    state.ris |= INT_TX;
+                } else {
+                    state.ris &= !INT_TX;
+                }
+            }
             DR => {
                 // A failed write loses the byte, as a UART with no cable.
                 let _ = self.out.write_all(&[value as u8]);
@@ -284,12 +363,111 @@ impl Snapshot for Pl011 {
         let state: State = serde_json::from_slice(&bytes[SNAPSHOT_MAGIC.len()..])
             .map_err(|error| invalid(&error.to_string()))?;
         let depth = state.depth();
-        if state.read_pos >= depth || state.read_count > depth {
+        if state.read_pos >= depth || state.read_count > depth || state.held.len() > FIFO_SIZE {
             return Err(invalid("the FIFO position is outside the FIFO"));
         }
         self.state = state;
         self.level = None;
         self.update_irq();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use parking_lot::Mutex;
+
+    use super::*;
+
+    /// A host end that takes `room` bytes, then would block.
+    struct Host {
+        taken: Arc<Mutex<Vec<u8>>>,
+        room: Arc<Mutex<usize>>,
+    }
+
+    impl Write for Host {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let mut room = self.room.lock();
+            if *room == 0 {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            let count = bytes.len().min(*room);
+            *room -= count;
+            self.taken.lock().extend_from_slice(&bytes[..count]);
+            Ok(count)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct Line(AtomicBool);
+
+    impl IrqLine for Line {
+        fn set_level(&self, high: bool) {
+            self.0.store(high, Ordering::SeqCst);
+        }
+    }
+
+    fn read(uart: &mut Pl011, offset: u64) -> u32 {
+        let mut data = [0; 4];
+        uart.read(offset, &mut data);
+        u32::from_le_bytes(data)
+    }
+
+    fn write(uart: &mut Pl011, offset: u64, value: u32) {
+        uart.write(offset, &value.to_le_bytes());
+    }
+
+    /// Card RC17: with its transmit FIFO held, a byte that the host end
+    /// does not take waits, `FR` says so, the transmit interrupt waits for
+    /// the FIFO to drain to half, and nothing is lost; a snapshot keeps
+    /// what waits.
+    #[test]
+    fn a_held_transmit_fifo_loses_no_byte_that_the_host_end_does_not_take() {
+        let taken = Arc::new(Mutex::new(Vec::new()));
+        let room = Arc::new(Mutex::new(2));
+        let line = Arc::new(Line::default());
+        let host = Host {
+            taken: taken.clone(),
+            room: room.clone(),
+        };
+        let mut uart = Pl011::new("uart0", SerialOut::new(Box::new(host)), line.clone());
+        uart.hold_transmit();
+        write(&mut uart, LCR_H, LCR_FEN);
+        write(&mut uart, IMSC, INT_TX);
+        for byte in 0..16u32 {
+            assert_eq!(read(&mut uart, FR) & FR_TXFF, 0, "room for byte {byte}");
+            write(&mut uart, DR, byte);
+        }
+        // Two left; fourteen wait, the FIFO is not full.
+        assert_eq!(*taken.lock(), [0, 1]);
+        let flags = read(&mut uart, FR);
+        assert_eq!(flags & (FR_TXFE | FR_BUSY | FR_TXFF), FR_BUSY);
+        assert!(!line.0.load(Ordering::SeqCst), "more than half full");
+        write(&mut uart, DR, 16);
+        write(&mut uart, DR, 17);
+        assert_ne!(read(&mut uart, FR) & FR_TXFF, 0);
+        // A write to the full FIFO is lost, as on the UART.
+        write(&mut uart, DR, 99);
+        let saved = uart.save_state().unwrap();
+        // The host end takes eight: the FIFO is at half, the interrupt rises.
+        *room.lock() = 8;
+        uart.transmit();
+        assert!(line.0.load(Ordering::SeqCst));
+        assert_eq!(read(&mut uart, FR) & FR_TXFF, 0);
+        *room.lock() = usize::MAX;
+        uart.transmit();
+        assert_eq!(*taken.lock(), (0..18).map(|b| b as u8).collect::<Vec<_>>());
+        assert_ne!(read(&mut uart, FR) & FR_TXFE, 0);
+        // What waited at the save comes back with the snapshot.
+        taken.lock().clear();
+        uart.restore_state(&saved).unwrap();
+        uart.transmit();
+        assert_eq!(*taken.lock(), (2..18).map(|b| b as u8).collect::<Vec<_>>());
     }
 }

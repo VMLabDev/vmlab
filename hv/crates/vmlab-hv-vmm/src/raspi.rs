@@ -904,6 +904,9 @@ impl Peripherals {
             let count = agent.read(&mut bytes[..room]);
             aux.receive(&bytes[..count]);
         }
+        if let Some(uart) = &self.agent_uart {
+            uart.lock().transmit();
+        }
         if let Some((agent, uart)) = self.agent.as_ref().zip(self.agent_uart.as_ref()) {
             let mut uart = uart.lock();
             let mut bytes = [0u8; 16];
@@ -2665,11 +2668,12 @@ fn rp1_peripherals(
         Some(socket) => Box::new(socket.output()),
         None => Box::new(std::io::sink()),
     };
-    let uart0 = Arc::new(Mutex::new(Pl011::new(
-        "rp1-uart0",
-        SerialOut::new(agent_out),
-        lines.line(irq::UART0),
-    )));
+    // The agent's protocol loses nothing on its port: what the host end
+    // does not take waits in the UART's transmit FIFO, which the poll
+    // drains (card RC17), as the mini UART's of B1 and B2 does.
+    let mut uart0 = Pl011::new("rp1-uart0", SerialOut::new(agent_out), lines.line(irq::UART0));
+    uart0.hold_transmit();
+    let uart0 = Arc::new(Mutex::new(uart0));
     let mut function = rp1.lock();
     function.attach(rp1_map::map::UART0, pl011::SIZE, uart0.clone());
     function.attach(rp1_map::map::ETH, gem::SIZE, gem.clone());
