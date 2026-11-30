@@ -541,6 +541,66 @@ fn a_window_pointer_lands_at_the_window_position_on_the_desktop() {
     server.shutdown();
 }
 
+/// U10: on a guest with more than one monitor the absolute pointer spans
+/// the guest's virtual desktop. Once the helper reports that desktop, a
+/// window pointer is given relative to its top left corner and scaled to its
+/// size, so a window on a second monitor, left of or right of the console's
+/// frame, is reached; without a report the console's frame stays the bound.
+#[test]
+fn a_window_pointer_spans_the_guest_desktop_of_several_monitors() {
+    let (server, source, messages) = channel_server();
+    *source.0.lock().unwrap() = frame(1, 100, 80);
+    server.publish().unwrap();
+    server
+        .publish_window(5, window_frame(1, 10, 10, None))
+        .unwrap();
+    // A window on a second monitor, right of the primary one.
+    assert!(server.place_window(5, 150, 20));
+    let (client, worker) = connect(&server, C::INPUT | C::WINDOWS);
+    let mark = M::Buttons { mask: 1 };
+    let moved = |x, y| {
+        client.send(&M::WindowPointer { window: 5, x, y }).unwrap();
+        client.send(&mark).unwrap();
+        up_to(&messages, &mark)
+    };
+    let abs = |x, y, width, height| M::PointerAbs {
+        x,
+        y,
+        width,
+        height,
+    };
+    // No desktop yet: the console's frame clamps it to its right edge.
+    assert_eq!(moved(3, 4), vec![abs(99, 24, 100, 80)]);
+    // Two monitors side by side: 100x80 at the origin, 120x90 right of it.
+    server.set_window_desktop(Some(vmlab_hv_display::Desktop {
+        x: 0,
+        y: 0,
+        width: 220,
+        height: 90,
+    }));
+    assert_eq!(moved(3, 4), vec![abs(153, 24, 220, 90)]);
+    // The second monitor left of the primary one: the desktop starts at a
+    // negative x, and a window there has a negative position.
+    server.set_window_desktop(Some(vmlab_hv_display::Desktop {
+        x: -120,
+        y: -10,
+        width: 220,
+        height: 90,
+    }));
+    assert!(server.place_window(5, -110, -5));
+    assert_eq!(moved(3, 4), vec![abs(13, 9, 220, 90)]);
+    // Past the desktop's edge: clamped to it.
+    assert!(server.place_window(5, -125, 75));
+    assert_eq!(moved(0, 9), vec![abs(0, 89, 220, 90)]);
+    // The report gone (a reset): the console's frame again.
+    server.set_window_desktop(None);
+    assert!(server.place_window(5, 20, 30));
+    assert_eq!(moved(3, 4), vec![abs(23, 34, 100, 80)]);
+    drop(client);
+    let _ = worker.join().unwrap();
+    server.shutdown();
+}
+
 fn cursor(width: u32, visible: bool) -> vmlab_hv_display::Cursor {
     vmlab_hv_display::Cursor {
         width,

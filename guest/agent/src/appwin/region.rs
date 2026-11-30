@@ -36,6 +36,10 @@ pub const G_ACTIVE: u64 = 0x300;
 pub const G_HEARTBEAT: u64 = 0x308;
 pub const G_TABLE_SEQ: u64 = 0x310;
 pub const G_HELPER_EPOCH: u64 = 0x314;
+/// The guest desktop (U10): a sequence, odd while it is written, then x, y,
+/// width and height of the bounding rectangle of every monitor.
+pub const G_DESKTOP_SEQ: u64 = 0x318;
+pub const G_DESKTOP: u64 = 0x320;
 
 // One slot of the table, 128 bytes.
 pub const SLOT_SIZE: u64 = 128;
@@ -355,6 +359,17 @@ pub struct Geometry {
     pub dpi: u32,
 }
 
+/// The guest's virtual desktop (U10): the bounding rectangle of every
+/// monitor, in the coordinates of the window positions. The host scales the
+/// absolute pointer to it, so a window on any monitor is reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Desktop {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// A live window's slot. Only the [`Writer`] that made it reads it.
 #[derive(Debug)]
 pub struct Window {
@@ -410,6 +425,8 @@ pub struct Writer {
     counter: u32,
     host_epoch: u32,
     heartbeat: u64,
+    /// The desktop last written, written again after a host reset.
+    desktop: Option<Desktop>,
 }
 
 fn union(a: Option<(u32, u32)>, b: (u32, u32)) -> (u32, u32) {
@@ -436,6 +453,7 @@ impl Writer {
             helper_epoch,
             counter: 0,
             heartbeat: 0,
+            desktop: None,
         };
         writer.clear_table();
         writer.memory.w32(G_ACTIVE, 1);
@@ -727,6 +745,31 @@ impl Writer {
         true
     }
 
+    /// The guest desktop (U10). Returns whether it changed, so the caller
+    /// rings the doorbell.
+    pub fn set_desktop(&mut self, desktop: Desktop) -> bool {
+        if self.desktop == Some(desktop) {
+            return false;
+        }
+        self.desktop = Some(desktop);
+        self.write_desktop(desktop);
+        true
+    }
+
+    fn write_desktop(&self, d: Desktop) {
+        let m = &self.memory;
+        // Odd while written: the host keeps its last whole read.
+        let seq = m.r32(G_DESKTOP_SEQ) | 1;
+        m.w32(G_DESKTOP_SEQ, seq);
+        fence(Ordering::SeqCst);
+        m.w32(G_DESKTOP, d.x as u32);
+        m.w32(G_DESKTOP + 4, d.y as u32);
+        m.w32(G_DESKTOP + 8, d.width);
+        m.w32(G_DESKTOP + 12, d.height);
+        fence(Ordering::SeqCst);
+        m.w32(G_DESKTOP_SEQ, seq.wrapping_add(1).max(2));
+    }
+
     /// Ends a window: its slot is free and its buffers go back to the heap.
     pub fn free(&mut self, window: Window) {
         let base = self.base(window.slot);
@@ -754,6 +797,10 @@ impl Writer {
     /// frame. Windows that no longer fit come back as refused.
     pub fn reclaim(&mut self) -> Vec<(u64, Refusal)> {
         self.host_epoch = self.memory.r32(H_HOST_EPOCH);
+        // The host wrote the header again, which emptied the desktop.
+        if let Some(desktop) = self.desktop {
+            self.write_desktop(desktop);
+        }
         let lives: Vec<(usize, Live)> = self
             .slots
             .iter_mut()

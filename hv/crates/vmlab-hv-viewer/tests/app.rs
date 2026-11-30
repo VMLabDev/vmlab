@@ -14,7 +14,9 @@ use vmlab_hv_display::{
     Capabilities, Client, Cursor, DisplayServer, Frame, FrameSource, InputSink, Message, Pixels,
     Rect,
 };
-use vmlab_hv_viewer::app::{AppCore, AppEvent, AppRequest, Change, HOLD, HostCursor, Received};
+use vmlab_hv_viewer::app::{
+    AppCore, AppEvent, AppRequest, Change, DropPlan, HOLD, HostCursor, Received,
+};
 
 struct Source(Mutex<Frame>);
 impl FrameSource for Source {
@@ -119,6 +121,7 @@ fn opened(id: u64, title: &str, width: u32, height: u32) -> AppEvent {
         height,
         parent: None,
         resizable: true,
+        dpi: None,
     }
 }
 
@@ -368,5 +371,144 @@ fn a_client_that_did_not_subscribe_gets_no_window() {
     fixture.server.publish().unwrap();
     console_frame(&other);
     drop((core, other));
+    fixture.stop();
+}
+
+/// AC10: the guest window's DPI sizes its host window at the host's scale,
+/// from the record that opens it and from a change when it moves to a
+/// monitor of another scale; a window from an agent before AC10 is 96.
+#[test]
+fn the_host_size_follows_the_guest_dpi_and_the_host_scale() {
+    let mut fixture = Fixture::new();
+    let mut core = fixture.core();
+    core.event(AppEvent::WindowOpened {
+        id: 1,
+        pid: None,
+        title: "Notepad".into(),
+        width: 300,
+        height: 150,
+        parent: None,
+        resizable: true,
+        dpi: Some(144),
+    })
+    .unwrap();
+    core.event(opened(2, "old agent", 300, 150)).unwrap();
+    // Before a frame: the size the record gave.
+    assert_eq!(core.host_size(1, 1.), Some((200, 100)));
+    assert_eq!(core.host_size(1, 1.5), Some((300, 150)), "pixel for pixel");
+    assert_eq!(core.host_size(2, 2.), Some((600, 300)));
+    // After a frame: the surface's size.
+    fixture
+        .server
+        .publish_window(1, frame(10, 600, 300))
+        .unwrap();
+    assert_eq!(next_frame(&mut core), (1, 10, 600, 300));
+    assert_eq!(core.host_size(1, 1.), Some((400, 200)));
+    // The window moved to a monitor at 100 %.
+    assert_eq!(
+        core.event(AppEvent::WindowChanged {
+            id: 1,
+            title: None,
+            minimized: None,
+            focused: None,
+            suspended: None,
+            dpi: Some(96),
+        })
+        .unwrap(),
+        vec![Change::Changed(1)]
+    );
+    assert_eq!(core.host_size(1, 1.), Some((600, 300)));
+    assert_eq!(core.host_size(9, 1.), None, "no such window");
+    fixture.stop();
+}
+
+/// AC10: files dropped on a host window go into the session's drop folder
+/// under names Windows takes, a second file of a name gets a number, the
+/// drop lands on the guest window's pixel under the host point, and a folder
+/// or a drop before the agent named its folder is refused by name.
+#[test]
+fn a_drop_is_planned_into_the_drop_folder_and_lands_under_the_point() {
+    let mut fixture = Fixture::new();
+    let mut core = fixture.core();
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("notes:1.txt");
+    let b = dir.path().join("b.txt");
+    std::fs::write(&a, b"a").unwrap();
+    std::fs::write(&b, b"b").unwrap();
+    core.event(opened(1, "Notepad", 40, 20)).unwrap();
+    fixture.server.publish_window(1, frame(10, 40, 20)).unwrap();
+    assert_eq!(next_frame(&mut core), (1, 10, 40, 20));
+
+    let refused = core
+        .plan_drop(1, std::slice::from_ref(&a), (10., 10.), (80, 40))
+        .unwrap_err();
+    assert!(refused.contains("named no folder"), "{refused}");
+    assert!(
+        core.event(AppEvent::DropFolder {
+            path: r"C:\Users\dev\Downloads\vmlab-drops\1-9\".into(),
+        })
+        .unwrap()
+        .is_empty()
+    );
+    // A host window at twice the guest's pixels: the centre is pixel 20, 10.
+    let plan = core
+        .plan_drop(1, &[a.clone(), b.clone()], (40., 20.), (80, 40))
+        .unwrap();
+    assert_eq!(
+        plan,
+        DropPlan {
+            window: 1,
+            x: 20,
+            y: 10,
+            copies: vec![
+                (
+                    a.clone(),
+                    r"C:\Users\dev\Downloads\vmlab-drops\1-9\notes_1.txt".into()
+                ),
+                (
+                    b.clone(),
+                    r"C:\Users\dev\Downloads\vmlab-drops\1-9\b.txt".into()
+                ),
+            ],
+        }
+    );
+    assert_eq!(
+        plan.request(),
+        AppRequest::Drop {
+            id: 1,
+            x: 20,
+            y: 10,
+            paths: vec![
+                r"C:\Users\dev\Downloads\vmlab-drops\1-9\notes_1.txt".into(),
+                r"C:\Users\dev\Downloads\vmlab-drops\1-9\b.txt".into(),
+            ],
+        }
+    );
+    // The same name again, in another case: a number, not the first's place.
+    let again = dir.path().join("B.TXT");
+    std::fs::write(&again, b"B").unwrap();
+    let plan = core.plan_drop(1, &[again], (0., 0.), (80, 40)).unwrap();
+    assert_eq!(
+        plan.copies[0].1,
+        r"C:\Users\dev\Downloads\vmlab-drops\1-9\B (2).TXT"
+    );
+    assert_eq!((plan.x, plan.y), (0, 0));
+    let refused = core
+        .plan_drop(1, &[dir.path().to_path_buf()], (0., 0.), (80, 40))
+        .unwrap_err();
+    assert!(refused.contains("only files"), "{refused}");
+    assert!(core.plan_drop(2, &[b], (0., 0.), (80, 40)).is_err());
+    // The answer is said in the window's title.
+    assert_eq!(
+        core.event(AppEvent::Dropped {
+            id: 1,
+            ok: false,
+            detail: "the window under the drop point took no files".into(),
+        })
+        .unwrap(),
+        vec![Change::Log(
+            "the drop on \"Notepad\" failed: the window under the drop point took no files".into()
+        )]
+    );
     fixture.stop();
 }

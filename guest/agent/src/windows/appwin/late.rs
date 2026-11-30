@@ -74,6 +74,12 @@ static D3D11_CREATE_DEVICE: Late = Late::new("d3d11.dll", c"D3D11CreateDevice");
 static CREATE_WINRT_DEVICE: Late = Late::new("d3d11.dll", c"CreateDirect3D11DeviceFromDXGIDevice");
 static GET_DPI_FOR_WINDOW: Late = Late::new("user32.dll", c"GetDpiForWindow");
 static SET_DPI_AWARENESS_CONTEXT: Late = Late::new("user32.dll", c"SetProcessDpiAwarenessContext");
+static OLE_INITIALIZE: Late = Late::new("ole32.dll", c"OleInitialize");
+static OLE_UNINITIALIZE: Late = Late::new("ole32.dll", c"OleUninitialize");
+static DO_DRAG_DROP: Late = Late::new("ole32.dll", c"DoDragDrop");
+static IL_CREATE_FROM_PATH: Late = Late::new("shell32.dll", c"ILCreateFromPathW");
+static IL_FREE: Late = Late::new("shell32.dll", c"ILFree");
+static SH_CREATE_DATA_OBJECT: Late = Late::new("shell32.dll", c"SHCreateDataObject");
 
 fn hresult(what: &str, hr: HRESULT) -> Result<(), String> {
     hr.ok().map_err(|e| format!("{what}: {e}"))
@@ -186,4 +192,91 @@ pub fn per_monitor_dpi_awareness() {
         // SAFETY: plain call.
         unsafe { f(PER_MONITOR_AWARE_V2) };
     }
+}
+
+/// `OleInitialize`: this thread becomes a single-threaded apartment with
+/// OLE's drag and drop (AC10).
+pub fn ole_initialize() -> Result<(), String> {
+    let f = OLE_INITIALIZE.get()?;
+    // SAFETY: the documented signature.
+    let f: unsafe extern "system" fn(*mut c_void) -> HRESULT = unsafe { std::mem::transmute(f) };
+    // SAFETY: plain call with the reserved null.
+    hresult("OleInitialize", unsafe { f(std::ptr::null_mut()) })
+}
+
+/// `OleUninitialize`, after a successful [`ole_initialize`].
+pub fn ole_uninitialize() {
+    if let Ok(f) = OLE_UNINITIALIZE.get() {
+        // SAFETY: the documented signature.
+        let f: unsafe extern "system" fn() = unsafe { std::mem::transmute(f) };
+        // SAFETY: plain call.
+        unsafe { f() };
+    }
+}
+
+/// `DoDragDrop`; its HRESULT as it is, because two success codes mean
+/// different things (`DRAGDROP_S_DROP`, `DRAGDROP_S_CANCEL`).
+pub fn do_drag_drop(data: *mut c_void, source: *mut c_void, allowed: u32, effect: &mut u32) -> i32 {
+    let Ok(f) = DO_DRAG_DROP.get() else {
+        return 0x8000_4005_u32 as i32;
+    };
+    // SAFETY: the documented signature.
+    let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *mut u32) -> HRESULT =
+        unsafe { std::mem::transmute(f) };
+    // SAFETY: a live IDataObject and IDropSource, and a valid out pointer.
+    unsafe { f(data, source, allowed, effect) }.0
+}
+
+/// `ILCreateFromPathW`: the absolute item id of a path, freed with [`il_free`].
+pub fn il_create_from_path(path: &str) -> Result<*mut c_void, String> {
+    let f = IL_CREATE_FROM_PATH.get()?;
+    // SAFETY: the documented signature.
+    let f: unsafe extern "system" fn(*const u16) -> *mut c_void = unsafe { std::mem::transmute(f) };
+    // SAFETY: a NUL-terminated wide string.
+    let id = unsafe { f(wide(path).as_ptr()) };
+    if id.is_null() {
+        return Err(format!("{path}: the shell has no item for it"));
+    }
+    Ok(id)
+}
+
+pub fn il_free(id: *mut c_void) {
+    if let Ok(f) = IL_FREE.get() {
+        // SAFETY: the documented signature.
+        let f: unsafe extern "system" fn(*mut c_void) = unsafe { std::mem::transmute(f) };
+        // SAFETY: an id from `il_create_from_path`, freed once.
+        unsafe { f(id) };
+    }
+}
+
+/// `SHCreateDataObject` with no folder: `ids` are absolute item ids. Returns
+/// the interface `iid` as an owned raw pointer.
+pub fn sh_create_data_object(ids: &[*mut c_void], iid: &GUID) -> Result<*mut c_void, String> {
+    let f = SH_CREATE_DATA_OBJECT.get()?;
+    type Create = unsafe extern "system" fn(
+        *const c_void,
+        u32,
+        *const *mut c_void,
+        *mut c_void,
+        *const GUID,
+        *mut *mut c_void,
+    ) -> HRESULT;
+    // SAFETY: the documented signature.
+    let f: Create = unsafe { std::mem::transmute(f) };
+    let mut out = std::ptr::null_mut();
+    // SAFETY: `ids` live for the call; a valid IID and out pointer.
+    hresult("SHCreateDataObject", unsafe {
+        f(
+            std::ptr::null(),
+            ids.len() as u32,
+            ids.as_ptr(),
+            std::ptr::null_mut(),
+            iid,
+            &mut out,
+        )
+    })?;
+    if out.is_null() {
+        return Err("SHCreateDataObject gave no object".into());
+    }
+    Ok(out)
 }

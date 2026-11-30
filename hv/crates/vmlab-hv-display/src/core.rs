@@ -169,6 +169,19 @@ pub trait InputSink: Send + Sync + 'static {
     fn input(&self, message: Message);
 }
 
+/// The guest's virtual desktop as the window device's helper reports it
+/// (apps console U10): the bounding rectangle of every guest monitor, in the
+/// coordinates of the window positions. The guest's absolute pointer spans
+/// this rectangle, so a window on a second monitor is reached through it and
+/// not through the console's frame, which shows one monitor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Desktop {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Cursor {
     pub width: u32,
@@ -194,6 +207,9 @@ pub(crate) struct State {
     /// subscription gets in place of the console's cursor.
     window_cursor: Cursor,
     window_cursor_seq: u64,
+    /// The guest desktop of the window device (U10), `None` until the helper
+    /// writes one; window pointers then fall back to the console's frame.
+    window_desktop: Option<Desktop>,
     revision: u64,
 }
 struct WindowEntry {
@@ -355,6 +371,7 @@ impl DisplayServer {
                     windows: BTreeMap::new(),
                     window_cursor: Cursor::default(),
                     window_cursor_seq: 1,
+                    window_desktop: None,
                     revision: 0,
                 }),
                 changed: Condvar::new(),
@@ -601,22 +618,47 @@ impl DisplayServer {
         self.shared.changed.notify_all();
         Ok(())
     }
+    /// Set the guest desktop of the window device (U10), or `None` when the
+    /// helper has written none (before it starts, after a reset).
+    pub fn set_window_desktop(&self, desktop: Option<Desktop>) {
+        self.shared.state.lock().unwrap().window_desktop = desktop;
+    }
     /// The desktop position of a pointer inside a window's surface (W4):
     /// the window's position plus the pointer clamped to the window, clamped
-    /// to the console's frame. None when the window is not live.
+    /// to the guest desktop (U10) and given relative to its top left corner,
+    /// or clamped to the console's frame while the helper has reported no
+    /// desktop. None when the window is not live.
     fn window_pointer(&self, window: u64, x: u32, y: u32) -> Option<Message> {
         let state = self.shared.state.lock().unwrap();
         let entry = state.windows.get(&window)?;
-        let (width, height) = (state.frame.width, state.frame.height);
-        let along = |position: i32, offset: u32, size: u32, limit: u32| {
+        let desktop = state.window_desktop.unwrap_or(Desktop {
+            x: 0,
+            y: 0,
+            width: state.frame.width,
+            height: state.frame.height,
+        });
+        let along = |position: i32, offset: u32, size: u32, origin: i32, limit: u32| {
             let offset = i64::from(offset.min(size.saturating_sub(1)));
-            (i64::from(position) + offset).clamp(0, i64::from(limit.saturating_sub(1))) as u32
+            (i64::from(position) + offset - i64::from(origin))
+                .clamp(0, i64::from(limit.saturating_sub(1))) as u32
         };
         Some(Message::PointerAbs {
-            x: along(entry.position.0, x, entry.frame.width, width),
-            y: along(entry.position.1, y, entry.frame.height, height),
-            width,
-            height,
+            x: along(
+                entry.position.0,
+                x,
+                entry.frame.width,
+                desktop.x,
+                desktop.width,
+            ),
+            y: along(
+                entry.position.1,
+                y,
+                entry.frame.height,
+                desktop.y,
+                desktop.height,
+            ),
+            width: desktop.width,
+            height: desktop.height,
         })
     }
     /// The window has no slot any more: its subscribers get `WindowGone`.

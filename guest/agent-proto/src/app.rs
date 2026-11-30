@@ -74,7 +74,8 @@ pub enum AppMode {
 ///
 /// The agent writes `Ready`, `Pending`, `Log` and negotiated `Diagnostic`
 /// records, and in [`AppMode::Console`] the `window_*` records and
-/// `focused`. The host writes `focus`, `raise` and `close`, in
+/// `focused`, `drop_folder` and `dropped`. The host writes `focus`, `raise`,
+/// `close` and `drop`, in
 /// [`AppMode::Console`] only. `Exited` and `Failed` are
 /// written by the lab daemon on its relay to the CLI, translating the
 /// control-channel [`AgentMsg::Exited`](crate::AgentMsg::Exited) and
@@ -120,6 +121,11 @@ pub enum AppRecord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<u64>,
         resizable: bool,
+        /// The window's DPI (`GetDpiForWindow`), 96 at 100 %: the viewer
+        /// sizes the host window by it (apps console AC10). Absent from an
+        /// agent before AC10, which the viewer takes as 96.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dpi: Option<u32>,
     },
     /// **agent→host**, console mode (B3): what changed of window `id`. An
     /// absent field did not change. `suspended` is the slot flag of H6: the
@@ -134,6 +140,9 @@ pub enum AppRecord {
         focused: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suspended: Option<bool>,
+        /// The window's DPI, when it moved to a monitor of another scale.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dpi: Option<u32>,
     },
     /// **agent→host**, console mode (B3): window `id` closed; its slot is
     /// free.
@@ -153,6 +162,26 @@ pub enum AppRecord {
     Raise { id: u64 },
     /// **host→agent**, console mode (B5): post `WM_CLOSE` to window `id`.
     Close { id: u64 },
+    /// **agent→host**, console mode (AC10, U9), once after `ready`: the
+    /// guest folder that files dropped on this session's windows are copied
+    /// into, an empty folder of the console user's that the agent made for
+    /// the session and removes at its end if it is still empty.
+    DropFolder { path: String },
+    /// **host→agent**, console mode (AC10, U9): the host copied `paths`
+    /// (guest paths inside the session's drop folder) into the guest; drop
+    /// them on window `id` at pixel `x`, `y` of its surface, as a drag from
+    /// the shell would, so that a program that takes drops through OLE and
+    /// one that takes `WM_DROPFILES` both get them. Answered by `dropped`.
+    Drop {
+        id: u64,
+        x: u32,
+        y: u32,
+        paths: Vec<String>,
+    },
+    /// **agent→host**, console mode (AC10): the answer to `drop`. `ok` is
+    /// whether the window took the files; `detail` says the effect or why
+    /// not.
+    Dropped { id: u64, ok: bool, detail: String },
 }
 
 impl AppRecord {
@@ -162,7 +191,10 @@ impl AppRecord {
     pub fn is_host_request(&self) -> bool {
         matches!(
             self,
-            AppRecord::Focus { .. } | AppRecord::Raise { .. } | AppRecord::Close { .. }
+            AppRecord::Focus { .. }
+                | AppRecord::Raise { .. }
+                | AppRecord::Close { .. }
+                | AppRecord::Drop { .. }
         )
     }
 }
@@ -262,6 +294,7 @@ mod tests {
                 height: 480,
                 parent: None,
                 resizable: true,
+                dpi: Some(144),
             },
             AppRecord::WindowChanged {
                 id: 7,
@@ -269,6 +302,7 @@ mod tests {
                 minimized: Some(false),
                 focused: None,
                 suspended: Some(true),
+                dpi: None,
             },
             AppRecord::WindowClosed { id: 7 },
             AppRecord::WindowRefused {
@@ -282,6 +316,20 @@ mod tests {
             AppRecord::Focus { id: 7, seq: 2 },
             AppRecord::Raise { id: 7 },
             AppRecord::Close { id: 7 },
+            AppRecord::DropFolder {
+                path: r"C:\Users\dev\Downloads\vmlab-drops\1-7".into(),
+            },
+            AppRecord::Drop {
+                id: 7,
+                x: 10,
+                y: 20,
+                paths: vec![r"C:\Users\dev\Downloads\vmlab-drops\1-7\a.txt".into()],
+            },
+            AppRecord::Dropped {
+                id: 7,
+                ok: true,
+                detail: "copy".into(),
+            },
         ];
         let bytes: Vec<u8> = records.iter().flat_map(encode_record).collect();
         for chunk in [1, 3, 7, 64, bytes.len()] {
@@ -331,6 +379,7 @@ mod tests {
                 height: 480,
                 parent: Some(4),
                 resizable: true,
+                dpi: None,
             }),
             r#"{"record":"window_opened","id":5,"pid":9,"title":"Notepad","width":640,"height":480,"parent":4,"resizable":true}"#
         );
@@ -341,8 +390,23 @@ mod tests {
                 minimized: None,
                 focused: Some(true),
                 suspended: None,
+                dpi: Some(120),
             }),
-            r#"{"record":"window_changed","id":5,"focused":true}"#
+            r#"{"record":"window_changed","id":5,"focused":true,"dpi":120}"#
+        );
+        assert_eq!(
+            spelled(&AppRecord::DropFolder {
+                path: r"C:\d".into()
+            }),
+            r#"{"record":"drop_folder","path":"C:\\d"}"#
+        );
+        assert_eq!(
+            spelled(&AppRecord::Dropped {
+                id: 5,
+                ok: false,
+                detail: "none".into()
+            }),
+            r#"{"record":"dropped","id":5,"ok":false,"detail":"none"}"#
         );
         assert_eq!(
             spelled(&AppRecord::Focused {
@@ -360,6 +424,15 @@ mod tests {
             ),
             (r#"{"record":"raise","id":5}"#, AppRecord::Raise { id: 5 }),
             (r#"{"record":"close","id":5}"#, AppRecord::Close { id: 5 }),
+            (
+                r#"{"record":"drop","id":5,"x":1,"y":2,"paths":["C:\\d\\a"]}"#,
+                AppRecord::Drop {
+                    id: 5,
+                    x: 1,
+                    y: 2,
+                    paths: vec![r"C:\d\a".into()],
+                },
+            ),
         ] {
             assert_eq!(serde_json::from_str::<AppRecord>(json).unwrap(), record);
             assert!(record.is_host_request());

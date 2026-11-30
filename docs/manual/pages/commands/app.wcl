@@ -159,6 +159,24 @@ page cmd_app {
     has ended, and the command exits with the program's code. Ctrl-C closes
     the session and ends the program and every process it started.
   DOC
+  p <<DOC
+    Each host window shows its guest window at the size the host's own
+    windows have: a guest window at 150 % (144 DPI) on a host at 100 % is
+    shown at two thirds of its pixels, one at 100 % on a host at 200 % at
+    twice them, and it follows a move to a monitor of another scale on
+    either side. Where the guest's scale matches the host's, the pixels map
+    one to one, which is the sharpest picture. On a guest with more than one
+    monitor, a window on any monitor takes the pointer.
+  DOC
+  p <<DOC
+    A file dropped on a host window (on an X11 desktop: the viewer gets no
+    drops on Wayland) is copied into a new folder of the console user's,
+    `Downloads\vmlab-drops\<session>-<time>`, and dropped on the guest
+    window at its centre, as a drag from Explorer would. Folders are not
+    dropped. A second file of the same name gets a number. The copy is made
+    as the machine's default login, so the console user is that login. The
+    folder stays after the session when anything was dropped in it.
+  DOC
 
   callout "RDP takes over the console session" {
     kind = :warning
