@@ -1,6 +1,7 @@
 //! `vmlab-agent --app-console-probe [--seconds N] [--close] -- PROGRAM ARGS...`:
-//! the live check of the capture helper on a Windows guest (AC5), until the
-//! app channel's mode `console` (AC7) carries it. Run as SYSTEM (`vmlab exec`
+//! the live check of the capture helper on a Windows guest (AC5), without the
+//! app channel. The mode `console` (`console.rs`) is the path `vmlab app run`
+//! takes; the probe stays for measuring the helper alone. Run as SYSTEM (`vmlab exec`
 //! runs as the agent), it makes a job, starts the program in the console
 //! session inside it, watches the job through the helper, and prints every
 //! line of the helper as JSON with the milliseconds since the start. For the
@@ -65,7 +66,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let (tx, rx) = mpsc::channel();
     let watch = manager::watch(&job, tx)?;
     print(&format!("\"watching\":{}", watch.session()));
-    let (_process, pid) = manager::launch_in_console(argv, &job)?;
+    let (_process, pid) = manager::launch_in_console(argv, None, &job)?;
     print(&format!("\"started\":{{\"pid\":{pid}}}"));
     let end = start + Duration::from_secs(seconds);
     let mut first = None;

@@ -964,12 +964,15 @@ impl Handler<LabRequest> for LabdHandler {
                     guest_os: m.guest_os(),
                     has_logins: !m.logins().is_empty(),
                     run_dir: m.run_dir().to_path_buf(),
+                    on_vmlab_hv: m.hypervisor() == crate::config::hypervisor::HypervisorKind::Vmlab,
+                    window_device: m.window_device(),
                 };
                 let req = app_share::AppRequest {
                     mode: mode.clone(),
                     argv,
                     cwd,
                     cookie,
+                    user: user.clone(),
                 };
                 app_share::open(&target, &agent, req, || {
                     identity::resolve_app(

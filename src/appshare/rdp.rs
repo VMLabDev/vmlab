@@ -598,6 +598,7 @@ mod tests {
             password: None,
             verbose: false,
             clipboard: false,
+            lab_socket: None,
         };
         server.prepare(Some(&bin), &req, &creds()).unwrap();
         server.start().unwrap();
@@ -643,6 +644,7 @@ mod tests {
                 password: None,
                 verbose: false,
                 clipboard: false,
+                lab_socket: None,
             };
             server.prepare(Some(&bin), &req, &creds()).unwrap();
             server.start().unwrap();
@@ -695,6 +697,7 @@ mod tests {
             password: None,
             verbose: false,
             clipboard: false,
+            lab_socket: None,
         };
         let mut server = Server::bind().unwrap();
         server.prepare(Some(&bin), &req, &creds()).unwrap();
@@ -784,6 +787,7 @@ mod tests {
             password: None,
             verbose: false,
             clipboard: false,
+            lab_socket: None,
         };
         let bin = Some(Path::new("/usr/bin/xfreerdp3"));
         check_request(bin, &req(&["notepad", "a.txt"], None)).unwrap();
@@ -893,6 +897,7 @@ mod tests {
                 password: None,
                 verbose: false,
                 clipboard,
+                lab_socket: None,
             };
             server
                 .prepare(Some(Path::new("/nonexistent/freerdp")), &req, &creds())

@@ -255,6 +255,63 @@ pub struct TestPlatform {
     /// What `app_rdp_prepare` answers: `None` is a guest ready to serve
     /// RemoteApp, `Some` the refusal it fails the open with.
     pub rdp_refusal: Mutex<Option<String>>,
+    /// The console app session `app_console` started, and the sender of its
+    /// records, for the test to drive. `None` until an open.
+    pub console: Mutex<
+        Option<(
+            Arc<FakeConsole>,
+            std::sync::mpsc::Sender<crate::app::ConsoleEvent>,
+        )>,
+    >,
+}
+
+/// A console app session with no Windows under it: it keeps the host's
+/// requests, and its program exits when the test says.
+#[derive(Default)]
+pub struct FakeConsole {
+    pub argv: Vec<String>,
+    pub requests: Mutex<Vec<vmlab_agent_proto::app::AppRecord>>,
+    exit: Mutex<Option<i32>>,
+    closed: AtomicBool,
+    changed: std::sync::Condvar,
+}
+
+impl FakeConsole {
+    /// The program, and so the job, ends with `code`.
+    pub fn exit(&self, code: i32) {
+        *self.exit.lock().unwrap() = Some(code);
+        self.changed.notify_all();
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+}
+
+impl crate::app::ConsoleApp for FakeConsole {
+    fn request(&self, record: &vmlab_agent_proto::app::AppRecord) -> Result<(), String> {
+        self.requests.lock().unwrap().push(record.clone());
+        Ok(())
+    }
+
+    fn wait(&self) -> i32 {
+        let mut exit = self.exit.lock().unwrap();
+        loop {
+            if let Some(code) = *exit {
+                return code;
+            }
+            if self.is_closed() {
+                return 1;
+            }
+            exit = self.changed.wait(exit).unwrap();
+        }
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let _exit = self.exit.lock().unwrap();
+        self.changed.notify_all();
+    }
 }
 
 impl TestPlatform {
@@ -264,11 +321,25 @@ impl TestPlatform {
             clock: Mutex::new(Vec::new()),
             clock_refusal: Mutex::new(None),
             rdp_refusal: Mutex::new(None),
+            console: Mutex::new(None),
         }
     }
 }
 
 impl Platform for TestPlatform {
+    fn app_console(
+        &self,
+        argv: &[String],
+        _cwd: Option<&str>,
+        events: std::sync::mpsc::Sender<crate::app::ConsoleEvent>,
+    ) -> Result<Arc<dyn crate::app::ConsoleApp>, String> {
+        let console = Arc::new(FakeConsole {
+            argv: argv.to_vec(),
+            ..FakeConsole::default()
+        });
+        *self.console.lock().unwrap() = Some((console.clone(), events));
+        Ok(console)
+    }
     fn os(&self) -> &'static str {
         "test"
     }
