@@ -250,7 +250,13 @@ def rdp(h, lab) -> bool:
             r = x(h, "xdotool", "search", "--name", f"^{TITLE}$", check=False, display=RDP_DISPLAY)
             return r.code == 0 and r.out.split() or (app.poll() is not None and "exited")
         if h.wait_until(shown, timeout=300, what=f"the RemoteApp window of `{TITLE}`") == "exited":
-            raise ScenarioFailed(f"app run exited {app.returncode} before the window showed")
+            # The first connection right after the agent turned Remote
+            # Desktop on can lose its transport (FreeRDP exits 147): once,
+            # the session is asked for again.
+            h.log.write(f"[{h.scenario}] app run exited {app.returncode} before the window showed; again\n")
+            app = start_app(h, lab, "--via", "rdp", display=RDP_DISPLAY)
+            if h.wait_until(shown, timeout=300, what=f"the RemoteApp window of `{TITLE}`") == "exited":
+                raise ScenarioFailed(f"app run exited {app.returncode} twice before the window showed")
         h.vmlab("exec", "--user", "SYSTEM", M, "--", "cmd.exe", "/c", f"echo quit> {GUEST_DIR}\\quit.txt", cwd=lab)
         h.wait_until(lambda: not shown() or shown() == "exited", timeout=120,
                      what="the RemoteApp window to go with the program")
