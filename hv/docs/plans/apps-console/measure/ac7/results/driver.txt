@@ -1,0 +1,11 @@
+pushed 4 file(s), 34667 bytes to win:C:\ProgramData\vmlab\ivshmem
+Microsoft PnP Utility
+
+Adding driver package:  ivshmem.inf
+Driver package added successfully.
+Published Name:         oem13.inf
+Driver package installed on device: PCI\VEN_1AF4&DEV_1110&SUBSYS_11001AF4&REV_01\3&11583659&0&30
+
+Total driver packages:  1
+Added driver packages:  1
+The IVSHMEM driver is installed on 1 device(s).

@@ -1,0 +1,2 @@
+console user: VMLABVM-UCDEDKV\ac7
+windows: 10.0.26100

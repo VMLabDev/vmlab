@@ -693,7 +693,24 @@ control socket of `vmlab-hv` (S1 of the hv specification).
   `docs/protocol.md`, `docs/agent-protocol.md` and the manual page of
   `app run`. The live run is `measure/ac7/` on helios: Windows 11 26100,
   Secure Boot off, a 2D guest, the window device, the agent, vmlab and
-  vmlab-hv of the card. FOCUS_RESULT
+  vmlab-hv of the card (`results/`). `vmlab up` updated the template's agent
+  to the card's, logged `ac7` on at the console after one guest restart, and
+  `install-window-driver` published the IVSHMEM driver. Before the logon,
+  the open was refused by name ("nobody is logged on at the console of
+  `win`"). With it, one `machine.app_open` of mode `console` started
+  `charmap.exe` and `winver.exe` through PowerShell in one job; the session
+  answered with `console_user` `...\ac7`, the control socket and
+  `display.sock`, and the agent sent `window_opened` for "About Windows" and
+  "Character Map" (two slots, two ids), `window_changed` as the focus moved,
+  and `window_closed` for both after `close`.
+  - **K1. The focus round trip through the broker** (B6, Q4), from writing
+    `focus` on the control socket to reading `focused`, over viewer → labd →
+    agent → helper and back (`focus.py`), 30 requests alternating between
+    the two windows while the host clicked the guest desktop once a second:
+    **median 24.4 ms**, mean 26.5 ms, min 11.1 ms, max 77.1 ms, 30 of 30
+    `ok`. The median is under 30 ms, so focus stays on the broker and the
+    region field of B6 (L2 `0x64`, `0x68`) stays reserved and unused. The host
+    was loaded (load average 24 to 36 on 32 cores) during the run.
 
 ### P2. The rest of a desktop
 
