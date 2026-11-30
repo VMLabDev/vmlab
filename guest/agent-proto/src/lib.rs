@@ -113,6 +113,11 @@ pub mod features {
     /// [`crate::app::AppMode::Rdp`]. Advertised by the Windows agent; an
     /// edition with no RDP host refuses the open by name.
     pub const APP_RDP: &str = "app_rdp";
+    /// Shared apps through the console (apps console B1):
+    /// [`HostMsg::OpenApp`] with [`crate::app::AppMode::Console`]. Advertised
+    /// by the Windows agent; a guest without the window device or with nobody
+    /// logged on at the console refuses the open by name.
+    pub const APP_CONSOLE: &str = "app_console";
     /// Autologon of the machine's default login (apps console H7): the agent
     /// answers [`HostMsg::SetAutologon`] with [`AgentMsg::AutologonSet`] or
     /// [`AgentMsg::AutologonFailed`], and [`HostMsg::ConsoleSession`] with

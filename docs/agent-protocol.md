@@ -122,7 +122,7 @@ The conformance runner flags them as untested instead of certifying them.
 | Tier | Required current advertisement | Conditional or unavailable |
 |---|---|---|
 | Full Linux | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `watch`, `tree`, `set_time`, `get_time`, `app_waypipe`, `app_x11`, `app_log_split` | `clipboard` and `clipboard_reply` depend on the startup display-server probe. No `eventlog` or `app_rdp`. |
-| Full Windows | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `watch`, `tree`, `set_time`, `get_time`, `clipboard`, `clipboard_reply`, `eventlog`, `app_rdp`, `autologon` | Clipboard can fail while nobody is logged on. RDP can fail for guest edition, policy, logon, or listener readiness. |
+| Full Windows | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `watch`, `tree`, `set_time`, `get_time`, `clipboard`, `clipboard_reply`, `eventlog`, `app_rdp`, `app_console`, `autologon` | Clipboard can fail while nobody is logged on. RDP can fail for guest edition, policy, logon, or listener readiness. A console app fails without the window device, its driver, or a console logon. |
 | Full macOS | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `set_time`, `get_time` | Clipboard and reply depend on platform probe. No watch, tree, eventlog, or apps. |
 | Legacy C | `exec`, `set_time` | No terminal, files, watch, metrics, clipboard, tree, get_time, or apps. No logon minting. |
 | TempleOS | `exec` | No optional vocabularies or logon minting. Commands are HolyC source. |
@@ -376,6 +376,19 @@ an arbitrary guest or host destination. Each app connection has independent
 credit and independent half-closes. Adopted connections can outlive the app
 session. Sources: `guest/agent/src/app.rs:35`, `:483`, `:609`.
 
+For console (`app_console`, a Windows guest with the window device), argv is
+required and logon is refused: the program runs as the user logged on at the
+console, in a job, and the host checks who that is first. The agent's records
+are `ready`, then `window_opened`, `window_changed`, `window_closed`,
+`window_refused`, `focused` and `log`. Only in this mode the host writes records
+too: `focus` (answered by `focused` with the same `id` and `seq`), `raise` and
+`close`. Any other record from the host ends the session with an error. A failed
+capture helper ends it with an error. The exit is reported when the job has no
+process left, with the started program's code. A host close ends the job. There
+are no connections, so `open_app_conn` fails. Pixels never cross this channel;
+the window ids name slots of the window device. Sources:
+`guest/agent/src/app.rs`, `guest/agent/src/windows/appwin/console.rs`.
+
 ### Logins and logon lifetime
 
 The wire has no logon-handle allocation vocabulary. `logon` is a self-contained
@@ -609,6 +622,7 @@ not binary encodings. Arrays of pairs encode environment entries.
 | `app_log_split` | Shared apps can separate waypipe's diagnostics from program output. Hosts opt in through `split_logs` on [`HostMsg::OpenApp`]. |
 | `app_x11` | Shared apps over X11 (PRD §20): [`HostMsg::OpenApp`] with [`crate::app::AppMode::X11`]. Needs nothing installed in the guest. |
 | `app_rdp` | Shared apps over RDP RemoteApp (PRD §20): [`HostMsg::OpenApp`] with [`crate::app::AppMode::Rdp`]. Advertised by the Windows agent; an edition with no RDP host refuses the open by name. |
+| `app_console` | Shared apps through the console (apps console B1): [`HostMsg::OpenApp`] with [`crate::app::AppMode::Console`]. Advertised by the Windows agent; a guest without the window device or with nobody logged on at the console refuses the open by name. |
 | `autologon` | Autologon of the machine's default login (apps console H7): the agent answers [`HostMsg::SetAutologon`] with [`AgentMsg::AutologonSet`] or [`AgentMsg::AutologonFailed`], and [`HostMsg::ConsoleSession`] with [`AgentMsg::ConsoleSession`]. Advertised by the Windows agent. |
 
 ### lib.Logon
@@ -1313,6 +1327,10 @@ No additional fields.
 
 No additional fields.
 
+#### `mode: console`
+
+No additional fields.
+
 ### app.AppRecord
 
 #### `record: ready`
@@ -1348,5 +1366,66 @@ No additional fields.
 | Field | JSON type | When absent | Meaning |
 |---|---|---|---|
 | `msg` | `string` | required |  |
+
+#### `record: window_opened`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `id` | `uint64` | required |  |
+| `pid` | `uint32` | required |  |
+| `title` | `string` | required |  |
+| `width` | `uint32` | required |  |
+| `height` | `uint32` | required |  |
+| `parent` | `uint64 or null` | null |  |
+| `resizable` | `boolean` | required |  |
+
+#### `record: window_changed`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `id` | `uint64` | required |  |
+| `title` | `string or null` | null |  |
+| `minimized` | `boolean or null` | null |  |
+| `focused` | `boolean or null` | null |  |
+| `suspended` | `boolean or null` | null |  |
+
+#### `record: window_closed`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `id` | `uint64` | required |  |
+
+#### `record: window_refused`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `reason` | `string` | required |  |
+
+#### `record: focused`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `id` | `uint64` | required |  |
+| `seq` | `uint64` | required |  |
+| `ok` | `boolean` | required |  |
+
+#### `record: focus`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `id` | `uint64` | required |  |
+| `seq` | `uint64` | required |  |
+
+#### `record: raise`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `id` | `uint64` | required |  |
+
+#### `record: close`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `id` | `uint64` | required |  |
 
 <!-- agent-proto tables end -->

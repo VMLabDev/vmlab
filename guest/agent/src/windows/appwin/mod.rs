@@ -5,6 +5,7 @@
 //! `crate::appwin`.
 
 pub mod capture;
+pub mod console;
 pub mod device;
 pub mod helper;
 mod late;

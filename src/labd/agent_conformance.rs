@@ -385,6 +385,26 @@ impl Fixture {
                         .await;
                     refused(result, "RDP without logon")
                 }),
+                // Apps console B1: the open is refused before anything
+                // starts when it carries a logon (the console's user runs
+                // the program) or no program, with or without the window
+                // device. A real session is the e2e feature `app.console`.
+                "app_console" => check!("app_console", async {
+                    let logon = crate::labd::vm_agent::Logon {
+                        user: "conformance".into(),
+                        secret: "x".into(),
+                        elevated: false,
+                    };
+                    let argv = vec!["cmd.exe".to_string()];
+                    let result = handle
+                        .open_app(AppMode::Console, argv, vec![], None, Some(logon))
+                        .await;
+                    refused(result, "a console open with a logon")?;
+                    let result = handle
+                        .open_app(AppMode::Console, vec![], vec![], None, None)
+                        .await;
+                    refused(result, "a console open with no program")
+                }),
                 "eventlog" => check!("eventlog", async {
                     let session = handle.open_eventlog(Some("[invalid XPath".into())).await;
                     refused(session, "invalid eventlog query")

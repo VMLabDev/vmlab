@@ -2523,6 +2523,10 @@ impl super::machine::Machine for VmInstance {
         self.selection().fallback_reason
     }
 
+    fn window_device(&self) -> bool {
+        self.cfg.window_device
+    }
+
     fn event_subject(&self) -> &'static str {
         "vm"
     }
