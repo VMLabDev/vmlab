@@ -1,4 +1,4 @@
-# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256), C3 (#1257), C4 (#1276), C6 (#1322), C7 (#1338), C8 (#1323), C9 (#1384) and C10 (#1385)
+# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256), C3 (#1257), C4 (#1276), C6 (#1322), C7 (#1338), C8 (#1323), C8b (#1339), C9 (#1384) and C10 (#1385)
 
 Card C3 (F and D) follows the part of C2, and card C4 (privilege, the CSRs,
 PMP and translation) is the last part of this file.
@@ -1379,6 +1379,82 @@ riscv64.jsonl`.
 None beyond the design, the documentation of `vmlab-hv-tcg-jit` and the
 files of this crate. Not read: QEMU (X1), Unicorn or any GPL emulator (X2),
 or the code of another JIT.
+
+# Card C8b (#1339): the guest-free run loop behind a trait
+
+G8f and R1 of DESIGN.md: the parts of the aarch64 loop of compiled code that
+know no guest are in `vmlab_hv_tcg::run`, aarch64 their first user and this
+crate the second, and the copy of that loop that C8 wrote in `exec/jit.rs`
+is gone. All numbers come from helios on 2026-11-30, at the commit
+`dcb2e365` beside `45221e40` (`next`).
+
+## What C8b holds
+
+- `run::enter` makes the run of compiled code: the context on the stack
+  (a hart has no seat), the code entered, what the run left read back, and
+  the exit as a `run::Exit`. `run_compiled` keeps what is riscv64's: the
+  slots in and out, the fast TLB tables, the leave of a block through its
+  exit `LEAVE + n` with its write-back, and a `Stop`.
+- `run::Links` holds the link that an exit leaves for the next block, which
+  was `Forms::pending`. It is made only under the code mark and the
+  `Mmu::epoch` of the exit, which the copy did not ask (`settle` dropped the
+  link on a new code mark, and nothing on a new epoch), and a miss of the
+  jump cache now leaves its target to fill too, as aarch64's does.
+- `run::Store` is `Current`, the block of the key whose stamp holds with
+  its compiled form, and `serve` asks `run::serve` for its code.
+- `run::Block` is `Compiled`, and `run::check_due` counts the runs of a
+  block that the replay check compares (`CHECK_RUNS`).
+
+## The proof
+
+- O2, the block differential: `cargo run --release -p vmlab-hv-tcg-rv64
+  --example rv64_differential 1000000`, the seeds of C8, no difference in
+  7.9 s, with the counts of C8 to the block: 9,832 streams, 1,000,480
+  blocks compiled, 1,057,923 runs, 7,096,229 steps, 86,484 inline
+  accesses.
+- The replay check: the tests of C8 (`tests/jit.rs`) pass, and the flat
+  images ran under `VMLAB_HV_JIT_CHECK=1` with exit code 0: the loop (8
+  blocks, 9 checked runs) and CoreMark (483 blocks, 834 checked runs). On
+  the `debian-13` boot of C7 (the bench, the JIT on,
+  `VMLAB_HV_JIT_CHECK=1`) the hart ran through OpenSBI, EDK2, grub and the
+  kernel into systemd and was paused over the control socket after
+  21,262,357,622 instructions: 4,898,026 translated blocks, 2,380,311
+  compiled, 46,201,081 runs of compiled code, 3,400,536 replay checks and no
+  difference. systemd had gone to emergency mode on the 90 s timeout of
+  `/boot/efi`: a boot under the check is that slow, and C7 stopped at
+  systemd for the same reason.
+- O1 with the JIT on: `tests/lockstep_model.rs`, `tests/corpus.rs`,
+  `tests/csrs.rs` and `tests/atomics.rs` pass (`cargo test --release` of
+  this crate, and `just ci::check`).
+
+## Speed
+
+`python3 bench/run.py --backend jit --arch riscv64 --vcpus 1 --repeats 5
+--guest flat-rv64gc --cpus 16-19`, before and after in their own
+worktrees, medians of five in seconds:
+
+| Workload | Before | After | Spread before / after |
+|---|---|---|---|
+| `scalar_loop_30000000_warm` | 0.00806 | 0.00821 | 0.00009 / 0.00014 |
+| `coremark_algorithms_1000_warm` | 0.11683 | 0.11634 | 0.0064 / 0.0058 |
+
+CoreMark is as fast as before. The loop was 1.9 % slower, past the spread
+of one set of five on a host with a load of 8 to 15, so both ran again
+interleaved (before, after, three times, five repeats each, the same pin):
+
+| Workload | Before, sets | After, sets | Before / after, of 15 |
+|---|---|---|---|
+| `scalar_loop_30000000_warm` | 0.00791, 0.00787, 0.00794 | 0.00791, 0.00789, 0.00791 | 0.00791 / 0.00791 |
+| `coremark_algorithms_1000_warm` | 0.11457, 0.11401, 0.11469 | 0.11327, 0.11417, 0.11321 | 0.11438 / 0.11349 |
+
+The loop is as fast as before and CoreMark 0.8 % faster: the 1.9 % of the
+first set was the host.
+
+## Sources
+
+None beyond the design, `vmlab-hv-tcg-jit`, the aarch64 loop and this
+crate. Not read: QEMU (X1), Unicorn or any GPL emulator (X2), or the code
+of another JIT.
 
 # Card C9 (#1384): snapshots, reset and the debug port
 

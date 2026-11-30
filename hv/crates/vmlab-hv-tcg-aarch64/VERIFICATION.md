@@ -3860,3 +3860,101 @@ which no lookup takes.
 
 The logs of the lockstep and window runs are on helios under
 `/home/vmlab/src/stc/b1344/`.
+
+## Card C8b, #1339 (2026-11-30): the guest-free run loop behind a trait
+
+Scope: G8f and R1 of `hv/docs/plans/phase-3b-riscv64/DESIGN.md`. The parts
+of this crate's loop of compiled code that know no guest moved to
+`vmlab_hv_tcg::run`, with this crate as their first user and
+`vmlab-hv-tcg-rv64` as the second.
+
+### What changed
+
+- `run::enter` holds the entry into compiled code that `run_chained` made
+  itself: the context in the seat of a machine's vCPU or on the stack, the
+  code entered, and the budget left, the kick, `chained`, `hits`,
+  `accesses`, `refund` and the last block read back. Its exit code comes
+  back as a `run::Exit`, and `Entered::pending` gives the link that a
+  `CHAIN`, `LOOKUP` or `VERIFY` exit leaves. `run::budget` clamps a run to
+  `jit::seat::MOST` and `u32::MAX` (J14) for both cores.
+- `run::Links` holds the link that the next block makes and the two marks
+  of its exit, which were `Chaining::pending`, `epoch`, `mmu` and
+  `mismatches`. `make_link` keeps the report of a hit that `verify` finds
+  wrong.
+- `run::Store` and `run::serve`: `serve_jump` and `serve_next` look the
+  block up through `Seen`, the cache entry of the physical address and the
+  context, seen in the epoch of the run with no check of K3 left, as
+  before.
+- `run::Block` is `Compiled` (its code, its frame, its checks of K3), and
+  `run::check_due` the "first runs of each block" of K3.
+- What stays here knows aarch64: the shape of a block, the thunks, the
+  terminal instructions of T3-D2, the fast TLB tables of each level, the
+  context key, the epochs and when the jump cache is cleared.
+
+### Equal behaviour
+
+All at the commit `dcb2e365` (after) beside `45221e40` (`next`, before),
+on helios.
+
+- K1, the O3 lockstep with the JIT on (`VMLAB_HV_JIT=1 just
+  tcg-a64-lockstep <group> 100000 1`), no difference and no refused block:
+  `c1` 1,439,552 instructions in 71,359 rounds, `dp-immediate` 801,276,
+  `branch` 668,709, `fp` 1,600,956, `simd` 4,702,716, `crypto` 700,320,
+  `c7` 5,403,024, `system` 16,214,096 and `mmu` 4,402,739. The counts of
+  `c1`, `fp`, `simd` and `crypto` are those of card J6 (#1157) above.
+- K2 (`a64_jitdiff`) gives the same answer before and after, for each
+  seed: `300000 3e0001` differs at round 144,714, `300000 3e0002` at
+  109,392 and `300000 3e0003` at 192,968, on `next` as on this card; the
+  register slots agree, and a word of the system registers differs.
+  `144000 3e0001` passes on both: 313,253 blocks, 1,345,199 instructions,
+  none refused. The difference is older than this card and not in its
+  scope. `tests/jit.rs` (K2 and K3 on the streams) passes in `just
+  ci::check`.
+- K3 on the flat images (`VMLAB_HV_JIT_CHECK=1`, `bench/run.py --backend
+  jit --guest flat-a64 --repeats 1`): the loop and CoreMark ran to their
+  ends, exit code 0.
+- K3 on a `debian-13` boot (`VMLAB_HV_JIT_CHECK=1`,
+  `VMLAB_HV_JIT_CHECK_RUNS=1000`, `bench/run.py --backend vmlab-hv --arch
+  aarch64 --vcpus 1 --suite boot`, the branded AAVMF): agent ready after
+  49.9 s with no difference; 37,678,423 checked runs (276,681,517
+  instructions) up to the last counter line, at 18.0e9 instructions; no
+  block refused.
+
+### The speed
+
+The flat rows with the pin of #1205 (`python3 bench/run.py --backend
+<jit|interpreter> --arch aarch64 --vcpus 1 --repeats 5 --guest flat-a64
+--cpus 16-19`), before on `45221e40` and after on `dcb2e365`, each in its
+own worktree, medians of five in seconds:
+
+| Backend | Workload | Before | After | Spread before / after |
+|---|---|---|---|---|
+| jit | `scalar_loop_300000000` | 0.02664 | 0.02640 | 0.0005 / 0.0011 |
+| jit | `coremark_algorithms_1000` | 0.08183 | 0.08237 | 0.0016 / 0.0004 |
+| interpreter | `scalar_loop_300000000` | 2.3326 | 2.3666 | 0.160 / 0.135 |
+| interpreter | `coremark_algorithms_1000` | 1.8747 | 1.8536 | 0.037 / 0.106 |
+
+No row moves past the spread of its before row. The interpreter does not
+take the moved code; its rows say what the host did between the runs.
+
+The JIT rows again, interleaved (before, after, three times, five repeats
+each, the same pin), the medians of each set and of the fifteen:
+
+| Workload | Before, sets | After, sets | Before / after, of 15 | Spread before / after |
+|---|---|---|---|---|
+| `scalar_loop_300000000` | 0.02559, 0.02555, 0.02557 | 0.02560, 0.02584, 0.02572 | 0.02557 / 0.02573 | 0.0009 / 0.0010 |
+| `coremark_algorithms_1000` | 0.07942, 0.07962, 0.07936 | 0.07944, 0.08010, 0.08029 | 0.07945 / 0.08010 | 0.0019 / 0.0027 |
+
+The medians of fifteen differ by 0.6 % and 0.8 %, inside a spread of 3.5 %
+and 2.4 %; the first set of each pair is equal, and the first table had
+the loop faster after. The hot path gained no work but the match of the
+exit as a `run::Exit` and the read of `Mmu::changes` at the end of every
+run, a field.
+
+### Sources read for this card
+
+- The design of 3b, the state of this crate, of `vmlab-hv-tcg-jit` and of
+  `vmlab-hv-tcg-rv64`. No QEMU source, no Arm ASL, XML or pseudocode, no
+  Unicorn (X1 to X3). QEMU ran as the oracle of K1.
+
+The logs are on helios under `/home/vmlab/src/stc/b1339/`.

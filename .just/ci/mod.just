@@ -185,7 +185,13 @@ hv-ipxe-build: require-uv
 [group('ci')]
 hv-gate: require-cargo hv-virgl-build hv-ipxe-build
 	rootfs=$(python3 scripts/hv_gate_guest.py {{quote(ci_cache / 'hv-guest')}}) && \
-	{{hv_gate_target_env}}VMLAB_HV_TEST_ROOTFS="$rootfs" VMLAB_REQUIRE_GUEST_ASSETS=1 VMLAB_REQUIRE_KVM=1 \
+	raspi=$(bash hv/scripts/raspi-images.sh {{quote(ci_cache / 'raspi-images')}}) && \
+	./guest/build-agent.sh linux-aarch64 && \
+	{{hv_gate_target_env}}cargo build --release -p vmlab-hv && \
+	{{hv_gate_target_env}}VMLAB_HV_TEST_RASPI_HV_BIN={{quote(hv_gate_target / 'release' / 'vmlab-hv')}} \
+	VMLAB_HV_TEST_RASPIOS_IMAGE="$raspi/raspios.img" VMLAB_HV_TEST_RASPIOS_DESKTOP_IMAGE="$raspi/raspios-desktop.img" \
+	VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE="$raspi/ubuntu.img" VMLAB_HV_TEST_RASPI_AGENT="$PWD/guest/dist/agent/linux-aarch64/vmlab-agent" \
+	VMLAB_HV_TEST_ROOTFS="$rootfs" VMLAB_REQUIRE_GUEST_ASSETS=1 VMLAB_REQUIRE_KVM=1 \
 	PKG_CONFIG_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib/pkgconfig" LD_LIBRARY_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib" RENDER_SERVER_EXEC_PATH="{{ci_cache}}/{{hv_virgl_key}}/libexec/virgl_render_server" RUST_TEST_THREADS="{{hv_gate_test_threads}}" cargo test --workspace --exclude vmlab -- --show-output
 
 # Check guest pins, documentation, Python packaging and shell scripts without building drivers
@@ -205,6 +211,7 @@ host_target_env := if _target_root == '' { '' } else { 'CARGO_TARGET_DIR=' + quo
 test_result_root := if _target_root == '' { 'target' } else { _target_root }
 hv_target_env := if _target_root == '' { '' } else { 'CARGO_TARGET_DIR=' + quote(_target_root / 'hv') + ' ' }
 hv_gate_target_env := if _target_root == '' { '' } else { 'CARGO_TARGET_DIR=' + quote(_target_root / 'hv-gate') + ' ' }
+hv_gate_target := if _target_root == '' { justfile_directory() / 'target' } else { _target_root / 'hv-gate' }
 agent_target := if _target_root == '' { 'guest/agent/target' } else { _target_root / 'guest-agent' }
 agent_target_env := if _target_root == '' { '' } else { 'CARGO_TARGET_DIR=' + quote(agent_target) + ' ' }
 

@@ -4294,6 +4294,7 @@ dependencies = [
  "vmlab-hv-lockstep",
  "vmlab-hv-sail-ir",
  "vmlab-hv-tcg-ir",
+ "vmlab-hv-tcg-jit",
  "vmlab-hv-tcg-riscv64",
 ]
 
