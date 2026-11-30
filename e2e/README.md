@@ -102,6 +102,20 @@ the host, excluding `qemu-system-* -avd` Android emulators. Containers need
 `--pid=host` for that count. On a shared development host, run the VM-owning
 processes inside `systemd-run --user --scope -q -p MemoryMax=24G -p MemorySwapMax=0`.
 
+The `apps_windows` scenario boots `x86_64/windows-11@26100.1742.11#standard`
+with `secure_boot = false`, `window_device = true` and an autologon default
+login, which its provision creates. It copies the template from
+`VMLAB_E2E_LEGACY_STORE` as the legacy scenario does, and fails both of its
+features on vmlab-hv without it. `app.console` installs the IVSHMEM driver
+(the image carries the pinned Red Hat build), runs a WinForms program through
+`vmlab app run --via console --clipboard` on Xvfb, where `vmlab-hv-viewer`
+renders with lavapipe, and checks the window's title and colour, text typed
+with xdotool, a click, a second window, the clipboard both ways and the exit
+code. `app.rdp` runs the same program over RemoteApp on a second Xvfb with no
+Composite extension and openbox, which xfreerdp needs, after it disconnects
+the console session: Windows refuses an RDP logon of the account active at
+the console.
+
 The `macos` scenario boots `x86_64/macos-tahoe` on the run's hypervisor
 (`vm.macos`): `validate`, the hypervisor `status -v` names, agent readiness,
 `sw_vers` over `exec`, a PNG screenshot and `vm stop`. It needs the Apple SMC

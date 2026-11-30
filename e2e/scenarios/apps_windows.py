@@ -241,7 +241,9 @@ def rdp(h, lab) -> bool:
     that is active at the console, so the console session is disconnected
     first; RDP then logs the account on in a session of its own."""
     clean_guest_files(h, lab)
-    h.vmlab("exec", "--user", "SYSTEM", M, "--", "tsdiscon", "console", cwd=lab, check=False)
+    h.wait_until(lambda: h.vmlab("exec", "--timeout", "60", "--user", "SYSTEM", M, "--", "tsdiscon", "console",
+                                 cwd=lab, check=False, timeout=120).code == 0,
+                 timeout=900, interval=10, what="the console session to disconnect")
     xvfb = start_x(h, RDP_DISPLAY, "-extension", "Composite")
     wm = subprocess.Popen(["openbox"], env=host_env(RDP_DISPLAY), stdout=h.log, stderr=subprocess.STDOUT)
     app = start_app(h, lab, "--via", "rdp", display=RDP_DISPLAY)
@@ -274,6 +276,10 @@ def rdp(h, lab) -> bool:
             if code != 130:
                 raise ScenarioFailed(f"app run exited {code} on SIGINT, not 130")
         return True
+    except ScenarioFailed:
+        # What the lab daemon saw of the machine, for the log.
+        h.vmlab("logs", M, "-n", "80", cwd=lab, check=False)
+        raise
     finally:
         if app.poll() is None:
             app.kill()
