@@ -46,15 +46,15 @@ dropped. No test below uses a wall-clock limit.
 
 | Code | Severity | Fault in one line |
 |------|----------|-------------------|
-| F12 | wrong result | A `windows-9x` machine is given the modern Windows mount plan (`cmdkey`, PowerShell, `reg`): its SMB share fails after five minutes and `up` refuses to run its provisions |
-| F13 | wrong result | The XP-era plan of `windows-xp` and `windows-legacy` machines is one argv element holding the whole `net use` line, so the agent looks for a program by that name and every SMB share fails after five minutes |
-| F14 | wrong result | Two shares of one machine whose names differ only in case become one Samba section: the first name serves the second directory with the second's `readonly` |
-| F15 | wrong result | A container rebuilt by a reload loses its SMB coordinates while the lab's servers keep running, and its next start fails with "volumes declared but the lab SMB server is not up" |
-| F16 | wrong result | The gateway route to a machine's `smbd` is keyed by the MAC it had at `up`; a reload that changes the NIC's `mac` keeps the old key, and the machine's shares stop mounting |
-| F17 | wrong result | A `%` in the lab's own path is expanded by Samba in `include`, `log file` and the other `[global]` paths (F6 fix incomplete) |
-| F18 | wrong result | A container volume's host path is not checked for `%` or a line break at validation; at `up` the render refuses it and no machine of the lab gets any SMB share |
-| F19 | wrong result | A dead `smbd` is restarted only at the next machine start: a running guest keeps a dead share until then (F9 fix incomplete) |
-| F20 | wrong result | Starting the servers blocks a runtime worker thread for up to tens of seconds: `std::thread::sleep` polling and child waits inside `async fn ensure_smb` |
+| F12 | wrong result | A `windows-9x` machine is given the modern Windows mount plan (`cmdkey`, PowerShell, `reg`): its SMB share fails after five minutes and `up` refuses to run its provisions (fixed, card #930, `b8016937`) |
+| F13 | wrong result | The XP-era plan of `windows-xp` and `windows-legacy` machines is one argv element holding the whole `net use` line, so the agent looks for a program by that name and every SMB share fails after five minutes (fixed, card #930, `b8016937`) |
+| F14 | wrong result | Two shares of one machine whose names differ only in case become one Samba section: the first name serves the second directory with the second's `readonly` (fixed, card #931, `b4bd8abc`) |
+| F15 | wrong result | A container rebuilt by a reload loses its SMB coordinates while the lab's servers keep running, and its next start fails with "volumes declared but the lab SMB server is not up" (fixed, card #931, `b4bd8abc`) |
+| F16 | wrong result | The gateway route to a machine's `smbd` is keyed by the MAC it had at `up`; a reload that changes the NIC's `mac` keeps the old key, and the machine's shares stop mounting (fixed, card #931, `b4bd8abc`) |
+| F17 | wrong result | A `%` in the lab's own path is expanded by Samba in `include`, `log file` and the other `[global]` paths (F6 fix incomplete) (fixed, card #928, `d7deba3f`) |
+| F18 | wrong result | A container volume's host path is not checked for `%` or a line break at validation; at `up` the render refuses it and no machine of the lab gets any SMB share (fixed, card #928, `d7deba3f`) |
+| F19 | wrong result | A dead `smbd` is restarted only at the next machine start: a running guest keeps a dead share until then (F9 fix incomplete) (fixed, card #929, `0a1265a7`) |
+| F20 | wrong result | Starting the servers blocks a runtime worker thread for up to tens of seconds: `std::thread::sleep` polling and child waits inside `async fn ensure_smb` (fixed, card #929, `0a1265a7`) |
 
 ### F12. A `windows-9x` machine gets the modern Windows plan (wrong result)
 
@@ -85,6 +85,11 @@ dropped. No test below uses a wall-clock limit.
   in `src/labd/lab.rs` shows the effect on `up`: a machine whose resolved
   profile is `windows-9x` and whose exec fails for `cmdkey` (as the program is
   absent), on the paused clock; `up` returns the provisioning refusal.
+- Fixed in card #930 (`b8016937`). `guest_os_hint` maps `windows-9x` to
+  its own `OsHint::Windows9x`, which gets no mount step and no virtiofs plan.
+  Its SMB share is reported as needing guest-specific mount setup and is not
+  required for provisioning. Test:
+  `a_windows_9x_share_gets_no_modern_windows_step`.
 
 ### F13. The XP-era plan is one argv element (wrong result)
 
@@ -118,6 +123,11 @@ dropped. No test below uses a wall-clock limit.
   effect without Windows: the POSIX build of the legacy agent in
   `src/labd/legacy_agent_tests.rs`, sent an exec of the one-element argv
   `["true now"]`, answers with a spawn error, where `["true", "now"]` exits 0.
+- Fixed in card #930 (`b8016937`). The XP-era step is the argv `net use
+  <letter> \\<gw>\<share> <password> /user:<u> /persistent:yes`, one
+  element per argument (`xp_net_use_cmd`), for `windows-xp` and
+  `windows-legacy`. N14 stands. Tests: `every_mount_step_is_an_argv`,
+  `xp_mount_plan_passes_net_use_arguments_to_the_agent`.
 
 ### F14. Share names that differ only in case become one section (wrong result)
 
@@ -143,6 +153,9 @@ dropped. No test below uses a wall-clock limit.
   `real_smbd_serves_a_share` in `src/smb/server.rs` spawns a server with the
   two `ShareDef`s and asserts that `smbclient //.../Data -c 'get which.txt -'`
   prints the file of `keep`. Today it prints the file of `scratch`.
+- Fixed in card #931 (`b4bd8abc`). `check_collisions` keys SMB share names
+  without case, so the two shares are a `SharePlanError::Collision`. Test:
+  `share_names_that_differ_only_in_case_collide`.
 
 ### F15. A rebuilt container loses its SMB coordinates (wrong result)
 
@@ -172,6 +185,11 @@ dropped. No test below uses a wall-clock limit.
   `reload_with` the same lab with one `env` value added, then
   `ensure_shares` again. Assert that the rebuilt instance has received
   `smb_ready`. Today it has not.
+- Fixed in card #931 (`b4bd8abc`). `ensure_smb` gives the running servers'
+  coordinates to every container instance each time it runs
+  (`publish_smb_coordinates`), also when it keeps the servers, so a rebuilt
+  instance gets them before it starts. Test:
+  `smb_lifecycle_rebuilt_container_receives_coordinates`.
 
 ### F16. The gateway route keeps the MAC of the first `up` (wrong result)
 
@@ -196,6 +214,11 @@ dropped. No test below uses a wall-clock limit.
   `ensure_shares` again. Assert that the segment's rule set redirects
   `gateway:445` for a frame from the new MAC (`RuleSet` lookup with that
   source). Today the rule names the old MAC only.
+- Fixed in card #931 (`b4bd8abc`). `refresh_smb_routes` withdraws every
+  route and installs it again from each machine's current MAC when
+  `ensure_smb` or a reload keeps the servers. The test changes the MAC by
+  removing the machine and adding it back, because a reload refuses a direct
+  NIC edit. Test: `smb_lifecycle_reload_routes_the_rebuilt_machine_mac`.
 
 ### F17. A `%` in the lab's path is expanded (wrong result, F6 fix incomplete)
 
@@ -218,6 +241,10 @@ dropped. No test below uses a wall-clock limit.
   `src/smb/config.rs`: `cfg(true)` with `lab_dir = "/home/u/100%Done/.vmlab/smb"`.
   Assert that `render_conf` refuses it. Today it renders
   `include = /home/u/100%Done/.vmlab/smb/smb.%R.conf`.
+- Fixed in card #928 (`d7deba3f`). `render_conf` refuses a lab SMB state
+  or runtime directory that holds a `%` or a line break
+  (`server_dir_problem`), and says to move the lab. Test:
+  `a_percent_in_the_lab_path_is_not_a_samba_variable`.
 
 ### F18. A container volume path is not checked for `%` (wrong result)
 
@@ -236,6 +263,9 @@ dropped. No test below uses a wall-clock limit.
   `src/config/validate.rs`: a container with the volume above and the
   directory `a%Ub` created. Assert an issue that names the `%`. Today the lab
   validates with no issue.
+- Fixed in card #928 (`d7deba3f`). Validation applies `share_host_problem`
+  to a container volume's host path. Test:
+  `a_percent_in_a_volume_host_path_is_refused`.
 
 ### F19. A dead `smbd` waits for the next start (wrong result, F9 fix incomplete)
 
@@ -255,6 +285,9 @@ dropped. No test below uses a wall-clock limit.
   clock: `kill_for_test("web")`, advance the clock past two watchdog ticks
   with no machine start, then assert that `listen_port("web")` is `Some` and
   that the port accepts. Today the server is gone and stays gone.
+- Fixed in card #929 (`0a1265a7`). `watch_smb` starts an exited server
+  again itself (`recover_smb`), with no machine start. Test:
+  `smb_lifecycle_watchdog_restarts_without_a_machine_start`.
 
 ### F20. The server start blocks a runtime worker (wrong result)
 
@@ -277,6 +310,10 @@ dropped. No test below uses a wall-clock limit.
   held (the task checks `try_lock` and records the result). Today the task
   first runs after `ensure_shares` returns, and records that the lock was
   free.
+- Fixed in card #929 (`0a1265a7`). The plan, the server start and the
+  restart run in `spawn_blocking`, so the runtime worker is free while the
+  `smb` lock is held. Test:
+  `smb_lifecycle_start_yields_while_holding_the_smb_lock`.
 
 ## Notes
 

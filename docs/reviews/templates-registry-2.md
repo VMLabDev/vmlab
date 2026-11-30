@@ -31,12 +31,12 @@ same host.
 
 | Code | Severity | Fault in one line |
 |------|----------|-------------------|
-| F20 | data loss | The replace guard of an overwriting pull or import reads the clones once, before the operation, so a clone made during a long pull is replaced under (F2 fix incomplete) |
-| F21 | security | A pulled template keeps the `registry` its config blob states: `template list` shows it as the template's name, `--remote` asks it, and `template push` without a target uploads there |
-| F22 | wrong result | A variant pulled into a held version is turned into overrides against the registry's base metadata, then laid over the held base's, so its effective metadata is neither |
-| F23 | security (local user) | `vmlab template login` takes the password only as a command-line argument |
-| F24 | wrong result | `template login` replaces a symlinked docker config with a regular file |
-| F25 | wrong result | The start-up sweep leaves the artefact cache's `.part` files and the store's `.template.wcl.<n>` temporaries, which a killed process leaves (F14 fix incomplete) |
+| F20 | data loss | The replace guard of an overwriting pull or import reads the clones once, before the operation, so a clone made during a long pull is replaced under (F2 fix incomplete) (fixed in card #924, `e1a5559b`) |
+| F21 | security | A pulled template keeps the `registry` its config blob states: `template list` shows it as the template's name, `--remote` asks it, and `template push` without a target uploads there (fixed in card #925, `04878277`) |
+| F22 | wrong result | A variant pulled into a held version is turned into overrides against the registry's base metadata, then laid over the held base's, so its effective metadata is neither (fixed in card #927, `56883d8b`) |
+| F23 | security (local user) | `vmlab template login` takes the password only as a command-line argument (fixed in card #926, `af6ef1ed`) |
+| F24 | wrong result | `template login` replaces a symlinked docker config with a regular file (fixed in card #926, `af6ef1ed`) |
+| F25 | wrong result | The start-up sweep leaves the artefact cache's `.part` files and the store's `.template.wcl.<n>` temporaries, which a killed process leaves (F14 fix incomplete) (fixed in card #927, `56883d8b`) |
 
 ### F20. The overwrite replace guard reads the clones before the operation (data loss)
 
@@ -68,6 +68,12 @@ same host.
   import succeeds and the installed disk changes.
 - Severity: data loss, on a path that needs `--overwrite`. The window is the
   length of the download or the unpack, minutes to hours.
+- Fixed in card #924 (`e1a5559b`). `guarding_replace` takes a function
+  that lists the registered labs, not the list, and the guard scans the labs
+  and their clones (`clones_now`) each time the store asks: before a pull
+  downloads, and under the store lock at the install. A scan that cannot run
+  refuses the replace. Test:
+  `an_overwriting_import_asks_about_the_clones_at_the_install`.
 
 ### F21. The `registry` of a config blob names a pulled template (security)
 
@@ -99,6 +105,11 @@ same host.
   `localhost:5000/evil/x`. Today it is the blob's string. Every reader named
   above takes the value from there.
 - Severity: security. The push half needs the user to push without a target.
+- Fixed in card #925 (`04878277`). A pull sets `registry` to the repository
+  of the reference it pulled, as it does `pulled_from`, and never keeps the
+  config blob's value. `template list`, `--remote` and a push with no target
+  read that value. Test:
+  `a_pull_records_the_repository_it_pulled_from_as_the_registry`.
 
 ### F22. A pulled variant's overrides are taken against the wrong base (wrong result)
 
@@ -128,6 +139,13 @@ same host.
   `store.installed(..).select(Some(v), Lab).meta.cpus == Some(4)`. Today it
   is `Some(2)`.
 - Severity: wrong result.
+- Fixed in card #927 (`56883d8b`). A pull into a held version computes each
+  variant's overrides against the held base, the metadata the block is written
+  beside, and a field the published variant lacks where the held base has it
+  is kept as an absence (`replace_fields`). Under the store lock,
+  `add_variants_checked` refuses the variants when the held base changed
+  during the pull. Test:
+  `a_variant_pulled_into_a_held_version_keeps_its_published_metadata`.
 
 ### F23. `template login` takes the password only on the command line (security, local user)
 
@@ -146,6 +164,11 @@ same host.
   --password-stdin`. Expect it to parse. Today clap refuses it, and refuses
   any form without `--password`.
 - Severity: security against a local user. Low.
+- Fixed in card #926 (`af6ef1ed`). `vmlab template login` takes
+  `--password-stdin`, which reads the whole of standard input less one
+  trailing newline. `--password` stays, and its help and the manual say that
+  every local user can read it. Test:
+  `template_login_reads_the_password_from_stdin`.
 
 ### F24. `template login` replaces a symlinked docker config (wrong result)
 
@@ -165,6 +188,11 @@ same host.
   entry. Today `config.json` is a regular file and `target.json` is
   unchanged.
 - Severity: wrong result. Low.
+- Fixed in card #926 (`af6ef1ed`). `store_login_at` follows the symlinks of
+  the config path and writes the temporary file beside the target and renames
+  it over the target, so the link stays. A dangling link creates its target.
+  Tests: `login_writes_through_a_symlinked_config`,
+  `login_through_a_dangling_symlink_creates_its_target`.
 
 ### F25. The start-up sweep misses two kinds of leftover (wrong result, F14 fix incomplete)
 
@@ -191,6 +219,12 @@ same host.
   second kept. Today both stay.
 - Severity: wrong result. The cost is disk space on the filesystem that
   holds the store.
+- Fixed in card #927 (`56883d8b`). The start-up sweep also removes the
+  artefact cache's abandoned `.<sha256>.<pid>-<n>-<nanos>.part` downloads
+  (`sweep_abandoned_downloads`) and the store's `.template.wcl.<n>`
+  temporaries (`sweep_abandoned_metadata`), matched by their exact name
+  format. Tests: `the_startup_sweep_removes_abandoned_artefact_downloads`,
+  `the_startup_sweep_removes_abandoned_template_metadata`.
 
 ## Notes
 
