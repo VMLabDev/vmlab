@@ -151,8 +151,9 @@ fn command_line(log: &str) -> &str {
 }
 
 /// What both images show: the Pi 5's identity and its four A76 started
-/// through PSCI at EL1, the console on the debug PL011, the RTC of the
-/// firmware, the SD card on the brcmstb SDHCI, and the root mounted.
+/// through PSCI at EL1, the console on the debug PL011 and the initial RAM
+/// disk. The root on the SD card is what the login stands on: Ubuntu's
+/// `sdhci-brcmstb` is a module, whose lines its console no longer prints.
 fn assert_common(run: &Run) {
     let log = &run.log;
     for line in [
@@ -163,7 +164,6 @@ fn assert_common(run: &Run) {
         "smp: Brought up 1 node, 4 CPUs",
         "printk: console [ttyAMA0] enabled",
         "Freeing initrd memory",
-        "mmc0: new ",
         "Run /init as init process",
     ] {
         assert!(log.contains(line), "the log lacks {line:?}\n{log}");
@@ -227,6 +227,16 @@ fn raspberry_pi_os_lite_reaches_the_login_on_the_pi_5_with_kernel_2712() {
         "{}",
         run.hv
     );
+    // The SD card on the brcmstb SDHCI, the root mounted from it, and the
+    // clock of the firmware's RTC tags.
+    for line in [
+        "mmc0: SDHCI controller on 1000fff000.mmc",
+        "mmc0: new high speed SDHC card",
+        "EXT4-fs (mmcblk0p2): mounted filesystem",
+        "rpi-rtc soc@107c000000:rpi_rtc: registered as rtc0",
+    ] {
+        assert!(run.log.contains(line), "the log lacks {line:?}\n{}", run.log);
+    }
     // The release of Raspberry Pi OS's kernel of the BCM2712, which has 16K
     // pages.
     assert!(
