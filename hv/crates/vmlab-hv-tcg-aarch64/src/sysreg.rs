@@ -1230,7 +1230,10 @@ fn gate_open(gate: Gate, state: &State) -> bool {
         Gate::AnyCounter => cntkctl & 3 != 0,
         Gate::VirtualTimer => cntkctl & (1 << 8) != 0,
         Gate::PhysicalTimer => cntkctl & (1 << 9) != 0,
-        Gate::Dcc => state.system.regs[reg::MDSCR_EL1] & (1 << 12) == 0,
+        // With TGE set MDCR_EL2.TDE acts as set, and with it TDA: EL0's
+        // access to the debug channel traps to EL2 (the lockstep of the
+        // group `el2`, card Z4 of phase asahi).
+        Gate::Dcc => !state.host() && state.system.regs[reg::MDSCR_EL1] & (1 << 12) == 0,
     }
 }
 
