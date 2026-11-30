@@ -1,6 +1,7 @@
 //! The DWC2 driven as Linux's `dwc_otg` drives it in buffer DMA mode: the
 //! board's hub on the root port, a keyboard and the LAN9514's network
-//! function behind it.
+//! function behind it. And the steps of the upstream `dwc2` driver's host
+//! init that `dwc_otg` does not take (card RC13b).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -183,6 +184,100 @@ fn a_keyboard_behind_the_hub_is_enumerated_and_types() {
     assert_eq!(report, [0, 0, 4, 0, 0, 0, 0, 0]);
     // An address that nobody has: a transaction error.
     assert_eq!(host.transfer(3, 9, 0, false, 0, 8, 3, 0x1000), 0x82);
+}
+
+/// The DWC2 as Linux's upstream `dwc2` driver brings it up (card RC13b):
+/// Ubuntu's `config.txt` says `dtoverlay=dwc2`, and that driver runs the
+/// controller in place of `dwc_otg`. The steps are those of its own log
+/// (`dwc2.dyndbg=+p`) on the Pi 3B under Ubuntu Server 26.04.1, in order:
+/// the identity it reads, the core reset, the forced host mode, the FIFO
+/// flushes and sizes, `HCFG`, the port's power and reset with the value
+/// it logs, then the hub enumerated with the transfer size and packet
+/// count capped at what `GHWCFG3` gives.
+#[test]
+fn the_upstream_dwc2_driver_brings_the_host_up() {
+    let mut host = Host::new();
+    // Release 2.94a. GHWCFG2's operating mode is 6, a host-only core, so
+    // the driver forces `dr_mode` from `otg` to host ("Configuration
+    // mismatch. dr_mode forced to host") and never asks the ID pin.
+    assert_eq!(host.read(0x040), 0x4f54_294a);
+    assert_eq!(host.read(0x048) & 0x7, 6);
+    // GHWCFG3: a 15-bit transfer size and an 8-bit packet count. The
+    // driver's BCM2835 defaults, 65535 and 511, are capped to these
+    // ("dwc2_check_params: Invalid parameter").
+    let hwcfg3 = host.read(0x04c);
+    let max_transfer = (1u32 << ((hwcfg3 & 0xf) + 11)) - 1;
+    let max_packets = (1u32 << (((hwcfg3 >> 4) & 0x7) + 4)) - 1;
+    assert_eq!((max_transfer, max_packets), (32767, 255));
+    // The core soft reset is done at once, with the AHB master idle.
+    host.write(0x010, 1);
+    assert_eq!(host.read(0x010), 1 << 31);
+    // GUSBCFG's ForceHstMode: the driver waits for GINTSTS.CurMod to read
+    // host, which it does at once; the bit stays as written.
+    let gusbcfg = host.read(0x00c);
+    host.write(0x00c, gusbcfg | 1 << 29);
+    assert_eq!(host.read(0x00c), gusbcfg | 1 << 29);
+    assert_eq!(host.read(0x014) & 1, 1);
+    // The flush of every transmit FIFO and of the receive FIFO.
+    host.write(0x010, 0x10 << 6 | 1 << 5);
+    assert_eq!(host.read(0x010) & 0x37, 0);
+    host.write(0x010, 1 << 4);
+    assert_eq!(host.read(0x010) & 0x37, 0);
+    // HCFG.FSLSPClkSel = 1, then the FIFO sizes the driver logs, read
+    // back as it reads them ("initial grxfsiz=00000400", "new ...").
+    assert_eq!(host.read(0x400), 0x200);
+    host.write(0x400, 0x201);
+    assert_eq!(host.read(0x400), 0x201);
+    for (offset, initial, new) in [
+        (0x024, 0x0000_0400, 0x0000_0306),
+        (0x028, 0x0400_0000, 0x0400_0306),
+        (0x100, 0x01f4_0000, 0x01f4_0706),
+    ] {
+        assert_eq!(host.read(offset), initial, "{offset:#x}");
+        host.write(offset, new);
+        assert_eq!(host.read(offset), new, "{offset:#x}");
+    }
+    // DMA, INCR4 bursts and the global interrupt; the mask it logs.
+    host.write(0x008, 1 << 5 | 3 << 1 | 1);
+    host.write(0x018, 0xf300_0806);
+    host.write(0x418, 0xff);
+    host.write(0x014, 1 << 28);
+    // Port power: the connection raises the port interrupt
+    // ("gintsts=05000029" less the start of a frame, which no poll set).
+    host.write(0x440, 1 << 12);
+    assert!(host.line.high());
+    assert_eq!(host.read(0x014) & 0x0500_0021, 0x0500_0021);
+    host.write(0x440, 1 << 12 | 1 << 1);
+    assert!(!host.line.high());
+    // The port reset reads as the driver logs it: "hprt0=00001101".
+    host.write(0x440, 1 << 12 | 1 << 8);
+    assert_eq!(host.read(0x440), 0x1101);
+    host.write(0x440, 1 << 12);
+    // Enabled at high speed, its change raising the port interrupt.
+    assert_eq!(host.read(0x440), 0x100d);
+    assert!(host.line.high());
+    host.write(0x440, 1 << 12 | 1 << 3);
+    assert!(!host.line.high());
+    let hub = host.enumerate(1);
+    assert_eq!(&hub[8..12], &[0x24, 0x04, 0x14, 0x95]);
+    // A transfer at the capped size and count runs whole: a control IN of
+    // 255 packets of 64 bytes asks for 16320 bytes, and the hub's 18-byte
+    // device descriptor moves in one packet.
+    host.mem
+        .write_slice(&[0x80, 6, 0, 1, 0, 0, 18, 0], GuestAddress(0x1000))
+        .unwrap();
+    assert_eq!(host.transfer(0, 1, 0, false, 0, 8, 3, 0x1000), 0x3);
+    host.clear(0);
+    let hcchar = 64 | 1 << 15 | 1 << 22;
+    let size = 255 * 64;
+    host.write(Host::channel(0, 0x0c), 0x7ff);
+    host.write(Host::channel(0, 0x10), 2 << 29 | max_packets << 19 | size);
+    host.write(Host::channel(0, 0x14), BUS + 0x2000);
+    host.write(Host::channel(0, 0x00), hcchar | 1 << 31);
+    assert_eq!(host.read(Host::channel(0, 0x08)), 0x3);
+    let hctsiz = host.read(Host::channel(0, 0x10));
+    assert_eq!(hctsiz & 0x7_ffff, size - 18);
+    assert_eq!((hctsiz >> 19) & 0x3ff, max_packets - 1);
 }
 
 #[test]

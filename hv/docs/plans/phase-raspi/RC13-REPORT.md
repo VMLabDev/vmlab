@@ -439,7 +439,8 @@ NAT, the pointer on a desktop, and a look at the framebuffer.
 
 Card RC13b (#1394): Ubuntu on group B1 (the upstream `dwc2` driver that its
 `dtoverlay=dwc2` selects, in OTG mode, on our DWC2) and Raspberry Pi OS
-with desktop. The virtual GPIO tag of the activity LED. The ASB's ID of
+with desktop (done: `RC13b-REPORT.md`; the model needed no change, the
+`dwc2` lines were only missing from the serial console). The virtual GPIO tag of the activity LED. The ASB's ID of
 the BCM2837's power manager (`bcm2835-power` does not register its
 domains, on QEMU as on ours). `vcgencmd`'s tag 0x30080, which RC9 brings.
 The RO7 checklist by a person. RO2 past its stretch: a window method for
