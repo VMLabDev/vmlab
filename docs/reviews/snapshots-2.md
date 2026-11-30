@@ -36,19 +36,22 @@ matches, and vmlab checks that the name exists before each apply and delete
 
 | Code | Severity | Fault in one line |
 |------|----------|-------------------|
-| F12 | data loss | A freeze-point restore replaces a machine's disks with no reservation against a start or a destroy of that machine (F1's fix does not cover this path) |
-| F13 | data loss | The lab-wide restore's check before the first rewind asks the records only, so a machine-level refusal still stops it half way (F4 fix incomplete) |
-| F14 | wrong result | An online restore that is refused has already unplugged the machine's host USB devices and marked its workspace as rewound, so a guest tree that was never rewound is overwritten from the host |
-| F15 | wrong result | On a running vmlab-hv machine, deleting a snapshot that one disk lacks removes it from the other disks, returns an error and keeps the record |
-| F16 | wrong result | A freeze-point restore rewinds the disks and leaves the UEFI variables and the TPM state at the present (F10 fix incomplete) |
-| F17 | wrong result | A container's offline restore and a freeze-point restore stop the machine before they check that the restore can be done (F3 fix incomplete) |
-| F18 | wrong result | The recovery snapshot of an offline restore outlives a daemon that dies during it, on every disk, and no vmlab command lists or removes it |
-| F19 | wrong result | A destroy that crosses an offline capture leaves a snapshot record for disks that are gone, and a destroy never clears the pending captures |
-| F20 | wrong result | A capture that the backend refuses before any work still leaves a pending entry: a VM that never started, and every refusal vmlab-hv makes itself (F7 fix incomplete) |
-| F21 | cosmetic | A user snapshot may be named `vmlab-freeze-hold`, after which freeze and freeze-point restore refuse the machine and blame an interrupted run |
+| F12 | data loss | A freeze-point restore replaces a machine's disks with no reservation against a start or a destroy of that machine (F1's fix does not cover this path) (fixed in #954, `23d5061d`) |
+| F13 | data loss | The lab-wide restore's check before the first rewind asks the records only, so a machine-level refusal still stops it half way (F4 fix incomplete) (fixed in #955, `60eea30f`) |
+| F14 | wrong result | An online restore that is refused has already unplugged the machine's host USB devices and marked its workspace as rewound, so a guest tree that was never rewound is overwritten from the host (fixed in #958, `62469b1d`) |
+| F15 | wrong result | On a running vmlab-hv machine, deleting a snapshot that one disk lacks removes it from the other disks, returns an error and keeps the record (fixed in #959, `9ac3bb17`) |
+| F16 | wrong result | A freeze-point restore rewinds the disks and leaves the UEFI variables and the TPM state at the present (F10 fix incomplete) (fixed in #959, `9ac3bb17`) |
+| F17 | wrong result | A container's offline restore and a freeze-point restore stop the machine before they check that the restore can be done (F3 fix incomplete) (fixed in #958, `62469b1d`) |
+| F18 | wrong result | The recovery snapshot of an offline restore outlives a daemon that dies during it, on every disk, and no vmlab command lists or removes it (fixed in #961, `b1519ad6`) |
+| F19 | wrong result | A destroy that crosses an offline capture leaves a snapshot record for disks that are gone, and a destroy never clears the pending captures (fixed in #961, `b1519ad6`) |
+| F20 | wrong result | A capture that the backend refuses before any work still leaves a pending entry: a VM that never started, and every refusal vmlab-hv makes itself (F7 fix incomplete) (fixed in #958, `62469b1d`) |
+| F21 | cosmetic | A user snapshot may be named `vmlab-freeze-hold`, after which freeze and freeze-point restore refuse the machine and blame an interrupted run (fixed in #961, `b1519ad6`) |
 
 ### F12. A freeze-point restore is not reserved against a start or a destroy (data loss)
 
+- Fixed in #954 (`23d5061d`). The freeze-point branch holds the machine's
+  start lock from before its stop to its last rename. A start waits and
+  boots on the restored disks, and a destroy waits.
 - Where: `src/labd/lab.rs:4147-4148` (the freeze-point branch),
   `:4149-4163` (the ordinary branch, which is admitted through the start
   gate), `src/labd/worktree.rs:269-296` (`restore_freeze_point`),
@@ -87,6 +90,10 @@ matches, and vmlab checks that the name exists before each apply and delete
 
 ### F13. The lab-wide restore still stops half way on a machine-level refusal (data loss)
 
+- Fixed in #955 (`60eea30f`). The check before the first rewind also asks
+  each machine (`Machine::check_restore`, and the freeze-point plan) for the
+  refusals that need nothing to have moved: the online refusal, an offline
+  snapshot operation in progress, and a disk that lacks the snapshot.
 - First pass: F4, fixed in #389 by running `check_restore` for every machine
   before any rewind. That check reads the records, the pin, the hypervisor
   and the workspace. It does not ask the machines. The fix is incomplete.
@@ -121,6 +128,9 @@ matches, and vmlab checks that the name exists before each apply and delete
 
 ### F14. A refused online restore has already unplugged USB and ordered a re-seed (wrong result)
 
+- Fixed in #958 (`62469b1d`). The lab asks the machine and the start gate
+  before it unplugs host USB devices and marks the workspace as rewound, so a
+  refused restore leaves both alone and owes no re-seed.
 - Where: `src/labd/lab.rs:4123-4125` (`usb_release_for`), `:4136-4139`
   (`mark_rewound`), `:4155-4159` (the call into the machine), and the refusal
   it meets there: `src/labd/vm.rs:2597-2601`, `src/labd/container.rs:1602-1606`.
@@ -150,6 +160,9 @@ matches, and vmlab checks that the name exists before each apply and delete
 
 ### F15. A running delete of a snapshot one disk lacks is half done and keeps the record (wrong result)
 
+- Fixed in #959 (`9ac3bb17`). vmlab-hv's delete skips a disk that lacks
+  the name, as the offline delete does, and answers not found only when no
+  disk held it. On that answer the lab drops the record.
 - Where: `hv/crates/vmlab-hv-vmm/src/snapshot.rs:1010-1030` (`delete`),
   `src/labd/hypervisor/vmlab_hv/control.rs:472-483`, `src/labd/vm.rs:2178-2187`,
   `src/labd/lab.rs:4363-4370`.
@@ -178,6 +191,9 @@ matches, and vmlab checks that the name exists before each apply and delete
 
 ### F16. A freeze-point restore leaves the UEFI variables and the TPM at the present (wrong result)
 
+- Fixed in #959 (`9ac3bb17`). The plan copies the freeze's UEFI variables,
+  their boot record and the TPM state beside the machine's own before a disk
+  changes, and swaps them in after the last disk, with undos.
 - First pass: F10, fixed in #437 for the offline restore of an ordinary
   snapshot. A freeze point is restored through another path, which the fix
   did not touch.
@@ -200,6 +216,9 @@ matches, and vmlab checks that the name exists before each apply and delete
 
 ### F17. Two restores stop the machine before they check (wrong result)
 
+- Fixed in #958 (`62469b1d`). A container's offline restore checks the
+  scratch disk for the snapshot before the stop, and a freeze-point restore
+  plans before the stop.
 - First pass: F3, fixed in #388: "Restore checks each disk before stopping
   the VM". The fix is in the VM's offline branch only.
 - Where: `src/labd/container.rs:1282-1295` (`restore_offline`: the stop
@@ -222,6 +241,10 @@ matches, and vmlab checks that the name exists before each apply and delete
 
 ### F18. The recovery snapshot of an offline restore outlives a dead daemon (wrong result)
 
+- Fixed in #961 (`b1519ad6`). The recovery snapshot has the prefix
+  `vmlab-restore-:`, which is outside the grammar of user names, and each
+  boot of a VM removes a leftover from every disk before the hypervisor
+  starts. A freeze-point restore and a thaw do not carry it.
 - Where: `src/labd/vm.rs:3099-3104` (the name and the capture),
   `:3107-3145` (the only place that deletes it).
 - Why it is a fault: this is F9 again, on the offline path that the fix of F3
@@ -248,6 +271,8 @@ matches, and vmlab checks that the name exists before each apply and delete
 
 ### F19. A destroy crosses a capture, and never clears the pending ones (wrong result)
 
+- Fixed in #961 (`b1519ad6`). A capture holds the start gate, so a destroy
+  waits for it, and `destroy_machine` clears the pending captures.
 - Where: `src/labd/lab.rs:3913-4002` (`snapshot`: no hold on the start gate),
   `:1766-1806` (`destroy_machine`: holds the start gate, clears `snapshots`
   at `:1803`), `src/labd/container.rs:1697-1701`.
@@ -275,6 +300,9 @@ matches, and vmlab checks that the name exists before each apply and delete
 
 ### F20. Refusals that still leave a pending entry (wrong result)
 
+- Fixed in #958 (`62469b1d`). A capture of a VM that never started, an
+  offline capture under a name a disk already holds, and a save that vmlab-hv
+  answers with `unsupported` are refusals, so no pending entry stays.
 - First pass: F7, fixed in #420: "Preflight refusals clear the durable
   capture intent". Two groups of refusals are still classed as an attempt.
 - Where: `src/labd/vm.rs:2088-2098` (the stopped branch maps every error to
@@ -308,6 +336,8 @@ matches, and vmlab checks that the name exists before each apply and delete
 
 ### F21. `vmlab-freeze-hold` can be a user's snapshot (cosmetic)
 
+- Fixed in #961 (`b1519ad6`). `validate_snapshot_name` refuses
+  `vmlab-freeze-hold` as reserved for worktree operations.
 - Where: `src/labd/vm.rs:3176-3185` (`validate_snapshot_name`: no reserved
   names), `src/freeze/plan.rs:31`, `:262-268`, `:481-487`.
 - Why it is a fault: the name `vmlab-freeze-hold` is inside the grammar, so
