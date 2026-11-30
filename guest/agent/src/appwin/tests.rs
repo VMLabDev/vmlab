@@ -496,6 +496,7 @@ fn the_pipe_lines_round_trip() {
             popup: false,
             x: -7,
             y: 0,
+            dpi: 144,
         }),
         FromHelper::Opened(Opened {
             session: 1,
