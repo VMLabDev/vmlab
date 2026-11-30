@@ -268,9 +268,11 @@ pub struct Follower {
     pub lead: super::lead::Lead,
     /// The rounds that ended at a word of T3, by its record and features.
     pub outside: BTreeMap<String, u64>,
-    /// The next record of a round at EL2 gives our side the leader's
-    /// values of the registers of EL2 (`load`).
-    adopt_el2: bool,
+    /// The records of a round at EL2 until our side takes the leader's
+    /// values of the registers of EL2 (`load`): the prelude that sets E2H
+    /// and TGE runs without a compare of the system registers, and the
+    /// record after it gives the values. 0: none.
+    adopt_el2: usize,
 }
 
 /// What our side expects from QEMU next, after it stopped at an instruction.
@@ -506,7 +508,7 @@ impl Follower {
             pstate_mask: u32::MAX,
             lead: super::lead::Lead::CortexA53,
             outside: BTreeMap::new(),
-            adopt_el2: false,
+            adopt_el2: 0,
         }
     }
 
@@ -551,8 +553,15 @@ impl Follower {
             State::reset_as(round.start.pc, self.model)
         };
         // The registers of EL2 have no architectural reset: a round at EL2
-        // takes the leader's from its first record (card Z4 of phase asahi).
-        self.adopt_el2 = el2 && round.reset;
+        // takes the leader's after its prelude (card Z4 of phase asahi).
+        // Until the prelude has set E2H, the leader's plugin reads an EL1
+        // name as the register of EL1, and ours, whose E2H is always set,
+        // as the register of EL2.
+        self.adopt_el2 = if el2 && round.reset {
+            super::system::el2::prelude().len() + 1
+        } else {
+            0
+        };
         for (name, value) in self.lead.resets() {
             state.system.regs[crate::sysreg::index(name)] = *value;
         }
@@ -1494,8 +1503,14 @@ impl Follower {
                     // The bits of PSTATE that our CPU does not have, and the
                     // bits of a register outside the mask of the model (T4).
                     core.cpsr &= self.pstate_mask;
-                    if std::mem::take(&mut self.adopt_el2) {
-                        self.adopt_el2_registers(&system);
+                    let mut settling = false;
+                    if self.adopt_el2 > 0 {
+                        self.adopt_el2 -= 1;
+                        if self.adopt_el2 == 0 {
+                            self.adopt_el2_registers(&system);
+                        } else {
+                            settling = true;
+                        }
                     }
                     for (register, value) in self.compared.iter().zip(system.iter_mut()) {
                         if matches!(register.qemu, "SPSR_EL1" | "SPSR_EL2") {
@@ -1579,7 +1594,7 @@ impl Follower {
                             break Err(difference);
                         }
                     }
-                    let ours_system = compare_system.then(|| {
+                    let ours_system = (compare_system && !settling).then(|| {
                         let mut ours = system_of(&self.cpu.state, &self.compared);
                         for (register, value) in self.compared.iter().zip(ours.iter_mut()) {
                             if matches!(register.qemu, "SPSR_EL1" | "SPSR_EL2") {
