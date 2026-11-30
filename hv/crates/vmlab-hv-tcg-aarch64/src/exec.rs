@@ -6700,8 +6700,8 @@ impl<M: Memory> Cpu<M> {
                     )
                 };
                 self.chaining
-            .links
-            .leave(ran.pending, (self.epoch, self.side.mmu.changes()));
+                    .links
+                    .leave(ran.pending, (self.epoch, self.side.mmu.changes()));
                 let terminal = ran.terminal.map(|trap| (self.state.pc(), trap));
                 (ran.count, self.finish(ran.halt, terminal))
             } else {

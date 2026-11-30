@@ -899,9 +899,10 @@ impl<M: Memory> Cpu<M> {
             kicks: 0,
         };
         let env_pointer = &raw mut env;
-        let mut context = forms
-            .jit
-            .context(run_budget, thunk::<M> as jit::Thunk, env_pointer.cast());
+        let mut context =
+            forms
+                .jit
+                .context(run_budget, thunk::<M> as jit::Thunk, env_pointer.cast());
         if inline {
             context.reads = forms.fast.table(level, false);
             context.writes = if self.reservation.is_some() {
