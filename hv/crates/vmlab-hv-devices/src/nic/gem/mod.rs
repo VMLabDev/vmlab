@@ -672,7 +672,11 @@ impl Gem {
             let skip = if slots.is_empty() { offset } else { 0 };
             slots.push((at, word0, address + skip as u64, buffer - skip));
             room += buffer - skip;
-            at = if word0 & RX_WRAP != 0 { base } else { at + size };
+            at = if word0 & RX_WRAP != 0 {
+                base
+            } else {
+                at + size
+            };
         }
         self.starved = false;
         let count = slots.len();

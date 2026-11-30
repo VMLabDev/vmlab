@@ -147,9 +147,9 @@ impl Nic {
         let after = TX_RING + ((first + parts.len() as u64) % 4) * DESC;
         self.put(after + 4, self.word(after + 4) | TX_USED);
         {
-        let value = self.read(NCR) | NCR_TSTART;
-        self.write(NCR, value);
-    }
+            let value = self.read(NCR) | NCR_TSTART;
+            self.write(NCR, value);
+        }
     }
 }
 
@@ -207,12 +207,19 @@ fn the_phy_answers_at_address_1_and_its_link_follows_the_switch() {
     assert_eq!(nic.mdio(true, 0, 2, 0) & 0xffff, 0xffff, "no PHY at 0");
     assert_eq!(nic.mdio(true, PHY_ADDRESS, 1, 0) & 4, 0, "no link yet");
     nic.dev.link_changed(true);
-    assert_eq!(nic.mdio(true, PHY_ADDRESS, 1, 0) & 0x24, 0x24, "link, AN done");
+    assert_eq!(
+        nic.mdio(true, PHY_ADDRESS, 1, 0) & 0x24,
+        0x24,
+        "link, AN done"
+    );
     // A write reaches the PHY: power down takes the link away.
     nic.mdio(false, PHY_ADDRESS, 0, 0x1940);
     assert_eq!(nic.mdio(true, PHY_ADDRESS, 1, 0) & 4, 0);
     // A clause 45 frame reads all ones.
-    nic.write(MAN, MAN_READ << MAN_RW_SHIFT | PHY_ADDRESS << MAN_PHYA_SHIFT);
+    nic.write(
+        MAN,
+        MAN_READ << MAN_RW_SHIFT | PHY_ADDRESS << MAN_PHYA_SHIFT,
+    );
     assert_eq!(nic.read(MAN) & 0xffff, 0xffff);
 }
 
@@ -230,7 +237,10 @@ fn a_frame_in_two_buffers_is_sent_and_its_first_descriptor_marked_used() {
     assert_ne!(nic.read(TSR) & TSR_TXCOMPL, 0);
     // The engine stopped at the used descriptor after the frame, which
     // `TBQP` reads back (the driver's `macb_tx_restart`).
-    assert_eq!(u64::from(nic.read(TBQP)), (TX_RING + 2 * DESC) & 0xffff_ffff);
+    assert_eq!(
+        u64::from(nic.read(TBQP)),
+        (TX_RING + 2 * DESC) & 0xffff_ffff
+    );
     // The next frame starts there, wraps at the descriptor with WRAP, and
     // one whose first descriptor says NOCRC loses its FCS.
     let second = frame([0x52, 0x54, 0, 0, 0, 2], 100);
@@ -279,7 +289,11 @@ fn a_received_frame_lands_after_the_offset_with_its_length_and_raises_rcomp() {
     let index = (0..6).fold(0, |index, j| {
         index | (usize::from((0..8).fold(0, |p, i| p ^ bit(i * 6 + j))) << j)
     });
-    let (register, shift) = if index < 32 { (HRB, index) } else { (HRT, index - 32) };
+    let (register, shift) = if index < 32 {
+        (HRB, index)
+    } else {
+        (HRT, index - 32)
+    };
     nic.write(register, 1 << shift);
     {
         let value = nic.read(NCFGR) | NCFGR_MTI;
@@ -348,7 +362,11 @@ fn with_no_free_buffer_a_frame_waits_and_rxubr_is_raised_once() {
     assert_eq!(nic.read(ISR) & INT_RXUBR, INT_RXUBR);
     assert_ne!(nic.read(RSR) & RSR_BNA, 0);
     let now = Instant::now();
-    assert_eq!(nic.dev.poll_timers(now), Some(now + RX_RETRY), "looks again");
+    assert_eq!(
+        nic.dev.poll_timers(now),
+        Some(now + RX_RETRY),
+        "looks again"
+    );
     assert!(!nic.dev.receive(&data), "still held");
     assert_eq!(nic.read(ISR) & INT_RXUBR, 0, "raised once per stall");
     // The driver returns the buffer by clearing its used bit in memory.

@@ -271,8 +271,14 @@ fn rp1_dma_reaches_ram_at_0_and_at_its_pci_address() {
     let dma = dma_memory(&ram);
     dma.write_obj(0x1234_5678u32, GuestAddress(RAM_ON_PCI + 0x100))
         .unwrap();
-    assert_eq!(ram.read_obj::<u32>(GuestAddress(0x100)).unwrap(), 0x1234_5678);
-    assert_eq!(dma.read_obj::<u32>(GuestAddress(0x100)).unwrap(), 0x1234_5678);
+    assert_eq!(
+        ram.read_obj::<u32>(GuestAddress(0x100)).unwrap(),
+        0x1234_5678
+    );
+    assert_eq!(
+        dma.read_obj::<u32>(GuestAddress(0x100)).unwrap(),
+        0x1234_5678
+    );
     assert!(dma.read_obj::<u32>(GuestAddress(0x10000)).is_err());
     assert!(
         dma.read_obj::<u32>(GuestAddress(RAM_ON_PCI + 0x10000))

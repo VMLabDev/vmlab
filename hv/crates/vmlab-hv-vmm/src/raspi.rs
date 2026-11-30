@@ -2463,7 +2463,8 @@ fn rp1_peripherals(
         Some(lines.line(irq::USB0)),
         true,
     )?;
-    let mut second = XhciController::new("xhci1", dma, Arc::new(NoMsi), Some(lines.line(irq::USB1)));
+    let mut second =
+        XhciController::new("xhci1", dma, Arc::new(NoMsi), Some(lines.line(irq::USB1)));
     second
         .detach(vmlab_hv_devices::usb::TABLET_PORT)
         .map_err(|e| VmmError::Other(e.to_string()))?;
