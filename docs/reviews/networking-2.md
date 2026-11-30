@@ -36,19 +36,19 @@ Who the attacker is, per finding:
 
 | Code | Severity | Fault in one line |
 |------|----------|-------------------|
-| F21 | security (guest) | A DNS reply is sent from the ethernet destination of its query: a guest makes the gateway port claim any machine's MAC, and the switch then drops that machine's frames for good (brought in by the fix of F9) |
-| F22 | security (guest, peer) | A MAC learned on a trunk port is never given back: one frame from another lab or host with a guest's source MAC cuts that guest off for good (brought in by the fix of F9) |
-| F23 | security (guest) | The vTCP out-of-order queue holds 65 535 one-byte segments per flow and is scanned in full for each one it takes: a guest keeps the lab daemon's worker threads busy |
-| F24 | security (peer, local process) | One frame of 65 551 to 65 554 bytes ends the writer task of every vmlab-hv NIC it is delivered to, and those NICs receive nothing until their machine restarts |
-| F25 | wrong result | The accepting half of a cross-host segment has no DHCP and no DNS after the dialing host leaves, until its own labs detach (brought in by the fix of F13) |
-| F26 | security (guest) | `isolated = true` does not hold on a global segment: the NIC exchanges frames with every guest of the other labs and hosts |
-| F27 | security (guest) | A guest that takes a DHCP lease for an address another machine uses without a lease makes the gateway drop that machine's frames (brought in by the fix of F9) |
-| F28 | security (LAN host, local process) | A TCP port forward takes connections without limit: each is a descriptor and a task of the lab daemon |
-| F29 | security (guest) | A guest on a non-isolated port still speaks as the gateway to the other guests: ARP for the gateway address and DHCP server replies are flooded as sent (F9 fix incomplete) |
-| F30 | security (guest) | On a global segment the gateway's MAC is not held: the supervisor's switch has only service ports, and `bind_mac` holds a MAC against guest ports alone (F9 fix incomplete) |
-| F31 | wrong result | NAT dials an address of its own segment or of another segment of the lab on the host's network (F18 fix covers the gateway address only) |
-| F32 | wrong result | A SYN on a live vTCP flow gets no answer: a guest that reuses a port pair after a reboot waits out the idle timeout |
-| F33 | wrong result | A sinkholed name is reached through a CNAME: the upstream's answer is relayed without a look at the names in it |
+| F21 | security (guest) | A DNS reply is sent from the ethernet destination of its query: a guest makes the gateway port claim any machine's MAC, and the switch then drops that machine's frames for good (brought in by the fix of F9) (fixed in card #894 (`d6a0cb27`)) |
+| F22 | security (guest, peer) | A MAC learned on a trunk port is never given back: one frame from another lab or host with a guest's source MAC cuts that guest off for good (brought in by the fix of F9) (fixed in card #898 (`28171801`)) |
+| F23 | security (guest) | The vTCP out-of-order queue holds 65 535 one-byte segments per flow and is scanned in full for each one it takes: a guest keeps the lab daemon's worker threads busy (fixed in card #899 (`960a0675`)) |
+| F24 | security (peer, local process) | One frame of 65 551 to 65 554 bytes ends the writer task of every vmlab-hv NIC it is delivered to, and those NICs receive nothing until their machine restarts (fixed in card #900 (`e184915b`)) |
+| F25 | wrong result | The accepting half of a cross-host segment has no DHCP and no DNS after the dialing host leaves, until its own labs detach (brought in by the fix of F13) (fixed in card #913 (`e70d0fb0`)) |
+| F26 | security (guest) | `isolated = true` does not hold on a global segment: the NIC exchanges frames with every guest of the other labs and hosts (fixed in card #898 (`28171801`)) |
+| F27 | security (guest) | A guest that takes a DHCP lease for an address another machine uses without a lease makes the gateway drop that machine's frames (brought in by the fix of F9) (fixed in card #900 (`e184915b`)) |
+| F28 | security (LAN host, local process) | A TCP port forward takes connections without limit: each is a descriptor and a task of the lab daemon (fixed in card #899 (`960a0675`)) |
+| F29 | security (guest) | A guest on a non-isolated port still speaks as the gateway to the other guests: ARP for the gateway address and DHCP server replies are flooded as sent (F9 fix incomplete) (fixed in card #895 (`309dbc4e`)) |
+| F30 | security (guest) | On a global segment the gateway's MAC is not held: the supervisor's switch has only service ports, and `bind_mac` holds a MAC against guest ports alone (F9 fix incomplete) (fixed in card #895 (`309dbc4e`)) |
+| F31 | wrong result | NAT dials an address of its own segment or of another segment of the lab on the host's network (F18 fix covers the gateway address only) (fixed in card #913 (`e70d0fb0`)) |
+| F32 | wrong result | A SYN on a live vTCP flow gets no answer: a guest that reuses a port pair after a reboot waits out the idle timeout (fixed in card #913 (`e70d0fb0`)) |
+| F33 | wrong result | A sinkholed name is reached through a CNAME: the upstream's answer is relayed without a look at the names in it (fixed in card #913 (`e70d0fb0`)) |
 
 ### F21. A DNS reply claims the MAC its query was sent to (security, guest)
 
@@ -86,6 +86,9 @@ Who the attacker is, per finding:
   Second part: from B send a broadcast frame with source `X`, then one with
   B's own MAC. Assert A reads the frame from `X` first. Today A reads only
   the second, and `stats().frames_dropped` went up by one.
+- Fixed in card #894 (`d6a0cb27`). A DNS reply is sent from the gateway MAC,
+  whatever the ethernet destination of the query. The proof test
+  `a_dns_reply_comes_from_the_gateway_mac` is in `src/net/gateway.rs`.
 
 ### F22. A MAC learned on a trunk is never given back (security, guest and peer)
 
@@ -116,6 +119,10 @@ Who the attacker is, per finding:
   sends a second broadcast from `X`, then B's reader is given a marker frame
   from T. Assert B reads A's second broadcast before the marker. Today B
   reads the marker only, and `frames_dropped` went up by one.
+- Fixed in card #898 (`28171801`). The guard holds only the MACs bound to a
+  service port. A MAC that a trunk only learned is given back to the guest
+  that sends from it. The proof test is `a_trunk_does_not_keep_a_guests_mac`
+  in `src/net/switch.rs`, under a name other than the one proposed here.
 
 ### F23. The vTCP out-of-order queue: 65 535 entries, scanned per entry (security, guest)
 
@@ -144,6 +151,12 @@ Who the attacker is, per finding:
   60 000. A second assertion for the cost: count the entries `drain_ooo`
   visits (a counter behind `cfg(test)`) after the byte at `rcv_nxt` arrives,
   and assert it is linear in the queue length.
+- Fixed in card #899 (`960a0675`). The out-of-order queue of a vTCP flow holds
+  at most 256 segments and takes none that starts past the largest window. The
+  segment farthest ahead is the one dropped. `drain_ooo` looks up one entry
+  per turn and no longer scans the queue for each segment it takes. The proof
+  test `the_out_of_order_queue_is_bounded_in_segments` is in
+  `src/net/nat/vtcp.rs`.
 
 ### F24. One oversized frame ends a vmlab-hv NIC's writer (security, peer and local process)
 
@@ -174,6 +187,13 @@ Who the attacker is, per finding:
   Today that read never completes. For an assertion that fails at once:
   `stats().frames_dropped` is 1 after the first frame. Today it is 0,
   because the frame was queued and the writer died on it.
+- Fixed in card #900 (`e184915b`). `Packet::for_port` refuses a frame that a
+  vnet port cannot carry, so the switch drops and counts that one frame. The
+  writer task of a stream port checks each packet with `framing::check_packet`
+  and skips one it cannot send. Only a failed write ends the writer. The proof
+  test `an_oversized_frame_does_not_end_a_vnet_ports_writer` in
+  `src/net/switch.rs` uses three ports, so that `frames_dropped` goes up by
+  exactly one.
 
 ### F25. The accepting half loses DHCP and DNS when the dialer leaves (wrong result)
 
@@ -205,6 +225,13 @@ Who the attacker is, per finding:
   `segment.peer.down` event. Write a DHCP DISCOVER on B's trunk socket and
   assert an OFFER comes back. Today none does. The assertion without a
   wait: B's segment has `services.is_some()` after the event.
+- Fixed in card #913 (`e70d0fb0`). When an accepted trunk ends and labs on
+  this host still hold the segment, the supervisor starts its own gateway,
+  DHCP and DNS again before it emits `segment.peer.down`, on the peer's subnet
+  and with the gateway address and MAC the guests already know. The labs'
+  members are put back. The proof test
+  `a_segment_serves_again_after_its_upstream_peer_leaves` is in
+  `src/supervisor/global.rs`.
 
 ### F26. Port isolation ends at a trunk (security, guest)
 
@@ -231,6 +258,11 @@ Who the attacker is, per finding:
   guest port on the second is then sent a marker frame from a service port.
   Assert the guest port reads the marker first. Today it reads the
   isolated port's broadcast first.
+- Fixed in card #898 (`28171801`). A frame that comes in on a trunk takes its
+  origin from the trunk tag, and that origin drives the isolation rule and the
+  MAC guard. The tag is added after segmentation, so a full-MTU frame is not
+  cut. The proof test `an_isolated_nic_reaches_no_guest_behind_a_trunk` is in
+  `src/net/switch.rs`.
 
 ### F27. A lease for an address in use makes the gateway drop its user (security, guest)
 
@@ -263,6 +295,14 @@ Who the attacker is, per finding:
   S sends an echo request to the gateway from `X`, then B sends one from its
   own address. Assert the first echo reply read on S's port answers S.
   Today S gets none.
+- Fixed in card #900 (`e184915b`). The gateway hands the DHCP server its
+  neighbour table (`DhcpServer::handle_seen`). A REQUEST from a client with no
+  lease for an address seen at another MAC gets a NAK. A DISCOVER passes over
+  such addresses while any other is free. The proof test
+  `a_request_cannot_take_an_address_another_mac_uses` is in
+  `src/net/gateway.rs`. Not fixed here: addresses are learned from ARP only, a
+  DISCOVER still gets a seen address when every free one is seen, and
+  neighbour entries do not age out.
 
 ### F28. A TCP port forward has no limit on connections (security, LAN host and local process)
 
@@ -288,6 +328,11 @@ Who the attacker is, per finding:
   `engine.tcp_flows.lock().len()` is at most a stated limit after each one.
   Today it reaches 2 000, or the test process reaches its own descriptor
   limit first.
+- Fixed in card #899 (`960a0675`). A TCP port forward holds at most 128
+  connections at once, and the forwards of one engine together 256. A
+  connection past the limit is accepted and closed, with one warning per run
+  of refusals. The proof test `forwarded_connections_are_bounded` is in
+  `src/net/nat/tests.rs`.
 
 ### F29. A guest still answers as the gateway (security, guest)
 
@@ -313,6 +358,11 @@ Who the attacker is, per finding:
   own MAC, then a broadcast marker frame. Assert the first frame B reads is
   the marker. Today it is the forged ARP. The same shape with a DHCP OFFER
   from A (source port 67).
+- Fixed in card #895 (`309dbc4e`). The switch drops an ARP that names a bound
+  address when it comes from another port, and a DHCP server frame from a
+  guest where the gateway serves DHCP. The proof test
+  `a_guest_cannot_answer_arp_for_the_gateway_address` is in
+  `src/net/gateway.rs`.
 
 ### F30. The gateway's MAC is not held on a global segment (security, guest)
 
@@ -336,6 +386,12 @@ Who the attacker is, per finding:
   `src/net/switch.rs`. Service ports G, T1 and T2. `bind_mac(G, mac)`. T1
   sends a frame with source `mac`. T2 sends a frame to `mac`. Assert G
   reads it. Today T1's reader does.
+- Fixed in card #895 (`309dbc4e`). A MAC bound to a service port is held
+  against service ports too, and it no longer ages out of its port, so a trunk
+  on a global segment cannot move the gateway's MAC. A lab's trunk to a global
+  segment and the trunk to the serving host hold the gateway behind them. The
+  proof test `a_bound_mac_is_held_against_a_service_port` is in
+  `src/net/switch.rs`.
 
 ### F31. NAT dials lab addresses on the host's network (wrong result)
 
@@ -360,6 +416,11 @@ Who the attacker is, per finding:
   subnet other than `gw_ip`. Assert the flow table is empty and a RST is on
   the output channel when `handle_frame` returns, as the F18 test does.
   Today the table holds one flow and no RST is sent.
+- Fixed in card #913 (`e70d0fb0`). The NAT engine takes the subnets of the
+  lab's own segments (`set_lab_subnets`). A TCP connection to one of those
+  addresses is reset, and UDP and ping to them are dropped. Global segments
+  are left out. The proof test `nat_does_not_dial_an_address_of_the_lab` is in
+  `src/net/nat/tests.rs`.
 
 ### F32. A SYN on a live flow gets no answer (wrong result)
 
@@ -381,6 +442,10 @@ Who the attacker is, per finding:
   SYN on the same four values with a new sequence number. Assert the next
   frame on the output channel is an ACK or a RST for that flow. Today the
   next frame is the idle reset, 300 seconds of test clock later.
+- Fixed in card #913 (`e70d0fb0`). A SYN on an established flow is answered
+  with an ACK of what the flow expects (RFC 5961 §4). The restarted guest
+  answers it with a RST, which ends the old flow. The proof test
+  `a_syn_on_a_live_flow_is_answered` is in `src/net/nat/tests.rs`.
 
 ### F33. A sinkhole is passed through a CNAME (wrong result)
 
@@ -401,6 +466,12 @@ Who the attacker is, per finding:
   the upstream answer with `alias.open.test CNAME a.blocked.test` and
   `a.blocked.test A 192.0.2.1`. Assert the frame the guest reads holds no
   A record for `192.0.2.1`. Today it is the upstream's answer unchanged.
+- Fixed in card #913 (`e70d0fb0`). Before an upstream answer reaches the
+  guest, every record name and every CNAME or DNAME target in it is matched
+  against the sinkholes (`DnsServer::screen_upstream`). A match gives the
+  sinkhole's own answer, and an answer that cannot be read is dropped. The
+  proof test `an_upstream_answer_through_a_sinkholed_name_is_not_relayed` is
+  in `src/net/gateway.rs`.
 
 ## Notes
 
