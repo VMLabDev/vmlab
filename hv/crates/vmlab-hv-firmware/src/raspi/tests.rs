@@ -1224,7 +1224,13 @@ fn a_pi_5_takes_kernel8_without_kernel_2712_and_reads_only_the_pi5_section() {
 fn the_pi_500_and_the_cm5_load_their_own_tree_and_read_their_own_sections() {
     for (model, tree_name, board_type, own, other) in [
         (Model::Pi500, "bcm2712-rpi-500.dtb", 0x19, "pi500", "cm5"),
-        (Model::Cm5, "bcm2712-rpi-cm5-cm5io.dtb", 0x18, "cm5", "pi500"),
+        (
+            Model::Cm5,
+            "bcm2712-rpi-cm5-cm5io.dtb",
+            0x18,
+            "cm5",
+            "pi500",
+        ),
     ] {
         assert_eq!(model.tree(), tree_name);
         assert_eq!(model.board_type(), board_type);

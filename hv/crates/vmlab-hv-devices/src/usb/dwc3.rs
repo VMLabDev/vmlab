@@ -179,8 +179,7 @@ impl Snapshot for Dwc3 {
         for (index, value) in saved {
             *globals
                 .get_mut(index as usize)
-                .ok_or_else(|| DeviceError::State(format!("{id}: a global out of range")))? =
-                value;
+                .ok_or_else(|| DeviceError::State(format!("{id}: a global out of range")))? = value;
         }
         self.globals = globals;
         Ok(())

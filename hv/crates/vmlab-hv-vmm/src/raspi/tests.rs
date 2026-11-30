@@ -1572,7 +1572,10 @@ fn what_a_pi_5_does_not_have_yet_is_refused() {
     .unwrap();
     assert!(refused(&desc).contains("Cadence GEM"), "{}", refused(&desc));
     // The Pi 500 is made with 8 GiB only (RC17).
-    let desc = on_board(pi5_description(dir.path(), 1, 4096, &words), RaspiBoard::Pi500);
+    let desc = on_board(
+        pi5_description(dir.path(), 1, 4096, &words),
+        RaspiBoard::Pi500,
+    );
     assert!(
         refused(&desc).contains("no size of a Pi 500: 8192"),
         "{}",
@@ -1590,9 +1593,27 @@ fn the_pi_500_and_the_cm5_have_their_tables() {
     let dir = tempfile::tempdir().unwrap();
     let words = Program::b3().finish();
     for (board, memory, revision, model, tree) in [
-        (RaspiBoard::Pi5, 2048, 0x00b0_4170, Model::Pi5, "bcm2712-rpi-5-b.dtb"),
-        (RaspiBoard::Pi500, 8192, 0x00d0_4190, Model::Pi500, "bcm2712-rpi-500.dtb"),
-        (RaspiBoard::Cm5, 4096, 0x00c0_4180, Model::Cm5, "bcm2712-rpi-cm5-cm5io.dtb"),
+        (
+            RaspiBoard::Pi5,
+            2048,
+            0x00b0_4170,
+            Model::Pi5,
+            "bcm2712-rpi-5-b.dtb",
+        ),
+        (
+            RaspiBoard::Pi500,
+            8192,
+            0x00d0_4190,
+            Model::Pi500,
+            "bcm2712-rpi-500.dtb",
+        ),
+        (
+            RaspiBoard::Cm5,
+            4096,
+            0x00c0_4180,
+            Model::Cm5,
+            "bcm2712-rpi-cm5-cm5io.dtb",
+        ),
     ] {
         assert!(super::is_b3(board) && !super::is_b2(board));
         assert_eq!(

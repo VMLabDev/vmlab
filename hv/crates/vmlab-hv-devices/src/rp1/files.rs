@@ -48,7 +48,10 @@ fn sparse(registers: &[u32]) -> Vec<(u32, u32)> {
 /// A block of zeros with the words of `saved`; `false`, and the block
 /// unchanged, when an index is outside it.
 fn unsparse(registers: &mut [u32], saved: &[(u32, u32)]) -> bool {
-    if saved.iter().any(|(index, _)| *index as usize >= registers.len()) {
+    if saved
+        .iter()
+        .any(|(index, _)| *index as usize >= registers.len())
+    {
         return false;
     }
     registers.fill(0);

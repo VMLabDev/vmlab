@@ -504,10 +504,7 @@ pub fn is_b2(board: RaspiBoard) -> bool {
 /// Whether a board is of group B3, the BCM2712: the Pi 5 (RD4, card RC14),
 /// the Pi 500 and the CM5 share its map, its devices and its CPU (RC17).
 pub fn is_b3(board: RaspiBoard) -> bool {
-    matches!(
-        board,
-        RaspiBoard::Pi5 | RaspiBoard::Pi500 | RaspiBoard::Cm5
-    )
+    matches!(board, RaspiBoard::Pi5 | RaspiBoard::Pi500 | RaspiBoard::Cm5)
 }
 
 /// The board of a description of a Raspberry Pi machine.
@@ -2168,9 +2165,7 @@ pub fn assemble(
             rp1_xhci: b3
                 .as_ref()
                 .map(|devices| devices.peripherals.usb[1].clone()),
-            agent_uart: b3
-                .as_ref()
-                .map(|devices| devices.peripherals.uart0.clone()),
+            agent_uart: b3.as_ref().map(|devices| devices.peripherals.uart0.clone()),
             files,
             dwc2,
             mphi,
@@ -2671,7 +2666,11 @@ fn rp1_peripherals(
     // The agent's protocol loses nothing on its port: what the host end
     // does not take waits in the UART's transmit FIFO, which the poll
     // drains (card RC17), as the mini UART's of B1 and B2 does.
-    let mut uart0 = Pl011::new("rp1-uart0", SerialOut::new(agent_out), lines.line(irq::UART0));
+    let mut uart0 = Pl011::new(
+        "rp1-uart0",
+        SerialOut::new(agent_out),
+        lines.line(irq::UART0),
+    );
     uart0.hold_transmit();
     let uart0 = Arc::new(Mutex::new(uart0));
     let mut function = rp1.lock();

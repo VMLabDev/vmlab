@@ -479,5 +479,9 @@ fn the_rings_take_their_upper_halves_when_addr64_comes_after_the_bases() {
     nic.send(0, &[&data], false);
     assert_eq!(nic.dev.link().take_sent(), vec![data]);
     assert_ne!(nic.read(ISR) & INT_TCOMP, 0);
-    assert_ne!(nic.word(TX_RING + 4) & TX_USED, 0, "the first descriptor is used");
+    assert_ne!(
+        nic.word(TX_RING + 4) & TX_USED,
+        0,
+        "the first descriptor is used"
+    );
 }

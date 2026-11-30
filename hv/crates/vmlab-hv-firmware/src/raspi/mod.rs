@@ -185,11 +185,7 @@ impl Model {
     /// bootloader's flash (`spi10`), whose `spidev` child times out on each
     /// transfer, as the overlay `nospi10` of Raspberry Pi OS turns it off.
     fn idle_units(self) -> &'static [&'static str] {
-        if self.is_b3() {
-            &["spi@7d004000"]
-        } else {
-            &[]
-        }
+        if self.is_b3() { &["spi@7d004000"] } else { &[] }
     }
 
     /// The number of the CPU whose `reg` (its MPIDR) is `reg`: the Pi 5

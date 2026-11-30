@@ -649,7 +649,10 @@ fn acceptance(which: &Image, board: &Board) {
     );
     assert_eq!(port, AGENT_UART, "RO7 9: the agent's UART");
     // RV5: the board's clock comes from the RTC tags of the mailbox.
-    let rtc = ok(&mut agent, "cat /sys/class/rtc/rtc0/name 2>/dev/null || true");
+    let rtc = ok(
+        &mut agent,
+        "cat /sys/class/rtc/rtc0/name 2>/dev/null || true",
+    );
     eprintln!("RV5 {tag}: rtc0 is {:?}", rtc.trim());
     // RO7 2.
     let root = ok(&mut agent, "findmnt -n -o SOURCE /");
@@ -723,10 +726,7 @@ fn acceptance(which: &Image, board: &Board) {
             "while ! ip -4 -o addr show | grep -q 'inet {lease}/'; do sleep 1; done; ip -4 -o addr show | grep 'inet {lease}/'"
         ),
     );
-    eprintln!(
-        "RO7 4 {tag}: eth0 on macb, the lease: {}",
-        address.trim()
-    );
+    eprintln!("RO7 4 {tag}: eth0 on macb, the lease: {}", address.trim());
 
     // RO7 3 and 5 on the framebuffer, once cloud-init has stopped writing
     // to it: Enter on the USB keyboard on RP1's first DWC3 host makes the
@@ -879,7 +879,10 @@ macro_rules! ro4 {
 }
 
 ro4!(raspberry_pi_os_lite_reaches_agent_ready_on_the_pi_5, PI5);
-ro4!(raspberry_pi_os_lite_reaches_agent_ready_on_the_pi_500, PI500);
+ro4!(
+    raspberry_pi_os_lite_reaches_agent_ready_on_the_pi_500,
+    PI500
+);
 ro4!(raspberry_pi_os_lite_reaches_agent_ready_on_the_cm5, CM5);
 ro4!(
     raspberry_pi_os_desktop_reaches_agent_ready_on_the_pi_5,

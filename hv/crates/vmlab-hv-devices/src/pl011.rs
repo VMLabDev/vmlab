@@ -377,7 +377,8 @@ impl Snapshot for Pl011 {
         let state: State = serde_json::from_slice(&bytes[SNAPSHOT_MAGIC.len()..])
             .map_err(|error| invalid(&error.to_string()))?;
         let depth = state.depth();
-        if state.read_pos >= depth || state.read_count > depth || state.held.len() > HELD_FIFO_SIZE {
+        if state.read_pos >= depth || state.read_count > depth || state.held.len() > HELD_FIFO_SIZE
+        {
             return Err(invalid("the FIFO position is outside the FIFO"));
         }
         self.state = state;
