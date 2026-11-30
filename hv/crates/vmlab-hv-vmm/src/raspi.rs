@@ -2165,6 +2165,13 @@ fn b2_devices(
     })
 }
 
+/// A register file of tier T2: its base, its size, its kind and its
+/// values at power-on.
+type FileBlock = (u64, u64, Kind, &'static [(u64, u32)]);
+
+/// The RNG200 and the SD card's SDHCI of the Pi 5.
+type B3Devices = (Arc<Mutex<Rng200>>, Arc<Mutex<Sdhci>>);
+
 /// The register files of tier T2 of the Pi 5 (RD4): what the probes of
 /// their drivers write is kept and read back. The calibration of the PCIe
 /// and SATA PHYs reports done at once (`BRCM_RESCAL_STATUS`, bit 0 of the
@@ -2175,7 +2182,7 @@ fn b2_devices(
 /// physical address, big pages of 64K and super pages of 1M (16 and 256
 /// pages of 4K), and the bypass of both; no IOMMU translates here, as no
 /// device behind one is modelled.
-fn b3_files() -> Vec<(u64, u64, Kind, &'static [(u64, u32)])> {
+fn b3_files() -> Vec<FileBlock> {
     const RESCAL_DONE: &[(u64, u32)] = &[(0x8, 1)];
     const IOMMU_INFO: &[(u64, u32)] = &[(0x38, 4 | 6 << 4 | 6 << 8 | 4 << 12 | 8 << 20 | 3 << 28)];
     vec![
@@ -2210,7 +2217,7 @@ fn b3_devices(
     card_image: Option<crate::factory::SharedImage>,
     on_bus: &mut OnBus<'_>,
     disks: &mut Vec<DiskNode>,
-) -> Result<(Arc<Mutex<Rng200>>, Arc<Mutex<Sdhci>>), VmmError> {
+) -> Result<B3Devices, VmmError> {
     let rng = Arc::new(Mutex::new(Rng200::new()));
     on_bus(b3::RNG, rng200::SIZE, rng.clone())?;
     let card = sd_card(desc, card_image, disks)?;
