@@ -74,7 +74,10 @@ mod tests {
     fn the_kernel_cmdline_names_the_devices_and_the_console() {
         let x86 = kernel_cmdline("x86_64");
         assert!(x86.contains("console=ttyS0"), "{x86}");
-        assert!(x86.contains("vmlab.root=/dev/vda vmlab.scratch=/dev/vdb"), "{x86}");
+        assert!(
+            x86.contains("vmlab.root=/dev/vda vmlab.scratch=/dev/vdb"),
+            "{x86}"
+        );
         assert!(kernel_cmdline("aarch64").contains("console=ttyAMA0"));
         assert!(kernel_cmdline("riscv64").contains("console=ttyS0"));
     }

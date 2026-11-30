@@ -2038,7 +2038,8 @@ mod tests {
             );
             let why = vmlab_refusals(m, &arm_host, None);
             assert!(
-                why.iter().any(|w| w.contains("QEMU runs no machine any more")),
+                why.iter()
+                    .any(|w| w.contains("QEMU runs no machine any more")),
                 "{name}: {why:?}"
             );
         }

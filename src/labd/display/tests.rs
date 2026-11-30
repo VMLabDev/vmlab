@@ -269,7 +269,8 @@ async fn grab_does_not_fall_back_to_vnc_on_a_screendump_error() {
 #[tokio::test]
 async fn inputs_are_published_to_the_tap() {
     use crate::record::InputEvent;
-    let (d, host, _rfb, _dumps) = display(false, Screendump::Writes(frames_image()), &frames_image());
+    let (d, host, _rfb, _dumps) =
+        display(false, Screendump::Writes(frames_image()), &frames_image());
     let mut rx = host.tap.attach();
     d.send_keys("ctrl-c").await.unwrap();
     d.type_text("hi", 0).await.unwrap();
