@@ -8,6 +8,8 @@ mod intrinsics;
 mod memo;
 mod publication;
 mod record;
+/// The run loop of compiled code without a guest (3b DESIGN.md G8f).
+pub mod run;
 mod trace;
 pub use globals::Globals;
 #[cfg(feature = "lockstep")]

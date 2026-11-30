@@ -19,9 +19,10 @@
 //!   when `satp` changes, and when the privilege of the data accesses, SUM
 //!   or MXR of a level change.
 //! - G8c. A branch to a constant target in its page is a jump that the
-//!   loop links (`jit::Jit::link`), and every other exit looks its target
-//!   up in the jump cache, whose miss the thunk serves from the block store
-//!   (`serve`). A block that ends at `fence.i` goes to no block itself.
+//!   loop links (`run::Links`), and every other exit looks its target up in
+//!   the jump cache, whose miss the thunk serves from the block store
+//!   (`serve`, `run::serve`). A block that ends at `fence.i` goes to no
+//!   block itself.
 //! - G8d. The helpers of a block (the FP operations and `time`) are direct
 //!   calls of compiled code (`pure_call`). The AMOs, `lr` and `sc` end
 //!   their block and run in the loop: the loop runs them as one step, and
@@ -35,10 +36,13 @@
 //!   block store decide, as for the interpreter, which block holds the code
 //!   of now.
 //!
-//! The loop of compiled code is a second loop beside that of aarch64, over
-//! the same guest-free pieces of `vmlab-hv-tcg-jit` (the region, linking,
-//! the jump cache, the fast TLB, the seat's kick): card C8 did not move the
-//! aarch64 loop behind a trait (DESIGN.md G8f, R1).
+//! The guest-free parts of the loop of compiled code are those of aarch64,
+//! in `vmlab_hv_tcg::run` (DESIGN.md G8f, R1, card C8b): the entry into
+//! compiled code and what it left (`run::enter`), the link that an exit
+//! leaves for the next block (`run::Links`), a miss of the jump cache served
+//! from the block store (`run::Store`, `run::serve`) and the runs that the
+//! replay check compares (`run::check_due`). What stays here knows riscv64:
+//! the shape of a block, the thunk, the fast TLB and when each cache goes.
 //!
 //! Sources read: none beyond the design and the documentation of
 //! `vmlab-hv-tcg-jit`. No code of another JIT was read.
@@ -52,6 +56,7 @@ use crate::pmp::Kind;
 use crate::state::{Privilege, SLOTS, State};
 use std::ffi::c_void;
 use vmlab_hv_tcg::Memory;
+use vmlab_hv_tcg::run::{self, Exit};
 use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Op, Place, Slot};
 use vmlab_hv_tcg_jit as jit;
 
@@ -158,9 +163,9 @@ pub(super) struct Forms {
     /// The memory has watch words: the blocks' pages are watched, and
     /// `Memory::ended_code` counts the writes that ended code.
     watched: bool,
-    /// The exit of the last run through a jump that is not linked: the
-    /// code of its block, the exit, the key and the PC it goes to.
-    pending: Option<(jit::Entry, usize, u32, u64)>,
+    /// The link that the last run left for the next block, under the code
+    /// mark and `Mmu::epoch` of its exit.
+    links: run::Links,
     counts: JitCounts,
 }
 
@@ -188,6 +193,42 @@ pub(super) struct Compiled {
 // own thread (card C6).
 unsafe impl Send for Compiled {}
 
+impl run::Block for Compiled {
+    fn code(&self) -> Option<jit::Entry> {
+        self.entry
+    }
+
+    fn frame(&mut self) -> *mut u64 {
+        self.frame.as_mut_ptr()
+    }
+
+    fn checks(&mut self) -> &mut u32 {
+        &mut self.checks
+    }
+}
+
+/// The block store as a miss of the jump cache looks in it: the block of
+/// the key whose stamp holds for the memory now, with its compiled form.
+struct Current<'a, M> {
+    blocks: &'a super::Blocks,
+    memory: &'a M,
+}
+
+impl<M: Memory> run::Store for Current<'_, M> {
+    type Key = BlockKey;
+    type Block = Compiled;
+
+    fn current(&self, key: &BlockKey) -> Option<&Compiled> {
+        let block = self.blocks.get(key)?;
+        if block.stamp.is_none()
+            || block.stamp != self.memory.code_stamp(block.start, block.len as usize)
+        {
+            return None;
+        }
+        block.compiled.as_deref()
+    }
+}
+
 /// A hart with the JIT forms can move to the thread of its vCPU.
 const _: () = {
     const fn send<T: Send>() {}
@@ -208,7 +249,7 @@ impl Forms {
             mapping: memory.host_mapping(),
             mark: 0,
             watched: false,
-            pending: None,
+            links: run::Links::default(),
             counts: JitCounts::default(),
         })
     }
@@ -233,21 +274,16 @@ impl Forms {
     pub(super) fn forget(&mut self) {
         self.jit.unlink_all();
         self.fast.flush();
-        self.pending = None;
+        self.links.forget();
     }
 
     /// The store dropped the block of `compiled`.
     pub(super) fn drop_compiled(&mut self, compiled: &Compiled) {
-        if let Some(entry) = compiled.entry
-            && self.jit.current(&entry)
-        {
-            self.jit.unlink_to(entry.address);
-        }
-        if self
-            .pending
-            .is_some_and(|(from, ..)| Some(from) == compiled.entry)
-        {
-            self.pending = None;
+        if let Some(entry) = compiled.entry {
+            if self.jit.current(&entry) {
+                self.jit.unlink_to(entry.address);
+            }
+            self.links.forget_from(&entry);
         }
     }
 
@@ -696,21 +732,11 @@ unsafe fn serve<M: Memory>(env: &mut Env<M>) -> u64 {
     if !fetched.page_uniform {
         return 0;
     }
-    let Some(block) = blocks.get(&(pc, fetched.address, BLOCK_LIMIT, env.key)) else {
-        return 0;
-    };
-    if block.stamp.is_none() || block.stamp != memory.code_stamp(block.start, block.len as usize) {
-        return 0;
-    }
-    let Some(entry) = block.compiled.as_ref().and_then(|compiled| compiled.entry) else {
-        return 0;
-    };
-    if jit.fill_shared(pc, u64::from(env.key), &entry) {
-        env.served += 1;
-        entry.address
-    } else {
-        0
-    }
+    let current = Current { blocks, memory };
+    let key = (pc, fetched.address, BLOCK_LIMIT, env.key);
+    let code = run::serve(&current, jit, &key, pc, u64::from(env.key));
+    env.served += u64::from(code != 0);
+    code
 }
 
 impl<M: Memory> Cpu<M> {
@@ -738,7 +764,7 @@ impl<M: Memory> Cpu<M> {
         if mark != forms.mark {
             forms.mark = mark;
             forms.jit.unlink_all();
-            forms.pending = None;
+            forms.links.forget();
             forms.counts.epochs += 1;
         }
         let satp = self.state.csr.satp;
@@ -818,11 +844,11 @@ impl<M: Memory> Cpu<M> {
         // SAFETY: the block lives in the store for the whole run.
         let entry = unsafe { (*compiled).entry }?;
         let pc = key.0;
-        if let Some((from, site, from_key, target)) = forms.pending.take()
-            && from_key == key.3
-            && target == pc
-        {
-            forms.jit.link(&from, site, &entry);
+        let marks = (forms.mark, forms.mmu_epoch);
+        if let Some(pending) = forms.links.take() {
+            forms
+                .links
+                .link(&mut forms.jit, pending, &entry, pc, u64::from(key.3), marks);
         }
         forms.jit.fill(pc, u64::from(key.3), &entry);
 
@@ -837,18 +863,18 @@ impl<M: Memory> Cpu<M> {
         // A checked run runs its block alone, from a copy of what the
         // interpreter starts from (O2).
         // SAFETY: as above.
-        let checked = self.jit_check && unsafe { (*compiled).checks } < CHECK_RUNS;
+        let checked = self.jit_check && run::check_due(unsafe { &mut *compiled }, CHECK_RUNS);
         let before = checked.then(|| (self.state.clone(), self.mmu.clone(), self.reservation));
         if self.jit_check {
             // The run and its replay read one value of `time`.
             self.lines.hold(checked);
         }
-        let run_budget = if checked {
+        let run_budget = run::budget(if checked {
             // SAFETY: as above.
             u64::from(unsafe { (*compiled).instructions })
         } else {
             budget.min(CHUNK)
-        };
+        });
         let mut env = Env::<M> {
             memory: &mut self.memory,
             mmu: &mut self.mmu,
@@ -872,11 +898,10 @@ impl<M: Memory> Cpu<M> {
             misses: 0,
             kicks: 0,
         };
-        let mut context = forms.jit.context(
-            run_budget as i64,
-            thunk::<M> as jit::Thunk,
-            (&raw mut env).cast(),
-        );
+        let env_pointer = &raw mut env;
+        let mut context = forms
+            .jit
+            .context(run_budget, thunk::<M> as jit::Thunk, env_pointer.cast());
         if inline {
             context.reads = forms.fast.table(level, false);
             context.writes = if self.reservation.is_some() {
@@ -885,38 +910,33 @@ impl<M: Memory> Cpu<M> {
                 forms.fast.table(level, true)
             };
         }
-        let context: *mut jit::Context = &mut context;
-        env.context = context;
+        let bind = |context| {
+            // SAFETY: `env` lives to the end of the run, and nothing holds a
+            // reference into it here.
+            unsafe { (*env_pointer).context = context };
+        };
         // SAFETY: the entry is current, its frame and its tag are those of
         // `compiled`, which lives in the store, the slots are the hart's,
         // and every block that a link or the jump cache reaches is in the
         // store too: a block that leaves it is unlinked first.
-        let code = unsafe {
-            forms.jit.enter(
+        let entered = unsafe {
+            run::enter(
+                &forms.jit,
+                compiled,
                 &entry,
-                context,
                 forms.slots.as_mut_ptr(),
-                (*compiled).frame.as_mut_ptr(),
+                context,
+                None,
+                bind,
             )
         };
-        // SAFETY: the context of the run, which no code runs on now.
-        let left = unsafe { jit::seat::left(context) };
-        // SAFETY: as above.
-        let (tag, chained, hits, accesses) = unsafe {
-            (
-                (*context).block.cast::<Compiled>(),
-                (*context).chained,
-                (*context).hits,
-                (*context).accesses,
-            )
-        };
-        let taken = (run_budget as i64 - left) as u32;
+        let taken = entered.taken;
         forms.counts.runs += 1;
-        forms.counts.chained += chained;
-        forms.counts.hits += hits;
+        forms.counts.chained += entered.chained;
+        forms.counts.hits += entered.hits;
         forms.counts.served += env.served;
         forms.counts.misses += env.misses;
-        forms.counts.inline += accesses.saturating_sub(env.misses);
+        forms.counts.inline += entered.accesses.saturating_sub(env.misses);
         forms.counts.kicks += env.kicks;
         let failed = env.failed.take();
         let log = env.log.take();
@@ -924,24 +944,20 @@ impl<M: Memory> Cpu<M> {
             self.state.set_slot(slot, forms.slots[slot] as u64);
         }
         self.state.pc = forms.slots[PC_SLOT] as u64;
+        let pending = entered.pending(&forms.jit, self.state.pc, u64::from(key.3));
+        forms.links.leave(pending, marks);
         // SAFETY: the block that ran last, in the store.
-        let last = unsafe { &*tag };
+        let last = unsafe { &*entered.last };
         // SAFETY: its block, which owns it, in the store.
         let owner = unsafe { &*last.owner };
-        match code {
-            jit::BUDGET if taken == 0 => {
+        match entered.exit {
+            Exit::Budget if taken == 0 => {
                 // The head of the first block found the budget too small: the
                 // interpreter runs it.
                 return None;
             }
-            jit::DONE | jit::BUDGET | jit::LOOKUP => {}
-            code if (jit::CHAIN..jit::CHAIN + jit::SITES as u64).contains(&code) => {
-                if let Some(from) = last.entry {
-                    forms.pending =
-                        Some((from, (code - jit::CHAIN) as usize, key.3, self.state.pc));
-                }
-            }
-            code if code >= LEAVE => {
+            Exit::Done | Exit::Budget | Exit::Lookup | Exit::Chain(_) => {}
+            Exit::Left(code) if code >= LEAVE => {
                 forms.counts.leaves += 1;
                 let exit = &owner.exits[(code - LEAVE) as usize];
                 for (register, place) in &exit.writes {
@@ -965,7 +981,7 @@ impl<M: Memory> Cpu<M> {
                     }
                 });
             }
-            other => panic!("compiled code left with {other:#x} at {:#x}", self.state.pc),
+            other => panic!("compiled code left with {other:?} at {:#x}", self.state.pc),
         }
         if let Some(before) = before {
             // SAFETY: as above.
@@ -973,7 +989,7 @@ impl<M: Memory> Cpu<M> {
             self.check(compiled, before, log, exit, None);
         }
         self.retire(u64::from(taken));
-        if code == jit::DONE
+        if entered.exit == Exit::Done
             && let LoweredNext::Stop { pc, stop } = &owner.exits[owner.last].next
         {
             return Some(self.stop(*pc, *stop, taken, budget));
@@ -996,7 +1012,6 @@ impl<M: Memory> Cpu<M> {
     ) {
         // SAFETY: the block lives in the store.
         let compiled = unsafe { &mut *compiled };
-        compiled.checks += 1;
         if let Some(forms) = self.forms.as_mut() {
             forms.counts.checked += 1;
         }
