@@ -6046,8 +6046,7 @@ impl<M: Memory> Cpu<M> {
                 let key = if key_b { Key::Ib } else { Key::Ia };
                 let elr = self.state.system.regs[exception::elr_row(&self.state)];
                 let sp = self.state.sp();
-                let (target, checked) =
-                    pauth::run(&self.state, Operation::Combined, key, elr, sp);
+                let (target, checked) = pauth::run(&self.state, Operation::Combined, key, elr, sp);
                 if !checked {
                     self.raise(Exception::PointerAuth(key.iss()), pc);
                     return Ok(());

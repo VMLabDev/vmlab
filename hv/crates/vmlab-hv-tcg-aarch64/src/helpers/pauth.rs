@@ -280,11 +280,26 @@ impl Key {
 /// The rows of the low and the high half of each key, in the order of
 /// `Key`.
 const KEY_ROWS: [(usize, usize); 5] = [
-    (sysreg::index("APIAKeyLo_EL1"), sysreg::index("APIAKeyHi_EL1")),
-    (sysreg::index("APIBKeyLo_EL1"), sysreg::index("APIBKeyHi_EL1")),
-    (sysreg::index("APDAKeyLo_EL1"), sysreg::index("APDAKeyHi_EL1")),
-    (sysreg::index("APDBKeyLo_EL1"), sysreg::index("APDBKeyHi_EL1")),
-    (sysreg::index("APGAKeyLo_EL1"), sysreg::index("APGAKeyHi_EL1")),
+    (
+        sysreg::index("APIAKeyLo_EL1"),
+        sysreg::index("APIAKeyHi_EL1"),
+    ),
+    (
+        sysreg::index("APIBKeyLo_EL1"),
+        sysreg::index("APIBKeyHi_EL1"),
+    ),
+    (
+        sysreg::index("APDAKeyLo_EL1"),
+        sysreg::index("APDAKeyHi_EL1"),
+    ),
+    (
+        sysreg::index("APDBKeyLo_EL1"),
+        sysreg::index("APDBKeyHi_EL1"),
+    ),
+    (
+        sysreg::index("APGAKeyLo_EL1"),
+        sysreg::index("APGAKeyHi_EL1"),
+    ),
 ];
 const ISAR1: usize = sysreg::index("ID_AA64ISAR1_EL1");
 
@@ -459,7 +474,13 @@ const ENABLES: u64 = 1 << 31 | 1 << 30 | 1 << 27 | 1 << 13;
 /// regime, and its TCR. The result and whether a check that the model
 /// faults on failed (false: the instruction takes the exception of class
 /// 0x1C).
-pub fn run(state: &State, operation: Operation, key: Key, pointer: u64, modifier: u64) -> (u64, bool) {
+pub fn run(
+    state: &State,
+    operation: Operation,
+    key: Key,
+    pointer: u64,
+    modifier: u64,
+) -> (u64, bool) {
     let Some(controls) = controls(state) else {
         return (pointer, true);
     };

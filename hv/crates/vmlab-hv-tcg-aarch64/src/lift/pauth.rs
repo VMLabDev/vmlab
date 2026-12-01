@@ -80,7 +80,13 @@ pub fn one_data(b: &mut Builder, record: Record, f: &SignAuthOneData) -> Lifted 
     };
     let pointer = b.x(f.rd, 64);
     let modifier = b.x_or_sp(f.rn, 64);
-    let value = run(b, operation, key_of_data_processing(word), pointer, modifier);
+    let value = run(
+        b,
+        operation,
+        key_of_data_processing(word),
+        pointer,
+        modifier,
+    );
     b.set_x(f.rd, 64, value);
     Lifted::Next
 }
@@ -95,7 +101,13 @@ pub fn zero(b: &mut Builder, record: Record, f: &SignAuthZero) -> Lifted {
     };
     let pointer = b.x(f.rd, 64);
     let modifier = b.imm(64, 0);
-    let value = run(b, operation, key_of_data_processing(word), pointer, modifier);
+    let value = run(
+        b,
+        operation,
+        key_of_data_processing(word),
+        pointer,
+        modifier,
+    );
     b.set_x(f.rd, 64, value);
     Lifted::Next
 }
@@ -136,7 +148,13 @@ fn instruction_key(record: Record) -> Key {
 pub fn branch_two(b: &mut Builder, record: Record, f: &AuthBranchTwoOperands) -> Lifted {
     let pointer = b.x(f.rn, 64);
     let modifier = b.x_or_sp(f.rm, 64);
-    let target = run(b, Operation::Combined, instruction_key(record), pointer, modifier);
+    let target = run(
+        b,
+        Operation::Combined,
+        instruction_key(record),
+        pointer,
+        modifier,
+    );
     let link = matches!(record, Record::BLRAA | Record::BLRAB);
     branch::to_register(b, target, link)
 }
@@ -145,7 +163,13 @@ pub fn branch_two(b: &mut Builder, record: Record, f: &AuthBranchTwoOperands) ->
 pub fn branch_one(b: &mut Builder, record: Record, f: &AuthOneOperand) -> Lifted {
     let pointer = b.x(f.rn, 64);
     let modifier = b.imm(64, 0);
-    let target = run(b, Operation::Combined, instruction_key(record), pointer, modifier);
+    let target = run(
+        b,
+        Operation::Combined,
+        instruction_key(record),
+        pointer,
+        modifier,
+    );
     let link = matches!(record, Record::BLRAAZ | Record::BLRABZ);
     branch::to_register(b, target, link)
 }

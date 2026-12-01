@@ -250,8 +250,8 @@ impl Generator {
             70..=74 => self.pauth_return(base, words),
             // The hint forms.
             75..=84 => {
-                let hint = [7, 8, 10, 12, 14, 24, 25, 26, 27, 28, 29, 30, 31]
-                    [self.rng.below(13) as usize];
+                let hint =
+                    [7, 8, 10, 12, 14, 24, 25, 26, 27, 28, 29, 30, 31][self.rng.below(13) as usize];
                 words.push(0xd503_201f | hint << 5);
             }
             _ => self.system_item(words, at, base, image),

@@ -70,9 +70,7 @@ fn meaning_of(model: &CpuModel, name: &str) -> u64 {
             } else {
                 0
             };
-            pac | bit(Extensions::PAN, 23)
-                | bit(Extensions::LSE2, 6)
-                | bit(Extensions::SPECRES, 10)
+            pac | bit(Extensions::PAN, 23) | bit(Extensions::LSE2, 6) | bit(Extensions::SPECRES, 10)
         }
         "SPSR_EL1" | "PSTATE" => bit(Extensions::PAN, 22) | bit(Extensions::UAO, 23),
         _ => 0,
@@ -90,12 +88,7 @@ pub const WHY_LATER: &str = "a register that the leader has and the model does n
 pub const WHY_ID: &str = "an identification value: the leader is another CPU than the model";
 
 impl Lead {
-    pub const ALL: [Self; 4] = [
-        Self::CortexA53,
-        Self::NeoverseN1,
-        Self::Max,
-        Self::MaxPauth,
-    ];
+    pub const ALL: [Self; 4] = [Self::CortexA53, Self::NeoverseN1, Self::Max, Self::MaxPauth];
 
     /// `max`, with or without pointer authentication: the rules of T2 to
     /// T5 that name that leader.
@@ -369,8 +362,9 @@ impl Lead {
         if self == Self::MaxPauth
             && encoding & 0xffe0_0000 == 0xd500_0000
             && state.context.el != 0
-            && sysreg::find((encoding >> 5) as u16)
-                .is_some_and(|row| ROWS[sysreg::redirect_at(row, state.context.el)].name == "TCR_EL1")
+            && sysreg::find((encoding >> 5) as u16).is_some_and(|row| {
+                ROWS[sysreg::redirect_at(row, state.context.el)].name == "TCR_EL1"
+            })
         {
             let value = match encoding & 31 {
                 31 => 0,
@@ -455,10 +449,16 @@ fn authenticated_target(encoding: u32, x: &[u64; 31], state: &State) -> Option<u
         Key::Ia
     };
     let (pointer, modifier) = match format {
-        FormatClass::AuthBranchTwoOperands => (x.get((encoding >> 5 & 31) as usize).copied()?, reg(encoding & 31)),
+        FormatClass::AuthBranchTwoOperands => (
+            x.get((encoding >> 5 & 31) as usize).copied()?,
+            reg(encoding & 31),
+        ),
         FormatClass::AuthOneOperand => (x.get((encoding >> 5 & 31) as usize).copied()?, 0),
         FormatClass::AuthReturn if encoding & 0xffff_fbff == 0xd65f_0bff => (x[30], state.sp()),
-        FormatClass::AuthReturn => (state.system.regs[crate::exception::elr_row(state)], state.sp()),
+        FormatClass::AuthReturn => (
+            state.system.regs[crate::exception::elr_row(state)],
+            state.sp(),
+        ),
         _ => return None,
     };
     let (target, checked) = pauth::run(state, Operation::Combined, key, pointer, modifier);
