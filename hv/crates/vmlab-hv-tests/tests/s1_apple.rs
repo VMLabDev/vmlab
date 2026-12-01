@@ -1220,12 +1220,14 @@ fn linux_with_16k_pages_reaches_the_shell_at_el2_on_8_vcpus_and_restores_a_snaps
     serial.write_all(b"reboot -f\n").unwrap();
     let log = machine.wait_for_count("asahi init: shell", 2);
     assert_eq!(log.matches("m1n1 v1.9.9").count(), 2, "m1n1 ran again");
-    assert_eq!(
-        log.matches("CPU: All CPU(s) started at EL2").count(),
-        2,
-        "{}",
-        machine.diagnostics()
-    );
+    let second = &log[log.rfind("m1n1 v1.9.9").unwrap()..];
+    for line in ["Running in EL2", "CPU: All CPU(s) started at EL2"] {
+        assert!(
+            second.contains(line),
+            "the second boot lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
     let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
     assert!(hv.contains("the watchdog bit"), "{hv}");
     eprintln!("== serial ==\n{}", machine.serial());

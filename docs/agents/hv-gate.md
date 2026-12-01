@@ -78,7 +78,9 @@ cache miss needs `clang`, `ld.lld`, the LLVM binutils, `dtc` and `fdtput`,
 `cpio`, `bc` or busybox's, the U-Boot host tool headers (OpenSSL, GnuTLS,
 libuuid), `uv` for the P4 client, and a Rust toolchain with `rust-src` for
 m1n1 (`M1N1_RUSTUP_TOOLCHAIN`, by default the toolchain active outside the
-repository).
+repository). U-Boot is built with Arm's GNU toolchain that
+`scripts/guest-toolchains.sh` pins, which the script fetches by its sha256
+into the same cache.
 
 Test VM permits count only this user's vmlab test VMs through shared slot
 locks in `/tmp/vmlab-hv-vm-slots-<uid>`, across checkouts and test processes.
