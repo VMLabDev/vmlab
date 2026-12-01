@@ -15,19 +15,56 @@
 //! `src/smp.c` (the reset address at offset 0, with its lock bit). Read
 //! for facts, nothing copied.
 
-use crate::{BusDevice, DeviceError, Resettable};
+use crate::{BusDevice, DeviceError, Resettable, Snapshot};
 
 /// A block of `size` bytes that keeps what is written. Accesses of 1, 2,
 /// 4 and 8 bytes; it reads 0 at reset.
 pub struct RegisterFile {
     bytes: Vec<u8>,
+    /// The key of its snapshot section (card Z5).
+    id: String,
 }
 
 impl RegisterFile {
     pub fn new(size: u64) -> Self {
         Self {
             bytes: vec![0; size as usize],
+            id: "apple/regfile".into(),
         }
+    }
+
+    /// The same, with the key of its snapshot section: the machine names
+    /// each block by its address.
+    pub fn named(size: u64, id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            ..Self::new(size)
+        }
+    }
+
+    /// The words of 8 bytes that are not zero, by offset: what a snapshot
+    /// keeps of a block that is mostly zero.
+    fn saved(&self) -> Vec<(u64, u64)> {
+        self.bytes
+            .chunks(8)
+            .enumerate()
+            .filter(|(_, chunk)| chunk.iter().any(|byte| *byte != 0))
+            .map(|(at, _)| (at as u64 * 8, self.read_u64(at as u64 * 8)))
+            .collect()
+    }
+
+    fn restore(&mut self, id: &str, words: Vec<(u64, u64)>) -> Result<(), DeviceError> {
+        if words
+            .iter()
+            .any(|(offset, _)| offset % 8 != 0 || *offset >= self.bytes.len() as u64)
+        {
+            return Err(DeviceError::State(format!("{id}: a word outside the block")));
+        }
+        self.bytes.fill(0);
+        for (offset, value) in words {
+            self.write_u64(offset, value);
+        }
+        Ok(())
     }
 
     /// The 64-bit word at `offset`, for the machine.
@@ -77,6 +114,23 @@ impl Resettable for RegisterFile {
     }
 }
 
+/// The words that are not zero (card Z5).
+impl Snapshot for RegisterFile {
+    fn state_id(&self) -> String {
+        self.id.clone()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        super::save_json(&self.id, &self.saved())
+    }
+
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        let id = self.id.clone();
+        let words = super::load_json(&id, state)?;
+        self.restore(&id, words)
+    }
+}
+
 /// The block of one CPU cluster's frequency control, as m1n1 sees it from
 /// its base (`0x2_10e0_0000` for the E cluster, `0x2_11e0_0000` for the P
 /// cluster of the T8103).
@@ -110,6 +164,13 @@ impl Cpufreq {
             file: RegisterFile::new(CPUFREQ_SIZE),
         }
     }
+
+    /// The same, with the key of its snapshot section (card Z5).
+    pub fn named(id: impl Into<String>) -> Self {
+        Self {
+            file: RegisterFile::named(CPUFREQ_SIZE, id),
+        }
+    }
 }
 
 impl BusDevice for Cpufreq {
@@ -138,6 +199,20 @@ impl BusDevice for Cpufreq {
 impl Resettable for Cpufreq {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.file.reset()
+    }
+}
+
+impl Snapshot for Cpufreq {
+    fn state_id(&self) -> String {
+        self.file.state_id()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        self.file.save_state()
+    }
+
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        self.file.restore_state(state)
     }
 }
 

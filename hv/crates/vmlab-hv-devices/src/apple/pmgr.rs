@@ -30,7 +30,7 @@
 
 use std::collections::HashMap;
 
-use crate::{BusDevice, DeviceError, Resettable};
+use crate::{BusDevice, DeviceError, Resettable, Snapshot};
 
 /// The power state range of each block (`reg` of the Linux nodes).
 pub const PMGR_STATES: u64 = 0x1_4000;
@@ -154,6 +154,49 @@ impl Resettable for PowerManager {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.words.clear();
         self.starts = 0;
+        Ok(())
+    }
+}
+
+/// The words that were written, and the starts that the machine has not
+/// taken (card Z5).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    words: Vec<(u64, u32)>,
+    starts: u32,
+}
+
+impl Snapshot for PowerManager {
+    fn state_id(&self) -> String {
+        if self.cpu_start {
+            "apple/pmgr".into()
+        } else {
+            "apple/pmgr-mini".into()
+        }
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        let mut words: Vec<(u64, u32)> = self.words.iter().map(|(k, v)| (*k, *v)).collect();
+        words.sort_unstable();
+        super::save_json(
+            &self.state_id(),
+            &Saved {
+                words,
+                starts: self.starts,
+            },
+        )
+    }
+
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        let saved: Saved = super::load_json(&self.state_id(), state)?;
+        if saved.words.iter().any(|(offset, _)| *offset >= self.size()) {
+            return Err(DeviceError::State(format!(
+                "{}: a word outside the block",
+                self.state_id()
+            )));
+        }
+        self.words = saved.words.into_iter().collect();
+        self.starts = saved.starts;
         Ok(())
     }
 }

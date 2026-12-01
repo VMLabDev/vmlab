@@ -5,7 +5,11 @@
 //! flash bank of the variables and the host bridge. A Raspberry Pi (phase
 //! raspi, RG7) has its interrupt controllers and the PL011 here: the GIC of
 //! group B2 (RC7), or the ARM-local and the legacy controller of group B1
-//! (RC13); its other devices are nodes of the registry (`raspi.rs`). The virtio functions,
+//! (RC13); its other devices are nodes of the registry (`raspi.rs`). The
+//! Apple M1 (phase asahi, card Z5) has its CPUs, which CPUs are on and the
+//! counter here, and every device of its own in the registry (`apple.rs`).
+//! A CPU with EL2 keeps its level up to EL2 and the two timers of EL2
+//! beside the two of EL1&0. The virtio functions,
 //! the BARs of the PCI root and RAM go through the common path of
 //! `snapshot.rs`.
 //!
@@ -75,6 +79,11 @@ pub(crate) struct SavedCpu {
     regs: Vec<(String, u64)>,
     /// The physical and the virtual timer: control and compare value.
     timers: [(u8, u64); 2],
+    /// The physical and the virtual timer of EL2, on a model with EL2
+    /// (phase asahi E7, card Z5). A snapshot from before them has none,
+    /// and both are off there.
+    #[serde(default)]
+    hyp_timers: [(u8, u64); 2],
 }
 
 impl SavedCpu {
@@ -105,9 +114,11 @@ impl SavedCpu {
                 .zip(state.system.regs)
                 .map(|(row, value)| (row.name.into(), value))
                 .collect(),
-            // The timers of EL2 belong to a model with EL2, whose snapshots
-            // come with its entry at EL2 (card Z5 of phase asahi).
             timers: [0, 1].map(|at| {
+                let timer = state.system.timers[at];
+                (timer.control, timer.compare)
+            }),
+            hyp_timers: [2, 3].map(|at| {
                 let timer = state.system.timers[at];
                 (timer.control, timer.compare)
             }),
@@ -154,10 +165,13 @@ impl SavedCpu {
             Some(rows) if self.slots.len() == SAVED_SLOTS => rows,
             _ => return Err("the snapshot has another register file than this CPU".into()),
         };
-        if self.el > 1
+        let top = if state.has_el2() { 2 } else { 1 };
+        if self.el > top
             || self.daif > 0xf
             || self.btype > 3
             || self.timers.iter().any(|(control, _)| *control > 3)
+            || self.hyp_timers.iter().any(|(control, _)| *control > 3)
+            || (!state.has_el2() && self.hyp_timers.iter().any(|timer| *timer != (0, 0)))
         {
             return Err("the CPU state is outside what this CPU can be in".into());
         }
@@ -196,7 +210,12 @@ impl SavedCpu {
         }
         state.take_dit_ssbs(u64::from(self.dit) << 24 | u64::from(self.ssbs) << 12);
         state.take_btype(u64::from(self.btype) << 10);
-        for (timer, (control, compare)) in state.system.timers.iter_mut().zip(self.timers) {
+        for (timer, (control, compare)) in state
+            .system
+            .timers
+            .iter_mut()
+            .zip(self.timers.into_iter().chain(self.hyp_timers))
+        {
             *timer = Timer { control, compare };
         }
         // FP access and the tag bits of the context follow from the
@@ -259,15 +278,11 @@ impl Virt {
         if let Some(raspi) = &self.raspi {
             raspi.snapshots()?;
         }
-        // Nor does an Apple M1 before card Z5 of phase asahi.
-        if self.apple.is_some() {
-            return Err("an Apple M1 machine takes no snapshot yet".into());
-        }
         // A Raspberry Pi has no ECAM host bridge: its PCIe host is a
-        // section of the registry.
+        // section of the registry. An Apple M1 has no PCI host at all.
         let bridge = match &self.bridge {
             Some(bridge) => Some(bridge),
-            None if self.raspi.is_some() => None,
+            None if self.raspi.is_some() || self.apple.is_some() => None,
             None => return Err("the machine has no PCI host bridge".into()),
         };
         for (id, vcpu) in self.vcpus.iter().enumerate() {
@@ -296,13 +311,9 @@ impl Virt {
         if let Some(raspi) = &self.raspi {
             raspi.snapshots()?;
         }
-        // Nor does an Apple M1 before card Z5 of phase asahi.
-        if self.apple.is_some() {
-            return Err("an Apple M1 machine takes no snapshot yet".into());
-        }
         let bridge_device = match &self.bridge {
             Some(bridge) => Some(bridge),
-            None if self.raspi.is_some() => None,
+            None if self.raspi.is_some() || self.apple.is_some() => None,
             None => return Err("the machine has no PCI host bridge".into()),
         };
         let mut states = Vec::with_capacity(self.vcpus.len());
@@ -383,6 +394,48 @@ mod tests {
         assert_eq!(saved.slots[35..39], [[1, 0], [0, 0], [0, 0], [0, 0]]);
         assert_eq!(saved.slots[39 + 5], [u64::MAX - 7, u64::MAX]);
         assert_eq!(back.state(&sysreg::V8_0).unwrap(), state);
+    }
+
+    /// Card Z5 of phase asahi: a CPU of `apple-m1` at EL2, with a timer of
+    /// EL2 armed, comes back at EL2 with its timer; a level above EL2, or
+    /// above EL1 on a model without EL2, is refused, and so is a timer of
+    /// EL2 on a model without EL2.
+    #[test]
+    fn a_cpu_state_at_el2_comes_back_with_the_timers_of_el2() {
+        let mut state = State::reset_at_el2(0x8_0080_0000, &sysreg::APPLE_M1_ICESTORM);
+        state.set_x(1, 0x55);
+        state.system.timers[2] = Timer {
+            control: Timer::ENABLE,
+            compare: 1234,
+        };
+        state.system.timers[3] = Timer {
+            control: Timer::ENABLE | Timer::IMASK,
+            compare: 77,
+        };
+        let saved = SavedCpu::of(&state);
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        let back: SavedCpu = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(back.el, 2);
+        assert_eq!(
+            back.state(&sysreg::APPLE_M1_ICESTORM).unwrap(),
+            state,
+            "the same state at EL2"
+        );
+        let mut level = SavedCpu::of(&state);
+        level.el = 3;
+        assert!(level.state(&sysreg::APPLE_M1_ICESTORM).is_err());
+        // A snapshot from before the timers of EL2 reads them as off.
+        let mut old: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        old.as_object_mut().unwrap().remove("hyp_timers");
+        let old: SavedCpu = serde_json::from_value(old).unwrap();
+        assert_eq!(old.hyp_timers, [(0, 0); 2]);
+        // A model without EL2 takes neither EL2 nor its timers.
+        let mut el1 = SavedCpu::of(&State::reset(0));
+        el1.el = 2;
+        assert!(el1.state(&sysreg::V8_0).is_err());
+        let mut timers = SavedCpu::of(&State::reset(0));
+        timers.hyp_timers[0] = (1, 5);
+        assert!(timers.state(&sysreg::V8_0).is_err());
     }
 
     #[test]

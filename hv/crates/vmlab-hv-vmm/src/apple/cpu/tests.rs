@@ -169,6 +169,67 @@ fn the_fiq_line_is_high_while_any_source_is() {
     assert!(!f.fiq(0), "a reset clears the pending bit");
 }
 
+/// A2b of card Z5 under `apple-m1`: the guest timers reach the FIQ line
+/// only while their bit of `VM_TMR_FIQ_ENA_EL2` is set (bit 0 the virtual,
+/// bit 1 the physical, as Linux's AIC driver writes them), the timers of
+/// EL2 and the fast IPI always do, and a start of the core puts the row
+/// back at the page's 3. The CPU of the bring-up gates nothing.
+#[test]
+fn vm_tmr_fiq_ena_lets_the_guest_timers_reach_the_fiq_line_under_apple_m1() {
+    let line = Arc::new(Line::default());
+    let cores = Cores::with_model(
+        Model::AppleM1,
+        vec![Arc::new(CoreFiq::new(line.clone()))],
+        Arc::new(|| 0),
+    );
+    let state = State::reset_at_el2(0, model(0));
+    let high = || line.0.load(Ordering::SeqCst);
+    let source = |source| FiqSource {
+        fiq: cores.fiq(0).clone(),
+        source,
+    };
+    assert_eq!(cores.register(0, &state, VM_TMR_FIQ_ENA, None), Some(3));
+    let (physical, virtual_) = (source(FIQ_TIMER_PHYSICAL), source(FIQ_TIMER_VIRTUAL));
+    physical.set_level(true);
+    assert!(high(), "the page's 3 lets both through");
+    // Linux at EL2 clears both (`aic_init_cpu`).
+    cores.register(0, &state, VM_TMR_FIQ_ENA, Some(0));
+    assert!(!high(), "the physical guest timer no longer reaches the line");
+    virtual_.set_level(true);
+    assert!(!high());
+    cores.register(0, &state, VM_TMR_FIQ_ENA, Some(1));
+    assert!(high(), "bit 0 is the virtual guest timer");
+    cores.register(0, &state, VM_TMR_FIQ_ENA, Some(0));
+    virtual_.set_level(false);
+    cores.register(0, &state, VM_TMR_FIQ_ENA, Some(2));
+    assert!(high(), "bit 1 is the physical guest timer");
+    cores.register(0, &state, VM_TMR_FIQ_ENA, Some(0));
+    physical.set_level(false);
+    for source in [FIQ_TIMER_HYP_PHYSICAL, FIQ_TIMER_HYP_VIRTUAL] {
+        let timer = FiqSource {
+            fiq: cores.fiq(0).clone(),
+            source,
+        };
+        timer.set_level(true);
+        assert!(high(), "a timer of EL2 is no guest timer");
+        timer.set_level(false);
+        assert!(!high());
+    }
+    physical.set_level(true);
+    cores.start_core(0);
+    assert!(high(), "a start puts the row back at 3");
+    assert_eq!(cores.register(0, &state, VM_TMR_FIQ_ENA, None), Some(3));
+
+    let f = cores(1);
+    let timer = FiqSource {
+        fiq: f.cores.fiq(0).clone(),
+        source: FIQ_TIMER_PHYSICAL,
+    };
+    f.msr(0, VM_TMR_FIQ_ENA, 0);
+    timer.set_level(true);
+    assert!(f.fiq(0), "the bring-up CPU gates nothing");
+}
+
 /// P2 of phase asahi for card Z3: a flat image of our own, with no
 /// firmware, runs on one core of each type of `apple-m1` with the machine's
 /// register hook. For each Apple register of the table, and for the two
@@ -395,11 +456,11 @@ mod p2 {
     }
 
     #[test]
-    fn the_two_core_types_of_apple_m1_have_their_identity_and_the_sets_of_vmlab_v8_5() {
-        use vmlab_hv_tcg_aarch64::sysreg::{APPLE_M1_FIRESTORM, APPLE_M1_ICESTORM, V8_5};
+    fn the_two_core_types_of_apple_m1_have_their_identity_and_the_sets_of_vmlab_v8_5_el2() {
+        use vmlab_hv_tcg_aarch64::sysreg::{APPLE_M1_FIRESTORM, APPLE_M1_ICESTORM, V8_5_EL2};
         let ice = State::reset_as(0, &APPLE_M1_ICESTORM);
         let fire = State::reset_as(0, &APPLE_M1_FIRESTORM);
-        let v85 = State::reset_as(0, &V8_5);
+        let v85 = State::reset_as(0, &V8_5_EL2);
         let at = sysreg::index;
         assert_eq!(ice.system.regs[at("MIDR_EL1")], midr(0));
         assert_eq!(fire.system.regs[at("MIDR_EL1")], midr(4));
@@ -410,7 +471,6 @@ mod p2 {
             "ID_AA64ISAR0_EL1",
             "ID_AA64ISAR1_EL1",
             "ID_AA64ISAR2_EL1",
-            "ID_AA64MMFR0_EL1",
             "ID_AA64MMFR1_EL1",
             "ID_AA64MMFR2_EL1",
             "ID_AA64DFR0_EL1",
@@ -426,12 +486,20 @@ mod p2 {
                 "{name}"
             );
         }
-        // No EL2 (Z5), no pointer authentication (C4): the APA, API, GPA
-        // and GPI fields of ID_AA64ISAR1_EL1 are 0.
-        assert_eq!(ice.system.regs[at("ID_AA64PFR0_EL1")] >> 8 & 0xf, 0);
+        // EL2 with VHE (Z5, E1), and no pointer authentication (C4): the
+        // APA, API, GPA and GPI fields of ID_AA64ISAR1_EL1 are 0. The
+        // physical address size is the M1's 40 bits (Z3, U3), not the 52
+        // of `vmlab-v8.5-el2`'s leader.
+        assert_eq!(ice.system.regs[at("ID_AA64PFR0_EL1")] >> 8 & 0xf, 1);
+        assert_eq!(ice.system.regs[at("ID_AA64MMFR1_EL1")] >> 8 & 0xf, 1);
+        assert_eq!(ice.system.regs[at("ID_AA64MMFR0_EL1")] & 0xf, 2);
         assert_eq!(ice.system.regs[at("ID_AA64ISAR1_EL1")] & 0xff00_0ff0, 0);
-        assert!(!ice.has_el2());
-        assert_eq!(APPLE_M1_ICESTORM.features, V8_5.features);
+        assert!(ice.has_el2() && fire.has_el2());
+        assert_eq!(
+            ice.system.regs[sysreg::reg::HCR_EL2] & sysreg::HCR_E2H,
+            sysreg::HCR_E2H
+        );
+        assert_eq!(APPLE_M1_ICESTORM.features, V8_5_EL2.features);
         assert_ne!(APPLE_M1_ICESTORM.ccsidr, APPLE_M1_FIRESTORM.ccsidr);
         assert_eq!(Model::AppleM1.cpu(3).ccsidr, APPLE_M1_ICESTORM.ccsidr);
         assert_eq!(Model::AppleM1.cpu(7).ccsidr, APPLE_M1_FIRESTORM.ccsidr);

@@ -40,7 +40,7 @@ use std::io::Write;
 use std::sync::Arc;
 
 use crate::serial::SerialOut;
-use crate::{BusDevice, DeviceError, IrqLine, Resettable};
+use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
 
 /// The size of the register block: one 16K page, as the ADT names it.
 pub const SIZE: u64 = 0x4000;
@@ -84,7 +84,7 @@ pub const UFSTAT_RXFULL: u32 = 1 << 8;
 const UFCON_RX_RESET: u32 = 1 << 1;
 const UFCON_TX_RESET: u32 = 1 << 2;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct State {
     ulcon: u32,
     ucon: u32,
@@ -237,6 +237,32 @@ impl BusDevice for S5lUart {
 impl Resettable for S5lUart {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.state = State::default();
+        self.update();
+        Ok(())
+    }
+}
+
+/// The registers and the receive FIFO (card Z5). What left the port is
+/// gone, as on the wire.
+impl Snapshot for S5lUart {
+    fn state_id(&self) -> String {
+        "apple/uart0".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        super::save_json(&self.state_id(), &self.state)
+    }
+
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        let restored: State = super::load_json(&self.state_id(), state)?;
+        if restored.rx.len() > FIFO_SIZE {
+            return Err(DeviceError::State(
+                "apple/uart0: more received bytes than the FIFO holds".into(),
+            ));
+        }
+        self.state = restored;
+        // The line takes the level of the restored state.
+        self.level = !self.interrupt();
         self.update();
         Ok(())
     }

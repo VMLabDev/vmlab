@@ -1183,14 +1183,16 @@ pub static V8_5_EL2: CpuModel = CpuModel {
 /// counts and the cache type of the table. `AIDR_EL1` (W1, "System
 /// Registers") is 0: no `MUL53`, no page compression, no state retention
 /// across a deep WFI, no AMX, no TSO bit, no GXF, no APFLG and no PSRV,
-/// which is what this model has (A5, C8). EL2 is absent in the
-/// identification as it is in the model until the entry at EL2 (card Z5).
+/// which is what this model has (A5, C8). EL2 with VHE is in the model and
+/// in the identification (card Z5, E1): EL2 1 in `ID_AA64PFR0_EL1` and VH 1
+/// in `ID_AA64MMFR1_EL1`, with HCR_EL2.E2H reading as one, as Linux says of
+/// these CPUs (`el2_setup.h`).
 const APPLE_M1_RESETS: [(&str, u64); 8] = [
-    ("ID_AA64PFR0_EL1", 0x0001_0000_1011_0011),
+    ("ID_AA64PFR0_EL1", 0x0001_0000_1011_0111),
     ("ID_AA64PFR1_EL1", 0x20),
     ("ID_AA64ISAR0_EL1", 0x0221_1001_1021_2120),
     ("ID_AA64ISAR1_EL1", 0x0111_0021_1002),
-    ("ID_AA64MMFR1_EL1", 0x0021_1000),
+    ("ID_AA64MMFR1_EL1", 0x0021_1100),
     ("ID_AA64MMFR2_EL1", 0x1000_0011_0000_0010),
     ("ID_AA64MMFR0_EL1", 0x0f10_0022),
     ("AIDR_EL1", 0),
@@ -1246,7 +1248,7 @@ pub static APPLE_M1_ICESTORM: CpuModel = CpuModel {
     resets: &APPLE_M1_ICESTORM_RESETS,
     ccsidr: CCSIDR_ICESTORM,
     features: V8_5.features,
-    extensions: V8_5_EXTENSIONS,
+    extensions: V8_5_EXTENSIONS.with(Extensions::EL2),
 };
 
 /// The Firestorm core of `apple-m1`.
@@ -1255,7 +1257,7 @@ pub static APPLE_M1_FIRESTORM: CpuModel = CpuModel {
     resets: &APPLE_M1_FIRESTORM_RESETS,
     ccsidr: CCSIDR_FIRESTORM,
     features: V8_5.features,
-    extensions: V8_5_EXTENSIONS,
+    extensions: V8_5_EXTENSIONS.with(Extensions::EL2),
 };
 
 /// The sets of card Y8 (phase-aarch64-v8x L4 to L8).

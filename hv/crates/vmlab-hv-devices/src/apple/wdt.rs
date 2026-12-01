@@ -32,7 +32,7 @@
 
 use std::sync::Arc;
 
-use crate::{BusDevice, DeviceError, IrqLine, Resettable};
+use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
 
 /// The size of the register block (`reg` of the Linux node).
 pub const SIZE: u64 = 0x4000;
@@ -55,7 +55,7 @@ pub const CTRL_RESET_EN: u32 = 1 << 2;
 /// The counts of the machine's 24 MHz counter now.
 pub type Counter = Arc<dyn Fn() -> u64 + Send + Sync>;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Set {
     /// The counter's value at `since`.
     count: u32,
@@ -204,6 +204,30 @@ impl BusDevice for Watchdog {
 impl Resettable for Watchdog {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.power_on();
+        self.update(false);
+        Ok(())
+    }
+}
+
+/// The three sets (card Z5). Each counts from the machine's counter, which
+/// a restore puts back before the devices: so the counts and the time left
+/// to a bite come back as they were.
+impl Snapshot for Watchdog {
+    fn state_id(&self) -> String {
+        "apple/wdt".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        super::save_json(&self.state_id(), &self.sets)
+    }
+
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        self.sets = super::load_json(&self.state_id(), state)?;
+        let level = self
+            .sets
+            .iter()
+            .any(|set| set.ctrl & (CTRL_IRQ_EN | CTRL_IRQ_STATUS) == CTRL_IRQ_EN | CTRL_IRQ_STATUS);
+        self.level = !level;
         self.update(false);
         Ok(())
     }

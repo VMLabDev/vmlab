@@ -62,9 +62,19 @@
 //!   the machine's next poll after its count, within a millisecond.
 //! - **The FIQ line (H5).** High while one of its sources is: the physical
 //!   and the virtual timer of the core (their outputs, which the core
-//!   masks with `IMASK`), and the fast IPI pending bit. The PMU interrupt
-//!   is no source before card Z6. `VM_TMR_FIQ_ENA_EL2` and the timers of
-//!   EL2 are the entry at EL2 (card Z5).
+//!   masks with `IMASK`), the fast IPI pending bit, and the physical and
+//!   the virtual timer of EL2 (card Z5, E7), which a kernel at EL2 uses
+//!   through the names of the EL0 timers. The PMU interrupt is no source
+//!   before card Z6.
+//! - **`VM_TMR_FIQ_ENA_EL2` (A2b, card Z5).** Under `apple-m1` the two
+//!   guest timers, those of EL1&0, reach the FIQ line only while their bit
+//!   is set: bit 0 the virtual, bit 1 the physical (W4, `irq-apple-aic.c`).
+//!   The row starts at the page's 3, so a kernel at EL1 gets its timer as
+//!   before. Linux at EL2 clears both and takes its timer from the EL2
+//!   timers. Mark E: Linux at EL2. `VM_TMR_LR_EL2` (not in the page) and
+//!   bit 20 of `HACR_EL2`, which W1 names beside it, are not built: no
+//!   guest of this card uses them (mark D). The CPU of the bring-up has no
+//!   EL2, and its guest timers always reach the line.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -294,14 +304,39 @@ pub const STORED: &[(&str, u16)] = &[
     ("UPMSR", row(7, 15, 6, 4)),
 ];
 
-/// The FIQ sources of a core.
+/// The FIQ sources of a core: the physical and the virtual timer of EL1&0
+/// (the guest timers), the fast IPI, and the two timers of EL2 (card Z5).
 pub const FIQ_TIMER_PHYSICAL: u32 = 1 << 0;
 pub const FIQ_TIMER_VIRTUAL: u32 = 1 << 1;
 pub const FIQ_FAST_IPI: u32 = 1 << 2;
+pub const FIQ_TIMER_HYP_PHYSICAL: u32 = 1 << 3;
+pub const FIQ_TIMER_HYP_VIRTUAL: u32 = 1 << 4;
 
-/// The FIQ line of one core and the levels of its sources.
+/// `VM_TMR_FIQ_ENA_EL2` (A2b): bit 0 lets the virtual guest timer raise the
+/// FIQ, bit 1 the physical one (W4, `irq-apple-aic.c`).
+pub const VM_TMR_FIQ_ENA: u16 = row(5, 15, 1, 3);
+const VM_TMR_FIQ_ENABLE_V: u64 = 1 << 0;
+const VM_TMR_FIQ_ENABLE_P: u64 = 1 << 1;
+
+/// The FIQ sources that `VM_TMR_FIQ_ENA_EL2` of `value` lets through.
+fn fiq_mask(value: u64) -> u32 {
+    let mut mask = !(FIQ_TIMER_PHYSICAL | FIQ_TIMER_VIRTUAL);
+    if value & VM_TMR_FIQ_ENABLE_V != 0 {
+        mask |= FIQ_TIMER_VIRTUAL;
+    }
+    if value & VM_TMR_FIQ_ENABLE_P != 0 {
+        mask |= FIQ_TIMER_PHYSICAL;
+    }
+    mask
+}
+
+/// The FIQ line of one core, the levels of its sources, and the sources
+/// that reach the line (A2b: the guest timers only while
+/// `VM_TMR_FIQ_ENA_EL2` lets them).
 pub struct CoreFiq {
-    sources: Mutex<u32>,
+    /// The levels of the sources, and the mask of those that reach the
+    /// line.
+    sources: Mutex<(u32, u32)>,
     line: Arc<dyn IrqLine>,
 }
 
@@ -309,28 +344,47 @@ impl CoreFiq {
     pub fn new(line: Arc<dyn IrqLine>) -> Self {
         line.set_level(false);
         Self {
-            sources: Mutex::new(0),
+            sources: Mutex::new((0, u32::MAX)),
             line,
         }
     }
 
-    /// Set the level of `source`, and the line to whether any is high.
-    pub fn set(&self, source: u32, high: bool) {
+    /// Change the levels or the mask, and the line to whether a source that
+    /// reaches it is high.
+    fn update(&self, change: impl FnOnce(&mut (u32, u32))) {
         let mut sources = self.sources.lock();
-        let before = *sources != 0;
-        if high {
-            *sources |= source;
-        } else {
-            *sources &= !source;
-        }
-        let after = *sources != 0;
+        let before = sources.0 & sources.1 != 0;
+        change(&mut sources);
+        let after = sources.0 & sources.1 != 0;
         if before != after {
             self.line.set_level(after);
         }
     }
 
+    /// Set the level of `source`.
+    pub fn set(&self, source: u32, high: bool) {
+        self.update(|(levels, _)| {
+            if high {
+                *levels |= source;
+            } else {
+                *levels &= !source;
+            }
+        });
+    }
+
+    /// Let the sources of `mask` reach the line, and no others.
+    pub fn set_mask(&self, mask: u32) {
+        self.update(|(_, current)| *current = mask);
+    }
+
+    /// The levels of the sources, whether they reach the line or not.
     pub fn sources(&self) -> u32 {
-        *self.sources.lock()
+        self.sources.lock().0
+    }
+
+    /// The sources that reach the line.
+    pub fn mask(&self) -> u32 {
+        self.sources.lock().1
     }
 }
 
@@ -461,7 +515,26 @@ impl Cores {
     pub fn start_core(&self, id: usize) {
         self.rows[id].lock().reset();
         self.fiq[id].set(FIQ_FAST_IPI, false);
+        self.apply_fiq_mask(id);
         self.deferred.lock()[id] = None;
+    }
+
+    /// Give the FIQ line of core `id` the mask of its `VM_TMR_FIQ_ENA_EL2`
+    /// (A2b). Under `apple-m1` only: the CPU of the bring-up has no EL2, and
+    /// its guest timers always reach the line.
+    fn apply_fiq_mask(&self, id: usize) {
+        let mask = match self.model {
+            Model::Bringup => u32::MAX,
+            Model::AppleM1 => {
+                let rows = self.rows[id].lock();
+                let value = rows
+                    .rows
+                    .binary_search_by_key(&VM_TMR_FIQ_ENA, |row| row.0)
+                    .map_or(0, |at| rows.values[at]);
+                fiq_mask(value)
+            }
+        };
+        self.fiq[id].set_mask(mask);
     }
 
     /// Put every core and the machine's register in their reset state.
@@ -582,9 +655,125 @@ impl Cores {
                 if let Some(value) = write {
                     rows.values[at] = value;
                 }
-                Some(rows.values[at])
+                let value = rows.values[at];
+                drop(rows);
+                if write.is_some() && encoding == VM_TMR_FIQ_ENA {
+                    self.apply_fiq_mask(id);
+                }
+                Some(value)
             }
         }
+    }
+}
+
+/// The state of the cores in a snapshot (card Z5): the value of each Apple
+/// register of each core by its encoding, the fast IPI pending at each
+/// core, `IPI_CR_EL1`, and the count at which each deferred request
+/// arrives, on the machine's counter, which a restore puts back first. The
+/// timers drive their FIQ sources again when the vCPUs take their state.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedCores {
+    model: String,
+    rows: Vec<Vec<(u16, u64)>>,
+    pending: Vec<bool>,
+    ipi_cr: u64,
+    deferred: Vec<Option<u64>>,
+}
+
+impl Model {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Bringup => "vmlab-v8.0",
+            Self::AppleM1 => "apple-m1",
+        }
+    }
+}
+
+impl Cores {
+    /// The state of the cores, as the bytes of a snapshot section.
+    pub fn save(&self) -> Result<Vec<u8>, String> {
+        let saved = SavedCores {
+            model: self.model.name().into(),
+            rows: self
+                .rows
+                .iter()
+                .map(|rows| {
+                    let rows = rows.lock();
+                    rows.rows
+                        .iter()
+                        .zip(&rows.values)
+                        .map(|(row, value)| (row.0, *value))
+                        .collect()
+                })
+                .collect(),
+            pending: self
+                .fiq
+                .iter()
+                .map(|fiq| fiq.sources() & FIQ_FAST_IPI != 0)
+                .collect(),
+            ipi_cr: *self.ipi_cr.lock(),
+            deferred: self.deferred.lock().clone(),
+        };
+        serde_json::to_vec(&saved).map_err(|e| format!("apple/cores: {e}"))
+    }
+
+    /// Put the cores into the state of `bytes`. Nothing changes when they
+    /// are of another model, count or register set.
+    pub fn restore(&self, bytes: &[u8]) -> Result<(), String> {
+        let saved: SavedCores =
+            serde_json::from_slice(bytes).map_err(|e| format!("apple/cores: {e}"))?;
+        if saved.model != self.model.name() {
+            return Err(format!(
+                "apple/cores: the snapshot is of the CPU model {}, and this machine has {}",
+                saved.model,
+                self.model.name()
+            ));
+        }
+        let cpus = self.cpus();
+        if saved.rows.len() != cpus || saved.pending.len() != cpus || saved.deferred.len() != cpus
+        {
+            return Err("apple/cores: the snapshot has another count of cores".into());
+        }
+        for (rows, saved) in self.rows.iter().zip(&saved.rows) {
+            let rows = rows.lock();
+            if rows.rows.len() != saved.len()
+                || rows.rows.iter().zip(saved).any(|(row, (at, _))| row.0 != *at)
+            {
+                return Err("apple/cores: the snapshot has other Apple registers".into());
+            }
+        }
+        for (id, (rows, values)) in self.rows.iter().zip(saved.rows).enumerate() {
+            {
+                let mut rows = rows.lock();
+                for (slot, (_, value)) in rows.values.iter_mut().zip(values) {
+                    *slot = value;
+                }
+            }
+            self.fiq[id].set(FIQ_FAST_IPI, saved.pending[id]);
+            self.apply_fiq_mask(id);
+        }
+        *self.ipi_cr.lock() = saved.ipi_cr;
+        *self.deferred.lock() = saved.deferred;
+        Ok(())
+    }
+}
+
+/// The cores as a device of the snapshot registry.
+pub struct CoresSnapshot(pub Arc<Cores>);
+
+impl vmlab_hv_devices::Snapshot for CoresSnapshot {
+    fn state_id(&self) -> String {
+        "apple/cores".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, vmlab_hv_devices::DeviceError> {
+        self.0.save().map_err(vmlab_hv_devices::DeviceError::State)
+    }
+
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), vmlab_hv_devices::DeviceError> {
+        self.0
+            .restore(state)
+            .map_err(vmlab_hv_devices::DeviceError::State)
     }
 }
 
