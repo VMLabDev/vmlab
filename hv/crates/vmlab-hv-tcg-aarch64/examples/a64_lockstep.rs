@@ -99,7 +99,7 @@ use vmlab_hv_tcg_aarch64::oracle::stream::{
     Generator, Rng, executed_encodings, records_for, records_of,
 };
 use vmlab_hv_tcg_aarch64::oracle::system::{
-    STREAM_FORMATS, TABLE_BYTES, agreed, directed, el2, vector_table,
+    STREAM_FORMATS, TABLE_BYTES, directed, el2, vector_table,
 };
 use vmlab_hv_tcg_aarch64::oracle::translate::{self, Layout, Profile};
 use vmlab_hv_tcg_aarch64::oracle::{CPSR_EL1H, Compared, Core, Vectors, asm, compared};
@@ -1033,8 +1033,9 @@ fn main() -> Result<(), Failure> {
     // of the streams and every register zero: an `MSR` then writes zero,
     // which turns nothing on. WFI is left out: it would stop QEMU.
     let mut waits = 0;
-    // `MRS` and `MSR` of a register that QEMU's CPU has and ours leaves out
-    // by decision: the PMU (DESIGN.md V5, the allow-list of `sysreg.rs`).
+    // `MRS` and `MSR` of a register that the leader's CPU has and ours
+    // leaves out by decision (the PMU, DESIGN.md V5) or that answers
+    // otherwise on the leader (T5 of phase-aarch64-v8x).
     let mut left_out = 0;
     if system {
         let mut missed = Vec::new();
@@ -1073,7 +1074,7 @@ fn main() -> Result<(), Failure> {
             }
             if word & 0xffc0_0000 == 0xd500_0000
                 && word & (1 << 20) != 0
-                && !agreed((word >> 5) as u16)
+                && !lead.agreed((word >> 5) as u16)
             {
                 left_out += 1;
                 continue;
@@ -1188,7 +1189,7 @@ fn main() -> Result<(), Failure> {
     }
     if system {
         println!(
-            "{waits} WFI encodings left out, {left_out} encodings of registers that the 3d CPU leaves out (the PMU), {} verified instructions that QEMU leads in (counter reads, host calls)",
+            "{waits} WFI encodings left out, {left_out} encodings of registers that the model leaves out (the PMU) or that answer otherwise on the leader (T5), {} verified instructions that QEMU leads in (counter reads, host calls)",
             run.counts.led
         );
     }
