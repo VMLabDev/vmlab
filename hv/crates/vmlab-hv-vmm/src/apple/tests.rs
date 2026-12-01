@@ -1110,21 +1110,45 @@ fn each_type_c_port_has_a_dwc3_whose_xhci_does_dma_through_its_first_dart() {
     assert_eq!(control >> 10 & 0x3f, 33, "{control:#x}");
     assert_eq!(status >> 24, 1, "{status:#x}");
     assert_eq!(control & 1, 1);
-    // Translation with no table: the port status change of a port reset
-    // is dropped at the DART, which reports it on 781, the interrupt of
-    // both DARTs of the port.
+    // Translation through tables that map bus page 1 to a second segment
+    // table, whose event ring is at bus address 0x8000, which no entry
+    // maps: the port status change of a port reset is dropped at the DART,
+    // which reports it on 781, the interrupt of both DARTs of the port.
     let irq = map::DWC3_DART_IRQ[0];
     let hw = || read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
     // What the controller wrote while the stream was off, if anything, is
     // a fault of its own: cleared first.
     write32(dart0 + dart::reg::ERROR, read32(dart0 + dart::reg::ERROR));
     assert_eq!(hw(), 0);
+    let (l1, l2, erst2) = (
+        map::RAM + 0x20_0000,
+        map::RAM + 0x20_4000,
+        map::RAM + 0x10_4000,
+    );
+    ram.write_slice(&0x8000u64.to_le_bytes(), GuestAddress(erst2))
+        .unwrap();
+    ram.write_slice(&16u32.to_le_bytes(), GuestAddress(erst2 + 8))
+        .unwrap();
+    ram.write_slice(&(l2 | dart::PTE_VALID).to_le_bytes(), GuestAddress(l1))
+        .unwrap();
+    let pte = erst2 | dart::PTE_VALID | (1 << 1) | (0xfff << 40);
+    ram.write_slice(&pte.to_le_bytes(), GuestAddress(l2 + 8))
+        .unwrap();
+    write32(
+        dart0 + dart::reg::TTBR,
+        dart::TTBR_VALID | (l1 >> 12) as u32,
+    );
     write32(dart0 + dart::reg::TCR, dart::TCR_TRANSLATE);
     invalidate();
+    write32(base + 0x1030, 0x4000);
+    write32(base + 0x1034, 0);
+    write32(base + 0x1038, 0x8000);
+    write32(base + 0x103c, 0);
     write32(base + 0x480, 0x210);
     assert_eq!(event(events + 16), (0, 0), "the event did not reach RAM");
     let error = read32(dart0 + dart::reg::ERROR);
     assert_ne!(error & dart::ERROR_FLAG, 0, "{error:#x}");
+    assert_eq!(read32(dart0 + dart::reg::ERROR_ADDR_LO), 0x8000);
     assert_eq!(hw(), 1, "the fault is on the shared interrupt");
     assert_eq!(read32(map::DWC3_DART_1[0] + dart::reg::ERROR), 0);
     write32(dart0 + dart::reg::ERROR, error);
