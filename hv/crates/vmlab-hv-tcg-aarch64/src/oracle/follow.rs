@@ -1395,7 +1395,15 @@ impl Follower {
                         }
                         Err(what) => return Ok(Stepped::Differ(what)),
                     };
-                    if kind != 2 || to != taken.to {
+                    // An interrupt is QEMU's discontinuity of kind 1, an
+                    // exception of kind 2. The rounds of the group `el2-s2`
+                    // (card Z20 of phase asahi) take virtual interrupts.
+                    let expected = if matches!(taken.cause, Cause::Interrupt(_)) {
+                        1
+                    } else {
+                        2
+                    };
+                    if kind != expected || to != taken.to {
                         return Ok(Stepped::Differ(format!(
                             "we take an exception to {:#x} and QEMU a discontinuity of the kind {kind} to {to:#x}",
                             taken.to
