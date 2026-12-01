@@ -4182,3 +4182,183 @@ lockstep harness and its corpus.
   to X3).
 
 The logs are on helios under `/home/vmlab/src/stc/b1345/`.
+
+## Card Y14, #1438 (2026-12-01): BTI
+
+Scope: N16 of `hv/docs/plans/phase-aarch64-v8x/DESIGN.md`, by the answer
+to Q3 (operator, thread 1, post 244): BTI behind its own ID field, off in
+`vmlab-v8.5`, and its measured cost on a boot. The operator decides
+afterwards whether the field is turned on.
+
+### What changed
+
+- **The model.** `Extensions::BTI` and a third model, `vmlab-v8.5-bti`
+  (`sysreg::V8_5_BTI`): `vmlab-v8.5` with BT 1 in ID_AA64PFR1_EL1 (`0x21`,
+  beside SSBS 2). `vmlab-v8.5` and `vmlab-v8.0` keep BT 0 and do nothing of
+  this card: a guest of either sees no change (`tests/v8x_bti.rs` runs their
+  code with GP set and finds no check). The model is in `sysreg::MODELS`, so
+  a machine description and `bench/run.py --cpu-model vmlab-v8.5-bti` name
+  it; vmlab's `cpu_model` still takes `vmlab-v8.0` and `vmlab-v8.5` only.
+  Turning the field on is: add `Extensions::BTI` and BT 1 to `V8_5`.
+- **PSTATE.BTYPE.** `State::btype`, bits 11 and 10 of CPSR and of an SPSR,
+  taken from SPSR_EL1 at an exception return, saved at an exception entry,
+  in a snapshot (`SavedCpu::btype`, 0 in an older one).
+- **GP.** On a model with BTI the bit 50 of a block or page descriptor is
+  `Translation::guarded`, kept in the TLB entry above the level
+  (`mmu::GUARDED_ENTRY`). With stage 1 off no page is guarded.
+- **`BR` and `BLR`.** On a model with BTI the lifter ends the block with
+  `Trap::BranchRegister`, and the loop runs it (`exec::branch_register`):
+  BTYPE 2 for `BLR`, 1 for `BR` from X16 or X17 or from a page that is not
+  guarded, 3 for any other `BR`. `RET` stays in the graph. A model without
+  BTI lifts both as before, onto the jump cache of `3e:H6`.
+- **The check.** While BTYPE is not 0 the loop takes the next instruction
+  itself (`Cpu::run_after_indirect_branch`): an interrupt, a fetch abort and
+  the illegal state come first and save BTYPE; then, in a guarded page, an
+  instruction that is not compatible takes the Branch Target exception
+  (class 0x0d, BTYPE in the ISS, `Exception::BranchTarget`); else the
+  instruction runs as a block of one with BTYPE held aside
+  (`State::btype_held`), so that an exception it takes saves it.
+  `exec::btype_compatible`: `BTI c` takes 1 and 2, `BTI j` 1 and 3, `BTI jc`
+  all, `BTI` none, `PACIASP` and `PACIBSP` 1 and 2, and 3 while SCTLR.BT0
+  (EL0) or BT1 (EL1) is clear, `BRK` and `HLT` all. The run loop's fast path,
+  the thunk's next block (`serve_next`) and the terminal thunk leave BTYPE
+  to that way.
+- **The lockstep.** A fourth leader, `max-bti`: QEMU's `max` as for `max`
+  (BTI cannot be turned off there, M2b), our core as `vmlab-v8.5-bti`. The
+  T4 masks grow with BTI: BTYPE in PSTATE and SPSR_EL1 (`0xf1d01fcf`), BT0
+  and BT1 in SCTLR_EL1 (`0x00001018078dd7ff`). The group `bti` runs the
+  streams of `mmu` for it (`Lead::MaxBti.profile()`): GP in half of the
+  probe descriptors and in a quarter of the code mappings, a `RET` page of
+  landing pads and of `BTI`, `NOP`, `BRK`, `HLT`, `SVC` and `ADD` with a
+  `RET` every fourth word, calls by `BLR` and `BR` (after `ADR X30`) from
+  X16, X17 and X3 to X15, and random BT0 and BT1.
+
+### What the lockstep found, and what was changed for it
+
+QEMU's `max` is the reference (`3d:P2`). Four behaviours were settled
+against it:
+
+- `SVC` saves BTYPE in SPSR_EL1 like any other exception of the checked
+  instruction, though it returns after itself. A first version saved 0.
+- An `ERET` that is itself the checked instruction (in a page that is not
+  guarded) leaves BTYPE 0, not the BTYPE of SPSR_EL1. A plain `ERET`
+  restores it, and its target is checked (`--probe` of the group `c1`:
+  `d280f8b1+d5184011+100000b2+d5184032+10000050+d61f0200+d69f03e0+...`).
+- A call to the machine (`HVC` and `SMC` that QEMU's firmware serves, PSCI)
+  as the checked instruction returns with BTYPE as it was, and the next
+  instruction is checked. A refused call (`Cpu::refuse_hypercall`) saves it
+  in SPSR_EL1.
+- `BR` with the MMU off sets BTYPE 1 from every register (no page is
+  guarded).
+
+The boot below found one more defect, which the lockstep could not: it
+steps one instruction at a time. The run loop's fast path ran a block that
+it had translated before without the check, so BTYPE lived on into a later
+block and every user program of Debian built for BTI took a Branch Target
+exception (`Illegal instruction` from the initramfs). The fast path now
+leaves to `run_block_within` while BTYPE is not 0;
+`a_cached_block_after_an_indirect_branch_is_checked_too` fails on the old
+loop and passes on the new.
+
+### The proof
+
+`just tcg-a64-lockstep <group> 100000 1 "" "" 3 <leader>` on helios (QEMU
+11.1.3), seed 1, every record of the group verified, no difference.
+
+All on 25f9fc6f, the last commit of the code:
+
+| Group | Leader | JIT | Verified instructions | Rounds | Time |
+|---|---|---|---|---|---|
+| `bti` | `max-bti` as `vmlab-v8.5-bti` | off | 6,459,542 (100,002 `SYSxt`) | 1,604 | 69 s |
+| `bti` | `max-bti` as `vmlab-v8.5-bti` | on | 6,459,542 | 1,604 | 69 s |
+| `system` | `max-bti` as `vmlab-v8.5-bti` | off | 27,930,391 | 41,377 | 212 s |
+| `system` | `max-bti` as `vmlab-v8.5-bti` | on | 27,931,054 | 41,377 | 201 s |
+| `branch` | `max-bti` as `vmlab-v8.5-bti` | off | 668,709 | 76,243 | 78 s |
+| `mmu` | `max` as `vmlab-v8.5` | off | 5,633,634 | 1,283 | 59 s |
+| `system` | `max` as `vmlab-v8.5` | off | 27,932,001 | 41,377 | 203 s |
+
+The last two show that `vmlab-v8.5` follows `max` as before the card.
+
+In the group `bti` both sides took 64,370 Branch Target exceptions, with
+BTYPE 1 (14,209), 2 (33,671) and 3 (16,486) in the syndrome, and 517
+breakpoints at a landing place; the 3,208 halves of an address space were
+1,631 of the 4K and 1,577 of the 16K granule.
+
+`cargo test -p vmlab-hv-tcg-aarch64` on helios: the nine tests of
+`tests/v8x_bti.rs` pass, each with the JIT off and on: every kind of branch
+against every landing word with BT1 clear and set (60 Branch Target
+exceptions), pages that are not guarded and the two models without BTI,
+`BR` from a page that is not guarded, BTYPE saved by a data abort and by
+`SVC` and not by a later instruction, an `ERET` with BTYPE in SPSR_EL1 and
+one that is itself checked, a refused and a served call, a cached block,
+and the ID field of each model. `lead::tests` and `translate::tests` hold the
+masks of `max-bti` and that its streams have GP, landing pads, BT0 and BT1
+and `BR` and `BLR` from both kinds of register.
+
+### The measured cost of BTI on a boot
+
+`python3 bench/run.py --backend vmlab-hv --arch aarch64 --vcpus <n>
+--repeats 3 --guest debian-13 --suite boot --cpu-model <model> --probe
+'grep -m1 Features /proc/cpuinfo'` on helios, the JIT on, the pin that the
+bench picks (#1205), on 25f9fc6f. The firmware is the host's
+`/usr/share/AAVMF` (`VMLAB_HV_FIRMWARE_DIR_AARCH64`): the default
+`~/.local/share/vmlab/guest/firmware/aarch64` was gone on helios. On
+`vmlab-v8.5-bti` the guest's `Features` line ends in `bti`, and Debian 13
+reaches agent ready with its kernel and its programs guarded.
+
+| vCPUs | Workload | `vmlab-v8.5` | `vmlab-v8.5-bti` |
+|---|---|---|---|
+| 1 | `boot_to_agent_ready` (s) | 32.13 (32.13, 30.81, 33.24) | 38.55 (38.23, 38.55, 40.19) |
+| 1 | `boot_mips` | 570.43 | 465.35 |
+| 2 | `boot_to_agent_ready` (s) | 28.18 (28.18, 56.45, 26.98) | 30.56 (30.56, 36.28, 30.16) |
+| 2 | `boot_mips` | 666.81 | 602.36 |
+
+At one vCPU, where the spreads are 2.4 s and 2.0 s, BTI costs 6.4 s of
+32.1 (20 %) and 18 % of the boot's MIPS. At two vCPUs the spread of
+`vmlab-v8.5` is 29 s (one repeat of 56 s on a loaded host); the other
+repeats put BTI at 2 to 4 s. The cost is where the design said (N16): every
+`BR` and `BLR` leaves compiled code for the loop, and the instruction after
+it runs as a block of one. Making that cheaper (the check in compiled code,
+keyed on the guarded bit of the target's page) is work for a later card if
+the operator turns the field on.
+
+### The speed
+
+The flat rows with the pin of #1205 (`python3 bench/run.py --backend
+<interpreter|jit> --arch aarch64 --vcpus 1 --repeats 5 --guest flat-a64
+--cpus 16-19`), on `vmlab-v8.0`, before on 52430641 (`next`, a copy without
+`.git`) and after on 25f9fc6f, two sets of five each, medians in seconds:
+
+| Backend | Workload | Before | After |
+|---|---|---|---|
+| interpreter | `scalar_loop_300000000` | 2.2904, 2.3659 | 2.3188, 2.2395 |
+| interpreter | `coremark_algorithms_1000` | 1.8119, 1.8143 | 1.7667, 1.7889 |
+| jit | `scalar_loop_300000000` | 0.02710, 0.02728 | 0.02636, 0.02652 |
+| jit | `coremark_algorithms_1000` | 0.08404, 0.08287 | 0.08155, 0.08257 |
+
+No row is slower: each after is inside or below the two sets before.
+
+The indirect branch path of `3e:H6` on `vmlab-v8.0` is the code it was: the
+lifter takes the BTI form only on a model with BTI. The run loop's fast path
+tests one more byte (PSTATE.BTYPE) beside PSTATE.IL.
+
+### What this card does not do
+
+- BTI is not in `vmlab-v8.5` (Q3): the operator decides on the rows above.
+- No pointer authentication (Q2, Y13): `PACIASP` and `PACIBSP` stay NOPs,
+  and are landing pads.
+- The check is not in compiled code; see the cost above.
+- `vmlab-v8.5-bti` is not a value of vmlab's `cpu_model`.
+
+### Sources read for this card
+
+- The design of the phase, this crate, and QEMU as a running program only:
+  its answers in the lockstep of the groups `bti`, `system` and `branch`
+  and to `--probe`. The layout of PSTATE.BTYPE in an SPSR, GP in a
+  descriptor, SCTLR.BT0 and BT1, the class 0x0d and the encodings of the
+  `BTI` hints, `PACIASP` and `PACIBSP` as general knowledge of the public
+  register and instruction formats; what the core does at the check, at an
+  exception and at a return was settled against the leader. No QEMU source,
+  no Arm ASL, XML or pseudocode, no Unicorn (X1 to X3).
+
+The logs are on helios under `/home/vmlab/src/stc/b1438/`.

@@ -35,6 +35,9 @@ pub enum Lead {
     NeoverseN1,
     /// T2: `-cpu max,sve=off,sme=off,pauth=off` (M2b, M2c).
     Max,
+    /// The same QEMU CPU, which has BTI and cannot turn it off (M2b), with
+    /// our core as `vmlab-v8.5-bti` (N16, card Y14).
+    MaxBti,
 }
 
 /// The bits of PSTATE that an Armv8.0 CPU with EL0 and EL1 in AArch64 has:
@@ -60,9 +63,18 @@ fn meaning_of(model: &CpuModel, name: &str) -> u64 {
     let bit = |extension, bit: u32| if has(extension) { 1u64 << bit } else { 0 };
     match name {
         "SCTLR_EL1" => {
-            bit(Extensions::PAN, 23) | bit(Extensions::LSE2, 6) | bit(Extensions::SPECRES, 10)
+            bit(Extensions::PAN, 23)
+                | bit(Extensions::LSE2, 6)
+                | bit(Extensions::SPECRES, 10)
+                | bit(Extensions::BTI, 35)
+                | bit(Extensions::BTI, 36)
         }
-        "SPSR_EL1" | "PSTATE" => bit(Extensions::PAN, 22) | bit(Extensions::UAO, 23),
+        "SPSR_EL1" | "PSTATE" => {
+            bit(Extensions::PAN, 22)
+                | bit(Extensions::UAO, 23)
+                | bit(Extensions::BTI, 10)
+                | bit(Extensions::BTI, 11)
+        }
         _ => 0,
     }
 }
@@ -78,7 +90,12 @@ pub const WHY_LATER: &str = "a register that the leader has and the model does n
 pub const WHY_ID: &str = "an identification value: the leader is another CPU than the model";
 
 impl Lead {
-    pub const ALL: [Self; 3] = [Self::CortexA53, Self::NeoverseN1, Self::Max];
+    pub const ALL: [Self; 4] = [Self::CortexA53, Self::NeoverseN1, Self::Max, Self::MaxBti];
+
+    /// QEMU's `max` leads, as `vmlab-v8.5` or as `vmlab-v8.5-bti`.
+    pub fn is_max(self) -> bool {
+        matches!(self, Self::Max | Self::MaxBti)
+    }
 
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|lead| lead.name() == name)
@@ -89,6 +106,7 @@ impl Lead {
             Self::CortexA53 => "cortex-a53",
             Self::NeoverseN1 => "neoverse-n1",
             Self::Max => "max",
+            Self::MaxBti => "max-bti",
         }
     }
 
@@ -97,7 +115,7 @@ impl Lead {
         match self {
             Self::CortexA53 => None,
             Self::NeoverseN1 => Some("neoverse-n1"),
-            Self::Max => Some("max,sve=off,sme=off,pauth=off"),
+            Self::Max | Self::MaxBti => Some("max,sve=off,sme=off,pauth=off"),
         }
     }
 
@@ -107,6 +125,7 @@ impl Lead {
             Self::CortexA53 => &sysreg::QEMU_CORTEX_A53,
             Self::NeoverseN1 => &sysreg::QEMU_NEOVERSE_N1,
             Self::Max => &sysreg::V8_5,
+            Self::MaxBti => &sysreg::V8_5_BTI,
         }
     }
 
@@ -114,7 +133,7 @@ impl Lead {
     /// model (`MAX_RESETS`).
     pub fn resets(self) -> &'static [(&'static str, u64)] {
         match self {
-            Self::Max => &MAX_RESETS,
+            Self::Max | Self::MaxBti => &MAX_RESETS,
             _ => &[],
         }
     }
@@ -124,12 +143,17 @@ impl Lead {
         match self {
             Self::CortexA53 => include_str!("../../tests/qemu-cortex-a53-sysregs.txt"),
             Self::NeoverseN1 => include_str!("../../tests/qemu-neoverse-n1-sysregs.txt"),
-            Self::Max => include_str!("../../tests/qemu-max-sysregs.txt"),
+            Self::Max | Self::MaxBti => include_str!("../../tests/qemu-max-sysregs.txt"),
         }
     }
 
     pub fn probe(self) -> &'static Probe {
-        static PROBES: [OnceLock<Probe>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        static PROBES: [OnceLock<Probe>; 4] = [
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+        ];
         PROBES[self as usize].get_or_init(|| probe::parse(self.probe_text()))
     }
 
@@ -207,8 +231,12 @@ impl Lead {
     /// mask of the model: T5. Empty for the leader of phase 3d, whose
     /// differences are `sysreg::QEMU_DIFFERENCES` and `system::agreed`.
     pub fn excluded(self) -> &'static BTreeMap<u16, String> {
-        static EXCLUDED: [OnceLock<BTreeMap<u16, String>>; 3] =
-            [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        static EXCLUDED: [OnceLock<BTreeMap<u16, String>>; 4] = [
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+            OnceLock::new(),
+        ];
         EXCLUDED[self as usize].get_or_init(|| {
             if self.masked() {
                 probe::differences(self.model(), self.resets(), self.probe(), &|row| {
@@ -274,7 +302,7 @@ impl Lead {
                 ));
             }
         }
-        if self != Self::Max {
+        if !self.is_max() {
             return None;
         }
         outside_records()
@@ -289,7 +317,7 @@ impl Lead {
     /// `WFIT` is an `MSR` of no register to it). An executed encoding of
     /// such a record is no part of the executed phase (T3, card Y9).
     pub fn listed_outside(self, word: u32) -> Option<&'static str> {
-        if self != Self::Max {
+        if !self.is_max() {
             return None;
         }
         outside_records()
@@ -308,7 +336,7 @@ impl Lead {
         } else {
             sysreg::reg::SPSR_EL1
         };
-        if self == Self::Max
+        if self.is_max()
             && encoding == super::asm::ERET
             && state.context.el != 0
             && state.system.regs[spsr] & 0x10 != 0
@@ -361,6 +389,14 @@ impl Lead {
                 pa_bits: 40,
                 strict: true,
                 extensions: sysreg::V8_5_EXTENSIONS,
+            },
+            // The same with BTI (card Y14): guarded pages, landing pads
+            // in the `RET` page and every kind of indirect branch.
+            Self::MaxBti => Profile {
+                granules: &[12, 14],
+                pa_bits: 40,
+                strict: true,
+                extensions: sysreg::V8_5_BTI.extensions,
             },
         }
     }
@@ -485,6 +521,25 @@ mod tests {
             assert_eq!(lead.compare_mask(Some(row("TPIDR_EL1"))), u64::MAX);
             assert_eq!(lead.compare_mask(None), u64::MAX);
         }
+    }
+
+    #[test]
+    fn max_bti_is_max_with_btype_and_bt0_bt1_in_the_mask() {
+        let row = |name: &str| sysreg::index(name);
+        assert_eq!(Lead::MaxBti.cpu(), Lead::Max.cpu());
+        assert_eq!(Lead::MaxBti.probe_text(), Lead::Max.probe_text());
+        assert_eq!(Lead::MaxBti.model().name, "vmlab-v8.5-bti");
+        assert_eq!(Lead::MaxBti.pstate_mask(), Lead::Max.pstate_mask() | 0xc00);
+        let (bti, _) = Lead::MaxBti.write_mask(row("SCTLR_EL1")).unwrap();
+        let (max, _) = Lead::Max.write_mask(row("SCTLR_EL1")).unwrap();
+        assert_eq!(bti, max | sysreg::sctlr::BT0 | sysreg::sctlr::BT1);
+        let (spsr, _) = Lead::MaxBti.write_mask(row("SPSR_EL1")).unwrap();
+        assert_eq!(spsr & 0xc00, 0xc00);
+        assert!(Lead::MaxBti.profile().extensions.contains(Extensions::BTI));
+        assert!(!Lead::Max.profile().extensions.contains(Extensions::BTI));
+        // The T3 words of `max` are those of `max-bti`.
+        let abs = 0x5ac0_2000;
+        assert_eq!(Lead::MaxBti.outside(abs), Lead::Max.outside(abs));
     }
 
     #[test]
