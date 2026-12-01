@@ -680,8 +680,9 @@ pub(crate) fn vm(
         DisplayDevice::VmwareSvga => None,
         // The aarch64 `virt` machine's device, never chosen here.
         DisplayDevice::VirtioGpu => None,
-        // The display of the raspi machines, never chosen here.
-        DisplayDevice::Bcm2835Fb => None,
+        // The displays of the raspi and the Apple M1 machines, never
+        // chosen here.
+        DisplayDevice::Bcm2835Fb | DisplayDevice::AppleBootFb => None,
     };
     // The tablet's xHCI (HV phase-2 D6) takes the slot after the display,
     // where QEMU's `-usb` puts its ICH9 UHCI/EHCI at 1d.x instead. Under
