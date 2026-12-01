@@ -1052,7 +1052,8 @@ vocabulary! {
         /// Every lab in the registry.
         Status = "status" {},
 
-        /// Spawn (or find) a lab's daemon; answers with its socket path.
+        /// Spawn (or find) a lab's daemon; answers with its socket path, and
+        /// `ended`: each orphaned guest it ended first, by name and reason.
         #[one_way(
             "cli",
             "Spawning-or-finding a lab daemon belongs in one place, and that \
@@ -1076,7 +1077,8 @@ vocabulary! {
             name: String,
         },
         /// Restart a lab's daemon so it re-reads its config; answers with the
-        /// socket path of the daemon that runs the lab now, and `replaced`.
+        /// socket path of the daemon that runs the lab now, `replaced`, and
+        /// `ended`: each orphaned guest it ended first, by name and reason.
         LabRestart = "lab.restart" {
             name: String,
             root: std::path::PathBuf,

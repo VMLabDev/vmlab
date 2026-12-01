@@ -183,8 +183,8 @@ impl DhcpServer {
     /// [`handle`](Self::handle), with what the caller has seen of the
     /// segment: `seen(ip)` is the MAC that last used `ip` there, if any. A
     /// lease makes the gateway drop every other MAC's frames from its
-    /// address, so an address seen at one MAC is not leased to another on
-    /// request, and is the last the pool offers (review F27).
+    /// address, so an address seen at one MAC is leased to no other: not on
+    /// request, and not on offer (review networking-2 F27).
     pub fn handle_seen(&mut self, eth_frame: &[u8], seen: &Seen<'_>) -> Option<Vec<u8>> {
         let eth = EthView::parse(eth_frame)?;
         if eth.ethertype() != ETHERTYPE_IPV4 {
@@ -328,7 +328,7 @@ impl DhcpServer {
             warn!(
                 subnet = %self.config.subnet,
                 mac = %req.chaddr,
-                "DHCP pool exhausted, no offer"
+                "DHCP pool exhausted (every free address is leased or in use), no offer"
             );
             return None;
         };
@@ -435,10 +435,12 @@ impl DhcpServer {
 
     /// First free address in the dynamic pool: subnet hosts minus network/
     /// broadcast (already excluded by `hosts()`), gateway, reservations,
-    /// valid leases, and quarantined addresses. An address another MAC was
-    /// seen to use is passed over while any other is free (review F27): a
-    /// guest writes what the gateway sees, so it only orders the pool and
-    /// cannot empty it.
+    /// valid leases, quarantined addresses, and addresses another MAC was
+    /// seen to use (review networking-2 F27). When only those are left the
+    /// client gets no offer: leasing an address in use would make the
+    /// gateway drop its user's frames. What the gateway has seen ages
+    /// (`NEIGHBOUR_AGE` in `gateway.rs`), so an address its user left comes
+    /// back to the pool.
     fn alloc(&self, mac: MacAddr, seen: &Seen<'_>) -> Option<Ipv4Addr> {
         let now = Instant::now();
         let taken: HashSet<Ipv4Addr> = self
@@ -450,14 +452,15 @@ impl DhcpServer {
             .chain(std::iter::once(self.config.gateway))
             .chain(self.declined.keys().copied())
             .collect();
-        let free = || self.config.subnet.hosts().filter(|h| !taken.contains(h));
-        free()
+        self.config
+            .subnet
+            .hosts()
+            .filter(|h| !taken.contains(h))
             .find(|h| seen(*h).is_none_or(|user| user == mac))
-            .or_else(|| free().next())
     }
 
     /// Whether `ip` is an address of the subnet a client can hold.
-    fn in_pool(&self, ip: Ipv4Addr) -> bool {
+    pub(crate) fn in_pool(&self, ip: Ipv4Addr) -> bool {
         self.config.subnet.contains(&ip)
             && ip != self.config.subnet.network()
             && ip != self.config.subnet.broadcast()
@@ -839,9 +842,8 @@ mod tests {
     }
 
     /// Review networking-2 F27: an address seen in use at another MAC is
-    /// refused on request and passed over by the pool, the user's own
-    /// request for it is granted, and a pool where every free address is
-    /// seen in use still offers one.
+    /// refused on request and passed over by the pool, and the user's own
+    /// request for it is granted.
     #[test]
     fn an_address_seen_at_another_mac_is_not_handed_out() {
         let first = Ipv4Addr::new(10, 213, 1, 2);
@@ -855,11 +857,33 @@ mod tests {
         let ack = parse_reply(&s.handle_seen(&request(user, first), &seen).unwrap());
         assert_eq!(ack.opts[&OPT_MSG_TYPE], vec![DHCP_ACK]);
         assert_eq!(ack.yiaddr, first);
+    }
 
+    /// Review networking-2 F27, part 2: when every free address is seen in
+    /// use at another MAC, a DISCOVER gets no offer rather than an address
+    /// in use, and the pool offers again once one of them is no longer seen.
+    /// The user itself is still offered the address it uses.
+    #[test]
+    fn a_discover_gets_no_offer_when_every_free_address_is_in_use() {
+        let user = mac(9);
         let all = move |_: Ipv4Addr| Some(user);
         let mut s = DhcpServer::new(config());
-        let offer = parse_reply(&s.handle_seen(&discover(mac(1)), &all).unwrap());
-        assert_eq!(offer.yiaddr, first);
+        assert!(s.handle_seen(&discover(mac(1)), &all).is_none());
+        assert_eq!(
+            s.lease_of(mac(1)),
+            None,
+            "a DISCOVER with no offer holds nothing"
+        );
+
+        let first = Ipv4Addr::new(10, 213, 1, 2);
+        let own = parse_reply(&s.handle_seen(&discover(user), &all).unwrap());
+        assert_eq!(own.yiaddr, first);
+
+        let one_left = Ipv4Addr::new(10, 213, 1, 77);
+        let most = move |ip: Ipv4Addr| (ip != one_left).then_some(user);
+        let offer = parse_reply(&s.handle_seen(&discover(mac(1)), &most).unwrap());
+        assert_eq!(offer.opts[&OPT_MSG_TYPE], vec![DHCP_OFFER]);
+        assert_eq!(offer.yiaddr, one_left);
     }
 
     #[test]
