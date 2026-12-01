@@ -3,6 +3,8 @@
 //! port (H3); card Z2 the AIC (H4), the power manager with its CPU start
 //! block (H6), the watchdog (H7) and the register files (H8 to H10). Card
 //! Z5 gives each a snapshot: its state as JSON, in a section of its own.
+//! Card Z13 brings the I2C controllers and the type C port controller on
+//! the first of them (N16).
 //!
 //! Sources (DESIGN.md "Sources"): W2, m1n1 up to v1.9.9 (MIT), read for
 //! what the stage after our boot stage reads and writes; W4, the Linux
@@ -10,6 +12,8 @@
 //! of them is copied. Each file names what it follows.
 
 pub mod aic;
+pub mod cd321x;
+pub mod i2c;
 pub mod pmgr;
 pub mod regfile;
 pub mod uart;
