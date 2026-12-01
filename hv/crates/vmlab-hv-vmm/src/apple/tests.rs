@@ -1039,12 +1039,18 @@ fn the_smc_resets_or_powers_off_the_machine_by_the_pmic_flag_on_the_spmi_bus() {
             | spmi::CMD_ACTIVE
     };
     let pmic_write = |address: u16, byte: u8| {
-        write32(map::SPMI + spmi::CMD, spmi_cmd(spmi::OPC_EXT_WRITEL, address, 1));
+        write32(
+            map::SPMI + spmi::CMD,
+            spmi_cmd(spmi::OPC_EXT_WRITEL, address, 1),
+        );
         write32(map::SPMI + spmi::CMD, u32::from(byte));
         assert_ne!(read32(map::SPMI + spmi::REPLY) & spmi::REPLY_ACK, 0);
     };
     let pmic_read = |address: u16| {
-        write32(map::SPMI + spmi::CMD, spmi_cmd(spmi::OPC_EXT_READL, address, 1));
+        write32(
+            map::SPMI + spmi::CMD,
+            spmi_cmd(spmi::OPC_EXT_READL, address, 1),
+        );
         read32(map::SPMI + spmi::REPLY);
         read32(map::SPMI + spmi::REPLY) as u8
     };
@@ -1070,8 +1076,15 @@ fn the_smc_resets_or_powers_off_the_machine_by_the_pmic_flag_on_the_spmi_bus() {
         got
     };
     let boot = || {
-        send(EP_MGMT, with_kind(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_INIT)));
-        assert_eq!(hw(map::SMC_IRQ + mailbox::IRQ_RECV_NOT_EMPTY), 1, "the HELLO");
+        send(
+            EP_MGMT,
+            with_kind(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_INIT)),
+        );
+        assert_eq!(
+            hw(map::SMC_IRQ + mailbox::IRQ_RECV_NOT_EMPTY),
+            1,
+            "the HELLO"
+        );
         assert_eq!(
             poll(),
             vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]
@@ -1121,10 +1134,7 @@ fn the_smc_resets_or_powers_off_the_machine_by_the_pmic_flag_on_the_spmi_bus() {
     assert!(host.abs_diff(seconds) <= 2, "{seconds} against {host}");
     // MBSE = phra, as macsmc-reboot's restart writes it.
     let mbse = |action: &[u8; 4]| {
-        bus.write(
-            map::SMC_SRAM + smc::SHMEM,
-            &smc::key(action).to_le_bytes(),
-        );
+        bus.write(map::SMC_SRAM + smc::SHMEM, &smc::key(action).to_le_bytes());
         assert_eq!(command(smc::MSG_WRITE_KEY, b"MBSE", 4) as u8, 0);
     };
     mbse(b"phra");
@@ -1140,7 +1150,10 @@ fn the_smc_resets_or_powers_off_the_machine_by_the_pmic_flag_on_the_spmi_bus() {
     boot();
     // The second entry of the system log, after the first.
     let mut second = [0u8; 0x40];
-    bus.read(map::SMC_SRAM + smc::SERVICE_BUFFERS + 0x1000 + 0xa0, &mut second);
+    bus.read(
+        map::SMC_SRAM + smc::SERVICE_BUFFERS + 0x1000 + 0xa0,
+        &mut second,
+    );
     assert!(second[0x20..].starts_with(b"the SMC is on (2)"));
     // A power-off with the shutdown flag.
     pmic_write(pmic::SHUTDOWN_FLAG, pmic::SHUTDOWN_FLAG_BIT);
@@ -1175,9 +1188,16 @@ fn the_smc_resets_or_powers_off_the_machine_by_the_pmic_flag_on_the_spmi_bus() {
     for node in &registry.nodes {
         node.restore(&saved).unwrap();
     }
-    assert_eq!(command(smc::MSG_READ_KEY, b"#KEY", 4) as u8, 0, "initialized again");
+    assert_eq!(
+        command(smc::MSG_READ_KEY, b"#KEY", 4) as u8,
+        0,
+        "initialized again"
+    );
     let mut back = [0u8; 0x40];
-    bus.read(map::SMC_SRAM + smc::SERVICE_BUFFERS + 0x1000 + 0xa0, &mut back);
+    bus.read(
+        map::SMC_SRAM + smc::SERVICE_BUFFERS + 0x1000 + 0xa0,
+        &mut back,
+    );
     assert_eq!(back, second, "the SRAM came back");
 }
 

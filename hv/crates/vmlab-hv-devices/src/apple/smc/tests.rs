@@ -263,7 +263,10 @@ fn the_gpio_driver_finds_its_keys_and_drives_a_pin() {
     // get_direction, get and set of gpio-macsmc.
     assert_eq!(rig.rw_key(b"gP03", GPIO_CMD_PINMODE), Ok(GPIO_MODE_OUTPUT));
     assert_eq!(rig.rw_key(b"gP03", GPIO_CMD_OUTPUT), Ok(0));
-    assert_eq!(rig.write_key(b"gP03", &(GPIO_CMD_OUTPUT | 1).to_le_bytes()), 0);
+    assert_eq!(
+        rig.write_key(b"gP03", &(GPIO_CMD_OUTPUT | 1).to_le_bytes()),
+        0
+    );
     assert_eq!(
         rig.rw_key(b"gP03", GPIO_CMD_PINMODE),
         Ok(GPIO_MODE_OUTPUT | GPIO_MODE_VALUE_1)
@@ -320,5 +323,9 @@ fn a_reset_parks_the_smc_again_and_a_snapshot_keeps_its_keys() {
     crate::Resettable::reset(&mut rig.asc).unwrap();
     assert!(rig.poll().is_empty());
     rig.boot();
-    assert_eq!(rig.read_key(b"NTAP", 1).unwrap(), vec![0], "the keys start again");
+    assert_eq!(
+        rig.read_key(b"NTAP", 1).unwrap(),
+        vec![0],
+        "the keys start again"
+    );
 }

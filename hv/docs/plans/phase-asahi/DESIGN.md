@@ -895,6 +895,13 @@ names. m1n1 cannot hand a virtio node with `iommus` to Linux, so the test
 device is not a transport of Z7 (its "Why the test device is not in the
 ADT").
 
+Z12 is built (card #1481): its proof is in `Z12-REPORT.md`. Linux's
+SMC drivers reboot and power off the machine through `MBSE`, and its RTC
+reads the SMC's `CLKM` and the PMIC's offset over SPMI, so the guest's
+clock is the host's. The proof runs on Linux 7.3.7, because 6.18 has no
+driver of the SMC's RTC (its finding F1); 7.3 also reads `ICH_VTR_EL2` at
+EL2, which `apple-m1` now has (F2).
+
 Z13 is built (card #1467): its proof is in `Z13-REPORT.md`. Linux
 reports a port and a partner device for each type C port: the I2C
 controllers, the two `cd321x` port controllers on the first bus, and the

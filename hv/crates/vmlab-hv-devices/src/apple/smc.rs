@@ -413,7 +413,10 @@ impl Smc {
     }
 
     fn find(&self, number: u32) -> Option<KeyDef> {
-        self.keys.iter().find(|def| key(&def.name) == number).copied()
+        self.keys
+            .iter()
+            .find(|def| key(&def.name) == number)
+            .copied()
     }
 
     /// A message of the AP to the endpoint: the answer goes out through
@@ -441,19 +444,20 @@ impl Smc {
                 .get(data as usize)
                 .map(|def| (0, u32::from_le_bytes(def.name)))
                 .ok_or(()),
-            MSG_GET_KEY_INFO => self.find(data).map(|def| {
-                let mut info = vec![def.size];
-                info.extend_from_slice(&def.kind);
-                info.push(def.flags);
-                self.sram.write(SHMEM, &info);
-                (0, 0)
-            }).ok_or(()),
+            MSG_GET_KEY_INFO => self
+                .find(data)
+                .map(|def| {
+                    let mut info = vec![def.size];
+                    info.extend_from_slice(&def.kind);
+                    info.push(def.flags);
+                    self.sram.write(SHMEM, &info);
+                    (0, 0)
+                })
+                .ok_or(()),
             _ => Err(()),
         };
         let reply = match answer {
-            Ok((size, data)) => {
-                (id << 12) | ((size as u64 & 0xff) << 16) | (u64::from(data) << 32)
-            }
+            Ok((size, data)) => (id << 12) | ((size as u64 & 0xff) << 16) | (u64::from(data) << 32),
             Err(()) => {
                 log::warn!("smc: message {msg:#x} refused");
                 (id << 12) | u64::from(RESULT_ERROR)

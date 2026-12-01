@@ -1921,18 +1921,33 @@ fn linux_reboots_and_powers_off_through_the_smc_and_its_clock_is_the_host_clock(
             machine.diagnostics()
         );
     }
-    for bad in ["failed", "Failed", "timed out", "Missing", "error", "crashed"] {
+    for bad in [
+        "failed",
+        "Failed",
+        "timed out",
+        "Missing",
+        "error",
+        "crashed",
+    ] {
         assert!(!log.contains(bad), "{bad:?} in the kernel log\n{log}");
     }
     // The guest's clock is the host's: set from the RTC at boot.
-    let (host, guest) = (host_seconds(), guest_seconds(&mut machine, &mut serial, &mut n));
+    let (host, guest) = (
+        host_seconds(),
+        guest_seconds(&mut machine, &mut serial, &mut n),
+    );
     eprintln!("apple Z12: the guest says {guest}, the host {host}");
     assert!(
         (guest - host).abs() <= 5,
         "the guest clock {guest} is not the host clock {host}"
     );
     // The RTC itself, read again through the SMC.
-    let rtc = shell(&mut machine, &mut serial, &mut n, "hwclock -r -u; cat /sys/class/rtc/rtc0/since_epoch");
+    let rtc = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "hwclock -r -u; cat /sys/class/rtc/rtc0/since_epoch",
+    );
     let since: i64 = rtc
         .split_whitespace()
         .filter_map(|word| word.parse().ok())
@@ -1974,7 +1989,10 @@ fn linux_reboots_and_powers_off_through_the_smc_and_its_clock_is_the_host_clock(
         hv.contains("the SMC restarts the machine"),
         "the reset came from the SMC\n{hv}"
     );
-    assert!(!hv.contains("the watchdog bit"), "not from the watchdog\n{hv}");
+    assert!(
+        !hv.contains("the watchdog bit"),
+        "not from the watchdog\n{hv}"
+    );
     // The same connection: the serial socket takes one client, and the
     // reset keeps it.
     let guest = guest_seconds(&mut machine, &mut serial, &mut n);
@@ -2016,5 +2034,8 @@ fn linux_reboots_and_powers_off_through_the_smc_and_its_clock_is_the_host_clock(
     }) {
         eprintln!("vmlab-hv: {line}");
     }
-    assert!(!hv.contains("smc: message"), "the SMC refused a message\n{hv}");
+    assert!(
+        !hv.contains("smc: message"),
+        "the SMC refused a message\n{hv}"
+    );
 }

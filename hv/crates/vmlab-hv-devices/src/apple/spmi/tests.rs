@@ -17,12 +17,22 @@ fn controller() -> (SpmiController, Arc<Mutex<Pmic>>) {
 
 /// Linux's `apple_spmi_pack_cmd`.
 fn pack(opcode: u8, sid: u8, address: u16, len: usize) -> u32 {
-    u32::from(opcode) | u32::from(sid) << 8 | u32::from(address) << 16 | (len as u32 - 1) | CMD_ACTIVE
+    u32::from(opcode)
+        | u32::from(sid) << 8
+        | u32::from(address) << 16
+        | (len as u32 - 1)
+        | CMD_ACTIVE
 }
 
 /// Linux's `spmi_read_cmd`: the command, a wait for the receive FIFO, the
 /// reply word, then the data.
-fn read(spmi: &mut SpmiController, opcode: u8, sid: u8, address: u16, len: usize) -> (u32, Vec<u8>) {
+fn read(
+    spmi: &mut SpmiController,
+    opcode: u8,
+    sid: u8,
+    address: u16,
+    len: usize,
+) -> (u32, Vec<u8>) {
     spmi.write_register(CMD, pack(opcode, sid, address, len));
     assert_eq!(spmi.read_register(STATUS) & STATUS_RX_EMPTY, 0, "a reply");
     let reply = spmi.read_register(REPLY);
@@ -55,13 +65,22 @@ fn write(spmi: &mut SpmiController, opcode: u8, sid: u8, address: u16, bytes: &[
 #[test]
 fn the_status_has_the_fifos_empty_and_counts_the_reply_words() {
     let (mut spmi, _) = controller();
-    assert_eq!(spmi.read_register(STATUS), STATUS_RX_EMPTY | STATUS_TX_EMPTY);
+    assert_eq!(
+        spmi.read_register(STATUS),
+        STATUS_RX_EMPTY | STATUS_TX_EMPTY
+    );
     spmi.write_register(CMD, pack(OPC_EXT_READL, pmic::SID, pmic::RTC_OFFSET, 6));
     assert_eq!(spmi.read_register(STATUS), STATUS_TX_EMPTY | (3 << 16));
-    assert_eq!(spmi.read_register(REPLY) & 0xff, u32::from(OPC_EXT_READL | 5));
+    assert_eq!(
+        spmi.read_register(REPLY) & 0xff,
+        u32::from(OPC_EXT_READL | 5)
+    );
     spmi.read_register(REPLY);
     spmi.read_register(REPLY);
-    assert_eq!(spmi.read_register(STATUS), STATUS_RX_EMPTY | STATUS_TX_EMPTY);
+    assert_eq!(
+        spmi.read_register(STATUS),
+        STATUS_RX_EMPTY | STATUS_TX_EMPTY
+    );
     assert_eq!(spmi.read_register(REPLY), 0, "an empty FIFO reads 0");
 }
 
@@ -85,11 +104,23 @@ fn long_and_short_writes_reach_the_pmic_and_are_acknowledged() {
     let (mut spmi, pmic) = controller();
     // macsmc-reboot's boot stage, and nvmem's read-modify-write of the
     // shutdown flag's byte.
-    let reply = write(&mut spmi, OPC_EXT_WRITEL, pmic::SID, pmic::BOOT_STAGE, &[0x30]);
+    let reply = write(
+        &mut spmi,
+        OPC_EXT_WRITEL,
+        pmic::SID,
+        pmic::BOOT_STAGE,
+        &[0x30],
+    );
     assert_eq!(reply & 0xff, u32::from(OPC_EXT_WRITEL));
     assert_ne!(reply & REPLY_ACK, 0);
     assert_eq!(pmic.lock().register(pmic::BOOT_STAGE), 0x30);
-    write(&mut spmi, OPC_EXT_WRITEL, pmic::SID, pmic::SHUTDOWN_FLAG, &[0x08]);
+    write(
+        &mut spmi,
+        OPC_EXT_WRITEL,
+        pmic::SID,
+        pmic::SHUTDOWN_FLAG,
+        &[0x08],
+    );
     assert!(pmic.lock().shutdown_flag());
     // Eight bytes in two words, the most of the long form.
     let bytes = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -108,12 +139,18 @@ fn an_absent_slave_does_not_acknowledge() {
     let (mut spmi, pmic) = controller();
     let reply = write(&mut spmi, OPC_EXT_WRITEL, 3, pmic::BOOT_STAGE, &[0x30]);
     assert_eq!(reply & REPLY_ACK, 0);
-    assert_eq!(pmic.lock().register(pmic::BOOT_STAGE), pmic::BOOT_STAGE_IBOOT_DONE);
+    assert_eq!(
+        pmic.lock().register(pmic::BOOT_STAGE),
+        pmic::BOOT_STAGE_IBOOT_DONE
+    );
     spmi.write_register(CMD, pack(OPC_EXT_READL, 3, pmic::BOOT_STAGE, 1));
     assert_eq!(spmi.read_register(REPLY) >> 15, 0, "no parity, no ack");
     assert_ne!(spmi.read_register(STATUS) & STATUS_RX_EMPTY, 0, "no data");
     // m1n1's wakeup is acknowledged by the PMIC.
-    spmi.write_register(CMD, u32::from(OPC_WAKEUP) | u32::from(pmic::SID) << 8 | CMD_ACTIVE);
+    spmi.write_register(
+        CMD,
+        u32::from(OPC_WAKEUP) | u32::from(pmic::SID) << 8 | CMD_ACTIVE,
+    );
     assert_ne!(spmi.read_register(REPLY) & REPLY_ACK, 0);
 }
 
@@ -127,9 +164,16 @@ fn a_snapshot_keeps_a_command_that_waits_for_its_data_and_a_reset_drops_it() {
     restored.restore_state(&saved).unwrap();
     restored.write_register(CMD, 0x0807_0605);
     assert_ne!(restored.read_register(REPLY) & REPLY_ACK, 0);
-    assert_eq!(restored_pmic.lock().read(pmic::SOCD, 8), [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(
+        restored_pmic.lock().read(pmic::SOCD, 8),
+        [1, 2, 3, 4, 5, 6, 7, 8]
+    );
     spmi.reset().unwrap();
     spmi.write_register(CMD, pack(OPC_EXT_READL, pmic::SID, pmic::SOCD, 1));
     assert_eq!(spmi.read_register(REPLY) & 0xff, u32::from(OPC_EXT_READL));
-    assert_eq!(pmic.lock().register(pmic::SOCD), 0, "the half write was dropped");
+    assert_eq!(
+        pmic.lock().register(pmic::SOCD),
+        0,
+        "the half write was dropped"
+    );
 }

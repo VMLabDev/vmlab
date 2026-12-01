@@ -1299,8 +1299,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         Smc::new(sram, map::SMC_SRAM, pmic),
         smc_dma,
     );
-    smc.mailbox()
-        .set_irqs(std::array::from_fn(|n| Aic::irq_line(&aic, map::SMC_IRQ + n)));
+    smc.mailbox().set_irqs(std::array::from_fn(|n| {
+        Aic::irq_line(&aic, map::SMC_IRQ + n)
+    }));
     let smc = Arc::new(Mutex::new(smc));
     place(map::SMC, asc::SIZE, smc.clone())?;
     files.push(smc.clone());
