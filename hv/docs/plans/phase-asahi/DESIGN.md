@@ -875,6 +875,12 @@ GNU toolchain that `scripts/guest-toolchains.sh` pins, because ld.lld
 misplaces its `.bss` overlay (its finding F2). m1n1 and Linux stay on
 clang and ld.lld.
 
+Z8 is built (card #1465): its proof is in `Z8-REPORT.md`. Linux's own
+RTKit library boots the test coprocessor that a test tree names, through
+the ASC mailbox, and brings it back from idle, shutdown, quiesce and a
+restart of its CPU (R5). The coprocessor sees physical addresses until
+Z9 gives it a DART.
+
 The lead files the cards. This document creates none.
 
 ## S8. Questions for the operator
