@@ -1072,7 +1072,15 @@ fn virt(
         // online snapshot is restored against, is the one it always was.
         gic: Some(crate::config::hypervisor::virt_gic(resolved.cpus))
             .filter(|gic| *gic != vmlab_hv_proto::machine::GicVersion::V2),
-        cpu_model: None,
+        // The CPU model that the VM's `cpu_model` names (phase-aarch64-v8x
+        // B3, Q1 O1). The default, `vmlab-v8.0`, stays absent, as it always
+        // was, so the description of an existing machine and the digest of
+        // its online snapshots do not change (HV-D30). vmlab-hv records the
+        // model in an online snapshot and refuses its restore under another.
+        cpu_model: resolved
+            .cpu_model
+            .clone()
+            .filter(|model| model != crate::config::hypervisor::VIRT_DEFAULT_CPU_MODEL),
         invtsc: false,
         tsc_khz: None,
         vmware_cpuid_freq: false,
@@ -1125,9 +1133,11 @@ fn virt(
 /// `virt,acpi=off`, so each PCI function takes the slot QEMU's argv gave it
 /// ([`crate::qemu::build_args`]): the agent's virtio-serial controller, the
 /// disks, the CD-ROMs as read-only virtio-blk, then the NICs, each on the
-/// INTx line of its slot. The display device and the xHCI QEMU adds after
-/// them are left out — the machine presents neither in phase 3b (V4) — so
-/// the guest runs headless on its 16550 serial console. What
+/// INTx line of its slot. The display — a 2D virtio-gpu, QEMU's
+/// `virtio-gpu-pci`, when the VM names one — and the xHCI of the USB tablet
+/// and keyboard follow them, as on the aarch64 machine (#1442, DESIGN.md
+/// V4, R2). A VM with no display device runs headless on its 16550 serial
+/// console. What
 /// [`vmlab_refusals`] refuses is refused again here, as the last word before
 /// a spawn.
 ///
@@ -1251,6 +1261,18 @@ fn riscv_virt(
             attachment,
         });
     }
+    let display = resolved.display_device.as_ref().map(|_| Display {
+        device: DisplayDevice::VirtioGpu,
+        gpu: None,
+        vram_bytes: vmlab_hv_proto::machine::default_gpu_vram_bytes(),
+        render_node: None,
+        pci: slots.next(),
+        rom: None,
+        socket: Some(paths.display_sock.clone()),
+        vnc_socket: Some(paths.vnc_sock.clone()),
+    });
+    // The xHCI of the tablet and the keyboard, the machine's only input.
+    let tablet = Some(slots.next());
     if slots.0 > 32 {
         bail!("vm \"{name}\": more PCI devices than `virt`'s bus 0 has slots for under vmlab-hv");
     }
@@ -1267,13 +1289,13 @@ fn riscv_virt(
         vmware_cpuid_freq: false,
         msr_policy: MsrPolicy::Fault,
         applesmc: None,
-        usb_keyboard: false,
+        usb_keyboard: true,
         smbios_type2: false,
         pit_ticks: PitTicks::Replay,
         cpu: CpuPolicy::Host,
         hyperv: Vec::new(),
-        display: None,
-        tablet: None,
+        display,
+        tablet,
         tpm: None,
         console_pci,
         ahci_pci: None,
@@ -1718,6 +1740,29 @@ mod tests {
         }
     }
 
+    /// phase-aarch64-v8x Q1 O1: `cpu_model` names the CPU model of the
+    /// `virt` machine. Without one, or with the default `vmlab-v8.0`, the
+    /// description carries no `cpu_model` key, as before the setting
+    /// existed; `vmlab-v8.5` goes into the description by its name.
+    #[test]
+    fn an_aarch64_vm_names_its_cpu_model_and_the_default_stays_absent() {
+        for (extra, model) in [
+            ("", None),
+            (r#"cpu_model = "vmlab-v8.0""#, None),
+            (r#"cpu_model = "vmlab-v8.5""#, Some("vmlab-v8.5")),
+        ] {
+            let r = aarch64(&format!(r#"profile = "linux-modern" cpus = 2 {extra}"#));
+            let d = vm("l", &r, &aavmf_paths(), QemuAccel::Tcg, &roms()).unwrap();
+            assert_eq!(d.cpu_model.as_deref(), model, "{extra}");
+            let json = serde_json::to_value(&d).unwrap();
+            assert_eq!(
+                json.get("cpu_model").and_then(|m| m.as_str()),
+                model,
+                "{extra}: {json}"
+            );
+        }
+    }
+
     /// Phase 3d: an aarch64 VM is vmlab-hv's emulated `virt` machine on
     /// AAVMF, each function in the slot QEMU's `virt` argv gave it — the
     /// agent's virtio-serial 00:01.0, the disks, the CD-ROM as read-only
@@ -1902,9 +1947,8 @@ mod tests {
     /// Phase 3b (H3): a riscv64 VM is vmlab-hv's emulated riscv64 `virt`
     /// machine with OpenSBI and vmlab's EDK2, each PCI function in the slot
     /// of QEMU's argv — the agent's virtio-serial at 1, the disks, the
-    /// CD-ROM as read-only virtio-blk, then the NIC — and headless: the
-    /// display device of the profile and the xHCI QEMU adds after them are
-    /// left out (V4).
+    /// CD-ROM as read-only virtio-blk, then the NIC, the display (a 2D
+    /// virtio-gpu) and the xHCI of the tablet and keyboard (#1442).
     #[test]
     fn a_riscv64_vm_is_the_emulated_riscv_virt_machine_in_qemus_slots() {
         let r = riscv64(r#"profile = "linux-modern" cpus = 2 memory = 2GiB"#);
@@ -1964,8 +2008,23 @@ mod tests {
         assert_eq!(d.ports.len(), 1);
         assert_eq!(d.ports[0].name, vmlab_agent_proto::PORT_NAME);
         assert!(r.display_device.is_some(), "the profile names a display");
-        assert!(d.display.is_none() && d.tablet.is_none() && d.usb.is_none());
-        assert!(!d.usb_keyboard && d.ahci_pci.is_none() && d.gic.is_none());
+        let display = d.display.as_ref().expect("display");
+        assert_eq!(display.device, DisplayDevice::VirtioGpu);
+        assert_eq!(Some(display.pci), at(6));
+        assert!(display.gpu.is_none() && display.rom.is_none() && display.render_node.is_none());
+        assert_eq!(
+            display.socket.as_deref(),
+            Some(Path::new("/run/l/v/display.sock"))
+        );
+        assert_eq!((d.tablet, d.usb_keyboard, d.usb), (at(7), true, None));
+        assert!(d.ahci_pci.is_none() && d.gic.is_none());
+        // No display device: headless, and the xHCI takes the slot after
+        // the NIC.
+        let mut headless = r.clone();
+        headless.display_device = None;
+        let h = vm("l", &headless, &riscv_paths(), QemuAccel::Tcg, &roms()).unwrap();
+        assert!(h.display.is_none());
+        assert_eq!(h.tablet, at(6));
         assert!(d.shares.is_empty() && d.audio.is_none() && d.tpm.is_none());
         assert_eq!(d.serial_log_port, ComPort::Com1);
         // The description vmlab-hv reads round-trips.

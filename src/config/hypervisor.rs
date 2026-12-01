@@ -151,6 +151,16 @@ const VMLAB_HOST_ARCH: &str = "x86_64";
 /// a 2D virtio-gpu without VGA.
 const VIRT_DISPLAY: &str = "virtio-gpu-pci";
 
+/// The CPU models of the emulated `virt` machine, by the name vmlab-hv
+/// knows them by (phase-aarch64-v8x DESIGN.md B2, Q1 O1): `vmlab-v8.0`, the
+/// CPU every machine has without a `cpu_model`, and `vmlab-v8.5`, which adds
+/// the instruction sets of Armv8.1 to v8.5, their system features and the
+/// 16K granule. A `cpu_model` on an aarch64 VM names one of them.
+pub const VIRT_CPU_MODELS: [&str; 2] = [VIRT_DEFAULT_CPU_MODEL, "vmlab-v8.5"];
+
+/// The CPU model of a `virt` machine without a `cpu_model`.
+pub const VIRT_DEFAULT_CPU_MODEL: &str = "vmlab-v8.0";
+
 /// The vCPUs the emulated `virt` machine's GICv2 takes at most. A machine
 /// of more gets the GICv3 with its ITS (phase-aarch64-v8x DESIGN.md V8).
 const VIRT_GICV2_MAX_VCPUS: u32 = 8;
@@ -566,10 +576,12 @@ fn riscv_virt_refusal(name: &str, what: &str, fix: &str) -> String {
 /// present: the machine is `virt` on UEFI (EDK2 after OpenSBI) without
 /// secure boot, of one to eight vCPUs and 64 MiB to 14 GiB of memory, with
 /// virtio-blk disks and CD-ROMs, virtio-net NICs and the agent on
-/// virtio-serial. Refused by name: a `gpu {}` block, `usb = true`, a TPM, a
-/// sound card, a `cpu_model`, a NIC that is not virtio-net, a UART agent,
-/// an Apple SMC and the window device. A display device the profile names
-/// is left out, and the VM runs headless on its serial console.
+/// virtio-serial, and the display of the aarch64 machine: a 2D virtio-gpu
+/// and the xHCI of the USB tablet and keyboard (#1442). Refused by name: a
+/// `gpu {}` block, a display device other than the 2D virtio-gpu, `usb =
+/// true`, a TPM, a sound card, a `cpu_model`, a NIC that is not
+/// virtio-net, a UART agent, an Apple SMC and the window device. A VM with
+/// no display device runs headless on its serial console.
 fn riscv_virt_hardware_refusals(name: &str, h: &ResolvedVm, why: &mut Vec<String>) {
     let mut refuse = |what: &str, fix: &str| why.push(riscv_virt_refusal(name, what, fix));
     if h.machine != "virt" && !h.machine.starts_with("virt,") {
@@ -603,6 +615,16 @@ fn riscv_virt_hardware_refusals(name: &str, h: &ResolvedVm, why: &mut Vec<String
     }
     if h.gpu.is_some() {
         refuse("a `gpu {}` block", "remove it");
+    }
+    if let Some(device) = h
+        .display_device
+        .as_deref()
+        .filter(|device| *device != VIRT_DISPLAY)
+    {
+        refuse(
+            &format!("display device `{device}`"),
+            "set display = \"virtio-gpu\"",
+        );
     }
     if h.usb {
         refuse("USB passthrough (`usb = true`)", "remove `usb`");
@@ -640,14 +662,6 @@ fn riscv_virt_hardware_refusals(name: &str, h: &ResolvedVm, why: &mut Vec<String
             "remove `window_device`; it is for Windows guests on q35",
         );
     }
-}
-
-/// Whether vmlab-hv's machine for `h` presents a display device: the
-/// riscv64 `virt` machine has none in phase 3b, so a display device the
-/// profile names is left out and the VM runs headless on its serial
-/// console (DESIGN.md V4).
-pub fn emulated_display_left_out(h: &ResolvedVm) -> bool {
-    riscv_guest(&h.arch) && h.display_device.is_some()
 }
 
 /// What an aarch64 guest's resolved hardware asks for that vmlab-hv's
@@ -710,8 +724,15 @@ fn virt_hardware_refusals(name: &str, h: &ResolvedVm, why: &mut Vec<String>) {
     if h.tpm {
         refuse("a TPM", "set `tpm = false`");
     }
-    if h.cpu_model.is_some() {
-        refuse("a `cpu_model`", "remove it; the emulated CPU is Armv8.0-A");
+    if let Some(model) = h
+        .cpu_model
+        .as_deref()
+        .filter(|model| !VIRT_CPU_MODELS.contains(model))
+    {
+        refuse(
+            &format!("a `cpu_model` of \"{model}\""),
+            "name one of its CPU models, `vmlab-v8.0` (the default) or `vmlab-v8.5`",
+        );
     }
     if !h.nic_model.starts_with("virtio-net") {
         refuse(
@@ -1789,6 +1810,8 @@ mod tests {
             format!(r#"{base} display = "virtio-gpu""#),
             format!(r#"{base} display = "virtio-vga""#),
             format!(r#"{base} usb = true audio = true microphone = true"#),
+            format!(r#"{base} cpu_model = "vmlab-v8.0""#),
+            format!(r#"{base} cpu_model = "vmlab-v8.5" cpus = 2"#),
         ] {
             let why = refused(&body);
             assert!(why.is_empty(), "{body}: {why:?}");
@@ -1797,6 +1820,7 @@ mod tests {
             ("cpus = 33", "GICv3"),
             ("tpm = true", "TPM"),
             (r#"cpu_model = "cortex-a72""#, "cpu_model"),
+            (r#"cpu_model = "vmlab-v8.5-el2""#, "vmlab-v8.5"),
             (r#"gpu { mode = "virgl" }"#, "gpu {}"),
             (r#"display = "std""#, "display device `VGA`"),
             (r#"display = "ramfb""#, "display device `ramfb`"),
@@ -2081,9 +2105,9 @@ mod tests {
     }
 
     /// Phase 3b (H2, DESIGN.md V4): the riscv64 `virt` machine runs a modern
-    /// Linux VM of one to eight vCPUs, with a display device of the profile
-    /// left out, and refuses each thing it does not present by name, in a
-    /// text that names riscv64.
+    /// Linux VM of one to eight vCPUs, with the profile's display as the 2D
+    /// virtio-gpu (#1442), and refuses each thing it does not present by
+    /// name, in a text that names riscv64.
     #[test]
     fn a_riscv64_vm_is_refused_what_its_virt_machine_lacks_by_name() {
         let base = r#"template = "scratch" arch = "riscv64" profile = "linux-modern" disk = 10GiB"#;
@@ -2092,11 +2116,14 @@ mod tests {
             format!("{base} cpus = 8 memory = 14GiB"),
             format!(r#"{base} accel = "tcg""#),
             format!(r#"{base} display = "virtio-gpu""#),
+            format!(r#"{base} display = "virtio-vga""#),
         ] {
             let why = refused(&body);
             assert!(why.is_empty(), "{body}: {why:?}");
         }
         for (extra, word) in [
+            (r#"display = "std""#, "display device `VGA`"),
+            (r#"display = "ramfb""#, "display device `ramfb`"),
             ("cpus = 9", "9 vCPUs"),
             ("memory = 15GiB", "15360 MiB"),
             ("tpm = true", "TPM"),
@@ -2152,10 +2179,10 @@ mod tests {
     /// The riscv64 templates of the local store (debian-13, fedora-42,
     /// ubuntu-24.04, DESIGN.md E1) and examples/riscv64-ubuntu, each at the
     /// hardware it declares, select vmlab-hv new and existing on QEMU, are
-    /// refused nothing, and run headless: the display device of their
-    /// profile is left out (V4).
+    /// refused nothing, and keep the display device of their profile, the
+    /// 2D virtio-gpu (#1442).
     #[test]
-    fn every_riscv64_linux_template_selects_vmlab_hv_and_runs_headless() {
+    fn every_riscv64_linux_template_selects_vmlab_hv_with_its_display() {
         for keys in [
             "cpus = 2 memory = 2GiB disk = 20GiB",
             "cpus = 1 memory = 1GiB disk = 10GiB",
@@ -2191,11 +2218,7 @@ mod tests {
                 vmlab_vm_launch_refusals(&hw, true, false).is_empty(),
                 "{keys}"
             );
-            assert_eq!(
-                emulated_display_left_out(&hw),
-                hw.display_device.is_some(),
-                "{keys}"
-            );
+            assert_eq!(hw.display_device.as_deref(), Some(VIRT_DISPLAY), "{keys}");
         }
     }
 }

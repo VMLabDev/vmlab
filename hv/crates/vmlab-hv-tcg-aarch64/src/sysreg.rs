@@ -1095,7 +1095,9 @@ pub const V8_5_EXTENSIONS: Extensions = Extensions(
 /// Card Y7 turned on the 16K granule (K2): TGran16 1 in
 /// `ID_AA64MMFR0_EL1`.
 ///
-/// No machine of vmlab asks for it yet (Q1).
+/// A vmlab machine asks for it with `cpu_model = "vmlab-v8.5"` (Q1 O1,
+/// card Y9), which reaches the `virt` machine as the `cpu_model` of its
+/// description.
 pub static V8_5: CpuModel = CpuModel {
     name: "vmlab-v8.5",
     resets: &[

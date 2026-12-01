@@ -3,7 +3,9 @@
 //! ROM, the two flash banks, fw_cfg over MMIO, the PLIC, the CLINT, the
 //! goldfish RTC, the SiFive test device, the 16550 over MMIO, the eight
 //! empty virtio-mmio slots, and the PCI host with its ECAM, whose virtio
-//! functions interrupt through the four INTx lines on PLIC 32 to 35. Its
+//! functions interrupt through the four INTx lines on PLIC 32 to 35, with
+//! a 2D virtio-gpu and the xHCI of the USB tablet and keyboard when the
+//! description names them (card #1442, R2 of DESIGN.md V4). Its
 //! harts run on the emulator (`vcpu::emulated::riscv64`), so the machine
 //! needs no KVM.
 //!
@@ -40,7 +42,7 @@ use vmlab_hv_devices::{BusDevice, DeviceError, IrqLine, MsiSink, PciSnapshot, Re
 use vmlab_hv_firmware::fw_cfg::{self as fw_cfg_device, FwCfgMmio};
 use vmlab_hv_proto::control::ShutdownReason;
 use vmlab_hv_proto::machine::{
-    Accel, Arch, Boot, DiskBus, FirmwareKind, Machine, MachineDescription, NicModel,
+    Accel, Arch, Boot, DiskBus, DisplayDevice, FirmwareKind, Machine, MachineDescription, NicModel,
 };
 use vmlab_hv_tcg_rv64::{Privilege, State};
 
@@ -185,10 +187,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         (!desc.vfio.is_empty(), "vfio"),
         (desc.virtual_display.is_some(), "virtual_display"),
         (desc.window_display.is_some(), "window_display"),
-        (desc.display.is_some(), "display"),
-        (desc.tablet.is_some(), "tablet"),
         (desc.usb.is_some(), "usb"),
-        (desc.usb_keyboard, "usb_keyboard"),
         (desc.audio.is_some(), "audio"),
         (desc.ahci_pci.is_some(), "ahci_pci"),
         (!desc.shares.is_empty(), "shares"),
@@ -203,6 +202,25 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         return Err(invalid(format!(
             "`{name}` is not a part of the riscv64 virt machine"
         )));
+    }
+    // The display is a 2D virtio-gpu without VGA, as on the aarch64 `virt`
+    // machine (DESIGN.md table of V4, R2): no legacy VGA to decode, no ROM
+    // and no host GPU behind it.
+    if let Some(display) = &desc.display
+        && (display.device != DisplayDevice::VirtioGpu
+            || display.gpu.is_some()
+            || display.render_node.is_some()
+            || display.rom.is_some()
+            || display.vram_bytes != vmlab_hv_proto::machine::default_gpu_vram_bytes())
+    {
+        return Err(invalid(
+            "the display of riscv64 virt is a 2D virtio-gpu, with no ROM and no GPU acceleration",
+        ));
+    }
+    // There is no PS/2 controller: a keyboard is a USB one on the xHCI of
+    // the tablet.
+    if desc.usb_keyboard && desc.tablet.is_none() {
+        return Err(invalid("usb_keyboard requires the xHCI of the tablet"));
     }
     for disk in &desc.disks {
         if disk.bus != DiskBus::Virtio
@@ -617,6 +635,48 @@ pub fn assemble(
             .map_err(VmmError::Other)?;
         functions.extend(built.snapshot);
     }
+    // The display and the xHCI of the tablet and the keyboard follow the
+    // NICs, as on the aarch64 machine (DESIGN.md V4, R2). Both interrupt
+    // through the INTx line of their slot.
+    let mut video = None;
+    if let Some(display) = &desc.display {
+        let (slot, function, wiring) = place(Some(display.pci), 3)?;
+        let gpu = Arc::new(Mutex::new(
+            vmlab_hv_devices::display::virtio_gpu::VirtioGpu::new(
+                "gpu",
+                ram.device_mem.clone(),
+                Some(wiring.msi),
+                wiring.intx,
+            )
+            .map_err(|e| VmmError::DeviceUnavailable {
+                device: "virtio-gpu",
+                reason: e.to_string(),
+            })?,
+        ));
+        pci_root
+            .lock()
+            .add_device_at(slot, function, gpu.clone())
+            .map_err(VmmError::Other)?;
+        functions.push(gpu.clone());
+        video = Some(crate::display::Video::Gpu(gpu));
+    }
+    let mut xhci = None;
+    if let Some(address) = desc.tablet {
+        let (slot, function, wiring) = place(Some(address), 1)?;
+        let controller = crate::builder::input_xhci(
+            address,
+            ram.device_mem.clone(),
+            wiring.msi,
+            wiring.intx,
+            desc.usb_keyboard,
+        )?;
+        pci_root
+            .lock()
+            .add_device_at(slot, function, controller.clone())
+            .map_err(VmmError::Other)?;
+        functions.push(controller.clone());
+        xhci = Some(controller);
+    }
     let bars = pci_root.lock().save_bar_states();
 
     let shared = VmShared::emulated(
@@ -634,6 +694,8 @@ pub fn assemble(
             ),
         ),
     );
+    *shared.vga.lock() = video;
+    *shared.xhci.lock() = xhci;
     shared.set_reset_description(desc.clone());
     crate::snapshot::remove_stale_checkpoints(&disks).map_err(|error| {
         VmmError::Other(format!("cleaning stale rollback checkpoints: {error}"))

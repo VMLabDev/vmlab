@@ -1009,6 +1009,16 @@ tables of `e2e/features.py` need no QEMU run for riscv64. So riscv64 no
 longer holds back C16 of 3d (#1051). The proof is in the C12 part of
 `crates/vmlab-hv-tcg-rv64/VERIFICATION.md`.
 
+The display is done (card #1442, Q3 answer O1, row R2 of V4): the machine
+takes the 2D virtio-gpu and the xHCI of the USB tablet and keyboard of the
+aarch64 machine on INTx after the NICs, vmlab describes them for a riscv64
+VM whose profile names a display, and refuses another display device by
+name. EDK2 draws the vmlab logo and its shell on the screen and reads the
+USB keyboard, Debian shows its console on the framebuffer and reads the
+keyboard and the tablet, and e2e `arch.emulated` takes a screenshot of
+`rv01`. The proof is in the #1442 part of
+`crates/vmlab-hv-tcg-rv64/VERIFICATION.md`.
+
 Side by side: after C1, two agents (C2, C3). After C2, three (C3, C4, C5),
 and C6 as soon as C4 gives it a test VM. C7 and C8 run together. The longest
 chain is C1, C2, C4, C7, C10, C11, C12.
