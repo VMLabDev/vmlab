@@ -863,10 +863,15 @@ pub fn walk_stages(
         let mut through = |ipa: u64, level: u8| -> Result<u64, Fault> {
             let page = walk_stage2(&stage2, controls.pa_bits, controls.granules, ipa, read)
                 .map_err(|fault| fault.in_stage2(ipa, true, 0, 0))?;
-            // The walk reads its descriptors, and HCR_EL2.PTW takes Device
-            // memory of stage 2 away from it.
-            if page.flags & flag::PR == 0 || (stage2.ptw && page.flags & flag::DEVICE != 0) {
+            // The walk reads its descriptors.
+            if page.flags & flag::PR == 0 {
                 return Err(fault(FaultKind::Permission, page.level).in_stage2(ipa, true, 0, 0));
+            }
+            // HCR_EL2.PTW takes Device memory of stage 2 away from it: a
+            // permission fault at the level of the walk of stage 1, as QEMU's
+            // `max` reports it (the lockstep `el2-s2` of card Z20).
+            if stage2.ptw && page.flags & flag::DEVICE != 0 {
+                return Err(fault(FaultKind::Permission, level).in_stage2(ipa, true, 0, 0));
             }
             read(page.page | (ipa & 0xfff)).ok_or(fault(FaultKind::ExternalOnWalk, level))
         };
