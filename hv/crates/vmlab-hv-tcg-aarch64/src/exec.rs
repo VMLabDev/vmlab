@@ -2824,6 +2824,12 @@ impl Compiled {
         let halt = match failed {
             Failed::Retry => Halt::Retry,
             Failed::Guard if leave.side => Halt::Branch,
+            Failed::Guard if matches!(leave.class, ExceptionClass::PointerAuth(_)) => {
+                let ExceptionClass::PointerAuth(iss) = leave.class else {
+                    unreachable!()
+                };
+                Halt::Raise(Exception::PointerAuth(iss))
+            }
             Failed::Guard => Halt::Stop(host("a guard that names no exception")),
             Failed::Access(Fault::Abort(fault, address), write) => {
                 Halt::Raise(Exception::DataAbort {
@@ -3063,7 +3069,7 @@ fn terminal_kind(trap: &Trap) -> usize {
             _ => 2,
         },
         Trap::Mrs { .. } => 3,
-        Trap::Eret => 4,
+        Trap::Eret | Trap::EretAuth { .. } => 4,
         Trap::Exception(Exception::SupervisorCall(_)) => 5,
         Trap::Exception(_) => 6,
         Trap::MsrPstate { .. } => 7,
@@ -3186,6 +3192,8 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
         Trap::Exception(exception) => Err(exception),
         Trap::Unknown(_) | Trap::Hvc(_) | Trap::Smc(_) | Trap::Wfi => return 0,
         Trap::Eret if el0 => Err(Exception::Undefined),
+        // The checked return runs in the loop.
+        Trap::EretAuth { .. } => return 0,
         Trap::Eret => {
             exception::exception_return(state);
             env.side.mmu.set_pan(state.pan);
@@ -6032,7 +6040,27 @@ impl<M: Memory> Cpu<M> {
                     pc,
                 });
             }
-            Trap::Eret if el0 => Err(Exception::Undefined),
+            Trap::Eret | Trap::EretAuth { .. } if el0 => Err(Exception::Undefined),
+            Trap::EretAuth { key_b } => {
+                use crate::helpers::pauth::{self, Key, Operation};
+                let key = if key_b { Key::Ib } else { Key::Ia };
+                let elr = self.state.system.regs[exception::elr_row(&self.state)];
+                let sp = self.state.sp();
+                let (target, checked) =
+                    pauth::run(&self.state, Operation::Combined, key, elr, sp);
+                if !checked {
+                    self.raise(Exception::PointerAuth(key.iss()), pc);
+                    return Ok(());
+                }
+                exception::exception_return_to(&mut self.state, target);
+                self.side.mmu.set_pan(self.state.pan);
+                if self.state.has_el2() {
+                    self.side.mmu.sync(&self.state);
+                }
+                self.clear_exclusive();
+                self.settle();
+                return Ok(());
+            }
             Trap::Eret => {
                 exception::exception_return(&mut self.state);
                 self.side.mmu.set_pan(self.state.pan);

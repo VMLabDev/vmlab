@@ -55,6 +55,10 @@ pub enum Exception {
     /// `HVC` with its immediate, on a model with EL2 (E5 of phase asahi):
     /// an exception to EL2, not a call of the machine.
     HypervisorCall(u16),
+    /// A failed check of pointer authentication on a CPU with FEAT_FPAC
+    /// (card Y13): class 0x1C, the ISS bit 1 for a data key, bit 0 for key
+    /// B.
+    PointerAuth(u8),
 }
 
 /// The fault status code of an address that is wider than the physical
@@ -103,6 +107,7 @@ impl Exception {
             Self::PcAlignment => (0x22, 0),
             Self::Breakpoint(immediate) => (0x3c, u32::from(immediate)),
             Self::HypervisorCall(immediate) => (0x16, u32::from(immediate)),
+            Self::PointerAuth(iss) => (0x1c, u32::from(iss)),
         };
         class << 26 | IL | iss
     }
@@ -298,13 +303,27 @@ pub fn legal_return(spsr: u64, state: &State) -> bool {
 /// from its ELR. A saved state that the level cannot return to sets
 /// PSTATE.IL and leaves the level and the stack pointer as they are.
 pub fn exception_return(state: &mut State) {
-    let (spsr, elr) = if state.context.el == 2 {
-        (reg::SPSR_EL2, reg::ELR_EL2)
+    let target = state.system.regs[elr_row(state)];
+    exception_return_to(state, target);
+}
+
+/// The ELR of the current level.
+pub fn elr_row(state: &State) -> usize {
+    if state.context.el == 2 {
+        reg::ELR_EL2
     } else {
-        (reg::SPSR_EL1, reg::ELR_EL1)
-    };
-    let spsr = state.system.regs[spsr];
-    let target = state.system.regs[elr];
+        reg::ELR_EL1
+    }
+}
+
+/// An exception return to `target` in place of ELR: `ERETAA` and `ERETAB`
+/// return to ELR checked (card Y13).
+pub fn exception_return_to(state: &mut State, target: u64) {
+    let spsr = state.system.regs[if state.context.el == 2 {
+        reg::SPSR_EL2
+    } else {
+        reg::SPSR_EL1
+    }];
     state.set_nzcv((spsr >> 28) as u8 & 15);
     state.daif = (spsr >> 6) as u8 & 15;
     if legal_return(spsr, state) {

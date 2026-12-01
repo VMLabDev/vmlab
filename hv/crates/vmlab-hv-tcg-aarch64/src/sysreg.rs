@@ -199,6 +199,21 @@ pub const SSBS2: IdField = IdField {
     least: 2,
 };
 
+/// ID_AA64ISAR1_EL1.APA: pointer authentication with the architected
+/// algorithm, QARMA5 (I16, card Y13). 1 is FEAT_PAuth, 3 adds FEAT_PAuth2,
+/// 4 FEAT_FPAC and 5 FEAT_FPACCOMBINE (`helpers::pauth::Level`).
+pub const APA: IdField = IdField {
+    register: 0xc031,
+    shift: 4,
+    least: 1,
+};
+/// ID_AA64ISAR1_EL1.GPA: `PACGA` with the architected algorithm.
+pub const GPA: IdField = IdField {
+    register: 0xc031,
+    shift: 24,
+    least: 1,
+};
+
 const ALL: u64 = u64::MAX;
 const PMU: &str = "this CPU has no PMU (DESIGN.md V5)";
 
@@ -446,6 +461,18 @@ pub const ROWS: &[Row] = &[
     stored("TTBR0_EL1", 0xc100, 0, ALL),
     stored("TTBR1_EL1", 0xc101, 0, ALL),
     stored("TCR_EL1", 0xc102, 0, ALL),
+    // The keys of pointer authentication (I16, card Y13), on a model with
+    // its ID field: the four of the pointers and the generic key.
+    stored("APIAKeyLo_EL1", 0xc108, 0, ALL).requires(APA),
+    stored("APIAKeyHi_EL1", 0xc109, 0, ALL).requires(APA),
+    stored("APIBKeyLo_EL1", 0xc10a, 0, ALL).requires(APA),
+    stored("APIBKeyHi_EL1", 0xc10b, 0, ALL).requires(APA),
+    stored("APDAKeyLo_EL1", 0xc110, 0, ALL).requires(APA),
+    stored("APDAKeyHi_EL1", 0xc111, 0, ALL).requires(APA),
+    stored("APDBKeyLo_EL1", 0xc112, 0, ALL).requires(APA),
+    stored("APDBKeyHi_EL1", 0xc113, 0, ALL).requires(APA),
+    stored("APGAKeyLo_EL1", 0xc118, 0, ALL).requires(GPA),
+    stored("APGAKeyHi_EL1", 0xc119, 0, ALL).requires(GPA),
     stored("SPSR_EL1", 0xc200, 0, ALL),
     stored("ELR_EL1", 0xc201, 0, ALL),
     special("SP_EL0", 0xc208, Special::SpEl0, Rw::Rw),
@@ -1028,6 +1055,10 @@ pub struct CpuModel {
     pub features: Features,
     /// The system features of section N that the model has.
     pub extensions: Extensions,
+    /// The PAC function of pointer authentication (3d:A2, card Y13): the
+    /// model picks it, because the Apple cores have an IMPLEMENTATION
+    /// DEFINED one. `None`: the model has no pointer authentication.
+    pub pac: Option<crate::helpers::pauth::PacFunction>,
 }
 
 /// The cache geometry that QEMU's `cortex-a53` reports (the `ccsidr` lines
@@ -1050,6 +1081,7 @@ pub static V8_0: CpuModel = CpuModel {
     ccsidr: CCSIDR,
     features: Features::SET_3D,
     extensions: Extensions::NONE,
+    pac: None,
 };
 
 /// The system features of `vmlab-v8.5` (card Y6): the rows of section N
@@ -1135,6 +1167,7 @@ pub static V8_5: CpuModel = CpuModel {
             | Y8_SETS.0,
     ),
     extensions: V8_5_EXTENSIONS,
+    pac: None,
 };
 
 /// `vmlab-v8.5` with EL2 and VHE (card Z4 of phase asahi, E3 to E8): the
@@ -1164,6 +1197,35 @@ pub static V8_5_EL2: CpuModel = CpuModel {
     ccsidr: CCSIDR,
     features: V8_5.features,
     extensions: V8_5_EXTENSIONS.with(Extensions::EL2),
+    pac: None,
+};
+
+/// `vmlab-v8.5` with pointer authentication (I16, card Y13): the field of
+/// Q2, which stays off in `vmlab-v8.5` until the operator turns it on from
+/// the measured cost on a boot. The PAC function is QARMA5, as QEMU's `max`
+/// with `pauth-qarma5=on` has it (M2c), and the field says FEAT_PAuth,
+/// PAuth2, FPAC and FPACCOMBINE, as there:
+///
+/// - ID_AA64ISAR1_EL1: APA 5 (the bits 7 to 4) and GPA 1 (27 to 24), beside
+///   the fields of `vmlab-v8.5`.
+///
+/// A machine description names it `vmlab-v8.5-pauth`. vmlab offers no lab
+/// file value for it (Q1 O1 named two models).
+pub static V8_5_PAUTH: CpuModel = CpuModel {
+    name: "vmlab-v8.5-pauth",
+    resets: &[
+        ("ID_AA64PFR0_EL1", 0x0001_0000_1011_0011),
+        ("ID_AA64PFR1_EL1", 0x20),
+        ("ID_AA64ISAR0_EL1", 0x0221_1001_1021_2120),
+        ("ID_AA64ISAR1_EL1", 0x0111_0121_1052),
+        ("ID_AA64MMFR1_EL1", 0x0021_1000),
+        ("ID_AA64MMFR2_EL1", 0x1000_0011_0000_0010),
+        ("ID_AA64MMFR0_EL1", 0x0f10_0022),
+    ],
+    ccsidr: CCSIDR,
+    features: V8_5.features.union(Features::SET_PAUTH),
+    extensions: V8_5_EXTENSIONS,
+    pac: Some(crate::helpers::pauth::PacFunction::Qarma5),
 };
 
 /// The sets of card Y8 (phase-aarch64-v8x L4 to L8).
@@ -1183,7 +1245,7 @@ pub const Y8_SETS_NEOVERSE_N1: Features = Features::SET_FP16
     .union(Features::SET_DOTPROD);
 
 /// The CPU models that a machine description can name (B3).
-pub static MODELS: [&CpuModel; 2] = [&V8_0, &V8_5];
+pub static MODELS: [&CpuModel; 3] = [&V8_0, &V8_5, &V8_5_PAUTH];
 
 /// The model of that name, from `MODELS`.
 pub fn model_named(name: &str) -> Option<&'static CpuModel> {
@@ -1833,6 +1895,7 @@ pub static CORTEX_A53: CpuModel = CpuModel {
     ccsidr: CCSIDR,
     features: Features::SET_3D,
     extensions: Extensions::NONE,
+    pac: None,
 };
 
 /// The cache geometry of QEMU's `cortex-a72` (`tests/qemu-cortex-a72-sysregs.txt`).
@@ -1862,6 +1925,7 @@ pub static CORTEX_A72: CpuModel = CpuModel {
     ccsidr: CCSIDR_A72,
     features: Features::SET_3D,
     extensions: Extensions::NONE,
+    pac: None,
 };
 
 /// The cache geometry of QEMU's `cortex-a76` (`tests/qemu-cortex-a76-sysregs.txt`).
@@ -1916,6 +1980,7 @@ pub static CORTEX_A76: CpuModel = CpuModel {
             | Y8_SETS_NEOVERSE_N1.0,
     ),
     extensions: NEOVERSE_N1_EXTENSIONS,
+    pac: None,
 };
 
 /// Where our `cortex-a76` and QEMU's `cortex-a76,pmu=off` differ, and why
@@ -2240,6 +2305,7 @@ pub static QEMU_CORTEX_A72: CpuModel = CpuModel {
     ccsidr: CCSIDR_A72,
     features: Features::SET_3D,
     extensions: Extensions::NONE,
+    pac: None,
 };
 
 /// QEMU's `cortex-a53` as a CPU model: the 3d CPU with the ID values of the
@@ -2273,6 +2339,7 @@ pub static QEMU_CORTEX_A53: CpuModel = CpuModel {
     ccsidr: CCSIDR,
     features: Features::SET_3D,
     extensions: Extensions::NONE,
+    pac: None,
 };
 
 /// The system features of `QEMU_NEOVERSE_N1`.
@@ -2351,6 +2418,7 @@ pub static QEMU_NEOVERSE_N1: CpuModel = CpuModel {
             | Y8_SETS_NEOVERSE_N1.0,
     ),
     extensions: NEOVERSE_N1_EXTENSIONS,
+    pac: None,
 };
 
 /// The CPU of the walk test against QEMU's `-cpu max` (card C8): QEMU's
@@ -2369,6 +2437,7 @@ pub static QEMU_MAX_WALK: CpuModel = CpuModel {
     ccsidr: CCSIDR,
     features: Features::SET_3D,
     extensions: Extensions::NONE,
+    pac: None,
 };
 
 #[cfg(test)]

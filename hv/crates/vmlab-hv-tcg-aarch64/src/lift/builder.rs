@@ -46,6 +46,11 @@ pub enum Trap {
     Hvc(u16),
     Smc(u16),
     Eret,
+    /// `ERETAA` (`key_b` false) or `ERETAB`: the return to ELR of the level
+    /// checked with SP (card Y13).
+    EretAuth {
+        key_b: bool,
+    },
     Wfi,
     Wfe,
     /// `CLREX`: the exclusive mark of the CPU ends (card C3).
@@ -101,6 +106,9 @@ pub enum ExceptionClass {
         /// none.
         device: u8,
     },
+    /// A failed check of pointer authentication (FPAC, card Y13), with the
+    /// ISS of its exception.
+    PointerAuth(u8),
 }
 
 /// Where a block goes when it ends.
@@ -719,6 +727,43 @@ impl Builder {
             results: vec![result],
         });
         result
+    }
+
+    /// The two results of the ordered helper `helper` on `args`, each of
+    /// `width` bits, as `call_ordered` gives one.
+    pub fn call_ordered_pair(
+        &mut self,
+        width: u16,
+        helper: &'static Helper,
+        args: &[ScalarId],
+    ) -> (ScalarId, ScalarId) {
+        debug_assert_eq!(usize::from(helper.args), args.len());
+        debug_assert_eq!(helper.results, 2);
+        let first = self.effect(width);
+        let second = self.effect(width);
+        self.block.events.push(Event::Call {
+            helper: HelperRef(helper),
+            args: args.to_vec(),
+            results: vec![first, second],
+        });
+        (first, second)
+    }
+
+    /// Leave the block before this instruction with the exception of a
+    /// failed pointer authentication (class 0x1C, `iss`) where `checked`,
+    /// a value of 64 bits, is zero (card Y13).
+    pub fn require_checked(&mut self, checked: ScalarId, iss: u8) {
+        if self.block.graph.literal(checked) == Some(1) {
+            return;
+        }
+        let failed = self.is_zero(64, checked);
+        let holds = self.bool_not(failed);
+        let exit = self.exit_before(ExceptionClass::PointerAuth(iss), None);
+        self.block.events.push(Event::Guard {
+            condition: holds,
+            expected: true,
+            exit,
+        });
     }
 
     /// FPCR now.
