@@ -738,20 +738,30 @@ impl Follower {
             return None;
         }
         let mut same = ours.keys().all(|address| theirs.contains_key(address));
+        let mut first = None;
         for (address, byte) in &theirs {
             let mut now = [0u8; 1];
-            same &= self
-                .cpu
-                .physical_address(*address)
-                .is_some_and(|phys| self.cpu.memory.read(phys, &mut now).is_ok())
+            let phys = self.cpu.physical_address(*address);
+            let equal = phys.is_some_and(|phys| self.cpu.memory.read(phys, &mut now).is_ok())
                 && now[0] == *byte;
+            if !equal && first.is_none() {
+                first = Some((*address, phys, now[0]));
+            }
+            same &= equal;
         }
         (!same).then(|| {
-            format!(
+            let mut what = format!(
                 "the memory writes of an instruction: ours{}, QEMU's{}",
                 describe(&ours),
                 describe(&theirs)
-            )
+            );
+            if let Some((address, phys, now)) = first {
+                let (descriptors, _) = self.cpu.walk_trace(address);
+                what.push_str(&format!(
+                    "; at {address:#x} our memory has {now:#x} at {phys:x?}, through {descriptors:x?}"
+                ));
+            }
+            what
         })
     }
 
