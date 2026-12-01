@@ -2646,6 +2646,8 @@ fn the_text_console_shows_on_the_boot_framebuffer_and_keys_typed_on_the_usb_keyb
         "i=0; while [ $i -lt 100 ] && [ $(grep -c 'QEMU USB' /proc/bus/input/devices) -lt 2 ]; do i=$((i+1)); sleep 0.1; done; cat /proc/bus/input/devices",
     );
     eprintln!("== /proc/bus/input/devices ==\n{devices}");
+    // The serial port's lines end in CR LF.
+    let devices = devices.replace("\r\n", "\n");
     let event_of = |name: &str| {
         let block = devices
             .split("\n\n")
