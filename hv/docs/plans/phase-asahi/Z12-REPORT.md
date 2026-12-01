@@ -22,7 +22,8 @@ each section names.
   bits 31:16) and the bytes read go into the receive FIFO. All the forms
   of the bus: extended, extended long and plain reads and writes, the zero
   write, reset, sleep, shutdown and wakeup. A slave that is absent does not
-  acknowledge. E: Linux (`spmi-apple-controller.c`, `regmap-spmi`).
+  acknowledge. The receive FIFO holds 64 words; a reply that does not fit
+  whole is dropped and the command still runs (review F1). E: Linux (`spmi-apple-controller.c`, `regmap-spmi`).
   `vmlab-hv-devices/src/apple/pmic.rs`: the PMIC at slave 0xf, 64K bytes of
   non-volatile registers that Linux sees as an NVMEM
   (`apple-spmi-nvmem.c`), with the cells of the node `pmic@f`: the boot
@@ -65,7 +66,7 @@ each section names.
   it.
 
 Marks D (no guest of this card can show them): the parity of the SPMI
-reply beyond its mask, the power commands of the bus, where the RTC
+reply beyond its mask, the depth of its receive FIFO, the power commands of the bus, where the RTC
 counter starts and the RTC offset of a new machine, the boot stage before
 the kernel, the type codes of `CLKM`, `MBSE` and the GPIOs, the values of
 the sensors, the count and state of the GPIOs, the key `zVML`, the error
@@ -138,6 +139,12 @@ macsmc-reboot macsmc-reboot: Handling reboot and poweroff requests via SMC
 - No probe failed, no line of these drivers says error, and the SMC
   refused no message.
 
+After the merges of `next` (Z11's changes to RTKit) and the bound of the
+SPMI receive FIFO, the same test passed again at `be715af8`: the shell
+after 3.0 s, the guest 1796163835 against the host 1796163835, and after
+the reboot 1796250237 against 1796250238 for a day ahead; passed in
+7.0 s.
+
 ## Findings
 
 - **F1. Linux 6.18 cannot show the clock.** Linux 6.18.36, the pin of the
@@ -162,6 +169,10 @@ macsmc-reboot macsmc-reboot: Handling reboot and poweroff requests via SMC
   after `gPff`; with the GPIOs as the last keys it read an index the SMC
   lacked and its probe failed with -5. A real SMC has many keys after its
   GPIOs; the model has one of its own, `zVML`.
+- **F6. RTKit's outbox has no bound** (`Rtkit::send`, before this card):
+  a guest that never reads I2A grows it. The test coprocessor of Z8 has
+  this already, and the SMC is a second path to it. Not changed here; it
+  needs a card of its own.
 - **F5. A snapshot from before this card does not restore** on a machine
   of this card: it lacks the four new sections, as Z8's F3.
 

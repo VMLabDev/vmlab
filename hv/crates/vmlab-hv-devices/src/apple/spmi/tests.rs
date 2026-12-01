@@ -196,7 +196,10 @@ fn the_receive_fifo_holds_its_depth_and_drops_what_does_not_fit_whole() {
     assert_eq!(pmic.lock().register(pmic::SOCD), 0x5b);
     assert_eq!((spmi.read_register(STATUS) >> 16) & 0xff, RX_DEPTH as u32);
     // The replies in the FIFO are whole: the first word is a reply word.
-    assert_eq!(spmi.read_register(REPLY) & 0xff, u32::from(OPC_EXT_READL | 7));
+    assert_eq!(
+        spmi.read_register(REPLY) & 0xff,
+        u32::from(OPC_EXT_READL | 7)
+    );
     // A snapshot keeps at most the depth.
     let saved = spmi.save_state().unwrap();
     let (mut restored, _) = controller();
