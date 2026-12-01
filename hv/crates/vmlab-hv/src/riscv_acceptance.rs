@@ -67,7 +67,10 @@ fn counting_sbi(dir: &Path) -> PathBuf {
     let path = dir.join("fw_dynamic.bin");
     std::fs::write(
         &path,
-        words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>(),
+        words
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect::<Vec<_>>(),
     )
     .unwrap();
     path
@@ -403,7 +406,9 @@ fn find_logo(image: &Image) -> Option<(usize, usize)> {
                 continue;
             }
             let (ox, oy) = (x - ax, y - ay);
-            if (0..height).all(|ly| (0..width).all(|lx| pixel(ox + lx, oy + ly) == logo[ly * width + lx])) {
+            if (0..height)
+                .all(|ly| (0..width).all(|lx| pixel(ox + lx, oy + ly) == logo[ly * width + lx]))
+            {
                 return Some((ox, oy));
             }
         }

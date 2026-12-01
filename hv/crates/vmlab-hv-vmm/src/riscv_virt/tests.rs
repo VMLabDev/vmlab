@@ -579,7 +579,11 @@ fn the_display_and_the_xhci_of_the_tablet_and_keyboard_are_pci_functions_on_intx
             assert_eq!(root.config_read(0, slot, 0, 0), id, "slot {slot}");
             assert_eq!(root.config_read(0, slot, 0, 2) >> 8, class, "slot {slot}");
             // Pin INTA (the interrupt-map of the tree routes it by slot).
-            assert_eq!((root.config_read(0, slot, 0, 15) >> 8) & 0xff, 1, "slot {slot}");
+            assert_eq!(
+                (root.config_read(0, slot, 0, 15) >> 8) & 0xff,
+                1,
+                "slot {slot}"
+            );
         }
         assert_eq!(root.addresses(), vec![(0, 0), (1, 0), (2, 0)]);
     }
