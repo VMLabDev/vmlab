@@ -379,12 +379,6 @@ impl Fixture {
                         "app_log_split requires app_waypipe",
                     )
                 }),
-                "app_rdp" => check!("app_rdp", async {
-                    let result = handle
-                        .open_app(AppMode::Rdp, vec![], vec![], None, None)
-                        .await;
-                    refused(result, "RDP without logon")
-                }),
                 // Apps console B1: the open is refused before anything
                 // starts when it carries a logon (the console's user runs
                 // the program) or no program, with or without the window
@@ -511,7 +505,7 @@ impl Fixture {
                     "clipboard",
                     "clipboard_reply",
                     "eventlog",
-                    "app_rdp",
+                    "app_console",
                 ],
                 "macos" => &[],
                 other => bail!("unrecognized full-agent OS {other}"),
@@ -700,7 +694,6 @@ impl Fixture {
                 },
             ),
             ("app_waypipe", AppMode::Waypipe),
-            ("app_rdp", AppMode::Rdp),
         ] {
             if handle.has_feature(feature) {
                 continue;

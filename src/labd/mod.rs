@@ -962,7 +962,6 @@ impl Handler<LabRequest> for LabdHandler {
                 let target = app_share::Target {
                     name: machine.clone(),
                     guest_os: m.guest_os(),
-                    has_logins: !m.logins().is_empty(),
                     run_dir: m.run_dir().to_path_buf(),
                     on_vmlab_hv: m.hypervisor() == crate::config::hypervisor::HypervisorKind::Vmlab,
                     window_device: m.window_device(),
@@ -975,20 +974,19 @@ impl Handler<LabRequest> for LabdHandler {
                     },
                 };
                 let req = app_share::AppRequest {
-                    mode: mode.clone(),
+                    mode,
                     argv,
                     cwd,
                     cookie,
                     user: user.clone(),
                 };
                 app_share::open(&target, &agent, req, || {
-                    identity::resolve_app(
+                    identity::resolve(
                         m.name(),
                         &m.logins(),
                         m.guest_os(),
                         user.as_deref(),
                         password.as_deref(),
-                        mode == "rdp",
                     )
                     .map_err(|e| CommandError::failed(format!("{e:#}")))
                 })

@@ -109,10 +109,6 @@ pub mod features {
     /// Shared apps over X11 (PRD §20): [`HostMsg::OpenApp`] with
     /// [`crate::app::AppMode::X11`]. Needs nothing installed in the guest.
     pub const APP_X11: &str = "app_x11";
-    /// Shared apps over RDP RemoteApp (PRD §20): [`HostMsg::OpenApp`] with
-    /// [`crate::app::AppMode::Rdp`]. Advertised by the Windows agent; an
-    /// edition with no RDP host refuses the open by name.
-    pub const APP_RDP: &str = "app_rdp";
     /// Shared apps through the console (apps console B1):
     /// [`HostMsg::OpenApp`] with [`crate::app::AppMode::Console`]. Advertised
     /// by the Windows agent; a guest without the window device or with nobody
@@ -595,10 +591,8 @@ pub enum HostMsg {
     /// waypipe and X11 the agent sets up the guest-side endpoint and starts
     /// `argv` as `logon` in `cwd` with `env` applied over that identity's
     /// environment; the program's exit ends the session with
-    /// [`AgentMsg::Exited`]. For RDP `argv` is empty and the session lasts
-    /// until the host closes it. `logon` is who the program runs as (for RDP,
-    /// the account that must be able to log on remotely); absent is the agent
-    /// identity, which RDP refuses.
+    /// [`AgentMsg::Exited`]. `logon` is who the program runs as; absent is
+    /// the agent identity.
     OpenApp {
         id: u32,
         #[serde(flatten)]
@@ -619,9 +613,8 @@ pub enum HostMsg {
     /// Open one transport connection of the app session `app` as a raw byte
     /// channel `id`. For waypipe and X11 it adopts the oldest guest-side
     /// connection parked under an [`app::AppRecord::Pending`]; with none
-    /// parked the open fails. For RDP the agent dials
-    /// `127.0.0.1:`[`app::RDP_PORT`] and answers [`AgentMsg::Opened`] once
-    /// connected. Either side's EOF half-closes, as for exec.
+    /// parked the open fails. A console session has no connections and
+    /// refuses it. Either side's EOF half-closes, as for exec.
     OpenAppConn {
         id: u32,
         app: u32,
@@ -851,12 +844,10 @@ mod tests {
                 ..
             }
         ));
-        let rdp: HostMsg =
-            serde_json::from_str(r#"{"cmd":"open_app","id":1,"mode":"rdp"}"#).unwrap();
-        assert!(matches!(
-            rdp,
-            HostMsg::OpenApp { mode: app::AppMode::Rdp, ref argv, .. } if argv.is_empty()
-        ));
+        // RDP RemoteApp is gone from the vocabulary (apps console AC12).
+        assert!(
+            serde_json::from_str::<HostMsg>(r#"{"cmd":"open_app","id":1,"mode":"rdp"}"#).is_err()
+        );
         let conn = HostMsg::OpenAppConn { id: 9, app: 7 };
         let json = serde_json::to_string(&conn).unwrap();
         assert_eq!(json, r#"{"cmd":"open_app_conn","id":9,"app":7}"#);

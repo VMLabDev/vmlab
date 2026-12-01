@@ -3,7 +3,7 @@ page cmd_app {
   chapter_header "vmlab app" {
     kicker       = "Commands · reference"
     reading_time = "6 min read"
-    updated      = "2026-11-30"
+    updated      = "2026-12-01"
     version      = "vmlab 0.9"
   }
 
@@ -11,8 +11,9 @@ page cmd_app {
     `vmlab app` puts one guest program's windows on the host desktop, beside
     the host's own windows, with no VNC console in between. It has one
     subcommand, `run`. The windows travel over the vmlab agent's
-    virtio-serial channel in the guest family's own window protocol, so a
-    shared app works on a machine with no guest network. A VM and a
+    virtio-serial channel in the guest family's own window protocol, or for
+    a Windows guest through the window device, so a shared app works on a
+    machine with no guest network. A VM and a
     container answer the same request. [Shared apps](guide_apps) explains
     which protocol is used and what each side needs installed.
   DOC
@@ -26,10 +27,10 @@ page cmd_app {
       | "Option" | "Meaning" |
       | "`<MACHINE>`" | "The machine, as `[lab/]name`." |
       | "`[CMD]...`" | "The program and its arguments, after `--`." |
-      | "`--via <VIA>`" | "The window protocol: `waypipe`, `x11`, `rdp` or `console`. Default: chosen from the guest family, the machine and this desktop session." |
+      | "`--via <VIA>`" | "The window protocol: `waypipe`, `x11` or `console`. Default: chosen from the guest family, the machine and this desktop session." |
       | "`--detach`" | "Hand the session to a background helper and return at once." |
-      | "`--verbose`" | "Show FreeRDP and waypipe diagnostics. Application output is always shown." |
-      | "`--clipboard`" | "Share this desktop's clipboard with the guest, both ways, for an RDP or a console session. Without it the guest neither reads nor sets it. The other protocols ignore it." |
+      | "`--verbose`" | "Show waypipe diagnostics. Application output is always shown." |
+      | "`--clipboard`" | "Share this desktop's clipboard with the guest, both ways, for a console session. Without it the guest neither reads nor sets it. The other protocols ignore it." |
       | "`--cwd <DIR>`" | "Guest working directory for the program." |
       | "`--user <LOGIN>`" | "Run as this login: the label a `login {}` block declares, or the account name as an alias. Default: the machine's default login. `SYSTEM` on Windows or `root` on Linux is the agent identity." |
       | "`--password <PASSWORD>`" | "Password for an account the lab file does not declare, or one whose declared password has been rotated. Requires `--user`." |
@@ -41,8 +42,7 @@ page cmd_app {
     in the lab file: a profile whose name starts with `windows` is a Windows
     guest, one starting with `macos` a macOS guest, and every other machine,
     containers included, is a Linux guest. A macOS guest is refused before
-    anything else is checked, because macOS serves none of the three
-    protocols.
+    anything else is checked, because vmlab has no protocol for it.
     It reads the host session from its own environment. `WAYLAND_DISPLAY`
     set means Wayland. Otherwise `DISPLAY` set means X11. With neither, it
     refuses before it sends any request.
@@ -56,27 +56,15 @@ page cmd_app {
       | "Linux" | "Wayland, the guest lacks waypipe, and the host config sets `app_x11_fallback = true`" | "`x11`, through Xwayland, when `DISPLAY` is set" |
       | "Linux" | "X11" | "`x11`" |
       | "Windows, with the window device, and the host has `vmlab-hv-viewer`" | "Wayland or X11" | "`console`, through `vmlab-hv-viewer`" |
-      | "Windows, without the window device or without `vmlab-hv-viewer` on the host" | "Wayland or X11" | "`rdp`, through FreeRDP, as a fallback with a notice" |
   }
 
   p <<DOC
-    The console path is the default for a Windows guest. A `windows-11` or
+    The console path is the one path for a Windows guest. A `windows-11` or
     `windows-server` VM on q35 with Secure Boot off has the window device
     unless its `vm` block sets `window_device = false`
-    ([vm block](ref_vm)). RDP RemoteApp stays as the fallback for one
-    release and is then removed. When the command picks it without
-    `--via rdp`, it prints the reason on standard error, then the words
-    `falling back to RDP RemoteApp`:
-  DOC
-  code text { source = "`win` has no window device for the console path (`window_device = true`, with `secure_boot = false`, gives it one); falling back to RDP RemoteApp (`--via rdp`), which a later release removes" }
-  p <<DOC
-    The command also falls back to RDP when it picked `console` itself and
-    the lab daemon refuses the console session before anything runs, for
-    example because nobody is logged on at the console or the machine
-    started without the device, and when the IVSHMEM driver cannot be
-    installed (an older Windows, or Secure Boot on). The notice then starts
-    with that refusal. Without FreeRDP on the host the refusal is reported
-    as it is.
+    ([vm block](ref_vm)). A Windows guest without the device, or a host
+    without `vmlab-hv-viewer`, is refused by name: there is nothing to fall
+    back to. RDP RemoteApp, the fallback of the release before, is removed.
   DOC
   p <<DOC
     The fall back from `waypipe` to `x11` prints the reason on standard
@@ -99,25 +87,11 @@ page cmd_app {
     The program runs as the machine's default login, following
     [Logins](guide_logins), and `--user` and `--password` behave as they do
     for [vmlab exec](cmd_exec). The first word after `--` is the program and
-    the rest are its arguments. Nothing passes through a guest shell. For a
-    Windows guest, FreeRDP names the program in its `/app` option, and
-    `--cwd` becomes its working directory there. An argument holding an
-    apostrophe, or another character FreeRDP's option parser would change,
-    is refused rather than passed on altered.
+    the rest are its arguments. Nothing passes through a guest shell.
   DOC
 
   p <<DOC
-    With no `--user`, RDP falls back from the machine's default login to
-    the first login inherited from its template. A machine declaring any
-    logins inherits none. An inherited login never becomes the default for
-    `exec`, `shell`, provisions, or the workspace syncer. `--user <label>`
-    can select one explicitly. `--user SYSTEM` does not use the fallback.
-  DOC
-
-  p <<DOC
-    By default, FreeRDP stdout and stderr are logged to `freerdp.log` in the
-    session's private runtime directory. On failure, the command retains the log and prints
-    its path and up to 20 trailing non-backtrace lines. Waypipe's own
+    Waypipe's own
     diagnostics are hidden; the guest program's stderr still comes through.
     `--verbose` shows protocol diagnostics in the foreground. A detached
     helper retains the option but has no terminal. Older guest agents keep their previous mixed output until
@@ -125,22 +99,10 @@ page cmd_app {
   DOC
 
   p <<DOC
-    An RDP session does not share the clipboard: FreeRDP is started with
-    `-clipboard`, so the guest is not told of what is copied on this desktop,
-    cannot read it and cannot set it. `--clipboard` shares it both ways for
-    that session. While it is shared, the guest can read each thing copied on
-    the host without a paste, so do not copy a secret for another program
-    during such a session. `--clipboard` changes nothing for waypipe and X11,
-    which carry the selection as part of the window protocol.
-  DOC
-
-  p <<DOC
     The command stays in the foreground until the session ends. A waypipe
     or X11 session ends when the program exits, and Ctrl-C closes the
-    session, which kills the guest program. An RDP session ends when
-    FreeRDP exits. Ctrl-C there disconnects the Windows session and leaves
-    the program running in it, and its windows return with the account's
-    next shared app on that machine.
+    session, which kills the guest program. A console session is
+    described below.
   DOC
   p <<DOC
     `--detach` makes the same protocol choice, re-runs the command as a
@@ -156,7 +118,7 @@ page cmd_app {
 
   p <<DOC
     `console` shows the windows of a program that runs in the guest's own
-    console session, as the user logged on there, with no RDP. It needs a
+    console session, as the user logged on there. It needs a
     Windows 11 or Windows Server 2022 guest on vmlab-hv with the window
     device, which a `windows-11` or `windows-server` VM with
     `secure_boot = false` has by default and another Windows VM gets with
@@ -207,19 +169,21 @@ page cmd_app {
     as the machine's default login, so the console user is that login. The
     folder stays after the session when anything was dropped in it.
   DOC
-
-  callout "RDP takes over the console session" {
-    kind = :warning
-    body = "On a client edition of Windows, and on Server while its single-session-per-user policy is on (the default), one account has one session. The RDP logon disconnects the same account's console session, and `vmlab console` then shows the lock screen. A second `vmlab app run` against the same machine and account moves the first app's windows into the new FreeRDP window, and the first command returns."
-  }
+  p <<DOC
+    A console session does not share the clipboard unless the command has
+    `--clipboard`, which hands it to the viewer and shares it both ways for
+    that session. While it is shared, the guest can read each thing copied
+    on the host without a paste, so do not copy a secret for another program
+    during such a session. `--clipboard` changes nothing for waypipe and
+    X11, which carry the selection as part of the window protocol.
+  DOC
 
   code sh { source = <<'SRC'
 vmlab app run nix01 -- foot
 vmlab app run --via x11 nix01 -- xterm
 vmlab app run --detach dev01 -- foot
-vmlab app run --user admin win01 -- notepad.exe
-vmlab app run --cwd 'C:\Users\dev' win01 -- notepad.exe notes.txt
-vmlab app run --via console win11 -- charmap.exe
+vmlab app run win11 -- notepad.exe
+vmlab app run --clipboard --cwd 'C:\Users\dev' win11 -- notepad.exe notes.txt
 SRC
   }
 
@@ -236,22 +200,18 @@ SRC
     rows:
       | "Message" | "When" |
       | "`no graphical session: neither WAYLAND_DISPLAY nor DISPLAY is set`" | "The command was not started inside a desktop session." |
-      | "`{machine}` is a macOS guest: shared apps are not supported on macOS guests — vmlab carries waypipe and X11 from Linux guests and RDP RemoteApp from Windows ones, and macOS serves none of them; use `vmlab console` for its desktop" | "The machine's profile is `macos…`." |
+      | "`{machine}` is a macOS guest: shared apps are not supported on macOS guests — vmlab carries waypipe and X11 from Linux guests and captures Windows guests' windows in their console session, and has neither for macOS; use `vmlab console` for its desktop" | "The machine's profile is `macos…`." |
       | "`nothing to run — usage: vmlab app run [lab/]machine -- <cmd> [args...]`" | "Nothing follows `--`." |
-      | "`--via {mode}` shares apps from {family} guests; `{machine}` is a {other family} guest" | "`--via` names a protocol the guest family cannot serve, for example `--via rdp` on a Linux guest." |
+      | "`--via {mode}` shares apps from {family} guests; `{machine}` is a {other family} guest" | "`--via` names a protocol the guest family cannot serve, for example `--via console` on a Linux guest." |
       | "`--via waypipe` needs a Wayland session: WAYLAND_DISPLAY is not set" | "`--via waypipe` on an X11 desktop." |
       | "`--via x11` needs an X server: DISPLAY is not set" | "`--via x11` on a Wayland desktop with no Xwayland." |
       | "this host has no `waypipe` on PATH (or `waypipe` in config.wcl), and DISPLAY is not set, so there is no X11 to fall back to" | "A Linux guest on a Wayland host with no host waypipe and no Xwayland." |
-      | "no FreeRDP 3 on this host: shared apps from a Windows guest need `xfreerdp3` or `xfreerdp` on PATH, or `freerdp` in config.wcl" | "`--via rdp`, or a Windows guest that cannot take the console path, and no FreeRDP client. Without `--via`, the reason the console path was not taken comes first." |
       | "`{machine}` has no `waypipe` on PATH for `{login}`" | "The guest has no waypipe for the login, and the host has no `DISPLAY` to fall back to, or `--via waypipe` was given." |
       | "`{machine}` has no `waypipe` on PATH for `{login}`; X11 gives the guest program access to this desktop's X server, so vmlab does not fall back to it on the guest's word: pass `--via x11`, or set `app_x11_fallback = true` in config.wcl" | "The guest has no waypipe for the login, the host has `DISPLAY` set, and the host config does not allow the fallback." |
       | "the agent on `{machine}` predates shared apps over `{mode}`; run `vmlab machine repair-agent {machine}`" | "The guest agent was built before shared apps." |
-      | "RDP needs an account: declare a `login {}` on `{machine}` or pass --user/--password; the template declares no account" | "A Windows guest with no declared or inherited logins." |
-      | "RDP needs an account: select a login on `{machine}` with --user <label>, or pass --user/--password; no template account was selected" | "Logins exist but no account was selected, such as `--user SYSTEM` or multiple machine logins without a default." |
-      | "{machine}: Windows `{edition}` has no Remote Desktop host; shared apps need Pro, Enterprise, Education or Server" | "A Windows Home edition." |
-      | "FreeRDP's `/app` option cannot carry `{value}` intact: its comma, quote and backslash rules would change it" | "A Windows argument FreeRDP would split or alter." |
+      | "`{machine}` has no window device, which shared apps from a Windows guest need: set `window_device = true` on `{machine}` (with `secure_boot = false`)" | "A Windows guest without the window device, with no `--via`." |
       | "`--via console` needs the window device: set `window_device = true` on `{machine}` (with `secure_boot = false`)" | "`--via console` on a machine without the window device." |
-      | "this host has no `vmlab-hv-viewer` (beside vmlab-hv, on PATH, or `vmlab_hv_viewer` in config.wcl), which shows a `console` session's windows" | "`--via console` and no native viewer on the host." |
+      | "this host has no `vmlab-hv-viewer` (beside vmlab-hv, on PATH, or `vmlab_hv_viewer` in config.wcl), which shows a `console` session's windows" | "A Windows guest and no native viewer on the host." |
       | "`console` shares apps from Windows guests on vmlab-hv; `{machine}` runs on QEMU" | "The machine runs on QEMU." |
       | "nobody is logged on at the console of `{machine}`, where a `console` app runs: set `autologon = true` on its default `login {}` and run `vmlab up`" | "Nobody is logged on at the guest's console." |
       | "`{account}` is logged on at the console of `{machine}`, and a `console` app runs as that user; `--user {login}` names another account" | "`--user` names an account other than the one at the console." |
@@ -259,14 +219,14 @@ SRC
 
   p <<DOC
     Exit status is the guest program's exit code for a waypipe or X11
-    session, and FreeRDP's for an RDP failure. FreeRDP codes 0, 1, 2, 11,
-    and 12 are successful endings and return zero. Ctrl-C exits 130 and SIGTERM
+    session. Ctrl-C exits 130 and SIGTERM
     143. A console session exits with the program's code, which
     `vmlab-hv-viewer` passes on. A refusal from the lab daemon exits with its protocol error code:
-    `invalid_argument` (2) for an RDP session with no account, and
-    `unsupported` (6) for a guest with no waypipe or an agent that predates
-    shared apps. `failed` (1) covers a refusal the command makes itself, a
-    machine that is not running, a login that cannot be minted, a Windows
-    edition with no RDP host, and a host client that exits mid-session.
+    `invalid_argument` (2) for nobody at the console or a `--user` of
+    another account, and `unsupported` (6) for a guest with no waypipe, a
+    machine without the window device, or an agent that predates shared
+    apps. `failed` (1) covers a refusal the command makes itself, a machine
+    that is not running, a login that cannot be minted, and a host client
+    that exits mid-session.
   DOC
 }

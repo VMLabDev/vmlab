@@ -11,7 +11,7 @@
 use vmlab_hv_tcg::{FlatMemory, Memory};
 use vmlab_hv_tcg_aarch64::exception::{Cause, Exception};
 use vmlab_hv_tcg_aarch64::oracle::asm;
-use vmlab_hv_tcg_aarch64::sysreg::{self, CpuModel, V8_0, V8_5, V8_5_BTI, reg};
+use vmlab_hv_tcg_aarch64::sysreg::{self, CpuModel, V8_0, V8_5, V8_5_BTI, V8_5_PAUTH, reg};
 use vmlab_hv_tcg_aarch64::{Cpu, State, Stop};
 
 const RAM: u64 = 0x4000_0000;
@@ -426,4 +426,137 @@ fn a_cached_block_after_an_indirect_branch_is_checked_too() {
             }
         }
     }
+}
+
+/// `vmlab-v8.5` with both fields, BTI and pointer authentication: no
+/// machine has it, but a branch of pointer authentication on a CPU with
+/// both checks its target first and then sets PSTATE.BTYPE, as `BR` and
+/// `BLR` do (cards Y13 and Y14).
+static V8_5_PAUTH_BTI: CpuModel = CpuModel {
+    name: "vmlab-v8.5-pauth-bti",
+    resets: &[
+        ("ID_AA64PFR0_EL1", 0x0001_0000_1011_0011),
+        ("ID_AA64PFR1_EL1", 0x21),
+        ("ID_AA64ISAR0_EL1", 0x0221_1001_1021_2120),
+        ("ID_AA64ISAR1_EL1", 0x0111_0121_1052),
+        ("ID_AA64MMFR1_EL1", 0x0021_1000),
+        ("ID_AA64MMFR2_EL1", 0x1000_0011_0000_0010),
+        ("ID_AA64MMFR0_EL1", 0x0f10_0022),
+    ],
+    ccsidr: V8_5_PAUTH.ccsidr,
+    features: V8_5_PAUTH.features,
+    extensions: V8_5_BTI.extensions,
+    pac: V8_5_PAUTH.pac,
+};
+
+fn pacia(rd: u32, rn: u32) -> u32 {
+    0xdac1_0000 | rn << 5 | rd
+}
+fn paciza(rd: u32) -> u32 {
+    0xdac1_23e0 | rd
+}
+fn braa(rn: u32, rm: u32) -> u32 {
+    0xd71f_0800 | rn << 5 | rm
+}
+fn blraa(rn: u32, rm: u32) -> u32 {
+    0xd73f_0800 | rn << 5 | rm
+}
+fn braaz(rn: u32) -> u32 {
+    0xd61f_081f | rn << 5
+}
+fn blraaz(rn: u32) -> u32 {
+    0xd63f_081f | rn << 5
+}
+
+#[test]
+fn a_branch_of_pointer_authentication_checks_its_target_and_then_sets_btype() {
+    // EnIA in SCTLR_EL1: key A of the instructions checks.
+    const EN_IA: u64 = 1 << 31;
+    const OLD_X30: u64 = 0x1234;
+    // The sign, the branch with the modifier X10 (signed) or X11 (another),
+    // whether it links, and the BTYPE that it sets from a guarded page.
+    let kinds: [(&str, u32, u32, bool, u8); 5] = [
+        ("braa x9", pacia(9, 10), braa(9, 10), false, 3),
+        ("blraa x9", pacia(9, 10), blraa(9, 10), true, 2),
+        ("braaz x16", paciza(16), braaz(16), false, 1),
+        ("blraaz x9", paciza(9), blraaz(9), true, 2),
+        ("braa x17", pacia(17, 10), braa(17, 10), false, 1),
+    ];
+    let mut cases = 0;
+    for jit in [false, true] {
+        for (name, sign, branch, link, btype) in kinds {
+            let rn = branch >> 5 & 31;
+            for (landing, takes_it) in [
+                (asm::NOP, false),
+                (BTI_C, btype != 3),
+                (BTI_J, btype != 2),
+                (PACIASP, true),
+            ] {
+                let mut machine = Machine::new(
+                    &V8_5_PAUTH_BTI,
+                    &[sign, branch, HVC],
+                    true,
+                    &[landing, HVC],
+                    true,
+                    jit,
+                );
+                machine.cpu.state.system.regs[reg::SCTLR_EL1] |= EN_IA;
+                for n in [9, 16, 17] {
+                    machine.cpu.state.set_x(n, TARGET);
+                }
+                machine.cpu.state.set_x(10, 7);
+                machine.cpu.state.set_x(30, OLD_X30);
+                let case = format!("{name} to {landing:08x}, JIT {jit}");
+                let taken = machine.run();
+                if takes_it {
+                    assert_eq!(taken, None, "{case}");
+                    assert_eq!(machine.cpu.state.pc(), TARGET + 8, "{case}");
+                } else {
+                    let (exception, esr, elr, spsr) = taken.expect(&case);
+                    assert_eq!(exception, Exception::BranchTarget(btype), "{case}");
+                    assert_eq!(esr, BRANCH_TARGET | u64::from(btype), "{case}");
+                    assert_eq!((elr, spsr >> 10 & 3), (TARGET, u64::from(btype)), "{case}");
+                }
+                let x30 = machine.cpu.state.x(30);
+                if link {
+                    assert_eq!(x30 & 0xffff_ffff, CODE + 8, "{case}");
+                } else if landing != PACIASP || !takes_it {
+                    assert_eq!(x30, OLD_X30, "{case}");
+                }
+                // The register of the target keeps its code.
+                assert_ne!(machine.cpu.state.x(rn as usize), TARGET, "{case}");
+                cases += 1;
+            }
+            // A target signed with another modifier fails its check at the
+            // branch, before BTYPE: class 0x1C (FPACCOMBINE), BTYPE 0 in
+            // SPSR_EL1, and X30 as it was.
+            let (sign, wrong) = match branch & 31 {
+                10 => (sign, branch + 1),
+                _ => (pacia(rn, 10), branch),
+            };
+            let mut machine = Machine::new(
+                &V8_5_PAUTH_BTI,
+                &[sign, wrong, HVC],
+                true,
+                &[BTI_JC, HVC],
+                true,
+                jit,
+            );
+            machine.cpu.state.system.regs[reg::SCTLR_EL1] |= EN_IA;
+            for n in [9, 16, 17] {
+                machine.cpu.state.set_x(n, TARGET);
+            }
+            machine.cpu.state.set_x(10, 7);
+            machine.cpu.state.set_x(11, 8);
+            machine.cpu.state.set_x(30, OLD_X30);
+            let case = format!("{name} with a wrong code, JIT {jit}");
+            let (exception, esr, elr, spsr) = machine.run().expect(&case);
+            assert_eq!(exception, Exception::PointerAuth(0), "{case}");
+            assert_eq!(esr, 0x1c << 26 | 1 << 25, "{case}");
+            assert_eq!((elr, spsr >> 10 & 3), (CODE + 4, 0), "{case}");
+            assert_eq!(machine.cpu.state.x(30), OLD_X30, "{case}");
+            assert_eq!(machine.cpu.state.btype, 0, "{case}");
+        }
+    }
+    assert_eq!(cases, 2 * 5 * 4);
 }

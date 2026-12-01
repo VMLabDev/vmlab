@@ -176,11 +176,13 @@ _Avoid_: console, screen, VNC, framebuffer (alone)
 
 **Shared app**:
 One guest program whose windows appear on the host's own desktop, beside the
-host's windows, started by `vmlab app run` and ended when the program (or, for
-RDP, the client) exits. vmlab writes no window protocol: the guest family's
-own one — waypipe, X11, or RDP RemoteApp — rides the agent channel, its host
-end runs in the CLI because only a process in the user's desktop session can
-reach the compositor, and the lab daemon stays headless. Runs as the declared
+host's windows, started by `vmlab app run` and ended when the program exits.
+A Linux guest's own window protocol, waypipe or X11, rides the agent channel.
+A Windows guest has none that fits, so its windows are captured in its console
+session and shown through vmlab-hv's window device (the console path,
+ADR-0016's amendment); pixels never cross the agent channel. The host end runs
+in the CLI because only a process in the user's desktop session can reach the
+compositor, and the lab daemon stays headless. Runs as the declared
 login, like `exec`. A CLI act on a running machine, never a declaration and
 never a wscript call. Unrelated to the **display**, which it does not use.
 _Avoid_: remote app, seamless window, app forwarding, share (that is a folder)
@@ -462,7 +464,7 @@ selected by label — `--user`, `as_login`, or the **default login** — never b
 the raw account. Declared on the machine rather than on `@dev`, because `exec`,
 `shell` and `vmlab cp` reach every machine: an unmarked machine needs an
 identity too. A machine may declare any number, or none. With none, it inherits
-the template's logins for explicit selection and RDP's fallback. Those logins
+the template's logins for explicit selection. Those logins
 never change its default **agent identity**. Declaring any machine login
 replaces all template logins; there is no merging.
 _Avoid_: user (that is a person, or the guest's OS account), credential (that

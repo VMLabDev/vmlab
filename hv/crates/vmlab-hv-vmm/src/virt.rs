@@ -564,7 +564,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         && vmlab_hv_tcg_aarch64::sysreg::model_named(name).is_none()
     {
         return Err(invalid(format!(
-            "cpu_model {name} is not a CPU of the aarch64 virt machine: vmlab-v8.0 or vmlab-v8.5"
+            "cpu_model {name} is not a CPU of the aarch64 virt machine: vmlab-v8.0, vmlab-v8.5, vmlab-v8.5-pauth or vmlab-v8.5-bti"
         )));
     }
     // The display is a 2D virtio-gpu without VGA, as QEMU's
