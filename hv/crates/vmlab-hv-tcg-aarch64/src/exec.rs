@@ -829,21 +829,33 @@ impl Side {
     /// found: one of stage 2 where only the memory type of stage 2 makes
     /// the page Device memory, as QEMU's `max` takes it to EL2 (the lockstep
     /// `el2-s2` of card Z20 of phase asahi), else one of stage 1.
+    ///
+    /// That one comes after the permission faults of both stages, as on
+    /// QEMU's `max`: stage 1 has decided before stage 2 gives the memory
+    /// type. An access of EL0 when `user`.
     #[cold]
-    fn alignment_fault<M: Memory>(&mut self, memory: &mut M, va: u64, kind: Kind) -> mmu::Fault {
+    fn alignment_fault<M: Memory>(
+        &mut self,
+        memory: &mut M,
+        va: u64,
+        kind: Kind,
+        user: bool,
+    ) -> mmu::Fault {
         let controls = *self.mmu.controls();
         if controls.stage2.is_none() || !controls.enabled || controls.strict_alignment {
             return mmu::Fault::ALIGNMENT;
         }
-        match Mmu::walk_stages_with(&controls, memory, va, kind == Kind::Execute, false) {
-            Ok(s1) if s1.flags & mmu::flag::DEVICE == 0 => mmu::Fault::ALIGNMENT.in_stage2(
-                s1.page | (va & 0xfff),
-                false,
-                s1.flags,
-                s1.level,
-            ),
-            _ => mmu::Fault::ALIGNMENT,
+        let s1 = match Mmu::walk_stages_with(&controls, memory, va, kind == Kind::Execute, false) {
+            Ok(s1) if s1.flags & mmu::flag::DEVICE == 0 => s1,
+            _ => return mmu::Fault::ALIGNMENT,
+        };
+        let need = self.mmu.need(kind, user);
+        if !mmu::allows(s1.flags, need) || self.mmu.translate(memory, va, kind, user).is_err() {
+            if let Ok(fault) = Mmu::permission_fault(&controls, memory, va, kind, need) {
+                return fault;
+            }
         }
+        mmu::Fault::ALIGNMENT.in_stage2(s1.page | (va & 0xfff), false, s1.flags, s1.level)
     }
 
     fn read_at<M: Memory>(
@@ -2431,7 +2443,7 @@ fn device_faults<M: Memory>(
     if va & u64::from(mask) == 0 || !side.unaligned_faults(memory, va, kind, mask + 1, user) {
         return Ok(());
     }
-    let fault = Fault::Abort(side.alignment_fault(memory, va, kind), va);
+    let fault = Fault::Abort(side.alignment_fault(memory, va, kind, user), va);
     Err(Failed::Access(fault, kind == Kind::Write))
 }
 
@@ -2702,7 +2714,7 @@ impl Compiled {
         let kind = if write { Kind::Write } else { Kind::Read };
         let user = side.user || unprivileged;
         if always || side.unaligned_faults(memory, address, kind, device, user) {
-            let fault = Fault::Abort(side.alignment_fault(memory, address, kind), address);
+            let fault = Fault::Abort(side.alignment_fault(memory, address, kind, user), address);
             return Err((exit, Failed::Access(fault, write)));
         }
         Ok(())
