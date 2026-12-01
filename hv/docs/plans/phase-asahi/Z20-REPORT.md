@@ -158,7 +158,42 @@ TPCP, TPU, TDZ, TVM, TRVM, and a virtual IRQ or FIQ, and returns to the
 streams of the group `mmu` at EL1. The faults of stage 2 go to a vector
 table of EL2 beside that of EL1.
 
-(LOCKSTEP)
+At `28b56a60`, `just tcg-a64-lockstep el2-s2 100000 <seed> '' '' 3 max`
+in `hv/`, `VMLAB_HV_JIT=1` for K1:
+
+| Group | JIT | Seed | Rounds | Instructions verified | Difference |
+|---|---|---|---|---|---|
+| `el2-s2` | off | 1 | 1,799 | 8,673,078 | none |
+| `el2-s2` | on (K1) | 2 | 1,734 | 8,326,746 | none |
+
+Each run has its 100,000 cache, TLB and address translation operations
+at EL1 and EL0 under stage 2 (seed 1: 100,067; seed 2: 100,022), beside
+117,340 and 116,608 loads and stores whose 126,400 and 119,663 written
+bytes were each compared, over 1,796 and 1,705 halves of an address
+space of stage 1 with the 4K granule and 1,802 and 1,763 with the 16K
+granule, each image with its own granule and shape of stage 2.
+
+The exceptions that both sides took with the same registers after them,
+seed 1 (seed 2): the faults of stage 2 at EL2, 11,953 (12,960) data
+aborts of translation, 7,746 (7,831) of permission, 6,538 (6,206) of the
+access flag, 1,854 (1,922) instruction aborts of translation, 1,190
+(1,005) of permission, 764 (837) of the access flag; 33,361 (30,247)
+system instructions trapped to EL2 by HCR_EL2; 152,811 (135,842)
+interrupts, the virtual IRQs and FIQs; and the faults of stage 1 at EL1
+beside them (23,768 data aborts of permission, 23,322 of translation,
+105,615 instruction aborts of translation, 6,617 alignment faults, and
+the others of the report).
+
+What the rounds did not follow, each named by the report: 72 (87) rounds
+that ended at an alignment fault of Device memory of stage 2 alone (F4).
+The words that the streams of `mmu` leave out stay out (WFI and WFE, the
+software step).
+
+The groups that share the changed code ran again at the same commit's
+parent `01e1e15a`, each without a difference: `el2` (seed 4, 20,000 per
+class: 5,369,134 instructions in 7,136 rounds), `el2-mmu` (seed 3:
+1,092,848 in 252), `mmu` with `cortex-a53` (seed 5: 894,366 in 242) and
+`bti` with `max-bti` (seed 6: 1,308,491 in 315).
 
 ### Unit tests at the core
 

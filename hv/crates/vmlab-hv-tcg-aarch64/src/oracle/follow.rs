@@ -1402,7 +1402,9 @@ impl Follower {
                         taken.cause,
                         Cause::Exception(Exception::Stage2Abort { status: 0x21, .. })
                     );
-                    if self.translated && (self.cpu.take_crossed_stage2_device() || stage2_alignment) {
+                    if self.translated
+                        && (self.cpu.take_crossed_stage2_device() || stage2_alignment)
+                    {
                         self.crossed_stage2_device += 1;
                         self.interrupt(&[])?;
                         return Ok(Stepped::End(End::Device));
@@ -1617,7 +1619,8 @@ impl Follower {
                         // Where the instruction loaded: the walk of its
                         // first address (card Z20 of phase asahi).
                         if self.translated
-                            && let Some(access) = last.as_ref().and_then(|last| last.accesses.first())
+                            && let Some(access) =
+                                last.as_ref().and_then(|last| last.accesses.first())
                         {
                             let (descriptors, phys) = self.cpu.walk_trace(access.address);
                             what.push_str(&format!(
