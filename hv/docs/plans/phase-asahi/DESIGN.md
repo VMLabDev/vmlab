@@ -943,6 +943,15 @@ guards the coprocessor's own DMA, its RTKit buffers, and not the I/O,
 which the NVMMU's TCBs name (its finding F1, against K4's note). A disk
 on `bus = "apple_nvme"` is the namespace.
 
+Z17 is built (card #1490): its proof is in `Z17-REPORT.md`. N23 and N19
+hold under `apple-m1`: the boot framebuffer of the video record is a frame
+source of the native frame protocol (the display `apple-boot-fb`), a
+screenshot of Linux's text console on m1n1's `simple-framebuffer` holds
+the text written to it, and keys and pointer input sent over the display
+socket reach a USB keyboard and a tablet in type C port 0. They are in
+two other USB 2 root ports of the xHCI core and not behind a hub, which
+the core cannot reach (its finding F2).
+
 The lead files the cards. This document creates none.
 
 ## S8. Questions for the operator
