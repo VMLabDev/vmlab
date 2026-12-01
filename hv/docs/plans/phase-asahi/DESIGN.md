@@ -888,6 +888,13 @@ the ASC mailbox, and brings it back from idle, shutdown, quiesce and a
 restart of its CPU (R5). The coprocessor sees physical addresses until
 Z9 gives it a DART.
 
+Z9 is built (card #1466): its proof is in `Z9-REPORT.md`. The DART (N8)
+and its memory wrapper exist, and a test DART with a virtio-blk device
+behind it sits on every Apple machine outside the ADT, which a test tree
+names. m1n1 cannot hand a virtio node with `iommus` to Linux, so the test
+device is not a transport of Z7 (its "Why the test device is not in the
+ADT").
+
 Z13 is built (card #1467): its proof is in `Z13-REPORT.md`. Linux
 reports a port and a partner device for each type C port: the I2C
 controllers, the two `cd321x` port controllers on the first bus, and the

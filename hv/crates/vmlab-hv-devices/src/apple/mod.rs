@@ -5,6 +5,7 @@
 //! Z5 gives each a snapshot: its state as JSON, in a section of its own.
 //! Card Z8 brings the ASC mailbox (K2, N9) and the RTKit protocol (K3,
 //! N10), with one test coprocessor behind them.
+//! Card Z9 brings the DART (K1, N8).
 //! Card Z13 brings the I2C controllers and the type C port controller on
 //! the first of them (N16).
 //!
@@ -16,6 +17,7 @@
 pub mod aic;
 pub mod asc;
 pub mod cd321x;
+pub mod dart;
 pub mod i2c;
 pub mod mailbox;
 pub mod pmgr;

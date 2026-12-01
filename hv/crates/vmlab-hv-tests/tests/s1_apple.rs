@@ -1081,6 +1081,104 @@ fn linux_mounts_its_root_from_virtio_blk_and_gets_a_lease_on_virtio_net() {
     machine.quit();
 }
 
+/// The proof of row Z9 at the seam: m1n1 v1.9.9 and a Linux with the 16K
+/// granule and the DART driver, appended to it with the test tree (`just
+/// asahi-z9` builds them and sets `VMLAB_HV_TEST_APPLE_Z9_LINUX`), on the
+/// machine with `cpu_model = "apple-m1"`. The test tree names the test
+/// DART and the virtio-mmio transport behind its stream 0, which no ADT
+/// node names. Linux probes the DART with a page of 16K and puts the
+/// device in an IOMMU group of type DMA, so virtio-blk maps its rings and
+/// buffers at bus addresses in the 32 bits of the DART's aperture, while
+/// RAM starts at 32 GiB: the device reaches RAM only through the tables.
+/// The shell writes 1 MiB of random bytes to the disk and reads them back
+/// with O_DIRECT after the buffers are flushed, and the two checksums are
+/// the same. The DART reported no fault, and the transport took its
+/// interrupts.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and a 16K Linux with the DART driver built from their pinned sources (just asahi-z9)"
+)]
+fn linux_does_dma_through_the_test_dart_from_a_virtio_blk_device_behind_it() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z9_LINUX") else {
+        eprintln!(
+            "skipping the DART boot of apple Z9: set VMLAB_HV_TEST_APPLE_Z9_LINUX (just asahi-z9)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z9-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let started = Instant::now();
+    let mut machine = Running::start_with_model(dir.path(), &boot, &console, 1, "apple-m1");
+    let log = machine.wait_for("asahi init: shell");
+    eprintln!(
+        "the shell with the test DART after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    for line in [
+        "apple-dart 710010000.iommu: DART [pagesize 4000, 16 streams, bypass support: 1, \
+         bypass forced: 0, AS 32 -> 36] initialized",
+        "virtio_blk virtio0: [vda] 2048 512-byte logical blocks",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut n = 0;
+    let group = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "for g in /sys/kernel/iommu_groups/*; do echo \"$(cat $g/type) $(ls $g/devices)\"; done",
+    );
+    eprintln!("== the IOMMU groups ==\n{group}");
+    assert!(
+        group
+            .lines()
+            .any(|line| line.trim() == "DMA 710014000.virtio"),
+        "the device is not in a DMA group\n{}",
+        machine.diagnostics()
+    );
+    let sums = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "dd if=/dev/urandom of=/a bs=16384 count=64 2>/dev/null; \
+         dd if=/a of=/dev/vda bs=16384 oflag=direct 2>/dev/null; \
+         blockdev --flushbufs /dev/vda; \
+         dd if=/dev/vda of=/b bs=16384 iflag=direct 2>/dev/null; \
+         sha256sum /a /b; cmp /a /b && echo same",
+    );
+    eprintln!("== the checksums ==\n{sums}");
+    let digests: Vec<&str> = sums
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|word| word.len() == 64)
+        .collect();
+    assert_eq!(digests.len(), 2, "{}", machine.diagnostics());
+    assert_eq!(digests[0], digests[1], "{sums}");
+    assert!(sums.lines().any(|line| line.trim() == "same"), "{sums}");
+    let table = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
+    eprintln!("== /proc/interrupts ==\n{table}");
+    let (count, _) = interrupts(&table, "virtio0");
+    assert!(count > 0, "the transport took no interrupt\n{table}");
+    let faults = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "dmesg | grep -c 'translation fault'",
+    );
+    assert_eq!(faults.trim(), "0", "{}", machine.diagnostics());
+    eprintln!("== serial ==\n{}", machine.serial());
+    machine.quit();
+}
+
 /// The proof of row Z5 at the seam: m1n1 v1.9.9 and a Linux with the 16K
 /// granule (`just asahi-z5` builds them and sets
 /// `VMLAB_HV_TEST_APPLE_LINUX16K`) on the machine with `cpu_model =
