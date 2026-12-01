@@ -1374,7 +1374,7 @@ fn cmd_lab_restart(name: &str, json: bool) -> Result<()> {
             })
             .await
             .map_err(remote)?;
-        daemon::print_ended_guests(&name, &reply);
+        daemon::print_ended_guests(name, &reply);
         // Follow the socket the supervisor answered with, not the one this
         // process already knew: the daemon that owned that one is gone.
         let socket = std::path::PathBuf::from(

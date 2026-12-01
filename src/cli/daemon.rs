@@ -429,8 +429,6 @@ mod tests {
         assert!(ended_guest_lines("demo", &serde_json::json!({"socket": "/run/x"})).is_empty());
     }
 
-    use super::*;
-
     const HELPER_ENV: &str = "VMLAB_TEST_SESSION_HELPER";
 
     /// Stand-in for `vmlab __supervisord`: what the supervisor does first,

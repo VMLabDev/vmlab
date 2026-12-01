@@ -734,10 +734,7 @@ struct Orphan {
 }
 
 /// Wait up to `within` for `processes` to exit. Returns those that still run.
-async fn wait_orphans_gone(
-    mut processes: Vec<Orphan>,
-    within: std::time::Duration,
-) -> Vec<Orphan> {
+async fn wait_orphans_gone(mut processes: Vec<Orphan>, within: std::time::Duration) -> Vec<Orphan> {
     let deadline = tokio::time::Instant::now() + within;
     loop {
         processes.retain(|o| crate::supervisor::daemon_running(o.pid, Some(o.started)));
@@ -1435,9 +1432,7 @@ mod tests {
             "/usr/lib/vmlab/vmlab-hv\0--machine\0{run}/containers/db/machine.json\0\
              --control\0{run}/containers/db/control.sock\0--paused\0"
         );
-        let tpm = format!(
-            "swtpm\0socket\0--ctrl\0type=unixio,path={run}/vms/web/swtpm.sock\0"
-        );
+        let tpm = format!("swtpm\0socket\0--ctrl\0type=unixio,path={run}/vms/web/swtpm.sock\0");
         for (cmdline, guest) in [(qemu, Some("web")), (hv, Some("db")), (tpm, None)] {
             assert!(identity.started(cmdline.as_bytes()), "{cmdline}");
             assert_eq!(identity.guest(cmdline.as_bytes()).as_deref(), guest);

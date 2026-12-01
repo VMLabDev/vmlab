@@ -690,12 +690,7 @@ impl Supervisor {
     }
 
     /// Mark `lab` failed in `reg`, a held registry, and say so.
-    fn crashed(
-        &self,
-        mut reg: tokio::sync::MutexGuard<'_, Registry>,
-        lab: &str,
-        how: &str,
-    ) {
+    fn crashed(&self, mut reg: tokio::sync::MutexGuard<'_, Registry>, lab: &str, how: &str) {
         tracing::warn!("lab daemon {lab} exited: {how}; marked failed");
         reg.set_state(lab, LabState::Failed);
         reg.save();
@@ -726,8 +721,9 @@ impl Supervisor {
             .clone()
     }
 
-    /// Spawn the lab daemon for `name` if it isn't running; wait until its
-    /// control socket answers. Returns the socket path.
+    /// [`Self::ensure_lab_reporting`], for the tests, which mostly do not
+    /// look at what was ended.
+    #[cfg(test)]
     async fn ensure_lab(
         self: &Arc<Self>,
         name: &str,
@@ -736,9 +732,10 @@ impl Supervisor {
         self.ensure_lab_reporting(name, root, &mut Vec::new()).await
     }
 
-    /// [`Self::ensure_lab`], adding to `ended` each orphaned guest it ended
-    /// before it started the daemon — also when the start then fails, since
-    /// the guests are gone either way.
+    /// Spawn the lab daemon for `name` if it isn't running; wait until its
+    /// control socket answers. Returns the socket path, and adds to `ended`
+    /// each orphaned guest it ended before it started the daemon — also when
+    /// the start then fails, since the guests are gone either way.
     async fn ensure_lab_reporting(
         self: &Arc<Self>,
         name: &str,
@@ -754,8 +751,9 @@ impl Supervisor {
         self.ensure_lab_locked(name, root, ended).await
     }
 
-    /// The already-serialised half of [`Self::ensure_lab`], also used after a
-    /// restart has kept the same name lock across identity check and release.
+    /// The already-serialised half of [`Self::ensure_lab_reporting`], also
+    /// used after a restart has kept the same name lock across identity
+    /// check and release.
     async fn ensure_lab_locked(
         self: &Arc<Self>,
         name: &str,
@@ -1124,15 +1122,9 @@ impl Supervisor {
 
 /// `error` with a line for each guest in `ended` added: a start that failed
 /// after it ended orphaned guests still says it ended them.
-fn with_ended(
-    mut error: CommandError,
-    ended: &[crate::qemu::process::EndedGuest],
-) -> CommandError {
+fn with_ended(mut error: CommandError, ended: &[crate::qemu::process::EndedGuest]) -> CommandError {
     for guest in ended {
-        error.message.push_str(&format!(
-            "\n{}",
-            crate::qemu::process::ended_guest_line(guest)
-        ));
+        error.message.push_str(&format!("\n{}", crate::qemu::process::ended_guest_line(guest)));
     }
     error
 }
