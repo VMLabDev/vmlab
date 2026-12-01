@@ -84,6 +84,11 @@ pub(crate) struct SavedCpu {
     /// and both are off there.
     #[serde(default)]
     hyp_timers: [(u8, u64); 2],
+    /// SPRR and GXF on a model with them (phase asahi N21, N22, card Z18),
+    /// as the words of `gxf::Gxf::words`. A snapshot from before them has
+    /// none, and both are off there.
+    #[serde(default)]
+    gxf: Vec<u64>,
 }
 
 impl SavedCpu {
@@ -122,6 +127,11 @@ impl SavedCpu {
                 let timer = state.system.timers[at];
                 (timer.control, timer.compare)
             }),
+            gxf: if vmlab_hv_tcg_aarch64::gxf::present(state) {
+                state.gxf.words()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -207,6 +217,13 @@ impl SavedCpu {
         state.pstate13 = self.pstate13;
         for (row, (_, value)) in rows.into_iter().zip(&self.regs) {
             state.system.regs[row] = *value;
+        }
+        if !self.gxf.is_empty() {
+            if !vmlab_hv_tcg_aarch64::gxf::present(&state) {
+                return Err("the CPU state is outside what this CPU can be in".into());
+            }
+            state.gxf = vmlab_hv_tcg_aarch64::gxf::Gxf::of_words(&self.gxf)
+                .ok_or("the CPU state is outside what this CPU can be in")?;
         }
         state.take_dit_ssbs(u64::from(self.dit) << 24 | u64::from(self.ssbs) << 12);
         state.take_btype(u64::from(self.btype) << 10);

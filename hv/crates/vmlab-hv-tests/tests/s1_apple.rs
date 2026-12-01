@@ -45,6 +45,10 @@
 //! snapshot under load and a watchdog reboot; and U-Boot as m1n1's payload
 //! to its prompt.
 //!
+//! Card Z18 adds the proof of its row, skipped with a printed reason
+//! without the inputs of Z1: on `apple-m1` m1n1 sets up GXF at boot, and
+//! the P4 script makes guarded calls at GL2 and GL1 through the proxy.
+//!
 //! Card Z8 adds the proof of its row, skipped with a printed reason
 //! without its input (`just asahi-z8` builds it): Linux's RTKit library
 //! boots the test coprocessor that a test tree names, through the ASC
@@ -690,6 +694,65 @@ fn m1n1_starts_the_cpus_and_takes_a_fast_ipi_and_a_timer_fiq_through_its_proxy()
     }
     assert!(!log.contains("Failed!"), "{log}");
     assert!(log.contains("VIRT timer IRQ, masking"), "{log}");
+    machine.quit();
+}
+
+/// The proof of row Z18 at the seam: m1n1 v1.9.9 without a payload on
+/// `apple-m1`, whose `AIDR_EL1` has the GXF bit, starts at EL2 and sets up
+/// GXF at boot (`gxf_init`: SPRR and GXF on, `genter` to GL2, the stack,
+/// vectors and entries of GL2 and of GL1 through the `_GL12` and `_EL12`
+/// names, `gexit`). The P4 script then makes guarded calls through the
+/// proxy, at GL2 and at GL1, and reads in them what the boot set up. The
+/// log of vmlab-hv has no undefined instruction or register. `just
+/// asahi-z1` sets the inputs, as for the P4 of Z2.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 built from its pinned source (just asahi-z1)"
+)]
+fn m1n1_starts_gxf_at_boot_on_apple_m1_and_makes_guarded_calls_through_its_proxy() {
+    let (Some(m1n1), Some((proxyclient, p4))) = (input("VMLAB_HV_TEST_APPLE_M1N1"), p4_command())
+    else {
+        eprintln!(
+            "skipping P4 of apple Z18: set VMLAB_HV_TEST_APPLE_M1N1, \
+             VMLAB_HV_TEST_APPLE_PROXYCLIENT and VMLAB_HV_TEST_APPLE_P4 (just asahi-z1)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z18-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let mut machine = Running::start_with_model(dir.path(), &m1n1, &console, 1, "apple-m1");
+    let log = machine.wait_for("Running proxy...");
+    assert!(log.contains("Running in EL2"), "{}", machine.diagnostics());
+    let mut words = p4.split_whitespace();
+    let program = words.next().expect("a P4 command");
+    let output = Command::new(program)
+        .args(words)
+        .arg(&proxyclient)
+        .arg(&console)
+        .arg("z18")
+        .output()
+        .expect("run the P4 script");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    eprintln!("== P4 ==\n{text}");
+    assert!(
+        output.status.success() && text.contains("P4 passed"),
+        "P4 failed\n{text}\n{}",
+        machine.diagnostics()
+    );
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    let undefined: Vec<&str> = hv
+        .lines()
+        .filter(|line| line.contains("Undefined"))
+        .collect();
+    assert!(undefined.is_empty(), "{}", machine.diagnostics());
     machine.quit();
 }
 
