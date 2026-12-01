@@ -67,6 +67,21 @@ These runtime skips are counted as passed by libtest, not ignored. Set
 Sessions with other sinks still run the PCM assertions. The tests do not
 create or change sinks in the user's audio session.
 
+The gate runs the boots of stage G1 of phase asahi (`s1_apple.rs`, cards Z1
+to Z5): `hv/scripts/asahi-g1.sh` builds m1n1 v1.9.9, Linux 6.18.36 with 4K
+and with 16K pages, each with a busybox initramfs, and U-Boot 2025.10 from
+their pinned sources into `.ci-cache/asahi-g1`, and the tests boot them on
+the Apple M1 machine: m1n1 to its proxy (P4), Linux to its shell at EL1 at
+1, 2 and 8 vCPUs, and under `apple-m1` at EL2 with 16K pages, with a
+snapshot under load and a watchdog reboot, and U-Boot to its prompt. A
+cache miss needs `clang`, `ld.lld`, the LLVM binutils, `dtc` and `fdtput`,
+`cpio`, `bc` or busybox's, the U-Boot host tool headers (OpenSSL, GnuTLS,
+libuuid), `uv` for the P4 client, and a Rust toolchain with `rust-src` for
+m1n1 (`M1N1_RUSTUP_TOOLCHAIN`, by default the toolchain active outside the
+repository). U-Boot is built with Arm's GNU toolchain that
+`scripts/guest-toolchains.sh` pins, which the script fetches by its sha256
+into the same cache.
+
 Test VM permits count only this user's vmlab test VMs through shared slot
 locks in `/tmp/vmlab-hv-vm-slots-<uid>`, across checkouts and test processes.
 The default hard cap is two, configurable with a positive

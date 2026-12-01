@@ -29,8 +29,10 @@
 //! takes any width. The interrupt line is high while InterruptStatus has a
 //! bit set.
 //!
-//! The transport has no snapshot of its own yet: the machine that uses it
-//! takes none (Z5 of phase asahi brings them).
+//! A snapshot (card Z5 of phase asahi) is one section: the registers of
+//! the transport and the state of its device. A restore resets the device,
+//! puts the registers back, gives the device its state (its queue indices
+//! among it) and starts it again when the driver had.
 //!
 //! Sources: the VIRTIO 1.2 specification, §2 and §4.2. Nothing else read.
 
@@ -40,7 +42,9 @@ use parking_lot::Mutex;
 use virtio_queue::{Queue, QueueT};
 
 use crate::virtio::pci::device_status;
-use crate::{BusDevice, DeviceError, GuestMemory, IrqLine, VirtioDevice, VirtioInterrupt};
+use crate::{
+    BusDevice, DeviceError, GuestMemory, IrqLine, Snapshot, VirtioDevice, VirtioInterrupt,
+};
 
 /// The size of the register window.
 pub const SIZE: u64 = 0x200;
@@ -94,7 +98,7 @@ const USED_BUFFER: u32 = 1;
 const CONFIG_CHANGE: u32 = 2;
 
 /// What the driver wrote of one queue.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct QueueCfg {
     /// 0 until the driver writes QueueNum.
     size: u16,
@@ -481,6 +485,95 @@ impl BusDevice for VirtioMmio {
 impl crate::Resettable for VirtioMmio {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.virtio_reset();
+        Ok(())
+    }
+}
+
+/// The transport and its device in a snapshot.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    status: u8,
+    device_features_sel: u32,
+    driver_features_sel: u32,
+    driver_features: u64,
+    negotiated: Option<u64>,
+    queue_sel: u32,
+    queues: Vec<QueueCfg>,
+    activated: bool,
+    interrupt_status: u32,
+    generation: u32,
+    /// The state of the device, as its own snapshot gives it.
+    device: Vec<u8>,
+}
+
+impl Snapshot for VirtioMmio {
+    fn quiesce(&mut self) {
+        self.device.quiesce();
+    }
+
+    fn resume_snapshot(&mut self) {
+        self.device.resume_snapshot();
+    }
+
+    fn state_id(&self) -> String {
+        format!("virtio-mmio/{}", self.id)
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        let int = self.int.lock();
+        let saved = Saved {
+            status: self.status,
+            device_features_sel: self.device_features_sel,
+            driver_features_sel: self.driver_features_sel,
+            driver_features: self.driver_features,
+            negotiated: self.negotiated,
+            queue_sel: self.queue_sel,
+            queues: self.queues.clone(),
+            activated: self.activated,
+            interrupt_status: int.status,
+            generation: int.generation,
+            device: self.device.save_state()?,
+        };
+        serde_json::to_vec(&saved).map_err(|e| DeviceError::State(format!("{}: {e}", self.id)))
+    }
+
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        let saved: Saved = serde_json::from_slice(state)
+            .map_err(|e| DeviceError::State(format!("{}: {e}", self.id)))?;
+        if saved.queues.len() != self.queues.len() {
+            return Err(DeviceError::State(format!(
+                "{}: the snapshot has {} queues, and the device {}",
+                self.id,
+                saved.queues.len(),
+                self.queues.len()
+            )));
+        }
+        // A device that is not started, then the registers of the driver.
+        self.virtio_reset();
+        self.unsettled = false;
+        self.status = saved.status;
+        self.device_features_sel = saved.device_features_sel;
+        self.driver_features_sel = saved.driver_features_sel;
+        self.driver_features = saved.driver_features;
+        self.negotiated = saved.negotiated;
+        self.queue_sel = saved.queue_sel;
+        self.queues = saved.queues;
+        {
+            let mut int = self.int.lock();
+            int.generation = saved.generation;
+            int.status = 0;
+            if saved.interrupt_status != 0 {
+                int.raise(saved.interrupt_status);
+            }
+        }
+        if let Some(features) = self.negotiated {
+            self.device.ack_features(features);
+        }
+        // The device takes its queue indices before it starts.
+        self.device.restore_state(&saved.device)?;
+        if saved.activated && self.status & device_status::DRIVER_OK != 0 {
+            self.activate();
+        }
         Ok(())
     }
 }

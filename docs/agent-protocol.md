@@ -121,8 +121,8 @@ The conformance runner flags them as untested instead of certifying them.
 
 | Tier | Required current advertisement | Conditional or unavailable |
 |---|---|---|
-| Full Linux | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `watch`, `tree`, `set_time`, `get_time`, `app_waypipe`, `app_x11`, `app_log_split` | `clipboard` and `clipboard_reply` depend on the startup display-server probe. No `eventlog` or `app_rdp`. |
-| Full Windows | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `watch`, `tree`, `set_time`, `get_time`, `clipboard`, `clipboard_reply`, `eventlog`, `app_rdp`, `app_console`, `app_console_resize`, `autologon` | Clipboard can fail while nobody is logged on. RDP can fail for guest edition, policy, logon, or listener readiness. A console app fails without the window device, its driver, or a console logon. |
+| Full Linux | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `watch`, `tree`, `set_time`, `get_time`, `app_waypipe`, `app_x11`, `app_log_split` | `clipboard` and `clipboard_reply` depend on the startup display-server probe. No `eventlog` or `app_console`. |
+| Full Windows | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `watch`, `tree`, `set_time`, `get_time`, `clipboard`, `clipboard_reply`, `eventlog`, `app_console`, `app_console_resize`, `autologon` | Clipboard can fail while nobody is logged on. A console app fails without the window device, its driver, or a console logon. |
 | Full macOS | `terminal`, `exec`, `fileops`, `tail`, `metrics`, `set_time`, `get_time` | Clipboard and reply depend on platform probe. No watch, tree, eventlog, or apps. |
 | Legacy C | `exec`, `set_time` | No terminal, files, watch, metrics, clipboard, tree, get_time, or apps. No logon minting. |
 | TempleOS | `exec` | No optional vocabularies or logon minting. Commands are HolyC source. |
@@ -372,12 +372,10 @@ Each accepted connection is parked and announced by one `pending`. A host
 `open_app_conn` adopts the oldest parked connection. Unadopted connections expire
 after 30 seconds. With nothing parked, connection open fails.
 
-For RDP, logon is required and argv is empty. The agent prepares RemoteApp policy
-and waits up to 120 seconds for the guest listener before ready. Each connection
-open dials guest loopback port 3389, with a ten-second dial budget. It cannot dial
-an arbitrary guest or host destination. Each app connection has independent
-credit and independent half-closes. Adopted connections can outlive the app
-session. Sources: `guest/agent/src/app.rs:35`, `:483`, `:609`.
+Each app connection has independent credit and independent half-closes.
+Adopted connections can outlive the app session. The `rdp` mode of earlier
+agents is gone (apps console AC12), and an `open_app` naming it does not
+parse.
 
 For console (`app_console`, a Windows guest with the window device), argv is
 required and logon is refused: the program runs as the user logged on at the
@@ -539,7 +537,7 @@ it does not certify a rendered Wayland application.
 Clipboard and Windows-specific tests depend on advertisement and target support.
 
 The suite is not exhaustive. It does not certify UART timing, snapshot replay,
-every filesystem error mapping, kernel watch overflow, RDP policy preparation,
+every filesystem error mapping, kernel watch overflow,
 valid Windows credentials, clipboard desktop integration, or non-Linux behavior.
 The findings table distinguishes source analysis from runtime observations.
 
@@ -571,7 +569,6 @@ The full agent advertised no clipboard in the isolated, headless environment.
 | Process tree | PASS | Not advertised; host refusal checked |
 | App waypipe setup and records | PASS | Not advertised; refusal checked |
 | App X11 setup, connection bytes, half-close | PASS | Not advertised; refusal checked |
-| App RDP | Not advertised; refusal checked | Not advertised; refusal checked |
 | Eventlog | Not advertised; refusal checked | Not advertised; refusal checked |
 | Clipboard and clipboard_reply | Not advertised; host clipboard refusal checked | Not advertised; host clipboard refusal checked |
 | Invalid logon | PASS | PASS |
@@ -585,6 +582,7 @@ writes and power operations because that runner cannot establish isolation.
 
 `CARGO_BUILD_JOBS=8 just ci::check` passed. Later attempts intermittently hit
 the unchanged `app_test::rdp_with_no_listener_fails_the_session` capture timeout
+(a test removed since with the RDP mode)
 and `cli::broken_pipe::tests::a_pipe_without_a_reader_is_gone` assertion.
 Both passed alone. The final complete gate passed with
 `CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=8 just ci::check`, limiting concurrency on
@@ -615,7 +613,6 @@ not binary encodings. Arrays of pairs encode environment entries.
 | Maximum watch record bytes | `33554432` |
 | Maximum app record bytes | `1048576` |
 | Parked app connection grace seconds | `30` |
-| Guest RDP port | `3389` |
 
 ### Feature strings
 
@@ -636,7 +633,6 @@ not binary encodings. Arrays of pairs encode environment entries.
 | `app_waypipe` | Shared apps over waypipe (PRD §20): [`HostMsg::OpenApp`] with [`crate::app::AppMode::Waypipe`]. Advertised by every Linux agent; whether the guest has a `waypipe` binary is the host's to probe. |
 | `app_log_split` | Shared apps can separate waypipe's diagnostics from program output. Hosts opt in through `split_logs` on [`HostMsg::OpenApp`]. |
 | `app_x11` | Shared apps over X11 (PRD §20): [`HostMsg::OpenApp`] with [`crate::app::AppMode::X11`]. Needs nothing installed in the guest. |
-| `app_rdp` | Shared apps over RDP RemoteApp (PRD §20): [`HostMsg::OpenApp`] with [`crate::app::AppMode::Rdp`]. Advertised by the Windows agent; an edition with no RDP host refuses the open by name. |
 | `app_console` | Shared apps through the console (apps console B1): [`HostMsg::OpenApp`] with [`crate::app::AppMode::Console`]. Advertised by the Windows agent; a guest without the window device or with nobody logged on at the console refuses the open by name. |
 | `app_console_resize` | A console app session takes the host's [`Resize`](crate::app::AppRecord::Resize) record (apps console W9). The lab daemon drops that record on its way to an agent without it, which would end the session on a record it does not know. |
 | `autologon` | Autologon of the machine's default login (apps console H7): the agent answers [`HostMsg::SetAutologon`] with [`AgentMsg::AutologonSet`] or [`AgentMsg::AutologonFailed`], and [`HostMsg::ConsoleSession`] with [`AgentMsg::ConsoleSession`]. Advertised by the Windows agent. |
@@ -1338,10 +1334,6 @@ No additional fields.
 | Field | JSON type | When absent | Meaning |
 |---|---|---|---|
 | `cookie` | `string` | required |  |
-
-#### `mode: rdp`
-
-No additional fields.
 
 #### `mode: console`
 

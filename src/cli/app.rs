@@ -33,8 +33,8 @@ pub struct RunArgs {
     /// Show the window protocol clients' diagnostic output
     #[arg(long)]
     pub verbose: bool,
-    /// Share this desktop's clipboard with the guest, both ways, for an RDP
-    /// or a console session; without it the guest neither reads nor sets it.
+    /// Share this desktop's clipboard with the guest, both ways, for a
+    /// console session; without it the guest neither reads nor sets it.
     /// The other protocols ignore it
     #[arg(long)]
     pub clipboard: bool,
@@ -123,7 +123,7 @@ pub fn cmd_app_session(args: HelperArgs) -> Result<()> {
 }
 
 /// `vmlab app run` — show a guest program's windows on this desktop, and exit
-/// with the program's code (FreeRDP's on failure for a Windows guest).
+/// with the program's code.
 pub fn cmd_app_run(args: RunArgs) -> Result<()> {
     if args.cmd.is_empty() {
         bail!("nothing to run — usage: vmlab app run [lab/]machine -- <cmd> [args...]");
@@ -171,17 +171,8 @@ pub fn cmd_app_run(args: RunArgs) -> Result<()> {
                     "{}: the IVSHMEM driver of the window device is not installed; installing it",
                     req.machine
                 );
-                match super::display_install::install_driver(&client, &req.machine, None).await {
-                    Ok(_) => appshare::run(&client, &req, selected.mode, args.via, &host).await,
-                    // The console path was the default and its driver does
-                    // not go in (an older Windows, Secure Boot on): RDP is
-                    // the fallback for one release (apps console AC11).
-                    Err(e) if args.via.is_none() && host.freerdp.is_some() => {
-                        eprintln!("{e:#}; {}", appshare::RDP_FALLBACK);
-                        appshare::run(&client, &req, Mode::Rdp, args.via, &host).await
-                    }
-                    Err(e) => Err(e),
-                }
+                super::display_install::install_driver(&client, &req.machine, None).await?;
+                appshare::run(&client, &req, selected.mode, args.via, &host).await
             }
             other => other,
         }
@@ -225,7 +216,7 @@ async fn guest_family(lab: Option<&str>, machine: &str) -> Result<(GuestFamily, 
 /// `window_device` when it says, else the default of its profile unless the
 /// vm block turns Secure Boot on. A template or a variable store that keeps
 /// Secure Boot on leaves the device off at the lab daemon, which then refuses
-/// the console open, and `app run` falls back to RDP with a notice.
+/// the console open by name.
 fn window_device_declared(vm: &crate::config::model::Vm, profile: Option<&str>) -> bool {
     vm.window_device.unwrap_or_else(|| {
         crate::qemu::resolve::window_device_by_default(profile) && vm.secure_boot != Some(true)

@@ -1,8 +1,7 @@
 import <vmlab.wcl>
 
 // Shared apps from a Windows guest (apps_windows): the console path (D5 of
-// hv/docs/plans/apps-console/DESIGN.md) and RDP RemoteApp on one Windows 11
-// guest. The windows-11 profile gives the VM the window device by default
+// hv/docs/plans/apps-console/DESIGN.md) on one Windows 11 guest. The windows-11 profile gives the VM the window device by default
 // (AC11) when Secure Boot is off (D9), so the lab does not declare it. The
 // console path needs a console session, which autologon of the default login
 // gives; the provision creates that account before `up` applies autologon.

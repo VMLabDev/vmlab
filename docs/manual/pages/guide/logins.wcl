@@ -74,8 +74,7 @@ Select an inherited login with `--user <label>` or `as_login(label)`.
 An inherited login is never the machine's default, even if it is the only
 login or the template marks it `default = true`. Commands without an identity
 override, provisions, and the workspace syncer retain the agent identity.
-RDP alone falls back to the first inherited login when no machine default
-exists. Templates with login blocks require wscript surface 6; older vmlab
+Templates with login blocks require wscript surface 6; older vmlab
 versions reject their metadata.
 DOC
 

@@ -48,7 +48,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use crate::{BusDevice, DeviceError, IrqLine, Resettable};
+use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
 
 /// The size of the register block (`reg` of the Linux node).
 pub const SIZE: u64 = 0x8000;
@@ -83,7 +83,7 @@ pub const IPI_SELF: u32 = 1 << 31;
 pub const EVENT_IRQ: u32 = 1 << 16;
 pub const EVENT_IPI: u32 = 4 << 16;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Cpu {
     /// The pending IPIs, in the bits of `IPI_ACK`.
     ipi: u32,
@@ -91,6 +91,7 @@ struct Cpu {
     ipi_mask: u32,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct State {
     config: u32,
     hw: [u32; WORDS],
@@ -98,7 +99,8 @@ struct State {
     mask: [u32; WORDS],
     target: Vec<u32>,
     cpus: Vec<Cpu>,
-    /// The levels given to the IRQ lines last.
+    /// The levels given to the IRQ lines last: no part of a snapshot.
+    #[serde(skip)]
     levels: Vec<Option<bool>>,
 }
 
@@ -383,6 +385,31 @@ impl Resettable for Aic {
         let hw = self.state.hw;
         self.state = State::new(self.cpus());
         self.state.hw = hw;
+        self.update();
+        Ok(())
+    }
+}
+
+/// The whole state of the controller with the levels of its inputs (card
+/// Z5). The IRQ lines of the CPUs take the restored state.
+impl Snapshot for Aic {
+    fn state_id(&self) -> String {
+        "apple/aic".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        super::save_json(&self.state_id(), &self.state)
+    }
+
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        let mut restored: State = super::load_json(&self.state_id(), state)?;
+        if restored.target.len() != IRQS || restored.cpus.len() != self.cpus() {
+            return Err(DeviceError::State(
+                "apple/aic: the snapshot has another count of IRQs or CPUs".into(),
+            ));
+        }
+        restored.levels = vec![None; self.cpus()];
+        self.state = restored;
         self.update();
         Ok(())
     }

@@ -100,8 +100,12 @@ pub struct EmulatedVcpu {
     waker: Arc<Waker>,
     lines: CpuLines,
     timer: Option<TimerLines>,
-    /// The levels that the timer lines were given last.
-    timer_levels: [Option<bool>; 2],
+    /// The lines of the two timers of EL2 on a machine whose CPU has EL2
+    /// (phase asahi E7, card Z5): the physical, then the virtual.
+    hyp_timer: Option<[Arc<dyn IrqLine>; 2]>,
+    /// The levels that the timer lines were given last: the physical, the
+    /// virtual, and the two of EL2.
+    timer_levels: [Option<bool>; 4],
     /// The address of the hypercall that waits for its answer.
     hypercall: Option<u64>,
     /// What the guest asked for and the CPU does not have, as logged.
@@ -199,7 +203,8 @@ impl EmulatedVcpu {
             waker,
             lines,
             timer: None,
-            timer_levels: [None; 2],
+            hyp_timer: None,
+            timer_levels: [None; 4],
             hypercall: None,
             logged: 0,
             paused_at: 0,
@@ -240,7 +245,7 @@ impl EmulatedVcpu {
         self.cpu.irq = false;
         self.cpu.fiq = false;
         self.hypercall = None;
-        self.timer_levels = [None; 2];
+        self.timer_levels = [None; 4];
         self.sync_counter();
     }
 
@@ -252,7 +257,14 @@ impl EmulatedVcpu {
     /// Wire the outputs of the generic timer.
     pub fn set_timer_lines(&mut self, lines: TimerLines) {
         self.timer = Some(lines);
-        self.timer_levels = [None; 2];
+        self.timer_levels = [None; 4];
+    }
+
+    /// Wire the outputs of the two timers of EL2: the physical, then the
+    /// virtual (phase asahi E7, card Z5).
+    pub fn set_hyp_timer_lines(&mut self, physical: Arc<dyn IrqLine>, virtual_: Arc<dyn IrqLine>) {
+        self.hyp_timer = Some([physical, virtual_]);
+        self.timer_levels = [None; 4];
     }
 
     /// Give the timer lines the levels of the timers now.
@@ -271,6 +283,20 @@ impl EmulatedVcpu {
             if self.timer_levels[slot] != Some(level) {
                 self.timer_levels[slot] = Some(level);
                 line.set_level(level);
+            }
+        }
+        if let Some([physical, virtual_]) = &self.hyp_timer {
+            for (slot, (line, level)) in [
+                (physical, levels.hyp_physical),
+                (virtual_, levels.hyp_virtual),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if self.timer_levels[2 + slot] != Some(level) {
+                    self.timer_levels[2 + slot] = Some(level);
+                    line.set_level(level);
+                }
             }
         }
     }
@@ -608,7 +634,7 @@ impl VcpuBackend for EmulatedVcpu {
         // are built again from the new state and the memory as it is now.
         self.cpu.replace_state((**state).clone());
         self.hypercall = None;
-        self.timer_levels = [None; 2];
+        self.timer_levels = [None; 4];
         self.sync_counter();
         Ok(())
     }

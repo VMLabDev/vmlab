@@ -1,5 +1,5 @@
 //! What the Windows service tells the service control manager, as values:
-//! portable like `rdp`, so the build host's tests reach it, and compiled
+//! portable like `rtc`, so the build host's tests reach it, and compiled
 //! only where it is used.
 //!
 //! A stop is ordered: the agent reports `STOP_PENDING` and stops accepting
