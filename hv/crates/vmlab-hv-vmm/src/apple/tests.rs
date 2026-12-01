@@ -1006,3 +1006,177 @@ fn the_port_controllers_answer_on_the_first_i2c_bus_and_come_back_from_a_snapsho
     assert_eq!(read32(map::USB2PHY[0] + 0x1c), 0x008c_0813);
     assert_eq!(read32(map::PIPEHANDLER[1] + 0x20), 0x9332);
 }
+
+/// Card Z12: the PMIC on the SPMI bus and the SMC behind its mailbox, where
+/// the Linux tree has them. Linux's commands for a PMIC cell reach the
+/// PMIC; the SMC wakes on AIC IRQs 400 to 403, answers `INITIALIZE` with
+/// its SRAM, gives the host clock through `CLKM`, and its `MBSE` resets the
+/// machine, or powers it off when the PMIC's shutdown flag is set. The
+/// PMIC keeps its registers across a reset, and all four are sections of
+/// a snapshot.
+#[test]
+fn the_smc_resets_or_powers_off_the_machine_by_the_pmic_flag_on_the_spmi_bus() {
+    use vmlab_hv_devices::apple::rtkit::*;
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let shared = &assembled.shared;
+    let virt = shared.virt.get().unwrap();
+    let apple = virt.apple.as_ref().unwrap();
+    let bus = shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let write32 = |address: u64, value: u32| bus.write(address, &value.to_le_bytes());
+    // Linux's spmi-apple-controller: an extended long write and read of
+    // the PMIC at slave 0xf.
+    let spmi_cmd = |opcode: u8, address: u16, len: u32| {
+        u32::from(opcode)
+            | u32::from(pmic::SID) << 8
+            | u32::from(address) << 16
+            | (len - 1)
+            | spmi::CMD_ACTIVE
+    };
+    let pmic_write = |address: u16, byte: u8| {
+        write32(map::SPMI + spmi::CMD, spmi_cmd(spmi::OPC_EXT_WRITEL, address, 1));
+        write32(map::SPMI + spmi::CMD, u32::from(byte));
+        assert_ne!(read32(map::SPMI + spmi::REPLY) & spmi::REPLY_ACK, 0);
+    };
+    let pmic_read = |address: u16| {
+        write32(map::SPMI + spmi::CMD, spmi_cmd(spmi::OPC_EXT_READL, address, 1));
+        read32(map::SPMI + spmi::REPLY);
+        read32(map::SPMI + spmi::REPLY) as u8
+    };
+    assert_eq!(pmic_read(pmic::BOOT_STAGE), pmic::BOOT_STAGE_IBOOT_DONE);
+    pmic_write(pmic::BOOT_STAGE, pmic::BOOT_STAGE_KERNEL_STARTED);
+
+    let mbox = map::SMC + asc::MAILBOX;
+    let hw =
+        |irq: usize| read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
+    let send = |ep: u8, msg: u64| {
+        bus.write(mbox + mailbox::A2I_SEND0, &msg.to_le_bytes());
+        bus.write(mbox + mailbox::A2I_SEND1, &u64::from(ep).to_le_bytes());
+    };
+    let poll = || {
+        let mut got = Vec::new();
+        while read32(mbox + mailbox::I2A_CONTROL) & mailbox::CONTROL_EMPTY == 0 {
+            let (lo, hi) = (
+                bus_read64(bus, mbox + mailbox::I2A_RECV0),
+                bus_read64(bus, mbox + mailbox::I2A_RECV1),
+            );
+            got.push((hi as u8, lo));
+        }
+        got
+    };
+    let boot = || {
+        send(EP_MGMT, with_kind(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_INIT)));
+        assert_eq!(hw(map::SMC_IRQ + mailbox::IRQ_RECV_NOT_EMPTY), 1, "the HELLO");
+        assert_eq!(
+            poll(),
+            vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]
+        );
+        send(EP_MGMT, with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)));
+        send(EP_MGMT, with_kind(MGMT_EPMAP, EPMAP_MORE));
+        send(EP_MGMT, with_kind(MGMT_EPMAP, (1 << 32) | EPMAP_LAST));
+        for ep in SERVICES.into_iter().chain([smc::ENDPOINT]) {
+            send(
+                EP_MGMT,
+                with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+            );
+        }
+        send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
+        poll();
+        send(smc::ENDPOINT, u64::from(smc::MSG_INITIALIZE));
+        assert_eq!(poll(), vec![(smc::ENDPOINT, map::SMC_SRAM + smc::SHMEM)]);
+    };
+    boot();
+    // The system log's entry, in the SRAM through the bus.
+    let mut entry = [0u8; 0x40];
+    bus.read(map::SMC_SRAM + smc::SERVICE_BUFFERS + 0x1000, &mut entry);
+    assert!(entry[0x20..].starts_with(b"the SMC is on (1)"));
+    let command = |cmd: u8, name: &[u8; 4], size: u64| {
+        send(
+            smc::ENDPOINT,
+            u64::from(cmd) | size << 16 | 1 << 12 | u64::from(smc::key(name)) << 32,
+        );
+        let got = poll();
+        assert_eq!(got.len(), 1, "{got:x?}");
+        got[0].1
+    };
+    // CLKM, 6 bytes in the shared buffer: the host clock with the offset.
+    let answer = command(smc::MSG_READ_KEY, b"CLKM", 6);
+    assert_eq!(answer as u8, 0);
+    let mut clkm = [0u8; 8];
+    bus.read(map::SMC_SRAM + smc::SHMEM, &mut clkm[..6]);
+    let mut offset = [0u8; 8];
+    for (n, byte) in offset[..6].iter_mut().enumerate() {
+        *byte = pmic_read(pmic::RTC_OFFSET + n as u16);
+    }
+    let seconds = (u64::from_le_bytes(clkm) + u64::from_le_bytes(offset)) >> 15;
+    let host = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(host.abs_diff(seconds) <= 2, "{seconds} against {host}");
+    // MBSE = phra, as macsmc-reboot's restart writes it.
+    let mbse = |action: &[u8; 4]| {
+        bus.write(
+            map::SMC_SRAM + smc::SHMEM,
+            &smc::key(action).to_le_bytes(),
+        );
+        assert_eq!(command(smc::MSG_WRITE_KEY, b"MBSE", 4) as u8, 0);
+    };
+    mbse(b"phra");
+    let events = apple.poll();
+    assert!(events.reset && !events.power_off, "{events:?}");
+    assembled.reset().unwrap();
+    assert_eq!(
+        pmic_read(pmic::BOOT_STAGE),
+        pmic::BOOT_STAGE_IBOOT_DONE,
+        "the boot stage ran again"
+    );
+    assert!(poll().is_empty(), "the SMC is parked again");
+    boot();
+    // The second entry of the system log, after the first.
+    let mut second = [0u8; 0x40];
+    bus.read(map::SMC_SRAM + smc::SERVICE_BUFFERS + 0x1000 + 0xa0, &mut second);
+    assert!(second[0x20..].starts_with(b"the SMC is on (2)"));
+    // A power-off with the shutdown flag.
+    pmic_write(pmic::SHUTDOWN_FLAG, pmic::SHUTDOWN_FLAG_BIT);
+    mbse(b"off1");
+    let events = apple.poll();
+    assert!(events.power_off, "{events:?}");
+
+    let registry = shared.snapshot_registry().unwrap();
+    let mut sections = Vec::new();
+    for node in &registry.nodes {
+        sections.extend(node.save().unwrap());
+    }
+    let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
+    for name in [
+        "apple/pmic",
+        "apple/spmi@23d0d9300",
+        "apple/smc@23e400000",
+        "apple/smc-sram@23fe00000",
+    ] {
+        assert!(names.contains(&name), "{name} in {names:?}");
+    }
+    assembled.reset().unwrap();
+    assert_eq!(
+        pmic_read(pmic::SHUTDOWN_FLAG),
+        pmic::SHUTDOWN_FLAG_BIT,
+        "non-volatile"
+    );
+    let mut saved = crate::snapshot::SavedSections::default();
+    for (name, bytes) in sections {
+        saved.insert(name, bytes);
+    }
+    for node in &registry.nodes {
+        node.restore(&saved).unwrap();
+    }
+    assert_eq!(command(smc::MSG_READ_KEY, b"#KEY", 4) as u8, 0, "initialized again");
+    let mut back = [0u8; 0x40];
+    bus.read(map::SMC_SRAM + smc::SERVICE_BUFFERS + 0x1000 + 0xa0, &mut back);
+    assert_eq!(back, second, "the SRAM came back");
+}

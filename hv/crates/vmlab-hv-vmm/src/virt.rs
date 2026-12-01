@@ -1722,7 +1722,9 @@ impl Virt {
             for (id, entry) in events.starts {
                 self.start_cpu(shared, id, entry);
             }
-            if events.reset {
+            if events.power_off {
+                shared.request_exit(ExitReason::Shutdown(ShutdownReason::GuestShutdown));
+            } else if events.reset {
                 shared.request_reset();
             }
         }

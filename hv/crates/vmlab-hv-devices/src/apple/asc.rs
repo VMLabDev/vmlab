@@ -15,12 +15,19 @@
 //! machine places it at an address of its own, and only a test tree names
 //! it to Linux.
 //!
+//! Card Z12 builds the second: the SMC (`smc.rs`, N15), whose function is
+//! its keys on endpoint 0x20. Its CPU runs from the start of the machine,
+//! as iBoot leaves it, and RTKit waits parked for the AP's wake
+//! (`Rtkit::park`); its buffers are in its own SRAM. Linux never touches
+//! its `CPU_CTRL`: the SMC's driver names no ASC registers.
+//!
 //! The coprocessor reads A2I as soon as the AP writes it, and puts its
 //! answers into I2A as room allows: so a message of the AP is answered in
 //! the write that sends it. While its CPU is stopped A2I fills up.
 
 use crate::apple::mailbox::{self, Mailbox, MailboxState, Message};
-use crate::apple::rtkit::{Dma, Rtkit, RtkitState};
+use crate::apple::rtkit::{Buffers, Dma, Rtkit, RtkitState};
+use crate::apple::smc::{self, Smc, SmcState};
 use crate::{BusDevice, DeviceError, Resettable, Snapshot};
 
 /// The size of the block: the ASC's registers, then the mailbox at
@@ -47,13 +54,25 @@ struct State {
     cpu_ctrl: u32,
     mailbox: MailboxState,
     rtkit: RtkitState,
+    /// The SMC's keys, on the SMC (card Z12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    smc: Option<SmcState>,
 }
 
-/// An ASC with the test coprocessor.
+/// What the coprocessor does on its application endpoints.
+enum Function {
+    /// The test coprocessor: it echoes.
+    Test,
+    /// The SMC.
+    Smc(Smc),
+}
+
+/// An ASC with its coprocessor.
 pub struct Asc {
     cpu_ctrl: u32,
     mailbox: Mailbox,
     rtkit: Rtkit,
+    function: Function,
     id: String,
 }
 
@@ -66,7 +85,33 @@ impl Asc {
             cpu_ctrl: 0,
             mailbox: Mailbox::new(),
             rtkit: Rtkit::new(id.clone(), &[TEST_ENDPOINT], dma),
+            function: Function::Test,
             id,
+        }
+    }
+
+    /// The SMC, writing its SRAM through `dma`, with the key `id` for its
+    /// snapshot section. Its CPU runs, and RTKit waits for the AP's wake.
+    pub fn smc(id: impl Into<String>, smc: Smc, dma: Dma) -> Self {
+        let id = id.into();
+        let rtkit = Rtkit::new(id.clone(), &[smc::ENDPOINT], dma)
+            .with("the SMC", Buffers::Own(smc.service_buffers()));
+        let mut asc = Self {
+            cpu_ctrl: CPU_CTRL_START,
+            mailbox: Mailbox::new(),
+            rtkit,
+            function: Function::Smc(smc),
+            id,
+        };
+        asc.rtkit.park();
+        asc
+    }
+
+    /// The SMC's function, on the SMC.
+    pub fn smc_function(&mut self) -> Option<&mut Smc> {
+        match &mut self.function {
+            Function::Smc(smc) => Some(smc),
+            Function::Test => None,
         }
     }
 
@@ -90,8 +135,13 @@ impl Asc {
         }
         while let Some(message) = self.mailbox.iop_receive() {
             if let Some((ep, msg)) = self.rtkit.receive(message.msg1 as u8, message.msg0) {
-                // The test endpoint has no function: it echoes.
-                self.rtkit.send_app(ep, msg);
+                match &mut self.function {
+                    // The test endpoint has no function: it echoes.
+                    Function::Test => {
+                        self.rtkit.send_app(ep, msg);
+                    }
+                    Function::Smc(smc) => smc.receive(&mut self.rtkit, msg),
+                }
             }
         }
         while self.mailbox.i2a_room() {
@@ -173,17 +223,28 @@ impl BusDevice for Asc {
     }
 }
 
+/// The test coprocessor stops. The SMC starts again, parked, as at the
+/// start of the machine.
 impl Resettable for Asc {
     fn reset(&mut self) -> Result<(), DeviceError> {
-        self.cpu_ctrl = 0;
-        self.rtkit.stop();
         self.mailbox.clear();
+        match &mut self.function {
+            Function::Test => {
+                self.cpu_ctrl = 0;
+                self.rtkit.stop();
+            }
+            Function::Smc(smc) => {
+                self.cpu_ctrl = CPU_CTRL_START;
+                smc.reset();
+                self.rtkit.park();
+            }
+        }
         Ok(())
     }
 }
 
 /// The CPU control, both queues and the conversation, with what the
-/// coprocessor has not yet put into I2A.
+/// coprocessor has not yet put into I2A, and the SMC's keys.
 impl Snapshot for Asc {
     fn state_id(&self) -> String {
         self.id.clone()
@@ -196,6 +257,10 @@ impl Snapshot for Asc {
                 cpu_ctrl: self.cpu_ctrl,
                 mailbox: self.mailbox.save(),
                 rtkit: self.rtkit.save(),
+                smc: match &self.function {
+                    Function::Smc(smc) => Some(smc.save()),
+                    Function::Test => None,
+                },
             },
         )
     }
@@ -205,6 +270,16 @@ impl Snapshot for Asc {
         self.cpu_ctrl = state.cpu_ctrl;
         self.mailbox.restore(state.mailbox);
         self.rtkit.restore(state.rtkit);
+        match (&mut self.function, state.smc) {
+            (Function::Smc(smc), Some(state)) => smc.restore(state),
+            (Function::Test, None) => {}
+            _ => {
+                return Err(DeviceError::State(format!(
+                    "{}: the section is of another coprocessor",
+                    self.id
+                )));
+            }
+        }
         Ok(())
     }
 }
