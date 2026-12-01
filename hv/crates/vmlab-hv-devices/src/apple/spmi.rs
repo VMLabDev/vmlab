@@ -29,6 +29,10 @@
 //!   each byte that it reads (mark D: the parity is no value of the bus
 //!   here, only the mask that m1n1 checks). A slave that is absent answers
 //!   nothing but the reply word, with no acknowledge.
+//! - The receive FIFO holds [`RX_DEPTH`] words (mark D: no text this card
+//!   read gives the depth; the longest reply is 5 words and both drivers
+//!   read each reply before the next command). A reply that does not fit
+//!   whole is dropped and logged once: the command still runs.
 //! - A read of the reply register takes the next word, or reads 0.
 //! - The commands that change the power state of a slave (reset, sleep,
 //!   shutdown, wakeup) and the zero write are acknowledged and do nothing
@@ -55,6 +59,9 @@ pub const REPLY: u64 = 0x08;
 /// The bits of the status.
 pub const STATUS_RX_EMPTY: u32 = 1 << 24;
 pub const STATUS_TX_EMPTY: u32 = 1 << 8;
+
+/// The words the receive FIFO holds (mark D).
+pub const RX_DEPTH: usize = 64;
 
 /// The fields of a command and a reply.
 pub const CMD_ACTIVE: u32 = 1 << 15;
@@ -119,6 +126,8 @@ pub struct SpmiController {
     state: State,
     pmic: Arc<Mutex<Pmic>>,
     id: String,
+    /// Whether a dropped reply was logged.
+    overflowed: bool,
 }
 
 impl SpmiController {
@@ -129,11 +138,12 @@ impl SpmiController {
             state: State::default(),
             pmic,
             id: id.into(),
+            overflowed: false,
         }
     }
 
     fn status(&self) -> u32 {
-        let mut status = STATUS_TX_EMPTY | ((self.state.rx.len().min(0xff) as u32) << 16);
+        let mut status = STATUS_TX_EMPTY | ((self.state.rx.len() as u32) << 16);
         if self.state.rx.is_empty() {
             status |= STATUS_RX_EMPTY;
         }
@@ -186,6 +196,14 @@ impl SpmiController {
                 "{}: opcode {opcode:#x} to slave {slave:#x}, which is absent",
                 self.id
             ),
+        }
+        let words = 1 + data.len().div_ceil(4);
+        if self.state.rx.len() + words > RX_DEPTH {
+            if !self.overflowed {
+                self.overflowed = true;
+                log::warn!("{}: the receive FIFO is full: replies are dropped", self.id);
+            }
+            return;
         }
         self.state.rx.push_back(reply);
         for word in data.chunks(4) {
@@ -250,7 +268,9 @@ impl Snapshot for SpmiController {
     }
 
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
-        self.state = super::load_json(&self.id, state)?;
+        let mut state: State = super::load_json(&self.id, state)?;
+        state.rx.truncate(RX_DEPTH);
+        self.state = state;
         Ok(())
     }
 }

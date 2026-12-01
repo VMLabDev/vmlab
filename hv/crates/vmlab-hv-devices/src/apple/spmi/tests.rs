@@ -177,3 +177,29 @@ fn a_snapshot_keeps_a_command_that_waits_for_its_data_and_a_reset_drops_it() {
         "the half write was dropped"
     );
 }
+
+#[test]
+fn the_receive_fifo_holds_its_depth_and_drops_what_does_not_fit_whole() {
+    let (mut spmi, pmic) = controller();
+    // A read of 8 bytes is a reply of 3 words: 21 fit in 64, the 22nd not.
+    for _ in 0..22 {
+        spmi.write_register(CMD, pack(OPC_EXT_READL, pmic::SID, pmic::RTC_OFFSET, 8));
+    }
+    assert_eq!((spmi.read_register(STATUS) >> 16) & 0xff, 63);
+    // A write still runs when its reply is dropped; one word fits.
+    spmi.write_register(CMD, pack(OPC_EXT_WRITEL, pmic::SID, pmic::SOCD, 1));
+    spmi.write_register(CMD, 0x5a);
+    assert_eq!(pmic.lock().register(pmic::SOCD), 0x5a);
+    assert_eq!((spmi.read_register(STATUS) >> 16) & 0xff, RX_DEPTH as u32);
+    spmi.write_register(CMD, pack(OPC_EXT_WRITEL, pmic::SID, pmic::SOCD, 1));
+    spmi.write_register(CMD, 0x5b);
+    assert_eq!(pmic.lock().register(pmic::SOCD), 0x5b);
+    assert_eq!((spmi.read_register(STATUS) >> 16) & 0xff, RX_DEPTH as u32);
+    // The replies in the FIFO are whole: the first word is a reply word.
+    assert_eq!(spmi.read_register(REPLY) & 0xff, u32::from(OPC_EXT_READL | 7));
+    // A snapshot keeps at most the depth.
+    let saved = spmi.save_state().unwrap();
+    let (mut restored, _) = controller();
+    restored.restore_state(&saved).unwrap();
+    assert_eq!((restored.read_register(STATUS) >> 16) & 0xff, 63);
+}
