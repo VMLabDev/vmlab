@@ -501,7 +501,10 @@ pub struct Virt {
     pub(crate) audio: Option<Arc<Mutex<dyn vmlab_hv_devices::audio::AudioClock>>>,
     /// The time of the machine at the last advance of the sound card.
     pub(crate) audio_ns: Mutex<Option<u64>>,
-    pub(crate) model: &'static CpuModel,
+    /// The CPU model of each vCPU: one for every vCPU, but on the Apple M1
+    /// with `apple-m1`, whose two clusters have two core types (phase
+    /// asahi C1).
+    pub(crate) models: Vec<&'static CpuModel>,
     /// The peripherals of a Raspberry Pi board. Such a machine has no PSCI
     /// but on group B3, the Pi 5 (phase raspi RK6).
     pub(crate) raspi: Option<crate::raspi::Peripherals>,
@@ -561,7 +564,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         && vmlab_hv_tcg_aarch64::sysreg::model_named(name).is_none()
     {
         return Err(invalid(format!(
-            "cpu_model {name} is not a CPU of the aarch64 virt machine: vmlab-v8.0, vmlab-v8.5 or vmlab-v8.5-pauth"
+            "cpu_model {name} is not a CPU of the aarch64 virt machine: vmlab-v8.0, vmlab-v8.5, vmlab-v8.5-pauth or vmlab-v8.5-bti"
         )));
     }
     // The display is a 2D virtio-gpu without VGA, as QEMU's
@@ -1448,7 +1451,7 @@ pub fn assemble(
         images: Mutex::new(images),
         audio,
         audio_ns: Mutex::new(None),
-        model: model.unwrap_or(&vmlab_hv_tcg_aarch64::sysreg::V8_0),
+        models: vec![model.unwrap_or(&vmlab_hv_tcg_aarch64::sysreg::V8_0); cpus],
         raspi: None,
         apple: None,
     });
@@ -1490,7 +1493,7 @@ impl Virt {
     /// The state of the CPU `id` when it starts at `entry` with `x0`: EL1
     /// with every interrupt masked and the MMU off.
     fn start_state(&self, id: usize, entry: u64, x0: u64) -> State {
-        let mut state = State::reset_as(entry, self.model);
+        let mut state = State::reset_as(entry, self.models[id]);
         // The architecture leaves the flags of a reset unknown. The CPU of
         // QEMU starts with Z set (the first record of the boot lockstep),
         // and so does this one (DESIGN.md P2).

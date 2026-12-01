@@ -422,6 +422,7 @@ fn kind_of(cause: Cause) -> &'static str {
             Exception::PcAlignment => "PC alignment",
             Exception::Breakpoint(_) => "BRK",
             Exception::PointerAuth(_) => "pointer authentication",
+            Exception::BranchTarget(_) => "branch target",
         },
     }
 }

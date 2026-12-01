@@ -67,6 +67,10 @@ pub(crate) struct SavedCpu {
     dit: bool,
     #[serde(default)]
     ssbs: bool,
+    /// PSTATE.BTYPE (phase-aarch64-v8x N16), on a model with BTI. A
+    /// snapshot from before it existed has none, and it is 0 there.
+    #[serde(default)]
+    btype: u8,
     /// The system registers as (row name, value), in the order of the table.
     regs: Vec<(String, u64)>,
     /// The physical and the virtual timer: control and compare value.
@@ -95,6 +99,7 @@ impl SavedCpu {
             pstate13: state.pstate13,
             dit: state.dit,
             ssbs: state.ssbs,
+            btype: state.btype,
             regs: sysreg::ROWS
                 .iter()
                 .zip(state.system.regs)
@@ -149,7 +154,11 @@ impl SavedCpu {
             Some(rows) if self.slots.len() == SAVED_SLOTS => rows,
             _ => return Err("the snapshot has another register file than this CPU".into()),
         };
-        if self.el > 1 || self.daif > 0xf || self.timers.iter().any(|(control, _)| *control > 3) {
+        if self.el > 1
+            || self.daif > 0xf
+            || self.btype > 3
+            || self.timers.iter().any(|(control, _)| *control > 3)
+        {
             return Err("the CPU state is outside what this CPU can be in".into());
         }
         let value = |&[low, high]: &[u64; 2]| u128::from(low) | u128::from(high) << 64;
@@ -186,6 +195,7 @@ impl SavedCpu {
             state.system.regs[row] = *value;
         }
         state.take_dit_ssbs(u64::from(self.dit) << 24 | u64::from(self.ssbs) << 12);
+        state.take_btype(u64::from(self.btype) << 10);
         for (timer, (control, compare)) in state.system.timers.iter_mut().zip(self.timers) {
             *timer = Timer { control, compare };
         }
@@ -299,7 +309,11 @@ impl Virt {
         for id in 0..self.vcpus.len() {
             let key = cpu_key(id);
             let saved: SavedCpu = parse(sections, &key)?;
-            states.push(saved.state(self.model).map_err(|e| format!("{key}: {e}"))?);
+            states.push(
+                saved
+                    .state(self.models[id])
+                    .map_err(|e| format!("{key}: {e}"))?,
+            );
         }
         if sections.get(&cpu_key(self.vcpus.len())).is_some() {
             return Err("the snapshot has more CPUs than this machine".into());

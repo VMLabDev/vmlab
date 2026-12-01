@@ -22,6 +22,12 @@
 //! its `/proc/interrupts` counts move for the IRQs, the FIQs and the IPIs
 //! (P6), and a reboot through the watchdog comes back to the shell.
 //!
+//! Card Z3 adds the proof of its row at the seam, skipped with a printed
+//! reason without the inputs of Z2 (`just asahi-z3` in `hv/` builds them):
+//! with `cpu_model = "apple-m1"` at 8 vCPUs, m1n1 names both core types and
+//! writes its per-core setup with no undefined register or instruction in
+//! the log, and Linux prints the feature line of the model on every CPU.
+//!
 //! Card Z7 adds the proof of its row, skipped with a printed reason without
 //! its inputs (`just asahi-z7` in `hv/` builds them): Linux, appended to a
 //! development build of m1n1, mounts its root from a virtio-blk disk on
@@ -143,7 +149,19 @@ impl Running {
 
     fn start_with(dir: &Path, kernel: &Path, console: &Path, vcpus: u32) -> Self {
         let none = serde_json::json!([]);
-        Self::start_with_devices(dir, kernel, console, vcpus, &none, &none)
+        Self::start_with_devices(dir, kernel, console, vcpus, &none, &none, None)
+    }
+
+    /// A machine of the CPU model `cpu_model` (card Z3).
+    fn start_with_model(
+        dir: &Path,
+        kernel: &Path,
+        console: &Path,
+        vcpus: u32,
+        cpu_model: &str,
+    ) -> Self {
+        let none = serde_json::json!([]);
+        Self::start_with_devices(dir, kernel, console, vcpus, &none, &none, Some(cpu_model))
     }
 
     /// A machine with the `disks` and the `nics` of a description (card
@@ -155,9 +173,10 @@ impl Running {
         vcpus: u32,
         disks: &serde_json::Value,
         nics: &serde_json::Value,
+        cpu_model: Option<&str>,
     ) -> Self {
         let serial_log = dir.join("serial.log");
-        let desc = serde_json::json!({
+        let mut desc = serde_json::json!({
             "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
             "vcpus": vcpus, "memory_mib": 8192,
             "boot": {"kind": "kernel", "kernel": kernel, "initrd": null, "cmdline": ""},
@@ -165,6 +184,9 @@ impl Running {
             "ports": [{"transport": "com1", "name": "console", "socket": console}],
             "serial_log": serial_log,
         });
+        if let Some(cpu_model) = cpu_model {
+            desc["cpu_model"] = cpu_model.into();
+        }
         let machine = dir.join("machine.json");
         std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
         let control_path = dir.join("control.sock");
@@ -660,6 +682,115 @@ fn linux_reaches_the_initramfs_shell_at_1_2_and_8_vcpus_and_a_watchdog_reboot_co
     }
 }
 
+/// The feature line of Linux on an M1 (phase 3d, "The M1 machine"), less
+/// what `apple-m1` lacks of it (C8): pointer authentication (`paca`,
+/// `pacg`, C4).
+const M1_FEATURES: &str = "fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp \
+     cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 asimddp sha512 asimdfhm dit uscat ilrcpc flagm \
+     ssbs sb dcpodp flagm2 frint";
+
+/// The proof of row Z3 at the seam: the machine with `cpu_model =
+/// "apple-m1"` at 8 vCPUs. m1n1 names both core types as it sets each core
+/// up (`CPU: M1 Icestorm` on the boot CPU and CPUs 1 to 3, `CPU: M1
+/// Firestorm` on CPUs 4 to 7) and writes its per-core setup with no line
+/// in the log of vmlab-hv for an undefined register or instruction; Linux
+/// reaches the shell of the initramfs and `/proc/cpuinfo` has the feature
+/// line of C2 on each CPU, with the part of each core. The test prints the
+/// Apple registers that the boot touched (U2), each once, from the log.
+/// The inputs are those of Z2 (`just asahi-z3` builds them).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and Linux built from their pinned sources (just asahi-z3)"
+)]
+fn m1n1_names_both_core_types_and_linux_prints_the_feature_line_of_apple_m1() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_LINUX") else {
+        eprintln!(
+            "skipping the Linux boot of apple Z3: set VMLAB_HV_TEST_APPLE_LINUX (just asahi-z3)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-m1-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let started = Instant::now();
+    let mut machine = Running::start_with_model(dir.path(), &boot, &console, 8, "apple-m1");
+    let log = machine.wait_for("asahi init: shell");
+    eprintln!(
+        "apple-m1: the shell after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    assert_eq!(
+        log.matches("CPU: M1 Icestorm").count(),
+        4,
+        "m1n1 names the E cores\n{}",
+        machine.diagnostics()
+    );
+    assert_eq!(
+        log.matches("CPU: M1 Firestorm").count(),
+        4,
+        "m1n1 names the P cores\n{}",
+        machine.diagnostics()
+    );
+    assert!(
+        log.contains("asahi init: 8 CPUs online"),
+        "{}",
+        machine.diagnostics()
+    );
+    let counts = machine.instructions_at_pause();
+    eprintln!(
+        "apple-m1: {} instructions to the shell ({counts:?})",
+        counts.iter().sum::<u64>()
+    );
+    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut n = 0;
+    let cpuinfo = shell(&mut machine, &mut serial, &mut n, "cat /proc/cpuinfo");
+    eprintln!("== /proc/cpuinfo ==\n{cpuinfo}");
+    let features: Vec<&str> = cpuinfo
+        .lines()
+        .filter_map(|line| line.strip_prefix("Features"))
+        .map(|line| line.trim_start_matches([' ', '\t', ':']).trim())
+        .collect();
+    assert_eq!(features.len(), 8, "{cpuinfo}");
+    for line in &features {
+        assert_eq!(*line, M1_FEATURES, "{cpuinfo}");
+    }
+    let parts: Vec<&str> = cpuinfo
+        .lines()
+        .filter_map(|line| line.strip_prefix("CPU part"))
+        .map(|line| line.trim_start_matches([' ', '\t', ':']).trim())
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            "0x022", "0x022", "0x022", "0x022", "0x023", "0x023", "0x023", "0x023"
+        ],
+        "{cpuinfo}"
+    );
+    let implementers = cpuinfo.matches("CPU implementer\t: 0x61").count();
+    assert_eq!(implementers, 8, "{cpuinfo}");
+    eprintln!("== serial ==\n{}", machine.serial());
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    let undefined: Vec<&str> = hv
+        .lines()
+        .filter(|line| line.contains("Undefined"))
+        .collect();
+    assert!(
+        undefined.is_empty(),
+        "an undefined register or instruction: {undefined:#?}"
+    );
+    // U2: the Apple registers of the boot, from the log.
+    for line in hv.lines().filter(|line| line.contains("apple: core")) {
+        eprintln!("U2: {line}");
+    }
+    for line in hv.lines().filter(|line| line.contains("no device")) {
+        eprintln!("vmlab-hv: {line}");
+    }
+    machine.quit();
+}
+
 /// The proof of row Z7: m1n1 v1.9.9, a development build, copies the
 /// `/arm-io/virtio0` and `virtio1` nodes of the ADT into the Linux tree
 /// (M6), and Linux, appended to it with the tree of the J274 and no
@@ -709,7 +840,8 @@ fn linux_mounts_its_root_from_virtio_blk_and_gets_a_lease_on_virtio_net() {
     ]);
     let console = dir.path().join("console.sock");
     let started = Instant::now();
-    let mut machine = Running::start_with_devices(dir.path(), &boot, &console, 1, &disks, &nics);
+    let mut machine =
+        Running::start_with_devices(dir.path(), &boot, &console, 1, &disks, &nics, None);
     let log = machine.wait_for("asahi init: shell");
     eprintln!(
         "the shell of the root on virtio-blk after {:.1} s",

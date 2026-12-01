@@ -8,7 +8,7 @@
 //!       [--encodings <trace.txt>]... [--corpus-out <file>] [--samples N]
 //!       [--executed-corpus <file>]
 //!       [--probe <hex word>,<hex word>...] [--probe-offset <hex>]
-//!       [--leader cortex-a53|neoverse-n1|max|max-pauth]
+//!       [--leader cortex-a53|neoverse-n1|max|max-pauth|max-bti]
 //!
 //! Two phases. The random phase runs rounds of random instructions until
 //! each format class of the group has `--per-class` instructions that both
@@ -54,6 +54,13 @@
 //!
 //! The group `el2-mmu` runs the streams of `mmu` at EL2 in the regime
 //! EL2&0 the same way, with `TLBI` and `AT` of EL2 among them.
+//!
+//! The group `bti` (card Y14 of phase-aarch64-v8x) runs the streams of
+//! `mmu` for the leader `max-bti`: QEMU's `max` as for `max`, and our
+//! core as `vmlab-v8.5-bti`. Its descriptors set GP, its `RET` page holds
+//! landing pads, its calls are `BLR` and `BR` from X16, X17 and other
+//! registers, and its SCTLR_EL1 sets BT0 and BT1; PSTATE.BTYPE is compared
+//! in PSTATE and in SPSR_EL1.
 //!
 //! The group `mmu` (card C8) runs streams with the MMU on, over random
 //! translation tables for the 4K and the 64K granule (`oracle/translate.rs`):
@@ -153,6 +160,11 @@ const TRANSLATED_BUDGET: u64 = 6000;
 /// class of AXFLAG and XAFLAG (group flags, card Y3).
 const UNDEFINED_BY_DECISION: [&str; 1] = ["MSRpstatesvcrImm1"];
 
+/// A group that runs streams with the MMU on, and is not the walk test.
+fn translated_group(name: &str) -> bool {
+    matches!(name, "mmu" | "c8" | "el2-mmu" | "bti")
+}
+
 fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
     Ok(match name {
         "dp-immediate" => IMMEDIATE_FORMATS.to_vec(),
@@ -170,7 +182,7 @@ fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
         // Card Y13 of phase-aarch64-v8x: the streams of `system` with the
         // PAC instructions, against `max-pauth`.
         "pauth" | "y13" => vmlab_hv_tcg_aarch64::oracle::system::pauth::formats(),
-        "mmu" | "c8" | "walk" | "el2-mmu" => vec![FormatClass::SystemXtI],
+        "mmu" | "c8" | "walk" | "el2-mmu" | "bti" => vec![FormatClass::SystemXtI],
         "simd" => SIMD_FORMATS.to_vec(),
         "crypto" => CRYPTO_FORMATS.to_vec(),
         "c7" => [SIMD_FORMATS.as_slice(), CRYPTO_FORMATS.as_slice()].concat(),
@@ -666,7 +678,7 @@ fn main() -> Result<(), Failure> {
             "--leader" => {
                 let name = value()?;
                 lead = Lead::named(&name).ok_or(format!(
-                    "the leader {name} is not known: cortex-a53, neoverse-n1, max or max-pauth"
+                    "the leader {name} is not known: cortex-a53, neoverse-n1, max, max-pauth or max-bti"
                 ))?;
             }
             "--probe-offset" => {
@@ -740,7 +752,10 @@ fn main() -> Result<(), Failure> {
             "the group walk runs with max as the CPU of card C8, or with the leader max".into(),
         );
     }
-    let translated = walk || walk_16k || matches!(group_name.as_str(), "mmu" | "c8" | "el2-mmu");
+    if (group_name == "bti") != (lead == Lead::MaxBti) && translated_group(&group_name) {
+        return Err("the group bti runs with the leader max-bti, and max-bti runs no other group with the MMU on".into());
+    }
+    let translated = walk || walk_16k || translated_group(&group_name);
     // A group of system instructions also compares the system registers, and
     // its streams hold FP instructions too.
     let pauth = matches!(group_name.as_str(), "pauth" | "y13");

@@ -2137,7 +2137,7 @@ pub fn assemble(
         images: Mutex::new(images),
         audio: None,
         audio_ns: Mutex::new(None),
-        model: options.model.unwrap_or_else(|| cpu_model(board)),
+        models: vec![options.model.unwrap_or_else(|| cpu_model(board)); vcpus.len()],
         raspi: Some(Peripherals {
             board,
             systimer,

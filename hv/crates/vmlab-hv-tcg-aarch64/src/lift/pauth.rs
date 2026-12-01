@@ -16,7 +16,7 @@
 //! Not read: QEMU's source, Arm's ASL, XML or pseudocode (X1, X2).
 
 use super::branch;
-use super::builder::{Builder, Trap};
+use super::builder::{BranchAuth, Builder, Trap};
 use super::{Lifted, system};
 use crate::generated::decode::{
     AuthBranchTwoOperands, AuthOneOperand, BaseAuthLoad, ClearAuth, Features, Record,
@@ -146,6 +146,10 @@ fn instruction_key(record: Record) -> Key {
 
 /// `BRAA`, `BRAB`, `BLRAA`, `BLRAB`: to `Xn` checked with `Xm|SP`.
 pub fn branch_two(b: &mut Builder, record: Record, f: &AuthBranchTwoOperands) -> Lifted {
+    let link = matches!(record, Record::BLRAA | Record::BLRAB);
+    if b.bti() {
+        return to_loop(b, record, f.rn, link, Some(f.rm as u8));
+    }
     let pointer = b.x(f.rn, 64);
     let modifier = b.x_or_sp(f.rm, 64);
     let target = run(
@@ -155,12 +159,15 @@ pub fn branch_two(b: &mut Builder, record: Record, f: &AuthBranchTwoOperands) ->
         pointer,
         modifier,
     );
-    let link = matches!(record, Record::BLRAA | Record::BLRAB);
     branch::to_register(b, target, link)
 }
 
 /// `BRAAZ`, `BRABZ`, `BLRAAZ`, `BLRABZ`: the modifier is zero.
 pub fn branch_one(b: &mut Builder, record: Record, f: &AuthOneOperand) -> Lifted {
+    let link = matches!(record, Record::BLRAAZ | Record::BLRABZ);
+    if b.bti() {
+        return to_loop(b, record, f.rn, link, None);
+    }
     let pointer = b.x(f.rn, 64);
     let modifier = b.imm(64, 0);
     let target = run(
@@ -170,8 +177,23 @@ pub fn branch_one(b: &mut Builder, record: Record, f: &AuthOneOperand) -> Lifted
         pointer,
         modifier,
     );
-    let link = matches!(record, Record::BLRAAZ | Record::BLRABZ);
     branch::to_register(b, target, link)
+}
+
+/// A branch of pointer authentication on a model with BTI too (N16): like
+/// `BR` and `BLR` it sets PSTATE.BTYPE, so the loop runs it, and checks
+/// the target before it sets BTYPE (`Trap::BranchRegister`). `RETAA` and
+/// `RETAB` set no BTYPE and stay in the block.
+fn to_loop(b: &mut Builder, record: Record, rn: u32, link: bool, modifier: Option<u8>) -> Lifted {
+    b.trap(Trap::BranchRegister {
+        rn: rn as u8,
+        link,
+        auth: Some(BranchAuth {
+            key_b: instruction_key(record) == Key::Ib,
+            modifier,
+        }),
+    });
+    Lifted::Branch
 }
 
 /// `RETAA` and `RETAB`: to X30 checked with SP. `ERETAA` and `ERETAB`

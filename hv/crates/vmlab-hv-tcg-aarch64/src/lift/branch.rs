@@ -10,7 +10,7 @@
 //! A branch ends its block. A conditional branch is one `Select` between the
 //! target and the next instruction, so a block has one exit.
 
-use super::{Builder, Lifted};
+use super::{Builder, Lifted, Trap};
 use crate::fields::{Condition, sign_extend};
 use crate::generated::decode::{
     BaseCmpBranch, BaseTestBranch, BranchCond, BranchImm, BranchReg, CallImm, Record,
@@ -116,13 +116,24 @@ pub fn register(b: &mut Builder, record: Record, f: &BranchReg) -> Lifted {
         Record::BLR => true,
         _ => return Lifted::Unsupported,
     };
+    // With BTI (N16) `BR` and `BLR` set PSTATE.BTYPE: the loop runs them.
+    // A model without it lifts them as before, onto the jump cache.
+    if b.bti() && record != Record::RET {
+        b.trap(Trap::BranchRegister {
+            rn: f.rn as u8,
+            link: link_register,
+            auth: None,
+        });
+        return Lifted::Branch;
+    }
     let target = b.x(f.rn, 64);
     to_register(b, target, link_register)
 }
 
 /// A branch to the address `target`, with X30 the next instruction where
 /// `link`: `BR`, `BLR`, `RET` and the branches of pointer authentication
-/// (card Y13).
+/// (card Y13), on the jump cache. A `BR` or a `BLR` on a model with BTI
+/// goes to the loop instead (`Trap::BranchRegister`).
 pub fn to_register(b: &mut Builder, mut target: ScalarId, link_register: bool) -> Lifted {
     // With tagged addresses the PC does not keep the tag: in a half whose
     // TCR.TBI is set, the top byte becomes the bit 55 repeated (card C8).

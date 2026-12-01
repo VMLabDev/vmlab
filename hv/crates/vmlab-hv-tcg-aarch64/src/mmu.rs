@@ -215,6 +215,9 @@ pub struct Controls {
     pub granules: u32,
     /// The CPU has E0PD (N15): TCR.E0PD0 and E0PD1 act.
     pub e0pd: bool,
+    /// The CPU has BTI (N16): the bit 50 of a block or page descriptor is
+    /// GP, the page is guarded.
+    pub bti: bool,
 }
 
 impl Controls {
@@ -251,6 +254,11 @@ impl Controls {
                 .model
                 .extensions
                 .contains(sysreg::Extensions::E0PD),
+            bti: state
+                .system
+                .model
+                .extensions
+                .contains(sysreg::Extensions::BTI),
         }
     }
 
@@ -388,7 +396,14 @@ pub struct Translation {
     pub attributes: u8,
     /// The shareability field of the descriptor.
     pub shareability: u8,
+    /// The GP bit of the descriptor on a CPU with BTI (N16): the first
+    /// instruction after an indirect branch is checked here.
+    pub guarded: bool,
 }
+
+/// The bit of the flags of a TLB entry, above the level, that says that
+/// the page is guarded (`Translation::guarded`).
+pub const GUARDED_ENTRY: u16 = 1 << 15;
 
 const fn fault(kind: FaultKind, level: u8) -> Fault {
     Fault { kind, level }
@@ -432,6 +447,8 @@ pub fn walk(
             global: true,
             attributes: 0,
             shareability: 0,
+            // With stage 1 off no page is guarded.
+            guarded: false,
         });
     }
     let half = controls.half(va);
@@ -536,6 +553,7 @@ pub fn walk(
             global: descriptor & (1 << 11) == 0,
             attributes,
             shareability: (descriptor >> 8) as u8 & 3,
+            guarded: controls.bti && descriptor & (1 << 50) != 0,
         });
     }
     // The loop returns at level 3 at the latest.
@@ -935,10 +953,11 @@ impl Mmu {
                 page: entry.phys,
                 flags: entry.flags as u8,
                 span: entry.span,
-                level: (entry.flags >> 8) as u8,
+                level: (entry.flags >> 8) as u8 & 0xf,
                 global: entry.global,
                 attributes: 0,
                 shareability: 0,
+                guarded: entry.flags & GUARDED_ENTRY != 0,
             });
         }
         let mut translation = self.walk(memory, va, execute)?;
@@ -969,8 +988,15 @@ impl Mmu {
             watch: host.map_or(0, |page| page.watch),
             asid: self.asid,
             span: translation.span,
-            // The level of the descriptor rides above the permissions.
-            flags: u16::from(translation.flags) | u16::from(translation.level) << 8,
+            // The level of the descriptor rides above the permissions, and
+            // GP above the level.
+            flags: u16::from(translation.flags)
+                | u16::from(translation.level) << 8
+                | if translation.guarded {
+                    GUARDED_ENTRY
+                } else {
+                    0
+                },
             global: translation.global,
         });
         Ok(translation)
@@ -1244,6 +1270,7 @@ mod tests {
             pa_bits: 48,
             granules: 1 << 12 | 1 << 14 | 1 << 16,
             e0pd: false,
+            bti: false,
         }
     }
 
@@ -1642,6 +1669,7 @@ mod tests {
             global: true,
             attributes: 0xff,
             shareability: 3,
+            guarded: false,
         };
         assert_eq!(par_of(&page), 0xff00_0040_1234_5b80);
         // Device memory, and memory that is not cached, read as outer

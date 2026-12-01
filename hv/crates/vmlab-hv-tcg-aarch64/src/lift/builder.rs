@@ -77,6 +77,30 @@ pub enum Trap {
         rt: u8,
         read: bool,
     },
+    /// `BR` (`link` false) or `BLR` to the register `rn` on a CPU model
+    /// with BTI (N16 of phase-aarch64-v8x): the loop sets PSTATE.BTYPE,
+    /// which depends on the register and on whether the page of the
+    /// branch is guarded, and the next instruction is checked against it.
+    ///
+    /// `auth`: a branch of pointer authentication (`BRAA`, `BLRAAZ` and the
+    /// rest, card Y13) on a model that has both sets. The loop checks the
+    /// target first, as the branch does before it sets PSTATE.BTYPE: a
+    /// failed check takes class 0x1C at the branch and sets no BTYPE.
+    BranchRegister {
+        rn: u8,
+        link: bool,
+        auth: Option<BranchAuth>,
+    },
+}
+
+/// The check of a branch of pointer authentication that the loop runs
+/// (`Trap::BranchRegister`): key B where `key_b`, and the modifier, the
+/// register `modifier` with 31 SP (`BRAA`, `BLRAB`), or zero where `None`
+/// (`BRAAZ`, `BLRABZ`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BranchAuth {
+    pub key_b: bool,
+    pub modifier: Option<u8>,
 }
 
 /// The class of an exception that leaves a block before its end, at a load
@@ -242,6 +266,9 @@ pub struct Builder {
     /// The instruction sets of the CPU model (phase-aarch64-v8x E1): what
     /// an `MSR FPCR` keeps.
     features: Features,
+    /// The CPU model has BTI (N16 of phase-aarch64-v8x): `BR` and `BLR`
+    /// set PSTATE.BTYPE, so the loop runs them (`Trap::BranchRegister`).
+    bti: bool,
 }
 
 /// The lists of the exits of a block that its translator keeps for the
@@ -319,6 +346,7 @@ impl Builder {
             flags: None,
             spare,
             features: Features::SET_3D,
+            bti: false,
         }
     }
 
@@ -332,6 +360,17 @@ impl Builder {
     /// The instruction sets of the CPU model.
     pub fn features(&self) -> Features {
         self.features
+    }
+
+    /// The block is lifted for a CPU model with BTI (N16). As the sets, it
+    /// never changes for a CPU.
+    pub fn set_bti(&mut self, bti: bool) {
+        self.bti = bti;
+    }
+
+    /// Whether the CPU model has BTI.
+    pub fn bti(&self) -> bool {
+        self.bti
     }
 
     /// Start the instruction at `pc`. The instruction before it is complete.

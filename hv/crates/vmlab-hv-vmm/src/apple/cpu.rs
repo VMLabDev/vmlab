@@ -1,10 +1,26 @@
-//! The cores of the Apple M1 machine as card Z2 builds them (phase asahi
-//! E2, H5, A2a): the CPU of the bring-up at EL1, `vmlab-v8.0` with the part
-//! number of an M1 core in `MIDR_EL1`, the affinity of an M1 core in
-//! `MPIDR_EL1`, the Apple registers that m1n1 and Linux touch as stored
-//! rows (M2), the fast IPI, and the FIQ line of each core with its sources.
-//! The CPU model `apple-m1` with its 364 rows and two core types is card
-//! Z3.
+//! The cores of the Apple M1 machine (phase asahi E2, H5, A2a, cards Z2
+//! and Z3): the fast IPI, the FIQ line of each core with its sources, and
+//! the Apple registers of the core in one of two sets, by the CPU model of
+//! the machine (`cpu_model` of its description):
+//!
+//! - **`vmlab-v8.0`, the default** (card Z2, E2): the CPU of the bring-up,
+//!   with the part number of an M1 core in `MIDR_EL1`, the affinity of an
+//!   M1 core in `MPIDR_EL1`, and the Apple registers that m1n1 and Linux
+//!   touch as stored rows from 0 on both core types ([`STORED`], M2). The
+//!   CPU that a hypervisor shows its guest.
+//! - **`apple-m1`** (card Z3, N2, C1, A1): a model per vCPU, Icestorm on
+//!   the E cluster and Firestorm on the P cluster
+//!   (`sysreg::APPLE_M1_ICESTORM`, `APPLE_M1_FIRESTORM`), and the 364
+//!   readable vendor registers of the page "System Register Dumps" with two
+//!   that it lacks ([`super::rows::M1_ROWS`]): each with its access, the
+//!   value of its core type as its reset value, and undefined on the core
+//!   type that lacks it. The fast IPI requests are write-only, as the page
+//!   cannot read them. `IPI_CR_EL1` starts at the page's value. The Apple
+//!   barrier `sdsb` (A5c) is the one Apple instruction ([`instruction`]).
+//!
+//! Each first access of the machine to an Apple register is a line of the
+//! log at `info`, with its name and its direction: the registers that a
+//! guest touches, read off a boot (U2).
 //!
 //! Sources: W1, the Asahi pages "System Registers" (the fast IPI
 //! registers, their fields and the four kinds of a request; `SIQ_CFG`;
@@ -23,10 +39,18 @@
 //!   variant and revision of `MIDR_EL1` are vmlab-hv's own (1 and 1, V3
 //!   source 4): no open text that this card read gives them, and m1n1 and
 //!   Linux branch on the part only.
-//! - **The stored rows.** Each register of [`STORED`] reads what was last
-//!   written to it, from 0 at the start of the core, at EL1. At EL0 it is
-//!   undefined. An encoding outside the table is undefined, as before, and
-//!   the CPU's log names it (R1).
+//! - **The rows.** Each row reads what was last written to it, from its
+//!   reset value at the start of the core, at EL1. At EL0 it is undefined.
+//!   A write of a read-only row is undefined. An encoding outside the set
+//!   is undefined, as before, and the CPU's log names it (R1).
+//! - **The behaviour bits of A2 that the emulator cannot show.** m1n1 sets
+//!   the bits of HID4 and EHID4 that disable the cache operations by
+//!   address, and clears the bits of HID1 and EHID20 that make `SMC` trap
+//!   to EL2. The emulator has no cache, so a `DC` by address does nothing
+//!   with or without the bit, and a model without EL2 has nowhere to trap
+//!   `SMC` to: both bits are stored (mark D). `SIQ_CFG_EL1` is stored: W1
+//!   says that 3 stops the IRQs of the AICv2, and the M1's AIC is version 1
+//!   (the page reads 3 there on both core types under m1n1).
 //! - **The fast IPI (A2a).** A write of `IPI_RR_LOCAL_EL1` names a core of
 //!   the writer's cluster in bits 7:0; `IPI_RR_GLOBAL_EL1` names a cluster
 //!   in bits 23:16 too. Bits 29:28 are the kind: 0 (now) and 3 (no wake)
@@ -42,12 +66,13 @@
 //!   is no source before card Z6. `VM_TMR_FIQ_ENA_EL2` and the timers of
 //!   EL2 are the entry at EL2 (card Z5).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 use vmlab_hv_devices::IrqLine;
 use vmlab_hv_tcg_aarch64::State;
-use vmlab_hv_tcg_aarch64::sysreg::{self, encoding};
+use vmlab_hv_tcg_aarch64::sysreg::{self, CpuModel, encoding};
 
 /// The most cores: the two clusters of four.
 pub const MAX_CPUS: usize = 8;
@@ -94,6 +119,73 @@ pub fn adt_reg(id: usize) -> u32 {
     (cluster(id) << 8 | core(id)) as u32
 }
 
+/// The model of CPU `id` under `apple-m1`: the type of its core.
+pub fn model(id: usize) -> &'static CpuModel {
+    if cluster(id) == 0 {
+        &sysreg::APPLE_M1_ICESTORM
+    } else {
+        &sysreg::APPLE_M1_FIRESTORM
+    }
+}
+
+/// The CPU models of an Apple machine (`cpu_model` of its description).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Model {
+    /// `vmlab-v8.0` with the identity of an M1 core and [`STORED`] (Z2).
+    Bringup,
+    /// `apple-m1` (Z3).
+    AppleM1,
+}
+
+impl Model {
+    /// The model that `cpu_model` names, `None` for one of no Apple
+    /// machine.
+    pub fn named(name: Option<&str>) -> Option<Self> {
+        match name {
+            None | Some("vmlab-v8.0") => Some(Self::Bringup),
+            Some("apple-m1") => Some(Self::AppleM1),
+            Some(_) => None,
+        }
+    }
+
+    /// The model of CPU `id`.
+    pub fn cpu(self, id: usize) -> &'static CpuModel {
+        match self {
+            Self::Bringup => &sysreg::V8_0,
+            Self::AppleM1 => model(id),
+        }
+    }
+}
+
+/// The access of an Apple register at EL1 and above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Rw,
+    Ro,
+    Wo,
+}
+
+/// One Apple register of a set: its value on each core type, `None` where
+/// the type lacks it.
+#[derive(Clone, Copy, Debug)]
+pub struct AppleRow {
+    pub name: &'static str,
+    pub encoding: u16,
+    pub access: Access,
+    pub icestorm: Option<u64>,
+    pub firestorm: Option<u64>,
+}
+
+/// The Apple instructions of `apple-m1` (A5): `sdsb` in its four forms
+/// (W1 "Apple Proprietary Instructions"), a barrier, which the emulator
+/// runs as `SB` runs: it goes on at the next instruction. Every other word
+/// of the Apple range stays undefined: `AIDR_EL1` says so for `MUL53`, the
+/// page compression and AMX (A5d to A5f), and `genter`, `gexit` and
+/// `at_as1elx` wait for GXF (card Z18).
+pub fn instruction(_state: &mut State, word: u32) -> bool {
+    matches!(word, 0x0020_1460..=0x0020_1463)
+}
+
 /// Give the state of CPU `id` the identity of its M1 core.
 pub fn identify(state: &mut State, id: usize) {
     use vmlab_hv_tcg_aarch64::sysreg::reg;
@@ -111,7 +203,7 @@ pub const IPI_RR_GLOBAL: u16 = row(5, 15, 0, 1);
 pub const IPI_SR: u16 = row(5, 15, 1, 1);
 pub const IPI_CR: u16 = row(5, 15, 3, 1);
 
-/// The Apple registers that are stored rows in card Z2 (M2): those that
+/// The Apple registers of the bring-up CPU of card Z2 (M2): those that
 /// m1n1 v1.9.9 uses outside its hypervisor, including its per-core setup
 /// of both M1 cores, and those that Linux's AIC and PMU drivers use, by
 /// the names of m1n1. The four fast IPI registers have behaviour and are
@@ -258,12 +350,62 @@ impl IrqLine for FiqSource {
 const KIND_RETRACT: u64 = 1;
 const KIND_DEFERRED: u64 = 2;
 
-/// The cores of the machine: their FIQ lines, the fast IPI and the stored
-/// rows. Shared by the register hooks of every vCPU and the machine.
+/// The Apple registers of one core: its rows by encoding, and their values.
+struct CoreRows {
+    /// Encoding, access, name and reset value, sorted by the encoding.
+    rows: Vec<(u16, Access, &'static str, u64)>,
+    values: Vec<u64>,
+}
+
+impl CoreRows {
+    fn new(model: Model, id: usize) -> Self {
+        let mut rows: Vec<(u16, Access, &'static str, u64)> = match model {
+            Model::Bringup => STORED
+                .iter()
+                .map(|(name, row)| (*row, Access::Rw, *name, 0))
+                .collect(),
+            Model::AppleM1 => super::rows::M1_ROWS
+                .iter()
+                .filter_map(|row| {
+                    let value = if cluster(id) == 0 {
+                        row.icestorm
+                    } else {
+                        row.firestorm
+                    };
+                    value.map(|value| (row.encoding, row.access, row.name, value))
+                })
+                .collect(),
+        };
+        rows.sort_by_key(|row| row.0);
+        let values = rows.iter().map(|row| row.3).collect();
+        Self { rows, values }
+    }
+
+    fn reset(&mut self) {
+        for (value, row) in self.values.iter_mut().zip(&self.rows) {
+            *value = row.3;
+        }
+    }
+}
+
+/// The value of `IPI_CR_EL1` at a reset: the page's under `apple-m1`.
+fn ipi_cr_reset(model: Model) -> u64 {
+    match model {
+        Model::Bringup => 0,
+        Model::AppleM1 => super::rows::M1_ROWS
+            .iter()
+            .find(|row| row.encoding == IPI_CR)
+            .and_then(|row| row.icestorm)
+            .unwrap_or(0),
+    }
+}
+
+/// The cores of the machine: their FIQ lines, the fast IPI and the Apple
+/// registers. Shared by the register hooks of every vCPU and the machine.
 pub struct Cores {
+    model: Model,
     fiq: Vec<Arc<CoreFiq>>,
-    /// The stored rows of each core, in the order of [`STORED`].
-    stored: Vec<Mutex<Vec<u64>>>,
+    rows: Vec<Mutex<CoreRows>>,
     /// `IPI_CR_EL1`, one register for the machine (W1: "global").
     ipi_cr: Mutex<u64>,
     /// The deferred request that waits for each core: the count of the
@@ -271,21 +413,39 @@ pub struct Cores {
     deferred: Mutex<Vec<Option<u64>>>,
     /// The machine's 24 MHz counter now.
     counter: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// The Apple registers that the machine has accessed, with the
+    /// direction (U2): each is logged once.
+    touched: Mutex<BTreeSet<(u16, bool)>>,
 }
 
 impl Cores {
+    /// The cores of the bring-up CPU of card Z2.
     pub fn new(fiq: Vec<Arc<CoreFiq>>, counter: Arc<dyn Fn() -> u64 + Send + Sync>) -> Self {
+        Self::with_model(Model::Bringup, fiq, counter)
+    }
+
+    pub fn with_model(
+        model: Model,
+        fiq: Vec<Arc<CoreFiq>>,
+        counter: Arc<dyn Fn() -> u64 + Send + Sync>,
+    ) -> Self {
         let cpus = fiq.len();
         assert!((1..=MAX_CPUS).contains(&cpus));
         Self {
+            model,
             fiq,
-            stored: (0..cpus)
-                .map(|_| Mutex::new(vec![0; STORED.len()]))
+            rows: (0..cpus)
+                .map(|id| Mutex::new(CoreRows::new(model, id)))
                 .collect(),
-            ipi_cr: Mutex::new(0),
+            ipi_cr: Mutex::new(ipi_cr_reset(model)),
             deferred: Mutex::new(vec![None; cpus]),
             counter,
+            touched: Mutex::new(BTreeSet::new()),
         }
+    }
+
+    pub fn model(&self) -> Model {
+        self.model
     }
 
     pub fn cpus(&self) -> usize {
@@ -296,10 +456,10 @@ impl Cores {
         &self.fiq[id]
     }
 
-    /// Put core `id` in the state of a core that starts: its stored rows
-    /// 0, no fast IPI pending or deferred.
+    /// Put core `id` in the state of a core that starts: its rows at their
+    /// reset values, no fast IPI pending or deferred.
     pub fn start_core(&self, id: usize) {
-        self.stored[id].lock().fill(0);
+        self.rows[id].lock().reset();
         self.fiq[id].set(FIQ_FAST_IPI, false);
         self.deferred.lock()[id] = None;
     }
@@ -309,7 +469,28 @@ impl Cores {
         for id in 0..self.cpus() {
             self.start_core(id);
         }
-        *self.ipi_cr.lock() = 0;
+        *self.ipi_cr.lock() = ipi_cr_reset(self.model);
+    }
+
+    /// The Apple registers that core `id` has: name, encoding, access and
+    /// reset value, by the encoding.
+    pub fn rows(&self, id: usize) -> Vec<(&'static str, u16, Access, u64)> {
+        self.rows[id]
+            .lock()
+            .rows
+            .iter()
+            .map(|(encoding, access, name, reset)| (*name, *encoding, *access, *reset))
+            .collect()
+    }
+
+    /// Log the first access of the machine to `name` in each direction.
+    fn touch(&self, id: usize, name: &str, encoding: u16, write: bool) {
+        if self.touched.lock().insert((encoding, write)) {
+            log::info!(
+                "apple: core {id} {} {name} first",
+                if write { "writes" } else { "reads" }
+            );
+        }
     }
 
     /// The core that a fast IPI request of core `from` names, if the
@@ -366,18 +547,20 @@ impl Cores {
         }
         match encoding {
             IPI_RR_LOCAL | IPI_RR_GLOBAL => {
-                if let Some(value) = write {
-                    self.request(id, value, encoding == IPI_RR_GLOBAL);
-                }
+                let value = write?;
+                self.touch(id, ipi_name(encoding), encoding, true);
+                self.request(id, value, encoding == IPI_RR_GLOBAL);
                 Some(0)
             }
             IPI_SR => {
+                self.touch(id, "IPI_SR_EL1", encoding, write.is_some());
                 if write.is_some_and(|value| value & 1 != 0) {
                     self.fiq[id].set(FIQ_FAST_IPI, false);
                 }
                 Some(u64::from(self.fiq[id].sources() & FIQ_FAST_IPI != 0))
             }
             IPI_CR => {
+                self.touch(id, "IPI_CR_EL1", encoding, write.is_some());
                 let mut ipi_cr = self.ipi_cr.lock();
                 if let Some(value) = write {
                     *ipi_cr = value;
@@ -385,14 +568,31 @@ impl Cores {
                 Some(*ipi_cr)
             }
             _ => {
-                let at = STORED.iter().position(|(_, row)| *row == encoding)?;
-                let mut stored = self.stored[id].lock();
-                if let Some(value) = write {
-                    stored[at] = value;
+                let mut rows = self.rows[id].lock();
+                let at = rows
+                    .rows
+                    .binary_search_by_key(&encoding, |row| row.0)
+                    .ok()?;
+                let (_, access, name, _) = rows.rows[at];
+                match (access, write) {
+                    (Access::Ro, Some(_)) | (Access::Wo, None) => return None,
+                    _ => {}
                 }
-                Some(stored[at])
+                self.touch(id, name, encoding, write.is_some());
+                if let Some(value) = write {
+                    rows.values[at] = value;
+                }
+                Some(rows.values[at])
             }
         }
+    }
+}
+
+fn ipi_name(encoding: u16) -> &'static str {
+    if encoding == IPI_RR_GLOBAL {
+        "IPI_RR_GLOBAL_EL1"
+    } else {
+        "IPI_RR_LOCAL_EL1"
     }
 }
 
