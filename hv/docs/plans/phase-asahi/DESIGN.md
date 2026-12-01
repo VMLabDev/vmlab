@@ -903,6 +903,13 @@ writes, as Linux 6.18 has no driver of the PHY (its finding F2). The ADT
 now carries power manager tables of our own, so m1n1's power manager is
 initialised and Z2's F3 holds no more (its finding F1).
 
+Z18 is built (card #1468): its proof is in `Z18-REPORT.md`. N21 and N22
+hold under `apple-m1`, whose `AIDR_EL1` now has the GXF bit: m1n1 sets up
+GXF at boot, guarded calls at GL2 and GL1 run through its proxy, and the
+boots of G1 pass unchanged. SPRR and GXF live in the aarch64 core
+(`gxf.rs`), as a struct of the state and not rows of the table, which has
+no room for them (its finding F1).
+
 The lead files the cards. This document creates none.
 
 ## S8. Questions for the operator

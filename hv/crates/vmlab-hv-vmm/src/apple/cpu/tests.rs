@@ -337,8 +337,15 @@ mod p2 {
     fn each_documented_register_reads_its_value_and_takes_a_write_under_its_access_on_both_core_types()
      {
         use super::super::super::pmu;
-        let rows = &super::super::super::rows::M1_ROWS;
-        assert_eq!(rows.len(), 366, "the 364 rows of the page and two");
+        let all = &super::super::super::rows::M1_ROWS;
+        assert_eq!(all.len(), 364, "the 364 rows of the page");
+        // The three of SPRR and GXF are the core's (card Z18, module
+        // `gxf` below).
+        let rows: Vec<_> = all
+            .iter()
+            .filter(|row| !vmlab_hv_tcg_aarch64::gxf::owns(row.encoding))
+            .collect();
+        assert_eq!(rows.len(), 361);
         let mut seen = std::collections::BTreeSet::new();
         for row in rows.iter() {
             assert!(seen.insert(row.encoding), "{} twice", row.name);
@@ -489,7 +496,10 @@ mod p2 {
         let at = sysreg::index;
         assert_eq!(ice.system.regs[at("MIDR_EL1")], midr(0));
         assert_eq!(fire.system.regs[at("MIDR_EL1")], midr(4));
-        assert_eq!(ice.system.regs[at("AIDR_EL1")], 0);
+        assert_eq!(
+            ice.system.regs[at("AIDR_EL1")],
+            vmlab_hv_tcg_aarch64::gxf::AIDR_GXF
+        );
         for name in [
             "ID_AA64PFR0_EL1",
             "ID_AA64PFR1_EL1",
@@ -603,6 +613,278 @@ mod p2 {
         );
         assert_eq!(results, [0]);
         assert_eq!(f.fiq(0).sources() & FIQ_PMU, 0, "the handler drops it");
+    }
+
+    /// P2 of card Z18 (phase asahi N21, N22): a flat image of our own on
+    /// each core type of `apple-m1`, with the machine's hooks, at EL1 with
+    /// the MMU on over tables that the test writes (4K pages, identity).
+    /// The code pages have the SPRR index 2 (AP 00, UXN), the data pages
+    /// 3 (AP 00, UXN, PXN), and the test page 0, which starts with `RET`.
+    /// The image turns SPRR on, writes the permissions (code 5: r-x at both
+    /// levels, data 15: rw- at both), turns the MMU and GXF on, and sets up
+    /// GL1 through `genter`: its stack, VBAR_GL1 and its entry, then
+    /// `gexit`. For each of the sixteen values in the test page's field it
+    /// reads, writes and calls the test page at EL1 and, through `genter`,
+    /// at GL1, where the entry saves SPSR, ASPSR and ELR of GL1 around the
+    /// probes as m1n1 does. A fault at EL1 goes through VBAR_EL1 and one
+    /// at GL1 through VBAR_GL1, whose handler returns with `gexit` to GL1:
+    /// each puts 0xdead in the result, counts, and goes on after the access
+    /// or after the call. Then `genter #0x15` reads the guarded bank, and
+    /// EL1 reads GXF_STATUS_EL1, its stack pointer and `at_as1elx` of the
+    /// test page. The rights are those of W1's table.
+    mod gxf {
+        use super::*;
+        use vmlab_hv_tcg_aarch64::gxf::{EL_RIGHTS, GL_RIGHTS};
+
+        const GL_VECTORS: u64 = BASE + 0x800;
+        const PROGRAM: u64 = BASE + 0x1000;
+        const SP_EL1: u64 = BASE + 0x9000;
+        const SP_GL1: u64 = BASE + 0xc000;
+        const OUT: u64 = BASE + 0xd000;
+        const TABLES: u64 = BASE + 0x1_0000;
+        const TEST: u64 = BASE + 0x2_0000;
+        const SIZE: usize = 0x3_0000;
+
+        #[rustfmt::skip]
+        const EL_HANDLER: [u32; 12] = [
+                0x9100075a, // add x26, x26, #1
+                0xd5385209, // mrs x9, esr_el1
+                0xd35afd29, // lsr x9, x9, #26
+                0xf100853f, // cmp x9, #0x21
+                0x540000a0, // b.eq fetch
+                0xd5384029, // mrs x9, elr_el1
+                0x91001129, // add x9, x9, #4
+                0xd5184029, // msr elr_el1, x9
+                0x14000002, // b out
+                0xd518403e, // msr elr_el1, x30
+                0xd29bd5a1, // movz x1, #0xdead
+                0xd69f03e0, // eret
+        ];
+
+        #[rustfmt::skip]
+        const GL_HANDLER: [u32; 12] = [
+                0x91000739, // add x25, x25, #1
+                0xd53efaa9, // mrs x9, s3_6_c15_c10_5
+                0xd35afd29, // lsr x9, x9, #26
+                0xf100853f, // cmp x9, #0x21
+                0x540000a0, // b.eq fetch
+                0xd53efac9, // mrs x9, s3_6_c15_c10_6
+                0x91001129, // add x9, x9, #4
+                0xd51efac9, // msr s3_6_c15_c10_6, x9
+                0x14000002, // b out
+                0xd51efade, // msr s3_6_c15_c10_6, x30
+                0xd29bd5a1, // movz x1, #0xdead
+                0x00201400, // .inst 0x00201400
+        ];
+
+        #[rustfmt::skip]
+        const IMAGE: [u32; 79] = [
+                0xd2800020, // mov x0, #1
+                0xd51ef100, // msr s3_6_c15_c1_0, x0
+                0xd29ea005, // movz x5, #0xf500
+                0xd51ef1c5, // msr s3_6_c15_c1_6, x5
+                0xd51ef1a5, // msr s3_6_c15_c1_5, x5
+                0xd518100d, // msr sctlr_el1, x13
+                0xd5033fdf, // isb
+                0xd51ef140, // msr s3_6_c15_c1_2, x0
+                0x10000380, // adr x0, gl_setup
+                0xd51ef820, // msr s3_6_c15_c8_1, x0
+                0x00201420, // .inst 0x00201420
+                0xd2800014, // mov x20, #0
+                0xd29ea005, // movz x5, #0xf500
+                0xaa1400a5, // orr x5, x5, x20
+                0xd51ef1c5, // msr s3_6_c15_c1_6, x5
+                0xd5033fdf, // isb
+                0x94000032, // bl probe
+                0x00201420, // .inst 0x00201420
+                0x91000694, // add x20, x20, #1
+                0xf100429f, // cmp x20, #16
+                0x54ffff01, // b.ne loop
+                0x100003a0, // adr x0, gl_bank
+                0xd51ef820, // msr s3_6_c15_c8_1, x0
+                0x910003fb, // mov x27, sp
+                0x00201435, // .inst 0x00201435
+                0xd53ef801, // mrs x1, s3_6_c15_c8_0
+                0xf8008541, // str x1, [x10], #8
+                0x910003e1, // mov x1, sp
+                0xcb1b0021, // sub x1, x1, x27
+                0xf8008541, // str x1, [x10], #8
+                0xaa0303e1, // mov x1, x3
+                0x00201441, // .inst 0x00201441
+                0xf8008541, // str x1, [x10], #8
+                0xf8008559, // str x25, [x10], #8
+                0xf800855a, // str x26, [x10], #8
+                0x1400002b, // b done
+                0x9100017f, // mov sp, x11
+                0xd51efa4c, // msr s3_6_c15_c10_2, x12
+                0x10000080, // adr x0, gl_probe
+                0xd51ef820, // msr s3_6_c15_c8_1, x0
+                0xd5033fdf, // isb
+                0x00201400, // .inst 0x00201400
+                0xd53efa75, // mrs x21, s3_6_c15_c10_3
+                0xd53efa96, // mrs x22, s3_6_c15_c10_4
+                0xd53efad7, // mrs x23, s3_6_c15_c10_6
+                0x94000015, // bl probe
+                0xd51efa75, // msr s3_6_c15_c10_3, x21
+                0xd51efa96, // msr s3_6_c15_c10_4, x22
+                0xd51efad7, // msr s3_6_c15_c10_6, x23
+                0x00201400, // .inst 0x00201400
+                0xd53efaa1, // mrs x1, s3_6_c15_c10_5
+                0xf8008541, // str x1, [x10], #8
+                0xd53efa81, // mrs x1, s3_6_c15_c10_4
+                0xf8008541, // str x1, [x10], #8
+                0xd53ef801, // mrs x1, s3_6_c15_c8_0
+                0xf8008541, // str x1, [x10], #8
+                0xd53efac1, // mrs x1, s3_6_c15_c10_6
+                0xf8008541, // str x1, [x10], #8
+                0xd53efa61, // mrs x1, s3_6_c15_c10_3
+                0xf8008541, // str x1, [x10], #8
+                0x910003e1, // mov x1, sp
+                0xf8008541, // str x1, [x10], #8
+                0xd51efa22, // msr s3_6_c15_c10_1, x2
+                0xd53efa21, // mrs x1, s3_6_c15_c10_1
+                0xf8008541, // str x1, [x10], #8
+                0x00201400, // .inst 0x00201400
+                0xaa1e03f8, // mov x24, x30
+                0xd2800021, // mov x1, #1
+                0xf9400464, // ldr x4, [x3, #8]
+                0xf8008541, // str x1, [x10], #8
+                0xd2800021, // mov x1, #1
+                0xf9000462, // str x2, [x3, #8]
+                0xf8008541, // str x1, [x10], #8
+                0xd2800021, // mov x1, #1
+                0xd63f0060, // blr x3
+                0xf8008541, // str x1, [x10], #8
+                0xaa1803fe, // mov x30, x24
+                0xd65f03c0, // ret
+                0x14000000, // b done
+        ];
+
+        /// The image with its tables: L1[1] and L2[0] to tables, and an L3
+        /// page for each 4K page of the image.
+        fn memory() -> Vec<u8> {
+            let mut data = vec![0u8; SIZE];
+            let mut put = |at: u64, word: u64, bytes: usize| {
+                let offset = (at - BASE) as usize;
+                data[offset..offset + bytes].copy_from_slice(&word.to_le_bytes()[..bytes]);
+            };
+            for (n, word) in EL_HANDLER.iter().enumerate() {
+                put(BASE + 0x200 + 4 * n as u64, (*word).into(), 4);
+            }
+            for (n, word) in GL_HANDLER.iter().enumerate() {
+                put(GL_VECTORS + 0x200 + 4 * n as u64, (*word).into(), 4);
+            }
+            for (n, word) in IMAGE.iter().enumerate() {
+                put(PROGRAM + 4 * n as u64, (*word).into(), 4);
+            }
+            put(TEST, 0xd65f_03c0, 4); // ret
+            put(TABLES + 8, (TABLES + 0x1000) | 3, 8);
+            put(TABLES + 0x1000, (TABLES + 0x2000) | 3, 8);
+            const UXN: u64 = 1 << 54;
+            const PXN: u64 = 1 << 53;
+            for page in 0..(SIZE as u64 >> 12) {
+                let address = BASE + (page << 12);
+                let permissions = if address < BASE + 0x8000 {
+                    UXN
+                } else if address == TEST {
+                    0
+                } else {
+                    UXN | PXN
+                };
+                put(
+                    TABLES + 0x2000 + 8 * page,
+                    address | 1 << 10 | permissions | 3,
+                    8,
+                );
+            }
+            data
+        }
+
+        fn run_image(id: usize) -> Vec<u64> {
+            let f = m1_cores();
+            let mut state = State::reset_as(PROGRAM, model(id));
+            state.system.regs[reg::VBAR_EL1] = BASE;
+            state.system.regs[reg::TTBR0_EL1] = TABLES;
+            // T0SZ 25 (39 bits, from level 1), 4K, TTBR1 off.
+            state.system.regs[reg::TCR_EL1] = 25 | 1 << 23;
+            state.system.regs[reg::MAIR_EL1] = 0xff;
+            state.set_x(13, state.system.regs[reg::SCTLR_EL1] | 1);
+            state.slots[vmlab_hv_tcg_aarch64::state::slot::SP_EL1] = SP_EL1.into();
+            state.set_x(2, PATTERN);
+            state.set_x(3, TEST);
+            state.set_x(10, OUT);
+            state.set_x(11, SP_GL1);
+            state.set_x(12, GL_VECTORS);
+            state.refresh();
+            let mut cpu = Cpu::new(FlatMemory::new(BASE, memory()), state);
+            let cores = f.clone();
+            cpu.hooks.register = Some(Arc::new(move |state, encoding, write| {
+                cores.register(id, state, encoding, write)
+            }));
+            cpu.hooks.instruction = Some(instruction);
+            let end = PROGRAM + 4 * (IMAGE.len() as u64 - 1);
+            let mut budget = 200_000u64;
+            while cpu.state.pc() != end {
+                assert_eq!(cpu.run(1000), Stop::Budget);
+                budget = budget
+                    .checked_sub(1000)
+                    .unwrap_or_else(|| panic!("the image ends: pc {:#x}", cpu.state.pc()));
+            }
+            let unknown: Vec<String> = cpu.unknown.iter().map(ToString::to_string).collect();
+            assert!(unknown.is_empty(), "{unknown:?}");
+            let stored = (cpu.state.x(10) - OUT) as usize / 8;
+            let bytes = cpu.memory.bytes();
+            let at = (OUT - BASE) as usize;
+            (0..stored)
+                .map(|n| u64::from_le_bytes(bytes[at + n * 8..at + n * 8 + 8].try_into().unwrap()))
+                .collect()
+        }
+
+        /// What a probe of the rights `rights` (read 1, write 2, execute 4)
+        /// stores: 1 for each allowed access, 0xdead for each fault.
+        fn probed(rights: u8) -> [u64; 3] {
+            [1, 2, 4].map(|bit| if rights & bit != 0 { 1 } else { UNDEFINED })
+        }
+
+        #[test]
+        fn the_sixteen_values_of_sprr_give_their_rights_at_el1_and_gl1_and_genter_and_gexit_keep_every_bank()
+         {
+            for id in [0, 4] {
+                let results = run_image(id);
+                assert_eq!(results.len(), 16 * 6 + 7 + 5, "core {id}");
+                let (mut el_faults, mut gl_faults) = (0, 0);
+                for value in 0..16 {
+                    let got = &results[value * 6..value * 6 + 6];
+                    let el = probed(EL_RIGHTS[value]);
+                    let gl = probed(GL_RIGHTS[value]);
+                    assert_eq!(&got[..3], el, "core {id}: EL1 rights of {value:04b}");
+                    assert_eq!(&got[3..], gl, "core {id}: GL1 rights of {value:04b}");
+                    el_faults += el.iter().filter(|r| **r == UNDEFINED).count() as u64;
+                    gl_faults += gl.iter().filter(|r| **r == UNDEFINED).count() as u64;
+                }
+                let bank = &results[96..103];
+                // ESR_GL1 has the immediate of `genter`, ASPSR_GL1 says "from
+                // EL1", GXF_STATUS_EL1 says "guarded", ELR_GL1 is the word
+                // after `genter #0x15`, SPSR_GL1 the PSTATE of EL1h with the
+                // flags of the last `CMP` (Z and C) and D, A, I and F set,
+                // the stack pointer is GL1's, and TPIDR_GL1 keeps a write.
+                assert_eq!(
+                    bank,
+                    [0x15, 0, 1, PROGRAM + 0x64, 0x6000_03c5, SP_GL1, PATTERN],
+                    "core {id}"
+                );
+                let tail = &results[103..];
+                // At EL1 again: not guarded, its stack pointer kept, and
+                // `at_as1elx` gives what PAR_EL1 would: the page, bits 11
+                // and 9, and the MAIR byte 0xff. The faults of each level
+                // went through its own vectors.
+                assert_eq!(
+                    tail,
+                    [0, 0, 0xff00_0000_4002_0a00, gl_faults, el_faults],
+                    "core {id}"
+                );
+            }
+        }
     }
 }
 
