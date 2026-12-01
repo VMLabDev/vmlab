@@ -56,7 +56,7 @@ export PATH=$dir/bin:$PATH
 make_uboot() {
 	make -C "$src" O="$build" CROSS_COMPILE=aarch64-linux-gnu- \
 		CC="clang --target=aarch64-linux-gnu" LD=ld.lld HOSTCC=cc \
-		KCFLAGS="-fintegrated-as -Wno-deprecated-non-prototype" KAFLAGS=-fintegrated-as "$@" >&2
+		KCFLAGS="-fintegrated-as -Wno-deprecated-non-prototype -fno-stack-protector" KAFLAGS=-fintegrated-as "$@" >&2
 }
 [ -f "$build/.config" ] || make_uboot apple_m1_defconfig
 make_uboot -j"$(nproc)" u-boot-nodtb.bin

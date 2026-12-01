@@ -1177,7 +1177,7 @@ fn linux_with_16k_pages_reaches_the_shell_at_el2_on_8_vcpus_and_restores_a_snaps
         &mut machine,
         &mut serial,
         &mut n,
-        "(i=0; while true; do i=$((i+1)); echo $i > /tmp/count; done) & echo before > /tmp/mark",
+        "mkdir -p /tmp; (i=0; while true; do i=$((i+1)); echo $i > /tmp/count; done) & echo before > /tmp/mark",
     );
     let outcome = machine
         .control
