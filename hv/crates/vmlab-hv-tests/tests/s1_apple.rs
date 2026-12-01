@@ -1274,13 +1274,21 @@ fn linux_with_16k_pages_reaches_the_shell_at_el2_on_8_vcpus_and_restores_a_snaps
     machine.quit();
 }
 
-/// The first field of the line of `perf stat -x,` that names `event`: its
-/// count, `None` when it did not count.
+/// The count of `event` in the output of `perf stat -x,`: the sum of its
+/// lines, one for each PMU (`apple_icestorm_pmu/instructions/` and
+/// `apple_firestorm_pmu/instructions/`), of those that counted. `None`
+/// when none did.
 fn perf_count(output: &str, event: &str) -> Option<u64> {
+    let named = format!("/{event}/");
     output
         .lines()
-        .find(|line| line.split(',').nth(2).is_some_and(|name| name.starts_with(event)))
-        .and_then(|line| line.split(',').next()?.trim().parse().ok())
+        .filter(|line| {
+            line.split(',')
+                .nth(2)
+                .is_some_and(|name| name == event || name.ends_with(&named))
+        })
+        .filter_map(|line| line.split(',').next()?.trim().parse::<u64>().ok())
+        .reduce(|a, b| a + b)
 }
 
 /// The proof of row Z6 (P6 "`perf stat` counts"): the 16K Linux at EL2 on
