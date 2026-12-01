@@ -1408,6 +1408,12 @@ mod parking {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use parking::{
+    FAMILY_LOCAL, FAMILY_WILD, Protocol, give, listen, waypipe_argv, x11_dir,
+    x11_dir_owner_trusted, xauthority,
+};
+
 #[cfg(test)]
 mod server_core_tests {
     use super::server_core_refusal;
@@ -1429,9 +1435,3 @@ mod server_core_tests {
         }
     }
 }
-
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) use parking::{
-    FAMILY_LOCAL, FAMILY_WILD, Protocol, give, listen, waypipe_argv, x11_dir,
-    x11_dir_owner_trusted, xauthority,
-};
