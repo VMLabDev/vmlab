@@ -38,6 +38,7 @@ const fn m1(
 }
 
 /// The rows of `apple-m1`, in the order of the page.
+#[rustfmt::skip]
 pub static M1_ROWS: [AppleRow; 366] = [
     m1("HID0", 0, 15, 0, 0, Rw, None, Some(0x10002990120e0e00)),
     m1("EHID0", 0, 15, 0, 1, Rw, Some(0x7180080006000000), None),
