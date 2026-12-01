@@ -499,8 +499,14 @@ fn a_key_after_a_refused_focus_asks_for_the_focus_again() {
         ok: false,
     })
     .unwrap();
-    assert!(core.key(1, 1, false, start).unwrap().is_empty(), "a release asks nothing");
-    assert_eq!(fixture.input(&core), vec![key("esc", true), key("esc", false)]);
+    assert!(
+        core.key(1, 1, false, start).unwrap().is_empty(),
+        "a release asks nothing"
+    );
+    assert_eq!(
+        fixture.input(&core),
+        vec![key("esc", true), key("esc", false)]
+    );
 
     // The next press asks again, and the guest grants the focus now.
     assert_eq!(
