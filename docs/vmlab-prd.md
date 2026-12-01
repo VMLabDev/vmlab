@@ -3127,7 +3127,17 @@ setting, and not as a product path. riscv64 stayed on QEMU until phase 3b
   host, with or without `/dev/kvm`: the `virt` machine of one to 32 vCPUs,
   with a GICv2 up to eight and a GICv3 with its ITS above (the vCPU count
   alone chooses it, and no lab-file key does; a machine of eight or fewer
-  keeps the GICv2 its guest and its snapshots know), an Armv8.0-A CPU with CRC32, AES, SHA1 and SHA2 and no PMU,
+  keeps the GICv2 its guest and its snapshots know), a CPU with no PMU of the model
+  `cpu_model` names (phase-aarch64-v8x Q1 O1): `vmlab-v8.0`, the default and
+  the CPU of every machine without the key, an Armv8.0-A CPU with CRC32, AES,
+  SHA1 and SHA2; or `vmlab-v8.5`, which adds the instruction sets of Armv8.1
+  to v8.5 (LSE, RDM, FP16, FHM, DotProd, SHA3, SHA512, JSCVT, FCMA, LRCPC,
+  LRCPC2, FlagM, FlagM2, FRINTTS, SB), PAN, UAO, HPDS, DIT, SSBS, E0PD, the
+  LORegions registers, the TLBI range forms and the 16K granule, with no
+  pointer authentication, BTI or EL2. The default model goes into vmlab-hv's
+  machine description as no `cpu_model` at all, so no existing machine
+  changes; an online snapshot records the model, and its restore under
+  another is refused,
   AAVMF on two flash banks, a PL011 serial console, PSCI, and the agent's
   virtio-serial port, virtio-blk disks and virtio-net NICs as PCI functions
   in the slots QEMU's `virt` argv gives them, so a template built under QEMU
@@ -3162,7 +3172,8 @@ setting, and not as a product path. riscv64 stayed on QEMU until phase 3b
 - **Refusals.** vmlab-hv refuses, for an aarch64 VM: a host that is not
   x86_64; `accel = "kvm"`; `qemu_args`; a machine other than `virt`; firmware
   other than UEFI; more than 32 vCPUs or less than 64 MiB; a display
-  device other than the virtio-gpu; a `gpu {}` block; a TPM; a `cpu_model`; a NIC model other than
+  device other than the virtio-gpu; a `gpu {}` block; a TPM; a `cpu_model` other than
+  `vmlab-v8.0` or `vmlab-v8.5`; a NIC model other than
   virtio-net; `agent_transport = "isa-serial"`; an Apple SMC; and a floppy.
   `accel = "tcg"` is accepted and changes nothing.
 - **Shares and NICs.** A share is virtio-fs served in process, as on an x86
