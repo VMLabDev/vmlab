@@ -55,6 +55,13 @@
 //! mailbox, and brings it back from idle, shutdown, quiesce and a restart
 //! of its CPU.
 //!
+//! Card Z14 adds the proof of its row, skipped with a printed reason
+//! without its input (`just asahi-z14` builds it): with a LAN7800 as the
+//! USB network adapter in the first type C port, Linux brings up the DWC3
+//! hosts behind their DARTs, gets a lease from the DHCP server of the test
+//! peer on the switch socket, and moves 100 MiB to the peer and 100 MiB
+//! back over TCP, each with the same SHA-256 on both ends.
+//!
 //! Card Z12 adds the proof of its row, skipped with a printed reason
 //! without its input (`just asahi-z12` builds it): Linux 7.3.7 drives the
 //! SPMI controller, the PMIC and the SMC; its clock is the host's through
@@ -1695,6 +1702,78 @@ fn linux_reports_a_device_on_each_type_c_port() {
     machine.quit();
 }
 
+/// The proof of row Z20 (E9, the seam "KVM in the guest starts a small
+/// guest"): the 16K Linux at EL2 on `apple-m1` with KVM and the small guest
+/// `kvm-guest` in its initramfs (`just asahi-z20` builds them and sets
+/// `VMLAB_HV_TEST_APPLE_Z20_LINUX`), on 2 vCPUs. KVM initialises in VHE
+/// mode, and `kvm-guest` runs its guest at EL1 under stage 2: the guest's
+/// first fetch and its first read take translation faults of stage 2, its
+/// first write to the page that logs its dirty pages a permission fault,
+/// its access to an address that no memory slot holds two MMIO exits with
+/// the value and the size, and its HVC the PSCI call that ends it. The
+/// program checks every value and prints "kvm-guest: ok".
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, a 16K Linux with KVM and kvm-guest built from their pinned sources (just asahi-z20)"
+)]
+fn linux_kvm_runs_a_small_guest_under_stage_2_of_apple_m1() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z20_LINUX") else {
+        eprintln!(
+            "skipping the KVM guest of apple Z20: set VMLAB_HV_TEST_APPLE_Z20_LINUX (just asahi-z20)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z20-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let mut machine = Running::start_with_model(dir.path(), &boot, &console, 2, "apple-m1");
+    let log = machine.wait_for("asahi init: shell");
+    for line in [
+        "CPU: All CPU(s) started at EL2",
+        "VHE mode initialized successfully",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    for line in log.lines().filter(|line| line.contains("kvm [")) {
+        eprintln!("{line}");
+    }
+    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut n = 0;
+    for round in 0..2 {
+        let output = shell(&mut machine, &mut serial, &mut n, "/bin/kvm-guest 2>&1");
+        eprintln!("== kvm-guest, round {round} ==\n{output}");
+        for line in [
+            "kvm-guest: mmio write 0x10000000, 8 bytes, 0x2b",
+            "kvm-guest: mmio read 0x10000000, 8 bytes",
+            "kvm-guest: dirty 0x1",
+            "kvm-guest: ok",
+        ] {
+            assert!(
+                output.contains(line),
+                "kvm-guest did not print {line:?}\n{output}\n{}",
+                machine.diagnostics()
+            );
+        }
+    }
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    let undefined: Vec<&str> = hv
+        .lines()
+        .filter(|line| line.contains("Undefined"))
+        .collect();
+    assert!(
+        undefined.is_empty(),
+        "an undefined register or instruction: {undefined:#?}"
+    );
+    machine.quit();
+}
+
 /// The U-Boot prompt of row Z5: m1n1 v1.9.9 with U-Boot as its payload
 /// (`just asahi-z5` builds U-Boot from its pinned source and appends it
 /// with the tree of the J274, as Asahi installs it, and sets
@@ -1842,6 +1921,216 @@ fn linux_rtkit_boots_the_test_coprocessor_which_comes_back_from_shutdown_and_res
     let (received, _) = interrupts(&table, "710008000.mbox-recv");
     eprintln!("== the mailbox in /proc/interrupts ==\n{table}");
     assert!(received > 0, "the mailbox's recv-not-empty counts\n{table}");
+    machine.quit();
+}
+
+/// The 64 hex digits that follow `tag` in `text`, at its last occurrence.
+fn tagged_sha256(text: &str, tag: &str) -> Option<String> {
+    text.rmatch_indices(tag).find_map(|(at, _)| {
+        let digits = text.get(at + tag.len()..at + tag.len() + 64)?;
+        digits
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit())
+            .then(|| digits.to_string())
+    })
+}
+
+/// The proof of row Z14 at the seam: m1n1 v1.9.9 and a 16K Linux with the
+/// DART, the DWC3 host and the drivers of the USB network functions,
+/// appended to it with the test tree of the DWC3s and their DARTs (`just
+/// asahi-z14` builds them and sets `VMLAB_HV_TEST_APPLE_Z14_LINUX`), on
+/// `apple-m1` at EL2 with 2 vCPUs. The machine's NIC is a LAN7800 on the
+/// stream attachment, a USB adapter in the first type C port, and the test
+/// hosts the switch socket: the DHCP server and the TCP peer of
+/// `vmlab_hv_tests::tcp_peer`. Both DWC3s bind, the xHCI core of the first
+/// enumerates the adapter, busybox's udhcpc gets the lease, and busybox's
+/// `nc` moves 100 MiB of the guest's randomness to the peer's sink and the
+/// peer's 100 MiB source back, each with the same SHA-256 on both ends.
+/// Every DMA of the controller goes through its first DART in a domain of
+/// type DMA: RAM is at 32 GiB and the DART's aperture is 32 bits. No DART
+/// reports a fault. It waits with no time limit of its own; `-w 5` is the
+/// upload's `nc` time for its last reads after its input ends.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and a 16K Linux built from their pinned sources (just asahi-z14)"
+)]
+fn linux_gets_a_lease_and_moves_100_mib_each_way_through_a_usb_network_function_on_the_dwc3() {
+    use vmlab_hv_tests::switch::{LEASE_IP, SERVER_IP};
+    use vmlab_hv_tests::tcp_peer::{SINK_PORT, SOURCE_PORT, TcpPeer};
+    const TRANSFER: usize = 100 << 20;
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z14_LINUX") else {
+        eprintln!(
+            "skipping the USB network function of apple Z14: set VMLAB_HV_TEST_APPLE_Z14_LINUX \
+             (just asahi-z14)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z14-")
+        .tempdir()
+        .unwrap();
+    let socket = dir.path().join("switch.sock");
+    let peer = TcpPeer::bind(&socket, TRANSFER).expect("the test peer");
+    let mac = vmlab_hv_tests::TEST_MAC
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    let nics = serde_json::json!([
+        {"model": "lan7800", "mac": mac, "attachment": {"kind": "stream", "socket": socket}}
+    ]);
+    let console = dir.path().join("console.sock");
+    let started = Instant::now();
+    let mut machine = Running::start_with_devices(
+        dir.path(),
+        &boot,
+        &console,
+        2,
+        &serde_json::json!([]),
+        &nics,
+        Some("apple-m1"),
+    );
+    let log = machine.wait_for("asahi init: shell");
+    eprintln!("the shell after {:.1} s", started.elapsed().as_secs_f64());
+    // m1n1 keeps the DWC3s of the test tree: the ADT names both.
+    let m1n1 = log.split("Booting Linux").next().unwrap_or_default();
+    let disabled: Vec<&str> = m1n1
+        .lines()
+        .filter(|line| line.contains("Disabling") && line.contains("usb@"))
+        .collect();
+    assert!(disabled.is_empty(), "m1n1 says {disabled:#?}");
+    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut n = 0;
+    let bound = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "while ! [ -e /sys/class/net/eth0 ]; do sleep 0.1; done; ls /sys/bus/platform/drivers/dwc3; cat /sys/class/net/eth0/address; basename $(readlink /sys/class/net/eth0/device/driver)",
+    );
+    eprintln!("== the DWC3s and the adapter ==\n{bound}");
+    for word in ["382280000.usb", "502280000.usb", mac.as_str(), "lan78xx"] {
+        assert!(
+            bound.contains(word),
+            "no {word}\n{bound}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let lease = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "until udhcpc -i eth0 -n -q; do :; done",
+    );
+    eprintln!(
+        "== udhcpc ==\n{lease}\nthe lease after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    assert!(
+        lease.contains(&format!("eth0 has {LEASE_IP} from {SERVER_IP}")),
+        "no lease\n{}",
+        machine.diagnostics()
+    );
+    assert_eq!(
+        peer.report().leased_to,
+        Some(vmlab_hv_tests::TEST_MAC),
+        "the lease went to the adapter's MAC"
+    );
+
+    // Up: 100 MiB of the guest's randomness to the sink.
+    let sum = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!(
+            "head -c {TRANSFER} /dev/urandom > /tmp/up; echo UPSUM=$(sha256sum /tmp/up | cut -c1-64)"
+        ),
+    );
+    let up_sum = tagged_sha256(&sum, "UPSUM=").expect("the guest's sum");
+    let up_start = Instant::now();
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("nc -w 5 {SERVER_IP} {SINK_PORT} < /tmp/up; rm /tmp/up"),
+    );
+    while peer.report().sunk.is_empty() {
+        assert!(
+            machine.child.0.try_wait().unwrap().is_none(),
+            "the machine ended\n{}",
+            machine.diagnostics()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let up_secs = up_start.elapsed().as_secs_f64();
+    let (up_len, up_peer_sum) = peer.report().sunk[0].clone();
+    assert_eq!(up_len, TRANSFER as u64, "{:?}", peer.report());
+    assert_eq!(up_peer_sum, up_sum, "the upload arrived intact");
+    eprintln!(
+        "up: {TRANSFER} bytes in {up_secs:.1} s ({:.2} MiB/s), sha256 {up_sum}",
+        100.0 / up_secs
+    );
+
+    // Down: the peer's source to the guest.
+    let down_start = Instant::now();
+    let down = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!(
+            "echo DOWNSUM=$(nc {SERVER_IP} {SOURCE_PORT} < /dev/null | sha256sum | cut -c1-64)"
+        ),
+    );
+    let down_secs = down_start.elapsed().as_secs_f64();
+    let down_sum = tagged_sha256(&down, "DOWNSUM=").expect("the guest's sum");
+    assert_eq!(
+        down_sum,
+        peer.source_sha256(),
+        "the download arrived intact\n{:?}",
+        peer.report()
+    );
+    eprintln!(
+        "down: {TRANSFER} bytes in {down_secs:.1} s ({:.2} MiB/s), sha256 {down_sum}",
+        100.0 / down_secs
+    );
+    let report = peer.report();
+    eprintln!("== the peer ==\n{report:?}");
+    assert_eq!(report.bad_checksums, 0, "{report:?}");
+
+    // What the kernel says of the path, and its interrupts.
+    let table = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
+    eprintln!("== /proc/interrupts ==\n{table}");
+    // The bus numbers follow the order of the probes: any xHCI line.
+    let (count, _) = interrupts(&table, "xhci-hcd:usb");
+    assert!(count > 0, "the DWC3s took no interrupt\n{table}");
+    let (faults, _) = interrupts(&table, "apple-dart fault handler");
+    assert_eq!(faults, 0, "a DART fault\n{table}");
+    let klog = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "dmesg | grep -i -e dwc3 -e xhci -e 'usb ' -e lan78xx -e dart -e eth0 -e iommu",
+    );
+    eprintln!("== the kernel log ==\n{klog}");
+    for line in [
+        "xHCI Host Controller",
+        "new high-speed USB device number",
+        "Adding to iommu group",
+    ] {
+        assert!(klog.contains(line), "the kernel log lacks {line:?}\n{klog}");
+    }
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    let undefined: Vec<&str> = hv
+        .lines()
+        .filter(|line| line.contains("Undefined") || line.contains("this model does not know"))
+        .collect();
+    assert!(
+        undefined.is_empty(),
+        "an undefined register, instruction or command: {undefined:#?}"
+    );
+    for line in hv.lines().filter(|line| line.contains("no device")) {
+        eprintln!("vmlab-hv: {line}");
+    }
     machine.quit();
 }
 

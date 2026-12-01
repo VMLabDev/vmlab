@@ -344,7 +344,7 @@ async fn follow_op(
         tokio::select! {
             _ = &mut interrupt => {
                 if stopping {
-                    bail!("interrupted a second time — {arch}/{template} may still be running");
+                    bail!("interrupted a second time — {arch}/{template} may still be stopping");
                 }
                 stopping = true;
                 eprintln!("interrupted — stopping {arch}/{template}");
@@ -477,6 +477,10 @@ async fn build(
                 version: version.clone(),
                 file: Some(path.clone()),
                 variants: variants.clone(),
+                // This process follows the build to its end, so the build
+                // ends with it: killed or interrupted twice, the supervisor
+                // cancels the build when this connection closes.
+                attached: true,
             },
         )
         .await

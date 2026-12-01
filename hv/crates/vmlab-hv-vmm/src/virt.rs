@@ -1532,6 +1532,14 @@ impl Virt {
         // RK5 of phase raspi): the frequency of the system counter.
         state.system.regs[vmlab_hv_tcg_aarch64::sysreg::position("CNTFRQ_EL0")] =
             self.clock.frequency;
+        // VPIDR_EL2 and VMPIDR_EL2 start as the identity of the CPU, which
+        // a guest at EL1 reads by MIDR_EL1 and MPIDR_EL1 until its
+        // hypervisor writes them (phase asahi E9).
+        if state.has_el2() {
+            use vmlab_hv_tcg_aarch64::sysreg::reg;
+            state.system.regs[reg::VPIDR_EL2] = state.system.regs[reg::MIDR_EL1];
+            state.system.regs[reg::VMPIDR_EL2] = state.system.regs[reg::MPIDR_EL1];
+        }
         state
     }
 

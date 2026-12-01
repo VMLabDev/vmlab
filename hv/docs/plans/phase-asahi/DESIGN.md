@@ -800,7 +800,11 @@ D2 asks that the design stops where only an Apple binary could answer.
   Settled in `Z3-REPORT.md`, with the basis of each field.
 - **U4.** Whether the kernel of a distribution probes cleanly with the
   absent devices of X2 to X4 (timeouts of the GPU, the SEP, the radios).
-  Z14.
+  Z14. Settled in part in `Z14-REPORT.md`: the tree of the J274 with the
+  absent hardware does not stop a boot of Linux 6.18, and a distribution
+  kernel reaches USB only through mainline's DWC3 glue and type C PHY,
+  which the machine lacks; the boot of a distribution kernel waits for Z11
+  and is read in Z16.
 - **U5.** Which display protocol version to speak, and how large its part
   that a console and a desktop use is. Z19 is a paper spike before any DCP
   code.
@@ -811,7 +815,10 @@ D2 asks that the design stops where only an Apple binary could answer.
   the virtio-mmio transport was new work (the slots of `virt` are empty),
   and m1n1 puts the `virtio@` nodes into the Linux tree in reverse order.
 - **U7.** Which distribution image can be put on the disk without Apple's
-  installer steps, and how. Z14.
+  installer steps, and how. Z14. Settled in `Z14-REPORT.md`: a package of
+  the Fedora Asahi Remix installer (ESP, `boot.img`, `root.img`) written to
+  a GPT disk as it is, without the vendor firmware, booted by P7's m1n1
+  and U-Boot; the packages rotate, so the pin is a copy in the CI cache.
 - **U8.** The instruction count of each boot and the host load of eight
   idle vCPUs. Z2 and Z5. Settled at EL1 in `Z2-REPORT.md`: Linux reaches
   its initramfs shell after 1.5 billion instructions at 1 vCPU and 15.5
@@ -916,6 +923,25 @@ GXF at boot, guarded calls at GL2 and GL1 run through its proxy, and the
 boots of G1 pass unchanged. SPRR and GXF live in the aarch64 core
 (`gxf.rs`), as a struct of the state and not rows of the table, which has
 no room for them (its finding F1).
+
+Z14 is built (card #1482): its proof is in `Z14-REPORT.md`. Each type C
+port has its DWC3 host, the xHCI core behind the DWC3 front end of
+`raspi:RG4`, with its two DARTs, and a `lan7800` or `lan9514` NIC is a USB
+adapter in a port. Linux 6.18 with a test tree that names the DWC3s
+(6.18's tree has none) gets a lease from the test's DHCP server and moves
+100 MiB each way with the same SHA-256 on both ends. The USB network
+functions of `raspi:RG5` now take SET_ADDRESS, which an xHCI sends (its
+finding F1).
+
+Z20 is built (card #1469): its proof is in `Z20-REPORT.md`. N4 holds
+under `apple-m1`: KVM of the 16K Linux at EL2 initialises in VHE mode and
+runs a small guest at EL1 under stage 2, through its faults of stage 2,
+two MMIO exits that ISV describes, and its PSCI call; the lockstep group
+`el2-s2` runs the streams of `mmu` at EL1 under random tables of stage 2
+and random traps of HCR_EL2 against QEMU's `max`. KVM needs the
+registers of the GICv3 virtual CPU interface beside the AIC, which the
+model stores (its finding F8). The stage of an alignment fault of Device
+memory under stage 2 stays open (F3, F4).
 
 The lead files the cards. This document creates none.
 
