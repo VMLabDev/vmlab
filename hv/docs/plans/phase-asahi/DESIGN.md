@@ -943,6 +943,13 @@ registers of the GICv3 virtual CPU interface beside the AIC, which the
 model stores (its finding F8). The stage of an alignment fault of Device
 memory under stage 2 stays open (F3, F4).
 
+Z11 is built (card #1480): its proof is in `Z11-REPORT.md`. U-Boot lists
+the ANS2's disk and its partition, Linux mounts its root from it, a
+checksum survives a reboot and a snapshot under load restores. The SART
+guards the coprocessor's own DMA, its RTKit buffers, and not the I/O,
+which the NVMMU's TCBs name (its finding F1, against K4's note). A disk
+on `bus = "apple_nvme"` is the namespace.
+
 The lead files the cards. This document creates none.
 
 ## S8. Questions for the operator

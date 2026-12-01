@@ -215,6 +215,36 @@ pub struct Nvme {
     events: u32,
     /// The INTx level last driven, before the disable bit.
     intx: bool,
+    /// The PCI vendor and the model number of identify controller.
+    identity: (u16, &'static str),
+    /// Whether OAES offers the namespace attribute notices.
+    event_notices: bool,
+    /// Linear submission queues (card Z11, the ANS2 front of `apple/
+    /// ans.rs`): the submission doorbells of the ring are ignored, and a
+    /// command runs when [`Nvme::linear_submit`] names its slot.
+    linear: bool,
+}
+
+/// What [`Nvme::linear_submit`] did with a slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Linear {
+    /// The command ran, and its completion is posted (or held, for an
+    /// asynchronous event request).
+    Done,
+    /// The completion queue is full: nothing was read. Submit it again
+    /// when the host consumes an entry.
+    Full,
+    /// No enabled controller, no such queue or no such slot.
+    Ignored,
+}
+
+/// The NVMMU's copy of a command (card Z11): the opcode and the PRPs that
+/// the command may use, from its TCB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Tcb {
+    pub opcode: u8,
+    pub prp1: u64,
+    pub prp2: u64,
 }
 
 fn power_on_config() -> [u8; 256] {
@@ -294,9 +324,127 @@ impl Nvme {
             counters: Counters::default(),
             events: 0,
             intx: false,
+            identity: (0x1b36, "QEMU NVMe Ctrl"),
+            event_notices: true,
+            linear: false,
         };
         nvme.power_on();
         Ok(nvme)
+    }
+
+    /// The same controller with the PCI vendor `vid` (also the subsystem
+    /// vendor) and the model number `model` in identify controller, in place
+    /// of QEMU's (card Z11).
+    pub fn with_identity(mut self, vid: u16, model: &'static str) -> Self {
+        self.identity = (vid, model);
+        self
+    }
+
+    /// The same controller with no asynchronous event notices in OAES of
+    /// identify controller (card Z11: the ANS2's driver submits no
+    /// asynchronous event request, and Linux's core would ask it to for a
+    /// notice OAES offers).
+    pub fn without_event_notices(mut self) -> Self {
+        self.event_notices = false;
+        self
+    }
+
+    // ---- the platform front of card Z11 --------------------------------
+
+    /// Linear submission queues on or off.
+    pub(crate) fn set_linear(&mut self, on: bool) {
+        self.linear = on;
+    }
+
+    /// Whether the controller is enabled and has not failed (CSTS.RDY and
+    /// not CSTS.CFS).
+    pub(crate) fn ready(&self) -> bool {
+        self.csts & 3 == 1
+    }
+
+    /// CC.EN cleared from outside the registers: the coprocessor that is
+    /// the controller stopped.
+    pub(crate) fn disable(&mut self) {
+        self.controller_reset();
+    }
+
+    /// A read of the controller's registers and doorbells, at the offsets
+    /// of BAR0 below the MSI-X table.
+    pub(crate) fn registers_read(&self, offset: u64, data: &mut [u8]) {
+        if offset < 0x1000 {
+            self.register_read(offset, data);
+        } else {
+            data.fill(0);
+        }
+    }
+
+    /// A write of the controller's registers and doorbells.
+    pub(crate) fn registers_write(&mut self, offset: u64, data: &[u8]) {
+        if offset < MSIX_TABLE {
+            self.register_write(offset, data);
+        }
+    }
+
+    /// Run the command in slot `tag` of submission queue `qid` (linear
+    /// submission): the entry at `tag` of the queue, with the opcode and
+    /// the PRPs of `tcb`. Without a TCB, or with one of another opcode,
+    /// the NVMMU refuses the command: it completes with Internal Error.
+    /// With `null_check`, a TCB with a PRP of zero completes with Invalid
+    /// Field (the chicken bit of Linux's `apple.c`). Both statuses are
+    /// vmlab-hv's own (mark D).
+    pub(crate) fn linear_submit(
+        &mut self,
+        qid: usize,
+        tag: u32,
+        tcb: Option<Tcb>,
+        null_check: bool,
+    ) -> Linear {
+        if !self.ready() || qid > IO_QUEUES {
+            return Linear::Ignored;
+        }
+        let Some(sq) = self.sqs[qid] else {
+            return Linear::Ignored;
+        };
+        if tag >= sq.size {
+            return Linear::Ignored;
+        }
+        let cqid = usize::from(sq.cqid);
+        let Some(cq) = self.cqs[cqid] else {
+            return Linear::Ignored;
+        };
+        if (cq.tail + 1) % cq.size == cq.head {
+            return Linear::Full;
+        }
+        let mut entry = [0; 64];
+        if self
+            .dma_read(sq.base + u64::from(tag) * 64, &mut entry)
+            .is_err()
+        {
+            self.csts |= 0x2;
+            return Linear::Done;
+        }
+        let mut command = Command::parse(&entry);
+        let outcome = match tcb {
+            Some(tcb) if tcb.opcode != command.opcode => done(status::INTERNAL),
+            None => done(status::INTERNAL),
+            Some(tcb) if null_check && (tcb.prp1 == 0 || tcb.prp2 == 0) => {
+                done(status::INVALID_FIELD)
+            }
+            Some(tcb) => {
+                command.prp1 = tcb.prp1;
+                command.prp2 = tcb.prp2;
+                if qid == 0 {
+                    self.admin(&command)
+                } else {
+                    self.io(&command)
+                }
+            }
+        };
+        if let Outcome::Done(result, status) = outcome {
+            let head = self.sqs[qid].map_or(0, |sq| sq.head);
+            self.complete(cqid, qid as u16, head, command.cid, result, status);
+        }
+        Linear::Done
     }
 
     fn power_on(&mut self) {
@@ -602,6 +750,9 @@ impl Nvme {
             return;
         }
         if offset.is_multiple_of(8) {
+            if self.linear {
+                return;
+            }
             let Some(sq) = self.sqs[qid].as_mut() else {
                 return;
             };
@@ -632,6 +783,9 @@ impl Nvme {
     /// as its completion queue has room for. The completions are posted
     /// after the batch, each with the head the batch left, as QEMU's do.
     fn process(&mut self, sqid: usize) {
+        if self.linear {
+            return;
+        }
         loop {
             let Some(sq) = self.sqs[sqid] else {
                 return;
@@ -899,16 +1053,19 @@ impl Nvme {
     }
 
     fn identify_controller(&self, d: &mut [u8]) {
-        d[0..2].copy_from_slice(&0x1b36u16.to_le_bytes());
-        d[2..4].copy_from_slice(&0x1af4u16.to_le_bytes());
+        let (vid, model) = self.identity;
+        d[0..2].copy_from_slice(&vid.to_le_bytes());
+        let ssvid: u16 = if vid == 0x1b36 { 0x1af4 } else { vid };
+        d[2..4].copy_from_slice(&ssvid.to_le_bytes());
         d[4..24].copy_from_slice(&self.serial);
-        ascii(&mut d[24..64], b"QEMU NVMe Ctrl");
+        ascii(&mut d[24..64], model.as_bytes());
         ascii(&mut d[64..72], b"1.0");
         d[72] = 6;
         d[73..76].copy_from_slice(&[0x00, 0x54, 0x52]);
         d[77] = 7;
         d[80..84].copy_from_slice(&VS.to_le_bytes());
-        d[92..96].copy_from_slice(&0x100u32.to_le_bytes());
+        let oaes: u32 = if self.event_notices { 0x100 } else { 0 };
+        d[92..96].copy_from_slice(&oaes.to_le_bytes());
         d[96..100].copy_from_slice(&0x8000u32.to_le_bytes());
         d[111] = 1;
         d[258] = 3;

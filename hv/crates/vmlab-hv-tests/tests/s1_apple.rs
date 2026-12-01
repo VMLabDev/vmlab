@@ -62,6 +62,12 @@
 //! peer on the switch socket, and moves 100 MiB to the peer and 100 MiB
 //! back over TCP, each with the same SHA-256 on both ends.
 //!
+//! Card Z11 adds the proofs of its row, skipped with a printed reason
+//! without their inputs (`just asahi-z11` builds them): U-Boot finds the
+//! ANS2's disk and lists its partition and its root; Linux mounts its root
+//! from the disk, a file's checksum survives a reboot, and a snapshot taken
+//! while the guest writes to the disk restores.
+//!
 //! Card Z12 adds the proof of its row, skipped with a printed reason
 //! without its input (`just asahi-z12` builds it): Linux 7.3.7 drives the
 //! SPMI controller, the PMIC and the SMC; its clock is the host's through
@@ -2131,6 +2137,307 @@ fn linux_gets_a_lease_and_moves_100_mib_each_way_through_a_usb_network_function_
     for line in hv.lines().filter(|line| line.contains("no device")) {
         eprintln!("vmlab-hv: {line}");
     }
+    machine.quit();
+}
+
+/// The ANS2's disk of card Z11 in a description: the root image of
+/// `asahi-linux.sh ... z11`, copied, or converted to qcow2 to carry the
+/// snapshots.
+fn nvme_disk(dir: &Path, root: &Path, qcow2: bool) -> serde_json::Value {
+    let (path, format) = if qcow2 {
+        let path = dir.join("nvme.qcow2");
+        vmlab_disk::ops::convert(root, &path, None, None, None).unwrap();
+        (path, "qcow2")
+    } else {
+        let path = dir.join("nvme.img");
+        std::fs::copy(root, &path).unwrap();
+        (path, "raw")
+    };
+    serde_json::json!([
+        {"id": "vmlab-ans", "path": path, "format": format, "read_only": false,
+         "vmstate": qcow2, "bus": "apple_nvme"}
+    ])
+}
+
+/// The lines of the log of vmlab-hv that say a part is missing or that
+/// the coprocessor reached outside its SART.
+fn hv_complaints(machine: &Running) -> Vec<String> {
+    std::fs::read_to_string(&machine.hv_log)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| {
+            line.contains("Undefined")
+                || line.contains("outside the SART")
+                || line.contains("is no command")
+        })
+        .map(String::from)
+        .collect()
+}
+
+/// The proof of row Z11 for U-Boot: m1n1 v1.9.9 with U-Boot 2025.10 as its
+/// payload (`VMLAB_HV_TEST_APPLE_UBOOT`, built by `just asahi-z11` or
+/// `just asahi-z5`) on `apple-m1`, with the root image of the stage z11
+/// (`VMLAB_HV_TEST_APPLE_Z11_ROOT`) as the ANS2's disk. U-Boot's
+/// `nvme_apple` boots the coprocessor through RTKit and the SART, and
+/// `nvme info`, `part list` and `ls` show the disk, its GPT partition and
+/// a file of the root file system on it.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, U-Boot and the root image of stage z11 built from their pinned sources (just asahi-z11)"
+)]
+fn u_boot_lists_the_nvme_disk_of_the_ans2_and_its_partition() {
+    let (Some(boot), Some(root)) = (
+        input("VMLAB_HV_TEST_APPLE_UBOOT"),
+        input("VMLAB_HV_TEST_APPLE_Z11_ROOT"),
+    ) else {
+        eprintln!(
+            "skipping U-Boot on the ANS2 of apple Z11: set VMLAB_HV_TEST_APPLE_UBOOT and \
+             VMLAB_HV_TEST_APPLE_Z11_ROOT (just asahi-z11)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z11-uboot-")
+        .tempdir()
+        .unwrap();
+    let disks = nvme_disk(dir.path(), &root, false);
+    let none = serde_json::json!([]);
+    let console = dir.path().join("console.sock");
+    let mut machine = Running::start_with_devices(
+        dir.path(),
+        &boot,
+        &console,
+        2,
+        &disks,
+        &none,
+        Some("apple-m1"),
+    );
+    machine.wait_for("U-Boot 20");
+    let mut serial = UnixStream::connect(&console).unwrap();
+    loop {
+        serial.write_all(b" ").unwrap();
+        let log = machine.serial();
+        if log.contains("=> ") {
+            break;
+        }
+        if machine.child.0.try_wait().unwrap().is_some() {
+            panic!("no U-Boot prompt\n{}", machine.diagnostics());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let from = machine.serial().len();
+    // In pieces of 8 bytes: U-Boot's `serial_s5p` reads a byte only while
+    // the count field of UFSTAT is not 0, and a full FIFO of 16 reads 0
+    // there with only the full bit set, so a burst of 16 stalls its
+    // console for good (finding F4 of Z11-REPORT.md).
+    let line =
+        b"\nsetenv m 1; nvme scan; nvme info; part list nvme 0; ls nvme 0:1 /etc; echo @@E${m}@@\n";
+    for piece in line.chunks(8) {
+        serial.write_all(piece).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let log = machine.wait_for("@@E1@@");
+    let output = &log[from..];
+    eprintln!("== U-Boot ==\n{output}");
+    // `nvme info` names the vendor `nvme_apple` sets and the serial
+    // number as the product; `part list` the GPT partition from LBA 2048;
+    // `ls` the file in the root's `/etc`.
+    for line in [
+        "Vendor: Apple",
+        "Prod: vmlab-ans",
+        "Partition Type: EFI",
+        "\"asahi-z11\"",
+        "33   asahi-z11",
+    ] {
+        assert!(
+            output.contains(line),
+            "U-Boot's output lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    assert!(
+        output.contains("0x00000800"),
+        "the partition from LBA 2048\n{output}"
+    );
+    let complaints = hv_complaints(&machine);
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// The proof of row Z11 for Linux: m1n1 v1.9.9 and the 16K Linux of the
+/// stage z11 (`VMLAB_HV_TEST_APPLE_Z11_LINUX`) on `apple-m1` at EL2, with
+/// its root image (`VMLAB_HV_TEST_APPLE_Z11_ROOT`) as the ANS2's disk on
+/// qcow2. Linux's `nvme-apple` boots the coprocessor and mounts its root
+/// from `/dev/nvme0n1p1`. A file of random bytes is written and synced and
+/// its checksum taken; a snapshot is saved while a loop writes to the disk,
+/// a marker written after it, and the snapshot loaded: the marker is the
+/// one before, the loop runs on, and the checksum holds. Then `reboot -f`
+/// shuts the ANS2 down, the watchdog resets the machine, and after the
+/// second boot the checksum and the marker hold.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, Linux and the root image of stage z11 built from their pinned sources (just asahi-z11)"
+)]
+fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_and_a_snapshot() {
+    let (Some(boot), Some(root)) = (
+        input("VMLAB_HV_TEST_APPLE_Z11_LINUX"),
+        input("VMLAB_HV_TEST_APPLE_Z11_ROOT"),
+    ) else {
+        eprintln!(
+            "skipping Linux on the ANS2 of apple Z11: set VMLAB_HV_TEST_APPLE_Z11_LINUX and \
+             VMLAB_HV_TEST_APPLE_Z11_ROOT (just asahi-z11)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z11-linux-")
+        .tempdir()
+        .unwrap();
+    let disks = nvme_disk(dir.path(), &root, true);
+    let none = serde_json::json!([]);
+    let console = dir.path().join("console.sock");
+    let started = Instant::now();
+    let mut machine = Running::start_with_devices(
+        dir.path(),
+        &boot,
+        &console,
+        2,
+        &disks,
+        &none,
+        Some("apple-m1"),
+    );
+    let log = machine.wait_for("asahi init: shell");
+    eprintln!(
+        "the shell of the root on the ANS2 after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    for line in [
+        "RTKit: Initializing (protocol version 12)",
+        "the NVMe coprocessor is on (1)",
+        "nvme0n1: p1",
+        "asahi z11: / is /dev/root ext4 rw",
+        "asahi z11: the root file system of card Z11",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut n = 0;
+    let model = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "cat /sys/class/nvme/nvme0/model /sys/class/nvme/nvme0/serial",
+    );
+    assert!(
+        model.contains("vmlab-hv ANS2") && model.contains("vmlab-ans"),
+        "{model}"
+    );
+    let checksum = |machine: &mut Running, serial: &mut UnixStream, n: &mut u32| {
+        let out = shell(machine, serial, n, "sha256sum /z11.bin");
+        out.split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "dd if=/dev/urandom of=/z11.bin bs=64k count=64 2>/dev/null; sync",
+    );
+    let sum = checksum(&mut machine, &mut serial, &mut n);
+    assert_eq!(sum.len(), 64, "{sum}");
+
+    // The snapshot under load: a loop that writes to the disk.
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "(i=0; while true; do i=$((i+1)); echo $i > /next; mv /next /count; \
+         dd if=/dev/urandom of=/load.bin bs=64k count=4 conv=fsync 2>/dev/null; done) & \
+         echo $! > /tmp/loop; echo before > /mark; sync",
+    );
+    let outcome = machine
+        .control
+        .call(Ctrl::SnapshotSave {
+            name: "load".into(),
+        })
+        .expect("snapshot_save");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    let after = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "echo after > /mark; sync; cat /mark",
+    );
+    assert_eq!(after.trim(), "after");
+    let outcome = machine
+        .control
+        .call(Ctrl::SnapshotLoad {
+            name: "load".into(),
+        })
+        .expect("snapshot_load");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    let back = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "cat /mark; a=$(cat /count); sleep 1; b=$(cat /count); [ \"$b\" -gt \"$a\" ] && echo the loop runs on",
+    );
+    eprintln!("== after the load ==\n{back}");
+    assert!(
+        back.contains("before") && !back.contains("after") && back.contains("the loop runs on"),
+        "{back}\n{}",
+        machine.diagnostics()
+    );
+    assert_eq!(checksum(&mut machine, &mut serial, &mut n), sum);
+
+    // A reboot: the driver shuts the ANS2 down, the watchdog resets.
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "kill $(cat /tmp/loop); sync",
+    );
+    serial.write_all(b"reboot -f\n").unwrap();
+    let log = machine.wait_for_count("asahi init: shell", 2);
+    assert_eq!(log.matches("m1n1 v1.9.9").count(), 2, "m1n1 ran again");
+    let second = &log[log.rfind("m1n1 v1.9.9").unwrap()..];
+    assert!(
+        second.contains("asahi z11: / is /dev/root ext4 rw"),
+        "{}",
+        machine.diagnostics()
+    );
+    assert_eq!(checksum(&mut machine, &mut serial, &mut n), sum);
+    let mark = shell(&mut machine, &mut serial, &mut n, "cat /mark");
+    assert_eq!(mark.trim(), "before");
+    let table = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
+    eprintln!("== /proc/interrupts ==\n{table}");
+    let (count, _) = interrupts(&table, "nvme-apple");
+    assert!(count > 0, "the ANS2 took no interrupt\n{table}");
+    let failed: Vec<String> = machine
+        .serial()
+        .lines()
+        .filter(|line| {
+            line.contains("Internal error")
+                || line.contains("Call trace")
+                || ((line.contains("nvme") || line.contains("RTKit") || line.contains("sart"))
+                    && (line.contains("fail")
+                        || line.contains("error")
+                        || line.contains("timeout")))
+        })
+        .map(String::from)
+        .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+    let complaints = hv_complaints(&machine);
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    eprintln!("== serial ==\n{}", machine.serial());
     machine.quit();
 }
 

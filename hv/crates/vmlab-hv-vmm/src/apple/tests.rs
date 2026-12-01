@@ -1208,6 +1208,192 @@ fn a_usb_nic_is_an_adapter_in_a_type_c_port_and_three_are_refused() {
     }
 }
 
+/// Card Z11: a description with the ANS2's disk.
+fn with_ans(dir: &Path) -> MachineDescription {
+    let mut desc = description(dir);
+    let image = dir.join("nvme.img");
+    std::fs::write(&image, vec![0u8; 1 << 20]).unwrap();
+    desc.disks = serde_json::from_value(serde_json::json!([
+        {"id": "vmlab-ans", "path": image, "format": "raw", "read_only": false,
+         "bus": "apple_nvme"}
+    ]))
+    .unwrap();
+    desc
+}
+
+#[test]
+fn one_apple_nvme_disk_is_the_ans2_and_takes_no_virtio_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = with_ans(dir.path());
+    validate(&good).unwrap();
+    crate::builder::validate(&good).unwrap();
+    let refused = |change: &dyn Fn(&mut MachineDescription), words: &str| {
+        let mut desc = good.clone();
+        change(&mut desc);
+        let error = validate(&desc).unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+    };
+    refused(
+        &|d| {
+            let mut second = d.disks[0].clone();
+            second.id = "second".into();
+            d.disks.push(second);
+        },
+        "one apple_nvme disk",
+    );
+    refused(
+        &|d| d.disks[0].cdrom = true,
+        "the apple_nvme disk is an image",
+    );
+    refused(
+        &|d| d.disks[0].path = None,
+        "the apple_nvme disk is an image",
+    );
+    refused(&|d| d.disks[0].id = "x".repeat(21), "1 to 20 printable");
+    // No virtio node for it in the ADT.
+    let tree = tree(&good);
+    let encoded = adt::encode(&tree).unwrap();
+    assert!(
+        !encoded.windows(7).any(|w| w == b"virtio0"),
+        "the ANS2's disk is not on virtio-mmio"
+    );
+    // 16 NICs still fit beside it.
+    let mut full = good.clone();
+    let nic: vmlab_hv_proto::machine::Nic = serde_json::from_value(serde_json::json!(
+        {"mac": "52:54:00:12:34:56",
+         "attachment": {"kind": "stream", "socket": dir.path().join("switch.sock")}}
+    ))
+    .unwrap();
+    full.nics = vec![nic; 16];
+    validate(&full).unwrap();
+}
+
+#[test]
+fn the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections() {
+    use vmlab_hv_devices::apple::rtkit::*;
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&with_ans(dir.path())).unwrap();
+    let shared = &assembled.shared;
+    let bus = shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let hw =
+        |irq: usize| read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
+    let levels = || {
+        (0..4)
+            .map(|n| hw(map::ANS_MBOX_IRQ + n))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(levels(), [1, 0, 1, 0]);
+    assert_eq!(read32(map::ANS_NVME + ans::BOOT_STATUS), 0);
+    assert_eq!(
+        read32(map::ANS_NVME + ans::UNKNOWN_CTRL),
+        ans::PRP_NULL_CHECK
+    );
+    bus.write(
+        map::ANS_ASC + asc::CPU_CTRL,
+        &asc::CPU_CTRL_START.to_le_bytes(),
+    );
+    assert_eq!(levels(), [1, 0, 0, 1], "recv-not-empty: the HELLO");
+    let mbox = map::ANS_ASC + asc::MAILBOX;
+    let send = |ep: u8, msg: u64| {
+        bus.write(mbox + mailbox::A2I_SEND0, &msg.to_le_bytes());
+        bus.write(mbox + mailbox::A2I_SEND1, &u64::from(ep).to_le_bytes());
+    };
+    let poll = || {
+        let mut got = Vec::new();
+        while read32(mbox + mailbox::I2A_CONTROL) & mailbox::CONTROL_EMPTY == 0 {
+            // The first half, then the second, whose read takes it off.
+            let msg0 = bus_read64(bus, mbox + mailbox::I2A_RECV0);
+            let msg1 = bus_read64(bus, mbox + mailbox::I2A_RECV1);
+            got.push((msg1 as u8, msg0));
+        }
+        got
+    };
+    assert_eq!(
+        poll(),
+        vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]
+    );
+    send(EP_MGMT, with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)));
+    send(EP_MGMT, with_kind(MGMT_EPMAP, EPMAP_LAST));
+    for ep in SERVICES {
+        send(
+            EP_MGMT,
+            with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+        );
+    }
+    let buffers = [
+        map::RAM + 0x10_0000,
+        map::RAM + 0x10_4000,
+        map::RAM + 0x10_8000,
+    ];
+    for (n, (ep, iova)) in SERVICES.into_iter().zip(buffers).enumerate() {
+        // apple_sart_add_allowed_region, on the SART of the machine.
+        let n = n as u64;
+        bus.write(
+            map::SART + sart::PADDR + 4 * n,
+            &((iova >> 12) as u32).to_le_bytes(),
+        );
+        bus.write(
+            map::SART + sart::CONFIG + 4 * n,
+            &0xff00_0001u32.to_le_bytes(),
+        );
+        send(ep, with_kind(BUFFER_REQUEST, (1 << 44) | iova));
+    }
+    send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
+    let got = poll();
+    assert_eq!(
+        got.last(),
+        Some(&(EP_SYSLOG, with_kind(SYSLOG_LOG, 0))),
+        "{got:x?}"
+    );
+    let mut entry = [0u8; 0x40];
+    assembled
+        .ram
+        .mem
+        .read_slice(&mut entry, vm_memory::GuestAddress(buffers[1]))
+        .unwrap();
+    assert!(entry[0x20..].starts_with(b"the NVMe coprocessor is on (1)"));
+    assert_eq!(
+        read32(map::ANS_NVME + ans::BOOT_STATUS),
+        ans::BOOT_STATUS_OK
+    );
+    // The controller's CAP through the NVMe block.
+    assert_eq!(bus_read64(bus, map::ANS_NVME) & 0xffff, 0x7ff);
+    bus.write(map::ANS_NVME + ans::LINEAR_SQ_CTRL, &1u32.to_le_bytes());
+
+    let registry = shared.snapshot_registry().unwrap();
+    assert!(registry.disks.iter().any(|disk| disk.id == "vmlab-ans"));
+    let mut sections = Vec::new();
+    for node in &registry.nodes {
+        sections.extend(node.save().unwrap());
+    }
+    let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
+    for name in ["apple/sart", "apple/ans"] {
+        assert!(names.contains(&name), "{name} in {names:?}");
+    }
+    assembled.reset().unwrap();
+    assert_eq!(read32(map::ANS_NVME + ans::BOOT_STATUS), 0);
+    assert_eq!(read32(map::ANS_NVME + ans::LINEAR_SQ_CTRL), 0);
+    assert_eq!(read32(map::SART + sart::CONFIG), 0);
+    let mut saved = crate::snapshot::SavedSections::default();
+    for (name, bytes) in sections {
+        saved.insert(name, bytes);
+    }
+    for node in &registry.nodes {
+        node.restore(&saved).unwrap();
+    }
+    assert_eq!(
+        read32(map::ANS_NVME + ans::BOOT_STATUS),
+        ans::BOOT_STATUS_OK
+    );
+    assert_eq!(read32(map::ANS_NVME + ans::LINEAR_SQ_CTRL), 1);
+    assert_eq!(read32(map::SART + sart::CONFIG + 4), 0xff00_0001);
+}
+
 /// Card Z12: the PMIC on the SPMI bus and the SMC behind its mailbox, where
 /// the Linux tree has them. Linux's commands for a PMIC cell reach the
 /// PMIC; the SMC wakes on AIC IRQs 400 to 403, answers `INITIALIZE` with

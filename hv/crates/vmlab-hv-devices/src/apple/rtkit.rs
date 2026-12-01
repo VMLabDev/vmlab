@@ -24,10 +24,18 @@
 //!   the I/O report with a buffer request; the system log also says how
 //!   many entries of how many bytes it has. The AP answers each request
 //!   with the address of the buffer it allocated.
-//! - **On**: when every service endpoint is started and has its buffer,
-//!   the coprocessor acknowledges the IOP power state `ON`. The AP sets
-//!   its own power state `ON`, which the coprocessor acknowledges, and then
-//!   writes an entry into its system log.
+//! - **On**: when the crash log and the I/O report are started and every
+//!   service endpoint that the AP started has its buffer, the coprocessor
+//!   acknowledges the IOP power state `ON`. Linux starts all three service
+//!   endpoints; U-Boot leaves the system log out (card Z11), so the system
+//!   log is not needed (mark D). The AP sets its own power state `ON`,
+//!   which the coprocessor acknowledges, and then writes an entry into its
+//!   system log when it has one.
+//! - **A wake while it starts**: U-Boot asks for the IOP power state `ON`
+//!   before the `HELLO` (card Z11, W6 `arch/arm/mach-apple/rtkit.c`), and
+//!   Linux's wake asks `INIT`. Either, while the conversation has not
+//!   reached `ON`, gets no answer of its own: the acknowledgement of `ON`
+//!   at the end of the boot answers it.
 //! - **Power states**: `SLEEP`, `QUIESCED` and `OFF` of the IOP lose the
 //!   coprocessor's context: the AP frees the buffers and forgets the
 //!   endpoints (`apple_rtkit_reinit`), so the coprocessor forgets them too.
@@ -196,6 +204,14 @@ pub struct Rtkit {
 /// buffer when it starts.
 pub const SERVICES: [u8; 3] = [EP_CRASHLOG, EP_SYSLOG, EP_IOREPORT];
 
+/// The service endpoints that both open drivers start, without which the
+/// coprocessor does not turn on (card Z11: U-Boot starts no system log).
+pub const REQUIRED: [u8; 2] = [EP_CRASHLOG, EP_IOREPORT];
+
+/// What the system log calls a coprocessor when it says it is on, unless
+/// [`Rtkit::labelled`] names it.
+pub const DEFAULT_LABEL: &str = "the test coprocessor";
+
 impl Rtkit {
     /// A coprocessor with the service endpoints and the application
     /// endpoints `apps`, writing guest memory through `dma`.
@@ -206,9 +222,16 @@ impl Rtkit {
             apps: apps.to_vec(),
             dma,
             name: name.into(),
-            label: "the test coprocessor".into(),
+            label: DEFAULT_LABEL.into(),
             buffers: Buffers::Ap,
         }
+    }
+
+    /// The same coprocessor, called `label` in its system log (card Z11:
+    /// "the NVMe coprocessor").
+    pub fn labelled(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
+        self
     }
 
     /// The same, with `label` for the coprocessor in its system log and
@@ -454,20 +477,31 @@ impl Rtkit {
         );
     }
 
-    /// When every service endpoint is started and has its buffer, the IOP
-    /// is on.
+    /// When the required service endpoints are started and every started
+    /// one has its buffer, the IOP is on.
     fn ready(&mut self) {
         if self.state.phase != Phase::Starting {
             return;
         }
-        if SERVICES
-            .iter()
-            .all(|ep| self.is_started(*ep) && self.state.buffers.contains_key(ep))
+        if REQUIRED.iter().all(|ep| self.is_started(*ep))
+            && SERVICES
+                .iter()
+                .filter(|ep| self.is_started(**ep))
+                .all(|ep| self.state.buffers.contains_key(ep))
         {
             self.state.phase = Phase::Running;
             self.state.iop = PWR_ON;
             self.mgmt(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON));
         }
+    }
+
+    /// Whether the conversation is between the start of the CPU, or a
+    /// `HELLO` after a wake, and the IOP's `ON`.
+    fn starting(&self) -> bool {
+        matches!(
+            self.state.phase,
+            Phase::Hello | Phase::Map { .. } | Phase::Starting
+        )
     }
 
     fn iop_power_state(&mut self, state: u16) {
@@ -480,8 +514,11 @@ impl Rtkit {
                 }
                 PWR_SLEEP | PWR_QUIESCED => self.hello(),
                 PWR_OFF => log::warn!("{}: a wake from OFF: no answer", self.name),
-                _ => log::warn!("{}: a wake while it starts: no answer", self.name),
+                _ => log::debug!("{}: a wake while it starts: answered at ON", self.name),
             },
+            PWR_ON if self.starting() => {
+                log::debug!("{}: ON while it starts: answered at ON", self.name);
+            }
             PWR_SLEEP | PWR_QUIESCED | PWR_OFF => {
                 self.state.iop = state;
                 self.state.phase = Phase::Asleep;

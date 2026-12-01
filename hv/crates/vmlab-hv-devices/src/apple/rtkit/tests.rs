@@ -451,3 +451,64 @@ fn a_parked_coprocessor_with_its_own_buffers_boots_on_the_wake_without_buffer_an
     assert_eq!(rtkit.phase(), Phase::Asleep);
     boot(&mut rtkit, 2);
 }
+
+/// U-Boot's boot (card Z11, W6 `arch/arm/mach-apple/rtkit.c`): the IOP's
+/// `ON` before the hello, which the acknowledgement at the end of the boot
+/// answers, and no system log: the crash log and the I/O report are
+/// enough.
+#[test]
+fn the_coprocessor_boots_as_u_boot_holds_the_conversation() {
+    let (mut rtkit, _) = coprocessor();
+    rtkit.start();
+    run(
+        &mut rtkit,
+        &[
+            hello(),
+            mgmt(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_ON)),
+            mgmt(MGMT_HELLO_REPLY, 12 | (12 << 16)),
+            mgmt_out(MGMT_EPMAP, 0b1_0110),
+            mgmt(MGMT_EPMAP, EPMAP_MORE),
+            mgmt_out(MGMT_EPMAP, 1 | (1 << 32) | EPMAP_LAST),
+            mgmt(MGMT_EPMAP, (1 << 32) | EPMAP_LAST),
+            startep(EP_CRASHLOG),
+            Iop(EP_CRASHLOG, with_kind(CRASHLOG_CRASH, BUFFER_PAGES << 44)),
+            startep(EP_IOREPORT),
+            Iop(EP_IOREPORT, with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44)),
+            startep(EP_APP),
+            buffer_reply(EP_CRASHLOG, CRASHLOG_IOVA),
+            buffer_reply(EP_IOREPORT, IOREPORT_IOVA),
+            mgmt_out(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON)),
+        ],
+    );
+    assert_eq!(rtkit.phase(), Phase::Running);
+    assert!(!rtkit.is_started(EP_SYSLOG));
+    // apple_rtkit_shutdown: the AP is quiesced in U-Boot's view, so only
+    // the IOP's SLEEP.
+    run(
+        &mut rtkit,
+        &[
+            mgmt(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_SLEEP)),
+            mgmt_out(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_SLEEP)),
+        ],
+    );
+}
+
+#[test]
+fn a_label_names_the_coprocessor_in_its_system_log() {
+    let memory = Arc::new(Memory::default());
+    let mut rtkit = Rtkit::new("ans", &[], memory.dma()).labelled("the NVMe coprocessor");
+    rtkit.start();
+    let mut script = vec![hello()];
+    let mut boot = boot_after_hello(0);
+    // No application endpoint: one group in the map.
+    boot.splice(
+        1..5,
+        [
+            mgmt_out(MGMT_EPMAP, 0b1_0110 | EPMAP_LAST),
+            mgmt(MGMT_EPMAP, EPMAP_LAST),
+        ],
+    );
+    script.extend(boot);
+    run(&mut rtkit, &script);
+    assert_eq!(syslog_entry(&memory, 0).1, "the NVMe coprocessor is on (1)");
+}

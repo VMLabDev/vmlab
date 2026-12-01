@@ -38,6 +38,12 @@
 //! on the T8103. The SMC's `MBSE` resets the machine or powers it off,
 //! and its `CLKM` with the PMIC's RTC offset gives the guest the host's
 //! clock.
+//! Card Z11 brings the machine's internal storage: a disk on `bus =
+//! "apple_nvme"` is the namespace of the ANS2 (K5) at the addresses of
+//! `t8103.dtsi`, with the ASC and mailbox of its coprocessor and its SART
+//! (K4), which Linux and U-Boot find through the tree of the J274. m1n1
+//! needs no ADT node for them: it touches the ANS2 only from its proxy.
+//! Without such a disk the addresses are absent, as before.
 //! Card Z14 brings the DWC3 host of each type C port (N18): the xHCI core
 //! behind the DWC3 front end of phase raspi (`usb::dwc3`), at the
 //! `dwc3-core` block of `usb@382280000` and `usb@502280000` of mainline's
@@ -105,6 +111,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
+use vmlab_hv_devices::apple::ans::{self, Ans, AnsAsc, AnsNvme};
 use vmlab_hv_devices::apple::asc::{self, Asc};
 use vmlab_hv_devices::apple::cd321x::Cd321x;
 use vmlab_hv_devices::apple::dart::{self, Dart};
@@ -114,6 +121,7 @@ use vmlab_hv_devices::apple::pmic::{self, Pmic};
 use vmlab_hv_devices::apple::regfile::{self, Cpufreq, RegisterFile};
 use vmlab_hv_devices::apple::smc::{self, Smc, Sram, SramWindow};
 use vmlab_hv_devices::apple::spmi::{self, SpmiController};
+use vmlab_hv_devices::apple::sart::{self, Sart};
 use vmlab_hv_devices::apple::uart::{self, S5lUart};
 use vmlab_hv_devices::apple::wdt::{self, Watchdog};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
@@ -129,7 +137,8 @@ use vmlab_hv_firmware::apple::adt::{self, Node, cells64};
 use vmlab_hv_firmware::apple::boot_args::{self, BootArgs};
 use vmlab_hv_firmware::apple::macho;
 use vmlab_hv_proto::machine::{
-    Accel, AppleBoard, Arch, Boot, Machine, MachineDescription, Nic, NicAttachment, NicModel,
+    Accel, AppleBoard, Arch, Boot, DiskBus, Machine, MachineDescription, Nic, NicAttachment,
+    NicModel,
 };
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::timer::Clock;
@@ -261,6 +270,16 @@ pub mod map {
     pub const SMC: u64 = 0x2_3e40_0000;
     pub const SMC_IRQ: usize = 400;
     pub const SMC_SRAM: u64 = 0x2_3fe0_0000;
+    /// The ANS2 of card Z11 (K5): the ASC of its coprocessor
+    /// (`nvme@27bcc0000`'s `ans`, with `mbox@277408000` at +0x8000), its
+    /// NVMe block, and their interrupts: the four of the mailbox and the
+    /// controller's one.
+    pub const ANS_ASC: u64 = 0x2_7740_0000;
+    pub const ANS_MBOX_IRQ: usize = 583;
+    pub const ANS_NVME: u64 = 0x2_7bcc_0000;
+    pub const ANS_IRQ: usize = 590;
+    /// The SART in front of the coprocessor, `iommu@27bc50000` (K4).
+    pub const SART: u64 = 0x2_7bc5_0000;
 }
 
 /// The power states of `pmgr` that the ADT's power manager tables name for
@@ -705,14 +724,41 @@ fn usb_nics(desc: &MachineDescription) -> impl Iterator<Item = &Nic> {
 /// adapter in a type C port (card Z14): at most one in each, on the stream
 /// attachment.
 fn validate_virtio(desc: &MachineDescription) -> Result<(), VmmError> {
-    if desc.disks.len() + virtio_nics(desc).count() > map::VIRTIO_COUNT {
+    if virtio_disks(desc).count() + virtio_nics(desc).count() > map::VIRTIO_COUNT {
         return Err(invalid(format!(
             "an apple machine has at most {} disks and NICs together: m1n1 copies 16 \
              virtio-mmio nodes into the Linux tree",
             map::VIRTIO_COUNT
         )));
     }
-    for disk in &desc.disks {
+    let nvme: Vec<_> = desc
+        .disks
+        .iter()
+        .filter(|disk| disk.bus == DiskBus::AppleNvme)
+        .collect();
+    if nvme.len() > 1 {
+        return Err(invalid(
+            "an apple machine has one apple_nvme disk: the namespace of its ANS2",
+        ));
+    }
+    for disk in nvme {
+        if disk.cdrom
+            || disk.pci.is_some()
+            || disk.channel.is_some()
+            || disk.unit.is_some()
+            || disk.port.is_some()
+            || disk.path.is_none()
+            || !(1..=20).contains(&disk.id.len())
+            || !disk.id.bytes().all(|b| (0x20..0x7f).contains(&b))
+        {
+            return Err(invalid(format!(
+                "disk `{}`: the apple_nvme disk is an image with no pci, channel, unit, port \
+                 or cdrom, and its id, the serial number, is 1 to 20 printable ASCII bytes",
+                disk.id
+            )));
+        }
+    }
+    for disk in virtio_disks(desc) {
         if !disk.bus.is_virtio()
             || disk.cdrom
             || disk.pci.is_some()
@@ -722,8 +768,8 @@ fn validate_virtio(desc: &MachineDescription) -> Result<(), VmmError> {
         {
             return Err(invalid(format!(
                 "disk `{}`: a disk of an apple machine is a virtio-blk disk on virtio-mmio, \
-                 with no bus, pci, channel, unit, port or cdrom (the NVMe disk of the real \
-                 machine is K5)",
+                 with no pci, channel, unit, port or cdrom, or the apple_nvme disk of its \
+                 ANS2 (K5)",
                 disk.id
             )));
         }
@@ -770,6 +816,13 @@ fn validate_virtio(desc: &MachineDescription) -> Result<(), VmmError> {
     Ok(())
 }
 
+/// The disks on virtio-mmio (card Z7): every disk but the ANS2's.
+fn virtio_disks(desc: &MachineDescription) -> impl Iterator<Item = &vmlab_hv_proto::machine::Disk> {
+    desc.disks
+        .iter()
+        .filter(|disk| disk.bus != DiskBus::AppleNvme)
+}
+
 /// `aa:bb:cc:dd:ee:ff` to bytes.
 fn parse_mac(mac: &str) -> Result<[u8; 6], VmmError> {
     let bytes = mac
@@ -793,7 +846,7 @@ fn virtio_devices(
     let unavailable =
         |device: &'static str| move |reason: String| VmmError::DeviceUnavailable { device, reason };
     let mut devices: Vec<NamedDevice> = Vec::new();
-    for disk in &desc.disks {
+    for disk in virtio_disks(desc) {
         let image = crate::factory::open_image(disk).map_err(|e| VmmError::DeviceUnavailable {
             device: e.device,
             reason: e.reason,
@@ -981,7 +1034,7 @@ pub fn tree(desc: &MachineDescription) -> Node {
     });
     // The virtio-mmio transports of card Z7, each with the AIC interrupt
     // that m1n1 reads as one word (`dt_transfer_virtios`).
-    let slots = desc.disks.len() + virtio_nics(desc).count();
+    let slots = virtio_disks(desc).count() + virtio_nics(desc).count();
     let arm_io = (0..slots).fold(arm_io, |arm_io, slot| {
         let (base, irq) = virtio_slot(slot);
         arm_io.with(
@@ -1511,6 +1564,59 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let smc = Arc::new(Mutex::new(smc));
     place(map::SMC, asc::SIZE, smc.clone())?;
     files.push(smc.clone());
+    // The ANS2 with its SART (card Z11, K4 and K5), when a disk is its
+    // namespace. The SART comes first among the files: the coprocessor's
+    // DMA asks it.
+    if let Some(disk) = desc
+        .disks
+        .iter()
+        .find(|disk| disk.bus == DiskBus::AppleNvme)
+    {
+        let image = crate::factory::open_image(disk).map_err(|e| VmmError::DeviceUnavailable {
+            device: e.device,
+            reason: e.reason,
+        })?;
+        disks.push(DiskNode {
+            id: disk.id.clone(),
+            writable: !disk.read_only,
+            vmstate: disk.vmstate,
+            image: image.clone(),
+        });
+        let sart = Arc::new(Mutex::new(Sart::new("apple/sart")));
+        place(map::SART, sart::SIZE, sart.clone())?;
+        files.push(sart.clone());
+        let mut ans = Ans::new(
+            "apple/ans",
+            ram.device_mem.clone(),
+            Aic::irq_line(&aic, map::ANS_IRQ),
+            Box::new(crate::factory::SharedDisk(image)),
+            &disk.id,
+            sart,
+        )
+        .map_err(|e| VmmError::Other(format!("disk `{}`: {e}", disk.id)))?;
+        ans.asc().mailbox().set_irqs(std::array::from_fn(|n| {
+            Aic::irq_line(&aic, map::ANS_MBOX_IRQ + n)
+        }));
+        let ans = Arc::new(Mutex::new(ans));
+        place(
+            map::ANS_ASC,
+            asc::SIZE,
+            Arc::new(Mutex::new(AnsAsc(ans.clone()))),
+        )?;
+        place(
+            map::ANS_NVME,
+            ans::NVME_SIZE,
+            Arc::new(Mutex::new(AnsNvme(ans.clone()))),
+        )?;
+        log::info!(
+            "apple: the ANS2 ({}) at {:#x}, its coprocessor at {:#x}, AIC IRQ {}",
+            disk.id,
+            map::ANS_NVME,
+            map::ANS_ASC,
+            map::ANS_IRQ
+        );
+        files.push(ans);
+    }
 
     let pci_root = Arc::new(Mutex::new(PciRoot::virt(0)));
     let bars = pci_root.lock().save_bar_states();
