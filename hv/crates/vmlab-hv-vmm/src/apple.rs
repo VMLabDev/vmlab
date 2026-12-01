@@ -32,6 +32,12 @@
 //! nodes m1n1 drives them by: the I2C bus with `hpm0` and `hpm1`,
 //! `atc-phy`, `usb-drd` and `dart-usb` of each port, and the power manager
 //! tables `ps-regs` and `devices` that power them up.
+//! Card Z12 brings the SPMI controller with the PMIC at its slave 0xf
+//! (N14) and the SMC behind its ASC mailbox with its SRAM (N15), where the
+//! Linux tree has them. Neither is in the ADT: m1n1 v1.9.9 drives neither
+//! on the T8103. The SMC's `MBSE` resets the machine or powers it off,
+//! and its `CLKM` with the PMIC's RTC offset gives the guest the host's
+//! clock.
 //! Card Z11 brings the machine's internal storage: a disk on `bus =
 //! "apple_nvme"` is the namespace of the ANS2 (K5) at the addresses of
 //! `t8103.dtsi`, with the ASC and mailbox of its coprocessor and its SART
@@ -90,8 +96,10 @@
 //! `src/tps6598x.c`, `src/i2c.c` and `src/pmgr.c`; W4, `t8103.dtsi` of
 //! Linux for the addresses and the interrupt numbers, and for card Z13
 //! `t8103-jxxx.dtsi`, `t8103-pmgr.dtsi`, and mainline's `t8103.dtsi` at
-//! `7cd8495c` for the blocks of the type C PHY, and for card Z14 its nodes
-//! of the DWC3 and their DARTs. Read for facts, nothing copied. No
+//! `7cd8495c` for the blocks of the type C PHY, for card Z14 its nodes
+//! of the DWC3 and their DARTs, and for card Z12 the nodes
+//! `spmi@23d0d9300`, `smc@23e400000` and `mbox@23e408000` of
+//! `t8103.dtsi`. Read for facts, nothing copied. No
 //! Apple file and no Apple device tree (D1, V3).
 
 pub mod cpu;
@@ -109,8 +117,11 @@ use vmlab_hv_devices::apple::cd321x::Cd321x;
 use vmlab_hv_devices::apple::dart::{self, Dart};
 use vmlab_hv_devices::apple::i2c::{self, I2cController};
 use vmlab_hv_devices::apple::pmgr::{self, PowerManager};
+use vmlab_hv_devices::apple::pmic::{self, Pmic};
 use vmlab_hv_devices::apple::regfile::{self, Cpufreq, RegisterFile};
 use vmlab_hv_devices::apple::sart::{self, Sart};
+use vmlab_hv_devices::apple::smc::{self, Smc, Sram, SramWindow};
+use vmlab_hv_devices::apple::spmi::{self, SpmiController};
 use vmlab_hv_devices::apple::uart::{self, S5lUart};
 use vmlab_hv_devices::apple::wdt::{self, Watchdog};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
@@ -250,6 +261,15 @@ pub mod map {
     pub const DWC3_DART_1: [u64; 2] = [0x3_82f8_0000, 0x5_02f8_0000];
     pub const DWC3_DART_IRQ: [usize; 2] = [781, 861];
     pub const DART_SIZE: u64 = 0x4000;
+    /// The SPMI controller with the PMIC on its bus, `spmi@23d0d9300`
+    /// (card Z12, N14).
+    pub const SPMI: u64 = 0x2_3d0d_9300;
+    /// The SMC (card Z12, N15): its ASC, `smc@23e400000`, with its
+    /// mailbox at +0x8000 (`mbox@23e408000`) on AIC IRQs 400 to 403, and
+    /// its SRAM, the second `reg` of the SMC's node.
+    pub const SMC: u64 = 0x2_3e40_0000;
+    pub const SMC_IRQ: usize = 400;
+    pub const SMC_SRAM: u64 = 0x2_3fe0_0000;
     /// The ANS2 of card Z11 (K5): the ASC of its coprocessor
     /// (`nvme@27bcc0000`'s `ans`, with `mbox@277408000` at +0x8000), its
     /// NVMe block, and their interrupts: the four of the mailbox and the
@@ -486,6 +506,8 @@ pub struct Peripherals {
     /// The register files that only a reset touches, and the virtio-mmio
     /// transports.
     files: Vec<Arc<Mutex<dyn ResetSnapshot>>>,
+    /// The SMC, whose `MBSE` resets the machine or powers it off.
+    smc: Arc<Mutex<Asc>>,
     /// The xHCI core of each DWC3 (card Z14), which the poll drives.
     xhci: Vec<Arc<Mutex<XhciController>>>,
     pub(crate) cores: Arc<Cores>,
@@ -498,8 +520,10 @@ pub struct Peripherals {
 pub(crate) struct Events {
     /// Each CPU that the CPU start block started, with its reset address.
     pub(crate) starts: Vec<(usize, u64)>,
-    /// The watchdog bit: the machine resets.
+    /// The watchdog bit, or the SMC's restart: the machine resets.
     pub(crate) reset: bool,
+    /// The SMC's power-off: the machine ends.
+    pub(crate) power_off: bool,
 }
 
 impl Peripherals {
@@ -545,6 +569,17 @@ impl Peripherals {
         };
         if events.reset {
             log::info!("apple: the watchdog bit: the machine resets");
+        }
+        match self.smc.lock().smc_function().and_then(Smc::take_action) {
+            Some(smc::Action::Reset) => {
+                log::info!("apple: the SMC restarts the machine: it resets");
+                events.reset = true;
+            }
+            Some(smc::Action::PowerOff) => {
+                log::info!("apple: the SMC powers the machine off");
+                events.power_off = true;
+            }
+            None => {}
         }
         let starts = self.pmgr.lock().take_starts();
         for id in (0..self.cpu_impl.len()).filter(|id| starts & (1 << id) != 0) {
@@ -1492,6 +1527,43 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     place(map::TEST_ASC, asc::SIZE, test_asc.clone())?;
     files.push(test_asc);
 
+    // The PMIC on the SPMI bus (card Z12, N14), and the SMC behind its
+    // mailbox (N15), which reads the PMIC's RTC counter and shutdown flag.
+    // Its buffers and its shared buffer are in its SRAM.
+    let pmic = Arc::new(Mutex::new(Pmic::new("apple/pmic", pmic::host_clock())));
+    files.push(pmic.clone());
+    let spmi = Arc::new(Mutex::new(SpmiController::new(
+        format!("apple/spmi@{:x}", map::SPMI),
+        pmic.clone(),
+    )));
+    place(map::SPMI, spmi::SIZE, spmi.clone())?;
+    files.push(spmi);
+    let sram = Sram::default();
+    let window = Arc::new(Mutex::new(SramWindow::new(
+        format!("apple/smc-sram@{:x}", map::SMC_SRAM),
+        sram.clone(),
+    )));
+    place(map::SMC_SRAM, smc::SRAM_SIZE, window.clone())?;
+    files.push(window);
+    let smc_dma: vmlab_hv_devices::apple::rtkit::Dma = {
+        let sram = sram.clone();
+        Arc::new(move |address, bytes: &[u8]| {
+            address
+                .checked_sub(map::SMC_SRAM)
+                .is_some_and(|offset| sram.write(offset, bytes))
+        })
+    };
+    let mut smc = Asc::smc(
+        format!("apple/smc@{:x}", map::SMC),
+        Smc::new(sram, map::SMC_SRAM, pmic),
+        smc_dma,
+    );
+    smc.mailbox().set_irqs(std::array::from_fn(|n| {
+        Aic::irq_line(&aic, map::SMC_IRQ + n)
+    }));
+    let smc = Arc::new(Mutex::new(smc));
+    place(map::SMC, asc::SIZE, smc.clone())?;
+    files.push(smc.clone());
     // The ANS2 with its SART (card Z11, K4 and K5), when a disk is its
     // namespace. The SART comes first among the files: the coprocessor's
     // DMA asks it.
@@ -1679,6 +1751,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             pmgr,
             cpu_impl: cpu_impls,
             files,
+            smc,
             xhci: usb.into_iter().map(|port| port.xhci).collect(),
             cores,
             boot_rvbar,
