@@ -274,7 +274,9 @@ if [ "$stage" = z14 ]; then
 	for handle in $(dtc -q -I dtb -O dts "$dtb" | grep -o 'phandle = <0x[0-9a-f]*>' | grep -o '0x[0-9a-f]*'); do
 		if ((handle > max)); then max=$handle; fi
 	done
-	next() { max=$((max + 1)); printf '%x' "$max"; }
+	# The next free phandle in `handle`, in this shell: a command
+	# substitution would lose the count.
+	next() { max=$((max + 1)); handle=$(printf '%x' "$max"); }
 	pmgr=/soc/power-management@23d280000
 	# port: the high word of the addresses, the low words of the DWC3 and
 	# its DARTs, its IRQ and its DARTs', and its power state in pmgr.
@@ -284,13 +286,14 @@ if [ "$stage" = z14 ]; then
 		fdtget "$dtb" "$domain" label >/dev/null || { echo "asahi-linux: the tree has no $domain" >&2; exit 1; }
 		power=$(fdtget -t x "$dtb" "$domain" phandle 2>/dev/null || true)
 		if [ -z "$power" ]; then
-			power=$(next)
+			next
+			power=$handle
 			fdtput -t x "$dtb" "$domain" phandle "$power"
 		fi
 		handles=()
 		for low in "$dart0" "$dart1"; do
 			node=/soc/iommu@$hi$low
-			handle=$(next)
+			next
 			fdtput -c "$dtb" "$node"
 			fdtput -t s "$dtb" "$node" compatible apple,t8103-dart
 			fdtput -t x "$dtb" "$node" reg "$hi" "$low" 0 4000
