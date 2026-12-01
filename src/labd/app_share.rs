@@ -59,7 +59,6 @@ const BACKLOG_LIMIT: usize = 4 * 1024 * 1024;
 pub struct Target {
     pub name: String,
     pub guest_os: GuestOs,
-    pub has_logins: bool,
     /// Where the session's sockets go, beside the machine's terminal sockets.
     pub run_dir: PathBuf,
     /// The machine runs on vmlab-hv (§22), which serves the window device.
@@ -114,12 +113,11 @@ pub struct AppRequest {
     pub user: Option<String>,
 }
 
-/// The four window protocols, before an X11 cookie is attached.
+/// The three window protocols, before an X11 cookie is attached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Via {
     Waypipe,
     X11,
-    Rdp,
     Console,
 }
 
@@ -128,7 +126,6 @@ impl Via {
         match mode {
             "waypipe" => Some(Via::Waypipe),
             "x11" => Some(Via::X11),
-            "rdp" => Some(Via::Rdp),
             "console" => Some(Via::Console),
             _ => None,
         }
@@ -138,7 +135,6 @@ impl Via {
         match self {
             Via::Waypipe => "waypipe",
             Via::X11 => "x11",
-            Via::Rdp => "rdp",
             Via::Console => "console",
         }
     }
@@ -147,7 +143,7 @@ impl Via {
     fn family(self) -> GuestOs {
         match self {
             Via::Waypipe | Via::X11 => GuestOs::Linux,
-            Via::Rdp | Via::Console => GuestOs::Windows,
+            Via::Console => GuestOs::Windows,
         }
     }
 
@@ -155,7 +151,6 @@ impl Via {
         match self {
             Via::Waypipe => features::APP_WAYPIPE,
             Via::X11 => features::APP_X11,
-            Via::Rdp => features::APP_RDP,
             Via::Console => features::APP_CONSOLE,
         }
     }
@@ -183,7 +178,7 @@ pub async fn open(
     let machine = target.name.as_str();
     let via = Via::parse(&req.mode).ok_or_else(|| {
         CommandError::invalid(format!(
-            "unknown shared-app mode `{}`: expected `waypipe`, `x11`, `rdp` or `console`",
+            "unknown shared-app mode `{}`: expected `waypipe`, `x11` or `console`",
             req.mode
         ))
     })?;
@@ -214,22 +209,9 @@ pub async fn open(
     }
 
     let logon = logon()?;
-    if via == Via::Rdp && logon.is_none() {
-        if target.has_logins {
-            return Err(CommandError::invalid(format!(
-                "RDP needs an account: select a login on `{machine}` with --user <label>, \
-                 or pass --user/--password; no template account was selected"
-            )));
-        }
-        return Err(CommandError::invalid(format!(
-            "RDP needs an account: declare a `login {{}}` on `{machine}` or pass \
-             --user/--password; the template declares no account"
-        )));
-    }
 
     let mode = match via {
         Via::Waypipe => AppMode::Waypipe,
-        Via::Rdp => AppMode::Rdp,
         Via::Console => unreachable!("opened above"),
         Via::X11 => match req.cookie {
             Some(cookie) if app::valid_cookie(&cookie) => AppMode::X11 { cookie },
@@ -245,29 +227,17 @@ pub async fn open(
             }
         },
     };
-    match (via, req.argv.is_empty()) {
-        (Via::Rdp, false) => {
-            return Err(CommandError::invalid(
-                "`rdp` takes no argv: the RDP client names the program",
-            ));
-        }
-        (Via::Waypipe | Via::X11, true) => {
-            return Err(CommandError::invalid(format!(
-                "`{}` needs a program to run",
-                via.name()
-            )));
-        }
-        _ => {}
+    if req.argv.is_empty() {
+        return Err(CommandError::invalid(format!(
+            "`{}` needs a program to run",
+            via.name()
+        )));
     }
 
     if via == Via::Waypipe {
         probe_waypipe(machine, agent, logon.as_ref()).await?;
     }
 
-    let rdp = logon
-        .as_ref()
-        .filter(|_| via == Via::Rdp)
-        .map(|l| json!({"user": l.user, "password": l.secret}));
     let session = agent
         .open_app(mode, req.argv, Vec::new(), req.cwd, logon)
         .await
@@ -283,11 +253,7 @@ pub async fn open(
         Some(conns.clone()),
     )?;
 
-    let mut reply = json!({"session": id, "control": control, "conns": conns});
-    if let Some(rdp) = rdp {
-        reply["rdp"] = rdp;
-    }
-    Ok(reply)
+    Ok(json!({"session": id, "control": control, "conns": conns}))
 }
 
 /// The console half of [`open`] (apps console B1, B2), past the checks every
@@ -966,7 +932,7 @@ mod tests {
         (dir, handle, Scripted { seen, tx })
     }
 
-    const ALL: &[&str] = &[features::APP_WAYPIPE, features::APP_X11, features::APP_RDP];
+    const ALL: &[&str] = &[features::APP_WAYPIPE, features::APP_X11];
 
     #[tokio::test]
     async fn waypipe_log_split_is_negotiated_with_the_agent() {
@@ -1004,7 +970,6 @@ mod tests {
         Target {
             name: "web".into(),
             guest_os: os,
-            has_logins: false,
             run_dir: dir.join("run"),
             on_vmlab_hv: true,
             window_device: true,
@@ -1089,7 +1054,7 @@ mod tests {
 
     /// A waypipe open probes the guest as the login, opens the session as
     /// that login and answers with the two sockets, private to the daemon's
-    /// user, named after the session — and no RDP credentials.
+    /// user, named after the session.
     #[tokio::test]
     async fn a_waypipe_open_probes_then_replies_with_both_sockets() {
         let (_dir, _agent, reply) = open_scripted(
@@ -1109,7 +1074,6 @@ mod tests {
         .await;
         let reply = reply.unwrap();
         assert_eq!(reply["session"], 2);
-        assert!(reply.get("rdp").is_none());
         let control = path_of(&reply, "control");
         let conns = path_of(&reply, "conns");
         assert!(control.ends_with("run/app-2.sock"), "{control:?}");
@@ -1136,44 +1100,25 @@ mod tests {
         .await;
         let reply = reply.unwrap();
         assert_eq!(reply["session"], 1);
-        assert!(reply.get("rdp").is_none());
     }
 
-    /// An RDP open hands the CLI the resolved login's account and secret,
-    /// which FreeRDP needs, and sends the agent no argv.
-    #[tokio::test]
-    async fn an_rdp_open_replies_with_the_logins_credentials() {
-        let (_dir, _agent, reply) = open_scripted(
-            GuestOs::Windows,
-            request("rdp", &[]),
-            dev(),
-            |mut a| async move {
-                let (_, mode, argv, _) = a.accept_app().await;
-                assert_eq!(mode, AppMode::Rdp);
-                assert!(argv.is_empty());
-                a
-            },
-        )
-        .await;
-        let reply = reply.unwrap();
-        assert_eq!(reply["rdp"], json!({"user": "dev", "password": "hunter2"}));
-    }
-
-    /// The agent refusing the open (Windows Home, say) is the reply, under
-    /// the machine's name, and leaves no socket behind.
+    /// The agent refusing the open is the reply, under the machine's name,
+    /// and leaves no socket behind.
     #[tokio::test]
     async fn an_agent_refusal_is_the_reply() {
+        let mut req = request("x11", &["xeyes"]);
+        req.cookie = Some(cookie());
         let (dir, _agent, reply) = open_scripted(
-            GuestOs::Windows,
-            request("rdp", &[]),
-            dev(),
+            GuestOs::Linux,
+            req,
+            None,
             |mut a| async move {
                 let HostMsg::OpenApp { id, .. } = a.next_ctrl().await else {
                     panic!("expected open_app");
                 };
                 a.say(AgentMsg::Error {
                     id: Some(id),
-                    msg: "Windows Core has no Remote Desktop host".into(),
+                    msg: "app: cannot make the X socket directory".into(),
                 })
                 .await;
                 a
@@ -1181,7 +1126,7 @@ mod tests {
         )
         .await;
         let err = reply.unwrap_err();
-        assert_eq!(err.message, "web: Windows Core has no Remote Desktop host");
+        assert_eq!(err.message, "web: app: cannot make the X socket directory");
         assert!(!dir.path().join("run").exists());
     }
 
@@ -1595,14 +1540,7 @@ mod tests {
                 refuse(GuestOs::Linux, ALL, request("vnc", &["x"]), None).await,
                 (
                     InvalidArgument,
-                    "unknown shared-app mode `vnc`: expected `waypipe`, `x11`, `rdp` or `console`",
-                ),
-            ),
-            (
-                refuse(GuestOs::Linux, ALL, request("rdp", &[]), dev()).await,
-                (
-                    Unsupported,
-                    "`rdp` shares apps from Windows guests; `web` is a Linux guest",
+                    "unknown shared-app mode `vnc`: expected `waypipe`, `x11` or `console`",
                 ),
             ),
             (
@@ -1624,14 +1562,6 @@ mod tests {
                     Unsupported,
                     "the agent on `web` predates shared apps over `x11`; run `vmlab machine \
                      repair-agent web`",
-                ),
-            ),
-            (
-                refuse(GuestOs::Windows, ALL, request("rdp", &[]), None).await,
-                (
-                    InvalidArgument,
-                    "RDP needs an account: declare a `login {}` on `web` or pass \
-                     --user/--password; the template declares no account",
                 ),
             ),
             (
@@ -1657,10 +1587,10 @@ mod tests {
                 (InvalidArgument, "`waypipe` needs a program to run"),
             ),
             (
-                refuse(GuestOs::Windows, ALL, request("rdp", &["notepad"]), dev()).await,
+                refuse(GuestOs::Linux, ALL, request("rdp", &[]), dev()).await,
                 (
                     InvalidArgument,
-                    "`rdp` takes no argv: the RDP client names the program",
+                    "unknown shared-app mode `rdp`: expected `waypipe`, `x11` or `console`",
                 ),
             ),
         ];
@@ -1669,32 +1599,14 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn no_selected_rdp_account_stays_invalid_when_logins_exist() {
-        let (dir, agent, _script) = scripted(ALL).await;
-        let mut target = target(dir.path(), GuestOs::Windows);
-        target.has_logins = true;
-        let err = open(&target, &agent, request("rdp", &[]), || Ok(None))
-            .await
-            .unwrap_err();
-        assert_eq!(
-            err,
-            CommandError::invalid(
-                "RDP needs an account: select a login on `web` with --user <label>, \
-                 or pass --user/--password; no template account was selected"
-            )
-        );
-        assert!(!err.message.contains("template declares no account"));
-    }
-
     /// A login resolution that fails is the reply, unchanged.
     #[tokio::test]
     async fn a_failed_login_resolution_is_the_reply() {
         let (dir, agent, _script) = scripted(ALL).await;
         let err = open(
-            &target(dir.path(), GuestOs::Windows),
+            &target(dir.path(), GuestOs::Linux),
             &agent,
-            request("rdp", &[]),
+            request("waypipe", &["foot"]),
             || Err(CommandError::failed("`ghost` is not a login declared")),
         )
         .await
@@ -2017,7 +1929,7 @@ mod tests {
         .await;
         assert!(reply.is_ok());
 
-        // A Linux guest is refused by family, as RDP is.
+        // A Linux guest is refused by family.
         let (dir, agent, _s) = scripted(CONSOLE).await;
         let reply = open(
             &target(dir.path(), GuestOs::Linux),

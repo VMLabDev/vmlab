@@ -11,7 +11,6 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
@@ -19,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use vmlab_agent_proto::app::{AppMode, AppRecord, RecordDecoder};
-use vmlab_agent_proto::{AgentMsg, Frame, FrameKind, HostMsg, Logon};
+use vmlab_agent_proto::{AgentMsg, Frame, FrameKind, HostMsg};
 
 use crate::app::{
     AppHome, FAMILY_LOCAL, FAMILY_WILD, Protocol, give, listen, waypipe_argv, x11_dir,
@@ -700,8 +699,7 @@ fn a_parked_connection_past_the_grace_is_closed() {
     let tmp = tempfile::tempdir().unwrap();
     let p = platform(tmp.path());
     let (mux, cap) = capture_mux();
-    mux.apps()
-        .tune(Duration::from_millis(200), vmlab_agent_proto::app::RDP_PORT);
+    mux.apps().tune(Duration::from_millis(200));
     let mut host = Host::new(cap);
     send(
         &mux,
@@ -747,183 +745,6 @@ fn a_connection_to_no_session_is_refused() {
         AgentMsg::Error { id: Some(2), msg } => assert!(msg.contains("no app session 9"), "{msg}"),
         other => panic!("expected an error, got {other:?}"),
     }
-}
-
-fn logon() -> Option<Logon> {
-    Some(Logon {
-        user: "dev".into(),
-        secret: "pw".into(),
-        elevated: false,
-    })
-}
-
-/// RDP logs an account on, so an open without one is refused; with one,
-/// every connection is a dial to the guest's own RDP listener, and each
-/// direction closes on its own.
-#[test]
-fn rdp_dials_the_local_listener_and_refuses_no_account() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let p = TestPlatform::new();
-    let (mux, cap) = capture_mux();
-    mux.apps().tune(Duration::from_secs(30), port);
-    let mut host = Host::new(cap);
-
-    send(&mux, &p, open_app(AppMode::Rdp, vec![], vec![]));
-    assert_eq!(
-        host.ctrl(|_| true),
-        AgentMsg::Error {
-            id: Some(1),
-            msg: "RDP needs an account".into()
-        }
-    );
-
-    let mut open = open_app(AppMode::Rdp, vec![], vec![]);
-    if let HostMsg::OpenApp { logon: l, .. } = &mut open {
-        *l = logon();
-    }
-    send(&mux, &p, open);
-    assert_eq!(host.ctrl(|_| true), AgentMsg::Opened { id: 1 });
-    assert_eq!(host.record(), AppRecord::Ready { display: None });
-    // The connection that proved the listener up, before `ready`.
-    drop(listener.accept().unwrap());
-
-    send(&mux, &p, HostMsg::OpenAppConn { id: 2, app: 1 });
-    let (mut server, _) = listener.accept().unwrap();
-    assert_eq!(host.ctrl(|_| true), AgentMsg::Opened { id: 2 });
-    server.write_all(b"rdp server hello").unwrap();
-    host.bytes_until(2, b"rdp server hello");
-    mux.route_input(2, Input::Bytes(b"client hello".to_vec()));
-    mux.route_input(2, Input::Eof);
-    let mut got = Vec::new();
-    server.read_to_end(&mut got).unwrap();
-    assert_eq!(got, b"client hello", "a host EOF half-closes the socket");
-    drop(server);
-    assert_eq!(host.ctrl(|_| true), AgentMsg::Eof { id: 2 });
-
-    // The session lasts until the host closes it, and then is gone.
-    send(&mux, &p, HostMsg::Close { id: 1 });
-    send(&mux, &p, HostMsg::OpenAppConn { id: 3, app: 1 });
-    assert!(matches!(
-        host.ctrl(|_| true),
-        AgentMsg::Error { id: Some(3), .. }
-    ));
-}
-
-/// Turning Remote Desktop on leaves the guest's listener refusing
-/// connections for a while (about 40 s on Windows Server 2022), and the host
-/// starts its RDP client on `ready`. So `ready` waits for the listener,
-/// saying once why it waits.
-/// A loopback port held bound but not listening. A connect to it is
-/// refused, and no other socket on the host can take it, until [`listen`]
-/// turns the same socket into the listener.
-///
-/// A port probed with a listener that is then dropped stays free for anyone
-/// until the test binds it again. On a busy host another test suite can take
-/// it in that gap, and the agent's first dial then succeeds: `ready` arrives
-/// with no "waiting" line before it, or instead of the error a test waits for.
-///
-/// [`listen`]: HeldPort::listen
-struct HeldPort {
-    socket: std::os::fd::OwnedFd,
-    port: u16,
-}
-
-impl HeldPort {
-    fn new() -> HeldPort {
-        use nix::sys::socket::{
-            AddressFamily, SockFlag, SockType, SockaddrIn, bind, getsockname, socket,
-        };
-        use std::os::fd::AsRawFd;
-        let socket = socket(
-            AddressFamily::Inet,
-            SockType::Stream,
-            SockFlag::SOCK_CLOEXEC,
-            None,
-        )
-        .unwrap();
-        bind(socket.as_raw_fd(), &SockaddrIn::new(127, 0, 0, 1, 0)).unwrap();
-        let port = getsockname::<SockaddrIn>(socket.as_raw_fd())
-            .unwrap()
-            .port();
-        HeldPort { socket, port }
-    }
-
-    fn listen(self) -> TcpListener {
-        use nix::sys::socket::{Backlog, listen};
-        listen(&self.socket, Backlog::new(8).unwrap()).unwrap();
-        TcpListener::from(self.socket)
-    }
-}
-
-#[test]
-fn rdp_is_ready_only_once_the_listener_accepts() {
-    let held = HeldPort::new();
-    let port = held.port;
-    let p = TestPlatform::new();
-    let (mux, cap) = capture_mux();
-    mux.apps().tune(Duration::from_secs(30), port);
-    let mut host = Host::new(cap);
-    let mut open = open_app(AppMode::Rdp, vec![], vec![]);
-    if let HostMsg::OpenApp { logon: l, .. } = &mut open {
-        *l = logon();
-    }
-    send(&mux, &p, open);
-    assert_eq!(host.ctrl(|_| true), AgentMsg::Opened { id: 1 });
-    host.log(&format!(
-        "waiting for Remote Desktop to listen on 127.0.0.1:{port}"
-    ));
-
-    let listener = held.listen();
-    assert_eq!(host.record(), AppRecord::Ready { display: None });
-    drop(listener);
-}
-
-/// A listener that never comes up fails the session once the wait runs out,
-/// rather than leaving the host waiting on a `ready` that cannot come.
-#[test]
-fn rdp_with_no_listener_fails_the_session() {
-    let held = HeldPort::new();
-    let port = held.port;
-    let p = TestPlatform::new();
-    let (mux, cap) = capture_mux();
-    mux.apps().tune(Duration::from_secs(30), port);
-    mux.apps().tune_listener(Duration::from_millis(500));
-    let mut host = Host::new(cap);
-    let mut open = open_app(AppMode::Rdp, vec![], vec![]);
-    if let HostMsg::OpenApp { logon: l, .. } = &mut open {
-        *l = logon();
-    }
-    send(&mux, &p, open);
-    assert_eq!(host.ctrl(|_| true), AgentMsg::Opened { id: 1 });
-    assert_eq!(
-        host.ctrl(|m| matches!(m, AgentMsg::Error { .. })),
-        AgentMsg::Error {
-            id: Some(1),
-            msg: format!("app: Remote Desktop is not listening on 127.0.0.1:{port} after 500ms"),
-        }
-    );
-}
-
-/// A guest that cannot serve RemoteApp fails the open with its reason; a
-/// Linux guest is one.
-#[test]
-fn rdp_on_a_guest_that_cannot_serve_it_fails_the_open() {
-    let (mux, cap) = capture_mux();
-    let mut host = Host::new(cap);
-    let mut open = open_app(AppMode::Rdp, vec![], vec![]);
-    if let HostMsg::OpenApp { logon: l, .. } = &mut open {
-        *l = logon();
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    send(&mux, &platform(tmp.path()), open);
-    assert_eq!(
-        host.ctrl(|_| true),
-        AgentMsg::Error {
-            id: Some(1),
-            msg: "shared apps over RDP need a Windows guest".into()
-        }
-    );
 }
 
 /// Code review F54: a symlink planted at the X socket directory's name is

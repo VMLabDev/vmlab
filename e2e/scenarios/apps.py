@@ -2,8 +2,7 @@
 Xvfb is here, makes `vmlab app run` pick X11 by itself, and the guest
 program's window appears on that server. A Wayland-only session, a headless
 sway here, makes it pick waypipe, and the guest program's toplevel appears in
-sway's tree. RDP and the console path are `apps_windows`'s, on its Windows
-guest.
+sway's tree. The console path of a Windows guest is `apps_windows`'s.
 """
 
 import json

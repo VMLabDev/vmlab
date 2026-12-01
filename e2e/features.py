@@ -204,7 +204,6 @@ FEATURES: dict[str, str] = {
     "app.interrupt": "Ctrl-C on `vmlab app run` exits 130 and kills the guest program",
     "app.exit-code": "`vmlab app run` exits with the guest program's code",
     "app.waypipe": "`vmlab app run` over waypipe on a Wayland host",
-    "app.rdp": "`vmlab app run` over RDP RemoteApp from a Windows guest",
     "app.console": "`vmlab app run` with no `--via` takes the console path on a Windows 11 guest whose profile gives it the window device by default (AC11) and shows its windows through it: title and picture, typed text, a click, a second surface, the clipboard both ways and the exit code",
     "app.console.p2": "the console path's P2 (AC9): a host resize sizes the guest window, a resize past the guest desktop is taken back, and a context menu shows as a popup at its place against its window and takes a click",
     # -- worktree labs -----------------------------------------------------
@@ -295,7 +294,7 @@ _GROUPS: dict[str, list[str]] = {
         "worktree.ports.shift", "worktree.ports.stable", "worktree.clone", "worktree.clone.macs",
         "script.run", "script.provision", "script.as_login", "script.segment-api", "script.vision-api",
         "script.terminal", "script.snapshot-api", "events.handlers", "logs.streams", "logs.follow",
-        "playbook.up", "playbook.list", "playbook.check-apply", "playbook.timeout", "app.rdp", "app.console",
+        "playbook.up", "playbook.list", "playbook.check-apply", "playbook.timeout", "app.console",
         "app.console.p2",
     ],
     "2d": ["vm.hw.gpu"],

@@ -15,11 +15,11 @@ mod app;
 #[cfg(any(windows, test))]
 mod appwin;
 // What autologon of the default login writes on a Windows guest: portable
-// like `rdp`, so the build host's tests reach it.
+// like `rtc`, so the build host's tests reach it.
 #[cfg(any(windows, test))]
 mod autologon;
 mod clipboard;
-// What a macOS guest's own answers mean: portable like `rdp`, so the build
+// What a macOS guest's own answers mean: portable like `rtc`, so the build
 // host's tests reach it.
 #[cfg(any(target_os = "macos", test))]
 mod darwin;
@@ -30,15 +30,12 @@ mod fileops;
 mod logon;
 mod metrics;
 mod mux;
-// What preparing a Windows guest for RDP RemoteApp decides: portable so it
-// is tested on any host, compiled only where it is used.
-#[cfg(any(windows, test))]
-mod rdp;
-// That a Windows guest reads the RTC as UTC: portable like `rdp`.
+// That a Windows guest reads the RTC as UTC: portable so it is tested on
+// any host, compiled only where it is used.
 #[cfg(any(windows, test))]
 mod rtc;
 mod spawn;
-// What the Windows service reports to the SCM: portable like `rdp`.
+// What the Windows service reports to the SCM: portable like `rtc`.
 #[cfg(any(windows, test))]
 mod svc;
 mod tail;
@@ -151,10 +148,6 @@ fn main() {
             // session and print what the capture helper reports of its windows.
             #[cfg(windows)]
             "--app-console-probe" => windows::appwin::probe::main(args_iter.as_slice()),
-            // Undocumented live-test aid: run the shared-app RDP preparation
-            // once for an account and print what it changed (PRD §20.3).
-            #[cfg(windows)]
-            "--rdp-prepare" => rdp_prepare_main(args_iter.as_slice()),
             "--version" => {
                 println!("vmlab-agent {}", env!("CARGO_PKG_VERSION"));
                 return;
@@ -173,28 +166,6 @@ fn main() {
     }
     let _ = console;
     run();
-}
-
-#[cfg(windows)]
-fn rdp_prepare_main(args: &[String]) -> ! {
-    let [user, secret] = args else {
-        eprintln!("vmlab-agent: --rdp-prepare needs <user> <password>");
-        std::process::exit(2);
-    };
-    let logon = vmlab_agent_proto::Logon {
-        user: user.clone(),
-        secret: secret.clone(),
-        elevated: false,
-    };
-    match windows::rdp::prepare_reporting(&logon) {
-        Ok(changed) if changed.is_empty() => println!("rdp-prepare: nothing to change"),
-        Ok(changed) => changed.iter().for_each(|c| println!("rdp-prepare: {c}")),
-        Err(e) => {
-            println!("rdp-prepare: {e}");
-            std::process::exit(1);
-        }
-    }
-    std::process::exit(0);
 }
 
 fn run() -> ! {

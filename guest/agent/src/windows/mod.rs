@@ -1,8 +1,8 @@
 //! Windows platform half: vioserial port I/O (OVERLAPPED, shared exclusive
 //! handle), ConPTY-hosted PowerShell terminals, EvtSubscribe event-log
 //! tailing, GetSystemTimes/GlobalMemoryStatusEx metrics, the user-session
-//! clipboard helper, process trees as job objects, the guest side of a
-//! shared app over RDP RemoteApp, and the SCM service entry.
+//! clipboard helper, process trees as job objects, the console session's
+//! shared apps, and the SCM service entry.
 
 pub mod appwin;
 pub mod autologon;
@@ -13,7 +13,7 @@ pub mod logon;
 pub mod metrics;
 pub mod port;
 pub mod proc;
-pub mod rdp;
+pub mod registry;
 pub mod service;
 pub mod sysinfo;
 pub mod tree;
@@ -60,8 +60,8 @@ pub fn new_platform() -> WindowsPlatform {
 fn ensure_rtc_is_utc() {
     use crate::rtc::{KEY, VALUE, ensure};
     match ensure(
-        || rdp::reg_dword(KEY, VALUE),
-        |v| rdp::set_reg_dword(KEY, VALUE, v),
+        || registry::reg_dword(KEY, VALUE),
+        |v| registry::set_reg_dword(KEY, VALUE, v),
     ) {
         Ok(false) => {}
         Ok(true) => eprintln!(
@@ -130,7 +130,6 @@ impl crate::mux::Platform for WindowsPlatform {
             features::TREE.to_string(),
             features::SET_TIME.to_string(),
             features::GET_TIME.to_string(),
-            features::APP_RDP.to_string(),
             features::APP_CONSOLE.to_string(),
             features::APP_CONSOLE_RESIZE.to_string(),
             features::AUTOLOGON.to_string(),
@@ -178,10 +177,6 @@ impl crate::mux::Platform for WindowsPlatform {
 
     fn set_time(&self, unix_ms: i64) -> Result<(), String> {
         sysinfo::set_time(unix_ms)
-    }
-
-    fn app_rdp_prepare(&self, logon: &Logon) -> Result<(), String> {
-        rdp::prepare(logon)
     }
 
     fn app_console(&self) -> Result<crate::app::ConsoleStart, String> {

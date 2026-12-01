@@ -10,19 +10,24 @@
 //! no channel open. So the agent listens on the guest's behalf, parks every
 //! connection it accepts, and announces it with one
 //! [`Pending`](AppRecord::Pending); the host's `OpenAppConn` adopts the
-//! oldest one. A connection nobody adopts within the grace is closed. RDP
-//! runs the other way: each `OpenAppConn` dials the guest's own RDP listener
-//! on loopback, and nothing else.
+//! oldest one. A connection nobody adopts within the grace is closed. A
+//! console session (Windows) has no connections at all: its pixels go
+//! through the window device, never this channel.
 //!
 //! The listening half needs unix sockets and is Linux's; the platform makes
 //! the session's private directory, because only it knows whose it is and
-//! where a container's root filesystem starts. The rest — the session table,
-//! the records, the connection pumps — is the same on both guest targets.
+//! where a container's root filesystem starts, and so are the connection
+//! pumps. The session table and the records are the same on every guest
+//! target.
 
 use std::collections::HashMap;
+#[cfg(target_os = "linux")]
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+#[cfg(target_os = "linux")]
+use std::net::Shutdown;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::AtomicU8;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -30,18 +35,9 @@ use std::time::Duration;
 use vmlab_agent_proto::app::{self, AppMode, AppRecord};
 use vmlab_agent_proto::{AgentMsg, FrameKind, Logon, RecvWindow};
 
-use crate::mux::{Credit, Input, InputRx, Mux, Platform, pump_out};
-
-/// Total time an RDP connection's dial may take. Under the host's wait for
-/// `opened`, so a guest with no RDP listener comes back as an error naming
-/// why rather than as the host giving up on the channel.
-const DIAL_BUDGET: Duration = Duration::from_secs(10);
-
-/// How long an RDP session waits for the guest's listener before `Ready`.
-/// Turning Remote Desktop on starts TermService, whose listener takes about
-/// 40 s to accept on a fresh Windows Server 2022, and a connection dialled
-/// before then is refused.
-const LISTENER_BUDGET: Duration = Duration::from_secs(120);
+use crate::mux::{Credit, Input, InputRx, Mux, Platform};
+#[cfg(target_os = "linux")]
+use crate::mux::pump_out;
 
 /// What the open asked to run, for the modes that run something.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -58,18 +54,12 @@ struct Tuning {
     /// How long an accepted connection waits for the host to adopt it.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     grace: Duration,
-    /// Where an RDP connection is dialled, on the guest's loopback.
-    rdp_port: u16,
-    /// How long an RDP session waits for that listener before `Ready`.
-    listener_budget: Duration,
 }
 
 impl Default for Tuning {
     fn default() -> Tuning {
         Tuning {
             grace: Duration::from_secs(app::PENDING_GRACE_SECS),
-            rdp_port: app::RDP_PORT,
-            listener_budget: LISTENER_BUDGET,
         }
     }
 }
@@ -88,20 +78,13 @@ pub struct Apps {
 }
 
 impl Apps {
-    /// Replace the grace and the RDP port, so a test neither waits 30 s nor
-    /// needs port 3389.
+    /// Replace the grace, so a test does not wait 30 s.
     #[cfg(test)]
-    pub fn tune(&self, grace: Duration, rdp_port: u16) {
-        let mut tuning = self.tuning.lock().unwrap();
-        (tuning.grace, tuning.rdp_port) = (grace, rdp_port);
+    pub fn tune(&self, grace: Duration) {
+        self.tuning.lock().unwrap().grace = grace;
     }
 
-    /// Replace how long an RDP session waits for its listener.
-    #[cfg(test)]
-    pub fn tune_listener(&self, budget: Duration) {
-        self.tuning.lock().unwrap().listener_budget = budget;
-    }
-
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     fn tuning(&self) -> Tuning {
         *self.tuning.lock().unwrap()
     }
@@ -169,8 +152,6 @@ impl Apps {
 
 /// One app session, as `OpenAppConn` needs to find it.
 enum AppSession {
-    /// Connections are dialled on demand; there is nothing to hold.
-    Rdp,
     /// Connections are accepted, parked and adopted.
     #[cfg(target_os = "linux")]
     Parking(Arc<parking::Endpoint>),
@@ -185,7 +166,7 @@ enum AppSession {
 impl AppSession {
     fn close(&self) {
         match self {
-            AppSession::Rdp | AppSession::Starting(_) => {}
+            AppSession::Starting(_) => {}
             AppSession::Console(console) => console.close(),
             #[cfg(target_os = "linux")]
             AppSession::Parking(endpoint) => endpoint.close(),
@@ -204,7 +185,6 @@ pub fn open(
 ) {
     let mux = &mux.for_channel(id);
     match mode {
-        AppMode::Rdp => open_rdp(mux, platform, id, logon),
         #[cfg(target_os = "linux")]
         AppMode::Waypipe => {
             parking::open(mux, platform, id, parking::Protocol::Waypipe, spec, logon)
@@ -427,97 +407,6 @@ fn fail_console(mux: &Mux, id: u32, why: String) {
     }
 }
 
-/// The RDP half: make sure the guest can serve the account a RemoteApp
-/// session, wait for its RDP listener, then hold the session open until the
-/// host closes it. It starts no process — the RDP client names the program.
-///
-/// `Ready` waits for the listener to accept, because preparing the guest may
-/// have just turned Remote Desktop on, and the host starts its RDP client on
-/// `Ready`: a client that dials sooner is refused and gives up.
-fn open_rdp(mux: &Mux, platform: &dyn Platform, id: u32, logon: Option<Logon>) {
-    let Some(logon) = logon else {
-        mux.send_error(Some(id), "RDP needs an account");
-        return;
-    };
-    if let Err(e) = platform.app_rdp_prepare(&logon) {
-        mux.send_error(Some(id), e);
-        return;
-    }
-    if !mux.apps().insert(id, AppSession::Rdp) {
-        mux.send_error(Some(id), "channel id already in use");
-        return;
-    }
-    let end_mux = mux.clone();
-    let Some((input, credit)) =
-        mux.register(id, None, Some(Box::new(move || end_mux.apps().end(id))))
-    else {
-        mux.apps().end(id);
-        return;
-    };
-    mux.send_ctrl(&AgentMsg::Opened { id });
-    drain(mux, id, input);
-    let records = Records::new(mux, id, credit);
-    let Tuning {
-        rdp_port,
-        listener_budget,
-        ..
-    } = mux.apps().tuning();
-    let mux = mux.clone();
-    let alive = {
-        let mux = mux.clone();
-        move || mux.apps().get(id).is_some()
-    };
-    thread::spawn(
-        move || match await_listener(&records, &alive, rdp_port, listener_budget) {
-            Ok(()) => {
-                records.send(&AppRecord::Ready { display: None });
-            }
-            Err(e) => {
-                if alive() {
-                    mux.send_error(Some(id), e);
-                    mux.apps().end(id);
-                    mux.remove_finished(id);
-                }
-            }
-        },
-    );
-}
-
-/// Wait until the guest's RDP listener accepts a connection, saying so on
-/// the record stream the first time it does not. Gives up after `budget`,
-/// or once the session has ended.
-fn await_listener(
-    records: &Records,
-    alive: &dyn Fn() -> bool,
-    port: u16,
-    budget: Duration,
-) -> Result<(), String> {
-    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let deadline = std::time::Instant::now() + budget;
-    let mut said = false;
-    loop {
-        if TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok() {
-            return Ok(());
-        }
-        if !alive() {
-            return Err("app: the session ended".into());
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err(format!(
-                "app: Remote Desktop is not listening on {addr} after {budget:?}"
-            ));
-        }
-        if !said {
-            said = true;
-            let text = format!("waiting for Remote Desktop to listen on {addr}");
-            if !records.send(&AppRecord::Log { text }) {
-                return Err("app: the session closed".into());
-            }
-        }
-        thread::sleep(Duration::from_millis(250));
-    }
-}
-
 /// `HostMsg::OpenAppConn`: one transport connection of session `app`, as
 /// channel `id`.
 pub fn open_conn(mux: &Mux, id: u32, app: u32) {
@@ -527,7 +416,6 @@ pub fn open_conn(mux: &Mux, id: u32, app: u32) {
         return;
     };
     match &*session {
-        AppSession::Rdp => dial_rdp(mux, id, mux.apps().tuning().rdp_port),
         AppSession::Console(_) | AppSession::Starting(_) => mux.send_error(
             Some(id),
             format!("app: app session {app} is a console session, which has no connections"),
@@ -588,6 +476,7 @@ impl Records {
 
 /// The host writes nothing an app channel acts on; consume it anyway, so a
 /// host that does cannot stall on its window.
+#[cfg(target_os = "linux")]
 fn drain(mux: &Mux, id: u32, input: crate::mux::InputRx) {
     let mux = mux.clone();
     thread::spawn(move || {
@@ -606,6 +495,7 @@ fn drain(mux: &Mux, id: u32, input: crate::mux::InputRx) {
 
 /// One transport connection, split so each direction can run on its own
 /// thread and half-close on its own.
+#[cfg(target_os = "linux")]
 struct Conn {
     reader: Box<dyn Read + Send>,
     writer: Box<dyn Write + Send>,
@@ -614,18 +504,8 @@ struct Conn {
     shutdown: Arc<dyn Fn(Shutdown) + Send + Sync>,
 }
 
+#[cfg(target_os = "linux")]
 impl Conn {
-    fn tcp(stream: TcpStream) -> std::io::Result<Conn> {
-        let (reader, writer) = (stream.try_clone()?, stream.try_clone()?);
-        Ok(Conn {
-            reader: Box::new(reader),
-            writer: Box::new(writer),
-            shutdown: Arc::new(move |how| {
-                let _ = stream.shutdown(how);
-            }),
-        })
-    }
-
     #[cfg(target_os = "linux")]
     fn unix(stream: std::os::unix::net::UnixStream) -> std::io::Result<Conn> {
         let (reader, writer) = (stream.try_clone()?, stream.try_clone()?);
@@ -644,6 +524,7 @@ impl Conn {
 /// under the same lock as the socket: a close racing the dial must find
 /// either the socket to shut down or the flag that stops the dial publishing
 /// one.
+#[cfg(target_os = "linux")]
 #[derive(Default)]
 struct Shared {
     shutdown: Option<Arc<dyn Fn(Shutdown) + Send + Sync>>,
@@ -652,6 +533,7 @@ struct Shared {
 
 /// Register channel `id` with a kill hook that shuts down whatever socket
 /// `shared` ends up holding.
+#[cfg(target_os = "linux")]
 fn register_conn(
     mux: &Mux,
     id: u32,
@@ -687,51 +569,12 @@ fn serve(mux: &Mux, id: u32, conn: Conn) {
     thread::spawn(move || pump_conn(&mux, id, conn, input, credit, shared));
 }
 
-/// Dial the guest's own RDP listener as channel `id`. The channel is
-/// registered before the dial, not after: a host that gives up while the
-/// agent is still connecting sends `close`, and the kill hook has to be in
-/// place to catch it. `opened` follows only once connected.
-fn dial_rdp(mux: &Mux, id: u32, port: u16) {
-    let shared = Arc::new(Mutex::new(Shared::default()));
-    let Some((input, credit)) = register_conn(mux, id, &shared) else {
-        return;
-    };
-    let mux = mux.clone();
-    thread::spawn(move || {
-        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let conn = match TcpStream::connect_timeout(&addr, DIAL_BUDGET).and_then(|stream| {
-            // Interactive traffic: a forwarded keystroke must not wait for
-            // Nagle to fill a segment.
-            let _ = stream.set_nodelay(true);
-            Conn::tcp(stream)
-        }) {
-            Ok(conn) => conn,
-            Err(e) => {
-                if !shared.lock().unwrap().closed {
-                    mux.send_error(Some(id), format!("app: dial {addr}: {e}"));
-                }
-                mux.remove_finished(id);
-                return;
-            }
-        };
-        {
-            let mut s = shared.lock().unwrap();
-            if s.closed {
-                (conn.shutdown)(Shutdown::Both);
-                return; // the host gave up while we were dialling
-            }
-            s.shutdown = Some(conn.shutdown.clone());
-        }
-        mux.send_ctrl(&AgentMsg::Opened { id });
-        pump_conn(&mux, id, conn, input, credit, shared);
-    });
-}
-
 /// Both directions of a connection channel. Each half-closes on its own:
 /// the socket reaching EOF sends `AgentMsg::Eof` and leaves the channel
 /// open for host→guest bytes; a host `Eof` shuts the socket's write half
 /// and leaves it open for guest→host bytes. The channel goes once both
 /// halves are done, or as soon as the host closes it.
+#[cfg(target_os = "linux")]
 fn pump_conn(
     mux: &Mux,
     id: u32,
@@ -777,6 +620,7 @@ fn pump_conn(
 }
 
 /// Retire one direction; the second to arrive drops the channel.
+#[cfg(target_os = "linux")]
 fn finish_half(mux: &Mux, id: u32, halves: &AtomicU8) {
     if halves.fetch_add(1, Ordering::SeqCst) == 1 {
         mux.remove_finished(id);

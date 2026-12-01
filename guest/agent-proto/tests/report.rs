@@ -183,7 +183,6 @@ fn inventory(root: &Path) -> String {
             "Parked app connection grace seconds",
             wire::app::PENDING_GRACE_SECS.to_string(),
         ),
-        ("Guest RDP port", wire::app::RDP_PORT.to_string()),
     ] {
         writeln!(out, "| {name} | `{value}` |").unwrap();
     }

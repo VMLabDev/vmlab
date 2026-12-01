@@ -7,16 +7,15 @@
 //! (`machine.app_open`): `control`, carrying the session's records, and
 //! `conns`, where every connection becomes one transport connection of the
 //! protocol. This module picks the protocol ([`select_mode`]) and drives a
-//! session ([`run`]); [`waypipe`] and [`rdp`] are the two host ends that are
-//! client programs, and the X11 end is a cookie-checking proxy.
+//! session ([`run`]); [`waypipe`] is the host end that is a client program,
+//! and the X11 end is a cookie-checking proxy.
 //!
-//! The mode `console` (apps console B1, B2) is the fourth: a Windows guest
-//! on vmlab-hv with the window device. It has no transport connection. The
+//! The mode `console` (apps console B1, B2) is the third, and the one for a
+//! Windows guest: on vmlab-hv with the window device. It has no transport connection. The
 //! CLI starts `vmlab-hv-viewer` in app mode on the session's control socket,
 //! the machine's display socket and the lab daemon's socket, and waits for
 //! it; the viewer exits with the program's code.
 
-pub mod rdp;
 pub mod waypipe;
 pub mod x11;
 
@@ -34,12 +33,12 @@ use vmlab_agent_proto::app::{AppRecord, RecordDecoder};
 use crate::proto::client::LabClient;
 use crate::proto::{CommandError, ErrorCode, LabRequest};
 
-/// Why a macOS guest shares no app (PRD §20.1): the three protocols are
-/// waypipe and X11 from a Linux guest and RDP RemoteApp from a Windows one,
-/// and macOS serves none of them.
+/// Why a macOS guest shares no app (PRD §20.1): vmlab carries waypipe and
+/// X11 from a Linux guest and captures a Windows guest's windows in its
+/// console session, and has neither for macOS yet.
 pub const MACOS_UNSHARED: &str = "shared apps are not supported on macOS guests — vmlab carries \
-     waypipe and X11 from Linux guests and RDP RemoteApp from Windows ones, and macOS serves \
-     none of them; use `vmlab console` for its desktop";
+     waypipe and X11 from Linux guests and captures Windows guests' windows in their console \
+     session, and has neither for macOS; use `vmlab console` for its desktop";
 
 /// The refusal for a macOS `machine`.
 fn unshared(machine: &str) -> String {
@@ -86,7 +85,6 @@ impl GuestFamily {
 pub enum Mode {
     Waypipe,
     X11,
-    Rdp,
     /// A Windows guest on vmlab-hv with the window device (apps console).
     Console,
 }
@@ -97,7 +95,6 @@ impl Mode {
         match self {
             Self::Waypipe => "waypipe",
             Self::X11 => "x11",
-            Self::Rdp => "rdp",
             Self::Console => "console",
         }
     }
@@ -106,7 +103,7 @@ impl Mode {
     fn family(self) -> GuestFamily {
         match self {
             Self::Waypipe | Self::X11 => GuestFamily::Linux,
-            Self::Rdp | Self::Console => GuestFamily::Windows,
+            Self::Console => GuestFamily::Windows,
         }
     }
 }
@@ -122,8 +119,6 @@ pub struct HostEnv {
     pub x11: bool,
     /// The waypipe client, from host config or `PATH`.
     pub waypipe: Option<PathBuf>,
-    /// The FreeRDP client, from host config or `PATH`.
-    pub freerdp: Option<PathBuf>,
     /// The host config's `app_x11_fallback`: a guest without waypipe may be
     /// shared over X11 without `--via x11` (PRD §20.1).
     pub x11_fallback: bool,
@@ -135,9 +130,9 @@ pub struct HostEnv {
 }
 
 impl HostEnv {
-    /// Read the host session from the environment and find the two client
-    /// binaries (PRD §20.4): the host config's `waypipe` and `freerdp` when
-    /// set, else `waypipe`, then `xfreerdp3` and `xfreerdp`, on `PATH`.
+    /// Read the host session from the environment and find the host
+    /// binaries (PRD §20.4): the host config's `waypipe` when set, else
+    /// `waypipe` on `PATH`, and the viewer.
     pub fn detect() -> Self {
         let set = |var| std::env::var_os(var).is_some_and(|v| !v.is_empty());
         let cfg = crate::config::host::HostConfig::load_default_or_warn();
@@ -146,10 +141,6 @@ impl HostEnv {
             wayland: set("WAYLAND_DISPLAY"),
             x11: set("DISPLAY"),
             waypipe: cfg.waypipe.or_else(|| on_path("waypipe")),
-            freerdp: cfg
-                .freerdp
-                .or_else(|| on_path("xfreerdp3"))
-                .or_else(|| on_path("xfreerdp")),
             x11_fallback: cfg.app_x11_fallback,
             viewer,
             release_chord: cfg.viewer_release_chord,
@@ -175,9 +166,10 @@ pub struct Selected {
 
 /// Pick the protocol for one `app run` (PRD §20.1), or the refusal to print.
 ///
-/// Windows is `console` when the machine can serve it (`console`: it runs on
-/// vmlab-hv with the window device, B1) and the host has the native viewer,
-/// else `rdp`. A Linux guest on a Wayland host is `waypipe`,
+/// Windows is `console`, which the machine must be able to serve
+/// (`console`: it runs on vmlab-hv with the window device, B1) and the host
+/// must have the native viewer for; there is no other protocol to fall back
+/// to (apps console AC12). A Linux guest on a Wayland host is `waypipe`,
 /// falling back to `x11` through Xwayland when the host has no waypipe and
 /// `DISPLAY` is set; on an X11 host it is `x11`. `--via` overrides the choice
 /// and never falls back, and one the guest family cannot serve is refused by
@@ -213,42 +205,25 @@ pub fn select_mode(
     let chosen = |mode| Ok(Selected { mode, notice: None });
     match (family, via) {
         (GuestFamily::Macos, _) => Err(unshared(machine)),
-        (GuestFamily::Windows, Some(Mode::Console)) => {
+        (GuestFamily::Windows, via) => {
             if !console {
-                Err(format!(
-                    "`--via console` needs the window device: set `window_device = true` on \
-                     `{machine}` (with `secure_boot = false`)"
-                ))
+                Err(match via {
+                    Some(_) => format!(
+                        "`--via console` needs the window device: set `window_device = true` on \
+                         `{machine}` (with `secure_boot = false`)"
+                    ),
+                    None => format!(
+                        "`{machine}` has no window device, which shared apps from a Windows guest \
+                         need: set `window_device = true` on `{machine}` (with \
+                         `secure_boot = false`)"
+                    ),
+                })
             } else if host.viewer.is_none() {
                 Err(NO_HOST_VIEWER.into())
             } else {
                 chosen(Mode::Console)
             }
         }
-        (GuestFamily::Windows, None) if console && host.viewer.is_some() => chosen(Mode::Console),
-        // The console path is the default (apps console AC11); RDP stays for
-        // one release as the fallback, and says why it was picked.
-        (GuestFamily::Windows, None) => {
-            let why = if console {
-                Cow::Borrowed(NO_HOST_VIEWER)
-            } else {
-                Cow::Owned(format!(
-                    "`{machine}` has no window device for the console path (`window_device = \
-                     true`, with `secure_boot = false`, gives it one)"
-                ))
-            };
-            match host.freerdp {
-                Some(_) => Ok(Selected {
-                    mode: Mode::Rdp,
-                    notice: Some(format!("{why}; {RDP_FALLBACK}")),
-                }),
-                None => Err(format!("{why}; {NO_HOST_FREERDP}")),
-            }
-        }
-        (GuestFamily::Windows, Some(_)) => match host.freerdp {
-            Some(_) => chosen(Mode::Rdp),
-            None => Err(NO_HOST_FREERDP.into()),
-        },
         (GuestFamily::Linux, Some(Mode::Waypipe)) => {
             if !host.wayland {
                 Err("`--via waypipe` needs a Wayland session: WAYLAND_DISPLAY is not set".into())
@@ -290,14 +265,6 @@ pub fn select_mode(
 const NO_HOST_VIEWER: &str = "this host has no `vmlab-hv-viewer` (beside vmlab-hv, on PATH, or \
      `vmlab_hv_viewer` in config.wcl), which shows a `console` session's windows";
 
-const NO_HOST_FREERDP: &str = "no FreeRDP 3 on this host: shared apps from a Windows guest \
-     need `xfreerdp3` or `xfreerdp` on PATH, or `freerdp` in config.wcl";
-
-/// The end of the notice of an RDP fallback (apps console P3): RDP is kept
-/// for one release after the console path became the default.
-pub const RDP_FALLBACK: &str =
-    "falling back to RDP RemoteApp (`--via rdp`), which a later release removes";
-
 const NO_HOST_WAYPIPE: &str = "this host has no `waypipe` on PATH (or `waypipe` in config.wcl)";
 
 /// Whether a refusal from the lab daemon falls back to X11, and the notice
@@ -318,24 +285,6 @@ pub fn daemon_fallback(
 ) -> Option<String> {
     (guest_lacks_waypipe(mode, via, refusal) && host.x11 && host.x11_fallback)
         .then(|| format!("{}; falling back to X11 through Xwayland", refusal.message))
-}
-
-/// Whether a refusal of a console open falls back to RDP (apps console
-/// AC11): the CLI chose `console` itself, the host has FreeRDP, and the
-/// refusal is not the missing IVSHMEM driver, which `app run` installs and
-/// opens again. Every other refusal of the open (a machine started without
-/// the device, nobody at the console, `--user` for another account) comes
-/// before anything ran, and RDP RemoteApp serves those cases.
-pub fn console_fallback(
-    mode: Mode,
-    via: Option<Mode>,
-    host: &HostEnv,
-    refusal: &CommandError,
-) -> bool {
-    mode == Mode::Console
-        && via.is_none()
-        && host.freerdp.is_some()
-        && !refusal.message.contains(NO_IVSHMEM_DEVICE)
 }
 
 /// The refusal [`run`] reports when [`daemon_fallback`] gave none: the
@@ -372,8 +321,8 @@ pub struct Request {
     pub user: Option<String>,
     pub password: Option<String>,
     pub verbose: bool,
-    /// Share this desktop's clipboard with the guest over an RDP session,
-    /// both ways (`--clipboard`). Off unless asked for: a redirected
+    /// Share this desktop's clipboard with the guest through a console
+    /// session's viewer, both ways (`--clipboard`). Off unless asked for: a redirected
     /// clipboard lets the guest read every host copy without a paste.
     pub clipboard: bool,
     /// The lab daemon's socket, which a console session's viewer asks for
@@ -382,8 +331,7 @@ pub struct Request {
 }
 
 /// Run one shared-app session to its end and return the exit code `app run`
-/// exits with: the program's, FreeRDP's on failure for `rdp`, or 130/143 when
-/// interrupted. An RDP disconnect or logoff returns zero.
+/// exits with: the program's, or 130/143 when interrupted.
 ///
 /// `selected` is [`select_mode`]'s answer. A waypipe session the daemon
 /// refuses because the guest has no waypipe is reopened as X11 when
@@ -397,13 +345,6 @@ pub async fn run(
 ) -> Result<i32> {
     match attempt(client, req, selected, host).await? {
         Attempt::Ran(code) => Ok(code),
-        Attempt::Refused(refusal) if console_fallback(selected, via, host, &refusal) => {
-            eprintln!("{}; {RDP_FALLBACK}", refusal.message);
-            match attempt(client, req, Mode::Rdp, host).await? {
-                Attempt::Ran(code) => Ok(code),
-                Attempt::Refused(refusal) => Err(refusal.into()),
-            }
-        }
         Attempt::Refused(refusal) => match daemon_fallback(selected, via, host, &refusal) {
             Some(notice) => {
                 eprintln!("{notice}");
@@ -442,24 +383,13 @@ async fn attempt(client: &LabClient, req: &Request, mode: Mode, host: &HostEnv) 
             let (cookie, adopt) = x11_end()?;
             HostEnd::X11 { cookie, adopt }
         }
-        Mode::Rdp => {
-            // Before the open: the agent turns Remote Desktop on and leaves
-            // it on, so what the command line alone decides is refused first.
-            rdp::check_request(host.freerdp.as_deref(), req)?;
-            HostEnd::Rdp(rdp::Server::bind()?)
-        }
-    };
-    let (argv, cwd) = match mode {
-        // The RDP client names the program; the agent starts nothing.
-        Mode::Rdp => (Vec::new(), None),
-        _ => (req.argv.clone(), req.cwd.clone()),
     };
     let reply = client
         .send(LabRequest::MachineAppOpen {
             machine: req.machine.clone(),
             mode: mode.as_str().into(),
-            argv,
-            cwd,
+            argv: req.argv.clone(),
+            cwd: req.cwd.clone(),
             cookie: match &end {
                 HostEnd::X11 { cookie, .. } => Some(cookie.clone()),
                 _ => None,
@@ -479,10 +409,6 @@ async fn attempt(client: &LabClient, req: &Request, mode: Mode, host: &HostEnv) 
             .ok_or_else(|| anyhow!("machine.app_open answered without `{key}`"))
     };
     let (control, conns) = (path("control")?, path("conns")?);
-    if let HostEnd::Rdp(server) = &mut end {
-        let creds = rdp::Credentials::from_reply(&reply["rdp"])?;
-        server.prepare(host.freerdp.as_deref(), req, &creds)?;
-    }
     drive(&req.machine, &control, &conns, &mut end, req.verbose)
         .await
         .map(Attempt::Ran)
@@ -592,25 +518,15 @@ type Adopt =
 enum HostEnd {
     Waypipe(waypipe::Client),
     X11 { cookie: String, adopt: Adopt },
-    Rdp(rdp::Server),
-}
-
-/// Something the host end did that the session reacts to.
-enum HostEvent {
-    /// The host-side client opened a transport connection (RDP).
-    Accepted(UnixStream),
-    /// The host-side client exited with this code.
-    Exited(i32),
 }
 
 impl HostEnd {
-    /// The next thing the host end does. Pends forever for an end with
-    /// nothing to report, which is X11's.
-    async fn event(&mut self) -> Result<HostEvent> {
+    /// The exit code of the host-side client. Pends forever for an end with
+    /// no client, which is X11's.
+    async fn exited(&mut self) -> Result<i32> {
         match self {
-            Self::Waypipe(client) => Ok(HostEvent::Exited(client.wait().await?)),
+            Self::Waypipe(client) => client.wait().await,
             Self::X11 { .. } => std::future::pending().await,
-            Self::Rdp(server) => server.event().await,
         }
     }
 }
@@ -646,10 +562,9 @@ async fn drive(
     let mut sigterm = signal(SignalKind::terminate())?;
     let mut decoder = RecordDecoder::new();
     let mut buf = vec![0u8; 16 * 1024];
-    let adopt: Option<Adopt> = match end {
-        HostEnd::Waypipe(client) => Some(client.adopter()),
-        HostEnd::X11 { adopt, .. } => Some(adopt.clone()),
-        HostEnd::Rdp(_) => None,
+    let adopt: Adopt = match end {
+        HostEnd::Waypipe(client) => client.adopter(),
+        HostEnd::X11 { adopt, .. } => adopt.clone(),
     };
     loop {
         tokio::select! {
@@ -661,15 +576,8 @@ async fn drive(
                 decoder.push(&buf[..n]);
                 while let Some(record) = decoder.next_record().map_err(|e| anyhow!(e))? {
                     match record {
-                        AppRecord::Ready { .. } => {
-                            if let HostEnd::Rdp(server) = end {
-                                server.start()?;
-                            }
-                        }
-                        AppRecord::Pending => match &adopt {
-                            Some(adopt) => splice_pending(machine, conns, adopt.clone()),
-                            None => bail!("the agent announced a connection an RDP session never makes"),
-                        },
+                        AppRecord::Ready { .. } => {}
+                        AppRecord::Pending => splice_pending(machine, conns, adopt.clone()),
                         record @ (AppRecord::Log { .. } | AppRecord::Diagnostic { .. }) => {
                             if let Some(text) = log_text(&record, verbose) {
                                 eprintln!("[{machine}] {text}");
@@ -696,13 +604,10 @@ async fn drive(
                     }
                 }
             }
-            event = end.event() => match event? {
-                HostEvent::Accepted(stream) => splice_accepted(machine, conns, stream),
-                HostEvent::Exited(code) => return match end {
-                    HostEnd::Rdp(server) => server.finish(code),
-                    _ => Err(anyhow!("the host's waypipe client exited with code {code}")),
-                },
-            },
+            code = end.exited() => {
+                let code = code?;
+                bail!("the host's waypipe client exited with code {code}");
+            }
             _ = tokio::signal::ctrl_c() => return Ok(130),
             _ = sigterm.recv() => return Ok(143),
         }
@@ -741,23 +646,6 @@ fn splice_pending(machine: &str, conns: &Path, adopt: Adopt) {
         let result = async {
             let guest = UnixStream::connect(&conns).await?;
             adopt(guest).await
-        }
-        .await;
-        if let Err(e) = result {
-            eprintln!("[{machine}] a connection failed: {e:#}");
-        }
-    });
-}
-
-/// A connection the host-side client made: carry it to the guest through a
-/// new connection on `conns`.
-fn splice_accepted(machine: &str, conns: &Path, mut host: UnixStream) {
-    let (machine, conns) = (machine.to_string(), conns.to_path_buf());
-    tokio::spawn(async move {
-        let result = async {
-            let mut guest = UnixStream::connect(&conns).await?;
-            tokio::io::copy_bidirectional(&mut host, &mut guest).await?;
-            anyhow::Ok(())
         }
         .await;
         if let Err(e) = result {
@@ -849,74 +737,11 @@ mod tests {
         assert_eq!(err.to_string(), "gone\u{fffd}[2K\u{fffd}ok");
     }
 
-    /// A lab daemon that counts the requests it is sent and refuses each.
-    struct CountingLab(Arc<std::sync::atomic::AtomicUsize>);
-
-    #[async_trait::async_trait]
-    impl crate::proto::server::Handler<LabRequest> for CountingLab {
-        async fn handle(
-            &self,
-            _req: LabRequest,
-            _stream: &crate::proto::server::Streamer,
-        ) -> Result<serde_json::Value, CommandError> {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Err(CommandError::failed("the fake lab opens nothing"))
-        }
-    }
-
-    /// FreeRDP's `/app` rules decide from the command line alone whether an
-    /// argv can be carried. `machine.app_open` turns Remote Desktop on in the
-    /// guest and leaves it on, so the refusal comes before it (review F11).
-    #[tokio::test]
-    async fn an_argv_freerdp_cannot_carry_is_refused_before_the_open() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("lab.sock");
-        let sent = Arc::new(AtomicUsize::new(0));
-        let _server =
-            crate::proto::server::Server::bind(&sock, Arc::new(CountingLab(sent.clone())))
-                .await
-                .unwrap();
-        let client = LabClient::connect(&sock).await.unwrap();
-        let req = Request {
-            machine: "win".into(),
-            argv: vec!["notepad".into(), "it's.txt".into()],
-            cwd: None,
-            user: None,
-            password: None,
-            verbose: false,
-            clipboard: false,
-            lab_socket: None,
-        };
-        let host = host(true, true, false, true);
-
-        let refusal = match attempt(&client, &req, Mode::Rdp, &host).await {
-            Err(e) => e.to_string(),
-            Ok(Attempt::Refused(e)) => panic!("the daemon was asked and refused: {}", e.message),
-            Ok(Attempt::Ran(code)) => panic!("the session ran and exited {code}"),
-        };
-        assert!(refusal.contains("FreeRDP's `/app` option"), "{refusal}");
-        assert_eq!(sent.load(Ordering::SeqCst), 0, "requests sent to the lab");
-
-        // An argv FreeRDP can carry does reach the daemon.
-        let req = Request {
-            argv: vec!["notepad".into()],
-            ..req
-        };
-        assert!(matches!(
-            attempt(&client, &req, Mode::Rdp, &host).await,
-            Ok(Attempt::Refused(_))
-        ));
-        assert_eq!(sent.load(Ordering::SeqCst), 1);
-    }
-
-    fn host(wayland: bool, x11: bool, waypipe: bool, freerdp: bool) -> HostEnv {
+    fn host(wayland: bool, x11: bool, waypipe: bool) -> HostEnv {
         HostEnv {
             wayland,
             x11,
             waypipe: waypipe.then(|| PathBuf::from("/usr/bin/waypipe")),
-            freerdp: freerdp.then(|| PathBuf::from("/usr/bin/xfreerdp3")),
             x11_fallback: false,
             viewer: None,
             release_chord: None,
@@ -935,59 +760,33 @@ mod tests {
         select_mode("web", family, false, via, host)
     }
 
-    /// The console path is the default for a Windows guest (apps console
-    /// AC11): one with the window device gets `console` when the host has
-    /// the viewer, and with no `--via` falls back to `rdp` with a notice
-    /// that names why and that RDP goes away; `--via console` without the
-    /// device or without the viewer is refused by name, and `--via rdp`
-    /// still picks RDP with no notice.
+    /// The console path is the one path for a Windows guest (apps console
+    /// AC12): one with the window device gets `console` when the host has
+    /// the viewer, with or without `--via console`. Without the device or
+    /// without the viewer it is refused by name, and nothing is a fallback.
     #[test]
     fn a_windows_guest_with_the_window_device_picks_console() {
         let with_viewer = HostEnv {
             viewer: Some(PathBuf::from("/opt/hv/vmlab-hv-viewer")),
-            ..host(true, false, false, true)
+            ..host(true, false, false)
         };
+        let no_viewer = host(true, false, false);
         let windows = GuestFamily::Windows;
-        assert_eq!(
-            select_mode("win", windows, true, None, &with_viewer),
-            mode(Mode::Console)
-        );
-        assert_eq!(
-            select_mode("win", windows, true, Some(Mode::Rdp), &with_viewer),
-            mode(Mode::Rdp)
-        );
-        let fallback = |console, host: &HostEnv| {
-            let picked = select_mode("win", windows, console, None, host).expect("picked");
-            assert_eq!(picked.mode, Mode::Rdp);
-            let notice = picked.notice.expect("an RDP fallback says so");
-            assert!(
-                notice.ends_with(
-                    "falling back to RDP RemoteApp (`--via rdp`), which a later release removes"
-                ),
-                "{notice}"
+        for via in [None, Some(Mode::Console)] {
+            assert_eq!(
+                select_mode("win", windows, true, via, &with_viewer),
+                mode(Mode::Console)
             );
-            notice
-        };
-        let no_device = fallback(false, &with_viewer);
+            let err = select_mode("win", windows, true, via, &no_viewer).unwrap_err();
+            assert!(err.contains("no `vmlab-hv-viewer`"), "{err}");
+            let err = select_mode("win", windows, false, via, &with_viewer).unwrap_err();
+            assert!(err.contains("window_device = true"), "{err}");
+        }
+        let no_device = select_mode("win", windows, false, None, &with_viewer).unwrap_err();
         assert!(
-            no_device.contains("`win` has no window device"),
+            no_device.starts_with("`win` has no window device"),
             "{no_device}"
         );
-        assert!(no_device.contains("window_device = true"), "{no_device}");
-        let no_viewer = host(true, false, false, true);
-        let notice = fallback(true, &no_viewer);
-        assert!(notice.contains("no `vmlab-hv-viewer`"), "{notice}");
-        // With neither the console path nor FreeRDP there is nothing to fall
-        // back to, and the refusal names both.
-        let neither =
-            select_mode("win", windows, true, None, &host(true, false, false, false)).unwrap_err();
-        assert!(neither.contains("no `vmlab-hv-viewer`"), "{neither}");
-        assert!(neither.contains("no FreeRDP 3"), "{neither}");
-        let err = select_mode("win", windows, true, Some(Mode::Console), &no_viewer).unwrap_err();
-        assert!(err.contains("vmlab-hv-viewer"), "{err}");
-        let err =
-            select_mode("win", windows, false, Some(Mode::Console), &with_viewer).unwrap_err();
-        assert!(err.contains("window_device = true"), "{err}");
         let err = select_mode(
             "web",
             GuestFamily::Linux,
@@ -999,43 +798,14 @@ mod tests {
         assert!(err.contains("Windows guest"), "{err}");
     }
 
-    /// A console open the lab daemon refuses falls back to RDP only when the
-    /// CLI chose `console` itself and the host has FreeRDP, and never for the
-    /// missing IVSHMEM driver, which `app run` installs and opens again
-    /// (apps console AC11).
+    /// The missing IVSHMEM driver is the one console refusal `app run`
+    /// answers itself: it installs the driver and opens again.
     #[test]
-    fn a_refused_console_open_falls_back_to_rdp_unless_forced() {
-        let refusal = CommandError::new(
-            ErrorCode::Unsupported,
-            "`console` needs the window device: set `window_device = true` on `win`",
-        );
-        let host = HostEnv {
-            viewer: Some(PathBuf::from("/opt/hv/vmlab-hv-viewer")),
-            ..host(true, false, false, true)
-        };
-        assert!(console_fallback(Mode::Console, None, &host, &refusal));
-        let nobody = CommandError::invalid("nobody is logged on at the console of `win`");
-        assert!(console_fallback(Mode::Console, None, &host, &nobody));
-        assert!(!console_fallback(
-            Mode::Console,
-            Some(Mode::Console),
-            &host,
-            &refusal
-        ));
-        assert!(!console_fallback(Mode::Rdp, None, &host, &refusal));
-        let no_freerdp = HostEnv {
-            freerdp: None,
-            ..host.clone()
-        };
-        assert!(!console_fallback(
-            Mode::Console,
-            None,
-            &no_freerdp,
-            &refusal
-        ));
+    fn a_missing_ivshmem_driver_is_installed_and_retried() {
         let driver = CommandError::failed("win: the helper found no IVSHMEM device");
-        assert!(!console_fallback(Mode::Console, None, &host, &driver));
         assert!(wants_window_driver(&anyhow::Error::from(driver)));
+        let nobody = CommandError::invalid("nobody is logged on at the console of `win`");
+        assert!(!wants_window_driver(&anyhow::Error::from(nobody)));
     }
 
     /// The viewer of a console session is started in app mode on the
@@ -1097,36 +867,31 @@ mod tests {
 
     /// PRD §20.1's table, row by row: a Linux guest on Wayland rides waypipe,
     /// on X11 it rides X11, and a Windows guest rides the console path on
-    /// either, or RDP as the fallback.
+    /// either.
     #[test]
     fn every_row_of_the_protocol_table_picks_its_protocol() {
         use GuestFamily::*;
         assert_eq!(
-            pick(Linux, None, &host(true, true, true, true)),
+            pick(Linux, None, &host(true, true, true)),
             mode(Mode::Waypipe)
         );
         assert_eq!(
-            pick(Linux, None, &host(true, false, true, false)),
+            pick(Linux, None, &host(true, false, true)),
             mode(Mode::Waypipe)
         );
         assert_eq!(
-            pick(Linux, None, &host(false, true, true, true)),
+            pick(Linux, None, &host(false, true, true)),
             mode(Mode::X11)
         );
         assert_eq!(
-            pick(Linux, None, &host(false, true, false, false)),
+            pick(Linux, None, &host(false, true, false)),
             mode(Mode::X11)
         );
-        // Without the window device or the viewer, RDP as the fallback,
-        // with its notice (apps console AC11).
         for host in [
-            host(true, true, true, true),
-            host(false, true, false, true),
-            host(true, false, false, true),
+            host(true, true, true),
+            host(false, true, false),
+            host(true, false, false),
         ] {
-            let picked = pick(Windows, None, &host).expect("picked");
-            assert_eq!(picked.mode, Mode::Rdp, "{host:?}");
-            assert!(picked.notice.is_some(), "{host:?}");
             let viewer = HostEnv {
                 viewer: Some(PathBuf::from("/opt/hv/vmlab-hv-viewer")),
                 ..host.clone()
@@ -1142,7 +907,7 @@ mod tests {
     /// so; with no `DISPLAY` either it refuses and names the missing waypipe.
     #[test]
     fn a_host_without_waypipe_falls_back_to_x11_or_refuses() {
-        let fell_back = pick(GuestFamily::Linux, None, &host(true, true, false, false)).unwrap();
+        let fell_back = pick(GuestFamily::Linux, None, &host(true, true, false)).unwrap();
         assert_eq!(fell_back.mode, Mode::X11);
         assert_eq!(
             fell_back.notice.as_deref(),
@@ -1151,7 +916,7 @@ mod tests {
                  back to X11 through Xwayland"
             )
         );
-        let refused = pick(GuestFamily::Linux, None, &host(true, false, false, false)).unwrap_err();
+        let refused = pick(GuestFamily::Linux, None, &host(true, false, false)).unwrap_err();
         assert!(refused.contains("no `waypipe`"), "{refused}");
         assert!(refused.contains("no X11 to fall back to"), "{refused}");
     }
@@ -1161,9 +926,9 @@ mod tests {
     #[test]
     fn no_graphical_session_is_refused_in_the_prds_words() {
         for family in [GuestFamily::Linux, GuestFamily::Windows] {
-            for via in [None, Some(Mode::Waypipe), Some(Mode::X11), Some(Mode::Rdp)] {
+            for via in [None, Some(Mode::Waypipe), Some(Mode::X11), Some(Mode::Console)] {
                 assert_eq!(
-                    pick(family, via, &host(false, false, true, true)),
+                    pick(family, via, &host(false, false, true)),
                     Err("no graphical session: neither WAYLAND_DISPLAY nor DISPLAY is set".into())
                 );
             }
@@ -1176,25 +941,21 @@ mod tests {
     fn via_overrides_the_choice_without_falling_back() {
         use GuestFamily::*;
         assert_eq!(
-            pick(Linux, Some(Mode::X11), &host(true, true, true, false)),
+            pick(Linux, Some(Mode::X11), &host(true, true, true)),
             mode(Mode::X11)
         );
         assert_eq!(
-            pick(Linux, Some(Mode::Waypipe), &host(true, true, true, false)),
+            pick(Linux, Some(Mode::Waypipe), &host(true, true, true)),
             mode(Mode::Waypipe)
         );
-        assert_eq!(
-            pick(Windows, Some(Mode::Rdp), &host(true, true, false, true)),
-            mode(Mode::Rdp)
-        );
-        let forced = pick(Linux, Some(Mode::Waypipe), &host(true, true, false, false)).unwrap_err();
+        let forced = pick(Linux, Some(Mode::Waypipe), &host(true, true, false)).unwrap_err();
         assert!(forced.contains("no `waypipe`"), "{forced}");
         assert_eq!(
-            pick(Linux, Some(Mode::Waypipe), &host(false, true, true, false)),
+            pick(Linux, Some(Mode::Waypipe), &host(false, true, true)),
             Err("`--via waypipe` needs a Wayland session: WAYLAND_DISPLAY is not set".into())
         );
         assert_eq!(
-            pick(Linux, Some(Mode::X11), &host(true, false, true, false)),
+            pick(Linux, Some(Mode::X11), &host(true, false, true)),
             Err("`--via x11` needs an X server: DISPLAY is not set".into())
         );
     }
@@ -1202,10 +963,10 @@ mod tests {
     /// A `--via` the guest family cannot serve is refused by name (PRD §20.1).
     #[test]
     fn a_protocol_the_family_cannot_serve_is_refused_by_name() {
-        let all = host(true, true, true, true);
+        let all = host(true, true, true);
         assert_eq!(
-            pick(GuestFamily::Linux, Some(Mode::Rdp), &all),
-            Err("`--via rdp` shares apps from Windows guests; `web` is a Linux guest".into())
+            pick(GuestFamily::Linux, Some(Mode::Console), &all),
+            Err("`--via console` shares apps from Windows guests; `web` is a Linux guest".into())
         );
         assert_eq!(
             pick(GuestFamily::Windows, Some(Mode::Waypipe), &all),
@@ -1217,15 +978,6 @@ mod tests {
         );
     }
 
-    /// A Windows guest with no FreeRDP on the host is refused, naming both
-    /// binaries and the config key.
-    #[test]
-    fn a_windows_guest_needs_freerdp_on_the_host() {
-        let refused = pick(GuestFamily::Windows, None, &host(true, true, true, false)).unwrap_err();
-        assert!(refused.contains("`xfreerdp3` or `xfreerdp`"), "{refused}");
-        assert!(refused.contains("`freerdp` in config.wcl"), "{refused}");
-    }
-
     /// The daemon's `unsupported` for a guest without waypipe falls back to
     /// X11 only when the host config allows it, the CLI chose waypipe itself
     /// and `DISPLAY` is set, and the notice carries the daemon's reason.
@@ -1235,7 +987,7 @@ mod tests {
             ErrorCode::Unsupported,
             "`web` has no `waypipe` on PATH for `dev`",
         );
-        let both = consenting(host(true, true, true, false));
+        let both = consenting(host(true, true, true));
         assert_eq!(
             daemon_fallback(Mode::Waypipe, None, &both, &refusal).as_deref(),
             Some("`web` has no `waypipe` on PATH for `dev`; falling back to X11 through Xwayland")
@@ -1248,7 +1000,7 @@ mod tests {
             daemon_fallback(
                 Mode::Waypipe,
                 None,
-                &consenting(host(true, false, true, false)),
+                &consenting(host(true, false, true)),
                 &refusal
             ),
             None
@@ -1266,7 +1018,7 @@ mod tests {
             ErrorCode::Unsupported,
             "`web` has no `waypipe` on PATH for `dev`",
         );
-        let unasked = host(true, true, true, true);
+        let unasked = host(true, true, true);
         assert_eq!(
             daemon_fallback(Mode::Waypipe, None, &unasked, &unsupported),
             None
@@ -1284,7 +1036,7 @@ mod tests {
                 "`web` has no `waypipe` on PATH for `dev`",
             )
         };
-        let unasked = host(true, true, true, true);
+        let unasked = host(true, true, true);
         let told = without_fallback(Mode::Waypipe, None, &unasked, unsupported());
         assert_eq!(told.code, ErrorCode::Unsupported);
         assert_eq!(
@@ -1297,7 +1049,7 @@ mod tests {
         // is no X11 to name.
         for (via, host) in [
             (Some(Mode::Waypipe), unasked.clone()),
-            (None, host(true, false, true, true)),
+            (None, host(true, false, true)),
         ] {
             assert_eq!(
                 without_fallback(Mode::Waypipe, via, &host, unsupported()).message,
@@ -1400,75 +1152,6 @@ mod tests {
                 .unwrap(),
             3
         );
-    }
-
-    /// FreeRDP starts on the agent's `ready`, which waits for the guest's RDP
-    /// listener, and not on the daemon's reply: started sooner, its
-    /// connection is refused and it gives up. A user logoff ends the session
-    /// successfully.
-    #[tokio::test]
-    async fn freerdp_starts_on_ready_and_its_exit_ends_the_session() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let bin_dir = tempfile::tempdir().unwrap();
-        let (bin, started) = (
-            bin_dir.path().join("freerdp"),
-            bin_dir.path().join("started"),
-        );
-        std::fs::write(
-            &bin,
-            format!("#!/bin/sh\ncat > '{}'\nexit 12\n", started.display()),
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let req = Request {
-            machine: "win".into(),
-            argv: vec!["notepad.exe".into()],
-            cwd: None,
-            user: None,
-            password: None,
-            verbose: false,
-            clipboard: false,
-            lab_socket: None,
-        };
-        let creds = rdp::Credentials {
-            user: "dev".into(),
-            domain: None,
-            password: Some("pw".into()),
-        };
-        let rdp_end = || {
-            let mut server = rdp::Server::bind().unwrap();
-            server.prepare(Some(&bin), &req, &creds).unwrap();
-            HostEnd::Rdp(server)
-        };
-
-        let (_dir, control, conns) = fake_daemon(vec![
-            AppRecord::Log {
-                text: "waiting for Remote Desktop to listen on 127.0.0.1:3389".into(),
-            },
-            AppRecord::Failed {
-                msg: "no listener".into(),
-            },
-        ])
-        .await;
-        let mut end = rdp_end();
-        assert!(
-            drive("win", &control, &conns, &mut end, false)
-                .await
-                .is_err()
-        );
-        assert!(!started.exists(), "FreeRDP started before `ready`");
-
-        let (_dir, control, conns) = fake_daemon(vec![AppRecord::Ready { display: None }]).await;
-        let mut end = rdp_end();
-        assert_eq!(
-            drive("win", &control, &conns, &mut end, false)
-                .await
-                .unwrap(),
-            0
-        );
-        let stdin = std::fs::read_to_string(&started).unwrap();
-        assert!(stdin.contains("/app:program:notepad.exe\n"), "{stdin}");
     }
 
     /// `failed` ends the session with the daemon's message.

@@ -883,12 +883,6 @@ pub trait Platform: Sync {
     /// capture time. Only asked of a platform advertising
     /// `features::SET_TIME`; the error names why the OS refused.
     fn set_time(&self, unix_ms: i64) -> Result<(), String>;
-    /// Make the guest able to serve `logon` a RemoteApp session (PRD §20.3):
-    /// Remote Desktop on, unlisted programs allowed, the account able to log
-    /// on remotely. The error is what the open fails with.
-    fn app_rdp_prepare(&self, _logon: &Logon) -> Result<(), String> {
-        Err("shared apps over RDP need a Windows guest".into())
-    }
     /// Make the guest log `logon`'s account on at the console at boot
     /// (apps console H7), writing only what differs; `Ok(true)` when
     /// something was written. Only asked of a platform advertising
