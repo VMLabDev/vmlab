@@ -361,7 +361,7 @@ fn vm_refusals(
     }
     // Without the resolved hardware, the vm block's own setting still says
     // whether it boots with Secure Boot.
-    if hardware.is_none() && vm.window_device && vm.secure_boot == Some(true) {
+    if hardware.is_none() && vm.window_device == Some(true) && vm.secure_boot == Some(true) {
         why.push(window_device_secure_boot(name));
     }
     why.extend(vm_hardware_refusals(

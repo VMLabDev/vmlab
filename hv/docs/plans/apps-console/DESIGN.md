@@ -728,9 +728,10 @@ control socket of `vmlab-hv` (S1 of the hv specification).
   exit code 7. `app.rdp` runs the same program over RemoteApp on the same
   guest. On helios, `just e2e::run --only apps_windows` at `10481a6f`: pass 2
   of 2 (`app.console`, `app.rdp`), exit 0. The manual checklist is
-  `CHECKLIST.md`: C1 to C7 and C9 run (two of them findings F1 and F2), the
-  Wayland host and the Venus and win3d guests not run, with the reason. What
-  the runs settled:
+  `CHECKLIST.md`: C1 to C7 and C9 run (two of them findings F1 and F2). The
+  Wayland host and the Venus and win3d guests were not run by AC8; card 1441
+  ran them later as C8, C10 and C11, and all three pass. What the runs
+  settled:
   - **K1.** The first sign-in animation of a new account covers the
     autologon desktop and takes the keys; the lab turns it off with the
     policy `EnableFirstLogonAnimation = 0` (F3 of the checklist), which the
@@ -860,6 +861,40 @@ after that removes the RDP mode, `windows/rdp.rs`, `appshare/rdp.rs`, the
 FreeRDP host dependency and the `freerdp` host config key, and amends
 ADR-0016 and PRD §20: vmlab then writes one window transport of its own, for
 the guest family that has no usable one.
+
+- **Result (AC11, 2026-12-01).** The console path is the default and RDP
+  the fallback. `window_device` on the vm block is now optional: unsaid, a
+  `windows-11` or `windows-server` VM on an x86_64 q35 machine with OVMF and
+  Secure Boot off has the device (`qemu::resolve::window_device_by_default`,
+  Q1), so the default never turns it on where validation would refuse it,
+  and `window_device = false` turns it off. Every machine runs on vmlab-hv
+  (§22.8), so this is the whole of "Windows profiles on vmlab-hv". A
+  template's build VM gets `window_device = false`. At `up`, a device that
+  was only a default does not refuse a variable store that still enforces
+  Secure Boot: the VM starts without it, the lab daemon logs why, and the
+  broker then refuses `console`. `select_mode` picks `console` for a Windows
+  guest with the device when the host has the viewer; with no `--via` it
+  otherwise picks RDP with a notice on stderr that names the reason and ends
+  "falling back to RDP RemoteApp (`--via rdp`), which a later release
+  removes". `app run` also falls back to RDP, with the same words after the
+  refusal, when it picked `console` itself and the lab daemon refuses the
+  open (not the missing IVSHMEM driver, which it installs as before), or when
+  that driver install fails. `--via console` and `--via rdp` never fall
+  back. The manual page of `app run` and the vm block reference say so. Proof:
+  the selection tests `a_windows_guest_with_the_window_device_picks_console`,
+  `a_refused_console_open_falls_back_to_rdp_unless_forced` and
+  `a_windows_guest_needs_freerdp_on_the_host`, the resolver test
+  `the_window_device_is_on_by_default_for_windows_11_and_server`, and the
+  validation test of AC4 with the default memory cases. The e2e lab
+  `apps-windows` no longer declares `window_device`, and `app.console` runs
+  `vmlab app run --clipboard` with no `--via` and checks that the viewer, not
+  FreeRDP, shows the window. On helios, `just e2e::run --only apps_windows`
+  at `ca4b91c5`: pass 3 of 3 (`app.console` with no `--via`,
+  `app.console.p2`, `app.rdp`), exit 0, on the second run; the first stopped
+  at `vmlab up` before any feature, when the agent stopped answering after the
+  first-boot reboot of the fresh guest. A Windows 11 or Server machine with Secure Boot
+  off that had no device gains it at its next start, which moves nothing
+  else (U11) but means its online snapshots of before no longer restore.
 
 ## 8. Risks
 

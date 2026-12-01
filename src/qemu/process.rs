@@ -514,6 +514,34 @@ impl LabIdentity {
         }
     }
 
+    /// The machine a hypervisor of this lab runs, from the raw cmdline
+    /// [`Self::started`] accepted: QEMU's `-name vmlab:<lab>/<machine>`, or
+    /// the machine's runtime directory vmlab-hv's `--control` lies in (whose
+    /// name is the machine's, or a digest of a name too long for a socket
+    /// path). `None` for a helper.
+    fn guest(&self, cmdline: &[u8]) -> Option<String> {
+        let argv = split_cmdline(cmdline);
+        let (argv0, args) = argv.split_first()?;
+        let name = match LabExecutable::of(argv0) {
+            Some(LabExecutable::Qemu) | None => {
+                let value = option_values(args, "-name")
+                    .into_iter()
+                    .find_map(|v| v.strip_prefix(self.name.as_bytes()))?;
+                // `-name` takes suboptions after a comma.
+                value.split(|b| *b == b',').next()?
+            }
+            Some(LabExecutable::VmlabHv) => {
+                let control = option_values(args, "--control")
+                    .into_iter()
+                    .find_map(|v| v.strip_prefix(self.runtime.as_bytes()))?;
+                // `<vms|containers>/<machine>/control.sock`
+                control.split(|b| *b == b'/').nth(1)?
+            }
+            Some(_) => return None,
+        };
+        (!name.is_empty()).then(|| String::from_utf8_lossy(name).into_owned())
+    }
+
     /// Whether a QEMU argv's `-qmp unix:<path>` lies under this lab's runtime
     /// directory. The `-name` marker carries only the lab name, which another
     /// vmlab environment (another `XDG_RUNTIME_DIR`) can use too (F5); every
@@ -598,16 +626,35 @@ const ORPHAN_TERM_WAIT: std::time::Duration = std::time::Duration::from_secs(30)
 /// How long a reap waits for the processes it sent SIGKILL.
 const ORPHAN_KILL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// A guest a reap ended: the machine's name as its hypervisor's argv gives
+/// it, and why and how it was ended, for the `up` that did it to print
+/// (docs/reviews/lab-lifecycle-2.md F16).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EndedGuest {
+    pub name: String,
+    pub reason: String,
+}
+
+/// The line a command prints for a guest a reap ended.
+pub fn ended_guest_line(guest: &EndedGuest) -> String {
+    format!("ended orphaned guest \"{}\": {}", guest.name, guest.reason)
+}
+
 /// End what a lab daemon orphaned by dying without stopping anything, and
 /// wait for it to exit before a successor opens the same disks or a release
 /// reports success. Pass the lab's `root` when known so the lab's `smbd` is
 /// covered too — an orphaned smbd holds its port against the next `up`.
+/// Returns each guest it ended; helpers (swtpm, virtiofsd, smbd) are ended
+/// too and not listed.
 ///
 /// Each process is **asked first**: an orphan can be a guest that runs, and a
 /// hypervisor that gets SIGKILL drops the disk metadata it still holds, where
 /// one that gets SIGTERM quits and flushes (QEMU and vmlab-hv both). SIGKILL
 /// is for what still runs after [`ORPHAN_TERM_WAIT`].
-pub(crate) async fn reap_lab_orphans(lab: &str, root: Option<&Path>) -> Result<(), String> {
+pub(crate) async fn reap_lab_orphans(
+    lab: &str,
+    root: Option<&Path>,
+) -> Result<Vec<EndedGuest>, String> {
     reap_orphans(lab, &LabIdentity::new(lab, root), ORPHAN_TERM_WAIT).await
 }
 
@@ -615,15 +662,17 @@ async fn reap_orphans(
     lab: &str,
     identity: &LabIdentity,
     term_wait: std::time::Duration,
-) -> Result<(), String> {
+) -> Result<Vec<EndedGuest>, String> {
+    const WHY: &str = "it ran with no lab daemon";
     let (asked, _) = signal_lab_orphans(identity, Signal::SIGTERM);
+    let mut ended = Vec::new();
     if !asked.is_empty() {
         // Nothing else tells the user that guests of the lab were ended.
         tracing::warn!(
             "lab {lab}: {} process(es) ran with no lab daemon; asked each to end (SIGTERM)",
             asked.len()
         );
-        let left = wait_orphans_gone(asked, term_wait).await;
+        let left = wait_orphans_gone(asked.clone(), term_wait).await;
         if !left.is_empty() {
             tracing::warn!(
                 "lab {lab}: {} process(es) still ran {}s after SIGTERM; killing them",
@@ -631,17 +680,42 @@ async fn reap_orphans(
                 term_wait.as_secs()
             );
         }
+        for orphan in &asked {
+            let Some(name) = &orphan.guest else { continue };
+            let how = if left.contains(orphan) {
+                format!(
+                    "it was asked to end (SIGTERM), still ran {}s later and was killed (SIGKILL)",
+                    term_wait.as_secs()
+                )
+            } else {
+                "it was asked to end (SIGTERM) and quit".to_string()
+            };
+            ended.push(EndedGuest {
+                name: name.clone(),
+                reason: format!("{WHY}; {how}"),
+            });
+        }
     }
     // A second scan: what ignored the request, what could not be asked, and
     // what was started meanwhile.
     let (killed, all_signalled) = signal_lab_orphans(identity, Signal::SIGKILL);
+    for orphan in &killed {
+        if let Some(name) = &orphan.guest
+            && !asked.contains(orphan)
+        {
+            ended.push(EndedGuest {
+                name: name.clone(),
+                reason: format!("{WHY}; it was killed (SIGKILL)"),
+            });
+        }
+    }
     if !all_signalled {
         return Err(format!(
             "could not kill all orphaned processes for lab {lab}"
         ));
     }
     if wait_orphans_gone(killed, ORPHAN_KILL_WAIT).await.is_empty() {
-        Ok(())
+        Ok(ended)
     } else {
         Err(format!(
             "orphaned processes for lab {lab} did not exit after SIGKILL"
@@ -649,14 +723,21 @@ async fn reap_orphans(
     }
 }
 
+/// One process a reap signalled: its pid and start time, which tell it from
+/// a later process under the same pid, and the guest it runs when it is a
+/// hypervisor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Orphan {
+    pid: u32,
+    started: u64,
+    guest: Option<String>,
+}
+
 /// Wait up to `within` for `processes` to exit. Returns those that still run.
-async fn wait_orphans_gone(
-    mut processes: Vec<(u32, u64)>,
-    within: std::time::Duration,
-) -> Vec<(u32, u64)> {
+async fn wait_orphans_gone(mut processes: Vec<Orphan>, within: std::time::Duration) -> Vec<Orphan> {
     let deadline = tokio::time::Instant::now() + within;
     loop {
-        processes.retain(|&(pid, started)| crate::supervisor::daemon_running(pid, Some(started)));
+        processes.retain(|o| crate::supervisor::daemon_running(o.pid, Some(o.started)));
         if processes.is_empty() || tokio::time::Instant::now() >= deadline {
             return processes;
         }
@@ -676,7 +757,7 @@ pub(crate) fn kill_build_orphans(lab: &str, runtime: &Path) -> bool {
 
 /// Send `signal` to every process of the lab. Returns those it reached, and
 /// whether it reached every one.
-fn signal_lab_orphans(identity: &LabIdentity, signal: Signal) -> (Vec<(u32, u64)>, bool) {
+fn signal_lab_orphans(identity: &LabIdentity, signal: Signal) -> (Vec<Orphan>, bool) {
     let pids = lab_orphans(&process_table(), identity);
     let mut processes = Vec::new();
     let mut all_signalled = true;
@@ -685,10 +766,13 @@ fn signal_lab_orphans(identity: &LabIdentity, signal: Signal) -> (Vec<(u32, u64)
             continue;
         };
         // A process from the scan may have exited and its PID been reused.
-        if !std::fs::read(format!("/proc/{pid}/cmdline"))
-            .is_ok_and(|cmdline| identity.started(&cmdline))
-            || !crate::supervisor::daemon_running(pid as u32, Some(started))
-        {
+        let Some(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline"))
+            .ok()
+            .filter(|cmdline| identity.started(cmdline))
+        else {
+            continue;
+        };
+        if !crate::supervisor::daemon_running(pid as u32, Some(started)) {
             continue;
         }
         if let Err(error) = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), signal)
@@ -697,7 +781,11 @@ fn signal_lab_orphans(identity: &LabIdentity, signal: Signal) -> (Vec<(u32, u64)
             tracing::warn!("could not send {signal} to orphaned process {pid}: {error}");
             all_signalled = false;
         } else {
-            processes.push((pid as u32, started));
+            processes.push(Orphan {
+                pid: pid as u32,
+                started,
+                guest: identity.guest(&cmdline),
+            });
         }
     }
     (processes, all_signalled)
@@ -1310,13 +1398,45 @@ mod tests {
         assert_eq!(orphan.stdout.take().unwrap().read_u8().await.unwrap(), b'R');
 
         let identity = LabIdentity::in_runtime(lab, None, runtime.path());
-        reap_orphans(lab, &identity, std::time::Duration::ZERO)
+        let ended = reap_orphans(lab, &identity, std::time::Duration::ZERO)
             .await
             .unwrap();
+        assert_eq!(
+            ended,
+            vec![EndedGuest {
+                name: "a".into(),
+                reason: "it ran with no lab daemon; it was asked to end (SIGTERM), still ran 0s \
+                         later and was killed (SIGKILL)"
+                    .into(),
+            }]
+        );
         assert_eq!(
             orphan.wait().await.unwrap().signal(),
             Some(nix::libc::SIGKILL)
         );
+    }
+
+    /// A reap names the guest each hypervisor runs, and no guest for a
+    /// helper.
+    #[test]
+    fn a_reaped_hypervisor_names_its_guest() {
+        let runtime = Path::new("/run/user/1000/vmlab");
+        let identity = LabIdentity::in_runtime("demo", None, runtime);
+        let run = crate::paths::lab_runtime_dir_in(runtime, "demo");
+        let run = run.display();
+        let qemu = format!(
+            "qemu-system-x86_64\0-name\0vmlab:demo/web,debug-threads=on\0-machine\0q35\0\
+             -qmp\0unix:{run}/vms/web/qmp.sock,server=on,wait=off\0"
+        );
+        let hv = format!(
+            "/usr/lib/vmlab/vmlab-hv\0--machine\0{run}/containers/db/machine.json\0\
+             --control\0{run}/containers/db/control.sock\0--paused\0"
+        );
+        let tpm = format!("swtpm\0socket\0--ctrl\0type=unixio,path={run}/vms/web/swtpm.sock\0");
+        for (cmdline, guest) in [(qemu, Some("web")), (hv, Some("db")), (tpm, None)] {
+            assert!(identity.started(cmdline.as_bytes()), "{cmdline}");
+            assert_eq!(identity.guest(cmdline.as_bytes()).as_deref(), guest);
+        }
     }
 
     /// `lab move` only refuses, so it still counts a process that mentions

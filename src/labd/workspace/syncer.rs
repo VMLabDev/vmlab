@@ -90,7 +90,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, Notify, watch};
 
-use super::apply::{Target, apply};
+use super::apply::{Failure, Target, apply};
 use super::guest::{GuestFs, GuestWatch};
 use super::halt::{self, Halt};
 use super::ignore::{GIT_IGNORE, TEMP_PREFIX, VMLAB_IGNORE, is_syncer_own, validate_entry_name};
@@ -310,6 +310,12 @@ pub struct Report {
     /// the host has never taken it, so a restore and a `destroy` refuse on it
     /// ([`Outstanding::unsaved`](super::bracket::Outstanding::unsaved)).
     pub oversize: Vec<Oversize>,
+    /// Host symlinks the guest would not create (§19.4), by name. A warning
+    /// that stays for as long as the host holds the link: the guest holds
+    /// nothing at the path, so there is no guest work behind it, and a
+    /// snapshot capture goes ahead beside it (docs/reviews/labd-sync-2.md
+    /// F19). Not [`trouble`](Report::trouble), which a capture refuses on.
+    pub symlinks_refused: Vec<Failure>,
     /// `.git`'s mutable set, waiting on a lock held on one side or the other.
     pub deferred: Vec<String>,
     /// Changes the last pass did not carry across, by name — still inside a
@@ -378,6 +384,12 @@ impl Report {
                             reason: refused.to_string(),
                         }),
                 )
+                .chain(self.symlinks_refused.iter().map(|refused| {
+                    crate::status::WorkspaceSkipStatus {
+                        path: refused.path.clone(),
+                        reason: refused.why.clone(),
+                    }
+                }))
                 .take(REPORTED)
                 .collect(),
             deferred: self.deferred.clone(),
@@ -1089,6 +1101,9 @@ async fn run(
     // Guest files the size guard refused, asked about by name every pass for
     // as long as the guest holds them (docs/reviews/labd-sync-2.md F16).
     let mut refused: Vec<Oversize> = Vec::new();
+    // Host symlinks the guest would not create, said once each and kept in
+    // the report while the host holds the link (labd-sync-2 F19).
+    let mut links_refused: Vec<Failure> = Vec::new();
     // What the passes have seen at each moved path, so a change no event has
     // named yet waits out a quiet period exactly once.
     let mut sighted = Sighted::default();
@@ -1178,6 +1193,7 @@ async fn run(
                     // No walk follows, so what the re-seed left in the guest
                     // over the cap is known only from its report.
                     refused = guest_refusals(&report.oversize);
+                    links_refused = report.symlinks_refused.clone();
                     syncer.publish(Report {
                         rescans,
                         passes,
@@ -1378,6 +1394,7 @@ async fn run(
                     flush,
                     lock_candidates: &lock_candidates,
                     refused: &refused,
+                    links_refused: &links_refused,
                     sighted: &sighted,
                     resolved: &resolutions,
                     deletions: &deletions,
@@ -1422,6 +1439,7 @@ async fn run(
                     host_dirty = done.host_deferred;
                     lock_candidates = done.locks;
                     refused = done.refused;
+                    links_refused = done.report.symlinks_refused.clone();
                     sighted = done.sighted;
                     // Found moved with no event behind them: their quiet
                     // period starts here, and an event that does arrive
@@ -1913,6 +1931,9 @@ struct Pending<'a> {
     /// none of them and no agreement names them, so the steady state asks
     /// about each by name, or the refusal would be said once and forgotten.
     refused: &'a [Oversize],
+    /// Host symlinks the guest refused on an earlier pass and that still
+    /// stand, so a pass names a refusal once and not every time it meets it.
+    links_refused: &'a [Failure],
     /// What earlier passes saw at each path that had moved, and since when.
     sighted: &'a Sighted,
     /// Who wins where, as the developer has already said.
@@ -2686,7 +2707,16 @@ async fn pass(
     // Attempted, and named where it did not take: §19.4 makes a
     // symlink-capable image a precondition, and vmlab does not work around it
     // silently.
+    // Said once: a link the pass meets again, because the host still differs
+    // from the ledger there, is the same refusal.
     for refused in &applied.symlinks_refused {
+        if pending
+            .links_refused
+            .iter()
+            .any(|said| said.path == refused.path)
+        {
+            continue;
+        }
         events.emit(
             "workspace.symlink_refused",
             json!({"machine": workspace.machine, "path": refused.path, "reason": refused.why}),
@@ -2821,11 +2851,30 @@ async fn pass(
             .map(|(path, winner)| (path.clone(), *winner)),
     );
 
-    let failed: Vec<_> = applied
-        .failures
-        .iter()
-        .chain(&applied.symlinks_refused)
-        .collect();
+    // A symlink the guest refused is not among them: it warns and carries on
+    // (§19.4), it holds no guest work, and it does not end until the image
+    // changes, so neither trouble nor a retry is any use (labd-sync-2 F19).
+    let failed: Vec<_> = applied.failures.iter().collect();
+    // A refusal stands until a pass acts at the path again, or the host no
+    // longer holds a link there.
+    let mut symlinks_refused = applied.symlinks_refused.clone();
+    symlinks_refused.extend(
+        pending
+            .links_refused
+            .iter()
+            .filter(|said| {
+                carried
+                    .actions
+                    .iter()
+                    .all(|action| action.path() != said.path)
+            })
+            .filter(|said| {
+                std::fs::symlink_metadata(workspace.host_root.join(&said.path))
+                    .is_ok_and(|meta| meta.file_type().is_symlink())
+            })
+            .cloned(),
+    );
+    symlinks_refused.sort_by(|a, b| a.path.cmp(&b.path));
     let trouble = (!failed.is_empty()).then(|| {
         format!(
             "{} workspace actions failed: {}",
@@ -2896,6 +2945,7 @@ async fn pass(
             volume: plan.volume.clone(),
             skipped: skipped.into_iter().take(REPORTED).collect(),
             oversize,
+            symlinks_refused,
             deferred: deferred
                 .into_iter()
                 .chain(rule_deferred)
@@ -3066,6 +3116,7 @@ async fn reconverge(
             .take(REPORTED)
             .collect(),
         oversize: done.oversize,
+        symlinks_refused: done.symlinks_refused,
         ..Report::default()
     })
 }
@@ -3290,6 +3341,7 @@ mod tests {
                 flush: false,
                 lock_candidates: &BTreeSet::new(),
                 refused: &[],
+                links_refused: &[],
                 sighted: &Sighted::default(),
                 resolved: &BTreeMap::new(),
                 deletions: &Deletions::default(),
@@ -3722,6 +3774,7 @@ mod tests {
                 flush: false,
                 lock_candidates: &BTreeSet::new(),
                 refused: &[],
+                links_refused: &[],
                 sighted: &Sighted::default(),
                 resolved: &BTreeMap::new(),
                 deletions: &Deletions::default(),
@@ -4140,6 +4193,7 @@ mod tests {
             flush: false,
             lock_candidates: &BTreeSet::new(),
             refused: &[],
+            links_refused: &[],
             sighted: &Sighted::default(),
             resolved: &BTreeMap::new(),
             deletions: &Deletions::default(),
@@ -6713,6 +6767,88 @@ mod tests {
         let said = format!("{refused:#}");
         assert!(said.contains("no flag for this"), "{said}");
         assert!(said.contains(super::super::bracket::NOT_A_BACKUP), "{said}");
+        syncers.stop("dev01").await;
+    }
+
+    /// Review labd-sync-2 F19, the open part (card 1445): in normal syncing a
+    /// host symlink the guest refuses (§19.4) set `trouble` and stayed owed,
+    /// so every snapshot capture of such a guest was refused. It is a warning
+    /// like a named skip: said once, kept in the report, and the capture goes
+    /// ahead beside it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_symlink_the_guest_refuses_in_normal_syncing_does_not_block_a_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("main.rs"), "seed").unwrap();
+        let (syncers, guest, _sessions) =
+            seeded_lab(dir.path(), state.path(), "/src/main.rs").await;
+        let syncer = syncers.get("dev01").await.unwrap();
+        let settled = {
+            let syncer = syncer.clone();
+            eventually(move || syncer.report().passes > 0).await
+        };
+        assert!(settled, "{:?}", syncer.report());
+
+        guest.refuse_symlinks();
+        std::os::unix::fs::symlink("main.rs", dir.path().join("link.rs")).unwrap();
+        let refused = {
+            let syncer = syncer.clone();
+            eventually(move || {
+                syncer
+                    .report()
+                    .symlinks_refused
+                    .iter()
+                    .any(|said| said.path == "link.rs")
+            })
+            .await
+        };
+        assert!(
+            refused,
+            "the refusal was never reported: {:?}",
+            syncer.report()
+        );
+
+        // Two captures, each with its pre-flight flush: both go ahead.
+        syncers.before_capture("dev01", None, false).await.unwrap();
+        syncers.before_capture("dev01", None, false).await.unwrap();
+        let report = syncer.report();
+        assert!(report.trouble.is_none(), "{:?}", report.trouble);
+        assert!(report.unsynced.is_empty(), "{:?}", report.unsynced);
+        assert_eq!(
+            report
+                .symlinks_refused
+                .iter()
+                .map(|said| said.path.as_str())
+                .collect::<Vec<_>>(),
+            ["link.rs"],
+        );
+        let projected = report.project();
+        assert!(
+            projected
+                .skipped
+                .iter()
+                .any(|skip| skip.path == "link.rs" && skip.reason.contains("§19.4")),
+            "{:?}",
+            projected.skipped
+        );
+        assert!(guest.get("/src/link.rs").is_none(), "{:?}", guest.paths());
+
+        // Said once, across the passes the captures ran.
+        let said = events_of(state.path())
+            .into_iter()
+            .filter(|(name, data)| name == "workspace.symlink_refused" && data["path"] == "link.rs")
+            .count();
+        assert_eq!(said, 1);
+
+        // The link goes from the host, and the warning goes with it.
+        std::fs::remove_file(dir.path().join("link.rs")).unwrap();
+        syncers.before_capture("dev01", None, false).await.unwrap();
+        let cleared = {
+            let syncer = syncer.clone();
+            eventually(move || syncer.report().symlinks_refused.is_empty()).await
+        };
+        assert!(cleared, "{:?}", syncer.report());
         syncers.stop("dev01").await;
     }
 
