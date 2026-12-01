@@ -2041,9 +2041,9 @@ fn check_window_device(vm: &Vm, profile: Option<&str>, issues: &mut IssueList) {
     let name = &vm.name;
     let family = login_family(profile);
     // Unsaid, a profile that has the device by default (AC11) may size it.
-    let declared = vm.window_device.unwrap_or_else(|| {
-        crate::qemu::resolve::window_device_by_default(profile)
-    });
+    let declared = vm
+        .window_device
+        .unwrap_or_else(|| crate::qemu::resolve::window_device_by_default(profile));
     if let Some(size) = vm.window_device_memory {
         if !declared {
             issues.push(Issue::at(

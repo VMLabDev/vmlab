@@ -1338,9 +1338,15 @@ mod tests {
         };
         let default = Some(vmlab_hv_proto::machine::WindowDisplay::default_memory_bytes());
         for profile in ["windows-11", "windows-server"] {
-            assert_eq!(device(&format!("profile = \"{profile}\"")), default, "{profile}");
             assert_eq!(
-                device(&format!("profile = \"{profile}\" window_device_memory = 1GiB")),
+                device(&format!("profile = \"{profile}\"")),
+                default,
+                "{profile}"
+            );
+            assert_eq!(
+                device(&format!(
+                    "profile = \"{profile}\" window_device_memory = 1GiB"
+                )),
                 Some(1 << 30),
                 "{profile}"
             );
@@ -1357,9 +1363,16 @@ mod tests {
             }
         }
         for profile in ["windows-10", "windows-legacy", "linux-modern"] {
-            assert_eq!(device(&format!("profile = \"{profile}\"")), None, "{profile}");
+            assert_eq!(
+                device(&format!("profile = \"{profile}\"")),
+                None,
+                "{profile}"
+            );
         }
-        assert_eq!(device("profile = \"windows-10\" window_device = true"), default);
+        assert_eq!(
+            device("profile = \"windows-10\" window_device = true"),
+            default
+        );
     }
 
     #[test]

@@ -969,15 +969,18 @@ mod tests {
             notice
         };
         let no_device = fallback(false, &with_viewer);
-        assert!(no_device.contains("`win` has no window device"), "{no_device}");
+        assert!(
+            no_device.contains("`win` has no window device"),
+            "{no_device}"
+        );
         assert!(no_device.contains("window_device = true"), "{no_device}");
         let no_viewer = host(true, false, false, true);
         let notice = fallback(true, &no_viewer);
         assert!(notice.contains("no `vmlab-hv-viewer`"), "{notice}");
         // With neither the console path nor FreeRDP there is nothing to fall
         // back to, and the refusal names both.
-        let neither = select_mode("win", windows, true, None, &host(true, false, false, false))
-            .unwrap_err();
+        let neither =
+            select_mode("win", windows, true, None, &host(true, false, false, false)).unwrap_err();
         assert!(neither.contains("no `vmlab-hv-viewer`"), "{neither}");
         assert!(neither.contains("no FreeRDP 3"), "{neither}");
         let err = select_mode("win", windows, true, Some(Mode::Console), &no_viewer).unwrap_err();
@@ -1024,7 +1027,12 @@ mod tests {
             freerdp: None,
             ..host.clone()
         };
-        assert!(!console_fallback(Mode::Console, None, &no_freerdp, &refusal));
+        assert!(!console_fallback(
+            Mode::Console,
+            None,
+            &no_freerdp,
+            &refusal
+        ));
         let driver = CommandError::failed("win: the helper found no IVSHMEM device");
         assert!(!console_fallback(Mode::Console, None, &host, &driver));
         assert!(wants_window_driver(&anyhow::Error::from(driver)));
