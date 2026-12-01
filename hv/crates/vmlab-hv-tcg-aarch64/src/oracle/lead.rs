@@ -35,6 +35,9 @@ pub enum Lead {
     NeoverseN1,
     /// T2: `-cpu max,sve=off,sme=off,pauth=off` (M2b, M2c).
     Max,
+    /// `max` with pointer authentication by QARMA5 (`pauth-qarma5=on`,
+    /// M2c), our core as `vmlab-v8.5-pauth` (card Y13).
+    MaxPauth,
 }
 
 /// The bits of PSTATE that an Armv8.0 CPU with EL0 and EL1 in AArch64 has:
@@ -60,7 +63,16 @@ fn meaning_of(model: &CpuModel, name: &str) -> u64 {
     let bit = |extension, bit: u32| if has(extension) { 1u64 << bit } else { 0 };
     match name {
         "SCTLR_EL1" => {
-            bit(Extensions::PAN, 23) | bit(Extensions::LSE2, 6) | bit(Extensions::SPECRES, 10)
+            // EnIA, EnIB, EnDA and EnDB on a model with pointer
+            // authentication (card Y13).
+            let pac = if model.pac.is_some() {
+                1 << 31 | 1 << 30 | 1 << 27 | 1 << 13
+            } else {
+                0
+            };
+            pac | bit(Extensions::PAN, 23)
+                | bit(Extensions::LSE2, 6)
+                | bit(Extensions::SPECRES, 10)
         }
         "SPSR_EL1" | "PSTATE" => bit(Extensions::PAN, 22) | bit(Extensions::UAO, 23),
         _ => 0,
@@ -78,7 +90,18 @@ pub const WHY_LATER: &str = "a register that the leader has and the model does n
 pub const WHY_ID: &str = "an identification value: the leader is another CPU than the model";
 
 impl Lead {
-    pub const ALL: [Self; 3] = [Self::CortexA53, Self::NeoverseN1, Self::Max];
+    pub const ALL: [Self; 4] = [
+        Self::CortexA53,
+        Self::NeoverseN1,
+        Self::Max,
+        Self::MaxPauth,
+    ];
+
+    /// `max`, with or without pointer authentication: the rules of T2 to
+    /// T5 that name that leader.
+    pub fn is_max(self) -> bool {
+        matches!(self, Self::Max | Self::MaxPauth)
+    }
 
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|lead| lead.name() == name)
@@ -89,6 +112,7 @@ impl Lead {
             Self::CortexA53 => "cortex-a53",
             Self::NeoverseN1 => "neoverse-n1",
             Self::Max => "max",
+            Self::MaxPauth => "max-pauth",
         }
     }
 
@@ -98,6 +122,7 @@ impl Lead {
             Self::CortexA53 => None,
             Self::NeoverseN1 => Some("neoverse-n1"),
             Self::Max => Some("max,sve=off,sme=off,pauth=off"),
+            Self::MaxPauth => Some("max,sve=off,sme=off,pauth-qarma5=on"),
         }
     }
 
@@ -107,6 +132,7 @@ impl Lead {
             Self::CortexA53 => &sysreg::QEMU_CORTEX_A53,
             Self::NeoverseN1 => &sysreg::QEMU_NEOVERSE_N1,
             Self::Max => &sysreg::V8_5,
+            Self::MaxPauth => &sysreg::V8_5_PAUTH,
         }
     }
 
@@ -114,7 +140,7 @@ impl Lead {
     /// model (`MAX_RESETS`).
     pub fn resets(self) -> &'static [(&'static str, u64)] {
         match self {
-            Self::Max => &MAX_RESETS,
+            Self::Max | Self::MaxPauth => &MAX_RESETS,
             _ => &[],
         }
     }
@@ -125,11 +151,12 @@ impl Lead {
             Self::CortexA53 => include_str!("../../tests/qemu-cortex-a53-sysregs.txt"),
             Self::NeoverseN1 => include_str!("../../tests/qemu-neoverse-n1-sysregs.txt"),
             Self::Max => include_str!("../../tests/qemu-max-sysregs.txt"),
+            Self::MaxPauth => include_str!("../../tests/qemu-max-pauth-sysregs.txt"),
         }
     }
 
     pub fn probe(self) -> &'static Probe {
-        static PROBES: [OnceLock<Probe>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        static PROBES: [OnceLock<Probe>; 4] = [const { OnceLock::new() }; 4];
         PROBES[self as usize].get_or_init(|| probe::parse(self.probe_text()))
     }
 
@@ -207,8 +234,7 @@ impl Lead {
     /// mask of the model: T5. Empty for the leader of phase 3d, whose
     /// differences are `sysreg::QEMU_DIFFERENCES` and `system::agreed`.
     pub fn excluded(self) -> &'static BTreeMap<u16, String> {
-        static EXCLUDED: [OnceLock<BTreeMap<u16, String>>; 3] =
-            [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        static EXCLUDED: [OnceLock<BTreeMap<u16, String>>; 4] = [const { OnceLock::new() }; 4];
         EXCLUDED[self as usize].get_or_init(|| {
             if self.masked() {
                 probe::differences(self.model(), self.resets(), self.probe(), &|row| {
@@ -274,7 +300,7 @@ impl Lead {
                 ));
             }
         }
-        if self != Self::Max {
+        if !self.is_max() {
             return None;
         }
         outside_records()
@@ -289,7 +315,7 @@ impl Lead {
     /// `WFIT` is an `MSR` of no register to it). An executed encoding of
     /// such a record is no part of the executed phase (T3, card Y9).
     pub fn listed_outside(self, word: u32) -> Option<&'static str> {
-        if self != Self::Max {
+        if !self.is_max() {
             return None;
         }
         outside_records()
@@ -308,12 +334,31 @@ impl Lead {
         } else {
             sysreg::reg::SPSR_EL1
         };
-        if self == Self::Max
-            && encoding == super::asm::ERET
+        if self.is_max()
+            && (encoding == super::asm::ERET || encoding & !(1 << 10) == 0xd69f_0bff)
             && state.context.el != 0
             && state.system.regs[spsr] & 0x10 != 0
         {
             return Some("a return to AArch32, which max has at EL1 and the model does not");
+        }
+        // Against `max` with pointer authentication: a size of a half
+        // outside 16 to 39, which the code field of `max` takes as FEAT_TTST
+        // (up to 48) and FEAT_LVA (down to 12) have it, and the model does
+        // not (card Y13).
+        if self == Self::MaxPauth
+            && encoding & 0xffe0_0000 == 0xd500_0000
+            && state.context.el != 0
+            && sysreg::find((encoding >> 5) as u16)
+                .is_some_and(|row| ROWS[sysreg::redirect_at(row, state.context.el)].name == "TCR_EL1")
+        {
+            let value = match encoding & 31 {
+                31 => 0,
+                rt => x[rt as usize],
+            };
+            let sizes = [value & 63, value >> 16 & 63];
+            if sizes.iter().any(|size| !(16..=39).contains(size)) {
+                return Some("a size of a half that max takes with FEAT_TTST or FEAT_LVA (Y13)");
+            }
         }
         // `MSR <register>, Xt` at EL1 with a bit outside the mask of the
         // model that is not the bit of our reset. The stream puts the mask
@@ -356,7 +401,7 @@ impl Lead {
             },
             // `vmlab-v8.5`: the 4K and the 16K granule (card Y7), and 40
             // bits, with its system features (card Y6).
-            Self::Max => Profile {
+            Self::Max | Self::MaxPauth => Profile {
                 granules: &[12, 14],
                 pa_bits: 40,
                 strict: true,
@@ -469,6 +514,8 @@ mod tests {
         for (lead, sctlr, spsr) in [
             (Lead::NeoverseN1, 0x078d_d3bf, 0xf0f0_13df),
             (Lead::Max, 0x078d_d7ff, 0xf1f0_13df),
+            // EnIA, EnIB, EnDA and EnDB (card Y13).
+            (Lead::MaxPauth, 0xcf8d_f7ff, 0xf1f0_13df),
         ] {
             // EIS and EOS keep the value of our reset: one.
             let (mask, fixed) = lead.write_mask(row("SCTLR_EL1")).unwrap();
@@ -491,7 +538,7 @@ mod tests {
     fn a_stream_for_a_later_leader_writes_inside_the_mask_and_names_no_register_of_t5() {
         use crate::oracle::asm::{self, reg};
         use crate::oracle::stream::Generator;
-        for lead in [Lead::NeoverseN1, Lead::Max] {
+        for lead in [Lead::NeoverseN1, Lead::Max, Lead::MaxPauth] {
             let mut generator = Generator::new(7);
             generator.lead = lead;
             let words = generator.system_image(0x4200_0000, 20_000);

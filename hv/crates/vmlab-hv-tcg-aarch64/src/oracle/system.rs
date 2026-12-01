@@ -10,6 +10,7 @@
 //! does not have (debug exceptions, V3). `safe_value` holds those limits.
 
 pub mod el2;
+pub mod pauth;
 
 use super::asm::{self, reg};
 use super::stream::{Generator, Rng, records_of};
