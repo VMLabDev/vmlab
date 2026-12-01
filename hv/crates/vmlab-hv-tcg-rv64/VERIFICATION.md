@@ -1,4 +1,4 @@
-# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256), C3 (#1257), C4 (#1276), C6 (#1322), C7 (#1338), C8 (#1323), C8b (#1339), C9 (#1384), C10 (#1385), C11 (#1401) and C12 (#1406)
+# Verification of the riscv64 core, cards C1 (#1251), C2 (#1256), C3 (#1257), C4 (#1276), C6 (#1322), C7 (#1338), C8 (#1323), C8b (#1339), C9 (#1384), C10 (#1385), C11 (#1401), C12 (#1406) and the display (#1442)
 
 Card C3 (F and D) follows the part of C2, and card C4 (privilege, the CSRs,
 PMP and translation) is the last part of this file.
@@ -1989,4 +1989,113 @@ them.
 ## Sources
 
 None beyond those of C11. No QEMU source was read (X1), no GPL emulator
+was used (X2).
+
+# Card #1442: the display, virtio-gpu, the xHCI keyboard and tablet, and the e2e screenshot
+
+The follow-up of Q3 (answer O1) and of row R2 of the table in V4: the
+riscv64 `virt` machine takes the 2D virtio-gpu and the xHCI of the USB
+tablet and keyboard of the aarch64 machine, with no new device. All
+numbers come from helios on 2026-12-01.
+
+## What the card holds
+
+- `vmlab-hv-vmm/src/riscv_virt.rs`: `display` (a 2D virtio-gpu, no ROM,
+  no host GPU), `tablet` and `usb_keyboard` are no longer refused. The
+  two functions are placed after the NICs by the slot-placing code of C7,
+  so each takes INTA of its slot on PLIC sources 32 to 35 and has no MSI.
+  The GPU is the machine's video and the xHCI its input, as on aarch64:
+  the display sockets, the input path, the xHCI poll, reset and snapshots
+  are the shared code of `VmShared`. `usb` (passthrough, R3) stays
+  refused. A keyboard without the tablet's xHCI is refused.
+- `src/labd/hypervisor/vmlab_hv/describe.rs`: a riscv64 VM whose profile
+  names a display gets the virtio-gpu after its NICs and the xHCI after
+  that, with `usb_keyboard`, as `describe::virt` does for aarch64. A VM
+  with no display device is headless and its xHCI takes the slot after
+  the NICs.
+- `src/config/hypervisor.rs`: the display device is no longer left out.
+  A display device other than `virtio-gpu-pci` is refused by name, as on
+  aarch64. `emulated_display_left_out` is gone, and `labd/vm.rs` gives a
+  riscv64 VM with a display device its screen, input and recording verbs.
+- e2e: `rv01` of `admin-lab` is described with the display, the tablet
+  and the keyboard, and `arch.emulated` takes a screenshot of it on
+  vmlab-hv after the UEFI shell.
+
+## Tests in `ci::check`
+
+- `riscv_virt::tests::the_display_and_the_xhci_of_the_tablet_and_keyboard_are_pci_functions_on_intx`:
+  1af4:1050 class 0380 in its slot and 1b36:000d class 0c0330 in its
+  slot, each with interrupt pin INTA, the keyboard and the tablet on the
+  root ports of the xHCI, and the display sockets served.
+- `riscv_virt::tests::a_description_that_is_not_a_riscv64_virt_machine_is_refused_by_name`:
+  `virtio-vga`, a display ROM, `usb_keyboard` without the tablet and
+  `usb` are refused by name.
+- S1 without a host asset,
+  `riscv_acceptance::a_riscv64_virt_machine_with_a_display_serves_its_screen_and_its_input`:
+  the control socket says `Display` and `Input`, both display sockets are
+  served, the screen is the 640x480 placeholder before a driver, keys and
+  pointer moves go in while an M-mode guest counts, and an online snapshot
+  with the two functions saves and loads (the count comes back).
+- vmlab: `a_riscv64_vm_is_the_emulated_riscv_virt_machine_in_qemus_slots`
+  (display at 6 and xHCI at 7 after the NIC at 5, headless xHCI at 6),
+  `a_riscv64_vm_is_refused_what_its_virt_machine_lacks_by_name`
+  (`virtio-gpu` and `virtio-vga` taken, `std` and `ramfb` refused) and
+  `every_riscv64_linux_template_selects_vmlab_hv_with_its_display`.
+
+## The proof (S1 with the assets, outside `ci::check`)
+
+`riscv_acceptance.rs` in `vmlab-hv`, release build at `72d85e1b`, with
+`VMLAB_HV_FIRMWARE_DIR_RISCV64` set to the bundle of the e2e image
+(OpenSBI 1.8.1-1, EDK2 `2026.08+ds-2-vmlab` of `guest/build-riscv-virt.sh`)
+and `VMLAB_HV_TEST_RISCV_DEBIAN` set to `debian-13` 13.20261001.0. 3 of 3
+passed. Both tests skip without their assets and wait for the guest with no
+time limit (`vmlab_ci_no_host_assets`).
+
+- `edk2_shows_the_vmlab_logo_and_its_shell_on_the_virtio_gpu_and_reads_the_usb_keyboard`
+  (P4): a frame of the virtio-gpu before the shell holds
+  `guest/logo/Logo.bmp` pixel for pixel, at (543, 371) of 1280x800. The
+  UEFI shell then ran `echo vmlab-usb-keyboard`, typed as qcodes over the
+  display socket on the USB keyboard of the xHCI, and the shell's screen
+  has 6,634 lit pixels.
+- `debian_shows_its_console_on_the_virtio_gpu_and_reads_the_usb_keyboard_and_tablet`:
+  the guest's kernel says `xhci_hcd 0000:00:04.0`, `input: QEMU QEMU USB
+  Keyboard`, `input: QEMU QEMU USB Tablet`, `[drm] Initialized virtio_gpu`
+  and `fb0: virtio_gpudrmfb frame buffer device`. `/proc/interrupts` has
+  `xhci-hcd:usb1` on PLIC 32 (slot 4) and the GPU (`virtio2`, slot 3) on
+  PLIC 35, both counting up. With `login:` on tty1, the screen is 1280x800,
+  1,146 lit pixels, and tesseract reads `Debian GNU/Linux 13 debian tty1`
+  and `debian login:` on it. Keys (left shift) and pointer moves sent over
+  the display socket arrive in the guest: the first 24-byte events read
+  from `/dev/input/by-id/usb-QEMU_QEMU_USB_Keyboard_68284-…-event-kbd`
+  are `EV_MSC` `MSC_SCAN` 0x700e1, and from
+  `usb-QEMU_QEMU_USB_Tablet_28754-…-event-mouse` `EV_ABS` `ABS_X`.
+
+## e2e
+
+`VMLAB_E2E_IMAGE=vmlab-e2e-b1442 VMLAB_BUILD_IMAGE=vmlab-build-b1442
+just e2e::run --only admin --hypervisor vmlab` at `c2883a40` (the e2e and
+machine code of this card): `rv01` described with `"display": {"device":
+"virtio-gpu"}`, a tablet and `usb_keyboard`, OpenSBI v1.8 and `Shell>` on
+its serial log, `vmlab vm screenshot rv01` wrote a PNG, `PASS
+arch.emulated`, and the suite ended `pass: 12 (of 12) on vmlab-hv through
+phase 4 excluding phase 3`.
+
+## Speed
+
+The core and the headless machine did not change. The bench pin of #1205
+(`bench/run.py --backend vmlab-hv --arch riscv64 --vcpus 1 --repeats 3
+--suite boot --guest debian-13`, the release binary of this card, cores
+12, 15, 28 and 31 under load) gave 68.4, 54.6 and 68.3 s to agent ready,
+median 68.3 s, against C10's 65.2 s (65.2, 70.8, 54.1): the same within
+the spread.
+The same binary with the display, the Debian S1 test above three more
+times at `95e7beb1` (not pinned, 2048 MiB): agent ready after 65.6, 66.6
+and 70.4 s, median 66.6 s, each run passing. The virtio-gpu, the xHCI and
+the guest's framebuffer console add no time that the spread of the
+headless rows can show.
+
+## Sources
+
+No document of a device was read for this card: the two functions are
+those of #1225, unchanged. No QEMU source was read (X1), no GPL emulator
 was used (X2).
