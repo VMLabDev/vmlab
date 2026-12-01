@@ -401,19 +401,24 @@ fn an_exception_return_that_is_itself_checked_leaves_btype_0() {
 #[test]
 fn a_cached_block_after_an_indirect_branch_is_checked_too() {
     // The run loop takes a block that it translated before without a
-    // lookup of its own: the second and third runs find both blocks
-    // cached, and the check still holds.
+    // lookup of its own. A first run enters the target without a branch,
+    // which translates its block; then the branch finds it cached, and
+    // the check still holds.
     for jit in [false, true] {
         let code = branch(9, false);
-        let mut machine = Machine::new(&V8_5_BTI, &code, true, &[asm::NOP, HVC], true, jit);
-        for run in 0..3 {
-            let taken = machine.run().map(|(exception, ..)| exception);
-            assert_eq!(taken, Some(Exception::BranchTarget(3)), "run {run}, JIT {jit}");
-        }
-        let mut machine = Machine::new(&V8_5_BTI, &code, true, &[BTI_J, asm::NOP, HVC], true, jit);
-        for run in 0..3 {
-            assert_eq!(machine.run(), None, "run {run}, JIT {jit}");
-            assert_eq!(machine.cpu.state.btype, 0, "run {run}, JIT {jit}");
+        for (target, expected) in [
+            (vec![asm::NOP, HVC], Some(Exception::BranchTarget(3))),
+            (vec![BTI_J, asm::NOP, HVC], None),
+        ] {
+            let mut machine = Machine::new(&V8_5_BTI, &code, true, &target, true, jit);
+            for run in 0..3 {
+                machine.cpu.state.set_pc(TARGET);
+                let stop = machine.cpu.run(1000);
+                assert!(matches!(stop, Stop::Hypercall { .. }), "{stop:?}");
+                let taken = machine.run().map(|(exception, ..)| exception);
+                assert_eq!(taken, expected, "run {run}, JIT {jit}");
+                assert_eq!(machine.cpu.state.btype, 0, "run {run}, JIT {jit}");
+            }
         }
     }
 }
