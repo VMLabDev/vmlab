@@ -95,7 +95,7 @@ a part compare the model with our reading of a document, not with a chip.
 - **Two assumptions of the card are not exact.** m1n1 is MIT only up to
   v1.9.9 (W3, Q2). And "the Asahi kernel" is two things: mainline Linux,
   which has the drivers of stages G1 and G2, and the Asahi fork, which alone
-  has the display coprocessor driver (W5, *from memory*: Z19 checks it).
+  has the display coprocessor driver (W5, checked by Z19: I11).
 
 ## Sources: what a card may read
 
@@ -105,7 +105,7 @@ a part compare the model with our reading of a document, not with a chip.
 | W2 | m1n1 up to v1.9.9 (`AsahiLinux/m1n1`, tag `v1.9.9`) | MIT | What the stage after ours reads and writes. `3d:S8` already allows it. |
 | W3 | m1n1 from v2.0.0 | GPL-2.0-or-later (its README, read at `5d915bad` of 2026-11-25) | Run as a guest. Read for facts only under D3, by Q2. This document used W2 only. |
 | W4 | Mainline Linux: `arch/arm64/boot/dts/apple/` (GPL-2.0+ OR MIT) and the drivers for Apple hardware (GPL-2.0), read at `7cd8495c` of 2026-11-28 | GPL, and MIT for the trees | Addresses, interrupt numbers, which driver binds to what, and what each driver expects of its device. Read for facts under D3. |
-| W5 | The Asahi fork of Linux (`AsahiLinux/linux`): the drivers that mainline lacks, first of all the display coprocessor (DCP, *from memory*) | GPL-2.0 | As W4, for stage G3. Not read for this document. |
+| W5 | The Asahi fork of Linux (`AsahiLinux/linux`): the drivers that mainline lacks, first of all the display coprocessor (DCP, *from memory*) | GPL-2.0 | As W4, for stage G3. Read by Z19 at tag `asahi-7.3.4-2` (section "G3 in detail"). |
 | W6 | U-Boot (`u-boot/u-boot`, read at `ece349ad`): `configs/apple_m1_defconfig`, the drivers under `arch/arm/mach-apple` and beside it | GPL-2.0+ | What U-Boot needs of the machine. Read for facts, under the device rule of `hv/AGENTS.md`. |
 | W7 | OpenBSD/arm64, which runs on the same machines with drivers of its own (`aplintc`, `aplpmgr`, `aplns`, `apldart`, `aplsmc`, *from memory*) | ISC | A second readable text for device behaviour, and a second guest (P8). The card that first reads a file checks its header. |
 | W8 | Standards: NVM Express, xHCI, USB, the Devicetree specification, the Mach-O file format as LLVM documents and implements it (`3d:S1` licence) | documents | The parts that are not Apple's. |
@@ -807,7 +807,8 @@ D2 asks that the design stops where only an Apple binary could answer.
   and is read in Z16.
 - **U5.** Which display protocol version to speak, and how large its part
   that a console and a desktop use is. Z19 is a paper spike before any DCP
-  code.
+  code. Settled by Z19: 13.5, 13 calls and 5 callbacks for a console (I6),
+  and the cards Z23 to Z30 (section "G3 in detail").
 - **U6.** Whether distribution kernels for these machines have the
   virtio-mmio driver. Z7. Settled in `Z7-REPORT.md` for one: the kernel of Asahi's
   Arch Linux ARM packages (Linux 7.2.12) has virtio-mmio and virtio-net as
@@ -867,7 +868,7 @@ named `v8x:Yn`.
 Z1 and Z4 have no dependency on each other, and Z4 waits only for cards of
 #1235. So two agents start at once, beside the cards of #1235. Z10 can start
 today. Z10 is built (card #1292): its proof is in
-`verification-z10.md`. The cards of N25 are written by Z19.
+`verification-z10.md`. The cards of N25 are written by Z19: Z23 to Z30.
 
 Z2 is built (card #1334): its proof is in `Z2-REPORT.md`.
 
@@ -950,7 +951,235 @@ guards the coprocessor's own DMA, its RTKit buffers, and not the I/O,
 which the NVMMU's TCBs name (its finding F1, against K4's note). A disk
 on `bus = "apple_nvme"` is the namespace.
 
+Z19 is done (card #1483): its result is the section "G3 in detail: the
+display coprocessor" below. It settles U5 and sizes N25 as the cards Z23
+to Z30.
+
 The lead files the cards. This document creates none.
+
+## G3 in detail: the display coprocessor (Z19)
+
+The paper spike of row Z19. It adds no feature code. The codes `I1` to
+`I14` are new and stable. Cards Z23 to Z30 are new rows of the card list.
+
+### What was read
+
+- **W5 at tag `asahi-7.3.4-2`** (commit `201be96d`, 2026-11-16, Linux
+  7.3.4): `drivers/gpu/drm/apple/` whole, 12,711 lines (*measured*:
+  `dcp.c` 1,417, `iomfb_template.c` 1,495, `afk.c` 1,181, `parser.c`
+  1,066, `apple_drv.c` 713, `plane.c` 670, `dptxep.c` 640, `iomfb.c` 570,
+  the three version files about 115 each), `drivers/iommu/apple-dart.c`,
+  `drivers/soc/apple/Kconfig`, and `arch/arm64/boot/dts/apple/t8103.dtsi`,
+  `t8103-jxxx.dtsi` and `t8103-j274.dts` of the fork. The licence of the
+  DRM files is `GPL-2.0-only OR MIT` (their SPDX lines). Read for facts
+  under D3. Nothing is copied.
+- **W2, m1n1 v1.9.9** (the pin of P7): `src/kboot.c`, `src/display.c`,
+  `src/dcp.c`, `src/dcp_iboot.c`, `src/firmware.c`, `src/cpufreq.c`.
+- **W3, m1n1 at `5d915bad`** (GPL-2.0-or-later, read for facts under Q2):
+  the same files, for the differences from v1.9.9.
+- **W4 at `7cd8495c`** has no `drivers/gpu/drm/apple` (the GitHub contents
+  API answers 404 for that path, and 200 for `drivers/gpu/drm/adp`, the
+  Touch Bar pipe). So the *from memory* line of the summary holds: only the
+  fork has the DCP driver.
+
+### The findings
+
+- **I1. The protocol version is a property of the Linux tree, written by
+  m1n1 from the ADT.** The driver reads `apple,firmware-compat` from its
+  node and accepts `12.3.0`, `13.5.0`, `14.7.0`, and `13.3.0` when
+  `apple,firmware-version` is `13.5.0` (`dcp_check_firmware_version`).
+  Anything else is "not supported", and the driver does not bind. m1n1
+  writes both properties (`dt_set_dcp_firmware`) from the OS firmware
+  version, which it parses from the string `firmware-version` of the ADT's
+  `/chosen` (`firmware_init`). m1n1 v1.9.9 maps 12.3.1 and 12.4 to 12.3,
+  13.5 beta 4, 13.5 and 13.6.1 to 13.5, and every other version to itself.
+  v1.9.9 has no 14.7 in its table. W3 adds 14.7.
+- **I2. Today's ADT string makes the driver refuse.** `apple.rs` writes
+  `iBoot-7429.61.2`, which m1n1's table names 12.1. m1n1 then writes
+  `12.1.0` as the compatible version, and the driver does not bind. The
+  first card of N25 changes the string ("U5 settled" below).
+- **I3. Three versions, one transport.** The versions differ in the tags
+  of the calls (13.5 names `start_signal` `A401` and `swap_submit` `A408`,
+  14.7 names the latter `A407`), in the numbers of the callbacks (12.3
+  `D116` is 13.5 `D120`), in one callback that 12.3 lacks (`D6`,
+  `set_frame_sync_props`), and in the layout of the swap request (a second
+  array of five surfaces from 13.2, six from 14.0, the backlight field
+  from 14.7). The transport,
+  the boot order and the meaning of each call are the same. A version is a
+  table of tags and numbers and two struct layouts.
+- **I4. The DCP is an ASC with four RTKit endpoints that Linux starts on
+  J274.** The node is `apple,t8103-dcp` at `0x2_31c0_0000` (`CPU_CONTROL`
+  at +0x44, `RUN` bit 4, as Z8's ASC), with its mailbox at `0x2_31c0_8000`
+  and AIC IRQs 427 to 430. Linux sets `RUN`, boots RTKit (Z8's
+  conversation), and starts these application endpoints (`dcp_start`):
+  `0x20` system (AFK), `0x28` DP-AV service (AFK, only without a panel,
+  which J274 has), and `0x37` IOMFB. `0x29` (audio) starts only with the
+  module parameter `hdmi_audio`. `0x23` (the iBoot interface) and `0x2a`
+  (DPTX) start only with a `dp-phy`, which J274 has not: its HDMI port has
+  no Type-C PHY. `0x21`, `0x22`, `0x2b` and `0x2d` are never started.
+- **I5. The IOMFB transport** (`iomfb.c`): the AP allocates 1 MiB of
+  shared memory and sends `SET_SHMEM` with its DART address. The DCP
+  answers `INITIALIZED`. Every later message names a context (callback 0,
+  command 2, async 3, out-of-band callback 4, command 6, async 7), an
+  offset and a length in the shared memory. A packet is a header (a
+  reversed four-character tag, the input length, the output length), the
+  input, then room for the output, aligned to 64 bytes. Calls nest up to
+  depth 8, each answered by an ack on the same context. The AP's calls
+  are tags `Annn`. The DCP's callbacks are tags `Dnnn`, and the AP has a
+  handler for 64 of them in 13.5.
+- **I6. What a console uses**, in 13.5 tags. The DCP model answers 13
+  calls and makes 5 callbacks:
+  1. Boot: the AP calls `A401` start_signal. Inside it the DCP calls
+     back `D120` (boot_1), and inside that the AP calls `A373`
+     set_create_dfb, `A445` create_default_fb, `A029`
+     setup_video_limits, `A466` flush_supports_power, `A000`
+     late_init_signal and `A463` set_display_refresh_properties, then
+     acks `D120`.
+  2. The modes: the DCP sends the dictionaries `TimingElements` (each mode
+     with its `ColorModes`) and `DisplayAttributes` with `D126`, `D127`
+     and `D128` (start, chunks of 4 KiB, end with the key). Their format
+     is a header byte `0xd3` and tagged values of six types: dictionary,
+     array, 64-bit integer, string, blob, bool (`parser.c`).
+  3. Start: the AP calls `A426` get_color_remap_mode, `A449`
+     enable_disable_video_power_savings, `A456` first_client_open and
+     `A411` is_main_display. The answer 0 (an external display) makes
+     the driver honour `D576` hotplug. The connector is connected when
+     step 2 gave at least one mode.
+  4. Mode set: `A412` set_digital_out_mode with a colour mode and a
+     timing mode ID from step 2.
+  5. Each frame: `A407` swap_start answers a swap ID, `A408` swap_submit
+     names up to four surfaces (DART address, a DCP fourcc, stride,
+     size, source and destination rectangles) and a background colour.
+     The DCP later calls back `D589` swap_complete with that ID, and the
+     driver sends the DRM page-flip event from it. A desktop's frame rate
+     is therefore the rate of `D589`.
+- **I7. What a desktop adds.** `A472` set_power_state, `A467`
+  abort_swaps_dcp, `A457` last_client_close, `A441` set_parameter_dcp and
+  `A410` set_display_device for DPMS off and on and for unbind, `A422`
+  set_matrix when a compositor sets a colour matrix, the second surface
+  (`apple,iomfb-surfaces = <1 1 0 0>` gives T8103 a primary and one
+  overlay plane, and no cursor plane), the formats a compositor picks
+  without a GPU (`XRGB8888`, `ARGB8888`, `XBGR8888`, `ABGR8888`,
+  `XRGB2101010`, `ARGB2101010`), and the EDID from endpoint `0x28`.
+  Without `0x28` the driver logs a timeout of 1 s and uses the modes of
+  step 2 alone. Endpoint `0x20` gives nothing a desktop needs. Without it
+  `afk_start` waits 1 s and Linux goes on.
+- **I8. The callbacks that the model never makes** are a choice, not a
+  gap. The driver answers them with fixed values (`true`, `false`, zero, a
+  no-op), so they only matter to a firmware that asks: the services and
+  properties of `D100` to `D115`, the buffer and mapping requests `D201`,
+  `D202`, `D411`, `D451`, `D452`, `D454`, the bandwidth `D3` and `D129`,
+  the time `D209`. A real DCP uses them for its own memory and registers.
+  A Rust DCP has neither (X2). The model never asks, so the `disp-0` to
+  `disp-4` regions and the bandwidth registers of `pmgr_dcp` that the node
+  names stay T3. Linux maps none of them itself.
+- **I9. Two DARTs and their memory.** The DCP reads the shared memory
+  through `dcp_dart` (`0x2_3130_c000`, stream 0, the window `0` to
+  `0xfc00_0000` of the five-cell `iommus`). It reads the surfaces through
+  `disp0_dart` (`0x2_3130_4000`, stream 0 for the display subsystem,
+  stream 4 for its PIO DMA). Both share AIC IRQ 445 and the power domain
+  `disp0_cpu0`. They are Z9's DART twice. m1n1 locks `dart-disp0`
+  (`dart_lock_adt` in `dt_set_display`, both versions), so Linux takes its
+  locked path: it reads the TTBRs and writes into the tables that are
+  already there. Z9 built the lock but no Linux has run that path on it.
+- **I10. m1n1 needs iBoot's display memory in the ADT.** With a `dcp`
+  alias in the Linux tree, which the fork's tree has, m1n1's
+  `dt_set_display` reads `/chosen/carveout-memory-map` for `region-id-50`,
+  `57`, `94` and `95`, and `/vram`, finds their DART addresses in the
+  tables of `dart-dcp` and `dart-disp0`, and writes `/reserved-memory`
+  nodes. A missing region is an error that stops the Linux tree. The
+  driver needs the `framebuffer` region (`apple_get_fb_resource`). The
+  boot stage (B2) plays iBoot here: it reserves the regions, maps them and
+  the boot framebuffer in both DARTs, and names them in the ADT. The
+  regions hold nothing for a Rust DCP. The values are ours (V3, place 4).
+- **I11. The kernel of G3 comes from W5.** P7 builds mainline Linux, which
+  has no DCP driver. G3 builds the fork at a pinned tag, 16K, with
+  `DRM_APPLE`, `APPLE_RTKIT`, `APPLE_MAILBOX` and `APPLE_DART`, and the
+  fork's J274 tree less its `gpu` alias (Z2's finding). `DRM_APPLE` needs
+  no Rust. `APPLE_PMP_REPORT`, which it selects, is in the fork. Other
+  nodes of the fork's tree that m1n1 v1.9.9 may stop at are U10.
+- **I12. m1n1 also speaks to the DCP, on J274.** With `/arm-io/disp0` and
+  its `external` property in the ADT, as a real J274 has, m1n1 reconfigures
+  the display through endpoint `0x23` before Linux: the EPIC service
+  `disp0-service` on AFK, with `SET_POWER`, `GET_HPD`,
+  `GET_TIMING_MODES`, `GET_COLOR_MODES`, `SET_MODE`, `SWAP_BEGIN`,
+  `SWAP_SET_LAYER` and `SWAP_END` (`dcp_iboot.c`). Without `disp0`, as
+  today, m1n1 prints that the node is missing and keeps the video record
+  of the boot stage. Linux needs neither.
+- **I13. The boot framebuffer hands over in place.** The driver removes
+  the `simple-framebuffer` device (N23) by its address, and the first swap
+  clears the surfaces to black. Until then the DCP shows what the boot
+  stage put in the video record. So the frame source of N23 becomes the
+  DCP's composed frame at the first swap, not before.
+- **I14. No Apple data is needed.** Every value the DCP model sends is a
+  mode list, an EDID and swap IDs of ours. The firmware-version string is
+  an identifier (V6, Q5). The driver never checks a value only a real
+  DCP could give. So Q4 gets no new reason from the DCP.
+
+### U5 settled: the version is 13.5
+
+The model speaks 13.5, and the ADT's `/chosen` `firmware-version` and
+`system-firmware-version` become `iBoot-8422.141.2`, the string that
+m1n1's table names 13.5. The reasons:
+
+- The pinned m1n1 v1.9.9 maps a version to 12.3 or 13.5 only (I1). 14.7
+  needs a newer m1n1, and a pin moved for that alone runs every stage
+  again (R3).
+- 13.5 is the version that the driver treats as its main one: its DPTX
+  support exists for 13.5 only, and m1n1 v1.9.9 refuses DPTX on any other.
+- Of 12.3 and 13.5, the later is the one that newer Asahi installs use
+  (*from memory*, U11).
+- A second version later is a second table of tags and numbers (I3): size
+  S, by X5 only on request.
+
+What the change of string costs: m1n1 v1.9.9 branches on the version in
+seven files. One branch is on the path of the G1 boots: `cpufreq_fixup_cluster`
+sets a bit of the cluster state up to 13.3 and not at 13.5. The others
+are the ISP, the GPU, the dcpext reservations of other chips, DPTX, the
+iBoot interface and the display's power cycle, which the G1 trees do not
+reach. Z23 runs the boots of G1 again after the change.
+
+### N25 in cards
+
+| Card | Title | What to do | Proof | After | With |
+|---|---|---|---|---|---|
+| Z23 | asahi: the fork kernel and the 13.5 identity | I11 and the string of U5. The P7 stage of the W5 kernel and tree, built in `ci::hv-gate`'s cache. U10, U11. | Seam: the boots of G1 pass unchanged with the new string. The fork kernel reaches the shell at EL2 with the DCP node disabled. | Z5 | Z28 |
+| Z24 | asahi: the display DARTs, the display memory and the DCP's ASC | I9, I10: the two DART instances on the map, the boot stage's carveouts, `/vram` and their mappings, the ADT nodes. The DCP's ASC and mailbox with an RTKit coprocessor that announces `0x20`, `0x28`, `0x37` and the service endpoints, and answers nothing on them. | P3 for the boot stage's tables. Seam: m1n1 writes the `/reserved-memory` nodes and `apple,firmware-compat = 13.5.0`. Linux reports `disp0_dart` locked, binds `apple-dcp` and boots its RTKit. | Z8, Z9, Z23 | Z28 |
+| Z25 | asahi: the IOMFB transport, the boot and the modes | I5, I6 steps 1 to 3: the shared memory, the six contexts, nesting, the 13.5 table, the serializer of the `0xd3` format, a mode list of ours. | P3 with the boot conversation as a script, its order taken from the driver. Seam: Linux prints "DCP booted" and `is_main_display: 0`, and `HDMI-A-1` is connected with the model's modes. | Z24 | Z28 |
+| Z26 | asahi: mode set, swaps and the frame | I6 steps 4 and 5, I13: surfaces read through `disp0_dart`, composition of two surfaces with the background into the frame source of N23, the formats of I7, `D589` paced by the mode's refresh rate. The DCP's state in the snapshot. | Seam: a screenshot of fbcon on `appledrm` matches the text, keys of Z17 arrive, and the frame changes with a mode set. A snapshot restores the picture. | Z25, Z17 | Z27, Z28 |
+| Z27 | asahi: DCP power and teardown | I7's power calls, DPMS, unbind and bind of the driver, the RTKit shutdown and restart of R5 with IOMFB state. | P3. Seam: DPMS off and on, and `appledrm` removed and loaded again, each return the picture. | Z26 | Z28 |
+| Z28 | asahi: AFK and the DCP's EPIC services | The AFK ring buffers and EPIC (I7): the system service and the DP-AV service with an EDID of ours that agrees with the mode list. | P3. Seam: the EDID reads back from sysfs, and the two timeouts of I7 are gone from the log. | Z24 | Z25 to Z27 |
+| Z29 | asahi: m1n1's display interface | I12: `disp0` with `external` in the ADT and the `disp0-service` calls on Z28's AFK. | Seam: m1n1 logs its mode set through the DCP, and the boots of G3 pass. | Z26, Z28 | Z30 |
+| Z30 | asahi G3: a desktop on the DCP | A Wayland compositor with software rendering on the fork kernel: both planes, the colour matrix, page flips paced by `D589`. | Seam: a screenshot of the desktop, and one `D589` for each page flip the compositor counts. | Z26, Z27 | Z29 |
+
+**The size.** Z24, Z25, Z26, Z28 and Z29 are M, Z23, Z27 and Z30 are S.
+In the units of the feature list that is 15.5 units, more than all of G1.
+N25 stays XL. A console needs Z23 to Z26 (8.5 units). A desktop needs Z27
+and Z30 beside them. Z28 removes 2 s of boot and gives the EDID. Z29 is
+the faithful J274 boot by D4, and no Linux needs it.
+
+**New unknowns.** U10: which nodes of the fork's tree m1n1 v1.9.9 stops
+at beyond `gpu`. Z23. U11: which OS firmware version the Asahi installer
+puts on an M1 today. Z23 reads the installer and records it. If it is not
+13.5, the version choice above still holds for the reasons of m1n1 and
+the driver.
+
+### How to read again
+
+```sh
+# Each into an empty directory. Nothing of them is committed.
+git clone --filter=blob:none --sparse --depth 1 \
+  https://github.com/AsahiLinux/linux.git linux   # tag asahi-7.3.4-2, 201be96d
+git -C linux sparse-checkout set drivers/gpu/drm/apple drivers/iommu \
+  drivers/soc/apple arch/arm64/boot/dts/apple
+wc -l linux/drivers/gpu/drm/apple/*.[ch] linux/drivers/gpu/drm/apple/epic/*
+grep -n firmware-compat linux/drivers/gpu/drm/apple/dcp.c
+grep -n IOMFB_METHOD linux/drivers/gpu/drm/apple/iomfb_v13_3.c
+grep -n -A25 dt_set_dcp_firmware m1n1-1.9.9/src/kboot.c
+grep -n 'iBoot-7429.61.2\|iBoot-8422.141.2' m1n1-1.9.9/src/firmware.c
+curl -s -o /dev/null -w '%{http_code}\n' \
+  https://api.github.com/repos/torvalds/linux/contents/drivers/gpu/drm/apple?ref=7cd8495c
+```
 
 ## S8. Questions for the operator
 
@@ -977,7 +1206,8 @@ operator answers.
 - **Q4. A Mac as reference, bought or rented, later?** Not sized here (D6).
   The parts where the documentation is thinnest are the first to ask for it:
   the display protocol (U5), the ID registers (U3), the rows marked D.
-  Recommended: decide when Z19 reports, not before.
+  Recommended: decide when Z19 reports, not before. Z19 reported: the
+  display protocol needs no reference machine (I14).
 - **Q5. The three identifying strings of V6** (`J274`, the model name, a
   firmware version string of the form that m1n1 parses). The open software
   selects by them. Recommended: accept. They are names, not Apple data.
