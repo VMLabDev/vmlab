@@ -11,8 +11,8 @@
 //! and the X11 end is a cookie-checking proxy.
 //!
 //! The mode `console` (apps console B1, B2) is the third, and the one for a
-//! Windows guest: on vmlab-hv with the window device. It has no transport connection. The
-//! CLI starts `vmlab-hv-viewer` in app mode on the session's control socket,
+//! Windows guest: on vmlab-hv with the window device. It has no transport
+//! connection. The CLI starts `vmlab-hv-viewer` in app mode on the session's control socket,
 //! the machine's display socket and the lab daemon's socket, and waits for
 //! it; the viewer exits with the program's code.
 
