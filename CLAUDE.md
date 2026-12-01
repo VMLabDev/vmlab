@@ -127,9 +127,9 @@ riscv64 `virt` machine (`describe::riscv_virt`), OpenSBI in M-mode and then
 vmlab's own EDK2 `RISCV_VIRT` with the vmlab logo and the UEFI shell, both
 bundled under `firmware/riscv64/` (`guest/fetch-firmware.sh riscv64`,
 `guest/build-riscv-virt.sh`, `firmware::Sources::sbi`), virtio disks,
-CD-ROMs and NICs on INTx in QEMU's slots, headless (a display device the
-profile names is left out), one to eight vCPUs, what it refuses failing `up`
-by name with no fallback, and existing QEMU identities migrating at the next
+CD-ROMs and NICs on INTx in QEMU's slots, a 2D virtio-gpu and the xHCI
+of the USB tablet and keyboard on INTx after them (#1442), one to eight
+vCPUs, what it refuses failing `up` by name with no fallback, and existing QEMU identities migrating at the next
 start.
 **Existing x86 QEMU identities migrate at the next start** (§22.3), including
 identities inferred from old disks and inherited by clones from frozen worktree

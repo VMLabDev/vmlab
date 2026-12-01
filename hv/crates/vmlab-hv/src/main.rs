@@ -111,6 +111,8 @@ mod pc_acceptance;
 #[cfg(test)]
 mod pc_hwref;
 #[cfg(test)]
+mod riscv_acceptance;
+#[cfg(test)]
 mod virt_acceptance;
 
 /// Raise the soft descriptor limit to the hard one. A guest GPU resource
