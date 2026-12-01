@@ -5855,6 +5855,11 @@ impl<M: Memory> Cpu<M> {
         self.side.mmu.trace(&mut self.memory, va)
     }
 
+    /// The loads and stores logged since the last `take_accesses`, kept.
+    pub fn logged_accesses(&self) -> &[Access] {
+        self.side.log.as_deref().unwrap_or(&[])
+    }
+
     /// Whether the last exception was an alignment fault of an access that
     /// left its 4K page from Device memory of stage 2 alone, which the
     /// lockstep `el2-s2` does not follow (card Z20 of phase asahi). The

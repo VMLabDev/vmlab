@@ -1393,7 +1393,15 @@ impl Follower {
                                 | Exception::InstructionAbort(status)
                         ) if status & 0x38 == 0x10
                     );
-                    if self.translated && self.cpu.take_crossed_stage2_device() {
+                    // An alignment fault of Device memory of stage 2 alone
+                    // where the instruction's accesses leave a 4K page, as
+                    // the elements of a structure do: not followed either.
+                    let structure = matches!(
+                        taken.cause,
+                        Cause::Exception(Exception::Stage2Abort { status: 0x21, address, .. })
+                            if self.cpu.logged_accesses().iter().any(|access| access.address >> 12 != address >> 12)
+                    );
+                    if self.translated && (self.cpu.take_crossed_stage2_device() || structure) {
                         self.crossed_stage2_device += 1;
                         self.interrupt(&[])?;
                         return Ok(Stepped::End(End::Device));

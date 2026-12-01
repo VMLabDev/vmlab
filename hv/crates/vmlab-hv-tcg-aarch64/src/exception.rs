@@ -497,11 +497,13 @@ pub fn pending(state: &State, irq: bool, fiq: bool) -> Option<Interrupt> {
     } else if irq && taken(Interrupt::Irq, I) {
         Some(Interrupt::Irq)
     } else {
+        // A virtual IRQ goes before a virtual FIQ, as on QEMU's `max` (the
+        // lockstep `el2-s2` of card Z20).
         let (virq, vfiq) = virtual_lines(state);
-        if vfiq && state.daif & F == 0 {
-            Some(Interrupt::VirtualFiq)
-        } else if virq && state.daif & I == 0 {
+        if virq && state.daif & I == 0 {
             Some(Interrupt::VirtualIrq)
+        } else if vfiq && state.daif & F == 0 {
+            Some(Interrupt::VirtualFiq)
         } else {
             None
         }
