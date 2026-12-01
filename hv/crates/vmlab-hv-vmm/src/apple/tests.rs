@@ -1006,3 +1006,390 @@ fn the_port_controllers_answer_on_the_first_i2c_bus_and_come_back_from_a_snapsho
     assert_eq!(read32(map::USB2PHY[0] + 0x1c), 0x008c_0813);
     assert_eq!(read32(map::PIPEHANDLER[1] + 0x20), 0x9332);
 }
+
+/// Card Z14: the DWC3 of each type C port at the address of the Linux tree,
+/// with its two DARTs; a USB NIC in the first USB 2 root port of port 0;
+/// the xHCI core's DMA reaching RAM only through stream 0 of its first
+/// DART; and a fault of that DART on the AIC interrupt the two share.
+#[test]
+fn each_type_c_port_has_a_dwc3_whose_xhci_does_dma_through_its_first_dart() {
+    use vm_memory::GuestAddress;
+    use vmlab_hv_devices::usb::dwc3;
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.nics = serde_json::from_value(serde_json::json!([
+        {"model": "lan7800", "mac": "52:54:00:12:34:57",
+         "attachment": {"kind": "stream", "socket": dir.path().join("switch.sock")}}
+    ]))
+    .unwrap();
+    validate(&desc).unwrap();
+    crate::builder::validate(&desc).unwrap();
+    // A USB NIC takes no virtio-mmio transport and no ADT node of card Z7.
+    let back = adt::decode(&adt::encode(&tree(&desc)).unwrap()).unwrap();
+    assert!(back.at("/arm-io/virtio0").is_none());
+    let assembled = assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let write32 = |address: u64, value: u32| bus.write(address, &value.to_le_bytes());
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    for port in 0..map::DWC3.len() {
+        assert_eq!(read32(map::DWC3[port] + 0xc120), dwc3::SNPSID);
+        for base in [map::DWC3_DART[port], map::DWC3_DART_1[port]] {
+            assert_eq!((read32(base + dart::reg::PARAMS1) >> 24) & 0xf, 14);
+            assert_eq!(read32(base + dart::reg::PARAMS2), dart::PARAMS2_BYPASS);
+        }
+        // PORTSC of the first USB 3 and the first USB 2 root port: the
+        // NIC is a high-speed device in port 0's USB 2 port, and nothing
+        // else is plugged in (the xHCI core's tablet is gone).
+        assert_eq!(read32(map::DWC3[port] + 0x440) & 1, 0, "port {port}");
+        assert_eq!(
+            read32(map::DWC3[port] + 0x480) & 1,
+            u32::from(port == 0),
+            "port {port}"
+        );
+    }
+
+    let base = map::DWC3[0];
+    let ram = &assembled.ram.mem;
+    let (erst, events, commands) = (
+        map::RAM + 0x10_0000,
+        map::RAM + 0x10_1000,
+        map::RAM + 0x10_2000,
+    );
+    ram.write_slice(&events.to_le_bytes(), GuestAddress(erst))
+        .unwrap();
+    ram.write_slice(&16u32.to_le_bytes(), GuestAddress(erst + 8))
+        .unwrap();
+    // A No Op command (type 23) with its cycle bit.
+    ram.write_slice(&[0u8; 12], GuestAddress(commands)).unwrap();
+    ram.write_slice(
+        &((23u32 << 10) | 1).to_le_bytes(),
+        GuestAddress(commands + 12),
+    )
+    .unwrap();
+    let event = |at: u64| {
+        let mut trb = [0u8; 16];
+        ram.read_slice(&mut trb, GuestAddress(at)).unwrap();
+        let word = |n: usize| u32::from_le_bytes(trb[n * 4..n * 4 + 4].try_into().unwrap());
+        (word(2), word(3))
+    };
+    // The controller as Linux starts it: a reset, the event ring of the
+    // first interrupter, the command ring, one slot, run; then the doorbell
+    // of the command ring.
+    let start_and_ring = || {
+        write32(base + 0x40, 2);
+        write32(base + 0x1028, 1);
+        write32(base + 0x1030, erst as u32);
+        write32(base + 0x1034, (erst >> 32) as u32);
+        write32(base + 0x1038, events as u32);
+        write32(base + 0x103c, (events >> 32) as u32);
+        write32(base + 0x58, commands as u32 | 1);
+        write32(base + 0x5c, (commands >> 32) as u32);
+        write32(base + 0x78, 1);
+        write32(base + 0x40, 1);
+        write32(base + 0x2000, 0);
+    };
+    let dart0 = map::DWC3_DART[0];
+    let invalidate = || {
+        write32(dart0 + dart::reg::STREAM_SELECT, 1 << DWC3_STREAM);
+        write32(dart0 + dart::reg::STREAM_COMMAND, dart::COMMAND_INVALIDATE);
+    };
+    // The stream is off: the controller reaches nothing of RAM.
+    start_and_ring();
+    assert_eq!(event(events), (0, 0), "no event while the DART is off");
+    // Bypass on stream 0 of the first DART: the event of the No Op, a
+    // command completion (type 33) with success (1), is in RAM.
+    write32(dart0 + dart::reg::TCR, dart::TCR_BYPASS);
+    write32(dart0 + dart::reg::STREAMS_ENABLE, 1 << DWC3_STREAM);
+    invalidate();
+    start_and_ring();
+    let (status, control) = event(events);
+    assert_eq!(control >> 10 & 0x3f, 33, "{control:#x}");
+    assert_eq!(status >> 24, 1, "{status:#x}");
+    assert_eq!(control & 1, 1);
+    // Translation through tables that map bus page 1 to a second segment
+    // table, whose event ring is at bus address 0x8000, which no entry
+    // maps: the port status change of a port reset is dropped at the DART,
+    // which reports it on 781, the interrupt of both DARTs of the port.
+    let irq = map::DWC3_DART_IRQ[0];
+    let hw = || read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
+    // What the controller wrote while the stream was off, if anything, is
+    // a fault of its own: cleared first.
+    write32(dart0 + dart::reg::ERROR, read32(dart0 + dart::reg::ERROR));
+    assert_eq!(hw(), 0);
+    let (l1, l2, erst2) = (
+        map::RAM + 0x20_0000,
+        map::RAM + 0x20_4000,
+        map::RAM + 0x10_4000,
+    );
+    ram.write_slice(&0x8000u64.to_le_bytes(), GuestAddress(erst2))
+        .unwrap();
+    ram.write_slice(&16u32.to_le_bytes(), GuestAddress(erst2 + 8))
+        .unwrap();
+    ram.write_slice(&(l2 | dart::PTE_VALID).to_le_bytes(), GuestAddress(l1))
+        .unwrap();
+    let pte = erst2 | dart::PTE_VALID | (1 << 1) | (0xfff << 40);
+    ram.write_slice(&pte.to_le_bytes(), GuestAddress(l2 + 8))
+        .unwrap();
+    write32(
+        dart0 + dart::reg::TTBR,
+        dart::TTBR_VALID | (l1 >> 12) as u32,
+    );
+    write32(dart0 + dart::reg::TCR, dart::TCR_TRANSLATE);
+    invalidate();
+    write32(base + 0x1030, 0x4000);
+    write32(base + 0x1034, 0);
+    write32(base + 0x1038, 0x8000);
+    write32(base + 0x103c, 0);
+    write32(base + 0x480, 0x210);
+    assert_eq!(event(events + 16), (0, 0), "the event did not reach RAM");
+    let error = read32(dart0 + dart::reg::ERROR);
+    assert_ne!(error & dart::ERROR_FLAG, 0, "{error:#x}");
+    assert_eq!(read32(dart0 + dart::reg::ERROR_ADDR_LO), 0x8000);
+    assert_eq!(hw(), 1, "the fault is on the shared interrupt");
+    assert_eq!(read32(map::DWC3_DART_1[0] + dart::reg::ERROR), 0);
+    write32(dart0 + dart::reg::ERROR, error);
+    assert_eq!(hw(), 0, "the write-back clears it");
+    // A reset of the machine resets the DARTs and the controllers.
+    assembled.reset().unwrap();
+    assert_eq!(read32(dart0 + dart::reg::TCR), 0);
+    assert_eq!(read32(base + 0x58), 0);
+    assert_eq!(read32(base + 0x480) & 1, 1, "the NIC stays plugged in");
+}
+
+/// Card Z14: the USB NICs of an apple machine, one in each type C port.
+#[test]
+fn a_usb_nic_is_an_adapter_in_a_type_c_port_and_three_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut good = description(dir.path());
+    good.nics = serde_json::from_value(serde_json::json!([
+        {"model": "lan7800", "mac": "52:54:00:12:34:57",
+         "attachment": {"kind": "stream", "socket": dir.path().join("a.sock")}},
+        {"model": "lan9514", "mac": "52:54:00:12:34:58",
+         "attachment": {"kind": "stream", "socket": dir.path().join("b.sock")}}
+    ]))
+    .unwrap();
+    validate(&good).unwrap();
+    let refused = |change: &dyn Fn(&mut MachineDescription), words: &str| {
+        let mut desc = good.clone();
+        change(&mut desc);
+        let error = validate(&desc).unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+    };
+    refused(
+        &|d| {
+            let nic = d.nics[0].clone();
+            d.nics.push(nic);
+        },
+        "2 type C ports",
+    );
+    refused(
+        &|d| {
+            d.nics[1].attachment = vmlab_hv_proto::machine::NicAttachment::StreamVnet {
+                socket: dir.path().join("b.sock"),
+                queue_pairs: 1,
+            }
+        },
+        "adapter in a type C port",
+    );
+    refused(
+        &|d| d.nics[0].model = vmlab_hv_proto::machine::NicModel::Genet,
+        "virtio-net NIC on virtio-mmio",
+    );
+    let assembled = assemble(&good).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    for base in map::DWC3 {
+        let mut word = [0u8; 4];
+        bus.read(base + 0x480, &mut word);
+        assert_eq!(u32::from_le_bytes(word) & 1, 1);
+    }
+}
+
+/// Card Z11: a description with the ANS2's disk.
+fn with_ans(dir: &Path) -> MachineDescription {
+    let mut desc = description(dir);
+    let image = dir.join("nvme.img");
+    std::fs::write(&image, vec![0u8; 1 << 20]).unwrap();
+    desc.disks = serde_json::from_value(serde_json::json!([
+        {"id": "vmlab-ans", "path": image, "format": "raw", "read_only": false,
+         "bus": "apple_nvme"}
+    ]))
+    .unwrap();
+    desc
+}
+
+#[test]
+fn one_apple_nvme_disk_is_the_ans2_and_takes_no_virtio_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = with_ans(dir.path());
+    validate(&good).unwrap();
+    crate::builder::validate(&good).unwrap();
+    let refused = |change: &dyn Fn(&mut MachineDescription), words: &str| {
+        let mut desc = good.clone();
+        change(&mut desc);
+        let error = validate(&desc).unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+    };
+    refused(
+        &|d| {
+            let mut second = d.disks[0].clone();
+            second.id = "second".into();
+            d.disks.push(second);
+        },
+        "one apple_nvme disk",
+    );
+    refused(
+        &|d| d.disks[0].cdrom = true,
+        "the apple_nvme disk is an image",
+    );
+    refused(
+        &|d| d.disks[0].path = None,
+        "the apple_nvme disk is an image",
+    );
+    refused(&|d| d.disks[0].id = "x".repeat(21), "1 to 20 printable");
+    // No virtio node for it in the ADT.
+    let tree = tree(&good);
+    let encoded = adt::encode(&tree).unwrap();
+    assert!(
+        !encoded.windows(7).any(|w| w == b"virtio0"),
+        "the ANS2's disk is not on virtio-mmio"
+    );
+    // 16 NICs still fit beside it.
+    let mut full = good.clone();
+    let nic: vmlab_hv_proto::machine::Nic = serde_json::from_value(serde_json::json!(
+        {"mac": "52:54:00:12:34:56",
+         "attachment": {"kind": "stream", "socket": dir.path().join("switch.sock")}}
+    ))
+    .unwrap();
+    full.nics = vec![nic; 16];
+    validate(&full).unwrap();
+}
+
+#[test]
+fn the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections() {
+    use vmlab_hv_devices::apple::rtkit::*;
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&with_ans(dir.path())).unwrap();
+    let shared = &assembled.shared;
+    let bus = shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let hw =
+        |irq: usize| read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
+    let levels = || {
+        (0..4)
+            .map(|n| hw(map::ANS_MBOX_IRQ + n))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(levels(), [1, 0, 1, 0]);
+    assert_eq!(read32(map::ANS_NVME + ans::BOOT_STATUS), 0);
+    assert_eq!(
+        read32(map::ANS_NVME + ans::UNKNOWN_CTRL),
+        ans::PRP_NULL_CHECK
+    );
+    bus.write(
+        map::ANS_ASC + asc::CPU_CTRL,
+        &asc::CPU_CTRL_START.to_le_bytes(),
+    );
+    assert_eq!(levels(), [1, 0, 0, 1], "recv-not-empty: the HELLO");
+    let mbox = map::ANS_ASC + asc::MAILBOX;
+    let send = |ep: u8, msg: u64| {
+        bus.write(mbox + mailbox::A2I_SEND0, &msg.to_le_bytes());
+        bus.write(mbox + mailbox::A2I_SEND1, &u64::from(ep).to_le_bytes());
+    };
+    let poll = || {
+        let mut got = Vec::new();
+        while read32(mbox + mailbox::I2A_CONTROL) & mailbox::CONTROL_EMPTY == 0 {
+            // The first half, then the second, whose read takes it off.
+            let msg0 = bus_read64(bus, mbox + mailbox::I2A_RECV0);
+            let msg1 = bus_read64(bus, mbox + mailbox::I2A_RECV1);
+            got.push((msg1 as u8, msg0));
+        }
+        got
+    };
+    assert_eq!(
+        poll(),
+        vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]
+    );
+    send(EP_MGMT, with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)));
+    send(EP_MGMT, with_kind(MGMT_EPMAP, EPMAP_LAST));
+    for ep in SERVICES {
+        send(
+            EP_MGMT,
+            with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+        );
+    }
+    let buffers = [
+        map::RAM + 0x10_0000,
+        map::RAM + 0x10_4000,
+        map::RAM + 0x10_8000,
+    ];
+    for (n, (ep, iova)) in SERVICES.into_iter().zip(buffers).enumerate() {
+        // apple_sart_add_allowed_region, on the SART of the machine.
+        let n = n as u64;
+        bus.write(
+            map::SART + sart::PADDR + 4 * n,
+            &((iova >> 12) as u32).to_le_bytes(),
+        );
+        bus.write(
+            map::SART + sart::CONFIG + 4 * n,
+            &0xff00_0001u32.to_le_bytes(),
+        );
+        send(ep, with_kind(BUFFER_REQUEST, (1 << 44) | iova));
+    }
+    send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
+    let got = poll();
+    assert_eq!(
+        got.last(),
+        Some(&(EP_SYSLOG, with_kind(SYSLOG_LOG, 0))),
+        "{got:x?}"
+    );
+    let mut entry = [0u8; 0x40];
+    assembled
+        .ram
+        .mem
+        .read_slice(&mut entry, vm_memory::GuestAddress(buffers[1]))
+        .unwrap();
+    assert!(entry[0x20..].starts_with(b"the NVMe coprocessor is on (1)"));
+    assert_eq!(
+        read32(map::ANS_NVME + ans::BOOT_STATUS),
+        ans::BOOT_STATUS_OK
+    );
+    // The controller's CAP through the NVMe block.
+    assert_eq!(bus_read64(bus, map::ANS_NVME) & 0xffff, 0x7ff);
+    bus.write(map::ANS_NVME + ans::LINEAR_SQ_CTRL, &1u32.to_le_bytes());
+
+    let registry = shared.snapshot_registry().unwrap();
+    assert!(registry.disks.iter().any(|disk| disk.id == "vmlab-ans"));
+    let mut sections = Vec::new();
+    for node in &registry.nodes {
+        sections.extend(node.save().unwrap());
+    }
+    let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
+    for name in ["apple/sart", "apple/ans"] {
+        assert!(names.contains(&name), "{name} in {names:?}");
+    }
+    assembled.reset().unwrap();
+    assert_eq!(read32(map::ANS_NVME + ans::BOOT_STATUS), 0);
+    assert_eq!(read32(map::ANS_NVME + ans::LINEAR_SQ_CTRL), 0);
+    assert_eq!(read32(map::SART + sart::CONFIG), 0);
+    let mut saved = crate::snapshot::SavedSections::default();
+    for (name, bytes) in sections {
+        saved.insert(name, bytes);
+    }
+    for node in &registry.nodes {
+        node.restore(&saved).unwrap();
+    }
+    assert_eq!(
+        read32(map::ANS_NVME + ans::BOOT_STATUS),
+        ans::BOOT_STATUS_OK
+    );
+    assert_eq!(read32(map::ANS_NVME + ans::LINEAR_SQ_CTRL), 1);
+    assert_eq!(read32(map::SART + sart::CONFIG + 4), 0xff00_0001);
+}

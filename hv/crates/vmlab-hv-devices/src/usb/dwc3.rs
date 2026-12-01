@@ -30,6 +30,14 @@
 //!   the core has no device mode here.
 //!
 //! The rest of the block reads 0 and ignores writes.
+//!
+//! The T8103 of phase asahi (card Z14, N18 of `phase-asahi/DESIGN.md`)
+//! has the same front end on each of its two type C ports, at
+//! `usb@382280000` and `usb@502280000` of mainline's `t8103.dtsi` (W4 at
+//! `7cd8495c`): there the block is 0xcd00 long, the xHCI core does its DMA
+//! through a DART, and the front end is a section of its own under
+//! `apple/dwc3-` ([`Dwc3::named`]). The release and the parameters are
+//! those above: no open text gives the Apple core's (mark D).
 
 use std::sync::Arc;
 
@@ -68,6 +76,8 @@ const HWPARAMS3: u32 = 1 | 1 << 2;
 /// One DWC3 host of RP1.
 pub struct Dwc3 {
     xhci: Arc<Mutex<XhciController>>,
+    /// The prefix of the snapshot section: the machine's name.
+    machine: &'static str,
     /// The words from `GLOBALS` to `GLOBALS_END`.
     globals: Vec<u32>,
 }
@@ -79,7 +89,17 @@ impl Dwc3 {
         xhci.lock().as_platform_device();
         Self {
             xhci,
+            machine: "raspi",
             globals: vec![0; ((GLOBALS_END - GLOBALS) / 4) as usize],
+        }
+    }
+
+    /// The front end on the machine `machine`, which names its snapshot
+    /// section (`raspi` for [`Dwc3::new`]).
+    pub fn named(xhci: Arc<Mutex<XhciController>>, machine: &'static str) -> Self {
+        Self {
+            machine,
+            ..Self::new(xhci)
         }
     }
 
@@ -158,7 +178,7 @@ const MAGIC: &[u8; 8] = b"RPIDW301";
 /// 0. The xHCI core is a section of its own, under its own id.
 impl Snapshot for Dwc3 {
     fn state_id(&self) -> String {
-        format!("raspi/dwc3-{}", self.xhci.lock().state_id())
+        format!("{}/dwc3-{}", self.machine, self.xhci.lock().state_id())
     }
 
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
@@ -278,5 +298,15 @@ mod tests {
         assert_eq!(read(&mut back, 0xc2c0), 0x0102_0002);
         assert_eq!(read(&mut back, GSNPSID), SNPSID);
         assert!(back.restore_state(b"RPIDW301[[99999,1]]").is_err());
+    }
+
+    /// Card Z14: the front end of the T8103 is a section of the Apple
+    /// machine's.
+    #[test]
+    fn a_named_front_end_has_its_machine_in_its_section() {
+        let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let xhci = XhciController::new("xhci0", mem, Arc::new(NoMsi), None);
+        let dev = Dwc3::named(Arc::new(Mutex::new(xhci)), "apple");
+        assert_eq!(dev.state_id(), "apple/dwc3-xhci0");
     }
 }

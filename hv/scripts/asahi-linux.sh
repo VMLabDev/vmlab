@@ -47,12 +47,29 @@
 # EL2 with the I2C controller and the type C port controllers, and the
 # initramfs of g1.
 #
+# The stage `z11` (card Z11, K4 and K5) merges linux-z5.config and
+# linux-z11.config over the configuration of the tests, appends no
+# initramfs, and makes a disk image `root.img` in the directory: a GPT
+# label (sfdisk, on a file) with one partition from 1 MiB that holds an
+# ext4 file system with busybox and the init of card Z11 (init-z11). The
+# kernel mounts it as its root from the ANS2's disk, `/dev/nvme0n1p1`.
+#
+# The stage `z14` (card Z14) merges linux-z5.config and then
+# linux-z14.config over the configuration of the tests: the 16K kernel at
+# EL2 with the DART, the DWC3 host and the drivers of the USB network
+# functions, the initramfs of g1 with the udhcpc script of z7, and the
+# test tree: the tree of the J274 with the DWC3 of each type C port and
+# its two DARTs, as mainline's t8103.dtsi has them (at 7cd8495c) and
+# Linux 6.18 has not, with the generic `snps,dwc3` binding in host mode in
+# place of mainline's `apple,t8103-dwc3` glue and type C PHY, which 6.18
+# lacks (card Z13, its F2).
+#
 # The stage `z20` (card Z20, E9 of the design) merges linux-z5.config and
 # linux-z20.config over the configuration of the tests: the 16K kernel at
 # EL2 with KVM, and the initramfs of g1 with the static kvm-guest given as
 # the fourth argument (scripts/asahi-kvm-guest.sh) in /bin.
 #
-# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z13|z20] [perf|kvm-guest]
+# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z11|z13|z14|z20] [perf|kvm-guest]
 # Prints the path of the Mach-O with its payloads.
 set -euo pipefail
 
@@ -70,9 +87,11 @@ z6) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z6.
 z7) configs=("$tests/linux-g1.config" "$tests/linux-z7.config") ;;
 z8) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z8.config") ;;
 z9) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z9.config") ;;
+z11) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z11.config") ;;
 z13) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z13.config") ;;
+z14) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z14.config") ;;
 z20) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z20.config") ;;
-*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z13 or z20" >&2; exit 1 ;;
+*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z11, z13, z14 or z20" >&2; exit 1 ;;
 esac
 perf=${4:-}
 case "$stage" in
@@ -93,8 +112,9 @@ busybox=busybox-static-1.37.0-r20
 busybox_x86_64=488ad6efd04b5a722719e79f8e0dcc2c24afd6758867af3ce41b04839e60c74b
 busybox_aarch64=ee469aee2958feffd7f64dd96655704025ff60af614f77a1d7323dc237c34da2
 case "$stage" in
-g1 | z5 | z6 | z8 | z9 | z13 | z20) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
+g1 | z5 | z6 | z8 | z9 | z13 | z14 | z20) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
 z7) bootargs="earlycon console=ttySAC0,115200 root=/dev/vda rootfstype=ext4 rw rootwait init=/init" ;;
+z11) bootargs="earlycon console=ttySAC0,115200 root=/dev/nvme0n1p1 rootfstype=ext4 rw rootwait init=/init" ;;
 esac
 
 # fetch <url> <file> <sha256>
@@ -171,10 +191,14 @@ install -m 0755 "$dir/busybox-aarch64/bin/busybox.static" "$root/bin/busybox"
 ln -s busybox "$root/bin/sh"
 payloads=()
 case "$stage" in
-g1 | z5 | z6 | z8 | z9 | z13 | z20)
+g1 | z5 | z6 | z8 | z9 | z13 | z14 | z20)
 	install -m 0755 "$tests/init" "$root/init"
 	if [ "$stage" = z6 ]; then
 		install -m 0755 "$perf" "$root/bin/perf"
+	fi
+	if [ "$stage" = z14 ]; then
+		mkdir -p "$root/usr/share/udhcpc" "$root/tmp"
+		install -m 0755 "$tests/udhcpc.script" "$root/usr/share/udhcpc/default.script"
 	fi
 	if [ "$stage" = z20 ]; then
 		install -m 0755 "$perf" "$root/bin/kvm-guest"
@@ -190,6 +214,22 @@ z7)
 	command -v mke2fs >/dev/null || { echo "asahi-linux: mke2fs (e2fsprogs) is missing" >&2; exit 1; }
 	rm -f -- "$dir/root.img"
 	mke2fs -q -F -t ext4 -L asahi-z7 -E root_owner=0:0 -d "$root" "$dir/root.img" 32M >&2
+	;;
+z11)
+	install -m 0755 "$tests/init-z11" "$root/init"
+	mkdir -p "$root/etc" "$root/tmp"
+	echo "the root file system of card Z11" > "$root/etc/asahi-z11"
+	command -v mke2fs >/dev/null || { echo "asahi-linux: mke2fs (e2fsprogs) is missing" >&2; exit 1; }
+	command -v sfdisk >/dev/null || { echo "asahi-linux: sfdisk (util-linux) is missing" >&2; exit 1; }
+	rm -f -- "$dir/root.img" "$dir/root.ext4"
+	mke2fs -q -F -t ext4 -L asahi-z11 -E root_owner=0:0 -d "$root" "$dir/root.ext4" 64M >&2
+	# 1 MiB before the partition, 64 MiB of it, and room for the backup
+	# label after it.
+	truncate -s 66M "$dir/root.img"
+	printf 'label: gpt\nstart=2048, size=131072, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=asahi-z11\n' |
+		sfdisk -q "$dir/root.img" >&2
+	dd if="$dir/root.ext4" of="$dir/root.img" bs=1M seek=1 conv=notrunc status=none
+	rm -f -- "$dir/root.ext4"
 	;;
 esac
 
@@ -251,6 +291,65 @@ if [ "$stage" = z9 ]; then
 	fdtput -t x "$dtb" /virtio@710014000 interrupt-parent "$aic"
 	fdtput -t x "$dtb" /virtio@710014000 interrupts 0 36b 4
 	fdtput -t x "$dtb" /virtio@710014000 iommus "$dart" 0
+fi
+
+# The test tree of card Z14: under /soc, for each type C port, the DWC3
+# (`usb@382280000`, `usb@502280000`, AIC IRQs 777 and 857) and its two
+# DARTs (`iommu@382f00000` and `iommu@382f80000`, and at 0x5_02f0_0000
+# and 0x5_02f8_0000, AIC IRQs 781 and 861), each in the power domain of
+# its port (`ps_atc0_usb`, `ps_atc1_usb`, in the second power manager at
+# 0x2_3d28_0000), as mainline's t8103.dtsi has
+# them; the DWC3 in host mode with the generic binding. The power domains
+# have no phandle in 6.18's tree, which nothing refers them by: each takes
+# the next free one, as do the DARTs.
+if [ "$stage" = z14 ]; then
+	dtb=$dir/t8103-j274.dtb
+	aic=$(fdtget -t x "$dtb" /soc/interrupt-controller@23b100000 phandle)
+	[ -n "$aic" ] || { echo "asahi-linux: the tree has no AIC" >&2; exit 1; }
+	max=0
+	for handle in $(dtc -q -I dtb -O dts "$dtb" | grep -o 'phandle = <0x[0-9a-f]*>' | grep -o '0x[0-9a-f]*'); do
+		if ((handle > max)); then max=$handle; fi
+	done
+	# The next free phandle in `handle`, in this shell: a command
+	# substitution would lose the count.
+	next() { max=$((max + 1)); handle=$(printf '%x' "$max"); }
+	pmgr=/soc/power-management@23d280000
+	# port: the high word of the addresses, the low words of the DWC3 and
+	# its DARTs, its IRQ and its DARTs', and its power state in pmgr.
+	for port in "3 82280000 82f00000 82f80000 309 30d 98" "5 02280000 02f00000 02f80000 359 35d a0"; do
+		read -r hi usb dart0 dart1 irq dartirq state <<<"$port"
+		domain=$pmgr/power-controller@$state
+		fdtget "$dtb" "$domain" label >/dev/null || { echo "asahi-linux: the tree has no $domain" >&2; exit 1; }
+		power=$(fdtget -t x "$dtb" "$domain" phandle 2>/dev/null || true)
+		if [ -z "$power" ]; then
+			next
+			power=$handle
+			fdtput -t x "$dtb" "$domain" phandle "$power"
+		fi
+		handles=()
+		for low in "$dart0" "$dart1"; do
+			node=/soc/iommu@$hi$low
+			next
+			fdtput -c "$dtb" "$node"
+			fdtput -t s "$dtb" "$node" compatible apple,t8103-dart
+			fdtput -t x "$dtb" "$node" reg "$hi" "$low" 0 4000
+			fdtput -t x "$dtb" "$node" interrupt-parent "$aic"
+			fdtput -t x "$dtb" "$node" interrupts 0 "$dartirq" 4
+			fdtput -t x "$dtb" "$node" '#iommu-cells' 1
+			fdtput -t x "$dtb" "$node" power-domains "$power"
+			fdtput -t x "$dtb" "$node" phandle "$handle"
+			handles+=("$handle")
+		done
+		node=/soc/usb@$hi$usb
+		fdtput -c "$dtb" "$node"
+		fdtput -t s "$dtb" "$node" compatible apple,t8103-dwc3 snps,dwc3
+		fdtput -t x "$dtb" "$node" reg "$hi" "$usb" 0 cd00
+		fdtput -t x "$dtb" "$node" interrupt-parent "$aic"
+		fdtput -t x "$dtb" "$node" interrupts 0 "$irq" 4
+		fdtput -t s "$dtb" "$node" dr_mode host
+		fdtput -t x "$dtb" "$node" iommus "${handles[0]}" 0 "${handles[1]}" 1
+		fdtput -t x "$dtb" "$node" power-domains "$power"
+	done
 fi
 
 # m1n1 and its payloads, as Asahi appends them, and the command line as a
