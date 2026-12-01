@@ -1096,10 +1096,10 @@ fn the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections
     let poll = || {
         let mut got = Vec::new();
         while read32(mbox + mailbox::I2A_CONTROL) & mailbox::CONTROL_EMPTY == 0 {
-            got.push((
-                bus_read64(bus, mbox + mailbox::I2A_RECV1) as u8,
-                bus_read64(bus, mbox + mailbox::I2A_RECV0),
-            ));
+            // The first half, then the second, whose read takes it off.
+            let msg0 = bus_read64(bus, mbox + mailbox::I2A_RECV0);
+            let msg1 = bus_read64(bus, mbox + mailbox::I2A_RECV1);
+            got.push((msg1 as u8, msg0));
         }
         got
     };

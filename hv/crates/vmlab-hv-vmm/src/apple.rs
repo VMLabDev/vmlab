@@ -671,7 +671,8 @@ fn validate_virtio(desc: &MachineDescription) -> Result<(), VmmError> {
         }
     }
     for disk in virtio_disks(desc) {
-        if disk.cdrom
+        if !disk.bus.is_virtio()
+            || disk.cdrom
             || disk.pci.is_some()
             || disk.channel.is_some()
             || disk.unit.is_some()
