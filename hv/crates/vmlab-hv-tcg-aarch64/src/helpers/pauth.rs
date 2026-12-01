@@ -69,26 +69,20 @@ impl Level {
 
 // --- QARMA5 ------------------------------------------------------------------
 
-/// The four-bit cells of a block, cell 0 the lowest bits.
-fn cells(value: u64) -> [u8; 16] {
-    std::array::from_fn(|i| (value >> (4 * i)) as u8 & 15)
-}
-
-fn block(cells: [u8; 16]) -> u64 {
-    cells
-        .iter()
-        .enumerate()
-        .fold(0, |value, (i, cell)| value | u64::from(*cell) << (4 * i))
-}
-
 /// The cell `i` of the result is the cell `from[i]` of `value`.
-fn permute(value: u64, from: &[usize; 16]) -> u64 {
-    let input = cells(value);
-    block(std::array::from_fn(|i| input[from[i]]))
+#[inline(always)]
+fn permute(value: u64, from: &[u32; 16]) -> u64 {
+    let mut result = 0;
+    let mut i = 0;
+    while i < 16 {
+        result |= ((value >> (4 * from[i])) & 15) << (4 * i);
+        i += 1;
+    }
+    result
 }
 
-const SHUFFLE: [usize; 16] = [13, 6, 11, 0, 7, 12, 1, 10, 8, 3, 14, 5, 2, 9, 4, 15];
-const UNSHUFFLE: [usize; 16] = [3, 6, 12, 9, 14, 11, 1, 4, 8, 13, 7, 2, 5, 0, 10, 15];
+const SHUFFLE: [u32; 16] = [13, 6, 11, 0, 7, 12, 1, 10, 8, 3, 14, 5, 2, 9, 4, 15];
+const UNSHUFFLE: [u32; 16] = [3, 6, 12, 9, 14, 11, 1, 4, 8, 13, 7, 2, 5, 0, 10, 15];
 /// The S-box of the PRINCE family that QARMA uses, and its inverse.
 const SBOX: [u8; 16] = [
     0xb, 0x6, 0x8, 0xf, 0xc, 0x0, 0x9, 0xe, 0x3, 0x7, 0x4, 0x5, 0xd, 0x2, 0x1, 0xa,
@@ -97,84 +91,90 @@ const SBOX_INVERSE: [u8; 16] = [
     0x5, 0xe, 0xd, 0x8, 0xa, 0xb, 0x1, 0x9, 0x2, 0x6, 0xf, 0x0, 0x4, 0xc, 0x7, 0x3,
 ];
 
-fn substitute(value: u64, table: &[u8; 16]) -> u64 {
-    block(cells(value).map(|cell| table[usize::from(cell)]))
-}
-
-fn rotate_cell(cell: u8, amount: u32) -> u8 {
-    (cell << amount | cell >> (4 - amount)) & 15
-}
-
-/// The multiplication of the state by the involutory matrix of QARMA, a
-/// column of four cells at a time.
-fn mix(value: u64) -> u64 {
-    let input = cells(value);
-    let mut output = [0u8; 16];
-    for i in 0..4 {
-        let (b0, b4, b8, b12) = (input[i], input[i + 4], input[i + 8], input[i + 12]);
-        output[i + 12] = rotate_cell(b8, 1) ^ rotate_cell(b4, 2) ^ rotate_cell(b0, 1);
-        output[i + 8] = rotate_cell(b12, 1) ^ rotate_cell(b4, 1) ^ rotate_cell(b0, 2);
-        output[i + 4] = rotate_cell(b12, 2) ^ rotate_cell(b8, 1) ^ rotate_cell(b0, 1);
-        output[i] = rotate_cell(b12, 1) ^ rotate_cell(b8, 2) ^ rotate_cell(b4, 1);
+/// A box on two cells at once: the byte `b` of a word goes through it.
+const fn byte_table(table: &[u8; 16]) -> [u8; 256] {
+    let mut bytes = [0u8; 256];
+    let mut b = 0;
+    while b < 256 {
+        bytes[b] = table[b & 15] | table[b >> 4] << 4;
+        b += 1;
     }
-    block(output)
+    bytes
+}
+const SBOX_BYTES: [u8; 256] = byte_table(&SBOX);
+const SBOX_INVERSE_BYTES: [u8; 256] = byte_table(&SBOX_INVERSE);
+
+#[inline(always)]
+fn substitute(value: u64, table: &[u8; 256]) -> u64 {
+    u64::from_le_bytes(value.to_le_bytes().map(|byte| table[usize::from(byte)]))
 }
 
-/// The LFSR of a tweak cell, and its inverse.
-fn tweak_cell(cell: u8) -> u8 {
-    cell >> 1 | ((cell ^ cell >> 1) & 1) << 3
+/// Every cell of `value` rotated left by one or two bits.
+#[inline(always)]
+fn rotate_cells_1(value: u64) -> u64 {
+    (value << 1) & 0xeeee_eeee_eeee_eeee | (value >> 3) & 0x1111_1111_1111_1111
 }
 
-fn tweak_cell_inverse(cell: u8) -> u8 {
-    (cell << 1) & 15 | ((cell ^ cell >> 3) & 1)
+#[inline(always)]
+fn rotate_cells_2(value: u64) -> u64 {
+    (value << 2) & 0xcccc_cccc_cccc_cccc | (value >> 2) & 0x3333_3333_3333_3333
 }
 
-/// The update of the tweak between two forward rounds: a permutation of
-/// the cells, and the LFSR on seven of them.
+/// The multiplication of the state by the involutory matrix of QARMA: the
+/// cells `i`, `i + 4`, `i + 8` and `i + 12` are a column, so each group of
+/// 16 bits is a row of four cells.
+#[inline(always)]
+fn mix(value: u64) -> u64 {
+    let row = |n: u32| (value >> (16 * n)) & 0xffff;
+    let (r0, r1, r2, r3) = (row(0), row(1), row(2), row(3));
+    let o3 = rotate_cells_1(r2) ^ rotate_cells_2(r1) ^ rotate_cells_1(r0);
+    let o2 = rotate_cells_1(r3) ^ rotate_cells_1(r1) ^ rotate_cells_2(r0);
+    let o1 = rotate_cells_2(r3) ^ rotate_cells_1(r2) ^ rotate_cells_1(r0);
+    let o0 = rotate_cells_1(r3) ^ rotate_cells_2(r2) ^ rotate_cells_1(r1);
+    (o0 & 0xffff) | (o1 & 0xffff) << 16 | (o2 & 0xffff) << 32 | (o3 & 0xffff) << 48
+}
+
+/// The LFSR of the tweak on the cells of `mask`, and its inverse.
+#[inline(always)]
+fn tweak_cells(value: u64, mask: u64) -> u64 {
+    let low = 0x1111_1111_1111_1111 & mask;
+    let lfsr = (value >> 1) & 0x7777_7777_7777_7777 | ((value ^ value >> 1) & low) << 3;
+    value & !mask | lfsr & mask
+}
+
+#[inline(always)]
+fn tweak_cells_inverse(value: u64, mask: u64) -> u64 {
+    let low = 0x1111_1111_1111_1111 & mask;
+    let lfsr = (value << 1) & 0xeeee_eeee_eeee_eeee | (value ^ value >> 3) & low;
+    value & !mask | lfsr & mask
+}
+
+/// The cells of the tweak that the LFSR steps after the permutation of a
+/// forward round (the cells 2, 4, 7, 11, 12, 14 and 15 of its result), and
+/// after the permutation back (the cells 0, 6, 8, 9, 10, 11 and 15).
+const TWEAK_FORWARD: [u32; 16] = [4, 5, 6, 7, 11, 2, 3, 8, 12, 13, 14, 15, 0, 1, 10, 9];
+const TWEAK_FORWARD_LFSR: u64 = cell_mask(&[2, 4, 7, 11, 12, 14, 15]);
+const TWEAK_BACKWARD: [u32; 16] = [12, 13, 5, 6, 0, 1, 2, 3, 7, 15, 14, 4, 8, 9, 10, 11];
+const TWEAK_BACKWARD_LFSR: u64 = cell_mask(&[0, 6, 8, 9, 10, 11, 15]);
+
+const fn cell_mask(cells: &[u32]) -> u64 {
+    let mut mask = 0;
+    let mut i = 0;
+    while i < cells.len() {
+        mask |= 15 << (4 * cells[i]);
+        i += 1;
+    }
+    mask
+}
+
+#[inline(always)]
 fn tweak_forward(value: u64) -> u64 {
-    let c = cells(value);
-    let r = tweak_cell;
-    block([
-        c[4],
-        c[5],
-        r(c[6]),
-        c[7],
-        r(c[11]),
-        c[2],
-        c[3],
-        r(c[8]),
-        c[12],
-        c[13],
-        c[14],
-        r(c[15]),
-        r(c[0]),
-        c[1],
-        r(c[10]),
-        r(c[9]),
-    ])
+    tweak_cells(permute(value, &TWEAK_FORWARD), TWEAK_FORWARD_LFSR)
 }
 
+#[inline(always)]
 fn tweak_backward(value: u64) -> u64 {
-    let c = cells(value);
-    let r = tweak_cell_inverse;
-    block([
-        r(c[12]),
-        c[13],
-        c[5],
-        c[6],
-        c[0],
-        c[1],
-        r(c[2]),
-        c[3],
-        r(c[7]),
-        r(c[15]),
-        r(c[14]),
-        r(c[4]),
-        c[8],
-        c[9],
-        c[10],
-        r(c[11]),
-    ])
+    tweak_cells_inverse(permute(value, &TWEAK_BACKWARD), TWEAK_BACKWARD_LFSR)
 }
 
 /// The round constants: the digits of pi, as in PRINCE and QARMA.
@@ -188,7 +188,8 @@ const ROUND: [u64; 5] = [
 const ALPHA: u64 = 0xc0ac_29b7_c97c_50dd;
 
 /// QARMA5-64 of `data` under the tweak `modifier`, with the key `key_hi`
-/// (w0, the whitening key) and `key_lo` (k0, the core key).
+/// (w0, the whitening key) and `key_lo` (k0, the core key). Each step works
+/// on the whole block; `tests::reference` is the same cipher cell by cell.
 pub fn qarma5(data: u64, modifier: u64, key_hi: u64, key_lo: u64) -> u64 {
     let w0 = key_hi;
     let k0 = key_lo;
@@ -202,21 +203,21 @@ pub fn qarma5(data: u64, modifier: u64, key_hi: u64, key_lo: u64) -> u64 {
         if i > 0 {
             state = mix(permute(state, &SHUFFLE));
         }
-        state = substitute(state, &SBOX);
+        state = substitute(state, &SBOX_BYTES);
         tweak = tweak_forward(tweak);
     }
     state ^= w1 ^ tweak;
     // The reflector.
     state = mix(permute(state, &SHUFFLE));
-    state = substitute(state, &SBOX);
+    state = substitute(state, &SBOX_BYTES);
     state = mix(permute(state, &SHUFFLE));
     state ^= k0;
     state = permute(state, &UNSHUFFLE);
-    state = mix(substitute(state, &SBOX_INVERSE));
+    state = mix(substitute(state, &SBOX_INVERSE_BYTES));
     state = permute(state, &UNSHUFFLE);
     state ^= w0 ^ tweak;
     for i in 0..5 {
-        state = substitute(state, &SBOX_INVERSE);
+        state = substitute(state, &SBOX_INVERSE_BYTES);
         if i < 4 {
             state = permute(mix(state), &UNSHUFFLE);
         }
@@ -266,14 +267,7 @@ impl Key {
 
     /// The rows of its low and its high half.
     fn rows(self) -> (usize, usize) {
-        let name = |lo: &str, hi: &str| (sysreg::index(lo), sysreg::index(hi));
-        match self {
-            Self::Ia => name("APIAKeyLo_EL1", "APIAKeyHi_EL1"),
-            Self::Ib => name("APIBKeyLo_EL1", "APIBKeyHi_EL1"),
-            Self::Da => name("APDAKeyLo_EL1", "APDAKeyHi_EL1"),
-            Self::Db => name("APDBKeyLo_EL1", "APDBKeyHi_EL1"),
-            Self::Ga => name("APGAKeyLo_EL1", "APGAKeyHi_EL1"),
-        }
+        KEY_ROWS[self as usize]
     }
 
     /// The ISS of the exception of a failed check (FPAC): bit 1 for a data
@@ -282,6 +276,17 @@ impl Key {
         u8::from(self.data()) << 1 | u8::from(self.b())
     }
 }
+
+/// The rows of the low and the high half of each key, in the order of
+/// `Key`.
+const KEY_ROWS: [(usize, usize); 5] = [
+    (sysreg::index("APIAKeyLo_EL1"), sysreg::index("APIAKeyHi_EL1")),
+    (sysreg::index("APIBKeyLo_EL1"), sysreg::index("APIBKeyHi_EL1")),
+    (sysreg::index("APDAKeyLo_EL1"), sysreg::index("APDAKeyHi_EL1")),
+    (sysreg::index("APDBKeyLo_EL1"), sysreg::index("APDBKeyHi_EL1")),
+    (sysreg::index("APGAKeyLo_EL1"), sysreg::index("APGAKeyHi_EL1")),
+];
+const ISAR1: usize = sysreg::index("ID_AA64ISAR1_EL1");
 
 /// The controls that a pointer is signed and checked under: the TCR of the
 /// regime, for the size of the code field and the top byte.
@@ -433,7 +438,7 @@ pub fn argument(operation: Operation, key: Key) -> u64 {
 /// model without pointer authentication.
 pub fn controls(state: &State) -> Option<Controls> {
     let function = state.system.model.pac?;
-    let apa = state.system.regs[sysreg::index("ID_AA64ISAR1_EL1")] >> 4 & 15;
+    let apa = state.system.regs[ISAR1] >> 4 & 15;
     let tcr = state.system.regs[if state.host() {
         reg::TCR_EL2
     } else {
@@ -525,20 +530,206 @@ pub static PAUTH: Helper = Helper {
 };
 
 #[cfg(test)]
+mod reference {
+    //! QARMA5 cell by cell, as the cipher is described: the reference of
+    //! the word-wise `qarma5`.
+
+    /// The four-bit cells of a block, cell 0 the lowest bits.
+    pub(super) fn cells(value: u64) -> [u8; 16] {
+        std::array::from_fn(|i| (value >> (4 * i)) as u8 & 15)
+    }
+
+    pub(super) fn block(cells: [u8; 16]) -> u64 {
+        cells
+            .iter()
+            .enumerate()
+            .fold(0, |value, (i, cell)| value | u64::from(*cell) << (4 * i))
+    }
+
+    /// The cell `i` of the result is the cell `from[i]` of `value`.
+    pub(super) fn permute(value: u64, from: &[usize; 16]) -> u64 {
+        let input = cells(value);
+        block(std::array::from_fn(|i| input[from[i]]))
+    }
+
+    const SHUFFLE: [usize; 16] = [13, 6, 11, 0, 7, 12, 1, 10, 8, 3, 14, 5, 2, 9, 4, 15];
+    const UNSHUFFLE: [usize; 16] = [3, 6, 12, 9, 14, 11, 1, 4, 8, 13, 7, 2, 5, 0, 10, 15];
+    /// The S-box of the PRINCE family that QARMA uses, and its inverse.
+    const SBOX: [u8; 16] = [
+        0xb, 0x6, 0x8, 0xf, 0xc, 0x0, 0x9, 0xe, 0x3, 0x7, 0x4, 0x5, 0xd, 0x2, 0x1, 0xa,
+    ];
+    const SBOX_INVERSE: [u8; 16] = [
+        0x5, 0xe, 0xd, 0x8, 0xa, 0xb, 0x1, 0x9, 0x2, 0x6, 0xf, 0x0, 0x4, 0xc, 0x7, 0x3,
+    ];
+
+    pub(super) fn substitute(value: u64, table: &[u8; 16]) -> u64 {
+        block(cells(value).map(|cell| table[usize::from(cell)]))
+    }
+
+    pub(super) fn rotate_cell(cell: u8, amount: u32) -> u8 {
+        (cell << amount | cell >> (4 - amount)) & 15
+    }
+
+    /// The multiplication of the state by the involutory matrix of QARMA, a
+    /// column of four cells at a time.
+    pub(super) fn mix(value: u64) -> u64 {
+        let input = cells(value);
+        let mut output = [0u8; 16];
+        for i in 0..4 {
+            let (b0, b4, b8, b12) = (input[i], input[i + 4], input[i + 8], input[i + 12]);
+            output[i + 12] = rotate_cell(b8, 1) ^ rotate_cell(b4, 2) ^ rotate_cell(b0, 1);
+            output[i + 8] = rotate_cell(b12, 1) ^ rotate_cell(b4, 1) ^ rotate_cell(b0, 2);
+            output[i + 4] = rotate_cell(b12, 2) ^ rotate_cell(b8, 1) ^ rotate_cell(b0, 1);
+            output[i] = rotate_cell(b12, 1) ^ rotate_cell(b8, 2) ^ rotate_cell(b4, 1);
+        }
+        block(output)
+    }
+
+    /// The LFSR of a tweak cell, and its inverse.
+    pub(super) fn tweak_cell(cell: u8) -> u8 {
+        cell >> 1 | ((cell ^ cell >> 1) & 1) << 3
+    }
+
+    pub(super) fn tweak_cell_inverse(cell: u8) -> u8 {
+        (cell << 1) & 15 | ((cell ^ cell >> 3) & 1)
+    }
+
+    /// The update of the tweak between two forward rounds: a permutation of
+    /// the cells, and the LFSR on seven of them.
+    pub(super) fn tweak_forward(value: u64) -> u64 {
+        let c = cells(value);
+        let r = tweak_cell;
+        block([
+            c[4],
+            c[5],
+            r(c[6]),
+            c[7],
+            r(c[11]),
+            c[2],
+            c[3],
+            r(c[8]),
+            c[12],
+            c[13],
+            c[14],
+            r(c[15]),
+            r(c[0]),
+            c[1],
+            r(c[10]),
+            r(c[9]),
+        ])
+    }
+
+    pub(super) fn tweak_backward(value: u64) -> u64 {
+        let c = cells(value);
+        let r = tweak_cell_inverse;
+        block([
+            r(c[12]),
+            c[13],
+            c[5],
+            c[6],
+            c[0],
+            c[1],
+            r(c[2]),
+            c[3],
+            r(c[7]),
+            r(c[15]),
+            r(c[14]),
+            r(c[4]),
+            c[8],
+            c[9],
+            c[10],
+            r(c[11]),
+        ])
+    }
+
+    /// The round constants: the digits of pi, as in PRINCE and QARMA.
+    const ROUND: [u64; 5] = [
+        0,
+        0x1319_8a2e_0370_7344,
+        0xa409_3822_299f_31d0,
+        0x082e_fa98_ec4e_6c89,
+        0x4528_21e6_38d0_1377,
+    ];
+    const ALPHA: u64 = 0xc0ac_29b7_c97c_50dd;
+
+    /// QARMA5-64 of `data` under the tweak `modifier`, with the key `key_hi`
+    /// (w0, the whitening key) and `key_lo` (k0, the core key).
+    pub fn qarma5(data: u64, modifier: u64, key_hi: u64, key_lo: u64) -> u64 {
+        let w0 = key_hi;
+        let k0 = key_lo;
+        // w1 = w0 rotated right by one, with the bit 63 of w0 XORed into the
+        // lowest bit: w0<0>:w0<63:2>:(w0<63> XOR w0<1>).
+        let w1 = (w0 & 1) << 63 | (w0 & !3) >> 1 | ((w0 >> 63) ^ (w0 >> 1)) & 1;
+        let mut tweak = modifier;
+        let mut state = data ^ w0;
+        for (i, constant) in ROUND.iter().enumerate() {
+            state ^= k0 ^ tweak ^ constant;
+            if i > 0 {
+                state = mix(permute(state, &SHUFFLE));
+            }
+            state = substitute(state, &SBOX);
+            tweak = tweak_forward(tweak);
+        }
+        state ^= w1 ^ tweak;
+        // The reflector.
+        state = mix(permute(state, &SHUFFLE));
+        state = substitute(state, &SBOX);
+        state = mix(permute(state, &SHUFFLE));
+        state ^= k0;
+        state = permute(state, &UNSHUFFLE);
+        state = mix(substitute(state, &SBOX_INVERSE));
+        state = permute(state, &UNSHUFFLE);
+        state ^= w0 ^ tweak;
+        for i in 0..5 {
+            state = substitute(state, &SBOX_INVERSE);
+            if i < 4 {
+                state = permute(mix(state), &UNSHUFFLE);
+            }
+            tweak = tweak_backward(tweak);
+            state ^= k0 ^ tweak ^ ROUND[4 - i] ^ ALPHA;
+        }
+        state ^ w1
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_word_wise_cipher_is_the_cell_wise_one() {
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for _ in 0..20_000 {
+            let (data, modifier, hi, lo) = (next(), next(), next(), next());
+            assert_eq!(
+                qarma5(data, modifier, hi, lo),
+                reference::qarma5(data, modifier, hi, lo)
+            );
+        }
+        for value in [0, u64::MAX, 0x0123_4567_89ab_cdef] {
+            assert_eq!(mix(value), reference::mix(value));
+            assert_eq!(tweak_forward(value), reference::tweak_forward(value));
+            assert_eq!(tweak_backward(value), reference::tweak_backward(value));
+        }
+    }
 
     #[test]
     fn the_cell_operations_undo_each_other() {
         let value = 0x0123_4567_89ab_cdef;
         assert_eq!(permute(permute(value, &SHUFFLE), &UNSHUFFLE), value);
-        assert_eq!(substitute(substitute(value, &SBOX), &SBOX_INVERSE), value);
+        assert_eq!(
+            substitute(substitute(value, &SBOX_BYTES), &SBOX_INVERSE_BYTES),
+            value
+        );
         assert_eq!(tweak_backward(tweak_forward(value)), value);
         // The matrix of QARMA is an involution.
         assert_eq!(mix(mix(value)), value);
-        for cell in 0..16 {
-            assert_eq!(tweak_cell_inverse(tweak_cell(cell)), cell);
-        }
     }
 
     #[test]
