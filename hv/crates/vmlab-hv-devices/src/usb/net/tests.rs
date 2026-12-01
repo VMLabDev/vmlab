@@ -387,3 +387,23 @@ fn an_ipv4_header_shorter_than_20_bytes_is_left_as_it_is() {
         }
     }
 }
+
+/// Card Z14: on an xHCI core the functions take SET_ADDRESS, which the
+/// controller sends with Address Device; an address past 127 stalls.
+#[test]
+fn both_functions_take_set_address() {
+    let devices: [Box<dyn UsbDevice>; 2] = [
+        Box::new(Smsc95xx::new(MAC, Connection::new(None).unwrap())),
+        Box::new(Lan78xx::new(MAC, Connection::new(None).unwrap())),
+    ];
+    for mut device in devices {
+        assert_eq!(
+            device.control(setup(0, 5, 3, 0, 0), &[]),
+            UsbTransfer::Ack(vec![])
+        );
+        assert_eq!(
+            device.control(setup(0, 5, 128, 0, 0), &[]),
+            UsbTransfer::Stall
+        );
+    }
+}
