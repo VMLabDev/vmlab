@@ -1520,7 +1520,7 @@ impl VmInstance {
             // The window device needs Secure Boot off (apps console D9),
             // and a store that still enforces it is not one vmlab replaces.
             // A declared device refuses the start; one the profile gave by
-            // default (AC11) is left off, and `app run` falls back to RDP.
+            // default (AC11) is left off, and the broker refuses `console`.
             let window_device_refused = t.resolved.window_device.is_some()
                 && match super::vars_boot::window_device_refusal(
                     &self.cfg.name,
@@ -1534,7 +1534,8 @@ impl VmInstance {
                         tracing::warn!(
                             "{}: starting without the window device of the apps console: its \
                              UEFI variable store was booted with Secure Boot on and still \
-                             enforces it; `vmlab app run` uses RDP RemoteApp",
+                             enforces it; `vmlab app run` refuses this machine until Secure \
+                             Boot is off in it",
                             self.cfg.name
                         );
                         true

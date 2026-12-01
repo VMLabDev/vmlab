@@ -252,9 +252,6 @@ pub struct TestPlatform {
     pub clock: Mutex<Vec<i64>>,
     /// When set, `set_time` refuses with this message instead.
     pub clock_refusal: Mutex<Option<String>>,
-    /// What `app_rdp_prepare` answers: `None` is a guest ready to serve
-    /// RemoteApp, `Some` the refusal it fails the open with.
-    pub rdp_refusal: Mutex<Option<String>>,
     /// The console app session `app_console` started last, and the sender
     /// of its records, for the test to drive. `None` until an open.
     pub console: Arc<Mutex<Option<StartedConsole>>>,
@@ -359,7 +356,6 @@ impl TestPlatform {
             spawner: Arc::new(FakeSpawner::new()),
             clock: Mutex::new(Vec::new()),
             clock_refusal: Mutex::new(None),
-            rdp_refusal: Mutex::new(None),
             console: Arc::default(),
             consoles: Arc::default(),
             console_gate: Arc::default(),
@@ -422,12 +418,6 @@ impl Platform for TestPlatform {
         })
     }
     fn shutdown(&self, _: &Mux, _: ShutdownMode) {}
-    fn app_rdp_prepare(&self, _: &vmlab_agent_proto::Logon) -> Result<(), String> {
-        match self.rdp_refusal.lock().unwrap().clone() {
-            Some(msg) => Err(msg),
-            None => Ok(()),
-        }
-    }
     fn set_time(&self, unix_ms: i64) -> Result<(), String> {
         match self.clock_refusal.lock().unwrap().clone() {
             Some(msg) => Err(msg),

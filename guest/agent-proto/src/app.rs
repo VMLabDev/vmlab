@@ -2,9 +2,11 @@
 //! [`OpenApp`](crate::HostMsg::OpenApp) **data** channel.
 //!
 //! A shared app puts one guest program's windows on the host desktop. The
-//! window protocol is the guest family's own — waypipe or X11 for a Linux
-//! guest, RDP RemoteApp for a Windows one — and the agent only carries its
-//! bytes. Each transport connection the protocol makes is its own channel,
+//! window protocol of a Linux guest is its own, waypipe or X11, and the agent
+//! only carries its bytes. A Windows guest's windows are captured in its
+//! console session and travel through the window device
+//! ([`AppMode::Console`]): this channel carries only their records. Each
+//! transport connection the protocol makes is its own channel,
 //! opened by the host with [`OpenAppConn`](crate::HostMsg::OpenAppConn), so
 //! every connection has its own credit window and a stalled one cannot hold
 //! up the rest.
@@ -13,9 +15,7 @@
 //! guest no channel open. So the agent accepts the guest-side connection,
 //! parks it, and tells the host with a [`Pending`](AppRecord::Pending) record
 //! on the already-open app channel; the host answers with an `OpenAppConn`,
-//! which adopts the oldest parked connection. RDP runs the other way: the
-//! host-side client dials, and each `OpenAppConn` makes the agent dial the
-//! guest's own RDP listener on loopback.
+//! which adopts the oldest parked connection.
 //!
 //! The records are length-prefixed inside the app channel's byte stream, the
 //! same framing as [`crate::watch`]:
@@ -35,10 +35,6 @@ pub const MAX_RECORD: usize = 1024 * 1024;
 /// closes it.
 pub const PENDING_GRACE_SECS: u64 = 30;
 
-/// The guest TCP port an RDP app session's connections are dialled to, on
-/// the guest's loopback interface.
-pub const RDP_PORT: u16 = 3389;
-
 /// Which window protocol an app session carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -53,13 +49,6 @@ pub enum AppMode {
     /// pointing at them. The host minted the cookie and checks it on every
     /// connection before substituting its own display's real one.
     X11 { cookie: String },
-    /// Windows guest. The agent makes sure the guest can serve a RemoteApp
-    /// session (an edition with an RDP host, Remote Desktop enabled,
-    /// unlisted programs allowed, the account able to log on remotely), then
-    /// answers every [`OpenAppConn`](crate::HostMsg::OpenAppConn) by dialling
-    /// `127.0.0.1:`[`RDP_PORT`]. It starts no process: the RDP client names
-    /// the program.
-    Rdp,
     /// Windows guest on vmlab-hv with the window device (apps console B1).
     /// The agent starts `argv` in the console session with the token of the
     /// user logged on there, inside a job, and its capture helper copies each
@@ -85,8 +74,7 @@ pub enum AppMode {
 #[serde(tag = "record", rename_all = "snake_case")]
 pub enum AppRecord {
     /// **agent→host**, once: the session is set up and, for waypipe and X11,
-    /// the program has been started; for RDP, the guest's RDP listener
-    /// accepts connections, so the host starts its RDP client on this record.
+    /// the program has been started.
     /// `display` is the X display name the program was given (`":12"`),
     /// absent for the other modes.
     Ready {
@@ -95,7 +83,7 @@ pub enum AppRecord {
     },
     /// **agent→host**: a guest-side connection was accepted and is parked
     /// until the host opens an [`OpenAppConn`](crate::HostMsg::OpenAppConn)
-    /// for it. One record per connection. Never sent in [`AppMode::Rdp`].
+    /// for it. One record per connection. Never sent in [`AppMode::Console`].
     Pending,
     /// **agent→host**: a line the program wrote to stdout or stderr, lossily
     /// decoded, without its trailing newline. Includes waypipe's stderr
@@ -387,10 +375,6 @@ mod tests {
             })
             .unwrap(),
             format!(r#"{{"mode":"x11","cookie":"{}"}}"#, "00".repeat(16))
-        );
-        assert_eq!(
-            serde_json::to_string(&AppMode::Rdp).unwrap(),
-            r#"{"mode":"rdp"}"#
         );
         assert_eq!(
             serde_json::to_string(&AppMode::Console).unwrap(),

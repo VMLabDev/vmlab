@@ -896,6 +896,34 @@ the guest family that has no usable one.
   off that had no device gains it at its next start, which moves nothing
   else (U11) but means its online snapshots of before no longer restore.
 
+- **The release wait is dropped (2026-12-01).** The operator dropped the
+  wait of one release between AC11 and AC12 (thread 4, post 245, read in
+  post 246): vmlab has no users outside the factory who need the RDP
+  fallback for a release. AC12 followed AC11 directly.
+- **Result (AC12, 2026-12-01).** RDP RemoteApp and FreeRDP are gone. The
+  agent lost the mode `rdp` of `AppMode`, the feature `app_rdp`, the
+  constant `RDP_PORT`, `Platform::app_rdp_prepare`, `rdp.rs` and
+  `windows/rdp.rs` (its two registry calls, which the RTC flag still needs,
+  moved to `windows/registry.rs`), and the dial of a connection channel; the
+  connection pumps are Linux only now. The lab daemon's broker lost the mode
+  `rdp`, its account refusals and the `rdp` credentials of the reply, and
+  `identity::resolve_app` with the fallback to the first inherited template
+  login, which only RDP used. The CLI lost `Mode::Rdp`, `appshare/rdp.rs`,
+  the FreeRDP lookup, the fallback notice and `console_fallback`:
+  `select_mode` gives a Windows guest `console` or a refusal by name (no
+  window device, no viewer), and a driver install that fails is reported as
+  it is. The host config lost `freerdp`. The e2e suite lost `app.rdp` and
+  the image FreeRDP and openbox. ADR-0016 has an amendment (vmlab writes one
+  window transport of its own, for the family that has no usable one), PRD
+  §20 describes the console path, and the manual, `CONTEXT.md`,
+  `CLAUDE.md`, `docs/protocol.md` and `docs/agent-protocol.md` follow.
+  Proof: `just ci::check` on helios at the card's last commit; an
+  `open_app` naming `rdp` does not parse (`guest/agent-proto/src/lib.rs`,
+  the `open_app` test) and the broker refuses it as an unknown mode
+  (`refusals_name_their_reason`); `rg -i rdp guest/agent-proto/src` finds
+  only that test. The e2e feature list has no `app.rdp`; the apps_windows
+  scenario was not run for this card.
+
 ## 8. Risks
 
 - **R1.** The IVSHMEM binary of 2018 does not load with Secure Boot on. Then
@@ -979,7 +1007,7 @@ can run at the same time.
 | AC9 | apps console P2: host resize and popups | `resize`, W9, popups with a parent. U7, U8. | Core tests, an e2e step, checklist lines. | AC8 | AC10 |
 | AC10 | apps console P2: DPI, file drop and several monitors | U9, U10. | Core tests, checklist lines. | AC8 | AC9 |
 | AC11 | apps: the console path by default, RDP as the fallback | `select_mode`, the device on by default for Windows profiles on vmlab-hv (Q1), the message when it falls back, the manual. | Selection tests. `app.console` green with no `--via`. | AC9, AC10 | none |
-| AC12 | apps: remove RDP and FreeRDP, amend ADR-0016 and PRD §20 | P3's removal, one release after AC11. | `just ci::check`, the e2e suite without `app.rdp`, no `rdp` in the vocabulary. | AC11 and one release | none |
+| AC12 | apps: remove RDP and FreeRDP, amend ADR-0016 and PRD §20 | P3's removal, after AC11 (the release wait dropped, P3). | `just ci::check`, the e2e suite without `app.rdp`, no `rdp` in the vocabulary. | AC11 | none |
 
 AC1 and the capture program of AC2 start at once. After the gate of P0, AC3
 to AC7 run at the same time, on up to five agents. The lead files the cards.
