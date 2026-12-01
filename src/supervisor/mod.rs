@@ -1124,7 +1124,10 @@ impl Supervisor {
 /// after it ended orphaned guests still says it ended them.
 fn with_ended(mut error: CommandError, ended: &[crate::qemu::process::EndedGuest]) -> CommandError {
     for guest in ended {
-        error.message.push_str(&format!("\n{}", crate::qemu::process::ended_guest_line(guest)));
+        error.message.push_str(&format!(
+            "\n{}",
+            crate::qemu::process::ended_guest_line(guest)
+        ));
     }
     error
 }
