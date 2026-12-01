@@ -136,6 +136,12 @@ impl Rig {
         u64::from_le_bytes(bytes)
     }
 
+    fn asc_read32(&mut self, offset: u64) -> u32 {
+        let mut bytes = [0; 4];
+        self.ans.asc_read(offset, &mut bytes);
+        u32::from_le_bytes(bytes)
+    }
+
     fn send(&mut self, ep: u8, msg: u64) {
         self.asc_write(MAILBOX + mailbox::A2I_SEND0, msg);
         self.asc_write(MAILBOX + mailbox::A2I_SEND1, u64::from(ep));
@@ -144,7 +150,7 @@ impl Rig {
     /// Every message of I2A, as the mailbox driver polls.
     fn poll(&mut self) -> Vec<(u8, u64)> {
         let mut got = Vec::new();
-        while self.asc_read(MAILBOX + mailbox::I2A_CONTROL) as u32 & mailbox::CONTROL_EMPTY == 0 {
+        while self.asc_read32(MAILBOX + mailbox::I2A_CONTROL) & mailbox::CONTROL_EMPTY == 0 {
             let msg0 = self.asc_read(MAILBOX + mailbox::I2A_RECV0);
             let msg1 = self.asc_read(MAILBOX + mailbox::I2A_RECV1);
             got.push((msg1 as u8, msg0));
