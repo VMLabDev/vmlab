@@ -226,13 +226,28 @@ pub fn select_mode(
             }
         }
         (GuestFamily::Windows, None) if console && host.viewer.is_some() => chosen(Mode::Console),
-        (GuestFamily::Windows, _) => match host.freerdp {
+        // The console path is the default (apps console AC11); RDP stays for
+        // one release as the fallback, and says why it was picked.
+        (GuestFamily::Windows, None) => {
+            let why = if console {
+                Cow::Borrowed(NO_HOST_VIEWER)
+            } else {
+                Cow::Owned(format!(
+                    "`{machine}` has no window device for the console path (`window_device = \
+                     true`, with `secure_boot = false`, gives it one)"
+                ))
+            };
+            match host.freerdp {
+                Some(_) => Ok(Selected {
+                    mode: Mode::Rdp,
+                    notice: Some(format!("{why}; {RDP_FALLBACK}")),
+                }),
+                None => Err(format!("{why}; {NO_HOST_FREERDP}")),
+            }
+        }
+        (GuestFamily::Windows, Some(_)) => match host.freerdp {
             Some(_) => chosen(Mode::Rdp),
-            None => Err(
-                "no FreeRDP 3 on this host: shared apps from a Windows guest need \
-                 `xfreerdp3` or `xfreerdp` on PATH, or `freerdp` in config.wcl"
-                    .into(),
-            ),
+            None => Err(NO_HOST_FREERDP.into()),
         },
         (GuestFamily::Linux, Some(Mode::Waypipe)) => {
             if !host.wayland {
@@ -275,6 +290,14 @@ pub fn select_mode(
 const NO_HOST_VIEWER: &str = "this host has no `vmlab-hv-viewer` (beside vmlab-hv, on PATH, or \
      `vmlab_hv_viewer` in config.wcl), which shows a `console` session's windows";
 
+const NO_HOST_FREERDP: &str = "no FreeRDP 3 on this host: shared apps from a Windows guest \
+     need `xfreerdp3` or `xfreerdp` on PATH, or `freerdp` in config.wcl";
+
+/// The end of the notice of an RDP fallback (apps console P3): RDP is kept
+/// for one release after the console path became the default.
+pub const RDP_FALLBACK: &str =
+    "falling back to RDP RemoteApp (`--via rdp`), which a later release removes";
+
 const NO_HOST_WAYPIPE: &str = "this host has no `waypipe` on PATH (or `waypipe` in config.wcl)";
 
 /// Whether a refusal from the lab daemon falls back to X11, and the notice
@@ -295,6 +318,24 @@ pub fn daemon_fallback(
 ) -> Option<String> {
     (guest_lacks_waypipe(mode, via, refusal) && host.x11 && host.x11_fallback)
         .then(|| format!("{}; falling back to X11 through Xwayland", refusal.message))
+}
+
+/// Whether a refusal of a console open falls back to RDP (apps console
+/// AC11): the CLI chose `console` itself, the host has FreeRDP, and the
+/// refusal is not the missing IVSHMEM driver, which `app run` installs and
+/// opens again. Every other refusal of the open (a machine started without
+/// the device, nobody at the console, `--user` for another account) comes
+/// before anything ran, and RDP RemoteApp serves those cases.
+pub fn console_fallback(
+    mode: Mode,
+    via: Option<Mode>,
+    host: &HostEnv,
+    refusal: &CommandError,
+) -> bool {
+    mode == Mode::Console
+        && via.is_none()
+        && host.freerdp.is_some()
+        && !refusal.message.contains(NO_IVSHMEM_DEVICE)
 }
 
 /// The refusal [`run`] reports when [`daemon_fallback`] gave none: the
@@ -356,6 +397,13 @@ pub async fn run(
 ) -> Result<i32> {
     match attempt(client, req, selected, host).await? {
         Attempt::Ran(code) => Ok(code),
+        Attempt::Refused(refusal) if console_fallback(selected, via, host, &refusal) => {
+            eprintln!("{}; {RDP_FALLBACK}", refusal.message);
+            match attempt(client, req, Mode::Rdp, host).await? {
+                Attempt::Ran(code) => Ok(code),
+                Attempt::Refused(refusal) => Err(refusal.into()),
+            }
+        }
         Attempt::Refused(refusal) => match daemon_fallback(selected, via, host, &refusal) {
             Some(notice) => {
                 eprintln!("{notice}");
@@ -528,8 +576,12 @@ fn console_viewer_args(
 /// Whether a console open failed because the guest has no IVSHMEM driver,
 /// which the CLI installs on the first `app run` and then retries (U4).
 pub fn wants_window_driver(refusal: &anyhow::Error) -> bool {
-    refusal.to_string().contains("no IVSHMEM device")
+    refusal.to_string().contains(NO_IVSHMEM_DEVICE)
 }
+
+/// The words of the agent's refusal when the helper finds no window device,
+/// which means the IVSHMEM driver is not installed.
+const NO_IVSHMEM_DEVICE: &str = "no IVSHMEM device";
 
 /// Adopt one guest-side connection: splice the `conns` stream it arrived on
 /// to the host end.
@@ -883,10 +935,12 @@ mod tests {
         select_mode("web", family, false, via, host)
     }
 
-    /// A Windows guest that can serve `console` (vmlab-hv and the window
-    /// device, B1) gets it when the host has the viewer, and `rdp` otherwise;
-    /// `--via console` without the device or without the viewer is refused
-    /// by name, and `--via rdp` still picks RDP.
+    /// The console path is the default for a Windows guest (apps console
+    /// AC11): one with the window device gets `console` when the host has
+    /// the viewer, and with no `--via` falls back to `rdp` with a notice
+    /// that names why and that RDP goes away; `--via console` without the
+    /// device or without the viewer is refused by name, and `--via rdp`
+    /// still picks RDP with no notice.
     #[test]
     fn a_windows_guest_with_the_window_device_picks_console() {
         let with_viewer = HostEnv {
@@ -902,15 +956,33 @@ mod tests {
             select_mode("win", windows, true, Some(Mode::Rdp), &with_viewer),
             mode(Mode::Rdp)
         );
-        assert_eq!(
-            select_mode("win", windows, false, None, &with_viewer),
-            mode(Mode::Rdp)
+        let fallback = |console, host: &HostEnv| {
+            let picked = select_mode("win", windows, console, None, host).expect("picked");
+            assert_eq!(picked.mode, Mode::Rdp);
+            let notice = picked.notice.expect("an RDP fallback says so");
+            assert!(
+                notice.ends_with(
+                    "falling back to RDP RemoteApp (`--via rdp`), which a later release removes"
+                ),
+                "{notice}"
+            );
+            notice
+        };
+        let no_device = fallback(false, &with_viewer);
+        assert!(
+            no_device.contains("`win` has no window device"),
+            "{no_device}"
         );
+        assert!(no_device.contains("window_device = true"), "{no_device}");
         let no_viewer = host(true, false, false, true);
-        assert_eq!(
-            select_mode("win", windows, true, None, &no_viewer),
-            mode(Mode::Rdp)
-        );
+        let notice = fallback(true, &no_viewer);
+        assert!(notice.contains("no `vmlab-hv-viewer`"), "{notice}");
+        // With neither the console path nor FreeRDP there is nothing to fall
+        // back to, and the refusal names both.
+        let neither =
+            select_mode("win", windows, true, None, &host(true, false, false, false)).unwrap_err();
+        assert!(neither.contains("no `vmlab-hv-viewer`"), "{neither}");
+        assert!(neither.contains("no FreeRDP 3"), "{neither}");
         let err = select_mode("win", windows, true, Some(Mode::Console), &no_viewer).unwrap_err();
         assert!(err.contains("vmlab-hv-viewer"), "{err}");
         let err =
@@ -925,6 +997,45 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("Windows guest"), "{err}");
+    }
+
+    /// A console open the lab daemon refuses falls back to RDP only when the
+    /// CLI chose `console` itself and the host has FreeRDP, and never for the
+    /// missing IVSHMEM driver, which `app run` installs and opens again
+    /// (apps console AC11).
+    #[test]
+    fn a_refused_console_open_falls_back_to_rdp_unless_forced() {
+        let refusal = CommandError::new(
+            ErrorCode::Unsupported,
+            "`console` needs the window device: set `window_device = true` on `win`",
+        );
+        let host = HostEnv {
+            viewer: Some(PathBuf::from("/opt/hv/vmlab-hv-viewer")),
+            ..host(true, false, false, true)
+        };
+        assert!(console_fallback(Mode::Console, None, &host, &refusal));
+        let nobody = CommandError::invalid("nobody is logged on at the console of `win`");
+        assert!(console_fallback(Mode::Console, None, &host, &nobody));
+        assert!(!console_fallback(
+            Mode::Console,
+            Some(Mode::Console),
+            &host,
+            &refusal
+        ));
+        assert!(!console_fallback(Mode::Rdp, None, &host, &refusal));
+        let no_freerdp = HostEnv {
+            freerdp: None,
+            ..host.clone()
+        };
+        assert!(!console_fallback(
+            Mode::Console,
+            None,
+            &no_freerdp,
+            &refusal
+        ));
+        let driver = CommandError::failed("win: the helper found no IVSHMEM device");
+        assert!(!console_fallback(Mode::Console, None, &host, &driver));
+        assert!(wants_window_driver(&anyhow::Error::from(driver)));
     }
 
     /// The viewer of a console session is started in app mode on the
@@ -985,7 +1096,8 @@ mod tests {
     }
 
     /// PRD §20.1's table, row by row: a Linux guest on Wayland rides waypipe,
-    /// on X11 it rides X11, and a Windows guest rides RDP on either.
+    /// on X11 it rides X11, and a Windows guest rides the console path on
+    /// either, or RDP as the fallback.
     #[test]
     fn every_row_of_the_protocol_table_picks_its_protocol() {
         use GuestFamily::*;
@@ -1005,18 +1117,25 @@ mod tests {
             pick(Linux, None, &host(false, true, false, false)),
             mode(Mode::X11)
         );
-        assert_eq!(
-            pick(Windows, None, &host(true, true, true, true)),
-            mode(Mode::Rdp)
-        );
-        assert_eq!(
-            pick(Windows, None, &host(false, true, false, true)),
-            mode(Mode::Rdp)
-        );
-        assert_eq!(
-            pick(Windows, None, &host(true, false, false, true)),
-            mode(Mode::Rdp)
-        );
+        // Without the window device or the viewer, RDP as the fallback,
+        // with its notice (apps console AC11).
+        for host in [
+            host(true, true, true, true),
+            host(false, true, false, true),
+            host(true, false, false, true),
+        ] {
+            let picked = pick(Windows, None, &host).expect("picked");
+            assert_eq!(picked.mode, Mode::Rdp, "{host:?}");
+            assert!(picked.notice.is_some(), "{host:?}");
+            let viewer = HostEnv {
+                viewer: Some(PathBuf::from("/opt/hv/vmlab-hv-viewer")),
+                ..host.clone()
+            };
+            assert_eq!(
+                select_mode("web", Windows, true, None, &viewer),
+                mode(Mode::Console)
+            );
+        }
     }
 
     /// A host with no waypipe falls back to X11 through Xwayland, and says
