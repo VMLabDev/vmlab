@@ -171,8 +171,17 @@ pub fn cmd_app_run(args: RunArgs) -> Result<()> {
                     "{}: the IVSHMEM driver of the window device is not installed; installing it",
                     req.machine
                 );
-                super::display_install::install_driver(&client, &req.machine, None).await?;
-                appshare::run(&client, &req, selected.mode, args.via, &host).await
+                match super::display_install::install_driver(&client, &req.machine, None).await {
+                    Ok(_) => appshare::run(&client, &req, selected.mode, args.via, &host).await,
+                    // The console path was the default and its driver does
+                    // not go in (an older Windows, Secure Boot on): RDP is
+                    // the fallback for one release (apps console AC11).
+                    Err(e) if args.via.is_none() && host.freerdp.is_some() => {
+                        eprintln!("{e:#}; {}", appshare::RDP_FALLBACK);
+                        appshare::run(&client, &req, Mode::Rdp, args.via, &host).await
+                    }
+                    Err(e) => Err(e),
+                }
             }
             other => other,
         }
@@ -188,8 +197,8 @@ pub fn cmd_app_run(args: RunArgs) -> Result<()> {
 /// The machine's guest family, from its effective profile in the lab file:
 /// the cwd's lab, or the root the supervisor registered for a `lab/machine`
 /// reference to another one. With it, whether the machine can serve the mode
-/// `console`: a VM with `window_device = true`, which validation allows on
-/// vmlab-hv only (apps console B1).
+/// `console`: a VM with the window device, declared or by default (apps
+/// console B1, AC11).
 async fn guest_family(lab: Option<&str>, machine: &str) -> Result<(GuestFamily, bool)> {
     let root = match lab {
         None => current_lab()?.1,
@@ -204,11 +213,23 @@ async fn guest_family(lab: Option<&str>, machine: &str) -> Result<(GuestFamily, 
         .lab
         .machine(machine)
         .ok_or_else(|| anyhow!("lab \"{}\" has no machine `{machine}`", file.lab.name))?;
-    let console = matches!(cfg, crate::config::model::MachineCfg::Vm(vm) if vm.window_device);
-    Ok((
-        GuestFamily::of_profile(effective_profile_name(cfg).as_deref()),
-        console,
-    ))
+    let profile = effective_profile_name(cfg);
+    let console = match cfg {
+        crate::config::model::MachineCfg::Vm(vm) => window_device_declared(vm, profile.as_deref()),
+        crate::config::model::MachineCfg::Container(_) => false,
+    };
+    Ok((GuestFamily::of_profile(profile.as_deref()), console))
+}
+
+/// Whether the lab file gives `vm` the window device (apps console AC11):
+/// `window_device` when it says, else the default of its profile unless the
+/// vm block turns Secure Boot on. A template or a variable store that keeps
+/// Secure Boot on leaves the device off at the lab daemon, which then refuses
+/// the console open, and `app run` falls back to RDP with a notice.
+fn window_device_declared(vm: &crate::config::model::Vm, profile: Option<&str>) -> bool {
+    vm.window_device.unwrap_or_else(|| {
+        crate::qemu::resolve::window_device_by_default(profile) && vm.secure_boot != Some(true)
+    })
 }
 
 /// Re-execute this binary as the hidden helper, in its own session with

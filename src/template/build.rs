@@ -2379,6 +2379,12 @@ fn synth_spec_lab(
     writeln!(s, "    template = \"scratch\"").unwrap();
     writeln!(s, "    arch     = {}", wcl_str(def.arch)).unwrap();
     writeln!(s, "    profile  = {}", wcl_str(hw.profile_or_default())).unwrap();
+    // A build VM never gets the window device its profile would give a lab
+    // VM by default (apps console AC11): the image would keep a device that
+    // has no driver, and the clones decide for themselves.
+    if crate::qemu::resolve::window_device_by_default(Some(hw.profile_or_default())) {
+        writeln!(s, "    window_device = false").unwrap();
+    }
     // Bare integers: `disk`/`memory` are std.ByteSize in the schema, which
     // takes byte counts or size literals — never quoted strings.
     writeln!(s, "    disk     = {}", def.disk).unwrap();
