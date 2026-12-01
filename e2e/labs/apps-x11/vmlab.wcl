@@ -1,6 +1,8 @@
-// One container whose image has Python and no X client: xclient.py, copied in
-// by the scenario, is the guest program `vmlab app run` shows on the
-// container's Xvfb.
+// One container whose image has Python and no X or Wayland client:
+// xclient.py, copied in by the scenario, is the guest program `vmlab app run`
+// shows on the container's Xvfb, and wlclient.py the one it shares over
+// waypipe into the container's headless sway. The NAT lets the guest install
+// waypipe with apk.
 import <vmlab.wcl>
 
 lab "e2e-apps" {
@@ -10,5 +12,6 @@ lab "e2e-apps" {
     cpus    = 1
     memory  = 512MiB
     mode    = :idle
+    nic { nat = true }
   }
 }

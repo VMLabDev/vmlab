@@ -186,15 +186,21 @@ def quit_app(h, lab, app: subprocess.Popen) -> int:
 def console(h, lab) -> bool:
     """The proof of P1 on the console path: the window with its title and
     picture, typed text, a click, a second surface, the clipboard both ways
-    and the exit code."""
+    and the exit code. With no `--via` (AC11): the console path is the
+    default for a Windows guest with the window device, which the lab does
+    not declare, and a viewer, not FreeRDP, shows the window."""
     clean_guest_files(h, lab)
-    app = start_app(h, lab, "--via", "console", "--clipboard")
+    app = start_app(h, lab, "--clipboard")
     try:
         wid = h.wait_until(lambda: window(h, TITLE) or (app.poll() is not None and "exited"),
                            timeout=300, what=f"the host window of `{TITLE}`")
         if wid == "exited":
             raise ScenarioFailed(f"app run exited {app.returncode} before the window showed")
         h.wait_until(lambda: shows(h, wid, MAGENTA, 0.4), timeout=120, what="the window's picture")
+        if h.run(["pgrep", "-f", "vmlab-hv-viewer"], check=False).code != 0:
+            raise ScenarioFailed("app run with no --via did not take the console path: no vmlab-hv-viewer runs")
+        if h.run(["pgrep", "-f", "freerdp"], check=False).code == 0:
+            raise ScenarioFailed("app run with no --via fell back to RDP RemoteApp")
 
         # Text typed on the host reaches the program. A click on the form's
         # background gives the guest window the focus, and the form gives it
