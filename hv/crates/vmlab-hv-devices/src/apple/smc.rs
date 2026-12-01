@@ -572,8 +572,8 @@ impl Smc {
         let gpio = self.state.gpios.get(&n).copied().unwrap_or_default();
         let value = match word & 0xff00_0000 {
             GPIO_CMD_PINMODE => {
-                u32::from(gpio.output) * GPIO_MODE_OUTPUT
-                    | u32::from(gpio.level) * GPIO_MODE_VALUE_1
+                (u32::from(gpio.output) * GPIO_MODE_OUTPUT)
+                    | (u32::from(gpio.level) * GPIO_MODE_VALUE_1)
             }
             GPIO_CMD_OUTPUT | GPIO_CMD_INPUT => u32::from(gpio.level),
             _ => return Err(()),
