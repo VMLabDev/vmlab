@@ -1601,8 +1601,9 @@ impl Follower {
                         {
                             let (descriptors, phys) = self.cpu.walk_trace(access.address);
                             what.push_str(&format!(
-                                "; our walk for the access at {:#x} reads {descriptors:x?} and gives {phys:x?}",
-                                access.address
+                                "; our walk for the access at {:#x} reads {descriptors:x?} and gives {phys:x?}; HCR_EL2 {:#x}",
+                                access.address,
+                                self.cpu.state.system.regs[crate::sysreg::reg::HCR_EL2]
                             ));
                         }
                         let mut difference = differed(what, &last, ours, Some(core));
