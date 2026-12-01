@@ -16,7 +16,7 @@
 //! take no tagged address, as in card C6).
 
 use super::super::asm::{self, reg};
-use super::super::stream::Generator;
+use super::super::stream::{Generator, records_for};
 use super::{TABLE_BYTES, vector_table};
 use crate::generated::decode::FormatClass;
 
@@ -239,7 +239,8 @@ impl Generator {
             10..=29 => {
                 let formats = &crate::lift::pauth::PAUTH_FORMATS[..4];
                 let format = formats[self.rng.below(4) as usize];
-                let record = self.any_record(format);
+                let records = records_for(format, self.features);
+                let record = records[self.rng.below(records.len() as u64) as usize];
                 words.push(self.instruction(record, at, image).0);
             }
             30..=44 => self.pauth_pair(words),
