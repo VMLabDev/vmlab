@@ -235,23 +235,33 @@ impl vmlab_disk::DiskImage for TestDisk {
     }
 
     fn snapshot_create(&mut self, _: &str, _: u64, _: u64) -> vmlab_disk::Result<()> {
-        Err(vmlab_disk::Error::Unsupported("the test disk has no snapshots".into()))
+        Err(vmlab_disk::Error::Unsupported(
+            "the test disk has no snapshots".into(),
+        ))
     }
 
     fn snapshot_apply(&mut self, _: &str) -> vmlab_disk::Result<vmlab_disk::SnapshotInfo> {
-        Err(vmlab_disk::Error::Unsupported("the test disk has no snapshots".into()))
+        Err(vmlab_disk::Error::Unsupported(
+            "the test disk has no snapshots".into(),
+        ))
     }
 
     fn snapshot_delete(&mut self, _: &str) -> vmlab_disk::Result<()> {
-        Err(vmlab_disk::Error::Unsupported("the test disk has no snapshots".into()))
+        Err(vmlab_disk::Error::Unsupported(
+            "the test disk has no snapshots".into(),
+        ))
     }
 
     fn write_vmstate(&mut self, _: u64, _: &[u8]) -> vmlab_disk::Result<()> {
-        Err(vmlab_disk::Error::Unsupported("the test disk has no snapshots".into()))
+        Err(vmlab_disk::Error::Unsupported(
+            "the test disk has no snapshots".into(),
+        ))
     }
 
     fn read_vmstate(&mut self, _: u64, _: &mut [u8]) -> vmlab_disk::Result<()> {
-        Err(vmlab_disk::Error::Unsupported("the test disk has no snapshots".into()))
+        Err(vmlab_disk::Error::Unsupported(
+            "the test disk has no snapshots".into(),
+        ))
     }
 }
 
@@ -995,10 +1005,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // when the transport starts its device again.
     let mut test_dart = Dart::new("apple/dart-test", ram.device_mem.clone(), true);
     test_dart.set_irq(Aic::irq_line(&aic, map::TEST_DART_IRQ));
-    let window = test_dart.window(TEST_STREAM).map_err(|e| VmmError::DeviceUnavailable {
-        device: "dart",
-        reason: e.to_string(),
-    })?;
+    let window = test_dart
+        .window(TEST_STREAM)
+        .map_err(|e| VmmError::DeviceUnavailable {
+            device: "dart",
+            reason: e.to_string(),
+        })?;
     let test_dart = Arc::new(Mutex::new(test_dart));
     place(map::TEST_DART, dart::SIZE, test_dart.clone())?;
     files.push(test_dart);

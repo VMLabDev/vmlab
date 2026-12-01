@@ -8,9 +8,8 @@
 //! the T8020 family that the T8103 is, the parameters of `t8103`, the reset
 //! that the driver does, the stream command, the error register and its
 //! codes) and `drivers/iommu/io-pgtable-dart.c` (the format of the tables:
-//! the TTBR, the two levels of a 16K granule and the bits of an entry); W1,
-//! the Asahi page "DART" for the meaning of the registers. Read for facts,
-//! nothing copied. No Apple file.
+//! the TTBR, the two levels of a 16K granule and the bits of an entry).
+//! Read for facts, nothing copied. No Apple file.
 //!
 //! | Offset | Register |
 //! |---|---|
@@ -433,7 +432,8 @@ impl Dart {
                 }
                 match Self::stream_register(offset) {
                     Some((sid, None)) => {
-                        self.streams[sid].tcr = value & (TCR_TRANSLATE | TCR_BYPASS | TCR_BYPASS_DAPF)
+                        self.streams[sid].tcr =
+                            value & (TCR_TRANSLATE | TCR_BYPASS | TCR_BYPASS_DAPF)
                     }
                     Some((sid, Some(n))) => {
                         self.streams[sid].ttbr[n] = value & (TTBR_VALID | TTBR_ADDRESS)
@@ -561,7 +561,10 @@ impl Snapshot for Dart {
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
         let saved: Saved = super::load_json(&self.name, state)?;
         let streams: [Stream; STREAMS] = saved.streams.try_into().map_err(|_| {
-            DeviceError::State(format!("{}: the snapshot has another stream count", self.name))
+            DeviceError::State(format!(
+                "{}: the snapshot has another stream count",
+                self.name
+            ))
         })?;
         self.config = saved.config;
         self.enabled = saved.enabled;

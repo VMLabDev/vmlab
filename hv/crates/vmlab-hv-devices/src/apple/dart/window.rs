@@ -26,7 +26,7 @@ use parking_lot::Mutex;
 use vm_memory::bitmap::Bitmap;
 use vm_memory::{GuestAddress, GuestMemoryBackend as _, GuestMemoryRegion as _};
 
-use super::{Errors, Fault, OUTPUT_BITS, PAGE, PAGE_SHIFT, Tlb, TTBRS};
+use super::{Errors, Fault, OUTPUT_BITS, PAGE, PAGE_SHIFT, TTBRS, Tlb};
 use crate::{DeviceError, GuestMemory};
 
 /// The size of a window: every output address.
@@ -76,7 +76,13 @@ impl Window {
         let region = mem.iter().next().expect("one region");
         let base = region.as_ptr() as usize;
         // SAFETY: the whole mapping that `mem` owns.
-        unsafe { libc::madvise(base as *mut libc::c_void, SIZE as usize, libc::MADV_DONTDUMP) };
+        unsafe {
+            libc::madvise(
+                base as *mut libc::c_void,
+                SIZE as usize,
+                libc::MADV_DONTDUMP,
+            )
+        };
         let state = Arc::new(Mutex::new(State {
             tlb: Tlb::Off,
             ttbr: [0; TTBRS],
@@ -85,11 +91,21 @@ impl Window {
             let state = state.clone();
             let ram = ram.clone();
             move |offset: usize, len: usize| {
-                wrote(&state, &ram, &errors, base, stream, offset as u64, len as u64);
+                wrote(
+                    &state,
+                    &ram,
+                    &errors,
+                    base,
+                    stream,
+                    offset as u64,
+                    len as u64,
+                );
             }
         };
         if !region.get_mmap().bitmap().watch(Box::new(watch)) {
-            return Err(DeviceError::Memory("a DART window has a watch already".into()));
+            return Err(DeviceError::Memory(
+                "a DART window has a watch already".into(),
+            ));
         }
         Ok(Self {
             mem,
@@ -300,15 +316,17 @@ fn wrote(
             Tlb::Translate(pages) => match pages.get(&page) {
                 Some(entry) if entry.write => Ok(entry.address + (at & (PAGE - 1))),
                 Some(_) => Err(Fault::Write),
-                None => Err(super::walk(ram, &state.ttbr, at).err().unwrap_or(Fault::NoPte)),
+                None => Err(super::walk(ram, &state.ttbr, at)
+                    .err()
+                    .unwrap_or(Fault::NoPte)),
             },
         };
         match target {
             Ok(address) => match ram.find_region(GuestAddress(address)) {
-                Some(region) => region
-                    .get_mmap()
-                    .bitmap()
-                    .mark_dirty((address - region.start_addr().0) as usize, (to - at) as usize),
+                Some(region) => region.get_mmap().bitmap().mark_dirty(
+                    (address - region.start_addr().0) as usize,
+                    (to - at) as usize,
+                ),
                 // Bypass to what is not RAM reaches nothing.
                 None => discard(base, at, to),
             },

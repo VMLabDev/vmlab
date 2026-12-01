@@ -539,16 +539,33 @@ fn the_machine_places_the_test_dart_and_its_device_outside_the_adt() {
         u32::from_le_bytes(word)
     };
     assert_eq!((read(map::TEST_DART + dart::reg::PARAMS1) >> 24) & 0xf, 14);
-    assert_eq!(read(map::TEST_DART + dart::reg::PARAMS2), dart::PARAMS2_BYPASS);
+    assert_eq!(
+        read(map::TEST_DART + dart::reg::PARAMS2),
+        dart::PARAMS2_BYPASS
+    );
     assert_eq!(read(map::TEST_VIRTIO), 0x7472_6976, "the magic value");
     assert_eq!(read(map::TEST_VIRTIO + 8), 2, "virtio-blk");
-    assert_eq!(read(map::TEST_VIRTIO + 0x100), (TEST_DISK_SIZE / 512) as u32);
+    assert_eq!(
+        read(map::TEST_VIRTIO + 0x100),
+        (TEST_DISK_SIZE / 512) as u32
+    );
     bus.write(map::TEST_VIRTIO + 0x14, &1u32.to_le_bytes());
-    assert_eq!(read(map::TEST_VIRTIO + 0x10) & 3, 3, "VERSION_1 and ACCESS_PLATFORM");
-    bus.write(map::TEST_DART + dart::reg::TCR, &dart::TCR_TRANSLATE.to_le_bytes());
+    assert_eq!(
+        read(map::TEST_VIRTIO + 0x10) & 3,
+        3,
+        "VERSION_1 and ACCESS_PLATFORM"
+    );
+    bus.write(
+        map::TEST_DART + dart::reg::TCR,
+        &dart::TCR_TRANSLATE.to_le_bytes(),
+    );
     assert_eq!(read(map::TEST_DART + dart::reg::TCR), dart::TCR_TRANSLATE);
     assembled.reset().unwrap();
-    assert_eq!(read(map::TEST_DART + dart::reg::TCR), 0, "a reset resets the DART");
+    assert_eq!(
+        read(map::TEST_DART + dart::reg::TCR),
+        0,
+        "a reset resets the DART"
+    );
     let back = adt::decode(&adt::encode(&tree(&desc)).unwrap()).unwrap();
     let arm_io = back.at("/arm-io").unwrap();
     for child in &arm_io.children {

@@ -161,7 +161,9 @@ fn the_parameters_name_a_16k_page_and_whether_bypass_is_supported() {
 #[test]
 fn a_device_reaches_nothing_until_its_stream_translates() {
     let mut rig = Rig::new(false);
-    rig.ram.write_obj(0xa5a5_a5a5u32, GuestAddress(DATA)).unwrap();
+    rig.ram
+        .write_obj(0xa5a5_a5a5u32, GuestAddress(DATA))
+        .unwrap();
     rig.map(IOVA, DATA, 0);
     // Tables but no TCR: nothing.
     rig.linux_reset();
@@ -258,7 +260,9 @@ fn a_write_to_an_unmapped_address_is_dropped_and_raises_the_error() {
 fn a_page_without_write_is_read_and_a_write_to_it_faults() {
     let mut rig = Rig::new(false);
     rig.linux_reset();
-    rig.ram.write_obj(0x0102_0304u32, GuestAddress(DATA)).unwrap();
+    rig.ram
+        .write_obj(0x0102_0304u32, GuestAddress(DATA))
+        .unwrap();
     rig.map(IOVA, DATA, PTE_NO_WRITE);
     rig.translate(0);
     assert_eq!(rig.window_read(IOVA), 0x0102_0304);
@@ -297,9 +301,15 @@ fn the_translation_of_the_tables_and_its_faults() {
     rig.translate(0);
     assert_eq!(rig.dart.translate(0, IOVA + 4, true), Ok(DATA + 4));
     assert_eq!(rig.dart.translate(0, IOVA, false), Err(Fault::Read));
-    assert_eq!(rig.dart.translate(0, IOVA + PAGE + 8, false), Ok(DATA + PAGE + 8));
+    assert_eq!(
+        rig.dart.translate(0, IOVA + PAGE + 8, false),
+        Ok(DATA + PAGE + 8)
+    );
     assert_eq!(rig.dart.translate(0, IOVA + PAGE, true), Err(Fault::Write));
-    assert_eq!(rig.dart.translate(0, IOVA + 2 * PAGE, false), Err(Fault::NoPte));
+    assert_eq!(
+        rig.dart.translate(0, IOVA + 2 * PAGE, false),
+        Err(Fault::NoPte)
+    );
     assert_eq!(rig.dart.translate(0, 0, false), Err(Fault::NoPmd));
     // TTBR 1 is the bus addresses from 1 << 36, which Linux leaves invalid.
     assert_eq!(rig.dart.translate(0, 1 << 36, false), Err(Fault::NoTtbr));
@@ -314,7 +324,9 @@ fn the_translation_of_the_tables_and_its_faults() {
 fn bypass_makes_a_bus_address_the_physical_address_when_supported() {
     let mut rig = Rig::new(true);
     rig.linux_reset();
-    rig.ram.write_obj(0x600d_cafeu32, GuestAddress(DATA)).unwrap();
+    rig.ram
+        .write_obj(0x600d_cafeu32, GuestAddress(DATA))
+        .unwrap();
     rig.write(reg::TCR, TCR_BYPASS | TCR_BYPASS_DAPF);
     rig.invalidate(1);
     assert_eq!(rig.dart.translate(0, DATA, true), Ok(DATA));
@@ -390,15 +402,22 @@ fn a_device_write_through_the_window_is_a_write_to_the_ram_region() {
     {
         let seen = seen.clone();
         let region = rig.ram.iter().next().unwrap();
-        assert!(region.get_mmap().bitmap().watch(Box::new(move |offset, len| {
-            seen.lock().push((offset, len))
-        })));
+        assert!(
+            region
+                .get_mmap()
+                .bitmap()
+                .watch(Box::new(move |offset, len| {
+                    seen.lock().push((offset, len))
+                }))
+        );
     }
     rig.linux_reset();
     rig.map(IOVA, DATA + 2 * PAGE, 0);
     rig.translate(0);
     seen.lock().clear();
-    rig.window.write_slice(&[1; 16], GuestAddress(IOVA + 0x20)).unwrap();
+    rig.window
+        .write_slice(&[1; 16], GuestAddress(IOVA + 0x20))
+        .unwrap();
     assert_eq!(
         seen.lock().as_slice(),
         &[((DATA + 2 * PAGE + 0x20 - RAM) as usize, 16)]
@@ -451,11 +470,15 @@ fn a_virtio_block_device_behind_the_dart_does_dma_through_it() {
     let content = disk.content();
     let block = Block::new("virtio-blk@dart", Box::new(disk));
     let irq = Arc::new(RecIrq::default());
-    let mut mmio = VirtioMmio::new("virtio-dart", Box::new(block), rig.window.clone(), irq.clone())
-        .with_access_platform();
-    let write32 = |mmio: &mut VirtioMmio, offset: u64, value: u32| {
-        mmio.write(offset, &value.to_le_bytes())
-    };
+    let mut mmio = VirtioMmio::new(
+        "virtio-dart",
+        Box::new(block),
+        rig.window.clone(),
+        irq.clone(),
+    )
+    .with_access_platform();
+    let write32 =
+        |mmio: &mut VirtioMmio, offset: u64, value: u32| mmio.write(offset, &value.to_le_bytes());
     let read32 = |mmio: &mut VirtioMmio, offset: u64| {
         let mut bytes = [0u8; 4];
         mmio.read(offset, &mut bytes);
@@ -465,8 +488,15 @@ fn a_virtio_block_device_behind_the_dart_does_dma_through_it() {
     write32(&mut mmio, 0x070, 3);
     write32(&mut mmio, 0x024, 1);
     write32(&mut mmio, 0x014, 1);
-    assert_ne!(read32(&mut mmio, 0x010) & (F_ACCESS_PLATFORM >> 32) as u32, 0);
-    write32(&mut mmio, 0x020, ((1u64 << 32 | F_ACCESS_PLATFORM) >> 32) as u32);
+    assert_ne!(
+        read32(&mut mmio, 0x010) & (F_ACCESS_PLATFORM >> 32) as u32,
+        0
+    );
+    write32(
+        &mut mmio,
+        0x020,
+        ((1u64 << 32 | F_ACCESS_PLATFORM) >> 32) as u32,
+    );
     write32(&mut mmio, 0x070, 0xb);
     assert_eq!(read32(&mut mmio, 0x070), 0xb);
     let (desc, avail, used) = (rings, rings + 0x1000, rings + 0x2000);
@@ -500,16 +530,22 @@ fn a_virtio_block_device_behind_the_dart_does_dma_through_it() {
             d[8..12].copy_from_slice(&len.to_le_bytes());
             d[12..14].copy_from_slice(&flags.to_le_bytes());
             d[14..16].copy_from_slice(&(base + i as u16 + 1).to_le_bytes());
-            ram.write_slice(&d, GuestAddress(translate(desc + u64::from(base + i as u16) * 16)))
-                .unwrap();
+            ram.write_slice(
+                &d,
+                GuestAddress(translate(desc + u64::from(base + i as u16) * 16)),
+            )
+            .unwrap();
         }
         let mut h = Vec::new();
         h.extend(kind.to_le_bytes());
         h.extend(0u32.to_le_bytes());
         h.extend(sector.to_le_bytes());
         ram.write_slice(&h, GuestAddress(translate(head))).unwrap();
-        ram.write_obj(Le16::from(base), GuestAddress(translate(avail + 4 + 2 * u64::from(n))))
-            .unwrap();
+        ram.write_obj(
+            Le16::from(base),
+            GuestAddress(translate(avail + 4 + 2 * u64::from(n))),
+        )
+        .unwrap();
         ram.write_obj(Le16::from(n + 1), GuestAddress(translate(avail + 2)))
             .unwrap();
     };
@@ -526,9 +562,13 @@ fn a_virtio_block_device_behind_the_dart_does_dma_through_it() {
     ram.read_slice(&mut sector, GuestAddress(data_pa)).unwrap();
     let expect: Vec<u8> = (0..512).map(|j| ((2 * 512 + j) % 251) as u8).collect();
     assert_eq!(sector, expect);
-    assert_eq!(ram.read_obj::<u8>(GuestAddress(header_pa + 0x80)).unwrap(), 0);
+    assert_eq!(
+        ram.read_obj::<u8>(GuestAddress(header_pa + 0x80)).unwrap(),
+        0
+    );
 
-    ram.write_slice(&[0x77; 512], GuestAddress(data_pa)).unwrap();
+    ram.write_slice(&[0x77; 512], GuestAddress(data_pa))
+        .unwrap();
     request(1, 1, 5);
     write32(&mut mmio, 0x050, 0);
     assert_eq!(used_index(&ram), 2);

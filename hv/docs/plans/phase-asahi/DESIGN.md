@@ -875,6 +875,13 @@ GNU toolchain that `scripts/guest-toolchains.sh` pins, because ld.lld
 misplaces its `.bss` overlay (its finding F2). m1n1 and Linux stay on
 clang and ld.lld.
 
+Z9 is built (card #1466): its proof is in `Z9-REPORT.md`. The DART (N8)
+and its memory wrapper exist, and a test DART with a virtio-blk device
+behind it sits on every Apple machine outside the ADT, which a test tree
+names. m1n1 cannot hand a virtio node with `iommus` to Linux, so the test
+device is not a transport of Z7 (its "Why the test device is not in the
+ADT").
+
 The lead files the cards. This document creates none.
 
 ## S8. Questions for the operator

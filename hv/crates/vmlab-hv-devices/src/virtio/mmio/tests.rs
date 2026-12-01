@@ -343,5 +343,8 @@ fn a_transport_behind_an_iommu_offers_access_platform_and_keeps_it_from_the_devi
     g.setup_queue();
     g.read_sector(1);
     assert_eq!(g.used_index(), 1);
-    assert_eq!(g.mem.read_obj::<u8>(GuestAddress(DATA)).unwrap(), (512 % 251) as u8);
+    assert_eq!(
+        g.mem.read_obj::<u8>(GuestAddress(DATA)).unwrap(),
+        (512 % 251) as u8
+    );
 }
