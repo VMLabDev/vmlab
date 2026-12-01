@@ -521,7 +521,7 @@ fn the_machine_places_a_virtio_blk_transport_and_a_reset_returns_it_to_power_on(
 /// neither. RAM is mapped from a file, which the DART's window needs.
 #[test]
 fn the_machine_places_the_test_dart_and_its_device_outside_the_adt() {
-    use vm_memory::{GuestMemory as _, GuestMemoryRegion as _};
+    use vm_memory::{GuestMemoryBackend as _, GuestMemoryRegion as _};
     let dir = tempfile::tempdir().unwrap();
     let desc = description(dir.path());
     let assembled = assemble(&desc).unwrap();

@@ -4,7 +4,7 @@
 
 use std::os::fd::FromRawFd;
 
-use vm_memory::{Bytes, FileOffset, GuestAddress, GuestMemory as _, GuestMemoryRegion as _};
+use vm_memory::{Bytes, FileOffset, GuestAddress, GuestMemoryBackend as _, GuestMemoryRegion as _};
 
 use super::*;
 use crate::virtio::testing::RecIrq;
@@ -442,7 +442,7 @@ fn a_virtio_block_device_behind_the_dart_does_dma_through_it() {
     let irq = Arc::new(RecIrq::default());
     let mut mmio = VirtioMmio::new("virtio-dart", Box::new(block), rig.window.clone(), irq.clone())
         .with_access_platform();
-    let mut write32 = |mmio: &mut VirtioMmio, offset: u64, value: u32| {
+    let write32 = |mmio: &mut VirtioMmio, offset: u64, value: u32| {
         mmio.write(offset, &value.to_le_bytes())
     };
     let read32 = |mmio: &mut VirtioMmio, offset: u64| {

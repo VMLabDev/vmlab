@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use vm_memory::bitmap::Bitmap;
-use vm_memory::{GuestAddress, GuestMemory as _, GuestMemoryRegion as _};
+use vm_memory::{GuestAddress, GuestMemoryBackend as _, GuestMemoryRegion as _};
 
 use super::{Errors, Fault, OUTPUT_BITS, PAGE, PAGE_SHIFT, Tlb, TTBRS};
 use crate::{DeviceError, GuestMemory};
