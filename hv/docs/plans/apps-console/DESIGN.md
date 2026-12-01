@@ -888,7 +888,11 @@ the guest family that has no usable one.
   validation test of AC4 with the default memory cases. The e2e lab
   `apps-windows` no longer declares `window_device`, and `app.console` runs
   `vmlab app run --clipboard` with no `--via` and checks that the viewer, not
-  FreeRDP, shows the window. A Windows 11 or Server machine with Secure Boot
+  FreeRDP, shows the window. On helios, `just e2e::run --only apps_windows`
+  at `ca4b91c5`: pass 3 of 3 (`app.console` with no `--via`,
+  `app.console.p2`, `app.rdp`), exit 0, on the second run; the first stopped
+  at `vmlab up` before any feature, when the agent stopped answering after the
+  first-boot reboot of the fresh guest. A Windows 11 or Server machine with Secure Boot
   off that had no device gains it at its next start, which moves nothing
   else (U11) but means its online snapshots of before no longer restore.
 
