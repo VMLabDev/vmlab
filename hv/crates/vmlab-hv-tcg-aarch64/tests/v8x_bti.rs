@@ -183,7 +183,15 @@ fn takes(word: u32, btype: u8, bt1: bool) -> bool {
 #[test]
 fn the_first_instruction_after_an_indirect_branch_into_a_guarded_page_is_checked() {
     let landings = [
-        BTI, BTI_C, BTI_J, BTI_JC, PACIASP, PACIBSP, BRK, asm::NOP, asm::RET,
+        BTI,
+        BTI_C,
+        BTI_J,
+        BTI_JC,
+        PACIASP,
+        PACIBSP,
+        BRK,
+        asm::NOP,
+        asm::RET,
     ];
     let mut checked = 0;
     for jit in [false, true] {
@@ -232,7 +240,8 @@ fn a_page_that_is_not_guarded_and_a_model_without_bti_check_nothing() {
         for (name, register, link, _) in KINDS {
             let code = branch(register, link);
             for (model, target_gp) in [(&V8_5_BTI, false), (&V8_5, true), (&V8_0, true)] {
-                let mut machine = Machine::new(model, &code, true, &[asm::NOP, HVC], target_gp, jit);
+                let mut machine =
+                    Machine::new(model, &code, true, &[asm::NOP, HVC], target_gp, jit);
                 let case = format!("{name} on {}, GP {target_gp}, JIT {jit}", model.name);
                 assert_eq!(machine.run(), None, "{case}");
                 assert_eq!(machine.cpu.state.pc(), TARGET + 8, "{case}");
@@ -299,8 +308,7 @@ fn an_exception_return_takes_btype_from_spsr_and_checks_its_target() {
                 code.extend(asm::load(16, TARGET));
                 code.push(asm::msr(asm::reg::ELR_EL1, 16));
                 code.push(asm::ERET);
-                let mut machine =
-                    Machine::new(&V8_5_BTI, &code, false, &[landing, HVC], true, jit);
+                let mut machine = Machine::new(&V8_5_BTI, &code, false, &[landing, HVC], true, jit);
                 let case = format!("BTYPE {btype} to {landing:08x}, JIT {jit}");
                 let taken = machine.run().map(|(exception, esr, ..)| (exception, esr));
                 if takes_it {
@@ -308,10 +316,7 @@ fn an_exception_return_takes_btype_from_spsr_and_checks_its_target() {
                 } else {
                     assert_eq!(
                         taken,
-                        Some((
-                            Exception::BranchTarget(btype as u8),
-                            BRANCH_TARGET | btype
-                        )),
+                        Some((Exception::BranchTarget(btype as u8), BRANCH_TARGET | btype)),
                         "{case}"
                     );
                 }

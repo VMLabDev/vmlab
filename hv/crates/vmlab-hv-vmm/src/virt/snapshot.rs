@@ -154,7 +154,11 @@ impl SavedCpu {
             Some(rows) if self.slots.len() == SAVED_SLOTS => rows,
             _ => return Err("the snapshot has another register file than this CPU".into()),
         };
-        if self.el > 1 || self.daif > 0xf || self.btype > 3 || self.timers.iter().any(|(control, _)| *control > 3) {
+        if self.el > 1
+            || self.daif > 0xf
+            || self.btype > 3
+            || self.timers.iter().any(|(control, _)| *control > 3)
+        {
             return Err("the CPU state is outside what this CPU can be in".into());
         }
         let value = |&[low, high]: &[u64; 2]| u128::from(low) | u128::from(high) << 64;

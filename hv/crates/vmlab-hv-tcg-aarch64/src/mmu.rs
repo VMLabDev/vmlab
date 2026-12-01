@@ -989,7 +989,11 @@ impl Mmu {
             // GP above the level.
             flags: u16::from(translation.flags)
                 | u16::from(translation.level) << 8
-                | if translation.guarded { GUARDED_ENTRY } else { 0 },
+                | if translation.guarded {
+                    GUARDED_ENTRY
+                } else {
+                    0
+                },
             global: translation.global,
         });
         Ok(translation)

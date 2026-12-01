@@ -1413,7 +1413,10 @@ mod tests {
                 };
                 for (at, bytes) in &image.memory {
                     if *at == LAYOUT.stub() {
-                        let pads = words(bytes).iter().filter(|word| **word != asm::RET).count();
+                        let pads = words(bytes)
+                            .iter()
+                            .filter(|word| **word != asm::RET)
+                            .count();
                         if pads > 0 {
                             seen.insert("landing pads".into());
                         }
@@ -1434,7 +1437,11 @@ mod tests {
                         0xd63f_0000 => "BLR",
                         _ => continue,
                     };
-                    let register = if rn == 16 || rn == 17 { "X16 X17" } else { "other" };
+                    let register = if rn == 16 || rn == 17 {
+                        "X16 X17"
+                    } else {
+                        "other"
+                    };
                     seen.insert(format!("{kind} {register}"));
                 }
             }
@@ -1454,7 +1461,10 @@ mod tests {
         }
         // `max` keeps its streams: `BLR X16` into a page of `RET`.
         let max = kinds(Lead::Max.profile());
-        assert!(!max.contains("landing pads") && !max.contains("BR other"), "{max:?}");
+        assert!(
+            !max.contains("landing pads") && !max.contains("BR other"),
+            "{max:?}"
+        );
         assert!(!max.contains("BT0 or BT1"), "{max:?}");
     }
 

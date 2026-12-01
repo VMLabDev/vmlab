@@ -529,10 +529,7 @@ mod tests {
         assert_eq!(Lead::MaxBti.cpu(), Lead::Max.cpu());
         assert_eq!(Lead::MaxBti.probe_text(), Lead::Max.probe_text());
         assert_eq!(Lead::MaxBti.model().name, "vmlab-v8.5-bti");
-        assert_eq!(
-            Lead::MaxBti.pstate_mask(),
-            Lead::Max.pstate_mask() | 0xc00
-        );
+        assert_eq!(Lead::MaxBti.pstate_mask(), Lead::Max.pstate_mask() | 0xc00);
         let (bti, _) = Lead::MaxBti.write_mask(row("SCTLR_EL1")).unwrap();
         let (max, _) = Lead::Max.write_mask(row("SCTLR_EL1")).unwrap();
         assert_eq!(bti, max | sysreg::sctlr::BT0 | sysreg::sctlr::BT1);
