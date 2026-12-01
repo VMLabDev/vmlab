@@ -299,7 +299,7 @@ impl Virt {
         for id in 0..self.vcpus.len() {
             let key = cpu_key(id);
             let saved: SavedCpu = parse(sections, &key)?;
-            states.push(saved.state(self.model).map_err(|e| format!("{key}: {e}"))?);
+            states.push(saved.state(self.models[id]).map_err(|e| format!("{key}: {e}"))?);
         }
         if sections.get(&cpu_key(self.vcpus.len())).is_some() {
             return Err("the snapshot has more CPUs than this machine".into());
