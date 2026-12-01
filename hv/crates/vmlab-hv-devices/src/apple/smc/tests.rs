@@ -299,7 +299,7 @@ fn a_reset_parks_the_smc_again_and_a_snapshot_keeps_its_keys() {
     rig.write_key(b"NTAP", &[1]);
     rig.write_key(b"gP01", &(GPIO_CMD_OUTPUT | 1).to_le_bytes());
     let saved = crate::Snapshot::save_state(&rig.asc).unwrap();
-    let mut other = rig();
+    let mut other = self::rig();
     crate::Snapshot::restore_state(&mut other.asc, &saved).unwrap();
     other.id = rig.id;
     assert_eq!(other.read_key(b"NTAP", 1).unwrap(), vec![1]);
