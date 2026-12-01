@@ -1262,6 +1262,10 @@ impl Builder<'_> {
         let vttbr = plan.root | self.below(256) << 48;
         let mut hcr = E2H | RW | crate::sysreg::HCR_VM;
         use crate::sysreg::*;
+        // No TTLB: a stream invalidates what it changes, and with its TLBI
+        // trapped the two TLBs keep different entries, which is no
+        // difference of the architecture (the lockstep of card Z20 found
+        // it). `tests/stage2.rs` checks the trap.
         for (bit, one_in) in [
             (HCR_PTW, 4),
             (HCR_FB, 4),
@@ -1273,7 +1277,6 @@ impl Builder<'_> {
             (HCR_TSW, 6),
             (HCR_TPCP, 6),
             (HCR_TPU, 6),
-            (HCR_TTLB, 6),
             (HCR_TDZ, 6),
             (HCR_TVM, 12),
             (HCR_TRVM, 12),
