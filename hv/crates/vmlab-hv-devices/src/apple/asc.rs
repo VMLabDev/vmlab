@@ -1,0 +1,219 @@
+//! An ASC, the block of a coprocessor of the Apple M1 (phase asahi K2 and
+//! K3, card Z8): its CPU control, and its mailbox at +0x8000 (`mailbox.rs`)
+//! with the coprocessor's side of RTKit behind it (`rtkit.rs`).
+//!
+//! Sources: W1, the Asahi page "ASC" (`CPU_CTRL` at +0x44 with
+//! `CPU_START`, bit 4; `CPU_STATUS` at +0x48 with `CPU_STOPPED`, bit 1,
+//! `IRQ_NOT_PENDING` and `FIQ_NOT_PENDING`, bits 2 and 3, and
+//! `MBOXES_TO_AP_EMPTY`, bit 5; the mailbox at +0x8000); W4, Linux's
+//! `nvme/host/apple.c`, which starts its coprocessor by `CPU_START` before
+//! it boots RTKit. Read for facts, nothing copied.
+//!
+//! Card Z8 builds one: the test coprocessor, with no function. Its one
+//! application endpoint, [`TEST_ENDPOINT`], answers each message with the
+//! same message once the AP started it. It is no part of a real M1: the
+//! machine places it at an address of its own, and only a test tree names
+//! it to Linux.
+//!
+//! The coprocessor reads A2I as soon as the AP writes it, and puts its
+//! answers into I2A as room allows: so a message of the AP is answered in
+//! the write that sends it. While its CPU is stopped A2I fills up.
+
+use crate::apple::mailbox::{self, Mailbox, MailboxState, Message};
+use crate::apple::rtkit::{Dma, Rtkit, RtkitState};
+use crate::{BusDevice, DeviceError, Resettable, Snapshot};
+
+/// The size of the block: the ASC's registers, then the mailbox at
+/// +0x8000.
+pub const SIZE: u64 = 0xc000;
+/// The ASC's own registers (the coprocessor's `reg` of a Linux node).
+pub const ASC_SIZE: u64 = 0x4000;
+/// The mailbox (the mailbox's `reg`).
+pub const MAILBOX: u64 = 0x8000;
+
+pub const CPU_CTRL: u64 = 0x44;
+pub const CPU_CTRL_START: u32 = 1 << 4;
+pub const CPU_STATUS: u64 = 0x48;
+pub const CPU_STATUS_STOPPED: u32 = 1 << 1;
+pub const CPU_STATUS_IRQ_NOT_PENDING: u32 = 1 << 2;
+pub const CPU_STATUS_FIQ_NOT_PENDING: u32 = 1 << 3;
+pub const CPU_STATUS_MBOXES_TO_AP_EMPTY: u32 = 1 << 5;
+
+/// The application endpoint of the test coprocessor.
+pub const TEST_ENDPOINT: u8 = 0x20;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct State {
+    cpu_ctrl: u32,
+    mailbox: MailboxState,
+    rtkit: RtkitState,
+}
+
+/// An ASC with the test coprocessor.
+pub struct Asc {
+    cpu_ctrl: u32,
+    mailbox: Mailbox,
+    rtkit: Rtkit,
+    id: String,
+}
+
+impl Asc {
+    /// The test coprocessor, writing guest memory through `dma`, with the
+    /// key `id` for its snapshot section.
+    pub fn test_coprocessor(id: impl Into<String>, dma: Dma) -> Self {
+        let id = id.into();
+        Self {
+            cpu_ctrl: 0,
+            mailbox: Mailbox::new(),
+            rtkit: Rtkit::new(id.clone(), &[TEST_ENDPOINT], dma),
+            id,
+        }
+    }
+
+    pub fn mailbox(&mut self) -> &mut Mailbox {
+        &mut self.mailbox
+    }
+
+    pub fn rtkit(&self) -> &Rtkit {
+        &self.rtkit
+    }
+
+    fn running(&self) -> bool {
+        self.cpu_ctrl & CPU_CTRL_START != 0
+    }
+
+    /// The coprocessor takes what A2I holds and answers into I2A as room
+    /// allows.
+    fn pump(&mut self) {
+        if !self.running() {
+            return;
+        }
+        while let Some(message) = self.mailbox.iop_receive() {
+            if let Some((ep, msg)) = self.rtkit.receive(message.msg1 as u8, message.msg0) {
+                // The test endpoint has no function: it echoes.
+                self.rtkit.send_app(ep, msg);
+            }
+        }
+        while self.mailbox.i2a_room() {
+            let Some((ep, msg0)) = self.rtkit.take() else {
+                break;
+            };
+            self.mailbox.iop_send(Message {
+                msg0,
+                msg1: u32::from(ep),
+            });
+        }
+    }
+
+    pub fn read_register(&mut self, offset: u64) -> u64 {
+        let value = match offset {
+            CPU_CTRL => u64::from(self.cpu_ctrl),
+            CPU_STATUS => {
+                let mut status = CPU_STATUS_IRQ_NOT_PENDING | CPU_STATUS_FIQ_NOT_PENDING;
+                if !self.running() {
+                    status |= CPU_STATUS_STOPPED;
+                }
+                if self.mailbox.i2a_empty() {
+                    status |= CPU_STATUS_MBOXES_TO_AP_EMPTY;
+                }
+                u64::from(status)
+            }
+            MAILBOX.. if offset < SIZE => self.mailbox.read(offset - MAILBOX),
+            _ => 0,
+        };
+        if offset >= MAILBOX {
+            self.pump();
+        }
+        value
+    }
+
+    pub fn write_register(&mut self, offset: u64, value: u64) {
+        match offset {
+            CPU_CTRL => {
+                let was = self.running();
+                self.cpu_ctrl = value as u32;
+                match (was, self.running()) {
+                    (false, true) => {
+                        log::info!("{}: the CPU starts", self.id);
+                        self.rtkit.start();
+                    }
+                    (true, false) => {
+                        log::info!("{}: the CPU stops", self.id);
+                        self.rtkit.stop();
+                    }
+                    _ => {}
+                }
+            }
+            MAILBOX.. if offset < SIZE => self.mailbox.write(offset - MAILBOX, value),
+            _ => {}
+        }
+        self.pump();
+    }
+}
+
+impl BusDevice for Asc {
+    fn read(&mut self, offset: u64, data: &mut [u8]) {
+        let aligned = offset & !(data.len() as u64 - 1).max(3);
+        let value = self.read_register(aligned).to_le_bytes();
+        let within = (offset - aligned) as usize;
+        for (byte, value) in data
+            .iter_mut()
+            .zip(value[within..].iter().chain(std::iter::repeat(&0)))
+        {
+            *byte = *value;
+        }
+    }
+
+    fn write(&mut self, offset: u64, data: &[u8]) {
+        let mut value = [0; 8];
+        for (value, byte) in value.iter_mut().zip(data) {
+            *value = *byte;
+        }
+        self.write_register(offset, u64::from_le_bytes(value));
+    }
+}
+
+impl Resettable for Asc {
+    fn reset(&mut self) -> Result<(), DeviceError> {
+        self.cpu_ctrl = 0;
+        self.rtkit.stop();
+        self.mailbox.clear();
+        Ok(())
+    }
+}
+
+/// The CPU control, both queues and the conversation, with what the
+/// coprocessor has not yet put into I2A.
+impl Snapshot for Asc {
+    fn state_id(&self) -> String {
+        self.id.clone()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        super::save_json(
+            &self.id,
+            &State {
+                cpu_ctrl: self.cpu_ctrl,
+                mailbox: self.mailbox.save(),
+                rtkit: self.rtkit.save(),
+            },
+        )
+    }
+
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        let state: State = super::load_json(&self.id, state)?;
+        self.cpu_ctrl = state.cpu_ctrl;
+        self.mailbox.restore(state.mailbox);
+        self.rtkit.restore(state.rtkit);
+        Ok(())
+    }
+}
+
+/// The mailbox's interrupts, for the machine.
+pub const IRQS: usize = 4;
+
+/// The size of the mailbox block, for the machine's tree.
+pub const MAILBOX_SIZE: u64 = mailbox::SIZE;
+
+#[cfg(test)]
+mod tests;

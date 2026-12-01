@@ -28,7 +28,15 @@
 # (init-z7), which the kernel mounts as its root from the virtio-blk disk.
 # mke2fs makes the image from a directory (`-d`), without root.
 #
-# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7] [perf]
+# The stage `z8` (card Z8, K2 and K3 of the design) merges linux-z5.config
+# and linux-z8.config over the configuration of the tests, builds the test
+# driver vmlab-rtkit-test.c into drivers/soc/apple of the source, and adds
+# to the tree the test coprocessor of the machine: its mailbox
+# (`apple,asc-mailbox-v4`) and its ASC (`vmlab,rtkit-test`), at the
+# address and on the AIC interrupts of `map::TEST_ASC` in
+# crates/vmlab-hv-vmm/src/apple.rs. The initramfs is that of g1.
+#
+# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8] [perf]
 # Prints the path of the Mach-O with its payloads.
 set -euo pipefail
 
@@ -44,7 +52,8 @@ g1) configs=("$tests/linux-g1.config") ;;
 z5) configs=("$tests/linux-g1.config" "$tests/linux-z5.config") ;;
 z6) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z6.config") ;;
 z7) configs=("$tests/linux-g1.config" "$tests/linux-z7.config") ;;
-*) echo "asahi-linux: the stage is g1, z5, z6 or z7" >&2; exit 1 ;;
+z8) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z8.config") ;;
+*) echo "asahi-linux: the stage is g1, z5, z6, z7 or z8" >&2; exit 1 ;;
 esac
 perf=${4:-}
 if [ "$stage" = z6 ]; then
@@ -63,7 +72,7 @@ busybox=busybox-static-1.37.0-r20
 busybox_x86_64=488ad6efd04b5a722719e79f8e0dcc2c24afd6758867af3ce41b04839e60c74b
 busybox_aarch64=ee469aee2958feffd7f64dd96655704025ff60af614f77a1d7323dc237c34da2
 case "$stage" in
-g1 | z5 | z6) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
+g1 | z5 | z6 | z8) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
 z7) bootargs="earlycon console=ttySAC0,115200 root=/dev/vda rootfstype=ext4 rw rootwait init=/init" ;;
 esac
 
@@ -107,6 +116,13 @@ if [ ! -f "$src/Makefile" ]; then
 	tar -xJf "$dir/linux-$linux.tar.xz" -C "$dir"
 fi
 
+# The test driver of card Z8, built beside the RTKit library.
+if [ "$stage" = z8 ]; then
+	cp -- "$tests/vmlab-rtkit-test.c" "$src/drivers/soc/apple/vmlab-rtkit-test.c"
+	grep -qx 'obj-$(CONFIG_APPLE_RTKIT) += vmlab-rtkit-test.o' "$src/drivers/soc/apple/Makefile" ||
+		echo 'obj-$(CONFIG_APPLE_RTKIT) += vmlab-rtkit-test.o' >> "$src/drivers/soc/apple/Makefile"
+fi
+
 # The configuration: allnoconfig with ours over it, and every line of ours
 # must hold in the result. Of two lines for one option the later one wins,
 # as in merge_config.sh.
@@ -134,7 +150,7 @@ install -m 0755 "$dir/busybox-aarch64/bin/busybox.static" "$root/bin/busybox"
 ln -s busybox "$root/bin/sh"
 payloads=()
 case "$stage" in
-g1 | z5 | z6)
+g1 | z5 | z6 | z8)
 	install -m 0755 "$tests/init" "$root/init"
 	if [ "$stage" = z6 ]; then
 		install -m 0755 "$perf" "$root/bin/perf"
@@ -159,6 +175,32 @@ esac
 command -v fdtput >/dev/null || { echo "asahi-linux: fdtput (dtc) is missing" >&2; exit 1; }
 cp -- "$build/arch/arm64/boot/dts/apple/t8103-j274.dtb" "$dir/t8103-j274.dtb"
 fdtput -d "$dir/t8103-j274.dtb" /aliases gpu
+
+# The test coprocessor of card Z8: its mailbox at 0x7_1000_8000 on AIC
+# IRQs 876 to 879 (0x36c to 0x36f), and its ASC at 0x7_1000_0000, under
+# /soc, whose `ranges` is the identity. The mailbox gets the next free
+# phandle.
+if [ "$stage" = z8 ]; then
+	dtb=$dir/t8103-j274.dtb
+	aic=$(fdtget -t x "$dtb" /soc/interrupt-controller@23b100000 phandle)
+	phandle=$(dtc -I dtb -O dts "$dtb" 2>/dev/null | sed -n 's/.*phandle = <\(0x[0-9a-f]*\)>;.*/\1/p' |
+		while read -r p; do printf '%d\n' "$p"; done | sort -n | tail -n 1)
+	phandle=$(printf '%x' $((phandle + 1)))
+	mbox=/soc/mbox@710008000
+	fdtput -c "$dtb" "$mbox"
+	fdtput -t s "$dtb" "$mbox" compatible apple,t8103-asc-mailbox apple,asc-mailbox-v4
+	fdtput -t x "$dtb" "$mbox" reg 7 10008000 0 4000
+	fdtput -t x "$dtb" "$mbox" interrupt-parent "$aic"
+	fdtput -t x "$dtb" "$mbox" interrupts 0 36c 4 0 36d 4 0 36e 4 0 36f 4
+	fdtput -t s "$dtb" "$mbox" interrupt-names send-empty send-not-empty recv-empty recv-not-empty
+	fdtput -t x "$dtb" "$mbox" '#mbox-cells' 0
+	fdtput -t x "$dtb" "$mbox" phandle "$phandle"
+	asc=/soc/rtkit-test@710000000
+	fdtput -c "$dtb" "$asc"
+	fdtput -t s "$dtb" "$asc" compatible vmlab,rtkit-test
+	fdtput -t x "$dtb" "$asc" reg 7 10000000 0 4000
+	fdtput -t x "$dtb" "$asc" mboxes "$phandle"
+fi
 
 # m1n1 and its payloads, as Asahi appends them, and the command line as a
 # variable of m1n1 (`chosen.bootargs`).
