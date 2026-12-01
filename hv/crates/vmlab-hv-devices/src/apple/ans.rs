@@ -58,7 +58,9 @@ use crate::apple::asc::Asc;
 use crate::apple::rtkit::{Dma, Phase, Rtkit};
 use crate::apple::sart::Sart;
 use crate::nvme::{Linear, Nvme, Tcb};
-use crate::{BusDevice, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, Resettable, Snapshot};
+use crate::{
+    BusDevice, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, Resettable, Snapshot,
+};
 
 /// The size of the NVMe block (`reg` "nvme").
 pub const NVME_SIZE: u64 = 0x4_0000;
@@ -218,7 +220,10 @@ impl Ans {
         let was = self.asc.running();
         self.asc.write(offset, data);
         if was && !self.asc.running() && self.nvme.ready() {
-            log::info!("{}: the coprocessor stops: the controller is disabled", self.id);
+            log::info!(
+                "{}: the coprocessor stops: the controller is disabled",
+                self.id
+            );
             self.nvme.disable();
             self.held.clear();
         }
@@ -366,7 +371,10 @@ impl Ans {
                     *value = *byte;
                 }
                 if u32::from_le_bytes(value) & 1 != 0 {
-                    log::warn!("{}: CC.EN while the coprocessor is not on: dropped", self.id);
+                    log::warn!(
+                        "{}: CC.EN while the coprocessor is not on: dropped",
+                        self.id
+                    );
                     return;
                 }
             }

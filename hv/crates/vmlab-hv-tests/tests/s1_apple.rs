@@ -1871,7 +1871,9 @@ fn hv_complaints(machine: &Running) -> Vec<String> {
         .unwrap_or_default()
         .lines()
         .filter(|line| {
-            line.contains("Undefined") || line.contains("outside the SART") || line.contains("is no command")
+            line.contains("Undefined")
+                || line.contains("outside the SART")
+                || line.contains("is no command")
         })
         .map(String::from)
         .collect()
@@ -2029,7 +2031,10 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
     );
     let checksum = |machine: &mut Running, serial: &mut UnixStream, n: &mut u32| {
         let out = shell(machine, serial, n, "sha256sum /z11.bin");
-        out.split_whitespace().next().unwrap_or_default().to_string()
+        out.split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string()
     };
     shell(
         &mut machine,

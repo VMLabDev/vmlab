@@ -95,13 +95,13 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
 use vmlab_hv_devices::apple::ans::{self, Ans, AnsAsc, AnsNvme};
-use vmlab_hv_devices::apple::sart::{self, Sart};
 use vmlab_hv_devices::apple::asc::{self, Asc};
 use vmlab_hv_devices::apple::cd321x::Cd321x;
 use vmlab_hv_devices::apple::dart::{self, Dart};
 use vmlab_hv_devices::apple::i2c::{self, I2cController};
 use vmlab_hv_devices::apple::pmgr::{self, PowerManager};
 use vmlab_hv_devices::apple::regfile::{self, Cpufreq, RegisterFile};
+use vmlab_hv_devices::apple::sart::{self, Sart};
 use vmlab_hv_devices::apple::uart::{self, S5lUart};
 use vmlab_hv_devices::apple::wdt::{self, Watchdog};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
@@ -1288,7 +1288,11 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // The ANS2 with its SART (card Z11, K4 and K5), when a disk is its
     // namespace. The SART comes first among the files: the coprocessor's
     // DMA asks it.
-    if let Some(disk) = desc.disks.iter().find(|disk| disk.bus == DiskBus::AppleNvme) {
+    if let Some(disk) = desc
+        .disks
+        .iter()
+        .find(|disk| disk.bus == DiskBus::AppleNvme)
+    {
         let image = crate::factory::open_image(disk).map_err(|e| VmmError::DeviceUnavailable {
             device: e.device,
             reason: e.reason,
@@ -1315,7 +1319,11 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             Aic::irq_line(&aic, map::ANS_MBOX_IRQ + n)
         }));
         let ans = Arc::new(Mutex::new(ans));
-        place(map::ANS_ASC, asc::SIZE, Arc::new(Mutex::new(AnsAsc(ans.clone()))))?;
+        place(
+            map::ANS_ASC,
+            asc::SIZE,
+            Arc::new(Mutex::new(AnsAsc(ans.clone()))),
+        )?;
         place(
             map::ANS_NVME,
             ans::NVME_SIZE,

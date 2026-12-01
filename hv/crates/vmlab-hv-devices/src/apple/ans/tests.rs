@@ -101,7 +101,9 @@ impl Rig {
         let line = Arc::new(Line::default());
         let sart = Arc::new(Mutex::new(Sart::new("apple/sart")));
         let disk = MemoryDisk(Arc::new(StdMutex::new(
-            (0..DISK_BYTES).map(|i| (i / 512) as u8 ^ (i as u8)).collect(),
+            (0..DISK_BYTES)
+                .map(|i| (i / 512) as u8 ^ (i as u8))
+                .collect(),
         )));
         let ans = Rig::ans(&memory, &line, &disk, &sart);
         Self {
@@ -114,7 +116,12 @@ impl Rig {
         }
     }
 
-    fn ans(memory: &GuestMemory, line: &Arc<Line>, disk: &MemoryDisk, sart: &Arc<Mutex<Sart>>) -> Ans {
+    fn ans(
+        memory: &GuestMemory,
+        line: &Arc<Line>,
+        disk: &MemoryDisk,
+        sart: &Arc<Mutex<Sart>>,
+    ) -> Ans {
         Ans::new(
             "apple/ans",
             memory.clone(),
@@ -166,7 +173,10 @@ impl Rig {
     fn allow(&mut self, n: u64, address: u64, size: u64) {
         let mut sart = self.sart.lock();
         sart.write(sart::PADDR + 4 * n, &((address >> 12) as u32).to_le_bytes());
-        sart.write(sart::CONFIG + 4 * n, &(0xff00_0000 | (size >> 12) as u32).to_le_bytes());
+        sart.write(
+            sart::CONFIG + 4 * n,
+            &(0xff00_0000 | (size >> 12) as u32).to_le_bytes(),
+        );
     }
 
     fn reg(&mut self, offset: u64) -> u32 {
@@ -184,12 +194,16 @@ impl Rig {
     }
 
     fn put(&self, address: u64, bytes: &[u8]) {
-        self.memory.write_slice(bytes, GuestAddress(address)).unwrap();
+        self.memory
+            .write_slice(bytes, GuestAddress(address))
+            .unwrap();
     }
 
     fn get(&self, address: u64, len: usize) -> Vec<u8> {
         let mut bytes = vec![0; len];
-        self.memory.read_slice(&mut bytes, GuestAddress(address)).unwrap();
+        self.memory
+            .read_slice(&mut bytes, GuestAddress(address))
+            .unwrap();
         bytes
     }
 
@@ -197,7 +211,10 @@ impl Rig {
     /// `rtkit.c` holds it, with each buffer allowed through the SART.
     fn boot_as_linux(&mut self) {
         self.asc_write(CPU_CTRL, u64::from(CPU_CTRL_START));
-        assert_eq!(self.poll(), [(EP_MGMT, with_kind(MGMT_HELLO, 11 | 12 << 16))]);
+        assert_eq!(
+            self.poll(),
+            [(EP_MGMT, with_kind(MGMT_HELLO, 11 | 12 << 16))]
+        );
         self.mgmt(MGMT_HELLO_REPLY, 12 | 12 << 16);
         assert_eq!(
             self.poll(),
@@ -210,16 +227,23 @@ impl Rig {
         }
         let requests = self.poll();
         assert_eq!(requests.len(), 4, "{requests:x?}");
-        for (n, (ep, iova)) in [(EP_CRASHLOG, CRASHLOG), (EP_SYSLOG, SYSLOG), (EP_IOREPORT, IOREPORT)]
-            .into_iter()
-            .enumerate()
+        for (n, (ep, iova)) in [
+            (EP_CRASHLOG, CRASHLOG),
+            (EP_SYSLOG, SYSLOG),
+            (EP_IOREPORT, IOREPORT),
+        ]
+        .into_iter()
+        .enumerate()
         {
             self.allow(n as u64, iova, 0x1000);
             self.send(ep, with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44 | iova));
         }
         assert_eq!(
             self.poll(),
-            [(EP_MGMT, with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON)))]
+            [(
+                EP_MGMT,
+                with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON))
+            )]
         );
         assert_eq!(self.reg(BOOT_STATUS), BOOT_STATUS_OK);
         self.mgmt(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON));
@@ -252,7 +276,15 @@ impl Rig {
     /// `apple_nvme_submit_cmd_t8103`: the TCB, the entry at the tag, the
     /// tag to the doorbell.
     #[allow(clippy::too_many_arguments)]
-    fn submit(&mut self, qid: usize, tag: u32, opcode: u8, nsid: u32, prp: (u64, u64), cdw: [u32; 6]) {
+    fn submit(
+        &mut self,
+        qid: usize,
+        tag: u32,
+        opcode: u8,
+        nsid: u32,
+        prp: (u64, u64),
+        cdw: [u32; 6],
+    ) {
         let mut tcb = [0u8; 128];
         tcb[0] = opcode;
         tcb[1] = if opcode & 1 != 0 { 2 } else { 1 };
@@ -271,7 +303,14 @@ impl Rig {
             entry[40 + 4 * i..44 + 4 * i].copy_from_slice(&word.to_le_bytes());
         }
         self.put(sq + u64::from(tag) * 64, &entry);
-        self.set(if qid == 0 { LINEAR_ASQ_DB } else { LINEAR_IOSQ_DB }, tag);
+        self.set(
+            if qid == 0 {
+                LINEAR_ASQ_DB
+            } else {
+                LINEAR_IOSQ_DB
+            },
+            tag,
+        );
     }
 
     /// The next completion of queue `qid`: its command id and its status,
@@ -285,7 +324,11 @@ impl Rig {
             return None;
         }
         let cid = u16::from_le_bytes([entry[12], entry[13]]);
-        assert_eq!(u16::from_le_bytes([entry[10], entry[11]]), qid as u16, "the SQ id");
+        assert_eq!(
+            u16::from_le_bytes([entry[10], entry[11]]),
+            qid as u16,
+            "the SQ id"
+        );
         let next = (index + 1) % depth;
         self.cq[qid] = (next, if next == 0 { !phase } else { phase });
         self.set(NVMMU_TCB_INVAL, u32::from(cid));
@@ -297,9 +340,23 @@ impl Rig {
     /// The I/O queue pair of 64 entries, as `apple_nvme_create_cq` and
     /// `apple_nvme_create_sq`.
     fn io_queues(&mut self, depth: u32) {
-        self.submit(0, 0, 0x05, 0, (IOCQ, 0), [1 | (depth - 1) << 16, 3, 0, 0, 0, 0]);
+        self.submit(
+            0,
+            0,
+            0x05,
+            0,
+            (IOCQ, 0),
+            [1 | (depth - 1) << 16, 3, 0, 0, 0, 0],
+        );
         assert_eq!(self.complete(0, 2), Some((0, 0)));
-        self.submit(0, 0, 0x01, 0, (IOSQ, 0), [1 | (depth - 1) << 16, 1 | 1 << 16, 0, 0, 0, 0]);
+        self.submit(
+            0,
+            0,
+            0x01,
+            0,
+            (IOSQ, 0),
+            [1 | (depth - 1) << 16, 1 | 1 << 16, 0, 0, 0, 0],
+        );
         assert_eq!(self.complete(0, 2), Some((0, 0)));
     }
 }
@@ -311,7 +368,10 @@ fn linux_boots_the_coprocessor_and_the_boot_status_says_so() {
     rig.boot_as_linux();
     // The entry of the system log is in the buffer that the SART allows.
     let entry = rig.get(SYSLOG + 0x20, 32);
-    assert!(entry.starts_with(b"the NVMe coprocessor is on (1)"), "{entry:?}");
+    assert!(
+        entry.starts_with(b"the NVMe coprocessor is on (1)"),
+        "{entry:?}"
+    );
     // apple_rtkit_shutdown: the AP quiesced, the IOP asleep.
     rig.mgmt(MGMT_SET_AP_PWR_STATE, u64::from(PWR_QUIESCED));
     rig.mgmt(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_SLEEP));
@@ -326,7 +386,10 @@ fn u_boot_boots_the_coprocessor_without_its_system_log() {
     // ON before the hello, which only the end of the boot answers.
     rig.asc_write(CPU_CTRL, u64::from(CPU_CTRL_START));
     rig.mgmt(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_ON));
-    assert_eq!(rig.poll(), [(EP_MGMT, with_kind(MGMT_HELLO, 11 | 12 << 16))]);
+    assert_eq!(
+        rig.poll(),
+        [(EP_MGMT, with_kind(MGMT_HELLO, 11 | 12 << 16))]
+    );
     rig.mgmt(MGMT_HELLO_REPLY, 12 | 12 << 16);
     assert_eq!(rig.poll().len(), 1, "the map");
     rig.mgmt(MGMT_EPMAP, EPMAP_LAST);
@@ -343,13 +406,22 @@ fn u_boot_boots_the_coprocessor_without_its_system_log() {
     );
     assert_eq!(rig.reg(BOOT_STATUS), 0);
     rig.allow(0, CRASHLOG, 0x1000);
-    rig.send(EP_CRASHLOG, with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44 | CRASHLOG));
+    rig.send(
+        EP_CRASHLOG,
+        with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44 | CRASHLOG),
+    );
     assert!(rig.poll().is_empty(), "the I/O report has no buffer yet");
     rig.allow(1, IOREPORT, 0x1000);
-    rig.send(EP_IOREPORT, with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44 | IOREPORT));
+    rig.send(
+        EP_IOREPORT,
+        with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44 | IOREPORT),
+    );
     assert_eq!(
         rig.poll(),
-        [(EP_MGMT, with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON)))]
+        [(
+            EP_MGMT,
+            with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON))
+        )]
     );
     assert_eq!(rig.reg(BOOT_STATUS), BOOT_STATUS_OK);
     // nvme_apple's own registers before nvme_init, and the TCB array of the
@@ -365,7 +437,10 @@ fn u_boot_boots_the_coprocessor_without_its_system_log() {
     rig.mgmt(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_SLEEP));
     assert_eq!(
         rig.poll().last(),
-        Some(&(EP_MGMT, with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_SLEEP))))
+        Some(&(
+            EP_MGMT,
+            with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_SLEEP))
+        ))
     );
 }
 
@@ -384,7 +459,11 @@ fn the_coprocessor_writes_no_system_log_outside_the_sart() {
     // Only the crash log's and the I/O report's buffers are allowed.
     rig.allow(0, CRASHLOG, 0x1000);
     rig.allow(1, IOREPORT, 0x1000);
-    for (ep, iova) in [(EP_CRASHLOG, CRASHLOG), (EP_SYSLOG, SYSLOG), (EP_IOREPORT, IOREPORT)] {
+    for (ep, iova) in [
+        (EP_CRASHLOG, CRASHLOG),
+        (EP_SYSLOG, SYSLOG),
+        (EP_IOREPORT, IOREPORT),
+    ] {
         rig.send(ep, with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44 | iova));
     }
     rig.poll();
@@ -394,7 +473,10 @@ fn the_coprocessor_writes_no_system_log_outside_the_sart() {
         [(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)))],
         "no entry announced"
     );
-    assert!(rig.get(SYSLOG, 0xa0).iter().all(|b| *b == 0), "nothing written");
+    assert!(
+        rig.get(SYSLOG, 0xa0).iter().all(|b| *b == 0),
+        "nothing written"
+    );
 }
 
 #[test]
@@ -427,11 +509,20 @@ fn linux_identifies_the_controller_and_reads_and_writes_through_the_linear_queue
     // other pages, tag 63.
     let data: Vec<u8> = (0..12288).map(|i| (i * 7 % 251) as u8).collect();
     rig.put(DATA, &data);
-    rig.put(LIST, &[(DATA + 0x1000).to_le_bytes(), (DATA + 0x2000).to_le_bytes()].concat());
+    rig.put(
+        LIST,
+        &[(DATA + 0x1000).to_le_bytes(), (DATA + 0x2000).to_le_bytes()].concat(),
+    );
     rig.submit(1, 2, 0x01, 1, (DATA, LIST), [8, 0, 23, 0, 0, 0]);
     assert_eq!(rig.complete(1, 64), Some((2, 0)));
-    assert_eq!(&rig.disk.0.lock().unwrap()[8 * 512..8 * 512 + 12288], &data[..]);
-    rig.put(LIST, &[(DATA + 0x5000).to_le_bytes(), (DATA + 0x6000).to_le_bytes()].concat());
+    assert_eq!(
+        &rig.disk.0.lock().unwrap()[8 * 512..8 * 512 + 12288],
+        &data[..]
+    );
+    rig.put(
+        LIST,
+        &[(DATA + 0x5000).to_le_bytes(), (DATA + 0x6000).to_le_bytes()].concat(),
+    );
     rig.submit(1, 63, 0x02, 1, (DATA + 0x4000, LIST), [8, 0, 23, 0, 0, 0]);
     assert_eq!(rig.complete(1, 64), Some((63, 0)));
     assert_eq!(rig.get(DATA + 0x4000, 12288), data);
@@ -451,7 +542,11 @@ fn the_nvmmu_refuses_a_command_without_its_tcb_and_a_null_prp_under_the_chicken_
     rig.put(IOTCB + 4 * 128, &[0x01]);
     rig.put(DATA, &[0xaa; 512]);
     rig.set(LINEAR_IOSQ_DB, 4);
-    assert_eq!(rig.complete(1, 64), Some((4, 0)), "the first submission ran");
+    assert_eq!(
+        rig.complete(1, 64),
+        Some((4, 0)),
+        "the first submission ran"
+    );
     assert_eq!(rig.complete(1, 64), Some((4, 0x06)), "Internal Error");
     // A tag above NUM_TCBS.
     rig.set(NVMMU_NUM_TCBS, 3);
@@ -484,7 +579,11 @@ fn a_tag_waits_while_its_completion_queue_is_full() {
     ans.restore_state(&saved).unwrap();
     rig.ans = ans;
     assert_eq!(rig.complete(1, 2), Some((0, 0)));
-    assert_eq!(rig.complete(1, 2), Some((1, 0)), "released by the head doorbell");
+    assert_eq!(
+        rig.complete(1, 2),
+        Some((1, 0)),
+        "released by the head doorbell"
+    );
     assert_eq!(rig.complete(1, 2), None);
 }
 

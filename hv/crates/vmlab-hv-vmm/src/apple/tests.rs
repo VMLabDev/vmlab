@@ -1040,8 +1040,14 @@ fn one_apple_nvme_disk_is_the_ans2_and_takes_no_virtio_slot() {
         },
         "one apple_nvme disk",
     );
-    refused(&|d| d.disks[0].cdrom = true, "the apple_nvme disk is an image");
-    refused(&|d| d.disks[0].path = None, "the apple_nvme disk is an image");
+    refused(
+        &|d| d.disks[0].cdrom = true,
+        "the apple_nvme disk is an image",
+    );
+    refused(
+        &|d| d.disks[0].path = None,
+        "the apple_nvme disk is an image",
+    );
     refused(&|d| d.disks[0].id = "x".repeat(21), "1 to 20 printable");
     // No virtio node for it in the ADT.
     let tree = tree(&good);
@@ -1082,7 +1088,10 @@ fn the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections
     };
     assert_eq!(levels(), [1, 0, 1, 0]);
     assert_eq!(read32(map::ANS_NVME + ans::BOOT_STATUS), 0);
-    assert_eq!(read32(map::ANS_NVME + ans::UNKNOWN_CTRL), ans::PRP_NULL_CHECK);
+    assert_eq!(
+        read32(map::ANS_NVME + ans::UNKNOWN_CTRL),
+        ans::PRP_NULL_CHECK
+    );
     bus.write(
         map::ANS_ASC + asc::CPU_CTRL,
         &asc::CPU_CTRL_START.to_le_bytes(),
@@ -1123,8 +1132,14 @@ fn the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections
     for (n, (ep, iova)) in SERVICES.into_iter().zip(buffers).enumerate() {
         // apple_sart_add_allowed_region, on the SART of the machine.
         let n = n as u64;
-        bus.write(map::SART + sart::PADDR + 4 * n, &((iova >> 12) as u32).to_le_bytes());
-        bus.write(map::SART + sart::CONFIG + 4 * n, &0xff00_0001u32.to_le_bytes());
+        bus.write(
+            map::SART + sart::PADDR + 4 * n,
+            &((iova >> 12) as u32).to_le_bytes(),
+        );
+        bus.write(
+            map::SART + sart::CONFIG + 4 * n,
+            &0xff00_0001u32.to_le_bytes(),
+        );
         send(ep, with_kind(BUFFER_REQUEST, (1 << 44) | iova));
     }
     send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
@@ -1141,7 +1156,10 @@ fn the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections
         .read_slice(&mut entry, vm_memory::GuestAddress(buffers[1]))
         .unwrap();
     assert!(entry[0x20..].starts_with(b"the NVMe coprocessor is on (1)"));
-    assert_eq!(read32(map::ANS_NVME + ans::BOOT_STATUS), ans::BOOT_STATUS_OK);
+    assert_eq!(
+        read32(map::ANS_NVME + ans::BOOT_STATUS),
+        ans::BOOT_STATUS_OK
+    );
     // The controller's CAP through the NVMe block.
     assert_eq!(bus_read64(bus, map::ANS_NVME) & 0xffff, 0x7ff);
     bus.write(map::ANS_NVME + ans::LINEAR_SQ_CTRL, &1u32.to_le_bytes());
@@ -1167,7 +1185,10 @@ fn the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections
     for node in &registry.nodes {
         node.restore(&saved).unwrap();
     }
-    assert_eq!(read32(map::ANS_NVME + ans::BOOT_STATUS), ans::BOOT_STATUS_OK);
+    assert_eq!(
+        read32(map::ANS_NVME + ans::BOOT_STATUS),
+        ans::BOOT_STATUS_OK
+    );
     assert_eq!(read32(map::ANS_NVME + ans::LINEAR_SQ_CTRL), 1);
     assert_eq!(read32(map::SART + sart::CONFIG + 4), 0xff00_0001);
 }
