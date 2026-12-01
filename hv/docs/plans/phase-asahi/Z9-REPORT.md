@@ -108,25 +108,29 @@ the test DART and its device, outside the ADT, on RAM from a file.
 ### Seam: a virtio-mmio test device behind a DART in a test tree does DMA through it
 
 `linux_does_dma_through_the_test_dart_from_a_virtio_blk_device_behind_it`
-(`s1_apple.rs`) runs a release build of vmlab-hv at `9a496604` through
-`just asahi-z9`. It uses `cpu_model = "apple-m1"`, 1 vCPU, and m1n1 with a
-16K Linux and the test tree:
+(`s1_apple.rs`) runs a release build of vmlab-hv at `26fa0c21` (the
+merge of `next`, with the test DART at its address beside Z8's test
+coprocessor) through `just asahi-z9`. It uses `cpu_model = "apple-m1"`, 1
+vCPU, and m1n1 with a 16K Linux and the test tree:
 
 ```
-[    1.309771] platform 710004000.virtio: Adding to iommu group 0
-[    1.312709] apple-dart 710000000.iommu: DART [pagesize 4000, 16 streams, bypass support: 1, bypass forced: 0, AS 32 -> 36] initialized
-[    1.362872] virtio_blk virtio0: [vda] 2048 512-byte logical blocks (1.05 MB/1.00 MiB)
+[    1.297260] platform 710014000.virtio: Adding to iommu group 0
+[    1.299962] apple-dart 710010000.iommu: DART [pagesize 4000, 16 streams, bypass support: 1, bypass forced: 0, AS 32 -> 36] initialized
+[    1.346044] virtio_blk virtio0: [vda] 2048 512-byte logical blocks (1.05 MB/1.00 MiB)
 == the IOMMU groups ==
-DMA 710004000.virtio
+DMA 710014000.virtio
 == the checksums ==
-e11a5cdc9e25bb0cb7d326c46db34f6df35a61da6acbcdc4132d2600268867ef  /a
-e11a5cdc9e25bb0cb7d326c46db34f6df35a61da6acbcdc4132d2600268867ef  /b
+f927feeb25891575a0072e97f7f2d548625472545bcdaad8387aa3c1dbeeb402  /a
+f927feeb25891575a0072e97f7f2d548625472545bcdaad8387aa3c1dbeeb402  /b
 same
- 54:          0      AIC 66414 Level     apple-dart fault handler
- 73:        129      AIC 66415 Level     virtio0
+ 54:          0      AIC 66410 Level     apple-dart fault handler
+ 73:        129      AIC 66411 Level     virtio0
 ```
 
-The shell came 2.1 s after the start. The device is in an IOMMU group of
+The same test passed before the merge at `9a496604`, with the DART at
+`0x7_1000_0000`.
+
+The shell came 2.0 s after the start. The device is in an IOMMU group of
 type DMA. Its bus addresses are in the DART's 32-bit aperture, and RAM
 starts at 32 GiB, so every buffer the device reached went through the
 tables. The shell wrote 1 MiB of random bytes with `oflag=direct`,
