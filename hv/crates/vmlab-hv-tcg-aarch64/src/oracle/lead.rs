@@ -352,6 +352,16 @@ impl Lead {
         {
             return Some("a branch above the physical addresses of the model, with the MMU off");
         }
+        // Against `max` with pointer authentication: a load that
+        // authenticates outside the RAM of the image (from 0x4200_0000 to
+        // the end of the 64 MiB of a round), where the leader has other
+        // memory, or the device tree that QEMU writes at a reset (card Y13).
+        if self == Self::MaxPauth
+            && let Some(address) = authenticated_load(encoding, x, state)
+            && !(0x4200_0000..0x4400_0000 - 8).contains(&address)
+        {
+            return Some("a load of pointer authentication outside the image");
+        }
         // Against `max` with pointer authentication: a size of a half
         // outside 16 to 39, which the code field of `max` takes as FEAT_TTST
         // (up to 48) and FEAT_LVA (down to 12) have it, and the model does
@@ -453,6 +463,30 @@ fn authenticated_target(encoding: u32, x: &[u64; 31], state: &State) -> Option<u
     };
     let (target, checked) = pauth::run(state, Operation::Combined, key, pointer, modifier);
     checked.then(|| state.untagged(target))
+}
+
+/// The address of `LDRAA` or `LDRAB` from `state` with X0 to X30 `x`,
+/// where the check passes.
+fn authenticated_load(encoding: u32, x: &[u64; 31], state: &State) -> Option<u64> {
+    use crate::generated::decode::FormatClass;
+    use crate::helpers::pauth::{self, Key, Operation};
+    let decoded = decode_for(encoding, state.system.model.features)?;
+    if decoded.record.info().format != FormatClass::BaseAuthLoad {
+        return None;
+    }
+    let base = match encoding >> 5 & 31 {
+        31 => state.sp(),
+        n => x[n as usize],
+    };
+    let key = if encoding & (1 << 23) != 0 {
+        Key::Db
+    } else {
+        Key::Da
+    };
+    let (pointer, checked) = pauth::run(state, Operation::Combined, key, base, 0);
+    let offset = ((encoding >> 22 & 1) << 9 | (encoding >> 12 & 0x1ff)) as u64;
+    let offset = ((offset << 54) as i64 >> 54) * 8;
+    checked.then(|| pointer.wrapping_add(offset as u64))
 }
 
 /// The LLVM names of the features of a set of bits.
