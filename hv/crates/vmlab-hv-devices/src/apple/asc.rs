@@ -62,11 +62,19 @@ impl Asc {
     /// key `id` for its snapshot section.
     pub fn test_coprocessor(id: impl Into<String>, dma: Dma) -> Self {
         let id = id.into();
+        let rtkit = Rtkit::new(id.clone(), &[TEST_ENDPOINT], dma);
+        Self::new(id, rtkit)
+    }
+
+    /// An ASC whose coprocessor speaks `rtkit`, with the key `id` for its
+    /// snapshot section (card Z11: the NVMe coprocessor of the ANS2). A
+    /// message to one of its started application endpoints is echoed.
+    pub fn new(id: impl Into<String>, rtkit: Rtkit) -> Self {
         Self {
             cpu_ctrl: 0,
             mailbox: Mailbox::new(),
-            rtkit: Rtkit::new(id.clone(), &[TEST_ENDPOINT], dma),
-            id,
+            rtkit,
+            id: id.into(),
         }
     }
 
@@ -78,7 +86,8 @@ impl Asc {
         &self.rtkit
     }
 
-    fn running(&self) -> bool {
+    /// Whether the coprocessor's CPU runs (`CPU_START`).
+    pub fn running(&self) -> bool {
         self.cpu_ctrl & CPU_CTRL_START != 0
     }
 

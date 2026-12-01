@@ -353,6 +353,12 @@ fn validate_q35_devices(desc: &MachineDescription) -> Result<(), VmmError> {
                     disk.id
                 )));
             }
+            DiskBus::AppleNvme => {
+                return Err(VmmError::InvalidMachine(format!(
+                    "disk {}: an apple_nvme disk is the ANS2 of an apple machine",
+                    disk.id
+                )));
+            }
         }
     }
     if !ports.is_empty() && desc.ahci_pci.is_none() {

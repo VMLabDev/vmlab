@@ -1,0 +1,15 @@
+#!/bin/sh
+# The init of the root file system of card Z11 of phase asahi (P7): the
+# kernel mounts it from the first partition of the ANS2's disk
+# (`root=/dev/nvme0n1p1`) and runs it. It says what is mounted at /, and
+# gives a shell on the console that the test types into.
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mount -t tmpfs tmpfs /tmp
+echo "asahi z11: / is $(awk '$2 == "/" { print $1, $3, substr($4, 1, 2) }' /proc/mounts)"
+echo "asahi z11: $(cat /etc/asahi-z11)"
+echo "asahi init: $(nproc) CPUs online"
+echo "asahi init: shell"
+exec setsid sh -c 'exec sh </dev/ttySAC0 >/dev/ttySAC0 2>&1'

@@ -622,7 +622,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                     && (1..=20).contains(&disk.id.len())
                     && disk.id.bytes().all(|b| (0x20..0x7f).contains(&b))
             }
-            DiskBus::Ide | DiskBus::Sd => false,
+            DiskBus::Ide | DiskBus::Sd | DiskBus::AppleNvme => false,
         };
         if !fits
             || disk
