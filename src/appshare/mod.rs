@@ -879,10 +879,7 @@ mod tests {
             pick(Linux, None, &host(true, false, true)),
             mode(Mode::Waypipe)
         );
-        assert_eq!(
-            pick(Linux, None, &host(false, true, true)),
-            mode(Mode::X11)
-        );
+        assert_eq!(pick(Linux, None, &host(false, true, true)), mode(Mode::X11));
         assert_eq!(
             pick(Linux, None, &host(false, true, false)),
             mode(Mode::X11)
@@ -926,7 +923,12 @@ mod tests {
     #[test]
     fn no_graphical_session_is_refused_in_the_prds_words() {
         for family in [GuestFamily::Linux, GuestFamily::Windows] {
-            for via in [None, Some(Mode::Waypipe), Some(Mode::X11), Some(Mode::Console)] {
+            for via in [
+                None,
+                Some(Mode::Waypipe),
+                Some(Mode::X11),
+                Some(Mode::Console),
+            ] {
                 assert_eq!(
                     pick(family, via, &host(false, false, true)),
                     Err("no graphical session: neither WAYLAND_DISPLAY nor DISPLAY is set".into())

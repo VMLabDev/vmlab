@@ -1108,22 +1108,17 @@ mod tests {
     async fn an_agent_refusal_is_the_reply() {
         let mut req = request("x11", &["xeyes"]);
         req.cookie = Some(cookie());
-        let (dir, _agent, reply) = open_scripted(
-            GuestOs::Linux,
-            req,
-            None,
-            |mut a| async move {
-                let HostMsg::OpenApp { id, .. } = a.next_ctrl().await else {
-                    panic!("expected open_app");
-                };
-                a.say(AgentMsg::Error {
-                    id: Some(id),
-                    msg: "app: cannot make the X socket directory".into(),
-                })
-                .await;
-                a
-            },
-        )
+        let (dir, _agent, reply) = open_scripted(GuestOs::Linux, req, None, |mut a| async move {
+            let HostMsg::OpenApp { id, .. } = a.next_ctrl().await else {
+                panic!("expected open_app");
+            };
+            a.say(AgentMsg::Error {
+                id: Some(id),
+                msg: "app: cannot make the X socket directory".into(),
+            })
+            .await;
+            a
+        })
         .await;
         let err = reply.unwrap_err();
         assert_eq!(err.message, "web: app: cannot make the X socket directory");
