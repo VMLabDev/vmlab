@@ -910,6 +910,16 @@ boots of G1 pass unchanged. SPRR and GXF live in the aarch64 core
 (`gxf.rs`), as a struct of the state and not rows of the table, which has
 no room for them (its finding F1).
 
+Z20 is built (card #1469): its proof is in `Z20-REPORT.md`. N4 holds
+under `apple-m1`: KVM of the 16K Linux at EL2 initialises in VHE mode and
+runs a small guest at EL1 under stage 2, through its faults of stage 2,
+two MMIO exits that ISV describes, and its PSCI call; the lockstep group
+`el2-s2` runs the streams of `mmu` at EL1 under random tables of stage 2
+and random traps of HCR_EL2 against QEMU's `max`. KVM needs the
+registers of the GICv3 virtual CPU interface beside the AIC, which the
+model stores (its finding F8). The stage of an alignment fault of Device
+memory under stage 2 stays open (F3, F4).
+
 Z11 is built (card #1480): its proof is in `Z11-REPORT.md`. U-Boot lists
 the ANS2's disk and its partition, Linux mounts its root from it, a
 checksum survives a reboot and a snapshot under load restores. The SART

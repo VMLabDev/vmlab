@@ -62,6 +62,9 @@ pub enum Invalidation {
         asid: Option<u16>,
         regime: Regime,
     },
+    /// Every entry of one regime: the forms of `TLBI` by IPA, which reach
+    /// the entries of EL1&0 that stage 2 made (E9 of phase asahi).
+    Regime(Regime),
     /// The write entries of the fast TLB for the physical page at this
     /// address: another CPU translates code there (H11c).
     CodePage(u64),

@@ -9,9 +9,9 @@
 //! state that EL2 cannot return to (EL1 under TGE among them).
 //!
 //! What the streams leave out: the trap bits of HCR_EL2, MDCR_EL2 and
-//! CPTR_EL2 beyond FPEN, which are E9 and act on a guest at EL1 that these
-//! streams never run; the registers that QEMU has at EL2 and our model does
-//! not (`agreed`).
+//! CPTR_EL2 beyond FPEN, which act on a guest at EL1 that these streams
+//! never run (the group `el2-s2` of card Z20 runs one: `translate.rs`); the
+//! registers that QEMU has at EL2 and our model does not (`agreed`).
 //!
 //! QEMU is a black box here: its register values and exceptions.
 
@@ -64,7 +64,12 @@ pub fn agreed(encoding: u16) -> bool {
 pub fn compared() -> Vec<Compared> {
     let mut list = el1_compared();
     for (at, row) in ROWS.iter().enumerate() {
-        if !row.needs.contains(Extensions::EL2) || row.el2 != Rw::Rw {
+        // A row of a model with more than EL2 (the GICv3 virtual CPU
+        // interface of `apple-m1`) is no register of `vmlab-v8.5-el2`.
+        if !row.needs.contains(Extensions::EL2)
+            || !sysreg::V8_5_EL2.extensions.contains(row.needs)
+            || row.el2 != Rw::Rw
+        {
             continue;
         }
         let stored = row.kind == Kind::Stored && row.mask != 0;
@@ -183,12 +188,20 @@ pub fn hazard(row: usize) -> bool {
 /// out of what the lockstep follows, beyond `system::unfollowed`.
 pub fn unfollowed(row: usize, value: u64) -> Option<&'static str> {
     match ROWS[row].name {
-        "HCR_EL2" if value | sysreg::HCR_E2H != HOST => {
-            Some("HCR_EL2 other than E2H, TGE and RW: the traps of a hypervisor are E9")
+        // HOST; E2H and RW, and stage 2 with the traps of a hypervisor for
+        // a guest at EL1 (the group `el2-s2`, card Z20 of phase asahi, E9).
+        "HCR_EL2"
+            if value | sysreg::HCR_E2H != HOST
+                && value | sysreg::HCR_E2H != sysreg::HCR_E2H | sysreg::HCR_RW
+                && (value & sysreg::HCR_TGE != 0
+                    || value & sysreg::HCR_VM == 0
+                    || value & sysreg::HCR_RW == 0) =>
+        {
+            Some("HCR_EL2 other than E2H, TGE and RW, and no guest under stage 2")
         }
         "CPTR_EL2" if value & !(3 << 20) != 0 => Some("a trap of CPTR_EL2 beyond FPEN (E9)"),
         "MDCR_EL2" if value != 0 => Some("a trap of MDCR_EL2 (E9)"),
-        "CNTHCTL_EL2" if value & !0x3ff != 0 => {
+        "CNTHCTL_EL2" if value & !0xfff != 0 => {
             Some("a bit of CNTHCTL_EL2 that the model does not have")
         }
         _ => None,
