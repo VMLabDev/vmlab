@@ -6,6 +6,8 @@
 //! Card Z8 brings the ASC mailbox (K2, N9) and the RTKit protocol (K3,
 //! N10), with one test coprocessor behind them.
 //! Card Z9 brings the DART (K1, N8).
+//! Card Z11 brings SART (K4, N11) and the ANS2 NVMe controller with its
+//! coprocessor (K5, the Apple front of N12) on the NVMe core of Z10.
 //! Card Z13 brings the I2C controllers and the type C port controller on
 //! the first of them (N16).
 //!
@@ -15,6 +17,7 @@
 //! of them is copied. Each file names what it follows.
 
 pub mod aic;
+pub mod ans;
 pub mod asc;
 pub mod cd321x;
 pub mod dart;
@@ -23,6 +26,7 @@ pub mod mailbox;
 pub mod pmgr;
 pub mod regfile;
 pub mod rtkit;
+pub mod sart;
 pub mod uart;
 pub mod wdt;
 

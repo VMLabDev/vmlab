@@ -1,0 +1,510 @@
+//! The ANS2 against Linux's `apple.c` and U-Boot's `nvme_apple.c` (P3 of
+//! phase asahi, card Z11): the boot of the coprocessor through its mailbox
+//! in the order of each driver, the boot status, the controller's linear
+//! queues with the NVMMU's TCBs, the refusals of the NVMMU, a full
+//! completion queue, the SART in front of the coprocessor's own DMA, a
+//! snapshot in the middle of the I/O and a reset.
+
+use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::*;
+use crate::apple::asc::{CPU_CTRL, CPU_CTRL_START, MAILBOX};
+use crate::apple::mailbox;
+use crate::apple::rtkit::*;
+use crate::apple::sart;
+
+const RAM: u64 = 0x8_0000_0000;
+const RAM_BYTES: usize = 16 << 20;
+const DISK_BYTES: usize = 1 << 20;
+
+const CRASHLOG: u64 = RAM + 0x10_0000;
+const SYSLOG: u64 = RAM + 0x10_4000;
+const IOREPORT: u64 = RAM + 0x10_8000;
+const ASQ: u64 = RAM + 0x20_0000;
+const ACQ: u64 = RAM + 0x20_1000;
+const IOSQ: u64 = RAM + 0x20_2000;
+const IOCQ: u64 = RAM + 0x20_4000;
+const ATCB: u64 = RAM + 0x20_8000;
+const IOTCB: u64 = RAM + 0x20_c000;
+const DATA: u64 = RAM + 0x30_0000;
+const LIST: u64 = RAM + 0x3f_0000;
+
+#[derive(Clone)]
+struct MemoryDisk(Arc<StdMutex<Vec<u8>>>);
+
+impl DiskImage for MemoryDisk {
+    fn size(&self) -> u64 {
+        self.0.lock().unwrap().len() as u64
+    }
+    fn read_only(&self) -> bool {
+        false
+    }
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> vmlab_disk::Result<()> {
+        let offset = offset as usize;
+        buf.copy_from_slice(&self.0.lock().unwrap()[offset..offset + buf.len()]);
+        Ok(())
+    }
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> vmlab_disk::Result<()> {
+        let offset = offset as usize;
+        self.0.lock().unwrap()[offset..offset + buf.len()].copy_from_slice(buf);
+        Ok(())
+    }
+    fn flush(&mut self) -> vmlab_disk::Result<()> {
+        Ok(())
+    }
+    fn discard(&mut self, _: u64, _: u64) -> vmlab_disk::Result<()> {
+        Ok(())
+    }
+    fn snapshots(&self) -> vmlab_disk::Result<Vec<vmlab_disk::SnapshotInfo>> {
+        Ok(Vec::new())
+    }
+    fn snapshot_create(&mut self, _: &str, _: u64, _: u64) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+    fn snapshot_apply(&mut self, _: &str) -> vmlab_disk::Result<vmlab_disk::SnapshotInfo> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+    fn snapshot_delete(&mut self, _: &str) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+    fn write_vmstate(&mut self, _: u64, _: &[u8]) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+    fn read_vmstate(&mut self, _: u64, _: &mut [u8]) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+}
+
+#[derive(Default)]
+struct Line(AtomicBool);
+
+impl IrqLine for Line {
+    fn set_level(&self, high: bool) {
+        self.0.store(high, Ordering::SeqCst);
+    }
+}
+
+struct Rig {
+    ans: Ans,
+    memory: GuestMemory,
+    sart: Arc<Mutex<Sart>>,
+    line: Arc<Line>,
+    disk: MemoryDisk,
+    /// The next entry of each completion queue, and its phase.
+    cq: [(u64, bool); 2],
+}
+
+impl Rig {
+    fn new() -> Self {
+        let memory = GuestMemory::from_ranges(&[(GuestAddress(RAM), RAM_BYTES)]).unwrap();
+        let line = Arc::new(Line::default());
+        let sart = Arc::new(Mutex::new(Sart::new("apple/sart")));
+        let disk = MemoryDisk(Arc::new(StdMutex::new(
+            (0..DISK_BYTES).map(|i| (i / 512) as u8 ^ (i as u8)).collect(),
+        )));
+        let ans = Rig::ans(&memory, &line, &disk, &sart);
+        Self {
+            ans,
+            memory,
+            sart,
+            line,
+            disk,
+            cq: [(0, true); 2],
+        }
+    }
+
+    fn ans(memory: &GuestMemory, line: &Arc<Line>, disk: &MemoryDisk, sart: &Arc<Mutex<Sart>>) -> Ans {
+        Ans::new(
+            "apple/ans",
+            memory.clone(),
+            line.clone(),
+            Box::new(disk.clone()),
+            "vmlab-ans",
+            sart.clone(),
+        )
+        .unwrap()
+    }
+
+    fn asc_write(&mut self, offset: u64, value: u64) {
+        self.ans.asc_write(offset, &value.to_le_bytes());
+    }
+
+    fn asc_read(&mut self, offset: u64) -> u64 {
+        let mut bytes = [0; 8];
+        self.ans.asc_read(offset, &mut bytes);
+        u64::from_le_bytes(bytes)
+    }
+
+    fn send(&mut self, ep: u8, msg: u64) {
+        self.asc_write(MAILBOX + mailbox::A2I_SEND0, msg);
+        self.asc_write(MAILBOX + mailbox::A2I_SEND1, u64::from(ep));
+    }
+
+    /// Every message of I2A, as the mailbox driver polls.
+    fn poll(&mut self) -> Vec<(u8, u64)> {
+        let mut got = Vec::new();
+        while self.asc_read(MAILBOX + mailbox::I2A_CONTROL) as u32 & mailbox::CONTROL_EMPTY == 0 {
+            let msg0 = self.asc_read(MAILBOX + mailbox::I2A_RECV0);
+            let msg1 = self.asc_read(MAILBOX + mailbox::I2A_RECV1);
+            got.push((msg1 as u8, msg0));
+        }
+        got
+    }
+
+    fn mgmt(&mut self, kind: u64, rest: u64) {
+        self.send(EP_MGMT, with_kind(kind, rest));
+    }
+
+    /// The SART entry `n` for a buffer, as `apple_sart_add_allowed_region`.
+    fn allow(&mut self, n: u64, address: u64, size: u64) {
+        let mut sart = self.sart.lock();
+        sart.write(sart::PADDR + 4 * n, &((address >> 12) as u32).to_le_bytes());
+        sart.write(sart::CONFIG + 4 * n, &(0xff00_0000 | (size >> 12) as u32).to_le_bytes());
+    }
+
+    fn reg(&mut self, offset: u64) -> u32 {
+        let mut bytes = [0; 4];
+        self.ans.nvme_read(offset, &mut bytes);
+        u32::from_le_bytes(bytes)
+    }
+
+    fn set(&mut self, offset: u64, value: u32) {
+        self.ans.nvme_write(offset, &value.to_le_bytes());
+    }
+
+    fn set64(&mut self, offset: u64, value: u64) {
+        self.ans.nvme_write(offset, &value.to_le_bytes());
+    }
+
+    fn put(&self, address: u64, bytes: &[u8]) {
+        self.memory.write_slice(bytes, GuestAddress(address)).unwrap();
+    }
+
+    fn get(&self, address: u64, len: usize) -> Vec<u8> {
+        let mut bytes = vec![0; len];
+        self.memory.read_slice(&mut bytes, GuestAddress(address)).unwrap();
+        bytes
+    }
+
+    /// Linux's boot of the coprocessor: `CPU_START`, then RTKit as
+    /// `rtkit.c` holds it, with each buffer allowed through the SART.
+    fn boot_as_linux(&mut self) {
+        self.asc_write(CPU_CTRL, u64::from(CPU_CTRL_START));
+        assert_eq!(self.poll(), [(EP_MGMT, with_kind(MGMT_HELLO, 11 | 12 << 16))]);
+        self.mgmt(MGMT_HELLO_REPLY, 12 | 12 << 16);
+        assert_eq!(
+            self.poll(),
+            [(EP_MGMT, with_kind(MGMT_EPMAP, 0b1_0110 | EPMAP_LAST))],
+            "the service endpoints and no application endpoint"
+        );
+        self.mgmt(MGMT_EPMAP, EPMAP_LAST);
+        for ep in [EP_CRASHLOG, EP_SYSLOG, EP_IOREPORT] {
+            self.mgmt(MGMT_STARTEP, u64::from(ep) << 32 | STARTEP_FLAG);
+        }
+        let requests = self.poll();
+        assert_eq!(requests.len(), 4, "{requests:x?}");
+        for (n, (ep, iova)) in [(EP_CRASHLOG, CRASHLOG), (EP_SYSLOG, SYSLOG), (EP_IOREPORT, IOREPORT)]
+            .into_iter()
+            .enumerate()
+        {
+            self.allow(n as u64, iova, 0x1000);
+            self.send(ep, with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44 | iova));
+        }
+        assert_eq!(
+            self.poll(),
+            [(EP_MGMT, with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON)))]
+        );
+        assert_eq!(self.reg(BOOT_STATUS), BOOT_STATUS_OK);
+        self.mgmt(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON));
+        assert_eq!(
+            self.poll(),
+            [
+                (EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON))),
+                (EP_SYSLOG, with_kind(SYSLOG_LOG, 0)),
+            ]
+        );
+    }
+
+    /// `apple_nvme_reset_work` after the boot: linear queues, the NVMMU,
+    /// the admin queue of two entries and its TCBs, the enable.
+    fn enable_as_linux(&mut self) {
+        self.set(LINEAR_SQ_CTRL, LINEAR_SQ_EN);
+        self.set(MAX_PEND_CMDS_CTRL, 64 | 64 << 16);
+        self.set(NVMMU_NUM_TCBS, 63);
+        let ctrl = self.reg(UNKNOWN_CTRL);
+        self.set(UNKNOWN_CTRL, ctrl & !PRP_NULL_CHECK);
+        self.set(0x24, 1 | 1 << 16);
+        self.set64(0x28, ASQ);
+        self.set64(0x30, ACQ);
+        self.set64(NVMMU_ASQ_TCB_BASE, ATCB);
+        self.set64(NVMMU_IOSQ_TCB_BASE, IOTCB);
+        self.set(0x14, 0x0046_0001);
+        assert_eq!(self.reg(0x1c) & 3, 1, "CSTS.RDY");
+    }
+
+    /// `apple_nvme_submit_cmd_t8103`: the TCB, the entry at the tag, the
+    /// tag to the doorbell.
+    #[allow(clippy::too_many_arguments)]
+    fn submit(&mut self, qid: usize, tag: u32, opcode: u8, nsid: u32, prp: (u64, u64), cdw: [u32; 6]) {
+        let mut tcb = [0u8; 128];
+        tcb[0] = opcode;
+        tcb[1] = if opcode & 1 != 0 { 2 } else { 1 };
+        tcb[2] = tag as u8;
+        tcb[0x18..0x20].copy_from_slice(&prp.0.to_le_bytes());
+        tcb[0x20..0x28].copy_from_slice(&prp.1.to_le_bytes());
+        let (sq, tcbs) = if qid == 0 { (ASQ, ATCB) } else { (IOSQ, IOTCB) };
+        self.put(tcbs + u64::from(tag) * 128, &tcb);
+        let mut entry = [0u8; 64];
+        entry[0] = opcode;
+        entry[2..4].copy_from_slice(&(tag as u16).to_le_bytes());
+        entry[4..8].copy_from_slice(&nsid.to_le_bytes());
+        entry[24..32].copy_from_slice(&prp.0.to_le_bytes());
+        entry[32..40].copy_from_slice(&prp.1.to_le_bytes());
+        for (i, word) in cdw.iter().enumerate() {
+            entry[40 + 4 * i..44 + 4 * i].copy_from_slice(&word.to_le_bytes());
+        }
+        self.put(sq + u64::from(tag) * 64, &entry);
+        self.set(if qid == 0 { LINEAR_ASQ_DB } else { LINEAR_IOSQ_DB }, tag);
+    }
+
+    /// The next completion of queue `qid`: its command id and its status,
+    /// consumed with the head doorbell and the NVMMU's invalidation.
+    fn complete(&mut self, qid: usize, depth: u64) -> Option<(u16, u16)> {
+        let (index, phase) = self.cq[qid];
+        let base = if qid == 0 { ACQ } else { IOCQ };
+        let entry = self.get(base + index * 16, 16);
+        let status = u16::from_le_bytes([entry[14], entry[15]]);
+        if (status & 1 != 0) != phase {
+            return None;
+        }
+        let cid = u16::from_le_bytes([entry[12], entry[13]]);
+        assert_eq!(u16::from_le_bytes([entry[10], entry[11]]), qid as u16, "the SQ id");
+        let next = (index + 1) % depth;
+        self.cq[qid] = (next, if next == 0 { !phase } else { phase });
+        self.set(NVMMU_TCB_INVAL, u32::from(cid));
+        assert_eq!(self.reg(NVMMU_TCB_STAT), 0);
+        self.set(0x1000 + 8 * qid as u64 + 4, next as u32);
+        Some((cid, status >> 1))
+    }
+
+    /// The I/O queue pair of 64 entries, as `apple_nvme_create_cq` and
+    /// `apple_nvme_create_sq`.
+    fn io_queues(&mut self, depth: u32) {
+        self.submit(0, 0, 0x05, 0, (IOCQ, 0), [1 | (depth - 1) << 16, 3, 0, 0, 0, 0]);
+        assert_eq!(self.complete(0, 2), Some((0, 0)));
+        self.submit(0, 0, 0x01, 0, (IOSQ, 0), [1 | (depth - 1) << 16, 1 | 1 << 16, 0, 0, 0, 0]);
+        assert_eq!(self.complete(0, 2), Some((0, 0)));
+    }
+}
+
+#[test]
+fn linux_boots_the_coprocessor_and_the_boot_status_says_so() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.reg(BOOT_STATUS), 0, "not before the boot");
+    rig.boot_as_linux();
+    // The entry of the system log is in the buffer that the SART allows.
+    let entry = rig.get(SYSLOG + 0x20, 32);
+    assert!(entry.starts_with(b"the NVMe coprocessor is on (1)"), "{entry:?}");
+    // apple_rtkit_shutdown: the AP quiesced, the IOP asleep.
+    rig.mgmt(MGMT_SET_AP_PWR_STATE, u64::from(PWR_QUIESCED));
+    rig.mgmt(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_SLEEP));
+    assert_eq!(rig.poll().len(), 2);
+    assert_eq!(rig.reg(BOOT_STATUS), 0, "asleep");
+}
+
+#[test]
+fn u_boot_boots_the_coprocessor_without_its_system_log() {
+    let mut rig = Rig::new();
+    // apple_nvme_probe: CPU_CTRL with RUN, then apple_rtkit_boot: the IOP's
+    // ON before the hello, which only the end of the boot answers.
+    rig.asc_write(CPU_CTRL, u64::from(CPU_CTRL_START));
+    rig.mgmt(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_ON));
+    assert_eq!(rig.poll(), [(EP_MGMT, with_kind(MGMT_HELLO, 11 | 12 << 16))]);
+    rig.mgmt(MGMT_HELLO_REPLY, 12 | 12 << 16);
+    assert_eq!(rig.poll().len(), 1, "the map");
+    rig.mgmt(MGMT_EPMAP, EPMAP_LAST);
+    // U-Boot starts every endpoint but the system log, the debug and the
+    // trace endpoints.
+    rig.mgmt(MGMT_STARTEP, u64::from(EP_CRASHLOG) << 32 | STARTEP_FLAG);
+    rig.mgmt(MGMT_STARTEP, u64::from(EP_IOREPORT) << 32 | STARTEP_FLAG);
+    assert_eq!(
+        rig.poll(),
+        [
+            (EP_CRASHLOG, with_kind(CRASHLOG_CRASH, BUFFER_PAGES << 44)),
+            (EP_IOREPORT, with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44)),
+        ]
+    );
+    assert_eq!(rig.reg(BOOT_STATUS), 0);
+    rig.allow(0, CRASHLOG, 0x1000);
+    rig.send(EP_CRASHLOG, with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44 | CRASHLOG));
+    assert!(rig.poll().is_empty(), "the I/O report has no buffer yet");
+    rig.allow(1, IOREPORT, 0x1000);
+    rig.send(EP_IOREPORT, with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44 | IOREPORT));
+    assert_eq!(
+        rig.poll(),
+        [(EP_MGMT, with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON)))]
+    );
+    assert_eq!(rig.reg(BOOT_STATUS), BOOT_STATUS_OK);
+    // nvme_apple's own registers before nvme_init, and the TCB array of the
+    // admin queue written before the controller is enabled.
+    rig.set(LINEAR_SQ_CTRL, LINEAR_SQ_EN);
+    rig.set(MODESEL, 0);
+    rig.set(NVMMU_NUM_TCBS, 0x4000 / 0x80 - 1);
+    rig.set64(NVMMU_ASQ_TCB_BASE, ATCB);
+    assert_eq!(rig.reg(NVMMU_ASQ_TCB_BASE), ATCB as u32);
+    assert_eq!(rig.reg(NVMMU_ASQ_TCB_BASE + 4), (ATCB >> 32) as u32);
+    // The AP's shutdown: quiesced first, then the IOP's SLEEP.
+    rig.mgmt(MGMT_SET_AP_PWR_STATE, u64::from(PWR_QUIESCED));
+    rig.mgmt(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_SLEEP));
+    assert_eq!(
+        rig.poll().last(),
+        Some(&(EP_MGMT, with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_SLEEP))))
+    );
+}
+
+#[test]
+fn the_coprocessor_writes_no_system_log_outside_the_sart() {
+    let mut rig = Rig::new();
+    rig.asc_write(CPU_CTRL, u64::from(CPU_CTRL_START));
+    rig.poll();
+    rig.mgmt(MGMT_HELLO_REPLY, 12 | 12 << 16);
+    rig.poll();
+    rig.mgmt(MGMT_EPMAP, EPMAP_LAST);
+    for ep in [EP_CRASHLOG, EP_SYSLOG, EP_IOREPORT] {
+        rig.mgmt(MGMT_STARTEP, u64::from(ep) << 32 | STARTEP_FLAG);
+    }
+    rig.poll();
+    // Only the crash log's and the I/O report's buffers are allowed.
+    rig.allow(0, CRASHLOG, 0x1000);
+    rig.allow(1, IOREPORT, 0x1000);
+    for (ep, iova) in [(EP_CRASHLOG, CRASHLOG), (EP_SYSLOG, SYSLOG), (EP_IOREPORT, IOREPORT)] {
+        rig.send(ep, with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44 | iova));
+    }
+    rig.poll();
+    rig.mgmt(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON));
+    assert_eq!(
+        rig.poll(),
+        [(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)))],
+        "no entry announced"
+    );
+    assert!(rig.get(SYSLOG, 0xa0).iter().all(|b| *b == 0), "nothing written");
+}
+
+#[test]
+fn cc_en_before_the_boot_is_dropped() {
+    let mut rig = Rig::new();
+    rig.set(0x24, 1 | 1 << 16);
+    rig.set64(0x28, ASQ);
+    rig.set64(0x30, ACQ);
+    rig.set(0x14, 0x0046_0001);
+    assert_eq!(rig.reg(0x14) & 1, 0);
+    assert_eq!(rig.reg(0x1c) & 1, 0, "CSTS.RDY stays clear");
+}
+
+#[test]
+fn linux_identifies_the_controller_and_reads_and_writes_through_the_linear_queues() {
+    let mut rig = Rig::new();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    // Identify controller, tag 0 on the admin queue.
+    rig.submit(0, 0, 0x06, 0, (DATA, 0), [1, 0, 0, 0, 0, 0]);
+    assert!(rig.line.0.load(Ordering::SeqCst), "the interrupt");
+    assert_eq!(rig.complete(0, 2), Some((0, 0)));
+    assert!(!rig.line.0.load(Ordering::SeqCst), "consumed");
+    let id = rig.get(DATA, 64);
+    assert_eq!(u16::from_le_bytes([id[0], id[1]]), VENDOR);
+    assert_eq!(&id[4..13], b"vmlab-ans");
+    assert!(id[24..64].starts_with(MODEL.as_bytes()));
+    rig.io_queues(64);
+    // A write of 12 KiB at LBA 8 over a PRP list, tag 2; a read back into
+    // other pages, tag 63.
+    let data: Vec<u8> = (0..12288).map(|i| (i * 7 % 251) as u8).collect();
+    rig.put(DATA, &data);
+    rig.put(LIST, &[(DATA + 0x1000).to_le_bytes(), (DATA + 0x2000).to_le_bytes()].concat());
+    rig.submit(1, 2, 0x01, 1, (DATA, LIST), [8, 0, 23, 0, 0, 0]);
+    assert_eq!(rig.complete(1, 64), Some((2, 0)));
+    assert_eq!(&rig.disk.0.lock().unwrap()[8 * 512..8 * 512 + 12288], &data[..]);
+    rig.put(LIST, &[(DATA + 0x5000).to_le_bytes(), (DATA + 0x6000).to_le_bytes()].concat());
+    rig.submit(1, 63, 0x02, 1, (DATA + 0x4000, LIST), [8, 0, 23, 0, 0, 0]);
+    assert_eq!(rig.complete(1, 64), Some((63, 0)));
+    assert_eq!(rig.get(DATA + 0x4000, 12288), data);
+    // A flush, with the PRPs that Linux leaves at zero now allowed.
+    rig.submit(1, 3, 0x00, 1, (0, 0), [0; 6]);
+    assert_eq!(rig.complete(1, 64), Some((3, 0)));
+}
+
+#[test]
+fn the_nvmmu_refuses_a_command_without_its_tcb_and_a_null_prp_under_the_chicken_bit() {
+    let mut rig = Rig::new();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    // A TCB of another opcode: the read is refused, nothing is written.
+    rig.submit(1, 4, 0x02, 1, (DATA, 0), [0, 0, 0, 0, 0, 0]);
+    rig.put(IOTCB + 4 * 128, &[0x01]);
+    rig.put(DATA, &[0xaa; 512]);
+    rig.set(LINEAR_IOSQ_DB, 4);
+    assert_eq!(rig.complete(1, 64), Some((4, 0)), "the first submission ran");
+    assert_eq!(rig.complete(1, 64), Some((4, 0x06)), "Internal Error");
+    // A tag above NUM_TCBS.
+    rig.set(NVMMU_NUM_TCBS, 3);
+    rig.submit(1, 5, 0x00, 1, (DATA, DATA), [0; 6]);
+    assert_eq!(rig.complete(1, 64), Some((5, 0x06)));
+    rig.set(NVMMU_NUM_TCBS, 63);
+    // The chicken bit set again: a PRP of zero is refused.
+    let ctrl = rig.reg(UNKNOWN_CTRL);
+    rig.set(UNKNOWN_CTRL, ctrl | PRP_NULL_CHECK);
+    rig.submit(1, 6, 0x00, 1, (0, 0), [0; 6]);
+    assert_eq!(rig.complete(1, 64), Some((6, 0x4002)), "Invalid Field, DNR");
+    // Linear queues off: the doorbell does nothing.
+    rig.set(LINEAR_SQ_CTRL, 0);
+    rig.submit(1, 7, 0x00, 1, (DATA, DATA), [0; 6]);
+    assert_eq!(rig.complete(1, 64), None);
+}
+
+#[test]
+fn a_tag_waits_while_its_completion_queue_is_full() {
+    let mut rig = Rig::new();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    // An I/O completion queue of two entries holds one completion.
+    rig.io_queues(2);
+    rig.submit(1, 0, 0x00, 1, (DATA, DATA), [0; 6]);
+    rig.submit(1, 1, 0x00, 1, (DATA, DATA), [0; 6]);
+    // The waiting tag rides the snapshot: the rest runs on a new ANS2.
+    let saved = rig.ans.save_state().unwrap();
+    let mut ans = Rig::ans(&rig.memory, &rig.line, &rig.disk, &rig.sart);
+    ans.restore_state(&saved).unwrap();
+    rig.ans = ans;
+    assert_eq!(rig.complete(1, 2), Some((0, 0)));
+    assert_eq!(rig.complete(1, 2), Some((1, 0)), "released by the head doorbell");
+    assert_eq!(rig.complete(1, 2), None);
+}
+
+#[test]
+fn a_snapshot_in_the_middle_of_the_io_restores_on_a_new_ans_and_a_reset_powers_it_off() {
+    let mut rig = Rig::new();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    let saved = rig.ans.save_state().unwrap();
+    // A new ANS2 on the same memory and disk, from the section.
+    let mut ans = Rig::ans(&rig.memory, &rig.line, &rig.disk, &rig.sart);
+    ans.restore_state(&saved).unwrap();
+    rig.ans = ans;
+    assert_eq!(rig.reg(BOOT_STATUS), BOOT_STATUS_OK);
+    assert_eq!(rig.reg(LINEAR_SQ_CTRL), LINEAR_SQ_EN);
+    rig.put(DATA, &[0x5a; 512]);
+    rig.submit(1, 9, 0x01, 1, (DATA, 0), [100, 0, 0, 0, 0, 0]);
+    assert_eq!(rig.complete(1, 64), Some((9, 0)));
+    assert_eq!(rig.disk.0.lock().unwrap()[100 * 512], 0x5a);
+    assert!(rig.ans.restore_state(b"{}").is_err());
+    // A stop of the CPU disables the controller; a reset powers all off.
+    rig.asc_write(CPU_CTRL, 0);
+    assert_eq!(rig.reg(0x1c) & 1, 0, "disabled with its coprocessor");
+    rig.ans.reset().unwrap();
+    assert_eq!(rig.reg(BOOT_STATUS), 0);
+    assert_eq!(rig.reg(UNKNOWN_CTRL), PRP_NULL_CHECK);
+    assert_eq!(rig.reg(NVMMU_ASQ_TCB_BASE), 0);
+}
