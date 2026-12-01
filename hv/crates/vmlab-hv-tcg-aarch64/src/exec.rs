@@ -5919,6 +5919,8 @@ impl<M: Memory> Cpu<M> {
         // A fault of stage 2 at a load or a store says which register the
         // access moves, where one instruction of the plain kinds made it
         // (E9 of phase asahi): a hypervisor emulates the access from it.
+        // QEMU's `max` says it for an alignment fault of stage 2 too (the
+        // lockstep `el2-s2` of card Z20).
         let cause = match cause {
             Cause::Exception(Exception::Stage2Abort {
                 status,
@@ -5929,18 +5931,16 @@ impl<M: Memory> Cpu<M> {
                 address,
                 ipa,
                 access: 0,
-            }) if status != mmu::Fault::ALIGNMENT.status() => {
-                Cause::Exception(Exception::Stage2Abort {
-                    status,
-                    instruction: false,
-                    write,
-                    cache: false,
-                    s1ptw: false,
-                    address,
-                    ipa,
-                    access: self.word_at(pc).map_or(0, access_syndrome),
-                })
-            }
+            }) => Cause::Exception(Exception::Stage2Abort {
+                status,
+                instruction: false,
+                write,
+                cache: false,
+                s1ptw: false,
+                address,
+                ipa,
+                access: self.word_at(pc).map_or(0, access_syndrome),
+            }),
             other => other,
         };
         exception::enter(&mut self.state, cause, pc);
