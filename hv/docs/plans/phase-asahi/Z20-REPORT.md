@@ -134,7 +134,26 @@ kvm-guest: ok
 
 The second run gives the same lines with the counter 0xf514: KVM gives
 each VM a new CNTVOFF_EL2. The log of vmlab-hv has no undefined register
-or instruction. The run of the final commit is below (SEAM).
+or instruction.
+
+The run of `28b56a60`, the model of the lockstep runs below, passes the
+same way in 2.9 s (counters 0x5e053 and 0x10ad4), and the kernel log says
+how KVM finds the CPU (F8):
+
+```
+kvm [1]: IPA Size Limit: 40 bits
+kvm [1]: Non-architectural vgic, tainting kernel
+kvm [1]: GICv3: no GICV resource entry
+kvm [1]: disabling GICv2 emulation
+kvm [1]: GICv3 with broken locally generated SEI
+kvm [1]: GICv3 sysreg trapping enabled ([G0G1D], reduced performance)
+kvm [1]: GIC system register CPU interface enabled
+kvm [1]: vgic interrupt IRQ33
+kvm [1]: VHE mode initialized successfully
+```
+
+"Broken locally generated SEI" is Linux's quirk for the M1's ICH_VTR_EL2
+with SEIS set, by the part number of the core.
 
 ### The lockstep of E9
 
@@ -189,11 +208,11 @@ that ended at an alignment fault of Device memory of stage 2 alone (F4).
 The words that the streams of `mmu` leave out stay out (WFI and WFE, the
 software step).
 
-The groups that share the changed code ran again at the same commit's
-parent `01e1e15a`, each without a difference: `el2` (seed 4, 20,000 per
-class: 5,369,134 instructions in 7,136 rounds), `el2-mmu` (seed 3:
-1,092,848 in 252), `mmu` with `cortex-a53` (seed 5: 894,366 in 242) and
-`bti` with `max-bti` (seed 6: 1,308,491 in 315).
+The groups that share the changed code ran again at `28b56a60` with
+20,000 operations per class, each without a difference: `el2-mmu` (seed
+3: 1,092,848 instructions in 252 rounds), `mmu` with `cortex-a53` (seed
+5: 894,366 in 242) and `bti` with `max-bti` (seed 6: 1,308,491 in 315),
+and `el2` (seed 4: 5,369,134 in 7,136).
 
 ### Unit tests at the core
 
