@@ -35,9 +35,9 @@ use std::time::Duration;
 use vmlab_agent_proto::app::{self, AppMode, AppRecord};
 use vmlab_agent_proto::{AgentMsg, FrameKind, Logon, RecvWindow};
 
-use crate::mux::{Credit, Input, InputRx, Mux, Platform};
 #[cfg(target_os = "linux")]
 use crate::mux::pump_out;
+use crate::mux::{Credit, Input, InputRx, Mux, Platform};
 
 /// What the open asked to run, for the modes that run something.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
