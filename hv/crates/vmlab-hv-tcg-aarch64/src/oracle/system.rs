@@ -215,7 +215,11 @@ pub fn unfollowed(
         }
         // The 3d CPU is little-endian only (G2): EE and E0E.
         "SCTLR_EL1" if translated && value & (3 << 24) != 0 => Some("big-endian data"),
-        "TCR_EL1" | "TCR_EL2" if !translated && value & (3 << 37) != 0 => {
+        // The streams of pointer authentication (card Y13) take tags: the
+        // code field and its check depend on them.
+        "TCR_EL1" | "TCR_EL2"
+            if !translated && value & (3 << 37) != 0 && state.system.model.pac.is_none() =>
+        {
             Some("tagged addresses, which the rounds with the MMU on follow")
         }
         "MDSCR_EL1" if value & (1 | 1 << 13 | 1 << 15) != 0 => {

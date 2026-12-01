@@ -12,8 +12,8 @@
 //! exception where the stream changed the key or the modifier. The stream
 //! writes the five keys, the enable bits of SCTLR_EL1 and the sizes of the
 //! halves and TBID in TCR_EL1, inside what the model has: a size of 16 to
-//! 39 (no FEAT_TTST, no FEAT_LVA) and no TBI (the rounds with the MMU off
-//! take no tagged address, as in card C6).
+//! 39 (no FEAT_TTST, no FEAT_LVA), with TBI and TBID, which decide the
+//! code field.
 
 use super::super::asm::{self, reg};
 use super::super::stream::{Generator, records_for};
@@ -82,8 +82,9 @@ impl Generator {
             _ => {
                 let t0sz = 16 + self.rng.below(24);
                 let t1sz = 16 + self.rng.below(24);
+                let tbi = self.rng.below(4) << 37;
                 let tbid = self.rng.below(4) << 51;
-                (reg::TCR_EL1, t0sz | t1sz << 16 | tbid)
+                (reg::TCR_EL1, t0sz | t1sz << 16 | tbi | tbid)
             }
         };
         words.extend(asm::load(16, value));
