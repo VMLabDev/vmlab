@@ -268,7 +268,7 @@ type Vm {
   clock: utf8?
   @doc("QEMU display string; inherited from template→profile if omitted")
   display: utf8?
-  @doc("QEMU `-cpu` model, e.g. `pentium3`, replacing the accelerator default; inherited from template→profile; conflicts with `nested`")
+  @doc("CPU model, e.g. `pentium3`, replacing the accelerator default; on an aarch64 VM `vmlab-v8.0` (the default) or `vmlab-v8.5`; inherited from template→profile; conflicts with `nested`")
   cpu_model: utf8?
   @doc("Hyper-V enlightenments (`hv-*` CPU flags) for a Windows guest under KVM; inherited from template→profile (the shipped Windows profiles set it); not applied under TCG or with a `cpu_model`; `false` opts out")
   hyperv: bool?
