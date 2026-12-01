@@ -1368,7 +1368,7 @@ impl Mmu {
     }
 
     /// Walk the tables for `va` and keep nothing: the descriptors that the
-    /// walk read, as physical address and value, and the physical address
+    /// walks read, as physical address and value, and the physical address
     /// of `va` when it has one.
     pub fn trace<M: Memory>(&self, memory: &mut M, va: u64) -> (Vec<(u64, u64)>, Option<u64>) {
         let mut seen = Vec::new();
@@ -1379,7 +1379,9 @@ impl Mmu {
             seen.push((address, value));
             Some(value)
         };
-        let page = walk(&self.controls, self.controls.untagged(va, false), &mut read);
+        // Through stage 2 too, where it is on (E9 of phase asahi): the
+        // descriptors of both walks, and the physical address.
+        let page = walk_stages(&self.controls, self.controls.untagged(va, false), true, &mut read);
         (seen, page.ok().map(|page| page.page | (va & 0xfff)))
     }
 
