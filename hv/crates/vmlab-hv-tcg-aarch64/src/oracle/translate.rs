@@ -816,6 +816,14 @@ impl Builder<'_> {
         // The code uses the index 0, which is Normal memory.
         let mut value = 0xff;
         for index in 1..8 {
+            // Under stage 2 (the group `el2-s2`) stage 1 gives no Device
+            // memory: QEMU 11.1.3 does not take the alignment fault of an
+            // access that is not aligned to Device memory of stage 1 there
+            // (`Z20-REPORT.md`, finding F3). Stage 2 gives Device memory.
+            if self.generator.stage2 {
+                value |= [0x44u64, 0xbb, 0xff][self.below(3) as usize] << (8 * index);
+                continue;
+            }
             let byte = match self.below(8) {
                 0 => 0x00,
                 1 => 0x04,
