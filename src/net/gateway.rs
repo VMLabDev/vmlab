@@ -1586,13 +1586,21 @@ pub(crate) mod tests {
         let reply = dhcp
             .handle_seen(&request_frame(TAKER_MAC, GUEST_IP), &|ip| n.get(ip, later))
             .unwrap();
-        assert_eq!(dhcp_reply_type(&reply), Some(6), "an address in use was leased");
+        assert_eq!(
+            dhcp_reply_type(&reply),
+            Some(6),
+            "an address in use was leased"
+        );
 
         let gone = almost + NEIGHBOUR_AGE;
         let reply = dhcp
             .handle_seen(&request_frame(TAKER_MAC, GUEST_IP), &|ip| n.get(ip, gone))
             .unwrap();
-        assert_eq!(dhcp_reply_type(&reply), Some(5), "an address that left was not leased");
+        assert_eq!(
+            dhcp_reply_type(&reply),
+            Some(5),
+            "an address that left was not leased"
+        );
         assert_eq!(dhcp.lease_of(TAKER_MAC), Some(GUEST_IP));
     }
 

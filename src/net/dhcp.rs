@@ -869,7 +869,11 @@ mod tests {
         let all = move |_: Ipv4Addr| Some(user);
         let mut s = DhcpServer::new(config());
         assert!(s.handle_seen(&discover(mac(1)), &all).is_none());
-        assert_eq!(s.lease_of(mac(1)), None, "a DISCOVER with no offer holds nothing");
+        assert_eq!(
+            s.lease_of(mac(1)),
+            None,
+            "a DISCOVER with no offer holds nothing"
+        );
 
         let first = Ipv4Addr::new(10, 213, 1, 2);
         let own = parse_reply(&s.handle_seen(&discover(user), &all).unwrap());
