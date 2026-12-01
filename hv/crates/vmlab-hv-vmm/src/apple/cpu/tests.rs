@@ -369,8 +369,18 @@ mod p2 {
         // movz x1, #0 ; sdsb osh, nsh, ish, sy ; str x1 ; then the word
         // after them and gexit, each with its result.
         let program = [
-            CLEAR, 0x0020_1460, 0x0020_1461, 0x0020_1462, 0x0020_1463, STORE, CLEAR,
-            0x0020_1464, STORE, CLEAR, 0x0020_1400, STORE,
+            CLEAR,
+            0x0020_1460,
+            0x0020_1461,
+            0x0020_1462,
+            0x0020_1463,
+            STORE,
+            CLEAR,
+            0x0020_1464,
+            STORE,
+            CLEAR,
+            0x0020_1400,
+            STORE,
         ];
         let (results, cpu) = run(&f, 4, &program);
         assert_eq!(results, [0, UNDEFINED, UNDEFINED]);
@@ -405,8 +415,16 @@ mod p2 {
             "ID_AA64MMFR2_EL1",
             "ID_AA64DFR0_EL1",
         ] {
-            assert_eq!(ice.system.regs[at(name)], v85.system.regs[at(name)], "{name}");
-            assert_eq!(fire.system.regs[at(name)], v85.system.regs[at(name)], "{name}");
+            assert_eq!(
+                ice.system.regs[at(name)],
+                v85.system.regs[at(name)],
+                "{name}"
+            );
+            assert_eq!(
+                fire.system.regs[at(name)],
+                v85.system.regs[at(name)],
+                "{name}"
+            );
         }
         // No EL2 (Z5), no pointer authentication (C4): the APA, API, GPA
         // and GPI fields of ID_AA64ISAR1_EL1 are 0.
@@ -417,6 +435,9 @@ mod p2 {
         assert_ne!(APPLE_M1_ICESTORM.ccsidr, APPLE_M1_FIRESTORM.ccsidr);
         assert_eq!(Model::AppleM1.cpu(3).ccsidr, APPLE_M1_ICESTORM.ccsidr);
         assert_eq!(Model::AppleM1.cpu(7).ccsidr, APPLE_M1_FIRESTORM.ccsidr);
-        assert!(sysreg::model_named("apple-m1").is_none(), "no virt machine has it");
+        assert!(
+            sysreg::model_named("apple-m1").is_none(),
+            "no virt machine has it"
+        );
     }
 }

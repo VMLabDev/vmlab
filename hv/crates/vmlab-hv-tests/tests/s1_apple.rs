@@ -734,7 +734,11 @@ fn m1n1_names_both_core_types_and_linux_prints_the_feature_line_of_apple_m1() {
         "m1n1 names the P cores\n{}",
         machine.diagnostics()
     );
-    assert!(log.contains("asahi init: 8 CPUs online"), "{}", machine.diagnostics());
+    assert!(
+        log.contains("asahi init: 8 CPUs online"),
+        "{}",
+        machine.diagnostics()
+    );
     let counts = machine.instructions_at_pause();
     eprintln!(
         "apple-m1: {} instructions to the shell ({counts:?})",
@@ -760,14 +764,19 @@ fn m1n1_names_both_core_types_and_linux_prints_the_feature_line_of_apple_m1() {
         .collect();
     assert_eq!(
         parts,
-        ["0x022", "0x022", "0x022", "0x022", "0x023", "0x023", "0x023", "0x023"],
+        [
+            "0x022", "0x022", "0x022", "0x022", "0x023", "0x023", "0x023", "0x023"
+        ],
         "{cpuinfo}"
     );
     let implementers = cpuinfo.matches("CPU implementer\t: 0x61").count();
     assert_eq!(implementers, 8, "{cpuinfo}");
     eprintln!("== serial ==\n{}", machine.serial());
     let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
-    let undefined: Vec<&str> = hv.lines().filter(|line| line.contains("Undefined")).collect();
+    let undefined: Vec<&str> = hv
+        .lines()
+        .filter(|line| line.contains("Undefined"))
+        .collect();
     assert!(
         undefined.is_empty(),
         "an undefined register or instruction: {undefined:#?}"
@@ -831,7 +840,8 @@ fn linux_mounts_its_root_from_virtio_blk_and_gets_a_lease_on_virtio_net() {
     ]);
     let console = dir.path().join("console.sock");
     let started = Instant::now();
-    let mut machine = Running::start_with_devices(dir.path(), &boot, &console, 1, &disks, &nics, None);
+    let mut machine =
+        Running::start_with_devices(dir.path(), &boot, &console, 1, &disks, &nics, None);
     let log = machine.wait_for("asahi init: shell");
     eprintln!(
         "the shell of the root on virtio-blk after {:.1} s",
