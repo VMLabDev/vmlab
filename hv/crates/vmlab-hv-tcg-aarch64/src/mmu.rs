@@ -170,17 +170,50 @@ pub enum FaultKind {
 pub struct Fault {
     pub kind: FaultKind,
     pub level: u8,
+    /// A fault of stage 2 (E9 of phase asahi): EL2 takes it, with the
+    /// IPA in HPFAR_EL2. `None`: a fault of stage 1.
+    pub stage2: Option<Stage2Fault>,
+}
+
+/// What a fault of stage 2 says beside its kind and level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stage2Fault {
+    /// The intermediate physical address that stage 2 did not translate.
+    pub ipa: u64,
+    /// The fault came from a read of a descriptor of stage 1 (S1PTW).
+    pub s1ptw: bool,
+    /// For a fault at the output address of stage 1: the flags and the
+    /// level that stage 1 gave the address. A permission fault of stage 1
+    /// comes before the fault of stage 2 (`Mmu::translate`).
+    pub s1_flags: u8,
+    pub s1_level: u8,
 }
 
 impl Fault {
-    pub const EXTERNAL: Self = Self {
-        kind: FaultKind::External,
-        level: 0,
-    };
-    pub const ALIGNMENT: Self = Self {
-        kind: FaultKind::Alignment,
-        level: 0,
-    };
+    pub const EXTERNAL: Self = Self::new(FaultKind::External, 0);
+    pub const ALIGNMENT: Self = Self::new(FaultKind::Alignment, 0);
+
+    /// A fault of stage 1.
+    pub const fn new(kind: FaultKind, level: u8) -> Self {
+        Self {
+            kind,
+            level,
+            stage2: None,
+        }
+    }
+
+    /// The fault as one of stage 2 at `ipa`.
+    pub fn in_stage2(self, ipa: u64, s1ptw: bool, s1_flags: u8, s1_level: u8) -> Self {
+        Self {
+            stage2: Some(Stage2Fault {
+                ipa,
+                s1ptw,
+                s1_flags,
+                s1_level,
+            }),
+            ..self
+        }
+    }
 
     /// The fault status code of ESR_EL1 and PAR_EL1.
     pub fn status(self) -> u8 {
@@ -222,6 +255,40 @@ pub struct Controls {
     /// (phase asahi N21, card Z18): the rights of a leaf come from them
     /// and not from the fixed function, and WXN does not act.
     pub sprr: Option<crate::gxf::Sprr>,
+    /// Stage 2 of the regime EL1&0 while HCR_EL2.VM is set (E9 of phase
+    /// asahi). `None` for EL2&0 and on a model without EL2.
+    pub stage2: Option<Stage2>,
+}
+
+/// The controls of stage 2 (E9 of phase asahi): VTCR_EL2, VTTBR_EL2 and
+/// HCR_EL2.PTW.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stage2 {
+    pub vtcr: u64,
+    pub vttbr: u64,
+    /// HCR_EL2.PTW: a descriptor of stage 1 in Device memory of stage 2 is
+    /// a permission fault of stage 2.
+    pub ptw: bool,
+}
+
+impl Stage2 {
+    /// Stage 2 of the regime EL1&0 in `state`: on a model with EL2, while
+    /// HCR_EL2.VM is set.
+    #[inline]
+    pub fn of(state: &State) -> Option<Self> {
+        let regs = &state.system.regs;
+        let hcr = regs[reg::HCR_EL2];
+        (hcr & sysreg::HCR_VM != 0 && state.has_el2()).then(|| Self {
+            vtcr: regs[reg::VTCR_EL2],
+            vttbr: regs[reg::VTTBR_EL2],
+            ptw: hcr & sysreg::HCR_PTW != 0,
+        })
+    }
+
+    /// The VMID of VTTBR_EL2: eight bits, which the CPUs here have.
+    pub fn vmid(&self) -> u16 {
+        (self.vttbr >> 48) as u16 & 0xff
+    }
 }
 
 impl Controls {
@@ -264,6 +331,11 @@ impl Controls {
                 .extensions
                 .contains(sysreg::Extensions::BTI),
             sprr: crate::gxf::sprr(state, regime == Regime::El20),
+            stage2: if regime == Regime::El10 {
+                Stage2::of(state)
+            } else {
+                None
+            },
         }
     }
 
@@ -411,7 +483,7 @@ pub struct Translation {
 pub const GUARDED_ENTRY: u16 = 1 << 15;
 
 const fn fault(kind: FaultKind, level: u8) -> Fault {
-    Fault { kind, level }
+    Fault::new(kind, level)
 }
 
 /// The bits 47 to 12 of a descriptor or of a table base.
@@ -429,13 +501,28 @@ pub fn geometry(granule: u32, input: u32) -> (u32, u32, u32) {
     (4 - levels, input - granule - stride * (levels - 1), stride)
 }
 
-/// Translate `va`, which is untagged already. `read` gives the eight bytes
-/// of a descriptor at a physical address, or `None` where the memory holds
-/// nothing. The permissions of the result are not checked against an access.
+/// Translate `va`, which is untagged already, through stage 1. `read` gives
+/// the eight bytes of a descriptor at a physical address, or `None` where
+/// the memory holds nothing. The permissions of the result are not checked
+/// against an access.
 pub fn walk(
     controls: &Controls,
     va: u64,
     read: &mut dyn FnMut(u64) -> Option<u64>,
+) -> Result<Translation, Fault> {
+    walk_stage1(controls, va, &mut |address, level| {
+        read(address).ok_or(fault(FaultKind::ExternalOnWalk, level))
+    })
+}
+
+/// The walk of stage 1. `read` gives the descriptor at an address of the
+/// output of stage 1 for a walk at `level`, or the fault of that read: an
+/// external abort, or a fault of stage 2 for a descriptor that stage 2
+/// does not translate (E9 of phase asahi).
+fn walk_stage1(
+    controls: &Controls,
+    va: u64,
+    read: &mut dyn FnMut(u64, u8) -> Result<u64, Fault>,
 ) -> Result<Translation, Fault> {
     if !controls.enabled {
         // Stage 1 is off: the address is the physical address, everything is
@@ -487,9 +574,7 @@ pub fn walk(
         let bits = if level == start { first_bits } else { stride };
         let index = (va >> shift) & ((1 << bits) - 1);
         let level = level as u8;
-        let Some(descriptor) = read(table | index << 3) else {
-            return Err(fault(FaultKind::ExternalOnWalk, level));
-        };
+        let descriptor = read(table | index << 3, level)?;
         if descriptor & 1 == 0 {
             return Err(fault(FaultKind::Translation, level));
         }
@@ -575,6 +660,258 @@ pub fn walk(
     Err(fault(FaultKind::Translation, 3))
 }
 
+/// What stage 2 gives an intermediate physical address (E9 of phase asahi).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stage2Page {
+    /// The physical address of the 4K page that holds the address.
+    pub page: u64,
+    /// `flag` bits: S2AP gives the reads and the writes of EL1 and EL0
+    /// alike, XN their execution, and MemAttr Device memory.
+    pub flags: u8,
+    pub level: u8,
+    /// Log2 of the size of the mapping.
+    pub span: u8,
+    /// MemAttr, the bits 5 to 2 of the descriptor.
+    pub memattr: u8,
+    pub shareability: u8,
+}
+
+/// The walk of stage 2 for `ipa`, under VTCR_EL2 and VTTBR_EL2. `pa_bits`
+/// and `granules` are those of the CPU (`Controls`). The faults have no
+/// stage 2 mark: the caller gives them theirs.
+///
+/// VTCR_EL2: T0SZ (the input size), SL0 (the first level: 2, 1 or 0 for
+/// the 4K granule, 3, 2 or 1 for the others), TG0 and PS (the output
+/// size). The first level may resolve up to four bits more than a table
+/// holds: up to 16 tables side by side, aligned to their whole size.
+pub fn walk_stage2(
+    stage2: &Stage2,
+    pa_bits: u32,
+    granules: u32,
+    ipa: u64,
+    read: &mut dyn FnMut(u64) -> Option<u64>,
+) -> Result<Stage2Page, Fault> {
+    let vtcr = stage2.vtcr;
+    let tsz = (vtcr & 0x3f) as u32;
+    let wanted = match (vtcr >> 14) & 3 {
+        0 => 12,
+        1 => 16,
+        2 => 14,
+        _ => 12,
+    };
+    let granule = if granules & (1 << wanted) != 0 {
+        wanted
+    } else {
+        [12, 16, 14]
+            .into_iter()
+            .find(|other| granules & (1 << other) != 0)
+            .unwrap_or(12)
+    };
+    let output = [32, 36, 40, 42, 44, 48, 52]
+        .get(((vtcr >> 16) & 7) as usize)
+        .copied()
+        .unwrap_or(52)
+        .min(pa_bits);
+    if !(16..=39).contains(&tsz) {
+        return Err(fault(FaultKind::Translation, 0));
+    }
+    let input = 64 - tsz;
+    let sl0 = ((vtcr >> 6) & 3) as u32;
+    let start = match (granule, sl0) {
+        (12, 0..=2) => 2 - sl0,
+        (14 | 16, 0..=2) => 3 - sl0,
+        _ => return Err(fault(FaultKind::Translation, 0)),
+    };
+    let stride = granule - 3;
+    let below = granule + stride * (3 - start);
+    // The first level resolves what the input size leaves it: at least one
+    // bit, and at most four more than one table holds. An input wider than
+    // the physical addresses of the CPU is not a configuration of stage 2.
+    if input <= below || input - below > stride + 4 || input > pa_bits {
+        return Err(fault(FaultKind::Translation, 0));
+    }
+    let first_bits = input - below;
+    if ipa >> input != 0 {
+        return Err(fault(FaultKind::Translation, 0));
+    }
+    let mut table = stage2.vttbr & 0x0000_ffff_ffff_fffe & !((8u64 << first_bits) - 1);
+    if table >> output != 0 {
+        return Err(fault(FaultKind::AddressSize, 0));
+    }
+    for level in start..=3 {
+        let shift = granule + stride * (3 - level);
+        let bits = if level == start { first_bits } else { stride };
+        let index = (ipa >> shift) & ((1 << bits) - 1);
+        let level = level as u8;
+        let Some(descriptor) = read(table | index << 3) else {
+            return Err(fault(FaultKind::ExternalOnWalk, level));
+        };
+        if descriptor & 1 == 0 {
+            return Err(fault(FaultKind::Translation, level));
+        }
+        let is_table = descriptor & 2 != 0;
+        if level < 3 && is_table {
+            table = descriptor & ADDRESS & !((1u64 << granule) - 1);
+            if table >> output != 0 {
+                return Err(fault(FaultKind::AddressSize, level));
+            }
+            continue;
+        }
+        let block_level = level == 2 || (level == 1 && granule == 12);
+        if (level == 3 && !is_table) || (level < 3 && !block_level) {
+            return Err(fault(FaultKind::Translation, level));
+        }
+        let base = descriptor & ADDRESS & !((1u64 << shift) - 1);
+        if base >> output != 0 {
+            return Err(fault(FaultKind::AddressSize, level));
+        }
+        if descriptor & (1 << 10) == 0 {
+            return Err(fault(FaultKind::AccessFlag, level));
+        }
+        let memattr = (descriptor >> 2) as u8 & 15;
+        let mut flags = 0;
+        // S2AP: bit 6 lets EL1 and EL0 read, bit 7 write. XN, the bit 54,
+        // takes the execution of both away: the CPUs here have no XNX.
+        if descriptor & (1 << 6) != 0 {
+            flags |= flag::PR | flag::UR;
+        }
+        if descriptor & (1 << 7) != 0 {
+            flags |= flag::PW | flag::UW;
+        }
+        if descriptor & (1 << 54) == 0 {
+            flags |= flag::PX | flag::UX;
+        }
+        if memattr & 0b1100 == 0 {
+            flags |= flag::DEVICE;
+        }
+        let within = ipa & ((1u64 << shift) - 1);
+        return Ok(Stage2Page {
+            page: (base | within) & !0xfff,
+            flags,
+            level,
+            span: shift as u8,
+            memattr,
+            shareability: (descriptor >> 8) as u8 & 3,
+        });
+    }
+    Err(fault(FaultKind::Translation, 3))
+}
+
+/// The flags of an address that stage 1 gave `s1` and stage 2 `s2`: a
+/// right that both give, and Device memory where either says so. A page
+/// that EL0 can read by stage 1 stays one for PAN (`flag::E0PD_USER`)
+/// where stage 2 takes the read away.
+pub fn combine_flags(s1: u8, s2: u8) -> u8 {
+    let rights = flag::PR | flag::PW | flag::PX | flag::UR | flag::UW | flag::UX;
+    let mut flags = s1 & s2 & rights | (s1 | s2) & flag::DEVICE | s1 & flag::E0PD_USER;
+    if s1 & flag::UR != 0 && flags & flag::UR == 0 {
+        flags |= flag::E0PD_USER;
+    }
+    flags
+}
+
+/// The memory attributes, as a byte of MAIR, of an address with the
+/// attributes `s1` of stage 1 and the MemAttr `s2` of stage 2: the
+/// stronger of the two. Device memory of either stage is Device memory,
+/// the stronger of two Device types (nGnRnE before nGnRE before nGRE
+/// before GRE). Of two Normal types, for the inner and the outer half:
+/// Non-cacheable before Write-Through before Write-Back.
+pub fn combine_attributes(s1: u8, s2: u8) -> u8 {
+    let s1_device = s1 & 0xf0 == 0;
+    let s2_device = s2 & 0b1100 == 0;
+    match (s1_device, s2_device) {
+        (true, true) => (s1 & 0x0c).min((s2 & 3) << 2),
+        (true, false) => s1,
+        (false, true) => (s2 & 3) << 2,
+        (false, false) => {
+            // A half of stage 2: 1 Non-cacheable, 2 Write-Through, 3
+            // Write-Back. A half of MAIR: 0b0100 Non-cacheable, 0b00RW
+            // and 0b10RW Write-Through, 0b01RW and 0b11RW Write-Back.
+            let half = |mair: u8, s2: u8| -> u8 {
+                let kind = if mair == 0b0100 {
+                    1
+                } else if mair & 0b0100 == 0 {
+                    2
+                } else {
+                    3
+                };
+                match kind.min(s2) {
+                    1 => 0b0100,
+                    2 if kind == 3 => 0b1000 | mair & 3,
+                    _ => mair,
+                }
+            };
+            half(s1 >> 4, s2 >> 2) << 4 | half(s1 & 15, s2 & 3)
+        }
+    }
+}
+
+/// The shareability of an address with `s1` of stage 1 and `s2` of stage
+/// 2: the wider of the two (outer, 2, before inner, 3, before none, 0).
+pub fn combine_shareability(s1: u8, s2: u8) -> u8 {
+    let rank = |sh: u8| match sh {
+        2 => 2,
+        3 => 1,
+        _ => 0,
+    };
+    if rank(s1) >= rank(s2) { s1 } else { s2 }
+}
+
+/// Translate `va`, which is untagged already, through stage 1 and, where
+/// `controls` has it, stage 2 (E9 of phase asahi). With `output` false
+/// the result is the address that stage 1 gives, an IPA: the walk of
+/// stage 1 still reads its descriptors through stage 2 (`AT S1E1R`).
+///
+/// A fault of stage 2 at a descriptor of stage 1 says S1PTW. One at the
+/// output of stage 1 keeps the flags and the level of stage 1, so that
+/// a permission fault of stage 1 comes first (`Mmu::translate`).
+pub fn walk_stages(
+    controls: &Controls,
+    va: u64,
+    output: bool,
+    read: &mut dyn FnMut(u64) -> Option<u64>,
+) -> Result<Translation, Fault> {
+    let Some(stage2) = controls.stage2 else {
+        return walk(controls, va, read);
+    };
+    let s1 = {
+        let mut through = |ipa: u64, level: u8| -> Result<u64, Fault> {
+            let page = walk_stage2(&stage2, controls.pa_bits, controls.granules, ipa, read)
+                .map_err(|fault| fault.in_stage2(ipa, true, 0, 0))?;
+            // The walk reads its descriptors.
+            if page.flags & flag::PR == 0 {
+                return Err(fault(FaultKind::Permission, page.level).in_stage2(ipa, true, 0, 0));
+            }
+            // HCR_EL2.PTW takes Device memory of stage 2 away from it: a
+            // permission fault of level 0, as QEMU's `max` reports it, not
+            // the level of either walk (the lockstep `el2-s2` of card Z20).
+            if stage2.ptw && page.flags & flag::DEVICE != 0 {
+                return Err(fault(FaultKind::Permission, 0).in_stage2(ipa, true, 0, 0));
+            }
+            read(page.page | (ipa & 0xfff)).ok_or(fault(FaultKind::ExternalOnWalk, level))
+        };
+        walk_stage1(controls, va, &mut through)?
+    };
+    if !output {
+        return Ok(s1);
+    }
+    let ipa = s1.page | (va & 0xfff);
+    let s2 = walk_stage2(&stage2, controls.pa_bits, controls.granules, ipa, read)
+        .map_err(|fault| fault.in_stage2(ipa, false, s1.flags, s1.level))?;
+    // With stage 1 off its attributes are Device-nGnRnE, which no stage 2
+    // attribute makes weaker.
+    Ok(Translation {
+        page: s2.page,
+        flags: combine_flags(s1.flags, s2.flags),
+        span: s1.span,
+        level: s1.level,
+        global: s1.global,
+        attributes: combine_attributes(s1.attributes, s2.memattr),
+        shareability: combine_shareability(s1.shareability, s2.shareability),
+        guarded: s1.guarded,
+    })
+}
+
 /// PAR_EL1 after an address translation instruction that succeeded.
 pub fn par_of(translation: &Translation) -> u64 {
     // QEMU reports Device memory and memory that is not cached as outer
@@ -597,9 +934,15 @@ pub fn par_of(translation: &Translation) -> u64 {
         | u64::from(attributes) << 56
 }
 
-/// PAR_EL1 after an address translation instruction that failed.
+/// PAR_EL1 after an address translation instruction that failed. A fault
+/// of stage 2 sets S (bit 9), and PTW (bit 8) where it came from a
+/// descriptor of stage 1 (E9 of phase asahi).
 pub fn par_fault(fault: Fault) -> u64 {
-    1 | u64::from(fault.status() & 0x3f) << 1 | 1 << 11
+    let stage2 = match fault.stage2 {
+        Some(stage2) => 1 << 9 | u64::from(stage2.s1ptw) << 8,
+        None => 0,
+    };
+    1 | u64::from(fault.status() & 0x3f) << 1 | stage2 | 1 << 11
 }
 
 /// Whether the top byte of `va` is its bit 55 repeated.
@@ -665,6 +1008,11 @@ pub struct Mmu {
     /// The regime that the first TLB and `controls` belong to.
     regime: Regime,
     controls: Controls,
+    /// The controls that the entries of the second TLB were made under: a
+    /// change of the regime drops them where the controls of that regime
+    /// changed meanwhile, as a hypervisor at EL2 changes those of its
+    /// guest at EL1 by their `_EL12` names (E9 of phase asahi).
+    other: Controls,
     asid: u16,
     /// Changes of what a virtual address translates to: every flush and
     /// every new control. What keeps a translation beside the TLB (the jump
@@ -695,10 +1043,18 @@ impl Mmu {
     pub fn new(state: &State) -> Self {
         let regime = Regime::of(state);
         let controls = Controls::of(state, regime);
+        let other = Controls::of(
+            state,
+            match regime {
+                Regime::El10 => Regime::El20,
+                Regime::El20 => Regime::El10,
+            },
+        );
         Self {
             tlbs: [Tlb::new(TLB_BITS), Tlb::new(TLB_BITS)],
             regime,
             controls,
+            other,
             asid: controls.asid(),
             changes: 0,
             spaces: 0,
@@ -851,6 +1207,7 @@ impl Mmu {
             && regs[mair] == old.mair
             && regs[sctlr] & sysreg::sctlr::TRANSLATION == self.sctlr_bits()
             && state.physical_address_bits() == old.pa_bits
+            && (regime == Regime::El20 || Stage2::of(state) == old.stage2)
             && crate::gxf::sprr(state, regime == Regime::El20) == old.sprr
         {
             return;
@@ -898,7 +1255,19 @@ impl Mmu {
     fn switch(&mut self, state: &State, regime: Regime) {
         self.tlbs.swap(0, 1);
         self.regime = regime;
-        self.controls = Controls::of(state, regime);
+        let new = Controls::of(state, regime);
+        let made = std::mem::replace(&mut self.other, self.controls);
+        // The entries of the TLB of the new regime were made under `made`:
+        // a new table base keeps them, as in `sync`, anything else drops
+        // them.
+        if (Controls {
+            ttbr: new.ttbr,
+            ..made
+        }) != new
+        {
+            self.tlbs[0].flush();
+        }
+        self.controls = new;
         self.asid = self.controls.asid();
         self.changes += 1;
         self.pan_dirty = false;
@@ -1019,7 +1388,7 @@ impl Mmu {
     }
 
     /// Walk the tables for `va` and keep nothing: the descriptors that the
-    /// walk read, as physical address and value, and the physical address
+    /// walks read, as physical address and value, and the physical address
     /// of `va` when it has one.
     pub fn trace<M: Memory>(&self, memory: &mut M, va: u64) -> (Vec<(u64, u64)>, Option<u64>) {
         let mut seen = Vec::new();
@@ -1030,7 +1399,14 @@ impl Mmu {
             seen.push((address, value));
             Some(value)
         };
-        let page = walk(&self.controls, self.controls.untagged(va, false), &mut read);
+        // Through stage 2 too, where it is on (E9 of phase asahi): the
+        // descriptors of both walks, and the physical address.
+        let page = walk_stages(
+            &self.controls,
+            self.controls.untagged(va, false),
+            true,
+            &mut read,
+        );
         (seen, page.ok().map(|page| page.page | (va & 0xfff)))
     }
 
@@ -1054,6 +1430,18 @@ impl Mmu {
         va: u64,
         execute: bool,
     ) -> Result<Translation, Miss> {
+        Self::walk_stages_with(controls, memory, va, execute, true)
+    }
+
+    /// As `walk_with`, with `output` as `walk_stages` takes it: false gives
+    /// the IPA that stage 1 translates to (`AT S1E1R` with stage 2 on).
+    pub fn walk_stages_with<M: Memory>(
+        controls: &Controls,
+        memory: &mut M,
+        va: u64,
+        execute: bool,
+        output: bool,
+    ) -> Result<Translation, Miss> {
         let mut host = None;
         let mut read = |address: u64| {
             let mut bytes = [0u8; 8];
@@ -1066,7 +1454,7 @@ impl Mmu {
                 }
             }
         };
-        let result = walk(controls, controls.untagged(va, execute), &mut read);
+        let result = walk_stages(controls, controls.untagged(va, execute), output, &mut read);
         match host {
             Some(message) => Err(Miss::Host(message)),
             None => result.map_err(Miss::Fault),
@@ -1090,11 +1478,96 @@ impl Mmu {
         {
             return Err(Miss::Fault(fault(FaultKind::Translation, 0)));
         }
-        let translation = self.page(memory, va, kind)?;
-        if !allows(translation.flags, self.need(kind, user)) {
+        let need = self.need(kind, user);
+        let translation = match self.page(memory, va, kind) {
+            Ok(translation) => translation,
+            // A fault of stage 2 at the output of stage 1 comes after the
+            // permission fault of stage 1 (E9 of phase asahi).
+            Err(Miss::Fault(Fault {
+                stage2: Some(stage2),
+                ..
+            })) if !stage2.s1ptw && !allows(self.e0pd_flags(va, kind, stage2.s1_flags), need) => {
+                return Err(Miss::Fault(fault(FaultKind::Permission, stage2.s1_level)));
+            }
+            Err(miss) => return Err(miss),
+        };
+        if !allows(translation.flags, need) {
+            if self.controls.stage2.is_some() {
+                return Err(Miss::Fault(Self::permission_fault(
+                    &self.controls,
+                    memory,
+                    va,
+                    kind,
+                    need,
+                )?));
+            }
             return Err(Miss::Fault(fault(FaultKind::Permission, translation.level)));
         }
         Ok((translation.page | (va & 0xfff), translation.flags))
+    }
+
+    /// `flags` of stage 1 for an address `va` as `page` keeps them: under
+    /// E0PD (N15) the half gives EL0 nothing.
+    fn e0pd_flags(&self, va: u64, kind: Kind, flags: u8) -> u8 {
+        Self::e0pd_flags_of(&self.controls, va, kind, flags)
+    }
+
+    fn e0pd_flags_of(controls: &Controls, va: u64, kind: Kind, mut flags: u8) -> u8 {
+        if controls.e0pd_faults(controls.untagged(va, kind == Kind::Execute)) {
+            if flags & flag::UR != 0 {
+                flags |= flag::E0PD_USER;
+            }
+            flags &= !(flag::UR | flag::UW | flag::UX);
+        }
+        flags
+    }
+
+    /// The permission fault of an access of `need` to `va` that the flags
+    /// of both stages together refuse (E9 of phase asahi): that of stage 1
+    /// where stage 1 refuses it, else that of stage 2. The TLB keeps the
+    /// flags of both together, so the stages are walked again.
+    #[cold]
+    pub fn permission_fault<M: Memory>(
+        controls: &Controls,
+        memory: &mut M,
+        va: u64,
+        kind: Kind,
+        need: u8,
+    ) -> Result<Fault, Miss> {
+        let execute = kind == Kind::Execute;
+        let s1 = match Self::walk_stages_with(controls, memory, va, execute, false) {
+            Ok(s1) => s1,
+            Err(Miss::Fault(fault)) => return Ok(fault),
+            Err(miss) => return Err(miss),
+        };
+        if !allows(Self::e0pd_flags_of(controls, va, kind, s1.flags), need) {
+            return Ok(fault(FaultKind::Permission, s1.level));
+        }
+        let ipa = s1.page | (va & 0xfff);
+        let Some(stage2) = controls.stage2 else {
+            return Ok(fault(FaultKind::Permission, s1.level));
+        };
+        let mut host = None;
+        let mut read = |address: u64| {
+            let mut bytes = [0u8; 8];
+            match memory.read(address, &mut bytes) {
+                Ok(()) => Some(u64::from_le_bytes(bytes)),
+                Err(Error::Memory(_)) => None,
+                Err(error) => {
+                    host = Some(error.to_string());
+                    None
+                }
+            }
+        };
+        let result = walk_stage2(&stage2, controls.pa_bits, controls.granules, ipa, &mut read);
+        if let Some(message) = host {
+            return Err(Miss::Host(message));
+        }
+        Ok(match result {
+            Ok(page) => fault(FaultKind::Permission, page.level),
+            Err(fault) => fault,
+        }
+        .in_stage2(ipa, false, s1.flags, s1.level))
     }
 
     /// Drop every entry of every regime.
@@ -1106,6 +1579,21 @@ impl Mmu {
         }
         if let Some(fast) = &mut self.fast {
             fast.flush();
+        }
+    }
+
+    /// Drop every entry of `regime`: what a `TLBI` by IPA, and the guest's
+    /// own invalidations of everything, need of the TLB of EL1&0, whose
+    /// entries hold both stages together (E9 of phase asahi).
+    pub fn flush_regime(&mut self, regime: Regime) {
+        let slot = self.slot(regime);
+        self.changes += 1;
+        self.tlbs[slot].flush();
+        if slot == 0 {
+            self.pan_dirty = false;
+            if let Some(fast) = &mut self.fast {
+                fast.flush();
+            }
         }
     }
 
@@ -1288,11 +1776,12 @@ mod tests {
             e0pd: false,
             bti: false,
             sprr: None,
+            stage2: None,
         }
     }
 
     fn fault_of(kind: FaultKind, level: u8) -> Result<Translation, Fault> {
-        Err(Fault { kind, level })
+        Err(Fault::new(kind, level))
     }
 
     #[test]
@@ -1509,7 +1998,7 @@ mod tests {
 
     #[test]
     fn the_status_codes_are_those_of_the_syndrome() {
-        let status = |kind, level| Fault { kind, level }.status();
+        let status = |kind, level| Fault::new(kind, level).status();
         assert_eq!(status(FaultKind::AddressSize, 0), 0x00);
         assert_eq!(status(FaultKind::AddressSize, 3), 0x03);
         assert_eq!(status(FaultKind::Translation, 2), 0x06);
@@ -1759,20 +2248,8 @@ mod tests {
             }),
             0x4400_0040_1234_5b00
         );
-        assert_eq!(
-            par_fault(Fault {
-                kind: FaultKind::Translation,
-                level: 2
-            }),
-            0x80d
-        );
-        assert_eq!(
-            par_fault(Fault {
-                kind: FaultKind::Permission,
-                level: 3
-            }),
-            0x81f
-        );
+        assert_eq!(par_fault(Fault::new(FaultKind::Translation, 2)), 0x80d);
+        assert_eq!(par_fault(Fault::new(FaultKind::Permission, 3)), 0x81f);
     }
 
     /// A memory with one page mapped at `va` through tables of the 4K
@@ -1814,10 +2291,7 @@ mod tests {
         assert_eq!(mmu.hit(va, 8, flag::UR), None);
         assert_eq!(
             mmu.translate(&mut memory, va, Kind::Read, true),
-            Err(Miss::Fault(Fault {
-                kind: FaultKind::Permission,
-                level: 3
-            }))
+            Err(Miss::Fault(Fault::new(FaultKind::Permission, 3)))
         );
         // The descriptor changes, and the TLB still holds the old one.
         memory
@@ -1864,10 +2338,7 @@ mod tests {
         mmu.sync(&state);
         assert_eq!(
             mmu.translate(&mut memory, va, Kind::Read, false),
-            Err(Miss::Fault(Fault {
-                kind: FaultKind::ExternalOnWalk,
-                level: 0
-            }))
+            Err(Miss::Fault(Fault::new(FaultKind::ExternalOnWalk, 0)))
         );
     }
 

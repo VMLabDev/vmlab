@@ -241,6 +241,11 @@ pub struct Follower {
     /// different count of parts on the two sides. Our memory took QEMU's
     /// bytes there.
     pub partial_stores: u64,
+    /// Rounds of the group `el2-s2` that ended at an alignment fault of
+    /// Device memory of stage 2 alone (card Z20 of phase asahi): QEMU
+    /// 11.1.3 takes some as of stage 1 and some as of stage 2, by a rule
+    /// that its answers do not show.
+    pub crossed_stage2_device: u64,
     /// The system registers that the leader sends with each instruction.
     pub compared: Vec<Compared>,
     /// The exceptions that both sides took in the rounds of system
@@ -423,6 +428,27 @@ fn kind_of(cause: Cause) -> &'static str {
             Exception::Breakpoint(_) => "BRK",
             Exception::PointerAuth(_) => "pointer authentication",
             Exception::BranchTarget(_) => "branch target",
+            Exception::Stage2Abort {
+                instruction: true,
+                status,
+                ..
+            } => match status >> 2 {
+                0 => "stage 2 instruction abort, address size fault",
+                1 => "stage 2 instruction abort, translation fault",
+                2 => "stage 2 instruction abort, access flag fault",
+                3 => "stage 2 instruction abort, permission fault",
+                _ => "stage 2 instruction abort, external",
+            },
+            Exception::Stage2Abort { status, .. } => match status >> 2 {
+                0 => "stage 2 data abort, address size fault",
+                1 => "stage 2 data abort, translation fault",
+                2 => "stage 2 data abort, access flag fault",
+                3 => "stage 2 data abort, permission fault",
+                _ => "stage 2 data abort, external",
+            },
+            Exception::SystemTrapEl2(_) => "system instruction trapped to EL2",
+            Exception::WaitTrapEl2(_) => "WFI or WFE trapped to EL2",
+            Exception::SmcTrap(_) => "SMC trapped to EL2",
         },
     }
 }
@@ -503,6 +529,7 @@ impl Follower {
             stale,
             monitor_stale: false,
             partial_stores: 0,
+            crossed_stage2_device: 0,
             compared: Vec::new(),
             exceptions: BTreeMap::new(),
             translated: false,
@@ -717,20 +744,30 @@ impl Follower {
             return None;
         }
         let mut same = ours.keys().all(|address| theirs.contains_key(address));
+        let mut first = None;
         for (address, byte) in &theirs {
             let mut now = [0u8; 1];
-            same &= self
-                .cpu
-                .physical_address(*address)
-                .is_some_and(|phys| self.cpu.memory.read(phys, &mut now).is_ok())
+            let phys = self.cpu.physical_address(*address);
+            let equal = phys.is_some_and(|phys| self.cpu.memory.read(phys, &mut now).is_ok())
                 && now[0] == *byte;
+            if !equal && first.is_none() {
+                first = Some((*address, phys, now[0]));
+            }
+            same &= equal;
         }
         (!same).then(|| {
-            format!(
+            let mut what = format!(
                 "the memory writes of an instruction: ours{}, QEMU's{}",
                 describe(&ours),
                 describe(&theirs)
-            )
+            );
+            if let Some((address, phys, now)) = first {
+                let (descriptors, _) = self.cpu.walk_trace(address);
+                what.push_str(&format!(
+                    "; at {address:#x} our memory has {now:#x} at {phys:x?}, through {descriptors:x?}"
+                ));
+            }
+            what
         })
     }
 
@@ -1356,6 +1393,22 @@ impl Follower {
                                 | Exception::InstructionAbort(status)
                         ) if status & 0x38 == 0x10
                     );
+                    // An alignment fault of Device memory of stage 2 alone:
+                    // QEMU 11.1.3 takes some as of stage 1 and some as of
+                    // stage 2, by a rule that its answers do not show
+                    // (card Z20 of phase asahi, `Z20-REPORT.md` F4). The
+                    // round ends there, counted.
+                    let stage2_alignment = matches!(
+                        taken.cause,
+                        Cause::Exception(Exception::Stage2Abort { status: 0x21, .. })
+                    );
+                    if self.translated
+                        && (self.cpu.take_crossed_stage2_device() || stage2_alignment)
+                    {
+                        self.crossed_stage2_device += 1;
+                        self.interrupt(&[])?;
+                        return Ok(Stepped::End(End::Device));
+                    }
                     let undefined = matches!(taken.cause, Cause::Exception(Exception::Undefined));
                     let (kind, to) = match self.expect(taken.from, seen)? {
                         Ok(found) => found,
@@ -1374,7 +1427,15 @@ impl Follower {
                         }
                         Err(what) => return Ok(Stepped::Differ(what)),
                     };
-                    if kind != 2 || to != taken.to {
+                    // An interrupt is QEMU's discontinuity of kind 1, an
+                    // exception of kind 2. The rounds of the group `el2-s2`
+                    // (card Z20 of phase asahi) take virtual interrupts.
+                    let expected = if matches!(taken.cause, Cause::Interrupt(_)) {
+                        1
+                    } else {
+                        2
+                    };
+                    if kind != expected || to != taken.to {
                         return Ok(Stepped::Differ(format!(
                             "we take an exception to {:#x} and QEMU a discontinuity of the kind {kind} to {to:#x}",
                             taken.to
@@ -1554,12 +1615,21 @@ impl Follower {
                     }
                     let ours = self.ours();
                     if core != ours {
-                        let mut difference = differed(
-                            "the registers before an instruction".into(),
-                            &last,
-                            ours,
-                            Some(core),
-                        );
+                        let mut what = String::from("the registers before an instruction");
+                        // Where the instruction loaded: the walk of its
+                        // first address (card Z20 of phase asahi).
+                        if self.translated
+                            && let Some(access) =
+                                last.as_ref().and_then(|last| last.accesses.first())
+                        {
+                            let (descriptors, phys) = self.cpu.walk_trace(access.address);
+                            what.push_str(&format!(
+                                "; our walk for the access at {:#x} reads {descriptors:x?} and gives {phys:x?}; HCR_EL2 {:#x}",
+                                access.address,
+                                self.cpu.state.system.regs[crate::sysreg::reg::HCR_EL2]
+                            ));
+                        }
+                        let mut difference = differed(what, &last, ours, Some(core));
                         difference.taken = self.cpu.taken;
                         break Err(difference);
                     }
@@ -1871,6 +1941,28 @@ impl Follower {
                             "; our walk for the PC {:#x} reads {descriptors:x?} and gives {phys:x?}",
                             ours.pc
                         ));
+                        // The walk for the address of a data abort, in the
+                        // regime that took the fault: from the level before
+                        // the exception (card Z20 of phase asahi).
+                        if let Some(Taken {
+                            cause:
+                                Cause::Exception(
+                                    Exception::DataAbort { address, .. }
+                                    | Exception::Stage2Abort { address, .. },
+                                ),
+                            ..
+                        }) = self.cpu.taken
+                        {
+                            let mut state = self.cpu.state.clone();
+                            let spsr = state.system.regs[crate::exception::elr_row(&state) - 1];
+                            if state.set_cpsr(spsr as u32) {
+                                let mmu = crate::mmu::Mmu::new(&state);
+                                let (descriptors, phys) = mmu.trace(&mut self.cpu.memory, address);
+                                what.push_str(&format!(
+                                    "; our walk for the address {address:#x} reads {descriptors:x?} and gives {phys:x?}"
+                                ));
+                            }
+                        }
                     }
                     // What QEMU's exception registers say, when it took an
                     // exception that we did not: they are in its next record.

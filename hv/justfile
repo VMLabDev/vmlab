@@ -102,7 +102,7 @@ tcg-a64-plugin-build:
 	@mkdir -p target/tcg
 	gcc -O2 -Wall -Werror -shared -fPIC $(pkg-config --cflags glib-2.0) -o target/tcg/a64lock.so {{a64_crate}}/plugin/a64lock.c
 
-# Run the aarch64 instruction lockstep against QEMU for a group (DESIGN.md O3: c1, dp-immediate, branch, fp, which also compares V0 to V31, FPSR and FPCR, simd, crypto and c7, which do too, system, which also takes the exceptions and compares the system registers, mmu, which runs with the MMU on over random translation tables of the 4K and 64K granules and also compares the memory writes, walk, which does that for the 16K and 64K granules against QEMU's -cpu max, and with the leader max for vmlab-v8.5 on the 16K granule alone (phase-aarch64-v8x K4, K5), atomic, the LSE atomics with their memory compared, for the leaders neoverse-n1 and max, card Y4, el2 and el2-mmu, the streams of system and mmu at EL2 with E2H and TGE for the leader max with virtualization=on, asahi Z4, or bti, the streams of mmu with guarded pages, landing pads and every indirect branch for the leader max-bti, phase-aarch64-v8x Y14); leader is the CPU of QEMU (cortex-a53, neoverse-n1, or max without SVE, SME and pointer authentication, card Y2, which max-bti also is, with our core as vmlab-v8.5-bti); traces are files of the measure plugin with the executed encodings, separated by spaces; executed is a corpus file that takes one entry for each executed encoding of a set after Armv8.0 (phase-aarch64-v8x T7)
+# Run the aarch64 instruction lockstep against QEMU for a group (DESIGN.md O3: c1, dp-immediate, branch, fp, which also compares V0 to V31, FPSR and FPCR, simd, crypto and c7, which do too, system, which also takes the exceptions and compares the system registers, mmu, which runs with the MMU on over random translation tables of the 4K and 64K granules and also compares the memory writes, walk, which does that for the 16K and 64K granules against QEMU's -cpu max, and with the leader max for vmlab-v8.5 on the 16K granule alone (phase-aarch64-v8x K4, K5), atomic, the LSE atomics with their memory compared, for the leaders neoverse-n1 and max, card Y4, el2 and el2-mmu, the streams of system and mmu at EL2 with E2H and TGE for the leader max with virtualization=on, asahi Z4, el2-s2, the streams of mmu at EL1 under random tables of stage 2 and random traps of HCR_EL2 from a prelude at EL2, asahi Z20, or bti, the streams of mmu with guarded pages, landing pads and every indirect branch for the leader max-bti, phase-aarch64-v8x Y14); leader is the CPU of QEMU (cortex-a53, neoverse-n1, or max without SVE, SME and pointer authentication, card Y2, which max-bti also is, with our core as vmlab-v8.5-bti); traces are files of the measure plugin with the executed encodings, separated by spaces; executed is a corpus file that takes one entry for each executed encoding of a set after Armv8.0 (phase-aarch64-v8x T7)
 [group('tcg')]
 tcg-a64-lockstep group='c1' per_class='100000' seed='1' traces='' corpus='' samples='3' leader='cortex-a53' executed='': tcg-a64-plugin-build
 	#!/usr/bin/env bash
@@ -414,6 +414,21 @@ asahi-z13 dir='target/asahi-z13':
 	cargo build --release -p vmlab-hv
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_Z13_LINUX="$boot" cargo test --release -p vmlab-hv-tests --test s1_apple linux_reports_a_device -- --nocapture --test-threads 1
+
+# Run the proof of asahi Z20: m1n1 v1.9.9, the 16K Linux with KVM and the small guest kvm-guest in its initramfs, built from their pinned sources in dir (P7); on apple-m1 at EL2, KVM runs the guest at EL1 under stage 2, through its stage 2 faults, two MMIO exits and its PSCI call
+[group('test')]
+asahi-z20 dir='target/asahi-z20':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	guest=$(scripts/asahi-kvm-guest.sh "{{dir}}/kvm-guest")
+	[ -n "$guest" ] && [ -x "$guest" ] || exit 1
+	boot=$(scripts/asahi-linux.sh "{{dir}}/linux" "$src/build/m1n1.macho" z20 "$guest")
+	[ -n "$boot" ] && [ -s "$boot" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_Z20_LINUX="$boot" cargo test --release -p vmlab-hv-tests --test s1_apple linux_kvm -- --nocapture --test-threads 1
 
 # Run the proof of asahi Z8: m1n1 v1.9.9 and Linux with 16K pages, the ASC mailbox driver, the RTKit library and the test driver of the test coprocessor, built from their pinned sources in dir (P7); on the machine with cpu_model apple-m1, Linux's RTKit boots the test coprocessor named in the test tree, its endpoint echoes, and it comes back from idle, shutdown, quiesce and a restart of its CPU
 [group('test')]
