@@ -268,3 +268,51 @@ fn a_handle_of_an_earlier_activation_raises_nothing() {
     assert_eq!(g.read32(reg::INTERRUPT_STATUS), 2);
     assert_eq!(g.read32(reg::CONFIG_GENERATION), 1);
 }
+
+/// Card Z5 of phase asahi: a snapshot of the transport and its device. A
+/// request completes, the state is saved with its interrupt pending, the
+/// transport is reset to power-on, and the restore brings back the status,
+/// the queue, the pending interrupt and the device's queue indices: the
+/// next request of the driver completes as the second one.
+#[test]
+fn a_snapshot_brings_back_the_registers_the_interrupt_and_the_queue_indices() {
+    let mut g = Guest::new();
+    let offered = g.features();
+    g.negotiate(offered);
+    g.setup_queue();
+    g.read_sector(3);
+    assert_eq!(g.used_index(), 1);
+    let saved = g.mmio.save_state().unwrap();
+    assert_eq!(g.mmio.state_id(), "virtio-mmio/virtio0");
+
+    Resettable::reset(&mut g.mmio).unwrap();
+    assert_eq!(g.read32(reg::STATUS), 0);
+    assert!(!*g.irq.level.lock());
+
+    g.mmio.restore_state(&saved).unwrap();
+    assert_eq!(g.read32(reg::STATUS), 0xf);
+    assert_eq!(g.read32(reg::QUEUE_READY), 1);
+    assert_eq!(g.read32(reg::QUEUE_DESC_LOW), DESC as u32);
+    assert_eq!(g.read32(reg::INTERRUPT_STATUS), 1);
+    assert!(*g.irq.level.lock(), "the pending interrupt raises the line");
+    g.write32(reg::INTERRUPT_ACK, 1);
+    // The second request: the same descriptors in ring slot 1.
+    g.mem
+        .write_obj(Le16::from(0), GuestAddress(DRIVER + 6))
+        .unwrap();
+    g.mem
+        .write_obj(Le16::from(2), GuestAddress(DRIVER + 2))
+        .unwrap();
+    g.write32(reg::QUEUE_NOTIFY, 0);
+    assert_eq!(g.used_index(), 2, "the device went on from the saved indices");
+    // A state of another device is refused.
+    let mut other = Guest::new();
+    let mut bad: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    bad["queues"] = serde_json::json!([]);
+    assert!(
+        other
+            .mmio
+            .restore_state(&serde_json::to_vec(&bad).unwrap())
+            .is_err()
+    );
+}

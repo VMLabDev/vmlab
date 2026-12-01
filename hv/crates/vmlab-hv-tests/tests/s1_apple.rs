@@ -99,6 +99,12 @@ const OK: &str = "apple boot stage: ok\n";
 fn stage_macho() -> Vec<u8> {
     let mut code: Vec<u8> = PROGRAM.iter().flat_map(|w| w.to_le_bytes()).collect();
     code.extend(b"apple boot stage: ok\n\0apple boot stage: wrong\n\0");
+    macho_of(&code)
+}
+
+/// `code` in a Mach-O of one segment at `VA + 0x4000` and a thread command
+/// whose pc is its first byte.
+fn macho_of(code: &[u8]) -> Vec<u8> {
     let text_at = 0x4000u64;
     let mut commands = Vec::new();
     commands.extend(5u32.to_le_bytes()); // LC_UNIXTHREAD
@@ -360,6 +366,147 @@ fn the_boot_stage_hands_a_mach_o_its_boot_arguments_and_adt_and_the_serial_port_
         echoed.push(byte[0]);
     }
     assert_eq!(echoed, b"echo through the Samsung UART\n");
+    machine.quit();
+}
+
+/// The program of card Z5 (assembled with clang `--target=aarch64-linux-gnu`
+/// and read back with `llvm-objdump`): it turns the boot's watchdog off,
+/// prints `apple z5: el=` with the level from `CurrentEL` and ` e2h=` with
+/// bit 34 of HCR_EL2, then counts the bytes that arrive on the serial port
+/// in a word of RAM and echoes each count as a digit. An `r` arms the
+/// watchdog with a compare value of 0 and `RESET_EN`: the machine resets.
+const Z5_PROGRAM: [u32; 46] = [
+    0xd2a6_a401, // mov x1, #0x35200000          the serial port
+    0xf2c0_0041, // movk x1, #0x2, lsl #32
+    0xd2a7_a568, // mov x8, #0x3d2b0000          the watchdog
+    0xf2c0_0048, // movk x8, #0x2, lsl #32
+    0xb900_1d1f, // str wzr, [x8, #0x1c]         the boot's set off
+    0x1000_05c9, // adr x9, count
+    0xb900_013f, // str wzr, [x9]
+    0xd538_4242, // mrs x2, CurrentEL
+    0xd342_0c42, // ubfx x2, x2, #2, #2
+    0xd53c_1103, // mrs x3, HCR_EL2
+    0xd362_8863, // ubfx x3, x3, #34, #1         E2H
+    0x1000_0464, // adr x4, banner
+    0x3840_1485, // ldrb w5, [x4], #1
+    0x3400_0065, // cbz w5, +3
+    0x9400_001c, // bl putc
+    0x17ff_fffd, // b -3
+    0x1100_c045, // add w5, w2, #'0'
+    0x9400_0019, // bl putc
+    0x5000_03e4, // adr x4, e2h
+    0x3840_1485, // ldrb w5, [x4], #1
+    0x3400_0065, // cbz w5, +3
+    0x9400_0015, // bl putc
+    0x17ff_fffd, // b -3
+    0x1100_c065, // add w5, w3, #'0'
+    0x9400_0012, // bl putc
+    0x5280_0145, // mov w5, #'\n'
+    0x9400_0010, // bl putc
+    0xb940_1024, // loop: ldr w4, [x1, #0x10]    UTRSTAT
+    0x3607_ffe4, // tbz w4, #0, loop             until RXD
+    0xb940_2424, // ldr w4, [x1, #0x24]          URXH
+    0x7101_c89f, // cmp w4, #'r'
+    0x5400_00e0, // b.eq bite
+    0xb940_0126, // ldr w6, [x9]
+    0x1100_04c6, // add w6, w6, #1
+    0xb900_0126, // str w6, [x9]
+    0x1100_c0c5, // add w5, w6, #'0'
+    0x9400_0006, // bl putc
+    0x17ff_fff6, // b loop
+    0xb900_151f, // bite: str wzr, [x8, #0x14]   compare value 0
+    0x5280_0084, // mov w4, #4
+    0xb900_1d04, // str w4, [x8, #0x1c]          RESET_EN
+    0x1400_0000, // b .
+    0xb940_1027, // putc: ldr w7, [x1, #0x10]
+    0x360f_ffe7, // tbz w7, #1, putc             until TXBE
+    0xb900_2025, // str w5, [x1, #0x20]          UTXH
+    0xd65f_03c0, // ret
+];
+
+/// The program of card Z5 with its strings and its count, in a Mach-O.
+fn z5_macho() -> Vec<u8> {
+    let mut code: Vec<u8> = Z5_PROGRAM.iter().flat_map(|w| w.to_le_bytes()).collect();
+    code.extend(b"apple z5: el=\0 e2h=\0");
+    code.extend([0u8; 4]);
+    assert_eq!(code.len(), 0xd0, "the count at 0xcc");
+    macho_of(&code)
+}
+
+/// The proof of the snapshots and the reset of row Z5 at the seam, with no
+/// host assets, in `just ci::check`: the machine with `cpu_model =
+/// "apple-m1"` at 2 vCPUs and a qcow2 disk on virtio-mmio that carries the
+/// state (`vmstate`). The program of Z5 starts at EL2 with E2H set and
+/// says so. Online: three bytes, a `snapshot_save`, two more bytes, a
+/// `snapshot_load`, three bytes: the count goes on from the save, so the
+/// CPU at EL2, RAM, the serial port and the machine's other devices came
+/// back. Then an `r` resets the machine through the watchdog: the boot
+/// stage runs again, the program prints its banner at EL2 again and counts
+/// from 1.
+#[test]
+fn apple_m1_starts_at_el2_restores_a_snapshot_and_resets_through_the_watchdog() {
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z5-")
+        .tempdir()
+        .unwrap();
+    let kernel = dir.path().join("z5.macho");
+    std::fs::write(&kernel, z5_macho()).unwrap();
+    let disk = dir.path().join("state.qcow2");
+    vmlab_disk::ops::create_qcow2(&disk, 16 << 20, None, None).unwrap();
+    let disks = serde_json::json!([
+        {"id": "state", "path": disk, "format": "qcow2", "read_only": false, "vmstate": true}
+    ]);
+    let none = serde_json::json!([]);
+    const BANNER: &str = "apple z5: el=2 e2h=1\n";
+    let ok = |outcome: Outcome| assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    let console = dir.path().join("console.sock");
+    let mut machine = Running::start_with_devices(
+        dir.path(),
+        &kernel,
+        &console,
+        2,
+        &disks,
+        &none,
+        Some("apple-m1"),
+    );
+    machine.wait_for(BANNER);
+    let mut serial = UnixStream::connect(&console).unwrap();
+    // One byte, and the count that it brings back.
+    fn send(machine: &mut Running, serial: &mut UnixStream, expected: &str) {
+        let before = machine.serial();
+        serial.write_all(b"x").unwrap();
+        machine.wait_for(&format!("{before}{expected}"));
+    }
+    for count in ["1", "2", "3"] {
+        send(&mut machine, &mut serial, count);
+    }
+    ok(machine.control.call(Ctrl::SnapshotSave {
+        name: "online".into(),
+    })
+    .expect("snapshot_save"));
+    for count in ["4", "5"] {
+        send(&mut machine, &mut serial, count);
+    }
+    ok(machine.control.call(Ctrl::SnapshotLoad {
+        name: "online".into(),
+    })
+    .expect("snapshot_load"));
+    for count in ["4", "5", "6"] {
+        send(&mut machine, &mut serial, count);
+    }
+    let log = machine.serial();
+    assert!(
+        log.ends_with(&format!("{BANNER}12345456")),
+        "{}",
+        machine.diagnostics()
+    );
+    // The reset: the boot stage runs again and the program counts from 1.
+    serial.write_all(b"r").unwrap();
+    let log = machine.wait_for_count(BANNER, 2);
+    assert!(log.ends_with(BANNER), "{}", machine.diagnostics());
+    send(&mut machine, &mut serial, "1");
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    assert!(hv.contains("the watchdog bit"), "{hv}");
     machine.quit();
 }
 

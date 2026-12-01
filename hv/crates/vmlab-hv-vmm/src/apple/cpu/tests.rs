@@ -177,7 +177,7 @@ fn the_fiq_line_is_high_while_any_source_is() {
 #[test]
 fn vm_tmr_fiq_ena_lets_the_guest_timers_reach_the_fiq_line_under_apple_m1() {
     let line = Arc::new(Line::default());
-    let cores = Cores::with_model(
+    let m1 = Cores::with_model(
         Model::AppleM1,
         vec![Arc::new(CoreFiq::new(line.clone()))],
         Arc::new(|| 0),
@@ -185,29 +185,29 @@ fn vm_tmr_fiq_ena_lets_the_guest_timers_reach_the_fiq_line_under_apple_m1() {
     let state = State::reset_at_el2(0, model(0));
     let high = || line.0.load(Ordering::SeqCst);
     let source = |source| FiqSource {
-        fiq: cores.fiq(0).clone(),
+        fiq: m1.fiq(0).clone(),
         source,
     };
-    assert_eq!(cores.register(0, &state, VM_TMR_FIQ_ENA, None), Some(3));
+    assert_eq!(m1.register(0, &state, VM_TMR_FIQ_ENA, None), Some(3));
     let (physical, virtual_) = (source(FIQ_TIMER_PHYSICAL), source(FIQ_TIMER_VIRTUAL));
     physical.set_level(true);
     assert!(high(), "the page's 3 lets both through");
     // Linux at EL2 clears both (`aic_init_cpu`).
-    cores.register(0, &state, VM_TMR_FIQ_ENA, Some(0));
+    m1.register(0, &state, VM_TMR_FIQ_ENA, Some(0));
     assert!(!high(), "the physical guest timer no longer reaches the line");
     virtual_.set_level(true);
     assert!(!high());
-    cores.register(0, &state, VM_TMR_FIQ_ENA, Some(1));
+    m1.register(0, &state, VM_TMR_FIQ_ENA, Some(1));
     assert!(high(), "bit 0 is the virtual guest timer");
-    cores.register(0, &state, VM_TMR_FIQ_ENA, Some(0));
+    m1.register(0, &state, VM_TMR_FIQ_ENA, Some(0));
     virtual_.set_level(false);
-    cores.register(0, &state, VM_TMR_FIQ_ENA, Some(2));
+    m1.register(0, &state, VM_TMR_FIQ_ENA, Some(2));
     assert!(high(), "bit 1 is the physical guest timer");
-    cores.register(0, &state, VM_TMR_FIQ_ENA, Some(0));
+    m1.register(0, &state, VM_TMR_FIQ_ENA, Some(0));
     physical.set_level(false);
     for source in [FIQ_TIMER_HYP_PHYSICAL, FIQ_TIMER_HYP_VIRTUAL] {
         let timer = FiqSource {
-            fiq: cores.fiq(0).clone(),
+            fiq: m1.fiq(0).clone(),
             source,
         };
         timer.set_level(true);
@@ -216,9 +216,9 @@ fn vm_tmr_fiq_ena_lets_the_guest_timers_reach_the_fiq_line_under_apple_m1() {
         assert!(!high());
     }
     physical.set_level(true);
-    cores.start_core(0);
+    m1.start_core(0);
     assert!(high(), "a start puts the row back at 3");
-    assert_eq!(cores.register(0, &state, VM_TMR_FIQ_ENA, None), Some(3));
+    assert_eq!(m1.register(0, &state, VM_TMR_FIQ_ENA, None), Some(3));
 
     let f = cores(1);
     let timer = FiqSource {
