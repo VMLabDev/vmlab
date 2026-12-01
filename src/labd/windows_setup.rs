@@ -79,10 +79,13 @@ pub fn parse(stdout: &str) -> SetupState {
 }
 
 /// Whether `up` waits for Windows setup on a machine of this OS and
-/// profile. Every Windows profile but `windows-9x`, whose registry has no
-/// setup key and whose guest has no `reg.exe`.
+/// profile. Every Windows profile but the legacy agent tier's: `windows-9x`,
+/// whose registry has no setup key, and `windows-xp` (NT4 through XP/2003),
+/// where NT4 has no `reg.exe` and Windows 2000 has it only from the Support
+/// Tools, so the probe could never answer and `up` would wait out the ready
+/// timeout and fail.
 pub fn applies(os: GuestOs, profile: Option<&str>) -> bool {
-    os == GuestOs::Windows && profile != Some("windows-9x")
+    os == GuestOs::Windows && !matches!(profile, Some("windows-9x" | "windows-xp"))
 }
 
 /// One look at the guest.
@@ -144,13 +147,19 @@ async fn settle(
 /// [`Probe`] over a running machine and its agent.
 struct Live<'a> {
     machine: &'a Arc<dyn Machine>,
+    /// When the whole wait ends: no probe waits for the agent past it.
+    deadline: Instant,
 }
 
 impl Probe for Live<'_> {
     async fn probe(&self) -> Result<SetupState> {
         let agent = self
             .machine
-            .wait_agent(self.machine.ready_timeout())
+            .wait_agent(
+                self.deadline
+                    .saturating_duration_since(Instant::now())
+                    .max(REQUEST),
+            )
             .await?;
         let argv = ["reg", "query", r"HKLM\SYSTEM\Setup"];
         let out = agent
@@ -183,7 +192,12 @@ pub async fn wait(machine: &Arc<dyn Machine>, output: &crate::scripting::OutputS
         return Ok(());
     }
     let name = machine.name().to_string();
-    let settled = settle(&Live { machine }, machine.ready_timeout(), |state| {
+    let timeout = machine.ready_timeout();
+    let live = Live {
+        machine,
+        deadline: Instant::now() + timeout,
+    };
+    let settled = settle(&live, timeout, |state| {
         output(format!(
             "{name}: waiting for Windows setup ({}) to finish before its provisions and \
              autologon\n",
@@ -231,7 +245,9 @@ mod tests {
     #[test]
     fn windows_but_not_9x_waits() {
         assert!(applies(GuestOs::Windows, Some("windows-legacy")));
-        assert!(applies(GuestOs::Windows, Some("windows-xp")));
+        assert!(applies(GuestOs::Windows, Some("windows-server")));
+        // The legacy agent tier: NT4 has no reg.exe (review F1).
+        assert!(!applies(GuestOs::Windows, Some("windows-xp")));
         assert!(applies(GuestOs::Windows, None));
         assert!(!applies(GuestOs::Windows, Some("windows-9x")));
         assert!(!applies(GuestOs::Linux, Some("linux-modern")));
