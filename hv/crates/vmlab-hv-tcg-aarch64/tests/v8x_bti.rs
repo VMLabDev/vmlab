@@ -370,3 +370,27 @@ fn a_refused_call_after_an_indirect_branch_saves_btype() {
         assert_eq!(regs[reg::SPSR_EL1] >> 10 & 3, 2, "JIT {jit}");
     }
 }
+
+#[test]
+fn an_exception_return_that_is_itself_checked_leaves_btype_0() {
+    // `BR` into a page that is not guarded, onto an `ERET` whose SPSR_EL1
+    // holds BTYPE 1, which returns into a guarded page onto a `NOP`: no
+    // exception, as on QEMU's `max`. A plain `ERET` with that SPSR_EL1
+    // takes the Branch Target exception there
+    // (`an_exception_return_takes_btype_from_spsr_and_checks_its_target`).
+    const TARGET_NOP: u64 = TARGET + 0x800;
+    for jit in [false, true] {
+        let mut code = asm::load(16, 0x3c5 | 1 << 10).to_vec();
+        code.push(asm::msr(asm::reg::SPSR_EL1, 16));
+        code.extend(asm::load(16, TARGET_NOP));
+        code.push(asm::msr(asm::reg::ELR_EL1, 16));
+        code.extend(asm::load(9, CODE + 4 * (code.len() as u64 + 5)));
+        code.push(asm::br(9));
+        code.push(asm::ERET);
+        let mut target = vec![HVC; 0x800 / 4];
+        target.extend([asm::NOP, HVC]);
+        let mut machine = Machine::new(&V8_5_BTI, &code, false, &target, true, jit);
+        assert_eq!(machine.run(), None, "JIT {jit}");
+        assert_eq!(machine.cpu.state.pc(), TARGET_NOP + 8, "JIT {jit}");
+    }
+}

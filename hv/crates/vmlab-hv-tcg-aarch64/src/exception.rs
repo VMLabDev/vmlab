@@ -326,8 +326,14 @@ pub fn exception_return(state: &mut State) {
         // A return to an illegal state leaves DIT and SSBS as they are, as
         // the leaders do (the lockstep of card Y3, group system).
         state.take_dit_ssbs(spsr);
-        // BTYPE (N16) comes back with the rest of PSTATE.
+        // BTYPE (N16) comes back with the rest of PSTATE, unless the
+        // `ERET` is itself the first instruction after an indirect branch
+        // or a return (BTYPE held, in a page that is not guarded): then it
+        // is 0, as on QEMU's `max` (the lockstep of card Y14, group system).
         state.take_btype(spsr);
+        if state.btype_held != 0 {
+            state.btype = 0;
+        }
         state.context.el = (spsr >> 2) as u8 & 3;
         state.context.sp_sel = spsr & 1 != 0;
         state.il = spsr & (1 << 20) != 0;
