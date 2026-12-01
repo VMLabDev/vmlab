@@ -258,7 +258,7 @@ fn br_from_a_page_that_is_not_guarded_sets_btype_1() {
 }
 
 #[test]
-fn an_exception_of_the_checked_instruction_saves_btype_and_a_call_does_not() {
+fn an_exception_of_the_checked_instruction_saves_btype_and_a_later_one_does_not() {
     for jit in [false, true] {
         for (name, register, link, btype) in KINDS {
             // From a page that is not guarded every `BR` is a 1.
@@ -270,11 +270,16 @@ fn an_exception_of_the_checked_instruction_saves_btype_and_a_call_does_not() {
             let (exception, _, elr, spsr) = machine.run().expect(name);
             assert!(matches!(exception, Exception::DataAbort { .. }), "{name}");
             assert_eq!((elr, spsr >> 10 & 3), (TARGET, u64::from(btype)), "{name}");
-            // `SVC` completes and returns after itself: no BTYPE.
+            // `SVC` returns after itself, and saves BTYPE too, as QEMU's
+            // `max` does.
             let mut machine = Machine::new(&V8_5_BTI, &code, false, &[SVC, HVC], false, jit);
             let (exception, _, elr, spsr) = machine.run().expect(name);
             assert_eq!(exception, Exception::SupervisorCall(0), "{name}");
-            assert_eq!((elr, spsr >> 10 & 3), (TARGET + 4, 0), "{name}");
+            assert_eq!(
+                (elr, spsr >> 10 & 3),
+                (TARGET + 4, u64::from(btype)),
+                "{name}"
+            );
             // An exception later in the block saves 0.
             let mut machine =
                 Machine::new(&V8_5_BTI, &code, false, &[asm::NOP, LDR, HVC], false, jit);

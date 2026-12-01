@@ -229,13 +229,9 @@ pub fn enter(state: &mut State, cause: Cause, pc: u64) {
     let offset = vector_offset(cause, from, target, state.context.sp_sel);
     // PSTATE.BTYPE as it was before the instruction that takes the
     // exception (N16): the loop holds it aside while that instruction runs
-    // (`State::btype_held`). A call has run its instruction, and returns
-    // after it: it saves no BTYPE of its own.
-    let held = match cause {
-        Cause::Exception(Exception::SupervisorCall(_) | Exception::HypervisorCall(_)) => 0,
-        _ => state.btype_held,
-    };
-    let saved = u64::from(state.cpsr()) | u64::from(held & 3) << 10;
+    // (`State::btype_held`). A call saves it too, though it returns after
+    // itself, as QEMU's `max` does (the lockstep of card Y14).
+    let saved = u64::from(state.cpsr()) | u64::from(state.btype_held & 3) << 10;
     state.btype = 0;
     state.btype_held = 0;
     let [spsr, elr, esr, far, vbar] = bank(target);
