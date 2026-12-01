@@ -1069,7 +1069,8 @@ fn linux_mounts_its_root_from_virtio_blk_and_gets_a_lease_on_virtio_net() {
 /// shell the page size is 16384. P6: the timer FIQ counts up on every CPU,
 /// the serial IRQ and the IPIs count, `nproc` is 8, and no probe failed.
 /// Then the snapshots of the row under load (P6): with a loop writing a
-/// counter in the background, a `snapshot_save`, a marker written after
+/// counter in the background (a write and a rename, so that a read never
+/// finds the file empty), a `snapshot_save`, a marker written after
 /// it, a `snapshot_load`: the marker is the one before the save, the loop
 /// runs on, and the shell answers. Last, `reboot -f` resets the machine
 /// through the watchdog, and Linux comes back to the shell at EL2. The
@@ -1177,7 +1178,7 @@ fn linux_with_16k_pages_reaches_the_shell_at_el2_on_8_vcpus_and_restores_a_snaps
         &mut machine,
         &mut serial,
         &mut n,
-        "mkdir -p /tmp; (i=0; while true; do i=$((i+1)); echo $i > /tmp/count; done) & echo before > /tmp/mark",
+        "mkdir -p /tmp; (i=0; while true; do i=$((i+1)); echo $i > /tmp/next; mv /tmp/next /tmp/count; done) & echo before > /tmp/mark",
     );
     let outcome = machine
         .control
