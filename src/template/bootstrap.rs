@@ -278,7 +278,10 @@ mod tests {
             .iter()
             .position(|l| *l == "sc start vmlab-agent")
             .unwrap();
-        assert!(stage < start, "the driver is staged before the agent starts");
+        assert!(
+            stage < start,
+            "the driver is staged before the agent starts"
+        );
         // A failed stage does not fail the build: the first app run installs it.
         assert!(lines[stage + 1].starts_with("if errorlevel 1 echo"));
     }
