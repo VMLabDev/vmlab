@@ -1935,8 +1935,9 @@ fn u_boot_lists_the_nvme_disk_of_the_ans2_and_its_partition() {
     // In pieces of 8 bytes: U-Boot's `serial_s5p` reads a byte only while
     // the count field of UFSTAT is not 0, and a full FIFO of 16 reads 0
     // there with only the full bit set, so a burst of 16 stalls its
-    // console for good (finding F2 of Z11-REPORT.md).
-    let line = b"\nsetenv m 1; nvme scan; nvme info; part list nvme 0; ls nvme 0:1 /etc; echo @@E${m}@@\n";
+    // console for good (finding F4 of Z11-REPORT.md).
+    let line =
+        b"\nsetenv m 1; nvme scan; nvme info; part list nvme 0; ls nvme 0:1 /etc; echo @@E${m}@@\n";
     for piece in line.chunks(8) {
         serial.write_all(piece).unwrap();
         std::thread::sleep(Duration::from_millis(100));

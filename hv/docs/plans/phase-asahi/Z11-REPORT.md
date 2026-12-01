@@ -163,10 +163,12 @@ register, no DMA outside the SART and no refused tag.
 
 ### The seams of the stages before
 
-On this branch: Z5's U-Boot prompt (`m1n1_starts_u_boot`, 1 passed) and
-the 16 tests of `s1_apple` that need no inputs (16 passed). The RTKit
-change of F2 leaves Linux's conversation as Z8 scripted it: the nine
-scripts of `rtkit::tests` pass unchanged.
+On this branch: Z5's U-Boot prompt (`m1n1_starts_u_boot`, 1 passed), the
+16 tests of `s1_apple` that need no inputs (16 passed), and Z8's seam for
+the RTKit change of F2 (`linux_rtkit_boots_the_test_coprocessor...` with
+the kernel of the stage z8, 1 passed: the hello four times, "the test
+coprocessor is on" (1) to (5), as in Z8's report). The nine scripts of
+`rtkit::tests` from Z8 pass unchanged.
 
 ## Findings
 
