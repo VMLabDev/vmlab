@@ -327,17 +327,19 @@ impl Dart {
             return Tlb::Translate(pages);
         }
         let firsts: Vec<(u64, u64)> = table
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .enumerate()
-            .map(|(i, bytes)| (i as u64, u64::from_le_bytes(bytes.try_into().unwrap())))
+            .map(|(i, bytes)| (i as u64, u64::from_le_bytes(*bytes)))
             .filter(|(_, entry)| entry & PTE_VALID != 0)
             .collect();
         for (i, entry) in firsts {
             if !read(entry & PTE_ADDRESS, &mut table) {
                 continue;
             }
-            for (j, bytes) in table.chunks_exact(8).enumerate() {
-                let pte = u64::from_le_bytes(bytes.try_into().unwrap());
+            for (j, bytes) in table.as_chunks::<8>().0.iter().enumerate() {
+                let pte = u64::from_le_bytes(*bytes);
                 // A page that may be neither read nor written is no page.
                 // One that may be written and not read (a buffer that the
                 // device fills) is in the window: a read of it is not

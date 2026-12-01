@@ -4,7 +4,7 @@
 
 use std::os::fd::FromRawFd;
 
-use vm_memory::{Bytes, FileOffset, GuestAddress, GuestMemoryBackend as _, GuestMemoryRegion as _};
+use vm_memory::{Bytes, FileOffset, GuestAddress, GuestMemoryBackend as _};
 
 use super::*;
 use crate::virtio::testing::RecIrq;
