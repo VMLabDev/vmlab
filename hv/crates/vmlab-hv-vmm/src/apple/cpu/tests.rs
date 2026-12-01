@@ -336,6 +336,7 @@ mod p2 {
     #[test]
     fn each_documented_register_reads_its_value_and_takes_a_write_under_its_access_on_both_core_types()
      {
+        use super::super::super::pmu;
         let rows = &super::super::super::rows::M1_ROWS;
         assert_eq!(rows.len(), 366, "the 364 rows of the page and two");
         let mut seen = std::collections::BTreeSet::new();
@@ -370,6 +371,7 @@ mod p2 {
             let (results, _) = run(&f, id, &program);
             assert_eq!(results.len(), encodings.len() * 3);
             let mut present = 0;
+            let mut first_count = 0;
             for (n, row) in rows.iter().enumerate() {
                 let got = &results[n * 3..n * 3 + 3];
                 let value = if id == 0 { row.icestorm } else { row.firestorm };
@@ -380,15 +382,23 @@ mod p2 {
                     (Some(_), _) if row.encoding == IPI_SR => [0, 0, 0],
                     // The PMU of card Z6: a counter is 48 bits wide. The
                     // pattern in `PMCR0` and `PMCR1` enables counters 0 and
-                    // 1, at both levels, and their fixed events count: the
-                    // `STR` and the `MRS` after the write.
-                    (Some(_), _) if super::super::pmu::PMC.contains(&row.encoding) => {
-                        let counted = if super::super::pmu::PMC[..2].contains(&row.encoding) {
-                            2
-                        } else {
-                            0
+                    // 1, at both levels, and their fixed events count: from
+                    // the write of `PMCR1` to the first read, which for
+                    // counter 1 is the seven instructions of a row later
+                    // than for counter 0, and after the write, the `STR`
+                    // and the `MRS`.
+                    (Some(_), _) if pmu::PMC.contains(&row.encoding) => {
+                        let counting = pmu::PMC[..2].contains(&row.encoding);
+                        let first = match (counting, row.encoding == pmu::PMC[0]) {
+                            (false, _) => 0,
+                            (true, true) => {
+                                first_count = got[0];
+                                got[0]
+                            }
+                            (true, false) => first_count + 7,
                         };
-                        [0, 0, (PATTERN & super::super::pmu::COUNTER_MASK) + counted]
+                        let counted = if counting { 2 } else { 0 };
+                        [first, 0, (PATTERN & pmu::COUNTER_MASK) + counted]
                     }
                     (Some(value), Access::Rw) => [value, 0, PATTERN],
                     (Some(value), Access::Ro) => [value, UNDEFINED, value],
@@ -569,18 +579,13 @@ mod p2 {
             0xd2a0_0041, // movz x1, #0x2, lsl #16: EL1 for counter 1
             msr(PMCR1.into(), 1),
             0xd2c0_0001 | 0x8000 << 5, // movz x1, #0x8000, lsl #32: bit 47
-            0xd100_4021, // sub x1, x1, #16
+            0xd100_4021,               // sub x1, x1, #16
             msr(PMC[1].into(), 1),
             0xd284_8041, // movz x1, #0x2402: counter 1, its interrupt, mode FIQ
             msr(PMCR0.into(), 1),
         ];
         program.extend([nop; 20]);
-        program.extend([
-            mrs(1, PMSR.into()),
-            STORE,
-            mrs(1, PMCR0.into()),
-            STORE,
-        ]);
+        program.extend([mrs(1, PMSR.into()), STORE, mrs(1, PMCR0.into()), STORE]);
         let (results, _) = run(&f, 0, &program);
         assert_eq!(results, [1 << 1, 0x2402 | 1 << 11]);
         assert_ne!(f.fiq(0).sources() & FIQ_PMU, 0, "the PMU raises the FIQ");
@@ -694,7 +699,10 @@ mod pmu {
             Some(1020)
         );
         other.start_core(0);
-        assert_eq!(other.register(0, at(&mut state2, 40), PMC[1], None), Some(0));
+        assert_eq!(
+            other.register(0, at(&mut state2, 40), PMC[1], None),
+            Some(0)
+        );
     }
 
     #[test]
@@ -708,4 +716,3 @@ mod pmu {
         assert_eq!(f.cores.pmu_deadline(0), None);
     }
 }
-

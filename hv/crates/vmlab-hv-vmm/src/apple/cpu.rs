@@ -485,7 +485,9 @@ impl CoreRows {
             registers.count(now.saturating_sub(base));
         }
         self.pmu_base = Some(now);
-        self.pmu_deadline = registers.next_overflow().map(|left| now.saturating_add(left));
+        self.pmu_deadline = registers
+            .next_overflow()
+            .map(|left| now.saturating_add(left));
         Some(registers.fiq())
     }
 }
