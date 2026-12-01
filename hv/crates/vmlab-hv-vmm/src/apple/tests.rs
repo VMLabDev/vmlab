@@ -516,6 +516,47 @@ fn the_machine_places_a_virtio_blk_transport_and_a_reset_returns_it_to_power_on(
     assert_eq!(read(0x70), 0, "a reset of the machine resets the transport");
 }
 
+/// Card Z9: every machine has the test DART and the virtio-blk transport
+/// behind it, which offers `VIRTIO_F_ACCESS_PLATFORM`, and the ADT names
+/// neither. RAM is mapped from a file, which the DART's window needs.
+#[test]
+fn the_machine_places_the_test_dart_and_its_device_outside_the_adt() {
+    use vm_memory::{GuestMemory as _, GuestMemoryRegion as _};
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path());
+    let assembled = assemble(&desc).unwrap();
+    assert!(
+        assembled
+            .ram
+            .mem
+            .iter()
+            .all(|region| region.file_offset().is_some())
+    );
+    let bus = assembled.shared.mmio_bus();
+    let read = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    assert_eq!((read(map::TEST_DART + dart::reg::PARAMS1) >> 24) & 0xf, 14);
+    assert_eq!(read(map::TEST_DART + dart::reg::PARAMS2), dart::PARAMS2_BYPASS);
+    assert_eq!(read(map::TEST_VIRTIO), 0x7472_6976, "the magic value");
+    assert_eq!(read(map::TEST_VIRTIO + 8), 2, "virtio-blk");
+    assert_eq!(read(map::TEST_VIRTIO + 0x100), (TEST_DISK_SIZE / 512) as u32);
+    bus.write(map::TEST_VIRTIO + 0x14, &1u32.to_le_bytes());
+    assert_eq!(read(map::TEST_VIRTIO + 0x10) & 3, 3, "VERSION_1 and ACCESS_PLATFORM");
+    bus.write(map::TEST_DART + dart::reg::TCR, &dart::TCR_TRANSLATE.to_le_bytes());
+    assert_eq!(read(map::TEST_DART + dart::reg::TCR), dart::TCR_TRANSLATE);
+    assembled.reset().unwrap();
+    assert_eq!(read(map::TEST_DART + dart::reg::TCR), 0, "a reset resets the DART");
+    let back = adt::decode(&adt::encode(&tree(&desc)).unwrap()).unwrap();
+    let arm_io = back.at("/arm-io").unwrap();
+    for child in &arm_io.children {
+        let name = child.name().unwrap_or_default();
+        assert!(!name.contains("dart"), "{name}");
+    }
+}
+
 /// Card Z5 (E1): under `apple-m1` every CPU starts at EL2 with E2H set, the
 /// first at the entry and a secondary at the reset address that m1n1 gives
 /// it; the CPU of the bring-up starts at EL1.

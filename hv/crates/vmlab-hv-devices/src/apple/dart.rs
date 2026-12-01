@@ -1,0 +1,575 @@
+//! The DART of the Apple M1 (phase asahi, `hv/docs/plans/phase-asahi/
+//! DESIGN.md`, K1 and N8, card Z9): the IOMMU in front of each DMA master
+//! of the T8103, `apple,t8103-dart` in the Linux tree. A device behind a
+//! DART reaches memory by bus addresses (IOVAs), which the DART translates
+//! per stream through tables in guest memory.
+//!
+//! Sources: W4, Linux v6.18 `drivers/iommu/apple-dart.c` (the registers of
+//! the T8020 family that the T8103 is, the parameters of `t8103`, the reset
+//! that the driver does, the stream command, the error register and its
+//! codes) and `drivers/iommu/io-pgtable-dart.c` (the format of the tables:
+//! the TTBR, the two levels of a 16K granule and the bits of an entry); W1,
+//! the Asahi page "DART" for the meaning of the registers. Read for facts,
+//! nothing copied. No Apple file.
+//!
+//! | Offset | Register |
+//! |---|---|
+//! | `0x000` | PARAMS1: the page shift in bits 27 to 24 (14, a 16K page) |
+//! | `0x004` | PARAMS2: bit 0, bypass supported |
+//! | `0x020` | STREAM_COMMAND: bit 20 invalidates the TLB of the selected streams, bit 2 busy |
+//! | `0x034` | STREAM_SELECT: a bit for each of the 16 streams |
+//! | `0x040` | ERROR: bit 31 the flag, bits 27 to 24 the stream, bits 11 to 0 the code; a write of 1 clears |
+//! | `0x050`, `0x054` | ERROR_ADDR_LO, ERROR_ADDR_HI: the bus address of the error |
+//! | `0x060` | CONFIG: bit 15 locks the TCRs and the TTBRs until a reset |
+//! | `0x0fc` | STREAMS_ENABLE: a bit for each stream |
+//! | `0x100 + 4 * sid` | TCR: bit 7 translate, bit 8 bypass, bit 12 bypass of the DAPF |
+//! | `0x200 + 16 * sid + 4 * n` | TTBR n of the stream: bit 31 valid, bits 23 to 0 the table address in 4K units |
+//!
+//! What the model does:
+//!
+//! - The tables of a 16K granule: a TTBR points at a first-level table of
+//!   2048 entries, each covering 32 MiB; an entry points at a second-level
+//!   table of 2048 entries, each a 16K page. An entry is valid with bit 0;
+//!   its address is in bits 35 to 12. A page entry with bit 8 cannot be
+//!   read and with bit 7 cannot be written. TTBR n translates the bus
+//!   addresses from `n << 36`; Linux uses TTBR 0 alone (its address space
+//!   is 32 bits).
+//! - The TLB is the translation that a device sees ([`Window`]): it is made
+//!   again from the tables of a stream when the stream's TLB is
+//!   invalidated (the stream command, which completes at once), and is
+//!   empty after a reset. A change of the tables or of the TCR takes
+//!   effect at the invalidation, as on the hardware.
+//! - A stream translates when its bit of STREAMS_ENABLE is set and its TCR
+//!   has translate. With bypass (when PARAMS2 says so) a bus address is the
+//!   physical address. Otherwise the stream reaches nothing.
+//! - A write that the TLB does not allow is dropped, and ERROR takes the
+//!   stream, the address and the code (no TTBR, no first-level entry, no
+//!   page entry, or a write fault), when it holds no error already; the
+//!   interrupt is high while the flag is set. A read that the TLB does not
+//!   allow reads zeros and is not reported (mark D: the window is plain
+//!   memory, and a device read leaves no trace in it).
+//! - The subpage protection of an entry (bits 63 to 40, which Linux sets to
+//!   the whole page) and the DAPF are not modelled (mark D).
+//!
+//! The DART of a real T8103 is at a fixed place in front of a fixed master.
+//! Card Z9 places one in front of a test device (`vmlab-hv-vmm`'s
+//! `apple.rs`); later cards place the real ones.
+
+mod window;
+
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+use vm_memory::{Bytes, GuestAddress};
+
+use crate::{BusDevice, DeviceError, GuestMemory, IrqLine, Resettable, Snapshot};
+
+pub use window::Window;
+
+/// The size of the register block (`reg` of a DART of `t8103.dtsi`, and the
+/// least that Linux takes).
+pub const SIZE: u64 = 0x4000;
+/// The streams of a DART of the T8103 (`max_sid_count`).
+pub const STREAMS: usize = 16;
+/// The TTBRs of each stream.
+pub const TTBRS: usize = 4;
+/// The page: 16K (PARAMS1).
+pub const PAGE_SHIFT: u32 = 14;
+pub const PAGE: u64 = 1 << PAGE_SHIFT;
+/// The bits of a table index: a 16K table of 8-byte entries.
+const INDEX_BITS: u32 = PAGE_SHIFT - 3;
+const ENTRIES: u64 = 1 << INDEX_BITS;
+/// The output addresses: 36 bits (`oas` of `t8103`).
+pub const OUTPUT_BITS: u32 = 36;
+/// The bus addresses that one TTBR translates.
+pub const TTBR_SPAN_BITS: u32 = PAGE_SHIFT + 2 * INDEX_BITS;
+
+/// The register offsets.
+pub mod reg {
+    pub const PARAMS1: u64 = 0x000;
+    pub const PARAMS2: u64 = 0x004;
+    pub const STREAM_COMMAND: u64 = 0x020;
+    pub const STREAM_SELECT: u64 = 0x034;
+    pub const ERROR: u64 = 0x040;
+    pub const ERROR_ADDR_LO: u64 = 0x050;
+    pub const ERROR_ADDR_HI: u64 = 0x054;
+    pub const CONFIG: u64 = 0x060;
+    pub const STREAMS_ENABLE: u64 = 0x0fc;
+    pub const TCR: u64 = 0x100;
+    pub const TTBR: u64 = 0x200;
+}
+
+pub const PARAMS1_PAGE_SHIFT: u32 = 24;
+pub const PARAMS2_BYPASS: u32 = 1 << 0;
+pub const COMMAND_BUSY: u32 = 1 << 2;
+pub const COMMAND_INVALIDATE: u32 = 1 << 20;
+pub const ERROR_FLAG: u32 = 1 << 31;
+pub const ERROR_STREAM_SHIFT: u32 = 24;
+pub const CONFIG_LOCK: u32 = 1 << 15;
+pub const TCR_TRANSLATE: u32 = 1 << 7;
+pub const TCR_BYPASS: u32 = 1 << 8;
+pub const TCR_BYPASS_DAPF: u32 = 1 << 12;
+pub const TTBR_VALID: u32 = 1 << 31;
+const TTBR_ADDRESS: u32 = 0x00ff_ffff;
+
+/// The bits of a table entry.
+pub const PTE_VALID: u64 = 1 << 0;
+pub const PTE_NO_WRITE: u64 = 1 << 7;
+pub const PTE_NO_READ: u64 = 1 << 8;
+const PTE_ADDRESS: u64 = 0xf_ffff_f000;
+
+/// Why an access was not translated: the code of the error register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    NoTtbr,
+    NoPmd,
+    NoPte,
+    Write,
+    Read,
+}
+
+impl Fault {
+    pub fn code(self) -> u32 {
+        match self {
+            Fault::NoTtbr => 1 << 0,
+            Fault::NoPmd => 1 << 1,
+            Fault::NoPte => 1 << 2,
+            Fault::Write => 1 << 3,
+            Fault::Read => 1 << 4,
+        }
+    }
+}
+
+/// A page of the TLB: where it is, and whether a device may write it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Page {
+    pub address: u64,
+    pub write: bool,
+}
+
+/// What the TLB of a stream holds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Tlb {
+    /// No access.
+    #[default]
+    Off,
+    /// A bus address is the physical address.
+    Bypass,
+    /// The pages that the tables map, by bus page number.
+    Translate(std::collections::BTreeMap<u64, Page>),
+}
+
+/// The registers of one stream.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Stream {
+    tcr: u32,
+    ttbr: [u32; TTBRS],
+}
+
+/// The error register and the line it drives, which the DART and the
+/// windows of its streams share: a window reports the writes that it drops.
+pub(crate) struct Errors {
+    error: u32,
+    address: u64,
+    irq: Option<Arc<dyn IrqLine>>,
+}
+
+impl Errors {
+    /// Note a fault of `stream` at `address`, unless an error is held.
+    pub(crate) fn report(&mut self, stream: usize, address: u64, fault: Fault) {
+        if self.error & ERROR_FLAG != 0 {
+            return;
+        }
+        log::debug!("dart: stream {stream}: {fault:?} at {address:#x}");
+        self.error = ERROR_FLAG | ((stream as u32 & 0xf) << ERROR_STREAM_SHIFT) | fault.code();
+        self.address = address;
+        self.drive();
+    }
+
+    fn drive(&self) {
+        if let Some(irq) = &self.irq {
+            irq.set_level(self.error & ERROR_FLAG != 0);
+        }
+    }
+}
+
+/// A DART of the T8103.
+pub struct Dart {
+    name: String,
+    /// Guest RAM, where the tables are and what a page maps.
+    ram: GuestMemory,
+    bypass: bool,
+    config: u32,
+    enabled: u32,
+    select: u32,
+    streams: [Stream; STREAMS],
+    errors: Arc<Mutex<Errors>>,
+    windows: Vec<(usize, Window)>,
+}
+
+/// The registers in a snapshot.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    config: u32,
+    enabled: u32,
+    select: u32,
+    streams: Vec<Stream>,
+    error: u32,
+    address: u64,
+}
+
+impl Dart {
+    /// A DART named `name` in the log and in snapshots, in front of guest
+    /// RAM `ram`, with bypass supported or not.
+    pub fn new(name: impl Into<String>, ram: GuestMemory, bypass: bool) -> Self {
+        Self {
+            name: name.into(),
+            ram,
+            bypass,
+            config: 0,
+            enabled: 0,
+            select: 0,
+            streams: [Stream::default(); STREAMS],
+            errors: Arc::new(Mutex::new(Errors {
+                error: 0,
+                address: 0,
+                irq: None,
+            })),
+            windows: Vec::new(),
+        }
+    }
+
+    /// Wire the interrupt line.
+    pub fn set_irq(&mut self, irq: Arc<dyn IrqLine>) {
+        let mut errors = self.errors.lock();
+        errors.irq = Some(irq);
+        errors.drive();
+    }
+
+    /// The bus address space of `stream`, as the memory that the device
+    /// behind it is given in place of guest RAM. Guest RAM must be mapped
+    /// from a file (a memfd): the window maps its pages again.
+    pub fn window(&mut self, stream: usize) -> Result<GuestMemory, DeviceError> {
+        if stream >= STREAMS {
+            return Err(DeviceError::Memory(format!(
+                "{}: no stream {stream}",
+                self.name
+            )));
+        }
+        if let Some((_, window)) = self.windows.iter().find(|(sid, _)| *sid == stream) {
+            return Ok(window.memory());
+        }
+        let window = Window::new(self.ram.clone(), stream, self.errors.clone())?;
+        let memory = window.memory();
+        self.windows.push((stream, window));
+        Ok(memory)
+    }
+
+    /// The translation of a device access of `stream` at bus address
+    /// `iova`, from the registers and the tables now (not the TLB).
+    pub fn translate(&self, stream: usize, iova: u64, write: bool) -> Result<u64, Fault> {
+        match self.mode(stream) {
+            Mode::Off => Err(Fault::NoTtbr),
+            Mode::Bypass => Ok(iova),
+            Mode::Translate(ttbr) => {
+                let entry = walk(&self.ram, &ttbr, iova)?;
+                if write && entry & PTE_NO_WRITE != 0 {
+                    return Err(Fault::Write);
+                }
+                if !write && entry & PTE_NO_READ != 0 {
+                    return Err(Fault::Read);
+                }
+                Ok((entry & PTE_ADDRESS & !(PAGE - 1)) | (iova & (PAGE - 1)))
+            }
+        }
+    }
+
+    fn mode(&self, stream: usize) -> Mode {
+        let Some(registers) = self.streams.get(stream) else {
+            return Mode::Off;
+        };
+        if self.enabled & (1 << stream) == 0 {
+            return Mode::Off;
+        }
+        if self.bypass && registers.tcr & TCR_BYPASS != 0 {
+            return Mode::Bypass;
+        }
+        if registers.tcr & TCR_TRANSLATE != 0 {
+            return Mode::Translate(registers.ttbr);
+        }
+        Mode::Off
+    }
+
+    /// The TLB of `stream` made from the tables now.
+    pub fn tlb(&self, stream: usize) -> Tlb {
+        let ttbrs = match self.mode(stream) {
+            Mode::Off => return Tlb::Off,
+            Mode::Bypass => return Tlb::Bypass,
+            Mode::Translate(ttbrs) => ttbrs,
+        };
+        let mut pages = std::collections::BTreeMap::new();
+        // The windows end at the output addresses: TTBR 0 alone reaches
+        // into them with 16K pages.
+        let ttbr = ttbrs[0];
+        if ttbr & TTBR_VALID == 0 {
+            return Tlb::Translate(pages);
+        }
+        let mut table = vec![0u8; PAGE as usize];
+        let l1 = u64::from(ttbr & TTBR_ADDRESS) << 12;
+        let read = |address: u64, table: &mut [u8]| {
+            self.ram
+                .read_slice(table, GuestAddress(address))
+                .map(|()| true)
+                .unwrap_or(false)
+        };
+        if !read(l1, &mut table) {
+            return Tlb::Translate(pages);
+        }
+        let firsts: Vec<(u64, u64)> = table
+            .chunks_exact(8)
+            .enumerate()
+            .map(|(i, bytes)| (i as u64, u64::from_le_bytes(bytes.try_into().unwrap())))
+            .filter(|(_, entry)| entry & PTE_VALID != 0)
+            .collect();
+        for (i, entry) in firsts {
+            if !read(entry & PTE_ADDRESS, &mut table) {
+                continue;
+            }
+            for (j, bytes) in table.chunks_exact(8).enumerate() {
+                let pte = u64::from_le_bytes(bytes.try_into().unwrap());
+                if pte & PTE_VALID == 0 || pte & PTE_NO_READ != 0 {
+                    continue;
+                }
+                pages.insert(
+                    (i << INDEX_BITS) | j as u64,
+                    Page {
+                        address: pte & PTE_ADDRESS & !(PAGE - 1),
+                        write: pte & PTE_NO_WRITE == 0,
+                    },
+                );
+            }
+        }
+        Tlb::Translate(pages)
+    }
+
+    /// Invalidate the TLB of each stream in `streams`: its window takes the
+    /// translation of the tables now.
+    fn invalidate(&mut self, streams: u32) {
+        let tlbs: Vec<(usize, Tlb)> = self
+            .windows
+            .iter()
+            .filter(|(sid, _)| streams & (1 << sid) != 0)
+            .map(|(sid, _)| (*sid, self.tlb(*sid)))
+            .collect();
+        for (sid, tlb) in tlbs {
+            let ttbr = self.streams[sid].ttbr;
+            if let Some((_, window)) = self.windows.iter_mut().find(|(s, _)| *s == sid)
+                && let Err(error) = window.load(tlb, ttbr)
+            {
+                log::warn!("{}: stream {sid}: {error}", self.name);
+            }
+        }
+    }
+
+    fn locked(&self) -> bool {
+        self.config & CONFIG_LOCK != 0
+    }
+
+    pub fn read_register(&self, offset: u64) -> u32 {
+        match offset {
+            reg::PARAMS1 => PAGE_SHIFT << PARAMS1_PAGE_SHIFT,
+            reg::PARAMS2 => {
+                if self.bypass {
+                    PARAMS2_BYPASS
+                } else {
+                    0
+                }
+            }
+            // The command completes at once: busy reads 0.
+            reg::STREAM_COMMAND => 0,
+            reg::STREAM_SELECT => self.select,
+            reg::ERROR => self.errors.lock().error,
+            reg::ERROR_ADDR_LO => self.errors.lock().address as u32,
+            reg::ERROR_ADDR_HI => (self.errors.lock().address >> 32) as u32,
+            reg::CONFIG => self.config,
+            reg::STREAMS_ENABLE => self.enabled,
+            _ => match Self::stream_register(offset) {
+                Some((sid, None)) => self.streams[sid].tcr,
+                Some((sid, Some(n))) => self.streams[sid].ttbr[n],
+                None => 0,
+            },
+        }
+    }
+
+    pub fn write_register(&mut self, offset: u64, value: u32) {
+        match offset {
+            reg::STREAM_COMMAND => {
+                if value & COMMAND_INVALIDATE != 0 {
+                    self.invalidate(self.select);
+                }
+            }
+            reg::STREAM_SELECT => self.select = value & ((1 << STREAMS) - 1),
+            reg::ERROR => {
+                let mut errors = self.errors.lock();
+                errors.error &= !value;
+                if errors.error & ERROR_FLAG == 0 {
+                    errors.error = 0;
+                }
+                errors.drive();
+            }
+            // The lock holds until a reset.
+            reg::CONFIG => self.config |= value & CONFIG_LOCK,
+            reg::STREAMS_ENABLE => self.enabled = value & ((1 << STREAMS) - 1),
+            _ => {
+                if self.locked() {
+                    return;
+                }
+                match Self::stream_register(offset) {
+                    Some((sid, None)) => {
+                        self.streams[sid].tcr = value & (TCR_TRANSLATE | TCR_BYPASS | TCR_BYPASS_DAPF)
+                    }
+                    Some((sid, Some(n))) => {
+                        self.streams[sid].ttbr[n] = value & (TTBR_VALID | TTBR_ADDRESS)
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// The stream of a TCR (`None`) or of TTBR n (`Some(n)`).
+    fn stream_register(offset: u64) -> Option<(usize, Option<usize>)> {
+        let tcrs = reg::TCR..reg::TCR + 4 * STREAMS as u64;
+        let ttbrs = reg::TTBR..reg::TTBR + 4 * (STREAMS * TTBRS) as u64;
+        if tcrs.contains(&offset) {
+            Some((((offset - reg::TCR) / 4) as usize, None))
+        } else if ttbrs.contains(&offset) {
+            let n = ((offset - reg::TTBR) / 4) as usize;
+            Some((n / TTBRS, Some(n % TTBRS)))
+        } else {
+            None
+        }
+    }
+
+    fn power_on(&mut self) {
+        self.config = 0;
+        self.enabled = 0;
+        self.select = 0;
+        self.streams = [Stream::default(); STREAMS];
+        {
+            let mut errors = self.errors.lock();
+            errors.error = 0;
+            errors.address = 0;
+            errors.drive();
+        }
+        self.invalidate(u32::MAX);
+    }
+}
+
+/// The page entry of `iova` in the tables of the TTBRs `ttbr` in `ram`, or
+/// why there is none.
+pub(crate) fn walk(ram: &GuestMemory, ttbr: &[u32; TTBRS], iova: u64) -> Result<u64, Fault> {
+    // An entry of a table: what is not RAM reads 0.
+    let entry = |address: u64| {
+        ram.read_obj::<u64>(GuestAddress(address))
+            .map(u64::from_le)
+            .unwrap_or(0)
+    };
+    let index = (iova >> TTBR_SPAN_BITS) as usize;
+    let ttbr = *ttbr.get(index).ok_or(Fault::NoTtbr)?;
+    if ttbr & TTBR_VALID == 0 {
+        return Err(Fault::NoTtbr);
+    }
+    let l1 = u64::from(ttbr & TTBR_ADDRESS) << 12;
+    let l1_index = (iova >> (PAGE_SHIFT + INDEX_BITS)) & (ENTRIES - 1);
+    let table = entry(l1 + l1_index * 8);
+    if table & PTE_VALID == 0 {
+        return Err(Fault::NoPmd);
+    }
+    let l2_index = (iova >> PAGE_SHIFT) & (ENTRIES - 1);
+    let pte = entry((table & PTE_ADDRESS) + l2_index * 8);
+    if pte & PTE_VALID == 0 {
+        return Err(Fault::NoPte);
+    }
+    Ok(pte)
+}
+
+/// How a stream reaches memory.
+enum Mode {
+    Off,
+    Bypass,
+    Translate([u32; TTBRS]),
+}
+
+impl BusDevice for Dart {
+    fn read(&mut self, offset: u64, data: &mut [u8]) {
+        let value = self.read_register(offset & !3).to_le_bytes();
+        for (byte, value) in data
+            .iter_mut()
+            .zip(value.iter().chain(std::iter::repeat(&0)))
+        {
+            *byte = *value;
+        }
+    }
+
+    fn write(&mut self, offset: u64, data: &[u8]) {
+        let mut value = [0; 4];
+        for (value, byte) in value.iter_mut().zip(data) {
+            *value = *byte;
+        }
+        self.write_register(offset & !3, u32::from_le_bytes(value));
+    }
+}
+
+impl Resettable for Dart {
+    fn reset(&mut self) -> Result<(), DeviceError> {
+        self.power_on();
+        Ok(())
+    }
+}
+
+/// The registers. A restore loads the TLB of every stream from the tables
+/// in the restored RAM: what a device sees is the translation of the
+/// tables, as after an invalidation.
+impl Snapshot for Dart {
+    fn state_id(&self) -> String {
+        self.name.clone()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        let errors = self.errors.lock();
+        super::save_json(
+            &self.name,
+            &Saved {
+                config: self.config,
+                enabled: self.enabled,
+                select: self.select,
+                streams: self.streams.to_vec(),
+                error: errors.error,
+                address: errors.address,
+            },
+        )
+    }
+
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        let saved: Saved = super::load_json(&self.name, state)?;
+        let streams: [Stream; STREAMS] = saved.streams.try_into().map_err(|_| {
+            DeviceError::State(format!("{}: the snapshot has another stream count", self.name))
+        })?;
+        self.config = saved.config;
+        self.enabled = saved.enabled;
+        self.select = saved.select;
+        self.streams = streams;
+        {
+            let mut errors = self.errors.lock();
+            errors.error = saved.error;
+            errors.address = saved.address;
+            errors.drive();
+        }
+        self.invalidate(u32::MAX);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;
