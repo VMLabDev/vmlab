@@ -33,7 +33,7 @@ const NZCV: u32 = 0xda10;
 const FPCR: u32 = 0xda20;
 const FPSR: u32 = 0xda21;
 
-fn trap(b: &mut Builder, trap: Trap) -> Lifted {
+pub(super) fn trap(b: &mut Builder, trap: Trap) -> Lifted {
     b.trap(trap);
     Lifted::Branch
 }
@@ -81,9 +81,10 @@ pub fn hint(b: &mut Builder, _record: Record, f: &HintI) -> Lifted {
 }
 
 /// The hints that have a record of their own: `NOP`, the pointer
-/// authentication hints, `CHKFEAT`. All are NOPs on this CPU.
-pub fn no_operands(_b: &mut Builder, _record: Record) -> Lifted {
-    Lifted::Next
+/// authentication hints, `CHKFEAT`. All are NOPs on this CPU, but the PAC
+/// hints on a model with pointer authentication (card Y13).
+pub fn no_operands(b: &mut Builder, record: Record) -> Lifted {
+    super::pauth::hint(b, record).unwrap_or(Lifted::Next)
 }
 
 /// The two records of `SimpleSystemI`: `CFINV` of FlagM, and `SB`, the

@@ -34,6 +34,7 @@ selected = [
     "flagm2",
     "frint",
     "sb",
+    "pauth",
 ]
 
 # Armv8.0-A as QEMU's cortex-a53 has it: the base, FP, AdvSIMD, AES and PMULL,
@@ -103,3 +104,9 @@ features = ["FRInt3264"]
 # I15: the speculation barrier, v8.5.
 [set.sb]
 features = ["SB"]
+
+# I16: pointer authentication, v8.3 (card Y13, Q2). Its records decode only
+# for a model that has the set; the PAC instructions of the hint space are
+# records of the base and stay NOPs on a model without it.
+[set.pauth]
+features = ["PAuth"]

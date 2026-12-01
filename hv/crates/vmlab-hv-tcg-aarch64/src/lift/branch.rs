@@ -122,10 +122,19 @@ pub fn register(b: &mut Builder, record: Record, f: &BranchReg) -> Lifted {
         b.trap(Trap::BranchRegister {
             rn: f.rn as u8,
             link: link_register,
+            auth: None,
         });
         return Lifted::Branch;
     }
-    let mut target = b.x(f.rn, 64);
+    let target = b.x(f.rn, 64);
+    to_register(b, target, link_register)
+}
+
+/// A branch to the address `target`, with X30 the next instruction where
+/// `link`: `BR`, `BLR`, `RET` and the branches of pointer authentication
+/// (card Y13), on the jump cache. A `BR` or a `BLR` on a model with BTI
+/// goes to the loop instead (`Trap::BranchRegister`).
+pub fn to_register(b: &mut Builder, mut target: ScalarId, link_register: bool) -> Lifted {
     // With tagged addresses the PC does not keep the tag: in a half whose
     // TCR.TBI is set, the top byte becomes the bit 55 repeated (card C8).
     let tbi = b.context().tbi;

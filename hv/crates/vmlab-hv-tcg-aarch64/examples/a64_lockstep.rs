@@ -8,7 +8,7 @@
 //!       [--encodings <trace.txt>]... [--corpus-out <file>] [--samples N]
 //!       [--executed-corpus <file>]
 //!       [--probe <hex word>,<hex word>...] [--probe-offset <hex>]
-//!       [--leader cortex-a53|neoverse-n1|max|max-bti]
+//!       [--leader cortex-a53|neoverse-n1|max|max-pauth|max-bti]
 //!
 //! Two phases. The random phase runs rounds of random instructions until
 //! each format class of the group has `--per-class` instructions that both
@@ -179,6 +179,9 @@ fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
         // Card Z4 of phase asahi (E8): the streams of `system` at EL2 with
         // E2H and TGE, on `virt,virtualization=on`.
         "el2" => STREAM_FORMATS.to_vec(),
+        // Card Y13 of phase-aarch64-v8x: the streams of `system` with the
+        // PAC instructions, against `max-pauth`.
+        "pauth" | "y13" => vmlab_hv_tcg_aarch64::oracle::system::pauth::formats(),
         "mmu" | "c8" | "walk" | "el2-mmu" | "bti" => vec![FormatClass::SystemXtI],
         "simd" => SIMD_FORMATS.to_vec(),
         "crypto" => CRYPTO_FORMATS.to_vec(),
@@ -224,7 +227,7 @@ fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
         }
         other => {
             return Err(format!(
-                "the group {other} is not known: dp-immediate, branch, c1, dp-register, c2, fp, all, loadstore, ordered, flags, atomic, y4, system, c6, el2, mmu, c8, walk, simd, crypto, c7, v8x-simd, sha3, y8, or one format class of c7 by its name"
+                "the group {other} is not known: dp-immediate, branch, c1, dp-register, c2, fp, all, loadstore, ordered, flags, atomic, y4, system, c6, el2, mmu, c8, walk, simd, crypto, c7, v8x-simd, sha3, y8, pauth, y13, or one format class of c7 by its name"
             )
             .into());
         }
@@ -675,7 +678,7 @@ fn main() -> Result<(), Failure> {
             "--leader" => {
                 let name = value()?;
                 lead = Lead::named(&name).ok_or(format!(
-                    "the leader {name} is not known: cortex-a53, neoverse-n1, max or max-bti"
+                    "the leader {name} is not known: cortex-a53, neoverse-n1, max, max-pauth or max-bti"
                 ))?;
             }
             "--probe-offset" => {
@@ -755,7 +758,11 @@ fn main() -> Result<(), Failure> {
     let translated = walk || walk_16k || translated_group(&group_name);
     // A group of system instructions also compares the system registers, and
     // its streams hold FP instructions too.
-    let system = formats == STREAM_FORMATS || translated;
+    let pauth = matches!(group_name.as_str(), "pauth" | "y13");
+    if pauth && lead != Lead::MaxPauth {
+        return Err("the group pauth runs with the leader max-pauth".into());
+    }
+    let system = formats == STREAM_FORMATS || translated || pauth;
     // The group `el2` (card Z4 of phase asahi, E8) runs `vmlab-v8.5-el2`
     // at EL2 against `max` with `virtualization=on`.
     let el2 = matches!(group_name.as_str(), "el2" | "el2-mmu");
@@ -940,7 +947,11 @@ fn main() -> Result<(), Failure> {
             break;
         }
         if system {
-            let words = generator.system_image(IMAGE_BASE, SYSTEM_IMAGE_WORDS);
+            let words = if pauth {
+                generator.pauth_image(IMAGE_BASE, SYSTEM_IMAGE_WORDS)
+            } else {
+                generator.system_image(IMAGE_BASE, SYSTEM_IMAGE_WORDS)
+            };
             let mut first = start(&mut generator, IMAGE_BASE + TABLE_BYTES);
             if el2 {
                 first.cpsr = first.cpsr & 0xf000_0000 | el2::CPSR_EL2H;
