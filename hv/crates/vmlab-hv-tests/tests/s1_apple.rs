@@ -2016,5 +2016,5 @@ fn linux_reboots_and_powers_off_through_the_smc_and_its_clock_is_the_host_clock(
     }) {
         eprintln!("vmlab-hv: {line}");
     }
-    assert!(!hv.contains("refused"), "the SMC refused a message\n{hv}");
+    assert!(!hv.contains("smc: message"), "the SMC refused a message\n{hv}");
 }
