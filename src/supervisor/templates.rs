@@ -347,9 +347,36 @@ pub struct BuildTarget {
     pub variants: Option<Vec<String>>,
 }
 
+/// Cancel a build when the client that started it goes away (template
+/// rebuild F5): `client_gone` is that client's connection, fired when it
+/// closes. A CLI interrupted, killed or hung up on leaves nobody following
+/// the build, and a build nobody follows still holds the one-build rule's
+/// claim and a build VM. Watching ends once `finished` fires, so a build
+/// that ended on its own is never reported as abandoned.
+fn stop_when_client_leaves(
+    client_gone: tokio_util::sync::CancellationToken,
+    cancel: tokio_util::sync::CancellationToken,
+    finished: tokio_util::sync::CancellationToken,
+    log: crate::scripting::OutputSink,
+) {
+    tokio::spawn(async move {
+        tokio::select! {
+            () = finished.cancelled() => {}
+            () = client_gone.cancelled() => {
+                if !cancel.is_cancelled() && !finished.is_cancelled() {
+                    log("the client that started this build went away; stopping the build".into());
+                    cancel.cancel();
+                }
+            }
+        }
+    });
+}
+
 /// `template.build`: kick off a background build of `template` from the lab's
 /// config, streaming progress as `template.op.*` events. Returns as soon as
-/// the build is claimed and spawned.
+/// the build is claimed and spawned. With `client_gone`, the build is
+/// cancelled when that connection closes ([`stop_when_client_leaves`]).
+#[allow(clippy::too_many_arguments)]
 pub async fn start_build(
     sup: Arc<Supervisor>,
     lab: String,
@@ -358,6 +385,7 @@ pub async fn start_build(
     arch: Option<String>,
     target: BuildTarget,
     file: Option<PathBuf>,
+    client_gone: Option<tokio_util::sync::CancellationToken>,
 ) -> Result<Value, CommandError> {
     let BuildTarget { version, variants } = target;
     let (def, profiles) = {
@@ -391,7 +419,14 @@ pub async fn start_build(
         template.clone(),
         "build",
     );
+    let finished = tokio_util::sync::CancellationToken::new();
+    if let Some(client_gone) = client_gone {
+        stop_when_client_leaves(client_gone, cancel.clone(), finished.clone(), log.clone());
+    }
     tokio::spawn(async move {
+        // Declared first so it drops last: the watch on the client ends only
+        // after the claim is released.
+        let _finished = finished.drop_guard();
         let _guard = guard;
         let store = TemplateStore::new(crate::paths::template_store_dir());
         let ready_sup = sup.clone();
@@ -682,6 +717,136 @@ mod tests {
         ops.cancel("lab1", "x86_64", "base", "build").unwrap();
         assert!(x86.cancel_token().is_cancelled());
         assert!(!arm.cancel_token().is_cancelled());
+    }
+
+    /// A fake build behind a real supervisor socket: the handler claims the
+    /// op as `template.build` does, ties it to the connection with
+    /// [`stop_when_client_leaves`], and the build runs until it is cancelled.
+    struct FakeBuilds {
+        ops: TemplateOps,
+        attached: bool,
+        logged: Arc<Mutex<Vec<String>>>,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::proto::server::Handler<crate::proto::SupRequest> for FakeBuilds {
+        async fn handle(
+            &self,
+            _req: crate::proto::SupRequest,
+            stream: &crate::proto::server::Streamer,
+        ) -> Result<Value, CommandError> {
+            let guard = self.ops.try_begin("lab1", "x86_64", "base", "build")?;
+            let cancel = guard.cancel_token();
+            let finished = tokio_util::sync::CancellationToken::new();
+            if self.attached {
+                let logged = self.logged.clone();
+                let log: crate::scripting::OutputSink =
+                    Arc::new(move |line| logged.lock_recover().push(line));
+                stop_when_client_leaves(
+                    stream.disconnect_token(),
+                    cancel.clone(),
+                    finished.clone(),
+                    log,
+                );
+            }
+            let cancelled = self.cancelled.clone();
+            tokio::spawn(async move {
+                let _finished = finished.drop_guard();
+                let _guard = guard;
+                cancel.cancelled().await;
+                // The build's own teardown: its VM forced down, its working
+                // directory removed.
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            Ok(json!({"started": true}))
+        }
+    }
+
+    async fn fake_build_then_drop_client(attached: bool) -> (TemplateOps, Arc<FakeBuilds>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("sup.sock");
+        let ops = TemplateOps::default();
+        let handler = Arc::new(FakeBuilds {
+            ops: ops.clone(),
+            attached,
+            logged: Arc::default(),
+            cancelled: Arc::default(),
+        });
+        let server =
+            crate::proto::server::Server::<crate::proto::SupRequest>::bind(&sock, handler.clone())
+                .await
+                .unwrap();
+        let client = crate::proto::client::SupClient::connect(&sock)
+            .await
+            .unwrap();
+        client
+            .send(crate::proto::SupRequest::TemplateStatus {})
+            .await
+            .unwrap();
+        assert_eq!(ops.running().len(), 1, "the fake build is running");
+        // The CLI killed: its connection closes without a stop request.
+        drop(client);
+        // Give an attached build's teardown time to run.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        drop(server);
+        (ops, handler)
+    }
+
+    /// Template rebuild F5: a CLI that dies while following its build takes
+    /// the build with it. The supervisor cancels it, the build tears itself
+    /// down and releases the claim, so a second build is not refused by a
+    /// build nobody follows — nor run beside it.
+    #[tokio::test]
+    async fn a_build_stops_when_the_client_that_started_it_goes_away() {
+        let (ops, handler) = fake_build_then_drop_client(true).await;
+        assert!(
+            handler.cancelled.load(std::sync::atomic::Ordering::SeqCst),
+            "the build was cancelled"
+        );
+        assert!(ops.running().is_empty(), "the claim is released");
+        let logged = handler.logged.lock_recover().clone();
+        assert!(
+            logged.iter().any(|line| line.contains("went away")),
+            "the build log says why it stopped: {logged:?}"
+        );
+        ops.try_begin("lab1", "x86_64", "base", "build")
+            .expect("a new build may start");
+    }
+
+    /// An unattached build (a client that predates `attached`, or one that
+    /// asks to detach) keeps running when its client leaves, and only
+    /// `template.stop_build` ends it.
+    #[tokio::test]
+    async fn an_unattached_build_outlives_its_client() {
+        let (ops, handler) = fake_build_then_drop_client(false).await;
+        assert!(!handler.cancelled.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(ops.running().len(), 1);
+        ops.cancel("lab1", "x86_64", "base", "build").unwrap();
+    }
+
+    /// A build that ended on its own is not cancelled, nor reported as
+    /// abandoned, when its client leaves afterwards.
+    #[tokio::test]
+    async fn a_finished_build_is_not_stopped_by_its_client_leaving() {
+        let gone = tokio_util::sync::CancellationToken::new();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let finished = tokio_util::sync::CancellationToken::new();
+        let logged: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink = logged.clone();
+        stop_when_client_leaves(
+            gone.clone(),
+            cancel.clone(),
+            finished.clone(),
+            Arc::new(move |line| sink.lock_recover().push(line)),
+        );
+        finished.cancel();
+        tokio::task::yield_now().await;
+        gone.cancel();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!cancel.is_cancelled());
+        assert!(logged.lock_recover().is_empty());
     }
 
     /// `vmlab daemon stop` with a build in flight (VML-100): the shutdown

@@ -1183,6 +1183,12 @@ vocabulary! {
             /// the newest, or the one `version` pins — instead of the whole
             /// template.
             #[serde(default)] variants: Option<Vec<String>>,
+            /// Tie the build to the connection that asked for it: when that
+            /// connection closes — the CLI interrupted, killed or gone — the
+            /// supervisor cancels the build, which stops its build VM and
+            /// removes its working directory. Off, the build outlives its
+            /// client and only `template.stop_build` ends it.
+            #[serde(default)] attached: bool,
         },
         /// Abort a running build.
         TemplateStopBuild = "template.stop_build" {
@@ -1652,6 +1658,7 @@ mod tests {
                 version: None,
                 file: None,
                 variants: None,
+                attached: false,
             }
         );
     }
