@@ -839,7 +839,8 @@ impl Side {
     ///
     /// That one comes after the permission faults of both stages, as on
     /// QEMU's `max`: stage 1 has decided before stage 2 gives the memory
-    /// type. An access of EL0 when `user`.
+    /// type. An access of EL0 when `user`, of `bytes` bytes, which QEMU
+    /// takes as one of stage 1 where it leaves its 4K page.
     #[cold]
     fn alignment_fault<M: Memory>(
         &mut self,
@@ -847,9 +848,14 @@ impl Side {
         va: u64,
         kind: Kind,
         user: bool,
+        bytes: u8,
     ) -> mmu::Fault {
         let controls = *self.mmu.controls();
-        if controls.stage2.is_none() || !controls.enabled || controls.strict_alignment {
+        if controls.stage2.is_none()
+            || !controls.enabled
+            || controls.strict_alignment
+            || (va & 0xfff) + u64::from(bytes) > 0x1000
+        {
             return mmu::Fault::ALIGNMENT;
         }
         let s1 = match Mmu::walk_stages_with(&controls, memory, va, kind == Kind::Execute, false) {
@@ -2450,7 +2456,7 @@ fn device_faults<M: Memory>(
     if va & u64::from(mask) == 0 || !side.unaligned_faults(memory, va, kind, mask + 1, user) {
         return Ok(());
     }
-    let fault = Fault::Abort(side.alignment_fault(memory, va, kind, user), va);
+    let fault = Fault::Abort(side.alignment_fault(memory, va, kind, user, mask + 1), va);
     Err(Failed::Access(fault, kind == Kind::Write))
 }
 
@@ -2721,8 +2727,14 @@ impl Compiled {
         let kind = if write { Kind::Write } else { Kind::Read };
         let user = side.user || unprivileged;
         if always || side.unaligned_faults(memory, address, kind, device, user) {
-            let fault = Fault::Abort(side.alignment_fault(memory, address, kind, user), address);
-            return Err((exit, Failed::Access(fault, write)));
+            // An alignment that the access asks whatever the memory is, as
+            // an exclusive or an ordered one, is of stage 1 always.
+            let fault = if always {
+                mmu::Fault::ALIGNMENT
+            } else {
+                side.alignment_fault(memory, address, kind, user, device)
+            };
+            return Err((exit, Failed::Access(Fault::Abort(fault, address), write)));
         }
         Ok(())
     }
