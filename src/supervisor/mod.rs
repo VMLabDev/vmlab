@@ -1142,7 +1142,7 @@ struct SupervisorHandler {
 
 #[async_trait::async_trait]
 impl Handler<SupRequest> for SupervisorHandler {
-    async fn handle(&self, req: SupRequest, _stream: &Streamer) -> Result<Value, CommandError> {
+    async fn handle(&self, req: SupRequest, stream: &Streamer) -> Result<Value, CommandError> {
         let sup = &self.sup;
         if sup.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
             return match req {
@@ -1228,6 +1228,7 @@ impl Handler<SupRequest> for SupervisorHandler {
                 version,
                 file,
                 variants,
+                attached,
             } => {
                 templates::start_build(
                     sup.clone(),
@@ -1237,6 +1238,7 @@ impl Handler<SupRequest> for SupervisorHandler {
                     arch,
                     templates::BuildTarget { version, variants },
                     file,
+                    attached.then(|| stream.disconnect_token()),
                 )
                 .await
             }
