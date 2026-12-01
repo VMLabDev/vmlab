@@ -868,10 +868,10 @@ pub fn walk_stages(
                 return Err(fault(FaultKind::Permission, page.level).in_stage2(ipa, true, 0, 0));
             }
             // HCR_EL2.PTW takes Device memory of stage 2 away from it: a
-            // permission fault at the level of the walk of stage 1, as QEMU's
-            // `max` reports it (the lockstep `el2-s2` of card Z20).
+            // permission fault of level 0, as QEMU's `max` reports it, not
+            // the level of either walk (the lockstep `el2-s2` of card Z20).
             if stage2.ptw && page.flags & flag::DEVICE != 0 {
-                return Err(fault(FaultKind::Permission, level).in_stage2(ipa, true, 0, 0));
+                return Err(fault(FaultKind::Permission, 0).in_stage2(ipa, true, 0, 0));
             }
             read(page.page | (ipa & 0xfff)).ok_or(fault(FaultKind::ExternalOnWalk, level))
         };
