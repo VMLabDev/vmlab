@@ -4,6 +4,7 @@
 
 pub mod crypto;
 pub mod fp;
+pub mod pauth;
 pub mod sha3;
 pub mod simd;
 pub mod softfloat;

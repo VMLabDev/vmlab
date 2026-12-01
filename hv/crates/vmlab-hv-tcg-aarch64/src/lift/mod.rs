@@ -10,6 +10,7 @@ pub mod flagm;
 pub mod fp;
 pub mod integer;
 pub mod loadstore;
+pub mod pauth;
 pub mod register;
 pub mod simd;
 pub mod system;
@@ -420,6 +421,15 @@ pub fn lift(builder: &mut Builder, decoded: &Decoded) -> Lifted {
             crypto::lift_sha3(builder, record, word!(record, f; imm, vd, vm, vn))
         }
         Fields::CryptoRRTied_2D(f) => crypto::lift_sha3(builder, record, word!(record, f; vd, vn)),
+        // Pointer authentication (phase-aarch64-v8x I16, card Y13).
+        Fields::SignAuthOneData(f) => pauth::one_data(builder, record, f),
+        Fields::SignAuthZero(f) => pauth::zero(builder, record, f),
+        Fields::ClearAuth(f) => pauth::clear(builder, record, f),
+        Fields::SignAuthTwoOperand(f) => pauth::generic(builder, record, f),
+        Fields::AuthBranchTwoOperands(f) => pauth::branch_two(builder, record, f),
+        Fields::AuthOneOperand(f) => pauth::branch_one(builder, record, f),
+        Fields::AuthReturn(_) => pauth::return_auth(builder, record),
+        Fields::BaseAuthLoad(f) => pauth::load(builder, record, f),
         Fields::ExceptionGeneration(fields) => system::exception(builder, record, fields),
         Fields::UDFType(fields) => system::udf(builder, record, fields),
         Fields::SpecialReturn(_) => system::special_return(builder, record),
@@ -466,6 +476,7 @@ pub const LIFTED_SETS: Features = Features(
         | Features::SET_FLAGM2.0
         | Features::SET_SB.0
         | Features::SET_LSE.0
+        | Features::SET_PAUTH.0
         | crate::sysreg::Y8_SETS.0,
 );
 
