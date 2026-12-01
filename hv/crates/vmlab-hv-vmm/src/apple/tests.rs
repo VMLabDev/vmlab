@@ -569,9 +569,17 @@ fn the_machine_places_the_test_dart_and_its_device_outside_the_adt() {
     );
     let back = adt::decode(&adt::encode(&tree(&desc)).unwrap()).unwrap();
     let arm_io = back.at("/arm-io").unwrap();
+    // The only DARTs of the ADT are the `dart-usb` nodes of card Z13, which
+    // m1n1 powers the type C ports up by; none of them is the test DART.
     for child in &arm_io.children {
         let name = child.name().unwrap_or_default();
-        assert!(!name.contains("dart"), "{name}");
+        assert!(
+            !name.contains("dart") || name.starts_with("dart-usb"),
+            "{name}"
+        );
+        if name.starts_with("dart-usb") {
+            assert_ne!(resolve(&back, &format!("/arm-io/{name}")).0, map::TEST_DART);
+        }
     }
 }
 
