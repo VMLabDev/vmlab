@@ -726,7 +726,7 @@ fn virt_hardware_refusals(name: &str, h: &ResolvedVm, why: &mut Vec<String>) {
         .filter(|model| !VIRT_CPU_MODELS.contains(model))
     {
         refuse(
-            &format!("cpu_model = \"{model}\""),
+            &format!("a `cpu_model` of \"{model}\""),
             "name one of its CPU models, `vmlab-v8.0` (the default) or `vmlab-v8.5`",
         );
     }
