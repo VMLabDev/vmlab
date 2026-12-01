@@ -1174,6 +1174,90 @@ pub static V8_5_EL2: CpuModel = CpuModel {
     extensions: V8_5_EXTENSIONS.with(Extensions::EL2),
 };
 
+/// The ID registers of `apple-m1` that both of its core types share (card
+/// Z3 of phase asahi, C2): those of `vmlab-v8.5`, whose sets and system
+/// features are the feature line that Linux prints on an M1 (C3) less
+/// pointer authentication (C4, C8). No open text lists the ID register
+/// values of an M1 (C2), so each field that the line does not show is
+/// ours: 40 bits of physical address and 16 bits of ASID, the debug
+/// counts and the cache type of the table. `AIDR_EL1` (W1, "System
+/// Registers") is 0: no `MUL53`, no page compression, no state retention
+/// across a deep WFI, no AMX, no TSO bit, no GXF, no APFLG and no PSRV,
+/// which is what this model has (A5, C8). EL2 is absent in the
+/// identification as it is in the model until the entry at EL2 (card Z5).
+const APPLE_M1_RESETS: [(&str, u64); 8] = [
+    ("ID_AA64PFR0_EL1", 0x0001_0000_1011_0011),
+    ("ID_AA64PFR1_EL1", 0x20),
+    ("ID_AA64ISAR0_EL1", 0x0221_1001_1021_2120),
+    ("ID_AA64ISAR1_EL1", 0x0111_0021_1002),
+    ("ID_AA64MMFR1_EL1", 0x0021_1000),
+    ("ID_AA64MMFR2_EL1", 0x1000_0011_0000_0010),
+    ("ID_AA64MMFR0_EL1", 0x0f10_0022),
+    ("AIDR_EL1", 0),
+];
+
+/// `APPLE_M1_RESETS` and the `MIDR_EL1` of a core type.
+const fn apple_m1_resets(midr: u64) -> [(&'static str, u64); 9] {
+    let mut resets = [("MIDR_EL1", midr); 9];
+    let mut at = 0;
+    while at < APPLE_M1_RESETS.len() {
+        resets[at + 1] = APPLE_M1_RESETS[at];
+        at += 1;
+    }
+    resets
+}
+
+const APPLE_M1_ICESTORM_RESETS: [(&str, u64); 9] = apple_m1_resets(0x611f_0221);
+const APPLE_M1_FIRESTORM_RESETS: [(&str, u64); 9] = apple_m1_resets(0x611f_0231);
+
+/// The cache geometry of an M1 core with 64-byte lines (C1): the sizes
+/// that Apple publishes for each core type, with ways that are ours.
+/// Icestorm: a data cache of 64 KiB (8 ways), an instruction cache of 128
+/// KiB (8 ways) and the E cluster's level 2 of 4 MiB (16 ways).
+const CCSIDR_ICESTORM: [u64; 16] = {
+    let mut values = [0; 16];
+    values[0] = 0x700f_e03a;
+    values[1] = 0x201f_e03a;
+    values[2] = 0x71ff_e07a;
+    values
+};
+
+/// Firestorm: a data cache of 128 KiB (8 ways), an instruction cache of
+/// 192 KiB (6 ways) and the P cluster's level 2 of 12 MiB (12 ways).
+const CCSIDR_FIRESTORM: [u64; 16] = {
+    let mut values = [0; 16];
+    values[0] = 0x701f_e03a;
+    values[1] = 0x203f_e02a;
+    values[2] = 0x77ff_e05a;
+    values
+};
+
+/// The CPU model `apple-m1` (card Z3 of phase asahi, C1 to C3), in its two
+/// core types: the Icestorm cores of the E cluster, part 0x22, and the
+/// Firestorm cores of the P cluster, part 0x23, both of implementer 0x61
+/// (W1). The variant and the revision of `MIDR_EL1` are 1 and 1, ours (no
+/// open text gives them; m1n1 picks its per-core setup by the part and
+/// this revision). The two differ in `MIDR_EL1`, in the cache geometry and
+/// in the Apple registers that the machine adds (the HID and EHID rows);
+/// the decoder and the lifters are the same. A machine gives each vCPU the
+/// model of its core. Not in `MODELS`: only the Apple M1 machine has it.
+pub static APPLE_M1_ICESTORM: CpuModel = CpuModel {
+    name: "apple-m1",
+    resets: &APPLE_M1_ICESTORM_RESETS,
+    ccsidr: CCSIDR_ICESTORM,
+    features: V8_5.features,
+    extensions: V8_5_EXTENSIONS,
+};
+
+/// The Firestorm core of `apple-m1`.
+pub static APPLE_M1_FIRESTORM: CpuModel = CpuModel {
+    name: "apple-m1",
+    resets: &APPLE_M1_FIRESTORM_RESETS,
+    ccsidr: CCSIDR_FIRESTORM,
+    features: V8_5.features,
+    extensions: V8_5_EXTENSIONS,
+};
+
 /// The sets of card Y8 (phase-aarch64-v8x L4 to L8).
 pub const Y8_SETS: Features = Features::SET_FP16
     .union(Features::SET_FHM)

@@ -359,6 +359,19 @@ asahi-z2 dir='target/asahi-z2':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_M1N1="$src/build/m1n1.macho" VMLAB_HV_TEST_APPLE_LINUX="$boot" VMLAB_HV_TEST_APPLE_PROXYCLIENT="$src/proxyclient" VMLAB_HV_TEST_APPLE_P4="uv run --no-project --with pyserial==3.5 --with construct==2.10.70 python3 -I $PWD/scripts/asahi-proxy-p4.py" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1
 
+# Run the proof of asahi Z3 at the seam: m1n1 v1.9.9 and Linux with its initramfs of Z2, built from their pinned sources in dir (P7), on the machine with cpu_model apple-m1 at 8 vCPUs; m1n1 names both core types with no undefined register in the log, and Linux prints the feature line of the model
+[group('test')]
+asahi-z3 dir='target/asahi-z2':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	boot=$(scripts/asahi-linux.sh "{{dir}}/linux" "$src/build/m1n1.macho")
+	[ -n "$boot" ] && [ -s "$boot" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_LINUX="$boot" cargo test --release -p vmlab-hv-tests --test s1_apple m1n1_names_both_core_types -- --nocapture --test-threads 1
+
 # Run the proof of asahi Z7: m1n1 v1.9.9 (a development build) and Linux with virtio-mmio built from their pinned sources in dir (P7), with an ext4 root image; Linux mounts its root from virtio-blk beside the Apple devices and gets a DHCP lease on virtio-net
 [group('test')]
 asahi-z7 dir='target/asahi-z7':
