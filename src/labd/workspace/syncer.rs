@@ -2862,7 +2862,12 @@ async fn pass(
         pending
             .links_refused
             .iter()
-            .filter(|said| carried.actions.iter().all(|action| action.path() != said.path))
+            .filter(|said| {
+                carried
+                    .actions
+                    .iter()
+                    .all(|action| action.path() != said.path)
+            })
             .filter(|said| {
                 std::fs::symlink_metadata(workspace.host_root.join(&said.path))
                     .is_ok_and(|meta| meta.file_type().is_symlink())
@@ -6798,7 +6803,11 @@ mod tests {
             })
             .await
         };
-        assert!(refused, "the refusal was never reported: {:?}", syncer.report());
+        assert!(
+            refused,
+            "the refusal was never reported: {:?}",
+            syncer.report()
+        );
 
         // Two captures, each with its pre-flight flush: both go ahead.
         syncers.before_capture("dev01", None, false).await.unwrap();
