@@ -1,0 +1,242 @@
+//! Unit tests of the port controller (P3 of phase asahi) against the
+//! conversations of Linux's `tipd/core.c` and of m1n1's `src/tps6598x.c`
+//! (W4, W2), through the I2C controller as each driver puts them into its
+//! FIFO.
+
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+
+use super::*;
+use crate::apple::i2c::{
+    I2cController, MRXFIFO, MRXFIFO_EMPTY, MTXFIFO, MTXFIFO_READ, MTXFIFO_START, MTXFIFO_STOP,
+    SMSTA, SMSTA_MTN, SMSTA_XEN,
+};
+
+const ADDRESS: u32 = 0x38;
+
+struct Bus {
+    i2c: I2cController,
+    hpm: Arc<Mutex<Cd321x>>,
+}
+
+impl Bus {
+    fn new() -> Self {
+        let mut i2c = I2cController::new("apple/i2c0");
+        let hpm = Arc::new(Mutex::new(Cd321x::new("apple/hpm0")));
+        i2c.attach(ADDRESS as u8, hpm.clone());
+        Self { i2c, hpm }
+    }
+
+    fn tx(&mut self, entry: u32) {
+        self.i2c.write_register(MTXFIFO, entry);
+    }
+
+    fn end(&mut self) {
+        let status = self.i2c.read_register(SMSTA);
+        assert_eq!(
+            status & (SMSTA_XEN | SMSTA_MTN),
+            SMSTA_XEN,
+            "status {status:#x}"
+        );
+        self.i2c.write_register(SMSTA, SMSTA_XEN);
+    }
+
+    /// Linux's `tps6598x_block_read` with the I2C protocol: two messages,
+    /// the register then a read of `len + 1`, and the first byte is the
+    /// register's length.
+    fn linux_read(&mut self, register: u8, len: usize) -> (u8, Vec<u8>) {
+        self.tx(MTXFIFO_START | ADDRESS << 1);
+        self.tx(u32::from(register));
+        self.tx(MTXFIFO_START | ADDRESS << 1 | 1);
+        self.tx(MTXFIFO_READ | MTXFIFO_STOP | (len as u32 + 1));
+        self.end();
+        let mut bytes: Vec<u8> = (0..=len)
+            .map(|_| {
+                let value = self.i2c.read_register(MRXFIFO);
+                assert_eq!(value & MRXFIFO_EMPTY, 0);
+                value as u8
+            })
+            .collect();
+        assert_eq!(self.i2c.read_register(MRXFIFO), MRXFIFO_EMPTY);
+        let length = bytes.remove(0);
+        (length, bytes)
+    }
+
+    fn linux_read32(&mut self, register: u8) -> u32 {
+        let (length, bytes) = self.linux_read(register, 4);
+        assert!(length >= 4, "register {register:#x} has length {length}");
+        u32::from_le_bytes(bytes.try_into().unwrap())
+    }
+
+    /// Linux's `tps6598x_block_write`: the register, the count, the bytes,
+    /// in one message.
+    fn linux_write(&mut self, register: u8, bytes: &[u8]) {
+        self.tx(MTXFIFO_START | ADDRESS << 1);
+        self.tx(u32::from(register));
+        self.tx(bytes.len() as u32);
+        for (at, byte) in bytes.iter().enumerate() {
+            let stop = if at + 1 == bytes.len() {
+                MTXFIFO_STOP
+            } else {
+                0
+            };
+            self.tx(u32::from(*byte) | stop);
+        }
+        self.end();
+    }
+
+    /// Linux's `tps6598x_exec_cmd`: `DATA1`, `CMD1`, poll `CMD1`, the result
+    /// in the first byte of `DATA1`.
+    fn linux_command(&mut self, command: &[u8; 4], data: &[u8]) -> Result<u8, [u8; 4]> {
+        let busy = self.linux_read32(CMD1).to_le_bytes();
+        assert!(busy == [0; 4] || busy == INVALID_CMD, "not busy");
+        if !data.is_empty() {
+            self.linux_write(DATA1, data);
+        }
+        self.linux_write(CMD1, command);
+        let status = self.linux_read32(CMD1).to_le_bytes();
+        if status != [0; 4] {
+            return Err(status);
+        }
+        Ok(self.linux_read(DATA1, 1).1[0])
+    }
+}
+
+#[test]
+fn linux_probes_a_cd321x_and_finds_a_device_in_its_port() {
+    let mut bus = Bus::new();
+    assert_ne!(bus.linux_read32(VID), 0, "a VID that is not 0");
+    // cd321x_switch_power_state: the controller is in a low-power state.
+    assert_eq!(
+        bus.linux_read(SYSTEM_POWER_STATE, 1).1,
+        [POWER_STATE_AT_RESET]
+    );
+    assert_eq!(bus.linux_command(b"SSPS", &[0]), Ok(0));
+    assert_eq!(bus.linux_read(SYSTEM_POWER_STATE, 1).1, [0]);
+    // tps6598x_check_mode: the application firmware.
+    assert_eq!(bus.linux_read32(MODE).to_le_bytes(), *b"APP ");
+    // The mask of the cd321x: power, data and plug events.
+    let mask = EVENT_POWER_STATUS_UPDATE | EVENT_DATA_STATUS_UPDATE | EVENT_PLUG;
+    bus.linux_write(INT_MASK1, &mask.to_le_bytes());
+    let status = bus.linux_read32(STATUS);
+    assert_eq!(status & STATUS_PLUG_PRESENT, STATUS_PLUG_PRESENT, "a plug");
+    assert_eq!((status >> 1) & 7, 6, "connected, no Ra");
+    assert_ne!(
+        status & STATUS_DATAROLE_HOST,
+        0,
+        "the port is the data host"
+    );
+    assert_eq!(bus.linux_read32(SYSTEM_CONF) & 7, PORTINFO_DRP_DFP_DRD);
+    let (length, power) = bus.linux_read(POWER_STATUS, 2);
+    assert_eq!(length, 2);
+    let power = u16::from_le_bytes(power.try_into().unwrap());
+    assert_eq!(power & 1, 1, "connected");
+    assert_eq!((power >> 2) & 3, 0, "type C current, no power delivery");
+    let data = bus.linux_read32(DATA_STATUS);
+    assert_eq!(
+        data & (DATA_STATUS_DATA_CONNECTION | DATA_STATUS_USB2_CONNECTION | 1 << 7),
+        DATA_STATUS_DATA_CONNECTION | DATA_STATUS_USB2_CONNECTION,
+        "a USB 2 data connection, the port as host"
+    );
+    // The events of the boot are pending under the mask.
+    assert!(bus.hpm.lock().interrupt());
+    let (_, events) = bus.linux_read(INT_EVENT1, 8);
+    let events = u64::from_le_bytes(events.try_into().unwrap());
+    assert_ne!(events & EVENT_PLUG, 0);
+    bus.linux_write(INT_CLEAR1, &events.to_le_bytes());
+    assert!(!bus.hpm.lock().interrupt());
+}
+
+#[test]
+fn an_unknown_command_reads_back_as_bang_cmd() {
+    let mut bus = Bus::new();
+    assert_eq!(bus.linux_command(b"SWUF", &[]), Err(INVALID_CMD));
+    // A state that is no system power state is refused the same way;
+    // `!CMD` left from the last command is no busy controller.
+    assert_eq!(bus.linux_command(b"SSPS", &[7]), Err(INVALID_CMD));
+    assert_eq!(bus.hpm.lock().power_state(), POWER_STATE_AT_RESET);
+}
+
+#[test]
+fn m1n1_powers_it_up_and_saves_clears_and_restores_the_nine_bytes_of_the_mask() {
+    let mut bus = Bus::new();
+    // m1n1's i2c_smbus_read: clear, the register, a read of len + 1 with
+    // the stop, and the length first.
+    let smbus_read = |bus: &mut Bus, register: u8, len: u32| -> Vec<u8> {
+        bus.tx(MTXFIFO_START | ADDRESS << 1);
+        bus.tx(u32::from(register));
+        bus.tx(MTXFIFO_START | ADDRESS << 1 | 1);
+        bus.tx(MTXFIFO_READ | MTXFIFO_STOP | (len + 1));
+        bus.end();
+        (0..=len)
+            .map(|_| bus.i2c.read_register(MRXFIFO) as u8)
+            .collect()
+    };
+    // m1n1's i2c_smbus_write: the register, the count, the bytes with the
+    // stop on the last, each a write of its own.
+    let smbus_write = |bus: &mut Bus, register: u8, bytes: &[u8]| {
+        bus.tx(MTXFIFO_START | ADDRESS << 1);
+        bus.tx(u32::from(register));
+        bus.tx(bytes.len() as u32);
+        for (at, byte) in bytes.iter().enumerate() {
+            let stop = if at + 1 == bytes.len() {
+                MTXFIFO_STOP
+            } else {
+                0
+            };
+            bus.tx(u32::from(*byte) | stop);
+        }
+        bus.end();
+    };
+    // tps6598x_powerup.
+    assert_eq!(
+        smbus_read(&mut bus, SYSTEM_POWER_STATE, 1),
+        [1, POWER_STATE_AT_RESET]
+    );
+    smbus_write(&mut bus, DATA1, &[0]);
+    smbus_write(&mut bus, CMD1, b"SSPS");
+    assert_eq!(smbus_read(&mut bus, CMD1, 4), [4, 0, 0, 0, 0]);
+    assert_eq!(smbus_read(&mut bus, SYSTEM_POWER_STATE, 1), [1, 0]);
+    // tps6598x_disable_irqs: the mask is nine bytes, then all ones into
+    // the clear register and zeros into the mask.
+    let mask = [0x02, 0x07, 0, 0, 0, 0, 0, 0, 0x80];
+    smbus_write(&mut bus, INT_MASK1, &mask);
+    let saved = smbus_read(&mut bus, INT_MASK1, IRQ_WIDTH as u32);
+    assert_eq!(saved[0] as usize, IRQ_WIDTH);
+    assert_eq!(saved[1..], mask);
+    smbus_write(&mut bus, INT_CLEAR1, &[0xff; IRQ_WIDTH]);
+    smbus_write(&mut bus, INT_MASK1, &[0; IRQ_WIDTH]);
+    assert_eq!(
+        smbus_read(&mut bus, INT_EVENT1, IRQ_WIDTH as u32)[1..],
+        [0; IRQ_WIDTH]
+    );
+    // tps6598x_restore_irqs.
+    smbus_write(&mut bus, INT_MASK1, &saved[1..]);
+    assert_eq!(smbus_read(&mut bus, INT_MASK1, IRQ_WIDTH as u32)[1..], mask);
+}
+
+#[test]
+fn a_register_that_the_model_lacks_has_length_zero_and_a_write_to_a_status_changes_nothing() {
+    let mut bus = Bus::new();
+    let (length, bytes) = bus.linux_read(0x70, 1);
+    assert_eq!((length, bytes), (0, vec![0]));
+    let before = bus.linux_read32(STATUS);
+    bus.linux_write(STATUS, &[0; 4]);
+    assert_eq!(bus.linux_read32(STATUS), before);
+}
+
+#[test]
+fn a_snapshot_keeps_the_power_state_and_the_mask_and_a_reset_brings_back_power_on() {
+    let mut bus = Bus::new();
+    assert_eq!(bus.linux_command(b"SSPS", &[0]), Ok(0));
+    bus.linux_write(INT_MASK1, &[0xff; IRQ_WIDTH]);
+    let saved = bus.hpm.lock().save_state().unwrap();
+    let mut other = Cd321x::new("apple/hpm0");
+    other.restore_state(&saved).unwrap();
+    assert_eq!(other.power_state(), 0);
+    assert_eq!(other.register(INT_MASK1), Some(vec![0xff; IRQ_WIDTH]));
+    other.reset().unwrap();
+    assert_eq!(other.power_state(), POWER_STATE_AT_RESET);
+    assert_eq!(other.register(INT_MASK1), Some(vec![0; IRQ_WIDTH]));
+}

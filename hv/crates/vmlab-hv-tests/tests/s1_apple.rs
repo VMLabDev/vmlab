@@ -1144,6 +1144,104 @@ fn linux_mounts_its_root_from_virtio_blk_and_gets_a_lease_on_virtio_net() {
     machine.quit();
 }
 
+/// The proof of row Z9 at the seam: m1n1 v1.9.9 and a Linux with the 16K
+/// granule and the DART driver, appended to it with the test tree (`just
+/// asahi-z9` builds them and sets `VMLAB_HV_TEST_APPLE_Z9_LINUX`), on the
+/// machine with `cpu_model = "apple-m1"`. The test tree names the test
+/// DART and the virtio-mmio transport behind its stream 0, which no ADT
+/// node names. Linux probes the DART with a page of 16K and puts the
+/// device in an IOMMU group of type DMA, so virtio-blk maps its rings and
+/// buffers at bus addresses in the 32 bits of the DART's aperture, while
+/// RAM starts at 32 GiB: the device reaches RAM only through the tables.
+/// The shell writes 1 MiB of random bytes to the disk and reads them back
+/// with O_DIRECT after the buffers are flushed, and the two checksums are
+/// the same. The DART reported no fault, and the transport took its
+/// interrupts.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and a 16K Linux with the DART driver built from their pinned sources (just asahi-z9)"
+)]
+fn linux_does_dma_through_the_test_dart_from_a_virtio_blk_device_behind_it() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z9_LINUX") else {
+        eprintln!(
+            "skipping the DART boot of apple Z9: set VMLAB_HV_TEST_APPLE_Z9_LINUX (just asahi-z9)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z9-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let started = Instant::now();
+    let mut machine = Running::start_with_model(dir.path(), &boot, &console, 1, "apple-m1");
+    let log = machine.wait_for("asahi init: shell");
+    eprintln!(
+        "the shell with the test DART after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    for line in [
+        "apple-dart 710010000.iommu: DART [pagesize 4000, 16 streams, bypass support: 1, \
+         bypass forced: 0, AS 32 -> 36] initialized",
+        "virtio_blk virtio0: [vda] 2048 512-byte logical blocks",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut n = 0;
+    let group = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "for g in /sys/kernel/iommu_groups/*; do echo \"$(cat $g/type) $(ls $g/devices)\"; done",
+    );
+    eprintln!("== the IOMMU groups ==\n{group}");
+    assert!(
+        group
+            .lines()
+            .any(|line| line.trim() == "DMA 710014000.virtio"),
+        "the device is not in a DMA group\n{}",
+        machine.diagnostics()
+    );
+    let sums = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "dd if=/dev/urandom of=/a bs=16384 count=64 2>/dev/null; \
+         dd if=/a of=/dev/vda bs=16384 oflag=direct 2>/dev/null; \
+         blockdev --flushbufs /dev/vda; \
+         dd if=/dev/vda of=/b bs=16384 iflag=direct 2>/dev/null; \
+         sha256sum /a /b; cmp /a /b && echo same",
+    );
+    eprintln!("== the checksums ==\n{sums}");
+    let digests: Vec<&str> = sums
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|word| word.len() == 64)
+        .collect();
+    assert_eq!(digests.len(), 2, "{}", machine.diagnostics());
+    assert_eq!(digests[0], digests[1], "{sums}");
+    assert!(sums.lines().any(|line| line.trim() == "same"), "{sums}");
+    let table = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
+    eprintln!("== /proc/interrupts ==\n{table}");
+    let (count, _) = interrupts(&table, "virtio0");
+    assert!(count > 0, "the transport took no interrupt\n{table}");
+    let faults = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "dmesg | grep -c 'translation fault'",
+    );
+    assert_eq!(faults.trim(), "0", "{}", machine.diagnostics());
+    eprintln!("== serial ==\n{}", machine.serial());
+    machine.quit();
+}
+
 /// The proof of row Z5 at the seam: m1n1 v1.9.9 and a Linux with the 16K
 /// granule (`just asahi-z5` builds them and sets
 /// `VMLAB_HV_TEST_APPLE_LINUX16K`) on the machine with `cpu_model =
@@ -1466,6 +1564,127 @@ fn linux_perf_counts_instructions_and_takes_the_overflow_fiq_of_the_apple_pmu() 
     assert!(
         undefined.is_empty(),
         "an undefined register or instruction: {undefined:#?}"
+    );
+    machine.quit();
+}
+
+/// The proof of row Z13: the 16K Linux at EL2 on `apple-m1` with the
+/// driver of Apple's I2C controller and the type C port controllers (`just
+/// asahi-z13` builds it and sets `VMLAB_HV_TEST_APPLE_Z13_LINUX`). m1n1
+/// powers the first I2C bus and both type C ports up through the power
+/// manager tables of the ADT, takes each port controller to power state 0,
+/// saves and clears its interrupt masks, and brings each port's PHY up,
+/// with no error on its way. Linux probes the two port controllers on the
+/// first bus and reports a port and a partner, the device in it, for each:
+/// `port0`, `port0-partner`, `port1` and `port1-partner` in
+/// `/sys/class/typec`, each port the data host and the power source, and
+/// each partner without power delivery.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and a 16K Linux built from their pinned sources (just asahi-z13)"
+)]
+fn linux_reports_a_device_on_each_type_c_port() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z13_LINUX") else {
+        eprintln!(
+            "skipping the type C ports of apple Z13: set VMLAB_HV_TEST_APPLE_Z13_LINUX (just asahi-z13)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z13-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let mut machine = Running::start_with_model(dir.path(), &boot, &console, 2, "apple-m1");
+    let log = machine.wait_for("asahi init: shell");
+    // What m1n1 says of the power manager, and no error of the I2C bus, the
+    // port controllers or the USB complex, before Linux's log starts.
+    let m1n1 = log.split("Booting Linux").next().unwrap_or_default();
+    assert!(
+        m1n1.contains("pmgr: initialized, 9 devices on 1 dies found."),
+        "m1n1 has no power manager tables\n{}",
+        machine.diagnostics()
+    );
+    for failure in [
+        "i2c: ",
+        "tps6598x",
+        "usb: ",
+        "pmgr: timeout",
+        "pmgr: Error getting /arm-io/i2c0",
+        "pmgr: Error getting /arm-io/atc-phy",
+        "pmgr: Error getting /arm-io/usb-drd",
+        "pmgr: Error getting /arm-io/dart-usb",
+    ] {
+        let found: Vec<&str> = m1n1.lines().filter(|line| line.contains(failure)).collect();
+        assert!(
+            found.is_empty(),
+            "m1n1 says {found:#?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut n = 0;
+    // The partner comes from the driver's debounce work, half a second
+    // after its probe: the shell waits for both, at most 100 rounds.
+    let typec = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "i=0; while [ $i -lt 100 ] && ! { [ -e /sys/class/typec/port0-partner ] && [ -e /sys/class/typec/port1-partner ]; }; do i=$((i+1)); sleep 0.1; done; for e in /sys/class/typec/*; do basename $e; done",
+    );
+    eprintln!("== /sys/class/typec ==\n{typec}");
+    let entries: Vec<&str> = typec.split_whitespace().collect();
+    for entry in ["port0", "port0-partner", "port1", "port1-partner"] {
+        assert!(
+            entries.contains(&entry),
+            "/sys/class/typec lacks {entry}: {entries:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let roles = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "for p in port0 port1; do echo $p $(cat /sys/class/typec/$p/data_role) $(cat /sys/class/typec/$p/power_role) $(cat /sys/class/typec/$p-partner/supports_usb_power_delivery); done",
+    );
+    eprintln!("== roles ==\n{roles}");
+    for port in ["port0", "port1"] {
+        let line = roles
+            .lines()
+            .find(|line| line.trim_start().starts_with(port))
+            .unwrap_or_else(|| panic!("no roles of {port}\n{roles}"));
+        assert!(line.contains("[host]"), "{port} is the data host: {line}");
+        assert!(
+            line.contains("[source]"),
+            "{port} is the power source: {line}"
+        );
+        assert!(
+            line.trim_end().ends_with(" no"),
+            "the partner in {port} has no power delivery: {line}"
+        );
+    }
+    let clients = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "for d in /sys/bus/i2c/devices/0-00*; do echo $(basename $d) $(basename $(readlink $d/driver)); done; dmesg | grep -i -e tps6598x -e i2c -e typec",
+    );
+    eprintln!("== i2c clients and the kernel log ==\n{clients}");
+    for client in ["0-0038 tps6598x", "0-003f tps6598x"] {
+        assert!(
+            clients.contains(client),
+            "the I2C client {client} has no driver\n{clients}"
+        );
+    }
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    let undefined: Vec<&str> = hv
+        .lines()
+        .filter(|line| line.contains("Undefined") || line.contains("this model does not know"))
+        .collect();
+    assert!(
+        undefined.is_empty(),
+        "an undefined register, instruction or command: {undefined:#?}"
     );
     machine.quit();
 }

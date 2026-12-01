@@ -19,6 +19,19 @@
 //! ADT, which a development build of m1n1 copies into the Linux tree as
 //! `virtio,mmio` nodes on the AIC (M6). It is not the real machine: the
 //! faithful disk and network are K1 to K8.
+//! Card Z9 brings the DART (K1, N8) and places one, the test DART, at
+//! vmlab-hv's own address in front of a test device: a virtio-blk disk of
+//! 1 MiB in memory on a virtio-mmio transport whose memory is stream 0 of
+//! the DART and which offers `VIRTIO_F_ACCESS_PLATFORM`. Neither is in the
+//! ADT, so m1n1 and a guest with the tree of the J274 never see them; a
+//! test tree names both (`scripts/asahi-linux.sh`, stage `z9`). Guest RAM
+//! is a shared memfd, which the DART's window maps again.
+//! Card Z13 brings the five I2C controllers, the port controllers of the
+//! two type C ports on the first (N16), and the USB2 block and the pipe
+//! handler of each port's type C PHY as register files (N17), with the
+//! nodes m1n1 drives them by: the I2C bus with `hpm0` and `hpm1`,
+//! `atc-phy`, `usb-drd` and `dart-usb` of each port, and the power manager
+//! tables `ps-regs` and `devices` that power them up.
 //!
 //! The boot stage loads the m1n1 Mach-O that the description names as its
 //! kernel (B3, B4), writes the device tree in Apple's format (V4) below it
@@ -59,8 +72,11 @@
 //! CPUs (`src/aic.c`, `src/pmgr.c`, `src/wdt.c`, `src/smp.c`,
 //! `src/kboot.c`, `src/cpufreq.c`), for card Z5 what it does at EL2
 //! (`src/startup.c`, `src/exception.c`), and for card Z7 its
-//! `dt_transfer_virtios` (`src/kboot.c`); W4, `t8103.dtsi` of Linux for the
-//! addresses and the interrupt numbers. Read for facts, nothing copied. No
+//! `dt_transfer_virtios` (`src/kboot.c`), and for card Z13 `src/usb.c`,
+//! `src/tps6598x.c`, `src/i2c.c` and `src/pmgr.c`; W4, `t8103.dtsi` of
+//! Linux for the addresses and the interrupt numbers, and for card Z13
+//! `t8103-jxxx.dtsi`, `t8103-pmgr.dtsi`, and mainline's `t8103.dtsi` at
+//! `7cd8495c` for the blocks of the type C PHY. Read for facts, nothing copied. No
 //! Apple file and no Apple device tree (D1, V3).
 
 pub mod cpu;
@@ -73,6 +89,9 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
 use vmlab_hv_devices::apple::asc::{self, Asc};
+use vmlab_hv_devices::apple::cd321x::Cd321x;
+use vmlab_hv_devices::apple::dart::{self, Dart};
+use vmlab_hv_devices::apple::i2c::{self, I2cController};
 use vmlab_hv_devices::apple::pmgr::{self, PowerManager};
 use vmlab_hv_devices::apple::regfile::{self, Cpufreq, RegisterFile};
 use vmlab_hv_devices::apple::uart::{self, S5lUart};
@@ -170,6 +189,166 @@ pub mod map {
     /// the four below the virtio-mmio transports', which no node of
     /// `t8103.dtsi` uses.
     pub const TEST_ASC_IRQ: usize = VIRTIO_IRQ - 4;
+    /// The test DART of card Z9 and the virtio-mmio transport behind it:
+    /// vmlab-hv's own addresses above the test coprocessor of Z8, and the
+    /// two interrupts of the AIC below its four, which no node of
+    /// `t8103.dtsi` uses.
+    pub const TEST_DART: u64 = 0x7_1001_0000;
+    pub const TEST_DART_IRQ: usize = TEST_ASC_IRQ - 2;
+    pub const TEST_VIRTIO: u64 = 0x7_1001_4000;
+    pub const TEST_VIRTIO_IRQ: usize = TEST_ASC_IRQ - 1;
+    /// The five I2C controllers, `i2c@235010000` to `i2c@235020000`, and
+    /// their interrupts (card Z13, N16).
+    pub const I2C: u64 = 0x2_3501_0000;
+    pub const I2C_STRIDE: u64 = 0x4000;
+    pub const I2C_COUNT: usize = 5;
+    pub const I2C_IRQ: usize = 627;
+    /// The port controllers of the two type C ports on the first I2C bus,
+    /// `usb-pd@38` and `usb-pd@3f` of `t8103-jxxx.dtsi`.
+    pub const HPM: [u8; 2] = [0x38, 0x3f];
+    /// The blocks of the type C PHY of each port that m1n1 writes (card
+    /// Z13, N17): `usb2phy` and `pipehandler` of the nodes `phy@383000000`
+    /// and `phy@503000000` of mainline's `t8103.dtsi` (W4 at `7cd8495c`).
+    pub const USB2PHY: [u64; 2] = [0x3_82a9_0000, 0x5_02a9_0000];
+    pub const PIPEHANDLER: [u64; 2] = [0x3_82a8_4000, 0x5_02a8_4000];
+    pub const PHY_BLOCK: u64 = 0x4000;
+    /// The DWC3 controllers and their first DARTs, which the ADT names for
+    /// m1n1 and the machine does not decode yet (Z14, Z9).
+    pub const DWC3: [u64; 2] = [0x3_8228_0000, 0x5_0228_0000];
+    pub const DWC3_SIZE: u64 = 0xcd00;
+    pub const DWC3_APPLE: u64 = 0xcd00;
+    pub const DWC3_APPLE_SIZE: u64 = 0x3200;
+    pub const DWC3_DART: [u64; 2] = [0x3_82f0_0000, 0x5_02f0_0000];
+    pub const DART_SIZE: u64 = 0x4000;
+}
+
+/// The power states of `pmgr` that the ADT's power manager tables name for
+/// m1n1 (card Z13): a number of vmlab-hv's own, the offset of the state in
+/// `pmgr` (the nodes of `t8103-pmgr.dtsi`, W4), its parents by number, and
+/// its name.
+const PMGR_DEVICES: [(u16, u32, [u16; 2], &str); 9] = [
+    (1, 0x1c0, [0, 0], "SIO_BUSIF"),
+    (2, 0x1c8, [1, 0], "SIO"),
+    (3, 0x1f0, [2, 0], "I2C0"),
+    (4, 0x88, [0, 0], "ATC0_USB_AON"),
+    (5, 0x420, [0, 0], "ATC0_COMMON"),
+    (6, 0x98, [4, 5], "ATC0_USB"),
+    (7, 0x90, [0, 0], "ATC1_USB_AON"),
+    (8, 0x448, [0, 0], "ATC1_COMMON"),
+    (9, 0xa0, [7, 8], "ATC1_USB"),
+];
+/// The numbers of the power states of the first I2C controller and of
+/// each type C port.
+const PMGR_I2C0: u32 = 3;
+const PMGR_ATC_USB: [u32; 2] = [6, 9];
+
+/// The power manager's `devices` table in the form that m1n1 reads
+/// (`struct pmgr_device` of `src/pmgr.c`, 48 bytes each): the 16-bit number
+/// at +26, its two parents at +4, the state at `addr_offset` (+10) in steps
+/// of 8 from the base that the first triple of `ps-regs` (+11) gives, and
+/// the name at +32. The first byte of a number (+3) is 0 in every entry,
+/// so m1n1 takes the numbers as 16 bits.
+fn pmgr_devices() -> Vec<u8> {
+    let mut table = Vec::new();
+    for (id, offset, parents, name) in PMGR_DEVICES {
+        let mut entry = [0u8; 48];
+        entry[4..6].copy_from_slice(&parents[0].to_le_bytes());
+        entry[6..8].copy_from_slice(&parents[1].to_le_bytes());
+        entry[10] = (offset >> 3) as u8;
+        entry[11] = 0;
+        entry[26..28].copy_from_slice(&id.to_le_bytes());
+        entry[32..32 + name.len()].copy_from_slice(name.as_bytes());
+        table.extend_from_slice(&entry);
+    }
+    table
+}
+
+/// The stream of the test DART that the test device is on.
+pub const TEST_STREAM: usize = 0;
+/// The size of the test device's disk.
+pub const TEST_DISK_SIZE: usize = 1 << 20;
+
+/// The disk of the test device: zeros in memory, kept for the life of the
+/// process and in no snapshot.
+struct TestDisk(Vec<u8>);
+
+impl TestDisk {
+    fn range(&self, offset: u64, len: usize) -> vmlab_disk::Result<std::ops::Range<usize>> {
+        let start = usize::try_from(offset).unwrap_or(usize::MAX);
+        match start.checked_add(len) {
+            Some(end) if end <= self.0.len() => Ok(start..end),
+            _ => Err(vmlab_disk::Error::Unsupported(
+                "an access past the end of the test disk".into(),
+            )),
+        }
+    }
+}
+
+impl vmlab_disk::DiskImage for TestDisk {
+    fn size(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn read_only(&self) -> bool {
+        false
+    }
+
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> vmlab_disk::Result<()> {
+        let range = self.range(offset, buf.len())?;
+        buf.copy_from_slice(&self.0[range]);
+        Ok(())
+    }
+
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> vmlab_disk::Result<()> {
+        let range = self.range(offset, buf.len())?;
+        self.0[range].copy_from_slice(buf);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> vmlab_disk::Result<()> {
+        Ok(())
+    }
+
+    fn discard(&mut self, offset: u64, len: u64) -> vmlab_disk::Result<()> {
+        let len = usize::try_from(len).unwrap_or(usize::MAX);
+        let range = self.range(offset, len)?;
+        self.0[range].fill(0);
+        Ok(())
+    }
+
+    fn snapshots(&self) -> vmlab_disk::Result<Vec<vmlab_disk::SnapshotInfo>> {
+        Ok(Vec::new())
+    }
+
+    fn snapshot_create(&mut self, _: &str, _: u64, _: u64) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported(
+            "the test disk has no snapshots".into(),
+        ))
+    }
+
+    fn snapshot_apply(&mut self, _: &str) -> vmlab_disk::Result<vmlab_disk::SnapshotInfo> {
+        Err(vmlab_disk::Error::Unsupported(
+            "the test disk has no snapshots".into(),
+        ))
+    }
+
+    fn snapshot_delete(&mut self, _: &str) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported(
+            "the test disk has no snapshots".into(),
+        ))
+    }
+
+    fn write_vmstate(&mut self, _: u64, _: &[u8]) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported(
+            "the test disk has no snapshots".into(),
+        ))
+    }
+
+    fn read_vmstate(&mut self, _: u64, _: &mut [u8]) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported(
+            "the test disk has no snapshots".into(),
+        ))
+    }
 }
 
 /// The place and the interrupt of virtio-mmio transport `slot`.
@@ -562,6 +741,46 @@ fn arm_io_reg(address: u64, size: u64) -> Vec<u32> {
     reg
 }
 
+/// The first I2C controller with the port controllers of the two type C
+/// ports, as m1n1 finds them (card Z13, `src/tps6598x.c`): an `/arm-io`
+/// child compatible with `i2c,s5l8940x` whose first child is compatible with
+/// `usbc,manager`, and under it `hpm0` and `hpm1`, compatible with
+/// `usbc,cd3217`, with their address in `hpm-iic-addr`. The name of the
+/// manager node is vmlab-hv's own (V3 source 4); m1n1 reads its `hpm` index
+/// from the last name.
+fn i2c_node() -> Node {
+    let manager = map::HPM.iter().enumerate().fold(
+        Node::new("hpmBusManager").string("compatible", "usbc,manager"),
+        |manager, (index, address)| {
+            manager.with(
+                Node::new(&format!("hpm{index}"))
+                    .string("compatible", "usbc,cd3217")
+                    .u32("hpm-iic-addr", u32::from(*address)),
+            )
+        },
+    );
+    Node::new("i2c0")
+        .string("compatible", "i2c,s5l8940x")
+        .cells("reg", &arm_io_reg(map::I2C, i2c::SIZE))
+        .u32("clock-gates", PMGR_I2C0)
+        .with(manager)
+}
+
+/// The node `<kind><port>` of the USB complex of a type C port for m1n1
+/// (`src/usb.c`): its blocks in `reg`, and the power state of the port in
+/// `clock-gates`. m1n1 takes the PHY's USB2 block from `atc-phy`'s first
+/// `reg` and the pipe handler from `usb-drd`'s fourth; `dart-usb` has no
+/// `mapper-usb` child, so m1n1 starts no USB gadget on it.
+fn usb_node(port: usize, kind: &str, blocks: &[(u64, u64)]) -> Node {
+    let reg: Vec<u32> = blocks
+        .iter()
+        .flat_map(|(base, size)| arm_io_reg(*base, *size))
+        .collect();
+    Node::new(&format!("{kind}{port}"))
+        .cells("reg", &reg)
+        .u32("clock-gates", PMGR_ATC_USB[port])
+}
+
 /// The device tree of cards Z1 and Z2 (V4), as a table of nodes. Each value
 /// names where it comes from (V3): W4 for an address of the Linux tree,
 /// m1n1 for a name or a form that it reads, vmlab-hv for a value of our
@@ -619,8 +838,41 @@ pub fn tree(desc: &MachineDescription) -> Node {
                 .string("compatible", "aic,1")
                 .cells("reg", &arm_io_reg(map::AIC, aic::SIZE)),
         )
-        .with(Node::new("pmgr").cells("reg", &arm_io_reg(map::PMGR, pmgr::PMGR_SIZE)))
-        .with(Node::new("wdt").cells("reg", &arm_io_reg(map::WDT, wdt::SIZE)));
+        // The power manager tables of card Z13: one triple of `ps-regs`
+        // (the first `reg`, offset 0) and the devices of `PMGR_DEVICES`,
+        // with which m1n1 powers the I2C controller and the type C ports
+        // up by their `clock-gates` (`src/pmgr.c`).
+        .with(
+            Node::new("pmgr")
+                .cells("reg", &arm_io_reg(map::PMGR, pmgr::PMGR_SIZE))
+                .cells("ps-regs", &[0, 0, 0])
+                .bytes("devices", &pmgr_devices()),
+        )
+        .with(Node::new("wdt").cells("reg", &arm_io_reg(map::WDT, wdt::SIZE)))
+        .with(i2c_node());
+    let arm_io = (0..map::USB2PHY.len()).fold(arm_io, |arm_io, port| {
+        arm_io
+            .with(usb_node(
+                port,
+                "atc-phy",
+                &[(map::USB2PHY[port], map::PHY_BLOCK)],
+            ))
+            .with(usb_node(
+                port,
+                "dart-usb",
+                &[(map::DWC3_DART[port], map::DART_SIZE)],
+            ))
+            .with(usb_node(
+                port,
+                "usb-drd",
+                &[
+                    (map::DWC3[port], map::DWC3_SIZE),
+                    (map::DWC3[port] + map::DWC3_APPLE, map::DWC3_APPLE_SIZE),
+                    (map::DWC3_DART[port], map::DART_SIZE),
+                    (map::PIPEHANDLER[port], map::PHY_BLOCK),
+                ],
+            ))
+    });
     // The virtio-mmio transports of card Z7, each with the AIC interrupt
     // that m1n1 reads as one word (`dt_transfer_virtios`).
     let arm_io = (0..desc.disks.len() + desc.nics.len()).fold(arm_io, |arm_io, slot| {
@@ -783,7 +1035,20 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         mmio64_base: 0,
         mmio64_size: 0,
     };
-    let ram = GuestRam::anonymous(layout)?;
+    // A shared memfd, which the window of the test DART maps again (card
+    // Z9), with the huge pages that anonymous RAM had.
+    let ram = GuestRam::shared_memfd(layout)?;
+    use vm_memory::{GuestMemoryBackend as _, GuestMemoryRegion as _};
+    for region in ram.mem.iter() {
+        // SAFETY: the whole mapping of a RAM region, which `ram` owns.
+        unsafe {
+            libc::madvise(
+                region.as_ptr().cast(),
+                region.len() as usize,
+                libc::MADV_HUGEPAGE,
+            )
+        };
+    }
     let images = images(desc)?;
     let clock = Arc::new(MachineClock::new(COUNTER_FREQUENCY));
     let counter: Arc<dyn Fn() -> u64 + Send + Sync> = {
@@ -864,6 +1129,35 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         files.push(file);
     }
 
+    // The I2C controllers, and the port controllers of the two type C
+    // ports on the first (card Z13, N16).
+    for index in 0..map::I2C_COUNT {
+        let base = map::I2C + index as u64 * map::I2C_STRIDE;
+        let mut controller = I2cController::new(format!("apple/i2c{index}"));
+        controller.set_irq(Aic::irq_line(&aic, map::I2C_IRQ + index));
+        if index == 0 {
+            for (hpm, address) in map::HPM.iter().enumerate() {
+                let port = Arc::new(Mutex::new(Cd321x::new(format!("apple/hpm{hpm}"))));
+                controller.attach(*address, port.clone());
+                files.push(port);
+            }
+        }
+        let controller = Arc::new(Mutex::new(controller));
+        place(base, i2c::SIZE, controller.clone())?;
+        files.push(controller);
+    }
+    // The type C PHY of each port as register files (card Z13, N17): the
+    // USB2 block and the pipe handler, which m1n1 writes as it brings the
+    // PHY up.
+    for base in map::USB2PHY.into_iter().chain(map::PIPEHANDLER) {
+        let block = Arc::new(Mutex::new(RegisterFile::named(
+            map::PHY_BLOCK,
+            format!("apple/regs@{base:x}"),
+        )));
+        place(base, map::PHY_BLOCK, block.clone())?;
+        files.push(block);
+    }
+
     // The CPU implementation registers of each CPU (H8). The first CPU's
     // reset address is the page of the entry, locked (B5).
     let boot_rvbar = (images.entry & RVBAR_ADDRESS) | RVBAR_LOCK;
@@ -893,6 +1187,34 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         place(base, mmio::SIZE, transport.clone())?;
         files.push(transport);
     }
+
+    // The test DART and the test device behind it (card Z9). The DART
+    // comes first among the files, so that a restore has its registers
+    // when the transport starts its device again.
+    let mut test_dart = Dart::new("apple/dart-test", ram.device_mem.clone(), true);
+    test_dart.set_irq(Aic::irq_line(&aic, map::TEST_DART_IRQ));
+    let window = test_dart
+        .window(TEST_STREAM)
+        .map_err(|e| VmmError::DeviceUnavailable {
+            device: "dart",
+            reason: e.to_string(),
+        })?;
+    let test_dart = Arc::new(Mutex::new(test_dart));
+    place(map::TEST_DART, dart::SIZE, test_dart.clone())?;
+    files.push(test_dart);
+    let block = Block::new("dart-test", Box::new(TestDisk(vec![0; TEST_DISK_SIZE])))
+        .with_serial("dart-test");
+    let transport = Arc::new(Mutex::new(
+        VirtioMmio::new(
+            "virtio-dart-test",
+            Box::new(block),
+            window,
+            Aic::irq_line(&aic, map::TEST_VIRTIO_IRQ),
+        )
+        .with_access_platform(),
+    ));
+    place(map::TEST_VIRTIO, mmio::SIZE, transport.clone())?;
+    files.push(transport);
 
     // The test coprocessor of card Z8 behind its ASC mailbox (K2, K3). It
     // sees guest physical addresses: no DART stands in front of it.
