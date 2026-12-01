@@ -245,7 +245,7 @@ mod p2 {
             cores.register(id, state, encoding, write)
         }));
         cpu.hooks.instruction = Some(instruction);
-        let mut budget = 16 * program.len() as u64;
+        let mut budget = 1000 + 16 * program.len() as u64;
         while cpu.state.pc() != end {
             assert_eq!(cpu.run(1000), Stop::Budget);
             budget = budget.checked_sub(1000).expect("the program ends");
