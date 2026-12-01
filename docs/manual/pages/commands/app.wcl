@@ -55,14 +55,32 @@ page cmd_app {
       | "Linux" | "Wayland, and the host lacks waypipe" | "`x11`, through Xwayland, when `DISPLAY` is set" |
       | "Linux" | "Wayland, the guest lacks waypipe, and the host config sets `app_x11_fallback = true`" | "`x11`, through Xwayland, when `DISPLAY` is set" |
       | "Linux" | "X11" | "`x11`" |
-      | "Windows, with `window_device = true`, and the host has `vmlab-hv-viewer`" | "Wayland or X11" | "`console`, through `vmlab-hv-viewer`" |
-      | "Windows" | "Wayland or X11" | "`rdp`, through FreeRDP" |
+      | "Windows, with the window device, and the host has `vmlab-hv-viewer`" | "Wayland or X11" | "`console`, through `vmlab-hv-viewer`" |
+      | "Windows, without the window device or without `vmlab-hv-viewer` on the host" | "Wayland or X11" | "`rdp`, through FreeRDP, as a fallback with a notice" |
   }
 
   p <<DOC
-    The fall back from `waypipe` to `x11` is the only automatic one. The
-    command prints the reason on standard error, then the words `falling
-    back to X11 through Xwayland`:
+    The console path is the default for a Windows guest. A `windows-11` or
+    `windows-server` VM on q35 with Secure Boot off has the window device
+    unless its `vm` block sets `window_device = false`
+    ([vm block](ref_vm)). RDP RemoteApp stays as the fallback for one
+    release and is then removed. When the command picks it without
+    `--via rdp`, it prints the reason on standard error, then the words
+    `falling back to RDP RemoteApp`:
+  DOC
+  code text { source = "`win` has no window device for the console path (`window_device = true`, with `secure_boot = false`, gives it one); falling back to RDP RemoteApp (`--via rdp`), which a later release removes" }
+  p <<DOC
+    The command also falls back to RDP when it picked `console` itself and
+    the lab daemon refuses the console session before anything runs, for
+    example because nobody is logged on at the console or the machine
+    started without the device, and when the IVSHMEM driver cannot be
+    installed (an older Windows, or Secure Boot on). The notice then starts
+    with that refusal. Without FreeRDP on the host the refusal is reported
+    as it is.
+  DOC
+  p <<DOC
+    The fall back from `waypipe` to `x11` prints the reason on standard
+    error, then the words `falling back to X11 through Xwayland`:
   DOC
   code text { source = "this host has no `waypipe` on PATH (or `waypipe` in config.wcl); falling back to X11 through Xwayland" }
   p <<DOC
@@ -139,8 +157,10 @@ page cmd_app {
   p <<DOC
     `console` shows the windows of a program that runs in the guest's own
     console session, as the user logged on there, with no RDP. It needs a
-    Windows 11 or Windows Server 2022 guest on vmlab-hv whose `vm` block sets
-    `window_device = true` (with `secure_boot = false`), and somebody logged
+    Windows 11 or Windows Server 2022 guest on vmlab-hv with the window
+    device, which a `windows-11` or `windows-server` VM with
+    `secure_boot = false` has by default and another Windows VM gets with
+    `window_device = true`, and somebody logged
     on at its console: set `autologon = true` on the default `login {}` and
     `vmlab up` logs that account on. The guest's capture helper copies each
     window of the program into the window device, and `vmlab-hv-viewer`
@@ -222,7 +242,7 @@ SRC
       | "`--via waypipe` needs a Wayland session: WAYLAND_DISPLAY is not set" | "`--via waypipe` on an X11 desktop." |
       | "`--via x11` needs an X server: DISPLAY is not set" | "`--via x11` on a Wayland desktop with no Xwayland." |
       | "this host has no `waypipe` on PATH (or `waypipe` in config.wcl), and DISPLAY is not set, so there is no X11 to fall back to" | "A Linux guest on a Wayland host with no host waypipe and no Xwayland." |
-      | "no FreeRDP 3 on this host: shared apps from a Windows guest need `xfreerdp3` or `xfreerdp` on PATH, or `freerdp` in config.wcl" | "A Windows guest and no FreeRDP client." |
+      | "no FreeRDP 3 on this host: shared apps from a Windows guest need `xfreerdp3` or `xfreerdp` on PATH, or `freerdp` in config.wcl" | "`--via rdp`, or a Windows guest that cannot take the console path, and no FreeRDP client. Without `--via`, the reason the console path was not taken comes first." |
       | "`{machine}` has no `waypipe` on PATH for `{login}`" | "The guest has no waypipe for the login, and the host has no `DISPLAY` to fall back to, or `--via waypipe` was given." |
       | "`{machine}` has no `waypipe` on PATH for `{login}`; X11 gives the guest program access to this desktop's X server, so vmlab does not fall back to it on the guest's word: pass `--via x11`, or set `app_x11_fallback = true` in config.wcl" | "The guest has no waypipe for the login, the host has `DISPLAY` set, and the host config does not allow the fallback." |
       | "the agent on `{machine}` predates shared apps over `{mode}`; run `vmlab machine repair-agent {machine}`" | "The guest agent was built before shared apps." |

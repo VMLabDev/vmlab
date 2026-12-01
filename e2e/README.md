@@ -103,13 +103,15 @@ the host, excluding `qemu-system-* -avd` Android emulators. Containers need
 processes inside `systemd-run --user --scope -q -p MemoryMax=24G -p MemorySwapMax=0`.
 
 The `apps_windows` scenario boots `x86_64/windows-11@26100.1742.11#standard`
-with `secure_boot = false`, `window_device = true` and an autologon default
-login, which its provision creates. It copies the template from
+with `secure_boot = false` and an autologon default login, which its
+provision creates. It does not declare `window_device`: the `windows-11`
+profile gives the VM the window device by default (AC11). It copies the template from
 `VMLAB_E2E_LEGACY_STORE` as the legacy scenario does, and fails both of its
 features on vmlab-hv without it. `app.console` installs the IVSHMEM driver
 (the image carries the pinned Red Hat build), runs a WinForms program through
-`vmlab app run --via console --clipboard` on Xvfb, where `vmlab-hv-viewer`
-renders with lavapipe, and checks the window's title and colour, text typed
+`vmlab app run --clipboard` with no `--via` on Xvfb, where `vmlab-hv-viewer`
+renders with lavapipe, checks that the console path was taken (the viewer
+runs, FreeRDP does not), and checks the window's title and colour, text typed
 with xdotool, a click, a second window, the clipboard both ways and the exit
 code. `app.console.p2` opens the program's context menu, which
 must show as a popup host window at the click and take a click, then resizes
