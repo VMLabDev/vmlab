@@ -7,6 +7,7 @@ use std::path::Path;
 use vm_memory::Bytes;
 
 use crate::vcpu::VcpuBackend;
+use vmlab_hv_devices::apple::mailbox;
 use vmlab_hv_firmware::apple::adt;
 use vmlab_hv_proto::machine::MachineDescription;
 
@@ -649,6 +650,10 @@ fn the_state_of_the_machine_comes_back_from_its_snapshot_sections() {
     bus.write(cpu_impl(1), &(map::IMAGE + 0x8000).to_le_bytes());
     bus.write(map::PINCTRL[0].0 + 0x40, &0x1234u32.to_le_bytes());
     bus.write(map::WDT + 0x1c, &0u32.to_le_bytes());
+    bus.write(
+        map::TEST_ASC + asc::CPU_CTRL,
+        &asc::CPU_CTRL_START.to_le_bytes(),
+    );
     let el2 = State::reset_at_el2(0, cpu::model(0));
     apple
         .cores
@@ -671,6 +676,7 @@ fn the_state_of_the_machine_comes_back_from_its_snapshot_sections() {
         "apple/wdt",
         "apple/cores",
         "apple/cpu-impl1",
+        "apple/asc@710000000",
         "virt/cpu0",
         "virt/cpu1",
         "virt/powered",
@@ -682,6 +688,7 @@ fn the_state_of_the_machine_comes_back_from_its_snapshot_sections() {
     assembled.reset().unwrap();
     assert_eq!(read32(map::AIC + aic::TARGET_CPU + irq * 4), 0);
     assert_eq!(read32(map::WDT + 0x1c), wdt::CTRL_RESET_EN);
+    assert_eq!(read32(map::TEST_ASC + asc::CPU_CTRL), 0);
 
     let mut saved = crate::snapshot::SavedSections::default();
     for (name, bytes) in sections {
@@ -710,4 +717,99 @@ fn the_state_of_the_machine_comes_back_from_its_snapshot_sections() {
         Some(0)
     );
     assert_eq!(apple.cores.fiq(0).mask() & cpu::FIQ_TIMER_PHYSICAL, 0);
+    assert_eq!(
+        read32(map::TEST_ASC + asc::CPU_CTRL),
+        asc::CPU_CTRL_START,
+        "the test coprocessor runs again (card Z8)"
+    );
+    assert_eq!(
+        read32(map::TEST_ASC + asc::MAILBOX + mailbox::I2A_CONTROL),
+        0,
+        "with its HELLO in I2A"
+    );
+}
+
+/// Card Z8: the test coprocessor's ASC is on the machine's bus at its
+/// address, its mailbox's four interrupts are AIC IRQs 876 to 879, and the
+/// coprocessor writes its system log into guest RAM, at the physical
+/// address the AP gave it.
+#[test]
+fn the_test_coprocessor_answers_on_its_mailbox_with_aic_interrupts_and_writes_guest_ram() {
+    use vmlab_hv_devices::apple::rtkit::*;
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let shared = &assembled.shared;
+    let bus = shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let mbox = map::TEST_ASC + asc::MAILBOX;
+    // The AIC's hardware state of the four: send-empty high alone.
+    let hw =
+        |irq: usize| read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
+    let levels = || {
+        (0..4)
+            .map(|n| hw(map::TEST_ASC_IRQ + n))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(levels(), [1, 0, 1, 0]);
+    bus.write(
+        map::TEST_ASC + asc::CPU_CTRL,
+        &asc::CPU_CTRL_START.to_le_bytes(),
+    );
+    assert_eq!(levels(), [1, 0, 0, 1], "recv-not-empty: the HELLO");
+    let send = |ep: u8, msg: u64| {
+        bus.write(mbox + mailbox::A2I_SEND0, &msg.to_le_bytes());
+        bus.write(mbox + mailbox::A2I_SEND1, &u64::from(ep).to_le_bytes());
+    };
+    let poll = || {
+        let mut got = Vec::new();
+        while read32(mbox + mailbox::I2A_CONTROL) & mailbox::CONTROL_EMPTY == 0 {
+            let (lo, hi) = (
+                bus_read64(bus, mbox + mailbox::I2A_RECV0),
+                bus_read64(bus, mbox + mailbox::I2A_RECV1),
+            );
+            got.push((hi as u8, lo));
+        }
+        got
+    };
+    assert_eq!(
+        poll(),
+        vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]
+    );
+    send(EP_MGMT, with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)));
+    send(EP_MGMT, with_kind(MGMT_EPMAP, EPMAP_MORE));
+    send(EP_MGMT, with_kind(MGMT_EPMAP, (1 << 32) | EPMAP_LAST));
+    for ep in SERVICES {
+        send(
+            EP_MGMT,
+            with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+        );
+    }
+    let buffers = [
+        map::RAM + 0x10_0000,
+        map::RAM + 0x10_4000,
+        map::RAM + 0x10_8000,
+    ];
+    for (ep, iova) in SERVICES.into_iter().zip(buffers) {
+        send(ep, with_kind(BUFFER_REQUEST, (1 << 44) | iova));
+    }
+    send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
+    let got = poll();
+    assert_eq!(
+        got.last(),
+        Some(&(EP_SYSLOG, with_kind(SYSLOG_LOG, 0))),
+        "{got:x?}"
+    );
+    let mut entry = [0u8; 0x40];
+    assembled
+        .ram
+        .mem
+        .read_slice(&mut entry, vm_memory::GuestAddress(buffers[1]))
+        .unwrap();
+    assert_eq!(&entry[8..16], b"vmlab-hv");
+    assert!(entry[0x20..].starts_with(b"the test coprocessor is on (1)"));
+    assert_eq!(levels(), [1, 0, 1, 0]);
 }

@@ -588,7 +588,8 @@ further (P4).
   and each listed in the model: no AMX, no `MUL53`, no page compression
   instructions (A5), pointer authentication with another function or absent
   (C4), no SPRR and GXF before N21 and N22, no stage 2 before N4, the
-  counters of the PMU count instructions and not cycles (N13), and the two
+  counters of the PMU count instructions and not cycles and do not split
+  their count by level (N13), and the two
   core types run at the same speed.
 - **C9. What #1235 already gives**: F2 whole, F4 whole, F5 without EL2, the
   two lockstep leaders and the masked compare (`v8x:Y2`), which E8 reuses,
@@ -874,6 +875,18 @@ snapshots and resets. P7 differs in one place: U-Boot is built with Arm's
 GNU toolchain that `scripts/guest-toolchains.sh` pins, because ld.lld
 misplaces its `.bss` overlay (its finding F2). m1n1 and Linux stay on
 clang and ld.lld.
+
+Z6 is built (card #1464): its proof is in `Z6-REPORT.md`. N13 holds under
+`apple-m1`: `perf stat` in Linux at EL2 counts instructions and cycles,
+and `perf record` takes the PMU's overflow FIQ once for each sample. P7
+adds a static `perf`, built with the same GNU toolchain as U-Boot, as
+helios has no other C library for aarch64.
+
+Z8 is built (card #1465): its proof is in `Z8-REPORT.md`. Linux's own
+RTKit library boots the test coprocessor that a test tree names, through
+the ASC mailbox, and brings it back from idle, shutdown, quiesce and a
+restart of its CPU (R5). The coprocessor sees physical addresses until
+Z9 gives it a DART.
 
 Z9 is built (card #1466): its proof is in `Z9-REPORT.md`. The DART (N8)
 and its memory wrapper exist, and a test DART with a virtio-blk device

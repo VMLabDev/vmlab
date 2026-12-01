@@ -45,6 +45,12 @@
 //! snapshot under load and a watchdog reboot; and U-Boot as m1n1's payload
 //! to its prompt.
 //!
+//! Card Z8 adds the proof of its row, skipped with a printed reason
+//! without its input (`just asahi-z8` builds it): Linux's RTKit library
+//! boots the test coprocessor that a test tree names, through the ASC
+//! mailbox, and brings it back from idle, shutdown, quiesce and a restart
+//! of its CPU.
+//!
 //! No test has a time limit of its own: each waits for its line, or for the
 //! machine to end.
 
@@ -1113,7 +1119,7 @@ fn linux_does_dma_through_the_test_dart_from_a_virtio_blk_device_behind_it() {
         started.elapsed().as_secs_f64()
     );
     for line in [
-        "apple-dart 710000000.iommu: DART [pagesize 4000, 16 streams, bypass support: 1, \
+        "apple-dart 710010000.iommu: DART [pagesize 4000, 16 streams, bypass support: 1, \
          bypass forced: 0, AS 32 -> 36] initialized",
         "virtio_blk virtio0: [vda] 2048 512-byte logical blocks",
     ] {
@@ -1135,7 +1141,7 @@ fn linux_does_dma_through_the_test_dart_from_a_virtio_blk_device_behind_it() {
     assert!(
         group
             .lines()
-            .any(|line| line.trim() == "DMA 710004000.virtio"),
+            .any(|line| line.trim() == "DMA 710014000.virtio"),
         "the device is not in a DMA group\n{}",
         machine.diagnostics()
     );
@@ -1372,6 +1378,133 @@ fn linux_with_16k_pages_reaches_the_shell_at_el2_on_8_vcpus_and_restores_a_snaps
     machine.quit();
 }
 
+/// The count of `event` in the output of `perf stat -x,`: the sum of its
+/// lines, one for each PMU (`apple_icestorm_pmu/instructions/` and
+/// `apple_firestorm_pmu/instructions/`), of those that counted. `None`
+/// when none did.
+fn perf_count(output: &str, event: &str) -> Option<u64> {
+    let named = format!("/{event}/");
+    output
+        .lines()
+        .filter(|line| {
+            line.split(',')
+                .nth(2)
+                .is_some_and(|name| name == event || name.ends_with(&named))
+        })
+        .filter_map(|line| line.split(',').next()?.trim().parse::<u64>().ok())
+        .reduce(|a, b| a + b)
+}
+
+/// The proof of row Z6 (P6 "`perf stat` counts"): the 16K Linux at EL2 on
+/// `apple-m1` with the driver of the Apple core PMU and a static perf in
+/// its initramfs (`just asahi-z6` builds them and sets
+/// `VMLAB_HV_TEST_APPLE_Z6_LINUX`), on 8 vCPUs, both core types. The driver
+/// probes a PMU of each type. `perf stat` counts instructions and cycles of
+/// a shell loop, and ten times the loop counts more than five times as many
+/// instructions. `perf record` with a period of 100,000 instructions takes
+/// samples, and the PMU's FIQ, `arm-pmu` in `/proc/interrupts`, counts up.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, a 16K Linux and perf built from their pinned sources (just asahi-z6)"
+)]
+fn linux_perf_counts_instructions_and_takes_the_overflow_fiq_of_the_apple_pmu() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z6_LINUX") else {
+        eprintln!("skipping the PMU of apple Z6: set VMLAB_HV_TEST_APPLE_Z6_LINUX (just asahi-z6)");
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z6-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let mut machine = Running::start_with_model(dir.path(), &boot, &console, 8, "apple-m1");
+    let log = machine.wait_for("asahi init: shell");
+    for line in [
+        "CPU: All CPU(s) started at EL2",
+        "asahi init: 8 CPUs online",
+        "apple_icestorm_pmu PMU driver",
+        "apple_firestorm_pmu PMU driver",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut n = 0;
+    let stat = |machine: &mut Running, serial: &mut UnixStream, n: &mut u32, loops: u32| {
+        let output = shell(
+            machine,
+            serial,
+            n,
+            &format!(
+                "perf stat -x, -e instructions,cycles -- sh -c 'i=0; while [ $i -lt {loops} ]; do i=$((i+1)); done' 2>&1"
+            ),
+        );
+        eprintln!("== perf stat, {loops} loops ==\n{output}");
+        let instructions = perf_count(&output, "instructions");
+        let cycles = perf_count(&output, "cycles");
+        match (instructions, cycles) {
+            (Some(instructions), Some(cycles)) if instructions > 0 && cycles > 0 => {
+                (instructions, cycles)
+            }
+            _ => panic!(
+                "perf stat counts nothing\n{output}\n{}",
+                machine.diagnostics()
+            ),
+        }
+    };
+    let (small, _) = stat(&mut machine, &mut serial, &mut n, 1_000);
+    let (large, cycles) = stat(&mut machine, &mut serial, &mut n, 10_000);
+    eprintln!("apple-m1: {small} and {large} instructions, {cycles} cycles");
+    assert!(
+        large > 5 * small,
+        "ten times the loop counts more: {small} and {large}"
+    );
+    let before = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
+    let record = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "perf record -e instructions -c 100000 -o /perf.data -- sh -c 'i=0; while [ $i -lt 10000 ]; do i=$((i+1)); done' 2>&1",
+    );
+    eprintln!("== perf record ==\n{record}");
+    let after = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
+    eprintln!("== /proc/interrupts after perf record ==\n{after}");
+    let (pmu_before, _) = interrupts(&before, "arm-pmu");
+    let (pmu_after, _) = interrupts(&after, "arm-pmu");
+    assert!(
+        pmu_after > pmu_before,
+        "the PMU's FIQ counts up: {pmu_before} then {pmu_after}\n{after}\n{}",
+        machine.diagnostics()
+    );
+    // "[ perf record: Captured and wrote ... (N samples) ]"
+    let samples: u64 = record
+        .rfind(" samples)")
+        .and_then(|end| {
+            let from = record[..end].rfind('(')? + 1;
+            record[from..end].trim().parse().ok()
+        })
+        .unwrap_or(0);
+    assert!(samples > 0, "perf record took no samples\n{record}");
+    eprintln!(
+        "apple-m1: {samples} samples, {} PMU FIQs",
+        pmu_after - pmu_before
+    );
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    let undefined: Vec<&str> = hv
+        .lines()
+        .filter(|line| line.contains("Undefined"))
+        .collect();
+    assert!(
+        undefined.is_empty(),
+        "an undefined register or instruction: {undefined:#?}"
+    );
+    machine.quit();
+}
+
 /// The U-Boot prompt of row Z5: m1n1 v1.9.9 with U-Boot as its payload
 /// (`just asahi-z5` builds U-Boot from its pinned source and appends it
 /// with the tree of the J274, as Asahi installs it, and sets
@@ -1424,5 +1557,100 @@ fn m1n1_starts_u_boot_which_reaches_its_prompt_at_el2() {
     {
         eprintln!("vmlab-hv: {line}");
     }
+    machine.quit();
+}
+
+/// The proof of row Z8 at the seam: Linux with 16K pages, its ASC mailbox
+/// driver, its RTKit library and the test driver of the test coprocessor
+/// (`tests/asahi/vmlab-rtkit-test.c`), whose test tree names the
+/// coprocessor at `map::TEST_ASC` (`just asahi-z8` builds it and sets
+/// `VMLAB_HV_TEST_APPLE_Z8_LINUX`). Under `apple-m1` at 8 vCPUs the driver
+/// starts the coprocessor's CPU and Linux's RTKit boots it: the hello with
+/// version 12, the map, the service endpoints with their buffers, and an
+/// entry of the coprocessor's system log that Linux prints. Its endpoint
+/// echoes, and it comes back from idle, shutdown, quiesce and a stop and
+/// start of its CPU (R5). The kernel log has no RTKit warning, and the
+/// mailbox's interrupt counts in `/proc/interrupts`.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and the Linux of Z8 built from their pinned sources (just asahi-z8)"
+)]
+fn linux_rtkit_boots_the_test_coprocessor_which_comes_back_from_shutdown_and_restart() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z8_LINUX") else {
+        eprintln!(
+            "skipping the RTKit boot of apple Z8: set VMLAB_HV_TEST_APPLE_Z8_LINUX (just asahi-z8)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z8-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let started = Instant::now();
+    let mut machine = Running::start_with_model(dir.path(), &boot, &console, 8, "apple-m1");
+    machine.wait_for("asahi init: shell");
+    eprintln!(
+        "apple Z8: the shell after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut n = 0;
+    let log = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "dmesg | grep -i -e rtkit -e mbox",
+    );
+    eprintln!("== the RTKit lines of the kernel log ==\n{log}");
+    for step in [
+        "boot",
+        "idle and wake",
+        "shutdown and wake",
+        "quiesce and wake",
+        "shutdown and a restart of the CPU",
+    ] {
+        assert!(
+            log.contains(&format!(
+                "vmlab rtkit test: {step}: running, endpoint 0x20 echoes"
+            )),
+            "the step {step:?} did not pass\n{log}\n{}",
+            machine.diagnostics()
+        );
+    }
+    assert!(log.contains("vmlab rtkit test: done"), "{log}");
+    // A hello at the boot and after each loss of context: shutdown,
+    // quiesce and the restart of the CPU. Idle keeps it.
+    assert_eq!(
+        log.matches("RTKit: Initializing (protocol version 12)")
+            .count(),
+        4,
+        "{log}"
+    );
+    // The coprocessor's system log, read by Linux from the buffer it gave,
+    // at each power-on of the AP's side.
+    for count in 1..=5 {
+        assert!(
+            log.contains(&format!(
+                "RTKit: syslog message: vmlab-hv: the test coprocessor is on ({count})"
+            )),
+            "no entry {count} of the system log\n{log}"
+        );
+    }
+    for bad in [
+        "failed",
+        "Unknown",
+        "unknown",
+        "undiscovered",
+        "not running",
+        "crashed",
+    ] {
+        assert!(!log.contains(bad), "{bad:?} in the kernel log\n{log}");
+    }
+    let table = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
+    let (received, _) = interrupts(&table, "710008000.mbox-recv");
+    eprintln!("== the mailbox in /proc/interrupts ==\n{table}");
+    assert!(received > 0, "the mailbox's recv-not-empty counts\n{table}");
     machine.quit();
 }

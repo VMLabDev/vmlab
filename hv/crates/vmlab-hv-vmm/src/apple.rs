@@ -71,6 +71,7 @@
 //! Apple file and no Apple device tree (D1, V3).
 
 pub mod cpu;
+pub mod pmu;
 mod rows;
 
 use std::collections::BTreeSet;
@@ -79,6 +80,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
 use vmlab_hv_devices::apple::dart::{self, Dart};
+use vmlab_hv_devices::apple::asc::{self, Asc};
 use vmlab_hv_devices::apple::pmgr::{self, PowerManager};
 use vmlab_hv_devices::apple::regfile::{self, Cpufreq, RegisterFile};
 use vmlab_hv_devices::apple::uart::{self, S5lUart};
@@ -168,13 +170,22 @@ pub mod map {
     /// Their interrupts: the last 16 of the AIC's 896, which no node of
     /// `t8103.dtsi` uses (its highest is 704).
     pub const VIRTIO_IRQ: usize = 880;
+    /// The ASC of the test coprocessor of card Z8 (K2, K3): vmlab-hv's own
+    /// address above the virtio-mmio transports, its mailbox at +0x8000.
+    /// No ADT node names it: only a test tree names it to Linux.
+    pub const TEST_ASC: u64 = 0x7_1000_0000;
+    /// The four interrupts of its mailbox, in the order of a Linux node:
+    /// the four below the virtio-mmio transports', which no node of
+    /// `t8103.dtsi` uses.
+    pub const TEST_ASC_IRQ: usize = VIRTIO_IRQ - 4;
     /// The test DART of card Z9 and the virtio-mmio transport behind it:
-    /// vmlab-hv's own addresses above the transports of Z7, and two of the
-    /// AIC's interrupts below theirs, which no node of `t8103.dtsi` uses.
-    pub const TEST_DART: u64 = 0x7_1000_0000;
-    pub const TEST_DART_IRQ: usize = 878;
-    pub const TEST_VIRTIO: u64 = 0x7_1000_4000;
-    pub const TEST_VIRTIO_IRQ: usize = 879;
+    /// vmlab-hv's own addresses above the test coprocessor of Z8, and the
+    /// two interrupts of the AIC below its four, which no node of
+    /// `t8103.dtsi` uses.
+    pub const TEST_DART: u64 = 0x7_1001_0000;
+    pub const TEST_DART_IRQ: usize = TEST_ASC_IRQ - 2;
+    pub const TEST_VIRTIO: u64 = 0x7_1001_4000;
+    pub const TEST_VIRTIO_IRQ: usize = TEST_ASC_IRQ - 1;
 }
 
 /// The stream of the test DART that the test device is on.
@@ -1028,6 +1039,23 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     place(map::TEST_VIRTIO, mmio::SIZE, transport.clone())?;
     files.push(transport);
 
+    // The test coprocessor of card Z8 behind its ASC mailbox (K2, K3). It
+    // sees guest physical addresses: no DART stands in front of it.
+    let dma: vmlab_hv_devices::apple::rtkit::Dma = {
+        let mem = ram.device_mem.clone();
+        Arc::new(move |address, bytes: &[u8]| {
+            use vm_memory::{Bytes, GuestAddress};
+            mem.write_slice(bytes, GuestAddress(address)).is_ok()
+        })
+    };
+    let mut test_asc = Asc::test_coprocessor(format!("apple/asc@{:x}", map::TEST_ASC), dma);
+    test_asc.mailbox().set_irqs(std::array::from_fn(|n| {
+        Aic::irq_line(&aic, map::TEST_ASC_IRQ + n)
+    }));
+    let test_asc = Arc::new(Mutex::new(test_asc));
+    place(map::TEST_ASC, asc::SIZE, test_asc.clone())?;
+    files.push(test_asc);
+
     let pci_root = Arc::new(Mutex::new(PciRoot::virt(0)));
     let bars = pci_root.lock().save_bar_states();
     let shared = VmShared::emulated(IoBus::new(), mmio_bus, pci_root, ((0, 0), (0, 0)));
@@ -1086,14 +1114,20 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let model = cpu::Model::named(desc.cpu_model.as_deref()).unwrap_or(cpu::Model::Bringup);
     let cores = Arc::new(Cores::with_model(model, fiqs, counter));
     for (id, vcpu) in vcpus.iter().enumerate() {
-        let cores = cores.clone();
         let mut vcpu = vcpu.lock();
+        let hook = cores.clone();
         let hooks = &mut vcpu.cpu().hooks;
         hooks.register = Some(Arc::new(move |state, encoding, write| {
-            cores.register(id, state, encoding, write)
+            hook.register(id, state, encoding, write)
         }));
         if model == cpu::Model::AppleM1 {
             hooks.instruction = Some(cpu::instruction);
+            // The core PMU counts the instructions of the vCPU (card Z6).
+            cores.set_leave(id, vcpu.slice_end());
+            vcpu.set_instruction_watch(Arc::new(cpu::PmuWatch {
+                cores: cores.clone(),
+                id,
+            }));
         }
     }
 

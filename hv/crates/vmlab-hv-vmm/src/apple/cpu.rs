@@ -65,8 +65,9 @@
 //!   and the virtual timer of the core (their outputs, which the core
 //!   masks with `IMASK`), the fast IPI pending bit, and the physical and
 //!   the virtual timer of EL2 (card Z5, E7), which a kernel at EL2 uses
-//!   through the names of the EL0 timers. The PMU interrupt is no source
-//!   before card Z6.
+//!   through the names of the EL0 timers. Under `apple-m1` the PMU's
+//!   interrupt is the sixth source (card Z6, N13, [`super::pmu`]). The CPU
+//!   of the bring-up keeps the PMU registers as stored rows.
 //! - **`VM_TMR_FIQ_ENA_EL2` (A2b, card Z5).** Under `apple-m1` the two
 //!   guest timers, those of EL1&0, reach the FIQ line only while their bit
 //!   is set: bit 0 the virtual, bit 1 the physical (W4, `irq-apple-aic.c`).
@@ -84,6 +85,8 @@ use parking_lot::Mutex;
 use vmlab_hv_devices::IrqLine;
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::sysreg::{self, CpuModel, encoding};
+
+use super::pmu;
 
 /// The most cores: the two clusters of four.
 pub const MAX_CPUS: usize = 8;
@@ -312,6 +315,8 @@ pub const FIQ_TIMER_VIRTUAL: u32 = 1 << 1;
 pub const FIQ_FAST_IPI: u32 = 1 << 2;
 pub const FIQ_TIMER_HYP_PHYSICAL: u32 = 1 << 3;
 pub const FIQ_TIMER_HYP_VIRTUAL: u32 = 1 << 4;
+/// The core PMU's interrupt (card Z6, N13).
+pub const FIQ_PMU: u32 = 1 << 5;
 
 /// `VM_TMR_FIQ_ENA_EL2` (A2b): bit 0 lets the virtual guest timer raise the
 /// FIQ, bit 1 the physical one (W4, `irq-apple-aic.c`).
@@ -410,6 +415,15 @@ struct CoreRows {
     /// Encoding, access, name and reset value, sorted by the encoding.
     rows: Vec<(u16, Access, &'static str, u64)>,
     values: Vec<u64>,
+    /// The slots of the PMU registers under `apple-m1` (card Z6).
+    pmu: Option<pmu::Slots>,
+    /// The instruction count of the core at which the counters hold their
+    /// values: `None` until the core is next seen, after a start or a
+    /// restore.
+    pmu_base: Option<u64>,
+    /// The instruction count at which the next overflow that interrupts is
+    /// due.
+    pmu_deadline: Option<u64>,
 }
 
 impl CoreRows {
@@ -433,13 +447,48 @@ impl CoreRows {
         };
         rows.sort_by_key(|row| row.0);
         let values = rows.iter().map(|row| row.3).collect();
-        Self { rows, values }
+        let slot = |encoding: u16| rows.binary_search_by_key(&encoding, |row| row.0).ok();
+        let pmu = match model {
+            Model::Bringup => None,
+            Model::AppleM1 => {
+                let slots: Option<Vec<usize>> = pmu::REGISTERS.iter().map(|e| slot(*e)).collect();
+                slots.map(|slots| pmu::Slots(slots.try_into().expect("the PMU registers")))
+            }
+        };
+        Self {
+            rows,
+            values,
+            pmu,
+            pmu_base: None,
+            pmu_deadline: None,
+        }
     }
 
     fn reset(&mut self) {
         for (value, row) in self.values.iter_mut().zip(&self.rows) {
             *value = row.3;
         }
+        self.pmu_base = None;
+        self.pmu_deadline = None;
+    }
+
+    /// Bring the counters to the instruction count `now` of the core, and
+    /// work out the next overflow. `Some`: the level of the PMU's FIQ
+    /// source, under `apple-m1`.
+    fn pmu_advance(&mut self, now: u64) -> Option<bool> {
+        let slots = self.pmu?;
+        let mut registers = pmu::Registers {
+            values: &mut self.values,
+            slots,
+        };
+        if let Some(base) = self.pmu_base {
+            registers.count(now.saturating_sub(base));
+        }
+        self.pmu_base = Some(now);
+        self.pmu_deadline = registers
+            .next_overflow()
+            .map(|left| now.saturating_add(left));
+        Some(registers.fiq())
     }
 }
 
@@ -471,7 +520,13 @@ pub struct Cores {
     /// The Apple registers that the machine has accessed, with the
     /// direction (U2): each is logged once.
     touched: Mutex<BTreeSet<(u16, bool)>>,
+    /// What ends the slice that each core runs, so that it takes a new
+    /// deadline of its PMU (card Z6).
+    leave: Vec<Mutex<Option<Leave>>>,
 }
+
+/// What ends the slice that a vCPU runs.
+pub type Leave = Arc<dyn Fn() + Send + Sync>;
 
 impl Cores {
     /// The cores of the bring-up CPU of card Z2.
@@ -496,6 +551,27 @@ impl Cores {
             deferred: Mutex::new(vec![None; cpus]),
             counter,
             touched: Mutex::new(BTreeSet::new()),
+            leave: (0..cpus).map(|_| Mutex::new(None)).collect(),
+        }
+    }
+
+    /// Give core `id` what ends the slice that it runs (card Z6).
+    pub fn set_leave(&self, id: usize, leave: Leave) {
+        *self.leave[id].lock() = Some(leave);
+    }
+
+    /// The instruction count of core `id` at which its PMU wants the slice
+    /// to end: the next overflow that interrupts (card Z6).
+    pub fn pmu_deadline(&self, id: usize) -> Option<u64> {
+        self.rows[id].lock().pmu_deadline
+    }
+
+    /// Core `id` has run `instructions` instructions: its counters count
+    /// them, and an overflow that interrupts raises the FIQ (card Z6).
+    pub fn pmu_ran(&self, id: usize, instructions: u64) {
+        let fiq = self.rows[id].lock().pmu_advance(instructions);
+        if let Some(fiq) = fiq {
+            self.fiq[id].set(FIQ_PMU, fiq);
         }
     }
 
@@ -516,6 +592,7 @@ impl Cores {
     pub fn start_core(&self, id: usize) {
         self.rows[id].lock().reset();
         self.fiq[id].set(FIQ_FAST_IPI, false);
+        self.fiq[id].set(FIQ_PMU, false);
         self.apply_fiq_mask(id);
         self.deferred.lock()[id] = None;
     }
@@ -653,6 +730,9 @@ impl Cores {
                     _ => {}
                 }
                 self.touch(id, name, encoding, write.is_some());
+                if rows.pmu.is_some() && pmu::REGISTERS.contains(&encoding) {
+                    return Some(self.pmu_register(id, rows, state.retired, encoding, write));
+                }
                 if let Some(value) = write {
                     rows.values[at] = value;
                 }
@@ -664,6 +744,74 @@ impl Cores {
                 Some(value)
             }
         }
+    }
+}
+
+impl Cores {
+    /// An access of core `id` to a PMU register under `apple-m1` (card Z6),
+    /// at the instruction count `now`: the counters count up to it first.
+    fn pmu_register(
+        &self,
+        id: usize,
+        mut rows: parking_lot::MutexGuard<'_, CoreRows>,
+        now: u64,
+        encoding: u16,
+        write: Option<u64>,
+    ) -> u64 {
+        rows.pmu_advance(now);
+        let slots = rows.pmu.expect("the PMU of apple-m1");
+        let before = rows.pmu_deadline;
+        let at = slots.0[pmu::REGISTERS
+            .iter()
+            .position(|e| *e == encoding)
+            .expect("a PMU register")];
+        if let Some(value) = write {
+            rows.values[at] = if pmu::PMC.contains(&encoding) {
+                value & pmu::COUNTER_MASK
+            } else {
+                value
+            };
+        }
+        let fiq = rows.pmu_advance(now).unwrap_or(false);
+        let after = rows.pmu_deadline;
+        let value = if encoding == pmu::PMSR {
+            pmu::Registers {
+                values: &mut rows.values,
+                slots,
+            }
+            .status()
+        } else {
+            rows.values[at]
+        };
+        drop(rows);
+        self.fiq[id].set(FIQ_PMU, fiq);
+        // A write that brings the next overflow nearer ends the slice, so
+        // that the next one ends at it.
+        if write.is_some()
+            && after.is_some()
+            && after != before
+            && let Some(leave) = self.leave[id].lock().as_ref()
+        {
+            leave();
+        }
+        value
+    }
+}
+
+/// The PMU of core `id` as what follows the instructions of its vCPU
+/// (card Z6).
+pub struct PmuWatch {
+    pub cores: Arc<Cores>,
+    pub id: usize,
+}
+
+impl crate::vcpu::emulated::InstructionWatch for PmuWatch {
+    fn deadline(&self) -> Option<u64> {
+        self.cores.pmu_deadline(self.id)
+    }
+
+    fn ran(&self, instructions: u64) {
+        self.cores.pmu_ran(self.id, instructions);
     }
 }
 
@@ -754,6 +902,22 @@ impl Cores {
                 }
             }
             self.fiq[id].set(FIQ_FAST_IPI, saved.pending[id]);
+            // The counters hold their values, and count again from the
+            // count at which the core is next seen (card Z6).
+            let fiq = {
+                let mut rows = rows.lock();
+                rows.pmu_base = None;
+                rows.pmu_deadline = None;
+                let rows = &mut *rows;
+                rows.pmu.is_some_and(|slots| {
+                    pmu::Registers {
+                        values: &mut rows.values,
+                        slots,
+                    }
+                    .fiq()
+                })
+            };
+            self.fiq[id].set(FIQ_PMU, fiq);
             self.apply_fiq_mask(id);
         }
         *self.ipi_cr.lock() = saved.ipi_cr;

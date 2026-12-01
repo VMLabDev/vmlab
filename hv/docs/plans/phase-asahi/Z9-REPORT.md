@@ -46,10 +46,11 @@ commit of the branch `card-1466` that each section names.
   Linux maps the rings and buffers through the DMA API, and the device is
   not told of it.
 - **The test DART on the machine** (`vmlab-hv-vmm/src/apple.rs`): every
-  Apple machine has a DART at `0x7_1000_0000` on AIC IRQ 878, with bypass.
+  Apple machine has a DART at `0x7_1001_0000` on AIC IRQ 874, with bypass.
   Behind its stream 0 is a virtio-blk disk of 1 MiB in memory, on a
-  virtio-mmio transport at `0x7_1000_4000` on AIC IRQ 879. Both addresses
-  belong to vmlab-hv, above the transports of Z7. No ADT node names them,
+  virtio-mmio transport at `0x7_1001_4000` on AIC IRQ 875. Both addresses
+  belong to vmlab-hv, above the transports of Z7 and the test coprocessor
+  of Z8, and the two interrupts are below the four of Z8's mailbox. No ADT node names them,
   so m1n1 and a guest with the tree of the J274 never see them. The DART
   is in the snapshot of the machine and is reset with it. Guest RAM is now
   a shared memfd with `MADV_HUGEPAGE`, which the window needs.
@@ -57,8 +58,8 @@ commit of the branch `card-1466` that each section names.
   `linux-z5.config` and the new `linux-z9.config` (the DART driver,
   strict invalidation, virtio-mmio and virtio-blk) over the configuration
   of the tests, with the initramfs of G1. It then adds two nodes to the
-  tree of the J274 with `fdtput`: `iommu@710000000` (`apple,t8103-dart`,
-  `#iommu-cells = 1`) and `virtio@710004000` with `iommus = <&dart 0>`.
+  tree of the J274 with `fdtput`: `iommu@710010000` (`apple,t8103-dart`,
+  `#iommu-cells = 1`) and `virtio@710014000` with `iommus = <&dart 0>`.
   `just asahi-z9` in `hv/` builds m1n1 v1.9.9, the kernel and the tree,
   and runs the seam.
 
