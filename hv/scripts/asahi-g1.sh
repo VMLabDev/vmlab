@@ -8,12 +8,13 @@
 # U-Boot 2025.10 as m1n1's payload, built from their pinned sources by the
 # scripts beside this one into the cache directory given. Card Z8 adds the
 # 16K Linux of the stage z8, whose test tree names the test coprocessor.
-# Nothing is committed.
+# Card Z20 adds the 16K Linux of the stage z20, with KVM and the small guest
+# of scripts/asahi-kvm-guest.sh. Nothing is committed.
 #
 # Usage: hv/scripts/asahi-g1.sh <directory>
 # Prints the directory `inputs` in it, with m1n1.macho, proxyclient,
 # linux.macho, linux16k.macho, linux-z6.macho, linuxz8.macho,
-# linux-z13.macho and uboot.macho.
+# linux-z13.macho, linux-z20.macho and uboot.macho.
 set -euo pipefail
 
 dir=${1:?give a directory}
@@ -31,6 +32,8 @@ perf=$("$here/asahi-perf.sh" "$dir/perf")
 linuxz6=$("$here/asahi-linux.sh" "$dir/linux-z6" "$src/build/m1n1.macho" z6 "$perf")
 linuxz8=$("$here/asahi-linux.sh" "$dir/linuxz8" "$src/build/m1n1.macho" z8)
 linuxz13=$("$here/asahi-linux.sh" "$dir/linux-z13" "$src/build/m1n1.macho" z13)
+kvmguest=$("$here/asahi-kvm-guest.sh" "$dir/kvm-guest")
+linuxz20=$("$here/asahi-linux.sh" "$dir/linux-z20" "$src/build/m1n1.macho" z20 "$kvmguest")
 uboot=$("$here/asahi-uboot.sh" "$dir/u-boot" "$src/build/m1n1.macho" "$(dirname "$linux16k")/t8103-j274.dtb")
 
 inputs=$dir/inputs
@@ -42,5 +45,6 @@ ln -sfn "$linux16k" "$inputs/linux16k.macho"
 ln -sfn "$linuxz6" "$inputs/linux-z6.macho"
 ln -sfn "$linuxz8" "$inputs/linuxz8.macho"
 ln -sfn "$linuxz13" "$inputs/linux-z13.macho"
+ln -sfn "$linuxz20" "$inputs/linux-z20.macho"
 ln -sfn "$uboot" "$inputs/uboot.macho"
 echo "$inputs"

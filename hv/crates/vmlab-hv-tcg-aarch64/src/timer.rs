@@ -82,23 +82,45 @@ pub struct Lines {
 }
 
 /// The lines of the timers `[physical, virtual, hyp physical, hyp
-/// virtual]` at `count`.
-pub fn lines(timers: &[Timer; COUNT], count: u64) -> Lines {
+/// virtual]` at `count` of the system counter. `offset`: CNTVOFF_EL2, which
+/// the virtual timer of EL1 counts behind the system counter (E9 of phase
+/// asahi). The virtual timer of EL2 has none: E2H is set.
+pub fn lines(timers: &[Timer; COUNT], count: u64, offset: u64) -> Lines {
     Lines {
         physical: timers[0].line(count),
-        virtual_: timers[1].line(count),
+        virtual_: timers[1].line(count.wrapping_sub(offset)),
         hyp_physical: timers[2].line(count),
         hyp_virtual: timers[3].line(count),
     }
 }
 
-/// The earliest count at which a line rises. `None`: no line can rise
-/// without a write to a timer register.
-pub fn deadline(timers: &[Timer; COUNT], count: u64) -> Option<u64> {
+/// The earliest count of the system counter at which a line rises, with
+/// the virtual timer of EL1 `offset` behind (`lines`). `None`: no line can
+/// rise without a write to a timer register.
+pub fn deadline(timers: &[Timer; COUNT], count: u64, offset: u64) -> Option<u64> {
     timers
         .iter()
-        .filter_map(|timer| timer.deadline(count))
+        .enumerate()
+        .filter_map(|(at, timer)| {
+            if at == usize::from(VIRTUAL) {
+                timer
+                    .deadline(count.wrapping_sub(offset))
+                    .map(|due| due.wrapping_add(offset))
+            } else {
+                timer.deadline(count)
+            }
+        })
         .min()
+}
+
+/// The count that the timer `which` compares: the system counter, less
+/// `offset` for the virtual timer of EL1 (`lines`).
+pub fn count_of(which: u8, count: u64, offset: u64) -> u64 {
+    if which == VIRTUAL {
+        count.wrapping_sub(offset)
+    } else {
+        count
+    }
 }
 
 /// Where the count of the system counter comes from (DESIGN.md V4).
@@ -197,25 +219,25 @@ mod tests {
         timers[0].set_control(1);
         timers[1].compare = 200;
         timers[1].set_control(1);
-        assert_eq!(lines(&timers, 100), Lines::default());
-        assert_eq!(deadline(&timers, 100), Some(200));
+        assert_eq!(lines(&timers, 100, 0), Lines::default());
+        assert_eq!(deadline(&timers, 100, 0), Some(200));
         assert_eq!(
-            lines(&timers, 250),
+            lines(&timers, 250, 0),
             Lines {
                 virtual_: true,
                 ..Lines::default()
             }
         );
-        assert_eq!(deadline(&timers, 250), Some(300));
-        assert_eq!(deadline(&timers, 300), None);
+        assert_eq!(deadline(&timers, 250, 0), Some(300));
+        assert_eq!(deadline(&timers, 300, 0), None);
         // The timers of EL2 (E7 of phase asahi) have lines of their own.
         timers[usize::from(HYP_PHYSICAL)].compare = 400;
         timers[usize::from(HYP_PHYSICAL)].set_control(1);
         timers[usize::from(HYP_VIRTUAL)].compare = 500;
         timers[usize::from(HYP_VIRTUAL)].set_control(3);
-        assert_eq!(deadline(&timers, 300), Some(400));
+        assert_eq!(deadline(&timers, 300, 0), Some(400));
         assert_eq!(
-            lines(&timers, 600),
+            lines(&timers, 600, 0),
             Lines {
                 physical: true,
                 virtual_: true,
@@ -223,6 +245,25 @@ mod tests {
                 hyp_virtual: false,
             }
         );
+    }
+
+    /// The virtual timer of EL1 counts CNTVOFF_EL2 behind the system
+    /// counter (E9 of phase asahi), the others do not.
+    #[test]
+    fn the_virtual_timer_of_el1_counts_behind_by_the_offset() {
+        let mut timers = [Timer::default(); COUNT];
+        timers[usize::from(VIRTUAL)].compare = 100;
+        timers[usize::from(VIRTUAL)].set_control(1);
+        timers[usize::from(HYP_VIRTUAL)].compare = 100;
+        timers[usize::from(HYP_VIRTUAL)].set_control(1);
+        let lines_at = |count| lines(&timers, count, 1000);
+        assert!(!lines_at(1050).virtual_);
+        assert!(lines_at(1050).hyp_virtual);
+        assert!(lines_at(1100).virtual_);
+        timers[usize::from(HYP_VIRTUAL)].set_control(0);
+        assert_eq!(deadline(&timers, 1050, 1000), Some(1100));
+        assert_eq!(count_of(VIRTUAL, 1050, 1000), 50);
+        assert_eq!(count_of(PHYSICAL, 1050, 1000), 1050);
     }
 
     #[test]
