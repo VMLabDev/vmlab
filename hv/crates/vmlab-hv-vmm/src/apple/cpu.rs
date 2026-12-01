@@ -731,14 +731,17 @@ impl Cores {
             ));
         }
         let cpus = self.cpus();
-        if saved.rows.len() != cpus || saved.pending.len() != cpus || saved.deferred.len() != cpus
-        {
+        if saved.rows.len() != cpus || saved.pending.len() != cpus || saved.deferred.len() != cpus {
             return Err("apple/cores: the snapshot has another count of cores".into());
         }
         for (rows, saved) in self.rows.iter().zip(&saved.rows) {
             let rows = rows.lock();
             if rows.rows.len() != saved.len()
-                || rows.rows.iter().zip(saved).any(|(row, (at, _))| row.0 != *at)
+                || rows
+                    .rows
+                    .iter()
+                    .zip(saved)
+                    .any(|(row, (at, _))| row.0 != *at)
             {
                 return Err("apple/cores: the snapshot has other Apple registers".into());
             }

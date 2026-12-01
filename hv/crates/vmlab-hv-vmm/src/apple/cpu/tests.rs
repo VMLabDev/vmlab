@@ -194,7 +194,10 @@ fn vm_tmr_fiq_ena_lets_the_guest_timers_reach_the_fiq_line_under_apple_m1() {
     assert!(high(), "the page's 3 lets both through");
     // Linux at EL2 clears both (`aic_init_cpu`).
     m1.register(0, &state, VM_TMR_FIQ_ENA, Some(0));
-    assert!(!high(), "the physical guest timer no longer reaches the line");
+    assert!(
+        !high(),
+        "the physical guest timer no longer reaches the line"
+    );
     virtual_.set_level(true);
     assert!(!high());
     m1.register(0, &state, VM_TMR_FIQ_ENA, Some(1));

@@ -490,17 +490,21 @@ fn apple_m1_starts_at_el2_restores_a_snapshot_and_resets_through_the_watchdog() 
     for count in ["1", "2", "3"] {
         send(&mut machine, &mut serial, count);
     }
-    ok(machine.control.call(Ctrl::SnapshotSave {
-        name: "online".into(),
-    })
-    .expect("snapshot_save"));
+    ok(machine
+        .control
+        .call(Ctrl::SnapshotSave {
+            name: "online".into(),
+        })
+        .expect("snapshot_save"));
     for count in ["4", "5"] {
         send(&mut machine, &mut serial, count);
     }
-    ok(machine.control.call(Ctrl::SnapshotLoad {
-        name: "online".into(),
-    })
-    .expect("snapshot_load"));
+    ok(machine
+        .control
+        .call(Ctrl::SnapshotLoad {
+            name: "online".into(),
+        })
+        .expect("snapshot_load"));
     for count in ["4", "5", "6"] {
         send(&mut machine, &mut serial, count);
     }
@@ -1149,7 +1153,12 @@ fn linux_with_16k_pages_reaches_the_shell_at_el2_on_8_vcpus_and_restores_a_snaps
         "getconf PAGESIZE 2>/dev/null || awk '/KernelPageSize/ { print $2 * 1024; exit }' /proc/self/smaps",
     );
     assert_eq!(page.trim(), "16384", "{}", machine.diagnostics());
-    let el = shell(&mut machine, &mut serial, &mut n, "dmesg | grep 'started at EL'");
+    let el = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "dmesg | grep 'started at EL'",
+    );
     eprintln!("== the level ==\n{el}");
     assert!(el.contains("started at EL2"), "{el}");
     let first = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
@@ -1162,7 +1171,10 @@ fn linux_with_16k_pages_reaches_the_shell_at_el2_on_8_vcpus_and_restores_a_snaps
     eprintln!("== /proc/interrupts at EL2 ==\n{second}");
     let (timer_before, _) = interrupts(&first, "arch_timer");
     let (timer_after, timer_per_cpu) = interrupts(&second, "arch_timer");
-    assert!(timer_after > timer_before, "the timer FIQ counts up\n{second}");
+    assert!(
+        timer_after > timer_before,
+        "the timer FIQ counts up\n{second}"
+    );
     assert_eq!(timer_per_cpu.len(), 8, "{second}");
     assert!(
         timer_per_cpu.iter().all(|count| *count > 0),
@@ -1170,7 +1182,10 @@ fn linux_with_16k_pages_reaches_the_shell_at_el2_on_8_vcpus_and_restores_a_snaps
     );
     let (serial_before, _) = interrupts(&first, "serial");
     let (serial_after, _) = interrupts(&second, "serial");
-    assert!(serial_after > serial_before, "the serial IRQ counts up\n{second}");
+    assert!(
+        serial_after > serial_before,
+        "the serial IRQ counts up\n{second}"
+    );
     let (ipis, _) = interrupts(&second, "IPI");
     assert!(ipis > 0, "the IPIs have counts\n{second}");
     let nproc = shell(&mut machine, &mut serial, &mut n, "nproc");

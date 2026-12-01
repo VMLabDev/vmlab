@@ -58,7 +58,9 @@ impl RegisterFile {
             .iter()
             .any(|(offset, _)| offset % 8 != 0 || *offset >= self.bytes.len() as u64)
         {
-            return Err(DeviceError::State(format!("{id}: a word outside the block")));
+            return Err(DeviceError::State(format!(
+                "{id}: a word outside the block"
+            )));
         }
         self.bytes.fill(0);
         for (offset, value) in words {

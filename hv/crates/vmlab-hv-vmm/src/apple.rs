@@ -967,8 +967,16 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         DeviceNode::Resettable(wdt.clone()),
         DeviceNode::Plain(Arc::new(Mutex::new(cpu::CoresSnapshot(cores.clone())))),
     ];
-    nodes.extend(cpu_impls.iter().map(|block| DeviceNode::Resettable(block.clone())));
-    nodes.extend(files.iter().map(|file| DeviceNode::Resettable(file.clone())));
+    nodes.extend(
+        cpu_impls
+            .iter()
+            .map(|block| DeviceNode::Resettable(block.clone())),
+    );
+    nodes.extend(
+        files
+            .iter()
+            .map(|file| DeviceNode::Resettable(file.clone())),
+    );
     shared.set_snapshot_registry(Arc::new(SnapshotRegistry {
         digest: crate::builder::machine_digest(desc),
         disks,

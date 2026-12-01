@@ -304,7 +304,11 @@ fn a_snapshot_brings_back_the_registers_the_interrupt_and_the_queue_indices() {
         .write_obj(Le16::from(2), GuestAddress(DRIVER + 2))
         .unwrap();
     g.write32(reg::QUEUE_NOTIFY, 0);
-    assert_eq!(g.used_index(), 2, "the device went on from the saved indices");
+    assert_eq!(
+        g.used_index(),
+        2,
+        "the device went on from the saved indices"
+    );
     // A state of another device is refused.
     let mut other = Guest::new();
     let mut bad: serde_json::Value = serde_json::from_slice(&saved).unwrap();

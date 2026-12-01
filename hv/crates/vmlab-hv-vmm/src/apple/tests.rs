@@ -642,7 +642,11 @@ fn the_state_of_the_machine_comes_back_from_its_snapshot_sections() {
     assert_eq!(read32(map::PMGR + 0x10) & 0xf, 0xf);
     assert_eq!(bus_read64(bus, cpu_impl(1)), map::IMAGE + 0x8000);
     assert_eq!(read32(map::PINCTRL[0].0 + 0x40), 0x1234);
-    assert_eq!(read32(map::WDT + 0x1c), 0, "m1n1 had turned the watchdog off");
+    assert_eq!(
+        read32(map::WDT + 0x1c),
+        0,
+        "m1n1 had turned the watchdog off"
+    );
     assert_eq!(
         apple.cores.register(0, &el2, cpu::VM_TMR_FIQ_ENA, None),
         Some(0)
