@@ -7625,6 +7625,28 @@ mod tests {
     /// `TLBI VMALLE1IS` while the store waits, with the kick of the post
     /// sent to another seat, waits until it was taken, and then takes the
     /// code mail.
+    /// E9 of phase asahi: the syndrome of the access of a fault of stage 2,
+    /// for the plain loads and stores of one register only.
+    #[test]
+    fn the_access_syndrome_names_the_size_the_register_and_the_sign() {
+        // ldr x4, [x3]: ISV, SAS 3, SRT 4, SF.
+        assert_eq!(access_syndrome(0xf940_0064), 1 << 10 | 3 << 8 | 4 << 2 | 1 << 1);
+        // strb w2, [x1, #3]: SAS 0, SRT 2.
+        assert_eq!(access_syndrome(0x3900_0c22), 1 << 10 | 2 << 2);
+        // ldrsh x5, [x0]: SAS 1, SSE, SF.
+        assert_eq!(access_syndrome(0x7980_0005), 1 << 10 | 1 << 8 | 1 << 7 | 5 << 2 | 1 << 1);
+        // ldrsw x1, [x0, x2]: the register offset form, SAS 2, SSE, SF.
+        assert_eq!(access_syndrome(0xb8a2_6801), 1 << 10 | 2 << 8 | 1 << 7 | 1 << 2 | 1 << 1);
+        // ldur w7, [x0, #-4]: the unscaled form, SAS 2.
+        assert_eq!(access_syndrome(0xb85f_c007), 1 << 10 | 2 << 8 | 7 << 2);
+        // ldar x1, [x0]: AR.
+        assert_eq!(access_syndrome(0xc8df_fc01), 1 << 10 | 3 << 8 | 1 << 2 | 1 << 1 | 1);
+        // ldr x1, [x0], #8 (write back), ldp, ldr q1, prfm: none.
+        for word in [0xf840_8401u32, 0xa940_0801, 0x3dc0_0001, 0xf980_0000] {
+            assert_eq!(access_syndrome(word), 0, "{word:#x}");
+        }
+    }
+
     #[test]
     fn a_tlbi_taken_while_a_store_waits_ends_the_chained_run() {
         use crate::shootdown::{Invalidation, Shootdown};

@@ -1446,6 +1446,9 @@ fn linux_kvm_runs_a_small_guest_under_stage_2_of_apple_m1() {
             machine.diagnostics()
         );
     }
+    for line in log.lines().filter(|line| line.contains("kvm [")) {
+        eprintln!("{line}");
+    }
     let mut serial = UnixStream::connect(&console).unwrap();
     let mut n = 0;
     for round in 0..2 {
