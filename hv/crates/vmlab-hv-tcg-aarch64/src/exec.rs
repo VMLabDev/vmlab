@@ -825,6 +825,27 @@ impl Side {
                 .is_ok_and(|page| page.flags & mmu::flag::DEVICE != 0)
     }
 
+    /// The alignment fault of an access at `va` that `unaligned_faults`
+    /// found: one of stage 2 where only the memory type of stage 2 makes
+    /// the page Device memory, as QEMU's `max` takes it to EL2 (the lockstep
+    /// `el2-s2` of card Z20 of phase asahi), else one of stage 1.
+    #[cold]
+    fn alignment_fault<M: Memory>(&mut self, memory: &mut M, va: u64, kind: Kind) -> mmu::Fault {
+        let controls = *self.mmu.controls();
+        if controls.stage2.is_none() || !controls.enabled || controls.strict_alignment {
+            return mmu::Fault::ALIGNMENT;
+        }
+        match Mmu::walk_stages_with(&controls, memory, va, kind == Kind::Execute, false) {
+            Ok(s1) if s1.flags & mmu::flag::DEVICE == 0 => mmu::Fault::ALIGNMENT.in_stage2(
+                s1.page | (va & 0xfff),
+                false,
+                s1.flags,
+                s1.level,
+            ),
+            _ => mmu::Fault::ALIGNMENT,
+        }
+    }
+
     fn read_at<M: Memory>(
         &mut self,
         memory: &mut M,
@@ -2410,7 +2431,7 @@ fn device_faults<M: Memory>(
     if va & u64::from(mask) == 0 || !side.unaligned_faults(memory, va, kind, mask + 1, user) {
         return Ok(());
     }
-    let fault = Fault::Abort(mmu::Fault::ALIGNMENT, va);
+    let fault = Fault::Abort(side.alignment_fault(memory, va, kind), va);
     Err(Failed::Access(fault, kind == Kind::Write))
 }
 
@@ -2681,7 +2702,7 @@ impl Compiled {
         let kind = if write { Kind::Write } else { Kind::Read };
         let user = side.user || unprivileged;
         if always || side.unaligned_faults(memory, address, kind, device, user) {
-            let fault = Fault::Abort(mmu::Fault::ALIGNMENT, address);
+            let fault = Fault::Abort(side.alignment_fault(memory, address, kind), address);
             return Err((exit, Failed::Access(fault, write)));
         }
         Ok(())
@@ -5889,7 +5910,7 @@ impl<M: Memory> Cpu<M> {
                 address,
                 ipa,
                 access: 0,
-            }) => Cause::Exception(Exception::Stage2Abort {
+            }) if status != mmu::Fault::ALIGNMENT.status() => Cause::Exception(Exception::Stage2Abort {
                 status,
                 instruction: false,
                 write,

@@ -203,7 +203,7 @@ impl Fault {
     }
 
     /// The fault as one of stage 2 at `ipa`.
-    fn in_stage2(self, ipa: u64, s1ptw: bool, s1_flags: u8, s1_level: u8) -> Self {
+    pub fn in_stage2(self, ipa: u64, s1ptw: bool, s1_flags: u8, s1_level: u8) -> Self {
         Self {
             stage2: Some(Stage2Fault {
                 ipa,
