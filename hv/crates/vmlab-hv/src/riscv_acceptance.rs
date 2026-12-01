@@ -557,6 +557,7 @@ fn debian_shows_its_console_on_the_virtio_gpu_and_reads_the_usb_keyboard_and_tab
     }]);
     desc["display"]["pci"] = serde_json::json!({"bus": 0, "device": 3, "function": 0});
     desc["tablet"] = serde_json::json!({"bus": 0, "device": 4, "function": 0});
+    let started = std::time::Instant::now();
     let mut machine = Machine::start(dir.path(), &desc);
     ok(machine.client.call(Control::Resume).unwrap());
     let mut agent = loop {
@@ -565,6 +566,7 @@ fn debian_shows_its_console_on_the_virtio_gpu_and_reads_the_usb_keyboard_and_tab
         }
         machine.alive();
     };
+    eprintln!("agent ready after {:.1} s", started.elapsed().as_secs_f64());
     // The kernel's own words: the GPU's DRM driver and its framebuffer,
     // the two HID devices on the xHCI.
     let devices = guest(
