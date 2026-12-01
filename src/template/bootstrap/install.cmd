@@ -34,6 +34,16 @@ rem QEMU's RTC holds UTC; Windows reads it as local time without this, and
 rem is then wrong by its UTC offset at every cold boot (PRD 7.3). The agent
 rem ensures the same value at each start.
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation" /v RealTimeIsUniversal /t REG_DWORD /d 1 /f
+rem The apps console's Red Hat IVSHMEM driver goes into the driver store
+rem now, so a clone's window device binds to it with no install at run time
+rem (apps console H8). The ISO carries it for x86_64 only. A failure leaves
+rem the template without it, and the first `vmlab app run` installs it then,
+rem so it does not fail the build. Before the agent starts: the build seals
+rem once the agent answers.
+if exist "%~dp0windows\ivshmem\install-ivshmem.ps1" (
+  powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0windows\ivshmem\install-ivshmem.ps1" -Stage
+  if errorlevel 1 echo vmlab: the IVSHMEM driver was not staged; the first vmlab app run installs it
+)
 sc start vmlab-agent
 exit /b 0
 :legacy

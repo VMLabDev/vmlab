@@ -2497,9 +2497,11 @@ connection (`guest/agent-proto/src/app.rs`):
   or the lab daemon. The control socket carries the window records to the
   viewer and its focus, raise, close, resize and file-drop requests to the
   guest. A console session has no transport connection, so it opens no
-  `open_app_conn`. The first console session of a machine without the Red Hat
-  IVSHMEM driver installs it, as `vmlab machine install-window-driver` does,
-  and opens again. `app run --clipboard` hands the viewer the lab daemon's
+  `open_app_conn`. A Windows template's build stages the Red Hat IVSHMEM
+  driver in the guest's driver store from the bootstrap ISO, so its clones
+  bind the window device to it at their first boot. The first console session
+  of a machine without the driver, an older image's, installs it, as
+  `vmlab machine install-window-driver` does, and opens again. `app run --clipboard` hands the viewer the lab daemon's
   socket and shares the clipboard both ways for that session; without it the
   guest neither reads nor sets it. `vmlab console` keeps showing the whole
   desktop, with the app windows on it.
