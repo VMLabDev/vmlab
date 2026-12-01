@@ -1315,9 +1315,7 @@ pub static APPLE_M1_ICESTORM: CpuModel = CpuModel {
     resets: &APPLE_M1_ICESTORM_RESETS,
     ccsidr: CCSIDR_ICESTORM,
     features: V8_5.features,
-    extensions: V8_5_EXTENSIONS
-        .with(Extensions::EL2)
-        .with(Extensions::GXF),
+    extensions: V8_5_EXTENSIONS.with(Extensions::EL2).with(Extensions::GXF),
     pac: None,
 };
 
@@ -1327,9 +1325,7 @@ pub static APPLE_M1_FIRESTORM: CpuModel = CpuModel {
     resets: &APPLE_M1_FIRESTORM_RESETS,
     ccsidr: CCSIDR_FIRESTORM,
     features: V8_5.features,
-    extensions: V8_5_EXTENSIONS
-        .with(Extensions::EL2)
-        .with(Extensions::GXF),
+    extensions: V8_5_EXTENSIONS.with(Extensions::EL2).with(Extensions::GXF),
     pac: None,
 };
 

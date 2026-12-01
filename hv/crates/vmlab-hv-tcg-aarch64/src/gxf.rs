@@ -206,11 +206,7 @@ impl Gxf {
 
     /// The state as words, for a snapshot.
     pub fn words(&self) -> Vec<u64> {
-        let mut words = vec![
-            u64::from(self.guarded),
-            self.sprr_config,
-            self.gxf_config,
-        ];
+        let mut words = vec![u64::from(self.guarded), self.sprr_config, self.gxf_config];
         words.extend(self.perm);
         words.extend(self.enter);
         words.extend(self.abort);
@@ -373,7 +369,9 @@ enum Name {
     GxfConfig,
     Status,
     /// A permission register: of EL0 when `el0`.
-    Perm { el0: bool },
+    Perm {
+        el0: bool,
+    },
     Enter,
     Abort,
     Bank(Field),
@@ -637,10 +635,16 @@ mod tests {
         assert_eq!(at(&mut state, 2, GXF_STATUS_EL1, None), Some(0));
         assert_eq!(at(&mut state, 2, VBAR_GL1, None), None);
         assert_eq!(at(&mut state, 0, SPRR_CONFIG_EL1, None), None, "EL0");
-        assert_eq!(at(&mut state, 2, SPRR_CONFIG_EL1, Some(!0)), Some(config::MASK));
+        assert_eq!(
+            at(&mut state, 2, SPRR_CONFIG_EL1, Some(!0)),
+            Some(config::MASK)
+        );
         assert_eq!(state.gxf.sprr_config, config::MASK);
         // Locked: the configuration and the permissions keep their values.
-        assert_eq!(at(&mut state, 2, SPRR_CONFIG_EL1, Some(0)), Some(config::MASK));
+        assert_eq!(
+            at(&mut state, 2, SPRR_CONFIG_EL1, Some(0)),
+            Some(config::MASK)
+        );
         assert_eq!(at(&mut state, 2, SPRR_PERM_EL1, Some(5)), Some(0));
         state.gxf.sprr_config = config::EN;
         // The names of EL1 reach EL2's at EL2, the _EL12 and _EL02 names
@@ -653,7 +657,11 @@ mod tests {
         assert_eq!(at(&mut state, 1, SPRR_PERM_EL1, None), Some(1));
         assert_eq!(at(&mut state, 1, SPRR_PERM_EL0, None), Some(10));
         assert_eq!(at(&mut state, 1, SPRR_PERM_EL12, None), None);
-        assert_eq!(at(&mut state, 1, GXF_STATUS_EL1, Some(1)), None, "read-only");
+        assert_eq!(
+            at(&mut state, 1, GXF_STATUS_EL1, Some(1)),
+            None,
+            "read-only"
+        );
         at(&mut state, 2, GXF_CONFIG_EL1, Some(!0));
         assert!(state.gxf.gxf_on());
         at(&mut state, 2, VBAR_GL1, Some(0x200));
@@ -692,7 +700,10 @@ mod tests {
         assert_eq!(state.sp(), 0x9000);
         assert_eq!(state.daif, 0xf);
         let bank = state.gxf.banks[0];
-        assert_eq!((bank.elr, bank.spsr, bank.aspsr, bank.esr), (0x1004, 0x5, 0, 3));
+        assert_eq!(
+            (bank.elr, bank.spsr, bank.aspsr, bank.esr),
+            (0x1004, 0x5, 0, 3)
+        );
         assert!(!genter(&mut state, 0x8000, 0), "guarded already");
         assert!(gexit(&mut state));
         assert!(!state.gxf.guarded);

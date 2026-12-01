@@ -791,7 +791,11 @@ mod p2 {
                 } else {
                     UXN | PXN
                 };
-                put(TABLES + 0x2000 + 8 * page, address | 1 << 10 | permissions | 3, 8);
+                put(
+                    TABLES + 0x2000 + 8 * page,
+                    address | 1 << 10 | permissions | 3,
+                    8,
+                );
             }
             data
         }
@@ -822,9 +826,9 @@ mod p2 {
             let mut budget = 200_000u64;
             while cpu.state.pc() != end {
                 assert_eq!(cpu.run(1000), Stop::Budget);
-                budget = budget.checked_sub(1000).unwrap_or_else(|| {
-                    panic!("the image ends: pc {:#x}", cpu.state.pc())
-                });
+                budget = budget
+                    .checked_sub(1000)
+                    .unwrap_or_else(|| panic!("the image ends: pc {:#x}", cpu.state.pc()));
             }
             let unknown: Vec<String> = cpu.unknown.iter().map(ToString::to_string).collect();
             assert!(unknown.is_empty(), "{unknown:?}");

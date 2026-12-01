@@ -1544,9 +1544,12 @@ mod tests {
                 guarded,
             });
             for index in 0..16usize {
-                let bit = |n: usize, descriptor: u64| if index >> n & 1 != 0 { descriptor } else { 0 };
+                let bit =
+                    |n: usize, descriptor: u64| if index >> n & 1 != 0 { descriptor } else { 0 };
                 let leaf = bit(3, READ_ONLY) | bit(2, USER) | bit(1, UXN) | bit(0, PXN);
-                tables.words.insert(path[3], 0x8000_0000 | TABLE | AF | leaf);
+                tables
+                    .words
+                    .insert(path[3], 0x8000_0000 | TABLE | AF | leaf);
                 let flags = tables.walk(&controls, va).unwrap().flags & 0x3f;
                 let privileged = if guarded {
                     GL_RIGHTS[index]
