@@ -387,6 +387,21 @@ asahi-z5 dir='target/asahi-z5':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_LINUX16K="$boot" VMLAB_HV_TEST_APPLE_UBOOT="$uboot" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 linux_with_16k_pages m1n1_starts_u_boot apple_m1_starts_at_el2
 
+# Run the proof of asahi Z6: m1n1 v1.9.9, the 16K Linux with the Apple core PMU and a static perf in its initramfs, built from their pinned sources in dir (P7); on apple-m1 at EL2, perf stat counts instructions and cycles, and perf record takes the PMU's overflow FIQ on the CPUs it runs on
+[group('test')]
+asahi-z6 dir='target/asahi-z6':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	perf=$(scripts/asahi-perf.sh "{{dir}}/perf")
+	[ -n "$perf" ] && [ -x "$perf" ] || exit 1
+	boot=$(scripts/asahi-linux.sh "{{dir}}/linux" "$src/build/m1n1.macho" z6 "$perf")
+	[ -n "$boot" ] && [ -s "$boot" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_Z6_LINUX="$boot" cargo test --release -p vmlab-hv-tests --test s1_apple linux_perf -- --nocapture --test-threads 1
+
 # Run the proof of asahi Z8: m1n1 v1.9.9 and Linux with 16K pages, the ASC mailbox driver, the RTKit library and the test driver of the test coprocessor, built from their pinned sources in dir (P7); on the machine with cpu_model apple-m1, Linux's RTKit boots the test coprocessor named in the test tree, its endpoint echoes, and it comes back from idle, shutdown, quiesce and a restart of its CPU
 [group('test')]
 asahi-z8 dir='target/asahi-z8':

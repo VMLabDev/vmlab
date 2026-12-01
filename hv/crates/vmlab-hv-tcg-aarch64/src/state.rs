@@ -213,6 +213,11 @@ pub struct State {
     /// SPSR, as it would save PSTATE.BTYPE (`exception::enter`). Not part
     /// of the architectural state, and 0 between two instructions.
     pub btype_held: u8,
+    /// The instructions that the CPU had run, the one that asks included,
+    /// when it last asked the register hook of its machine
+    /// (`exec::Hooks::register`): the Apple PMU counts from it (phase
+    /// asahi N13, card Z6). Not part of the architectural state.
+    pub retired: u64,
     /// The system registers.
     pub system: System,
 }
@@ -255,6 +260,7 @@ impl State {
             ssbs: false,
             btype: 0,
             btype_held: 0,
+            retired: 0,
             system: System::reset(model),
         };
         state.set_pc(pc);
