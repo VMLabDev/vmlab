@@ -1065,8 +1065,11 @@ fn each_type_c_port_has_a_dwc3_whose_xhci_does_dma_through_its_first_dart() {
         .unwrap();
     // A No Op command (type 23) with its cycle bit.
     ram.write_slice(&[0u8; 12], GuestAddress(commands)).unwrap();
-    ram.write_slice(&((23u32 << 10) | 1).to_le_bytes(), GuestAddress(commands + 12))
-        .unwrap();
+    ram.write_slice(
+        &((23u32 << 10) | 1).to_le_bytes(),
+        GuestAddress(commands + 12),
+    )
+    .unwrap();
     let event = |at: u64| {
         let mut trb = [0u8; 16];
         ram.read_slice(&mut trb, GuestAddress(at)).unwrap();

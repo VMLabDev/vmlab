@@ -1965,7 +1965,9 @@ fn linux_gets_a_lease_and_moves_100_mib_each_way_through_a_usb_network_function_
         &mut machine,
         &mut serial,
         &mut n,
-        &format!("head -c {TRANSFER} /dev/urandom > /tmp/up; echo UPSUM=$(sha256sum /tmp/up | cut -c1-64)"),
+        &format!(
+            "head -c {TRANSFER} /dev/urandom > /tmp/up; echo UPSUM=$(sha256sum /tmp/up | cut -c1-64)"
+        ),
     );
     let up_sum = tagged_sha256(&sum, "UPSUM=").expect("the guest's sum");
     let up_start = Instant::now();
@@ -1998,7 +2000,9 @@ fn linux_gets_a_lease_and_moves_100_mib_each_way_through_a_usb_network_function_
         &mut machine,
         &mut serial,
         &mut n,
-        &format!("echo DOWNSUM=$(nc {SERVER_IP} {SOURCE_PORT} < /dev/null | sha256sum | cut -c1-64)"),
+        &format!(
+            "echo DOWNSUM=$(nc {SERVER_IP} {SOURCE_PORT} < /dev/null | sha256sum | cut -c1-64)"
+        ),
     );
     let down_secs = down_start.elapsed().as_secs_f64();
     let down_sum = tagged_sha256(&down, "DOWNSUM=").expect("the guest's sum");

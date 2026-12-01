@@ -1172,9 +1172,7 @@ fn usb_port(
         }));
         dart
     });
-    let window = darts[0]
-        .window(DWC3_STREAM)
-        .map_err(unavailable("dart"))?;
+    let window = darts[0].window(DWC3_STREAM).map_err(unavailable("dart"))?;
     let mut xhci = XhciController::new(
         format!("apple/xhci{port}"),
         window,
@@ -1184,7 +1182,9 @@ fn usb_port(
     xhci.detach(TABLET_PORT).map_err(unavailable("xhci"))?;
     if let Some(nic) = adapter {
         let NicAttachment::Stream { socket } = &nic.attachment else {
-            return Err(invalid("a USB NIC of an apple machine is on a switch socket"));
+            return Err(invalid(
+                "a USB NIC of an apple machine is on a switch socket",
+            ));
         };
         let connection =
             Connection::new(Some(socket.clone())).map_err(|e| VmmError::DeviceUnavailable {
