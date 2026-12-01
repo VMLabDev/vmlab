@@ -1712,7 +1712,8 @@ fn memory_rounds(
     for word in faulted.iter().take(20) {
         println!(
             "  not run to its end: {word:08x} {}",
-            decode(*word).map_or("(undefined)", |decoded| decoded.record.name())
+            vmlab_hv_tcg_aarch64::decode_for(*word, features)
+                .map_or("(undefined)", |decoded| decoded.record.name())
         );
     }
     println!(
