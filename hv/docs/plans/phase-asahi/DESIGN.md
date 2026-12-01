@@ -895,6 +895,14 @@ names. m1n1 cannot hand a virtio node with `iommus` to Linux, so the test
 device is not a transport of Z7 (its "Why the test device is not in the
 ADT").
 
+Z13 is built (card #1467): its proof is in `Z13-REPORT.md`. Linux
+reports a port and a partner device for each type C port: the I2C
+controllers, the two `cd321x` port controllers on the first bus, and the
+USB2 block and the pipe handler of each port's PHY, which only m1n1
+writes, as Linux 6.18 has no driver of the PHY (its finding F2). The ADT
+now carries power manager tables of our own, so m1n1's power manager is
+initialised and Z2's F3 holds no more (its finding F1).
+
 The lead files the cards. This document creates none.
 
 ## S8. Questions for the operator
