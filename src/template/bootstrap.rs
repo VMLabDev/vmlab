@@ -232,9 +232,11 @@ mod tests {
     #[test]
     fn the_ivshmem_driver_rides_an_x86_64_iso_and_install_cmd_stages_it() {
         let assets = tempfile::tempdir().unwrap();
-        let agent_dir = assets.path().join("agent/windows-x86_64");
-        std::fs::create_dir_all(&agent_dir).unwrap();
-        std::fs::write(agent_dir.join("vmlab-agent.exe"), b"pe").unwrap();
+        for key in ["windows-x86_64", "windows-x86"] {
+            let agent_dir = assets.path().join("agent").join(key);
+            std::fs::create_dir_all(&agent_dir).unwrap();
+            std::fs::write(agent_dir.join("vmlab-agent.exe"), b"pe").unwrap();
+        }
         let driver = assets.path().join("vdisplay-windows/x86_64/ivshmem");
         std::fs::create_dir_all(&driver).unwrap();
         for name in IVSHMEM_FILES {
