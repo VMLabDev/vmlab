@@ -327,14 +327,10 @@ impl Controls {
     pub fn add(&self, pointer: u64, modifier: u64, key: (u64, u64), data: bool) -> u64 {
         let tbi = self.tbi(pointer, data);
         let top = if tbi { 55 } else { 63 };
-        // With a tag in either half the bit 55 selects the half, else the
-        // bit 63, and the code keeps it in the bit 55.
-        let either = if data {
-            self.tcr >> 37 & 3 != 0
-        } else {
-            mmu_tbi_of_instructions(self.tcr) != 0
-        };
-        let upper = pointer >> if either { 55 } else { 63 } & 1 != 0;
+        // With a tag in the half of the pointer (by its bit 55) the bit 55
+        // is kept, else the bit 63 goes into it, as QEMU's `max` does (the
+        // lockstep of card Y13; gem5 looks at the tags of both halves).
+        let upper = pointer >> if tbi { 55 } else { 63 } & 1 != 0;
         // The size of the half that the bit 55 selects, as QEMU's `max`
         // takes it (the lockstep of card Y13).
         let bottom = self.bottom(pointer & 1 << 55 != 0);
@@ -406,10 +402,6 @@ impl Controls {
 /// The bits `top` to `bottom`, both included.
 fn field_mask(top: u32, bottom: u32) -> u64 {
     (u64::MAX >> (63 - top)) & !((1u64 << bottom) - 1)
-}
-
-fn mmu_tbi_of_instructions(tcr: u64) -> u8 {
-    crate::mmu::tbi_of_instructions(tcr)
 }
 
 // --- the helper --------------------------------------------------------------
