@@ -59,10 +59,16 @@ impl Rig {
         u64::from_le_bytes(bytes)
     }
 
+    fn read32(&mut self, offset: u64) -> u32 {
+        let mut bytes = [0; 4];
+        self.asc.read(offset, &mut bytes);
+        u32::from_le_bytes(bytes)
+    }
+
     /// apple_mbox_poll: every message of I2A.
     fn poll(&mut self) -> Vec<(u8, u64)> {
         let mut got = Vec::new();
-        while self.read(M + mailbox::I2A_CONTROL) as u32 & mailbox::CONTROL_EMPTY == 0 {
+        while self.read32(M + mailbox::I2A_CONTROL) & mailbox::CONTROL_EMPTY == 0 {
             let msg0 = self.read(M + mailbox::I2A_RECV0);
             let msg1 = self.read(M + mailbox::I2A_RECV1);
             got.push((msg1 as u8, msg0));
