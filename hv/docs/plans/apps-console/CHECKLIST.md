@@ -31,14 +31,14 @@ or **not run** with the reason.
 | C5. A machine reset under open windows | `vmlab vm restart win` with `e2eapp.ps1` open. | `app run` ended with `app session failed: app: the capture helper: the capture helper (PID 6068) ended (the user may have logged off)`, exit 1, and the host window closed. After the restart and the autologon, a new session worked. | as designed |
 | C6. An online restore under open windows | `vmlab snapshot create chk --vm win` before the session, then `vmlab snapshot restore chk --vm win` with `e2eapp.ps1` open. | The restore succeeded. `app run` ended with `app session failed: the agent channel closed`, exit 1, and the host window closed. A session asked for at once after the restore failed the same way; one asked for a minute later showed its window and exited 7. | finding F2 |
 | C7. X11 host | The e2e feature `app.console` and every item above. | See above. | pass |
-| C8. Wayland host | | | not run: the e2e image and helios have no Wayland compositor that the card may use (only the operator's desktop session). |
+| C8. Wayland host (card 1441) | On helios, 2026-12-01: the steps of `app.console` on sway headless (`WLR_BACKENDS=headless`, pixman, no GPU), `vmlab app run --via console --clipboard win -- powershell.exe ... e2eapp.ps1` with `WAYLAND_DISPLAY` set and no `DISPLAY`, the standard variant with no `gpu {}`. Keys and clicks from a virtual keyboard (pc+us keymap) and pointer, the clipboard through wl-copy and wl-paste, pixels and screenshots through grim and `vmlab vm screenshot` (`measure/c8-c11`, `drive.py proof /labs/std c8`). | A floating host window `vmlab-e2e-console - win` (app_id `dev.vmlab.viewer`) 2 s after the start, magenta; `hello42` in `typed.txt`; the click on the button opened `vmlab-e2e-second - win`, cyan; `host-clip-71` in the guest and `guest-clip-93` on the host; `app run` exited 7 and both windows closed. 9 of 9 steps (`results/c8-proof.log`). With a seat that has a keyboard and no pointer, the keys reach the viewer but not the program (F6). | pass |
 | C9. 2D guest | Every item above: no `gpu {}`, the capture on WARP. | See above. | pass |
-| C10. Venus guest | | | not run: the e2e run has no host render node (`VMLAB_E2E_RENDER_NODE` unset), and the card used no host GPU. AC5's M10 measured the window device beside Venus (win3d variant). |
-| C11. win3d guest | | | not run: as C10. |
+| C10. Venus guest (card 1441) | The lab of C8 with `gpu { mode = "vulkan" host_gpu = "AMD1" }`: Venus on renderD129 (vmlab-hv log: `using provided GPU path "/dev/dri/renderD129"`, readback renderer radeonsi), the guest's adapter `Red Hat VirtIO GPU DOD controller`. The proof of C8 on the same Wayland host, under the flock of `win3d-gpu-AMD1.lock` (held 39 s; `lockrun.sh std c10`). | The same nine steps passed (`results/c10-proof.log`). `up` warned that `/usr/local/bin/vmlab-hv` is not a bundle launcher, so the build-time Venus render server ran. | pass |
+| C11. win3d guest (card 1441) | The `win3d` variant with the window device, the same `gpu {}` on AMD1, the guest's adapter `Yttrium VirtIO GPU 3D controller` (the capture's D3D11 device on the guest's GPU driver). The proof of C8 on the Wayland host, under the same lock (held 34 s; `lockrun.sh w3d c11`). | The same nine steps passed (`results/c11-proof.log`). No amdgpu or Xid line in the kernel log during either GPU phase. | pass |
 | C15. A host resize (AC9, W9) | `xdotool windowsize` of the host window of `vmlab-e2e-console` from 642x512 to 742x552 (the feature `app.console.p2`, run 7). | The guest window took the size: the program's client area went from 640x480 to 740x520, and the host window kept 742x552. | pass |
 | C16. A host resize past the guest desktop (AC9, U7) | The same host window resized to 3000x2000. | The guest clamped its window to its work area, 1024x720 (client 1022x688), and the host window went back to 1024x720 half a second later. The guest desktop did not grow. | as designed |
 | C17. A popup on an X11 host (AC9) | A right click on the form's background at 20,204 of its host window opens a yellow `ContextMenuStrip`; a click on its item. | A host window of 72x52 at 20,204, override-redirect and untitled, showed the yellow item; the click reached the item (`picked.txt`), and the host window closed with the menu. Windows.Graphics.Capture refuses the menu (K1 of the AC9 result), so the helper copies it from the screen. | pass |
-| C18. A popup on a Wayland host (AC9, U8) | | | not run: as C8. The drawing into the root is covered by the viewer core test `popups_are_placed_against_their_root_and_drawn_into_it`. |
+| C18. A popup on a Wayland host (AC9, U8) | | | not run: card 1441 ran C8, C10 and C11 only. The drawing into the root is covered by the viewer core test `popups_are_placed_against_their_root_and_drawn_into_it`. |
 
 ## Findings
 
@@ -81,6 +81,13 @@ or **not run** with the reason.
   sequence, so a host read in either window checked a size that was not
   that frame's. The slot's publishing sequence at `0x74` (CONTRACT.md) now
   tells the host to wait.
+
+- **F6** (card 1441, C8). On a Wayland seat that has a keyboard and no pointer
+  (a headless sway with only a virtual keyboard), the viewer's window got
+  `wl_keyboard.enter` and the key events (`WAYLAND_DEBUG`), the guest window
+  had the focus, and no key reached the program. With a pointer in the seat,
+  keys typed with no click first reached it, as on X11. A desktop seat has a
+  pointer, so this is unlikely to meet a user; the cause is not known.
 
 ## P2 lines of AC10 (DPI, file drop and several monitors)
 
