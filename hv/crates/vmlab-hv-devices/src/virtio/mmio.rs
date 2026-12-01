@@ -34,7 +34,14 @@
 //! puts the registers back, gives the device its state (its queue indices
 //! among it) and starts it again when the driver had.
 //!
-//! Sources: the VIRTIO 1.2 specification, §2 and §4.2. Nothing else read.
+//! A transport made [`VirtioMmio::with_access_platform`] (card Z9 of phase
+//! asahi) offers `VIRTIO_F_ACCESS_PLATFORM` beside the device's features:
+//! its device reaches memory through an IOMMU (§6.1), so the driver gives
+//! it bus addresses and not physical ones. The transport keeps that bit to
+//! itself: the device is not told of it.
+//!
+//! Sources: the VIRTIO 1.2 specification, §2, §4.2 and §6.1. Nothing else
+//! read.
 
 use std::sync::Arc;
 
@@ -58,6 +65,9 @@ pub const VENDOR: u32 = 0x7668_6d76;
 
 /// `VIRTIO_F_VERSION_1`, which a version 2 device offers.
 const F_VERSION_1: u64 = 1 << 32;
+/// `VIRTIO_F_ACCESS_PLATFORM` (§6.1), offered by a transport whose device
+/// is behind an IOMMU.
+pub const F_ACCESS_PLATFORM: u64 = 1 << 33;
 /// `VIRTIO_F_RING_EVENT_IDX`, applied to the built queues when negotiated.
 const F_RING_EVENT_IDX: u64 = 1 << 29;
 
@@ -170,6 +180,10 @@ pub struct VirtioMmio {
     /// ([`VirtioDevice::reset_settled`]): Status reads
     /// `DEVICE_NEEDS_RESET`, not zero.
     unsettled: bool,
+    /// The bits that the transport offers beside the device's:
+    /// `VIRTIO_F_VERSION_1`, and `VIRTIO_F_ACCESS_PLATFORM` behind an
+    /// IOMMU.
+    transport_features: u64,
 }
 
 impl VirtioMmio {
@@ -201,7 +215,17 @@ impl VirtioMmio {
             queues,
             activated: false,
             unsettled: false,
+            transport_features: F_VERSION_1,
         }
+    }
+
+    /// The transport of a device behind an IOMMU (card Z9 of phase asahi):
+    /// `mem` is the device's bus address space, and the transport offers
+    /// `VIRTIO_F_ACCESS_PLATFORM` so that the driver maps its buffers
+    /// there (§6.1).
+    pub fn with_access_platform(mut self) -> Self {
+        self.transport_features |= F_ACCESS_PLATFORM;
+        self
     }
 
     /// The wrapped device.
@@ -210,7 +234,13 @@ impl VirtioMmio {
     }
 
     fn offered_features(&self) -> u64 {
-        self.device.features() | F_VERSION_1
+        self.device.features() | self.transport_features
+    }
+
+    /// What the device is told of the negotiated features: not the bits
+    /// that only the transport serves.
+    fn device_features(&self, negotiated: u64) -> u64 {
+        negotiated & !(self.transport_features & !F_VERSION_1)
     }
 
     /// The selected queue, when QueueSel names one.
@@ -282,7 +312,8 @@ impl VirtioMmio {
                 if self.driver_features & F_VERSION_1 != 0 {
                     status |= device_status::FEATURES_OK;
                     self.negotiated = Some(self.driver_features);
-                    self.device.ack_features(self.driver_features);
+                    self.device
+                        .ack_features(self.device_features(self.driver_features));
                 }
             }
         }
@@ -567,7 +598,7 @@ impl Snapshot for VirtioMmio {
             }
         }
         if let Some(features) = self.negotiated {
-            self.device.ack_features(features);
+            self.device.ack_features(self.device_features(features));
         }
         // The device takes its queue indices before it starts.
         self.device.restore_state(&saved.device)?;

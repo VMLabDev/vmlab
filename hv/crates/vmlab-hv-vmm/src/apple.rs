@@ -19,6 +19,13 @@
 //! ADT, which a development build of m1n1 copies into the Linux tree as
 //! `virtio,mmio` nodes on the AIC (M6). It is not the real machine: the
 //! faithful disk and network are K1 to K8.
+//! Card Z9 brings the DART (K1, N8) and places one, the test DART, at
+//! vmlab-hv's own address in front of a test device: a virtio-blk disk of
+//! 1 MiB in memory on a virtio-mmio transport whose memory is stream 0 of
+//! the DART and which offers `VIRTIO_F_ACCESS_PLATFORM`. Neither is in the
+//! ADT, so m1n1 and a guest with the tree of the J274 never see them; a
+//! test tree names both (`scripts/asahi-linux.sh`, stage `z9`). Guest RAM
+//! is a shared memfd, which the DART's window maps again.
 //!
 //! The boot stage loads the m1n1 Mach-O that the description names as its
 //! kernel (B3, B4), writes the device tree in Apple's format (V4) below it
@@ -73,6 +80,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
 use vmlab_hv_devices::apple::asc::{self, Asc};
+use vmlab_hv_devices::apple::dart::{self, Dart};
 use vmlab_hv_devices::apple::pmgr::{self, PowerManager};
 use vmlab_hv_devices::apple::regfile::{self, Cpufreq, RegisterFile};
 use vmlab_hv_devices::apple::uart::{self, S5lUart};
@@ -170,6 +178,102 @@ pub mod map {
     /// the four below the virtio-mmio transports', which no node of
     /// `t8103.dtsi` uses.
     pub const TEST_ASC_IRQ: usize = VIRTIO_IRQ - 4;
+    /// The test DART of card Z9 and the virtio-mmio transport behind it:
+    /// vmlab-hv's own addresses above the test coprocessor of Z8, and the
+    /// two interrupts of the AIC below its four, which no node of
+    /// `t8103.dtsi` uses.
+    pub const TEST_DART: u64 = 0x7_1001_0000;
+    pub const TEST_DART_IRQ: usize = TEST_ASC_IRQ - 2;
+    pub const TEST_VIRTIO: u64 = 0x7_1001_4000;
+    pub const TEST_VIRTIO_IRQ: usize = TEST_ASC_IRQ - 1;
+}
+
+/// The stream of the test DART that the test device is on.
+pub const TEST_STREAM: usize = 0;
+/// The size of the test device's disk.
+pub const TEST_DISK_SIZE: usize = 1 << 20;
+
+/// The disk of the test device: zeros in memory, kept for the life of the
+/// process and in no snapshot.
+struct TestDisk(Vec<u8>);
+
+impl TestDisk {
+    fn range(&self, offset: u64, len: usize) -> vmlab_disk::Result<std::ops::Range<usize>> {
+        let start = usize::try_from(offset).unwrap_or(usize::MAX);
+        match start.checked_add(len) {
+            Some(end) if end <= self.0.len() => Ok(start..end),
+            _ => Err(vmlab_disk::Error::Unsupported(
+                "an access past the end of the test disk".into(),
+            )),
+        }
+    }
+}
+
+impl vmlab_disk::DiskImage for TestDisk {
+    fn size(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn read_only(&self) -> bool {
+        false
+    }
+
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> vmlab_disk::Result<()> {
+        let range = self.range(offset, buf.len())?;
+        buf.copy_from_slice(&self.0[range]);
+        Ok(())
+    }
+
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> vmlab_disk::Result<()> {
+        let range = self.range(offset, buf.len())?;
+        self.0[range].copy_from_slice(buf);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> vmlab_disk::Result<()> {
+        Ok(())
+    }
+
+    fn discard(&mut self, offset: u64, len: u64) -> vmlab_disk::Result<()> {
+        let len = usize::try_from(len).unwrap_or(usize::MAX);
+        let range = self.range(offset, len)?;
+        self.0[range].fill(0);
+        Ok(())
+    }
+
+    fn snapshots(&self) -> vmlab_disk::Result<Vec<vmlab_disk::SnapshotInfo>> {
+        Ok(Vec::new())
+    }
+
+    fn snapshot_create(&mut self, _: &str, _: u64, _: u64) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported(
+            "the test disk has no snapshots".into(),
+        ))
+    }
+
+    fn snapshot_apply(&mut self, _: &str) -> vmlab_disk::Result<vmlab_disk::SnapshotInfo> {
+        Err(vmlab_disk::Error::Unsupported(
+            "the test disk has no snapshots".into(),
+        ))
+    }
+
+    fn snapshot_delete(&mut self, _: &str) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported(
+            "the test disk has no snapshots".into(),
+        ))
+    }
+
+    fn write_vmstate(&mut self, _: u64, _: &[u8]) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported(
+            "the test disk has no snapshots".into(),
+        ))
+    }
+
+    fn read_vmstate(&mut self, _: u64, _: &mut [u8]) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported(
+            "the test disk has no snapshots".into(),
+        ))
+    }
 }
 
 /// The place and the interrupt of virtio-mmio transport `slot`.
@@ -783,7 +887,20 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         mmio64_base: 0,
         mmio64_size: 0,
     };
-    let ram = GuestRam::anonymous(layout)?;
+    // A shared memfd, which the window of the test DART maps again (card
+    // Z9), with the huge pages that anonymous RAM had.
+    let ram = GuestRam::shared_memfd(layout)?;
+    use vm_memory::{GuestMemoryBackend as _, GuestMemoryRegion as _};
+    for region in ram.mem.iter() {
+        // SAFETY: the whole mapping of a RAM region, which `ram` owns.
+        unsafe {
+            libc::madvise(
+                region.as_ptr().cast(),
+                region.len() as usize,
+                libc::MADV_HUGEPAGE,
+            )
+        };
+    }
     let images = images(desc)?;
     let clock = Arc::new(MachineClock::new(COUNTER_FREQUENCY));
     let counter: Arc<dyn Fn() -> u64 + Send + Sync> = {
@@ -893,6 +1010,34 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         place(base, mmio::SIZE, transport.clone())?;
         files.push(transport);
     }
+
+    // The test DART and the test device behind it (card Z9). The DART
+    // comes first among the files, so that a restore has its registers
+    // when the transport starts its device again.
+    let mut test_dart = Dart::new("apple/dart-test", ram.device_mem.clone(), true);
+    test_dart.set_irq(Aic::irq_line(&aic, map::TEST_DART_IRQ));
+    let window = test_dart
+        .window(TEST_STREAM)
+        .map_err(|e| VmmError::DeviceUnavailable {
+            device: "dart",
+            reason: e.to_string(),
+        })?;
+    let test_dart = Arc::new(Mutex::new(test_dart));
+    place(map::TEST_DART, dart::SIZE, test_dart.clone())?;
+    files.push(test_dart);
+    let block = Block::new("dart-test", Box::new(TestDisk(vec![0; TEST_DISK_SIZE])))
+        .with_serial("dart-test");
+    let transport = Arc::new(Mutex::new(
+        VirtioMmio::new(
+            "virtio-dart-test",
+            Box::new(block),
+            window,
+            Aic::irq_line(&aic, map::TEST_VIRTIO_IRQ),
+        )
+        .with_access_platform(),
+    ));
+    place(map::TEST_VIRTIO, mmio::SIZE, transport.clone())?;
+    files.push(transport);
 
     // The test coprocessor of card Z8 behind its ASC mailbox (K2, K3). It
     // sees guest physical addresses: no DART stands in front of it.
