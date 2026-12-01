@@ -115,6 +115,9 @@ pub enum Special {
     Dit,
     /// PSTATE.SSBS in bit 12.
     Ssbs,
+    /// ICH_ELRSR_EL2: a bit for each list register whose State field (the
+    /// bits 63 and 62) is zero (E9 of phase asahi).
+    IchElrsr,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,6 +288,50 @@ pub const HCR_IMO: u64 = 1 << 4;
 pub const HCR_AMO: u64 = 1 << 5;
 /// HCR_EL2.HCD: `HVC` is undefined.
 pub const HCR_HCD: u64 = 1 << 29;
+/// The bits of HCR_EL2 that E9 of phase asahi acts on: stage 2 and the
+/// traps of a hypervisor, for a guest at EL1 and EL0 while TGE is clear.
+/// VM: stage 2 of the regime EL1&0 is on.
+pub const HCR_VM: u64 = 1;
+/// PTW: a descriptor of stage 1 in Device memory of stage 2 faults.
+pub const HCR_PTW: u64 = 1 << 2;
+/// VF, VI: a virtual FIQ and a virtual IRQ are pending, for EL1 and EL0
+/// while FMO and IMO are set.
+pub const HCR_VF: u64 = 1 << 6;
+pub const HCR_VI: u64 = 1 << 7;
+/// FB: the TLB invalidations of EL1 reach every CPU.
+pub const HCR_FB: u64 = 1 << 9;
+/// TWI, TWE: `WFI` and `WFE` at EL1 and EL0 trap to EL2.
+pub const HCR_TWI: u64 = 1 << 13;
+pub const HCR_TWE: u64 = 1 << 14;
+/// TID1, TID2, TID3: reads of the ID registers of group 1 (AIDR_EL1,
+/// REVIDR_EL1), group 2 (the cache ID registers, CTR_EL0) and group 3
+/// (the ID space) at EL1 and EL0 trap to EL2.
+pub const HCR_TID1: u64 = 1 << 16;
+pub const HCR_TID2: u64 = 1 << 17;
+pub const HCR_TID3: u64 = 1 << 18;
+/// TSC: `SMC` at EL1 traps to EL2.
+pub const HCR_TSC: u64 = 1 << 19;
+/// TIDCP: the registers of the implementation (op0 3, CRn 11 and 15) at
+/// EL1 and EL0 trap to EL2.
+pub const HCR_TIDCP: u64 = 1 << 20;
+/// TACR: ACTLR_EL1 at EL1 traps to EL2.
+pub const HCR_TACR: u64 = 1 << 21;
+/// TSW: the cache maintenance by set and way at EL1 traps to EL2.
+pub const HCR_TSW: u64 = 1 << 22;
+/// TPCP: the cache maintenance to the point of coherency (and of
+/// persistence) traps to EL2. TPU: that to the point of unification.
+pub const HCR_TPCP: u64 = 1 << 23;
+pub const HCR_TPU: u64 = 1 << 24;
+/// TTLB: `TLBI` at EL1 traps to EL2.
+pub const HCR_TTLB: u64 = 1 << 25;
+/// TVM: writes of the controls of the memory of EL1 trap to EL2. TRVM:
+/// their reads.
+pub const HCR_TVM: u64 = 1 << 26;
+pub const HCR_TRVM: u64 = 1 << 30;
+/// TDZ: `DC ZVA` at EL1 and EL0 traps to EL2.
+pub const HCR_TDZ: u64 = 1 << 28;
+/// TLOR: the LORegions registers at EL1 trap to EL2.
+pub const HCR_TLOR: u64 = 1 << 35;
 
 /// The bits of HCR_EL2 that a write changes: the bits 37 to 0, those of
 /// Armv8.0 to v8.5 that QEMU's `max` stores too (the probe
@@ -303,6 +350,17 @@ const HPFAR_EL2_MASK: u64 = 0x0000_0fff_ffff_fff0;
 /// CNTHCTL_EL2 with E2H set: EL0PCTEN, EL0VCTEN, EVNTEN, EVNTDIR, EVNTI,
 /// EL0VTEN, EL0PTEN, EL1PCTEN and EL1PTEN.
 const CNTHCTL_EL2_MASK: u64 = 0x0fff;
+
+/// ICC_SRE_EL1 and ICC_SRE_EL2 on a model with a GICv3 virtual CPU
+/// interface: SRE, DFB and DIF read as one, the system register interface
+/// only (E9 of phase asahi).
+const ICC_SRE_RAO: u64 = 7;
+/// ICH_VTR_EL2 of that model: four list registers, five bits of priority
+/// and of preemption, 16 bits of interrupt ID, SEIS, A3V and TDS. The
+/// value is ours (mark D): no source gives the M1's.
+const ICH_VTR: u64 = 4 << 29 | 4 << 26 | 1 << 22 | 1 << 21 | 1 << 19 | 3;
+/// The list registers of that model (`ICH_VTR`).
+pub const ICH_LIST_REGISTERS: usize = 4;
 
 /// The value that a write of HCR_EL2 stores: E2H stays set.
 fn hcr_write(value: u64) -> u64 {
@@ -336,7 +394,7 @@ impl Row {
     }
 
     const fn needs(mut self, extensions: Extensions) -> Self {
-        self.needs = extensions;
+        self.needs = self.needs.with(extensions);
         self
     }
 
@@ -610,6 +668,56 @@ pub const ROWS: &[Row] = &[
     // interface reads as zero, which Linux's AIC driver reads at EL2 (E3 of
     // phase asahi).
     stored("ICH_HCR_EL2", 0xe658, 0, 0).at_el2(),
+    // The registers of a GICv3 virtual CPU interface that a hypervisor
+    // saves and restores for its guest, on a model with that interface
+    // (`Extensions::GICV3_VCPU`, E9 of phase asahi): KVM of a Linux at
+    // EL2 reads and writes them at every entry of a guest. Stored; no
+    // virtual interrupt comes from a list register, and ICH_HCR_EL2 reads
+    // zero (above): the interface is not enabled.
+    stored("ICC_SRE_EL1", encoding(3, 0, 12, 12, 5), ICC_SRE_RAO, 0)
+        .needs(Extensions::GICV3_VCPU),
+    stored("ICC_SRE_EL2", encoding(3, 4, 12, 9, 5), ICC_SRE_RAO | 8, 8)
+        .at_el2()
+        .needs(Extensions::GICV3_VCPU),
+    stored("ICH_AP0R0_EL2", encoding(3, 4, 12, 8, 0), 0, 0xffff_ffff)
+        .at_el2()
+        .needs(Extensions::GICV3_VCPU),
+    stored("ICH_AP1R0_EL2", encoding(3, 4, 12, 9, 0), 0, 0xffff_ffff)
+        .at_el2()
+        .needs(Extensions::GICV3_VCPU),
+    id("ICH_VTR_EL2", encoding(3, 4, 12, 11, 1))
+        .reset(ICH_VTR)
+        .at_el2()
+        .needs(Extensions::GICV3_VCPU),
+    id("ICH_MISR_EL2", encoding(3, 4, 12, 11, 2))
+        .at_el2()
+        .needs(Extensions::GICV3_VCPU),
+    id("ICH_EISR_EL2", encoding(3, 4, 12, 11, 3))
+        .at_el2()
+        .needs(Extensions::GICV3_VCPU),
+    special(
+        "ICH_ELRSR_EL2",
+        encoding(3, 4, 12, 11, 5),
+        Special::IchElrsr,
+        Rw::Ro,
+    )
+    .at_el2()
+    .needs(Extensions::GICV3_VCPU),
+    stored("ICH_VMCR_EL2", encoding(3, 4, 12, 11, 7), 0, 0xfffc_021f)
+        .at_el2()
+        .needs(Extensions::GICV3_VCPU),
+    stored("ICH_LR0_EL2", encoding(3, 4, 12, 12, 0), 0, ALL)
+        .at_el2()
+        .needs(Extensions::GICV3_VCPU),
+    stored("ICH_LR1_EL2", encoding(3, 4, 12, 12, 1), 0, ALL)
+        .at_el2()
+        .needs(Extensions::GICV3_VCPU),
+    stored("ICH_LR2_EL2", encoding(3, 4, 12, 12, 2), 0, ALL)
+        .at_el2()
+        .needs(Extensions::GICV3_VCPU),
+    stored("ICH_LR3_EL2", encoding(3, 4, 12, 12, 3), 0, ALL)
+        .at_el2()
+        .needs(Extensions::GICV3_VCPU),
     stored("CONTEXTIDR_EL2", 0xe681, 0, 0xffff_ffff).at_el2(),
     stored("TPIDR_EL2", 0xe682, 0, ALL).at_el2(),
     // Stored until E9 of phase asahi: with E2H and TGE set the virtual
@@ -790,6 +898,15 @@ pub mod reg {
     pub const FAR_EL2: usize = index("FAR_EL2");
     pub const VBAR_EL2: usize = index("VBAR_EL2");
     pub const CNTHCTL_EL2: usize = index("CNTHCTL_EL2");
+    pub const HPFAR_EL2: usize = index("HPFAR_EL2");
+    pub const VTTBR_EL2: usize = index("VTTBR_EL2");
+    pub const VTCR_EL2: usize = index("VTCR_EL2");
+    pub const CNTVOFF_EL2: usize = index("CNTVOFF_EL2");
+    pub const VPIDR_EL2: usize = index("VPIDR_EL2");
+    pub const VMPIDR_EL2: usize = index("VMPIDR_EL2");
+    pub const MDCR_EL2: usize = index("MDCR_EL2");
+    pub const MIDR_EL1: usize = index("MIDR_EL1");
+    pub const CNTVCT_EL0: usize = index("CNTVCT_EL0");
 }
 
 /// E4 of phase asahi: the registers of EL1 and EL0 whose name reaches a
@@ -909,6 +1026,10 @@ pub fn redirect(row: usize, state: &State) -> usize {
     match state.context.el {
         2 => usize::from(REDIRECT_EL2[row]),
         0 if state.host() => usize::from(REDIRECT_HOST_EL0[row]),
+        // A guest reads VPIDR_EL2 and VMPIDR_EL2 by the names MIDR_EL1 and
+        // MPIDR_EL1 (E9 of phase asahi).
+        _ if state.context.guest && row == reg::MIDR_EL1 => reg::VPIDR_EL2,
+        _ if state.context.guest && row == reg::MPIDR_EL1 => reg::VMPIDR_EL2,
         _ => row,
     }
 }
@@ -994,6 +1115,10 @@ impl Extensions {
     /// stage 1 descriptor, the check at the first instruction after `BR`
     /// and `BLR`, SCTLR_EL1.BT0 and BT1, and the Branch Target exception.
     pub const BTI: Self = Self(1 << 14);
+    /// E9 of phase asahi: the registers of a GICv3 virtual CPU interface
+    /// that a hypervisor saves and restores (ICH_*_EL2, ICC_SRE_EL1 and
+    /// ICC_SRE_EL2), stored, as the Apple M1 has them beside its AIC.
+    pub const GICV3_VCPU: Self = Self(1 << 15);
 
     /// Whether every extension of `other` is in `self`.
     pub const fn contains(self, other: Self) -> bool {
@@ -1310,7 +1435,9 @@ pub static APPLE_M1_ICESTORM: CpuModel = CpuModel {
     resets: &APPLE_M1_ICESTORM_RESETS,
     ccsidr: CCSIDR_ICESTORM,
     features: V8_5.features,
-    extensions: V8_5_EXTENSIONS.with(Extensions::EL2),
+    extensions: V8_5_EXTENSIONS
+        .with(Extensions::EL2)
+        .with(Extensions::GICV3_VCPU),
     pac: None,
 };
 
@@ -1320,7 +1447,9 @@ pub static APPLE_M1_FIRESTORM: CpuModel = CpuModel {
     resets: &APPLE_M1_FIRESTORM_RESETS,
     ccsidr: CCSIDR_FIRESTORM,
     features: V8_5.features,
-    extensions: V8_5_EXTENSIONS.with(Extensions::EL2),
+    extensions: V8_5_EXTENSIONS
+        .with(Extensions::EL2)
+        .with(Extensions::GICV3_VCPU),
     pac: None,
 };
 
@@ -1396,6 +1525,12 @@ impl System {
             assert!(at < COUNT, "the CPU model names the unknown row {name}");
             regs[at] = *value;
         }
+        // VPIDR_EL2 and VMPIDR_EL2 reset to MIDR_EL1 and MPIDR_EL1, as on
+        // QEMU's `max` (the probe `tests/qemu-max-el2-sysregs.txt`).
+        if model.extensions.contains(Extensions::EL2) {
+            regs[reg::VPIDR_EL2] = regs[reg::MIDR_EL1];
+            regs[reg::VMPIDR_EL2] = regs[reg::MPIDR_EL1];
+        }
         Self {
             regs,
             timers: [Timer::default(); timer::COUNT],
@@ -1414,6 +1549,9 @@ pub enum Denied {
     Trapped,
     /// FP is disabled for this level: exception class 0x07.
     Fp,
+    /// A bit of EL2 traps the access of a guest at EL1 or EL0 to EL2: the
+    /// class 0x18 there (E9 of phase asahi).
+    TrappedEl2,
 }
 
 /// What the registers read that is not in the state of the CPU.
@@ -1482,12 +1620,151 @@ pub fn check(row: usize, write: bool, state: &State) -> Result<(), Denied> {
     if el0 && !gate_open(row.gate, state) {
         return Err(Denied::Trapped);
     }
+    if state.context.guest && hyp_traps(row.encoding, write, state) {
+        return Err(Denied::TrappedEl2);
+    }
     match row.kind {
         Kind::Special(Special::Fpcr | Special::Fpsr) if !state.context.fp => Err(Denied::Fp),
         // SP_EL0 is not a register of its own while it is the stack pointer.
         Kind::Special(Special::SpEl0) if !state.context.sp_sel => Err(Denied::Undefined),
         _ => Ok(()),
     }
+}
+
+/// The registers that HCR_EL2.TVM traps the writes of, and TRVM the
+/// reads of, at EL1: the controls of the memory of EL1 (E9 of phase
+/// asahi).
+const VM_CONTROLS: [u16; 11] = [
+    encoding(3, 0, 1, 0, 0),  // SCTLR_EL1
+    encoding(3, 0, 2, 0, 0),  // TTBR0_EL1
+    encoding(3, 0, 2, 0, 1),  // TTBR1_EL1
+    encoding(3, 0, 2, 0, 2),  // TCR_EL1
+    encoding(3, 0, 5, 1, 0),  // AFSR0_EL1
+    encoding(3, 0, 5, 1, 1),  // AFSR1_EL1
+    encoding(3, 0, 5, 2, 0),  // ESR_EL1
+    encoding(3, 0, 6, 0, 0),  // FAR_EL1
+    encoding(3, 0, 10, 2, 0), // MAIR_EL1
+    encoding(3, 0, 10, 3, 0), // AMAIR_EL1
+    encoding(3, 0, 13, 0, 1), // CONTEXTIDR_EL1
+];
+
+/// The registers of HCR_EL2.TID2 (CTR_EL0, and CCSIDR_EL1, CCSIDR2_EL1,
+/// CLIDR_EL1 and CSSELR_EL1), TID1 (REVIDR_EL1, AIDR_EL1) and TACR
+/// (ACTLR_EL1), and CPACR_EL1, which CPTR_EL2.TCPAC traps.
+const CTR_EL0: u16 = encoding(3, 3, 0, 0, 1);
+const CACHE_IDS: [u16; 4] = [
+    encoding(3, 1, 0, 0, 0), // CCSIDR_EL1
+    encoding(3, 1, 0, 0, 2), // CCSIDR2_EL1
+    encoding(3, 1, 0, 0, 1), // CLIDR_EL1
+    encoding(3, 2, 0, 0, 0), // CSSELR_EL1
+];
+const REVIDR_EL1: u16 = encoding(3, 0, 0, 0, 6);
+const AIDR_EL1: u16 = encoding(3, 1, 0, 0, 7);
+const ACTLR_EL1: u16 = encoding(3, 0, 1, 0, 1);
+const CPACR_EL1: u16 = encoding(3, 0, 1, 0, 2);
+/// The physical counter and timer of EL1 and EL0, which CNTHCTL_EL2 with
+/// E2H set traps by EL1PCTEN (bit 10) and EL1PTEN (bit 11).
+const CNTPCT_EL0: u16 = encoding(3, 3, 14, 0, 1);
+const CNTP_TIMER: [u16; 3] = [
+    encoding(3, 3, 14, 2, 0), // CNTP_TVAL_EL0
+    encoding(3, 3, 14, 2, 1), // CNTP_CTL_EL0
+    encoding(3, 3, 14, 2, 2), // CNTP_CVAL_EL0
+];
+/// The OS lock and power-down registers, which MDCR_EL2.TDOSA traps:
+/// OSLAR_EL1, OSLSR_EL1, OSDLR_EL1 and DBGPRCR_EL1. TDA traps the other
+/// debug registers (op0 2).
+const OS_DEBUG: [u16; 4] = [
+    encoding(2, 0, 1, 0, 4),
+    encoding(2, 0, 1, 1, 4),
+    encoding(2, 0, 1, 3, 4),
+    encoding(2, 0, 1, 4, 4),
+];
+
+/// Whether a bit of EL2 traps an `MRS` (or an `MSR`, `write`) of
+/// `encoding` by a guest at EL1 or EL0 to EL2 (E9 of phase asahi). The
+/// caller has checked that the level is a guest's (`Context::guest`): a
+/// model with EL2, at EL1, or at EL0 with HCR_EL2.TGE clear.
+///
+/// HCR_EL2: TVM and TRVM (the controls of the memory), TID1, TID2 and TID3
+/// (the ID registers), TACR (ACTLR_EL1), TIDCP (the registers of the
+/// implementation, op0 3 and CRn 11 or 15) and TLOR (the LORegions
+/// registers). MDCR_EL2: TDA and TDOSA (the debug registers). CPTR_EL2:
+/// TCPAC (CPACR_EL1). CNTHCTL_EL2: EL1PCTEN and EL1PTEN.
+pub fn hyp_traps(encoding: u16, write: bool, state: &State) -> bool {
+    let regs = &state.system.regs;
+    let hcr = regs[reg::HCR_EL2];
+    let el1 = state.context.el == 1;
+    let op0 = encoding >> 14;
+    let op1 = (encoding >> 11) & 7;
+    let crn = (encoding >> 7) & 15;
+    let crm = (encoding >> 3) & 15;
+    if el1 {
+        let vm = if write { HCR_TVM } else { HCR_TRVM };
+        if hcr & vm != 0 && VM_CONTROLS.contains(&encoding) {
+            return true;
+        }
+        if !write && hcr & HCR_TID3 != 0 && op0 == 3 && op1 == 0 && crn == 0 && crm != 0 {
+            return true;
+        }
+        if !write && hcr & HCR_TID1 != 0 && (encoding == REVIDR_EL1 || encoding == AIDR_EL1) {
+            return true;
+        }
+        if hcr & HCR_TID2 != 0 && CACHE_IDS.contains(&encoding) {
+            return true;
+        }
+        if hcr & HCR_TACR != 0 && encoding == ACTLR_EL1 {
+            return true;
+        }
+        if hcr & HCR_TIDCP != 0 && op0 == 3 && (crn == 11 || crn == 15) {
+            return true;
+        }
+        if hcr & HCR_TLOR != 0 && op0 == 3 && op1 == 0 && crn == 10 && crm == 4 {
+            return true;
+        }
+        if regs[reg::CPTR_EL2] & (1 << 31) != 0 && encoding == CPACR_EL1 {
+            return true;
+        }
+    }
+    if hcr & HCR_TID2 != 0 && encoding == CTR_EL0 {
+        return true;
+    }
+    if op0 == 2 {
+        let mdcr = regs[reg::MDCR_EL2];
+        let bit = if OS_DEBUG.contains(&encoding) {
+            1 << 10
+        } else {
+            1 << 9
+        };
+        if mdcr & bit != 0 {
+            return true;
+        }
+    }
+    let cnthctl = regs[reg::CNTHCTL_EL2];
+    (encoding == CNTPCT_EL0 && cnthctl & (1 << 10) == 0)
+        || (CNTP_TIMER.contains(&encoding) && cnthctl & (1 << 11) == 0)
+}
+
+/// Whether a bit of EL2 can trap an access of a guest to `encoding`, or
+/// the name reaches another register there (MIDR_EL1 and MPIDR_EL1 reach
+/// VPIDR_EL2 and VMPIDR_EL2): a lifter leaves such a read to the loop in a
+/// guest (`Context::guest`, E9 of phase asahi).
+pub fn hyp_trappable(encoding: u16) -> bool {
+    let op0 = encoding >> 14;
+    let op1 = (encoding >> 11) & 7;
+    let crn = (encoding >> 7) & 15;
+    let crm = (encoding >> 3) & 15;
+    VM_CONTROLS.contains(&encoding)
+        || (op0 == 3 && op1 == 0 && crn == 0)
+        || encoding == AIDR_EL1
+        || CACHE_IDS.contains(&encoding)
+        || encoding == CTR_EL0
+        || encoding == ACTLR_EL1
+        || encoding == CPACR_EL1
+        || (op0 == 3 && (crn == 11 || crn == 15))
+        || (op0 == 3 && op1 == 0 && crn == 10 && crm == 4)
+        || op0 == 2
+        || encoding == CNTPCT_EL0
+        || CNTP_TIMER.contains(&encoding)
 }
 
 /// Whether the encoding is in the ID space: op0 3, op1 0, CRn 0 and CRm 0
@@ -1533,21 +1810,42 @@ pub fn read(row: usize, state: &State, environment: &Environment) -> u64 {
             4 | u64::from(prohibited) << 4
         }
         Special::Ccsidr => system.model.ccsidr[(system.regs[reg::CSSELR_EL1] & 15) as usize],
+        // In a guest, the line that HCR_EL2.IMO or FMO routes to EL2 shows
+        // as the virtual one (E9 of phase asahi).
+        Special::Isr if state.context.guest => {
+            let hcr = system.regs[reg::HCR_EL2];
+            let (virq, vfiq) = crate::exception::virtual_lines(state);
+            let irq = if hcr & HCR_IMO != 0 { virq } else { environment.irq };
+            let fiq = if hcr & HCR_FMO != 0 { vfiq } else { environment.fiq };
+            u64::from(irq) << 7 | u64::from(fiq) << 6
+        }
         Special::Isr => u64::from(environment.irq) << 7 | u64::from(environment.fiq) << 6,
         Special::Oslar => 0,
         Special::ClaimSet => 0xff,
         Special::ClaimClear => system.regs[reg::DBGCLAIMCLR_EL1],
-        Special::Counter => environment.count,
-        Special::TimerControl(which) => {
-            system.timers[usize::from(which)].control(environment.count)
+        // CNTVCT_EL0 counts CNTVOFF_EL2 behind outside the regime of EL2
+        // (E9 of phase asahi).
+        Special::Counter if row == reg::CNTVCT_EL0 && !state.host() => {
+            environment.count.wrapping_sub(state.virtual_offset())
         }
+        Special::Counter => environment.count,
+        Special::TimerControl(which) => system.timers[usize::from(which)].control(
+            timer::count_of(which, environment.count, state.virtual_offset()),
+        ),
         Special::TimerCompare(which) => system.timers[usize::from(which)].compare,
-        Special::TimerValue(which) => system.timers[usize::from(which)].value(environment.count),
+        Special::TimerValue(which) => system.timers[usize::from(which)].value(timer::count_of(
+            which,
+            environment.count,
+            state.virtual_offset(),
+        )),
         Special::Pan => u64::from(state.pan) << 22,
         Special::Uao => u64::from(state.uao) << 23,
         Special::Dit => u64::from(state.dit) << 24,
         Special::Ssbs => u64::from(state.ssbs) << 12,
         Special::SpEl1 => state.slots[crate::state::slot::SP_EL1] as u64,
+        Special::IchElrsr => (0..ICH_LIST_REGISTERS)
+            .filter(|n| system.regs[index("ICH_LR0_EL2") + n] >> 62 == 0)
+            .fold(0, |bits, n| bits | 1 << n),
         // `redirect` took the access to the register of the name.
         Special::Alias => unreachable!("an access of an alias is redirected first"),
     }
@@ -1578,7 +1876,8 @@ pub fn write(row: usize, state: &mut State, environment: &Environment, value: u6
         Special::TimerControl(which) => state.system.timers[usize::from(which)].set_control(value),
         Special::TimerCompare(which) => state.system.timers[usize::from(which)].compare = value,
         Special::TimerValue(which) => {
-            state.system.timers[usize::from(which)].set_value(environment.count, value);
+            let count = timer::count_of(which, environment.count, state.virtual_offset());
+            state.system.timers[usize::from(which)].set_value(count, value);
         }
         // The caller refreshes the context and tells the TLB.
         Special::Pan => state.pan = value & (1 << 22) != 0,
@@ -1587,8 +1886,12 @@ pub fn write(row: usize, state: &mut State, environment: &Environment, value: u6
         Special::Ssbs => state.ssbs = value >> 12 & 1 != 0,
         Special::SpEl1 => state.slots[crate::state::slot::SP_EL1] = value.into(),
         Special::Alias => unreachable!("an access of an alias is redirected first"),
-        Special::CurrentEl | Special::Dczid | Special::Ccsidr | Special::Isr | Special::Counter => {
-        }
+        Special::CurrentEl
+        | Special::Dczid
+        | Special::Ccsidr
+        | Special::Isr
+        | Special::Counter
+        | Special::IchElrsr => {}
     }
 }
 

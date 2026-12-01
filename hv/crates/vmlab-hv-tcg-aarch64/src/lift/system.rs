@@ -137,6 +137,7 @@ pub fn mrs(b: &mut Builder, _record: Record, f: &MRSI) -> Lifted {
             // its block, so the word is current.
             if let Some(row) = sysreg::find(encoding as u16)
                 && sysreg::reads_stored(row, b.context().el)
+                && !(b.context().guest && sysreg::hyp_trappable(encoding as u16))
             {
                 let row = b.imm(64, row as u64);
                 let value = b.call_ordered(64, &sysreg::READ_STORED, &[row]);

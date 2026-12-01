@@ -497,6 +497,7 @@ impl Side {
                 asid,
                 regime,
             } => self.mmu.flush_range(regime, argument, asid),
+            Invalidation::Regime(regime) => self.mmu.flush_regime(regime),
             Invalidation::CodePage(phys) => {
                 if let Some(fast) = self.mmu.fast_mut() {
                     fast.drop_writes(phys);
@@ -2832,12 +2833,7 @@ impl Compiled {
             }
             Failed::Guard => Halt::Stop(host("a guard that names no exception")),
             Failed::Access(Fault::Abort(fault, address), write) => {
-                Halt::Raise(Exception::DataAbort {
-                    status: fault.status(),
-                    write,
-                    cache: false,
-                    address,
-                })
+                Halt::Raise(Exception::of_data_fault(fault, write, false, address))
             }
             Failed::Access(Fault::Host(message), _) => Halt::Stop(Stop::Host(message)),
         };
@@ -3216,6 +3212,7 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
             Ok(Some(next))
         }
         Trap::Wfe if el0 && sctlr & sctlr::NTWE == 0 => Err(Exception::WaitTrap(true)),
+        Trap::Wfe if hyp_traps_wait(state, true) => Err(Exception::WaitTrapEl2(true)),
         Trap::Wfe => Ok(Some(next)),
         Trap::Mrs { encoding, rt } | Trap::Msr { encoding, rt } => {
             let write = matches!(trap, Trap::Msr { .. });
@@ -3232,6 +3229,11 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
                 }
                 Err(Denied::Undefined) => return 0,
                 Err(Denied::Trapped) => Err(Exception::SystemTrap(sysreg::trap_iss(
+                    encoding,
+                    rt.into(),
+                    write,
+                ))),
+                Err(Denied::TrappedEl2) => Err(Exception::SystemTrapEl2(sysreg::trap_iss(
                     encoding,
                     rt.into(),
                     write,
@@ -4211,6 +4213,7 @@ fn context_key(context: Context) -> u64 {
         | u64::from(context.uao) << 25
         | u64::from(context.naa) << 26
         | u64::from(context.lse2) << 27
+        | u64::from(context.guest) << 28
 }
 
 /// The chaining of a CPU: whether it is on, the link that the next block
@@ -5854,17 +5857,50 @@ impl<M: Memory> Cpu<M> {
 
     /// The output lines of the generic timer now.
     pub fn timer_lines(&self) -> timer::Lines {
-        timer::lines(&self.state.system.timers, self.clock.count())
+        timer::lines(
+            &self.state.system.timers,
+            self.clock.count(),
+            self.state.virtual_offset(),
+        )
     }
 
     /// The count of the system counter at which a timer line rises next.
     pub fn timer_deadline(&self) -> Option<u64> {
-        timer::deadline(&self.state.system.timers, self.clock.count())
+        timer::deadline(
+            &self.state.system.timers,
+            self.clock.count(),
+            self.state.virtual_offset(),
+        )
     }
 
     fn take(&mut self, cause: Cause, pc: u64) {
         // An exception is a point where the CPU sees new code.
         self.settle();
+        // A fault of stage 2 at a load or a store says which register the
+        // access moves, where one instruction of the plain kinds made it
+        // (E9 of phase asahi): a hypervisor emulates the access from it.
+        let cause = match cause {
+            Cause::Exception(Exception::Stage2Abort {
+                status,
+                instruction: false,
+                write,
+                cache: false,
+                s1ptw: false,
+                address,
+                ipa,
+                access: 0,
+            }) => Cause::Exception(Exception::Stage2Abort {
+                status,
+                instruction: false,
+                write,
+                cache: false,
+                s1ptw: false,
+                address,
+                ipa,
+                access: self.word_at(pc).map_or(0, access_syndrome),
+            }),
+            other => other,
+        };
         exception::enter(&mut self.state, cause, pc);
         self.side.mmu.set_pan(self.state.pan);
         // An entry can change the regime (E6 of phase asahi).
@@ -5881,6 +5917,20 @@ impl<M: Memory> Cpu<M> {
 
     fn raise(&mut self, exception: Exception, pc: u64) {
         self.take(Cause::Exception(exception), pc);
+    }
+
+    /// The instruction at `pc`, which ran at the level of the state: `None`
+    /// where its page has no translation now.
+    fn word_at(&mut self, pc: u64) -> Option<u32> {
+        let user = self.state.context.el == 0;
+        let (phys, _) = self
+            .side
+            .mmu
+            .translate(&mut self.memory, pc, Kind::Execute, user)
+            .ok()?;
+        let mut bytes = [0u8; 4];
+        self.memory.read(phys, &mut bytes).ok()?;
+        Some(u32::from_le_bytes(bytes))
     }
 
     fn note(&mut self, unknown: Unknown) {
@@ -5905,6 +5955,13 @@ impl<M: Memory> Cpu<M> {
             n => self.state.x(usize::from(n)),
         };
         let Some(row) = sysreg::find(encoding) else {
+            // The bits of EL2 trap an encoding without a row too: TIDCP the
+            // registers of the implementation, which the machine's hook
+            // serves, and TID3 the ID space (E9 of phase asahi).
+            if self.state.context.guest && sysreg::hyp_traps(encoding, write, &self.state) {
+                let iss = sysreg::trap_iss(encoding, rt.into(), write);
+                return Err(Exception::SystemTrapEl2(iss));
+            }
             if let Some(hook) = &self.hooks.register
                 && let Some(read) = hook(&mut self.state, encoding, write.then_some(value))
             {
@@ -5941,6 +5998,10 @@ impl<M: Memory> Cpu<M> {
             Err(Denied::Trapped) => {
                 let iss = sysreg::trap_iss(encoding, rt.into(), write);
                 return Err(Exception::SystemTrap(iss));
+            }
+            Err(Denied::TrappedEl2) => {
+                let iss = sysreg::trap_iss(encoding, rt.into(), write);
+                return Err(Exception::SystemTrapEl2(iss));
             }
             Err(Denied::Fp) => return Err(Exception::FpAccess),
         }
@@ -6044,6 +6105,14 @@ impl<M: Memory> Cpu<M> {
             Trap::Hvc(immediate) if self.state.has_el2() => {
                 Err(Exception::HypervisorCall(immediate))
             }
+            // HCR_EL2.TSC traps `SMC` of a guest at EL1 to EL2, before the
+            // machine sees the call (E9 of phase asahi).
+            Trap::Smc(immediate)
+                if self.state.context.guest
+                    && self.state.system.regs[reg::HCR_EL2] & sysreg::HCR_TSC != 0 =>
+            {
+                Err(Exception::SmcTrap(immediate))
+            }
             Trap::Hvc(immediate) | Trap::Smc(immediate) => {
                 self.state.set_pc(next);
                 return Err(Stop::Hypercall {
@@ -6093,16 +6162,20 @@ impl<M: Memory> Cpu<M> {
                 Ok(())
             }
             Trap::Wfi if el0 && sctlr & sctlr::NTWI == 0 => Err(Exception::WaitTrap(false)),
+            Trap::Wfi if hyp_traps_wait(&self.state, false) => Err(Exception::WaitTrapEl2(false)),
             Trap::Wfi => {
                 self.state.set_pc(next);
-                // A line that is high wakes the CPU, masked or not.
-                return if self.irq || self.fiq {
+                // A line that is high wakes the CPU, masked or not, and so
+                // does a virtual interrupt that EL1 takes (E9 of phase
+                // asahi).
+                return if self.irq || self.fiq || exception::virtual_pending(&self.state) {
                     Ok(())
                 } else {
                     Err(Stop::Halt)
                 };
             }
             Trap::Wfe if el0 && sctlr & sctlr::NTWE == 0 => Err(Exception::WaitTrap(true)),
+            Trap::Wfe if hyp_traps_wait(&self.state, true) => Err(Exception::WaitTrapEl2(true)),
             Trap::Wfe => Ok(()),
             Trap::Mrs { encoding, rt } => self.register(encoding, rt, false),
             Trap::Msr { encoding, rt } => self.register(encoding, rt, true),
@@ -6182,8 +6255,8 @@ impl<M: Memory> Cpu<M> {
             .translate(&mut self.memory, pc, Kind::Execute, user)
         {
             Ok((phys, _)) => Ok(phys),
-            Err(Miss::Fault(fault)) => Err(Refused::Exception(Exception::InstructionAbort(
-                fault.status(),
+            Err(Miss::Fault(fault)) => Err(Refused::Exception(Exception::of_fetch_fault(
+                fault, pc,
             ))),
             Err(Miss::Host(message)) => Err(Refused::Stop(Stop::Host(message))),
         }
@@ -6496,7 +6569,7 @@ impl<M: Memory> Cpu<M> {
     #[cold]
     #[inline(never)]
     fn run_after_indirect_branch(&mut self) -> Result<(u32, Option<Halt>), Stop> {
-        if (self.irq || self.fiq) && self.asynchronous() {
+        if (self.irq || self.fiq || exception::virtual_pending(&self.state)) && self.asynchronous() {
             return Ok((0, Some(Halt::Taken)));
         }
         let pc = self.state.pc();
@@ -6555,7 +6628,7 @@ impl<M: Memory> Cpu<M> {
         budget: u64,
         pending: Option<Pending>,
     ) -> Result<(u32, Option<Halt>), Stop> {
-        if (self.irq || self.fiq) && self.asynchronous() {
+        if (self.irq || self.fiq || exception::virtual_pending(&self.state)) && self.asynchronous() {
             return Ok((0, Some(Halt::Taken)));
         }
         let pc = self.state.pc();
@@ -6811,7 +6884,11 @@ impl<M: Memory> Cpu<M> {
         // deadline (`chain_budget`, #1217).
         let mut clocked = self.clock.count();
         let deadline = if self.lines.is_some() {
-            timer::deadline(&self.state.system.timers, clocked)
+            timer::deadline(
+                &self.state.system.timers,
+                clocked,
+                self.state.virtual_offset(),
+            )
         } else {
             None
         };
@@ -6856,7 +6933,11 @@ impl<M: Memory> Cpu<M> {
             let context = self.state.context;
             // A PSTATE.BTYPE that the next instruction is checked against
             // (N16) takes the way of `run_block_within` too.
-            let quiet = !(self.irq || self.fiq || self.state.il || self.state.btype != 0);
+            let quiet = !(self.irq
+                || self.fiq
+                || self.state.il
+                || self.state.btype != 0
+                || exception::virtual_pending(&self.state));
             let fetched = if quiet {
                 self.code_address().ok()
             } else {
@@ -6974,17 +7055,85 @@ impl<M: Memory> Cpu<M> {
     }
 }
 
+/// Whether a bit of HCR_EL2 traps the cache, TLB or zeroing operation
+/// op1:CRn:CRm:op2 (`split`) of a guest at EL1 or EL0 to EL2 (E9 of phase
+/// asahi): TPU (IC IALLU, IALLUIS and IVAU, DC CVAU), TPCP (DC IVAC, CVAC,
+/// CIVAC, CVAP and CVADP), TSW (DC ISW, CSW and CISW), TDZ (DC ZVA) and
+/// TTLB (TLBI of EL1). An operation of EL0 that SCTLR_EL1 traps to EL1,
+/// or that EL0 does not have, is left to that.
+fn hyp_traps_operation(state: &State, split: (u16, u16, u16, u16), sctlr: u64) -> bool {
+    let hcr = state.system.regs[reg::HCR_EL2];
+    let el0 = state.context.el == 0;
+    let bit = match split {
+        (0, 7, 1 | 5, 0) if !el0 => sysreg::HCR_TPU,
+        (3, 7, 5, 1) | (3, 7, 11, 1) if !el0 || sctlr & sctlr::UCI != 0 => sysreg::HCR_TPU,
+        (0, 7, 6, 1) if !el0 => sysreg::HCR_TPCP,
+        (3, 7, 10 | 12 | 13 | 14, 1) if !el0 || sctlr & sctlr::UCI != 0 => sysreg::HCR_TPCP,
+        (0, 7, 6 | 10 | 14, 2) if !el0 => sysreg::HCR_TSW,
+        (3, 7, 4, 1) if !el0 || sctlr & sctlr::DZE != 0 => sysreg::HCR_TDZ,
+        (0, 8, _, _) if !el0 => sysreg::HCR_TTLB,
+        _ => return false,
+    };
+    hcr & bit != 0
+}
+
+/// Whether HCR_EL2.TWI (`WFI`) or TWE (`WFE`, `wfe`) traps the instruction
+/// of a guest at EL1 or EL0 to EL2 (E9 of phase asahi).
+#[inline]
+fn hyp_traps_wait(state: &State, wfe: bool) -> bool {
+    let bit = if wfe {
+        sysreg::HCR_TWE
+    } else {
+        sysreg::HCR_TWI
+    };
+    state.context.guest && state.system.regs[reg::HCR_EL2] & bit != 0
+}
+
+/// The ISS bits 24 to 14 of a data abort of stage 2 (E9 of phase asahi),
+/// shifted down by 14, for the instruction `word`: ISV, SAS (the size),
+/// SSE (sign extended), SRT (the register), SF (a 64-bit register) and AR
+/// (acquire or release), for a load or a store of one general register
+/// with no write back: the forms with an unsigned offset, an unscaled
+/// offset, a register offset, the unprivileged forms, and `LDAR` and
+/// `STLR`. 0 (ISV clear) for every other instruction.
+pub fn access_syndrome(word: u32) -> u32 {
+    let size = word >> 30;
+    let opc = (word >> 22) & 3;
+    let rt = word & 31;
+    let plain = word & 0x3f00_0000 == 0x3900_0000
+        || (word & 0x3f20_0000 == 0x3800_0000 && matches!((word >> 10) & 3, 0 | 2))
+        || word & 0x3f20_0c00 == 0x3820_0800;
+    let ordered = word & 0x3fff_fc00 == 0x08df_fc00 || word & 0x3fff_fc00 == 0x089f_fc00;
+    let (sse, sf, ar) = if plain {
+        match (opc, size) {
+            (0 | 1, _) => (0, u32::from(size == 3), 0),
+            (2, 0..=2) => (1, 1, 0),
+            (3, 0 | 1) => (1, 0, 0),
+            // PRFM and what is not allocated.
+            _ => return 0,
+        }
+    } else if ordered {
+        (0, u32::from(size == 3), 1)
+    } else {
+        return 0;
+    };
+    1 << 10 | size << 8 | sse << 7 | rt << 2 | sf << 1 | ar
+}
+
 /// Whether the register of `row` is one of the generic timer's, whose write
 /// the owner of a machine CPU must see at once (`Cpu::timer_written`).
 fn timer_row(row: usize) -> bool {
-    matches!(
-        sysreg::ROWS[row].kind,
-        sysreg::Kind::Special(
-            sysreg::Special::TimerControl(_)
-                | sysreg::Special::TimerCompare(_)
-                | sysreg::Special::TimerValue(_)
+    // CNTVOFF_EL2 moves the deadline of the virtual timer (E9 of phase
+    // asahi).
+    row == reg::CNTVOFF_EL2
+        || matches!(
+            sysreg::ROWS[row].kind,
+            sysreg::Kind::Special(
+                sysreg::Special::TimerControl(_)
+                    | sysreg::Special::TimerCompare(_)
+                    | sysreg::Special::TimerValue(_)
+            )
         )
-    )
 }
 
 /// Whether an access of the register of `row` reads the system counter.
@@ -7179,8 +7328,19 @@ fn operation<M: Memory>(
         encoding >> 3 & 15,
         encoding & 7,
     );
+    // HCR_EL2.FB: the invalidations of the TLB of a guest at EL1 reach
+    // every CPU (E9 of phase asahi).
+    let forced = state.context.guest
+        && !el0
+        && state.system.regs[reg::HCR_EL2] & sysreg::HCR_FB != 0;
     let done = match split {
         _ if read => None,
+        // The bits of HCR_EL2 that trap a cache, TLB or zeroing operation
+        // of a guest to EL2 (E9 of phase asahi), after the controls of EL1
+        // that trap one of EL0 there.
+        _ if state.context.guest && hyp_traps_operation(state, split, sctlr) => Some(Err(
+            Exception::SystemTrapEl2(sysreg::trap_iss(0x4000 | encoding, rt.into(), !read)),
+        )),
         // IC IALLUIS and IALLU, DC IVAC, ISW, CSW and CISW: the caches
         // of this CPU hold nothing that an operation could drop. The
         // blocks follow the memory by their code stamps.
@@ -7212,12 +7372,12 @@ fn operation<M: Memory>(
                 let line = 4u64 << ((ctr >> 16) & 15);
                 match side.mmu.translate(memory, value, Kind::Read, el0) {
                     Ok(_) => Ok(()),
-                    Err(Miss::Fault(fault)) => Err(Exception::DataAbort {
-                        status: fault.status(),
-                        write: false,
-                        cache: false,
-                        address: value & !(line - 1),
-                    }),
+                    Err(Miss::Fault(fault)) => Err(Exception::of_data_fault(
+                        fault,
+                        false,
+                        false,
+                        value & !(line - 1),
+                    )),
                     Err(Miss::Host(message)) => return Err(Stop::Host(message)),
                 }
             })
@@ -7238,12 +7398,9 @@ fn operation<M: Memory>(
         } else {
             match side.zero(memory, value, el0) {
                 Ok(()) => Ok(()),
-                Err(Fault::Abort(fault, address)) => Err(Exception::DataAbort {
-                    status: fault.status(),
-                    write: true,
-                    cache: false,
-                    address,
-                }),
+                Err(Fault::Abort(fault, address)) => {
+                    Err(Exception::of_data_fault(fault, true, false, address))
+                }
                 Err(Fault::Host(message)) => return Err(Stop::Host(message)),
             }
         }),
@@ -7277,31 +7434,57 @@ fn operation<M: Memory>(
             } else {
                 mmu::Controls::of(state, regime)
             };
-            let par = match Mmu::walk_with(&controls, memory, value, false) {
+            // With stage 2 on (E9 of phase asahi) the S12 forms translate
+            // through both stages, and the S1 forms give the IPA, their walk
+            // reading its descriptors through stage 2. A fault of stage 2 at
+            // such a descriptor is an exception to EL2 when a guest at EL1
+            // asks, and a result when EL2 does.
+            let both = op1 == 4 && op2 >= 4;
+            let walked = Mmu::walk_stages_with(&controls, memory, value, false, both);
+            let walked = match walked {
+                // A fault of stage 2 at the output of stage 1 comes after the
+                // permission fault of stage 1.
+                Err(Miss::Fault(mmu::Fault {
+                    stage2: Some(stage2),
+                    ..
+                })) if !stage2.s1ptw && !mmu::allows(stage2.s1_flags, need) => Err(Miss::Fault(
+                    mmu::Fault::new(mmu::FaultKind::Permission, stage2.s1_level),
+                )),
+                other => other,
+            };
+            let par = match walked {
                 // E0PD (N15): the result of an EL0 translation is the fault
                 // at level 0.
                 _ if user && controls.e0pd_faults(controls.untagged(value, false)) => {
-                    mmu::par_fault(mmu::Fault {
-                        kind: mmu::FaultKind::Translation,
-                        level: 0,
-                    })
+                    mmu::par_fault(mmu::Fault::new(mmu::FaultKind::Translation, 0))
                 }
                 Ok(page) if mmu::allows(page.flags, need) => mmu::par_of(&page),
-                Ok(page) => mmu::par_fault(mmu::Fault {
-                    kind: mmu::FaultKind::Permission,
-                    level: page.level,
-                }),
+                // Both stages together refuse it: the stage that does.
+                Ok(_) if both && controls.stage2.is_some() => {
+                    match Mmu::permission_fault(&controls, memory, value, kind, need) {
+                        Ok(fault) | Err(Miss::Fault(fault)) => mmu::par_fault(fault),
+                        Err(Miss::Host(message)) => return Err(Stop::Host(message)),
+                    }
+                }
+                Ok(page) => {
+                    mmu::par_fault(mmu::Fault::new(mmu::FaultKind::Permission, page.level))
+                }
+                // A fault of stage 2 at a descriptor of stage 1, for a guest
+                // at EL1: EL2 takes it.
+                Err(Miss::Fault(
+                    fault @ mmu::Fault {
+                        stage2: Some(mmu::Stage2Fault { s1ptw: true, .. }),
+                        ..
+                    },
+                )) if !el2 => {
+                    return Ok(Some(Err(Exception::of_data_fault(fault, true, true, value))));
+                }
                 // A descriptor that the memory does not hold is an
                 // exception and no result: QEMU takes the abort.
                 Err(Miss::Fault(fault)) if fault.kind == mmu::FaultKind::ExternalOnWalk => {
-                    return Ok(Some(Err(Exception::DataAbort {
-                        status: fault.status(),
-                        // The abort of an address translation
-                        // instruction says "write", also for a read.
-                        write: true,
-                        cache: true,
-                        address: value,
-                    })));
+                    // The abort of an address translation instruction says
+                    // "write", also for a read.
+                    return Ok(Some(Err(Exception::of_data_fault(fault, true, true, value))));
                 }
                 Err(Miss::Fault(fault)) => mmu::par_fault(fault),
                 Err(Miss::Host(message)) => return Err(Stop::Host(message)),
@@ -7323,7 +7506,7 @@ fn operation<M: Memory>(
                 regime: if op1 == 4 { Regime::El20 } else { el1_regime },
             };
             side.invalidate(invalidation);
-            if crm != 6 {
+            if crm != 6 || (forced && op1 == 0) {
                 side.broadcast(Some(invalidation));
             }
             Some(Ok(()))
@@ -7356,7 +7539,7 @@ fn operation<M: Memory>(
                 _ => return Ok(None),
             };
             side.invalidate(invalidation);
-            if crm != 7 {
+            if crm != 7 || forced {
                 side.broadcast(Some(invalidation));
             }
             Some(Ok(()))
@@ -7364,9 +7547,8 @@ fn operation<M: Memory>(
         // TLBI of EL2 on a model with EL2 (E6 of phase asahi), on this CPU
         // (CRm 7) or on all of them (CRm 3, and CRm 1 with TLBI_OS):
         // ALLE2, VAE2 and VALE2 for the regime EL2&0, which has ASIDs with
-        // E2H set; ALLE1 and VMALLS12E1 for every entry of EL1&0, more than
-        // must go. The forms by IPA (CRn 8, CRm 0 and 4) have no stage 2 to
-        // act on until E9.
+        // E2H set; ALLE1 and VMALLS12E1 for every entry of EL1&0, of every
+        // VMID, more than must go (E9).
         (4, 8, crm @ (1 | 3 | 7), op2 @ (0 | 1 | 4 | 5 | 6))
             if el2 && (crm != 1 || has(sysreg::Extensions::TLBI_OS)) =>
         {
@@ -7377,6 +7559,7 @@ fn operation<M: Memory>(
                     asid: Some(asid),
                     regime: Regime::El20,
                 },
+                4 | 6 => Invalidation::Regime(Regime::El10),
                 _ => Invalidation::All,
             };
             side.invalidate(invalidation);
@@ -7385,7 +7568,30 @@ fn operation<M: Memory>(
             }
             Some(Ok(()))
         }
-        (4, 8, 0 | 4, 1 | 5) if el2 => Some(Ok(())),
+        // The forms by IPA (E9 of phase asahi): IPAS2E1 and IPAS2LE1 on this
+        // CPU (CRm 4) and on all (CRm 0, and the OS forms CRm 4 op2 0 and
+        // 4), and their range forms (op2 2, 3, 6 and 7). An entry of the TLB
+        // of EL1&0 holds both stages together and has no IPA to be found
+        // by: each drops every entry of EL1&0, more than must go.
+        (4, 8, crm @ (0 | 4), op2)
+            if el2
+                && match (crm, op2) {
+                    (_, 1 | 5) => true,
+                    (_, 2 | 6) => has(sysreg::Extensions::TLBI_RANGE),
+                    (4, 0 | 4) => has(sysreg::Extensions::TLBI_OS),
+                    (4, 3 | 7) => {
+                        has(sysreg::Extensions::TLBI_RANGE) && has(sysreg::Extensions::TLBI_OS)
+                    }
+                    _ => false,
+                } =>
+        {
+            let invalidation = Invalidation::Regime(Regime::El10);
+            side.invalidate(invalidation);
+            if !(crm == 4 && matches!(op2, 1 | 2 | 5 | 6)) {
+                side.broadcast(Some(invalidation));
+            }
+            Some(Ok(()))
+        }
         _ => None,
     };
     Ok(done)

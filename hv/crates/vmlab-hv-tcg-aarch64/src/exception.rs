@@ -63,6 +63,77 @@ pub enum Exception {
     /// first instruction after an indirect branch is in a guarded page
     /// and is not compatible with PSTATE.BTYPE, which the syndrome holds.
     BranchTarget(u8),
+    /// A fault of stage 2 (E9 of phase asahi): an instruction fetch, or a
+    /// load, a store or a cache operation, of EL1 or EL0 that stage 2 does
+    /// not translate. EL2 takes it, with the IPA in HPFAR_EL2.
+    Stage2Abort {
+        /// The fault status code of `mmu::Fault::status`.
+        status: u8,
+        /// An instruction fetch (class 0x20), else a data access (0x24).
+        instruction: bool,
+        write: bool,
+        cache: bool,
+        /// The fault came from a descriptor of stage 1.
+        s1ptw: bool,
+        /// The virtual address, for FAR_EL2.
+        address: u64,
+        ipa: u64,
+        /// The ISS bits 24 to 14 of a data access that the syndrome
+        /// describes (ISV and the access): `exec::access_syndrome`.
+        access: u32,
+    },
+    /// A system instruction (class 0x18), `WFI` or `WFE` (class 0x01, `true`
+    /// for `WFE`), or `SMC` (class 0x17, with its immediate) of EL1 or EL0
+    /// that a bit of EL2 traps there (E9 of phase asahi).
+    SystemTrapEl2(u32),
+    WaitTrapEl2(bool),
+    SmcTrap(u16),
+}
+
+impl Exception {
+    /// The exception of the fault `fault` of an access, made at the
+    /// virtual address `address`: an abort of stage 1, or of stage 2 (E9 of
+    /// phase asahi). `access`: the ISS bits of the access for a fault of
+    /// stage 2 (`Stage2Abort::access`), which the loop fills in later where
+    /// it is 0.
+    pub fn of_data_fault(fault: crate::mmu::Fault, write: bool, cache: bool, address: u64) -> Self {
+        match fault.stage2 {
+            Some(stage2) => Self::Stage2Abort {
+                status: fault.status(),
+                instruction: false,
+                write,
+                cache,
+                s1ptw: stage2.s1ptw,
+                address,
+                ipa: stage2.ipa,
+                access: 0,
+            },
+            None => Self::DataAbort {
+                status: fault.status(),
+                write,
+                cache,
+                address,
+            },
+        }
+    }
+
+    /// The exception of the fault `fault` of the fetch of the instruction
+    /// at `pc`.
+    pub fn of_fetch_fault(fault: crate::mmu::Fault, pc: u64) -> Self {
+        match fault.stage2 {
+            Some(stage2) => Self::Stage2Abort {
+                status: fault.status(),
+                instruction: true,
+                write: false,
+                cache: false,
+                s1ptw: stage2.s1ptw,
+                address: pc,
+                ipa: stage2.ipa,
+                access: 0,
+            },
+            None => Self::InstructionAbort(fault.status()),
+        }
+    }
 }
 
 /// The fault status code of an address that is wider than the physical
@@ -113,6 +184,31 @@ impl Exception {
             Self::HypervisorCall(immediate) => (0x16, u32::from(immediate)),
             Self::PointerAuth(iss) => (0x1c, u32::from(iss)),
             Self::BranchTarget(btype) => (0x0d, u32::from(btype & 3)),
+            // Always from a lower level: EL2 takes it from EL1 or EL0.
+            Self::Stage2Abort {
+                status,
+                instruction: true,
+                s1ptw,
+                ..
+            } => (0x20, u32::from(s1ptw) << 7 | u32::from(status)),
+            Self::Stage2Abort {
+                status,
+                write,
+                cache,
+                s1ptw,
+                access,
+                ..
+            } => (
+                0x24,
+                access << 14
+                    | u32::from(cache) << 8
+                    | u32::from(s1ptw) << 7
+                    | u32::from(write) << 6
+                    | u32::from(status),
+            ),
+            Self::SystemTrapEl2(iss) => (0x18, iss),
+            Self::WaitTrapEl2(wfe) => (0x01, 0x01e0_0000 | u32::from(wfe)),
+            Self::SmcTrap(immediate) => (0x17, u32::from(immediate)),
         };
         class << 26 | IL | iss
     }
@@ -121,7 +217,7 @@ impl Exception {
     fn far(self, pc: u64) -> Option<u64> {
         match self {
             Self::InstructionAbort(_) | Self::PcAlignment => Some(pc),
-            Self::DataAbort { address, .. } => Some(address),
+            Self::DataAbort { address, .. } | Self::Stage2Abort { address, .. } => Some(address),
             _ => None,
         }
     }
@@ -141,6 +237,10 @@ impl Exception {
 pub enum Interrupt {
     Irq,
     Fiq,
+    /// A virtual IRQ or FIQ (E9 of phase asahi): HCR_EL2.VI or VF while
+    /// IMO or FMO is set, which EL1 takes from EL1 and EL0.
+    VirtualIrq,
+    VirtualFiq,
 }
 
 /// What an entry is for.
@@ -168,7 +268,13 @@ pub fn target_el(cause: Cause, state: &State) -> u8 {
         Cause::Interrupt(Interrupt::Fiq) if tge || hcr & sysreg::HCR_FMO != 0 => 2,
         Cause::Interrupt(_) => 1,
         _ if el == 2 || state.host() => 2,
-        Cause::Exception(Exception::HypervisorCall(_)) => 2,
+        Cause::Exception(
+            Exception::HypervisorCall(_)
+            | Exception::Stage2Abort { .. }
+            | Exception::SystemTrapEl2(_)
+            | Exception::WaitTrapEl2(_)
+            | Exception::SmcTrap(_),
+        ) => 2,
         Cause::Exception(Exception::FpAccess) => {
             let fpen = (state.system.regs[reg::CPACR_EL1] >> 20) & 3;
             let el1_allows = fpen == 3 || (fpen == 1 && el != 0);
@@ -190,8 +296,8 @@ pub fn cptr_traps_fp(state: &State) -> bool {
 pub fn vector_offset(cause: Cause, from: u8, target: u8, sp_sel: bool) -> u64 {
     let kind = match cause {
         Cause::Exception(_) => 0x000,
-        Cause::Interrupt(Interrupt::Irq) => 0x080,
-        Cause::Interrupt(Interrupt::Fiq) => 0x100,
+        Cause::Interrupt(Interrupt::Irq | Interrupt::VirtualIrq) => 0x080,
+        Cause::Interrupt(Interrupt::Fiq | Interrupt::VirtualFiq) => 0x100,
     };
     let source = if from < target {
         0x400
@@ -249,6 +355,10 @@ pub fn enter(state: &mut State, cause: Cause, pc: u64) {
             system.regs[esr] = u64::from(exception.syndrome_to(from, target));
             if let Some(address) = exception.far(pc) {
                 system.regs[far] = address;
+            }
+            // HPFAR_EL2.FIPA: the bits 47 to 12 of the IPA in 43 to 4.
+            if let Exception::Stage2Abort { ipa, .. } = exception {
+                system.regs[reg::HPFAR_EL2] = (ipa >> 12) << 4 & 0x0000_0fff_ffff_fff0;
             }
         }
         Cause::Interrupt(_) => system.regs[elr] = pc,
@@ -387,7 +497,39 @@ pub fn pending(state: &State, irq: bool, fiq: bool) -> Option<Interrupt> {
     } else if irq && taken(Interrupt::Irq, I) {
         Some(Interrupt::Irq)
     } else {
-        None
+        let (virq, vfiq) = virtual_lines(state);
+        if vfiq && state.daif & F == 0 {
+            Some(Interrupt::VirtualFiq)
+        } else if virq && state.daif & I == 0 {
+            Some(Interrupt::VirtualIrq)
+        } else {
+            None
+        }
+    }
+}
+
+/// The virtual IRQ and FIQ lines (E9 of phase asahi): HCR_EL2.VI with IMO,
+/// and VF with FMO, at EL1 and at EL0 while TGE is clear. Low on a model
+/// without EL2, whose HCR_EL2 nothing writes.
+#[inline]
+pub fn virtual_lines(state: &State) -> (bool, bool) {
+    let hcr = state.system.regs[reg::HCR_EL2];
+    if hcr & (sysreg::HCR_VI | sysreg::HCR_VF) == 0 || state.host() {
+        return (false, false);
+    }
+    (
+        hcr & (sysreg::HCR_VI | sysreg::HCR_IMO) == sysreg::HCR_VI | sysreg::HCR_IMO,
+        hcr & (sysreg::HCR_VF | sysreg::HCR_FMO) == sysreg::HCR_VF | sysreg::HCR_FMO,
+    )
+}
+
+/// Whether a virtual interrupt line is high (`virtual_lines`): the loop
+/// then looks for an interrupt between blocks.
+#[inline(always)]
+pub fn virtual_pending(state: &State) -> bool {
+    state.system.regs[reg::HCR_EL2] & (sysreg::HCR_VI | sysreg::HCR_VF) != 0 && {
+        let (virq, vfiq) = virtual_lines(state);
+        virq || vfiq
     }
 }
 

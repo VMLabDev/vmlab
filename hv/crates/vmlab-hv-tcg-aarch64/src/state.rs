@@ -151,6 +151,11 @@ pub struct Context {
     /// SCTLR_EL1.nAA on a CPU with LSE2 (N10): not where it leaves its 16
     /// bytes either.
     pub naa: bool,
+    /// The level is a guest's under EL2 (E9 of phase asahi): a model with
+    /// EL2, at EL1, or at EL0 while HCR_EL2.TGE is clear. The bits of EL2
+    /// can trap a register there, so a block reads none inside itself
+    /// that one could trap (`sysreg::hyp_trappable`).
+    pub guest: bool,
 }
 
 impl Context {
@@ -250,6 +255,7 @@ impl State {
                 uao: false,
                 lse2: false,
                 naa: false,
+                guest: false,
             },
             daif: 0xf,
             il: false,
@@ -315,6 +321,7 @@ impl State {
         self.context.uao = (self.uao || el2_privileged) && self.context.el != 0;
         self.context.lse2 = self.system.model.extensions.contains(Extensions::LSE2);
         self.context.naa = self.context.lse2 && sctlr & crate::sysreg::sctlr::NAA != 0;
+        self.context.guest = !host && self.has_el2();
     }
 
     /// Whether the current level runs in the regime of EL2 (E6 of phase
@@ -352,6 +359,18 @@ impl State {
         } else {
             reg::CNTKCTL_EL1
         }]
+    }
+
+    /// CNTVOFF_EL2, the count that the virtual counter and the virtual
+    /// timer of EL1 are behind the system counter (E9 of phase asahi): 0
+    /// on a model without EL2.
+    #[inline]
+    pub fn virtual_offset(&self) -> u64 {
+        if self.has_el2() {
+            self.system.regs[reg::CNTVOFF_EL2]
+        } else {
+            0
+        }
     }
 
     /// Whether the model has EL2 (phase asahi E3 to E8).
@@ -605,6 +624,7 @@ mod tests {
             uao: false,
             lse2: false,
             naa: false,
+            guest: false,
         };
         assert_eq!(context(0).sp_slot(), slot::SP_EL0);
         assert_eq!(context(2).sp_slot(), slot::SP_EL2);
