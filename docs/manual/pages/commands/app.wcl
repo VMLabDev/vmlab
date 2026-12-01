@@ -215,6 +215,7 @@ SRC
       | "`console` shares apps from Windows guests on vmlab-hv; `{machine}` runs on QEMU" | "The machine runs on QEMU." |
       | "nobody is logged on at the console of `{machine}`, where a `console` app runs: set `autologon = true` on its default `login {}` and run `vmlab up`" | "Nobody is logged on at the guest's console." |
       | "`{account}` is logged on at the console of `{machine}`, and a `console` app runs as that user; `--user {login}` names another account" | "`--user` names an account other than the one at the console." |
+      | "{machine}: app: this guest runs Windows Server Core, which has no desktop capture stack (no Windows.Graphics.Capture and no WARP Direct3D device), so the console path cannot show its windows; vmlab has no other way to share apps from a Windows guest since RDP RemoteApp was removed: use a Windows Server with the Desktop Experience, or run the program with `vmlab exec` or `vmlab shell`" | "The guest runs Windows Server Core (its `InstallationType` is `Server Core`). The guest agent refuses the console session." |
   }
 
   p <<DOC
