@@ -203,6 +203,16 @@ esac
 command -v fdtput >/dev/null || { echo "asahi-linux: fdtput (dtc) is missing" >&2; exit 1; }
 cp -- "$build/arch/arm64/boot/dts/apple/t8103-j274.dtb" "$dir/t8103-j274.dtb"
 fdtput -d "$dir/t8103-j274.dtb" /aliases gpu
+# The tree of Linux 7.3.7 (stage z12) also names the type C PHYs by the
+# aliases `atcphy0` and `atcphy1`, through which m1n1 v1.9.9 copies the
+# PHY's tunables from the ADT and panics at a node with no `compatible`:
+# the machine has the PHYs as register files only (card Z13), so the
+# aliases go as well (finding of card Z12).
+for alias in atcphy0 atcphy1; do
+	if fdtget "$dir/t8103-j274.dtb" /aliases "$alias" >/dev/null 2>&1; then
+		fdtput -d "$dir/t8103-j274.dtb" /aliases "$alias"
+	fi
+done
 
 # The test coprocessor of card Z8: its mailbox at 0x7_1000_8000 on AIC
 # IRQs 876 to 879 (0x36c to 0x36f), and its ASC at 0x7_1000_0000, under
