@@ -47,6 +47,13 @@
 # EL2 with the I2C controller and the type C port controllers, and the
 # initramfs of g1.
 #
+# The stage `z11` (card Z11, K4 and K5) merges linux-z5.config and
+# linux-z11.config over the configuration of the tests, appends no
+# initramfs, and makes a disk image `root.img` in the directory: a GPT
+# label (sfdisk, on a file) with one partition from 1 MiB that holds an
+# ext4 file system with busybox and the init of card Z11 (init-z11). The
+# kernel mounts it as its root from the ANS2's disk, `/dev/nvme0n1p1`.
+#
 # The stage `z14` (card Z14) merges linux-z5.config and then
 # linux-z14.config over the configuration of the tests: the 16K kernel at
 # EL2 with the DART, the DWC3 host and the drivers of the USB network
@@ -62,7 +69,7 @@
 # EL2 with KVM, and the initramfs of g1 with the static kvm-guest given as
 # the fourth argument (scripts/asahi-kvm-guest.sh) in /bin.
 #
-# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z13|z14|z20] [perf|kvm-guest]
+# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z11|z13|z14|z20] [perf|kvm-guest]
 # Prints the path of the Mach-O with its payloads.
 set -euo pipefail
 
@@ -80,10 +87,11 @@ z6) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z6.
 z7) configs=("$tests/linux-g1.config" "$tests/linux-z7.config") ;;
 z8) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z8.config") ;;
 z9) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z9.config") ;;
+z11) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z11.config") ;;
 z13) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z13.config") ;;
 z14) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z14.config") ;;
 z20) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z20.config") ;;
-*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z13, z14 or z20" >&2; exit 1 ;;
+*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z11, z13, z14 or z20" >&2; exit 1 ;;
 esac
 perf=${4:-}
 case "$stage" in
@@ -106,6 +114,7 @@ busybox_aarch64=ee469aee2958feffd7f64dd96655704025ff60af614f77a1d7323dc237c34da2
 case "$stage" in
 g1 | z5 | z6 | z8 | z9 | z13 | z14 | z20) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
 z7) bootargs="earlycon console=ttySAC0,115200 root=/dev/vda rootfstype=ext4 rw rootwait init=/init" ;;
+z11) bootargs="earlycon console=ttySAC0,115200 root=/dev/nvme0n1p1 rootfstype=ext4 rw rootwait init=/init" ;;
 esac
 
 # fetch <url> <file> <sha256>
@@ -205,6 +214,22 @@ z7)
 	command -v mke2fs >/dev/null || { echo "asahi-linux: mke2fs (e2fsprogs) is missing" >&2; exit 1; }
 	rm -f -- "$dir/root.img"
 	mke2fs -q -F -t ext4 -L asahi-z7 -E root_owner=0:0 -d "$root" "$dir/root.img" 32M >&2
+	;;
+z11)
+	install -m 0755 "$tests/init-z11" "$root/init"
+	mkdir -p "$root/etc" "$root/tmp"
+	echo "the root file system of card Z11" > "$root/etc/asahi-z11"
+	command -v mke2fs >/dev/null || { echo "asahi-linux: mke2fs (e2fsprogs) is missing" >&2; exit 1; }
+	command -v sfdisk >/dev/null || { echo "asahi-linux: sfdisk (util-linux) is missing" >&2; exit 1; }
+	rm -f -- "$dir/root.img" "$dir/root.ext4"
+	mke2fs -q -F -t ext4 -L asahi-z11 -E root_owner=0:0 -d "$root" "$dir/root.ext4" 64M >&2
+	# 1 MiB before the partition, 64 MiB of it, and room for the backup
+	# label after it.
+	truncate -s 66M "$dir/root.img"
+	printf 'label: gpt\nstart=2048, size=131072, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=asahi-z11\n' |
+		sfdisk -q "$dir/root.img" >&2
+	dd if="$dir/root.ext4" of="$dir/root.img" bs=1M seek=1 conv=notrunc status=none
+	rm -f -- "$dir/root.ext4"
 	;;
 esac
 

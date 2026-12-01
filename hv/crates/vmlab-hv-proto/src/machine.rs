@@ -643,6 +643,11 @@ pub enum DiskBus {
     /// of phase asahi). The disk's `id` is the controller's serial number,
     /// so it is 1 to 20 bytes of printable ASCII.
     Nvme,
+    /// The namespace of the ANS2, the NVMe controller of an Apple machine
+    /// (card Z11 of phase asahi, K5): one such disk, the machine's internal
+    /// storage, with no `pci`, `port` or `cdrom`. The disk's `id` is the
+    /// controller's serial number, as for `nvme`.
+    AppleNvme,
 }
 
 impl DiskBus {

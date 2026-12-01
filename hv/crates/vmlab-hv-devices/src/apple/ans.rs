@@ -1,0 +1,481 @@
+//! The NVMe controller of the Apple M1, ANS2 (phase asahi K5, the Apple
+//! front of N12, card Z11): `nvme@27bcc0000` of `t8103.dtsi`, compatible
+//! `apple,t8103-nvme-ans2` and `apple,nvme-ans2`, with its coprocessor's
+//! ASC and mailbox (`reg-names` `ans`, and `mbox@277408000`) and its SART
+//! (`sart.rs`).
+//!
+//! Sources: W4, Linux's `drivers/nvme/host/apple.c` (the registers below,
+//! the boot of the coprocessor through RTKit and the boot status it waits
+//! for, one admin and one I/O queue of 64 entries that share their tags,
+//! linear submission by the tag, the TCBs of the NVMMU: 128 bytes, the
+//! opcode at 0, the PRPs at 0x18 and 0x20, filled before the doorbell and
+//! invalidated after the completion; the chicken bit 11 of 0x24008; the
+//! buffers of RTKit allowed through SART; the one interrupt), and the nodes
+//! of `t8103.dtsi`; W6, U-Boot's `drivers/nvme/nvme_apple.c` (the same
+//! registers, `ANS_MODESEL` at 0x1304, a TCB array per queue indexed by
+//! the slot, written before the controller is enabled). Read for facts,
+//! nothing copied. The NVMe part is the core of card Z10 (`nvme/mod.rs`).
+//!
+//! What the model does:
+//!
+//! - **The coprocessor** is an [`Asc`] whose RTKit has the three service
+//!   endpoints and no application endpoint. It writes its system log into
+//!   the buffer the AP gave it only where the SART allows the range: no
+//!   other DMA of the coprocessor's own exists in the model.
+//! - **The boot status** (0x1300) reads `0xde71ce55` while RTKit is on
+//!   (the IOP power state `ON`), and 0 otherwise.
+//! - **The controller** is the NVMe core with one namespace on the disk.
+//!   It enables only while the coprocessor is on: a write of CC.EN before
+//!   is dropped, and CSTS.RDY stays clear (mark D). A stop of the
+//!   coprocessor's CPU disables it (mark D).
+//! - **Linear submission** (0x24908 bit 0): a write of a tag to the admin
+//!   (0x2490c) or the I/O (0x24910) doorbell runs the entry at that tag of
+//!   the queue, with the opcode and the PRPs of the TCB at that tag of the
+//!   queue's TCB array (0x28108, 0x28110). A tag above `NUM_TCBS` (0x28100),
+//!   a TCB array at 0, or a TCB of another opcode is refused by the NVMMU
+//!   ([`Nvme::linear_submit`]). While the chicken bit 11 of 0x24008 is set,
+//!   a TCB with a PRP of zero is refused; it is set at power-on (mark D:
+//!   no open text gives the power-on value, the drivers clear the bit).
+//!   A tag whose completion queue is full waits and runs when the host
+//!   consumes an entry. The ring doorbells of the standard queues do
+//!   nothing; ANS2 without linear queues (the T8015's) is not built.
+//! - **The NVMMU's invalidation** (0x28118) is stored and its status
+//!   (0x28120) reads 0: the model reads a TCB at the doorbell and keeps no
+//!   copy (mark D).
+//! - **Identify controller** names Apple's PCI vendor, a model of
+//!   vmlab-hv's own and the disk's id as the serial number, and offers no
+//!   asynchronous event notice: Linux's driver has no way to submit an
+//!   asynchronous event request, and its core asks for one for each
+//!   notice that OAES offers (card Z11's finding F3).
+//! - **The interrupt** is the core's INTx: a level while a completion queue
+//!   holds entries the host has not consumed.
+//! - Every other word of the NVMe block is stored (0x1210 and 0x1304
+//!   among them).
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+use vm_memory::{Bytes, GuestAddress};
+use vmlab_disk::DiskImage;
+
+use crate::apple::asc::Asc;
+use crate::apple::rtkit::{Dma, Phase, Rtkit};
+use crate::apple::sart::Sart;
+use crate::nvme::{Linear, Nvme, Tcb};
+use crate::{
+    BusDevice, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, Resettable, Snapshot,
+};
+
+/// The size of the NVMe block (`reg` "nvme").
+pub const NVME_SIZE: u64 = 0x4_0000;
+
+pub const MAX_PEND_CMDS_CTRL: u64 = 0x1210;
+pub const BOOT_STATUS: u64 = 0x1300;
+pub const BOOT_STATUS_OK: u32 = 0xde71_ce55;
+pub const MODESEL: u64 = 0x1304;
+pub const UNKNOWN_CTRL: u64 = 0x2_4008;
+pub const PRP_NULL_CHECK: u32 = 1 << 11;
+pub const LINEAR_SQ_CTRL: u64 = 0x2_4908;
+pub const LINEAR_SQ_EN: u32 = 1;
+pub const LINEAR_ASQ_DB: u64 = 0x2_490c;
+pub const LINEAR_IOSQ_DB: u64 = 0x2_4910;
+pub const NVMMU_NUM_TCBS: u64 = 0x2_8100;
+pub const NVMMU_ASQ_TCB_BASE: u64 = 0x2_8108;
+pub const NVMMU_IOSQ_TCB_BASE: u64 = 0x2_8110;
+pub const NVMMU_TCB_INVAL: u64 = 0x2_8118;
+pub const NVMMU_TCB_STAT: u64 = 0x2_8120;
+/// The size of a TCB, and the offsets of its fields.
+pub const TCB_SIZE: u64 = 0x80;
+pub const TCB_PRP1: u64 = 0x18;
+pub const TCB_PRP2: u64 = 0x20;
+/// The controller's registers and doorbells, below this offset, are the
+/// core's.
+const CORE_END: u64 = 0x1100;
+
+/// The PCI vendor of Apple and the model number of identify controller:
+/// vmlab-hv's own model (mark D, no Apple data).
+pub const VENDOR: u16 = 0x106b;
+pub const MODEL: &str = "vmlab-hv ANS2";
+
+/// What the system log calls the coprocessor.
+pub const LABEL: &str = "the NVMe coprocessor";
+
+/// The Apple registers of the NVMe block.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Registers {
+    unknown_ctrl: u32,
+    linear_sq_ctrl: u32,
+    num_tcbs: u32,
+    tcb_base: [u64; 2],
+    tcb_inval: u32,
+    /// Every other word that was written.
+    words: BTreeMap<u64, u32>,
+}
+
+impl Default for Registers {
+    fn default() -> Self {
+        Self {
+            unknown_ctrl: PRP_NULL_CHECK,
+            linear_sq_ctrl: 0,
+            num_tcbs: 0,
+            tcb_base: [0; 2],
+            tcb_inval: 0,
+            words: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct State {
+    asc: Vec<u8>,
+    nvme: Vec<u8>,
+    registers: Registers,
+    held: VecDeque<(u8, u32)>,
+}
+
+/// The ANS2 has one interrupt and no MSI.
+struct NoMsi;
+
+impl MsiSink for NoMsi {
+    fn signal(&self, _: MsiMessage) {}
+}
+
+/// The ANS2: its coprocessor and its NVMe controller.
+pub struct Ans {
+    asc: Asc,
+    nvme: Nvme,
+    memory: GuestMemory,
+    registers: Registers,
+    /// The slots whose completion queue was full, by queue, in order.
+    held: VecDeque<(u8, u32)>,
+    id: String,
+}
+
+impl Ans {
+    /// An ANS2 whose namespace is `disk`, reporting the serial number
+    /// `serial`, with its interrupt on `irq`, its coprocessor's DMA allowed
+    /// by `sart`, and the key `id` for its snapshot section.
+    pub fn new(
+        id: impl Into<String>,
+        memory: GuestMemory,
+        irq: Arc<dyn IrqLine>,
+        disk: Box<dyn DiskImage>,
+        serial: &str,
+        sart: Arc<Mutex<Sart>>,
+    ) -> Result<Self, DeviceError> {
+        let id = id.into();
+        let dma: Dma = {
+            let memory = memory.clone();
+            Arc::new(move |address, bytes: &[u8]| {
+                if !sart.lock().allows(address, bytes.len() as u64) {
+                    log::warn!(
+                        "apple/ans: the coprocessor's DMA of {} bytes at {address:#x} is \
+                         outside the SART",
+                        bytes.len()
+                    );
+                    return false;
+                }
+                memory.write_slice(bytes, GuestAddress(address)).is_ok()
+            })
+        };
+        let rtkit = Rtkit::new(format!("{id}/rtkit"), &[], dma).labelled(LABEL);
+        let nvme = Nvme::new(
+            format!("{id}/nvme"),
+            memory.clone(),
+            irq,
+            Arc::new(NoMsi),
+            disk,
+            serial,
+        )?
+        .with_identity(VENDOR, MODEL)
+        .without_event_notices();
+        Ok(Self {
+            asc: Asc::new(format!("{id}/asc"), rtkit),
+            nvme,
+            memory,
+            registers: Registers::default(),
+            held: VecDeque::new(),
+            id,
+        })
+    }
+
+    /// The coprocessor's ASC, for the machine's interrupts.
+    pub fn asc(&mut self) -> &mut Asc {
+        &mut self.asc
+    }
+
+    /// Whether RTKit is on.
+    pub fn booted(&self) -> bool {
+        self.asc.rtkit().phase() == Phase::Running
+    }
+
+    /// The namespace's image.
+    pub fn with_disk<R>(&mut self, f: impl FnOnce(&mut dyn DiskImage) -> R) -> R {
+        self.nvme.with_disk(f)
+    }
+
+    /// A read of the ASC block (the ASC's registers, then its mailbox at
+    /// +0x8000).
+    pub fn asc_read(&mut self, offset: u64, data: &mut [u8]) {
+        self.asc.read(offset, data);
+    }
+
+    /// A write of the ASC block. A stop of the CPU disables the controller.
+    pub fn asc_write(&mut self, offset: u64, data: &[u8]) {
+        let was = self.asc.running();
+        self.asc.write(offset, data);
+        if was && !self.asc.running() && self.nvme.ready() {
+            log::info!(
+                "{}: the coprocessor stops: the controller is disabled",
+                self.id
+            );
+            self.nvme.disable();
+            self.held.clear();
+        }
+    }
+
+    fn register(&self, offset: u64) -> u32 {
+        let r = &self.registers;
+        match offset {
+            BOOT_STATUS => {
+                if self.booted() {
+                    BOOT_STATUS_OK
+                } else {
+                    0
+                }
+            }
+            UNKNOWN_CTRL => r.unknown_ctrl,
+            LINEAR_SQ_CTRL => r.linear_sq_ctrl,
+            NVMMU_NUM_TCBS => r.num_tcbs,
+            NVMMU_ASQ_TCB_BASE => r.tcb_base[0] as u32,
+            0x2_810c => (r.tcb_base[0] >> 32) as u32,
+            NVMMU_IOSQ_TCB_BASE => r.tcb_base[1] as u32,
+            0x2_8114 => (r.tcb_base[1] >> 32) as u32,
+            NVMMU_TCB_INVAL => r.tcb_inval,
+            NVMMU_TCB_STAT | LINEAR_ASQ_DB | LINEAR_IOSQ_DB => 0,
+            _ => r.words.get(&offset).copied().unwrap_or(0),
+        }
+    }
+
+    fn set_register(&mut self, offset: u64, value: u32) {
+        let half = |base: &mut u64, high: bool| {
+            *base = if high {
+                (*base & 0xffff_ffff) | u64::from(value) << 32
+            } else {
+                (*base & !0xffff_ffff) | u64::from(value)
+            };
+        };
+        let r = &mut self.registers;
+        match offset {
+            BOOT_STATUS | NVMMU_TCB_STAT => {}
+            UNKNOWN_CTRL => r.unknown_ctrl = value,
+            LINEAR_SQ_CTRL => {
+                r.linear_sq_ctrl = value;
+                self.nvme.set_linear(value & LINEAR_SQ_EN != 0);
+            }
+            LINEAR_ASQ_DB => self.submit(0, value),
+            LINEAR_IOSQ_DB => self.submit(1, value),
+            NVMMU_NUM_TCBS => r.num_tcbs = value,
+            NVMMU_ASQ_TCB_BASE => half(&mut r.tcb_base[0], false),
+            0x2_810c => half(&mut r.tcb_base[0], true),
+            NVMMU_IOSQ_TCB_BASE => half(&mut r.tcb_base[1], false),
+            0x2_8114 => half(&mut r.tcb_base[1], true),
+            NVMMU_TCB_INVAL => r.tcb_inval = value,
+            _ => {
+                r.words.insert(offset, value);
+            }
+        }
+    }
+
+    /// The TCB at `tag` of queue `qid`'s array, as the NVMMU reads it.
+    fn tcb(&self, qid: usize, tag: u32) -> Option<Tcb> {
+        let base = self.registers.tcb_base[qid];
+        if base == 0 || tag > self.registers.num_tcbs {
+            return None;
+        }
+        let mut bytes = [0u8; TCB_SIZE as usize];
+        self.memory
+            .read_slice(&mut bytes, GuestAddress(base + u64::from(tag) * TCB_SIZE))
+            .ok()?;
+        let at = |offset: u64| {
+            let offset = offset as usize;
+            u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
+        };
+        Some(Tcb {
+            opcode: bytes[0],
+            prp1: at(TCB_PRP1),
+            prp2: at(TCB_PRP2),
+        })
+    }
+
+    /// A tag written to the linear doorbell of queue `qid`.
+    fn submit(&mut self, qid: usize, tag: u32) {
+        if self.registers.linear_sq_ctrl & LINEAR_SQ_EN == 0 {
+            log::warn!("{}: a linear doorbell while linear queues are off", self.id);
+            return;
+        }
+        if !self.held.is_empty() {
+            self.held.push_back((qid as u8, tag));
+            return;
+        }
+        self.run(qid, tag);
+    }
+
+    /// Run a slot; `false` when its completion queue is full and it waits.
+    fn run(&mut self, qid: usize, tag: u32) -> bool {
+        let tcb = self.tcb(qid, tag);
+        let null_check = self.registers.unknown_ctrl & PRP_NULL_CHECK != 0;
+        match self.nvme.linear_submit(qid, tag, tcb, null_check) {
+            Linear::Done => true,
+            Linear::Full => {
+                self.held.push_front((qid as u8, tag));
+                false
+            }
+            Linear::Ignored => {
+                log::warn!("{}: tag {tag} of queue {qid} is no command", self.id);
+                true
+            }
+        }
+    }
+
+    /// Run the slots that waited for room, in order.
+    fn release(&mut self) {
+        while let Some((qid, tag)) = self.held.pop_front() {
+            if !self.run(usize::from(qid), tag) {
+                return;
+            }
+        }
+    }
+
+    /// A read of the NVMe block.
+    pub fn nvme_read(&mut self, offset: u64, data: &mut [u8]) {
+        if offset < CORE_END {
+            self.nvme.registers_read(offset, data);
+            return;
+        }
+        let aligned = offset & !3;
+        let mut bytes = self.register(aligned).to_le_bytes().to_vec();
+        if data.len() == 8 && offset.is_multiple_of(8) {
+            bytes.extend(self.register(aligned + 4).to_le_bytes());
+        }
+        let within = (offset - aligned) as usize;
+        for (byte, value) in data
+            .iter_mut()
+            .zip(bytes[within..].iter().chain(std::iter::repeat(&0)))
+        {
+            *byte = *value;
+        }
+    }
+
+    /// A write of the NVMe block.
+    pub fn nvme_write(&mut self, offset: u64, data: &[u8]) {
+        if offset < CORE_END {
+            if offset == 0x14 && !self.nvme.ready() && !self.booted() {
+                let mut value = [0; 4];
+                for (value, byte) in value.iter_mut().zip(data) {
+                    *value = *byte;
+                }
+                if u32::from_le_bytes(value) & 1 != 0 {
+                    log::warn!(
+                        "{}: CC.EN while the coprocessor is not on: dropped",
+                        self.id
+                    );
+                    return;
+                }
+            }
+            self.nvme.registers_write(offset, data);
+            if offset >= 0x1000 {
+                self.release();
+            }
+            if !self.nvme.ready() {
+                self.held.clear();
+            }
+            return;
+        }
+        let mut value = [0; 8];
+        for (value, byte) in value.iter_mut().zip(data) {
+            *value = *byte;
+        }
+        let value = u64::from_le_bytes(value);
+        let aligned = offset & !3;
+        self.set_register(aligned, value as u32);
+        if data.len() == 8 && offset.is_multiple_of(8) {
+            self.set_register(aligned + 4, (value >> 32) as u32);
+        }
+    }
+}
+
+/// The ASC block of an ANS2 on the bus.
+pub struct AnsAsc(pub Arc<Mutex<Ans>>);
+
+impl BusDevice for AnsAsc {
+    fn read(&mut self, offset: u64, data: &mut [u8]) {
+        self.0.lock().asc_read(offset, data);
+    }
+
+    fn write(&mut self, offset: u64, data: &[u8]) {
+        self.0.lock().asc_write(offset, data);
+    }
+}
+
+/// The NVMe block of an ANS2 on the bus.
+pub struct AnsNvme(pub Arc<Mutex<Ans>>);
+
+impl BusDevice for AnsNvme {
+    fn read(&mut self, offset: u64, data: &mut [u8]) {
+        self.0.lock().nvme_read(offset, data);
+    }
+
+    fn write(&mut self, offset: u64, data: &[u8]) {
+        self.0.lock().nvme_write(offset, data);
+    }
+}
+
+impl Resettable for Ans {
+    fn reset(&mut self) -> Result<(), DeviceError> {
+        self.asc.reset()?;
+        self.nvme.reset()?;
+        self.nvme.set_linear(false);
+        self.registers = Registers::default();
+        self.held.clear();
+        Ok(())
+    }
+}
+
+/// The coprocessor, the controller, the Apple registers and the slots that
+/// wait, in one section.
+impl Snapshot for Ans {
+    fn state_id(&self) -> String {
+        self.id.clone()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        super::save_json(
+            &self.id,
+            &State {
+                asc: self.asc.save_state()?,
+                nvme: self.nvme.save_state()?,
+                registers: self.registers.clone(),
+                held: self.held.clone(),
+            },
+        )
+    }
+
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        let state: State = super::load_json(&self.id, state)?;
+        if state.held.iter().any(|(qid, _)| *qid > 1) {
+            return Err(DeviceError::State(format!("{}: a queue past 1", self.id)));
+        }
+        self.asc.restore_state(&state.asc)?;
+        self.nvme.restore_state(&state.nvme)?;
+        self.nvme
+            .set_linear(state.registers.linear_sq_ctrl & LINEAR_SQ_EN != 0);
+        self.registers = state.registers;
+        self.held = state.held;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

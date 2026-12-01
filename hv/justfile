@@ -443,6 +443,21 @@ asahi-z20 dir='target/asahi-z20':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_Z20_LINUX="$boot" cargo test --release -p vmlab-hv-tests --test s1_apple linux_kvm -- --nocapture --test-threads 1
 
+# Run the proofs of asahi Z11: m1n1 v1.9.9, the 16K Linux with the ANS2 driver and a GPT disk image with its ext4 root, and U-Boot 2025.10, built from their pinned sources in dir (P7); on apple-m1 at EL2, U-Boot lists the disk of the ANS2 and its partition, and Linux mounts its root from it, a checksum survives a reboot, and a snapshot under load restores
+[group('test')]
+asahi-z11 dir='target/asahi-z11':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	boot=$(scripts/asahi-linux.sh "{{dir}}/linux" "$src/build/m1n1.macho" z11)
+	[ -n "$boot" ] && [ -s "$boot" ] || exit 1
+	uboot=$(scripts/asahi-uboot.sh "{{dir}}/u-boot" "$src/build/m1n1.macho" "$(dirname "$boot")/t8103-j274.dtb")
+	[ -n "$uboot" ] && [ -s "$uboot" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_Z11_LINUX="$boot" VMLAB_HV_TEST_APPLE_Z11_ROOT="$(dirname "$boot")/root.img" VMLAB_HV_TEST_APPLE_UBOOT="$uboot" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 nvme
+
 # Run the proof of asahi Z8: m1n1 v1.9.9 and Linux with 16K pages, the ASC mailbox driver, the RTKit library and the test driver of the test coprocessor, built from their pinned sources in dir (P7); on the machine with cpu_model apple-m1, Linux's RTKit boots the test coprocessor named in the test tree, its endpoint echoes, and it comes back from idle, shutdown, quiesce and a restart of its CPU
 [group('test')]
 asahi-z8 dir='target/asahi-z8':
