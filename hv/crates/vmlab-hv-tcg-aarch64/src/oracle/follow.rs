@@ -1396,11 +1396,33 @@ impl Follower {
                     // An alignment fault of Device memory of stage 2 alone
                     // where the instruction's accesses leave a 4K page, as
                     // the elements of a structure do: not followed either.
-                    let structure = matches!(
-                        taken.cause,
-                        Cause::Exception(Exception::Stage2Abort { status: 0x21, address, .. })
-                            if self.cpu.logged_accesses().iter().any(|access| access.address >> 12 != address >> 12)
-                    );
+                    let structure = match (taken.cause, encoding) {
+                        (
+                            Cause::Exception(Exception::Stage2Abort {
+                                status: 0x21,
+                                address,
+                                ..
+                            }),
+                            Some(word),
+                        ) if word & 0xbe00_0000 == 0x0c00_0000 => {
+                            let rn = ((word >> 5) & 31) as usize;
+                            let base = if rn == 31 {
+                                // The stack pointer of the level that faulted,
+                                // which SPSR_EL2 holds.
+                                let spsr = self.cpu.state.system.regs[crate::sysreg::reg::SPSR_EL2];
+                                let slot = if spsr & 0xd == 0x5 {
+                                    crate::state::slot::SP_EL1
+                                } else {
+                                    crate::state::slot::SP_EL0
+                                };
+                                self.cpu.state.slots[slot] as u64
+                            } else {
+                                self.cpu.state.x(rn)
+                            };
+                            base >> 12 != address >> 12
+                        }
+                        _ => false,
+                    };
                     if self.translated && (self.cpu.take_crossed_stage2_device() || structure) {
                         self.crossed_stage2_device += 1;
                         self.interrupt(&[])?;
