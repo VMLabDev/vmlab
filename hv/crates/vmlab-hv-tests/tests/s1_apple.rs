@@ -1401,6 +1401,120 @@ fn linux_perf_counts_instructions_and_takes_the_overflow_fiq_of_the_apple_pmu() 
     machine.quit();
 }
 
+/// The proof of row Z13: the 16K Linux at EL2 on `apple-m1` with the
+/// driver of Apple's I2C controller and the type C port controllers (`just
+/// asahi-z13` builds it and sets `VMLAB_HV_TEST_APPLE_Z13_LINUX`). m1n1
+/// powers the first I2C bus and both type C ports up through the power
+/// manager tables of the ADT, takes each port controller to power state 0,
+/// saves and clears its interrupt masks, and brings each port's PHY up,
+/// with no error on its way. Linux probes the two port controllers on the
+/// first bus and reports a port and a partner, the device in it, for each:
+/// `port0`, `port0-partner`, `port1` and `port1-partner` in
+/// `/sys/class/typec`, each port the data host.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and a 16K Linux built from their pinned sources (just asahi-z13)"
+)]
+fn linux_reports_a_device_on_each_type_c_port() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z13_LINUX") else {
+        eprintln!(
+            "skipping the type C ports of apple Z13: set VMLAB_HV_TEST_APPLE_Z13_LINUX (just asahi-z13)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z13-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let mut machine = Running::start_with_model(dir.path(), &boot, &console, 2, "apple-m1");
+    let log = machine.wait_for("asahi init: shell");
+    // What m1n1 says of the power manager, and no error of the I2C bus, the
+    // port controllers or the USB complex, before Linux's log starts.
+    let m1n1 = log.split("Booting Linux").next().unwrap_or_default();
+    assert!(
+        m1n1.contains("pmgr: initialized, 9 devices on 1 dies found."),
+        "m1n1 has no power manager tables\n{}",
+        machine.diagnostics()
+    );
+    for failure in [
+        "i2c: ",
+        "tps6598x",
+        "usb: ",
+        "pmgr: timeout",
+        "pmgr: Error getting /arm-io/i2c0",
+        "pmgr: Error getting /arm-io/atc-phy",
+        "pmgr: Error getting /arm-io/usb-drd",
+        "pmgr: Error getting /arm-io/dart-usb",
+    ] {
+        let found: Vec<&str> = m1n1.lines().filter(|line| line.contains(failure)).collect();
+        assert!(
+            found.is_empty(),
+            "m1n1 says {found:#?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut n = 0;
+    // The partner comes from the driver's debounce work, half a second
+    // after its probe: the shell waits for both, at most 100 rounds.
+    let typec = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "i=0; while [ $i -lt 100 ] && ! { [ -e /sys/class/typec/port0-partner ] && [ -e /sys/class/typec/port1-partner ]; }; do i=$((i+1)); sleep 0.1; done; ls /sys/class/typec",
+    );
+    eprintln!("== /sys/class/typec ==\n{typec}");
+    let entries: Vec<&str> = typec.split_whitespace().collect();
+    for entry in ["port0", "port0-partner", "port1", "port1-partner"] {
+        assert!(
+            entries.contains(&entry),
+            "/sys/class/typec lacks {entry}: {entries:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let roles = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "for p in port0 port1; do echo $p $(cat /sys/class/typec/$p/data_role) $(cat /sys/class/typec/$p/power_role) $(cat /sys/class/typec/$p/orientation); done",
+    );
+    eprintln!("== roles ==\n{roles}");
+    for port in ["port0", "port1"] {
+        let line = roles
+            .lines()
+            .find(|line| line.trim_start().starts_with(port))
+            .unwrap_or_else(|| panic!("no roles of {port}\n{roles}"));
+        assert!(line.contains("[host]"), "{port} is the data host: {line}");
+        assert!(line.contains("[source]"), "{port} is the power source: {line}");
+        assert!(line.contains("normal"), "{port} has a plug in it: {line}");
+    }
+    let clients = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "for d in /sys/bus/i2c/devices/0-00*; do echo $(basename $d) $(basename $(readlink $d/driver)); done; dmesg | grep -i -e tps6598x -e i2c -e typec",
+    );
+    eprintln!("== i2c clients and the kernel log ==\n{clients}");
+    for client in ["0-0038 tps6598x", "0-003f tps6598x"] {
+        assert!(
+            clients.contains(client),
+            "the I2C client {client} has no driver\n{clients}"
+        );
+    }
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    let undefined: Vec<&str> = hv
+        .lines()
+        .filter(|line| line.contains("Undefined") || line.contains("this model does not know"))
+        .collect();
+    assert!(
+        undefined.is_empty(),
+        "an undefined register, instruction or command: {undefined:#?}"
+    );
+    machine.quit();
+}
+
 /// The U-Boot prompt of row Z5: m1n1 v1.9.9 with U-Boot as its payload
 /// (`just asahi-z5` builds U-Boot from its pinned source and appends it
 /// with the tree of the J274, as Asahi installs it, and sets

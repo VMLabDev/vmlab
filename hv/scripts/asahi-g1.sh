@@ -3,14 +3,16 @@
 # of hv/docs/plans/phase-asahi/DESIGN.md, card Z5): m1n1 v1.9.9, Linux with
 # 4K pages (g1) and with 16K pages (z5), each with the initramfs, the 16K
 # Linux with the Apple core PMU and a static perf in its initramfs (z6,
-# card Z6), and
+# card Z6), the 16K Linux with the I2C controller and the type C port
+# controllers (z13, card Z13), and
 # U-Boot 2025.10 as m1n1's payload, built from their pinned sources by the
 # scripts beside this one into the cache directory given. Nothing is
 # committed.
 #
 # Usage: hv/scripts/asahi-g1.sh <directory>
 # Prints the directory `inputs` in it, with m1n1.macho, proxyclient,
-# linux.macho, linux16k.macho, linux-z6.macho and uboot.macho.
+# linux.macho, linux16k.macho, linux-z6.macho, linux-z13.macho and
+# uboot.macho.
 set -euo pipefail
 
 dir=${1:?give a directory}
@@ -26,6 +28,7 @@ linux=$("$here/asahi-linux.sh" "$dir/linux" "$src/build/m1n1.macho" g1)
 linux16k=$("$here/asahi-linux.sh" "$dir/linux16k" "$src/build/m1n1.macho" z5)
 perf=$("$here/asahi-perf.sh" "$dir/perf")
 linuxz6=$("$here/asahi-linux.sh" "$dir/linux-z6" "$src/build/m1n1.macho" z6 "$perf")
+linuxz13=$("$here/asahi-linux.sh" "$dir/linux-z13" "$src/build/m1n1.macho" z13)
 uboot=$("$here/asahi-uboot.sh" "$dir/u-boot" "$src/build/m1n1.macho" "$(dirname "$linux16k")/t8103-j274.dtb")
 
 inputs=$dir/inputs
@@ -35,5 +38,6 @@ ln -sfn "$src/proxyclient" "$inputs/proxyclient"
 ln -sfn "$linux" "$inputs/linux.macho"
 ln -sfn "$linux16k" "$inputs/linux16k.macho"
 ln -sfn "$linuxz6" "$inputs/linux-z6.macho"
+ln -sfn "$linuxz13" "$inputs/linux-z13.macho"
 ln -sfn "$uboot" "$inputs/uboot.macho"
 echo "$inputs"
