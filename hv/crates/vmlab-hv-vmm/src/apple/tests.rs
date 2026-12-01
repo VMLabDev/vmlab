@@ -1180,3 +1180,21 @@ fn the_smc_resets_or_powers_off_the_machine_by_the_pmic_flag_on_the_spmi_bus() {
     bus.read(map::SMC_SRAM + smc::SERVICE_BUFFERS + 0x1000 + 0xa0, &mut back);
     assert_eq!(back, second, "the SRAM came back");
 }
+
+/// Card Z12: Linux 7.3 reads `ICH_VTR_EL2` at EL2 on an M1 core. It reads
+/// 0 there and takes no write, and an EL1 read is no Apple row.
+#[test]
+fn ich_vtr_el2_reads_zero_at_el2_on_apple_m1() {
+    use vmlab_hv_tcg_aarch64::State;
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.cpu_model = Some("apple-m1".into());
+    let assembled = assemble(&desc).unwrap();
+    let virt = assembled.shared.virt.get().unwrap();
+    let apple = virt.apple.as_ref().unwrap();
+    let el2 = State::reset_at_el2(0, cpu::model(0));
+    assert_eq!(apple.cores.register(0, &el2, cpu::ICH_VTR, None), Some(0));
+    assert_eq!(apple.cores.register(0, &el2, cpu::ICH_VTR, Some(1)), None);
+    let el1 = State::reset(0);
+    assert_eq!(apple.cores.register(0, &el1, cpu::ICH_VTR, None), None);
+}
