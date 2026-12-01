@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use vmlab_hv_proto::control::ShutdownReason;
-use vmlab_hv_proto::machine::{Boot, FirmwareKind, MachineDescription};
+use vmlab_hv_proto::machine::{
+    Boot, Display, DisplayDevice, FirmwareKind, MachineDescription, PciAddress,
+};
 
 use super::{fw_cfg, map, rom, tree};
 use crate::factory::NoDevices;
@@ -497,6 +499,28 @@ fn a_description_that_is_not_a_riscv64_virt_machine_is_refused_by_name() {
             }),
             "riscv_virt",
         ),
+        // The display is a 2D virtio-gpu (#1442); a keyboard rides the
+        // xHCI of the tablet, and USB passthrough stays out (R3).
+        (
+            Box::new(|d| {
+                d.display = Some(Display {
+                    device: DisplayDevice::VirtioVga,
+                    ..display(at(6))
+                })
+            }),
+            "2D virtio-gpu",
+        ),
+        (
+            Box::new(|d| {
+                d.display = Some(Display {
+                    rom: Some("/rom".into()),
+                    ..display(at(6))
+                })
+            }),
+            "no ROM",
+        ),
+        (Box::new(|d| d.usb_keyboard = true), "usb_keyboard"),
+        (Box::new(|d| d.usb = Some(at(7))), "`usb`"),
     ];
     for (change, expected) in cases {
         let mut desc = base.clone();
@@ -504,6 +528,74 @@ fn a_description_that_is_not_a_riscv64_virt_machine_is_refused_by_name() {
         let error = super::validate(&desc).unwrap_err().to_string();
         assert!(error.contains(expected), "{error}");
     }
+}
+
+fn at(device: u8) -> PciAddress {
+    PciAddress {
+        bus: 0,
+        device,
+        function: 0,
+    }
+}
+
+/// The display of a riscv64 `virt` machine: a 2D virtio-gpu at `pci`.
+fn display(pci: PciAddress) -> Display {
+    Display {
+        device: DisplayDevice::VirtioGpu,
+        gpu: None,
+        vram_bytes: vmlab_hv_proto::machine::default_gpu_vram_bytes(),
+        render_node: None,
+        pci,
+        rom: None,
+        socket: None,
+        vnc_socket: None,
+    }
+}
+
+/// Card #1442 (DESIGN.md V4, R2): the machine takes the display, a 2D
+/// virtio-gpu, and the xHCI of the USB tablet and keyboard in the slots
+/// the description names, each a function with pin INTA whose interrupt
+/// line is the PLIC source of its slot, and serves its display sockets.
+#[test]
+fn the_display_and_the_xhci_of_the_tablet_and_keyboard_are_pci_functions_on_intx() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path(), 1, &[0x73, 0, 0x10, 0x10]);
+    desc.display = Some(display(at(1)));
+    desc.tablet = Some(at(2));
+    desc.usb_keyboard = true;
+    super::validate(&desc).unwrap();
+    let vm = crate::build(&desc, &NoDevices, true).unwrap();
+    let handle = vm.handle();
+    let shared = handle.shared();
+    assert!(shared.vga.lock().is_some(), "the virtio-gpu is the video");
+    let xhci = shared.xhci.lock().clone().expect("the xHCI of the tablet");
+    {
+        let mut root = shared.pci_root.lock();
+        // (slot, vendor:device, class code without the revision)
+        for (slot, id, class) in [
+            (1u8, 0x1050_1af4u32, 0x03_8000u32),
+            (2, 0x000d_1b36, 0x0c_0330),
+        ] {
+            assert_eq!(root.config_read(0, slot, 0, 0), id, "slot {slot}");
+            assert_eq!(root.config_read(0, slot, 0, 2) >> 8, class, "slot {slot}");
+            // Pin INTA (the interrupt-map of the tree routes it by slot).
+            assert_eq!((root.config_read(0, slot, 0, 15) >> 8) & 0xff, 1, "slot {slot}");
+        }
+        assert_eq!(root.addresses(), vec![(0, 0), (1, 0), (2, 0)]);
+    }
+    // The tablet and the keyboard are on the root ports of the xHCI.
+    use vmlab_hv_devices::usb::{KEYBOARD_PORT, TABLET_PORT};
+    let controller = xhci.lock();
+    assert!(!controller.port_free(KEYBOARD_PORT), "the keyboard");
+    assert!(!controller.port_free(TABLET_PORT + 1), "the tablet");
+    drop(controller);
+    // The display sockets come up, as for the aarch64 machine.
+    let native = dir.path().join("display.sock");
+    let rfb = dir.path().join("vnc.sock");
+    handle.serve_display(&native, &rfb).unwrap();
+    assert!(native.exists() && rfb.exists());
+    handle.quit();
+    vm.wait();
 }
 
 fn sd(rs2: u32, rs1: u32, imm: i32) -> u32 {

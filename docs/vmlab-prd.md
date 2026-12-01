@@ -2782,7 +2782,7 @@ default for a phase's machines flips only once that phase has passed its gate:
 | 2e | virtio-fs shares, served in process, and audio (HDA) | Selectable |
 | 2f | Host USB (`usb = true`) and vfio (`gpu { mode = "passthrough" }`) | Selectable |
 | 3d | Emulated aarch64 on the `virt` machine: AAVMF, virtio disks and NICs, the agent port, no display (§22.5) | Default for aarch64 VMs |
-| 3b | Emulated riscv64 on the `virt` machine: OpenSBI and EDK2, virtio disks and NICs, the agent port, no display (§22.7) | Default for riscv64 VMs |
+| 3b | Emulated riscv64 on the `virt` machine: OpenSBI and EDK2, virtio disks and NICs, the agent port, a 2D virtio-gpu with USB tablet and keyboard (§22.7) | Default for riscv64 VMs |
 | 4 | Legacy PCs: i440fx, IDE, ISA serial, e1000, PCnet, floppy, UHCI and Cirrus | Selectable (4a to 4d); 4e in progress |
 | macOS | Intel macOS on q35 and OVMF: VMware SVGA, a USB keyboard, the Apple SMC, the SMBIOS baseboard and the profile's Skylake model | Selectable |
 
@@ -3292,11 +3292,13 @@ selected by a setting, until its code is removed, as for aarch64 (§22.5).
   `firmware_dir` (`<dir>/riscv64/`, authoritative for the arch), the bundle,
   then the distro's (`qemu-efi-riscv64` or `edk2`, and QEMU's
   `opensbi-riscv64-generic-fw_dynamic.bin`).
-- **No display.** The machine presents no display device, no input device
-  and no xHCI in phase 3b. A display device the profile names is left out:
-  the VM runs headless on its serial console (`vmlab logs`), is reached with
-  `vmlab exec` and `vmlab shell`, and its screen, input and recording verbs
-  and `gui = true` say the machine has no display.
+- **Display** (#1442). The display device the profile names is a 2D
+  virtio-gpu (QEMU's `virtio-gpu-pci`), with the xHCI of the USB tablet and
+  keyboard after it, both PCI functions on INTx, as on the aarch64 machine
+  (§22.5): EDK2 draws its logo and shell on it and Linux its console, and
+  the screen, input and recording verbs reach it. Another display device is
+  refused by name. A VM with no display device runs headless on its serial
+  console (`vmlab logs`), and its screen verbs say it has no display.
 - **Refusals.** vmlab-hv refuses, for a riscv64 VM, each by name with a text
   that names riscv64: a host that is not x86_64; `accel = "kvm"`;
   `qemu_args`; a machine other than `virt`; firmware other than UEFI; secure

@@ -564,12 +564,15 @@ disks, CD-ROMs as read-only virtio disks, and virtio-net NICs, each in the
 PCI slot QEMU gives it, so a template built under QEMU boots unchanged.
 Online and offline snapshots work.
 
-The machine has no display, no input devices and no xHCI yet. A display
-device the profile names is left out, and the VM runs headless: read its
-serial console with `vmlab logs`, and reach it with `vmlab exec` and
-`vmlab shell`. Shares go over SMB, because the machine has no virtio-fs.
+The display is a 2D virtio-gpu with a USB tablet and keyboard, as on
+aarch64: the firmware shows its logo and shell there and Linux its console,
+and `vmlab vm screenshot`, the input verbs and recording work. A VM whose
+profile names no display runs headless: read its serial console with
+`vmlab logs`, and reach it with `vmlab exec` and `vmlab shell`. Shares go
+over SMB, because the machine has no virtio-fs.
 
-vmlab-hv refuses, for a riscv64 VM, a `gpu {}` block, `usb = true`, a TPM,
+vmlab-hv refuses, for a riscv64 VM, a `gpu {}` block, a display device other
+than `virtio-gpu`, `usb = true`, a TPM,
 `audio` or `microphone`, secure boot, a `cpu_model`, more than eight vCPUs,
 `accel = "kvm"` and `qemu_args`, each by name. There is no fallback to QEMU,
 and a riscv64 VM that ran on QEMU moves to vmlab-hv at its next start, as an
