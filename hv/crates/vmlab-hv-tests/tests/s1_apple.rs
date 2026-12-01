@@ -2646,25 +2646,25 @@ fn the_text_console_shows_on_the_boot_framebuffer_and_keys_typed_on_the_usb_keyb
         "i=0; while [ $i -lt 100 ] && [ $(grep -c 'QEMU USB' /proc/bus/input/devices) -lt 2 ]; do i=$((i+1)); sleep 0.1; done; cat /proc/bus/input/devices",
     );
     eprintln!("== /proc/bus/input/devices ==\n{devices}");
-    // The serial port's lines end in CR LF.
-    let devices = devices.replace("\r\n", "\n");
-    let event_of = |name: &str| {
-        let block = devices
-            .split("\n\n")
-            .find(|block| block.contains(name))
-            .unwrap_or_else(|| panic!("no {name} in /proc/bus/input/devices\n{devices}"));
-        let handlers = block
-            .lines()
-            .find(|line| line.contains("Handlers="))
-            .unwrap_or_default();
-        handlers
-            .split_whitespace()
-            .find(|word| word.starts_with("event"))
-            .unwrap_or_else(|| panic!("{name} has no event device: {handlers}"))
-            .to_string()
-    };
-    let _keyboard = event_of("QEMU USB Keyboard");
-    let tablet = event_of("QEMU USB Tablet");
+    for name in ["QEMU USB Keyboard", "QEMU USB Tablet"] {
+        assert!(
+            devices.contains(name),
+            "no {name} in /proc/bus/input/devices\n{devices}"
+        );
+    }
+    // The tablet's event device, by its name in sysfs.
+    let events = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "for e in /sys/class/input/event*; do echo $(basename $e) $(cat $e/device/name); done",
+    );
+    let tablet = events
+        .lines()
+        .find(|line| line.contains("Tablet"))
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap_or_else(|| panic!("the tablet has no event device\n{events}"))
+        .to_string();
 
     // The text on the console, from a clear screen at its top left.
     shell(
