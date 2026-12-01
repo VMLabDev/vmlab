@@ -7,7 +7,8 @@ and screenshots, wl-copy and wl-paste for the clipboard.
 
   drive.py prepare <lab dir>          up, the console desktop of dev, the driver, the program
   drive.py proof <lab dir> <label>    the console proof on WAYLAND_DISPLAY, evidence in /out/<label>
-  drive.py keys <lab dir> <label>     F6 (card 1449): keys on a seat with a keyboard and no pointer
+  drive.py keys <lab dir> <label> [esc]  F6 (card 1449): keys on a seat with a keyboard and no
+                                      pointer, after an Escape with `esc`
 """
 
 import json
@@ -260,10 +261,12 @@ def seat_caps():
     return [(s["name"], s.get("capabilities"), [d.get("type") for d in s.get("devices", [])]) for s in seats]
 
 
-def keys(lab, label):
+def keys(lab, label, esc=False):
     """F6: the seat holds a keyboard and no pointer (vkbd.py with
     VKBD_NO_POINTER=1); sway gives the viewer's window the focus, and
-    `hello42` typed with no click must reach the program's text box."""
+    `hello42` typed with no click must reach the program's text box. With
+    `esc`, an Escape is typed first: on a fresh Windows profile the Start
+    menu holds the guest's foreground, and only a key can close it here."""
     out = pathlib.Path("/out") / label
     out.mkdir(parents=True, exist_ok=True)
     for name in ("typed.txt", "quit.txt"):
@@ -283,6 +286,10 @@ def keys(lab, label):
         wait_until(lambda: shows(TITLE, MAGENTA, 0.4), 120, "the window's picture")
         focus(TITLE)
         time.sleep(1)
+        vmlab(lab, "vm", "screenshot", M, str(out / "guest-before.png"), check=False)
+        if esc:
+            kbd("esc")
+            time.sleep(2)
         log(f"focused: {[n.get('name') for n in nodes(json.loads(sway('-t', 'get_tree').stdout)) if n.get('focused')]}")
         kbd("hello42")
         ok = bool(wait_until(lambda: "hello42" in guest_file(lab, "typed.txt"), 60, "the typed text", interval=3))
@@ -312,7 +319,7 @@ def main():
         log("PROOF " + ("PASSED" if ok else "FAILED"))
         sys.exit(0 if ok else 1)
     elif cmd == "keys":
-        ok = keys(lab, sys.argv[3])
+        ok = keys(lab, sys.argv[3], esc=sys.argv[4:] == ["esc"])
         log("KEYS " + ("PASSED" if ok else "FAILED"))
         sys.exit(0 if ok else 1)
 

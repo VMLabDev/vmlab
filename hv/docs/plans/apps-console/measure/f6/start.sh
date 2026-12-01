@@ -8,7 +8,7 @@ T=/home/vmlab/.local/share/vmlab/templates/x86_64/windows-11/26100.1742.11
 mkdir -p "$W/out"
 docker rm -f c1449 >/dev/null 2>&1 || true
 docker run --rm -v c1449-share:/share -v "$T:/t:ro" --entrypoint bash vmlab-e2e-card-1449-wl -c \
-  'mkdir -p /share/templates/x86_64/windows-11 && cp -a --reflink=auto /t /share/templates/x86_64/windows-11/26100.1742.11'
+  'd=/share/templates/x86_64/windows-11; [ -d $d/26100.1742.11 ] || { mkdir -p $d && cp -a --reflink=auto /t $d/26100.1742.11; }'
 docker run -d --name c1449 --init --device /dev/kvm --device /dev/net/tun \
   --cap-add NET_ADMIN --memory 24g --memory-swap 24g \
   -v c1449-share:/root/.local/share/vmlab -v "$W/src:/src:ro" \
