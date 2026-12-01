@@ -47,8 +47,9 @@
 //!   the bits of HID4 and EHID4 that disable the cache operations by
 //!   address, and clears the bits of HID1 and EHID20 that make `SMC` trap
 //!   to EL2. The emulator has no cache, so a `DC` by address does nothing
-//!   with or without the bit, and a model without EL2 has nowhere to trap
-//!   `SMC` to: both bits are stored (mark D). `SIQ_CFG_EL1` is stored: W1
+//!   with or without the bit. `apple-m1` has EL2 since card Z5, and m1n1
+//!   leaves the `SMC` trap off, so no guest of this card would see it: both
+//!   bits are stored (mark D). `SIQ_CFG_EL1` is stored: W1
 //!   says that 3 stops the IRQs of the AICv2, and the M1's AIC is version 1
 //!   (the page reads 3 there on both core types under m1n1).
 //! - **The fast IPI (A2a).** A write of `IPI_RR_LOCAL_EL1` names a core of

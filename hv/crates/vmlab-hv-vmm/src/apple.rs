@@ -9,7 +9,11 @@
 //! vCPUs. Card Z3 brings the CPU model `apple-m1` (N2): a model per vCPU
 //! in two core types and the 364 Apple registers of the page "System
 //! Register Dumps" (`cpu.rs`, `rows.rs`), asked for with `cpu_model =
-//! "apple-m1"`. EL2 comes with Z4 and Z5.
+//! "apple-m1"`. Card Z5 enters `apple-m1` at EL2 with VHE, HCR_EL2.E2H
+//! reading as one (E1), wires the two timers of EL2 to the FIQ line of each
+//! core with `VM_TMR_FIQ_ENA_EL2` deciding for the guest timers (A2b), and
+//! gives the machine its snapshots: the CPUs, the counter, every device and
+//! the Apple registers of the cores, on a disk marked `vmstate`.
 //! Card Z7 puts the description's disks and NICs on virtio-mmio transports
 //! beside the Apple devices (K9, N26): `/arm-io/virtio0` and on in the
 //! ADT, which a development build of m1n1 copies into the Linux tree as
@@ -19,10 +23,12 @@
 //! The boot stage loads the m1n1 Mach-O that the description names as its
 //! kernel (B3, B4), writes the device tree in Apple's format (V4) below it
 //! and the boot arguments (V1) above it, and starts the first CPU at the
-//! entry point with the MMU off and `x0` at the boot arguments (B5). The
-//! CPU is at EL1 (E2): by default `vmlab-v8.0` with the part number and
-//! the affinity of an M1 core, and the Apple registers that m1n1 and Linux
-//! touch as stored rows, or `apple-m1` (`cpu.rs`). The other vCPUs start off: m1n1 writes each one's reset
+//! entry point with the MMU off and `x0` at the boot arguments (B5). By
+//! default the CPU is `vmlab-v8.0` at EL1 (E2), with the part number and
+//! the affinity of an M1 core and the Apple registers that m1n1 and Linux
+//! touch as stored rows: the CPU that a hypervisor shows its guest. Under
+//! `apple-m1` (`cpu.rs`) it is at EL2, where the real chip starts its boot
+//! stage. The other vCPUs start off, at the same level: m1n1 writes each one's reset
 //! address into its CPU implementation registers and starts it through the
 //! CPU start block of the power manager, and the machine starts it there
 //! at its next poll. The reset address of the first CPU is the page of the
@@ -51,7 +57,8 @@
 //! `src/memory.c`, `src/payload.c`, `m1n1.ld`), and for card Z2 what it
 //! reads of the nodes of the AIC, the power manager, the watchdog and the
 //! CPUs (`src/aic.c`, `src/pmgr.c`, `src/wdt.c`, `src/smp.c`,
-//! `src/kboot.c`, `src/cpufreq.c`), and for card Z7 its
+//! `src/kboot.c`, `src/cpufreq.c`), for card Z5 what it does at EL2
+//! (`src/startup.c`, `src/exception.c`), and for card Z7 its
 //! `dt_transfer_virtios` (`src/kboot.c`); W4, `t8103.dtsi` of Linux for the
 //! addresses and the interrupt numbers. Read for facts, nothing copied. No
 //! Apple file and no Apple device tree (D1, V3).

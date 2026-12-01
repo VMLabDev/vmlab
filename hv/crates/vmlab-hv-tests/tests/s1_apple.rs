@@ -35,6 +35,16 @@
 //! on virtio-net from the switch of the test, whose gateway then answers a
 //! ping.
 //!
+//! Card Z5 adds three. One needs no inputs and runs in `just ci::check`: a
+//! program of ours on `apple-m1` says that it starts at EL2 with E2H set,
+//! counts bytes from the serial port, and the count comes back from a
+//! snapshot on a qcow2 disk; a reset through the watchdog runs the boot
+//! stage again at EL2. The two others are the proof of the row, skipped
+//! with a printed reason without their inputs (`just asahi-z5` builds
+//! them): Linux with 16K pages at EL2 on 8 vCPUs to its shell, with P6, a
+//! snapshot under load and a watchdog reboot; and U-Boot as m1n1's payload
+//! to its prompt.
+//!
 //! No test has a time limit of its own: each waits for its line, or for the
 //! machine to end.
 
