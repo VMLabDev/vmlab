@@ -261,7 +261,8 @@ fi
 # (`usb@382280000`, `usb@502280000`, AIC IRQs 777 and 857) and its two
 # DARTs (`iommu@382f00000` and `iommu@382f80000`, and at 0x5_02f0_0000
 # and 0x5_02f8_0000, AIC IRQs 781 and 861), each in the power domain of
-# its port (`ps_atc0_usb`, `ps_atc1_usb`), as mainline's t8103.dtsi has
+# its port (`ps_atc0_usb`, `ps_atc1_usb`, in the second power manager at
+# 0x2_3d28_0000), as mainline's t8103.dtsi has
 # them; the DWC3 in host mode with the generic binding. The power domains
 # have no phandle in 6.18's tree, which nothing refers them by: each takes
 # the next free one, as do the DARTs.
@@ -274,7 +275,7 @@ if [ "$stage" = z14 ]; then
 		if ((handle > max)); then max=$handle; fi
 	done
 	next() { max=$((max + 1)); printf '%x' "$max"; }
-	pmgr=/soc/power-management@23b700000
+	pmgr=/soc/power-management@23d280000
 	# port: the high word of the addresses, the low words of the DWC3 and
 	# its DARTs, its IRQ and its DARTs', and its power state in pmgr.
 	for port in "3 82280000 82f00000 82f80000 309 30d 98" "5 02280000 02f00000 02f80000 359 35d a0"; do
