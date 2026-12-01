@@ -1975,7 +1975,8 @@ fn linux_reboots_and_powers_off_through_the_smc_and_its_clock_is_the_host_clock(
         "the reset came from the SMC\n{hv}"
     );
     assert!(!hv.contains("the watchdog bit"), "not from the watchdog\n{hv}");
-    let mut serial = UnixStream::connect(&console).unwrap();
+    // The same connection: the serial socket takes one client, and the
+    // reset keeps it.
     let guest = guest_seconds(&mut machine, &mut serial, &mut n);
     let expected = host_seconds() + 86_400;
     eprintln!("apple Z12: after the reboot the guest says {guest}, a day ahead is {expected}");
