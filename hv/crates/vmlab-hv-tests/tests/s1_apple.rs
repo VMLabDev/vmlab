@@ -1306,9 +1306,7 @@ fn perf_count(output: &str, event: &str) -> Option<u64> {
 )]
 fn linux_perf_counts_instructions_and_takes_the_overflow_fiq_of_the_apple_pmu() {
     let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z6_LINUX") else {
-        eprintln!(
-            "skipping the PMU of apple Z6: set VMLAB_HV_TEST_APPLE_Z6_LINUX (just asahi-z6)"
-        );
+        eprintln!("skipping the PMU of apple Z6: set VMLAB_HV_TEST_APPLE_Z6_LINUX (just asahi-z6)");
         return;
     };
     let dir = tempfile::Builder::new()
@@ -1348,7 +1346,10 @@ fn linux_perf_counts_instructions_and_takes_the_overflow_fiq_of_the_apple_pmu() 
             (Some(instructions), Some(cycles)) if instructions > 0 && cycles > 0 => {
                 (instructions, cycles)
             }
-            _ => panic!("perf stat counts nothing\n{output}\n{}", machine.diagnostics()),
+            _ => panic!(
+                "perf stat counts nothing\n{output}\n{}",
+                machine.diagnostics()
+            ),
         }
     };
     let (small, _) = stat(&mut machine, &mut serial, &mut n, 1_000);
@@ -1384,7 +1385,10 @@ fn linux_perf_counts_instructions_and_takes_the_overflow_fiq_of_the_apple_pmu() 
         })
         .unwrap_or(0);
     assert!(samples > 0, "perf record took no samples\n{record}");
-    eprintln!("apple-m1: {samples} samples, {} PMU FIQs", pmu_after - pmu_before);
+    eprintln!(
+        "apple-m1: {samples} samples, {} PMU FIQs",
+        pmu_after - pmu_before
+    );
     let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
     let undefined: Vec<&str> = hv
         .lines()
