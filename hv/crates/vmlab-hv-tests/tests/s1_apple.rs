@@ -45,6 +45,12 @@
 //! snapshot under load and a watchdog reboot; and U-Boot as m1n1's payload
 //! to its prompt.
 //!
+//! Card Z8 adds the proof of its row, skipped with a printed reason
+//! without its input (`just asahi-z8` builds it): Linux's RTKit library
+//! boots the test coprocessor that a test tree names, through the ASC
+//! mailbox, and brings it back from idle, shutdown, quiesce and a restart
+//! of its CPU.
+//!
 //! No test has a time limit of its own: each waits for its line, or for the
 //! machine to end.
 
@@ -1574,5 +1580,100 @@ fn m1n1_starts_u_boot_which_reaches_its_prompt_at_el2() {
     {
         eprintln!("vmlab-hv: {line}");
     }
+    machine.quit();
+}
+
+/// The proof of row Z8 at the seam: Linux with 16K pages, its ASC mailbox
+/// driver, its RTKit library and the test driver of the test coprocessor
+/// (`tests/asahi/vmlab-rtkit-test.c`), whose test tree names the
+/// coprocessor at `map::TEST_ASC` (`just asahi-z8` builds it and sets
+/// `VMLAB_HV_TEST_APPLE_Z8_LINUX`). Under `apple-m1` at 8 vCPUs the driver
+/// starts the coprocessor's CPU and Linux's RTKit boots it: the hello with
+/// version 12, the map, the service endpoints with their buffers, and an
+/// entry of the coprocessor's system log that Linux prints. Its endpoint
+/// echoes, and it comes back from idle, shutdown, quiesce and a stop and
+/// start of its CPU (R5). The kernel log has no RTKit warning, and the
+/// mailbox's interrupt counts in `/proc/interrupts`.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and the Linux of Z8 built from their pinned sources (just asahi-z8)"
+)]
+fn linux_rtkit_boots_the_test_coprocessor_which_comes_back_from_shutdown_and_restart() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z8_LINUX") else {
+        eprintln!(
+            "skipping the RTKit boot of apple Z8: set VMLAB_HV_TEST_APPLE_Z8_LINUX (just asahi-z8)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z8-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let started = Instant::now();
+    let mut machine = Running::start_with_model(dir.path(), &boot, &console, 8, "apple-m1");
+    machine.wait_for("asahi init: shell");
+    eprintln!(
+        "apple Z8: the shell after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut n = 0;
+    let log = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "dmesg | grep -i -e rtkit -e mbox",
+    );
+    eprintln!("== the RTKit lines of the kernel log ==\n{log}");
+    for step in [
+        "boot",
+        "idle and wake",
+        "shutdown and wake",
+        "quiesce and wake",
+        "shutdown and a restart of the CPU",
+    ] {
+        assert!(
+            log.contains(&format!(
+                "vmlab rtkit test: {step}: running, endpoint 0x20 echoes"
+            )),
+            "the step {step:?} did not pass\n{log}\n{}",
+            machine.diagnostics()
+        );
+    }
+    assert!(log.contains("vmlab rtkit test: done"), "{log}");
+    // A hello at the boot and after each loss of context: shutdown,
+    // quiesce and the restart of the CPU. Idle keeps it.
+    assert_eq!(
+        log.matches("RTKit: Initializing (protocol version 12)")
+            .count(),
+        4,
+        "{log}"
+    );
+    // The coprocessor's system log, read by Linux from the buffer it gave,
+    // at each power-on of the AP's side.
+    for count in 1..=5 {
+        assert!(
+            log.contains(&format!(
+                "RTKit: syslog message: vmlab-hv: the test coprocessor is on ({count})"
+            )),
+            "no entry {count} of the system log\n{log}"
+        );
+    }
+    for bad in [
+        "failed",
+        "Unknown",
+        "unknown",
+        "undiscovered",
+        "not running",
+        "crashed",
+    ] {
+        assert!(!log.contains(bad), "{bad:?} in the kernel log\n{log}");
+    }
+    let table = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
+    let (received, _) = interrupts(&table, "710008000.mbox-recv");
+    eprintln!("== the mailbox in /proc/interrupts ==\n{table}");
+    assert!(received > 0, "the mailbox's recv-not-empty counts\n{table}");
     machine.quit();
 }

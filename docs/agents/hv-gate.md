@@ -73,7 +73,10 @@ and with 16K pages, each with a busybox initramfs, and U-Boot 2025.10 from
 their pinned sources into `.ci-cache/asahi-g1`, and the tests boot them on
 the Apple M1 machine: m1n1 to its proxy (P4), Linux to its shell at EL1 at
 1, 2 and 8 vCPUs, and under `apple-m1` at EL2 with 16K pages, with a
-snapshot under load and a watchdog reboot, and U-Boot to its prompt. A
+snapshot under load and a watchdog reboot, and U-Boot to its prompt. Card
+Z8 adds a third 16K Linux with the ASC mailbox driver, the RTKit library
+and the test driver of the test coprocessor, whose RTKit boot, shutdown
+and restart the test reads from the kernel log. A
 cache miss needs `clang`, `ld.lld`, the LLVM binutils, `dtc` and `fdtput`,
 `cpio`, `bc` or busybox's, the U-Boot host tool headers (OpenSSL, GnuTLS,
 libuuid), `uv` for the P4 client, and a Rust toolchain with `rust-src` for

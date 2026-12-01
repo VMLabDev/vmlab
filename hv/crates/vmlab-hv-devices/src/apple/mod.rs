@@ -3,6 +3,8 @@
 //! port (H3); card Z2 the AIC (H4), the power manager with its CPU start
 //! block (H6), the watchdog (H7) and the register files (H8 to H10). Card
 //! Z5 gives each a snapshot: its state as JSON, in a section of its own.
+//! Card Z8 brings the ASC mailbox (K2, N9) and the RTKit protocol (K3,
+//! N10), with one test coprocessor behind them.
 //! Card Z13 brings the I2C controllers and the type C port controller on
 //! the first of them (N16).
 //!
@@ -12,10 +14,13 @@
 //! of them is copied. Each file names what it follows.
 
 pub mod aic;
+pub mod asc;
 pub mod cd321x;
 pub mod i2c;
+pub mod mailbox;
 pub mod pmgr;
 pub mod regfile;
+pub mod rtkit;
 pub mod uart;
 pub mod wdt;
 
