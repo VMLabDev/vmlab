@@ -888,6 +888,16 @@ the ASC mailbox, and brings it back from idle, shutdown, quiesce and a
 restart of its CPU (R5). The coprocessor sees physical addresses until
 Z9 gives it a DART.
 
+Z20 is built (card #1469): its proof is in `Z20-REPORT.md`. N4 holds
+under `apple-m1`: KVM of the 16K Linux at EL2 initialises in VHE mode and
+runs a small guest at EL1 under stage 2, through its faults of stage 2,
+two MMIO exits that ISV describes, and its PSCI call; the lockstep group
+`el2-s2` runs the streams of `mmu` at EL1 under random tables of stage 2
+and random traps of HCR_EL2 against QEMU's `max`. KVM needs the
+registers of the GICv3 virtual CPU interface beside the AIC, which the
+model stores (its finding F8). The stage of an alignment fault of Device
+memory under stage 2 stays open (F3, F4).
+
 The lead files the cards. This document creates none.
 
 ## S8. Questions for the operator
