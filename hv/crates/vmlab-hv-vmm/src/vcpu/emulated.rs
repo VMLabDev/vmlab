@@ -121,6 +121,18 @@ pub struct EmulatedVcpu {
     /// The windows of the boot lockstep that this vCPU still writes
     /// (`VMLAB_HV_A64_WINDOWS`, card C13b).
     windows: Option<super::windows::Windows>,
+    /// What the machine follows of the instructions (card Z6).
+    watch: Option<Arc<dyn InstructionWatch>>,
+}
+
+/// What a machine follows of the instructions of a vCPU (phase asahi N13,
+/// card Z6, the Apple PMU): the count at which it wants a slice to end,
+/// and the count after each slice.
+pub trait InstructionWatch: Send + Sync {
+    /// The instruction count of the CPU at which the slice should end.
+    fn deadline(&self) -> Option<u64>;
+    /// The CPU has run `instructions` instructions since it was made.
+    fn ran(&self, instructions: u64);
 }
 
 /// The count of the system counter of a machine now.
@@ -211,6 +223,7 @@ impl EmulatedVcpu {
             counter: None,
             jit_report: JIT_REPORT,
             windows: super::windows::Windows::from_environment(id),
+            watch: None,
         }
     }
 
@@ -252,6 +265,19 @@ impl EmulatedVcpu {
     /// The interrupt inputs, for the interrupt controller of the machine.
     pub fn lines(&self) -> CpuLines {
         self.lines.clone()
+    }
+
+    /// Give the machine the instruction count after each slice, and end a
+    /// slice where it asks (card Z6).
+    pub fn set_instruction_watch(&mut self, watch: Arc<dyn InstructionWatch>) {
+        self.watch = Some(watch);
+    }
+
+    /// What makes the slice that runs end at its next block, from any
+    /// thread, the vCPU's own included (card Z6).
+    pub fn slice_end(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let lines = self.lines.irq.lines.clone();
+        Arc::new(move || lines.leave())
     }
 
     /// Wire the outputs of the generic timer.
@@ -511,7 +537,15 @@ impl VcpuBackend for EmulatedVcpu {
         {
             slice = slice.min(left.max(1));
         }
+        if let Some(watch) = &self.watch
+            && let Some(deadline) = watch.deadline()
+        {
+            slice = slice.min(deadline.saturating_sub(self.cpu.instructions).max(1));
+        }
         let stop = self.cpu.run(slice);
+        if let Some(watch) = &self.watch {
+            watch.ran(self.cpu.instructions);
+        }
         if debug
             && self.cpu.exceptions != before
             && let Some(taken) = self.cpu.taken

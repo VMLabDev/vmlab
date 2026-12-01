@@ -16,13 +16,19 @@
 # the tests: the 16K granule of the kernels of Asahi, with the initramfs of
 # g1.
 #
+# The stage `z6` (card Z6) merges linux-z5.config and then linux-z6.config
+# over the configuration of the tests: the 16K kernel at EL2 with the perf
+# events and the driver of the Apple core PMU, and the initramfs of g1 with
+# the static perf given as the fourth argument (scripts/asahi-perf.sh) in
+# /bin.
+#
 # The stage `z7` (card Z7, K9 of the design) merges linux-z7.config over
 # the configuration of the tests, appends no initramfs, and makes an ext4
 # image `root.img` in the directory with busybox and the init of card Z7
 # (init-z7), which the kernel mounts as its root from the virtio-blk disk.
 # mke2fs makes the image from a directory (`-d`), without root.
 #
-# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z7]
+# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7] [perf]
 # Prints the path of the Mach-O with its payloads.
 set -euo pipefail
 
@@ -36,9 +42,16 @@ tests=$here/crates/vmlab-hv-tests/tests/asahi
 case "$stage" in
 g1) configs=("$tests/linux-g1.config") ;;
 z5) configs=("$tests/linux-g1.config" "$tests/linux-z5.config") ;;
+z6) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z6.config") ;;
 z7) configs=("$tests/linux-g1.config" "$tests/linux-z7.config") ;;
-*) echo "asahi-linux: the stage is g1, z5 or z7" >&2; exit 1 ;;
+*) echo "asahi-linux: the stage is g1, z5, z6 or z7" >&2; exit 1 ;;
 esac
+perf=${4:-}
+if [ "$stage" = z6 ]; then
+	[ -x "$perf" ] || { echo "asahi-linux: the stage z6 needs the static perf as its fourth argument" >&2; exit 1; }
+	perf=$(realpath "$perf")
+	[ -n "$perf" ] && [ -f "$perf" ] || exit 1
+fi
 mkdir -p "$dir"
 dir=$(realpath "$dir")
 [ -n "$dir" ] && [ -d "$dir" ] && [ "$dir" != "/" ] || exit 1
@@ -50,7 +63,7 @@ busybox=busybox-static-1.37.0-r20
 busybox_x86_64=488ad6efd04b5a722719e79f8e0dcc2c24afd6758867af3ce41b04839e60c74b
 busybox_aarch64=ee469aee2958feffd7f64dd96655704025ff60af614f77a1d7323dc237c34da2
 case "$stage" in
-g1 | z5) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
+g1 | z5 | z6) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
 z7) bootargs="earlycon console=ttySAC0,115200 root=/dev/vda rootfstype=ext4 rw rootwait init=/init" ;;
 esac
 
@@ -121,8 +134,11 @@ install -m 0755 "$dir/busybox-aarch64/bin/busybox.static" "$root/bin/busybox"
 ln -s busybox "$root/bin/sh"
 payloads=()
 case "$stage" in
-g1 | z5)
+g1 | z5 | z6)
 	install -m 0755 "$tests/init" "$root/init"
+	if [ "$stage" = z6 ]; then
+		install -m 0755 "$perf" "$root/bin/perf"
+	fi
 	(cd "$root" && find . | LC_ALL=C sort | cpio -o -H newc --quiet -R 0:0 | gzip -9n) > "$dir/initramfs.cpio.gz"
 	payloads=("$dir/initramfs.cpio.gz")
 	;;
