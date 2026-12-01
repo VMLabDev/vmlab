@@ -85,7 +85,7 @@ def parse_args(argv):
     p.add_argument("--gic", choices=("v2", "v3", "v3-noits"), default=None,
                    help="aarch64 vmlab-hv: the interrupt controller of the machine "
                         "(default: by the vCPU count); v3-noits is the INTx shape")
-    p.add_argument("--cpu-model", choices=("vmlab-v8.0", "vmlab-v8.5"), default=None,
+    p.add_argument("--cpu-model", choices=("vmlab-v8.0", "vmlab-v8.5", "vmlab-v8.5-pauth"), default=None,
                    help="aarch64 vmlab-hv: the CPU model of the machine description "
                         "(default: none, which is vmlab-v8.0); rows record it")
     p.add_argument("--probe", default=None,
