@@ -278,6 +278,16 @@ SRC
   DOC
 
   p <<DOC
+    On a riscv64 guest with systemd, the Linux `install.sh` also writes
+    `/etc/systemd/system.conf.d/90-vmlab-device-timeout.conf`, which sets
+    `DefaultDeviceTimeoutSec=5min`. A riscv64 machine runs on vmlab-hv's
+    emulator. On a loaded host, udev can name a disk later than the
+    distribution's own device timeout (45 seconds on Fedora), and a clone's
+    first boot then stops in emergency mode with no agent. A disk that is
+    really missing still fails the boot, after five minutes.
+  DOC
+
+  p <<DOC
     The build VM always runs with `prevent_sleep` on. A build is unattended,
     and a guest that idles into ACPI S3 mid-install, as a Windows client
     edition does, would stall it exactly like a hang; instead the lab daemon
