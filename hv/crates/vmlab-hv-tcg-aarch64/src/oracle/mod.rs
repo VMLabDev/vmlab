@@ -193,7 +193,11 @@ pub fn compared() -> Vec<Compared> {
             && row.needs == sysreg::Extensions::NONE
             && row.el1 == sysreg::Rw::Rw
             && row.mask != 0
-            && !row.name.starts_with("DBGDTR");
+            && !row.name.starts_with("DBGDTR")
+            // The keys of pointer authentication (card Y13) are no
+            // register of the plugin API: the codes they make are compared.
+            && row.requires != Some(sysreg::APA)
+            && row.requires != Some(sysreg::GPA);
         // The timers of EL2 (phase asahi Z4) are registers of the leader
         // with `virtualization=on` only, which the group `el2` compares
         // through its own list.

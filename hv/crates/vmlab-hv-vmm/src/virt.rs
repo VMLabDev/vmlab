@@ -564,7 +564,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         && vmlab_hv_tcg_aarch64::sysreg::model_named(name).is_none()
     {
         return Err(invalid(format!(
-            "cpu_model {name} is not a CPU of the aarch64 virt machine: vmlab-v8.0 or vmlab-v8.5"
+            "cpu_model {name} is not a CPU of the aarch64 virt machine: vmlab-v8.0, vmlab-v8.5, vmlab-v8.5-pauth or vmlab-v8.5-bti"
         )));
     }
     // The display is a 2D virtio-gpu without VGA, as QEMU's
@@ -1493,7 +1493,18 @@ impl Virt {
     /// The state of the CPU `id` when it starts at `entry` with `x0`: EL1
     /// with every interrupt masked and the MMU off.
     fn start_state(&self, id: usize, entry: u64, x0: u64) -> State {
-        let mut state = State::reset_as(entry, self.models[id]);
+        // A CPU with EL2 starts there, as the real chip starts its boot
+        // stage (phase asahi E1, card Z5: `apple-m1`, with HCR_EL2.E2H
+        // reading as one). The others start at EL1.
+        let model = self.models[id];
+        let mut state = if model
+            .extensions
+            .contains(vmlab_hv_tcg_aarch64::sysreg::Extensions::EL2)
+        {
+            State::reset_at_el2(entry, model)
+        } else {
+            State::reset_as(entry, model)
+        };
         // The architecture leaves the flags of a reset unknown. The CPU of
         // QEMU starts with Z set (the first record of the boot lockstep),
         // and so does this one (DESIGN.md P2).

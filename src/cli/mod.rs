@@ -407,11 +407,10 @@ pub enum AppCmd {
     ///
     /// The protocol follows the guest and this session: waypipe for a Linux
     /// guest on Wayland (X11 through Xwayland when either side lacks
-    /// waypipe), X11 on an X11 desktop, RDP RemoteApp for a Windows guest.
-    /// Exits with the program's code. Ctrl-C ends a waypipe or X11 session
-    /// and the program with it, and disconnects an RDP session, leaving the
-    /// program running in it. Windows allows one session per account, so the
-    /// RDP logon takes over the account's console session.
+    /// waypipe), X11 on an X11 desktop, and for a Windows guest the console
+    /// path: its windows captured in the console session and shown by
+    /// `vmlab-hv-viewer`, which needs the window device. Exits with the
+    /// program's code. Ctrl-C ends the session and the program with it.
     Run(app::RunArgs),
 }
 

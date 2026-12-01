@@ -1,6 +1,6 @@
 """Shared apps from a Windows guest (PRD §20): the console path of
-hv/docs/plans/apps-console/DESIGN.md (P1, D5) and RDP RemoteApp, on one
-Windows 11 guest with the window device and an autologon desktop.
+hv/docs/plans/apps-console/DESIGN.md (P1, D5), on one Windows 11 guest with
+the window device and an autologon desktop.
 
 The host session is Xvfb, X11 only. The console session's windows are shown
 by `vmlab-hv-viewer` in app mode, one host window per guest window, rendered
@@ -8,10 +8,6 @@ with Mesa's lavapipe. Input goes in through XTEST (xdotool), the clipboard is
 the X server's CLIPBOARD selection (xclip), and what the program saw is read
 back through the agent: the program (`labs/apps-windows/e2eapp.ps1`) writes
 what was typed and clicked into files.
-
-RemoteApp runs last, on an X server of its own with a window manager, which
-xfreerdp needs. Windows refuses an RDP logon of the account active at the
-console, so the scenario disconnects the console session first.
 
 The template is copied from `VMLAB_E2E_LEGACY_STORE`, as the legacy guests
 are. Without it both features fail on vmlab-hv, naming what is missing.
@@ -31,9 +27,6 @@ DISPLAY = ":98"
 GUEST_DIR = r"C:\Users\Public\e2e"
 PROGRAM = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
            "-File", GUEST_DIR + r"\e2eapp.ps1"]
-# RemoteApp's own X server: xfreerdp's RemoteApp needs a window manager's
-# atoms, and windows of the default depth (no Composite, no ARGB visual).
-RDP_DISPLAY = ":97"
 TITLE = "vmlab-e2e-console"
 SECOND = "vmlab-e2e-second"
 # The program's colours: the first window's background, the second's, and
@@ -188,7 +181,7 @@ def console(h, lab) -> bool:
     picture, typed text, a click, a second surface, the clipboard both ways
     and the exit code. With no `--via` (AC11): the console path is the
     default for a Windows guest with the window device, which the lab does
-    not declare, and a viewer, not FreeRDP, shows the window."""
+    not declare, and the viewer shows the window."""
     clean_guest_files(h, lab)
     app = start_app(h, lab, "--clipboard")
     try:
@@ -199,8 +192,6 @@ def console(h, lab) -> bool:
         h.wait_until(lambda: shows(h, wid, MAGENTA, 0.4), timeout=120, what="the window's picture")
         if h.run(["pgrep", "-f", "vmlab-hv-viewer"], check=False).code != 0:
             raise ScenarioFailed("app run with no --via did not take the console path: no vmlab-hv-viewer runs")
-        if h.run(["pgrep", "-f", "freerdp"], check=False).code == 0:
-            raise ScenarioFailed("app run with no --via fell back to RDP RemoteApp")
 
         # Text typed on the host reaches the program. A click on the form's
         # background gives the guest window the focus, and the form gives it
@@ -321,64 +312,11 @@ def console_p2(h, lab) -> bool:
         end_app(h, app)
 
 
-def rdp(h, lab) -> bool:
-    """RemoteApp: the program's window on the host, gone when the program
-    exits, and the session's end. Windows takes no RDP logon of an account
-    that is active at the console, so the console session is disconnected
-    first; RDP then logs the account on in a session of its own."""
-    clean_guest_files(h, lab)
-    h.wait_until(lambda: h.vmlab("exec", "--timeout", "60", "--user", "SYSTEM", M, "--", "tsdiscon", "console",
-                                 cwd=lab, check=False, timeout=120).code == 0,
-                 timeout=900, interval=10, what="the console session to disconnect")
-    xvfb = start_x(h, RDP_DISPLAY, "-extension", "Composite")
-    wm = subprocess.Popen(["openbox"], env=host_env(RDP_DISPLAY), stdout=h.log, stderr=subprocess.STDOUT)
-    app = start_app(h, lab, "--via", "rdp", display=RDP_DISPLAY)
-    try:
-        def shown():
-            r = x(h, "xdotool", "search", "--name", f"^{TITLE}$", check=False, display=RDP_DISPLAY)
-            return r.code == 0 and r.out.split() or (app.poll() is not None and "exited")
-        if h.wait_until(shown, timeout=300, what=f"the RemoteApp window of `{TITLE}`") == "exited":
-            # The first connection right after the agent turned Remote
-            # Desktop on can lose its transport (FreeRDP exits 147): once,
-            # the session is asked for again.
-            h.log.write(f"[{h.scenario}] app run exited {app.returncode} before the window showed; again\n")
-            app = start_app(h, lab, "--via", "rdp", display=RDP_DISPLAY)
-            if h.wait_until(shown, timeout=300, what=f"the RemoteApp window of `{TITLE}`") == "exited":
-                raise ScenarioFailed(f"app run exited {app.returncode} twice before the window showed")
-        h.vmlab("exec", "--user", "SYSTEM", M, "--", "cmd.exe", "/c", f"echo quit> {GUEST_DIR}\\quit.txt", cwd=lab)
-        h.wait_until(lambda: not shown() or shown() == "exited", timeout=120,
-                     what="the RemoteApp window to go with the program")
-        # FreeRDP ends when Windows ends the RemoteApp session, which a shell
-        # left in it can hold open: then Ctrl-C ends it (exit 130).
-        try:
-            code = app.wait(timeout=60)
-            h.log.write(f"[{h.scenario}] app run ended by itself: exit {code}\n")
-            if code != 0:
-                raise ScenarioFailed(f"app run exited {code} after the program ended, not 0")
-        except subprocess.TimeoutExpired:
-            h.log.write(f"[{h.scenario}] the RemoteApp session outlived the program: Ctrl-C\n")
-            app.send_signal(signal.SIGINT)
-            code = app.wait(timeout=60)
-            if code != 130:
-                raise ScenarioFailed(f"app run exited {code} on SIGINT, not 130")
-        return True
-    except ScenarioFailed:
-        # What the lab daemon saw of the machine, for the log.
-        h.vmlab("logs", M, "-n", "80", cwd=lab, check=False)
-        raise
-    finally:
-        if app.poll() is None:
-            app.kill()
-            app.wait()
-        stop(wm)
-        stop(xvfb)
-
-
 def run(h):
     try:
         stage_template(h)
     except ScenarioFailed as error:
-        for feature in ("app.console", "app.console.p2", "app.rdp"):
+        for feature in ("app.console", "app.console.p2"):
             h.ok(feature, False, str(error))
         return
     xvfb = start_x(h, DISPLAY)
@@ -389,7 +327,5 @@ def run(h):
                     "title and picture, typed text, a click, a second surface, clipboard both ways, exit code")
             h.check("app.console.p2", lambda: console_p2(h, lab),
                     "a context menu as a popup with a click, a host resize, a resize past the guest desktop")
-            h.check("app.rdp", lambda: rdp(h, lab),
-                    "the RemoteApp window, gone with the program, and the session's end")
     finally:
         stop(xvfb)

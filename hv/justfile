@@ -372,6 +372,21 @@ asahi-z3 dir='target/asahi-z2':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_LINUX="$boot" cargo test --release -p vmlab-hv-tests --test s1_apple m1n1_names_both_core_types -- --nocapture --test-threads 1
 
+# Run the proofs of asahi Z5: m1n1 v1.9.9, Linux with 16K pages and its initramfs, and U-Boot 2025.10, built from their pinned sources in dir (P7); on the machine with cpu_model apple-m1, which starts at EL2, Linux reaches the shell at 8 vCPUs at EL2 with 16K pages, restores a snapshot under load and comes back after a watchdog reboot, U-Boot as m1n1's payload reaches its prompt, and the snapshot and reset test without assets runs beside them
+[group('test')]
+asahi-z5 dir='target/asahi-z5':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	boot=$(scripts/asahi-linux.sh "{{dir}}/linux" "$src/build/m1n1.macho" z5)
+	[ -n "$boot" ] && [ -s "$boot" ] || exit 1
+	uboot=$(scripts/asahi-uboot.sh "{{dir}}/u-boot" "$src/build/m1n1.macho" "$(dirname "$boot")/t8103-j274.dtb")
+	[ -n "$uboot" ] && [ -s "$uboot" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_LINUX16K="$boot" VMLAB_HV_TEST_APPLE_UBOOT="$uboot" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 linux_with_16k_pages m1n1_starts_u_boot apple_m1_starts_at_el2
+
 # Run the proof of asahi Z7: m1n1 v1.9.9 (a development build) and Linux with virtio-mmio built from their pinned sources in dir (P7), with an ext4 root image; Linux mounts its root from virtio-blk beside the Apple devices and gets a DHCP lease on virtio-net
 [group('test')]
 asahi-z7 dir='target/asahi-z7':

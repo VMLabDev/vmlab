@@ -183,8 +183,11 @@ logins through `su -l`/`pam_launchd`, installed offline from the Recovery
 Terminal by the bootstrap ISO's `macos/install.sh`, which also arms a
 one-shot first-boot `sysadminctl` administrator. Verified live on Tahoe 26.7.2.
 **Shared apps are built** (§20, ADR-0016): `vmlab app run` puts one guest
-program's windows on the host desktop over waypipe, X11 or RDP RemoteApp,
-carried on the agent channel. **USB passthrough is built** (§5.2.1):
+program's windows on the host desktop: waypipe or X11 from a Linux guest,
+carried on the agent channel, and from a Windows guest the **console path**
+(apps console, ADR-0016's amendment), its windows captured in the console
+session into vmlab-hv's window device and shown by `vmlab-hv-viewer`. RDP
+RemoteApp and FreeRDP were removed (AC12). **USB passthrough is built** (§5.2.1):
 `usb = true` boots a VM with a hot-plug xHCI (`usbx`), and `vmlab usb
 list/attach/detach` (wscript surface 3) hand it host USB devices at runtime —
 runtime-only attachments in the lab daemon, holders gathered by the
@@ -244,8 +247,9 @@ Module map under `src/`:
   runtime suspend between labs (ADR-0018).
 - `appshare/` — shared apps (§20): the CLI-side host end, because only the
   user's desktop session reaches the compositor. `select_mode` picks the
-  protocol from the guest family and the host session; `waypipe.rs` and
-  `rdp.rs` drive the host clients, `x11.rs` the cookie-checking X11 proxy.
+  protocol from the guest family and the host session; `waypipe.rs` drives
+  the host client, `x11.rs` is the cookie-checking X11 proxy, and a console
+  session runs `vmlab-hv-viewer`.
   `cli/app.rs` is the `vmlab app` verb over it.
 - `template/` — store, qemu-img, builds, artefact cache, registry catalog
   search; `cli.rs` is the `vmlab template` surface, a pure protocol client
@@ -282,8 +286,8 @@ Module map under `src/`:
   §19.5), the recursive tree `watch` backing the workspace syncer
   (`watch/`, §19.5; Linux and Windows only) and the shared-app sessions
   (`app.rs`, §20.3: waypipe and X11 connections parked and announced on
-  Linux, RDP dialled to the guest's own 3389, which `windows/rdp.rs`
-  prepares) — none of it touches the guest network. `spawn.rs` is
+  Linux, console sessions captured by `windows/appwin`) — none of it touches
+  the guest network. `spawn.rs` is
   the one seam every guest process is created through, and that a file
   session borrows
   its identity from (ADR-0015); each platform half mints §19.2's declared

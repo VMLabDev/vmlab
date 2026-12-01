@@ -796,8 +796,8 @@ vocabulary! {
         },
         /// Open a **shared app** session (PRD §20): start `argv` in the guest
         /// and carry its windows' protocol to the caller, which owns the host
-        /// desktop end. The reply is `{"session", "control", "conns"}`, plus
-        /// `"rdp": {"user", "password"}` in `rdp` mode. `control` is a unix
+        /// desktop end. The reply is `{"session", "control", "conns"}`.
+        /// `control` is a unix
         /// socket relaying the session's length-prefixed app records, closed
         /// by the caller to end the session; every connection to `conns`
         /// becomes one transport connection of the session. In `waypipe`
@@ -820,10 +820,9 @@ vocabulary! {
         )]
         MachineAppOpen = "machine.app_open" {
             #[serde(alias = "vm", alias = "container")] machine: String,
-            /// `waypipe`, `x11`, `rdp` or `console`.
+            /// `waypipe`, `x11` or `console`.
             mode: String,
-            /// The program and its arguments. Empty for `rdp`, whose client
-            /// names the program itself.
+            /// The program and its arguments.
             #[serde(default)] argv: Vec<String>,
             /// Guest working directory for the program.
             #[serde(default)] cwd: Option<String>,
@@ -831,7 +830,7 @@ vocabulary! {
             /// minted and will check on every connection.
             #[serde(default)] cookie: Option<String>,
             /// Which of the machine's declared logins the program runs as —
-            /// see [`LabRequest::MachineExec`]. `rdp` needs a real account.
+            /// see [`LabRequest::MachineExec`].
             #[serde(default)] user: Option<String>,
             #[serde(default)] password: Option<String>,
         },

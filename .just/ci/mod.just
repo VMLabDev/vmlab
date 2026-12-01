@@ -186,11 +186,15 @@ hv-ipxe-build: require-uv
 hv-gate: require-cargo hv-virgl-build hv-ipxe-build
 	rootfs=$(python3 scripts/hv_gate_guest.py {{quote(ci_cache / 'hv-guest')}}) && \
 	raspi=$(bash hv/scripts/raspi-images.sh {{quote(ci_cache / 'raspi-images')}}) && \
+	asahi=$(bash hv/scripts/asahi-g1.sh {{quote(ci_cache / 'asahi-g1')}}) && \
 	./guest/build-agent.sh linux-aarch64 && \
 	{{hv_gate_target_env}}cargo build --release -p vmlab-hv && \
 	{{hv_gate_target_env}}VMLAB_HV_TEST_RASPI_HV_BIN={{quote(hv_gate_target / 'release' / 'vmlab-hv')}} \
 	VMLAB_HV_TEST_RASPIOS_IMAGE="$raspi/raspios.img" VMLAB_HV_TEST_RASPIOS_DESKTOP_IMAGE="$raspi/raspios-desktop.img" \
 	VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE="$raspi/ubuntu.img" VMLAB_HV_TEST_RASPI_AGENT="$PWD/guest/dist/agent/linux-aarch64/vmlab-agent" \
+	VMLAB_HV_TEST_APPLE_M1N1="$asahi/m1n1.macho" VMLAB_HV_TEST_APPLE_PROXYCLIENT="$asahi/proxyclient" \
+	VMLAB_HV_TEST_APPLE_P4="uv run --no-project --with pyserial==3.5 --with construct==2.10.70 python3 -I $PWD/hv/scripts/asahi-proxy-p4.py" \
+	VMLAB_HV_TEST_APPLE_LINUX="$asahi/linux.macho" VMLAB_HV_TEST_APPLE_LINUX16K="$asahi/linux16k.macho" VMLAB_HV_TEST_APPLE_UBOOT="$asahi/uboot.macho" \
 	VMLAB_HV_TEST_ROOTFS="$rootfs" VMLAB_REQUIRE_GUEST_ASSETS=1 VMLAB_REQUIRE_KVM=1 \
 	PKG_CONFIG_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib/pkgconfig" LD_LIBRARY_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib" RENDER_SERVER_EXEC_PATH="{{ci_cache}}/{{hv_virgl_key}}/libexec/virgl_render_server" RUST_TEST_THREADS="{{hv_gate_test_threads}}" cargo test --workspace --exclude vmlab -- --show-output
 

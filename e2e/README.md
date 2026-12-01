@@ -111,15 +111,12 @@ features on vmlab-hv without it. `app.console` installs the IVSHMEM driver
 (the image carries the pinned Red Hat build), runs a WinForms program through
 `vmlab app run --clipboard` with no `--via` on Xvfb, where `vmlab-hv-viewer`
 renders with lavapipe, checks that the console path was taken (the viewer
-runs, FreeRDP does not), and checks the window's title and colour, text typed
+runs), and checks the window's title and colour, text typed
 with xdotool, a click, a second window, the clipboard both ways and the exit
 code. `app.console.p2` opens the program's context menu, which
 must show as a popup host window at the click and take a click, then resizes
 the host window, which the guest window must follow, and resizes it past the
-guest desktop, which the guest clamps and the host window takes back. `app.rdp` runs the same program over RemoteApp on a second Xvfb with no
-Composite extension and openbox, which xfreerdp needs, after it disconnects
-the console session: Windows refuses an RDP logon of the account active at
-the console.
+guest desktop, which the guest clamps and the host window takes back.
 
 The `macos` scenario boots `x86_64/macos-tahoe` on the run's hypervisor
 (`vm.macos`): `validate`, the hypervisor `status -v` names, agent readiness,

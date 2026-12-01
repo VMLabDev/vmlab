@@ -987,7 +987,7 @@ The lab daemon records a VM's console to a video file. It holds one long-lived, 
 | `vmlab usb list / attach / detach` | Host USB devices and who holds each; hot-plug one into a running VM with `usb = true` and back (§5.2.1) |
 | `vmlab exec [--timeout s] <vm> -- cmd` | Guest-agent exec |
 | `vmlab cp <src> <vm>:<dest>` | Copy a host file/tree into a guest via the agent |
-| `vmlab app run [--via waypipe\|x11\|rdp] [--detach] [--clipboard] <machine> -- cmd` | Show one guest program's windows on the host desktop (§20) |
+| `vmlab app run [--via waypipe\|x11\|console] [--detach] [--clipboard] <machine> -- cmd` | Show one guest program's windows on the host desktop (§20) |
 | `vmlab osinfo <vm>` | Guest OS identification as JSON |
 | `vmlab script <script.ws> [--record vm=path]` | Ad-hoc script against the current lab; `--record` records a VM for exactly the run (§11.1) |
 | `vmlab logs [lab/][vm]` | Tail/dump JSON-line logs |
@@ -1335,8 +1335,7 @@ Inherited logins are marked as coming from the template in machine information.
 **An inherited login is never the machine's default identity**, even when it
 is the only login or declares `default = true`. `--user <label>` and
 `as_login(label)` may select it explicitly. Otherwise `exec`, `shell`,
-provisions, and the workspace syncer retain the agent identity. RDP's fallback
-to the first inherited login is the sole exception (§20.2).
+provisions, and the workspace syncer retain the agent identity.
 
 **Precedence: CLI flag → wscript → `login {}` → agent identity.** `vmlab shell
 --user admin dev01`; `--user`/`--password` on `exec`/`shell` for an account the
@@ -2400,10 +2399,13 @@ desktop, beside the host's windows, with no VNC console in between. `vmlab app
 run lab/win11 -- notepad.exe` opens Notepad as a host window. Closing it ends
 the session.
 
-vmlab writes no window protocol of its own. Each guest family already has one
-that remotes individual windows, and vmlab carries that protocol's bytes over
-the agent channel (§7.4). No guest NIC is involved, so a shared app works on a
-machine with no network at all.
+vmlab carries a guest family's own window protocol where the family has a
+usable one, and writes one window transport of its own for the family that has
+none (ADR-0016 and its amendment). A Linux guest's waypipe or X11 bytes ride
+the agent channel (§7.4). A Windows guest's windows are captured in its
+console session and travel through vmlab-hv's window device, the **console
+path** (`hv/docs/plans/apps-console/DESIGN.md`). No guest NIC is involved, so
+a shared app works on a machine with no network at all.
 
 ### 20.1 Which protocol carries the windows
 
@@ -2415,14 +2417,14 @@ The guest family and the host session pick the protocol:
 | Linux | Wayland, host without waypipe | X11, through Xwayland | nothing | Xwayland (`DISPLAY` set) |
 | Linux | Wayland, guest without waypipe, `app_x11_fallback = true` | X11, through Xwayland | nothing | Xwayland (`DISPLAY` set) |
 | Linux | X11 | X11 | nothing | the X server |
-| Windows | Wayland or X11 | RDP RemoteApp | an edition with an RDP host | FreeRDP 3 (`xfreerdp3` or `xfreerdp`) |
+| Windows | Wayland or X11 | console | Windows 11 or Server 2022 on vmlab-hv, the window device, Secure Boot off, a user logged on at the console | `vmlab-hv-viewer` |
 
 The CLI reads the host session from its own environment. `WAYLAND_DISPLAY` set
 means Wayland, otherwise `DISPLAY` set means X11, otherwise `app run` refuses
 with *"no graphical session: neither WAYLAND_DISPLAY nor DISPLAY is set"*.
-`--via waypipe|x11|rdp` overrides the choice. A choice the guest family cannot
-serve is refused by name, for example `--via rdp` on a Linux guest. A macOS
-guest (§5.3) serves none of the three, so `app run` refuses it by name before
+`--via waypipe|x11|console` overrides the choice. A choice the guest family
+cannot serve is refused by name, for example `--via console` on a Linux guest.
+A macOS guest (§5.3) has no protocol, so `app run` refuses it by name before
 it looks at the host session.
 
 The fallback from waypipe to X11 is the only automatic one. It happens when
@@ -2437,36 +2439,39 @@ host config sets `app_x11_fallback = true` (default `false`). Without the
 setting it refuses, names the missing `waypipe`, and names the two ways to
 X11: `--via x11` and the setting.
 
+A Windows guest has the console path only. A `windows-11` or `windows-server`
+VM on q35 with Secure Boot off has the window device by default (§5.2), and
+`window_device = false` turns it off. A Windows guest without the device, or a
+host without `vmlab-hv-viewer`, is refused by name, with no fallback. RDP
+RemoteApp, which earlier releases used, is removed.
+
 Each protocol keeps its own costs. X11 has no compression and no shared
 memory, so a busy app is slower than under waypipe, and an app with no X11
-backend does not run under it at all. RDP RemoteApp logs the account on
-remotely. On a client edition of Windows, which allows one session per
-account, that disconnects the same account's console session, and the VNC
-console (§11) then shows the lock screen.
-
-Windows Home has no RDP host. The agent reads `EditionID` and refuses with
-*"Windows `<edition>` has no Remote Desktop host; shared apps need Pro,
-Enterprise, Education or Server"*.
+backend does not run under it at all. The console path copies each window's
+pixels once per frame in the guest.
 
 ### 20.2 Identity
 
-A shared app runs as a declared login, resolved exactly as for `exec` and
-`shell` (§19.2): `--user`/`--password`, else the machine's default login, else
-the agent identity. RDP cannot log on as the agent identity. With no explicit
-`--user`, it first uses the machine's default login, then the template's first
-inherited login. If neither exists, it refuses with *"RDP needs an account:
-declare a `login {}` on `<machine>` or pass --user/--password; the template
-declares no account"*. An explicit `--user SYSTEM` remains a refusal, not a
-request to use the template fallback.
+A shared app from a Linux guest runs as a declared login, resolved exactly as
+for `exec` and `shell` (§19.2): `--user`/`--password`, else the machine's
+default login, else the agent identity.
+
+A console app runs as the user logged on at the guest's console, with that
+user's token, as the clipboard helper does. That user is normally the default
+login, logged on at boot by `autologon = true` on its `login {}` (§19.2).
+`--user` may only name that account. Another one is refused, and the refusal
+names who is logged on. Nobody at the console is refused with the fix: set
+`autologon = true` on the default login and run `vmlab up`.
 
 ### 20.3 Session shape
 
 The host end of every protocol runs in the CLI process, because only a process
 started in the user's desktop session can reach the compositor or X server. The
-lab daemon stays headless (§11). It opens the agent session and exposes two
-unix sockets to the CLI, a control socket carrying the session's records and a
-connection socket where each accepted connection becomes one transport
-connection of the protocol (`machine.app_open`, `docs/protocol.md`).
+lab daemon stays headless (§11). It opens the agent session and exposes unix
+sockets to the CLI (`machine.app_open`, `docs/protocol.md`): for waypipe and
+X11, a control socket carrying the session's records and a connection socket
+where each accepted connection becomes one transport connection of the
+protocol.
 
 On the agent, `open_app` sets up the guest end and `open_app_conn` carries one
 connection (`guest/agent-proto/src/app.rs`):
@@ -2483,65 +2488,46 @@ connection (`guest/agent-proto/src/app.rs`):
   connection's cookie and swaps in the real cookie of the host's display before
   splicing it to the host X server. A connection with the wrong cookie is
   dropped.
-- **RDP.** The agent enables Remote Desktop, allows unlisted RemoteApp programs
-  (both the `fAllowUnlistedRemotePrograms` policy and `TSAppAllowList`'s
-  `fDisabledAllowList`) and adds the account to Remote Desktop Users when it is
-  not an administrator. It changes each setting only when it differs, and
-  leaves them changed. The CLI listens on a private unix socket and starts
-  `xfreerdp` with `/v:<that socket>`, `/app:program:<argv0>,cmd:<rest>`, and
-  the login's credentials passed through `/args-from:stdin`, never argv. It
-  passes `-clipboard`, because FreeRDP otherwise redirects the clipboard, and a
-  redirected clipboard lets the guest read what is copied on the host without
-  a paste, and set it. `app run --clipboard` passes `+clipboard` and shares it
-  both ways for that session. It
-  starts FreeRDP only once the agent says the session is ready, which waits for
-  the guest's RDP listener to accept: the first session on a machine turns
-  Remote Desktop on, and TermService takes about 40 seconds to listen. Each
-  connection FreeRDP makes becomes an `open_app_conn`, which the agent dials to
-  `127.0.0.1:3389` inside the guest.
+- **console.** The agent starts the program in the console session inside a
+  job. Its capture helper in that session copies each top-level window of the
+  job into a slot of the window device. vmlab-hv serves each slot as a surface
+  on the machine's display socket, and the CLI starts `vmlab-hv-viewer` in app
+  mode on the session's control socket and the display socket. The viewer
+  opens one host window per guest window. Pixels never cross the agent channel
+  or the lab daemon. The control socket carries the window records to the
+  viewer and its focus, raise, close, resize and file-drop requests to the
+  guest. A console session has no transport connection, so it opens no
+  `open_app_conn`. The first console session of a machine without the Red Hat
+  IVSHMEM driver installs it, as `vmlab machine install-window-driver` does,
+  and opens again. `app run --clipboard` hands the viewer the lab daemon's
+  socket and shares the clipboard both ways for that session; without it the
+  guest neither reads nor sets it. `vmlab console` keeps showing the whole
+  desktop, with the app windows on it.
 
 Waypipe runs with `--compress lz4` on both ends, because a client and server
 that disagree on compression refuse each other.
 
-Protocol diagnostics stay separate from application output. By default,
-FreeRDP's stdout and stderr go to `freerdp.log` in the private session runtime
-directory. A real failure
-prints that path and up to 20 trailing non-backtrace lines, and retains the
-log for inspection. Success, normal disconnect, and user logoff are not
-failures (FreeRDP codes 0, 1, 2, 11, and 12).
-`vmlab app run --verbose` restores protocol diagnostics to the terminal.
-Waypipe's own logs are hidden unless verbose, while the program's output,
-including stderr, remains visible. New agents advertise the log split;
-older agents keep their existing mixed output. `--detach` preserves this choice.
+Protocol diagnostics stay separate from application output. Waypipe's own
+logs are hidden unless `vmlab app run --verbose`, while the program's output,
+including stderr, remains visible. New agents advertise the log split; older
+agents keep their existing mixed output. `--detach` preserves this choice.
 
-Windows allows one session per account: client editions always, and Server
-while "Restrict each user to a single session" (`fSingleSessionPerUser`) is
-on, which is its default. A second RDP connection as the same account takes the
-session over. Its windows move to the newest FreeRDP process and the older one
-exits. So a second `app run` against the same Windows machine and account shows
-both apps, and the first `app run` returns. A Server with that policy off gives
-each `app run` its own session and connection.
-
-The waypipe and X11 sessions end when the program exits, and `app run` exits
-with its code. Interrupting `app run` closes the session, which kills the guest
-program. The RDP session ends when FreeRDP exits, and `app run` exits with
-FreeRDP's code on failure, or zero for a normal disconnect or user logoff.
-Interrupting it disconnects the Windows session rather than
-logging it off, as closing an RDP client does: the program keeps running there,
-and its windows come back with the account's next shared app on that machine.
-vmlab does not log the session off, because on a client edition it can be the
-account's console session, holding work in other programs. `--detach` hands the session
-to a helper process in its own session, like the VNC bridge (§11), and returns
-at once.
+A session ends when the program exits, and `app run` exits with its code. A
+console session ends when every process of its job has ended. Interrupting
+`app run` closes the session, which kills the guest program and, for a console
+session, every process of its job. `--detach` hands the session to a helper
+process in its own session, like the VNC bridge (§11), and returns at once.
 
 A container machine (§18) shares apps like any Linux guest. Its sockets live
 inside the container's root filesystem, where the program can reach them.
 
 ### 20.4 Configuration
 
-The host config (`config.wcl`, like `viewer` in §11 and `ffmpeg` in §11.1) can name the host-side binaries: `waypipe` for the waypipe
-client and `freerdp` for the RDP client. Unset, the CLI finds `waypipe` on
-`PATH`, and `xfreerdp3` then `xfreerdp` for FreeRDP. The lab file needs nothing.
+The host config (`config.wcl`, like `viewer` in §11 and `ffmpeg` in §11.1)
+can name the host-side binaries: `waypipe` for the waypipe client, and
+`vmlab_hv_viewer` for the viewer of a console session. Unset, the CLI finds
+`waypipe` on `PATH`, and the viewer beside `vmlab_hv` and then on `PATH`. The
+lab file needs nothing beyond the window device a Windows VM has by default.
 Sharing an app is a CLI act on a running machine, not a declaration.
 
 ### 20.5 Non-goals
@@ -2550,6 +2536,7 @@ Sharing an app is a CLI act on a running machine, not a declaration.
   no desktop to put a window on.
 - **Audio, USB and printer redirection.** The window protocols can carry some
   of these, and vmlab does not turn them on.
+- **RDP RemoteApp.** Removed by the console path (apps console AC12).
 - **Host launcher entries** (`.desktop` files) for guest apps.
 - **macOS guests and hosts.**
 

@@ -1,5 +1,5 @@
 // Creates the default login's account as SYSTEM, before `up` applies
-// autologon to it, and makes it an administrator so that RDP takes it. It
+// autologon to it, and makes it an administrator. It
 // also turns off the first sign-in animation: until that animation ends it
 // covers the new account's desktop, and the program's window under it gets
 // no keys.

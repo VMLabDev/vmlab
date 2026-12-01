@@ -9,7 +9,11 @@
 //! vCPUs. Card Z3 brings the CPU model `apple-m1` (N2): a model per vCPU
 //! in two core types and the 364 Apple registers of the page "System
 //! Register Dumps" (`cpu.rs`, `rows.rs`), asked for with `cpu_model =
-//! "apple-m1"`. EL2 comes with Z4 and Z5.
+//! "apple-m1"`. Card Z5 enters `apple-m1` at EL2 with VHE, HCR_EL2.E2H
+//! reading as one (E1), wires the two timers of EL2 to the FIQ line of each
+//! core with `VM_TMR_FIQ_ENA_EL2` deciding for the guest timers (A2b), and
+//! gives the machine its snapshots: the CPUs, the counter, every device and
+//! the Apple registers of the cores, on a disk marked `vmstate`.
 //! Card Z7 puts the description's disks and NICs on virtio-mmio transports
 //! beside the Apple devices (K9, N26): `/arm-io/virtio0` and on in the
 //! ADT, which a development build of m1n1 copies into the Linux tree as
@@ -19,10 +23,12 @@
 //! The boot stage loads the m1n1 Mach-O that the description names as its
 //! kernel (B3, B4), writes the device tree in Apple's format (V4) below it
 //! and the boot arguments (V1) above it, and starts the first CPU at the
-//! entry point with the MMU off and `x0` at the boot arguments (B5). The
-//! CPU is at EL1 (E2): by default `vmlab-v8.0` with the part number and
-//! the affinity of an M1 core, and the Apple registers that m1n1 and Linux
-//! touch as stored rows, or `apple-m1` (`cpu.rs`). The other vCPUs start off: m1n1 writes each one's reset
+//! entry point with the MMU off and `x0` at the boot arguments (B5). By
+//! default the CPU is `vmlab-v8.0` at EL1 (E2), with the part number and
+//! the affinity of an M1 core and the Apple registers that m1n1 and Linux
+//! touch as stored rows: the CPU that a hypervisor shows its guest. Under
+//! `apple-m1` (`cpu.rs`) it is at EL2, where the real chip starts its boot
+//! stage. The other vCPUs start off, at the same level: m1n1 writes each one's reset
 //! address into its CPU implementation registers and starts it through the
 //! CPU start block of the power manager, and the machine starts it there
 //! at its next poll. The reset address of the first CPU is the page of the
@@ -51,7 +57,8 @@
 //! `src/memory.c`, `src/payload.c`, `m1n1.ld`), and for card Z2 what it
 //! reads of the nodes of the AIC, the power manager, the watchdog and the
 //! CPUs (`src/aic.c`, `src/pmgr.c`, `src/wdt.c`, `src/smp.c`,
-//! `src/kboot.c`, `src/cpufreq.c`), and for card Z7 its
+//! `src/kboot.c`, `src/cpufreq.c`), for card Z5 what it does at EL2
+//! (`src/startup.c`, `src/exception.c`), and for card Z7 its
 //! `dt_transfer_virtios` (`src/kboot.c`); W4, `t8103.dtsi` of Linux for the
 //! addresses and the interrupt numbers. Read for facts, nothing copied. No
 //! Apple file and no Apple device tree (D1, V3).
@@ -88,7 +95,7 @@ use crate::error::VmmError;
 use crate::layout::MemLayout;
 use crate::memory::GuestRam;
 use crate::pci::PciRoot;
-use crate::snapshot::SnapshotRegistry;
+use crate::snapshot::{DeviceNode, DiskNode, ResetSnapshot, SnapshotRegistry};
 use crate::vcpu::VcpuHost;
 use crate::vcpu::emulated::{EmulatedVcpu, TimerLines};
 use crate::vcpu::guest_bus::GuestBus;
@@ -242,8 +249,9 @@ pub struct Peripherals {
     pmgr: Arc<Mutex<PowerManager>>,
     /// The CPU implementation registers of each CPU.
     cpu_impl: Vec<Arc<Mutex<RegisterFile>>>,
-    /// The register files that only a reset touches.
-    files: Vec<Arc<Mutex<dyn Resettable>>>,
+    /// The register files that only a reset touches, and the virtio-mmio
+    /// transports.
+    files: Vec<Arc<Mutex<dyn ResetSnapshot>>>,
     pub(crate) cores: Arc<Cores>,
     /// The reset address of the first CPU, locked (B5).
     boot_rvbar: u64,
@@ -483,7 +491,10 @@ type NamedDevice = (String, Box<dyn VirtioDevice>);
 
 /// The virtio devices of the description in the order of their slots: the
 /// disks, then the NICs.
-fn virtio_devices(desc: &MachineDescription) -> Result<Vec<NamedDevice>, VmmError> {
+fn virtio_devices(
+    desc: &MachineDescription,
+    disks: &mut Vec<DiskNode>,
+) -> Result<Vec<NamedDevice>, VmmError> {
     let unavailable =
         |device: &'static str| move |reason: String| VmmError::DeviceUnavailable { device, reason };
     let mut devices: Vec<NamedDevice> = Vec::new();
@@ -492,6 +503,15 @@ fn virtio_devices(desc: &MachineDescription) -> Result<Vec<NamedDevice>, VmmErro
             device: e.device,
             reason: e.reason,
         })?;
+        // In the disk registry of the snapshots (card Z5): every writable
+        // disk takes the internal snapshot, and the one marked `vmstate`
+        // carries RAM and the state of the machine.
+        disks.push(DiskNode {
+            id: disk.id.clone(),
+            writable: !disk.read_only,
+            vmstate: disk.vmstate,
+            image: image.clone(),
+        });
         let block = Block::new(disk.id.clone(), Box::new(crate::factory::SharedDisk(image)))
             .with_serial(&disk.id);
         let worker = QueueWorker::new(Box::new(block))
@@ -806,7 +826,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // The power manager with the CPU start block (H6), and its second block.
     let pmgr = Arc::new(Mutex::new(PowerManager::pmgr()));
     place(map::PMGR, pmgr::PMGR_SIZE, pmgr.clone())?;
-    let mut files: Vec<Arc<Mutex<dyn Resettable>>> = Vec::new();
+    let mut files: Vec<Arc<Mutex<dyn ResetSnapshot>>> = Vec::new();
     let mini = Arc::new(Mutex::new(PowerManager::mini()));
     place(map::PMGR_MINI, pmgr::MINI_STATES, mini.clone())?;
     files.push(mini);
@@ -819,12 +839,17 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
 
     // The register files of H9 and H10.
     for base in map::CPUFREQ {
-        let cpufreq = Arc::new(Mutex::new(Cpufreq::new()));
+        let cpufreq = Arc::new(Mutex::new(Cpufreq::named(format!(
+            "apple/cpufreq@{base:x}"
+        ))));
         place(base, regfile::CPUFREQ_SIZE, cpufreq.clone())?;
         files.push(cpufreq);
     }
     for (base, size) in map::PINCTRL.into_iter().chain([(map::NCO, map::NCO_SIZE)]) {
-        let file = Arc::new(Mutex::new(RegisterFile::new(size)));
+        let file = Arc::new(Mutex::new(RegisterFile::named(
+            size,
+            format!("apple/regs@{base:x}"),
+        )));
         place(base, size, file.clone())?;
         files.push(file);
     }
@@ -834,7 +859,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let boot_rvbar = (images.entry & RVBAR_ADDRESS) | RVBAR_LOCK;
     let mut cpu_impls = Vec::with_capacity(cpus);
     for id in 0..cpus {
-        let mut block = RegisterFile::new(map::CPU_IMPL_SIZE);
+        let mut block = RegisterFile::named(map::CPU_IMPL_SIZE, format!("apple/cpu-impl{id}"));
         if id == 0 {
             block.write_u64(0, boot_rvbar);
         }
@@ -845,7 +870,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
 
     // The disks and the NICs on virtio-mmio (K9, card Z7). A reset of the
     // machine resets each transport, and its device with it.
-    for (slot, (id, device)) in virtio_devices(desc)?.into_iter().enumerate() {
+    let mut disks = Vec::new();
+    for (slot, (id, device)) in virtio_devices(desc, &mut disks)?.into_iter().enumerate() {
         let (base, irq) = virtio_slot(slot);
         log::info!("apple: virtio{slot} ({id}) at {base:#x}, AIC IRQ {irq}");
         let transport = Arc::new(Mutex::new(VirtioMmio::new(
@@ -862,11 +888,6 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let bars = pci_root.lock().save_bar_states();
     let shared = VmShared::emulated(IoBus::new(), mmio_bus, pci_root, ((0, 0), (0, 0)));
     shared.set_reset_description(desc.clone());
-    shared.set_snapshot_registry(Arc::new(SnapshotRegistry {
-        digest: crate::builder::machine_digest(desc),
-        disks: Vec::new(),
-        nodes: Vec::new(),
-    }));
 
     let host: Arc<dyn VcpuHost> = shared.clone();
     let bus = GuestBus::with_roms(ram.mem.clone(), host, cpus, &[]).map_err(VmmError::Other)?;
@@ -900,6 +921,19 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 source: cpu::FIQ_TIMER_VIRTUAL,
             }),
         });
+        // The timers of EL2 too (E7, card Z5): a kernel at EL2 takes its
+        // timer from them. On the CPU of the bring-up, which has no EL2,
+        // they cannot be enabled.
+        vcpu.set_hyp_timer_lines(
+            Arc::new(FiqSource {
+                fiq: fiq.clone(),
+                source: cpu::FIQ_TIMER_HYP_PHYSICAL,
+            }),
+            Arc::new(FiqSource {
+                fiq: fiq.clone(),
+                source: cpu::FIQ_TIMER_HYP_VIRTUAL,
+            }),
+        );
         fiqs.push(fiq);
         vcpus.push(Arc::new(Mutex::new(vcpu)));
     }
@@ -918,6 +952,36 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             hooks.instruction = Some(cpu::instruction);
         }
     }
+
+    // What a snapshot keeps besides the CPUs, the clock and RAM (card Z5):
+    // every device of the machine, and the Apple registers and the fast IPI
+    // of the cores. A restore puts the clock back first (`virt/
+    // snapshot.rs`), so the watchdog and the deferred fast IPIs count on.
+    crate::snapshot::remove_stale_checkpoints(&disks).map_err(|error| {
+        VmmError::Other(format!("cleaning stale rollback checkpoints: {error}"))
+    })?;
+    let mut nodes = vec![
+        DeviceNode::Resettable(aic.clone()),
+        DeviceNode::Resettable(uart.clone()),
+        DeviceNode::Resettable(pmgr.clone()),
+        DeviceNode::Resettable(wdt.clone()),
+        DeviceNode::Plain(Arc::new(Mutex::new(cpu::CoresSnapshot(cores.clone())))),
+    ];
+    nodes.extend(
+        cpu_impls
+            .iter()
+            .map(|block| DeviceNode::Resettable(block.clone())),
+    );
+    nodes.extend(
+        files
+            .iter()
+            .map(|file| DeviceNode::Resettable(file.clone())),
+    );
+    shared.set_snapshot_registry(Arc::new(SnapshotRegistry {
+        digest: crate::builder::machine_digest(desc),
+        disks,
+        nodes,
+    }));
 
     let virt = Arc::new(Virt {
         vcpus: vcpus.clone(),
