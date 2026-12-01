@@ -335,7 +335,9 @@ impl Controls {
             mmu_tbi_of_instructions(self.tcr) != 0
         };
         let upper = pointer >> if either { 55 } else { 63 } & 1 != 0;
-        let bottom = self.bottom(upper);
+        // The size of the half that the bit 55 selects, as QEMU's `max`
+        // takes it (the lockstep of card Y13).
+        let bottom = self.bottom(pointer & 1 << 55 != 0);
         let extended = Self::extended(pointer, top, bottom, upper);
         let mut code = self.function.compute(extended, modifier, key.0, key.1);
         let low = pointer & ((1 << bottom) - 1);
