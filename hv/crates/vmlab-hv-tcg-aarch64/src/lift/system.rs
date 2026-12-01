@@ -71,10 +71,11 @@ pub fn special_return(b: &mut Builder, record: Record) -> Lifted {
 }
 
 /// The hint space. On this CPU every hint is a NOP but `WFI`, and `WFE` at
-/// EL0, which SCTLR_EL1 can trap.
+/// EL0, which SCTLR_EL1 can trap, and in a guest, which HCR_EL2.TWE can
+/// trap (E9 of phase asahi).
 pub fn hint(b: &mut Builder, _record: Record, f: &HintI) -> Lifted {
     match f.imm & 0x7f {
-        2 if b.context().el == 0 => trap(b, Trap::Wfe),
+        2 if b.context().el == 0 || b.context().guest => trap(b, Trap::Wfe),
         3 => trap(b, Trap::Wfi),
         _ => Lifted::Next,
     }
