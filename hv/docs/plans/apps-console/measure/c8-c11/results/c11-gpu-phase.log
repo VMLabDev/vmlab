@@ -1,0 +1,41 @@
+lock: got after 0 s at 2026-12-01T12:41:26+10:00
+== up 2026-12-01T02:41:26+00:00
+WARNING: vmlab-hv at /usr/local/bin/vmlab-hv is not a bundle launcher (bin/vmlab-hv beside libexec/virgl_render_server), so virglrenderer starts its build-time Venus render server, which may lack the bundle's patches — set host { vmlab_hv = … } to a bundle's bin/vmlab-hv
+win: provision scripts/account.ws
+win: e2e-account dev add: exit 2
+win: e2e-account dev admin: exit 2
+win: e2e-account first sign-in animation off: exit 0
+lab "c1441-w3d" is up
+  win  vm        running -  x86_64/windows-11@26100.1742.11#win3d
+      state=running ready=yes cached=yes diverged=yes hypervisor=vmlab variant=win3d arch=x86_64 cpus=4 memory=8GiB agent=unknown host_gpu=AMD1 keepawake=off env=VK_ADD_IMPLICIT_LAYER_PATH=/root/.local/share/vmlab/vk-layer/5c4f26c778096714,VK_LOADER_DRIVERS_SELECT=*radeon*,VMLAB_VK_PCI_ADDRESS=0000:72:00.0
+== guest GPU 2026-12-01T02:41:39+00:00
+
+Name                             Status
+----                             ------
+Yttrium VirtIO GPU 3D controller OK    
+
+
+
+{"level":"INFO","message":"using provided GPU path \"/dev/dri/renderD129\"","target":"rutabaga_gfx::virgl_renderer","thread":"virtio-gpu-renderer","unix_ns":1796092887071008498,"vcpu":null}
+amdgpu: os_same_file_description couldn't determine if two DRM fds reference the same file description.
+{"level":"INFO","message":"gl_version 46 - core profile enabled\n","target":"rutabaga_gfx::virgl_renderer","thread":"virtio-gpu-renderer","unix_ns":1796092887094046759,"vcpu":null}
+{"level":"INFO","message":"proxy: proxy server with pid 12223","target":"rutabaga_gfx::virgl_renderer","thread":"virtio-gpu-renderer","unix_ns":1796092887101304293,"vcpu":null}
+{"level":"INFO","message":"virtio-gpu: the guest takes its vblank from the host frame clock (tick 1)","target":"vmlab_hv_devices::virtio::gpu::vblank","thread":"vga.gpu-vblank","unix_ns":1796092893785466689,"vcpu":null}
+{"level":"INFO","message":"GPU readback renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, LLVM 19.1.7, DRM 3.64, 7.3.1-1-cachyos)","target":"vmlab_hv_devices::virtio::gpu::scanout","thread":"virtio-gpu-renderer","unix_ns":179609289382594754
+{"level":"INFO","message":"virtio-gpu: the guest flips through the host-ordered flip (frame 1)","target":"vmlab_hv_devices::virtio::gpu","thread":"vcpu-1","unix_ns":1796092893852349447,"vcpu":1}
+== proof 2026-12-01T02:41:42+00:00
+[02:41:46] STEP host window with the guest title: pass
+[02:41:48] STEP the window's picture (magenta): pass
+[02:41:52] STEP typed text reaches the program: pass
+[02:41:53] STEP a click lands on the button: pass
+[02:41:53] STEP a second host window: pass
+[02:41:53] STEP the second window's picture (cyan): pass
+[02:41:53] STEP clipboard host to guest: pass
+[02:41:55] STEP clipboard guest to host: pass
+[02:41:56] STEP exit code 7 and the windows close: pass
+[02:41:56] PROOF PASSED
+/out/c11/guest-end.png
+== down 2026-12-01T02:41:56+00:00
+lab "c1441-w3d" is down (clones retained)
+proof-exit=0
+lock: released at 2026-12-01T12:42:00+10:00, held 34 s, phase rc=0

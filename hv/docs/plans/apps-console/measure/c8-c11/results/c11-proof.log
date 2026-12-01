@@ -1,0 +1,76 @@
+[02:41:42] $ vmlab exec --user SYSTEM win -- cmd.exe /c del /f /q C:\Users\Public\e2e\typed.txt
+[02:41:42]   Could Not Find C:\Users\Public\e2e\typed.txt
+[02:41:42] $ vmlab exec --user SYSTEM win -- cmd.exe /c del /f /q C:\Users\Public\e2e\clicked.txt
+[02:41:42]   Could Not Find C:\Users\Public\e2e\clicked.txt
+[02:41:42] $ vmlab exec --user SYSTEM win -- cmd.exe /c del /f /q C:\Users\Public\e2e\quit.txt
+[02:41:42]   Could Not Find C:\Users\Public\e2e\quit.txt
+[02:41:42] $ vmlab exec --user SYSTEM win -- cmd.exe /c del /f /q C:\Users\Public\e2e\picked.txt
+[02:41:42]   Could Not Find C:\Users\Public\e2e\picked.txt
+[02:41:42] $ vmlab exec --user SYSTEM win -- cmd.exe /c del /f /q C:\Users\Public\e2e\size.txt
+[02:41:42]   Could Not Find C:\Users\Public\e2e\size.txt
+[02:41:42] $ vmlab app run --via console --clipboard win -- powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Users\Public\e2e\e2eapp.ps1 &  (WAYLAND_DISPLAY=None, no DISPLAY)
+[02:41:46] STEP host window with the guest title: pass
+[02:41:46] host window (639, 284, 642, 512, 'dev.vmlab.viewer')
+[02:41:46] pixel of `vmlab-e2e-console` at 0.40: (0, 0, 0), want (255, 0, 255)
+[02:41:48] pixel of `vmlab-e2e-console` at 0.40: (255, 0, 255), want (255, 0, 255)
+[02:41:48] STEP the window's picture (magenta): pass
+[02:41:48] $ grim /out/c11/host-first.png
+[02:41:49] $ vmlab vm screenshot win /out/c11/guest-first.png
+[02:41:49]   /out/c11/guest-first.png
+[02:41:49] $ swaymsg [title="^vmlab-e2e-console - win$"] focus
+[02:41:49]   [
+    {
+      "success": true
+    }
+  ]
+[02:41:49] seat input: click 659 488
+[02:41:50] $ vmlab vm screenshot win /out/c11/guest-before-typing.png
+[02:41:50]   /out/c11/guest-before-typing.png
+[02:41:50] seat input: hello42
+[02:41:50] $ vmlab exec --user SYSTEM win -- cmd.exe /c type C:\Users\Public\e2e\typed.txt
+[02:41:50]   hel
+[02:41:52] $ vmlab exec --user SYSTEM win -- cmd.exe /c type C:\Users\Public\e2e\typed.txt
+[02:41:52]   hello42
+[02:41:52] STEP typed text reaches the program: pass
+[02:41:52] seat input: click 960 736
+[02:41:53] $ vmlab exec --user SYSTEM win -- cmd.exe /c type C:\Users\Public\e2e\clicked.txt
+[02:41:53]   clicked
+[02:41:53] STEP a click lands on the button: pass
+[02:41:53] STEP a second host window: pass
+[02:41:53] pixel of `vmlab-e2e-second` at 0.50: (0, 255, 255), want (0, 255, 255)
+[02:41:53] STEP the second window's picture (cyan): pass
+[02:41:53] $ grim /out/c11/host-second.png
+[02:41:53] $ swaymsg [title="^vmlab-e2e-second - win$"] focus
+[02:41:53]   [
+    {
+      "success": true
+    }
+  ]
+[02:41:53] $ swaymsg [title="^vmlab-e2e-console - win$"] focus
+[02:41:53]   [
+    {
+      "success": true
+    }
+  ]
+[02:41:53] $ vmlab clipboard get win
+[02:41:53]   host-clip-71
+[02:41:53] STEP clipboard host to guest: pass
+[02:41:53] $ vmlab clipboard set win guest-clip-93
+[02:41:53]   copied 13 bytes to "win" clipboard
+[02:41:53] $ wl-paste -n
+[02:41:53]   host-clip-71
+[02:41:55] $ wl-paste -n
+[02:41:55]   guest-clip-93
+[02:41:55] STEP clipboard guest to host: pass
+[02:41:55] $ vmlab exec --user SYSTEM win -- cmd.exe /c echo quit> C:\Users\Public\e2e\quit.txt
+[02:41:56] STEP exit code 7 and the windows close: pass
+[02:41:56] RESULT host window with the guest title | pass | 4s
+[02:41:56] RESULT the window's picture (magenta) | pass | 2s
+[02:41:56] RESULT typed text reaches the program | pass | 4s
+[02:41:56] RESULT a click lands on the button | pass | 1s
+[02:41:56] RESULT a second host window | pass | 0s
+[02:41:56] RESULT the second window's picture (cyan) | pass | 0s
+[02:41:56] RESULT clipboard host to guest | pass | 1s
+[02:41:56] RESULT clipboard guest to host | pass | 2s
+[02:41:56] RESULT exit code 7 and the windows close | pass | 0s
+[02:41:56] PROOF PASSED

@@ -1,0 +1,47 @@
+[
+ [
+  "host window with the guest title",
+  "pass",
+  "4s"
+ ],
+ [
+  "the window's picture (magenta)",
+  "pass",
+  "2s"
+ ],
+ [
+  "typed text reaches the program",
+  "pass",
+  "4s"
+ ],
+ [
+  "a click lands on the button",
+  "pass",
+  "1s"
+ ],
+ [
+  "a second host window",
+  "pass",
+  "0s"
+ ],
+ [
+  "the second window's picture (cyan)",
+  "pass",
+  "0s"
+ ],
+ [
+  "clipboard host to guest",
+  "pass",
+  "1s"
+ ],
+ [
+  "clipboard guest to host",
+  "pass",
+  "2s"
+ ],
+ [
+  "exit code 7 and the windows close",
+  "pass",
+  "0s"
+ ]
+]

@@ -1,0 +1,5 @@
+import <vmlab-host.wcl>
+
+// card 1441: the one host GPU this container may use, the Radeon at
+// 0000:72:00.0 (renderD129). The container is given no other render node.
+gpu "AMD1" { address = "0000:72:00.0" }
