@@ -674,8 +674,7 @@ pub const ROWS: &[Row] = &[
     // EL2 reads and writes them at every entry of a guest. Stored; no
     // virtual interrupt comes from a list register, and ICH_HCR_EL2 reads
     // zero (above): the interface is not enabled.
-    stored("ICC_SRE_EL1", encoding(3, 0, 12, 12, 5), ICC_SRE_RAO, 0)
-        .needs(Extensions::GICV3_VCPU),
+    stored("ICC_SRE_EL1", encoding(3, 0, 12, 12, 5), ICC_SRE_RAO, 0).needs(Extensions::GICV3_VCPU),
     stored("ICC_SRE_EL2", encoding(3, 4, 12, 9, 5), ICC_SRE_RAO | 8, 8)
         .at_el2()
         .needs(Extensions::GICV3_VCPU),
@@ -1815,8 +1814,16 @@ pub fn read(row: usize, state: &State, environment: &Environment) -> u64 {
         Special::Isr if state.context.guest => {
             let hcr = system.regs[reg::HCR_EL2];
             let (virq, vfiq) = crate::exception::virtual_lines(state);
-            let irq = if hcr & HCR_IMO != 0 { virq } else { environment.irq };
-            let fiq = if hcr & HCR_FMO != 0 { vfiq } else { environment.fiq };
+            let irq = if hcr & HCR_IMO != 0 {
+                virq
+            } else {
+                environment.irq
+            };
+            let fiq = if hcr & HCR_FMO != 0 {
+                vfiq
+            } else {
+                environment.fiq
+            };
             u64::from(irq) << 7 | u64::from(fiq) << 6
         }
         Special::Isr => u64::from(environment.irq) << 7 | u64::from(environment.fiq) << 6,
@@ -1829,9 +1836,11 @@ pub fn read(row: usize, state: &State, environment: &Environment) -> u64 {
             environment.count.wrapping_sub(state.virtual_offset())
         }
         Special::Counter => environment.count,
-        Special::TimerControl(which) => system.timers[usize::from(which)].control(
-            timer::count_of(which, environment.count, state.virtual_offset()),
-        ),
+        Special::TimerControl(which) => system.timers[usize::from(which)].control(timer::count_of(
+            which,
+            environment.count,
+            state.virtual_offset(),
+        )),
         Special::TimerCompare(which) => system.timers[usize::from(which)].compare,
         Special::TimerValue(which) => system.timers[usize::from(which)].value(timer::count_of(
             which,
