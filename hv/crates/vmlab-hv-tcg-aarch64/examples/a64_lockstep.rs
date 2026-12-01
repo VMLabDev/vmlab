@@ -1523,6 +1523,12 @@ fn translated_rounds(
         "stores of several parts that faulted after a different count of parts on the two sides: {}",
         run.follower.partial_stores
     );
+    if run.follower.crossed_stage2_device > 0 {
+        println!(
+            "rounds that ended at an alignment fault of an access that leaves its 4K page from Device memory of stage 2 alone, not followed: {}",
+            run.follower.crossed_stage2_device
+        );
+    }
     println!(
         "loads of several vector registers that faulted with other values in those registers on the two sides: {}",
         run.follower.partial_loads

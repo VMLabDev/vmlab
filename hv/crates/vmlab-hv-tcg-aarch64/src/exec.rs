@@ -390,6 +390,11 @@ struct Side {
     ended_code: u64,
     /// The counts of `JitCounts::machine`.
     machine: MachineCounts,
+    /// An alignment fault of an access that leaves its 4K page, from Device
+    /// memory of stage 2 alone (`alignment_fault`): QEMU's `max` takes some
+    /// of those as of stage 1 and some as of stage 2, and the lockstep
+    /// `el2-s2` does not follow them (card Z20 of phase asahi).
+    crossed_stage2_device: bool,
 }
 
 /// What a CPU of a machine of more than one did that the others see (3e
@@ -480,6 +485,7 @@ impl Side {
             shootdown: None,
             ended_code: 0,
             machine: MachineCounts::default(),
+            crossed_stage2_device: false,
         }
     }
 
@@ -868,6 +874,7 @@ impl Side {
         // first, and takes the alignment fault as one of stage 1.
         let in_first = 0x1000 - (va & 0xfff);
         if u64::from(bytes) > in_first {
+            self.crossed_stage2_device = true;
             let next = va.wrapping_add(in_first);
             if let Err(Miss::Fault(fault)) = self.mmu.translate(memory, next, kind, user) {
                 return (fault, next);
@@ -5846,6 +5853,14 @@ impl<M: Memory> Cpu<M> {
     pub fn walk_trace(&mut self, va: u64) -> (Vec<(u64, u64)>, Option<u64>) {
         self.side.mmu.sync(&self.state);
         self.side.mmu.trace(&mut self.memory, va)
+    }
+
+    /// Whether the last exception was an alignment fault of an access that
+    /// left its 4K page from Device memory of stage 2 alone, which the
+    /// lockstep `el2-s2` does not follow (card Z20 of phase asahi). The
+    /// mark clears.
+    pub fn take_crossed_stage2_device(&mut self) -> bool {
+        std::mem::take(&mut self.side.crossed_stage2_device)
     }
 
     /// The count of translations that the TLB of the CPU holds.

@@ -241,6 +241,11 @@ pub struct Follower {
     /// different count of parts on the two sides. Our memory took QEMU's
     /// bytes there.
     pub partial_stores: u64,
+    /// Rounds of the group `el2-s2` that ended at an alignment fault of an
+    /// access that leaves its 4K page from Device memory of stage 2 alone
+    /// (card Z20 of phase asahi): QEMU 11.1.3 takes some as of stage 1 and
+    /// some as of stage 2, by a rule that its answers do not show.
+    pub crossed_stage2_device: u64,
     /// The system registers that the leader sends with each instruction.
     pub compared: Vec<Compared>,
     /// The exceptions that both sides took in the rounds of system
@@ -524,6 +529,7 @@ impl Follower {
             stale,
             monitor_stale: false,
             partial_stores: 0,
+            crossed_stage2_device: 0,
             compared: Vec::new(),
             exceptions: BTreeMap::new(),
             translated: false,
@@ -1387,6 +1393,11 @@ impl Follower {
                                 | Exception::InstructionAbort(status)
                         ) if status & 0x38 == 0x10
                     );
+                    if self.translated && self.cpu.take_crossed_stage2_device() {
+                        self.crossed_stage2_device += 1;
+                        self.interrupt(&[])?;
+                        return Ok(Stepped::End(End::Device));
+                    }
                     let undefined = matches!(taken.cause, Cause::Exception(Exception::Undefined));
                     let (kind, to) = match self.expect(taken.from, seen)? {
                         Ok(found) => found,
