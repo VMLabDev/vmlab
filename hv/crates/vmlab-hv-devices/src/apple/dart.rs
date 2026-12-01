@@ -45,9 +45,11 @@
 //! - A write that the TLB does not allow is dropped, and ERROR takes the
 //!   stream, the address and the code (no TTBR, no first-level entry, no
 //!   page entry, or a write fault), when it holds no error already; the
-//!   interrupt is high while the flag is set. A read that the TLB does not
-//!   allow reads zeros and is not reported (mark D: the window is plain
-//!   memory, and a device read leaves no trace in it).
+//!   interrupt is high while the flag is set. A read is not checked (mark
+//!   D: the window is plain memory, and a device read leaves no trace in
+//!   it): a page that the tables do not map reads zeros, and a page that
+//!   may be written and not read (bit 8, which Linux sets on a buffer that
+//!   the device only fills) reads the RAM behind it.
 //! - The subpage protection of an entry (bits 63 to 40, which Linux sets to
 //!   the whole page) and the DAPF are not modelled (mark D).
 //!
@@ -337,7 +339,12 @@ impl Dart {
             }
             for (j, bytes) in table.chunks_exact(8).enumerate() {
                 let pte = u64::from_le_bytes(bytes.try_into().unwrap());
-                if pte & PTE_VALID == 0 || pte & PTE_NO_READ != 0 {
+                // A page that may be neither read nor written is no page.
+                // One that may be written and not read (a buffer that the
+                // device fills) is in the window: a read of it is not
+                // checked.
+                let neither = PTE_NO_READ | PTE_NO_WRITE;
+                if pte & PTE_VALID == 0 || pte & neither == neither {
                     continue;
                 }
                 pages.insert(

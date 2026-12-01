@@ -270,10 +270,21 @@ fn a_page_without_write_is_read_and_a_write_to_it_faults() {
     assert_eq!(rig.window_read(IOVA), 7);
     assert_eq!(rig.read(reg::ERROR), ERROR_FLAG | Fault::Write.code());
     assert!(rig.level());
-    // A page without read is not in the window.
-    rig.map(IOVA + PAGE, DATA, PTE_NO_READ);
+    rig.write(reg::ERROR, ERROR_FLAG | Fault::Write.code());
+    assert!(!rig.level());
+    // A page without read, which Linux maps for a buffer that the device
+    // fills, takes the device's writes.
+    rig.map(IOVA + PAGE, DATA + PAGE, PTE_NO_READ);
     rig.invalidate(1);
-    assert_eq!(rig.window_read(IOVA + PAGE), 0);
+    rig.window_write(IOVA + PAGE + 8, 0x0bad_f00d);
+    assert_eq!(rig.ram_read(DATA + PAGE + 8), 0x0bad_f00d);
+    assert_eq!(rig.read(reg::ERROR), 0);
+    // A page with neither is no page.
+    rig.map(IOVA + 2 * PAGE, DATA + 2 * PAGE, PTE_NO_READ | PTE_NO_WRITE);
+    rig.invalidate(1);
+    rig.window_write(IOVA + 2 * PAGE, 1);
+    assert_eq!(rig.ram_read(DATA + 2 * PAGE), 0);
+    assert_eq!(rig.read(reg::ERROR), ERROR_FLAG | Fault::NoPte.code());
 }
 
 #[test]
