@@ -321,6 +321,29 @@ fn open_console(mux: &Mux, platform: &dyn Platform, id: u32, spec: AppSpec, logo
     });
 }
 
+/// The refusal of a console session on Windows Server Core (template rebuild
+/// F2), from the guest's `InstallationType` under
+/// `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`: `Server Core`
+/// there, `Server` with the Desktop Experience, `Client` on a desktop
+/// Windows. Server Core has no desktop capture stack, so the capture helper
+/// could only fail later, with a WARP Direct3D error on Server 2022 and an
+/// unregistered `Windows.Graphics.Capture` class on Server 2025. The
+/// refusal comes before anything starts, and names the edition and what is
+/// left: there is no other window protocol for a Windows guest since RDP
+/// RemoteApp was removed (AC12).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn server_core_refusal(installation_type: Option<&str>) -> Option<String> {
+    let kind = installation_type?.trim();
+    kind.eq_ignore_ascii_case("Server Core").then(|| {
+        "app: this guest runs Windows Server Core, which has no desktop capture stack \
+         (no Windows.Graphics.Capture and no WARP Direct3D device), so the console path \
+         cannot show its windows; vmlab has no other way to share apps from a Windows \
+         guest since RDP RemoteApp was removed: use a Windows Server with the Desktop \
+         Experience, or run the program with `vmlab exec` or `vmlab shell`"
+            .to_string()
+    })
+}
+
 /// Serve a started console session on channel `id`, registered already.
 fn serve_console(
     mux: &Mux,
@@ -1390,3 +1413,25 @@ pub(crate) use parking::{
     FAMILY_LOCAL, FAMILY_WILD, Protocol, give, listen, waypipe_argv, x11_dir,
     x11_dir_owner_trusted, xauthority,
 };
+
+#[cfg(test)]
+mod server_core_tests {
+    use super::server_core_refusal;
+
+    /// Server Core is refused by name, before the capture helper can fail;
+    /// the Desktop Experience, a desktop Windows and an unknown edition are
+    /// let through to the helper.
+    #[test]
+    fn server_core_refuses_a_console_session_by_name() {
+        for kind in ["Server Core", "server core", " Server Core "] {
+            let why = server_core_refusal(Some(kind)).expect("Server Core is refused");
+            assert!(why.starts_with("app: "), "{why}");
+            assert!(why.contains("Windows Server Core"), "{why}");
+            assert!(why.contains("RDP RemoteApp was removed"), "{why}");
+            assert!(why.contains("Desktop Experience"), "{why}");
+        }
+        for kind in [Some("Server"), Some("Client"), Some(""), None] {
+            assert_eq!(server_core_refusal(kind), None, "{kind:?}");
+        }
+    }
+}

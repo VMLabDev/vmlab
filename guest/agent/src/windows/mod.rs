@@ -180,6 +180,10 @@ impl crate::mux::Platform for WindowsPlatform {
     }
 
     fn app_console(&self) -> Result<crate::app::ConsoleStart, String> {
+        let kind = sysinfo::reg_str("InstallationType");
+        if let Some(why) = crate::app::server_core_refusal(kind.as_deref()) {
+            return Err(why);
+        }
         Ok(std::sync::Arc::new(appwin::console::open))
     }
 
