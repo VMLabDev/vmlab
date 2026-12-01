@@ -11,13 +11,15 @@
 # Card Z11 adds the 16K Linux of the stage z11 and its disk image, the
 # root on the ANS2. Card Z14 adds the 16K Linux of the stage z14, with the
 # DWC3 hosts and the USB network functions, whose test tree names the DWC3s
-# and their DARTs. Card Z20 adds the 16K Linux of the stage z20, with KVM
+# and their DARTs. Card Z17 adds the 16K Linux of the stage z17, with the
+# simple framebuffer, the text console and USB HID. Card Z20 adds the 16K Linux of the stage z20, with KVM
 # and the small guest of scripts/asahi-kvm-guest.sh. Nothing is committed.
 #
 # Usage: hv/scripts/asahi-g1.sh <directory>
 # Prints the directory `inputs` in it, with m1n1.macho, proxyclient,
 # linux.macho, linux16k.macho, linux-z6.macho, linuxz8.macho,
 # linux-z13.macho, linux-z11.macho, root-z11.img, linux-z14.macho,
+# linux-z17.macho,
 # linux-z20.macho and uboot.macho.
 set -euo pipefail
 
@@ -38,6 +40,7 @@ linuxz8=$("$here/asahi-linux.sh" "$dir/linuxz8" "$src/build/m1n1.macho" z8)
 linuxz13=$("$here/asahi-linux.sh" "$dir/linux-z13" "$src/build/m1n1.macho" z13)
 linuxz11=$("$here/asahi-linux.sh" "$dir/linux-z11" "$src/build/m1n1.macho" z11)
 linuxz14=$("$here/asahi-linux.sh" "$dir/linux-z14" "$src/build/m1n1.macho" z14)
+linuxz17=$("$here/asahi-linux.sh" "$dir/linux-z17" "$src/build/m1n1.macho" z17)
 kvmguest=$("$here/asahi-kvm-guest.sh" "$dir/kvm-guest")
 linuxz20=$("$here/asahi-linux.sh" "$dir/linux-z20" "$src/build/m1n1.macho" z20 "$kvmguest")
 uboot=$("$here/asahi-uboot.sh" "$dir/u-boot" "$src/build/m1n1.macho" "$(dirname "$linux16k")/t8103-j274.dtb")
@@ -54,6 +57,7 @@ ln -sfn "$linuxz13" "$inputs/linux-z13.macho"
 ln -sfn "$linuxz11" "$inputs/linux-z11.macho"
 ln -sfn "$(dirname "$linuxz11")/root.img" "$inputs/root-z11.img"
 ln -sfn "$linuxz14" "$inputs/linux-z14.macho"
+ln -sfn "$linuxz17" "$inputs/linux-z17.macho"
 ln -sfn "$linuxz20" "$inputs/linux-z20.macho"
 ln -sfn "$uboot" "$inputs/uboot.macho"
 echo "$inputs"
