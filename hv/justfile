@@ -102,7 +102,7 @@ tcg-a64-plugin-build:
 	@mkdir -p target/tcg
 	gcc -O2 -Wall -Werror -shared -fPIC $(pkg-config --cflags glib-2.0) -o target/tcg/a64lock.so {{a64_crate}}/plugin/a64lock.c
 
-# Run the aarch64 instruction lockstep against QEMU for a group (DESIGN.md O3: c1, dp-immediate, branch, fp, which also compares V0 to V31, FPSR and FPCR, simd, crypto and c7, which do too, system, which also takes the exceptions and compares the system registers, mmu, which runs with the MMU on over random translation tables of the 4K and 64K granules and also compares the memory writes, walk, which does that for the 16K and 64K granules against QEMU's -cpu max, and with the leader max for vmlab-v8.5 on the 16K granule alone (phase-aarch64-v8x K4, K5), atomic, the LSE atomics with their memory compared, for the leaders neoverse-n1 and max, card Y4, or el2 and el2-mmu, the streams of system and mmu at EL2 with E2H and TGE for the leader max with virtualization=on, asahi Z4); leader is the CPU of QEMU (cortex-a53, neoverse-n1, or max without SVE, SME and pointer authentication, card Y2); traces are files of the measure plugin with the executed encodings, separated by spaces; executed is a corpus file that takes one entry for each executed encoding of a set after Armv8.0 (phase-aarch64-v8x T7)
+# Run the aarch64 instruction lockstep against QEMU for a group (DESIGN.md O3: c1, dp-immediate, branch, fp, which also compares V0 to V31, FPSR and FPCR, simd, crypto and c7, which do too, system, which also takes the exceptions and compares the system registers, mmu, which runs with the MMU on over random translation tables of the 4K and 64K granules and also compares the memory writes, walk, which does that for the 16K and 64K granules against QEMU's -cpu max, and with the leader max for vmlab-v8.5 on the 16K granule alone (phase-aarch64-v8x K4, K5), atomic, the LSE atomics with their memory compared, for the leaders neoverse-n1 and max, card Y4, el2 and el2-mmu, the streams of system and mmu at EL2 with E2H and TGE for the leader max with virtualization=on, asahi Z4, or bti, the streams of mmu with guarded pages, landing pads and every indirect branch for the leader max-bti, phase-aarch64-v8x Y14); leader is the CPU of QEMU (cortex-a53, neoverse-n1, or max without SVE, SME and pointer authentication, card Y2, which max-bti also is, with our core as vmlab-v8.5-bti); traces are files of the measure plugin with the executed encodings, separated by spaces; executed is a corpus file that takes one entry for each executed encoding of a set after Armv8.0 (phase-aarch64-v8x T7)
 [group('tcg')]
 tcg-a64-lockstep group='c1' per_class='100000' seed='1' traces='' corpus='' samples='3' leader='cortex-a53' executed='': tcg-a64-plugin-build
 	#!/usr/bin/env bash
@@ -358,6 +358,19 @@ asahi-z2 dir='target/asahi-z2':
 	cargo build --release -p vmlab-hv
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_M1N1="$src/build/m1n1.macho" VMLAB_HV_TEST_APPLE_LINUX="$boot" VMLAB_HV_TEST_APPLE_PROXYCLIENT="$src/proxyclient" VMLAB_HV_TEST_APPLE_P4="uv run --no-project --with pyserial==3.5 --with construct==2.10.70 python3 -I $PWD/scripts/asahi-proxy-p4.py" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1
+
+# Run the proof of asahi Z3 at the seam: m1n1 v1.9.9 and Linux with its initramfs of Z2, built from their pinned sources in dir (P7), on the machine with cpu_model apple-m1 at 8 vCPUs; m1n1 names both core types with no undefined register in the log, and Linux prints the feature line of the model
+[group('test')]
+asahi-z3 dir='target/asahi-z2':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	boot=$(scripts/asahi-linux.sh "{{dir}}/linux" "$src/build/m1n1.macho")
+	[ -n "$boot" ] && [ -s "$boot" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_LINUX="$boot" cargo test --release -p vmlab-hv-tests --test s1_apple m1n1_names_both_core_types -- --nocapture --test-threads 1
 
 # Run the proof of asahi Z7: m1n1 v1.9.9 (a development build) and Linux with virtio-mmio built from their pinned sources in dir (P7), with an ext4 root image; Linux mounts its root from virtio-blk beside the Apple devices and gets a DHCP lease on virtio-net
 [group('test')]

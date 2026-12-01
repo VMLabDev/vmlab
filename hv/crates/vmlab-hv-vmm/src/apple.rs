@@ -6,7 +6,10 @@
 //! each core with the fast IPI (H5, A2a, `cpu.rs`), the power manager with
 //! the CPU start block (H6), the watchdog (H7), the CPU implementation
 //! registers (H8) and the register files of H9 and H10, and up to eight
-//! vCPUs. The CPU model `apple-m1` comes with Z3, EL2 with Z4 and Z5.
+//! vCPUs. Card Z3 brings the CPU model `apple-m1` (N2): a model per vCPU
+//! in two core types and the 364 Apple registers of the page "System
+//! Register Dumps" (`cpu.rs`, `rows.rs`), asked for with `cpu_model =
+//! "apple-m1"`. EL2 comes with Z4 and Z5.
 //! Card Z7 puts the description's disks and NICs on virtio-mmio transports
 //! beside the Apple devices (K9, N26): `/arm-io/virtio0` and on in the
 //! ADT, which a development build of m1n1 copies into the Linux tree as
@@ -17,9 +20,9 @@
 //! kernel (B3, B4), writes the device tree in Apple's format (V4) below it
 //! and the boot arguments (V1) above it, and starts the first CPU at the
 //! entry point with the MMU off and `x0` at the boot arguments (B5). The
-//! CPU is `vmlab-v8.0` at EL1 (E2) with the part number and the affinity of
-//! an M1 core, and the Apple registers that m1n1 and Linux touch as stored
-//! rows (`cpu.rs`). The other vCPUs start off: m1n1 writes each one's reset
+//! CPU is at EL1 (E2): by default `vmlab-v8.0` with the part number and
+//! the affinity of an M1 core, and the Apple registers that m1n1 and Linux
+//! touch as stored rows, or `apple-m1` (`cpu.rs`). The other vCPUs start off: m1n1 writes each one's reset
 //! address into its CPU implementation registers and starts it through the
 //! CPU start block of the power manager, and the machine starts it there
 //! at its next poll. The reset address of the first CPU is the page of the
@@ -54,6 +57,7 @@
 //! Apple file and no Apple device tree (D1, V3).
 
 pub mod cpu;
+mod rows;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -358,7 +362,6 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         (desc.floppy.is_some(), "floppy"),
         (desc.applesmc.is_some(), "applesmc"),
         (!desc.hyperv.is_empty(), "hyperv"),
-        (desc.cpu_model.is_some(), "cpu_model"),
         (desc.gic.is_some(), "gic"),
         (!desc.fw_cfg.is_empty(), "fw_cfg"),
         (!desc.serial_log_port.is_com1(), "serial_log_port"),
@@ -367,6 +370,11 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         return Err(invalid(format!(
             "`{name}` is not a part of the Apple M1 machine yet"
         )));
+    }
+    if cpu::Model::named(desc.cpu_model.as_deref()).is_none() {
+        return Err(invalid(
+            "cpu_model of an apple machine is vmlab-v8.0, the default, or apple-m1",
+        ));
     }
     validate_virtio(desc)?;
     match desc.ports.as_slice() {
@@ -895,13 +903,20 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         fiqs.push(fiq);
         vcpus.push(Arc::new(Mutex::new(vcpu)));
     }
-    // The Apple registers of each core: the stored rows and the fast IPI.
-    let cores = Arc::new(Cores::new(fiqs, counter));
+    // The Apple registers of each core and the fast IPI; the Apple
+    // instructions of `apple-m1`.
+    let model = cpu::Model::named(desc.cpu_model.as_deref()).unwrap_or(cpu::Model::Bringup);
+    let cores = Arc::new(Cores::with_model(model, fiqs, counter));
     for (id, vcpu) in vcpus.iter().enumerate() {
         let cores = cores.clone();
-        vcpu.lock().cpu().hooks.register = Some(Arc::new(move |state, encoding, write| {
+        let mut vcpu = vcpu.lock();
+        let hooks = &mut vcpu.cpu().hooks;
+        hooks.register = Some(Arc::new(move |state, encoding, write| {
             cores.register(id, state, encoding, write)
         }));
+        if model == cpu::Model::AppleM1 {
+            hooks.instruction = Some(cpu::instruction);
+        }
     }
 
     let virt = Arc::new(Virt {
@@ -921,7 +936,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         images: Mutex::new(images),
         audio: None,
         audio_ns: Mutex::new(None),
-        model: &vmlab_hv_tcg_aarch64::sysreg::V8_0,
+        models: (0..cpus).map(|id| model.cpu(id)).collect(),
         raspi: None,
         apple: Some(Peripherals {
             uart,

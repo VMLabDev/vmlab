@@ -202,6 +202,17 @@ pub struct State {
     /// PSTATE.SSBS (N13): stored, this core does not speculate. Bit 12 of
     /// an SPSR. Only a model with SSBS sets it.
     pub ssbs: bool,
+    /// PSTATE.BTYPE (BTI, N16 of phase-aarch64-v8x): the kind of the
+    /// indirect branch that the last instruction was, which the next one
+    /// is checked against where its page is guarded. Bits 11 and 10 of an
+    /// SPSR. Only a model with `Extensions::BTI` sets it.
+    pub btype: u8,
+    /// PSTATE.BTYPE while the instruction that it is checked against runs:
+    /// the loop clears `btype` before it runs that instruction alone, and
+    /// an exception that the instruction takes saves this value in its
+    /// SPSR, as it would save PSTATE.BTYPE (`exception::enter`). Not part
+    /// of the architectural state, and 0 between two instructions.
+    pub btype_held: u8,
     /// The system registers.
     pub system: System,
 }
@@ -242,6 +253,8 @@ impl State {
             uao: false,
             dit: false,
             ssbs: false,
+            btype: 0,
+            btype_held: 0,
             system: System::reset(model),
         };
         state.set_pc(pc);
@@ -444,7 +457,7 @@ impl State {
     /// PSTATE in the layout of an SPSR, which is also what a debugger calls
     /// CPSR: NZCV in the bits 31 to 28, DAIF in 9 to 6, the level in 3 to 2
     /// and PSTATE.SP in bit 0. PSTATE.IL is bit 20, DIT 24, UAO 23, PAN 22
-    /// and SSBS 12.
+    /// and SSBS 12. BTYPE is the bits 11 and 10.
     pub fn cpsr(&self) -> u32 {
         (u32::from(self.nzcv()) << 28)
             | (u32::from(self.uao) << 23)
@@ -453,6 +466,7 @@ impl State {
             | (u32::from(self.dit) << 24)
             | (u32::from(self.pstate13) << 13)
             | (u32::from(self.ssbs) << 12)
+            | (u32::from(self.btype & 3) << 10)
             | (u32::from(self.daif & 0xf) << 6)
             | (u32::from(self.context.el & 3) << 2)
             | u32::from(self.context.sp_sel)
@@ -478,6 +492,7 @@ impl PartialEq for State {
             && self.uao == other.uao
             && self.dit == other.dit
             && self.ssbs == other.ssbs
+            && self.btype == other.btype
             && self.system == other.system
     }
 }
@@ -508,6 +523,7 @@ impl State {
         self.pstate13 = cpsr & (1 << 13) != 0;
         self.set_pan_uao(cpsr);
         self.take_dit_ssbs(cpsr.into());
+        self.take_btype(cpsr.into());
         self.context.el = level;
         self.context.sp_sel = cpsr & 1 != 0;
         self.refresh();
@@ -516,6 +532,16 @@ impl State {
 }
 
 impl State {
+    /// PSTATE.BTYPE from the bits 11 and 10 of a value in the layout of an
+    /// SPSR, where the model has BTI (N16).
+    pub fn take_btype(&mut self, spsr: u64) {
+        self.btype = if self.system.model.extensions.contains(Extensions::BTI) {
+            (spsr >> 10) as u8 & 3
+        } else {
+            0
+        };
+    }
+
     /// PSTATE.PAN and UAO from the bits 22 and 23 of a saved PSTATE, each
     /// where the CPU model has it. The caller refreshes the context.
     pub fn set_pan_uao(&mut self, saved: u32) {

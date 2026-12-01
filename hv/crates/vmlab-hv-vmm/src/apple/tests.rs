@@ -99,8 +99,13 @@ fn a_description_of_the_j274_passes_and_what_the_machine_lacks_is_refused() {
     refused(&|d| d.accel = vmlab_hv_proto::machine::Accel::Kvm, "tcg");
     refused(
         &|d| d.cpu_model = Some("vmlab-v8.5".into()),
-        "`cpu_model` is not a part",
+        "vmlab-v8.0, the default, or apple-m1",
     );
+    for name in ["vmlab-v8.0", "apple-m1"] {
+        let mut named = good.clone();
+        named.cpu_model = Some(name.into());
+        validate(&named).unwrap();
+    }
     refused(
         &|d| {
             if let Boot::Kernel { dtb, .. } = &mut d.boot {
