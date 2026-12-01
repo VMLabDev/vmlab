@@ -81,7 +81,7 @@ fn a_write_and_a_read_with_a_repeated_start_reach_the_target_and_end_with_xen() 
 fn an_absent_address_is_not_acknowledged_and_its_bytes_go_nowhere() {
     let (mut i2c, target, _) = controller();
     i2c.write_register(MTXFIFO, MTXFIFO_START | 0x50 << 1);
-    i2c.write_register(MTXFIFO, 0x00 | MTXFIFO_STOP);
+    i2c.write_register(MTXFIFO, MTXFIFO_STOP);
     let status = i2c.read_register(SMSTA);
     assert_ne!(status & SMSTA_MTN, 0, "NACK");
     assert_ne!(status & SMSTA_XEN, 0, "the transfer still ends at its stop");
