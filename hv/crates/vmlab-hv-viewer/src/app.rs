@@ -613,6 +613,9 @@ impl AppCore {
                 .send(&Message::WindowSubscribe { window: id })?;
             fresh.windows.insert(id, window);
         }
+        // The host's focus did not change with the display connection: keys
+        // still go to the window that has it (F6).
+        fresh.focus = self.focus;
         fresh.focus_seq = self.focus_seq;
         fresh.drop_folder = self.drop_folder.take();
         fresh.dropped_names = std::mem::take(&mut self.dropped_names);
@@ -978,7 +981,9 @@ impl AppCore {
         }
     }
 
-    /// A host window gained or lost the host's focus.
+    /// A host window gained or lost the host's focus. A window that gains it
+    /// is raised as well as focused: on a seat with a keyboard and no
+    /// pointer, no pointer enters the window to raise it (F6).
     pub fn focus(
         &mut self,
         window: u64,
@@ -1002,10 +1007,13 @@ impl AppCore {
                 until: now + HOLD,
                 queued: Vec::new(),
             });
-            return Ok(vec![AppRequest::Focus {
-                id: window,
-                seq: self.focus_seq,
-            }]);
+            return Ok(vec![
+                AppRequest::Raise { id: window },
+                AppRequest::Focus {
+                    id: window,
+                    seq: self.focus_seq,
+                },
+            ]);
         }
         if self.focus == Some(window) {
             self.flush()?;
@@ -1016,18 +1024,36 @@ impl AppCore {
     }
 
     /// A key of the host keyboard, while `window` has the host's focus (W8:
-    /// no grab, so the host keeps its own shortcuts).
-    pub fn key(&mut self, window: u64, evdev: u32, down: bool) -> io::Result<()> {
+    /// no grab, so the host keeps its own shortcuts). The host sends a key
+    /// only to the window that has its keyboard focus, so a press on a
+    /// window the core does not hold as focused (its focus event was missed,
+    /// or a display reconnect came between) takes the focus first, as
+    /// [`focus`](Self::focus) does, and waits in its hold (F6). Returns the
+    /// requests for the guest that this takes.
+    pub fn key(
+        &mut self,
+        window: u64,
+        evdev: u32,
+        down: bool,
+        now: Instant,
+    ) -> io::Result<Vec<AppRequest>> {
+        let mut requests = Vec::new();
         if self.focus != Some(window) {
-            return Ok(());
+            if !down {
+                return Ok(requests);
+            }
+            requests = self.focus(window, true, now)?;
+            if self.focus != Some(window) {
+                return Ok(requests);
+            }
         }
         let Some(key) = crate::input::qcode(evdev) else {
-            return Ok(());
+            return Ok(requests);
         };
         if down {
             self.keys.insert(key);
         } else if !self.keys.remove(key) {
-            return Ok(());
+            return Ok(requests);
         }
         self.dispatch(
             window,
@@ -1035,7 +1061,8 @@ impl AppCore {
                 qcode: key.into(),
                 down,
             },
-        )
+        )?;
+        Ok(requests)
     }
 
     pub fn button(&mut self, window: u64, bit: u32, down: bool) -> io::Result<()> {

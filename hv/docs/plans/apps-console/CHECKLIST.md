@@ -88,6 +88,15 @@ or **not run** with the reason.
   had the focus, and no key reached the program. With a pointer in the seat,
   keys typed with no click first reached it, as on X11. A desktop seat has a
   pointer, so this is unlikely to meet a user; the cause is not known.
+  Card 1449 changed the viewer for it, without a new run on the guest (the
+  run needs the container of card 1441): a seat with no pointer gave the
+  guest no `raise`, which only a pointer entering the window sent, so the
+  focus now raises the window too; a key on a window the viewer's core did
+  not hold as focused was dropped, which a missed focus event or a display
+  reconnect (it reset the focus) caused, so such a key now takes the focus
+  and waits in its hold. The core test
+  `keys_reach_the_guest_on_a_seat_with_a_keyboard_and_no_pointer` covers
+  both. A run of C8 with a keyboard and no pointer is still to do.
 
 ## P2 lines of AC10 (DPI, file drop and several monitors)
 

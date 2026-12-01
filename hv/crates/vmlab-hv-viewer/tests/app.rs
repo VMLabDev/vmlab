@@ -290,7 +290,7 @@ fn pointer_positions_carry_the_window_and_focus_holds_the_click_until_the_answer
     let start = Instant::now();
     assert_eq!(
         core.focus(1, true, start).unwrap(),
-        vec![AppRequest::Focus { id: 1, seq: 1 }]
+        vec![AppRequest::Raise { id: 1 }, AppRequest::Focus { id: 1, seq: 1 }]
     );
     core.pointer(1, (0.0, 0.0), (4, 2)).unwrap();
     core.button(1, 1, true).unwrap();
@@ -311,9 +311,8 @@ fn pointer_positions_carry_the_window_and_focus_holds_the_click_until_the_answer
     core.button(1, 1, false).unwrap();
     assert_eq!(fixture.input(&core), vec![Message::Buttons { mask: 0 }]);
 
-    // A key goes to the window with the host's focus only.
-    core.key(2, 30, true).unwrap();
-    core.key(1, 30, true).unwrap();
+    // A key goes to the window with the host's focus.
+    assert!(core.key(1, 30, true, start).unwrap().is_empty());
     assert_eq!(
         fixture.input(&core),
         vec![Message::Key {
@@ -328,7 +327,7 @@ fn pointer_positions_carry_the_window_and_focus_holds_the_click_until_the_answer
     let later = start + HOLD;
     assert_eq!(
         core.focus(2, true, later).unwrap(),
-        vec![AppRequest::Focus { id: 2, seq: 2 }]
+        vec![AppRequest::Raise { id: 2 }, AppRequest::Focus { id: 2, seq: 2 }]
     );
     assert_eq!(
         fixture.input(&core),
@@ -355,6 +354,84 @@ fn pointer_positions_carry_the_window_and_focus_holds_the_click_until_the_answer
     // The host focus leaves: the button held down is let go.
     assert!(core.focus(2, false, later + HOLD).unwrap().is_empty());
     assert_eq!(fixture.input(&core), vec![Message::Buttons { mask: 0 }]);
+    drop(core);
+    fixture.stop();
+}
+
+/// F6: a Wayland seat with a keyboard and no pointer. No pointer enters the
+/// host window, so `entered` and `pointer` are never called: the focus alone
+/// raises and focuses the guest window, and the keys reach the display
+/// server. A key on a window the core does not hold as focused (a focus
+/// event missed, or a display reconnect in between) takes the focus itself,
+/// and a reconnect keeps the focus.
+#[test]
+fn keys_reach_the_guest_on_a_seat_with_a_keyboard_and_no_pointer() {
+    let key = |qcode: &str, down| Message::Key {
+        qcode: qcode.into(),
+        down,
+    };
+    let mut fixture = Fixture::new();
+    let mut core = fixture.core();
+    core.event(opened(1, "a", 4, 2)).unwrap();
+    core.event(opened(2, "b", 2, 2)).unwrap();
+    fixture.server.publish_window(1, frame(1, 4, 2)).unwrap();
+    fixture.server.publish_window(2, frame(2, 2, 2)).unwrap();
+    for _ in 0..2 {
+        next_frame(&mut core);
+    }
+
+    // The keyboard enters window 1: the guest window is raised, as a pointer
+    // entering it would, and focused. Keys typed before the answer wait.
+    let start = Instant::now();
+    assert_eq!(
+        core.focus(1, true, start).unwrap(),
+        vec![AppRequest::Raise { id: 1 }, AppRequest::Focus { id: 1, seq: 1 }]
+    );
+    assert!(core.key(1, 35, true, start).unwrap().is_empty());
+    assert!(core.key(1, 35, false, start).unwrap().is_empty());
+    assert_eq!(fixture.input(&core), vec![], "held for the answer");
+    core.event(AppEvent::Focused {
+        id: 1,
+        seq: 1,
+        ok: true,
+    })
+    .unwrap();
+    assert_eq!(fixture.input(&core), vec![key("h", true), key("h", false)]);
+    assert!(core.key(1, 18, true, start).unwrap().is_empty());
+    assert!(core.key(1, 18, false, start).unwrap().is_empty());
+    assert_eq!(fixture.input(&core), vec![key("e", true), key("e", false)]);
+
+    // The display reconnects: the host focus has not moved, keys still go.
+    let client = Arc::new(fixture.client(AppCore::capabilities()));
+    core.reconnect(client).unwrap();
+    assert!(core.key(1, 38, true, start).unwrap().is_empty());
+    assert_eq!(fixture.input(&core), vec![key("l", true)]);
+    assert!(core.key(1, 38, false, start).unwrap().is_empty());
+    assert_eq!(fixture.input(&core), vec![key("l", false)]);
+
+    // A key arrives on window 2 with no focus event before it: the host
+    // gives keys to its focused window only, so window 2 takes the focus,
+    // and the key waits for the answer like a key after a focus event.
+    let later = start + HOLD;
+    assert_eq!(
+        core.key(2, 24, true, later).unwrap(),
+        vec![AppRequest::Raise { id: 2 }, AppRequest::Focus { id: 2, seq: 2 }]
+    );
+    assert!(core.holding(2));
+    assert_eq!(fixture.input(&core), vec![]);
+    core.event(AppEvent::Focused {
+        id: 2,
+        seq: 2,
+        ok: true,
+    })
+    .unwrap();
+    assert_eq!(fixture.input(&core), vec![key("o", true)]);
+    assert!(core.key(2, 24, false, later).unwrap().is_empty());
+    assert_eq!(fixture.input(&core), vec![key("o", false)]);
+
+    // A release alone takes no focus: it has no press to end.
+    assert!(core.key(1, 24, false, later).unwrap().is_empty());
+    assert_eq!(fixture.input(&core), vec![]);
     drop(core);
     fixture.stop();
 }
