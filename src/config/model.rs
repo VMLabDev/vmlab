@@ -529,9 +529,12 @@ pub struct Vm {
     /// default off, and only with `audio`. vmlab-hv only.
     pub microphone: bool,
     /// The window device of the apps console (version 2 of the VMLABDSP
-    /// layout); declared per VM, default off, inherited from nothing.
-    /// vmlab-hv only, Windows only, with Secure Boot off.
-    pub window_device: bool,
+    /// layout); declared per VM, inherited from nothing. None = the default
+    /// of apps console AC11 (Q1): on for a `windows-11` or `windows-server`
+    /// VM on q35 with Secure Boot off, else off
+    /// ([`crate::qemu::resolve::window_device_by_default`]). vmlab-hv only,
+    /// Windows only, with Secure Boot off.
+    pub window_device: Option<bool>,
     /// The window device's shared memory in bytes; None = vmlab-hv's
     /// default. Only with `window_device`.
     pub window_device_memory: Option<u64>,

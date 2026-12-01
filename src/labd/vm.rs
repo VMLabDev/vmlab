@@ -412,6 +412,10 @@ pub struct VmInstance {
     /// Where the display publishes every input it sends, for a console
     /// recorder (§11.1). Lives as long as the machine, across restarts.
     input_tap: Arc<crate::record::InputTap>,
+    /// The last start left out the window device the profile gives by
+    /// default (apps console AC11), because the variable store still
+    /// enforces Secure Boot.
+    window_device_off: std::sync::atomic::AtomicBool,
 }
 
 /// What a VM's primary disk is made from, as the lab file declares it: the
@@ -504,6 +508,7 @@ impl VmInstance {
             host_facts: Arc::new(crate::config::hypervisor::HostFacts::probe),
             host_config: Arc::new(crate::config::host::HostConfig::load_default),
             input_tap: Arc::default(),
+            window_device_off: Default::default(),
         })
     }
 
@@ -1514,17 +1519,37 @@ impl VmInstance {
             };
             // The window device needs Secure Boot off (apps console D9),
             // and a store that still enforces it is not one vmlab replaces.
-            if t.resolved.window_device.is_some()
-                && let Some(why) = super::vars_boot::window_device_refusal(
+            // A declared device refuses the start; one the profile gave by
+            // default (AC11) is left off, and `app run` falls back to RDP.
+            let window_device_refused = t.resolved.window_device.is_some()
+                && match super::vars_boot::window_device_refusal(
                     &self.cfg.name,
                     &self.dirs.ovmf_vars(),
                     store_exists,
                     t.resolved.secure_boot_firmware,
                     last,
-                )
-            {
-                bail!("{why}");
-            }
+                ) {
+                    Some(why) if self.cfg.window_device == Some(true) => bail!("{why}"),
+                    Some(_) => {
+                        tracing::warn!(
+                            "{}: starting without the window device of the apps console: its \
+                             UEFI variable store was booted with Secure Boot on and still \
+                             enforces it; `vmlab app run` uses RDP RemoteApp",
+                            self.cfg.name
+                        );
+                        true
+                    }
+                    None => false,
+                };
+            self.window_device_off
+                .store(window_device_refused, std::sync::atomic::Ordering::Relaxed);
+            let t = if window_device_refused {
+                let mut off = TemplateParts::clone(&t);
+                off.resolved.window_device = None;
+                Arc::new(off)
+            } else {
+                t
+            };
 
             // Per-VM writable OVMF VARS from the firmware template — copied
             // once, at the VM's first start; an existing copy is never
@@ -2482,7 +2507,10 @@ impl super::machine::Machine for VmInstance {
     }
 
     fn window_device(&self) -> bool {
-        self.cfg.window_device
+        self.template().resolved.window_device.is_some()
+            && !self
+                .window_device_off
+                .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn event_subject(&self) -> &'static str {

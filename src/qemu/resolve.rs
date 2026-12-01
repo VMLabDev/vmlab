@@ -309,6 +309,37 @@ pub fn effective_profile_name(lab_vm: &Vm, template: Option<&TemplateMeta>) -> O
         .or_else(|| template.and_then(|t| t.profile.clone()))
 }
 
+/// The profiles whose VMs get the apps console's window device when the vm
+/// block does not say (apps console AC11, Q1): the Windows guests the console
+/// path serves, Windows 11 and Windows Server 2022 and later (Q6). Every
+/// machine runs on vmlab-hv (§22.8), so this is the whole of "a Windows
+/// profile on vmlab-hv". A VM of another profile has it only with
+/// `window_device = true`.
+pub fn window_device_by_default(profile: Option<&str>) -> bool {
+    matches!(profile, Some("windows-11" | "windows-server"))
+}
+
+/// Whether a VM has the window device: `window_device` when the vm block
+/// says, else [`window_device_by_default`] for an x86_64 q35 machine on
+/// OVMF that boots with Secure Boot off, the one place the device can run
+/// (D9). The default never turns on a device that validation would refuse.
+fn window_device_on(
+    declared: Option<bool>,
+    profile: Option<&str>,
+    arch: &str,
+    machine: &str,
+    firmware: Option<FirmwareKind>,
+    secure_boot: bool,
+) -> bool {
+    declared.unwrap_or_else(|| {
+        window_device_by_default(profile)
+            && arch == "x86_64"
+            && machine == Machine::Q35.qemu_name()
+            && firmware == Some(FirmwareKind::Ovmf)
+            && !secure_boot
+    })
+}
+
 /// The arch a VM runs at: a store template names it in its reference,
 /// every other kind has to declare it (§6.4/§6.5). `None` is a validation
 /// error elsewhere.
@@ -693,6 +724,20 @@ pub fn resolve_vm(
         .or_else(|| profile.display.clone())
         .map(|d| display_device_name(&d, &arch));
 
+    let window_device = window_device_on(
+        lab_vm.window_device,
+        profile_name.as_deref(),
+        &arch,
+        &machine,
+        firmware_choice.firmware,
+        firmware_choice.secure_boot,
+    )
+    .then(|| {
+        lab_vm
+            .window_device_memory
+            .unwrap_or_else(vmlab_hv_proto::machine::WindowDisplay::default_memory_bytes)
+    });
+
     Ok(ResolvedVm {
         name: lab_vm.name.clone(),
         profile: profile_name,
@@ -727,11 +772,7 @@ pub fn resolve_vm(
         usb: lab_vm.usb.or(profile.usb).unwrap_or(false),
         audio: lab_vm.audio,
         microphone: lab_vm.microphone,
-        window_device: lab_vm.window_device.then(|| {
-            lab_vm
-                .window_device_memory
-                .unwrap_or_else(vmlab_hv_proto::machine::WindowDisplay::default_memory_bytes)
-        }),
+        window_device,
         disk_bus: profile.disk_bus.unwrap_or(DiskBus::Virtio),
         nic_model: profile
             .nic_model
@@ -1280,6 +1321,45 @@ mod tests {
         );
         let r = resolve_vm(&v, None, &profiles).unwrap();
         assert!(r.tpm && r.secure_boot);
+    }
+
+    /// The window device is on by default for a `windows-11` or
+    /// `windows-server` VM on q35 with Secure Boot off (apps console AC11,
+    /// Q1): never where validation would refuse it, never for another
+    /// profile, and `window_device` on the vm block decides either way.
+    #[test]
+    fn the_window_device_is_on_by_default_for_windows_11_and_server() {
+        let profiles = ProfileSet::shipped().unwrap();
+        let device = |body: &str| {
+            let v = vm(&format!(
+                "vm \"a\" {{ template = \"scratch\" arch = \"x86_64\" disk = 10GiB {body} }}"
+            ));
+            resolve_vm(&v, None, &profiles).unwrap().window_device
+        };
+        let default = Some(vmlab_hv_proto::machine::WindowDisplay::default_memory_bytes());
+        for profile in ["windows-11", "windows-server"] {
+            assert_eq!(device(&format!("profile = \"{profile}\"")), default, "{profile}");
+            assert_eq!(
+                device(&format!("profile = \"{profile}\" window_device_memory = 1GiB")),
+                Some(1 << 30),
+                "{profile}"
+            );
+            for off in [
+                "window_device = false",
+                "secure_boot = true",
+                "firmware = \"seabios\"",
+            ] {
+                assert_eq!(
+                    device(&format!("profile = \"{profile}\" {off}")),
+                    None,
+                    "{profile} {off}"
+                );
+            }
+        }
+        for profile in ["windows-10", "windows-legacy", "linux-modern"] {
+            assert_eq!(device(&format!("profile = \"{profile}\"")), None, "{profile}");
+        }
+        assert_eq!(device("profile = \"windows-10\" window_device = true"), default);
     }
 
     #[test]

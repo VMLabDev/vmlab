@@ -389,7 +389,7 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
         check_disk_names(&format!("vm \"{}\"", vm.name), &vm.extra_disks, &mut issues);
         check_window_device(
             vm,
-            login_family(effective_profile_name(vm, TemplateLayer::of(vm, ctx).meta()).as_deref()),
+            effective_profile_name(vm, TemplateLayer::of(vm, ctx).meta()).as_deref(),
             &mut issues,
         );
         if let Some(gpu) = &vm.gpu {
@@ -2036,11 +2036,16 @@ fn check_virtual_display_family(gpu: &Gpu, family: LoginFamily, issues: &mut Iss
 /// memory only with it, a size vmlab-hv takes, and a Windows guest, whose
 /// helper is the only writer there is. What the resolved hardware decides
 /// (the hypervisor, q35, Secure Boot) is in [`super::hypervisor`]'s lists.
-fn check_window_device(vm: &Vm, family: LoginFamily, issues: &mut IssueList) {
+fn check_window_device(vm: &Vm, profile: Option<&str>, issues: &mut IssueList) {
     use vmlab_hv_proto::machine::WindowDisplay;
     let name = &vm.name;
+    let family = login_family(profile);
+    // Unsaid, a profile that has the device by default (AC11) may size it.
+    let declared = vm.window_device.unwrap_or_else(|| {
+        crate::qemu::resolve::window_device_by_default(profile)
+    });
     if let Some(size) = vm.window_device_memory {
-        if !vm.window_device {
+        if !declared {
             issues.push(Issue::at(
                 vm.span,
                 format!("vm \"{name}\": window_device_memory requires window_device = true"),
@@ -2056,7 +2061,7 @@ fn check_window_device(vm: &Vm, family: LoginFamily, issues: &mut IssueList) {
             ));
         }
     }
-    if vm.window_device && matches!(family, LoginFamily::Linux | LoginFamily::Macos) {
+    if vm.window_device == Some(true) && matches!(family, LoginFamily::Linux | LoginFamily::Macos) {
         issues.push(Issue::at(
             vm.span,
             format!(
@@ -5696,8 +5701,23 @@ lab "l" {
             &["is for Windows guests", "not Windows"],
         );
         refused(r#"profile = "windows-xp" window_device = true"#, &["q35"]);
+        // The profiles with the device by default (AC11) may size it unsaid;
+        // any other, or the device turned off, may not.
+        for profile in ["windows-11", "windows-server"] {
+            let es = hv_errs(
+                &HvHost::kvm(),
+                &format!(
+                    r#"vm "v" {{ {base} profile = "{profile}" window_device_memory = 512MiB }}"#
+                ),
+            );
+            assert!(es.iter().all(|e| !e.contains("window_device")), "{es:#?}");
+        }
         refused(
-            r#"profile = "windows-11" window_device_memory = 256MiB"#,
+            r#"profile = "windows-10" window_device_memory = 256MiB"#,
+            &["requires window_device = true"],
+        );
+        refused(
+            r#"profile = "windows-11" window_device = false window_device_memory = 256MiB"#,
             &["requires window_device = true"],
         );
         for size in ["32MiB", "192MiB"] {
