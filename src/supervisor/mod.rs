@@ -641,20 +641,56 @@ impl Supervisor {
     /// An exit nobody asked for is a crash (PRD §3 — no silent restart; mark
     /// failed + event).
     async fn daemon_exited(&self, lab: &str, pid: u32, clean: bool, how: &str) {
-        let mut reg = self.registry.lock().await;
-        let Some(entry) = reg.get(lab).filter(|entry| entry.pid == pid) else {
-            return;
+        let reap = {
+            let reg = self.registry.lock().await;
+            let Some(entry) = reg.get(lab).filter(|entry| entry.pid == pid) else {
+                return;
+            };
+            (clean || entry.state == LabState::Stopping).then(|| entry.root.clone())
         };
-        if clean || entry.state == LabState::Stopping {
-            match crate::qemu::process::reap_lab_orphans(lab, Some(&entry.root)).await {
-                Ok(()) => {
+        if let Some(root) = reap {
+            // The reap waits up to 35 s for guests to end, with the registry
+            // free: every request reads it, for every lab (lab-lifecycle-2
+            // N10). The name's lock keeps a successor from starting meanwhile
+            // and having its own processes taken for this daemon's orphans; a
+            // release or an `ensure` that holds it now finds this daemon gone
+            // by itself and drops the entry.
+            let lock = self.ensure_lock(lab).await;
+            let _name = lock.lock().await;
+            if self
+                .registry
+                .lock()
+                .await
+                .get(lab)
+                .is_none_or(|entry| entry.pid != pid)
+            {
+                return;
+            }
+            let reaped = crate::qemu::process::reap_lab_orphans(lab, Some(&root)).await;
+            let mut reg = self.registry.lock().await;
+            if reg.get(lab).is_none_or(|entry| entry.pid != pid) {
+                return;
+            }
+            match reaped {
+                Ok(_) => {
                     reg.remove_daemon(lab, pid);
                     reg.save();
                     return;
                 }
                 Err(error) => tracing::warn!("{error}"),
             }
+            self.crashed(reg, lab, how);
+            return;
         }
+        let reg = self.registry.lock().await;
+        if reg.get(lab).is_none_or(|entry| entry.pid != pid) {
+            return;
+        }
+        self.crashed(reg, lab, how);
+    }
+
+    /// Mark `lab` failed in `reg`, a held registry, and say so.
+    fn crashed(&self, mut reg: tokio::sync::MutexGuard<'_, Registry>, lab: &str, how: &str) {
         tracing::warn!("lab daemon {lab} exited: {how}; marked failed");
         reg.set_state(lab, LabState::Failed);
         reg.save();
@@ -685,12 +721,26 @@ impl Supervisor {
             .clone()
     }
 
-    /// Spawn the lab daemon for `name` if it isn't running; wait until its
-    /// control socket answers. Returns the socket path.
+    /// [`Self::ensure_lab_reporting`], for the tests, which mostly do not
+    /// look at what was ended.
+    #[cfg(test)]
     async fn ensure_lab(
         self: &Arc<Self>,
         name: &str,
         root: PathBuf,
+    ) -> Result<PathBuf, CommandError> {
+        self.ensure_lab_reporting(name, root, &mut Vec::new()).await
+    }
+
+    /// Spawn the lab daemon for `name` if it isn't running; wait until its
+    /// control socket answers. Returns the socket path, and adds to `ended`
+    /// each orphaned guest it ended before it started the daemon — also when
+    /// the start then fails, since the guests are gone either way.
+    async fn ensure_lab_reporting(
+        self: &Arc<Self>,
+        name: &str,
+        root: PathBuf,
+        ended: &mut Vec<crate::qemu::process::EndedGuest>,
     ) -> Result<PathBuf, CommandError> {
         let root = registry::canonical_root(&root)?;
         // Serialise per lab: a status poll and an `up` arriving together must
@@ -698,15 +748,17 @@ impl Supervisor {
         let lock = self.ensure_lock(name).await;
         let _guard = lock.lock().await;
 
-        self.ensure_lab_locked(name, root).await
+        self.ensure_lab_locked(name, root, ended).await
     }
 
-    /// The already-serialised half of [`Self::ensure_lab`], also used after a
-    /// restart has kept the same name lock across identity check and release.
+    /// The already-serialised half of [`Self::ensure_lab_reporting`], also
+    /// used after a restart has kept the same name lock across identity
+    /// check and release.
     async fn ensure_lab_locked(
         self: &Arc<Self>,
         name: &str,
         root: PathBuf,
+        ended: &mut Vec<crate::qemu::process::EndedGuest>,
     ) -> Result<PathBuf, CommandError> {
         // Checked under the name's lock, which the teardown takes for every
         // name locked before it closed the supervisor: a request that passes
@@ -784,9 +836,11 @@ impl Supervisor {
                 )));
             }
         };
-        crate::qemu::process::reap_lab_orphans(name, Some(&root))
-            .await
-            .map_err(CommandError::failed)?;
+        ended.extend(
+            crate::qemu::process::reap_lab_orphans(name, Some(&root))
+                .await
+                .map_err(CommandError::failed)?,
+        );
 
         // Note: templates are NOT pre-pulled here. The daemon's build binds
         // cached templates offline and defers missing ones; the lab daemon
@@ -983,7 +1037,9 @@ impl Supervisor {
         // daemon. Only reap once we can exclude a current owner of the socket.
         let _guard = crate::proto::server::SocketGuard::acquire(&sock)
             .map_err(|e| format!("cannot reap processes for lab {name}: {e}"))?;
-        crate::qemu::process::reap_lab_orphans(name, entry.as_ref().map(|e| e.root.as_path())).await
+        crate::qemu::process::reap_lab_orphans(name, entry.as_ref().map(|e| e.root.as_path()))
+            .await
+            .map(|_| ())
     }
 
     /// Wait until the daemon `pid` no longer runs `name`, up to `deadline`.
@@ -1034,6 +1090,7 @@ impl Supervisor {
         name: &str,
         root: PathBuf,
         daemon: Option<u32>,
+        ended: &mut Vec<crate::qemu::process::EndedGuest>,
     ) -> Result<(PathBuf, bool), CommandError> {
         let root = registry::canonical_root(&root)?;
         let lock = self.ensure_lock(name).await;
@@ -1049,7 +1106,7 @@ impl Supervisor {
         {
             // Under the name lock: the successor is up, or `ensure` says
             // what became of it.
-            let sock = self.ensure_lab_locked(name, root).await?;
+            let sock = self.ensure_lab_locked(name, root, ended).await?;
             return Ok((sock, false));
         }
         if registered.is_some() {
@@ -1058,9 +1115,21 @@ impl Supervisor {
             // the stale socket.
             self.release_lab_locked(name).await?;
         }
-        let sock = self.ensure_lab_locked(name, root).await?;
+        let sock = self.ensure_lab_locked(name, root, ended).await?;
         Ok((sock, true))
     }
+}
+
+/// `error` with a line for each guest in `ended` added: a start that failed
+/// after it ended orphaned guests still says it ended them.
+fn with_ended(mut error: CommandError, ended: &[crate::qemu::process::EndedGuest]) -> CommandError {
+    for guest in ended {
+        error.message.push_str(&format!(
+            "\n{}",
+            crate::qemu::process::ended_guest_line(guest)
+        ));
+    }
+    error
 }
 
 /// Wrapper giving command handlers access to `Arc<Supervisor>` (needed for
@@ -1092,9 +1161,15 @@ impl Handler<SupRequest> for SupervisorHandler {
                 serde_json::to_value(reg.labs()).map_err(|e| CommandError::internal(e.to_string()))
             }
             // Spawn (or find) the lab daemon for a lab; returns its socket.
+            // `ended` names the orphaned guests ended on the way, for the
+            // command to print (lab-lifecycle-2 F16).
             SupRequest::LabEnsure { name, root } => {
-                let sock = sup.ensure_lab(&name, root).await?;
-                Ok(json!({"socket": sock}))
+                let mut ended = Vec::new();
+                let sock = sup
+                    .ensure_lab_reporting(&name, root, &mut ended)
+                    .await
+                    .map_err(|e| with_ended(e, &ended))?;
+                Ok(json!({"socket": sock, "ended": ended}))
             }
             // Stop a lab daemon (after `down`/`destroy`).
             SupRequest::LabRelease { name } => {
@@ -1103,8 +1178,12 @@ impl Handler<SupRequest> for SupervisorHandler {
             }
             // Restart a lab daemon so it re-reads its config.
             SupRequest::LabRestart { name, root, daemon } => {
-                let (sock, replaced) = sup.restart_lab(&name, root, daemon).await?;
-                Ok(json!({"socket": sock, "replaced": replaced}))
+                let mut ended = Vec::new();
+                let (sock, replaced) = sup
+                    .restart_lab(&name, root, daemon, &mut ended)
+                    .await
+                    .map_err(|e| with_ended(e, &ended))?;
+                Ok(json!({"socket": sock, "replaced": replaced, "ended": ended}))
             }
             // A lab daemon about to exit by itself.
             SupRequest::LabExiting { name, pid } => {
@@ -1259,6 +1338,23 @@ mod tests {
         run_orphan_fixture("asks");
     }
 
+    /// The `up` that ended orphaned guests printed nothing about them
+    /// (lab-lifecycle-2 F16): `lab.ensure` now names each guest it ended and
+    /// why, for the command to print.
+    #[test]
+    fn up_reports_the_orphaned_guests_it_ends() {
+        run_orphan_fixture("reports");
+    }
+
+    /// `daemon_exited` held the registry lock across the reap, which waits
+    /// up to 35 s for the guests to end, and every request reads the
+    /// registry (lab-lifecycle-2 N10). The orphan here takes SIGTERM without
+    /// ending, so the reap waits for it while the registry is taken.
+    #[test]
+    fn a_reap_leaves_the_registry_free_while_it_waits() {
+        run_orphan_fixture("unlocked");
+    }
+
     const ORPHAN_FIXTURE: &str = "VMLAB_TEST_ORPHAN_FIXTURE";
 
     fn run_orphan_fixture(operation: &str) {
@@ -1298,8 +1394,12 @@ mod tests {
         let qmp = crate::paths::lab_runtime_dir(&name).join("a/qmp.sock");
         // The helper of "asks" ends by itself on SIGTERM, and says so first.
         let marker = root.path().join("asked");
-        let script = if operation == "asks" {
+        let script = if operation == "asks" || operation == "reports" {
             "set -eu; trap 'echo asked > \"$ORPHAN_MARKER\"; exit 0' TERM; printf R; read -r line"
+        } else if operation == "unlocked" {
+            // Says it was asked, and ends only when its stdin closes.
+            "trap 'echo asked > \"$ORPHAN_MARKER\"' TERM; printf R; \
+             while :; do read -r line; s=$?; [ \"$s\" -gt 128 ] || exit 0; done"
         } else {
             "set -eu; printf R; read -r line"
         };
@@ -1335,6 +1435,49 @@ mod tests {
             shutting_down: std::sync::atomic::AtomicBool::new(false),
             keepers: super::keepawake::Keepers::default(),
         });
+        if operation == "unlocked" {
+            std::fs::create_dir_all(crate::paths::state_dir()).unwrap();
+            supervisor
+                .registry
+                .lock()
+                .await
+                .upsert(super::registry::LabEntry {
+                    name: name.clone(),
+                    root: root.path().canonicalize().unwrap(),
+                    pid: 0,
+                    started: None,
+                    state: super::registry::LabState::Stopping,
+                })
+                .unwrap();
+            let exited = {
+                let supervisor = supervisor.clone();
+                let name = name.clone();
+                tokio::spawn(async move {
+                    supervisor
+                        .daemon_exited(&name, 0, false, "its process is gone")
+                        .await
+                })
+            };
+            // The marker says the reap is past SIGTERM, in its wait.
+            while !marker.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let labs = supervisor
+                .registry
+                .try_lock()
+                .expect("the reap holds the registry while it waits")
+                .labs()
+                .len();
+            assert_eq!(labs, 1);
+            // Still waiting when the registry was taken: the reap ends only
+            // after its orphan does.
+            assert!(orphan.try_wait().unwrap().is_none());
+            drop(orphan.stdin.take());
+            exited.await.unwrap();
+            assert!(orphan.wait().await.unwrap().success());
+            assert!(supervisor.registry.lock().await.get(&name).is_none());
+            return;
+        }
         if operation != "release" {
             std::fs::create_dir_all(crate::paths::state_dir()).unwrap();
             supervisor
@@ -1351,15 +1494,35 @@ mod tests {
                 .unwrap();
             // The test binary cannot run a lab daemon. Its exit still proves
             // ensure got as far as spawning the replacement.
-            let _ = supervisor.ensure_lab(&name, root.path().into()).await;
+            let mut ended = Vec::new();
+            let _ = supervisor
+                .ensure_lab_reporting(&name, root.path().into(), &mut ended)
+                .await;
             let reg = supervisor.registry.lock().await;
             assert!(reg.get(&name).is_none_or(|entry| entry.pid != 0));
+            if operation == "reports" {
+                assert_eq!(
+                    ended,
+                    vec![crate::qemu::process::EndedGuest {
+                        name: "a".into(),
+                        reason: "it ran with no lab daemon; it was asked to end (SIGTERM) and \
+                                 quit"
+                            .into(),
+                    }]
+                );
+                let error = super::with_ended(super::CommandError::failed("no daemon"), &ended);
+                assert_eq!(
+                    error.message,
+                    "no daemon\nended orphaned guest \"a\": it ran with no lab daemon; it was \
+                     asked to end (SIGTERM) and quit"
+                );
+            }
         } else {
             supervisor.release_lab(&name).await.unwrap();
         }
         // wait closes stdin, letting the helper exit normally if it survived.
         let status = orphan.wait().await.unwrap();
-        if operation == "asks" {
+        if operation == "asks" || operation == "reports" {
             assert!(
                 marker.exists(),
                 "the orphan was not asked to end before it was killed: {status:?}"
