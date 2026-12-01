@@ -159,6 +159,14 @@ without the pinned Red Hat signature, each before it changes anything.
 DOC
 
   p <<'DOC'
+Windows Server Core shares no apps. It has no desktop capture stack (no
+`Windows.Graphics.Capture` and no WARP Direct3D device), so the guest agent
+refuses a console session on Server Core by name before it starts anything.
+Use a Windows Server with the Desktop Experience, or run the program with
+`vmlab exec` or `vmlab shell`.
+DOC
+
+  p <<'DOC'
 Somebody must be logged on at the console. Set `autologon = true` on the
 default `login {}`, and `vmlab up` logs that account on. Each refusal names
 what is missing, and there is no other protocol to fall back to: RDP

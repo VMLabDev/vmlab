@@ -9,11 +9,13 @@
 //! `hv/docs/plans/phase-asahi/measure/asahi.py rows`; the values are facts
 //! of the page, and nothing else of it is here.
 //!
-//! Two rows follow that the page lacks: `SPRR_PERM_EL0` and
-//! `SPRR_PERM_EL1`, which read only while SPRR is on (m1n1 turns it on
-//! around its write of them, `mmu_init_sprr`), so a dump with SPRR off
-//! does not see them. They are stored and read back, from 0. Their
-//! meaning, the permissions of SPRR, is card Z18.
+//! Three rows of the page are the core's on `apple-m1` since card Z18:
+//! `SPRR_CONFIG_EL1`, `GXF_CONFIG_EL1` and `GXF_STATUS_EL1`, with the
+//! other registers of SPRR and GXF (`vmlab_hv_tcg_aarch64::gxf`). The
+//! machine leaves them out of its rows (`gxf::owns`), and the core answers
+//! them before the machine's hook. The two rows that Z3 added after the
+//! page, `SPRR_PERM_EL0` and `SPRR_PERM_EL1`, are gone: they are the
+//! core's too.
 
 use super::cpu::{Access, AppleRow};
 use Access::{Ro, Rw};
@@ -41,7 +43,7 @@ const fn m1(
 
 /// The rows of `apple-m1`, in the order of the page.
 #[rustfmt::skip]
-pub static M1_ROWS: [AppleRow; 366] = [
+pub static M1_ROWS: [AppleRow; 364] = [
     m1("HID0", 0, 15, 0, 0, Rw, None, Some(0x10002990120e0e00)),
     m1("EHID0", 0, 15, 0, 1, Rw, Some(0x7180080006000000), None),
     m1("HID1", 0, 15, 1, 0, Rw, None, Some(0x40000002000000)),
@@ -406,6 +408,4 @@ pub static M1_ROWS: [AppleRow; 366] = [
     m1("UPMC7", 7, 15, 14, 4, Rw, Some(0x0), Some(0x0)),
     m1("S3_7_C15_C15_2", 7, 15, 15, 2, Rw, Some(0x0), Some(0x0)),
     m1("S3_7_C15_C15_3", 7, 15, 15, 3, Rw, Some(0x0), Some(0x0)),
-    m1("SPRR_PERM_EL0", 6, 15, 1, 5, Rw, Some(0), Some(0)),
-    m1("SPRR_PERM_EL1", 6, 15, 1, 6, Rw, Some(0), Some(0)),
 ];

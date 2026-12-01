@@ -48,6 +48,7 @@ pub mod usb;
 mod vars_boot;
 pub mod vm;
 pub mod vm_agent;
+pub mod windows_setup;
 pub mod workspace;
 pub mod worktree;
 
