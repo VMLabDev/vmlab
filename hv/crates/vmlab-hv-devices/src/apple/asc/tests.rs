@@ -141,7 +141,7 @@ fn linux_boots_the_test_coprocessor_through_the_registers_and_its_endpoint_echoe
             ep,
             with_kind(
                 BUFFER_REQUEST,
-                (1 << 44) | 0x8_1000_0000 + n as u64 * 0x4000,
+                (1 << 44) | (0x8_1000_0000 + n as u64 * 0x4000),
             ),
         );
     }
