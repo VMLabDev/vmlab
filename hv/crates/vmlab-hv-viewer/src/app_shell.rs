@@ -452,8 +452,10 @@ impl App {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let Some(code) = event.physical_key.to_scancode() {
-                    self.core()?
-                        .key(id, code, event.state == ElementState::Pressed)?;
+                    let requests =
+                        self.core()?
+                            .key(id, code, event.state == ElementState::Pressed, now)?;
+                    self.request(requests)?;
                 }
             }
             WindowEvent::CursorEntered { .. } => {

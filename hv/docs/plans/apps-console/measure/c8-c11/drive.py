@@ -7,6 +7,8 @@ and screenshots, wl-copy and wl-paste for the clipboard.
 
   drive.py prepare <lab dir>          up, the console desktop of dev, the driver, the program
   drive.py proof <lab dir> <label>    the console proof on WAYLAND_DISPLAY, evidence in /out/<label>
+  drive.py keys <lab dir> <label> [esc]  F6 (card 1449): keys on a seat with a keyboard and no
+                                      pointer, after an Escape with `esc`
 """
 
 import json
@@ -253,6 +255,61 @@ def proof(lab, label):
     return all(r[1] == "pass" for r in results) and len(results) == 9
 
 
+def seat_caps():
+    r = subprocess.run(["swaymsg", "-t", "get_seats"], env=wl_env(), capture_output=True, text=True, timeout=30)
+    seats = json.loads(r.stdout) if r.returncode == 0 else []
+    return [(s["name"], s.get("capabilities"), [d.get("type") for d in s.get("devices", [])]) for s in seats]
+
+
+def keys(lab, label, esc=False):
+    """F6: the seat holds a keyboard and no pointer (vkbd.py with
+    VKBD_NO_POINTER=1); sway gives the viewer's window the focus, and
+    `hello42` typed with no click must reach the program's text box. With
+    `esc`, an Escape is typed first: on a fresh Windows profile the Start
+    menu holds the guest's foreground, and only a key can close it here."""
+    out = pathlib.Path("/out") / label
+    out.mkdir(parents=True, exist_ok=True)
+    for name in ("typed.txt", "quit.txt"):
+        vmlab(lab, "exec", "--user", "SYSTEM", M, "--", "cmd.exe", "/c", "del", "/f", "/q",
+              f"{GUEST_DIR}\\{name}", check=False)
+    caps = seat_caps()
+    log(f"seats: {caps}")
+    if any("pointer" in devs for _, _, devs in caps):
+        raise SystemExit("FAILED: the seat has a pointer")
+    argv = ["vmlab", "app", "run", "--via", "console", M, "--", *PROGRAM]
+    log("$ " + " ".join(argv) + " &")
+    applog = open(out / "app-run.log", "w")
+    app = subprocess.Popen(argv, cwd=lab, env=wl_env(viewer=True), stdout=applog, stderr=subprocess.STDOUT)
+    ok = False
+    try:
+        wait_until(lambda: window(TITLE), 300, f"the host window of `{TITLE}`")
+        wait_until(lambda: shows(TITLE, MAGENTA, 0.4), 120, "the window's picture")
+        focus(TITLE)
+        time.sleep(1)
+        vmlab(lab, "vm", "screenshot", M, str(out / "guest-before.png"), check=False)
+        if esc:
+            kbd("esc")
+            time.sleep(2)
+        log(f"focused: {[n.get('name') for n in nodes(json.loads(sway('-t', 'get_tree').stdout)) if n.get('focused')]}")
+        kbd("hello42")
+        ok = bool(wait_until(lambda: "hello42" in guest_file(lab, "typed.txt"), 60, "the typed text", interval=3))
+    except SystemExit as e:
+        log(str(e))
+        log(f"typed.txt: {guest_file(lab, 'typed.txt')!r}")
+    finally:
+        run(["grim", str(out / "host.png")], env=wl_env(), check=False)
+        vmlab(lab, "vm", "screenshot", M, str(out / "guest.png"), check=False)
+        vmlab(lab, "exec", "--user", "SYSTEM", M, "--", "cmd.exe", "/c", f"echo quit> {GUEST_DIR}\\quit.txt",
+              check=False)
+        try:
+            log(f"app run exited {app.wait(timeout=120)}")
+        except subprocess.TimeoutExpired:
+            app.send_signal(signal.SIGINT)
+            app.wait(timeout=60)
+        applog.close()
+    return ok
+
+
 def main():
     cmd, lab = sys.argv[1], sys.argv[2]
     if cmd == "prepare":
@@ -260,6 +317,10 @@ def main():
     elif cmd == "proof":
         ok = proof(lab, sys.argv[3])
         log("PROOF " + ("PASSED" if ok else "FAILED"))
+        sys.exit(0 if ok else 1)
+    elif cmd == "keys":
+        ok = keys(lab, sys.argv[3], esc=sys.argv[4:] == ["esc"])
+        log("KEYS " + ("PASSED" if ok else "FAILED"))
         sys.exit(0 if ok else 1)
 
 
