@@ -81,7 +81,8 @@ impl Bus {
     /// Linux's `tps6598x_exec_cmd`: `DATA1`, `CMD1`, poll `CMD1`, the result
     /// in the first byte of `DATA1`.
     fn linux_command(&mut self, command: &[u8; 4], data: &[u8]) -> Result<u8, [u8; 4]> {
-        assert_eq!(self.linux_read32(CMD1), 0, "not busy");
+        let busy = self.linux_read32(CMD1).to_le_bytes();
+        assert!(busy == [0; 4] || busy == INVALID_CMD, "not busy");
         if !data.is_empty() {
             self.linux_write(DATA1, data);
         }
@@ -136,8 +137,8 @@ fn linux_probes_a_cd321x_and_finds_a_device_in_its_port() {
 fn an_unknown_command_reads_back_as_bang_cmd() {
     let mut bus = Bus::new();
     assert_eq!(bus.linux_command(b"SWUF", &[]), Err(INVALID_CMD));
-    // A state that is no system power state is refused the same way.
-    bus.linux_write(CMD1, &[0; 4]);
+    // A state that is no system power state is refused the same way;
+    // `!CMD` left from the last command is no busy controller.
     assert_eq!(bus.linux_command(b"SSPS", &[7]), Err(INVALID_CMD));
     assert_eq!(bus.hpm.lock().power_state(), POWER_STATE_AT_RESET);
 }
