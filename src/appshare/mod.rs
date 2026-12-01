@@ -1096,7 +1096,8 @@ mod tests {
     }
 
     /// PRD §20.1's table, row by row: a Linux guest on Wayland rides waypipe,
-    /// on X11 it rides X11, and a Windows guest rides RDP on either.
+    /// on X11 it rides X11, and a Windows guest rides the console path on
+    /// either, or RDP as the fallback.
     #[test]
     fn every_row_of_the_protocol_table_picks_its_protocol() {
         use GuestFamily::*;
@@ -1116,18 +1117,25 @@ mod tests {
             pick(Linux, None, &host(false, true, false, false)),
             mode(Mode::X11)
         );
-        assert_eq!(
-            pick(Windows, None, &host(true, true, true, true)),
-            mode(Mode::Rdp)
-        );
-        assert_eq!(
-            pick(Windows, None, &host(false, true, false, true)),
-            mode(Mode::Rdp)
-        );
-        assert_eq!(
-            pick(Windows, None, &host(true, false, false, true)),
-            mode(Mode::Rdp)
-        );
+        // Without the window device or the viewer, RDP as the fallback,
+        // with its notice (apps console AC11).
+        for host in [
+            host(true, true, true, true),
+            host(false, true, false, true),
+            host(true, false, false, true),
+        ] {
+            let picked = pick(Windows, None, &host).expect("picked");
+            assert_eq!(picked.mode, Mode::Rdp, "{host:?}");
+            assert!(picked.notice.is_some(), "{host:?}");
+            let viewer = HostEnv {
+                viewer: Some(PathBuf::from("/opt/hv/vmlab-hv-viewer")),
+                ..host.clone()
+            };
+            assert_eq!(
+                select_mode("web", Windows, true, None, &viewer),
+                mode(Mode::Console)
+            );
+        }
     }
 
     /// A host with no waypipe falls back to X11 through Xwayland, and says
