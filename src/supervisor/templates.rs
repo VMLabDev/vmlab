@@ -774,10 +774,13 @@ mod tests {
             logged: Arc::default(),
             cancelled: Arc::default(),
         });
-        let server = crate::proto::server::Server::<crate::proto::SupRequest>::bind(&sock, handler.clone())
+        let server =
+            crate::proto::server::Server::<crate::proto::SupRequest>::bind(&sock, handler.clone())
+                .await
+                .unwrap();
+        let client = crate::proto::client::SupClient::connect(&sock)
             .await
             .unwrap();
-        let client = crate::proto::client::SupClient::connect(&sock).await.unwrap();
         client
             .send(crate::proto::SupRequest::TemplateStatus {})
             .await
