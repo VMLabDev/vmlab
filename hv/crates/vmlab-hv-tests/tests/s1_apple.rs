@@ -2550,9 +2550,10 @@ fn words(text: &str) -> String {
         .join(" ")
 }
 
-/// The text that the test writes to the text console.
+/// The text that the test writes to the text console. `tesseract` reads a
+/// "v" of the console's font as "u": the words have none.
 const Z17_TEXT: [&str; 2] = [
-    "the boot framebuffer of vmlab hv",
+    "the boot framebuffer of the apple machine",
     "shows the text console of linux",
 ];
 
