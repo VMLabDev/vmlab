@@ -18,6 +18,8 @@
 use super::cpu::{Access, AppleRow};
 use Access::{Ro, Rw};
 
+/// One row, with the four fields of its encoding as the page writes them.
+#[allow(clippy::too_many_arguments)]
 const fn m1(
     name: &'static str,
     op1: u16,
