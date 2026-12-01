@@ -880,6 +880,10 @@ fn main() -> Result<(), Failure> {
         .iter()
         .position(|register| register.qemu == if el2 { "ESR_EL2" } else { "ESR_EL1" })
         .unwrap_or(0);
+    let esr_el1 = compared
+        .iter()
+        .position(|register| register.qemu == "ESR_EL1")
+        .unwrap_or(0);
     let mut run = Run {
         memory: memory_group,
         follower,
@@ -893,17 +897,7 @@ fn main() -> Result<(), Failure> {
                 Vec::new()
             },
             compared,
-            translated: translated.then_some((
-                IMAGE_BASE,
-                if stage2 {
-                    compared
-                        .iter()
-                        .position(|register| register.qemu == "ESR_EL1")
-                        .unwrap_or(0)
-                } else {
-                    esr
-                },
-            )),
+            translated: translated.then_some((IMAGE_BASE, if stage2 { esr_el1 } else { esr })),
             stage2_esr: stage2.then_some(esr),
             executed_corpus: executed_corpus.map(|path| (path, BTreeMap::new())),
             ..Counts::default()
