@@ -6792,7 +6792,9 @@ impl<M: Memory> Cpu<M> {
                 break;
             }
             let context = self.state.context;
-            let quiet = !(self.irq || self.fiq || self.state.il);
+            // A PSTATE.BTYPE that the next instruction is checked against
+            // (N16) takes the way of `run_block_within` too.
+            let quiet = !(self.irq || self.fiq || self.state.il || self.state.btype != 0);
             let fetched = if quiet {
                 self.code_address().ok()
             } else {

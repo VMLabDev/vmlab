@@ -524,6 +524,28 @@ mod tests {
     }
 
     #[test]
+    fn max_bti_is_max_with_btype_and_bt0_bt1_in_the_mask() {
+        let row = |name: &str| sysreg::index(name);
+        assert_eq!(Lead::MaxBti.cpu(), Lead::Max.cpu());
+        assert_eq!(Lead::MaxBti.probe_text(), Lead::Max.probe_text());
+        assert_eq!(Lead::MaxBti.model().name, "vmlab-v8.5-bti");
+        assert_eq!(
+            Lead::MaxBti.pstate_mask(),
+            Lead::Max.pstate_mask() | 0xc00
+        );
+        let (bti, _) = Lead::MaxBti.write_mask(row("SCTLR_EL1")).unwrap();
+        let (max, _) = Lead::Max.write_mask(row("SCTLR_EL1")).unwrap();
+        assert_eq!(bti, max | sysreg::sctlr::BT0 | sysreg::sctlr::BT1);
+        let (spsr, _) = Lead::MaxBti.write_mask(row("SPSR_EL1")).unwrap();
+        assert_eq!(spsr & 0xc00, 0xc00);
+        assert!(Lead::MaxBti.profile().extensions.contains(Extensions::BTI));
+        assert!(!Lead::Max.profile().extensions.contains(Extensions::BTI));
+        // The T3 words of `max` are those of `max-bti`.
+        let abs = 0x5ac0_2000;
+        assert_eq!(Lead::MaxBti.outside(abs), Lead::Max.outside(abs));
+    }
+
+    #[test]
     fn a_stream_for_a_later_leader_writes_inside_the_mask_and_names_no_register_of_t5() {
         use crate::oracle::asm::{self, reg};
         use crate::oracle::stream::Generator;

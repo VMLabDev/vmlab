@@ -1393,6 +1393,72 @@ mod tests {
     }
 
     #[test]
+    fn the_streams_of_max_bti_have_guarded_pages_landing_pads_and_every_branch() {
+        use crate::oracle::lead::Lead;
+        let kinds = |profile: Profile| {
+            let mut seen = BTreeSet::new();
+            for seed in 0..40 {
+                let mut generator = Generator::new(seed);
+                let image = generator.translated_image(LAYOUT, profile, 300);
+                if image.controls.sctlr & (3 << 35) != 0 {
+                    seen.insert("BT0 or BT1".to_string());
+                }
+                let words = |bytes: &[u8]| {
+                    bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|bytes| u32::from_le_bytes(*bytes))
+                        .collect::<Vec<_>>()
+                };
+                for (at, bytes) in &image.memory {
+                    if *at == LAYOUT.stub() {
+                        let pads = words(bytes).iter().filter(|word| **word != asm::RET).count();
+                        if pads > 0 {
+                            seen.insert("landing pads".into());
+                        }
+                    } else if *at >= LAYOUT.tables() {
+                        // A page or block descriptor with GP.
+                        if words(bytes)
+                            .chunks(2)
+                            .any(|pair| pair[0] & 1 == 1 && pair[1] & (1 << 18) != 0)
+                        {
+                            seen.insert("GP".into());
+                        }
+                    }
+                }
+                for word in words(&image.memory[0].1) {
+                    let rn = (word >> 5) & 31;
+                    let kind = match word & 0xffff_fc1f {
+                        0xd61f_0000 => "BR",
+                        0xd63f_0000 => "BLR",
+                        _ => continue,
+                    };
+                    let register = if rn == 16 || rn == 17 { "X16 X17" } else { "other" };
+                    seen.insert(format!("{kind} {register}"));
+                }
+            }
+            seen
+        };
+        let bti = kinds(Lead::MaxBti.profile());
+        for kind in [
+            "BT0 or BT1",
+            "landing pads",
+            "GP",
+            "BR X16 X17",
+            "BR other",
+            "BLR X16 X17",
+            "BLR other",
+        ] {
+            assert!(bti.contains(kind), "{kind}: {bti:?}");
+        }
+        // `max` keeps its streams: `BLR X16` into a page of `RET`.
+        let max = kinds(Lead::Max.profile());
+        assert!(!max.contains("landing pads") && !max.contains("BR other"), "{max:?}");
+        assert!(!max.contains("BT0 or BT1"), "{max:?}");
+    }
+
+    #[test]
     fn a_stream_runs_on_our_interpreter_with_the_mmu_on() {
         let mut kinds = std::collections::BTreeMap::new();
         let (mut on, mut user, mut stores, mut entries) = (0u64, 0u64, 0u64, 0usize);
