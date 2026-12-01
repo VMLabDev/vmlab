@@ -1525,7 +1525,7 @@ fn translated_rounds(
     );
     if run.follower.crossed_stage2_device > 0 {
         println!(
-            "rounds that ended at an alignment fault of an access that leaves its 4K page from Device memory of stage 2 alone, not followed: {}",
+            "rounds that ended at an alignment fault of Device memory of stage 2 alone, not followed: {}",
             run.follower.crossed_stage2_device
         );
     }

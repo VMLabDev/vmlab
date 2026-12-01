@@ -241,10 +241,10 @@ pub struct Follower {
     /// different count of parts on the two sides. Our memory took QEMU's
     /// bytes there.
     pub partial_stores: u64,
-    /// Rounds of the group `el2-s2` that ended at an alignment fault of an
-    /// access that leaves its 4K page from Device memory of stage 2 alone
-    /// (card Z20 of phase asahi): QEMU 11.1.3 takes some as of stage 1 and
-    /// some as of stage 2, by a rule that its answers do not show.
+    /// Rounds of the group `el2-s2` that ended at an alignment fault of
+    /// Device memory of stage 2 alone (card Z20 of phase asahi): QEMU
+    /// 11.1.3 takes some as of stage 1 and some as of stage 2, by a rule
+    /// that its answers do not show.
     pub crossed_stage2_device: u64,
     /// The system registers that the leader sends with each instruction.
     pub compared: Vec<Compared>,
@@ -1393,37 +1393,16 @@ impl Follower {
                                 | Exception::InstructionAbort(status)
                         ) if status & 0x38 == 0x10
                     );
-                    // An alignment fault of Device memory of stage 2 alone
-                    // where the instruction's accesses leave a 4K page, as
-                    // the elements of a structure do: not followed either.
-                    let structure = match (taken.cause, encoding) {
-                        (
-                            Cause::Exception(Exception::Stage2Abort {
-                                status: 0x21,
-                                address,
-                                ..
-                            }),
-                            Some(word),
-                        ) if word & 0xbe00_0000 == 0x0c00_0000 => {
-                            let rn = ((word >> 5) & 31) as usize;
-                            let base = if rn == 31 {
-                                // The stack pointer of the level that faulted,
-                                // which SPSR_EL2 holds.
-                                let spsr = self.cpu.state.system.regs[crate::sysreg::reg::SPSR_EL2];
-                                let slot = if spsr & 0xd == 0x5 {
-                                    crate::state::slot::SP_EL1
-                                } else {
-                                    crate::state::slot::SP_EL0
-                                };
-                                self.cpu.state.slots[slot] as u64
-                            } else {
-                                self.cpu.state.x(rn)
-                            };
-                            base >> 12 != address >> 12
-                        }
-                        _ => false,
-                    };
-                    if self.translated && (self.cpu.take_crossed_stage2_device() || structure) {
+                    // An alignment fault of Device memory of stage 2 alone:
+                    // QEMU 11.1.3 takes some as of stage 1 and some as of
+                    // stage 2, by a rule that its answers do not show
+                    // (card Z20 of phase asahi, `Z20-REPORT.md` F4). The
+                    // round ends there, counted.
+                    let stage2_alignment = matches!(
+                        taken.cause,
+                        Cause::Exception(Exception::Stage2Abort { status: 0x21, .. })
+                    );
+                    if self.translated && (self.cpu.take_crossed_stage2_device() || stage2_alignment) {
                         self.crossed_stage2_device += 1;
                         self.interrupt(&[])?;
                         return Ok(Stepped::End(End::Device));
