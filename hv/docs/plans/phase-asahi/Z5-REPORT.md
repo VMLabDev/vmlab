@@ -212,7 +212,35 @@ spin of m1n1's secondaries, Z2 F4, whose length depends on the host).
 
 ## Speed (the bench pin of #1205)
 
-SPEED
+The pin of #1205, `taskset -c 14-15,30-31`, around the Apple boots:
+release builds of `next` at `f0216b3f` (the base of this card) and of this
+card at `ea5f2ec9`, alternating, three rounds, helios at a load average of
+12 to 23 at the start of each row (other cards' jobs ran). The time is from
+the start of the process to the shell of the initramfs
+(`b1440/boot.py` on helios, the serial log polled every 20 ms). The 4K
+kernel is the one of Z2; under `apple-m1` the base runs it at EL1 and this
+card at EL2.
+
+| Build | 1 vCPU (s) | 8 vCPUs (s) | 8 vCPUs, `apple-m1`, 4K (s) | 8 vCPUs, `apple-m1`, 16K (s) |
+|---|---|---|---|---|
+| base | 2.15, 2.11, 2.15 | 21.81, 25.81, 27.10 | 26.85, 26.37, 24.76 | |
+| branch | 2.13, 2.11, 2.23 | 22.50, 23.96, 25.11 | 24.46, 23.41, 26.75 | 7.78, 7.52, 7.94 |
+| median, base / branch | 2.15 / 2.13 | 25.81 / 23.96 | 26.37 / 24.46 | 7.78 |
+
+The rows of the bring-up CPU do not move beyond the spread of one build:
+what the card adds on their path is a test of the model at a CPU's start
+and two timer lines that are never driven on a CPU without EL2. Eight
+vCPUs on four host CPUs are slow because of the WFE spin of m1n1's
+secondaries (Z2 F4). The 16K kernel reaches its shell three times sooner
+on the same four host CPUs; this card did not measure why. Unpinned, the
+16K boot reaches the shell in 2.8 s (the seam above).
+
+The aarch64 boot row of the bench (`bench/run.py --arch aarch64 --suite
+boot --guest debian-13`) did not run, as in Z3: its inputs, the AAVMF pair
+of an earlier bench and the template, are not on helios. The card changes
+the `virt` path where a CPU starts (the test of the model for EL2) and
+where the vCPU drives its timer lines (a test of `None` for the lines of
+EL2), not in a loop of the CPU.
 
 ## Shared interfaces changed
 
