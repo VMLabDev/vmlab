@@ -2471,7 +2471,7 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
 fn screenshot(socket: &Path) -> (u32, u32, Vec<u8>, bool) {
     use std::os::unix::fs::FileExt;
     use vmlab_hv_display::{Capabilities, Client, FrameFlags, Message, SurfaceKind};
-    let mut client = Client::connect(
+    let client = Client::connect(
         socket,
         Capabilities(Capabilities::FRAMES | Capabilities::FRAME_FLAGS),
     )
@@ -2763,7 +2763,7 @@ fn the_text_console_shows_on_the_boot_framebuffer_and_keys_typed_on_the_usb_keyb
     let bytes: u64 = bytes.trim().parse().unwrap_or(0);
     eprintln!("the tablet's event device read {bytes} bytes");
     assert!(
-        bytes >= 120 && bytes % 24 == 0,
+        bytes >= 120 && bytes.is_multiple_of(24),
         "the tablet's events: {bytes} bytes\n{}",
         machine.diagnostics()
     );
