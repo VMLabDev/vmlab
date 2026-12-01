@@ -790,9 +790,11 @@ D2 asks that the design stops where only an Apple binary could answer.
   proxy once the boot stage hands it a framebuffer in the video record and
   the ADT ends in a leaf of the root; every missing node is a message.
 - **U2.** The exact Apple registers that a Linux boot at EL2 touches. Z3,
-  from the loud log.
+  from the loud log. Settled at EL1 in `Z3-REPORT.md`: 31 registers that m1n1
+  and Linux touch, all of them rows of the table; the EL2 half waits for Z5.
 - **U3.** The ID register fields that C2 leaves open. Z3 lists each with its
   basis.
+  Settled in `Z3-REPORT.md`, with the basis of each field.
 - **U4.** Whether the kernel of a distribution probes cleanly with the
   absent devices of X2 to X4 (timeouts of the GPU, the SEP, the radios).
   Z14.
@@ -856,6 +858,10 @@ today. Z10 is built (card #1292): its proof is in
 `verification-z10.md`. The cards of N25 are written by Z19.
 
 Z2 is built (card #1334): its proof is in `Z2-REPORT.md`.
+
+Z3 is built (card #1439): its proof is in `Z3-REPORT.md`. A2d is not
+built, because W1 gives the behaviour of `SIQ_CFG_EL1` for the AICv2 and
+the M1's AIC is version 1 (its finding F1).
 
 The lead files the cards. This document creates none.
 
