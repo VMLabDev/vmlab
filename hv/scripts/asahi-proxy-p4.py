@@ -16,6 +16,10 @@ With a CPU count (card Z2), it also starts the other CPUs through the proxy
 and calls a function on each, which wakes it from its WFI with a fast IPI,
 and arms the virtual timer of the boot CPU, whose FIQ m1n1's handler takes
 and masks.
+
+With `z18` in place of the count (card Z18), on the CPU model `apple-m1`
+whose AIDR_EL1 has the GXF bit: m1n1 set up GXF at boot, and the script
+makes guarded calls through the proxy, at GL2 and at GL1.
 """
 
 import socket
@@ -91,7 +95,9 @@ def main():
     # empty (UTRSTAT, TXBE and TXE).
     status = proxy.read32(0x2_3520_0010)
     check(f"UTRSTAT of the serial port reads {status:#x}", status & 0x6 == 0x6)
-    if len(sys.argv) > 3:
+    if len(sys.argv) > 3 and sys.argv[3] == "z18":
+        z18(proxy)
+    elif len(sys.argv) > 3:
         z2(proxy, int(sys.argv[3]))
     print("P4 passed", flush=True)
 
@@ -130,6 +136,53 @@ def z2(proxy, cpus):
     utils.exec(op, 1, ignore_exceptions=True)
     control = utils.mrs("CNTV_CTL_EL0")
     check(f"the timer FIQ was taken and masked: CNTV_CTL_EL0 {control:#x}", control == 7)
+
+
+GXF_STATUS = "s3_6_c15_c8_0"
+SPRR_CONFIG = "s3_6_c15_c1_0"
+GXF_CONFIG = "s3_6_c15_c1_2"
+VBAR_GL1 = "s3_6_c15_c10_2"
+ASPSR_GL1 = "s3_6_c15_c10_4"
+VBAR_GL12 = "s3_6_c15_c9_2"
+
+
+def z18(proxy):
+    """Guarded calls through the proxy (P4 of card Z18).
+
+    m1n1's `gxf_init` at boot turned SPRR and GXF on, entered GL2 with
+    `genter`, set its stack, vectors and entry and those of GL1 through the
+    `_GL12` and `_EL12` names, left with `gexit` and turned both off again.
+    A guarded call turns them on, enters GL2 (or GL1 from EL1) at that
+    entry, runs a function there and comes back.
+    """
+    from m1n1.proxyutils import ProxyUtils
+
+    utils = ProxyUtils(proxy)
+    gl2 = proxy.gl2_call
+    gl1 = proxy.gl1_call
+    check("AIDR_EL1 has the GXF bit (16)", utils.mrs("AIDR_EL1") & (1 << 16) != 0)
+    check("m1n1 runs at EL2", utils.mrs("CurrentEL") == 8)
+    check("outside a call: not guarded", utils.mrs(GXF_STATUS) == 0)
+    check("outside a call: SPRR and GXF off", utils.mrs(SPRR_CONFIG) == 0 and utils.mrs(GXF_CONFIG) == 0)
+    check("a call at GL2 is guarded", utils.mrs(GXF_STATUS, call=gl2) == 1)
+    check("a call at GL2 is at EL2", utils.mrs("CurrentEL", call=gl2) == 8)
+    check("a call at GL2 runs with SPRR and GXF on", utils.mrs(SPRR_CONFIG, call=gl2) & 1 == 1 and utils.mrs(GXF_CONFIG, call=gl2) == 1)
+    check("GL2 was entered from EL2: ASPSR_GL1 0", utils.mrs(ASPSR_GL1, call=gl2) & 1 == 0)
+    base = proxy.get_base()
+    vbar = utils.mrs(VBAR_GL1, call=gl2)
+    check(f"VBAR of GL2, set by m1n1 at boot, is in m1n1: {vbar:#x}", base < vbar < base + 0x100000 and vbar & 0x7FF == 0)
+    vbar12 = utils.mrs(VBAR_GL12, call=gl2)
+    check(f"VBAR of GL1, set at boot through VBAR_GL12, is the same: {vbar12:#x}", vbar12 == vbar)
+    check("a call at GL1 is guarded", utils.mrs(GXF_STATUS, call=gl1) == 1)
+    check("a call at GL1 is at EL1", utils.mrs("CurrentEL", call=gl1) == 4)
+    check("a call at GL1 sees its own VBAR through VBAR_GL1", utils.mrs(VBAR_GL1, call=gl1) == vbar)
+    # A function of four instructions at GL2: x0 + x1 + x2 + x3.
+    adds = [0x8B010000, 0x8B020000, 0x8B030000]  # add x0, x0, x1 / x2 / x3
+    total = utils.exec(adds, 1, 20, 300, 4000, call=gl2)
+    check(f"a function at GL2 takes its four arguments: {total}", total == 4321)
+    check("after the calls: EL2, not guarded, SPRR and GXF off",
+          utils.mrs("CurrentEL") == 8 and utils.mrs(GXF_STATUS) == 0
+          and utils.mrs(SPRR_CONFIG) == 0 and utils.mrs(GXF_CONFIG) == 0)
 
 
 if __name__ == "__main__":
