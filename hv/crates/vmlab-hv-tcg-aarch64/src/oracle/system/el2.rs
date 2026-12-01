@@ -64,7 +64,12 @@ pub fn agreed(encoding: u16) -> bool {
 pub fn compared() -> Vec<Compared> {
     let mut list = el1_compared();
     for (at, row) in ROWS.iter().enumerate() {
-        if !row.needs.contains(Extensions::EL2) || row.el2 != Rw::Rw {
+        // A row of a model with more than EL2 (the GICv3 virtual CPU
+        // interface of `apple-m1`) is no register of `vmlab-v8.5-el2`.
+        if !row.needs.contains(Extensions::EL2)
+            || !sysreg::V8_5_EL2.extensions.contains(row.needs)
+            || row.el2 != Rw::Rw
+        {
             continue;
         }
         let stored = row.kind == Kind::Stored && row.mask != 0;
