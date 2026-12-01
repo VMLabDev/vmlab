@@ -103,6 +103,13 @@ fn wake() -> Step {
 }
 
 fn run(rtkit: &mut Rtkit, script: &[Step]) {
+    steps(rtkit, script);
+    assert_eq!(rtkit.take(), None, "nothing more after the script");
+}
+
+/// The steps of `script`, with what the coprocessor sends after them left
+/// to the caller.
+fn steps(rtkit: &mut Rtkit, script: &[Step]) {
     for (at, step) in script.iter().enumerate() {
         match step {
             Ap(ep, msg) => {
@@ -118,7 +125,6 @@ fn run(rtkit: &mut Rtkit, script: &[Step]) {
             }
         }
     }
-    assert_eq!(rtkit.take(), None, "nothing more after the script");
 }
 
 fn coprocessor() -> (Rtkit, Arc<Memory>) {
@@ -323,7 +329,8 @@ fn a_snapshot_keeps_the_conversation() {
     let script: Vec<Step> = std::iter::once(hello())
         .chain(boot_after_hello(0).into_iter().take(11))
         .collect();
-    run(&mut rtkit, &script);
+    steps(&mut rtkit, &script);
+    assert!(rtkit.has_outgoing(), "the I/O report's request waits");
     let saved = serde_json::to_vec(&rtkit.save()).unwrap();
     let (mut other, memory) = coprocessor();
     other.restore(serde_json::from_slice(&saved).unwrap());
