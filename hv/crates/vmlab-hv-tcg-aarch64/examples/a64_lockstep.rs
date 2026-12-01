@@ -278,6 +278,20 @@ struct Counts {
     executed_phase: bool,
 }
 
+/// How many of `executed` the model of `features` decodes and the 3d CPU
+/// does not: the executed encodings of the later sets (T7), printed so that
+/// a run says how many of them its group took.
+fn later_sets(executed: &[u32], features: Features) {
+    let later = executed
+        .iter()
+        .filter(|word| {
+            vmlab_hv_tcg_aarch64::decode_for(**word, Features::SET_3D).is_none()
+                && vmlab_hv_tcg_aarch64::decode_for(**word, features).is_some()
+        })
+        .count();
+    println!("executed encodings of the sets after Armv8.0 that the leader's model has: {later}");
+}
+
 /// The name of a register of the rows with an ID field, or of a PSTATE
 /// field of card Y3, that the word reads or writes.
 fn later_state(encoding: u32) -> Option<String> {
@@ -994,6 +1008,7 @@ fn main() -> Result<(), Failure> {
     // The encodings of the group that the leader's model decodes: a word of
     // a v8.x set is executed against a leader that has it (T7).
     let features = run.counts.features.unwrap_or(Features::SET_3D);
+    later_sets(&executed, features);
     executed.retain(|word| {
         vmlab_hv_tcg_aarch64::decode_for(*word, features)
             .is_some_and(|decoded| formats.contains(&decoded.record.info().format))
@@ -1615,6 +1630,7 @@ fn memory_rounds(
     // The encodings of the group that the leader's model decodes: a word of
     // a v8.x set is executed against a leader that has it (T7).
     let features = run.counts.features.unwrap_or(Features::SET_3D);
+    later_sets(&executed, features);
     executed.retain(|word| {
         vmlab_hv_tcg_aarch64::decode_for(*word, features)
             .is_some_and(|decoded| formats.contains(&decoded.record.info().format))
