@@ -1593,12 +1593,19 @@ impl Follower {
                     }
                     let ours = self.ours();
                     if core != ours {
-                        let mut difference = differed(
-                            "the registers before an instruction".into(),
-                            &last,
-                            ours,
-                            Some(core),
-                        );
+                        let mut what = String::from("the registers before an instruction");
+                        // Where the instruction loaded: the walk of its
+                        // first address (card Z20 of phase asahi).
+                        if self.translated
+                            && let Some(access) = last.as_ref().and_then(|last| last.accesses.first())
+                        {
+                            let (descriptors, phys) = self.cpu.walk_trace(access.address);
+                            what.push_str(&format!(
+                                "; our walk for the access at {:#x} reads {descriptors:x?} and gives {phys:x?}",
+                                access.address
+                            ));
+                        }
+                        let mut difference = differed(what, &last, ours, Some(core));
                         difference.taken = self.cpu.taken;
                         break Err(difference);
                     }
