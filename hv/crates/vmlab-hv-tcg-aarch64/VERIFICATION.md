@@ -3958,3 +3958,227 @@ run, a field.
   Unicorn (X1 to X3). QEMU ran as the oracle of K1.
 
 The logs are on helios under `/home/vmlab/src/stc/b1339/`.
+
+## Card Y9, #1345 (2026-12-01): `vmlab-v8.5` complete, a Linux guest that uses it
+
+Scope: row Y9 of `hv/docs/plans/phase-aarch64-v8x/DESIGN.md`: the model
+selectable by name (B3) by the answer to Q1, the executed encodings of T7,
+and snapshots that record the model.
+
+### What changed
+
+- **Q1, O1 (operator, thread 1, post 243).** The existing `cpu_model` key
+  of a VM names the CPU of an aarch64 VM: `vmlab-v8.0`, the default, or
+  `vmlab-v8.5`. `config::hypervisor::VIRT_CPU_MODELS` holds the two names,
+  and `virt_hardware_refusals` refuses every other one by name (before
+  this card every `cpu_model` on an aarch64 VM was refused).
+  `describe::virt` writes `vmlab-v8.5` into the `cpu_model` of the machine
+  description and leaves the key out for `vmlab-v8.0` and for no
+  `cpu_model`, so the description of every existing machine, and the
+  digest its online snapshots are restored against, stay as they were
+  (HV-D30). The PRD (§22.5), the manual (`guide/host.wcl`,
+  `reference/lab-file-vm.wcl`) and the schema say it; Q1 of the design
+  records the answer.
+- **Snapshots record the model.** `virt/snapshot.rs` already kept the name
+  of the model in each saved CPU and refused a restore under another
+  (card Y2, `a_cpu_state_of_another_cpu_or_layout_is_refused`, both ways
+  between the two models). Nothing was added there.
+- **T7, the executed phase.** The executed phase of `a64_lockstep` took
+  only the words that the 3d CPU decodes, so a word of a later set never
+  reached it. It now takes the words that the leader's model decodes, and
+  `--executed-corpus <file>` (`executed=` of `just tcg-a64-lockstep`)
+  writes one corpus entry for each distinct executed encoding that the 3d
+  CPU does not decode. A corpus entry of a set that neither `cortex-a53`
+  nor `neoverse-n1` has replays on `vmlab-v8.5`
+  (`oracle::corpus::replay_model`).
+- **What running the executed phase against `max` found in the harness**,
+  each changed:
+  - The group `system` against `max` failed at the start of QEMU on
+    `next`: `oracle::compared()` named the timers of EL2
+    (`CNTHP_CTL_EL2` and three more, rows of card Z4 of phase asahi),
+    which QEMU's `virt` without `virtualization=on` does not offer, and
+    the plugin exits on a register it cannot read. The list of the groups
+    at EL1 now leaves out every row that needs an extension, as it did for
+    the stored rows; the group `el2` adds the timers of EL2 itself
+    (`the_compared_registers_of_el1_name_no_register_of_el2`).
+  - An executed word of a record of `tests/outside.txt` that our decoder
+    gives to a less specific record (`WFIT`, `d5031035`, is an `MSR` of
+    no register to it) was a difference. The executed phase leaves such a
+    word out against `max`, as the streams do (T3,
+    `Lead::listed_outside`): 20 of the trace.
+  - An executed `MSR` of a register that answers otherwise on the leader
+    (`TCR2_EL1`, T5) was a difference. The executed system words now use
+    the leader's list (`Lead::agreed`), not the list of `cortex-a53`.
+
+### The proof
+
+`just ci::check` on helios (`stc check card-1345`) on c4e85a30, the code of
+this card: exit 0; 5,867 tests passed, 0 failed, 317 ignored in the
+libtest reports (main 2,939, hv 2,459, guest and agent 339, wscript 123,
+tap 7), among them the new tests of `config::hypervisor`, `describe`,
+`oracle` and the replay of the two corpus files of T7.
+
+**The four templates on `vmlab-v8.5`.** `python3 bench/run.py --backend
+vmlab-hv --arch aarch64 --vcpus <n> --repeats 1 --guest <guest> --cpu-model
+vmlab-v8.5 --suite boot --probe 'grep -m1 Features /proc/cpuinfo; uname
+-r; nproc'` on helios, `vmlab-hv` built from 6a39ccac (the code of the
+machine is the code of this card), the JIT on, AAVMF from
+`/usr/share/AAVMF` (`VMLAB_HV_FIRMWARE_DIR_AARCH64`: the vmlab account of
+helios has no installed guest bundle now). Every boot reached agent ready,
+and every `Features` line is the same:
+
+```
+fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma
+lrcpc dcpop sha3 asimddp sha512 asimdfhm dit uscat ilrcpc flagm ssbs sb dcpodp flagm2 frint
+```
+
+It names each of the 18 of the row: `atomics`, `asimdrdm`, `fphp`,
+`asimdhp`, `asimddp`, `jscvt`, `fcma`, `lrcpc`, `ilrcpc`, `sha3`,
+`sha512`, `asimdfhm`, `flagm`, `flagm2`, `frint`, `sb`, `dit`, `ssbs`; and
+`dcpop`, `dcpodp` (DPB, DPB2) and `uscat` (LSE2) besides. No `paca`,
+`pacg` or `bti`: Q2 and Q3.
+
+| Guest | Kernel | vCPUs | Agent ready (s) | `nproc` |
+|---|---|---|---|---|
+| `alpine-3.23` | 6.18.22-0-virt | 1 | 95.15 | 1 |
+| `alpine-3.23` | 6.18.22-0-virt | 2 | 52.17 | 2 |
+| `debian-13` | 6.12.111+deb13-cloud-arm64 | 1 | 36.87 | 1 |
+| `debian-13` | 6.12.111+deb13-cloud-arm64 | 2 | 30.04 | 2 |
+| `fedora-44` | 6.19.10-300.fc44.aarch64 | 1 | 122.75 | 1 |
+| `fedora-44` | 6.19.10-300.fc44.aarch64 | 2 | 87.02 | 2 |
+| `ubuntu-24.04` | 6.8.0-138-generic | 1 | 69.25 | 1 |
+| `ubuntu-24.04` | 6.8.0-138-generic | 2 | 37.64 | 2 |
+
+The times are of a shared host at a load average of 10 to 18, one run
+each; they are not rows of the history. The first run of `ubuntu-24.04` at
+2 vCPUs did not start: the bench refused it at its host-wide cap of four
+VMs (another card's two VMs and the lockstep's QEMU ran). The run in the
+table is the one after.
+
+**T7, the executed encodings.** `python3
+hv/docs/plans/phase-3d-aarch64/measure/probe.py hv/bench debian-13
+max,sve=off,sme=off,pauth=off 1 <dir> a64trace.so` booted `debian-13` on
+QEMU 11.1.3 to agent ready in 93.4 s with the trace plugin: 267,200
+distinct encodings, of which 726 are of a set that `vmlab-v8.5` has and
+the 3d CPU does not. `just tcg-a64-lockstep <group> 20000 1 <trace> "" 3
+max <corpus>` for each group that holds a class of a later set, seed 1,
+our core as `vmlab-v8.5` (the random phase at 20,000 per class, then
+every executed encoding of the group), no difference in any:
+
+| Group | Verified instructions | Executed encodings of the group | Of the later sets | Into the corpus |
+|---|---|---|---|---|
+| `atomic` | 99,759 | 618: 606 verified, 12 in the same exception on both sides at every place | 618 | 606, `tests/corpus/y9-atomic.txt` |
+| `y8` | 300,492 | 108 | 108 | 108, `tests/corpus/y9-y8.txt` |
+| `c7` | 1,082,749 | 1,393 | 0 | 0 |
+| `fp` | 320,477 | 137 | 0 | 0 |
+| `flags` | 132,067 | 9,332 (6,742 branches) | 0 | 0 |
+| `ordered` | 83,778 | 3,105 | 0 | 0 |
+| `system` | 5,623,249 | 358: 262 verified, 96 of registers of the PMU or of T5 | 0 | 0 |
+
+So the 726 are 618 LSE atomics and 108 words of RDM, DotProd, SHA3 and
+SHA512; the boot executes no half precision, no LRCPC, no flag
+manipulation and no `SB` on QEMU's `max`. The 714 entries of the two
+corpus files replay in `ci::check` (`tests/corpus.rs`), LSE on
+`neoverse-n1` and the others on `vmlab-v8.5`. The 12 atomics that no place
+ran to their end (`88e17c15`, `88e1fca4`, `b821001f`, `b83b001f`,
+`b8600020`, `b8e13000`, `b8f50021`, `c8e0fc3f`, `f8a03020`, `f8e08053`,
+`f8e13001`, `f8f48035`) took the same exception on both sides at each of
+the 19 places that the executed phase tries; their records are verified
+by the random phase. The report named them `(undefined)`, because it
+decoded them as the 3d CPU: it now names them by the leader's model.
+
+**The window lockstep led by `max`.** Our machine booted `debian-13` (4K)
+at one vCPU on `vmlab-v8.5` with
+`VMLAB_HV_A64_WINDOWS=<dir>,2000000000,3000000000,6` (agent ready in
+125.5 s, with the copies of the RAM), and `just tcg-a64-window-lockstep
+<dir> 2048 20000000 max` on 793990b4 compared the six windows with QEMU's
+`max,sve=off,sme=off,pauth=off` under T2 to T5: **no CPU difference**, JIT
+on, 120,000,000 instructions in 420 s.
+
+| Window | Instruction of the boot | Where | Compared | Exceptions | Counter reads |
+|---|---|---|---|---|---|
+| 0 | 2e9 | EL1, firmware (`0xbfdb1630`) | 20,000,000 | 0 | 0 |
+| 1 | 5e9 | EL1, firmware | 20,000,000 | 0 | 0 |
+| 2 | 8e9 | the kernel | 20,000,000 | 0 | 5 |
+| 3 | 11e9 | the kernel and user space | 20,000,000 | 628 | 2,320 |
+| 4 | 14e9 | the kernel and user space | 20,000,000 | 1,572 | 6,280 |
+| 5 | 17e9 | the kernel and user space | 20,000,000 | 525 (6 at a fetch) | 19 |
+
+Every window ended at its budget. Taken from the leader: 8,624 counter and
+timer reads, and 3 reads of SPSR_EL1 with BTYPE set (T4).
+
+**K3 of 3e on that boot.** `VMLAB_HV_JIT_CHECK=1
+VMLAB_HV_JIT_CHECK_RUNS=1000 python3 bench/run.py --backend vmlab-hv
+--arch aarch64 --vcpus 1 --repeats 1 --guest debian-13 --cpu-model
+vmlab-v8.5 --suite boot`: agent ready after 49.84 s with no difference;
+35,817,282 checked runs of compiled blocks (268,539,868 instructions) up
+to the last counter line at 18.0e9 instructions, 269,952 blocks compiled,
+none refused. The same line counts what the guest did with the model:
+13,304,482 LSE atomics against 125,091 exclusive stores.
+
+### The boot and D2 rows beside `vmlab-v8.0`
+
+`python3 bench/run.py --backend vmlab-hv --arch aarch64 --vcpus <n>
+--repeats 3 --guest debian-13 --cpu-model <model> --suite full` on helios,
+the same build, the JIT on, the pin that the bench picks (#1205), the load
+average 6 to 11. Medians of three, in the history file (the rows carry
+793990b4 and `dirty`: the bench ran in a worktree whose history file it
+had written):
+
+| vCPUs | Workload | `vmlab-v8.0` | `vmlab-v8.5` |
+|---|---|---|---|
+| 1 | `boot_to_agent_ready` (s) | 45.36 (45.36, 47.07, 32.51) | 36.25 (36.25, 38.20, 32.25) |
+| 1 | `boot_mips` | 396.33 | 504.19 |
+| 1 | `sha256_256M` (s) | 1.34 (1.34, 1.66, 1.14) | 1.31 (1.31, 2.71, 0.87) |
+| 1 | `xz_9_32M` (s) | 2.21 (2.21, 2.24, 2.21) | 2.43 (2.43, 2.47, 2.17) |
+| 2 | `boot_to_agent_ready` (s) | 24.90 (25.39, 24.90, 24.90) | 24.90 (24.90, 24.77, 26.38) |
+| 2 | `boot_mips` | 736.58 | 734.25 |
+| 2 | `sha256_256M` (s) | 0.92 (0.95, 0.92, 0.92) | 0.94 (0.94, 0.94, 1.07) |
+| 2 | `xz_9_32M` (s) | 2.17 (2.17, 2.17, 2.15) | 2.21 (2.18, 2.21, 2.28) |
+
+The rows at one vCPU have spreads of up to 15 s and 1.8 s: the host was
+loaded while they ran (a `ci::check` built beside them). At two vCPUs,
+where the spreads are small, the two models are equal within their
+spread. The boots run the same number of instructions (18.0e9 to 18.5e9
+on each model), and the guest uses the model: the JIT's counters of vCPU 0
+over a boot at one vCPU are 0 LSE atomics and 18.1 million exclusive
+stores on `vmlab-v8.0`, and 17.8 to 18.2 million LSE atomics and 127,000
+exclusive stores on `vmlab-v8.5`. Card Y4 measured the cost of LSE on its
+own (B4); nothing here is a bar.
+
+### The speed
+
+The flat rows with the pin of #1205 (`python3 bench/run.py --backend
+<interpreter|jit> --arch aarch64 --vcpus 1 --repeats 5 --guest flat-a64`,
+pin `16-19`), before on ab660f66 (`next`) and after on 793990b4, two sets
+of five each, medians in seconds:
+
+| Backend | Workload | Before | After |
+|---|---|---|---|
+| interpreter | `scalar_loop_300000000` | 2.2803, 2.3907 | 2.3217, 2.3576 |
+| interpreter | `coremark_algorithms_1000` | 1.8091, 1.8015 | 1.8104, 1.8169 |
+| jit | `scalar_loop_300000000` | 0.02645, 0.02656 | 0.02632, 0.02646 |
+| jit | `coremark_algorithms_1000` | 0.08163, 0.08316 | 0.08123, 0.08204 |
+
+No row moves past the difference of its own two sets. This card changes
+no code of the CPU or of the JIT: the machine description of vmlab, the
+lockstep harness and its corpus.
+
+### What this card does not do
+
+- No pointer authentication and no BTI in `vmlab-v8.5` (Q2, Q3; Y13,
+  Y14). A guest of the model sees neither.
+- `vmlab-v8.0` stays the default and the CPU of every existing machine
+  (B1). Moving PAN or LSE into it is Q7.
+- A template does not record a `cpu_model` of an aarch64 VM differently
+  from any other hardware key: it is inherited and overridden as before.
+
+### Sources read for this card
+
+- The design of the phase, this crate, `src/config/hypervisor.rs` and
+  `src/labd/hypervisor/vmlab_hv/describe.rs`; QEMU as a running program
+  only (the trace of its boot, its answers in the lockstep and in the
+  windows). No QEMU source, no Arm ASL, XML or pseudocode, no Unicorn (X1
+  to X3).
+
+The logs are on helios under `/home/vmlab/src/stc/b1345/`.

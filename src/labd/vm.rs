@@ -718,15 +718,11 @@ impl VmInstance {
     }
 
     /// Whether this VM is an emulated `virt` machine with no display
-    /// device: it runs headless on its serial console. The riscv64 one
-    /// leaves out a display device its profile names (phase 3b V4).
+    /// device: it runs headless on its serial console.
     fn headless_virt(&self) -> bool {
         // A board always has its firmware's framebuffer (phase raspi RD7).
         let resolved = &self.template().resolved;
-        self.emulated_virt()
-            && resolved.board.is_none()
-            && (resolved.display_device.is_none()
-                || crate::config::hypervisor::emulated_display_left_out(resolved))
+        self.emulated_virt() && resolved.board.is_none() && resolved.display_device.is_none()
     }
 
     /// One of the running machine's capabilities (ADR-0020). Absent both
@@ -2896,8 +2892,8 @@ impl super::machine::Machine for VmInstance {
     /// None on vmlab-hv's emulated `virt` machine when it has no display
     /// device and runs headless on its serial console (§22, phases 3d and
     /// 3b): every screen, input and recording verb says the machine has no
-    /// display. An aarch64 one with a display device has its virtio GPU and
-    /// USB input (#1225); a riscv64 one leaves the device out (3b V4).
+    /// display. One with a display device has its virtio GPU and USB input
+    /// (aarch64 #1225, riscv64 #1442).
     fn display(self: Arc<Self>) -> Option<super::display::Display> {
         if self.headless_virt() {
             return None;

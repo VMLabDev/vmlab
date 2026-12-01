@@ -53,7 +53,7 @@ impl std::fmt::Debug for Images {
     }
 }
 
-fn recognize(image: &Image) -> String {
+pub(super) fn recognize(image: &Image) -> String {
     let mut pgm = format!("P5\n{} {}\n255\n", image.width, image.height).into_bytes();
     pgm.extend(
         image
