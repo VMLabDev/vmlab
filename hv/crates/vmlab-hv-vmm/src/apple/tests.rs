@@ -569,9 +569,17 @@ fn the_machine_places_the_test_dart_and_its_device_outside_the_adt() {
     );
     let back = adt::decode(&adt::encode(&tree(&desc)).unwrap()).unwrap();
     let arm_io = back.at("/arm-io").unwrap();
+    // The only DARTs of the ADT are the `dart-usb` nodes of card Z13, which
+    // m1n1 powers the type C ports up by; none of them is the test DART.
     for child in &arm_io.children {
         let name = child.name().unwrap_or_default();
-        assert!(!name.contains("dart"), "{name}");
+        assert!(
+            !name.contains("dart") || name.starts_with("dart-usb"),
+            "{name}"
+        );
+        if name.starts_with("dart-usb") {
+            assert_ne!(resolve(&back, &format!("/arm-io/{name}")).0, map::TEST_DART);
+        }
     }
 }
 
@@ -812,4 +820,189 @@ fn the_test_coprocessor_answers_on_its_mailbox_with_aic_interrupts_and_writes_gu
     assert_eq!(&entry[8..16], b"vmlab-hv");
     assert!(entry[0x20..].starts_with(b"the test coprocessor is on (1)"));
     assert_eq!(levels(), [1, 0, 1, 0]);
+}
+
+/// Card Z13: the nodes that m1n1 drives the I2C bus, the port controllers
+/// and the type C PHY by, and the power manager tables that power them.
+#[test]
+fn the_adt_of_card_z13_names_the_i2c_bus_the_port_controllers_and_the_phy_of_each_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path());
+    let back = adt::decode(&adt::encode(&tree(&desc)).unwrap()).unwrap();
+    let property = |path: &str, name: &str| back.at(path).unwrap().property(name).unwrap().to_vec();
+    let word =
+        |path: &str, name: &str| u32::from_le_bytes(property(path, name)[..4].try_into().unwrap());
+    assert_eq!(property("/arm-io/i2c0", "compatible"), b"i2c,s5l8940x\0");
+    assert_eq!(resolve(&back, "/arm-io/i2c0"), (map::I2C, i2c::SIZE));
+    let manager = back.at("/arm-io/i2c0").unwrap().children.first().unwrap();
+    assert_eq!(manager.property("compatible"), Some(&b"usbc,manager\0"[..]));
+    for (index, address) in map::HPM.iter().enumerate() {
+        let path = format!("/arm-io/i2c0/hpmBusManager/hpm{index}");
+        assert_eq!(property(&path, "compatible"), b"usbc,cd3217\0");
+        // m1n1 reads the first byte of `hpm-iic-addr`.
+        assert_eq!(property(&path, "hpm-iic-addr")[0], *address);
+    }
+    for port in 0..2 {
+        assert_eq!(
+            resolve(&back, &format!("/arm-io/atc-phy{port}")),
+            (map::USB2PHY[port], map::PHY_BLOCK)
+        );
+        let reg = property(&format!("/arm-io/usb-drd{port}"), "reg");
+        let cell = |at: usize| {
+            u64::from(u32::from_le_bytes(
+                reg[at * 4..at * 4 + 4].try_into().unwrap(),
+            ))
+        };
+        assert_eq!(reg.len(), 4 * 16, "four blocks");
+        assert_eq!(
+            (cell(12) | cell(13) << 32) + map::ARM_IO,
+            map::PIPEHANDLER[port],
+            "the fourth is the pipe handler"
+        );
+        assert!(
+            back.at(&format!("/arm-io/dart-usb{port}/mapper-usb{port}"))
+                .is_none()
+        );
+    }
+    // Each `clock-gates` names an entry of `devices`, whose state is the
+    // state of the Linux tree in `pmgr`.
+    let devices = property("/arm-io/pmgr", "devices");
+    assert_eq!(devices.len() % 48, 0);
+    let ps_regs = property("/arm-io/pmgr", "ps-regs");
+    assert_eq!(ps_regs, [0u8; 12], "the first reg, offset 0");
+    let state = |id: u32| -> (u64, [u16; 2]) {
+        let entry = devices
+            .chunks(48)
+            .find(|entry| u32::from(u16::from_le_bytes([entry[26], entry[27]])) == id)
+            .unwrap();
+        assert_eq!(entry[3], 0, "16-bit numbers");
+        let parents = [
+            u16::from_le_bytes([entry[4], entry[5]]),
+            u16::from_le_bytes([entry[6], entry[7]]),
+        ];
+        (map::PMGR + (u64::from(entry[10]) << 3), parents)
+    };
+    assert_eq!(
+        state(word("/arm-io/i2c0", "clock-gates")),
+        (map::PMGR + 0x1f0, [2, 0])
+    );
+    assert_eq!(state(2).0, map::PMGR + 0x1c8);
+    assert_eq!(
+        state(word("/arm-io/atc-phy0", "clock-gates")),
+        (map::PMGR + 0x98, [4, 5])
+    );
+    assert_eq!(
+        state(word("/arm-io/usb-drd1", "clock-gates")),
+        (map::PMGR + 0xa0, [7, 8])
+    );
+    assert_eq!(state(8).0, map::PMGR + 0x448);
+    let last = back.children.last().unwrap();
+    assert_eq!(last.name(), Some("chosen"));
+}
+
+/// Card Z13: a read of each port controller through the first I2C
+/// controller on the machine's bus, its interrupt at the AIC, the PHY's
+/// blocks, and the port controller's state through a snapshot and a reset.
+#[test]
+fn the_port_controllers_answer_on_the_first_i2c_bus_and_come_back_from_a_snapshot() {
+    use vmlab_hv_devices::apple::cd321x;
+    use vmlab_hv_devices::apple::i2c::{
+        IMASK, MRXFIFO, MTXFIFO, MTXFIFO_READ, MTXFIFO_START, MTXFIFO_STOP, SMSTA, SMSTA_XEN,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path());
+    let assembled = assemble(&desc).unwrap();
+    let shared = &assembled.shared;
+    let virt = shared.virt.get().unwrap();
+    let bus = shared.mmio_bus();
+    let write32 = |address: u64, value: u32| bus.write(address, &value.to_le_bytes());
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let smbus_read = |address: u8, register: u8, len: u32| -> Vec<u32> {
+        let address = u32::from(address);
+        write32(map::I2C + SMSTA, 0xffff_ffff);
+        write32(map::I2C + MTXFIFO, MTXFIFO_START | address << 1);
+        write32(map::I2C + MTXFIFO, u32::from(register));
+        write32(map::I2C + MTXFIFO, MTXFIFO_START | address << 1 | 1);
+        write32(map::I2C + MTXFIFO, MTXFIFO_READ | MTXFIFO_STOP | (len + 1));
+        assert_ne!(read32(map::I2C + SMSTA) & SMSTA_XEN, 0);
+        (0..=len).map(|_| read32(map::I2C + MRXFIFO)).collect()
+    };
+    for address in map::HPM {
+        assert_eq!(
+            smbus_read(address, cd321x::MODE, 4),
+            [
+                4,
+                u32::from(b'A'),
+                u32::from(b'P'),
+                u32::from(b'P'),
+                u32::from(b' ')
+            ]
+        );
+    }
+    // The end of a transfer under the mask is pending at the AIC on 627.
+    let irq = map::I2C_IRQ as u64;
+    write32(map::AIC + aic::TARGET_CPU + irq * 4, 1);
+    write32(map::AIC + aic::MASK_CLR + irq / 32 * 4, 1 << (irq % 32));
+    write32(map::I2C + IMASK, SMSTA_XEN);
+    assert_eq!(read32(map::AIC + aic::EVENT), aic::EVENT_IRQ | 627);
+    write32(map::I2C + IMASK, 0);
+    // SSPS to state 0 on the second port controller, as m1n1 does.
+    let address = u32::from(map::HPM[1]);
+    let smbus_write = |register: u8, bytes: &[u8]| {
+        write32(map::I2C + MTXFIFO, MTXFIFO_START | address << 1);
+        write32(map::I2C + MTXFIFO, u32::from(register));
+        write32(map::I2C + MTXFIFO, bytes.len() as u32);
+        for (at, byte) in bytes.iter().enumerate() {
+            let stop = if at + 1 == bytes.len() {
+                MTXFIFO_STOP
+            } else {
+                0
+            };
+            write32(map::I2C + MTXFIFO, u32::from(*byte) | stop);
+        }
+    };
+    smbus_write(cd321x::DATA1, &[0]);
+    smbus_write(cd321x::CMD1, b"SSPS");
+    assert_eq!(
+        smbus_read(map::HPM[1], cd321x::SYSTEM_POWER_STATE, 1),
+        [1, 0]
+    );
+    // The PHY's blocks keep what m1n1 writes.
+    write32(map::USB2PHY[0] + 0x1c, 0x008c_0813);
+    write32(map::PIPEHANDLER[1] + 0x20, 0x9332);
+
+    let registry = shared.snapshot_registry().unwrap();
+    let mut sections = Vec::new();
+    for node in &registry.nodes {
+        sections.extend(node.save().unwrap());
+    }
+    virt.save_sections(&mut sections).unwrap();
+    let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
+    for name in ["apple/i2c0", "apple/i2c4", "apple/hpm0", "apple/hpm1"] {
+        assert!(names.contains(&name), "{name} in {names:?}");
+    }
+    assembled.reset().unwrap();
+    assert_eq!(
+        smbus_read(map::HPM[1], cd321x::SYSTEM_POWER_STATE, 1),
+        [1, u32::from(cd321x::POWER_STATE_AT_RESET)]
+    );
+    assert_eq!(read32(map::USB2PHY[0] + 0x1c), 0);
+    let mut saved = crate::snapshot::SavedSections::default();
+    for (name, bytes) in sections {
+        saved.insert(name, bytes);
+    }
+    virt.restore_sections(&saved).unwrap();
+    for node in &registry.nodes {
+        node.restore(&saved).unwrap();
+    }
+    assert_eq!(
+        smbus_read(map::HPM[1], cd321x::SYSTEM_POWER_STATE, 1),
+        [1, 0]
+    );
+    assert_eq!(read32(map::USB2PHY[0] + 0x1c), 0x008c_0813);
+    assert_eq!(read32(map::PIPEHANDLER[1] + 0x20), 0x9332);
 }

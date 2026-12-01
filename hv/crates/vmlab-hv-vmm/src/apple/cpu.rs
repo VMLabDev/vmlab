@@ -11,8 +11,10 @@
 //! - **`apple-m1`** (card Z3, N2, C1, A1): a model per vCPU, Icestorm on
 //!   the E cluster and Firestorm on the P cluster
 //!   (`sysreg::APPLE_M1_ICESTORM`, `APPLE_M1_FIRESTORM`), and the 364
-//!   readable vendor registers of the page "System Register Dumps" with two
-//!   that it lacks ([`super::rows::M1_ROWS`]): each with its access, the
+//!   readable vendor registers of the page "System Register Dumps"
+//!   ([`super::rows::M1_ROWS`]) less the three of SPRR and GXF, which the
+//!   core answers since card Z18 (`vmlab_hv_tcg_aarch64::gxf`, with
+//!   `genter`, `gexit` and `at_as1elx`): each with its access, the
 //!   value of its core type as its reset value, and undefined on the core
 //!   type that lacks it. The fast IPI requests are write-only, as the page
 //!   cannot read them. `IPI_CR_EL1` starts at the page's value. The Apple
@@ -194,8 +196,10 @@ pub struct AppleRow {
 /// (W1 "Apple Proprietary Instructions"), a barrier, which the emulator
 /// runs as `SB` runs: it goes on at the next instruction. Every other word
 /// of the Apple range stays undefined: `AIDR_EL1` says so for `MUL53`, the
-/// page compression and AMX (A5d to A5f), and `genter`, `gexit` and
-/// `at_as1elx` wait for GXF (card Z18).
+/// page compression and AMX (A5d to A5f). `genter`, `gexit` and
+/// `at_as1elx` are the core's on `apple-m1` (card Z18, `gxf`), which runs
+/// them before it asks this hook; on the CPU of the bring-up they stay
+/// undefined.
 pub fn instruction(_state: &mut State, word: u32) -> bool {
     matches!(word, 0x0020_1460..=0x0020_1463)
 }
@@ -435,6 +439,8 @@ impl CoreRows {
                 .collect(),
             Model::AppleM1 => super::rows::M1_ROWS
                 .iter()
+                // SPRR and GXF are the core's (card Z18).
+                .filter(|row| !vmlab_hv_tcg_aarch64::gxf::owns(row.encoding))
                 .filter_map(|row| {
                     let value = if cluster(id) == 0 {
                         row.icestorm

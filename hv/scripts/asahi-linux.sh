@@ -42,7 +42,12 @@
 # address and on the AIC interrupts of `map::TEST_ASC` in
 # crates/vmlab-hv-vmm/src/apple.rs. The initramfs is that of g1.
 #
-# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9] [perf]
+# The stage `z13` (card Z13) merges linux-z5.config and then
+# linux-z13.config over the configuration of the tests: the 16K kernel at
+# EL2 with the I2C controller and the type C port controllers, and the
+# initramfs of g1.
+#
+# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z13] [perf]
 # Prints the path of the Mach-O with its payloads.
 set -euo pipefail
 
@@ -60,7 +65,8 @@ z6) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z6.
 z7) configs=("$tests/linux-g1.config" "$tests/linux-z7.config") ;;
 z8) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z8.config") ;;
 z9) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z9.config") ;;
-*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8 or z9" >&2; exit 1 ;;
+z13) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z13.config") ;;
+*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9 or z13" >&2; exit 1 ;;
 esac
 perf=${4:-}
 if [ "$stage" = z6 ]; then
@@ -79,7 +85,7 @@ busybox=busybox-static-1.37.0-r20
 busybox_x86_64=488ad6efd04b5a722719e79f8e0dcc2c24afd6758867af3ce41b04839e60c74b
 busybox_aarch64=ee469aee2958feffd7f64dd96655704025ff60af614f77a1d7323dc237c34da2
 case "$stage" in
-g1 | z5 | z6 | z8 | z9) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
+g1 | z5 | z6 | z8 | z9 | z13) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
 z7) bootargs="earlycon console=ttySAC0,115200 root=/dev/vda rootfstype=ext4 rw rootwait init=/init" ;;
 esac
 
@@ -157,7 +163,7 @@ install -m 0755 "$dir/busybox-aarch64/bin/busybox.static" "$root/bin/busybox"
 ln -s busybox "$root/bin/sh"
 payloads=()
 case "$stage" in
-g1 | z5 | z6 | z8 | z9)
+g1 | z5 | z6 | z8 | z9 | z13)
 	install -m 0755 "$tests/init" "$root/init"
 	if [ "$stage" = z6 ]; then
 		install -m 0755 "$perf" "$root/bin/perf"
