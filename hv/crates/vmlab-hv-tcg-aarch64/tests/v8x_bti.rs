@@ -364,7 +364,10 @@ fn a_refused_call_after_an_indirect_branch_saves_btype() {
             panic!("{stop:?}");
         };
         assert_eq!(pc, TARGET, "JIT {jit}");
+        // Served, the call returns with BTYPE as it was.
+        assert_eq!(machine.cpu.state.btype, 2, "JIT {jit}");
         machine.cpu.refuse_hypercall(pc);
+        assert_eq!(machine.cpu.state.btype, 0, "JIT {jit}");
         let regs = &machine.cpu.state.system.regs;
         assert_eq!(regs[reg::ELR_EL1], TARGET, "JIT {jit}");
         assert_eq!(regs[reg::SPSR_EL1] >> 10 & 3, 2, "JIT {jit}");

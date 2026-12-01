@@ -6484,11 +6484,15 @@ impl<M: Memory> Cpu<M> {
         self.state.btype = 0;
         self.state.btype_held = btype;
         let ran = self.run_block_unchecked(true, 1, None);
-        // An instruction that stops the run (a hypercall, `WFI`) leaves
-        // BTYPE held for the owner, which can refuse the call with an
-        // exception (`refuse_hypercall`); the next run or step drops it.
-        if !matches!(ran, Ok((_, Some(Halt::Stop(_))))) {
-            self.state.btype_held = 0;
+        match ran {
+            // A call to the machine is an exception to a higher level and a
+            // return from it: BTYPE comes back, and the next instruction is
+            // checked, as on QEMU's `max` (the lockstep of card Y14). The
+            // owner can also refuse the call with an exception
+            // (`refuse_hypercall`), which saves the held BTYPE; the next run
+            // or step drops it.
+            Ok((_, Some(Halt::Stop(Stop::Hypercall { .. })))) => self.state.btype = btype,
+            _ => self.state.btype_held = 0,
         }
         ran
     }
