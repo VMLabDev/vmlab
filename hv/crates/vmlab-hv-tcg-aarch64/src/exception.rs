@@ -55,6 +55,10 @@ pub enum Exception {
     /// `HVC` with its immediate, on a model with EL2 (E5 of phase asahi):
     /// an exception to EL2, not a call of the machine.
     HypervisorCall(u16),
+    /// The Branch Target exception (BTI, N16 of phase-aarch64-v8x): the
+    /// first instruction after an indirect branch is in a guarded page
+    /// and is not compatible with PSTATE.BTYPE, which the syndrome holds.
+    BranchTarget(u8),
 }
 
 /// The fault status code of an address that is wider than the physical
@@ -103,6 +107,7 @@ impl Exception {
             Self::PcAlignment => (0x22, 0),
             Self::Breakpoint(immediate) => (0x3c, u32::from(immediate)),
             Self::HypervisorCall(immediate) => (0x16, u32::from(immediate)),
+            Self::BranchTarget(btype) => (0x0d, u32::from(btype & 3)),
         };
         class << 26 | IL | iss
     }
@@ -222,7 +227,17 @@ pub fn enter(state: &mut State, cause: Cause, pc: u64) {
     let target = target_el(cause, state);
     let from = state.context.el;
     let offset = vector_offset(cause, from, target, state.context.sp_sel);
-    let saved = u64::from(state.cpsr());
+    // PSTATE.BTYPE as it was before the instruction that takes the
+    // exception (N16): the loop holds it aside while that instruction runs
+    // (`State::btype_held`). A call has run its instruction, and returns
+    // after it: it saves no BTYPE of its own.
+    let held = match cause {
+        Cause::Exception(Exception::SupervisorCall(_) | Exception::HypervisorCall(_)) => 0,
+        _ => state.btype_held,
+    };
+    let saved = u64::from(state.cpsr()) | u64::from(held & 3) << 10;
+    state.btype = 0;
+    state.btype_held = 0;
     let [spsr, elr, esr, far, vbar] = bank(target);
     let tge = state.system.regs[reg::HCR_EL2] & sysreg::HCR_TGE != 0;
     let system = &mut state.system;
@@ -315,6 +330,8 @@ pub fn exception_return(state: &mut State) {
         // A return to an illegal state leaves DIT and SSBS as they are, as
         // the leaders do (the lockstep of card Y3, group system).
         state.take_dit_ssbs(spsr);
+        // BTYPE (N16) comes back with the rest of PSTATE.
+        state.take_btype(spsr);
         state.context.el = (spsr >> 2) as u8 & 3;
         state.context.sp_sel = spsr & 1 != 0;
         state.il = spsr & (1 << 20) != 0;
@@ -322,6 +339,7 @@ pub fn exception_return(state: &mut State) {
     } else {
         state.il = true;
         state.pstate13 = spsr & (1 << 13) != 0;
+        state.btype = 0;
     }
     state.refresh();
     // With tagged addresses the PC does not keep the tag.

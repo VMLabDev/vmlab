@@ -98,8 +98,8 @@ use crate::generated::decode::{Record, decode_for};
 use crate::lift::{A64Exit, A64Next, Builder, ExceptionClass, Lifted, PstateField, Trap, lift};
 use crate::mmu::{self, Kind, Miss, Mmu, Regime};
 use crate::shootdown::Invalidation;
-use crate::state::{Context, State};
-use crate::sysreg::{self, Denied, Environment, reg, sctlr};
+use crate::state::{Context, State, slot};
+use crate::sysreg::{self, Denied, Environment, Extensions, reg, sctlr};
 use crate::timer::{self, Clock};
 use std::sync::atomic::{AtomicU32, Ordering, compiler_fence};
 use vmlab_hv_tcg::run::{self, Exit, Pending};
@@ -3033,7 +3033,7 @@ struct Terminal {
 
 /// The kinds of the last instruction of a block that the loop ends itself
 /// (H5c), for the counts of card T3-D2: the index of `terminal_kind`.
-pub const TERMINAL_KINDS: usize = 15;
+pub const TERMINAL_KINDS: usize = 16;
 
 /// The name of each kind of `terminal_kind`, for the debug log.
 pub const TERMINAL_KIND_NAMES: [&str; TERMINAL_KINDS] = [
@@ -3052,6 +3052,7 @@ pub const TERMINAL_KIND_NAMES: [&str; TERMINAL_KINDS] = [
     "WFE",
     "CLREX",
     "HVC SMC unknown",
+    "BR BLR with BTI",
 ];
 
 /// The kind of the last instruction `trap` of a block (`TERMINAL_KIND_NAMES`).
@@ -3076,6 +3077,7 @@ fn terminal_kind(trap: &Trap) -> usize {
         Trap::Wfe => 12,
         Trap::ClearExclusive => 13,
         Trap::Hvc(_) | Trap::Smc(_) | Trap::Unknown(_) => 14,
+        Trap::BranchRegister { .. } => 15,
     }
 }
 
@@ -3184,7 +3186,13 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
     let sctlr = state.sctlr();
     let done = match trap {
         Trap::Exception(exception) => Err(exception),
-        Trap::Unknown(_) | Trap::Hvc(_) | Trap::Smc(_) | Trap::Wfi => return 0,
+        // `BR` and `BLR` with BTI (N16) read the page of the branch, and
+        // the next instruction is the loop's to check: the loop runs them.
+        Trap::Unknown(_)
+        | Trap::Hvc(_)
+        | Trap::Smc(_)
+        | Trap::Wfi
+        | Trap::BranchRegister { .. } => return 0,
         Trap::Eret if el0 => Err(Exception::Undefined),
         Trap::Eret => {
             exception::exception_return(state);
@@ -3298,7 +3306,13 @@ unsafe fn serve_next<M: Memory>(
     }
     // SAFETY: the caller's promise.
     let state = unsafe { &*env.state };
-    if state.il || exception::pending(state, irq, fiq).is_some() {
+    // A PSTATE.BTYPE that the next instruction is checked against (N16),
+    // from an exception return: the loop checks it.
+    if state.il
+        || state.btype != 0
+        || state.btype_held != 0
+        || exception::pending(state, irq, fiq).is_some()
+    {
         return 0;
     }
     if !terminal.lines.is_null() {
@@ -6065,6 +6079,17 @@ impl<M: Memory> Cpu<M> {
             Trap::Msr { encoding, rt } => self.register(encoding, rt, true),
             Trap::MsrPstate { field, immediate } => self.pstate(field, immediate),
             Trap::Sys { encoding, rt, read } => self.operation(encoding, rt, read)?,
+            Trap::BranchRegister { rn, link } => {
+                // The page of the branch, which ran from it: a miss here
+                // is a page that a store of the block took away.
+                let guarded = self
+                    .side
+                    .mmu
+                    .page(&mut self.memory, pc, Kind::Execute)
+                    .is_ok_and(|page| page.guarded);
+                branch_register(&mut self.state, pc, rn, link, guarded);
+                return Ok(());
+            }
         };
         match done {
             Ok(()) => self.state.set_pc(next),
@@ -6140,6 +6165,7 @@ impl<M: Memory> Cpu<M> {
             pc,
         );
         builder.set_features(features);
+        builder.set_bti(self.state.system.model.extensions.contains(Extensions::BTI));
         let mut at = pc;
         let mut count = 0;
         let mut ldp_x = 0;
@@ -6392,7 +6418,76 @@ impl<M: Memory> Cpu<M> {
 
     /// `run_block` with the budget of a run of compiled code that chains,
     /// and the link that the run before left.
+    #[inline(always)]
     fn run_block_within(
+        &mut self,
+        single: bool,
+        budget: u64,
+        pending: Option<Pending>,
+    ) -> Result<(u32, Option<Halt>), Stop> {
+        // Only a model with BTI sets PSTATE.BTYPE (N16).
+        if self.state.btype != 0 {
+            return self.run_after_indirect_branch();
+        }
+        self.run_block_unchecked(single, budget, pending)
+    }
+
+    /// The first instruction after an indirect branch that set PSTATE.BTYPE
+    /// (BTI, N16 of phase-aarch64-v8x). An interrupt, a fetch that fails
+    /// and the illegal state come first and save BTYPE in the SPSR. Then,
+    /// where the page of the instruction is guarded and the instruction is
+    /// not compatible with BTYPE, the Branch Target exception. Else the
+    /// instruction runs alone, with BTYPE held aside for an exception that
+    /// it takes (`State::btype_held`): after it BTYPE is 0, or what the
+    /// instruction set (a `BR`, an `ERET`).
+    #[cold]
+    #[inline(never)]
+    fn run_after_indirect_branch(&mut self) -> Result<(u32, Option<Halt>), Stop> {
+        if (self.irq || self.fiq) && self.asynchronous() {
+            return Ok((0, Some(Halt::Taken)));
+        }
+        let pc = self.state.pc();
+        let phys = match self.code_address() {
+            Ok(phys) => phys,
+            Err(Refused::Stop(stop)) => return Err(stop),
+            Err(Refused::Exception(exception)) => {
+                self.raise(exception, pc);
+                return Ok((0, Some(Halt::Taken)));
+            }
+        };
+        if self.state.il {
+            self.raise(Exception::IllegalState, pc);
+            return Ok((0, Some(Halt::Taken)));
+        }
+        let btype = self.state.btype;
+        let guarded = self
+            .side
+            .mmu
+            .page(&mut self.memory, pc, Kind::Execute)
+            .is_ok_and(|page| page.guarded);
+        let mut bytes = [0u8; 4];
+        // A word that cannot be read is the block's to refuse.
+        if guarded && self.memory.read(phys, &mut bytes).is_ok() {
+            let bt = if self.state.context.el == 0 {
+                sctlr::BT0
+            } else {
+                sctlr::BT1
+            };
+            let bt = self.state.sctlr() & bt != 0;
+            if !btype_compatible(u32::from_le_bytes(bytes), btype, bt) {
+                self.raise(Exception::BranchTarget(btype), pc);
+                return Ok((0, Some(Halt::Taken)));
+            }
+        }
+        self.state.btype = 0;
+        self.state.btype_held = btype;
+        let ran = self.run_block_unchecked(true, 1, None);
+        self.state.btype_held = 0;
+        ran
+    }
+
+    /// `run_block_within` where PSTATE.BTYPE is 0.
+    fn run_block_unchecked(
         &mut self,
         single: bool,
         budget: u64,
@@ -6862,6 +6957,65 @@ fn access_register(
 
 /// `MSR` of a PSTATE field with an immediate: what the loop and the thunk
 /// (card T3-D2) both run.
+/// `BR` (`link` false) or `BLR` to the register `rn` at `pc`, on a CPU
+/// model with BTI (N16 of phase-aarch64-v8x). `guarded`: the page of the
+/// branch is guarded. PSTATE.BTYPE takes the kind of the branch: 2 for
+/// `BLR`, 1 for `BR` with X16 or X17 or from a page that is not guarded,
+/// and 3 for any other `BR`. The target drops its tag as the lifted form
+/// does (card C8), and `BLR` reads it before it writes X30.
+pub fn branch_register(state: &mut State, pc: u64, rn: u8, link: bool, guarded: bool) {
+    let target = if rn == 31 {
+        0
+    } else {
+        state.slots[slot::X0 + usize::from(rn)] as u64
+    };
+    if link {
+        state.slots[slot::X0 + 30] = u128::from(pc.wrapping_add(4));
+    }
+    state.btype = if link {
+        2
+    } else if rn == 16 || rn == 17 || !guarded {
+        1
+    } else {
+        3
+    };
+    let target = state.untagged(target);
+    state.set_pc(target);
+}
+
+/// Whether the instruction `word` may be the first after an indirect
+/// branch that set PSTATE.BTYPE to `btype`, in a guarded page (N16). `bt`:
+/// SCTLR.BT0 or BT1 of the current level is set. `BTI c` takes a call
+/// (`BLR`, and `BR` with X16 or X17), `BTI j` a jump (any `BR`), `BTI jc`
+/// both, and `BTI` alone neither. `PACIASP` and `PACIBSP` are a `BTI c`,
+/// and also take `BR` from another register while `bt` is clear. `BRK` and
+/// `HLT` take every kind, so that a breakpoint can sit there.
+pub fn btype_compatible(word: u32, btype: u8, bt: bool) -> bool {
+    // BRK and HLT.
+    if word & 0xffe0_001f == 0xd420_0000 || word & 0xffe0_001f == 0xd440_0000 {
+        return true;
+    }
+    // The hint space: CRm:op2 in the bits 11 to 5.
+    if word & 0xffff_f01f != 0xd503_201f {
+        return false;
+    }
+    let (call, jump, other) = match (word >> 5) & 0x7f {
+        // BTI c, BTI j, BTI jc.
+        34 => (true, false, false),
+        36 => (false, true, true),
+        38 => (true, true, true),
+        // PACIASP, PACIBSP.
+        25 | 27 => (true, true, !bt),
+        _ => return false,
+    };
+    match btype {
+        1 => call || jump,
+        2 => call,
+        3 => other,
+        _ => true,
+    }
+}
+
 fn pstate(state: &mut State, field: PstateField, immediate: u8) -> Result<(), Exception> {
     let el0 = state.context.el == 0;
     match field {

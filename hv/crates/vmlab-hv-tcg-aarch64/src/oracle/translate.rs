@@ -511,6 +511,11 @@ impl Builder<'_> {
             // give a meaning.
             descriptor |= self.below(4) << 50 | self.below(32) << 59;
         }
+        // GP (BTI, N16 of phase-aarch64-v8x, card Y14): the page is
+        // guarded, half of the time and always for a block.
+        if self.profile.extensions.contains(Extensions::BTI) && self.chance(1, 2) {
+            descriptor |= 1 << 50;
+        }
         (descriptor, stub)
     }
 
@@ -614,7 +619,61 @@ impl Builder<'_> {
         if extensions.contains(Extensions::SPECRES) && self.chance(1, 2) {
             value |= SCTLR_ENRCTX;
         }
+        // BT0 and BT1 (BTI, card Y14): `PACIASP` and `PACIBSP` take a `BR`
+        // from a register other than X16 and X17 only while clear.
+        if extensions.contains(Extensions::BTI) {
+            value |= self.below(4) << 35;
+        }
         value
+    }
+
+    /// The `RET` page of a stream with BTI (card Y14): landing pads and
+    /// the instructions that are compatible with every BTYPE or with none,
+    /// with a `RET` at least every fourth word, so that a call that lands
+    /// anywhere returns in a few instructions.
+    fn landing_pads(&mut self) -> Vec<u32> {
+        const PADS: [u32; 12] = [
+            0xd503_241f, // bti
+            0xd503_245f, // bti c
+            0xd503_249f, // bti j
+            0xd503_24df, // bti jc
+            0xd503_233f, // paciasp
+            0xd503_237f, // pacibsp
+            asm::NOP,
+            asm::RET,
+            0xd420_0020, // brk #1
+            0xd440_0000, // hlt #0
+            0xd400_0001, // svc #0
+            0x9100_0400, // add x0, x0, #1
+        ];
+        (0..STUB_BYTES / 4)
+            .map(|at| {
+                if at % 4 == 3 {
+                    asm::RET
+                } else {
+                    PADS[self.below(PADS.len() as u64) as usize]
+                }
+            })
+            .collect()
+    }
+
+    /// A call of `va` by every kind of indirect branch (BTI, card Y14):
+    /// `BLR` and `BR` from X16, X17 or another register. A `BR` sets X30
+    /// to the instruction after it first, which the `RET` there and an
+    /// instruction abort return to.
+    fn indirect_branch(&mut self, words: &mut Vec<u32>, va: u64) {
+        let register = match self.below(4) {
+            0 => 16,
+            1 => 17,
+            _ => 3 + self.below(13) as u32,
+        };
+        words.extend(asm::load(register, va));
+        if self.chance(1, 2) {
+            words.push(asm::blr(register));
+        } else {
+            words.push(asm::adr_after_next(30));
+            words.push(asm::br(register));
+        }
     }
 
     /// A word that sets PSTATE.PAN or UAO (card Y6), where the profile has
@@ -733,14 +792,17 @@ impl Generator {
                 .expect("an empty area has room"),
         ];
         // The code and the `RET` page: read-only at both levels, executable
-        // at both, global, Normal memory, with the access flag.
+        // at both, global, Normal memory, with the access flag. With BTI a
+        // quarter of the images guard it (card Y14): an exception return
+        // with a BTYPE that a fault saved is then checked there.
+        let guarded_code = profile.extensions.contains(Extensions::BTI) && builder.chance(1, 4);
         builder.identity(
             roots[0],
             granules[0],
             input[0],
             layout.base,
             CODE_BYTES + STUB_BYTES,
-            1 << 10 | 3 << 6,
+            1 << 10 | 3 << 6 | u64::from(guarded_code) << 50,
         );
         // The tables: for EL1 only, and never executable.
         builder.identity(
@@ -855,10 +917,12 @@ impl Generator {
         let mut memory = vec![(layout.base, asm::bytes(&words))];
         // The rest of the code area is zero: nothing of an older round.
         memory[0].1.resize(CODE_BYTES as usize, 0);
-        memory.push((
-            layout.stub(),
-            asm::bytes(&vec![asm::RET; (STUB_BYTES / 4) as usize]),
-        ));
+        let stub = if profile.extensions.contains(Extensions::BTI) {
+            builder.landing_pads()
+        } else {
+            vec![asm::RET; (STUB_BYTES / 4) as usize]
+        };
+        memory.push((layout.stub(), asm::bytes(&stub)));
         let window = (layout.window(), WINDOW_BYTES);
         memory.push((
             layout.window(),
@@ -998,8 +1062,12 @@ impl Builder<'_> {
                     }
                     _ => self.generator.rng.next_u64() & !3,
                 };
-                words.extend(asm::load(16, va));
-                words.push(asm::blr(16));
+                if self.profile.extensions.contains(Extensions::BTI) {
+                    self.indirect_branch(words, va);
+                } else {
+                    words.extend(asm::load(16, va));
+                    words.push(asm::blr(16));
+                }
             }
             // An address translation instruction.
             42..=49 => {
