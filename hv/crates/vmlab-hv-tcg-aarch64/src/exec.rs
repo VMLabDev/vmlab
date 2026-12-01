@@ -857,10 +857,10 @@ impl Side {
             _ => return mmu::Fault::ALIGNMENT,
         };
         let need = self.mmu.need(kind, user);
-        if !mmu::allows(s1.flags, need) || self.mmu.translate(memory, va, kind, user).is_err() {
-            if let Ok(fault) = Mmu::permission_fault(&controls, memory, va, kind, need) {
-                return fault;
-            }
+        if (!mmu::allows(s1.flags, need) || self.mmu.translate(memory, va, kind, user).is_err())
+            && let Ok(fault) = Mmu::permission_fault(&controls, memory, va, kind, need)
+        {
+            return fault;
         }
         mmu::Fault::ALIGNMENT.in_stage2(s1.page | (va & 0xfff), false, s1.flags, s1.level)
     }
