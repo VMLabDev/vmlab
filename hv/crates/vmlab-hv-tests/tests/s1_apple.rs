@@ -1885,7 +1885,7 @@ fn hv_complaints(machine: &Running) -> Vec<String> {
 /// (`VMLAB_HV_TEST_APPLE_Z11_ROOT`) as the ANS2's disk. U-Boot's
 /// `nvme_apple` boots the coprocessor through RTKit and the SART, and
 /// `nvme info`, `part list` and `ls` show the disk, its GPT partition and
-/// the root file system on it.
+/// a file of the root file system on it.
 #[test]
 #[cfg_attr(
     vmlab_ci_no_host_assets,
@@ -1932,15 +1932,28 @@ fn u_boot_lists_the_nvme_disk_of_the_ans2_and_its_partition() {
         std::thread::sleep(Duration::from_millis(200));
     }
     let from = machine.serial().len();
-    serial
-        .write_all(
-            b"\nsetenv m 1; nvme scan; nvme info; part list nvme 0; ls nvme 0:1 /etc; echo @@E${m}@@\n",
-        )
-        .unwrap();
+    // In pieces of 8 bytes: U-Boot's `serial_s5p` reads a byte only while
+    // the count field of UFSTAT is not 0, and a full FIFO of 16 reads 0
+    // there with only the full bit set, so a burst of 16 stalls its
+    // console for good (finding F2 of Z11-REPORT.md).
+    let line = b"\nsetenv m 1; nvme scan; nvme info; part list nvme 0; ls nvme 0:1 /etc; echo @@E${m}@@\n";
+    for piece in line.chunks(8) {
+        serial.write_all(piece).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let log = machine.wait_for("@@E1@@");
     let output = &log[from..];
     eprintln!("== U-Boot ==\n{output}");
-    for line in ["vmlab-hv ANS2", "vmlab-ans", "asahi-z11"] {
+    // `nvme info` names the vendor `nvme_apple` sets and the serial
+    // number as the product; `part list` the GPT partition from LBA 2048;
+    // `ls` the file in the root's `/etc`.
+    for line in [
+        "Vendor: Apple",
+        "Prod: vmlab-ans",
+        "Partition Type: EFI",
+        "\"asahi-z11\"",
+        "33   asahi-z11",
+    ] {
         assert!(
             output.contains(line),
             "U-Boot's output lacks {line:?}\n{}",
