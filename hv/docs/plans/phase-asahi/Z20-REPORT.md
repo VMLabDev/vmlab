@@ -313,7 +313,9 @@ the lookup of the TLB.
   offset, `timer::count_of`; `sysreg::Denied::TrappedEl2`,
   `sysreg::hyp_traps`, `hyp_trappable`, the `HCR_*` bits,
   `Extensions::GICV3_VCPU`, `Special::IchElrsr`; `Row::needs` adds to
-  what a row needs; `shootdown::Invalidation::Regime`;
+  what a row needs; an `MRS` or `MSR` of a row of an extension that the
+  model lacks goes to the machine's register hook first, as one without a
+  row (a GICv3 machine serves ICC_SRE_EL1, which `apple-m1` has as a row); `shootdown::Invalidation::Regime`;
   `exec::access_syndrome`, `Cpu::take_crossed_stage2_device`;
   `oracle::stream::Generator::stage2`, `oracle::translate::Image::stage2`.
 - `vmlab-hv-vmm`: `Virt::start_state` sets VPIDR_EL2 and VMPIDR_EL2.
