@@ -88,6 +88,37 @@ or **not run** with the reason.
   had the focus, and no key reached the program. With a pointer in the seat,
   keys typed with no click first reached it, as on X11. A desktop seat has a
   pointer, so this is unlikely to meet a user; the cause is not known.
+  Card 1449 changed the viewer for it, without a new run on the guest (the
+  run needs the container of card 1441): a seat with no pointer gave the
+  guest no `raise`, which only a pointer entering the window sent, so the
+  focus now raises the window too; a key on a window the viewer's core did
+  not hold as focused was dropped, which a missed focus event or a display
+  reconnect (it reset the focus) caused, so such a key now takes the focus
+  and waits in its hold. The core test
+  `keys_reach_the_guest_on_a_seat_with_a_keyboard_and_no_pointer` covers
+  both.
+  The run of card 1449 (`measure/f6`, on helios: the lab of C8 without a
+  GPU in a container with `/dev/kvm` only, sway headless, a seat whose only
+  device is `vkbd.py` with `VKBD_NO_POINTER=1`) found the cause in the
+  guest. Windows 11 opens the Start menu by itself at the first logon of a
+  new profile, with no input and no `app run` (`f6-idle.png`). The Start
+  menu holds the foreground, so the helper's focus is refused by all three
+  ways (`SetForegroundWindow` error 5, `AttachThreadInput` error 5, as K3 of
+  AC5 met it), and the keys go into its search box. C8 clicked the window
+  before it typed, and a click takes the focus in Windows itself. Escape closes the box, but after the first logon the invisible
+  `Search` window of SearchHost keeps the foreground and every way is still
+  refused (the probe `--app-console-probe --focus-cycle` there: `the
+  foreground was ... "Search"`); after a guest restart the same Escape
+  frees the foreground, and the next focus request gets it (`attach`).
+  Nothing asked for it again, though: the viewer asked only when the host
+  focus moved. A key press after a refused focus now asks again and waits
+  in its hold (`AppCore::key`, test
+  `a_key_after_a_refused_focus_asks_for_the_focus_again`): on the restarted
+  guest, Escape then `hello42` on the keyboard-only seat reached the
+  program (the request of `h` was granted, the rest followed). On the
+  fresh profile the keys still go to Windows' shell until a click, so a
+  keyboard-only seat can not take the focus there; that part is Windows'
+  foreground rule, outside vmlab.
 
 ## P2 lines of AC10 (DPI, file drop and several monitors)
 
