@@ -41,7 +41,7 @@ the code is the contract.
 | `usb.list` | — | `cli`, `daemon` | Every USB device plugged into this host (PRD §5.2.1), hubs hidden, each with the `lab/vm` holding it, if one does. |
 | `gpu.keepawake` | `gpu: String`, `address: String` | `daemon` | Hold a host GPU out of runtime suspend until the supervisor stops (ADR-0018), starting its keep-awake helper unless one runs; answers with the helper's `pid`. `failed` when the helper cannot open the GPU. |
 | `template.list` | `lab: String`, `root: std::path::PathBuf`, `file: Option<std::path::PathBuf>` | `cli` | The templates a file declares, with their store and build state. |
-| `template.build` | `lab: String`, `root: std::path::PathBuf`, `template: String`, `arch: Option<String>`, `version: Option<String>`, `file: Option<std::path::PathBuf>`, `variants: Option<Vec<String>>` | `cli` | Start building one declared template. |
+| `template.build` | `lab: String`, `root: std::path::PathBuf`, `template: String`, `arch: Option<String>`, `version: Option<String>`, `file: Option<std::path::PathBuf>`, `variants: Option<Vec<String>>`, `attached: bool` | `cli` | Start building one declared template. |
 | `template.stop_build` | `lab: String`, `arch: String`, `template: String` | `cli` | Abort a running build. |
 | `template.status` | — | `cli` | Every running template operation, from whichever lab it was filed under, with the build VM's `<lab>/<vm>` reference while the machine verbs can reach it (§6.1). |
 | `store.list` | `remote: bool` | `cli` | Every template in the store, with its size and, on request, whether that exact version is published. |

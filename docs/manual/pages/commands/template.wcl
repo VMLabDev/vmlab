@@ -88,7 +88,11 @@ page cmd_template {
     then prints every `template.op.log` line as it arrives until the
     operation reports done, cancelled, or an error. One Ctrl-C sends a stop
     request and keeps following until the supervisor has cleaned up. A second
-    Ctrl-C exits immediately and warns that the build may still be running.
+    Ctrl-C exits immediately. The build is tied to the command that started
+    it: when the command exits early, is killed, or loses its terminal, the
+    supervisor cancels the build, stops its build VM and removes its working
+    directory, so no build runs on that nobody follows. `vmlab template stop`
+    stops a build from another terminal.
   DOC
 
   p <<DOC

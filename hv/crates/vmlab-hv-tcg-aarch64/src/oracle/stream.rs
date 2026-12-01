@@ -179,6 +179,10 @@ pub struct Generator {
     /// vector table holds the routine that writes SPSR_EL2
     /// (`system::el2::TRAMPOLINE`).
     pub el2_base: u64,
+    /// The streams with the MMU on run at EL1 under stage 2, from a prelude
+    /// at EL2, for the group `el2-s2` (card Z20 of phase asahi, E9):
+    /// `translate::Builder::stage2_tables`. With `el2`.
+    pub stage2: bool,
 }
 
 impl Generator {
@@ -190,6 +194,7 @@ impl Generator {
             features: Features::SET_3D,
             el2: false,
             el2_base: 0,
+            stage2: false,
         }
     }
 
