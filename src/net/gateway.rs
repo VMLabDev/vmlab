@@ -56,6 +56,14 @@ const ARP_PENDING_HOSTS: usize = 256;
 /// one replaces the oldest, which the gateway asks for again with ARP when
 /// a routed packet next needs it.
 const MAX_NEIGHBOURS: usize = 1024;
+/// How long a neighbour entry counts after the gateway last heard from its
+/// address (review networking-2 F27). Past it the address counts as gone:
+/// DHCP may lease it to another MAC, and a routed packet asks for it with
+/// ARP again. A host in use refreshes its entry with every ARP and every
+/// IPv4 frame the gateway sees from it, and guests repeat ARP for their
+/// gateway within minutes, so only an address that sent nothing for this
+/// long can be leased away from its user.
+const NEIGHBOUR_AGE: Duration = Duration::from_secs(20 * 60);
 
 /// Uplink handler: receives every frame the gateway routes off-segment.
 ///
@@ -233,12 +241,13 @@ impl L3Port {
     pub async fn send_ip(&self, next_hop: Ipv4Addr, packet: Vec<u8>) {
         let (frame, ask) = {
             let mut n = self.neighbours.lock_recover();
-            match n.table.get(&next_hop) {
+            let now = Instant::now();
+            match n.get(next_hop, now) {
                 Some(mac) => (
-                    Some(eth_build(*mac, self.gw_mac, ETHERTYPE_IPV4, &packet)),
+                    Some(eth_build(mac, self.gw_mac, ETHERTYPE_IPV4, &packet)),
                     false,
                 ),
-                None => (None, n.hold(next_hop, packet, Instant::now())),
+                None => (None, n.hold(next_hop, packet, now)),
             }
         };
         if let Some(frame) = frame {
@@ -261,9 +270,11 @@ impl L3Port {
 /// What the gateway knows of its segment's hosts, and the routed packets
 /// waiting for one of them to answer ARP.
 struct Neighbours {
-    /// One entry per ARP sender address, which a guest writes freely, so
-    /// the table holds [`MAX_NEIGHBOURS`] (review F6).
-    table: BoundedMap<Ipv4Addr, MacAddr>,
+    /// One entry per ARP sender address and per IPv4 source address of the
+    /// segment, which a guest writes freely, so the table holds
+    /// [`MAX_NEIGHBOURS`] (review F6). An entry counts for [`NEIGHBOUR_AGE`]
+    /// after it was last heard.
+    table: BoundedMap<Ipv4Addr, Neighbour>,
     pending: HashMap<Ipv4Addr, Pending>,
 }
 
@@ -276,6 +287,13 @@ impl Default for Neighbours {
     }
 }
 
+/// One neighbour: its MAC, and when the gateway last heard from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Neighbour {
+    mac: MacAddr,
+    heard: Instant,
+}
+
 struct Pending {
     since: Instant,
     asked: Instant,
@@ -283,13 +301,23 @@ struct Pending {
 }
 
 impl Neighbours {
-    /// Record `ip` at `mac`, returning whatever was waiting for it.
-    fn learn(&mut self, ip: Ipv4Addr, mac: MacAddr) -> Vec<Vec<u8>> {
-        self.table.insert(ip, mac);
+    /// Record `ip` at `mac`, heard at `now`, returning whatever was waiting
+    /// for it.
+    fn learn(&mut self, ip: Ipv4Addr, mac: MacAddr, now: Instant) -> Vec<Vec<u8>> {
+        self.table.insert(ip, Neighbour { mac, heard: now });
         self.pending
             .remove(&ip)
             .map(|p| p.packets)
             .unwrap_or_default()
+    }
+
+    /// The MAC at `ip`, when the gateway heard from it less than
+    /// [`NEIGHBOUR_AGE`] before `now`.
+    fn get(&self, ip: Ipv4Addr, now: Instant) -> Option<MacAddr> {
+        self.table
+            .get(&ip)
+            .filter(|n| now.saturating_duration_since(n.heard) < NEIGHBOUR_AGE)
+            .map(|n| n.mac)
     }
 
     /// Hold `packet` for `ip` until it is resolved. Returns whether to ask
@@ -451,10 +479,7 @@ impl GatewayTask {
         // Every ARP on the segment teaches the gateway a neighbour: the
         // requests guests broadcast for anyone, and the replies to its own.
         if !arp.spa().is_unspecified() {
-            let released = self.neighbours.lock_recover().learn(arp.spa(), arp.sha());
-            for packet in released {
-                self.send(eth_build(arp.sha(), self.gw_mac, ETHERTYPE_IPV4, &packet));
-            }
+            self.learn(arp.spa(), arp.sha());
         }
         if arp.op() == ArpOp::Request && arp.tpa() == self.gw_ip {
             self.send(arp_reply_build(
@@ -463,6 +488,17 @@ impl GatewayTask {
                 arp.sha(),
                 arp.spa(),
             ));
+        }
+    }
+
+    /// Record `ip` at `mac` and send it what was waiting for it.
+    fn learn(&self, ip: Ipv4Addr, mac: MacAddr) {
+        let released = self
+            .neighbours
+            .lock_recover()
+            .learn(ip, mac, Instant::now());
+        for packet in released {
+            self.send(eth_build(mac, self.gw_mac, ETHERTYPE_IPV4, &packet));
         }
     }
 
@@ -480,6 +516,19 @@ impl GatewayTask {
             return;
         }
 
+        // A source address of the pool is in use at the frame's MAC, ARP or
+        // not, so DHCP leases it to nobody else (review networking-2 F27).
+        // Only pool addresses are learned: another subnet's source arrives
+        // from a guest that routes for it, and is no neighbour here. The
+        // gateway serves no IPv6, so there is no IPv6 source to learn.
+        if self
+            .dhcp
+            .as_ref()
+            .is_some_and(|dhcp| dhcp.lock_recover().in_pool(ip.src()))
+        {
+            self.learn(ip.src(), eth.src_mac());
+        }
+
         // DHCP and DNS first: DHCP arrives broadcast (DISCOVER/REQUEST) or
         // unicast (renewals), so match on the UDP port alone.
         if ip.proto() == IPPROTO_UDP
@@ -489,8 +538,8 @@ impl GatewayTask {
                 if let Some(dhcp) = &self.dhcp {
                     // The neighbour table is who uses which address here,
                     // lease or not: the server grants around it (review F27).
-                    let seen =
-                        |ip: Ipv4Addr| self.neighbours.lock_recover().table.get(&ip).copied();
+                    let now = Instant::now();
+                    let seen = |ip: Ipv4Addr| self.neighbours.lock_recover().get(ip, now);
                     let reply = dhcp.lock_recover().handle_seen(frame, &seen);
                     if let Some(reply) = reply {
                         self.send(reply);
@@ -1261,7 +1310,7 @@ pub(crate) mod tests {
         let mut n = Neighbours::default();
         const SENDERS: u32 = 100_000;
         for i in 0..SENDERS {
-            n.learn(Ipv4Addr::from(0x0A00_0000 + i), GUEST_MAC);
+            n.learn(Ipv4Addr::from(0x0A00_0000 + i), GUEST_MAC, Instant::now());
         }
         assert!(
             n.table.len() <= MAX_NEIGHBOURS,
@@ -1269,8 +1318,10 @@ pub(crate) mod tests {
             n.table.len()
         );
         assert_eq!(
-            n.table.get(&Ipv4Addr::from(0x0A00_0000 + SENDERS - 1)),
-            Some(&GUEST_MAC)
+            n.table
+                .get(&Ipv4Addr::from(0x0A00_0000 + SENDERS - 1))
+                .map(|e| e.mac),
+            Some(GUEST_MAC)
         );
     }
 
@@ -1326,8 +1377,8 @@ pub(crate) mod tests {
         let got = timeout(Duration::from_millis(200), attacker.rx.recv()).await;
         assert!(got.is_err(), "the spoofed ARP was answered: {got:?}");
         assert_eq!(
-            gw.neighbours.lock_recover().table.get(&victim_ip),
-            Some(&GUEST_MAC)
+            gw.neighbours.lock_recover().get(victim_ip, Instant::now()),
+            Some(GUEST_MAC)
         );
     }
 
@@ -1459,6 +1510,98 @@ pub(crate) mod tests {
             IcmpView::parse(ip.payload()).unwrap().icmp_type(),
             ICMP_ECHO_REPLY
         );
+    }
+
+    /// Review networking-2 F27, part 1: an address a machine uses is in use
+    /// from its IPv4 frames alone, with no ARP the gateway overheard, so a
+    /// REQUEST from another MAC for it is refused. A source outside the
+    /// pool is no neighbour.
+    #[tokio::test]
+    async fn an_ipv4_source_marks_its_address_in_use() {
+        const TAKER_MAC: MacAddr = MacAddr([0x02, 0, 0, 0, 0, 0x66]);
+        let sw = Switch::new("seg".into());
+        let gw = Gateway::spawn(&sw, config());
+        let mut user = sw.add_channel_port(PortClass::Guest { isolated: false });
+        let mut taker = sw.add_channel_port(PortClass::Guest { isolated: false });
+
+        // The user pings the gateway from its address, which has no lease,
+        // and sends no ARP. The echo reply says the frame was handled.
+        let outside = Ipv4Addr::new(172, 16, 0, 5);
+        for src in [outside, GUEST_IP] {
+            let echo = icmp_build(ICMP_ECHO_REQUEST, 0, [0xAB, 0xCD, 0, 1], b"ping!");
+            let ipp = ipv4_build(src, gw.gw_ip(), IPPROTO_ICMP, 64, &echo, 7).unwrap();
+            let echo = eth_build(gw.gw_mac(), GUEST_MAC, ETHERTYPE_IPV4, &ipp);
+            user.tx.send(Bytes::from(echo)).await.unwrap();
+            loop {
+                let f = recv(&mut user.rx).await;
+                let eth = EthView::parse(&f).unwrap();
+                if eth.ethertype() == ETHERTYPE_IPV4
+                    && Ipv4View::parse(eth.payload()).unwrap().dst() == src
+                {
+                    break;
+                }
+            }
+        }
+        {
+            let n = gw.neighbours.lock_recover();
+            assert_eq!(n.get(GUEST_IP, Instant::now()), Some(GUEST_MAC));
+            assert_eq!(n.get(outside, Instant::now()), None);
+        }
+
+        taker
+            .tx
+            .send(Bytes::from(request_frame(TAKER_MAC, GUEST_IP)))
+            .await
+            .unwrap();
+        let kind = loop {
+            if let Some(kind) = dhcp_reply_type(&recv(&mut taker.rx).await) {
+                break kind;
+            }
+        };
+        assert_eq!(kind, 6, "the request for an address in use is not refused");
+        assert_eq!(gw.dhcp_leases(), vec![]);
+    }
+
+    /// Review networking-2 F27, part 3: a neighbour entry ages. An address
+    /// heard within [`NEIGHBOUR_AGE`] stays in use, and every frame from it
+    /// renews the age, so a host in use keeps its address. One not heard for
+    /// that long can be leased to another MAC. The clock is the `now` the
+    /// gateway passes in.
+    #[test]
+    fn a_neighbour_entry_ages_out_and_its_address_can_be_leased_again() {
+        const TAKER_MAC: MacAddr = MacAddr([0x02, 0, 0, 0, 0, 0x66]);
+        let t0 = Instant::now();
+        let mut n = Neighbours::default();
+        n.learn(GUEST_IP, GUEST_MAC, t0);
+        let almost = t0 + NEIGHBOUR_AGE - Duration::from_secs(1);
+        assert_eq!(n.get(GUEST_IP, almost), Some(GUEST_MAC));
+        assert_eq!(n.get(GUEST_IP, t0 + NEIGHBOUR_AGE), None);
+
+        // A frame heard before the age is up renews it.
+        n.learn(GUEST_IP, GUEST_MAC, almost);
+        let later = t0 + NEIGHBOUR_AGE;
+        assert_eq!(n.get(GUEST_IP, later), Some(GUEST_MAC));
+
+        let mut dhcp = DhcpServer::new(config().dhcp.unwrap());
+        let reply = dhcp
+            .handle_seen(&request_frame(TAKER_MAC, GUEST_IP), &|ip| n.get(ip, later))
+            .unwrap();
+        assert_eq!(
+            dhcp_reply_type(&reply),
+            Some(6),
+            "an address in use was leased"
+        );
+
+        let gone = almost + NEIGHBOUR_AGE;
+        let reply = dhcp
+            .handle_seen(&request_frame(TAKER_MAC, GUEST_IP), &|ip| n.get(ip, gone))
+            .unwrap();
+        assert_eq!(
+            dhcp_reply_type(&reply),
+            Some(5),
+            "an address that left was not leased"
+        );
+        assert_eq!(dhcp.lease_of(TAKER_MAC), Some(GUEST_IP));
     }
 
     /// Review F9: an IPv4 frame whose source is a leased address reaches the

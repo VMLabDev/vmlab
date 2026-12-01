@@ -152,8 +152,8 @@ def emulated_aarch64(h):
     lab of their own. A vmlab run leaves them to automatic selection, which
     puts the aarch64 guests on vmlab-hv's emulated `virt` machine (PRD §22,
     phase 3d), whose virtio GPU the firmware draws on, and the riscv64 guest
-    on its emulated riscv64 `virt` machine (§22.7, phase 3b), headless, to
-    the UEFI shell on the serial console. A QEMU run pins the aarch64 guest
+    on its emulated riscv64 `virt` machine (§22.7, phase 3b), to the UEFI
+    shell on the serial console and on its virtio GPU (#1442). A QEMU run pins the aarch64 guest
     to QEMU under TCG, the troubleshooting route, which draws a screen too,
     and starts no riscv64 guest."""
     with h.lab("admin-lab") as lab:
@@ -205,8 +205,10 @@ def emulated_aarch64(h):
             assert boot["firmware"] == "riscv_virt", boot
             assert boot["code"] == f"{fw}/RISCV_VIRT_CODE.fd", boot
             assert boot["sbi"] == f"{fw}/fw_dynamic.bin", boot
-            # Headless until R2: no display, no tablet, no USB keyboard.
-            assert not desc.get("display") and not desc.get("tablet") and not desc.get("usb_keyboard"), desc
+            # The display (#1442): a 2D virtio-gpu, and the xHCI of the
+            # tablet and the keyboard.
+            assert desc["display"]["device"] == "virtio-gpu", desc["display"]
+            assert desc.get("tablet") and desc.get("usb_keyboard"), desc
             assert desc["vcpus"] == 1, desc
 
             def shell():
@@ -214,6 +216,12 @@ def emulated_aarch64(h):
                 return "OpenSBI" in out and "UEFI Interactive Shell" in out and "Shell>" in out
 
             h.wait_until(shell, timeout=300, what="OpenSBI and the riscv64 UEFI shell on the serial console")
+            # The firmware draws its shell on the virtio GPU too.
+            png = WORK / "rv01.png"
+            png.unlink(missing_ok=True)
+            h.vmlab("vm", "screenshot", "rv01", str(png), cwd=lab)
+            data = png.read_bytes()
+            assert data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) > 1000, f"{len(data)} bytes"
 
         def on_qemu():
             # arm16 stays down: QEMU's `virt` argv has the GICv2 of 8 vCPUs.
@@ -249,7 +257,7 @@ def emulated_aarch64(h):
                     "no QEMU; vm screenshot of its virtio GPU wrote a PNG; "
                     "a 16-vCPU machine got the GICv3 and reached UEFI on serial; "
                     "a riscv64 machine on vmlab-hv reached OpenSBI and the UEFI shell on serial, "
-                    "no qemu-system-riscv64")
+                    "no qemu-system-riscv64; vm screenshot of its virtio GPU wrote a PNG")
         # Both labs are `e2e-admin`: this one goes before the next comes up.
         h.destroy(lab)
 

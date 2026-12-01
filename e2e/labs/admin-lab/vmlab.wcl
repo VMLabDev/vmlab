@@ -29,8 +29,8 @@ lab "e2e-admin" {
 
   // riscv64 on vmlab-hv's emulated riscv64 `virt` machine (phase 3b):
   // OpenSBI, then vmlab's EDK2 RISCV_VIRT, to its UEFI shell on the serial
-  // console. Headless: the machine has no display before R2. Started on a
-  // vmlab run only, so a QEMU run starts no qemu-system-riscv64.
+  // console and its virtio GPU (#1442). Started on a vmlab run only, so a
+  // QEMU run starts no qemu-system-riscv64.
   vm "rv01" {
     template = "scratch"
     arch     = "riscv64"
