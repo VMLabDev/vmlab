@@ -208,7 +208,7 @@ fn a_load_authenticates_its_base_and_writes_it_back() {
     for jit in [false, true] {
         let mut m = Machine::new(
             &V8_5_PAUTH,
-            &[pacdza(0), ldraa(1, 0, 16), 0xf820_0c02 | (0x1ff << 12), HVC],
+            &[pacdza(0), ldraa(1, 0, 16), 0xf860_0c02 | (0x1ff << 12), HVC],
             jit,
         );
         // The base is 16 bytes below the data; the writeback form then
@@ -216,6 +216,8 @@ fn a_load_authenticates_its_base_and_writes_it_back() {
         m.cpu.state.set_x(0, DATA - 16);
         assert_eq!(m.run(), CODE + 12, "jit {jit}");
         assert_eq!(m.x(1), 0x1122_3344_5566_7788, "jit {jit}");
+        // LDRAA x2, [x0, #-8]!: the base without its code, less 8.
+        assert_eq!(m.x(0), DATA - 24, "jit {jit}");
     }
 }
 
