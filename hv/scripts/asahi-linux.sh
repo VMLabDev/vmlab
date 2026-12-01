@@ -50,6 +50,7 @@ perf=${4:-}
 if [ "$stage" = z6 ]; then
 	[ -x "$perf" ] || { echo "asahi-linux: the stage z6 needs the static perf as its fourth argument" >&2; exit 1; }
 	perf=$(realpath "$perf")
+	[ -n "$perf" ] && [ -f "$perf" ] || exit 1
 fi
 mkdir -p "$dir"
 dir=$(realpath "$dir")
