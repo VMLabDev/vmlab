@@ -1018,7 +1018,9 @@ fn main() -> Result<(), Failure> {
             && vmlab_hv_tcg_aarch64::decode_for(*word, features)
                 .is_some_and(|decoded| formats.contains(&decoded.record.info().format))
     });
-    println!("executed encodings of a record of tests/outside.txt that the leader has, left out (T3): {listed}");
+    println!(
+        "executed encodings of a record of tests/outside.txt that the leader has, left out (T3): {listed}"
+    );
     run.counts.executed_phase = true;
     let is_branch = |word: &u32| {
         decode(*word).is_some_and(|decoded| BRANCH_FORMATS.contains(&decoded.record.info().format))
@@ -1647,7 +1649,9 @@ fn memory_rounds(
             && vmlab_hv_tcg_aarch64::decode_for(*word, features)
                 .is_some_and(|decoded| formats.contains(&decoded.record.info().format))
     });
-    println!("executed encodings of a record of tests/outside.txt that the leader has, left out (T3): {listed}");
+    println!(
+        "executed encodings of a record of tests/outside.txt that the leader has, left out (T3): {listed}"
+    );
     run.counts.executed_phase = true;
     // Each encoding runs alone, with a base register that points into the
     // data, so that it runs to its end. Where its address is not aligned
