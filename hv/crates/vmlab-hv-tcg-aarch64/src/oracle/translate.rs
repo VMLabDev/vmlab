@@ -1109,7 +1109,8 @@ impl Builder<'_> {
     /// abort. Every other IPA has no descriptor. The first level resolves
     /// up to four bits more than one table holds in some images.
     fn stage2_tables(&mut self, layout: Layout) {
-        let granule = self.profile.granules[self.below(self.profile.granules.len() as u64) as usize];
+        let granule =
+            self.profile.granules[self.below(self.profile.granules.len() as u64) as usize];
         // T0SZ and SL0 of each granule: the input size and the first level.
         let shapes: &[(u32, u32)] = match granule {
             12 => &[(25, 1), (24, 1)],
@@ -1145,7 +1146,10 @@ impl Builder<'_> {
         self.stage2 = Some(plan);
         let page = 1u64 << granule;
         let block = 1u64 << (granule + stride);
-        let image = (layout.base & !(block - 1), (layout.base + 0x40_0000).next_multiple_of(block));
+        let image = (
+            layout.base & !(block - 1),
+            (layout.base + 0x40_0000).next_multiple_of(block),
+        );
         // The RAM of the machine: 64 MiB at 1 GiB.
         let (ram, ram_end) = (0x4000_0000u64, 0x4400_0000u64);
         let mut at = ram;
@@ -1179,7 +1183,11 @@ impl Builder<'_> {
         // Beyond the RAM, where the probes find an external abort.
         if self.chance(1, 2) {
             let beyond = (layout.base + 0x0800_0000) & !(block - 1);
-            self.stage2_map(beyond, 2, beyond | S2_NORMAL | S2_READ | S2_WRITE | S2_AF | 1);
+            self.stage2_map(
+                beyond,
+                2,
+                beyond | S2_NORMAL | S2_READ | S2_WRITE | S2_AF | 1,
+            );
         }
         if let Some(plan) = &mut self.stage2 {
             plan.slots_before = self.tables.next;
@@ -1218,7 +1226,13 @@ impl Builder<'_> {
             // Device-nGnRnE or Device-nGnRE.
             27 | 28 => at | self.below(2) << 2 | S2_AF | S2_READ | S2_WRITE | 3,
             // Normal Non-cacheable or Write-Through.
-            29 => at | [0b0101u64, 0b1010][self.below(2) as usize] << 2 | S2_AF | S2_READ | S2_WRITE | 3,
+            29 => {
+                at | [0b0101u64, 0b1010][self.below(2) as usize] << 2
+                    | S2_AF
+                    | S2_READ
+                    | S2_WRITE
+                    | 3
+            }
             // Another page of the window.
             _ => {
                 let pages = WINDOW_BYTES / page;
@@ -1273,7 +1287,10 @@ impl Builder<'_> {
         let mut slot = layout.tables();
         while slot < layout.tables() + TABLES_BYTES {
             let probe_only = slot >= plan.slots_before
-                && !self.protected.iter().any(|entry| (slot..slot + SLOT_BYTES).contains(entry));
+                && !self
+                    .protected
+                    .iter()
+                    .any(|entry| (slot..slot + SLOT_BYTES).contains(entry));
             if probe_only && self.chance(1, 4) {
                 let page = 1u64 << plan.granule;
                 let kind = self.below(4);

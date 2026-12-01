@@ -183,7 +183,10 @@ fn a_fault_of_stage_2_goes_to_el2_with_the_ipa_and_the_access() {
         let at = CODE + 4 * (words.len() as u64 - 1);
         assert_eq!(machine.run(), Some((0x400, 2)), "jit {jit}");
         let regs = machine.regs();
-        assert_eq!(regs[reg::ESR_EL2], 0x9200_0000 | 1 << 24 | 3 << 22 | 4 << 16 | 1 << 15 | 0x07);
+        assert_eq!(
+            regs[reg::ESR_EL2],
+            0x9200_0000 | 1 << 24 | 3 << 22 | 4 << 16 | 1 << 15 | 0x07
+        );
         assert_eq!(regs[reg::FAR_EL2], HOLE + 8);
         assert_eq!(regs[reg::HPFAR_EL2], hpfar(HOLE + 8));
         assert_eq!(regs[reg::ELR_EL2], at);
@@ -279,7 +282,10 @@ fn stage_1_reads_its_descriptors_through_stage_2_and_its_faults_come_first() {
         machine.put(l3, 0);
         assert_eq!(machine.run(), Some((0x400, 2)), "jit {jit}");
         let regs = machine.regs();
-        assert_eq!(regs[reg::ESR_EL2] & 0xfc00_01ff, 0x9000_0000 | 1 << 7 | 0x07);
+        assert_eq!(
+            regs[reg::ESR_EL2] & 0xfc00_01ff,
+            0x9000_0000 | 1 << 7 | 0x07
+        );
         assert_eq!(regs[reg::FAR_EL2], VA);
         assert_eq!(regs[reg::HPFAR_EL2] >> 4, table >> 12);
         // A write that stage 1 does not allow, to an IPA that stage 2 does
@@ -428,7 +434,10 @@ fn a_guest_reads_vpidr_vmpidr_and_its_virtual_counter_behind_cntvoff() {
     assert!(machine.cpu.state.set_cpsr(0x3c9));
     machine.cpu.replace_state(machine.cpu.state.clone());
     assert_eq!(machine.run(), None);
-    assert_eq!((machine.cpu.state.x(1), machine.cpu.state.x(3)), (midr, 1000));
+    assert_eq!(
+        (machine.cpu.state.x(1), machine.cpu.state.x(3)),
+        (midr, 1000)
+    );
 }
 
 #[test]
@@ -466,10 +475,15 @@ fn a_new_vmid_and_a_tlbi_by_ipa_drop_the_entries_of_the_guest() {
     let mut put = |at: u64, value: u64| memory.write(at, &value.to_le_bytes()).unwrap();
     put(S2_ROOT + 8, S2_L2 | 3);
     put(S2_L2, S2_L3 | 3);
-    put(S2_L3 + ((ALIAS >> 12) & 0x1ff) * 8, s2_page(OTHER, true, true));
+    put(
+        S2_L3 + ((ALIAS >> 12) & 0x1ff) * 8,
+        s2_page(OTHER, true, true),
+    );
     let mut mmu = mmu::Mmu::new(&state);
     assert_eq!(mmu.regime(), Regime::El10);
-    let (pa, _) = mmu.translate(&mut memory, ALIAS, Kind::Read, false).unwrap();
+    let (pa, _) = mmu
+        .translate(&mut memory, ALIAS, Kind::Read, false)
+        .unwrap();
     assert_eq!(pa, OTHER);
     assert_eq!(mmu.entries(), 1);
     // To EL2 and back with another VMID: the entry of the old one goes.
@@ -479,7 +493,8 @@ fn a_new_vmid_and_a_tlbi_by_ipa_drop_the_entries_of_the_guest() {
     assert!(state.set_cpsr(0x3c5));
     mmu.sync(&state);
     assert_eq!(mmu.hit(ALIAS, 8, mmu::flag::PR), None);
-    mmu.translate(&mut memory, ALIAS, Kind::Read, false).unwrap();
+    mmu.translate(&mut memory, ALIAS, Kind::Read, false)
+        .unwrap();
     assert!(mmu.hit(ALIAS, 8, mmu::flag::PR).is_some());
     // A TLBI by IPA drops every entry of EL1&0.
     mmu.flush_regime(Regime::El10);

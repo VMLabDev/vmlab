@@ -5929,16 +5929,18 @@ impl<M: Memory> Cpu<M> {
                 address,
                 ipa,
                 access: 0,
-            }) if status != mmu::Fault::ALIGNMENT.status() => Cause::Exception(Exception::Stage2Abort {
-                status,
-                instruction: false,
-                write,
-                cache: false,
-                s1ptw: false,
-                address,
-                ipa,
-                access: self.word_at(pc).map_or(0, access_syndrome),
-            }),
+            }) if status != mmu::Fault::ALIGNMENT.status() => {
+                Cause::Exception(Exception::Stage2Abort {
+                    status,
+                    instruction: false,
+                    write,
+                    cache: false,
+                    s1ptw: false,
+                    address,
+                    ipa,
+                    access: self.word_at(pc).map_or(0, access_syndrome),
+                })
+            }
             other => other,
         };
         exception::enter(&mut self.state, cause, pc);
@@ -6295,9 +6297,9 @@ impl<M: Memory> Cpu<M> {
             .translate(&mut self.memory, pc, Kind::Execute, user)
         {
             Ok((phys, _)) => Ok(phys),
-            Err(Miss::Fault(fault)) => Err(Refused::Exception(Exception::of_fetch_fault(
-                fault, pc,
-            ))),
+            Err(Miss::Fault(fault)) => {
+                Err(Refused::Exception(Exception::of_fetch_fault(fault, pc)))
+            }
             Err(Miss::Host(message)) => Err(Refused::Stop(Stop::Host(message))),
         }
     }
@@ -6609,7 +6611,8 @@ impl<M: Memory> Cpu<M> {
     #[cold]
     #[inline(never)]
     fn run_after_indirect_branch(&mut self) -> Result<(u32, Option<Halt>), Stop> {
-        if (self.irq || self.fiq || exception::virtual_pending(&self.state)) && self.asynchronous() {
+        if (self.irq || self.fiq || exception::virtual_pending(&self.state)) && self.asynchronous()
+        {
             return Ok((0, Some(Halt::Taken)));
         }
         let pc = self.state.pc();
@@ -6668,7 +6671,8 @@ impl<M: Memory> Cpu<M> {
         budget: u64,
         pending: Option<Pending>,
     ) -> Result<(u32, Option<Halt>), Stop> {
-        if (self.irq || self.fiq || exception::virtual_pending(&self.state)) && self.asynchronous() {
+        if (self.irq || self.fiq || exception::virtual_pending(&self.state)) && self.asynchronous()
+        {
             return Ok((0, Some(Halt::Taken)));
         }
         let pc = self.state.pc();
@@ -7370,9 +7374,8 @@ fn operation<M: Memory>(
     );
     // HCR_EL2.FB: the invalidations of the TLB of a guest at EL1 reach
     // every CPU (E9 of phase asahi).
-    let forced = state.context.guest
-        && !el0
-        && state.system.regs[reg::HCR_EL2] & sysreg::HCR_FB != 0;
+    let forced =
+        state.context.guest && !el0 && state.system.regs[reg::HCR_EL2] & sysreg::HCR_FB != 0;
     let done = match split {
         _ if read => None,
         // The bits of HCR_EL2 that trap a cache, TLB or zeroing operation
@@ -7506,9 +7509,7 @@ fn operation<M: Memory>(
                         Err(Miss::Host(message)) => return Err(Stop::Host(message)),
                     }
                 }
-                Ok(page) => {
-                    mmu::par_fault(mmu::Fault::new(mmu::FaultKind::Permission, page.level))
-                }
+                Ok(page) => mmu::par_fault(mmu::Fault::new(mmu::FaultKind::Permission, page.level)),
                 // A fault of stage 2 at a descriptor of stage 1, for a guest
                 // at EL1: EL2 takes it.
                 Err(Miss::Fault(
@@ -7517,14 +7518,18 @@ fn operation<M: Memory>(
                         ..
                     },
                 )) if !el2 => {
-                    return Ok(Some(Err(Exception::of_data_fault(fault, true, true, value))));
+                    return Ok(Some(Err(Exception::of_data_fault(
+                        fault, true, true, value,
+                    ))));
                 }
                 // A descriptor that the memory does not hold is an
                 // exception and no result: QEMU takes the abort.
                 Err(Miss::Fault(fault)) if fault.kind == mmu::FaultKind::ExternalOnWalk => {
                     // The abort of an address translation instruction says
                     // "write", also for a read.
-                    return Ok(Some(Err(Exception::of_data_fault(fault, true, true, value))));
+                    return Ok(Some(Err(Exception::of_data_fault(
+                        fault, true, true, value,
+                    ))));
                 }
                 Err(Miss::Fault(fault)) => mmu::par_fault(fault),
                 Err(Miss::Host(message)) => return Err(Stop::Host(message)),
@@ -7670,17 +7675,29 @@ mod tests {
     #[test]
     fn the_access_syndrome_names_the_size_the_register_and_the_sign() {
         // ldr x4, [x3]: ISV, SAS 3, SRT 4, SF.
-        assert_eq!(access_syndrome(0xf940_0064), 1 << 10 | 3 << 8 | 4 << 2 | 1 << 1);
+        assert_eq!(
+            access_syndrome(0xf940_0064),
+            1 << 10 | 3 << 8 | 4 << 2 | 1 << 1
+        );
         // strb w2, [x1, #3]: SAS 0, SRT 2.
         assert_eq!(access_syndrome(0x3900_0c22), 1 << 10 | 2 << 2);
         // ldrsh x5, [x0]: SAS 1, SSE, SF.
-        assert_eq!(access_syndrome(0x7980_0005), 1 << 10 | 1 << 8 | 1 << 7 | 5 << 2 | 1 << 1);
+        assert_eq!(
+            access_syndrome(0x7980_0005),
+            1 << 10 | 1 << 8 | 1 << 7 | 5 << 2 | 1 << 1
+        );
         // ldrsw x1, [x0, x2]: the register offset form, SAS 2, SSE, SF.
-        assert_eq!(access_syndrome(0xb8a2_6801), 1 << 10 | 2 << 8 | 1 << 7 | 1 << 2 | 1 << 1);
+        assert_eq!(
+            access_syndrome(0xb8a2_6801),
+            1 << 10 | 2 << 8 | 1 << 7 | 1 << 2 | 1 << 1
+        );
         // ldur w7, [x0, #-4]: the unscaled form, SAS 2.
         assert_eq!(access_syndrome(0xb85f_c007), 1 << 10 | 2 << 8 | 7 << 2);
         // ldar x1, [x0]: AR.
-        assert_eq!(access_syndrome(0xc8df_fc01), 1 << 10 | 3 << 8 | 1 << 2 | 1 << 1 | 1);
+        assert_eq!(
+            access_syndrome(0xc8df_fc01),
+            1 << 10 | 3 << 8 | 1 << 2 | 1 << 1 | 1
+        );
         // ldr x1, [x0], #8 (write back), ldp, ldr q1, prfm: none.
         for word in [0xf840_8401u32, 0xa940_0801, 0x3dc0_0001, 0xf980_0000] {
             assert_eq!(access_syndrome(word), 0, "{word:#x}");

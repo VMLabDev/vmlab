@@ -1244,7 +1244,11 @@ impl Mmu {
         // The entries of the TLB of the new regime were made under `made`:
         // a new table base keeps them, as in `sync`, anything else drops
         // them.
-        if (Controls { ttbr: new.ttbr, ..made }) != new {
+        if (Controls {
+            ttbr: new.ttbr,
+            ..made
+        }) != new
+        {
             self.tlbs[0].flush();
         }
         self.controls = new;
@@ -1381,7 +1385,12 @@ impl Mmu {
         };
         // Through stage 2 too, where it is on (E9 of phase asahi): the
         // descriptors of both walks, and the physical address.
-        let page = walk_stages(&self.controls, self.controls.untagged(va, false), true, &mut read);
+        let page = walk_stages(
+            &self.controls,
+            self.controls.untagged(va, false),
+            true,
+            &mut read,
+        );
         (seen, page.ok().map(|page| page.page | (va & 0xfff)))
     }
 
@@ -2168,14 +2177,8 @@ mod tests {
             }),
             0x4400_0040_1234_5b00
         );
-        assert_eq!(
-            par_fault(Fault::new(FaultKind::Translation, 2)),
-            0x80d
-        );
-        assert_eq!(
-            par_fault(Fault::new(FaultKind::Permission, 3)),
-            0x81f
-        );
+        assert_eq!(par_fault(Fault::new(FaultKind::Translation, 2)), 0x80d);
+        assert_eq!(par_fault(Fault::new(FaultKind::Permission, 3)), 0x81f);
     }
 
     /// A memory with one page mapped at `va` through tables of the 4K
