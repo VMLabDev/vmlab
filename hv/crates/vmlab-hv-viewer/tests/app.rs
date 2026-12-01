@@ -290,7 +290,10 @@ fn pointer_positions_carry_the_window_and_focus_holds_the_click_until_the_answer
     let start = Instant::now();
     assert_eq!(
         core.focus(1, true, start).unwrap(),
-        vec![AppRequest::Raise { id: 1 }, AppRequest::Focus { id: 1, seq: 1 }]
+        vec![
+            AppRequest::Raise { id: 1 },
+            AppRequest::Focus { id: 1, seq: 1 }
+        ]
     );
     core.pointer(1, (0.0, 0.0), (4, 2)).unwrap();
     core.button(1, 1, true).unwrap();
@@ -327,7 +330,10 @@ fn pointer_positions_carry_the_window_and_focus_holds_the_click_until_the_answer
     let later = start + HOLD;
     assert_eq!(
         core.focus(2, true, later).unwrap(),
-        vec![AppRequest::Raise { id: 2 }, AppRequest::Focus { id: 2, seq: 2 }]
+        vec![
+            AppRequest::Raise { id: 2 },
+            AppRequest::Focus { id: 2, seq: 2 }
+        ]
     );
     assert_eq!(
         fixture.input(&core),
@@ -385,7 +391,10 @@ fn keys_reach_the_guest_on_a_seat_with_a_keyboard_and_no_pointer() {
     let start = Instant::now();
     assert_eq!(
         core.focus(1, true, start).unwrap(),
-        vec![AppRequest::Raise { id: 1 }, AppRequest::Focus { id: 1, seq: 1 }]
+        vec![
+            AppRequest::Raise { id: 1 },
+            AppRequest::Focus { id: 1, seq: 1 }
+        ]
     );
     assert!(core.key(1, 35, true, start).unwrap().is_empty());
     assert!(core.key(1, 35, false, start).unwrap().is_empty());
@@ -415,7 +424,10 @@ fn keys_reach_the_guest_on_a_seat_with_a_keyboard_and_no_pointer() {
     let later = start + HOLD;
     assert_eq!(
         core.key(2, 24, true, later).unwrap(),
-        vec![AppRequest::Raise { id: 2 }, AppRequest::Focus { id: 2, seq: 2 }]
+        vec![
+            AppRequest::Raise { id: 2 },
+            AppRequest::Focus { id: 2, seq: 2 }
+        ]
     );
     assert!(core.holding(2));
     assert_eq!(fixture.input(&core), vec![]);
