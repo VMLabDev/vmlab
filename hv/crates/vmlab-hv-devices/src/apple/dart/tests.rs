@@ -1,0 +1,579 @@
+//! P3 of the DART (card Z9): the registers, the tables and the faults
+//! against Linux's `apple-dart.c` and `io-pgtable-dart.c` (W4), through the
+//! window that a device behind the DART reads and writes.
+
+use std::os::fd::FromRawFd;
+
+use vm_memory::{Bytes, FileOffset, GuestAddress, GuestMemoryBackend as _};
+
+use super::*;
+use crate::virtio::testing::RecIrq;
+
+/// Guest RAM of the test: 4 MiB at the base of the M1's RAM, from a memfd.
+const RAM: u64 = 0x8_0000_0000;
+const RAM_SIZE: usize = 4 << 20;
+/// The first-level and the second-level table.
+const L1: u64 = RAM;
+const L2: u64 = RAM + PAGE;
+/// Pages of data.
+const DATA: u64 = RAM + 8 * PAGE;
+/// A bus address in the 32 bits that Linux uses, as its allocator gives
+/// them: near the top.
+const IOVA: u64 = 0xffff_0000;
+
+fn ram() -> GuestMemory {
+    // SAFETY: memfd_create with a NUL-terminated name; the fd is owned by
+    // the File below.
+    let fd = unsafe { libc::memfd_create(c"dart-test".as_ptr(), libc::MFD_CLOEXEC) };
+    assert!(fd >= 0, "memfd_create: {}", std::io::Error::last_os_error());
+    // SAFETY: a fresh fd that nothing else owns.
+    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    file.set_len(RAM_SIZE as u64).unwrap();
+    GuestMemory::from_ranges_with_files([(
+        GuestAddress(RAM),
+        RAM_SIZE,
+        Some(FileOffset::new(file, 0)),
+    )])
+    .unwrap()
+}
+
+struct Rig {
+    ram: GuestMemory,
+    dart: Dart,
+    window: GuestMemory,
+    irq: Arc<RecIrq>,
+}
+
+impl Rig {
+    fn new(bypass: bool) -> Self {
+        let ram = ram();
+        let mut dart = Dart::new("apple/dart-test", ram.clone(), bypass);
+        let irq = Arc::new(RecIrq::default());
+        dart.set_irq(irq.clone());
+        let window = dart.window(0).unwrap();
+        Self {
+            ram,
+            dart,
+            window,
+            irq,
+        }
+    }
+
+    fn read(&mut self, offset: u64) -> u32 {
+        let mut bytes = [0u8; 4];
+        self.dart.read(offset, &mut bytes);
+        u32::from_le_bytes(bytes)
+    }
+
+    fn write(&mut self, offset: u64, value: u32) {
+        self.dart.write(offset, &value.to_le_bytes());
+    }
+
+    /// What Linux's `apple_dart_hw_reset` does at probe.
+    fn linux_reset(&mut self) {
+        assert_eq!(self.read(reg::CONFIG) & CONFIG_LOCK, 0);
+        for sid in 0..STREAMS as u64 {
+            self.write(reg::TCR + 4 * sid, 0);
+            for n in 0..TTBRS as u64 {
+                self.write(reg::TTBR + 16 * sid + 4 * n, 0);
+            }
+        }
+        self.write(reg::STREAMS_ENABLE, u32::MAX);
+        let error = self.read(reg::ERROR);
+        self.write(reg::ERROR, error);
+        self.invalidate(0xffff);
+    }
+
+    /// The stream command of `apple_dart_t8020_hw_stream_command`.
+    fn invalidate(&mut self, streams: u32) {
+        self.write(reg::STREAM_SELECT, streams);
+        self.write(reg::STREAM_COMMAND, COMMAND_INVALIDATE);
+        assert_eq!(self.read(reg::STREAM_COMMAND) & COMMAND_BUSY, 0);
+    }
+
+    /// Stream `sid` translating through the tables at L1, as
+    /// `apple_dart_setup_translation` sets it.
+    fn translate(&mut self, sid: u64) {
+        self.write(reg::TTBR + 16 * sid, TTBR_VALID | (L1 >> 12) as u32);
+        for n in 1..TTBRS as u64 {
+            self.write(reg::TTBR + 16 * sid + 4 * n, 0);
+        }
+        self.write(reg::TCR + 4 * sid, TCR_TRANSLATE);
+        self.invalidate(1 << sid);
+    }
+
+    /// Map bus page `iova` to `address` with the bits `flags`, as
+    /// `dart_map_pages` writes the entries.
+    fn map(&self, iova: u64, address: u64, flags: u64) {
+        let l1_index = (iova >> 25) & 0x7ff;
+        self.ram
+            .write_obj((L2 | PTE_VALID).to_le(), GuestAddress(L1 + 8 * l1_index))
+            .unwrap();
+        let l2_index = (iova >> 14) & 0x7ff;
+        let pte = address | flags | PTE_VALID | (1 << 1) | (0xfff << 40);
+        self.ram
+            .write_obj(pte.to_le(), GuestAddress(L2 + 8 * l2_index))
+            .unwrap();
+    }
+
+    fn unmap(&self, iova: u64) {
+        let l2_index = (iova >> 14) & 0x7ff;
+        self.ram
+            .write_obj(0u64, GuestAddress(L2 + 8 * l2_index))
+            .unwrap();
+    }
+
+    fn window_read(&self, iova: u64) -> u32 {
+        self.window.read_obj(GuestAddress(iova)).unwrap()
+    }
+
+    fn window_write(&self, iova: u64, value: u32) {
+        self.window.write_obj(value, GuestAddress(iova)).unwrap();
+    }
+
+    fn ram_read(&self, address: u64) -> u32 {
+        self.ram.read_obj(GuestAddress(address)).unwrap()
+    }
+
+    fn level(&self) -> bool {
+        *self.irq.level.lock()
+    }
+}
+
+#[test]
+fn the_parameters_name_a_16k_page_and_whether_bypass_is_supported() {
+    let mut rig = Rig::new(false);
+    assert_eq!((rig.read(reg::PARAMS1) >> 24) & 0xf, 14);
+    assert_eq!(rig.read(reg::PARAMS2) & PARAMS2_BYPASS, 0);
+    let mut rig = Rig::new(true);
+    assert_eq!(rig.read(reg::PARAMS2) & PARAMS2_BYPASS, PARAMS2_BYPASS);
+    // The registers of the 16 streams, and nothing past them.
+    rig.write(reg::TCR + 4 * 15, TCR_TRANSLATE);
+    assert_eq!(rig.read(reg::TCR + 4 * 15), TCR_TRANSLATE);
+    rig.write(reg::TTBR + 16 * 15 + 12, TTBR_VALID | 0x1234);
+    assert_eq!(rig.read(reg::TTBR + 16 * 15 + 12), TTBR_VALID | 0x1234);
+    rig.write(reg::TTBR + 16 * 16, TTBR_VALID);
+    assert_eq!(rig.read(reg::TTBR + 16 * 16), 0);
+    rig.write(reg::STREAMS_ENABLE, u32::MAX);
+    assert_eq!(rig.read(reg::STREAMS_ENABLE), 0xffff);
+}
+
+#[test]
+fn a_device_reaches_nothing_until_its_stream_translates() {
+    let mut rig = Rig::new(false);
+    rig.ram
+        .write_obj(0xa5a5_a5a5u32, GuestAddress(DATA))
+        .unwrap();
+    rig.map(IOVA, DATA, 0);
+    // Tables but no TCR: nothing.
+    rig.linux_reset();
+    assert_eq!(rig.window_read(IOVA), 0);
+    assert_eq!(rig.dart.window(0).unwrap().iter().count(), 1);
+    rig.translate(0);
+    assert_eq!(rig.window_read(IOVA), 0xa5a5_a5a5);
+    assert_eq!(rig.window_read(IOVA + 0x100), 0);
+    assert!(!rig.level());
+}
+
+#[test]
+fn reads_and_writes_through_the_window_are_the_ram_of_the_page() {
+    let mut rig = Rig::new(false);
+    rig.linux_reset();
+    rig.map(IOVA, DATA, 0);
+    rig.map(IOVA + PAGE, DATA + 3 * PAGE, 0);
+    rig.translate(0);
+    rig.window_write(IOVA + 8, 0x1122_3344);
+    assert_eq!(rig.ram_read(DATA + 8), 0x1122_3344);
+    rig.ram
+        .write_obj(0x5566_7788u32, GuestAddress(DATA + 3 * PAGE + 4))
+        .unwrap();
+    assert_eq!(rig.window_read(IOVA + PAGE + 4), 0x5566_7788);
+    // A copy across the two pages lands in two pages of RAM that do not
+    // follow each other.
+    rig.window
+        .write_slice(&[0xee; 8], GuestAddress(IOVA + PAGE - 4))
+        .unwrap();
+    assert_eq!(rig.ram_read(DATA + PAGE - 4), 0xeeee_eeee);
+    assert_eq!(rig.ram_read(DATA + 3 * PAGE), 0xeeee_eeee);
+    assert_eq!(rig.ram_read(DATA + PAGE), 0);
+    assert!(!rig.level());
+}
+
+#[test]
+fn a_change_of_the_tables_takes_effect_at_the_invalidation() {
+    let mut rig = Rig::new(false);
+    rig.linux_reset();
+    rig.ram.write_obj(1u32, GuestAddress(DATA)).unwrap();
+    rig.ram.write_obj(2u32, GuestAddress(DATA + PAGE)).unwrap();
+    rig.map(IOVA, DATA, 0);
+    rig.translate(0);
+    assert_eq!(rig.window_read(IOVA), 1);
+    rig.unmap(IOVA);
+    rig.map(IOVA, DATA + PAGE, 0);
+    // The TLB holds the old page.
+    assert_eq!(rig.window_read(IOVA), 1);
+    // An invalidation of another stream leaves this one.
+    rig.invalidate(1 << 1);
+    assert_eq!(rig.window_read(IOVA), 1);
+    rig.invalidate(1);
+    assert_eq!(rig.window_read(IOVA), 2);
+    // An unmap and its invalidation take the page away.
+    rig.unmap(IOVA);
+    rig.invalidate(1);
+    assert_eq!(rig.window_read(IOVA), 0);
+}
+
+#[test]
+fn a_write_to_an_unmapped_address_is_dropped_and_raises_the_error() {
+    let mut rig = Rig::new(false);
+    rig.linux_reset();
+    rig.map(IOVA, DATA, 0);
+    rig.translate(0);
+    let unmapped = IOVA + PAGE + 0x40;
+    rig.window_write(unmapped, 0xdead_beef);
+    assert_eq!(rig.window_read(unmapped), 0);
+    let error = rig.read(reg::ERROR);
+    assert_eq!(error, ERROR_FLAG | Fault::NoPte.code());
+    assert_eq!(rig.read(reg::ERROR_ADDR_LO), unmapped as u32);
+    assert_eq!(rig.read(reg::ERROR_ADDR_HI), 0);
+    assert!(rig.level());
+    // The first error holds until it is cleared.
+    rig.window_write(0x4000_0000, 1);
+    assert_eq!(rig.read(reg::ERROR), error);
+    // Linux writes back what it read, as `apple_dart_t8020_irq` does.
+    rig.write(reg::ERROR, error);
+    assert_eq!(rig.read(reg::ERROR), 0);
+    assert!(!rig.level());
+    // An address with no first-level entry.
+    rig.window_write(0x4000_0000, 1);
+    assert_eq!(rig.read(reg::ERROR), ERROR_FLAG | Fault::NoPmd.code());
+    assert_eq!(rig.read(reg::ERROR_ADDR_LO), 0x4000_0000);
+    // Nothing reached RAM.
+    for page in 0..(RAM_SIZE as u64 / PAGE) {
+        if RAM + page * PAGE != L1 && RAM + page * PAGE != L2 {
+            assert_eq!(rig.ram_read(RAM + page * PAGE + 0x40), 0);
+        }
+    }
+}
+
+#[test]
+fn a_page_without_write_is_read_and_a_write_to_it_faults() {
+    let mut rig = Rig::new(false);
+    rig.linux_reset();
+    rig.ram
+        .write_obj(0x0102_0304u32, GuestAddress(DATA))
+        .unwrap();
+    rig.map(IOVA, DATA, PTE_NO_WRITE);
+    rig.translate(0);
+    assert_eq!(rig.window_read(IOVA), 0x0102_0304);
+    rig.window_write(IOVA, 0xffff_ffff);
+    assert_eq!(rig.ram_read(DATA), 0x0102_0304);
+    // The private copy is gone: the window shows RAM again.
+    assert_eq!(rig.window_read(IOVA), 0x0102_0304);
+    rig.ram.write_obj(7u32, GuestAddress(DATA)).unwrap();
+    assert_eq!(rig.window_read(IOVA), 7);
+    assert_eq!(rig.read(reg::ERROR), ERROR_FLAG | Fault::Write.code());
+    assert!(rig.level());
+    rig.write(reg::ERROR, ERROR_FLAG | Fault::Write.code());
+    assert!(!rig.level());
+    // A page without read, which Linux maps for a buffer that the device
+    // fills, takes the device's writes.
+    rig.map(IOVA + PAGE, DATA + PAGE, PTE_NO_READ);
+    rig.invalidate(1);
+    rig.window_write(IOVA + PAGE + 8, 0x0bad_f00d);
+    assert_eq!(rig.ram_read(DATA + PAGE + 8), 0x0bad_f00d);
+    assert_eq!(rig.read(reg::ERROR), 0);
+    // A page with neither is no page.
+    rig.map(IOVA + 2 * PAGE, DATA + 2 * PAGE, PTE_NO_READ | PTE_NO_WRITE);
+    rig.invalidate(1);
+    rig.window_write(IOVA + 2 * PAGE, 1);
+    assert_eq!(rig.ram_read(DATA + 2 * PAGE), 0);
+    assert_eq!(rig.read(reg::ERROR), ERROR_FLAG | Fault::NoPte.code());
+}
+
+#[test]
+fn the_translation_of_the_tables_and_its_faults() {
+    let mut rig = Rig::new(false);
+    rig.linux_reset();
+    assert_eq!(rig.dart.translate(0, IOVA, false), Err(Fault::NoTtbr));
+    rig.map(IOVA, DATA, PTE_NO_READ);
+    rig.map(IOVA + PAGE, DATA + PAGE, PTE_NO_WRITE);
+    rig.translate(0);
+    assert_eq!(rig.dart.translate(0, IOVA + 4, true), Ok(DATA + 4));
+    assert_eq!(rig.dart.translate(0, IOVA, false), Err(Fault::Read));
+    assert_eq!(
+        rig.dart.translate(0, IOVA + PAGE + 8, false),
+        Ok(DATA + PAGE + 8)
+    );
+    assert_eq!(rig.dart.translate(0, IOVA + PAGE, true), Err(Fault::Write));
+    assert_eq!(
+        rig.dart.translate(0, IOVA + 2 * PAGE, false),
+        Err(Fault::NoPte)
+    );
+    assert_eq!(rig.dart.translate(0, 0, false), Err(Fault::NoPmd));
+    // TTBR 1 is the bus addresses from 1 << 36, which Linux leaves invalid.
+    assert_eq!(rig.dart.translate(0, 1 << 36, false), Err(Fault::NoTtbr));
+    // A disabled stream reaches nothing.
+    rig.write(reg::STREAMS_ENABLE, 0xfffe);
+    assert_eq!(rig.dart.translate(0, IOVA + 4, false), Err(Fault::NoTtbr));
+    rig.invalidate(1);
+    assert_eq!(rig.window_read(IOVA + PAGE), 0);
+}
+
+#[test]
+fn bypass_makes_a_bus_address_the_physical_address_when_supported() {
+    let mut rig = Rig::new(true);
+    rig.linux_reset();
+    rig.ram
+        .write_obj(0x600d_cafeu32, GuestAddress(DATA))
+        .unwrap();
+    rig.write(reg::TCR, TCR_BYPASS | TCR_BYPASS_DAPF);
+    rig.invalidate(1);
+    assert_eq!(rig.dart.translate(0, DATA, true), Ok(DATA));
+    assert_eq!(rig.window_read(DATA), 0x600d_cafe);
+    rig.window_write(DATA + 4, 9);
+    assert_eq!(rig.ram_read(DATA + 4), 9);
+    // Back to translation: the tables decide again.
+    rig.map(IOVA, DATA, 0);
+    rig.translate(0);
+    assert_eq!(rig.window_read(DATA), 0);
+    assert_eq!(rig.window_read(IOVA), 0x600d_cafe);
+
+    // A DART without bypass ignores the bit.
+    let mut rig = Rig::new(false);
+    rig.linux_reset();
+    rig.ram.write_obj(1u32, GuestAddress(DATA)).unwrap();
+    rig.write(reg::TCR, TCR_BYPASS);
+    rig.invalidate(1);
+    assert_eq!(rig.window_read(DATA), 0);
+}
+
+#[test]
+fn the_lock_holds_the_tcrs_and_ttbrs_until_a_reset() {
+    let mut rig = Rig::new(false);
+    rig.linux_reset();
+    rig.map(IOVA, DATA, 0);
+    rig.ram.write_obj(3u32, GuestAddress(DATA)).unwrap();
+    rig.translate(0);
+    rig.write(reg::CONFIG, CONFIG_LOCK);
+    rig.write(reg::CONFIG, 0);
+    assert_eq!(rig.read(reg::CONFIG) & CONFIG_LOCK, CONFIG_LOCK);
+    rig.write(reg::TCR, 0);
+    rig.write(reg::TTBR, 0);
+    assert_eq!(rig.read(reg::TCR), TCR_TRANSLATE);
+    rig.invalidate(1);
+    assert_eq!(rig.window_read(IOVA), 3);
+    // A reset of the machine: the registers and the TLB are empty.
+    rig.window_write(0x1000, 1);
+    assert!(rig.level());
+    rig.dart.reset().unwrap();
+    assert_eq!(rig.read(reg::CONFIG), 0);
+    assert_eq!(rig.read(reg::TCR), 0);
+    assert_eq!(rig.read(reg::ERROR), 0);
+    assert!(!rig.level());
+    assert_eq!(rig.window_read(IOVA), 0);
+    assert_eq!(rig.dart.windows[0].1.tlb(), Tlb::Off);
+}
+
+#[test]
+fn a_snapshot_brings_back_the_registers_and_the_translation() {
+    let mut rig = Rig::new(false);
+    rig.linux_reset();
+    rig.map(IOVA, DATA, 0);
+    rig.ram.write_obj(0x5a5au32, GuestAddress(DATA)).unwrap();
+    rig.translate(0);
+    rig.window_write(0x1000, 1);
+    let error = rig.read(reg::ERROR);
+    let saved = rig.dart.save_state().unwrap();
+    assert_eq!(rig.dart.state_id(), "apple/dart-test");
+    rig.dart.reset().unwrap();
+    assert_eq!(rig.window_read(IOVA), 0);
+    rig.dart.restore_state(&saved).unwrap();
+    assert_eq!(rig.window_read(IOVA), 0x5a5a);
+    assert_eq!(rig.read(reg::TCR), TCR_TRANSLATE);
+    assert_eq!(rig.read(reg::ERROR), error);
+    assert!(rig.level());
+}
+
+#[test]
+fn a_device_write_through_the_window_is_a_write_to_the_ram_region() {
+    let mut rig = Rig::new(false);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    {
+        let seen = seen.clone();
+        let region = rig.ram.iter().next().unwrap();
+        assert!(
+            region
+                .get_mmap()
+                .bitmap()
+                .watch(Box::new(move |offset, len| {
+                    seen.lock().push((offset, len))
+                }))
+        );
+    }
+    rig.linux_reset();
+    rig.map(IOVA, DATA + 2 * PAGE, 0);
+    rig.translate(0);
+    seen.lock().clear();
+    rig.window
+        .write_slice(&[1; 16], GuestAddress(IOVA + 0x20))
+        .unwrap();
+    assert_eq!(
+        seen.lock().as_slice(),
+        &[((DATA + 2 * PAGE + 0x20 - RAM) as usize, 16)]
+    );
+    // A dropped write is no write to RAM.
+    seen.lock().clear();
+    rig.window_write(IOVA + PAGE, 1);
+    assert!(seen.lock().is_empty());
+}
+
+#[test]
+fn a_window_needs_ram_mapped_from_a_file() {
+    let ram = GuestMemory::from_ranges(&[(GuestAddress(RAM), RAM_SIZE)]).unwrap();
+    let mut dart = Dart::new("apple/dart-test", ram, false);
+    assert!(dart.window(0).is_err());
+    let mut dart = Dart::new("apple/dart-test", self::ram(), false);
+    assert!(dart.window(STREAMS).is_err());
+    // A second call gives the same window.
+    let a = dart.window(3).unwrap();
+    let b = dart.window(3).unwrap();
+    assert_eq!(
+        a.iter().next().unwrap().as_ptr(),
+        b.iter().next().unwrap().as_ptr()
+    );
+}
+
+/// The seam of K1 below S1: a virtio-blk device on a virtio-mmio transport
+/// behind the DART, given the window of its stream as its memory, serves a
+/// read and a write of the driver, whose rings and buffers are at bus
+/// addresses that only the tables turn into RAM.
+#[test]
+fn a_virtio_block_device_behind_the_dart_does_dma_through_it() {
+    use crate::virtio::block::Block;
+    use crate::virtio::mmio::{F_ACCESS_PLATFORM, VirtioMmio};
+    use crate::virtio::testing::MemDisk;
+    use vm_memory::Le16;
+
+    let mut rig = Rig::new(false);
+    rig.linux_reset();
+    // The rings in one page, the request header and status in another, and
+    // the data buffer in a third, each at a bus address far from its RAM.
+    let (rings, header, data) = (IOVA, IOVA + PAGE, IOVA + 2 * PAGE);
+    let (rings_pa, header_pa, data_pa) = (DATA + 5 * PAGE, DATA, DATA + 9 * PAGE);
+    rig.map(rings, rings_pa, 0);
+    rig.map(header, header_pa, 0);
+    rig.map(data, data_pa, 0);
+    rig.translate(0);
+
+    let disk = MemDisk::new(64 * 1024);
+    let content = disk.content();
+    let block = Block::new("virtio-blk@dart", Box::new(disk));
+    let irq = Arc::new(RecIrq::default());
+    let mut mmio = VirtioMmio::new(
+        "virtio-dart",
+        Box::new(block),
+        rig.window.clone(),
+        irq.clone(),
+    )
+    .with_access_platform();
+    let write32 =
+        |mmio: &mut VirtioMmio, offset: u64, value: u32| mmio.write(offset, &value.to_le_bytes());
+    let read32 = |mmio: &mut VirtioMmio, offset: u64| {
+        let mut bytes = [0u8; 4];
+        mmio.read(offset, &mut bytes);
+        u32::from_le_bytes(bytes)
+    };
+    write32(&mut mmio, 0x070, 1);
+    write32(&mut mmio, 0x070, 3);
+    write32(&mut mmio, 0x024, 1);
+    write32(&mut mmio, 0x014, 1);
+    assert_ne!(
+        read32(&mut mmio, 0x010) & (F_ACCESS_PLATFORM >> 32) as u32,
+        0
+    );
+    write32(
+        &mut mmio,
+        0x020,
+        ((1u64 << 32 | F_ACCESS_PLATFORM) >> 32) as u32,
+    );
+    write32(&mut mmio, 0x070, 0xb);
+    assert_eq!(read32(&mut mmio, 0x070), 0xb);
+    let (desc, avail, used) = (rings, rings + 0x1000, rings + 0x2000);
+    write32(&mut mmio, 0x030, 0);
+    write32(&mut mmio, 0x038, 8);
+    for (low, address) in [(0x080, desc), (0x090, avail), (0x0a0, used)] {
+        write32(&mut mmio, low, address as u32);
+        write32(&mut mmio, low + 4, (address >> 32) as u32);
+    }
+    write32(&mut mmio, 0x044, 1);
+    write32(&mut mmio, 0x070, 0xf);
+    assert_eq!(read32(&mut mmio, 0x070), 0xf);
+
+    // The driver writes the rings into RAM, where the tables say that the
+    // bus addresses are: a read of sector 2, then a write of sector 5.
+    let ram = rig.ram.clone();
+    let translate = |iova: u64| rig.dart.translate(0, iova, false).unwrap();
+    let request = |n: u16, kind: u32, sector: u64| {
+        let base = n * 3;
+        let head = header + u64::from(n) * 0x100;
+        for (i, (address, len, flags)) in [
+            (head, 16u32, 1u16),
+            (data, 512, if kind == 0 { 3 } else { 1 }),
+            (head + 0x80, 1, 2),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut d = [0u8; 16];
+            d[0..8].copy_from_slice(&address.to_le_bytes());
+            d[8..12].copy_from_slice(&len.to_le_bytes());
+            d[12..14].copy_from_slice(&flags.to_le_bytes());
+            d[14..16].copy_from_slice(&(base + i as u16 + 1).to_le_bytes());
+            ram.write_slice(
+                &d,
+                GuestAddress(translate(desc + u64::from(base + i as u16) * 16)),
+            )
+            .unwrap();
+        }
+        let mut h = Vec::new();
+        h.extend(kind.to_le_bytes());
+        h.extend(0u32.to_le_bytes());
+        h.extend(sector.to_le_bytes());
+        ram.write_slice(&h, GuestAddress(translate(head))).unwrap();
+        ram.write_obj(
+            Le16::from(base),
+            GuestAddress(translate(avail + 4 + 2 * u64::from(n))),
+        )
+        .unwrap();
+        ram.write_obj(Le16::from(n + 1), GuestAddress(translate(avail + 2)))
+            .unwrap();
+    };
+
+    request(0, 0, 2);
+    write32(&mut mmio, 0x050, 0);
+    let used_index = |ram: &GuestMemory| -> u16 {
+        ram.read_obj::<Le16>(GuestAddress(rings_pa + 0x2002))
+            .unwrap()
+            .to_native()
+    };
+    assert_eq!(used_index(&ram), 1);
+    let mut sector = vec![0u8; 512];
+    ram.read_slice(&mut sector, GuestAddress(data_pa)).unwrap();
+    let expect: Vec<u8> = (0..512).map(|j| ((2 * 512 + j) % 251) as u8).collect();
+    assert_eq!(sector, expect);
+    assert_eq!(
+        ram.read_obj::<u8>(GuestAddress(header_pa + 0x80)).unwrap(),
+        0
+    );
+
+    ram.write_slice(&[0x77; 512], GuestAddress(data_pa))
+        .unwrap();
+    request(1, 1, 5);
+    write32(&mut mmio, 0x050, 0);
+    assert_eq!(used_index(&ram), 2);
+    assert_eq!(&content.lock()[5 * 512..6 * 512], &[0x77; 512][..]);
+    assert!(*irq.level.lock());
+    // Every access was translated: no error.
+    assert_eq!(rig.read(reg::ERROR), 0);
+}
