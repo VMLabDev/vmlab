@@ -217,6 +217,8 @@ pub struct Nvme {
     intx: bool,
     /// The PCI vendor and the model number of identify controller.
     identity: (u16, &'static str),
+    /// Whether OAES offers the namespace attribute notices.
+    event_notices: bool,
     /// Linear submission queues (card Z11, the ANS2 front of `apple/
     /// ans.rs`): the submission doorbells of the ring are ignored, and a
     /// command runs when [`Nvme::linear_submit`] names its slot.
@@ -323,6 +325,7 @@ impl Nvme {
             events: 0,
             intx: false,
             identity: (0x1b36, "QEMU NVMe Ctrl"),
+            event_notices: true,
             linear: false,
         };
         nvme.power_on();
@@ -334,6 +337,15 @@ impl Nvme {
     /// of QEMU's (card Z11).
     pub fn with_identity(mut self, vid: u16, model: &'static str) -> Self {
         self.identity = (vid, model);
+        self
+    }
+
+    /// The same controller with no asynchronous event notices in OAES of
+    /// identify controller (card Z11: the ANS2's driver submits no
+    /// asynchronous event request, and Linux's core would ask it to for a
+    /// notice OAES offers).
+    pub fn without_event_notices(mut self) -> Self {
+        self.event_notices = false;
         self
     }
 
@@ -1052,7 +1064,8 @@ impl Nvme {
         d[73..76].copy_from_slice(&[0x00, 0x54, 0x52]);
         d[77] = 7;
         d[80..84].copy_from_slice(&VS.to_le_bytes());
-        d[92..96].copy_from_slice(&0x100u32.to_le_bytes());
+        let oaes: u32 = if self.event_notices { 0x100 } else { 0 };
+        d[92..96].copy_from_slice(&oaes.to_le_bytes());
         d[96..100].copy_from_slice(&0x8000u32.to_le_bytes());
         d[111] = 1;
         d[258] = 3;

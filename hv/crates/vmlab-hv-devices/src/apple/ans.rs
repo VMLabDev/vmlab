@@ -42,6 +42,11 @@
 //! - **The NVMMU's invalidation** (0x28118) is stored and its status
 //!   (0x28120) reads 0: the model reads a TCB at the doorbell and keeps no
 //!   copy (mark D).
+//! - **Identify controller** names Apple's PCI vendor, a model of
+//!   vmlab-hv's own and the disk's id as the serial number, and offers no
+//!   asynchronous event notice: Linux's driver has no way to submit an
+//!   asynchronous event request, and its core asks for one for each
+//!   notice that OAES offers (card Z11's finding F3).
 //! - **The interrupt** is the core's INTx: a level while a completion queue
 //!   holds entries the host has not consumed.
 //! - Every other word of the NVMe block is stored (0x1210 and 0x1304
@@ -183,7 +188,8 @@ impl Ans {
             disk,
             serial,
         )?
-        .with_identity(VENDOR, MODEL);
+        .with_identity(VENDOR, MODEL)
+        .without_event_notices();
         Ok(Self {
             asc: Asc::new(format!("{id}/asc"), rtkit),
             nvme,

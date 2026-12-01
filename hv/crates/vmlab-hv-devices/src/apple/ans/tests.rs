@@ -504,6 +504,8 @@ fn linux_identifies_the_controller_and_reads_and_writes_through_the_linear_queue
     assert_eq!(u16::from_le_bytes([id[0], id[1]]), VENDOR);
     assert_eq!(&id[4..13], b"vmlab-ans");
     assert!(id[24..64].starts_with(MODEL.as_bytes()));
+    let oaes = u32::from_le_bytes(rig.get(DATA + 92, 4).try_into().unwrap());
+    assert_eq!(oaes, 0, "no asynchronous event notices");
     rig.io_queues(64);
     // A write of 12 KiB at LBA 8 over a PRP list, tag 2; a read back into
     // other pages, tag 63.

@@ -2118,7 +2118,6 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
         "{}",
         machine.diagnostics()
     );
-    let mut serial = UnixStream::connect(&console).unwrap();
     assert_eq!(checksum(&mut machine, &mut serial, &mut n), sum);
     let mark = shell(&mut machine, &mut serial, &mut n, "cat /mark");
     assert_eq!(mark.trim(), "before");
@@ -2130,8 +2129,12 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
         .serial()
         .lines()
         .filter(|line| {
-            (line.contains("nvme") || line.contains("RTKit") || line.contains("sart"))
-                && (line.contains("fail") || line.contains("error") || line.contains("timeout"))
+            line.contains("Internal error")
+                || line.contains("Call trace")
+                || ((line.contains("nvme") || line.contains("RTKit") || line.contains("sart"))
+                    && (line.contains("fail")
+                        || line.contains("error")
+                        || line.contains("timeout")))
         })
         .map(String::from)
         .collect();
