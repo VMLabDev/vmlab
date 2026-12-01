@@ -42,7 +42,7 @@ use super::{Compared, Core, Vectors, apply_system, compared, system_of};
 use crate::exec::Cpu;
 use crate::generated::decode::decode_for;
 use crate::state::State;
-use crate::sysreg::{CpuModel, QEMU_CORTEX_A53, QEMU_NEOVERSE_N1};
+use crate::sysreg::{CpuModel, QEMU_CORTEX_A53, QEMU_NEOVERSE_N1, V8_5};
 use crate::timer::Clock;
 use std::collections::BTreeMap;
 use vmlab_hv_tcg::FlatMemory;
@@ -76,13 +76,17 @@ pub struct Entry {
 }
 
 /// The CPU that an entry replays on: QEMU's `cortex-a53`, the leader of
-/// phase 3d, and `neoverse-n1` for a word of a set that only that later
-/// leader has (the LSE atomics, card Y4 of phase-aarch64-v8x).
+/// phase 3d, `neoverse-n1` for a word of a set that only that later leader
+/// has (the LSE atomics, card Y4 of phase-aarch64-v8x), and `vmlab-v8.5`,
+/// the model that the leader `max` runs our core as, for a word of a set
+/// that neither has (the executed encodings of T7, card Y9).
 fn replay_model(encoding: u32) -> &'static CpuModel {
-    if decode_for(encoding, QEMU_CORTEX_A53.features).is_none()
-        && decode_for(encoding, QEMU_NEOVERSE_N1.features).is_some()
-    {
+    if decode_for(encoding, QEMU_CORTEX_A53.features).is_some() {
+        &QEMU_CORTEX_A53
+    } else if decode_for(encoding, QEMU_NEOVERSE_N1.features).is_some() {
         &QEMU_NEOVERSE_N1
+    } else if decode_for(encoding, V8_5.features).is_some() {
+        &V8_5
     } else {
         &QEMU_CORTEX_A53
     }

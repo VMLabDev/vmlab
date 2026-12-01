@@ -6,6 +6,7 @@
 //!   a64_lockstep --plugin <a64lock.so> --dir <scratch directory>
 //!       [--qemu <binary>] [--seed S] [--per-class N] [--group NAME]
 //!       [--encodings <trace.txt>]... [--corpus-out <file>] [--samples N]
+//!       [--executed-corpus <file>]
 //!       [--probe <hex word>,<hex word>...] [--probe-offset <hex>]
 //!       [--leader cortex-a53|neoverse-n1|max]
 //!
@@ -13,8 +14,11 @@
 //! each format class of the group has `--per-class` instructions that both
 //! sides ran from the same registers to the same registers. The executed
 //! phase runs each distinct encoding of the group from the traces of the
-//! template boots (`measure/a64trace.c` of the design card). The first
-//! difference stops the run with exit code 1.
+//! template boots (`measure/a64trace.c` of the design card), each that the
+//! leader's model decodes. The first difference stops the run with exit
+//! code 1. `--executed-corpus` writes one corpus entry for each distinct
+//! executed encoding that the 3d CPU does not decode (T7 of
+//! phase-aarch64-v8x, card Y9), with any leader.
 //!
 //! The group `system` (card C6) runs streams of system instructions with a
 //! vector table: both sides take the exceptions, change the level and
@@ -95,7 +99,7 @@ use vmlab_hv_tcg_aarch64::oracle::stream::{
     Generator, Rng, executed_encodings, records_for, records_of,
 };
 use vmlab_hv_tcg_aarch64::oracle::system::{
-    STREAM_FORMATS, TABLE_BYTES, agreed, directed, el2, vector_table,
+    STREAM_FORMATS, TABLE_BYTES, directed, el2, vector_table,
 };
 use vmlab_hv_tcg_aarch64::oracle::translate::{self, Layout, Profile};
 use vmlab_hv_tcg_aarch64::oracle::{CPSR_EL1H, Compared, Core, Vectors, asm, compared};
@@ -266,6 +270,26 @@ struct Counts {
     /// (card Y3): `MRS` and `MSR` of a row with an ID field, and `MSR
     /// SSBS, #imm` and `MSR DIT, #imm`, by name.
     later_state: BTreeMap<String, u64>,
+    /// `--executed-corpus` (T7 of phase-aarch64-v8x, card Y9): the file,
+    /// and one entry for each distinct executed encoding that the 3d CPU
+    /// does not decode, from the executed phase only.
+    executed_corpus: Option<(String, BTreeMap<u32, Entry>)>,
+    /// The executed phase runs.
+    executed_phase: bool,
+}
+
+/// How many of `executed` the model of `features` decodes and the 3d CPU
+/// does not: the executed encodings of the later sets (T7), printed so that
+/// a run says how many of them its group took.
+fn later_sets(executed: &[u32], features: Features) {
+    let later = executed
+        .iter()
+        .filter(|word| {
+            vmlab_hv_tcg_aarch64::decode_for(**word, Features::SET_3D).is_none()
+                && vmlab_hv_tcg_aarch64::decode_for(**word, features).is_some()
+        })
+        .count();
+    println!("executed encodings of the sets after Armv8.0 that the leader's model has: {later}");
 }
 
 /// The name of a register of the rows with an ID field, or of a PSTATE
@@ -427,6 +451,14 @@ impl Counts {
                 Some(_) => Entry::of(item, &self.compared),
                 None => entry(item, self.few_vectors),
             };
+            if self.executed_phase
+                && vmlab_hv_tcg_aarch64::decode_for(item.encoding, Features::SET_3D).is_none()
+                && let Some((_, entries)) = &mut self.executed_corpus
+                && !entries.contains_key(&item.encoding)
+            {
+                let made = make(item);
+                entries.insert(item.encoding, made);
+            }
             // Reservoir sampling: each instruction of a record has the same
             // chance to be one of its samples.
             let (key, keep) = match self.translated {
@@ -612,6 +644,7 @@ fn main() -> Result<(), Failure> {
     let mut probe: Vec<Vec<u32>> = Vec::new();
     let mut probe_offset = 0u64;
     let mut traces = Vec::new();
+    let mut executed_corpus: Option<String> = None;
     let mut lead = Lead::CortexA53;
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
@@ -625,6 +658,7 @@ fn main() -> Result<(), Failure> {
             "--group" => group_name = value()?,
             "--encodings" => traces.push(value()?),
             "--corpus-out" => corpus_out = Some(value()?),
+            "--executed-corpus" => executed_corpus = Some(value()?),
             "--samples" => samples = value()?.parse()?,
             "--leader" => {
                 let name = value()?;
@@ -821,6 +855,7 @@ fn main() -> Result<(), Failure> {
             },
             compared,
             translated: translated.then_some((IMAGE_BASE, esr)),
+            executed_corpus: executed_corpus.map(|path| (path, BTreeMap::new())),
             ..Counts::default()
         },
         rng: Rng(seed ^ 0x5eed),
@@ -970,9 +1005,23 @@ fn main() -> Result<(), Failure> {
     executed.sort_unstable();
     executed.dedup();
     let total_encodings = executed.len();
+    // The encodings of the group that the leader's model decodes: a word of
+    // a v8.x set is executed against a leader that has it (T7).
+    let features = run.counts.features.unwrap_or(Features::SET_3D);
+    later_sets(&executed, features);
+    let listed = executed
+        .iter()
+        .filter(|word| generator.lead.listed_outside(**word).is_some())
+        .count();
     executed.retain(|word| {
-        decode(*word).is_some_and(|decoded| formats.contains(&decoded.record.info().format))
+        generator.lead.listed_outside(*word).is_none()
+            && vmlab_hv_tcg_aarch64::decode_for(*word, features)
+                .is_some_and(|decoded| formats.contains(&decoded.record.info().format))
     });
+    println!(
+        "executed encodings of a record of tests/outside.txt that the leader has, left out (T3): {listed}"
+    );
+    run.counts.executed_phase = true;
     let is_branch = |word: &u32| {
         decode(*word).is_some_and(|decoded| BRANCH_FORMATS.contains(&decoded.record.info().format))
     };
@@ -986,8 +1035,9 @@ fn main() -> Result<(), Failure> {
     // of the streams and every register zero: an `MSR` then writes zero,
     // which turns nothing on. WFI is left out: it would stop QEMU.
     let mut waits = 0;
-    // `MRS` and `MSR` of a register that QEMU's CPU has and ours leaves out
-    // by decision: the PMU (DESIGN.md V5, the allow-list of `sysreg.rs`).
+    // `MRS` and `MSR` of a register that the leader's CPU has and ours
+    // leaves out by decision (the PMU, DESIGN.md V5) or that answers
+    // otherwise on the leader (T5 of phase-aarch64-v8x).
     let mut left_out = 0;
     if system {
         let mut missed = Vec::new();
@@ -1026,7 +1076,7 @@ fn main() -> Result<(), Failure> {
             }
             if word & 0xffc0_0000 == 0xd500_0000
                 && word & (1 << 20) != 0
-                && !agreed((word >> 5) as u16)
+                && !lead.agreed((word >> 5) as u16)
             {
                 left_out += 1;
                 continue;
@@ -1141,7 +1191,7 @@ fn main() -> Result<(), Failure> {
     }
     if system {
         println!(
-            "{waits} WFI encodings left out, {left_out} encodings of registers that the 3d CPU leaves out (the PMU), {} verified instructions that QEMU leads in (counter reads, host calls)",
+            "{waits} WFI encodings left out, {left_out} encodings of registers that the model leaves out (the PMU) or that answer otherwise on the leader (T5), {} verified instructions that QEMU leads in (counter reads, host calls)",
             run.counts.led
         );
     }
@@ -1311,6 +1361,36 @@ fn finish(
         println!("wrote the corpus samples to {path}, {refused} did not replay alone");
         if refused != 0 && counts.translated.is_none() {
             return Err("verified instructions that do not replay alone".into());
+        }
+    }
+    if let Some((path, entries)) = &counts.executed_corpus {
+        let mut text = format!(
+            "# The distinct encodings of the sets after Armv8.0 that a guest boot executed, of the\n\
+             # lockstep group {}, each with the registers that the leader had before and after it\n\
+             # (phase-aarch64-v8x T7). Made by `just tcg-a64-lockstep` (examples/a64_lockstep.rs\n\
+             # --encodings <trace> --executed-corpus).\n",
+            header.group
+        );
+        let mut refused = Vec::new();
+        for (encoding, entry) in entries {
+            if let Err(error) = entry.replay() {
+                refused.push(format!("{encoding:08x}: {error}"));
+                continue;
+            }
+            text.push_str(&entry.line());
+            text.push('\n');
+        }
+        if let Some(parent) = std::path::Path::new(path).parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, text)?;
+        println!(
+            "wrote {} executed encodings of the later sets to {path}, {} did not replay alone",
+            entries.len() - refused.len(),
+            refused.len()
+        );
+        if !refused.is_empty() {
+            return Err(format!("executed encodings that do not replay alone: {refused:?}").into());
         }
     }
     Ok(())
@@ -1556,9 +1636,23 @@ fn memory_rounds(
     executed.sort_unstable();
     executed.dedup();
     let total_encodings = executed.len();
+    // The encodings of the group that the leader's model decodes: a word of
+    // a v8.x set is executed against a leader that has it (T7).
+    let features = run.counts.features.unwrap_or(Features::SET_3D);
+    later_sets(&executed, features);
+    let listed = executed
+        .iter()
+        .filter(|word| generator.lead.listed_outside(**word).is_some())
+        .count();
     executed.retain(|word| {
-        decode(*word).is_some_and(|decoded| formats.contains(&decoded.record.info().format))
+        generator.lead.listed_outside(*word).is_none()
+            && vmlab_hv_tcg_aarch64::decode_for(*word, features)
+                .is_some_and(|decoded| formats.contains(&decoded.record.info().format))
     });
+    println!(
+        "executed encodings of a record of tests/outside.txt that the leader has, left out (T3): {listed}"
+    );
+    run.counts.executed_phase = true;
     // Each encoding runs alone, with a base register that points into the
     // data, so that it runs to its end. Where its address is not aligned
     // that way, it runs again at another place of the image (a literal) and
@@ -1618,7 +1712,8 @@ fn memory_rounds(
     for word in faulted.iter().take(20) {
         println!(
             "  not run to its end: {word:08x} {}",
-            decode(*word).map_or("(undefined)", |decoded| decoded.record.name())
+            vmlab_hv_tcg_aarch64::decode_for(*word, features)
+                .map_or("(undefined)", |decoded| decoded.record.name())
         );
     }
     println!(
