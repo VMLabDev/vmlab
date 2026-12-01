@@ -15,7 +15,7 @@ pub mod register;
 pub mod simd;
 pub mod system;
 
-pub use builder::{A64Exit, A64Next, BranchAuth, Builder, ExceptionClass, Flags, PstateField, Trap};
+pub use builder::{A64Exit, A64Next, Builder, ExceptionClass, Flags, PstateField, Trap};
 
 use crate::generated::decode::{Decoded, Features, Fields};
 use loadstore::Index;

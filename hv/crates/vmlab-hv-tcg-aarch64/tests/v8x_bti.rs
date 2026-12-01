@@ -530,8 +530,10 @@ fn a_branch_of_pointer_authentication_checks_its_target_and_then_sets_btype() {
             // A target signed with another modifier fails its check at the
             // branch, before BTYPE: class 0x1C (FPACCOMBINE), BTYPE 0 in
             // SPSR_EL1, and X30 as it was.
-            let wrong = if branch & 31 == 10 { branch + 1 } else { branch };
-            let sign = if branch & 31 == 10 { sign } else { pacia(rn, 10) };
+            let (sign, wrong) = match branch & 31 {
+                10 => (sign, branch + 1),
+                _ => (pacia(rn, 10), branch),
+            };
             let mut machine = Machine::new(
                 &V8_5_PAUTH_BTI,
                 &[sign, wrong, HVC],
