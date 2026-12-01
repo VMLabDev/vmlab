@@ -341,6 +341,17 @@ impl Lead {
         {
             return Some("a return to AArch32, which max has at EL1 and the model does not");
         }
+        // Against `max` with pointer authentication and the MMU off: a
+        // branch, a return or an exception return that authenticates to an
+        // address above the 40 bits of the model, where `max` with its 52
+        // bits takes an external abort (card Y13).
+        if self == Self::MaxPauth
+            && state.sctlr() & 1 == 0
+            && let Some(target) = authenticated_target(encoding, x, state)
+            && target >> 40 != 0
+        {
+            return Some("a branch above the physical addresses of the model, with the MMU off");
+        }
         // Against `max` with pointer authentication: a size of a half
         // outside 16 to 39, which the code field of `max` takes as FEAT_TTST
         // (up to 48) and FEAT_LVA (down to 12) have it, and the model does
@@ -409,6 +420,34 @@ impl Lead {
             },
         }
     }
+}
+
+/// Where a branch, a return or an exception return of pointer
+/// authentication goes from `state` with X0 to X30 `x`, where the check
+/// passes. `None`: another instruction, or a check that fails.
+fn authenticated_target(encoding: u32, x: &[u64; 31], state: &State) -> Option<u64> {
+    use crate::generated::decode::FormatClass;
+    use crate::helpers::pauth::{self, Key, Operation};
+    let decoded = decode_for(encoding, state.system.model.features)?;
+    let format = decoded.record.info().format;
+    let reg = |n: u32| match n {
+        31 => state.sp(),
+        n => x[n as usize],
+    };
+    let key = if encoding & (1 << 10) != 0 {
+        Key::Ib
+    } else {
+        Key::Ia
+    };
+    let (pointer, modifier) = match format {
+        FormatClass::AuthBranchTwoOperands => (x.get((encoding >> 5 & 31) as usize).copied()?, reg(encoding & 31)),
+        FormatClass::AuthOneOperand => (x.get((encoding >> 5 & 31) as usize).copied()?, 0),
+        FormatClass::AuthReturn if encoding & 0xffff_fbff == 0xd65f_0bff => (x[30], state.sp()),
+        FormatClass::AuthReturn => (state.system.regs[crate::exception::elr_row(state)], state.sp()),
+        _ => return None,
+    };
+    let (target, checked) = pauth::run(state, Operation::Combined, key, pointer, modifier);
+    checked.then(|| state.untagged(target))
 }
 
 /// The LLVM names of the features of a set of bits.
