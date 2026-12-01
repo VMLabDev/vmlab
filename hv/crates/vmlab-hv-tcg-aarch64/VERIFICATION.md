@@ -4559,3 +4559,30 @@ tests one more byte (PSTATE.BTYPE) beside PSTATE.IL.
   no Arm ASL, XML or pseudocode, no Unicorn (X1 to X3).
 
 The logs are on helios under `/home/vmlab/src/stc/b1438/`.
+
+## Cards Y13 and Y14 together (2026-12-01): the merge
+
+Y14 (BTI) merged into `next` first; the merge keeps both models, each
+field behind its own model and both off in `vmlab-v8.5`: `MODELS` names
+`vmlab-v8.0`, `vmlab-v8.5`, `vmlab-v8.5-pauth` and `vmlab-v8.5-bti`, and
+the lockstep has both leaders, `max-pauth` and `max-bti`.
+
+No model has both fields, but the code takes the order of the
+architecture where they meet. A branch of pointer authentication (`BRAA`,
+`BRAB`, `BLRAA`, `BLRAB` and their zero forms) on a model with BTI goes to
+the loop as `BR` and `BLR` do (`Trap::BranchRegister` with `auth`): it
+checks the target first, and a failed check takes class 0x1C at the branch
+with BTYPE 0 in the SPSR and X30 as it was; a check that passes sets
+PSTATE.BTYPE as the plain branch would, and the first instruction at the
+target is checked against it. `RETAA` and `RETAB` set no BTYPE and stay in
+the block. `PACIASP` and `PACIBSP` are landing pads on a model with BTI
+whether or not it signs. `a_branch_of_pointer_authentication_checks_its_target_and_then_sets_btype`
+in `tests/v8x_bti.rs` runs this on a test model with both fields,
+interpreter and JIT.
+
+The lockstep again after the merge, on f2ad660c, seed 1, 100,000 per class,
+no difference: `bti` against `max-bti` 6,459,542 instructions in 1,604
+rounds, the same with `VMLAB_HV_JIT=1`; `pauth` against `max-pauth`
+19,719,623 instructions in 32,690 rounds with 331,749 class-0x1C
+exceptions agreed, the same with `VMLAB_HV_JIT=1`. Logs on helios under
+`/home/vmlab/src/stc/b1437/merge/`.
