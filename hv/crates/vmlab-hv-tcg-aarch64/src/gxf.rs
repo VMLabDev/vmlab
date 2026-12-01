@@ -1,0 +1,725 @@
+//! SPRR and GXF of the Apple cores (phase asahi N21, N22, card Z18), on a
+//! CPU model with `Extensions::GXF`.
+//!
+//! - **SPRR.** With the enable bit of `SPRR_CONFIG_EL1` set, the four
+//!   permission bits of a leaf descriptor, AP[2], AP[1], UXN and PXN as the
+//!   bits 3 to 0, are an index into a permission register of sixteen fields
+//!   of four bits. A field gives the rights at the normal level in its bits
+//!   1 and 0 and at the guarded level in its bits 3 and 2 ([`EL_RIGHTS`],
+//!   [`GL_RIGHTS`], the table of W1). EL0 has a register of its own, and
+//!   so do EL1 and, on this model with EL2, EL2 and the EL0 of the regime
+//!   EL2&0. The walk takes the rights from the registers in place of the
+//!   fixed function (`mmu::walk`), and the TLB drops its entries when the
+//!   registers, the enable bit or the guarded state change
+//!   (`mmu::Controls::sprr`). The bits that the tables on the way take
+//!   away go into the index as they take away the bits of the leaf. WXN
+//!   does not act while SPRR is on.
+//! - **GXF.** Two lateral levels, GL1 beside EL1 and GL2 beside EL2, with
+//!   the same translation tables and the rights of SPRR's guarded half.
+//!   `genter` enters the guarded level of the current level at its entry
+//!   register and saves where it came from in the guarded level's bank:
+//!   ELR the next instruction, SPSR the PSTATE, ASPSR 0 (from the normal
+//!   level), and the immediate of the instruction in ESR. `gexit` returns
+//!   to ELR with the PSTATE of SPSR, to the guarded level where ASPSR has
+//!   its bit 0, else to the normal one. A guarded level has its own stack
+//!   pointer, vector base, saved PSTATE, syndrome, fault address, return
+//!   address, thread pointer, entry and abort entry. An exception taken
+//!   from a guarded level to its own level stays guarded and goes through
+//!   the guarded bank: VBAR_GL plus the usual offset, ASPSR 1.
+//!   `GXF_STATUS_EL1` bit 0 says that the CPU is guarded. `at_as1elx`
+//!   translates the address of its register in the current regime and
+//!   leaves what `PAR_EL1` would hold there.
+//! - **The names.** The `_EL1` and `_GL1` names reach the registers of the
+//!   current level: of EL1 and GL1 at EL1, of EL2 and GL2 at EL2, as the
+//!   names of EL1 reach those of EL2 under E2H. The `_EL12`, `_EL02` and
+//!   `_GL12` names reach those of EL1 and GL1 from EL2 and are undefined at
+//!   EL1. Every name is undefined at EL0. The permission registers and a
+//!   write of `GXF_CONFIG_EL1` need SPRR on, and the registers of the
+//!   guarded levels need GXF on; `SPRR_CONFIG_EL1`, a read of
+//!   `GXF_CONFIG_EL1` and `GXF_STATUS_EL1` need neither, as the page of the
+//!   register dumps reads them on a core with both off.
+//!
+//! Marks (S1 of the design): E by m1n1 for the SPRR permissions that it
+//! writes, the enable bits, `genter`, `gexit`, the setup of both guarded
+//! levels and the `_EL12` and `_GL12` forms. D for what no guest of the
+//! card does: the lock bits of `SPRR_CONFIG_EL1` (bit 1 makes the register
+//! keep its value; bit 4 does so for the EL0 permissions, bit 5 for those
+//! of EL1 and EL2), exceptions taken while guarded, `at_as1elx`, and the
+//! choices that no open text settles and that are ours: `genter` masks
+//! D, A, I and F and selects SP_ELx as an exception entry does; a `gexit`
+//! whose SPSR names another level sets PSTATE.IL and stays at the level;
+//! an exception from a guarded level to a higher one leaves the guarded
+//! state (its `ERET` comes back to the normal level); `ERET` while guarded
+//! stays guarded; the abort entry is stored and no exception takes it,
+//! since m1n1 points it at the same handler as the synchronous vectors of
+//! VBAR_GL.
+//!
+//! Sources read: W1, the Asahi pages "SPRR and GXF" (the index, the table
+//! of the sixteen values, the registers and their encodings, the enable
+//! bits) and "Apple Proprietary Instructions" (the words of `genter`,
+//! `gexit` and `at_as1elx`, the immediate of `genter` in ESR); W2, m1n1
+//! v1.9.9 (MIT): `src/cpu_regs.h` for the encodings of the `_EL12`,
+//! `_EL02` and `_GL12` forms, the lock bits, ASPSR and the GXF bit of
+//! `AIDR_EL1`, `src/gxf.c` and `src/gxf_asm.S` for how it sets up and
+//! calls the guarded levels, and `src/memory.c` for the permissions that
+//! it writes. Read for facts, nothing copied. No Arm text and no QEMU
+//! source (X1, X2): QEMU has no GXF.
+
+use crate::state::{State, slot};
+use crate::sysreg::{Extensions, encoding};
+
+/// The bits of `SPRR_CONFIG_EL1`.
+pub mod config {
+    /// SPRR is on.
+    pub const EN: u64 = 1;
+    /// The register keeps its value (D).
+    pub const LOCK_CONFIG: u64 = 1 << 1;
+    /// The EL0 permission registers keep their values (D).
+    pub const LOCK_PERM_EL0: u64 = 1 << 4;
+    /// The EL1 and EL2 permission registers keep their values (D).
+    pub const LOCK_PERM_EL1: u64 = 1 << 5;
+    /// The bits that the register has.
+    pub const MASK: u64 = EN | LOCK_CONFIG | LOCK_PERM_EL0 | LOCK_PERM_EL1;
+}
+
+/// `GXF_CONFIG_EL1` bit 0: GXF is on.
+pub const GXF_EN: u64 = 1;
+
+/// The bit of `AIDR_EL1` that says that the CPU has GXF (m1n1's
+/// `AIDR_EL1_GXF`).
+pub const AIDR_GXF: u64 = 1 << 16;
+
+/// The words of the Apple instructions of GXF (W1).
+pub const GEXIT: u32 = 0x0020_1400;
+pub const GENTER: u32 = 0x0020_1420;
+pub const AT_AS1ELX: u32 = 0x0020_1440;
+
+/// The rights of the normal level in each of the sixteen values of a
+/// field, as the bits `mmu::flag::PR`, `PW` and `PX` (read 1, write 2,
+/// execute 4). Two values change what their EL bits say where the GL bits
+/// are those of W1's exceptions: 0111 gives the normal level nothing and
+/// 1001 execute alone.
+pub const EL_RIGHTS: [u8; 16] = [0, 5, 1, 3, 0, 5, 1, 0, 0, 4, 1, 3, 0, 5, 1, 3];
+/// The rights of the guarded level in each value: its bits 3 and 2.
+pub const GL_RIGHTS: [u8; 16] = [0, 0, 0, 0, 5, 5, 5, 5, 1, 1, 1, 1, 3, 3, 3, 3];
+
+/// The index of SPRR for a leaf: AP[2] (no write), AP[1] (EL0), UXN and
+/// PXN as the bits 3 to 0.
+#[inline]
+pub fn index(read_only: bool, user: bool, uxn: bool, pxn: bool) -> usize {
+    usize::from(read_only) << 3 | usize::from(user) << 2 | usize::from(uxn) << 1 | usize::from(pxn)
+}
+
+/// The field of `index` in a permission register.
+#[inline]
+pub fn field(register: u64, index: usize) -> usize {
+    (register >> (4 * index)) as usize & 15
+}
+
+/// The permission registers that a regime uses while SPRR is on: what the
+/// walk needs (`mmu::Controls::sprr`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Sprr {
+    /// The register of the privileged level of the regime: EL1, or EL2 in
+    /// the regime EL2&0.
+    pub privileged: u64,
+    /// The register of the EL0 of the regime.
+    pub user: u64,
+    /// The privileged level runs guarded: its rights are the GL bits.
+    pub guarded: bool,
+}
+
+impl Sprr {
+    /// The rights of the privileged level and of EL0 for a leaf of
+    /// `index`, as `mmu::flag` bits: PR, PW, PX and UR, UW, UX.
+    #[inline]
+    pub fn flags(&self, index: usize) -> u8 {
+        let privileged = field(self.privileged, index);
+        let rights = if self.guarded {
+            GL_RIGHTS[privileged]
+        } else {
+            EL_RIGHTS[privileged]
+        };
+        rights | EL_RIGHTS[field(self.user, index)] << 3
+    }
+}
+
+/// The registers of one guarded level that the instructions and the
+/// exceptions use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bank {
+    pub tpidr: u64,
+    pub vbar: u64,
+    pub spsr: u64,
+    /// Bit 0: `gexit` returns to the guarded level.
+    pub aspsr: u64,
+    pub esr: u64,
+    pub elr: u64,
+    pub far: u64,
+}
+
+/// The permission registers by their place in `Gxf::perm`.
+pub mod perm {
+    /// The EL0 of the regime EL1&0.
+    pub const EL0: usize = 0;
+    pub const EL1: usize = 1;
+    /// The EL0 of the regime EL2&0.
+    pub const EL20: usize = 2;
+    pub const EL2: usize = 3;
+}
+
+/// The state of SPRR and GXF of one CPU. The places of the levels are 0
+/// for EL1 and GL1, 1 for EL2 and GL2.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Gxf {
+    /// The current level runs guarded: GL1 at EL1, GL2 at EL2.
+    pub guarded: bool,
+    pub sprr_config: u64,
+    pub gxf_config: u64,
+    /// The permission registers (`perm`).
+    pub perm: [u64; 4],
+    /// `GXF_ENTER` and `GXF_ABORT` of each level.
+    pub enter: [u64; 2],
+    pub abort: [u64; 2],
+    pub banks: [Bank; 2],
+    /// The stack pointer of the side of each level that does not run: of
+    /// GLx while the level runs normal, of ELx while it runs guarded. The
+    /// slot SP_ELx always holds the stack pointer of the side that runs.
+    pub sp_aside: [u64; 2],
+}
+
+/// The count of words of `Gxf::words`.
+pub const WORDS: usize = 1 + 2 + 4 + 2 + 2 + 2 * 7 + 2;
+
+impl Gxf {
+    /// SPRR is on.
+    #[inline]
+    pub fn sprr_on(&self) -> bool {
+        self.sprr_config & config::EN != 0
+    }
+
+    /// GXF is on.
+    #[inline]
+    pub fn gxf_on(&self) -> bool {
+        self.gxf_config & GXF_EN != 0
+    }
+
+    /// The state as words, for a snapshot.
+    pub fn words(&self) -> Vec<u64> {
+        let mut words = vec![
+            u64::from(self.guarded),
+            self.sprr_config,
+            self.gxf_config,
+        ];
+        words.extend(self.perm);
+        words.extend(self.enter);
+        words.extend(self.abort);
+        for bank in &self.banks {
+            words.extend([
+                bank.tpidr, bank.vbar, bank.spsr, bank.aspsr, bank.esr, bank.elr, bank.far,
+            ]);
+        }
+        words.extend(self.sp_aside);
+        words
+    }
+
+    /// The state of `words`. `None`: another count, or a value outside
+    /// what the state can hold.
+    pub fn of_words(words: &[u64]) -> Option<Self> {
+        if words.len() != WORDS || words[0] > 1 {
+            return None;
+        }
+        let mut at = words.iter().copied();
+        let mut next = || at.next().expect("the count is checked");
+        let guarded = next() == 1;
+        let sprr_config = next();
+        let gxf_config = next();
+        let perm = [next(), next(), next(), next()];
+        let enter = [next(), next()];
+        let abort = [next(), next()];
+        let mut bank = || Bank {
+            tpidr: next(),
+            vbar: next(),
+            spsr: next(),
+            aspsr: next(),
+            esr: next(),
+            elr: next(),
+            far: next(),
+        };
+        let banks = [bank(), bank()];
+        let sp_aside = [next(), next()];
+        Some(Self {
+            guarded,
+            sprr_config,
+            gxf_config,
+            perm,
+            enter,
+            abort,
+            banks,
+            sp_aside,
+        })
+    }
+}
+
+/// Whether the CPU model of `state` has SPRR and GXF.
+#[inline]
+pub fn present(state: &State) -> bool {
+    state.system.model.extensions.contains(Extensions::GXF)
+}
+
+/// The permissions that the walk of `regime` takes, while SPRR is on: of
+/// EL1 and EL0 for EL1&0, of EL2 and the EL0 of EL2&0 for EL2&0 (`el2`).
+/// `None` on a model without SPRR and while it is off.
+#[inline]
+pub fn sprr(state: &State, el2: bool) -> Option<Sprr> {
+    let gxf = &state.gxf;
+    if !gxf.sprr_on() || !present(state) {
+        return None;
+    }
+    let (privileged, user) = if el2 {
+        (perm::EL2, perm::EL20)
+    } else {
+        (perm::EL1, perm::EL0)
+    };
+    // Only the current level can be guarded, and only a privileged one.
+    let level = if el2 { 2 } else { 1 };
+    Some(Sprr {
+        privileged: gxf.perm[privileged],
+        user: gxf.perm[user],
+        guarded: gxf.guarded && state.context.el == level,
+    })
+}
+
+const fn apple(op1: u16, crm: u16, op2: u16) -> u16 {
+    encoding(3, op1, 15, crm, op2)
+}
+
+pub const SPRR_CONFIG_EL1: u16 = apple(6, 1, 0);
+pub const GXF_CONFIG_EL1: u16 = apple(6, 1, 2);
+pub const SPRR_PERM_EL0: u16 = apple(6, 1, 5);
+pub const SPRR_PERM_EL1: u16 = apple(6, 1, 6);
+pub const SPRR_PERM_EL02: u16 = apple(4, 5, 2);
+pub const SPRR_PERM_EL12: u16 = apple(6, 15, 7);
+pub const GXF_STATUS_EL1: u16 = apple(6, 8, 0);
+pub const GXF_ENTER_EL1: u16 = apple(6, 8, 1);
+pub const GXF_ABORT_EL1: u16 = apple(6, 8, 2);
+pub const GXF_ENTER_EL12: u16 = apple(6, 15, 2);
+pub const GXF_ABORT_EL12: u16 = apple(6, 15, 3);
+pub const TPIDR_GL1: u16 = apple(6, 10, 1);
+pub const VBAR_GL1: u16 = apple(6, 10, 2);
+pub const SPSR_GL1: u16 = apple(6, 10, 3);
+pub const ASPSR_GL1: u16 = apple(6, 10, 4);
+pub const ESR_GL1: u16 = apple(6, 10, 5);
+pub const ELR_GL1: u16 = apple(6, 10, 6);
+pub const FAR_GL1: u16 = apple(6, 10, 7);
+pub const VBAR_GL12: u16 = apple(6, 9, 2);
+pub const SPSR_GL12: u16 = apple(6, 9, 3);
+pub const ASPSR_GL12: u16 = apple(6, 9, 4);
+pub const ESR_GL12: u16 = apple(6, 9, 5);
+pub const ELR_GL12: u16 = apple(6, 9, 6);
+pub const SP_GL12: u16 = apple(6, 10, 0);
+
+/// Every register of SPRR and GXF, with its name, for a machine and a log.
+pub const REGISTERS: [(&str, u16); 24] = [
+    ("SPRR_CONFIG_EL1", SPRR_CONFIG_EL1),
+    ("GXF_CONFIG_EL1", GXF_CONFIG_EL1),
+    ("SPRR_PERM_EL0", SPRR_PERM_EL0),
+    ("SPRR_PERM_EL1", SPRR_PERM_EL1),
+    ("SPRR_PERM_EL02", SPRR_PERM_EL02),
+    ("SPRR_PERM_EL12", SPRR_PERM_EL12),
+    ("GXF_STATUS_EL1", GXF_STATUS_EL1),
+    ("GXF_ENTER_EL1", GXF_ENTER_EL1),
+    ("GXF_ABORT_EL1", GXF_ABORT_EL1),
+    ("GXF_ENTER_EL12", GXF_ENTER_EL12),
+    ("GXF_ABORT_EL12", GXF_ABORT_EL12),
+    ("TPIDR_GL1", TPIDR_GL1),
+    ("VBAR_GL1", VBAR_GL1),
+    ("SPSR_GL1", SPSR_GL1),
+    ("ASPSR_GL1", ASPSR_GL1),
+    ("ESR_GL1", ESR_GL1),
+    ("ELR_GL1", ELR_GL1),
+    ("FAR_GL1", FAR_GL1),
+    ("VBAR_GL12", VBAR_GL12),
+    ("SPSR_GL12", SPSR_GL12),
+    ("ASPSR_GL12", ASPSR_GL12),
+    ("ESR_GL12", ESR_GL12),
+    ("ELR_GL12", ELR_GL12),
+    ("SP_GL12", SP_GL12),
+];
+
+/// Whether `encoding` is a register of SPRR and GXF: on a model with GXF
+/// the core answers it, and a machine's register hook never sees it.
+pub fn owns(encoding: u16) -> bool {
+    REGISTERS.iter().any(|(_, e)| *e == encoding)
+}
+
+/// A field of a guarded bank.
+#[derive(Clone, Copy)]
+enum Field {
+    Tpidr,
+    Vbar,
+    Spsr,
+    Aspsr,
+    Esr,
+    Elr,
+    Far,
+    Sp,
+}
+
+/// What a name reaches.
+#[derive(Clone, Copy)]
+enum Name {
+    SprrConfig,
+    GxfConfig,
+    Status,
+    /// A permission register: of EL0 when `el0`.
+    Perm { el0: bool },
+    Enter,
+    Abort,
+    Bank(Field),
+}
+
+/// The register that `encoding` names, and whether by an `_EL12`, `_EL02`
+/// or `_GL12` name.
+fn name(encoding: u16) -> Option<(Name, bool)> {
+    Some(match encoding {
+        SPRR_CONFIG_EL1 => (Name::SprrConfig, false),
+        GXF_CONFIG_EL1 => (Name::GxfConfig, false),
+        GXF_STATUS_EL1 => (Name::Status, false),
+        SPRR_PERM_EL0 => (Name::Perm { el0: true }, false),
+        SPRR_PERM_EL1 => (Name::Perm { el0: false }, false),
+        SPRR_PERM_EL02 => (Name::Perm { el0: true }, true),
+        SPRR_PERM_EL12 => (Name::Perm { el0: false }, true),
+        GXF_ENTER_EL1 => (Name::Enter, false),
+        GXF_ABORT_EL1 => (Name::Abort, false),
+        GXF_ENTER_EL12 => (Name::Enter, true),
+        GXF_ABORT_EL12 => (Name::Abort, true),
+        TPIDR_GL1 => (Name::Bank(Field::Tpidr), false),
+        VBAR_GL1 => (Name::Bank(Field::Vbar), false),
+        SPSR_GL1 => (Name::Bank(Field::Spsr), false),
+        ASPSR_GL1 => (Name::Bank(Field::Aspsr), false),
+        ESR_GL1 => (Name::Bank(Field::Esr), false),
+        ELR_GL1 => (Name::Bank(Field::Elr), false),
+        FAR_GL1 => (Name::Bank(Field::Far), false),
+        VBAR_GL12 => (Name::Bank(Field::Vbar), true),
+        SPSR_GL12 => (Name::Bank(Field::Spsr), true),
+        ASPSR_GL12 => (Name::Bank(Field::Aspsr), true),
+        ESR_GL12 => (Name::Bank(Field::Esr), true),
+        ELR_GL12 => (Name::Bank(Field::Elr), true),
+        SP_GL12 => (Name::Bank(Field::Sp), true),
+        _ => return None,
+    })
+}
+
+/// An `MRS` (`write` `None`) or `MSR` of `encoding`. `None`: not a register
+/// of SPRR and GXF, or a model without them. `Some(None)`: the access is
+/// undefined. `Some(Some(value))`: what an `MRS` reads. A write can change
+/// the translation: the caller gives the MMU the state again.
+pub fn access(state: &mut State, encoding: u16, write: Option<u64>) -> Option<Option<u64>> {
+    if !present(state) {
+        return None;
+    }
+    let (name, of12) = name(encoding)?;
+    let el = state.context.el;
+    // The place of the level that the name reaches.
+    let level = match (el, of12) {
+        (0, _) | (1, true) => return Some(None),
+        (1, false) | (_, true) => 0,
+        _ => 1,
+    };
+    let gxf = &mut state.gxf;
+    Some(match name {
+        Name::SprrConfig => {
+            if let Some(value) = write
+                && gxf.sprr_config & config::LOCK_CONFIG == 0
+            {
+                gxf.sprr_config = value & config::MASK;
+            }
+            Some(gxf.sprr_config)
+        }
+        Name::GxfConfig => match write {
+            Some(_) if !gxf.sprr_on() => None,
+            Some(value) => {
+                gxf.gxf_config = value & GXF_EN;
+                Some(gxf.gxf_config)
+            }
+            None => Some(gxf.gxf_config),
+        },
+        Name::Status => match write {
+            Some(_) => None,
+            None => Some(u64::from(gxf.guarded)),
+        },
+        Name::Perm { .. } if !gxf.sprr_on() => None,
+        Name::Perm { el0 } => {
+            let at = match (el0, level) {
+                (true, 0) => perm::EL0,
+                (false, 0) => perm::EL1,
+                (true, _) => perm::EL20,
+                (false, _) => perm::EL2,
+            };
+            let lock = if el0 {
+                config::LOCK_PERM_EL0
+            } else {
+                config::LOCK_PERM_EL1
+            };
+            if let Some(value) = write
+                && gxf.sprr_config & lock == 0
+            {
+                gxf.perm[at] = value;
+            }
+            Some(gxf.perm[at])
+        }
+        _ if !gxf.gxf_on() => None,
+        Name::Enter => Some(*store(&mut gxf.enter[level], write)),
+        Name::Abort => Some(*store(&mut gxf.abort[level], write)),
+        Name::Bank(Field::Sp) => {
+            // SP_GL12 at EL2: GL1 runs only at EL1, so its stack pointer
+            // is aside.
+            Some(*store(&mut gxf.sp_aside[0], write))
+        }
+        Name::Bank(field) => {
+            let bank = &mut gxf.banks[level];
+            let word = match field {
+                Field::Tpidr => &mut bank.tpidr,
+                Field::Vbar => &mut bank.vbar,
+                Field::Spsr => &mut bank.spsr,
+                Field::Aspsr => &mut bank.aspsr,
+                Field::Esr => &mut bank.esr,
+                Field::Elr => &mut bank.elr,
+                Field::Far => &mut bank.far,
+                Field::Sp => unreachable!("taken above"),
+            };
+            Some(*store(word, write))
+        }
+    })
+}
+
+fn store(word: &mut u64, write: Option<u64>) -> &mut u64 {
+    if let Some(value) = write {
+        *word = value;
+    }
+    word
+}
+
+/// The slot of the stack pointer of level `el`, 1 or 2.
+fn sp_slot(el: u8) -> usize {
+    if el == 2 { slot::SP_EL2 } else { slot::SP_EL1 }
+}
+
+/// Make the current level, 1 or 2, run guarded or not: the stack pointers
+/// of its two sides change places.
+pub fn set_guarded(state: &mut State, guarded: bool) {
+    if state.gxf.guarded == guarded {
+        return;
+    }
+    let el = state.context.el;
+    debug_assert!(el != 0, "EL0 has no guarded level");
+    let at = usize::from(el) - 1;
+    let sp = sp_slot(el);
+    let running = state.slots[sp] as u64;
+    state.slots[sp] = u128::from(state.gxf.sp_aside[at]);
+    state.gxf.sp_aside[at] = running;
+    state.gxf.guarded = guarded;
+}
+
+/// `genter` with the immediate `immediate` at `pc`. `false`: it is
+/// undefined here (a model without GXF, GXF off, EL0, or guarded already),
+/// and nothing changed. The caller gives the MMU the state again.
+pub fn genter(state: &mut State, pc: u64, immediate: u32) -> bool {
+    let el = state.context.el;
+    if !present(state) || !state.gxf.gxf_on() || el == 0 || state.gxf.guarded {
+        return false;
+    }
+    let at = usize::from(el) - 1;
+    let saved = u64::from(state.cpsr());
+    let bank = &mut state.gxf.banks[at];
+    bank.elr = pc.wrapping_add(4);
+    bank.spsr = saved;
+    bank.aspsr = 0;
+    bank.esr = u64::from(immediate & 0x1f);
+    let target = state.gxf.enter[at];
+    set_guarded(state, true);
+    state.daif = 0xf;
+    state.context.sp_sel = true;
+    state.btype = 0;
+    state.refresh();
+    state.set_pc(target);
+    true
+}
+
+/// `gexit`. `false`: it is undefined here (not guarded), and nothing
+/// changed. The caller gives the MMU the state again.
+pub fn gexit(state: &mut State) -> bool {
+    let el = state.context.el;
+    if !present(state) || !state.gxf.guarded || el == 0 {
+        return false;
+    }
+    let bank = state.gxf.banks[usize::from(el) - 1];
+    set_guarded(state, bank.aspsr & 1 != 0);
+    let level = (bank.spsr >> 2) as u8 & 3;
+    // A saved PSTATE of another level or of no state of this CPU: the
+    // level stays, and the next instruction takes the Illegal Execution
+    // State exception (D).
+    if level != el || !state.set_cpsr(bank.spsr as u32) {
+        state.il = true;
+    }
+    state.set_pc(state.untagged(bank.elr));
+    true
+}
+
+/// Where an exception taken to `target` from the current level goes: `Some`
+/// with the guarded bank of the level when it is taken there, from the
+/// guarded level to itself. An exception to a higher level leaves the
+/// guarded state first (D). Called before the entry changes the level.
+pub fn entry_bank(state: &mut State, target: u8) -> Option<usize> {
+    if !state.gxf.guarded {
+        return None;
+    }
+    let el = state.context.el;
+    if target == el {
+        return Some(usize::from(el) - 1);
+    }
+    set_guarded(state, false);
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The table of W1, as its text gives it: the EL and the GL rights of
+    /// each value in "rwx" form.
+    #[test]
+    fn the_sixteen_values_give_the_rights_of_the_table() {
+        let table = [
+            ("---", "---"),
+            ("r-x", "---"),
+            ("r--", "---"),
+            ("rw-", "---"),
+            ("---", "r-x"),
+            ("r-x", "r-x"),
+            ("r--", "r-x"),
+            ("---", "r-x"),
+            ("---", "r--"),
+            ("--x", "r--"),
+            ("r--", "r--"),
+            ("rw-", "r--"),
+            ("---", "rw-"),
+            ("r-x", "rw-"),
+            ("r--", "rw-"),
+            ("rw-", "rw-"),
+        ];
+        let rights = |text: &str| {
+            let b = text.as_bytes();
+            u8::from(b[0] == b'r') | u8::from(b[1] == b'w') << 1 | u8::from(b[2] == b'x') << 2
+        };
+        for (value, (el, gl)) in table.iter().enumerate() {
+            assert_eq!(EL_RIGHTS[value], rights(el), "EL of {value:04b}");
+            assert_eq!(GL_RIGHTS[value], rights(gl), "GL of {value:04b}");
+        }
+    }
+
+    #[test]
+    fn the_names_reach_the_registers_of_the_level_under_their_conditions() {
+        use crate::sysreg::{APPLE_M1_ICESTORM, V8_5_EL2};
+        let mut other = State::reset_as(0, &V8_5_EL2);
+        assert_eq!(access(&mut other, SPRR_CONFIG_EL1, None), None, "no GXF");
+        let mut state = State::reset_at_el2(0, &APPLE_M1_ICESTORM);
+        let at = |state: &mut State, el: u8, encoding: u16, write: Option<u64>| {
+            state.context.el = el;
+            access(state, encoding, write).expect("a register of GXF")
+        };
+        // SPRR off: no permission register, no write of GXF_CONFIG_EL1, no
+        // bank; the status and the configurations read.
+        assert_eq!(at(&mut state, 2, SPRR_PERM_EL1, None), None);
+        assert_eq!(at(&mut state, 2, GXF_CONFIG_EL1, Some(1)), None);
+        assert_eq!(at(&mut state, 2, GXF_CONFIG_EL1, None), Some(0));
+        assert_eq!(at(&mut state, 2, GXF_STATUS_EL1, None), Some(0));
+        assert_eq!(at(&mut state, 2, VBAR_GL1, None), None);
+        assert_eq!(at(&mut state, 0, SPRR_CONFIG_EL1, None), None, "EL0");
+        assert_eq!(at(&mut state, 2, SPRR_CONFIG_EL1, Some(!0)), Some(config::MASK));
+        assert_eq!(state.gxf.sprr_config, config::MASK);
+        // Locked: the configuration and the permissions keep their values.
+        assert_eq!(at(&mut state, 2, SPRR_CONFIG_EL1, Some(0)), Some(config::MASK));
+        assert_eq!(at(&mut state, 2, SPRR_PERM_EL1, Some(5)), Some(0));
+        state.gxf.sprr_config = config::EN;
+        // The names of EL1 reach EL2's at EL2, the _EL12 and _EL02 names
+        // EL1's; those are undefined at EL1.
+        at(&mut state, 2, SPRR_PERM_EL1, Some(2));
+        at(&mut state, 2, SPRR_PERM_EL12, Some(1));
+        at(&mut state, 2, SPRR_PERM_EL0, Some(20));
+        at(&mut state, 2, SPRR_PERM_EL02, Some(10));
+        assert_eq!(state.gxf.perm, [10, 1, 20, 2]);
+        assert_eq!(at(&mut state, 1, SPRR_PERM_EL1, None), Some(1));
+        assert_eq!(at(&mut state, 1, SPRR_PERM_EL0, None), Some(10));
+        assert_eq!(at(&mut state, 1, SPRR_PERM_EL12, None), None);
+        assert_eq!(at(&mut state, 1, GXF_STATUS_EL1, Some(1)), None, "read-only");
+        at(&mut state, 2, GXF_CONFIG_EL1, Some(!0));
+        assert!(state.gxf.gxf_on());
+        at(&mut state, 2, VBAR_GL1, Some(0x200));
+        at(&mut state, 2, VBAR_GL12, Some(0x100));
+        at(&mut state, 2, GXF_ENTER_EL12, Some(0x10));
+        at(&mut state, 2, SP_GL12, Some(0x20));
+        assert_eq!(state.gxf.banks[1].vbar, 0x200);
+        assert_eq!(state.gxf.banks[0].vbar, 0x100);
+        assert_eq!(state.gxf.enter, [0x10, 0]);
+        assert_eq!(state.gxf.sp_aside[0], 0x20);
+        assert_eq!(at(&mut state, 1, VBAR_GL1, None), Some(0x100));
+        assert_eq!(at(&mut state, 1, GXF_ENTER_EL1, None), Some(0x10));
+        // The SPRR of each regime.
+        state.context.el = 2;
+        state.gxf.guarded = true;
+        let el2 = sprr(&state, true).unwrap();
+        assert_eq!((el2.privileged, el2.user, el2.guarded), (2, 20, true));
+        let el1 = sprr(&state, false).unwrap();
+        assert_eq!((el1.privileged, el1.user, el1.guarded), (1, 10, false));
+    }
+
+    #[test]
+    fn genter_and_gexit_change_the_side_and_its_stack_pointer() {
+        use crate::sysreg::APPLE_M1_ICESTORM;
+        let mut state = State::reset_as(0x1000, &APPLE_M1_ICESTORM);
+        assert!(!genter(&mut state, 0x1000, 0), "GXF off");
+        state.gxf.gxf_config = GXF_EN;
+        state.gxf.enter[0] = 0x8000;
+        state.gxf.sp_aside[0] = 0x9000;
+        state.set_sp(0x7000);
+        state.daif = 0;
+        assert!(!gexit(&mut state), "not guarded");
+        assert!(genter(&mut state, 0x1000, 0x23));
+        assert!(state.gxf.guarded);
+        assert_eq!(state.pc(), 0x8000);
+        assert_eq!(state.sp(), 0x9000);
+        assert_eq!(state.daif, 0xf);
+        let bank = state.gxf.banks[0];
+        assert_eq!((bank.elr, bank.spsr, bank.aspsr, bank.esr), (0x1004, 0x5, 0, 3));
+        assert!(!genter(&mut state, 0x8000, 0), "guarded already");
+        assert!(gexit(&mut state));
+        assert!(!state.gxf.guarded);
+        assert_eq!((state.pc(), state.sp(), state.daif), (0x1004, 0x7000, 0));
+        assert_eq!(state.gxf.sp_aside[0], 0x9000);
+        // A saved PSTATE of another level: the level stays and IL is set.
+        assert!(genter(&mut state, 0x1004, 0));
+        state.gxf.banks[0].spsr = 0x3c0;
+        assert!(gexit(&mut state));
+        assert!(state.il);
+        assert_eq!(state.context.el, 1);
+    }
+
+    #[test]
+    fn the_state_goes_into_words_and_back() {
+        let mut gxf = Gxf {
+            guarded: true,
+            sprr_config: 1,
+            gxf_config: 1,
+            ..Gxf::default()
+        };
+        gxf.perm = [1, 2, 3, 4];
+        gxf.banks[1].far = 0xfa;
+        gxf.sp_aside = [7, 8];
+        let words = gxf.words();
+        assert_eq!(words.len(), WORDS);
+        assert_eq!(Gxf::of_words(&words), Some(gxf));
+        assert_eq!(Gxf::of_words(&words[1..]), None);
+    }
+}
