@@ -151,6 +151,16 @@ const VMLAB_HOST_ARCH: &str = "x86_64";
 /// a 2D virtio-gpu without VGA.
 const VIRT_DISPLAY: &str = "virtio-gpu-pci";
 
+/// The CPU models of the emulated `virt` machine, by the name vmlab-hv
+/// knows them by (phase-aarch64-v8x DESIGN.md B2, Q1 O1): `vmlab-v8.0`, the
+/// CPU every machine has without a `cpu_model`, and `vmlab-v8.5`, which adds
+/// the instruction sets of Armv8.1 to v8.5, their system features and the
+/// 16K granule. A `cpu_model` on an aarch64 VM names one of them.
+pub const VIRT_CPU_MODELS: [&str; 2] = [VIRT_DEFAULT_CPU_MODEL, "vmlab-v8.5"];
+
+/// The CPU model of a `virt` machine without a `cpu_model`.
+pub const VIRT_DEFAULT_CPU_MODEL: &str = "vmlab-v8.0";
+
 /// The vCPUs the emulated `virt` machine's GICv2 takes at most. A machine
 /// of more gets the GICv3 with its ITS (phase-aarch64-v8x DESIGN.md V8).
 const VIRT_GICV2_MAX_VCPUS: u32 = 8;
@@ -714,8 +724,15 @@ fn virt_hardware_refusals(name: &str, h: &ResolvedVm, why: &mut Vec<String>) {
     if h.tpm {
         refuse("a TPM", "set `tpm = false`");
     }
-    if h.cpu_model.is_some() {
-        refuse("a `cpu_model`", "remove it; the emulated CPU is Armv8.0-A");
+    if let Some(model) = h
+        .cpu_model
+        .as_deref()
+        .filter(|model| !VIRT_CPU_MODELS.contains(model))
+    {
+        refuse(
+            &format!("a `cpu_model` of \"{model}\""),
+            "name one of its CPU models, `vmlab-v8.0` (the default) or `vmlab-v8.5`",
+        );
     }
     if !h.nic_model.starts_with("virtio-net") {
         refuse(
@@ -1793,6 +1810,8 @@ mod tests {
             format!(r#"{base} display = "virtio-gpu""#),
             format!(r#"{base} display = "virtio-vga""#),
             format!(r#"{base} usb = true audio = true microphone = true"#),
+            format!(r#"{base} cpu_model = "vmlab-v8.0""#),
+            format!(r#"{base} cpu_model = "vmlab-v8.5" cpus = 2"#),
         ] {
             let why = refused(&body);
             assert!(why.is_empty(), "{body}: {why:?}");
@@ -1801,6 +1820,7 @@ mod tests {
             ("cpus = 33", "GICv3"),
             ("tpm = true", "TPM"),
             (r#"cpu_model = "cortex-a72""#, "cpu_model"),
+            (r#"cpu_model = "vmlab-v8.5-el2""#, "vmlab-v8.5"),
             (r#"gpu { mode = "virgl" }"#, "gpu {}"),
             (r#"display = "std""#, "display device `VGA`"),
             (r#"display = "ramfb""#, "display device `ramfb`"),

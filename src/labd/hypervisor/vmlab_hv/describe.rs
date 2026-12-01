@@ -1072,7 +1072,15 @@ fn virt(
         // online snapshot is restored against, is the one it always was.
         gic: Some(crate::config::hypervisor::virt_gic(resolved.cpus))
             .filter(|gic| *gic != vmlab_hv_proto::machine::GicVersion::V2),
-        cpu_model: None,
+        // The CPU model that the VM's `cpu_model` names (phase-aarch64-v8x
+        // B3, Q1 O1). The default, `vmlab-v8.0`, stays absent, as it always
+        // was, so the description of an existing machine and the digest of
+        // its online snapshots do not change (HV-D30). vmlab-hv records the
+        // model in an online snapshot and refuses its restore under another.
+        cpu_model: resolved
+            .cpu_model
+            .clone()
+            .filter(|model| model != crate::config::hypervisor::VIRT_DEFAULT_CPU_MODEL),
         invtsc: false,
         tsc_khz: None,
         vmware_cpuid_freq: false,
@@ -1728,6 +1736,29 @@ mod tests {
                 json.get("gic").is_some(),
                 gic.is_some(),
                 "{cpus} vCPUs: {json}"
+            );
+        }
+    }
+
+    /// phase-aarch64-v8x Q1 O1: `cpu_model` names the CPU model of the
+    /// `virt` machine. Without one, or with the default `vmlab-v8.0`, the
+    /// description carries no `cpu_model` key, as before the setting
+    /// existed; `vmlab-v8.5` goes into the description by its name.
+    #[test]
+    fn an_aarch64_vm_names_its_cpu_model_and_the_default_stays_absent() {
+        for (extra, model) in [
+            ("", None),
+            (r#"cpu_model = "vmlab-v8.0""#, None),
+            (r#"cpu_model = "vmlab-v8.5""#, Some("vmlab-v8.5")),
+        ] {
+            let r = aarch64(&format!(r#"profile = "linux-modern" cpus = 2 {extra}"#));
+            let d = vm("l", &r, &aavmf_paths(), QemuAccel::Tcg, &roms()).unwrap();
+            assert_eq!(d.cpu_model.as_deref(), model, "{extra}");
+            let json = serde_json::to_value(&d).unwrap();
+            assert_eq!(
+                json.get("cpu_model").and_then(|m| m.as_str()),
+                model,
+                "{extra}: {json}"
             );
         }
     }

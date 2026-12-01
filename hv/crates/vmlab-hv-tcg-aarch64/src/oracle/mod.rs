@@ -194,14 +194,18 @@ pub fn compared() -> Vec<Compared> {
             && row.el1 == sysreg::Rw::Rw
             && row.mask != 0
             && !row.name.starts_with("DBGDTR");
-        let special = matches!(
-            row.kind,
-            sysreg::Kind::Special(
-                sysreg::Special::TimerCompare(_)
-                    | sysreg::Special::TimerControl(_)
-                    | sysreg::Special::SpEl0
-            )
-        );
+        // The timers of EL2 (phase asahi Z4) are registers of the leader
+        // with `virtualization=on` only, which the group `el2` compares
+        // through its own list.
+        let special = row.needs == sysreg::Extensions::NONE
+            && matches!(
+                row.kind,
+                sysreg::Kind::Special(
+                    sysreg::Special::TimerCompare(_)
+                        | sysreg::Special::TimerControl(_)
+                        | sysreg::Special::SpEl0
+                )
+            );
         if stored || special || matches!(row.name, "OSLSR_EL1" | "DBGCLAIMCLR_EL1") {
             let qemu = match row.name {
                 "CSSELR_EL1" => "CSSELR",
@@ -527,6 +531,19 @@ mod tests {
             )))
         );
         assert!(parse(&[9, 0, 0, 0, 0, 0, 0, 0], false, 0).is_err());
+    }
+
+    /// The groups at EL1 run QEMU's `virt` without `virtualization=on`,
+    /// whose plugin API has no register of EL2: a name of one ends QEMU at
+    /// its start (the timers of EL2 since phase asahi Z4).
+    #[test]
+    fn the_compared_registers_of_el1_name_no_register_of_el2() {
+        let names: Vec<&str> = compared().iter().map(|register| register.qemu).collect();
+        assert!(
+            names.iter().all(|name| !name.ends_with("_EL2")),
+            "{names:?}"
+        );
+        assert!(names.contains(&"CNTV_CTL_EL0") && names.contains(&"CNTP_CVAL_EL0"));
     }
 
     #[test]
