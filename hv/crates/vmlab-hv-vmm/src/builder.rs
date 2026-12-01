@@ -113,6 +113,11 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                 "bcm2835-fb is the display of the raspi machines".into(),
             ));
         }
+        if display.device == vmlab_hv_proto::machine::DisplayDevice::AppleBootFb {
+            return Err(VmmError::InvalidMachine(
+                "apple-boot-fb is the display of the apple machine".into(),
+            ));
+        }
         vmlab_hv_proto::machine::validate_gpu_vram_bytes(display.vram_bytes)
             .map_err(VmmError::InvalidMachine)?;
         if display.gpu.is_none()
@@ -1929,7 +1934,13 @@ pub(crate) fn parse_nic_mac(text: &str) -> Result<[u8; 6], VmmError> {
 fn load_vga_rom(device: DisplayDevice, path: Option<&Path>) -> Result<Option<Vec<u8>>, VmmError> {
     let path = match (device, path) {
         (_, Some(path)) => path,
-        (DisplayDevice::VmwareSvga | DisplayDevice::VirtioGpu | DisplayDevice::Bcm2835Fb, None) => {
+        (
+            DisplayDevice::VmwareSvga
+            | DisplayDevice::VirtioGpu
+            | DisplayDevice::Bcm2835Fb
+            | DisplayDevice::AppleBootFb,
+            None,
+        ) => {
             return Ok(None);
         }
         (DisplayDevice::StdVga, None) => Path::new("/usr/share/qemu/vgabios-stdvga.bin"),

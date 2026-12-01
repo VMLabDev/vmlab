@@ -1393,3 +1393,139 @@ fn the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections
     assert_eq!(read32(map::ANS_NVME + ans::LINEAR_SQ_CTRL), 1);
     assert_eq!(read32(map::SART + sart::CONFIG + 4), 0xff00_0001);
 }
+
+/// Card Z17: a description with the boot framebuffer as its display and
+/// the USB keyboard and tablet.
+fn with_display(dir: &Path) -> MachineDescription {
+    let mut desc = description(dir);
+    desc.display = Some(
+        serde_json::from_value(serde_json::json!({
+            "device": "apple-boot-fb", "pci": {"bus": 0, "device": 0, "function": 0},
+            "rom": null,
+        }))
+        .unwrap(),
+    );
+    desc.usb_keyboard = true;
+    desc.tablet = Some(PciAddress {
+        bus: 0,
+        device: 0,
+        function: 0,
+    });
+    desc
+}
+
+/// Card Z17: the display is the boot framebuffer, and the keyboard and the
+/// tablet need it.
+#[test]
+fn the_display_is_the_boot_framebuffer_and_the_input_needs_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = with_display(dir.path());
+    validate(&good).unwrap();
+    crate::builder::validate(&good).unwrap();
+    let mut only_display = good.clone();
+    only_display.usb_keyboard = false;
+    only_display.tablet = None;
+    validate(&only_display).unwrap();
+    let refused = |change: &dyn Fn(&mut MachineDescription), words: &str| {
+        let mut desc = good.clone();
+        change(&mut desc);
+        let error = validate(&desc).unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+    };
+    refused(
+        &|d| d.display.as_mut().unwrap().device = DisplayDevice::VirtioGpu,
+        "`apple-boot-fb` at pci 00:00.0",
+    );
+    refused(
+        &|d| d.display.as_mut().unwrap().pci.device = 2,
+        "`apple-boot-fb` at pci 00:00.0",
+    );
+    refused(&|d| d.display = None, "need its display");
+    refused(
+        &|d| {
+            d.display = None;
+            d.tablet = None;
+        },
+        "need its display",
+    );
+    refused(
+        &|d| d.tablet.as_mut().unwrap().device = 3,
+        "its pci is 00:00.0",
+    );
+    refused(&|d| d.usb = d.tablet, "`usb` is not a part");
+}
+
+/// Card Z17: the scan-out shows the framebuffer of the video record, and
+/// the keyboard and the tablet are in type C port 0 beside its adapter.
+#[test]
+fn the_scan_out_reads_the_video_record_and_the_input_is_in_type_c_port_0() {
+    use vm_memory::GuestAddress;
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = with_display(dir.path());
+    desc.nics = serde_json::from_value(serde_json::json!([
+        {"model": "lan7800", "mac": "52:54:00:12:34:57",
+         "attachment": {"kind": "stream", "socket": dir.path().join("switch.sock")}}
+    ]))
+    .unwrap();
+    validate(&desc).unwrap();
+    let assembled = assemble(&desc).unwrap();
+    let shared = &assembled.shared;
+    let video = shared.vga.lock().clone().expect("the display is the video");
+    assert!(matches!(video, crate::display::Video::Apple(_)));
+    assert!(video.scanout_active());
+    // The framebuffer is where the video record of the boot arguments says.
+    let ram = desc.memory_mib << 20;
+    let file = macho(&[0x1f, 0x20, 0x03, 0xd5]);
+    let stage = boot_stage(&file, &tree(&desc), ram, "").unwrap();
+    let base = framebuffer_base(ram).unwrap();
+    assert_eq!(stage.args.video.base, base);
+    assert_eq!(base + FB_SIZE, map::RAM + ram);
+    let (_, first) = video.frame();
+    assert_eq!(
+        (first.mode.width, first.mode.height),
+        (FB_WIDTH as u32, FB_HEIGHT as u32)
+    );
+    assert!(first.pixels.iter().all(|&b| b == 0));
+    // A pixel at (100, 50), as m1n1 writes `x8r8g8b8`.
+    let at = base + 50 * FB_STRIDE + 100 * 4;
+    assembled
+        .ram
+        .mem
+        .write_slice(&[0x10, 0x20, 0x30, 0], GuestAddress(at))
+        .unwrap();
+    let (_, frame) = video.frame();
+    assert_eq!(frame.damage.len(), 1);
+    let i = (50 * FB_WIDTH as usize + 100) * 4;
+    assert_eq!(&frame.pixels[i..i + 4], &[0x10, 0x20, 0x30, 0]);
+
+    // PORTSC of the USB 2 root ports of port 0: the adapter, the keyboard
+    // and the tablet are connected; nothing is in port 1 but its own.
+    let bus = shared.mmio_bus();
+    let connected = |port: usize, root: u8| {
+        let mut word = [0u8; 4];
+        bus.read(
+            map::DWC3[port] + 0x440 + u64::from(root - 1) * 0x10,
+            &mut word,
+        );
+        u32::from_le_bytes(word) & 1 == 1
+    };
+    for root in [TABLET_PORT, KEYBOARD_ROOT_PORT, TABLET_ROOT_PORT] {
+        assert!(connected(0, root), "root port {root}");
+    }
+    for root in [KEYBOARD_ROOT_PORT, TABLET_ROOT_PORT] {
+        assert!(!connected(1, root), "root port {root} of port 1");
+    }
+    // The display's input reaches that xHCI.
+    let xhci = shared.xhci.lock().clone().expect("the input controller");
+    assert!(Arc::ptr_eq(&xhci, &assembled_xhci(&assembled, 0)));
+    assert!(xhci.lock().has_keyboard());
+}
+
+/// The xHCI core of type C port `port` of an assembled machine.
+fn assembled_xhci(
+    assembled: &crate::virt::Assembled,
+    port: usize,
+) -> Arc<Mutex<XhciController>> {
+    let virt = assembled.shared.virt.get().unwrap();
+    virt.apple.as_ref().unwrap().xhci[port].clone()
+}

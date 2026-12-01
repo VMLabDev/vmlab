@@ -10,6 +10,7 @@
 //! coprocessor (K5, the Apple front of N12) on the NVMe core of Z10.
 //! Card Z13 brings the I2C controllers and the type C port controller on
 //! the first of them (N16).
+//! Card Z17 brings the scan-out of the boot framebuffer (N23).
 //!
 //! Sources (DESIGN.md "Sources"): W2, m1n1 up to v1.9.9 (MIT), read for
 //! what the stage after our boot stage reads and writes; W4, the Linux
@@ -19,6 +20,7 @@
 pub mod aic;
 pub mod ans;
 pub mod asc;
+pub mod bootfb;
 pub mod cd321x;
 pub mod dart;
 pub mod i2c;
