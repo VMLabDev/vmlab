@@ -54,6 +54,14 @@
 # ext4 file system with busybox and the init of card Z11 (init-z11). The
 # kernel mounts it as its root from the ANS2's disk, `/dev/nvme0n1p1`.
 #
+# The stage `z12` (card Z12, N14 and N15) merges linux-z5.config and then
+# linux-z12.config over the configuration of the tests, on Linux 7.3.7 in
+# place of 6.18: 6.18 has no driver of the SMC's RTC (rtc-macsmc) and no
+# RTC cell in its tree, and the proof of the row reads the guest's clock
+# from it. The 16K kernel at EL2 with the SPMI controller and the PMIC's
+# NVMEM, the SMC with its reboot, GPIO, RTC and hwmon drivers, and the
+# initramfs of g1.
+#
 # The stage `z14` (card Z14) merges linux-z5.config and then
 # linux-z14.config over the configuration of the tests: the 16K kernel at
 # EL2 with the DART, the DWC3 host and the drivers of the USB network
@@ -76,7 +84,7 @@
 # EL2 with KVM, and the initramfs of g1 with the static kvm-guest given as
 # the fourth argument (scripts/asahi-kvm-guest.sh) in /bin.
 #
-# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z11|z13|z14|z17|z20] [perf|kvm-guest]
+# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z11|z12|z13|z14|z17|z20] [perf|kvm-guest]
 # Prints the path of the Mach-O with its payloads.
 set -euo pipefail
 
@@ -95,11 +103,12 @@ z7) configs=("$tests/linux-g1.config" "$tests/linux-z7.config") ;;
 z8) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z8.config") ;;
 z9) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z9.config") ;;
 z11) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z11.config") ;;
+z12) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z12.config") ;;
 z13) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z13.config") ;;
 z14) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z14.config") ;;
 z17) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z14.config" "$tests/linux-z17.config") ;;
 z20) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z20.config") ;;
-*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z11, z13, z14, z17 or z20" >&2; exit 1 ;;
+*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z11, z12, z13, z14, z17 or z20" >&2; exit 1 ;;
 esac
 perf=${4:-}
 case "$stage" in
@@ -115,12 +124,18 @@ dir=$(realpath "$dir")
 
 linux=6.18.36
 linux_sum=fbab86c9f471c81075b280cca30bd85d790c060063a1245859b6344b07c9c44e
+linux_series=v6.x
+if [ "$stage" = z12 ]; then
+	linux=7.3.7
+	linux_sum=c4cbb90c12f90d59e49320b9ab0b5e7b7de0c15dd56ede5bc0c81ba16b30e59d
+	linux_series=v7.x
+fi
 alpine=https://dl-cdn.alpinelinux.org/alpine/v3.22/main
 busybox=busybox-static-1.37.0-r20
 busybox_x86_64=488ad6efd04b5a722719e79f8e0dcc2c24afd6758867af3ce41b04839e60c74b
 busybox_aarch64=ee469aee2958feffd7f64dd96655704025ff60af614f77a1d7323dc237c34da2
 case "$stage" in
-g1 | z5 | z6 | z8 | z9 | z13 | z14 | z20) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
+g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z20) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
 z17) bootargs="earlycon console=tty0 console=ttySAC0,115200 rdinit=/init" ;;
 z7) bootargs="earlycon console=ttySAC0,115200 root=/dev/vda rootfstype=ext4 rw rootwait init=/init" ;;
 z11) bootargs="earlycon console=ttySAC0,115200 root=/dev/nvme0n1p1 rootfstype=ext4 rw rootwait init=/init" ;;
@@ -139,7 +154,7 @@ fetch() {
 	fi
 }
 
-fetch "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$linux.tar.xz" "$dir/linux-$linux.tar.xz" "$linux_sum"
+fetch "https://cdn.kernel.org/pub/linux/kernel/$linux_series/linux-$linux.tar.xz" "$dir/linux-$linux.tar.xz" "$linux_sum"
 for arch in x86_64 aarch64; do
 	sum=busybox_$arch
 	fetch "$alpine/$arch/$busybox.apk" "$dir/$busybox-$arch.apk" "${!sum}"
@@ -200,7 +215,7 @@ install -m 0755 "$dir/busybox-aarch64/bin/busybox.static" "$root/bin/busybox"
 ln -s busybox "$root/bin/sh"
 payloads=()
 case "$stage" in
-g1 | z5 | z6 | z8 | z9 | z13 | z14 | z17 | z20)
+g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z17 | z20)
 	install -m 0755 "$tests/init" "$root/init"
 	if [ "$stage" = z6 ]; then
 		install -m 0755 "$perf" "$root/bin/perf"
@@ -251,6 +266,16 @@ esac
 command -v fdtput >/dev/null || { echo "asahi-linux: fdtput (dtc) is missing" >&2; exit 1; }
 cp -- "$build/arch/arm64/boot/dts/apple/t8103-j274.dtb" "$dir/t8103-j274.dtb"
 fdtput -d "$dir/t8103-j274.dtb" /aliases gpu
+# The tree of Linux 7.3.7 (stage z12) also names the type C PHYs by the
+# aliases `atcphy0` and `atcphy1`, through which m1n1 v1.9.9 copies the
+# PHY's tunables from the ADT and panics at a node with no `compatible`:
+# the machine has the PHYs as register files only (card Z13), so the
+# aliases go as well (finding of card Z12).
+for alias in atcphy0 atcphy1; do
+	if fdtget "$dir/t8103-j274.dtb" /aliases "$alias" >/dev/null 2>&1; then
+		fdtput -d "$dir/t8103-j274.dtb" /aliases "$alias"
+	fi
+done
 
 # The test coprocessor of card Z8: its mailbox at 0x7_1000_8000 on AIC
 # IRQs 876 to 879 (0x36c to 0x36f), and its ASC at 0x7_1000_0000, under
