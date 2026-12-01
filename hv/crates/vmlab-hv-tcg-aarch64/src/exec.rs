@@ -839,8 +839,8 @@ impl Side {
     ///
     /// That one comes after the permission faults of both stages, as on
     /// QEMU's `max`: stage 1 has decided before stage 2 gives the memory
-    /// type. An access of EL0 when `user`, of `bytes` bytes, which QEMU
-    /// takes as one of stage 1 where it leaves its 4K page.
+    /// type. An access of EL0 when `user`, of `bytes` bytes. The fault and
+    /// the address for FAR.
     #[cold]
     fn alignment_fault<M: Memory>(
         &mut self,
@@ -849,26 +849,35 @@ impl Side {
         kind: Kind,
         user: bool,
         bytes: u8,
-    ) -> mmu::Fault {
+    ) -> (mmu::Fault, u64) {
         let controls = *self.mmu.controls();
-        if controls.stage2.is_none()
-            || !controls.enabled
-            || controls.strict_alignment
-            || (va & 0xfff) + u64::from(bytes) > 0x1000
-        {
-            return mmu::Fault::ALIGNMENT;
+        if controls.stage2.is_none() || !controls.enabled || controls.strict_alignment {
+            return (mmu::Fault::ALIGNMENT, va);
         }
         let s1 = match Mmu::walk_stages_with(&controls, memory, va, kind == Kind::Execute, false) {
             Ok(s1) if s1.flags & mmu::flag::DEVICE == 0 => s1,
-            _ => return mmu::Fault::ALIGNMENT,
+            _ => return (mmu::Fault::ALIGNMENT, va),
         };
         let need = self.mmu.need(kind, user);
         if (!mmu::allows(s1.flags, need) || self.mmu.translate(memory, va, kind, user).is_err())
             && let Ok(fault) = Mmu::permission_fault(&controls, memory, va, kind, need)
         {
-            return fault;
+            return (fault, va);
         }
-        mmu::Fault::ALIGNMENT.in_stage2(s1.page | (va & 0xfff), false, s1.flags, s1.level)
+        // An access that leaves its 4K page: QEMU translates the next page
+        // first, and takes the alignment fault as one of stage 1.
+        let in_first = 0x1000 - (va & 0xfff);
+        if u64::from(bytes) > in_first {
+            let next = va.wrapping_add(in_first);
+            if let Err(Miss::Fault(fault)) = self.mmu.translate(memory, next, kind, user) {
+                return (fault, next);
+            }
+            return (mmu::Fault::ALIGNMENT, va);
+        }
+        (
+            mmu::Fault::ALIGNMENT.in_stage2(s1.page | (va & 0xfff), false, s1.flags, s1.level),
+            va,
+        )
     }
 
     fn read_at<M: Memory>(
@@ -2456,7 +2465,8 @@ fn device_faults<M: Memory>(
     if va & u64::from(mask) == 0 || !side.unaligned_faults(memory, va, kind, mask + 1, user) {
         return Ok(());
     }
-    let fault = Fault::Abort(side.alignment_fault(memory, va, kind, user, mask + 1), va);
+    let (fault, address) = side.alignment_fault(memory, va, kind, user, mask + 1);
+    let fault = Fault::Abort(fault, address);
     Err(Failed::Access(fault, kind == Kind::Write))
 }
 
@@ -2729,8 +2739,8 @@ impl Compiled {
         if always || side.unaligned_faults(memory, address, kind, device, user) {
             // An alignment that the access asks whatever the memory is, as
             // an exclusive or an ordered one, is of stage 1 always.
-            let fault = if always {
-                mmu::Fault::ALIGNMENT
+            let (fault, address) = if always {
+                (mmu::Fault::ALIGNMENT, address)
             } else {
                 side.alignment_fault(memory, address, kind, user, device)
             };
