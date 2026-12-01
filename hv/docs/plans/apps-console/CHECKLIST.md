@@ -104,9 +104,8 @@ or **not run** with the reason.
   new profile, with no input and no `app run` (`f6-idle.png`). The Start
   menu holds the foreground, so the helper's focus is refused by all three
   ways (`SetForegroundWindow` error 5, `AttachThreadInput` error 5, as K3 of
-  AC5 met it), and the keys go into its search box. With a pointer, the
-  click on the window takes the focus in Windows itself, which is why C8
-  passed. Escape closes the box, but after the first logon the invisible
+  AC5 met it), and the keys go into its search box. C8 clicked the window
+  before it typed, and a click takes the focus in Windows itself. Escape closes the box, but after the first logon the invisible
   `Search` window of SearchHost keeps the foreground and every way is still
   refused (the probe `--app-console-probe --focus-cycle` there: `the
   foreground was ... "Search"`); after a guest restart the same Escape
