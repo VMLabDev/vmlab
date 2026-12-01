@@ -792,6 +792,8 @@ D2 asks that the design stops where only an Apple binary could answer.
 - **U2.** The exact Apple registers that a Linux boot at EL2 touches. Z3,
   from the loud log. Settled at EL1 in `Z3-REPORT.md`: 31 registers that m1n1
   and Linux touch, all of them rows of the table; the EL2 half waits for Z5.
+  Settled at EL2 in `Z5-REPORT.md`: the same 31 and `VM_TMR_FIQ_ENA_EL2`,
+  which Linux at EL2 reads and clears.
 - **U3.** The ID register fields that C2 leaves open. Z3 lists each with its
   basis.
   Settled in `Z3-REPORT.md`, with the basis of each field.
@@ -816,7 +818,9 @@ D2 asks that the design stops where only an Apple binary could answer.
   Linux takes them), and an idle guest of 8 vCPUs takes about 1 % of one
   host CPU. The same report has the findings of Z2: m1n1 stops the Linux
   tree at its `gpu` alias without an ADT `/arm-io/sgx`, and needs a serial
-  number, a manufacturer and a unique chip number in the ADT.
+  number, a manufacturer and a unique chip number in the ADT. At EL2 with
+  16K pages (`Z5-REPORT.md`) Linux reaches its shell at 8 vCPUs after 12.6
+  billion instructions.
 
 ### Cards
 
@@ -862,6 +866,14 @@ Z2 is built (card #1334): its proof is in `Z2-REPORT.md`.
 Z3 is built (card #1439): its proof is in `Z3-REPORT.md`. A2d is not
 built, because W1 gives the behaviour of `SIQ_CFG_EL1` for the AICv2 and
 the M1's AIC is version 1 (its finding F1).
+
+Z5 is built (card #1440): its proof is in `Z5-REPORT.md`. Stage G1 holds:
+under `apple-m1` m1n1 and Linux with 16K pages run at EL2 to the shell at
+8 vCPUs, U-Boot as payload reaches its prompt, and the machine takes
+snapshots and resets. P7 differs in one place: U-Boot is built with Arm's
+GNU toolchain that `scripts/guest-toolchains.sh` pins, because ld.lld
+misplaces its `.bss` overlay (its finding F2). m1n1 and Linux stay on
+clang and ld.lld.
 
 The lead files the cards. This document creates none.
 

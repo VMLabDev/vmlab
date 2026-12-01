@@ -1,7 +1,8 @@
 //! The peripherals of the Apple M1 machine (phase asahi,
 //! `hv/docs/plans/phase-asahi/DESIGN.md`, S1). Card Z1 brings the serial
 //! port (H3); card Z2 the AIC (H4), the power manager with its CPU start
-//! block (H6), the watchdog (H7) and the register files (H8 to H10).
+//! block (H6), the watchdog (H7) and the register files (H8 to H10). Card
+//! Z5 gives each a snapshot: its state as JSON, in a section of its own.
 //!
 //! Sources (DESIGN.md "Sources"): W2, m1n1 up to v1.9.9 (MIT), read for
 //! what the stage after our boot stage reads and writes; W4, the Linux
@@ -13,3 +14,18 @@ pub mod pmgr;
 pub mod regfile;
 pub mod uart;
 pub mod wdt;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::DeviceError;
+
+/// The state of a device of this machine as the bytes of its section.
+fn save_json<T: Serialize>(id: &str, state: &T) -> Result<Vec<u8>, DeviceError> {
+    serde_json::to_vec(state).map_err(|e| DeviceError::State(format!("{id}: {e}")))
+}
+
+/// The state of a device from the bytes of its section.
+fn load_json<T: DeserializeOwned>(id: &str, bytes: &[u8]) -> Result<T, DeviceError> {
+    serde_json::from_slice(bytes).map_err(|e| DeviceError::State(format!("{id}: {e}")))
+}

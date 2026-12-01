@@ -38,6 +38,11 @@ jobs:
           sudo chmod a+rw /dev/kvm
       - run: just ci::hv-test-native-deps-install
       - run: sudo apt-get install -y --no-install-recommends squashfs-tools mtools xz-utils tesseract-ocr
+      # The guest software of phase asahi G1 (hv/scripts/asahi-g1.sh): m1n1,
+      # Linux and U-Boot built with clang and ld.lld, m1n1's Rust part with
+      # -Z build-std on a nightly toolchain with rust-src.
+      - run: sudo apt-get install -y --no-install-recommends clang lld llvm device-tree-compiler e2fsprogs cpio flex bison bc libssl-dev libgnutls28-dev uuid-dev
+      - run: rustup toolchain install nightly --profile minimal --component rust-src
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: hv-nightly
@@ -45,7 +50,7 @@ jobs:
         run: |
           set -eu
           set -o pipefail
-          just ci::hv-gate 2>&1 | tee hv-gate.log
+          M1N1_RUSTUP_TOOLCHAIN=nightly just ci::hv-gate 2>&1 | tee hv-gate.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

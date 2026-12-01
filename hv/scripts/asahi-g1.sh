@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# The guest software of stage G1 of phase asahi for `just ci::hv-gate` (P7
+# of hv/docs/plans/phase-asahi/DESIGN.md, card Z5): m1n1 v1.9.9, Linux with
+# 4K pages (g1) and with 16K pages (z5), each with the initramfs, and
+# U-Boot 2025.10 as m1n1's payload, built from their pinned sources by the
+# scripts beside this one into the cache directory given. Nothing is
+# committed.
+#
+# Usage: hv/scripts/asahi-g1.sh <directory>
+# Prints the directory `inputs` in it, with m1n1.macho, proxyclient,
+# linux.macho, linux16k.macho and uboot.macho.
+set -euo pipefail
+
+dir=${1:?give a directory}
+[ "$dir" != "/" ] || { echo "asahi-g1: refusing /" >&2; exit 1; }
+mkdir -p "$dir"
+dir=$(realpath "$dir")
+[ -n "$dir" ] && [ -d "$dir" ] && [ "$dir" != "/" ] || exit 1
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+src=$("$here/asahi-m1n1.sh" "$dir/m1n1")
+[ -n "$src" ] && [ -s "$src/build/m1n1.macho" ] || exit 1
+linux=$("$here/asahi-linux.sh" "$dir/linux" "$src/build/m1n1.macho" g1)
+linux16k=$("$here/asahi-linux.sh" "$dir/linux16k" "$src/build/m1n1.macho" z5)
+uboot=$("$here/asahi-uboot.sh" "$dir/u-boot" "$src/build/m1n1.macho" "$(dirname "$linux16k")/t8103-j274.dtb")
+
+inputs=$dir/inputs
+mkdir -p "$inputs"
+ln -sfn "$src/build/m1n1.macho" "$inputs/m1n1.macho"
+ln -sfn "$src/proxyclient" "$inputs/proxyclient"
+ln -sfn "$linux" "$inputs/linux.macho"
+ln -sfn "$linux16k" "$inputs/linux16k.macho"
+ln -sfn "$uboot" "$inputs/uboot.macho"
+echo "$inputs"

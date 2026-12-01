@@ -515,3 +515,141 @@ fn the_machine_places_a_virtio_blk_transport_and_a_reset_returns_it_to_power_on(
     assembled.reset().unwrap();
     assert_eq!(read(0x70), 0, "a reset of the machine resets the transport");
 }
+
+/// Card Z5 (E1): under `apple-m1` every CPU starts at EL2 with E2H set, the
+/// first at the entry and a secondary at the reset address that m1n1 gives
+/// it; the CPU of the bring-up starts at EL1.
+#[test]
+fn apple_m1_starts_its_cpus_at_el2_and_the_bring_up_cpu_at_el1() {
+    use vmlab_hv_tcg_aarch64::sysreg::{self, reg};
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.vcpus = 2;
+    let el = |assembled: &crate::virt::Assembled, id: usize| {
+        let crate::vcpu::VcpuState::Aarch64(state) = assembled.vcpus[id].lock().state().unwrap()
+        else {
+            panic!("no aarch64 CPU");
+        };
+        (
+            state.context.el,
+            state.system.regs[reg::HCR_EL2] & sysreg::HCR_E2H,
+        )
+    };
+    let bringup = assemble(&desc).unwrap();
+    assert_eq!(el(&bringup, 0).0, 1);
+    desc.cpu_model = Some("apple-m1".into());
+    let assembled = assemble(&desc).unwrap();
+    assert_eq!(el(&assembled, 0), (2, sysreg::HCR_E2H));
+    let shared = &assembled.shared;
+    let virt = shared.virt.get().unwrap();
+    let bus = shared.mmio_bus();
+    bus.write(cpu_impl(1), &(map::IMAGE + 0x8000).to_le_bytes());
+    bus.write(
+        map::PMGR + pmgr::CPU_START + pmgr::START_CLUSTER,
+        &(1u32 << 1).to_le_bytes(),
+    );
+    virt.poll(shared).unwrap();
+    assert!(virt.powered(1));
+    assert_eq!(el(&assembled, 1), (2, sysreg::HCR_E2H));
+}
+
+/// Card Z5: the state of the machine comes back from its snapshot
+/// sections after a reset changed it: a CPU at EL2 with its registers, the
+/// AIC, the power manager, the CPU implementation registers, a register
+/// file, the watchdog, and the Apple registers of the cores with the mask
+/// of `VM_TMR_FIQ_ENA_EL2` (A2b).
+#[test]
+fn the_state_of_the_machine_comes_back_from_its_snapshot_sections() {
+    use vmlab_hv_tcg_aarch64::State;
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.vcpus = 2;
+    desc.cpu_model = Some("apple-m1".into());
+    let assembled = assemble(&desc).unwrap();
+    let shared = &assembled.shared;
+    let virt = shared.virt.get().unwrap();
+    let apple = virt.apple.as_ref().unwrap();
+    let bus = shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    // The state of the guest before the save.
+    let crate::vcpu::VcpuState::Aarch64(mut state) = assembled.vcpus[0].lock().state().unwrap()
+    else {
+        panic!("no aarch64 CPU");
+    };
+    state.set_x(7, 0x77);
+    assembled.vcpus[0]
+        .lock()
+        .set_state(&crate::vcpu::VcpuState::Aarch64(state.clone()))
+        .unwrap();
+    let irq = map::UART0_IRQ as u64;
+    bus.write(map::AIC + aic::TARGET_CPU + irq * 4, &2u32.to_le_bytes());
+    bus.write(map::PMGR + 0x10, &0xfu32.to_le_bytes());
+    bus.write(cpu_impl(1), &(map::IMAGE + 0x8000).to_le_bytes());
+    bus.write(map::PINCTRL[0].0 + 0x40, &0x1234u32.to_le_bytes());
+    bus.write(map::WDT + 0x1c, &0u32.to_le_bytes());
+    let el2 = State::reset_at_el2(0, cpu::model(0));
+    apple
+        .cores
+        .register(0, &el2, cpu::VM_TMR_FIQ_ENA, Some(0))
+        .unwrap();
+    assert_eq!(apple.cores.fiq(0).mask() & cpu::FIQ_TIMER_PHYSICAL, 0);
+
+    let registry = shared.snapshot_registry().unwrap();
+    let mut sections = Vec::new();
+    for node in &registry.nodes {
+        sections.extend(node.save().unwrap());
+    }
+    virt.save_sections(&mut sections).unwrap();
+    let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
+    for name in [
+        "apple/aic",
+        "apple/uart0",
+        "apple/pmgr",
+        "apple/pmgr-mini",
+        "apple/wdt",
+        "apple/cores",
+        "apple/cpu-impl1",
+        "virt/cpu0",
+        "virt/cpu1",
+        "virt/powered",
+        "virt/clock",
+    ] {
+        assert!(names.contains(&name), "{name} in {names:?}");
+    }
+
+    assembled.reset().unwrap();
+    assert_eq!(read32(map::AIC + aic::TARGET_CPU + irq * 4), 0);
+    assert_eq!(read32(map::WDT + 0x1c), wdt::CTRL_RESET_EN);
+
+    let mut saved = crate::snapshot::SavedSections::default();
+    for (name, bytes) in sections {
+        saved.insert(name, bytes);
+    }
+    virt.restore_sections(&saved).unwrap();
+    for node in &registry.nodes {
+        node.restore(&saved).unwrap();
+    }
+    let crate::vcpu::VcpuState::Aarch64(back) = assembled.vcpus[0].lock().state().unwrap() else {
+        panic!("no aarch64 CPU");
+    };
+    assert_eq!(*back, *state, "the CPU at EL2 with its registers");
+    assert_eq!(back.context.el, 2);
+    assert_eq!(read32(map::AIC + aic::TARGET_CPU + irq * 4), 2);
+    assert_eq!(read32(map::PMGR + 0x10) & 0xf, 0xf);
+    assert_eq!(bus_read64(bus, cpu_impl(1)), map::IMAGE + 0x8000);
+    assert_eq!(read32(map::PINCTRL[0].0 + 0x40), 0x1234);
+    assert_eq!(
+        read32(map::WDT + 0x1c),
+        0,
+        "m1n1 had turned the watchdog off"
+    );
+    assert_eq!(
+        apple.cores.register(0, &el2, cpu::VM_TMR_FIQ_ENA, None),
+        Some(0)
+    );
+    assert_eq!(apple.cores.fiq(0).mask() & cpu::FIQ_TIMER_PHYSICAL, 0);
+}
