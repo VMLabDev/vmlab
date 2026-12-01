@@ -653,6 +653,16 @@ control socket of `vmlab-hv` (S1 of the hv specification).
   the install on the first `app run` (U4) belong to the mode `console`,
   which does not exist yet; `console_session` is what they ask. Left open:
   the install at template build.
+- **Result (H8 at template build, card #1471).** The bootstrap ISO of an
+  x86_64 template build carries the driver under `windows/ivshmem/` with
+  `install-ivshmem.ps1`, when the guest bundle holds it
+  (`src/template/bootstrap.rs`), and `install.cmd` runs the script with
+  `-Stage` before the agent starts: the same signer pin and publisher trust,
+  then `pnputil /add-driver` with no device, Secure Boot or build refusal (a
+  build older than 20348 is left alone). The base is sealed with the driver
+  in its store, and a clone's window device binds to it at the first boot. A
+  failed stage does not fail the build; the first `app run` stays the
+  fallback for older images.
 
 - **Result (AC7, 2026-11-30).** B1 to B7 are built. The vocabulary
   (`guest/agent-proto/src/app.rs`) has `AppMode::Console`, the agent records
