@@ -819,10 +819,17 @@ impl Side {
             return false;
         }
         va & (u64::from(device.max(1)) - 1) != 0
-            && self
-                .mmu
-                .page(memory, va, kind)
-                .is_ok_and(|page| page.flags & mmu::flag::DEVICE != 0)
+            && match self.mmu.page(memory, va, kind) {
+                Ok(page) => page.flags & mmu::flag::DEVICE != 0,
+                // Device memory of stage 1 faults before stage 2 translates
+                // the address, as on QEMU's `max` (the lockstep `el2-s2` of
+                // card Z20 of phase asahi).
+                Err(Miss::Fault(mmu::Fault {
+                    stage2: Some(stage2),
+                    ..
+                })) => !stage2.s1ptw && stage2.s1_flags & mmu::flag::DEVICE != 0,
+                Err(_) => false,
+            }
     }
 
     /// The alignment fault of an access at `va` that `unaligned_faults`
