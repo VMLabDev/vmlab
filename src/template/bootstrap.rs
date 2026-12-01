@@ -17,6 +17,10 @@
 //! INSTALL.BAT                   DOS: the legacy agent from FDAUTO.BAT / AUTOEXEC.BAT
 //! linux/<arch>/vmlab-agent      static musl binary (when built)
 //! windows/x86_64/vmlab-agent.exe  (when built)
+//! windows/ivshmem/install-ivshmem.ps1  the apps console's Red Hat IVSHMEM
+//! windows/ivshmem/ivshmem/*     driver (H8), x86_64 only and when the guest
+//!                               bundle holds it; install.cmd stages it in
+//!                               the driver store with `-Stage`
 //! macos/vmlab-agent             Intel macOS (when built, x86_64 only), with
 //! macos/install.sh              its installer, run from the Recovery
 //! macos/firstboot.sh            Terminal, and the one-shot first-boot
@@ -45,6 +49,11 @@ const INSTALL_9X_BAT: &str = include_str!("bootstrap/install-9x.bat");
 const INSTALL_DOS_BAT: &str = include_str!("bootstrap/INSTALL.BAT");
 const MACOS_INSTALL_SH: &str = include_str!("bootstrap/macos-install.sh");
 const MACOS_FIRSTBOOT_SH: &str = include_str!("bootstrap/macos-firstboot.sh");
+/// The IVSHMEM installer of `vmlab machine install-window-driver`, which
+/// install.cmd runs with `-Stage` at the template build (apps console H8).
+const IVSHMEM_SCRIPT: &str = include_str!("../../guest/vdisplay-windows/install-ivshmem.ps1");
+/// The Red Hat files of the guest bundle's `vdisplay-windows/x86_64/ivshmem/`.
+const IVSHMEM_FILES: &[&str] = &["ivshmem.inf", "ivshmem.cat", "ivshmem.sys"];
 
 /// A staged guest-ISO folder, ready for the media cache to pack.
 #[derive(Debug)]
@@ -140,7 +149,34 @@ fn stage_with_dirs(work: &Path, arch: &str, asset_dirs: &[PathBuf]) -> Result<St
         .map(|(os, v)| format!("{} {v}\n", os.key()))
         .collect();
     std::fs::write(dir.join("VERSION"), stamp)?;
+    // Without it a clone gets the driver on its first `vmlab app run`.
+    if arch == "x86_64" {
+        stage_window_driver(&dir, asset_dirs)?;
+    }
     Ok(StagedGuestIso { dir, versions })
+}
+
+/// Stage the apps console's IVSHMEM driver under `windows/ivshmem/` from the
+/// first of `asset_dirs` whose `vdisplay-windows/x86_64/ivshmem/` holds every
+/// file of it, with the script beside it where the script looks. False, and
+/// nothing staged, when no bundle holds it.
+fn stage_window_driver(dir: &Path, asset_dirs: &[PathBuf]) -> Result<bool> {
+    let Some(source) = asset_dirs
+        .iter()
+        .map(|root| root.join("vdisplay-windows/x86_64/ivshmem"))
+        .find(|path| IVSHMEM_FILES.iter().all(|name| path.join(name).is_file()))
+    else {
+        return Ok(false);
+    };
+    let staged = dir.join("windows").join("ivshmem");
+    let files = staged.join("ivshmem");
+    std::fs::create_dir_all(&files).with_context(|| format!("creating {}", files.display()))?;
+    std::fs::write(staged.join("install-ivshmem.ps1"), IVSHMEM_SCRIPT)?;
+    for name in IVSHMEM_FILES {
+        std::fs::copy(source.join(name), files.join(name))
+            .with_context(|| format!("staging {}", source.join(name).display()))?;
+    }
+    Ok(true)
 }
 
 /// A shell script, executable: Rock Ridge carries the mode into the guest,
@@ -187,6 +223,83 @@ mod tests {
             assert_eq!(lf, crlf, "{name} has a bare LF");
         }
         assert_eq!(dos_batch("a\r\nb\nc\n"), "a\r\nb\r\nc\r\n");
+    }
+
+    /// The apps console's IVSHMEM driver rides on an x86_64 ISO when the
+    /// guest bundle holds every file of it, beside the script that stages it,
+    /// and install.cmd stages it with `-Stage` before the agent starts, so
+    /// the base is sealed with the driver in its store (apps console H8).
+    #[test]
+    fn the_ivshmem_driver_rides_an_x86_64_iso_and_install_cmd_stages_it() {
+        let assets = tempfile::tempdir().unwrap();
+        let agent_dir = assets.path().join("agent/windows-x86_64");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(agent_dir.join("vmlab-agent.exe"), b"pe").unwrap();
+        let driver = assets.path().join("vdisplay-windows/x86_64/ivshmem");
+        std::fs::create_dir_all(&driver).unwrap();
+        for name in IVSHMEM_FILES {
+            std::fs::write(driver.join(name), name.as_bytes()).unwrap();
+        }
+        let dirs = [assets.path().to_path_buf()];
+
+        let work = tempfile::tempdir().unwrap();
+        let staged = stage_with_dirs(work.path(), "x86_64", &dirs).unwrap();
+        let root = staged.dir.join("windows/ivshmem");
+        assert_eq!(
+            std::fs::read_to_string(root.join("install-ivshmem.ps1")).unwrap(),
+            IVSHMEM_SCRIPT
+        );
+        for name in IVSHMEM_FILES {
+            assert_eq!(
+                std::fs::read(root.join("ivshmem").join(name)).unwrap(),
+                name.as_bytes()
+            );
+        }
+
+        // Another arch, or a bundle missing a file: nothing staged, no error.
+        let other = tempfile::tempdir().unwrap();
+        let staged = stage_with_dirs(other.path(), "x86", &dirs).unwrap();
+        assert!(!staged.dir.join("windows/ivshmem").exists());
+        std::fs::remove_file(driver.join("ivshmem.sys")).unwrap();
+        let partial = tempfile::tempdir().unwrap();
+        assert!(!stage_window_driver(partial.path(), &dirs).unwrap());
+        assert!(!partial.path().join("windows").exists());
+
+        let lines: Vec<&str> = INSTALL_CMD.lines().map(str::trim).collect();
+        let stage = lines
+            .iter()
+            .position(|l| {
+                l.starts_with("powershell.exe")
+                    && l.contains(r"windows\ivshmem\install-ivshmem.ps1")
+                    && l.ends_with("-Stage")
+            })
+            .expect("install.cmd runs the IVSHMEM script with -Stage");
+        let start = lines
+            .iter()
+            .position(|l| *l == "sc start vmlab-agent")
+            .unwrap();
+        assert!(stage < start, "the driver is staged before the agent starts");
+        // A failed stage does not fail the build: the first app run installs it.
+        assert!(lines[stage + 1].starts_with("if errorlevel 1 echo"));
+    }
+
+    /// `-Stage` is the build machine's run: it refuses neither a missing
+    /// window device, Secure Boot nor an older Windows, and still pins the
+    /// Red Hat signer.
+    #[test]
+    fn the_ivshmem_script_stages_without_a_device() {
+        let s = IVSHMEM_SCRIPT;
+        // PowerShell takes `param` only as the script's first statement.
+        let first = s
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with('#'));
+        assert_eq!(first, Some("param([switch]$Stage)"));
+        assert!(s.contains("if ($pci.Count -eq 0 -and -not $Stage) { throw"));
+        assert!(s.contains("if ($secureBoot -and -not $Stage) {"));
+        assert!(s.contains("66ED6843B0F6DC9B636C6814E53A26983EF32B4E"));
+        assert!(s.contains("this guest is build $build, so it is not staged"));
+        assert!(s.contains("staged in the driver store"));
     }
 
     #[test]

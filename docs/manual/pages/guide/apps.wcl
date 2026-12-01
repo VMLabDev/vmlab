@@ -150,9 +150,10 @@ DOC
 The guest must run Windows 11 or Windows Server 2022 on vmlab-hv, with the
 window device and Secure Boot off. A `windows-11` or `windows-server` VM on
 q35 with Secure Boot off has the device by default; `window_device = false`
-turns it off. The device needs the Red Hat IVSHMEM driver, which the first
-`vmlab app run` of a machine installs, as
-`vmlab machine install-window-driver <machine>` does. That installer refuses
+turns it off. The device needs the Red Hat IVSHMEM driver. A Windows
+template's build puts it in the guest's driver store, so its clones have it.
+On a machine without it, from an older image, the first `vmlab app run`
+installs it, as `vmlab machine install-window-driver <machine>` does. That installer refuses
 an older Windows, Secure Boot on, a missing IVSHMEM device or a catalog
 without the pinned Red Hat signature, each before it changes anything.
 DOC
