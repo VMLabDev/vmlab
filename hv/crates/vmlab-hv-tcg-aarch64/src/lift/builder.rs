@@ -72,6 +72,14 @@ pub enum Trap {
         rt: u8,
         read: bool,
     },
+    /// `BR` (`link` false) or `BLR` to the register `rn` on a CPU model
+    /// with BTI (N16 of phase-aarch64-v8x): the loop sets PSTATE.BTYPE,
+    /// which depends on the register and on whether the page of the
+    /// branch is guarded, and the next instruction is checked against it.
+    BranchRegister {
+        rn: u8,
+        link: bool,
+    },
 }
 
 /// The class of an exception that leaves a block before its end, at a load
@@ -234,6 +242,9 @@ pub struct Builder {
     /// The instruction sets of the CPU model (phase-aarch64-v8x E1): what
     /// an `MSR FPCR` keeps.
     features: Features,
+    /// The CPU model has BTI (N16 of phase-aarch64-v8x): `BR` and `BLR`
+    /// set PSTATE.BTYPE, so the loop runs them (`Trap::BranchRegister`).
+    bti: bool,
 }
 
 /// The lists of the exits of a block that its translator keeps for the
@@ -311,6 +322,7 @@ impl Builder {
             flags: None,
             spare,
             features: Features::SET_3D,
+            bti: false,
         }
     }
 
@@ -324,6 +336,17 @@ impl Builder {
     /// The instruction sets of the CPU model.
     pub fn features(&self) -> Features {
         self.features
+    }
+
+    /// The block is lifted for a CPU model with BTI (N16). As the sets, it
+    /// never changes for a CPU.
+    pub fn set_bti(&mut self, bti: bool) {
+        self.bti = bti;
+    }
+
+    /// Whether the CPU model has BTI.
+    pub fn bti(&self) -> bool {
+        self.bti
     }
 
     /// Start the instruction at `pc`. The instruction before it is complete.
