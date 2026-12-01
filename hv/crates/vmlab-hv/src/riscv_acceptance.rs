@@ -26,7 +26,6 @@ use vmlab_hv_display::{FrameFlags, Message};
 use vmlab_hv_proto::client::Client;
 use vmlab_hv_proto::control::{Capability, Command as Control, Outcome};
 use vmlab_hv_tests::agent::AgentClient;
-use vmlab_hv_tests::process::ManagedChild;
 
 use crate::display_acceptance::{Image, screenshot};
 
@@ -96,8 +95,29 @@ fn description(dir: &Path, code: &Path, vars: &Path, sbi: &Path) -> serde_json::
     })
 }
 
+/// The process of a machine, killed when a test ends early. It has no time
+/// limit: the tests wait for the guest as long as it takes.
+struct Process(std::process::Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Process {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.0.try_wait()
+    }
+
+    fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        self.0.wait()
+    }
+}
+
 struct Machine {
-    process: ManagedChild,
+    process: Process,
     client: Client,
     serial: PathBuf,
     stderr: PathBuf,
@@ -112,7 +132,7 @@ impl Machine {
         let control = dir.join("control.sock");
         let stderr = dir.join("stderr.log");
         std::fs::write(&machine, serde_json::to_vec(description).unwrap()).unwrap();
-        let mut process = ManagedChild::spawn(
+        let mut process = Process(
             Command::new(binary())
                 .arg("--machine")
                 .arg(&machine)
@@ -120,9 +140,10 @@ impl Machine {
                 .arg(&control)
                 .arg("--paused")
                 .stdout(Stdio::null())
-                .stderr(std::fs::File::create(&stderr).unwrap()),
-        )
-        .unwrap();
+                .stderr(std::fs::File::create(&stderr).unwrap())
+                .spawn()
+                .unwrap(),
+        );
         let client = loop {
             if let Ok(client) = Client::connect(&control) {
                 break client;
@@ -586,18 +607,18 @@ fn debian_shows_its_console_on_the_virtio_gpu_and_reads_the_usb_keyboard_and_tab
     }
 
     // Keys and pointer moves over the display socket, read in the guest as
-    // the events of its two HID devices. The guest reads in its own
-    // connection while the host sends, until each device gave its events.
-    let socket = agent_socket.clone();
+    // the events of its two HID devices. The guest reads while the host
+    // sends, until each device gave its events. The agent's port takes one
+    // connection: the reader thread borrows it.
     let reader = std::thread::spawn(move || {
-        let mut agent = AgentClient::connect(&socket, Duration::from_secs(3600)).unwrap();
-        guest(
+        let events = guest(
             &mut agent,
             "for d in /dev/input/by-id/*QEMU_USB_Keyboard*-event-kbd \
                       /dev/input/by-id/*QEMU_USB_Tablet*-event-mouse; do \
                echo \"$d $(head -c 96 \"$d\" | od -An -tx1 | tr -d ' \\n' | head -c 64)\"; \
              done",
-        )
+        );
+        (events, agent)
     });
     let input = input_client(&machine.native);
     let mut step = 0u32;
@@ -616,7 +637,7 @@ fn debian_shows_its_console_on_the_virtio_gpu_and_reads_the_usb_keyboard_and_tab
         machine.alive();
         std::thread::sleep(Duration::from_millis(200));
     }
-    let events = reader.join().unwrap();
+    let (events, mut agent) = reader.join().unwrap();
     eprintln!("input events in the guest:\n{events}");
     assert_eq!(events.lines().count(), 2, "{events}");
     for line in events.lines() {
