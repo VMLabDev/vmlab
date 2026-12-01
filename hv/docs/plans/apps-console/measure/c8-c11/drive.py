@@ -266,8 +266,9 @@ def keys(lab, label):
     `hello42` typed with no click must reach the program's text box."""
     out = pathlib.Path("/out") / label
     out.mkdir(parents=True, exist_ok=True)
-    vmlab(lab, "exec", "--user", "SYSTEM", M, "--", "cmd.exe", "/c", "del", "/f", "/q",
-          f"{GUEST_DIR}\\typed.txt", check=False)
+    for name in ("typed.txt", "quit.txt"):
+        vmlab(lab, "exec", "--user", "SYSTEM", M, "--", "cmd.exe", "/c", "del", "/f", "/q",
+              f"{GUEST_DIR}\\{name}", check=False)
     caps = seat_caps()
     log(f"seats: {caps}")
     if any("pointer" in devs for _, _, devs in caps):

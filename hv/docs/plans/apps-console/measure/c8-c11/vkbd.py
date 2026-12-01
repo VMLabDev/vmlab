@@ -5,7 +5,7 @@ Wayland wire protocol. wtype uploads a keymap of its own (keycode 1 for the
 first character, 2 for the second, ...), and a viewer that forwards physical
 keycodes to a guest then types the wrong keys.
 
-  vkbd.py <text>      lowercase letters, digits and space
+  vkbd.py <text>      lowercase letters, digits and space; "esc" alone is Escape
 """
 
 import array
@@ -114,8 +114,9 @@ def main():
         time.sleep(0.2)
 
         def type_text(text):
-            for ch in text:
-                code = CODES[ch]
+            # "esc" alone is the Escape key (code 1), not three letters.
+            for ch in ["esc"] if text == "esc" else text:
+                code = 1 if ch == "esc" else CODES[ch]
                 c.send(kbd, 1, struct.pack("<III", ms(), code, 1))  # key pressed
                 time.sleep(0.03)
                 c.send(kbd, 1, struct.pack("<III", ms(), code, 0))  # key released

@@ -549,6 +549,9 @@ pub struct AppCore {
     console: u64,
     focus: Option<u64>,
     focus_seq: u64,
+    /// The guest refused the newest focus request of `focus`: a window of its
+    /// own, the Start menu above all, held the guest's foreground (F6).
+    focus_refused: bool,
     hold: Option<Hold>,
     keys: BTreeSet<&'static str>,
     buttons: u32,
@@ -593,6 +596,7 @@ impl AppCore {
             console: 0,
             focus: None,
             focus_seq: 0,
+            focus_refused: false,
             hold: None,
             keys: BTreeSet::new(),
             buttons: 0,
@@ -617,6 +621,7 @@ impl AppCore {
         // still go to the window that has it (F6).
         fresh.focus = self.focus;
         fresh.focus_seq = self.focus_seq;
+        fresh.focus_refused = self.focus_refused;
         fresh.drop_folder = self.drop_folder.take();
         fresh.dropped_names = std::mem::take(&mut self.dropped_names);
         *self = fresh;
@@ -698,7 +703,10 @@ impl AppCore {
                 }
                 self.forget(id)?
             }
-            AppEvent::Focused { id, seq, ok: _ } => {
+            AppEvent::Focused { id, seq, ok } => {
+                if self.focus == Some(id) && self.focus_seq == seq {
+                    self.focus_refused = !ok;
+                }
                 // A refusal ends the hold too: the input goes to whatever the
                 // guest has in focus, as it would without the hold.
                 if self
@@ -1001,6 +1009,7 @@ impl AppCore {
             }
             self.focus = Some(window);
             self.focus_seq += 1;
+            self.focus_refused = false;
             self.hold = Some(Hold {
                 window,
                 seq: self.focus_seq,
@@ -1028,8 +1037,12 @@ impl AppCore {
     /// only to the window that has its keyboard focus, so a press on a
     /// window the core does not hold as focused (its focus event was missed,
     /// or a display reconnect came between) takes the focus first, as
-    /// [`focus`](Self::focus) does, and waits in its hold (F6). Returns the
-    /// requests for the guest that this takes.
+    /// [`focus`](Self::focus) does, and waits in its hold (F6). So does a
+    /// press on a window whose focus the guest refused: what held the guest's
+    /// foreground then (on a fresh Windows profile, the Start menu that opens
+    /// at the first logon) may be gone now, and on a seat with no pointer no
+    /// click can give the focus instead. Returns the requests for the guest
+    /// that this takes.
     pub fn key(
         &mut self,
         window: u64,
@@ -1038,7 +1051,8 @@ impl AppCore {
         now: Instant,
     ) -> io::Result<Vec<AppRequest>> {
         let mut requests = Vec::new();
-        if self.focus != Some(window) {
+        let retry = self.focus == Some(window) && self.focus_refused && self.hold.is_none();
+        if self.focus != Some(window) || (down && retry) {
             if !down {
                 return Ok(requests);
             }

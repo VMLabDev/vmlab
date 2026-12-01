@@ -448,6 +448,98 @@ fn keys_reach_the_guest_on_a_seat_with_a_keyboard_and_no_pointer() {
     fixture.stop();
 }
 
+/// F6 on a fresh Windows profile: the Start menu that opens at the first
+/// logon holds the guest's foreground, and the guest refuses the focus. On a
+/// seat with no pointer no click can take it later, so each press after a
+/// refusal asks again and waits for the answer: the first goes to the Start
+/// menu once more (Escape closes it), the next one finds the guest window
+/// free to take the focus. Once the guest grants it, keys go straight on.
+#[test]
+fn a_key_after_a_refused_focus_asks_for_the_focus_again() {
+    let key = |qcode: &str, down| Message::Key {
+        qcode: qcode.into(),
+        down,
+    };
+    let mut fixture = Fixture::new();
+    let mut core = fixture.core();
+    core.event(opened(1, "a", 4, 2)).unwrap();
+    fixture.server.publish_window(1, frame(1, 4, 2)).unwrap();
+    next_frame(&mut core);
+
+    let start = Instant::now();
+    assert_eq!(
+        core.focus(1, true, start).unwrap(),
+        vec![
+            AppRequest::Raise { id: 1 },
+            AppRequest::Focus { id: 1, seq: 1 }
+        ]
+    );
+    core.event(AppEvent::Focused {
+        id: 1,
+        seq: 1,
+        ok: false,
+    })
+    .unwrap();
+    assert!(!core.holding(1));
+
+    // Escape: the focus is asked for again, and refused again; the key goes
+    // to what the guest has in front, the Start menu.
+    assert_eq!(
+        core.key(1, 1, true, start).unwrap(),
+        vec![
+            AppRequest::Raise { id: 1 },
+            AppRequest::Focus { id: 1, seq: 2 }
+        ]
+    );
+    assert!(core.holding(1));
+    assert_eq!(fixture.input(&core), vec![], "held for the answer");
+    core.event(AppEvent::Focused {
+        id: 1,
+        seq: 2,
+        ok: false,
+    })
+    .unwrap();
+    assert!(core.key(1, 1, false, start).unwrap().is_empty(), "a release asks nothing");
+    assert_eq!(fixture.input(&core), vec![key("esc", true), key("esc", false)]);
+
+    // The next press asks again, and the guest grants the focus now.
+    assert_eq!(
+        core.key(1, 35, true, start).unwrap(),
+        vec![
+            AppRequest::Raise { id: 1 },
+            AppRequest::Focus { id: 1, seq: 3 }
+        ]
+    );
+    core.event(AppEvent::Focused {
+        id: 1,
+        seq: 3,
+        ok: true,
+    })
+    .unwrap();
+    assert!(core.key(1, 35, false, start).unwrap().is_empty());
+    assert_eq!(fixture.input(&core), vec![key("h", true), key("h", false)]);
+
+    // Granted: keys go on with no request.
+    assert!(core.key(1, 18, true, start).unwrap().is_empty());
+    assert!(core.key(1, 18, false, start).unwrap().is_empty());
+    assert_eq!(fixture.input(&core), vec![key("e", true), key("e", false)]);
+
+    // An answer to an older request does not mark a newer one refused.
+    let later = start + HOLD;
+    assert_eq!(core.focus(1, true, later).unwrap().len(), 2);
+    core.event(AppEvent::Focused {
+        id: 1,
+        seq: 3,
+        ok: false,
+    })
+    .unwrap();
+    core.tick(later + HOLD).unwrap();
+    assert!(core.key(1, 18, true, later + HOLD).unwrap().is_empty());
+    assert_eq!(fixture.input(&core), vec![key("e", true)]);
+    drop(core);
+    fixture.stop();
+}
+
 #[test]
 fn a_client_that_did_not_subscribe_gets_no_window() {
     let mut fixture = Fixture::new();
