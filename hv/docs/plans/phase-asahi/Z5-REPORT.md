@@ -197,6 +197,17 @@ At `59da68ec`: `cargo test -p vmlab-hv-vmm --lib apple` 22 passed (with
 `vmlab-hv-devices --lib apple` 25 passed and `--lib virtio::mmio` 9 passed
 (with `a_snapshot_brings_back_the_registers_the_interrupt_and_the_queue_indices`).
 
+### Every boot of the stage
+
+`cargo test --release -p vmlab-hv-tests --test s1_apple` with the inputs
+of Z1, Z2, Z3 and Z5 (m1n1, the 4K and the 16K Linux, U-Boot and the P4
+client) at `11cfb693`, the run that `ci::hv-gate` makes: 9 passed, 0
+failed, the Z7 boot skipped for its inputs. The boots of Z2 at EL1 (1, 2
+and 8 vCPUs, 2.1 s, 2.2 s and 2.8 s to the shell, the watchdog reboot),
+P4 through m1n1's proxy, Z3's feature line under `apple-m1` (now at EL2
+with the 4K kernel, 2.8 s), the Linux boot of this card at EL2 with 16K
+pages (2.7 s, 13,637,009,456 instructions) and the U-Boot prompt (0.5 s).
+
 ### U2 at EL2
 
 From the loud log of the Linux seam at EL2: the 31 registers of Z3, and
@@ -206,9 +217,11 @@ the 366 rows.
 
 ### U8 at EL2
 
-The instructions to the shell are in the seam above (12.6 billion at 8
-vCPUs, against 16.9 billion at EL1 in Z2 and Z3; most of them are the WFE
-spin of m1n1's secondaries, Z2 F4, whose length depends on the host).
+The instructions to the shell at 8 vCPUs at EL2 with 16K pages were 12.6
+and 13.6 billion in two runs, against 16.6 to 16.9 billion at EL1 with 4K
+pages in Z2, Z3 and the run above. Most of them are the WFE spin of
+m1n1's secondaries (Z2 F4), whose length depends on the host. The host
+load of the idle guest is that of Z2: Linux's idle CPUs sleep in `WFI`.
 
 ## Speed (the bench pin of #1205)
 
