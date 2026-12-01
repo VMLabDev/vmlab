@@ -6,7 +6,6 @@ sway's tree. RDP and the console path are `apps_windows`'s, on its Windows
 guest.
 """
 
-import glob
 import json
 import os
 import pathlib
@@ -41,16 +40,20 @@ def guest_has(h, lab, pattern: str) -> bool:
 
 
 class Sway:
-    """A headless sway with no GPU and no Xwayland, in a private runtime
-    directory: its Wayland socket and its IPC socket."""
+    """A headless sway with no GPU and no Xwayland: its Wayland socket and
+    its IPC socket. It shares vmlab's XDG_RUNTIME_DIR, as a desktop session
+    does, because vmlab finds its own daemons there."""
 
     def __init__(self, h):
-        self.runtime = tempfile.mkdtemp(prefix="vmlab-e2e-wl-")
-        config = pathlib.Path(self.runtime) / "config"
+        self.runtime = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        self.runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.before = set(self.runtime.glob("wayland-*"))
+        work = pathlib.Path(tempfile.mkdtemp(prefix="vmlab-e2e-sway-"))
+        config = work / "config"
         config.write_text("xwayland disable\n")
-        self.log_path = pathlib.Path(self.runtime) / "sway.log"
+        self.log_path = work / "sway.log"
         env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
-        env.update(XDG_RUNTIME_DIR=self.runtime, WLR_BACKENDS="headless",
+        env.update(XDG_RUNTIME_DIR=str(self.runtime), WLR_BACKENDS="headless",
                    WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1")
         argv = ["sway", "--config", str(config)]
         h.log.write(f"\n[{h.scenario}] $ {' '.join(argv)} &  (XDG_RUNTIME_DIR={self.runtime})\n")
@@ -65,11 +68,12 @@ class Sway:
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
                 return f"sway exited {self.proc.returncode}: {self.tail()}"
-            displays = [p for p in glob.glob(f"{self.runtime}/wayland-*") if not p.endswith(".lock")]
-            ipcs = glob.glob(f"{self.runtime}/sway-ipc.*.sock")
+            displays = [p for p in set(self.runtime.glob("wayland-*")) - self.before
+                        if not p.name.endswith(".lock")]
+            ipcs = list(self.runtime.glob(f"sway-ipc.*.{self.proc.pid}.sock"))
             if displays and ipcs:
-                self.display = os.path.basename(displays[0])
-                self.ipc = ipcs[0]
+                self.display = displays[0].name
+                self.ipc = str(ipcs[0])
                 return None
             time.sleep(0.5)
         return f"sway made no Wayland and IPC socket within {timeout}s: {self.tail()}"
@@ -81,7 +85,7 @@ class Sway:
     def env(self) -> dict[str, str]:
         """This process's environment as a Wayland-only desktop session."""
         env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "XAUTHORITY")}
-        env.update(XDG_RUNTIME_DIR=self.runtime, WAYLAND_DISPLAY=self.display)
+        env["WAYLAND_DISPLAY"] = self.display
         return env
 
     def has_window(self, h, title: str) -> bool:
