@@ -371,7 +371,7 @@ mod p2 {
             let (results, _) = run(&f, id, &program);
             assert_eq!(results.len(), encodings.len() * 3);
             let mut present = 0;
-            let mut first_count = 0;
+            let mut first_count = (0, 0);
             for (n, row) in rows.iter().enumerate() {
                 let got = &results[n * 3..n * 3 + 3];
                 let value = if id == 0 { row.icestorm } else { row.firestorm };
@@ -384,18 +384,18 @@ mod p2 {
                     // pattern in `PMCR0` and `PMCR1` enables counters 0 and
                     // 1, at both levels, and their fixed events count: from
                     // the write of `PMCR1` to the first read, which for
-                    // counter 1 is the seven instructions of a row later
-                    // than for counter 0, and after the write, the `STR`
-                    // and the `MRS`.
+                    // counter 1 is seven instructions a row later than for
+                    // counter 0, and after the write, the `STR` and the
+                    // `MRS`.
                     (Some(_), _) if pmu::PMC.contains(&row.encoding) => {
                         let counting = pmu::PMC[..2].contains(&row.encoding);
                         let first = match (counting, row.encoding == pmu::PMC[0]) {
                             (false, _) => 0,
                             (true, true) => {
-                                first_count = got[0];
+                                first_count = (n, got[0]);
                                 got[0]
                             }
-                            (true, false) => first_count + 7,
+                            (true, false) => first_count.1 + 7 * (n - first_count.0) as u64,
                         };
                         let counted = if counting { 2 } else { 0 };
                         [first, 0, (PATTERN & pmu::COUNTER_MASK) + counted]

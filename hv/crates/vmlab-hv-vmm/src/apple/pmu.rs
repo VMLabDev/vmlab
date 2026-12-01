@@ -25,8 +25,8 @@
 //!   instructions of every level while either bit is set: the emulator
 //!   does not count by level (C8, mark D). With `PMCR0` bit 20 a counter
 //!   stops while the interrupt is active.
-//! - **The overflow.** A counter overflows when its bit 47 goes from 0 to
-//!   1. `PMSR` shows bit 47 of each counter: Linux clears an overflow by
+//! - **The overflow.** A counter overflows when its bit 47 rises.
+//!   `PMSR` shows bit 47 of each counter: Linux clears an overflow by
 //!   writing the counter (`armpmu_event_set_period`), and never writes
 //!   `PMSR`, which the page lists as read-only. An overflow of a counter
 //!   whose interrupt bit of `PMCR0` (bits 19:12, 45:44) is set, while the
