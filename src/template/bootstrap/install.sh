@@ -69,19 +69,22 @@ EOF
 
 # A riscv64 guest always runs on vmlab-hv's emulator, two to three times
 # slower than QEMU's TCG and slower again on a loaded host. A distro's
-# device timeout (45 s on Fedora, 90 s on Debian) is then reached before
-# udev has named a disk that is there, and the clone's first boot goes to
-# emergency mode with no agent (card #1491). The drop-in gives systemd's
-# device jobs five minutes, so the boot does not depend on that race. A
-# device that is missing still fails the boot, later.
+# device and start timeouts (45 s on Fedora, 90 s on Debian) are then
+# reached before udev has named a disk that is there, or before a mount
+# has finished, and the clone's first boot goes to emergency mode with no
+# agent (card #1491). The drop-in gives systemd's device jobs and unit
+# starts five minutes, so the boot does not depend on that race. A device
+# that is missing, or a unit that hangs, still fails the boot, later.
 write_device_timeout() {
     [ "$arch" = riscv64 ] || return 0
     mkdir -p "$1/etc/systemd/system.conf.d"
     cat > "$1/etc/systemd/system.conf.d/90-vmlab-device-timeout.conf" <<'EOF'
 # vmlab: this guest runs on an emulated CPU, where udev can take longer
-# than the distro's device timeout to name a disk that is there.
+# than the distro's device timeout to name a disk that is there, and a
+# mount longer than its start timeout.
 [Manager]
 DefaultDeviceTimeoutSec=5min
+DefaultTimeoutStartSec=5min
 EOF
 }
 

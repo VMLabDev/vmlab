@@ -347,9 +347,10 @@ mod tests {
     }
 
     /// A riscv64 guest runs on an emulated CPU, where udev can name a disk
-    /// later than Fedora's 45 s device timeout, and the first boot of a
-    /// clone then stops in emergency mode (card #1491). The installer gives
-    /// a riscv64 systemd guest's device jobs five minutes, and leaves every
+    /// later than Fedora's 45 s device timeout, or a mount can outlast its
+    /// 45 s start timeout, and the first boot of a clone then stops in
+    /// emergency mode (card #1491). The installer gives a riscv64 systemd
+    /// guest's device jobs and unit starts five minutes, and leaves every
     /// other arch's systemd as its distro made it.
     #[cfg(unix)]
     #[test]
@@ -362,7 +363,14 @@ mod tests {
             .map(str::trim)
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .collect();
-        assert_eq!(settings, ["[Manager]", "DefaultDeviceTimeoutSec=5min"]);
+        assert_eq!(
+            settings,
+            [
+                "[Manager]",
+                "DefaultDeviceTimeoutSec=5min",
+                "DefaultTimeoutStartSec=5min"
+            ]
+        );
         assert!(
             riscv
                 .path()
