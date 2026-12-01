@@ -20,6 +20,7 @@ pub mod exec;
 pub mod fields;
 pub mod flags;
 pub mod generated;
+pub mod gxf;
 pub mod helpers;
 pub mod lift;
 pub mod mmu;

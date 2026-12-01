@@ -223,6 +223,10 @@ pub struct State {
     /// (`exec::Hooks::register`): the Apple PMU counts from it (phase
     /// asahi N13, card Z6). Not part of the architectural state.
     pub retired: u64,
+    /// SPRR and GXF on a model with `Extensions::GXF` (phase asahi N21,
+    /// N22, card Z18): the guarded state and the registers that are not
+    /// rows of the table (`crate::gxf`).
+    pub gxf: crate::gxf::Gxf,
     /// The system registers.
     pub system: System,
 }
@@ -267,6 +271,7 @@ impl State {
             btype: 0,
             btype_held: 0,
             retired: 0,
+            gxf: crate::gxf::Gxf::default(),
             system: System::reset(model),
         };
         state.set_pc(pc);
@@ -518,6 +523,7 @@ impl PartialEq for State {
             && self.dit == other.dit
             && self.ssbs == other.ssbs
             && self.btype == other.btype
+            && self.gxf == other.gxf
             && self.system == other.system
     }
 }

@@ -320,3 +320,31 @@ fn a_snapshot_brings_back_the_registers_the_interrupt_and_the_queue_indices() {
             .is_err()
     );
 }
+
+// Card Z9 of phase asahi: a device behind an IOMMU.
+#[test]
+fn a_transport_behind_an_iommu_offers_access_platform_and_keeps_it_from_the_device() {
+    let mut g = Guest::new();
+    assert_eq!(g.features() & F_ACCESS_PLATFORM, 0);
+    // A driver that asks for it from a plain transport is refused.
+    assert_eq!(g.negotiate(F_VERSION_1 | F_ACCESS_PLATFORM) & 8, 0);
+
+    let mut g = Guest::new();
+    let block = Block::new("virtio-blk@mmio", Box::new(MemDisk::new(64 * 1024)));
+    g.mmio = VirtioMmio::new("virtio0", Box::new(block), g.mem.clone(), g.irq.clone())
+        .with_access_platform();
+    let offered = g.features();
+    assert_ne!(offered & F_ACCESS_PLATFORM, 0);
+    assert_ne!(offered & F_VERSION_1, 0);
+    assert_eq!(g.negotiate(F_VERSION_1 | F_ACCESS_PLATFORM) & 8, 8);
+    // The device's own features are the same as on a plain transport, and
+    // it serves a request as before.
+    assert_eq!(offered & !F_ACCESS_PLATFORM, Guest::new().features());
+    g.setup_queue();
+    g.read_sector(1);
+    assert_eq!(g.used_index(), 1);
+    assert_eq!(
+        g.mem.read_obj::<u8>(GuestAddress(DATA)).unwrap(),
+        (512 % 251) as u8
+    );
+}

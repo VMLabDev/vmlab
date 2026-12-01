@@ -6033,6 +6033,19 @@ impl<M: Memory> Cpu<M> {
             31 => 0,
             n => self.state.x(usize::from(n)),
         };
+        // SPRR and GXF (phase asahi N21, N22, card Z18), on a model with
+        // them: the core answers, before the machine's hook.
+        if let Some(done) = crate::gxf::access(&mut self.state, encoding, write.then_some(value)) {
+            let Some(read) = done else {
+                return Err(Exception::Undefined);
+            };
+            if write {
+                self.side.mmu.sync(&self.state);
+            } else if rt != 31 {
+                self.state.set_x(usize::from(rt), read);
+            }
+            return Ok(());
+        }
         let Some(row) = sysreg::find(encoding) else {
             // The bits of EL2 trap an encoding without a row too: TIDCP the
             // registers of the implementation, which the machine's hook
@@ -6120,6 +6133,41 @@ impl<M: Memory> Cpu<M> {
         Ok(())
     }
 
+    /// An Apple instruction of GXF at `pc` (phase asahi N22, card Z18):
+    /// `genter`, `gexit` and `at_as1elx`. `false`: `word` is none of them,
+    /// or it is undefined here, and nothing ran.
+    fn gxf(&mut self, word: u32, pc: u64) -> Result<bool, Stop> {
+        use crate::gxf::{AT_AS1ELX, GENTER, GEXIT};
+        let ran = match word {
+            GEXIT => crate::gxf::gexit(&mut self.state),
+            _ if word & !0x1f == GENTER => crate::gxf::genter(&mut self.state, pc, word & 0x1f),
+            _ if word & !0x1f == AT_AS1ELX && self.state.context.el != 0 => {
+                let rt = (word & 0x1f) as usize;
+                let address = if rt == 31 { 0 } else { self.state.x(rt) };
+                let controls = *self.side.mmu.controls();
+                let par = match Mmu::walk_with(&controls, &mut self.memory, address, false) {
+                    Ok(page) => mmu::par_of(&page),
+                    Err(Miss::Fault(fault)) => mmu::par_fault(fault),
+                    Err(Miss::Host(message)) => return Err(Stop::Host(message)),
+                };
+                if rt != 31 {
+                    self.state.set_x(rt, par);
+                }
+                self.state.set_pc(pc.wrapping_add(4));
+                return Ok(true);
+            }
+            _ => false,
+        };
+        if ran {
+            self.side.mmu.set_pan(self.state.pan);
+            self.side.mmu.sync(&self.state);
+            self.clear_exclusive();
+            // A change of the level is a point where the CPU sees new code.
+            self.settle();
+        }
+        Ok(ran)
+    }
+
     /// `MSR` of a PSTATE field with an immediate.
     fn pstate(&mut self, field: PstateField, immediate: u8) -> Result<(), Exception> {
         let done = pstate(&mut self.state, field, immediate);
@@ -6180,6 +6228,9 @@ impl<M: Memory> Cpu<M> {
         let sctlr = self.state.sctlr();
         let done = match trap {
             Trap::Exception(exception) => Err(exception),
+            Trap::Unknown(word) if crate::gxf::present(&self.state) && self.gxf(word, pc)? => {
+                return Ok(());
+            }
             Trap::Unknown(word) => {
                 if let Some(hook) = self.hooks.instruction
                     && hook(&mut self.state, word)

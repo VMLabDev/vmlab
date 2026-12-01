@@ -1114,10 +1114,14 @@ impl Extensions {
     /// stage 1 descriptor, the check at the first instruction after `BR`
     /// and `BLR`, SCTLR_EL1.BT0 and BT1, and the Branch Target exception.
     pub const BTI: Self = Self(1 << 14);
+    /// SPRR and GXF of the Apple cores (phase asahi N21, N22, card Z18):
+    /// the permission registers of the walk, the guarded levels, `genter`,
+    /// `gexit` and `at_as1elx` (`crate::gxf`). Only with EL2.
+    pub const GXF: Self = Self(1 << 15);
     /// E9 of phase asahi: the registers of a GICv3 virtual CPU interface
     /// that a hypervisor saves and restores (ICH_*_EL2, ICC_SRE_EL1 and
     /// ICC_SRE_EL2), stored, as the Apple M1 has them beside its AIC.
-    pub const GICV3_VCPU: Self = Self(1 << 15);
+    pub const GICV3_VCPU: Self = Self(1 << 16);
 
     /// Whether every extension of `other` is in `self`.
     pub const fn contains(self, other: Self) -> bool {
@@ -1367,9 +1371,10 @@ pub static V8_5_PAUTH: CpuModel = CpuModel {
 /// values of an M1 (C2), so each field that the line does not show is
 /// ours: 40 bits of physical address and 16 bits of ASID, the debug
 /// counts and the cache type of the table. `AIDR_EL1` (W1, "System
-/// Registers") is 0: no `MUL53`, no page compression, no state retention
-/// across a deep WFI, no AMX, no TSO bit, no GXF, no APFLG and no PSRV,
-/// which is what this model has (A5, C8). EL2 with VHE is in the model and
+/// Registers") has GXF alone (bit 16, m1n1's `AIDR_EL1_GXF`, card Z18):
+/// no `MUL53`, no page compression, no state retention across a deep WFI,
+/// no AMX, no TSO bit, no APFLG and no PSRV, which is what this model has
+/// (A5, C8). EL2 with VHE is in the model and
 /// in the identification (card Z5, E1): EL2 1 in `ID_AA64PFR0_EL1` and VH 1
 /// in `ID_AA64MMFR1_EL1`, with HCR_EL2.E2H reading as one, as Linux says of
 /// these CPUs (`el2_setup.h`).
@@ -1381,7 +1386,7 @@ const APPLE_M1_RESETS: [(&str, u64); 8] = [
     ("ID_AA64MMFR1_EL1", 0x0021_1100),
     ("ID_AA64MMFR2_EL1", 0x1000_0011_0000_0010),
     ("ID_AA64MMFR0_EL1", 0x0f10_0022),
-    ("AIDR_EL1", 0),
+    ("AIDR_EL1", crate::gxf::AIDR_GXF),
 ];
 
 /// `APPLE_M1_RESETS` and the `MIDR_EL1` of a core type.
@@ -1436,6 +1441,7 @@ pub static APPLE_M1_ICESTORM: CpuModel = CpuModel {
     features: V8_5.features,
     extensions: V8_5_EXTENSIONS
         .with(Extensions::EL2)
+        .with(Extensions::GXF)
         .with(Extensions::GICV3_VCPU),
     pac: None,
 };
@@ -1448,6 +1454,7 @@ pub static APPLE_M1_FIRESTORM: CpuModel = CpuModel {
     features: V8_5.features,
     extensions: V8_5_EXTENSIONS
         .with(Extensions::EL2)
+        .with(Extensions::GXF)
         .with(Extensions::GICV3_VCPU),
     pac: None,
 };

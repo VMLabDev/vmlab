@@ -336,6 +336,10 @@ fn bank(target: u8) -> [usize; 5] {
 /// is the instruction that has not run.
 pub fn enter(state: &mut State, cause: Cause, pc: u64) {
     let target = target_el(cause, state);
+    // GXF (phase asahi N22, card Z18): from a guarded level to itself the
+    // entry goes through the guarded bank. To a higher level it leaves the
+    // guarded state first.
+    let guarded = crate::gxf::entry_bank(state, target);
     let from = state.context.el;
     let offset = vector_offset(cause, from, target, state.context.sp_sel);
     // PSTATE.BTYPE as it was before the instruction that takes the
@@ -345,25 +349,44 @@ pub fn enter(state: &mut State, cause: Cause, pc: u64) {
     let saved = u64::from(state.cpsr()) | u64::from(state.btype_held & 3) << 10;
     state.btype = 0;
     state.btype_held = 0;
-    let [spsr, elr, esr, far, vbar] = bank(target);
     let tge = state.system.regs[reg::HCR_EL2] & sysreg::HCR_TGE != 0;
-    let system = &mut state.system;
-    system.regs[spsr] = saved;
-    match cause {
-        Cause::Exception(exception) => {
-            system.regs[elr] = exception.return_address(pc);
-            system.regs[esr] = u64::from(exception.syndrome_to(from, target));
-            if let Some(address) = exception.far(pc) {
-                system.regs[far] = address;
+    let vector = if let Some(level) = guarded {
+        let bank = &mut state.gxf.banks[level];
+        bank.spsr = saved;
+        bank.aspsr = 1;
+        match cause {
+            Cause::Exception(exception) => {
+                bank.elr = exception.return_address(pc);
+                bank.esr = u64::from(exception.syndrome_to(from, target));
+                if let Some(address) = exception.far(pc) {
+                    bank.far = address;
+                }
             }
-            // HPFAR_EL2.FIPA: the bits 47 to 12 of the IPA in 43 to 4.
-            if let Exception::Stage2Abort { ipa, .. } = exception {
-                system.regs[reg::HPFAR_EL2] = (ipa >> 12) << 4 & 0x0000_0fff_ffff_fff0;
-            }
+            Cause::Interrupt(_) => bank.elr = pc,
         }
-        Cause::Interrupt(_) => system.regs[elr] = pc,
+        bank.vbar.wrapping_add(offset)
+    } else {
+        let [spsr, elr, esr, far, vbar] = bank(target);
+        let system = &mut state.system;
+        system.regs[spsr] = saved;
+        match cause {
+            Cause::Exception(exception) => {
+                system.regs[elr] = exception.return_address(pc);
+                system.regs[esr] = u64::from(exception.syndrome_to(from, target));
+                if let Some(address) = exception.far(pc) {
+                    system.regs[far] = address;
+                }
+            }
+            Cause::Interrupt(_) => system.regs[elr] = pc,
+        }
+        system.regs[vbar].wrapping_add(offset)
+    };
+    // HPFAR_EL2.FIPA: the bits 47 to 12 of the IPA in 43 to 4 (E9 of phase
+    // asahi).
+    if let Cause::Exception(Exception::Stage2Abort { ipa, .. }) = cause {
+        state.system.regs[reg::HPFAR_EL2] = (ipa >> 12) << 4 & 0x0000_0fff_ffff_fff0;
     }
-    let vector = system.regs[vbar].wrapping_add(offset);
+    let system = &mut state.system;
     // The SCTLR of the level that takes it: SPAN and DSSBS.
     let sctlr = system.regs[if target == 2 {
         reg::SCTLR_EL2

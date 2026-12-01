@@ -251,6 +251,10 @@ pub struct Controls {
     /// The CPU has BTI (N16): the bit 50 of a block or page descriptor is
     /// GP, the page is guarded.
     pub bti: bool,
+    /// The permission registers of SPRR while it is on, on a model with it
+    /// (phase asahi N21, card Z18): the rights of a leaf come from them
+    /// and not from the fixed function, and WXN does not act.
+    pub sprr: Option<crate::gxf::Sprr>,
     /// Stage 2 of the regime EL1&0 while HCR_EL2.VM is set (E9 of phase
     /// asahi). `None` for EL2&0 and on a model without EL2.
     pub stage2: Option<Stage2>,
@@ -326,6 +330,7 @@ impl Controls {
                 .model
                 .extensions
                 .contains(sysreg::Extensions::BTI),
+            sprr: crate::gxf::sprr(state, regime == Regime::El20),
             stage2: if regime == Regime::El10 {
                 Stage2::of(state)
             } else {
@@ -607,6 +612,30 @@ fn walk_stage1(
         uxn |= descriptor & (1 << 54) != 0;
         pxn |= descriptor & (1 << 53) != 0;
         let user_write = user && writable;
+        let attributes = (controls.mair >> (8 * ((descriptor >> 2) & 7))) as u8;
+        let device = if attributes & 0xf0 == 0 {
+            flag::DEVICE
+        } else {
+            0
+        };
+        let translation = |flags: u8| {
+            let within = va & ((1u64 << shift) - 1);
+            Ok(Translation {
+                page: (base | within) & !0xfff,
+                flags: flags | device,
+                span: shift as u8,
+                level,
+                global: descriptor & (1 << 11) == 0,
+                attributes,
+                shareability: (descriptor >> 8) as u8 & 3,
+                guarded: controls.bti && descriptor & (1 << 50) != 0,
+            })
+        };
+        // SPRR (N21): the four bits are an index into the permission
+        // registers of the regime.
+        if let Some(sprr) = &controls.sprr {
+            return translation(sprr.flags(crate::gxf::index(!writable, user, uxn, pxn)));
+        }
         let mut flags = flag::PR;
         if writable {
             flags |= flag::PW;
@@ -625,21 +654,7 @@ fn walk_stage1(
         if !uxn && !(controls.wxn && user_write) {
             flags |= flag::UX;
         }
-        let attributes = (controls.mair >> (8 * ((descriptor >> 2) & 7))) as u8;
-        if attributes & 0xf0 == 0 {
-            flags |= flag::DEVICE;
-        }
-        let within = va & ((1u64 << shift) - 1);
-        return Ok(Translation {
-            page: (base | within) & !0xfff,
-            flags,
-            span: shift as u8,
-            level,
-            global: descriptor & (1 << 11) == 0,
-            attributes,
-            shareability: (descriptor >> 8) as u8 & 3,
-            guarded: controls.bti && descriptor & (1 << 50) != 0,
-        });
+        return translation(flags);
     }
     // The loop returns at level 3 at the latest.
     Err(fault(FaultKind::Translation, 3))
@@ -1193,6 +1208,7 @@ impl Mmu {
             && regs[sctlr] & sysreg::sctlr::TRANSLATION == self.sctlr_bits()
             && state.physical_address_bits() == old.pa_bits
             && (regime == Regime::El20 || Stage2::of(state) == old.stage2)
+            && crate::gxf::sprr(state, regime == Regime::El20) == old.sprr
         {
             return;
         }
@@ -1759,6 +1775,7 @@ mod tests {
             granules: 1 << 12 | 1 << 14 | 1 << 16,
             e0pd: false,
             bti: false,
+            sprr: None,
             stage2: None,
         }
     }
@@ -1990,6 +2007,60 @@ mod tests {
         assert_eq!(status(FaultKind::ExternalOnWalk, 3), 0x17);
         assert_eq!(Fault::EXTERNAL.status(), 0x10);
         assert_eq!(Fault::ALIGNMENT.status(), 0x21);
+    }
+
+    /// SPRR (phase asahi N21, card Z18): the four bits of a leaf are the
+    /// index of a field of the permission registers, which give the rights
+    /// in place of the fixed function, the guarded half for a guarded
+    /// level; WXN does not act, and a table that takes writes away sets
+    /// the bit of AP[2].
+    #[test]
+    fn with_sprr_the_rights_come_from_the_field_of_the_index_of_the_leaf() {
+        use crate::gxf::{EL_RIGHTS, GL_RIGHTS, Sprr};
+        let mut tables = Tables::new();
+        let roots = [tables.table(), tables.table()];
+        let va = 0x1234_5000u64;
+        let path = tables.map(roots[0], 12, 48, va, 3, 0);
+        // Field i of EL1's register is the value i, of EL0's 15 - i.
+        let identity = (0..16u64).fold(0, |register, i| register | i << (4 * i));
+        let reversed = (0..16u64).fold(0, |register, i| register | (15 - i) << (4 * i));
+        for guarded in [false, true] {
+            let mut controls = controls(12, 16, roots);
+            controls.wxn = true;
+            controls.sprr = Some(Sprr {
+                privileged: identity,
+                user: reversed,
+                guarded,
+            });
+            for index in 0..16usize {
+                let bit =
+                    |n: usize, descriptor: u64| if index >> n & 1 != 0 { descriptor } else { 0 };
+                let leaf = bit(3, READ_ONLY) | bit(2, USER) | bit(1, UXN) | bit(0, PXN);
+                tables
+                    .words
+                    .insert(path[3], 0x8000_0000 | TABLE | AF | leaf);
+                let flags = tables.walk(&controls, va).unwrap().flags & 0x3f;
+                let privileged = if guarded {
+                    GL_RIGHTS[index]
+                } else {
+                    EL_RIGHTS[index]
+                };
+                assert_eq!(
+                    flags,
+                    privileged | EL_RIGHTS[15 - index] << 3,
+                    "index {index:04b}, guarded {guarded}"
+                );
+            }
+            // APTable read-only on the way: the index of the writable leaf
+            // 0 becomes 8.
+            tables.words.insert(path[3], 0x8000_0000 | TABLE | AF);
+            let old = tables.words[&path[1]];
+            tables.words.insert(path[1], old | 1 << 62);
+            let flags = tables.walk(&controls, va).unwrap().flags & 0x3f;
+            let privileged = if guarded { GL_RIGHTS[8] } else { EL_RIGHTS[8] };
+            assert_eq!(flags, privileged | EL_RIGHTS[7] << 3);
+            tables.words.insert(path[1], old);
+        }
     }
 
     #[test]
