@@ -1407,6 +1407,75 @@ fn linux_perf_counts_instructions_and_takes_the_overflow_fiq_of_the_apple_pmu() 
     machine.quit();
 }
 
+/// The proof of row Z20 (E9, the seam "KVM in the guest starts a small
+/// guest"): the 16K Linux at EL2 on `apple-m1` with KVM and the small guest
+/// `kvm-guest` in its initramfs (`just asahi-z20` builds them and sets
+/// `VMLAB_HV_TEST_APPLE_Z20_LINUX`), on 2 vCPUs. KVM initialises in VHE
+/// mode, and `kvm-guest` runs its guest at EL1 under stage 2: the guest's
+/// first fetch and its first read take translation faults of stage 2, its
+/// first write to the page that logs its dirty pages a permission fault,
+/// its access to an address that no memory slot holds two MMIO exits with
+/// the value and the size, and its HVC the PSCI call that ends it. The
+/// program checks every value and prints "kvm-guest: ok".
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, a 16K Linux with KVM and kvm-guest built from their pinned sources (just asahi-z20)"
+)]
+fn linux_kvm_runs_a_small_guest_under_stage_2_of_apple_m1() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z20_LINUX") else {
+        eprintln!(
+            "skipping the KVM guest of apple Z20: set VMLAB_HV_TEST_APPLE_Z20_LINUX (just asahi-z20)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z20-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let mut machine = Running::start_with_model(dir.path(), &boot, &console, 2, "apple-m1");
+    let log = machine.wait_for("asahi init: shell");
+    for line in [
+        "CPU: All CPU(s) started at EL2",
+        "VHE mode initialized successfully",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut n = 0;
+    for round in 0..2 {
+        let output = shell(&mut machine, &mut serial, &mut n, "/bin/kvm-guest 2>&1");
+        eprintln!("== kvm-guest, round {round} ==\n{output}");
+        for line in [
+            "kvm-guest: mmio write 0x10000000, 8 bytes, 0x2b",
+            "kvm-guest: mmio read 0x10000000, 8 bytes",
+            "kvm-guest: dirty 0x1",
+            "kvm-guest: ok",
+        ] {
+            assert!(
+                output.contains(line),
+                "kvm-guest did not print {line:?}\n{output}\n{}",
+                machine.diagnostics()
+            );
+        }
+    }
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    let undefined: Vec<&str> = hv
+        .lines()
+        .filter(|line| line.contains("Undefined"))
+        .collect();
+    assert!(
+        undefined.is_empty(),
+        "an undefined register or instruction: {undefined:#?}"
+    );
+    machine.quit();
+}
+
 /// The U-Boot prompt of row Z5: m1n1 v1.9.9 with U-Boot as its payload
 /// (`just asahi-z5` builds U-Boot from its pinned source and appends it
 /// with the tree of the J274, as Asahi installs it, and sets
