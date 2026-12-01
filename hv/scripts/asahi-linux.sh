@@ -47,7 +47,17 @@
 # EL2 with the I2C controller and the type C port controllers, and the
 # initramfs of g1.
 #
-# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z13] [perf]
+# The stage `z14` (card Z14) merges linux-z5.config and then
+# linux-z14.config over the configuration of the tests: the 16K kernel at
+# EL2 with the DART, the DWC3 host and the drivers of the USB network
+# functions, the initramfs of g1 with the udhcpc script of z7, and the
+# test tree: the tree of the J274 with the DWC3 of each type C port and
+# its two DARTs, as mainline's t8103.dtsi has them (at 7cd8495c) and
+# Linux 6.18 has not, with the generic `snps,dwc3` binding in host mode in
+# place of mainline's `apple,t8103-dwc3` glue and type C PHY, which 6.18
+# lacks (card Z13, its F2).
+#
+# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z13|z14] [perf]
 # Prints the path of the Mach-O with its payloads.
 set -euo pipefail
 
@@ -66,7 +76,8 @@ z7) configs=("$tests/linux-g1.config" "$tests/linux-z7.config") ;;
 z8) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z8.config") ;;
 z9) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z9.config") ;;
 z13) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z13.config") ;;
-*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9 or z13" >&2; exit 1 ;;
+z14) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z14.config") ;;
+*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z13 or z14" >&2; exit 1 ;;
 esac
 perf=${4:-}
 if [ "$stage" = z6 ]; then
@@ -85,7 +96,7 @@ busybox=busybox-static-1.37.0-r20
 busybox_x86_64=488ad6efd04b5a722719e79f8e0dcc2c24afd6758867af3ce41b04839e60c74b
 busybox_aarch64=ee469aee2958feffd7f64dd96655704025ff60af614f77a1d7323dc237c34da2
 case "$stage" in
-g1 | z5 | z6 | z8 | z9 | z13) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
+g1 | z5 | z6 | z8 | z9 | z13 | z14) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
 z7) bootargs="earlycon console=ttySAC0,115200 root=/dev/vda rootfstype=ext4 rw rootwait init=/init" ;;
 esac
 
@@ -163,10 +174,14 @@ install -m 0755 "$dir/busybox-aarch64/bin/busybox.static" "$root/bin/busybox"
 ln -s busybox "$root/bin/sh"
 payloads=()
 case "$stage" in
-g1 | z5 | z6 | z8 | z9 | z13)
+g1 | z5 | z6 | z8 | z9 | z13 | z14)
 	install -m 0755 "$tests/init" "$root/init"
 	if [ "$stage" = z6 ]; then
 		install -m 0755 "$perf" "$root/bin/perf"
+	fi
+	if [ "$stage" = z14 ]; then
+		mkdir -p "$root/usr/share/udhcpc" "$root/tmp"
+		install -m 0755 "$tests/udhcpc.script" "$root/usr/share/udhcpc/default.script"
 	fi
 	(cd "$root" && find . | LC_ALL=C sort | cpio -o -H newc --quiet -R 0:0 | gzip -9n) > "$dir/initramfs.cpio.gz"
 	payloads=("$dir/initramfs.cpio.gz")
@@ -240,6 +255,61 @@ if [ "$stage" = z9 ]; then
 	fdtput -t x "$dtb" /virtio@710014000 interrupt-parent "$aic"
 	fdtput -t x "$dtb" /virtio@710014000 interrupts 0 36b 4
 	fdtput -t x "$dtb" /virtio@710014000 iommus "$dart" 0
+fi
+
+# The test tree of card Z14: under /soc, for each type C port, the DWC3
+# (`usb@382280000`, `usb@502280000`, AIC IRQs 777 and 857) and its two
+# DARTs (`iommu@382f00000` and `iommu@382f80000`, and at 0x5_02f0_0000
+# and 0x5_02f8_0000, AIC IRQs 781 and 861), each in the power domain of
+# its port (`ps_atc0_usb`, `ps_atc1_usb`), as mainline's t8103.dtsi has
+# them; the DWC3 in host mode with the generic binding. The power domains
+# have no phandle in 6.18's tree, which nothing refers them by: each takes
+# the next free one, as do the DARTs.
+if [ "$stage" = z14 ]; then
+	dtb=$dir/t8103-j274.dtb
+	aic=$(fdtget -t x "$dtb" /soc/interrupt-controller@23b100000 phandle)
+	[ -n "$aic" ] || { echo "asahi-linux: the tree has no AIC" >&2; exit 1; }
+	max=0
+	for handle in $(dtc -q -I dtb -O dts "$dtb" | grep -o 'phandle = <0x[0-9a-f]*>' | grep -o '0x[0-9a-f]*'); do
+		if ((handle > max)); then max=$handle; fi
+	done
+	next() { max=$((max + 1)); printf '%x' "$max"; }
+	pmgr=/soc/power-management@23b700000
+	# port: the high word of the addresses, the low words of the DWC3 and
+	# its DARTs, its IRQ and its DARTs', and its power state in pmgr.
+	for port in "3 82280000 82f00000 82f80000 309 30d 98" "5 02280000 02f00000 02f80000 359 35d a0"; do
+		read -r hi usb dart0 dart1 irq dartirq state <<<"$port"
+		domain=$pmgr/power-controller@$state
+		fdtget "$dtb" "$domain" label >/dev/null || { echo "asahi-linux: the tree has no $domain" >&2; exit 1; }
+		power=$(fdtget -t x "$dtb" "$domain" phandle 2>/dev/null || true)
+		if [ -z "$power" ]; then
+			power=$(next)
+			fdtput -t x "$dtb" "$domain" phandle "$power"
+		fi
+		handles=()
+		for low in "$dart0" "$dart1"; do
+			node=/soc/iommu@$hi$low
+			handle=$(next)
+			fdtput -c "$dtb" "$node"
+			fdtput -t s "$dtb" "$node" compatible apple,t8103-dart
+			fdtput -t x "$dtb" "$node" reg "$hi" "$low" 0 4000
+			fdtput -t x "$dtb" "$node" interrupt-parent "$aic"
+			fdtput -t x "$dtb" "$node" interrupts 0 "$dartirq" 4
+			fdtput -t x "$dtb" "$node" '#iommu-cells' 1
+			fdtput -t x "$dtb" "$node" power-domains "$power"
+			fdtput -t x "$dtb" "$node" phandle "$handle"
+			handles+=("$handle")
+		done
+		node=/soc/usb@$hi$usb
+		fdtput -c "$dtb" "$node"
+		fdtput -t s "$dtb" "$node" compatible apple,t8103-dwc3 snps,dwc3
+		fdtput -t x "$dtb" "$node" reg "$hi" "$usb" 0 cd00
+		fdtput -t x "$dtb" "$node" interrupt-parent "$aic"
+		fdtput -t x "$dtb" "$node" interrupts 0 "$irq" 4
+		fdtput -t s "$dtb" "$node" dr_mode host
+		fdtput -t x "$dtb" "$node" iommus "${handles[0]}" 0 "${handles[1]}" 1
+		fdtput -t x "$dtb" "$node" power-domains "$power"
+	done
 fi
 
 # m1n1 and its payloads, as Asahi appends them, and the command line as a

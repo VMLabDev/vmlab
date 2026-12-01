@@ -32,6 +32,14 @@
 //! nodes m1n1 drives them by: the I2C bus with `hpm0` and `hpm1`,
 //! `atc-phy`, `usb-drd` and `dart-usb` of each port, and the power manager
 //! tables `ps-regs` and `devices` that power them up.
+//! Card Z14 brings the DWC3 host of each type C port (N18): the xHCI core
+//! behind the DWC3 front end of phase raspi (`usb::dwc3`), at the
+//! `dwc3-core` block of `usb@382280000` and `usb@502280000` of mainline's
+//! `t8103.dtsi`, with its two DARTs, its DMA through the first one's stream
+//! 0. A NIC of the description with the model `lan7800` or `lan9514` is a
+//! USB network adapter plugged into a port (N20), the first into port 0
+//! and the second into port 1: the function of phase raspi (`usb::net`),
+//! on the switch.
 //!
 //! The boot stage loads the m1n1 Mach-O that the description names as its
 //! kernel (B3, B4), writes the device tree in Apple's format (V4) below it
@@ -76,7 +84,8 @@
 //! `src/tps6598x.c`, `src/i2c.c` and `src/pmgr.c`; W4, `t8103.dtsi` of
 //! Linux for the addresses and the interrupt numbers, and for card Z13
 //! `t8103-jxxx.dtsi`, `t8103-pmgr.dtsi`, and mainline's `t8103.dtsi` at
-//! `7cd8495c` for the blocks of the type C PHY. Read for facts, nothing copied. No
+//! `7cd8495c` for the blocks of the type C PHY, and for card Z14 its nodes
+//! of the DWC3 and their DARTs. Read for facts, nothing copied. No
 //! Apple file and no Apple device tree (D1, V3).
 
 pub mod cpu;
@@ -97,6 +106,9 @@ use vmlab_hv_devices::apple::regfile::{self, Cpufreq, RegisterFile};
 use vmlab_hv_devices::apple::uart::{self, S5lUart};
 use vmlab_hv_devices::apple::wdt::{self, Watchdog};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
+use vmlab_hv_devices::usb::dwc3::Dwc3;
+use vmlab_hv_devices::usb::net::{Connection, lan78xx::Lan78xx, smsc95xx::Smsc95xx};
+use vmlab_hv_devices::usb::{TABLET_PORT, UsbDevice, XhciController};
 use vmlab_hv_devices::virtio::block::Block;
 use vmlab_hv_devices::virtio::mmio::{self, VirtioMmio};
 use vmlab_hv_devices::virtio::net::{Net, NetConfig};
@@ -106,7 +118,7 @@ use vmlab_hv_firmware::apple::adt::{self, Node, cells64};
 use vmlab_hv_firmware::apple::boot_args::{self, BootArgs};
 use vmlab_hv_firmware::apple::macho;
 use vmlab_hv_proto::machine::{
-    Accel, AppleBoard, Arch, Boot, Machine, MachineDescription, NicAttachment,
+    Accel, AppleBoard, Arch, Boot, Machine, MachineDescription, Nic, NicAttachment, NicModel,
 };
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::timer::Clock;
@@ -212,13 +224,22 @@ pub mod map {
     pub const USB2PHY: [u64; 2] = [0x3_82a9_0000, 0x5_02a9_0000];
     pub const PIPEHANDLER: [u64; 2] = [0x3_82a8_4000, 0x5_02a8_4000];
     pub const PHY_BLOCK: u64 = 0x4000;
-    /// The DWC3 controllers and their first DARTs, which the ADT names for
-    /// m1n1 and the machine does not decode yet (Z14, Z9).
+    /// The DWC3 controllers of the two type C ports (card Z14, N18): the
+    /// `dwc3-core` block of `usb@382280000` and `usb@502280000` of
+    /// mainline's `t8103.dtsi` (W4 at `7cd8495c`), and its `dwc3-apple`
+    /// block, which no guest of the card touches and the machine does not
+    /// decode.
     pub const DWC3: [u64; 2] = [0x3_8228_0000, 0x5_0228_0000];
     pub const DWC3_SIZE: u64 = 0xcd00;
     pub const DWC3_APPLE: u64 = 0xcd00;
     pub const DWC3_APPLE_SIZE: u64 = 0x3200;
+    pub const DWC3_IRQ: [usize; 2] = [777, 857];
+    /// The two DARTs of each controller, `dwc3_<n>_dart_0` and
+    /// `dwc3_<n>_dart_1`, which share one AIC interrupt. The ADT names the
+    /// first for m1n1 (Z13).
     pub const DWC3_DART: [u64; 2] = [0x3_82f0_0000, 0x5_02f0_0000];
+    pub const DWC3_DART_1: [u64; 2] = [0x3_82f8_0000, 0x5_02f8_0000];
+    pub const DWC3_DART_IRQ: [usize; 2] = [781, 861];
     pub const DART_SIZE: u64 = 0x4000;
 }
 
@@ -265,6 +286,11 @@ fn pmgr_devices() -> Vec<u8> {
 
 /// The stream of the test DART that the test device is on.
 pub const TEST_STREAM: usize = 0;
+/// The stream of a DWC3's first DART that its xHCI core does DMA through:
+/// `iommus = <&dwc3_<n>_dart_0 0>, <&dwc3_<n>_dart_1 1>` in the Linux
+/// tree. The second DART's stream 1 has no device behind it (mark D: no
+/// open text says what reaches RAM through it).
+pub const DWC3_STREAM: usize = 0;
 /// The size of the test device's disk.
 pub const TEST_DISK_SIZE: usize = 1 << 20;
 
@@ -441,6 +467,8 @@ pub struct Peripherals {
     /// The register files that only a reset touches, and the virtio-mmio
     /// transports.
     files: Vec<Arc<Mutex<dyn ResetSnapshot>>>,
+    /// The xHCI core of each DWC3 (card Z14), which the poll drives.
+    xhci: Vec<Arc<Mutex<XhciController>>>,
     pub(crate) cores: Arc<Cores>,
     /// The reset address of the first CPU, locked (B5).
     boot_rvbar: u64,
@@ -487,6 +515,11 @@ impl Peripherals {
             uart.receive(&bytes[..count]);
         }
         self.cores.poll();
+        // The transfers that the USB devices NAKed, the network
+        // function's receive among them (card Z14).
+        for xhci in &self.xhci {
+            xhci.lock().poll();
+        }
         let mut events = Events {
             reset: self.wdt.lock().poll(),
             ..Events::default()
@@ -615,10 +648,29 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     Ok(())
 }
 
+/// Whether `nic` is a USB network adapter (card Z14, N20): the function of
+/// the LAN7800 or of the LAN9514, which phase raspi built.
+fn is_usb_nic(nic: &Nic) -> bool {
+    matches!(nic.model, NicModel::Lan7800 | NicModel::Lan9514)
+}
+
+/// The NICs of the description on virtio-mmio (card Z7).
+fn virtio_nics(desc: &MachineDescription) -> impl Iterator<Item = &Nic> {
+    desc.nics.iter().filter(|nic| !is_usb_nic(nic))
+}
+
+/// The USB network adapter in each type C port (card Z14): the first USB
+/// NIC of the description in port 0, the second in port 1.
+fn usb_nics(desc: &MachineDescription) -> impl Iterator<Item = &Nic> {
+    desc.nics.iter().filter(|nic| is_usb_nic(nic))
+}
+
 /// The disks and the NICs of card Z7: each on a virtio-mmio transport, the
-/// disks first, at most 16 together (K9).
+/// disks first, at most 16 together (K9). A NIC of a USB model is an
+/// adapter in a type C port (card Z14): at most one in each, on the stream
+/// attachment.
 fn validate_virtio(desc: &MachineDescription) -> Result<(), VmmError> {
-    if desc.disks.len() + desc.nics.len() > map::VIRTIO_COUNT {
+    if desc.disks.len() + virtio_nics(desc).count() > map::VIRTIO_COUNT {
         return Err(invalid(format!(
             "an apple machine has at most {} disks and NICs together: m1n1 copies 16 \
              virtio-mmio nodes into the Linux tree",
@@ -647,7 +699,25 @@ fn validate_virtio(desc: &MachineDescription) -> Result<(), VmmError> {
             )));
         }
     }
-    for nic in &desc.nics {
+    if usb_nics(desc).count() > map::DWC3.len() {
+        return Err(invalid(format!(
+            "an apple machine has {} type C ports: at most {} USB NICs (lan7800 or lan9514)",
+            map::DWC3.len(),
+            map::DWC3.len()
+        )));
+    }
+    for nic in usb_nics(desc) {
+        let stream = matches!(nic.attachment, NicAttachment::Stream { .. });
+        if nic.rom.is_some() || nic.pci.is_some() || !stream {
+            return Err(invalid(format!(
+                "nic {}: a USB NIC of an apple machine is an adapter in a type C port, on a \
+                 switch socket (`stream`), with no rom and no pci",
+                nic.mac
+            )));
+        }
+        parse_mac(&nic.mac)?;
+    }
+    for nic in virtio_nics(desc) {
         let stream = matches!(
             nic.attachment,
             NicAttachment::Stream { .. } | NicAttachment::StreamVnet { .. }
@@ -655,7 +725,8 @@ fn validate_virtio(desc: &MachineDescription) -> Result<(), VmmError> {
         if !nic.model.is_virtio() || nic.rom.is_some() || nic.pci.is_some() || !stream {
             return Err(invalid(format!(
                 "nic {}: a NIC of an apple machine is a virtio-net NIC on virtio-mmio, on a \
-                 switch socket (`stream` or `stream_vnet`), with no rom and no pci",
+                 switch socket (`stream` or `stream_vnet`), with no rom and no pci, or a USB \
+                 adapter (`lan7800` or `lan9514`)",
                 nic.mac
             )));
         }
@@ -707,7 +778,7 @@ fn virtio_devices(
             .map_err(|e| unavailable("virtio-blk worker")(format!("disk `{}`: {e}", disk.id)))?;
         devices.push((disk.id.clone(), Box::new(worker)));
     }
-    for nic in &desc.nics {
+    for nic in virtio_nics(desc) {
         let id = format!("nic-{}", nic.mac);
         let (NicAttachment::Stream { socket } | NicAttachment::StreamVnet { socket, .. }) =
             &nic.attachment
@@ -875,7 +946,8 @@ pub fn tree(desc: &MachineDescription) -> Node {
     });
     // The virtio-mmio transports of card Z7, each with the AIC interrupt
     // that m1n1 reads as one word (`dt_transfer_virtios`).
-    let arm_io = (0..desc.disks.len() + desc.nics.len()).fold(arm_io, |arm_io, slot| {
+    let slots = desc.disks.len() + virtio_nics(desc).count();
+    let arm_io = (0..slots).fold(arm_io, |arm_io, slot| {
         let (base, irq) = virtio_slot(slot);
         arm_io.with(
             Node::new(&format!("virtio{slot}"))
@@ -1024,6 +1096,122 @@ pub fn build(desc: &MachineDescription, paused: bool) -> Result<Vm, VmmError> {
     Ok(vm)
 }
 
+/// The DWC3 host of a type C port (card Z14): the front end, its xHCI
+/// core, and its two DARTs.
+struct UsbPort {
+    dwc3: Arc<Mutex<Dwc3>>,
+    xhci: Arc<Mutex<XhciController>>,
+    darts: [Arc<Mutex<Dart>>; 2],
+}
+
+/// The MSI sink of a DWC3's xHCI, which no guest can turn on: the front
+/// end has no configuration space for the guest to reach.
+struct NoMsi;
+
+impl vmlab_hv_devices::MsiSink for NoMsi {
+    fn signal(&self, _: vmlab_hv_devices::MsiMessage) {}
+}
+
+/// One AIC interrupt that two devices share, high while either drives it:
+/// the two DARTs of a DWC3 (`t8103.dtsi` gives both the same).
+struct SharedLine {
+    line: Arc<dyn IrqLine>,
+    high: Mutex<u8>,
+}
+
+/// One device's input of a [`SharedLine`].
+struct SharedInput {
+    shared: Arc<SharedLine>,
+    bit: u8,
+}
+
+impl IrqLine for SharedInput {
+    fn set_level(&self, high: bool) {
+        let mut sources = self.shared.high.lock();
+        if high {
+            *sources |= self.bit;
+        } else {
+            *sources &= !self.bit;
+        }
+        self.shared.line.set_level(*sources != 0);
+    }
+}
+
+/// The DWC3 host of type C port `port` (card Z14, N18): the xHCI core with
+/// no device in it but `adapter`, its DMA through stream [`DWC3_STREAM`] of
+/// the first DART, its interrupt the controller's AIC IRQ; and the two
+/// DARTs, with bypass, on their shared IRQ. `adapter` is a USB network
+/// function on the switch (N20), in the first USB 2 root port, where the
+/// xHCI core had its tablet: the port that a high-speed device plugged
+/// into the type C port is on.
+fn usb_port(
+    ram: &GuestRam,
+    aic: &Arc<Mutex<Aic>>,
+    port: usize,
+    adapter: Option<&Nic>,
+) -> Result<UsbPort, VmmError> {
+    let unavailable = |device: &'static str| {
+        move |e: vmlab_hv_devices::DeviceError| VmmError::DeviceUnavailable {
+            device,
+            reason: format!("type C port {port}: {e}"),
+        }
+    };
+    let shared = Arc::new(SharedLine {
+        line: Aic::irq_line(aic, map::DWC3_DART_IRQ[port]),
+        high: Mutex::new(0),
+    });
+    let mut darts = [0, 1].map(|n| {
+        let mut dart = Dart::new(
+            format!("apple/dart-usb{port}-{n}"),
+            ram.device_mem.clone(),
+            true,
+        );
+        dart.set_irq(Arc::new(SharedInput {
+            shared: shared.clone(),
+            bit: 1 << n,
+        }));
+        dart
+    });
+    let window = darts[0]
+        .window(DWC3_STREAM)
+        .map_err(unavailable("dart"))?;
+    let mut xhci = XhciController::new(
+        format!("apple/xhci{port}"),
+        window,
+        Arc::new(NoMsi),
+        Some(Aic::irq_line(aic, map::DWC3_IRQ[port])),
+    );
+    xhci.detach(TABLET_PORT).map_err(unavailable("xhci"))?;
+    if let Some(nic) = adapter {
+        let NicAttachment::Stream { socket } = &nic.attachment else {
+            return Err(invalid("a USB NIC of an apple machine is on a switch socket"));
+        };
+        let connection =
+            Connection::new(Some(socket.clone())).map_err(|e| VmmError::DeviceUnavailable {
+                device: "nic",
+                reason: format!("nic {}: the USB network function: {e}", nic.mac),
+            })?;
+        let mac = parse_mac(&nic.mac)?;
+        let function: Box<dyn UsbDevice> = match nic.model {
+            NicModel::Lan9514 => Box::new(Smsc95xx::new(mac, connection)),
+            _ => Box::new(Lan78xx::new(mac, connection)),
+        };
+        xhci.attach(TABLET_PORT, function)
+            .map_err(unavailable("xhci"))?;
+        log::info!(
+            "apple: the USB network function of nic {} in type C port {port}",
+            nic.mac
+        );
+    }
+    let xhci = Arc::new(Mutex::new(xhci));
+    let dwc3 = Arc::new(Mutex::new(Dwc3::named(xhci.clone(), "apple")));
+    Ok(UsbPort {
+        dwc3,
+        xhci,
+        darts: darts.map(|dart| Arc::new(Mutex::new(dart))),
+    })
+}
+
 /// Build the machine without its vCPU threads.
 pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, VmmError> {
     validate(desc)?;
@@ -1156,6 +1344,24 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         )));
         place(base, map::PHY_BLOCK, block.clone())?;
         files.push(block);
+    }
+
+    // The DWC3 host of each type C port with its two DARTs (card Z14,
+    // N18), and a USB network adapter in it when the description has one
+    // (N20). Each DART comes before the xHCI among the files, so that a
+    // restore has the tables when the controller reads its rings again.
+    let mut adapters = usb_nics(desc);
+    let mut usb = Vec::with_capacity(map::DWC3.len());
+    for port in 0..map::DWC3.len() {
+        let parts = usb_port(&ram, &aic, port, adapters.next())?;
+        place(map::DWC3_DART[port], dart::SIZE, parts.darts[0].clone())?;
+        place(map::DWC3_DART_1[port], dart::SIZE, parts.darts[1].clone())?;
+        place(map::DWC3[port], map::DWC3_SIZE, parts.dwc3.clone())?;
+        files.push(parts.darts[0].clone());
+        files.push(parts.darts[1].clone());
+        files.push(parts.xhci.clone());
+        files.push(parts.dwc3.clone());
+        usb.push(parts);
     }
 
     // The CPU implementation registers of each CPU (H8). The first CPU's
@@ -1366,6 +1572,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             pmgr,
             cpu_impl: cpu_impls,
             files,
+            xhci: usb.into_iter().map(|port| port.xhci).collect(),
             cores,
             boot_rvbar,
         }),
