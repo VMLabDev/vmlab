@@ -71,6 +71,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
+use vmlab_hv_devices::apple::asc::{self, Asc};
 use vmlab_hv_devices::apple::pmgr::{self, PowerManager};
 use vmlab_hv_devices::apple::regfile::{self, Cpufreq, RegisterFile};
 use vmlab_hv_devices::apple::uart::{self, S5lUart};
@@ -160,6 +161,14 @@ pub mod map {
     /// Their interrupts: the last 16 of the AIC's 896, which no node of
     /// `t8103.dtsi` uses (its highest is 704).
     pub const VIRTIO_IRQ: usize = 880;
+    /// The ASC of the test coprocessor of card Z8 (K2, K3): vmlab-hv's own
+    /// address above the virtio-mmio transports, its mailbox at +0x8000.
+    /// No ADT node names it: only a test tree names it to Linux.
+    pub const TEST_ASC: u64 = 0x7_1000_0000;
+    /// The four interrupts of its mailbox, in the order of a Linux node:
+    /// the four below the virtio-mmio transports', which no node of
+    /// `t8103.dtsi` uses.
+    pub const TEST_ASC_IRQ: usize = VIRTIO_IRQ - 4;
 }
 
 /// The place and the interrupt of virtio-mmio transport `slot`.
@@ -883,6 +892,23 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         place(base, mmio::SIZE, transport.clone())?;
         files.push(transport);
     }
+
+    // The test coprocessor of card Z8 behind its ASC mailbox (K2, K3). It
+    // sees guest physical addresses: no DART stands in front of it.
+    let dma: vmlab_hv_devices::apple::rtkit::Dma = {
+        let mem = ram.device_mem.clone();
+        Arc::new(move |address, bytes: &[u8]| {
+            use vm_memory::{Bytes, GuestAddress};
+            mem.write_slice(bytes, GuestAddress(address)).is_ok()
+        })
+    };
+    let mut test_asc = Asc::test_coprocessor(format!("apple/asc@{:x}", map::TEST_ASC), dma);
+    test_asc
+        .mailbox()
+        .set_irqs(std::array::from_fn(|n| Aic::irq_line(&aic, map::TEST_ASC_IRQ + n)));
+    let test_asc = Arc::new(Mutex::new(test_asc));
+    place(map::TEST_ASC, asc::SIZE, test_asc.clone())?;
+    files.push(test_asc);
 
     let pci_root = Arc::new(Mutex::new(PciRoot::virt(0)));
     let bars = pci_root.lock().save_bar_states();

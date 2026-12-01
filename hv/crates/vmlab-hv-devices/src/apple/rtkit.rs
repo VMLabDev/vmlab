@@ -1,0 +1,489 @@
+//! The RTKit protocol of the Apple M1's coprocessors (phase asahi K3, N10,
+//! card Z8): what every coprocessor firmware speaks first on its mailbox,
+//! as a state machine in Rust. No firmware runs (D1).
+//!
+//! Sources: W4, Linux's `drivers/soc/apple/rtkit.c` (the endpoints, the
+//! management messages and their fields, the power states, the buffer
+//! requests of the system log, the crash log and the I/O report, the
+//! entries of the system log, the versions 11 and 12) and its users'
+//! order of boot, shutdown, idle, quiesce and wake. Read for facts,
+//! nothing copied. The conversation is modelled as the open driver holds
+//! it: where the driver does not say what the coprocessor does, the
+//! choice below is ours (mark D).
+//!
+//! The conversation:
+//!
+//! - **Start** (the ASC's CPU starts): the coprocessor sends `HELLO` with
+//!   the versions 11 to 12. The AP answers `HELLO_REPLY` with one version.
+//! - **The endpoint map**: one `EPMAP` message for each group of 32
+//!   endpoints that holds one, the last with `LAST`. The AP answers each,
+//!   with `MORE` until the last.
+//! - **The start of each endpoint** (`STARTEP`). When the AP starts a
+//!   service endpoint the coprocessor asks it for a buffer: the crash log
+//!   with a `CRASH` message of a size and no address, the system log and
+//!   the I/O report with a buffer request; the system log also says how
+//!   many entries of how many bytes it has. The AP answers each request
+//!   with the address of the buffer it allocated.
+//! - **On**: when every service endpoint is started and has its buffer,
+//!   the coprocessor acknowledges the IOP power state `ON`. The AP sets
+//!   its own power state `ON`, which the coprocessor acknowledges, and then
+//!   writes an entry into its system log.
+//! - **Power states**: `SLEEP`, `QUIESCED` and `OFF` of the IOP lose the
+//!   coprocessor's context: the AP frees the buffers and forgets the
+//!   endpoints (`apple_rtkit_reinit`), so the coprocessor forgets them too.
+//!   `IDLE` keeps it. `INIT` (the AP's wake) from `IDLE` is acknowledged
+//!   with `ON`; from `SLEEP` or `QUIESCED` the coprocessor starts the
+//!   conversation again with `HELLO`; from `OFF` it does not answer, as
+//!   the driver's "cannot be restarted" says (mark D).
+//! - **Stop** (the ASC's CPU stops): everything is forgotten, and messages
+//!   that were not yet in the mailbox are lost.
+//!
+//! The messages of the application endpoints (0x20 and above) go to the
+//! caller ([`Rtkit::receive`]), the coprocessor's function.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+
+/// The coprocessor writes guest memory at an address the AP gave it:
+/// `false` when nothing is there. The test coprocessor sees physical
+/// addresses; a coprocessor behind a DART (Z9) gets a wrapper.
+pub type Dma = Arc<dyn Fn(u64, &[u8]) -> bool + Send + Sync>;
+
+/// The system endpoints.
+pub const EP_MGMT: u8 = 0;
+pub const EP_CRASHLOG: u8 = 1;
+pub const EP_SYSLOG: u8 = 2;
+pub const EP_DEBUG: u8 = 3;
+pub const EP_IOREPORT: u8 = 4;
+pub const EP_OSLOG: u8 = 8;
+/// The first application endpoint.
+pub const EP_APP: u8 = 0x20;
+
+/// The management messages: the type in bits 59 to 52.
+pub const MGMT_HELLO: u64 = 1;
+pub const MGMT_HELLO_REPLY: u64 = 2;
+pub const MGMT_STARTEP: u64 = 5;
+pub const MGMT_SET_IOP_PWR_STATE: u64 = 6;
+pub const MGMT_SET_IOP_PWR_STATE_ACK: u64 = 7;
+pub const MGMT_EPMAP: u64 = 8;
+pub const MGMT_SET_AP_PWR_STATE: u64 = 0xb;
+
+/// The bits of `EPMAP` and its reply.
+pub const EPMAP_LAST: u64 = 1 << 51;
+pub const EPMAP_MORE: u64 = 1;
+/// The flag of `STARTEP`.
+pub const STARTEP_FLAG: u64 = 1 << 1;
+
+/// The power states.
+pub const PWR_OFF: u16 = 0x00;
+pub const PWR_SLEEP: u16 = 0x01;
+pub const PWR_IDLE: u16 = 0x201;
+pub const PWR_QUIESCED: u16 = 0x10;
+pub const PWR_ON: u16 = 0x20;
+pub const PWR_INIT: u16 = 0x220;
+
+/// The versions of the protocol the coprocessor offers.
+pub const MIN_VERSION: u16 = 11;
+pub const MAX_VERSION: u16 = 12;
+
+/// The service messages: the type in bits 59 to 52.
+pub const BUFFER_REQUEST: u64 = 1;
+pub const CRASHLOG_CRASH: u64 = 1;
+pub const SYSLOG_LOG: u64 = 5;
+pub const SYSLOG_INIT: u64 = 8;
+
+/// The buffers the coprocessor asks for, in 4K pages, and the shape of its
+/// system log: vmlab-hv's own numbers (mark D).
+pub const BUFFER_PAGES: u64 = 1;
+pub const SYSLOG_ENTRIES: u64 = 8;
+pub const SYSLOG_MSG_SIZE: u64 = 0x80;
+/// The context of each entry of the system log.
+pub const SYSLOG_CONTEXT: &str = "vmlab-hv";
+
+/// The type field of a message.
+pub fn kind(msg: u64) -> u64 {
+    (msg >> 52) & 0xff
+}
+
+/// A message with its type field.
+pub fn with_kind(kind: u64, rest: u64) -> u64 {
+    (rest & !(0xff << 52)) | (kind << 52)
+}
+
+/// The power state field of a management message.
+pub fn power(msg: u64) -> u16 {
+    msg as u16
+}
+
+/// Where the conversation is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Phase {
+    /// The CPU of the coprocessor does not run.
+    #[default]
+    Stopped,
+    /// `HELLO` was sent.
+    Hello,
+    /// The endpoint map, from the group `next` on.
+    Map { next: u8 },
+    /// The map is acknowledged: the AP starts the endpoints.
+    Starting,
+    /// The IOP power state `ON` was acknowledged.
+    Running,
+    /// The IOP is in a power state that lost the context.
+    Asleep,
+}
+
+/// A buffer the AP gave a service endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Buffer {
+    pub iova: u64,
+    pub size: u64,
+}
+
+/// What a snapshot keeps of the conversation.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct RtkitState {
+    pub phase: Phase,
+    pub version: u16,
+    pub iop: u16,
+    pub ap: u16,
+    /// The endpoints the AP started.
+    pub started: Vec<u8>,
+    /// The buffers of the service endpoints.
+    pub buffers: BTreeMap<u8, Buffer>,
+    /// The next entry of the system log.
+    pub syslog_index: u64,
+    /// How many times the AP set its power state `ON`.
+    pub ap_on: u64,
+    /// The messages for the AP that are not yet in the mailbox: the
+    /// endpoint and the first half.
+    pub outbox: VecDeque<(u8, u64)>,
+}
+
+/// A coprocessor's side of RTKit.
+pub struct Rtkit {
+    state: RtkitState,
+    /// The application endpoints of the coprocessor.
+    apps: Vec<u8>,
+    dma: Dma,
+    name: String,
+}
+
+/// The service endpoints the coprocessor has, each of which asks for a
+/// buffer when it starts.
+pub const SERVICES: [u8; 3] = [EP_CRASHLOG, EP_SYSLOG, EP_IOREPORT];
+
+impl Rtkit {
+    /// A coprocessor with the service endpoints and the application
+    /// endpoints `apps`, writing guest memory through `dma`.
+    pub fn new(name: impl Into<String>, apps: &[u8], dma: Dma) -> Self {
+        assert!(apps.iter().all(|ep| *ep >= EP_APP));
+        Self {
+            state: RtkitState::default(),
+            apps: apps.to_vec(),
+            dma,
+            name: name.into(),
+        }
+    }
+
+    /// Every endpoint of the map.
+    fn endpoints(&self) -> Vec<u8> {
+        SERVICES.iter().chain(&self.apps).copied().collect()
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.state.phase
+    }
+
+    pub fn iop_power(&self) -> u16 {
+        self.state.iop
+    }
+
+    pub fn ap_power(&self) -> u16 {
+        self.state.ap
+    }
+
+    /// Whether the AP started endpoint `ep`.
+    pub fn is_started(&self, ep: u8) -> bool {
+        self.state.started.contains(&ep)
+    }
+
+    /// The buffer of service endpoint `ep`.
+    pub fn buffer(&self, ep: u8) -> Option<Buffer> {
+        self.state.buffers.get(&ep).copied()
+    }
+
+    /// The next message for the AP.
+    pub fn take(&mut self) -> Option<(u8, u64)> {
+        self.state.outbox.pop_front()
+    }
+
+    /// Whether a message for the AP waits.
+    pub fn has_outgoing(&self) -> bool {
+        !self.state.outbox.is_empty()
+    }
+
+    fn send(&mut self, ep: u8, msg: u64) {
+        self.state.outbox.push_back((ep, msg));
+    }
+
+    fn mgmt(&mut self, kind: u64, rest: u64) {
+        self.send(EP_MGMT, with_kind(kind, rest));
+    }
+
+    /// The CPU of the coprocessor starts: the conversation begins.
+    pub fn start(&mut self) {
+        self.state = RtkitState {
+            ap_on: self.state.ap_on,
+            syslog_index: self.state.syslog_index,
+            ..RtkitState::default()
+        };
+        self.hello();
+    }
+
+    fn hello(&mut self) {
+        self.state.phase = Phase::Hello;
+        self.state.iop = PWR_INIT;
+        self.state.started.clear();
+        self.state.buffers.clear();
+        self.mgmt(
+            MGMT_HELLO,
+            u64::from(MIN_VERSION) | (u64::from(MAX_VERSION) << 16),
+        );
+    }
+
+    /// The CPU of the coprocessor stops: everything is forgotten.
+    pub fn stop(&mut self) {
+        self.state = RtkitState {
+            ap_on: self.state.ap_on,
+            syslog_index: self.state.syslog_index,
+            ..RtkitState::default()
+        };
+    }
+
+    /// A message of the AP to the coprocessor's endpoint `ep`. A message of
+    /// a started application endpoint comes back to the caller.
+    pub fn receive(&mut self, ep: u8, msg: u64) -> Option<(u8, u64)> {
+        if self.state.phase == Phase::Stopped {
+            log::warn!("{}: a message to endpoint {ep:#x} while the CPU is stopped", self.name);
+            return None;
+        }
+        match ep {
+            EP_MGMT => self.management(msg),
+            EP_CRASHLOG | EP_SYSLOG | EP_IOREPORT => self.service(ep, msg),
+            _ if self.apps.contains(&ep) && self.is_started(ep) => return Some((ep, msg)),
+            _ => log::warn!(
+                "{}: a message {msg:#x} to endpoint {ep:#x}, which is not started",
+                self.name
+            ),
+        }
+        None
+    }
+
+    /// A message of the coprocessor's function on application endpoint
+    /// `ep`. `false`: the endpoint is not started, and it is not sent.
+    pub fn send_app(&mut self, ep: u8, msg: u64) -> bool {
+        if !self.apps.contains(&ep) || !self.is_started(ep) {
+            return false;
+        }
+        self.send(ep, msg);
+        true
+    }
+
+    fn management(&mut self, msg: u64) {
+        match kind(msg) {
+            MGMT_HELLO_REPLY => {
+                let (min, max) = (msg as u16, (msg >> 16) as u16);
+                if self.state.phase != Phase::Hello
+                    || min != max
+                    || !(MIN_VERSION..=MAX_VERSION).contains(&min)
+                {
+                    log::warn!(
+                        "{}: HELLO_REPLY {msg:#x} in {:?}: no answer",
+                        self.name,
+                        self.state.phase
+                    );
+                    return;
+                }
+                self.state.version = min;
+                self.epmap(0);
+            }
+            MGMT_EPMAP => {
+                let Phase::Map { next } = self.state.phase else {
+                    log::warn!("{}: an EPMAP reply out of turn", self.name);
+                    return;
+                };
+                if msg & EPMAP_LAST != 0 {
+                    self.state.phase = Phase::Starting;
+                    self.ready();
+                } else if msg & EPMAP_MORE != 0 {
+                    self.epmap(next);
+                }
+            }
+            MGMT_STARTEP => {
+                let ep = (msg >> 32) as u8;
+                if !self.endpoints().contains(&ep) {
+                    log::warn!("{}: STARTEP of endpoint {ep:#x}, which it lacks", self.name);
+                    return;
+                }
+                if !self.state.started.contains(&ep) {
+                    self.state.started.push(ep);
+                }
+                match ep {
+                    EP_CRASHLOG => {
+                        self.send(ep, with_kind(CRASHLOG_CRASH, BUFFER_PAGES << 44));
+                    }
+                    EP_SYSLOG => {
+                        self.send(ep, with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44));
+                        self.send(
+                            ep,
+                            with_kind(SYSLOG_INIT, SYSLOG_ENTRIES | (SYSLOG_MSG_SIZE << 24)),
+                        );
+                    }
+                    EP_IOREPORT => {
+                        self.send(ep, with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44));
+                    }
+                    _ => {}
+                }
+                self.ready();
+            }
+            MGMT_SET_IOP_PWR_STATE => self.iop_power_state(power(msg)),
+            MGMT_SET_AP_PWR_STATE => {
+                let state = power(msg);
+                self.state.ap = state;
+                self.mgmt(MGMT_SET_AP_PWR_STATE, u64::from(state));
+                if state == PWR_ON && self.state.iop == PWR_ON {
+                    self.state.ap_on += 1;
+                    let line = format!("the test coprocessor is on ({})", self.state.ap_on);
+                    self.syslog(&line);
+                }
+            }
+            other => log::warn!(
+                "{}: an unknown management message {msg:#x} (type {other:#x})",
+                self.name
+            ),
+        }
+    }
+
+    /// The `EPMAP` message of the first group at or after `group` that
+    /// holds an endpoint.
+    fn epmap(&mut self, group: u8) {
+        let endpoints = self.endpoints();
+        let groups: Vec<u8> = (0..8u8)
+            .filter(|g| endpoints.iter().any(|ep| ep / 32 == *g))
+            .collect();
+        let Some(&base) = groups.iter().find(|g| **g >= group) else {
+            return;
+        };
+        let bitmap = endpoints
+            .iter()
+            .filter(|ep| *ep / 32 == base)
+            .fold(0u64, |bits, ep| bits | 1 << (ep % 32));
+        let last = groups.last() == Some(&base);
+        self.state.phase = Phase::Map { next: base + 1 };
+        self.mgmt(
+            MGMT_EPMAP,
+            bitmap | (u64::from(base) << 32) | if last { EPMAP_LAST } else { 0 },
+        );
+    }
+
+    /// When every service endpoint is started and has its buffer, the IOP
+    /// is on.
+    fn ready(&mut self) {
+        if self.state.phase != Phase::Starting {
+            return;
+        }
+        if SERVICES
+            .iter()
+            .all(|ep| self.is_started(*ep) && self.state.buffers.contains_key(ep))
+        {
+            self.state.phase = Phase::Running;
+            self.state.iop = PWR_ON;
+            self.mgmt(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON));
+        }
+    }
+
+    fn iop_power_state(&mut self, state: u16) {
+        match state {
+            PWR_INIT => match self.state.iop {
+                PWR_IDLE | PWR_ON => {
+                    self.state.iop = PWR_ON;
+                    self.state.phase = Phase::Running;
+                    self.mgmt(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON));
+                }
+                PWR_SLEEP | PWR_QUIESCED => self.hello(),
+                PWR_OFF => log::warn!("{}: a wake from OFF: no answer", self.name),
+                _ => log::warn!("{}: a wake while it starts: no answer", self.name),
+            },
+            PWR_SLEEP | PWR_QUIESCED | PWR_OFF => {
+                self.state.iop = state;
+                self.state.phase = Phase::Asleep;
+                self.state.started.clear();
+                self.state.buffers.clear();
+                self.mgmt(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(state));
+            }
+            _ => {
+                self.state.iop = state;
+                self.mgmt(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(state));
+            }
+        }
+    }
+
+    fn service(&mut self, ep: u8, msg: u64) {
+        match kind(msg) {
+            BUFFER_REQUEST => {
+                // The answer to a buffer request, and to the crash log's
+                // first `CRASH` (the same type): the size in pages and the
+                // address.
+                let buffer = Buffer {
+                    iova: msg & ((1 << 44) - 1),
+                    size: ((msg >> 44) & 0xff) << 12,
+                };
+                if buffer.iova == 0 || buffer.size == 0 {
+                    log::warn!("{}: endpoint {ep:#x} got no buffer ({msg:#x})", self.name);
+                    return;
+                }
+                self.state.buffers.insert(ep, buffer);
+                self.ready();
+            }
+            SYSLOG_LOG if ep == EP_SYSLOG => {}
+            0x8 | 0xc if ep == EP_IOREPORT => {}
+            _ => log::warn!(
+                "{}: an unknown message {msg:#x} to endpoint {ep:#x}",
+                self.name
+            ),
+        }
+    }
+
+    /// Write `line` into the next entry of the system log and say so. An
+    /// entry: 8 bytes, 24 of context, then the message.
+    fn syslog(&mut self, line: &str) {
+        let Some(buffer) = self.buffer(EP_SYSLOG) else {
+            return;
+        };
+        let index = self.state.syslog_index % SYSLOG_ENTRIES;
+        let entry_size = 0x20 + SYSLOG_MSG_SIZE;
+        let mut entry = vec![0u8; entry_size as usize];
+        let context = SYSLOG_CONTEXT.as_bytes();
+        entry[8..8 + context.len()].copy_from_slice(context);
+        let text = &line.as_bytes()[..line.len().min(SYSLOG_MSG_SIZE as usize - 1)];
+        entry[0x20..0x20 + text.len()].copy_from_slice(text);
+        if (index + 1) * entry_size > buffer.size || !(self.dma)(buffer.iova + index * entry_size, &entry) {
+            log::warn!("{}: the system log's buffer cannot take an entry", self.name);
+            return;
+        }
+        self.state.syslog_index += 1;
+        self.send(EP_SYSLOG, with_kind(SYSLOG_LOG, index));
+    }
+
+    pub fn save(&self) -> RtkitState {
+        self.state.clone()
+    }
+
+    pub fn restore(&mut self, state: RtkitState) {
+        self.state = state;
+    }
+}
+
+#[cfg(test)]
+mod tests;
