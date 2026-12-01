@@ -1410,7 +1410,8 @@ fn linux_perf_counts_instructions_and_takes_the_overflow_fiq_of_the_apple_pmu() 
 /// with no error on its way. Linux probes the two port controllers on the
 /// first bus and reports a port and a partner, the device in it, for each:
 /// `port0`, `port0-partner`, `port1` and `port1-partner` in
-/// `/sys/class/typec`, each port the data host.
+/// `/sys/class/typec`, each port the data host and the power source, and
+/// each partner without power delivery.
 #[test]
 #[cfg_attr(
     vmlab_ci_no_host_assets,
@@ -1478,7 +1479,7 @@ fn linux_reports_a_device_on_each_type_c_port() {
         &mut machine,
         &mut serial,
         &mut n,
-        "for p in port0 port1; do echo $p $(cat /sys/class/typec/$p/data_role) $(cat /sys/class/typec/$p/power_role) $(cat /sys/class/typec/$p/orientation); done",
+        "for p in port0 port1; do echo $p $(cat /sys/class/typec/$p/data_role) $(cat /sys/class/typec/$p/power_role) $(cat /sys/class/typec/$p-partner/supports_usb_power_delivery); done",
     );
     eprintln!("== roles ==\n{roles}");
     for port in ["port0", "port1"] {
@@ -1488,7 +1489,10 @@ fn linux_reports_a_device_on_each_type_c_port() {
             .unwrap_or_else(|| panic!("no roles of {port}\n{roles}"));
         assert!(line.contains("[host]"), "{port} is the data host: {line}");
         assert!(line.contains("[source]"), "{port} is the power source: {line}");
-        assert!(line.contains("normal"), "{port} has a plug in it: {line}");
+        assert!(
+            line.trim_end().ends_with(" no"),
+            "the partner in {port} has no power delivery: {line}"
+        );
     }
     let clients = shell(
         &mut machine,
