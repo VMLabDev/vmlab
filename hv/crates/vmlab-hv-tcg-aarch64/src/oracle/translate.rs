@@ -207,6 +207,56 @@ impl Tables {
         Some(entries)
     }
 
+    /// `count` tables of the granule side by side, aligned to their whole
+    /// size: the first level of stage 2 that resolves more bits than one
+    /// table holds (card Z20 of phase asahi, E9).
+    fn concatenated(&mut self, granule: u32, count: u64) -> Option<u64> {
+        let size = (count << granule).max(SLOT_BYTES);
+        let at = self.next.next_multiple_of(size);
+        if at + size > self.end {
+            return None;
+        }
+        self.next = at + size;
+        for index in 0..count {
+            self.tables.push((at + (index << granule), granule));
+        }
+        Some(at)
+    }
+
+    /// As `path`, for a walk of stage 2 that starts at the level `start`,
+    /// whose first table resolves `first_bits` bits of `ipa`.
+    fn path_from(
+        &mut self,
+        root: u64,
+        granule: u32,
+        (start, first_bits): (u32, u32),
+        ipa: u64,
+        leaf: u32,
+    ) -> Option<Vec<u64>> {
+        let stride = granule - 3;
+        let mut table = root;
+        let mut entries = Vec::new();
+        for level in start..=leaf {
+            let shift = granule + stride * (3 - level);
+            let bits = if level == start { first_bits } else { stride };
+            let entry = table + ((ipa >> shift) & ((1 << bits) - 1)) * 8;
+            entries.push(entry);
+            if level == leaf {
+                break;
+            }
+            let descriptor = self.get(entry);
+            if descriptor == 0 {
+                table = self.table(granule)?;
+                self.set(entry, table | 3);
+            } else if descriptor & 3 == 3 {
+                table = descriptor & ADDRESS & !((1u64 << granule) - 1);
+            } else {
+                return None;
+            }
+        }
+        Some(entries)
+    }
+
     /// The tables as memory: address and bytes.
     fn memory(&self) -> Vec<(u64, Vec<u8>)> {
         self.tables
@@ -257,6 +307,30 @@ pub struct Image {
     pub probes: Vec<Probe>,
     /// The granule of each half of the address space, by its shift.
     pub granules: [u32; 2],
+    /// The controls of stage 2, for the group `el2-s2`.
+    pub stage2: Option<Stage2Controls>,
+}
+
+/// What the prelude of an image of the group `el2-s2` writes at EL2 (card
+/// Z20 of phase asahi, E9).
+#[derive(Clone, Copy, Debug)]
+pub struct Stage2Controls {
+    pub vtcr: u64,
+    pub vttbr: u64,
+    pub hcr: u64,
+    pub cnthctl: u64,
+    /// The granule of stage 2, by its shift.
+    pub granule: u32,
+}
+
+/// HCR_EL2.E2H and RW, which every value of the group `el2-s2` has.
+const E2H: u64 = crate::sysreg::HCR_E2H;
+const RW: u64 = crate::sysreg::HCR_RW;
+
+/// The encoding of the register named `name` in the table.
+#[allow(non_snake_case)]
+fn ROWS_OF(name: &str) -> u16 {
+    crate::sysreg::ROWS[crate::sysreg::index(name)].encoding
 }
 
 /// The vector table of a stream with the MMU on. An instruction abort
@@ -407,9 +481,45 @@ struct Builder<'a> {
     probes: Vec<Probe>,
     /// A probe maps the `RET` page already.
     stub_mapped: bool,
+    /// Stage 2 of the group `el2-s2`: its shape, and the descriptor of each
+    /// page of the image by the address of the page.
+    stage2: Option<Stage2Plan>,
+    stage2_pages: BTreeMap<u64, u64>,
 }
 
+/// The shape of the tables of stage 2 of an image (card Z20 of phase asahi,
+/// E9): the first table, the granule, the first level and the bits that it
+/// resolves, and VTCR_EL2 without its random bits.
+#[derive(Clone, Copy, Debug)]
+struct Stage2Plan {
+    root: u64,
+    granule: u32,
+    start: u32,
+    first_bits: u32,
+    vtcr: u64,
+    /// The tables of stage 1 that existed when stage 2 was made: the slots
+    /// after them hold only tables of the probes and of stage 2.
+    slots_before: u64,
+}
+
+/// The MemAttr of a descriptor of stage 2 for Normal memory, Write-Back.
+const S2_NORMAL: u64 = 0b1111 << 2;
+/// S2AP: read, write.
+const S2_READ: u64 = 1 << 6;
+const S2_WRITE: u64 = 1 << 7;
+/// The access flag, and Inner Shareable.
+const S2_AF: u64 = 1 << 10;
+const S2_INNER: u64 = 3 << 8;
+/// XN of Armv8.0.
+const S2_XN: u64 = 1 << 54;
+
 impl Builder<'_> {
+    /// The stream runs at EL2 (the group `el2-mmu`). The group `el2-s2`
+    /// starts at EL2 too, and runs its stream at EL1 under stage 2.
+    fn at_el2(&self) -> bool {
+        self.generator.el2 && !self.generator.stage2
+    }
+
     fn below(&mut self, bound: u64) -> u64 {
         self.generator.rng.below(bound)
     }
@@ -780,6 +890,8 @@ impl Generator {
             output_bits,
             probes: Vec::new(),
             stub_mapped: false,
+            stage2: None,
+            stage2_pages: BTreeMap::new(),
         };
         let roots = [
             builder
@@ -813,6 +925,11 @@ impl Generator {
             TABLES_BYTES,
             1 << 10 | 3 << 53,
         );
+        // The tables of stage 2 (group `el2-s2`), before the probes take
+        // the room of the area.
+        if builder.generator.stage2 {
+            builder.stage2_tables(layout);
+        }
         // The probes of the lower half are above the RAM and below 2 GiB.
         // Those of the upper half are in its last GiB.
         builder.probes(roots[0], granules[0], input[0], 0x6000_0000, 12);
@@ -878,7 +995,8 @@ impl Generator {
         // At EL2 for the group `el2-mmu` (card Z4 of phase asahi, E8): the
         // image sets E2H and TGE first, and the EL1 names below reach the
         // registers of the regime EL2&0.
-        let el2 = builder.generator.el2;
+        let el2 = builder.at_el2();
+        let stage2 = builder.generator.stage2;
         let exit_spsr = if el2 {
             [0x3c9, 0x3c8, 0x009, 0x149][builder.below(4) as usize]
         } else {
@@ -892,15 +1010,54 @@ impl Generator {
             words.extend(asm::load(16, value));
             words.push(asm::msr(register, 16));
         };
-        write(&mut words, reg::VBAR_EL1, layout.base);
-        // FP and AdvSIMD at both levels, for the vector loads and stores.
-        write(&mut words, reg::CPACR_EL1, 3 << 20);
-        write(&mut words, reg::MAIR_EL1, controls.mair);
-        write(&mut words, reg::TCR_EL1, controls.tcr);
-        write(&mut words, reg::TTBR0_EL1, controls.ttbr[0]);
-        write(&mut words, reg::TTBR1_EL1, controls.ttbr[1]);
-        write(&mut words, reg::SCTLR_EL1, controls.sctlr);
-        words.push(asm::ISB);
+        let mut stage2_controls = None;
+        if stage2 {
+            // The group `el2-s2` (card Z20 of phase asahi, E9): the vector
+            // table of EL2 follows that of EL1, and the prelude at EL2 makes
+            // the tables of stage 2, writes the controls of EL1 by their
+            // `_EL12` names, turns stage 2 and the traps of HCR_EL2 on and
+            // returns to the stream at EL1. The handlers of the table of
+            // EL1 run at EL2 the same: with E2H set their EL1 names reach
+            // ESR_EL2, ELR_EL2 and SPSR_EL2.
+            words.extend(vector_table(exit_spsr, !profile.strict));
+            let made = builder.stage2_controls(layout);
+            stage2_controls = Some(made);
+            let named = |name: &str| ROWS_OF(name);
+            write(&mut words, named("HCR_EL2"), E2H | RW);
+            words.push(asm::ISB);
+            write(&mut words, named("VBAR_EL2"), layout.base + VECTORS_BYTES);
+            write(&mut words, named("CPTR_EL2"), 3 << 20);
+            write(&mut words, named("CNTHCTL_EL2"), made.cnthctl);
+            write(&mut words, named("MDCR_EL2"), 0);
+            write(&mut words, named("VTCR_EL2"), made.vtcr);
+            write(&mut words, named("VTTBR_EL2"), made.vttbr);
+            write(&mut words, named("VBAR_EL12"), layout.base);
+            write(&mut words, named("CPACR_EL12"), 3 << 20);
+            write(&mut words, named("MAIR_EL12"), controls.mair);
+            write(&mut words, named("TCR_EL12"), controls.tcr);
+            write(&mut words, named("TTBR0_EL12"), controls.ttbr[0]);
+            write(&mut words, named("TTBR1_EL12"), controls.ttbr[1]);
+            write(&mut words, named("SCTLR_EL12"), controls.sctlr);
+            write(&mut words, named("HCR_EL2"), made.hcr);
+            // EL1 with SP_EL1 and every interrupt masked, at the stream.
+            write(&mut words, named("SPSR_EL2"), 0x3c5);
+            // ELR_EL2: the instruction after the `ERET`.
+            let at = layout.base + 4 * words.len() as u64;
+            let adr = builder.generator.adr(16, at, at + 12);
+            words.push(adr.expect("an ADR reaches 12 bytes on"));
+            words.push(asm::msr(named("ELR_EL2"), 16));
+            words.push(asm::ERET);
+        } else {
+            write(&mut words, reg::VBAR_EL1, layout.base);
+            // FP and AdvSIMD at both levels, for the vector loads and stores.
+            write(&mut words, reg::CPACR_EL1, 3 << 20);
+            write(&mut words, reg::MAIR_EL1, controls.mair);
+            write(&mut words, reg::TCR_EL1, controls.tcr);
+            write(&mut words, reg::TTBR0_EL1, controls.ttbr[0]);
+            write(&mut words, reg::TTBR1_EL1, controls.ttbr[1]);
+            write(&mut words, reg::SCTLR_EL1, controls.sctlr);
+            words.push(asm::ISB);
+        }
         let limit = (CODE_BYTES / 4) as usize - 64;
         let mut items = 0;
         let mut enabled = true;
@@ -933,15 +1090,218 @@ impl Generator {
         memory.extend(builder.tables.memory());
         Image {
             memory,
-            start: layout.base + VECTORS_BYTES,
+            start: layout.base + VECTORS_BYTES * if stage2 { 2 } else { 1 },
             controls,
             probes: builder.probes,
             granules,
+            stage2: stage2_controls,
         }
     }
 }
 
 impl Builder<'_> {
+    /// The tables of stage 2 of an image of the group `el2-s2` (card Z20 of
+    /// phase asahi, E9), as identity: the code and the `RET` page for
+    /// reading and execution, the tables of the area for reading and
+    /// writing, the pages of the window each with a random descriptor,
+    /// the rest of the RAM in blocks for reading, and, in half of the
+    /// images, a block beyond the RAM, where an access is an external
+    /// abort. Every other IPA has no descriptor. The first level resolves
+    /// up to four bits more than one table holds in some images.
+    fn stage2_tables(&mut self, layout: Layout) {
+        let granule = self.profile.granules[self.below(self.profile.granules.len() as u64) as usize];
+        // T0SZ and SL0 of each granule: the input size and the first level.
+        let shapes: &[(u32, u32)] = match granule {
+            12 => &[(25, 1), (24, 1)],
+            14 => &[(28, 1), (25, 1), (24, 2)],
+            _ => &[(25, 1), (22, 1)],
+        };
+        let (tsz, sl0) = shapes[self.below(shapes.len() as u64) as usize];
+        let input = 64 - tsz;
+        let stride = granule - 3;
+        let start = if granule == 12 { 2 - sl0 } else { 3 - sl0 };
+        let first_bits = input - granule - stride * (3 - start);
+        let count = 1u64 << first_bits.saturating_sub(stride);
+        let root = self
+            .tables
+            .concatenated(granule, count)
+            .expect("an area with the tables of stage 1 of the code has room");
+        let tg0 = match granule {
+            12 => 0,
+            16 => 1,
+            _ => 2,
+        };
+        // PS: 40 bits, and 48 where the input is wider.
+        let ps = if input > 40 { 5 } else { 2 };
+        let vtcr = u64::from(tsz) | u64::from(sl0) << 6 | tg0 << 14 | ps << 16 | 1 << 31;
+        let plan = Stage2Plan {
+            root,
+            granule,
+            start,
+            first_bits,
+            vtcr,
+            slots_before: 0,
+        };
+        self.stage2 = Some(plan);
+        let page = 1u64 << granule;
+        let block = 1u64 << (granule + stride);
+        let image = (layout.base & !(block - 1), (layout.base + 0x40_0000).next_multiple_of(block));
+        // The RAM of the machine: 64 MiB at 1 GiB.
+        let (ram, ram_end) = (0x4000_0000u64, 0x4400_0000u64);
+        let mut at = ram;
+        while at < ram_end {
+            if (image.0..image.1).contains(&at) {
+                at += block;
+                continue;
+            }
+            self.stage2_map(at, 2, at | S2_NORMAL | S2_READ | S2_INNER | S2_AF | 1);
+            at += block;
+        }
+        let mut at = image.0;
+        while at < image.1 {
+            let code = (layout.base..layout.stub() + STUB_BYTES).contains(&at);
+            let window = (layout.window()..layout.window() + WINDOW_BYTES).contains(&at);
+            let tables = (layout.tables()..layout.tables() + TABLES_BYTES).contains(&at);
+            let descriptor = if code {
+                at | S2_NORMAL | S2_READ | S2_INNER | S2_AF | 3
+            } else if tables {
+                at | S2_NORMAL | S2_READ | S2_WRITE | S2_INNER | S2_AF | S2_XN | 3
+            } else if window {
+                self.stage2_window_page(layout, at, page)
+            } else {
+                at | S2_NORMAL | S2_READ | S2_INNER | S2_AF | 3
+            };
+            if let Some(entry) = self.stage2_map(at, 3, descriptor) {
+                self.stage2_pages.insert(at, entry);
+            }
+            at += page;
+        }
+        // Beyond the RAM, where the probes find an external abort.
+        if self.chance(1, 2) {
+            let beyond = (layout.base + 0x0800_0000) & !(block - 1);
+            self.stage2_map(beyond, 2, beyond | S2_NORMAL | S2_READ | S2_WRITE | S2_AF | 1);
+        }
+        if let Some(plan) = &mut self.stage2 {
+            plan.slots_before = self.tables.next;
+        }
+    }
+
+    /// Put `descriptor` at `level` of stage 2 for `ipa`. The address of
+    /// its entry, `None` where the area has no room.
+    fn stage2_map(&mut self, ipa: u64, level: u32, descriptor: u64) -> Option<u64> {
+        let plan = self.stage2?;
+        let entries = self.tables.path_from(
+            plan.root,
+            plan.granule,
+            (plan.start, plan.first_bits),
+            ipa,
+            level,
+        )?;
+        let leaf = *entries.last()?;
+        self.tables.set(leaf, descriptor);
+        Some(leaf)
+    }
+
+    /// A random descriptor of stage 2 for a page of the window: mostly for
+    /// reading and writing, some for reading alone, without either, without
+    /// the access flag, invalid, Device memory, or another page of the
+    /// window.
+    fn stage2_window_page(&mut self, layout: Layout, at: u64, page: u64) -> u64 {
+        let normal = S2_NORMAL | S2_INNER | S2_AF | 3;
+        match self.below(32) {
+            0..=19 => at | normal | S2_READ | S2_WRITE,
+            20..=22 => at | normal | S2_READ,
+            23 => at | normal,
+            24 => at | S2_NORMAL | S2_INNER | S2_READ | S2_WRITE | 3,
+            25 => 0,
+            26 => at | normal | S2_READ | S2_WRITE | S2_XN,
+            // Device-nGnRnE or Device-nGnRE.
+            27 | 28 => at | self.below(2) << 2 | S2_AF | S2_READ | S2_WRITE | 3,
+            // Normal Non-cacheable or Write-Through.
+            29 => at | [0b0101u64, 0b1010][self.below(2) as usize] << 2 | S2_AF | S2_READ | S2_WRITE | 3,
+            // Another page of the window.
+            _ => {
+                let pages = WINDOW_BYTES / page;
+                (layout.window() + self.below(pages) * page) | normal | S2_READ | S2_WRITE
+            }
+        }
+    }
+
+    /// What the prelude of an image of the group `el2-s2` writes at EL2:
+    /// VTCR_EL2 with random walk attributes, VTTBR_EL2 with a random VMID,
+    /// HCR_EL2 with stage 2 on and random traps, and CNTHCTL_EL2. Some
+    /// tables of the probes lose their descriptor of stage 2, or its read,
+    /// or its access flag, or are Device memory there, so that the walk of
+    /// stage 1 takes a fault of stage 2 (S1PTW); the tables of the code
+    /// keep theirs.
+    fn stage2_controls(&mut self, layout: Layout) -> Stage2Controls {
+        let plan = self.stage2.expect("the tables of stage 2 are made");
+        let vtcr = plan.vtcr | self.below(64) << 8;
+        let vttbr = plan.root | self.below(256) << 48;
+        let mut hcr = E2H | RW | crate::sysreg::HCR_VM;
+        use crate::sysreg::*;
+        for (bit, one_in) in [
+            (HCR_PTW, 4),
+            (HCR_FB, 4),
+            (HCR_TSC, 6),
+            (HCR_TID1, 6),
+            (HCR_TID2, 6),
+            (HCR_TID3, 6),
+            (HCR_TACR, 6),
+            (HCR_TSW, 6),
+            (HCR_TPCP, 6),
+            (HCR_TPU, 6),
+            (HCR_TTLB, 6),
+            (HCR_TDZ, 6),
+            (HCR_TVM, 12),
+            (HCR_TRVM, 12),
+        ] {
+            if self.chance(1, one_in) {
+                hcr |= bit;
+            }
+        }
+        // A virtual IRQ or FIQ, which the stream takes where it unmasks it.
+        if self.chance(1, 8) {
+            hcr |= HCR_IMO | HCR_VI;
+        }
+        if self.chance(1, 8) {
+            hcr |= HCR_FMO | HCR_VF;
+        }
+        let cnthctl = if self.chance(1, 6) { 0 } else { 0xc00 } | self.below(4);
+        // The slots of the probes' tables: those after the tables of stage
+        // 2, and those before them that no descriptor of the code is in.
+        let mut slot = layout.tables();
+        while slot < layout.tables() + TABLES_BYTES {
+            let probe_only = slot >= plan.slots_before
+                && !self.protected.iter().any(|entry| (slot..slot + SLOT_BYTES).contains(entry));
+            if probe_only && self.chance(1, 4) {
+                let page = 1u64 << plan.granule;
+                let kind = self.below(4);
+                let mut at = slot;
+                while at < slot + SLOT_BYTES {
+                    if let Some(entry) = self.stage2_pages.get(&at).copied() {
+                        let descriptor = match kind {
+                            0 => 0,
+                            1 => at | S2_NORMAL | S2_INNER | S2_AF | 3,
+                            2 => at | S2_NORMAL | S2_INNER | S2_READ | S2_WRITE | 3,
+                            _ => at | S2_AF | S2_READ | S2_WRITE | 3,
+                        };
+                        self.tables.set(entry, descriptor);
+                    }
+                    at += page;
+                }
+            }
+            slot += SLOT_BYTES;
+        }
+        Stage2Controls {
+            vtcr,
+            vttbr,
+            hcr,
+            cnthctl,
+            granule: plan.granule,
+        }
+    }
+
     /// The argument of a `TLBI` by range without its ASID (N11): a range
     /// that starts at the page of `va` in the granule of `granule` (by its
     /// shift, 0: any of the three), of 2 to 8 pages at scale 0 most of the
@@ -1073,7 +1433,7 @@ impl Builder<'_> {
             42..=49 => {
                 let va = self.address();
                 words.extend(asm::load(1, va));
-                let operation = if self.generator.el2 && self.chance(1, 4) {
+                let operation = if self.at_el2() && self.chance(1, 4) {
                     // AT S1E2R and S1E2W (card Z4 of phase asahi).
                     0x23c0 + self.below(2) as u16
                 } else if self.profile.extensions.contains(Extensions::PAN2) && self.chance(1, 3) {
@@ -1122,7 +1482,7 @@ impl Builder<'_> {
             58..=62 => {
                 let va = self.address();
                 let extensions = self.profile.extensions;
-                if self.generator.el2 && self.chance(1, 3) {
+                if self.at_el2() && self.chance(1, 3) {
                     // VAE2, VALE2 and ALLE2, here and on every CPU (card Z4
                     // of phase asahi): with E2H the regime EL2&0 has ASIDs.
                     let argument =
@@ -1211,7 +1571,7 @@ impl Builder<'_> {
                 let flags = self.below(16) << 28 | self.below(16) << 6;
                 // At EL2 the other level is EL2 itself: EL1 is no level
                 // that EL2 returns to while TGE is set.
-                let modes = if self.generator.el2 {
+                let modes = if self.at_el2() {
                     [0b00000, 0b00000, 0b00000, 0b01001, 0b01000]
                 } else {
                     [0b00000, 0b00000, 0b00000, 0b00101, 0b00100]

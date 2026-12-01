@@ -55,6 +55,11 @@
 //! The group `el2-mmu` runs the streams of `mmu` at EL2 in the regime
 //! EL2&0 the same way, with `TLBI` and `AT` of EL2 among them.
 //!
+//! The group `el2-s2` (card Z20 of phase asahi, E9) runs the streams of
+//! `mmu` at EL1 under stage 2: a prelude at EL2 makes random tables of
+//! stage 2 and turns stage 2 and random traps of HCR_EL2 on, and the
+//! faults of stage 2 go to a vector table of EL2 (`oracle/translate.rs`).
+//!
 //! The group `bti` (card Y14 of phase-aarch64-v8x) runs the streams of
 //! `mmu` for the leader `max-bti`: QEMU's `max` as for `max`, and our
 //! core as `vmlab-v8.5-bti`. Its descriptors set GP, its `RET` page holds
@@ -162,7 +167,7 @@ const UNDEFINED_BY_DECISION: [&str; 1] = ["MSRpstatesvcrImm1"];
 
 /// A group that runs streams with the MMU on, and is not the walk test.
 fn translated_group(name: &str) -> bool {
-    matches!(name, "mmu" | "c8" | "el2-mmu" | "bti")
+    matches!(name, "mmu" | "c8" | "el2-mmu" | "el2-s2" | "bti")
 }
 
 fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
@@ -182,7 +187,7 @@ fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
         // Card Y13 of phase-aarch64-v8x: the streams of `system` with the
         // PAC instructions, against `max-pauth`.
         "pauth" | "y13" => vmlab_hv_tcg_aarch64::oracle::system::pauth::formats(),
-        "mmu" | "c8" | "walk" | "el2-mmu" | "bti" => vec![FormatClass::SystemXtI],
+        "mmu" | "c8" | "walk" | "el2-mmu" | "el2-s2" | "bti" => vec![FormatClass::SystemXtI],
         "simd" => SIMD_FORMATS.to_vec(),
         "crypto" => CRYPTO_FORMATS.to_vec(),
         "c7" => [SIMD_FORMATS.as_slice(), CRYPTO_FORMATS.as_slice()].concat(),
@@ -227,7 +232,7 @@ fn group(name: &str) -> Result<Vec<FormatClass>, Failure> {
         }
         other => {
             return Err(format!(
-                "the group {other} is not known: dp-immediate, branch, c1, dp-register, c2, fp, all, loadstore, ordered, flags, atomic, y4, system, c6, el2, mmu, c8, walk, simd, crypto, c7, v8x-simd, sha3, y8, pauth, y13, or one format class of c7 by its name"
+                "the group {other} is not known: dp-immediate, branch, c1, dp-register, c2, fp, all, loadstore, ordered, flags, atomic, y4, system, c6, el2, el2-mmu, el2-s2, mmu, c8, walk, simd, crypto, c7, v8x-simd, sha3, y8, pauth, y13, or one format class of c7 by its name"
             )
             .into());
         }
@@ -278,6 +283,10 @@ struct Counts {
     /// and the place of ESR_EL1 among the compared registers. A sample is
     /// then kept for each format class and each kind of exception.
     translated: Option<(u64, usize)>,
+    /// The group `el2-s2` (card Z20 of phase asahi, E9): the vector table
+    /// of EL2 follows that of EL1, and the position of ESR_EL2 among the
+    /// compared registers, for the exceptions that EL2 takes.
+    stage2_esr: Option<usize>,
     /// Verified instructions that took an exception, by ESR_EL1 without the
     /// bits of the instruction: the class and the low byte.
     syndromes: BTreeMap<u64, u64>,
@@ -482,9 +491,14 @@ impl Counts {
                     // An exception leaves the stream for an entry of the
                     // vector table.
                     let to = item.after.pc;
-                    let taken = (table..table + translate::VECTORS_BYTES).contains(&to)
+                    let tables = if self.stage2_esr.is_some() { 2 } else { 1 };
+                    let taken = (table..table + tables * translate::VECTORS_BYTES).contains(&to)
                         && to & 0x7f == 0
                         && item.before.pc.wrapping_add(4) != to;
+                    let esr = match self.stage2_esr {
+                        Some(el2) if to >= table + translate::VECTORS_BYTES => el2,
+                        _ => esr,
+                    };
                     let outcome = match (&item.system, taken) {
                         (Some((_, after)), true) => {
                             let syndrome = after[esr] & 0xfc00_00ff;
@@ -765,7 +779,10 @@ fn main() -> Result<(), Failure> {
     let system = formats == STREAM_FORMATS || translated || pauth;
     // The group `el2` (card Z4 of phase asahi, E8) runs `vmlab-v8.5-el2`
     // at EL2 against `max` with `virtualization=on`.
-    let el2 = matches!(group_name.as_str(), "el2" | "el2-mmu");
+    let el2 = matches!(group_name.as_str(), "el2" | "el2-mmu" | "el2-s2");
+    // The group `el2-s2` (card Z20 of phase asahi, E9) runs the streams of
+    // `mmu` at EL1 under stage 2, from a prelude at EL2.
+    let stage2 = group_name == "el2-s2";
     if el2 && lead != Lead::Max {
         return Err("the group el2 runs with the leader max".into());
     }
@@ -876,7 +893,18 @@ fn main() -> Result<(), Failure> {
                 Vec::new()
             },
             compared,
-            translated: translated.then_some((IMAGE_BASE, esr)),
+            translated: translated.then_some((
+                IMAGE_BASE,
+                if stage2 {
+                    compared
+                        .iter()
+                        .position(|register| register.qemu == "ESR_EL1")
+                        .unwrap_or(0)
+                } else {
+                    esr
+                },
+            )),
+            stage2_esr: stage2.then_some(esr),
             executed_corpus: executed_corpus.map(|path| (path, BTreeMap::new())),
             ..Counts::default()
         },
@@ -886,6 +914,7 @@ fn main() -> Result<(), Failure> {
     generator.lead = lead;
     generator.features = lead.model().features;
     generator.el2 = el2;
+    generator.stage2 = stage2;
     println!("leader: {} as {}", lead.name(), run.follower.model.name);
     if lead.masked() {
         print_mask(lead);
@@ -1457,7 +1486,10 @@ fn translated_rounds(
             budget: TRANSLATED_BUDGET,
             visits: 4,
             reset: true,
-            exempt: (layout.base, layout.base + translate::VECTORS_BYTES),
+            exempt: (
+                layout.base,
+                layout.base + translate::VECTORS_BYTES * if generator.stage2 { 2 } else { 1 },
+            ),
         };
         run.round(&round)?;
         if run.counts.rounds.is_multiple_of(100) {
