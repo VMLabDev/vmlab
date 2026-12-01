@@ -6069,6 +6069,25 @@ impl<M: Memory> Cpu<M> {
         match sysreg::check(row, write, &self.state) {
             Ok(()) => {}
             Err(Denied::Undefined) => {
+                // A row of an extension that the model does not have leaves
+                // the encoding to the machine's hook, as one without a row:
+                // a machine with a GICv3 serves ICC_SRE_EL1 itself, which
+                // the GICv3 virtual CPU interface of `apple-m1` has as a
+                // row (E9 of phase asahi).
+                if !self
+                    .state
+                    .system
+                    .model
+                    .extensions
+                    .contains(sysreg::ROWS[row].needs)
+                    && let Some(hook) = &self.hooks.register
+                    && let Some(read) = hook(&mut self.state, encoding, write.then_some(value))
+                {
+                    if !write && rt != 31 {
+                        self.state.set_x(usize::from(rt), read);
+                    }
+                    return Ok(());
+                }
                 if matches!(sysreg::ROWS[row].kind, sysreg::Kind::Absent(_)) {
                     self.note(Unknown::Register { encoding, write });
                 }
