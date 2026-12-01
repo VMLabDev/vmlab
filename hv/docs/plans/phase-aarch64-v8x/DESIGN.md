@@ -589,7 +589,13 @@ The lead files the cards. This document creates none.
   every function prologue. **Recommended: not in the first model.** Y13
   adds it afterwards behind its own ID field, with its measured cost on a
   boot, and the operator decides then if the field is on.
-- **Q3. BTI in `vmlab-v8.5`?** Mandatory from v8.5, and the guests are
+- **Q3. BTI in `vmlab-v8.5`?** *Answered (operator, thread 1, post 244):
+  on the recommendation.* Card Y14 built BTI behind its own ID field (BT
+  in ID_AA64PFR1_EL1), off in `vmlab-v8.5`, and on in a third model,
+  `vmlab-v8.5-bti`, that a machine description and the bench can name and
+  vmlab's `cpu_model` cannot; its cost on a boot is in the verification
+  report of the crate (card Y14). The operator decides whether the field
+  is turned on in `vmlab-v8.5`. Mandatory from v8.5, and the guests are
   built for it (233 million `BTI` per four boots). It puts state on every
   indirect branch of the JIT. **Recommended: not in the first model**, Y14
   afterwards, measured, as Q2.

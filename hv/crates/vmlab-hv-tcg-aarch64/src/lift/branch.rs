@@ -10,7 +10,7 @@
 //! A branch ends its block. A conditional branch is one `Select` between the
 //! target and the next instruction, so a block has one exit.
 
-use super::{Builder, Lifted};
+use super::{Builder, Lifted, Trap};
 use crate::fields::{Condition, sign_extend};
 use crate::generated::decode::{
     BaseCmpBranch, BaseTestBranch, BranchCond, BranchImm, BranchReg, CallImm, Record,
@@ -116,6 +116,15 @@ pub fn register(b: &mut Builder, record: Record, f: &BranchReg) -> Lifted {
         Record::BLR => true,
         _ => return Lifted::Unsupported,
     };
+    // With BTI (N16) `BR` and `BLR` set PSTATE.BTYPE: the loop runs them.
+    // A model without it lifts them as before, onto the jump cache.
+    if b.bti() && record != Record::RET {
+        b.trap(Trap::BranchRegister {
+            rn: f.rn as u8,
+            link: link_register,
+        });
+        return Lifted::Branch;
+    }
     let mut target = b.x(f.rn, 64);
     // With tagged addresses the PC does not keep the tag: in a half whose
     // TCR.TBI is set, the top byte becomes the bit 55 repeated (card C8).

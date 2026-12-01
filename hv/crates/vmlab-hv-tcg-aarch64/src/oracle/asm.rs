@@ -86,6 +86,16 @@ pub fn blr(rn: u32) -> u32 {
     0xd63f_0000 | (rn & 31) << 5
 }
 
+/// `BR Xn`.
+pub fn br(rn: u32) -> u32 {
+    0xd61f_0000 | rn << 5
+}
+
+/// `ADR Xd, .+8`: the address of the instruction after the next.
+pub fn adr_after_next(rd: u32) -> u32 {
+    0x1000_0040 | rd
+}
+
 pub const RET: u32 = 0xd65f_03c0;
 pub const ISB: u32 = 0xd503_3fdf;
 pub const ERET: u32 = 0xd69f_03e0;

@@ -919,6 +919,10 @@ pub mod sctlr {
     pub const ENRCTX: u64 = 1 << 10;
     /// SPAN (PAN, N1): clear, an exception taken to EL1 sets PSTATE.PAN.
     pub const SPAN: u64 = 1 << 23;
+    /// BT0 and BT1 (BTI, N16): set, `PACIASP` and `PACIBSP` at EL0 or at
+    /// EL1 are not compatible with PSTATE.BTYPE 3.
+    pub const BT0: u64 = 1 << 35;
+    pub const BT1: u64 = 1 << 36;
 }
 
 /// The system features of Armv8.1 to v8.5 that a CPU model has besides its
@@ -959,6 +963,10 @@ impl Extensions {
     /// registers of EL2, the regime EL2&0 and the timers of EL2. No stage 2
     /// and no traps of a hypervisor (E9).
     pub const EL2: Self = Self(1 << 13);
+    /// N16 of phase-aarch64-v8x (card Y14): PSTATE.BTYPE, the GP bit of a
+    /// stage 1 descriptor, the check at the first instruction after `BR`
+    /// and `BLR`, SCTLR_EL1.BT0 and BT1, and the Branch Target exception.
+    pub const BTI: Self = Self(1 << 14);
 
     /// Whether every extension of `other` is in `self`.
     pub const fn contains(self, other: Self) -> bool {
@@ -1266,8 +1274,31 @@ pub const Y8_SETS_NEOVERSE_N1: Features = Features::SET_FP16
     .union(Features::SET_RDM)
     .union(Features::SET_DOTPROD);
 
+/// `vmlab-v8.5` with BTI (N16 of phase-aarch64-v8x, card Y14, Q3): the
+/// field BT 1 in ID_AA64PFR1_EL1 beside SSBS 2. By the answer to Q3 BTI
+/// is not in `vmlab-v8.5`: this model carries it, for the lockstep, the
+/// tests and the measurement of its cost on a boot, until the operator
+/// decides whether the field is turned on in `vmlab-v8.5`. vmlab's
+/// `cpu_model` does not name it; a machine description and the bench can.
+pub static V8_5_BTI: CpuModel = CpuModel {
+    name: "vmlab-v8.5-bti",
+    resets: &[
+        ("ID_AA64PFR0_EL1", 0x0001_0000_1011_0011),
+        // BT 1 (the bits 3 to 0) and SSBS 2.
+        ("ID_AA64PFR1_EL1", 0x21),
+        ("ID_AA64ISAR0_EL1", 0x0221_1001_1021_2120),
+        ("ID_AA64ISAR1_EL1", 0x0111_0021_1002),
+        ("ID_AA64MMFR1_EL1", 0x0021_1000),
+        ("ID_AA64MMFR2_EL1", 0x1000_0011_0000_0010),
+        ("ID_AA64MMFR0_EL1", 0x0f10_0022),
+    ],
+    ccsidr: CCSIDR,
+    features: V8_5.features,
+    extensions: V8_5_EXTENSIONS.with(Extensions::BTI),
+};
+
 /// The CPU models that a machine description can name (B3).
-pub static MODELS: [&CpuModel; 2] = [&V8_0, &V8_5];
+pub static MODELS: [&CpuModel; 3] = [&V8_0, &V8_5, &V8_5_BTI];
 
 /// The model of that name, from `MODELS`.
 pub fn model_named(name: &str) -> Option<&'static CpuModel> {
