@@ -3172,6 +3172,12 @@ impl LabRuntime {
             .load(std::sync::atomic::Ordering::Relaxed)
         {
             until_cancelled(cancel, machine.wait_ready(machine.ready_timeout())).await??;
+            // A Windows clone can be ready while specialize or OOBE still
+            // runs; a step or autologon's restart then breaks setup (#1472).
+            let autologon = super::autologon::wanted(&machine.logins()).is_some();
+            if !work.steps.is_empty() || autologon {
+                until_cancelled(cancel, super::windows_setup::wait(&machine, output)).await??;
+            }
         }
         let pending: Vec<&str> = after
             .iter()
