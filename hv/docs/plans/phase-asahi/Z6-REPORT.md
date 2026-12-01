@@ -167,7 +167,28 @@ model of the card unchanged since `1b96efc9`): the 16K Linux at EL2 on
 
 ## Speed (the bench pin of #1205)
 
-See the section filled in below.
+The pin of #1205, `taskset -c 14-15,30-31`, around the boot of the Z6
+kernel on `apple-m1`: release builds of `next` at `3ee527f8` (the base of
+this card) and of this card at `c39babe7`, alternating, helios at a load
+average of 3.4 to 8.0 (other cards' jobs ran). The time is from the start
+of the process to `asahi init: shell` in the serial log, polled every
+20 ms (`b1464/boot.py` on helios). Rounds 1 to 3 ran both rows, rounds 4
+to 9 the row of 8 vCPUs only.
+
+| Build | 1 vCPU (s) | 8 vCPUs (s) | median, 8 vCPUs (s) |
+|---|---|---|---|
+| base | 2.37, 2.41, 2.39 | 6.28, 6.65, 6.70, 7.84, 7.04, 7.34, 6.62, 6.87, 6.64 | 6.70 |
+| branch | 2.37, 2.39, 2.37 | 7.21, 7.73, 6.08, 6.34, 6.38, 7.25, 7.44, 6.95, 7.39 | 7.21 |
+
+The row of 1 vCPU does not move. The row of 8 vCPUs on four host CPUs
+spreads over 1.6 s in each build (the WFE spin of m1n1's secondaries, Z2
+F4), and the two ranges overlap; the medians differ by 0.5 s, inside that
+spread. What the card adds to a boot without perf is a lock of the core's
+rows and a test of `None` once per slice of the vCPU, and one store in
+`Cpu::finish` before a trap that the loop runs, on no path of compiled
+code. The aarch64 boot row of the bench (`bench/run.py --arch aarch64
+--suite boot --guest debian-13`) did not run, as in Z3 and Z5: its inputs
+are not on helios.
 
 ## Shared interfaces changed
 
