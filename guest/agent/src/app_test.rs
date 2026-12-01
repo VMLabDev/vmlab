@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use vmlab_agent_proto::app::{AppMode, AppRecord, RecordDecoder};
-use vmlab_agent_proto::{AgentMsg, Frame, FrameKind, HostMsg};
+use vmlab_agent_proto::{AgentMsg, Frame, FrameKind, HostMsg, Logon};
 
 use crate::app::{
     AppHome, FAMILY_LOCAL, FAMILY_WILD, Protocol, give, listen, waypipe_argv, x11_dir,
