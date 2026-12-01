@@ -244,6 +244,11 @@ impl Standard {
                 (3, index @ 1..=3) => string_descriptor(strings[index as usize - 1]),
                 _ => return Some(UsbTransfer::Stall),
             },
+            // SET_ADDRESS: the address lives in the host controller, which
+            // routes by it. Behind the DWC2 of phase raspi `usb::attached` takes
+            // the request; the xHCI core sends it with Address Device (card
+            // Z14).
+            (0x00, 5) if s.value < 128 && s.length == 0 => vec![],
             (0x80, 8) => vec![self.configuration],
             (0x00, 9) => {
                 if s.value > 1 {
