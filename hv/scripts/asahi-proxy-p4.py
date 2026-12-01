@@ -158,8 +158,10 @@ def z18(proxy):
     from m1n1.proxyutils import ProxyUtils
 
     utils = ProxyUtils(proxy)
-    gl2 = proxy.gl2_call
-    gl1 = proxy.gl1_call
+    # m1n1's own modes: GL2 runs the code through the alias that EL2 may
+    # execute, GL1 at its physical address, as EL1 runs with its MMU off.
+    gl2 = "gl2"
+    gl1 = "gl1"
     check("AIDR_EL1 has the GXF bit (16)", utils.mrs("AIDR_EL1") & (1 << 16) != 0)
     check("m1n1 runs at EL2", utils.mrs("CurrentEL") == 8)
     check("outside a call: not guarded", utils.mrs(GXF_STATUS) == 0)
