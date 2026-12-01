@@ -565,7 +565,13 @@ The lead files the cards. This document creates none.
 
 ## Questions for the operator
 
-- **Q1. Which machine gets `vmlab-v8.5`?** MQ2 approved the model. The
+- **Q1. Which machine gets `vmlab-v8.5`?** *Answered (operator, thread 1,
+  post 243): O1.* A vmlab machine setting names the CPU model, `vmlab-v8.0`
+  is the default, carried in the existing `cpu_model` field of the machine
+  description; no existing machine changes. Card Y9 built it as the
+  existing `cpu_model` key of a VM, which on an aarch64 VM takes
+  `vmlab-v8.0` or `vmlab-v8.5` and refuses every other name; the default
+  goes into the description as no `cpu_model` at all. MQ2 approved the model. The
   `virt` CPU stays v8.0. So a machine needs a way to ask for the model.
   - **O1 (recommended).** A machine setting on the vmlab side that names the
     CPU model, with `vmlab-v8.0` as the default, carried in the existing

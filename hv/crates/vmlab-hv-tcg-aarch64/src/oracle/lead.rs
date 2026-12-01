@@ -283,6 +283,21 @@ impl Lead {
             .map(|(_, _, text)| (*text).to_string())
     }
 
+    /// The record of `tests/outside.txt` that `word` is, against `max`
+    /// only: a word of a feature outside the model that the leader has,
+    /// also where our decoder gives the word to a less specific record (a
+    /// `WFIT` is an `MSR` of no register to it). An executed encoding of
+    /// such a record is no part of the executed phase (T3, card Y9).
+    pub fn listed_outside(self, word: u32) -> Option<&'static str> {
+        if self != Self::Max {
+            return None;
+        }
+        outside_records()
+            .iter()
+            .find(|(mask, value, _)| word & mask == *value)
+            .map(|(_, _, text)| *text)
+    }
+
     /// Whether the instruction takes the round out of what the lockstep
     /// follows against this leader, beyond `system::unfollowed`. `x`: X0
     /// to X30 before it. The text says why.

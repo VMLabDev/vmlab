@@ -517,7 +517,17 @@ vmlab-hv runs an aarch64 VM on its own emulator, on an x86_64 host, with or
 without `/dev/kvm`. The machine is `virt` with one to 32 vCPUs: a GICv2
 interrupt controller up to eight vCPUs and a GICv3 with its ITS above, chosen
 by the vCPU count alone. Each vCPU runs on its own host thread, so a count
-above the host's threads runs slower. The machine has an Armv8.0-A CPU with CRC32, AES, SHA1 and SHA2 and no PMU, AAVMF from the
+above the host's threads runs slower. The CPU has no PMU and is one of two
+models, which `cpu_model` names. `vmlab-v8.0`, the default, is an Armv8.0-A
+CPU with CRC32, AES, SHA1 and SHA2, the CPU every aarch64 VM had before the
+setting existed. `cpu_model = "vmlab-v8.5"` adds the instruction sets of
+Armv8.1 to v8.5 (the LSE atomics, RDM, half precision, FHM, DotProd, SHA3
+and SHA512, JSCVT, FCMA, LRCPC and LRCPC2, FlagM and FlagM2, FRINTTS and SB),
+PAN, UAO, HPDS, DIT, SSBS, E0PD, the LORegions registers, the TLBI range
+forms and the 16K translation granule. It has no pointer authentication, no
+BTI and no EL2. A guest of the default sees exactly what it saw before, and
+an online snapshot keeps its model: a restore after `cpu_model` changed is
+refused. The machine also has AAVMF from the
 same firmware lookup as QEMU's, a PL011 serial console, the agent's port,
 virtio disks and virtio-net NICs. Each device takes the PCI slot QEMU gives
 it, so a template built under QEMU boots unchanged. CD-ROMs are drives on
@@ -540,7 +550,8 @@ because the machine has no virtio-fs, and NICs take the stream socket, not
 the kernel fast path.
 
 vmlab-hv refuses, for an aarch64 VM, a display device other than the virtio
-GPU, a `gpu {}` block, a TPM, a `cpu_model`, more than 32 vCPUs, `accel = "kvm"` and
+GPU, a `gpu {}` block, a TPM, a `cpu_model` other than `vmlab-v8.0` or
+`vmlab-v8.5`, more than 32 vCPUs, `accel = "kvm"` and
 `qemu_args`. There is no fallback to QEMU: `vmlab validate`, `vmlab up` and
 `vmlab vm start` fail with an error that names the VM and each device the
 `virt` machine lacks. An aarch64 VM that ran on QEMU moves to vmlab-hv at its
