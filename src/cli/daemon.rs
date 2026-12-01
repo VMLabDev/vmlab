@@ -182,12 +182,40 @@ pub async fn ensure_lab_daemon(name: &str, root: &std::path::Path) -> Result<Lab
             .as_str()
             .context("malformed lab.ensure response")?,
     );
+    print_ended_guests(name, &resp);
     let client = LabClient::connect(&sock).await?;
     same_build(
         &format!("lab \"{name}\"'s daemon"),
         client.send(LabRequest::Version {}).await.ok(),
     )?;
     Ok(client)
+}
+
+/// Print a line, on stderr, for each orphaned guest the supervisor says it
+/// ended while it ensured or restarted `name`'s daemon (`ended` of the
+/// `lab.ensure` and `lab.restart` replies): nothing else tells the user that
+/// guests of the lab were ended (docs/reviews/lab-lifecycle-2.md F16).
+pub(super) fn print_ended_guests(name: &str, reply: &serde_json::Value) {
+    for line in ended_guest_lines(name, reply) {
+        eprintln!("{line}");
+    }
+}
+
+fn ended_guest_lines(name: &str, reply: &serde_json::Value) -> Vec<String> {
+    let ended: Vec<crate::qemu::process::EndedGuest> = reply
+        .get("ended")
+        .cloned()
+        .and_then(|ended| serde_json::from_value(ended).ok())
+        .unwrap_or_default();
+    ended
+        .iter()
+        .map(|guest| {
+            format!(
+                "lab \"{name}\": {}",
+                crate::qemu::process::ended_guest_line(guest)
+            )
+        })
+        .collect()
 }
 
 /// Refuse a daemon of another build than this binary (`crate::version`):
@@ -376,6 +404,31 @@ pub fn cmd_daemon(cmd: DaemonCmd) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// `up` prints one line for each orphaned guest the supervisor ended
+    /// (lab-lifecycle-2 F16), and none for a reply of an older supervisor.
+    #[test]
+    fn ended_guests_are_one_line_each() {
+        let reply = serde_json::json!({
+            "socket": "/run/x",
+            "ended": [
+                {"name": "web", "reason": "it ran with no lab daemon; it was killed (SIGKILL)"},
+                {"name": "db", "reason": "it ran with no lab daemon; it was asked to end (SIGTERM) and quit"},
+            ],
+        });
+        assert_eq!(
+            ended_guest_lines("demo", &reply),
+            vec![
+                "lab \"demo\": ended orphaned guest \"web\": it ran with no lab daemon; it was \
+                 killed (SIGKILL)",
+                "lab \"demo\": ended orphaned guest \"db\": it ran with no lab daemon; it was \
+                 asked to end (SIGTERM) and quit",
+            ]
+        );
+        assert!(ended_guest_lines("demo", &serde_json::json!({"socket": "/run/x"})).is_empty());
+    }
+
     use super::*;
 
     const HELPER_ENV: &str = "VMLAB_TEST_SESSION_HELPER";
