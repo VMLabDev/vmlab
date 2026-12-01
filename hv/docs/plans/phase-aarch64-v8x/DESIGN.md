@@ -583,7 +583,14 @@ The lead files the cards. This document creates none.
   - **O3.** `vmlab-v8.5` becomes the default of new machines, and existing
     machines keep `vmlab-v8.0` through their persisted identity. This is a
     guest-visible change under HV-D30 for every new aarch64 VM.
-- **Q2. Pointer authentication in `vmlab-v8.5`?** It is mandatory from
+- **Q2. Pointer authentication in `vmlab-v8.5`?** *Answered (operator,
+  thread 1, post 244): on its recommendation, not in the first model.*
+  Card Y13 built it behind its own ID field (APA 5, GPA 1 in
+  `ID_AA64ISAR1_EL1`) as the model `vmlab-v8.5-pauth`, which a machine
+  description names and vmlab offers no lab file value for; `vmlab-v8.5`
+  keeps the field off. Its cost on a boot is in the verification report of
+  the crate (card Y13), and the operator decides from it whether the field
+  goes into `vmlab-v8.5`. It is mandatory from
   v8.3, the distributions are built for it (`3d:M2`: 575 million `PACIASP`
   per four boots, NOPs today), and a guest that sees it does real work in
   every function prologue. **Recommended: not in the first model.** Y13

@@ -682,7 +682,10 @@ impl Mmu {
     /// `needed`, and `PAN` for a data access of EL1 while PSTATE.PAN is set.
     #[inline(always)]
     pub fn need(&self, kind: Kind, user: bool) -> u8 {
-        let pan = self.pan && !user && kind != Kind::Execute;
+        // With stage 1 off no page belongs to EL0, and PAN takes nothing
+        // away, as on QEMU's `max` (the lockstep of card Y13: an `LDRAA`
+        // at EL1 with PAN set and the MMU off).
+        let pan = self.pan && self.controls.enabled && !user && kind != Kind::Execute;
         needed(kind, user) | if pan { PAN } else { 0 }
     }
 
