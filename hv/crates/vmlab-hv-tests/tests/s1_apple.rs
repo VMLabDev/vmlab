@@ -1463,7 +1463,7 @@ fn linux_reports_a_device_on_each_type_c_port() {
         &mut machine,
         &mut serial,
         &mut n,
-        "i=0; while [ $i -lt 100 ] && ! { [ -e /sys/class/typec/port0-partner ] && [ -e /sys/class/typec/port1-partner ]; }; do i=$((i+1)); sleep 0.1; done; ls /sys/class/typec",
+        "i=0; while [ $i -lt 100 ] && ! { [ -e /sys/class/typec/port0-partner ] && [ -e /sys/class/typec/port1-partner ]; }; do i=$((i+1)); sleep 0.1; done; for e in /sys/class/typec/*; do basename $e; done",
     );
     eprintln!("== /sys/class/typec ==\n{typec}");
     let entries: Vec<&str> = typec.split_whitespace().collect();
