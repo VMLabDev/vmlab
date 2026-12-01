@@ -64,6 +64,7 @@
 //! Apple file and no Apple device tree (D1, V3).
 
 pub mod cpu;
+pub mod pmu;
 mod rows;
 
 use std::collections::BTreeSet;
@@ -942,14 +943,20 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let model = cpu::Model::named(desc.cpu_model.as_deref()).unwrap_or(cpu::Model::Bringup);
     let cores = Arc::new(Cores::with_model(model, fiqs, counter));
     for (id, vcpu) in vcpus.iter().enumerate() {
-        let cores = cores.clone();
         let mut vcpu = vcpu.lock();
+        let hook = cores.clone();
         let hooks = &mut vcpu.cpu().hooks;
         hooks.register = Some(Arc::new(move |state, encoding, write| {
-            cores.register(id, state, encoding, write)
+            hook.register(id, state, encoding, write)
         }));
         if model == cpu::Model::AppleM1 {
             hooks.instruction = Some(cpu::instruction);
+            // The core PMU counts the instructions of the vCPU (card Z6).
+            cores.set_leave(id, vcpu.slice_end());
+            vcpu.set_instruction_watch(Arc::new(cpu::PmuWatch {
+                cores: cores.clone(),
+                id,
+            }));
         }
     }
 

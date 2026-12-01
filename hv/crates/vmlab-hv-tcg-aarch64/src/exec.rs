@@ -6668,7 +6668,7 @@ impl<M: Memory> Cpu<M> {
             .leave(ran.pending, (self.epoch, self.side.mmu.changes()));
         // The loop runs the last instruction at the PC that the block left.
         let terminal = ran.terminal.map(|trap| (self.state.pc(), trap));
-        Ok((ran.count, self.finish(ran.halt, terminal)))
+        Ok((ran.count, self.finish(ran.count, ran.halt, terminal)))
     }
 
     /// What the thunk of a run needs of the CPU to run the last instruction
@@ -6705,9 +6705,20 @@ impl<M: Memory> Cpu<M> {
     }
 
     /// Run the last instruction of a block that ran to its end.
-    fn finish(&mut self, halt: Option<Halt>, terminal: Option<(u64, Trap)>) -> Option<Halt> {
+    /// `count`: the instructions of the run, its last one included.
+    fn finish(
+        &mut self,
+        count: u32,
+        halt: Option<Halt>,
+        terminal: Option<(u64, Trap)>,
+    ) -> Option<Halt> {
         match (halt, terminal) {
-            (None, Some((pc, trap))) => self.trap(pc, trap).err().map(Halt::Stop),
+            (None, Some((pc, trap))) => {
+                // What a hook of the machine reads (card Z6): the loop adds
+                // the count of the run after this.
+                self.state.retired = self.instructions + u64::from(count);
+                self.trap(pc, trap).err().map(Halt::Stop)
+            }
             (Some(Halt::Raise(exception)), _) => {
                 let pc = self.state.pc();
                 self.raise(exception, pc);
@@ -6897,7 +6908,7 @@ impl<M: Memory> Cpu<M> {
                     .links
                     .leave(ran.pending, (self.epoch, self.side.mmu.changes()));
                 let terminal = ran.terminal.map(|trap| (self.state.pc(), trap));
-                (ran.count, self.finish(ran.halt, terminal))
+                (ran.count, self.finish(ran.count, ran.halt, terminal))
             } else {
                 // A whole block where the budget allows one, else one
                 // instruction. A block that is not translated yet can be as

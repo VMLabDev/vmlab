@@ -336,6 +336,7 @@ mod p2 {
     #[test]
     fn each_documented_register_reads_its_value_and_takes_a_write_under_its_access_on_both_core_types()
      {
+        use super::super::super::pmu;
         let rows = &super::super::super::rows::M1_ROWS;
         assert_eq!(rows.len(), 366, "the 364 rows of the page and two");
         let mut seen = std::collections::BTreeSet::new();
@@ -370,6 +371,7 @@ mod p2 {
             let (results, _) = run(&f, id, &program);
             assert_eq!(results.len(), encodings.len() * 3);
             let mut present = 0;
+            let mut first_count = (0, 0);
             for (n, row) in rows.iter().enumerate() {
                 let got = &results[n * 3..n * 3 + 3];
                 let value = if id == 0 { row.icestorm } else { row.firestorm };
@@ -378,6 +380,26 @@ mod p2 {
                     // The fast IPI's status: a write of 1 clears the pending
                     // bit, which is clear.
                     (Some(_), _) if row.encoding == IPI_SR => [0, 0, 0],
+                    // The PMU of card Z6: a counter is 48 bits wide. The
+                    // pattern in `PMCR0` and `PMCR1` enables counters 0 and
+                    // 1, at both levels, and their fixed events count: from
+                    // the write of `PMCR1` to the first read, which for
+                    // counter 1 is seven instructions a row later than for
+                    // counter 0, and after the write, the `STR` and the
+                    // `MRS`.
+                    (Some(_), _) if pmu::PMC.contains(&row.encoding) => {
+                        let counting = pmu::PMC[..2].contains(&row.encoding);
+                        let first = match (counting, row.encoding == pmu::PMC[0]) {
+                            (false, _) => 0,
+                            (true, true) => {
+                                first_count = (n, got[0]);
+                                got[0]
+                            }
+                            (true, false) => first_count.1 + 7 * (n - first_count.0) as u64,
+                        };
+                        let counted = if counting { 2 } else { 0 };
+                        [first, 0, (PATTERN & pmu::COUNTER_MASK) + counted]
+                    }
                     (Some(value), Access::Rw) => [value, 0, PATTERN],
                     (Some(value), Access::Ro) => [value, UNDEFINED, value],
                     (Some(_), Access::Wo) => [UNDEFINED, 0, UNDEFINED],
@@ -510,5 +532,187 @@ mod p2 {
             sysreg::model_named("apple-m1").is_none(),
             "no virt machine has it"
         );
+    }
+
+    /// P2 for card Z6: a flat image enables counters 0 to 3 of the core
+    /// PMU, counter 2 on `INST_ALL` (0x8c) and counter 3 on an event that
+    /// does not count here, runs eight `NOP`s and reads the counters. Each
+    /// counts the instructions after the write of `PMCR0` up to and
+    /// including the `MRS` that reads it, the cycle counter too (C8).
+    #[test]
+    fn the_core_pmu_counts_the_instructions_of_an_image() {
+        use super::super::super::pmu::{PMC, PMCR0, PMCR1, PMESR0, PMSR};
+        let f = m1_cores();
+        let nop = 0xd503_201f;
+        let mut program = vec![
+            0xd2a0_01e1, // movz x1, #0xf, lsl #16: EL1 for counters 0 to 3
+            0xf281_e001, // movk x1, #0xf00: EL0 for them
+            msr(PMCR1.into(), 1),
+            0xd280_0001 | 0x058c << 5, // movz x1, #0x58c: 0x8c on 2, 0x05 on 3
+            msr(PMESR0.into(), 1),
+            0xd280_01e1, // movz x1, #0xf: enable counters 0 to 3
+            msr(PMCR0.into(), 1),
+        ];
+        program.extend([nop; 8]);
+        for n in [1, 0, 2, 3] {
+            program.extend([mrs(1, PMC[n].into()), STORE]);
+        }
+        program.extend([mrs(1, PMSR.into()), STORE]);
+        for id in [0, 4] {
+            let (results, _) = run(&f, id, &program);
+            assert_eq!(results, [9, 11, 13, 0, 0], "core {id}");
+        }
+    }
+
+    /// P2 for card Z6: the overflow. A counter set 16 instructions short of
+    /// bit 47, with its interrupt on and the PMU in the FIQ mode, overflows
+    /// in a run of `NOP`s: `PMSR` shows it, `PMCR0` has its active bit and
+    /// the PMU's FIQ source is high. The handler of Linux drops the source
+    /// by writing the mode off with the active bit clear, and clears the
+    /// overflow by writing the counter.
+    #[test]
+    fn a_counter_of_the_core_pmu_overflows_at_bit_47_and_raises_the_fiq() {
+        use super::super::super::pmu::{PMC, PMCR0, PMCR1, PMSR};
+        let f = m1_cores();
+        let nop = 0xd503_201f;
+        let mut program = vec![
+            0xd2a0_0041, // movz x1, #0x2, lsl #16: EL1 for counter 1
+            msr(PMCR1.into(), 1),
+            0xd2c0_0001 | 0x8000 << 5, // movz x1, #0x8000, lsl #32: bit 47
+            0xd100_4021,               // sub x1, x1, #16
+            msr(PMC[1].into(), 1),
+            0xd284_8041, // movz x1, #0x2402: counter 1, its interrupt, mode FIQ
+            msr(PMCR0.into(), 1),
+        ];
+        program.extend([nop; 20]);
+        program.extend([mrs(1, PMSR.into()), STORE, mrs(1, PMCR0.into()), STORE]);
+        let (results, _) = run(&f, 0, &program);
+        assert_eq!(results, [1 << 1, 0x2402 | 1 << 11]);
+        assert_ne!(f.fiq(0).sources() & FIQ_PMU, 0, "the PMU raises the FIQ");
+        let (results, _) = run(
+            &f,
+            0,
+            &[
+                0xd284_0041, // movz x1, #0x2002: the mode off, no active bit
+                msr(PMCR0.into(), 1),
+                CLEAR,
+                msr(PMC[1].into(), 1),
+                mrs(1, PMSR.into()),
+                STORE,
+            ],
+        );
+        assert_eq!(results, [0]);
+        assert_eq!(f.fiq(0).sources() & FIQ_PMU, 0, "the handler drops it");
+    }
+}
+
+/// The core PMU of card Z6 at the hook, with the instruction count that the
+/// CPU gives it (`State::retired`) and that its vCPU gives after a slice.
+mod pmu {
+    use super::*;
+    use crate::apple::pmu::{PMC, PMCR0, PMCR1, PMESR1, PMSR};
+
+    fn m1() -> (Arc<Cores>, State) {
+        let lines: Vec<Arc<CoreFiq>> = (0..2)
+            .map(|_| Arc::new(CoreFiq::new(Arc::new(Line::default()))))
+            .collect();
+        let mut state = State::reset_as(0, model(0));
+        state.context.el = 1;
+        (
+            Arc::new(Cores::with_model(Model::AppleM1, lines, Arc::new(|| 0))),
+            state,
+        )
+    }
+
+    fn at(state: &mut State, retired: u64) -> &State {
+        state.retired = retired;
+        state
+    }
+
+    #[test]
+    fn the_slice_ends_at_the_next_overflow_and_the_count_after_it_raises_the_fiq() {
+        let (cores, mut state) = m1();
+        let left = Arc::new(AtomicU64::new(0));
+        let count = left.clone();
+        cores.set_leave(
+            0,
+            Arc::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        assert_eq!(cores.pmu_deadline(0), None);
+        cores.register(0, at(&mut state, 100), PMCR1, Some(1 << 9));
+        cores.register(0, at(&mut state, 101), PMC[1], Some((1 << 47) - 50));
+        assert_eq!(left.load(Ordering::SeqCst), 0, "nothing interrupts yet");
+        cores.register(0, at(&mut state, 102), PMCR0, Some(0x2402));
+        assert_eq!(cores.pmu_deadline(0), Some(152));
+        assert_eq!(left.load(Ordering::SeqCst), 1, "the write ends the slice");
+        cores.pmu_ran(0, 151);
+        assert_eq!(cores.fiq(0).sources() & FIQ_PMU, 0);
+        cores.pmu_ran(0, 152);
+        assert_ne!(cores.fiq(0).sources() & FIQ_PMU, 0);
+        assert_eq!(cores.register(0, at(&mut state, 153), PMSR, None), Some(2));
+        assert_eq!(
+            cores.register(0, at(&mut state, 154), PMC[1], None),
+            Some((1 << 47) + 2)
+        );
+        // The next overflow is past the wrap of the 48 bits.
+        assert_eq!(cores.pmu_deadline(0), Some(154 + (1 << 48) - 2));
+        // The other core counted nothing.
+        assert_eq!(cores.register(1, &state, PMC[1], None), Some(0));
+    }
+
+    #[test]
+    fn a_counter_stops_while_disabled_without_a_level_on_another_event_and_on_pmi_when_asked() {
+        let (cores, mut state) = m1();
+        cores.register(0, at(&mut state, 0), PMCR0, Some(0b11 << 32 | 0xff));
+        cores.register(0, at(&mut state, 0), PMESR1, Some(0x8c_02_05_8c));
+        cores.register(0, at(&mut state, 0), PMCR1, Some(0x3 << 48 | 0xfe << 16));
+        cores.pmu_ran(0, 10);
+        let read = |cores: &Cores, state: &mut State, n: usize| {
+            cores.register(0, at(state, 10), PMC[n], None).unwrap()
+        };
+        // Counter 0 has no level bit; 6 and 9 count instructions, 8 cycles
+        // and 7 an event that stands still.
+        let got: Vec<u64> = (0..10).map(|n| read(&cores, &mut state, n)).collect();
+        assert_eq!(got, [0, 10, 0, 0, 0, 0, 10, 0, 10, 10]);
+        // Bit 20 stops the counters while the interrupt is active.
+        cores.register(0, at(&mut state, 10), PMCR0, Some(1 << 20 | 1 << 11 | 0xff));
+        cores.pmu_ran(0, 30);
+        assert_eq!(read(&cores, &mut state, 1), 10);
+    }
+
+    #[test]
+    fn the_counters_keep_their_values_through_a_snapshot_and_a_start_clears_them() {
+        let (cores, mut state) = m1();
+        cores.register(0, at(&mut state, 0), PMCR1, Some(1 << 17));
+        cores.register(0, at(&mut state, 0), PMCR0, Some(1 << 1));
+        cores.pmu_ran(0, 1000);
+        let saved = cores.save().unwrap();
+        let (other, mut state2) = m1();
+        other.restore(&saved).unwrap();
+        // The vCPU of the restored machine counts from its own count.
+        other.pmu_ran(0, 5);
+        other.pmu_ran(0, 25);
+        assert_eq!(
+            other.register(0, at(&mut state2, 25), PMC[1], None),
+            Some(1020)
+        );
+        other.start_core(0);
+        assert_eq!(
+            other.register(0, at(&mut state2, 40), PMC[1], None),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn the_bring_up_cpu_keeps_the_pmu_registers_as_stored_rows() {
+        let f = cores(1);
+        f.msr(0, PMCR1, 1 << 17);
+        f.msr(0, PMCR0, 1 << 1);
+        f.msr(0, PMC[1], u64::MAX);
+        f.cores.pmu_ran(0, 1000);
+        assert_eq!(f.mrs(0, PMC[1]), Some(u64::MAX));
+        assert_eq!(f.cores.pmu_deadline(0), None);
     }
 }
