@@ -1239,7 +1239,7 @@ impl Mmu {
         // The entries of the TLB of the new regime were made under `made`:
         // a new table base keeps them, as in `sync`, anything else drops
         // them.
-        if Controls { ttbr: new.ttbr, ..made } != new {
+        if (Controls { ttbr: new.ttbr, ..made }) != new {
             self.tlbs[0].flush();
         }
         self.controls = new;
@@ -1743,11 +1743,12 @@ mod tests {
             granules: 1 << 12 | 1 << 14 | 1 << 16,
             e0pd: false,
             bti: false,
+            stage2: None,
         }
     }
 
     fn fault_of(kind: FaultKind, level: u8) -> Result<Translation, Fault> {
-        Err(Fault { kind, level })
+        Err(Fault::new(kind, level))
     }
 
     #[test]
@@ -1964,7 +1965,7 @@ mod tests {
 
     #[test]
     fn the_status_codes_are_those_of_the_syndrome() {
-        let status = |kind, level| Fault { kind, level }.status();
+        let status = |kind, level| Fault::new(kind, level).status();
         assert_eq!(status(FaultKind::AddressSize, 0), 0x00);
         assert_eq!(status(FaultKind::AddressSize, 3), 0x03);
         assert_eq!(status(FaultKind::Translation, 2), 0x06);

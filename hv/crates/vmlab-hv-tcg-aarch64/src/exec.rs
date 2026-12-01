@@ -567,7 +567,7 @@ impl Side {
             Some(Invalidation::Page { .. } | Invalidation::Range { .. }) => {
                 waits.page.add(waited, ns)
             }
-            Some(Invalidation::Asid(..)) => waits.asid.add(waited, ns),
+            Some(Invalidation::Asid(..) | Invalidation::Regime(_)) => waits.asid.add(waited, ns),
             Some(Invalidation::CodePage(_)) => waits.code_page.add(waited, ns),
             None => waits.code_mail.add(waited, ns),
         }

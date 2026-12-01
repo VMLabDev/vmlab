@@ -423,6 +423,27 @@ fn kind_of(cause: Cause) -> &'static str {
             Exception::Breakpoint(_) => "BRK",
             Exception::PointerAuth(_) => "pointer authentication",
             Exception::BranchTarget(_) => "branch target",
+            Exception::Stage2Abort {
+                instruction: true,
+                status,
+                ..
+            } => match status >> 2 {
+                0 => "stage 2 instruction abort, address size fault",
+                1 => "stage 2 instruction abort, translation fault",
+                2 => "stage 2 instruction abort, access flag fault",
+                3 => "stage 2 instruction abort, permission fault",
+                _ => "stage 2 instruction abort, external",
+            },
+            Exception::Stage2Abort { status, .. } => match status >> 2 {
+                0 => "stage 2 data abort, address size fault",
+                1 => "stage 2 data abort, translation fault",
+                2 => "stage 2 data abort, access flag fault",
+                3 => "stage 2 data abort, permission fault",
+                _ => "stage 2 data abort, external",
+            },
+            Exception::SystemTrapEl2(_) => "system instruction trapped to EL2",
+            Exception::WaitTrapEl2(_) => "WFI or WFE trapped to EL2",
+            Exception::SmcTrap(_) => "SMC trapped to EL2",
         },
     }
 }
