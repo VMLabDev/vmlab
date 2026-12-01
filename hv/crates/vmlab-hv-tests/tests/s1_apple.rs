@@ -1367,11 +1367,13 @@ fn linux_perf_counts_instructions_and_takes_the_overflow_fiq_of_the_apple_pmu() 
         "the PMU's FIQ counts up: {pmu_before} then {pmu_after}\n{after}\n{}",
         machine.diagnostics()
     );
+    // "[ perf record: Captured and wrote ... (N samples) ]"
     let samples: u64 = record
-        .split("(")
-        .nth(1)
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(|count| count.parse().ok())
+        .rfind(" samples)")
+        .and_then(|end| {
+            let from = record[..end].rfind('(')? + 1;
+            record[from..end].trim().parse().ok()
+        })
         .unwrap_or(0);
     assert!(samples > 0, "perf record took no samples\n{record}");
     eprintln!("apple-m1: {samples} samples, {} PMU FIQs", pmu_after - pmu_before);
