@@ -10,6 +10,8 @@
 //! coprocessor (K5, the Apple front of N12) on the NVMe core of Z10.
 //! Card Z13 brings the I2C controllers and the type C port controller on
 //! the first of them (N16).
+//! Card Z12 brings the SPMI controller with the PMIC on its bus (N14) and
+//! the SMC behind its ASC (N15).
 //!
 //! Sources (DESIGN.md "Sources"): W2, m1n1 up to v1.9.9 (MIT), read for
 //! what the stage after our boot stage reads and writes; W4, the Linux
@@ -24,9 +26,12 @@ pub mod dart;
 pub mod i2c;
 pub mod mailbox;
 pub mod pmgr;
+pub mod pmic;
 pub mod regfile;
 pub mod rtkit;
 pub mod sart;
+pub mod smc;
+pub mod spmi;
 pub mod uart;
 pub mod wdt;
 

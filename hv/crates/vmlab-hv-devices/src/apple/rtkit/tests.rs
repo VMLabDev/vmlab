@@ -371,6 +371,87 @@ fn a_snapshot_keeps_the_conversation() {
     assert_eq!(syslog_entry(&memory, 0).1, "the test coprocessor is on (1)");
 }
 
+/// The SMC's side (card Z12): its CPU runs and RTKit waits parked, so the
+/// AP's first message is the wake `INIT` (Linux's `apple_rtkit_wake`),
+/// answered with `HELLO`. Its buffers are in its own memory: each request
+/// carries the address, the AP maps it and sends no answer, and the IOP is
+/// on once the last service endpoint has asked. A quiesce and a wake start
+/// again with `HELLO` and the same addresses.
+#[test]
+fn a_parked_coprocessor_with_its_own_buffers_boots_on_the_wake_without_buffer_answers() {
+    const OWN: u64 = 0x2_3fe0_1000;
+    let memory = Arc::new(Memory::default());
+    let mut rtkit = Rtkit::new("smc", &[EP_APP], memory.dma()).with("the SMC", Buffers::Own(OWN));
+    rtkit.park();
+    assert_eq!(rtkit.phase(), Phase::Asleep);
+    assert_eq!(rtkit.take(), None, "a parked coprocessor says nothing");
+    let boot = |rtkit: &mut Rtkit, syslog_index: u64| {
+        run(
+            rtkit,
+            &[
+                wake(),
+                hello(),
+                mgmt(MGMT_HELLO_REPLY, 12 | (12 << 16)),
+                mgmt_out(MGMT_EPMAP, 0b1_0110),
+                mgmt(MGMT_EPMAP, EPMAP_MORE),
+                mgmt_out(MGMT_EPMAP, 1 | (1 << 32) | EPMAP_LAST),
+                mgmt(MGMT_EPMAP, (1 << 32) | EPMAP_LAST),
+                startep(EP_CRASHLOG),
+                Iop(
+                    EP_CRASHLOG,
+                    with_kind(CRASHLOG_CRASH, (BUFFER_PAGES << 44) | OWN),
+                ),
+                startep(EP_SYSLOG),
+                Iop(
+                    EP_SYSLOG,
+                    with_kind(BUFFER_REQUEST, (BUFFER_PAGES << 44) | (OWN + 0x1000)),
+                ),
+                Iop(
+                    EP_SYSLOG,
+                    with_kind(SYSLOG_INIT, SYSLOG_ENTRIES | (SYSLOG_MSG_SIZE << 24)),
+                ),
+                startep(EP_IOREPORT),
+                Iop(
+                    EP_IOREPORT,
+                    with_kind(BUFFER_REQUEST, (BUFFER_PAGES << 44) | (OWN + 0x2000)),
+                ),
+                mgmt_out(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON)),
+                mgmt(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)),
+                mgmt_out(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)),
+                Iop(EP_SYSLOG, with_kind(SYSLOG_LOG, syslog_index)),
+                Ap(EP_SYSLOG, with_kind(SYSLOG_LOG, syslog_index)),
+            ],
+        );
+    };
+    boot(&mut rtkit, 0);
+    assert_eq!(rtkit.phase(), Phase::Running);
+    assert_eq!(
+        rtkit.buffer(EP_SYSLOG),
+        Some(Buffer {
+            iova: OWN + 0x1000,
+            size: 0x1000
+        })
+    );
+    let entry = memory.at(OWN + 0x1000);
+    assert_eq!(&entry[0x20..0x20 + 17], b"the SMC is on (1)");
+    started_and_echoes(&mut rtkit);
+    // apple_rtkit_quiesce, as the SMC's driver does at shutdown.
+    run(
+        &mut rtkit,
+        &[
+            mgmt(MGMT_SET_AP_PWR_STATE, u64::from(PWR_QUIESCED)),
+            mgmt_out(MGMT_SET_AP_PWR_STATE, u64::from(PWR_QUIESCED)),
+            mgmt(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_QUIESCED)),
+            mgmt_out(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_QUIESCED)),
+        ],
+    );
+    boot(&mut rtkit, 1);
+    // A reset of the machine parks it again.
+    rtkit.park();
+    assert_eq!(rtkit.phase(), Phase::Asleep);
+    boot(&mut rtkit, 2);
+}
+
 /// U-Boot's boot (card Z11, W6 `arch/arm/mach-apple/rtkit.c`): the IOP's
 /// `ON` before the hello, which the acknowledgement at the end of the boot
 /// answers, and no system log: the crash log and the I/O report are

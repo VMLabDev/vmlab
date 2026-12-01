@@ -325,6 +325,12 @@ pub const FIQ_PMU: u32 = 1 << 5;
 /// `VM_TMR_FIQ_ENA_EL2` (A2b): bit 0 lets the virtual guest timer raise the
 /// FIQ, bit 1 the physical one (W4, `irq-apple-aic.c`).
 pub const VM_TMR_FIQ_ENA: u16 = row(5, 15, 1, 3);
+/// `ICH_VTR_EL2`, which Linux 7.3 reads at EL2 on an M1 core, which it
+/// counts among the cores with the GICv3 virtualization registers, to see
+/// whether `ICH_HCR_EL2` can trap `ICV_DIR_EL1` (`can_trap_icv_dir_el1`
+/// of `cpufeature.c`, card Z12). It reads 0: no `TDS` (mark D, no open
+/// text gives the M1's value).
+pub const ICH_VTR: u16 = row(4, 12, 11, 1);
 const VM_TMR_FIQ_ENABLE_V: u64 = 1 << 0;
 const VM_TMR_FIQ_ENABLE_P: u64 = 1 << 1;
 
@@ -715,6 +721,10 @@ impl Cores {
                     self.fiq[id].set(FIQ_FAST_IPI, false);
                 }
                 Some(u64::from(self.fiq[id].sources() & FIQ_FAST_IPI != 0))
+            }
+            ICH_VTR if state.context.el == 2 && write.is_none() => {
+                self.touch(id, "ICH_VTR_EL2", encoding, false);
+                Some(0)
             }
             IPI_CR => {
                 self.touch(id, "IPI_CR_EL1", encoding, write.is_some());

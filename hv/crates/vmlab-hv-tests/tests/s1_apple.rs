@@ -68,6 +68,12 @@
 //! from the disk, a file's checksum survives a reboot, and a snapshot taken
 //! while the guest writes to the disk restores.
 //!
+//! Card Z12 adds the proof of its row, skipped with a printed reason
+//! without its input (`just asahi-z12` builds it): Linux 7.3.7 drives the
+//! SPMI controller, the PMIC and the SMC; its clock is the host's through
+//! the SMC's RTC, a clock it sets survives a reboot in the PMIC, `reboot`
+//! resets the machine through the SMC and `poweroff` ends it.
+//!
 //! No test has a time limit of its own: each waits for its line, or for the
 //! machine to end.
 
@@ -2433,4 +2439,199 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
     assert!(complaints.is_empty(), "{complaints:#?}");
     eprintln!("== serial ==\n{}", machine.serial());
     machine.quit();
+}
+
+/// The host's time in seconds since 1970.
+fn host_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// The guest's time in seconds since 1970, from `date +%s`.
+fn guest_seconds(machine: &mut Running, serial: &mut UnixStream, n: &mut u32) -> i64 {
+    let text = shell(machine, serial, n, "date +%s");
+    text.split_whitespace()
+        .filter_map(|word| word.parse().ok())
+        .next_back()
+        .unwrap_or_else(|| panic!("no time in {text:?}"))
+}
+
+/// The proof of row Z12 at the seam: m1n1 and Linux 7.3.7 with 16K pages,
+/// the drivers of the SPMI controller and the PMIC's NVMEM, and of the
+/// SMC with its reboot, GPIO, RTC and hwmon children (`just asahi-z12`
+/// builds it and sets `VMLAB_HV_TEST_APPLE_Z12_LINUX`), under `apple-m1`
+/// at 8 vCPUs. Linux's RTC reads the SMC's `CLKM` and the PMIC's RTC
+/// offset and sets the system clock at boot: the guest's `date` is the
+/// host's time. A clock set one day ahead in the guest (`hwclock -w`
+/// writes the offset into the PMIC over SPMI) comes back after the
+/// reboot. `reboot -f` resets the machine through the SMC's `MBSE`, not
+/// the watchdog, and m1n1 runs again; `poweroff -f` sets the PMIC's
+/// shutdown flag and powers the machine off through `MBSE`: the process
+/// of vmlab-hv ends with 0. The sensors of the hwmon driver read the
+/// SMC's values, the GPIO driver finds its keys, and the kernel log has
+/// no failed probe and no error of these drivers.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and the Linux of Z12 built from their pinned sources (just asahi-z12)"
+)]
+fn linux_reboots_and_powers_off_through_the_smc_and_its_clock_is_the_host_clock() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z12_LINUX") else {
+        eprintln!(
+            "skipping the SMC of apple Z12: set VMLAB_HV_TEST_APPLE_Z12_LINUX (just asahi-z12)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z12-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let started = Instant::now();
+    let mut machine = Running::start_with_model(dir.path(), &boot, &console, 8, "apple-m1");
+    machine.wait_for("asahi init: shell");
+    eprintln!(
+        "apple Z12: the shell after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut n = 0;
+    let log = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "dmesg | grep -i -e smc -e spmi -e rtc -e nvmem -e hwmon -e gpio",
+    );
+    eprintln!("== the SPMI and SMC lines of the kernel log ==\n{log}");
+    for line in [
+        "Handling reboot and poweroff requests via SMC",
+        "First GPIO key: gP00",
+        "setting system clock to",
+        "RTKit: syslog message: vmlab-hv: the SMC is on (1)",
+    ] {
+        assert!(
+            log.contains(line),
+            "{line:?} is not in the kernel log\n{log}\n{}",
+            machine.diagnostics()
+        );
+    }
+    for bad in [
+        "failed",
+        "Failed",
+        "timed out",
+        "Missing",
+        "error",
+        "crashed",
+    ] {
+        assert!(!log.contains(bad), "{bad:?} in the kernel log\n{log}");
+    }
+    // The guest's clock is the host's: set from the RTC at boot.
+    let (host, guest) = (
+        host_seconds(),
+        guest_seconds(&mut machine, &mut serial, &mut n),
+    );
+    eprintln!("apple Z12: the guest says {guest}, the host {host}");
+    assert!(
+        (guest - host).abs() <= 5,
+        "the guest clock {guest} is not the host clock {host}"
+    );
+    // The RTC itself, read again through the SMC.
+    let rtc = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "hwclock -r -u; cat /sys/class/rtc/rtc0/since_epoch",
+    );
+    let since: i64 = rtc
+        .split_whitespace()
+        .filter_map(|word| word.parse().ok())
+        .next_back()
+        .unwrap_or_else(|| panic!("no RTC time in {rtc:?}"));
+    assert!((since - host_seconds()).abs() <= 5, "{rtc}");
+    // The sensors of the Mac mini, from the SMC's keys.
+    let sensors = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "for f in /sys/class/hwmon/hwmon*/*_input /sys/class/hwmon/hwmon*/*_label; do echo $f $(cat $f); done",
+    );
+    eprintln!("== the sensors ==\n{sensors}");
+    for (what, value) in [("temp", "42000"), ("temp", "38000"), ("fan1_input", "1700")] {
+        assert!(
+            sensors
+                .lines()
+                .any(|line| line.contains(what) && line.ends_with(&format!(" {value}"))),
+            "no {what} of {value}\n{sensors}"
+        );
+    }
+    assert!(sensors.contains("WiFi/BT Module Temp"), "{sensors}");
+
+    // A clock set a day ahead, written to the RTC: the PMIC keeps the
+    // offset across the reboot, which goes through the SMC.
+    let ahead = host_seconds() + 86_400;
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("date -s @{ahead} && hwclock -w -u"),
+    );
+    serial.write_all(b"reboot -f\n").unwrap();
+    let log = machine.wait_for_count("asahi init: shell", 2);
+    assert_eq!(log.matches("m1n1 v1.9.9").count(), 2, "m1n1 ran again");
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    assert!(
+        hv.contains("the SMC restarts the machine"),
+        "the reset came from the SMC\n{hv}"
+    );
+    assert!(
+        !hv.contains("the watchdog bit"),
+        "not from the watchdog\n{hv}"
+    );
+    // The same connection: the serial socket takes one client, and the
+    // reset keeps it.
+    let guest = guest_seconds(&mut machine, &mut serial, &mut n);
+    let expected = host_seconds() + 86_400;
+    eprintln!("apple Z12: after the reboot the guest says {guest}, a day ahead is {expected}");
+    assert!(
+        (guest - expected).abs() <= 10,
+        "the clock set in the guest did not survive the reboot: {guest} against {expected}"
+    );
+    // Back to the host's time, then power off.
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("date -s @{} && hwclock -w -u", host_seconds()),
+    );
+    serial.write_all(b"poweroff -f\n").unwrap();
+    let status = loop {
+        if let Some(status) = machine.child.0.try_wait().unwrap() {
+            break status;
+        }
+        if machine.serial().contains("Kernel panic") {
+            panic!("the guest kernel panicked\n{}", machine.diagnostics());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    assert!(
+        status.success(),
+        "a guest power-off exits 0: {status}\n{}",
+        machine.diagnostics()
+    );
+    assert!(
+        hv.contains("the SMC powers the machine off"),
+        "the power-off came from the SMC\n{hv}"
+    );
+    for line in hv.lines().filter(|line| {
+        line.contains("no device") || line.contains("Undefined") || line.contains("smc")
+    }) {
+        eprintln!("vmlab-hv: {line}");
+    }
+    assert!(
+        !hv.contains("smc: message"),
+        "the SMC refused a message\n{hv}"
+    );
 }
