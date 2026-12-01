@@ -452,6 +452,9 @@ pub fn controls(state: &State) -> Option<Controls> {
     })
 }
 
+/// EnIA, EnIB, EnDA and EnDB of SCTLR.
+const ENABLES: u64 = 1 << 31 | 1 << 30 | 1 << 27 | 1 << 13;
+
 /// One PAC instruction on `pointer` with `modifier`, as the state of the
 /// CPU says: its keys, the enable bit of the key in the SCTLR of the
 /// regime, and its TCR. The result and whether a check that the model
@@ -467,7 +470,13 @@ pub fn run(state: &State, operation: Operation, key: Key, pointer: u64, modifier
         let code = controls.function.compute(pointer, modifier, pair.0, pair.1);
         return (code & 0xffff_ffff_0000_0000, true);
     }
+    // `XPACI`, `XPACD` and `XPACLRI` leave the pointer as it is while the
+    // SCTLR of the regime enables none of the four keys, as QEMU's `max`
+    // does (the lockstep of card Y13; we follow QEMU, 3d:P2, U1).
     if operation == Operation::Strip {
+        if state.sctlr() & ENABLES == 0 {
+            return (pointer, true);
+        }
         return (controls.strip(pointer, key.data()), true);
     }
     // A key that SCTLR does not enable leaves the pointer as it is.

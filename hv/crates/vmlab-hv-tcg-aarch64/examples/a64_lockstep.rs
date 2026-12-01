@@ -666,7 +666,7 @@ fn main() -> Result<(), Failure> {
             "--leader" => {
                 let name = value()?;
                 lead = Lead::named(&name).ok_or(format!(
-                    "the leader {name} is not known: cortex-a53, neoverse-n1 or max"
+                    "the leader {name} is not known: cortex-a53, neoverse-n1, max or max-pauth"
                 ))?;
             }
             "--probe-offset" => {
