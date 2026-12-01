@@ -1900,6 +1900,28 @@ impl Follower {
                             "; our walk for the PC {:#x} reads {descriptors:x?} and gives {phys:x?}",
                             ours.pc
                         ));
+                        // The walk for the address of a data abort, in the
+                        // regime that took the fault: from the level before
+                        // the exception (card Z20 of phase asahi).
+                        if let Some(Taken {
+                            cause:
+                                Cause::Exception(
+                                    Exception::DataAbort { address, .. }
+                                    | Exception::Stage2Abort { address, .. },
+                                ),
+                            ..
+                        }) = self.cpu.taken
+                        {
+                            let mut state = self.cpu.state.clone();
+                            let spsr = state.system.regs[crate::exception::elr_row(&state) - 1];
+                            if state.set_cpsr(spsr as u32) {
+                                let mmu = crate::mmu::Mmu::new(&state);
+                                let (descriptors, phys) = mmu.trace(&mut self.cpu.memory, address);
+                                what.push_str(&format!(
+                                    "; our walk for the address {address:#x} reads {descriptors:x?} and gives {phys:x?}"
+                                ));
+                            }
+                        }
                     }
                     // What QEMU's exception registers say, when it took an
                     // exception that we did not: they are in its next record.
