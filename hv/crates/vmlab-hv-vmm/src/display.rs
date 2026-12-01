@@ -166,7 +166,9 @@ impl Video {
     pub(crate) fn unsupported_fifo(&self) -> Option<String> {
         match self {
             Self::Standard(device) => device.lock().unsupported_fifo(),
-            Self::Virtio(_) | Self::Cirrus(_) | Self::Gpu(_) | Self::Raspi(_) | Self::Apple(_) => None,
+            Self::Virtio(_) | Self::Cirrus(_) | Self::Gpu(_) | Self::Raspi(_) | Self::Apple(_) => {
+                None
+            }
         }
     }
     pub(crate) fn cursor(&self) -> vmlab_hv_display::Cursor {
@@ -176,7 +178,9 @@ impl Video {
         let c = match self {
             Self::Virtio(device) => device.lock().cursor(),
             Self::Gpu(device) => device.lock().cursor(),
-            Self::Standard(_) | Self::Cirrus(_) | Self::Raspi(_) | Self::Apple(_) => return Default::default(),
+            Self::Standard(_) | Self::Cirrus(_) | Self::Raspi(_) | Self::Apple(_) => {
+                return Default::default();
+            }
         };
         vmlab_hv_display::Cursor {
             width: c.width,

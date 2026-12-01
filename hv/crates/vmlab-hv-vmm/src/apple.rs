@@ -111,6 +111,7 @@ use parking_lot::Mutex;
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
 use vmlab_hv_devices::apple::ans::{self, Ans, AnsAsc, AnsNvme};
 use vmlab_hv_devices::apple::asc::{self, Asc};
+use vmlab_hv_devices::apple::bootfb::{self, BootFramebuffer};
 use vmlab_hv_devices::apple::cd321x::Cd321x;
 use vmlab_hv_devices::apple::dart::{self, Dart};
 use vmlab_hv_devices::apple::i2c::{self, I2cController};
@@ -122,7 +123,6 @@ use vmlab_hv_devices::apple::wdt::{self, Watchdog};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
 use vmlab_hv_devices::usb::dwc3::Dwc3;
 use vmlab_hv_devices::usb::net::{Connection, lan78xx::Lan78xx, smsc95xx::Smsc95xx};
-use vmlab_hv_devices::apple::bootfb::{self, BootFramebuffer};
 use vmlab_hv_devices::usb::{Keyboard, TABLET_PORT, Tablet, UsbDevice, XhciController};
 use vmlab_hv_devices::virtio::block::Block;
 use vmlab_hv_devices::virtio::mmio::{self, VirtioMmio};
@@ -1320,8 +1320,11 @@ fn usb_port(
         log::info!("apple: the USB keyboard in type C port {port}");
     }
     if input.tablet {
-        xhci.attach(TABLET_ROOT_PORT, Box::new(Tablet::new(input_serial(port, 28754, TABLET_ROOT_PORT))))
-            .map_err(unavailable("xhci"))?;
+        xhci.attach(
+            TABLET_ROOT_PORT,
+            Box::new(Tablet::new(input_serial(port, 28754, TABLET_ROOT_PORT))),
+        )
+        .map_err(unavailable("xhci"))?;
         log::info!("apple: the USB tablet in type C port {port}");
     }
     let xhci = Arc::new(Mutex::new(xhci));

@@ -1522,10 +1522,7 @@ fn the_scan_out_reads_the_video_record_and_the_input_is_in_type_c_port_0() {
 }
 
 /// The xHCI core of type C port `port` of an assembled machine.
-fn assembled_xhci(
-    assembled: &crate::virt::Assembled,
-    port: usize,
-) -> Arc<Mutex<XhciController>> {
+fn assembled_xhci(assembled: &crate::virt::Assembled, port: usize) -> Arc<Mutex<XhciController>> {
     let virt = assembled.shared.virt.get().unwrap();
     virt.apple.as_ref().unwrap().xhci[port].clone()
 }

@@ -2704,9 +2704,11 @@ fn the_text_console_shows_on_the_boot_framebuffer_and_keys_typed_on_the_usb_keyb
         &mut n,
         "setsid sh -c 'exec sh </dev/tty1 >/dev/tty1 2>&1' & sleep 1",
     );
-    let keys = Display::connect(&display, Capabilities(Capabilities::INPUT))
-        .expect("the display socket");
-    let mut typed = vec!["t", "o", "u", "c", "h", "spc", "slash", "t", "m", "p", "slash"];
+    let keys =
+        Display::connect(&display, Capabilities(Capabilities::INPUT)).expect("the display socket");
+    let mut typed = vec![
+        "t", "o", "u", "c", "h", "spc", "slash", "t", "m", "p", "slash",
+    ];
     typed.extend(["z", "1", "7", "k", "e", "y", "s", "ret"]);
     for qcode in typed {
         for down in [true, false] {
