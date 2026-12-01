@@ -1488,7 +1488,10 @@ fn linux_reports_a_device_on_each_type_c_port() {
             .find(|line| line.trim_start().starts_with(port))
             .unwrap_or_else(|| panic!("no roles of {port}\n{roles}"));
         assert!(line.contains("[host]"), "{port} is the data host: {line}");
-        assert!(line.contains("[source]"), "{port} is the power source: {line}");
+        assert!(
+            line.contains("[source]"),
+            "{port} is the power source: {line}"
+        );
         assert!(
             line.trim_end().ends_with(" no"),
             "the partner in {port} has no power delivery: {line}"

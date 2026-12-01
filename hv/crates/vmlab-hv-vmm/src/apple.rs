@@ -636,19 +636,16 @@ fn arm_io_reg(address: u64, size: u64) -> Vec<u32> {
 /// manager node is vmlab-hv's own (V3 source 4); m1n1 reads its `hpm` index
 /// from the last name.
 fn i2c_node() -> Node {
-    let manager = map::HPM
-        .iter()
-        .enumerate()
-        .fold(
-            Node::new("hpmBusManager").string("compatible", "usbc,manager"),
-            |manager, (index, address)| {
-                manager.with(
-                    Node::new(&format!("hpm{index}"))
-                        .string("compatible", "usbc,cd3217")
-                        .u32("hpm-iic-addr", u32::from(*address)),
-                )
-            },
-        );
+    let manager = map::HPM.iter().enumerate().fold(
+        Node::new("hpmBusManager").string("compatible", "usbc,manager"),
+        |manager, (index, address)| {
+            manager.with(
+                Node::new(&format!("hpm{index}"))
+                    .string("compatible", "usbc,cd3217")
+                    .u32("hpm-iic-addr", u32::from(*address)),
+            )
+        },
+    );
     Node::new("i2c0")
         .string("compatible", "i2c,s5l8940x")
         .cells("reg", &arm_io_reg(map::I2C, i2c::SIZE))
@@ -742,7 +739,11 @@ pub fn tree(desc: &MachineDescription) -> Node {
         .with(i2c_node());
     let arm_io = (0..map::USB2PHY.len()).fold(arm_io, |arm_io, port| {
         arm_io
-            .with(usb_node(port, "atc-phy", &[(map::USB2PHY[port], map::PHY_BLOCK)]))
+            .with(usb_node(
+                port,
+                "atc-phy",
+                &[(map::USB2PHY[port], map::PHY_BLOCK)],
+            ))
             .with(usb_node(
                 port,
                 "dart-usb",

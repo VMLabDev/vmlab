@@ -34,7 +34,11 @@ impl Bus {
 
     fn end(&mut self) {
         let status = self.i2c.read_register(SMSTA);
-        assert_eq!(status & (SMSTA_XEN | SMSTA_MTN), SMSTA_XEN, "status {status:#x}");
+        assert_eq!(
+            status & (SMSTA_XEN | SMSTA_MTN),
+            SMSTA_XEN,
+            "status {status:#x}"
+        );
         self.i2c.write_register(SMSTA, SMSTA_XEN);
     }
 
@@ -72,7 +76,11 @@ impl Bus {
         self.tx(u32::from(register));
         self.tx(bytes.len() as u32);
         for (at, byte) in bytes.iter().enumerate() {
-            let stop = if at + 1 == bytes.len() { MTXFIFO_STOP } else { 0 };
+            let stop = if at + 1 == bytes.len() {
+                MTXFIFO_STOP
+            } else {
+                0
+            };
             self.tx(u32::from(*byte) | stop);
         }
         self.end();
@@ -100,7 +108,10 @@ fn linux_probes_a_cd321x_and_finds_a_device_in_its_port() {
     let mut bus = Bus::new();
     assert_ne!(bus.linux_read32(VID), 0, "a VID that is not 0");
     // cd321x_switch_power_state: the controller is in a low-power state.
-    assert_eq!(bus.linux_read(SYSTEM_POWER_STATE, 1).1, [POWER_STATE_AT_RESET]);
+    assert_eq!(
+        bus.linux_read(SYSTEM_POWER_STATE, 1).1,
+        [POWER_STATE_AT_RESET]
+    );
     assert_eq!(bus.linux_command(b"SSPS", &[0]), Ok(0));
     assert_eq!(bus.linux_read(SYSTEM_POWER_STATE, 1).1, [0]);
     // tps6598x_check_mode: the application firmware.
@@ -111,7 +122,11 @@ fn linux_probes_a_cd321x_and_finds_a_device_in_its_port() {
     let status = bus.linux_read32(STATUS);
     assert_eq!(status & STATUS_PLUG_PRESENT, STATUS_PLUG_PRESENT, "a plug");
     assert_eq!((status >> 1) & 7, 6, "connected, no Ra");
-    assert_ne!(status & STATUS_DATAROLE_HOST, 0, "the port is the data host");
+    assert_ne!(
+        status & STATUS_DATAROLE_HOST,
+        0,
+        "the port is the data host"
+    );
     assert_eq!(bus.linux_read32(SYSTEM_CONF) & 7, PORTINFO_DRP_DFP_DRD);
     let (length, power) = bus.linux_read(POWER_STATUS, 2);
     assert_eq!(length, 2);
@@ -165,13 +180,20 @@ fn m1n1_powers_it_up_and_saves_clears_and_restores_the_nine_bytes_of_the_mask() 
         bus.tx(u32::from(register));
         bus.tx(bytes.len() as u32);
         for (at, byte) in bytes.iter().enumerate() {
-            let stop = if at + 1 == bytes.len() { MTXFIFO_STOP } else { 0 };
+            let stop = if at + 1 == bytes.len() {
+                MTXFIFO_STOP
+            } else {
+                0
+            };
             bus.tx(u32::from(*byte) | stop);
         }
         bus.end();
     };
     // tps6598x_powerup.
-    assert_eq!(smbus_read(&mut bus, SYSTEM_POWER_STATE, 1), [1, POWER_STATE_AT_RESET]);
+    assert_eq!(
+        smbus_read(&mut bus, SYSTEM_POWER_STATE, 1),
+        [1, POWER_STATE_AT_RESET]
+    );
     smbus_write(&mut bus, DATA1, &[0]);
     smbus_write(&mut bus, CMD1, b"SSPS");
     assert_eq!(smbus_read(&mut bus, CMD1, 4), [4, 0, 0, 0, 0]);
@@ -185,7 +207,10 @@ fn m1n1_powers_it_up_and_saves_clears_and_restores_the_nine_bytes_of_the_mask() 
     assert_eq!(saved[1..], mask);
     smbus_write(&mut bus, INT_CLEAR1, &[0xff; IRQ_WIDTH]);
     smbus_write(&mut bus, INT_MASK1, &[0; IRQ_WIDTH]);
-    assert_eq!(smbus_read(&mut bus, INT_EVENT1, IRQ_WIDTH as u32)[1..], [0; IRQ_WIDTH]);
+    assert_eq!(
+        smbus_read(&mut bus, INT_EVENT1, IRQ_WIDTH as u32)[1..],
+        [0; IRQ_WIDTH]
+    );
     // tps6598x_restore_irqs.
     smbus_write(&mut bus, INT_MASK1, &saved[1..]);
     assert_eq!(smbus_read(&mut bus, INT_MASK1, IRQ_WIDTH as u32)[1..], mask);

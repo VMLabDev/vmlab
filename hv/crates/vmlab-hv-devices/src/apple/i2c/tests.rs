@@ -61,7 +61,10 @@ fn a_write_and_a_read_with_a_repeated_start_reach_the_target_and_end_with_xen() 
     i2c.write_register(MTXFIFO, MTXFIFO_START | 0x38 << 1 | 1);
     i2c.write_register(MTXFIFO, MTXFIFO_READ | MTXFIFO_STOP | 3);
     let status = i2c.read_register(SMSTA);
-    assert_eq!(status & (SMSTA_XEN | SMSTA_MRNE | SMSTA_MTE), SMSTA_XEN | SMSTA_MRNE | SMSTA_MTE);
+    assert_eq!(
+        status & (SMSTA_XEN | SMSTA_MRNE | SMSTA_MTE),
+        SMSTA_XEN | SMSTA_MRNE | SMSTA_MTE
+    );
     assert_eq!(status & (SMSTA_MTN | SMSTA_XIP), 0);
     let bytes: Vec<u32> = (0..4).map(|_| i2c.read_register(MRXFIFO)).collect();
     assert_eq!(bytes, [1, 2, 3, MRXFIFO_EMPTY]);
@@ -129,7 +132,10 @@ fn a_snapshot_keeps_the_fifo_and_the_status_and_a_reset_clears_them() {
     let (mut other, _, other_line) = controller();
     other.restore_state(&saved).unwrap();
     assert_eq!(other.status(), i2c.status());
-    assert!(other_line.0.load(Ordering::SeqCst), "the line comes back high");
+    assert!(
+        other_line.0.load(Ordering::SeqCst),
+        "the line comes back high"
+    );
     assert_eq!(other.read_register(MRXFIFO), 1);
     i2c.reset().unwrap();
     assert_eq!(i2c.status(), SMSTA_MTE);
