@@ -1,14 +1,18 @@
-"""Shared apps (PRD §20) over X11: an X11-only host session, which Xvfb is
-here, makes `vmlab app run` pick X11 by itself, and the guest program's window
-appears on that server. Waypipe needs a Wayland compositor, which this
-container has not. RDP and the console path are `apps_windows`'s, on its
-Windows guest.
+"""Shared apps (PRD §20) over X11 and waypipe: an X11-only host session, which
+Xvfb is here, makes `vmlab app run` pick X11 by itself, and the guest
+program's window appears on that server. A Wayland-only session, a headless
+sway here, makes it pick waypipe, and the guest program's toplevel appears in
+sway's tree. RDP and the console path are `apps_windows`'s, on its Windows
+guest.
 """
 
+import glob
+import json
 import os
 import pathlib
 import signal
 import subprocess
+import tempfile
 import time
 
 from harness import ScenarioFailed
@@ -36,8 +40,107 @@ def guest_has(h, lab, pattern: str) -> bool:
     return r.code == 0
 
 
+class Sway:
+    """A headless sway with no GPU and no Xwayland, in a private runtime
+    directory: its Wayland socket and its IPC socket."""
+
+    def __init__(self, h):
+        self.runtime = tempfile.mkdtemp(prefix="vmlab-e2e-wl-")
+        config = pathlib.Path(self.runtime) / "config"
+        config.write_text("xwayland disable\n")
+        self.log_path = pathlib.Path(self.runtime) / "sway.log"
+        env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+        env.update(XDG_RUNTIME_DIR=self.runtime, WLR_BACKENDS="headless",
+                   WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1")
+        argv = ["sway", "--config", str(config)]
+        h.log.write(f"\n[{h.scenario}] $ {' '.join(argv)} &  (XDG_RUNTIME_DIR={self.runtime})\n")
+        self.log = open(self.log_path, "w")
+        self.proc = subprocess.Popen(argv, env=env, stdout=self.log, stderr=subprocess.STDOUT)
+        self.display = ""
+        self.ipc = ""
+
+    def wait(self, timeout: float = 30) -> str | None:
+        """None once both sockets exist, else why sway did not start."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                return f"sway exited {self.proc.returncode}: {self.tail()}"
+            displays = [p for p in glob.glob(f"{self.runtime}/wayland-*") if not p.endswith(".lock")]
+            ipcs = glob.glob(f"{self.runtime}/sway-ipc.*.sock")
+            if displays and ipcs:
+                self.display = os.path.basename(displays[0])
+                self.ipc = ipcs[0]
+                return None
+            time.sleep(0.5)
+        return f"sway made no Wayland and IPC socket within {timeout}s: {self.tail()}"
+
+    def tail(self) -> str:
+        self.log.flush()
+        return self.log_path.read_text(errors="replace").strip()[-600:] or "(no output)"
+
+    def env(self) -> dict[str, str]:
+        """This process's environment as a Wayland-only desktop session."""
+        env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "XAUTHORITY")}
+        env.update(XDG_RUNTIME_DIR=self.runtime, WAYLAND_DISPLAY=self.display)
+        return env
+
+    def has_window(self, h, title: str) -> bool:
+        r = h.run(["swaymsg", "-s", self.ipc, "-t", "get_tree"], check=False)
+        if r.code != 0:
+            return False
+
+        def walk(node) -> bool:
+            if node.get("name") == title:
+                return True
+            return any(walk(n) for n in node.get("nodes", []) + node.get("floating_nodes", []))
+
+        return walk(json.loads(r.out))
+
+    def stop(self, h) -> None:
+        self.proc.send_signal(signal.SIGTERM)
+        try:
+            self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+        self.log.close()
+        h.log.write(f"\n[{h.scenario}] sway's log:\n{self.log_path.read_text(errors='replace')}\n")
+
+
+def waypipe(h, lab, sway: Sway) -> bool:
+    """app.waypipe: a Wayland-only host session makes `app run` pick waypipe,
+    the guest program's toplevel appears in sway, and Ctrl-C ends both."""
+    r = h.vmlab("exec", M, "--", "apk", "add", "--no-cache", "waypipe", cwd=lab, check=False, timeout=300)
+    if r.code != 0:
+        raise ScenarioFailed(f"the guest could not install waypipe: {r.text.strip()[-400:]}")
+    h.vmlab("cp", str(lab / "wlclient.py"), f"{M}:/tmp/wlclient.py", cwd=lab)
+    argv = ["vmlab", "app", "run", M, "--", "python3", "/tmp/wlclient.py", TITLE]
+    h.log.write(f"\n[{h.scenario}] $ {' '.join(argv)} &  (WAYLAND_DISPLAY={sway.display}, no DISPLAY)\n")
+    app = subprocess.Popen(argv, cwd=lab, env=sway.env(), stdout=h.log,
+                           stderr=subprocess.STDOUT, text=True)
+    try:
+        h.wait_until(lambda: sway.has_window(h, TITLE) or app.poll() is not None,
+                     timeout=120, what="the guest toplevel in sway")
+        if not sway.has_window(h, TITLE):
+            raise ScenarioFailed(f"app run exited {app.returncode} before the toplevel appeared")
+        assert guest_has(h, lab, "waypipe"), "no waypipe server in the guest"
+        app.send_signal(signal.SIGINT)
+        code = app.wait(timeout=60)
+        assert code == 130, f"app run exited {code} on SIGINT, not 130"
+        h.wait_until(lambda: not guest_has(h, lab, "wlclient.py"), timeout=30,
+                     what="the guest program to be killed")
+        h.wait_until(lambda: not sway.has_window(h, TITLE), timeout=30,
+                     what="the toplevel to go")
+        return True
+    finally:
+        if app.poll() is None:
+            app.kill()
+            app.wait()
+
+
 def run(h):
-    h.skip("app.waypipe", "no Wayland compositor in the e2e container")
+    sway = Sway(h)
+    sway_error = sway.wait()
 
     socket = pathlib.Path(f"/tmp/.X11-unix/X{DISPLAY[1:]}")
     xvfb = h.background(["Xvfb", DISPLAY, "-screen", "0", "1024x768x24", "-nolisten", "tcp"])
@@ -83,7 +186,15 @@ def run(h):
             r = h.run(["vmlab", "app", "run", M, "--", "python3", "/tmp/xclient.py", TITLE, "3"],
                       cwd=lab, env=host_env(), check=False, timeout=120)
             h.ok("app.exit-code", r.code == 3, f"exit={r.code}")
+
+            # -- app.waypipe: the toplevel appears in the host's sway ---------
+            if sway_error:
+                h.skip("app.waypipe", f"the headless Wayland compositor did not start: {sway_error}")
+            else:
+                h.check("app.waypipe", lambda: waypipe(h, lab, sway),
+                        f"`{TITLE}` in sway's tree, no DISPLAY, no --via; exit 130 on SIGINT")
     finally:
+        sway.stop(h)
         xvfb.send_signal(signal.SIGTERM)
         try:
             xvfb.wait(timeout=10)
