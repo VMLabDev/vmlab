@@ -349,3 +349,24 @@ fn the_id_field_of_bti_is_only_in_the_bti_model() {
         Some("vmlab-v8.5-bti")
     );
 }
+
+#[test]
+fn a_refused_call_after_an_indirect_branch_saves_btype() {
+    // `SMC #0` at the target, which this machine does not serve: the
+    // owner refuses it, as the lockstep against `max` does.
+    const SMC: u32 = 0xd400_0003;
+    for jit in [false, true] {
+        let code = branch(9, true);
+        let mut machine = Machine::new(&V8_5_BTI, &code, false, &[SMC, HVC], false, jit);
+        machine.cpu.state.set_pc(CODE);
+        let stop = machine.cpu.run(1000);
+        let Stop::Hypercall { pc, .. } = stop else {
+            panic!("{stop:?}");
+        };
+        assert_eq!(pc, TARGET, "JIT {jit}");
+        machine.cpu.refuse_hypercall(pc);
+        let regs = &machine.cpu.state.system.regs;
+        assert_eq!(regs[reg::ELR_EL1], TARGET, "JIT {jit}");
+        assert_eq!(regs[reg::SPSR_EL1] >> 10 & 3, 2, "JIT {jit}");
+    }
+}

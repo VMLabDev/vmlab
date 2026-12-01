@@ -5884,6 +5884,8 @@ impl<M: Memory> Cpu<M> {
     /// The machine does not serve the hypercall that stopped the loop at
     /// `pc`: the guest takes the Undefined Instruction exception there, as
     /// on a CPU without EL2 and EL3.
+    /// Where the call was the first instruction after an indirect branch,
+    /// the exception saves the BTYPE that it was checked against (N16).
     pub fn refuse_hypercall(&mut self, pc: u64) {
         self.raise(Exception::Undefined, pc);
     }
@@ -6482,7 +6484,12 @@ impl<M: Memory> Cpu<M> {
         self.state.btype = 0;
         self.state.btype_held = btype;
         let ran = self.run_block_unchecked(true, 1, None);
-        self.state.btype_held = 0;
+        // An instruction that stops the run (a hypercall, `WFI`) leaves
+        // BTYPE held for the owner, which can refuse the call with an
+        // exception (`refuse_hypercall`); the next run or step drops it.
+        if !matches!(ran, Ok((_, Some(Halt::Stop(_))))) {
+            self.state.btype_held = 0;
+        }
         ran
     }
 
@@ -6659,6 +6666,7 @@ impl<M: Memory> Cpu<M> {
     /// that comes before it. `taken` says which.
     pub fn step(&mut self) -> Result<(), Stop> {
         self.taken = None;
+        self.state.btype_held = 0;
         self.join_machine();
         self.take_mail();
         self.read_lines();
@@ -6711,6 +6719,7 @@ impl<M: Memory> Cpu<M> {
 
     /// Run up to `budget` instructions and say why the loop stopped.
     pub fn run(&mut self, budget: u64) -> Stop {
+        self.state.btype_held = 0;
         self.join_machine();
         if let Some((shootdown, id)) = &self.shootdown {
             shootdown.set_running(*id, true);
