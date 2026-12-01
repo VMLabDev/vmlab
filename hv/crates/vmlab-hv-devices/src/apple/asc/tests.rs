@@ -65,9 +65,15 @@ fn the_cpu_is_stopped_until_cpu_start_and_its_status_says_so() {
     asc.write(CPU_CTRL, &CPU_CTRL_START.to_le_bytes());
     assert_eq!(read32(&mut asc, CPU_CTRL), CPU_CTRL_START);
     // The coprocessor's HELLO waits in I2A.
-    assert_eq!(read32(&mut asc, CPU_STATUS), CPU_STATUS_IRQ_NOT_PENDING | CPU_STATUS_FIQ_NOT_PENDING);
+    assert_eq!(
+        read32(&mut asc, CPU_STATUS),
+        CPU_STATUS_IRQ_NOT_PENDING | CPU_STATUS_FIQ_NOT_PENDING
+    );
     assert!(*lines[mailbox::IRQ_RECV_NOT_EMPTY].0.lock().unwrap());
-    assert_eq!(poll(&mut asc), vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]);
+    assert_eq!(
+        poll(&mut asc),
+        vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]
+    );
     assert!(!*lines[mailbox::IRQ_RECV_NOT_EMPTY].0.lock().unwrap());
     assert!(*lines[mailbox::IRQ_RECV_EMPTY].0.lock().unwrap());
 }
@@ -78,13 +84,19 @@ fn a_stopped_cpu_reads_nothing_and_a2i_fills() {
     for n in 0..mailbox::DEPTH as u64 {
         send(&mut asc, EP_MGMT, n);
     }
-    assert_eq!(read32(&mut asc, M + mailbox::A2I_CONTROL), mailbox::CONTROL_FULL);
+    assert_eq!(
+        read32(&mut asc, M + mailbox::A2I_CONTROL),
+        mailbox::CONTROL_FULL
+    );
     assert!(!*lines[mailbox::IRQ_SEND_EMPTY].0.lock().unwrap());
     assert!(*lines[mailbox::IRQ_SEND_NOT_EMPTY].0.lock().unwrap());
     // Its start reads them: a stale queue of messages it does not take as
     // answers, then its HELLO.
     asc.write(CPU_CTRL, &CPU_CTRL_START.to_le_bytes());
-    assert_eq!(read32(&mut asc, M + mailbox::A2I_CONTROL), mailbox::CONTROL_EMPTY);
+    assert_eq!(
+        read32(&mut asc, M + mailbox::A2I_CONTROL),
+        mailbox::CONTROL_EMPTY
+    );
     assert!(*lines[mailbox::IRQ_SEND_EMPTY].0.lock().unwrap());
     assert_eq!(poll(&mut asc).len(), 1);
 }
@@ -94,24 +106,57 @@ fn linux_boots_the_test_coprocessor_through_the_registers_and_its_endpoint_echoe
     let (mut asc, _) = asc();
     asc.write(CPU_CTRL, &CPU_CTRL_START.to_le_bytes());
     let mut log = poll(&mut asc);
-    send(&mut asc, EP_MGMT, with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)));
+    send(
+        &mut asc,
+        EP_MGMT,
+        with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)),
+    );
     log.extend(poll(&mut asc));
     send(&mut asc, EP_MGMT, with_kind(MGMT_EPMAP, EPMAP_MORE));
     log.extend(poll(&mut asc));
-    send(&mut asc, EP_MGMT, with_kind(MGMT_EPMAP, (1 << 32) | EPMAP_LAST));
+    send(
+        &mut asc,
+        EP_MGMT,
+        with_kind(MGMT_EPMAP, (1 << 32) | EPMAP_LAST),
+    );
     for ep in [EP_CRASHLOG, EP_SYSLOG, EP_IOREPORT] {
-        send(&mut asc, EP_MGMT, with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG));
+        send(
+            &mut asc,
+            EP_MGMT,
+            with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+        );
     }
     let requests = poll(&mut asc);
-    assert_eq!(requests.len(), 4, "three buffer requests and the log's shape: {requests:x?}");
-    for (n, ep) in [EP_CRASHLOG, EP_SYSLOG, EP_IOREPORT].into_iter().enumerate() {
-        send(&mut asc, ep, with_kind(BUFFER_REQUEST, (1 << 44) | 0x8_1000_0000 + n as u64 * 0x4000));
+    assert_eq!(
+        requests.len(),
+        4,
+        "three buffer requests and the log's shape: {requests:x?}"
+    );
+    for (n, ep) in [EP_CRASHLOG, EP_SYSLOG, EP_IOREPORT]
+        .into_iter()
+        .enumerate()
+    {
+        send(
+            &mut asc,
+            ep,
+            with_kind(
+                BUFFER_REQUEST,
+                (1 << 44) | 0x8_1000_0000 + n as u64 * 0x4000,
+            ),
+        );
     }
     assert_eq!(
         poll(&mut asc),
-        vec![(EP_MGMT, with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON)))]
+        vec![(
+            EP_MGMT,
+            with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON))
+        )]
     );
-    send(&mut asc, EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
+    send(
+        &mut asc,
+        EP_MGMT,
+        with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)),
+    );
     assert_eq!(
         poll(&mut asc),
         vec![
@@ -120,10 +165,21 @@ fn linux_boots_the_test_coprocessor_through_the_registers_and_its_endpoint_echoe
         ]
     );
     assert_eq!(asc.rtkit().phase(), Phase::Running);
-    send(&mut asc, EP_MGMT, with_kind(MGMT_STARTEP, (u64::from(TEST_ENDPOINT) << 32) | STARTEP_FLAG));
+    send(
+        &mut asc,
+        EP_MGMT,
+        with_kind(
+            MGMT_STARTEP,
+            (u64::from(TEST_ENDPOINT) << 32) | STARTEP_FLAG,
+        ),
+    );
     send(&mut asc, TEST_ENDPOINT, 0xdead_beef);
     assert_eq!(poll(&mut asc), vec![(TEST_ENDPOINT, 0xdead_beef)]);
-    assert_eq!(log.len(), 3, "HELLO and the two groups of the map: {log:x?}");
+    assert_eq!(
+        log.len(),
+        3,
+        "HELLO and the two groups of the map: {log:x?}"
+    );
 }
 
 #[test]
@@ -133,10 +189,21 @@ fn more_answers_than_i2a_holds_wait_for_room() {
     poll(&mut asc);
     // Twice the depth of power states, each acknowledged, with no read.
     for _ in 0..2 * mailbox::DEPTH {
-        send(&mut asc, EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_QUIESCED)));
+        send(
+            &mut asc,
+            EP_MGMT,
+            with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_QUIESCED)),
+        );
     }
-    assert_eq!(read32(&mut asc, M + mailbox::I2A_CONTROL), mailbox::CONTROL_FULL);
-    assert_eq!(poll(&mut asc).len(), 2 * mailbox::DEPTH, "each read makes room for the next");
+    assert_eq!(
+        read32(&mut asc, M + mailbox::I2A_CONTROL),
+        mailbox::CONTROL_FULL
+    );
+    assert_eq!(
+        poll(&mut asc).len(),
+        2 * mailbox::DEPTH,
+        "each read makes room for the next"
+    );
 }
 
 #[test]
@@ -149,7 +216,17 @@ fn a_reset_stops_the_cpu_and_empties_the_mailbox_and_a_snapshot_restores_both() 
     assert!(poll(&mut asc).is_empty());
     asc.restore_state(&saved).unwrap();
     assert_eq!(read32(&mut asc, CPU_CTRL), CPU_CTRL_START);
-    assert_eq!(poll(&mut asc), vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]);
-    send(&mut asc, EP_MGMT, with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)));
-    assert_eq!(poll(&mut asc), vec![(EP_MGMT, with_kind(MGMT_EPMAP, 0b1_0110))]);
+    assert_eq!(
+        poll(&mut asc),
+        vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]
+    );
+    send(
+        &mut asc,
+        EP_MGMT,
+        with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)),
+    );
+    assert_eq!(
+        poll(&mut asc),
+        vec![(EP_MGMT, with_kind(MGMT_EPMAP, 0b1_0110))]
+    );
 }

@@ -592,7 +592,10 @@ fn the_state_of_the_machine_comes_back_from_its_snapshot_sections() {
     bus.write(cpu_impl(1), &(map::IMAGE + 0x8000).to_le_bytes());
     bus.write(map::PINCTRL[0].0 + 0x40, &0x1234u32.to_le_bytes());
     bus.write(map::WDT + 0x1c, &0u32.to_le_bytes());
-    bus.write(map::TEST_ASC + asc::CPU_CTRL, &asc::CPU_CTRL_START.to_le_bytes());
+    bus.write(
+        map::TEST_ASC + asc::CPU_CTRL,
+        &asc::CPU_CTRL_START.to_le_bytes(),
+    );
     let el2 = State::reset_at_el2(0, cpu::model(0));
     apple
         .cores
@@ -686,10 +689,18 @@ fn the_test_coprocessor_answers_on_its_mailbox_with_aic_interrupts_and_writes_gu
     };
     let mbox = map::TEST_ASC + asc::MAILBOX;
     // The AIC's hardware state of the four: send-empty high alone.
-    let hw = |irq: usize| read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
-    let levels = || (0..4).map(|n| hw(map::TEST_ASC_IRQ + n)).collect::<Vec<_>>();
+    let hw =
+        |irq: usize| read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
+    let levels = || {
+        (0..4)
+            .map(|n| hw(map::TEST_ASC_IRQ + n))
+            .collect::<Vec<_>>()
+    };
     assert_eq!(levels(), [1, 0, 1, 0]);
-    bus.write(map::TEST_ASC + asc::CPU_CTRL, &asc::CPU_CTRL_START.to_le_bytes());
+    bus.write(
+        map::TEST_ASC + asc::CPU_CTRL,
+        &asc::CPU_CTRL_START.to_le_bytes(),
+    );
     assert_eq!(levels(), [1, 0, 0, 1], "recv-not-empty: the HELLO");
     let send = |ep: u8, msg: u64| {
         bus.write(mbox + mailbox::A2I_SEND0, &msg.to_le_bytes());
@@ -698,25 +709,42 @@ fn the_test_coprocessor_answers_on_its_mailbox_with_aic_interrupts_and_writes_gu
     let poll = || {
         let mut got = Vec::new();
         while read32(mbox + mailbox::I2A_CONTROL) & mailbox::CONTROL_EMPTY == 0 {
-            let (lo, hi) = (bus_read64(bus, mbox + mailbox::I2A_RECV0), bus_read64(bus, mbox + mailbox::I2A_RECV1));
+            let (lo, hi) = (
+                bus_read64(bus, mbox + mailbox::I2A_RECV0),
+                bus_read64(bus, mbox + mailbox::I2A_RECV1),
+            );
             got.push((hi as u8, lo));
         }
         got
     };
-    assert_eq!(poll(), vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]);
+    assert_eq!(
+        poll(),
+        vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]
+    );
     send(EP_MGMT, with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)));
     send(EP_MGMT, with_kind(MGMT_EPMAP, EPMAP_MORE));
     send(EP_MGMT, with_kind(MGMT_EPMAP, (1 << 32) | EPMAP_LAST));
     for ep in SERVICES {
-        send(EP_MGMT, with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG));
+        send(
+            EP_MGMT,
+            with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+        );
     }
-    let buffers = [map::RAM + 0x10_0000, map::RAM + 0x10_4000, map::RAM + 0x10_8000];
+    let buffers = [
+        map::RAM + 0x10_0000,
+        map::RAM + 0x10_4000,
+        map::RAM + 0x10_8000,
+    ];
     for (ep, iova) in SERVICES.into_iter().zip(buffers) {
         send(ep, with_kind(BUFFER_REQUEST, (1 << 44) | iova));
     }
     send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
     let got = poll();
-    assert_eq!(got.last(), Some(&(EP_SYSLOG, with_kind(SYSLOG_LOG, 0))), "{got:x?}");
+    assert_eq!(
+        got.last(),
+        Some(&(EP_SYSLOG, with_kind(SYSLOG_LOG, 0))),
+        "{got:x?}"
+    );
     let mut entry = [0u8; 0x40];
     assembled
         .ram

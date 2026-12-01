@@ -1372,7 +1372,12 @@ fn linux_rtkit_boots_the_test_coprocessor_which_comes_back_from_shutdown_and_res
     );
     let mut serial = UnixStream::connect(&console).unwrap();
     let mut n = 0;
-    let log = shell(&mut machine, &mut serial, &mut n, "dmesg | grep -i -e rtkit -e mbox");
+    let log = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "dmesg | grep -i -e rtkit -e mbox",
+    );
     eprintln!("== the RTKit lines of the kernel log ==\n{log}");
     for step in [
         "boot",
@@ -1382,7 +1387,9 @@ fn linux_rtkit_boots_the_test_coprocessor_which_comes_back_from_shutdown_and_res
         "shutdown and a restart of the CPU",
     ] {
         assert!(
-            log.contains(&format!("vmlab rtkit test: {step}: running, endpoint 0x20 echoes")),
+            log.contains(&format!(
+                "vmlab rtkit test: {step}: running, endpoint 0x20 echoes"
+            )),
             "the step {step:?} did not pass\n{log}\n{}",
             machine.diagnostics()
         );
@@ -1391,7 +1398,8 @@ fn linux_rtkit_boots_the_test_coprocessor_which_comes_back_from_shutdown_and_res
     // A hello at the boot and after each loss of context: shutdown,
     // quiesce and the restart of the CPU. Idle keeps it.
     assert_eq!(
-        log.matches("RTKit: Initializing (protocol version 12)").count(),
+        log.matches("RTKit: Initializing (protocol version 12)")
+            .count(),
         4,
         "{log}"
     );

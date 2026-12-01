@@ -24,7 +24,12 @@ impl Memory {
     }
 
     fn at(&self, address: u64) -> Vec<u8> {
-        self.0.lock().unwrap().get(&address).cloned().unwrap_or_default()
+        self.0
+            .lock()
+            .unwrap()
+            .get(&address)
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -69,7 +74,10 @@ fn boot_after_hello(syslog_index: u64) -> Vec<Step> {
         Iop(EP_CRASHLOG, with_kind(CRASHLOG_CRASH, BUFFER_PAGES << 44)),
         startep(EP_SYSLOG),
         Iop(EP_SYSLOG, with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44)),
-        Iop(EP_SYSLOG, with_kind(SYSLOG_INIT, SYSLOG_ENTRIES | (SYSLOG_MSG_SIZE << 24))),
+        Iop(
+            EP_SYSLOG,
+            with_kind(SYSLOG_INIT, SYSLOG_ENTRIES | (SYSLOG_MSG_SIZE << 24)),
+        ),
         startep(EP_IOREPORT),
         Iop(EP_IOREPORT, with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44)),
         buffer_reply(EP_CRASHLOG, CRASHLOG_IOVA),
@@ -143,7 +151,11 @@ fn syslog_entry(memory: &Memory, index: u64) -> (String, String) {
 }
 
 fn started_and_echoes(rtkit: &mut Rtkit) {
-    assert_eq!(rtkit.receive(EP_APP, 0x1234), None, "not started: no answer");
+    assert_eq!(
+        rtkit.receive(EP_APP, 0x1234),
+        None,
+        "not started: no answer"
+    );
     run(rtkit, &[startep(EP_APP)]);
     assert_eq!(rtkit.receive(EP_APP, 0x1234), Some((EP_APP, 0x1234)));
 }
@@ -167,7 +179,10 @@ fn the_coprocessor_boots_as_linux_holds_the_conversation() {
     }
     assert_eq!(
         syslog_entry(&memory, 0),
-        (SYSLOG_CONTEXT.to_string(), "the test coprocessor is on (1)".to_string())
+        (
+            SYSLOG_CONTEXT.to_string(),
+            "the test coprocessor is on (1)".to_string()
+        )
     );
     started_and_echoes(&mut rtkit);
     assert!(rtkit.send_app(EP_APP, 5));
@@ -255,7 +270,13 @@ fn a_stop_and_start_of_the_cpu_boots_from_hello_and_loses_what_was_not_sent() {
     assert!(rtkit.has_outgoing());
     rtkit.stop();
     assert!(!rtkit.has_outgoing(), "what was not in the mailbox is lost");
-    assert_eq!(rtkit.receive(EP_MGMT, with_kind(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_INIT))), None);
+    assert_eq!(
+        rtkit.receive(
+            EP_MGMT,
+            with_kind(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_INIT))
+        ),
+        None
+    );
     assert!(!rtkit.has_outgoing(), "a stopped CPU answers nothing");
     rtkit.start();
     let mut script = vec![hello()];
@@ -308,9 +329,19 @@ fn the_iop_is_not_on_until_every_service_endpoint_has_its_buffer() {
         .chain(boot_after_hello(0).into_iter().take(14))
         .collect();
     run(&mut rtkit, &script);
-    assert_eq!(rtkit.phase(), Phase::Starting, "the I/O report has no buffer yet");
+    assert_eq!(
+        rtkit.phase(),
+        Phase::Starting,
+        "the I/O report has no buffer yet"
+    );
     // A request answered with no buffer leaves it waiting.
-    run(&mut rtkit, &[Ap(EP_IOREPORT, with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44))]);
+    run(
+        &mut rtkit,
+        &[Ap(
+            EP_IOREPORT,
+            with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44),
+        )],
+    );
     assert_eq!(rtkit.phase(), Phase::Starting);
     run(
         &mut rtkit,

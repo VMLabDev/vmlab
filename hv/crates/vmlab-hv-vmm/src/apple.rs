@@ -903,9 +903,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         })
     };
     let mut test_asc = Asc::test_coprocessor(format!("apple/asc@{:x}", map::TEST_ASC), dma);
-    test_asc
-        .mailbox()
-        .set_irqs(std::array::from_fn(|n| Aic::irq_line(&aic, map::TEST_ASC_IRQ + n)));
+    test_asc.mailbox().set_irqs(std::array::from_fn(|n| {
+        Aic::irq_line(&aic, map::TEST_ASC_IRQ + n)
+    }));
     let test_asc = Arc::new(Mutex::new(test_asc));
     place(map::TEST_ASC, asc::SIZE, test_asc.clone())?;
     files.push(test_asc);

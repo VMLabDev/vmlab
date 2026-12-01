@@ -265,7 +265,10 @@ impl Rtkit {
     /// a started application endpoint comes back to the caller.
     pub fn receive(&mut self, ep: u8, msg: u64) -> Option<(u8, u64)> {
         if self.state.phase == Phase::Stopped {
-            log::warn!("{}: a message to endpoint {ep:#x} while the CPU is stopped", self.name);
+            log::warn!(
+                "{}: a message to endpoint {ep:#x} while the CPU is stopped",
+                self.name
+            );
             return None;
         }
         match ep {
@@ -468,8 +471,13 @@ impl Rtkit {
         entry[8..8 + context.len()].copy_from_slice(context);
         let text = &line.as_bytes()[..line.len().min(SYSLOG_MSG_SIZE as usize - 1)];
         entry[0x20..0x20 + text.len()].copy_from_slice(text);
-        if (index + 1) * entry_size > buffer.size || !(self.dma)(buffer.iova + index * entry_size, &entry) {
-            log::warn!("{}: the system log's buffer cannot take an entry", self.name);
+        if (index + 1) * entry_size > buffer.size
+            || !(self.dma)(buffer.iova + index * entry_size, &entry)
+        {
+            log::warn!(
+                "{}: the system log's buffer cannot take an entry",
+                self.name
+            );
             return;
         }
         self.state.syslog_index += 1;

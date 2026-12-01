@@ -156,7 +156,10 @@ impl BusDevice for Asc {
         let aligned = offset & !(data.len() as u64 - 1).max(3);
         let value = self.read_register(aligned).to_le_bytes();
         let within = (offset - aligned) as usize;
-        for (byte, value) in data.iter_mut().zip(value[within..].iter().chain(std::iter::repeat(&0))) {
+        for (byte, value) in data
+            .iter_mut()
+            .zip(value[within..].iter().chain(std::iter::repeat(&0)))
+        {
             *byte = *value;
         }
     }

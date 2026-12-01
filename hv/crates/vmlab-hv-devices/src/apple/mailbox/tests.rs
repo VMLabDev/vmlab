@@ -45,13 +45,20 @@ fn an_empty_mailbox_says_empty_on_both_queues_and_raises_the_two_empty_interrupt
 fn the_ap_sends_with_two_writes_and_the_iop_receives_with_two_reads() {
     let (mut mailbox, lines) = wired();
     mailbox.write(A2I_SEND0, 0x0010_0000_0000_0abc);
-    assert!(!mailbox.a2i_pending(), "the first half alone queues nothing");
+    assert!(
+        !mailbox.a2i_pending(),
+        "the first half alone queues nothing"
+    );
     // Linux writes the second half as its 32 bits.
     mailbox.write(A2I_SEND1, 0x20);
     assert_eq!(mailbox.read(A2I_CONTROL) as u32, 0);
     assert_eq!(levels(&lines), [false, true, true, false]);
     assert_eq!(mailbox.read(A2I_RECV0), 0x0010_0000_0000_0abc);
-    assert_eq!(mailbox.read(A2I_RECV0), 0x0010_0000_0000_0abc, "the first half does not take it");
+    assert_eq!(
+        mailbox.read(A2I_RECV0),
+        0x0010_0000_0000_0abc,
+        "the first half does not take it"
+    );
     assert_eq!(mailbox.read(A2I_RECV1), 0x20);
     assert_eq!(mailbox.read(A2I_CONTROL) as u32, CONTROL_EMPTY);
     assert_eq!(levels(&lines), [true, false, true, false]);
@@ -61,9 +68,16 @@ fn the_ap_sends_with_two_writes_and_the_iop_receives_with_two_reads() {
 fn the_iop_sends_and_the_ap_reads_until_empty_in_order_as_linux_polls() {
     let (mut mailbox, lines) = wired();
     for n in 0..3u64 {
-        assert!(mailbox.iop_send(Message { msg0: 100 + n, msg1: n as u32 }));
+        assert!(mailbox.iop_send(Message {
+            msg0: 100 + n,
+            msg1: n as u32
+        }));
     }
-    assert_eq!(levels(&lines), [true, false, false, true], "recv-not-empty is high");
+    assert_eq!(
+        levels(&lines),
+        [true, false, false, true],
+        "recv-not-empty is high"
+    );
     let mut got = Vec::new();
     // apple_mbox_poll_locked: while the control is not EMPTY, read both
     // halves.
@@ -79,7 +93,13 @@ fn the_second_half_keeps_its_32_bits() {
     let (mut mailbox, _) = wired();
     mailbox.write(A2I_SEND0, 1);
     mailbox.write(A2I_SEND1, 0xffff_ffff_0000_0020);
-    assert_eq!(mailbox.iop_receive(), Some(Message { msg0: 1, msg1: 0x20 }));
+    assert_eq!(
+        mailbox.iop_receive(),
+        Some(Message {
+            msg0: 1,
+            msg1: 0x20
+        })
+    );
 }
 
 #[test]
@@ -110,6 +130,10 @@ fn a_restore_brings_back_the_queues_and_drives_the_lines() {
     other.restore(serde_json::from_slice(&saved).unwrap());
     assert_eq!(levels(&lines), [true, false, false, true]);
     other.write(A2I_SEND1, 3);
-    assert_eq!(other.iop_receive(), Some(Message { msg0: 5, msg1: 3 }), "the half-sent message too");
+    assert_eq!(
+        other.iop_receive(),
+        Some(Message { msg0: 5, msg1: 3 }),
+        "the half-sent message too"
+    );
     assert_eq!(other.ap_receive(), Some(Message { msg0: 7, msg1: 2 }));
 }
