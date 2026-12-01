@@ -190,7 +190,7 @@ fn linux_boots_the_smc_from_its_wake_and_reads_the_key_count() {
     assert!(rig.poll().is_empty(), "a parked SMC says nothing");
     rig.boot();
     let count = rig.read_key(b"#KEY", 4).unwrap();
-    assert_eq!(u32::from_be_bytes(count.try_into().unwrap()), 32);
+    assert_eq!(u32::from_be_bytes(count.try_into().unwrap()), 33);
     // Notifications on, as the probe turns them on.
     assert_eq!(rig.write_key(b"NTAP", &[1]), 0);
     assert_eq!(rig.read_key(b"NTAP", 1).unwrap(), vec![1]);
@@ -200,12 +200,15 @@ fn linux_boots_the_smc_from_its_wake_and_reads_the_key_count() {
 fn the_keys_come_by_index_in_the_order_of_their_numbers() {
     let mut rig = rig();
     rig.boot();
-    let names: Vec<[u8; 4]> = (0..32).map(|n| rig.key_by_index(n)).collect();
+    let names: Vec<[u8; 4]> = (0..33).map(|n| rig.key_by_index(n)).collect();
     assert_eq!(&names[0], b"#KEY");
     assert!(names.windows(2).all(|pair| key(&pair[0]) < key(&pair[1])));
     assert_eq!(&names[16], b"gP00", "the GPIOs come after every other key");
     assert_eq!(&names[31], b"gP0f");
-    let (result, ..) = rig.command(MSG_GET_KEY_BY_INDEX, 32, 0, 0);
+    // gpio-macsmc's valid mask walks up to #KEY indices from gP00 on, and stops at
+    // the first key after gPff.
+    assert!(key(&names[32]) > key(b"gPff"));
+    let (result, ..) = rig.command(MSG_GET_KEY_BY_INDEX, 33, 0, 0);
     assert_eq!(result, RESULT_ERROR);
 }
 

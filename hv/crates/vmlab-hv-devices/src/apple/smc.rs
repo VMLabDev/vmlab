@@ -27,12 +27,13 @@
 //! | `gP00` to `gP0f` | `ui32` | 4 | The SMC's GPIOs, outputs at 0. |
 //! | `F0Ac`, `F0Mn`, `F0Mx`, `F0Tg` | `flt ` | 4 | The fan: its speed, minimum, maximum and target. |
 //! | `F0Md` | `ui8 ` | 1 | The fan's mode. |
+//! | `zVML` | `ui8 ` | 1 | vmlab-hv's own last key, after the GPIOs: the GPIO driver walks the keys by index past `gP0f` until one sorts after `gPff`, and fails its probe at an index the SMC lacks. A real SMC has many keys after its GPIOs. |
 //! | `PSTR`, `PDTR`, `PMVR`, `TH0x`, `VD0R`, `ID0R`, `TW0P` | `flt ` | 4 | The sensors of the Mac mini. |
 //!
 //! Marks: E by Linux for each key above (the RTC, the reboot driver, the
 //! GPIO driver's probe and the sensors of the hwmon driver). D: the type
 //! codes of `CLKM`, `MBSE` and the GPIOs, the values of the sensors, the
-//! GPIOs' count and state, the error code of a refused message (0x84,
+//! GPIOs' count and state, the name of `zVML`, the error code of a refused message (0x84,
 //! which Linux only tests for 0), and that `MBSE` acts as the write
 //! arrives.
 
@@ -181,6 +182,13 @@ const KEYS: &[KeyDef] = &[
         kind: *b"ui8 ",
         size: 1,
         flags: READABLE | WRITABLE,
+        value: Value::Stored(&[0]),
+    },
+    KeyDef {
+        name: *b"zVML",
+        kind: *b"ui8 ",
+        size: 1,
+        flags: READABLE,
         value: Value::Stored(&[0]),
     },
 ];
