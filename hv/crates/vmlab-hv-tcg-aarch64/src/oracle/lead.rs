@@ -370,6 +370,11 @@ impl Lead {
             if sizes.iter().any(|size| !(16..=39).contains(size)) {
                 return Some("a size of a half that max takes with FEAT_TTST or FEAT_LVA (Y13)");
             }
+            // MTX0 and MTX1 (the bits 60 and 61) take the bits 59 to 56 out
+            // of the code field on `max`, which has FEAT_MTE4.
+            if value & (3 << 60) != 0 {
+                return Some("MTX0 or MTX1, which take a tag out of the code field on max (Y13)");
+            }
         }
         // `MSR <register>, Xt` at EL1 with a bit outside the mask of the
         // model that is not the bit of our reset. The stream puts the mask
