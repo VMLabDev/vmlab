@@ -392,6 +392,93 @@ boards (the RO4 test above): 1, 2, 3, 4 (the lease), 5 (the keys), 6
 for the person before group B1 is called done: `apt update` through a lab's
 NAT, the pointer on a desktop, and a look at the framebuffer.
 
+### RO2 in windows: Raspberry Pi OS Lite on `raspi3b` and `raspi4b` (card #1526)
+
+The window method of C13b now runs on the Raspberry Pi machines, whose RAM
+starts at 0 (`oracle::window::Layout`). The leader is QEMU's `raspi3b` or
+`raspi4b` with no firmware and no kernel, its CPUs at EL2 (`has_el3=off`),
+with no PMU, and their reset address at the prelude (`rvbar`). The prelude
+is loaded into RAM at 0x3ef0_0000, the top MiB below 0x3f00_0000 of the
+VideoCore's memory (`gpu_mem`, 0x3c00_0000 up, where the framebuffer
+starts at the bottom), and our RAM is loaded around it. The follower's RAM
+holds the same prelude at the same place. CPUs 1 to 3 each set a word of
+the prelude's data, send an event and park in `WFI`. CPU 0 waits in `WFE`
+for the three words, clears them, and then sets the window's registers as
+on `virt`. The window file has a `ram` line with the RAM base (a file without one is
+of `virt`), and the writer in `vmlab-hv-vmm` takes the RAM region that
+holds 0x4000_0000, else the one at 0. The unit tests run the Pi prelude on
+our CPU from RAM at 0: a secondary CPU parks, and CPU 0 enters the window
+with its core and vector registers.
+
+The boots: our `pi3b` (1024 MiB) and `pi4b` (2048 MiB, the RAM of QEMU's
+`raspi4b`) at one vCPU booted the pinned Raspberry Pi OS Lite
+(`scripts/raspi-images.sh`) through the firmware stage, on a qcow2 overlay,
+with no display, NIC or agent port, and with
+`VMLAB_HV_A64_WINDOWS=<dir>,1000000000,1000000000,40`. Each boot wrote
+25 windows, one every 10^9 instructions, up to the login on the serial
+console (138 s and 161 s). One vCPU, so that no other CPU writes RAM while
+vCPU 0 copies it.
+
+A difference from RO4: at one vCPU our `pi3b` stops in the initramfs at
+the probe of the SD card and the USB hub. It stops there with no window
+written too. At four vCPUs the same image reaches the login in 64 s.
+So the window boots ran a copy of the image with `dwc_otg.fiq_enable=0
+dwc_otg.fiq_fsm_enable=0` added to `cmdline.txt`, with which the one-vCPU
+boot goes on. This is a separate fault of our machine: the
+`dwc_otg` FIQ on one CPU. It is not looked into here.
+
+The lockstep: `just tcg-a64-window-lockstep <dir> 0 20000000 cortex-a53
+raspi3b` (and `raspi4b`), 20 million instructions a window at most, JIT on,
+the example built at `48a5dbca` and `vmlab-hv` at `79ea3885` (the writer is
+not changed after it).
+
+| Window | Instruction of the boot | Where in the boot (`pi3b`) | `pi3b`: compared, exceptions (at a fetch), ended at | `pi4b`: compared, exceptions (at a fetch), ended at |
+|---|---|---|---|---|
+| 0 | 1e9 | kernel init, before the console | 20,000,000, 0, budget | 20,000,000, 0, budget |
+| 1 | 2e9 | the driver probes (USB, 3.7 s) | 20,000,000, 6,681, budget | 20,000,000, 6,415 (36), budget |
+| 2 | 3e9 | the initramfs, the root's mount (8.1 s) | 43,260, 0, device | 5,421,591, 342 (44), device |
+| 3 | 4e9 | the switch to the root, deferred probes | 7,374,474, 126, device | 20,000,000, 102, budget |
+| 4 | 5e9 | systemd starts (17 s) | 9,660,945, 1,094 (1), device | 8,815,884, 454, device |
+| 5 | 6e9 | journald (21 s) | 3,388,904, 55, device | 6,078,966, 645 (29), device |
+| 6 | 7e9 | the root's resize (25 s) | 20,000,000, 110, budget | 2,174,770, 212 (27), device |
+| 7 to 22 | 8e9 to 23e9 | the units of systemd (their output goes to tty1) | 200,624,870 in 16 windows | 253,946,745 in 16 windows |
+| 23 | 24e9 | the getty | 20,000,000, 65, budget | 20,000,000, 74, budget |
+| 24 | 25e9 | at the login | 20,000,000, 189, budget | 20,000,000, 182, budget |
+
+The `pi4b` boot is slower in guest time, so its windows 2 to 6 are a little
+earlier in its boot than the row says, and its login came after window 22.
+
+Result of run 2: **no CPU difference** in the 50 windows. On `raspi3b`,
+321,092,453 instructions were compared in 752 s, with 11,422 exceptions
+(65 at a fetch) and 836 counter and timer reads taken from the leader. On
+`raspi4b`, 376,437,956 instructions in 905 s, with 16,732 exceptions (356
+at a fetch) and 928 reads taken from the leader. That is 697,530,409
+instructions in all, in the kernel and in user space. Each board has 14 windows that ended at the budget and 11 that ended at a
+device access, which the follower cannot serve. The instruction aborts
+that the leader took at a fetch were all taken by our CPU too, including
+those of user space after the first exec. RO2's D1 above, an instruction
+abort that QEMU takes and ours does not, did not appear in any window.
+That does not settle D1, which comes after a data abort of `/sbin/init`'s
+loader at one point of the boot.
+
+Run 1, with a prelude that only parked CPUs 1 to 3, had 6 differences:
+`raspi3b` windows 8, 14, 15 and 21, and `raspi4b` windows 10 and 17. Each
+came 15,000 to 23,000 instructions into its window, at a varying count
+when a window was run again. Each time the leader's record was a CPU at
+its reset: PC 0x3ef0_0000, every register 0, EL2h. QEMU logged no reset
+(`-d cpu_reset`). QEMU first ran a parked CPU that far into the window,
+and the plugin's stream carried that CPU's record in place of CPU 0's.
+`a64_boot_lockstep` notes the same of CPU 1 for `raspi4b`. With the
+prelude above, the three CPUs have run their last instruction before CPU
+0 leaves the prelude, which the follower skips. The six windows run with
+no difference in run 2.
+
+What the windows do not prove is as for C13b: the moment and the handling
+of an interrupt, the devices and their DMA, and the code next to a device
+access. That leaves 11 of the 25 windows of each board short. Here those
+come from the kernel's writes to the interrupt controller and the timers,
+and from reads of the SD host.
+
 ## Measurements
 
 - **Speed (the bench pin of #1205).** Not measured. `bench/run.py
@@ -431,7 +518,7 @@ NAT, the pointer on a desktop, and a look at the framebuffer.
 | The vmlab side for B1 | Built: the six boards resolve and describe, with snapshots, in `just ci::check`. |
 | RO4 per board | Holds for Raspberry Pi OS Lite on all six boards to agent ready, in `ci::hv-gate` (8 passed). The desktop image and Ubuntu are RC13b (#1394). |
 | RO3 per board | Holds: our side on all six in the test; the QEMU side on `raspi3b` and `raspi3ap` over the kernel's own boot, every difference allowed with its reason. QEMU has none of the other four boards. |
-| RO2 | The longest stretch from the kernel entry, as the leader decided where the window method does not reach: 1,729,015,184 instructions with no CPU difference, to the first instructions of `/sbin/init`; then D1 (an instruction abort that QEMU takes and ours does not), whose reason is not settled. |
+| RO2 | The longest stretch from the kernel entry, as the leader decided where the window method does not reach: 1,729,015,184 instructions with no CPU difference, to the first instructions of `/sbin/init`; then D1 (an instruction abort that QEMU takes and ours does not), whose reason is not settled. In windows (card #1526): 25 windows of each of `raspi3b` and `raspi4b`, from the kernel's init to the login, 697,530,409 instructions with no CPU difference. |
 | RO7 per board | The items a machine can check are automated in `ci::hv-gate` and hold on all six; the run by a person comes before B1 is called done. |
 | Speed before and after (#1205) | Skipped, accepted by the leader: the changed code does not run on the `virt` path. |
 
@@ -445,4 +532,7 @@ the BCM2837's power manager (`bcm2835-power` does not register its
 domains, on QEMU as on ours). `vcgencmd`'s tag 0x30080, which RC9 brings.
 The RO7 checklist by a person. RO2 past its stretch: a window method for
 the Raspberry Pi machines, whose RAM starts at 0 where the windows of C13b
-put it at 0x4000_0000.
+put it at 0x4000_0000 (done by card #1526, above). The reason of D1. The
+stop of our `pi3b` at one vCPU in the initramfs with the `dwc_otg` FIQ on
+(card #1526; the `pi4b` was not tried without the change of the command
+line).
