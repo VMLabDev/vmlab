@@ -22,6 +22,8 @@
 
 pub mod config;
 pub mod fat;
+#[doc(hidden)]
+pub mod fuzzing;
 pub mod overlay;
 #[doc(hidden)]
 pub mod testing;
@@ -321,6 +323,20 @@ pub fn kernel_image(raw: Vec<u8>, name: &str) -> Result<(Vec<u8>, u64, u64), Err
     Ok((image, offset, size))
 }
 
+/// `a + b` for an address of the boot images, refused past the last byte.
+/// The kernel header, `initramfs <address>` and the files' sizes come from
+/// the SD card, which the guest can write before a reset (RC3 review F3).
+fn add(a: u64, b: u64, what: &str) -> Result<u64, Error> {
+    a.checked_add(b)
+        .ok_or_else(|| Error::Layout(format!("{what}: {a:#x} + {b:#x} is past any address")))
+}
+
+/// `at` rounded up to a multiple of `align`, refused past the last byte.
+fn align_up(at: u64, align: u64, what: &str) -> Result<u64, Error> {
+    at.checked_next_multiple_of(align)
+        .ok_or_else(|| Error::Layout(format!("{what}: {at:#x} is past any address")))
+}
+
 fn text(bytes: Vec<u8>) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
@@ -401,8 +417,8 @@ fn stage(
         .ok_or_else(|| Error::Kernel(format!("the boot partition has no {kernel_name}")))?;
     let (kernel, offset, kernel_size) = kernel_image(raw, &kernel_name)?;
     log.honoured(format!("kernel: {kernel_name}"));
-    let kernel_at = KERNEL_BASE + offset;
-    let kernel_end = kernel_at + kernel_size;
+    let kernel_at = add(KERNEL_BASE, offset, "the kernel's text_offset")?;
+    let kernel_end = add(kernel_at, kernel_size, "the kernel's image_size")?;
 
     // The initial RAM disk: `initramfs`, else `auto_initramfs`.
     let initramfs = match &config.initramfs {
@@ -426,7 +442,9 @@ fn stage(
         match fat.read_file(&name, MAX_INITRAMFS)? {
             Some(bytes) => {
                 let at = match placement {
-                    Placement::FollowKernel => kernel_end.next_multiple_of(0x1000),
+                    Placement::FollowKernel => {
+                        align_up(kernel_end, 0x1000, "the initial RAM disk")?
+                    }
                     Placement::Address(address) => address,
                 };
                 log.honoured(format!("initramfs: {name} at {at:#x}"));
@@ -496,9 +514,18 @@ fn stage(
         .or_else(|| config.number("gpu_mem"))
         .unwrap_or(board.model.gpu_mem())
         .clamp(16, 512);
-    let first_gb = (total << 20).min(1 << 30);
-    let vc_base = first_gb - (gpu_mem << 20);
-    let memory = memory_regions(board, total << 20, vc_base);
+    // `total_mem` is capped by the board's memory, so the shift fits; a
+    // `total_mem` below `gpu_mem` leaves the ARM no memory, and is refused.
+    let total_bytes = total.checked_mul(1 << 20).ok_or_else(|| {
+        Error::Layout(format!("total_mem={total} is past any memory"))
+    })?;
+    let first_gb = total_bytes.min(1 << 30);
+    let vc_base = first_gb.checked_sub(gpu_mem << 20).ok_or_else(|| {
+        Error::Layout(format!(
+            "total_mem={total} leaves no memory to the ARM below gpu_mem={gpu_mem}"
+        ))
+    })?;
+    let memory = memory_regions(board, total_bytes, vc_base);
 
     let framebuffer = (
         config.number("framebuffer_width").map(|v| v as u32),
@@ -564,14 +591,15 @@ fn stage(
     // both on a 2 MiB boundary.
     let mut end = kernel_end;
     if let Some((at, bytes)) = &initrd {
-        if *at < kernel_end && at + bytes.len() as u64 > kernel_at {
+        let initrd_end = add(*at, bytes.len() as u64, "the initial RAM disk")?;
+        if *at < kernel_end && initrd_end > kernel_at {
             return Err(Error::Layout(format!(
                 "the initial RAM disk at {at:#x} overlaps the kernel"
             )));
         }
-        end = end.max(at + bytes.len() as u64);
+        end = end.max(initrd_end);
     }
-    let dtb_at = end.next_multiple_of(2 << 20);
+    let dtb_at = align_up(end, 2 << 20, "the device tree")?;
 
     let cmdline = serial_consoles(&cmdline, board.model, &mut log);
     edit(
@@ -587,11 +615,11 @@ fn stage(
     if blob.len() as u64 > MAX_DTB {
         return Err(Error::Tree("the edited tree is larger than 2 MiB".into()));
     }
-    if dtb_at + blob.len() as u64 > vc_base {
+    let dtb_end = add(dtb_at, blob.len() as u64, "the device tree")?;
+    if dtb_end > vc_base {
         return Err(Error::Layout(format!(
-            "the kernel, the initial RAM disk and the tree end at {:#x}, past the ARM's memory \
-             at {vc_base:#x}",
-            dtb_at + blob.len() as u64
+            "the kernel, the initial RAM disk and the tree end at {dtb_end:#x}, past the ARM's \
+             memory at {vc_base:#x}"
         )));
     }
 
@@ -727,9 +755,10 @@ fn edit(
     match initrd {
         Some((at, bytes)) => {
             chosen.set("linux,initrd-start", at.to_be_bytes().to_vec());
+            // Checked by the layout before the edits.
             chosen.set(
                 "linux,initrd-end",
-                (at + bytes.len() as u64).to_be_bytes().to_vec(),
+                at.saturating_add(bytes.len() as u64).to_be_bytes().to_vec(),
             );
         }
         None => {
@@ -773,12 +802,11 @@ fn edit(
         let id = tree
             .node(&path)
             .and_then(|n| n.property("reg"))
-            .and_then(|r| r.get(r.len().saturating_sub(4)..))
-            .map(|r| {
-                board
-                    .model
-                    .cpu_number(u32::from_be_bytes(r.try_into().unwrap()))
-            })
+            // The last cell of `reg`; a `reg` shorter than a cell, which a
+            // guest's tree can have, is CPU 0.
+            .and_then(|r| r.get(r.len().checked_sub(4)?..))
+            .and_then(|r| <[u8; 4]>::try_from(r).ok())
+            .map(|r| board.model.cpu_number(u32::from_be_bytes(r)))
             .unwrap_or(0);
         if id >= board.vcpus {
             tree.remove(&path);

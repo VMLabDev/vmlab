@@ -48,6 +48,14 @@ const AUTO_DETECT: &[&str] = &["camera_auto_detect", "display_auto_detect"];
 
 /// How deep `include` nests.
 const MAX_INCLUDE: usize = 8;
+/// How many `include` lines are read in all. The depth alone does not bound
+/// the work: a file that includes itself a thousand times is read a
+/// thousand to the eighth times within eight levels.
+pub const MAX_INCLUDES: usize = 64;
+/// How many `dtoverlay` and `dtparam` lines are kept. Each one walks the
+/// tree, and an overlay copies it; a megabyte of such lines would hold the
+/// reset for minutes.
+pub const MAX_DIRECTIVES: usize = 1024;
 
 /// Where an initial RAM disk goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,18 +164,34 @@ pub fn parse(
 ) -> Config {
     let mut config = Config::default();
     let mut filters = Filters::default();
-    let mut ignored = std::collections::BTreeSet::new();
-    lines(
-        text,
-        board,
-        read,
-        log,
-        &mut config,
-        &mut filters,
-        &mut ignored,
-        0,
-    );
+    let mut state = State::default();
+    lines(text, board, read, log, &mut config, &mut filters, &mut state, 0);
     config
+}
+
+/// What the lines of every file count together.
+#[derive(Default)]
+struct State {
+    /// The keys named once as ignored.
+    ignored: std::collections::BTreeSet<String>,
+    /// The `include` lines read so far.
+    includes: usize,
+    /// Whether the limit of directives has been logged.
+    directives_logged: bool,
+}
+
+impl State {
+    /// Keep one more directive, unless the limit is reached.
+    fn directive(&mut self, config: &mut Config, directive: Directive, log: &mut Log) {
+        if config.overlays.len() < MAX_DIRECTIVES {
+            config.overlays.push(directive);
+        } else if !std::mem::replace(&mut self.directives_logged, true) {
+            log.ignored(format!(
+                "config.txt: more than {MAX_DIRECTIVES} dtoverlay and dtparam lines: the rest \
+                 are not applied"
+            ));
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -178,7 +202,7 @@ fn lines(
     log: &mut Log,
     config: &mut Config,
     filters: &mut Filters,
-    ignored: &mut std::collections::BTreeSet<String>,
+    state: &mut State,
     depth: usize,
 ) {
     for raw in text.lines() {
@@ -217,6 +241,13 @@ fn lines(
                 ));
                 continue;
             }
+            if state.includes >= MAX_INCLUDES {
+                log.ignored(format!(
+                    "config.txt: include {name} is past the {MAX_INCLUDES} includes that are read"
+                ));
+                continue;
+            }
+            state.includes += 1;
             match read(name) {
                 Some(included) => {
                     log.honoured(format!("config.txt: include {name}"));
@@ -227,7 +258,7 @@ fn lines(
                         log,
                         config,
                         filters,
-                        ignored,
+                        state,
                         depth + 1,
                     );
                 }
@@ -264,19 +295,21 @@ fn lines(
         if HONOURED.contains(&key) {
             config.values.insert(key.to_string(), value.to_string());
         } else if OVERLAYS.contains(&key) {
-            config.overlays.push(overlay::parse_overlay(value));
+            state.directive(config, overlay::parse_overlay(value), log);
         } else if PARAMS.contains(&key) {
-            config
-                .overlays
-                .push(Directive::Params(overlay::parse_params(value)));
+            state.directive(
+                config,
+                Directive::Params(overlay::parse_params(value)),
+                log,
+            );
         } else if AUTO_DETECT.contains(&key) {
-            if ignored.insert(key.to_string()) {
+            if state.ignored.insert(key.to_string()) {
                 log.ignored(format!(
                     "config.txt: the key {key} is ignored: the machine has no camera or display \
                      to detect, and the overlays it would load are never applied"
                 ));
             }
-        } else if ignored.insert(key.to_string()) {
+        } else if state.ignored.insert(key.to_string()) {
             log.ignored(format!("config.txt: the key {key} is ignored"));
         }
     }
