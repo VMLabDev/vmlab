@@ -127,3 +127,13 @@ config afterwards. `just e2e::run` passes the variable by name, so the key is
 never on a command line. A missing template is copied from
 `VMLAB_E2E_MACOS_STORE`, mounted read-only at `/macos-store` like the legacy
 store, and the scenario skips when neither has it.
+
+The `asahi` scenario boots the Apple M1 machine (`vm.asahi`, phase asahi card
+Z15): a `board = "j274"` VM on the `asahi` profile, `validate`, `up`, agent
+readiness on the second serial port, and `exec` reading the model of the
+guest's tree and the port that `/chosen/vmlab,agent-uart` names. Its m1n1
+Mach-O comes from `VMLAB_E2E_ASAHI_M1N1`, mounted read-only at
+`/asahi/m1n1.macho`; build it with `hv/scripts/asahi-linux.sh <dir>
+<m1n1.macho> z15 <vmlab-agent>`, the m1n1 of `hv/scripts/asahi-m1n1.sh` and the
+aarch64 agent of `guest/build-agent.sh linux-aarch64`. The scenario skips
+without it.

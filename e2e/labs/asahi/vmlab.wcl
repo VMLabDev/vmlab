@@ -1,0 +1,17 @@
+import <vmlab.wcl>
+
+// The Apple M1 machine (phase asahi, card Z15). The scenario copies the
+// m1n1 Mach-O of `hv/scripts/asahi-linux.sh <dir> <m1n1> z15 <agent>` here
+// as m1n1.macho: m1n1 with Linux, the tree of the J274 and an initramfs
+// holding vmlab's agent, which serves on the second serial port.
+lab "e2e-asahi" {
+  vm "mac" {
+    template = "scratch"
+    arch = "aarch64"
+    profile = "asahi"
+    disk = 1GiB
+    board = "j274"
+    m1n1 = "m1n1.macho"
+    agent_update = false
+  }
+}

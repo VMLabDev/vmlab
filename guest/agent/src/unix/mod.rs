@@ -222,11 +222,10 @@ pub fn open_port() -> (
                         thread::sleep(Duration::from_secs(2));
                         continue;
                     }
-                    // A UART: COM1, or a board's UART (phase raspi RV3).
-                    let uart = ["/dev/ttyS", "/dev/ttyAMA"]
-                        .iter()
-                        .any(|p| path.to_string_lossy().starts_with(p));
-                    SERIAL_PORT.store(tty && uart, std::sync::atomic::Ordering::Relaxed);
+                    SERIAL_PORT.store(
+                        tty && is_uart(&path),
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
                     return (port, w);
                 }
                 Err(e) => {
@@ -244,6 +243,16 @@ pub fn open_port() -> (
             }
         }
     }
+}
+
+/// Whether a tty is a UART, where the host waits for the agent to speak
+/// first: COM1 (`ttyS`), a board's PL011 or mini UART (`ttyAMA`, phase
+/// raspi RV3), or the Samsung-type serial port of the Apple M1 machine
+/// (`ttySAC`, phase asahi card Z15).
+fn is_uart(path: &std::path::Path) -> bool {
+    ["/dev/ttyS", "/dev/ttyAMA", "/dev/ttySAC"]
+        .iter()
+        .any(|p| path.to_string_lossy().starts_with(p))
 }
 
 pub struct UnixPlatform {
@@ -1237,6 +1246,20 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+
+    /// The UARTs the agent announces itself on, so that a host that waits
+    /// for the guest to speak first hears it: COM1, a Raspberry Pi's, and
+    /// the Apple M1 machine's Samsung-type port (card Z15). A virtio port is
+    /// not one.
+    #[test]
+    fn the_uarts_are_com1_a_board_s_and_the_samsung_type_port() {
+        for path in ["/dev/ttyS0", "/dev/ttyAMA1", "/dev/ttySAC2"] {
+            assert!(is_uart(std::path::Path::new(path)), "{path}");
+        }
+        for path in ["/dev/vport0p1", "/dev/hvc0", "/dev/ttyUSB0"] {
+            assert!(!is_uart(std::path::Path::new(path)), "{path}");
+        }
+    }
 
     /// A kill hook resolves its process while it is known to be that one:
     /// it reaches the child while it runs, and once the child has been
