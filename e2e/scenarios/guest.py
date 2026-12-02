@@ -1,6 +1,7 @@
 """Guest: the agent verbs, declared logins, and the screen — screenshot, OCR,
 template matching, keyboard, mouse and the VNC console bridge."""
 
+import errno
 import json
 import os
 import pathlib
@@ -94,52 +95,59 @@ def png_write_crop(src, dst, x: int, y: int, w: int, h: int) -> None:
 # -- local helpers ---------------------------------------------------------------
 
 
-def pty_session(h, argv, steps, cwd, timeout=60) -> tuple[str, bool]:
-    """Drive `argv` on a real pseudo-terminal: each step is (delay, bytes)
-    written after the delay. Returns the transcript and whether the process
-    exited on its own within `timeout` of the last step."""
+def pty_session(h, argv, steps, cwd, timeout=30) -> bool:
+    """Write each (expected output, input) step after the output arrives.
+    Log the transcript and return whether the child exited cleanly after
+    all inputs were sent. Each step and the final exit get `timeout` seconds."""
     h.log.write(f"\n[{h.scenario}] $ (pty) {' '.join(argv)}\n")
     pid, fd = pty.fork()
     if pid == 0:
         os.chdir(cwd)
         os.execvp(argv[0], argv)
     out = bytearray()
+    status = None
+    eof = False
 
-    def pump(secs):
-        end = time.monotonic() + secs
+    def pump(expected):
+        nonlocal status, eof
+        end = time.monotonic() + timeout
         while time.monotonic() < end:
-            r, _, _ = select.select([fd], [], [], 0.1)
+            r, _, _ = select.select([] if eof else [fd], [], [], 0.1)
             if r:
                 try:
                     chunk = os.read(fd, 4096)
-                except OSError:
-                    return True
-                if not chunk:
-                    return True
+                except OSError as e:
+                    if e.errno != errno.EIO:
+                        raise
+                    chunk = b""
+                eof = not chunk
                 out.extend(chunk)
-            done, _ = os.waitpid(pid, os.WNOHANG)
+            done, child_status = os.waitpid(pid, os.WNOHANG)
             if done:
+                status = child_status
+                return expected is None and os.waitstatus_to_exitcode(status) == 0
+            if expected is not None and expected in out and not eof:
                 return True
         return False
 
-    exited = False
-    for delay, data in steps:
-        if pump(delay):
-            exited = True
-            break
-        os.write(fd, data)
-    if not exited:
-        exited = pump(timeout)
-    if not exited:
-        os.kill(pid, signal.SIGKILL)
     try:
-        os.waitpid(pid, 0)
-    except ChildProcessError:
-        pass
-    os.close(fd)
+        for expected, data in steps:
+            if not pump(expected):
+                h.log.write(f"[pty did not reach {expected!r}]\n")
+                exited = False
+                break
+            os.write(fd, data)
+        else:
+            exited = pump(None)
+    finally:
+        if status is None:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        os.close(fd)
     text = out.decode(errors="replace")
-    h.log.write(text + f"\n[pty exited on its own: {exited}]\n")
-    return text, exited
+    code = None if status is None else os.waitstatus_to_exitcode(status)
+    h.log.write(text + f"\n[pty completed: {exited}, exit code: {code}]\n")
+    return exited
 
 
 def spawn(h, argv, cwd) -> subprocess.Popen:
@@ -309,14 +317,16 @@ def _run(h):
                  f"({s.text.strip()[:80]!r}), get exit {g.code} ({g.text.strip()[:80]!r})")
 
         # -- shell ----------------------------------------------------------------
-        text, _ = pty_session(h, ["vmlab", "shell", VM], [(4, b"echo SHELL_$((6*7)) $(id -un)\r"), (3, b"\x1d")], lab, timeout=15)
-        detached = "SHELL_42 dev" in text
-        text2, exited = pty_session(h, ["vmlab", "shell", "--user", "root", VM], [(4, b"exit\r")], lab, timeout=20)
+        detached = pty_session(h, ["vmlab", "shell", VM], [
+            (b":~$ ", b"echo SHELL_$((6*7)) $(id -un)\r"),
+            (b"\nSHELL_42 dev\r\n", b"\x1d"),
+        ], lab)
+        exited = pty_session(h, ["vmlab", "shell", "--user", "root", VM], [
+            (b":~# ", b"exit\r"),
+        ], lab)
         h.ok("agent.shell", detached and exited,
              f"command ran as the default login and Ctrl-] detached: {detached}; "
-             f"`exit` in the guest shell ended the client: {exited}"
-             + ("" if exited else " — vmlab bug: the guest shell is gone (no process left) but the "
-                "daemon never closes the session socket, so the client stays attached"))
+             f"`exit` in the guest shell ended the client: {exited}")
 
         # -- screen ---------------------------------------------------------------
         shot = WORK / "g01.png"
