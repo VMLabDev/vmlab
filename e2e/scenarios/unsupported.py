@@ -233,11 +233,15 @@ def guest(h):
         # console.viewer: `gui = true` opened the viewer on `up`, and
         # `vmlab console` opens another.
         def viewer():
-            # The native viewer says `launched <binary> for <lab>/lin01`, a
-            # VNC viewer `gui: opened a viewer for lin01`.
-            assert "opened a viewer for lin01" in up.text or any(
-                line.startswith("launched ") and line.endswith(" for e2e-unsupported-guest/lin01")
-                for line in up.text.splitlines()), up.text
+            # The native viewer says `launched <binary> for <lab>/lin01`, and
+            # a VNC viewer `gui: opened a viewer for lin01` on `up` and
+            # `opened <lab>/lin01 in a viewer` on `vmlab console`.
+            def launched(text, vnc):
+                return vnc in text or any(
+                    line.startswith("launched ") and line.endswith(" for e2e-unsupported-guest/lin01")
+                    for line in text.splitlines())
+
+            assert launched(up.text, "opened a viewer for lin01"), up.text
             # vmlab-hv's native viewer comes first, and a VNC viewer only
             # when vmlab finds none: either stand-in counts as a launch.
             def launches():
@@ -246,7 +250,7 @@ def guest(h):
             h.wait_until(lambda: launches() > 0, timeout=20, what="the gui viewer")
             first = launches()
             c = h.run(["vmlab", "console", "lin01"], cwd=lab, env=path, timeout=60)
-            assert "in a viewer" in c.out, c.out
+            assert launched(c.out, "in a viewer"), c.out
             h.wait_until(lambda: launches() > first, timeout=20, what="the console viewer")
             assert "native lin01 " in seen.read_text(), seen.read_text()
             return True
