@@ -51,6 +51,7 @@ for entry in "${files[@]}"; do
 	name=${entry% *}
 	sum=${entry#* }
 	file=$dir/$name
+	[ -n "$file" ] || exit 1
 	if ! echo "$sum  $file" | sha256sum -c --status 2>/dev/null; then
 		curl -sSfL -o "$file.part" "$url/$name"
 		if ! echo "$sum  $file.part" | sha256sum -c --status; then
