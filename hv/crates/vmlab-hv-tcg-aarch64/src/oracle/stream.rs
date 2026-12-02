@@ -347,12 +347,10 @@ impl Generator {
             // chance in random data. One time in two a load of the same
             // size from its base into its compared register comes first
             // (card Y4), so that both outcomes are common.
-            // The coin is thrown for such a word only, so that the streams of
-            // the other groups stay those of their seeds.
             if kind == Kind::Valid
                 && words.len() + 2 <= count
-                && let Some(load) = compare_load(record, word)
                 && self.rng.chance(1, 2)
+                && let Some(load) = compare_load(record, word)
             {
                 words.push(load);
             }
