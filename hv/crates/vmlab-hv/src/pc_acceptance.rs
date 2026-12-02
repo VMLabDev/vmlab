@@ -290,7 +290,7 @@ impl Running {
         let control_path = directory.path().join("control.sock");
         let error_log = std::fs::File::create(directory.path().join("stderr.log")).unwrap();
         let mut command = Command::new("systemd-run");
-    command
+        command
             .args([
                 "--user",
                 "--scope",
@@ -311,7 +311,7 @@ impl Running {
             .env("VMLAB_HV_DIAGNOSTICS", "1")
             .stdout(Stdio::null())
             .stderr(error_log);
-    let mut process = if guest == Guest::Windows7 {
+        let mut process = if guest == Guest::Windows7 {
             // Windows setup, reboots and the PnP probe share the watchdog.
             ManagedChild::spawn_with_default_timeout(&mut command, 900)
         } else {

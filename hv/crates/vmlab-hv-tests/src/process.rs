@@ -162,7 +162,10 @@ impl ManagedChild {
     }
 
     /// Use a per-VM watchdog default, honoring the process timeout override.
-    pub fn spawn_with_default_timeout(command: &mut Command, default_secs: u64) -> io::Result<Self> {
+    pub fn spawn_with_default_timeout(
+        command: &mut Command,
+        default_secs: u64,
+    ) -> io::Result<Self> {
         let permit = VmPermit::acquire()?;
         Self::start(command, Some(permit), Self::timeout(default_secs)?)
     }
