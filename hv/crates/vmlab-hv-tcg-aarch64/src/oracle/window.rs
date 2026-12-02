@@ -21,6 +21,15 @@
 //! It proves the CPU on the instructions of the kernel and of user space
 //! where the boot spends its time, in every phase of it.
 //!
+//! The Raspberry Pi machines (phase raspi RO2, card #1526) have their RAM
+//! at 0, where `virt` has its flash, and no flash. Their windows run with
+//! the leader on QEMU's `raspi3b` or `raspi4b` ([`Layout`]): the prelude is
+//! loaded into the top MiB of the VideoCore's memory (`RASPI_PRELUDE`),
+//! which the ARM never runs and our framebuffer does not reach, every CPU
+//! resets into it there (`rvbar`), the secondary CPUs wait in `WFI`, and our
+//! RAM is loaded around it. The follower's RAM holds the same prelude at
+//! the same place, so both sides read the same bytes everywhere.
+//!
 //! QEMU is a black box here (S6). Nothing in this module is part of a
 //! product path.
 
@@ -38,8 +47,115 @@ pub const DATA: u64 = 0x1_0000;
 /// the prelude copies these from its flash image, at `LOW_IN_FLASH`.
 pub const LOW: u64 = 0x10_0000;
 const LOW_IN_FLASH: u64 = 0x10_0000;
-/// Where RAM starts.
-const RAM_BASE: u64 = 0x4000_0000;
+/// Where the RAM of `virt` starts.
+pub const VIRT_RAM_BASE: u64 = 0x4000_0000;
+/// Where the prelude of a Raspberry Pi window is, in the leader's RAM and
+/// in the follower's: the last MiB below 0x3f00_0000, inside the
+/// VideoCore's memory of both boards (0x3c00_0000 to 0x4000_0000, `gpu_mem`
+/// of 64 MiB, whose framebuffer starts at its bottom), and below the
+/// peripherals of the Pi 3B.
+pub const RASPI_PRELUDE: u64 = 0x3ef0_0000;
+/// The RAM that the prelude of a Raspberry Pi window takes.
+pub const RASPI_SPAN: u64 = 0x10_0000;
+
+/// The machine that a window runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// `virt`: RAM at 0x4000_0000, the prelude in the flash at 0.
+    Virt,
+    /// QEMU's `raspi3b` (group B1): RAM at 0, a Cortex-A53.
+    Raspi3b,
+    /// QEMU's `raspi4b` (group B2): RAM at 0, a Cortex-A72.
+    Raspi4b,
+}
+
+impl Layout {
+    /// `virt`, `raspi3b` or `raspi4b`.
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "virt" => Some(Self::Virt),
+            "raspi3b" => Some(Self::Raspi3b),
+            "raspi4b" => Some(Self::Raspi4b),
+            _ => None,
+        }
+    }
+
+    /// The name of QEMU's machine.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Virt => "virt",
+            Self::Raspi3b => "raspi3b",
+            Self::Raspi4b => "raspi4b",
+        }
+    }
+
+    /// Where RAM starts.
+    pub fn ram_base(self) -> u64 {
+        match self {
+            Self::Virt => VIRT_RAM_BASE,
+            Self::Raspi3b | Self::Raspi4b => 0,
+        }
+    }
+
+    /// Where the leader runs the prelude: the flash of `virt`, or RAM.
+    pub fn prelude_at(self) -> u64 {
+        match self {
+            Self::Virt => 0,
+            Self::Raspi3b | Self::Raspi4b => RASPI_PRELUDE,
+        }
+    }
+
+    /// The CPU of the board's QEMU machine, which the board fixes; `None`
+    /// for `virt`, whose CPU is the leader's choice.
+    pub fn board_cpu(self) -> Option<&'static str> {
+        match self {
+            Self::Virt => None,
+            Self::Raspi3b => Some("cortex-a53"),
+            Self::Raspi4b => Some("cortex-a72"),
+        }
+    }
+
+    /// The RAM of the leader, from the RAM of our machine (`len` bytes from
+    /// `ram_base`): the ranges of offsets into it that the leader loads as
+    /// files, each with the address it goes to. On `virt` the prelude
+    /// copies the first `LOW` bytes, where QEMU puts its device tree; on a
+    /// Raspberry Pi the prelude's span is left out.
+    pub fn loads(self, len: u64) -> Vec<(std::ops::Range<u64>, u64)> {
+        let base = self.ram_base();
+        let parts = match self {
+            Self::Virt => vec![LOW..len],
+            Self::Raspi3b | Self::Raspi4b => {
+                let at = RASPI_PRELUDE - base;
+                vec![0..at.min(len), (at + RASPI_SPAN).min(len)..len]
+            }
+        };
+        parts
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                let address = base + part.start;
+                (part, address)
+            })
+            .collect()
+    }
+
+    /// Put the prelude `image` into the follower's RAM where the leader has
+    /// it (a Raspberry Pi), the rest of its span zero as in the leader. On
+    /// `virt` the prelude is in the flash, outside RAM, and RAM keeps ours.
+    pub fn overlay(self, ram: &mut [u8], image: &[u8]) {
+        if self == Self::Virt {
+            return;
+        }
+        let at = (RASPI_PRELUDE - self.ram_base()) as usize;
+        let end = (at + RASPI_SPAN as usize).min(ram.len());
+        if at >= end {
+            return;
+        }
+        ram[at..end].fill(0);
+        let len = image.len().min(end - at);
+        ram[at..at + len].copy_from_slice(&image[..len]);
+    }
+}
 const AT_X: u32 = 0;
 const AT_SP: u32 = 248;
 const AT_PC: u32 = 256;
@@ -78,6 +194,9 @@ mod reg {
 pub struct Start {
     /// The instructions that the CPU had run.
     pub instructions: u64,
+    /// Where the RAM of the window file starts: 0x4000_0000 on `virt`, 0 on
+    /// a Raspberry Pi. A file without the line is of `virt`.
+    pub ram_base: u64,
     /// The virtual count of the generic timer.
     pub counter: u64,
     pub core: Core,
@@ -92,6 +211,7 @@ impl Start {
         let values = system_of(state, &list);
         Self {
             instructions,
+            ram_base: VIRT_RAM_BASE,
             counter,
             core: Core::of(state),
             vectors: Vectors::of(state),
@@ -106,8 +226,8 @@ impl Start {
     /// The text of a window file.
     pub fn to_text(&self) -> String {
         let mut text = format!(
-            "{MAGIC}\ninstructions {}\ncounter {:x}\ncore",
-            self.instructions, self.counter
+            "{MAGIC}\ninstructions {}\nram {:x}\ncounter {:x}\ncore",
+            self.instructions, self.ram_base, self.counter
         );
         for value in self.core.x {
             text.push_str(&format!(" {value:x}"));
@@ -134,6 +254,7 @@ impl Start {
         let hex = |word: &str| u128::from_str_radix(word, 16).map_err(|e| format!("{word}: {e}"));
         let mut start = Self {
             instructions: 0,
+            ram_base: VIRT_RAM_BASE,
             counter: 0,
             core: Core {
                 x: [0; 31],
@@ -154,6 +275,7 @@ impl Start {
                         .parse()
                         .map_err(|e| format!("{e}"))?;
                 }
+                Some("ram") => start.ram_base = hex(words.next().ok_or("no RAM base")?)? as u64,
                 Some("counter") => start.counter = hex(words.next().ok_or("no counter")?)? as u64,
                 Some("core") => {
                     let values = words.map(hex).collect::<Result<Vec<_>, _>>()?;
@@ -289,20 +411,45 @@ fn target(register: &Compared, value: u64) -> Option<(u16, u64)> {
     }
 }
 
-/// The flash image of the leader: the prelude at 0, its data at `DATA`,
-/// and `low`, the first `LOW` bytes of our RAM, at `LOW_IN_FLASH`. `None`:
-/// the file misses a register of `compared()`.
-pub fn prelude(start: &Start, low: &[u8]) -> Option<Vec<u8>> {
+/// `AND X0, X0, #0xff`: Aff0 of an MPIDR.
+const AND_X0_FF: u32 = 0x9240_1c00;
+/// `WFI`.
+const WFI: u32 = 0xd503_207f;
+
+/// `CBZ Xt` to an offset in instructions.
+fn cbz(rt: u32, offset: i32) -> u32 {
+    0xb400_0000 | (offset as u32 & 0x7_ffff) << 5 | (rt & 31)
+}
+
+/// The image of the prelude of the leader on `layout`. On `virt` it is the
+/// flash: the prelude at 0, its data at `DATA`, and `low`, the first `LOW`
+/// bytes of our RAM, at `LOW_IN_FLASH`. On a Raspberry Pi it is the prelude
+/// and its data alone, to be loaded at `RASPI_PRELUDE`, where every CPU
+/// starts and all but CPU 0 wait in `WFI`; `low` is not used. `None`: the
+/// file misses a register of `compared()`.
+pub fn prelude(start: &Start, layout: Layout, low: &[u8]) -> Option<Vec<u8>> {
     let list = compared();
     let values = start.values(&list)?;
+    let at = layout.prelude_at();
     let mut words = Vec::new();
-    // The first bytes of RAM, eight at a time.
-    words.extend(asm::load(2, LOW_IN_FLASH));
-    words.extend(asm::load(3, RAM_BASE));
-    words.extend(asm::load(4, LOW / 8));
-    words.extend([ldr_next(0, 2), str_next(0, 3), subs_one(4, 4), b_ne(-3)]);
+    if layout == Layout::Virt {
+        // The first bytes of RAM, eight at a time.
+        words.extend(asm::load(2, LOW_IN_FLASH));
+        words.extend(asm::load(3, VIRT_RAM_BASE));
+        words.extend(asm::load(4, LOW / 8));
+        words.extend([ldr_next(0, 2), str_next(0, 3), subs_one(4, 4), b_ne(-3)]);
+    } else {
+        // The secondary CPUs reset here too: they wait for good.
+        words.extend([
+            asm::mrs(0, reg::MPIDR_EL1),
+            AND_X0_FF,
+            cbz(0, 3),
+            WFI,
+            asm::b(-1),
+        ]);
+    }
     // X1 points at the data.
-    words.extend(asm::load(1, DATA));
+    words.extend(asm::load(1, at + DATA));
     // EL1 in AArch64 with no trap to EL2, the FP registers open to EL2,
     // the physical counter and timer open to EL1, and the IDs of the CPU.
     for (register, value) in [
@@ -380,6 +527,10 @@ pub fn prelude(start: &Start, low: &[u8]) -> Option<Vec<u8>> {
         data[at..at + 16].copy_from_slice(&value.to_le_bytes());
     }
     image.extend(data);
+    if layout != Layout::Virt {
+        assert!(image.len() as u64 <= RASPI_SPAN, "the prelude outgrew its span");
+        return Some(image);
+    }
     image.resize(LOW_IN_FLASH as usize, 0);
     let mut first = low.to_vec();
     first.resize(LOW as usize, 0);
@@ -439,7 +590,7 @@ mod tests {
     #[test]
     fn the_prelude_is_instructions_that_end_in_eret_and_data_that_holds_the_state() {
         let start = Start::of(&sample(), 1, 0x99);
-        let image = prelude(&start, &[0x5a; 16]).expect("the prelude builds");
+        let image = prelude(&start, Layout::Virt, &[0x5a; 16]).expect("the prelude builds");
         let word = |at: usize| u32::from_le_bytes(image[at..at + 4].try_into().unwrap());
         let mut code = Vec::new();
         let mut at = 0;
@@ -492,6 +643,134 @@ mod tests {
         assert_eq!(image.len() as u64, LOW_IN_FLASH + LOW);
         assert_eq!(image[LOW_IN_FLASH as usize + 15], 0x5a);
         assert_eq!(image[LOW_IN_FLASH as usize + 16], 0);
+    }
+
+    #[test]
+    fn a_window_file_keeps_where_its_ram_starts_and_an_older_file_is_of_virt() {
+        let start = Start {
+            ram_base: 0,
+            ..Start::of(&sample(), 7, 0x10)
+        };
+        let text = start.to_text();
+        assert!(text.contains("\nram 0\n"));
+        assert_eq!(Start::parse(&text).unwrap().ram_base, 0);
+        let older: String = text
+            .lines()
+            .filter(|line| !line.starts_with("ram "))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_eq!(Start::parse(&older).unwrap().ram_base, VIRT_RAM_BASE);
+    }
+
+    #[test]
+    fn the_leader_of_a_raspberry_pi_loads_our_ram_from_0_around_the_prelude() {
+        assert_eq!(Layout::named("raspi3b"), Some(Layout::Raspi3b));
+        assert_eq!(Layout::named("raspi4b"), Some(Layout::Raspi4b));
+        assert_eq!(Layout::named("virt"), Some(Layout::Virt));
+        assert_eq!(Layout::named("raspi5"), None);
+        assert_eq!(Layout::Raspi3b.ram_base(), 0);
+        assert_eq!(Layout::Raspi4b.board_cpu(), Some("cortex-a72"));
+        assert_eq!(Layout::Virt.board_cpu(), None);
+        // The Pi 3B: RAM up to its peripherals at 0x3f00_0000, the
+        // prelude's span its last MiB.
+        assert_eq!(
+            Layout::Raspi3b.loads(0x3f00_0000),
+            vec![(0..RASPI_PRELUDE, 0)]
+        );
+        // The Pi 4B of QEMU's `raspi4b`, 2 GiB: RAM goes on above the span.
+        assert_eq!(
+            Layout::Raspi4b.loads(0x8000_0000),
+            vec![
+                (0..RASPI_PRELUDE, 0),
+                (0x3f00_0000..0x8000_0000, 0x3f00_0000)
+            ]
+        );
+        // `virt` as before: all but the first MiB, at 0x4010_0000.
+        assert_eq!(
+            Layout::Virt.loads(0x8000_0000),
+            vec![(LOW..0x8000_0000, 0x4010_0000)]
+        );
+        // The follower holds the prelude where the leader has it, and zeros
+        // in the rest of its span.
+        let mut ram = vec![0x77u8; 0x3f00_0000];
+        Layout::Raspi3b.overlay(&mut ram, &[1, 2, 3]);
+        let at = RASPI_PRELUDE as usize;
+        assert_eq!(&ram[at - 1..at + 4], &[0x77, 1, 2, 3, 0]);
+        assert!(ram[at + 3..].iter().all(|byte| *byte == 0));
+        let mut virt = vec![0x77u8; 64];
+        Layout::Virt.overlay(&mut virt, &[1, 2, 3]);
+        assert!(virt.iter().all(|byte| *byte == 0x77));
+    }
+
+    /// Run `cpu` until it leaves EL2, halts or takes an exception, at most
+    /// `limit` instructions: why it stopped.
+    fn run_prelude(cpu: &mut crate::Cpu<vmlab_hv_tcg::FlatMemory>, limit: u32) -> String {
+        for _ in 0..limit {
+            match cpu.step() {
+                Ok(()) => {}
+                Err(crate::Stop::Halt) => return "WFI".into(),
+                Err(stop) => return format!("{stop:?}"),
+            }
+            if cpu.taken.is_some() {
+                return format!("an exception at {:#x}", cpu.state.pc());
+            }
+            if cpu.state.context.el != 2 {
+                return "EL1".into();
+            }
+        }
+        "the limit".into()
+    }
+
+    #[test]
+    fn a_raspberry_pi_prelude_runs_from_ram_at_0_parks_the_secondary_cpus_and_enters_the_window() {
+        use crate::timer::Clock;
+        use vmlab_hv_tcg::FlatMemory;
+        let mut state = sample();
+        // FP and SIMD open to EL1, as Linux has it: under VHE our EL2 reads
+        // CPACR_EL1 as its own trap control, and the prelude loads Q0 to
+        // Q31 after it writes it.
+        state.system.regs[sysreg::reg::CPACR_EL1] = 3 << 20;
+        state.refresh();
+        let start = Start {
+            ram_base: 0,
+            ..Start::of(&state, 1, 0x99)
+        };
+        let image = prelude(&start, Layout::Raspi3b, &[]).expect("the prelude builds");
+        assert!(image.len() as u64 <= RASPI_SPAN);
+        let word = |at: usize| u32::from_le_bytes(image[at..at + 4].try_into().unwrap());
+        // No copy of the first bytes: QEMU's `raspi3b` writes nothing there.
+        let code: Vec<u32> = (0..DATA as usize / 4)
+            .map(|n| word(4 * n))
+            .take_while(|word| *word != asm::ERET)
+            .collect();
+        assert!(!code.contains(&ldr_next(0, 2)));
+        assert!(code.windows(4).any(|four| four == asm::load(1, RASPI_PRELUDE + DATA)));
+        assert_eq!(AND_X0_FF, 0x9240_1c00);
+        assert_eq!(cbz(0, 3), 0xb400_0060);
+        // The RAM of our Pi 3B from 0, with the prelude in it.
+        let mut ram = vec![0u8; 0x3f00_0000];
+        Layout::Raspi3b.overlay(&mut ram, &image);
+        let model = &sysreg::V8_5_EL2;
+        let cpu_at = |mpidr: u64, ram: Vec<u8>| {
+            let mut state = State::reset_at_el2(RASPI_PRELUDE, model);
+            state.system.regs[sysreg::reg::MPIDR_EL1] = mpidr;
+            state.refresh();
+            let mut cpu = crate::Cpu::new(FlatMemory::new(0, ram), state);
+            cpu.clock = Clock::Manual(1000);
+            cpu
+        };
+        // A secondary CPU waits in the prelude's WFI.
+        let mut secondary = cpu_at(0x8000_0001, ram.clone());
+        assert_eq!(run_prelude(&mut secondary, 16), "WFI");
+        assert_eq!(secondary.state.pc(), RASPI_PRELUDE + 12);
+        // CPU 0 reads its data from RAM and enters the window at EL1 with
+        // its core and vector registers. Our CPU runs EL2 with VHE, so the
+        // system registers of EL1 that the prelude writes land elsewhere
+        // here: they are the leader's to check.
+        let mut cpu = cpu_at(0x8000_0000, ram);
+        assert_eq!(run_prelude(&mut cpu, 10_000), "EL1");
+        assert_eq!(Core::of(&cpu.state), start.core);
+        assert_eq!(Vectors::of(&cpu.state), start.vectors);
     }
 
     #[test]

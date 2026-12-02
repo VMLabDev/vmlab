@@ -3,9 +3,19 @@
 //!
 //! Usage:
 //!   a64_window_lockstep --plugin <a64lock.so> --dir <scratch directory>
-//!       --windows <directory of VMLAB_HV_A64_WINDOWS> --ram-mib N
+//!       --windows <directory of VMLAB_HV_A64_WINDOWS> [--ram-mib N]
 //!       [--qemu <binary>] [--budget N] [--ignore <register>]...
 //!       [--system core|all] [--keep 0|1] [--leader cortex-a53|max]
+//!       [--machine virt|raspi3b|raspi4b]
+//!
+//! `--machine raspi3b` or `raspi4b` (phase raspi RO2, card #1526) runs the
+//! windows of a boot of our Pi 3B or Pi 4B, whose RAM starts at 0, with
+//! QEMU's machine of that board leading (`window::Layout`): the prelude in
+//! RAM at `window::RASPI_PRELUDE`, our CPU as `QEMU_CORTEX_A53` or
+//! `QEMU_CORTEX_A72`, and the RAM the length of the window's file (the RAM
+//! below the peripherals). `--ram-mib` is then not used: QEMU's board fixes
+//! its RAM, 1 GiB on the Pi 3B and 2 GiB on the Pi 4B, and the Pi 4B's
+//! windows must come from a machine of 2048 MiB.
 //!
 //! With `--leader max` QEMU runs `-cpu max,sve=off,sme=off,pauth=off` and
 //! our CPU `vmlab-v8.5`, and the state is compared under the mask of that
@@ -39,18 +49,16 @@ use vmlab_hv_tcg::FlatMemory;
 use vmlab_hv_tcg_aarch64::exec::{Access, machine_jit_from_environment};
 use vmlab_hv_tcg_aarch64::oracle::boot::{self, Adopt, DeviceRead, Leader, Record, WindowImage};
 use vmlab_hv_tcg_aarch64::oracle::lead::Lead;
-use vmlab_hv_tcg_aarch64::oracle::window::{self, Start};
+use vmlab_hv_tcg_aarch64::oracle::window::{self, Layout, Start};
 use vmlab_hv_tcg_aarch64::oracle::{
     Core, Trace, Vectors, compared, normalise, system_difference, system_of,
 };
-use vmlab_hv_tcg_aarch64::sysreg::reg;
+use vmlab_hv_tcg_aarch64::sysreg::{self, reg};
 use vmlab_hv_tcg_aarch64::timer::Clock;
 use vmlab_hv_tcg_aarch64::{Cpu, Features, Stop, decode_for};
 
 type Error = Box<dyn std::error::Error>;
 
-/// RAM of the `virt` machine starts here.
-const RAM_BASE: u64 = 0x4000_0000;
 /// The system registers of every run, as in the boot lockstep.
 const CORE: [&str; 20] = [
     "ESR_EL1",
@@ -92,6 +100,7 @@ struct Arguments {
     all: bool,
     keep: bool,
     lead: Lead,
+    layout: Layout,
 }
 
 fn arguments() -> Result<Arguments, Error> {
@@ -106,6 +115,7 @@ fn arguments() -> Result<Arguments, Error> {
         all: false,
         keep: false,
         lead: Lead::CortexA53,
+        layout: Layout::Virt,
     };
     let mut args = std::env::args().skip(1);
     while let Some(name) = args.next() {
@@ -120,6 +130,11 @@ fn arguments() -> Result<Arguments, Error> {
             "--ignore" => parsed.ignore.push(value),
             "--system" => parsed.all = value == "all",
             "--keep" => parsed.keep = value == "1",
+            "--machine" => {
+                parsed.layout = Layout::named(&value).ok_or_else(|| {
+                    format!("the machine {value} is not known: virt, raspi3b or raspi4b")
+                })?;
+            }
             "--leader" => {
                 parsed.lead = Lead::named(&value)
                     .filter(|lead| *lead != Lead::NeoverseN1)
@@ -137,8 +152,11 @@ fn arguments() -> Result<Arguments, Error> {
             return Err(format!("give {name}").into());
         }
     }
-    if parsed.ram_mib == 0 {
+    if parsed.layout == Layout::Virt && parsed.ram_mib == 0 {
         return Err("give --ram-mib, the RAM of the machine that wrote the windows".into());
+    }
+    if parsed.layout != Layout::Virt && parsed.lead != Lead::CortexA53 {
+        return Err("a Raspberry Pi window is led by the CPU of the board: no --leader".into());
     }
     Ok(parsed)
 }
@@ -305,23 +323,46 @@ fn run_window(
         .filter(|register| arguments.all || CORE.contains(&register.qemu))
         .filter(|register| !arguments.ignore.iter().any(|name| name == register.qemu))
         .collect();
+    let layout = arguments.layout;
+    if start.ram_base != layout.ram_base() {
+        return Err(format!(
+            "window {number}: its RAM starts at {:#x}, and the RAM of {} at {:#x}",
+            start.ram_base,
+            layout.name(),
+            layout.ram_base()
+        )
+        .into());
+    }
     let mut data = std::fs::read(ram)?;
-    data.resize(arguments.ram_mib as usize * 1024 * 1024, 0);
-    // QEMU puts its device tree into the first bytes of RAM: the prelude
-    // copies ours there, and the leader loads the rest as a file.
-    let low = window::LOW as usize;
+    // The RAM of `virt` is what the machine had; a Raspberry Pi's is the
+    // file, which ends at the peripherals.
+    if layout == Layout::Virt {
+        data.resize(arguments.ram_mib as usize * 1024 * 1024, 0);
+    }
+    // On `virt` QEMU puts its device tree into the first bytes of RAM: the
+    // prelude copies ours there. On a Raspberry Pi the prelude is in RAM,
+    // on both sides.
+    let low = (window::LOW as usize).min(data.len());
+    let image = window::prelude(start, layout, &data[..low])
+        .ok_or("the window file misses a register")?;
+    layout.overlay(&mut data, &image);
     let prelude = directory.join("prelude.bin");
-    std::fs::write(
-        &prelude,
-        window::prelude(start, &data[..low]).ok_or("the window file misses a register")?,
-    )?;
-    let high = directory.join("ram-high.bin");
-    write_sparse(&high, &data[low..])?;
+    std::fs::write(&prelude, &image)?;
+    let mut parts = Vec::new();
+    for (n, (range, address)) in layout.loads(data.len() as u64).into_iter().enumerate() {
+        let file = directory.join(format!("ram-{n}.bin"));
+        write_sparse(&file, &data[range.start as usize..range.end as usize])?;
+        parts.push((file, address));
+    }
     let options = boot::Options {
         qemu: arguments.qemu.clone(),
         plugin: arguments.plugin.clone(),
         directory: directory.clone(),
-        cpu: arguments.lead.cpu().unwrap_or("cortex-a53").into(),
+        cpu: layout
+            .board_cpu()
+            .or(arguments.lead.cpu())
+            .unwrap_or("cortex-a53")
+            .into(),
         ram_mib: arguments.ram_mib,
         code: PathBuf::new(),
         vars: PathBuf::new(),
@@ -331,17 +372,22 @@ fn run_window(
             .collect(),
         gicv3: false,
         window: Some(WindowImage {
-            ram: high.clone(),
+            ram: parts,
             prelude,
+            layout,
         }),
         guest: None,
         raspi: None,
     };
     let lead = arguments.lead;
+    let model = match layout {
+        Layout::Raspi4b => &sysreg::QEMU_CORTEX_A72,
+        Layout::Virt | Layout::Raspi3b => lead.model(),
+    };
     let state = start
-        .state_as(lead.model())
+        .state_as(model)
         .ok_or("the window has no state of our CPU")?;
-    let mut cpu = Cpu::new(FlatMemory::new(RAM_BASE, data), state);
+    let mut cpu = Cpu::new(FlatMemory::new(layout.ram_base(), data), state);
     if machine_jit_from_environment() && !cpu.jit_enabled() {
         cpu.set_jit(true)?;
     }
