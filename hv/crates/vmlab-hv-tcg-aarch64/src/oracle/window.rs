@@ -419,8 +419,10 @@ fn target(register: &Compared, value: u64) -> Option<(u16, u64)> {
 const AND_X0_FF: u32 = 0x9240_1c00;
 /// `WFI`.
 const WFI: u32 = 0xd503_207f;
-/// `WFE`: QEMU's CPU gives its turn to the next CPU at it.
+/// `WFE`.
 const WFE: u32 = 0xd503_205f;
+/// `SEV`: the CPU in `WFE` wakes.
+const SEV: u32 = 0xd503_209f;
 
 /// `STR Xt, [Xn, Xm, LSL #3]`.
 fn str_indexed(rt: u32, rn: u32, rm: u32) -> u32 {
@@ -439,21 +441,27 @@ fn cbnz(rt: u32, offset: i32) -> u32 {
 }
 
 /// The start of a Raspberry Pi prelude, linked at `at`. Every CPU resets
-/// into it. A CPU other than 0 sets its word at `AT_PARKED` and waits in
-/// `WFI` for good: nothing wakes it, as no interrupt is routed to it. CPU 0
-/// waits until the three have set theirs, in `WFE`, at which QEMU runs the
-/// next CPU, and puts the words back to 0, as the follower's copy of the
-/// prelude has them. QEMU's plugin carried the records of another CPU in
+/// into it. A CPU other than 0 sets its word at `AT_PARKED`, sends an
+/// event, and waits in `WFI` for good: nothing wakes it, as no interrupt is
+/// routed to it. CPU 0 waits in `WFE` until the three have set theirs, and
+/// puts the words back to 0, as the follower's copy of the prelude has
+/// them. QEMU's plugin carried the records of another CPU in
 /// CPU 0's stream (`a64_boot_lockstep`, card RC1, and the first runs of
 /// card #1526, where QEMU first ran a parked CPU about 20,000 instructions
 /// into a window); with this they all fall inside the prelude, which the
 /// follower skips.
 fn park(at: u64) -> Vec<u32> {
     let parked = at + DATA + u64::from(AT_PARKED);
-    let mut words = vec![asm::mrs(0, reg::MPIDR_EL1), AND_X0_FF, cbz(0, 9)];
-    // CPU 1, 2 or 3: eight instructions.
+    let mut words = vec![asm::mrs(0, reg::MPIDR_EL1), AND_X0_FF, cbz(0, 10)];
+    // CPU 1, 2 or 3: nine instructions.
     words.extend(asm::load(1, parked));
-    words.extend([asm::movz(2, 1, 0), str_indexed(2, 1, 0), WFI, asm::b(-1)]);
+    words.extend([
+        asm::movz(2, 1, 0),
+        str_indexed(2, 1, 0),
+        SEV,
+        WFI,
+        asm::b(-1),
+    ]);
     // CPU 0: wait for the words of the three, then clear them.
     words.extend(asm::load(1, parked));
     words.extend([
@@ -796,7 +804,7 @@ mod tests {
         assert!(!code.contains(&ldr_next(0, 2)));
         assert!(code.windows(4).any(|four| four == asm::load(1, RASPI_PRELUDE + DATA)));
         assert_eq!(AND_X0_FF, 0x9240_1c00);
-        assert_eq!(cbz(0, 9), 0xb400_0120);
+        assert_eq!(cbz(0, 10), 0xb400_0140);
         assert_eq!(cbnz(2, 3), 0xb500_0062);
         assert_eq!(str_indexed(2, 1, 0), 0xf820_7822);
         assert_eq!(str_at(31, 1, 8), 0xf900_043f);
@@ -825,7 +833,7 @@ mod tests {
         let mut secondary = cpu_at(0x8000_0002, ram.clone());
         assert_eq!(run_prelude(&mut secondary, 16), "WFI");
         // It halted in the WFI, its PC at the branch back to it.
-        assert_eq!(secondary.state.pc(), RASPI_PRELUDE + 4 * 10);
+        assert_eq!(secondary.state.pc(), RASPI_PRELUDE + 4 * 11);
         assert_eq!(word_at(&mut secondary, parked + 16), 1);
         assert_eq!(word_at(&mut secondary, parked + 8), 0);
         // CPU 0 goes on once the three have parked.
