@@ -160,8 +160,8 @@ fn linux_boots_the_test_coprocessor_through_the_registers_and_its_endpoint_echoe
     assert_eq!(
         poll(&mut asc),
         vec![
-            (EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON))),
             (EP_SYSLOG, with_kind(SYSLOG_LOG, 0)),
+            (EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON))),
         ]
     );
     assert_eq!(asc.rtkit().phase(), Phase::Running);

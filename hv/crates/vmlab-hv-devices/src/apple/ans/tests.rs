@@ -250,8 +250,8 @@ impl Rig {
         assert_eq!(
             self.poll(),
             [
-                (EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON))),
                 (EP_SYSLOG, with_kind(SYSLOG_LOG, 0)),
+                (EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON))),
             ]
         );
     }

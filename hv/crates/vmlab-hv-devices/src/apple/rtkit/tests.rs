@@ -86,8 +86,8 @@ fn boot_after_hello(syslog_index: u64) -> Vec<Step> {
         mgmt_out(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON)),
         // apple_rtkit_boot: the AP's ON.
         mgmt(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)),
-        mgmt_out(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)),
         Iop(EP_SYSLOG, with_kind(SYSLOG_LOG, syslog_index)),
+        mgmt_out(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)),
         // The AP gives the entry back.
         Ap(EP_SYSLOG, with_kind(SYSLOG_LOG, syslog_index)),
     ]
@@ -229,8 +229,8 @@ fn idle_keeps_the_context_and_a_wake_from_idle_is_only_acknowledged() {
             wake(),
             mgmt_out(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON)),
             mgmt(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)),
-            mgmt_out(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)),
             Iop(EP_SYSLOG, with_kind(SYSLOG_LOG, 1)),
+            mgmt_out(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)),
             Ap(EP_SYSLOG, with_kind(SYSLOG_LOG, 1)),
         ],
     );

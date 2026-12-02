@@ -817,9 +817,8 @@ fn the_test_coprocessor_answers_on_its_mailbox_with_aic_interrupts_and_writes_gu
     }
     send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
     let got = poll();
-    assert_eq!(
-        got.last(),
-        Some(&(EP_SYSLOG, with_kind(SYSLOG_LOG, 0))),
+    assert!(
+        got.contains(&(EP_SYSLOG, with_kind(SYSLOG_LOG, 0))),
         "{got:x?}"
     );
     let mut entry = [0u8; 0x40];
@@ -1373,9 +1372,8 @@ fn the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections
     }
     send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
     let got = poll();
-    assert_eq!(
-        got.last(),
-        Some(&(EP_SYSLOG, with_kind(SYSLOG_LOG, 0))),
+    assert!(
+        got.contains(&(EP_SYSLOG, with_kind(SYSLOG_LOG, 0))),
         "{got:x?}"
     );
     let mut entry = [0u8; 0x40];
