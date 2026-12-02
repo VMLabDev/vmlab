@@ -1,0 +1,20 @@
+#!/bin/sh
+# The init of the initramfs of card Z15 of phase asahi (N27): mount what
+# vmlab's agent reads, start the agent, and give a shell on the console.
+# The agent finds its port by `/chosen/vmlab,agent-uart`, which m1n1 writes
+# from its variable of the same name: the second serial port. It runs
+# again when it exits, as a service manager would run it.
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /tmp
+mount -t tmpfs tmpfs /run
+hostname asahi
+echo "asahi init: $(nproc) CPUs online"
+echo "asahi init: agent on $(cat /sys/firmware/devicetree/base/chosen/vmlab,agent-uart)"
+setsid sh -c 'while :; do /usr/sbin/vmlab-agent; sleep 1; done' </dev/null >/dev/ttySAC0 2>&1 &
+echo "asahi init: shell"
+exec setsid sh -c 'exec sh </dev/ttySAC0 >/dev/ttySAC0 2>&1'
