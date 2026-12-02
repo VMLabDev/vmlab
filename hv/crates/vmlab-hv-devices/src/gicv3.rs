@@ -75,16 +75,20 @@
 //!   `ICC_SRE_EL1` reads 7 and ignores a write.
 //!
 //! The model keeps one lock for the whole controller, as the GICv2 does:
-//! the split of DESIGN.md V4 is not built. The ITS takes it after its own.
+//! the split of DESIGN.md V4 is not built. The ITS takes it after its own
+//! lock, and nothing that holds it takes the lock of the ITS: the order is
+//! `lock_order.rs`, which a debug build checks on each lock taken through
+//! [`Gicv3::lock`].
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use vm_memory::{Bytes, GuestAddress};
 
 pub use crate::gic::CpuLines;
+use crate::lock_order::{Ordered, Rank};
 use crate::{BusDevice, DeviceError, GuestMemory, IrqLine, Resettable, Snapshot};
 
 /// The size of the distributor block.
@@ -344,6 +348,12 @@ impl Gicv3 {
         };
         gic.update();
         Arc::new(Mutex::new(gic))
+    }
+
+    /// Take the lock of the controller, in the order of `lock_order.rs`:
+    /// after the lock of the ITS, never before it.
+    pub fn lock(gic: &Mutex<Self>) -> Ordered<MutexGuard<'_, Self>> {
+        Ordered::take(Rank::Controller, || gic.lock())
     }
 
     /// The CPUs of the controller.
@@ -1064,7 +1074,7 @@ struct Input {
 
 impl IrqLine for Input {
     fn set_level(&self, high: bool) {
-        let mut gic = self.gic.lock();
+        let mut gic = Gicv3::lock(&self.gic);
         if self.interrupt < PRIVATE {
             gic.set_ppi(self.cpu, self.interrupt, high);
         } else {
@@ -1095,14 +1105,14 @@ fn priority_byte(offset: u64) -> bool {
 
 impl BusDevice for Distributor {
     fn read(&mut self, offset: u64, data: &mut [u8]) {
-        let gic = self.0.lock();
+        let gic = Gicv3::lock(&self.0);
         access_read(offset, data, priority_byte(offset), |at| {
             gic.distributor_read(at)
         });
     }
 
     fn write(&mut self, offset: u64, data: &[u8]) {
-        let mut gic = self.0.lock();
+        let mut gic = Gicv3::lock(&self.0);
         let value = value_of(data);
         match data.len() {
             8 if offset & 7 == 0 => {
@@ -1138,7 +1148,7 @@ fn redistributor_priority(within: u64) -> bool {
 
 impl BusDevice for Redistributors {
     fn read(&mut self, offset: u64, data: &mut [u8]) {
-        let gic = self.0.lock();
+        let gic = Gicv3::lock(&self.0);
         let cpu = (offset / REDISTRIBUTOR_STRIDE) as usize;
         let within = offset % REDISTRIBUTOR_STRIDE;
         if cpu >= gic.cpus() {
@@ -1150,7 +1160,7 @@ impl BusDevice for Redistributors {
     }
 
     fn write(&mut self, offset: u64, data: &[u8]) {
-        let mut gic = self.0.lock();
+        let mut gic = Gicv3::lock(&self.0);
         let cpu = (offset / REDISTRIBUTOR_STRIDE) as usize;
         let within = offset % REDISTRIBUTOR_STRIDE;
         if cpu >= gic.cpus() {

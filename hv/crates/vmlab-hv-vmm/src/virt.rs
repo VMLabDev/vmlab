@@ -272,10 +272,11 @@ impl Controller {
         match self {
             Self::V2(gic) => gic.lock().reset(),
             Self::V3(gic, its) => {
+                // One after the other, the ITS first (`lock_order.rs`).
                 if let Some(its) = its {
                     its.lock().reset()?;
                 }
-                gic.lock().reset()
+                Gicv3::lock(gic).reset()
             }
             Self::Bcm2836(local, armctrl) => {
                 armctrl.lock().reset()?;
@@ -1424,8 +1425,7 @@ pub fn assemble(
         if let Controller::V3(gic, _) = &gic {
             let gic = gic.clone();
             vcpu.cpu().hooks.register = Some(Arc::new(move |state, encoding, write| {
-                gic.lock()
-                    .system_register(id, state.context.el, encoding, write)
+                Gicv3::lock(&gic).system_register(id, state.context.el, encoding, write)
             }));
         }
         let cpu_lines = vcpu.lines();

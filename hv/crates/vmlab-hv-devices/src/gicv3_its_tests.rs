@@ -405,3 +405,123 @@ fn the_its_and_the_pending_lpis_survive_a_snapshot() {
     bytes.extend(bad.as_bytes());
     assert!(guest.its.restore_state(&bytes).is_err());
 }
+
+/// The events of device 2 that the threads of the lock tests use: event `e`
+/// is LPI 8192 + `e` on collection `e % 4`, of CPU `e % 4`.
+const EVENTS: u32 = 16;
+/// The rounds of each thread of the lock tests. A deadlock shows as a
+/// thread that never ends, and an inversion of the order as a panic of the
+/// check of `lock_order.rs`, which needs no deadlock to happen.
+const ROUNDS: u32 = 2_000;
+
+impl Guest {
+    fn map_events(&mut self) {
+        self.mapd(2, ITT, true);
+        for cpu in 0..CPUS {
+            self.mapc(cpu as u16, cpu);
+        }
+        for event in 0..EVENTS {
+            self.mapti(2, event, LPI_BASE + event, (event % CPUS as u32) as u16);
+        }
+    }
+}
+
+/// DESIGN.md V4: commands of the ITS, messages of a function, writes of
+/// `GITS_TRANSLATER`, SPI lines, redistributor accesses and the CPU
+/// interfaces of four vCPUs, all at once. Each thread takes the locks of
+/// the ITS and the controller through the paths that a machine does, and
+/// each one ends: no deadlock, and no lock taken out of order.
+#[test]
+fn its_commands_messages_and_cpu_interfaces_run_at_once_without_deadlock() {
+    let mut guest = Guest::new(false);
+    guest.map_events();
+    // SPI 40 to 43, of group 1 and enabled, each to its CPU.
+    {
+        let mut distributor = Distributor(guest.gic.clone());
+        distributor.write(0x0084, &(0xfu32 << 8).to_le_bytes());
+        distributor.write(0x0104, &(0xfu32 << 8).to_le_bytes());
+        for spi in 0..CPUS as u64 {
+            distributor.write(0x6000 + (40 + spi) * 8, &spi.to_le_bytes());
+        }
+    }
+    let gic = guest.gic.clone();
+    let its = guest.its.clone();
+    std::thread::scope(|scope| {
+        // The command queue: one writer, as a guest driver has.
+        scope.spawn(|| {
+            for round in 0..ROUNDS {
+                let event = round % EVENTS;
+                let collection = u64::from((round + 1) % CPUS as u32);
+                match round % 7 {
+                    0 => guest.device_command(0x03, 2, event, 0), // INT
+                    1 => guest.device_command(0x01, 2, event, collection), // MOVI
+                    2 => guest.device_command(0x04, 2, event, 0), // CLEAR
+                    3 => guest.device_command(0x0c, 2, event, 0), // INV
+                    4 => guest.command([0x0d, 0, collection, 0]), // INVALL
+                    5 => guest.command([0x0e, 0, collection << 16, (collection ^ 1) << 16]), // MOVALL
+                    _ => guest.command([0x05, 0, collection << 16, 0]), // SYNC
+                }
+            }
+        });
+        // A PCI function's messages.
+        let sink = its.sink(0x0809_0040, 2);
+        scope.spawn(move || {
+            for round in 0..ROUNDS {
+                sink.signal(MsiMessage {
+                    address: 0x0809_0040,
+                    data: round % EVENTS,
+                });
+            }
+        });
+        // Each vCPU: its CPU interface, its SPI, its redistributor and the
+        // registers of the ITS.
+        for cpu in 0..CPUS {
+            let gic = gic.clone();
+            let mut its = its.clone();
+            scope.spawn(move || {
+                let spi = Gicv3::spi_line(&gic, 8 + cpu);
+                let mut redistributors = Redistributors(gic.clone());
+                for round in 0..ROUNDS {
+                    spi.set_level(round % 2 == 0);
+                    {
+                        let mut gic = Gicv3::lock(&gic);
+                        let intid = gic.system_register(cpu, 1, icc::IAR1, None).unwrap();
+                        if intid != 1023 {
+                            gic.system_register(cpu, 1, icc::EOIR1, Some(intid));
+                        }
+                    }
+                    let mut data = [0; 4];
+                    redistributors.read(cpu as u64 * 0x2_0000 + 0x8, &mut data);
+                    its.read(0x90, &mut data);
+                    its.write(TRANSLATER, &(round % EVENTS).to_le_bytes());
+                }
+                spi.set_level(false);
+            });
+        }
+    });
+    // Every command was read, and the controller still works: with every
+    // event cleared and each CPU drained, an INT reaches the CPU that the
+    // event's collection names.
+    assert_eq!(guest.read(0x90), guest.writer);
+    for event in 0..EVENTS {
+        guest.mapti(2, event, LPI_BASE + event, (event % CPUS as u32) as u16);
+        guest.device_command(0x04, 2, event, 0);
+    }
+    for cpu in 0..CPUS {
+        while guest.acknowledge(cpu) != 1023 {}
+        assert!(!guest.irq(cpu));
+    }
+    guest.device_command(0x03, 2, 5, 0);
+    assert_eq!(guest.acknowledge(1), LPI_BASE as u64 + 5);
+}
+
+/// The check of the order in a debug build: a thread that holds the
+/// controller and reaches the ITS panics before it can deadlock.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "the lock of Its taken while this thread holds Controller")]
+fn the_its_reached_under_the_controller_lock_panics() {
+    let mut guest = Guest::new(false);
+    let _controller = Gicv3::lock(&guest.gic);
+    guest.read(0x90);
+}
