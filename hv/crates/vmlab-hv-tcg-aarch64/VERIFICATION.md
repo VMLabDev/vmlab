@@ -4622,3 +4622,41 @@ exceptions agreed, the same with `VMLAB_HV_JIT=1`. Logs on helios under
   `scalar_loop_300000000` 8,693 and 9,443, `coremark_algorithms_1000` 2,642
   and 2,858. Each side spreads over more than the change (7,156 to 10,843
   before): the rows do not move. The images have no folded alignment guard.
+
+## Card #1522 (2026-12-02): `DMB` and `DSB` order a store before a load
+
+- **The finding.** The lifter took every `DMB` and `DSB` as nothing
+  (`lift/system.rs`), the exposure that riscv64 fixed as its F1 (its
+  `VERIFICATION.md`, card C10). Each access of a block is one host access
+  in program order, and an x86 host keeps every order of two accesses but
+  one: a store waits in the store buffer of its host CPU while a later load
+  of another address goes ahead. So `str; dmb ish; ldr` on two vCPUs gave
+  the outcome that the barrier forbids.
+- **The fix.** A `DMB` or `DSB` of both kinds (CRm<1:0> = 3) at a domain
+  other than `NSH`, and the options of kind 0 that have no name in S1, are
+  an ordered call of `system::FULL_FENCE`, a SeqCst fence of the host
+  (`mfence`). The block interpreter and compiled code both call the
+  function of an ordered helper, so the two run the same fence, and the
+  block goes on: no block end and no trap. The load-only and store-only
+  kinds (`ishld`, `ishst`, ...), `NSH`, `SSBB`, `PSSBB` and `ISB` stay free
+  (`system::orders_store_load`, test
+  `only_the_barriers_of_both_kinds_beyond_this_cpu_fence_the_host`).
+- **The test.** `tests/litmus.rs`: the store-buffering test (SB) on two
+  CPUs on two host threads, 20,000 rounds with a turn handshake before
+  each, over a test RAM that hands its data pages out as host pages, so
+  the accesses race as on the guest bus of a machine. On helios, on the
+  commit with the test and without the fix (a8924d45b), `dmb ish` on the
+  interpreter gave 331 rounds of 20,000 where both loads read 0, and the
+  test failed. With the fix, `dmb ish`, `dmb sy`, `dsb ish` and `dsb sy`
+  give 0 on the interpreter and on the JIT. The ignored control
+  `without_a_fence_an_x86_host_lets_both_loads_read_zero` counts what a
+  host gives without a fence: `nop` 0 to 208 and `dmb ishst` 19 to 321
+  rounds of 20,000 over three runs, on both runners. It is out of the
+  merge bar because the count rests on the host.
+- **The speed.** `bench/run.py --backend jit --arch aarch64 --vcpus 1
+  --repeats 5 --guest flat-a64` on helios (load 20 to 35 of 32 CPUs),
+  medians in MIPS, before on 754bd8e10 (`next`), after on 65df55173:
+  `scalar_loop_300000000` 10,161 and 10,102, `coremark_algorithms_1000`
+  2,498 and 2,713. The images have no barrier, and the rows do not move
+  beyond their spread. The rows of a Debian boot, which runs barriers,
+  are in the report of the card.
