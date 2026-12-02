@@ -535,10 +535,43 @@ pub struct Cores {
     /// What ends the slice that each core runs, so that it takes a new
     /// deadline of its PMU (card Z6).
     leave: Vec<Mutex<Option<Leave>>>,
+    /// What raises an SError on each core (card Z22, N29).
+    serror: Vec<Mutex<Option<Leave>>>,
 }
 
-/// What ends the slice that a vCPU runs.
+/// What ends the slice that a vCPU runs, or raises an SError on it.
 pub type Leave = Arc<dyn Fn() + Send + Sync>;
+
+/// `CYC_OVRD` (A2c, W1 "System Registers"): bits 25:24 say whether the core
+/// may power down in `WFI`, 3 forcing it down, and bit 0 disables the
+/// return from it, the state retention (card Z22, N28).
+pub const CYC_OVRD: u16 = row(5, 15, 5, 0);
+const CYC_OVRD_WFI_MODE_SHIFT: u32 = 24;
+const CYC_OVRD_WFI_DOWN: u64 = 3;
+const CYC_OVRD_DISABLE_WFI_RET: u64 = 1 << 0;
+
+/// The L2 error registers (W1 "System Registers", card Z22, N29): one set
+/// for the cluster on the chip, written to each core of the cluster here.
+pub const L2C_ERR_STS: u16 = row(3, 15, 8, 0);
+pub const L2C_ERR_ADR: u16 = row(3, 15, 9, 0);
+pub const L2C_ERR_INF: u16 = row(3, 15, 10, 0);
+/// `L2C_ERR_STS`: bit 1 a fault while another is pending, bit 7 an access
+/// fault (an unmapped physical address), bit 39 the SError of an error,
+/// and bit 56 makes the two fault bits clear on a write of 1.
+pub const L2C_ERR_STS_RECURSIVE: u64 = 1 << 1;
+pub const L2C_ERR_STS_ACCESS: u64 = 1 << 7;
+pub const L2C_ERR_STS_SERROR: u64 = 1 << 39;
+pub const L2C_ERR_STS_W1C: u64 = 1 << 56;
+const L2C_ERR_STS_FAULTS: u64 = L2C_ERR_STS_RECURSIVE | L2C_ERR_STS_ACCESS;
+/// `L2C_ERR_ADR`: the physical address in the low bits, the kind of the
+/// access in bits 57:55 (5 a data write, 6 a data read) and the core in
+/// its cluster in bits 62:61.
+const L2C_ERR_ADR_ADDRESS: u64 = (1 << 42) - 1;
+const L2C_ERR_ADR_WRITE: u64 = 5 << 55;
+const L2C_ERR_ADR_READ: u64 = 6 << 55;
+const L2C_ERR_ADR_CORE_SHIFT: u32 = 61;
+/// `L2C_ERR_INF` of an access to unmapped space, in either direction.
+const L2C_ERR_INF_UNMAPPED: u64 = 1;
 
 impl Cores {
     /// The cores of the bring-up CPU of card Z2.
@@ -564,6 +597,82 @@ impl Cores {
             counter,
             touched: Mutex::new(BTreeSet::new()),
             leave: (0..cpus).map(|_| Mutex::new(None)).collect(),
+            serror: (0..cpus).map(|_| Mutex::new(None)).collect(),
+        }
+    }
+
+    /// Give core `id` what raises an SError on it (card Z22).
+    pub fn set_serror(&self, id: usize, raise: Leave) {
+        *self.serror[id].lock() = Some(raise);
+    }
+
+    /// The value of the Apple register `encoding` of core `id`, if it has
+    /// a row for it.
+    pub fn value(&self, id: usize, encoding: u16) -> Option<u64> {
+        let rows = self.rows[id].lock();
+        let at = rows.rows.binary_search_by_key(&encoding, |row| row.0).ok()?;
+        Some(rows.values[at])
+    }
+
+    fn set_value(&self, id: usize, encoding: u16, value: u64) {
+        let mut rows = self.rows[id].lock();
+        if let Ok(at) = rows.rows.binary_search_by_key(&encoding, |row| row.0) {
+            rows.values[at] = value;
+        }
+    }
+
+    /// The cores of the cluster of core `id` that the machine has.
+    fn cluster_cores(&self, id: usize) -> std::ops::Range<usize> {
+        let first = cluster(id) * CORES_PER_CLUSTER;
+        first..(first + CORES_PER_CLUSTER).min(self.cpus())
+    }
+
+    /// Whether a `WFI` of core `id` that waits loses the state of the core,
+    /// which then starts at its reset address when it wakes (card Z22,
+    /// N28): under `apple-m1`, with `CYC_OVRD` forcing the power down and
+    /// the return disabled. m1n1 forces it down around its own `WFI` with
+    /// the retention on (`deep_wfi` of `src/utils.c`), which returns.
+    pub fn loses_state_in_wfi(&self, id: usize) -> bool {
+        self.model == Model::AppleM1
+            && self.value(id, CYC_OVRD).is_some_and(|value| {
+                value >> CYC_OVRD_WFI_MODE_SHIFT & 3 == CYC_OVRD_WFI_DOWN
+                    && value & CYC_OVRD_DISABLE_WFI_RET != 0
+            })
+    }
+
+    /// Core `id` read or wrote `address`, where the M1 decodes nothing
+    /// (card Z22, N29): under `apple-m1` the L2 error registers of its
+    /// cluster take the fault, the access fault bit, the recursive bit
+    /// where one was pending, the address with the kind and the core, and
+    /// the information 1; and with the SError bit of `L2C_ERR_STS` set, as
+    /// the chip comes from iBoot (the page's value), the core takes an
+    /// SError. The access itself reads 0 and its write is lost.
+    pub fn unmapped(&self, id: usize, address: u64, write: bool) {
+        if self.model != Model::AppleM1 || id >= self.cpus() {
+            return;
+        }
+        let kind = if write {
+            L2C_ERR_ADR_WRITE
+        } else {
+            L2C_ERR_ADR_READ
+        };
+        let adr = address & L2C_ERR_ADR_ADDRESS | kind | (core(id) as u64) << L2C_ERR_ADR_CORE_SHIFT;
+        for other in self.cluster_cores(id) {
+            let Some(mut sts) = self.value(other, L2C_ERR_STS) else {
+                continue;
+            };
+            if sts & L2C_ERR_STS_ACCESS != 0 {
+                sts |= L2C_ERR_STS_RECURSIVE;
+            }
+            self.set_value(other, L2C_ERR_STS, sts | L2C_ERR_STS_ACCESS);
+            self.set_value(other, L2C_ERR_ADR, adr);
+            self.set_value(other, L2C_ERR_INF, L2C_ERR_INF_UNMAPPED);
+        }
+        let enabled = self
+            .value(id, L2C_ERR_STS)
+            .is_some_and(|sts| sts & L2C_ERR_STS_SERROR != 0);
+        if enabled && let Some(raise) = self.serror[id].lock().as_ref() {
+            raise();
         }
     }
 
@@ -749,13 +858,31 @@ impl Cores {
                 if rows.pmu.is_some() && pmu::REGISTERS.contains(&encoding) {
                     return Some(self.pmu_register(id, rows, state.retired, encoding, write));
                 }
-                if let Some(value) = write {
+                if let Some(mut value) = write {
+                    // The fault bits of `L2C_ERR_STS` clear on a write of 1
+                    // while its bit 56 is set (card Z22, W1).
+                    if encoding == L2C_ERR_STS && self.model == Model::AppleM1 {
+                        let old = rows.values[at];
+                        if old & L2C_ERR_STS_W1C != 0 {
+                            value = value & !L2C_ERR_STS_FAULTS
+                                | old & L2C_ERR_STS_FAULTS & !value;
+                        }
+                    }
                     rows.values[at] = value;
                 }
                 let value = rows.values[at];
                 drop(rows);
                 if write.is_some() && encoding == VM_TMR_FIQ_ENA {
                     self.apply_fiq_mask(id);
+                }
+                // The L2 error registers are the cluster's (W1).
+                if write.is_some()
+                    && self.model == Model::AppleM1
+                    && matches!(encoding, L2C_ERR_STS | L2C_ERR_ADR | L2C_ERR_INF)
+                {
+                    for other in self.cluster_cores(id).filter(|other| *other != id) {
+                        self.set_value(other, encoding, value);
+                    }
                 }
                 Some(value)
             }

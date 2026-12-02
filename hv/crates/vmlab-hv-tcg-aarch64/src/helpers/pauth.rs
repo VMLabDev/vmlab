@@ -42,7 +42,7 @@ impl PacFunction {
 }
 
 /// What the ID field of the model says beyond FEAT_PAuth
-/// (ID_AA64ISAR1_EL1.APA).
+/// (ID_AA64ISAR1_EL1.APA, or API).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Level {
     /// FEAT_PAuth2: the code is XORed into the field of the pointer, and a
@@ -453,7 +453,11 @@ pub fn argument(operation: Operation, key: Key) -> u64 {
 /// model without pointer authentication.
 pub fn controls(state: &State) -> Option<Controls> {
     let function = state.system.model.pac?;
-    let apa = state.system.regs[ISAR1] >> 4 & 15;
+    // APA, or API on a model that names an IMPLEMENTATION DEFINED
+    // algorithm (`apple-m1`, phase asahi C4, card Z22): their values say
+    // the same of PAuth2, FPAC and FPACCOMBINE.
+    let isar1 = state.system.regs[ISAR1];
+    let apa = (isar1 >> 4 & 15).max(isar1 >> 8 & 15);
     let tcr = state.system.regs[if state.host() {
         reg::TCR_EL2
     } else {

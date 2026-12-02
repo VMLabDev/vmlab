@@ -123,6 +123,27 @@ pub struct EmulatedVcpu {
     windows: Option<super::windows::Windows>,
     /// What the machine follows of the instructions (card Z6).
     watch: Option<Arc<dyn InstructionWatch>>,
+    /// What the machine does to the state of a CPU that waits in `WFI`
+    /// (phase asahi N28, card Z22): a new state for one that loses its own.
+    wait: Option<WaitHook>,
+}
+
+/// What a machine does to the state of a vCPU that a `WFI` stopped: `Some`
+/// is the state it goes on in when it wakes, the deep sleep of the Apple M1
+/// without state retention (phase asahi N28, card Z22).
+pub type WaitHook = Arc<dyn Fn(&State) -> Option<State> + Send + Sync>;
+
+thread_local! {
+    /// The vCPU whose instructions this thread runs now (card Z22): a
+    /// device access names the CPU that made it by it.
+    static CURRENT: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
+/// The vCPU whose instructions the calling thread runs, inside a run of
+/// `EmulatedVcpu`: a device access asks it, for the error registers and the
+/// SError of the core that made the access (phase asahi N29, card Z22).
+pub fn current() -> Option<u8> {
+    CURRENT.with(std::cell::Cell::get)
 }
 
 /// What a machine follows of the instructions of a vCPU (phase asahi N13,
@@ -224,6 +245,7 @@ impl EmulatedVcpu {
             jit_report: JIT_REPORT,
             windows: super::windows::Windows::from_environment(id),
             watch: None,
+            wait: None,
         }
     }
 
@@ -271,6 +293,17 @@ impl EmulatedVcpu {
     /// slice where it asks (card Z6).
     pub fn set_instruction_watch(&mut self, watch: Arc<dyn InstructionWatch>) {
         self.watch = Some(watch);
+    }
+
+    /// Give the machine a CPU that a `WFI` stops (card Z22).
+    pub fn set_wait_hook(&mut self, hook: WaitHook) {
+        self.wait = Some(hook);
+    }
+
+    /// The lines of the core, for what the machine raises besides IRQ and
+    /// FIQ: an SError (card Z22).
+    pub fn core_lines(&self) -> Arc<Lines> {
+        self.lines.irq.lines.clone()
     }
 
     /// What makes the slice that runs end at its next block, from any
@@ -474,7 +507,9 @@ impl EmulatedVcpu {
         self.drive_timer();
         self.cpu.irq = self.lines.irq.level();
         self.cpu.fiq = self.lines.fiq.level();
+        CURRENT.with(|current| current.set(Some(self.id)));
         let result = self.cpu.step();
+        CURRENT.with(|current| current.set(None));
         self.drive_timer();
         self.log_unknown();
         match result {
@@ -542,7 +577,9 @@ impl VcpuBackend for EmulatedVcpu {
         {
             slice = slice.min(deadline.saturating_sub(self.cpu.instructions).max(1));
         }
+        CURRENT.with(|current| current.set(Some(self.id)));
         let stop = self.cpu.run(slice);
+        CURRENT.with(|current| current.set(None));
         if let Some(watch) = &self.watch {
             watch.ran(self.cpu.instructions);
         }
@@ -580,7 +617,12 @@ impl VcpuBackend for EmulatedVcpu {
         }
         match stop {
             Stop::Budget => Exit::Again,
-            Stop::Halt => Exit::Halt,
+            Stop::Halt => {
+                if let Some(state) = self.wait.as_ref().and_then(|hook| hook(&self.cpu.state)) {
+                    self.reset(state);
+                }
+                Exit::Halt
+            }
             Stop::Hypercall {
                 conduit,
                 immediate,

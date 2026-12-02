@@ -1492,7 +1492,7 @@ impl Virt {
 
     /// The state of the CPU `id` when it starts at `entry` with `x0`: EL1
     /// with every interrupt masked and the MMU off.
-    fn start_state(&self, id: usize, entry: u64, x0: u64) -> State {
+    pub(crate) fn start_state(&self, id: usize, entry: u64, x0: u64) -> State {
         // A CPU with EL2 starts there, as the real chip starts its boot
         // stage (phase asahi E1, card Z5: `apple-m1`, with HCR_EL2.E2H
         // reading as one). The others start at EL1.

@@ -5434,6 +5434,10 @@ impl run::Store for Seen<'_> {
 pub struct Lines {
     pub irq: std::sync::atomic::AtomicBool,
     pub fiq: std::sync::atomic::AtomicBool,
+    /// An SError that the machine raised (phase asahi N29, card Z22): the
+    /// CPU moves it into `State::serror` before the next block and clears
+    /// it here. An event, not a level.
+    pub serror: std::sync::atomic::AtomicBool,
     pub seat: std::sync::Arc<jit::seat::Seat>,
     /// The owner wants `run` to end at the next block: a pause or a
     /// snapshot. `run` clears it when it ends there.
@@ -6203,6 +6207,9 @@ impl<M: Memory> Cpu<M> {
             use std::sync::atomic::Ordering;
             self.irq = lines.irq.load(Ordering::Acquire);
             self.fiq = lines.fiq.load(Ordering::Acquire);
+            if lines.serror.load(Ordering::Relaxed) && lines.serror.swap(false, Ordering::AcqRel) {
+                self.state.serror = true;
+            }
         }
     }
 

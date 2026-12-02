@@ -504,7 +504,6 @@ mod p2 {
             "ID_AA64PFR0_EL1",
             "ID_AA64PFR1_EL1",
             "ID_AA64ISAR0_EL1",
-            "ID_AA64ISAR1_EL1",
             "ID_AA64ISAR2_EL1",
             "ID_AA64MMFR1_EL1",
             "ID_AA64MMFR2_EL1",
@@ -521,20 +520,33 @@ mod p2 {
                 "{name}"
             );
         }
-        // EL2 with VHE (Z5, E1), and no pointer authentication (C4): the
-        // APA, API, GPA and GPI fields of ID_AA64ISAR1_EL1 are 0. The
-        // physical address size is the M1's 40 bits (Z3, U3), not the 52
-        // of `vmlab-v8.5-el2`'s leader.
+        // EL2 with VHE (Z5, E1), and pointer authentication with an
+        // IMPLEMENTATION DEFINED algorithm (C4, N30, card Z22): API 1 and
+        // GPI 1 of ID_AA64ISAR1_EL1 beside its fields of `vmlab-v8.5-el2`,
+        // APA and GPA 0. The physical address size is the M1's 40 bits
+        // (Z3, U3), not the 52 of `vmlab-v8.5-el2`'s leader.
         assert_eq!(ice.system.regs[at("ID_AA64PFR0_EL1")] >> 8 & 0xf, 1);
         assert_eq!(ice.system.regs[at("ID_AA64MMFR1_EL1")] >> 8 & 0xf, 1);
         assert_eq!(ice.system.regs[at("ID_AA64MMFR0_EL1")] & 0xf, 2);
-        assert_eq!(ice.system.regs[at("ID_AA64ISAR1_EL1")] & 0xff00_0ff0, 0);
+        for state in [&ice, &fire] {
+            let isar1 = state.system.regs[at("ID_AA64ISAR1_EL1")];
+            assert_eq!(isar1 & 0xff00_0ff0, 0x1000_0100);
+            assert_eq!(
+                isar1 & !0xff00_0ff0,
+                v85.system.regs[at("ID_AA64ISAR1_EL1")] & !0xff00_0ff0
+            );
+            assert!(sysreg::APA.holds(&state.system) && sysreg::GPA.holds(&state.system));
+        }
         assert!(ice.has_el2() && fire.has_el2());
         assert_eq!(
             ice.system.regs[sysreg::reg::HCR_EL2] & sysreg::HCR_E2H,
             sysreg::HCR_E2H
         );
-        assert_eq!(APPLE_M1_ICESTORM.features, V8_5_EL2.features);
+        assert_eq!(
+            APPLE_M1_ICESTORM.features,
+            V8_5_EL2.features.union(vmlab_hv_tcg_aarch64::Features::SET_PAUTH)
+        );
+        assert!(APPLE_M1_ICESTORM.pac.is_some() && APPLE_M1_FIRESTORM.pac.is_some());
         assert_ne!(APPLE_M1_ICESTORM.ccsidr, APPLE_M1_FIRESTORM.ccsidr);
         assert_eq!(Model::AppleM1.cpu(3).ccsidr, APPLE_M1_ICESTORM.ccsidr);
         assert_eq!(Model::AppleM1.cpu(7).ccsidr, APPLE_M1_FIRESTORM.ccsidr);

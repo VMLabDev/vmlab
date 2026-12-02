@@ -163,7 +163,11 @@ fn a_crossing_is_not_lost_to_a_clear_written_after_a_refill() {
     let line = Arc::new(Line::default());
     uart.set_irq(line.clone());
     let high = |line: &Line| line.0.load(std::sync::atomic::Ordering::SeqCst);
-    write(&mut uart, UTRSTAT, UTRSTAT_TXTHRESH | UTRSTAT_RXTHRESH | UTRSTAT_RXTO);
+    write(
+        &mut uart,
+        UTRSTAT,
+        UTRSTAT_TXTHRESH | UTRSTAT_RXTHRESH | UTRSTAT_RXTO,
+    );
     for byte in b"0123456789abcdef" {
         write(&mut uart, UTXH, u32::from(*byte));
     }
@@ -182,6 +186,10 @@ fn a_crossing_is_not_lost_to_a_clear_written_after_a_refill() {
     write(&mut uart, UCON, 0);
     write(&mut uart, UTRSTAT, status);
     assert!(!high(&line));
-    assert_eq!(read(&mut uart, UTRSTAT) & UTRSTAT_TXTHRESH, 0, "no crossing owed");
+    assert_eq!(
+        read(&mut uart, UTRSTAT) & UTRSTAT_TXTHRESH,
+        0,
+        "no crossing owed"
+    );
     assert_eq!(&*sink.0.lock(), b"0123456789abcdefghij");
 }

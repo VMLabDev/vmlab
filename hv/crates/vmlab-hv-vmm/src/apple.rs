@@ -82,8 +82,14 @@
 //! its bite resets the machine: the boot stage runs again.
 //!
 //! Every address that no device decodes and that is not RAM reads 0 and
-//! ignores a write (tier T3); the first access to each 16K page of it is
-//! logged. A real M1 raises an SError there (N29).
+//! ignores a write; the first access to each 16K page of it is logged.
+//! Inside the device range of `/arm-io` (from `0x2_0000_0000` to RAM) that
+//! is a device of the M1 that the machine lacks (tier T3). Outside that
+//! range and RAM the M1 maps nothing, and under `apple-m1` the access also
+//! fills the L2 error registers and raises an SError, as W1 says the chip
+//! does (card Z22, N29, `cpu::Cores::unmapped`). Under `apple-m1` a `WFI`
+//! with `CYC_OVRD` forcing the power down and the state retention off
+//! loses the state of the core, which wakes at its reset address (N28).
 //!
 //! The layout of RAM that the boot stage writes, from its base:
 //!
@@ -551,6 +557,9 @@ pub struct Peripherals {
     pub(crate) cores: Arc<Cores>,
     /// The reset address of the first CPU, locked (B5).
     boot_rvbar: u64,
+    /// The end of RAM: from `map::ARM_IO` to it the M1 decodes devices,
+    /// and outside that range nothing (card Z22, N29).
+    ram_end: u64,
 }
 
 /// What the machine does after a poll of the peripherals.
@@ -638,14 +647,27 @@ impl Peripherals {
         events
     }
 
-    /// An access that no device decodes: it reads 0 (tier T3), and the
-    /// first one to each page is logged.
+    /// An access that no device decodes: it reads 0 and a write is lost,
+    /// and the first one to each page is logged. Inside the device range of
+    /// `/arm-io` that is a device of the M1 that the machine does not model
+    /// (tier T3). Outside it and RAM the M1 has nothing, and the core that
+    /// made the access takes the fault in its L2 error registers and an
+    /// SError (card Z22, N29, `cpu::Cores::unmapped`).
     pub(crate) fn absent(&self, address: u64, write: bool) -> bool {
+        let unmapped = !(map::ARM_IO..self.ram_end).contains(&address);
         if self.absent.lock().insert(address & !(PAGE - 1)) {
             log::info!(
-                "apple: the guest {} {address:#x}, which no device of this machine decodes",
-                if write { "writes" } else { "reads" }
+                "apple: the guest {} {address:#x}, which {}",
+                if write { "writes" } else { "reads" },
+                if unmapped {
+                    "the M1 does not map: an SError when L2C_ERR_STS enables it"
+                } else {
+                    "no device of this machine decodes"
+                }
             );
+        }
+        if unmapped && let Some(id) = crate::vcpu::emulated::current() {
+            self.cores.unmapped(usize::from(id), address, write);
         }
         true
     }
@@ -1977,14 +1999,46 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             aic,
             wdt,
             pmgr,
-            cpu_impl: cpu_impls,
+            cpu_impl: cpu_impls.clone(),
             files,
             smc,
             xhci: usb.into_iter().map(|port| port.xhci).collect(),
-            cores,
+            cores: cores.clone(),
             boot_rvbar,
+            ram_end: map::RAM + (desc.memory_mib << 20),
         }),
     });
+    // What the cores do besides their registers (card Z22): an access
+    // where the M1 maps nothing raises an SError on the core that made
+    // it (N29), and under `apple-m1` a `WFI` that powers the core down
+    // without the state retention starts it again at its reset address
+    // when it wakes (N28).
+    for (id, vcpu) in vcpus.iter().enumerate() {
+        let mut vcpu = vcpu.lock();
+        let lines = vcpu.core_lines();
+        cores.set_serror(
+            id,
+            Arc::new(move || {
+                lines
+                    .serror
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                lines.kick();
+            }),
+        );
+        let weak = Arc::downgrade(&virt);
+        let hook_cores = cores.clone();
+        let rvbar = cpu_impls[id].clone();
+        vcpu.set_wait_hook(Arc::new(move |_state| {
+            if !hook_cores.loses_state_in_wfi(id) {
+                return None;
+            }
+            let virt = weak.upgrade()?;
+            let entry = rvbar.lock().read_u64(0) & RVBAR_ADDRESS;
+            log::info!("apple: core {id} loses its state in WFI, and wakes at {entry:#x}");
+            hook_cores.start_core(id);
+            Some(virt.start_state(id, entry, 0))
+        }));
+    }
     virt.power_on(&ram)?;
     shared
         .virt
