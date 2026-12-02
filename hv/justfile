@@ -441,6 +441,23 @@ asahi-z17 dir='target/asahi-z17':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_Z17_LINUX="$boot" cargo test --release -p vmlab-hv-tests --test s1_apple the_text_console_shows -- --nocapture --test-threads 1
 
+# Run the proof of asahi Z22's second guest: the OpenBSD 8.0 arm64 release (BOOTAA64.EFI and bsd.rd, pinned by sha256, hv/scripts/asahi-openbsd.sh) on the ESP of a GPT disk of the ANS2, booted by m1n1 v1.9.9 with the Linux 7.3.7 tree of the J274 and U-Boot 2025.10 (P7) through its EFI loader to the installer's shell on the serial port on apple-m1 at 8 vCPUs, with the T1 lines of its dmesg and pointer authentication in its CPU line
+[group('test')]
+asahi-z22 dir='target/asahi-z22':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	linux=$(scripts/asahi-linux.sh "{{dir}}/linux" "$src/build/m1n1.macho" z12)
+	[ -n "$linux" ] && [ -s "$linux" ] || exit 1
+	dtb="$(dirname "$linux")/t8103-j274.dtb"
+	scripts/asahi-uboot.sh "{{dir}}/u-boot" "$src/build/m1n1.macho" "$dtb" >/dev/null
+	openbsd=$(scripts/asahi-openbsd.sh "{{dir}}/openbsd" "$src/build/m1n1.macho" "$dtb" "{{dir}}/u-boot/u-boot-nodtb.bin.gz")
+	[ -n "$openbsd" ] && [ -s "$openbsd/disk.img" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_TEST_RASPI_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_OPENBSD="$openbsd" cargo test --release -p vmlab-hv-tests --test s1_apple_openbsd -- --nocapture --test-threads 1
+
 # Run the proof of asahi Z16: the Fedora Asahi Remix package (pinned by sha256, hv/scripts/asahi-fedora.sh) on a GPT disk of the ANS2 with the linux-aarch64 agent in its root, booted by m1n1 v1.9.9 with the Linux 7.3.7 tree of the J274 and U-Boot 2025.10 (P7) through GRUB to agent ready on apple-m1 at 8 vCPUs, then P6 and the machine half of the checklist of raspi:RO7
 [group('test')]
 asahi-z16 dir='target/asahi-z16':

@@ -1897,7 +1897,10 @@ mod p2_z22 {
 
     /// Run the first vCPU until a `WFI` stops it, for at most `slices`
     /// slices: a count, not a time.
-    fn run_to_wfi(assembled: &crate::virt::Assembled, slices: usize) -> vmlab_hv_tcg_aarch64::State {
+    fn run_to_wfi(
+        assembled: &crate::virt::Assembled,
+        slices: usize,
+    ) -> vmlab_hv_tcg_aarch64::State {
         let mut vcpu = assembled.vcpus[0].lock();
         for _ in 0..slices {
             match vcpu.run(true) {
@@ -1933,10 +1936,10 @@ mod p2_z22 {
             msr(hcr, 1),
             UNMASK_SERROR,
             ISB,
-            movz(11, 2, 32), // x11 = 0x2_0000_0000, in /arm-io
-            0xf940_016c,     // ldr x12, [x11]
+            movz(11, 2, 32),   // x11 = 0x2_0000_0000, in /arm-io
+            0xf940_016c,       // ldr x12, [x11]
             movz(2, 0x10, 32), // x2 = 0x10_0000_0000, mapped by nothing
-            0xf940_0043,     // ldr x3, [x2]
+            0xf940_0043,       // ldr x3, [x2]
             LOOP,
         ];
         let handler = [
@@ -1956,12 +1959,20 @@ mod p2_z22 {
         assert_eq!(state.x(12), 0, "a T3 address reads 0");
         assert_eq!(state.x(3), 0, "an unmapped address reads 0");
         assert_eq!(state.x(4), 0xbf00_0000, "ESR_EL2: class 0x2F, IL, IDS");
-        assert_eq!(state.x(8), CODE + 11 * 4, "ELR_EL2: the instruction after the load");
+        assert_eq!(
+            state.x(8),
+            CODE + 11 * 4,
+            "ELR_EL2: the instruction after the load"
+        );
         let sts_value = state.x(5);
         assert_ne!(sts_value & cpu::L2C_ERR_STS_ACCESS, 0);
         assert_eq!(sts_value & cpu::L2C_ERR_STS_RECURSIVE, 0);
         assert_ne!(sts_value & cpu::L2C_ERR_STS_SERROR, 0);
-        assert_eq!(state.x(6), 0x10_0000_0000 | 6 << 55, "a data read of core 0");
+        assert_eq!(
+            state.x(6),
+            0x10_0000_0000 | 6 << 55,
+            "a data read of core 0"
+        );
         assert_eq!(state.x(7), 1);
         assert_eq!(
             state.x(10),
@@ -2044,7 +2055,11 @@ mod p2_z22 {
         assert_eq!(state.daif, 0xf);
         let virt = assembled.shared.virt.get().unwrap();
         let cores = &virt.apple.as_ref().unwrap().cores;
-        assert_eq!(cores.value(0, cpu::CYC_OVRD), Some(0x200_0000), "the page's reset value");
+        assert_eq!(
+            cores.value(0, cpu::CYC_OVRD),
+            Some(0x200_0000),
+            "the page's reset value"
+        );
         assert!(!cores.loses_state_in_wfi(0));
         // Woken, the core runs the image again from its first word.
         let again = run_to_wfi(&assembled, 64);
