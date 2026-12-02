@@ -762,7 +762,8 @@ mod tests {
         // A secondary CPU waits in the prelude's WFI.
         let mut secondary = cpu_at(0x8000_0001, ram.clone());
         assert_eq!(run_prelude(&mut secondary, 16), "WFI");
-        assert_eq!(secondary.state.pc(), RASPI_PRELUDE + 12);
+        // It halted in the WFI, its PC at the branch back to it.
+        assert_eq!(secondary.state.pc(), RASPI_PRELUDE + 16);
         // CPU 0 reads its data from RAM and enters the window at EL1 with
         // its core and vector registers. Our CPU runs EL2 with VHE, so the
         // system registers of EL1 that the prelude writes land elsewhere
