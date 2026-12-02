@@ -241,11 +241,10 @@ pub(crate) enum Linear {
     Ignored,
 }
 
-/// The NVMMU's copy of a command (card Z11): the opcode and the PRPs that
-/// the command may use, from its TCB.
+/// The NVMMU's copy of a command (card Z11): the PRPs that the command may
+/// use, from its TCB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Tcb {
-    pub opcode: u8,
     pub prp1: u64,
     pub prp2: u64,
 }
@@ -402,8 +401,9 @@ impl Nvme {
 
     /// Run the command in slot `tag` of submission queue `qid` (linear
     /// submission): the entry at `tag` of the queue, with the opcode and
-    /// the PRPs of `tcb`. Without a TCB, or with one of another opcode,
-    /// the NVMMU refuses the command: it completes with Internal Error.
+    /// the PRPs of `tcb`. Without a TCB the NVMMU refuses the command: it
+    /// completes with Internal Error. The TCB's opcode is not compared:
+    /// m1n1 writes 0 there for every command (card Z16).
     /// With `null_check`, a TCB with a PRP of zero completes with Invalid
     /// Field (the chicken bit of Linux's `apple.c`). Both statuses are
     /// vmlab-hv's own (mark D).
@@ -440,7 +440,6 @@ impl Nvme {
         }
         let mut command = Command::parse(&entry);
         let outcome = match tcb {
-            Some(tcb) if tcb.opcode != command.opcode => done(status::INTERNAL),
             None => done(status::INTERNAL),
             Some(tcb) if null_check && (tcb.prp1 == 0 || tcb.prp2 == 0) => {
                 done(status::INVALID_FIELD)

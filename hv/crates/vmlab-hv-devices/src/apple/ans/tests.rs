@@ -534,14 +534,15 @@ fn linux_identifies_the_controller_and_reads_and_writes_through_the_linear_queue
 }
 
 #[test]
-fn the_nvmmu_refuses_a_command_without_its_tcb_and_a_null_prp_under_the_chicken_bit() {
+fn the_nvmmu_refuses_a_tag_without_its_tcb_and_a_null_prp_under_the_chicken_bit() {
     let mut rig = Rig::new();
     rig.boot_as_linux();
     rig.enable_as_linux();
     rig.io_queues(64);
-    // A TCB of another opcode: the read is refused, nothing is written.
+    // A TCB whose opcode is 0, as m1n1 writes it for every command (card
+    // Z16): the read runs with the TCB's PRPs.
     rig.submit(1, 4, 0x02, 1, (DATA, 0), [0, 0, 0, 0, 0, 0]);
-    rig.put(IOTCB + 4 * 128, &[0x01]);
+    rig.put(IOTCB + 4 * 128, &[0x00]);
     rig.put(DATA, &[0xaa; 512]);
     rig.set(LINEAR_IOSQ_DB, 4);
     assert_eq!(
@@ -549,7 +550,8 @@ fn the_nvmmu_refuses_a_command_without_its_tcb_and_a_null_prp_under_the_chicken_
         Some((4, 0)),
         "the first submission ran"
     );
-    assert_eq!(rig.complete(1, 64), Some((4, 0x06)), "Internal Error");
+    assert_eq!(rig.complete(1, 64), Some((4, 0)), "the second ran");
+    assert_eq!(rig.get(DATA, 512), rig.disk.0.lock().unwrap()[..512]);
     // A tag above NUM_TCBS.
     rig.set(NVMMU_NUM_TCBS, 3);
     rig.submit(1, 5, 0x00, 1, (DATA, DATA), [0; 6]);
