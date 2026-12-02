@@ -620,7 +620,7 @@ raspi-b1-ro4 dir='target/raspi-images' filter='':
 	target=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 	VMLAB_HV_TEST_RASPI_HV_BIN="$target/release/vmlab-hv" VMLAB_HV_TEST_RASPIOS_IMAGE="$(realpath "$images/raspios.img")" VMLAB_HV_TEST_RASPIOS_DESKTOP_IMAGE="$(realpath "$images/raspios-desktop.img")" VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE="$(realpath "$images/ubuntu.img")" VMLAB_HV_TEST_RASPI_AGENT="$(realpath ../guest/dist/agent/linux-aarch64/vmlab-agent)" VMLAB_HV_TEST_RASPI_RO4_OUT="$(realpath "$images")/ro4-b1" cargo test -p vmlab-hv-tests --test s1_raspi_b1_acceptance {{filter}} -- --nocapture
 
-# Run RO4 and RO7 of raspi RC17 on group B3: Raspberry Pi OS Lite, pinned and cached in dir, boots on the Pi 5, the Pi 500 and the CM5, and Raspberry Pi OS with desktop and Ubuntu Server on the Pi 5 (a release build), through the firmware stage to the serial login and to agent ready with RV2's first-boot files; each run's kernel log and serial log go to dir/ro4-b3
+# Run RO4 and RO7 of raspi RC17 on group B3: Raspberry Pi OS Lite, Raspberry Pi OS with desktop and Ubuntu Server, pinned and cached in dir, boot on the Pi 5, the Pi 500 and the CM5 (a release build), through the firmware stage to the serial login and to agent ready with RV2's first-boot files; each run's kernel log and serial log go to dir/ro4-b3
 [group('test')]
 raspi-b3-ro4 dir='target/raspi-images' filter='':
 	#!/usr/bin/env bash
