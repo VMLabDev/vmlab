@@ -226,6 +226,14 @@ const ALLOWED: &[(&str, &str)] = &[
         "supply vpcie",
         "the tree gives the PCIe host no regulators: a real board logs the same",
     ),
+    (
+        "1000480000.usb: supply vusb_d not found",
+        "the upstream dwc2 driver asks for regulators that the BCM2712's tree does not give its DWC2, and takes dummies: a real board logs the same (card #1527)",
+    ),
+    (
+        "1000480000.usb: supply vusb_a not found",
+        "the same, for the analogue supply",
+    ),
 ];
 
 /// What each device of tier T1 prints when its driver binds, on every
