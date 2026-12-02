@@ -55,6 +55,14 @@ impl Drop for Machine {
     }
 }
 
+/// The release build that `just ci::hv-gate` names: a debug build is too
+/// slow for the watchdog that systemd arms, and a reset by it adds a third
+/// run of the firmware stage. Else `VMLAB_HV_BIN` (`just raspi-s1-firmware`)
+/// or the binary of the other tests.
+fn raspi_binary() -> PathBuf {
+    input("VMLAB_HV_TEST_RASPI_HV_BIN").unwrap_or_else(hv_binary)
+}
+
 fn input(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .map(PathBuf::from)
@@ -226,7 +234,7 @@ fn boot(image: &Path, board: &Board) -> Run {
     let log_file = std::fs::File::create(&hv_log).unwrap();
     let started = Instant::now();
     let mut child = Machine(
-        Command::new(hv_binary())
+        Command::new(raspi_binary())
             .env("RUST_LOG", "info")
             .arg("--machine")
             .arg(&machine)
@@ -619,7 +627,7 @@ fn online_snapshot_on(board: &Board) {
     let log_file = std::fs::File::create(&hv_log).unwrap();
     let started = Instant::now();
     let mut child = Machine(
-        Command::new(hv_binary())
+        Command::new(raspi_binary())
             .env("RUST_LOG", "info")
             .arg("--machine")
             .arg(&machine)

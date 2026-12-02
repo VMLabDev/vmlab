@@ -13,6 +13,12 @@ const END_NODE: u32 = 2;
 const PROP: u32 = 3;
 const NOP: u32 = 4;
 const END: u32 = 9;
+/// How deep nodes nest. A tree comes from the SD card, which the guest can
+/// write before a reset, and every walk of the tree, its writer and its
+/// drop recurse once per level: a blob of nothing but empty `BEGIN_NODE`
+/// tokens would overflow the stack. The trees of a Pi nest fewer than ten
+/// levels, an overlay's a few more under its `fragment@n/__overlay__`.
+pub const MAX_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Node {
@@ -31,9 +37,23 @@ pub struct Tree {
 
 fn be32(bytes: &[u8], at: usize) -> Result<u32, Error> {
     bytes
-        .get(at..at + 4)
+        .get(at..at.checked_add(4).ok_or_else(past)?)
         .map(|b| u32::from_be_bytes(b.try_into().unwrap()))
         .ok_or_else(|| Error::Tree("the tree ends inside a field".into()))
+}
+
+fn past() -> Error {
+    Error::Tree("an offset is past the end of the tree".into())
+}
+
+/// `a + b` for offsets into the blob, refused on an overflow.
+fn add(a: usize, b: usize) -> Result<usize, Error> {
+    a.checked_add(b).ok_or_else(past)
+}
+
+/// The offset after a field of `len` bytes at `at`, on a 4-byte boundary.
+fn aligned_end(at: usize, len: usize) -> Result<usize, Error> {
+    add(at, len)?.checked_next_multiple_of(4).ok_or_else(past)
 }
 
 fn c_string(bytes: &[u8], at: usize) -> Result<&str, Error> {
@@ -125,6 +145,11 @@ impl Node {
         )
     }
 
+    /// The levels of nodes from this one down, 1 for a node with no child.
+    pub fn depth(&self) -> usize {
+        1 + self.children.iter().map(Node::depth).max().unwrap_or(0)
+    }
+
     /// Visit this node and each node below it with its path.
     pub fn walk(&self, path: &str, visit: &mut dyn FnMut(&str, &Node)) {
         visit(if path.is_empty() { "/" } else { path }, self);
@@ -210,25 +235,30 @@ impl Tree {
         let mut at = reservations_at;
         loop {
             let field = |at| -> Result<u64, Error> {
-                Ok((u64::from(be32(blob, at)?) << 32) | u64::from(be32(blob, at + 4)?))
+                Ok((u64::from(be32(blob, at)?) << 32) | u64::from(be32(blob, add(at, 4)?)?))
             };
-            let (address, size) = (field(at)?, field(at + 8)?);
+            let (address, size) = (field(at)?, field(add(at, 8)?)?);
             if address == 0 && size == 0 {
                 break;
             }
             reservations.push((address, size));
-            at += 16;
+            at = add(at, 16)?;
         }
         let mut at = structure_at;
         let mut stack: Vec<Node> = Vec::new();
         let mut root = None;
         loop {
             let token = be32(blob, at)?;
-            at += 4;
+            at = add(at, 4)?;
             match token {
                 BEGIN_NODE => {
+                    if stack.len() >= MAX_DEPTH {
+                        return Err(Error::Tree(format!(
+                            "the nodes nest deeper than {MAX_DEPTH} levels"
+                        )));
+                    }
                     let name = c_string(blob, at)?.to_string();
-                    at = (at + name.len() + 1).next_multiple_of(4);
+                    at = aligned_end(at, add(name.len(), 1)?)?;
                     stack.push(Node {
                         name,
                         ..Node::default()
@@ -245,12 +275,13 @@ impl Tree {
                 }
                 PROP => {
                     let len = be32(blob, at)? as usize;
-                    let name = c_string(strings, be32(blob, at + 4)? as usize)?.to_string();
+                    let name = c_string(strings, be32(blob, add(at, 4)?)? as usize)?.to_string();
+                    let start = add(at, 8)?;
                     let value = blob
-                        .get(at + 8..at + 8 + len)
+                        .get(start..add(start, len)?)
                         .ok_or_else(|| Error::Tree(format!("property {name} is past the end")))?
                         .to_vec();
-                    at = (at + 8 + len).next_multiple_of(4);
+                    at = aligned_end(start, len)?;
                     stack
                         .last_mut()
                         .ok_or_else(|| Error::Tree("a property outside a node".into()))?

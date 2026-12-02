@@ -8,8 +8,13 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
+flate2 = "1"
 libfuzzer-sys = "0.4"
 tempfile = "3"
+# The firmware stage of a Raspberry Pi (`raspi_stage`) is compiled by its path
+# from `vmlab-hv-firmware`, whose other modules pull in the device models; the
+# stage needs only these two and `vmlab-disk`.
+thiserror = "2"
 vmlab-disk = { path = "../hv/crates/vmlab-disk" }
 vmlab-hv-proto = { path = "../hv/crates/vmlab-hv-proto" }
 # The parsers of guest frames and registry documents are private modules of
@@ -59,6 +64,13 @@ bench = false
 [[bin]]
 name = "oci_document"
 path = "fuzz_targets/oci_document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "raspi_stage"
+path = "fuzz_targets/raspi_stage.rs"
 test = false
 doc = false
 bench = false
