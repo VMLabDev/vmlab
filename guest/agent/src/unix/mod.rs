@@ -222,10 +222,7 @@ pub fn open_port() -> (
                         thread::sleep(Duration::from_secs(2));
                         continue;
                     }
-                    SERIAL_PORT.store(
-                        tty && is_uart(&path),
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
+                    SERIAL_PORT.store(tty && is_uart(&path), std::sync::atomic::Ordering::Relaxed);
                     return (port, w);
                 }
                 Err(e) => {
