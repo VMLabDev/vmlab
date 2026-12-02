@@ -248,11 +248,12 @@ fn zz_debug(aarch64: bool) {
     let prep = format!("{b} mkdir -p /zz && {b} cp {b} /zz/foreign && printf '\\064\\022' | {b} dd of=/zz/foreign bs=1 seek=18 conv=notrunc && {b} ln -sf foreign /zz/uname && echo 1 > /proc/sys/kernel/print-fatal-signals; {b} od -A d -t x1 -N 20 /zz/foreign");
     for script in [
         prep.as_str(),
-        "PATH=/zz uname -m",
-        "PATH=/zz uname -m; echo rc=$?",
-        "/zz/uname -m; echo rc=$?",
-        "/.vmlab/busybox ash /zz/uname -m; echo rc=$?",
-        "/.vmlab/busybox readlink /proc/self/exe",
+        "/.vmlab/busybox ls -la /proc/sys/fs/binfmt_misc/; /.vmlab/busybox head -n 20 /proc/sys/fs/binfmt_misc/* 2>&1",
+        "/bin/busybox uname -m; echo rc=$?",
+        "/bin/uname -m; echo rc=$?",
+        "/.vmlab/busybox ash /bin/uname -m; echo rc=$?",
+        "/.vmlab/busybox od -A d -t x1 -N 64 /bin/busybox",
+        "/.vmlab/busybox cp /bin/busybox /zz/x86; /zz/x86 -m; echo rc=$?",
         "/.vmlab/busybox dmesg | /.vmlab/busybox tail -n 40",
     ] {
         let out = agent.exec(&[b, "sh", "-c", script], Duration::from_secs(120)).unwrap();
@@ -272,6 +273,7 @@ fn zz_debug_1515_a() {
 }
 
 #[test]
+#[ignore]
 fn zz_debug_1515_x() {
     zz_debug(false)
 }
