@@ -152,7 +152,9 @@ impl Console {
         // The shell echoes the line, then the output ends in the marker on
         // a line of its own.
         let end = self.wait_for(child, from, &format!("\n{DONE}\n"));
-        let echoed = self.seen[from..end].find('\n').map_or(end, |at| from + at + 1);
+        let echoed = self.seen[from..end]
+            .find('\n')
+            .map_or(end, |at| from + at + 1);
         self.seen[echoed..end].to_string()
     }
 
@@ -227,7 +229,12 @@ fn openbsd_boots_through_m1n1_u_boot_and_its_efi_loader_to_a_shell_on_the_serial
         seen: String::new(),
         started,
     };
-    for stage in ["m1n1 v1.9.9", "U-Boot 2025.10", "OpenBSD/arm64 BOOTAA64", "OpenBSD 8.0"] {
+    for stage in [
+        "m1n1 v1.9.9",
+        "U-Boot 2025.10",
+        "OpenBSD/arm64 BOOTAA64",
+        "OpenBSD 8.0",
+    ] {
         console.wait_for(&mut child, 0, stage);
         eprintln!("Z22: {stage} at {:.1} s", console.secs());
     }
@@ -265,9 +272,12 @@ fn openbsd_boots_through_m1n1_u_boot_and_its_efi_loader_to_a_shell_on_the_serial
             ERRORS.iter().any(|word| lower.contains(word))
         })
         .collect();
-    assert!(errors.is_empty(), "P6: lines that name an error: {errors:?}");
+    assert!(
+        errors.is_empty(),
+        "P6: lines that name an error: {errors:?}"
+    );
     eprintln!("P6: no attach line names an error");
-    let sysctl = console.run(&mut child, "sysctl kern.version hw.model hw.ncpufound");
+    let sysctl = console.run(&mut child, "sysctl hw.model hw.ncpufound");
     eprintln!("Z22: {}", sysctl.trim().replace('\n', "; "));
     assert!(sysctl.contains("hw.model=Apple Icestorm r1p1"), "{sysctl}");
     eprintln!("Z22: done at {:.1} s", console.secs());

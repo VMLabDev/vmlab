@@ -417,8 +417,8 @@ fn a_parked_coprocessor_with_its_own_buffers_boots_on_the_wake_without_buffer_an
                 ),
                 mgmt_out(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON)),
                 mgmt(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)),
-                mgmt_out(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)),
                 Iop(EP_SYSLOG, with_kind(SYSLOG_LOG, syslog_index)),
+                mgmt_out(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)),
                 Ap(EP_SYSLOG, with_kind(SYSLOG_LOG, syslog_index)),
             ],
         );
