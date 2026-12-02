@@ -1653,7 +1653,41 @@ fn the_pi_5_map_says_which_devices_the_machine_has() {
     assert!(pi5(b3::MIP1 + 0x40));
     assert!(pi5(b3::PCIE_WINDOW));
     assert!(pi5(b3::PCIE_WINDOW64 + 0x1000));
+    // The SoC's DWC2 (card #1527).
+    assert!(pi5(b3::DWC2 + 0x440));
     assert!(!pi5(map::UART0));
+}
+
+/// Card #1527: the SoC's DWC2 of group B3, at `usb@480000` of the tree,
+/// answers the identity of the model of RC12, has its root port powered and
+/// empty, and drives SPI 73 of the GIC (interrupt ID 105) while the
+/// connection change it has from reset is unmasked and its global interrupt
+/// is enabled.
+#[test]
+fn the_dwc2_of_the_pi_5_answers_and_raises_spi_73() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = 32 + u64::from(b3::DWC2_SPI);
+    let pending = b3::GICD + 0x200 + id / 32 * 4;
+    let mut program = Program::b3();
+    program
+        .load(5, b3::DWC2 + 0x40)
+        .expect(5, 0x4f54_294a)
+        .load(5, b3::DWC2 + 0x440)
+        .expect(5, 0x1000)
+        .load(5, pending)
+        .expect(5, 0)
+        .store(b3::DWC2 + 0x18, 1 << 28)
+        .store(b3::DWC2 + 0x08, 1)
+        .load(5, pending)
+        .expect(5, 1 << (id % 32))
+        .store(b3::DWC2 + 0x08, 0)
+        .load(5, pending)
+        .expect(5, 0)
+        .print("dwc2\n");
+    let desc = pi5_description(dir.path(), 1, 2048, &program.finish());
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "dwc2\n");
+    assert_eq!(reason, OFF);
 }
 
 /// RC15: the guest of a Pi 5 maps RP1's window as the host's driver does,

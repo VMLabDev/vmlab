@@ -85,7 +85,9 @@
 //! debug PL011's line on the Pi 500's D0 stepping of the BCM2712 (SPI 120),
 //! and the CM5's PHY at MDIO address 0. With a display, the framebuffer of
 //! the mailbox (RD7) is in the stage's 64 MiB below the first gigabyte, as
-//! on the other groups (RC17).
+//! on the other groups (RC17). The SoC's own DWC2, which the tree leaves
+//! disabled and `dtoverlay=dwc2` turns on, is the DWC2 of the Pi 3B (RC12)
+//! with nothing on its root port (card #1527).
 //!
 //! Sources read: RS3 (the device tree `bcm2711-rpi-4-b.dtb`: the map, its
 //! `ranges` and the GIC interrupt numbers), RS1 *from memory* (the low
@@ -414,6 +416,16 @@ pub mod b3 {
     pub const UART10_SPI_D0: u32 = 120;
     pub const SDIO1_SPI: u32 = 273;
     pub const MMCNR_SPI: u32 = 274;
+    /// The SoC's DWC2 (`usb@480000`, `brcm,bcm2835-usb`, SPI 73), the
+    /// board's USB-C port. The tree leaves it disabled; `dtoverlay=dwc2`
+    /// turns it on (Ubuntu's `[all]`, the `[cm5]` section of Raspberry Pi
+    /// OS). It is the DWC2 model of the Pi 3B (RC12) with no device on its
+    /// root port: the port of a board powered through it has none. Its
+    /// parent's `dma-ranges` map bus addresses to the ARM's one to one, and
+    /// `HCDMA` holds 32 bits, so its DMA reaches the first 4 GiB of RAM.
+    pub const DWC2: u64 = 0x10_0048_0000;
+    pub const DWC2_SPI: u32 = 73;
+    pub const DWC2_BUS_MASK: u32 = u32::MAX;
     /// The GIC-400 of the BCM2712: the highest SPI of the tree is 276 (the
     /// Bluetooth UART), so 288 SPIs, interrupt IDs up to 319.
     pub const SPIS: usize = 288;
@@ -426,6 +438,7 @@ pub const B3_DEVICES: &[(u64, u64)] = &[
     (b3::IOMMU[2], 0x80),
     (b3::IOMMUC, 0x80),
     (b3::RESCAL, 0x10),
+    (b3::DWC2, dwc2::SIZE),
     (b3::SDIO1, sdhci::SIZE),
     (b3::SDIO1_CFG, b3::SDIO1_CFG_SIZE),
     (b3::MMCNR, sdhci::SIZE),
@@ -677,7 +690,8 @@ pub struct Peripherals {
     /// RP1's `uart0`, the Pi 5's agent port (RF6), fed from `agent`.
     agent_uart: Option<Arc<Mutex<Pl011>>>,
     files: Vec<Arc<Mutex<RegisterFile>>>,
-    /// The DWC2 of the Pi 3B with its hub, and the MPHI beside it (RC12).
+    /// The DWC2 of the Pi 3B with its hub, and the MPHI beside it (RC12);
+    /// the DWC2 of group B3 with its root port empty (card #1527).
     dwc2: Option<Arc<Mutex<Dwc2>>>,
     mphi: Option<Arc<Mutex<Mphi>>>,
     /// The ARM-local controller of the Pi 3B, whose local timer the poll
@@ -1464,8 +1478,9 @@ struct Interrupts {
     /// with the radio's SDHCI) and the GIC's SPIs.
     gic: Option<GicParts>,
     local: Option<Arc<Mutex<LocalController>>>,
-    /// The lines of the DWC2 and of the MPHI of the Pi 3B.
-    usb: Option<[Arc<dyn IrqLine>; 2]>,
+    /// The line of the DWC2, of the Pi 3B and of group B3, and the line of
+    /// the MPHI beside it on the Pi 3B (B3 has no MPHI).
+    usb: Option<(Arc<dyn IrqLine>, Option<Arc<dyn IrqLine>>)>,
 }
 
 /// The GIC-400 of the Pi 4B, and its wiring (RD2).
@@ -1575,7 +1590,7 @@ fn b3_interrupts(
         timers,
         gic: Some((gic, sdio1)),
         local: None,
-        usb: None,
+        usb: Some((spi(b3::DWC2_SPI), None)),
     })
 }
 
@@ -1628,7 +1643,7 @@ fn b1_interrupts(
             virtual_: LocalController::timer_line(&local, id, Timer::Virtual),
         })
         .collect();
-    let usb = [gpu(b1::DWC2_GPU), gpu(b1::MPHI_GPU)];
+    let usb = (gpu(b1::DWC2_GPU), Some(gpu(b1::MPHI_GPU)));
     Ok(Interrupts {
         controller: crate::virt::Controller::Bcm2836(local.clone(), armctrl),
         lines,
@@ -1906,23 +1921,37 @@ pub fn assemble(
     };
 
     // The DWC2 of the Pi 3B with the board's USB devices, and the MPHI
-    // that its driver wakes its slow handler with (RC12).
+    // that its driver wakes its slow handler with (RC12); the DWC2 of group
+    // B3 with its root port empty (card #1527).
     let (dwc2, mphi) = match interrupts.usb {
-        Some([usb_line, soft_line]) => {
-            let mphi = Arc::new(Mutex::new(Mphi::new(soft_line)));
-            on_bus(b1::MPHI, mphi::SIZE, mphi.clone())?;
+        Some((usb_line, soft_line)) => {
+            let mphi = match soft_line {
+                Some(soft_line) => {
+                    let mphi = Arc::new(Mutex::new(Mphi::new(soft_line)));
+                    on_bus(b1::MPHI, mphi::SIZE, mphi.clone())?;
+                    Some(mphi)
+                }
+                None => None,
+            };
+            let (base, bus_mask) = if is_b3(board) {
+                (b3::DWC2, b3::DWC2_BUS_MASK)
+            } else {
+                (b1::DWC2, map::BUS_RAM_MASK)
+            };
             let mut host = Dwc2::new(
                 "dwc2",
                 ram.device_mem.clone(),
-                map::BUS_RAM_MASK,
+                bus_mask,
                 usb_line,
                 clock.clone(),
             );
-            host.attach(b1_usb(desc, board, board_mac)?)
-                .map_err(|e| VmmError::Other(e.to_string()))?;
+            if !is_b3(board) {
+                host.attach(b1_usb(desc, board, board_mac)?)
+                    .map_err(|e| VmmError::Other(e.to_string()))?;
+            }
             let dwc2 = Arc::new(Mutex::new(host));
-            on_bus(b1::DWC2, dwc2::SIZE, dwc2.clone())?;
-            (Some(dwc2), Some(mphi))
+            on_bus(base, dwc2::SIZE, dwc2.clone())?;
+            (Some(dwc2), mphi)
         }
         None => (None, None),
     };
@@ -1987,6 +2016,10 @@ pub fn assemble(
         nodes.push(DeviceNode::Plain(devices.pcie.clone()));
         nodes.push(DeviceNode::Plain(devices.rp1.clone()));
         nodes.extend(devices.peripherals.nodes());
+        // The SoC's DWC2 (card #1527).
+        if let Some(dwc2) = &dwc2 {
+            nodes.push(DeviceNode::Plain(dwc2.clone()));
+        }
     } else {
         // Groups B1 and B2 have the DMA engine and the aux block: the order
         // is that of the snapshots of RC7.
@@ -2081,7 +2114,9 @@ pub fn assemble(
     };
     let shared = VmShared::emulated(IoBus::new(), mmio_bus, pci_root, ((0, 0), (0, 0)));
     *shared.xhci.lock() = xhci;
-    *shared.dwc2.lock() = dwc2.clone();
+    // The keyboard and the tablet of the Pi 3B are on its DWC2; those of
+    // group B3 are on RP1's first DWC3 host, and its DWC2 has none.
+    *shared.dwc2.lock() = dwc2.clone().filter(|_| !is_b3(board));
     *shared.vga.lock() = framebuffer.map(crate::display::Video::Raspi);
     shared.set_reset_description(desc.clone());
     crate::snapshot::remove_stale_checkpoints(&disks).map_err(|error| {
