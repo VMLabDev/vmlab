@@ -18,7 +18,9 @@ use vmlab_hv_tcg_aarch64::{Cpu, State, Stop};
 
 const RAM: u64 = 0x4000_0000;
 const CODE: u64 = RAM;
-const HVC: u32 = 0xd400_0002;
+/// `B .`: a run ends in it when its budget is spent. `HVC` would trap
+/// to EL2 on this model.
+const HALT: u32 = 0x1400_0000;
 /// EnIA, EnIB, EnDA and EnDB.
 const ENABLES: u64 = 1 << 31 | 1 << 30 | 1 << 27 | 1 << 13;
 
@@ -209,7 +211,7 @@ fn the_hint_forms_sign_and_check_inline_as_the_helper_does() {
             hints
         };
         let mut words: Vec<u32> = hints.iter().map(|&hint| HINTS[hint].0).collect();
-        words.push(HVC);
+        words.push(HALT);
         let seed = random.0;
         for mode in [Mode::Interpreter, Mode::Jit, Mode::Checked] {
             let mut copy = Random(seed);
@@ -221,9 +223,8 @@ fn the_hint_forms_sign_and_check_inline_as_the_helper_does() {
             for _ in 0..2 {
                 cpu.state = start.clone();
                 let stop = cpu.run(100);
-                let Stop::Hypercall { .. } = stop else {
-                    panic!("round {round} {mode:?}: {stop:?}");
-                };
+                assert!(matches!(stop, Stop::Budget), "round {round} {mode:?}: {stop:?}");
+                assert_eq!(cpu.state.pc(), CODE + 4 * hints.len() as u64);
                 let got = [
                     cpu.state.x(16),
                     cpu.state.x(17),
@@ -263,7 +264,7 @@ fn a_sign_and_a_check_round_trip_and_another_modifier_fails() {
                 0xd503_233f,
                 0x9100_43ff, // add sp, sp, #16
                 0xd503_23bf,
-                HVC,
+                HALT,
             ],
             mode,
         );
@@ -275,7 +276,8 @@ fn a_sign_and_a_check_round_trip_and_another_modifier_fails() {
         cpu.state.set_x(30, lr);
         cpu.state.set_sp(0xffff_8000_0000_8000);
         let stop = cpu.run(100);
-        assert!(matches!(stop, Stop::Hypercall { .. }), "{mode:?}: {stop:?}");
+        assert!(matches!(stop, Stop::Budget), "{mode:?}: {stop:?}");
+        assert_eq!(cpu.state.pc(), CODE + 24, "{mode:?}");
         assert_eq!(cpu.state.x(1), lr, "{mode:?}");
         // The check failed: the error code of key A in bits 62:61.
         assert_eq!(cpu.state.x(30), lr & !(3 << 61) | 1 << 61, "{mode:?}");
