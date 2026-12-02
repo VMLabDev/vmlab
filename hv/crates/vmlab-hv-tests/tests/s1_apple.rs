@@ -62,11 +62,26 @@
 //! peer on the switch socket, and moves 100 MiB to the peer and 100 MiB
 //! back over TCP, each with the same SHA-256 on both ends.
 //!
+//! Card Z17 adds the proof of its row, skipped with a printed reason
+//! without its input (`just asahi-z17` builds it): with the boot
+//! framebuffer as the display and a USB keyboard and tablet in the first
+//! type C port, the text console of Linux on m1n1's `simple-framebuffer`
+//! shows the text written to it, read from a screenshot of the native
+//! frame protocol with `tesseract`, and keys and pointer input sent over
+//! the display socket, which the control socket names as its input,
+//! arrive in the guest.
+//!
 //! Card Z11 adds the proofs of its row, skipped with a printed reason
 //! without their inputs (`just asahi-z11` builds them): U-Boot finds the
 //! ANS2's disk and lists its partition and its root; Linux mounts its root
 //! from the disk, a file's checksum survives a reboot, and a snapshot taken
 //! while the guest writes to the disk restores.
+//!
+//! Card Z12 adds the proof of its row, skipped with a printed reason
+//! without its input (`just asahi-z12` builds it): Linux 7.3.7 drives the
+//! SPMI controller, the PMIC and the SMC; its clock is the host's through
+//! the SMC's RTC, a clock it sets survives a reboot in the PMIC, `reboot`
+//! resets the machine through the SMC and `poweroff` ends it.
 //!
 //! No test has a time limit of its own: each waits for its line, or for the
 //! machine to end.
@@ -214,6 +229,24 @@ impl Running {
         nics: &serde_json::Value,
         cpu_model: Option<&str>,
     ) -> Self {
+        let none = serde_json::json!({});
+        Self::start_with_extra(dir, kernel, console, vcpus, disks, nics, cpu_model, &none)
+    }
+
+    /// A machine as [`Running::start_with_devices`] makes it, with the
+    /// fields of `extra` added to its description (card Z17: the display
+    /// and the USB input).
+    #[allow(clippy::too_many_arguments)]
+    fn start_with_extra(
+        dir: &Path,
+        kernel: &Path,
+        console: &Path,
+        vcpus: u32,
+        disks: &serde_json::Value,
+        nics: &serde_json::Value,
+        cpu_model: Option<&str>,
+        extra: &serde_json::Value,
+    ) -> Self {
         let serial_log = dir.join("serial.log");
         let mut desc = serde_json::json!({
             "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
@@ -225,6 +258,9 @@ impl Running {
         });
         if let Some(cpu_model) = cpu_model {
             desc["cpu_model"] = cpu_model.into();
+        }
+        for (key, value) in extra.as_object().into_iter().flatten() {
+            desc[key] = value.clone();
         }
         let machine = dir.join("machine.json");
         std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
@@ -2432,5 +2468,508 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
     let complaints = hv_complaints(&machine);
     assert!(complaints.is_empty(), "{complaints:#?}");
     eprintln!("== serial ==\n{}", machine.serial());
+    machine.quit();
+}
+
+/// The host's time in seconds since 1970.
+fn host_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// The guest's time in seconds since 1970, from `date +%s`.
+fn guest_seconds(machine: &mut Running, serial: &mut UnixStream, n: &mut u32) -> i64 {
+    let text = shell(machine, serial, n, "date +%s");
+    text.split_whitespace()
+        .filter_map(|word| word.parse().ok())
+        .next_back()
+        .unwrap_or_else(|| panic!("no time in {text:?}"))
+}
+
+/// The proof of row Z12 at the seam: m1n1 and Linux 7.3.7 with 16K pages,
+/// the drivers of the SPMI controller and the PMIC's NVMEM, and of the
+/// SMC with its reboot, GPIO, RTC and hwmon children (`just asahi-z12`
+/// builds it and sets `VMLAB_HV_TEST_APPLE_Z12_LINUX`), under `apple-m1`
+/// at 8 vCPUs. Linux's RTC reads the SMC's `CLKM` and the PMIC's RTC
+/// offset and sets the system clock at boot: the guest's `date` is the
+/// host's time. A clock set one day ahead in the guest (`hwclock -w`
+/// writes the offset into the PMIC over SPMI) comes back after the
+/// reboot. `reboot -f` resets the machine through the SMC's `MBSE`, not
+/// the watchdog, and m1n1 runs again; `poweroff -f` sets the PMIC's
+/// shutdown flag and powers the machine off through `MBSE`: the process
+/// of vmlab-hv ends with 0. The sensors of the hwmon driver read the
+/// SMC's values, the GPIO driver finds its keys, and the kernel log has
+/// no failed probe and no error of these drivers.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and the Linux of Z12 built from their pinned sources (just asahi-z12)"
+)]
+fn linux_reboots_and_powers_off_through_the_smc_and_its_clock_is_the_host_clock() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z12_LINUX") else {
+        eprintln!(
+            "skipping the SMC of apple Z12: set VMLAB_HV_TEST_APPLE_Z12_LINUX (just asahi-z12)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z12-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let started = Instant::now();
+    let mut machine = Running::start_with_model(dir.path(), &boot, &console, 8, "apple-m1");
+    machine.wait_for("asahi init: shell");
+    eprintln!(
+        "apple Z12: the shell after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut n = 0;
+    let log = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "dmesg | grep -i -e smc -e spmi -e rtc -e nvmem -e hwmon -e gpio",
+    );
+    eprintln!("== the SPMI and SMC lines of the kernel log ==\n{log}");
+    for line in [
+        "Handling reboot and poweroff requests via SMC",
+        "First GPIO key: gP00",
+        "setting system clock to",
+        "RTKit: syslog message: vmlab-hv: the SMC is on (1)",
+    ] {
+        assert!(
+            log.contains(line),
+            "{line:?} is not in the kernel log\n{log}\n{}",
+            machine.diagnostics()
+        );
+    }
+    for bad in [
+        "failed",
+        "Failed",
+        "timed out",
+        "Missing",
+        "error",
+        "crashed",
+    ] {
+        assert!(!log.contains(bad), "{bad:?} in the kernel log\n{log}");
+    }
+    // The guest's clock is the host's: set from the RTC at boot.
+    let (host, guest) = (
+        host_seconds(),
+        guest_seconds(&mut machine, &mut serial, &mut n),
+    );
+    eprintln!("apple Z12: the guest says {guest}, the host {host}");
+    assert!(
+        (guest - host).abs() <= 5,
+        "the guest clock {guest} is not the host clock {host}"
+    );
+    // The RTC itself, read again through the SMC.
+    let rtc = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "hwclock -r -u; cat /sys/class/rtc/rtc0/since_epoch",
+    );
+    let since: i64 = rtc
+        .split_whitespace()
+        .filter_map(|word| word.parse().ok())
+        .next_back()
+        .unwrap_or_else(|| panic!("no RTC time in {rtc:?}"));
+    assert!((since - host_seconds()).abs() <= 5, "{rtc}");
+    // The sensors of the Mac mini, from the SMC's keys.
+    let sensors = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "for f in /sys/class/hwmon/hwmon*/*_input /sys/class/hwmon/hwmon*/*_label; do echo $f $(cat $f); done",
+    );
+    eprintln!("== the sensors ==\n{sensors}");
+    for (what, value) in [("temp", "42000"), ("temp", "38000"), ("fan1_input", "1700")] {
+        assert!(
+            sensors
+                .lines()
+                .any(|line| line.contains(what) && line.ends_with(&format!(" {value}"))),
+            "no {what} of {value}\n{sensors}"
+        );
+    }
+    assert!(sensors.contains("WiFi/BT Module Temp"), "{sensors}");
+
+    // A clock set a day ahead, written to the RTC: the PMIC keeps the
+    // offset across the reboot, which goes through the SMC.
+    let ahead = host_seconds() + 86_400;
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("date -s @{ahead} && hwclock -w -u"),
+    );
+    serial.write_all(b"reboot -f\n").unwrap();
+    let log = machine.wait_for_count("asahi init: shell", 2);
+    assert_eq!(log.matches("m1n1 v1.9.9").count(), 2, "m1n1 ran again");
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    assert!(
+        hv.contains("the SMC restarts the machine"),
+        "the reset came from the SMC\n{hv}"
+    );
+    assert!(
+        !hv.contains("the watchdog bit"),
+        "not from the watchdog\n{hv}"
+    );
+    // The same connection: the serial socket takes one client, and the
+    // reset keeps it.
+    let guest = guest_seconds(&mut machine, &mut serial, &mut n);
+    let expected = host_seconds() + 86_400;
+    eprintln!("apple Z12: after the reboot the guest says {guest}, a day ahead is {expected}");
+    assert!(
+        (guest - expected).abs() <= 10,
+        "the clock set in the guest did not survive the reboot: {guest} against {expected}"
+    );
+    // Back to the host's time, then power off.
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("date -s @{} && hwclock -w -u", host_seconds()),
+    );
+    serial.write_all(b"poweroff -f\n").unwrap();
+    let status = loop {
+        if let Some(status) = machine.child.0.try_wait().unwrap() {
+            break status;
+        }
+        if machine.serial().contains("Kernel panic") {
+            panic!("the guest kernel panicked\n{}", machine.diagnostics());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    assert!(
+        status.success(),
+        "a guest power-off exits 0: {status}\n{}",
+        machine.diagnostics()
+    );
+    assert!(
+        hv.contains("the SMC powers the machine off"),
+        "the power-off came from the SMC\n{hv}"
+    );
+    for line in hv.lines().filter(|line| {
+        line.contains("no device") || line.contains("Undefined") || line.contains("smc")
+    }) {
+        eprintln!("vmlab-hv: {line}");
+    }
+    assert!(
+        !hv.contains("smc: message"),
+        "the SMC refused a message\n{hv}"
+    );
+}
+
+/// One frame of the native frame protocol on a new connection, which
+/// starts with the whole screen: its width, its height and its pixels as
+/// XRGB8888, and whether it is the placeholder.
+fn screenshot(socket: &Path) -> (u32, u32, Vec<u8>, bool) {
+    use std::os::unix::fs::FileExt;
+    use vmlab_hv_display::{Capabilities, Client, FrameFlags, Message, SurfaceKind};
+    let client = Client::connect(
+        socket,
+        Capabilities(Capabilities::FRAMES | Capabilities::FRAME_FLAGS),
+    )
+    .expect("connect to display.sock");
+    let (mut buffers, mut size) = (Vec::new(), (0, 0, 0));
+    loop {
+        let packet = client.receive().expect("a display message");
+        match packet.message {
+            Message::SurfaceConfigure {
+                width,
+                height,
+                stride,
+                kind: SurfaceKind::Shm,
+                ..
+            } => {
+                buffers = packet.fds;
+                size = (width, height, stride);
+            }
+            Message::FrameReady {
+                flags,
+                surface_id,
+                buffer,
+                seq,
+                ..
+            } => {
+                let (width, height, stride) = size;
+                let mut raw = vec![0; stride as usize * height as usize];
+                std::fs::File::from(buffers[buffer as usize].try_clone().unwrap())
+                    .read_exact_at(&mut raw, 0)
+                    .unwrap();
+                client.release(surface_id, buffer, seq).unwrap();
+                let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+                for row in raw.chunks(stride as usize) {
+                    pixels.extend_from_slice(&row[..width as usize * 4]);
+                }
+                let placeholder = flags.0 & FrameFlags::PLACEHOLDER != 0;
+                return (width, height, pixels, placeholder);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The text of a screenshot as `tesseract` reads it, lower case with every
+/// run of other characters one space. The image is doubled in both
+/// directions first: the console's 8 x 16 font is small for it.
+fn screen_words(width: u32, height: u32, pixels: &[u8]) -> String {
+    let (w, h) = (width * 2, height * 2);
+    let mut pgm = format!("P5\n{w} {h}\n255\n").into_bytes();
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y / 2) * width + x / 2) as usize * 4;
+            let sum = u16::from(pixels[i]) + u16::from(pixels[i + 1]) + u16::from(pixels[i + 2]);
+            pgm.push(255 - (sum / 3) as u8);
+        }
+    }
+    let mut child = Command::new("tesseract")
+        .args(["stdin", "stdout", "--psm", "6"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("tesseract reads the screen (just asahi-z17 needs it)");
+    child.stdin.take().unwrap().write_all(&pgm).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success());
+    words(&String::from_utf8_lossy(&result.stdout))
+}
+
+/// Lower case, with every run of other characters one space.
+fn words(text: &str) -> String {
+    text.to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The text that the test writes to the text console. `tesseract` reads a
+/// "v" of the console's font as "u": the words have none.
+const Z17_TEXT: [&str; 2] = [
+    "the boot framebuffer of the apple machine",
+    "shows the text console of linux",
+];
+
+/// The proof of row Z17 (N23 and N19, the seam "a screenshot of the text
+/// console matches the text, and keys typed through the control socket
+/// arrive"): m1n1 v1.9.9 and the 16K Linux of the stage z17 (`just
+/// asahi-z17` builds them and sets `VMLAB_HV_TEST_APPLE_Z17_LINUX`), on
+/// `apple-m1` at EL2 with 2 vCPUs, the boot framebuffer as the display, and
+/// a USB keyboard and a tablet in the first type C port. m1n1 makes the
+/// framebuffer of the video record a `simple-framebuffer`, Linux puts its
+/// text console on it, and a screenshot read with `tesseract` holds the
+/// lines that the serial shell writes to the console. The control socket
+/// names the input of the display socket, where the keys of `touch
+/// /tmp/z17keys` and Enter, typed at a shell on the console, make the file,
+/// and a pointer movement and a click reach the tablet's event device.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, a 16K Linux built from their pinned sources and tesseract (just asahi-z17)"
+)]
+fn the_text_console_shows_on_the_boot_framebuffer_and_keys_typed_on_the_usb_keyboard_arrive() {
+    use vmlab_hv_display::{Capabilities, Client as Display, Message};
+    use vmlab_hv_proto::control::Capability;
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z17_LINUX") else {
+        eprintln!(
+            "skipping the boot framebuffer of apple Z17: set VMLAB_HV_TEST_APPLE_Z17_LINUX (just asahi-z17)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z17-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "pci": {"bus": 0, "device": 0, "function": 0},
+                    "rom": null},
+        "usb_keyboard": true,
+        "tablet": {"bus": 0, "device": 0, "function": 0},
+    });
+    let started = Instant::now();
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        2,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    for capability in [Capability::Display, Capability::Input] {
+        assert!(
+            machine.control.has_capability(capability),
+            "{:?}",
+            machine.control.capabilities()
+        );
+    }
+    let display = dir.path().join("display.sock");
+    let log = machine.wait_for("asahi init: shell");
+    eprintln!(
+        "the shell came after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    let m1n1 = log.split("Booting Linux").next().unwrap_or_default();
+    let fdt = m1n1
+        .lines()
+        .find(|line| line.contains("FDT: framebuffer@"))
+        .unwrap_or_else(|| panic!("m1n1 made no framebuffer\n{}", machine.diagnostics()));
+    eprintln!("m1n1: {fdt}");
+    for line in [
+        "simple-framebuffer",
+        "Console: switching to colour frame buffer device 128x48",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut n = 0;
+    // The keyboard and the tablet on the first DWC3, as the USB HID
+    // driver names them, each with its event device.
+    let devices = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "i=0; while [ $i -lt 100 ] && [ $(grep -c 'QEMU USB' /proc/bus/input/devices) -lt 2 ]; do i=$((i+1)); sleep 0.1; done; cat /proc/bus/input/devices",
+    );
+    eprintln!("== /proc/bus/input/devices ==\n{devices}");
+    for name in ["QEMU USB Keyboard", "QEMU USB Tablet"] {
+        assert!(
+            devices.contains(name),
+            "no {name} in /proc/bus/input/devices\n{devices}"
+        );
+    }
+    // The tablet's event device, by its name in sysfs.
+    let events = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "for e in /sys/class/input/event*; do echo $(basename $e) $(cat $e/device/name); done",
+    );
+    let tablet = events
+        .lines()
+        .find(|line| line.contains("Tablet"))
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap_or_else(|| panic!("the tablet has no event device\n{events}"))
+        .to_string();
+
+    // The text on the console, from a clear screen at its top left.
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!(
+            "printf '\\033[2J\\033[H{}\\n{}\\n' > /dev/tty1",
+            Z17_TEXT[0], Z17_TEXT[1]
+        ),
+    );
+    let mut last = String::new();
+    let (width, height) = loop {
+        let (width, height, pixels, placeholder) = screenshot(&display);
+        if !placeholder {
+            let seen = screen_words(width, height, &pixels);
+            if Z17_TEXT.iter().all(|line| seen.contains(&words(line))) {
+                eprintln!("the console, {width}x{height}: {seen}");
+                break (width, height);
+            }
+            if seen != last {
+                eprintln!("the console, {width}x{height}: {seen}");
+                last = seen;
+            }
+        }
+        if machine.child.0.try_wait().unwrap().is_some() {
+            panic!("the machine ended\n{}", machine.diagnostics());
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    assert_eq!((width, height), (1024, 768));
+
+    // A shell on the console, which the keys of the USB keyboard reach.
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "setsid sh -c 'exec sh </dev/tty1 >/dev/tty1 2>&1' & sleep 1",
+    );
+    let keys =
+        Display::connect(&display, Capabilities(Capabilities::INPUT)).expect("the display socket");
+    let mut typed = vec![
+        "t", "o", "u", "c", "h", "spc", "slash", "t", "m", "p", "slash",
+    ];
+    typed.extend(["z", "1", "7", "k", "e", "y", "s", "ret"]);
+    for qcode in typed {
+        for down in [true, false] {
+            keys.send(&Message::Key {
+                qcode: qcode.into(),
+                down,
+            })
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let file = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "i=0; while [ $i -lt 100 ] && [ ! -e /tmp/z17keys ]; do i=$((i+1)); sleep 0.1; done; ls /tmp",
+    );
+    assert!(
+        file.contains("z17keys"),
+        "the keys did not make the file: {file}\n{}",
+        machine.diagnostics()
+    );
+
+    // A movement and a click of the tablet reach its event device: each
+    // event is 24 bytes on arm64.
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("cat /dev/input/{tablet} > /tmp/tablet & sleep 1"),
+    );
+    for (x, y) in [(100, 200), (512, 384)] {
+        keys.send(&Message::PointerAbs {
+            x,
+            y,
+            width: 1024,
+            height: 768,
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for mask in [1, 0] {
+        keys.send(&Message::Buttons { mask }).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let bytes = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "i=0; while [ $i -lt 100 ] && [ $(wc -c < /tmp/tablet) -lt 120 ]; do i=$((i+1)); sleep 0.1; done; wc -c < /tmp/tablet",
+    );
+    let bytes: u64 = bytes.trim().parse().unwrap_or(0);
+    eprintln!("the tablet's event device read {bytes} bytes");
+    assert!(
+        bytes >= 120 && bytes.is_multiple_of(24),
+        "the tablet's events: {bytes} bytes\n{}",
+        machine.diagnostics()
+    );
+    drop(keys);
+    let complaints = hv_complaints(&machine);
+    assert!(complaints.is_empty(), "{complaints:#?}");
     machine.quit();
 }

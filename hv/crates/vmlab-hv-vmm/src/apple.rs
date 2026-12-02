@@ -32,6 +32,12 @@
 //! nodes m1n1 drives them by: the I2C bus with `hpm0` and `hpm1`,
 //! `atc-phy`, `usb-drd` and `dart-usb` of each port, and the power manager
 //! tables `ps-regs` and `devices` that power them up.
+//! Card Z12 brings the SPMI controller with the PMIC at its slave 0xf
+//! (N14) and the SMC behind its ASC mailbox with its SRAM (N15), where the
+//! Linux tree has them. Neither is in the ADT: m1n1 v1.9.9 drives neither
+//! on the T8103. The SMC's `MBSE` resets the machine or powers it off,
+//! and its `CLKM` with the PMIC's RTC offset gives the guest the host's
+//! clock.
 //! Card Z11 brings the machine's internal storage: a disk on `bus =
 //! "apple_nvme"` is the namespace of the ANS2 (K5) at the addresses of
 //! `t8103.dtsi`, with the ASC and mailbox of its coprocessor and its SART
@@ -46,6 +52,12 @@
 //! USB network adapter plugged into a port (N20), the first into port 0
 //! and the second into port 1: the function of phase raspi (`usb::net`),
 //! on the switch.
+//! Card Z17 gives the boot framebuffer of the video record a scan-out
+//! (N23): a description's `display` of the device `apple-boot-fb` is a
+//! frame source of the native frame protocol that reads it from RAM. With
+//! `usb_keyboard` and `tablet`, a USB keyboard and a tablet are in type C
+//! port 0 (N19), in the two USB 2 root ports of its xHCI core after the
+//! adapter's, and the display's input reaches them.
 //!
 //! The boot stage loads the m1n1 Mach-O that the description names as its
 //! kernel (B3, B4), writes the device tree in Apple's format (V4) below it
@@ -76,7 +88,7 @@
 //! | 8 MiB | The Mach-O, from its lowest segment to the end of its highest |
 //! | after it, 16K-aligned | The boot arguments, in a 16K page |
 //! | after that | Free: `top_of_kernel_data`, where m1n1's heap starts |
-//! | the top 3 MiB | The framebuffer of the video record, outside `mem_size` |
+//! | the top 3 MiB | The framebuffer of the video record, outside `mem_size`: the display (Z17) |
 //!
 //! Sources read: W2, m1n1 v1.9.9 (MIT): what it reads of the boot
 //! arguments, of the ADT and of the serial port on its way to the proxy
@@ -90,8 +102,10 @@
 //! `src/tps6598x.c`, `src/i2c.c` and `src/pmgr.c`; W4, `t8103.dtsi` of
 //! Linux for the addresses and the interrupt numbers, and for card Z13
 //! `t8103-jxxx.dtsi`, `t8103-pmgr.dtsi`, and mainline's `t8103.dtsi` at
-//! `7cd8495c` for the blocks of the type C PHY, and for card Z14 its nodes
-//! of the DWC3 and their DARTs. Read for facts, nothing copied. No
+//! `7cd8495c` for the blocks of the type C PHY, for card Z14 its nodes
+//! of the DWC3 and their DARTs, and for card Z12 the nodes
+//! `spmi@23d0d9300`, `smc@23e400000` and `mbox@23e408000` of
+//! `t8103.dtsi`. Read for facts, nothing copied. No
 //! Apple file and no Apple device tree (D1, V3).
 
 pub mod cpu;
@@ -105,18 +119,22 @@ use parking_lot::Mutex;
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
 use vmlab_hv_devices::apple::ans::{self, Ans, AnsAsc, AnsNvme};
 use vmlab_hv_devices::apple::asc::{self, Asc};
+use vmlab_hv_devices::apple::bootfb::{self, BootFramebuffer};
 use vmlab_hv_devices::apple::cd321x::Cd321x;
 use vmlab_hv_devices::apple::dart::{self, Dart};
 use vmlab_hv_devices::apple::i2c::{self, I2cController};
 use vmlab_hv_devices::apple::pmgr::{self, PowerManager};
+use vmlab_hv_devices::apple::pmic::{self, Pmic};
 use vmlab_hv_devices::apple::regfile::{self, Cpufreq, RegisterFile};
 use vmlab_hv_devices::apple::sart::{self, Sart};
+use vmlab_hv_devices::apple::smc::{self, Smc, Sram, SramWindow};
+use vmlab_hv_devices::apple::spmi::{self, SpmiController};
 use vmlab_hv_devices::apple::uart::{self, S5lUart};
 use vmlab_hv_devices::apple::wdt::{self, Watchdog};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
 use vmlab_hv_devices::usb::dwc3::Dwc3;
 use vmlab_hv_devices::usb::net::{Connection, lan78xx::Lan78xx, smsc95xx::Smsc95xx};
-use vmlab_hv_devices::usb::{TABLET_PORT, UsbDevice, XhciController};
+use vmlab_hv_devices::usb::{Keyboard, TABLET_PORT, Tablet, UsbDevice, XhciController};
 use vmlab_hv_devices::virtio::block::Block;
 use vmlab_hv_devices::virtio::mmio::{self, VirtioMmio};
 use vmlab_hv_devices::virtio::net::{Net, NetConfig};
@@ -126,8 +144,8 @@ use vmlab_hv_firmware::apple::adt::{self, Node, cells64};
 use vmlab_hv_firmware::apple::boot_args::{self, BootArgs};
 use vmlab_hv_firmware::apple::macho;
 use vmlab_hv_proto::machine::{
-    Accel, AppleBoard, Arch, Boot, DiskBus, Machine, MachineDescription, Nic, NicAttachment,
-    NicModel,
+    Accel, AppleBoard, Arch, Boot, DiskBus, DisplayDevice, Machine, MachineDescription, Nic,
+    NicAttachment, NicModel, PciAddress,
 };
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::timer::Clock;
@@ -250,6 +268,15 @@ pub mod map {
     pub const DWC3_DART_1: [u64; 2] = [0x3_82f8_0000, 0x5_02f8_0000];
     pub const DWC3_DART_IRQ: [usize; 2] = [781, 861];
     pub const DART_SIZE: u64 = 0x4000;
+    /// The SPMI controller with the PMIC on its bus, `spmi@23d0d9300`
+    /// (card Z12, N14).
+    pub const SPMI: u64 = 0x2_3d0d_9300;
+    /// The SMC (card Z12, N15): its ASC, `smc@23e400000`, with its
+    /// mailbox at +0x8000 (`mbox@23e408000`) on AIC IRQs 400 to 403, and
+    /// its SRAM, the second `reg` of the SMC's node.
+    pub const SMC: u64 = 0x2_3e40_0000;
+    pub const SMC_IRQ: usize = 400;
+    pub const SMC_SRAM: u64 = 0x2_3fe0_0000;
     /// The ANS2 of card Z11 (K5): the ASC of its coprocessor
     /// (`nvme@27bcc0000`'s `ans`, with `mbox@277408000` at +0x8000), its
     /// NVMe block, and their interrupts: the four of the mailbox and the
@@ -414,7 +441,7 @@ pub const COUNTER_FREQUENCY: u64 = 24_000_000;
 const PAGE: u64 = 0x4000;
 
 /// The framebuffer that the boot stage hands over in the video record of
-/// the boot arguments (B4; N23 gives it a scan-out). m1n1 v1.9.9 draws its
+/// the boot arguments (B4; card Z17 gives it a scan-out, N23). m1n1 v1.9.9 draws its
 /// logo and its console into it whatever the board, and faults with none
 /// (finding of card Z1, U1). Its size is vmlab-hv's own: 1024 by 768 at 32
 /// bits, at the top of RAM, outside `mem_size`, as a real machine keeps
@@ -424,6 +451,18 @@ pub const FB_HEIGHT: u64 = 768;
 pub const FB_DEPTH: u64 = 32;
 pub const FB_STRIDE: u64 = FB_WIDTH * 4;
 const FB_SIZE: u64 = (FB_STRIDE * FB_HEIGHT).next_multiple_of(PAGE);
+
+/// Where the boot framebuffer is in RAM of `ram` bytes: its top
+/// [`FB_SIZE`] bytes.
+pub fn framebuffer_base(ram: u64) -> Option<u64> {
+    (map::RAM + ram).checked_sub(FB_SIZE)
+}
+
+/// The root ports of the xHCI core of type C port 0 that the USB keyboard
+/// and the tablet of the description are in (card Z17, N19): the two USB 2
+/// root ports after the first, which the port's network adapter takes.
+pub const KEYBOARD_ROOT_PORT: u8 = TABLET_PORT + 1;
+pub const TABLET_ROOT_PORT: u8 = TABLET_PORT + 2;
 
 /// The largest Mach-O file that the boot stage reads: m1n1 and its
 /// payloads.
@@ -486,6 +525,8 @@ pub struct Peripherals {
     /// The register files that only a reset touches, and the virtio-mmio
     /// transports.
     files: Vec<Arc<Mutex<dyn ResetSnapshot>>>,
+    /// The SMC, whose `MBSE` resets the machine or powers it off.
+    smc: Arc<Mutex<Asc>>,
     /// The xHCI core of each DWC3 (card Z14), which the poll drives.
     xhci: Vec<Arc<Mutex<XhciController>>>,
     pub(crate) cores: Arc<Cores>,
@@ -498,8 +539,10 @@ pub struct Peripherals {
 pub(crate) struct Events {
     /// Each CPU that the CPU start block started, with its reset address.
     pub(crate) starts: Vec<(usize, u64)>,
-    /// The watchdog bit: the machine resets.
+    /// The watchdog bit, or the SMC's restart: the machine resets.
     pub(crate) reset: bool,
+    /// The SMC's power-off: the machine ends.
+    pub(crate) power_off: bool,
 }
 
 impl Peripherals {
@@ -545,6 +588,17 @@ impl Peripherals {
         };
         if events.reset {
             log::info!("apple: the watchdog bit: the machine resets");
+        }
+        match self.smc.lock().smc_function().and_then(Smc::take_action) {
+            Some(smc::Action::Reset) => {
+                log::info!("apple: the SMC restarts the machine: it resets");
+                events.reset = true;
+            }
+            Some(smc::Action::PowerOff) => {
+                log::info!("apple: the SMC powers the machine off");
+                events.power_off = true;
+            }
+            None => {}
         }
         let starts = self.pmgr.lock().take_starts();
         for id in (0..self.cpu_impl.len()).filter(|id| starts & (1 << id) != 0) {
@@ -598,11 +652,9 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         )));
     }
     let unsupported = [
-        (desc.display.is_some(), "display"),
         (!desc.shares.is_empty(), "shares"),
         (desc.audio.is_some(), "audio"),
-        (desc.tablet.is_some() || desc.usb.is_some(), "usb"),
-        (desc.usb_keyboard, "usb_keyboard"),
+        (desc.usb.is_some(), "usb"),
         (desc.ahci_pci.is_some(), "ahci_pci"),
         (!desc.vfio.is_empty(), "vfio"),
         (desc.virtual_display.is_some(), "virtual_display"),
@@ -620,6 +672,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             "`{name}` is not a part of the Apple M1 machine yet"
         )));
     }
+    validate_display(desc)?;
     if cpu::Model::named(desc.cpu_model.as_deref()).is_none() {
         return Err(invalid(
             "cpu_model of an apple machine is vmlab-v8.0, the default, or apple-m1",
@@ -663,6 +716,43 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             "kernel {} does not exist",
             kernel.display()
         )));
+    }
+    Ok(())
+}
+
+/// The display and its input (card Z17): the display is the boot
+/// framebuffer (N23); the USB keyboard and the tablet are in type C port
+/// 0 (N19), and their input arrives over the display socket, so they need
+/// the display.
+fn validate_display(desc: &MachineDescription) -> Result<(), VmmError> {
+    const UNUSED: PciAddress = PciAddress {
+        bus: 0,
+        device: 0,
+        function: 0,
+    };
+    if let Some(display) = &desc.display
+        && (display.device != DisplayDevice::AppleBootFb
+            || display.gpu.is_some()
+            || display.render_node.is_some()
+            || display.rom.is_some()
+            || display.vram_bytes != vmlab_hv_proto::machine::default_gpu_vram_bytes()
+            || display.pci != UNUSED)
+    {
+        return Err(invalid(
+            "the display of an apple machine is `apple-boot-fb` at pci 00:00.0, the boot \
+             framebuffer, with no ROM and no GPU acceleration",
+        ));
+    }
+    if desc.tablet.is_some_and(|tablet| tablet != UNUSED) {
+        return Err(invalid(
+            "the tablet of an apple machine is a USB device in type C port 0: its pci is 00:00.0",
+        ));
+    }
+    if (desc.tablet.is_some() || desc.usb_keyboard) && desc.display.is_none() {
+        return Err(invalid(
+            "the USB keyboard and the tablet of an apple machine need its display: their input \
+             arrives over the display socket",
+        ));
     }
     Ok(())
 }
@@ -1047,9 +1137,7 @@ pub fn boot_stage(file: &[u8], adt: &Node, ram: u64, cmdline: &str) -> Result<Bo
     let image = macho::parse(file)?;
     let base = image.base();
     let span = image.end() - base;
-    let framebuffer = (map::RAM + ram)
-        .checked_sub(FB_SIZE)
-        .ok_or("RAM has no room for the framebuffer")?;
+    let framebuffer = framebuffer_base(ram).ok_or("RAM has no room for the framebuffer")?;
     let ram_end = framebuffer;
     let boot_args_at = (map::IMAGE + span).next_multiple_of(PAGE);
     let top = (boot_args_at + boot_args::SIZE as u64).next_multiple_of(PAGE);
@@ -1196,12 +1284,14 @@ impl IrqLine for SharedInput {
 /// DARTs, with bypass, on their shared IRQ. `adapter` is a USB network
 /// function on the switch (N20), in the first USB 2 root port, where the
 /// xHCI core had its tablet: the port that a high-speed device plugged
-/// into the type C port is on.
+/// into the type C port is on. `input` is the USB keyboard and the tablet
+/// of the description, in the next two USB 2 root ports (card Z17, N19).
 fn usb_port(
     ram: &GuestRam,
     aic: &Arc<Mutex<Aic>>,
     port: usize,
     adapter: Option<&Nic>,
+    input: UsbInput,
 ) -> Result<UsbPort, VmmError> {
     let unavailable = |device: &'static str| {
         move |e: vmlab_hv_devices::DeviceError| VmmError::DeviceUnavailable {
@@ -1256,6 +1346,22 @@ fn usb_port(
             nic.mac
         );
     }
+    if input.keyboard {
+        xhci.attach(
+            KEYBOARD_ROOT_PORT,
+            Box::new(Keyboard::new(input_serial(port, 68284, KEYBOARD_ROOT_PORT))),
+        )
+        .map_err(unavailable("xhci"))?;
+        log::info!("apple: the USB keyboard in type C port {port}");
+    }
+    if input.tablet {
+        xhci.attach(
+            TABLET_ROOT_PORT,
+            Box::new(Tablet::new(input_serial(port, 28754, TABLET_ROOT_PORT))),
+        )
+        .map_err(unavailable("xhci"))?;
+        log::info!("apple: the USB tablet in type C port {port}");
+    }
     let xhci = Arc::new(Mutex::new(xhci));
     let dwc3 = Arc::new(Mutex::new(Dwc3::named(xhci.clone(), "apple")));
     Ok(UsbPort {
@@ -1263,6 +1369,20 @@ fn usb_port(
         xhci,
         darts: darts.map(|dart| Arc::new(Mutex::new(dart))),
     })
+}
+
+/// The USB input devices of a type C port (card Z17, N19).
+#[derive(Clone, Copy, Debug, Default)]
+struct UsbInput {
+    keyboard: bool,
+    tablet: bool,
+}
+
+/// The serial number of a USB input device, in the form of the input
+/// devices of the other machines (`builder::hid_serial`): their prefix, the
+/// type C port and the root port.
+fn input_serial(port: usize, prefix: u32, root: u8) -> String {
+    format!("{prefix}-apple-typec{port}-{root}")
 }
 
 /// Build the machine without its vCPU threads.
@@ -1406,7 +1526,15 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let mut adapters = usb_nics(desc);
     let mut usb = Vec::with_capacity(map::DWC3.len());
     for port in 0..map::DWC3.len() {
-        let parts = usb_port(&ram, &aic, port, adapters.next())?;
+        let input = if port == 0 {
+            UsbInput {
+                keyboard: desc.usb_keyboard,
+                tablet: desc.tablet.is_some(),
+            }
+        } else {
+            UsbInput::default()
+        };
+        let parts = usb_port(&ram, &aic, port, adapters.next(), input)?;
         place(map::DWC3_DART[port], dart::SIZE, parts.darts[0].clone())?;
         place(map::DWC3_DART_1[port], dart::SIZE, parts.darts[1].clone())?;
         place(map::DWC3[port], map::DWC3_SIZE, parts.dwc3.clone())?;
@@ -1492,6 +1620,43 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     place(map::TEST_ASC, asc::SIZE, test_asc.clone())?;
     files.push(test_asc);
 
+    // The PMIC on the SPMI bus (card Z12, N14), and the SMC behind its
+    // mailbox (N15), which reads the PMIC's RTC counter and shutdown flag.
+    // Its buffers and its shared buffer are in its SRAM.
+    let pmic = Arc::new(Mutex::new(Pmic::new("apple/pmic", pmic::host_clock())));
+    files.push(pmic.clone());
+    let spmi = Arc::new(Mutex::new(SpmiController::new(
+        format!("apple/spmi@{:x}", map::SPMI),
+        pmic.clone(),
+    )));
+    place(map::SPMI, spmi::SIZE, spmi.clone())?;
+    files.push(spmi);
+    let sram = Sram::default();
+    let window = Arc::new(Mutex::new(SramWindow::new(
+        format!("apple/smc-sram@{:x}", map::SMC_SRAM),
+        sram.clone(),
+    )));
+    place(map::SMC_SRAM, smc::SRAM_SIZE, window.clone())?;
+    files.push(window);
+    let smc_dma: vmlab_hv_devices::apple::rtkit::Dma = {
+        let sram = sram.clone();
+        Arc::new(move |address, bytes: &[u8]| {
+            address
+                .checked_sub(map::SMC_SRAM)
+                .is_some_and(|offset| sram.write(offset, bytes))
+        })
+    };
+    let mut smc = Asc::smc(
+        format!("apple/smc@{:x}", map::SMC),
+        Smc::new(sram, map::SMC_SRAM, pmic),
+        smc_dma,
+    );
+    smc.mailbox().set_irqs(std::array::from_fn(|n| {
+        Aic::irq_line(&aic, map::SMC_IRQ + n)
+    }));
+    let smc = Arc::new(Mutex::new(smc));
+    place(map::SMC, asc::SIZE, smc.clone())?;
+    files.push(smc.clone());
     // The ANS2 with its SART (card Z11, K4 and K5), when a disk is its
     // namespace. The SART comes first among the files: the coprocessor's
     // DMA asks it.
@@ -1550,6 +1715,29 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let bars = pci_root.lock().save_bar_states();
     let shared = VmShared::emulated(IoBus::new(), mmio_bus, pci_root, ((0, 0), (0, 0)));
     shared.set_reset_description(desc.clone());
+    // The display is the scan-out of the boot framebuffer (card Z17, N23),
+    // and the display's input reaches the keyboard and the tablet in type
+    // C port 0 (N19). The machine's events thread polls that xHCI already;
+    // the shared poll of an input controller is one more.
+    if desc.display.is_some() {
+        let base = framebuffer_base(ram_size)
+            .ok_or_else(|| invalid("RAM has no room for the framebuffer"))?;
+        let framebuffer = BootFramebuffer::new(
+            ram.device_mem.clone(),
+            bootfb::Geometry {
+                base,
+                width: FB_WIDTH as u32,
+                height: FB_HEIGHT as u32,
+                stride: FB_STRIDE as u32,
+            },
+        );
+        *shared.vga.lock() = Some(crate::display::Video::Apple(Arc::new(Mutex::new(
+            framebuffer,
+        ))));
+        if desc.usb_keyboard || desc.tablet.is_some() {
+            *shared.xhci.lock() = Some(usb[0].xhci.clone());
+        }
+    }
 
     let host: Arc<dyn VcpuHost> = shared.clone();
     let bus = GuestBus::with_roms(ram.mem.clone(), host, cpus, &[]).map_err(VmmError::Other)?;
@@ -1679,6 +1867,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             pmgr,
             cpu_impl: cpu_impls,
             files,
+            smc,
             xhci: usb.into_iter().map(|port| port.xhci).collect(),
             cores,
             boot_rvbar,

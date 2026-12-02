@@ -48,6 +48,15 @@
 //!
 //! The messages of the application endpoints (0x20 and above) go to the
 //! caller ([`Rtkit::receive`]), the coprocessor's function.
+//!
+//! Card Z12 adds what the SMC needs (N15), from Linux's `macsmc.c` and
+//! `rtkit.c`. The SMC places its buffers in its own SRAM: its request
+//! carries the address, the AP maps it (`shmem_setup`) and sends no
+//! answer, so such a buffer is the coprocessor's as soon as it asks
+//! ([`Buffers::Own`]). And its CPU runs before Linux comes: the AP's first
+//! message is the wake `INIT`, which the coprocessor parked in `QUIESCED`
+//! answers with `HELLO` ([`Rtkit::park`], mark D: what iBoot leaves the
+//! SMC in is no fact of an open text).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -168,6 +177,17 @@ pub struct RtkitState {
     pub outbox: VecDeque<(u8, u64)>,
 }
 
+/// Where the buffers of the service endpoints come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Buffers {
+    /// The AP allocates each and answers the request with its address.
+    Ap,
+    /// In the coprocessor's own memory, from this address on, one after
+    /// the other in the order of [`SERVICES`]: the request carries the
+    /// address, and the AP does not answer it.
+    Own(u64),
+}
+
 /// A coprocessor's side of RTKit.
 pub struct Rtkit {
     state: RtkitState,
@@ -177,6 +197,7 @@ pub struct Rtkit {
     name: String,
     /// What the system log calls the coprocessor.
     label: String,
+    buffers: Buffers,
 }
 
 /// The service endpoints the coprocessor has, each of which asks for a
@@ -202,6 +223,7 @@ impl Rtkit {
             dma,
             name: name.into(),
             label: DEFAULT_LABEL.into(),
+            buffers: Buffers::Ap,
         }
     }
 
@@ -210,6 +232,49 @@ impl Rtkit {
     pub fn labelled(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
+    }
+
+    /// The same, with `label` for the coprocessor in its system log and
+    /// its buffers from `buffers`.
+    pub fn with(mut self, label: impl Into<String>, buffers: Buffers) -> Self {
+        self.label = label.into();
+        self.buffers = buffers;
+        self
+    }
+
+    /// The CPU of the coprocessor runs and its IOP is parked in
+    /// `QUIESCED`, with no context: the AP's wake `INIT` starts the
+    /// conversation with `HELLO`.
+    pub fn park(&mut self) {
+        self.stop();
+        self.state.phase = Phase::Asleep;
+        self.state.iop = PWR_QUIESCED;
+    }
+
+    /// The address of service endpoint `ep`'s buffer in the coprocessor's
+    /// own memory.
+    fn own_buffer(&self, ep: u8) -> Option<Buffer> {
+        let Buffers::Own(base) = self.buffers else {
+            return None;
+        };
+        let index = SERVICES.iter().position(|service| *service == ep)? as u64;
+        Some(Buffer {
+            iova: base + index * (BUFFER_PAGES << 12),
+            size: BUFFER_PAGES << 12,
+        })
+    }
+
+    /// Ask for the buffer of service endpoint `ep` with a message of
+    /// `kind`. A buffer of its own is the coprocessor's at once.
+    fn request_buffer(&mut self, ep: u8, kind: u64) {
+        let iova = match self.own_buffer(ep) {
+            Some(buffer) => {
+                self.state.buffers.insert(ep, buffer);
+                buffer.iova
+            }
+            None => 0,
+        };
+        self.send(ep, with_kind(kind, (BUFFER_PAGES << 44) | iova));
     }
 
     /// Every endpoint of the map.
@@ -359,19 +424,15 @@ impl Rtkit {
                     self.state.started.push(ep);
                 }
                 match ep {
-                    EP_CRASHLOG => {
-                        self.send(ep, with_kind(CRASHLOG_CRASH, BUFFER_PAGES << 44));
-                    }
+                    EP_CRASHLOG => self.request_buffer(ep, CRASHLOG_CRASH),
                     EP_SYSLOG => {
-                        self.send(ep, with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44));
+                        self.request_buffer(ep, BUFFER_REQUEST);
                         self.send(
                             ep,
                             with_kind(SYSLOG_INIT, SYSLOG_ENTRIES | (SYSLOG_MSG_SIZE << 24)),
                         );
                     }
-                    EP_IOREPORT => {
-                        self.send(ep, with_kind(BUFFER_REQUEST, BUFFER_PAGES << 44));
-                    }
+                    EP_IOREPORT => self.request_buffer(ep, BUFFER_REQUEST),
                     _ => {}
                 }
                 self.ready();

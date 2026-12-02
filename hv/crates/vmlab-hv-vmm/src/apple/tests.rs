@@ -1393,3 +1393,348 @@ fn the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections
     assert_eq!(read32(map::ANS_NVME + ans::LINEAR_SQ_CTRL), 1);
     assert_eq!(read32(map::SART + sart::CONFIG + 4), 0xff00_0001);
 }
+
+/// Card Z12: the PMIC on the SPMI bus and the SMC behind its mailbox, where
+/// the Linux tree has them. Linux's commands for a PMIC cell reach the
+/// PMIC; the SMC wakes on AIC IRQs 400 to 403, answers `INITIALIZE` with
+/// its SRAM, gives the host clock through `CLKM`, and its `MBSE` resets the
+/// machine, or powers it off when the PMIC's shutdown flag is set. The
+/// PMIC keeps its registers across a reset, and all four are sections of
+/// a snapshot.
+#[test]
+fn the_smc_resets_or_powers_off_the_machine_by_the_pmic_flag_on_the_spmi_bus() {
+    use vmlab_hv_devices::apple::rtkit::*;
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let shared = &assembled.shared;
+    let virt = shared.virt.get().unwrap();
+    let apple = virt.apple.as_ref().unwrap();
+    let bus = shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let write32 = |address: u64, value: u32| bus.write(address, &value.to_le_bytes());
+    // Linux's spmi-apple-controller: an extended long write and read of
+    // the PMIC at slave 0xf.
+    let spmi_cmd = |opcode: u8, address: u16, len: u32| {
+        u32::from(opcode)
+            | u32::from(pmic::SID) << 8
+            | u32::from(address) << 16
+            | (len - 1)
+            | spmi::CMD_ACTIVE
+    };
+    let pmic_write = |address: u16, byte: u8| {
+        write32(
+            map::SPMI + spmi::CMD,
+            spmi_cmd(spmi::OPC_EXT_WRITEL, address, 1),
+        );
+        write32(map::SPMI + spmi::CMD, u32::from(byte));
+        assert_ne!(read32(map::SPMI + spmi::REPLY) & spmi::REPLY_ACK, 0);
+    };
+    let pmic_read = |address: u16| {
+        write32(
+            map::SPMI + spmi::CMD,
+            spmi_cmd(spmi::OPC_EXT_READL, address, 1),
+        );
+        read32(map::SPMI + spmi::REPLY);
+        read32(map::SPMI + spmi::REPLY) as u8
+    };
+    assert_eq!(pmic_read(pmic::BOOT_STAGE), pmic::BOOT_STAGE_IBOOT_DONE);
+    pmic_write(pmic::BOOT_STAGE, pmic::BOOT_STAGE_KERNEL_STARTED);
+
+    let mbox = map::SMC + asc::MAILBOX;
+    let hw =
+        |irq: usize| read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
+    let send = |ep: u8, msg: u64| {
+        bus.write(mbox + mailbox::A2I_SEND0, &msg.to_le_bytes());
+        bus.write(mbox + mailbox::A2I_SEND1, &u64::from(ep).to_le_bytes());
+    };
+    let poll = || {
+        let mut got = Vec::new();
+        while read32(mbox + mailbox::I2A_CONTROL) & mailbox::CONTROL_EMPTY == 0 {
+            let (lo, hi) = (
+                bus_read64(bus, mbox + mailbox::I2A_RECV0),
+                bus_read64(bus, mbox + mailbox::I2A_RECV1),
+            );
+            got.push((hi as u8, lo));
+        }
+        got
+    };
+    let boot = || {
+        send(
+            EP_MGMT,
+            with_kind(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_INIT)),
+        );
+        assert_eq!(
+            hw(map::SMC_IRQ + mailbox::IRQ_RECV_NOT_EMPTY),
+            1,
+            "the HELLO"
+        );
+        assert_eq!(
+            poll(),
+            vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]
+        );
+        send(EP_MGMT, with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)));
+        send(EP_MGMT, with_kind(MGMT_EPMAP, EPMAP_MORE));
+        send(EP_MGMT, with_kind(MGMT_EPMAP, (1 << 32) | EPMAP_LAST));
+        for ep in SERVICES.into_iter().chain([smc::ENDPOINT]) {
+            send(
+                EP_MGMT,
+                with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+            );
+        }
+        send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
+        poll();
+        send(smc::ENDPOINT, u64::from(smc::MSG_INITIALIZE));
+        assert_eq!(poll(), vec![(smc::ENDPOINT, map::SMC_SRAM + smc::SHMEM)]);
+    };
+    boot();
+    // The system log's entry, in the SRAM through the bus.
+    let mut entry = [0u8; 0x40];
+    bus.read(map::SMC_SRAM + smc::SERVICE_BUFFERS + 0x1000, &mut entry);
+    assert!(entry[0x20..].starts_with(b"the SMC is on (1)"));
+    let command = |cmd: u8, name: &[u8; 4], size: u64| {
+        send(
+            smc::ENDPOINT,
+            u64::from(cmd) | size << 16 | 1 << 12 | u64::from(smc::key(name)) << 32,
+        );
+        let got = poll();
+        assert_eq!(got.len(), 1, "{got:x?}");
+        got[0].1
+    };
+    // CLKM, 6 bytes in the shared buffer: the host clock with the offset.
+    let answer = command(smc::MSG_READ_KEY, b"CLKM", 6);
+    assert_eq!(answer as u8, 0);
+    let mut clkm = [0u8; 8];
+    bus.read(map::SMC_SRAM + smc::SHMEM, &mut clkm[..6]);
+    let mut offset = [0u8; 8];
+    for (n, byte) in offset[..6].iter_mut().enumerate() {
+        *byte = pmic_read(pmic::RTC_OFFSET + n as u16);
+    }
+    let seconds = (u64::from_le_bytes(clkm) + u64::from_le_bytes(offset)) >> 15;
+    let host = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(host.abs_diff(seconds) <= 2, "{seconds} against {host}");
+    // MBSE = phra, as macsmc-reboot's restart writes it.
+    let mbse = |action: &[u8; 4]| {
+        bus.write(map::SMC_SRAM + smc::SHMEM, &smc::key(action).to_le_bytes());
+        assert_eq!(command(smc::MSG_WRITE_KEY, b"MBSE", 4) as u8, 0);
+    };
+    mbse(b"phra");
+    let events = apple.poll();
+    assert!(events.reset && !events.power_off, "{events:?}");
+    assembled.reset().unwrap();
+    assert_eq!(
+        pmic_read(pmic::BOOT_STAGE),
+        pmic::BOOT_STAGE_IBOOT_DONE,
+        "the boot stage ran again"
+    );
+    assert!(poll().is_empty(), "the SMC is parked again");
+    boot();
+    // The second entry of the system log, after the first.
+    let mut second = [0u8; 0x40];
+    bus.read(
+        map::SMC_SRAM + smc::SERVICE_BUFFERS + 0x1000 + 0xa0,
+        &mut second,
+    );
+    assert!(second[0x20..].starts_with(b"the SMC is on (2)"));
+    // A power-off with the shutdown flag.
+    pmic_write(pmic::SHUTDOWN_FLAG, pmic::SHUTDOWN_FLAG_BIT);
+    mbse(b"off1");
+    let events = apple.poll();
+    assert!(events.power_off, "{events:?}");
+
+    let registry = shared.snapshot_registry().unwrap();
+    let mut sections = Vec::new();
+    for node in &registry.nodes {
+        sections.extend(node.save().unwrap());
+    }
+    let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
+    for name in [
+        "apple/pmic",
+        "apple/spmi@23d0d9300",
+        "apple/smc@23e400000",
+        "apple/smc-sram@23fe00000",
+    ] {
+        assert!(names.contains(&name), "{name} in {names:?}");
+    }
+    assembled.reset().unwrap();
+    assert_eq!(
+        pmic_read(pmic::SHUTDOWN_FLAG),
+        pmic::SHUTDOWN_FLAG_BIT,
+        "non-volatile"
+    );
+    let mut saved = crate::snapshot::SavedSections::default();
+    for (name, bytes) in sections {
+        saved.insert(name, bytes);
+    }
+    for node in &registry.nodes {
+        node.restore(&saved).unwrap();
+    }
+    assert_eq!(
+        command(smc::MSG_READ_KEY, b"#KEY", 4) as u8,
+        0,
+        "initialized again"
+    );
+    let mut back = [0u8; 0x40];
+    bus.read(
+        map::SMC_SRAM + smc::SERVICE_BUFFERS + 0x1000 + 0xa0,
+        &mut back,
+    );
+    assert_eq!(back, second, "the SRAM came back");
+}
+
+/// Card Z12: Linux 7.3 reads `ICH_VTR_EL2` at EL2 on an M1 core. It reads
+/// 0 there and takes no write, and an EL1 read is no Apple row.
+#[test]
+fn ich_vtr_el2_reads_zero_at_el2_on_apple_m1() {
+    use vmlab_hv_tcg_aarch64::State;
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.cpu_model = Some("apple-m1".into());
+    let assembled = assemble(&desc).unwrap();
+    let virt = assembled.shared.virt.get().unwrap();
+    let apple = virt.apple.as_ref().unwrap();
+    let el2 = State::reset_at_el2(0, cpu::model(0));
+    assert_eq!(apple.cores.register(0, &el2, cpu::ICH_VTR, None), Some(0));
+    assert_eq!(apple.cores.register(0, &el2, cpu::ICH_VTR, Some(1)), None);
+    let el1 = State::reset(0);
+    assert_eq!(apple.cores.register(0, &el1, cpu::ICH_VTR, None), None);
+}
+
+/// Card Z17: a description with the boot framebuffer as its display and
+/// the USB keyboard and tablet.
+fn with_display(dir: &Path) -> MachineDescription {
+    let mut desc = description(dir);
+    desc.display = Some(
+        serde_json::from_value(serde_json::json!({
+            "device": "apple-boot-fb", "pci": {"bus": 0, "device": 0, "function": 0},
+            "rom": null,
+        }))
+        .unwrap(),
+    );
+    desc.usb_keyboard = true;
+    desc.tablet = Some(PciAddress {
+        bus: 0,
+        device: 0,
+        function: 0,
+    });
+    desc
+}
+
+/// Card Z17: the display is the boot framebuffer, and the keyboard and the
+/// tablet need it.
+#[test]
+fn the_display_is_the_boot_framebuffer_and_the_input_needs_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = with_display(dir.path());
+    validate(&good).unwrap();
+    crate::builder::validate(&good).unwrap();
+    let mut only_display = good.clone();
+    only_display.usb_keyboard = false;
+    only_display.tablet = None;
+    validate(&only_display).unwrap();
+    let refused = |change: &dyn Fn(&mut MachineDescription), words: &str| {
+        let mut desc = good.clone();
+        change(&mut desc);
+        let error = validate(&desc).unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+    };
+    refused(
+        &|d| d.display.as_mut().unwrap().device = DisplayDevice::VirtioGpu,
+        "`apple-boot-fb` at pci 00:00.0",
+    );
+    refused(
+        &|d| d.display.as_mut().unwrap().pci.device = 2,
+        "`apple-boot-fb` at pci 00:00.0",
+    );
+    refused(&|d| d.display = None, "need its display");
+    refused(
+        &|d| {
+            d.display = None;
+            d.tablet = None;
+        },
+        "need its display",
+    );
+    refused(
+        &|d| d.tablet.as_mut().unwrap().device = 3,
+        "its pci is 00:00.0",
+    );
+    refused(&|d| d.usb = d.tablet, "`usb` is not a part");
+}
+
+/// Card Z17: the scan-out shows the framebuffer of the video record, and
+/// the keyboard and the tablet are in type C port 0 beside its adapter.
+#[test]
+fn the_scan_out_reads_the_video_record_and_the_input_is_in_type_c_port_0() {
+    use vm_memory::GuestAddress;
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = with_display(dir.path());
+    desc.nics = serde_json::from_value(serde_json::json!([
+        {"model": "lan7800", "mac": "52:54:00:12:34:57",
+         "attachment": {"kind": "stream", "socket": dir.path().join("switch.sock")}}
+    ]))
+    .unwrap();
+    validate(&desc).unwrap();
+    let assembled = assemble(&desc).unwrap();
+    let shared = &assembled.shared;
+    let video = shared.vga.lock().clone().expect("the display is the video");
+    assert!(matches!(video, crate::display::Video::Apple(_)));
+    assert!(video.scanout_active());
+    // The framebuffer is where the video record of the boot arguments says.
+    let ram = desc.memory_mib << 20;
+    let file = macho(&[0x1f, 0x20, 0x03, 0xd5]);
+    let stage = boot_stage(&file, &tree(&desc), ram, "").unwrap();
+    let base = framebuffer_base(ram).unwrap();
+    assert_eq!(stage.args.video.base, base);
+    assert_eq!(base + FB_SIZE, map::RAM + ram);
+    let (_, first) = video.frame();
+    assert_eq!(
+        (first.mode.width, first.mode.height),
+        (FB_WIDTH as u32, FB_HEIGHT as u32)
+    );
+    assert!(first.pixels.iter().all(|&b| b == 0));
+    // A pixel at (100, 50), as m1n1 writes `x8r8g8b8`.
+    let at = base + 50 * FB_STRIDE + 100 * 4;
+    assembled
+        .ram
+        .mem
+        .write_slice(&[0x10, 0x20, 0x30, 0], GuestAddress(at))
+        .unwrap();
+    let (_, frame) = video.frame();
+    assert_eq!(frame.damage.len(), 1);
+    let i = (50 * FB_WIDTH as usize + 100) * 4;
+    assert_eq!(&frame.pixels[i..i + 4], &[0x10, 0x20, 0x30, 0]);
+
+    // PORTSC of the USB 2 root ports of port 0: the adapter, the keyboard
+    // and the tablet are connected; nothing is in port 1 but its own.
+    let bus = shared.mmio_bus();
+    let connected = |port: usize, root: u8| {
+        let mut word = [0u8; 4];
+        bus.read(
+            map::DWC3[port] + 0x440 + u64::from(root - 1) * 0x10,
+            &mut word,
+        );
+        u32::from_le_bytes(word) & 1 == 1
+    };
+    for root in [TABLET_PORT, KEYBOARD_ROOT_PORT, TABLET_ROOT_PORT] {
+        assert!(connected(0, root), "root port {root}");
+    }
+    for root in [KEYBOARD_ROOT_PORT, TABLET_ROOT_PORT] {
+        assert!(!connected(1, root), "root port {root} of port 1");
+    }
+    // The display's input reaches that xHCI.
+    let xhci = shared.xhci.lock().clone().expect("the input controller");
+    assert!(Arc::ptr_eq(&xhci, &assembled_xhci(&assembled, 0)));
+    assert!(xhci.lock().has_keyboard());
+}
+
+/// The xHCI core of type C port `port` of an assembled machine.
+fn assembled_xhci(assembled: &crate::virt::Assembled, port: usize) -> Arc<Mutex<XhciController>> {
+    let virt = assembled.shared.virt.get().unwrap();
+    virt.apple.as_ref().unwrap().xhci[port].clone()
+}

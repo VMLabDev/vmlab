@@ -445,14 +445,20 @@ impl XhciController {
         self.poll();
         result
     }
+    /// Whether a USB keyboard is in a root port: in [`super::KEYBOARD_PORT`]
+    /// on most machines, after a network adapter on the Apple M1 (card
+    /// Z17).
     pub fn has_keyboard(&self) -> bool {
-        self.devices[super::KEYBOARD_PORT as usize - 1]
-            .as_ref()
-            .is_some_and(|device| device.state_id() == "usb-keyboard")
+        self.devices
+            .iter()
+            .flatten()
+            .any(|device| device.state_id() == "usb-keyboard")
     }
     pub fn inject_key(&mut self, qcode: &str, down: bool) -> Result<(), DeviceError> {
-        self.devices[super::KEYBOARD_PORT as usize - 1]
-            .as_mut()
+        self.devices
+            .iter_mut()
+            .flatten()
+            .find(|device| device.state_id() == "usb-keyboard")
             .ok_or_else(|| DeviceError::Other("USB keyboard disconnected".into()))?
             .inject_key(qcode, down)?;
         self.poll();
