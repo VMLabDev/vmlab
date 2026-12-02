@@ -452,14 +452,15 @@ fn its_commands_messages_and_cpu_interfaces_run_at_once_without_deadlock() {
             for round in 0..ROUNDS {
                 let event = round % EVENTS;
                 let collection = u64::from((round + 1) % CPUS as u32);
+                // INT, MOVI, CLEAR, INV, INVALL, MOVALL and SYNC in turn.
                 match round % 7 {
-                    0 => guest.device_command(0x03, 2, event, 0), // INT
-                    1 => guest.device_command(0x01, 2, event, collection), // MOVI
-                    2 => guest.device_command(0x04, 2, event, 0), // CLEAR
-                    3 => guest.device_command(0x0c, 2, event, 0), // INV
-                    4 => guest.command([0x0d, 0, collection, 0]), // INVALL
-                    5 => guest.command([0x0e, 0, collection << 16, (collection ^ 1) << 16]), // MOVALL
-                    _ => guest.command([0x05, 0, collection << 16, 0]), // SYNC
+                    0 => guest.device_command(0x03, 2, event, 0),
+                    1 => guest.device_command(0x01, 2, event, collection),
+                    2 => guest.device_command(0x04, 2, event, 0),
+                    3 => guest.device_command(0x0c, 2, event, 0),
+                    4 => guest.command([0x0d, 0, collection, 0]),
+                    5 => guest.command([0x0e, 0, collection << 16, (collection ^ 1) << 16]),
+                    _ => guest.command([0x05, 0, collection << 16, 0]),
                 }
             }
         });
