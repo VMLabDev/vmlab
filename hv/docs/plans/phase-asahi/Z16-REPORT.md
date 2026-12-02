@@ -264,10 +264,15 @@ is not true yet.
 `just asahi-z16` in `hv/` runs the proof by hand, with the same
 `FEDORA_ASAHI_PACKAGE`.
 
-Card #1517 changed this: `ci::hv-gate` builds the disk and runs the test
-again, from the copy of the package in `asahi-g1/fedora` of the gate's cache
-(on helios `/var/build/cache/vmlab/stc/.ci-cache/asahi-g1/fedora/`), and U7
-holds. F9 and F10 stay open, so a run of the gate can still wait on them.
+Card #1517 changed half of this. The gate's cache holds the copy of the
+package now, in `asahi-g1/fedora` (on helios
+`/var/build/cache/vmlab/stc/.ci-cache/asahi-g1/fedora/`), and `ci::hv-gate`
+builds the Fedora disk from it, checking the sha256 and downloading
+nothing, so U7 holds. The b1511 copy named above was gone by then, so the
+cache was seeded from the pinned URL and checked against the sum. The gate
+still does not run the test: it does not set `VMLAB_HV_TEST_APPLE_FEDORA`,
+because F9 hung the test in 2 of 2 runs of the gate on 2026-12-02. Card
+#1519 fixes F9 and F10 and then puts the test into the gate.
 
 ## Lines of the kernel log outside T1
 

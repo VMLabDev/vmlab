@@ -44,15 +44,16 @@
 //! sha256; the installer data lists it only for a few days, so the copy is
 //! kept in a cache and checked against the sum at each run.
 //! `just ci::hv-gate` builds the disk with `asahi-g1.sh` and the linux-aarch64
-//! agent in `asahi-g1/fedora` of the gate's cache, where the copy is, and
-//! sets `VMLAB_HV_TEST_APPLE_FEDORA`, the directory with `disk.img` and
-//! `fedora.macho`. `just asahi-z16` in `hv/` does the same by hand, where
-//! `FEDORA_ASAHI_PACKAGE` names a kept copy once the URL is gone. Without the
-//! variable the test skips with a printed reason. It waits for the guest with
-//! no time limit of its own: it ends when the guest has done each step, or
-//! when the machine ends. Some runs have waited forever, for an exec's answer
-//! (F9 of Z16-REPORT.md) or for the reboot after the snapshot's load (F10),
-//! causes not found.
+//! agent in `asahi-g1/fedora` of the gate's cache, where the copy is, but
+//! does not run this test yet: it does not set `VMLAB_HV_TEST_APPLE_FEDORA`,
+//! the directory with `disk.img` and `fedora.macho`, because some runs wait
+//! forever, for an exec's answer (F9 of Z16-REPORT.md) or for the reboot
+//! after the snapshot's load (F10). Card #1519 fixes them and puts the test
+//! into the gate. `just asahi-z16` in `hv/` builds the disk and sets the
+//! variable by hand, where `FEDORA_ASAHI_PACKAGE` names a kept copy once the
+//! URL is gone. Without the variable the test skips with a printed reason. It
+//! waits for the guest with no time limit of its own: it ends when the guest
+//! has done each step, or when the machine ends.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
