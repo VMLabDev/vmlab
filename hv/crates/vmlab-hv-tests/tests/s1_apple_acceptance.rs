@@ -41,8 +41,8 @@
 //! which the test prints but does not require.
 //!
 //! The package is not committed, and `just ci::hv-gate` does not run the
-//! test yet: one run of four waited forever for an exec (F9 of
-//! Z16-REPORT.md). `just asahi-z16` in `hv/` builds the disk and sets
+//! test yet: some runs wait forever, for an exec's answer (F9 of
+//! Z16-REPORT.md) or for the reboot after the snapshot's load (F10). `just asahi-z16` in `hv/` builds the disk and sets
 //! `VMLAB_HV_TEST_APPLE_FEDORA`, the directory with `disk.img` and
 //! `fedora.macho`; the installer data lists the package only for a few days,
 //! so `FEDORA_ASAHI_PACKAGE` names a kept copy after that. Without the

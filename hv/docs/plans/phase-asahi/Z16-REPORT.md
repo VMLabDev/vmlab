@@ -86,8 +86,9 @@ U-Boot are P7's builds, not the package's.
 - **The Mach-O**: m1n1 v1.9.9, the z12 tree and U-Boot 2025.10 (P7), and
   the variables above.
 - **The proof**: `vmlab-hv-tests/tests/s1_apple_acceptance.rs` at the
-  seam S1, `just asahi-z16` in `hv/`, and `ci::hv-gate` builds the disk
-  with the linux-aarch64 agent and sets `VMLAB_HV_TEST_APPLE_FEDORA`.
+  seam S1 and `just asahi-z16` in `hv/`, which builds the disk with the
+  linux-aarch64 agent and sets `VMLAB_HV_TEST_APPLE_FEDORA`. `ci::hv-gate`
+  does not build the disk or run the test (below, "The gate").
 
 ## The proof of the row
 
@@ -133,6 +134,15 @@ The runs of this card, all on the same disk:
 | 2 | `9b5bb0fe` | 90.1 s | the exec of `nproc` never answered (F9); the test was stopped by hand |
 | 3 | `9b5bb0fe` | 87.5 s | P6 looked for a row `Timer`; Linux names the FIQ `arch_timer` |
 | 4 | `b674654f` | 93.2 s | exit 0, every item |
+| 5 | `0f22838e` | 75.1 s | every item to RO7 8; the reboot never completed (F10), stopped by hand |
+| 6 | `0f22838e` | 84.8 s | under gdb; the exec of `dmesg` after RO7 2 never answered (F9), stopped by hand |
+| 7 | `0f22838e` | 71.1 s | every item to RO7 8; the reboot never completed (F10), stopped by hand |
+| 8 | `0f22838e` | 73.4 s | under gdb; every item, the reboot back to the agent at 218.6 s; the power-off ended the machine, and the exit status 1 is gdb's own, not the machine's |
+
+Runs 5 to 8 are on the disk rebuilt by `asahi-fedora.sh` of `0f22838e`
+(the quoted guestfish paths); RO7 2 and 3 are asserted from run 5 on. Of
+the eight runs, the boot reached agent ready every time, and run 4 is the
+one clean pass of every item at a recorded exit 0.
 
 ### P6 in full
 
@@ -144,21 +154,19 @@ The runs of this card, all on the same disk:
   three binding lines of `PROBED`, the counts of the AIC's IRQs, the IPIs
   and the timer's FIQ moving under load, a 256 MiB copy with its sum across
   an online snapshot's save and load and across a reboot.
-- `ci::hv-gate` runs the test (`VMLAB_HV_TEST_APPLE_FEDORA`, built by
-  `asahi-g1.sh` with the agent). The gate is the lead's to run
-  (`hv/AGENTS.md`); it was not run by this card. The test above is the
-  gate's test on the gate's inputs.
+- `ci::hv-gate`: see "The gate" below. The row's "`ci::hv-gate` green" is
+  met by keeping this test out of the gate, not by running it there.
 
 ### The checklist of `raspi:RO7`, less its line 6
 
 | Line | What the machine shows | Result |
 |---|---|---|
 | 1 | the serial console and `dmesg` start at `Booting Linux on physical CPU 0x0000000000` | holds |
-| 2 | the root mounts from the NVMe disk (`/dev/nvme0n1p3`), and the first boot grows btrfs from 4400873472 to 5474615296 bytes | holds (NVMe in place of the SD card) |
-| 3 | the serial console shows the image's `initial-setup` text menu, which asks for a user before any login exists; no `login:` follows until it is answered | holds on the serial console as the image designs it; the framebuffer is not checked (headless bar) |
+| 2 | the root mounts from the NVMe disk (`/dev/nvme0n1p3`), and the first boot grows btrfs from 4400873472 to 5474615296 bytes, the whole partition (asserted from the kernel's `resize device` line and the partition's size) | holds (NVMe in place of the SD card) |
+| 3 | the serial console shows the prompt of the image's `initial-setup` text menu ("Please make a selection from the above"), which asks for a user before any login exists; the test waits for it or for `login:` | holds on the serial console as the image designs it; the framebuffer is not checked (headless bar) |
 | 4 | no network: a distribution kernel reaches USB through the type C PHY's blocks, which the machine lacks (`phy-apple-atc ... -2`, Z14 F3) | does not hold, by the design's scope |
 | 5 | the framebuffer and keyboard are the seam of Z17, not of a headless boot | not checked |
-| 7 | `reboot` (through the agent) comes back to the agent, `poweroff` ends the machine with exit 0 | holds |
+| 7 | `reboot` (through the agent) comes back to the agent, `poweroff` ends the machine with exit 0 | holds in runs 4 and 8; not in runs 5 and 7 (F10) |
 | 8 | a snapshot during a copy, its load, the copy ends with the right sum | holds |
 | 9 | the agent answers and runs commands | holds |
 | 10 | `nproc` is 8 | holds |
@@ -207,15 +215,54 @@ cannot show are named with their reason.
   cell for a second GPIO bank: the upstream tree's `smc` has `gpio`,
   `reboot` and `hwmon` only. `macsmc-gpio` binds. It is the one line in the
   allow-list of P6.
-- **F9. One run of four did not get the answer of an exec.** In run 2 the
-  exec of `nproc` sent after RO7 1 got no answer, and the test, which waits
-  without a limit, waited until it was stopped. The guest was alive: a new
-  connection to the agent's socket got the agent's hello and ran an exec
-  at once, no `nproc` process remained, IRQ 43 kept its affinity on CPU 0,
-  and the agent's journal had no error. Runs 3 and 4 did not repeat it at
-  that step or later. The cause is not found: a frame lost or cut on the
-  agent's port, in one direction, is the likely kind. It is open for a
-  later card; until then the gate can hang in this test.
+- **F9. Two runs of eight did not get the answer of an exec.** In run 2
+  the exec of `nproc` after RO7 1 got no answer, in run 6 the exec of
+  `dmesg` after RO7 2, and the test, which waits without a limit, waited
+  until it was stopped. Both came within a minute of agent ready, while
+  the image's `initial-setup` started. The guest was alive each time: a
+  new connection to the agent's socket got the agent's hello and ran an
+  exec at once, no process of the lost exec remained, IRQ 43 kept its
+  affinity on CPU 0 (`0-7`, effective 0), the port's receive and transmit
+  interrupts all on CPU 0, and the agent's journal had no error. The cause
+  is not found: a frame lost or cut on the agent's port (com2), in one
+  direction, is the likely kind, which is a defect of the machine or of
+  the agent's serial path. Open.
+- **F10. A reboot after an online snapshot's load does not complete in two
+  runs of four.** In runs 5 and 7, after RO7 8 had saved and loaded the
+  snapshot, the agent's `reboot` led to the watchdog's bite: vmlab-hv logged
+  "the watchdog bit: the machine resets" about 1,900 times in 2 s, then
+  its events thread and all eight vCPU threads waited on futexes, m1n1
+  never started again and the machine never ended. No `reboot:` line and
+  no shutdown output reached the serial console. Run 4 and run 8 rebooted
+  from the same point. The test's process is the parent of vmlab-hv, and
+  helios's `ptrace_scope` is 1, so the hung runs gave no stacks; run 8 ran
+  vmlab-hv under gdb to get them and did not hang. The service of a guest
+  reset (`VmShared::service_reset_locked`) waits for the vCPUs with a
+  10 s limit and exits with an error past it, which did not happen, so the
+  wait is elsewhere: in the reset of the Apple devices or in the events
+  thread's poll. Open.
+
+## The gate
+
+`ci::hv-gate` does not build the Fedora disk or run this test. F9 and F10
+each stop the test without an end (it waits without a time limit, by the
+rule of the card), so in the gate either would hang the gate. The disk
+build would also put the gate behind a download that expires: the
+installer data lists only the newest builds, about three days each
+(Z14 F4), and the gate's cache holds no copy of the pinned package.
+
+Before the test goes into the gate, F9 and F10 need their causes fixed,
+and the gate needs a lasting copy of the package:
+`fedora-44-minimal-202612011600.zip`, sha256
+`fc2fce7ed688ac5f5cf77072dd4aa7f4f772c3ef98fb1b2e9fc680a173472e81`, is
+on helios at `/home/vmlab/src/stc/b1511/fedora/`; `asahi-fedora.sh` takes
+it from `FEDORA_ASAHI_PACKAGE` or finds it in its directory, so seeding the
+gate's cache directory with it, or passing that variable, keeps the pin
+after the server drops the build. U7's "the pin is a copy in the CI cache"
+is not true yet.
+
+`just asahi-z16` in `hv/` runs the proof by hand, with the same
+`FEDORA_ASAHI_PACKAGE`.
 
 ## Lines of the kernel log outside T1
 
@@ -261,5 +308,5 @@ inputs are not on helios, and the card changes nothing of `virt`.
 - `vmlab-hv-devices`: `nvme::Nvme::with_4k_blocks`; the ANS2's TCB has no
   opcode field.
 - `vmlab-hv-vmm`: `apple::map::{SEPFW, SEPFW_SIZE}`; the ADT's new nodes.
-- `hv/scripts/asahi-g1.sh` takes the agent as an optional second argument
-  and then prints `fedora` among its inputs.
+- `hv/scripts/asahi-fedora.sh` and the recipe `asahi-z16` of `hv/justfile`
+  are new; `asahi-g1.sh` and `.just/ci/mod.just` are unchanged.
