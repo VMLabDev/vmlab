@@ -2053,6 +2053,22 @@ fn compile_with(
         if is_end || side {
             push_exit_roots(payload, roots);
         }
+        // An alignment guard reads the address of its fault from the frame
+        // when it fails, before the operations of its leave run: the address
+        // is computed before the guard. Its condition does not always read
+        // it, as where the low bits of the address are constants and the
+        // condition folds (card #1521).
+        if let (
+            Event::Guard { .. },
+            A64Next::Exception {
+                class: ExceptionClass::Alignment { .. },
+                syndrome,
+                ..
+            },
+        ) = (event, &payload.next)
+        {
+            roots.extend(syndrome.first());
+        }
         parts.emit(lowering, graph, seen, roots)?;
         // The outputs of the exit, into `list`: made only where a list
         // takes them, not for each event of an exit that has its leave.
