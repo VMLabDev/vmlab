@@ -2100,3 +2100,217 @@ headless rows can show.
 No document of a device was read for this card: the two functions are
 those of #1225, unchanged. No QEMU source was read (X1), no GPL emulator
 was used (X2).
+
+# Phase 3c card C1 (#1533): the JIT counters as product code
+
+Row C1 of `../../docs/plans/phase-3c-riscv64-speed/DESIGN.md`: the
+counters of `measure/probe.patch` as product code, a JIT line on stderr at
+the end of a run, and `boot_mips` in the bench rows of riscv64. All
+numbers come from helios (Ryzen 9 9950X) on 2026-12-03 between 02:19 and
+03:14, under the load of other cards (load average 9 to 37 of 32
+threads), with the bench pin of #1205 and one VM at a time. Work folder
+`/home/vmlab/src/stc/b1533`.
+
+## What the card holds
+
+- `src/exec/stats.rs`: `Stats`, the counts of one hart. Aliases (a
+  translation of a `(physical PC, context)` that the hart translated
+  before at another virtual PC, and those in U-mode), the time of the
+  translations and of the compiles (`Instant` around `translate` and
+  `jit::compile`), the blocks and instructions of the interpreter, the
+  stops by kind (`StopKind`: AMO, `lr`, `sc`, `fence`, CSR, `sfence.vma`,
+  `mret`/`sret`, `wfi`, `ecall`, `ebreak`, illegal, fault) at a block head
+  (the stop is the first instruction of its block) and at a block end, CSR
+  accesses by number (writes, and accesses that only read), `sfence.vma`
+  by operands (none, ASID, address, both), the SBI timer calls (an
+  `ecall` from S-mode with `a7` the `TIME` extension and `a6` 0, or the
+  legacy extension 0), and the histogram of runs per block.
+- `exec/jit.rs`: `JitCounts` gains the drops of the whole fast TLB by
+  cause (a change of level or of the key of a level, an epoch of `mmu`,
+  `satp`, the host mapping or kind of memory) and the bytes and the
+  resets of the code region.
+- `Cpu::jit_line` renders the counts. Its start is the line of aarch64
+  (`bench/lib.py`'s `JIT_REPORT`: instructions, interpreter, compiled,
+  refused, bytes, resets, compile time), so `run.py` keeps the last line
+  of each riscv64 run in `env.jit_reports`. With `histogram` it walks the
+  store for the runs per block.
+- `vmlab-hv-vmm`: the riscv64 vCPU logs `vcpu N: JIT: …` every 10^9
+  instructions with the JIT on, as aarch64 does, and at the exit of the VM
+  (`RiscvVirt::report_end`, from `Vm::wait`) the line of the whole run with
+  the runs per block. With `VMLAB_HV_BOOT_INSTRUCTIONS` it also writes
+  `boot instructions: N I`, the instructions the hart retired whatever
+  `mcountinhibit` says (`Cpu::executed`, C10).
+- `bench/run.py`: `measures_boot_mips` takes every riscv64 VM template
+  boot without a probe (not `flat-rv64gc`): the run quits at agent ready
+  and reads `boot instructions`, as the aarch64 Debian boots do. The debug
+  port's `read_registers` gives `minstret`, which Linux inhibits early in a
+  boot, so it is not used for riscv64.
+
+What the histogram counts: the runs of a block that the loop starts (the
+interpreter, or an entry into its compiled code from `run_block`) and the
+jump-cache misses served with it. A run reached by a linked jump or a hit
+of the jump cache inside compiled code is not counted per block (the
+`chained` and jump-cache-hit totals of the line are those runs). So the
+share of blocks with one run is an upper bound of the blocks that run
+once, not a measure of it: C7's decision needs a count inside compiled
+code if it rests on this.
+
+The cost of the counters: two clock reads per translation and compile
+(W1c: about 0.3 s of a boot), one map insert per translation for the
+aliases, and a counter add on each stop. The alias map holds one entry
+of 24 bytes per distinct `(physical PC, context)` (est. 100 to 200 MB at
+the 4 million blocks of a Fedora boot, beside a block store of GBs, K5);
+`Cpu::flush` empties it with the store. C4, which keys the store by
+physical PC, makes it unneeded.
+
+## Tests in `ci::check`
+
+- `exec::stats::tests`: the bucket of a run count, the alias rule (same
+  PC, another PC, another context, after a flush), the two SBI timer
+  calls, the top CSRs.
+- `tests/stats.rs`:
+  `the_stops_are_counted_by_kind_at_a_block_head_and_at_its_end` runs a
+  loop of a CSR read at a block head, a CSR write and an AMO at a block
+  end, `sfence.vma` without and with an address, three times, with the JIT
+  on and off, and checks every count, the CSR numbers, the `sfence.vma`
+  kinds, the interpreter's instructions and the histogram;
+  `the_jit_line_starts_as_the_line_of_aarch64_and_names_every_count`
+  checks the line.
+- `bench/test_bench.py`: `measures_boot_mips` for the riscv64 templates
+  (not `flat-rv64gc`, not with a probe, not another suite or QEMU), and
+  the riscv64 line read by `JIT_REPORT`.
+
+## The counts of the three boots
+
+The line at agent ready of the bench's boot suite (the run quits there),
+release build of this card at `e43864a7`, one vCPU, 2 GiB. Debian and
+Ubuntu: the median run of three by boot time, with the range of the three
+where it matters. Fedora: repeats 1 and 2 (repeat 3 went to emergency
+mode, below).
+
+| | debian-13 | fedora-42 | ubuntu-24.04 |
+|---|---|---|---|
+| Boot to agent ready (s) | 62.6 | 136.4 | 132.9 |
+| Instructions | 21.10 G (20.81 to 21.35) | 34.92 G, 36.17 G | 35.15 G (35.15 to 38.18) |
+| boot_mips | 337 | 256, 261 | 264 |
+| Translations | 5.15 M | 7.52 M | 7.36 M |
+| of them aliases | 1.68 M (32.6 %) | 3.18 M (42.3 %) | 3.04 M (41.3 %) |
+| aliases in U-mode | 99.97 % | 99.99 % | 99.98 % |
+| Translation time | 7.18 s | 12.35 s | 12.04 s |
+| Compiles, and their time | 2.74 M, 3.73 s | 5.02 M, 7.38 s | 4.79 M, 7.03 s |
+| Blocks in the store | 2.33 M | 4.09 M | 3.94 M |
+| Blocks run by the interpreter (instructions) | 20.4 M | 37.0 M | 28.0 M |
+| Runs of compiled code | 42.6 M | 84.8 M | 62.4 M |
+| Jump-cache hits, misses served | 506 M, 43.2 M | 946 M, 127 M | 807 M, 75.6 M |
+| Inline accesses, fast TLB misses (rate) | 5.84 G, 95.9 M (1.6 %) | 11.63 G, 240 M (2.1 %) | 10.35 G, 160 M (1.5 %) |
+| Fast TLB drops: level, epoch, `satp` | 2.37 M, 516 k, 12.6 k | 3.76 M, 907 k, 62.8 k | 2.73 M, 600 k, 34.8 k |
+| `sfence.vma`: all, ASID, page, page and ASID | 11.3 k, 1.2 k, 470 k, 33.2 k | 3.2 k, 1.7 k, 843 k, 58.5 k | 1.8 k, 2.0 k, 558 k, 38.1 k |
+| SBI timer calls | 27.1 k (25.5 to 28.4) | 224 k, 230 k | 66.9 k (60.3 to 67.1) |
+
+Stops, in millions, at a block head / at a block end (the same runs):
+
+| | debian-13 | fedora-42 | ubuntu-24.04 |
+|---|---|---|---|
+| CSR | 13.32 / 8.64 | 26.07 / 20.12 | 17.54 / 12.92 |
+| AMO | 0.71 / 7.08 | 1.33 / 14.85 | 0.47 / 10.25 |
+| `lr` | 0.51 / 1.40 | 0.02 / 3.57 | 1.26 / 2.43 |
+| `sc` | 1.40 / 0.86 | 2.75 / 1.50 | 2.97 / 1.31 |
+| `fence` (W before R) | 1.23 / 0.17 | 3.15 / 0.42 | 2.29 / 0.25 |
+| `sfence.vma` | 0.47 / 0.05 | 0.31 / 0.59 | 0.07 / 0.53 |
+| `mret`/`sret` | 0.00 / 0.47 | 0.00 / 1.21 | 0.00 / 0.85 |
+| `ecall` | 0.01 / 0.33 | 0.01 / 0.80 | 0.01 / 0.65 |
+| access fault | 0.02 / 0.06 | 0.07 / 0.09 | 0.04 / 0.07 |
+| All at a head | 17.7 | 33.7 | 24.6 |
+
+The CSRs (C2's H1c), Debian: writes of `sstatus` 15.9 M (`csrs`/`csrc`
+of SUM and SIE around every user access and every critical section),
+`sscratch` 1.26 M, `sepc` 0.43 M; reads of `sstatus` 1.90 M, `scause`,
+`sscratch`, `stval` and `sepc` 0.43 to 0.44 M each, `mscratch` 0.19 M.
+Fedora and Ubuntu have the same order, with `sstatus` writes at 30.3 M and
+20.0 M; Fedora reads `mscratch` (0x340) 1.57 M times, second after
+`sstatus`, from OpenSBI's M-mode trap entry of its 224 k timer calls.
+
+Runs per block (the histogram, above for what it counts), of the blocks
+of the whole boot:
+
+| | debian-13 | fedora-42 | ubuntu-24.04 |
+|---|---|---|---|
+| Blocks | 2.36 M | 4.10 M | 3.96 M |
+| One run from the loop | 72.9 % | 73.8 % | 76.1 % |
+| Fewer than 8 | 90.9 % | 91.4 % | 92.7 % |
+| Fewer than 16 | 94.1 % | 94.0 % | 95.2 % |
+
+Debian at two vCPUs (three runs): 21.7, 21.8 and 22.0 G instructions of
+both harts to agent ready, boot_mips 426, 452 and 450.
+
+## The counts of the W2 probe
+
+The fork-and-exec probe of W2 (400 runs of `/bin/true`, 200 of `ls /`)
+after agent ready, one run per template. The window is the difference of
+vCPU 0's periodic JIT lines, the last before agent ready and the first a
+second after the probe ended; the lines come every 10^9 instructions, so
+the window is a few seconds wider than the probe. Ubuntu wrote no
+periodic line after its probe: its window ends at the line of the end of
+the run and holds the guest's shutdown.
+
+| | debian-13 | fedora-42 | ubuntu-24.04 |
+|---|---|---|---|
+| `/bin/true` x400, `ls /` x200 (s, guest clock) | 25, 14 | 34, 19 | 34, 13 |
+| Window (s), probe (s) | 44.9, 40.0 | 77.6, 55.0 | 84.5, 47.0 |
+| Instructions | 3.00 G | 5.00 G | 3.30 G |
+| Translations | 3.97 M | 4.27 M | 4.25 M |
+| of them aliases | 3.39 M (85.5 %) | 3.58 M (83.8 %) | 3.48 M (81.9 %) |
+| Translation, compile time (s) | 8.29, 6.18 | 9.12, 7.19 | 8.47, 6.63 |
+| Compiles | 4.16 M | 4.78 M | 4.56 M |
+| Blocks run by the interpreter | 8.56 M | 13.64 M | 7.60 M |
+| Runs of compiled code | 20.7 M | 38.0 M | 22.4 M |
+| Fast TLB misses / inline accesses | 3.2 % | 4.5 % | 5.2 % |
+| Fast TLB drops: level, epoch, `satp` | 1.14 M, 309 k, 9.3 k | 1.48 M, 542 k, 30.0 k | 805 k, 326 k, 16.1 k |
+| `sfence.vma` page, page and ASID | 288 k, 20.2 k | 503 k, 36.0 k | 301 k, 23.1 k |
+| SBI timer calls | 22.2 k | 121 k | 36.7 k |
+| CSR stops, head / end | 5.96 M / 3.21 M | 9.74 M / 7.07 M | 5.13 M / 3.40 M |
+| AMO stops, head / end | 0.47 M / 4.16 M | 0.85 M / 7.67 M | 0.16 M / 3.88 M |
+
+The alias share and the translation time agree with W2 (68 to 95 %, 22 to
+41 % of the time): translation with compile is 32 % of Debian's window.
+
+## Rows
+
+`bench/run.py --backend vmlab-hv --arch riscv64 --suite boot
+--timeout-scale 3 --vcpus V --repeats 3 --guest G`, the bench pin of #1205
+(no `--cpus`), recorded in `bench/history/riscv64.jsonl` as the before
+rows of 3c. The host was not quiet (M1c asked for a quiet hour; none came
+in the window of this card): the load average was 9 to 12 for the Debian
+rows and rose to 15 to 37 for the rest.
+
+| Build | Template | vCPUs | Boot to agent ready (s) | Median | boot_mips (median) |
+|---|---|---|---|---|---|
+| base `b5dc0e48` (`next`) | debian-13 | 1 | 76.4, 58.6, 59.0 | 59.0 | not counted |
+| C1 `e43864a7` | debian-13 | 1 | 57.0, 62.6, 65.0 | 62.6 | 365, 337, 328 (337) |
+| C1 | ubuntu-24.04 | 1 | 142.7, 132.9, 121.0 | 132.9 | 268, 264, 291 (268) |
+| C1 | debian-13 | 2 | 51.0, 48.3, 48.8 | 48.8 | 426, 452, 450 (450) |
+| C1 | fedora-42 | 1 | 136.4, 138.7, emergency mode | no row | 256, 261 |
+
+The base and C1 Debian rows overlap (58.6 to 76.4 s against 57.0 to
+65.0 s): the counters cost less than the spread of the host. The probe
+runs (one each, with `--probe`) are in the history too, as
+`boot_to_agent_ready` rows of one sample.
+
+- **F1.** Fedora repeat 3 went to emergency mode (`Dependency failed for
+  local-fs.target`), C7's and C10's F1 and the design's M1b at a load of
+  15. It was stopped by hand, so the Fedora configuration wrote no row.
+  A second run of the configuration at 03:03 (load 18 to 37) went to
+  emergency mode in its first repeat and was stopped the same way. No
+  Fedora row was recorded. The counts above are from the two boots that
+  reached agent ready.
+- **F2.** `bench/run.py` does not see a VM that exits while it waits for
+  the agent: `VmSession.exit_code` reads `Popen.returncode` without a
+  `poll`, so a killed VM leaves the bench waiting out the deadline (1800 s
+  times `--timeout-scale`). The bench was stopped by hand. Not fixed here.
+
+## Sources
+
+None beyond the design and the documents of the riscv64 SBI (the `TIME`
+extension's ID and `sbi_set_timer`, and the legacy `set_timer` of
+extension 0). No QEMU source was read (X1), no GPL emulator was used
+(X2).
