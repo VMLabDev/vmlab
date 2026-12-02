@@ -45,7 +45,7 @@ mod check;
 mod jit;
 mod stats;
 pub use jit::JitCounts;
-pub use stats::{CsrCounts, RUN_BUCKETS, STOP_KIND_NAMES, STOP_KINDS, StopKind, Stats, run_bucket};
+pub use stats::{CsrCounts, RUN_BUCKETS, STOP_KIND_NAMES, STOP_KINDS, Stats, StopKind, run_bucket};
 use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Place};
 use vmlab_hv_tcg_ir::native::block::Event;
 use vmlab_hv_tcg_ir::native::{Graph, HelperFn, Operation, ScalarId, ScalarType, dce, schedule};

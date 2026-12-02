@@ -3,7 +3,8 @@
 //! `sfence.vma` by kind, and the runs per block, with the JIT forms on and
 //! off.
 use vmlab_hv_tcg::FlatMemory;
-use vmlab_hv_tcg_rv64::{Cpu, Exception, Exit, StopKind, Trap};
+use vmlab_hv_tcg_rv64::exec::StopKind;
+use vmlab_hv_tcg_rv64::{Cpu, Exception, Exit, Trap};
 
 const BASE: u64 = 0x8000_0000;
 const DATA: u64 = BASE + 0x2000;

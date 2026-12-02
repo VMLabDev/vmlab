@@ -855,18 +855,16 @@ impl<M: Memory> Cpu<M> {
             let made = compile(&mut forms.jit, block, key.0, key.3);
             self.stats.compile_ns += started.elapsed().as_nanos() as u64;
             self.stats.compiles += 1;
-            block.compiled = Some(made.unwrap_or_else(
-                || {
-                    Box::new(Compiled {
-                        owner,
-                        frame: Box::new([]),
-                        ops: Vec::new(),
-                        entry: None,
-                        instructions: 0,
-                        checks: 0,
-                    })
-                },
-            ));
+            block.compiled = Some(made.unwrap_or_else(|| {
+                Box::new(Compiled {
+                    owner,
+                    frame: Box::new([]),
+                    ops: Vec::new(),
+                    entry: None,
+                    instructions: 0,
+                    checks: 0,
+                })
+            }));
         }
         let compiled: *mut Compiled = &mut **block.compiled.as_mut()?;
         // SAFETY: the block lives in the store for the whole run.
