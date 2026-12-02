@@ -264,6 +264,11 @@ is not true yet.
 `just asahi-z16` in `hv/` runs the proof by hand, with the same
 `FEDORA_ASAHI_PACKAGE`.
 
+Card #1517 changed this: `ci::hv-gate` builds the disk and runs the test
+again, from the copy of the package in `asahi-g1/fedora` of the gate's cache
+(on helios `/var/build/cache/vmlab/stc/.ci-cache/asahi-g1/fedora/`), and U7
+holds. F9 and F10 stay open, so a run of the gate can still wait on them.
+
 ## Lines of the kernel log outside T1
 
 What the kernel log of run 4 names as an error, none of it a T1 device,
