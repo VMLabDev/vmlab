@@ -2279,9 +2279,11 @@ The alias share and the translation time agree with W2 (68 to 95 %, 22 to
 `bench/run.py --backend vmlab-hv --arch riscv64 --suite boot
 --timeout-scale 3 --vcpus V --repeats 3 --guest G`, the bench pin of #1205
 (no `--cpus`), recorded in `bench/history/riscv64.jsonl` as the before
-rows of 3c. The host was not quiet (M1c asked for a quiet hour; none came
-in the window of this card): the load average was 9 to 12 for the Debian
-rows and rose to 15 to 37 for the rest.
+rows of 3c. The host was not quiet. M1c asks for a quiet hour, and none
+came in the window of this card: the rows' `env` records a load average of
+9 to 12 for the Debian rows and 11 to 14 for the Ubuntu and two-vCPU rows.
+Whether these loaded rows are accepted as the 3c baseline is for the board
+leader (F3).
 
 | Build | Template | vCPUs | Boot to agent ready (s) | Median | boot_mips (median) |
 |---|---|---|---|---|---|
@@ -2292,9 +2294,16 @@ rows and rose to 15 to 37 for the rest.
 | C1 | fedora-42 | 1 | 136.4, 138.7, emergency mode | no row | 256, 261 |
 
 The base and C1 Debian rows overlap (58.6 to 76.4 s against 57.0 to
-65.0 s): the counters cost less than the spread of the host. The probe
-runs (one each, with `--probe`) are in the history too, as
-`boot_to_agent_ready` rows of one sample.
+65.0 s): the counters cost less than the spread of the host. The three
+W2 probe runs (one sample each, at loads up to 33) are not in the history:
+`check.py` compares the newest row of each guest and workload with the one
+before it and does not tell a probe run from a boot run, so they would
+have become the baselines of C2 to C7. Their counts are above.
+
+Five of the seven rows say `"dirty": true`. The checkout was clean at
+`e43864a7`; each configuration after the first saw the history file that
+the bench itself had appended to (`run.py`'s `git status` check). The code
+built and run is that of the commit.
 
 - **F1.** Fedora repeat 3 went to emergency mode (`Dependency failed for
   local-fs.target`), C7's and C10's F1 and the design's M1b at a load of
@@ -2307,6 +2316,16 @@ runs (one each, with `--probe`) are in the history too, as
   the agent: `VmSession.exit_code` reads `Popen.returncode` without a
   `poll`, so a killed VM leaves the bench waiting out the deadline (1800 s
   times `--timeout-scale`). The bench was stopped by hand. Not fixed here.
+- **F3. A second try at quieter rows failed.** At 03:40 the load average
+  was 8 to 11, so the C1 rows were run again from a clean checkout at
+  `e0c4b8fb` (the history file reset between configurations, so no row
+  would be dirty). The load rose to 24 within two minutes: Debian
+  repeat 1 took 122.8 s to agent ready (boot_mips 183, against 57.0 to
+  65.0 s above), and repeat 2 went to emergency mode (`Timed out waiting
+  for device`, `boot-efi.mount`, `local-fs.target`). The run was stopped
+  and wrote no row. The rows above stay as the before rows of 3c unless
+  the board leader asks for a run at a quiet hour, which a later card can
+  add with the same command.
 
 ## Sources
 
