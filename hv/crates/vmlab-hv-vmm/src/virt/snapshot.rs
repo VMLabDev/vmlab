@@ -101,11 +101,11 @@ impl SavedCpu {
     pub(crate) fn of(state: &State) -> Self {
         let nzcv = state.nzcv();
         let flags = (0..4).rev().map(|bit| u128::from(nzcv >> bit & 1));
-        let slots = state.slots[..FLAG_SLOT]
-            .iter()
-            .copied()
-            .chain(flags)
-            .chain(state.slots[AFTER_FLAGS..slot::ARCHITECTURAL].iter().copied());
+        let slots = state.slots[..FLAG_SLOT].iter().copied().chain(flags).chain(
+            state.slots[AFTER_FLAGS..slot::ARCHITECTURAL]
+                .iter()
+                .copied(),
+        );
         Self {
             version: CPU_VERSION,
             model: state.system.model.name.into(),

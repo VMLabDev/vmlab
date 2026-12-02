@@ -190,7 +190,11 @@ fn the_copies_follow_the_keys_the_enables_and_the_level() {
     let mut plain = State::reset_as(0, &V8_5);
     plain.system.regs[sysreg::index("APIAKeyLo_EL1")] = 0x1111;
     plain.refresh();
-    assert!(plain.slots[slot::ARCHITECTURAL..].iter().all(|copy| *copy == 0));
+    assert!(
+        plain.slots[slot::ARCHITECTURAL..]
+            .iter()
+            .all(|copy| *copy == 0)
+    );
 }
 
 #[test]
@@ -223,7 +227,10 @@ fn the_hint_forms_sign_and_check_inline_as_the_helper_does() {
             for _ in 0..2 {
                 cpu.state = start.clone();
                 let stop = cpu.run(100);
-                assert!(matches!(stop, Stop::Budget), "round {round} {mode:?}: {stop:?}");
+                assert!(
+                    matches!(stop, Stop::Budget),
+                    "round {round} {mode:?}: {stop:?}"
+                );
                 assert_eq!(cpu.state.pc(), CODE + 4 * hints.len() as u64);
                 let got = [
                     cpu.state.x(16),
