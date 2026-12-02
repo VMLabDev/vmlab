@@ -956,6 +956,13 @@ impl VmShared {
         self.snapshot_op.lock()
     }
 
+    /// Whether a snapshot operation (or another holder of its lock) has the
+    /// machine now. A load puts the clock back before the devices, so a
+    /// device polled in between counts from a time that is not its own.
+    pub(crate) fn snapshot_busy(&self) -> bool {
+        self.snapshot_op.is_locked()
+    }
+
     /// Pause the vCPUs and wait until every one has left KVM_RUN. Returns
     /// the run state the machine had, for the header and for
     /// [`VmShared::finish_snapshot`]. The caller holds the snapshot-op

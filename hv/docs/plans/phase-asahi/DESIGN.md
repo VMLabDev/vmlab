@@ -823,8 +823,8 @@ D2 asks that the design stops where only an Apple binary could answer.
   `hv/scripts/asahi-fedora.sh` pins the package by URL and sha256, and
   `ci::hv-gate` keeps it in `asahi-g1/fedora` of its cache directory, checks
   the sum at each run and downloads it only when no copy is there (card
-  #1517). The gate builds the disk but does not run the Z16 test yet,
-  because of F9 and F10 of `Z16-REPORT.md` (card #1519).
+  #1517). The gate builds the disk and runs the Z16 test since F9 and F10
+  of `Z16-REPORT.md` are fixed (card #1519).
 - **U8.** The instruction count of each boot and the host load of eight
   idle vCPUs. Z2 and Z5. Settled at EL1 in `Z2-REPORT.md`: Linux reaches
   its initramfs shell after 1.5 billion instructions at 1 vCPU and 15.5
