@@ -28,7 +28,24 @@ pub mod slot {
     pub const V0: usize = 38;
     pub const FPCR: usize = 70;
     pub const FPSR: usize = 71;
-    pub const COUNT: usize = 72;
+    /// The slots of the architectural state: those that a snapshot keeps.
+    /// The slots after them are copies that `State::refresh` makes.
+    pub const ARCHITECTURAL: usize = 72;
+    /// Copies of the two instruction keys of pointer authentication,
+    /// APIAKey and APIBKey, low and high half, and of the code field of
+    /// each in each half of the address space (bit 55 of a pointer clear,
+    /// set) in the regime of the level now: the bits that hold the code,
+    /// from the top (55 with a tag, else 63) to the bottom (64 - TxSZ), or
+    /// zero where SCTLR does not enable the key. `State::refresh` writes
+    /// them from the system registers, and no block writes them: a block
+    /// signs and checks with them inline (card 1528, `lift::pauth`).
+    pub const PAC_IA_LO: usize = 72;
+    pub const PAC_IA_HI: usize = 73;
+    pub const PAC_IB_LO: usize = 74;
+    pub const PAC_IB_HI: usize = 75;
+    pub const PAC_IA_FIELD: usize = 76;
+    pub const PAC_IB_FIELD: usize = 78;
+    pub const COUNT: usize = 80;
     /// The slots of one word, bit `n` for the slot `n`: every slot but
     /// those of V0 to V31. Their high halves are 0 in every state, which
     /// compiled code counts on (`jit::Shape::narrow`, 3e card #1213).
@@ -115,6 +132,14 @@ static SLOTS: [Slot; slot::COUNT] = [
     bits("v31", 128),
     bits("fpcr", 32),
     bits("fpsr", 32),
+    bits("pac_ia_lo", 64),
+    bits("pac_ia_hi", 64),
+    bits("pac_ib_lo", 64),
+    bits("pac_ib_hi", 64),
+    bits("pac_ia_field0", 64),
+    bits("pac_ia_field1", 64),
+    bits("pac_ib_field0", 64),
+    bits("pac_ib_field1", 64),
 ];
 
 /// The register file that every aarch64 block reads and writes.
@@ -332,6 +357,18 @@ impl State {
         self.context.lse2 = self.system.model.extensions.contains(Extensions::LSE2);
         self.context.naa = self.context.lse2 && sctlr & crate::sysreg::sctlr::NAA != 0;
         self.context.guest = !host && self.has_el2();
+        self.refresh_pac();
+    }
+
+    /// Bring the copies of the instruction keys and of their code fields
+    /// (`slot::PAC_IA_LO` to `slot::PAC_IB_FIELD + 1`) up to date with the
+    /// system registers and the level (card 1528).
+    pub fn refresh_pac(&mut self) {
+        let copies = crate::helpers::pauth::instruction_copies(self);
+        self.slots[slot::PAC_IA_LO..slot::COUNT]
+            .iter_mut()
+            .zip(copies)
+            .for_each(|(slot, copy)| *slot = copy.into());
     }
 
     /// Whether the current level runs in the regime of EL2 (E6 of phase
@@ -610,6 +647,11 @@ mod tests {
         assert_eq!(SLOTS[slot::V0].name, "v0");
         assert_eq!(SLOTS[slot::V0 + 31].name, "v31");
         assert_eq!(SLOTS[slot::FPSR].name, "fpsr");
+        assert_eq!(SLOTS[slot::ARCHITECTURAL].name, "pac_ia_lo");
+        assert_eq!(SLOTS[slot::PAC_IB_HI].name, "pac_ib_hi");
+        assert_eq!(SLOTS[slot::PAC_IA_FIELD + 1].name, "pac_ia_field1");
+        assert_eq!(SLOTS[slot::PAC_IB_FIELD + 1].name, "pac_ib_field1");
+        assert_eq!(slot::PAC_IB_FIELD + 2, slot::COUNT);
         assert_eq!(SLOTS[slot::FLAGS_KIND].ty, ScalarType::Bits(4));
         assert_eq!(SLOTS[slot::V0].ty, ScalarType::Bits(128));
     }

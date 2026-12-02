@@ -47,6 +47,14 @@ impl PacFunction {
     }
 }
 
+/// The three constants of [`folded_multiply`], which the inline form of
+/// the hint instructions computes with too (card 1528).
+pub const FOLDED_MULTIPLY_CONSTANTS: [u64; 3] = [
+    0xa076_1d64_78bd_642f,
+    0xe703_7ed1_a0b4_28db,
+    0x8ebc_6af0_9c88_c6e3,
+];
+
 /// The PAC function of `apple-m1` (phase asahi C4, card Z22, F3): three
 /// 64-by-64-bit multiplications whose 128-bit products are folded to 64
 /// bits by XOR, over the pointer and the modifier mixed with both halves of
@@ -62,18 +70,16 @@ impl PacFunction {
 /// function than QARMA5. Ours entirely; the constants are odd numbers with
 /// mixed bits and no other meaning.
 pub fn folded_multiply(data: u64, modifier: u64, key_hi: u64, key_lo: u64) -> u64 {
-    const P0: u64 = 0xa076_1d64_78bd_642f;
-    const P1: u64 = 0xe703_7ed1_a0b4_28db;
-    const P2: u64 = 0x8ebc_6af0_9c88_c6e3;
+    let [p0, p1, p2] = FOLDED_MULTIPLY_CONSTANTS;
     let fold = |a: u64, b: u64| {
         let product = u128::from(a) * u128::from(b);
         product as u64 ^ (product >> 64) as u64
     };
     let x = data ^ key_lo;
     let y = modifier ^ key_hi;
-    let a = fold(x ^ P0, y ^ P1);
-    let b = fold(a ^ y ^ P2, x ^ P1) ^ x;
-    fold(b ^ key_hi ^ P0, y ^ key_lo ^ P2) ^ b
+    let a = fold(x ^ p0, y ^ p1);
+    let b = fold(a ^ y ^ p2, x ^ p1) ^ x;
+    fold(b ^ key_hi ^ p0, y ^ key_lo ^ p2) ^ b
 }
 
 /// What the ID field of the model says beyond FEAT_PAuth
@@ -507,6 +513,51 @@ pub fn controls(state: &State) -> Option<Controls> {
 
 /// EnIA, EnIB, EnDA and EnDB of SCTLR.
 const ENABLES: u64 = 1 << 31 | 1 << 30 | 1 << 27 | 1 << 13;
+
+/// What the register slots `slot::PAC_IA_LO` to `slot::PAC_IB_FIELD + 1`
+/// copy (card 1528), in their order: the low and the high half of APIAKey
+/// and of APIBKey, then for each of the two keys its code field in the
+/// half of the address space with bit 55 clear and in the one with bit 55
+/// set, in the regime of the level now. A field is its bits, from the top
+/// (55 where TCR has a tag for instruction addresses in the half, else 63)
+/// down to the bottom (64 - TxSZ of the half); it is zero where SCTLR does
+/// not enable the key, and all is zero on a model without pointer
+/// authentication. An instruction that signs, checks or strips with an
+/// instruction key needs nothing else of the state.
+pub fn instruction_copies(state: &State) -> [u64; 8] {
+    let Some(controls) = controls(state) else {
+        return [0; 8];
+    };
+    let mut copies = [0; 8];
+    let sctlr = state.sctlr();
+    for (n, key) in [Key::Ia, Key::Ib].into_iter().enumerate() {
+        let (lo, hi) = key.rows();
+        copies[2 * n] = state.system.regs[lo];
+        copies[2 * n + 1] = state.system.regs[hi];
+        let enabled = key.enable().is_some_and(|bit| sctlr >> bit & 1 != 0);
+        for upper in [false, true] {
+            if !enabled {
+                continue;
+            }
+            let pointer = u64::from(upper) << 55;
+            let top = if controls.tbi(pointer, false) { 55 } else { 63 };
+            copies[4 + 2 * n + usize::from(upper)] = field_mask(top, controls.bottom(upper));
+        }
+    }
+    copies
+}
+
+/// Whether a block signs and checks with the instruction keys inline
+/// (card 1528, `lift::pauth`): the model computes `folded_multiply` and
+/// has FEAT_PAuth without PAuth2 or FPAC (`apple-m1`). Its ID registers
+/// do not change, so neither does the answer for a CPU.
+pub fn inline_instruction_keys(state: &State) -> bool {
+    controls(state).is_some_and(|controls| {
+        controls.function == PacFunction::FoldedMultiply
+            && !controls.level.pauth2
+            && !controls.level.fpac
+    })
+}
 
 /// One PAC instruction on `pointer` with `modifier`, as the state of the
 /// CPU says: its keys, the enable bit of the key in the SCTLR of the
