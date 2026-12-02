@@ -1480,8 +1480,12 @@ struct Interrupts {
     local: Option<Arc<Mutex<LocalController>>>,
     /// The line of the DWC2, of the Pi 3B and of group B3, and the line of
     /// the MPHI beside it on the Pi 3B (B3 has no MPHI).
-    usb: Option<(Arc<dyn IrqLine>, Option<Arc<dyn IrqLine>>)>,
+    usb: Option<UsbLines>,
 }
+
+/// The line of a DWC2, and the line of the MPHI beside it where the board
+/// has one.
+type UsbLines = (Arc<dyn IrqLine>, Option<Arc<dyn IrqLine>>);
 
 /// The GIC-400 of the Pi 4B, and its wiring (RD2).
 fn gic_interrupts(
