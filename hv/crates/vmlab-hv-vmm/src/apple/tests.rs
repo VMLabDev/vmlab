@@ -1047,6 +1047,126 @@ fn the_port_controllers_answer_on_the_first_i2c_bus_and_come_back_from_a_snapsho
     assert_eq!(read32(map::PIPEHANDLER[1] + 0x20), 0x9332);
 }
 
+/// Card #1529 (Z14's F3): each `atc-phy` of the ADT has every tunable that
+/// m1n1 requires of a T8103, one entry that changes nothing; and the blocks
+/// that mainline's `phy-apple-atc` and `dwc3-apple` drive answer at the
+/// addresses of the Linux tree with what those drivers wait on, through a
+/// snapshot and a reset.
+#[test]
+fn the_type_c_phy_of_each_port_has_the_blocks_and_tunables_of_mainlines_drivers() {
+    use vmlab_hv_devices::apple::atcphy;
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path());
+    let back = adt::decode(&adt::encode(&tree(&desc)).unwrap()).unwrap();
+    for port in 0..2 {
+        let node = back.at(&format!("/arm-io/atc-phy{port}")).unwrap();
+        assert_eq!(node.property("compatible"), Some(&b"atc-phy,t8103\0"[..]));
+        for (name, _) in atcphy::ADT_TUNABLES {
+            let value = node.property(name).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(value, atcphy::adt_tunable(0, 0, 0), "{name}");
+        }
+    }
+    // Every Linux property that m1n1 makes from them gets an entry.
+    for linux in [
+        "apple,tunable-axi2af",
+        "apple,tunable-common-b",
+        "apple,tunable-lane0-usb",
+        "apple,tunable-lane1-usb",
+        "apple,tunable-lane0-cio",
+        "apple,tunable-lane1-cio",
+        "apple,tunable-lane0-dp",
+        "apple,tunable-lane1-dp",
+    ] {
+        assert!(
+            atcphy::ADT_TUNABLES.iter().any(|(_, l)| *l == linux),
+            "{linux}"
+        );
+    }
+
+    let assembled = assemble(&desc).unwrap();
+    let shared = &assembled.shared;
+    let virt = shared.virt.get().unwrap();
+    let bus = shared.mmio_bus();
+    let write32 = |address: u64, value: u32| bus.write(address, &value.to_le_bytes());
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    for port in 0..2 {
+        let core = map::ATC_CORE[port];
+        // `atcphy_power_on`: small, then big, each acknowledged at once.
+        write32(
+            core + atcphy::ATCPHY_POWER_CTRL,
+            atcphy::ATCPHY_POWER_SLEEP_SMALL,
+        );
+        assert_eq!(read32(core + atcphy::ATCPHY_POWER_STAT) & 3, 1);
+        write32(core + atcphy::ATCPHY_POWER_CTRL, 3 | 1 << 3);
+        assert_eq!(read32(core + atcphy::ATCPHY_POWER_STAT) & 3, 3);
+        // The BIST of host mode finds lane 0 ready.
+        assert_eq!(
+            read32(core + atcphy::ACIOPHY_TOP_PHY_STAT),
+            atcphy::ACIOPHY_TOP_PHY_STAT_LN0_UNK0
+        );
+        // `atcphy_pipehandler_lock`.
+        let pipe = map::PIPEHANDLER[port];
+        write32(
+            pipe + atcphy::PIPEHANDLER_LOCK_REQ,
+            atcphy::PIPEHANDLER_LOCK_EN,
+        );
+        assert_eq!(read32(pipe + atcphy::PIPEHANDLER_LOCK_ACK), 1);
+        // The tunables' blocks and `dwc3-apple` keep what is written.
+        write32(map::ATC_AXI2AF[port] + 0x3ffc, 0x1234);
+        write32(map::ATC_LPDPTX[port] + 0x4000, 0x10);
+        write32(map::DWC3[port] + 0xcd38, 0x0f80_0f80);
+        assert_eq!(read32(map::ATC_AXI2AF[port] + 0x3ffc), 0x1234);
+        assert_eq!(read32(map::ATC_LPDPTX[port] + 0x4000), 0x10);
+        assert_eq!(read32(map::DWC3[port] + 0xcd38), 0x0f80_0f80);
+    }
+    // The eFuse words that m1n1 reads for the PHYs' fuses.
+    for word in [0x430, 0x434, 0x438, 0x43c] {
+        assert_eq!(read32(atcphy::EFUSE + word), 0);
+    }
+
+    let registry = shared.snapshot_registry().unwrap();
+    let mut sections = Vec::new();
+    for node in &registry.nodes {
+        sections.extend(node.save().unwrap());
+    }
+    virt.save_sections(&mut sections).unwrap();
+    let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
+    for name in [
+        "apple/regs@383000000",
+        "apple/regs@503000000",
+        "apple/regs@382a84000",
+        "apple/regs@380000000",
+        "apple/regs@50228cd00",
+    ] {
+        assert!(names.contains(&name), "{name} in {names:?}");
+    }
+    assembled.reset().unwrap();
+    assert_eq!(read32(map::ATC_CORE[1] + atcphy::ATCPHY_POWER_STAT) & 3, 0);
+    assert_eq!(
+        read32(map::PIPEHANDLER[1] + atcphy::PIPEHANDLER_LOCK_ACK),
+        0
+    );
+    assert_eq!(read32(map::DWC3[1] + 0xcd38), 0);
+    let mut saved = crate::snapshot::SavedSections::default();
+    for (name, bytes) in sections {
+        saved.insert(name, bytes);
+    }
+    virt.restore_sections(&saved).unwrap();
+    for node in &registry.nodes {
+        node.restore(&saved).unwrap();
+    }
+    assert_eq!(read32(map::ATC_CORE[1] + atcphy::ATCPHY_POWER_STAT) & 3, 3);
+    assert_eq!(
+        read32(map::PIPEHANDLER[1] + atcphy::PIPEHANDLER_LOCK_ACK),
+        1
+    );
+    assert_eq!(read32(map::DWC3[1] + 0xcd38), 0x0f80_0f80);
+}
+
 /// Card Z14: the DWC3 of each type C port at the address of the Linux tree,
 /// with its two DARTs; a USB NIC in the first USB 2 root port of port 0;
 /// the xHCI core's DMA reaching RAM only through stream 0 of its first

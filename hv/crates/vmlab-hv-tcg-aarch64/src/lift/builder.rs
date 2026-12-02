@@ -269,6 +269,9 @@ pub struct Builder {
     /// The CPU model has BTI (N16 of phase-aarch64-v8x): `BR` and `BLR`
     /// set PSTATE.BTYPE, so the loop runs them (`Trap::BranchRegister`).
     bti: bool,
+    /// The hint forms of pointer authentication sign and check inline
+    /// (card 1528).
+    inline_pac: bool,
 }
 
 /// The lists of the exits of a block that its translator keeps for the
@@ -347,6 +350,7 @@ impl Builder {
             spare,
             features: Features::SET_3D,
             bti: false,
+            inline_pac: false,
         }
     }
 
@@ -371,6 +375,20 @@ impl Builder {
     /// Whether the CPU model has BTI.
     pub fn bti(&self) -> bool {
         self.bti
+    }
+
+    /// The block is lifted for a CPU whose hint forms of pointer
+    /// authentication sign and check inline, with the copies of the keys
+    /// in register slots (card 1528, `helpers::pauth::
+    /// inline_instruction_keys`). As the sets, it never changes for a CPU.
+    pub fn set_inline_pac(&mut self, inline: bool) {
+        self.inline_pac = inline;
+    }
+
+    /// Whether the hint forms of pointer authentication sign and check
+    /// inline.
+    pub fn inline_pac(&self) -> bool {
+        self.inline_pac
     }
 
     /// Start the instruction at `pc`. The instruction before it is complete.

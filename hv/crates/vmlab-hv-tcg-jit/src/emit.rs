@@ -2270,7 +2270,9 @@ impl Emitter<'_> {
             | GenericKind::Slice { .. }
             | GenericKind::Concat { .. }
             | GenericKind::Unary(Unary::BitNot | Unary::Truncate(_)) => true,
-            GenericKind::Binary(Binary::Add | Binary::Sub) => matches!(ty, ScalarType::Bits(_)),
+            GenericKind::Binary(Binary::Add | Binary::Sub | Binary::Mul) => {
+                matches!(ty, ScalarType::Bits(_))
+            }
             GenericKind::Select => !a.wide,
             _ => false,
         };
@@ -2344,6 +2346,26 @@ impl Emitter<'_> {
                 if dst.wide {
                     self.alu_on(high, RCX, bh);
                 }
+            }
+            GenericKind::Binary(Binary::Mul) => {
+                // The low 128 bits of the product (card 1528): `mul` gives
+                // the whole product of the low words in RDX:RAX, and the
+                // two cross products of a low and a high word add to its
+                // high word. RCX takes them first, RAX holds one of them
+                // until it is added, and RDX carries an immediate operand.
+                let (al, ah) = (self.half(a, false, at), self.half(a, true, at));
+                let (bl, bh) = (self.half(b, false, at), self.half(b, true, at));
+                self.load(RCX, al);
+                let rm = self.rm(bh, RDX);
+                self.asm.imul(RCX, rm);
+                self.load(RAX, ah);
+                let rm = self.rm(bl, RDX);
+                self.asm.imul(RAX, rm);
+                self.asm.alu(Alu::Add, RCX, Rm::Reg(RAX));
+                self.load(RAX, al);
+                let rm = self.rm(bl, RDX);
+                self.asm.mul(rm);
+                self.asm.alu(Alu::Add, RCX, Rm::Reg(RDX));
             }
             GenericKind::Binary(operation) => {
                 // Equal and NotEqual: the two halves of `a ^ b` are zero.
