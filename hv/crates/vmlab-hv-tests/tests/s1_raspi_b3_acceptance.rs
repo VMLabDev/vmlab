@@ -964,7 +964,11 @@ ro4!(
     DESKTOP,
     CM5
 );
-ro4!(ubuntu_server_reaches_agent_ready_on_the_pi_500, UBUNTU, PI500);
+ro4!(
+    ubuntu_server_reaches_agent_ready_on_the_pi_500,
+    UBUNTU,
+    PI500
+);
 ro4!(ubuntu_server_reaches_agent_ready_on_the_cm5, UBUNTU, CM5);
 
 #[test]
