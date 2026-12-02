@@ -106,7 +106,13 @@ const T1_DEVICES: &[&str] = &[
 
 /// Lines of those devices that name an error and are expected, each with
 /// its reason (the allow-list of P6).
-const ALLOWED: &[(&str, &str)] = &[];
+const ALLOWED: &[(&str, &str)] = &[(
+    "macsmc-low-gpio: Failed to locate of_node",
+    "the Asahi kernel's SMC driver has a cell for a second GPIO bank, which the upstream \
+     Linux 7.3.7 tree of the J274 (P7) has no node for: the SMC node there has gpio, reboot \
+     and hwmon only. The MFD core warns and skips the cell; macsmc-gpio binds (gP00). The \
+     line comes from the tree, not from the machine.",
+)];
 
 /// What a T1 device prints when its driver binds.
 const PROBED: &[&str] = &[
