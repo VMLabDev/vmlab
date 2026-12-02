@@ -58,6 +58,11 @@
 //! `usb_keyboard` and `tablet`, a USB keyboard and a tablet are in type C
 //! port 0 (N19), in the two USB 2 root ports of its xHCI core after the
 //! adapter's, and the display's input reaches them.
+//! Card Z15 gives the agent its port (N27, `raspi:RV3`): a description's
+//! `com2` is the second serial port, `serial@235208000` of `t8103.dtsi` on
+//! AIC IRQ 607, with no log, which the trees of the T8103 boards enable.
+//! The guest's tree names it in `/chosen/vmlab,agent-uart`, which m1n1
+//! writes from its variable `chosen.vmlab,agent-uart` in the payloads.
 //!
 //! The boot stage loads the m1n1 Mach-O that the description names as its
 //! kernel (B3, B4), writes the device tree in Apple's format (V4) below it
@@ -144,8 +149,8 @@ use vmlab_hv_firmware::apple::adt::{self, Node, cells64};
 use vmlab_hv_firmware::apple::boot_args::{self, BootArgs};
 use vmlab_hv_firmware::apple::macho;
 use vmlab_hv_proto::machine::{
-    Accel, AppleBoard, Arch, Boot, DiskBus, DisplayDevice, Machine, MachineDescription, Nic,
-    NicAttachment, NicModel, PciAddress,
+    Accel, AppleBoard, Arch, Boot, ComPort, DiskBus, DisplayDevice, Machine, MachineDescription,
+    Nic, NicAttachment, NicModel, PciAddress,
 };
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::timer::Clock;
@@ -174,6 +179,10 @@ pub mod map {
     /// The first serial port, `serial@235200000` of `t8103.dtsi`, which
     /// m1n1 also names as the early port of the T8103 (`src/soc.h`).
     pub const UART0: u64 = 0x2_3520_0000;
+    /// The second serial port, `serial@235208000` of `t8103.dtsi`, which
+    /// the trees of the T8103 boards enable: the agent's port (card Z15,
+    /// N27).
+    pub const UART2: u64 = 0x2_3520_8000;
     /// The AIC, `interrupt-controller@23b100000`.
     pub const AIC: u64 = 0x2_3b10_0000;
     /// The two power manager blocks, `power-management@23b700000` (with
@@ -203,6 +212,7 @@ pub mod map {
     pub const CPU_IMPL_SIZE: u64 = 0x1000;
     /// The interrupts of the AIC (the Linux tree).
     pub const UART0_IRQ: usize = 605;
+    pub const UART2_IRQ: usize = 607;
     pub const WDT_IRQ: usize = 338;
     /// Where the boot stage writes the ADT and the Mach-O, and how much
     /// room the ADT has.
@@ -514,6 +524,8 @@ pub struct Peripherals {
     uart: Arc<Mutex<S5lUart>>,
     /// The host end of the serial port, the console.
     console: Option<HostSocket>,
+    /// The second serial port and its host end, the agent's (card Z15).
+    agent: Option<(Arc<Mutex<S5lUart>>, HostSocket)>,
     /// The 16K pages outside RAM and the devices that were accessed: each
     /// is logged once.
     absent: Mutex<BTreeSet<u64>>,
@@ -549,6 +561,9 @@ impl Peripherals {
     pub(crate) fn reset(&self) -> Result<(), String> {
         let device = |e: vmlab_hv_devices::DeviceError| e.to_string();
         self.uart.lock().reset().map_err(device)?;
+        if let Some((uart, _)) = &self.agent {
+            uart.lock().reset().map_err(device)?;
+        }
         self.wdt.lock().reset().map_err(device)?;
         self.pmgr.lock().reset().map_err(device)?;
         for file in &self.files {
@@ -574,6 +589,13 @@ impl Peripherals {
             let mut bytes = [0u8; uart::FIFO_SIZE];
             let room = uart.can_receive();
             let count = console.read(&mut bytes[..room]);
+            uart.receive(&bytes[..count]);
+        }
+        if let Some((uart, socket)) = &self.agent {
+            let mut uart = uart.lock();
+            let mut bytes = [0u8; uart::FIFO_SIZE];
+            let room = uart.can_receive();
+            let count = socket.read(&mut bytes[..room]);
             uart.receive(&bytes[..count]);
         }
         self.cores.poll();
@@ -679,12 +701,16 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         ));
     }
     validate_virtio(desc)?;
+    let com = |port: &vmlab_hv_proto::machine::SerialPort| port.transport.com_port();
     match desc.ports.as_slice() {
         [] => {}
-        [port] if port.transport.com_port().is_some_and(|com| com.is_com1()) => {}
+        [port] if com(port).is_some() => {}
+        [first, second]
+            if com(first) == Some(ComPort::Com1) && com(second) == Some(ComPort::Com2) => {}
         _ => {
             return Err(invalid(
-                "an apple machine has one port, com1: its first serial port",
+                "an apple machine has two ports, com1, its first serial port, and com2, the \
+                 second, each at most once and in that order",
             ));
         }
     }
@@ -1447,7 +1473,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             })?;
     let mut outputs: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(log)];
     let mut console = None;
-    if let Some(port) = desc.ports.first() {
+    let port_of = |com: ComPort| desc.ports.iter().find(|p| p.transport.com_port() == Some(com));
+    if let Some(port) = port_of(ComPort::Com1) {
         let socket = HostSocket::bind(&port.socket).map_err(|e| {
             VmmError::Other(format!("serial socket {}: {e}", port.socket.display()))
         })?;
@@ -1458,6 +1485,24 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     serial.set_irq(Aic::irq_line(&aic, map::UART0_IRQ));
     let uart = Arc::new(Mutex::new(serial));
     place(map::UART0, uart::SIZE, uart.clone())?;
+    // The second serial port, com2, is the agent's (card Z15, N27): only a
+    // socket, no log. Without com2 its address is absent, as before.
+    let agent = match port_of(ComPort::Com2) {
+        Some(port) => {
+            let socket = HostSocket::bind(&port.socket).map_err(|e| {
+                VmmError::Other(format!("serial socket {}: {e}", port.socket.display()))
+            })?;
+            let mut second = S5lUart::named(
+                SerialOut::new(Box::new(socket.output())),
+                "apple/uart2",
+            );
+            second.set_irq(Aic::irq_line(&aic, map::UART2_IRQ));
+            let second = Arc::new(Mutex::new(second));
+            place(map::UART2, uart::SIZE, second.clone())?;
+            Some((second, socket))
+        }
+        None => None,
+    };
 
     // The power manager with the CPU start block (H6), and its second block.
     let pmgr = Arc::new(Mutex::new(PowerManager::pmgr()));
@@ -1819,10 +1864,15 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let mut nodes = vec![
         DeviceNode::Resettable(aic.clone()),
         DeviceNode::Resettable(uart.clone()),
+    ];
+    if let Some((second, _)) = &agent {
+        nodes.push(DeviceNode::Resettable(second.clone()));
+    }
+    nodes.extend([
         DeviceNode::Resettable(pmgr.clone()),
         DeviceNode::Resettable(wdt.clone()),
         DeviceNode::Plain(Arc::new(Mutex::new(cpu::CoresSnapshot(cores.clone())))),
-    ];
+    ]);
     nodes.extend(
         cpu_impls
             .iter()
@@ -1861,6 +1911,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         apple: Some(Peripherals {
             uart,
             console,
+            agent,
             absent: Mutex::new(BTreeSet::new()),
             aic,
             wdt,

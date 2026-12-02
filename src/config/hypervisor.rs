@@ -382,22 +382,25 @@ fn vm_refusals(
 fn board_refusals(vm: &Vm, board: super::model::Board, arch: Option<&str>, why: &mut Vec<String>) {
     let name = &vm.name;
     let b = board.as_str();
+    let phase = board.phase();
     let mut refuse = |what: &str, fix: &str| {
         why.push(format!(
-            "vm \"{name}\": {what} — a board = \"{b}\" machine does not have it (phase raspi \
-             RV1); {fix}"
+            "vm \"{name}\": {what} — a board = \"{b}\" machine does not have it ({phase}); {fix}"
         ));
     };
     if let Some(arch) = arch.filter(|a| *a != "aarch64") {
         refuse(
             &format!("arch = \"{arch}\""),
-            "a Raspberry Pi is aarch64: set arch = \"aarch64\"",
+            &format!("{} is aarch64: set arch = \"aarch64\"", board.family()),
         );
     }
     if !vm.extra_disks.is_empty() {
         refuse(
             "a second disk",
-            "its one disk is the SD card; remove the `disk {}` blocks",
+            &format!(
+                "its one disk is {}; remove the `disk {{}}` blocks",
+                board.disk()
+            ),
         );
     }
     let has_floppy = vm.floppy.is_some()
@@ -446,12 +449,12 @@ fn board_refusals(vm: &Vm, board: super::model::Board, arch: Option<&str>, why: 
     ];
     for (set, key) in firmware_keys {
         if set {
-            refuse(
-                &format!("`{key}`"),
-                &format!(
-                    "vmlab-hv boots the board from its SD card's boot partition; remove `{key}`"
-                ),
-            );
+            let boots = if board.is_apple() {
+                "vmlab-hv's boot stage loads the m1n1 Mach-O of `m1n1` in place of iBoot"
+            } else {
+                "vmlab-hv boots the board from its SD card's boot partition"
+            };
+            refuse(&format!("`{key}`"), &format!("{boots}; remove `{key}`"));
         }
     }
     if vm.cpu_model.is_some() {
@@ -460,11 +463,17 @@ fn board_refusals(vm: &Vm, board: super::model::Board, arch: Option<&str>, why: 
             "the board's own core is its CPU; remove it",
         );
     }
-    // Group B1 and B2 have no clock chip to start at an instant (RV5).
+    // Group B1 and B2 have no clock chip to start at an instant (RV5); the
+    // M1's SMC gives the guest the host's clock (phase asahi N15).
     if matches!(vm.clock, super::model::Clock::Fixed(_)) {
+        let clock = if board.is_apple() {
+            "the machine's clock is the host's, through its SMC"
+        } else {
+            "the board has no clock chip to start at an instant"
+        };
         refuse(
             "a fixed `clock`",
-            "the board has no clock chip to start at an instant; use clock = \"host\" or \"snapshot\"",
+            &format!("{clock}; use clock = \"host\" or \"snapshot\""),
         );
     }
 }
@@ -482,10 +491,10 @@ fn board_hardware_refusals(
 ) {
     use crate::profiles::AgentTransport;
     let b = board.as_str();
+    let phase = board.phase();
     let mut refuse = |what: &str, fix: &str| {
         why.push(format!(
-            "vm \"{name}\": {what} — a board = \"{b}\" machine does not have it (phase raspi \
-             RV1); {fix}"
+            "vm \"{name}\": {what} — a board = \"{b}\" machine does not have it ({phase}); {fix}"
         ));
     };
     let sizes = board.ram_sizes();
@@ -496,20 +505,27 @@ fn board_hardware_refusals(
             &format!("a {b} is made with {}", list.join(", ")),
         );
     }
-    if !(1..=super::model::Board::CPUS).contains(&h.cpus) {
+    if !(1..=board.cpus()).contains(&h.cpus) {
         refuse(
             &format!("{} vCPUs", h.cpus),
-            &format!("set cpus to at most {}", super::model::Board::CPUS),
+            &format!("set cpus to at most {}", board.cpus()),
         );
     }
     if matches!(
         h.agent_transport,
         AgentTransport::VirtioSerial | AgentTransport::IsaSerial
     ) {
+        let profiles = if board.is_apple() {
+            "the `asahi` profile"
+        } else {
+            "a Raspberry Pi profile (`raspios`, `ubuntu-raspi`)"
+        };
         refuse(
             &format!("agent_transport = \"{}\"", h.agent_transport.as_str()),
-            "use a Raspberry Pi profile (`raspios`, `ubuntu-raspi`), whose agent rides the \
-             board's UART (agent_transport = \"board-uart\")",
+            &format!(
+                "use {profiles}, whose agent rides the board's UART (agent_transport = \
+                 \"board-uart\")"
+            ),
         );
     }
     if h.tpm {
@@ -769,8 +785,9 @@ pub(crate) fn vmlab_vm_launch_refusals(
         let mut why = Vec::new();
         if has_floppy {
             why.push(format!(
-                "vm \"{}\": a floppy drive — a board machine has none (phase raspi RV1)",
-                hardware.name
+                "vm \"{}\": a floppy drive — a board machine has none ({})",
+                hardware.name,
+                board.phase()
             ));
         }
         board_hardware_refusals(&hardware.name, board, hardware, &mut why);

@@ -611,11 +611,11 @@ pub fn resolve_vm(
 
     let board = lab_vm.board.or(template.and_then(|t| t.board));
     // A board's machine is the board: the firmware stage of vmlab-hv boots
-    // it from its SD card, with no firmware a layer could choose.
-    let machine = if board.is_some() {
-        "raspi".to_string()
-    } else {
-        machine
+    // a Raspberry Pi from its SD card, and its boot stage an Apple M1
+    // machine from the m1n1 Mach-O, with no firmware a layer could choose.
+    let machine = match board {
+        Some(board) => board.machine_name().to_string(),
+        None => machine,
     };
     let mut firmware_choice = resolve_firmware(lab_vm, template, profile, &arch);
     if board.is_some() {
@@ -746,7 +746,7 @@ pub fn resolve_vm(
             .cpus
             .or(template.and_then(|t| t.cpus))
             .or(profile.cpus)
-            .unwrap_or(board.map_or(2, |_| Board::CPUS)),
+            .unwrap_or(board.map_or(2, |_| Board::DEFAULT_CPUS)),
         // A board's RAM is one of its sizes (design Q6): the profile's
         // floor applies only when it is one, else the board's default.
         memory: lab_vm

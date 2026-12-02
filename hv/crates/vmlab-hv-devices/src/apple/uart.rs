@@ -102,15 +102,25 @@ pub struct S5lUart {
     irq: Option<Arc<dyn IrqLine>>,
     /// The level that the line was given last.
     level: bool,
+    /// The section of the port in a snapshot: `apple/uart0` for the
+    /// console, `apple/uart2` for the agent's port (card Z15).
+    id: &'static str,
 }
 
 impl S5lUart {
     pub fn new(out: SerialOut) -> Self {
+        Self::named(out, "apple/uart0")
+    }
+
+    /// A port whose snapshot section is `id`: a machine with two ports
+    /// names each (card Z15).
+    pub fn named(out: SerialOut, id: &'static str) -> Self {
         Self {
             state: State::default(),
             out,
             irq: None,
             level: false,
+            id,
         }
     }
 
@@ -246,7 +256,7 @@ impl Resettable for S5lUart {
 /// gone, as on the wire.
 impl Snapshot for S5lUart {
     fn state_id(&self) -> String {
-        "apple/uart0".into()
+        self.id.into()
     }
 
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
@@ -256,9 +266,10 @@ impl Snapshot for S5lUart {
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
         let restored: State = super::load_json(&self.state_id(), state)?;
         if restored.rx.len() > FIFO_SIZE {
-            return Err(DeviceError::State(
-                "apple/uart0: more received bytes than the FIFO holds".into(),
-            ));
+            return Err(DeviceError::State(format!(
+                "{}: more received bytes than the FIFO holds",
+                self.id
+            )));
         }
         self.state = restored;
         // The line takes the level of the restored state.
