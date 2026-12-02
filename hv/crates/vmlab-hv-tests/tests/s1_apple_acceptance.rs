@@ -401,7 +401,11 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         &mut agent,
         "blockdev --getsize64 /dev/nvme0n1p3; btrfs filesystem show / | grep -o 'size [0-9.]*GiB' | head -1; dmesg | grep 'resize device' || true",
     );
-    eprintln!("RO7 2: the root {} grew: {}", root.trim(), grown.trim().replace('\n', "; "));
+    eprintln!(
+        "RO7 2: the root {} grew: {}",
+        root.trim(),
+        grown.trim().replace('\n', "; ")
+    );
 
     // P6: the kernel log.
     let dmesg = ok(&mut agent, "dmesg");
@@ -428,7 +432,10 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
 
     // P6: interrupts, FIQs and IPIs move.
     let before = ok(&mut agent, "cat /proc/interrupts");
-    ok(&mut agent, "for i in 1 2 3 4 5 6 7 8; do (sha256sum /usr/bin/bash >/dev/null &) ; done; sleep 2");
+    ok(
+        &mut agent,
+        "for i in 1 2 3 4 5 6 7 8; do (sha256sum /usr/bin/bash >/dev/null &) ; done; sleep 2",
+    );
     let after = ok(&mut agent, "cat /proc/interrupts");
     for (row, what) in [
         (" AIC ", "the AIC's IRQs"),
