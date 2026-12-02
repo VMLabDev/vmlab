@@ -203,13 +203,75 @@ pub struct GuestDisk {
 }
 
 /// What the leader of a window starts from: the RAM of our machine at the
-/// start of the window above its first `window::LOW` bytes, loaded there,
-/// and the image of its flash: the prelude that puts the registers in place
-/// and copies those first bytes, where QEMU puts its device tree first.
+/// start of the window, in the parts that `window::Layout::loads` gives,
+/// each loaded at its address, and the image of the prelude that puts the
+/// registers in place. On `virt` the prelude is the flash and copies the
+/// first `window::LOW` bytes of RAM, where QEMU puts its device tree first;
+/// on a Raspberry Pi it is loaded into RAM at `window::RASPI_PRELUDE`, and
+/// every CPU resets into it there.
 #[derive(Clone, Debug)]
 pub struct WindowImage {
-    pub ram: PathBuf,
+    pub ram: Vec<(PathBuf, u64)>,
     pub prelude: PathBuf,
+    pub layout: super::window::Layout,
+}
+
+impl WindowImage {
+    /// `-device loader` for each part of RAM.
+    fn loaders(&self) -> Vec<String> {
+        self.ram
+            .iter()
+            .flat_map(|(file, address)| {
+                [
+                    "-device".to_string(),
+                    format!(
+                        "loader,file={},addr={address:#x},force-raw=on",
+                        file.display()
+                    ),
+                ]
+            })
+            .collect()
+    }
+
+    /// The leader of a Raspberry Pi window (phase raspi RO2, card #1526):
+    /// the board's QEMU machine with no firmware and no kernel, its CPUs
+    /// with no EL3, so that they reset at EL2, and no PMU, as vmlab-hv's
+    /// (RK2), and every CPU's reset address at the prelude.
+    fn raspi_machine(&self, cpu: &str) -> Vec<String> {
+        let mut argv: Vec<String> = [
+            "-machine".to_string(),
+            self.layout.name().to_string(),
+            "-global".to_string(),
+            format!("{cpu}-arm-cpu.has_el3=off"),
+            "-global".to_string(),
+            format!("{cpu}-arm-cpu.pmu=off"),
+            "-global".to_string(),
+            format!("{cpu}-arm-cpu.rvbar={:#x}", self.layout.prelude_at()),
+        ]
+        .into_iter()
+        .chain(
+            [
+                "-accel",
+                "tcg",
+                "-icount",
+                "shift=0,sleep=off",
+                "-display",
+                "none",
+                "-monitor",
+                "none",
+                "-device",
+            ]
+            .map(String::from),
+        )
+        .collect();
+        argv.push(format!(
+            "loader,file={},addr={:#x},force-raw=on",
+            self.prelude.display(),
+            self.layout.prelude_at()
+        ));
+        argv.extend(self.loaders());
+        argv
+    }
 }
 
 impl Options {
@@ -226,6 +288,11 @@ impl Options {
     fn machine_with(&self, leader: bool) -> Vec<String> {
         if let Some(raspi) = &self.raspi {
             return raspi.machine("");
+        }
+        if let Some(window) = &self.window
+            && let Some(cpu) = window.layout.board_cpu()
+        {
+            return window.raspi_machine(cpu);
         }
         // A window starts the CPU at EL2, so that its prelude can write every
         // register of EL1 and leave with `ERET` (`oracle::window`).
@@ -247,16 +314,10 @@ impl Options {
             (false, true) => "virt,dtb-randomness=off,gic-version=3,its=off",
         };
         let flash = match &self.window {
-            Some(window) => vec![
-                "-bios".into(),
-                window.prelude.display().to_string(),
-                "-device".into(),
-                format!(
-                    "loader,file={},addr={:#x},force-raw=on",
-                    window.ram.display(),
-                    super::leader::RAM_BASE + super::window::LOW
-                ),
-            ],
+            Some(window) => ["-bios".into(), window.prelude.display().to_string()]
+                .into_iter()
+                .chain(window.loaders())
+                .collect(),
             None => vec![
                 "-drive".into(),
                 format!(
@@ -1086,8 +1147,9 @@ mod tests {
             system: vec![],
             gicv3: false,
             window: Some(WindowImage {
-                ram: "/w/window-3.ram".into(),
+                ram: vec![("/w/window-3.ram".into(), 0x4010_0000)],
                 prelude: "/d/prelude.bin".into(),
+                layout: super::super::window::Layout::Virt,
             }),
             guest: None,
             raspi: None,
@@ -1100,5 +1162,51 @@ mod tests {
             "-bios /d/prelude.bin -device loader,file=/w/window-3.ram,addr=0x40100000,force-raw=on"
         ));
         assert!(!argv.contains("pflash"));
+    }
+
+    #[test]
+    fn the_leader_of_a_raspberry_pi_window_resets_every_cpu_at_el2_into_the_prelude_in_ram() {
+        use super::super::window::Layout;
+        let options = Options {
+            qemu: "qemu-system-aarch64".into(),
+            plugin: "/p/a64lock.so".into(),
+            directory: "/d".into(),
+            cpu: "cortex-a53".into(),
+            ram_mib: 2048,
+            code: PathBuf::new(),
+            vars: PathBuf::new(),
+            system: vec![],
+            gicv3: false,
+            window: Some(WindowImage {
+                ram: vec![
+                    ("/w/low.bin".into(), 0),
+                    ("/w/high.bin".into(), 0x3f00_0000),
+                ],
+                prelude: "/d/prelude.bin".into(),
+                layout: Layout::Raspi4b,
+            }),
+            guest: None,
+            raspi: None,
+        };
+        let argv = options.argv().join(" ");
+        assert!(argv.starts_with(
+            "-machine raspi4b -global cortex-a72-arm-cpu.has_el3=off \
+             -global cortex-a72-arm-cpu.pmu=off -global cortex-a72-arm-cpu.rvbar=0x3ef00000 \
+             -accel tcg -icount shift=0,sleep=off"
+        ));
+        assert!(argv.contains(
+            "-device loader,file=/d/prelude.bin,addr=0x3ef00000,force-raw=on \
+             -device loader,file=/w/low.bin,addr=0x0,force-raw=on \
+             -device loader,file=/w/high.bin,addr=0x3f000000,force-raw=on"
+        ));
+        assert!(!argv.contains("-bios") && !argv.contains("-kernel") && !argv.contains("-m "));
+        assert!(argv.contains(",reads=io,"));
+        let mut b1 = options.clone();
+        b1.window.as_mut().unwrap().layout = Layout::Raspi3b;
+        assert!(
+            b1.argv()
+                .join(" ")
+                .starts_with("-machine raspi3b -global cortex-a53-arm-cpu.has_el3=off")
+        );
     }
 }
