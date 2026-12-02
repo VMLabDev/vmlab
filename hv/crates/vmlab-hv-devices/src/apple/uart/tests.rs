@@ -206,7 +206,11 @@ fn a_byte_the_host_end_refuses_waits_in_the_transmit_fifo_and_leaves_later() {
     assert_eq!(read(&mut uart, UFSTAT) & UFSTAT_TXFULL, UFSTAT_TXFULL);
     assert!(!high(&line), "no interrupt while the FIFO holds bytes");
     uart.transmit();
-    assert_eq!(read(&mut uart, UFSTAT) & UFSTAT_TXFULL, UFSTAT_TXFULL, "no room yet");
+    assert_eq!(
+        read(&mut uart, UFSTAT) & UFSTAT_TXFULL,
+        UFSTAT_TXFULL,
+        "no room yet"
+    );
     *slow.room.lock() = 5;
     uart.transmit();
     assert_eq!(
