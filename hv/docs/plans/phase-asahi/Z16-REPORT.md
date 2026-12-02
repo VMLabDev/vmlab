@@ -164,7 +164,7 @@ one clean pass of every item at a recorded exit 0.
 | 1 | the serial console and `dmesg` start at `Booting Linux on physical CPU 0x0000000000` | holds |
 | 2 | the root mounts from the NVMe disk (`/dev/nvme0n1p3`), and the first boot grows btrfs from 4400873472 to 5474615296 bytes, the whole partition (asserted from the kernel's `resize device` line and the partition's size) | holds (NVMe in place of the SD card) |
 | 3 | the serial console shows the prompt of the image's `initial-setup` text menu ("Please make a selection from the above"), which asks for a user before any login exists; the test waits for it or for `login:` | holds on the serial console as the image designs it; the framebuffer is not checked (headless bar) |
-| 4 | no network: a distribution kernel reaches USB through the type C PHY's blocks, which the machine lacks (`phy-apple-atc ... -2`, Z14 F3) | does not hold, by the design's scope |
+| 4 | no network: a distribution kernel reaches USB through the type C PHY's blocks, which the machine lacks (`phy-apple-atc ... -2`, Z14 F3) | does not hold, by the design's scope; holds since card #1529 (`Z14-F3-REPORT.md`) |
 | 5 | the framebuffer and keyboard are the seam of Z17, not of a headless boot | not checked |
 | 7 | `reboot` (through the agent) comes back to the agent, `poweroff` ends the machine with exit 0 | holds in runs 4 and 8; not in runs 5 and 7 (F10, fixed by card #1519) |
 | 8 | a snapshot during a copy, its load, the copy ends with the right sum | holds |

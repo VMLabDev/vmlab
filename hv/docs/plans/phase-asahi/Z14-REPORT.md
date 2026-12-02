@@ -273,6 +273,7 @@ changes nothing of `virt`.
 
 - The `dwc3-apple` block, the type C PHY's other three blocks and its
   tunables, for mainline's drivers and a distribution kernel (F3, Z16).
+  Done by card #1529, `Z14-F3-REPORT.md`.
 - Dual role (device mode) of the DWC3, and the second DART's master.
 - A hot-plugged adapter needs the port controllers' interrupt (Z13's F3).
 - The vmlab side (declare, describe, a profile) is Z15.
