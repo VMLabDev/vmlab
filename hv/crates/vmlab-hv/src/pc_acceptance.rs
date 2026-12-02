@@ -289,29 +289,34 @@ impl Running {
         );
         let control_path = directory.path().join("control.sock");
         let error_log = std::fs::File::create(directory.path().join("stderr.log")).unwrap();
-        let mut process = ManagedChild::spawn(
-            Command::new("systemd-run")
-                .args([
-                    "--user",
-                    "--scope",
-                    "-q",
-                    "-p",
-                    "MemoryMax=24G",
-                    "-p",
-                    "MemorySwapMax=0",
-                    "--",
-                ])
-                .arg(binary)
-                .arg("--machine")
-                .arg(machine)
-                .arg("--control")
-                .arg(&control_path)
-                .arg("--paused")
-                .env("TMPDIR", directory.path())
-                .env("VMLAB_HV_DIAGNOSTICS", "1")
-                .stdout(Stdio::null())
-                .stderr(error_log),
-        )
+        let mut command = Command::new("systemd-run");
+    command
+            .args([
+                "--user",
+                "--scope",
+                "-q",
+                "-p",
+                "MemoryMax=24G",
+                "-p",
+                "MemorySwapMax=0",
+                "--",
+            ])
+            .arg(binary)
+            .arg("--machine")
+            .arg(machine)
+            .arg("--control")
+            .arg(&control_path)
+            .arg("--paused")
+            .env("TMPDIR", directory.path())
+            .env("VMLAB_HV_DIAGNOSTICS", "1")
+            .stdout(Stdio::null())
+            .stderr(error_log);
+    let mut process = if guest == Guest::Windows7 {
+            // Windows setup, reboots and the PnP probe share the watchdog.
+            ManagedChild::spawn_with_default_timeout(&mut command, 900)
+        } else {
+            ManagedChild::spawn(&mut command)
+        }
         .expect("launch pc acceptance VM under its memory scope");
         let deadline = Instant::now() + Duration::from_secs(20);
         let control = loop {

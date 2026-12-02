@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 /// Project VMs allowed on the host at once unless `VMLAB_HV_TEST_VM_LIMIT`
 /// says otherwise. Only test processes holding slot locks count.
 const DEFAULT_VM_LIMIT: usize = 2;
+const DEFAULT_PROCESS_TIMEOUT_SECS: u64 = 600;
 const VM_MEMORY_KIB: u64 = 24 * 1024 * 1024;
 const MEMORY_FLOOR_KIB: u64 = 32 * 1024 * 1024;
 
@@ -82,7 +83,7 @@ impl VmPermit {
         let limit = vm_limit()?;
         let directory = vm_slot_directory();
         std::fs::create_dir_all(&directory)?;
-        let timeout = ManagedChild::timeout()?;
+        let timeout = ManagedChild::timeout(DEFAULT_PROCESS_TIMEOUT_SECS)?;
         let permit = Self::acquire_in(&directory, limit, timeout)?;
         wait_for_memory(Path::new("/proc/meminfo"), timeout)?;
         Ok(permit)
@@ -157,19 +158,24 @@ impl ManagedChild {
     }
 
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
+        Self::spawn_with_default_timeout(command, DEFAULT_PROCESS_TIMEOUT_SECS)
+    }
+
+    /// Use a per-VM watchdog default, honoring the process timeout override.
+    pub fn spawn_with_default_timeout(command: &mut Command, default_secs: u64) -> io::Result<Self> {
         let permit = VmPermit::acquire()?;
-        Self::start(command, Some(permit), Self::timeout()?)
+        Self::start(command, Some(permit), Self::timeout(default_secs)?)
     }
 
     pub fn helper(command: &mut Command) -> io::Result<Self> {
-        Self::start(command, None, Self::timeout()?)
+        Self::start(command, None, Self::timeout(DEFAULT_PROCESS_TIMEOUT_SECS)?)
     }
 
-    fn timeout() -> io::Result<Duration> {
-        let seconds = std::env::var("VMLAB_HV_TEST_PROCESS_TIMEOUT_SECS")
-            .unwrap_or_else(|_| "600".into())
-            .parse::<u64>()
-            .map_err(io::Error::other)?;
+    fn timeout(default_secs: u64) -> io::Result<Duration> {
+        let seconds = match std::env::var("VMLAB_HV_TEST_PROCESS_TIMEOUT_SECS") {
+            Ok(value) => value.parse::<u64>().map_err(io::Error::other)?,
+            Err(_) => default_secs,
+        };
         if seconds == 0 {
             return Err(io::Error::other("test process timeout must be positive"));
         }
