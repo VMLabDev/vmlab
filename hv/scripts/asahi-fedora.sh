@@ -33,7 +33,7 @@
 # With an agent, the disk's root gets the vmlab agent as the bootstrap's
 # `install.sh --root` installs it: the binary at
 # /usr/local/lib/vmlab/vmlab-agent and the unit vmlab-agent.service, enabled,
-# both labelled by the image's own SELinux policy. It is written with
+# both labelled as the image's SELinux policy labels them. It is written with
 # guestfish (libguestfs) into a copy of root.img; the package's root.img is
 # not written.
 #
@@ -109,6 +109,12 @@ if [ -n "$agent" ]; then
 		[Install]
 		WantedBy=multi-user.target
 		EOF
+		# The labels of the image's targeted policy: the directory as the
+		# rest of /usr/local/lib, the binary as a program a service runs
+		# unconfined, the unit and its link as systemd's own.
+		lib_t=system_u:object_r:lib_t:s0
+		bin_t=system_u:object_r:bin_t:s0
+		unit_t=system_u:object_r:systemd_unit_file_t:s0
 		LIBGUESTFS_BACKEND=direct guestfish -a "$root.part" >&2 <<-EOF
 		run
 		mount btrfsvol:/dev/sda/root /
@@ -118,9 +124,10 @@ if [ -n "$agent" ]; then
 		upload $unit /etc/systemd/system/vmlab-agent.service
 		chmod 0644 /etc/systemd/system/vmlab-agent.service
 		ln-sf /etc/systemd/system/vmlab-agent.service /etc/systemd/system/multi-user.target.wants/vmlab-agent.service
-		selinux-relabel /etc/selinux/targeted/contexts/files/file_contexts /usr/local/lib/vmlab
-		selinux-relabel /etc/selinux/targeted/contexts/files/file_contexts /etc/systemd/system/vmlab-agent.service
-		selinux-relabel /etc/selinux/targeted/contexts/files/file_contexts /etc/systemd/system/multi-user.target.wants
+		setxattr security.selinux $lib_t ${#lib_t} /usr/local/lib/vmlab
+		setxattr security.selinux $bin_t ${#bin_t} /usr/local/lib/vmlab/vmlab-agent
+		setxattr security.selinux $unit_t ${#unit_t} /etc/systemd/system/vmlab-agent.service
+		lsetxattr security.selinux $unit_t ${#unit_t} /etc/systemd/system/multi-user.target.wants/vmlab-agent.service
 		umount-all
 		EOF
 		mv -- "$root.part" "$root"
