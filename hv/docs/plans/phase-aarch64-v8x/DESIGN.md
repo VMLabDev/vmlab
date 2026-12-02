@@ -412,6 +412,14 @@ Not in F4: 64K as a product granule (the walk has it, no model says it),
   drive the IRQ and FIQ lines and to answer `ICC_HPPIR`. An SGI
   (`ICC_SGI1R_EL1`) takes the lock of each target redistributor in turn and
   kicks its vCPU through the kick of `3e:H10c`.
+  What is built (card #1524) is the order, not the split: one lock for the
+  controller, which the ITS takes after its own lock, and nothing that
+  holds the controller takes the lock of the ITS. The order is
+  `vmlab-hv-devices/src/lock_order.rs`. A debug build checks it on each
+  lock of the ITS state and of the controller taken through `Gicv3::lock`,
+  and panics on the first lock out of order, with or without a second
+  thread to deadlock with. A split by writer, when it comes, adds its
+  locks to that order.
 - **V5. Numbers.** CPU `n` has the affinity that QEMU gives it: card Y10
   reads the `reg` of every `cpu@` node of QEMU's device tree at 16 and 32
   vCPUs and the `GICR_TYPER` of each redistributor, and the model follows.

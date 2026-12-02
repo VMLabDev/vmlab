@@ -12,8 +12,8 @@ python3 "$root/scripts/fuzz-seeds.py" "$out"
 # FUZZ_TARGETS narrows the run to some targets, for a long run of one, and
 # FUZZ_ARGS adds libFuzzer arguments (`-fork=1 -ignore_crashes=1` keeps a long
 # run going past its first crash).
-for target in ${FUZZ_TARGETS:-qcow2 hv_proto agent_proto vnet_offload net_frame oci_document}; do
-    case "$target" in qcow2|hv_proto|agent_proto|vnet_offload|net_frame|oci_document) ;; *) printf 'unknown fuzz target: %s\n' "$target" >&2; exit 2;; esac
+for target in ${FUZZ_TARGETS:-qcow2 hv_proto agent_proto vnet_offload net_frame oci_document raspi_stage}; do
+    case "$target" in qcow2|hv_proto|agent_proto|vnet_offload|net_frame|oci_document|raspi_stage) ;; *) printf 'unknown fuzz target: %s\n' "$target" >&2; exit 2;; esac
     crate=$root/fuzz
     if [ "$target" = agent_proto ]; then crate=$root/guest/agent-proto/fuzz; fi
     corpus=$out/$target/corpus

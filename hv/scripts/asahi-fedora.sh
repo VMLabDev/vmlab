@@ -9,8 +9,11 @@
 # The package (`fedora-44-minimal-<date>.zip` of
 # https://fedora-asahi-remix.org/installer_data.json) is pinned by name and
 # sha256. The installer data lists only the newest builds, so the URL works
-# for a few days and the cache holds the copy after that (Z14's F4):
-# FEDORA_ASAHI_PACKAGE names a copy of it to take instead of the URL.
+# for a few days and the cache holds the copy after that (Z14's F4): a
+# package in the directory given whose sha256 is the pinned one is used as it
+# is, and FEDORA_ASAHI_PACKAGE names a copy of it to take instead of the URL.
+# `just ci::hv-gate` gives `asahi-g1/fedora` of its cache directory, where the
+# copy is kept, so the gate does not download it.
 #
 # The disk, in blocks of 4096 bytes as the M1's own: the three partitions of
 # the package (the installer data's `partitions`), in that order from block
@@ -33,8 +36,10 @@
 # With an agent, the disk's root gets the vmlab agent as the bootstrap's
 # `install.sh --root` installs it: the binary at
 # /usr/local/lib/vmlab/vmlab-agent and the unit vmlab-agent.service, enabled,
-# and the bootstrap's riscv64 drop-in that gives systemd's device jobs
-# five minutes (90-vmlab-device-timeout.conf), all labelled as the image's
+# the bootstrap's riscv64 drop-in that gives systemd's device jobs
+# five minutes (90-vmlab-device-timeout.conf), and a drop-in that keeps
+# the image's initial-setup on the serial console and off the agent's port
+# (10-vmlab-agent-port.conf, card #1519), all labelled as the image's
 # SELinux policy labels them. It is written with
 # guestfish (libguestfs) into a copy of root.img; the package's root.img is
 # not written.
@@ -133,6 +138,22 @@ if [ -n "$agent" ]; then
 		DefaultTimeoutStartSec=5min
 		EOF
 		etc_t=system_u:object_r:etc_t:s0
+		# The image's first-boot setup (initial-setup, text mode) runs on
+		# every tty in /sys/class/tty, the agent's port ttySAC2 among them:
+		# it reads the host's bytes there and writes its menu into the
+		# agent's channel (card #1519: an exec or the reboot was never
+		# answered). This drop-in runs it on the serial console alone.
+		setup=$dir/10-vmlab-agent-port.conf
+		cat > "$setup" <<-'EOF'
+		# vmlab: the Initial Setup TUI on the serial console only, not on every
+		# tty: the second serial port (ttySAC2) is the vmlab agent's channel.
+		[Service]
+		ExecStart=
+		ExecStart=/usr/libexec/initial-setup/initial-setup-text --no-stdout-log --no-multi-tty
+		StandardInput=tty
+		StandardOutput=tty
+		TTYPath=/dev/ttySAC0
+		EOF
 		LIBGUESTFS_BACKEND=direct guestfish -a "$root.part" >&2 <<-EOF
 		run
 		mount btrfsvol:/dev/sda/root /
@@ -151,6 +172,11 @@ if [ -n "$agent" ]; then
 		chmod 0644 /etc/systemd/system.conf.d/90-vmlab-device-timeout.conf
 		setxattr security.selinux $etc_t ${#etc_t} /etc/systemd/system.conf.d
 		setxattr security.selinux $etc_t ${#etc_t} /etc/systemd/system.conf.d/90-vmlab-device-timeout.conf
+		mkdir-p /etc/systemd/system/initial-setup.service.d
+		upload "$setup" /etc/systemd/system/initial-setup.service.d/10-vmlab-agent-port.conf
+		chmod 0644 /etc/systemd/system/initial-setup.service.d/10-vmlab-agent-port.conf
+		setxattr security.selinux $unit_t ${#unit_t} /etc/systemd/system/initial-setup.service.d
+		setxattr security.selinux $unit_t ${#unit_t} /etc/systemd/system/initial-setup.service.d/10-vmlab-agent-port.conf
 		umount-all
 		EOF
 		mv -- "$root.part" "$root"

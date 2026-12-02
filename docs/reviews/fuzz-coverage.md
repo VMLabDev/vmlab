@@ -22,8 +22,11 @@ has a proptest, quickcheck or other randomised test.
 | T5 | `vnet_offload` | `fuzz/` | #382 | `vmlab_hv_proto::net`: `Header::from_metadata`, `validate`, `segments`, `flow_hash` |
 | T6 | `net_frame` | `fuzz/` | #382 | the userspace fabric: header views, ICMP builders, `DhcpServer::handle`, `DnsServer::handle`, `RuleSet::eval` and `eval_return` |
 | T7 | `oci_document` | `fuzz/` | #382 | `parse_manifest_or_index` and what a pull reads from it, `TemplateConfig::from_json`/`vars`/`into_meta`, `ImageConfig`, `parse_bearer_challenge`, both reference grammars |
+| T8 | `raspi_stage` | `fuzz/` | #1525 | the Raspberry Pi firmware stage (`vmlab-hv-firmware/src/raspi/`, compiled by its path): `config.txt` with `include`, the MBR, GPT and FAT readers, the kernel forms, `Tree::parse` and its writer, `dtparam` and `dtoverlay` |
 
-`just fuzz <seconds>` runs T1, T2, T3, T5, T6 and T7. T6 and T7 reach private
+`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7 and T8. T8's body is
+`raspi::fuzzing::one`, which the tests of `vmlab-hv-firmware` also run for a
+fixed number of iterations over a seeded mutator, so the merge bar fuzzes it. T6 and T7 reach private
 modules of the main crate through `vmlab::fuzzing` (`src/fuzzing.rs`), which is
 compiled under `--cfg fuzzing` only.
 
@@ -77,6 +80,7 @@ Paths without a crate name are under `hv/crates/vmlab-hv-devices/src/`.
 | P31 | RFB client messages | `vmlab-hv-display/src/rfb.rs:80`, `:121` | a display socket client | no |
 | P32 | gdb remote protocol (external `gdbstub`) | `vmlab-hv-proto/src/gdb.rs:60` | a TCP peer, when debugging is on | no |
 | P33 | Sail IR | `vmlab-hv-sail-ir/src/lib.rs:712` | build-time model | yes, T4 |
+| P72 | Raspberry Pi firmware stage: `config.txt`, MBR, GPT and FAT, the kernel image, the device tree, overlays and parameters | `vmlab-hv-firmware/src/raspi/mod.rs` `prepare` | the SD card, which the guest writes before a reset | **yes, T8** |
 
 ### 2.3 vmlab: frames a guest sends into the userspace fabric
 
