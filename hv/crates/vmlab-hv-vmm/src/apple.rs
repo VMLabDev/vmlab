@@ -130,6 +130,7 @@ use parking_lot::Mutex;
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
 use vmlab_hv_devices::apple::ans::{self, Ans, AnsAsc, AnsNvme};
 use vmlab_hv_devices::apple::asc::{self, Asc};
+use vmlab_hv_devices::apple::atcphy::{self, AtcCore, Pipehandler};
 use vmlab_hv_devices::apple::bootfb::{self, BootFramebuffer};
 use vmlab_hv_devices::apple::cd321x::Cd321x;
 use vmlab_hv_devices::apple::dart::{self, Dart};
@@ -267,11 +268,17 @@ pub mod map {
     pub const USB2PHY: [u64; 2] = [0x3_82a9_0000, 0x5_02a9_0000];
     pub const PIPEHANDLER: [u64; 2] = [0x3_82a8_4000, 0x5_02a8_4000];
     pub const PHY_BLOCK: u64 = 0x4000;
+    /// The other three blocks of each type C PHY, which mainline's
+    /// `phy-apple-atc` drives (card #1529, Z14's F3): `core`, `lpdptx` and
+    /// `axi2af` of the same nodes (W4 at `7cd8495c`).
+    pub const ATC_CORE: [u64; 2] = [0x3_8300_0000, 0x5_0300_0000];
+    pub const ATC_LPDPTX: [u64; 2] = [0x3_8305_0000, 0x5_0305_0000];
+    pub const ATC_AXI2AF: [u64; 2] = [0x3_8000_0000, 0x5_0000_0000];
     /// The DWC3 controllers of the two type C ports (card Z14, N18): the
     /// `dwc3-core` block of `usb@382280000` and `usb@502280000` of
     /// mainline's `t8103.dtsi` (W4 at `7cd8495c`), and its `dwc3-apple`
-    /// block, which no guest of the card touches and the machine does not
-    /// decode.
+    /// block, a register file since card #1529, where mainline's
+    /// `dwc3-apple` writes its link timers.
     pub const DWC3: [u64; 2] = [0x3_8228_0000, 0x5_0228_0000];
     pub const DWC3_SIZE: u64 = 0xcd00;
     pub const DWC3_APPLE: u64 = 0xcd00;
@@ -1050,12 +1057,18 @@ fn usb_node(port: usize, kind: &str, blocks: &[(u64, u64)]) -> Node {
     let node = Node::new(&format!("{kind}{port}"))
         .cells("reg", &reg)
         .u32("clock-gates", PMGR_ATC_USB[port]);
-    // m1n1 v2.0.1, the stage 2 of a distribution, reads the compatible of
-    // each `atc-phy` to pick its fuses and tunables, and stops with a
-    // panic on a node without one (card Z16, `src/kboot_atc.c`). Without
-    // the tunables it says that USB3 will not work and boots on.
+    // m1n1 reads the compatible of each `atc-phy` to pick its fuses and
+    // tunables, and v2.0.1, the stage 2 of a distribution, stops with a
+    // panic on a node without one (card Z16, `src/kboot_atc.c`). It copies
+    // each tunable into the Linux tree; without one it says that USB3 will
+    // not work and leaves the tree's PHY without the properties that
+    // mainline's `phy-apple-atc` refuses to probe without (card #1529).
     if kind == "atc-phy" {
-        node.string("compatible", "atc-phy,t8103")
+        atcphy::ADT_TUNABLES
+            .iter()
+            .fold(node.string("compatible", "atc-phy,t8103"), |node, (name, _)| {
+                node.bytes(name, &atcphy::adt_tunable_value())
+            })
     } else {
         node
     }
@@ -1637,15 +1650,41 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         place(base, i2c::SIZE, controller.clone())?;
         files.push(controller);
     }
-    // The type C PHY of each port as register files (card Z13, N17): the
-    // USB2 block and the pipe handler, which m1n1 writes as it brings the
-    // PHY up.
-    for base in map::USB2PHY.into_iter().chain(map::PIPEHANDLER) {
+    // The type C PHY of each port (card Z13, N17, and card #1529): the
+    // USB2 block, which m1n1 writes as it brings the PHY up, and the
+    // `lpdptx` and `axi2af` blocks as register files; the pipe handler
+    // with its lock handshake and the `core` block with the status that
+    // mainline's `phy-apple-atc` waits on (`apple::atcphy`). Then the
+    // eFuse words that m1n1 reads for the PHYs' fuses.
+    let plain = map::USB2PHY
+        .iter()
+        .map(|base| (*base, map::PHY_BLOCK))
+        .chain(map::ATC_LPDPTX.iter().map(|base| (*base, atcphy::LPDPTX_SIZE)))
+        .chain(map::ATC_AXI2AF.iter().map(|base| (*base, atcphy::AXI2AF_SIZE)))
+        .chain(
+            map::DWC3
+                .iter()
+                .map(|base| (base + map::DWC3_APPLE, map::DWC3_APPLE_SIZE)),
+        )
+        .chain([(atcphy::EFUSE, atcphy::EFUSE_SIZE)]);
+    for (base, size) in plain {
         let block = Arc::new(Mutex::new(RegisterFile::named(
-            map::PHY_BLOCK,
+            size,
             format!("apple/regs@{base:x}"),
         )));
-        place(base, map::PHY_BLOCK, block.clone())?;
+        place(base, size, block.clone())?;
+        files.push(block);
+    }
+    for base in map::PIPEHANDLER {
+        let block = Arc::new(Mutex::new(Pipehandler::named(format!(
+            "apple/regs@{base:x}"
+        ))));
+        place(base, atcphy::PIPEHANDLER_SIZE, block.clone())?;
+        files.push(block);
+    }
+    for base in map::ATC_CORE {
+        let block = Arc::new(Mutex::new(AtcCore::named(format!("apple/regs@{base:x}"))));
+        place(base, atcphy::CORE_SIZE, block.clone())?;
         files.push(block);
     }
 
