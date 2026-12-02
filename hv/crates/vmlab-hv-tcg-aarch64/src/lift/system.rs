@@ -12,7 +12,8 @@
 //!
 //! Sources read (DESIGN.md "Sources"):
 //! - S1: the generated tables, for the records, their fields and the PSTATE
-//!   field encodings.
+//!   field encodings, and LLVM's names of the barrier options and of `SSBB`
+//!   and `PSSBB` (card #1522).
 //! - S6: the lockstep against QEMU and the probe of its system registers
 //!   (`tests/qemu-cortex-a53-sysregs.txt`).
 //! - No file of S2 to S5 was opened, and no text of the Arm manual. QEMU's
@@ -100,15 +101,63 @@ pub fn simple(b: &mut Builder, record: Record) -> Lifted {
     }
 }
 
-/// `CLREX`, `DSB`, `DMB` and `ISB`. The interpreter runs one instruction
-/// after the other and has no cache, so the barriers do nothing. `CLREX`
-/// ends the exclusive mark of the CPU, which the loop holds.
-pub fn barrier(b: &mut Builder, record: Record, _f: &CRmSystemI) -> Lifted {
+/// `CLREX`, `DSB`, `DMB` and `ISB`. `CLREX` ends the exclusive mark of the
+/// CPU, which the loop holds. `ISB` does nothing: the core has no pipeline
+/// to flush, and the code stamps keep the translations current.
+///
+/// A `DMB` or a `DSB` that orders earlier stores before later loads is an
+/// ordered call of `FULL_FENCE`, which runs a full fence of the host, in
+/// the interpreter and in compiled code alike (card #1522). Every access
+/// of a block is one host access in program order, and an x86 host keeps
+/// the order of every pair but one: a store waits in the store buffer while
+/// a later load of another address goes ahead. The other barriers stay
+/// free.
+pub fn barrier(b: &mut Builder, record: Record, f: &CRmSystemI) -> Lifted {
     match record {
         Record::CLREX => trap(b, Trap::ClearExclusive),
+        Record::DMB | Record::DSB if orders_store_load(record, f.crm) => {
+            b.call_ordered(64, &FULL_FENCE, &[]);
+            Lifted::Next
+        }
         _ => Lifted::Next,
     }
 }
+
+/// Whether the `DMB` or `DSB` of `crm` orders a store before a later load.
+/// The names of S1's barrier options give the two fields: CRm<1:0> is the
+/// kind (1 `LD`, 2 `ST`, 3 both, as in `ishld`, `ishst`, `ish`) and CRm<3:2>
+/// the domain (0 `OSH`, 1 `NSH`, 2 `ISH`, 3 the full system, `SY`). A
+/// load-only or a store-only kind orders no store before a load, and the
+/// non-shareable domain is this CPU alone, which program order serves.
+/// `DSB #0` and `DSB #4` are `SSBB` and `PSSBB` in S1, barriers of
+/// speculation that this core, which does not speculate, need not fence.
+/// The other options of kind 0 have no name in S1: they take the fence,
+/// which costs time and never a wrong order.
+pub fn orders_store_load(record: Record, crm: u32) -> bool {
+    let (domain, kind) = (crm >> 2 & 3, crm & 3);
+    match (record, kind) {
+        (Record::DSB, 0) => domain >= 2,
+        (Record::DMB, 0) => true,
+        (Record::DMB | Record::DSB, 3) => domain != 1,
+        _ => false,
+    }
+}
+
+fn full_fence(_context: &mut dyn std::any::Any, _args: &[u128], results: &mut [u128]) {
+    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+    results.fill(0);
+}
+
+/// A full fence of the host (`mfence` on x86): no later access of this CPU
+/// goes ahead of an earlier one. Its result is zero and unused.
+pub static FULL_FENCE: vmlab_hv_tcg_ir::native::Helper = vmlab_hv_tcg_ir::native::Helper {
+    name: "a64_full_fence",
+    args: 0,
+    results: 1,
+    effects: vmlab_hv_tcg_ir::native::Effects::READS_MEMORY
+        .union(vmlab_hv_tcg_ir::native::Effects::WRITES_MEMORY),
+    function: vmlab_hv_tcg_ir::native::HelperFn::Ordered(full_fence),
+};
 
 /// `MRS`. NZCV, FPCR and FPSR are register slots and stay in the graph.
 pub fn mrs(b: &mut Builder, _record: Record, f: &MRSI) -> Lifted {
@@ -269,4 +318,19 @@ pub fn msr_pstate(b: &mut Builder, _record: Record, f: &MSRpstateImm0_15) -> Lif
             immediate: f.imm as u8 & 15,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_barriers_of_both_kinds_beyond_this_cpu_fence_the_host() {
+        // CRm: OSH 0x3, NSH 0x7, ISH 0xb, SY 0xf; LD and ST below each.
+        let fenced = |record| (0..16).filter(|crm| orders_store_load(record, *crm)).collect::<Vec<_>>();
+        assert_eq!(fenced(Record::DMB), [0x0, 0x3, 0x4, 0x8, 0xb, 0xc, 0xf]);
+        assert_eq!(fenced(Record::DSB), [0x3, 0x8, 0xb, 0xc, 0xf]);
+        assert!(!orders_store_load(Record::ISB, 0xf));
+        assert!(!orders_store_load(Record::CLREX, 0xf));
+    }
 }
