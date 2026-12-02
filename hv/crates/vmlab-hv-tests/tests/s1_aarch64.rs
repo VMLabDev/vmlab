@@ -228,15 +228,15 @@ fn an_emulated_aarch64_guest_mounts_a_share_and_runs_a_program_from_it() {
     guest.quit_and_exit_zero();
 }
 
-#[test]
-fn zz_debug_1515() {
-    let assets = probe_assets_aarch64();
-    if let Some(reason) = assets.skip_reason() {
-        eprintln!("skipping: {reason}");
-        return;
+fn zz_debug(aarch64: bool) {
+    let mut assets = probe_assets_aarch64();
+    if !aarch64 {
+        let d = std::path::PathBuf::from("/home/vmlab/src/stc/co/fix_group-8bcfe5dd-1/guest/dist/x86_64");
+        assets.kernel = d.join("vmlinuz");
+        assets.initrd = d.join("initramfs.img");
     }
-    let mut spec = MachineSpec::idle("s1-aarch64-debug");
-    spec.aarch64 = true;
+    let mut spec = MachineSpec::idle(if aarch64 { "dbg-a" } else { "dbg-x" });
+    spec.aarch64 = aarch64;
     let mut guest = vmlab_hv_tests::launch(&spec, &assets);
     let container = spec.container_spec();
     let mut ctl =
@@ -244,24 +244,34 @@ fn zz_debug_1515() {
     ctl.send_spec(&container).expect("send spec");
     ctl.wait_event(&container, BOOT, |e| matches!(e, CtlEvent::Idle), |_| {}, || guest.diagnostics("idle"));
     let mut agent = AgentClient::connect(&guest.agent_sock, BOOT).expect("agent handshake");
-    for argv in [
-        vec![BUSYBOX, "uname", "-m"],
-        vec![BUSYBOX, "sh", "-c", "echo $PATH; command -v uname; /.vmlab/busybox ls -l /bin/uname /bin/busybox /bin/sh"],
-        vec![BUSYBOX, "sh", "-c", "/.vmlab/busybox uname -m"],
-        vec![BUSYBOX, "sh", "-c", "/.vmlab/busybox head -c 20 /bin/busybox | /.vmlab/busybox od -c"],
-        vec![BUSYBOX, "sh", "-c", "uname -m"],
-        vec![BUSYBOX, "sh", "-c", "uname -m; echo rc=$?"],
-        vec![BUSYBOX, "ash", "/bin/busybox"],
-        vec![BUSYBOX, "sh", "-c", "/.vmlab/busybox dmesg | /.vmlab/busybox tail -n 30"],
+    let b = BUSYBOX;
+    let prep = format!("{b} mkdir -p /zz && {b} cp {b} /zz/foreign && printf '\\064\\022' | {b} dd of=/zz/foreign bs=1 seek=18 conv=notrunc && {b} ln -sf foreign /zz/uname && echo 1 > /proc/sys/kernel/print-fatal-signals; {b} od -A d -t x1 -N 20 /zz/foreign");
+    for script in [
+        prep.as_str(),
+        "PATH=/zz uname -m",
+        "PATH=/zz uname -m; echo rc=$?",
+        "/zz/uname -m; echo rc=$?",
+        "/.vmlab/busybox ash /zz/uname -m; echo rc=$?",
+        "/.vmlab/busybox readlink /proc/self/exe",
+        "/.vmlab/busybox dmesg | /.vmlab/busybox tail -n 40",
     ] {
-        let out = agent.exec(&argv, Duration::from_secs(120)).unwrap();
+        let out = agent.exec(&[b, "sh", "-c", script], Duration::from_secs(120)).unwrap();
         eprintln!(
-            "DBG {:?} => {}\nstdout: {}\nstderr: {}",
-            argv,
+            "DBG[{aarch64}] {script:?} => {}\nstdout: {}\nstderr: {}",
             out.exit_code,
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
     }
     guest.quit_and_exit_zero();
+}
+
+#[test]
+fn zz_debug_1515_a() {
+    zz_debug(true)
+}
+
+#[test]
+fn zz_debug_1515_x() {
+    zz_debug(false)
 }
