@@ -620,8 +620,12 @@ fn windows_setup_finished(output: &[u8]) -> bool {
 }
 
 fn exec(agent: &mut AgentClient, arguments: &[&str]) -> ExecOutput {
+    exec_with_timeout(agent, arguments, Duration::from_secs(60))
+}
+
+fn exec_with_timeout(agent: &mut AgentClient, arguments: &[&str], timeout: Duration) -> ExecOutput {
     let output = agent
-        .exec(arguments, Duration::from_secs(60))
+        .exec(arguments, timeout)
         .unwrap_or_else(|error| panic!("guest exec {arguments:?}: {error}"));
     assert_eq!(output.exit_code, 0, "guest exec {arguments:?}: {output:?}");
     output
@@ -729,11 +733,17 @@ fn exercise(guest: Guest) {
     };
     let mut agent = running.ready();
     if guest == Guest::Windows7 {
+        // The first WMIC query can spend over a minute bringing up WMI on
+        // Windows 7 under host load.
         let started = Instant::now();
-        let report = shell(
+        let report = exec_with_timeout(
             &mut agent,
-            guest,
-            "wmic path Win32_PnPEntity get Name,PNPDeviceID /format:csv",
+            &[
+                "cmd.exe",
+                "/C",
+                "wmic path Win32_PnPEntity get Name,PNPDeviceID /format:csv",
+            ],
+            Duration::from_secs(180),
         );
         eprintln!("Windows 7 WMIC device query took {:?}", started.elapsed());
         let report = clean(&report.stdout);
