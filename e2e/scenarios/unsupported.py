@@ -235,7 +235,9 @@ def guest(h):
         def viewer():
             # The native viewer says `launched <binary> for <lab>/lin01`, a
             # VNC viewer `gui: opened a viewer for lin01`.
-            assert "opened a viewer for lin01" in up.text or "/lin01" in up.text, up.text
+            assert "opened a viewer for lin01" in up.text or any(
+                line.startswith("launched ") and line.endswith(" for e2e-unsupported-guest/lin01")
+                for line in up.text.splitlines()), up.text
             # vmlab-hv's native viewer comes first, and a VNC viewer only
             # when vmlab finds none: either stand-in counts as a launch.
             def launches():
