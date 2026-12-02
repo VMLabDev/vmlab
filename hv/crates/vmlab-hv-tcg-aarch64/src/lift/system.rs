@@ -327,7 +327,11 @@ mod tests {
     #[test]
     fn only_the_barriers_of_both_kinds_beyond_this_cpu_fence_the_host() {
         // CRm: OSH 0x3, NSH 0x7, ISH 0xb, SY 0xf; LD and ST below each.
-        let fenced = |record| (0..16).filter(|crm| orders_store_load(record, *crm)).collect::<Vec<_>>();
+        let fenced = |record| {
+            (0..16)
+                .filter(|crm| orders_store_load(record, *crm))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(fenced(Record::DMB), [0x0, 0x3, 0x4, 0x8, 0xb, 0xc, 0xf]);
         assert_eq!(fenced(Record::DSB), [0x3, 0x8, 0xb, 0xc, 0xf]);
         assert!(!orders_store_load(Record::ISB, 0xf));
