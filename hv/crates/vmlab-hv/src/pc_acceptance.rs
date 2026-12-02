@@ -729,11 +729,13 @@ fn exercise(guest: Guest) {
     };
     let mut agent = running.ready();
     if guest == Guest::Windows7 {
+        let started = Instant::now();
         let report = shell(
             &mut agent,
             guest,
             "wmic path Win32_PnPEntity get Name,PNPDeviceID /format:csv",
         );
+        eprintln!("Windows 7 WMIC device query took {:?}", started.elapsed());
         let report = clean(&report.stdout);
         assert!(
             report.contains("ACPI"),
