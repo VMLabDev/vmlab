@@ -1981,6 +1981,9 @@ impl Vm {
                 reason.cleanup_error("flash flush at VM exit", &VmmError::Other(error));
             }
         }
+        if let Some(riscv) = self.shared.riscv.get() {
+            riscv.report_end();
+        }
         if let Some(riscv) = self.shared.riscv.get()
             && let Err(error) = riscv.flush()
         {
