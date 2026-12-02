@@ -17,6 +17,10 @@ use vmlab_hv_tests::agent::AgentClient;
 use vmlab_hv_tests::ctl::CtlClient;
 use vmlab_hv_tests::{MachineSpec, probe_assets_aarch64};
 
+/// Every applet runs through this path, never through `PATH`: the rootfs is
+/// the x86_64 S1 image, its `/bin/uname` cannot run here, and busybox ash
+/// segfaults when its fallback for such a file fails and `PATH` goes on
+/// (#1515, the same under KVM on x86_64).
 const BUSYBOX: &str = "/.vmlab/busybox";
 
 /// A boot on the emulator, to agent ready.
@@ -73,8 +77,8 @@ fn an_emulated_aarch64_guest_answers_after_a_snapshot_load_and_a_reset() {
         agent.info().agent_version,
         agent.info().os
     );
-    assert_eq!(exec(&guest, &mut agent, "uname -m"), b"aarch64\n");
-    exec(&guest, &mut agent, "echo saved > /marker; sync");
+    assert_eq!(exec(&guest, &mut agent, &format!("{BUSYBOX} uname -m")), b"aarch64\n");
+    exec(&guest, &mut agent, &format!("echo saved > /marker; {BUSYBOX} sync"));
 
     ok(guest
         .control
@@ -82,8 +86,8 @@ fn an_emulated_aarch64_guest_answers_after_a_snapshot_load_and_a_reset() {
             name: "saved".into(),
         })
         .unwrap());
-    exec(&guest, &mut agent, "echo changed > /marker; sync");
-    assert_eq!(exec(&guest, &mut agent, "cat /marker"), b"changed\n");
+    exec(&guest, &mut agent, &format!("echo changed > /marker; {BUSYBOX} sync"));
+    assert_eq!(exec(&guest, &mut agent, &format!("{BUSYBOX} cat /marker")), b"changed\n");
     let loaded = Instant::now();
     ok(guest
         .control
@@ -99,7 +103,7 @@ fn an_emulated_aarch64_guest_answers_after_a_snapshot_load_and_a_reset() {
     );
     drop(agent);
     let mut agent = AgentClient::connect(&guest.agent_sock, BOOT).expect("agent after the load");
-    assert_eq!(exec(&guest, &mut agent, "cat /marker"), b"saved\n");
+    assert_eq!(exec(&guest, &mut agent, &format!("{BUSYBOX} cat /marker")), b"saved\n");
     eprintln!(
         "the agent answered {:.1} s after the load",
         loaded.elapsed().as_secs_f64()
@@ -135,7 +139,7 @@ fn an_emulated_aarch64_guest_answers_after_a_snapshot_load_and_a_reset() {
         || guest.diagnostics("waiting for cinit idle after the reset"),
     );
     let mut agent = AgentClient::connect(&guest.agent_sock, BOOT).expect("agent after the reset");
-    assert_eq!(exec(&guest, &mut agent, "uname -m"), b"aarch64\n");
+    assert_eq!(exec(&guest, &mut agent, &format!("{BUSYBOX} uname -m")), b"aarch64\n");
     guest.quit_and_exit_zero();
 }
 
@@ -226,50 +230,4 @@ fn an_emulated_aarch64_guest_mounts_a_share_and_runs_a_program_from_it() {
     );
     exec(&guest, &mut agent, &format!("{BUSYBOX} umount /mnt/work"));
     guest.quit_and_exit_zero();
-}
-
-fn zz_debug(aarch64: bool) {
-    let mut assets = probe_assets_aarch64();
-    if !aarch64 {
-        let d = std::path::PathBuf::from("/home/vmlab/src/stc/co/fix_group-8bcfe5dd-1/guest/dist/x86_64");
-        assets.kernel = d.join("vmlinuz");
-        assets.initrd = d.join("initramfs.img");
-    }
-    let mut spec = MachineSpec::idle(if aarch64 { "dbg-a" } else { "dbg-x" });
-    spec.aarch64 = aarch64;
-    let mut guest = vmlab_hv_tests::launch(&spec, &assets);
-    let container = spec.container_spec();
-    let mut ctl =
-        CtlClient::connect(&guest.ctl_sock, Duration::from_secs(60)).expect("connect the ctl port");
-    ctl.send_spec(&container).expect("send spec");
-    ctl.wait_event(&container, BOOT, |e| matches!(e, CtlEvent::Idle), |_| {}, || guest.diagnostics("idle"));
-    let mut agent = AgentClient::connect(&guest.agent_sock, BOOT).expect("agent handshake");
-    let b = BUSYBOX;
-    let prep = format!("{b} mkdir -p /zz && {b} cp {b} /zz/foreign && printf '\\064\\022' | {b} dd of=/zz/foreign bs=1 seek=18 conv=notrunc && {b} ln -sf foreign /zz/uname && echo 1 > /proc/sys/kernel/print-fatal-signals; {b} od -A d -t x1 -N 20 /zz/foreign");
-    for script in [
-        prep.as_str(),
-        "PATH=/zz:/nonexist uname -m; echo rc=$?",
-        "/.vmlab/busybox rm -f /bin/busybox; /.vmlab/busybox cp /zz/foreign /bin/busybox; PATH=/zz:/nonexist uname -m; echo rc=$?",
-        "PATH=/zz uname -m; echo rc=$?",
-        "/.vmlab/busybox dmesg | /.vmlab/busybox grep -v 'Invalid ELF' | /.vmlab/busybox tail -n 60",
-    ] {
-        let out = agent.exec(&[b, "sh", "-c", script], Duration::from_secs(120)).unwrap();
-        eprintln!(
-            "DBG[{aarch64}] {script:?} => {}\nstdout: {}\nstderr: {}",
-            out.exit_code,
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    guest.quit_and_exit_zero();
-}
-
-#[test]
-fn zz_debug_1515_a() {
-    zz_debug(true)
-}
-
-#[test]
-fn zz_debug_1515_x() {
-    zz_debug(false)
 }
