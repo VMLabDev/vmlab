@@ -14,6 +14,7 @@
 //!   ChunkSet → manifest / multi-arch index construction.
 //! - [`auth`] — Docker-style credential reuse and the Bearer token flow.
 //! - [`client`] — the async registry client ([`Registry`]) with push/pull.
+//! - [`ratelimit`] — the upload speed limit of a push (`oci_upload_limit`).
 //! - [`image`] — pulling plain **container images** (Docker-shorthand
 //!   references, multi-arch resolution, layer flattening into a squashfs
 //!   rootfs) for labs that run containers.
@@ -30,6 +31,7 @@ pub mod config_blob;
 pub mod image;
 pub mod manifest;
 pub mod media_types;
+pub mod ratelimit;
 pub mod reference;
 
 use std::path::PathBuf;

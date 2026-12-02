@@ -159,6 +159,11 @@ pub enum TemplateCmd {
         /// `latest`.
         #[arg(long)]
         prerelease: bool,
+        /// Speed limit of this push, a rate per second such as `50Mbit` or
+        /// `6MiB` (a bare number is bits). Default: the host's
+        /// `oci_upload_limit`, else no limit.
+        #[arg(long, value_name = "RATE", value_parser = crate::config::rate::parse)]
+        limit: Option<u64>,
     },
     /// Pull a template from an OCI registry, with its default variant
     Pull {
@@ -274,7 +279,8 @@ pub fn cmd_template(cmd: TemplateCmd) -> Result<()> {
                 target,
                 source,
                 prerelease,
-            } => push(&sup, reference, target, source, prerelease).await,
+                limit,
+            } => push(&sup, reference, target, source, prerelease, limit).await,
             TemplateCmd::Pull {
                 target,
                 arch,
@@ -601,6 +607,7 @@ async fn push(
     target: Option<String>,
     source: Option<String>,
     prerelease: bool,
+    upload_limit: Option<u64>,
 ) -> Result<()> {
     // The git origin of the directory the user is standing in — a fact only
     // this process has, so it travels with the request.
@@ -618,6 +625,7 @@ async fn push(
             source,
             prerelease,
             lab: lab.clone(),
+            upload_limit,
         },
     )
     .await
@@ -677,9 +685,14 @@ fn status_table(rows: &[RunningOp]) -> String {
     };
     let what_w = rows.iter().map(|r| what(r).len()).max().unwrap_or(0).max(8);
     let lab_w = rows.iter().map(|r| lab(r).len()).max().unwrap_or(0).max(3);
+    let limit = |r: &RunningOp| {
+        r.upload_limit
+            .map_or_else(|| "-".to_string(), crate::config::rate::describe)
+    };
+    let limit_w = rows.iter().map(|r| limit(r).len()).max().unwrap_or(0).max(5);
     let mut out = format!(
-        "{:<what_w$} {:<5} {:<lab_w$} {:<20} MACHINE\n",
-        "TEMPLATE", "OP", "LAB", "STARTED"
+        "{:<what_w$} {:<5} {:<lab_w$} {:<20} {:<limit_w$} MACHINE\n",
+        "TEMPLATE", "OP", "LAB", "STARTED", "LIMIT"
     );
     for r in rows {
         let started = chrono::DateTime::parse_from_rfc3339(&r.started)
@@ -690,11 +703,12 @@ fn status_table(rows: &[RunningOp]) -> String {
             })
             .unwrap_or_else(|_| r.started.clone());
         out.push_str(&format!(
-            "{:<what_w$} {:<5} {:<lab_w$} {:<20} {}\n",
+            "{:<what_w$} {:<5} {:<lab_w$} {:<20} {:<limit_w$} {}\n",
             what(r),
             r.kind,
             lab(r),
             started,
+            limit(r),
             r.machine.as_deref().unwrap_or("-"),
         ));
     }
@@ -1463,6 +1477,7 @@ mod tests {
             started: "2026-10-30T10:00:00+00:00".into(),
             variant: None,
             machine: machine.map(str::to_string),
+            upload_limit: None,
         }
     }
 
@@ -1474,6 +1489,7 @@ mod tests {
             RunningOp {
                 variant: Some("cloud".into()),
                 lab: "templates".into(),
+                upload_limit: Some(6_250_000),
                 ..running("push", None)
             },
         ]);
@@ -1487,6 +1503,9 @@ mod tests {
         assert!(lines[1].contains(" - "), "{table}");
         assert!(lines[2].starts_with("x86_64/alpine#cloud"), "{table}");
         assert!(lines[2].contains("templates"), "{table}");
+        // The push's limit, and none on the build.
+        assert!(lines[0].contains(" LIMIT "), "{table}");
+        assert!(lines[2].contains(" 50 Mbit/s "), "{table}");
         assert!(lines[2].ends_with(" -"), "{table}");
     }
 

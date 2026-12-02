@@ -191,9 +191,18 @@ impl Registry {
     /// Build a client for `reference` using the real HTTP transport, with
     /// credentials resolved from Docker config (PRD §6.4 auth reuse).
     pub fn new(reference: &str) -> Result<Self> {
+        Self::with_upload_limit(reference, None)
+    }
+
+    /// [`Self::new`] with its blob uploads sent no faster than `limit`
+    /// (`oci_upload_limit`, `vmlab template push --limit`).
+    pub fn with_upload_limit(
+        reference: &str,
+        limit: Option<super::ratelimit::UploadLimit>,
+    ) -> Result<Self> {
         let reference = Reference::parse(reference)?;
         let credential = auth::resolve(&reference.host)?;
-        let transport = HttpTransport::new(reference.host.clone(), credential)?;
+        let transport = HttpTransport::new(reference.host.clone(), credential)?.limited(limit);
         Ok(Self {
             reference,
             transport: Box::new(transport),
@@ -1575,6 +1584,8 @@ pub struct HttpTransport {
     credential: Credential,
     client: reqwest::Client,
     limits: Limits,
+    /// The speed limit blob uploads run under; `None` sends at line rate.
+    upload_limit: Option<super::ratelimit::UploadLimit>,
     /// Cached bearer token per scope string.
     tokens: tokio::sync::Mutex<BTreeMap<String, String>>,
 }
@@ -1724,8 +1735,15 @@ impl HttpTransport {
             credential,
             client,
             limits,
+            upload_limit: None,
             tokens: tokio::sync::Mutex::new(BTreeMap::new()),
         })
+    }
+
+    /// Send blob uploads no faster than `limit` (`oci_upload_limit`).
+    pub fn limited(mut self, limit: Option<super::ratelimit::UploadLimit>) -> Self {
+        self.upload_limit = limit;
+        self
     }
 
     fn url(&self, path: &str) -> String {
@@ -1837,9 +1855,10 @@ impl HttpTransport {
     ) -> Result<(reqwest::Response, bool)> {
         for hop in 0..10 {
             self.apply_auth_policy(&mut req, token_realm, hop != 0);
-            let saved = req
-                .try_clone()
-                .ok_or_else(|| anyhow!("request cannot be replayed"))?;
+            // A limited upload's body is a stream and cannot be cloned; it
+            // is a PUT, which is never followed below anyway.
+            let saved = req.try_clone();
+            let method = req.method().clone();
             let upload = req.body().is_some();
             let waited = if upload {
                 self.limits.upload
@@ -1852,7 +1871,7 @@ impl HttpTransport {
             if !resp.status().is_redirection() {
                 return Ok((resp, hop != 0));
             }
-            if saved.method() != reqwest::Method::GET && saved.method() != reqwest::Method::HEAD {
+            if method != reqwest::Method::GET && method != reqwest::Method::HEAD {
                 bail!("registry redirected a non-download request");
             }
             let location = resp
@@ -1865,7 +1884,7 @@ impl HttpTransport {
                 matches!(url.scheme(), "http" | "https"),
                 "invalid redirect scheme"
             );
-            req = saved;
+            req = saved.ok_or_else(|| anyhow!("request cannot be replayed"))?;
             *req.url_mut() = url;
         }
         bail!("too many registry redirects")
@@ -2075,6 +2094,7 @@ impl Transport for HttpTransport {
     }
 
     async fn put_blob(&self, repository: &str, digest: &str, data: Vec<u8>) -> Result<()> {
+        let data = bytes::Bytes::from(data);
         // An upload session outlives its usefulness: a chunk blob is up to
         // `oci_chunk_size` (512 MiB by default), and GHCR drops the session
         // under a PUT that takes minutes, answering 404 to a location it
@@ -2089,10 +2109,18 @@ impl Transport for HttpTransport {
             let url = format!("{location}{sep}digest={digest}");
             let resp = self
                 .send_with_auth(&scope, || {
-                    self.client
+                    let put = self
+                        .client
                         .put(&url)
-                        .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-                        .body(data.clone())
+                        .header(reqwest::header::CONTENT_TYPE, "application/octet-stream");
+                    match &self.upload_limit {
+                        // The length is given: a registry takes a monolithic
+                        // PUT with a Content-Length, not a chunked one.
+                        Some(limit) => put
+                            .header(reqwest::header::CONTENT_LENGTH, data.len())
+                            .body(reqwest::Body::wrap_stream(limit.stream(data.clone()))),
+                        None => put.body(data.clone()),
+                    }
                 })
                 .await?;
             let status = resp.status();
@@ -4192,6 +4220,130 @@ mod tests {
         upload: Duration::from_secs(20),
         idle: Duration::from_millis(300),
     };
+
+    /// A registry that takes blob uploads: `POST` opens a session, `PUT`
+    /// reads the `Content-Length` body and answers 201. It counts the body
+    /// bytes it has received.
+    async fn uploading_registry() -> (std::net::SocketAddr, std::sync::Arc<std::sync::atomic::AtomicU64>) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let received = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let counter = received.clone();
+        tokio::spawn(async move {
+            loop {
+                let (sock, _) = listener.accept().await.unwrap();
+                let counter = counter.clone();
+                tokio::spawn(async move {
+                    let mut sock = BufReader::new(sock);
+                    loop {
+                        let mut request = String::new();
+                        if sock.read_line(&mut request).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let mut length = 0usize;
+                        loop {
+                            let mut line = String::new();
+                            if sock.read_line(&mut line).await.unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let line = line.trim_end();
+                            if line.is_empty() {
+                                break;
+                            }
+                            if let Some((name, value)) = line.split_once(':')
+                                && name.eq_ignore_ascii_case("content-length")
+                            {
+                                length = value.trim().parse().unwrap();
+                            }
+                        }
+                        let mut buf = vec![0u8; 64 * 1024];
+                        let mut left = length;
+                        while left > 0 {
+                            let want = left.min(buf.len());
+                            let n = sock.read(&mut buf[..want]).await.unwrap();
+                            if n == 0 {
+                                return;
+                            }
+                            counter.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                            left -= n;
+                        }
+                        let answer = if request.starts_with("POST") {
+                            "HTTP/1.1 202 Accepted\r\nLocation: /v2/acme/base/blobs/uploads/1\r\n\
+                             Content-Length: 0\r\n\r\n"
+                        } else {
+                            "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n"
+                        };
+                        if sock.get_mut().write_all(answer.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (addr, received)
+    }
+
+    /// `oci_upload_limit`: two uploads at once on one daemon's timeline keep
+    /// the limit between them, within 10 percent over three seconds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn limited_uploads_keep_the_rate_together() {
+        use crate::oci::ratelimit::{Bucket, UploadLimit};
+
+        let (addr, received) = uploading_registry().await;
+        let rate: u64 = 1024 * 1024;
+        let limit = UploadLimit {
+            bucket: std::sync::Arc::new(Bucket::default()),
+            rate,
+        };
+        let transport = |limit: &UploadLimit| {
+            HttpTransport::with_limits(addr.to_string(), Credential::Anonymous, QUICK)
+                .unwrap()
+                .limited(Some(limit.clone()))
+        };
+        let (a, b) = (transport(&limit), transport(&limit));
+        let half = (3 * rate / 2) as usize;
+        let started = std::time::Instant::now();
+        let (ra, rb) = tokio::join!(
+            a.put_blob("acme/base", "sha256:aa", vec![1u8; half]),
+            b.put_blob("acme/base", "sha256:bb", vec![2u8; half]),
+        );
+        ra.unwrap();
+        rb.unwrap();
+        let took = started.elapsed().as_secs_f64();
+        let sent = received.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(sent, 2 * half as u64);
+        let measured = sent as f64 / took;
+        assert!(
+            (0.9..=1.1).contains(&(measured / rate as f64)),
+            "{sent} bytes in {took:.2}s is {measured:.0} B/s against a limit of {rate}"
+        );
+    }
+
+    /// Unset is no limit: the same bytes go up at once.
+    #[tokio::test]
+    async fn an_unlimited_upload_is_not_held() {
+        let (addr, received) = uploading_registry().await;
+        let transport =
+            HttpTransport::with_limits(addr.to_string(), Credential::Anonymous, QUICK)
+                .unwrap()
+                .limited(None);
+        let started = std::time::Instant::now();
+        transport
+            .put_blob("acme/base", "sha256:aa", vec![1u8; 3 * 1024 * 1024])
+            .await
+            .unwrap();
+        assert_eq!(
+            received.load(std::sync::atomic::Ordering::Relaxed),
+            3 * 1024 * 1024
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "an unlimited upload took {:?}",
+            started.elapsed()
+        );
+    }
 
     /// Review F10: a registry that accepts the connection and then sends
     /// nothing must fail the request, not hold it for ever. The outer

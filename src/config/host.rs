@@ -92,6 +92,10 @@ pub struct HostConfig {
     /// `ffmpeg` on `PATH`. Read by the lab daemon when a recording starts.
     pub ffmpeg: Option<std::path::PathBuf>,
     pub oci_chunk_size: u64,
+    /// The speed limit of template pushes in bytes per second
+    /// (`oci_upload_limit`, written in bits or bytes per second); `None` =
+    /// no limit.
+    pub oci_upload_limit: Option<u64>,
     /// Network fast-path tier selection (§9.1 substitutable backend).
     pub fastpath: crate::net::fastpath::FastpathMode,
     /// Directory holding config-weave guest binaries; `None` = env var /
@@ -214,6 +218,7 @@ impl Default for HostConfig {
             app_x11_fallback: false,
             ffmpeg: None,
             oci_chunk_size: crate::oci::chunking::DEFAULT_CHUNK_SIZE,
+            oci_upload_limit: None,
             fastpath: crate::net::fastpath::FastpathMode::Auto,
             config_weave_bin_dir: None,
             workspace_max_file: DEFAULT_WORKSPACE_MAX_FILE,
@@ -383,6 +388,12 @@ impl HostConfig {
                         size.span,
                         format!("`oci_chunk_size` must be between 1 and {max} bytes"),
                     );
+                }
+            }
+            if let Some(bits) = r.size("oci_upload_limit") {
+                match crate::config::rate::bytes_per_second(bits.value) {
+                    Ok(rate) => cfg.oci_upload_limit = Some(rate),
+                    Err(e) => r.issue_at(bits.span, format!("`oci_upload_limit`: {e}")),
                 }
             }
             if let Some(size) = r.int_at_least("workspace_max_file", 1).unspan() {
@@ -622,6 +633,7 @@ mod tests {
         assert_eq!(cfg.dns_suffix, "vmlab.internal");
         assert_eq!(cfg.disk_low_percent, 10);
         assert_eq!(cfg.oci_chunk_size, 512 << 20);
+        assert_eq!(cfg.oci_upload_limit, None, "unset is no limit");
         assert_eq!(cfg.workspace_max_file, DEFAULT_WORKSPACE_MAX_FILE);
         assert_eq!(cfg.firmware_dir, None);
         assert!(cfg.btrfs_nocow);
@@ -983,6 +995,40 @@ gpu "Nvidia2" { address = "0000:05:00.0"  keepawake = "off" }
                 host_err(&format!("host {{ oci_chunk_size = {size} }}\n"))
                     .contains("config.wcl:2:8: `oci_chunk_size`")
             );
+        }
+    }
+
+    /// `oci_upload_limit` is a rate in bits or bytes per second, read into
+    /// bytes per second.
+    #[test]
+    fn the_upload_limit_takes_bit_and_byte_units() {
+        for (text, bytes) in [
+            ("50Mbit", 6_250_000),
+            ("20Mbit", 2_500_000),
+            ("6MiB", 6 * 1024 * 1024),
+            ("1.5MB", 1_500_000),
+            ("800kbit", 100_000),
+            ("8000", 1000),
+        ] {
+            let cfg = HostConfig::parse(
+                &format!("import <vmlab-host.wcl>\nhost {{ oci_upload_limit = {text} }}\n"),
+                "<test>",
+            )
+            .unwrap();
+            assert_eq!(cfg.oci_upload_limit, Some(bytes), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_bad_upload_limit_is_refused_at_load() {
+        for rate in ["0", "4bit"] {
+            let err = host_err(&format!("host {{ oci_upload_limit = {rate} }}\n"));
+            assert!(err.contains("config.wcl:2:8: `oci_upload_limit`"), "{rate}: {err}");
+        }
+        // A unit the rate does not have, and a negative rate.
+        for rate in ["5km", "-5Mbit"] {
+            let err = host_err(&format!("host {{ oci_upload_limit = {rate} }}\n"));
+            assert!(err.contains("config.wcl:2:"), "{rate}: {err}");
         }
     }
 

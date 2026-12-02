@@ -50,6 +50,16 @@ page guide_registries {
     `oci_chunk_size` in the [host configuration](guide_host).
   DOC
 
+  p <<DOC
+    A push takes the whole upload link unless it is limited. Set
+    `oci_upload_limit` in the [host configuration](guide_host), for example
+    `oci_upload_limit = 50Mbit` (50 Mbit/s) or `6MiB` (6 MiB/s), or pass
+    `vmlab template push --limit` for one push. The limit holds over every
+    chunk of a push and over the pushes the supervisor runs at the same
+    time. Keep a chunk small enough to go up within the registry's upload
+    timeout at that rate: 512 MiB takes about 86 seconds at 50 Mbit/s.
+  DOC
+
   h2 "Addressing"
 
   p <<DOC

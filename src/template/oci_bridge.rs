@@ -19,8 +19,12 @@ pub async fn push(
     arch: &str,
     source: Option<&str>,
     moving_tag: Option<&str>,
+    upload_limit: Option<u64>,
 ) -> Result<crate::oci::client::PushReport> {
-    let registry = crate::oci::Registry::new(target)?;
+    let registry = crate::oci::Registry::with_upload_limit(
+        target,
+        crate::oci::ratelimit::UploadLimit::shared(upload_limit),
+    )?;
     // Chunks stage anywhere, but each push needs its own directory: they are
     // named by index, so two pushes sharing one would upload each other's
     // bytes under their own digests and the registry would refuse them.
