@@ -8499,6 +8499,42 @@ mod tests {
         }
     }
 
+    /// Card #1521: an alignment guard whose condition folds, because the
+    /// low bits of its address are constants, takes the address of its
+    /// fault as the interpreter does, in a block and in compiled code. The
+    /// block: movk x0, #0x6737 ; ld2r {v30.2s, v31.2s}, [x0] ; hvc #0, with
+    /// the MMU off, so that the block is strict.
+    #[test]
+    fn a_folded_alignment_guard_faults_at_its_address() {
+        let address = (BASE & !0xffff) | 0x6737;
+        for jit in [false, true] {
+            let mut cpu = with_vectors(&[0xf28c_e6e0, 0x0d60_c81e, HVC_0]);
+            cpu.memory
+                .write(VECTORS + 0x200, &HVC_0.to_le_bytes())
+                .unwrap();
+            cpu.set_jit(jit).unwrap();
+            for run in 0..3 {
+                cpu.state.set_pc(BASE);
+                cpu.state.set_x(0, BASE);
+                cpu.state.system.regs[reg::FAR_EL1] = 0;
+                let stop = cpu.run(100);
+                assert!(matches!(stop, Stop::Hypercall { .. }), "{stop:?}");
+                assert_eq!(
+                    cpu.taken.map(|taken| (taken.from, taken.to)),
+                    Some((BASE + 4, VECTORS + 0x200)),
+                    "jit {jit}, run {run}"
+                );
+                assert_eq!(cpu.state.system.regs[reg::ESR_EL1], 0x9600_0021);
+                assert_eq!(
+                    cpu.state.system.regs[reg::FAR_EL1],
+                    address,
+                    "jit {jit}, run {run}"
+                );
+            }
+            assert_eq!(cpu.jit_counts().compiled_runs > 0, jit);
+        }
+    }
+
     /// A CPU for the tests of card T3-D2: the interpreter, or the JIT with
     /// chaining and the misses of the jump cache served, with the last
     /// instructions of blocks served in code or not.
