@@ -658,3 +658,45 @@ fn a_prp_list_that_links_to_itself_is_refused() {
     // The controller still answers.
     assert_eq!(d.command(1, 0x00, 1, [0; 4], 0, 0), (0, 0));
 }
+
+/// Card Z16: a namespace of 4096-byte blocks, as the ANS2's. Identify
+/// namespace counts the image in them and selects LBA format 4 (LBADS 12),
+/// and a read of one block at LBA 3 reads bytes 12288 to 16383. An image
+/// under one block is refused.
+#[test]
+fn a_namespace_of_4k_blocks_counts_and_reads_in_them() {
+    let mut d = Driver::new(false, 16);
+    let small = Box::new(MemoryDisk {
+        data: Arc::new(StdMutex::new(vec![0; 512])),
+        read_only: false,
+        flushes: Arc::default(),
+    });
+    let small = Nvme::new(
+        "small",
+        d.rig.memory.clone(),
+        d.rig.line.clone(),
+        d.rig.msi.clone(),
+        small,
+        SERIAL,
+    )
+    .unwrap();
+    assert!(small.with_4k_blocks().is_err(), "an image under one block");
+    // The format is a property of the namespace from its construction; the
+    // driver's queues stay as they are.
+    d.rig.nvme.lba_format = 4;
+    d.rig.put(DATA, &[0; 4096]);
+    assert_eq!(d.command(0, 0x06, 1, [0; 4], DATA, 0), (0, 0));
+    let nsze = u64::from_le_bytes(d.rig.get(DATA, 8).try_into().unwrap());
+    assert_eq!(nsze, DISK_BYTES as u64 / 4096);
+    assert_eq!(d.rig.get(DATA + 26, 1), [4], "FLBAS");
+    assert_eq!(
+        d.rig.get(DATA + 0x80 + 4 * 4 + 2, 1),
+        [12],
+        "LBADS of format 4"
+    );
+    assert_eq!(d.command(1, 0x02, 1, [3, 0, 0, 0], DATA, 0), (0, 0));
+    assert_eq!(
+        d.rig.get(DATA, 4096),
+        (3 * 4096..4 * 4096).map(block_byte).collect::<Vec<_>>()
+    );
+}
