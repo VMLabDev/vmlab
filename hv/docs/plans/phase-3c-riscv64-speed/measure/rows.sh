@@ -16,6 +16,12 @@ QCPU='rv64,h=off,zbc=off,zfa=off,zawrs=off,zicbom=off,zicbop=off,zicboz=off,sstc
 wait_slot() {
   until python3 -c "import sys; sys.path.insert(0, '$B/plain/hv/bench'); import lib; sys.exit(len(lib.project_vm_pids()) >= 4)"; do sleep 20; done
 }
+# W: the probe build, sampled, one run per template.
+cd "$B/probe/hv"
+for g in debian-13 fedora-42 ubuntu-24.04; do
+  wait_slot
+  bash "$M/drive.sh" "$B/probe/hv" "$B/target-probe/release/vmlab-hv" "$B/ipraw" "$OUT/w" $g 1
+done
 cd "$B/plain/hv"
 # M1: the bench pin of #1205 (no --cpus), the plain release build, three repeats.
 for g in debian-13 fedora-42 ubuntu-24.04; do
@@ -31,11 +37,5 @@ for g in debian-13 fedora-42 ubuntu-24.04; do
   wait_slot
   python3 bench/run.py --backend qemu --arch riscv64 --vcpus 1 --repeats 1 --guest $g \
     --suite boot --qemu-cpu "$QCPU" --probe "$PROBE" > "$OUT/m2-qemu-$g.log" 2>&1
-done
-# W: the probe build, sampled, one run per template.
-cd "$B/probe/hv"
-for g in debian-13 fedora-42 ubuntu-24.04; do
-  wait_slot
-  bash "$M/drive.sh" "$B/probe/hv" "$B/target-probe/release/vmlab-hv" "$B/ipraw" "$OUT/w" $g 1
 done
 echo ROWS-DONE > "$OUT/done"
