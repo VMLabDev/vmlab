@@ -1,0 +1,283 @@
+//! The hint forms of pointer authentication inline (card 1528): on
+//! `apple-m1`, whose function is `folded_multiply` and whose level is
+//! FEAT_PAuth without PAuth2 or FPAC, `PACIASP`, `AUTIASP`, `PACIBSP`,
+//! `AUTIBSP` and the other `PAC*` and `AUT*` hint forms sign and check in
+//! the scalar operations of the block, with the keys and the code fields
+//! from the register slots that `State::refresh` copies them into. Each
+//! sequence of hints here runs in the interpreter, as compiled code and
+//! under K3, from random keys, enables, sizes and tags of the address
+//! space, at EL1 and at EL2, and each result is the one of the helper that
+//! the other models still call (`helpers::pauth::run`).
+
+use vmlab_hv_tcg::FlatMemory;
+use vmlab_hv_tcg_aarch64::helpers::pauth::{self, Key, Operation};
+use vmlab_hv_tcg_aarch64::oracle::asm;
+use vmlab_hv_tcg_aarch64::state::slot;
+use vmlab_hv_tcg_aarch64::sysreg::{self, APPLE_M1_ICESTORM, V8_5, V8_5_PAUTH, reg};
+use vmlab_hv_tcg_aarch64::{Cpu, State, Stop};
+
+const RAM: u64 = 0x4000_0000;
+const CODE: u64 = RAM;
+const HVC: u32 = 0xd400_0002;
+/// EnIA, EnIB, EnDA and EnDB.
+const ENABLES: u64 = 1 << 31 | 1 << 30 | 1 << 27 | 1 << 13;
+
+/// The hint forms that sign or check, with what each does: the operation,
+/// the key, the register of the pointer, and that of the modifier (31 SP,
+/// `None` zero).
+const HINTS: [(u32, Operation, Key, usize, Option<usize>); 12] = [
+    (0xd503_233f, Operation::Add, Key::Ia, 30, Some(31)), // PACIASP
+    (0xd503_237f, Operation::Add, Key::Ib, 30, Some(31)), // PACIBSP
+    (0xd503_23bf, Operation::Auth, Key::Ia, 30, Some(31)), // AUTIASP
+    (0xd503_23ff, Operation::Auth, Key::Ib, 30, Some(31)), // AUTIBSP
+    (0xd503_231f, Operation::Add, Key::Ia, 30, None),     // PACIAZ
+    (0xd503_235f, Operation::Add, Key::Ib, 30, None),     // PACIBZ
+    (0xd503_239f, Operation::Auth, Key::Ia, 30, None),    // AUTIAZ
+    (0xd503_23df, Operation::Auth, Key::Ib, 30, None),    // AUTIBZ
+    (0xd503_211f, Operation::Add, Key::Ia, 17, Some(16)), // PACIA1716
+    (0xd503_215f, Operation::Add, Key::Ib, 17, Some(16)), // PACIB1716
+    (0xd503_219f, Operation::Auth, Key::Ia, 17, Some(16)), // AUTIA1716
+    (0xd503_21df, Operation::Auth, Key::Ib, 17, Some(16)), // AUTIB1716
+];
+
+/// xorshift64*, so that a failure names its seed.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    /// A pointer: of the lower or the upper half, with a tag or not, with
+    /// a code in its field or the extension of its sign, or any value.
+    fn pointer(&mut self) -> u64 {
+        let address = self.next() & 0x0000_00ff_ffff_fff0;
+        match self.below(6) {
+            0 => address | 0xffff_ff00_0000_0000,
+            1 => address,
+            2 => address | (self.next() & 0xff) << 56,
+            3 => address | 0xff80_0000_0000_0000 | (self.next() & 0x7f) << 48,
+            _ => self.next(),
+        }
+    }
+}
+
+/// How a run executes its blocks.
+#[derive(Clone, Copy, Debug)]
+enum Mode {
+    Interpreter,
+    Jit,
+    Checked,
+}
+
+/// A CPU of `apple-m1` at `el` (1, or 2 with E2H and TGE as a host
+/// kernel runs, or 2 without) with the MMU off and the random controls of
+/// pointer authentication of `random`, running `words` at `CODE`.
+fn machine(random: &mut Random, el: u8, e2h: bool, words: &[u32], mode: Mode) -> Cpu<FlatMemory> {
+    let mut data = vec![0u8; 0x1_0000];
+    data[..words.len() * 4].copy_from_slice(&asm::bytes(words));
+    let mut state = if el == 2 {
+        State::reset_at_el2(CODE, &APPLE_M1_ICESTORM)
+    } else {
+        State::reset_as(CODE, &APPLE_M1_ICESTORM)
+    };
+    let regs = &mut state.system.regs;
+    if el == 2 && e2h {
+        regs[reg::HCR_EL2] |= 1 << 34 | sysreg::HCR_TGE;
+    }
+    // T0SZ and T1SZ in and past the range that the CPU translates, the
+    // tag bits TBI0, TBI1, TBID0 and TBID1 at random.
+    let tcr = random.below(64)
+        | random.below(64) << 16
+        | (random.next() & 3) << 37
+        | (random.next() & 3) << 51;
+    let tcr_row = if el == 2 { reg::TCR_EL2 } else { reg::TCR_EL1 };
+    regs[tcr_row] = tcr;
+    let sctlr_row = if el == 2 {
+        reg::SCTLR_EL2
+    } else {
+        reg::SCTLR_EL1
+    };
+    regs[sctlr_row] = regs[sctlr_row] & !ENABLES | random.next() & ENABLES;
+    if random.below(4) == 0 {
+        regs[sctlr_row] |= ENABLES;
+    }
+    for name in [
+        "APIAKeyLo_EL1",
+        "APIAKeyHi_EL1",
+        "APIBKeyLo_EL1",
+        "APIBKeyHi_EL1",
+    ] {
+        regs[sysreg::index(name)] = random.next();
+    }
+    state.refresh();
+    for n in [16, 17, 30] {
+        state.set_x(n, random.pointer());
+    }
+    state.set_sp(random.pointer());
+    let mut cpu = Cpu::new(FlatMemory::new(RAM, data), state);
+    match mode {
+        Mode::Interpreter => {}
+        Mode::Jit => cpu.set_jit(true).expect("the JIT starts"),
+        Mode::Checked => cpu.set_jit_check(true).expect("the JIT starts"),
+    }
+    cpu
+}
+
+/// X16, X17, X30 and SP after `hints` as the helper computes them on
+/// `state`.
+fn expected(state: &State, hints: &[usize]) -> [u64; 4] {
+    let mut x = [state.x(16), state.x(17), state.x(30), state.sp()];
+    let index = |n: usize| match n {
+        16 => 0,
+        17 => 1,
+        30 => 2,
+        _ => 3,
+    };
+    for &hint in hints {
+        let (_, operation, key, pointer, modifier) = HINTS[hint];
+        let modifier = modifier.map_or(0, |n| x[index(n)]);
+        x[index(pointer)] = pauth::run(state, operation, key, x[index(pointer)], modifier).0;
+    }
+    x
+}
+
+#[test]
+fn the_model_with_the_inline_forms_is_apple_m1_alone() {
+    assert!(pauth::inline_instruction_keys(&State::reset_as(
+        0,
+        &APPLE_M1_ICESTORM
+    )));
+    assert!(!pauth::inline_instruction_keys(&State::reset_as(
+        0,
+        &V8_5_PAUTH
+    )));
+    assert!(!pauth::inline_instruction_keys(&State::reset_as(0, &V8_5)));
+}
+
+#[test]
+fn the_copies_follow_the_keys_the_enables_and_the_level() {
+    let mut state = State::reset_at_el2(0, &APPLE_M1_ICESTORM);
+    state.system.regs[sysreg::index("APIAKeyLo_EL1")] = 0x1111;
+    state.system.regs[sysreg::index("APIBKeyHi_EL1")] = 0x2222;
+    state.system.regs[reg::SCTLR_EL2] |= 1 << 31;
+    state.system.regs[reg::SCTLR_EL1] &= !ENABLES;
+    // TCR_EL2: 48 bits in each half, a tag for instruction addresses in
+    // the upper half alone.
+    state.system.regs[reg::TCR_EL2] = 16 | 16 << 16 | 1 << 38;
+    state.refresh();
+    let copy = |state: &State, n: usize| state.slots[n] as u64;
+    assert_eq!(copy(&state, slot::PAC_IA_LO), 0x1111);
+    assert_eq!(copy(&state, slot::PAC_IB_HI), 0x2222);
+    assert_eq!(copy(&state, slot::PAC_IA_FIELD), 0xffff_0000_0000_0000);
+    assert_eq!(copy(&state, slot::PAC_IA_FIELD + 1), 0x00ff_0000_0000_0000);
+    assert_eq!(copy(&state, slot::PAC_IB_FIELD), 0, "EnIB clear");
+    // At EL1 the regime is EL1's, whose SCTLR enables no key.
+    state.context.el = 1;
+    state.refresh();
+    assert_eq!(copy(&state, slot::PAC_IA_FIELD), 0);
+    assert_eq!(copy(&state, slot::PAC_IA_LO), 0x1111, "the keys are shared");
+    // A model without pointer authentication copies nothing.
+    let mut plain = State::reset_as(0, &V8_5);
+    plain.system.regs[sysreg::index("APIAKeyLo_EL1")] = 0x1111;
+    plain.refresh();
+    assert!(plain.slots[slot::ARCHITECTURAL..].iter().all(|copy| *copy == 0));
+}
+
+#[test]
+fn the_hint_forms_sign_and_check_inline_as_the_helper_does() {
+    let mut random = Random(0x1528_0000_c0de_0001);
+    let mut compiled = 0;
+    for round in 0..400 {
+        let (el, e2h) = [(1, false), (2, true), (2, false)][round % 3];
+        let length = 1 + random.below(4) as usize;
+        let hints: Vec<usize> = (0..length)
+            .map(|_| random.below(HINTS.len() as u64) as usize)
+            .collect();
+        // Sign then check under the same key is the common pair.
+        let hints = if round % 4 == 0 {
+            let sign = random.below(2) as usize + 4 * random.below(3) as usize;
+            vec![sign, sign + 2]
+        } else {
+            hints
+        };
+        let mut words: Vec<u32> = hints.iter().map(|&hint| HINTS[hint].0).collect();
+        words.push(HVC);
+        let seed = random.0;
+        for mode in [Mode::Interpreter, Mode::Jit, Mode::Checked] {
+            let mut copy = Random(seed);
+            let mut cpu = machine(&mut copy, el, e2h, &words, mode);
+            let want = expected(&cpu.state, &hints);
+            // Twice from the same state: the second run is of the block
+            // that the first compiled.
+            let start = cpu.state.clone();
+            for _ in 0..2 {
+                cpu.state = start.clone();
+                let stop = cpu.run(100);
+                let Stop::Hypercall { .. } = stop else {
+                    panic!("round {round} {mode:?}: {stop:?}");
+                };
+                let got = [
+                    cpu.state.x(16),
+                    cpu.state.x(17),
+                    cpu.state.x(30),
+                    cpu.state.sp(),
+                ];
+                assert_eq!(
+                    got, want,
+                    "round {round} {mode:?} EL{el} E2H {e2h} seed {seed:#x} hints {hints:?}"
+                );
+            }
+            if !matches!(mode, Mode::Interpreter) {
+                let counts = cpu.jit_counts();
+                assert_eq!(counts.refused, 0, "round {round} {mode:?}");
+                compiled += counts.compiled_runs;
+            }
+        }
+        random.next();
+    }
+    assert!(compiled > 0, "no block ran as compiled code");
+}
+
+#[test]
+fn a_sign_and_a_check_round_trip_and_another_modifier_fails() {
+    for mode in [Mode::Interpreter, Mode::Jit, Mode::Checked] {
+        let mut random = Random(0x1528);
+        // PACIASP, then AUTIASP with the same SP; then PACIASP, a change
+        // of SP and AUTIASP.
+        let mut cpu = machine(
+            &mut random,
+            1,
+            false,
+            &[
+                0xd503_233f,
+                0xd503_23bf,
+                0xaa1e_03e1, // mov x1, x30
+                0xd503_233f,
+                0x9100_43ff, // add sp, sp, #16
+                0xd503_23bf,
+                HVC,
+            ],
+            mode,
+        );
+        let regs = &mut cpu.state.system.regs;
+        regs[reg::SCTLR_EL1] |= ENABLES;
+        regs[reg::TCR_EL1] = 16 | 16 << 16;
+        cpu.state.refresh();
+        let lr = 0xffff_8000_1234_5678;
+        cpu.state.set_x(30, lr);
+        cpu.state.set_sp(0xffff_8000_0000_8000);
+        let stop = cpu.run(100);
+        assert!(matches!(stop, Stop::Hypercall { .. }), "{mode:?}: {stop:?}");
+        assert_eq!(cpu.state.x(1), lr, "{mode:?}");
+        // The check failed: the error code of key A in bits 62:61.
+        assert_eq!(cpu.state.x(30), lr & !(3 << 61) | 1 << 61, "{mode:?}");
+    }
+}
