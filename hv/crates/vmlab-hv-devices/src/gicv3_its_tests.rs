@@ -522,6 +522,7 @@ fn its_commands_messages_and_cpu_interfaces_run_at_once_without_deadlock() {
 #[should_panic(expected = "the lock of Its taken while this thread holds Controller")]
 fn the_its_reached_under_the_controller_lock_panics() {
     let mut guest = Guest::new(false);
-    let _controller = Gicv3::lock(&guest.gic);
+    let gic = guest.gic.clone();
+    let _controller = Gicv3::lock(&gic);
     guest.read(0x90);
 }
