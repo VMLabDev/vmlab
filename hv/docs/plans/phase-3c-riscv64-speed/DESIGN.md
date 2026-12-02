@@ -14,7 +14,7 @@ of `../phase-3-tcg/MAP.md`. `3b:`, `3d:` and `3e:` point into
 `W`, `K`, `H`, `R`, `C`, `Q`) are stable.
 
 Every number marked *measured* comes from helios (Ryzen 9 9950X, QEMU
-11.1.3) on 2026-12-02, under the load of other cards (load average 9 to 25
+11.1.3) on 2026-12-02, under the load of other cards (load average 9 to 42
 of 32 threads; the host-wide cap of four project VMs was full for most of
 the day, so each launch waited for a slot). Each run was pinned by the bench
 pin of #1205 (`lib.reserve_cores`, no `--cpus`), one VM at a time. The tools
@@ -63,17 +63,20 @@ from that description.
   the jump cache at every `sfence.vma`, also one of a single page (0.5 to
   0.9 million times a boot). The shared `FastTlb` already keeps two levels
   and address-space sets for aarch64 (3e:V6); riscv64 does not use them.
+- **QEMU is 7 to 9 times faster on the fork-and-exec loop** of Debian
+  (M2: 3 s against 22 to 26 s for 400 processes), against 1.5 to 3.1 times
+  on a boot. That loop is what K1 to K4 act on together.
 - **The block store has no bound** (K5). After a Debian boot and 400
   processes it held 4.3 million blocks, and at agent ready of a 2 GiB
   Fedora guest (4.1 million blocks) vmlab-hv had a resident size of
   5.3 GB.
-- **The cards** (section 6): C1 the counters and the rows, then C2 (stops
+- **The cards** (section 8): C1 the counters and the rows, then C2 (stops
   inside compiled code), C3 (the fast TLB and the jump cache by level,
   address space and page) and C4 (position-independent blocks shared across
   virtual addresses) side by side, then C5 (a bounded block store), C6
   (cheaper translation and compile), C7 (a compile threshold, only if C1's
-  counts ask for it), C8 (measure again). *Est.* after C2 to C6: a boot 20
-  to 30 % shorter and the fork-and-exec loop 30 to 50 % shorter (section
+  counts ask for it), C8 (measure again). *Est.* after C2 to C6: a boot 18
+  to 25 % shorter and the fork-and-exec loop 25 to 50 % shorter (section
   7).
 
 ## 1. The state today
@@ -125,17 +128,71 @@ The rows of this card are M1 and M2.
   the epoch for every `sfence.vma`, also one with an address.
 - **S2e. The block store** is a hash map without a bound or an eviction,
   emptied only by `Cpu::flush`. The code region of `vmlab-hv-tcg-jit` has
-  its own size and drops compiled code when full; the lowered blocks stay.
+  its own size and, when full, drops the part of it written longest ago;
+  the lowered blocks stay in the store.
 
 ## 2. Measurements
 
 ### M1. The bench pin of #1205, the release build of `next`
 
-M1-PLACEHOLDER
+`measure/rows.sh`, the bench pin of #1205 (`bench/run.py --backend vmlab-hv
+--arch riscv64 --vcpus 1 --repeats 1 --suite boot --probe <W2's probe>`, no
+`--cpus`), the release build of this card's base (`next` at `81cbf674`,
+the same core as C10 and C11), one VM at a time. The two loops are the
+guest's times around them, to the second. The pin's `free` or `loaded` is
+`lib.reserve_cores`' word for whether it found idle cores.
+
+| Run | Boot to agent ready (s) | `/bin/true` x400 (s) | `ls /` x200 (s) | Pin | Load |
+|---|---|---|---|---|---|
+| debian-13, 1 | 94.1 | 26 | 19 | 9,15,25,31 loaded | 16.0 to 23.6 |
+| debian-13, 2 | 89.2 | 29 | 16 | 14-15,30-31 loaded | 23.6 to 16.8 |
+| debian-13, 3 | 104.5 | 26 | 16 | 14-15,30-31 free | 11.4 to 23.4 |
+| fedora-42, 1 | 284.5 | 83 | 24 | 9,15,25,31 loaded | 16.8 to 24.5 |
+| fedora-42, 2 | emergency mode | | | 14-15,30-31 | 24 to 42 |
+| fedora-42, 3 | emergency mode | | | 14-15,30-31 free | 12 to 20 |
+| ubuntu-24.04, 1 | 156.5 | 64 | 15 | 7,15,23,31 loaded | 28.5 to 16.7 |
+
+- **M1a.** These rows measure the host more than the core. The Debian
+  median is 94.1 s against C10's 66.0 s and C11's 68.3 s with the same
+  core, and the sampled probe build of W1 booted Debian in 79.0 s at a
+  load of 12 to 19 an hour earlier. `just ci::check` of this card and the
+  hv gates of two other cards ran on the host during M1. The design's
+  shares come from W1 and W2, which are ratios inside one run and depend
+  far less on the load.
+- **M1b.** Two of three Fedora boots went to emergency mode: `Timed out
+  waiting for device /dev/disk/by-uuid/060E-D623`, then `boot-efi.mount`
+  and `local-fs.target` failed. The guest waits 90 s of its clock, which
+  follows host time, for udev, and the vCPU had 3 minutes of CPU in the
+  first 11 minutes of the run. This is C7's and C10's F1 (carried in the
+  C10 part of `VERIFICATION.md`): a loaded host, not a defect of the
+  core seen here. Speed is also its cure: the same boot at twice the speed
+  leaves twice the margin under the same load (R6). The two runs were
+  stopped by hand and are not in any median.
+- **M1c.** Not recorded in `bench/history/riscv64.jsonl`: rows under this
+  load would move the noise band that `bench-check` uses. C1 records the
+  before rows of 3c at a quiet hour.
 
 ### M2. QEMU on the same probe
 
-M2-PLACEHOLDER
+The same pin and probe, `--backend qemu --qemu-cpu` with the CPU of 3b:M2
+(`rv64,…,sstc=off,…`), one run each, the same hour as M1:
+
+| Template | Boot (s) | `/bin/true` x400 (s) | `ls /` x200 (s) | Pin | Load | vmlab-hv M1 median boot, loops (s) | vmlab-hv W1/W2 boot, loops (s) |
+|---|---|---|---|---|---|---|---|
+| debian-13 | 30.8 | 3 | 2 | 14-15,30-31 free | 18.4 to 17.0 | 94.1, 26, 16 | 79.0, 22, 15 |
+| fedora-42 | 104.8 | 10 | 7 | 11,13,27,29 loaded | 30.3 to 28.5 | 284.5, 83, 24 | 154.0, 35, 20 |
+| ubuntu-24.04 | 54.5 | 12 | 5 | 8,14,24,30 loaded | 17.0 to 30.3 | 156.5, 64, 15 | 113.0, 51, 13 |
+
+- **M2a.** On Debian at a free pin, QEMU booted in 30.8 s (C10's QEMU row:
+  31.0 s): the load moved QEMU little there. Its Fedora boot (104.8 s
+  against 46.0 s in 3b:M3) ran at a load of 30.
+- **M2b.** The fork-and-exec loop is where vmlab-hv is furthest behind: 7
+  to 9 times QEMU's time on Debian (22 to 26 s against 3 s for 400
+  processes, 15 to 16 s against 2 s for 200 `ls`), 2.6 to 8 times on
+  Fedora and Ubuntu. On a boot it is 1.5 to 3.1 times here (the probe
+  build's runs against M1's), 2.1 at the quieter hour of C10. The loop
+  times of QEMU are 2 to 12 s read from a clock of one-second steps: each
+  is ±1 s.
 
 ## 3. Where the time goes
 
@@ -222,12 +279,13 @@ had already translated at another virtual PC.
   address, and the program itself under PIE. The physical pages are the
   page cache's, the same for every process.
 - **W2b.** The "other" class rises from 10 % in a boot to 15 to 20 % here,
-  with translation: its largest part is heap calls through std, and the
-  leaf names put most of them under the lifter and the lowering. Its exact
-  split is for C6.
+  with translation: most of it is heap calls through std (`grow_amortized`
+  and the allocator) and libc. Which callers make them is for C6, by the
+  method of 3e:J11.
 - **W2c.** S1's 2.1 times QEMU on a boot and the C10 note agree with this:
   the boot itself translates 5 to 7.5 million blocks, 32 to 42 % of them
-  aliases, because systemd starts hundreds of processes.
+  aliases, because a boot starts hundreds of processes (systemd's units,
+  udev's helpers, shell scripts).
 
 ## 4. The costs
 
@@ -238,7 +296,7 @@ from the samples unless marked.
   address.** 32 to 42 % of the translations of a boot and 68 to 95 % in the
   loop. The share of time: translation and compile are 15 % of a boot and
   18 to 29 % of the loop (22 to 41 % by the timers), so K1 is *est.* 5 to
-  6 % of a boot and 15 to 35 % of the loop, plus its part of "other" and of
+  6 % of a boot and 12 to 35 % of the loop, plus its part of "other" and of
   the code region that its compiles fill (K5).
 - **K2. Stops at a block head.** 17 to 35 million round trips a boot, one
   for every 1,000 to 1,400 instructions, against 42 to 87 million runs of
@@ -306,7 +364,8 @@ from the samples unless marked.
   (`FastTlb::flush_page`) and the jump-cache entries of that page (or
   only the jump cache, which refills from the store without a page walk,
   if a per-page drop of it costs more), with an ASID only that space
-  (`drop_space`), and moves no epoch that drops everything. `Mmu::sfence` reports what it dropped; the forms follow it.
+  (`drop_space`), and moves no epoch that drops everything. `Mmu::sfence`
+  reports what it dropped, and the forms follow it.
 - **H2d.** The stamp check of a served jump-cache miss (`Current::current`
   computes the code stamp of the block each time) as a comparison with the
   code mark when nothing was written into code since the block's stamp was
@@ -335,11 +394,12 @@ from the samples unless marked.
 ### H4. A bounded block store (K5)
 
 - **H4a.** A block count or a byte budget per hart; past it, the store is
-  emptied with the code region (the simple form 3e:H13c uses), or the
-  older half by a generation. C5 measures the curve of the boot time and
+  emptied, or its older part dropped by a generation as the code region
+  drops its oldest part (3e:H13c). C5 measures the curve of the boot time and
   the resident size against the bound.
-- **H4b.** The lowered form of a block that has compiled code is dropped
-  (the replay check and a refused block need it; they can lower again).
+- **H4b.** One copy of the operations and the frame of a compiled block:
+  `compile` clones both from the lowered form today, and the compiled form
+  needs its own only where it rewrites the next PC (`relative`).
 
 ### H5. Cheaper translation and compile (K4)
 
@@ -371,7 +431,7 @@ would then be measured with `sstc=on` too.
 - **R1. H3 breaks precise state.** A trap inside a shared block must
   report the virtual PC of the faulting instruction, not the one the block
   was first translated at. The PC of each leave becomes entry PC plus a
-  constant, the same rule as H3a. K-proof: the replay check (3b:O2) with
+  constant, the same rule as H3a. Proof: the replay check (3b:O2) with
   two mappings of one physical page, and the Sail lockstep's memory and
   privileged groups with the JIT on.
 - **R2. H3 and self-modifying code.** A write into a physical page drops
@@ -383,7 +443,8 @@ would then be measured with `sstc=on` too.
   `sfence.vma` of another page is correct only if every entry of the
   dropped page goes, including the ones a large mapping (a megapage)
   filled at many places. `FastTlb` keeps large mappings apart (`LARGE`)
-  for aarch64; riscv64's megapages and gigapages must use that path.
+  for aarch64; riscv64's megapages and gigapages must be filled through
+  that path, and C3 checks how the riscv64 fill records them today.
 - **R4. H1a and more than one hart.** An AMO as a direct call must keep
   the host atomic of C10 and the lock of `SharedMemory`; the stress tests
   of C8 at 2 and 4 vCPUs with the JIT on are its proof.
@@ -391,6 +452,12 @@ would then be measured with `sstc=on` too.
   (W1, M1). The boot times of one build spread by 20 % across runs (C11:
   54.6 to 68.4 s). Each card compares before and after in turn, three
   repeats, as 3e's cards did.
+- **R6. Speed and the emergency mode of a loaded host.** M1b: Fedora
+  went to emergency mode in two of three boots under load, as in C7 and
+  C10. The guest's timeouts follow host time. Each card's rows record
+  the boots that did not reach agent ready, and C8 counts them at one and
+  two vCPUs; a faster core makes them rarer but this design does not
+  claim to remove them.
 
 ## 7. The gain of each step (est.)
 
@@ -398,13 +465,13 @@ would then be measured with `sstc=on` too.
 |---|---|---|---|
 | C2 (H1) | 3 to 5 % | 2 to 4 % | a third of the round-trip class (K2) |
 | C3 (H2) | 7 to 10 % | 5 to 8 % | half of the TLB and jump-cache classes (K3) |
-| C4 (H3) | 5 to 6 % | 15 to 35 % | the alias share of translation and compile (K1) |
+| C4 (H3) | 5 to 6 % | 12 to 35 % | the alias share of translation and compile (K1) |
 | C5 (H4) | 0 % | 0 % | memory only |
 | C6 (H5) | 4 to 6 % | 5 to 8 % | half of the per-block cost left after C4 |
-| Together | 20 to 30 % | 30 to 50 % | the sum, less overlap |
+| Together | 18 to 25 % | 25 to 50 % | the sum, less overlap |
 
-A Debian boot at 66 s (S1) would be 46 to 53 s, against QEMU's 31 s:
-about 1.5 to 1.7 times QEMU. The rest is mostly compiled code (K6).
+A Debian boot at 66 s (S1) would be 50 to 54 s, against QEMU's 31 s:
+about 1.6 to 1.75 times QEMU. The rest is mostly compiled code (K6).
 
 ## 8. The cards
 
@@ -421,11 +488,11 @@ time. Every card:
 
 | Card | What to do | Proof | After | With |
 |---|---|---|---|---|
-| C1 | The counters of `probe.patch` as product code: a JIT line on stderr at the end of a run, as aarch64 prints, with translations, aliases, compiles and their time, stops by kind at a block head and at a block end, fast TLB drops by cause, `sfence.vma` by kind, the block store's size, and a histogram of runs per block; the boot instruction count in the bench rows of riscv64 (`boot_mips`, as aarch64's). | The counts of the three boots and of the W2 probe in the card's report; the bench rows with `boot_mips`. | none | none |
+| C1 | The counters of `probe.patch` as product code: a JIT line on stderr at the end of a run, as aarch64 prints, with translations, aliases, compiles and their time, stops by kind at a block head and at a block end, fast TLB drops by cause, `sfence.vma` by kind, the block store's size, the SBI timer calls (Q3), and a histogram of runs per block; the boot instruction count in the bench rows of riscv64 (`boot_mips`, as aarch64's). | The counts of the three boots and of the W2 probe in the card's report; the before rows of 3c with `boot_mips`, at a quiet hour (M1c). | none | none |
 | C2 | H1: the AMOs, `lr` and `sc` as direct calls, the full `fence` inline, the CSR reads C1 names as helpers, a stop at a block head without `run_compiled`. | The zero-instruction blocks of a boot below 1 % of today's; the Sail lockstep's memory group with the JIT on, 100,000 per form; the stress tests of C8 at 2 and 4 vCPUs with the JIT on; the rows. | C1 | C3, C4 |
 | C3 | H2: the fast TLB by level and address space, `sfence.vma` by page and by ASID without an epoch that drops everything, the stamp check of a served miss by the code mark. | Unit tests of each drop rule; the privileged group of the Sail lockstep with the JIT on; the fast TLB drops and the miss rate before and after; the rows. | C1 | C2, C4 |
 | C4 | H3: position-independent blocks, the store keyed by physical PC, the jump cache by virtual PC. | The aliases of a boot and of the W2 probe at zero; the replay check with one physical page mapped at two addresses in a test; the window lockstep of 3b:O3 on a Debian boot; the rows. | C1 | C2, C3 |
-| C5 | H4: a bounded block store and the lowered form dropped after a compile. | The resident size of a Fedora boot with the W2 probe, before and after; the boot time against the bound (a curve of three sizes); the rows. | C4 | C6 |
+| C5 | H4: a bounded block store, and one copy of the operations and the frame of a compiled block. | The resident size of a Fedora boot with the W2 probe, before and after; the boot time against the bound (a curve of three sizes); the rows. | C4 | C6 |
 | C6 | H5: no heap calls per block, and the per-block costs that C1's profile names. | The translation and compile time per block before and after (C1's line); a test that counts heap calls of one translation and one compile (as 3e:J11's); the rows. | C4 | C5 |
 | C7 | H6, only if C1's histogram shows that most compiles are of blocks that run fewer than ten times after C4: a compile threshold. | The rows before and after; the share of instructions in the interpreter. | C4, C6 | none |
 | C8 | Measure again: the profile of W1 and W2, the full bench suite at 1 and 4 vCPUs against QEMU, and an update of this document with what comes next (Q4). | The numbers in the history and here. | C2 to C6 | none |
@@ -477,4 +544,12 @@ bash $B/plain/hv/docs/plans/phase-3c-riscv64-speed/measure/rows.sh $B
 # that the probe prints (the bench log)
 python3 measure/probesum.py <run dir>/stderr.log <from> <to>
 python3 measure/rvclass.py $B/target-probe/release/vmlab-hv out/w/<guest>-1.raw --window <from> <to>
+
+# M1 and M2 as tables
+python3 measure/rowsum.py $B/out
 ```
+
+This card ran `rows.sh` in full for W1 and W2, and for M1 and M2 until
+the host's load made the Fedora boots fail (M1b): the last two Fedora
+repeats were not run, and the QEMU rows and the Ubuntu row were run with
+the same commands from a short script (`run_slot` of `rows.sh`).
