@@ -657,7 +657,7 @@ gets.
 | Instruction sets, 16K, PAN and the rest of #1235 | yes | | Linux | E |
 | EL2 with VHE | yes | | m1n1, Linux | E |
 | Stage 2 and traps | yes | | KVM, the m1n1 hypervisor | E |
-| Pointer authentication, instructions and keys | yes, with QARMA5 | | Linux | E. The function: X1 |
+| Pointer authentication, instructions and keys | yes, with QARMA5 | | Linux, OpenBSD | E. The function of `apple-m1`: ours (C4, X1; Z22 F3) |
 | The boot stage and the ADT | | V2 | m1n1 | E |
 | AIC, FIQ sources, fast IPI | | P2, P3, P4 | m1n1, Linux | E |
 | Serial port, watchdog, power manager, CPU start | | P3, P4 | m1n1, U-Boot, Linux | E |
@@ -819,7 +819,12 @@ D2 asks that the design stops where only an Apple binary could answer.
   installer steps, and how. Z14. Settled in `Z14-REPORT.md`: a package of
   the Fedora Asahi Remix installer (ESP, `boot.img`, `root.img`) written to
   a GPT disk as it is, without the vendor firmware, booted by P7's m1n1
-  and U-Boot; the packages rotate, so the pin is a copy in the CI cache.
+  and U-Boot; the packages rotate, so the pin is a copy in the CI cache:
+  `hv/scripts/asahi-fedora.sh` pins the package by URL and sha256, and
+  `ci::hv-gate` keeps it in `asahi-g1/fedora` of its cache directory, checks
+  the sum at each run and downloads it only when no copy is there (card
+  #1517). The gate builds the disk and runs the Z16 test since F9 and F10
+  of `Z16-REPORT.md` are fixed (card #1519).
 - **U8.** The instruction count of each boot and the host load of eight
   idle vCPUs. Z2 and Z5. Settled at EL1 in `Z2-REPORT.md`: Linux reaches
   its initramfs shell after 1.5 billion instructions at 1 vCPU and 15.5
@@ -963,6 +968,14 @@ the text written to it, and keys and pointer input sent over the display
 socket reach a USB keyboard and a tablet in type C port 0. They are in
 two other USB 2 root ports of the xHCI core and not behind a hub, which
 the core cannot reach (its finding F2).
+
+Z15 is built (card #1510): its proof is in `Z15-REPORT.md`. A lab VM
+with `board = "j274"` and `m1n1 = "<Mach-O>"` on the `asahi` profile is
+the `apple` machine; the e2e scenario `asahi` brings it up on the Mach-O
+of the stage `z15`, reaches agent ready on the second serial port, which
+vmlab-hv now has as `com2`, and runs `vmlab exec`. The image names the
+agent's port through m1n1's variable `chosen.vmlab,agent-uart` (its
+finding F3), and the agent now announces itself on `ttySAC` (F1).
 
 The lead files the cards. This document creates none.
 

@@ -218,6 +218,7 @@ FEATURES: dict[str, str] = {
     "vm.legacy.server2016": "Windows Server 2016: exec after agent readiness and online restore",
     "vm.macos": "macOS Tahoe on the `macos` profile: the selected hypervisor, agent, exec, display and stop",
     "vm.raspi": "a Raspberry Pi 4B built from Raspberry Pi OS Lite reaches agent ready and `vmlab exec` runs",
+    "vm.asahi": "an Apple M1 machine (`board = \"j274\"`) boots its m1n1 Mach-O, reaches agent ready on the second serial port and `vmlab exec` runs",
 }
 
 # -- hypervisor scope (PRD §22) --------------------------------------------
@@ -305,8 +306,9 @@ _GROUPS: dict[str, list[str]] = {
     "4": ["vm.hw.floppy", "vm.media.floppy", "share.smb1",
           "vm.legacy.freedos", "vm.legacy.windows98", "vm.legacy.windows7", "vm.legacy.templeos",
           "vm.legacy.server2016",
-          # Phase raspi's Pi 4B on the emulator, delivered after phase 4.
-          "vm.raspi"],
+          # Phase raspi's Pi 4B on the emulator, delivered after phase 4,
+          # and phase asahi's Apple M1 machine (card Z15).
+          "vm.raspi", "vm.asahi"],
 }
 
 # Features in scope on every run, and why (PRD §22): the aarch64 guest runs

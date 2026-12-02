@@ -12,7 +12,8 @@
 //! identify data are what it presents, except where `tests.rs` names a
 //! difference and its reason. No QEMU source was read.
 //!
-//! One namespace (NSID 1) of 512-byte blocks covers the image. The
+//! One namespace (NSID 1) of 512-byte blocks covers the image (4096-byte
+//! blocks behind the ANS2, [`Nvme::with_4k_blocks`]). The
 //! controller has 64 I/O queue pairs, 65 MSI-X vectors and INTx. A doorbell
 //! write runs the commands it makes visible before it returns, so a saved
 //! state never holds a command in flight. The only commands that stay
@@ -43,7 +44,6 @@ const MSIX_PBA: u64 = 0x3000;
 /// I/O queue pairs, and so the highest I/O queue identifier.
 const IO_QUEUES: usize = 64;
 const MAX_ENTRIES: u32 = (CAP & 0xffff) as u32 + 1;
-const BLOCK: u64 = 512;
 /// MDTS 7: 2^7 pages of the minimum page size, 4 KiB.
 const MDTS_BYTES: u64 = 4096 << 7;
 /// NN: namespaces 2 to 256 are inactive.
@@ -219,6 +219,9 @@ pub struct Nvme {
     identity: (u16, &'static str),
     /// Whether OAES offers the namespace attribute notices.
     event_notices: bool,
+    /// The LBA format of the namespace: the index in the table of
+    /// identify namespace, 0 (512-byte blocks) or 4 (4096-byte blocks).
+    lba_format: u8,
     /// Linear submission queues (card Z11, the ANS2 front of `apple/
     /// ans.rs`): the submission doorbells of the ring are ignored, and a
     /// command runs when [`Nvme::linear_submit`] names its slot.
@@ -238,11 +241,10 @@ pub(crate) enum Linear {
     Ignored,
 }
 
-/// The NVMMU's copy of a command (card Z11): the opcode and the PRPs that
-/// the command may use, from its TCB.
+/// The NVMMU's copy of a command (card Z11): the PRPs that the command may
+/// use, from its TCB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Tcb {
-    pub opcode: u8,
     pub prp1: u64,
     pub prp2: u64,
 }
@@ -297,7 +299,7 @@ impl Nvme {
                 "NVMe serial `{serial}`: 1 to 20 printable ASCII bytes"
             )));
         }
-        if disk.size() < BLOCK {
+        if disk.size() < 512 {
             return Err(DeviceError::State("an NVMe namespace needs a block".into()));
         }
         let mut field = [b' '; SERIAL_BYTES];
@@ -326,6 +328,7 @@ impl Nvme {
             intx: false,
             identity: (0x1b36, "QEMU NVMe Ctrl"),
             event_notices: true,
+            lba_format: 0,
             linear: false,
         };
         nvme.power_on();
@@ -347,6 +350,17 @@ impl Nvme {
     pub fn without_event_notices(mut self) -> Self {
         self.event_notices = false;
         self
+    }
+
+    /// The same controller with a namespace of 4096-byte blocks, the
+    /// format of the M1's own disk (card Z16: m1n1's chainloader and the
+    /// installer's partition tables count in blocks of 4096 bytes).
+    pub fn with_4k_blocks(mut self) -> Result<Self, DeviceError> {
+        if self.disk.size() < 4096 {
+            return Err(DeviceError::State("an NVMe namespace needs a block".into()));
+        }
+        self.lba_format = 4;
+        Ok(self)
     }
 
     // ---- the platform front of card Z11 --------------------------------
@@ -387,8 +401,9 @@ impl Nvme {
 
     /// Run the command in slot `tag` of submission queue `qid` (linear
     /// submission): the entry at `tag` of the queue, with the opcode and
-    /// the PRPs of `tcb`. Without a TCB, or with one of another opcode,
-    /// the NVMMU refuses the command: it completes with Internal Error.
+    /// the PRPs of `tcb`. Without a TCB the NVMMU refuses the command: it
+    /// completes with Internal Error. The TCB's opcode is not compared:
+    /// m1n1 writes 0 there for every command (card Z16).
     /// With `null_check`, a TCB with a PRP of zero completes with Invalid
     /// Field (the chicken bit of Linux's `apple.c`). Both statuses are
     /// vmlab-hv's own (mark D).
@@ -425,7 +440,6 @@ impl Nvme {
         }
         let mut command = Command::parse(&entry);
         let outcome = match tcb {
-            Some(tcb) if tcb.opcode != command.opcode => done(status::INTERNAL),
             None => done(status::INTERNAL),
             Some(tcb) if null_check && (tcb.prp1 == 0 || tcb.prp2 == 0) => {
                 done(status::INVALID_FIELD)
@@ -471,7 +485,12 @@ impl Nvme {
     }
 
     fn blocks(&self) -> u64 {
-        self.disk.size() / BLOCK
+        self.disk.size() / self.block()
+    }
+
+    /// The size of a block of the namespace.
+    fn block(&self) -> u64 {
+        if self.lba_format == 4 { 4096 } else { 512 }
     }
 
     fn page_size(&self) -> u64 {
@@ -1095,6 +1114,7 @@ impl Nvme {
         }
         d[24] = 0x30;
         d[25] = 7;
+        d[26] = self.lba_format;
         d[27] = 3;
         d[28] = 0x1f;
         d[0x44..0x46].copy_from_slice(&7u16.to_le_bytes());
@@ -1304,7 +1324,7 @@ impl Nvme {
     fn read_write(&mut self, command: &Command) -> u16 {
         let write = command.opcode == 0x01;
         let count = u64::from(command.cdw[2] & 0xffff) + 1;
-        if count * BLOCK > MDTS_BYTES {
+        if count * self.block() > MDTS_BYTES {
             return status::INVALID_FIELD;
         }
         let (slba, count) = match self.range(command) {
@@ -1314,16 +1334,16 @@ impl Nvme {
         if write && self.disk.read_only() {
             return status::WRITE_PROTECTED;
         }
-        let mut data = vec![0; (count * BLOCK) as usize];
+        let mut data = vec![0; (count * self.block()) as usize];
         let result = if write {
             self.read_data(command, &mut data).and_then(|()| {
                 self.disk
-                    .write_at(slba * BLOCK, &data)
+                    .write_at(slba * self.block(), &data)
                     .map_err(|_| status::INTERNAL)
             })
         } else {
             self.disk
-                .read_at(slba * BLOCK, &mut data)
+                .read_at(slba * self.block(), &mut data)
                 .map_err(|_| status::INTERNAL)
                 .and_then(|()| self.write_data(command, &data))
         };
@@ -1349,8 +1369,8 @@ impl Nvme {
         if self.disk.read_only() {
             return status::WRITE_PROTECTED;
         }
-        let zeroes = vec![0; (count * BLOCK) as usize];
-        match self.disk.write_at(slba * BLOCK, &zeroes) {
+        let zeroes = vec![0; (count * self.block()) as usize];
+        match self.disk.write_at(slba * self.block(), &zeroes) {
             Ok(()) => status::SUCCESS,
             Err(_) => status::INTERNAL,
         }
@@ -1379,7 +1399,12 @@ impl Nvme {
             {
                 return status::LBA_RANGE;
             }
-            if count != 0 && self.disk.discard(slba * BLOCK, count * BLOCK).is_err() {
+            if count != 0
+                && self
+                    .disk
+                    .discard(slba * self.block(), count * self.block())
+                    .is_err()
+            {
                 return status::INTERNAL;
             }
         }

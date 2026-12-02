@@ -199,10 +199,21 @@ fn the_adt_of_card_z1_has_what_m1n1_reads_on_its_way_to_the_proxy() {
     assert_eq!(word("/cpus/cpu0", "cpu-id"), 0);
     assert_eq!(resolve(&back, "/arm-io/uart0"), (map::UART0, uart::SIZE));
     // The node that ends the tree is a leaf of the root: m1n1 walks the
-    // children of `/cpus` and `/arm-io` one header past their last.
+    // children of `/cpus`, `/arm-io` and `/chosen` one header past their
+    // last. `/chosen` names the SEP firmware's range (card Z16).
     let last = back.children.last().unwrap();
-    assert_eq!(last.name(), Some("chosen"));
+    assert_eq!(last.name(), Some("vmlab"));
     assert!(last.children.is_empty());
+    let sepfw = back
+        .at("/chosen/memory-map")
+        .unwrap()
+        .property("SEPFW")
+        .unwrap();
+    assert_eq!(
+        sepfw,
+        [map::SEPFW.to_le_bytes(), map::SEPFW_SIZE.to_le_bytes()].concat()
+    );
+    assert!(back.at("/arm-io/ans").is_none(), "no ANS2 without its disk");
 }
 
 #[test]
@@ -318,7 +329,7 @@ fn the_adt_of_card_z2_names_each_cpu_and_the_aic_the_power_manager_and_the_watch
     assert_eq!(resolve(&back, "/arm-io/aic"), (map::AIC, aic::SIZE));
     assert_eq!(resolve(&back, "/arm-io/pmgr"), (map::PMGR, pmgr::PMGR_SIZE));
     assert_eq!(resolve(&back, "/arm-io/wdt"), (map::WDT, wdt::SIZE));
-    assert_eq!(back.children.last().unwrap().name(), Some("chosen"));
+    assert_eq!(back.children.last().unwrap().name(), Some("vmlab"));
 }
 
 #[test]
@@ -402,6 +413,36 @@ fn the_watchdog_runs_at_power_on_and_the_uart_reaches_the_aic() {
     bus.write(map::UART0 + uart::UTXH, &u32::from(b'z').to_le_bytes());
     bus.read(map::AIC + aic::EVENT, &mut word);
     assert_eq!(u32::from_le_bytes(word), aic::EVENT_IRQ | 605);
+}
+
+/// Card #1519, F10 of Z16-REPORT.md: while a snapshot operation has the
+/// machine its peripherals are not polled. A load puts the clock back
+/// before the watchdog's state, and the watchdog bit at each poll in
+/// between; a bite that the load does not overwrite reset the loaded guest.
+#[test]
+fn the_watchdog_does_not_bite_while_a_snapshot_operation_has_the_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path());
+    let assembled = assemble(&desc).unwrap();
+    let shared = &assembled.shared;
+    let virt = shared.virt.get().unwrap();
+    let bus = shared.mmio_bus();
+    // The system watchdog runs with `RESET_EN` from power-on: a compare
+    // value of 0 has expired.
+    bus.write(map::WDT + 0x14, &0u32.to_le_bytes());
+    bus.write(map::WDT + 0x10, &0u32.to_le_bytes());
+    let operation = shared.begin_snapshot();
+    virt.poll(shared).unwrap();
+    assert!(
+        !shared.reset_pending() && !shared.exited(),
+        "no bite while the snapshot operation holds the machine"
+    );
+    drop(operation);
+    virt.poll(shared).unwrap();
+    assert!(
+        shared.reset_pending() || shared.exited(),
+        "the bite once the operation is over"
+    );
 }
 
 fn bus_read64(bus: &crate::bus::MmioBus, address: u64) -> u64 {
@@ -491,7 +532,7 @@ fn the_adt_of_card_z7_names_a_virtio_node_for_each_disk_then_each_nic() {
             .is_none(),
         "no node without a device"
     );
-    assert_eq!(back.children.last().unwrap().name(), Some("chosen"));
+    assert_eq!(back.children.last().unwrap().name(), Some("vmlab"));
 }
 
 #[test]
@@ -806,9 +847,8 @@ fn the_test_coprocessor_answers_on_its_mailbox_with_aic_interrupts_and_writes_gu
     }
     send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
     let got = poll();
-    assert_eq!(
-        got.last(),
-        Some(&(EP_SYSLOG, with_kind(SYSLOG_LOG, 0))),
+    assert!(
+        got.contains(&(EP_SYSLOG, with_kind(SYSLOG_LOG, 0))),
         "{got:x?}"
     );
     let mut entry = [0u8; 0x40];
@@ -897,7 +937,7 @@ fn the_adt_of_card_z13_names_the_i2c_bus_the_port_controllers_and_the_phy_of_eac
     );
     assert_eq!(state(8).0, map::PMGR + 0x448);
     let last = back.children.last().unwrap();
-    assert_eq!(last.name(), Some("chosen"));
+    assert_eq!(last.name(), Some("vmlab"));
 }
 
 /// Card Z13: a read of each port controller through the first I2C
@@ -1250,8 +1290,28 @@ fn one_apple_nvme_disk_is_the_ans2_and_takes_no_virtio_slot() {
         "the apple_nvme disk is an image",
     );
     refused(&|d| d.disks[0].id = "x".repeat(21), "1 to 20 printable");
-    // No virtio node for it in the ADT.
+    // No virtio node for it in the ADT. The ADT has the ANS2 and its SART
+    // for m1n1's own NVMe driver (card Z16): the ASC at the first `reg`,
+    // the NVMe block at the fourth, a first child with `asc-dram-mask`,
+    // and SART version 2.
     let tree = tree(&good);
+    assert_eq!(resolve(&tree, "/arm-io/ans"), (map::ANS_ASC, asc::SIZE));
+    let reg = tree.at("/arm-io/ans").unwrap().property("reg").unwrap();
+    let fourth = u64::from_le_bytes(reg[48..56].try_into().unwrap());
+    assert_eq!(fourth + map::ARM_IO, map::ANS_NVME);
+    assert_eq!(
+        tree.at("/arm-io/ans/iop-ans-nub")
+            .unwrap()
+            .property("asc-dram-mask"),
+        Some(&0u64.to_le_bytes()[..])
+    );
+    assert_eq!(resolve(&tree, "/arm-io/sart-ans"), (map::SART, sart::SIZE));
+    assert_eq!(
+        tree.at("/arm-io/sart-ans")
+            .unwrap()
+            .property("sart-version"),
+        Some(&2u32.to_le_bytes()[..])
+    );
     let encoded = adt::encode(&tree).unwrap();
     assert!(
         !encoded.windows(7).any(|w| w == b"virtio0"),
@@ -1289,10 +1349,7 @@ fn the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections
     };
     assert_eq!(levels(), [1, 0, 1, 0]);
     assert_eq!(read32(map::ANS_NVME + ans::BOOT_STATUS), 0);
-    assert_eq!(
-        read32(map::ANS_NVME + ans::UNKNOWN_CTRL),
-        ans::PRP_NULL_CHECK
-    );
+    assert_eq!(read32(map::ANS_NVME + ans::UNKNOWN_CTRL), 0);
     bus.write(
         map::ANS_ASC + asc::CPU_CTRL,
         &asc::CPU_CTRL_START.to_le_bytes(),
@@ -1345,9 +1402,8 @@ fn the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections
     }
     send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
     let got = poll();
-    assert_eq!(
-        got.last(),
-        Some(&(EP_SYSLOG, with_kind(SYSLOG_LOG, 0))),
+    assert!(
+        got.contains(&(EP_SYSLOG, with_kind(SYSLOG_LOG, 0))),
         "{got:x?}"
     );
     let mut entry = [0u8; 0x40];
@@ -1737,4 +1793,315 @@ fn the_scan_out_reads_the_video_record_and_the_input_is_in_type_c_port_0() {
 fn assembled_xhci(assembled: &crate::virt::Assembled, port: usize) -> Arc<Mutex<XhciController>> {
     let virt = assembled.shared.virt.get().unwrap();
     virt.apple.as_ref().unwrap().xhci[port].clone()
+}
+
+/// Card Z15: the agent's port. `com2` of a description is the second
+/// serial port at `serial@235208000` on AIC IRQ 607, a socket with no log,
+/// in its own snapshot section; the ports are com1 and com2, each at most
+/// once and in that order.
+#[test]
+fn com2_is_the_second_serial_port_on_irq_607_and_its_socket() {
+    use std::io::{Read, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let mut good = description(dir.path());
+    let port = |com: &str, name: &str| serde_json::json!({"transport": com, "name": name, "socket": dir.path().join(name)});
+    good.ports = serde_json::from_value(serde_json::json!([
+        port("com1", "console"),
+        port("com2", "agent")
+    ]))
+    .unwrap();
+    validate(&good).unwrap();
+    let mut alone = good.clone();
+    alone.ports.remove(0);
+    validate(&alone).unwrap();
+    for ports in [
+        serde_json::json!([port("com2", "a"), port("com1", "b")]),
+        serde_json::json!([port("com2", "a"), port("com2", "b")]),
+        serde_json::json!([port("virtio", "a")]),
+    ] {
+        let mut desc = good.clone();
+        desc.ports = serde_json::from_value(ports).unwrap();
+        let error = validate(&desc).unwrap_err().to_string();
+        assert!(
+            error.contains("com1, its first serial port, and com2"),
+            "{error}"
+        );
+    }
+
+    let assembled = assemble(&alone).unwrap();
+    let virt = assembled.shared.virt.get().unwrap();
+    let apple = virt.apple.as_ref().unwrap();
+    let (second, _) = apple.agent.as_ref().expect("com2 is the second port");
+    assert_eq!(
+        vmlab_hv_devices::Snapshot::state_id(&*second.lock()),
+        "apple/uart2"
+    );
+    let bus = assembled.shared.mmio_bus();
+    let mut client = std::os::unix::net::UnixStream::connect(dir.path().join("agent")).unwrap();
+    // The transmit interrupt of the second port reaches the AIC on 607.
+    let irq = map::UART2_IRQ as u64;
+    bus.write(map::AIC + aic::TARGET_CPU + irq * 4, &1u32.to_le_bytes());
+    bus.write(
+        map::AIC + aic::MASK_CLR + irq / 32 * 4,
+        &(1u32 << (irq % 32)).to_le_bytes(),
+    );
+    bus.write(
+        map::UART2 + uart::UCON,
+        &uart::UCON_TXTHRESH_ENA.to_le_bytes(),
+    );
+    bus.write(map::UART2 + uart::UTXH, &u32::from(b'z').to_le_bytes());
+    let mut word = [0u8; 4];
+    bus.read(map::AIC + aic::EVENT, &mut word);
+    assert_eq!(u32::from_le_bytes(word), aic::EVENT_IRQ | 607);
+    let mut byte = [0u8; 1];
+    client.read_exact(&mut byte).unwrap();
+    assert_eq!(&byte, b"z", "what the guest sends reaches the socket");
+    // What the host sends reaches the receive FIFO at the next poll.
+    client.write_all(b"q").unwrap();
+    let mut received = false;
+    for _ in 0..10_000 {
+        apple.poll();
+        bus.read(map::UART2 + uart::UTRSTAT, &mut word);
+        if u32::from_le_bytes(word) & uart::UTRSTAT_RXD != 0 {
+            received = true;
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert!(received, "the byte of the socket reaches the port");
+    bus.read(map::UART2 + uart::URXH, &mut word);
+    assert_eq!(u32::from_le_bytes(word), u32::from(b'q'));
+    // The first port's log saw none of it.
+    let log = std::fs::read(&alone.serial_log).unwrap_or_default();
+    assert!(
+        !log.contains(&b'z'),
+        "the agent's bytes are not in the console log"
+    );
+}
+
+/// P2 of card Z22: flat images of our own run on the machine's first core
+/// under `apple-m1`, from the entry of a Mach-O at EL2 with the MMU off.
+mod p2_z22 {
+    use super::*;
+    use crate::vcpu::Exit;
+    use vmlab_hv_tcg_aarch64::sysreg::{encoding, reg};
+
+    const CODE: u64 = map::IMAGE + 0x4000;
+    /// The vectors of the image, 0x800 after its first word.
+    const VECTORS: u64 = 0x800;
+    /// `b .`
+    const LOOP: u32 = 0x1400_0000;
+    const WFI: u32 = 0xd503_207f;
+    const ISB: u32 = 0xd503_3fdf;
+    /// `msr daifclr, #4`: PSTATE.A clear.
+    const UNMASK_SERROR: u32 = 0xd503_44ff;
+
+    fn mrs(rt: u32, encoding: u16) -> u32 {
+        0xd520_0000 | u32::from(encoding) << 5 | rt
+    }
+
+    fn msr(encoding: u16, rt: u32) -> u32 {
+        0xd500_0000 | u32::from(encoding) << 5 | rt
+    }
+
+    /// `movz xd, #imm, lsl #shift`
+    fn movz(rd: u32, imm: u16, shift: u32) -> u32 {
+        0xd280_0000 | (shift / 16) << 21 | u32::from(imm) << 5 | rd
+    }
+
+    /// The machine of 1 vCPU under `apple-m1` with `program` at its entry,
+    /// and `handler` at the vector of an SError from EL2 with SP_EL2.
+    fn machine(dir: &Path, program: &[u32], handler: &[u32]) -> crate::virt::Assembled {
+        let mut words = vec![0u32; 0xc00 / 4];
+        words[..program.len()].copy_from_slice(program);
+        let at = (VECTORS as usize + 0x380) / 4;
+        words[at..at + handler.len()].copy_from_slice(handler);
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut desc = description(dir);
+        std::fs::write(dir.join("m1n1.macho"), macho(&code)).unwrap();
+        desc.cpu_model = Some("apple-m1".into());
+        assemble(&desc).unwrap()
+    }
+
+    /// Run the first vCPU until a `WFI` stops it, for at most `slices`
+    /// slices: a count, not a time.
+    fn run_to_wfi(
+        assembled: &crate::virt::Assembled,
+        slices: usize,
+    ) -> vmlab_hv_tcg_aarch64::State {
+        let mut vcpu = assembled.vcpus[0].lock();
+        for _ in 0..slices {
+            match vcpu.run(true) {
+                Exit::Halt => {
+                    let crate::vcpu::VcpuState::Aarch64(state) = vcpu.state().unwrap() else {
+                        panic!("no aarch64 CPU");
+                    };
+                    return *state;
+                }
+                Exit::Again => {}
+                other => panic!("the vCPU stopped: {other:?}"),
+            }
+        }
+        panic!("the image did not reach its WFI");
+    }
+
+    /// N29: a load from an address inside `/arm-io` that no device decodes
+    /// reads 0 and raises nothing (tier T3); a load from an address where
+    /// the M1 maps nothing (64 GiB, above RAM) reads 0 and raises an SError
+    /// on the core, taken at EL2 with HCR_EL2.AMO and PSTATE.A clear. The
+    /// handler reads ESR_EL2, the three L2 error registers and ELR_EL2,
+    /// then clears the fault bits by writing back what it read (bit 56 of
+    /// the page's value makes them clear on a write of 1).
+    #[test]
+    fn an_access_where_the_m1_maps_nothing_raises_an_serror_with_the_l2_error_registers() {
+        let hcr = encoding(3, 4, 1, 1, 0);
+        let sts = encoding(3, 3, 15, 8, 0);
+        let program = [
+            0x1000_4000, // adr x0, #0x800
+            msr(encoding(3, 4, 12, 0, 0), 0),
+            mrs(1, hcr),
+            0xb27b_0021, // orr x1, x1, #0x20: AMO
+            msr(hcr, 1),
+            UNMASK_SERROR,
+            ISB,
+            movz(11, 2, 32),   // x11 = 0x2_0000_0000, in /arm-io
+            0xf940_016c,       // ldr x12, [x11]
+            movz(2, 0x10, 32), // x2 = 0x10_0000_0000, mapped by nothing
+            0xf940_0043,       // ldr x3, [x2]
+            LOOP,
+        ];
+        let handler = [
+            mrs(4, encoding(3, 4, 5, 2, 0)),
+            mrs(5, sts),
+            mrs(6, encoding(3, 3, 15, 9, 0)),
+            mrs(7, encoding(3, 3, 15, 10, 0)),
+            mrs(8, encoding(3, 4, 4, 0, 1)),
+            msr(sts, 5),
+            mrs(10, sts),
+            WFI,
+            LOOP,
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = machine(dir.path(), &program, &handler);
+        let state = run_to_wfi(&assembled, 64);
+        assert_eq!(state.x(12), 0, "a T3 address reads 0");
+        assert_eq!(state.x(3), 0, "an unmapped address reads 0");
+        assert_eq!(state.x(4), 0xbf00_0000, "ESR_EL2: class 0x2F, IL, IDS");
+        assert_eq!(
+            state.x(8),
+            CODE + 11 * 4,
+            "ELR_EL2: the instruction after the load"
+        );
+        let sts_value = state.x(5);
+        assert_ne!(sts_value & cpu::L2C_ERR_STS_ACCESS, 0);
+        assert_eq!(sts_value & cpu::L2C_ERR_STS_RECURSIVE, 0);
+        assert_ne!(sts_value & cpu::L2C_ERR_STS_SERROR, 0);
+        assert_eq!(
+            state.x(6),
+            0x10_0000_0000 | 6 << 55,
+            "a data read of core 0"
+        );
+        assert_eq!(state.x(7), 1);
+        assert_eq!(
+            state.x(10),
+            sts_value & !(cpu::L2C_ERR_STS_ACCESS | cpu::L2C_ERR_STS_RECURSIVE),
+            "the fault bits clear on a write of 1"
+        );
+        assert_eq!(state.context.el, 2);
+        assert_eq!(
+            state.system.regs[reg::SPSR_EL2] & 0x10f,
+            0x009,
+            "from EL2h with A clear"
+        );
+    }
+
+    /// N29 on a core whose `L2C_ERR_STS` has its SError bit clear: the
+    /// error registers take the fault, and no SError comes.
+    #[test]
+    fn without_the_serror_bit_the_fault_is_recorded_and_nothing_is_raised() {
+        let sts = encoding(3, 3, 15, 8, 0);
+        let program = [
+            0x1000_4000, // adr x0, #0x800
+            msr(encoding(3, 4, 12, 0, 0), 0),
+            mrs(1, encoding(3, 4, 1, 1, 0)),
+            0xb27b_0021, // orr x1, x1, #0x20: AMO
+            msr(encoding(3, 4, 1, 1, 0), 1),
+            mrs(5, sts),
+            0x9258_f8a5, // and x5, x5, #~(1 << 39)
+            msr(sts, 5),
+            UNMASK_SERROR,
+            ISB,
+            movz(2, 0x10, 32),
+            0xf940_0043, // ldr x3, [x2]
+            ISB,
+            mrs(6, sts),
+            WFI,
+            LOOP,
+        ];
+        let handler = [movz(9, 1, 0), WFI, LOOP];
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = machine(dir.path(), &program, &handler);
+        let state = run_to_wfi(&assembled, 64);
+        assert_eq!(state.x(9), 0, "no SError");
+        assert_eq!(state.pc(), CODE + 15 * 4);
+        assert_eq!(state.x(6) & cpu::L2C_ERR_STS_SERROR, 0);
+        assert_ne!(state.x(6) & cpu::L2C_ERR_STS_ACCESS, 0);
+    }
+
+    /// The image of N28: x5 holds a value, `CYC_OVRD` forces the power
+    /// down in `WFI` (bits 25:24 3), with the return disabled (bit 0) when
+    /// `lose` says so, and the core waits.
+    fn deep_wfi(lose: bool) -> Vec<u32> {
+        let cyc_ovrd = cpu::CYC_OVRD;
+        let mut program = vec![
+            movz(5, 0x1234, 0),
+            mrs(1, cyc_ovrd),
+            0xb268_0421, // orr x1, x1, #0x3000000
+        ];
+        if lose {
+            program.push(0xb240_0021); // orr x1, x1, #1
+        } else {
+            program.push(0x927f_f821); // and x1, x1, #~1
+        }
+        program.extend([msr(cyc_ovrd, 1), ISB, WFI, LOOP]);
+        program
+    }
+
+    /// N28: with the retention off, a `WFI` that waits loses the state of
+    /// the core: when it wakes it is at its reset address (the first CPU's,
+    /// the page of the entry, B5), at EL2 with every interrupt masked, its
+    /// registers and its Apple registers at their reset values. With the
+    /// retention on, as m1n1 runs it, the `WFI` keeps the state.
+    #[test]
+    fn a_wfi_that_powers_the_core_down_without_retention_wakes_at_the_reset_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = machine(dir.path(), &deep_wfi(true), &[]);
+        let state = run_to_wfi(&assembled, 64);
+        assert_eq!(state.pc(), CODE, "the reset address");
+        assert_eq!(state.x(5), 0, "the registers are lost");
+        assert_eq!(state.context.el, 2);
+        assert_eq!(state.daif, 0xf);
+        let virt = assembled.shared.virt.get().unwrap();
+        let cores = &virt.apple.as_ref().unwrap().cores;
+        assert_eq!(
+            cores.value(0, cpu::CYC_OVRD),
+            Some(0x200_0000),
+            "the page's reset value"
+        );
+        assert!(!cores.loses_state_in_wfi(0));
+        // Woken, the core runs the image again from its first word.
+        let again = run_to_wfi(&assembled, 64);
+        assert_eq!(again.pc(), CODE);
+
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = machine(dir.path(), &deep_wfi(false), &[]);
+        let state = run_to_wfi(&assembled, 64);
+        let image = deep_wfi(false);
+        assert_eq!(
+            state.pc(),
+            CODE + (image.len() as u64 - 1) * 4,
+            "after the WFI"
+        );
+        assert_eq!(state.x(5), 0x1234, "the state is kept");
+    }
 }

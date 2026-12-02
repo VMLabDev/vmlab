@@ -1,7 +1,8 @@
 //! RO4 and the machine half of RO7 of phase raspi for group B3 (card RC17):
-//! Raspberry Pi OS Lite 64-bit boots unmodified on each of the three boards
-//! of B3 (the Pi 5, the Pi 500 and the CM5), and Raspberry Pi OS with
-//! desktop 64-bit and Ubuntu Server for Pi on the Pi 5, through the firmware
+//! Raspberry Pi OS Lite 64-bit, Raspberry Pi OS with desktop 64-bit and
+//! Ubuntu Server for Pi boot unmodified on each of the three boards of B3
+//! (the Pi 5, the Pi 500 and the CM5; the desktop and Ubuntu on the Pi 500
+//! and the CM5 since card #1527), through the firmware
 //! stage to a login on the serial console and then to agent ready, with the
 //! agent brought in by the first-boot files of RV2 as a vmlab board template
 //! writes them (`src/template/sdcard.rs`, `support/raspi_first_boot.rs`).
@@ -37,7 +38,10 @@
 //! RO3 without the QEMU side (RO5: QEMU has no board of B3): the kernel log,
 //! read whole through the agent (`dmesg`), has the line of each device of
 //! tier T1 that binds ([`PROBED`]) and no probe error on one, except the
-//! lines of [`ALLOWED`], each with its reason. With
+//! lines of [`ALLOWED`], each with its reason. Where the image's
+//! `config.txt` turns on the SoC's DWC2 (`dtoverlay=dwc2`: Ubuntu's `[all]`,
+//! the `[cm5]` section of Raspberry Pi OS), it is a T1 device too: the
+//! upstream `dwc2` driver binds it and registers its bus (card #1527). With
 //! `VMLAB_HV_TEST_RASPI_RO4_OUT` the logs are written there.
 //!
 //! The images are not committed: `just ci::hv-gate` (and `just raspi-b3-ro4`
@@ -154,7 +158,16 @@ const UBUNTU: Image = Image {
 const KEYBOARD: &str = "USB HID v1.11 Keyboard [QEMU QEMU USB Keyboard] on usb-xhci-hcd.";
 
 /// Words that a kernel line of a device of tier T1 must not hold (RO3).
-const PROBE_ERRORS: &[&str] = &["error", "fail", "timeout", "timed out", "not found"];
+/// `bad value` is what `dwc2` says of a DWC2 that does not answer its
+/// identity (`Bad value for GSNPSID`).
+const PROBE_ERRORS: &[&str] = &[
+    "error",
+    "fail",
+    "timeout",
+    "timed out",
+    "not found",
+    "bad value",
+];
 
 /// The drivers and devices of tier T1 of RD4, as their lines in the kernel
 /// log name them.
@@ -185,7 +198,22 @@ const T1_DEVICES: &[&str] = &[
     "bcm2708_fb",
     "rpi-rtc",
     "arch_timer",
+    DWC2,
 ];
+
+/// The SoC's DWC2 (`usb@480000`) as the kernel log names it (card #1527).
+const DWC2: &str = "1000480000.usb";
+
+/// What the upstream `dwc2` driver prints once it has brought the SoC's
+/// DWC2 up as a host: the bus it registers for the controller.
+const DWC2_PROBED: &str = "dwc2 1000480000.usb: DWC OTG Controller";
+
+/// Whether the image's `config.txt` turns on the SoC's DWC2 on the board:
+/// Ubuntu's has `dtoverlay=dwc2` under `[all]`, Raspberry Pi OS has
+/// `dtoverlay=dwc2,dr_mode=host` under `[cm5]` only.
+fn dwc2_on(which: &Image, board: &Board) -> bool {
+    which.name == UBUNTU.name || board.name == CM5.name
+}
 
 /// Lines of those devices that name an error and are expected, each with
 /// its reason (RO3's allow-list).
@@ -197,6 +225,14 @@ const ALLOWED: &[(&str, &str)] = &[
     (
         "supply vpcie",
         "the tree gives the PCIe host no regulators: a real board logs the same",
+    ),
+    (
+        "1000480000.usb: supply vusb_d not found",
+        "the upstream dwc2 driver asks for regulators that the BCM2712's tree does not give its DWC2, and takes dummies: a real board logs the same (card #1527)",
+    ),
+    (
+        "1000480000.usb: supply vusb_a not found",
+        "the same, for the analogue supply",
     ),
 ];
 
@@ -687,6 +723,34 @@ fn acceptance(which: &Image, board: &Board) {
             "RO3: a T1 device has not bound: no {line:?}\n{dmesg}"
         );
     }
+    // The SoC's DWC2 where `dtoverlay=dwc2` turns it on (card #1527): the
+    // upstream driver binds it and registers its bus.
+    let dwc2_driver = ok(
+        &mut agent,
+        &format!(
+            "d=/sys/bus/platform/devices/{DWC2}/driver; if [ -e $d ]; then basename \"$(readlink $d)\"; else echo none; fi"
+        ),
+    );
+    if dwc2_on(which, board) {
+        assert_eq!(
+            dwc2_driver.trim(),
+            "dwc2",
+            "RO3: the SoC's DWC2 under the dwc2 driver\n{dmesg}"
+        );
+        assert!(
+            dmesg.contains(DWC2_PROBED),
+            "RO3: the SoC's DWC2 has not bound: no {DWC2_PROBED:?}\n{dmesg}"
+        );
+    }
+    eprintln!(
+        "RO3 {tag}: the SoC's DWC2 under {}: {}",
+        dwc2_driver.trim(),
+        dmesg
+            .lines()
+            .filter(|line| line.contains(DWC2))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
     let errors = probe_errors(&dmesg);
     assert!(
         errors.is_empty(),
@@ -890,15 +954,39 @@ ro4!(
     PI5
 );
 ro4!(ubuntu_server_reaches_agent_ready_on_the_pi_5, UBUNTU, PI5);
+ro4!(
+    raspberry_pi_os_desktop_reaches_agent_ready_on_the_pi_500,
+    DESKTOP,
+    PI500
+);
+ro4!(
+    raspberry_pi_os_desktop_reaches_agent_ready_on_the_cm5,
+    DESKTOP,
+    CM5
+);
+ro4!(
+    ubuntu_server_reaches_agent_ready_on_the_pi_500,
+    UBUNTU,
+    PI500
+);
+ro4!(ubuntu_server_reaches_agent_ready_on_the_cm5, UBUNTU, CM5);
 
 #[test]
 fn a_t1_probe_error_of_group_b3_is_refused() {
     let log = "[    1.0] macb 1f00100000.ethernet eth0: Cadence GEM rev 0x00070109\n\
                [    2.0] mmc0: error -110 whilst initialising SD card\n\
                [    3.0] rp1-pio 1f00178000.pio: failed to contact RP1 firmware\n\
-               [    4.0] vc4-drm gpu: failed to bind\n";
+               [    4.0] vc4-drm gpu: failed to bind\n\
+               [    5.0] dwc2 1000480000.usb: Bad value for GSNPSID: 0x00000000\n";
     assert_eq!(
         probe_errors(log),
-        vec!["[    2.0] mmc0: error -110 whilst initialising SD card"]
+        vec![
+            "[    2.0] mmc0: error -110 whilst initialising SD card",
+            "[    5.0] dwc2 1000480000.usb: Bad value for GSNPSID: 0x00000000",
+        ]
     );
+    let (lite, desktop, ubuntu) = (&LITE, &DESKTOP, &UBUNTU);
+    assert!(!dwc2_on(lite, &PI5) && !dwc2_on(desktop, &PI500));
+    assert!(dwc2_on(lite, &CM5) && dwc2_on(desktop, &CM5));
+    assert!(dwc2_on(ubuntu, &PI5) && dwc2_on(ubuntu, &PI500));
 }

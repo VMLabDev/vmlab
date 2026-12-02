@@ -250,8 +250,8 @@ impl Rig {
         assert_eq!(
             self.poll(),
             [
-                (EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON))),
                 (EP_SYSLOG, with_kind(SYSLOG_LOG, 0)),
+                (EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON))),
             ]
         );
     }
@@ -507,25 +507,25 @@ fn linux_identifies_the_controller_and_reads_and_writes_through_the_linear_queue
     let oaes = u32::from_le_bytes(rig.get(DATA + 92, 4).try_into().unwrap());
     assert_eq!(oaes, 0, "no asynchronous event notices");
     rig.io_queues(64);
-    // A write of 12 KiB at LBA 8 over a PRP list, tag 2; a read back into
-    // other pages, tag 63.
+    // A write of 12 KiB (three blocks of 4096 bytes, card Z16) at LBA 8
+    // over a PRP list, tag 2; a read back into other pages, tag 63.
     let data: Vec<u8> = (0..12288).map(|i| (i * 7 % 251) as u8).collect();
     rig.put(DATA, &data);
     rig.put(
         LIST,
         &[(DATA + 0x1000).to_le_bytes(), (DATA + 0x2000).to_le_bytes()].concat(),
     );
-    rig.submit(1, 2, 0x01, 1, (DATA, LIST), [8, 0, 23, 0, 0, 0]);
+    rig.submit(1, 2, 0x01, 1, (DATA, LIST), [8, 0, 2, 0, 0, 0]);
     assert_eq!(rig.complete(1, 64), Some((2, 0)));
     assert_eq!(
-        &rig.disk.0.lock().unwrap()[8 * 512..8 * 512 + 12288],
+        &rig.disk.0.lock().unwrap()[8 * 4096..8 * 4096 + 12288],
         &data[..]
     );
     rig.put(
         LIST,
         &[(DATA + 0x5000).to_le_bytes(), (DATA + 0x6000).to_le_bytes()].concat(),
     );
-    rig.submit(1, 63, 0x02, 1, (DATA + 0x4000, LIST), [8, 0, 23, 0, 0, 0]);
+    rig.submit(1, 63, 0x02, 1, (DATA + 0x4000, LIST), [8, 0, 2, 0, 0, 0]);
     assert_eq!(rig.complete(1, 64), Some((63, 0)));
     assert_eq!(rig.get(DATA + 0x4000, 12288), data);
     // A flush, with the PRPs that Linux leaves at zero now allowed.
@@ -534,14 +534,15 @@ fn linux_identifies_the_controller_and_reads_and_writes_through_the_linear_queue
 }
 
 #[test]
-fn the_nvmmu_refuses_a_command_without_its_tcb_and_a_null_prp_under_the_chicken_bit() {
+fn the_nvmmu_refuses_a_tag_without_its_tcb_and_a_null_prp_under_the_chicken_bit() {
     let mut rig = Rig::new();
     rig.boot_as_linux();
     rig.enable_as_linux();
     rig.io_queues(64);
-    // A TCB of another opcode: the read is refused, nothing is written.
+    // A TCB whose opcode is 0, as m1n1 writes it for every command (card
+    // Z16): the read runs with the TCB's PRPs.
     rig.submit(1, 4, 0x02, 1, (DATA, 0), [0, 0, 0, 0, 0, 0]);
-    rig.put(IOTCB + 4 * 128, &[0x01]);
+    rig.put(IOTCB + 4 * 128, &[0x00]);
     rig.put(DATA, &[0xaa; 512]);
     rig.set(LINEAR_IOSQ_DB, 4);
     assert_eq!(
@@ -549,7 +550,8 @@ fn the_nvmmu_refuses_a_command_without_its_tcb_and_a_null_prp_under_the_chicken_
         Some((4, 0)),
         "the first submission ran"
     );
-    assert_eq!(rig.complete(1, 64), Some((4, 0x06)), "Internal Error");
+    assert_eq!(rig.complete(1, 64), Some((4, 0)), "the second ran");
+    assert_eq!(rig.get(DATA, 512), rig.disk.0.lock().unwrap()[..512]);
     // A tag above NUM_TCBS.
     rig.set(NVMMU_NUM_TCBS, 3);
     rig.submit(1, 5, 0x00, 1, (DATA, DATA), [0; 6]);
@@ -605,13 +607,13 @@ fn a_snapshot_in_the_middle_of_the_io_restores_on_a_new_ans_and_a_reset_powers_i
     rig.put(DATA, &[0x5a; 512]);
     rig.submit(1, 9, 0x01, 1, (DATA, 0), [100, 0, 0, 0, 0, 0]);
     assert_eq!(rig.complete(1, 64), Some((9, 0)));
-    assert_eq!(rig.disk.0.lock().unwrap()[100 * 512], 0x5a);
+    assert_eq!(rig.disk.0.lock().unwrap()[100 * 4096], 0x5a);
     assert!(rig.ans.restore_state(b"{}").is_err());
     // A stop of the CPU disables the controller; a reset powers all off.
     rig.asc_write(CPU_CTRL, 0);
     assert_eq!(rig.reg(0x1c) & 1, 0, "disabled with its coprocessor");
     rig.ans.reset().unwrap();
     assert_eq!(rig.reg(BOOT_STATUS), 0);
-    assert_eq!(rig.reg(UNKNOWN_CTRL), PRP_NULL_CHECK);
+    assert_eq!(rig.reg(UNKNOWN_CTRL), 0, "the chicken bit clear (card Z16)");
     assert_eq!(rig.reg(NVMMU_ASQ_TCB_BASE), 0);
 }

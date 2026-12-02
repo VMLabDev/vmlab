@@ -3356,3 +3356,49 @@ Q3 until riscv64 ran on vmlab-hv, §22.7). vmlab-hv runs every machine.
   load, and are ignored with a warning that names the field.
 - **e2e.** `--hypervisor qemu` has no machine left to run; the suite runs on
   vmlab-hv.
+
+### 22.9 Amendment: the Apple M1 machine (phase asahi)
+
+This amendment adds the vmlab side of vmlab-hv's phase asahi (row N27 of
+`hv/docs/plans/phase-asahi/DESIGN.md`, card Z15). A VM may be the Mac mini
+of 2020 with the M1 (board J274, the T8103), vmlab-hv's `apple` machine. No
+Apple file takes part in its boot (D1 of the design): its guest software is
+m1n1, U-Boot and Linux.
+
+- **The declaration.** `board = "j274"` on a `vm`, with `m1n1 = "<path>"`,
+  relative to the lab root: the m1n1 Mach-O with its payloads appended, as
+  Asahi installs it (the kernel, the device trees, an initramfs or U-Boot,
+  and m1n1's variables). vmlab-hv's boot stage loads it in place of iBoot at
+  power-on and at each reset. `m1n1` is required on a `j274` VM, must name a
+  file, and is refused on every other VM. The machine resolves to `apple`.
+  The VM is `aarch64` and runs on vmlab-hv's emulator only, with no QEMU
+  fallback. A `j274` template is refused for now (the template path is
+  card Z16's): declare the machine on a lab VM, usually `template =
+  "scratch"`.
+- **Validation.** The board refusals of §22.6, with the machine's own
+  limits: eight cores (unset `cpus` is four), 8 or 16 GiB (unset `memory` is
+  the profile's where it is one of them, else 8 GiB), and the agent on the
+  `asahi` profile's channel. Each refusal names `phase asahi N27`.
+- **The description.** vmlab-hv's `apple` machine of the J274 with the CPU
+  `apple-m1`, which starts at EL2 as the chip does; the boot `kernel` is the
+  VM's m1n1 Mach-O; the VM's one disk is the namespace of the ANS2, the
+  machine's internal storage, carrying an online snapshot's machine state;
+  its NIC is the LAN7800's network function as a USB adapter in type C
+  port 0 on the plain stream socket (the Mac mini's own wired port is a
+  Broadcom function that vmlab-hv does not model); the boot framebuffer on
+  `display.sock` and `vnc.sock`, with a USB keyboard and tablet in type C
+  port 0; the first serial port as the serial log; and the agent on the
+  second serial port (`com2`, `serial@235208000`, AIC IRQ 607), which the
+  trees of the T8103 boards enable. The machine's clock is the host's,
+  through its SMC; a fixed `clock` is refused. Shares ride SMB.
+- **The agent.** As on a Raspberry Pi (§22.6): `agent_transport =
+  "board-uart"`, and the agent finds its port by `/chosen/vmlab,agent-uart`.
+  On this machine the guest image sets that property, through m1n1's
+  variable `chosen.vmlab,agent-uart=/soc/serial@235208000` appended to the
+  Mach-O, which m1n1 writes into the Linux tree's `/chosen`.
+- **Profile.** `asahi` sets `agent_transport = "board-uart"`, four vCPUs,
+  8 GiB and `acpi_shutdown = false`.
+- **e2e.** The `asahi` scenario brings up a `j274` VM on the Mach-O of
+  `hv/scripts/asahi-linux.sh`'s stage `z15` (Linux with the agent in its
+  initramfs), waits for agent readiness and runs `vmlab exec` (`vm.asahi`).
+  It takes the Mach-O from `VMLAB_E2E_ASAHI_M1N1` and skips without it.

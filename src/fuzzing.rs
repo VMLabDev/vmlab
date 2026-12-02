@@ -93,7 +93,8 @@ pub fn net_frame(data: &[u8]) {
         let (frame, next) = tail.split_at(len);
         rest = next;
         views(frame);
-        if let Some(reply) = dhcp.handle(frame) {
+        // `handle` is the tests' shorthand; the gateway calls `handle_seen`.
+        if let Some(reply) = dhcp.handle_seen(frame, &|_| None) {
             assert_reply(&reply);
         }
         match dns.handle(frame, GW_MAC) {

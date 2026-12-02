@@ -504,12 +504,13 @@ mod tests {
     }
 
     /// Phase raspi RV4: the two Raspberry Pi profiles put the agent on the
-    /// board's UART, and only they do; the keyword reads back.
+    /// board's UART, and only they and the Apple M1 machine's `asahi`
+    /// (card Z15) do; the keyword reads back.
     #[test]
     fn the_raspberry_pi_profiles_put_the_agent_on_the_board_uart() {
         let set = ProfileSet::shipped().unwrap();
         for name in set.names() {
-            let want = matches!(name, "raspios" | "ubuntu-raspi");
+            let want = matches!(name, "raspios" | "ubuntu-raspi" | "asahi");
             let p = set.get(name).unwrap();
             assert_eq!(
                 p.agent_transport == AgentTransport::BoardUart,

@@ -363,6 +363,7 @@ board tables, the adapter (a USB2514 hub with the LAN9514's function on port
 | SDHCI of the radio | `0x10_0110_0000` | T2 | No card present. |
 | Power manager and watchdog (`bcm2712-pm`) | `0x10_7d20_0000` | T1 | |
 | RNG200 | `0x10_7d20_8000` | T1 | As RD2. |
+| DWC2 (`usb@480000`, SPI 73) | `0x10_0048_0000` | T1, exists (#1527) | The DWC2 of RD3 with no device on its root port, the USB-C port. Disabled in the tree; `dtoverlay=dwc2` (Ubuntu's `[all]`, the `[cm5]` section of Raspberry Pi OS) turns it on for the upstream `dwc2` driver. |
 | PCIe host (`brcm,bcm2712-pcie`) | `0x10_0012_0000` | T1, new | The family of RD2 with the BCM2712 registers and no MSI controller of its own. |
 | MIP (`brcm,bcm2712-mip`) | `0x10_0013_0000`, `0x10_0013_1000` | T1, new | An `MsiSink` that raises an SPI of the GIC per vector. |
 | Reset controllers (`brcmstb-reset`, `bcm7216-pcie-sata-rescal`) | `0x10_0150_4318`, `0x10_0011_9500` | T2 | The calibration reports done at once. |
@@ -386,7 +387,9 @@ Built by RC14 to RC17 (`RC17-REPORT.md`): the Pi 500 and the CM5 are the Pi
 5's machine with their own table (the Pi 500's D0 stepping has its debug
 PL011 on SPI 120, the CM5 its PHY at MDIO address 0), every device of B3
 keeps a snapshot, the framebuffer of RD7 is on every board of B3, and vmlab
-declares `pi5`, `pi500` and `cm5`.
+declares `pi5`, `pi500` and `cm5`. Card #1527 (`RC17b-REPORT.md`) gave the
+SoC its DWC2 and put Ubuntu and the desktop image on the Pi 500 and the CM5
+into RO4.
 
 ### RD5. The SD card (T1, new, all groups)
 

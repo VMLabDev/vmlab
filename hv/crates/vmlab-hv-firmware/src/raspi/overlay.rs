@@ -12,7 +12,7 @@
 
 use super::Log;
 use super::config::parse_number;
-use super::tree::{Node, Tree};
+use super::tree::{MAX_DEPTH, Node, Tree};
 
 /// A line of `config.txt` that changes the tree, in the order of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -654,6 +654,14 @@ pub fn apply_overlay(base: &mut Tree, mut overlay: Tree) -> Result<Vec<String>, 
         };
         let node = work.node_mut(&target).expect("the target was found");
         merge(node, body);
+        // Each overlay can nest its body below the deepest node of the last
+        // one: the tree is held to the depth a parsed tree has.
+        if work.root.depth() > MAX_DEPTH {
+            return Err(format!(
+                "{} nests the tree deeper than {MAX_DEPTH} levels",
+                fragment.name
+            ));
+        }
         targets.push((fragment.name.clone(), target));
     }
     // The overlay's labels join the base tree's, at the paths where their

@@ -9,10 +9,18 @@
 //!
 //! What the model does, and why:
 //!
-//! - A byte written to `UTXH` leaves at once. The transmit FIFO is always
-//!   empty, so `UTRSTAT` always has `TXBE` and `TXE` set and `UFSTAT` has a
-//!   transmit count of 0: m1n1 polls those bits before each byte and before
-//!   it changes the baud rate.
+//! - A byte written to `UTXH` leaves at once while the host end takes it.
+//!   When the host end is full (a socket whose reader has fallen behind:
+//!   an AF_UNIX stream holds only some hundreds of one-byte writes), the
+//!   byte waits in a transmit FIFO of 16, and [`S5lUart::transmit`], which
+//!   the machine calls each poll, sends it later. No byte is lost to a slow
+//!   reader (card #1519, F9 of Z16-REPORT.md: a lost byte cut an agent
+//!   frame, and the host waited forever for the answer of an exec). While
+//!   the FIFO holds bytes `UTRSTAT` has neither `TXBE` nor `TXE`, `UFSTAT`
+//!   gives the transmit count in bits 7:4 and `TXFULL` (bit 9) when it holds
+//!   16; m1n1 polls those bits before each byte and before it changes the
+//!   baud rate, and Linux stops at `TXFULL`. A byte written to a full FIFO
+//!   is lost, as on the wire.
 //! - The receive FIFO holds 16 bytes. `UTRSTAT.RXD` says it holds one or
 //!   more; `UFSTAT` gives the count in bits 3:0 and `RXFULL` when it holds
 //!   16. A read of `URXH` takes the oldest byte, or reads 0 when the FIFO
@@ -24,9 +32,16 @@
 //!   Linux's `samsung_tty.c` and `serial_s3c.h`, for the Apple flavour of
 //!   the port): `UTRSTAT` has three status bits that a write of 1 clears,
 //!   and `UCON` an enable bit for each. The transmit threshold status is
-//!   set by each byte written to `UTXH`: the FIFO empties at once, so it
-//!   crosses its threshold at once (the port's transmit interrupt is an
-//!   edge, so Linux writes the first bytes itself). The receive timeout
+//!   set when the transmit FIFO is empty after a byte written to `UTXH`, or
+//!   when `transmit` empties it (the port's transmit interrupt is an edge,
+//!   so Linux writes the first bytes itself). On the wire the FIFO
+//!   drains after the bytes are written, so a crossing is never lost to a
+//!   clear that the driver writes after it wrote the bytes: a crossing
+//!   while the status is set is owed, and a write that clears the status
+//!   raises it again at once (card Z22: OpenBSD's `exuart_s5l_intr` refills
+//!   the FIFO and then writes back the status it read, and its console
+//!   stopped after the first sixteen bytes of a userland write; W7,
+//!   `sys/dev/fdt/exuart.c`). The receive timeout
 //!   status is set when bytes arrive, and stays set after a clear while the
 //!   FIFO still holds bytes. The receive threshold status is never set:
 //!   the timeout serves every byte. The line is high while a status bit
@@ -81,6 +96,9 @@ const ENABLES: [(u32, u32); 4] = [
     (UTRSTAT_RXTO, UCON_RXTO_ENA),
 ];
 pub const UFSTAT_RXFULL: u32 = 1 << 8;
+/// The transmit count of `UFSTAT`, and its full bit.
+pub const UFSTAT_TXCOUNT_SHIFT: u32 = 4;
+pub const UFSTAT_TXFULL: u32 = 1 << 9;
 const UFCON_RX_RESET: u32 = 1 << 1;
 const UFCON_TX_RESET: u32 = 1 << 2;
 
@@ -93,6 +111,14 @@ struct State {
     ubrdiv: u32,
     ufracval: u32,
     rx: VecDeque<u8>,
+    /// The bytes that the host end did not take yet. A snapshot of an
+    /// older release has none.
+    #[serde(default)]
+    tx: VecDeque<u8>,
+    /// The transmit FIFO crossed its threshold while `TXTHRESH` was set:
+    /// that crossing is still to come (card Z22).
+    #[serde(default)]
+    tx_owed: bool,
 }
 
 /// A Samsung-type UART of the M1.
@@ -102,15 +128,25 @@ pub struct S5lUart {
     irq: Option<Arc<dyn IrqLine>>,
     /// The level that the line was given last.
     level: bool,
+    /// The section of the port in a snapshot: `apple/uart0` for the
+    /// console, `apple/uart2` for the agent's port (card Z15).
+    id: &'static str,
 }
 
 impl S5lUart {
     pub fn new(out: SerialOut) -> Self {
+        Self::named(out, "apple/uart0")
+    }
+
+    /// A port whose snapshot section is `id`: a machine with two ports
+    /// names each (card Z15).
+    pub fn named(out: SerialOut, id: &'static str) -> Self {
         Self {
             state: State::default(),
             out,
             irq: None,
             level: false,
+            id,
         }
     }
 
@@ -143,6 +179,74 @@ impl S5lUart {
         FIFO_SIZE - self.state.rx.len()
     }
 
+    /// Send what waits in the transmit FIFO, as far as the host end takes
+    /// it. The machine calls this each poll.
+    pub fn transmit(&mut self) {
+        if self.state.tx.is_empty() {
+            return;
+        }
+        while !self.state.tx.is_empty() {
+            let (front, _) = self.state.tx.as_slices();
+            match self.out.write(front) {
+                Ok(0) => break,
+                Ok(count) => {
+                    self.state.tx.drain(..count);
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    break;
+                }
+                // A failed sink loses the bytes, as a UART with no cable.
+                Err(_) => self.state.tx.clear(),
+            }
+        }
+        let _ = self.out.flush();
+        if self.state.tx.is_empty() {
+            self.cross_threshold();
+        }
+        self.update();
+    }
+
+    /// The transmit FIFO crosses its threshold: the status is set, and a
+    /// crossing while it is set already is owed (card Z22).
+    fn cross_threshold(&mut self) {
+        if self.state.utrstat & UTRSTAT_TXTHRESH != 0 {
+            self.state.tx_owed = true;
+        }
+        self.state.utrstat |= UTRSTAT_TXTHRESH;
+    }
+
+    /// A byte for the host: at once while the host end takes it, else into
+    /// the transmit FIFO behind the bytes there.
+    fn send(&mut self, byte: u8) {
+        if self.state.tx.is_empty() {
+            match self.out.write(&[byte]) {
+                Ok(0) => self.state.tx.push_back(byte),
+                Ok(_) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    self.state.tx.push_back(byte);
+                }
+                // A failed write loses the byte, as a UART with no cable.
+                Err(_) => {}
+            }
+            let _ = self.out.flush();
+        } else if self.state.tx.len() < FIFO_SIZE {
+            self.state.tx.push_back(byte);
+        }
+        if self.state.tx.is_empty() {
+            self.cross_threshold();
+        }
+    }
+
     /// Bytes from the host for the guest. Returns how many the FIFO took:
     /// the caller keeps the rest and offers it again later.
     pub fn receive(&mut self, bytes: &[u8]) -> usize {
@@ -162,7 +266,10 @@ impl S5lUart {
             UCON => state.ucon,
             UFCON => state.ufcon,
             UTRSTAT => {
-                let mut value = state.utrstat | UTRSTAT_TXBE | UTRSTAT_TXE;
+                let mut value = state.utrstat;
+                if state.tx.is_empty() {
+                    value |= UTRSTAT_TXBE | UTRSTAT_TXE;
+                }
                 if !state.rx.is_empty() {
                     value |= UTRSTAT_RXD;
                 }
@@ -170,11 +277,18 @@ impl S5lUart {
             }
             UFSTAT => {
                 let count = state.rx.len();
-                if count == FIFO_SIZE {
+                let rx = if count == FIFO_SIZE {
                     UFSTAT_RXFULL
                 } else {
                     count as u32
-                }
+                };
+                let count = state.tx.len();
+                let tx = if count == FIFO_SIZE {
+                    UFSTAT_TXFULL
+                } else {
+                    (count as u32) << UFSTAT_TXCOUNT_SHIFT
+                };
+                rx | tx
             }
             URXH => u32::from(state.rx.pop_front().unwrap_or(0)),
             UBRDIV => state.ubrdiv,
@@ -192,20 +306,22 @@ impl S5lUart {
                 if value & UFCON_RX_RESET != 0 {
                     state.rx.clear();
                 }
+                if value & UFCON_TX_RESET != 0 {
+                    state.tx.clear();
+                }
                 state.ufcon = value & !(UFCON_RX_RESET | UFCON_TX_RESET);
             }
             UTRSTAT => {
                 state.utrstat &= !(value & UTRSTAT_INTERRUPTS);
+                if value & UTRSTAT_TXTHRESH != 0 && state.tx_owed {
+                    state.tx_owed = false;
+                    state.utrstat |= UTRSTAT_TXTHRESH;
+                }
                 if !state.rx.is_empty() {
                     state.utrstat |= UTRSTAT_RXTO;
                 }
             }
-            UTXH => {
-                // A failed write loses the byte, as a UART with no cable.
-                let _ = self.out.write_all(&[value as u8]);
-                let _ = self.out.flush();
-                self.state.utrstat |= UTRSTAT_TXTHRESH;
-            }
+            UTXH => self.send(value as u8),
             UBRDIV => state.ubrdiv = value,
             UFRACVAL => state.ufracval = value,
             _ => {}
@@ -242,11 +358,11 @@ impl Resettable for S5lUart {
     }
 }
 
-/// The registers and the receive FIFO (card Z5). What left the port is
-/// gone, as on the wire.
+/// The registers and both FIFOs (card Z5). What left the port is gone, as
+/// on the wire; what the host end had not taken leaves after the restore.
 impl Snapshot for S5lUart {
     fn state_id(&self) -> String {
-        "apple/uart0".into()
+        self.id.into()
     }
 
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
@@ -255,10 +371,11 @@ impl Snapshot for S5lUart {
 
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
         let restored: State = super::load_json(&self.state_id(), state)?;
-        if restored.rx.len() > FIFO_SIZE {
-            return Err(DeviceError::State(
-                "apple/uart0: more received bytes than the FIFO holds".into(),
-            ));
+        if restored.rx.len() > FIFO_SIZE || restored.tx.len() > FIFO_SIZE {
+            return Err(DeviceError::State(format!(
+                "{}: more bytes than a FIFO holds",
+                self.id
+            )));
         }
         self.state = restored;
         // The line takes the level of the restored state.

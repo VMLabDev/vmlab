@@ -58,6 +58,11 @@
 //! `usb_keyboard` and `tablet`, a USB keyboard and a tablet are in type C
 //! port 0 (N19), in the two USB 2 root ports of its xHCI core after the
 //! adapter's, and the display's input reaches them.
+//! Card Z15 gives the agent its port (N27, `raspi:RV3`): a description's
+//! `com2` is the second serial port, `serial@235208000` of `t8103.dtsi` on
+//! AIC IRQ 607, with no log, which the trees of the T8103 boards enable.
+//! The guest's tree names it in `/chosen/vmlab,agent-uart`, which m1n1
+//! writes from its variable `chosen.vmlab,agent-uart` in the payloads.
 //!
 //! The boot stage loads the m1n1 Mach-O that the description names as its
 //! kernel (B3, B4), writes the device tree in Apple's format (V4) below it
@@ -77,8 +82,14 @@
 //! its bite resets the machine: the boot stage runs again.
 //!
 //! Every address that no device decodes and that is not RAM reads 0 and
-//! ignores a write (tier T3); the first access to each 16K page of it is
-//! logged. A real M1 raises an SError there (N29).
+//! ignores a write; the first access to each 16K page of it is logged.
+//! Inside the device range of `/arm-io` (from `0x2_0000_0000` to RAM) that
+//! is a device of the M1 that the machine lacks (tier T3). Outside that
+//! range and RAM the M1 maps nothing, and under `apple-m1` the access also
+//! fills the L2 error registers and raises an SError, as W1 says the chip
+//! does (card Z22, N29, `cpu::Cores::unmapped`). Under `apple-m1` a `WFI`
+//! with `CYC_OVRD` forcing the power down and the state retention off
+//! loses the state of the core, which wakes at its reset address (N28).
 //!
 //! The layout of RAM that the boot stage writes, from its base:
 //!
@@ -144,8 +155,8 @@ use vmlab_hv_firmware::apple::adt::{self, Node, cells64};
 use vmlab_hv_firmware::apple::boot_args::{self, BootArgs};
 use vmlab_hv_firmware::apple::macho;
 use vmlab_hv_proto::machine::{
-    Accel, AppleBoard, Arch, Boot, DiskBus, DisplayDevice, Machine, MachineDescription, Nic,
-    NicAttachment, NicModel, PciAddress,
+    Accel, AppleBoard, Arch, Boot, ComPort, DiskBus, DisplayDevice, Machine, MachineDescription,
+    Nic, NicAttachment, NicModel, PciAddress,
 };
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::timer::Clock;
@@ -174,6 +185,10 @@ pub mod map {
     /// The first serial port, `serial@235200000` of `t8103.dtsi`, which
     /// m1n1 also names as the early port of the T8103 (`src/soc.h`).
     pub const UART0: u64 = 0x2_3520_0000;
+    /// The second serial port, `serial@235208000` of `t8103.dtsi`, which
+    /// the trees of the T8103 boards enable: the agent's port (card Z15,
+    /// N27).
+    pub const UART2: u64 = 0x2_3520_8000;
     /// The AIC, `interrupt-controller@23b100000`.
     pub const AIC: u64 = 0x2_3b10_0000;
     /// The two power manager blocks, `power-management@23b700000` (with
@@ -203,6 +218,7 @@ pub mod map {
     pub const CPU_IMPL_SIZE: u64 = 0x1000;
     /// The interrupts of the AIC (the Linux tree).
     pub const UART0_IRQ: usize = 605;
+    pub const UART2_IRQ: usize = 607;
     pub const WDT_IRQ: usize = 338;
     /// Where the boot stage writes the ADT and the Mach-O, and how much
     /// room the ADT has.
@@ -287,6 +303,13 @@ pub mod map {
     pub const ANS_IRQ: usize = 590;
     /// The SART in front of the coprocessor, `iommu@27bc50000` (K4).
     pub const SART: u64 = 0x2_7bc5_0000;
+    /// The SEP firmware's range that the ADT's `/chosen/memory-map` names
+    /// (card Z16): vmlab-hv's own place in RAM below the ADT, 16 KiB of
+    /// zeros. No SEP runs (X4); m1n1's chainloader copies the range to the
+    /// next stage and stops without it, and m1n1 reserves it in the Linux
+    /// tree when that names a SEP.
+    pub const SEPFW: u64 = RAM + (2 << 20);
+    pub const SEPFW_SIZE: u64 = 0x4000;
 }
 
 /// The power states of `pmgr` that the ADT's power manager tables name for
@@ -514,6 +537,8 @@ pub struct Peripherals {
     uart: Arc<Mutex<S5lUart>>,
     /// The host end of the serial port, the console.
     console: Option<HostSocket>,
+    /// The second serial port and its host end, the agent's (card Z15).
+    agent: Option<(Arc<Mutex<S5lUart>>, HostSocket)>,
     /// The 16K pages outside RAM and the devices that were accessed: each
     /// is logged once.
     absent: Mutex<BTreeSet<u64>>,
@@ -532,6 +557,9 @@ pub struct Peripherals {
     pub(crate) cores: Arc<Cores>,
     /// The reset address of the first CPU, locked (B5).
     boot_rvbar: u64,
+    /// The end of RAM: from `map::ARM_IO` to it the M1 decodes devices,
+    /// and outside that range nothing (card Z22, N29).
+    ram_end: u64,
 }
 
 /// What the machine does after a poll of the peripherals.
@@ -549,6 +577,9 @@ impl Peripherals {
     pub(crate) fn reset(&self) -> Result<(), String> {
         let device = |e: vmlab_hv_devices::DeviceError| e.to_string();
         self.uart.lock().reset().map_err(device)?;
+        if let Some((uart, _)) = &self.agent {
+            uart.lock().reset().map_err(device)?;
+        }
         self.wdt.lock().reset().map_err(device)?;
         self.pmgr.lock().reset().map_err(device)?;
         for file in &self.files {
@@ -565,15 +596,24 @@ impl Peripherals {
         self.aic.lock().reset().map_err(device)
     }
 
-    /// Feed the serial port from its socket, deliver the deferred fast
-    /// IPIs, check the watchdog, and take the CPUs that the CPU start block
-    /// started.
+    /// Feed the serial ports from their sockets and send what waits in
+    /// their transmit FIFOs, deliver the deferred fast IPIs, check the
+    /// watchdog, and take the CPUs that the CPU start block started.
     pub(crate) fn poll(&self) -> Events {
+        self.uart.lock().transmit();
         if let Some(console) = &self.console {
             let mut uart = self.uart.lock();
             let mut bytes = [0u8; uart::FIFO_SIZE];
             let room = uart.can_receive();
             let count = console.read(&mut bytes[..room]);
+            uart.receive(&bytes[..count]);
+        }
+        if let Some((uart, socket)) = &self.agent {
+            let mut uart = uart.lock();
+            uart.transmit();
+            let mut bytes = [0u8; uart::FIFO_SIZE];
+            let room = uart.can_receive();
+            let count = socket.read(&mut bytes[..room]);
             uart.receive(&bytes[..count]);
         }
         self.cores.poll();
@@ -609,14 +649,27 @@ impl Peripherals {
         events
     }
 
-    /// An access that no device decodes: it reads 0 (tier T3), and the
-    /// first one to each page is logged.
+    /// An access that no device decodes: it reads 0 and a write is lost,
+    /// and the first one to each page is logged. Inside the device range of
+    /// `/arm-io` that is a device of the M1 that the machine does not model
+    /// (tier T3). Outside it and RAM the M1 has nothing, and the core that
+    /// made the access takes the fault in its L2 error registers and an
+    /// SError (card Z22, N29, `cpu::Cores::unmapped`).
     pub(crate) fn absent(&self, address: u64, write: bool) -> bool {
+        let unmapped = !(map::ARM_IO..self.ram_end).contains(&address);
         if self.absent.lock().insert(address & !(PAGE - 1)) {
             log::info!(
-                "apple: the guest {} {address:#x}, which no device of this machine decodes",
-                if write { "writes" } else { "reads" }
+                "apple: the guest {} {address:#x}, which {}",
+                if write { "writes" } else { "reads" },
+                if unmapped {
+                    "the M1 does not map: an SError when L2C_ERR_STS enables it"
+                } else {
+                    "no device of this machine decodes"
+                }
             );
+        }
+        if unmapped && let Some(id) = crate::vcpu::emulated::current() {
+            self.cores.unmapped(usize::from(id), address, write);
         }
         true
     }
@@ -679,12 +732,16 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         ));
     }
     validate_virtio(desc)?;
+    let com = |port: &vmlab_hv_proto::machine::SerialPort| port.transport.com_port();
     match desc.ports.as_slice() {
         [] => {}
-        [port] if port.transport.com_port().is_some_and(|com| com.is_com1()) => {}
+        [port] if com(port).is_some() => {}
+        [first, second]
+            if com(first) == Some(ComPort::Com1) && com(second) == Some(ComPort::Com2) => {}
         _ => {
             return Err(invalid(
-                "an apple machine has one port, com1: its first serial port",
+                "an apple machine has two ports, com1, its first serial port, and com2, the \
+                 second, each at most once and in that order",
             ));
         }
     }
@@ -990,9 +1047,18 @@ fn usb_node(port: usize, kind: &str, blocks: &[(u64, u64)]) -> Node {
         .iter()
         .flat_map(|(base, size)| arm_io_reg(*base, *size))
         .collect();
-    Node::new(&format!("{kind}{port}"))
+    let node = Node::new(&format!("{kind}{port}"))
         .cells("reg", &reg)
-        .u32("clock-gates", PMGR_ATC_USB[port])
+        .u32("clock-gates", PMGR_ATC_USB[port]);
+    // m1n1 v2.0.1, the stage 2 of a distribution, reads the compatible of
+    // each `atc-phy` to pick its fuses and tunables, and stops with a
+    // panic on a node without one (card Z16, `src/kboot_atc.c`). Without
+    // the tunables it says that USB3 will not work and boots on.
+    if kind == "atc-phy" {
+        node.string("compatible", "atc-phy,t8103")
+    } else {
+        node
+    }
 }
 
 /// The device tree of cards Z1 and Z2 (V4), as a table of nodes. Each value
@@ -1027,6 +1093,12 @@ pub fn tree(desc: &MachineDescription) -> Node {
     // m1n1 needs a unique chip number to make the USB4 router's UUID, and
     // stops the preparation of the Linux tree without one (`src/kboot.c`,
     // `rust/src/usb4.rs`).
+    let mut sepfw = Vec::new();
+    sepfw.extend(cells64(map::SEPFW));
+    sepfw.extend(cells64(map::SEPFW_SIZE));
+    // `memory-map` names the SEP firmware's range (card Z16): m1n1's
+    // chainloader stops without it (`src/chainload.c`), and so does its
+    // preparation of a Linux tree that names a SEP (`dt_set_sep`).
     let chosen = Node::new("chosen")
         .u32("board-id", BOARD_ID)
         .u32("chip-id", CHIP_ID)
@@ -1034,7 +1106,8 @@ pub fn tree(desc: &MachineDescription) -> Node {
         .string("firmware-version", FIRMWARE_VERSION)
         .string("system-firmware-version", FIRMWARE_VERSION)
         .u64("dram-base", map::RAM)
-        .u64("dram-size", ram);
+        .u64("dram-size", ram)
+        .with(Node::new("memory-map").cells("SEPFW", &sepfw));
     let arm_io = Node::new("arm-io")
         .u32("#address-cells", 2)
         .u32("#size-cells", 2)
@@ -1099,11 +1172,46 @@ pub fn tree(desc: &MachineDescription) -> Node {
                 .u32("interrupts", irq as u32),
         )
     });
-    // `/chosen` is the last node of the tree. m1n1's loop over the
-    // children of a node (`ADT_FOREACH_CHILD`) reads the header after its
-    // last child, and its reader refuses one past the end of the tree with
-    // a panic: so the last node is in no node whose children m1n1 walks
-    // (`/cpus`, `/arm-io`), and has no children (finding of card Z1, U1).
+    // The ANS2 and its SART for m1n1's own NVMe driver (card Z16), which
+    // the chainloader of a distribution's stage 1 reads the disk with
+    // (`src/nvme.c`, `src/sart.c`, `src/asc.c`): `ans` with the ASC at
+    // its first `reg` (the mailbox at +0x8000) and the NVMe block at its
+    // fourth, which a T8103 also uses for the NVMMU, and a first child
+    // with `asc-dram-mask` 0 (`src/rtkit.c`: the coprocessor sees
+    // physical addresses); `sart-ans` with `sart-version` 2 (K4). The
+    // second and third `reg` are the mailbox and the SART, vmlab-hv's own
+    // order (V3 source 4): m1n1 reads neither.
+    let arm_io = if desc.disks.iter().any(|disk| disk.bus == DiskBus::AppleNvme) {
+        let reg: Vec<u32> = [
+            (map::ANS_ASC, asc::SIZE),
+            (map::ANS_ASC + 0x8000, 0x4000),
+            (map::SART, sart::SIZE),
+            (map::ANS_NVME, ans::NVME_SIZE),
+        ]
+        .iter()
+        .flat_map(|(base, size)| arm_io_reg(*base, *size))
+        .collect();
+        arm_io
+            .with(
+                Node::new("ans")
+                    .cells("reg", &reg)
+                    .with(Node::new("iop-ans-nub").u64("asc-dram-mask", 0)),
+            )
+            .with(
+                Node::new("sart-ans")
+                    .cells("reg", &arm_io_reg(map::SART, sart::SIZE))
+                    .u32("sart-version", 2),
+            )
+    } else {
+        arm_io
+    };
+    // The last node of the tree is a leaf of the root. m1n1's loop over
+    // the children of a node (`ADT_FOREACH_CHILD`) reads the header after
+    // its last child, and its reader refuses one past the end of the tree
+    // with a panic: so the last node is in no node whose children m1n1
+    // walks (`/cpus`, `/arm-io`, `/chosen`), and has no children (finding
+    // of card Z1, U1). `/chosen` has a child since card Z16, so an empty
+    // leaf of vmlab-hv's own name (V3 source 4) ends the tree.
     Node::new("device-tree")
         .u32("#address-cells", 2)
         .u32("#size-cells", 2)
@@ -1118,6 +1226,7 @@ pub fn tree(desc: &MachineDescription) -> Node {
         .with(cpus)
         .with(arm_io)
         .with(chosen)
+        .with(Node::new("vmlab"))
 }
 
 /// What the boot stage writes into RAM, and where the CPU starts: a value
@@ -1447,7 +1556,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             })?;
     let mut outputs: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(log)];
     let mut console = None;
-    if let Some(port) = desc.ports.first() {
+    let port_of = |com: ComPort| {
+        desc.ports
+            .iter()
+            .find(|p| p.transport.com_port() == Some(com))
+    };
+    if let Some(port) = port_of(ComPort::Com1) {
         let socket = HostSocket::bind(&port.socket).map_err(|e| {
             VmmError::Other(format!("serial socket {}: {e}", port.socket.display()))
         })?;
@@ -1458,6 +1572,22 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     serial.set_irq(Aic::irq_line(&aic, map::UART0_IRQ));
     let uart = Arc::new(Mutex::new(serial));
     place(map::UART0, uart::SIZE, uart.clone())?;
+    // The second serial port, com2, is the agent's (card Z15, N27): only a
+    // socket, no log. Without com2 its address is absent, as before.
+    let agent = match port_of(ComPort::Com2) {
+        Some(port) => {
+            let socket = HostSocket::bind(&port.socket).map_err(|e| {
+                VmmError::Other(format!("serial socket {}: {e}", port.socket.display()))
+            })?;
+            let mut second =
+                S5lUart::named(SerialOut::new(Box::new(socket.output())), "apple/uart2");
+            second.set_irq(Aic::irq_line(&aic, map::UART2_IRQ));
+            let second = Arc::new(Mutex::new(second));
+            place(map::UART2, uart::SIZE, second.clone())?;
+            Some((second, socket))
+        }
+        None => None,
+    };
 
     // The power manager with the CPU start block (H6), and its second block.
     let pmgr = Arc::new(Mutex::new(PowerManager::pmgr()));
@@ -1819,10 +1949,15 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let mut nodes = vec![
         DeviceNode::Resettable(aic.clone()),
         DeviceNode::Resettable(uart.clone()),
+    ];
+    if let Some((second, _)) = &agent {
+        nodes.push(DeviceNode::Resettable(second.clone()));
+    }
+    nodes.extend([
         DeviceNode::Resettable(pmgr.clone()),
         DeviceNode::Resettable(wdt.clone()),
         DeviceNode::Plain(Arc::new(Mutex::new(cpu::CoresSnapshot(cores.clone())))),
-    ];
+    ]);
     nodes.extend(
         cpu_impls
             .iter()
@@ -1861,18 +1996,51 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         apple: Some(Peripherals {
             uart,
             console,
+            agent,
             absent: Mutex::new(BTreeSet::new()),
             aic,
             wdt,
             pmgr,
-            cpu_impl: cpu_impls,
+            cpu_impl: cpu_impls.clone(),
             files,
             smc,
             xhci: usb.into_iter().map(|port| port.xhci).collect(),
-            cores,
+            cores: cores.clone(),
             boot_rvbar,
+            ram_end: map::RAM + (desc.memory_mib << 20),
         }),
     });
+    // What the cores do besides their registers (card Z22): an access
+    // where the M1 maps nothing raises an SError on the core that made
+    // it (N29), and under `apple-m1` a `WFI` that powers the core down
+    // without the state retention starts it again at its reset address
+    // when it wakes (N28).
+    for (id, vcpu) in vcpus.iter().enumerate() {
+        let mut vcpu = vcpu.lock();
+        let lines = vcpu.core_lines();
+        cores.set_serror(
+            id,
+            Arc::new(move || {
+                lines
+                    .serror
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                lines.kick();
+            }),
+        );
+        let weak = Arc::downgrade(&virt);
+        let hook_cores = cores.clone();
+        let rvbar = cpu_impls[id].clone();
+        vcpu.set_wait_hook(Arc::new(move |_state| {
+            if !hook_cores.loses_state_in_wfi(id) {
+                return None;
+            }
+            let virt = weak.upgrade()?;
+            let entry = rvbar.lock().read_u64(0) & RVBAR_ADDRESS;
+            log::info!("apple: core {id} loses its state in WFI, and wakes at {entry:#x}");
+            hook_cores.start_core(id);
+            Some(virt.start_state(id, entry, 0))
+        }));
+    }
     virt.power_on(&ram)?;
     shared
         .virt

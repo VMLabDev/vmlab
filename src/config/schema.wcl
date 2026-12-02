@@ -280,8 +280,10 @@ type Vm {
   @options(["host"]) tsc: utf8?
   @doc("Accelerator: `kvm` (required, no fallback) | `tcg` (always emulate, even where KVM works); unset = KVM when usable, else TCG; inherited from template→profile; `tcg` conflicts with `nested`")
   @options(["kvm", "tcg"]) accel: utf8?
-  @doc("Single-board computer this VM is (phase raspi): the board decides the map, devices, CPU and RAM sizes; runs on vmlab-hv only; inherited from the template")
-  @options(["pi3b", "pi3bplus", "pi3aplus", "cm3", "cm3plus", "zero2w", "pi4b", "pi400", "cm4", "pi5", "pi500", "cm5"]) board: utf8?
+  @doc("Single-board computer this VM is: a Raspberry Pi (phase raspi), or `j274`, the Mac mini of 2020 with the M1 (phase asahi), which boots the Mach-O of `m1n1`; the board decides the map, devices, CPU and RAM sizes; runs on vmlab-hv only; inherited from the template")
+  @options(["pi3b", "pi3bplus", "pi3aplus", "cm3", "cm3plus", "zero2w", "pi4b", "pi400", "cm4", "pi5", "pi500", "cm5", "j274"]) board: utf8?
+  @doc("The m1n1 Mach-O, with its payloads appended (the kernel, the device trees, an initramfs or U-Boot, and m1n1's variables), that vmlab-hv's boot stage loads in place of iBoot on a `board = \"j274\"` machine; relative to the lab root; required there and refused elsewhere; never inherited")
+  m1n1: utf8?
   @doc("Firmware: `ovmf` | `seabios`; inherited from template→profile")
   @options(["ovmf", "seabios"]) firmware: utf8?
   @doc("Use the bundled OVMF native HTTP/PXE stack; default false uses the reproducible iPXE option ROM. Per VM, not inherited; x86 OVMF only")

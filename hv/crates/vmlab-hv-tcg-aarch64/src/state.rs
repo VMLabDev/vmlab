@@ -227,6 +227,10 @@ pub struct State {
     /// N22, card Z18): the guarded state and the registers that are not
     /// rows of the table (`crate::gxf`).
     pub gxf: crate::gxf::Gxf,
+    /// A physical SError that the machine raised and the CPU has not taken
+    /// yet (phase asahi N29, card Z22): `exception::pending` takes it when
+    /// PSTATE.A and the routing allow, and the entry clears it.
+    pub serror: bool,
     /// The system registers.
     pub system: System,
 }
@@ -272,6 +276,7 @@ impl State {
             btype_held: 0,
             retired: 0,
             gxf: crate::gxf::Gxf::default(),
+            serror: false,
             system: System::reset(model),
         };
         state.set_pc(pc);

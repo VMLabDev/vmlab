@@ -31,11 +31,14 @@
 //! - **Linear submission** (0x24908 bit 0): a write of a tag to the admin
 //!   (0x2490c) or the I/O (0x24910) doorbell runs the entry at that tag of
 //!   the queue, with the opcode and the PRPs of the TCB at that tag of the
-//!   queue's TCB array (0x28108, 0x28110). A tag above `NUM_TCBS` (0x28100),
-//!   a TCB array at 0, or a TCB of another opcode is refused by the NVMMU
-//!   ([`Nvme::linear_submit`]). While the chicken bit 11 of 0x24008 is set,
-//!   a TCB with a PRP of zero is refused; it is set at power-on (mark D:
-//!   no open text gives the power-on value, the drivers clear the bit).
+//!   queue's TCB array (0x28108, 0x28110). A tag above `NUM_TCBS` (0x28100)
+//!   or a TCB array at 0 is refused by the NVMMU ([`Nvme::linear_submit`]).
+//!   The TCB's opcode is not compared with the command's: m1n1's driver
+//!   writes 0 there for every command (W2 `src/nvme.c`, card Z16), and runs
+//!   on the M1. While the chicken bit 11 of 0x24008 is set,
+//!   a TCB with a PRP of zero is refused; it is clear at power-on (card
+//!   Z16: m1n1's driver never clears it and sends commands with a PRP of
+//!   zero; Linux and U-Boot clear it, mark D for the check itself).
 //!   A tag whose completion queue is full waits and runs when the host
 //!   consumes an entry. The ring doorbells of the standard queues do
 //!   nothing; ANS2 without linear queues (the T8015's) is not built.
@@ -102,7 +105,7 @@ pub const MODEL: &str = "vmlab-hv ANS2";
 pub const LABEL: &str = "the NVMe coprocessor";
 
 /// The Apple registers of the NVMe block.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Registers {
     unknown_ctrl: u32,
     linear_sq_ctrl: u32,
@@ -111,19 +114,6 @@ struct Registers {
     tcb_inval: u32,
     /// Every other word that was written.
     words: BTreeMap<u64, u32>,
-}
-
-impl Default for Registers {
-    fn default() -> Self {
-        Self {
-            unknown_ctrl: PRP_NULL_CHECK,
-            linear_sq_ctrl: 0,
-            num_tcbs: 0,
-            tcb_base: [0; 2],
-            tcb_inval: 0,
-            words: BTreeMap::new(),
-        }
-    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -189,7 +179,8 @@ impl Ans {
             serial,
         )?
         .with_identity(VENDOR, MODEL)
-        .without_event_notices();
+        .without_event_notices()
+        .with_4k_blocks()?;
         Ok(Self {
             asc: Asc::new(format!("{id}/asc"), rtkit),
             nvme,
@@ -303,7 +294,6 @@ impl Ans {
             u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
         };
         Some(Tcb {
-            opcode: bytes[0],
             prp1: at(TCB_PRP1),
             prp2: at(TCB_PRP2),
         })

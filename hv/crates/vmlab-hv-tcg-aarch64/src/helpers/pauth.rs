@@ -6,7 +6,8 @@
 //! The PAC function of the architecture is QARMA5 with 64-bit blocks and
 //! Arm's constants. A CPU of another vendor may have its own (the Apple
 //! cores do), so the function is a value of the model and not a constant of
-//! the core.
+//! the core: `apple-m1` computes `folded_multiply`, a function of ours
+//! (phase asahi C4, card Z22).
 //!
 //! Sources read (3d DESIGN.md "Sources"): gem5 `src/arch/arm/qarma.cc` and
 //! `src/arch/arm/pauth_helpers.cc` (S2, BSD-3-Clause, copyright Arm Limited
@@ -29,6 +30,10 @@ use vmlab_hv_tcg_ir::native::{Effects, Helper, HelperFn};
 pub enum PacFunction {
     /// QARMA5 with 64-bit blocks, the architected algorithm (APA, GPA).
     Qarma5,
+    /// vmlab's own function, [`folded_multiply`], which `apple-m1` has in
+    /// place of Apple's IMPLEMENTATION DEFINED one (phase asahi C4, X1;
+    /// card Z22, F3).
+    FoldedMultiply,
 }
 
 impl PacFunction {
@@ -37,12 +42,42 @@ impl PacFunction {
     pub fn compute(self, data: u64, modifier: u64, key_hi: u64, key_lo: u64) -> u64 {
         match self {
             Self::Qarma5 => qarma5(data, modifier, key_hi, key_lo),
+            Self::FoldedMultiply => folded_multiply(data, modifier, key_hi, key_lo),
         }
     }
 }
 
+/// The PAC function of `apple-m1` (phase asahi C4, card Z22, F3): three
+/// 64-by-64-bit multiplications whose 128-bit products are folded to 64
+/// bits by XOR, over the pointer and the modifier mixed with both halves of
+/// the key. The algorithm of the real chip is Apple's and not documented
+/// (X1). A guest cannot tell which function the CPU computes, since it makes
+/// and checks its codes on the same CPU, so the model has a function of
+/// ours, chosen for its cost: a Fedora kernel signs and checks the return
+/// address of nearly every function, and QARMA5 in software made its boot
+/// to agent ready twice as long (Z22-REPORT.md, F3). Each step XORs its
+/// input back in, so no value of the modifier or the key makes the code
+/// independent of the pointer. It is keyed but it is not a cipher: an
+/// attacker in the guest who collects signed pointers faces a weaker
+/// function than QARMA5. Ours entirely; the constants are odd numbers with
+/// mixed bits and no other meaning.
+pub fn folded_multiply(data: u64, modifier: u64, key_hi: u64, key_lo: u64) -> u64 {
+    const P0: u64 = 0xa076_1d64_78bd_642f;
+    const P1: u64 = 0xe703_7ed1_a0b4_28db;
+    const P2: u64 = 0x8ebc_6af0_9c88_c6e3;
+    let fold = |a: u64, b: u64| {
+        let product = u128::from(a) * u128::from(b);
+        product as u64 ^ (product >> 64) as u64
+    };
+    let x = data ^ key_lo;
+    let y = modifier ^ key_hi;
+    let a = fold(x ^ P0, y ^ P1);
+    let b = fold(a ^ y ^ P2, x ^ P1) ^ x;
+    fold(b ^ key_hi ^ P0, y ^ key_lo ^ P2) ^ b
+}
+
 /// What the ID field of the model says beyond FEAT_PAuth
-/// (ID_AA64ISAR1_EL1.APA).
+/// (ID_AA64ISAR1_EL1.APA, or API).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Level {
     /// FEAT_PAuth2: the code is XORed into the field of the pointer, and a
@@ -453,7 +488,11 @@ pub fn argument(operation: Operation, key: Key) -> u64 {
 /// model without pointer authentication.
 pub fn controls(state: &State) -> Option<Controls> {
     let function = state.system.model.pac?;
-    let apa = state.system.regs[ISAR1] >> 4 & 15;
+    // APA, or API on a model that names an IMPLEMENTATION DEFINED
+    // algorithm (`apple-m1`, phase asahi C4, card Z22): their values say
+    // the same of PAuth2, FPAC and FPACCOMBINE.
+    let isar1 = state.system.regs[ISAR1];
+    let apa = (isar1 >> 4 & 15).max(isar1 >> 8 & 15);
     let tcr = state.system.regs[if state.host() {
         reg::TCR_EL2
     } else {
@@ -787,6 +826,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `apple-m1`'s function (card Z22, F3): a code checks under its own
+    /// modifier and key, and each of the pointer, the modifier and both
+    /// halves of the key changes it.
+    #[test]
+    fn the_folded_multiply_function_signs_and_checks_and_depends_on_each_input() {
+        let tcr = 16 | 16 << 16;
+        let c = Controls {
+            tcr,
+            level: Level::of(1),
+            function: PacFunction::FoldedMultiply,
+        };
+        let key = (0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210);
+        let pointer = 0xffff_8000_0012_3450u64;
+        let signed = c.add(pointer, 7, key, false);
+        assert_ne!(signed, pointer);
+        assert_eq!(c.auth(signed, 7, key, false, 1), (pointer, true));
+        assert!(!c.auth(signed, 8, key, false, 1).1);
+        assert!(!c.auth(signed, 7, (key.0 ^ 1, key.1), false, 1).1);
+        assert!(!c.auth(signed, 7, (key.0, key.1 ^ 1), false, 1).1);
+        let f = |d, m, hi, lo| folded_multiply(d, m, hi, lo);
+        let base = f(pointer, 7, key.0, key.1);
+        for (changed, what) in [
+            (f(pointer ^ 0x10, 7, key.0, key.1), "the pointer"),
+            (f(pointer, 6, key.0, key.1), "the modifier"),
+            (f(pointer, 7, key.0 ^ 1 << 63, key.1), "the high key"),
+            (f(pointer, 7, key.0, key.1 ^ 1 << 40), "the low key"),
+        ] {
+            assert_ne!(changed, base, "{what}");
+        }
+        // A modifier or a key of 0 leaves the code a function of the
+        // pointer.
+        assert_ne!(f(1, 0, 0, 0), f(2, 0, 0, 0));
     }
 
     #[test]

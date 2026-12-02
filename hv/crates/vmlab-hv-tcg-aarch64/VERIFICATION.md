@@ -3302,7 +3302,12 @@ move. The images have no atomic. The one change on their path is a larger
   abort with the address word of K3's poison (`0x6b33dead6b33dead`), where
   the interpreter's block left at the same instruction with the address 0,
   after an exclusive store that did not write. This card does not change
-  that path. d453d65d keeps the old streams, which pass.
+  that path. d453d65d keeps the old streams, which pass. Card #1521
+  closes it: the instruction was an `LD2R` after `MOVK x0, #0x6737`, whose
+  alignment guard folds to a constant, so the lowering computed the address
+  of the fault after the guard that reads it. The guard of an alignment
+  exit now roots that address, and `tests/jit.rs` runs the streams of the
+  coin thrown for every word.
 
 ### Sources read for this card
 
@@ -4586,3 +4591,72 @@ rounds, the same with `VMLAB_HV_JIT=1`; `pauth` against `max-pauth`
 19,719,623 instructions in 32,690 rounds with 331,749 class-0x1C
 exceptions agreed, the same with `VMLAB_HV_JIT=1`. Logs on helios under
 `/home/vmlab/src/stc/b1437/merge/`.
+
+## Card #1521 (2026-12-02): the address of a folded alignment guard
+
+- **The finding.** With the coin of cdbfee35 thrown for every word, K2 and
+  K3 failed at seed `0x3e0014` round 811 (and K2 at EL2 at seed `0x5a0004`
+  round 746). The block was `MOVK x0, #0x6737 ; BL` to `STXP wzr, x3, x8,
+  [x1]` (which did not write) and `LD2R {v30.2s, v31.2s}, [x0]`, strict.
+  The plain interpreter took the alignment fault with FAR_EL1
+  `0x80006737`. The block interpreter left with the address 0, compiled
+  code with a stale register (K2: 0) or K3's poison.
+- **The cause.** An alignment guard reads the address of its fault from
+  the frame when it fails (`Compiled::guard`, and compiled code stores the
+  word for it), before the operations of its leave run. The lowering
+  rooted only the condition of the guard. The `MOVK` makes the low bits of
+  `x0` constants, the condition folds and no longer reads the address, and
+  the address was computed after the guard. The exclusive store only
+  placed the guard first in the block.
+- **The fix.** `compile_with` roots the address of an alignment exit before
+  its guard. Where the condition reads the address, as almost always, this
+  adds no operation.
+- **The tests.** `exec::tests::a_folded_alignment_guard_faults_at_its_address`
+  runs the two instructions in the block interpreter and in compiled code:
+  FAR_EL1 was 0 before the fix. The stream generator throws its coin for
+  every word again (the order of cdbfee35), and the ten tests of
+  `tests/jit.rs` pass on the streams that it gives.
+- **The speed.** `bench/run.py --backend jit --arch aarch64 --vcpus 1
+  --repeats 5 --guest flat-a64 --cpus 16-19` on helios (load about 17 of 32
+  CPUs), medians in MIPS, before on 81cbf674d (`next`), after on 988f3c4c:
+  `scalar_loop_300000000` 8,693 and 9,443, `coremark_algorithms_1000` 2,642
+  and 2,858. Each side spreads over more than the change (7,156 to 10,843
+  before): the rows do not move. The images have no folded alignment guard.
+
+## Card #1522 (2026-12-02): `DMB` and `DSB` order a store before a load
+
+- **The finding.** The lifter took every `DMB` and `DSB` as nothing
+  (`lift/system.rs`), the exposure that riscv64 fixed as its F1 (its
+  `VERIFICATION.md`, card C10). Each access of a block is one host access
+  in program order, and an x86 host keeps every order of two accesses but
+  one: a store waits in the store buffer of its host CPU while a later load
+  of another address goes ahead. So `str; dmb ish; ldr` on two vCPUs gave
+  the outcome that the barrier forbids.
+- **The fix.** A `DMB` or `DSB` of both kinds (CRm<1:0> = 3) at a domain
+  other than `NSH`, and the options of kind 0 that have no name in S1, are
+  an ordered call of `system::FULL_FENCE`, a SeqCst fence of the host
+  (`mfence`). The block interpreter and compiled code both call the
+  function of an ordered helper, so the two run the same fence, and the
+  block goes on: no block end and no trap. The load-only and store-only
+  kinds (`ishld`, `ishst`, ...), `NSH`, `SSBB`, `PSSBB` and `ISB` stay free
+  (`system::orders_store_load`, test
+  `only_the_barriers_of_both_kinds_beyond_this_cpu_fence_the_host`).
+- **The test.** `tests/litmus.rs`: the store-buffering test (SB) on two
+  CPUs on two host threads, 20,000 rounds with a turn handshake before
+  each, over a test RAM that hands its data pages out as host pages, so
+  the accesses race as on the guest bus of a machine. On helios, on the
+  commit with the test and without the fix (a8924d45b), `dmb ish` on the
+  interpreter gave 331 rounds of 20,000 where both loads read 0, and the
+  test failed. With the fix, `dmb ish`, `dmb sy`, `dsb ish` and `dsb sy`
+  give 0 on the interpreter and on the JIT. The ignored control
+  `without_a_fence_an_x86_host_lets_both_loads_read_zero` counts what a
+  host gives without a fence: `nop` 0 to 208 and `dmb ishst` 19 to 321
+  rounds of 20,000 over three runs, on both runners. It is out of the
+  merge bar because the count rests on the host.
+- **The speed.** `bench/run.py --backend jit --arch aarch64 --vcpus 1
+  --repeats 5 --guest flat-a64` on helios (load 20 to 35 of 32 CPUs),
+  medians in MIPS, before on 754bd8e10 (`next`), after on 65df55173:
+  `scalar_loop_300000000` 10,161 and 10,102, `coremark_algorithms_1000`
+  2,498 and 2,713. The images have no barrier, and the rows do not move
+  beyond their spread. The rows of a Debian boot, which runs barriers,
+  are in the report of the card.

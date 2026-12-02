@@ -1,0 +1,613 @@
+//! The acceptance of stage G2 of phase asahi (card Z16): Fedora Asahi
+//! Remix, its published package unmodified, boots on the emulated Mac mini
+//! (`apple` `j274`, `apple-m1`, 8 vCPUs) from the ANS2's disk through m1n1,
+//! U-Boot and GRUB to agent ready, headless (U7 of
+//! `hv/docs/plans/phase-asahi/DESIGN.md`).
+//!
+//! The disk is the one `hv/scripts/asahi-fedora.sh` writes: the package's
+//! ESP, boot and root partitions on a GPT in blocks of 4096 bytes, the root
+//! with the vmlab agent as the bootstrap's `install.sh --root` installs it.
+//! The machine's disk is a qcow2 overlay on it, so the disk is never
+//! written. The Mach-O is m1n1 v1.9.9 with the Linux tree of the J274 and
+//! U-Boot 2025.10 (P7), and the variables that name the ESP and the agent's
+//! port.
+//!
+//! With the agent the test runs P6 and the items of the manual checklist of
+//! `raspi:RO7` that the machine can show, less its line 6 (the row of Z16),
+//! each named in the output:
+//!
+//! - RO7 1: the kernel's log starts with its first line in `dmesg`, and the
+//!   serial console shows it from there.
+//! - RO7 2: the root is the NVMe disk's third partition, and the first boot
+//!   grew its file system into the partition the installer expanded.
+//! - RO7 3: the serial console shows the image's first-boot setup
+//!   (`initial-setup`, which asks for a user before a login exists).
+//! - RO7 7: a reboot through the agent comes back to the agent, and a
+//!   power-off ends the machine with exit 0 (the SMC of Z12).
+//! - RO7 8 and P6: a file copy runs while an online snapshot is saved; the
+//!   copy ends, the snapshot is loaded, the copy ends again, with the right
+//!   sum; that file has the same sum after the reboot.
+//! - RO7 9: the agent answers and runs commands.
+//! - RO7 10 and P6: `nproc` is 8.
+//! - P6: the kernel log has no probe error of a device of tier T1, less the
+//!   lines of [`ALLOWED`] with their reasons; the counts of the AIC's IRQs,
+//!   the timer's FIQ and the IPIs in `/proc/interrupts` move; the feature
+//!   line of `/proc/cpuinfo` is the public line (C3, with C4 since Z22).
+//!
+//! What the machine cannot show yet, Z16-REPORT.md records with its reason:
+//! the network of RO7 4 (a distribution kernel reaches USB through the
+//! type C PHY's blocks that the machine lacks, Z14's F3) and with it `perf`
+//! from the package archive, and the framebuffer and keyboard of RO7 3 and 5,
+//! which the test prints but does not require.
+//!
+//! The package is not committed. `asahi-fedora.sh` pins it by URL and
+//! sha256; the installer data lists it only for a few days, so the copy is
+//! kept in a cache and checked against the sum at each run.
+//! `just ci::hv-gate` builds the disk with `asahi-g1.sh` and the linux-aarch64
+//! agent in `asahi-g1/fedora` of the gate's cache, where the copy is, sets
+//! `VMLAB_HV_TEST_APPLE_FEDORA`, the directory with `disk.img` and
+//! `fedora.macho`, and runs this test. The hangs F9 and F10 of Z16-REPORT.md,
+//! an exec or the reboot never answered, were the agent's port losing bytes
+//! to a slow reader and the image's initial-setup reading and writing on that
+//! port (card #1519). `just asahi-z16` in `hv/` builds the disk and sets the
+//! variable by hand, where `FEDORA_ASAHI_PACKAGE` names a kept copy once the
+//! URL is gone. Without the variable the test skips with a printed reason. It
+//! waits for the guest with no time limit of its own: it ends when the guest
+//! has done each step, or when the machine ends.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use vmlab_hv_proto::client::Client;
+use vmlab_hv_proto::control::{Command as Ctrl, Outcome};
+use vmlab_hv_tests::agent::{AgentClient, ExecOutput};
+use vmlab_hv_tests::hv_binary;
+
+/// What a call to the agent may take: not a limit of the test, only what
+/// the client's calls are given so that they return at all.
+const NO_LIMIT: Duration = Duration::from_secs(24 * 3600);
+
+/// One attempt at the agent's handshake; the test tries again until the
+/// agent answers or the machine ends.
+const ATTEMPT: Duration = Duration::from_secs(20);
+
+/// The first line of each boot of the kernel.
+const BOOTING: &str = "Booting Linux on physical CPU";
+
+/// What m1n1 prints at each start of the machine.
+const M1N1: &str = "m1n1 v1.9.9";
+
+/// The feature line of Linux on an M1: since card Z22 gave `apple-m1`
+/// pointer authentication (C4, N30) the whole public line, with `paca` and
+/// `pacg`, which the distribution kernel prints.
+const M1_FEATURES: &str = "fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp \
+     cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 asimddp sha512 asimdfhm dit uscat ilrcpc flagm \
+     ssbs sb paca pacg dcpodp flagm2 frint";
+
+/// Words that a kernel line of a device of tier T1 must not hold (P6, the
+/// method of `raspi:RO3`).
+const PROBE_ERRORS: &[&str] = &["error", "fail", "timeout", "timed out", "not found"];
+
+/// The devices of tier T1 that a distribution's boot to agent ready uses,
+/// as their lines in the kernel log name them: the AIC, the serial ports,
+/// the power manager, the watchdog, the ANS2 with its SART, the SMC and the
+/// SPMI controller, and the timer.
+const T1_DEVICES: &[&str] = &[
+    "apple-aic",
+    "23b100000.interrupt-controller",
+    "235200000.serial",
+    "235208000.serial",
+    "samsung-uart",
+    "apple-pmgr",
+    "23d2b0000.watchdog",
+    "apple-wdt",
+    "27bcc0000.nvme",
+    "nvme-apple",
+    "nvme0",
+    "27bc50000.iommu",
+    "apple-sart",
+    "23e400000.smc",
+    "macsmc",
+    "spmi",
+    "arch_timer",
+];
+
+/// Lines of those devices that name an error and are expected, each with
+/// its reason (the allow-list of P6).
+const ALLOWED: &[(&str, &str)] = &[(
+    "macsmc-low-gpio: Failed to locate of_node",
+    "the Asahi kernel's SMC driver has a cell for a second GPIO bank, which the upstream \
+     Linux 7.3.7 tree of the J274 (P7) has no node for: the SMC node there has gpio, reboot \
+     and hwmon only. The MFD core warns and skips the cell; macsmc-gpio binds (gP00). The \
+     line comes from the tree, not from the machine.",
+)];
+
+/// What a T1 device prints when its driver binds.
+const PROBED: &[&str] = &[
+    "nvme-apple 27bcc0000.nvme: RTKit: Initializing",
+    "macsmc 23e400000.smc: RTKit: Initializing",
+    "235208000.serial: ttySAC2",
+];
+
+/// What the serial console shows when the boot is done: the prompt of the
+/// image's `initial-setup` text menu, or a login prompt once a user exists.
+const SETUP_PROMPTS: &[&str] = &["Please make a selection from the above", "login:"];
+
+/// The two sizes of btrfs's line `resize device <dev> (devid 1) from <a>
+/// to <b>`.
+fn resize_sizes(line: &str) -> Option<(u64, u64)> {
+    let rest = line.split(" from ").nth(1)?;
+    let (from, to) = rest.split_once(" to ")?;
+    Some((
+        from.trim().parse().ok()?,
+        to.split_whitespace().next()?.parse().ok()?,
+    ))
+}
+
+/// The lines of `dmesg` that P6 refuses: a T1 device's line with a word of
+/// [`PROBE_ERRORS`], not in [`ALLOWED`].
+fn probe_errors(dmesg: &str) -> Vec<&str> {
+    dmesg
+        .lines()
+        .filter(|line| T1_DEVICES.iter().any(|device| line.contains(device)))
+        .filter(|line| {
+            let lower = line.to_lowercase();
+            PROBE_ERRORS.iter().any(|word| lower.contains(word))
+        })
+        .filter(|line| !ALLOWED.iter().any(|(allowed, _)| line.contains(allowed)))
+        .collect()
+}
+
+/// The process of the machine, killed when the test ends early.
+struct Machine(std::process::Child);
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The release build that `just ci::hv-gate` names; else the binary of the
+/// other tests.
+fn release_binary() -> PathBuf {
+    std::env::var_os("VMLAB_HV_TEST_RASPI_HV_BIN")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+        .unwrap_or_else(hv_binary)
+}
+
+/// The machine of the test, its paths and its logs.
+struct Run {
+    child: Machine,
+    control: Client,
+    serial_log: PathBuf,
+    hv_log: PathBuf,
+    agent_sock: PathBuf,
+    started: Instant,
+}
+
+impl Run {
+    fn serial(&self) -> String {
+        String::from_utf8_lossy(&std::fs::read(&self.serial_log).unwrap_or_default()).into_owned()
+    }
+
+    fn diagnostics(&self) -> String {
+        let serial = self.serial();
+        let tail = serial
+            .get(serial.len().saturating_sub(16 * 1024)..)
+            .unwrap_or(&serial);
+        let hv = std::fs::read_to_string(&self.hv_log).unwrap_or_default();
+        let hv_tail = hv.get(hv.len().saturating_sub(8 * 1024)..).unwrap_or(&hv);
+        format!("== serial (tail) ==\n{tail}\n== vmlab-hv (tail) ==\n{hv_tail}")
+    }
+
+    fn ended(&mut self) -> bool {
+        self.child.0.try_wait().unwrap().is_some()
+    }
+
+    /// Connect to the agent, trying again until it answers.
+    fn agent(&mut self) -> AgentClient {
+        loop {
+            match AgentClient::connect(&self.agent_sock, ATTEMPT) {
+                Ok(agent) => return agent,
+                Err(e) if self.ended() => {
+                    panic!(
+                        "the machine ended before the agent answered: {e}\n{}",
+                        self.diagnostics()
+                    )
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// How many times m1n1 has started: once at power-on and once at each
+    /// reset.
+    fn starts(&self) -> usize {
+        self.serial().matches(M1N1).count()
+    }
+
+    fn secs(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+}
+
+fn exec(agent: &mut AgentClient, script: &str) -> ExecOutput {
+    agent
+        .exec(&["sh", "-c", script], NO_LIMIT)
+        .unwrap_or_else(|e| panic!("exec {script:?}: {e}"))
+}
+
+/// Run `script` and give its standard output; it must exit 0.
+fn ok(agent: &mut AgentClient, script: &str) -> String {
+    let out = exec(agent, script);
+    assert_eq!(
+        out.exit_code,
+        0,
+        "{script:?} exits 0\n== stdout ==\n{}\n== stderr ==\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn call(control: &mut Client, command: Ctrl) {
+    let what = format!("{command:?}");
+    let outcome = control.call(command).expect("a control call");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{what}: {outcome:?}");
+}
+
+/// The counts of the row `name` of `/proc/interrupts`, summed over the CPUs.
+fn interrupts(table: &str, name: &str) -> u64 {
+    table
+        .lines()
+        .filter(|line| line.contains(name))
+        .map(|line| {
+            line.split_whitespace()
+                .skip(1)
+                .map_while(|word| word.parse::<u64>().ok())
+                .sum::<u64>()
+        })
+        .sum()
+}
+
+fn write_description(dir: &Path, fedora: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let disk = dir.join("nvme.qcow2");
+    let image = fedora.join("disk.img");
+    let size = std::fs::metadata(&image).unwrap().len();
+    vmlab_disk::ops::create_qcow2(&disk, size, Some(&image), Some("raw"))
+        .expect("an overlay on the disk");
+    let serial_log = dir.join("serial.log");
+    let agent_sock = dir.join("agent.sock");
+    let desc = serde_json::json!({
+        "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
+        "cpu_model": "apple-m1", "vcpus": 8, "memory_mib": 8192,
+        "boot": {"kind": "kernel", "kernel": fedora.join("fedora.macho"), "initrd": null,
+                 "cmdline": ""},
+        "disks": [{"id": "vmlab-ans", "path": disk, "format": "qcow2", "read_only": false,
+                   "vmstate": true, "bus": "apple_nvme"}],
+        "nics": [],
+        "ports": [{"transport": "com1", "name": "console", "socket": dir.join("console.sock")},
+                  {"transport": "com2", "name": "vmlab.agent.0", "socket": agent_sock}],
+        "display": {"device": "apple-boot-fb", "pci": {"bus": 0, "device": 0, "function": 0},
+                    "rom": null},
+        "usb_keyboard": true,
+        "tablet": {"bus": 0, "device": 0, "function": 0},
+        "serial_log": serial_log,
+    });
+    let machine = dir.join("machine.json");
+    std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
+    (machine, serial_log, agent_sock)
+}
+
+/// The proof of row Z16 (above).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Fedora Asahi Remix disk of hv/scripts/asahi-fedora.sh (just asahi-z16)"
+)]
+fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
+    let Some(fedora) = std::env::var_os("VMLAB_HV_TEST_APPLE_FEDORA")
+        .map(PathBuf::from)
+        .filter(|dir| dir.join("disk.img").is_file() && dir.join("fedora.macho").is_file())
+    else {
+        eprintln!(
+            "skipping Fedora Asahi Remix on the M1 of apple Z16: set VMLAB_HV_TEST_APPLE_FEDORA \
+             (just asahi-z16 in hv/)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z16-")
+        .tempdir()
+        .unwrap();
+    let (machine, serial_log, agent_sock) = write_description(dir.path(), &fedora);
+    let control_path = dir.path().join("control.sock");
+    let hv_log = dir.path().join("hv.log");
+    let log_file = std::fs::File::create(&hv_log).unwrap();
+    let started = Instant::now();
+    let mut child = Machine(
+        Command::new(release_binary())
+            .env("VMLAB_HV_LOG", "warn,vmlab_hv_vmm::apple=info")
+            .arg("--machine")
+            .arg(&machine)
+            .arg("--control")
+            .arg(&control_path)
+            .stdout(Stdio::from(log_file.try_clone().unwrap()))
+            .stderr(Stdio::from(log_file))
+            .spawn()
+            .expect("spawn vmlab-hv"),
+    );
+    let control = loop {
+        if let Ok(client) = Client::connect(&control_path) {
+            break client;
+        }
+        if child.0.try_wait().unwrap().is_some() {
+            panic!(
+                "vmlab-hv ended before it served its control socket\n{}",
+                std::fs::read_to_string(&hv_log).unwrap_or_default()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    let mut run = Run {
+        child,
+        control,
+        serial_log,
+        hv_log,
+        agent_sock,
+        started,
+    };
+
+    // The bar: agent ready (RO7 9).
+    let mut agent = run.agent();
+    eprintln!(
+        "Z16: agent ready at {:.1} s ({} {})",
+        run.secs(),
+        agent.info().os,
+        agent.info().agent_version
+    );
+    let first = run.serial();
+    for stage in ["m1n1 v1.9.9", "U-Boot 2025.10", "GRUB", BOOTING] {
+        assert!(
+            first.contains(stage),
+            "the boot went through {stage:?}\n{}",
+            run.diagnostics()
+        );
+    }
+    let release = ok(&mut agent, "cat /etc/fedora-release; uname -r");
+    eprintln!("Z16: {}", release.trim().replace('\n', ", "));
+    assert!(release.contains("Fedora"), "{release}");
+
+    // RO7 1.
+    let dmesg_head = ok(&mut agent, "dmesg | head -n 5");
+    assert!(
+        dmesg_head
+            .lines()
+            .next()
+            .is_some_and(|l| l.contains(BOOTING)),
+        "RO7 1: the kernel's log starts with its first line\n{dmesg_head}"
+    );
+    let kernel_on_serial = first
+        .lines()
+        .find(|line| line.contains("[    0.000000]"))
+        .unwrap_or_default();
+    assert!(
+        kernel_on_serial.contains(BOOTING),
+        "RO7 1: the serial console has the kernel log from its first line: {kernel_on_serial:?}"
+    );
+    eprintln!("RO7 1: the kernel log from its first line in dmesg and on the serial console");
+
+    // RO7 10 and P6.
+    assert_eq!(ok(&mut agent, "nproc").trim(), "8", "RO7 10: eight cores");
+    let cpuinfo = ok(&mut agent, "cat /proc/cpuinfo");
+    let features: Vec<&str> = cpuinfo
+        .lines()
+        .filter_map(|l| l.strip_prefix("Features"))
+        .map(|r| r.trim_start_matches([' ', '\t', ':']).trim())
+        .collect();
+    assert_eq!(features.len(), 8, "P6: a feature line per CPU\n{cpuinfo}");
+    assert!(
+        features.iter().all(|f| *f == M1_FEATURES),
+        "P6: the feature line is the public line: {features:?}"
+    );
+    eprintln!("RO7 10, P6: 8 CPUs, each with the feature line of apple-m1");
+
+    // RO7 2.
+    let root = ok(&mut agent, "findmnt -n -o SOURCE /");
+    assert!(
+        root.trim().starts_with("/dev/nvme0n1p3"),
+        "RO7 2: the root on the NVMe disk: {root}"
+    );
+    // The first boot grows the root's btrfs into the partition that the
+    // installer expanded; the test waits for the kernel's line of it, which
+    // can come after the agent starts.
+    let resized = ok(
+        &mut agent,
+        "until dmesg | grep -q 'resize device /dev/nvme0n1p3'; do sleep 1; done; \
+         dmesg | grep 'resize device /dev/nvme0n1p3' | tail -1",
+    );
+    let partition: u64 = ok(&mut agent, "blockdev --getsize64 /dev/nvme0n1p3")
+        .trim()
+        .parse()
+        .expect("the size of the root partition");
+    let (from, to) = resize_sizes(&resized).unwrap_or_else(|| {
+        panic!("RO7 2: the kernel's line of the resize names its sizes: {resized}")
+    });
+    assert!(
+        from < to && to == partition,
+        "RO7 2: the first boot grows the root from {from} to the partition's {partition} bytes: {resized}"
+    );
+    eprintln!(
+        "RO7 2: the root {} grew from {from} to {to} bytes, the whole partition",
+        root.trim()
+    );
+
+    // P6: the kernel log.
+    let dmesg = ok(&mut agent, "dmesg");
+    if let Some(out) = std::env::var_os("VMLAB_HV_TEST_APPLE_Z16_OUT") {
+        let out = PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("fedora.dmesg"), &dmesg).unwrap();
+        std::fs::write(out.join("fedora.serial"), run.serial()).unwrap();
+        let _ = std::fs::copy(&run.hv_log, out.join("fedora.hv.log"));
+    }
+    for line in PROBED {
+        assert!(
+            dmesg.contains(line),
+            "P6: a T1 device has not bound: no {line:?}\n{dmesg}"
+        );
+    }
+    let errors = probe_errors(&dmesg);
+    assert!(
+        errors.is_empty(),
+        "P6: probe errors of T1 devices:\n{}",
+        errors.join("\n")
+    );
+    eprintln!("P6: no probe error of a T1 device");
+
+    // P6: interrupts, FIQs and IPIs move.
+    let before = ok(&mut agent, "cat /proc/interrupts");
+    ok(
+        &mut agent,
+        "for i in 1 2 3 4 5 6 7 8; do (sha256sum /usr/bin/bash >/dev/null &) ; done; sleep 2",
+    );
+    let after = ok(&mut agent, "cat /proc/interrupts");
+    for (row, what) in [
+        (" AIC ", "the AIC's IRQs"),
+        ("Rescheduling", "the IPIs"),
+        ("arch_timer", "the timer's FIQ"),
+    ] {
+        let (b, a) = (interrupts(&before, row), interrupts(&after, row));
+        eprintln!("P6: {what} ({row}): {b} then {a}");
+        assert!(a > b, "P6: {what} move\n{after}");
+    }
+
+    // RO7 3: the image's first-boot setup asks on the serial console for a
+    // user before a login exists; the test waits for its prompt, or for a
+    // login prompt.
+    let shown = loop {
+        let serial = run.serial();
+        if let Some(word) = SETUP_PROMPTS.iter().find(|word| serial.contains(**word)) {
+            break *word;
+        }
+        if run.ended() {
+            panic!(
+                "RO7 3: the machine ended before the serial console showed {SETUP_PROMPTS:?}\n{}",
+                run.diagnostics()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    eprintln!("RO7 3: the serial console shows {shown:?}");
+
+    // RO7 8 and P6: an online snapshot while a copy runs.
+    let sum = ok(
+        &mut agent,
+        "head -c 268435456 /dev/urandom > /var/tmp/ro7.src && sha256sum < /var/tmp/ro7.src",
+    );
+    ok(
+        &mut agent,
+        "rm -f /var/tmp/ro7.dst /var/tmp/ro7.done; \
+         setsid sh -c 'cp /var/tmp/ro7.src /var/tmp/ro7.dst && sync && touch /var/tmp/ro7.done' \
+         </dev/null >/dev/null 2>&1 &",
+    );
+    let saved = Instant::now();
+    call(
+        &mut run.control,
+        Ctrl::SnapshotSave {
+            name: "copy".into(),
+        },
+    );
+    eprintln!(
+        "RO7 8: saved during the copy in {:.1} s",
+        saved.elapsed().as_secs_f64()
+    );
+    let done = "while [ ! -e /var/tmp/ro7.done ]; do sleep 1; done; sha256sum < /var/tmp/ro7.dst";
+    assert_eq!(ok(&mut agent, done), sum, "RO7 8: the copy after the save");
+    let loaded = Instant::now();
+    call(
+        &mut run.control,
+        Ctrl::SnapshotLoad {
+            name: "copy".into(),
+        },
+    );
+    eprintln!("RO7 8: loaded in {:.1} s", loaded.elapsed().as_secs_f64());
+    if agent.resync(ATTEMPT).is_err() {
+        drop(agent);
+        agent = run.agent();
+    }
+    assert_eq!(ok(&mut agent, done), sum, "RO7 8: the copy after the load");
+    eprintln!("RO7 8: the copy ended with the right sum after the save and after the load");
+
+    // RO7 7: reboot, then power off; the copy's sum after the reboot (P6).
+    let starts = run.starts();
+    agent
+        .shutdown("reboot", NO_LIMIT)
+        .expect("the agent reboots");
+    drop(agent);
+    while run.starts() == starts {
+        if run.ended() {
+            panic!(
+                "the machine ended instead of rebooting\n{}",
+                run.diagnostics()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let mut agent = run.agent();
+    assert_eq!(
+        ok(&mut agent, "sha256sum < /var/tmp/ro7.dst"),
+        sum,
+        "P6: the file on the NVMe disk keeps its sum across the reboot"
+    );
+    eprintln!(
+        "RO7 7, P6: the reboot came back to the agent at {:.1} s, and the file kept its sum",
+        run.secs()
+    );
+    agent
+        .shutdown("powerdown", NO_LIMIT)
+        .expect("the agent powers off");
+    drop(agent);
+    let status = run.child.0.wait().unwrap();
+    assert!(
+        status.success(),
+        "RO7 7: a power-off ends the machine with exit 0: {status}\n{}",
+        run.diagnostics()
+    );
+    eprintln!(
+        "RO7 7: the power-off ended the machine at {:.1} s",
+        run.secs()
+    );
+}
+
+#[test]
+fn a_t1_probe_error_is_refused() {
+    let log = "[    1.0] nvme-apple 27bcc0000.nvme: RTKit: Initializing (protocol version 12)\n\
+               [    2.0] macsmc 23e400000.smc: probe with driver macsmc failed with error -110\n\
+               [    3.0] pcie-apple 690000000.pcie: probe with driver pcie-apple failed\n";
+    assert_eq!(
+        probe_errors(log),
+        vec!["[    2.0] macsmc 23e400000.smc: probe with driver macsmc failed with error -110"]
+    );
+}
+
+#[test]
+fn the_resize_line_gives_both_sizes() {
+    let line = "[   55.205070] BTRFS info (device nvme0n1p3): resize device /dev/nvme0n1p3 \
+                (devid 1) from 4400873472 to 5474615296";
+    assert_eq!(resize_sizes(line), Some((4400873472, 5474615296)));
+    assert_eq!(resize_sizes("resize device /dev/nvme0n1p3"), None);
+}
+
+#[test]
+fn the_rows_of_proc_interrupts_are_summed_over_the_cpus() {
+    let table = "           CPU0       CPU1\n 10:        5          7  AIC 0 Level  uart\n \
+                 37:      100        200  AIC-FIQ 1 Level  arch_timer\n \
+                 IPI0:       3          4       Rescheduling interrupts\n";
+    assert_eq!(interrupts(table, " AIC "), 12);
+    assert_eq!(interrupts(table, "arch_timer"), 300);
+    assert_eq!(interrupts(table, "Rescheduling"), 7);
+}
