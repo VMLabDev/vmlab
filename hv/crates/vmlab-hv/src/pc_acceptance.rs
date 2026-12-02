@@ -289,29 +289,34 @@ impl Running {
         );
         let control_path = directory.path().join("control.sock");
         let error_log = std::fs::File::create(directory.path().join("stderr.log")).unwrap();
-        let mut process = ManagedChild::spawn(
-            Command::new("systemd-run")
-                .args([
-                    "--user",
-                    "--scope",
-                    "-q",
-                    "-p",
-                    "MemoryMax=24G",
-                    "-p",
-                    "MemorySwapMax=0",
-                    "--",
-                ])
-                .arg(binary)
-                .arg("--machine")
-                .arg(machine)
-                .arg("--control")
-                .arg(&control_path)
-                .arg("--paused")
-                .env("TMPDIR", directory.path())
-                .env("VMLAB_HV_DIAGNOSTICS", "1")
-                .stdout(Stdio::null())
-                .stderr(error_log),
-        )
+        let mut command = Command::new("systemd-run");
+        command
+            .args([
+                "--user",
+                "--scope",
+                "-q",
+                "-p",
+                "MemoryMax=24G",
+                "-p",
+                "MemorySwapMax=0",
+                "--",
+            ])
+            .arg(binary)
+            .arg("--machine")
+            .arg(machine)
+            .arg("--control")
+            .arg(&control_path)
+            .arg("--paused")
+            .env("TMPDIR", directory.path())
+            .env("VMLAB_HV_DIAGNOSTICS", "1")
+            .stdout(Stdio::null())
+            .stderr(error_log);
+        let mut process = if guest == Guest::Windows7 {
+            // Windows setup, reboots and the PnP probe share the watchdog.
+            ManagedChild::spawn_with_default_timeout(&mut command, 900)
+        } else {
+            ManagedChild::spawn(&mut command)
+        }
         .expect("launch pc acceptance VM under its memory scope");
         let deadline = Instant::now() + Duration::from_secs(20);
         let control = loop {
@@ -443,12 +448,19 @@ impl Running {
     }
 
     fn reboot(&mut self, agent: &mut AgentClient) {
+        let started = Instant::now();
         self.call(Control::Status);
         self.control.take_events();
         let pid = self.process.id();
         agent
             .shutdown("reboot", Duration::from_secs(20))
             .expect("guest acknowledged reboot");
+        if self.guest == Guest::Windows7 {
+            eprintln!(
+                "Windows 7 acknowledged reboot after {:?}",
+                started.elapsed()
+            );
+        }
         let deadline = Instant::now() + self.guest.timeout();
         loop {
             self.call(Control::Status);
@@ -470,7 +482,18 @@ impl Running {
             self.process.try_wait().unwrap().is_none(),
             "in-place reset must retain process"
         );
+        let reset = Instant::now();
+        if self.guest == Guest::Windows7 {
+            eprintln!(
+                "Windows 7 emitted reset after {:?} (VM uptime {:?})",
+                started.elapsed(),
+                self.resumed.elapsed()
+            );
+        }
         self.refresh(agent);
+        if self.guest == Guest::Windows7 {
+            eprintln!("Windows 7 agent ready {:?} after reset", reset.elapsed());
+        }
     }
 
     fn reset(&mut self, agent: &mut AgentClient) {
@@ -620,8 +643,12 @@ fn windows_setup_finished(output: &[u8]) -> bool {
 }
 
 fn exec(agent: &mut AgentClient, arguments: &[&str]) -> ExecOutput {
+    exec_with_timeout(agent, arguments, Duration::from_secs(60))
+}
+
+fn exec_with_timeout(agent: &mut AgentClient, arguments: &[&str], timeout: Duration) -> ExecOutput {
     let output = agent
-        .exec(arguments, Duration::from_secs(60))
+        .exec(arguments, timeout)
         .unwrap_or_else(|error| panic!("guest exec {arguments:?}: {error}"));
     assert_eq!(output.exit_code, 0, "guest exec {arguments:?}: {output:?}");
     output
@@ -729,11 +756,19 @@ fn exercise(guest: Guest) {
     };
     let mut agent = running.ready();
     if guest == Guest::Windows7 {
-        let report = shell(
+        // The first WMIC query can spend over a minute bringing up WMI on
+        // Windows 7 under host load.
+        let started = Instant::now();
+        let report = exec_with_timeout(
             &mut agent,
-            guest,
-            "wmic path Win32_PnPEntity get Name,PNPDeviceID /format:csv",
+            &[
+                "cmd.exe",
+                "/C",
+                "wmic path Win32_PnPEntity get Name,PNPDeviceID /format:csv",
+            ],
+            Duration::from_secs(180),
         );
+        eprintln!("Windows 7 WMIC device query took {:?}", started.elapsed());
         let report = clean(&report.stdout);
         assert!(
             report.contains("ACPI"),
