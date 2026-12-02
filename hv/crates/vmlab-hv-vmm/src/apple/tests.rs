@@ -2067,7 +2067,11 @@ mod p2_z22 {
         let assembled = machine(dir.path(), &deep_wfi(false), &[]);
         let state = run_to_wfi(&assembled, 64);
         let image = deep_wfi(false);
-        assert_eq!(state.pc(), CODE + (image.len() as u64 - 1) * 4, "after the WFI");
+        assert_eq!(
+            state.pc(),
+            CODE + (image.len() as u64 - 1) * 4,
+            "after the WFI"
+        );
         assert_eq!(state.x(5), 0x1234, "the state is kept");
     }
 }

@@ -410,9 +410,11 @@ mod p2 {
                     // `L2C_ERR_STS` from the page's value, whose bit 56
                     // makes its two fault bits clear on a write of 1 (card
                     // Z22): the pattern's are set, and they read clear.
-                    (Some(value), _) if row.encoding == L2C_ERR_STS => {
-                        [value, 0, PATTERN & !(L2C_ERR_STS_ACCESS | L2C_ERR_STS_RECURSIVE)]
-                    }
+                    (Some(value), _) if row.encoding == L2C_ERR_STS => [
+                        value,
+                        0,
+                        PATTERN & !(L2C_ERR_STS_ACCESS | L2C_ERR_STS_RECURSIVE),
+                    ],
                     (Some(value), Access::Rw) => [value, 0, PATTERN],
                     (Some(value), Access::Ro) => [value, UNDEFINED, value],
                     (Some(_), Access::Wo) => [UNDEFINED, 0, UNDEFINED],
