@@ -4,6 +4,7 @@
 # the card, `probe` with probe.patch applied), their release builds in
 # target-plain and target-probe, and ipraw (../../phase-3e-aarch64-jit/measure/ipraw.c).
 # usage: rows.sh <B>
+# check-shell-paths: no-errexit a failed run is kept in its log and the next one still runs
 set -u
 B=$1
 M=$B/plain/hv/docs/plans/phase-3c-riscv64-speed/measure
