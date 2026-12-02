@@ -596,10 +596,11 @@ impl Peripherals {
         self.aic.lock().reset().map_err(device)
     }
 
-    /// Feed the serial port from its socket, deliver the deferred fast
-    /// IPIs, check the watchdog, and take the CPUs that the CPU start block
-    /// started.
+    /// Feed the serial ports from their sockets and send what waits in
+    /// their transmit FIFOs, deliver the deferred fast IPIs, check the
+    /// watchdog, and take the CPUs that the CPU start block started.
     pub(crate) fn poll(&self) -> Events {
+        self.uart.lock().transmit();
         if let Some(console) = &self.console {
             let mut uart = self.uart.lock();
             let mut bytes = [0u8; uart::FIFO_SIZE];
@@ -609,6 +610,7 @@ impl Peripherals {
         }
         if let Some((uart, socket)) = &self.agent {
             let mut uart = uart.lock();
+            uart.transmit();
             let mut bytes = [0u8; uart::FIFO_SIZE];
             let room = uart.can_receive();
             let count = socket.read(&mut bytes[..room]);

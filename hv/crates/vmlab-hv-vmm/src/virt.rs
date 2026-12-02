@@ -1725,7 +1725,14 @@ impl Virt {
             }
         }
         self.advance_audio();
-        if let Some(apple) = &self.apple {
+        // Not while a snapshot operation has the machine (card #1519, F10
+        // of Z16-REPORT.md): a load puts the clock back before it restores
+        // the watchdog, and the watchdog, counting from the later time it
+        // still holds, bit at each poll until its state came back. The
+        // machine is stopped then: nothing of the guest waits on a poll.
+        if let Some(apple) = &self.apple
+            && !shared.snapshot_busy()
+        {
             let events = apple.poll();
             for (id, entry) in events.starts {
                 self.start_cpu(shared, id, entry);
