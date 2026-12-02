@@ -43,7 +43,9 @@ use vmlab_hv_tcg::{CodeStamp, Memory};
 
 mod check;
 mod jit;
+mod stats;
 pub use jit::JitCounts;
+pub use stats::{CsrCounts, RUN_BUCKETS, STOP_KIND_NAMES, STOP_KINDS, Stats, StopKind, run_bucket};
 use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Place};
 use vmlab_hv_tcg_ir::native::block::Event;
 use vmlab_hv_tcg_ir::native::{Graph, HelperFn, Operation, ScalarId, ScalarType, dce, schedule};
@@ -136,6 +138,11 @@ struct Translated {
     watched: bool,
     /// Its compiled form (G8), once the JIT ran it.
     compiled: Option<Box<jit::Compiled>>,
+    /// The times the loop ran it, by the interpreter or by entering its
+    /// compiled code, and the misses of the jump cache served with it; not
+    /// the runs that a linked jump or a hit of the jump cache made inside
+    /// compiled code (`Stats::dropped_runs`).
+    runs: std::cell::Cell<u32>,
 }
 
 /// The bytes of a reservation set of the model of `rv64-3b.json`: its
@@ -273,6 +280,8 @@ pub struct Cpu<M> {
     pub jit_error: Option<String>,
     /// The address of the clock of `lines` that the blocks read (G7c).
     clock: u64,
+    /// The counts of the JIT line (phase 3c C1).
+    pub stats: Stats,
 }
 
 impl<M: Memory> Cpu<M> {
@@ -298,6 +307,7 @@ impl<M: Memory> Cpu<M> {
             forms: None,
             jit_error: None,
             clock: 0,
+            stats: Stats::default(),
         }
     }
 
@@ -306,6 +316,10 @@ impl<M: Memory> Cpu<M> {
         if let Some(forms) = &mut self.forms {
             forms.forget();
         }
+        for block in self.blocks.values() {
+            self.stats.dropped(block.runs.get());
+        }
+        self.stats.forget();
         self.blocks.clear();
         self.mmu.flush();
     }
@@ -349,8 +363,125 @@ impl<M: Memory> Cpu<M> {
             .unwrap_or_default()
     }
 
+    /// The blocks in the store now.
+    pub fn stored_blocks(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// The histogram of runs per block (`Stats::dropped_runs`): the blocks
+    /// that left the store and those in it. It walks the store.
+    pub fn run_histogram(&self) -> [u64; RUN_BUCKETS] {
+        let mut histogram = self.stats.dropped_runs;
+        for block in self.blocks.values() {
+            let runs = block.runs.get();
+            if runs > 0 {
+                histogram[run_bucket(runs)] += 1;
+            }
+        }
+        histogram
+    }
+
+    /// The counts of the JIT line of the vCPU (phase 3c C1), after `JIT: `:
+    /// its start is the line of aarch64 (`bench/lib.py`'s `JIT_REPORT`),
+    /// the rest what riscv64 counts. `histogram`: with the runs per block,
+    /// which walks the store (the line at the end of a run).
+    pub fn jit_line(&self, histogram: bool) -> String {
+        use std::fmt::Write;
+        let jit = self.jit_counts();
+        let stats = &self.stats;
+        let ms = |ns: u64| ns / 1_000_000;
+        let kinds = |counts: &[u64; STOP_KINDS]| {
+            STOP_KIND_NAMES
+                .iter()
+                .zip(counts)
+                .map(|(name, count)| format!("{name} {count}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let csrs = |counts: &CsrCounts| {
+            let top = counts.top(8);
+            if top.is_empty() {
+                return "none".to_string();
+            }
+            top.iter()
+                .map(|(number, count)| format!("{number:#05x} {count}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut line = format!(
+            "{} instructions, {} of them in the interpreter in {} blocks; {} blocks compiled, \
+             {} refused, {} bytes of code, {} resets of the region, {} ms of compiling; \
+             translations: {} blocks, {} aliases, {} of them in U-mode, {} ms; compiles: {}; \
+             store: {} blocks; runs: {} of compiled code, {} chained, {} jump cache hits, \
+             {} misses served, {} links, {} leaves, {} kicks, {} code marks; \
+             fast TLB: {} inline accesses, {} misses, {} fills; \
+             fast TLB drops: {} level, {} epoch, {} satp, {} memory; \
+             sfence.vma: {} all, {} ASID, {} page, {} page and ASID; SBI timer: {} calls; \
+             stops at a block head: {}; stops at a block end: {}; \
+             CSR reads: {}; CSR writes: {}",
+            self.executed,
+            stats.interpreted_instructions,
+            stats.interpreted_blocks,
+            jit.compiled,
+            jit.refused,
+            jit.bytes,
+            jit.resets,
+            ms(stats.compile_ns),
+            self.translations,
+            stats.aliases,
+            stats.aliases_user,
+            ms(stats.translate_ns),
+            stats.compiles,
+            self.blocks.len(),
+            jit.runs,
+            jit.chained,
+            jit.hits,
+            jit.served,
+            jit.links,
+            jit.leaves,
+            jit.kicks,
+            jit.epochs,
+            jit.inline,
+            jit.misses,
+            jit.fills,
+            jit.drops_level,
+            jit.drops_epoch,
+            jit.drops_satp,
+            jit.drops_memory,
+            stats.sfence_all,
+            stats.sfence_asid,
+            stats.sfence_page,
+            stats.sfence_page_asid,
+            stats.sbi_timer,
+            kinds(&stats.stops_head),
+            kinds(&stats.stops_end),
+            csrs(&stats.csr_reads),
+            csrs(&stats.csr_writes),
+        );
+        if histogram {
+            let buckets: Vec<String> = self
+                .run_histogram()
+                .iter()
+                .enumerate()
+                .map(|(bucket, count)| {
+                    let low = 1u64 << bucket;
+                    if bucket + 1 == RUN_BUCKETS {
+                        format!("{low}+ {count}")
+                    } else if low == 1 {
+                        format!("1 {count}")
+                    } else {
+                        format!("{low}-{} {count}", (low << 1) - 1)
+                    }
+                })
+                .collect();
+            let _ = write!(line, "; runs per block: {}", buckets.join(", "));
+        }
+        line
+    }
+
     /// A block left the store: its compiled form is no code to go to.
     fn dropped(&mut self, old: &Translated) {
+        self.stats.dropped(old.runs.get());
         if let (Some(forms), Some(compiled)) = (&mut self.forms, &old.compiled) {
             forms.drop_compiled(compiled);
         }
@@ -488,7 +619,11 @@ impl<M: Memory> Cpu<M> {
         let block: *const Translated = if valid {
             &*self.blocks[&key]
         } else {
-            let block = match self.translate(pc, physical, limit, context) {
+            self.stats.translated(pc, physical, context);
+            let started = std::time::Instant::now();
+            let translated = self.translate(pc, physical, limit, context);
+            self.stats.translate_ns += started.elapsed().as_nanos() as u64;
+            let block = match translated {
                 Ok(block) => block,
                 Err(trap) => return self.raise(trap, 0),
             };
@@ -506,6 +641,7 @@ impl<M: Memory> Cpu<M> {
         // inserts into the store or removes from it before it is used for
         // the last time.
         let block_ref = unsafe { &*block };
+        block_ref.runs.set(block_ref.runs.get().saturating_add(1));
         self.fetched = Some(block_ref.first);
         if self.jit_on && block_ref.keep && fetched.page_uniform {
             let key_block = key;
@@ -529,6 +665,8 @@ impl<M: Memory> Cpu<M> {
                 .set_slot(usize::from(*register), place.read(&frame) as u64);
         }
         let completed = exit.completed;
+        self.stats.interpreted_blocks += 1;
+        self.stats.interpreted_instructions += u64::from(completed);
         self.retire(u64::from(completed));
         let outcome = match &exit.next {
             LoweredNext::Pc(place) => {
@@ -537,7 +675,7 @@ impl<M: Memory> Cpu<M> {
             }
             LoweredNext::Stop { pc, stop } => {
                 self.state.pc = *pc;
-                self.stop(*pc, *stop, completed, budget)
+                self.stop(*pc, *stop, completed, budget, completed == 0)
             }
         };
         self.frame = frame;
@@ -547,18 +685,33 @@ impl<M: Memory> Cpu<M> {
     /// Run the instruction at `pc` that ended a block, `stop`, after the
     /// `completed` steps of the block (and of the blocks chained before it)
     /// retired. Not when those steps used the budget: the instruction then
-    /// waits for the next call, as the budget of the loop asks.
-    fn stop(&mut self, pc: u64, stop: Stop, completed: u32, budget: u64) -> Outcome {
+    /// waits for the next call, as the budget of the loop asks. `head`: the
+    /// instruction is the first of its block (C1's counts).
+    fn stop(&mut self, pc: u64, stop: Stop, completed: u32, budget: u64, head: bool) -> Outcome {
         if completed > 0 && u64::from(completed) >= budget {
             return Outcome::Steps(completed);
         }
         let result = match stop {
-            Stop::Atomic(raw) => self.atomic(raw),
-            Stop::System(raw) => self.system(raw),
-            Stop::AccessFault { .. } => Err(self.pending.take().expect("a refused access")),
-            Stop::Ecall => Err(Trap::new(trap::ecall(self.state.privilege), 0)),
-            Stop::Ebreak => Err(Trap::new(Exception::Breakpoint, pc)),
+            Stop::Atomic(raw) => self.atomic(raw, head),
+            Stop::System(raw) => self.system(raw, head),
+            Stop::AccessFault { .. } => {
+                self.stats.stop(StopKind::Fault, head);
+                Err(self.pending.take().expect("a refused access"))
+            }
+            Stop::Ecall => {
+                self.stats.stop(StopKind::Ecall, head);
+                if self.state.privilege == Privilege::Supervisor {
+                    self.stats
+                        .supervisor_ecall(self.state.x[17], self.state.x[16]);
+                }
+                Err(Trap::new(trap::ecall(self.state.privilege), 0))
+            }
+            Stop::Ebreak => {
+                self.stats.stop(StopKind::Ebreak, head);
+                Err(Trap::new(Exception::Breakpoint, pc))
+            }
             Stop::Illegal(raw) => {
+                self.stats.stop(StopKind::Illegal, head);
                 if decode::decode(raw as u16, (raw >> 16) as u16).mnemonic == Mnemonic::Illegal {
                     self.unknown.insert(Unknown::Encoding(raw));
                 }
@@ -573,9 +726,17 @@ impl<M: Memory> Cpu<M> {
 
     /// Run the CSR access, `mret`, `sret`, `wfi` or `sfence.vma` at the PC,
     /// whose bits are `raw`, as one step (G3d): `Err` with its exception.
-    fn system(&mut self, raw: u32) -> Result<(), Trap> {
+    fn system(&mut self, raw: u32, head: bool) -> Result<(), Trap> {
         use Mnemonic::*;
         let insn = decode::decode(raw as u16, (raw >> 16) as u16);
+        let kind = match insn.mnemonic {
+            Mret | Sret => StopKind::Return,
+            Wfi => StopKind::Wfi,
+            SfenceVma => StopKind::SfenceVma,
+            Fence => StopKind::Fence,
+            _ => StopKind::Csr,
+        };
+        self.stats.stop(kind, head);
         let illegal = Trap::illegal(raw);
         let privilege = self.state.privilege;
         match insn.mnemonic {
@@ -612,6 +773,7 @@ impl<M: Memory> Cpu<M> {
                 }
                 let address = (insn.rs1 != 0).then(|| self.state.x[usize::from(insn.rs1)]);
                 let asid = (insn.rs2 != 0).then(|| self.state.x[usize::from(insn.rs2)] as u16);
+                self.stats.sfence(address.is_some(), asid.is_some());
                 self.mmu.sfence(address, asid);
                 self.state.pc = self.state.pc.wrapping_add(u64::from(insn.len));
                 self.retire(1);
@@ -642,6 +804,7 @@ impl<M: Memory> Cpu<M> {
         let swap = matches!(insn.mnemonic, Csrrw | Csrrwi);
         let reads = !swap || insn.rd != 0;
         let writes = swap || !source_zero;
+        self.stats.csr(number, writes);
         if !csr::accessible(&self.state, number, self.state.privilege, writes) {
             if csr::lookup(number).is_none() {
                 self.unknown.insert(Unknown::Csr {
@@ -699,9 +862,17 @@ impl<M: Memory> Cpu<M> {
     /// (the `amo` of the RAM region of `rv64-3b.json`); then the access. An `sc` that does not match the reservation writes
     /// nothing and gives 1, and every `sc` that retires ends the
     /// reservation.
-    fn atomic(&mut self, raw: u32) -> Result<(), Trap> {
+    fn atomic(&mut self, raw: u32, head: bool) -> Result<(), Trap> {
         use Mnemonic::*;
         let insn = decode::decode(raw as u16, (raw >> 16) as u16);
+        self.stats.stop(
+            match insn.mnemonic {
+                LrW | LrD => StopKind::Lr,
+                ScW | ScD => StopKind::Sc,
+                _ => StopKind::Amo,
+            },
+            head,
+        );
         let vaddr = self.state.x[usize::from(insn.rs1)];
         let source = self.state.x[usize::from(insn.rs2)];
         let len: usize = match insn.mnemonic {
@@ -1365,6 +1536,7 @@ fn lower(
         fence: false,
         watched: false,
         compiled: None,
+        runs: std::cell::Cell::new(0),
     }
 }
 

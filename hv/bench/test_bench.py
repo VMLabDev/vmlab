@@ -712,6 +712,33 @@ class BootMipsTests(unittest.TestCase):
         self.assertEqual(lib.UNIT["boot_mips"], "MIPS")
         self.assertEqual(lib.DIRECTION["boot_mips"], "higher")
 
+    def test_riscv64_template_boots_quit_at_ready_for_boot_mips(self):
+        import run
+
+        def args(**changes):
+            fields = dict(backend="vmlab-hv", suite="boot", probe=None, guest="debian-13")
+            fields.update(changes)
+            return argparse.Namespace(**fields)
+
+        for guest in ("debian-13", "fedora-42", "ubuntu-24.04"):
+            self.assertTrue(run.measures_boot_mips(args(guest=guest), "riscv64"), guest)
+        self.assertFalse(run.measures_boot_mips(args(guest="flat-rv64gc"), "riscv64"))
+        self.assertFalse(run.measures_boot_mips(args(probe="true"), "riscv64"))
+        self.assertFalse(run.measures_boot_mips(args(suite="tcg"), "riscv64"))
+        self.assertFalse(run.measures_boot_mips(args(backend="qemu"), "riscv64"))
+        self.assertTrue(run.measures_boot_mips(args(), "aarch64"))
+        self.assertFalse(run.measures_boot_mips(args(guest="fedora-42"), "aarch64"))
+
+    def test_riscv64_jit_line_matches_the_report_of_aarch64(self):
+        line = ("[INFO] vcpu 0: JIT: 3000000000 instructions, 9 of them in the interpreter in "
+                "4 blocks; 30 blocks compiled, 1 refused, 4000 bytes of code, 0 resets of the "
+                "region, 7 ms of compiling; translations: 40 blocks, 3 aliases, 2 of them in "
+                "U-mode, 5 ms; compiles: 31; store: 40 blocks")
+        match = lib.JIT_REPORT.search(line)
+        self.assertIsNotNone(match)
+        self.assertEqual(int(match["instructions"]), 3000000000)
+        self.assertEqual(int(match["compile_ms"]), 7)
+
 
 class JitReportTests(unittest.TestCase):
     OLD = ("vcpu 0: JIT: 2000000000 instructions, 5 of them in the interpreter in 2 blocks; "

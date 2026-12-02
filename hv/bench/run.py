@@ -159,9 +159,15 @@ def check_qemu_cpu(args, arches):
 
 
 def measures_boot_mips(args, arch):
-    return (args.backend == "vmlab-hv" and arch == "aarch64"
-            and args.guest in ("debian-13", "debian-13-16k") and args.suite == "boot"
-            and not args.probe)
+    """Whether a run quits at agent ready and reads the instruction count
+    of its boot from vmlab-hv's last lines (`boot instructions: N I`): the
+    aarch64 Debian boots, and every riscv64 VM template boot (3c C1), whose
+    debug port gives `minstret`, which the guest inhibits."""
+    if args.backend != "vmlab-hv" or args.suite != "boot" or args.probe:
+        return False
+    if arch == "aarch64":
+        return args.guest in ("debian-13", "debian-13-16k")
+    return arch == "riscv64" and args.guest != "flat-rv64gc"
 
 
 def boot_instructions(stderr, vcpus):
@@ -340,7 +346,7 @@ def run_config(args, arch, smp, pin, version, commit, dirty, host, cores=None):
     `cores` is lib.reserve_cores's record; with it every row carries the
     reserved cores and, per repeat, the host load (lib.host_load)."""
     workloads = ("boot_to_agent_ready",) if args.suite == "boot" else lib.TCG_WORKLOADS
-    if counts_instructions(args, arch):
+    if counts_instructions(args, arch) or measures_boot_mips(args, arch):
         workloads = (*workloads, "boot_mips")
     all_samples = {w: [] for w in workloads}
     digests = set()
@@ -371,6 +377,8 @@ def run_config(args, arch, smp, pin, version, commit, dirty, host, cores=None):
         # The JIT forms of 3b C8 are on unless VMLAB_HV_JIT=0 turns them off.
         env["jit"] = lib.jit_enabled()
         env["jit_check"] = lib.jit_check_enabled()
+        # The JIT line of 3c C1: the start of aarch64's line.
+        env["jit_reports"] = []
     if "boot_mips" in workloads:
         env["boot_instruction_counts"] = []
         env["boot_block_counts_enabled"] = "VMLAB_HV_BOOT_BLOCK_COUNTS" in os.environ
