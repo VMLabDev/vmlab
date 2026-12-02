@@ -24,9 +24,11 @@ import sys
 
 # (class, pattern on "<crate path>/<file> <function>"). First match wins.
 CLASSES = (
+    ("JIT: jump-cache misses served from the block store (the stamp check)",
+     r"tcg-rv64/src/exec/jit\.rs .*(serve|current|Current)|vmlab-hv-tcg/src/run\.rs .*serve"),
     ("JIT: entering and leaving compiled code, links",
      r"vmlab-hv-tcg/src/run\.rs|vmlab-hv-tcg-jit/src/(seat|region)\.rs|Jit>::(current|link|unlink|fill)"),
-    ("JIT: the thunk (accesses that miss the fast TLB, jump-cache misses)",
+    ("JIT: the thunk of accesses that miss the fast TLB",
      r"tcg-rv64/src/exec/jit\.rs .*(thunk|serve|Env)"),
     ("JIT: compiling a block (lower to the emitter, emit, assemble)",
      r"vmlab-hv-tcg-jit/src/(emit|asm|lib|tlb)\.rs|tcg-rv64/src/exec/jit\.rs .*(compile|lower|shape)"),

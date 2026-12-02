@@ -28,7 +28,7 @@ sleep 2
 IPCOMM=vcpu- IPRAW="$OUT/$GUEST-$VCPUS.raw" "$IPRAW" "$pid" 3600 > "$OUT/$GUEST-$VCPUS.hist" 2>&1
 wait $bench
 echo "bench exit=$? end=$(date +%s)" >> "$OUT/$GUEST-$VCPUS.marks"
-run=$(ls -td bench/run/*-riscv64-smp"$VCPUS"-r0 2>/dev/null | head -1)
+run=$(ls -td bench/run/*-riscv64-smp"$VCPUS"-r1 2>/dev/null | head -1)
 [ -n "$OUT" ] && [ -d "$OUT" ] || exit 1
 [ -n "$run" ] && [ -d "$run" ] || exit 1
 cp "$run/stderr.log" "$OUT/$GUEST-$VCPUS.stderr" 2>/dev/null
