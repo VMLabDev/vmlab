@@ -1584,13 +1584,14 @@ fn b3_interrupts(
         })
         .collect();
     let sdio1 = spi(b3::SDIO1_SPI);
+    let dwc2 = spi(b3::DWC2_SPI);
     Ok(Interrupts {
         controller: crate::virt::Controller::V2(gic.clone()),
         lines,
         timers,
         gic: Some((gic, sdio1)),
         local: None,
-        usb: Some((spi(b3::DWC2_SPI), None)),
+        usb: Some((dwc2, None)),
     })
 }
 
