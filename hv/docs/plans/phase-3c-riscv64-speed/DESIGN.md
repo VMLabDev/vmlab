@@ -109,8 +109,8 @@ The rows of this card are M1 and M2.
 - **S2c. Stops.** The AMOs, `lr`, `sc`, a `fence` that orders stores
   before loads (C10: a host full fence), CSR accesses, `ecall`, `ebreak`,
   `mret`, `sret`, `wfi`, `sfence.vma` and `fence.i` end their block and run
-  in the loop (3b:G8d leaves the AMOs, `lr` and `sc` as direct calls to a
-  later card). A block that ends before a stop runs it from
+  in the loop (3b:G8d planned the AMOs as direct calls; card C8 left them,
+  with `lr` and `sc`, to a later card). A block that ends before a stop runs it from
   `run_compiled` without a lookup. A block that *starts* at one (the
   target of a branch to `lr` in a retry loop, two stops in a row, the
   return of a trap) has no compiled form: compiled code leaves to the
