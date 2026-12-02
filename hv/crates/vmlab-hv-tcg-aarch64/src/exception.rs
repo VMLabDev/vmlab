@@ -241,7 +241,16 @@ pub enum Interrupt {
     /// IMO or FMO is set, which EL1 takes from EL1 and EL0.
     VirtualIrq,
     VirtualFiq,
+    /// A physical SError that the machine raised (`State::serror`, phase
+    /// asahi N29, card Z22): masked by PSTATE.A, routed to EL2 by
+    /// HCR_EL2.AMO or TGE.
+    SError,
 }
+
+/// The syndrome of an SError (class 0x2F, IL set): IDS set with an
+/// IMPLEMENTATION DEFINED syndrome of 0. Ours (phase asahi N29, mark D): no
+/// open text that card Z22 read gives the syndrome of the M1's SError.
+pub const SERROR_SYNDROME: u64 = 0x2f << 26 | 1 << 25 | 1 << 24;
 
 /// What an entry is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,6 +275,7 @@ pub fn target_el(cause: Cause, state: &State) -> u8 {
     match cause {
         Cause::Interrupt(Interrupt::Irq) if tge || hcr & sysreg::HCR_IMO != 0 => 2,
         Cause::Interrupt(Interrupt::Fiq) if tge || hcr & sysreg::HCR_FMO != 0 => 2,
+        Cause::Interrupt(Interrupt::SError) if tge || hcr & sysreg::HCR_AMO != 0 => 2,
         Cause::Interrupt(_) => 1,
         _ if el == 2 || state.host() => 2,
         Cause::Exception(
@@ -298,6 +308,7 @@ pub fn vector_offset(cause: Cause, from: u8, target: u8, sp_sel: bool) -> u64 {
         Cause::Exception(_) => 0x000,
         Cause::Interrupt(Interrupt::Irq | Interrupt::VirtualIrq) => 0x080,
         Cause::Interrupt(Interrupt::Fiq | Interrupt::VirtualFiq) => 0x100,
+        Cause::Interrupt(Interrupt::SError) => 0x180,
     };
     let source = if from < target {
         0x400
@@ -362,7 +373,12 @@ pub fn enter(state: &mut State, cause: Cause, pc: u64) {
                     bank.far = address;
                 }
             }
-            Cause::Interrupt(_) => bank.elr = pc,
+            Cause::Interrupt(interrupt) => {
+                bank.elr = pc;
+                if interrupt == Interrupt::SError {
+                    bank.esr = SERROR_SYNDROME;
+                }
+            }
         }
         bank.vbar.wrapping_add(offset)
     } else {
@@ -377,10 +393,18 @@ pub fn enter(state: &mut State, cause: Cause, pc: u64) {
                     system.regs[far] = address;
                 }
             }
-            Cause::Interrupt(_) => system.regs[elr] = pc,
+            Cause::Interrupt(interrupt) => {
+                system.regs[elr] = pc;
+                if interrupt == Interrupt::SError {
+                    system.regs[esr] = SERROR_SYNDROME;
+                }
+            }
         }
         system.regs[vbar].wrapping_add(offset)
     };
+    if cause == Cause::Interrupt(Interrupt::SError) {
+        state.serror = false;
+    }
     // HPFAR_EL2.FIPA: the bits 47 to 12 of the IPA in 43 to 4 (E9 of phase
     // asahi).
     if let Cause::Exception(Exception::Stage2Abort { ipa, .. }) = cause {
@@ -501,10 +525,12 @@ pub fn exception_return_to(state: &mut State, target: u64) {
 }
 
 /// The interrupt that the CPU takes now, when a line is high and PSTATE
-/// does not mask it. FIQ goes first. On a model with EL2 an interrupt that
-/// goes to a higher level than the current one is not masked by PSTATE,
-/// and one that goes to a lower level is not taken (E5 of phase asahi).
+/// does not mask it. A pending SError goes first (card Z22, ours), then
+/// FIQ. On a model with EL2 an interrupt that goes to a higher level than
+/// the current one is not masked by PSTATE, and one that goes to a lower
+/// level is not taken (E5 of phase asahi).
 pub fn pending(state: &State, irq: bool, fiq: bool) -> Option<Interrupt> {
+    const A: u8 = 4;
     const I: u8 = 2;
     const F: u8 = 1;
     let taken = |interrupt: Interrupt, mask: u8| {
@@ -515,7 +541,9 @@ pub fn pending(state: &State, irq: bool, fiq: bool) -> Option<Interrupt> {
         let el = state.context.el;
         target > el || (target == el && state.daif & mask == 0)
     };
-    if fiq && taken(Interrupt::Fiq, F) {
+    if state.serror && taken(Interrupt::SError, A) {
+        Some(Interrupt::SError)
+    } else if fiq && taken(Interrupt::Fiq, F) {
         Some(Interrupt::Fiq)
     } else if irq && taken(Interrupt::Irq, I) {
         Some(Interrupt::Irq)
@@ -548,14 +576,16 @@ pub fn virtual_lines(state: &State) -> (bool, bool) {
     )
 }
 
-/// Whether a virtual interrupt line is high (`virtual_lines`): the loop
-/// then looks for an interrupt between blocks.
+/// Whether a virtual interrupt line is high (`virtual_lines`), or the
+/// machine raised an SError (`State::serror`, card Z22): the loop then
+/// looks for an interrupt between blocks, and a `WFI` does not wait.
 #[inline(always)]
 pub fn virtual_pending(state: &State) -> bool {
-    state.system.regs[reg::HCR_EL2] & (sysreg::HCR_VI | sysreg::HCR_VF) != 0 && {
-        let (virq, vfiq) = virtual_lines(state);
-        virq || vfiq
-    }
+    state.serror
+        || state.system.regs[reg::HCR_EL2] & (sysreg::HCR_VI | sysreg::HCR_VF) != 0 && {
+            let (virq, vfiq) = virtual_lines(state);
+            virq || vfiq
+        }
 }
 
 #[cfg(test)]

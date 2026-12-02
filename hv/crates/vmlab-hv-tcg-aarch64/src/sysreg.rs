@@ -167,13 +167,19 @@ pub struct IdField {
     pub register: u16,
     pub shift: u8,
     pub least: u8,
+    /// A second field of the same register that gives the feature as well:
+    /// pointer authentication with the architected algorithm (APA, GPA) or
+    /// with an IMPLEMENTATION DEFINED one (API, GPI), which `apple-m1`
+    /// names (phase asahi C4, card Z22).
+    pub or_shift: Option<u8>,
 }
 
 impl IdField {
     /// Whether the registers of `system` have the field at its least value.
     pub fn holds(self, system: &System) -> bool {
         let row = find(self.register).expect("an ID field names a register of the table");
-        (system.regs[row] >> self.shift) & 15 >= u64::from(self.least)
+        let at_least = |shift: u8| (system.regs[row] >> shift) & 15 >= u64::from(self.least);
+        at_least(self.shift) || self.or_shift.is_some_and(at_least)
     }
 }
 
@@ -182,12 +188,14 @@ pub const LO: IdField = IdField {
     register: 0xc039,
     shift: 16,
     least: 1,
+    or_shift: None,
 };
 /// ID_AA64PFR0_EL1.DIT: PSTATE.DIT (N9).
 pub const DIT: IdField = IdField {
     register: 0xc020,
     shift: 48,
     least: 1,
+    or_shift: None,
 };
 /// ID_AA64PFR1_EL1.SSBS: PSTATE.SSBS from 1, and `MSR` and `MRS` of it
 /// from 2 (N13).
@@ -195,26 +203,33 @@ pub const SSBS: IdField = IdField {
     register: 0xc021,
     shift: 4,
     least: 1,
+    or_shift: None,
 };
 pub const SSBS2: IdField = IdField {
     register: 0xc021,
     shift: 4,
     least: 2,
+    or_shift: None,
 };
 
 /// ID_AA64ISAR1_EL1.APA: pointer authentication with the architected
 /// algorithm, QARMA5 (I16, card Y13). 1 is FEAT_PAuth, 3 adds FEAT_PAuth2,
-/// 4 FEAT_FPAC and 5 FEAT_FPACCOMBINE (`helpers::pauth::Level`).
+/// 4 FEAT_FPAC and 5 FEAT_FPACCOMBINE (`helpers::pauth::Level`). Or API
+/// (the bits 11 to 8), the same with an IMPLEMENTATION DEFINED algorithm,
+/// which `apple-m1` names (phase asahi C4, card Z22).
 pub const APA: IdField = IdField {
     register: 0xc031,
     shift: 4,
     least: 1,
+    or_shift: Some(8),
 };
-/// ID_AA64ISAR1_EL1.GPA: `PACGA` with the architected algorithm.
+/// ID_AA64ISAR1_EL1.GPA: `PACGA` with the architected algorithm, or GPI
+/// (the bits 31 to 28) with an IMPLEMENTATION DEFINED one (card Z22).
 pub const GPA: IdField = IdField {
     register: 0xc031,
     shift: 24,
     least: 1,
+    or_shift: Some(28),
 };
 
 const ALL: u64 = u64::MAX;
@@ -1366,8 +1381,16 @@ pub static V8_5_PAUTH: CpuModel = CpuModel {
 
 /// The ID registers of `apple-m1` that both of its core types share (card
 /// Z3 of phase asahi, C2): those of `vmlab-v8.5`, whose sets and system
-/// features are the feature line that Linux prints on an M1 (C3) less
-/// pointer authentication (C4, C8). No open text lists the ID register
+/// features are the feature line that Linux prints on an M1 (C3), with
+/// pointer authentication since card Z22 (C4, N30): API 1 and GPI 1 in
+/// `ID_AA64ISAR1_EL1` (the bits 11 to 8 and 31 to 28), FEAT_PAuth with an
+/// IMPLEMENTATION DEFINED algorithm and no PAuth2 or FPAC, which Linux
+/// prints as `paca` and `pacg`. The algorithm of the real chip is Apple's
+/// and is not documented (X1): the model computes a function of ours,
+/// `helpers::pauth::folded_multiply`, and a guest cannot tell, since it
+/// makes and checks its codes on the same CPU (C4). Not QARMA5: in software
+/// it doubled the boot of a Fedora kernel, which signs nearly every return
+/// address (card Z22, F3). No open text lists the ID register
 /// values of an M1 (C2), so each field that the line does not show is
 /// ours: 40 bits of physical address and 16 bits of ASID, the debug
 /// counts and the cache type of the table. `AIDR_EL1` (W1, "System
@@ -1382,7 +1405,7 @@ const APPLE_M1_RESETS: [(&str, u64); 8] = [
     ("ID_AA64PFR0_EL1", 0x0001_0000_1011_0111),
     ("ID_AA64PFR1_EL1", 0x20),
     ("ID_AA64ISAR0_EL1", 0x0221_1001_1021_2120),
-    ("ID_AA64ISAR1_EL1", 0x0111_0021_1002),
+    ("ID_AA64ISAR1_EL1", 0x0111_1021_1102),
     ("ID_AA64MMFR1_EL1", 0x0021_1100),
     ("ID_AA64MMFR2_EL1", 0x1000_0011_0000_0010),
     ("ID_AA64MMFR0_EL1", 0x0f10_0022),
@@ -1438,12 +1461,12 @@ pub static APPLE_M1_ICESTORM: CpuModel = CpuModel {
     name: "apple-m1",
     resets: &APPLE_M1_ICESTORM_RESETS,
     ccsidr: CCSIDR_ICESTORM,
-    features: V8_5.features,
+    features: V8_5.features.union(Features::SET_PAUTH),
     extensions: V8_5_EXTENSIONS
         .with(Extensions::EL2)
         .with(Extensions::GXF)
         .with(Extensions::GICV3_VCPU),
-    pac: None,
+    pac: Some(crate::helpers::pauth::PacFunction::FoldedMultiply),
 };
 
 /// The Firestorm core of `apple-m1`.
@@ -1451,12 +1474,12 @@ pub static APPLE_M1_FIRESTORM: CpuModel = CpuModel {
     name: "apple-m1",
     resets: &APPLE_M1_FIRESTORM_RESETS,
     ccsidr: CCSIDR_FIRESTORM,
-    features: V8_5.features,
+    features: V8_5.features.union(Features::SET_PAUTH),
     extensions: V8_5_EXTENSIONS
         .with(Extensions::EL2)
         .with(Extensions::GXF)
         .with(Extensions::GICV3_VCPU),
-    pac: None,
+    pac: Some(crate::helpers::pauth::PacFunction::FoldedMultiply),
 };
 
 /// The sets of card Y8 (phase-aarch64-v8x L4 to L8).

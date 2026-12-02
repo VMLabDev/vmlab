@@ -28,9 +28,10 @@
 //!   service endpoint that the AP started has its buffer, the coprocessor
 //!   acknowledges the IOP power state `ON`. Linux starts all three service
 //!   endpoints; U-Boot leaves the system log out (card Z11), so the system
-//!   log is not needed (mark D). The AP sets its own power state `ON`,
-//!   which the coprocessor acknowledges, and then writes an entry into its
-//!   system log when it has one.
+//!   log is not needed (mark D). The AP sets its own power state `ON`; the
+//!   coprocessor writes an entry into its system log when it has one, and
+//!   then acknowledges (card Z22: the acknowledgement is the last message,
+//!   as OpenBSD's cold polling needs).
 //! - **A wake while it starts**: U-Boot asks for the IOP power state `ON`
 //!   before the `HELLO` (card Z11, W6 `arch/arm/mach-apple/rtkit.c`), and
 //!   Linux's wake asks `INIT`. Either, while the conversation has not
@@ -441,12 +442,17 @@ impl Rtkit {
             MGMT_SET_AP_PWR_STATE => {
                 let state = power(msg);
                 self.state.ap = state;
-                self.mgmt(MGMT_SET_AP_PWR_STATE, u64::from(state));
+                // The entry of the system log goes out before the
+                // acknowledgement, so that nothing follows the answer that
+                // the AP waits for (card Z22, F2: OpenBSD's `aplsmc`
+                // polls while cold and takes any message after it as the
+                // answer to its first command).
                 if state == PWR_ON && self.state.iop == PWR_ON {
                     self.state.ap_on += 1;
                     let line = format!("{} is on ({})", self.label, self.state.ap_on);
                     self.syslog(&line);
                 }
+                self.mgmt(MGMT_SET_AP_PWR_STATE, u64::from(state));
             }
             other => log::warn!(
                 "{}: an unknown management message {msg:#x} (type {other:#x})",

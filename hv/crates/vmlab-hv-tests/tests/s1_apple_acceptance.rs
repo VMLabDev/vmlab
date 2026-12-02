@@ -32,7 +32,7 @@
 //! - P6: the kernel log has no probe error of a device of tier T1, less the
 //!   lines of [`ALLOWED`] with their reasons; the counts of the AIC's IRQs,
 //!   the timer's FIQ and the IPIs in `/proc/interrupts` move; the feature
-//!   line of `/proc/cpuinfo` is the public line less C8.
+//!   line of `/proc/cpuinfo` is the public line (C3, with C4 since Z22).
 //!
 //! What the machine cannot show yet, Z16-REPORT.md records with its reason:
 //! the network of RO7 4 (a distribution kernel reaches USB through the
@@ -78,11 +78,12 @@ const BOOTING: &str = "Booting Linux on physical CPU";
 /// What m1n1 prints at each start of the machine.
 const M1N1: &str = "m1n1 v1.9.9";
 
-/// The feature line of Linux on an M1, less what `apple-m1` lacks of it
-/// (C8): the line of `s1_apple.rs`.
+/// The feature line of Linux on an M1: since card Z22 gave `apple-m1`
+/// pointer authentication (C4, N30) the whole public line, with `paca` and
+/// `pacg`, which the distribution kernel prints.
 const M1_FEATURES: &str = "fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp \
      cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 asimddp sha512 asimdfhm dit uscat ilrcpc flagm \
-     ssbs sb dcpodp flagm2 frint";
+     ssbs sb paca pacg dcpodp flagm2 frint";
 
 /// Words that a kernel line of a device of tier T1 must not hold (P6, the
 /// method of `raspi:RO3`).
@@ -410,7 +411,7 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
     assert_eq!(features.len(), 8, "P6: a feature line per CPU\n{cpuinfo}");
     assert!(
         features.iter().all(|f| *f == M1_FEATURES),
-        "P6: the feature line is the public line less C8: {features:?}"
+        "P6: the feature line is the public line: {features:?}"
     );
     eprintln!("RO7 10, P6: 8 CPUs, each with the feature line of apple-m1");
 
