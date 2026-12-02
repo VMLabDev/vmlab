@@ -343,8 +343,8 @@ fn run_window(
     // prelude copies ours there. On a Raspberry Pi the prelude is in RAM,
     // on both sides.
     let low = (window::LOW as usize).min(data.len());
-    let image = window::prelude(start, layout, &data[..low])
-        .ok_or("the window file misses a register")?;
+    let image =
+        window::prelude(start, layout, &data[..low]).ok_or("the window file misses a register")?;
     layout.overlay(&mut data, &image);
     let prelude = directory.join("prelude.bin");
     std::fs::write(&prelude, &image)?;

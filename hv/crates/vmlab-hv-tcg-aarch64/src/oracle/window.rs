@@ -586,7 +586,10 @@ pub fn prelude(start: &Start, layout: Layout, low: &[u8]) -> Option<Vec<u8>> {
     }
     image.extend(data);
     if layout != Layout::Virt {
-        assert!(image.len() as u64 <= RASPI_SPAN, "the prelude outgrew its span");
+        assert!(
+            image.len() as u64 <= RASPI_SPAN,
+            "the prelude outgrew its span"
+        );
         return Some(image);
     }
     image.resize(LOW_IN_FLASH as usize, 0);
@@ -802,7 +805,10 @@ mod tests {
             .take_while(|word| *word != asm::ERET)
             .collect();
         assert!(!code.contains(&ldr_next(0, 2)));
-        assert!(code.windows(4).any(|four| four == asm::load(1, RASPI_PRELUDE + DATA)));
+        assert!(
+            code.windows(4)
+                .any(|four| four == asm::load(1, RASPI_PRELUDE + DATA))
+        );
         assert_eq!(AND_X0_FF, 0x9240_1c00);
         assert_eq!(cbz(0, 10), 0xb400_0140);
         assert_eq!(cbnz(2, 3), 0xb500_0062);
