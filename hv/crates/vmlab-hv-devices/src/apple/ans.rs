@@ -105,7 +105,7 @@ pub const MODEL: &str = "vmlab-hv ANS2";
 pub const LABEL: &str = "the NVMe coprocessor";
 
 /// The Apple registers of the NVMe block.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Registers {
     unknown_ctrl: u32,
     linear_sq_ctrl: u32,
@@ -114,19 +114,6 @@ struct Registers {
     tcb_inval: u32,
     /// Every other word that was written.
     words: BTreeMap<u64, u32>,
-}
-
-impl Default for Registers {
-    fn default() -> Self {
-        Self {
-            unknown_ctrl: 0,
-            linear_sq_ctrl: 0,
-            num_tcbs: 0,
-            tcb_base: [0; 2],
-            tcb_inval: 0,
-            words: BTreeMap::new(),
-        }
-    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
