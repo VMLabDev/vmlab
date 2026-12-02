@@ -26,8 +26,8 @@
 //! the leader on QEMU's `raspi3b` or `raspi4b` ([`Layout`]): the prelude is
 //! loaded into the top MiB of the VideoCore's memory (`RASPI_PRELUDE`),
 //! which the ARM never runs and our framebuffer does not reach, every CPU
-//! resets into it there (`rvbar`), the secondary CPUs wait in `WFI`, and our
-//! RAM is loaded around it. The follower's RAM holds the same prelude at
+//! resets into it there (`rvbar`), the secondary CPUs park in `WFI` before
+//! CPU 0 leaves it (`park`), and our RAM is loaded around it. The follower's RAM holds the same prelude at
 //! the same place, so both sides read the same bytes everywhere.
 //!
 //! QEMU is a black box here (S6). Nothing in this module is part of a
@@ -163,6 +163,10 @@ const AT_CPSR: u32 = 264;
 const AT_COUNTER: u32 = 272;
 const AT_FPCR: u32 = 280;
 const AT_FPSR: u32 = 288;
+/// A word for each CPU of a Raspberry Pi window, that the CPU sets when it
+/// has parked: CPU 0 waits for the other three, so that no instruction of
+/// theirs runs after the window starts.
+const AT_PARKED: u32 = 448;
 const AT_V: u32 = 512;
 const AT_SYSTEM: u32 = 1024;
 
@@ -415,6 +419,58 @@ fn target(register: &Compared, value: u64) -> Option<(u16, u64)> {
 const AND_X0_FF: u32 = 0x9240_1c00;
 /// `WFI`.
 const WFI: u32 = 0xd503_207f;
+/// `WFE`: QEMU's CPU gives its turn to the next CPU at it.
+const WFE: u32 = 0xd503_205f;
+
+/// `STR Xt, [Xn, Xm, LSL #3]`.
+fn str_indexed(rt: u32, rn: u32, rm: u32) -> u32 {
+    0xf820_7800 | (rm & 31) << 16 | (rn & 31) << 5 | (rt & 31)
+}
+
+/// `STR Xt, [Xn, #offset]`, the offset a multiple of 8.
+fn str_at(rt: u32, rn: u32, offset: u32) -> u32 {
+    debug_assert!(offset.is_multiple_of(8) && offset < 32768);
+    0xf900_0000 | (offset / 8) << 10 | (rn & 31) << 5 | (rt & 31)
+}
+
+/// `CBNZ Xt` to an offset in instructions.
+fn cbnz(rt: u32, offset: i32) -> u32 {
+    0xb500_0000 | (offset as u32 & 0x7_ffff) << 5 | (rt & 31)
+}
+
+/// The start of a Raspberry Pi prelude, linked at `at`. Every CPU resets
+/// into it. A CPU other than 0 sets its word at `AT_PARKED` and waits in
+/// `WFI` for good: nothing wakes it, as no interrupt is routed to it. CPU 0
+/// waits until the three have set theirs, in `WFE`, at which QEMU runs the
+/// next CPU, and puts the words back to 0, as the follower's copy of the
+/// prelude has them. QEMU's plugin carried the records of another CPU in
+/// CPU 0's stream (`a64_boot_lockstep`, card RC1, and the first runs of
+/// card #1526, where QEMU first ran a parked CPU about 20,000 instructions
+/// into a window); with this they all fall inside the prelude, which the
+/// follower skips.
+fn park(at: u64) -> Vec<u32> {
+    let parked = at + DATA + u64::from(AT_PARKED);
+    let mut words = vec![asm::mrs(0, reg::MPIDR_EL1), AND_X0_FF, cbz(0, 9)];
+    // CPU 1, 2 or 3: eight instructions.
+    words.extend(asm::load(1, parked));
+    words.extend([asm::movz(2, 1, 0), str_indexed(2, 1, 0), WFI, asm::b(-1)]);
+    // CPU 0: wait for the words of the three, then clear them.
+    words.extend(asm::load(1, parked));
+    words.extend([
+        ldr(2, 1, 8),
+        ldr(3, 1, 16),
+        ldr(4, 1, 24),
+        asm::and(2, 2, 3),
+        asm::and(2, 2, 4),
+        cbnz(2, 3),
+        WFE,
+        asm::b(-7),
+        str_at(31, 1, 8),
+        str_at(31, 1, 16),
+        str_at(31, 1, 24),
+    ]);
+    words
+}
 
 /// `CBZ Xt` to an offset in instructions.
 fn cbz(rt: u32, offset: i32) -> u32 {
@@ -440,13 +496,7 @@ pub fn prelude(start: &Start, layout: Layout, low: &[u8]) -> Option<Vec<u8>> {
         words.extend([ldr_next(0, 2), str_next(0, 3), subs_one(4, 4), b_ne(-3)]);
     } else {
         // The secondary CPUs reset here too: they wait for good.
-        words.extend([
-            asm::mrs(0, reg::MPIDR_EL1),
-            AND_X0_FF,
-            cbz(0, 3),
-            WFI,
-            asm::b(-1),
-        ]);
+        words.extend(park(at));
     }
     // X1 points at the data.
     words.extend(asm::load(1, at + DATA));
@@ -746,7 +796,12 @@ mod tests {
         assert!(!code.contains(&ldr_next(0, 2)));
         assert!(code.windows(4).any(|four| four == asm::load(1, RASPI_PRELUDE + DATA)));
         assert_eq!(AND_X0_FF, 0x9240_1c00);
-        assert_eq!(cbz(0, 3), 0xb400_0060);
+        assert_eq!(cbz(0, 9), 0xb400_0120);
+        assert_eq!(cbnz(2, 3), 0xb500_0062);
+        assert_eq!(str_indexed(2, 1, 0), 0xf820_7822);
+        assert_eq!(str_at(31, 1, 8), 0xf900_043f);
+        let parking = park(RASPI_PRELUDE);
+        assert_eq!(&code[..parking.len()], parking.as_slice());
         // The RAM of our Pi 3B from 0, with the prelude in it.
         let mut ram = vec![0u8; 0x3f00_0000];
         Layout::Raspi3b.overlay(&mut ram, &image);
@@ -759,11 +814,25 @@ mod tests {
             cpu.clock = Clock::Manual(1000);
             cpu
         };
-        // A secondary CPU waits in the prelude's WFI.
-        let mut secondary = cpu_at(0x8000_0001, ram.clone());
+        let parked = RASPI_PRELUDE + DATA + u64::from(AT_PARKED);
+        let word_at = |cpu: &mut crate::Cpu<FlatMemory>, address: u64| {
+            use vmlab_hv_tcg::Memory;
+            let mut bytes = [0u8; 8];
+            cpu.memory.read(address, &mut bytes).unwrap();
+            u64::from_le_bytes(bytes)
+        };
+        // A secondary CPU says that it parked, and waits in the WFI.
+        let mut secondary = cpu_at(0x8000_0002, ram.clone());
         assert_eq!(run_prelude(&mut secondary, 16), "WFI");
         // It halted in the WFI, its PC at the branch back to it.
-        assert_eq!(secondary.state.pc(), RASPI_PRELUDE + 16);
+        assert_eq!(secondary.state.pc(), RASPI_PRELUDE + 4 * 10);
+        assert_eq!(word_at(&mut secondary, parked + 16), 1);
+        assert_eq!(word_at(&mut secondary, parked + 8), 0);
+        // CPU 0 goes on once the three have parked.
+        for cpu in 1..4 {
+            let at = (parked + 8 * cpu) as usize;
+            ram[at] = 1;
+        }
         // CPU 0 reads its data from RAM and enters the window at EL1 with
         // its core and vector registers. Our CPU runs EL2 with VHE, so the
         // system registers of EL1 that the prelude writes land elsewhere
@@ -772,6 +841,10 @@ mod tests {
         assert_eq!(run_prelude(&mut cpu, 10_000), "EL1");
         assert_eq!(Core::of(&cpu.state), start.core);
         assert_eq!(Vectors::of(&cpu.state), start.vectors);
+        // And leaves the words as the follower's copy has them.
+        for cpu_number in 1..4 {
+            assert_eq!(word_at(&mut cpu, parked + 8 * cpu_number), 0);
+        }
     }
 
     #[test]
