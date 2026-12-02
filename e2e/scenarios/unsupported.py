@@ -233,7 +233,9 @@ def guest(h):
         # console.viewer: `gui = true` opened the viewer on `up`, and
         # `vmlab console` opens another.
         def viewer():
-            assert "opened a viewer for lin01" in up.text, up.text
+            # The native viewer says `launched <binary> for <lab>/lin01`, a
+            # VNC viewer `gui: opened a viewer for lin01`.
+            assert "opened a viewer for lin01" in up.text or "/lin01" in up.text, up.text
             # vmlab-hv's native viewer comes first, and a VNC viewer only
             # when vmlab finds none: either stand-in counts as a launch.
             def launches():
