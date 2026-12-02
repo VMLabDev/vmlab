@@ -448,12 +448,16 @@ impl Running {
     }
 
     fn reboot(&mut self, agent: &mut AgentClient) {
+        let started = Instant::now();
         self.call(Control::Status);
         self.control.take_events();
         let pid = self.process.id();
         agent
             .shutdown("reboot", Duration::from_secs(20))
             .expect("guest acknowledged reboot");
+        if self.guest == Guest::Windows7 {
+            eprintln!("Windows 7 acknowledged reboot after {:?}", started.elapsed());
+        }
         let deadline = Instant::now() + self.guest.timeout();
         loop {
             self.call(Control::Status);
@@ -475,7 +479,18 @@ impl Running {
             self.process.try_wait().unwrap().is_none(),
             "in-place reset must retain process"
         );
+        let reset = Instant::now();
+        if self.guest == Guest::Windows7 {
+            eprintln!(
+                "Windows 7 emitted reset after {:?} (VM uptime {:?})",
+                started.elapsed(),
+                self.resumed.elapsed()
+            );
+        }
         self.refresh(agent);
+        if self.guest == Guest::Windows7 {
+            eprintln!("Windows 7 agent ready {:?} after reset", reset.elapsed());
+        }
     }
 
     fn reset(&mut self, agent: &mut AgentClient) {
