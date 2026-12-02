@@ -712,6 +712,11 @@ pub enum DisplayDevice {
     /// mailbox: the display of the Raspberry Pi machines (phase raspi RD7).
     /// It is not a PCI function: its `pci` is 00:00.0 and unused.
     Bcm2835Fb,
+    /// The framebuffer that the boot stage of the Apple M1 machine hands
+    /// over in the video record of the boot arguments, which m1n1 turns
+    /// into a `simple-framebuffer` (phase asahi N23). It is not a PCI
+    /// function: its `pci` is 00:00.0 and unused.
+    AppleBootFb,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
