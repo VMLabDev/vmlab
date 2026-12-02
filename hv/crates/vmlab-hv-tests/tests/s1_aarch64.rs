@@ -248,13 +248,10 @@ fn zz_debug(aarch64: bool) {
     let prep = format!("{b} mkdir -p /zz && {b} cp {b} /zz/foreign && printf '\\064\\022' | {b} dd of=/zz/foreign bs=1 seek=18 conv=notrunc && {b} ln -sf foreign /zz/uname && echo 1 > /proc/sys/kernel/print-fatal-signals; {b} od -A d -t x1 -N 20 /zz/foreign");
     for script in [
         prep.as_str(),
-        "/.vmlab/busybox ls -la /.vmlab/bin | /.vmlab/busybox head -n 8; /.vmlab/busybox ls -la /.vmlab/bin/uname",
-        "PATH=/zz:/.vmlab/bin uname -m; echo rc=$?",
-        "PATH=/zz:/.vmlab/bin uname -m",
         "PATH=/zz:/nonexist uname -m; echo rc=$?",
-        "/.vmlab/busybox mkdir -p /zz2; /.vmlab/busybox ln -sf /.vmlab/busybox /zz2/uname; PATH=/zz:/zz2 uname -m; echo rc=$?",
-        "PATH=/zz:/zz2 exec uname -m",
-        "/.vmlab/busybox dmesg | /.vmlab/busybox tail -n 40",
+        "/.vmlab/busybox rm -f /bin/busybox; /.vmlab/busybox cp /zz/foreign /bin/busybox; PATH=/zz:/nonexist uname -m; echo rc=$?",
+        "PATH=/zz uname -m; echo rc=$?",
+        "/.vmlab/busybox dmesg | /.vmlab/busybox grep -v 'Invalid ELF' | /.vmlab/busybox tail -n 60",
     ] {
         let out = agent.exec(&[b, "sh", "-c", script], Duration::from_secs(120)).unwrap();
         eprintln!(
