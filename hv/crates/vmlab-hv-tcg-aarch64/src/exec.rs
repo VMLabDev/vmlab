@@ -6464,6 +6464,7 @@ impl<M: Memory> Cpu<M> {
         );
         builder.set_features(features);
         builder.set_bti(self.state.system.model.extensions.contains(Extensions::BTI));
+        builder.set_inline_pac(crate::helpers::pauth::inline_instruction_keys(&self.state));
         let mut at = pc;
         let mut count = 0;
         let mut ldp_x = 0;
@@ -6620,8 +6621,10 @@ impl<M: Memory> Cpu<M> {
     /// have changed either.
     fn check_generation(&mut self) {
         self.side.mmu.sync_memory(&self.memory);
-        // The owner can have written SCTLR_EL1 without `State::refresh`.
+        // The owner can have written SCTLR_EL1 without `State::refresh`,
+        // and the keys of pointer authentication (card 1528).
         self.state.context.strict = crate::state::strict_alignment(self.state.sctlr());
+        self.state.refresh_pac();
         self.side.mmu.sync(&self.state);
         self.settle();
     }
