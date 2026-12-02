@@ -77,8 +77,15 @@ fn an_emulated_aarch64_guest_answers_after_a_snapshot_load_and_a_reset() {
         agent.info().agent_version,
         agent.info().os
     );
-    assert_eq!(exec(&guest, &mut agent, &format!("{BUSYBOX} uname -m")), b"aarch64\n");
-    exec(&guest, &mut agent, &format!("echo saved > /marker; {BUSYBOX} sync"));
+    assert_eq!(
+        exec(&guest, &mut agent, &format!("{BUSYBOX} uname -m")),
+        b"aarch64\n"
+    );
+    exec(
+        &guest,
+        &mut agent,
+        &format!("echo saved > /marker; {BUSYBOX} sync"),
+    );
 
     ok(guest
         .control
@@ -86,8 +93,15 @@ fn an_emulated_aarch64_guest_answers_after_a_snapshot_load_and_a_reset() {
             name: "saved".into(),
         })
         .unwrap());
-    exec(&guest, &mut agent, &format!("echo changed > /marker; {BUSYBOX} sync"));
-    assert_eq!(exec(&guest, &mut agent, &format!("{BUSYBOX} cat /marker")), b"changed\n");
+    exec(
+        &guest,
+        &mut agent,
+        &format!("echo changed > /marker; {BUSYBOX} sync"),
+    );
+    assert_eq!(
+        exec(&guest, &mut agent, &format!("{BUSYBOX} cat /marker")),
+        b"changed\n"
+    );
     let loaded = Instant::now();
     ok(guest
         .control
@@ -103,7 +117,10 @@ fn an_emulated_aarch64_guest_answers_after_a_snapshot_load_and_a_reset() {
     );
     drop(agent);
     let mut agent = AgentClient::connect(&guest.agent_sock, BOOT).expect("agent after the load");
-    assert_eq!(exec(&guest, &mut agent, &format!("{BUSYBOX} cat /marker")), b"saved\n");
+    assert_eq!(
+        exec(&guest, &mut agent, &format!("{BUSYBOX} cat /marker")),
+        b"saved\n"
+    );
     eprintln!(
         "the agent answered {:.1} s after the load",
         loaded.elapsed().as_secs_f64()
@@ -139,7 +156,10 @@ fn an_emulated_aarch64_guest_answers_after_a_snapshot_load_and_a_reset() {
         || guest.diagnostics("waiting for cinit idle after the reset"),
     );
     let mut agent = AgentClient::connect(&guest.agent_sock, BOOT).expect("agent after the reset");
-    assert_eq!(exec(&guest, &mut agent, &format!("{BUSYBOX} uname -m")), b"aarch64\n");
+    assert_eq!(
+        exec(&guest, &mut agent, &format!("{BUSYBOX} uname -m")),
+        b"aarch64\n"
+    );
     guest.quit_and_exit_zero();
 }
 
