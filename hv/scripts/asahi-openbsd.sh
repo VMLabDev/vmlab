@@ -40,7 +40,7 @@ files=(
 	"bsd.rd c22318dfd4ea2aa93227c00aff939486dcec9e230ff0bdb02adfcf97a8566efc"
 )
 esp_uuid=6a1a3a2b-6f0e-4c55-9d53-1e7b0a5d1516
-esp_bytes=67108864
+esp_bytes=314572800
 block=4096
 
 for tool in curl mkfs.fat mcopy mmd sfdisk; do
