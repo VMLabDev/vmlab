@@ -78,16 +78,33 @@ a part known from documentation only.
   E: OpenBSD.
 - **N30, pointer authentication on `apple-m1`** (C4). Both core types have
   FEAT_PAuth with an IMPLEMENTATION DEFINED algorithm: API 1 and GPI 1 in
-  `ID_AA64ISAR1_EL1`, no PAuth2, no FPAC, the keys as registers. The
-  function is QARMA5, the one of `vmlab-v8.5-pauth` (card Y13): the real
-  chip's is Apple's and not documented (X1), and a guest makes and checks
-  its codes on the same CPU, so it cannot tell. The keys and the
+  `ID_AA64ISAR1_EL1`, no PAuth2, no FPAC, the keys as registers. The real
+  chip's function is Apple's and not documented (X1), and a guest makes
+  and checks its codes on the same CPU, so it cannot tell: the model has a
+  function of ours (C4), `helpers::pauth::folded_multiply` (F3). The
+  instructions are those of `vmlab-v8.5-pauth` (card Y13). The keys and the
   instructions exist where APA or API says so (`sysreg::IdField::or_shift`),
   and the level of PAuth2 and FPAC comes from whichever of the two is set.
   E: OpenBSD prints `API` and `GPI` and signs its return addresses. Linux
   prints `paca pacg` where its kernel has `CONFIG_ARM64_PTR_AUTH` (the
-  distribution kernel of Z16; P7's test kernel is built from allnoconfig
-  and has not, so `s1_apple.rs` keeps its line).
+  distribution kernel of Z16, whose test checks that line: below; P7's
+  test kernel is built from allnoconfig and has not, so `s1_apple.rs`
+  keeps its line).
+- **F3, the cost of the PAC function** (`vmlab-hv-tcg-aarch64/src/helpers/
+  pauth.rs`, found in review). With QARMA5, the function of
+  `vmlab-v8.5-pauth`, Fedora's kernel took twice as long to agent ready
+  (below): it signs and checks the return address of nearly every
+  function, and each code is one QARMA5 computed in software.
+  `apple-m1` now computes a function of ours, `folded_multiply`: three
+  64-by-64-bit multiplications folded by XOR over the pointer, the
+  modifier and both halves of the key, each step XORing its input back so
+  that no modifier or key makes the code independent of the pointer. A
+  guest cannot tell the difference (C4). The cost is strength: the
+  function is keyed but is not a cipher, so an attacker inside the guest
+  who collects signed pointers faces less than QARMA5. vmlab's machines
+  are labs, and the design picked a function of ours for C4 already.
+  `vmlab-v8.5-pauth` keeps QARMA5, which QEMU's lockstep checks. E:
+  Fedora and OpenBSD.
 - **N29, the SError of an unmapped access.** Inside the device range of
   `/arm-io` (from `0x2_0000_0000` to RAM) an address that no device decodes
   stays tier T3: it reads 0 and a write is lost, because a real M1 has a
@@ -144,6 +161,9 @@ Z22: hw.model=Apple Icestorm r1p1; hw.ncpufound=8
 test result: ok. 1 passed; 0 failed
 ```
 
+At `a8b256af2` (F3) the same test passed again with the same lines: the
+shell at 18.8 s, `API` and `GPI` in the CPU line.
+
 Before F1 the console stopped at the sixteenth byte of userland, and the
 run ended at the test driver's limit of 870 s. Before F2, with N29 in, the
 kernel panicked in `aplsmc` (above).
@@ -169,7 +189,49 @@ passed) hold F1's test
 `uart::tests::a_crossing_is_not_lost_to_a_clear_written_after_a_refill` and
 F2's order in the RTKit, ASC and ANS boots.
 
+Fedora, the guest of Z16 whose kernel signs with pointer authentication
+(`s1_apple_acceptance.rs`, the line with `paca pacg` since this card), at
+commit `a8b256af2`, on the disk that `asahi-fedora.sh` wrote for card
+1517's gate (the same pinned package, m1n1, tree and U-Boot; copied, not
+rebuilt), with the release `vmlab-hv` of the branch and of the base:
+
+- RO7 10 and P6, the feature line of all 8 CPUs with `paca pacg`, holds in
+  each of the five runs of the branch that reached it (two with QARMA5,
+  three with F3). With the earlier items it is all that this card changed
+  in the test.
+- No run passed the whole test, on the branch or on the base. In both,
+  the agent loses output on its serial port: the `dmesg` of P6 came back
+  with a gap (333 lines, nothing from the first second to 48 s) and the
+  test missed a probe line of the NVMe or of the SMC (base: 2 runs of 2;
+  branch with F3: 2 of 3), or an exec never answered (branch: 3 runs, two
+  at the 256 MiB file of RO7 8, one after RO7 1; the guest idle where
+  it was measured). That is F9 of Z16-REPORT.md, open, more frequent now than in its
+  8 runs. N28 and N29 never acted in these runs (no line of theirs in the
+  log), and F1 and F2 do not touch the receive path of the port.
+
 ## Speed
+
+Fedora, from the start of the process to agent ready, 8 vCPUs, unpinned,
+the base and the branch interleaved (`ready` of the test's output). The
+bench pin of #1205 gives the machine four host CPUs for its eight vCPUs,
+and under it neither the base nor the branch reached agent ready in 15
+minutes, so these runs are not pinned; helios's load average was 11 to 16.
+
+| Build | Agent ready, each run | Median |
+|---|---|---|
+| base `44d33bb5e` | 79.5, 73.7, 87.0 s (earlier: 75.8, 83.1 s) | 79.5 s |
+| branch with QARMA5 (`30417ca16`) | 159.8, 146.9, 172.3 s | 159.8 s |
+| branch with F3 (`a8b256af2`) | 91.3, 106.4, 97.4 s (earlier: 91.3, 91.8, 93.8 s) | 97.4 s |
+| F3's place, the cheapest keyed mix (an experiment, not committed) | 101.9 s | |
+
+F3 takes back most of what QARMA5 cost. What remains, about a fifth, is
+the instructions themselves: before N30 the hint forms (`PACIASP`,
+`AUTIASP`) were NOPs, and now each calls the ordered helper `PAUTH`, which
+the experiment with the cheapest function shows to cost as much as F3's
+multiplications. Lifting the hint forms inline is work on the core, not on
+this machine (open, below).
+
+The boot without pointer authentication in its kernel:
 
 The bench pin of #1205: `taskset -c 14-15,30-31`, P7's `linux16k.macho`
 on `apple-m1` from the start of the process to `asahi init: shell` on the
@@ -189,7 +251,8 @@ device decodes.
 
 ## Shared interfaces changed
 
-- `vmlab-hv-tcg-aarch64`: `sysreg::IdField::or_shift` (a second field
+- `vmlab-hv-tcg-aarch64`: `helpers::pauth::PacFunction::FoldedMultiply`
+  and `folded_multiply` (F3); `sysreg::IdField::or_shift` (a second field
   that also grants a feature); `State::serror`; `exception::Interrupt::SError`
   and `SERROR_SYNDROME`; `exec::Lines::serror`.
 - `vmlab-hv-vmm`: `vcpu::emulated::WaitHook`, `EmulatedVcpu::set_wait_hook`
@@ -203,6 +266,11 @@ device decodes.
 
 - N28 and N29 keep the mark D: neither guest of the phase turns the
   retention off or touches unmapped space once F2 is in.
+- The PAC instructions cost a helper call each (Speed): a Fedora boot to
+  agent ready is about a fifth longer than at the base. Lifting the hint
+  forms inline would take most of it back.
+- Z16's F9, the agent's lost output on the serial port, keeps the Fedora
+  test from passing on the base and on the branch alike.
 - A snapshot of an `apple-m1` machine from before this card has no rows for
   the pointer authentication keys; they restore as 0, which is the value a
   guest that never used them had.

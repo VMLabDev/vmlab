@@ -657,7 +657,7 @@ gets.
 | Instruction sets, 16K, PAN and the rest of #1235 | yes | | Linux | E |
 | EL2 with VHE | yes | | m1n1, Linux | E |
 | Stage 2 and traps | yes | | KVM, the m1n1 hypervisor | E |
-| Pointer authentication, instructions and keys | yes, with QARMA5 | | Linux | E. The function: X1 |
+| Pointer authentication, instructions and keys | yes, with QARMA5 | | Linux, OpenBSD | E. The function of `apple-m1`: ours (C4, X1; Z22 F3) |
 | The boot stage and the ADT | | V2 | m1n1 | E |
 | AIC, FIQ sources, fast IPI | | P2, P3, P4 | m1n1, Linux | E |
 | Serial port, watchdog, power manager, CPU start | | P3, P4 | m1n1, U-Boot, Linux | E |
