@@ -297,32 +297,32 @@ fn fuzz(mode: Mode, seed: u64, iterations: usize) {
 
 #[test]
 fn the_tree_parser_survives_mutated_trees() {
-    fuzz(Mode::Tree, 0x5eed_0001, 4000);
+    fuzz(Mode::Tree, 0x5eed_0001, 20_000);
 }
 
 #[test]
 fn config_txt_survives_mutated_text() {
-    fuzz(Mode::Config, 0x5eed_0002, 3000);
+    fuzz(Mode::Config, 0x5eed_0002, 10_000);
 }
 
 #[test]
 fn overlays_survive_mutated_overlays() {
-    fuzz(Mode::Overlay, 0x5eed_0003, 3000);
+    fuzz(Mode::Overlay, 0x5eed_0003, 10_000);
 }
 
 #[test]
 fn kernel_images_survive_mutated_headers() {
-    fuzz(Mode::Kernel, 0x5eed_0004, 3000);
+    fuzz(Mode::Kernel, 0x5eed_0004, 10_000);
 }
 
 #[test]
 fn the_partition_and_fat_readers_survive_mutated_images() {
-    fuzz(Mode::Disk, 0x5eed_0005, 300);
+    fuzz(Mode::Disk, 0x5eed_0005, 1500);
 }
 
 #[test]
 fn the_stage_survives_mutated_boot_partitions() {
-    fuzz(Mode::Stage, 0x5eed_0006, 400);
+    fuzz(Mode::Stage, 0x5eed_0006, 1500);
 }
 
 /// The stage over boot partitions made of edge values: a kernel header with
@@ -331,7 +331,7 @@ fn the_stage_survives_mutated_boot_partitions() {
 #[test]
 fn the_stage_survives_generated_boot_partitions() {
     let mut rng = Rng(0x5eed_0007);
-    for i in 0..400 {
+    for i in 0..1500 {
         let mut config = String::new();
         for _ in 0..rng.below(8) {
             config.push_str(&line(&mut rng));
