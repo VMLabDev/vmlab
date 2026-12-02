@@ -186,8 +186,8 @@ hv-ipxe-build: require-uv
 hv-gate: require-cargo hv-virgl-build hv-ipxe-build
 	rootfs=$(python3 scripts/hv_gate_guest.py {{quote(ci_cache / 'hv-guest')}}) && \
 	raspi=$(bash hv/scripts/raspi-images.sh {{quote(ci_cache / 'raspi-images')}}) && \
-	asahi=$(bash hv/scripts/asahi-g1.sh {{quote(ci_cache / 'asahi-g1')}}) && \
 	./guest/build-agent.sh linux-aarch64 && \
+	asahi=$(bash hv/scripts/asahi-g1.sh {{quote(ci_cache / 'asahi-g1')}} "$PWD/guest/dist/agent/linux-aarch64/vmlab-agent") && \
 	{{hv_gate_target_env}}cargo build --release -p vmlab-hv && \
 	{{hv_gate_target_env}}VMLAB_HV_TEST_RASPI_HV_BIN={{quote(hv_gate_target / 'release' / 'vmlab-hv')}} \
 	VMLAB_HV_TEST_RASPIOS_IMAGE="$raspi/raspios.img" VMLAB_HV_TEST_RASPIOS_DESKTOP_IMAGE="$raspi/raspios-desktop.img" \
