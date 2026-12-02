@@ -1800,7 +1800,8 @@ No change beyond the spread: neither program runs a `fence rw,rw` or an
   again.
 - The aarch64 core lifts `DMB` as nothing too (`lift/system.rs`); a
   barrier of stores before loads there has the same exposure as F1 on an
-  x86 host. Not changed here.
+  x86 host. Not changed here. (Fixed by card #1522: its section in the
+  aarch64 `VERIFICATION.md`.)
 
 ## Sources
 
