@@ -502,8 +502,8 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
     let nic = ok(
         &mut agent,
         &format!(
-            "for n in /sys/class/net/*; do [ \"$(cat $n/address)\" = {} ] && \
-             basename $(readlink $n/device/driver) && readlink -f $n/device; done",
+            "for n in /sys/class/net/*; do if [ \"$(cat $n/address)\" = {} ]; then \
+             basename $(readlink $n/device/driver); readlink -f $n/device; fi; done",
             mac()
         ),
     );
