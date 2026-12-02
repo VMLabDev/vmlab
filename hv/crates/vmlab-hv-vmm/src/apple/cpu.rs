@@ -610,7 +610,10 @@ impl Cores {
     /// a row for it.
     pub fn value(&self, id: usize, encoding: u16) -> Option<u64> {
         let rows = self.rows[id].lock();
-        let at = rows.rows.binary_search_by_key(&encoding, |row| row.0).ok()?;
+        let at = rows
+            .rows
+            .binary_search_by_key(&encoding, |row| row.0)
+            .ok()?;
         Some(rows.values[at])
     }
 
@@ -656,7 +659,8 @@ impl Cores {
         } else {
             L2C_ERR_ADR_READ
         };
-        let adr = address & L2C_ERR_ADR_ADDRESS | kind | (core(id) as u64) << L2C_ERR_ADR_CORE_SHIFT;
+        let adr =
+            address & L2C_ERR_ADR_ADDRESS | kind | (core(id) as u64) << L2C_ERR_ADR_CORE_SHIFT;
         for other in self.cluster_cores(id) {
             let Some(mut sts) = self.value(other, L2C_ERR_STS) else {
                 continue;
@@ -864,8 +868,7 @@ impl Cores {
                     if encoding == L2C_ERR_STS && self.model == Model::AppleM1 {
                         let old = rows.values[at];
                         if old & L2C_ERR_STS_W1C != 0 {
-                            value = value & !L2C_ERR_STS_FAULTS
-                                | old & L2C_ERR_STS_FAULTS & !value;
+                            value = value & !L2C_ERR_STS_FAULTS | old & L2C_ERR_STS_FAULTS & !value;
                         }
                     }
                     rows.values[at] = value;

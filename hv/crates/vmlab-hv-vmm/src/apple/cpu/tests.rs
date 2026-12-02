@@ -544,7 +544,9 @@ mod p2 {
         );
         assert_eq!(
             APPLE_M1_ICESTORM.features,
-            V8_5_EL2.features.union(vmlab_hv_tcg_aarch64::Features::SET_PAUTH)
+            V8_5_EL2
+                .features
+                .union(vmlab_hv_tcg_aarch64::Features::SET_PAUTH)
         );
         assert!(APPLE_M1_ICESTORM.pac.is_some() && APPLE_M1_FIRESTORM.pac.is_some());
         assert_ne!(APPLE_M1_ICESTORM.ccsidr, APPLE_M1_FIRESTORM.ccsidr);
@@ -554,6 +556,53 @@ mod p2 {
             sysreg::model_named("apple-m1").is_none(),
             "no virt machine has it"
         );
+    }
+
+    /// P2 of card Z22 (N30, C4): pointer authentication on both core types
+    /// of `apple-m1`. The image enables key IA in SCTLR_EL1, gives the
+    /// addresses 48 bits in TCR_EL1, writes the key, signs a pointer with
+    /// `PACIA`, authenticates a copy with `AUTIA` under the same modifier
+    /// and the signed pointer under another. The code fills the bits above
+    /// the address, the check gives the pointer back, and the failed check
+    /// leaves the error code of FEAT_PAuth without FPAC (no exception).
+    /// Both core types compute the same function.
+    #[test]
+    fn pointer_authentication_signs_and_checks_a_pointer_on_both_core_types() {
+        const POINTER: u64 = 0x4000_0000;
+        const ADDRESS: u64 = (1 << 48) - 1;
+        let program = [
+            0xd2b0_0004, // movz x4, #0x8000, lsl #16: SCTLR_EL1.EnIA
+            msr(0xc080, 4),
+            0xd280_0204, // movz x4, #16: TCR_EL1.T0SZ
+            msr(0xc102, 4),
+            0xd297_dde4, // movz x4, #0xbeef
+            msr(0xc108, 4),
+            0xd299_5fc4, // movz x4, #0xcafe
+            msr(0xc109, 4),
+            0xd503_3fdf, // isb
+            0xd2a8_0000, // movz x0, #0x4000, lsl #16
+            0xd280_0ee1, // movz x1, #0x77
+            0xdac1_0020, // pacia x0, x1
+            0xf800_8540, // str x0, [x10], #8
+            0xaa00_03e6, // mov x6, x0
+            0xdac1_1026, // autia x6, x1
+            0xf800_8546, // str x6, [x10], #8
+            0xdac1_1040, // autia x0, x2
+            0xf800_8540, // str x0, [x10], #8
+        ];
+        let f = m1_cores();
+        let (ice, _) = run(&f, 0, &program);
+        let (fire, _) = run(&f, 4, &program);
+        assert_eq!(ice, fire, "one function on both core types");
+        let [signed, checked, failed] = ice[..] else {
+            panic!("three results: {ice:x?}");
+        };
+        assert_ne!(signed, POINTER, "the code fills the bits above the address");
+        assert_eq!(signed & ADDRESS, POINTER);
+        assert_eq!(checked, POINTER, "the check gives the pointer back");
+        assert_ne!(failed, POINTER);
+        assert_eq!(failed & ADDRESS, POINTER);
+        assert_ne!(failed >> 53 & 3, 0, "the error code of a failed check");
     }
 
     /// P2 for card Z6: a flat image enables counters 0 to 3 of the core

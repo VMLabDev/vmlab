@@ -1850,3 +1850,211 @@ fn com2_is_the_second_serial_port_on_irq_607_and_its_socket() {
         "the agent's bytes are not in the console log"
     );
 }
+
+/// P2 of card Z22: flat images of our own run on the machine's first core
+/// under `apple-m1`, from the entry of a Mach-O at EL2 with the MMU off.
+mod p2_z22 {
+    use super::*;
+    use crate::vcpu::Exit;
+    use vmlab_hv_tcg_aarch64::sysreg::{encoding, reg};
+
+    const CODE: u64 = map::IMAGE + 0x4000;
+    /// The vectors of the image, 0x800 after its first word.
+    const VECTORS: u64 = 0x800;
+    /// `b .`
+    const LOOP: u32 = 0x1400_0000;
+    const WFI: u32 = 0xd503_207f;
+    const ISB: u32 = 0xd503_3fdf;
+    /// `msr daifclr, #4`: PSTATE.A clear.
+    const UNMASK_SERROR: u32 = 0xd503_44ff;
+
+    fn mrs(rt: u32, encoding: u16) -> u32 {
+        0xd520_0000 | u32::from(encoding) << 5 | rt
+    }
+
+    fn msr(encoding: u16, rt: u32) -> u32 {
+        0xd500_0000 | u32::from(encoding) << 5 | rt
+    }
+
+    /// `movz xd, #imm, lsl #shift`
+    fn movz(rd: u32, imm: u16, shift: u32) -> u32 {
+        0xd280_0000 | (shift / 16) << 21 | u32::from(imm) << 5 | rd
+    }
+
+    /// The machine of 1 vCPU under `apple-m1` with `program` at its entry,
+    /// and `handler` at the vector of an SError from EL2 with SP_EL2.
+    fn machine(dir: &Path, program: &[u32], handler: &[u32]) -> crate::virt::Assembled {
+        let mut words = vec![0u32; 0xc00 / 4];
+        words[..program.len()].copy_from_slice(program);
+        let at = (VECTORS as usize + 0x380) / 4;
+        words[at..at + handler.len()].copy_from_slice(handler);
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut desc = description(dir);
+        std::fs::write(dir.join("m1n1.macho"), macho(&code)).unwrap();
+        desc.cpu_model = Some("apple-m1".into());
+        assemble(&desc).unwrap()
+    }
+
+    /// Run the first vCPU until a `WFI` stops it, for at most `slices`
+    /// slices: a count, not a time.
+    fn run_to_wfi(assembled: &crate::virt::Assembled, slices: usize) -> vmlab_hv_tcg_aarch64::State {
+        let mut vcpu = assembled.vcpus[0].lock();
+        for _ in 0..slices {
+            match vcpu.run(true) {
+                Exit::Halt => {
+                    let crate::vcpu::VcpuState::Aarch64(state) = vcpu.state().unwrap() else {
+                        panic!("no aarch64 CPU");
+                    };
+                    return *state;
+                }
+                Exit::Again => {}
+                other => panic!("the vCPU stopped: {other:?}"),
+            }
+        }
+        panic!("the image did not reach its WFI");
+    }
+
+    /// N29: a load from an address inside `/arm-io` that no device decodes
+    /// reads 0 and raises nothing (tier T3); a load from an address where
+    /// the M1 maps nothing (64 GiB, above RAM) reads 0 and raises an SError
+    /// on the core, taken at EL2 with HCR_EL2.AMO and PSTATE.A clear. The
+    /// handler reads ESR_EL2, the three L2 error registers and ELR_EL2,
+    /// then clears the fault bits by writing back what it read (bit 56 of
+    /// the page's value makes them clear on a write of 1).
+    #[test]
+    fn an_access_where_the_m1_maps_nothing_raises_an_serror_with_the_l2_error_registers() {
+        let hcr = encoding(3, 4, 1, 1, 0);
+        let sts = encoding(3, 3, 15, 8, 0);
+        let program = [
+            0x1000_4000, // adr x0, #0x800
+            msr(encoding(3, 4, 12, 0, 0), 0),
+            mrs(1, hcr),
+            0xb27b_0021, // orr x1, x1, #0x20: AMO
+            msr(hcr, 1),
+            UNMASK_SERROR,
+            ISB,
+            movz(11, 2, 32), // x11 = 0x2_0000_0000, in /arm-io
+            0xf940_016c,     // ldr x12, [x11]
+            movz(2, 0x10, 32), // x2 = 0x10_0000_0000, mapped by nothing
+            0xf940_0043,     // ldr x3, [x2]
+            LOOP,
+        ];
+        let handler = [
+            mrs(4, encoding(3, 4, 5, 2, 0)),
+            mrs(5, sts),
+            mrs(6, encoding(3, 3, 15, 9, 0)),
+            mrs(7, encoding(3, 3, 15, 10, 0)),
+            mrs(8, encoding(3, 4, 4, 0, 1)),
+            msr(sts, 5),
+            mrs(10, sts),
+            WFI,
+            LOOP,
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = machine(dir.path(), &program, &handler);
+        let state = run_to_wfi(&assembled, 64);
+        assert_eq!(state.x(12), 0, "a T3 address reads 0");
+        assert_eq!(state.x(3), 0, "an unmapped address reads 0");
+        assert_eq!(state.x(4), 0xbf00_0000, "ESR_EL2: class 0x2F, IL, IDS");
+        assert_eq!(state.x(8), CODE + 11 * 4, "ELR_EL2: the instruction after the load");
+        let sts_value = state.x(5);
+        assert_ne!(sts_value & cpu::L2C_ERR_STS_ACCESS, 0);
+        assert_eq!(sts_value & cpu::L2C_ERR_STS_RECURSIVE, 0);
+        assert_ne!(sts_value & cpu::L2C_ERR_STS_SERROR, 0);
+        assert_eq!(state.x(6), 0x10_0000_0000 | 6 << 55, "a data read of core 0");
+        assert_eq!(state.x(7), 1);
+        assert_eq!(
+            state.x(10),
+            sts_value & !(cpu::L2C_ERR_STS_ACCESS | cpu::L2C_ERR_STS_RECURSIVE),
+            "the fault bits clear on a write of 1"
+        );
+        assert_eq!(state.context.el, 2);
+        assert_eq!(
+            state.system.regs[reg::SPSR_EL2] & 0x10f,
+            0x009,
+            "from EL2h with A clear"
+        );
+    }
+
+    /// N29 on a core whose `L2C_ERR_STS` has its SError bit clear: the
+    /// error registers take the fault, and no SError comes.
+    #[test]
+    fn without_the_serror_bit_the_fault_is_recorded_and_nothing_is_raised() {
+        let sts = encoding(3, 3, 15, 8, 0);
+        let program = [
+            0x1000_4000, // adr x0, #0x800
+            msr(encoding(3, 4, 12, 0, 0), 0),
+            mrs(1, encoding(3, 4, 1, 1, 0)),
+            0xb27b_0021, // orr x1, x1, #0x20: AMO
+            msr(encoding(3, 4, 1, 1, 0), 1),
+            mrs(5, sts),
+            0x9258_f8a5, // and x5, x5, #~(1 << 39)
+            msr(sts, 5),
+            UNMASK_SERROR,
+            ISB,
+            movz(2, 0x10, 32),
+            0xf940_0043, // ldr x3, [x2]
+            ISB,
+            mrs(6, sts),
+            WFI,
+            LOOP,
+        ];
+        let handler = [movz(9, 1, 0), WFI, LOOP];
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = machine(dir.path(), &program, &handler);
+        let state = run_to_wfi(&assembled, 64);
+        assert_eq!(state.x(9), 0, "no SError");
+        assert_eq!(state.pc(), CODE + 15 * 4);
+        assert_eq!(state.x(6) & cpu::L2C_ERR_STS_SERROR, 0);
+        assert_ne!(state.x(6) & cpu::L2C_ERR_STS_ACCESS, 0);
+    }
+
+    /// The image of N28: x5 holds a value, `CYC_OVRD` forces the power
+    /// down in `WFI` (bits 25:24 3), with the return disabled (bit 0) when
+    /// `lose` says so, and the core waits.
+    fn deep_wfi(lose: bool) -> Vec<u32> {
+        let cyc_ovrd = cpu::CYC_OVRD;
+        let mut program = vec![
+            movz(5, 0x1234, 0),
+            mrs(1, cyc_ovrd),
+            0xb268_0421, // orr x1, x1, #0x3000000
+        ];
+        if lose {
+            program.push(0xb240_0021); // orr x1, x1, #1
+        } else {
+            program.push(0x927f_f821); // and x1, x1, #~1
+        }
+        program.extend([msr(cyc_ovrd, 1), ISB, WFI, LOOP]);
+        program
+    }
+
+    /// N28: with the retention off, a `WFI` that waits loses the state of
+    /// the core: when it wakes it is at its reset address (the first CPU's,
+    /// the page of the entry, B5), at EL2 with every interrupt masked, its
+    /// registers and its Apple registers at their reset values. With the
+    /// retention on, as m1n1 runs it, the `WFI` keeps the state.
+    #[test]
+    fn a_wfi_that_powers_the_core_down_without_retention_wakes_at_the_reset_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = machine(dir.path(), &deep_wfi(true), &[]);
+        let state = run_to_wfi(&assembled, 64);
+        assert_eq!(state.pc(), CODE, "the reset address");
+        assert_eq!(state.x(5), 0, "the registers are lost");
+        assert_eq!(state.context.el, 2);
+        assert_eq!(state.daif, 0xf);
+        let virt = assembled.shared.virt.get().unwrap();
+        let cores = &virt.apple.as_ref().unwrap().cores;
+        assert_eq!(cores.value(0, cpu::CYC_OVRD), Some(0x200_0000), "the page's reset value");
+        assert!(!cores.loses_state_in_wfi(0));
+        // Woken, the core runs the image again from its first word.
+        let again = run_to_wfi(&assembled, 64);
+        assert_eq!(again.pc(), CODE);
+
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = machine(dir.path(), &deep_wfi(false), &[]);
+        let state = run_to_wfi(&assembled, 64);
+        let image = deep_wfi(false);
+        assert_eq!(state.pc(), CODE + (image.len() as u64 - 1) * 4, "after the WFI");
+        assert_eq!(state.x(5), 0x1234, "the state is kept");
+    }
+}
