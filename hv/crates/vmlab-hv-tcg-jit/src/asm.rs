@@ -514,6 +514,11 @@ impl Asm {
         self.op(None, true, &[0x0f, 0xaf], dst.0, src);
     }
 
+    /// `mul src`: RDX:RAX is the unsigned 128-bit product of RAX and `src`.
+    pub fn mul(&mut self, src: Rm) {
+        self.op(None, true, &[0xf7], 4, src);
+    }
+
     /// `<shift> dst, cl`.
     pub fn shift_cl(&mut self, shift: Shift, dst: Reg) {
         self.op(None, true, &[0xd3], shift as u8, Rm::Reg(dst));

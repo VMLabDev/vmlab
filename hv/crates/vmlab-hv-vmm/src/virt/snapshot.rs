@@ -43,10 +43,12 @@ fn cpu_key(id: usize) -> String {
     format!("virt/cpu{id}")
 }
 
-/// The slots of a saved CPU: the register file of version 1, with the
-/// flags as four slots of one bit, N to V, at `FLAG_SLOT`. The CPU keeps
+/// The slots of a saved CPU: the architectural slots of the register file
+/// of version 1, with the flags as four slots of one bit, N to V, at
+/// `FLAG_SLOT`. The copies after them follow from the system registers
+/// (`State::refresh`), and a snapshot does not keep them. The CPU keeps
 /// its flags lazy (card #1142), and a save computes them.
-const SAVED_SLOTS: usize = slot::COUNT + 1;
+const SAVED_SLOTS: usize = slot::ARCHITECTURAL + 1;
 const FLAG_SLOT: usize = slot::FLAGS_KIND;
 /// The slots of the CPU that follow the flags, as saved.
 const AFTER_FLAGS: usize = slot::FLAGS_B + 1;
@@ -99,11 +101,11 @@ impl SavedCpu {
     pub(crate) fn of(state: &State) -> Self {
         let nzcv = state.nzcv();
         let flags = (0..4).rev().map(|bit| u128::from(nzcv >> bit & 1));
-        let slots = state.slots[..FLAG_SLOT]
-            .iter()
-            .copied()
-            .chain(flags)
-            .chain(state.slots[AFTER_FLAGS..].iter().copied());
+        let slots = state.slots[..FLAG_SLOT].iter().copied().chain(flags).chain(
+            state.slots[AFTER_FLAGS..slot::ARCHITECTURAL]
+                .iter()
+                .copied(),
+        );
         Self {
             version: CPU_VERSION,
             model: state.system.model.name.into(),
@@ -198,7 +200,7 @@ impl SavedCpu {
         let others = self.slots[..FLAG_SLOT]
             .iter()
             .chain(&self.slots[FLAG_SLOT + 4..]);
-        let places = (0..FLAG_SLOT).chain(AFTER_FLAGS..slot::COUNT);
+        let places = (0..FLAG_SLOT).chain(AFTER_FLAGS..slot::ARCHITECTURAL);
         for (index, saved) in places.zip(others) {
             // A slot of one word has no high half: compiled code counts on
             // it (`slot::NARROW`).

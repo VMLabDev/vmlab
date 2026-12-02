@@ -22,6 +22,12 @@
 //!   grew its file system into the partition the installer expanded.
 //! - RO7 3: the serial console shows the image's first-boot setup
 //!   (`initial-setup`, which asks for a user before a login exists).
+//! - RO7 4: the network (card #1529, Z14's F3). A LAN7800 of the
+//!   description is a USB adapter in the first type C port (Z14's N20) on
+//!   the test's switch socket, whose peer is a DHCP server. The kernel's
+//!   `phy-apple-atc` and `dwc3-apple` bind both ports with no error line,
+//!   the adapter enumerates behind the DWC3, the peer acknowledges a lease
+//!   to the adapter's MAC, and NetworkManager's log in the guest names it.
 //! - RO7 7: a reboot through the agent comes back to the agent, and a
 //!   power-off ends the machine with exit 0 (the SMC of Z12).
 //! - RO7 8 and P6: a file copy runs while an online snapshot is saved; the
@@ -35,10 +41,8 @@
 //!   line of `/proc/cpuinfo` is the public line (C3, with C4 since Z22).
 //!
 //! What the machine cannot show yet, Z16-REPORT.md records with its reason:
-//! the network of RO7 4 (a distribution kernel reaches USB through the
-//! type C PHY's blocks that the machine lacks, Z14's F3) and with it `perf`
-//! from the package archive, and the framebuffer and keyboard of RO7 3 and 5,
-//! which the test prints but does not require.
+//! `perf` from the package archive, and the framebuffer and keyboard of
+//! RO7 3 and 5, which the test prints but does not require.
 //!
 //! The package is not committed. `asahi-fedora.sh` pins it by URL and
 //! sha256; the installer data lists it only for a few days, so the copy is
@@ -130,6 +134,29 @@ const PROBED: &[&str] = &[
     "235208000.serial: ttySAC2",
 ];
 
+/// The type C ports' drivers of a distribution kernel (card #1529): the
+/// PHY, the DWC3 glue and core, and the xHCI behind it, as their lines in
+/// the kernel log name them. None may print an error (RO7 4).
+const USB_DEVICES: &[&str] = &[
+    "phy-apple-atc",
+    "383000000.phy",
+    "503000000.phy",
+    "dwc3-apple",
+    "382280000.usb",
+    "502280000.usb",
+    "xhci-hcd",
+    "lan78xx",
+];
+
+/// The type C ports' devices that must have bound (RO7 4): each PHY and each
+/// DWC3, as the paths of their drivers in sysfs.
+const USB_BOUND: &[&str] = &[
+    "/sys/bus/platform/drivers/phy-apple-atc/383000000.phy",
+    "/sys/bus/platform/drivers/phy-apple-atc/503000000.phy",
+    "/sys/bus/platform/drivers/dwc3-apple/382280000.usb",
+    "/sys/bus/platform/drivers/dwc3-apple/502280000.usb",
+];
+
 /// What the serial console shows when the boot is done: the prompt of the
 /// image's `initial-setup` text menu, or a login prompt once a user exists.
 const SETUP_PROMPTS: &[&str] = &["Please make a selection from the above", "login:"];
@@ -148,9 +175,15 @@ fn resize_sizes(line: &str) -> Option<(u64, u64)> {
 /// The lines of `dmesg` that P6 refuses: a T1 device's line with a word of
 /// [`PROBE_ERRORS`], not in [`ALLOWED`].
 fn probe_errors(dmesg: &str) -> Vec<&str> {
+    device_errors(dmesg, T1_DEVICES)
+}
+
+/// The lines of the kernel log that name one of `devices` and an error,
+/// less the lines of [`ALLOWED`].
+fn device_errors<'a>(dmesg: &'a str, devices: &[&str]) -> Vec<&'a str> {
     dmesg
         .lines()
-        .filter(|line| T1_DEVICES.iter().any(|device| line.contains(device)))
+        .filter(|line| devices.iter().any(|device| line.contains(device)))
         .filter(|line| {
             let lower = line.to_lowercase();
             PROBE_ERRORS.iter().any(|word| lower.contains(word))
@@ -273,7 +306,7 @@ fn interrupts(table: &str, name: &str) -> u64 {
         .sum()
 }
 
-fn write_description(dir: &Path, fedora: &Path) -> (PathBuf, PathBuf, PathBuf) {
+fn write_description(dir: &Path, fedora: &Path, switch: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let disk = dir.join("nvme.qcow2");
     let image = fedora.join("disk.img");
     let size = std::fs::metadata(&image).unwrap().len();
@@ -288,7 +321,7 @@ fn write_description(dir: &Path, fedora: &Path) -> (PathBuf, PathBuf, PathBuf) {
                  "cmdline": ""},
         "disks": [{"id": "vmlab-ans", "path": disk, "format": "qcow2", "read_only": false,
                    "vmstate": true, "bus": "apple_nvme"}],
-        "nics": [],
+        "nics": [{"model": "lan7800", "mac": mac(), "attachment": {"kind": "stream", "socket": switch}}],
         "ports": [{"transport": "com1", "name": "console", "socket": dir.join("console.sock")},
                   {"transport": "com2", "name": "vmlab.agent.0", "socket": agent_sock}],
         "display": {"device": "apple-boot-fb", "pci": {"bus": 0, "device": 0, "function": 0},
@@ -300,6 +333,15 @@ fn write_description(dir: &Path, fedora: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let machine = dir.join("machine.json");
     std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
     (machine, serial_log, agent_sock)
+}
+
+/// The MAC of the test's USB adapter, as the description writes it.
+fn mac() -> String {
+    vmlab_hv_tests::TEST_MAC
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(":")
 }
 
 /// The proof of row Z16 (above).
@@ -323,7 +365,10 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         .prefix("hv-s1-apple-z16-")
         .tempdir()
         .unwrap();
-    let (machine, serial_log, agent_sock) = write_description(dir.path(), &fedora);
+    // The peer of the USB adapter: the switch socket's DHCP server (RO7 4).
+    let switch = dir.path().join("switch.sock");
+    let peer = vmlab_hv_tests::tcp_peer::TcpPeer::bind(&switch, 0).expect("the test peer");
+    let (machine, serial_log, agent_sock) = write_description(dir.path(), &fedora, &switch);
     let control_path = dir.path().join("control.sock");
     let hv_log = dir.path().join("hv.log");
     let log_file = std::fs::File::create(&hv_log).unwrap();
@@ -414,6 +459,66 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         "P6: the feature line is the public line: {features:?}"
     );
     eprintln!("RO7 10, P6: 8 CPUs, each with the feature line of apple-m1");
+
+    // RO7 4: the network through the USB adapter in the first type C port.
+    let usb = ok(
+        &mut agent,
+        "dmesg | grep -iE 'atc|dwc3|xhci|lan78|usb|tps6598|cd321x' || true",
+    );
+    eprintln!("RO7 4: the kernel's lines of the type C ports\n{usb}");
+    while peer.report().leased_to.is_none() {
+        if run.ended() {
+            panic!(
+                "RO7 4: the machine ended before the peer gave a lease\n{}",
+                run.diagnostics()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert_eq!(
+        peer.report().leased_to,
+        Some(vmlab_hv_tests::TEST_MAC),
+        "RO7 4: the lease went to the adapter's MAC"
+    );
+    let lease_ip = vmlab_hv_tests::switch::LEASE_IP;
+    let logged = ok(
+        &mut agent,
+        &format!(
+            "until journalctl -b -u NetworkManager | grep -q 'address={lease_ip}'; do sleep 1; done; \
+             journalctl -b -u NetworkManager | grep 'address={lease_ip}' | head -n 1"
+        ),
+    );
+    eprintln!("RO7 4: the guest's log has the lease: {}", logged.trim());
+    let dmesg = ok(&mut agent, "dmesg");
+    let errors = device_errors(&dmesg, USB_DEVICES);
+    assert!(
+        errors.is_empty(),
+        "RO7 4: error lines of the type C ports' drivers:\n{}",
+        errors.join("\n")
+    );
+    for path in USB_BOUND {
+        ok(&mut agent, &format!("test -e {path}"));
+    }
+    let nic = ok(
+        &mut agent,
+        &format!(
+            "for n in /sys/class/net/*; do if [ \"$(cat $n/address)\" = {} ]; then \
+             basename $(readlink $n/device/driver); readlink -f $n/device; fi; done",
+            mac()
+        ),
+    );
+    assert!(
+        nic.contains("lan78xx"),
+        "RO7 4: the adapter's driver: {nic}"
+    );
+    assert!(
+        nic.contains("382280000.usb"),
+        "RO7 4: the adapter is behind the first DWC3: {nic}"
+    );
+    eprintln!(
+        "RO7 4: both PHYs and both DWC3s bound with no error line, the adapter on lan78xx behind 382280000.usb, the lease acknowledged at {:.1} s",
+        run.secs()
+    );
 
     // RO7 2.
     let root = ok(&mut agent, "findmnt -n -o SOURCE /");
