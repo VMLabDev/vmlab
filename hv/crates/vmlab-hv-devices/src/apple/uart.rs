@@ -26,7 +26,14 @@
 //!   and `UCON` an enable bit for each. The transmit threshold status is
 //!   set by each byte written to `UTXH`: the FIFO empties at once, so it
 //!   crosses its threshold at once (the port's transmit interrupt is an
-//!   edge, so Linux writes the first bytes itself). The receive timeout
+//!   edge, so Linux writes the first bytes itself). On the wire the FIFO
+//!   drains after the bytes are written, so a crossing is never lost to a
+//!   clear that the driver writes after it wrote the bytes: bytes written
+//!   while the status is set owe one more crossing, which a write that
+//!   clears the status raises again at once (card Z22: OpenBSD's
+//!   `exuart_s5l_intr` refills the FIFO and then writes back the status it
+//!   read, and its console stopped after the first sixteen bytes of a
+//!   userland write; W7, `sys/dev/fdt/exuart.c`). The receive timeout
 //!   status is set when bytes arrive, and stays set after a clear while the
 //!   FIFO still holds bytes. The receive threshold status is never set:
 //!   the timeout serves every byte. The line is high while a status bit
@@ -93,6 +100,10 @@ struct State {
     ubrdiv: u32,
     ufracval: u32,
     rx: VecDeque<u8>,
+    /// Bytes were written to `UTXH` while `TXTHRESH` was set: their
+    /// crossing is still to come (card Z22).
+    #[serde(default)]
+    tx_owed: bool,
 }
 
 /// A Samsung-type UART of the M1.
@@ -206,6 +217,10 @@ impl S5lUart {
             }
             UTRSTAT => {
                 state.utrstat &= !(value & UTRSTAT_INTERRUPTS);
+                if value & UTRSTAT_TXTHRESH != 0 && state.tx_owed {
+                    state.tx_owed = false;
+                    state.utrstat |= UTRSTAT_TXTHRESH;
+                }
                 if !state.rx.is_empty() {
                     state.utrstat |= UTRSTAT_RXTO;
                 }
@@ -214,6 +229,9 @@ impl S5lUart {
                 // A failed write loses the byte, as a UART with no cable.
                 let _ = self.out.write_all(&[value as u8]);
                 let _ = self.out.flush();
+                if self.state.utrstat & UTRSTAT_TXTHRESH != 0 {
+                    self.state.tx_owed = true;
+                }
                 self.state.utrstat |= UTRSTAT_TXTHRESH;
             }
             UBRDIV => state.ubrdiv = value,

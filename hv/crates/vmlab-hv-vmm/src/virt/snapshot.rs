@@ -89,6 +89,10 @@ pub(crate) struct SavedCpu {
     /// none, and both are off there.
     #[serde(default)]
     gxf: Vec<u64>,
+    /// An SError that the machine raised and the CPU has not taken yet
+    /// (phase asahi N29, card Z22). A snapshot from before it has none.
+    #[serde(default)]
+    serror: bool,
 }
 
 impl SavedCpu {
@@ -132,6 +136,7 @@ impl SavedCpu {
             } else {
                 Vec::new()
             },
+            serror: state.serror,
         }
     }
 
@@ -215,6 +220,7 @@ impl SavedCpu {
         state.daif = self.daif;
         state.il = self.il;
         state.pstate13 = self.pstate13;
+        state.serror = self.serror;
         for (row, (_, value)) in rows.into_iter().zip(&self.regs) {
             state.system.regs[row] = *value;
         }
