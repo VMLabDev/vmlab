@@ -962,8 +962,10 @@ fn linux_reaches_the_initramfs_shell_at_1_2_and_8_vcpus_and_a_watchdog_reboot_co
 }
 
 /// The feature line of Linux on an M1 (phase 3d, "The M1 machine"), less
-/// what `apple-m1` lacks of it (C8): pointer authentication (`paca`,
-/// `pacg`, C4).
+/// pointer authentication (`paca`, `pacg`): `apple-m1` has it since card
+/// Z22 (C4, N30), and the test kernel, built from allnoconfig (P7), has
+/// no `CONFIG_ARM64_PTR_AUTH` and does not print it. The distribution
+/// kernel of `s1_apple_acceptance.rs` prints the whole line.
 const M1_FEATURES: &str = "fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp \
      cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 asimddp sha512 asimdfhm dit uscat ilrcpc flagm \
      ssbs sb dcpodp flagm2 frint";

@@ -18,7 +18,10 @@
 # and the small guest of scripts/asahi-kvm-guest.sh. Card Z16 adds, with
 # the agent given, the disk of the Fedora Asahi Remix package with the agent
 # in its root and the Mach-O that boots it (scripts/asahi-fedora.sh, the
-# Linux 7.3.7 tree of the stage z12 and U-Boot). Nothing is committed.
+# Linux 7.3.7 tree of the stage z12 and U-Boot). Its package is pinned by
+# URL and sha256 in that script and kept in <directory>/fedora, which the
+# gate's cache keeps: once a copy is there, no run downloads it again, and
+# each run checks its sha256. Nothing is committed.
 #
 # Usage: hv/scripts/asahi-g1.sh <directory> [linux-aarch64 agent]
 # Prints the directory `inputs` in it, with m1n1.macho, proxyclient,

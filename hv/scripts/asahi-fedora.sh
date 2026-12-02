@@ -9,8 +9,11 @@
 # The package (`fedora-44-minimal-<date>.zip` of
 # https://fedora-asahi-remix.org/installer_data.json) is pinned by name and
 # sha256. The installer data lists only the newest builds, so the URL works
-# for a few days and the cache holds the copy after that (Z14's F4):
-# FEDORA_ASAHI_PACKAGE names a copy of it to take instead of the URL.
+# for a few days and the cache holds the copy after that (Z14's F4): a
+# package in the directory given whose sha256 is the pinned one is used as it
+# is, and FEDORA_ASAHI_PACKAGE names a copy of it to take instead of the URL.
+# `just ci::hv-gate` gives `asahi-g1/fedora` of its cache directory, where the
+# copy is kept, so the gate does not download it.
 #
 # The disk, in blocks of 4096 bytes as the M1's own: the three partitions of
 # the package (the installer data's `partitions`), in that order from block

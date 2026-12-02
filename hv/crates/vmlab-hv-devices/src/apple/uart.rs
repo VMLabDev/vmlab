@@ -34,7 +34,14 @@
 //!   and `UCON` an enable bit for each. The transmit threshold status is
 //!   set when the transmit FIFO is empty after a byte written to `UTXH`, or
 //!   when `transmit` empties it (the port's transmit interrupt is an edge,
-//!   so Linux writes the first bytes itself). The receive timeout
+//!   so Linux writes the first bytes itself). On the wire the FIFO
+//!   drains after the bytes are written, so a crossing is never lost to a
+//!   clear that the driver writes after it wrote the bytes: a crossing
+//!   while the status is set is owed, and a write that clears the status
+//!   raises it again at once (card Z22: OpenBSD's `exuart_s5l_intr` refills
+//!   the FIFO and then writes back the status it read, and its console
+//!   stopped after the first sixteen bytes of a userland write; W7,
+//!   `sys/dev/fdt/exuart.c`). The receive timeout
 //!   status is set when bytes arrive, and stays set after a clear while the
 //!   FIFO still holds bytes. The receive threshold status is never set:
 //!   the timeout serves every byte. The line is high while a status bit
@@ -108,6 +115,10 @@ struct State {
     /// older release has none.
     #[serde(default)]
     tx: VecDeque<u8>,
+    /// The transmit FIFO crossed its threshold while `TXTHRESH` was set:
+    /// that crossing is still to come (card Z22).
+    #[serde(default)]
+    tx_owed: bool,
 }
 
 /// A Samsung-type UART of the M1.
@@ -195,9 +206,18 @@ impl S5lUart {
         }
         let _ = self.out.flush();
         if self.state.tx.is_empty() {
-            self.state.utrstat |= UTRSTAT_TXTHRESH;
+            self.cross_threshold();
         }
         self.update();
+    }
+
+    /// The transmit FIFO crosses its threshold: the status is set, and a
+    /// crossing while it is set already is owed (card Z22).
+    fn cross_threshold(&mut self) {
+        if self.state.utrstat & UTRSTAT_TXTHRESH != 0 {
+            self.state.tx_owed = true;
+        }
+        self.state.utrstat |= UTRSTAT_TXTHRESH;
     }
 
     /// A byte for the host: at once while the host end takes it, else into
@@ -223,7 +243,7 @@ impl S5lUart {
             self.state.tx.push_back(byte);
         }
         if self.state.tx.is_empty() {
-            self.state.utrstat |= UTRSTAT_TXTHRESH;
+            self.cross_threshold();
         }
     }
 
@@ -293,6 +313,10 @@ impl S5lUart {
             }
             UTRSTAT => {
                 state.utrstat &= !(value & UTRSTAT_INTERRUPTS);
+                if value & UTRSTAT_TXTHRESH != 0 && state.tx_owed {
+                    state.tx_owed = false;
+                    state.utrstat |= UTRSTAT_TXTHRESH;
+                }
                 if !state.rx.is_empty() {
                     state.utrstat |= UTRSTAT_RXTO;
                 }

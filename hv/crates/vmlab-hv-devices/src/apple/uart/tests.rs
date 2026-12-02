@@ -190,6 +190,9 @@ fn a_byte_the_host_end_refuses_waits_in_the_transmit_fifo_and_leaves_later() {
     write(&mut uart, UCON, UCON_TXTHRESH_ENA);
     write(&mut uart, UTXH, u32::from(b'a'));
     write(&mut uart, UTXH, u32::from(b'b'));
+    // 'b' crossed while the status was set: the first clear raises it again
+    // (card Z22), the second leaves it clear.
+    write(&mut uart, UTRSTAT, UTRSTAT_TXTHRESH);
     write(&mut uart, UTRSTAT, UTRSTAT_TXTHRESH);
     assert!(!high(&line));
     // The host end is full: the bytes wait, as Linux's `tx_chars` writes
@@ -285,4 +288,46 @@ fn a_host_socket_reader_that_falls_behind_loses_no_byte() {
         uart.transmit();
     }
     assert_eq!(received, sent);
+}
+
+#[test]
+fn a_crossing_is_not_lost_to_a_clear_written_after_a_refill() {
+    // W7, OpenBSD's exuart.c: `exuart_start` writes up to sixteen bytes and
+    // enables the transmit threshold; `exuart_s5l_intr` reads UTRSTAT,
+    // refills the FIFO from the handler, and only then writes back the
+    // status it read. On the wire the refill drains after that write, so
+    // the next interrupt comes (card Z22).
+    let (mut uart, sink) = uart();
+    let line = Arc::new(Line::default());
+    uart.set_irq(line.clone());
+    let high = |line: &Line| line.0.load(std::sync::atomic::Ordering::SeqCst);
+    write(
+        &mut uart,
+        UTRSTAT,
+        UTRSTAT_TXTHRESH | UTRSTAT_RXTHRESH | UTRSTAT_RXTO,
+    );
+    for byte in b"0123456789abcdef" {
+        write(&mut uart, UTXH, u32::from(*byte));
+    }
+    write(&mut uart, UCON, UCON_TXTHRESH_ENA);
+    assert!(high(&line));
+    // The handler: read, refill, write back what it read.
+    let status = read(&mut uart, UTRSTAT);
+    for byte in b"ghij" {
+        write(&mut uart, UTXH, u32::from(*byte));
+    }
+    write(&mut uart, UTRSTAT, status);
+    assert!(high(&line), "the refill's crossing is still to come");
+    // The next interrupt: nothing more to send, so the driver turns the
+    // enable off, then writes back the status.
+    let status = read(&mut uart, UTRSTAT);
+    write(&mut uart, UCON, 0);
+    write(&mut uart, UTRSTAT, status);
+    assert!(!high(&line));
+    assert_eq!(
+        read(&mut uart, UTRSTAT) & UTRSTAT_TXTHRESH,
+        0,
+        "no crossing owed"
+    );
+    assert_eq!(&*sink.0.lock(), b"0123456789abcdefghij");
 }
