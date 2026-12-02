@@ -14,13 +14,35 @@ from harness import WORK, ScenarioFailed
 # it a localhost display; this one dials it, reads the RFB banner and records
 # both, which is everything a real viewer would do before drawing a window.
 FAKE_VIEWER = """#!/usr/bin/env python3
-import re, socket, sys
+import os, re, socket, sys
 target = sys.argv[-1]
 host, num = re.match(r"(.+):(\\d+)$", target).groups()
 port = int(num) + 5900 if int(num) < 5900 else int(num)
 banner = socket.create_connection((host, port), timeout=10).recv(12)
-with open(sys.argv[0] + ".seen", "a") as f:
-    f.write(f"{target} {banner.decode(errors='replace')}\\n")
+with open(os.path.join(os.path.dirname(sys.argv[0]), "viewer.seen"), "a") as f:
+    f.write(f"vnc {target} {banner.decode(errors='replace')}\\n")
+"""
+
+# A stand-in for `vmlab-hv-viewer`, which a vmlab-hv machine prefers over any
+# VNC viewer and which the e2e image installs (the real one needs a GUI
+# display the container has not got). It connects to the `--display` socket
+# it is given, waiting for it as the real viewer does, and records it.
+FAKE_NATIVE_VIEWER = """#!/usr/bin/env python3
+import os, socket, sys, time
+args = sys.argv[1:]
+display = args[args.index("--display") + 1]
+machine = args[args.index("--machine") + 1]
+deadline = time.monotonic() + 10
+while True:
+    try:
+        socket.socket(socket.AF_UNIX).connect(display)
+        break
+    except OSError:
+        if time.monotonic() > deadline:
+            raise
+        time.sleep(0.2)
+with open(os.path.join(os.path.dirname(sys.argv[0]), "viewer.seen"), "a") as f:
+    f.write(f"native {machine} {display}\\n")
 """
 
 
@@ -199,7 +221,9 @@ def guest(h):
     fake.mkdir()
     (fake / "vncviewer").write_text(FAKE_VIEWER)
     (fake / "vncviewer").chmod(0o755)
-    seen = fake / "vncviewer.seen"
+    (fake / "vmlab-hv-viewer").write_text(FAKE_NATIVE_VIEWER)
+    (fake / "vmlab-hv-viewer").chmod(0o755)
+    seen = fake / "viewer.seen"
     path = {"PATH": f"{fake}:{os.environ['PATH']}"}
 
     with h.lab("unsupported-guest") as lab:
@@ -209,17 +233,31 @@ def guest(h):
         # console.viewer: `gui = true` opened the viewer on `up`, and
         # `vmlab console` opens another.
         def viewer():
-            assert "opened a viewer for lin01" in up.text, up.text
-            h.wait_until(lambda: seen.exists() and "RFB" in seen.read_text(), timeout=20, what="the gui viewer")
-            first = seen.read_text().count("RFB")
+            # The native viewer says `launched <binary> for <lab>/lin01`, and
+            # a VNC viewer `gui: opened a viewer for lin01` on `up` and
+            # `opened <lab>/lin01 in a viewer` on `vmlab console`.
+            def launched(text, vnc):
+                return vnc in text or any(
+                    line.startswith("launched ") and line.endswith(" for e2e-unsupported-guest/lin01")
+                    for line in text.splitlines())
+
+            assert launched(up.text, "opened a viewer for lin01"), up.text
+            # vmlab-hv's native viewer comes first, and a VNC viewer only
+            # when vmlab finds none: either stand-in counts as a launch.
+            def launches():
+                return len(seen.read_text().splitlines()) if seen.exists() else 0
+
+            h.wait_until(lambda: launches() > 0, timeout=20, what="the gui viewer")
+            first = launches()
             c = h.run(["vmlab", "console", "lin01"], cwd=lab, env=path, timeout=60)
-            assert "in a viewer" in c.out, c.out
-            h.wait_until(lambda: seen.read_text().count("RFB") > first, timeout=20, what="the console viewer")
+            assert launched(c.out, "in a viewer"), c.out
+            h.wait_until(lambda: launches() > first, timeout=20, what="the console viewer")
+            assert "native lin01 " in seen.read_text(), seen.read_text()
             return True
 
         h.check("console.viewer", viewer,
-                "a stand-in `vncviewer` on PATH was launched by `up` (gui = true) and by `vmlab console`, "
-                "and read an RFB banner from the display it was given (no real GUI display in the container)")
+                "a stand-in `vmlab-hv-viewer` on PATH was launched by `up` (gui = true) and by `vmlab console`, "
+                "and connected to the machine's display socket (no real GUI display in the container)")
 
         # share.smb1: the SMB1 dialect, mounted by vmlab with vers=1.0.
         def smb1():
