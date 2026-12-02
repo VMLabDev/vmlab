@@ -1386,9 +1386,11 @@ pub static V8_5_PAUTH: CpuModel = CpuModel {
 /// `ID_AA64ISAR1_EL1` (the bits 11 to 8 and 31 to 28), FEAT_PAuth with an
 /// IMPLEMENTATION DEFINED algorithm and no PAuth2 or FPAC, which Linux
 /// prints as `paca` and `pacg`. The algorithm of the real chip is Apple's
-/// and is not documented (X1): the model computes QARMA5, the function of
-/// `vmlab-v8.5-pauth`, and a guest cannot tell, since it makes and checks
-/// its codes on the same CPU (C4). No open text lists the ID register
+/// and is not documented (X1): the model computes a function of ours,
+/// `helpers::pauth::folded_multiply`, and a guest cannot tell, since it
+/// makes and checks its codes on the same CPU (C4). Not QARMA5: in software
+/// it doubled the boot of a Fedora kernel, which signs nearly every return
+/// address (card Z22, F3). No open text lists the ID register
 /// values of an M1 (C2), so each field that the line does not show is
 /// ours: 40 bits of physical address and 16 bits of ASID, the debug
 /// counts and the cache type of the table. `AIDR_EL1` (W1, "System
@@ -1464,7 +1466,7 @@ pub static APPLE_M1_ICESTORM: CpuModel = CpuModel {
         .with(Extensions::EL2)
         .with(Extensions::GXF)
         .with(Extensions::GICV3_VCPU),
-    pac: Some(crate::helpers::pauth::PacFunction::Qarma5),
+    pac: Some(crate::helpers::pauth::PacFunction::FoldedMultiply),
 };
 
 /// The Firestorm core of `apple-m1`.
@@ -1477,7 +1479,7 @@ pub static APPLE_M1_FIRESTORM: CpuModel = CpuModel {
         .with(Extensions::EL2)
         .with(Extensions::GXF)
         .with(Extensions::GICV3_VCPU),
-    pac: Some(crate::helpers::pauth::PacFunction::Qarma5),
+    pac: Some(crate::helpers::pauth::PacFunction::FoldedMultiply),
 };
 
 /// The sets of card Y8 (phase-aarch64-v8x L4 to L8).
