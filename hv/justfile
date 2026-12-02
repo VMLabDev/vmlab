@@ -441,6 +441,24 @@ asahi-z17 dir='target/asahi-z17':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_Z17_LINUX="$boot" cargo test --release -p vmlab-hv-tests --test s1_apple the_text_console_shows -- --nocapture --test-threads 1
 
+# Run the proof of asahi Z16: the Fedora Asahi Remix package (pinned by sha256, hv/scripts/asahi-fedora.sh) on a GPT disk of the ANS2 with the linux-aarch64 agent in its root, booted by m1n1 v1.9.9 with the Linux 7.3.7 tree of the J274 and U-Boot 2025.10 (P7) through GRUB to agent ready on apple-m1 at 8 vCPUs, then P6 and the machine half of the checklist of raspi:RO7
+[group('test')]
+asahi-z16 dir='target/asahi-z16':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	linux=$(scripts/asahi-linux.sh "{{dir}}/linux" "$src/build/m1n1.macho" z12)
+	[ -n "$linux" ] && [ -s "$linux" ] || exit 1
+	dtb="$(dirname "$linux")/t8103-j274.dtb"
+	scripts/asahi-uboot.sh "{{dir}}/u-boot" "$src/build/m1n1.macho" "$dtb" >/dev/null
+	(cd .. && ./guest/build-agent.sh linux-aarch64)
+	fedora=$(scripts/asahi-fedora.sh "{{dir}}/fedora" "$src/build/m1n1.macho" "$dtb" "{{dir}}/u-boot/u-boot-nodtb.bin.gz" "$(cd .. && pwd)/guest/dist/agent/linux-aarch64/vmlab-agent")
+	[ -n "$fedora" ] && [ -s "$fedora/disk.img" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_TEST_RASPI_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_FEDORA="$fedora" cargo test --release -p vmlab-hv-tests --test s1_apple_acceptance -- --nocapture --test-threads 1
+
 # Run the proof of asahi Z20: m1n1 v1.9.9, the 16K Linux with KVM and the small guest kvm-guest in its initramfs, built from their pinned sources in dir (P7); on apple-m1 at EL2, KVM runs the guest at EL1 under stage 2, through its stage 2 faults, two MMIO exits and its PSCI call
 [group('test')]
 asahi-z20 dir='target/asahi-z20':
