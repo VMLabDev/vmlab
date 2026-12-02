@@ -596,6 +596,7 @@ pub async fn push(
     source: Option<String>,
     prerelease: bool,
     lab: String,
+    upload_limit: Option<u64>,
 ) -> Result<Value, CommandError> {
     let resolved = tokio::task::spawn_blocking(move || -> Result<_> {
         let (arch, name, version) = parse_version_ref(&reference)?;
@@ -637,6 +638,7 @@ pub async fn push(
     ));
 
     let log = op_sink(sup.clone(), lab.clone(), arch.clone(), name.clone(), "push");
+    let ops = sup.template_ops.clone();
     tokio::spawn(async move {
         let _guard = guard;
         log(format!("pushing {arch}/{name}@{version} to {target}\n"));
@@ -645,6 +647,12 @@ pub async fn push(
             // config that does not load fails the push.
             let host_cfg = crate::config::host::HostConfig::load_default()
                 .context("the host config is unreadable")?;
+            // The push's own `--limit`, else the host's `oci_upload_limit`.
+            let limit = upload_limit.or(host_cfg.oci_upload_limit);
+            ops.set_upload_limit(&lab, &arch, &name, limit);
+            for line in limit_notes(limit, host_cfg.oci_chunk_size) {
+                log(format!("{line}\n"));
+            }
             crate::template::oci_bridge::push(
                 &resolved.dir,
                 &target,
@@ -652,6 +660,7 @@ pub async fn push(
                 &arch,
                 source.as_deref(),
                 Some(moving_tag),
+                limit,
             )
             .await
         };
@@ -683,6 +692,28 @@ pub async fn push(
         }
     });
     Ok(started)
+}
+
+/// What a push's log says of its speed limit: the limit, and a warning when
+/// one chunk at that rate outlasts the ten minutes after which GHCR drops an
+/// upload session.
+fn limit_notes(limit: Option<u64>, chunk_size: u64) -> Vec<String> {
+    let Some(rate) = limit else {
+        return Vec::new();
+    };
+    let mut notes = vec![format!(
+        "upload limit {}",
+        crate::config::rate::describe(rate)
+    )];
+    let seconds = chunk_size / rate.max(1);
+    if seconds > 600 {
+        notes.push(format!(
+            "warning: one chunk of up to {chunk_size} bytes takes up to {} minutes at this limit; \
+             a registry such as GHCR drops an upload session after 10 — lower `oci_chunk_size`",
+            seconds.div_ceil(60)
+        ));
+    }
+    notes
 }
 
 /// `store.stop_push`: abort a running push, the counterpart of
@@ -804,6 +835,19 @@ pub fn namespace_remove(namespace: String) -> Result<Value, CommandError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_push_log_names_its_limit_and_a_chunk_too_slow_for_it() {
+        assert!(limit_notes(None, 512 << 20).is_empty());
+        assert_eq!(
+            limit_notes(Some(6_250_000), 512 << 20),
+            vec!["upload limit 50 Mbit/s".to_string()]
+        );
+        // 512 MiB at 1 Mbit/s is over an hour.
+        let notes = limit_notes(Some(125_000), 512 << 20);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[1].contains("lower `oci_chunk_size`"), "{notes:?}");
+    }
 
     #[test]
     fn family_filter_matching() {

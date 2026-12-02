@@ -7,6 +7,7 @@ pub mod host;
 pub mod hypervisor;
 pub mod model;
 pub mod projection;
+pub mod rate;
 pub(crate) mod sources;
 pub mod validate;
 

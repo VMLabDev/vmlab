@@ -281,4 +281,8 @@ pub struct RunningOp {
     /// The build VM's `<lab>/<vm>` reference while `vmlab vm screenshot`,
     /// `vmlab console` and `vmlab vm sendkeys` can reach it (§6.1).
     pub machine: Option<String>,
+    /// The speed limit a push runs under, in bytes per second; `None` for a
+    /// build and for a push with no limit.
+    #[serde(default)]
+    pub upload_limit: Option<u64>,
 }

@@ -8,6 +8,21 @@ type HostDoc {
   @children("gpu") gpus: list<HostGpu>
 }
 
+// A rate per second, counted in bits: `50Mbit` is 50 Mbit/s, `6MiB` is
+// 6 MiB/s (`oci_upload_limit`).
+@unit("bit", 1)
+@unit("kbit", 1000)
+@unit("Mbit", 1000 * 1000)
+@unit("Gbit", 1000 * 1000 * 1000)
+@unit("B", 8)
+@unit("KiB", 8 * 1024)
+@unit("MiB", 8 * 1024 * 1024)
+@unit("GiB", 8 * 1024 * 1024 * 1024)
+@unit("kB", 8 * 1000)
+@unit("MB", 8 * 1000 * 1000)
+@unit("GB", 8 * 1000 * 1000 * 1000)
+type ByteRate = i64
+
 @block("host")
 type HostConfig {
   @doc("Trusted first_boot_script publishers: exact registry/repository, or namespace ending in /; default: ghcr.io/vmlabdev/vmlab-templates/. Replaces defaults; [] trusts none. No tags or wildcards.")
@@ -38,6 +53,8 @@ type HostConfig {
   fastpath: utf8?
   @doc("OCI layer chunk size for template push; default `512MiB`")
   oci_chunk_size: std.ByteSize?
+  @doc("Speed limit of template pushes, a rate per second over every upload of a push and every push the daemon runs at once: bits as `bit`, `kbit`, `Mbit`, `Gbit` (`50Mbit` is 50 Mbit/s), or bytes as `B`, `KiB`, `MiB`, `GiB`, `kB`, `MB`, `GB` (`6MiB` is 6 MiB/s); a bare number is bits; `vmlab template push --limit` overrides it; default: no limit")
+  oci_upload_limit: ByteRate?
   @doc("Directory holding config-weave guest binaries; default `~/.local/share/config-weave/bin`")
   config_weave_bin_dir: utf8?
   @doc("Workspace syncer per-file size guard; a larger file is refused by name; default `256MiB`")
