@@ -136,7 +136,13 @@ impl TemplateOps {
         }
     }
 
-    pub(super) fn set_upload_limit(&self, lab: &str, arch: &str, template: &str, limit: Option<u64>) {
+    pub(super) fn set_upload_limit(
+        &self,
+        lab: &str,
+        arch: &str,
+        template: &str,
+        limit: Option<u64>,
+    ) {
         let mut ops = self.inner.lock_recover();
         if let Some(op) = ops.get_mut(&(lab.to_string(), arch.to_string(), template.to_string())) {
             op.upload_limit = limit;

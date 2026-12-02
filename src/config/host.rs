@@ -1023,7 +1023,10 @@ gpu "Nvidia2" { address = "0000:05:00.0"  keepawake = "off" }
     fn a_bad_upload_limit_is_refused_at_load() {
         for rate in ["0", "4bit"] {
             let err = host_err(&format!("host {{ oci_upload_limit = {rate} }}\n"));
-            assert!(err.contains("config.wcl:2:8: `oci_upload_limit`"), "{rate}: {err}");
+            assert!(
+                err.contains("config.wcl:2:8: `oci_upload_limit`"),
+                "{rate}: {err}"
+            );
         }
         // A unit the rate does not have, and a negative rate.
         for rate in ["5km", "-5Mbit"] {

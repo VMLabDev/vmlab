@@ -689,7 +689,12 @@ fn status_table(rows: &[RunningOp]) -> String {
         r.upload_limit
             .map_or_else(|| "-".to_string(), crate::config::rate::describe)
     };
-    let limit_w = rows.iter().map(|r| limit(r).len()).max().unwrap_or(0).max(5);
+    let limit_w = rows
+        .iter()
+        .map(|r| limit(r).len())
+        .max()
+        .unwrap_or(0)
+        .max(5);
     let mut out = format!(
         "{:<what_w$} {:<5} {:<lab_w$} {:<20} {:<limit_w$} MACHINE\n",
         "TEMPLATE", "OP", "LAB", "STARTED", "LIMIT"

@@ -4224,7 +4224,10 @@ mod tests {
     /// A registry that takes blob uploads: `POST` opens a session, `PUT`
     /// reads the `Content-Length` body and answers 201. It counts the body
     /// bytes it has received.
-    async fn uploading_registry() -> (std::net::SocketAddr, std::sync::Arc<std::sync::atomic::AtomicU64>) {
+    async fn uploading_registry() -> (
+        std::net::SocketAddr,
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ) {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
         let received = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -4325,10 +4328,9 @@ mod tests {
     #[tokio::test]
     async fn an_unlimited_upload_is_not_held() {
         let (addr, received) = uploading_registry().await;
-        let transport =
-            HttpTransport::with_limits(addr.to_string(), Credential::Anonymous, QUICK)
-                .unwrap()
-                .limited(None);
+        let transport = HttpTransport::with_limits(addr.to_string(), Credential::Anonymous, QUICK)
+            .unwrap()
+            .limited(None);
         let started = std::time::Instant::now();
         transport
             .put_blob("acme/base", "sha256:aa", vec![1u8; 3 * 1024 * 1024])

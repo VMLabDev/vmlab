@@ -50,7 +50,10 @@ pub fn parse(text: &str) -> Result<u64, String> {
             .map(|(_, f)| *f)
             .ok_or_else(|| {
                 let names: Vec<_> = UNITS.iter().map(|(n, _)| *n).collect();
-                format!("`{text}`: unknown unit `{unit}`; use one of {}", names.join(", "))
+                format!(
+                    "`{text}`: unknown unit `{unit}`; use one of {}",
+                    names.join(", ")
+                )
             })?
     };
     let bits = magnitude * factor;
