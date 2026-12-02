@@ -227,3 +227,41 @@ fn an_emulated_aarch64_guest_mounts_a_share_and_runs_a_program_from_it() {
     exec(&guest, &mut agent, &format!("{BUSYBOX} umount /mnt/work"));
     guest.quit_and_exit_zero();
 }
+
+#[test]
+fn zz_debug_1515() {
+    let assets = probe_assets_aarch64();
+    if let Some(reason) = assets.skip_reason() {
+        eprintln!("skipping: {reason}");
+        return;
+    }
+    let mut spec = MachineSpec::idle("s1-aarch64-debug");
+    spec.aarch64 = true;
+    let mut guest = vmlab_hv_tests::launch(&spec, &assets);
+    let container = spec.container_spec();
+    let mut ctl =
+        CtlClient::connect(&guest.ctl_sock, Duration::from_secs(60)).expect("connect the ctl port");
+    ctl.send_spec(&container).expect("send spec");
+    ctl.wait_event(&container, BOOT, |e| matches!(e, CtlEvent::Idle), |_| {}, || guest.diagnostics("idle"));
+    let mut agent = AgentClient::connect(&guest.agent_sock, BOOT).expect("agent handshake");
+    for argv in [
+        vec![BUSYBOX, "uname", "-m"],
+        vec![BUSYBOX, "sh", "-c", "echo $PATH; command -v uname; /.vmlab/busybox ls -l /bin/uname /bin/busybox /bin/sh"],
+        vec![BUSYBOX, "sh", "-c", "/.vmlab/busybox uname -m"],
+        vec![BUSYBOX, "sh", "-c", "/.vmlab/busybox head -c 20 /bin/busybox | /.vmlab/busybox od -c"],
+        vec![BUSYBOX, "sh", "-c", "uname -m"],
+        vec![BUSYBOX, "sh", "-c", "uname -m; echo rc=$?"],
+        vec![BUSYBOX, "ash", "/bin/busybox"],
+        vec![BUSYBOX, "sh", "-c", "/.vmlab/busybox dmesg | /.vmlab/busybox tail -n 30"],
+    ] {
+        let out = agent.exec(&argv, Duration::from_secs(120)).unwrap();
+        eprintln!(
+            "DBG {:?} => {}\nstdout: {}\nstderr: {}",
+            argv,
+            out.exit_code,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    guest.quit_and_exit_zero();
+}
