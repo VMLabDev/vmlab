@@ -154,8 +154,8 @@ one clean pass of every item at a recorded exit 0.
   three binding lines of `PROBED`, the counts of the AIC's IRQs, the IPIs
   and the timer's FIQ moving under load, a 256 MiB copy with its sum across
   an online snapshot's save and load and across a reboot.
-- `ci::hv-gate`: see "The gate" below. The row's "`ci::hv-gate` green" is
-  met by keeping this test out of the gate, not by running it there.
+- `ci::hv-gate`: see "The gate" below. Since card #1519 the gate runs this
+  test.
 
 ### The checklist of `raspi:RO7`, less its line 6
 
@@ -166,7 +166,7 @@ one clean pass of every item at a recorded exit 0.
 | 3 | the serial console shows the prompt of the image's `initial-setup` text menu ("Please make a selection from the above"), which asks for a user before any login exists; the test waits for it or for `login:` | holds on the serial console as the image designs it; the framebuffer is not checked (headless bar) |
 | 4 | no network: a distribution kernel reaches USB through the type C PHY's blocks, which the machine lacks (`phy-apple-atc ... -2`, Z14 F3) | does not hold, by the design's scope |
 | 5 | the framebuffer and keyboard are the seam of Z17, not of a headless boot | not checked |
-| 7 | `reboot` (through the agent) comes back to the agent, `poweroff` ends the machine with exit 0 | holds in runs 4 and 8; not in runs 5 and 7 (F10) |
+| 7 | `reboot` (through the agent) comes back to the agent, `poweroff` ends the machine with exit 0 | holds in runs 4 and 8; not in runs 5 and 7 (F10, fixed by card #1519) |
 | 8 | a snapshot during a copy, its load, the copy ends with the right sum | holds |
 | 9 | the agent answers and runs commands | holds |
 | 10 | `nproc` is 8 | holds |
@@ -242,24 +242,52 @@ cannot show are named with their reason.
   wait is elsewhere: in the reset of the Apple devices or in the events
   thread's poll. Open.
 
+  **Card #1519 found the causes, three of them** (measured on helios on
+  2026-12-02, the gate's terms: the debug test binary and the release
+  `vmlab-hv`):
+
+  - **F9a, a byte lost on the agent's port.** The model of the M1's serial
+    port wrote each byte of `UTXH` to the host socket at once and dropped
+    it when the socket refused it. An AF_UNIX stream holds only some
+    hundreds of one-byte writes (278 measured), so a host reader that fell
+    behind for a moment lost bytes of the agent's frames: a temporary log
+    counted 397 bytes of `apple/uart2` lost with `EAGAIN` in the run that
+    hung after P6. The port now has a transmit FIFO of 16: a refused byte
+    waits there, `TXBE`, `TXE` and `UFSTAT`'s transmit count and `TXFULL`
+    say so, and the machine's poll sends it. Test:
+    `apple::uart::tests` (a refused byte waits and leaves in order, the
+    FIFO in a snapshot, and a host socket reader that falls behind loses
+    no byte of 64 KiB).
+  - **F9b and F10b, the image's `initial-setup` on the agent's port.** The
+    guest's journal of a hung run says `The Initial Setup TUI will attempt
+    to run on the following consoles: /dev/tty1 ... /dev/ttySAC0
+    /dev/ttySAC2`: initial-setup runs on every entry of `/sys/class/tty`,
+    the agent's port among them. It read the host's bytes there, wrote its
+    menu into the agent's channel, and the port ended closed (the model
+    showed `UCON` with every interrupt enable clear and the AIC's IRQ 607
+    masked, as Linux's shutdown of the port leaves them). An exec, or the
+    agent's `reboot`, was then never answered, with the guest alive (its
+    console answered). The disk script now adds a drop-in that runs
+    initial-setup with `--no-multi-tty` on the serial console alone
+    (`10-vmlab-agent-port.conf`); RO7 3 still sees its menu there.
+  - **F10a, the bites during a load.** A load puts the machine's clock back
+    before it restores the watchdog, and the events thread's poll in
+    between found the watchdog, which still counted from the later time,
+    expired: about 2,000 bites in 2.3 s, each a reset request that the
+    load's own reset state then replaced. That is the burst F10 recorded;
+    it came with the load, not with the reboot, and the reboot did not
+    complete for the reason of F10b. The Apple peripherals are no longer
+    polled while a snapshot operation holds the machine. Test:
+    `apple::tests::the_watchdog_does_not_bite_while_a_snapshot_operation_has_the_machine`.
+
 ## The gate
 
-`ci::hv-gate` does not build the Fedora disk or run this test. F9 and F10
-each stop the test without an end (it waits without a time limit, by the
-rule of the card), so in the gate either would hang the gate. The disk
-build would also put the gate behind a download that expires: the
-installer data lists only the newest builds, about three days each
-(Z14 F4), and the gate's cache holds no copy of the pinned package.
-
-Before the test goes into the gate, F9 and F10 need their causes fixed,
-and the gate needs a lasting copy of the package:
-`fedora-44-minimal-202612011600.zip`, sha256
-`fc2fce7ed688ac5f5cf77072dd4aa7f4f772c3ef98fb1b2e9fc680a173472e81`, is
-on helios at `/home/vmlab/src/stc/b1511/fedora/`; `asahi-fedora.sh` takes
-it from `FEDORA_ASAHI_PACKAGE` or finds it in its directory, so seeding the
-gate's cache directory with it, or passing that variable, keeps the pin
-after the server drops the build. U7's "the pin is a copy in the CI cache"
-is not true yet.
+`ci::hv-gate` builds the Fedora disk in its cache (`asahi-g1.sh` with the
+linux-aarch64 agent, `asahi-fedora.sh` taking the pinned package kept in
+`<cache>/asahi-g1/fedora`) and runs this test, in the gate's terms: the test
+binary in the debug profile and the release `vmlab-hv` (card #1519). With
+the causes of F9 and F10 fixed, N runs in a row passed on helios; the
+numbers are on card #1519.
 
 `just asahi-z16` in `hv/` runs the proof by hand, with the same
 `FEDORA_ASAHI_PACKAGE`.

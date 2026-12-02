@@ -415,6 +415,36 @@ fn the_watchdog_runs_at_power_on_and_the_uart_reaches_the_aic() {
     assert_eq!(u32::from_le_bytes(word), aic::EVENT_IRQ | 605);
 }
 
+/// Card #1519, F10 of Z16-REPORT.md: while a snapshot operation has the
+/// machine its peripherals are not polled. A load puts the clock back
+/// before the watchdog's state, and the watchdog bit at each poll in
+/// between; a bite that the load does not overwrite reset the loaded guest.
+#[test]
+fn the_watchdog_does_not_bite_while_a_snapshot_operation_has_the_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path());
+    let assembled = assemble(&desc).unwrap();
+    let shared = &assembled.shared;
+    let virt = shared.virt.get().unwrap();
+    let bus = shared.mmio_bus();
+    // The system watchdog runs with `RESET_EN` from power-on: a compare
+    // value of 0 has expired.
+    bus.write(map::WDT + 0x14, &0u32.to_le_bytes());
+    bus.write(map::WDT + 0x10, &0u32.to_le_bytes());
+    let operation = shared.begin_snapshot();
+    virt.poll(shared).unwrap();
+    assert!(
+        !shared.reset_pending() && !shared.exited(),
+        "no bite while the snapshot operation holds the machine"
+    );
+    drop(operation);
+    virt.poll(shared).unwrap();
+    assert!(
+        shared.reset_pending() || shared.exited(),
+        "the bite once the operation is over"
+    );
+}
+
 fn bus_read64(bus: &crate::bus::MmioBus, address: u64) -> u64 {
     let mut word = [0u8; 8];
     bus.read(address, &mut word);

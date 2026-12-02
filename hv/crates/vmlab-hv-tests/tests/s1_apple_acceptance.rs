@@ -40,12 +40,16 @@
 //! from the package archive, and the framebuffer and keyboard of RO7 3 and 5,
 //! which the test prints but does not require.
 //!
-//! The package is not committed, and `just ci::hv-gate` does not run the
-//! test yet: some runs wait forever, for an exec's answer (F9 of
-//! Z16-REPORT.md) or for the reboot after the snapshot's load (F10). `just asahi-z16` in `hv/` builds the disk and sets
-//! `VMLAB_HV_TEST_APPLE_FEDORA`, the directory with `disk.img` and
-//! `fedora.macho`; the installer data lists the package only for a few days,
-//! so `FEDORA_ASAHI_PACKAGE` names a kept copy after that. Without the
+//! The package is not committed. `just ci::hv-gate` builds the disk in its
+//! cache (`hv/scripts/asahi-g1.sh` with the agent, which finds the pinned
+//! package kept in `<cache>/fedora`) and runs the test; `just asahi-z16` in
+//! `hv/` does the same by hand. Both set `VMLAB_HV_TEST_APPLE_FEDORA`, the
+//! directory with `disk.img` and `fedora.macho`; the installer data lists
+//! the package only for a few days, so `FEDORA_ASAHI_PACKAGE` names a kept
+//! copy after that. The hangs F9 and F10 of Z16-REPORT.md, an exec or the
+//! reboot never answered, were the agent's port losing bytes to a slow
+//! reader and the image's initial-setup reading and writing on that port
+//! (card #1519). Without the
 //! variable the test skips with a printed reason. It waits for the guest with no time limit of its own: it ends
 //! when the guest has done each step, or when the machine ends.
 
