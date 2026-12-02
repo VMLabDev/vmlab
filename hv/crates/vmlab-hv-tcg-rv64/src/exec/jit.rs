@@ -137,6 +137,17 @@ pub struct JitCounts {
     pub epochs: u64,
     /// Runs that the replay check compared with the interpreter (O2).
     pub checked: u64,
+    /// Drops of the whole fast TLB by cause (phase 3c C1, DESIGN.md K3): a
+    /// change of the data level or of the key of a level (privilege, SUM,
+    /// MXR), a move of `Mmu::epoch`, a change of `satp`, and a change of
+    /// the host mapping or of the kind of memory access.
+    pub drops_level: u64,
+    pub drops_epoch: u64,
+    pub drops_satp: u64,
+    pub drops_memory: u64,
+    /// The bytes of code in the region, and the drops of its oldest part.
+    pub bytes: u64,
+    pub resets: u64,
 }
 
 /// The fast TLB entries of a level are valid for the data accesses of one
@@ -225,7 +236,11 @@ impl<M: Memory> run::Store for Current<'_, M> {
         {
             return None;
         }
-        block.compiled.as_deref()
+        let compiled = block.compiled.as_deref()?;
+        if compiled.entry.is_some() {
+            block.runs.set(block.runs.get().saturating_add(1));
+        }
+        Some(compiled)
     }
 }
 
@@ -261,6 +276,8 @@ impl Forms {
             compiled: stats.compiled,
             links: stats.links,
             fills: self.fast.fills,
+            bytes: stats.bytes,
+            resets: stats.resets,
             ..self.counts
         }
     }
@@ -755,6 +772,7 @@ impl<M: Memory> Cpu<M> {
             memory_kind(&self.memory)
         };
         if mapping != forms.mapping || kind != forms.jit.memory() {
+            forms.counts.drops_memory += 1;
             forms.mapping = mapping;
             forms.fast.flush();
             forms.fast_keys = [None; 2];
@@ -770,6 +788,11 @@ impl<M: Memory> Cpu<M> {
         let satp = self.state.csr.satp;
         let epoch = self.mmu.epoch();
         if epoch != forms.mmu_epoch || satp != forms.satp {
+            if epoch != forms.mmu_epoch {
+                forms.counts.drops_epoch += 1;
+            } else {
+                forms.counts.drops_satp += 1;
+            }
             let asid = (satp >> 44) as u16;
             if epoch != forms.mmu_epoch || asid == (forms.satp >> 44) as u16 {
                 forms.jit.clear_jumps();
@@ -789,6 +812,7 @@ impl<M: Memory> Cpu<M> {
         };
         if forms.fast_keys[level] != Some(key) {
             if forms.fast_keys[level].is_some() || forms.fast_keys[1 - level].is_some() {
+                forms.counts.drops_level += 1;
                 forms.fast.flush();
             }
             forms.fast_keys = [None; 2];
@@ -827,7 +851,11 @@ impl<M: Memory> Cpu<M> {
             // A block that the JIT does not take keeps a form without code,
             // so that it is not tried again.
             let owner: *const Translated = &**block;
-            block.compiled = Some(compile(&mut forms.jit, block, key.0, key.3).unwrap_or_else(
+            let started = std::time::Instant::now();
+            let made = compile(&mut forms.jit, block, key.0, key.3);
+            self.stats.compile_ns += started.elapsed().as_nanos() as u64;
+            self.stats.compiles += 1;
+            block.compiled = Some(made.unwrap_or_else(
                 || {
                     Box::new(Compiled {
                         owner,
@@ -978,7 +1006,7 @@ impl<M: Memory> Cpu<M> {
                     LoweredNext::Pc(_) => Outcome::Steps(completed),
                     LoweredNext::Stop { pc, stop } => {
                         self.pending = failed;
-                        self.stop(*pc, *stop, completed, budget)
+                        self.stop(*pc, *stop, completed, budget, exit.completed == 0)
                     }
                 });
             }
@@ -993,7 +1021,7 @@ impl<M: Memory> Cpu<M> {
         if entered.exit == Exit::Done
             && let LoweredNext::Stop { pc, stop } = &owner.exits[owner.last].next
         {
-            return Some(self.stop(*pc, *stop, taken, budget));
+            return Some(self.stop(*pc, *stop, taken, budget, false));
         }
         Some(Outcome::Steps(taken))
     }

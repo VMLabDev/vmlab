@@ -771,6 +771,15 @@ fn reset_state() -> State {
 }
 
 impl RiscvVirt {
+    /// The end of a run: the JIT line of each hart, and with
+    /// `VMLAB_HV_BOOT_INSTRUCTIONS` its instruction count (phase 3c C1).
+    pub(crate) fn report_end(&self) {
+        let instructions = std::env::var_os("VMLAB_HV_BOOT_INSTRUCTIONS").is_some();
+        for vcpu in &self.vcpus {
+            vcpu.lock().report_end(instructions);
+        }
+    }
+
     pub(crate) fn vcpus(&self) -> usize {
         self.vcpus.len()
     }

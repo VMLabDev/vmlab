@@ -41,6 +41,10 @@ const SLICE: u64 = 1 << 18;
 /// ends the sleep at once, so this bounds only a wake that was lost.
 const IDLE: Duration = Duration::from_millis(100);
 
+/// The instructions between two JIT lines of a running hart (phase 3c
+/// C1), as aarch64's `JIT_REPORT`.
+const JIT_REPORT: u64 = 1_000_000_000;
+
 /// Where the RAM of the riscv64 `virt` machine starts.
 const RAM_BASE: u64 = 0x8000_0000;
 
@@ -113,6 +117,8 @@ pub struct Rv64Vcpu {
     /// The last PCs of a traced run, for the log of a page fault.
     recent: [u64; 48],
     recent_at: usize,
+    /// The instruction count of the next JIT line.
+    jit_report: u64,
 }
 
 impl Rv64Vcpu {
@@ -156,6 +162,30 @@ impl Rv64Vcpu {
             windows: super::super::windows::Windows::from_variable("VMLAB_HV_RV64_WINDOWS", id),
             recent: [0; 48],
             recent_at: 0,
+            jit_report: JIT_REPORT,
+        }
+    }
+
+    /// With the JIT on, every `JIT_REPORT` instructions: the JIT line of
+    /// the hart (phase 3c C1), for the bench rows and the cards of 3c.
+    fn log_jit(&mut self) {
+        if self.cpu.executed < self.jit_report || !self.cpu.jit() {
+            return;
+        }
+        self.jit_report = self.cpu.executed + JIT_REPORT;
+        log::info!("vcpu {}: JIT: {}", self.id, self.cpu.jit_line(false));
+    }
+
+    /// The VM calls this after joining its vCPU workers: the JIT line of
+    /// the whole run with the runs per block, and with `instructions` the
+    /// instruction count of the boot that `bench/run.py` reads as
+    /// `boot_mips`.
+    pub(crate) fn report_end(&self, instructions: bool) {
+        if instructions {
+            eprintln!("boot instructions: {} {}", self.id, self.cpu.executed);
+        }
+        if self.cpu.executed > 0 {
+            log::info!("vcpu {}: JIT: {}", self.id, self.cpu.jit_line(true));
         }
     }
 
@@ -406,6 +436,7 @@ impl VcpuBackend for Rv64Vcpu {
         } else {
             self.cpu.run(slice)
         };
+        self.log_jit();
         self.write_window();
         self.tick();
         self.log_unknown();
