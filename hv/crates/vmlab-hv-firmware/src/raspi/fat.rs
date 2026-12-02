@@ -40,6 +40,24 @@ pub(crate) const GPT_FAT_TYPES: [[u8; 16]; 2] = [
 const MBR_FAT_TYPES: [u8; 6] = [0x01, 0x04, 0x06, 0x0b, 0x0c, 0x0e];
 /// The largest directory that is read, in bytes.
 const MAX_DIRECTORY: u64 = 4 << 20;
+/// The most directories a path walks through. A directory entry can name
+/// its own directory, and a path from `config.txt` can be a megabyte of
+/// `a/a/a/...` over it: without the bound each part reads a directory again.
+const MAX_PATH_PARTS: usize = 32;
+
+/// `sector * SECTOR`, refused where it passes the last byte of a `u64`. The
+/// sector comes from a partition table the guest can write.
+fn sector_bytes(sector: u64, what: &str) -> Result<u64, Error> {
+    sector
+        .checked_mul(SECTOR)
+        .ok_or_else(|| Error::Partition(format!("{what} at sector {sector:#x} is past any image")))
+}
+
+/// `a + b` for offsets on the image, refused on an overflow.
+fn offset_add(a: u64, b: u64) -> Result<u64, Error> {
+    a.checked_add(b)
+        .ok_or_else(|| Error::Fat(format!("the offset {a:#x} + {b:#x} is past any image")))
+}
 
 pub(crate) const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> [u8; 16] {
     let a = a.to_le_bytes();
@@ -52,7 +70,6 @@ pub(crate) const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> [u8; 16] {
 }
 
 fn read(disk: &mut dyn DiskImage, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
-    let mut buf = vec![0; len];
     if offset
         .checked_add(len as u64)
         .is_none_or(|end| end > disk.size())
@@ -61,6 +78,8 @@ fn read(disk: &mut dyn DiskImage, offset: u64, len: usize) -> Result<Vec<u8>, Er
             "a read of {len} bytes at {offset:#x} is past the end of the image"
         )));
     }
+    // Allocated after the check: a hostile length never gets its buffer.
+    let mut buf = vec![0; len];
     disk.read_at(offset, &mut buf)
         .map_err(|e| Error::Partition(format!("reading the image at {offset:#x}: {e}")))?;
     Ok(buf)
@@ -95,11 +114,12 @@ pub fn first_fat_partition(disk: &mut dyn DiskImage) -> Result<u64, Error> {
     if entries.iter().any(|(kind, _)| *kind == 0xee) {
         return gpt(disk);
     }
-    entries
+    let start = entries
         .iter()
         .find(|(kind, start)| MBR_FAT_TYPES.contains(kind) && *start != 0)
-        .map(|(_, start)| start * SECTOR)
-        .ok_or_else(|| Error::Partition("the MBR has no FAT partition".into()))
+        .map(|(_, start)| *start)
+        .ok_or_else(|| Error::Partition("the MBR has no FAT partition".into()))?;
+    sector_bytes(start, "the FAT partition")
 }
 
 fn gpt(disk: &mut dyn DiskImage) -> Result<u64, Error> {
@@ -117,12 +137,17 @@ fn gpt(disk: &mut dyn DiskImage) -> Result<u64, Error> {
             "a GPT partition entry of {size} bytes"
         )));
     }
-    let table = read(disk, entries_lba * SECTOR, count * size)?;
-    table
+    let table = read(
+        disk,
+        sector_bytes(entries_lba, "the GPT partition entries")?,
+        count * size,
+    )?;
+    let start = table
         .chunks(size)
         .find(|entry| GPT_FAT_TYPES.iter().any(|kind| entry[..16] == kind[..]))
-        .map(|entry| le64(entry, 32) * SECTOR)
-        .ok_or_else(|| Error::Partition("the GPT has no FAT partition".into()))
+        .map(|entry| le64(entry, 32))
+        .ok_or_else(|| Error::Partition("the GPT has no FAT partition".into()))?;
+    sector_bytes(start, "the FAT partition")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,7 +230,9 @@ impl<'a> Fat<'a> {
             _ => Kind::Fat32,
         };
         let table_len = (fat_sectors * sector).min(64 << 20) as usize;
-        let table = read(disk, base + reserved * sector, table_len)?;
+        // The products and sums of BPB fields fit a u64 (no field is wider
+        // than 32 bits); the sums with `base` are checked.
+        let table = read(disk, offset_add(base, reserved * sector)?, table_len)?;
         Ok(Self {
             disk,
             base,
@@ -213,7 +240,11 @@ impl<'a> Fat<'a> {
             cluster_bytes: per_cluster * sector,
             data: first_data * sector,
             table,
-            clusters: u32::try_from(clusters).unwrap_or(u32::MAX),
+            // Two below the last `u32`, so that `clusters + 2`, the end of
+            // the cluster numbers, is one too.
+            clusters: u32::try_from(clusters)
+                .unwrap_or(u32::MAX)
+                .min(u32::MAX - 2),
             root: ((reserved + fats * fat_sectors) * sector, root_entries * 32),
             root_cluster: if kind == Kind::Fat32 {
                 le32(&bpb, 44)
@@ -255,7 +286,10 @@ impl<'a> Fat<'a> {
             if steps > self.clusters {
                 return Err(Error::Fat(format!("the cluster chain at {cluster} loops")));
             }
-            let offset = self.base + self.data + u64::from(cluster - 2) * self.cluster_bytes;
+            let offset = offset_add(
+                offset_add(self.base, self.data)?,
+                u64::from(cluster - 2) * self.cluster_bytes,
+            )?;
             let want = self.cluster_bytes.min(limit - out.len() as u64) as usize;
             out.extend(read(self.disk, offset, want)?);
             current = self.next(cluster);
@@ -266,7 +300,7 @@ impl<'a> Fat<'a> {
     fn directory(&mut self, cluster: u32) -> Result<Vec<Entry>, Error> {
         let raw = if cluster == 0 && self.kind != Kind::Fat32 {
             let (offset, size) = self.root;
-            read(self.disk, self.base + offset, size as usize)?
+            read(self.disk, offset_add(self.base, offset)?, size as usize)?
         } else {
             let start = if cluster == 0 {
                 self.root_cluster
@@ -281,6 +315,9 @@ impl<'a> Fat<'a> {
     /// The entries of the directory at `path` ("" or "/" is the root).
     pub fn list(&mut self, path: &str) -> Result<Vec<Entry>, Error> {
         let mut cluster = 0;
+        if path.split('/').filter(|p| !p.is_empty()).count() > MAX_PATH_PARTS {
+            return Err(Error::NotFound(path.to_string()));
+        }
         for part in path.split('/').filter(|p| !p.is_empty()) {
             let entry = self
                 .directory(cluster)?
