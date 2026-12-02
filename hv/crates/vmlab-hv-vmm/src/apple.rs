@@ -52,6 +52,12 @@
 //! USB network adapter plugged into a port (N20), the first into port 0
 //! and the second into port 1: the function of phase raspi (`usb::net`),
 //! on the switch.
+//! Card #1529 (Z14's F3) brings what mainline's `phy-apple-atc` and
+//! `dwc3-apple` of a distribution kernel drive (`apple::atcphy`): each
+//! PHY's `core`, `lpdptx` and `axi2af` blocks, its pipe handler with the
+//! lock handshake, the `dwc3-apple` block of each DWC3 as a register file,
+//! the eFuse words m1n1 reads, and in each ADT `atc-phy` the tunables m1n1
+//! copies into the Linux tree, each one entry that changes nothing.
 //! Card Z17 gives the boot framebuffer of the video record a scan-out
 //! (N23): a description's `display` of the device `apple-boot-fb` is a
 //! frame source of the native frame protocol that reads it from RAM. With
