@@ -286,8 +286,11 @@ cannot show are named with their reason.
 linux-aarch64 agent, `asahi-fedora.sh` taking the pinned package kept in
 `<cache>/asahi-g1/fedora`) and runs this test, in the gate's terms: the test
 binary in the debug profile and the release `vmlab-hv` (card #1519). With
-the causes of F9 and F10 fixed, N runs in a row passed on helios; the
-numbers are on card #1519.
+the causes of F9 and F10 fixed, on helios on 2026-12-02: 11 runs in a row
+of the test in that profile passed (each with the reboot back to the agent
+between 241 and 277 s), no watchdog bite in the logs of the runs with the
+fix of F10a, and the test passed inside a whole `just ci::hv-gate` run
+(4 passed, 237.1 s) with the disk built from the cached package.
 
 `just asahi-z16` in `hv/` runs the proof by hand, with the same
 `FEDORA_ASAHI_PACKAGE`.
