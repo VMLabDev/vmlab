@@ -964,6 +964,14 @@ socket reach a USB keyboard and a tablet in type C port 0. They are in
 two other USB 2 root ports of the xHCI core and not behind a hub, which
 the core cannot reach (its finding F2).
 
+Z15 is built (card #1510): its proof is in `Z15-REPORT.md`. A lab VM
+with `board = "j274"` and `m1n1 = "<Mach-O>"` on the `asahi` profile is
+the `apple` machine; the e2e scenario `asahi` brings it up on the Mach-O
+of the stage `z15`, reaches agent ready on the second serial port, which
+vmlab-hv now has as `com2`, and runs `vmlab exec`. The image names the
+agent's port through m1n1's variable `chosen.vmlab,agent-uart` (its
+finding F3), and the agent now announces itself on `ttySAC` (F1).
+
 The lead files the cards. This document creates none.
 
 ## G3 in detail: the display coprocessor (Z19)

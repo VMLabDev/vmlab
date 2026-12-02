@@ -67,7 +67,69 @@ a part known from documentation only.
 
 ## The proof of the row
 
-RESULT-E2E
+### The e2e scenario
+
+`just e2e::run --only asahi` on helios, with `VMLAB_E2E_IMAGE` and
+`VMLAB_BUILD_IMAGE` of this card, from the checkout of commit `023e0abb`
+(the later commits change formatting and documents only), and
+`VMLAB_E2E_ASAHI_M1N1` the Mach-O of `asahi-linux.sh ... z15` built with
+m1n1 v1.9.9 of `asahi-m1n1.sh` and the agent of `guest/build-agent.sh
+linux-aarch64` at the same commit. Exit 0, `pass: 1 (of 1) on vmlab-hv`,
+the scenario 123 s, of which the image build is not a part.
+
+```
+[asahi] $ vmlab validate  (cwd=/work/asahi)
+[asahi] $ vmlab up  (cwd=/work/asahi)
+[asahi] $ vmlab status -v  (cwd=/work/asahi)
+      state=running ready=yes cached=yes hypervisor=vmlab arch=aarch64 cpus=4 memory=8GiB agent=023e0abbe
+[asahi] $ vmlab exec mac -- cat /sys/firmware/devicetree/base/model  (cwd=/work/asahi)
+[asahi] $ vmlab exec mac -- cat /sys/firmware/devicetree/base/chosen/vmlab,agent-uart  (cwd=/work/asahi)
+[asahi] $ vmlab exec mac -- nproc  (cwd=/work/asahi)
+[asahi] Apple Mac mini (M1, 2020), 4 cores, agent on /soc/serial@235208000
+[asahi] PASS vm.asahi: m1n1 on the Apple M1 machine, agent readiness on the second serial port, exec
+```
+
+The agent's version in the status line is the commit the agent was built
+at: the scenario sets `agent_update = false`, so the lab daemon did not
+replace the one in the initramfs.
+
+### Before vmlab: the machine at its control socket
+
+The same Mach-O on the release `vmlab-hv` of the branch, with com1 and com2
+sockets and no vmlab (`b1510/z15-boot.py` on helios, not committed). The
+console shows the agent on the second port:
+
+```
+asahi init: 4 CPUs online
+asahi init: agent on /soc/serial@235208000
+asahi init: shell
+vmlab-agent: the board's tree names /soc/serial@235208000 for the agent; serving on /dev/ttySAC2
+```
+
+A `Hello` frame written to the com2 socket came back as the agent's
+`hello` event with the token, protocol version 2 and its features.
+
+### P3
+
+Unit tests in `just ci::check`:
+
+- `vmlab-hv-vmm/src/apple/tests.rs`,
+  `com2_is_the_second_serial_port_on_irq_607_and_its_socket`: com1 and
+  com2, or com2 alone, validate; com2 before com1, com2 twice and a virtio
+  port are refused; the second port is in the section `apple/uart2`, its
+  transmit interrupt is IRQ 607 at the AIC, a byte the guest writes
+  reaches the socket and a byte the socket sends reaches the receive FIFO,
+  and the console log has none of it.
+- `src/labd/hypervisor/vmlab_hv/describe.rs`,
+  `a_j274_vm_is_the_apple_machine_booting_its_m1n1`: the description of
+  a `j274` VM on `asahi` (above), the refusal without the Mach-O, eight
+  cores and 16 GiB, and the refusals of nine cores, 2 GiB and a TPM.
+- `src/config/validate.rs`,
+  `a_j274_vm_names_its_m1n1_and_takes_the_limits_of_the_machine`.
+- `src/profiles/mod.rs`,
+  `the_raspberry_pi_profiles_put_the_agent_on_the_board_uart`, with
+  `asahi`; `guest/agent/src/unix/mod.rs`,
+  `the_uarts_are_com1_a_board_s_and_the_samsung_type_port`.
 
 ## Findings
 
