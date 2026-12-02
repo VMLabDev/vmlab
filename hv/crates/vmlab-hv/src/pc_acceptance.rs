@@ -456,7 +456,10 @@ impl Running {
             .shutdown("reboot", Duration::from_secs(20))
             .expect("guest acknowledged reboot");
         if self.guest == Guest::Windows7 {
-            eprintln!("Windows 7 acknowledged reboot after {:?}", started.elapsed());
+            eprintln!(
+                "Windows 7 acknowledged reboot after {:?}",
+                started.elapsed()
+            );
         }
         let deadline = Instant::now() + self.guest.timeout();
         loop {
