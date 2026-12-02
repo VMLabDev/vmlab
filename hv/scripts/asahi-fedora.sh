@@ -66,8 +66,10 @@ for tool in unzip mkfs.fat mcopy sfdisk; do
 done
 
 zip=$dir/$package
+[ -n "$zip" ] && [ "$zip" != / ] || exit 1
 if ! echo "$sum  $zip" | sha256sum -c --status 2>/dev/null; then
 	if [ -n "${FEDORA_ASAHI_PACKAGE:-}" ]; then
+		[ -f "$FEDORA_ASAHI_PACKAGE" ] || { echo "asahi-fedora: no package at $FEDORA_ASAHI_PACKAGE" >&2; exit 1; }
 		cp -- "$FEDORA_ASAHI_PACKAGE" "$zip.part"
 	else
 		curl -sSfL -o "$zip.part" "$url"
