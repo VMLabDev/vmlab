@@ -123,10 +123,10 @@ impl Layout {
     pub fn loads(self, len: u64) -> Vec<(std::ops::Range<u64>, u64)> {
         let base = self.ram_base();
         let parts = match self {
-            Self::Virt => vec![LOW..len],
+            Self::Virt => [LOW..len, len..len],
             Self::Raspi3b | Self::Raspi4b => {
                 let at = RASPI_PRELUDE - base;
-                vec![0..at.min(len), (at + RASPI_SPAN).min(len)..len]
+                [0..at.min(len), (at + RASPI_SPAN).min(len)..len]
             }
         };
         parts
