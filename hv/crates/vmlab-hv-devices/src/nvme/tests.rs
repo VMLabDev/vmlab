@@ -689,7 +689,11 @@ fn a_namespace_of_4k_blocks_counts_and_reads_in_them() {
     let nsze = u64::from_le_bytes(d.rig.get(DATA, 8).try_into().unwrap());
     assert_eq!(nsze, DISK_BYTES as u64 / 4096);
     assert_eq!(d.rig.get(DATA + 26, 1), [4], "FLBAS");
-    assert_eq!(d.rig.get(DATA + 0x80 + 4 * 4 + 2, 1), [12], "LBADS of format 4");
+    assert_eq!(
+        d.rig.get(DATA + 0x80 + 4 * 4 + 2, 1),
+        [12],
+        "LBADS of format 4"
+    );
     assert_eq!(d.command(1, 0x02, 1, [3, 0, 0, 0], DATA, 0), (0, 0));
     assert_eq!(
         d.rig.get(DATA, 4096),

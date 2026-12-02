@@ -1400,7 +1400,12 @@ impl Nvme {
             {
                 return status::LBA_RANGE;
             }
-            if count != 0 && self.disk.discard(slba * self.block(), count * self.block()).is_err() {
+            if count != 0
+                && self
+                    .disk
+                    .discard(slba * self.block(), count * self.block())
+                    .is_err()
+            {
                 return status::INTERNAL;
             }
         }

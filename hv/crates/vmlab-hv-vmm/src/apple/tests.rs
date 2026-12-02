@@ -204,7 +204,11 @@ fn the_adt_of_card_z1_has_what_m1n1_reads_on_its_way_to_the_proxy() {
     let last = back.children.last().unwrap();
     assert_eq!(last.name(), Some("vmlab"));
     assert!(last.children.is_empty());
-    let sepfw = back.at("/chosen/memory-map").unwrap().property("SEPFW").unwrap();
+    let sepfw = back
+        .at("/chosen/memory-map")
+        .unwrap()
+        .property("SEPFW")
+        .unwrap();
     assert_eq!(
         sepfw,
         [map::SEPFW.to_le_bytes(), map::SEPFW_SIZE.to_le_bytes()].concat()
@@ -1274,7 +1278,9 @@ fn one_apple_nvme_disk_is_the_ans2_and_takes_no_virtio_slot() {
     );
     assert_eq!(resolve(&tree, "/arm-io/sart-ans"), (map::SART, sart::SIZE));
     assert_eq!(
-        tree.at("/arm-io/sart-ans").unwrap().property("sart-version"),
+        tree.at("/arm-io/sart-ans")
+            .unwrap()
+            .property("sart-version"),
         Some(&2u32.to_le_bytes()[..])
     );
     let encoded = adt::encode(&tree).unwrap();
