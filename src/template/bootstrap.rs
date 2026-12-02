@@ -307,6 +307,90 @@ mod tests {
         assert!(s.contains("staged in the driver store"));
     }
 
+    /// Run the Linux install script offline (`--root`) into a fresh tree, as
+    /// a guest whose `uname -m` answers `arch`: the script finds its agent
+    /// binary beside it, so one for `arch` is staged there.
+    #[cfg(unix)]
+    fn install_offline_as(arch: &str) -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let iso = tempfile::tempdir().unwrap();
+        write_script(&iso.path().join("install.sh"), INSTALL_SH).unwrap();
+        let bin = iso.path().join("linux").join(arch);
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("vmlab-agent"), b"elf").unwrap();
+        let fake = iso.path().join("fake-bin");
+        std::fs::create_dir_all(&fake).unwrap();
+        let uname = fake.join("uname");
+        std::fs::write(&uname, format!("#!/bin/sh\necho {arch}\n")).unwrap();
+        std::fs::set_permissions(&uname, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The tree of an installed systemd distro, as the offline mode finds it.
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("etc/systemd/system")).unwrap();
+        let path = format!(
+            "{}:{}",
+            fake.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let out = std::process::Command::new("sh")
+            .arg(iso.path().join("install.sh"))
+            .arg("--root")
+            .arg(root.path())
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "install.sh --root as {arch}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        root
+    }
+
+    /// A riscv64 guest runs on an emulated CPU, where udev can name a disk
+    /// later than Fedora's 45 s device timeout, or a mount can outlast its
+    /// 45 s start timeout, and the first boot of a clone then stops in
+    /// emergency mode (card #1491). The installer gives a riscv64 systemd
+    /// guest's device jobs and unit starts five minutes, and leaves every
+    /// other arch's systemd as its distro made it.
+    #[cfg(unix)]
+    #[test]
+    fn a_riscv64_guest_gets_a_device_timeout_that_an_emulated_boot_does_not_reach() {
+        let dropin = "etc/systemd/system.conf.d/90-vmlab-device-timeout.conf";
+        let riscv = install_offline_as("riscv64");
+        let conf = std::fs::read_to_string(riscv.path().join(dropin)).unwrap();
+        let settings: Vec<&str> = conf
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        assert_eq!(
+            settings,
+            [
+                "[Manager]",
+                "DefaultDeviceTimeoutSec=5min",
+                "DefaultTimeoutStartSec=5min"
+            ]
+        );
+        assert!(
+            riscv
+                .path()
+                .join("etc/systemd/system/vmlab-agent.service")
+                .exists()
+        );
+
+        let x86 = install_offline_as("x86_64");
+        assert!(!x86.path().join(dropin).exists());
+        assert!(
+            !x86.path().join("etc/systemd/system.conf.d").exists(),
+            "an x86_64 guest keeps its distro's device timeout"
+        );
+        assert!(
+            x86.path()
+                .join("etc/systemd/system/vmlab-agent.service")
+                .exists()
+        );
+    }
+
     #[test]
     fn stages_scripts_and_available_binaries() {
         let assets = tempfile::tempdir().unwrap();

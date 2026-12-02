@@ -67,15 +67,38 @@ depend() {
 EOF
 }
 
+# A riscv64 guest always runs on vmlab-hv's emulator, two to three times
+# slower than QEMU's TCG and slower again on a loaded host. A distro's
+# device and start timeouts (45 s on Fedora, 90 s on Debian) are then
+# reached before udev has named a disk that is there, or before a mount
+# has finished, and the clone's first boot goes to emergency mode with no
+# agent (card #1491). The drop-in gives systemd's device jobs and unit
+# starts five minutes, so the boot does not depend on that race. A device
+# that is missing, or a unit that hangs, still fails the boot, later.
+write_device_timeout() {
+    [ "$arch" = riscv64 ] || return 0
+    mkdir -p "$1/etc/systemd/system.conf.d"
+    cat > "$1/etc/systemd/system.conf.d/90-vmlab-device-timeout.conf" <<'EOF'
+# vmlab: this guest runs on an emulated CPU, where udev can take longer
+# than the distro's device timeout to name a disk that is there, and a
+# mount longer than its start timeout.
+[Manager]
+DefaultDeviceTimeoutSec=5min
+DefaultTimeoutStartSec=5min
+EOF
+}
+
 if [ -n "$root" ]; then
     # Offline target: every current installer-ISO distro is systemd; enable
     # via the wants symlink so the first real boot starts the agent.
+    write_device_timeout "$root"
     write_unit "$root/etc/systemd/system/vmlab-agent.service"
     mkdir -p "$root/etc/systemd/system/multi-user.target.wants"
     ln -sf ../vmlab-agent.service \
         "$root/etc/systemd/system/multi-user.target.wants/vmlab-agent.service"
     echo "vmlab bootstrap: agent installed into $root (systemd, enabled)"
 elif [ -d /run/systemd/system ]; then
+    write_device_timeout ""
     write_unit /etc/systemd/system/vmlab-agent.service
     systemctl daemon-reload
     systemctl enable --now vmlab-agent.service
