@@ -36,11 +36,12 @@
 
 use std::sync::Arc;
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use vm_memory::{Bytes, GuestAddress};
 
 use crate::gicv3::{Gicv3, ID_BITS, LPI_BASE};
+use crate::lock_order::{Ordered, Rank};
 use crate::{BusDevice, DeviceError, GuestMemory, MsiMessage, MsiSink, Resettable, Snapshot};
 
 /// The two 64 KiB frames of the ITS: its control frame, then its
@@ -146,7 +147,7 @@ impl Its {
     /// The ITS of `gic`, whose tables are in `memory`. The controller gets
     /// that memory too, for its LPI tables.
     pub fn new(id: impl Into<String>, gic: Arc<Mutex<Gicv3>>, memory: GuestMemory) -> Self {
-        gic.lock().attach_memory(memory.clone());
+        Gicv3::lock(&gic).attach_memory(memory.clone());
         Self(Arc::new(Inner {
             id: id.into(),
             gic,
@@ -169,13 +170,26 @@ impl Its {
     /// A message of `device` with `event`: the LPI that the tables give it
     /// goes pending in the redistributor of its collection.
     pub fn translate(&self, device: u32, event: u32) {
-        let state = self.0.state.lock();
+        let state = self.state();
         if !state.enabled {
             return;
         }
         if let Some((cpu, translation)) = self.route(&state, device, event) {
-            self.0.gic.lock().set_lpi(cpu, translation.intid, true);
+            self.controller().set_lpi(cpu, translation.intid, true);
         }
+    }
+
+    // ---- the locks, in the order of `lock_order.rs` ---------------------
+
+    /// The lock of the state of the ITS: the first of the order. No thread
+    /// that holds the controller takes it.
+    fn state(&self) -> Ordered<MutexGuard<'_, State>> {
+        Ordered::take(Rank::Its, || self.0.state.lock())
+    }
+
+    /// The lock of the controller, which the ITS takes after its own.
+    fn controller(&self) -> Ordered<MutexGuard<'_, Gicv3>> {
+        Gicv3::lock(&self.0.gic)
     }
 
     // ---- the tables in guest memory -------------------------------------
@@ -292,7 +306,7 @@ impl Its {
     fn execute(&self, state: &State, words: [u64; 4]) {
         let device = (words[0] >> 32) as u32;
         let event = words[1] as u32;
-        let cpus = self.0.gic.lock().cpus();
+        let cpus = self.controller().cpus();
         // The processor number of a target address (PTA 0), bits 51:16.
         let processor = |word: u64| ((word >> 16) & 0xf_ffff_ffff) as usize;
         match words[0] as u8 {
@@ -353,36 +367,36 @@ impl Its {
                 };
                 let entry = VALID | u64::from(translation.intid) << 8 | u64::from(collection) << 32;
                 self.store(at, entry);
-                self.0.gic.lock().move_lpi(from, to, translation.intid);
+                self.controller().move_lpi(from, to, translation.intid);
             }
             command::DISCARD => {
                 let Some(at) = self.translation_entry(state, device, event) else {
                     return;
                 };
                 if let Some((cpu, translation)) = self.route(state, device, event) {
-                    self.0.gic.lock().set_lpi(cpu, translation.intid, false);
+                    self.controller().set_lpi(cpu, translation.intid, false);
                 }
                 self.store(at, 0);
             }
             code @ (command::INT | command::CLEAR) => {
                 if let Some((cpu, translation)) = self.route(state, device, event) {
                     let pending = code == command::INT;
-                    self.0.gic.lock().set_lpi(cpu, translation.intid, pending);
+                    self.controller().set_lpi(cpu, translation.intid, pending);
                 }
             }
             command::INV => {
                 if let Some((cpu, _)) = self.route(state, device, event) {
-                    self.0.gic.lock().invalidate(cpu);
+                    self.controller().invalidate(cpu);
                 }
             }
             command::INVALL => {
                 if let Some(cpu) = self.target(state, words[2] as u16) {
-                    self.0.gic.lock().invalidate(cpu);
+                    self.controller().invalidate(cpu);
                 }
             }
             command::MOVALL => {
                 let (from, to) = (processor(words[2]), processor(words[3]));
-                self.0.gic.lock().move_all_lpis(from, to);
+                self.controller().move_all_lpis(from, to);
             }
             // SYNC has nothing to wait for: every command is done when it
             // is read.
@@ -394,7 +408,7 @@ impl Its {
     // ---- the registers --------------------------------------------------
 
     fn read_register(&self, offset: u64) -> u64 {
-        let state = self.0.state.lock();
+        let state = self.state();
         match offset {
             0x0000 => u64::from(CTLR_QUIESCENT | u32::from(state.enabled)),
             0x0004 => u64::from(IIDR),
@@ -418,7 +432,7 @@ impl Its {
     /// A write of `value` to the register at `offset`: `wide` is a 64-bit
     /// access of a 64-bit register, else the 32-bit half at `offset`.
     fn write_register(&self, offset: u64, value: u64, wide: bool) {
-        let mut state = self.0.state.lock();
+        let mut state = self.state();
         let merge = |old: u64, mask: u64| {
             let new = if wide {
                 value
@@ -490,7 +504,7 @@ impl BusDevice for Its {
 
 impl Resettable for Its {
     fn reset(&mut self) -> Result<(), DeviceError> {
-        *self.0.state.lock() = State::reset();
+        *self.state() = State::reset();
         Ok(())
     }
 }
@@ -503,7 +517,7 @@ impl Snapshot for Its {
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
         let mut bytes = SNAPSHOT_MAGIC.to_vec();
         bytes.extend(
-            serde_json::to_vec(&*self.0.state.lock())
+            serde_json::to_vec(&*self.state())
                 .map_err(|error| DeviceError::State(error.to_string()))?,
         );
         Ok(bytes)
@@ -529,7 +543,7 @@ impl Snapshot for Its {
         {
             return Err(invalid("a register of the ITS is out of range"));
         }
-        *self.0.state.lock() = state;
+        *self.state() = state;
         Ok(())
     }
 }
