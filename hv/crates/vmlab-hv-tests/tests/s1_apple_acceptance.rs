@@ -40,11 +40,13 @@
 //! from the package archive, and the framebuffer and keyboard of RO7 3 and 5,
 //! which the test prints but does not require.
 //!
-//! The package is not committed: `just ci::hv-gate` builds the disk (the
-//! cache keeps the package, which the installer data lists only for a few
-//! days) and sets `VMLAB_HV_TEST_APPLE_FEDORA`, the directory with
-//! `disk.img` and `fedora.macho`. Without it the test skips with a printed
-//! reason. It waits for the guest with no time limit of its own: it ends
+//! The package is not committed, and `just ci::hv-gate` does not run the
+//! test yet: one run of four waited forever for an exec (F9 of
+//! Z16-REPORT.md). `just asahi-z16` in `hv/` builds the disk and sets
+//! `VMLAB_HV_TEST_APPLE_FEDORA`, the directory with `disk.img` and
+//! `fedora.macho`; the installer data lists the package only for a few days,
+//! so `FEDORA_ASAHI_PACKAGE` names a kept copy after that. Without the
+//! variable the test skips with a printed reason. It waits for the guest with no time limit of its own: it ends
 //! when the guest has done each step, or when the machine ends.
 
 use std::path::{Path, PathBuf};
@@ -120,6 +122,21 @@ const PROBED: &[&str] = &[
     "macsmc 23e400000.smc: RTKit: Initializing",
     "235208000.serial: ttySAC2",
 ];
+
+/// What the serial console shows when the boot is done: the prompt of the
+/// image's `initial-setup` text menu, or a login prompt once a user exists.
+const SETUP_PROMPTS: &[&str] = &["Please make a selection from the above", "login:"];
+
+/// The two sizes of btrfs's line `resize device <dev> (devid 1) from <a>
+/// to <b>`.
+fn resize_sizes(line: &str) -> Option<(u64, u64)> {
+    let rest = line.split(" from ").nth(1)?;
+    let (from, to) = rest.split_once(" to ")?;
+    Some((
+        from.trim().parse().ok()?,
+        to.split_whitespace().next()?.parse().ok()?,
+    ))
+}
 
 /// The lines of `dmesg` that P6 refuses: a T1 device's line with a word of
 /// [`PROBE_ERRORS`], not in [`ALLOWED`].
@@ -397,14 +414,28 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         root.trim().starts_with("/dev/nvme0n1p3"),
         "RO7 2: the root on the NVMe disk: {root}"
     );
-    let grown = ok(
+    // The first boot grows the root's btrfs into the partition that the
+    // installer expanded; the test waits for the kernel's line of it, which
+    // can come after the agent starts.
+    let resized = ok(
         &mut agent,
-        "blockdev --getsize64 /dev/nvme0n1p3; btrfs filesystem show / | grep -o 'size [0-9.]*GiB' | head -1; dmesg | grep 'resize device' || true",
+        "until dmesg | grep -q 'resize device /dev/nvme0n1p3'; do sleep 1; done; \
+         dmesg | grep 'resize device /dev/nvme0n1p3' | tail -1",
+    );
+    let partition: u64 = ok(&mut agent, "blockdev --getsize64 /dev/nvme0n1p3")
+        .trim()
+        .parse()
+        .expect("the size of the root partition");
+    let (from, to) = resize_sizes(&resized).unwrap_or_else(|| {
+        panic!("RO7 2: the kernel's line of the resize names its sizes: {resized}")
+    });
+    assert!(
+        from < to && to == partition,
+        "RO7 2: the first boot grows the root from {from} to the partition's {partition} bytes: {resized}"
     );
     eprintln!(
-        "RO7 2: the root {} grew: {}",
-        root.trim(),
-        grown.trim().replace('\n', "; ")
+        "RO7 2: the root {} grew from {from} to {to} bytes, the whole partition",
+        root.trim()
     );
 
     // P6: the kernel log.
@@ -447,11 +478,22 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         assert!(a > b, "P6: {what} move\n{after}");
     }
 
-    // RO7 3: what the serial console shows once the boot is done.
-    let serial = run.serial();
-    let shown = ["login:", "Initial setup", "initial-setup"]
-        .iter()
-        .find(|word| serial.contains(*word));
+    // RO7 3: the image's first-boot setup asks on the serial console for a
+    // user before a login exists; the test waits for its prompt, or for a
+    // login prompt.
+    let shown = loop {
+        let serial = run.serial();
+        if let Some(word) = SETUP_PROMPTS.iter().find(|word| serial.contains(**word)) {
+            break *word;
+        }
+        if run.ended() {
+            panic!(
+                "RO7 3: the machine ended before the serial console showed {SETUP_PROMPTS:?}\n{}",
+                run.diagnostics()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
     eprintln!("RO7 3: the serial console shows {shown:?}");
 
     // RO7 8 and P6: an online snapshot while a copy runs.
@@ -543,6 +585,14 @@ fn a_t1_probe_error_is_refused() {
         probe_errors(log),
         vec!["[    2.0] macsmc 23e400000.smc: probe with driver macsmc failed with error -110"]
     );
+}
+
+#[test]
+fn the_resize_line_gives_both_sizes() {
+    let line = "[   55.205070] BTRFS info (device nvme0n1p3): resize device /dev/nvme0n1p3 \
+                (devid 1) from 4400873472 to 5474615296";
+    assert_eq!(resize_sizes(line), Some((4400873472, 5474615296)));
+    assert_eq!(resize_sizes("resize device /dev/nvme0n1p3"), None);
 }
 
 #[test]

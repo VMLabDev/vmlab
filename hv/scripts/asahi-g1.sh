@@ -15,21 +15,16 @@
 # network functions, whose test tree names the DWC3s and their DARTs. Card Z17 adds the 16K
 # Linux of the stage z17, with the simple framebuffer, the text console and
 # USB HID. Card Z20 adds the 16K Linux of the stage z20, with KVM
-# and the small guest of scripts/asahi-kvm-guest.sh. Card Z16 adds, with
-# the agent given, the disk of the Fedora Asahi Remix package with the agent
-# in its root and the Mach-O that boots it (scripts/asahi-fedora.sh, the
-# Linux 7.3.7 tree of the stage z12 and U-Boot). Nothing is committed.
+# and the small guest of scripts/asahi-kvm-guest.sh. Nothing is committed.
 #
-# Usage: hv/scripts/asahi-g1.sh <directory> [linux-aarch64 agent]
+# Usage: hv/scripts/asahi-g1.sh <directory>
 # Prints the directory `inputs` in it, with m1n1.macho, proxyclient,
 # linux.macho, linux16k.macho, linux-z6.macho, linuxz8.macho,
 # linux-z12.macho, linux-z13.macho, linux-z11.macho, root-z11.img,
-# linux-z14.macho, linux-z17.macho, linux-z20.macho and uboot.macho, and
-# with the agent the directory fedora (disk.img and fedora.macho).
+# linux-z14.macho, linux-z17.macho, linux-z20.macho and uboot.macho.
 set -euo pipefail
 
 dir=${1:?give a directory}
-agent=${2:-}
 [ "$dir" != "/" ] || { echo "asahi-g1: refusing /" >&2; exit 1; }
 mkdir -p "$dir"
 dir=$(realpath "$dir")
@@ -51,10 +46,6 @@ linuxz17=$("$here/asahi-linux.sh" "$dir/linux-z17" "$src/build/m1n1.macho" z17)
 kvmguest=$("$here/asahi-kvm-guest.sh" "$dir/kvm-guest")
 linuxz20=$("$here/asahi-linux.sh" "$dir/linux-z20" "$src/build/m1n1.macho" z20 "$kvmguest")
 uboot=$("$here/asahi-uboot.sh" "$dir/u-boot" "$src/build/m1n1.macho" "$(dirname "$linux16k")/t8103-j274.dtb")
-fedora=
-if [ -n "$agent" ]; then
-	fedora=$("$here/asahi-fedora.sh" "$dir/fedora" "$src/build/m1n1.macho" "$(dirname "$linuxz12")/t8103-j274.dtb" "$dir/u-boot/u-boot-nodtb.bin.gz" "$agent")
-fi
 
 inputs=$dir/inputs
 mkdir -p "$inputs"
@@ -72,7 +63,4 @@ ln -sfn "$linuxz14" "$inputs/linux-z14.macho"
 ln -sfn "$linuxz17" "$inputs/linux-z17.macho"
 ln -sfn "$linuxz20" "$inputs/linux-z20.macho"
 ln -sfn "$uboot" "$inputs/uboot.macho"
-if [ -n "$fedora" ]; then
-	ln -sfn "$fedora" "$inputs/fedora"
-fi
 echo "$inputs"

@@ -137,9 +137,9 @@ if [ -n "$agent" ]; then
 		run
 		mount btrfsvol:/dev/sda/root /
 		mkdir-p /usr/local/lib/vmlab
-		upload $agent /usr/local/lib/vmlab/vmlab-agent
+		upload "$agent" /usr/local/lib/vmlab/vmlab-agent
 		chmod 0755 /usr/local/lib/vmlab/vmlab-agent
-		upload $unit /etc/systemd/system/vmlab-agent.service
+		upload "$unit" /etc/systemd/system/vmlab-agent.service
 		chmod 0644 /etc/systemd/system/vmlab-agent.service
 		ln-sf /etc/systemd/system/vmlab-agent.service /etc/systemd/system/multi-user.target.wants/vmlab-agent.service
 		setxattr security.selinux $lib_t ${#lib_t} /usr/local/lib/vmlab
@@ -147,7 +147,7 @@ if [ -n "$agent" ]; then
 		setxattr security.selinux $unit_t ${#unit_t} /etc/systemd/system/vmlab-agent.service
 		lsetxattr security.selinux $unit_t ${#unit_t} /etc/systemd/system/multi-user.target.wants/vmlab-agent.service
 		mkdir-p /etc/systemd/system.conf.d
-		upload $timeouts /etc/systemd/system.conf.d/90-vmlab-device-timeout.conf
+		upload "$timeouts" /etc/systemd/system.conf.d/90-vmlab-device-timeout.conf
 		chmod 0644 /etc/systemd/system.conf.d/90-vmlab-device-timeout.conf
 		setxattr security.selinux $etc_t ${#etc_t} /etc/systemd/system.conf.d
 		setxattr security.selinux $etc_t ${#etc_t} /etc/systemd/system.conf.d/90-vmlab-device-timeout.conf
