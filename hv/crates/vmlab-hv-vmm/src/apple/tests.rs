@@ -1320,10 +1320,7 @@ fn the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections
     };
     assert_eq!(levels(), [1, 0, 1, 0]);
     assert_eq!(read32(map::ANS_NVME + ans::BOOT_STATUS), 0);
-    assert_eq!(
-        read32(map::ANS_NVME + ans::UNKNOWN_CTRL),
-        ans::PRP_NULL_CHECK
-    );
+    assert_eq!(read32(map::ANS_NVME + ans::UNKNOWN_CTRL), 0);
     bus.write(
         map::ANS_ASC + asc::CPU_CTRL,
         &asc::CPU_CTRL_START.to_le_bytes(),

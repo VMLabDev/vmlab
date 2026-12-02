@@ -614,6 +614,6 @@ fn a_snapshot_in_the_middle_of_the_io_restores_on_a_new_ans_and_a_reset_powers_i
     assert_eq!(rig.reg(0x1c) & 1, 0, "disabled with its coprocessor");
     rig.ans.reset().unwrap();
     assert_eq!(rig.reg(BOOT_STATUS), 0);
-    assert_eq!(rig.reg(UNKNOWN_CTRL), PRP_NULL_CHECK);
+    assert_eq!(rig.reg(UNKNOWN_CTRL), 0, "the chicken bit clear (card Z16)");
     assert_eq!(rig.reg(NVMMU_ASQ_TCB_BASE), 0);
 }

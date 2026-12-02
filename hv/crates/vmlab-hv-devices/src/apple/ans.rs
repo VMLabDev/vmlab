@@ -36,8 +36,9 @@
 //!   The TCB's opcode is not compared with the command's: m1n1's driver
 //!   writes 0 there for every command (W2 `src/nvme.c`, card Z16), and runs
 //!   on the M1. While the chicken bit 11 of 0x24008 is set,
-//!   a TCB with a PRP of zero is refused; it is set at power-on (mark D:
-//!   no open text gives the power-on value, the drivers clear the bit).
+//!   a TCB with a PRP of zero is refused; it is clear at power-on (card
+//!   Z16: m1n1's driver never clears it and sends commands with a PRP of
+//!   zero; Linux and U-Boot clear it, mark D for the check itself).
 //!   A tag whose completion queue is full waits and runs when the host
 //!   consumes an entry. The ring doorbells of the standard queues do
 //!   nothing; ANS2 without linear queues (the T8015's) is not built.
@@ -118,7 +119,7 @@ struct Registers {
 impl Default for Registers {
     fn default() -> Self {
         Self {
-            unknown_ctrl: PRP_NULL_CHECK,
+            unknown_ctrl: 0,
             linear_sq_ctrl: 0,
             num_tcbs: 0,
             tcb_base: [0; 2],
