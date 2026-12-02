@@ -1023,9 +1023,18 @@ fn usb_node(port: usize, kind: &str, blocks: &[(u64, u64)]) -> Node {
         .iter()
         .flat_map(|(base, size)| arm_io_reg(*base, *size))
         .collect();
-    Node::new(&format!("{kind}{port}"))
+    let node = Node::new(&format!("{kind}{port}"))
         .cells("reg", &reg)
-        .u32("clock-gates", PMGR_ATC_USB[port])
+        .u32("clock-gates", PMGR_ATC_USB[port]);
+    // m1n1 v2.0.1, the stage 2 of a distribution, reads the compatible of
+    // each `atc-phy` to pick its fuses and tunables, and stops with a
+    // panic on a node without one (card Z16, `src/kboot_atc.c`). Without
+    // the tunables it says that USB3 will not work and boots on.
+    if kind == "atc-phy" {
+        node.string("compatible", "atc-phy,t8103")
+    } else {
+        node
+    }
 }
 
 /// The device tree of cards Z1 and Z2 (V4), as a table of nodes. Each value
