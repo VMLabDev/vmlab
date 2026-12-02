@@ -33,7 +33,9 @@
 # With an agent, the disk's root gets the vmlab agent as the bootstrap's
 # `install.sh --root` installs it: the binary at
 # /usr/local/lib/vmlab/vmlab-agent and the unit vmlab-agent.service, enabled,
-# both labelled as the image's SELinux policy labels them. It is written with
+# and the bootstrap's riscv64 drop-in that gives systemd's device jobs
+# five minutes (90-vmlab-device-timeout.conf), all labelled as the image's
+# SELinux policy labels them. It is written with
 # guestfish (libguestfs) into a copy of root.img; the package's root.img is
 # not written.
 #
@@ -91,7 +93,7 @@ root=$pkg/root.img
 if [ -n "$agent" ]; then
 	command -v guestfish >/dev/null || { echo "asahi-fedora: guestfish (libguestfs) is missing" >&2; exit 1; }
 	[ -f "$agent" ] || { echo "asahi-fedora: no agent at $agent" >&2; exit 1; }
-	agent_sum=$(sha256sum < "$agent" | cut -d' ' -f1)
+	agent_sum=$( { sha256sum < "$agent"; sha256sum < "$0"; } | sha256sum | cut -d' ' -f1)
 	root=$dir/root-agent.img
 	if [ "$(cat "$dir/root-agent.sum" 2>/dev/null)" != "$agent_sum" ]; then
 		rm -f -- "$root" "$dir/root-agent.sum"
@@ -115,6 +117,20 @@ if [ -n "$agent" ]; then
 		lib_t=system_u:object_r:lib_t:s0
 		bin_t=system_u:object_r:bin_t:s0
 		unit_t=system_u:object_r:systemd_unit_file_t:s0
+		# The drop-in that the bootstrap writes on riscv64 (card #1491),
+		# for the same reason: on the emulator the first boot rebuilds the
+		# hwdb before udevd starts, past the 45 s in which systemd waits
+		# for the disks of fstab, and the boot went to emergency mode.
+		timeouts=$dir/90-vmlab-device-timeout.conf
+		cat > "$timeouts" <<-'EOF'
+		# vmlab: this guest runs on an emulated CPU, where udev can take longer
+		# than the distro's device timeout to name a disk that is there, and a
+		# mount longer than its start timeout.
+		[Manager]
+		DefaultDeviceTimeoutSec=5min
+		DefaultTimeoutStartSec=5min
+		EOF
+		etc_t=system_u:object_r:etc_t:s0
 		LIBGUESTFS_BACKEND=direct guestfish -a "$root.part" >&2 <<-EOF
 		run
 		mount btrfsvol:/dev/sda/root /
@@ -128,6 +144,11 @@ if [ -n "$agent" ]; then
 		setxattr security.selinux $bin_t ${#bin_t} /usr/local/lib/vmlab/vmlab-agent
 		setxattr security.selinux $unit_t ${#unit_t} /etc/systemd/system/vmlab-agent.service
 		lsetxattr security.selinux $unit_t ${#unit_t} /etc/systemd/system/multi-user.target.wants/vmlab-agent.service
+		mkdir-p /etc/systemd/system.conf.d
+		upload $timeouts /etc/systemd/system.conf.d/90-vmlab-device-timeout.conf
+		chmod 0644 /etc/systemd/system.conf.d/90-vmlab-device-timeout.conf
+		setxattr security.selinux $etc_t ${#etc_t} /etc/systemd/system.conf.d
+		setxattr security.selinux $etc_t ${#etc_t} /etc/systemd/system.conf.d/90-vmlab-device-timeout.conf
 		umount-all
 		EOF
 		mv -- "$root.part" "$root"
