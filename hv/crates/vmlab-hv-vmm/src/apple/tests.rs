@@ -199,10 +199,17 @@ fn the_adt_of_card_z1_has_what_m1n1_reads_on_its_way_to_the_proxy() {
     assert_eq!(word("/cpus/cpu0", "cpu-id"), 0);
     assert_eq!(resolve(&back, "/arm-io/uart0"), (map::UART0, uart::SIZE));
     // The node that ends the tree is a leaf of the root: m1n1 walks the
-    // children of `/cpus` and `/arm-io` one header past their last.
+    // children of `/cpus`, `/arm-io` and `/chosen` one header past their
+    // last. `/chosen` names the SEP firmware's range (card Z16).
     let last = back.children.last().unwrap();
-    assert_eq!(last.name(), Some("chosen"));
+    assert_eq!(last.name(), Some("vmlab"));
     assert!(last.children.is_empty());
+    let sepfw = back.at("/chosen/memory-map").unwrap().property("SEPFW").unwrap();
+    assert_eq!(
+        sepfw,
+        [map::SEPFW.to_le_bytes(), map::SEPFW_SIZE.to_le_bytes()].concat()
+    );
+    assert!(back.at("/arm-io/ans").is_none(), "no ANS2 without its disk");
 }
 
 #[test]
@@ -318,7 +325,7 @@ fn the_adt_of_card_z2_names_each_cpu_and_the_aic_the_power_manager_and_the_watch
     assert_eq!(resolve(&back, "/arm-io/aic"), (map::AIC, aic::SIZE));
     assert_eq!(resolve(&back, "/arm-io/pmgr"), (map::PMGR, pmgr::PMGR_SIZE));
     assert_eq!(resolve(&back, "/arm-io/wdt"), (map::WDT, wdt::SIZE));
-    assert_eq!(back.children.last().unwrap().name(), Some("chosen"));
+    assert_eq!(back.children.last().unwrap().name(), Some("vmlab"));
 }
 
 #[test]
@@ -491,7 +498,7 @@ fn the_adt_of_card_z7_names_a_virtio_node_for_each_disk_then_each_nic() {
             .is_none(),
         "no node without a device"
     );
-    assert_eq!(back.children.last().unwrap().name(), Some("chosen"));
+    assert_eq!(back.children.last().unwrap().name(), Some("vmlab"));
 }
 
 #[test]
@@ -897,7 +904,7 @@ fn the_adt_of_card_z13_names_the_i2c_bus_the_port_controllers_and_the_phy_of_eac
     );
     assert_eq!(state(8).0, map::PMGR + 0x448);
     let last = back.children.last().unwrap();
-    assert_eq!(last.name(), Some("chosen"));
+    assert_eq!(last.name(), Some("vmlab"));
 }
 
 /// Card Z13: a read of each port controller through the first I2C
@@ -1250,8 +1257,26 @@ fn one_apple_nvme_disk_is_the_ans2_and_takes_no_virtio_slot() {
         "the apple_nvme disk is an image",
     );
     refused(&|d| d.disks[0].id = "x".repeat(21), "1 to 20 printable");
-    // No virtio node for it in the ADT.
+    // No virtio node for it in the ADT. The ADT has the ANS2 and its SART
+    // for m1n1's own NVMe driver (card Z16): the ASC at the first `reg`,
+    // the NVMe block at the fourth, a first child with `asc-dram-mask`,
+    // and SART version 2.
     let tree = tree(&good);
+    assert_eq!(resolve(&tree, "/arm-io/ans"), (map::ANS_ASC, asc::SIZE));
+    let reg = tree.at("/arm-io/ans").unwrap().property("reg").unwrap();
+    let fourth = u64::from_le_bytes(reg[48..56].try_into().unwrap());
+    assert_eq!(fourth + map::ARM_IO, map::ANS_NVME);
+    assert_eq!(
+        tree.at("/arm-io/ans/iop-ans-nub")
+            .unwrap()
+            .property("asc-dram-mask"),
+        Some(&0u64.to_le_bytes()[..])
+    );
+    assert_eq!(resolve(&tree, "/arm-io/sart-ans"), (map::SART, sart::SIZE));
+    assert_eq!(
+        tree.at("/arm-io/sart-ans").unwrap().property("sart-version"),
+        Some(&2u32.to_le_bytes()[..])
+    );
     let encoded = adt::encode(&tree).unwrap();
     assert!(
         !encoded.windows(7).any(|w| w == b"virtio0"),

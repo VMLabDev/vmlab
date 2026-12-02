@@ -297,6 +297,13 @@ pub mod map {
     pub const ANS_IRQ: usize = 590;
     /// The SART in front of the coprocessor, `iommu@27bc50000` (K4).
     pub const SART: u64 = 0x2_7bc5_0000;
+    /// The SEP firmware's range that the ADT's `/chosen/memory-map` names
+    /// (card Z16): vmlab-hv's own place in RAM below the ADT, 16 KiB of
+    /// zeros. No SEP runs (X4); m1n1's chainloader copies the range to the
+    /// next stage and stops without it, and m1n1 reserves it in the Linux
+    /// tree when that names a SEP.
+    pub const SEPFW: u64 = RAM + (2 << 20);
+    pub const SEPFW_SIZE: u64 = 0x4000;
 }
 
 /// The power states of `pmgr` that the ADT's power manager tables name for
@@ -1053,6 +1060,12 @@ pub fn tree(desc: &MachineDescription) -> Node {
     // m1n1 needs a unique chip number to make the USB4 router's UUID, and
     // stops the preparation of the Linux tree without one (`src/kboot.c`,
     // `rust/src/usb4.rs`).
+    let mut sepfw = Vec::new();
+    sepfw.extend(cells64(map::SEPFW));
+    sepfw.extend(cells64(map::SEPFW_SIZE));
+    // `memory-map` names the SEP firmware's range (card Z16): m1n1's
+    // chainloader stops without it (`src/chainload.c`), and so does its
+    // preparation of a Linux tree that names a SEP (`dt_set_sep`).
     let chosen = Node::new("chosen")
         .u32("board-id", BOARD_ID)
         .u32("chip-id", CHIP_ID)
@@ -1060,7 +1073,8 @@ pub fn tree(desc: &MachineDescription) -> Node {
         .string("firmware-version", FIRMWARE_VERSION)
         .string("system-firmware-version", FIRMWARE_VERSION)
         .u64("dram-base", map::RAM)
-        .u64("dram-size", ram);
+        .u64("dram-size", ram)
+        .with(Node::new("memory-map").cells("SEPFW", &sepfw));
     let arm_io = Node::new("arm-io")
         .u32("#address-cells", 2)
         .u32("#size-cells", 2)
@@ -1125,11 +1139,46 @@ pub fn tree(desc: &MachineDescription) -> Node {
                 .u32("interrupts", irq as u32),
         )
     });
-    // `/chosen` is the last node of the tree. m1n1's loop over the
-    // children of a node (`ADT_FOREACH_CHILD`) reads the header after its
-    // last child, and its reader refuses one past the end of the tree with
-    // a panic: so the last node is in no node whose children m1n1 walks
-    // (`/cpus`, `/arm-io`), and has no children (finding of card Z1, U1).
+    // The ANS2 and its SART for m1n1's own NVMe driver (card Z16), which
+    // the chainloader of a distribution's stage 1 reads the disk with
+    // (`src/nvme.c`, `src/sart.c`, `src/asc.c`): `ans` with the ASC at
+    // its first `reg` (the mailbox at +0x8000) and the NVMe block at its
+    // fourth, which a T8103 also uses for the NVMMU, and a first child
+    // with `asc-dram-mask` 0 (`src/rtkit.c`: the coprocessor sees
+    // physical addresses); `sart-ans` with `sart-version` 2 (K4). The
+    // second and third `reg` are the mailbox and the SART, vmlab-hv's own
+    // order (V3 source 4): m1n1 reads neither.
+    let arm_io = if desc.disks.iter().any(|disk| disk.bus == DiskBus::AppleNvme) {
+        let reg: Vec<u32> = [
+            (map::ANS_ASC, asc::SIZE),
+            (map::ANS_ASC + 0x8000, 0x4000),
+            (map::SART, sart::SIZE),
+            (map::ANS_NVME, ans::NVME_SIZE),
+        ]
+        .iter()
+        .flat_map(|(base, size)| arm_io_reg(*base, *size))
+        .collect();
+        arm_io
+            .with(
+                Node::new("ans")
+                    .cells("reg", &reg)
+                    .with(Node::new("iop-ans-nub").u64("asc-dram-mask", 0)),
+            )
+            .with(
+                Node::new("sart-ans")
+                    .cells("reg", &arm_io_reg(map::SART, sart::SIZE))
+                    .u32("sart-version", 2),
+            )
+    } else {
+        arm_io
+    };
+    // The last node of the tree is a leaf of the root. m1n1's loop over
+    // the children of a node (`ADT_FOREACH_CHILD`) reads the header after
+    // its last child, and its reader refuses one past the end of the tree
+    // with a panic: so the last node is in no node whose children m1n1
+    // walks (`/cpus`, `/arm-io`, `/chosen`), and has no children (finding
+    // of card Z1, U1). `/chosen` has a child since card Z16, so an empty
+    // leaf of vmlab-hv's own name (V3 source 4) ends the tree.
     Node::new("device-tree")
         .u32("#address-cells", 2)
         .u32("#size-cells", 2)
@@ -1144,6 +1193,7 @@ pub fn tree(desc: &MachineDescription) -> Node {
         .with(cpus)
         .with(arm_io)
         .with(chosen)
+        .with(Node::new("vmlab"))
 }
 
 /// What the boot stage writes into RAM, and where the CPU starts: a value

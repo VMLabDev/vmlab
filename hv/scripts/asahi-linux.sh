@@ -50,7 +50,8 @@
 # The stage `z11` (card Z11, K4 and K5) merges linux-z5.config and
 # linux-z11.config over the configuration of the tests, appends no
 # initramfs, and makes a disk image `root.img` in the directory: a GPT
-# label (sfdisk, on a file) with one partition from 1 MiB that holds an
+# label (sfdisk, on a file) in blocks of 4096 bytes with one partition
+# from block 2048 (8 MiB) that holds an
 # ext4 file system with busybox and the init of card Z11 (init-z11). The
 # kernel mounts it as its root from the ANS2's disk, `/dev/nvme0n1p1`.
 #
@@ -269,12 +270,13 @@ z11)
 	command -v sfdisk >/dev/null || { echo "asahi-linux: sfdisk (util-linux) is missing" >&2; exit 1; }
 	rm -f -- "$dir/root.img" "$dir/root.ext4"
 	mke2fs -q -F -t ext4 -L asahi-z11 -E root_owner=0:0 -d "$root" "$dir/root.ext4" 64M >&2
-	# 1 MiB before the partition, 64 MiB of it, and room for the backup
-	# label after it.
-	truncate -s 66M "$dir/root.img"
-	printf 'label: gpt\nstart=2048, size=131072, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=asahi-z11\n' |
-		sfdisk -q "$dir/root.img" >&2
-	dd if="$dir/root.ext4" of="$dir/root.img" bs=1M seek=1 conv=notrunc status=none
+	# The label in blocks of 4096 bytes, the ANS2's (card Z16): 8 MiB
+	# before the partition (block 2048), 64 MiB of it, and room for the
+	# backup label after it.
+	truncate -s 73M "$dir/root.img"
+	printf 'label: gpt\nstart=2048, size=16384, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=asahi-z11\n' |
+		sfdisk -q --sector-size 4096 "$dir/root.img" >&2
+	dd if="$dir/root.ext4" of="$dir/root.img" bs=1M seek=8 conv=notrunc status=none
 	rm -f -- "$dir/root.ext4"
 	;;
 esac

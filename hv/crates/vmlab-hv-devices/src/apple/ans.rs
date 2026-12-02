@@ -189,7 +189,8 @@ impl Ans {
             serial,
         )?
         .with_identity(VENDOR, MODEL)
-        .without_event_notices();
+        .without_event_notices()
+        .with_4k_blocks()?;
         Ok(Self {
             asc: Asc::new(format!("{id}/asc"), rtkit),
             nvme,
