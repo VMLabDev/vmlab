@@ -57,6 +57,7 @@ SRC
       | "`viewer`" | "The VNC viewer command; `{}` is replaced by the target." | "auto-detected" |
       | "`fastpath`" | "The network fast path: `auto`, `off`, `sockmap` or `afxdp`. See [vmlab fastpath](cmd_fastpath)." | "`auto`" |
       | "`oci_chunk_size`" | "The layer chunk size a template push uses. See [Distributing templates over registries](guide_registries)." | "`512MiB`" |
+      | "`oci_upload_limit`" | "The speed limit of template pushes, such as `50Mbit` (50 Mbit/s) or `6MiB` (6 MiB/s). See [Distributing templates over registries](guide_registries)." | "no limit" |
       | "`config_weave_bin_dir`" | "The directory holding the config-weave guest binaries. See [Playbooks](guide_playbooks)." | "`~/.local/share/config-weave/bin`" |
       | "`workspace_max_file`" | "The workspace syncer's per-file size guard; a larger file is refused by name." | "`256MiB`" |
       | "`firmware_dir`" | "A UEFI firmware override, laid out `<dir>/<arch>/`. See the UEFI firmware section below." | "vmlab's bundled firmware" |

@@ -207,27 +207,31 @@ SRC
   p <<DOC
     `status` lists every build and push the supervisor is running, from
     every lab, oldest first. The table has columns `TEMPLATE`, `OP`, `LAB`,
-    `STARTED` and `MACHINE`. `TEMPLATE` is `<arch>/<name>`, followed by
+    `STARTED`, `LIMIT` and `MACHINE`. `TEMPLATE` is `<arch>/<name>`, followed by
     `#<variant>` when a build has reached that variant. `LAB` is the lab
     the operation is filed under, or `-` when it was started outside a lab.
     `MACHINE` is the build VM's `<lab>/<vm>` reference while the VM is
     reachable. It shows `-` before the VM's display is up, while the build
-    seals, and for a push. With nothing running, the command prints
+    seals, and for a push. `LIMIT` is the speed limit a push runs under,
+    such as `50 Mbit/s`: its `--limit`, else the host's `oci_upload_limit`.
+    It shows `-` for a build and for a push with no limit. With nothing running, the command prints
     `no template build or push is running`.
   DOC
 
   code text { source = <<'SRC'
 $ vmlab template status
-TEMPLATE      OP    LAB STARTED              MACHINE
-x86_64/alpine build -   2026-10-31 00:03:05  build-x86_64-alpine/build
+TEMPLATE      OP    LAB STARTED              LIMIT      MACHINE
+x86_64/alpine build -   2026-10-31 00:03:05  -          build-x86_64-alpine/build
+x86_64/base   push  -   2026-10-31 00:04:12  50 Mbit/s  -
 $ vmlab vm screenshot build-x86_64-alpine/build installer.png
 SRC
   }
 
   p <<DOC
     Under `--json` each entry has `lab`, `arch`, `template`, `kind`
-    (`build` or `push`), `started` (RFC 3339), `variant` and `machine`;
-    the last two are `null` when absent. Exit status is 0, or 1 when the
+    (`build` or `push`), `started` (RFC 3339), `variant`, `machine` and
+    `upload_limit`, the speed limit of a push in bytes per second; the last
+    three are `null` when absent. Exit status is 0, or 1 when the
     supervisor cannot be reached.
   DOC
 
@@ -457,6 +461,7 @@ SRC
       | "`[TARGET]`" | "Registry repository, for example `ghcr.io/owner/name`. Default: the template's own `registry` field." |
       | "`--source <SOURCE>`" | "Source repository URL to link the package to. Default: the git `origin` remote of the current directory, when it normalises to a web URL." |
       | "`--prerelease`" | "Publish as a pre-release: move the `latest-prerelease` tag instead of `latest`." |
+      | "`--limit <RATE>`" | "Speed limit of this push, a rate per second such as `50Mbit` or `6MiB` (also written `50Mbit/s`, `6MiB/s`); a bare number is bits per second. Default: the host's `oci_upload_limit`, else no limit." |
       | "`-h`, `--help`" | "Print help." |
   }
 
@@ -494,7 +499,18 @@ SRC
     with `conflict`.
   DOC
 
-  code sh { source = "vmlab template push x86_64/win2022 ghcr.io/vmlabdev/win2022" }
+  p <<DOC
+    A push sends at the speed of the line unless a limit applies: `--limit`,
+    else `oci_upload_limit` in the [host configuration](ref_host).
+    The limit counts every chunk upload of the push, and pushes the
+    supervisor runs at the same time share it: none goes faster than its
+    own limit, and together they go no faster than the highest of them.
+    One chunk must still go up within the registry's upload timeout (ten
+    minutes on GHCR), so a low limit wants a smaller `oci_chunk_size`; the
+    push log warns when a chunk at the limit takes longer than that.
+  DOC
+
+  code sh { source = "vmlab template push x86_64/win2022 ghcr.io/vmlabdev/win2022 --limit 50Mbit" }
 
   p "Exit status is 0 on success, `conflict` (5) when a push or build is already running, and `failed` (1) for a missing target, a refused upload, or a cancelled push."
 

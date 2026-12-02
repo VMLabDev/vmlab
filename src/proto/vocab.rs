@@ -1276,6 +1276,9 @@ vocabulary! {
             /// Lab to file the operation under, so a console watching that lab
             /// sees it. Empty files it under the store itself.
             #[serde(default)] lab: String,
+            /// Speed limit of this push in bytes per second, over the host's
+            /// `oci_upload_limit`; omitted takes the host's.
+            #[serde(default)] upload_limit: Option<u64>,
         },
         /// Abort a running store push.
         #[one_way("cli", "The other half of `store.push`.")]
@@ -1692,6 +1695,7 @@ mod tests {
                 source: None,
                 prerelease: false,
                 lab: String::new(),
+                upload_limit: None,
             }
         );
     }

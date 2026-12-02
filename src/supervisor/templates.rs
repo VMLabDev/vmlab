@@ -30,6 +30,9 @@ struct OpState {
     /// The build VM's `<lab>/<vm>` reference while it can be inspected
     /// (§6.1), for `template.status`.
     machine: Option<String>,
+    /// The speed limit a push runs under, bytes per second, once it is
+    /// known; for `template.status`.
+    upload_limit: Option<u64>,
     cancel: tokio_util::sync::CancellationToken,
 }
 
@@ -77,6 +80,7 @@ impl TemplateOps {
                 log: VecDeque::new(),
                 steps: VecDeque::new(),
                 machine: None,
+                upload_limit: None,
                 cancel: cancel.clone(),
             },
         );
@@ -129,6 +133,19 @@ impl TemplateOps {
         let mut ops = self.inner.lock_recover();
         if let Some(op) = ops.get_mut(&(lab.to_string(), arch.to_string(), template.to_string())) {
             op.machine = machine;
+        }
+    }
+
+    pub(super) fn set_upload_limit(
+        &self,
+        lab: &str,
+        arch: &str,
+        template: &str,
+        limit: Option<u64>,
+    ) {
+        let mut ops = self.inner.lock_recover();
+        if let Some(op) = ops.get_mut(&(lab.to_string(), arch.to_string(), template.to_string())) {
+            op.upload_limit = limit;
         }
     }
 
@@ -215,6 +232,7 @@ impl TemplateOps {
                     started: op.started.to_rfc3339(),
                     variant: op.variant.clone(),
                     machine: op.machine.clone(),
+                    upload_limit: op.upload_limit,
                 },
             )
             .collect();
@@ -990,6 +1008,16 @@ mod tests {
 
         ops.set_machine("lab-a", "x86_64", "base", None);
         assert!(ops.running().iter().all(|r| r.machine.is_none()));
+    }
+
+    /// `template status` shows the limit a running push is under.
+    #[test]
+    fn a_running_push_carries_its_upload_limit() {
+        let ops = TemplateOps::default();
+        let _push = ops.try_begin("", "x86_64", "base", "push").unwrap();
+        assert_eq!(ops.running()[0].upload_limit, None);
+        ops.set_upload_limit("", "x86_64", "base", Some(2_500_000));
+        assert_eq!(ops.running()[0].upload_limit, Some(2_500_000));
     }
 
     #[tokio::test]

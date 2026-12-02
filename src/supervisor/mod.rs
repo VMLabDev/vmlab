@@ -1276,7 +1276,19 @@ impl Handler<SupRequest> for SupervisorHandler {
                 source,
                 prerelease,
                 lab,
-            } => store::push(sup.clone(), reference, target, source, prerelease, lab).await,
+                upload_limit,
+            } => {
+                store::push(
+                    sup.clone(),
+                    reference,
+                    target,
+                    source,
+                    prerelease,
+                    lab,
+                    upload_limit,
+                )
+                .await
+            }
             SupRequest::StoreStopPush {
                 lab,
                 arch,
