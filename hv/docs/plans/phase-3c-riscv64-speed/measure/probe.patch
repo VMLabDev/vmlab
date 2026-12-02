@@ -1,8 +1,8 @@
 diff --git a/hv/crates/vmlab-hv-tcg-rv64/src/exec.rs b/hv/crates/vmlab-hv-tcg-rv64/src/exec.rs
-index 1ef291d91..fa93cb651 100644
+index 1ef291d91..ba0fd0284 100644
 --- a/hv/crates/vmlab-hv-tcg-rv64/src/exec.rs
 +++ b/hv/crates/vmlab-hv-tcg-rv64/src/exec.rs
-@@ -43,6 +43,27 @@ use vmlab_hv_tcg::{CodeStamp, Memory};
+@@ -43,6 +43,31 @@ use vmlab_hv_tcg::{CodeStamp, Memory};
  
  mod check;
  mod jit;
@@ -23,14 +23,18 @@ index 1ef291d91..fa93cb651 100644
 +    pub alias: u64,
 +    pub alias_user: u64,
 +    pub seen: HashMap<(u64, u32), u64>,
-+    pub blocks_now: u64,
-+    pub max_blocks: u64,
++    pub sfence_all: u64,
++    pub sfence_asid: u64,
++    pub sfence_page: u64,
++    pub flush_epoch: u64,
++    pub flush_satp: u64,
++    pub flush_level: u64,
 +}
 +
  pub use jit::JitCounts;
  use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Place};
  use vmlab_hv_tcg_ir::native::block::Event;
-@@ -273,6 +294,7 @@ pub struct Cpu<M> {
+@@ -273,6 +298,7 @@ pub struct Cpu<M> {
      pub jit_error: Option<String>,
      /// The address of the clock of `lines` that the blocks read (G7c).
      clock: u64,
@@ -38,7 +42,7 @@ index 1ef291d91..fa93cb651 100644
  }
  
  impl<M: Memory> Cpu<M> {
-@@ -298,10 +320,16 @@ impl<M: Memory> Cpu<M> {
+@@ -298,10 +324,16 @@ impl<M: Memory> Cpu<M> {
              forms: None,
              jit_error: None,
              clock: 0,
@@ -55,7 +59,7 @@ index 1ef291d91..fa93cb651 100644
      pub fn flush(&mut self) {
          if let Some(forms) = &mut self.forms {
              forms.forget();
-@@ -488,7 +516,28 @@ impl<M: Memory> Cpu<M> {
+@@ -488,7 +520,28 @@ impl<M: Memory> Cpu<M> {
          let block: *const Translated = if valid {
              &*self.blocks[&key]
          } else {
@@ -85,7 +89,7 @@ index 1ef291d91..fa93cb651 100644
                  Ok(block) => block,
                  Err(trap) => return self.raise(trap, 0),
              };
-@@ -512,7 +561,11 @@ impl<M: Memory> Cpu<M> {
+@@ -512,7 +565,11 @@ impl<M: Memory> Cpu<M> {
              if let Some(outcome) = self.run_compiled(key_block, budget) {
                  return outcome;
              }
@@ -97,7 +101,7 @@ index 1ef291d91..fa93cb651 100644
          let mut frame = std::mem::take(&mut self.frame);
          let exit = interpret(
              block_ref,
-@@ -529,6 +582,7 @@ impl<M: Memory> Cpu<M> {
+@@ -529,6 +586,7 @@ impl<M: Memory> Cpu<M> {
                  .set_slot(usize::from(*register), place.read(&frame) as u64);
          }
          let completed = exit.completed;
@@ -105,11 +109,43 @@ index 1ef291d91..fa93cb651 100644
          self.retire(u64::from(completed));
          let outcome = match &exit.next {
              LoweredNext::Pc(place) => {
+@@ -612,6 +670,11 @@ impl<M: Memory> Cpu<M> {
+                 }
+                 let address = (insn.rs1 != 0).then(|| self.state.x[usize::from(insn.rs1)]);
+                 let asid = (insn.rs2 != 0).then(|| self.state.x[usize::from(insn.rs2)] as u16);
++                match (address, asid) {
++                    (None, None) => self.probe.sfence_all += 1,
++                    (None, Some(_)) => self.probe.sfence_asid += 1,
++                    (Some(_), _) => self.probe.sfence_page += 1,
++                }
+                 self.mmu.sfence(address, asid);
+                 self.state.pc = self.state.pc.wrapping_add(u64::from(insn.len));
+                 self.retire(1);
 diff --git a/hv/crates/vmlab-hv-tcg-rv64/src/exec/jit.rs b/hv/crates/vmlab-hv-tcg-rv64/src/exec/jit.rs
-index ef1271389..728475dad 100644
+index ef1271389..70d4f3d58 100644
 --- a/hv/crates/vmlab-hv-tcg-rv64/src/exec/jit.rs
 +++ b/hv/crates/vmlab-hv-tcg-rv64/src/exec/jit.rs
-@@ -827,7 +827,11 @@ impl<M: Memory> Cpu<M> {
+@@ -770,6 +770,11 @@ impl<M: Memory> Cpu<M> {
+         let satp = self.state.csr.satp;
+         let epoch = self.mmu.epoch();
+         if epoch != forms.mmu_epoch || satp != forms.satp {
++            if epoch != forms.mmu_epoch {
++                self.probe.flush_epoch += 1;
++            } else {
++                self.probe.flush_satp += 1;
++            }
+             let asid = (satp >> 44) as u16;
+             if epoch != forms.mmu_epoch || asid == (forms.satp >> 44) as u16 {
+                 forms.jit.clear_jumps();
+@@ -789,6 +794,7 @@ impl<M: Memory> Cpu<M> {
+         };
+         if forms.fast_keys[level] != Some(key) {
+             if forms.fast_keys[level].is_some() || forms.fast_keys[1 - level].is_some() {
++                self.probe.flush_level += 1;
+                 forms.fast.flush();
+             }
+             forms.fast_keys = [None; 2];
+@@ -827,7 +833,11 @@ impl<M: Memory> Cpu<M> {
              // A block that the JIT does not take keeps a form without code,
              // so that it is not tried again.
              let owner: *const Translated = &**block;
@@ -123,10 +159,10 @@ index ef1271389..728475dad 100644
                      Box::new(Compiled {
                          owner,
 diff --git a/hv/crates/vmlab-hv-vmm/src/vcpu/emulated/riscv64.rs b/hv/crates/vmlab-hv-vmm/src/vcpu/emulated/riscv64.rs
-index c15371ada..7b7b57d16 100644
+index c15371ada..c2e20d709 100644
 --- a/hv/crates/vmlab-hv-vmm/src/vcpu/emulated/riscv64.rs
 +++ b/hv/crates/vmlab-hv-vmm/src/vcpu/emulated/riscv64.rs
-@@ -159,6 +159,43 @@ impl Rv64Vcpu {
+@@ -159,6 +159,45 @@ impl Rv64Vcpu {
          }
      }
  
@@ -158,19 +194,21 @@ index c15371ada..7b7b57d16 100644
 +             interp_blocks={} interp_insns={} interp_nokeep={} interp_declined={} limit1={} \
 +             translate_ns={} compiles={} compile_ns={} user_translations={} stale={} alias={} alias_user={} \
 +             jit_compiled={} jit_refused={} runs={} chained={} hits={} served={} links={} leaves={} \
-+             inline={} misses={} fills={} kicks={} epochs={}",
++             inline={} misses={} fills={} kicks={} epochs={} \
++             sfence_all={} sfence_asid={} sfence_page={} flush_epoch={} flush_satp={} flush_level={}",
 +            self.id, unix_ms, self.cpu.executed, self.cpu.translations, blocks,
 +            p.interp_blocks, p.interp_insns, p.interp_nokeep, p.interp_declined, p.limit1,
 +            p.translate_ns, p.compiles, p.compile_ns, p.user_translations, p.stale, p.alias, p.alias_user,
 +            j.compiled, j.refused, j.runs, j.chained, j.hits, j.served, j.links, j.leaves,
 +            j.inline, j.misses, j.fills, j.kicks, j.epochs,
++            p.sfence_all, p.sfence_asid, p.sfence_page, p.flush_epoch, p.flush_satp, p.flush_level,
 +        );
 +    }
 +
      /// The interrupt inputs, for the CLINT and the PLIC of the machine.
      pub fn lines(&self) -> Rv64Lines {
          self.lines.clone()
-@@ -406,6 +443,7 @@ impl VcpuBackend for Rv64Vcpu {
+@@ -406,6 +445,7 @@ impl VcpuBackend for Rv64Vcpu {
          } else {
              self.cpu.run(slice)
          };
@@ -178,3 +216,188 @@ index c15371ada..7b7b57d16 100644
          self.write_window();
          self.tick();
          self.log_unknown();
+diff --git a/hv/docs/plans/phase-3c-riscv64-speed/measure/probe.patch b/hv/docs/plans/phase-3c-riscv64-speed/measure/probe.patch
+index 5a5bd4691..6e714fab8 100644
+--- a/hv/docs/plans/phase-3c-riscv64-speed/measure/probe.patch
++++ b/hv/docs/plans/phase-3c-riscv64-speed/measure/probe.patch
+@@ -1,180 +0,0 @@
+-diff --git a/hv/crates/vmlab-hv-tcg-rv64/src/exec.rs b/hv/crates/vmlab-hv-tcg-rv64/src/exec.rs
+-index 1ef291d91..fa93cb651 100644
+---- a/hv/crates/vmlab-hv-tcg-rv64/src/exec.rs
+-+++ b/hv/crates/vmlab-hv-tcg-rv64/src/exec.rs
+-@@ -43,6 +43,27 @@ use vmlab_hv_tcg::{CodeStamp, Memory};
+- 
+- mod check;
+- mod jit;
+-+
+-+/// Measurement probe of phase 3c (DESIGN.md M-codes): not product code.
+-+#[derive(Default, Debug)]
+-+pub struct Probe {
+-+    pub interp_blocks: u64,
+-+    pub interp_insns: u64,
+-+    pub interp_nokeep: u64,
+-+    pub interp_declined: u64,
+-+    pub limit1: u64,
+-+    pub translate_ns: u64,
+-+    pub compile_ns: u64,
+-+    pub compiles: u64,
+-+    pub user_translations: u64,
+-+    pub stale: u64,
+-+    pub alias: u64,
+-+    pub alias_user: u64,
+-+    pub seen: HashMap<(u64, u32), u64>,
+-+    pub blocks_now: u64,
+-+    pub max_blocks: u64,
+-+}
+-+
+- pub use jit::JitCounts;
+- use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Place};
+- use vmlab_hv_tcg_ir::native::block::Event;
+-@@ -273,6 +294,7 @@ pub struct Cpu<M> {
+-     pub jit_error: Option<String>,
+-     /// The address of the clock of `lines` that the blocks read (G7c).
+-     clock: u64,
+-+    pub probe: Probe,
+- }
+- 
+- impl<M: Memory> Cpu<M> {
+-@@ -298,10 +320,16 @@ impl<M: Memory> Cpu<M> {
+-             forms: None,
+-             jit_error: None,
+-             clock: 0,
+-+            probe: Probe::default(),
+-         }
+-     }
+- 
+-     /// Drop every translation and every TLB entry.
+-+    /// The block store's size now (probe).
+-+    pub fn probe_blocks(&self) -> u64 {
+-+        self.blocks.len() as u64
+-+    }
+-+
+-     pub fn flush(&mut self) {
+-         if let Some(forms) = &mut self.forms {
+-             forms.forget();
+-@@ -488,7 +516,28 @@ impl<M: Memory> Cpu<M> {
+-         let block: *const Translated = if valid {
+-             &*self.blocks[&key]
+-         } else {
+--            let block = match self.translate(pc, physical, limit, context) {
+-+            if limit == 1 {
+-+                self.probe.limit1 += 1;
+-+            }
+-+            if self.blocks.contains_key(&key) {
+-+                self.probe.stale += 1;
+-+            }
+-+            if (context >> 1) & 3 == 0 {
+-+                self.probe.user_translations += 1;
+-+            }
+-+            match self.probe.seen.insert((physical, context), pc) {
+-+                Some(other) if other != pc => {
+-+                    self.probe.alias += 1;
+-+                    if (context >> 1) & 3 == 0 {
+-+                        self.probe.alias_user += 1;
+-+                    }
+-+                }
+-+                _ => {}
+-+            }
+-+            let started = std::time::Instant::now();
+-+            let translated = self.translate(pc, physical, limit, context);
+-+            self.probe.translate_ns += started.elapsed().as_nanos() as u64;
+-+            let block = match translated {
+-                 Ok(block) => block,
+-                 Err(trap) => return self.raise(trap, 0),
+-             };
+-@@ -512,7 +561,11 @@ impl<M: Memory> Cpu<M> {
+-             if let Some(outcome) = self.run_compiled(key_block, budget) {
+-                 return outcome;
+-             }
+-+            self.probe.interp_declined += 1;
+-+        } else {
+-+            self.probe.interp_nokeep += 1;
+-         }
+-+        self.probe.interp_blocks += 1;
+-         let mut frame = std::mem::take(&mut self.frame);
+-         let exit = interpret(
+-             block_ref,
+-@@ -529,6 +582,7 @@ impl<M: Memory> Cpu<M> {
+-                 .set_slot(usize::from(*register), place.read(&frame) as u64);
+-         }
+-         let completed = exit.completed;
+-+        self.probe.interp_insns += u64::from(completed);
+-         self.retire(u64::from(completed));
+-         let outcome = match &exit.next {
+-             LoweredNext::Pc(place) => {
+-diff --git a/hv/crates/vmlab-hv-tcg-rv64/src/exec/jit.rs b/hv/crates/vmlab-hv-tcg-rv64/src/exec/jit.rs
+-index ef1271389..728475dad 100644
+---- a/hv/crates/vmlab-hv-tcg-rv64/src/exec/jit.rs
+-+++ b/hv/crates/vmlab-hv-tcg-rv64/src/exec/jit.rs
+-@@ -827,7 +827,11 @@ impl<M: Memory> Cpu<M> {
+-             // A block that the JIT does not take keeps a form without code,
+-             // so that it is not tried again.
+-             let owner: *const Translated = &**block;
+--            block.compiled = Some(compile(&mut forms.jit, block, key.0, key.3).unwrap_or_else(
+-+            let started = std::time::Instant::now();
+-+            let made = compile(&mut forms.jit, block, key.0, key.3);
+-+            self.probe.compile_ns += started.elapsed().as_nanos() as u64;
+-+            self.probe.compiles += 1;
+-+            block.compiled = Some(made.unwrap_or_else(
+-                 || {
+-                     Box::new(Compiled {
+-                         owner,
+-diff --git a/hv/crates/vmlab-hv-vmm/src/vcpu/emulated/riscv64.rs b/hv/crates/vmlab-hv-vmm/src/vcpu/emulated/riscv64.rs
+-index c15371ada..7b7b57d16 100644
+---- a/hv/crates/vmlab-hv-vmm/src/vcpu/emulated/riscv64.rs
+-+++ b/hv/crates/vmlab-hv-vmm/src/vcpu/emulated/riscv64.rs
+-@@ -159,6 +159,43 @@ impl Rv64Vcpu {
+-         }
+-     }
+- 
+-+    /// Measurement probe of phase 3c: one line on stderr every 2 s of a
+-+    /// running hart (and at a halt).
+-+    fn probe_report(&mut self, force: bool) {
+-+        thread_local! {
+-+            static LAST: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+-+        }
+-+        let now = std::time::Instant::now();
+-+        let due = LAST.with(|last| match last.get() {
+-+            Some(then) if !force && now.duration_since(then) < Duration::from_secs(2) => false,
+-+            _ => {
+-+                last.set(Some(now));
+-+                true
+-+            }
+-+        });
+-+        if !due {
+-+            return;
+-+        }
+-+        let unix_ms = std::time::SystemTime::now()
+-+            .duration_since(std::time::UNIX_EPOCH)
+-+            .map_or(0, |d| d.as_millis());
+-+        let blocks = self.cpu.probe_blocks();
+-+        let j = self.cpu.jit_counts();
+-+        let p = &self.cpu.probe;
+-+        eprintln!(
+-+            "rv64 probe: hart={} unix_ms={} executed={} translations={} blocks={} \
+-+             interp_blocks={} interp_insns={} interp_nokeep={} interp_declined={} limit1={} \
+-+             translate_ns={} compiles={} compile_ns={} user_translations={} stale={} alias={} alias_user={} \
+-+             jit_compiled={} jit_refused={} runs={} chained={} hits={} served={} links={} leaves={} \
+-+             inline={} misses={} fills={} kicks={} epochs={}",
+-+            self.id, unix_ms, self.cpu.executed, self.cpu.translations, blocks,
+-+            p.interp_blocks, p.interp_insns, p.interp_nokeep, p.interp_declined, p.limit1,
+-+            p.translate_ns, p.compiles, p.compile_ns, p.user_translations, p.stale, p.alias, p.alias_user,
+-+            j.compiled, j.refused, j.runs, j.chained, j.hits, j.served, j.links, j.leaves,
+-+            j.inline, j.misses, j.fills, j.kicks, j.epochs,
+-+        );
+-+    }
+-+
+-     /// The interrupt inputs, for the CLINT and the PLIC of the machine.
+-     pub fn lines(&self) -> Rv64Lines {
+-         self.lines.clone()
+-@@ -406,6 +443,7 @@ impl VcpuBackend for Rv64Vcpu {
+-         } else {
+-             self.cpu.run(slice)
+-         };
+-+        self.probe_report(false);
+-         self.write_window();
+-         self.tick();
+-         self.log_unknown();
