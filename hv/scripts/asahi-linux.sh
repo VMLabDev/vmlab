@@ -269,7 +269,9 @@ z11)
 	command -v mke2fs >/dev/null || { echo "asahi-linux: mke2fs (e2fsprogs) is missing" >&2; exit 1; }
 	command -v sfdisk >/dev/null || { echo "asahi-linux: sfdisk (util-linux) is missing" >&2; exit 1; }
 	rm -f -- "$dir/root.img" "$dir/root.ext4"
-	mke2fs -q -F -t ext4 -L asahi-z11 -E root_owner=0:0 -d "$root" "$dir/root.ext4" 64M >&2
+	# Blocks of 4096 bytes: mke2fs gives a file system this small blocks
+	# of 1024, and Linux and U-Boot refuse a block smaller than the disk's.
+	mke2fs -q -F -t ext4 -b 4096 -L asahi-z11 -E root_owner=0:0 -d "$root" "$dir/root.ext4" 64M >&2
 	# The label in blocks of 4096 bytes, the ANS2's (card Z16): 8 MiB
 	# before the partition (block 2048), 64 MiB of it, and room for the
 	# backup label after it.
