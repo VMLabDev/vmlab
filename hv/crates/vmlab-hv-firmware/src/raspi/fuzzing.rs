@@ -124,7 +124,9 @@ fn default_tree(board: &Board) -> Vec<u8> {
 pub struct MemDisk(pub Vec<u8>);
 
 fn unsupported<T>() -> vmlab_disk::Result<T> {
-    Err(vmlab_disk::Error::Unsupported("a fuzz input is read only".into()))
+    Err(vmlab_disk::Error::Unsupported(
+        "a fuzz input is read only".into(),
+    ))
 }
 
 impl DiskImage for MemDisk {
@@ -242,7 +244,12 @@ fn overlay_blob(body: &[u8], board: &Board) {
         .map(|o| o.properties.iter().map(|(n, _)| n.clone()).collect())
         .unwrap_or_default();
     for name in params.iter().take(64) {
-        for value in [None, Some("off"), Some("0xffffffff"), Some("18446744073709551615")] {
+        for value in [
+            None,
+            Some("off"),
+            Some("0xffffffff"),
+            Some("18446744073709551615"),
+        ] {
             let _ = overlay::apply_param(&mut overlay, name, value);
         }
     }

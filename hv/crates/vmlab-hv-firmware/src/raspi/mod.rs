@@ -516,9 +516,9 @@ fn stage(
         .clamp(16, 512);
     // `total_mem` is capped by the board's memory, so the shift fits; a
     // `total_mem` below `gpu_mem` leaves the ARM no memory, and is refused.
-    let total_bytes = total.checked_mul(1 << 20).ok_or_else(|| {
-        Error::Layout(format!("total_mem={total} is past any memory"))
-    })?;
+    let total_bytes = total
+        .checked_mul(1 << 20)
+        .ok_or_else(|| Error::Layout(format!("total_mem={total} is past any memory")))?;
     let first_gb = total_bytes.min(1 << 30);
     let vc_base = first_gb.checked_sub(gpu_mem << 20).ok_or_else(|| {
         Error::Layout(format!(

@@ -6,7 +6,7 @@
 
 use super::super::config;
 use super::super::overlay;
-use super::super::testing::{dwc2_overlay, disable_bt_overlay, pi4_tree, pi5_tree};
+use super::super::testing::{disable_bt_overlay, dwc2_overlay, pi4_tree, pi5_tree};
 use super::super::tree::{MAX_DEPTH, Node, Tree};
 use super::super::{Error, Log};
 use super::*;
@@ -28,7 +28,11 @@ impl Rng {
     }
 
     fn below(&mut self, n: usize) -> usize {
-        if n == 0 { 0 } else { (self.next() % n as u64) as usize }
+        if n == 0 {
+            0
+        } else {
+            (self.next() % n as u64) as usize
+        }
     }
 
     fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
@@ -144,8 +148,8 @@ fn gzip(bytes: &[u8]) -> Vec<u8> {
 
 /// The checked-in corpus of the cargo-fuzz target, as inputs.
 fn corpus() -> Vec<(String, Vec<u8>)> {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../fuzz/corpus/raspi_stage");
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fuzz/corpus/raspi_stage");
     let mut out: Vec<(String, Vec<u8>)> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .map(|entry| {
@@ -335,7 +339,14 @@ fn the_stage_survives_generated_boot_partitions() {
         }
         let kernel = kernel(*rng.pick(NUMBERS), *rng.pick(NUMBERS));
         let initramfs = vec![0x42u8; rng.below(3) * 0x1800];
-        let body = stage_body(&[config.as_bytes(), b"console=serial0", &kernel, &[], &[], &initramfs]);
+        let body = stage_body(&[
+            config.as_bytes(),
+            b"console=serial0",
+            &kernel,
+            &[],
+            &[],
+            &initramfs,
+        ]);
         let data = input(Mode::Stage, rng.below(4) as u8, &body);
         if std::panic::catch_unwind(|| one(&data)).is_err() {
             panic!("generated stage {i} fails with config.txt:\n{config}");
@@ -360,7 +371,10 @@ fn the_corpus_runs_clean() {
 
 fn stage_error(parts: &[&[u8]]) -> Error {
     match stage(&stage_body(parts), &board(0)) {
-        Ok(p) => panic!("the stage succeeds, loading {:?}", p.loads.iter().map(|l| l.0).collect::<Vec<_>>()),
+        Ok(p) => panic!(
+            "the stage succeeds, loading {:?}",
+            p.loads.iter().map(|l| l.0).collect::<Vec<_>>()
+        ),
         Err(e) => e,
     }
 }
@@ -370,14 +384,20 @@ fn stage_error(parts: &[&[u8]]) -> Error {
 #[test]
 fn a_kernel_whose_text_offset_passes_the_last_address_is_refused() {
     let err = stage_error(&[b"", b"", &kernel(u64::MAX, 0x20_0000)]);
-    assert!(matches!(&err, Error::Layout(m) if m.contains("text_offset")), "{err:?}");
+    assert!(
+        matches!(&err, Error::Layout(m) if m.contains("text_offset")),
+        "{err:?}"
+    );
 }
 
 /// F2: `kernel_at + image_size` overflowed.
 #[test]
 fn a_kernel_whose_image_size_passes_the_last_address_is_refused() {
     let err = stage_error(&[b"", b"", &kernel(0, u64::MAX - 0x1f_ffff)]);
-    assert!(matches!(&err, Error::Layout(m) if m.contains("image_size")), "{err:?}");
+    assert!(
+        matches!(&err, Error::Layout(m) if m.contains("image_size")),
+        "{err:?}"
+    );
 }
 
 /// F3: the end of the kernel rounded up to the RAM disk's page, and to the
@@ -385,10 +405,23 @@ fn a_kernel_whose_image_size_passes_the_last_address_is_refused() {
 #[test]
 fn a_kernel_that_ends_just_below_the_last_address_is_refused() {
     let size = u64::MAX - 0x20_0000 - 0x10;
-    let err = stage_error(&[b"auto_initramfs=1\n", b"", &kernel(0, size), b"", b"", b"rd"]);
-    assert!(matches!(&err, Error::Layout(m) if m.contains("RAM disk")), "{err:?}");
+    let err = stage_error(&[
+        b"auto_initramfs=1\n",
+        b"",
+        &kernel(0, size),
+        b"",
+        b"",
+        b"rd",
+    ]);
+    assert!(
+        matches!(&err, Error::Layout(m) if m.contains("RAM disk")),
+        "{err:?}"
+    );
     let err = stage_error(&[b"", b"", &kernel(0, size)]);
-    assert!(matches!(&err, Error::Layout(m) if m.contains("device tree")), "{err:?}");
+    assert!(
+        matches!(&err, Error::Layout(m) if m.contains("device tree")),
+        "{err:?}"
+    );
 }
 
 /// F4: `initramfs <file> <address>` plus the file's length overflowed.
@@ -403,15 +436,25 @@ fn a_ram_disk_at_an_address_whose_end_passes_the_last_address_is_refused() {
         b"",
         &rd,
     ]);
-    assert!(matches!(&err, Error::Layout(m) if m.contains("RAM disk")), "{err:?}");
+    assert!(
+        matches!(&err, Error::Layout(m) if m.contains("RAM disk")),
+        "{err:?}"
+    );
 }
 
 /// F5: `total_mem` below `gpu_mem` made the VideoCore's base underflow.
 #[test]
 fn a_total_mem_below_gpu_mem_is_refused() {
-    for config in [&b"total_mem=1\n"[..], b"total_mem=0\n", b"total_mem=15\ngpu_mem=16\n"] {
+    for config in [
+        &b"total_mem=1\n"[..],
+        b"total_mem=0\n",
+        b"total_mem=15\ngpu_mem=16\n",
+    ] {
         let err = stage_error(&[config]);
-        assert!(matches!(&err, Error::Layout(m) if m.contains("total_mem")), "{err:?}");
+        assert!(
+            matches!(&err, Error::Layout(m) if m.contains("total_mem")),
+            "{err:?}"
+        );
     }
     // A small memory that leaves the ARM room for the images still boots.
     stage(&stage_body(&[b"total_mem=64\ngpu_mem=16\n"]), &board(0)).unwrap();
@@ -451,9 +494,16 @@ fn gpt_image(entries_lba: u64, first_lba: u64) -> Vec<u8> {
 /// its offsets.
 #[test]
 fn gpt_sectors_past_the_last_byte_are_refused() {
-    for (entries, first) in [(u64::MAX / 256, 2048), (2, u64::MAX / 256), (2, u64::MAX / 512)] {
+    for (entries, first) in [
+        (u64::MAX / 256, 2048),
+        (2, u64::MAX / 256),
+        (2, u64::MAX / 512),
+    ] {
         let err = prepare(&mut MemDisk(gpt_image(entries, first)), &board(0)).unwrap_err();
-        assert!(matches!(err, Error::Partition(_)), "{entries:#x} {first:#x}: {err:?}");
+        assert!(
+            matches!(err, Error::Partition(_)),
+            "{entries:#x} {first:#x}: {err:?}"
+        );
         one(&input(Mode::Disk, 0, &gpt_image(entries, first)));
     }
 }
@@ -472,7 +522,18 @@ fn nested_blob(depth: usize) -> Vec<u8> {
     let structure_at = 40 + 16;
     let total = structure_at + structure.len();
     let mut blob = Vec::new();
-    for word in [0xd00d_feed, total as u32, structure_at as u32, total as u32, 40, 17, 16, 0, 0, structure.len() as u32] {
+    for word in [
+        0xd00d_feed,
+        total as u32,
+        structure_at as u32,
+        total as u32,
+        40,
+        17,
+        16,
+        0,
+        0,
+        structure.len() as u32,
+    ] {
         blob.extend_from_slice(&u32::to_be_bytes(word));
     }
     blob.extend_from_slice(&[0; 16]);
@@ -486,7 +547,10 @@ fn nested_blob(depth: usize) -> Vec<u8> {
 fn a_tree_nested_deeper_than_its_limit_is_refused() {
     assert!(Tree::parse(&nested_blob(MAX_DEPTH)).is_ok());
     let err = Tree::parse(&nested_blob(MAX_DEPTH + 1)).unwrap_err();
-    assert!(matches!(&err, Error::Tree(m) if m.contains("nest")), "{err:?}");
+    assert!(
+        matches!(&err, Error::Tree(m) if m.contains("nest")),
+        "{err:?}"
+    );
     let deep = nested_blob(100_000);
     assert!(Tree::parse(&deep).is_err());
     one(&input(Mode::Tree, 0, &deep));
@@ -545,7 +609,11 @@ fn includes_are_read_at_most_max_includes_times() {
     let mut log = Log::default();
     config::parse(&text, &board(0), &mut read, &mut log);
     assert_eq!(reads, config::MAX_INCLUDES);
-    assert!(log.ignored.iter().any(|l| l.contains("past the 64 includes")));
+    assert!(
+        log.ignored
+            .iter()
+            .any(|l| l.contains("past the 64 includes"))
+    );
     one(&input(Mode::Config, 0, text.as_bytes()));
 }
 
@@ -559,7 +627,10 @@ fn directives_past_their_limit_are_logged_once() {
     let parsed = config::parse(&text, &board(0), &mut |_| None, &mut log);
     assert_eq!(parsed.overlays.len(), config::MAX_DIRECTIVES);
     assert_eq!(
-        log.ignored.iter().filter(|l| l.contains("dtoverlay and dtparam lines")).count(),
+        log.ignored
+            .iter()
+            .filter(|l| l.contains("dtoverlay and dtparam lines"))
+            .count(),
         1
     );
 }

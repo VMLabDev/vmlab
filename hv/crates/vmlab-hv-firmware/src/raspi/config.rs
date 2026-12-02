@@ -165,7 +165,16 @@ pub fn parse(
     let mut config = Config::default();
     let mut filters = Filters::default();
     let mut state = State::default();
-    lines(text, board, read, log, &mut config, &mut filters, &mut state, 0);
+    lines(
+        text,
+        board,
+        read,
+        log,
+        &mut config,
+        &mut filters,
+        &mut state,
+        0,
+    );
     config
 }
 
@@ -297,11 +306,7 @@ fn lines(
         } else if OVERLAYS.contains(&key) {
             state.directive(config, overlay::parse_overlay(value), log);
         } else if PARAMS.contains(&key) {
-            state.directive(
-                config,
-                Directive::Params(overlay::parse_params(value)),
-                log,
-            );
+            state.directive(config, Directive::Params(overlay::parse_params(value)), log);
         } else if AUTO_DETECT.contains(&key) {
             if state.ignored.insert(key.to_string()) {
                 log.ignored(format!(
