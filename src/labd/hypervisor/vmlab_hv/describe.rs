@@ -346,7 +346,7 @@ pub(crate) fn vm(
 ) -> Result<MachineDescription> {
     let name = &resolved.name;
     if let Some(board) = resolved.board {
-        return raspi(lab, resolved, board, paths, accel);
+        return board_machine(lab, resolved, board, paths, accel);
     }
     if crate::config::hypervisor::riscv_guest(&resolved.arch) {
         return riscv_virt(lab, resolved, paths, accel);
@@ -1339,7 +1339,18 @@ fn riscv_virt(
 /// power-on and at each reset (`board_firmware`). The board has no clock
 /// chip on B1 and B2, so the RTC start is not described: `clock = "host"`
 /// sets the time through the agent (RV5).
-fn raspi(
+///
+/// A `board = "j274"` VM is vmlab-hv's `apple` machine (phase asahi N27,
+/// card Z15) in the same shape: its one disk is the namespace of the ANS2,
+/// its internal storage; its boot is the stage that loads the VM's m1n1
+/// Mach-O in place of iBoot (B3), with the payloads appended to it; its CPU
+/// is `apple-m1` at EL2, where the chip starts; its NIC is the LAN7800 in
+/// type C port 0 (Z14); its display the boot framebuffer with a USB
+/// keyboard and tablet beside the adapter (Z17); the console is its first
+/// serial port and the agent rides the second (`com2`), which the guest's
+/// tree names in `/chosen/vmlab,agent-uart`. Its clock is the host's,
+/// through the SMC (Z12), so the RTC start is not described either.
+fn board_machine(
     lab: &str,
     resolved: &ResolvedVm,
     board: crate::config::model::Board,
@@ -1348,13 +1359,15 @@ fn raspi(
 ) -> Result<MachineDescription> {
     let name = &resolved.name;
     let b = board.as_str();
+    let phase = board.phase();
     if accel != crate::qemu::Accel::Tcg {
         bail!(
             "vm \"{name}\": vmlab-hv runs a board = \"{b}\" machine on its emulator, not under \
-             KVM (phase raspi)"
+             KVM ({phase})"
         );
     }
-    let machine = board.raspi();
+    let machine = board.machine();
+    let apple = board.is_apple();
     let why = crate::config::hypervisor::vmlab_vm_launch_refusals(
         resolved,
         !paths.nics.is_empty(),
@@ -1364,11 +1377,27 @@ fn raspi(
         bail!("{}", why.join("\n"));
     }
     if !paths.extra_disks.is_empty() || !paths.cdroms.is_empty() {
-        bail!("vm \"{name}\": a board = \"{b}\" machine has one disk, its SD card (phase raspi)");
+        bail!(
+            "vm \"{name}\": a board = \"{b}\" machine has one disk, {} ({phase})",
+            board.disk()
+        );
     }
     if paths.tpm_sock.is_some() {
-        bail!("vm \"{name}\": a board = \"{b}\" machine has no TPM (phase raspi)");
+        bail!("vm \"{name}\": a board = \"{b}\" machine has no TPM ({phase})");
     }
+    let boot = match (apple, &paths.m1n1) {
+        (false, _) => Boot::BoardFirmware {},
+        (true, Some(m1n1)) => Boot::Kernel {
+            kernel: m1n1.clone(),
+            initrd: None,
+            cmdline: String::new(),
+            dtb: None,
+        },
+        (true, None) => bail!(
+            "vm \"{name}\": a board = \"{b}\" machine boots an m1n1 Mach-O: set `m1n1` \
+             (phase asahi B3)"
+        ),
+    };
     if !paths.hypervisor_shares.is_empty() {
         bail!(
             "vm \"{name}\": a board = \"{b}\" machine has no virtio-fs device; its shares ride \
@@ -1380,6 +1409,8 @@ fn raspi(
     };
     // com1 is the PL011, the console, which the serial log is; com2 the
     // mini UART that the firmware stage names in `/chosen/vmlab,agent-uart`.
+    // On the Apple machine com1 is the first serial port and com2 the
+    // second, which m1n1's variable names there.
     let ports = if resolved.agent_transport == AgentTransport::BoardUart {
         vec![SerialPort {
             transport: SerialTransport::Com2,
@@ -1393,7 +1424,11 @@ fn raspi(
         channel: None,
         unit: None,
         pci: None,
-        bus: DiskBus::Sd,
+        bus: if apple {
+            DiskBus::AppleNvme
+        } else {
+            DiskBus::Sd
+        },
         port: None,
         cdrom: false,
         id: VM_VMSTATE_DISK.into(),
@@ -1430,21 +1465,28 @@ fn raspi(
         fw_cfg: Vec::new(),
         exit_on_reset: false,
         vfio: Vec::new(),
-        machine: Machine::Raspi(machine),
+        machine,
         cpu: CpuPolicy::Host,
-        cpu_model: None,
+        // The M1's own cores, at EL2, where the chip starts its boot stage.
+        cpu_model: apple.then(|| "apple-m1".to_string()),
         gic: None,
         invtsc: false,
         tsc_khz: None,
         vmware_cpuid_freq: false,
         msr_policy: MsrPolicy::Fault,
         applesmc: None,
-        usb_keyboard: false,
+        // The Apple machine's keyboard and tablet are USB devices in type C
+        // port 0 (Z17); its tablet takes no PCI address.
+        usb_keyboard: apple,
         smbios_type2: false,
         hyperv: Vec::new(),
         pit_ticks: PitTicks::Replay,
         display: Some(Display {
-            device: DisplayDevice::Bcm2835Fb,
+            device: if apple {
+                DisplayDevice::AppleBootFb
+            } else {
+                DisplayDevice::Bcm2835Fb
+            },
             gpu: None,
             vram_bytes: vmlab_hv_proto::machine::default_gpu_vram_bytes(),
             render_node: None,
@@ -1459,7 +1501,11 @@ fn raspi(
         }),
         virtual_display: None,
         window_display: None,
-        tablet: None,
+        tablet: apple.then_some(PciAddress {
+            bus: 0,
+            device: 0,
+            function: 0,
+        }),
         usb: None,
         tpm: None,
         console_pci: None,
@@ -1469,7 +1515,7 @@ fn raspi(
         accel: Accel::Tcg,
         vcpus: resolved.cpus,
         memory_mib: resolved.memory >> 20,
-        boot: Boot::BoardFirmware {},
+        boot,
         disks,
         nics,
         serial_log: serial_log.clone(),
@@ -2155,9 +2201,89 @@ mod tests {
             assert_eq!(d.nics[0].model, nic, "{board}");
             assert_eq!(
                 d.machine,
-                Machine::Raspi(crate::config::model::Board::parse(board).unwrap().raspi())
+                crate::config::model::Board::parse(board).unwrap().machine()
             );
             assert_eq!(d.ports[0].transport, SerialTransport::Com2, "{board}");
+        }
+    }
+
+    /// Card Z15 (phase asahi N27): a `board = "j274"` VM on the `asahi`
+    /// profile is vmlab-hv's `apple` machine: the boot stage loads the VM's
+    /// m1n1 Mach-O, the one disk is the ANS2's namespace, the CPU is
+    /// `apple-m1`, the NIC the LAN7800 in type C port 0, the display the
+    /// boot framebuffer with a USB keyboard and tablet, and the agent rides
+    /// the second serial port (com2). The machine's defaults fill what the
+    /// profile leaves: four vCPUs and 8 GiB, its smaller size.
+    #[test]
+    fn a_j274_vm_is_the_apple_machine_booting_its_m1n1() {
+        let r = aarch64(r#"profile = "asahi" board = "j274""#);
+        assert_eq!(
+            (r.cpus, r.memory, r.machine.as_str()),
+            (4, 8 << 30, "apple")
+        );
+        assert_eq!(r.agent_transport, AgentTransport::BoardUart);
+        let paths = VmPaths {
+            m1n1: Some("/lab/boot/m1n1.macho".into()),
+            ..vm_paths()
+        };
+        let d = vm("l", &r, &paths, QemuAccel::Tcg, &roms()).unwrap();
+        assert_eq!(
+            (d.machine, d.arch, d.accel, d.cpu_model.as_deref()),
+            (
+                Machine::Apple(vmlab_hv_proto::machine::AppleBoard::J274),
+                Arch::Aarch64,
+                Accel::Tcg,
+                Some("apple-m1")
+            )
+        );
+        assert_eq!(
+            d.boot,
+            Boot::Kernel {
+                kernel: "/lab/boot/m1n1.macho".into(),
+                initrd: None,
+                cmdline: String::new(),
+                dtb: None,
+            }
+        );
+        assert_eq!((d.vcpus, d.memory_mib), (4, 8192));
+        let [disk] = d.disks.as_slice() else {
+            panic!("{:?}", d.disks)
+        };
+        assert_eq!(
+            (disk.bus, disk.id.as_str(), disk.pci, disk.vmstate),
+            (DiskBus::AppleNvme, "disk0", None, true)
+        );
+        let [nic] = d.nics.as_slice() else {
+            panic!("{:?}", d.nics)
+        };
+        assert_eq!((nic.model, nic.pci), (NicModel::Lan7800, None));
+        assert_eq!(
+            d.display.as_ref().map(|d| d.device),
+            Some(DisplayDevice::AppleBootFb)
+        );
+        assert!(d.usb_keyboard && d.tablet.is_some());
+        let [port] = d.ports.as_slice() else {
+            panic!("{:?}", d.ports)
+        };
+        assert_eq!(
+            (port.transport, port.name.as_str()),
+            (SerialTransport::Com2, vmlab_agent_proto::PORT_NAME)
+        );
+        assert_eq!(d.serial_log_port, ComPort::Com1);
+        assert_eq!((d.usb, d.rtc_base.clone()), (None, None));
+        // Without its Mach-O the machine has nothing to boot.
+        let err = vm("l", &r, &vm_paths(), QemuAccel::Tcg, &roms()).unwrap_err();
+        assert!(err.to_string().contains("m1n1"), "{err}");
+        // Eight cores, the M1's, and 16 GiB are the most it takes.
+        let big = aarch64(r#"profile = "asahi" board = "j274" cpus = 8 memory = 16GiB"#);
+        let d = vm("l", &big, &paths, QemuAccel::Tcg, &roms()).unwrap();
+        assert_eq!((d.vcpus, d.memory_mib), (8, 16384));
+        for body in ["cpus = 9", "memory = 2GiB", "tpm = true"] {
+            let bad = aarch64(&format!(r#"profile = "asahi" board = "j274" {body}"#));
+            let err = vm("l", &bad, &paths, QemuAccel::Tcg, &roms())
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("phase asahi N27"), "{body}: {err}");
         }
     }
 

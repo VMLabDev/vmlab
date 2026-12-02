@@ -40,6 +40,7 @@ run *args: require-legacy-store image-build
 	mkdir -p e2e/results
 	legacy="${VMLAB_E2E_LEGACY_STORE:+$(realpath "$VMLAB_E2E_LEGACY_STORE")}"; \
 	macos="${VMLAB_E2E_MACOS_STORE:+$(realpath "$VMLAB_E2E_MACOS_STORE")}"; \
+	asahi="${VMLAB_E2E_ASAHI_M1N1:+$(realpath "$VMLAB_E2E_ASAHI_M1N1")}"; \
 	docker run --rm --init --privileged --device /dev/kvm --memory 24g --memory-swap 24g \
 		-e VMLAB_E2E_RENDER_NODE -e VMLAB_E2E_APPLE_SMC_OSK \
 		-v {{cache}}:/root/.local/share/vmlab/cache/artefacts \
@@ -48,6 +49,7 @@ run *args: require-legacy-store image-build
 		$(test -d "$HOME/.local/share/config-weave/bin" && echo "-v $HOME/.local/share/config-weave/bin:/opt/config-weave:ro -e VMLAB_CONFIG_WEAVE_DIR=/opt/config-weave") \
 		${legacy:+-v "$legacy:/legacy-store:ro" -e VMLAB_E2E_LEGACY_STORE=/legacy-store} \
 		${macos:+-v "$macos:/macos-store:ro" -e VMLAB_E2E_MACOS_STORE=/macos-store} \
+		${asahi:+-v "$asahi:/asahi/m1n1.macho:ro" -e VMLAB_E2E_ASAHI_M1N1=/asahi/m1n1.macho} \
 		{{image}} {{args}}
 
 # Drop the download cache volume

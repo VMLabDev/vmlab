@@ -203,6 +203,22 @@ profile "ubuntu-raspi" {
   workspace_guest = "/src"
 }
 
+// A Linux of Asahi's kind on the Apple M1 machine, `board = "j274"` (phase
+// asahi N27, card Z15). The machine decides the devices and its boot stage
+// loads the VM's m1n1 Mach-O, so the profile sets only the agent's channel,
+// the second serial port that the guest's tree names in
+// `/chosen/vmlab,agent-uart` (m1n1's variable `chosen.vmlab,agent-uart`),
+// and the Mac mini's smaller RAM size.
+profile "asahi" {
+  description = "Linux booted by m1n1 on the Apple M1 machine (board j274): the agent on the second serial port"
+  agent_transport = "board-uart"
+  cpus   = 4
+  memory = 8GiB
+  // The machine has no ACPI power button: a graceful stop is the agent's.
+  acpi_shutdown = false
+  workspace_guest = "/src"
+}
+
 profile "macos" {
   description = "Intel macOS (Tahoe and earlier) booted through OpenCore: q35, OVMF, AHCI disks, VMware SVGA, USB keyboard and tablet, Apple SMC, invariant TSC"
   machine     = "q35"

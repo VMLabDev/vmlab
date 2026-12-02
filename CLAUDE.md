@@ -122,6 +122,12 @@ the SD card, its agent on the board's UART (`agent_transport =
 starts from the published image (`source "image"`, `.img.xz`) with the agent
 written to its boot partition as cloud-init first-boot files
 (`template/sdcard.rs`).
+**The Apple M1 machine is declarable** (§22.9, phase asahi Z15): `board =
+"j274"` with `m1n1 = "<Mach-O>"` on a VM is vmlab-hv's `apple` machine,
+its boot stage loading that m1n1 Mach-O with its payloads, the CPU
+`apple-m1`, the one disk the ANS2's namespace, and the agent on the second
+serial port (`com2`, the `asahi` profile), which the image names through
+m1n1's variable `chosen.vmlab,agent-uart`; no `j274` template yet (Z16).
 **riscv64 VMs run on vmlab-hv's emulator** (§22.7, phase 3b C11): the
 riscv64 `virt` machine (`describe::riscv_virt`), OpenSBI in M-mode and then
 vmlab's own EDK2 `RISCV_VIRT` with the vmlab logo and the UEFI shell, both

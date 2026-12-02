@@ -42,6 +42,7 @@ SCENARIOS = [
     "legacy",
     "macos",
     "raspi",
+    "asahi",
     "network",
     "containers",
     "container_workdir",
@@ -127,7 +128,7 @@ def main() -> int:
     registry = start_registry()
     try:
         if (h.hypervisor != "qemu" and "template" not in runnable
-                and any(n not in ("legacy", "macos", "raspi", "container_workdir", "apps_windows") for n in runnable)):
+                and any(n not in ("legacy", "macos", "raspi", "asahi", "container_workdir", "apps_windows") for n in runnable)):
             # Build the e2e template for scenarios that need it without
             # reporting on it.
             h.scenario = "base"

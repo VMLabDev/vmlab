@@ -512,6 +512,10 @@ pub struct Vm {
     /// The single-board computer this VM is (phase raspi RV1); None =
     /// inherit the template's, and with neither saying, a generic machine.
     pub board: Option<Board>,
+    /// The m1n1 Mach-O, with its payloads appended, that the boot stage of a
+    /// `board = "j274"` machine loads (phase asahi B3, card Z15), relative
+    /// to the lab root; required there and refused on every other machine.
+    pub m1n1: Option<PathBuf>,
     pub firmware: Option<Firmware>,
     /// Use edk2's native HTTP/PXE stack instead of the default external iPXE ROM.
     pub firmware_network_stack: bool,
@@ -698,7 +702,9 @@ pub const TSCS: &[(&str, TscMode)] = &[("host", TscMode::Host)];
 /// raspi of vmlab-hv, RV1): `board = "pi4b"`. The board decides the map, the
 /// devices, the CPU and the RAM sizes, so a board machine declares none of
 /// them; the hypervisor is vmlab-hv with no QEMU fallback. vmlab-hv models
-/// all twelve Raspberry Pi boards of the design (group B3 since RC17).
+/// all twelve Raspberry Pi boards of the design (group B3 since RC17), and
+/// the Mac mini of 2020 with the M1, `j274` (phase asahi B1, card Z15),
+/// which boots the m1n1 Mach-O that the VM names in `m1n1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Board {
@@ -714,6 +720,9 @@ pub enum Board {
     Pi5,
     Pi500,
     Cm5,
+    /// The Mac mini of 2020: board J274, the M1 (T8103), vmlab-hv's `apple`
+    /// machine (phase asahi).
+    J274,
 }
 
 impl Board {
@@ -731,10 +740,45 @@ impl Board {
         BOARDS.iter().find(|(k, _)| *k == s).map(|(_, v)| *v)
     }
 
+    /// Whether the board is an Apple computer (phase asahi), not a
+    /// Raspberry Pi.
+    pub fn is_apple(self) -> bool {
+        self == Board::J274
+    }
+
+    /// Who makes the board, for the words of a refusal.
+    pub fn family(self) -> &'static str {
+        if self.is_apple() {
+            "an Apple M1 machine"
+        } else {
+            "a Raspberry Pi"
+        }
+    }
+
+    /// The design row that brought the board's machine to vmlab, for the
+    /// words of a refusal.
+    pub fn phase(self) -> &'static str {
+        if self.is_apple() {
+            "phase asahi N27"
+        } else {
+            "phase raspi RV1"
+        }
+    }
+
+    /// What the board's one disk is.
+    pub fn disk(self) -> &'static str {
+        if self.is_apple() {
+            "its internal NVMe storage"
+        } else {
+            "the SD card"
+        }
+    }
+
     /// vmlab-hv's machine for the board.
-    pub fn raspi(self) -> vmlab_hv_proto::machine::RaspiBoard {
-        use vmlab_hv_proto::machine::RaspiBoard;
-        match self {
+    pub fn machine(self) -> vmlab_hv_proto::machine::Machine {
+        use vmlab_hv_proto::machine::{AppleBoard, Machine, RaspiBoard};
+        let pi = match self {
+            Board::J274 => return Machine::Apple(AppleBoard::J274),
             Board::Pi4b => RaspiBoard::Pi4b,
             Board::Pi400 => RaspiBoard::Pi400,
             Board::Cm4 => RaspiBoard::Cm4,
@@ -747,7 +791,14 @@ impl Board {
             Board::Pi5 => RaspiBoard::Pi5,
             Board::Pi500 => RaspiBoard::Pi500,
             Board::Cm5 => RaspiBoard::Cm5,
-        }
+        };
+        Machine::Raspi(pi)
+    }
+
+    /// vmlab-hv's machine name of the board, as the resolved machine
+    /// carries it.
+    pub fn machine_name(self) -> &'static str {
+        if self.is_apple() { "apple" } else { "raspi" }
     }
 
     /// The RAM sizes the board is made with, in bytes (design Q6): the
@@ -762,6 +813,8 @@ impl Board {
             Board::Pi3aplus | Board::Zero2w => &[GIB / 2],
             Board::Pi5 | Board::Cm5 => &[2 * GIB, 4 * GIB, 8 * GIB, 16 * GIB],
             Board::Pi500 => &[8 * GIB],
+            // The two sizes the Mac mini is made with (phase asahi H1).
+            Board::J274 => &[8 * GIB, 16 * GIB],
         }
     }
 
@@ -798,11 +851,24 @@ impl Board {
             // Group B3 has RP1's Cadence GEM (RC16, RC17).
             Board::Pi5 | Board::Pi500 | Board::Cm5 => NicModel::CadenceGem,
             Board::Pi4b | Board::Pi400 | Board::Cm4 => NicModel::Genet,
+            // The Mac mini's wired port is a Broadcom function behind the
+            // Apple PCIe host, which vmlab-hv does not model (Q6): its NIC
+            // is the LAN7800's network function as a USB adapter in type C
+            // port 0 (card Z14, N20).
+            Board::J274 => NicModel::Lan7800,
         }
     }
 
-    /// The vCPUs of the board: four Cortex cores on every one (RK7).
-    pub const CPUS: u32 = 4;
+    /// The most vCPUs of the board: four Cortex cores on every Raspberry Pi
+    /// (RK7), the four Icestorm and four Firestorm cores of the M1.
+    pub fn cpus(self) -> u32 {
+        if self.is_apple() { 8 } else { 4 }
+    }
+
+    /// The vCPUs of a board machine when nothing names a count: four, every
+    /// core of a Raspberry Pi and half of the M1's, which the emulator runs
+    /// faster.
+    pub const DEFAULT_CPUS: u32 = 4;
 }
 
 /// The `board =` keyword table.
@@ -819,6 +885,7 @@ pub const BOARDS: &[(&str, Board)] = &[
     ("pi5", Board::Pi5),
     ("pi500", Board::Pi500),
     ("cm5", Board::Cm5),
+    ("j274", Board::J274),
 ];
 
 /// The UEFI key store a secure-boot machine's variable store starts from

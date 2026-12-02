@@ -1103,6 +1103,7 @@ impl VmInstance {
             },
             firmware_boot_hints: firmware_features.boot_hints,
             ovmf_vars: firmware.map(|_| self.dirs.ovmf_vars()),
+            m1n1: self.cfg.m1n1.clone(),
             // OpenSBI before EDK2 on vmlab-hv's riscv64 `virt` (phase 3b F4).
             sbi_firmware: if self.hypervisor() == HypervisorKind::Vmlab
                 && crate::config::hypervisor::riscv_guest(&t.resolved.arch)

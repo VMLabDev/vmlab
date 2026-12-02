@@ -604,6 +604,7 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
     let tsc = r.keyword("tsc", TSCS).unspan();
     let accel = r.keyword("accel", ACCELS).unspan();
     let board = r.keyword("board", BOARDS).unspan();
+    let m1n1 = r.path("m1n1").unspan();
     let firmware = r.keyword("firmware", FIRMWARES).unspan();
     let firmware_network_stack = r.bool("firmware_network_stack").unspan().unwrap_or(false);
     let firmware_debug = r.bool("firmware_debug").unspan().unwrap_or(false);
@@ -694,6 +695,7 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
         tsc,
         accel,
         board,
+        m1n1,
         firmware,
         firmware_network_stack,
         firmware_debug,

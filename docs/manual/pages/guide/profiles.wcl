@@ -35,7 +35,7 @@ DOC
       | "`cpus`, `memory`" | "The hardware floor a VM or container inherits when neither its block nor its template says." |
       | "`agent_transport`" | "The device the guest agent's channel rides: `virtio-serial` (default), `isa-serial` for a guest with no virtio drivers, where the legacy agent speaks over COM1, `board-uart` for a Raspberry Pi machine, where the agent serves on the UART the board's device tree names, or `none` for a guest nothing can run an agent on. The older `agent_channel` bool still loads as an alias." |
       | "`input_transport`" | "How `send_keys` and the mouse reach the guest: `qmp` (default) or `vnc`. See [Screens, input and vision](guide_vision)." |
-      | "`acpi_shutdown`" | "Whether the guest shuts down on an ACPI power-button press (default `true`). The graceful stop ladder plans from it: with it off, a stop goes through the agent alone and waits for a booting guest's agent. `macos`, `raspios` and `ubuntu-raspi` turn it off. See [vmlab down](cmd_down)." |
+      | "`acpi_shutdown`" | "Whether the guest shuts down on an ACPI power-button press (default `true`). The graceful stop ladder plans from it: with it off, a stop goes through the agent alone and waits for a booting guest's agent. `macos`, `raspios`, `ubuntu-raspi` and `asahi` turn it off. See [vmlab down](cmd_down)." |
       | "`virtiofs`" | "Whether the guest mounts virtiofs natively, which makes it a candidate for `transport = \"auto\"` shares. See [Shared folders](guide_shares)." |
       | "`rtc`" | "What the guest reads the real-time clock as: `utc` (default), or `localtime` for DOS, Windows 9x and NT4 through XP/2003, which cannot read it as UTC. See [Snapshots](guide_snapshots) for the clock." |
       | "`pit_ticks`" | "What the x86 timer does with ticks the guest was too late to take: `replay` (default) delivers them later in one burst, `discard` drops them. `windows-9x` sets `discard`, because Windows 9x Setup faults in the burst." |
@@ -69,6 +69,7 @@ DOC
       | "`linux-generic`" | "q35" | "SeaBIOS" | "no" | "virtio disk and NIC, std VGA, conservative elsewhere" | "`/src`" |
       | "`raspios`" | "the board's" | "none" | "no" | "Raspberry Pi OS (64-bit) on a `board` machine: the agent on the board's UART (`board-uart`), stop through the agent, 4 CPUs and 2 GiB" | "`/src`" |
       | "`ubuntu-raspi`" | "the board's" | "none" | "no" | "Ubuntu for Raspberry Pi (arm64) on a `board` machine, as `raspios`" | "`/src`" |
+      | "`asahi`" | "the machine's" | "none" | "no" | "Linux booted by m1n1 on the Apple M1 machine (`board = \"j274\"`): the agent on its second serial port (`board-uart`), stop through the agent, 4 CPUs and 8 GiB" | "`/src`" |
       | "`macos`" | "q35" | "OVMF, no secure boot" | "no" | "Intel macOS through OpenCore: SATA (AHCI) disk, virtio-net, VMware SVGA, USB keyboard and tablet, Apple SMC, pinned invariant TSC, 4 CPUs and 8 GiB" | "`/Users/Shared/src`" |
       | "`container`" | "" | "" | "" | "size only: 1 CPU and 256 MiB, the micro-VM floor" | "`/src`" |
       | "`custom`" | "" | "" | "" | "nothing assumed; supply everything on the VM or template and through `qemu_args`" | "floor" |
@@ -94,6 +95,14 @@ UART (the mini UART of a Pi 4B or 3B), names it in
 finds the tty of that node and serves the full protocol on it. A board has
 no ACPI power button, so a stop goes through the agent, whose `poweroff`
 ends the machine.
+DOC
+
+  p <<'DOC'
+`asahi` is the same for the Apple M1 machine, `board = "j274"`. Its agent
+rides the machine's second serial port, `serial@235208000`. The guest image
+names it: the m1n1 Mach-O carries m1n1's variable
+`chosen.vmlab,agent-uart=/soc/serial@235208000`, which m1n1 writes into
+`/chosen` of the Linux tree, and the agent finds the tty of that node.
 DOC
 
   p <<'DOC'

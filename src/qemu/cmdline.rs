@@ -62,6 +62,10 @@ pub struct VmPaths {
     /// DESIGN.md F4). `None` for every other VM, and for a riscv64 VM on
     /// QEMU, which loads its own.
     pub sbi_firmware: Option<PathBuf>,
+    /// The m1n1 Mach-O that vmlab-hv's boot stage loads on a `board =
+    /// "j274"` VM (phase asahi B3, card Z15): the VM's `m1n1`, against the
+    /// lab root. `None` for every other VM.
+    pub m1n1: Option<PathBuf>,
     /// SeaBIOS JPEG splash, staged by the daemon for x86 QEMU guests only.
     pub bootsplash: Option<PathBuf>,
     /// swtpm control socket (when tpm enabled).

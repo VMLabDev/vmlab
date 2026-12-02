@@ -69,6 +69,9 @@ pub(super) fn rooted_vm_config(vm_cfg: &Vm, root: &Path) -> Vm {
     if let Some(vars) = &cfg.secure_boot_vars {
         cfg.secure_boot_vars = Some(root.join(vars));
     }
+    if let Some(m1n1) = &cfg.m1n1 {
+        cfg.m1n1 = Some(root.join(m1n1));
+    }
     for d in &mut cfg.extra_disks {
         if let Some(from) = &d.from {
             d.from = Some(root.join(from));

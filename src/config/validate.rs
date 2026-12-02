@@ -417,6 +417,9 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             &file.root,
             &mut issues,
         );
+        for why in m1n1_issues(vm, &file.root) {
+            issues.push(Issue::at(vm.span, why));
+        }
         for path in [&vm.cdrom, &vm.floppy].into_iter().flatten() {
             if !file.root.join(path).is_file() {
                 issues.push(Issue::at(
@@ -2233,10 +2236,44 @@ fn check_hypervisors(lab: &Lab, ctx: &dyn ValidationContext, issues: &mut IssueL
 /// cannot do: a board is aarch64, boots its SD card and has no CD drive, so
 /// its build starts from a published image (or a prepared card, or another
 /// board template) and attaches no media or second disk.
+/// The boot file of an Apple M1 machine (phase asahi B3, card Z15): a
+/// `board = "j274"` VM names its m1n1 Mach-O in `m1n1`, which must be a
+/// file, and no other VM names one.
+fn m1n1_issues(vm: &Vm, root: &Path) -> Vec<String> {
+    let name = &vm.name;
+    let apple = vm.board.is_some_and(|b| b.is_apple());
+    let mut why = Vec::new();
+    match &vm.m1n1 {
+        None if apple => why.push(format!(
+            "vm \"{name}\": a board = \"j274\" machine boots an m1n1 Mach-O with its payloads \
+             appended, as Asahi installs it (phase asahi B3) — set `m1n1 = \"<path>\"`"
+        )),
+        None => {}
+        Some(path) if !apple => why.push(format!(
+            "vm \"{name}\": `m1n1 = \"{}\"` is the boot file of a board = \"j274\" machine \
+             only — remove it, or set board = \"j274\"",
+            path.display()
+        )),
+        Some(path) if !root.join(path).is_file() => why.push(format!(
+            "vm \"{name}\": the m1n1 Mach-O {} does not exist",
+            path.display()
+        )),
+        Some(_) => {}
+    }
+    why
+}
+
 fn board_template_refusals(t: &TemplateDef, board: crate::config::model::Board) -> Vec<String> {
     let name = &t.name;
     let b = board.as_str();
     let mut why = Vec::new();
+    if board.is_apple() {
+        why.push(format!(
+            "template \"{name}\": a board = \"{b}\" machine builds no template yet (phase \
+             asahi Z16) — declare it on a lab VM with `template = \"scratch\"` and `m1n1`"
+        ));
+        return why;
+    }
     if t.arch != "aarch64" {
         why.push(format!(
             "template \"{name}\": board = \"{b}\" is aarch64, and this template is {} — set \
@@ -5646,6 +5683,50 @@ lab "l" {
         );
         assert!(
             es.iter().any(|e| e.contains("4096 MiB of memory")),
+            "{es:#?}"
+        );
+    }
+
+    /// Card Z15 (phase asahi N27): a `board = "j274"` VM validates on the
+    /// `asahi` profile with its m1n1 Mach-O; the Mach-O is required there,
+    /// must exist and is refused on any other VM; the machine's limits are
+    /// its own (eight cores, 8 or 16 GiB), and it builds no template yet.
+    #[test]
+    fn a_j274_vm_names_its_m1n1_and_takes_the_limits_of_the_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let m1n1 = dir.path().join("m1n1.macho");
+        std::fs::write(&m1n1, b"macho").unwrap();
+        let mac = |body: &str| {
+            hv_errs(
+                &HvHost::kvm(),
+                &format!(
+                    r#"vm "mac" {{ template = "scratch" arch = "aarch64" disk = 8GiB board = "j274" profile = "asahi" {body} }}"#
+                ),
+            )
+        };
+        let es = mac(&format!(r#"m1n1 = "{}" cpus = 8"#, m1n1.display()));
+        assert!(es.is_empty(), "{es:#?}");
+        let es = mac("");
+        assert!(es.iter().any(|e| e.contains("set `m1n1 = ")), "{es:#?}");
+        let es = mac(r#"m1n1 = "absent.macho""#);
+        assert!(es.iter().any(|e| e.contains("does not exist")), "{es:#?}");
+        let es = mac(&format!(
+            r#"m1n1 = "{}" cpus = 9 memory = 4GiB tpm = true"#,
+            m1n1.display()
+        ));
+        for want in ["9 vCPUs", "4096 MiB of memory", "a TPM", "phase asahi N27"] {
+            assert!(es.iter().any(|e| e.contains(want)), "{want}: {es:#?}");
+        }
+        let es = hv_errs(
+            &HvHost::kvm(),
+            &format!(
+                r#"vm "pi" {{ template = "scratch" arch = "aarch64" disk = 8GiB board = "pi4b" profile = "raspios" m1n1 = "{}" }}"#,
+                m1n1.display()
+            ),
+        );
+        assert!(
+            es.iter()
+                .any(|e| e.contains("board = \"j274\" machine only")),
             "{es:#?}"
         );
     }

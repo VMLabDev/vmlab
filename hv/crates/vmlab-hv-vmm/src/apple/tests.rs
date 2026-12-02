@@ -1738,3 +1738,87 @@ fn assembled_xhci(assembled: &crate::virt::Assembled, port: usize) -> Arc<Mutex<
     let virt = assembled.shared.virt.get().unwrap();
     virt.apple.as_ref().unwrap().xhci[port].clone()
 }
+
+/// Card Z15: the agent's port. `com2` of a description is the second
+/// serial port at `serial@235208000` on AIC IRQ 607, a socket with no log,
+/// in its own snapshot section; the ports are com1 and com2, each at most
+/// once and in that order.
+#[test]
+fn com2_is_the_second_serial_port_on_irq_607_and_its_socket() {
+    use std::io::{Read, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let mut good = description(dir.path());
+    let port = |com: &str, name: &str| serde_json::json!({"transport": com, "name": name, "socket": dir.path().join(name)});
+    good.ports = serde_json::from_value(serde_json::json!([
+        port("com1", "console"),
+        port("com2", "agent")
+    ]))
+    .unwrap();
+    validate(&good).unwrap();
+    let mut alone = good.clone();
+    alone.ports.remove(0);
+    validate(&alone).unwrap();
+    for ports in [
+        serde_json::json!([port("com2", "a"), port("com1", "b")]),
+        serde_json::json!([port("com2", "a"), port("com2", "b")]),
+        serde_json::json!([port("virtio", "a")]),
+    ] {
+        let mut desc = good.clone();
+        desc.ports = serde_json::from_value(ports).unwrap();
+        let error = validate(&desc).unwrap_err().to_string();
+        assert!(
+            error.contains("com1, its first serial port, and com2"),
+            "{error}"
+        );
+    }
+
+    let assembled = assemble(&alone).unwrap();
+    let virt = assembled.shared.virt.get().unwrap();
+    let apple = virt.apple.as_ref().unwrap();
+    let (second, _) = apple.agent.as_ref().expect("com2 is the second port");
+    assert_eq!(
+        vmlab_hv_devices::Snapshot::state_id(&*second.lock()),
+        "apple/uart2"
+    );
+    let bus = assembled.shared.mmio_bus();
+    let mut client = std::os::unix::net::UnixStream::connect(dir.path().join("agent")).unwrap();
+    // The transmit interrupt of the second port reaches the AIC on 607.
+    let irq = map::UART2_IRQ as u64;
+    bus.write(map::AIC + aic::TARGET_CPU + irq * 4, &1u32.to_le_bytes());
+    bus.write(
+        map::AIC + aic::MASK_CLR + irq / 32 * 4,
+        &(1u32 << (irq % 32)).to_le_bytes(),
+    );
+    bus.write(
+        map::UART2 + uart::UCON,
+        &uart::UCON_TXTHRESH_ENA.to_le_bytes(),
+    );
+    bus.write(map::UART2 + uart::UTXH, &u32::from(b'z').to_le_bytes());
+    let mut word = [0u8; 4];
+    bus.read(map::AIC + aic::EVENT, &mut word);
+    assert_eq!(u32::from_le_bytes(word), aic::EVENT_IRQ | 607);
+    let mut byte = [0u8; 1];
+    client.read_exact(&mut byte).unwrap();
+    assert_eq!(&byte, b"z", "what the guest sends reaches the socket");
+    // What the host sends reaches the receive FIFO at the next poll.
+    client.write_all(b"q").unwrap();
+    let mut received = false;
+    for _ in 0..10_000 {
+        apple.poll();
+        bus.read(map::UART2 + uart::UTRSTAT, &mut word);
+        if u32::from_le_bytes(word) & uart::UTRSTAT_RXD != 0 {
+            received = true;
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert!(received, "the byte of the socket reaches the port");
+    bus.read(map::UART2 + uart::URXH, &mut word);
+    assert_eq!(u32::from_le_bytes(word), u32::from(b'q'));
+    // The first port's log saw none of it.
+    let log = std::fs::read(&alone.serial_log).unwrap_or_default();
+    assert!(
+        !log.contains(&b'z'),
+        "the agent's bytes are not in the console log"
+    );
+}
