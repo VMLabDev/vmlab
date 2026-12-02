@@ -2568,8 +2568,10 @@ dependencies = [
 name = "vmlab-fuzz"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "libfuzzer-sys",
  "tempfile",
+ "thiserror",
  "vmlab",
  "vmlab-disk",
  "vmlab-hv-proto",

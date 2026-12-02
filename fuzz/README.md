@@ -2,7 +2,7 @@
 
 Install cargo-fuzz and the pinned nightly from `ebpf/rust-toolchain.toml`. From the repository root,
 run `just fuzz 60` to run every target for 60 seconds each: qcow2, hv-proto,
-agent-proto, vnet-offload, net-frame and oci-document.
+agent-proto, vnet-offload, net-frame, oci-document and raspi-stage.
 On shared targets invoke this recipe through the heavy-run wrapper.
 `docs/reviews/fuzz-coverage.md` lists every parser of hostile input and the
 target that reaches it, or that none does.
@@ -26,7 +26,20 @@ rules of the userspace fabric; it leaves the NAT engine out, which would open
 host sockets. `oci_document` is one document a registry serves: a manifest or
 index, a config blob, a `Www-Authenticate` challenge, a reference.
 
-The last two reach private modules of the main crate, so their bodies are in
+`raspi_stage` is what the firmware stage of a Raspberry Pi reads from the SD
+card at each reset, which the guest can rewrite first: the first byte of an
+input chooses a tree, a `config.txt`, an overlay, a kernel, a whole image or
+the files of a boot partition, and the board (`raspi/fuzzing.rs` names the
+format). The target compiles `hv/crates/vmlab-hv-firmware/src/raspi/` by its
+path, which needs only `vmlab-disk`, `flate2` and `thiserror`, not the device
+models of the rest of the crate. Its corpus has a seed of each kind and, as
+`regress-f<n>-*`, the minimised input of each crash and hang of card #1525;
+the test of the same finding in `raspi/fuzzing/tests.rs` checks the refusal,
+and `the_corpus_runs_clean` runs every file. Those tests also run the body
+for a fixed number of iterations over a seeded mutator, in the merge bar.
+
+The `net_frame` and `oci_document` targets reach private modules of the main
+crate, so their bodies are in
 `src/fuzzing.rs`, compiled under `--cfg fuzzing` (cargo-fuzz sets it) and in
 no other build. `fuzz/` is its own workspace: `Cargo.lock` here started as a
 copy of the main one, so that the fuzzed dependencies are the shipped ones,
