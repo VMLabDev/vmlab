@@ -151,3 +151,134 @@ fn the_interrupt_follows_linux_s_apple_flow_for_transmit_and_receive() {
     uart.reset().unwrap();
     assert!(!high(&line));
 }
+
+/// A host end that takes `room` bytes and then refuses with `WouldBlock`
+/// until it is given more room, as a socket whose reader has fallen behind.
+#[derive(Clone, Default)]
+struct Slow {
+    taken: Arc<Mutex<Vec<u8>>>,
+    room: Arc<Mutex<usize>>,
+}
+
+impl Write for Slow {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut room = self.room.lock();
+        if *room == 0 {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        let count = bytes.len().min(*room);
+        *room -= count;
+        self.taken.lock().extend_from_slice(&bytes[..count]);
+        Ok(count)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Card #1519, F9 of Z16-REPORT.md: a byte that the host end refuses waits
+/// in the transmit FIFO, the status bits say so, and `transmit` sends it
+/// later in order. Before, the byte was lost, and the agent's frame with it.
+#[test]
+fn a_byte_the_host_end_refuses_waits_in_the_transmit_fifo_and_leaves_later() {
+    let slow = Slow::default();
+    *slow.room.lock() = 2;
+    let mut uart = S5lUart::new(SerialOut::new(Box::new(slow.clone())));
+    let line = Arc::new(Line::default());
+    uart.set_irq(line.clone());
+    let high = |line: &Line| line.0.load(std::sync::atomic::Ordering::SeqCst);
+    write(&mut uart, UCON, UCON_TXTHRESH_ENA);
+    write(&mut uart, UTXH, u32::from(b'a'));
+    write(&mut uart, UTXH, u32::from(b'b'));
+    write(&mut uart, UTRSTAT, UTRSTAT_TXTHRESH);
+    assert!(!high(&line));
+    // The host end is full: the bytes wait, as Linux's `tx_chars` writes
+    // them, while `TXFULL` is clear.
+    let mut sent = b"ab".to_vec();
+    for byte in 0..FIFO_SIZE as u8 {
+        assert_eq!(read(&mut uart, UFSTAT) & UFSTAT_TXFULL, 0);
+        write(&mut uart, UTXH, u32::from(byte));
+        sent.push(byte);
+        let status = read(&mut uart, UTRSTAT);
+        assert_eq!(status & (UTRSTAT_TXBE | UTRSTAT_TXE), 0, "bytes wait");
+        assert_eq!(status & UTRSTAT_TXTHRESH, 0, "the FIFO is not empty");
+    }
+    assert_eq!(read(&mut uart, UFSTAT) & UFSTAT_TXFULL, UFSTAT_TXFULL);
+    assert!(!high(&line), "no interrupt while the FIFO holds bytes");
+    uart.transmit();
+    assert_eq!(read(&mut uart, UFSTAT) & UFSTAT_TXFULL, UFSTAT_TXFULL, "no room yet");
+    *slow.room.lock() = 5;
+    uart.transmit();
+    assert_eq!(
+        read(&mut uart, UFSTAT) >> UFSTAT_TXCOUNT_SHIFT & 0xf,
+        FIFO_SIZE as u32 - 5
+    );
+    assert!(!high(&line));
+    *slow.room.lock() = usize::MAX;
+    uart.transmit();
+    assert_eq!(*slow.taken.lock(), sent, "every byte, in order");
+    assert!(high(&line), "the FIFO emptied: the transmit interrupt");
+    let status = read(&mut uart, UTRSTAT);
+    assert_eq!(
+        status & (UTRSTAT_TXBE | UTRSTAT_TXE),
+        UTRSTAT_TXBE | UTRSTAT_TXE
+    );
+    assert_eq!(read(&mut uart, UFSTAT), 0);
+}
+
+/// The waiting bytes are part of a snapshot, and the FIFO reset bit drops
+/// them.
+#[test]
+fn the_transmit_fifo_is_saved_restored_and_emptied_by_its_reset_bit() {
+    let slow = Slow::default();
+    let mut uart = S5lUart::new(SerialOut::new(Box::new(slow.clone())));
+    write(&mut uart, UTXH, u32::from(b'z'));
+    let state = uart.save_state().unwrap();
+    let mut restored = S5lUart::new(SerialOut::new(Box::new(slow.clone())));
+    restored.restore_state(&state).unwrap();
+    assert_eq!(read(&mut restored, UFSTAT) >> UFSTAT_TXCOUNT_SHIFT & 0xf, 1);
+    *slow.room.lock() = usize::MAX;
+    restored.transmit();
+    assert_eq!(*slow.taken.lock(), b"z");
+    *slow.room.lock() = 0;
+    write(&mut uart, UFCON, 1 << 2);
+    assert_eq!(read(&mut uart, UFSTAT), 0);
+    assert_eq!(read(&mut uart, UFCON) & (1 << 2), 0);
+}
+
+/// The agent's port on the host socket the machine gives it: a client
+/// that reads only now and then gets every byte of a long output, in
+/// order. An AF_UNIX stream holds only some hundreds of one-byte writes.
+#[test]
+fn a_host_socket_reader_that_falls_behind_loses_no_byte() {
+    use std::io::Read;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("agent.sock");
+    let socket = crate::serial::HostSocket::bind(&path).unwrap();
+    let mut uart = S5lUart::named(socket.output(), "apple/uart2");
+    let mut client = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    client.set_nonblocking(true).unwrap();
+    // The machine accepts the client at its next poll of the socket.
+    let _ = socket.read(&mut [0; 0]);
+    let sent: Vec<u8> = (0..64 * 1024).map(|i| (i % 251) as u8).collect();
+    let mut received = Vec::new();
+    let mut chunk = [0; 4096];
+    let mut next = 0;
+    while received.len() < sent.len() {
+        // The guest writes as Linux does, until `TXFULL`.
+        while next < sent.len() && read(&mut uart, UFSTAT) & UFSTAT_TXFULL == 0 {
+            write(&mut uart, UTXH, u32::from(sent[next]));
+            next += 1;
+        }
+        // The reader takes one chunk only when the port is full; then the
+        // machine's poll.
+        if read(&mut uart, UFSTAT) & UFSTAT_TXFULL != 0 || next == sent.len() {
+            match client.read(&mut chunk) {
+                Ok(count) => received.extend_from_slice(&chunk[..count]),
+                Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock),
+            }
+        }
+        uart.transmit();
+    }
+    assert_eq!(received, sent);
+}
