@@ -36,11 +36,13 @@ as ignored with a reason by libtest. Required mode fails the build instead.
 Cargo tracks `/dev/kvm` and the environment flag for rebuilds. Build and run
 on the same host. Do not copy prebuilt test binaries between hosts.
 
-The gate prepares the x86_64 kernel and initramfs with
-`just guest-build x86_64` and builds the pinned Alpine S1 rootfs with
+The gate prepares the x86_64 and aarch64 kernels and initramfs with
+`just guest-build 'x86_64 aarch64'` (the aarch64 pair boots the S1 tests on
+the emulated aarch64 machine, `s1_aarch64.rs`) and builds the pinned Alpine S1 rootfs with
 `sqfstar`. It caches these files by their build inputs under `.ci-cache/hv-guest`
 (under `VMLAB_TARGET_ROOT` when set). The build needs `cpio`, `sqfstar`, and
-the `x86_64-unknown-linux-musl` Rust target on a cache miss. Missing guest
+the `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` Rust targets
+on a cache miss. Missing guest
 fixtures fail the gate. Successful S1 tests log guest output, including
 `boot-to-agent-ready` and the guest's `uname`. Other host-asset and GPU
 prerequisites still apply, so inspect the log for their skips.
