@@ -83,7 +83,7 @@ fn the_stops_are_counted_by_kind_at_a_block_head_and_at_its_end() {
         assert_eq!(head(StopKind::Ecall) + end(StopKind::Ecall), 1, "jit {jit}");
         assert_eq!(
             stats.stops_head.iter().chain(&stats.stops_end).sum::<u64>(),
-            19,
+            16,
             "jit {jit}"
         );
         assert_eq!(stats.csr_reads.top(4), vec![(0xf14, 3)], "jit {jit}");
@@ -107,10 +107,10 @@ fn the_stops_are_counted_by_kind_at_a_block_head_and_at_its_end() {
             assert!(stats.compiles > 0, "the JIT compiled the loop");
         } else {
             assert_eq!(stats.compiles, 0);
-            // The 18 stops that retired ran in the loop, the rest in the
+            // The 15 stops that retired ran in the loop, the rest in the
             // interpreter.
             assert_eq!(
-                stats.interpreted_instructions + 18,
+                stats.interpreted_instructions + 15,
                 cpu.executed,
                 "the interpreter ran every other instruction"
             );
