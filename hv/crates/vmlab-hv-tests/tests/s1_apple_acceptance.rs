@@ -431,9 +431,9 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
     ok(&mut agent, "for i in 1 2 3 4 5 6 7 8; do (sha256sum /usr/bin/bash >/dev/null &) ; done; sleep 2");
     let after = ok(&mut agent, "cat /proc/interrupts");
     for (row, what) in [
-        ("AIC", "the AIC's interrupts"),
+        (" AIC ", "the AIC's IRQs"),
         ("Rescheduling", "the IPIs"),
-        ("Timer", "the timer"),
+        ("arch_timer", "the timer's FIQ"),
     ] {
         let (b, a) = (interrupts(&before, row), interrupts(&after, row));
         eprintln!("P6: {what} ({row}): {b} then {a}");
@@ -541,7 +541,9 @@ fn a_t1_probe_error_is_refused() {
 #[test]
 fn the_rows_of_proc_interrupts_are_summed_over_the_cpus() {
     let table = "           CPU0       CPU1\n 10:        5          7  AIC 0 Level  uart\n \
+                 37:      100        200  AIC-FIQ 1 Level  arch_timer\n \
                  IPI0:       3          4       Rescheduling interrupts\n";
-    assert_eq!(interrupts(table, "AIC"), 12);
+    assert_eq!(interrupts(table, " AIC "), 12);
+    assert_eq!(interrupts(table, "arch_timer"), 300);
     assert_eq!(interrupts(table, "Rescheduling"), 7);
 }
