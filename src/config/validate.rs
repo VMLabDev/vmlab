@@ -5725,7 +5725,8 @@ lab "l" {
             ),
         );
         assert!(
-            es.iter().any(|e| e.contains("board = \"j274\" machine only")),
+            es.iter()
+                .any(|e| e.contains("board = \"j274\" machine only")),
             "{es:#?}"
         );
     }

@@ -1424,7 +1424,11 @@ fn board_machine(
         channel: None,
         unit: None,
         pci: None,
-        bus: if apple { DiskBus::AppleNvme } else { DiskBus::Sd },
+        bus: if apple {
+            DiskBus::AppleNvme
+        } else {
+            DiskBus::Sd
+        },
         port: None,
         cdrom: false,
         id: VM_VMSTATE_DISK.into(),

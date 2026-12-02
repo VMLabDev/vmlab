@@ -1473,7 +1473,11 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             })?;
     let mut outputs: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(log)];
     let mut console = None;
-    let port_of = |com: ComPort| desc.ports.iter().find(|p| p.transport.com_port() == Some(com));
+    let port_of = |com: ComPort| {
+        desc.ports
+            .iter()
+            .find(|p| p.transport.com_port() == Some(com))
+    };
     if let Some(port) = port_of(ComPort::Com1) {
         let socket = HostSocket::bind(&port.socket).map_err(|e| {
             VmmError::Other(format!("serial socket {}: {e}", port.socket.display()))
@@ -1492,10 +1496,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             let socket = HostSocket::bind(&port.socket).map_err(|e| {
                 VmmError::Other(format!("serial socket {}: {e}", port.socket.display()))
             })?;
-            let mut second = S5lUart::named(
-                SerialOut::new(Box::new(socket.output())),
-                "apple/uart2",
-            );
+            let mut second =
+                S5lUart::named(SerialOut::new(Box::new(socket.output())), "apple/uart2");
             second.set_irq(Aic::irq_line(&aic, map::UART2_IRQ));
             let second = Arc::new(Mutex::new(second));
             place(map::UART2, uart::SIZE, second.clone())?;

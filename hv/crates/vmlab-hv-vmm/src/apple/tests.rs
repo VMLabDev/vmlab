@@ -1748,9 +1748,7 @@ fn com2_is_the_second_serial_port_on_irq_607_and_its_socket() {
     use std::io::{Read, Write};
     let dir = tempfile::tempdir().unwrap();
     let mut good = description(dir.path());
-    let port = |com: &str, name: &str| {
-        serde_json::json!({"transport": com, "name": name, "socket": dir.path().join(name)})
-    };
+    let port = |com: &str, name: &str| serde_json::json!({"transport": com, "name": name, "socket": dir.path().join(name)});
     good.ports = serde_json::from_value(serde_json::json!([
         port("com1", "console"),
         port("com2", "agent")
@@ -1768,7 +1766,10 @@ fn com2_is_the_second_serial_port_on_irq_607_and_its_socket() {
         let mut desc = good.clone();
         desc.ports = serde_json::from_value(ports).unwrap();
         let error = validate(&desc).unwrap_err().to_string();
-        assert!(error.contains("com1, its first serial port, and com2"), "{error}");
+        assert!(
+            error.contains("com1, its first serial port, and com2"),
+            "{error}"
+        );
     }
 
     let assembled = assemble(&alone).unwrap();
@@ -1816,5 +1817,8 @@ fn com2_is_the_second_serial_port_on_irq_607_and_its_socket() {
     assert_eq!(u32::from_le_bytes(word), u32::from(b'q'));
     // The first port's log saw none of it.
     let log = std::fs::read(&alone.serial_log).unwrap_or_default();
-    assert!(!log.contains(&b'z'), "the agent's bytes are not in the console log");
+    assert!(
+        !log.contains(&b'z'),
+        "the agent's bytes are not in the console log"
+    );
 }
