@@ -2300,7 +2300,7 @@ W2 probe runs (one sample each, at loads up to 33) are not in the history:
 before it and does not tell a probe run from a boot run, so they would
 have become the baselines of C2 to C7. Their counts are above.
 
-Five of the seven rows say `"dirty": true`. The checkout was clean at
+Four of the seven rows say `"dirty": true`. The checkout was clean at
 `e43864a7`; each configuration after the first saw the history file that
 the bench itself had appended to (`run.py`'s `git status` check). The code
 built and run is that of the commit.
