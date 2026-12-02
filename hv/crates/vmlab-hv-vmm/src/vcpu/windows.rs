@@ -23,7 +23,9 @@ use vmlab_hv_tcg_aarch64::oracle::window::Start;
 
 use super::guest_bus::GuestBus;
 
-/// Where the RAM of the `virt` machine starts.
+/// Where the RAM of the `virt` machine starts. A machine with no RAM there
+/// has its RAM at 0: the Raspberry Pi machines (phase raspi RO2, card
+/// #1526), whose window file says so.
 const RAM_BASE: u64 = 0x4000_0000;
 const PAGE: usize = 4096;
 const CHUNK: usize = 1 << 20;
@@ -97,9 +99,13 @@ impl Windows {
     /// Write the window of the CPU as it is now, and plan the next one.
     pub(crate) fn write(&mut self, cpu: &Cpu<GuestBus>) -> io::Result<()> {
         let number = self.plan(cpu.instructions);
-        let start = Start::of(&cpu.state, cpu.instructions, cpu.clock.count());
+        let base = ram_base(&cpu.memory);
+        let start = Start {
+            ram_base: base,
+            ..Start::of(&cpu.state, cpu.instructions, cpu.clock.count())
+        };
         let ram = self.directory.join(format!("window-{number}.ram"));
-        let size = write_ram(&cpu.memory, RAM_BASE, &ram)?;
+        let size = write_ram(&cpu.memory, base, &ram)?;
         // The text last: a window is whole when its text is there.
         std::fs::write(
             self.directory.join(format!("window-{number}.txt")),
@@ -128,6 +134,16 @@ impl Windows {
     pub(crate) fn directory(&self) -> &std::path::Path {
         &self.directory
     }
+}
+
+/// Where the RAM region that a window writes starts: the one that holds
+/// 0x4000_0000 (`virt`; a Pi 4B of 2 GiB, whose RAM from 0 reaches over it),
+/// else the one at 0 (a Pi 3B, whose ARM-local block is at 0x4000_0000).
+fn ram_base(memory: &GuestBus) -> u64 {
+    [RAM_BASE, 0]
+        .into_iter()
+        .find_map(|address| memory.ram_bounds(address))
+        .map_or(RAM_BASE, |(base, _)| base)
 }
 
 /// Write the RAM region of `memory` at `base` to `path`, with a hole for
