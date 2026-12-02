@@ -1077,7 +1077,10 @@ fn the_type_c_phy_of_each_port_has_the_blocks_and_tunables_of_mainlines_drivers(
         "apple,tunable-lane0-dp",
         "apple,tunable-lane1-dp",
     ] {
-        assert!(atcphy::ADT_TUNABLES.iter().any(|(_, l)| *l == linux), "{linux}");
+        assert!(
+            atcphy::ADT_TUNABLES.iter().any(|(_, l)| *l == linux),
+            "{linux}"
+        );
     }
 
     let assembled = assemble(&desc).unwrap();
@@ -1093,7 +1096,10 @@ fn the_type_c_phy_of_each_port_has_the_blocks_and_tunables_of_mainlines_drivers(
     for port in 0..2 {
         let core = map::ATC_CORE[port];
         // `atcphy_power_on`: small, then big, each acknowledged at once.
-        write32(core + atcphy::ATCPHY_POWER_CTRL, atcphy::ATCPHY_POWER_SLEEP_SMALL);
+        write32(
+            core + atcphy::ATCPHY_POWER_CTRL,
+            atcphy::ATCPHY_POWER_SLEEP_SMALL,
+        );
         assert_eq!(read32(core + atcphy::ATCPHY_POWER_STAT) & 3, 1);
         write32(core + atcphy::ATCPHY_POWER_CTRL, 3 | 1 << 3);
         assert_eq!(read32(core + atcphy::ATCPHY_POWER_STAT) & 3, 3);
@@ -1104,7 +1110,10 @@ fn the_type_c_phy_of_each_port_has_the_blocks_and_tunables_of_mainlines_drivers(
         );
         // `atcphy_pipehandler_lock`.
         let pipe = map::PIPEHANDLER[port];
-        write32(pipe + atcphy::PIPEHANDLER_LOCK_REQ, atcphy::PIPEHANDLER_LOCK_EN);
+        write32(
+            pipe + atcphy::PIPEHANDLER_LOCK_REQ,
+            atcphy::PIPEHANDLER_LOCK_EN,
+        );
         assert_eq!(read32(pipe + atcphy::PIPEHANDLER_LOCK_ACK), 1);
         // The tunables' blocks and `dwc3-apple` keep what is written.
         write32(map::ATC_AXI2AF[port] + 0x3ffc, 0x1234);
@@ -1137,7 +1146,10 @@ fn the_type_c_phy_of_each_port_has_the_blocks_and_tunables_of_mainlines_drivers(
     }
     assembled.reset().unwrap();
     assert_eq!(read32(map::ATC_CORE[1] + atcphy::ATCPHY_POWER_STAT) & 3, 0);
-    assert_eq!(read32(map::PIPEHANDLER[1] + atcphy::PIPEHANDLER_LOCK_ACK), 0);
+    assert_eq!(
+        read32(map::PIPEHANDLER[1] + atcphy::PIPEHANDLER_LOCK_ACK),
+        0
+    );
     assert_eq!(read32(map::DWC3[1] + 0xcd38), 0);
     let mut saved = crate::snapshot::SavedSections::default();
     for (name, bytes) in sections {
@@ -1148,7 +1160,10 @@ fn the_type_c_phy_of_each_port_has_the_blocks_and_tunables_of_mainlines_drivers(
         node.restore(&saved).unwrap();
     }
     assert_eq!(read32(map::ATC_CORE[1] + atcphy::ATCPHY_POWER_STAT) & 3, 3);
-    assert_eq!(read32(map::PIPEHANDLER[1] + atcphy::PIPEHANDLER_LOCK_ACK), 1);
+    assert_eq!(
+        read32(map::PIPEHANDLER[1] + atcphy::PIPEHANDLER_LOCK_ACK),
+        1
+    );
     assert_eq!(read32(map::DWC3[1] + 0xcd38), 0x0f80_0f80);
 }
 

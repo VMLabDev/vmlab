@@ -17,8 +17,15 @@ fn read(device: &mut dyn BusDevice, offset: u64) -> u32 {
 fn the_power_status_follows_the_sleep_bits_of_the_control() {
     let mut core = AtcCore::named("apple/atcphy-core0");
     assert_eq!(read(&mut core, ATCPHY_POWER_STAT) & 3, 0);
-    write(&mut core, ATCPHY_POWER_CTRL, ATCPHY_POWER_SLEEP_SMALL | 1 << 2);
-    assert_eq!(read(&mut core, ATCPHY_POWER_STAT) & 3, ATCPHY_POWER_SLEEP_SMALL);
+    write(
+        &mut core,
+        ATCPHY_POWER_CTRL,
+        ATCPHY_POWER_SLEEP_SMALL | 1 << 2,
+    );
+    assert_eq!(
+        read(&mut core, ATCPHY_POWER_STAT) & 3,
+        ATCPHY_POWER_SLEEP_SMALL
+    );
     write(&mut core, ATCPHY_POWER_CTRL, 3 | 1 << 3);
     assert_eq!(read(&mut core, ATCPHY_POWER_STAT) & 3, 3);
     assert_eq!(read(&mut core, ATCPHY_POWER_CTRL), 3 | 1 << 3);
@@ -33,25 +40,48 @@ fn the_power_status_follows_the_sleep_bits_of_the_control() {
 fn the_status_registers_read_what_the_driver_waits_for() {
     let mut core = AtcCore::named("apple/atcphy-core0");
     let stat = read(&mut core, ACIOPHY_TOP_PHY_STAT);
-    assert_eq!(stat & ACIOPHY_TOP_PHY_STAT_LN0_UNK0, ACIOPHY_TOP_PHY_STAT_LN0_UNK0);
+    assert_eq!(
+        stat & ACIOPHY_TOP_PHY_STAT_LN0_UNK0,
+        ACIOPHY_TOP_PHY_STAT_LN0_UNK0
+    );
     assert_eq!(stat & ACIOPHY_TOP_PHY_STAT_LN0_UNK23, 0);
-    write(&mut core, ACIOPHY_TOP_PHY_STAT, ACIOPHY_TOP_PHY_STAT_LN0_UNK23);
-    assert_eq!(read(&mut core, ACIOPHY_TOP_PHY_STAT), ACIOPHY_TOP_PHY_STAT_LN0_UNK0);
-    write(&mut core, AUSPLL_APB_CMD_OVERRIDE, AUSPLL_APB_CMD_OVERRIDE_REQ | 1 << 28);
+    write(
+        &mut core,
+        ACIOPHY_TOP_PHY_STAT,
+        ACIOPHY_TOP_PHY_STAT_LN0_UNK23,
+    );
+    assert_eq!(
+        read(&mut core, ACIOPHY_TOP_PHY_STAT),
+        ACIOPHY_TOP_PHY_STAT_LN0_UNK0
+    );
+    write(
+        &mut core,
+        AUSPLL_APB_CMD_OVERRIDE,
+        AUSPLL_APB_CMD_OVERRIDE_REQ | 1 << 28,
+    );
     assert_eq!(
         read(&mut core, AUSPLL_APB_CMD_OVERRIDE),
         AUSPLL_APB_CMD_OVERRIDE_REQ | AUSPLL_APB_CMD_OVERRIDE_ACK | 1 << 28
     );
     write(&mut core, AUSPLL_APB_CMD_OVERRIDE, 1 << 28);
     assert_eq!(read(&mut core, AUSPLL_APB_CMD_OVERRIDE), 1 << 28);
-    assert_ne!(read(&mut core, ACIOPHY_CMN_SHM_STS_REG0) & ACIOPHY_CMN_SHM_STS_REG0_CMD_READY, 0);
-    assert_ne!(read(&mut core, ACIOPHY_DP_PCLK_STAT) & ACIOPHY_AUSPLL_LOCK, 0);
+    assert_ne!(
+        read(&mut core, ACIOPHY_CMN_SHM_STS_REG0) & ACIOPHY_CMN_SHM_STS_REG0_CMD_READY,
+        0
+    );
+    assert_ne!(
+        read(&mut core, ACIOPHY_DP_PCLK_STAT) & ACIOPHY_AUSPLL_LOCK,
+        0
+    );
     // A plain register keeps what is written, at the far end of the block.
     write(&mut core, CORE_SIZE - 4, 0xdead_beef);
     assert_eq!(read(&mut core, CORE_SIZE - 4), 0xdead_beef);
     core.reset().unwrap();
     assert_eq!(read(&mut core, CORE_SIZE - 4), 0);
-    assert_eq!(read(&mut core, ACIOPHY_TOP_PHY_STAT), ACIOPHY_TOP_PHY_STAT_LN0_UNK0);
+    assert_eq!(
+        read(&mut core, ACIOPHY_TOP_PHY_STAT),
+        ACIOPHY_TOP_PHY_STAT_LN0_UNK0
+    );
 }
 
 /// `atcphy_pipehandler_lock` and `_unlock`: the acknowledgement follows the

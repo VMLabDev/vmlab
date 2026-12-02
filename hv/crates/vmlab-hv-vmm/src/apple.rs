@@ -1064,11 +1064,10 @@ fn usb_node(port: usize, kind: &str, blocks: &[(u64, u64)]) -> Node {
     // not work and leaves the tree's PHY without the properties that
     // mainline's `phy-apple-atc` refuses to probe without (card #1529).
     if kind == "atc-phy" {
-        atcphy::ADT_TUNABLES
-            .iter()
-            .fold(node.string("compatible", "atc-phy,t8103"), |node, (name, _)| {
-                node.bytes(name, &atcphy::adt_tunable_value())
-            })
+        atcphy::ADT_TUNABLES.iter().fold(
+            node.string("compatible", "atc-phy,t8103"),
+            |node, (name, _)| node.bytes(name, &atcphy::adt_tunable_value()),
+        )
     } else {
         node
     }
@@ -1659,8 +1658,16 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let plain = map::USB2PHY
         .iter()
         .map(|base| (*base, map::PHY_BLOCK))
-        .chain(map::ATC_LPDPTX.iter().map(|base| (*base, atcphy::LPDPTX_SIZE)))
-        .chain(map::ATC_AXI2AF.iter().map(|base| (*base, atcphy::AXI2AF_SIZE)))
+        .chain(
+            map::ATC_LPDPTX
+                .iter()
+                .map(|base| (*base, atcphy::LPDPTX_SIZE)),
+        )
+        .chain(
+            map::ATC_AXI2AF
+                .iter()
+                .map(|base| (*base, atcphy::AXI2AF_SIZE)),
+        )
         .chain(
             map::DWC3
                 .iter()

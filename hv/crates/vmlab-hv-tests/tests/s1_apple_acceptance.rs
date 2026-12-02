@@ -507,7 +507,10 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
             mac()
         ),
     );
-    assert!(nic.contains("lan78xx"), "RO7 4: the adapter's driver: {nic}");
+    assert!(
+        nic.contains("lan78xx"),
+        "RO7 4: the adapter's driver: {nic}"
+    );
     assert!(
         nic.contains("382280000.usb"),
         "RO7 4: the adapter is behind the first DWC3: {nic}"

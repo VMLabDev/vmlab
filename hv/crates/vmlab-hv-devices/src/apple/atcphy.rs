@@ -101,7 +101,11 @@ impl AtcCore {
         let stat = read32(file, ATCPHY_POWER_STAT) & !ATCPHY_POWER_SLEEP;
         write32(file, ATCPHY_POWER_STAT, stat | power);
         let phy = read32(file, ACIOPHY_TOP_PHY_STAT) & !ACIOPHY_TOP_PHY_STAT_LN0_UNK23;
-        write32(file, ACIOPHY_TOP_PHY_STAT, phy | ACIOPHY_TOP_PHY_STAT_LN0_UNK0);
+        write32(
+            file,
+            ACIOPHY_TOP_PHY_STAT,
+            phy | ACIOPHY_TOP_PHY_STAT_LN0_UNK0,
+        );
         let apb = read32(file, AUSPLL_APB_CMD_OVERRIDE) & !AUSPLL_APB_CMD_OVERRIDE_ACK;
         let ack = if apb & AUSPLL_APB_CMD_OVERRIDE_REQ != 0 {
             AUSPLL_APB_CMD_OVERRIDE_ACK
