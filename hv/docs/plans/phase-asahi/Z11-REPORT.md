@@ -243,7 +243,9 @@ helios.
   That assertion now synchronously resets the ANS2 and its SART. The
   Apple machine device test arms NVMe admin queues and leaves a mailbox
   reply pending, then checks that a PMGR reset clears the queues, mailbox
-  and SART and that the ASC can send a fresh RTKit hello.
+  and SART and that the ASC can send a fresh RTKit hello. This test
+  (`the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections`)
+  exited 0 on helios (1 passed).
   On helios at `eef3dc0ad`, the release `s1_apple` test
   `linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_and_a_snapshot`
   exited 0 (1 passed). The pinned Z11 guest mounted ext4 from
