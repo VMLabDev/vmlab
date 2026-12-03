@@ -39,17 +39,17 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, SendInput,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, DispatchMessageW, GA_ROOT, GetAncestor, GetCursorPos, HTCAPTION,
-    SM_CXPADDEDBORDER, SM_CYCAPTION, SM_CYFRAME, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
-    WM_NCHITTEST, WindowFromPoint, EVENT_MAX, EVENT_MIN, EnumWindows, GW_OWNER, GWL_EXSTYLE,
-    GWL_STYLE, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow,
-    IsWindowVisible, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW,
-    QS_ALLINPUT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos,
-    ShowWindow, SwitchToThisWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
-    WS_THICKFRAME,
+    BringWindowToTop, DispatchMessageW, EVENT_MAX, EVENT_MIN, EnumWindows, GA_ROOT, GW_OWNER,
+    GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, HTCAPTION, HWND_TOP, IsIconic, IsWindow, IsWindowVisible, MSG,
+    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT,
+    SM_CXPADDEDBORDER, SM_CXVIRTUALSCREEN, SM_CYCAPTION, SM_CYFRAME, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    SwitchToThisWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
+    WM_NCHITTEST, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME,
+    WindowFromPoint,
 };
 
 use super::capture::{Capture, Capturer};
@@ -1260,13 +1260,21 @@ fn click_caption(hwnd: HWND) -> String {
     if last.is_some_and(|at| at.elapsed() < gap) {
         return "a click came less than twice the double-click time ago".into();
     }
-    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
     let mut back = POINT { x: 0, y: 0 };
     // SAFETY: queries on a window of this desktop into locals; the message
     // is sent with a timeout and is not sent to a hung window.
     let (point, hit) = unsafe {
         if GetWindowRect(hwnd, &mut rect) == 0 || GetCursorPos(&mut back) == 0 {
-            return format!("no window rectangle or pointer: error {}", std::io::Error::last_os_error());
+            return format!(
+                "no window rectangle or pointer: error {}",
+                std::io::Error::last_os_error()
+            );
         }
         let caption = GetSystemMetrics(SM_CYFRAME)
             + GetSystemMetrics(SM_CXPADDEDBORDER)
@@ -1277,17 +1285,32 @@ fn click_caption(hwnd: HWND) -> String {
         };
         let on = WindowFromPoint(point);
         if on.is_null() || GetAncestor(on, GA_ROOT) != hwnd {
-            return format!("the caption point {},{} is under another window", point.x, point.y);
+            return format!(
+                "the caption point {},{} is under another window",
+                point.x, point.y
+            );
         }
         let lparam = ((point.y as u16 as u32) << 16 | point.x as u16 as u32) as isize;
         let mut hit = 0usize;
-        if SendMessageTimeoutW(hwnd, WM_NCHITTEST, 0, lparam, SMTO_ABORTIFHUNG, 200, &mut hit) == 0 {
+        if SendMessageTimeoutW(
+            hwnd,
+            WM_NCHITTEST,
+            0,
+            lparam,
+            SMTO_ABORTIFHUNG,
+            200,
+            &mut hit,
+        ) == 0
+        {
             return "the window did not answer WM_NCHITTEST".into();
         }
         (point, hit)
     };
     if hit != HTCAPTION as usize {
-        return format!("the point {},{} is not the caption (hit test {hit})", point.x, point.y);
+        return format!(
+            "the point {},{} is not the caption (hit test {hit})",
+            point.x, point.y
+        );
     }
     // SAFETY: plain queries.
     let (vx, vy, vw, vh) = unsafe {
@@ -1317,10 +1340,18 @@ fn click_caption(hwnd: HWND) -> String {
     *last = Some(Instant::now());
     // SAFETY: the records above, with their count and size.
     let sent = unsafe {
-        SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32)
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
     };
     if sent as usize != inputs.len() {
-        return format!("SendInput sent {sent} of {}: error {}", inputs.len(), std::io::Error::last_os_error());
+        return format!(
+            "SendInput sent {sent} of {}: error {}",
+            inputs.len(),
+            std::io::Error::last_os_error()
+        );
     }
     format!("clicked the caption at {},{}", point.x, point.y)
 }
