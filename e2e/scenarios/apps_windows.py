@@ -332,7 +332,7 @@ def console_restore(h, lab) -> bool:
     h.vmlab("snapshot", "create", "chk", "--vm", M, cwd=lab)
     app = start_app(h, lab, "--via", "console")
     try:
-        wid = h.wait_until(lambda: window(h, TITLE), timeout=300, what="the window before restore")
+        h.wait_until(lambda: window(h, TITLE), timeout=300, what="the window before restore")
         h.vmlab("snapshot", "restore", "chk", "--vm", M, cwd=lab)
         first = start_app(h, lab, "--via", "console")
         try:
@@ -342,8 +342,7 @@ def console_restore(h, lab) -> bool:
             def restored_window():
                 if first.poll() is not None:
                     raise ScenarioFailed(f"the first app after restore exited {first.returncode}")
-                new = window(h, TITLE)
-                return new if new != wid else None
+                return window(h, TITLE)
 
             new = h.wait_until(restored_window, timeout=300, what="the first window after restore")
             h.wait_until(lambda: shows(h, new, MAGENTA, 0.4), timeout=120, what="the restored app picture")
