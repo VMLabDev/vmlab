@@ -109,7 +109,12 @@ fn a_fence_of_stores_before_loads_is_a_host_fence_inside_its_block() {
     // No stop: the interpreter ran all but the `ecall`, and the fence
     // block was compiled.
     for cpu in [&interpreted, &compiled] {
-        let stops: u64 = cpu.stats.stops_head.iter().chain(&cpu.stats.stops_end).sum();
+        let stops: u64 = cpu
+            .stats
+            .stops_head
+            .iter()
+            .chain(&cpu.stats.stops_end)
+            .sum();
         assert_eq!(stops, 1, "the ecall alone");
     }
     assert_eq!(interpreted.stats.interpreted_instructions, 7);
@@ -502,12 +507,22 @@ fn the_instructions_of_a_run_inside_compiled_blocks() {
         cpu.memory.read(DATA, &mut bytes).expect("the data");
         assert_eq!(u64::from_le_bytes(bytes[..8].try_into().unwrap()), 100);
         assert_eq!(u64::from_le_bytes(bytes[8..].try_into().unwrap()), 100);
-        let stops: u64 = cpu.stats.stops_head.iter().chain(&cpu.stats.stops_end).sum();
+        let stops: u64 = cpu
+            .stats
+            .stops_head
+            .iter()
+            .chain(&cpu.stats.stops_end)
+            .sum();
         assert_eq!(stops, 1, "the ecall alone: {}", cpu.jit_line(false));
         assert_eq!(cpu.reservation, None);
     }
     assert_eq!(compiled.state, interpreted.state);
-    assert_eq!(compiled.stats.interpreted_blocks, 0, "{}", compiled.jit_line(false));
+    assert_eq!(
+        compiled.stats.interpreted_blocks,
+        0,
+        "{}",
+        compiled.jit_line(false)
+    );
     assert!(compiled.jit_counts().runs > 0);
 }
 
@@ -591,7 +606,12 @@ fn the_reads_of_the_hot_csrs_stay_inside_their_block() {
             ]
         );
         assert_eq!(cpu.state.instret, 6);
-        let stops: u64 = cpu.stats.stops_head.iter().chain(&cpu.stats.stops_end).sum();
+        let stops: u64 = cpu
+            .stats
+            .stops_head
+            .iter()
+            .chain(&cpu.stats.stops_end)
+            .sum();
         assert_eq!(stops, 1, "the ecall alone");
         // One block to the `ecall`.
         assert_eq!(cpu.translations, 1);

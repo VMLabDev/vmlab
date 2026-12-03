@@ -4,10 +4,10 @@
 //!
 //! Sources read: none. This file holds no instruction semantics.
 
+use crate::state::Privilege;
 use crate::state::{F0, FCSR_SLOT, MSTATUS_SLOT, REGISTER_FILE, SLOTS};
 use vmlab_hv_tcg_ir::native::block::{BlockOf, Event, ExitId, ExitScalars};
 use vmlab_hv_tcg_ir::native::regfile::Writeback;
-use crate::state::Privilege;
 use vmlab_hv_tcg_ir::native::{Binary, Helper, HelperRef, ScalarId, ScalarType, Unary};
 
 const B64: ScalarType = ScalarType::Bits(64);

@@ -52,8 +52,7 @@
 
 use super::check::{self, CHECK_RUNS, Event, Logged};
 use super::{
-    BLOCK_LIMIT, Callee, Cpu, LoweredNext, Outcome, Translated, access, access_bytes, is_load,
-    mmu,
+    BLOCK_LIMIT, Callee, Cpu, LoweredNext, Outcome, Translated, access, access_bytes, is_load, mmu,
 };
 use crate::csr::{self, mstatus};
 use crate::pmp::Kind;

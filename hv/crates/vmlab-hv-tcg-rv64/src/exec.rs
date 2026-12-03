@@ -1613,9 +1613,8 @@ fn lower(
             assert!(generic.args().into_iter().all(in_frame) && in_frame(generic.dst()));
         }
     }
-    let in_frame_call = |call: &Call| {
-        call.args.iter().copied().all(in_frame) && call.result.is_none_or(in_frame)
-    };
+    let in_frame_call =
+        |call: &Call| call.args.iter().copied().all(in_frame) && call.result.is_none_or(in_frame);
     assert!(
         calls.iter().all(in_frame_call),
         "a helper call outside its frame"

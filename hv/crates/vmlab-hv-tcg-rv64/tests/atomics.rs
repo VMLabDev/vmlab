@@ -143,7 +143,10 @@ fn a_misaligned_atomic_is_an_access_fault_at_its_instruction() {
     // The instruction of A is inside the block of the `addi` (phase 3c C2):
     // its fault leaves that block, on the interpreter and in compiled code.
     let cases = [(LrW, false), (ScD, true), (AmoaddW, true), (AmoswapD, true)];
-    for ((m, store), jit) in cases.into_iter().flat_map(|case| [(case, false), (case, true)]) {
+    for ((m, store), jit) in cases
+        .into_iter()
+        .flat_map(|case| [(case, false), (case, true)])
+    {
         // An lr has no rs2 field.
         let rs2 = if m == LrW { 0 } else { 5 };
         let program = assemble(&[Op(Addi, 1, 1, 0, 1), Op(m, 6, 10, rs2, 0), Ecall]);
