@@ -323,16 +323,15 @@ impl Dwc2 {
             .fold(0, |bits, (n, _)| bits | 1 << n)
     }
 
-    /// A channel's interrupt changed: the host channel interrupt follows
-    /// it through HAINTMSK. A change of HAINTMSK alone does not move it,
-    /// as on QEMU's model (the oracle's halt of an idle channel).
+    /// The host channel interrupt follows the channel status through
+    /// HAINTMSK. The dwc_otg FIQ handler masks a pending channel here so
+    /// the IRQ handler can service it later.
     fn update_channels(&mut self) {
         if self.haint() & self.regs[HAINTMSK / 4] != 0 {
             self.gintsts |= HCHINT;
         } else {
             self.gintsts &= !HCHINT;
         }
-        self.update_irq();
     }
 
     fn update_irq(&self) {
@@ -346,6 +345,7 @@ impl Dwc2 {
         channel.hcchar &= !(CHEN | CHDIS);
         channel.hcint |= CHHLTD | why;
         self.update_channels();
+        self.update_irq();
     }
 
     /// Run the transfer of enabled channel `n` as far as the device lets it.
@@ -512,7 +512,10 @@ impl Dwc2 {
             }
             GINTSTS => self.gintsts &= !(value & !GINTSTS_READ_ONLY),
             GNPTXSTS | GSNPSID..=GHWCFG4 | 0x104..=0x13c | HFNUM | HPTXSTS | HAINT => {}
-            HAINTMSK => self.regs[HAINTMSK / 4] = value & 0xffff,
+            HAINTMSK => {
+                self.regs[HAINTMSK / 4] = value & 0xffff;
+                self.update_channels();
+            }
             HPRT0 => self.write_port(value),
             HC_BASE..HC_END => {
                 let n = (offset - HC_BASE) / 0x20;
@@ -676,6 +679,8 @@ impl Snapshot for Dwc2 {
         self.channels = channels;
         self.frame_start = frame_start;
         self.last_frame = last_frame;
+        // Older snapshots can contain HCHINT from before a mask write.
+        self.update_channels();
         self.update_irq();
         Ok(())
     }
