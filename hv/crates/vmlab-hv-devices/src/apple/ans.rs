@@ -515,7 +515,11 @@ impl BusDevice for AnsNvme {
             let len = data.len().min(bytes.len());
             bytes[..len].copy_from_slice(&data[..len]);
             let qid = usize::from(offset == IO_CQ_HEAD);
-            if self.completions.lock().acknowledge(qid, u32::from_le_bytes(bytes)) {
+            let acknowledged = self
+                .completions
+                .lock()
+                .acknowledge(qid, u32::from_le_bytes(bytes));
+            if acknowledged {
                 self.pending
                     .send(NvmeWork::Release(generation))
                     .expect("ANS2 worker is alive");

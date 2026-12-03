@@ -421,9 +421,15 @@ fn acknowledging_a_completion_lowers_the_irq_while_backing_io_is_blocked() {
         std::thread::yield_now();
     }
     nvme.write(IO_CQ_HEAD, &2u32.to_le_bytes());
-    assert!(rig.line.0.load(Ordering::SeqCst), "admin completion pending");
+    assert!(
+        rig.line.0.load(Ordering::SeqCst),
+        "admin completion pending"
+    );
     nvme.write(ADMIN_CQ_HEAD, &1u32.to_le_bytes());
-    assert!(!rig.line.0.load(Ordering::SeqCst), "both queues acknowledged");
+    assert!(
+        !rig.line.0.load(Ordering::SeqCst),
+        "both queues acknowledged"
+    );
     drop(disk);
 
     nvme.quiesce();
