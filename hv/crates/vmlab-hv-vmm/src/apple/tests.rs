@@ -624,6 +624,138 @@ fn the_machine_places_the_test_dart_and_its_device_outside_the_adt() {
     }
 }
 
+#[test]
+fn test_disk_rewinds_through_the_control_socket_and_survives_legacy_restore() {
+    use vm_memory::GuestAddress;
+    use vmlab_hv_proto::client::Client;
+    use vmlab_hv_proto::control::{Command, Outcome};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.cpu_model = Some("apple-m1".into());
+    let disk = dir.path().join("state.qcow2");
+    vmlab_disk::ops::create_qcow2(&disk, 16 << 20, None, None).unwrap();
+    desc.disks = serde_json::from_value(serde_json::json!([
+        {"id": "state", "path": disk, "format": "qcow2", "read_only": false, "vmstate": true}
+    ]))
+    .unwrap();
+    let machine = build(&desc, true).unwrap();
+    let handle = machine.handle();
+    let shared = handle.shared();
+    let socket = dir.path().join("control.sock");
+    let server = crate::control::serve(&socket, &handle).unwrap();
+    let mut client = Client::connect(&socket).unwrap();
+    let mut call = |command| {
+        let outcome = client.call(command).unwrap();
+        assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    };
+
+    let bus = shared.mmio_bus();
+    bus.write(
+        map::TEST_DART + dart::reg::TCR,
+        &dart::TCR_BYPASS.to_le_bytes(),
+    );
+    bus.write(
+        map::TEST_DART + dart::reg::STREAMS_ENABLE,
+        &1u32.to_le_bytes(),
+    );
+    let write_reg = |offset, value: u32| {
+        bus.write(map::TEST_VIRTIO + offset, &value.to_le_bytes());
+    };
+    let descriptors = map::RAM + 0x10000;
+    let available = descriptors + 0x1000;
+    let used = descriptors + 0x2000;
+    let header = descriptors + 0x3000;
+    let data = descriptors + 0x4000;
+    let status = data + 512;
+    write_reg(0x70, 3); // ACKNOWLEDGE | DRIVER
+    write_reg(0x24, 1); // high driver features
+    write_reg(0x20, 3); // VERSION_1 | ACCESS_PLATFORM
+    write_reg(0x70, 11); // FEATURES_OK
+    write_reg(0x38, 8); // queue size
+    for (low, address) in [(0x80, descriptors), (0x90, available), (0xa0, used)] {
+        write_reg(low, address as u32);
+        write_reg(low + 4, (address >> 32) as u32);
+    }
+    write_reg(0x44, 1); // queue ready
+    write_reg(0x70, 15); // DRIVER_OK
+
+    let ram = &shared.ram().unwrap().mem;
+    let write = |address, bytes: &[u8]| ram.write_slice(bytes, GuestAddress(address)).unwrap();
+    let read = |address, bytes: &mut [u8]| ram.read_slice(bytes, GuestAddress(address)).unwrap();
+    let request = |write_to_disk: bool, byte: u8| {
+        let mut index = [0; 2];
+        read(available + 2, &mut index);
+        let index = u16::from_le_bytes(index);
+        let mut request_header = [0; 16]; // sector 0
+        request_header[0] = u8::from(write_to_disk); // IN = 0, OUT = 1
+        write(header, &request_header);
+        write(data, &[byte; 512]);
+        write(status, &[0xff]);
+        for (slot, address, len, flags) in [
+            (0, header, 16u32, 1u16),
+            (1, data, 512, if write_to_disk { 1 } else { 3 }),
+            (2, status, 1, 2),
+        ] {
+            let mut descriptor = [0; 16];
+            descriptor[..8].copy_from_slice(&address.to_le_bytes());
+            descriptor[8..12].copy_from_slice(&len.to_le_bytes());
+            descriptor[12..14].copy_from_slice(&flags.to_le_bytes());
+            descriptor[14..].copy_from_slice(&(slot as u16 + 1).to_le_bytes());
+            write(descriptors + slot * 16, &descriptor);
+        }
+        write(available + 4 + 2 * u64::from(index % 8), &[0; 2]);
+        write(available + 2, &(index + 1).to_le_bytes());
+        write_reg(0x50, 0); // notify queue 0
+        let mut result = [0xff];
+        read(status, &mut result);
+        assert_eq!(result, [0], "virtio-blk request status");
+        let mut contents = [0; 512];
+        read(data, &mut contents);
+        contents
+    };
+
+    request(true, 0x11);
+    call(Command::SnapshotSave {
+        name: "current".into(),
+    });
+
+    // Produce the same section set as the old Apple builder.
+    let current = shared.snapshot_registry().unwrap();
+    shared.set_snapshot_registry(Arc::new(SnapshotRegistry {
+        digest: current.digest,
+        disks: current.disks.clone(),
+        nodes: current
+            .nodes
+            .iter()
+            .filter(|node| !matches!(node, DeviceNode::PersistentStorage(_)))
+            .cloned()
+            .collect(),
+    }));
+    call(Command::SnapshotSave {
+        name: "legacy".into(),
+    });
+    shared.set_snapshot_registry(current);
+
+    request(true, 0x22);
+    assert_eq!(request(false, 0), [0x22; 512]);
+    call(Command::SnapshotLoad {
+        name: "current".into(),
+    });
+    assert_eq!(request(false, 0), [0x11; 512]);
+
+    request(true, 0x33);
+    call(Command::SnapshotLoad {
+        name: "legacy".into(),
+    });
+    assert_eq!(request(false, 0), [0x33; 512]);
+
+    drop(client);
+    handle.quit();
+    machine.wait();
+    server.join().unwrap();
+}
+
 /// Card Z5 (E1): under `apple-m1` every CPU starts at EL2 with E2H set, the
 /// first at the entry and a secondary at the reset address that m1n1 gives
 /// it; the CPU of the bring-up starts at EL1.
