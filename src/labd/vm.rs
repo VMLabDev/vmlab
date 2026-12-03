@@ -2238,19 +2238,16 @@ impl VmInstance {
             // Connecting during the pause can reuse the pre-restore agent
             // or start a handshake on a guest that cannot answer yet.
             self.agent
-                .rewind(
-                    control.pause(),
-                    async {
-                        if let Err(error) = snapshots.load(name, "disk0", &refs).await {
-                            // A failed load must not strand a running VM.
-                            let resume = control.resume().await;
-                            return Err(
-                                error.context(format!("snapshot load failed, resume: {resume:?}"))
-                            );
-                        }
-                        control.resume().await
-                    },
-                )
+                .rewind(control.pause(), async {
+                    if let Err(error) = snapshots.load(name, "disk0", &refs).await {
+                        // A failed load must not strand a running VM.
+                        let resume = control.resume().await;
+                        return Err(
+                            error.context(format!("snapshot load failed, resume: {resume:?}"))
+                        );
+                    }
+                    control.resume().await
+                })
                 .await
         } else {
             let guard = super::machine::snapshot_guard(&self.snapshot_gate, &self.cfg.name)?;
