@@ -446,6 +446,99 @@ fn the_boot_stage_hands_a_mach_o_its_boot_arguments_and_adt_and_the_serial_port_
     machine.quit();
 }
 
+/// Wait for a byte on COM1, then send that many 4 KiB blocks followed by a
+/// newline. A watchdog reset reports failure if TXBE stays clear for 4096
+/// polls. The bound counts guest operations, independent of host speed.
+const COM1_BURST: [u32; 26] = [
+    0xd2a6_a401, // mov x1, #0x35200000
+    0xf2c0_0041, // movk x1, #0x2, lsl #32
+    0xb940_1024, // receive: ldr w4, [x1, #0x10]
+    0x3607_ffe4, // tbz w4, #0, receive
+    0xb940_2422, // ldr w2, [x1, #0x24]
+    0x5314_4c42, // lsl w2, w2, #12
+    0x1200_1443, // next: and w3, w2, #63
+    0x1100_8063, // add w3, w3, #32
+    0x5282_0005, // mov w5, #4096
+    0xb940_1024, // ready: ldr w4, [x1, #0x10]
+    0x3708_0084, // tbnz w4, #1, send
+    0x7100_04a5, // subs w5, w5, #1
+    0x54ff_ffa1, // b.ne ready
+    0x1400_0007, // b stalled
+    0xb900_2023, // send: str w3, [x1, #0x20]
+    0x7100_0442, // subs w2, w2, #1
+    0x54ff_fec1, // b.ne next
+    0x5280_0143, // mov w3, #10
+    0xb900_2023, // str w3, [x1, #0x20]
+    0x1400_0000, // b .
+    0xd2a7_a568, // stalled: mov x8, #0x3d2b0000
+    0xf2c0_0048, // movk x8, #0x2, lsl #32
+    0xb900_151f, // str wzr, [x8, #0x14]
+    0x5280_0084, // mov w4, #4
+    0xb900_1d04, // str w4, [x8, #0x1c]
+    0x1400_0000, // b .
+];
+
+fn com1_burst(blocks: u8, expect_disconnect: bool) {
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-com1-")
+        .tempdir()
+        .unwrap();
+    let kernel = dir.path().join("stage.macho");
+    let code: Vec<u8> = COM1_BURST
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    std::fs::write(&kernel, macho_of(&code)).unwrap();
+    let console = dir.path().join("console.sock");
+    let mut machine = Running::start_with_model(dir.path(), &kernel, &console, 1, "apple-m1");
+    let mut client = UnixStream::connect(&console).unwrap();
+    client.write_all(&[blocks]).unwrap();
+
+    // Leave the client unread until the guest completes the entire burst.
+    let logged = loop {
+        let logged = std::fs::read(&machine.serial_log).unwrap();
+        if logged.ends_with(b"\n") {
+            break logged;
+        }
+        let hv = std::fs::read_to_string(&machine.hv_log).unwrap();
+        assert!(
+            !hv.contains("the watchdog bit"),
+            "the guest stalled at {} bytes\n{hv}",
+            logged.len()
+        );
+        assert!(machine.child.0.try_wait().unwrap().is_none(), "{hv}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let count = usize::from(blocks) * 4096;
+    let mut expected: Vec<u8> = (1..=count).rev().map(|n| 32 + (n % 64) as u8).collect();
+    expected.push(b'\n');
+    assert_eq!(logged.len(), expected.len());
+    assert!(logged == expected, "the serial log lost or reordered bytes");
+
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap();
+    if expect_disconnect {
+        assert!(
+            hv.contains("disconnecting slow client, dropping 65537 bytes"),
+            "{hv}"
+        );
+    } else {
+        let mut output = vec![0; expected.len()];
+        client.read_exact(&mut output).unwrap();
+        assert_eq!(output, expected);
+    }
+    machine.quit();
+}
+
+#[test]
+fn apple_com1_an_unread_client_cannot_stall_the_guest() {
+    com1_burst(32, true);
+}
+
+#[test]
+fn apple_com1_a_slow_client_gets_the_entire_4kib_burst() {
+    com1_burst(1, false);
+}
+
 /// The program of card Z5 (assembled with clang `--target=aarch64-linux-gnu`
 /// and read back with `llvm-objdump`): it turns the boot's watchdog off,
 /// prints `apple z5: el=` with the level from `CurrentEL` and ` e2h=` with
@@ -814,10 +907,8 @@ fn m1n1_starts_gxf_at_boot_on_apple_m1_and_makes_guarded_calls_through_its_proxy
 }
 
 /// A client of the console that types into it while a thread reads and
-/// drops what the guest prints: the tests read the serial log. The console
-/// keeps a byte its socket refuses (card #1519), and the log gets a byte
-/// when the socket takes it, so a client that never reads stops the
-/// guest's output, and the log's, once the socket is full.
+/// drops what the guest prints. The tests read the serial log, and draining
+/// the socket keeps the connection open for input even during large bursts.
 fn console_client(console: &Path) -> UnixStream {
     let serial = UnixStream::connect(console).unwrap();
     let mut drain = serial.try_clone().unwrap();

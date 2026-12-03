@@ -195,8 +195,13 @@ to its shell took 2.1 s.
 
 - The real DARTs of the T8103 at their addresses come with their masters
   (USB in Z14, PCIe in Z21).
-- The test device's disk is in memory and in no snapshot. A restore keeps
-  the disk as it is.
+- Resolved by card #1583. Apple M1 snapshots store the 1 MiB test disk in
+  the machine state. The asset-free test
+  `test_disk_rewinds_through_the_control_socket_and_survives_legacy_restore`
+  writes through virtio-blk, saves over the control socket, overwrites the
+  sector, restores, and reads back the original data. It also restores a
+  snapshot with the pre-#1583 section set and reads back the latest data.
+  Restoring such a snapshot logs that the current disk contents are kept.
 
 ## Sources read
 
