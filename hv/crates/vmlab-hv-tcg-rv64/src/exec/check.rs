@@ -224,7 +224,7 @@ pub(super) fn replay(
         &mut pending,
     );
     let lowered = &owner.exits[exit];
-    for (register, place) in &lowered.writes {
+    for (register, place) in owner.writes(lowered) {
         state.set_slot(usize::from(*register), place.read(&frame) as u64);
     }
     state.pc = lowered.next_pc(&frame, state.pc);

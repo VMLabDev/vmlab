@@ -223,6 +223,53 @@ pub(super) struct Forms {
     /// mark and `Mmu::epoch` of its exit.
     links: run::Links,
     counts: JitCounts,
+    /// The lists that a compile hands to the emitter (phase 3c C6).
+    shape: ShapeBuffers,
+}
+
+/// The lists of a block that the emitter reads (`jit::Shape`), kept by the
+/// hart from one compile to the next (phase 3c C6, DESIGN.md H5a, as 3e
+/// DESIGN.md J11 for aarch64): once they have grown to the size of the
+/// blocks, a compile makes no heap call for them.
+#[derive(Default)]
+struct ShapeBuffers {
+    inputs: Vec<(Place, u32)>,
+    outputs: Vec<(u32, Place)>,
+    leaves: Vec<Vec<Slot>>,
+    calls: Vec<jit::Effect>,
+}
+
+/// The first `len` lists of `lists`, empty, with the memory that they had.
+fn refill<T>(lists: &mut Vec<Vec<T>>, len: usize) -> &mut [Vec<T>] {
+    if lists.len() < len {
+        lists.resize_with(len, Vec::new);
+    }
+    let lists = &mut lists[..len];
+    for list in lists.iter_mut() {
+        list.clear();
+    }
+    lists
+}
+
+/// The first `len` effects of `effects`, empty, with the memory that their
+/// lists had.
+fn refill_effects(effects: &mut Vec<jit::Effect>, len: usize) -> &mut [jit::Effect] {
+    if effects.len() < len {
+        effects.resize_with(len, jit::Effect::default);
+    }
+    let effects = &mut effects[..len];
+    for effect in effects.iter_mut() {
+        let mut reads = std::mem::take(&mut effect.reads);
+        let mut writes = std::mem::take(&mut effect.writes);
+        reads.clear();
+        writes.clear();
+        *effect = jit::Effect {
+            reads,
+            writes,
+            ..jit::Effect::default()
+        };
+    }
+    effects
 }
 
 /// The compiled form of one block of the store.
@@ -320,6 +367,7 @@ impl Forms {
             watched: false,
             links: run::Links::default(),
             counts: JitCounts::default(),
+            shape: ShapeBuffers::default(),
         })
     }
 
@@ -397,8 +445,14 @@ fn words(place: Place) -> impl Iterator<Item = Slot> {
 /// distance, or a select of two (a branch), is relative to the PC of the
 /// entry, which the emitter links to a target in the page (H5, phase 3c
 /// H3c). `None`: a block that the JIT does not take (one that ends at its
-/// first instruction).
-fn compile<M: Memory>(jit: &mut jit::Jit, owner: &Translated, key: u32) -> Option<Box<Compiled>> {
+/// first instruction). The lists that the emitter reads go into `buffers`
+/// (phase 3c C6).
+fn compile<M: Memory>(
+    jit: &mut jit::Jit,
+    buffers: &mut ShapeBuffers,
+    owner: &Translated,
+    key: u32,
+) -> Option<Box<Compiled>> {
     let last = &owner.exits[owner.last];
     if last.completed == 0 {
         return None;
@@ -419,56 +473,54 @@ fn compile<M: Memory>(jit: &mut jit::Jit, owner: &Translated, key: u32) -> Optio
         instructions: last.completed,
         checks: 0,
     });
-    let inputs: Vec<(Place, u32)> = owner
-        .inputs
-        .iter()
-        .map(|(place, register)| (*place, u32::from(*register)))
-        .collect();
-    let outputs: Vec<(u32, Place)> = last
-        .writes
-        .iter()
-        .map(|(register, place)| (u32::from(*register), *place))
-        .collect();
-    let leaves: Vec<Vec<Slot>> = owner
-        .exits
-        .iter()
-        .map(|exit| {
-            let mut list: Vec<Slot> = exit
-                .writes
+    let ShapeBuffers {
+        inputs,
+        outputs,
+        leaves,
+        calls,
+    } = buffers;
+    inputs.clear();
+    inputs.extend(
+        owner
+            .inputs
+            .iter()
+            .map(|(place, register)| (*place, u32::from(*register))),
+    );
+    outputs.clear();
+    outputs.extend(
+        owner
+            .writes(last)
+            .iter()
+            .map(|(register, place)| (u32::from(*register), *place)),
+    );
+    let leaves = refill(leaves, owner.exits.len());
+    for (exit, list) in owner.exits.iter().zip(leaves.iter_mut()) {
+        list.extend(
+            owner
+                .writes(exit)
                 .iter()
-                .flat_map(|(_, place)| words(*place))
-                .collect();
-            if let LoweredNext::Pc(place) | LoweredNext::Relative(place) = &exit.next {
-                list.extend(words(*place));
+                .flat_map(|(_, place)| words(*place)),
+        );
+        if let LoweredNext::Pc(place) | LoweredNext::Relative(place) = &exit.next {
+            list.extend(words(*place));
+        }
+    }
+    let calls = refill_effects(calls, owner.calls.len());
+    for (index, (call, effect)) in owner.calls.iter().zip(calls.iter_mut()).enumerate() {
+        let (function, leave) = match call.callee {
+            Callee::Pure(_) => (pure_call as jit::Thunk, None),
+            Callee::Atomic { exit, .. } => (effect_call::<M> as jit::Thunk, Some(exit as u32)),
+            Callee::Csr(_) => (effect_call::<M> as jit::Thunk, None),
+            Callee::Fence => {
+                effect.fence = true;
+                continue;
             }
-            list
-        })
-        .collect();
-    let calls: Vec<jit::Effect> = owner
-        .calls
-        .iter()
-        .enumerate()
-        .map(|(index, call)| {
-            let (function, leave) = match call.callee {
-                Callee::Pure(_) => (pure_call as jit::Thunk, None),
-                Callee::Atomic { exit, .. } => (effect_call::<M> as jit::Thunk, Some(exit as u32)),
-                Callee::Csr(_) => (effect_call::<M> as jit::Thunk, None),
-                Callee::Fence => {
-                    return jit::Effect {
-                        fence: true,
-                        ..jit::Effect::default()
-                    };
-                }
-            };
-            jit::Effect {
-                reads: call.args.iter().copied().flat_map(words).collect(),
-                writes: call.result.into_iter().flat_map(words).collect(),
-                leave,
-                direct: Some((function as usize as u64, index as u64)),
-                ..jit::Effect::default()
-            }
-        })
-        .collect();
+        };
+        effect.reads.extend(call.args().iter().copied().flat_map(words));
+        effect.writes.extend(call.result.into_iter().flat_map(words));
+        effect.leave = leave;
+        effect.direct = Some((function as usize as u64, index as u64));
+    }
     let tag: *mut Compiled = &mut *compiled;
     let chain = jit::Chain {
         frame: compiled.frame.as_ptr() as u64,
@@ -488,10 +540,10 @@ fn compile<M: Memory>(jit: &mut jit::Jit, owner: &Translated, key: u32) -> Optio
         generics: &owner.generics,
         frame: &compiled.frame,
         accesses: &[],
-        calls: &calls,
-        leaves: &leaves,
-        inputs: &inputs,
-        outputs: &outputs,
+        calls,
+        leaves,
+        inputs,
+        outputs,
         instructions: compiled.instructions,
         chain: Some(chain),
         next: Some(jit::Next {
@@ -1006,7 +1058,7 @@ impl<M: Memory> Cpu<M> {
             // so that it is not tried again.
             let owner: *const Translated = &**block;
             let started = std::time::Instant::now();
-            let made = compile::<M>(&mut forms.jit, block, key.2);
+            let made = compile::<M>(&mut forms.jit, &mut forms.shape, block, key.2);
             self.stats.compile_ns += started.elapsed().as_nanos() as u64;
             self.stats.compiles += 1;
             block.compiled = Some(made.unwrap_or_else(|| {
@@ -1144,7 +1196,7 @@ impl<M: Memory> Cpu<M> {
             Exit::Left(code) if code >= LEAVE => {
                 forms.counts.leaves += 1;
                 let exit = &owner.exits[(code - LEAVE) as usize];
-                for (register, place) in &exit.writes {
+                for (register, place) in owner.writes(exit) {
                     self.state
                         .set_slot(usize::from(*register), place.read(&last.frame) as u64);
                 }
