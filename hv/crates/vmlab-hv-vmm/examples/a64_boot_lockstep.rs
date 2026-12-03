@@ -78,6 +78,13 @@
 //!   a device of the leader read from the disk, such as a program run from
 //!   the page cache.
 //!
+//! A load that crosses a page has one physical address in the stream, that
+//! of its first byte: the bytes in the first page are adopted there, and
+//! those in the second page at the physical address that our CPU's
+//! translation gives the second page. When that changed our RAM, our CPU
+//! runs the load again (card #1570: an `LDP` of `/sbin/init`'s loader read
+//! a page that only the leader's SD card had written).
+//!
 //! The stores of every instruction are still compared, so our RAM differs
 //! from the leader's only where a device of the leader wrote, and an
 //! adoption cannot hide a store of ours that was wrong. A load of ours from
@@ -126,6 +133,13 @@
 //! `tlb-trace.txt` in the scratch directory) the walk of our PC in our RAM,
 //! the entry of our TLB for it, every kept store to a descriptor of that
 //! walk, and the kept events.
+//!
+//! An exception that the leader takes at the fetch of an instruction (an
+//! instruction abort) has no record of that instruction: the record after
+//! the one before is at the vector. Our CPU then takes it in a step of its
+//! own before the compare, as the window lockstep does (card #1570, D1 of
+//! RO2: the first fetch of `/sbin/init`'s loader, whose page was not
+//! mapped yet).
 //!
 //! QEMU is the test oracle only (S6). Nothing here is a product path.
 
@@ -567,7 +581,11 @@ fn adopt_loads<M: Memory>(
     adopted: &mut RamAdoptions,
 ) {
     for load in loads {
-        let size = (load.size as usize).min(16);
+        // The bytes in the page of the address: those of a second page
+        // are at another physical address (`adopt_crossing`).
+        let size = (load.size as usize)
+            .min(16)
+            .min(in_page(load.address, load.size));
         if size == 0 || !in_ram(load.address, size as u64, ram_bytes) {
             continue;
         }
@@ -582,6 +600,59 @@ fn adopt_loads<M: Memory>(
             *adopted.pages.entry(load.address >> 12).or_default() += 1;
         }
     }
+}
+
+/// The bytes of an access of `size` bytes at `address` that are in the
+/// page of `address`.
+fn in_page(address: u64, size: u32) -> usize {
+    (0x1000 - (address & 0xfff) as usize).min(size as usize)
+}
+
+/// Write the bytes of a load of the leader that crosses a page into our RAM
+/// where they are in the second page: at the physical address of the page
+/// after the one of our CPU's load whose first byte has the leader's
+/// physical address. Whether our RAM changed.
+fn adopt_crossing<M: Memory>(
+    cpu: &mut Cpu<M>,
+    loads: &[DeviceRead],
+    accesses: &[Access],
+    ram_bytes: (u64, u64),
+    adopted: &mut RamAdoptions,
+) -> bool {
+    let mut changed = false;
+    for load in loads {
+        let size = (load.size as usize).min(16);
+        let first = in_page(load.address, load.size);
+        if first >= size {
+            continue;
+        }
+        let Some(ours) = accesses.iter().find(|access| {
+            !access.write
+                && usize::from(access.bytes) == size
+                && cpu.physical_address(access.address) == Some(load.address)
+        }) else {
+            continue;
+        };
+        let Some(second) = cpu.physical_address((ours.address | 0xfff).wrapping_add(1)) else {
+            continue;
+        };
+        let theirs = &load.value.to_le_bytes()[first..size];
+        if !in_ram(second, theirs.len() as u64, ram_bytes) {
+            continue;
+        }
+        let mut now = [0u8; 16];
+        let now = &mut now[..theirs.len()];
+        if cpu.memory.read(second, now).is_err() || now == theirs {
+            continue;
+        }
+        if cpu.memory.write(second, theirs).is_ok() {
+            adopted.loads += 1;
+            adopted.bytes += theirs.len() as u64;
+            *adopted.pages.entry(second >> 12).or_default() += 1;
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Write the encoding of the leader at the physical address of the PC when
@@ -640,7 +711,8 @@ struct TlbTrace {
     /// Events: the instruction count, the PC and what happened.
     events: Vec<(u64, u64, String)>,
     /// Stores of eight bytes: the instruction count, the PC, the physical
-    /// address and the value.
+    /// address (the virtual one where our TLB has no entry for it) and the
+    /// value.
     stores: VecDeque<(u64, u64, u64, u64)>,
     /// The dumps written so far.
     dumps: u32,
@@ -703,6 +775,11 @@ impl TlbTrace {
             self.events.push((count, pc, Self::exception(&taken, regs)));
         }
         for access in accesses.iter().filter(|access| access.write) {
+            // The physical address, from the entry that the store used.
+            let address = cpu
+                .tlb_entry(access.address)
+                .1
+                .map_or(access.address, |entry| entry.phys | (access.address & 0xfff));
             let halves = match access.bytes {
                 8 => 1,
                 16 => 2,
@@ -715,7 +792,7 @@ impl TlbTrace {
                 self.stores.push_back((
                     count,
                     pc,
-                    access.address + half * 8,
+                    address + half * 8,
                     (access.value >> (half * 64)) as u64,
                 ));
             }
@@ -734,8 +811,9 @@ impl TlbTrace {
         )
     }
 
-    /// Note an interrupt that our CPU took where the leader took one.
-    fn note_interrupt<M: Memory>(&mut self, count: u64, cpu: &Cpu<M>) {
+    /// Note an exception that our CPU took in a step of its own: an
+    /// interrupt where the leader took one, or a fault at a fetch.
+    fn note_taken<M: Memory>(&mut self, count: u64, cpu: &Cpu<M>) {
         if let (true, Some(taken)) = (self.on, cpu.taken) {
             self.events.push((
                 count,
@@ -1262,6 +1340,10 @@ fn run_with(
     let mut ended = "the stream of the leader ended";
     // Why the stream ended: the QEMU of the leader exited, or went silent.
     let mut stream_end = String::new();
+    // Loads run again after a page of a crossing load was adopted.
+    let mut crossings = 0u64;
+    // Exceptions that the leader took at the fetch of an instruction.
+    let mut fetch_aborts = 0u64;
 
     'run: loop {
         // The state before the instruction.
@@ -1386,6 +1468,16 @@ fn run_with(
             adopt_loads(cpu, &loads, ram_bytes, &mut adopted);
         }
 
+        // A load of the leader that crosses a page: our CPU may run the
+        // instruction again (`adopt_crossing`), from the state before it.
+        let crossing = (guest.is_some() || arguments.raspi.is_some())
+            && reads.is_empty()
+            && writes.is_empty()
+            && loads
+                .iter()
+                .any(|load| in_page(load.address, load.size) < (load.size as usize).min(16));
+        let before_crossing = crossing.then(|| vcpu.cpu().state.clone());
+
         // Our instruction.
         let cpu = vcpu.cpu();
         cpu.irq = false;
@@ -1450,7 +1542,19 @@ fn run_with(
         // The memory writes. The leader does not report every kind of
         // write (`DC ZVA`), so only an instruction that it reports is
         // compared.
-        let accesses: Vec<Access> = cpu.take_accesses();
+        let mut accesses: Vec<Access> = cpu.take_accesses();
+        if let Some(state) = before_crossing
+            && cpu.taken.is_none()
+            && !accesses.iter().any(|access| access.write)
+            && adopt_crossing(cpu, &loads, &accesses, ram_bytes, &mut adopted)
+        {
+            crossings += 1;
+            cpu.state = state;
+            if let Err(stop) = cpu.step() {
+                return Err(format!("our CPU stopped in a load run again: {stop:?}").into());
+            }
+            accesses = cpu.take_accesses();
+        }
         tlb_trace.note(
             instructions,
             current.core.pc,
@@ -1518,7 +1622,7 @@ fn run_with(
             cpu.irq = false;
             cpu.fiq = false;
             let _ = cpu.take_accesses();
-            tlb_trace.note_interrupt(instructions, cpu);
+            tlb_trace.note_taken(instructions, cpu);
             if stepped.is_err() || cpu.taken.is_none_or(|taken| taken.to != to) {
                 println!(
                     "the leader took an interrupt from {from:#x} to {to:#x}, and our CPU did not: {:?}, PSTATE {:#x}",
@@ -1590,6 +1694,28 @@ fn run_with(
                 }
             }
             None => {}
+        }
+        // The leader took an exception at the fetch of the next instruction
+        // (an instruction abort): it has no record of its own, and the next
+        // record is at the vector. Our CPU takes it in its next step, before
+        // the compare (D1 of RO2, card #1570).
+        if cpu.taken.is_none()
+            && cpu.state.pc() != next.core.pc
+            && discontinuities
+                .iter()
+                .any(|(kind, from, _)| *kind == 2 && *from == cpu.state.pc())
+        {
+            fetch_aborts += 1;
+            cpu.irq = false;
+            cpu.fiq = false;
+            if let Err(stop) = cpu.step() {
+                return Err(format!("our CPU stopped at a fetch: {stop:?}").into());
+            }
+            let _ = cpu.take_accesses();
+            if cpu.taken.is_some() {
+                exceptions += 1;
+            }
+            tlb_trace.note_taken(instructions, cpu);
         }
         current = next;
 
@@ -1675,8 +1801,11 @@ fn run_with(
         instructions as f64 / seconds / 1e6
     );
     println!(
-        "CPU differences: {differences}. Exceptions {exceptions}, interrupts {interrupts} ({interrupts_not_pending} not pending in our controller), host calls {calls}, resets {resets}."
+        "CPU differences: {differences}. Exceptions {exceptions} ({fetch_aborts} at a fetch), interrupts {interrupts} ({interrupts_not_pending} not pending in our controller), host calls {calls}, resets {resets}."
     );
+    if crossings != 0 {
+        println!("Loads that crossed a page and ran again after the adoption of the second page: {crossings}.");
+    }
     for (record, count) in &by_record {
         println!("  differences after {record}: {count}");
     }
