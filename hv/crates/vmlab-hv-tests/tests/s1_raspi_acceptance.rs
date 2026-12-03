@@ -28,7 +28,9 @@
 //! 4. The GENET gets a lease from the DHCP of the test's peer (RC6's).
 //! 5. A name typed on the USB keyboard reaches the getty of tty1, which
 //!    asks for its password (not on the desktop, whose tty1 is the display
-//!    manager's, nor Ubuntu on the CM4: [`Board::keys`]).
+//!    manager's). Ubuntu on the CM4 takes its keys through the SoC's DWC2,
+//!    which its `config.txt` turns on (card #1562): the keyboard binds on
+//!    the DWC2's bus.
 //! 6. `/proc/cpuinfo` names the board and its revision, and `vcgencmd
 //!    get_throttled` answers `throttled=0x0` where the image has it.
 //! 8. A file copy runs while an online snapshot is saved; the copy ends,
@@ -44,6 +46,9 @@
 //! (`dmesg`, so the console's log level does not hide a line), has the
 //! line of each device of tier T1 that binds ([`PROBED`]) and no probe
 //! error on one, except the lines of [`ALLOWED`], each with its reason.
+//! Where the image's `config.txt` turns the SoC's DWC2 on (Ubuntu's
+//! `dtoverlay=dwc2`, [`dwc2_on`]), the upstream `dwc2` driver binds it and
+//! registers its bus (card #1562).
 //!
 //! What else items 4 and 5 of RO7 ask (`apt update` through a lab's NAT,
 //! the pointer on the desktop) needs a lab with a way out and a person at
@@ -207,18 +212,35 @@ const UBUNTU: Image = Image {
     ubuntu: true,
 };
 
-impl Board {
-    /// Whether the board has a USB host for `image`'s keyboard: the CM4's is
-    /// the SoC's xHCI, which Raspberry Pi OS turns on (`otg_mode=1`), while
-    /// Ubuntu asks for the DWC2 in host mode, which group B2 does not model
-    /// (RD2, tier T3; RC7-REPORT.md).
-    fn keys(&self, image: &Image) -> bool {
-        !(self.name == "cm4" && image.ubuntu)
-    }
+/// Whether the image's `config.txt` turns on the SoC's DWC2: Ubuntu's has
+/// `dtoverlay=dwc2` under `[all]` (and `dr_mode=host` under `[cm4]`);
+/// Raspberry Pi OS has none, and on the CM4 `otg_mode=1`, the SoC's xHCI.
+fn dwc2_on(image: &Image) -> bool {
+    image.ubuntu
 }
 
+/// The SoC's DWC2 (`usb@7e980000`) as the kernel log names it (card #1562).
+const DWC2: &str = "fe980000.usb";
+
+/// What the upstream `dwc2` driver prints once it has brought the SoC's
+/// DWC2 up as a host: the bus it registers for the controller.
+const DWC2_PROBED: &str = "dwc2 fe980000.usb: DWC OTG Controller";
+
+/// The USB keyboard bound on the DWC2's bus, behind the CM4 IO board's hub
+/// (card #1562): its line of the kernel log has both parts.
+const DWC2_KEYBOARD: [&str; 2] = ["Keyboard [", "on usb-fe980000.usb-"];
+
 /// Words that a kernel line of a device of tier T1 must not hold (RO3).
-const PROBE_ERRORS: &[&str] = &["error", "fail", "timeout", "timed out", "not found"];
+/// `bad value` is what `dwc2` says of a DWC2 that does not answer its
+/// identity (`Bad value for GSNPSID`).
+const PROBE_ERRORS: &[&str] = &[
+    "error",
+    "fail",
+    "timeout",
+    "timed out",
+    "not found",
+    "bad value",
+];
 
 /// The drivers and devices of tier T1 of RD2, as their lines in the kernel
 /// log name them.
@@ -248,14 +270,25 @@ const T1_DEVICES: &[&str] = &[
     "bcm2708_fb",
     "gic",
     "arch_timer",
+    DWC2,
 ];
 
 /// Lines of those devices that name an error and are expected, each with
 /// its reason (RO3's allow-list).
-const ALLOWED: &[(&str, &str)] = &[(
-    "supply vpcie",
-    "the tree gives the PCIe host no regulators: the log of a real Pi 4B has the same lines",
-)];
+const ALLOWED: &[(&str, &str)] = &[
+    (
+        "supply vpcie",
+        "the tree gives the PCIe host no regulators: the log of a real Pi 4B has the same lines",
+    ),
+    (
+        "fe980000.usb: supply vusb_d not found",
+        "the upstream dwc2 driver asks for regulators that the BCM2711's tree does not give its DWC2, and takes dummies, as on group B3 (card #1527)",
+    ),
+    (
+        "fe980000.usb: supply vusb_a not found",
+        "the same, for the analogue supply",
+    ),
+];
 
 /// What each device of tier T1 prints when its driver binds, on every
 /// image and board of group B2 (RO3): a device that is missing or fails
@@ -674,6 +707,34 @@ fn acceptance(image: &Image, board: &Board) {
             "RO3: a T1 device has not bound: no {line:?}\n{dmesg}"
         );
     }
+    // The SoC's DWC2 where `dtoverlay=dwc2` turns it on (card #1562): the
+    // upstream driver binds it and registers its bus.
+    let dwc2_driver = ok(
+        &mut agent,
+        &format!(
+            "d=/sys/bus/platform/devices/{DWC2}/driver; if [ -e $d ]; then basename \"$(readlink $d)\"; else echo none; fi"
+        ),
+    );
+    if dwc2_on(image) {
+        assert_eq!(
+            dwc2_driver.trim(),
+            "dwc2",
+            "RO3: the SoC's DWC2 under the dwc2 driver\n{dmesg}"
+        );
+        assert!(
+            dmesg.contains(DWC2_PROBED),
+            "RO3: the SoC's DWC2 has not bound: no {DWC2_PROBED:?}\n{dmesg}"
+        );
+    }
+    eprintln!(
+        "RO3 {tag}: the SoC's DWC2 under {}: {}",
+        dwc2_driver.trim(),
+        dmesg
+            .lines()
+            .filter(|line| line.contains(DWC2))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
     let errors = probe_errors(&dmesg);
     assert!(
         errors.is_empty(),
@@ -700,8 +761,20 @@ fn acceptance(image: &Image, board: &Board) {
     );
     eprintln!("RO7 3 {tag}: cloud-init is done at {:.1} s", run.secs());
     let display = run.dir.path().join("display.sock");
-    let keys = image.keys && board.keys(image);
-    if keys {
+    // The CM4's USB port is on the DWC2 under Ubuntu (card #1562): its
+    // keyboard has bound there by the time cloud-init is done.
+    if board.name == CM4.name && dwc2_on(image) {
+        let dmesg = ok(&mut agent, "dmesg");
+        let keyboard = dmesg
+            .lines()
+            .find(|line| DWC2_KEYBOARD.iter().all(|part| line.contains(part)));
+        assert!(
+            keyboard.is_some(),
+            "RO7 5 {tag}: no USB keyboard on the DWC2's bus\n{dmesg}"
+        );
+        eprintln!("RO7 5 {tag}: {}", keyboard.unwrap_or_default().trim());
+    }
+    if image.keys {
         type_keys(&display, &["ret"]);
         eprintln!("RO7 3 {tag}: Enter typed");
         let text = screen_shows(&display, "login");
@@ -730,7 +803,7 @@ fn acceptance(image: &Image, board: &Board) {
             std::fs::write(PathBuf::from(out).join(name), ppm).unwrap();
         }
         eprintln!(
-            "RO7 3 {tag}: no keys on this one (see Board::keys); the framebuffer, {width}x{height}, reads:\n{}",
+            "RO7 3 {tag}: no keys on this one (see Image::keys); the framebuffer, {width}x{height}, reads:\n{}",
             recognize(width, height, &pixels).unwrap_or_else(|| "(no tesseract)".into())
         );
     }
@@ -918,4 +991,15 @@ fn a_t1_probe_error_is_refused_and_an_allowed_line_is_not() {
         probe_errors(log),
         vec!["[    2.0] mmc0: error -110 whilst initialising SD card"]
     );
+    // A DWC2 that does not answer its identity is refused; the dummy
+    // regulators of one that binds are not (card #1562).
+    let log = "[    1.0] dwc2 fe980000.usb: Bad value for GSNPSID: 0x00000000\n\
+               [    2.0] dwc2 fe980000.usb: supply vusb_d not found, using dummy regulator\n\
+               [    3.0] dwc2 fe980000.usb: supply vusb_a not found, using dummy regulator\n\
+               [    4.0] dwc2 fe980000.usb: DWC OTG Controller\n";
+    assert_eq!(
+        probe_errors(log),
+        vec!["[    1.0] dwc2 fe980000.usb: Bad value for GSNPSID: 0x00000000"]
+    );
+    assert!(dwc2_on(&UBUNTU) && !dwc2_on(&LITE) && !dwc2_on(&DESKTOP));
 }

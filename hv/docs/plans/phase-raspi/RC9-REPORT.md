@@ -155,7 +155,8 @@ What RO7 asks of a person and the test does not do:
   (`dtoverlay=dwc2,dr_mode=host`), which the firmware stage applies (RC18),
   but group B2 does not model the DWC2 (RD2, tier T3): the kernel logs
   `dwc2 fe980000.usb: Bad value for GSNPSID: 0x00000000`. Raspberry Pi OS
-  on the CM4 uses the SoC's xHCI (`otg_mode=1`) and has keys.
+  on the CM4 uses the SoC's xHCI (`otg_mode=1`) and has keys. Card #1562
+  gave group B2 its DWC2 (the last section).
 - **A power-off that did not end, once.** In one of five runs of Ubuntu on
   the CM4 (commit `e9b51e10`), the agent acknowledged the power-off and the
   machine was still running 8 minutes later, with nothing more on the
@@ -300,5 +301,75 @@ Measured on helios on 2026-12-03, release `vmlab-hv` and the
 ## Left for later cards
 
 The desktop on the firmware framebuffer (an X11 session on `fbdev`, or the
-KMS phase of RQ3). The DWC2 on group B2 for Ubuntu on the CM4. `apt
-update` through a lab's NAT, as an e2e step.
+KMS phase of RQ3). The DWC2 on group B2 for Ubuntu on the CM4 (done by card
+#1562, below). `apt update` through a lab's NAT, as an e2e step.
+
+## Card #1562: the DWC2 of group B2, and Ubuntu on the CM4 with USB
+
+Measured on helios on 2026-12-03.
+
+- **What the trees say.** Ubuntu Server's `current/bcm2711-rpi-cm4-io.dtb`
+  (read with `dtc` on helios) has the DWC2 as `usb@7e980000`:
+  `brcm,bcm2835-usb`, one register range `<0x7e980000 0x10000>`, SPI 73
+  level high (`<0x00 0x49 0x04>`), `dr_mode = "host"`, disabled until
+  `overlays/dwc2.dtbo` sets `status = "okay"`. That tree has no
+  `xhci@7e9c0000`. Ubuntu's `config.txt` has `dtoverlay=dwc2` under `[all]`
+  (OTG mode, so on the 4B and the 400 too) and `dtoverlay=dwc2,dr_mode=host`
+  under `[cm4]`. Raspberry Pi OS has no `dtoverlay=dwc2` for B2 and
+  `otg_mode=1` under `[cm4]`.
+- **The machine** (`vmlab-hv-vmm/src/raspi.rs`, `map::DWC2`). Every board
+  of B2 has the DWC2 model of RC12 at `0xfe98_0000` on SPI 73, with no MPHI.
+  Its DMA goes through the `/soc` alias, as the DMA engine's
+  (`map::BUS_RAM_MASK`). On the 4B and the 400 its root port, the USB-C
+  port, is empty. On the CM4 its root port has the IO board's USB2514 hub
+  with a keyboard on port 1 and a tablet on port 2. The CM4 has one USB 2.0
+  port, which `otg_mode` gives to the DWC2 or to the SoC's xHCI: the display's
+  keys and pointer go to the DWC2 when the tree that the firmware stage
+  loads turns the DWC2 on and leaves the xHCI off
+  (`cm4_port_on_dwc2`), else to the xHCI as before. A reset runs the stage
+  again and moves the port with the new tree. The DWC2 is reset with the
+  machine and kept by a snapshot (section `dwc2`). An online snapshot of a
+  B2 machine saved by an older vmlab-hv has no such section, so loading it
+  fails with `snapshot lacks section "dwc2"`, as for the ASB register files
+  that RC9 added to B2. Offline snapshots are not affected.
+- **Unit tests** (`raspi/tests.rs`).
+  `the_dwc2_of_the_pi_4b_answers_and_raises_spi_73` reads `GSNPSID` and the
+  empty powered port, then raises and lowers SPI 73.
+  `the_cm4s_usb_port_is_on_the_host_that_its_tree_turns_on` boots a CM4
+  through the stage: `dtoverlay=dwc2,dr_mode=host` puts the port on the DWC2
+  and its root port shows the hub, then `otg_mode=1` moves it to the xHCI
+  across a reset, and so does a `config.txt` with neither line.
+- **RO4 in `ci::hv-gate`** (`s1_raspi_acceptance.rs`, the same nine tests).
+  The exception for Ubuntu on the CM4 is gone: it types at tty1 like the
+  others. Where the image turns the DWC2 on (Ubuntu, `dwc2_on`), RO3 requires
+  the `dwc2` driver on `fe980000.usb` and its `DWC OTG Controller` line.
+  `fe980000.usb` is a T1 device, and `bad value` is a probe error (the
+  `GSNPSID` line). The two dummy-regulator lines are allowed, as on B3. On
+  Ubuntu on the CM4 the test also requires the keyboard bound on the DWC2's
+  bus.
+- **The runs** on `511c8cbb`, with the images of `hv/scripts/raspi-images.sh`
+  and two machines at a time beside other cards' builds:
+
+  | Image | Board | Serial login (s) | Agent ready (s) | Reboot back at the agent (s) | Power-off ended (s) | Result |
+  |---|---|---|---|---|---|---|
+  | Ubuntu Server | CM4 | 123.2 | 145.7 | 337.5 | 376.8 | pass |
+  | Ubuntu Server | Pi 4B | 123.7 | 148.0 | 333.1 | 370.7 | pass |
+  | Lite | CM4 | 181.8 | 205.5 | 357.4 | 364.8 | pass (the port on the xHCI: the keyboard on `fe9c0000.xhci`, no DWC2 line) |
+  | Ubuntu Server | Pi 400 | 229.4 | 272.1 | 533.7 | did not end | the power-off hang below |
+  | Ubuntu Server | Pi 400, run again alone | 92.7 | 139.0 | 284.9 | 305.7 | pass |
+
+  Ubuntu on the CM4, from its `dmesg`: `dwc2 fe980000.usb: DWC OTG
+  Controller`, `new USB bus registered, assigned bus number 1`, then
+  `QEMU QEMU USB Keyboard as /devices/platform/soc/fe980000.usb/usb1/1-1/1-1.1/...`
+  and the tablet on `1-1.2`. A name typed on the keyboard reached the getty
+  of tty1, which asked for the password (read off the framebuffer). On the
+  4B in OTG mode the driver says `Configuration mismatch. dr_mode forced to
+  host` and registers bus 3 with nothing on it. On both, `dwc2_check_params`
+  warns of `max_packet_count=511` and `max_transfer_size=65535`, as on B1
+  (RC13b) and B3 (RC17b).
+- **The power-off of Ubuntu on the Pi 400 that did not end.** Every step
+  passed to the reboot. After the power-off request the serial console
+  printed nothing more, and the vCPUs went on running for 15 minutes until
+  the run was stopped. Run again alone, the same test passed. This is the
+  hang of RO7 7 above, seen on the CM4 before the DWC2 existed, now on the
+  400. It stays left for later.
