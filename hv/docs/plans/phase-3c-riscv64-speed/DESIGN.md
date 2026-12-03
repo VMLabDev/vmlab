@@ -35,6 +35,15 @@ from that description.
 
 ## Summary
 
+- **After C2 to C6** (C8, section 9, measured on `next` without C7): a
+  Debian boot at one vCPU takes 46.3 s where it took 66.0 s, 1.73 times
+  QEMU's 26.8 s (2.1 before), and 2.0 times at four vCPUs (2.1 before).
+  sha256 and xz stay at 1.4 to 1.9 times. Compiled code is now half or
+  more of a boot. What remains of the machinery: blocks that are never
+  kept (K8, 80 % of a boot's translations), a code region smaller than
+  the store (K9), the lookups of the round trips (K10), and four vCPUs
+  (K11). Q4 recommends three riscv64 cards on K8 to K10 before
+  superblocks.
 - **Where the time goes** (W1, measured, the three boots at one vCPU):
   compiled code holds 40 to 46 % of the samples of a vCPU. The rest is the
   machinery around it: translation and compile 15 %, the round trips to the
@@ -500,6 +509,108 @@ time. Every card:
 Side by side: after C1, three agents (C2, C3, C4). The longest chain is
 C1, C4, C6, C7, C8.
 
+## 9. After C2 to C6 (card C8)
+
+Measured on helios on 2026-12-03 between 21:50 and 22:44 at a load
+average of 7 to 17, the quietest window of the 3c cards, on `next` at
+`8c083f96` (C2 to C6, **without C7**, which was not merged). The tables
+with every count are in the C8 part of
+`crates/vmlab-hv-tcg-rv64/VERIFICATION.md`.
+
+### M3. The rows against QEMU (measured)
+
+The full suite on Debian, medians of three:
+
+| Workload | vCPUs | vmlab-hv (s) | QEMU (s) | Ratio | S1's ratio |
+|---|---|---|---|---|---|
+| boot_to_agent_ready | 1 | 46.3 | 26.8 | 1.73 | 2.1 |
+| sha256_256M | 1 | 5.66 | 3.03 | 1.87 | 1.8 |
+| xz_9_32M | 1 | 12.05 | 7.21 | 1.67 | 1.4 |
+| boot_to_agent_ready | 4 | 33.8 | 16.9 | 2.00 | 2.1 |
+| sha256_256M | 4 | 5.32 | 2.99 | 1.78 | 2.0 |
+| xz_9_32M | 4 | 10.14 | 7.13 | 1.42 | 1.4 |
+
+### M4. The boots and the loop (measured)
+
+The boot rows at one vCPU (medians of three) were 62.6 s (Debian), no
+row (Fedora) and 132.9 s (Ubuntu) on C1's build, and are 46.3, 120.2 and
+92.3 s; Debian at two vCPUs went from 48.8 to 36.4 s. The fork-and-exec
+loop, one run each with QEMU beside it:
+
+| Template | vmlab-hv `/bin/true` x400, `ls /` x200 (s) | QEMU (s) | Ratio | M2's ratio |
+|---|---|---|---|---|
+| debian-13 | 7, 3 | 5, 3 | 1.4, 1.0 | 7 to 9, 7.5 to 8 |
+| fedora-42 | 17, 7 | 10, 4 | 1.7, 1.8 | 3.5 to 8.3, 2.9 to 3.4 |
+| ubuntu-24.04 | 13, 15 and 34, 9 (two runs) | 15, 4 | 0.9 to 2.3, 2.3 to 3.8 | 4.3 to 5.3, 2.6 to 3 |
+
+- **M4a.** The loop is no longer where vmlab-hv is furthest behind on
+  Debian and Fedora: it is now about the boot's ratio or below it. The
+  ±1 s of the guest's clock is a large part of QEMU's times.
+- **M4b.** Ubuntu's two runs disagree (one on a loaded pin); its counts
+  show K9 below. One Ubuntu probe run of 17 boots at one vCPU went to
+  emergency mode (R6), none at two or four vCPUs.
+
+### W3. Where the time goes now (measured)
+
+The profile of W1 and W2 again (the same tools, `measure/jitwin.py` for
+the counts):
+
+| Class | Boots (W1 then) | Boots now | Loop (W2 then) | Loop now |
+|---|---|---|---|---|
+| Compiled code | 40 to 46 % | 50 to 58 % | 21 to 32 % | 39 to 50 % |
+| Translation and compile | 15 % | 12 to 15 % | 18 to 29 % | 9 to 12 % |
+| Round trips to the Rust loop | 12 to 13 % | 13 to 16 % | not classed | 16 to 22 % |
+| Fast TLB misses | 12 to 15 % | 11 to 13 % | not classed | 13 to 17 % |
+| Jump-cache misses served | 4 to 6 % | 1.4 to 1.8 % | not classed | 3 to 4 % |
+| Other | 10 % | 5 to 6 % | 15 to 20 % | 6 to 7 % |
+
+- **W3a.** What each card removed: the aliases (K1, C4: 32 to 42 % of a
+  boot's translations, now 0.1 to 0.3 %), the zero-instruction blocks
+  (K2, C2: 17 to 35 million a boot, now none), the drops of the fast TLB
+  (K3, C3: by level an eighth to a fortieth, of everything a fortieth
+  or less),
+  the store without a bound (K5, C5), and a fifth to a quarter of a
+  translation (K4, C6). A Debian boot translates 3.2 million blocks
+  where it translated 5.2 million, and compiles 0.62 million where it
+  compiled 2.7 million.
+- **W3b.** Against section 7's estimate (a boot 18 to 25 % shorter, the
+  loop 25 to 50 %): the Debian boot is 30 % shorter at one vCPU (66.0 to
+  46.3 s) and 7 % at four. The loops are 43 to 73 % shorter on Debian
+  and Fedora and about a third on Ubuntu, against W2 (Ubuntu's
+  `/bin/true` matched the 34 s of C1's run). The host was quieter than in S1 (QEMU
+  too was 14 % faster), so part of the one-vCPU gain is the host.
+
+### The costs that remain
+
+- **K8. Blocks that are not kept.** 2.6 to 3.3 million blocks of one
+  instruction a boot are translated, interpreted and dropped, at every
+  run: 80 % of the translations of a boot, *est.* 2 to 3 s of a Debian
+  boot of 46 s (their share of the translation time, with their round
+  trips). `run_block` keeps a block only when its page is uniform for PMP
+  and no instruction of it crosses a page. Which of the two it is, and at
+  which PCs, is not counted yet.
+- **K9. The code region against the store.** The region of 256 MiB
+  resets twice in a Fedora or Ubuntu boot and four times in Ubuntu's
+  `/bin/true` loop, and each reset makes every block that the store still
+  holds compile again (722 k compiles for 1.31 M translations in that
+  window). C5 bounded the store at two generations of 256 MiB of blocks,
+  so the store can hold more blocks than the region holds code.
+- **K10. The lookup of a round trip.** Each entry from the loop into
+  compiled code and each served jump-cache miss looks the block up in
+  the store's hash map: `Store::get` and its probe are 4 to 5 % of a boot
+  and 7 to 8 % of the loop, the loop and `run_compiled` 13 to 22 %
+  together. 8 to 17 million CSR writes a boot still stop at a block head
+  and as many at a block end (C1: `sstatus` writes of SUM and SIE first),
+  each a round trip.
+- **K6 again. Compiled code** is now half or more of every boot (50 to
+  58 %) and 39 to 50 % of the loop. The compile itself (the shared
+  emitter) is 8 to 10 % of a boot, at 1.4 µs a block (C6).
+- **K11. Four vCPUs.** The four-vCPU boot got 7 % shorter (36.3 to 33.8
+  s) where the one-vCPU boot got 30 % shorter, and stays at 2.0 times
+  QEMU. This card profiled one vCPU only (W1's method); what the harts
+  share (the lock of `SharedMemory`, the code marks, the AMOs as calls)
+  is not measured apart.
+
 ## Questions for the operator
 
 - **Q1. No speed bar.** As 3e:Q4 decided for aarch64, QEMU's speed is
@@ -523,11 +634,36 @@ C1, C4, C6, C7, C8.
   calls of a boot, and the question comes back with that number.
   *Answer (operator, 2026-12-03, thread 3 post 260): O1, the
   recommendation*: no Sstc for now, open to change later.
+  The SBI timer calls of a boot to agent ready at one vCPU (C1's line):
+  27.1 k (Debian), 224 k and 230 k (Fedora), 66.9 k (Ubuntu) on C1's
+  build, and 18.2 k, 158 k and 39.2 k on C8's (to vCPU 0's last line
+  before agent ready, 3 to 5 s short of it).
 - **Q4. What comes after C8.** Superblocks and a return-address stack in
   the shared emitter (3e:J14 did superblocks for aarch64) would act on
   K6, the largest class. *Recommended:* decided with C8's numbers.
+  *C8's numbers (section 9):* compiled code is 50 to 58 % of a boot (K6),
+  and the machinery around it still 40 to 45 %, of which K8 to K10 are
+  local to the riscv64 core. *O1 (recommended):* three riscv64 cards
+  first, each with C1's line as its proof: K8 (count the blocks that are
+  not kept by cause and keep them, *est.* 4 to 6 % of a boot), K9 (a reset
+  of the code region drops the compiled forms of the store, or the region
+  is sized to the store, so that no block compiles twice; the Ubuntu
+  loop), and K10 (a cache of the last blocks before the store's hash map
+  for the round trips, and the `sstatus` writes of SUM and SIE inside the
+  block, *est.* 3 to 5 % of a boot); then superblocks and a return-address
+  stack for K6, with K11 profiled at four vCPUs before. *O2:* superblocks
+  and the return-address stack first: the largest class, a change of the
+  shared emitter and the lifter, and the largest card. *O3:* stop 3c here:
+  a boot at 1.73 times QEMU at one vCPU and 2.0 times at four, with no
+  speed bar (Q1).
 
 ## How to measure again
+
+Since C1 the counters are product code (the JIT line of each vCPU), so
+`probe.patch` and `probesum.py` are not needed: build the sampled binary
+from the plain checkout, and read the counts of a window with
+`measure/jitwin.py <stderr.log> <from> <to>` (card C8 did so, in
+`/home/vmlab/src/stc/b1550`). The steps below are those of this card.
 
 On helios, as the account `vmlab`, in a work folder `B` (this card used
 `/home/vmlab/src/stc/b1523`):
