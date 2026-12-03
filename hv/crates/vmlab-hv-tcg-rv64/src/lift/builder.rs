@@ -4,16 +4,17 @@
 //!
 //! Sources read: none. This file holds no instruction semantics.
 
+use crate::state::Privilege;
 use crate::state::{F0, FCSR_SLOT, MSTATUS_SLOT, REGISTER_FILE, SLOTS};
 use vmlab_hv_tcg_ir::native::block::{BlockOf, Event, ExitId, ExitScalars};
 use vmlab_hv_tcg_ir::native::regfile::Writeback;
-use vmlab_hv_tcg_ir::native::{Binary, Helper, ScalarId, ScalarType, Unary};
+use vmlab_hv_tcg_ir::native::{Binary, Helper, HelperRef, ScalarId, ScalarType, Unary};
 
 const B64: ScalarType = ScalarType::Bits(64);
 
 /// Why a block leaves to the loop instead of to the next PC: what the core
 /// does not run in the graph (G3d). The loop takes the trap of `Ecall`,
-/// `Ebreak`, `Illegal` and `AccessFault`, and runs `System` and `Atomic`.
+/// `Ebreak`, `Illegal` and `AccessFault`, and runs `System`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
     Ecall,
@@ -23,17 +24,12 @@ pub enum Stop {
     /// mode is `frm` with a reserved value, which the model makes an
     /// Illegal Instruction too.
     Illegal(u32),
-    /// A CSR access other than to `fflags`, `frm` and `fcsr`, `mret`,
-    /// `sret`, `wfi`, `sfence.vma`, or a `fence` that orders stores before
-    /// loads, with its bits: the loop runs it as one step in Rust (cards C4
-    /// and C10).
+    /// A CSR access that the block does not make itself (`lift`), `mret`,
+    /// `sret`, `wfi` or `sfence.vma`, with its bits: the loop runs it as
+    /// one step in Rust (cards C4 and C10, phase 3c C2).
     System(u32),
-    /// An instruction of A (`lr`, `sc`, an AMO), with its bits. The block
-    /// ends before it, and the run loop runs it as one step in Rust (G9):
-    /// the loop never returns this stop.
-    Atomic(u32),
-    /// A load or a store that the translation, PMP or the memory refused.
-    /// The loop holds the exception, with its `xtval`.
+    /// A load, a store or an instruction of A that the translation, PMP or
+    /// the memory refused. The loop holds the exception, with its `xtval`.
     AccessFault {
         store: bool,
     },
@@ -98,6 +94,9 @@ pub struct Builder {
     /// a helper call and does not end the block. `None`: it ends the block
     /// as every other CSR access does.
     pub time: Option<u64>,
+    /// The privilege of the context of the block, which the CSR reads
+    /// inside it are checked against (phase 3c C2, H1c).
+    pub privilege: Privilege,
     effects: usize,
 }
 
@@ -113,6 +112,7 @@ impl Builder {
             ended: false,
             fp_checked: false,
             time: None,
+            privilege: Privilege::Machine,
             effects: 0,
         }
     }
@@ -375,5 +375,52 @@ impl Builder {
             error,
             invalidated: error,
         });
+    }
+
+    /// The instruction of A that `op` names (`atomic::MNEMONICS`), of
+    /// `bytes` bytes at the address `address` with the operand `source`, as
+    /// one effect of the block (phase 3c C2, H1a): the value that `rd`
+    /// gets. A refused access, or a misaligned one, stops the block at this
+    /// instruction with the exception that the effect gives.
+    pub fn atomic(
+        &mut self,
+        address: ScalarId,
+        source: ScalarId,
+        bytes: u8,
+        op: u8,
+        store: bool,
+    ) -> ScalarId {
+        let error = self.stop_exit(Stop::AccessFault { store }, Some(address));
+        let result = self.block.graph.effect(self.effects, B64);
+        self.effects += 1;
+        self.block.events.push(Event::AtomicMemory {
+            address,
+            operands: [source, source],
+            bytes,
+            op,
+            result,
+            error,
+            invalidated: error,
+        });
+        result
+    }
+
+    /// The ordered helper `helper` on `args`, at its place among the
+    /// events: its 64-bit result when it has one.
+    pub fn ordered(&mut self, helper: &'static Helper, args: &[ScalarId]) -> Option<ScalarId> {
+        let results: Vec<ScalarId> = (0..helper.results)
+            .map(|_| {
+                let result = self.block.graph.effect(self.effects, B64);
+                self.effects += 1;
+                result
+            })
+            .collect();
+        let first = results.first().copied();
+        self.block.events.push(Event::Call {
+            helper: HelperRef(helper),
+            args: args.to_vec(),
+            results,
+        });
+        first
     }
 }
