@@ -746,11 +746,8 @@ impl TlbTrace {
         let value = if rt == 31 { 0 } else { x[rt] };
         let regs = &cpu.state.system.regs;
         if is_tlbi(encoding) {
-            self.events.push((
-                count,
-                pc,
-                format!("{} {value:#x}", name_of(encoding)),
-            ));
+            self.events
+                .push((count, pc, format!("{} {value:#x}", name_of(encoding))));
         } else if let Some(name) = match encoding & !31 {
             0xd518_2000 => Some("TTBR0_EL1"),
             0xd518_2020 => Some("TTBR1_EL1"),
@@ -779,7 +776,9 @@ impl TlbTrace {
             let address = cpu
                 .tlb_entry(access.address)
                 .1
-                .map_or(access.address, |entry| entry.phys | (access.address & 0xfff));
+                .map_or(access.address, |entry| {
+                    entry.phys | (access.address & 0xfff)
+                });
             let halves = match access.bytes {
                 8 => 1,
                 16 => 2,
@@ -1385,12 +1384,20 @@ fn run_with(
             for load in &loads {
                 let size = (load.size as usize).min(16);
                 let mut ours = [0u8; 16];
-                let read = vcpu.cpu().memory.read(load.address, &mut ours[..size]).is_ok();
+                let read = vcpu
+                    .cpu()
+                    .memory
+                    .read(load.address, &mut ours[..size])
+                    .is_ok();
                 println!(
                     "  the leader loaded {:#x} from {:#x} ({size} bytes); our RAM there now: {}",
                     load.value,
                     load.address,
-                    if read { format!("{:x?}", &ours[..size]) } else { "not RAM".into() }
+                    if read {
+                        format!("{:x?}", &ours[..size])
+                    } else {
+                        "not RAM".into()
+                    }
                 );
             }
             let mut text = String::new();
@@ -1401,7 +1408,10 @@ fn run_with(
             if tlb_trace.on {
                 tlb_dumps.push_str(&tlb_trace.dump(vcpu.cpu(), instructions, &found));
                 std::fs::write(&tlb_trace_out, &tlb_dumps)?;
-                println!("the trace of the translation is in {}", tlb_trace_out.display());
+                println!(
+                    "the trace of the translation is in {}",
+                    tlb_trace_out.display()
+                );
             }
             if differences > arguments.resync {
                 ended = "a CPU difference";
@@ -1792,9 +1802,7 @@ fn run_with(
                 && String::from_utf8_lossy(&log).contains(text.as_str())
             {
                 tlb_trace.on = true;
-                println!(
-                    "the trace of the translation starts after {instructions} instructions"
-                );
+                println!("the trace of the translation starts after {instructions} instructions");
             }
             if !arguments.until.is_empty()
                 && String::from_utf8_lossy(&log).contains(&arguments.until)
@@ -1826,7 +1834,9 @@ fn run_with(
         "CPU differences: {differences}. Exceptions {exceptions} ({fetch_aborts} at a fetch), interrupts {interrupts} ({interrupts_not_pending} not pending in our controller), host calls {calls}, resets {resets}."
     );
     if crossings != 0 {
-        println!("Loads that crossed a page and ran again after the adoption of the second page: {crossings}.");
+        println!(
+            "Loads that crossed a page and ran again after the adoption of the second page: {crossings}."
+        );
     }
     for (record, count) in &by_record {
         println!("  differences after {record}: {count}");
