@@ -1957,7 +1957,9 @@ fn the_control_socket_unplugs_and_plugs_the_adapter_and_the_port_controller_inte
         write32(map::I2C + MTXFIFO, u32::from(register));
         write32(map::I2C + MTXFIFO, MTXFIFO_START | address << 1 | 1);
         write32(map::I2C + MTXFIFO, MTXFIFO_READ | MTXFIFO_STOP | (len + 1));
-        (0..=len).map(|_| read32(map::I2C + MRXFIFO) as u8).collect()
+        (0..=len)
+            .map(|_| read32(map::I2C + MRXFIFO) as u8)
+            .collect()
     };
     let smbus_write = |register: u8, bytes: &[u8]| {
         write32(map::I2C + SMSTA, 0xffff_ffff);
@@ -1993,7 +1995,11 @@ fn the_control_socket_unplugs_and_plugs_the_adapter_and_the_port_controller_inte
     smbus_write(cd321x::INT_CLEAR1, &[0xff; cd321x::IRQ_WIDTH]);
     write32(pending, bit);
     assert_eq!(read32(pending) & bit, 0);
-    assert_eq!(read32(pin) & pinctrl::DATA, pinctrl::DATA, "the pin is high");
+    assert_eq!(
+        read32(pin) & pinctrl::DATA,
+        pinctrl::DATA,
+        "the pin is high"
+    );
     // Swallow what the AIC took meanwhile.
     while read32(map::AIC + aic::EVENT) != 0 {}
     assert_eq!(status(), 1);
@@ -2008,11 +2014,9 @@ fn the_control_socket_unplugs_and_plugs_the_adapter_and_the_port_controller_inte
         Outcome::Ok { status: None }
     );
     assert!(xhci.lock().port_free(TABLET_PORT), "the adapter left");
-    assert!(
-        events
-            .lock()
-            .contains(&Event::DeviceDeleted { id: "typec0".into() })
-    );
+    assert!(events.lock().contains(&Event::DeviceDeleted {
+        id: "typec0".into()
+    }));
     assert_eq!(read32(pin) & pinctrl::DATA, 0, "the cd321x pulls the pin");
     assert_eq!(read32(pending) & bit, bit);
     assert_eq!(read32(map::AIC + aic::EVENT), aic::EVENT_IRQ | 190);
@@ -2021,15 +2025,25 @@ fn the_control_socket_unplugs_and_plugs_the_adapter_and_the_port_controller_inte
     write32(pending, bit);
     assert_eq!(read32(pending) & bit, 0, "the pin let go");
 
-    let refused = |command: Command, code: vmlab_hv_proto::control::ErrorCode| {
-        match handler.handle(command) {
-            Outcome::Error { code: got, .. } => assert_eq!(got, code),
-            other => panic!("{other:?}"),
-        }
+    let refused = |command: Command, code: vmlab_hv_proto::control::ErrorCode| match handler
+        .handle(command)
+    {
+        Outcome::Error { code: got, .. } => assert_eq!(got, code),
+        other => panic!("{other:?}"),
     };
     use vmlab_hv_proto::control::ErrorCode;
-    refused(Command::DeviceDel { id: "typec0".into() }, ErrorCode::InvalidState);
-    refused(Command::DeviceDel { id: "typec1".into() }, ErrorCode::DeviceNotFound);
+    refused(
+        Command::DeviceDel {
+            id: "typec0".into(),
+        },
+        ErrorCode::InvalidState,
+    );
+    refused(
+        Command::DeviceDel {
+            id: "typec1".into(),
+        },
+        ErrorCode::DeviceNotFound,
+    );
     let add = |id: &str| Command::DeviceAdd {
         id: id.into(),
         driver: TYPEC_DRIVER.into(),

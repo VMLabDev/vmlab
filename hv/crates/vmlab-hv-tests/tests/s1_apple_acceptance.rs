@@ -556,7 +556,10 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         &mut agent,
         &format!("while [ $({has_nic}) != 0 ]; do sleep 0.2; done"),
     );
-    eprintln!("RO7 4: the adapter unplugged, its interface gone at {:.1} s", run.secs());
+    eprintln!(
+        "RO7 4: the adapter unplugged, its interface gone at {:.1} s",
+        run.secs()
+    );
     call(
         &mut run.control,
         Ctrl::DeviceAdd {

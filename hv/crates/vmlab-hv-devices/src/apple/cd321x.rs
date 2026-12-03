@@ -222,7 +222,11 @@ impl Cd321x {
         log::info!(
             "{}: a device is {} the port",
             self.id,
-            if attached { "plugged into" } else { "unplugged from" }
+            if attached {
+                "plugged into"
+            } else {
+                "unplugged from"
+            }
         );
         self.update_irq();
     }
@@ -268,11 +272,10 @@ impl Cd321x {
             POWER_STATUS if state.attached => POWER_STATUS_CONNECTION.to_le_bytes().to_vec(),
             POWER_STATUS => 0u16.to_le_bytes().to_vec(),
             RX_IDENTITY_SOP => vec![0; 25],
-            DATA_STATUS if state.attached => {
-                (DATA_STATUS_DATA_CONNECTION | DATA_STATUS_USB2_CONNECTION)
-                    .to_le_bytes()
-                    .to_vec()
-            }
+            DATA_STATUS if state.attached => (DATA_STATUS_DATA_CONNECTION
+                | DATA_STATUS_USB2_CONNECTION)
+                .to_le_bytes()
+                .to_vec(),
             DATA_STATUS => 0u32.to_le_bytes().to_vec(),
             _ => return None,
         })

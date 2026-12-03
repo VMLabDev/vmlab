@@ -69,10 +69,7 @@ impl Rig {
     fn startup(&self, mode: u32) {
         let register = self.read(pin_register(PIN)) & !GROUP_MASK;
         self.write(pin_register(PIN), register);
-        self.write(
-            pin_register(PIN),
-            MODE_IRQ_OFF << MODE_SHIFT | INPUT_ENABLE,
-        );
+        self.write(pin_register(PIN), MODE_IRQ_OFF << MODE_SHIFT | INPUT_ENABLE);
         self.set_mode(mode);
     }
 
@@ -93,7 +90,11 @@ fn a_level_low_pin_raises_its_group_until_the_device_lets_go() {
     rig.sources[0].set_level(true);
     assert_eq!(rig.pending(), 1 << (PIN % 32));
     assert!(rig.group0());
-    assert!(rig.groups[1..].iter().all(|line| !line.0.load(Ordering::SeqCst)));
+    assert!(
+        rig.groups[1..]
+            .iter()
+            .all(|line| !line.0.load(Ordering::SeqCst))
+    );
     // handle_level_irq: mask (the mode off) and acknowledge.
     rig.set_mode(MODE_IRQ_OFF);
     rig.write(pending_register(0, PIN), 1 << (PIN % 32));
@@ -173,7 +174,13 @@ fn a_snapshot_keeps_the_registers_and_levels_and_a_reset_keeps_the_levels() {
     assert_eq!(other.pending(), 1 << (PIN % 32));
     assert!(!other.pinctrl.lock().level(PIN));
     other.pinctrl.lock().reset().unwrap();
-    assert!(!other.group0(), "a reset clears the mode and the pending bits");
-    assert!(!other.pinctrl.lock().level(PIN), "and keeps the device's pull");
+    assert!(
+        !other.group0(),
+        "a reset clears the mode and the pending bits"
+    );
+    assert!(
+        !other.pinctrl.lock().level(PIN),
+        "and keeps the device's pull"
+    );
     assert_eq!(other.read(pin_register(PIN)) & DATA, 0);
 }

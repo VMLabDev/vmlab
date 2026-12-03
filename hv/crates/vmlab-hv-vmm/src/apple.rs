@@ -642,7 +642,9 @@ impl Peripherals {
         else {
             return Err((
                 ErrorCode::DeviceNotFound,
-                format!("no USB network adapter with id {id:?}: the adapters of this machine are typec0 and typec1, one for each lan7800 or lan9514 NIC"),
+                format!(
+                    "no USB network adapter with id {id:?}: the adapters of this machine are typec0 and typec1, one for each lan7800 or lan9514 NIC"
+                ),
             ));
         };
         let mut parked = port.parked.lock();
@@ -651,7 +653,11 @@ impl Peripherals {
                 ErrorCode::InvalidState,
                 format!(
                     "the adapter {id:?} is {} already",
-                    if plugged { "in its port" } else { "out of its port" }
+                    if plugged {
+                        "in its port"
+                    } else {
+                        "out of its port"
+                    }
                 ),
             ));
         }
@@ -672,7 +678,11 @@ impl Peripherals {
         port.hpm.lock().set_attached(plugged);
         log::info!(
             "apple: the USB network adapter {} type C port {index}",
-            if plugged { "is plugged into" } else { "is unplugged from" }
+            if plugged {
+                "is plugged into"
+            } else {
+                "is unplugged from"
+            }
         );
         Ok(())
     }

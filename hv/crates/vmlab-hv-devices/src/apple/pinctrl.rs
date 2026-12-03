@@ -141,7 +141,8 @@ impl Pinctrl {
 
     /// Whether the parent interrupt of `group` is high.
     pub fn group_pending(&self, group: usize) -> bool {
-        (0..IRQ_STRIDE / 4).any(|word| self.word(IRQ_BASE + IRQ_STRIDE * group as u64 + 4 * word) != 0)
+        (0..IRQ_STRIDE / 4)
+            .any(|word| self.word(IRQ_BASE + IRQ_STRIDE * group as u64 + 4 * word) != 0)
     }
 
     fn drive(&mut self, pin: u32, bit: u32, asserted: bool) {
@@ -270,7 +271,10 @@ impl Snapshot for Pinctrl {
             .chain(saved.wires.level.keys())
             .any(|pin| pin_register(*pin) >= IRQ_BASE)
         {
-            return Err(DeviceError::State(format!("{}: a pin outside the block", self.id)));
+            return Err(DeviceError::State(format!(
+                "{}: a pin outside the block",
+                self.id
+            )));
         }
         self.file.restore_state(&saved.file)?;
         self.wires = saved.wires;
