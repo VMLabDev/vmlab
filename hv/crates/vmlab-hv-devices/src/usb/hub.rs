@@ -307,6 +307,10 @@ impl UsbDevice for Hub {
                 7 => self.configuration_descriptor(7),
                 _ => return UsbTransfer::Stall,
             },
+            // SET_ADDRESS from an xHCI, which addresses a device by its
+            // slot (asahi Z17's F2); [`Attached`] keeps the address on a
+            // controller that addresses its devices itself.
+            (0x00, 5) => vec![],
             (0x80, 8) => vec![self.configuration],
             (0x00, 9) => {
                 if s.value > 1 {
