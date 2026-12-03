@@ -196,8 +196,7 @@ pub fn lift(b: &mut Builder, insn: &Instruction, raw: u32) {
             let value = b.f(insn.rs2);
             b.store(address, value, if double { 8 } else { 4 });
             // A store ends its block, as an integer store does (R6).
-            let next = b.fall_through();
-            b.jump(next);
+            b.jump_next();
         }
         FaddS | FsubS | FmulS | FdivS | FaddD | FsubD | FmulD | FdivD => {
             let operation = match m {
@@ -422,6 +421,5 @@ pub fn csr(b: &mut Builder, insn: &Instruction, raw: u32) {
         dirty(b);
     }
     b.set_x(insn.rd, read);
-    let next = b.fall_through();
-    b.jump(next);
+    b.jump_next();
 }

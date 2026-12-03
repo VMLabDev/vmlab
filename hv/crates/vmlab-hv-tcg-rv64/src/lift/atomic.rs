@@ -50,8 +50,7 @@ pub fn lift(b: &mut Builder, insn: &Instruction) {
     );
     b.set_x(insn.rd, value);
     if !lr {
-        let next = b.fall_through();
-        b.jump(next);
+        b.jump_next();
     }
 }
 

@@ -88,8 +88,7 @@ pub fn lift(builder: &mut Builder, insn: &Instruction, raw: u32) {
         // The block ends, and the code stamps of the next block decide
         // whether a translation is still valid (G6).
         FenceI => {
-            let next = builder.fall_through();
-            builder.jump(next);
+            builder.jump_next();
         }
         Jal | Jalr | Beq | Bne | Blt | Bge | Bltu | Bgeu => branch::lift(builder, insn),
         Lb | Lh | Lw | Ld | Lbu | Lhu | Lwu | Sb | Sh | Sw | Sd => loadstore::lift(builder, insn),
@@ -110,7 +109,9 @@ pub fn lift(builder: &mut Builder, insn: &Instruction, raw: u32) {
                 } =>
         {
             let clock = builder.constant(builder.time.unwrap_or(0));
-            let pc = builder.constant(builder.pc);
+            // The distance from the entry, not the PC: it only keeps two
+            // reads apart (`helpers::TIME`), and the block holds no PC.
+            let pc = builder.distance(0);
             let value = builder.call(
                 vmlab_hv_tcg_ir::native::ScalarType::Bits(64),
                 &crate::helpers::TIME,
