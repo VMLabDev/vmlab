@@ -601,6 +601,7 @@ async fn build_variant(
                         &machine,
                         wants_agent,
                         staged.as_deref(),
+                        false,
                         Some(agent_wait),
                         &log,
                     )
@@ -1309,6 +1310,7 @@ async fn run_build(
                 &(vm.clone() as Arc<dyn Machine>),
                 wants_agent,
                 staged.as_deref(),
+                true,
                 None,
                 &log,
             )
@@ -1332,6 +1334,7 @@ async fn run_build(
                         &machine,
                         wants_agent,
                         staged.as_deref(),
+                        false,
                         Some(agent_wait),
                         &log,
                     )
@@ -1501,6 +1504,7 @@ async fn run_build(
                 &(vm2.clone() as Arc<dyn Machine>),
                 def.agent,
                 staged.as_deref(),
+                true,
                 Some(VERIFICATION_BOOT_AGENT_WAIT),
                 &vlog,
             )
