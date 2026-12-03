@@ -159,7 +159,10 @@ exercise both paths. The first blocks a bulk transfer in the backend and
 checks that restarting the command ring produces the Stopped Transfer
 Event and the Stop Endpoint completion in order. The second wraps the
 command ring before the abort and checks that it still consumes the new
-Stop Endpoint command with cycle 0.
+Stop Endpoint command with cycle 0. On helios, the replay test failed
+against the pre-fix controller. Both tests passed with the fix at
+`a23b6f3b57` using `cargo test --release -p vmlab-hv-devices command_ring_abort`
+(exit 0, two passed).
 
 The earlier Fedora serial logs from #1588 captured the timeout and the
 mismatched completions on separate boots. The mismatch followed an
@@ -177,6 +180,24 @@ message, then the full acceptance case failed after snapshot restore
 when the agent port closed. The focused
 `fedora_asahi_usb_transfers_at_the_dwc3` case exercises the transfer and
 replug without the snapshot and reboot steps.
+
+The first traced repeat with the fixed controller on CPUs 0–11 hit
+`nvme nvme0: Reset failure status: -62` and stalled waiting for its root
+disk before the agent answered. The trace prefix had 80 command fetches
+and 80 completions, including 20 Stop Endpoint commands. It showed no
+command-ring abort and at most 3 of 512 event entries occupied when a
+command completion was written. This boot is excluded from the completed
+USB runs.
+
+The first seven completed Fedora repeats used the release controller and
+acceptance test built at `a23b6f3b57` on helios, with the guests pinned to
+CPUs 12–31 or 0–15. Each new boot verified the hashes of 100 MiB in each
+direction and checked that the LAN7800 leased again after a replug. None
+reported a Stop Endpoint timeout or mismatched command completion. The
+traces paired 691 command fetches with their completions by address,
+including 170 Stop Endpoint commands. They contained no ring abort and
+showed at most four entries occupied when a command completion was written.
+The logs are under `/home/vmlab/src/stc/b1592/wide-*/` on helios.
 
 ### The seams of the stages before
 

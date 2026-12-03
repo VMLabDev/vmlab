@@ -1491,8 +1491,6 @@ fn stop_endpoint_delivers_a_finished_backend_transfer() {
     );
 }
 
-/// F15: a transfer that finished with a stall halts the endpoint, and Stop
-/// Endpoint on a halted endpoint is a Context State Error (xHCI 4.6.9).
 #[test]
 fn command_ring_abort_does_not_replay_a_completed_command() {
     let mut d = Driver::new();
@@ -1564,6 +1562,8 @@ fn command_ring_abort_keeps_the_wrapped_cycle_for_stop_endpoint() {
     assert_eq!(completion.status >> 24, 1);
 }
 
+/// F15: a transfer that finished with a stall halts the endpoint, and Stop
+/// Endpoint on a halted endpoint is a Context State Error (xHCI 4.6.9).
 #[test]
 fn stop_endpoint_reports_a_finished_stall() {
     let mut d = Driver::new();
