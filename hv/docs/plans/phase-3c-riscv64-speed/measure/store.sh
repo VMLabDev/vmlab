@@ -34,6 +34,7 @@ while [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; do
 done
 wait $bench
 echo "name=$NAME guest=$GUEST store_mib=$MIB bench_exit=$? peak_kib=$peak" >> "$OUT/summary"
+[ -n "$OUT" ] && [ -d "$OUT" ] || exit 1
 run=$(ls -td bench/run/*-riscv64-smp1-r1 2>/dev/null | head -1)
 [ -n "$run" ] && [ -d "$run" ] || exit 1
 cp "$run/stderr.log" "$OUT/$NAME.stderr" 2>/dev/null
