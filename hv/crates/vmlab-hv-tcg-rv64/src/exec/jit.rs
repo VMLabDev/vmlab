@@ -641,13 +641,14 @@ impl<M: Memory> Env<M> {
         let watch = if load { 0 } else { page.watch };
         // S-mode reaches a page of U-mode only under SUM: the entry goes
         // when SUM is cleared.
-        if privilege == Privilege::Supervisor && translated.user {
-            if let Some(pages) = sum_pages {
-                if pages.len() < SUM_PAGES {
-                    pages.push(address & !0xfff);
-                } else {
-                    *sum_pages = None;
-                }
+        if privilege == Privilege::Supervisor
+            && translated.user
+            && let Some(pages) = sum_pages
+        {
+            if pages.len() < SUM_PAGES {
+                pages.push(address & !0xfff);
+            } else {
+                *sum_pages = None;
             }
         }
         fast.fill(
