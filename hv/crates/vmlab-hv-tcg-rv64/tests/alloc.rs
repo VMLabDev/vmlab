@@ -174,16 +174,19 @@ fn a_translation_and_a_compile_make_heap_calls_only_for_what_they_keep() {
     assert_eq!(none, 0);
     assert_eq!(translations, again);
     assert!(translations >= PIECES as u64 * 2, "{translations}");
-    assert_eq!(
-        blocks, translations,
-        "every block of the second run is compiled"
-    );
     let compiles = with_jit.saturating_sub(interpreted);
     eprintln!(
         "{translations} blocks: {interpreted} heap calls without the JIT ({:.2} a block), \
          {with_jit} with it: {compiles} of the compiles ({:.2} a block)",
         interpreted as f64 / translations as f64,
-        compiles as f64 / translations as f64,
+        compiles as f64 / blocks as f64,
+    );
+    // The block of the `ecall` starts at a stop, and runs it without a
+    // compile (phase 3c C2, H1d).
+    assert_eq!(
+        blocks + 1,
+        translations,
+        "every block of the second run but the last is compiled"
     );
     // The store's own table grows by doubling: a few calls over the run.
     let growth = 64;
