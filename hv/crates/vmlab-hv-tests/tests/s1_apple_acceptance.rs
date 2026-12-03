@@ -307,13 +307,14 @@ fn event_device(agent: &mut AgentClient, name: &str) -> String {
         .to_string()
 }
 
-/// The bytes that `cat` of the event device `event` has read into `file`
-/// once it holds `least`, waiting for them in the guest.
+/// The bytes that a reader of an event device has written to `file` once
+/// it holds `least`, waiting for them in the guest with no limit: the test
+/// ends when they arrive, or when the machine ends.
 fn events_read(agent: &mut AgentClient, file: &str, least: u64) -> u64 {
     ok(
         agent,
         &format!(
-            "i=0; while [ $i -lt 100 ] && [ $(wc -c < {file}) -lt {least} ]; do i=$((i+1)); sleep 0.1; done; wc -c < {file}"
+            "until [ $(wc -c < {file}) -ge {least} ]; do sleep 0.1; done; wc -c < {file}"
         ),
     )
     .trim()
@@ -361,10 +362,23 @@ fn input_proof(agent: &mut AgentClient, control_dir: &Path) {
         &format!(
             "rm -f /tmp/ro7-kbd /tmp/ro7-tablet; \
              setsid sh -c 'cat /dev/input/{keyboard} > /tmp/ro7-kbd' </dev/null >/dev/null 2>&1 & \
-             setsid sh -c 'cat /dev/input/{tablet} > /tmp/ro7-tablet' </dev/null >/dev/null 2>&1 & \
-             sleep 1"
+             setsid sh -c 'cat /dev/input/{tablet} > /tmp/ro7-tablet' </dev/null >/dev/null 2>&1 & true"
         ),
     );
+    // The input is sent only once each reader (a `cat`, so that another
+    // holder such as logind does not count) holds its event device open:
+    // an event before the open is not read. No limit: the guest opens
+    // them, or the machine ends.
+    for event in [&keyboard, &tablet] {
+        ok(
+            agent,
+            &format!(
+                "until for p in /proc/[0-9]*; do c=; read -r c < $p/comm 2>/dev/null; \
+                 [ \"$c\" = cat ] && readlink $p/fd/* 2>/dev/null; done \
+                 | grep -qx /dev/input/{event}; do sleep 0.1; done"
+            ),
+        );
+    }
     let display = control_dir.join("display.sock");
     let input =
         Display::connect(&display, Capabilities(Capabilities::INPUT)).expect("the display socket");
