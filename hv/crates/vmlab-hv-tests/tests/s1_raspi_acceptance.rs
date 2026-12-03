@@ -808,10 +808,13 @@ fn acceptance(image: &Image, board: &Board) {
         run.secs()
     );
     // Where a power-off stops, it says so on the serial log: the kernel's
-    // and systemd's messages go to the console from here on.
+    // and systemd's messages go to every console from here on. systemd
+    // logs to the kernel's log, not to `/dev/console`, which is the last
+    // `console=` of the command line: Ubuntu's names `tty1` there, so its
+    // shutdown would show on the framebuffer only.
     exec(
         &mut agent,
-        "echo 8 > /proc/sys/kernel/printk; systemd-analyze set-log-target console >/dev/null 2>&1; \
+        "echo 8 > /proc/sys/kernel/printk; systemd-analyze set-log-target kmsg >/dev/null 2>&1; \
          systemd-analyze set-log-level info >/dev/null 2>&1; true",
     );
     agent
