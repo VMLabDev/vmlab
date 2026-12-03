@@ -522,7 +522,11 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
     let started = Instant::now();
     let mut child = Machine(
         Command::new(release_binary())
-            .env("VMLAB_HV_LOG", "warn,vmlab_hv_vmm::apple=info")
+            .env(
+                "VMLAB_HV_LOG",
+                std::env::var_os("VMLAB_HV_LOG")
+                    .unwrap_or_else(|| "warn,vmlab_hv_vmm::apple=info".into()),
+            )
             .arg("--machine")
             .arg(&machine)
             .arg("--control")
