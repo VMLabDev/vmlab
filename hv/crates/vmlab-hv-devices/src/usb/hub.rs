@@ -377,6 +377,23 @@ impl UsbDevice for Hub {
             .collect()
     }
 
+    fn port_device(&mut self, port: u8) -> Option<&mut (dyn UsbDevice + 'static)> {
+        let slot = self.port_mut(port).ok()?;
+        if !(slot.enabled && slot.connected()) {
+            return None;
+        }
+        slot.device.as_mut().map(|d| d.device.as_mut())
+    }
+
+    fn holds(&self, state_id: &str) -> bool {
+        self.state_id() == state_id
+            || self
+                .ports
+                .iter()
+                .filter_map(|port| port.device.as_ref())
+                .any(|d| d.device.holds(state_id))
+    }
+
     fn inject_key(&mut self, qcode: &str, down: bool) -> Result<(), DeviceError> {
         let mut failure = None;
         for device in self.ports.iter_mut().filter_map(|p| p.device.as_mut()) {

@@ -1886,8 +1886,9 @@ fn the_scan_out_reads_the_video_record_and_the_input_is_in_type_c_port_0() {
     let i = (50 * FB_WIDTH as usize + 100) * 4;
     assert_eq!(&frame.pixels[i..i + 4], &[0x10, 0x20, 0x30, 0]);
 
-    // PORTSC of the USB 2 root ports of port 0: the adapter, the keyboard
-    // and the tablet are connected; nothing is in port 1 but its own.
+    // PORTSC of the USB 2 root ports of port 0: the adapter and the hub of
+    // the keyboard and the tablet are connected, and the root port after
+    // them is free (Z17's F2); nothing is in port 1 but its own.
     let bus = shared.mmio_bus();
     let connected = |port: usize, root: u8| {
         let mut word = [0u8; 4];
@@ -1897,10 +1898,11 @@ fn the_scan_out_reads_the_video_record_and_the_input_is_in_type_c_port_0() {
         );
         u32::from_le_bytes(word) & 1 == 1
     };
-    for root in [TABLET_PORT, KEYBOARD_ROOT_PORT, TABLET_ROOT_PORT] {
+    for root in [TABLET_PORT, INPUT_HUB_ROOT_PORT] {
         assert!(connected(0, root), "root port {root}");
     }
-    for root in [KEYBOARD_ROOT_PORT, TABLET_ROOT_PORT] {
+    assert!(!connected(0, INPUT_HUB_ROOT_PORT + 1), "one root port for both");
+    for root in [INPUT_HUB_ROOT_PORT, INPUT_HUB_ROOT_PORT + 1] {
         assert!(!connected(1, root), "root port {root} of port 1");
     }
     // The display's input reaches that xHCI.
