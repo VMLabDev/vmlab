@@ -689,18 +689,25 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
     let hpm_irqs = "grep -e 0-0038 /proc/interrupts || true";
     let irqs_before = ok(&mut agent, hpm_irqs);
     let leases_before = number(&ok(&mut agent, &leases));
+    let host = "ls -d /sys/bus/platform/devices/382280000.usb/xhci-hcd.*.auto";
+    ok(&mut agent, host);
     call(
         &mut run.control,
         Ctrl::DeviceDel {
             id: "typec0".into(),
         },
     );
+    // tipd and DWC3 can still be processing the disconnect after lan78xx
+    // removes the interface. Wait for the old xHCI host to go away before
+    // asking the guest to enumerate the adapter again.
     ok(
         &mut agent,
-        &format!("while [ $({has_nic}) != 0 ]; do sleep 0.2; done"),
+        &format!(
+            "while [ $({has_nic}) != 0 ] || {host} >/dev/null 2>&1; do sleep 0.2; done"
+        ),
     );
     eprintln!(
-        "RO7 4: the adapter unplugged, its interface gone at {:.1} s",
+        "RO7 4: the adapter unplugged, its interface and xHCI host gone at {:.1} s",
         run.secs()
     );
     call(
