@@ -2334,6 +2334,329 @@ extension's ID and `sbi_set_timer`, and the legacy `set_timer` of
 extension 0). No QEMU source was read (X1), no GPL emulator was used
 (X2).
 
+# Phase 3c card C2 (#1534): stops inside compiled code
+
+Row C2 of `../../docs/plans/phase-3c-riscv64-speed/DESIGN.md` (H1): the
+AMOs, `lr` and `sc` as direct calls of compiled code, the store-before-load
+`fence` inline, the CSR reads that a boot makes most inside the block, and
+a stop at a block head run without a block. All numbers come from helios
+(Ryzen 9 9950X) on 2026-12-03 between 10:44 and 12:30, under the load of
+other cards (load average 7 to 37 of 32 threads), with the bench pin of
+#1205 and one VM at a time. Work folder `/home/vmlab/src/stc/b1534`.
+
+## What the card holds
+
+- **H1a.** `lift/atomic.rs` lifts `lr`, `sc` and the AMOs as one
+  `Event::AtomicMemory` of the block (`Builder::atomic`), its code naming
+  the mnemonic (`atomic::MNEMONICS`). `lower` makes it a `Code::Call` whose
+  callee is `Callee::Atomic`, and `Call::effect` runs it through
+  `exec::atomic`, the body of the former `Cpu::atomic` as a function of the
+  memory, the MMU, the state and the reservation: the interpreter runs it
+  in place, compiled code calls it directly (`jit::Effect::direct`,
+  `exec/jit.rs` `effect_call`). A refused or misaligned access leaves the
+  block through the exit of its instruction (`Stop::AccessFault`, the
+  exception in `Cpu::pending`, as for a load). `sc` and the AMOs end their
+  block after them, as a store does (R6); `lr` does not. `sc` keeps the
+  compare-and-exchange against the value of its `lr` (C10). `Stop::Atomic`
+  is gone.
+- The reservation and the inline stores: an `lr` inside compiled code
+  points the run's write table at the empty table, so the stores after it
+  go through the thunk and `own_write` keeps the reservation, as for a run
+  entered with one; the `sc` that ends the reservation points it back at
+  the fast TLB (F1).
+- **H1b.** A `fence` with W in its predecessor set and R in its successor
+  set is the ordered helper `helpers::FENCE`, `Callee::Fence`: a host
+  `SeqCst` fence in the interpreter and an inline `mfence` in compiled code
+  (`vmlab-hv-tcg-jit`: `Effect::fence`, `Asm::mfence`, its encoding checked
+  against llvm-mc with the other forms). The other fences stay nothing.
+- **H1c.** `lift::csr_in_block`: a read of `sstatus` or `mstatus` is the
+  block's own `mstatus` slot under a mask, so an FP instruction earlier in
+  the block that made FS dirty shows in it; a read of `sscratch`, `sepc`,
+  `scause`, `stval`, `mscratch`, `mepc`, `mcause` or `mtval` is the ordered
+  helper `helpers::CSR_READ`, `Callee::Csr`, read from the state of the
+  hart, which nothing inside a block changes. Only where the privilege of
+  the block may read the CSR (bits 9 and 8 of its number), and only a read
+  (`csrrs`/`csrrc` of `x0`, the immediate forms with 0). Every CSR write
+  stays a stop, as do the other CSRs, `ecall`, the returns and
+  `sfence.vma`. These reads are no longer in the JIT line's `CSR reads`.
+- **H1d.** `run_block`: a block whose last exit completes no instruction
+  and stops runs that stop at once (`Cpu::stop`), without the interpreter,
+  without `run_compiled` and without settling the JIT forms.
+- The replay check (O2) does not run a block that holds an instruction of
+  A (`Translated::atomic`): its memory of a replay has no reservation to
+  replay. Such blocks are covered by the lockstep and the stress tests
+  below.
+- The JIT line keeps its kinds: `amo`, `lr`, `sc` and `fence` count 0 from
+  this card on.
+
+## Tests in `ci::check`
+
+- `tests/jit.rs`: `the_instructions_of_a_run_inside_compiled_blocks` (an
+  `amoadd.d` and an `lr.d`/`sc.d` retry loop whose `lr` heads the block
+  that its branch goes to, 100 times: the totals, one stop (the `ecall`), no
+  block in the interpreter with the JIT on, the same state on and off);
+  `a_store_between_lr_and_sc_keeps_the_reservation` (a store to the
+  reserved address between `lr` and `sc`, three times: every `sc`
+  succeeds, JIT on and off); `the_reads_of_the_hot_csrs_stay_inside_their_block`
+  (`mscratch`, `mepc`, `mstatus` and `sstatus` after an FP move that made
+  FS dirty, `sscratch`: one block, one stop, the values);
+  `a_fence_of_stores_before_loads_is_a_host_fence_inside_its_block` (was
+  "is a step of the loop": no stop, compiled).
+- `tests/atomics.rs`: the stress test of C8 at two and four harts, JIT on
+  and off (`two_and_four_harts_lose_no_update_through_lr_sc_and_the_amos`,
+  R4), and the misaligned faults with the JIT on and off.
+- `tests/stats.rs`: the AMO of the loop is no stop, and with the JIT on no
+  block runs in the interpreter.
+- `lift::tests`, `lift::atomic::tests`: the CSRs a block reads and where;
+  the sizes of the instructions of A.
+- `vmlab-hv-tcg-jit`: `a_fence_effect_is_inline_and_calls_nothing`.
+
+## O1: the memory group against the Sail C model, JIT on
+
+`just tcg-rv64-lockstep memory 100000 1` with the JIT on (the default) on
+the code of `08c9b479` (the commit before F1, whose change is to the run
+loop of compiled code only; a step of the lockstep runs one block of one
+instruction): 9,966 streams, 15,109,544 instructions, no difference,
+330.9 s. Every form ran at least 100,000 times: the least were `lhu`
+100,006 and `amomind` 100,046; `lr.d` 100,127, `lr.w` 100,801, `sc.d`
+172,880, `sc.w` 173,452, `fence` 100,542, `fence.tso` 100,452. The oracle
+library was built for this run (`tcg-lockstep-oracle-build`).
+
+## The zero-instruction blocks of a boot
+
+The JIT reports of the rows below (`env.jit_reports`, one per repeat). A
+block that the interpreter runs holds at least one instruction unless it
+starts at a stop, so blocks less instructions is a floor of the blocks of
+no instruction.
+
+| | debian-13, 1 vCPU | ubuntu-24.04, 1 vCPU | debian-13, 2 vCPUs (vCPU 0) |
+|---|---|---|---|
+| Before: blocks in the interpreter | 20.42 to 20.55 M | 27.28 to 27.85 M | 8.75 to 9.73 M |
+| Before: their instructions | 2.79 to 2.80 M | 3.40 to 3.42 M | 1.08 to 1.40 M |
+| Before: blocks of no instruction, at least | 17.6 M | 23.9 M | 7.7 M |
+| After: blocks in the interpreter | 2.79 to 2.81 M | 3.39 to 3.42 M | 1.28 to 1.97 M |
+| After: their instructions | the same counts | the same counts | the same counts |
+
+After the card the interpreter runs as many blocks as instructions (the
+single steps at the end of a budget, and blocks on a page that PMP does not
+give one answer), and `run_block` runs a stop at a block head before the
+interpreter is reached, so the blocks of no instruction are 0: below 1 % of
+before.
+
+The JIT line at the end of the third Ubuntu repeat after the card (C1's
+Ubuntu column in brackets): stops at a block head 12.54 M (24.6 M), of them
+CSR 12.43 M (17.54 M) and AMO, `lr`, `sc` and `fence` 0 (7.0 M); stops at a
+block end 12.94 M, CSR 10.91 M (12.92 M) and the instructions of A 0
+(14.0 M); runs of compiled code 37.6 M (62.4 M); fast TLB misses 155 M of
+10.47 G inline accesses, 1.5 % (1.5 %). For Debian (a kept run of the
+build before F1, whose stops are those of the card): head stops CSR 9.84 M
+(13.32 M), `sfence.vma` 0.47 M, the instructions of A and `fence` 0;
+runs of compiled code 28.5 M (42.6 M).
+
+## Rows
+
+`bench/run.py --backend vmlab-hv --arch riscv64 --suite boot
+--timeout-scale 3 --vcpus V --repeats 3 --guest G`, the bench pin of #1205
+(no `--cpus`), `next` at `c9023ee0` and the card at `33c30593` in turn per
+configuration, recorded in `bench/history/riscv64.jsonl`. The host was not
+quiet (load average at the start and the end of each configuration in the
+last column).
+
+| Build | Template | vCPUs | Boot to agent ready (s) | Median | boot_mips (median) | Load |
+|---|---|---|---|---|---|---|
+| before `c9023ee0` | debian-13 | 1 | 68.7, 68.3, 68.3 | 68.3 | 303.5 | 14.0 to 10.5 |
+| C2 `33c30593` | debian-13 | 1 | 92.2, 76.3, 75.1 | 76.3 | 272.9 | 10.5 to 13.7 |
+| before | debian-13 | 2 | 62.9, 44.3, 44.2 | 44.3 | 485.2 | 9.8 to 8.8 |
+| C2 | debian-13 | 2 | 45.5, 44.6, 53.9 | 45.5 | 473.7 | 8.8 to 11.1 |
+| before | ubuntu-24.04 | 1 | 113.7, 110.7, 125.4 | 113.7 | 311.3 | 7.2 to 11.0 |
+| C2 | ubuntu-24.04 | 1 | 133.1, 113.8, 109.5 | 113.8 | 307.2 | 10.1 to 8.8 |
+
+The card does not show the 3 to 5 % of the design's estimate (section 7)
+above the spread of the host: Ubuntu and Debian at two vCPUs are equal
+within it, and Debian at one vCPU is 12 % slower at the median, in a run
+whose load rose from 10.5 to 13.7 while the before run's fell from 14 to
+10.5. A first round, under the load of a `ci::check` of this card, gave
+Debian at one vCPU 130.0 s before and 91.0 s after. No speed bar applies
+(Q1). C8 measures again on a quieter host. Fedora was not run: its boots
+went to emergency mode under load in C1 (C1's F1).
+
+Six of the twelve rows say `"dirty": true`: each configuration after the
+first saw the history file that the bench itself had appended to, as in
+C1. The code built and run is that of the commit.
+
+- **F1.** The first round of after rows, at `08c9b479`, had Ubuntu at
+  122.4 s before and 149.8 s after, and the JIT line of a kept Debian boot
+  showed fast TLB misses at 266 M of 5.54 G inline accesses (4.8 %, C1
+  1.6 %). After an `lr` inside compiled code the write table stayed empty
+  for the rest of the run (up to `CHUNK`, 16 K instructions), so every
+  store went through the thunk until the run ended. `33c30593` points the
+  table back at the fast TLB when the `sc` ends the reservation; the miss
+  rate went back to 1.5 %. Those first rows are not in the history.
+- **F2.** The replay check (O2) does not cover a block with an instruction
+  of A. Covering it would need a replay memory with reservations, the
+  memory's reservation generations and its compare-and-store in the log.
+  Not done here.
+
+## Sources
+
+None beyond the design, the documentation of `vmlab-hv-tcg-jit` and the
+Intel SDM for the encoding of `mfence`. No QEMU source was read (X1), no
+GPL emulator was used (X2).
+
+# Phase 3c card C4 (#1536): position-independent blocks, the store keyed by physical PC
+
+Row C4 of `../../docs/plans/phase-3c-riscv64-speed/DESIGN.md` (H3, R1,
+R2), as the operator answered Q2 (O1, C4 as designed). All numbers come
+from helios (Ryzen 9 9950X) on 2026-12-03 between 11:45 and 14:10, under
+the load of other cards (load average 6 to 25 of 32 threads), with the
+bench pin of #1205 and one VM at a time. Base: `next` at `c9023ee0`. Card:
+`0f2178b0`. Work folder `/home/vmlab/src/stc/b1536`.
+
+## What the card holds
+
+- H3a. The PC at the entry of a block is an input of the block: slot
+  `state::PC_SLOT` of `REGISTER_FILE`, after the slots that an exit
+  writes back. The lifter writes every use of the PC as that input plus a
+  constant (`Builder::code_address`): `auipc` and the link of `jal` and
+  `jalr`. Every next PC that the block knows is a distance from the entry:
+  `lift::Next::Relative` for a fall-through, a `jal`, a branch (a select
+  of two distances) and a leave, `Next::Stop { distance }` for a stop and
+  a fault. Only `jalr` keeps an absolute next PC (`Next::Pc`). The read of
+  `time` keys its helper call by the distance, not the PC.
+- The loop finds the PC of an exit from the PC of the entry
+  (`LoweredExit::next_pc`): the interpreter from the PC it entered at, a
+  leave of compiled code from the PC slot, which holds the entry of the
+  block that left, and the replay check from the state it replays.
+- Compiled code takes the distances as they are (`NextPc::Relative`,
+  `NextPc::Fixed`): `jit::relative`, which made distances of the constant
+  PCs, is gone. The chain's page offset is that of the physical entry.
+- H3b. The block store is keyed by `(physical PC, limit, context)`
+  (`jit::BlockKey`), and a miss of the jump cache is served from the store
+  by the physical PC of its fetch. The jump cache keeps the virtual PC in
+  the address space of the ASID, and maps it to the shared code.
+- H3c and H3d need no change: a linked jump stays in the page of its block
+  (3b:G8c), and a block is entered only after the fetch of its virtual PC
+  was translated and checked (`run_block`, `serve`). H3e: the context key
+  is unchanged.
+- R2 needs no change: the stamps already name the physical range of a
+  block, and the code mark unlinks every block and empties the whole jump
+  cache, so the entries of every virtual address go.
+
+## Tests in `ci::check`
+
+`tests/jit.rs`, S-mode under Sv39 with one physical page of code mapped
+at two virtual pages; the code reads its PC (`auipc`), links (`jal`), takes
+a branch that falls through and faults on a load of an unmapped address:
+
+- `one_physical_page_at_two_addresses_is_translated_once_and_traps_at_each`
+  (R1, H3b): run at the first address, then three times at the second and
+  the first in turn, on the interpreter, with the JIT, and with the JIT
+  and the replay check (O2). Each run reports the fault at the PC of its
+  own address, `auipc` gives that address and the link of `jal` is in it.
+  No translation after the first run, three blocks in the store, no
+  alias, three compiled blocks, and at least six replay checks (the second
+  run of each block is at the other address).
+- `a_write_into_shared_code_drops_its_block_under_every_address` (R2): a
+  guest store through the identity mapping and `fence.i` change the code;
+  the new code runs at both addresses, the second without a translation,
+  and the interpreter and the JIT end in the same state.
+
+`cargo test -p vmlab-hv-tcg-rv64` on helios: every test passes (jit.rs
+15 of 15).
+
+## The aliases (the proof of the row)
+
+The JIT line at agent ready (one vCPU, 2 GiB), base and card in turn:
+
+| | base | card |
+|---|---|---|
+| Debian boots (three each) | 85.8, 134.8, 94.4 s | 120.3, 66.5, 66.3 s |
+| Translations | 5.18 M (each) | 3.47 to 3.50 M |
+| of them aliases | 1.68 to 1.71 M | 5,252 to 5,276 |
+| Translation time | 7.8 to 8.5 s | 4.2 to 4.4 s |
+| Compiles, and their time | 2.76 to 2.80 M, 4.0 to 4.6 s | 0.68 M, 1.1 to 1.4 s |
+| Bytes of code, resets of the region | 1.05 GB, 12 to 13 | 258 MB, 0 |
+| Blocks in the store | 2.34 M | 0.66 M |
+| Ubuntu boot | 289.2 s, 2.78 M aliases | 100.3 s, 8,803 aliases |
+| Debian at two vCPUs (vCPU 0) | 52.7 s, 834 k aliases | 52.5 s, 3,186 aliases |
+| Debian with the W2 probe, whole run | 9.00 M translations, 5.07 M aliases | 3.92 M, 8,714 aliases |
+| W2 probe: `/bin/true` x400, `ls /` x200 (guest clock) | 37.8 s: 24, 13 | 14.3 s: 10, 4 |
+
+The aliases that remain are not caused by the virtual address. A probe
+build (`probe.py` in the work folder, not in the tree) sorted each alias
+of one Debian boot with the W2 probe (8,455 in all) by why the key was
+not in the store: 34 had a block whose stamp failed (the code changed),
+2,743 were translated with the limit of one instruction (the end of a
+budget, `Cpu::run`), 4,469 were blocks that are not kept (an instruction
+that crosses a page, or a page that PMP does not give one answer), 1,209
+followed a block of the limit of one at the same physical PC, and 0 had
+none of these causes. The alias count of C1 keys by `(physical PC,
+context)` without the limit, so these count.
+
+## R1 with a JIT on
+
+- The Sail lockstep (3b:O1) with the JIT on (the default),
+  `just tcg-rv64-lockstep <group> 100000`: memory, 9,966 streams,
+  15,109,544 instructions, no difference; privileged, 126,472 streams,
+  115,207,377 instructions, no difference.
+- The replay check (3b:O2) on a Debian boot of the card
+  (`VMLAB_HV_JIT_CHECK=1`): agent ready after 177.4 s, 19.2 G
+  instructions, 695,602 blocks compiled, the first two runs of each
+  replayed on the interpreter (`CHECK_RUNS`), no difference.
+
+## O3: the window lockstep on a Debian boot
+
+A Debian boot of the card wrote 21 windows to agent ready
+(`VMLAB_HV_RV64_WINDOWS`, every 1,000,000,000 instructions from
+300,000,000), and `just tcg-rv64-window-lockstep` followed them against
+QEMU 11.1.3 with the CPU of M2, at most 20,000,000 instructions a window:
+three times on the same windows, with the follower of the card (JIT on,
+306,226,624 instructions compared), of the base (JIT on, 306,216,224) and
+of the card with the JIT off (306,227,406). The three ended every window
+at the same kind of end. The counts of windows 8, 11 and 15 (a `wfi`, a
+difference, a device) differ by 6 to 11,182 instructions between any two
+runs, the JIT-off run included, with the `time` reads adopted from the
+leader. The three differences are in the follower of the base too, so none
+comes from this card:
+
+- Window 4 (18,270,957 compared): `x15 ours 0x0 theirs 0x2a` in OpenSBI,
+  the read of `marchid` (0x2a on QEMU, 0 here), the approved difference of
+  3b:Q2 (O4's hwref diff).
+- Windows 11 (10,675,918 compared) and 19 (1,847,475 compared): ours takes
+  a load page fault at `0xffffffff80211634`, a kernel access of a user
+  address (`stval` `0x7fff979c8a28` and `0x7fffbd0943a8`), where QEMU
+  loads. Not found before: C10's windows of another boot ended without it.
+  It needs its own card (F1).
+
+The other windows ended at the budget, a device, `wfi` or the start in
+the flash. A first windowed boot of the card (11 windows, every
+2,000,000,000) showed the same kind of difference in window 10 (a load page
+fault in U-mode at `0x55557b820000` that QEMU did not take); its windows
+were removed before the base follower ran on them.
+
+## Rows
+
+`bench/run.py --backend vmlab-hv --arch riscv64 --suite boot
+--timeout-scale 3 --vcpus 1 --repeats 3 --guest debian-13` on the card's
+build at `0f2178b0`, recorded in `bench/history/riscv64.jsonl` (clean
+checkout): 62.01, 62.27, 57.86 s (median 62.01 s), boot_mips 337, 336,
+365 (median 337), load average 6 to 12. C1's row on the same workload was
+62.6 s, boot_mips 337. The boots in turn above were one repeat each at
+loads of 12 to 25 and spread from 66 to 135 s, so they do not measure the
+boot time. The W2 probe and the store do: 2.6 times faster on the
+fork-and-exec loop, a quarter of the compiles, and no reset of the code
+region. Fedora was not run: its boots go to emergency mode at these loads
+(C1's F1).
+
+- **F1.** The load page fault of windows 11 and 19 (above), at `next`
+  too. A later card can follow window 11 again with `--only 11` and the
+  leaf that the page table holds for the address.
+
+## Sources
+
+None beyond the design and the documentation of `vmlab-hv-tcg-jit`. No
+QEMU source was read (X1), no GPL emulator was used (X2).
+
 # Phase 3c card C3 (#1535): the fast TLB by level and address space
 
 Row C3 of `../../docs/plans/phase-3c-riscv64-speed/DESIGN.md` (H2): the

@@ -25,12 +25,16 @@ pub const F0: usize = 32;
 pub const FCSR_SLOT: usize = 64;
 /// The slot of `mstatus`.
 pub const MSTATUS_SLOT: usize = 65;
-/// The count of slots.
+/// The count of the slots that an exit writes back.
 pub const SLOTS: usize = 66;
+/// The slot of the PC at the entry of the block, after the others: a block
+/// reads it as an input and never writes it back (phase 3c H3a). Its exits
+/// name the next PC apart (`lift::Next`).
+pub const PC_SLOT: usize = SLOTS;
 
 /// The register file of a block: slot `n` is `xn`, then `f0` to `f31`,
-/// `fcsr` and `mstatus`. The slot of `x0` exists so that the numbers match,
-/// and no block reads or writes it (G3b).
+/// `fcsr`, `mstatus` and the PC at the entry. The slot of `x0` exists so
+/// that the numbers match, and no block reads or writes it (G3b).
 pub const REGISTER_FILE: RegisterFile = RegisterFile {
     slots: &[
         x("x0"),
@@ -99,6 +103,7 @@ pub const REGISTER_FILE: RegisterFile = RegisterFile {
         x("f31"),
         x("fcsr"),
         x("mstatus"),
+        x("pc"),
     ],
 };
 
@@ -173,6 +178,7 @@ impl State {
             F0..FCSR_SLOT => self.f[slot - F0],
             FCSR_SLOT => self.fcsr,
             MSTATUS_SLOT => self.mstatus,
+            PC_SLOT => self.pc,
             _ => unreachable!("no register slot {slot}"),
         }
     }

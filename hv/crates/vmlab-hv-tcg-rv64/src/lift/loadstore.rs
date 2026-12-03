@@ -32,8 +32,7 @@ pub fn lift(b: &mut Builder, insn: &Instruction) {
         b.store(address, value, bytes);
         // A store ends its block, so that a store into the code of the block
         // is seen by the code stamps of the next one (R6).
-        let next = b.fall_through();
-        b.jump(next);
+        b.jump_next();
         return;
     }
     let raw = b.load(address, bytes);

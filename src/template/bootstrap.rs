@@ -149,7 +149,6 @@ fn stage_with_dirs(work: &Path, arch: &str, asset_dirs: &[PathBuf]) -> Result<St
         .map(|(os, v)| format!("{} {v}\n", os.key()))
         .collect();
     std::fs::write(dir.join("VERSION"), stamp)?;
-    // Without it a clone gets the driver on its first `vmlab app run`.
     if arch == "x86_64" {
         stage_window_driver(&dir, asset_dirs)?;
     }
@@ -158,25 +157,26 @@ fn stage_with_dirs(work: &Path, arch: &str, asset_dirs: &[PathBuf]) -> Result<St
 
 /// Stage the apps console's IVSHMEM driver under `windows/ivshmem/` from the
 /// first of `asset_dirs` whose `vdisplay-windows/x86_64/ivshmem/` holds every
-/// file of it, with the script beside it where the script looks. False, and
-/// nothing staged, when no bundle holds it.
-fn stage_window_driver(dir: &Path, asset_dirs: &[PathBuf]) -> Result<bool> {
+/// file of it. The script always rides along so it can report missing files
+/// on Windows versions that need the driver.
+fn stage_window_driver(dir: &Path, asset_dirs: &[PathBuf]) -> Result<()> {
+    let staged = dir.join("windows").join("ivshmem");
+    std::fs::create_dir_all(&staged)?;
+    std::fs::write(staged.join("install-ivshmem.ps1"), IVSHMEM_SCRIPT)?;
     let Some(source) = asset_dirs
         .iter()
         .map(|root| root.join("vdisplay-windows/x86_64/ivshmem"))
         .find(|path| IVSHMEM_FILES.iter().all(|name| path.join(name).is_file()))
     else {
-        return Ok(false);
+        return Ok(());
     };
-    let staged = dir.join("windows").join("ivshmem");
     let files = staged.join("ivshmem");
     std::fs::create_dir_all(&files).with_context(|| format!("creating {}", files.display()))?;
-    std::fs::write(staged.join("install-ivshmem.ps1"), IVSHMEM_SCRIPT)?;
     for name in IVSHMEM_FILES {
         std::fs::copy(source.join(name), files.join(name))
             .with_context(|| format!("staging {}", source.join(name).display()))?;
     }
-    Ok(true)
+    Ok(())
 }
 
 /// A shell script, executable: Rock Ridge carries the mode into the guest,
@@ -258,14 +258,17 @@ mod tests {
             );
         }
 
-        // Another arch, or a bundle missing a file: nothing staged, no error.
+        // Another arch carries nothing. An incomplete bundle carries only the
+        // script, which can report the missing package on a supported guest.
         let other = tempfile::tempdir().unwrap();
         let staged = stage_with_dirs(other.path(), "x86", &dirs).unwrap();
         assert!(!staged.dir.join("windows/ivshmem").exists());
         std::fs::remove_file(driver.join("ivshmem.sys")).unwrap();
         let partial = tempfile::tempdir().unwrap();
-        assert!(!stage_window_driver(partial.path(), &dirs).unwrap());
-        assert!(!partial.path().join("windows").exists());
+        stage_window_driver(partial.path(), &dirs).unwrap();
+        let partial = partial.path().join("windows/ivshmem");
+        assert!(partial.join("install-ivshmem.ps1").is_file());
+        assert!(!partial.join("ivshmem").exists());
 
         let lines: Vec<&str> = INSTALL_CMD.lines().map(str::trim).collect();
         let stage = lines
@@ -280,12 +283,19 @@ mod tests {
             .iter()
             .position(|l| *l == "sc start vmlab-agent")
             .unwrap();
-        assert!(
-            stage < start,
-            "the driver is staged before the agent starts"
-        );
-        // A failed stage does not fail the build: the first app run installs it.
-        assert!(lines[stage + 1].starts_with("if errorlevel 1 echo"));
+        let install = lines.iter().position(|l| *l == ":install").unwrap();
+        let call = lines
+            .iter()
+            .position(|l| l.starts_with("call :install >"))
+            .unwrap();
+        assert!(call < start && start < install && install < stage);
+        assert!(lines[install + 1..stage].windows(5).any(|branch| {
+            branch[0] == r#"ver | find "Version 6." >nul && ("#
+                && branch[1] == "echo vmlab-ivshmem: skipped"
+                && branch[3] == "exit /b 0"
+                && branch[4] == ")"
+        }));
+        assert_eq!(lines[stage + 1], "exit /b %errorlevel%");
     }
 
     /// `-Stage` is the build machine's run: it refuses neither a missing

@@ -513,9 +513,16 @@ C1, C4, C6, C7, C8.
   designed. *O2:* keep the virtual key and cache only the decoded and
   lifted form by physical address, which saves translation but not the
   compile (about half of K1's gain).
+  *Answer (operator, 2026-12-03, thread 3 post 256): O1*, C4 as designed:
+  blocks keyed by the physical address, with the proofs R1 (a trap in a
+  shared block reports the right virtual PC: the replay check with one
+  page mapped twice, the Sail lockstep with the JIT on) and R2 (a write
+  into code drops the block under every address).
 - **Q3. Sstc** (H7, K7). It changes what the guest sees (3b:Q2 approved
   the CPU without it). *Recommended: not in 3c*; C1 counts the SBI timer
   calls of a boot, and the question comes back with that number.
+  *Answer (operator, 2026-12-03, thread 3 post 260): O1, the
+  recommendation*: no Sstc for now, open to change later.
 - **Q4. What comes after C8.** Superblocks and a return-address stack in
   the shared emitter (3e:J14 did superblocks for aarch64) would act on
   K6, the largest class. *Recommended:* decided with C8's numbers.
