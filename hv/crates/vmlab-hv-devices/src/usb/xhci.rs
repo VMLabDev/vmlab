@@ -439,7 +439,7 @@ impl XhciController {
             .devices
             .iter_mut()
             .flatten()
-            .find(|device| device.state_id() == "usb-tablet")
+            .find(|device| device.holds("usb-tablet"))
             .ok_or_else(|| DeviceError::Other("USB tablet disconnected".into()))?
             .inject_pointer(event);
         self.poll();
@@ -452,13 +452,13 @@ impl XhciController {
         self.devices
             .iter()
             .flatten()
-            .any(|device| device.state_id() == "usb-keyboard")
+            .any(|device| device.holds("usb-keyboard"))
     }
     pub fn inject_key(&mut self, qcode: &str, down: bool) -> Result<(), DeviceError> {
         self.devices
             .iter_mut()
             .flatten()
-            .find(|device| device.state_id() == "usb-keyboard")
+            .find(|device| device.holds("usb-keyboard"))
             .ok_or_else(|| DeviceError::Other("USB keyboard disconnected".into()))?
             .inject_key(qcode, down)?;
         self.poll();
@@ -469,6 +469,11 @@ impl XhciController {
     /// The guest then drives the port back to U0.
     fn remote_wakeups(&mut self) {
         for p in 0..PORTS {
+            // A hub resumes its own suspended ports first, so a keyboard
+            // behind it wakes it (USB 2.0 11.9).
+            if let Some(device) = self.devices[p].as_mut() {
+                device.resume_ports();
+            }
             let off = PORT + p * 16;
             let value = self.get(off);
             let waking = self.devices[p]
@@ -724,14 +729,31 @@ impl XhciController {
             }
         }
     }
-    /// Tell the backend on root port `port` (one-based, 0 for none) that
-    /// the guest ended the endpoints `endpoints` (xHCI context indices).
-    /// Every way an endpoint ends goes through here, so no in-flight
-    /// backend transfer outlives it and completes a later TD.
-    fn drop_endpoints(&mut self, port: usize, endpoints: std::ops::Range<u8>) {
-        if let Some(device) = port.checked_sub(1).and_then(|p| self.devices[p].as_mut()) {
+    /// Tell the backend of slot `slot` (its root port and route string)
+    /// that the guest ended the endpoints `endpoints` (xHCI context
+    /// indices). Every way an endpoint ends goes through here, so no
+    /// in-flight backend transfer outlives it and completes a later TD.
+    fn drop_endpoints(&mut self, slot: usize, endpoints: std::ops::Range<u8>) {
+        let s = &self.state.slots[slot];
+        if let Some(device) = routed(&mut self.devices, s.port, s.context[0]) {
             for ep in endpoints {
                 device.endpoint_dropped(endpoint_address(ep));
+            }
+        }
+    }
+    /// As `drop_endpoints` for every endpoint of the device in root port
+    /// `port` (one-based) and of each slot behind a hub in that port: the
+    /// port, or the whole controller, was reset.
+    fn drop_port(&mut self, port: usize) {
+        if let Some(device) = routed(&mut self.devices, port, 0) {
+            for ep in 1..32 {
+                device.endpoint_dropped(endpoint_address(ep));
+            }
+        }
+        for slot in 1..=SLOTS {
+            let s = &self.state.slots[slot];
+            if s.enabled && s.port == port && s.context[0] & ROUTE != 0 {
+                self.drop_endpoints(slot, 1..32);
             }
         }
     }
@@ -780,7 +802,7 @@ impl XhciController {
         let ep = ((t.control >> 16) & 31) as usize;
         match kind {
             10 => {
-                self.drop_endpoints(self.state.slots[slot].port, 1..32);
+                self.drop_endpoints(slot, 1..32);
                 self.state.slots[slot] = Slot::default();
                 Ok((SUCCESS, slot))
             }
@@ -838,7 +860,7 @@ impl XhciController {
                 self.store_endpoint(slot, ep)?;
                 // The endpoint's transfer state is gone; a backend with
                 // in-flight work must not attribute it to the next TD.
-                self.drop_endpoints(self.state.slots[slot].port, ep as u8..ep as u8 + 1);
+                self.drop_endpoints(slot, ep as u8..ep as u8 + 1);
                 if let Some((addr, trb)) = stopped {
                     self.transfer_event(
                         (slot, ep),
@@ -852,13 +874,13 @@ impl XhciController {
                 Ok((SUCCESS, slot))
             }
             17 => {
-                let port = self.state.slots[slot].port;
-                if let Some(device) = port.checked_sub(1).and_then(|p| self.devices[p].as_mut()) {
+                let s = &self.state.slots[slot];
+                if let Some(device) = routed(&mut self.devices, s.port, s.context[0]) {
                     device.reset();
                 }
                 // The control endpoint keeps its context, but the request
                 // in flight on it is aborted with the rest.
-                self.drop_endpoints(port, 1..32);
+                self.drop_endpoints(slot, 1..32);
                 for e in &mut self.state.slots[slot].endpoints[2..] {
                     *e = Endpoint::default();
                 }
@@ -876,7 +898,7 @@ impl XhciController {
             if self.state.slots[slot].context[3] >> 27 < 2 {
                 return Ok(CONTEXT_ERROR);
             }
-            self.drop_endpoints(self.state.slots[slot].port, 2..32);
+            self.drop_endpoints(slot, 2..32);
             for ep in &mut self.state.slots[slot].endpoints[2..] {
                 *ep = Endpoint::default();
             }
@@ -918,26 +940,29 @@ impl XhciController {
             }
             let context = self.load_context(base + 32)?;
             let port = ((context[1] >> 16) & 255) as usize;
-            if port == 0 || port > PORTS || self.devices[port - 1].is_none() {
+            let route = context[0] & ROUTE;
+            // The device behind each hub of the route string, on a port
+            // that hub has enabled (xHCI 4.3.3).
+            if port == 0 || port > PORTS || routed(&mut self.devices, port, route).is_none() {
                 return Ok(4);
             }
             if self.get(PORT + (port - 1) * 16) & 2 == 0 {
                 return Ok(4);
             }
-            if self
-                .state
-                .slots
-                .iter()
-                .enumerate()
-                .any(|(i, s)| i != slot && s.enabled && s.context[3] >> 27 >= 1 && s.port == port)
-            {
+            if self.state.slots.iter().enumerate().any(|(i, s)| {
+                i != slot
+                    && s.enabled
+                    && s.context[3] >> 27 >= 1
+                    && s.port == port
+                    && s.context[0] & ROUTE == route
+            }) {
                 return Ok(CONTEXT_ERROR);
             }
             self.state.slots[slot].context = context;
             self.state.slots[slot].port = port;
             let bsr = t.control & 0x200 != 0;
             if !bsr {
-                let result = self.devices[port - 1].as_mut().unwrap().control(
+                let result = routed(&mut self.devices, port, route).unwrap().control(
                     SetupPacket {
                         request_type: 0,
                         request: 5,
@@ -964,7 +989,7 @@ impl XhciController {
                 // A dropped endpoint, and one an add replaces with a new
                 // ring, both end what the backend has in flight for it.
                 if drop & (1 << ep) != 0 || (add & (1 << ep) != 0 && kind != 13) {
-                    self.drop_endpoints(self.state.slots[slot].port, ep as u8..ep as u8 + 1);
+                    self.drop_endpoints(slot, ep as u8..ep as u8 + 1);
                 }
                 if drop & (1 << ep) != 0 {
                     self.state.slots[slot].endpoints[ep] = Endpoint::default();
@@ -995,7 +1020,12 @@ impl XhciController {
             }
             if kind == 12 {
                 if add & 1 != 0 {
-                    self.state.slots[slot].context[0] = self.load_context(base + 32)?[0];
+                    // The route string is Address Device's: Configure
+                    // Endpoint takes the hub fields and the context entries
+                    // of the slot, never where the device is (xHCI 6.2.2.3).
+                    let old = self.state.slots[slot].context[0];
+                    self.state.slots[slot].context[0] =
+                        (self.load_context(base + 32)?[0] & !ROUTE) | (old & ROUTE);
                 }
                 self.state.slots[slot].context[3] = (3 << 27) | slot as u32;
             }
@@ -1155,20 +1185,17 @@ impl XhciController {
                     }
                 }
             }
-            let port = self.state.slots[slot].port;
+            let (port, route) = (
+                self.state.slots[slot].port,
+                self.state.slots[slot].context[0],
+            );
             let address = ((ep / 2) as u8) | if input { 0x80 } else { 0 };
             let outcome = if !valid {
                 UsbTransfer::Stall
             } else if stopping {
-                port.checked_sub(1)
-                    .and_then(|p| self.devices.get_mut(p))
-                    .and_then(Option::as_mut)
+                routed(&mut self.devices, port, route)
                     .map_or(UsbTransfer::Nak, |d| d.endpoint_stopped(address))
-            } else if let Some(d) = port
-                .checked_sub(1)
-                .and_then(|p| self.devices.get_mut(p))
-                .and_then(Option::as_mut)
-            {
+            } else if let Some(d) = routed(&mut self.devices, port, route) {
                 if let Some(s) = setup {
                     d.control(s, &data)
                 } else if control {
@@ -1354,13 +1381,15 @@ impl XhciController {
                 value |= 1 << 22;
             }
         }
-        if v & ((1 << 4) | (1 << 31)) != 0
-            && let Some(d) = &mut self.devices[p]
-        {
-            d.reset();
+        if v & ((1 << 4) | (1 << 31)) != 0 && self.devices[p].is_some() {
+            // The devices behind a hub in the port are found through its
+            // enabled ports, which its reset turns off: drop first.
+            self.drop_port(p + 1);
+            if let Some(d) = &mut self.devices[p] {
+                d.reset();
+            }
             value = (value & !((15 << 5) | (1 << 4) | (1 << 31))) | 2;
             value |= if v & (1 << 31) != 0 { 1 << 19 } else { 1 << 21 };
-            self.drop_endpoints(p + 1, 1..32);
         }
         self.set(off, value);
         if (value & 0xfe0000) & !(old & 0xfe0000) != 0 {
@@ -1373,7 +1402,7 @@ impl XhciController {
             CMD => {
                 if v & 2 != 0 {
                     for port in 1..=PORTS {
-                        self.drop_endpoints(port, 1..32);
+                        self.drop_port(port);
                     }
                     let pci = self.state.pci;
                     let msix = self.state.regs[MSIX / 4..MSIX / 4 + INTERRUPTERS * 4].to_vec();
@@ -1763,6 +1792,30 @@ impl Snapshot for XhciController {
     }
 }
 
+/// The route string of a Slot Context's first dword: a hub's downstream
+/// port for each tier below the root port, four bits each (xHCI 8.9).
+const ROUTE: u32 = 0xf_ffff;
+
+/// The device that root port `port` (one-based) and the route string in
+/// `route` (a Slot Context's first dword) name: the device in the root
+/// port, or the one behind its hubs, each on an enabled port of the hub
+/// above it (xHCI 4.3.3; asahi Z17's F2). None for an empty or disabled
+/// place.
+fn routed(
+    devices: &mut [Option<Box<dyn UsbDevice>>],
+    port: usize,
+    route: u32,
+) -> Option<&mut (dyn UsbDevice + 'static)> {
+    let mut device: &mut (dyn UsbDevice + 'static) =
+        devices.get_mut(port.checked_sub(1)?)?.as_mut()?.as_mut();
+    let mut route = route & ROUTE;
+    while route & 15 != 0 {
+        device = device.port_device((route & 15) as u8)?;
+        route >>= 4;
+    }
+    Some(device)
+}
+
 /// The USB endpoint address of an xHCI endpoint context index: the control
 /// endpoint is address 0, every other index carries its direction bit.
 fn endpoint_address(ep: u8) -> u8 {
@@ -1777,11 +1830,11 @@ fn endpoint_address(ep: u8) -> u8 {
 // there is no separate transport-wrapped device section.
 impl crate::Resettable for XhciController {
     fn reset(&mut self) -> Result<(), DeviceError> {
+        for port in 1..=PORTS {
+            self.drop_port(port);
+        }
         for device in self.devices.iter_mut().flatten() {
             device.reset();
-        }
-        for port in 1..=PORTS {
-            self.drop_endpoints(port, 1..32);
         }
         self.state = Self::initial_state();
         self.apply_identity();

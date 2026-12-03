@@ -220,6 +220,7 @@ None. The card adds `vmlab-hv-devices::apple::{i2c, cd321x}` (the
 ## Open
 
 - The pin controller's interrupts, for a port controller's interrupt (F3).
+  Done by card #1555, `Z13-F3-REPORT.md`.
 - The PHY's core, `lpdptx` and `axi2af` blocks, its tunables and the
   driver of mainline: with Z14 (F2).
 - A command of the port controller other than `SSPS`, the power delivery
