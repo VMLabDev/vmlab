@@ -3242,8 +3242,9 @@ each from its own checkout.
 | base | 2 | 41.31, 38.63, 38.50 | 38.63 | 546 | 20 |
 | card | 2 | 36.97, 42.53, 39.01 | 39.01 | 548 | 14 |
 
-The second one-vCPU pair and the two-vCPU card row are in
-`bench/history/riscv64.jsonl` (marked dirty: the rows before them had
+The card's second one-vCPU row and its two-vCPU row are in
+`bench/history/riscv64.jsonl` (the base rows are not: they measure
+`next`) (marked dirty: the rows before them had
 appended to the history file of the same checkout, the only change). The
 first card row ran at a load of 20 to 22 while other cards' gates ran, and
 was run again. In each pair the medians differ by less than the spread of
@@ -3253,15 +3254,16 @@ each base boot (2.8 M of 21 G, the blocks of one instruction), 0.05 to
 0.06 % in each card boot (12.4 to 12.5 M); at two vCPUs vCPU 0's share
 is 0.01 to 0.02 % against 0.08 to 0.16 %.
 
-- **F1.** The first boot of the first card row went to emergency mode
+- **F1.** The first boot of a first try at the card row (one vCPU, load
+  10 to 12) went to emergency mode
   (`Timed out waiting for device` of `/boot/efi`, then `boot-efi.mount`
   and `local-fs.target`), as C1's F1 and C6's F1. Its JIT lines show the
   guest idle for about 95 s before it (a gap of 95 s between two lines of
   10^9 instructions), not starved of CPU. The same idle wait came before
   the emergency mode of the Fedora boot of the base build above (a gap of
-  71 s), so it is not new with the threshold; its cause is not known (F2
-  for C8). The VM and its bench process were stopped by hand, and the row
-  was run again: every other boot of this card's code (18 at N = 8, 2 at
+  71 s), so it is not new with the threshold; its cause is not known (F2).
+  The VM and its bench process were stopped by hand, and the row
+  was run again: every other boot of this card's code (17 at N = 8, 2 at
   N = 4) reached agent ready.
 - **F2.** The idle wait of F1 on both builds: a guest that waits 90 s of
   its clock for udev while the vCPU is idle points at a lost event (an
