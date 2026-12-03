@@ -48,6 +48,12 @@ if /i "%VMLAB_ARCH%"=="x86" (
   echo The IVSHMEM driver requires x64 Windows.
   exit /b 0
 )
+rem Windows 6.x can lack PowerShell or ship a version that cannot parse the script.
+ver | find "Version 6." >nul && (
+  echo vmlab-ivshmem: skipped
+  echo The IVSHMEM driver requires Windows 11 or Windows Server 2022 or later.
+  exit /b 0
+)
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%VMLAB_MEDIA%windows\ivshmem\install-ivshmem.ps1" -Stage
 exit /b %errorlevel%
 :legacy

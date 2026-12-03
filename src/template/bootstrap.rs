@@ -289,6 +289,12 @@ mod tests {
             .position(|l| l.starts_with("call :install >"))
             .unwrap();
         assert!(call < start && start < install && install < stage);
+        assert!(lines[install + 1..stage].windows(5).any(|branch| {
+            branch[0] == r#"ver | find "Version 6." >nul && ("#
+                && branch[1] == "echo vmlab-ivshmem: skipped"
+                && branch[3] == "exit /b 0"
+                && branch[4] == ")"
+        }));
         assert_eq!(lines[stage + 1], "exit /b %errorlevel%");
     }
 
