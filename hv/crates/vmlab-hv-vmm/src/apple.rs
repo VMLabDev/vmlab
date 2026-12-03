@@ -2033,13 +2033,20 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             Aic::irq_line(&aic, map::ANS_IRQ),
             Box::new(crate::factory::SharedDisk(image)),
             &disk.id,
-            sart,
+            sart.clone(),
         )
         .map_err(|e| VmmError::Other(format!("disk `{}`: {e}", disk.id)))?;
         ans.asc().mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::ANS_MBOX_IRQ + n)
         }));
         let ans = Arc::new(Mutex::new(ans));
+        pmgr.lock().set_ans2_reset({
+            let ans = ans.clone();
+            move || {
+                ans.lock().reset()?;
+                sart.lock().reset()
+            }
+        });
         place(
             map::ANS_ASC,
             asc::SIZE,
