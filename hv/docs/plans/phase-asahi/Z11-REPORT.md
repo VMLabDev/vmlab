@@ -343,3 +343,12 @@ Host samples caught Btrfs log commit waits on the ANS2 worker only.
 The Z suite passed all 21 tests with every guest input, including Z7
 and Z9. The 22 serial transcripts had no `Call trace`, `WARNING:`,
 `BUG:` or `Oops` markers. The blocked-disk device test passed.
+
+#1584 has since merged as `bd9249e2e5`. With that merge and the
+completion acknowledgement fix in the branch, the focused Z11 U-Boot
+test passed. The Linux test completed snapshot restore and reboot but
+logged one NVMe completion-polled timeout while the merge gate was
+running concurrently. The same Linux test passed in isolation. The
+cause of that timeout remains open. The two original headers remain
+unattributed because their stacks are missing from the retained logs
+and the replays did not reproduce them.
