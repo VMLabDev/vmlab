@@ -180,7 +180,7 @@ fn both(steps: impl Fn(&mut Steps)) -> Steps {
     });
     assert_eq!(compiled.seen, interpreted.seen);
     assert_eq!(compiled.cpu.state, interpreted.cpu.state);
-    assert!(compiled.counts().inline > 0, "{:?}", compiled.counts());
+    assert!(compiled.counts().fills > 0, "{:?}", compiled.counts());
     compiled
 }
 
