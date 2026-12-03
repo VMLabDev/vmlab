@@ -1173,7 +1173,7 @@ fn make_drop_folder(session: u32) -> Result<String, String> {
 
 /// At the end of a session: its drop folder goes when nothing was dropped,
 /// and `vmlab-drops` when it is empty then. A folder with files stays.
-fn remove_drop_folder(folder: &str) {
+pub(super) fn remove_drop_folder(folder: &str) {
     let path = std::path::Path::new(folder);
     if std::fs::remove_dir(path).is_ok()
         && let Some(parent) = path.parent()
