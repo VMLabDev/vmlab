@@ -7,6 +7,23 @@ use super::lines::{Changed, FromHelper, Opened, ToHelper};
 use super::region::*;
 use super::tracker::{Change, NO_WINDOW_AFTER, Seen, Tracker};
 
+#[test]
+fn capture_retry_expires_two_seconds_after_the_first_failure() {
+    let first = Instant::now();
+    let deadline = first + Duration::from_secs(2);
+    assert_eq!(super::capture_retry_deadline(None, first), Some(deadline));
+    let pending = Some(deadline);
+    assert_eq!(
+        super::capture_retry_deadline(pending, deadline - Duration::from_millis(1)),
+        pending
+    );
+    assert_eq!(super::capture_retry_deadline(pending, deadline), None);
+    assert_eq!(
+        super::capture_retry_deadline(pending, deadline + Duration::from_millis(250)),
+        None
+    );
+}
+
 const TABLE: u64 = 0x41000;
 
 /// A region in the test's own memory with the header the host writes

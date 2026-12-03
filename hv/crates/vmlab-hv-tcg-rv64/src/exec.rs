@@ -6,19 +6,25 @@
 //! where the JIT forms are on (`jit`), and keeps this loop for the rest and
 //! for the replay check (`check`).
 //!
-//! Card C2 adds the A extension (G9): an instruction of A ends its block and
-//! runs here as one step, `lr` and `sc` on the reservation of the hart and
-//! the memory's reservation generations, an AMO as one compare-and-store
-//! against the writes of every other hart. The misaligned stores are made
-//! as the model makes them (`store`).
+//! Card C2 adds the A extension (G9): `lr` and `sc` on the reservation of
+//! the hart and the memory's reservation generations, an AMO as one
+//! compare-and-store against the writes of every other hart. The misaligned
+//! stores are made as the model makes them (`store`). Since phase 3c C2
+//! (DESIGN.md H1) an instruction of A is an effect of its block (`atomic`,
+//! `Callee::Atomic`), which the interpreter runs and compiled code calls
+//! directly, and so are the store-before-load `fence` and the reads of the
+//! CSRs of `lift::csr_in_block`; a block that starts at a stop that remains
+//! runs that stop at once (`run_block`).
 //!
 //! Card C4 adds M, S and U (G4 to G7): every load, store, AMO and fetch is
 //! translated on the TLBs of `mmu` with PMP at the fill, an access that
 //! crosses a page under translation is two accesses, the traps are taken
 //! (`trap`), the CSR accesses other than the FP ones, `mret`, `sret`, `wfi`
 //! and `sfence.vma` end their block and run here (G3d), the interrupt lines
-//! are looked at between two blocks, and a block is found by its virtual
-//! and its physical PC. One call of `step` is one step of the model: an
+//! are looked at between two blocks. Phase 3c card C4 finds a block by
+//! its physical PC alone (DESIGN.md H3): a block computes every PC from
+//! the PC at its entry, so it serves its code at every virtual address
+//! that maps it, after the fetch at that address was checked. One call of `step` is one step of the model: an
 //! instruction, a trap, an interrupt taken, or a wait in `wfi`, and
 //! `mcycle` counts each, as the model's clock does.
 //!
@@ -69,33 +75,92 @@ pub enum Exit {
     Trap(Trap),
 }
 
+/// Where an exit goes (`lift::Next`): every PC that a block holds is a
+/// distance from the PC at its entry but that of `jalr` (phase 3c H3a).
 #[derive(Clone, Debug)]
 enum LoweredNext {
     Pc(Place),
-    Stop { pc: u64, stop: Stop },
+    Relative(Place),
+    Stop { distance: u64, stop: Stop },
 }
 
 /// The most arguments of a helper.
 const CALL_ARGUMENTS: usize = 8;
 
-/// One pure helper call of a block, at the place of its `Code::Call`.
+/// What the `Code::Call` of a block runs.
+#[derive(Clone, Copy, Debug)]
+enum Callee {
+    /// A pure helper.
+    Pure(fn(&[u128]) -> u128),
+    /// The instruction of A `mnemonic` (phase 3c C2, H1a): the address and
+    /// the source in the arguments, the value of `rd` in the result. A
+    /// refused access leaves through the exit `exit`.
+    Atomic { mnemonic: Mnemonic, exit: usize },
+    /// A full fence of the host (H1b).
+    Fence,
+    /// A read of the CSR of this number from the state of the hart (H1c).
+    Csr(u16),
+}
+
+/// One helper call or effect of a block, at the place of its `Code::Call`.
 #[derive(Clone, Debug)]
 struct Call {
-    function: fn(&[u128]) -> u128,
+    callee: Callee,
     args: Vec<Place>,
-    result: Place,
+    /// None for a fence.
+    result: Option<Place>,
     /// The mask of the type of the result.
     mask: u128,
 }
 
 impl Call {
+    /// Run a pure helper call.
     fn run(&self, frame: &mut [u64]) {
+        let Callee::Pure(function) = self.callee else {
+            unreachable!("not a pure helper call: {:?}", self.callee);
+        };
         let mut args = [0u128; CALL_ARGUMENTS];
         for (arg, place) in args.iter_mut().zip(&self.args) {
             *arg = place.read(frame);
         }
-        let value = (self.function)(&args[..self.args.len()]) & self.mask;
-        self.result.write(frame, value);
+        let value = function(&args[..self.args.len()]) & self.mask;
+        if let Some(result) = self.result {
+            result.write(frame, value);
+        }
+    }
+
+    /// Run the call on `frame`, whatever it is: the interpreter and
+    /// compiled code both run an effect through here. `Err`: the access of
+    /// an instruction of A was refused, and the block leaves through its
+    /// exit (`Callee::Atomic`).
+    fn effect<M: Memory>(
+        &self,
+        frame: &mut [u64],
+        memory: &mut M,
+        mmu: &mut Mmu,
+        reservation: &mut Option<Reservation>,
+        state: &State,
+    ) -> Result<(), Trap> {
+        let value = match self.callee {
+            Callee::Pure(_) => {
+                self.run(frame);
+                return Ok(());
+            }
+            Callee::Atomic { mnemonic, .. } => {
+                let address = self.args[0].read(frame) as u64;
+                let source = self.args[1].read(frame) as u64;
+                atomic(memory, mmu, state, reservation, mnemonic, address, source)?
+            }
+            Callee::Fence => {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+                return Ok(());
+            }
+            Callee::Csr(number) => csr::read(state, number, 0),
+        };
+        if let Some(result) = self.result {
+            result.write(frame, u128::from(value));
+        }
+        Ok(())
     }
 }
 
@@ -107,7 +172,22 @@ struct LoweredExit {
     completed: u32,
 }
 
-/// One translated block in the block form.
+impl LoweredExit {
+    /// The next PC of the exit of the block entered at the virtual `entry`,
+    /// whose words are in `frame`: for a stop, the PC of the instruction
+    /// that the loop runs.
+    fn next_pc(&self, frame: &[u64], entry: u64) -> u64 {
+        match &self.next {
+            LoweredNext::Pc(place) => place.read(frame) as u64,
+            LoweredNext::Relative(place) => entry.wrapping_add(place.read(frame) as u64),
+            LoweredNext::Stop { distance, .. } => entry.wrapping_add(*distance),
+        }
+    }
+}
+
+/// One translated block in the block form. It holds no virtual address
+/// (phase 3c H3a): the store keeps it by its physical PC, and it serves its
+/// code at every virtual address that maps it.
 #[derive(Debug)]
 struct Translated {
     frame: Vec<u64>,
@@ -138,6 +218,9 @@ struct Translated {
     watched: bool,
     /// Its compiled form (G8), once the JIT ran it.
     compiled: Option<Box<jit::Compiled>>,
+    /// It holds an instruction of A: the replay check (O2) does not run it,
+    /// its memory of a replay having no reservation to replay.
+    atomic: bool,
     /// The times the loop ran it, by the interpreter or by entering its
     /// compiled code, and the misses of the jump cache served with it; not
     /// the runs that a linked jump or a hit of the jump cache made inside
@@ -249,8 +332,9 @@ pub struct Cpu<M> {
     /// Return an exception from `run` and `step` instead of taking it: for
     /// flat programs that end at an `ecall`.
     pub trap_exits: bool,
-    /// The blocks, by their virtual and physical PC, their limit and the
-    /// key of their context (`jit::context_key`).
+    /// The blocks, by their physical PC, their limit and the key of their
+    /// context (`jit::context_key`): one block serves its code at every
+    /// virtual address that maps it (phase 3c H3b).
     blocks: Blocks,
     frame: Vec<u64>,
     /// Blocks translated since the CPU was made.
@@ -610,7 +694,10 @@ impl<M: Memory> Cpu<M> {
         let physical = fetched.address;
         let limit = if fetched.page_uniform { limit } else { 1 };
         let context = jit::context_key(&self.state);
-        let key = (pc, physical, limit, context);
+        // The fetch of the virtual PC was translated and checked above
+        // (H3d); only the translation is shared between the virtual
+        // addresses of one physical page.
+        let key = (physical, limit, context);
         let valid = self.blocks.get(&key).is_some_and(|block| {
             block.stamp.is_some()
                 && block.stamp == self.memory.code_stamp(block.start, block.len as usize)
@@ -643,6 +730,16 @@ impl<M: Memory> Cpu<M> {
         let block_ref = unsafe { &*block };
         block_ref.runs.set(block_ref.runs.get().saturating_add(1));
         self.fetched = Some(block_ref.first);
+        // A block that starts at a stop has nothing to run before it (phase
+        // 3c C2, H1d): the stop runs at once, without the interpreter and
+        // without settling the JIT forms.
+        let head = &block_ref.exits[block_ref.last];
+        if head.completed == 0
+            && let LoweredNext::Stop { distance, stop } = head.next
+        {
+            self.state.pc = pc.wrapping_add(distance);
+            return self.stop(self.state.pc, stop, 0, budget, true);
+        }
         if self.jit_on && block_ref.keep && fetched.page_uniform {
             let key_block = key;
             if let Some(outcome) = self.run_compiled(key_block, budget) {
@@ -668,15 +765,12 @@ impl<M: Memory> Cpu<M> {
         self.stats.interpreted_blocks += 1;
         self.stats.interpreted_instructions += u64::from(completed);
         self.retire(u64::from(completed));
+        self.state.pc = exit.next_pc(&frame, pc);
         let outcome = match &exit.next {
-            LoweredNext::Pc(place) => {
-                self.state.pc = place.read(&frame) as u64;
-                Outcome::Steps(completed)
+            LoweredNext::Stop { stop, .. } => {
+                self.stop(self.state.pc, *stop, completed, budget, completed == 0)
             }
-            LoweredNext::Stop { pc, stop } => {
-                self.state.pc = *pc;
-                self.stop(*pc, *stop, completed, budget, completed == 0)
-            }
+            _ => Outcome::Steps(completed),
         };
         self.frame = frame;
         outcome
@@ -692,7 +786,6 @@ impl<M: Memory> Cpu<M> {
             return Outcome::Steps(completed);
         }
         let result = match stop {
-            Stop::Atomic(raw) => self.atomic(raw, head),
             Stop::System(raw) => self.system(raw, head),
             Stop::AccessFault { .. } => {
                 self.stats.stop(StopKind::Fault, head);
@@ -733,7 +826,6 @@ impl<M: Memory> Cpu<M> {
             Mret | Sret => StopKind::Return,
             Wfi => StopKind::Wfi,
             SfenceVma => StopKind::SfenceVma,
-            Fence => StopKind::Fence,
             _ => StopKind::Csr,
         };
         self.stats.stop(kind, head);
@@ -775,14 +867,6 @@ impl<M: Memory> Cpu<M> {
                 let asid = (insn.rs2 != 0).then(|| self.state.x[usize::from(insn.rs2)] as u16);
                 self.stats.sfence(address.is_some(), asid.is_some());
                 self.mmu.sfence(address, asid);
-                self.state.pc = self.state.pc.wrapping_add(u64::from(insn.len));
-                self.retire(1);
-                Ok(())
-            }
-            // A `fence` that orders stores before loads (`lift`): the full
-            // fence of the host.
-            Fence => {
-                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
                 self.state.pc = self.state.pc.wrapping_add(u64::from(insn.len));
                 self.retire(1);
                 Ok(())
@@ -853,132 +937,6 @@ impl<M: Memory> Cpu<M> {
         Ok(())
     }
 
-    /// Run the instruction of A at the PC, whose bits are `raw`, as one step:
-    /// `Err` with the exception that it raises.
-    ///
-    /// The order of the model: for `lr` and `sc` the alignment first (a
-    /// misaligned one is an access fault, `misaligned.lrsc`), then the
-    /// translation and PMP; for an AMO the translation, then the alignment
-    /// (the `amo` of the RAM region of `rv64-3b.json`); then the access. An `sc` that does not match the reservation writes
-    /// nothing and gives 1, and every `sc` that retires ends the
-    /// reservation.
-    fn atomic(&mut self, raw: u32, head: bool) -> Result<(), Trap> {
-        use Mnemonic::*;
-        let insn = decode::decode(raw as u16, (raw >> 16) as u16);
-        self.stats.stop(
-            match insn.mnemonic {
-                LrW | LrD => StopKind::Lr,
-                ScW | ScD => StopKind::Sc,
-                _ => StopKind::Amo,
-            },
-            head,
-        );
-        let vaddr = self.state.x[usize::from(insn.rs1)];
-        let source = self.state.x[usize::from(insn.rs2)];
-        let len: usize = match insn.mnemonic {
-            LrW | ScW | AmoswapW | AmoaddW | AmoxorW | AmoandW | AmoorW | AmominW | AmomaxW
-            | AmominuW | AmomaxuW => 4,
-            _ => 8,
-        };
-        let kind = match insn.mnemonic {
-            LrW | LrD => Kind::Load,
-            ScW | ScD => Kind::Store,
-            _ => Kind::Amo,
-        };
-        // A misaligned `lr` or `sc` faults before its translation
-        // (`misaligned.lrsc`); a misaligned AMO is translated first, and then
-        // the RAM region refuses it (its `amo` of `misaligned_exceptions`).
-        let misaligned = !vaddr.is_multiple_of(len as u64);
-        if misaligned && kind != Kind::Amo {
-            return Err(mmu::access_fault(kind, vaddr));
-        }
-        let privilege = mmu::data_privilege(&self.state);
-        let address = self
-            .mmu
-            .translate(
-                &mut self.memory,
-                &self.state,
-                vaddr,
-                len as u64,
-                kind,
-                privilege,
-            )?
-            .address;
-        if misaligned {
-            return Err(mmu::access_fault(kind, vaddr));
-        }
-        let fault = mmu::access_fault(kind, vaddr);
-        let result = match insn.mnemonic {
-            LrW | LrD => {
-                let mut buffer = [0u8; 8];
-                let generation = self
-                    .memory
-                    .load_reserved(address, &mut buffer[..len])
-                    .map_err(|_| fault)?;
-                self.reservation = Some(Reservation {
-                    address,
-                    len,
-                    generation,
-                    value: buffer,
-                });
-                extend(u64::from_le_bytes(buffer), len)
-            }
-            ScW | ScD => {
-                let bytes = source.to_le_bytes();
-                let held = self
-                    .reservation
-                    .filter(|held| held.set() == address & !(RESERVATION_SET - 1));
-                let stored = match held {
-                    // Without a reservation the model still checks the
-                    // access (`phys_access_check`): memory that is not RAM
-                    // reserves nothing, and the `sc` faults.
-                    None => {
-                        let ram = self.memory.ram_bounds(address).is_some_and(|(low, high)| {
-                            low <= address && address + len as u64 - 1 <= high
-                        });
-                        if !ram {
-                            return Err(fault);
-                        }
-                        false
-                    }
-                    // The `sc` of its own `lr`: no stamped write reached
-                    // the granules, and then one compare and exchange of
-                    // the host against the value of the `lr`. Another hart
-                    // writes RAM straight and moves no stamp (card S3), so
-                    // the exchange is what fails the `sc` after its store
-                    // (C10); one that wrote the same value back is taken
-                    // as made before the `lr`, as for aarch64 (card #1232).
-                    Some(held) if held.address == address && held.len == len => {
-                        memory_intact(&self.memory, &held)
-                            && self
-                                .memory
-                                .compare_and_store(address, &held.value[..len], &bytes[..len])
-                                .map_err(|_| fault)?
-                    }
-                    Some(held) => self
-                        .memory
-                        .store_conditional(address, &bytes[..len], held.generation)
-                        .map_err(|_| fault)?,
-                };
-                self.reservation = None;
-                u64::from(!stored)
-            }
-            m => {
-                let old = own_write(&mut self.memory, &mut self.reservation, |memory| {
-                    amo(memory, m, address, source, len)
-                })
-                .ok_or(fault)?;
-                extend(old, len)
-            }
-        };
-        if insn.rd != 0 {
-            self.state.x[usize::from(insn.rd)] = result;
-        }
-        self.state.pc = self.state.pc.wrapping_add(u64::from(insn.len));
-        self.retire(1);
-        Ok(())
-    }
-
     /// Fetch the instruction at the virtual `pc`, whose first two bytes are
     /// at the physical `physical`: its bits and its decoding, and whether
     /// it crosses into the next page. The second half of an instruction
@@ -1042,6 +1000,7 @@ impl<M: Memory> Cpu<M> {
         let watch = self.memory.watch_code(physical);
         let stamp = self.memory.code_stamp(physical, 1);
         let mut builder = Builder::new(entry);
+        builder.privilege = self.state.privilege;
         if jit::context_reads_time(context) {
             builder.time = Some(self.lines.clock_address());
         }
@@ -1148,7 +1107,14 @@ fn interpret<M: Memory>(
                 continue;
             }
             Code::Call => {
-                block.calls[op.imm as usize].run(frame);
+                let call = &block.calls[op.imm as usize];
+                if let Err(trap) = call.effect(frame, memory, mmu, reservation, state) {
+                    let Callee::Atomic { exit, .. } = call.callee else {
+                        unreachable!("only an instruction of A refuses its access");
+                    };
+                    *pending = Some(trap);
+                    return exit;
+                }
                 continue;
             }
             _ => {}
@@ -1277,6 +1243,107 @@ fn extend(value: u64, len: usize) -> u64 {
     }
 }
 
+/// Run the instruction of A `m` with the address `vaddr` and the operand
+/// `source` (phase 3c C2, H1a: an effect of its block, `Callee::Atomic`):
+/// the value of `rd`, or the exception that it raises.
+///
+/// The order of the model: for `lr` and `sc` the alignment first (a
+/// misaligned one is an access fault, `misaligned.lrsc`), then the
+/// translation and PMP; for an AMO the translation, then the alignment
+/// (the `amo` of the RAM region of `rv64-3b.json`); then the access. An
+/// `sc` that does not match the reservation writes nothing and gives 1, and
+/// every `sc` that retires ends the reservation.
+fn atomic<M: Memory>(
+    memory: &mut M,
+    mmu: &mut Mmu,
+    state: &State,
+    reservation: &mut Option<Reservation>,
+    m: Mnemonic,
+    vaddr: u64,
+    source: u64,
+) -> Result<u64, Trap> {
+    use Mnemonic::*;
+    let len = usize::from(lift::atomic::bytes(m));
+    let kind = match m {
+        LrW | LrD => Kind::Load,
+        ScW | ScD => Kind::Store,
+        _ => Kind::Amo,
+    };
+    // A misaligned `lr` or `sc` faults before its translation
+    // (`misaligned.lrsc`); a misaligned AMO is translated first, and then
+    // the RAM region refuses it (its `amo` of `misaligned_exceptions`).
+    let misaligned = !vaddr.is_multiple_of(len as u64);
+    if misaligned && kind != Kind::Amo {
+        return Err(mmu::access_fault(kind, vaddr));
+    }
+    let privilege = mmu::data_privilege(state);
+    let address = mmu
+        .translate(memory, state, vaddr, len as u64, kind, privilege)?
+        .address;
+    if misaligned {
+        return Err(mmu::access_fault(kind, vaddr));
+    }
+    let fault = mmu::access_fault(kind, vaddr);
+    Ok(match m {
+        LrW | LrD => {
+            let mut buffer = [0u8; 8];
+            let generation = memory
+                .load_reserved(address, &mut buffer[..len])
+                .map_err(|_| fault)?;
+            *reservation = Some(Reservation {
+                address,
+                len,
+                generation,
+                value: buffer,
+            });
+            extend(u64::from_le_bytes(buffer), len)
+        }
+        ScW | ScD => {
+            let bytes = source.to_le_bytes();
+            let held = reservation.filter(|held| held.set() == address & !(RESERVATION_SET - 1));
+            let stored = match held {
+                // Without a reservation the model still checks the access
+                // (`phys_access_check`): memory that is not RAM reserves
+                // nothing, and the `sc` faults.
+                None => {
+                    let ram = memory.ram_bounds(address).is_some_and(|(low, high)| {
+                        low <= address && address + len as u64 - 1 <= high
+                    });
+                    if !ram {
+                        return Err(fault);
+                    }
+                    false
+                }
+                // The `sc` of its own `lr`: no stamped write reached the
+                // granules, and then one compare and exchange of the host
+                // against the value of the `lr`. Another hart writes RAM
+                // straight and moves no stamp (card S3), so the exchange is
+                // what fails the `sc` after its store (C10); one that wrote
+                // the same value back is taken as made before the `lr`, as
+                // for aarch64 (card #1232).
+                Some(held) if held.address == address && held.len == len => {
+                    memory_intact(memory, &held)
+                        && memory
+                            .compare_and_store(address, &held.value[..len], &bytes[..len])
+                            .map_err(|_| fault)?
+                }
+                Some(held) => memory
+                    .store_conditional(address, &bytes[..len], held.generation)
+                    .map_err(|_| fault)?,
+            };
+            *reservation = None;
+            u64::from(!stored)
+        }
+        m => {
+            let old = own_write(memory, reservation, |memory| {
+                amo(memory, m, address, source, len)
+            })
+            .ok_or(fault)?;
+            extend(old, len)
+        }
+    })
+}
+
 /// The AMO `m` of `len` bytes at `address` with the operand `source`: the
 /// old value, zero-extended, after the new one is in memory. One
 /// compare-and-store against the writes of every other hart, again until
@@ -1400,6 +1467,7 @@ fn lower(
     let mut calls = Vec::new();
     let mut roots = Vec::new();
     let mut last = None;
+    let mut atomic = false;
     for event in &block.events {
         roots.clear();
         match event {
@@ -1422,6 +1490,16 @@ fn lower(
                 roots.extend([*address, *value]);
                 exit_roots(&block.exits[*error], &mut roots);
             }
+            Event::AtomicMemory {
+                address,
+                operands,
+                error,
+                ..
+            } => {
+                roots.extend([*address, operands[0]]);
+                exit_roots(&block.exits[*error], &mut roots);
+            }
+            Event::Call { args, .. } => roots.extend(args.iter().copied()),
             Event::Exit(exit) => exit_roots(&block.exits[*exit], &mut roots),
             other => unreachable!("an event that the lifters do not make: {other:?}"),
         }
@@ -1474,6 +1552,49 @@ fn lower(
                 let (a, b) = (lowering.word(*address), lowering.word(*value));
                 lowering.effect(code, 0, 0, a, b, *error as u64);
             }
+            Event::AtomicMemory {
+                address,
+                operands,
+                op,
+                result,
+                error,
+                ..
+            } => {
+                atomic = true;
+                lowering.effect(Code::Call, 0, 0, 0, 0, calls.len() as u64);
+                calls.push(Call {
+                    callee: Callee::Atomic {
+                        mnemonic: lift::atomic::MNEMONICS[usize::from(*op)],
+                        exit: *error,
+                    },
+                    args: vec![lowering.place(*address), lowering.place(operands[0])],
+                    result: Some(lowering.place(*result)),
+                    mask: u128::from(u64::MAX),
+                });
+            }
+            Event::Call {
+                helper,
+                args,
+                results,
+            } => {
+                let callee = if std::ptr::eq(helper.0, &crate::helpers::FENCE) {
+                    Callee::Fence
+                } else if std::ptr::eq(helper.0, &crate::helpers::CSR_READ) {
+                    let number = graph
+                        .literal(args[0])
+                        .expect("the number of a CSR read is a constant");
+                    Callee::Csr(number as u16)
+                } else {
+                    unreachable!("an ordered helper that the lifters do not call");
+                };
+                lowering.effect(Code::Call, 0, 0, 0, 0, calls.len() as u64);
+                calls.push(Call {
+                    callee,
+                    args: Vec::new(),
+                    result: results.first().map(|result| lowering.place(*result)),
+                    mask: u128::from(u64::MAX),
+                });
+            }
             Event::Exit(exit) => {
                 last = Some(*exit);
                 break;
@@ -1493,8 +1614,9 @@ fn lower(
                 .collect(),
             next: match &exit.next {
                 Next::Pc(scalar) => LoweredNext::Pc(lowering.place(*scalar)),
-                Next::Stop { pc, stop, .. } => LoweredNext::Stop {
-                    pc: *pc,
+                Next::Relative(scalar) => LoweredNext::Relative(lowering.place(*scalar)),
+                Next::Stop { distance, stop, .. } => LoweredNext::Stop {
+                    distance: *distance,
                     stop: *stop,
                 },
             },
@@ -1515,7 +1637,7 @@ fn lower(
         }
     }
     let in_frame_call =
-        |call: &Call| call.args.iter().copied().all(in_frame) && in_frame(call.result);
+        |call: &Call| call.args.iter().copied().all(in_frame) && call.result.is_none_or(in_frame);
     assert!(
         calls.iter().all(in_frame_call),
         "a helper call outside its frame"
@@ -1536,6 +1658,7 @@ fn lower(
         fence: false,
         watched: false,
         compiled: None,
+        atomic,
         runs: std::cell::Cell::new(0),
     }
 }
@@ -1543,7 +1666,7 @@ fn lower(
 fn exit_roots(exit: &lift::RvExit, roots: &mut Vec<ScalarId>) {
     roots.extend(exit.writeback.writes.iter().map(|(_, scalar)| *scalar));
     match &exit.next {
-        Next::Pc(scalar) => roots.push(*scalar),
+        Next::Pc(scalar) | Next::Relative(scalar) => roots.push(*scalar),
         Next::Stop { .. } => {}
     }
 }
@@ -1577,9 +1700,9 @@ fn emit(
                 };
                 lowering.effect(Code::Call, 0, 0, 0, 0, calls.len() as u64);
                 calls.push(Call {
-                    function,
+                    callee: Callee::Pure(function),
                     args: args.iter().map(|arg| lowering.place(*arg)).collect(),
-                    result: lowering.place(id),
+                    result: Some(lowering.place(id)),
                     mask,
                 });
             }

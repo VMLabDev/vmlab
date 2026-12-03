@@ -4,16 +4,17 @@
 //!
 //! Sources read: none. This file holds no instruction semantics.
 
-use crate::state::{F0, FCSR_SLOT, MSTATUS_SLOT, REGISTER_FILE, SLOTS};
+use crate::state::Privilege;
+use crate::state::{F0, FCSR_SLOT, MSTATUS_SLOT, PC_SLOT, REGISTER_FILE, SLOTS};
 use vmlab_hv_tcg_ir::native::block::{BlockOf, Event, ExitId, ExitScalars};
 use vmlab_hv_tcg_ir::native::regfile::Writeback;
-use vmlab_hv_tcg_ir::native::{Binary, Helper, ScalarId, ScalarType, Unary};
+use vmlab_hv_tcg_ir::native::{Binary, Helper, HelperRef, ScalarId, ScalarType, Unary};
 
 const B64: ScalarType = ScalarType::Bits(64);
 
 /// Why a block leaves to the loop instead of to the next PC: what the core
 /// does not run in the graph (G3d). The loop takes the trap of `Ecall`,
-/// `Ebreak`, `Illegal` and `AccessFault`, and runs `System` and `Atomic`.
+/// `Ebreak`, `Illegal` and `AccessFault`, and runs `System`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
     Ecall,
@@ -23,31 +24,33 @@ pub enum Stop {
     /// mode is `frm` with a reserved value, which the model makes an
     /// Illegal Instruction too.
     Illegal(u32),
-    /// A CSR access other than to `fflags`, `frm` and `fcsr`, `mret`,
-    /// `sret`, `wfi`, `sfence.vma`, or a `fence` that orders stores before
-    /// loads, with its bits: the loop runs it as one step in Rust (cards C4
-    /// and C10).
+    /// A CSR access that the block does not make itself (`lift`), `mret`,
+    /// `sret`, `wfi` or `sfence.vma`, with its bits: the loop runs it as
+    /// one step in Rust (cards C4 and C10, phase 3c C2).
     System(u32),
-    /// An instruction of A (`lr`, `sc`, an AMO), with its bits. The block
-    /// ends before it, and the run loop runs it as one step in Rust (G9):
-    /// the loop never returns this stop.
-    Atomic(u32),
-    /// A load or a store that the translation, PMP or the memory refused.
-    /// The loop holds the exception, with its `xtval`.
+    /// A load, a store or an instruction of A that the translation, PMP or
+    /// the memory refused. The loop holds the exception, with its `xtval`.
     AccessFault {
         store: bool,
     },
 }
 
-/// Where a block goes when it leaves through an exit.
+/// Where a block goes when it leaves through an exit. No block holds its
+/// own virtual address (phase 3c H3a): one translation serves its physical
+/// code at every virtual address that maps it, so every PC that the block
+/// knows is a distance from the PC at its entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Next {
-    /// The next PC.
+    /// The next PC, computed from the registers (`jalr`).
     Pc(ScalarId),
-    /// The instruction at `pc` is not run, and the loop stops there. A
-    /// fault carries the address in `address`.
+    /// The next PC as its distance from the entry of the block: a constant,
+    /// or a select of two (a conditional branch).
+    Relative(ScalarId),
+    /// The instruction `distance` bytes from the entry of the block is not
+    /// run, and the loop stops there. A fault carries the address in
+    /// `address`.
     Stop {
-        pc: u64,
+        distance: u64,
         stop: Stop,
         address: Option<ScalarId>,
     },
@@ -66,7 +69,7 @@ impl ExitScalars for RvExit {
     fn for_each_scalar(&mut self, visit: &mut dyn FnMut(&mut ScalarId)) {
         self.writeback.for_each_scalar(visit);
         match &mut self.next {
-            Next::Pc(scalar) => visit(scalar),
+            Next::Pc(scalar) | Next::Relative(scalar) => visit(scalar),
             Next::Stop { address, .. } => {
                 if let Some(address) = address {
                     visit(address);
@@ -82,8 +85,14 @@ pub struct Builder {
     /// written.
     current: [Option<ScalarId>; SLOTS],
     written: [bool; SLOTS],
-    /// The address of the instruction that is being lifted.
+    /// The address of the instruction that is being lifted, as the loop
+    /// asked for the block: only its distance from `entry` goes into the
+    /// block (H3a).
     pub pc: u64,
+    /// The address of the first instruction of the block.
+    entry: u64,
+    /// The input of the PC at the entry, once read.
+    entry_pc: Option<ScalarId>,
     /// Its length in bytes.
     pub len: u8,
     /// The instructions before it that are complete.
@@ -98,6 +107,9 @@ pub struct Builder {
     /// a helper call and does not end the block. `None`: it ends the block
     /// as every other CSR access does.
     pub time: Option<u64>,
+    /// The privilege of the context of the block, which the CSR reads
+    /// inside it are checked against (phase 3c C2, H1c).
+    pub privilege: Privilege,
     effects: usize,
 }
 
@@ -108,11 +120,14 @@ impl Builder {
             current: [None; SLOTS],
             written: [false; SLOTS],
             pc: entry,
+            entry,
+            entry_pc: None,
             len: 4,
             completed: 0,
             ended: false,
             fp_checked: false,
             time: None,
+            privilege: Privilege::Machine,
             effects: 0,
         }
     }
@@ -130,6 +145,32 @@ impl Builder {
     fn set_slot(&mut self, slot: usize, value: ScalarId) {
         self.current[slot] = Some(value);
         self.written[slot] = true;
+    }
+
+    /// The address `va` of the code of the block, as the block computes it:
+    /// the PC at its entry plus the distance (H3a).
+    pub fn code_address(&mut self, va: u64) -> ScalarId {
+        let entry = match self.entry_pc {
+            Some(entry) => entry,
+            None => {
+                let entry = REGISTER_FILE.read(&mut self.block.graph, PC_SLOT);
+                self.entry_pc = Some(entry);
+                entry
+            }
+        };
+        let distance = va.wrapping_sub(self.entry);
+        if distance == 0 {
+            return entry;
+        }
+        let distance = self.constant(distance);
+        self.bin(Binary::Add, entry, distance)
+    }
+
+    /// The distance from the entry of the block to the address `delta`
+    /// bytes from the instruction that is being lifted, as a constant: a
+    /// next PC of `Next::Relative`.
+    pub fn distance(&mut self, delta: u64) -> ScalarId {
+        self.constant(self.pc.wrapping_add(delta).wrapping_sub(self.entry))
     }
 
     /// The value of `xn`. `x0` is the constant zero (G3b).
@@ -297,7 +338,7 @@ impl Builder {
         let exit = RvExit {
             writeback: self.writeback(),
             next: Next::Stop {
-                pc: self.pc,
+                distance: self.pc.wrapping_sub(self.entry),
                 stop,
                 address,
             },
@@ -315,32 +356,47 @@ impl Builder {
 
     /// End the block after this instruction, at the PC `next`.
     pub fn jump(&mut self, next: ScalarId) {
-        let exit = RvExit {
-            writeback: self.writeback(),
-            next: Next::Pc(next),
-            completed: self.completed + 1,
-        };
-        let exit = self.block.exit(exit);
-        self.block.events.push(Event::Exit(exit));
-        self.ended = true;
+        self.end(Next::Pc(next), self.completed + 1);
+    }
+
+    /// End the block after this instruction, at the PC `distance` bytes
+    /// from the entry of the block (`distance`).
+    pub fn jump_relative(&mut self, distance: ScalarId) {
+        self.end(Next::Relative(distance), self.completed + 1);
+    }
+
+    /// End the block after this instruction, at the next instruction.
+    pub fn jump_next(&mut self) {
+        let next = self.fall_through();
+        self.jump_relative(next);
     }
 
     /// End the block before the instruction at `pc`, which is the next PC.
     pub fn leave(&mut self, pc: u64) {
-        let next = self.constant(pc);
+        let next = self.constant(pc.wrapping_sub(self.entry));
+        self.end(Next::Relative(next), self.completed);
+    }
+
+    fn end(&mut self, next: Next, completed: u32) {
         let exit = RvExit {
             writeback: self.writeback(),
-            next: Next::Pc(next),
-            completed: self.completed,
+            next,
+            completed,
         };
         let exit = self.block.exit(exit);
         self.block.events.push(Event::Exit(exit));
         self.ended = true;
     }
 
-    /// The address of the next instruction.
+    /// The distance from the entry of the block to the next instruction.
     pub fn fall_through(&mut self) -> ScalarId {
-        self.constant(self.pc.wrapping_add(u64::from(self.len)))
+        self.distance(u64::from(self.len))
+    }
+
+    /// The address of the next instruction, as a register value: the link
+    /// of `jal` and `jalr`.
+    pub fn link(&mut self) -> ScalarId {
+        self.code_address(self.pc.wrapping_add(u64::from(self.len)))
     }
 
     /// A load of `bytes` bytes at `address`: its zero-extended value. A
@@ -375,5 +431,52 @@ impl Builder {
             error,
             invalidated: error,
         });
+    }
+
+    /// The instruction of A that `op` names (`atomic::MNEMONICS`), of
+    /// `bytes` bytes at the address `address` with the operand `source`, as
+    /// one effect of the block (phase 3c C2, H1a): the value that `rd`
+    /// gets. A refused access, or a misaligned one, stops the block at this
+    /// instruction with the exception that the effect gives.
+    pub fn atomic(
+        &mut self,
+        address: ScalarId,
+        source: ScalarId,
+        bytes: u8,
+        op: u8,
+        store: bool,
+    ) -> ScalarId {
+        let error = self.stop_exit(Stop::AccessFault { store }, Some(address));
+        let result = self.block.graph.effect(self.effects, B64);
+        self.effects += 1;
+        self.block.events.push(Event::AtomicMemory {
+            address,
+            operands: [source, source],
+            bytes,
+            op,
+            result,
+            error,
+            invalidated: error,
+        });
+        result
+    }
+
+    /// The ordered helper `helper` on `args`, at its place among the
+    /// events: its 64-bit result when it has one.
+    pub fn ordered(&mut self, helper: &'static Helper, args: &[ScalarId]) -> Option<ScalarId> {
+        let results: Vec<ScalarId> = (0..helper.results)
+            .map(|_| {
+                let result = self.block.graph.effect(self.effects, B64);
+                self.effects += 1;
+                result
+            })
+            .collect();
+        let first = results.first().copied();
+        self.block.events.push(Event::Call {
+            helper: HelperRef(helper),
+            args: args.to_vec(),
+            results,
+        });
+        first
     }
 }

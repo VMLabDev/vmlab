@@ -52,8 +52,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WindowFromPoint,
 };
 
-use super::capture::{Capture, Capturer};
+use super::capture::{Capture, Capturer, StartError};
 use super::device::{self, Device};
+use crate::appwin::capture_retry_deadline;
 use crate::appwin::lines::{Changed, FromHelper, Opened, ToHelper};
 use crate::appwin::region::{
     Desktop, FOCUSED, Geometry, MINIMIZED, POPUP, Published, Refusal, SUSPENDED, VISIBLE, Window,
@@ -160,6 +161,8 @@ struct Helper {
     /// The duplicated job handle of each app session.
     jobs: BTreeMap<u32, HANDLE>,
     served: BTreeMap<u64, Served>,
+    /// Windows waiting for WGC to accept them, with their retry deadlines.
+    pending_capture: BTreeMap<u64, Instant>,
     /// Windows refused a slot, retried when another window closes.
     refused: BTreeSet<u64>,
     /// Windows of an app session already said to be not served.
@@ -212,6 +215,7 @@ impl Helper {
             tracker: Tracker::default(),
             jobs: BTreeMap::new(),
             served: BTreeMap::new(),
+            pending_capture: BTreeMap::new(),
             refused: BTreeSet::new(),
             unserved: BTreeSet::new(),
             suspended: false,
@@ -338,8 +342,22 @@ impl Helper {
                         send(replies, &FromHelper::Log(note))?;
                     }
                     let changes = self.tracker.update(list, now);
+                    let pending: Vec<_> = self
+                        .pending_capture
+                        .iter()
+                        .map(|(&hwnd, &deadline)| (hwnd, deadline))
+                        .collect();
                     for change in changes {
                         self.apply(change, replies)?;
+                    }
+                    // The list runs on a timer even without WinEvents. Apply
+                    // closes first so a vanished window is never retried.
+                    for (hwnd, deadline) in pending {
+                        if self.pending_capture.get(&hwnd) == Some(&deadline)
+                            && let Some(session) = self.tracker.get(hwnd).and_then(|w| w.session)
+                        {
+                            self.apply(Change::Opened { hwnd, session }, replies)?;
+                        }
                     }
                 }
                 self.place_all();
@@ -571,6 +589,7 @@ impl Helper {
     fn apply(&mut self, change: Change, replies: &mut File) -> Result<(), String> {
         match change {
             Change::Opened { hwnd, session } => {
+                let previous_deadline = self.pending_capture.remove(&hwnd);
                 if self.refused.contains(&hwnd) {
                     return Ok(());
                 }
@@ -604,7 +623,7 @@ impl Helper {
                 // Windows.Graphics.Capture refuses popups: theirs is the
                 // screen at their bounds, where they are on top (P2).
                 let started = if seen.popup {
-                    Capture::screen(hwnd as *mut c_void)
+                    Capture::screen(hwnd as *mut c_void).map_err(StartError::Other)
                 } else {
                     self.capturer.start(hwnd as *mut c_void)
                 };
@@ -612,8 +631,20 @@ impl Helper {
                     Ok(capture) => capture,
                     Err(e) => {
                         self.writer.free(window);
+                        let message = match e {
+                            StartError::WindowNotCapturable(message) => {
+                                if let Some(deadline) =
+                                    capture_retry_deadline(previous_deadline, Instant::now())
+                                {
+                                    self.pending_capture.insert(hwnd, deadline);
+                                    return Ok(());
+                                }
+                                message
+                            }
+                            StartError::Other(message) => message,
+                        };
                         self.refused.insert(hwnd);
-                        return send(replies, &refuse(format!("capture: {e}")));
+                        return send(replies, &refuse(format!("capture: {message}")));
                     }
                 };
                 if !capture.cursor_off {
@@ -677,6 +708,7 @@ impl Helper {
                 }
             }
             Change::Closed { hwnd, session } => {
+                self.pending_capture.remove(&hwnd);
                 self.refused.remove(&hwnd);
                 if let Some(served) = self.served.remove(&hwnd) {
                     let id = served.window.id();
