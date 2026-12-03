@@ -591,6 +591,22 @@ when the low 13 bits equal 1, so the bit count remains zero with that
 configuration. The Pi 4B reached the same point before and after the
 DWC2 change.
 
+Card #1577 fixed the RNG200 enable check in `dd942686c`. Bits 12:0
+form the enable field. The Raspberry Pi kernel sets the field to
+`0x1fff` and the divider in bits 14:13 to 3, yielding `0x7fff`.
+The device test checks that the first read of the total bit count after
+this write exceeds 16.
+[Raspberry Pi kernel driver](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/char/hw_random/iproc-rng200.c)
+
+Card #1579 verified the fix on helios at `7843a9017`. The pinned
+`2026-10-06-raspios-trixie-arm64-lite` image booted on a Pi 4B with
+2048 MiB and one vCPU. The test used the firmware stage, a qcow2 overlay
+on the published image and the default image command line, with no NIC
+or agent port. The serial log showed one active CPU, RNG200 registration
+and the login prompt on `ttyAMA0`. The S1 test
+`raspberry_pi_os_lite_reaches_login_on_the_pi_4b_with_one_vcpu`
+passed in 107.40 s, including shutdown over the control socket.
+
 The lockstep: `just tcg-a64-window-lockstep <dir> 0 20000000 cortex-a53
 raspi3b` (and `raspi4b`), 20 million instructions a window at most, JIT on,
 the example built at `48a5dbca` and `vmlab-hv` at `79ea3885` (the writer is
