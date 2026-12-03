@@ -203,7 +203,7 @@ impl BusDevice for Pinctrl {
         // The data bit of a driven pin that is not an output is its level.
         for (index, byte) in data.iter_mut().enumerate() {
             let at = offset + index as u64;
-            if at >= IRQ_BASE || at % 4 != 0 {
+            if at >= IRQ_BASE || !at.is_multiple_of(4) {
                 continue;
             }
             let pin = (at / 4) as u32;
