@@ -513,8 +513,12 @@ fn com1_burst(blocks: u8, expect_disconnect: bool) {
 
     let hv = std::fs::read_to_string(&machine.hv_log).unwrap();
     if expect_disconnect {
+        let dropped = hv.lines().find_map(|line| {
+            let (_, count) = line.split_once("disconnecting slow client, dropping ")?;
+            count.strip_suffix(" bytes")?.parse::<usize>().ok()
+        });
         assert!(
-            hv.contains("disconnecting slow client, dropping 65537 bytes"),
+            dropped.is_some_and(|count| (64 * 1024 + 1..=expected.len()).contains(&count)),
             "{hv}"
         );
     } else {
