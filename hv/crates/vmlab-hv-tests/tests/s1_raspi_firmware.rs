@@ -567,7 +567,10 @@ fn raspberry_pi_os_lite_reaches_login_on_the_pi_4b_with_one_vcpu() {
     let run = boot(&image, &PI4B, BootTest::SingleCpuLogin);
     assert_common(&run.first, &PI4B);
     assert!(run.first.contains("SMP: Total of 1 processors activated."));
-    assert!(run.first.contains("iproc-rng200 fe104000.rng: hwrng registered"));
+    assert!(
+        run.first
+            .contains("iproc-rng200 fe104000.rng: hwrng registered")
+    );
 }
 
 /// The Raspberry Pi OS Lite boot of `board`, or `None` when the test
