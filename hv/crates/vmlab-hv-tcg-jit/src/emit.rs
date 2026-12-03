@@ -106,6 +106,10 @@ pub struct Effect {
     /// A pure helper that compiled code calls with its arguments in
     /// registers, in place of `direct` and of the thunk (3e DESIGN.md J13).
     pub registers: Option<Registers>,
+    /// A full fence of the host in place of the call: an `mfence` inline,
+    /// no thunk and no function (riscv64 3c H1b). It reads and writes no
+    /// word and never leaves the block.
+    pub fence: bool,
 }
 
 /// A pure helper call whose words go to the function in the argument
@@ -1210,6 +1214,10 @@ impl Emitter<'_> {
         } else {
             None
         };
+        if call.is_some_and(|call| call.fence) {
+            self.asm.mfence();
+            return;
+        }
         let direct = call.and_then(|call| call.direct);
         let registers = call
             .and_then(|call| call.registers.as_ref())

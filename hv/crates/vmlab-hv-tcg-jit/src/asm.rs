@@ -597,6 +597,12 @@ impl Asm {
         self.byte(0xc3);
     }
 
+    /// `mfence`: every load and store before it is globally visible before
+    /// any after it.
+    pub fn mfence(&mut self) {
+        self.bytes(&[0x0f, 0xae, 0xf0]);
+    }
+
     fn fixup(&mut self, target: Target) {
         let at = self.code().len();
         let cold = self.in_cold;
@@ -936,6 +942,7 @@ mod tests {
         }
         add("jmp 0x2000".into(), &|a| a.jmp_absolute(0x2000));
         add("ret".into(), &|a| a.ret());
+        add("mfence".into(), &|a| a.mfence());
         cases
     }
 
