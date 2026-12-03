@@ -781,11 +781,18 @@ unsafe fn run_call<M: Memory>(env: &mut Env<M>, compiled: &mut Compiled, index: 
             if let Callee::Atomic { .. } = call.callee {
                 // A store of the hart keeps its reservation through the
                 // memory (`own_write`): from an `lr` on, the stores of the
-                // run go through the thunk, as for a run entered with one.
-                if reservation.is_some() && !env.context.is_null() {
+                // run go through the thunk, as for a run entered with one,
+                // and from the `sc` that ends it they are inline again.
+                if env.inline && !env.context.is_null() {
+                    let writes = if reservation.is_some() {
+                        jit::tlb::EMPTY_TABLE.as_ptr()
+                    } else {
+                        // SAFETY: as in `Env::look`.
+                        unsafe { &*env.fast }.table(env.level, true)
+                    };
                     // SAFETY: the context of the run, which compiled code
                     // reads the table from at each access.
-                    unsafe { (*env.context).writes = jit::tlb::EMPTY_TABLE.as_ptr() };
+                    unsafe { (*env.context).writes = writes };
                 }
                 env.look();
             }
