@@ -249,9 +249,10 @@ mod tests {
 
     #[test]
     fn apple_adapter_selectors_route_usb_attach_and_detach() {
-        for (verb, selector, expected_port, plugged) in
-            [("attach", "typec0", 0, true), ("detach", "typec1", 1, false)]
-        {
+        for (verb, selector, expected_port, plugged) in [
+            ("attach", "typec0", 0, true),
+            ("detach", "typec1", 1, false),
+        ] {
             let cli = crate::cli::Cli::try_parse_from(["vmlab", "usb", verb, "lab/mac", selector])
                 .unwrap();
             let crate::cli::Command::Usb { cmd } = cli.command else {
