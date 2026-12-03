@@ -50,6 +50,11 @@ install:
 guest-build arch='x86_64 aarch64':
 	./guest/build-asset.sh {{arch}}
 
+# Update an Alpine guest package pin and cache the APKs for both architectures
+[group('build')]
+assets-repin package='linux-virt':
+	bash guest/repin-asset.sh {{quote(package)}}
+
 # Build the vmlab-agent guest binaries (all targets; missing toolchains skip)
 [group('build')]
 agent-build target='':
