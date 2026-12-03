@@ -38,7 +38,7 @@ fn program() -> Vec<u32> {
         sfence(0, 0),
         sfence(5, 0),
         addi(12, 0, 2),
-        // An AMO at the end of a block.
+        // An AMO, inside its block since phase 3c C2: no stop.
         amoadd_d(13, 12, 5),
         // x6 counts down; `bne x6, x0, -32` goes back to the start.
         addi(6, 6, 0xfff),
@@ -78,12 +78,12 @@ fn the_stops_are_counted_by_kind_at_a_block_head_and_at_its_end() {
         assert_eq!(head(StopKind::SfenceVma), 6, "jit {jit}");
         assert_eq!(end(StopKind::SfenceVma), 0, "jit {jit}");
         assert_eq!(head(StopKind::Amo), 0, "jit {jit}");
-        assert_eq!(end(StopKind::Amo), 3, "jit {jit}");
+        assert_eq!(end(StopKind::Amo), 0, "jit {jit}");
         // The `ecall` that ends the run follows the branch in its block.
         assert_eq!(head(StopKind::Ecall) + end(StopKind::Ecall), 1, "jit {jit}");
         assert_eq!(
             stats.stops_head.iter().chain(&stats.stops_end).sum::<u64>(),
-            16,
+            13,
             "jit {jit}"
         );
         assert_eq!(stats.csr_reads.top(4), vec![(0xf14, 3)], "jit {jit}");
@@ -105,12 +105,15 @@ fn the_stops_are_counted_by_kind_at_a_block_head_and_at_its_end() {
         assert!(histogram[1] >= 1, "jit {jit}: {histogram:?}");
         if jit {
             assert!(stats.compiles > 0, "the JIT compiled the loop");
+            // Every block of the loop is compiled, and a stop at a block
+            // head runs without a block of its own (phase 3c C2, H1d).
+            assert_eq!(stats.interpreted_blocks, 0, "{}", cpu.jit_line(false));
         } else {
             assert_eq!(stats.compiles, 0);
-            // The 15 stops that retired ran in the loop, the rest in the
+            // The 12 stops that retired ran in the loop, the rest in the
             // interpreter.
             assert_eq!(
-                stats.interpreted_instructions + 15,
+                stats.interpreted_instructions + 12,
                 cpu.executed,
                 "the interpreter ran every other instruction"
             );

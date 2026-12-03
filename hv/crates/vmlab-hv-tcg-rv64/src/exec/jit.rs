@@ -24,9 +24,12 @@
 //!   (`serve`, `run::serve`). A block that ends at `fence.i` goes to no
 //!   block itself.
 //! - G8d. The helpers of a block (the FP operations and `time`) are direct
-//!   calls of compiled code (`pure_call`). The AMOs, `lr` and `sc` end
-//!   their block and run in the loop: the loop runs them as one step, and
-//!   a stop leaves compiled code once per AMO.
+//!   calls of compiled code (`pure_call`). Since phase 3c C2 (H1) so are
+//!   the AMOs, `lr` and `sc` and the CSR reads of `lift::csr_in_block`
+//!   (`effect_call`, the function the interpreter runs too), an access
+//!   that an instruction of A had refused leaving the block through the
+//!   exit of that instruction; the store-before-load `fence` is an
+//!   `mfence` inline (`jit::Effect::fence`).
 //! - G8e. No flag maps: a compare-and-branch of riscv64 is the select of the
 //!   next PC that the emitter compiles as host flags.
 //! - G8f. The code mark (`code_mark`): a write that ends translated code
@@ -49,7 +52,7 @@
 
 use super::check::{self, CHECK_RUNS, Event, Logged};
 use super::{
-    BLOCK_LIMIT, Cpu, LoweredNext, Outcome, Translated, access, access_bytes, is_load, mmu,
+    BLOCK_LIMIT, Callee, Cpu, LoweredNext, Outcome, Translated, access, access_bytes, is_load, mmu,
 };
 use crate::csr::{self, mstatus};
 use crate::pmp::Kind;
@@ -341,7 +344,12 @@ fn words(place: Place) -> impl Iterator<Item = Slot> {
 /// Compile the block `owner`, entered at `pc` in the context `key`.
 /// `None`: a block that the JIT does not take (one that ends at its first
 /// instruction, or whose frame has no room for the words of its next PC).
-fn compile(jit: &mut jit::Jit, owner: &Translated, pc: u64, key: u32) -> Option<Box<Compiled>> {
+fn compile<M: Memory>(
+    jit: &mut jit::Jit,
+    owner: &Translated,
+    pc: u64,
+    key: u32,
+) -> Option<Box<Compiled>> {
     let last = &owner.exits[owner.last];
     if last.completed == 0 {
         return None;
@@ -393,11 +401,25 @@ fn compile(jit: &mut jit::Jit, owner: &Translated, pc: u64, key: u32) -> Option<
         .calls
         .iter()
         .enumerate()
-        .map(|(index, call)| jit::Effect {
-            reads: call.args.iter().copied().flat_map(words).collect(),
-            writes: words(call.result).collect(),
-            direct: Some((pure_call as jit::Thunk as usize as u64, index as u64)),
-            ..jit::Effect::default()
+        .map(|(index, call)| {
+            let (function, leave) = match call.callee {
+                Callee::Pure(_) => (pure_call as jit::Thunk, None),
+                Callee::Atomic { exit, .. } => (effect_call::<M> as jit::Thunk, Some(exit as u32)),
+                Callee::Csr(_) => (effect_call::<M> as jit::Thunk, None),
+                Callee::Fence => {
+                    return jit::Effect {
+                        fence: true,
+                        ..jit::Effect::default()
+                    };
+                }
+            };
+            jit::Effect {
+                reads: call.args.iter().copied().flat_map(words).collect(),
+                writes: call.result.into_iter().flat_map(words).collect(),
+                leave,
+                direct: Some((function as usize as u64, index as u64)),
+                ..jit::Effect::default()
+            }
         })
         .collect();
     let tag: *mut Compiled = &mut *compiled;
@@ -455,7 +477,7 @@ fn relative(
     let writes = |op: &Op| -> Option<Place> {
         match op.code {
             Code::Generic => Some(owner.generics[op.imm as usize].dst()),
-            Code::Call => Some(owner.calls[op.imm as usize].result),
+            Code::Call => owner.calls[op.imm as usize].result,
             Code::Guard | Code::Store1 | Code::Store2 | Code::Store4 | Code::Store8 => None,
             Code::Widen => Some(Place {
                 slot: op.dst,
@@ -659,10 +681,8 @@ unsafe extern "sysv64" fn thunk<M: Memory>(env: *mut c_void, index: u64, tag: *m
     }
     match op.code {
         Code::Guard => LEAVE + op.imm,
-        Code::Call => {
-            owner.calls[op.imm as usize].run(frame);
-            0
-        }
+        // SAFETY: as above.
+        Code::Call => unsafe { run_call(env, compiled, op.imm as usize) },
         _ => {
             let address = frame[usize::from(op.a)];
             // SAFETY: as in `Env::look`.
@@ -718,6 +738,74 @@ unsafe extern "sysv64" fn pure_call(_env: *mut c_void, index: u64, tag: *mut c_v
     let owner = unsafe { &*compiled.owner };
     owner.calls[index as usize].run(&mut compiled.frame);
     0
+}
+
+/// A call of compiled code that is an effect of the block (phase 3c C2,
+/// H1): an instruction of A or a CSR read, `index` the call in the block.
+///
+/// # Safety
+/// As for `thunk`.
+unsafe extern "sysv64" fn effect_call<M: Memory>(
+    env: *mut c_void,
+    index: u64,
+    tag: *mut c_void,
+) -> u64 {
+    // SAFETY: the caller's promise.
+    let (env, compiled) = unsafe { (&mut *env.cast::<Env<M>>(), &mut *tag.cast::<Compiled>()) };
+    // SAFETY: as above.
+    unsafe { run_call(env, compiled, index as usize) }
+}
+
+/// Run the call `index` of the block of `compiled` on its frame, as the
+/// interpreter does (`Call::effect`): 0, or `LEAVE` and the exit of an
+/// instruction of A whose access was refused, with its exception in
+/// `env.failed`.
+///
+/// # Safety
+/// As for `thunk`: `compiled` is the block whose code runs.
+unsafe fn run_call<M: Memory>(env: &mut Env<M>, compiled: &mut Compiled, index: usize) -> u64 {
+    // SAFETY: the block lives in the store while its code runs.
+    let owner = unsafe { &*compiled.owner };
+    let call = &owner.calls[index];
+    // SAFETY: as in `Env::look`.
+    let (memory, mmu, state, reservation) = unsafe {
+        (
+            &mut *env.memory,
+            &mut *env.mmu,
+            &*env.state,
+            &mut *env.reservation,
+        )
+    };
+    match call.effect(&mut compiled.frame, memory, mmu, reservation, state) {
+        Ok(()) => {
+            if let Callee::Atomic { .. } = call.callee {
+                // A store of the hart keeps its reservation through the
+                // memory (`own_write`): from an `lr` on, the stores of the
+                // run go through the thunk, as for a run entered with one,
+                // and from the `sc` that ends it they are inline again.
+                if env.inline && !env.context.is_null() {
+                    let writes = if reservation.is_some() {
+                        jit::tlb::EMPTY_TABLE.as_ptr()
+                    } else {
+                        // SAFETY: as in `Env::look`.
+                        unsafe { &*env.fast }.table(env.level, true)
+                    };
+                    // SAFETY: the context of the run, which compiled code
+                    // reads the table from at each access.
+                    unsafe { (*env.context).writes = writes };
+                }
+                env.look();
+            }
+            0
+        }
+        Err(trap) => {
+            env.failed = Some(trap);
+            match call.callee {
+                Callee::Atomic { exit, .. } => LEAVE + exit as u64,
+                _ => HOST_ERROR,
+            }
+        }
+    }
 }
 
 /// Serve a miss of the jump cache from the block store (3e card J10): the
@@ -852,7 +940,7 @@ impl<M: Memory> Cpu<M> {
             // so that it is not tried again.
             let owner: *const Translated = &**block;
             let started = std::time::Instant::now();
-            let made = compile(&mut forms.jit, block, key.0, key.3);
+            let made = compile::<M>(&mut forms.jit, block, key.0, key.3);
             self.stats.compile_ns += started.elapsed().as_nanos() as u64;
             self.stats.compiles += 1;
             block.compiled = Some(made.unwrap_or_else(|| {
@@ -866,6 +954,7 @@ impl<M: Memory> Cpu<M> {
                 })
             }));
         }
+        let block_atomic = block.atomic;
         let compiled: *mut Compiled = &mut **block.compiled.as_mut()?;
         // SAFETY: the block lives in the store for the whole run.
         let entry = unsafe { (*compiled).entry }?;
@@ -889,7 +978,9 @@ impl<M: Memory> Cpu<M> {
         // A checked run runs its block alone, from a copy of what the
         // interpreter starts from (O2).
         // SAFETY: as above.
-        let checked = self.jit_check && run::check_due(unsafe { &mut *compiled }, CHECK_RUNS);
+        let checked = self.jit_check
+            && !block_atomic
+            && run::check_due(unsafe { &mut *compiled }, CHECK_RUNS);
         let before = checked.then(|| (self.state.clone(), self.mmu.clone(), self.reservation));
         if self.jit_check {
             // The run and its replay read one value of `time`.
