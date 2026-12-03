@@ -367,6 +367,10 @@ The viewer:
   `agent_update` as the one delivery path. Capture needs WinRT, which
   `windows-sys` does not have. P0 picks between the `windows` crate and
   hand-written COM interfaces and reports the size of the agent binary (U5).
+  The helper says each step of its start in a `step` line before it begins
+  it, so a helper that never says `ready` names the step it hangs in. The
+  agent writes those lines, every helper start and end, and what a helper
+  says that is no window's to `appwin.log` beside its executable (#1556).
 - **H2. Capture is Windows.Graphics.Capture per window**
   (`CreateForWindow`), one frame pool per window, on a D3D11 device: the
   guest's GPU driver where it has one (virgl, Venus, win3d), WARP on a 2D

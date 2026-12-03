@@ -25,6 +25,9 @@ M = "win"
 TEMPLATE = "x86_64/windows-11/26100.1742.11"
 DISPLAY = ":98"
 GUEST_DIR = r"C:\Users\Public\e2e"
+# The agent's log of the capture helper (`appwin.log` beside the agent): each
+# start, each step of a start, and what the helper said.
+HELPER_LOG = r"C:\ProgramData\vmlab\appwin.log"
 PROGRAM = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
            "-File", GUEST_DIR + r"\e2eapp.ps1"]
 TITLE = "vmlab-e2e-console"
@@ -312,6 +315,28 @@ def console_p2(h, lab) -> bool:
         end_app(h, app)
 
 
+def evidence(h, lab) -> None:
+    """The guest's side of a failed feature, into the run's log while the
+    lab still exists: the agent's log of the capture helper and the agent
+    processes that run (a helper the agent ended and that is still there is
+    stuck in the kernel)."""
+    h.log.write(f"\n[{h.scenario}] evidence from the guest (the run logs each output)\n")
+    for argv in (["cmd.exe", "/c", "type", HELPER_LOG],
+                 ["tasklist", "/v", "/fo", "csv", "/fi", "IMAGENAME eq vmlab-agent.exe"]):
+        h.vmlab("exec", "--user", "SYSTEM", M, "--", *argv, cwd=lab, check=False, timeout=120)
+
+
+def with_evidence(h, lab, feature):
+    """`feature` that, when it fails, leaves the guest's evidence in the log."""
+    def step():
+        try:
+            return feature(h, lab)
+        except Exception:
+            evidence(h, lab)
+            raise
+    return step
+
+
 def run(h):
     try:
         stage_template(h)
@@ -323,9 +348,9 @@ def run(h):
     try:
         with h.lab(LAB) as lab:
             prepare(h, lab)
-            h.check("app.console", lambda: console(h, lab),
+            h.check("app.console", with_evidence(h, lab, console),
                     "title and picture, typed text, a click, a second surface, clipboard both ways, exit code")
-            h.check("app.console.p2", lambda: console_p2(h, lab),
+            h.check("app.console.p2", with_evidence(h, lab, console_p2),
                     "a context menu as a popup with a click, a host resize, a resize past the guest desktop")
     finally:
         stop(xvfb)

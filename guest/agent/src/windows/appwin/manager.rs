@@ -6,9 +6,10 @@
 //! channel's mode `console` (`console.rs`) is the user of this module.
 
 use std::collections::BTreeMap;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::ffi::OsStrExt;
+use std::path::PathBuf;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
@@ -49,11 +50,60 @@ use crate::windows::proc::Owned;
 
 /// How long a new helper may take to map the device and say `ready`.
 const READY: Duration = Duration::from_secs(20);
+/// How long a helper ended with `TerminateProcess` may take to go. One that
+/// takes longer is stuck in the kernel, most likely in a driver call.
+const ENDED: Duration = Duration::from_secs(5);
+/// The size past which `appwin.log` is moved to `appwin.log.1`.
+const LOG_LIMIT: u64 = 1 << 20;
+/// The name of the helper's log beside the agent's executable.
+pub const LOG_NAME: &str = "appwin.log";
 /// `JOB_OBJECT_QUERY`: all the helper needs of a session's job.
 const JOB_OBJECT_QUERY: u32 = 0x0004;
 
 fn os_failure(stage: &str) -> String {
     format!("{stage}: {}", std::io::Error::last_os_error())
+}
+
+fn log_path() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join(LOG_NAME))
+}
+
+/// One line of the capture helper's log, `appwin.log` beside the agent's
+/// executable (`C:\ProgramData\vmlab`): every start and end of a helper,
+/// each step of its start and every line it says that is not a window's.
+/// The service has no stderr, so this file is where a helper that failed or
+/// hung is read back (`vmlab exec ... type`).
+fn log(text: &str) {
+    eprintln!("vmlab-agent: capture helper: {text}");
+    static ONE_WRITER: Mutex<()> = Mutex::new(());
+    let _one = ONE_WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(path) = log_path() else {
+        return;
+    };
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_LIMIT) {
+        let _ = std::fs::rename(&path, path.with_extension("log.1"));
+    }
+    let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) else {
+        return;
+    };
+    // SAFETY: fills a plain structure.
+    let t = unsafe {
+        let mut t = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetSystemTime(&mut t);
+        t
+    };
+    let _ = writeln!(
+        file,
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z {text}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
+    );
+}
+
+/// Waits for an ended helper to go. `false` when it is still there after
+/// `ENDED`.
+fn gone(process: &Owned) -> bool {
+    // SAFETY: a live process handle of ours.
+    unsafe { WaitForSingleObject(process.0, ENDED.as_millis() as u32) == 0 }
 }
 
 /// The running helper.
@@ -80,6 +130,62 @@ struct Inner {
     windows: BTreeMap<u64, u32>,
     /// The helper's `ready` line, for whoever waits on a start.
     ready: Option<mpsc::Sender<Result<FromHelper, String>>>,
+    /// The last step of its start the starting helper said it began.
+    step: String,
+}
+
+/// A helper that `TerminateProcess` did not end within `ENDED`, and the step
+/// it was in. The next start says so, as such a helper is stuck in the
+/// kernel and may hold the window device.
+struct Lingering {
+    process: Owned,
+    pid: u32,
+    step: String,
+}
+
+static LINGERING: Mutex<Option<Lingering>> = Mutex::new(None);
+
+/// Ends a helper that did not start, waits for it to go, and says how it
+/// went: the end of the error of its start.
+fn end_failed_start(process: Owned, pid: u32, step: String) -> String {
+    // SAFETY: our own child.
+    unsafe { TerminateProcess(process.0, 1) };
+    let ended = gone(&process);
+    let reached = match step.is_empty() {
+        true => "it said no step of its start".to_string(),
+        false => format!("its last step: {step}"),
+    };
+    let how = match ended {
+        true => format!("{reached}; it was ended"),
+        false => format!(
+            "{reached}; it did not end within {} s of TerminateProcess, so it is stuck in \
+             the kernel (a driver call), and a guest restart ends it",
+            ENDED.as_secs()
+        ),
+    };
+    log(&format!("PID {pid} did not start: {how}"));
+    if !ended {
+        *LINGERING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Lingering { process, pid, step });
+    }
+    how
+}
+
+/// A note for the start of a new helper when one that was ended before is
+/// still there, `None` when there is none (any more).
+fn lingering() -> Option<String> {
+    let mut slot = LINGERING.lock().unwrap_or_else(|e| e.into_inner());
+    let old = slot.as_ref()?;
+    if gone(&old.process) {
+        log(&format!("PID {} ended at last", old.pid));
+        *slot = None;
+        return None;
+    }
+    let note = format!(
+        "the capture helper before it (PID {}) still runs after TerminateProcess, in the step: {}",
+        old.pid, old.step
+    );
+    log(&note);
+    Some(note)
 }
 
 static STATE: OnceLock<Arc<Mutex<Inner>>> = OnceLock::new();
@@ -332,7 +438,11 @@ fn ensure_helper() -> Result<Owned, String> {
             inner.running = None;
         }
     }
-    start_helper(session, &token)
+    let before = lingering();
+    start_helper(session, &token).map_err(|e| match before {
+        Some(note) => format!("{e} ({note})"),
+        None => e,
+    })
 }
 
 fn duplicate_process(process: HANDLE) -> Result<Owned, String> {
@@ -438,6 +548,8 @@ fn start_helper(session: u32, token: &Owned) -> Result<Owned, String> {
         None,
     )
     .map_err(|e| format!("capture helper in console session {session}: {e}"))?;
+    log(&format!("PID {pid} started in console session {session}"));
+    state().lock().unwrap().step.clear();
     let (connected_tx, connected_rx) = mpsc::channel();
     thread::spawn(move || {
         let result = connect(&requests, pid)
@@ -448,13 +560,11 @@ fn start_helper(session: u32, token: &Owned) -> Result<Owned, String> {
     let (requests, replies) = match connected_rx.recv_timeout(READY) {
         Ok(Ok(pipes)) => pipes,
         Ok(Err(e)) => {
-            // SAFETY: our own child.
-            unsafe { TerminateProcess(process.0, 1) };
-            return Err(e);
+            let how = end_failed_start(process, pid, String::new());
+            return Err(format!("{e}: {how}"));
         }
         Err(_) => {
-            // SAFETY: our own child.
-            unsafe { TerminateProcess(process.0, 1) };
+            let how = end_failed_start(process, pid, String::new());
             // End the waiting connect: open both pipes as a client, which the
             // PID check then refuses.
             for path in [&request_path, &reply_path] {
@@ -475,7 +585,7 @@ fn start_helper(session: u32, token: &Owned) -> Result<Owned, String> {
                 }
             }
             return Err(format!(
-                "the capture helper (PID {pid}) did not connect within {} s",
+                "the capture helper (PID {pid}) did not connect within {} s: {how}",
                 READY.as_secs()
             ));
         }
@@ -497,20 +607,26 @@ fn start_helper(session: u32, token: &Owned) -> Result<Owned, String> {
         Ok(Ok(_)) => Ok(handle),
         Ok(Err(e)) => Err(format!("capture helper: {e}")),
         Err(_) => {
-            stop_helper(pid);
+            let step = stop_helper(pid);
+            let how = end_failed_start(handle, pid, step);
             Err(format!(
-                "the capture helper (PID {pid}) did not map the window device within {} s",
+                "the capture helper (PID {pid}) did not say ready within {} s: {how}",
                 READY.as_secs()
             ))
         }
     }
 }
 
-fn stop_helper(pid: u32) {
+/// Forgets the helper `pid` when it is the running one, and gives the last
+/// step of its start it said.
+fn stop_helper(pid: u32) -> String {
     let mut inner = state().lock().unwrap();
+    inner.ready = None;
     if inner.running.as_ref().is_some_and(|r| r.pid == pid) {
+        // Dropping it calls TerminateProcess; the caller waits for the end.
         inner.running = None;
     }
+    std::mem::take(&mut inner.step)
 }
 
 /// The helper's lines, routed to their session.
@@ -528,13 +644,24 @@ fn read_lines(replies: File, pid: u32) {
         };
         let mut inner = state().lock().unwrap();
         match &msg {
-            FromHelper::Ready { .. } => {
+            FromHelper::Ready {
+                slots,
+                adapter,
+                build,
+            } => {
+                log(&format!(
+                    "PID {pid} ready: {slots} slots, adapter {adapter}, Windows build {build}"
+                ));
                 if let Some(ready) = inner.ready.take() {
                     let _ = ready.send(Ok(msg.clone()));
                 }
             }
+            FromHelper::Step(step) => {
+                log(&format!("PID {pid} step: {step}"));
+                inner.step = step.clone();
+            }
             FromHelper::Failed(why) => {
-                eprintln!("vmlab-agent: capture helper: {why}");
+                log(&format!("PID {pid} failed: {why}"));
                 if let Some(ready) = inner.ready.take() {
                     let _ = ready.send(Err(why.clone()));
                 }
@@ -543,7 +670,7 @@ fn read_lines(replies: File, pid: u32) {
                 }
             }
             FromHelper::Log(text) => {
-                eprintln!("vmlab-agent: capture helper: {text}");
+                log(&format!("PID {pid}: {text}"));
                 for sender in inner.sessions.values() {
                     let _ = sender.send(msg.clone());
                 }
@@ -571,6 +698,7 @@ fn read_lines(replies: File, pid: u32) {
         }
     }
     // The helper ended: every session hears it once.
+    log(&format!("PID {pid}: its pipe closed"));
     let mut inner = state().lock().unwrap();
     if inner.running.as_ref().is_some_and(|r| r.pid == pid) {
         inner.running = None;
