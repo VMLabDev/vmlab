@@ -256,9 +256,9 @@ What the test checks on every board, by item of RO7:
 9. The agent answers and runs every command above.
 10. `nproc` is 4.
 
-Not automated: `apt update` (item 4) needs a lab with a way out, and the
-pointer on the desktop (item 5) needs the desktop image (RC13b). The run
-by a person is before the group is called done, not part of this card.
+`apt update` (item 4) still needs a lab with a way out. The desktop-image
+case on the Pi 3B also automates the framebuffer and pointer checks
+(items 3 and 5, card #1572).
 
 Two runs before this one failed, and neither failure is in the models:
 
@@ -390,7 +390,9 @@ resync our CPU takes the leader's registers but not what the leader's
 kernel wrote while it handled the abort that ours did not take, so
 differences 2 to 5 follow from D1 and say nothing of their own.
 
-**The reason of D1 is not settled.** The RAM of both sides is the same up
+**The reason of D1 was not settled here.** Card #1570 settled it, in
+the section after this one: it is a fault of the harness, not of our CPU,
+and the next paragraph's guess is wrong. The RAM of both sides is the same up
 to D1 (every store is compared, and what the leader's SD card wrote is
 adopted), so at the return the leader's walk finds the code page's level-3
 entry invalid, and our CPU reaches the page through a translation it holds
@@ -408,13 +410,127 @@ started no lockstep), and run 2 died after 1.28 billion instructions when
 the shared disk of helios was full (exit 101, the same minute as the
 `ENOSPC` of the RO4 run).
 
+### RO2: the reason of D1 (card #1570)
+
+Measured on helios on 2026-12-03. D1 is a fault of the lockstep harness.
+It is not a fault of our CPU, and QEMU does not drop more of its TLB than
+the architecture asks.
+`a64_boot_lockstep` compares the state before each instruction of the
+leader's stream. An instruction abort at the fetch of an instruction gives
+no record of that instruction: the record after the `ERET` is the first
+instruction at the vector. Our CPU had run the `ERET` and had not fetched
+at the return address yet. It takes the same abort at its next fetch.
+`a64_window_lockstep` already steps our CPU once for such an exception
+(card #1526). The boot lockstep did not, because the kernel's boot up to
+user space has no instruction abort.
+
+The trace. `--tlb-trace 'Run /sbin/init'` (new, with `trace=` on
+`just raspi3b-sd-lockstep`) keeps every `TLBI`, every write of TTBR0_EL1,
+TTBR1_EL1, TCR_EL1 and CONTEXTIDR_EL1, every `ERET` and every exception
+of our CPU from the moment our serial log holds the text. At each CPU
+difference it writes the walk of our PC in our RAM and our TLB entry for
+it. Run 2 of this card (commit `b424fba0`, `--resync 4`, the same inputs
+as run 3 above) started the trace at 1,726,349,312 instructions and met
+D1 at 1,729,015,044:
+
+| Instructions | PC | Event |
+|---|---|---|
+| 1,728,664,991 and 1,728,664,994 | `0xffffffc08004d018`, `…d024` | `MSR TTBR0_EL1`: the exec switches to the new address space, TTBR0 0x2fdd000 under ASID 2 (TTBR1_EL1 0x2_0000_015d_8000, TCR_EL1.A1 set) |
+| 1,728,674,205 and 1,728,675,206 | kernel | the only two `TLBI` after the exec, ASID 2, the pages 0x7f_ffff_f000 and 0x7f_ffe0_0000 at the top of the address space, where the exec puts the stack |
+| 1,728,692,540 | `0xffffffc080e65df0` | data abort from EL1 (`ESR_EL1` 0x96000045: EC 0x25, a store, translation fault at level 1), `FAR_EL1` 0x55_857f_00a0: the kernel's store into the new program |
+| 1,728,800,557 | `0xffffffc080e65df0` | the same, `FAR_EL1` 0x7f_b315_dbe4, in the loader's image |
+| 1,729,015,044 | `0xffffffc080012288` | `ERET` to 0x7f_b313_82c0 at EL0: the loader's first instruction |
+
+At D1 our TLB (ASID 2) and our fast TLB hold no entry for 0x7f_b313_82c0,
+and the walk of our RAM finds the level-1 descriptor at 0x2fddff0 and the
+level-2 one at 0x280ecc0 valid and the level-3 one at 0x280f9c0 zero. The
+loader's first code page is not mapped yet. The kernel maps it on demand
+after the fault, so the abort that the leader took (`ESR_EL1` 0x82000007,
+`FAR_EL1` the return address) is the abort that our CPU takes at its next
+fetch. This also corrects run 3's description above. The exception before
+the `ERET` was the kernel's own store into the new process (EC 0x25, from
+EL1), not a fault of the loader. And our CPU did not run the instruction
+at the return address. Differences 2 to 4 of run 4 above are the same
+case: a `BL` or a `BLR` into a code page that is not mapped yet.
+
+Difference 5 of run 4 (an `LDP` that read x0 0xcccc_cccc_cccc_cccc) is a
+second fault of the harness. In run 2 of this card the same `LDP` (at
+1,738,037,451 instructions) loads 16 bytes from 0x1680ff8, so its bytes
+span two pages. The stream gives one physical address, that of
+the first byte. The adoption of the leader's loads (what its SD card wrote
+into RAM) wrote all 16 bytes from that address into our RAM, so the second
+half went into the next physical page. Our CPU read the second half from
+the physical page of the next virtual page, which only the leader's SD card
+had written.
+
+The fixes, in `a64_boot_lockstep` only:
+
+- An exception of the leader at a fetch: when the stream has an exception
+  from our CPU's PC and the next record is elsewhere, our CPU steps once
+  before the compare and takes it, as the window lockstep does.
+- A load that crosses a page: the bytes in the first page are adopted at
+  the stream's address. The bytes in the second page go to the physical
+  address of the next page as our CPU's translation of its own load gives
+  it. Our CPU runs the load again from the state before it when that
+  changed our RAM.
+- A load of the leader from a device of our machine is led as a device
+  read. QEMU's `raspi3b` has no ASB at 0x3f00_a000 and reads 0 there as
+  memory, where our power manager's ASB answers its ID 0x6272_6467 (card
+  #1565). Our RAM for the adoptions ends at 0x3f00_0000 on the Pi 3B,
+  where its peripherals start inside its 1 GiB. Before this, the adoption
+  wrote the leader's 0 into our ASB.
+
+Nothing changed in the CPU, so there is no unit test of a `TLBI` or an
+ASID case. The CPU crate has one new read-only accessor for the trace
+(`Cpu::tlb_entry`).
+
+RO2 past D1. Run 3 of this card (commit `6d448758`, the first two fixes,
+`--resync 4`):
+
+- A difference at 1,710,734,978 instructions: the ASB read above, during
+  the probe of the GPIO expander. This is a device difference. The third
+  fix leads it.
+- No CPU difference from there through D1 (1.729 billion), the loader,
+  `systemd 257` and its first-boot steps, up to 2,106,147,657
+  instructions. That point is about 2.19 s of guest time, after the line
+  `bpf-restrict-fs`.
+- At 2,106,147,657 the guest's kernel restarts the machine: the restart
+  handler writes 0x5a00_0020 (full reset) to `PM_RSTC`. The log gives no
+  reason before that. QEMU resets at that write, and its next record is
+  its CPU at the reset (PC 0, every register 0). Our power manager resets
+  when its watchdog runs out, 10 ticks later, as the board does
+  (`bcm2835/pm.rs`). So this is a device difference by design, not a CPU
+  difference. After the resync both machines ran the second boot in
+  lockstep to 2.55 billion instructions. I stopped the run there: the
+  second boot repeats the first.
+
+Run 4 of this card, on the last commit (`705cb6bd`, all three fixes,
+`--resync 1 --max-instructions 2200000000`, 4,385 s at 0.50 million
+instructions a second), had **one CPU difference in 2,200,000,000
+instructions**: the restart at 2,110,215,923 instructions. That count
+differs from run 3 because each run's leader reads other words from the
+RNG. The ASB read became a device finding (one read of page 0x3f00_a000).
+Our CPU took 91 exceptions at a fetch where the leader took them, D1
+among them. 30 loads that crossed a page ran again after the adoption of
+their second page. After the resync the second boot ran in lockstep to
+the limit. So the stretch from the kernel entry with no CPU difference is
+now 2,110,215,922 instructions. It ends at a reset of the machine, which
+the boot lockstep does not follow, and no longer at D1.
+
+What these runs do not prove is the same as for the other boot runs. The
+moment of an interrupt and its handling follow the leader, and so do the
+devices and their DMA.
+
 ### RO7: the manual boot checklist
 
 The items of RO7 that a machine can check run in `ci::hv-gate` on all six
 boards (the RO4 test above): 1, 2, 3, 4 (the lease), 5 (the keys), 6
-(`/proc/cpuinfo`; `vcgencmd` with RC9's tag), 7, 8, 9 and 10. What is left
-for the person before group B1 is called done: `apt update` through a lab's
-NAT, the pointer on a desktop, and a look at the framebuffer.
+(`/proc/cpuinfo`; `vcgencmd` with RC9's tag), 7, 8, 9 and 10. The Pi 3B
+desktop-image case captures Raspberry Pi Desktop on X through the firmware
+framebuffer (item 3). It moves the USB pointer onto a blue target and checks
+that the captured pointer appears over it and that a click turns it green
+(item 5). See the card #1572 results in `RC9-REPORT.md`. The remaining
+manual check is `apt update` through a lab's NAT.
 
 ### RO2 in windows: Raspberry Pi OS Lite on `raspi3b` and `raspi4b` (card #1526)
 
@@ -566,7 +682,7 @@ and from reads of the SD host.
 | The vmlab side for B1 | Built: the six boards resolve and describe, with snapshots, in `just ci::check`. |
 | RO4 per board | Holds for Raspberry Pi OS Lite on all six boards to agent ready, in `ci::hv-gate` (8 passed). The desktop image and Ubuntu are RC13b (#1394). |
 | RO3 per board | Holds: our side on all six in the test; the QEMU side on `raspi3b` and `raspi3ap` over the kernel's own boot, every difference allowed with its reason. QEMU has none of the other four boards. |
-| RO2 | The longest stretch from the kernel entry, as the leader decided where the window method does not reach: 1,729,015,184 instructions with no CPU difference, to the first instructions of `/sbin/init`; then D1 (an instruction abort that QEMU takes and ours does not), whose reason is not settled. In windows (card #1526): 25 windows of each of `raspi3b` and `raspi4b`, from the kernel's init to the login, 697,530,409 instructions with no CPU difference. |
+| RO2 | The longest stretch from the kernel entry, as the leader decided where the window method does not reach: 1,729,015,184 instructions with no CPU difference, to the first instructions of `/sbin/init`; then D1 (an instruction abort that QEMU takes and ours does not). Card #1570 found that D1 is a fault of the harness (a fetch abort has no record of its own) and fixed it. Its run 4 went past D1 with no CPU difference to the guest's restart at 2,110,215,923 instructions, where QEMU resets at once and our power manager after its watchdog (a device difference by design). In windows (card #1526): 25 windows of each of `raspi3b` and `raspi4b`, from the kernel's init to the login, 697,530,409 instructions with no CPU difference. |
 | RO7 per board | The items a machine can check are automated in `ci::hv-gate` and hold on all six; the run by a person comes before B1 is called done. |
 | Speed before and after (#1205) | Skipped, accepted by the leader: the changed code does not run on the `virt` path. |
 
@@ -580,4 +696,5 @@ tag of the activity LED and the ASB ID of the BCM2837 power manager are
 done in card #1565, above. `vcgencmd`'s tag 0x30080, which RC9 brings.
 The RO7 checklist by a person. RO2 past its stretch: a window method for
 the Raspberry Pi machines, whose RAM starts at 0 where the windows of C13b
-put it at 0x4000_0000 (done by card #1526, above). The reason of D1.
+put it at 0x4000_0000 (done by card #1526, above). The reason of D1 (done
+by card #1570, above).
