@@ -56,6 +56,7 @@ done
 
 pin_file="$SCRIPT_DIR/build-asset.sh"
 pin_tmp="$(mktemp "$SCRIPT_DIR/.build-asset.XXXXXX")"
+[ -n "$pin_tmp" ] && [ "$pin_tmp" != / ] || exit 1
 new_entry="$repo|$name|$version|${hashes[x86_64]}|${hashes[aarch64]}"
 awk -v old="  \"$entry\"" -v new="  \"$new_entry\"" '
   $0 == old { print new; changed++; next }
