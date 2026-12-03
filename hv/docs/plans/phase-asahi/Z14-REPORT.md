@@ -189,15 +189,24 @@ command-ring abort and at most 3 of 512 event entries occupied when a
 command completion was written. This boot is excluded from the completed
 USB runs.
 
-The first seven completed Fedora repeats used the release controller and
-acceptance test built at `a23b6f3b57` on helios, with the guests pinned to
-CPUs 12–31 or 0–15. Each new boot verified the hashes of 100 MiB in each
-direction and checked that the LAN7800 leased again after a replug. None
-reported a Stop Endpoint timeout or mismatched command completion. The
-traces paired 691 command fetches with their completions by address,
-including 170 Stop Endpoint commands. They contained no ring abort and
-showed at most four entries occupied when a command completion was written.
-The logs are under `/home/vmlab/src/stc/b1592/wide-*/` on helios.
+Twenty fresh Fedora boots completed the focused USB test on helios using
+the release controller and test built at `a23b6f3b57`. The runs used
+`taskset` with CPU lists 12–31, 0–15 or 8–31 and overlapped other boots
+or merge-bar work. Each verified the hashes of 100 MiB in each direction
+and checked that the LAN7800 leased again after a replug. The successful
+runs took 167–406 seconds each. Their guest logs contained zero Stop
+Endpoint timeouts and zero mismatched command completions. The host
+traces paired all 1,998 command fetches with completions by address,
+including 492 Stop Endpoint commands. Peak event ring occupancy at
+command completions was four entries. No successful run performed a
+command-ring abort. The device tests cover that sequence.
+
+Two additional attempts failed. Run 6 reached the agent and received a
+lease, then its upload connection failed with `No route to host` before
+the transfer completed. Run 16 exited before the agent answered when a
+guest reset could quiesce only seven of eight vCPUs. Both attempts were
+replaced. Run logs and the successful runs' ring traces and guest logs
+are under `/home/vmlab/src/stc/b1592/wide-*/` on helios.
 
 ### The seams of the stages before
 
