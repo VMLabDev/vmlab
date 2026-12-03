@@ -141,7 +141,8 @@ checks, for each image on each board:
 Card #1563 adds the APT part of item 4 to `vm.raspi`. The e2e scenario
 waits for the agent on Raspberry Pi OS Lite on the Pi 4B, then requires
 `apt update` to exit zero through the lab's NAT. It uses the image's
-configured repositories and fails on any fetch error.
+configured repositories, omits optional translation indexes to fit the
+Lite image's disk, and fails on any fetch error.
 
 What RO7 asks of a person and the RC9 test does not do:
 

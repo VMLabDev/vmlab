@@ -39,9 +39,10 @@ def exercise(h, lab) -> bool:
         if cores != "4":
             raise ScenarioFailed(f"nproc gave {cores!r}")
         h.log.write(f"[raspi] {model.strip(chr(0)).strip()}, {cores} cores, on vmlab-hv\n")
-        # Treat even transient fetch errors as failures. APT can otherwise
-        # exit zero after warning that it could not fetch the indexes.
-        h.vmlab("exec", "pi", "--", "apt", "-o", "APT::Update::Error-Mode=any", "update", cwd=lab)
+        # The Lite image has limited disk space. Fetch package indexes without
+        # translation indexes, and fail even on transient fetch errors.
+        h.vmlab("exec", "pi", "--", "apt", "-o", "Acquire::Languages=none",
+                "-o", "APT::Update::Error-Mode=any", "update", cwd=lab)
         return True
     finally:
         h.vmlab("down", cwd=lab, check=False, timeout=300)
