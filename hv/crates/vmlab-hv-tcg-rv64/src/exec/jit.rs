@@ -898,7 +898,9 @@ impl<M: Memory> Cpu<M> {
             if mode != old_mode {
                 // Entries made in Bare serve only in Bare, and the others
                 // only under a translation, in every space.
-                forms.counts.drops_satp += 1;
+                if forms.satp != NO_SATP {
+                    forms.counts.drops_satp += 1;
+                }
                 forms.fast.flush();
                 forms.fast.switch(asid);
                 if !jumps_cleared {
