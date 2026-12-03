@@ -67,7 +67,7 @@ use vmlab_disk::DiskImage;
 use crate::apple::asc::Asc;
 use crate::apple::rtkit::{Dma, Phase, Rtkit};
 use crate::apple::sart::Sart;
-use crate::nvme::{Linear, Nvme, Tcb};
+use crate::nvme::{CompletionQueues, Linear, Nvme, Tcb};
 use crate::{
     BusDevice, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, Resettable, Snapshot,
 };
@@ -85,6 +85,8 @@ pub const LINEAR_SQ_CTRL: u64 = 0x2_4908;
 pub const LINEAR_SQ_EN: u32 = 1;
 pub const LINEAR_ASQ_DB: u64 = 0x2_490c;
 pub const LINEAR_IOSQ_DB: u64 = 0x2_4910;
+const ADMIN_CQ_HEAD: u64 = 0x1004;
+const IO_CQ_HEAD: u64 = 0x100c;
 pub const NVMMU_NUM_TCBS: u64 = 0x2_8100;
 pub const NVMMU_ASQ_TCB_BASE: u64 = 0x2_8108;
 pub const NVMMU_IOSQ_TCB_BASE: u64 = 0x2_8110;
@@ -422,15 +424,16 @@ enum NvmeWork {
         data: [u8; 4],
         len: usize,
     },
+    Release(u64),
     Drain(mpsc::SyncSender<()>),
     Stop,
 }
 
-/// The NVMe block of an ANS2 on the bus. Linux rings the doorbells and
-/// acknowledges completions with interrupts disabled. Serve those writes
-/// off the vCPU so a backing disk operation cannot stall it in MMIO.
+/// The NVMe block of an ANS2 on the bus. Submit on the worker and
+/// acknowledge completions on the vCPU without waiting for disk I/O.
 pub struct AnsNvme {
     ans: Arc<Mutex<Ans>>,
+    completions: Arc<Mutex<CompletionQueues>>,
     generation: Arc<AtomicU64>,
     pending: mpsc::SyncSender<NvmeWork>,
     worker: Option<JoinHandle<()>>,
@@ -441,7 +444,10 @@ impl AnsNvme {
         // Room for the 64 I/O tags, each with a submission, TCB
         // invalidation and completion acknowledgement, and admin traffic.
         let (pending, work) = mpsc::sync_channel(256);
-        let generation = ans.lock().generation.clone();
+        let (generation, completions) = {
+            let ans = ans.lock();
+            (ans.generation.clone(), ans.nvme.completion_queues())
+        };
         let inner = ans.clone();
         let worker = std::thread::Builder::new()
             .name("apple-ans-nvme".into())
@@ -462,12 +468,19 @@ impl AnsNvme {
                         NvmeWork::Drain(done) => {
                             let _ = done.send(());
                         }
+                        NvmeWork::Release(generation) => {
+                            let mut ans = inner.lock();
+                            if ans.generation.load(Ordering::Acquire) == generation {
+                                ans.release();
+                            }
+                        }
                         NvmeWork::Stop => return,
                     }
                 }
             })?;
         Ok(Self {
             ans,
+            completions,
             generation,
             pending,
             worker: Some(worker),
@@ -496,11 +509,20 @@ impl BusDevice for AnsNvme {
     }
 
     fn write(&mut self, offset: u64, data: &[u8]) {
-        if matches!(
-            offset,
-            LINEAR_ASQ_DB | LINEAR_IOSQ_DB | NVMMU_TCB_INVAL | 0x1004 | 0x100c
-        ) && data.len() <= 4
-        {
+        if matches!(offset, ADMIN_CQ_HEAD | IO_CQ_HEAD) {
+            let generation = self.generation.load(Ordering::Acquire);
+            let mut bytes = [0; 4];
+            let len = data.len().min(bytes.len());
+            bytes[..len].copy_from_slice(&data[..len]);
+            let qid = usize::from(offset == IO_CQ_HEAD);
+            if self.completions.lock().acknowledge(qid, u32::from_le_bytes(bytes)) {
+                self.pending
+                    .send(NvmeWork::Release(generation))
+                    .expect("ANS2 worker is alive");
+            }
+            return;
+        }
+        if matches!(offset, LINEAR_ASQ_DB | LINEAR_IOSQ_DB | NVMMU_TCB_INVAL) && data.len() <= 4 {
             let mut bytes = [0; 4];
             bytes[..data.len()].copy_from_slice(data);
             self.pending

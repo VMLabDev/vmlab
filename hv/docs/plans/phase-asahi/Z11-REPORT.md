@@ -315,7 +315,11 @@ other vCPUs waited on futexes. Fedora printed a soft lockup on CPU 3
 in the NVMe path. The RCU stack shows a cross-CPU call wait with no
 device access in the captured frames.
 
-The ANS2 now posts queue doorbells and TCB invalidations to a worker.
+The ANS2 posts submission doorbells and TCB invalidations to a worker.
+Completion doorbells update the queue head and recompute the interrupt
+line immediately. The worker resumes submissions that were waiting for
+room in a completion queue. A device test blocks backing I/O, acknowledges
+both completion queues and checks the line drops before I/O resumes.
 Reading the fixed-zero TCB status does not wait for a disk operation.
 Other register accesses and snapshot capture drain the posted writes,
 and a coprocessor reset invalidates any writes still queued for the

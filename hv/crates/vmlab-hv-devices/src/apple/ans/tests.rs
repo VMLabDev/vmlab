@@ -399,6 +399,40 @@ fn nvme_doorbells_and_tcb_status_do_not_wait_for_backing_io() {
 }
 
 #[test]
+fn acknowledging_a_completion_lowers_the_irq_while_backing_io_is_blocked() {
+    let mut rig = Rig::new();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    // Prepare tag 3 for reuse, then leave the next I/O and admin
+    // completions pending on the shared interrupt line.
+    rig.submit(1, 3, 0x02, 1, (DATA, 0), [0; 6]);
+    assert_eq!(rig.complete(1, 64), Some((3, 0)));
+    rig.submit(1, 4, 0x02, 1, (DATA, 0), [0; 6]);
+    rig.submit(0, 0, 0x06, 0, (DATA, 0), [1, 0, 0, 0, 0, 0]);
+    assert!(rig.line.0.load(Ordering::SeqCst));
+
+    let ans = Arc::new(Mutex::new(rig.ans));
+    let mut nvme = AnsNvme::new(ans.clone()).unwrap();
+    let disk = rig.disk.0.lock().unwrap();
+    nvme.write(LINEAR_IOSQ_DB, &3u32.to_le_bytes());
+    // The worker holds Ans as it waits for this disk lock.
+    while ans.try_lock().is_some() {
+        std::thread::yield_now();
+    }
+    nvme.write(IO_CQ_HEAD, &2u32.to_le_bytes());
+    assert!(rig.line.0.load(Ordering::SeqCst), "admin completion pending");
+    nvme.write(ADMIN_CQ_HEAD, &1u32.to_le_bytes());
+    assert!(!rig.line.0.load(Ordering::SeqCst), "both queues acknowledged");
+    drop(disk);
+
+    nvme.quiesce();
+    assert!(rig.line.0.load(Ordering::SeqCst), "new I/O completion");
+    nvme.write(IO_CQ_HEAD, &3u32.to_le_bytes());
+    assert!(!rig.line.0.load(Ordering::SeqCst));
+}
+
+#[test]
 fn linux_boots_the_coprocessor_and_the_boot_status_says_so() {
     let mut rig = Rig::new();
     assert_eq!(rig.reg(BOOT_STATUS), 0, "not before the boot");
