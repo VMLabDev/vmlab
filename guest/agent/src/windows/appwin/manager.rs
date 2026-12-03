@@ -163,7 +163,9 @@ impl Session {
 fn as_console_user(token: &Owned, clean: impl FnOnce()) {
     // SAFETY: a live token from WTSQueryUserToken, retained across logoff.
     if unsafe { ImpersonateLoggedOnUser(token.0) } == 0 {
-        log(&os_failure("impersonating the console user for drop cleanup"));
+        log(&os_failure(
+            "impersonating the console user for drop cleanup",
+        ));
         return;
     }
     clean();
@@ -782,7 +784,7 @@ fn read_lines(replies: File, pid: u32) {
             }
             continue;
         }
-        if !inner.running.as_ref().is_some_and(|r| r.pid == pid) {
+        if inner.running.as_ref().is_none_or(|r| r.pid != pid) {
             continue;
         }
         match &msg {
