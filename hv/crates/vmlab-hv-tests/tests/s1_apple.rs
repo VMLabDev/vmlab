@@ -816,11 +816,7 @@ fn shell(machine: &mut Running, serial: &mut UnixStream, n: &mut u32, command: &
     *n += 1;
     let (begin, end) = (format!("@@B{}@@", *n), format!("@@E{}@@", *n));
     let line = format!("echo @@B$(({}))@@; {command}; echo @@E$(({}))@@\n", *n, *n);
-    // Give the guest time to drain the UART's 16-byte receive FIFO.
-    for piece in line.as_bytes().chunks(8) {
-        serial.write_all(piece).unwrap();
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    serial.write_all(line.as_bytes()).unwrap();
     let log = machine.wait_for(&end);
     let from = log.rfind(&begin).expect("the begin marker") + begin.len();
     let to = log.rfind(&end).unwrap();
@@ -2451,6 +2447,9 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
         );
     }
     let mut serial = UnixStream::connect(&console).unwrap();
+    // The UART waits for the socket to accept output before it reaches the log.
+    let mut output = serial.try_clone().unwrap();
+    let drain = std::thread::spawn(move || std::io::copy(&mut output, &mut std::io::sink()));
     let mut n = 0;
     let model = shell(
         &mut machine,
@@ -2563,6 +2562,7 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
     assert!(complaints.is_empty(), "{complaints:#?}");
     eprintln!("== serial ==\n{}", machine.serial());
     machine.quit();
+    drain.join().unwrap().unwrap();
 }
 
 /// The host's time in seconds since 1970.
