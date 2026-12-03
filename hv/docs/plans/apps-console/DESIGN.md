@@ -445,7 +445,8 @@ The viewer:
   under another guest window gets no click. So: when the pointer enters a
   host window the viewer sends `raise`; when a host window gets the host's
   focus the viewer sends `focus`; and the viewer holds button and key events
-  for that window until `focused` arrives or 100 ms pass. The round trip goes
+  for that window until `focused` arrives or 100 ms pass (1 s since card
+  1552: a refused request answers after every way of the helper, F6). The round trip goes
   viewer → labd → agent → helper and back. P1 measures it (AC7). If the
   median is over 30 ms, focus moves to a host-written field of the region,
   which the helper reads on its tick: the operator allowed this fallback
