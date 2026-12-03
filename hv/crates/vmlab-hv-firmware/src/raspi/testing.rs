@@ -733,7 +733,10 @@ pub fn pi5_tree() -> Vec<u8> {
                                 node(
                                     "serial@30000",
                                     &[
-                                        ("compatible", b"arm,pl011-axi\0arm,pl011\0arm,primecell\0"),
+                                        (
+                                            "compatible",
+                                            b"arm,pl011-axi\0arm,pl011\0arm,primecell\0",
+                                        ),
                                         ("status", &s("disabled")),
                                     ],
                                     vec![],
