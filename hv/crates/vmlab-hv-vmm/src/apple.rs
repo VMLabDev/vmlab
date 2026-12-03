@@ -185,7 +185,7 @@ use crate::snapshot::{DeviceNode, DiskNode, ResetSnapshot, SnapshotRegistry};
 use crate::vcpu::VcpuHost;
 use crate::vcpu::emulated::{EmulatedVcpu, TimerLines};
 use crate::vcpu::guest_bus::GuestBus;
-use crate::virt::{Images, LateLine, MachineClock, Tee, Virt};
+use crate::virt::{Images, LateLine, MachineClock, Virt};
 use crate::vm::{Vm, VmShared};
 use cpu::{CoreFiq, Cores, FiqSource};
 
@@ -1624,6 +1624,55 @@ fn input_serial(port: usize, prefix: u32, hub_port: u8) -> String {
     format!("{prefix}-apple-typec{port}-{INPUT_HUB_ROOT_PORT}.{hub_port}")
 }
 
+/// The host end of the console UART: the socket of com1 when the
+/// description has one, and the serial log.
+fn console_output(
+    log: Box<dyn std::io::Write + Send>,
+    socket: Option<Box<dyn std::io::Write + Send>>,
+) -> SerialOut {
+    SerialOut::new(Box::new(ConsoleOut { log, socket }))
+}
+
+/// The console's socket first, then the log with what the socket took.
+/// Unlike [`crate::virt::Tee`], a socket's `WouldBlock` reaches the UART,
+/// which keeps the byte in its transmit FIFO and clears `TXBE` until a
+/// later poll sends it (card #1519): a client that has fallen behind loses
+/// no byte, as on com2. The log gets each byte once, when the socket takes
+/// it.
+struct ConsoleOut {
+    log: Box<dyn std::io::Write + Send>,
+    socket: Option<Box<dyn std::io::Write + Send>>,
+}
+
+impl std::io::Write for ConsoleOut {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let count = match self.socket.as_mut().map(|socket| socket.write(bytes)) {
+            None => bytes.len(),
+            Some(Ok(count)) => count,
+            Some(Err(error))
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                return Err(error);
+            }
+            // A socket that fails otherwise loses the output, as with `Tee`;
+            // the log still gets it.
+            Some(Err(_)) => bytes.len(),
+        };
+        self.log.write_all(&bytes[..count])?;
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if let Some(socket) = self.socket.as_mut() {
+            let _ = socket.flush();
+        }
+        self.log.flush()
+    }
+}
+
 /// Build the machine without its vCPU threads.
 pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, VmmError> {
     validate(desc)?;
@@ -1684,7 +1733,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 device: "uart",
                 reason: format!("cannot open serial log {}: {e}", desc.serial_log.display()),
             })?;
-    let mut outputs: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(log)];
+    let mut console_out = None;
     let mut console = None;
     let port_of = |com: ComPort| {
         desc.ports
@@ -1695,10 +1744,10 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         let socket = HostSocket::bind(&port.socket).map_err(|e| {
             VmmError::Other(format!("serial socket {}: {e}", port.socket.display()))
         })?;
-        outputs.push(Box::new(socket.output()));
+        console_out = Some(Box::new(socket.output()) as Box<dyn std::io::Write + Send>);
         console = Some(socket);
     }
-    let mut serial = S5lUart::new(SerialOut::new(Box::new(Tee(outputs))));
+    let mut serial = S5lUart::new(console_output(Box::new(log), console_out));
     serial.set_irq(Aic::irq_line(&aic, map::UART0_IRQ));
     let uart = Arc::new(Mutex::new(serial));
     place(map::UART0, uart::SIZE, uart.clone())?;
