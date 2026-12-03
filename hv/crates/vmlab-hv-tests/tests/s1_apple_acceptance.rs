@@ -403,7 +403,8 @@ fn input_proof(agent: &mut AgentClient, control_dir: &Path) {
         moved >= 120 && moved.is_multiple_of(24),
         "RO7 5: the tablet's events: {moved} bytes"
     );
-    ok(agent, "pkill -f 'cat /dev/input/event' || true");
+    // By name: `pkill -f` would match the shell that runs it.
+    ok(agent, "pkill -x cat; true");
     eprintln!(
         "RO7 5: the keyboard and the tablet on ports 1 and 2 of the hub in root port 2 of 382280000.usb; \
          the keyboard's event device read {keys} bytes, the tablet's {moved}"
