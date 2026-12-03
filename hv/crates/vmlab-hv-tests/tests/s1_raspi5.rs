@@ -274,10 +274,12 @@ fn ubuntu_server_reaches_the_login_on_the_pi_5() {
         "{}",
         run.hv
     );
-    // RP1's UART can only probe once RP1 has bound on Ubuntu's modular kernel.
+    // Ubuntu enables RP1's I2C controller. Its probe shows that RP1 bound
+    // and populated its children even though the console omits the host
+    // and RP1's own probe lines.
     assert!(
-        run.log.contains("1f00030000.serial: ttyAMA1"),
-        "RP1's UART probes\n{}",
+        run.log.contains("i2c_designware 1f00074000.i2c:"),
+        "RP1's children probe\n{}",
         run.log
     );
     let failures = rp1_failures(&run.log);
