@@ -27,8 +27,14 @@ require-docker:
 # Local toolchain attestations change its image ID and invalidate firmware caches.
 [group('e2e')]
 image-build: require-docker
-	DOCKER_BUILDKIT=1 docker build --provenance=false -f build/Dockerfile -t {{build_image}} .
-	DOCKER_BUILDKIT=1 docker build --build-arg VMLAB_BUILD_IMAGE={{build_image}} -f e2e/Dockerfile -t {{image}} .
+	#!/usr/bin/env bash
+	set -eu
+	./guest/build-asset.sh --cache-packages x86_64
+	./guest/build-asset.sh --check-upstream x86_64
+	apk_cache="$(./guest/build-asset.sh --package-cache-dir)"
+	DOCKER_BUILDKIT=1 docker build --provenance=false -f build/Dockerfile -t {{quote(build_image)}} .
+	DOCKER_BUILDKIT=1 docker build --build-arg VMLAB_BUILD_IMAGE={{quote(build_image)}} \
+		--build-arg VMLAB_ALPINE_MIRROR --build-context "apk-cache=$apk_cache" -f e2e/Dockerfile -t {{quote(image)}} .
 
 [private]
 require-legacy-store:
