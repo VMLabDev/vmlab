@@ -42,15 +42,16 @@ use crate::mmu::{self, Mmu};
 use crate::pmp::Kind;
 use crate::state::{Privilege, State};
 use crate::trap::{self, Exception, Lines, Trap};
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::Hasher;
 use std::sync::Arc;
 use vmlab_hv_tcg::{CodeStamp, Memory};
 
 mod check;
 mod jit;
 mod stats;
+mod store;
 pub use jit::JitCounts;
+pub use store::DEFAULT_BUDGET as DEFAULT_STORE_BUDGET;
 pub use stats::{CsrCounts, RUN_BUCKETS, STOP_KIND_NAMES, STOP_KINDS, Stats, StopKind, run_bucket};
 use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Place};
 use vmlab_hv_tcg_ir::native::block::Event;
@@ -226,6 +227,45 @@ struct Translated {
     /// the runs that a linked jump or a hit of the jump cache made inside
     /// compiled code (`Stats::dropped_runs`).
     runs: std::cell::Cell<u32>,
+    /// The window of the store that it was last used in (`store::Store`).
+    seen: std::cell::Cell<u32>,
+    /// The bytes that it holds, itself, its lists and its compiled form,
+    /// for the bound of the store (`Translated::measure`).
+    bytes: usize,
+}
+
+impl Translated {
+    /// The bytes that the block holds for the bound of the store: itself,
+    /// its entry in the store, the lists that it owns and its compiled form
+    /// (which shares its frame and its operations, H4b), but not the code
+    /// in the region of the JIT, which has its own bound.
+    fn measure(&self) -> usize {
+        use std::mem::size_of;
+        size_of::<Self>()
+            + size_of::<(jit::BlockKey, Box<Self>)>()
+            + jit::COMPILED_BYTES
+            + self.frame.capacity() * size_of::<u64>()
+            + self.ops.capacity() * size_of::<Op>()
+            + self.generics.capacity() * size_of::<Generic>()
+            + self.calls.capacity() * size_of::<Call>()
+            + self
+                .calls
+                .iter()
+                .map(|call| call.args.capacity() * size_of::<Place>())
+                .sum::<usize>()
+            + self.inputs.capacity() * size_of::<(Place, u8)>()
+            + self.exits.capacity() * size_of::<LoweredExit>()
+            + self
+                .exits
+                .iter()
+                .map(|exit| exit.writes.capacity() * size_of::<(u8, Place)>())
+                .sum::<usize>()
+    }
+
+    /// The bytes of `measure`, as the store counts them.
+    fn bytes(&self) -> usize {
+        self.bytes
+    }
 }
 
 /// The bytes of a reservation set of the model of `rv64-3b.json`: its
@@ -280,8 +320,8 @@ impl Hasher for KeyHasher {
     }
 }
 
-/// The block store of a hart.
-type Blocks = HashMap<jit::BlockKey, Box<Translated>, BuildHasherDefault<KeyHasher>>;
+/// The block store of a hart, with its bound (phase 3c H4a).
+type Blocks = store::Store;
 
 /// What the guest asked for that this hart does not have (DESIGN.md G3e):
 /// it took the Illegal Instruction exception, as the architecture says, and
@@ -378,7 +418,7 @@ impl<M: Memory> Cpu<M> {
             lines: Lines::new(),
             waiting: false,
             trap_exits: false,
-            blocks: HashMap::default(),
+            blocks: store::Store::new(store::budget_from_environment()),
             frame: Vec::new(),
             translations: 0,
             executed: 0,
@@ -452,6 +492,29 @@ impl<M: Memory> Cpu<M> {
         self.blocks.len()
     }
 
+    /// The bytes of the blocks in the store now (`Translated::measure`).
+    pub fn stored_bytes(&self) -> usize {
+        self.blocks.bytes()
+    }
+
+    /// The turns of the store since the CPU was made (phase 3c H4a): each
+    /// dropped the blocks that did not run since the turn before.
+    pub fn store_turns(&self) -> u64 {
+        self.blocks.turns
+    }
+
+    /// The bytes of the young generation of the store at which it turns:
+    /// the store holds twice as much at most. `VMLAB_HV_JIT_STORE_MIB`
+    /// sets it for a new CPU, else `DEFAULT_STORE_BUDGET`.
+    pub fn store_budget(&self) -> usize {
+        self.blocks.budget()
+    }
+
+    /// Set the budget of `store_budget`, from the next block on.
+    pub fn set_store_budget(&mut self, bytes: usize) {
+        self.blocks.set_budget(bytes);
+    }
+
     /// The histogram of runs per block (`Stats::dropped_runs`): the blocks
     /// that left the store and those in it. It walks the store.
     pub fn run_histogram(&self) -> [u64; RUN_BUCKETS] {
@@ -496,7 +559,7 @@ impl<M: Memory> Cpu<M> {
             "{} instructions, {} of them in the interpreter in {} blocks; {} blocks compiled, \
              {} refused, {} bytes of code, {} resets of the region, {} ms of compiling; \
              translations: {} blocks, {} aliases, {} of them in U-mode, {} ms; compiles: {}; \
-             store: {} blocks; runs: {} of compiled code, {} chained, {} jump cache hits, \
+             store: {} blocks, {} MB, {} turns; runs: {} of compiled code, {} chained, {} jump cache hits, \
              {} misses served, {} links, {} leaves, {} kicks, {} code marks; \
              fast TLB: {} inline accesses, {} misses, {} fills; \
              fast TLB drops: {} level, {} epoch, {} satp, {} memory; \
@@ -517,6 +580,8 @@ impl<M: Memory> Cpu<M> {
             ms(stats.translate_ns),
             stats.compiles,
             self.blocks.len(),
+            self.blocks.bytes() >> 20,
+            self.blocks.turns,
             jit.runs,
             jit.chained,
             jit.hits,
@@ -564,6 +629,20 @@ impl<M: Memory> Cpu<M> {
     }
 
     /// A block left the store: its compiled form is no code to go to.
+    /// The store turned (H4a), and `left` left it: their compiled code is
+    /// unlinked, and the jump cache emptied, before they are dropped. One
+    /// unlink of everything costs less than one walk of the jump cache for
+    /// each block (`Forms::drop_compiled`).
+    fn turned(&mut self, left: Vec<Box<Translated>>) {
+        for block in &left {
+            self.stats.dropped(block.runs.get());
+        }
+        if let Some(forms) = &mut self.forms {
+            forms.forget_blocks();
+        }
+        drop(left);
+    }
+
     fn dropped(&mut self, old: &Translated) {
         self.stats.dropped(old.runs.get());
         if let (Some(forms), Some(compiled)) = (&mut self.forms, &old.compiled) {
@@ -698,13 +777,13 @@ impl<M: Memory> Cpu<M> {
         // (H3d); only the translation is shared between the virtual
         // addresses of one physical page.
         let key = (physical, limit, context);
-        let valid = self.blocks.get(&key).is_some_and(|block| {
+        let current = self.blocks.get(&key).filter(|block| {
             block.stamp.is_some()
                 && block.stamp == self.memory.code_stamp(block.start, block.len as usize)
         });
         let fresh;
-        let block: *const Translated = if valid {
-            &*self.blocks[&key]
+        let block: *const Translated = if let Some(current) = current {
+            current
         } else {
             self.stats.translated(pc, physical, context);
             let started = std::time::Instant::now();
@@ -715,10 +794,16 @@ impl<M: Memory> Cpu<M> {
                 Err(trap) => return self.raise(trap, 0),
             };
             if block.keep && fetched.page_uniform {
-                if let Some(old) = self.blocks.insert(key, Box::new(block)) {
+                let block = Box::new(block);
+                let kept: *const Translated = &*block;
+                let inserted = self.blocks.insert(key, block);
+                if let Some(old) = inserted.replaced {
                     self.dropped(&old);
                 }
-                &*self.blocks[&key]
+                if !inserted.left.is_empty() {
+                    self.turned(inserted.left);
+                }
+                kept
             } else {
                 fresh = block;
                 &fresh
@@ -1063,6 +1148,7 @@ impl<M: Memory> Cpu<M> {
         translated.first = first.unwrap_or(0);
         translated.fence = fence;
         translated.watched = held;
+        translated.bytes = translated.measure();
         if let (Some(forms), true) = (&mut self.forms, watch.is_some()) {
             forms.code_page(physical);
         }
@@ -1660,6 +1746,8 @@ fn lower(
         compiled: None,
         atomic,
         runs: std::cell::Cell::new(0),
+        seen: std::cell::Cell::new(0),
+        bytes: 0,
     }
 }
 
