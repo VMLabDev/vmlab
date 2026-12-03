@@ -9,7 +9,7 @@ and screenshots, wl-copy and wl-paste for the clipboard.
   drive.py proof <lab dir> <label>    the console proof on WAYLAND_DISPLAY, evidence in /out/<label>
   drive.py keys <lab dir> <label> [esc]  F6 (card 1449): keys on a seat with a keyboard and no
                                       pointer, after an Escape with `esc`
-  drive.py popup <lab dir> <label>    C18 (card 1575): the steps of C17, a context menu, on Wayland
+  drive.py popup <lab dir> <label> [--edge]  C18: a context menu on Wayland
 """
 
 import json
@@ -343,19 +343,21 @@ def viewer_windows():
             if n.get("type") in ("con", "floating_con") and n.get("pid")]
 
 
-def popup(lab, label):
+def popup(lab, label, edge=False):
     """C18: the steps of C17 (the feature app.console.p2's popup) on the
-    Wayland host. A right click on the form's background at 20, 2/5 of its
-    host window opens the yellow ContextMenuStrip. On Wayland a popup gets no
-    host window (U8): the menu must show inside the root's host window at the
-    click, the click on its item must reach it (picked.txt), and the root
-    must show its background again once the menu closes."""
+    Wayland host. A right click on the form's background opens the yellow
+    ContextMenuStrip. With edge=True the click is near the bottom-right corner
+    and the visible item must reach both edges. In both cases the item appears
+    at the click without a host window of its own (U8), picking it writes
+    picked.txt, and the root shows its background again when the menu closes."""
     out = pathlib.Path("/out") / label
     out.mkdir(parents=True, exist_ok=True)
     for name in ("picked.txt", "quit.txt"):
         vmlab(lab, "exec", "--user", "SYSTEM", M, "--", "cmd.exe", "/c", "del", "/f", "/q",
               f"{GUEST_DIR}\\{name}", check=False)
     argv = ["vmlab", "app", "run", "--via", "console", M, "--", *PROGRAM]
+    if edge:
+        argv.append("-PopupEdge")
     log("$ " + " ".join(argv) + " &")
     applog = open(out / "app-run.log", "w")
     app = subprocess.Popen(argv, cwd=lab, env=wl_env(viewer=True), stdout=applog, stderr=subprocess.STDOUT)
@@ -385,7 +387,10 @@ def popup(lab, label):
         before = viewer_windows()
         log(f"host windows before: {before}")
         run(["grim", str(out / "host-before.png")], env=wl_env(), check=False)
-        cx, cy = x + 20, y + wh * 2 // 5
+        if edge:
+            cx, cy = x + ww - 24, y + wh - 24
+        else:
+            cx, cy = x + 20, y + wh * 2 // 5
         seen = {}
 
         def opened():
@@ -399,6 +404,8 @@ def popup(lab, label):
                 f"{item[0]},{item[1]} to {item[2]},{item[3]}; delta {dx},{dy}")
             if abs(dx) > 4 or abs(dy) > 4:
                 raise SystemExit(f"the menu is at {item[0]},{item[1]}, not at the click {cx},{cy}")
+            if edge and item[2:] != (x + ww - 1, y + wh - 1):
+                raise SystemExit("the yellow item does not reach both root edges")
             now = viewer_windows()
             if now != before:
                 raise SystemExit(f"the popup changed the host windows: {before} -> {now}")
@@ -416,6 +423,9 @@ def popup(lab, label):
 
         def closed():
             wait_until(lambda: not bounds(region(x, y, ww, wh), YELLOW, x, y), 60, "the menu to close")
+            if edge:
+                # The guest cursor can cover much of the clipped item's footprint.
+                kbd(f"move {x + ww // 2} {y + wh // 2}")
             run(["grim", str(out / "host-closed.png")], env=wl_env(), check=False)
             # The menu's place shows the form's background again; the pointer
             # (in the viewer's picture) may cover a few pixels of it.
@@ -470,7 +480,7 @@ def main():
         log("KEYS " + ("PASSED" if ok else "FAILED"))
         sys.exit(0 if ok else 1)
     elif cmd == "popup":
-        ok = popup(lab, sys.argv[3])
+        ok = popup(lab, sys.argv[3], edge=sys.argv[4:] == ["--edge"])
         log("POPUP " + ("PASSED" if ok else "FAILED"))
         sys.exit(0 if ok else 1)
 

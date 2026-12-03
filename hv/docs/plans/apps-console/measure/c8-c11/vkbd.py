@@ -136,10 +136,13 @@ def main():
             pointer = c.new_id()
             c.send(pmanager, 0, struct.pack("<II", seat, pointer))  # create_virtual_pointer
 
-        def click(x, y, button=0x110):
-            # motion_absolute on the 1920x1080 output, frame, press, frame, release, frame
+        def move(x, y):
+            # motion_absolute on the 1920x1080 output
             c.send(pointer, 1, struct.pack("<IIIII", ms(), x, y, 1920, 1080))
             c.send(pointer, 4)
+
+        def click(x, y, button=0x110):
+            move(x, y)
             time.sleep(0.15)
             c.send(pointer, 2, struct.pack("<III", ms(), button, 1))
             c.send(pointer, 4)
@@ -149,8 +152,12 @@ def main():
 
         def handle(line):
             parts = line.split()
-            if parts and parts[0] in ("click", "rclick"):
-                click(int(parts[1]), int(parts[2]), 0x110 if parts[0] == "click" else 0x111)
+            if parts and parts[0] in ("move", "click", "rclick"):
+                action, x, y = parts
+                if action == "move":
+                    move(int(x), int(y))
+                else:
+                    click(int(x), int(y), 0x110 if action == "click" else 0x111)
                 sync = c.new_id()
                 c.send(1, 0, struct.pack("<I", sync))
                 while True:
