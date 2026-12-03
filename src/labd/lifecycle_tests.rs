@@ -2086,17 +2086,10 @@ async fn a_seal_asks_an_agent_that_is_slow_to_answer_its_ping() {
     );
     let (cbs, mut observed) = callbacks();
     start_vm(&vm, cbs).await.expect("start");
-    let seal = crate::template::build::shutdown_for_seal(&vm);
-    tokio::pin!(seal);
-    // As above: let the timers run once the agent has the request.
-    let result = tokio::select! {
-        result = &mut seal => result,
-        () = async {
-            while hv.journal().is_empty() {
-                tokio::task::yield_now().await;
-            }
-        } => seal.await,
-    };
+    // The agent has answered once (its handshake), so the stop's first
+    // rung gives it no time to answer again: one ping, which it misses.
+    vm.wait_ready(SETTLE).await.expect("ready");
+    let result = crate::template::build::shutdown_for_seal(&vm).await;
 
     result.expect("the seal ends at the agent rung");
     assert_eq!(hv.journal(), ["agent shutdown"]);
