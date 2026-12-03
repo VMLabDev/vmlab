@@ -1830,7 +1830,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let mut adapters = usb_nics(desc);
     let mut usb = Vec::with_capacity(map::DWC3.len());
     let mut typec = Vec::with_capacity(map::DWC3.len());
-    for port in 0..map::DWC3.len() {
+    // One port controller for each type C port (`map::HPM`, `map::DWC3`).
+    for (port, hpm) in hpms.iter().enumerate() {
         let input = if port == 0 {
             UsbInput {
                 keyboard: desc.usb_keyboard,
@@ -1849,7 +1850,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         files.push(parts.xhci.clone());
         files.push(parts.dwc3.clone());
         typec.push(TypecPort {
-            hpm: hpms[port].clone(),
+            hpm: hpm.clone(),
             xhci: parts.xhci.clone(),
             adapter: adapter.is_some(),
             parked: Mutex::new(None),
