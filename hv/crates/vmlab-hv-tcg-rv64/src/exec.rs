@@ -69,10 +69,13 @@ pub enum Exit {
     Trap(Trap),
 }
 
+/// Where an exit goes (`lift::Next`): every PC that a block holds is a
+/// distance from the PC at its entry but that of `jalr` (phase 3c H3a).
 #[derive(Clone, Debug)]
 enum LoweredNext {
     Pc(Place),
-    Stop { pc: u64, stop: Stop },
+    Relative(Place),
+    Stop { distance: u64, stop: Stop },
 }
 
 /// The most arguments of a helper.
@@ -107,7 +110,22 @@ struct LoweredExit {
     completed: u32,
 }
 
-/// One translated block in the block form.
+impl LoweredExit {
+    /// The next PC of the exit of the block entered at the virtual `entry`,
+    /// whose words are in `frame`: for a stop, the PC of the instruction
+    /// that the loop runs.
+    fn next_pc(&self, frame: &[u64], entry: u64) -> u64 {
+        match &self.next {
+            LoweredNext::Pc(place) => place.read(frame) as u64,
+            LoweredNext::Relative(place) => entry.wrapping_add(place.read(frame) as u64),
+            LoweredNext::Stop { distance, .. } => entry.wrapping_add(*distance),
+        }
+    }
+}
+
+/// One translated block in the block form. It holds no virtual address
+/// (phase 3c H3a): the store keeps it by its physical PC, and it serves its
+/// code at every virtual address that maps it.
 #[derive(Debug)]
 struct Translated {
     frame: Vec<u64>,
@@ -249,8 +267,9 @@ pub struct Cpu<M> {
     /// Return an exception from `run` and `step` instead of taking it: for
     /// flat programs that end at an `ecall`.
     pub trap_exits: bool,
-    /// The blocks, by their virtual and physical PC, their limit and the
-    /// key of their context (`jit::context_key`).
+    /// The blocks, by their physical PC, their limit and the key of their
+    /// context (`jit::context_key`): one block serves its code at every
+    /// virtual address that maps it (phase 3c H3b).
     blocks: Blocks,
     frame: Vec<u64>,
     /// Blocks translated since the CPU was made.
@@ -610,7 +629,10 @@ impl<M: Memory> Cpu<M> {
         let physical = fetched.address;
         let limit = if fetched.page_uniform { limit } else { 1 };
         let context = jit::context_key(&self.state);
-        let key = (pc, physical, limit, context);
+        // The fetch of the virtual PC was translated and checked above
+        // (H3d); only the translation is shared between the virtual
+        // addresses of one physical page.
+        let key = (physical, limit, context);
         let valid = self.blocks.get(&key).is_some_and(|block| {
             block.stamp.is_some()
                 && block.stamp == self.memory.code_stamp(block.start, block.len as usize)
@@ -668,15 +690,12 @@ impl<M: Memory> Cpu<M> {
         self.stats.interpreted_blocks += 1;
         self.stats.interpreted_instructions += u64::from(completed);
         self.retire(u64::from(completed));
+        self.state.pc = exit.next_pc(&frame, pc);
         let outcome = match &exit.next {
-            LoweredNext::Pc(place) => {
-                self.state.pc = place.read(&frame) as u64;
-                Outcome::Steps(completed)
+            LoweredNext::Stop { stop, .. } => {
+                self.stop(self.state.pc, *stop, completed, budget, completed == 0)
             }
-            LoweredNext::Stop { pc, stop } => {
-                self.state.pc = *pc;
-                self.stop(*pc, *stop, completed, budget, completed == 0)
-            }
+            _ => Outcome::Steps(completed),
         };
         self.frame = frame;
         outcome
@@ -1493,8 +1512,9 @@ fn lower(
                 .collect(),
             next: match &exit.next {
                 Next::Pc(scalar) => LoweredNext::Pc(lowering.place(*scalar)),
-                Next::Stop { pc, stop, .. } => LoweredNext::Stop {
-                    pc: *pc,
+                Next::Relative(scalar) => LoweredNext::Relative(lowering.place(*scalar)),
+                Next::Stop { distance, stop, .. } => LoweredNext::Stop {
+                    distance: *distance,
                     stop: *stop,
                 },
             },
@@ -1543,7 +1563,7 @@ fn lower(
 fn exit_roots(exit: &lift::RvExit, roots: &mut Vec<ScalarId>) {
     roots.extend(exit.writeback.writes.iter().map(|(_, scalar)| *scalar));
     match &exit.next {
-        Next::Pc(scalar) => roots.push(*scalar),
+        Next::Pc(scalar) | Next::Relative(scalar) => roots.push(*scalar),
         Next::Stop { .. } => {}
     }
 }

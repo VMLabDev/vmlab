@@ -11,12 +11,14 @@ use vmlab_hv_tcg_ir::native::Binary;
 
 pub fn lift(b: &mut Builder, insn: &Instruction) {
     use Mnemonic::*;
-    let link = b.fall_through();
     match insn.mnemonic {
         Jal => {
-            let target = b.constant(b.pc.wrapping_add(insn.imm as u64));
-            b.set_x(insn.rd, link);
-            b.jump(target);
+            let target = b.distance(insn.imm as u64);
+            if insn.rd != 0 {
+                let link = b.link();
+                b.set_x(insn.rd, link);
+            }
+            b.jump_relative(target);
         }
         Jalr => {
             // The target is read before the link is written: rd may be rs1.
@@ -25,7 +27,10 @@ pub fn lift(b: &mut Builder, insn: &Instruction) {
             let sum = b.bin(Binary::Add, base, offset);
             let clear = b.constant(!1);
             let target = b.bin(Binary::And, sum, clear);
-            b.set_x(insn.rd, link);
+            if insn.rd != 0 {
+                let link = b.link();
+                b.set_x(insn.rd, link);
+            }
             b.jump(target);
         }
         _ => {
@@ -47,9 +52,10 @@ pub fn lift(b: &mut Builder, insn: &Instruction) {
                 Bgeu => b.compare(Binary::LessEqualUnsigned, y, x),
                 other => unreachable!("not a branch: {other:?}"),
             };
-            let target = b.constant(b.pc.wrapping_add(insn.imm as u64));
-            let next = b.select(taken, target, link);
-            b.jump(next);
+            let target = b.distance(insn.imm as u64);
+            let next = b.fall_through();
+            let next = b.select(taken, target, next);
+            b.jump_relative(next);
         }
     }
 }

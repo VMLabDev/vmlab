@@ -4,7 +4,7 @@
 //!
 //! Sources read: none. This file holds no instruction semantics.
 
-use crate::state::{F0, FCSR_SLOT, MSTATUS_SLOT, REGISTER_FILE, SLOTS};
+use crate::state::{F0, FCSR_SLOT, MSTATUS_SLOT, PC_SLOT, REGISTER_FILE, SLOTS};
 use vmlab_hv_tcg_ir::native::block::{BlockOf, Event, ExitId, ExitScalars};
 use vmlab_hv_tcg_ir::native::regfile::Writeback;
 use vmlab_hv_tcg_ir::native::{Binary, Helper, ScalarId, ScalarType, Unary};
@@ -39,15 +39,22 @@ pub enum Stop {
     },
 }
 
-/// Where a block goes when it leaves through an exit.
+/// Where a block goes when it leaves through an exit. No block holds its
+/// own virtual address (phase 3c H3a): one translation serves its physical
+/// code at every virtual address that maps it, so every PC that the block
+/// knows is a distance from the PC at its entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Next {
-    /// The next PC.
+    /// The next PC, computed from the registers (`jalr`).
     Pc(ScalarId),
-    /// The instruction at `pc` is not run, and the loop stops there. A
-    /// fault carries the address in `address`.
+    /// The next PC as its distance from the entry of the block: a constant,
+    /// or a select of two (a conditional branch).
+    Relative(ScalarId),
+    /// The instruction `distance` bytes from the entry of the block is not
+    /// run, and the loop stops there. A fault carries the address in
+    /// `address`.
     Stop {
-        pc: u64,
+        distance: u64,
         stop: Stop,
         address: Option<ScalarId>,
     },
@@ -66,7 +73,7 @@ impl ExitScalars for RvExit {
     fn for_each_scalar(&mut self, visit: &mut dyn FnMut(&mut ScalarId)) {
         self.writeback.for_each_scalar(visit);
         match &mut self.next {
-            Next::Pc(scalar) => visit(scalar),
+            Next::Pc(scalar) | Next::Relative(scalar) => visit(scalar),
             Next::Stop { address, .. } => {
                 if let Some(address) = address {
                     visit(address);
@@ -82,8 +89,14 @@ pub struct Builder {
     /// written.
     current: [Option<ScalarId>; SLOTS],
     written: [bool; SLOTS],
-    /// The address of the instruction that is being lifted.
+    /// The address of the instruction that is being lifted, as the loop
+    /// asked for the block: only its distance from `entry` goes into the
+    /// block (H3a).
     pub pc: u64,
+    /// The address of the first instruction of the block.
+    entry: u64,
+    /// The input of the PC at the entry, once read.
+    entry_pc: Option<ScalarId>,
     /// Its length in bytes.
     pub len: u8,
     /// The instructions before it that are complete.
@@ -108,6 +121,8 @@ impl Builder {
             current: [None; SLOTS],
             written: [false; SLOTS],
             pc: entry,
+            entry,
+            entry_pc: None,
             len: 4,
             completed: 0,
             ended: false,
@@ -130,6 +145,32 @@ impl Builder {
     fn set_slot(&mut self, slot: usize, value: ScalarId) {
         self.current[slot] = Some(value);
         self.written[slot] = true;
+    }
+
+    /// The address `va` of the code of the block, as the block computes it:
+    /// the PC at its entry plus the distance (H3a).
+    pub fn code_address(&mut self, va: u64) -> ScalarId {
+        let entry = match self.entry_pc {
+            Some(entry) => entry,
+            None => {
+                let entry = REGISTER_FILE.read(&mut self.block.graph, PC_SLOT);
+                self.entry_pc = Some(entry);
+                entry
+            }
+        };
+        let distance = va.wrapping_sub(self.entry);
+        if distance == 0 {
+            return entry;
+        }
+        let distance = self.constant(distance);
+        self.bin(Binary::Add, entry, distance)
+    }
+
+    /// The distance from the entry of the block to the address `delta`
+    /// bytes from the instruction that is being lifted, as a constant: a
+    /// next PC of `Next::Relative`.
+    pub fn distance(&mut self, delta: u64) -> ScalarId {
+        self.constant(self.pc.wrapping_add(delta).wrapping_sub(self.entry))
     }
 
     /// The value of `xn`. `x0` is the constant zero (G3b).
@@ -297,7 +338,7 @@ impl Builder {
         let exit = RvExit {
             writeback: self.writeback(),
             next: Next::Stop {
-                pc: self.pc,
+                distance: self.pc.wrapping_sub(self.entry),
                 stop,
                 address,
             },
@@ -315,32 +356,47 @@ impl Builder {
 
     /// End the block after this instruction, at the PC `next`.
     pub fn jump(&mut self, next: ScalarId) {
-        let exit = RvExit {
-            writeback: self.writeback(),
-            next: Next::Pc(next),
-            completed: self.completed + 1,
-        };
-        let exit = self.block.exit(exit);
-        self.block.events.push(Event::Exit(exit));
-        self.ended = true;
+        self.end(Next::Pc(next), self.completed + 1);
+    }
+
+    /// End the block after this instruction, at the PC `distance` bytes
+    /// from the entry of the block (`distance`).
+    pub fn jump_relative(&mut self, distance: ScalarId) {
+        self.end(Next::Relative(distance), self.completed + 1);
+    }
+
+    /// End the block after this instruction, at the next instruction.
+    pub fn jump_next(&mut self) {
+        let next = self.fall_through();
+        self.jump_relative(next);
     }
 
     /// End the block before the instruction at `pc`, which is the next PC.
     pub fn leave(&mut self, pc: u64) {
-        let next = self.constant(pc);
+        let next = self.constant(pc.wrapping_sub(self.entry));
+        self.end(Next::Relative(next), self.completed);
+    }
+
+    fn end(&mut self, next: Next, completed: u32) {
         let exit = RvExit {
             writeback: self.writeback(),
-            next: Next::Pc(next),
-            completed: self.completed,
+            next,
+            completed,
         };
         let exit = self.block.exit(exit);
         self.block.events.push(Event::Exit(exit));
         self.ended = true;
     }
 
-    /// The address of the next instruction.
+    /// The distance from the entry of the block to the next instruction.
     pub fn fall_through(&mut self) -> ScalarId {
-        self.constant(self.pc.wrapping_add(u64::from(self.len)))
+        self.distance(u64::from(self.len))
+    }
+
+    /// The address of the next instruction, as a register value: the link
+    /// of `jal` and `jalr`.
+    pub fn link(&mut self) -> ScalarId {
+        self.code_address(self.pc.wrapping_add(u64::from(self.len)))
     }
 
     /// A load of `bytes` bytes at `address`: its zero-extended value. A

@@ -53,18 +53,17 @@ use super::{
 };
 use crate::csr::{self, mstatus};
 use crate::pmp::Kind;
-use crate::state::{Privilege, SLOTS, State};
+use crate::state::{PC_SLOT, Privilege, SLOTS, State};
 use std::ffi::c_void;
 use vmlab_hv_tcg::Memory;
 use vmlab_hv_tcg::run::{self, Exit};
 use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Op, Place, Slot};
 use vmlab_hv_tcg_jit as jit;
 
-/// The register slot of the PC in the slots of compiled code: after those
-/// of `state::REGISTER_FILE`.
-const PC_SLOT: usize = SLOTS;
-/// The slots of compiled code.
-const JIT_SLOTS: usize = SLOTS + 1;
+/// The slots of compiled code: those of `state::REGISTER_FILE`, the last
+/// of them the PC (`state::PC_SLOT`), which a block reads at its entry and
+/// whose next value the emitter writes (`jit::Next`).
+const JIT_SLOTS: usize = PC_SLOT + 1;
 /// Every slot holds one word (`jit::Shape::narrow`).
 const NARROW: u128 = (1 << JIT_SLOTS) - 1;
 /// What the thunk returns to leave a block through its exit `n`: `LEAVE + n`.
@@ -77,8 +76,10 @@ const HOST_ERROR: u64 = 0xff;
 /// lines, or that ends translated code, ends the run at once.
 const CHUNK: u64 = 1 << 14;
 
-/// The key of a block, as `Cpu::blocks` holds it.
-pub(super) type BlockKey = (u64, u64, u32, u32);
+/// The key of a block, as `Cpu::blocks` holds it: its physical PC, its
+/// limit and the key of its context (phase 3c H3b). The jump cache keeps
+/// the virtual PC, in the address space of the ASID.
+pub(super) type BlockKey = (u64, u32, u32);
 
 /// Whether `VMLAB_HV_JIT` leaves the JIT forms on, their default.
 pub(super) fn on_from_environment() -> bool {
@@ -338,22 +339,23 @@ fn words(place: Place) -> impl Iterator<Item = Slot> {
     std::iter::once(place.slot).chain(place.wide.then_some(place.slot + 1))
 }
 
-/// Compile the block `owner`, entered at `pc` in the context `key`.
-/// `None`: a block that the JIT does not take (one that ends at its first
-/// instruction, or whose frame has no room for the words of its next PC).
-fn compile(jit: &mut jit::Jit, owner: &Translated, pc: u64, key: u32) -> Option<Box<Compiled>> {
+/// Compile the block `owner` in the context `key`. Its code serves every
+/// virtual address of its physical code: the next PC of a constant
+/// distance, or a select of two (a branch), is relative to the PC of the
+/// entry, which the emitter links to a target in the page (H5, phase 3c
+/// H3c). `None`: a block that the JIT does not take (one that ends at its
+/// first instruction).
+fn compile(jit: &mut jit::Jit, owner: &Translated, key: u32) -> Option<Box<Compiled>> {
     let last = &owner.exits[owner.last];
     if last.completed == 0 {
         return None;
     }
-    let mut frame = owner.frame.clone();
-    let mut ops = owner.ops.clone();
+    let frame = owner.frame.clone();
+    let ops = owner.ops.clone();
     let next = match &last.next {
-        LoweredNext::Stop { pc: stop, .. } => jit::NextPc::Fixed(stop.wrapping_sub(pc)),
-        LoweredNext::Pc(place) => match relative(owner, &mut frame, &mut ops, *place, pc) {
-            Some(place) => jit::NextPc::Relative(place),
-            None => jit::NextPc::Absolute(*place),
-        },
+        LoweredNext::Stop { distance, .. } => jit::NextPc::Fixed(*distance),
+        LoweredNext::Relative(place) => jit::NextPc::Relative(*place),
+        LoweredNext::Pc(place) => jit::NextPc::Absolute(*place),
     };
     Slot::try_from(frame.len()).ok()?;
     let mut compiled = Box::new(Compiled {
@@ -405,7 +407,9 @@ fn compile(jit: &mut jit::Jit, owner: &Translated, pc: u64, key: u32) -> Option<
         frame: compiled.frame.as_ptr() as u64,
         tag: tag as u64,
         key: u64::from(key),
-        page_offset: (pc & 0xfff) as u32,
+        // The offset in the page of the entry, the same at every virtual
+        // address that maps the physical code.
+        page_offset: (owner.start & 0xfff) as u32,
         sites: !owner.fence,
         jumps: !owner.fence,
         verify: false,
@@ -434,82 +438,6 @@ fn compile(jit: &mut jit::Jit, owner: &Translated, pc: u64, key: u32) -> Option<
     let entry = jit.compile(&shape).ok();
     compiled.entry = entry;
     Some(compiled)
-}
-
-/// The next PC of a block as a distance from its entry `pc`, when it is a
-/// constant or a select of two constants (a branch): new words and a new
-/// select at the end of the block, so that the emitter can link the exits
-/// to a target in the page (H5). The frame of the interpreter does not get
-/// them.
-fn relative(
-    owner: &Translated,
-    frame: &mut Vec<u64>,
-    ops: &mut Vec<Op>,
-    place: Place,
-    pc: u64,
-) -> Option<Place> {
-    if place.wide {
-        return None;
-    }
-    // The place that each operation writes.
-    let writes = |op: &Op| -> Option<Place> {
-        match op.code {
-            Code::Generic => Some(owner.generics[op.imm as usize].dst()),
-            Code::Call => Some(owner.calls[op.imm as usize].result),
-            Code::Guard | Code::Store1 | Code::Store2 | Code::Store4 | Code::Store8 => None,
-            Code::Widen => Some(Place {
-                slot: op.dst,
-                wide: true,
-            }),
-            _ => Some(Place {
-                slot: op.dst,
-                wide: false,
-            }),
-        }
-    };
-    let mut written = vec![false; frame.len()];
-    let places = owner
-        .inputs
-        .iter()
-        .map(|(input, _)| *input)
-        .chain(ops.iter().filter_map(writes));
-    for place in places {
-        for word in words(place) {
-            if let Some(written) = written.get_mut(usize::from(word)) {
-                *written = true;
-            }
-        }
-    }
-    let constant = |word: Slot| (!written[usize::from(word)]).then(|| frame[usize::from(word)]);
-    fn push(frame: &mut Vec<u64>, value: u64) -> Option<Slot> {
-        let slot = Slot::try_from(frame.len()).ok()?;
-        frame.push(value);
-        Some(slot)
-    }
-    if let Some(target) = constant(place.slot) {
-        let slot = push(frame, target.wrapping_sub(pc))?;
-        return Some(Place { slot, wide: false });
-    }
-    let select = ops
-        .iter()
-        .rev()
-        .find(|op| writes(op).is_some_and(|written| words(written).any(|w| w == place.slot)))
-        .copied()
-        .filter(|op| op.code == Code::Select)?;
-    let (a, b) = (constant(select.a)?, constant(select.b)?);
-    let a = push(frame, a.wrapping_sub(pc))?;
-    let b = push(frame, b.wrapping_sub(pc))?;
-    let dst = push(frame, 0)?;
-    ops.push(Op {
-        dst,
-        a,
-        b,
-        ..select
-    });
-    Some(Place {
-        slot: dst,
-        wide: false,
-    })
 }
 
 /// What the thunk of a run reaches.
@@ -750,7 +678,7 @@ unsafe fn serve<M: Memory>(env: &mut Env<M>) -> u64 {
         return 0;
     }
     let current = Current { blocks, memory };
-    let key = (pc, fetched.address, BLOCK_LIMIT, env.key);
+    let key = (fetched.address, BLOCK_LIMIT, env.key);
     let code = run::serve(&current, jit, &key, pc, u64::from(env.key));
     env.served += u64::from(code != 0);
     code
@@ -852,7 +780,7 @@ impl<M: Memory> Cpu<M> {
             // so that it is not tried again.
             let owner: *const Translated = &**block;
             let started = std::time::Instant::now();
-            let made = compile(&mut forms.jit, block, key.0, key.3);
+            let made = compile(&mut forms.jit, block, key.2);
             self.stats.compile_ns += started.elapsed().as_nanos() as u64;
             self.stats.compiles += 1;
             block.compiled = Some(made.unwrap_or_else(|| {
@@ -869,20 +797,19 @@ impl<M: Memory> Cpu<M> {
         let compiled: *mut Compiled = &mut **block.compiled.as_mut()?;
         // SAFETY: the block lives in the store for the whole run.
         let entry = unsafe { (*compiled).entry }?;
-        let pc = key.0;
+        let pc = self.state.pc;
         let marks = (forms.mark, forms.mmu_epoch);
         if let Some(pending) = forms.links.take() {
             forms
                 .links
-                .link(&mut forms.jit, pending, &entry, pc, u64::from(key.3), marks);
+                .link(&mut forms.jit, pending, &entry, pc, u64::from(key.2), marks);
         }
-        forms.jit.fill(pc, u64::from(key.3), &entry);
+        forms.jit.fill(pc, u64::from(key.2), &entry);
 
         let state = &mut self.state;
-        for (slot, value) in forms.slots.iter_mut().enumerate().take(SLOTS) {
+        for (slot, value) in forms.slots.iter_mut().enumerate() {
             *value = u128::from(state.slot(slot));
         }
-        forms.slots[PC_SLOT] = u128::from(state.pc);
         let privilege = mmu::data_privilege(state);
         let level = usize::from(privilege != Privilege::User);
         let inline = forms.jit.memory() == jit::Memory::Inline;
@@ -912,7 +839,7 @@ impl<M: Memory> Cpu<M> {
             slots: forms.slots.as_ptr(),
             lines: &*self.lines,
             context: std::ptr::null_mut(),
-            key: key.3,
+            key: key.2,
             level,
             inline,
             watched: forms.watched,
@@ -971,7 +898,7 @@ impl<M: Memory> Cpu<M> {
             self.state.set_slot(slot, forms.slots[slot] as u64);
         }
         self.state.pc = forms.slots[PC_SLOT] as u64;
-        let pending = entered.pending(&forms.jit, self.state.pc, u64::from(key.3));
+        let pending = entered.pending(&forms.jit, self.state.pc, u64::from(key.2));
         forms.links.leave(pending, marks);
         // SAFETY: the block that ran last, in the store.
         let last = unsafe { &*entered.last };
@@ -992,20 +919,19 @@ impl<M: Memory> Cpu<M> {
                         .set_slot(usize::from(*register), place.read(&last.frame) as u64);
                 }
                 let completed = taken - (last.instructions - exit.completed);
-                self.state.pc = match &exit.next {
-                    LoweredNext::Pc(place) => place.read(&last.frame) as u64,
-                    LoweredNext::Stop { pc, .. } => *pc,
-                };
+                // A leave writes no PC: the slot holds the virtual PC at
+                // the entry of the block that left (H3a, R1).
+                self.state.pc = exit.next_pc(&last.frame, self.state.pc);
                 if let Some(before) = before {
                     self.check(compiled, before, log, (code - LEAVE) as usize, failed);
                 }
                 self.retire(u64::from(completed));
                 return Some(match &exit.next {
-                    LoweredNext::Pc(_) => Outcome::Steps(completed),
-                    LoweredNext::Stop { pc, stop } => {
+                    LoweredNext::Stop { stop, .. } => {
                         self.pending = failed;
-                        self.stop(*pc, *stop, completed, budget, exit.completed == 0)
+                        self.stop(self.state.pc, *stop, completed, budget, exit.completed == 0)
                     }
+                    _ => Outcome::Steps(completed),
                 });
             }
             other => panic!("compiled code left with {other:?} at {:#x}", self.state.pc),
@@ -1017,9 +943,10 @@ impl<M: Memory> Cpu<M> {
         }
         self.retire(u64::from(taken));
         if entered.exit == Exit::Done
-            && let LoweredNext::Stop { pc, stop } = &owner.exits[owner.last].next
+            && let LoweredNext::Stop { stop, .. } = &owner.exits[owner.last].next
         {
-            return Some(self.stop(*pc, *stop, taken, budget, false));
+            // The emitter moved the PC to the stop (`NextPc::Fixed`).
+            return Some(self.stop(self.state.pc, *stop, taken, budget, false));
         }
         Some(Outcome::Steps(taken))
     }

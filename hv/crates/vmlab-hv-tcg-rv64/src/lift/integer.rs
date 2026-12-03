@@ -49,7 +49,7 @@ pub fn lift(b: &mut Builder, insn: &Instruction) {
     };
     let value = match m {
         Lui => b.constant(insn.imm as u64),
-        Auipc => b.constant(b.pc.wrapping_add(insn.imm as u64)),
+        Auipc => b.code_address(b.pc.wrapping_add(insn.imm as u64)),
         Add | Addi => b.bin(Binary::Add, x, y),
         Sub => b.bin(Binary::Sub, x, y),
         Slt | Slti => {
