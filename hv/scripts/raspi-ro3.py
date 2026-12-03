@@ -62,7 +62,6 @@ ALLOWED = [
     (r"^bcm2708_fb soc:fb: Registered framebuffer", "both", "each mailbox allocates its own framebuffer size (RD7): 1024x768 on ours, 800x600 on QEMU's", None),
     (r"^bcm2835_vchiq H\.mailbox: (failed to set channelbase|arm: Could not initialize vchiq platform)", "ours", "VCHIQ_INIT answers failure by design (RD1); QEMU's log has no line of `bcm2835_vchiq` before user space", None),
     (r"^(raspberrypi-exp-gpio|reg-fixed-voltage cam1_regulator|leds-gpio leds)", "qemu", "QEMU's mailbox does not answer the GPIO expander's tags, which ours answers (RD1, the expander directions of the 3B); the camera regulator and the LEDs hang on the expander", None),
-    (r"^platform leds: deferred probe pending: leds-gpio: Failed to get GPIO '/leds/led-act'", "ours", "the activity LED is on the firmware's virtual GPIO, a tag that our mailbox does not answer (RQ1: GPIO functions are out of scope); QEMU fails the same LEDs on the expander", None),
     # The firmware stage against a tree given as it is.
     (r"^bcm2835-aux-uart H\.serial: (error -EINVAL: unable to register N port|probe with driver bcm2835-aux-uart failed)", "qemu", "QEMU's `-append` replaces the tree's `bootargs` and with them `8250.nr_uarts=1`; our firmware stage keeps them and adds the port where a tree lacks it (RF6)", None),
     (r"^serial serial\w+: tty port ttyAMA\w+ registered", "qemu", "the Bluetooth node on the PL011, which our firmware stage turns off because the board has no radio (RF6)", None),
@@ -76,7 +75,9 @@ ALLOWED = [
     (r"^EXT4-fs \(mmcblk\w+\): (mounted filesystem|orphan cleanup)", "qemu", "QEMU's boot has no initial RAM disk and mounts the root before init; ours runs the image's `initramfs8` (the firmware stage loads it, RF4), which mounts it after the end of the compare", None),
     # QEMU's raspi3ap stops in its probe of the power domains.
     (r"^(Internal error: synchronous external abort|Hardware name: )", "qemu", "QEMU's raspi3ap takes an external abort when `bcm2835-power` reads the ASB at 0x3f00a000, which it does not map, and its boot stops there; ours answers the ASB (RD3)", ["pi3aplus"]),
-    (r"^(bcm2835-power bcm2835-power: ASB register ID|sdhost-bcm2835 H\.mmc: loaded)", "ours", "lines that come after QEMU's raspi3ap stopped at its external abort", ["pi3aplus"]),
+    (r"^bcm2835-power bcm2835-power: ASB register ID returned 0x\?$", "qemu", "QEMU's raspi3b returns zero for the ASB ID", ["pi3b"]),
+    (r"^bcm2835-power bcm2835-power: Broadcom BCM2835 power domains driver$", "ours", "the BCM2837 ASB returns the bridge ID, so Linux registers the power domains (#1565)", None),
+    (r"^sdhost-bcm2835 H\.mmc: loaded", "ours", "comes after QEMU's raspi3ap stopped at its external abort", ["pi3aplus"]),
 ]
 
 LINE = re.compile(r"^\[\s*\d+\.\d+\]\s+(.*)$")
