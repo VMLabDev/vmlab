@@ -240,3 +240,94 @@ fn a_snapshot_keeps_the_power_state_and_the_mask_and_a_reset_brings_back_power_o
     assert_eq!(other.power_state(), POWER_STATE_AT_RESET);
     assert_eq!(other.register(INT_MASK1), Some(vec![0; IRQ_WIDTH]));
 }
+
+/// The interrupt line of a controller, as the pin controller sees it.
+#[derive(Default)]
+struct Pin(std::sync::atomic::AtomicBool);
+
+impl crate::IrqLine for Pin {
+    fn set_level(&self, high: bool) {
+        self.0.store(high, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Pin {
+    fn high(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// `cd321x_interrupt` (W4): the events, their clear, the status, and the
+/// power and data status after their updates.
+fn linux_interrupt(bus: &mut Bus) -> (u64, u32, u32) {
+    let (_, events) = bus.linux_read(INT_EVENT1, 8);
+    let events = u64::from_le_bytes(events.try_into().unwrap());
+    bus.linux_write(INT_CLEAR1, &events.to_le_bytes());
+    let status = bus.linux_read32(STATUS);
+    let data = bus.linux_read32(DATA_STATUS);
+    (events, status, data)
+}
+
+#[test]
+fn an_unplug_and_a_plug_raise_the_interrupt_and_the_status_follows() {
+    let mut bus = Bus::new();
+    let pin = Arc::new(Pin::default());
+    bus.hpm.lock().set_irq(pin.clone());
+    assert!(!pin.high(), "no event under a mask at power-on");
+    // The probe: the mask of the cd321x, then the events of power-on.
+    let mask = EVENT_PLUG | EVENT_POWER_STATUS_UPDATE | EVENT_DATA_STATUS_UPDATE;
+    let mut bytes = [0; IRQ_WIDTH];
+    bytes[..8].copy_from_slice(&mask.to_le_bytes());
+    bus.linux_write(INT_MASK1, &bytes);
+    assert!(pin.high(), "the events of power-on");
+    let (events, status, _) = linux_interrupt(&mut bus);
+    assert_eq!(events, EVENTS_OF_PLUG);
+    assert_eq!(status, ATTACHED_STATUS);
+    assert!(!pin.high(), "cleared");
+
+    bus.hpm.lock().set_attached(false);
+    assert!(pin.high(), "the unplug");
+    let (events, status, data) = linux_interrupt(&mut bus);
+    assert_eq!(events, EVENTS_OF_PLUG);
+    assert_eq!(status & STATUS_PLUG_PRESENT, 0);
+    assert_eq!(data, 0, "no data connection");
+    assert_eq!(bus.linux_read(POWER_STATUS, 2).1, vec![0, 0]);
+    assert!(!pin.high());
+    bus.hpm.lock().set_attached(false);
+    assert!(!pin.high(), "no change, no event");
+
+    bus.hpm.lock().set_attached(true);
+    assert!(pin.high(), "the plug");
+    let (_, status, data) = linux_interrupt(&mut bus);
+    assert_eq!(status, ATTACHED_STATUS);
+    assert_eq!(
+        data,
+        DATA_STATUS_DATA_CONNECTION | DATA_STATUS_USB2_CONNECTION
+    );
+    assert!(!pin.high());
+}
+
+#[test]
+fn an_unplugged_port_stays_empty_across_a_reset_and_a_snapshot() {
+    let mut bus = Bus::new();
+    bus.hpm.lock().set_attached(false);
+    bus.hpm.lock().reset().unwrap();
+    assert!(!bus.hpm.lock().attached());
+    assert_eq!(bus.linux_read32(STATUS), 0);
+    assert_eq!(
+        bus.hpm.lock().register(INT_EVENT1),
+        Some(vec![0; IRQ_WIDTH]),
+        "an empty port raises no event at power-on"
+    );
+    let saved = bus.hpm.lock().save_state().unwrap();
+    let mut other = Cd321x::new("apple/hpm0");
+    other.restore_state(&saved).unwrap();
+    assert!(!other.attached());
+    // A section of card Z13 has no plug: a device is in the port.
+    let mut old: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    old.as_object_mut().unwrap().remove("attached");
+    other
+        .restore_state(&serde_json::to_vec(&old).unwrap())
+        .unwrap();
+    assert!(other.attached());
+}

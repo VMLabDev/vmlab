@@ -29,6 +29,7 @@ pub mod cd321x;
 pub mod dart;
 pub mod i2c;
 pub mod mailbox;
+pub mod pinctrl;
 pub mod pmgr;
 pub mod pmic;
 pub mod regfile;

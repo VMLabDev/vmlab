@@ -32,25 +32,33 @@
 //! - The system power state is 3 at power-on (mark D for the value): the
 //!   controller comes up in a low-power state, and the boot loader takes it
 //!   to 0 (the `SSPS` of m1n1 and of Linux's probe, W4).
-//! - A device is attached to each port at power-on: the status has the
+//! - A device is attached to each port at power-on, until the machine
+//!   unplugs it ([`Cd321x::set_attached`], card #1555): while attached the
+//!   status has the
 //!   plug, the connection without Ra, the port as the power source and the
 //!   data host; the power status has the connection on type C current;
 //!   the data status a USB 2 data connection with the port as host. There
 //!   is no power delivery contract, so neither driver reads the partner's
 //!   identity. The system configuration is a dual-role port with data role
-//!   swap (`DRP_DFP_DRD`).
+//!   swap (`DRP_DFP_DRD`). With no device the status, the power status and
+//!   the data status read 0 (mark D: no plug, no connection, no data role).
+//!   Whether a device is in the port is the machine's, not the
+//!   controller's: a reset keeps it.
 //! - The events at power-on are the plug event and the three status
 //!   updates (mark D: what a controller raises as it boots with a device in
-//!   the port). A write of the clear register clears the bits it has; the
-//!   mask register stores what is written. The interrupt
-//!   ([`Cd321x::interrupt`]) is an event under its mask; the machine wires
-//!   it to nothing yet, as the pin controller has no interrupt model, and
-//!   Linux finds the device at its probe.
+//!   the port), with none when the port is empty. A plug or an unplug
+//!   raises the same four. A write of the clear register clears the bits it
+//!   has; the mask register stores what is written. The interrupt
+//!   ([`Cd321x::interrupt`]) is an event under its mask, driven on the line
+//!   that the machine gives ([`Cd321x::set_irq`]): pin 106 of the pin
+//!   controller, level low, shared by both controllers (card #1555).
+
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use super::i2c::I2cTarget;
-use crate::{DeviceError, Resettable, Snapshot};
+use crate::{DeviceError, IrqLine, Resettable, Snapshot};
 
 /// The registers (W4).
 pub const VID: u8 = 0x00;
@@ -100,6 +108,10 @@ pub const EVENT_STATUS_UPDATE: u64 = 1 << 8;
 pub const EVENT_POWER_STATUS_UPDATE: u64 = 1 << 9;
 pub const EVENT_DATA_STATUS_UPDATE: u64 = 1 << 10;
 
+/// The four events of a plug or an unplug.
+pub const EVENTS_OF_PLUG: u64 =
+    EVENT_PLUG | EVENT_STATUS_UPDATE | EVENT_POWER_STATUS_UPDATE | EVENT_DATA_STATUS_UPDATE;
+
 /// The system power state at power-on.
 pub const POWER_STATE_AT_RESET: u8 = 3;
 
@@ -124,6 +136,10 @@ enum Phase {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct State {
+    /// Whether a device is in the port (card #1555): the machine's, kept
+    /// by a reset. A snapshot of card Z13 has none in its state: a device.
+    #[serde(default = "attached")]
+    attached: bool,
     power_state: u8,
     cmd1: [u8; 4],
     data1: Vec<u8>,
@@ -135,13 +151,18 @@ struct State {
     phase: Phase,
 }
 
+fn attached() -> bool {
+    true
+}
+
 impl State {
-    fn power_on() -> Self {
-        let events =
-            EVENT_PLUG | EVENT_STATUS_UPDATE | EVENT_POWER_STATUS_UPDATE | EVENT_DATA_STATUS_UPDATE;
+    fn power_on(attached: bool) -> Self {
         let mut bytes = [0; IRQ_WIDTH];
-        bytes[..8].copy_from_slice(&events.to_le_bytes());
+        if attached {
+            bytes[..8].copy_from_slice(&EVENTS_OF_PLUG.to_le_bytes());
+        }
         Self {
+            attached,
             power_state: POWER_STATE_AT_RESET,
             cmd1: [0; 4],
             data1: vec![0; 64],
@@ -153,18 +174,62 @@ impl State {
     }
 }
 
-/// One port controller, with a device attached to its port.
+/// One port controller, with a device attached to its port or none.
 pub struct Cd321x {
     state: State,
     id: String,
+    /// The interrupt output: high while an event is pending under its mask.
+    irq: Option<Arc<dyn IrqLine>>,
 }
 
 impl Cd321x {
     /// The controller, with `id` the key of its snapshot section.
     pub fn new(id: impl Into<String>) -> Self {
         Self {
-            state: State::power_on(),
+            state: State::power_on(true),
             id: id.into(),
+            irq: None,
+        }
+    }
+
+    /// The line that the interrupt drives (card #1555).
+    pub fn set_irq(&mut self, irq: Arc<dyn IrqLine>) {
+        self.irq = Some(irq);
+        self.update_irq();
+    }
+
+    /// Whether a device is in the port.
+    pub fn attached(&self) -> bool {
+        self.state.attached
+    }
+
+    /// Plug a device into the port or unplug it (card #1555): the status
+    /// follows, and a change raises the plug event and the three status
+    /// updates.
+    pub fn set_attached(&mut self, attached: bool) {
+        if self.state.attached == attached {
+            return;
+        }
+        self.state.attached = attached;
+        for (event, raised) in self
+            .state
+            .events
+            .iter_mut()
+            .zip(EVENTS_OF_PLUG.to_le_bytes())
+        {
+            *event |= raised;
+        }
+        log::info!(
+            "{}: a device is {} the port",
+            self.id,
+            if attached { "plugged into" } else { "unplugged from" }
+        );
+        self.update_irq();
+    }
+
+    fn update_irq(&self) {
+        if let Some(irq) = &self.irq {
+            irq.set_level(self.interrupt());
         }
     }
 
@@ -196,14 +261,19 @@ impl Cd321x {
             INT_EVENT1 => state.events.to_vec(),
             INT_MASK1 => state.mask.to_vec(),
             INT_CLEAR1 => vec![0; IRQ_WIDTH],
-            STATUS => ATTACHED_STATUS.to_le_bytes().to_vec(),
+            STATUS if state.attached => ATTACHED_STATUS.to_le_bytes().to_vec(),
+            STATUS => 0u32.to_le_bytes().to_vec(),
             SYSTEM_POWER_STATE => vec![state.power_state],
             SYSTEM_CONF => PORTINFO_DRP_DFP_DRD.to_le_bytes().to_vec(),
-            POWER_STATUS => POWER_STATUS_CONNECTION.to_le_bytes().to_vec(),
+            POWER_STATUS if state.attached => POWER_STATUS_CONNECTION.to_le_bytes().to_vec(),
+            POWER_STATUS => 0u16.to_le_bytes().to_vec(),
             RX_IDENTITY_SOP => vec![0; 25],
-            DATA_STATUS => (DATA_STATUS_DATA_CONNECTION | DATA_STATUS_USB2_CONNECTION)
-                .to_le_bytes()
-                .to_vec(),
+            DATA_STATUS if state.attached => {
+                (DATA_STATUS_DATA_CONNECTION | DATA_STATUS_USB2_CONNECTION)
+                    .to_le_bytes()
+                    .to_vec()
+            }
+            DATA_STATUS => 0u32.to_le_bytes().to_vec(),
             _ => return None,
         })
     }
@@ -219,11 +289,13 @@ impl Cd321x {
             INT_MASK1 => {
                 let count = bytes.len().min(IRQ_WIDTH);
                 state.mask[..count].copy_from_slice(&bytes[..count]);
+                self.update_irq();
             }
             INT_CLEAR1 => {
                 for (event, clear) in state.events.iter_mut().zip(bytes) {
                     *event &= !clear;
                 }
+                self.update_irq();
             }
             CMD1 if bytes.len() >= 4 => {
                 let command: [u8; 4] = bytes[..4].try_into().unwrap_or_default();
@@ -325,7 +397,8 @@ impl Cd321x {
 
 impl Resettable for Cd321x {
     fn reset(&mut self) -> Result<(), DeviceError> {
-        self.state = State::power_on();
+        self.state = State::power_on(self.state.attached);
+        self.update_irq();
         Ok(())
     }
 }
@@ -349,6 +422,7 @@ impl Snapshot for Cd321x {
             )));
         }
         self.state = state;
+        self.update_irq();
         Ok(())
     }
 }
