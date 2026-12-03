@@ -31,6 +31,13 @@ pub const SIZE: u64 = 0x114;
 const RSTC: u64 = 0x1c;
 const RSTS: u64 = 0x20;
 const WDOG: u64 = 0x24;
+const IMAGE: u64 = 0x108;
+const GRAFX: u64 = 0x10c;
+const PROC: u64 = 0x110;
+const POWUP: u32 = 1;
+const POWOK: u32 = 1 << 1;
+const MEMREP: u32 = 1 << 3;
+const MRDONE: u32 = 1 << 4;
 const WRCFG_MASK: u32 = 0x30;
 const WRCFG_FULL_RESET: u32 = 0x20;
 const WDOG_TIME: u32 = 0x000f_ffff;
@@ -115,10 +122,17 @@ impl PowerManager {
             let left = deadline.saturating_sub(self.clock.now_ns());
             return (left * TICKS_PER_SECOND / 1_000_000_000) as u32 & WDOG_TIME;
         }
-        self.registers
+        let value = self
+            .registers
             .get((offset / 4) as usize)
             .copied()
-            .unwrap_or(0)
+            .unwrap_or(0);
+        if matches!(offset, IMAGE | GRAFX | PROC) {
+            // The emulated domains power up and finish memory repair immediately.
+            (value & !(POWOK | MRDONE)) | (value & (POWUP | MEMREP)) << 1
+        } else {
+            value
+        }
     }
 
     fn write_register(&mut self, offset: u64, value: u32) {
@@ -219,6 +233,17 @@ mod tests {
         let mut data = [0; 4];
         pm.read(offset, &mut data);
         u32::from_le_bytes(data)
+    }
+
+    #[test]
+    fn power_and_memory_repair_status_follow_domain_requests() {
+        let mut pm = PowerManager::new(Arc::new(TestClock::default()));
+        write(&mut pm, IMAGE, PASSWORD | POWUP);
+        assert_eq!(read(&mut pm, IMAGE), POWUP | POWOK);
+        write(&mut pm, IMAGE, PASSWORD | POWUP | MEMREP);
+        assert_eq!(read(&mut pm, IMAGE), POWUP | POWOK | MEMREP | MRDONE);
+        write(&mut pm, IMAGE, PASSWORD | POWOK | MRDONE);
+        assert_eq!(read(&mut pm, IMAGE), 0);
     }
 
     #[test]
