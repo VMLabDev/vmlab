@@ -107,7 +107,10 @@ impl Store {
 
     /// Every block in the store.
     pub fn values(&self) -> impl Iterator<Item = &Translated> {
-        self.young.values().chain(self.old.values()).map(|block| &**block)
+        self.young
+            .values()
+            .chain(self.old.values())
+            .map(|block| &**block)
     }
 
     /// Drop every block.

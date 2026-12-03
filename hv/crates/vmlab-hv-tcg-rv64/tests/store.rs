@@ -35,7 +35,13 @@ fn program() -> Vec<u32> {
     }
     // tail: one pass less, back to the first call, else the end.
     words.push(insn(Addi, 11, 11, 0, -1));
-    words.push(insn(Bne, 0, 11, 0, (calls_at as i64 - (tail_at as i64 + 1)) * 4));
+    words.push(insn(
+        Bne,
+        0,
+        11,
+        0,
+        (calls_at as i64 - (tail_at as i64 + 1)) * 4,
+    ));
     words.push(ECALL);
     assert_eq!(words.len(), hot_at);
     words.push(insn(Addi, 12, 12, 0, 1));
@@ -92,7 +98,11 @@ fn a_bounded_store_runs_to_the_same_state_and_stays_under_its_bound() {
         run(&mut cpu);
         let mode = format!("jit {jit}, check {check}");
         assert_eq!(cpu.state, unbounded.state, "{mode}");
-        assert!(cpu.store_turns() >= 20, "{mode}: {} turns", cpu.store_turns());
+        assert!(
+            cpu.store_turns() >= 20,
+            "{mode}: {} turns",
+            cpu.store_turns()
+        );
         // Twice the budget, and the block that turned it.
         assert!(
             cpu.stored_bytes() <= 2 * budget + 4 * block,
