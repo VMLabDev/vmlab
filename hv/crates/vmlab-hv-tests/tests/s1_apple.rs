@@ -2746,11 +2746,14 @@ fn screen_words(width: u32, height: u32, pixels: &[u8]) -> String {
 
 /// The `Phys` of the input device whose name has `name` in
 /// `/proc/bus/input/devices`.
+/// The serial shell's lines end in "\r\n", so the device's block is found
+/// by its lines and not by the blank line between blocks.
 fn input_phys<'a>(devices: &'a str, name: &str) -> Option<&'a str> {
     devices
-        .split("\n\n")
-        .find(|block| block.lines().any(|l| l.starts_with("N: ") && l.contains(name)))?
         .lines()
+        .skip_while(|l| !(l.starts_with("N: ") && l.contains(name)))
+        .skip(1)
+        .take_while(|l| !l.starts_with("N: "))
         .find_map(|l| l.strip_prefix("P: Phys="))
         .map(str::trim)
 }
