@@ -943,6 +943,18 @@ impl Handler<LabRequest> for LabdHandler {
                 };
                 Ok(json!(lab.usb_detach(&machine, selector.as_deref()).await?))
             }
+            LabRequest::MachineTypecPlug {
+                machine,
+                port,
+                plugged,
+            } => {
+                if port > 1 {
+                    return Err(CommandError::invalid("Type C port must be 0 or 1"));
+                }
+                let m = machine_of(lab, &machine)?;
+                m.typec_plug(port, plugged).await?;
+                Ok(json!({"machine": machine, "port": port, "plugged": plugged}))
+            }
             LabRequest::MachineHeldUsb { machine } => {
                 Ok(json!(lab.usb_attached(machine.as_deref()).await?))
             }

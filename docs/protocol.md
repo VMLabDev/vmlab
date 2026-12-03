@@ -94,6 +94,7 @@ the code is the contract.
 | `machine.repair_agent` | `machine: String` | `cli` | Push the host's shipped vmlab-agent into a running machine and mark it **diverged** (PRD §19.4). Never fires by itself: an automatic refresh would make the template's sealed `agent_version` a lie. |
 | `machine.usb_attach` | `machine: String`, `selector: String`, `force: bool` | `cli` | Hot-plug the host USB device `selector` names into a running VM booted with `usb = true` (PRD §5.2.1): `<vid>:<pid>`, `<vid>:<pid>@<serial>` or `port:<bus>-<port>`. A HID keyboard or mouse, and a disk the host has mounted, are refused without `force`. Answers with the attachment. |
 | `machine.usb_detach` | `machine: String`, `selector: Option<String>`, `all: bool` | `cli` | Unplug a host USB device from a VM — the one `selector` names, or with `all` every one it holds. Answers with what was detached. |
+| `machine.typec_plug` | `machine: String`, `port: u8`, `plugged: bool` | `cli` | Plug or unplug the configured USB network adapter on an Apple M1 Type C port. Plugging it back preserves its MAC address. |
 | `machine.usb_attached` | `machine: Option<String>` | `daemon` | The host USB devices one machine holds — or, with `machine` omitted, every machine in the lab. |
 | `machine.record_start` | `machine: String`, `path: Option<String>`, `options: RecordOptions` | `cli` | Record one VM's console to an MP4 or WebM file (§11.1): the path's extension picks the format, `options` the rate, size, idle compression, timeline and cap. One per machine (`conflict`); a container has no display (`unsupported`); missing ffmpeg or encoder is `failed`. Answers with the live recording's status. |
 | `machine.record_stop` | `machine: String` | `cli` | Finalise one VM's recording to a playable file. Answers with the path and the video's length. |
@@ -156,6 +157,7 @@ Deliberate, with the reason recorded beside the declaration:
 - `machine.repair_agent` — A deliberate, machine-changing act with a rebuild as its alternative — the console offering it as a button would invite exactly the reflex the verb exists to keep manual, and its audience is whoever is iterating on the agent itself, at a terminal.
 - `machine.usb_attach` — A script attaches through the lab runtime it is bound to, not over the socket, so the verb is the one caller that crosses it.
 - `machine.usb_detach` — The other half of `machine.usb_attach`, and one-way for the same reason.
+- `machine.typec_plug` — The USB attach and detach verbs control the emulated adapter.
 - `machine.record_start` — A script records through the lab runtime it is bound to              (`m.record`), not over the socket, so the verb is the one caller              that crosses it.
 - `machine.record_stop` — The other half of `machine.record_start`, and one-way for the same reason.
 - `machine.record_status` — `status` folds the same entries into each machine's line; this              is the recording-only view `vmlab record status` shows.

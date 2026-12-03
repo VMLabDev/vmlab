@@ -155,6 +155,11 @@ pub trait Control: Send + Sync + 'static {
         None
     }
 
+    /// Change the plug state of a configured Apple M1 Type C USB adapter.
+    async fn typec_plug(&self, _port: u8, _plugged: bool) -> Result<()> {
+        anyhow::bail!("Type C adapter hot-plug requires the vmlab-hv backend")
+    }
+
     /// Removable media in the running machine's drives.
     fn media(&self) -> Option<Arc<dyn Media>> {
         None
