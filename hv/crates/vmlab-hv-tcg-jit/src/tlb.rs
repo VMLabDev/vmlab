@@ -249,6 +249,48 @@ impl Set {
         true
     }
 
+    /// Drop every entry of the two tables of `level`, visiting the places
+    /// of `flush`. Whether it held one.
+    fn drop_level(&mut self, level: usize) -> bool {
+        if self.used == 0 {
+            return false;
+        }
+        let level = level & 1;
+        let in_level = |at: usize| at / (2 * ENTRIES) == level;
+        let mut used = self.used;
+        let lines = &mut self.lines;
+        match &mut self.filled {
+            Some(filled) => filled.retain(|&at| {
+                let at = at as usize;
+                let entry = &mut lines[at / 2].0[at % 2];
+                if entry.tag == EMPTY {
+                    return false;
+                }
+                if !in_level(at) {
+                    return true;
+                }
+                *entry = NOTHING;
+                used -= 1;
+                false
+            }),
+            None => {
+                for line in &mut lines[level * ENTRIES..(level + 1) * ENTRIES] {
+                    for entry in &mut line.0 {
+                        if entry.tag != EMPTY {
+                            *entry = NOTHING;
+                            used -= 1;
+                        }
+                    }
+                }
+                if used == 0 {
+                    self.filled = Some(Vec::with_capacity(TRACKED));
+                }
+            }
+        }
+        self.used = used;
+        true
+    }
+
     /// Drop what an invalidation of the virtual page number `page` names,
     /// compared in its `significant` bits.
     fn flush_page(&mut self, page: u64, significant: u64) {
@@ -341,6 +383,9 @@ pub struct FastTlb {
     /// The drops of the entries that are not global (`drop_local`,
     /// `drop_space`) on a set that held something.
     pub local_drops: u64,
+    /// The drops of one level (`flush_level`) that found a set that held
+    /// something.
+    pub level_drops: u64,
     /// The switches to another address space: to one that kept its set,
     /// and to one that took the set used longest ago.
     pub kept: u64,
@@ -361,6 +406,7 @@ impl FastTlb {
             fills: 0,
             flushes: 0,
             local_drops: 0,
+            level_drops: 0,
             kept: 0,
             taken: 0,
             scans: 0,
@@ -519,6 +565,21 @@ impl FastTlb {
         let start = std::time::Instant::now();
         if self.set_mut().drop_local() {
             self.local_drops += 1;
+            self.flush_ns += start.elapsed().as_nanos() as u64;
+        }
+    }
+
+    /// Drop the entries of the two tables of `level` in every set: what
+    /// the owner checked the accesses of that level under changed, and
+    /// the other level keeps its entries (riscv64 3c card C3).
+    pub fn flush_level(&mut self, level: usize) {
+        let start = std::time::Instant::now();
+        let mut dropped = false;
+        for set in self.sets.iter_mut() {
+            dropped |= set.drop_level(level);
+        }
+        if dropped {
+            self.level_drops += 1;
             self.flush_ns += start.elapsed().as_nanos() as u64;
         }
     }
@@ -915,6 +976,46 @@ mod tests {
         assert!(tlb.is_empty());
         tlb.switch(1);
         assert!(tlb.lookup(1, false, 0x9000, 8).is_none());
+    }
+
+    #[test]
+    fn a_level_drop_keeps_the_other_level_in_every_set() {
+        // A few entries (the tracked places) and then enough that the set
+        // forgets its places and sweeps.
+        for count in [2u64, ENTRIES as u64] {
+            let mut tlb = FastTlb::new();
+            tlb.switch(1);
+            for page in 0..count {
+                let va = page << 12;
+                tlb.fill(0, false, va, 0x10_0000, 0, 0x9000, 12, false);
+                tlb.fill(1, false, va, 0x10_0000, 0, 0x9000, 12, true);
+                tlb.fill(1, true, va, 0x10_0000, 0x77, 0x9000, 12, false);
+            }
+            tlb.switch(2);
+            tlb.fill(1, false, 0x5000, 0x10_0000, 0, 0x9000, 12, false);
+            tlb.fill(0, true, 0x6000, 0x10_0000, 0x77, 0x9000, 12, false);
+            assert!(tlb.tracking());
+            tlb.flush_level(1);
+            assert_eq!(tlb.level_drops, 1);
+            assert!(tlb.lookup(1, false, 0x5000, 8).is_none());
+            assert!(tlb.lookup(0, true, 0x6000, 8).is_some());
+            tlb.switch(1);
+            for page in 0..count {
+                let va = page << 12;
+                assert!(tlb.lookup(0, false, va, 8).is_some(), "{count} {va:#x}");
+                assert!(tlb.lookup(1, false, va, 8).is_none(), "{count} {va:#x}");
+                assert!(tlb.lookup(1, true, va, 8).is_none(), "{count} {va:#x}");
+            }
+            assert_eq!(tlb.len(), count as usize + 1);
+            // The places that stay are dropped by a flush.
+            tlb.flush();
+            assert!(tlb.is_empty() && tlb.lookup(0, false, 0, 8).is_none());
+            tlb.switch(2);
+            assert!(tlb.lookup(0, true, 0x6000, 8).is_none());
+            // A drop of an empty TLB counts nothing.
+            tlb.flush_level(0);
+            assert_eq!(tlb.level_drops, 1);
+        }
     }
 
     #[test]

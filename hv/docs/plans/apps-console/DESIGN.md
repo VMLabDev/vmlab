@@ -367,6 +367,10 @@ The viewer:
   `agent_update` as the one delivery path. Capture needs WinRT, which
   `windows-sys` does not have. P0 picks between the `windows` crate and
   hand-written COM interfaces and reports the size of the agent binary (U5).
+  The helper says each step of its start in a `step` line before it begins
+  it, so a helper that never says `ready` names the step it hangs in. The
+  agent writes those lines, every helper start and end, and what a helper
+  says that is no window's to `appwin.log` beside its executable (#1556).
 - **H2. Capture is Windows.Graphics.Capture per window**
   (`CreateForWindow`), one frame pool per window, on a D3D11 device: the
   guest's GPU driver where it has one (virgl, Venus, win3d), WARP on a 2D
@@ -441,7 +445,8 @@ The viewer:
   under another guest window gets no click. So: when the pointer enters a
   host window the viewer sends `raise`; when a host window gets the host's
   focus the viewer sends `focus`; and the viewer holds button and key events
-  for that window until `focused` arrives or 100 ms pass. The round trip goes
+  for that window until `focused` arrives or 100 ms pass (1 s since card
+  1552: a refused request answers after every way of the helper, F6). The round trip goes
   viewer → labd → agent → helper and back. P1 measures it (AC7). If the
   median is over 30 ms, focus moves to a host-written field of the region,
   which the helper reads on its tick: the operator allowed this fallback

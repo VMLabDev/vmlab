@@ -2656,3 +2656,222 @@ region. Fedora was not run: its boots go to emergency mode at these loads
 
 None beyond the design and the documentation of `vmlab-hv-tcg-jit`. No
 QEMU source was read (X1), no GPL emulator was used (X2).
+
+# Phase 3c card C3 (#1535): the fast TLB by level and address space
+
+Row C3 of `../../docs/plans/phase-3c-riscv64-speed/DESIGN.md` (H2): the
+fast TLB of the JIT forms by level and by address space, `sfence.vma` by
+page and by ASID without an epoch that drops everything, and the stamp
+check of a served jump-cache miss by the code mark. All numbers come from
+helios (Ryzen 9 9950X) on 2026-12-03 between 10:55 and 12:30, with the
+bench pin of #1205 and one VM at a time, under the load of other cards
+(given with each table). Work folder `/home/vmlab/src/stc/b1535`.
+
+## What the card holds
+
+- **H2a, both levels** (`exec/jit.rs` `settle`). The fast TLB keeps the
+  tables of U-mode and of S- or M-mode side by side, and a change between
+  them drops nothing. A level is dropped (`FastTlb::flush_level`, new in
+  `vmlab-hv-tcg-jit`) only when its own key changes: the privilege of its
+  data accesses (S and M share the upper level) or MXR. SUM is not in the
+  key: S-mode reaches a page of U-mode only under SUM, so the fill of such
+  a page is listed (`Forms::sum_pages`, up to 64), and clearing SUM drops
+  those pages (`FastTlb::flush_page`) and nothing else, or the upper level
+  past 64.
+- **H2b, a set per address space.** A new ASID in `satp` switches the set
+  of tables (`FastTlb::switch`, 3e:V6), and the jump cache follows it as
+  before (`set_jump_space`). A new root under the same ASID drops the
+  entries of the set that are not global (`drop_local`) and empties the
+  jump cache; a change between Bare and Sv39 or Sv48 drops everything. A
+  fill now carries the size of its mapping and whether it is global
+  (`mmu::Translated` gains `span`, `global` and `user`).
+- **H2c, `sfence.vma` by page and ASID.** `Mmu::sfence` still moves its
+  epoch (the `last` cache of the TLB and the link that a run leaves for
+  the next block need it), and reports what went in `Mmu::take_fences`:
+  everything, the pages of the addresses (sign-extended from bit 58, as
+  `sfence.vma` compares bits 58 to 12), or the ASIDs (up to 32 of the two,
+  then everything). A flush and a PMP write report everything. `settle`
+  drops a page from every set (`flush_page`), the entries of an ASID that
+  are not global (`drop_space`), or everything. The jump cache drops the
+  entries of the page (`Jit::drop_jump_page`, new: the 1,024 places of the
+  page's PCs) unless a fetch since the last emptying went through a
+  mapping larger than a page that holds the address
+  (`Mmu::code_mapping_holds`: a list of up to 16 such mappings, kept by
+  the TLB's translations of fetches): then, and for an `sfence.vma` of an
+  ASID or of everything, it is emptied, as before.
+- **R3, a megapage.** Before this card the riscv64 fill gave the fast TLB
+  every entry as a 4 KiB page that is not global (`span` 12, `global`
+  false). That was correct only because every `sfence.vma` dropped
+  everything. A fill now records the size of its mapping, so an
+  invalidation of one page of a megapage or a gigapage finds every entry
+  of it (the `LARGE` path of `FastTlb`), and a set given to a new space
+  keeps the global ones.
+- **H2d, the served miss.** `Current::current` keeps in the block the code
+  mark under which it last saw the block's stamp hold
+  (`Translated::checked`), and under the same mark takes the block without
+  computing the stamp again. A write that could change the block's code
+  moves the mark: only a watched block is compiled, and `serve` already
+  leaves when the mark moved during the run.
+- The JIT line names the new counts: the drops of the fast TLB by level,
+  everything, `satp`, memory, page, ASID and SUM, the switches of the set,
+  and the jump cache's emptyings and page drops. "epoch" of C1 is now
+  "all": what drops everything, a flush, a PMP write or `sfence.vma` with
+  no operands.
+
+Shared interfaces changed: `vmlab-hv-tcg-jit` gains
+`FastTlb::flush_level`, the count `FastTlb::level_drops`,
+`Jit::drop_jump_page` and the counts `Stats::page_drops` and
+`page_dropped`. aarch64 does not call them.
+
+## Tests in `ci::check`
+
+- `tests/fast_tlb.rs`, ten tests of the drop rules. Each runs the same
+  steps on a hart with the JIT and one without (Sv39, S-mode, PMP open),
+  and asserts the same values, the same traps and the same state, then
+  the counts of the JIT: an `sfence.vma` of a page drops that page and
+  keeps the next one (it hits); one of a page of a megapage drops the
+  other pages of it (R3); one in the gigapage of the code empties the
+  jump cache; a new ASID keeps the set of the old one, an `sfence.vma` of
+  another ASID keeps it, one of its own drops it; a new root under the
+  same ASID; Bare and back; three rounds of S and U drop no level and
+  miss nothing after the first; S to M drops the upper level and keeps
+  U's entry; clearing SUM faults on the page of U-mode and keeps the page
+  of S-mode; a change of MXR drops the level. A mutation check on helios:
+  the fill with `span` 12, no drop at a SUM clear, no drop at a change of
+  a level's key, and no page drop at `sfence.vma` each fail at least one
+  of the ten.
+- `vmlab-hv-tcg-jit`: `a_level_drop_keeps_the_other_level_in_every_set`
+  (tracked places and a sweep) and
+  `a_page_drop_of_the_jump_cache_drops_that_page_in_every_space_and_no_other`
+  (two spaces, the next page, and a page 16 KiB away that shares the
+  places).
+- Unchanged and passing: `tests/jit.rs` (the block differential of every
+  group, the privileged one over a `FlatMemory` under Sv39 and Sv48, and
+  `the_fast_tlb_follows_a_new_mapping_after_sfence_vma`), the corpora of
+  `tests/corpus.rs` with the JIT on and off, and `tests/stats.rs`.
+
+## The privileged group of the Sail lockstep, JIT on
+
+`just tcg-rv64-lockstep privileged 100000 1` from `hv/` of this card at
+`9babdf3f`, with the JIT on (the default, as C10 ran it), the oracle
+library built by `tcg-lockstep-oracle-build` in the work folder: 126,472
+streams, 115,207,377 instructions, no difference, 3,402.8 s (33,857
+lockstep steps/s, under load). The same stream count, instruction count
+and per-form counts as C10's run of the same seed (`wfi` 100,000,
+`sfence.vma` 2,219,403, `csrrw` 21,379,333): the generator did not
+change, and the core gave the model's result at every step.
+
+## The replay check on a Debian boot
+
+One Debian boot of the bench's boot suite with `VMLAB_HV_JIT_CHECK=1`
+(3b:O2), release build of `9babdf3f`, one vCPU: agent ready after 185.3 s,
+no difference (a run that differs panics). Under the check every access
+goes through the thunk (0 inline accesses, the one drop for the kind of
+memory), so it covers the jump cache's 503,644 page drops, its 12,594
+emptyings and the served misses of H2d (36.7 M), not the inline fast TLB,
+which `tests/fast_tlb.rs` and the block differential cover.
+
+## After the merge with C2 (#1534) and C4 (#1536)
+
+Both cards merged into `next` before this one. The merge `b0f8a24e` keeps
+C2's `atomic` and this card's `checked` on a block, and serves a jump-cache
+miss by the key of C4 (the physical PC) under this card's code mark. C2's
+AMO, `lr` and `sc` calls translate through `Mmu`, fill no fast TLB entry
+and record no fence, so the write table they put back into the context of
+a run is that of the active set. C4's links stay inside one page and are
+position-independent, and the jump cache keeps the virtual PC, so the page
+drops by virtual page still hold. Run again on helios at `b0f8a24e`:
+
+- `just tcg-rv64-lockstep privileged 100000 1`, JIT on: 126,472 streams,
+  115,207,377 instructions, no difference, 3,415.7 s, the same counts as
+  above.
+- The replay check on a Debian boot (`VMLAB_HV_JIT_CHECK=1`, one vCPU):
+  agent ready after 205.3 s, no difference, 503,771 page drops of the jump
+  cache and 39.7 M served misses. `next` at `67638585` alone, the same
+  way, just before it: 200.4 s. Two earlier check boots of the merge fell
+  into emergency mode (systemd timed out waiting for the `/boot/efi`
+  device) with no difference in the replay up to that point. That is the
+  slow-boot failure of the "before" boot below, not a fault of the core.
+  A plain boot of the merge reached agent ready in 50.5 s.
+
+## Counts before and after
+
+Release builds of `next` at `c9023ee0` (before) and of this card at
+`9babdf3f` (after), the bench's boot suite (the run quits at agent
+ready), one vCPU, 2 GiB, the counts of the JIT line at the end of the run.
+Debian: three runs of each build, in turn. Ubuntu: one of each.
+
+| | Debian before | Debian after | Ubuntu before | Ubuntu after |
+|---|---|---|---|---|
+| Instructions | 20.93 to 22.80 G | 21.17 to 21.46 G | 34.83 G | 37.35 G |
+| Inline accesses | 5.77 to 6.27 G | 5.89 to 5.93 G | 10.26 G | 10.88 G |
+| Fast TLB misses | 105.5 to 111.3 M | 62.4 to 69.3 M | 163.8 M | 104.2 M |
+| Miss rate | 1.76 to 1.83 % | 1.05 to 1.17 % | 1.60 % | 0.96 % |
+| Fast TLB fills | 83.0 to 89.8 M | 45.6 to 52.9 M | 134.7 M | 75.6 M |
+| Jump-cache misses served | 52.8 to 57.0 M | 27.8 to 34.3 M | 76.7 M | 47.1 M |
+| Drops of the whole fast TLB | 3.37 to 3.53 M | 11.4 k | 3.76 M | 1.8 k |
+| Drops of one level (S and M, MXR) | none | 110 to 172 k | none | 210 k |
+| Drops of one page / of one ASID | none | 502 to 511 k / 1.2 k | none | 593 k / 2.0 k |
+| SUM clears that dropped pages | none | 762 to 816 k | none | 537 k |
+| Set switches for a new ASID | none | 14.7 to 23.7 k | none | 37.2 k |
+| Jump cache emptied / page drops | 514 to 554 k (each epoch) / none | 12.6 k / 502 to 511 k | 598 k / none | 3.8 k / 593 k |
+
+"Drops of the whole fast TLB" before is C1's sum of the level, epoch and
+`satp` drops (2.83 to 2.96 M, 514 to 554 k, 24 to 27 k for Debian); after,
+it is the drops for an `sfence.vma` of everything (11.3 k) and 7 for
+`satp` (the change from Bare to Sv39 and the firmware's). The misses that
+remain are the first touch of a page, the device accesses that always
+miss, the pages of U-mode that a SUM clear drops, and the upper level
+after each SBI call (S to M and back).
+
+The W2 probe, one run of each after agent ready (the counts of the whole
+run, boot and probe): fast TLB misses 133.1 M before and 89.4 M after
+(rate 1.98 % and 1.34 %), served jump-cache misses 75.8 M and 45.2 M. The
+probe's guest times were 24 s and 15 s before, 28 s and 17 s after, at a
+load that rose from 13 to 31 during the second run: no speed claim rests
+on them.
+
+## Rows
+
+`bench/run.py --backend vmlab-hv --arch riscv64 --suite boot
+--timeout-scale 3 --vcpus 1 --guest G`, the bench pin of #1205 (no
+`--cpus`). The host was loaded the whole time, and the boot times moved
+more with the load than with the build, so this card claims no speed
+change from them (R5, Q1). The counts above are what changed.
+
+| Run | Build | Debian boot to agent ready (s) | boot_mips | Load at the start |
+|---|---|---|---|---|
+| First pass, in turn | before | 157.4, 338.2, 376.8 | not read | 20 to 37 |
+| First pass, in turn | after | 145.7, 151.2, 112.2 | not read | 20 to 27 |
+| Row of this card, `--repeats 3` | after `9babdf3f` | 68.4, 72.2, 76.3 (median 72.2) | 307, 289, 274 (289) | 16 |
+| Second pass, in turn | before | 76.3, emergency mode, 76.7 | 278, 267 | 7 to 9 |
+| Second pass, in turn | after | 197.6 (the load rose to 26 during it), 68.2, 82.0 | 113, 312, 245 | 8 to 14 |
+| C1's before row (`e43864a7`) | before | 57.0, 62.6, 65.0 (median 62.6) | 337 | 9 to 12 |
+
+Ubuntu, one boot of each in the first pass: 218.6 s before, 138.7 s after,
+at loads of 16 to 22.
+
+The row of this card is in `bench/history/riscv64.jsonl` (two lines:
+`boot_to_agent_ready` and `boot_mips`, `"dirty": false`). The runs in turn
+wrote one-sample lines that were taken out of the history again, as C1
+did with its probe runs, so that `check.py` does not take them for
+baselines. No Fedora boot and no two-vCPU row were run: the Fedora boots
+went to emergency mode under load in C1 (its F1), and the host's load
+did not drop below 7 in the window of this card.
+
+- **F1.** The second before run went to emergency mode (`Timed out
+  waiting for device`, `boot-efi.mount`, `local-fs.target`) at a load of
+  9 to 14, as C1's F1 and the design's R6. Its VM and its bench process
+  were stopped by hand (C1's F2: the bench does not see a VM that does
+  not reach agent ready before the deadline). The build of `next` ran it,
+  not this card's.
+- **F2.** The recipe line of C10's report, `just tcg-rv64-lockstep
+  group=privileged per_form=100000 seed=1`, passes `group=privileged` as
+  the group: the recipe takes its arguments by position (`just
+  tcg-rv64-lockstep privileged 100000 1`). Not changed here.
+
+## Sources
+
+None beyond the design and the documents of `vmlab-hv-tcg-jit` and the
+RISC-V privileged specification (L2: `sfence.vma`, SUM, MXR, the ASID of
+`satp`). No QEMU source was read (X1), no GPL emulator was used (X2).

@@ -75,8 +75,10 @@ pub struct Capturer {
 }
 
 impl Capturer {
-    pub fn new() -> Result<Self> {
+    pub fn new(step: &mut dyn FnMut(&str)) -> Result<Self> {
+        step("capture: RoInitialize");
         late::ro_initialize()?;
+        step("capture: D3D11 WARP device");
         let (d3d, context) = late::d3d11_create_warp_device()?;
         // SAFETY: owned references that D3D11CreateDevice handed back.
         let (d3d, context) = unsafe {
@@ -94,12 +96,15 @@ impl Capturer {
             }
             Err(e) => format!("unknown adapter ({e})"),
         };
+        step("capture: WinRT device of the DXGI device");
         let inspectable = late::create_winrt_device(dxgi.as_raw())?;
         // SAFETY: an owned IInspectable reference.
         let device: IDirect3DDevice = unsafe { IInspectable::from_raw(inspectable) }
             .cast()
             .map_err(err("IDirect3DDevice"))?;
+        step("capture: GraphicsCaptureItem factory");
         let interop = late::activation_factory("Windows.Graphics.Capture.GraphicsCaptureItem")?;
+        step("capture: Direct3D11CaptureFramePool factory");
         let pools =
             late::activation_factory("Windows.Graphics.Capture.Direct3D11CaptureFramePool")?;
         Ok(Self {
