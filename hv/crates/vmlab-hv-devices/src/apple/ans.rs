@@ -56,7 +56,9 @@
 //!   among them).
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
 
 use parking_lot::Mutex;
 use vm_memory::{Bytes, GuestAddress};
@@ -139,6 +141,8 @@ pub struct Ans {
     registers: Registers,
     /// The slots whose completion queue was full, by queue, in order.
     held: VecDeque<(u8, u32)>,
+    /// Posted doorbells from before an out-of-band reset are obsolete.
+    generation: Arc<AtomicU64>,
     id: String,
 }
 
@@ -187,6 +191,7 @@ impl Ans {
             memory,
             registers: Registers::default(),
             held: VecDeque::new(),
+            generation: Arc::new(AtomicU64::new(0)),
             id,
         })
     }
@@ -223,6 +228,7 @@ impl Ans {
             );
             self.nvme.disable();
             self.held.clear();
+            self.generation.fetch_add(1, Ordering::Release);
         }
     }
 
@@ -409,21 +415,148 @@ impl BusDevice for AnsAsc {
     }
 }
 
-/// The NVMe block of an ANS2 on the bus.
-pub struct AnsNvme(pub Arc<Mutex<Ans>>);
+enum NvmeWork {
+    Write {
+        generation: u64,
+        offset: u64,
+        data: [u8; 4],
+        len: usize,
+    },
+    Drain(mpsc::SyncSender<()>),
+    Stop,
+}
+
+/// The NVMe block of an ANS2 on the bus. Linux rings the doorbells and
+/// acknowledges completions with interrupts disabled. Serve those writes
+/// off the vCPU so a backing disk operation cannot stall it in MMIO.
+pub struct AnsNvme {
+    ans: Arc<Mutex<Ans>>,
+    generation: Arc<AtomicU64>,
+    pending: mpsc::SyncSender<NvmeWork>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl AnsNvme {
+    pub fn new(ans: Arc<Mutex<Ans>>) -> Result<Self, DeviceError> {
+        // Room for the 64 I/O tags, each with a submission, TCB
+        // invalidation and completion acknowledgement, and admin traffic.
+        let (pending, work) = mpsc::sync_channel(256);
+        let generation = ans.lock().generation.clone();
+        let inner = ans.clone();
+        let worker = std::thread::Builder::new()
+            .name("apple-ans-nvme".into())
+            .spawn(move || {
+                while let Ok(work) = work.recv() {
+                    match work {
+                        NvmeWork::Write {
+                            generation,
+                            offset,
+                            data,
+                            len,
+                        } => {
+                            let mut ans = inner.lock();
+                            if ans.generation.load(Ordering::Acquire) == generation {
+                                ans.nvme_write(offset, &data[..len]);
+                            }
+                        }
+                        NvmeWork::Drain(done) => {
+                            let _ = done.send(());
+                        }
+                        NvmeWork::Stop => return,
+                    }
+                }
+            })?;
+        Ok(Self {
+            ans,
+            generation,
+            pending,
+            worker: Some(worker),
+        })
+    }
+
+    fn drain(&self) {
+        let (done, drained) = mpsc::sync_channel(0);
+        self.pending
+            .send(NvmeWork::Drain(done))
+            .expect("ANS2 worker is alive");
+        drained.recv().expect("ANS2 worker drained its writes");
+    }
+}
 
 impl BusDevice for AnsNvme {
     fn read(&mut self, offset: u64, data: &mut [u8]) {
-        self.0.lock().nvme_read(offset, data);
+        // The model completes TCB invalidations immediately. Linux reads
+        // this status after each completion, still under its queue lock.
+        if (offset & !3) == NVMMU_TCB_STAT && data.len() <= 4 {
+            data.fill(0);
+            return;
+        }
+        self.drain();
+        self.ans.lock().nvme_read(offset, data);
     }
 
     fn write(&mut self, offset: u64, data: &[u8]) {
-        self.0.lock().nvme_write(offset, data);
+        if matches!(
+            offset,
+            LINEAR_ASQ_DB | LINEAR_IOSQ_DB | NVMMU_TCB_INVAL | 0x1004 | 0x100c
+        ) && data.len() <= 4
+        {
+            let mut bytes = [0; 4];
+            bytes[..data.len()].copy_from_slice(data);
+            self.pending
+                .send(NvmeWork::Write {
+                    generation: self.generation.load(Ordering::Acquire),
+                    offset,
+                    data: bytes,
+                    len: data.len(),
+                })
+                .expect("ANS2 worker is alive");
+            return;
+        }
+        self.drain();
+        self.ans.lock().nvme_write(offset, data);
+    }
+}
+
+impl Drop for AnsNvme {
+    fn drop(&mut self) {
+        let _ = self.pending.send(NvmeWork::Stop);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Resettable for AnsNvme {
+    fn reset(&mut self) -> Result<(), DeviceError> {
+        self.drain();
+        self.ans.lock().reset()
+    }
+}
+
+impl Snapshot for AnsNvme {
+    fn quiesce(&mut self) {
+        self.drain();
+    }
+
+    fn state_id(&self) -> String {
+        self.ans.lock().state_id()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        self.drain();
+        self.ans.lock().save_state()
+    }
+
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        self.drain();
+        self.ans.lock().restore_state(state)
     }
 }
 
 impl Resettable for Ans {
     fn reset(&mut self) -> Result<(), DeviceError> {
+        self.generation.fetch_add(1, Ordering::Release);
         self.asc.reset()?;
         self.nvme.reset()?;
         self.nvme.set_linear(false);

@@ -2070,11 +2070,10 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             asc::SIZE,
             Arc::new(Mutex::new(AnsAsc(ans.clone()))),
         )?;
-        place(
-            map::ANS_NVME,
-            ans::NVME_SIZE,
-            Arc::new(Mutex::new(AnsNvme(ans.clone()))),
-        )?;
+        let nvme = AnsNvme::new(ans)
+            .map_err(|e| VmmError::Other(format!("disk `{}` ANS2 worker: {e}", disk.id)))?;
+        let nvme = Arc::new(Mutex::new(nvme));
+        place(map::ANS_NVME, ans::NVME_SIZE, nvme.clone())?;
         log::info!(
             "apple: the ANS2 ({}) at {:#x}, its coprocessor at {:#x}, AIC IRQ {}",
             disk.id,
@@ -2082,7 +2081,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             map::ANS_ASC,
             map::ANS_IRQ
         );
-        files.push(ans);
+        files.push(nvme);
     }
 
     let pci_root = Arc::new(Mutex::new(PciRoot::virt(0)));

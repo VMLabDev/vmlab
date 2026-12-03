@@ -362,6 +362,41 @@ impl Rig {
 }
 
 #[test]
+fn nvme_doorbells_and_tcb_status_do_not_wait_for_backing_io() {
+    let mut rig = Rig::new();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    rig.submit(1, 3, 0x02, 1, (DATA, 0), [0; 6]);
+    assert_eq!(rig.complete(1, 64), Some((3, 0)));
+    let expected = rig.get(DATA, 4096);
+    rig.put(DATA, &[0; 4096]);
+
+    let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
+    let disk = rig.disk.0.lock().unwrap();
+    nvme.write(LINEAR_IOSQ_DB, &3u32.to_le_bytes());
+    nvme.write(NVMMU_TCB_INVAL, &3u32.to_le_bytes());
+    let mut status = [0xff; 4];
+    nvme.read(NVMMU_TCB_STAT, &mut status);
+    assert_eq!(status, [0; 4]);
+    let mut completion = [0; 16];
+    rig.memory
+        .read_slice(&mut completion, GuestAddress(IOCQ + 16))
+        .unwrap();
+    assert_eq!(completion, [0; 16]);
+    drop(disk);
+
+    nvme.quiesce();
+    rig.memory
+        .read_slice(&mut completion, GuestAddress(IOCQ + 16))
+        .unwrap();
+    assert_eq!(&completion[12..16], &[3, 0, 1, 0]);
+    let mut data = vec![0; 4096];
+    rig.memory.read_slice(&mut data, GuestAddress(DATA)).unwrap();
+    assert_eq!(data, expected);
+}
+
+#[test]
 fn linux_boots_the_coprocessor_and_the_boot_status_says_so() {
     let mut rig = Rig::new();
     assert_eq!(rig.reg(BOOT_STATUS), 0, "not before the boot");
