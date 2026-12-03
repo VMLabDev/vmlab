@@ -43,6 +43,7 @@ kvm-policy-test: require-cargo require-bwrap
 [group('ci')]
 e2e-unit-test:
 	python3 -m unittest discover -s e2e -p 'test_*.py'
+	python3 -m unittest discover -s hv/docs/plans/apps-console/measure/c8-c11 -p 'test_drive.py'
 
 # Test the Asahi proxy transport with fake peers
 [group('ci')]
