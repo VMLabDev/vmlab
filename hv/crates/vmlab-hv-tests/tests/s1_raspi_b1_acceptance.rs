@@ -541,6 +541,12 @@ fn check_desktop(agent: &mut AgentClient, display: &Path) {
     let fb = ok(agent, include_str!("support/raspi_fbdev_session.sh"));
     eprintln!("RO7 3: Raspberry Pi Desktop on X\n{fb}");
     let (width, height, desktop) = frame(display);
+    assert!(
+        desktop
+            .chunks_exact(4)
+            .any(|pixel| pixel[..3] != desktop[..3]),
+        "the desktop framebuffer is blank"
+    );
 
     let probe = include_str!("support/raspi_fbdev_target.py");
     let target = ok(
@@ -551,11 +557,15 @@ cat > /var/tmp/ro7-target.py <<'PY'
 {probe}
 PY
 systemd-run --quiet --unit=ro7-target --uid=pi \
-    -p StandardOutput=file:/var/tmp/ro7-target.log \
+    -p StandardOutput=truncate:/var/tmp/ro7-target.log -p StandardError=journal \
     --setenv=DISPLAY=:0 --setenv=XAUTHORITY=/home/pi/.Xauthority \
+    --setenv=NO_AT_BRIDGE=1 \
     /usr/bin/python3 /var/tmp/ro7-target.py
 until grep '^target ' /var/tmp/ro7-target.log 2>/dev/null; do
-    systemctl is-active --quiet ro7-target
+    if ! systemctl is-active --quiet ro7-target; then
+        journalctl -u ro7-target -b --no-pager >&2
+        exit 1
+    fi
     sleep 1
 done"
         ),
@@ -568,7 +578,7 @@ done"
     let &[x, y] = point.as_slice() else {
         panic!("expected the X11 target coordinates, got {target:?}");
     };
-    assert!(x >= 120 && x + 40 < width && y + 40 < height);
+    assert!(x >= 120 && y >= 3 && x + 40 < width && y + 40 < height);
 
     let input = Client::connect(display, Capabilities(Capabilities::INPUT)).unwrap();
     let move_to = |x, y| {
@@ -615,14 +625,12 @@ done"
     see("the pointer over the blue target", &|pixels| {
         target_colour(pixels) == blue && cursor_visible(pixels)
     });
-    ok(agent, "grep -x motion /var/tmp/ro7-target.log");
     input.send(&Message::Buttons { mask: 1 }).unwrap();
-    std::thread::sleep(Duration::from_millis(60));
-    input.send(&Message::Buttons { mask: 0 }).unwrap();
     see("the target turning green after the click", &|pixels| {
         target_colour(pixels) == green
     });
-    ok(agent, "systemctl stop ro7-target");
+    input.send(&Message::Buttons { mask: 0 }).unwrap();
+    ok(agent, "systemctl stop ro7-target ro7-desktop");
     eprintln!("RO7 5: {width}x{height} framebuffer shows USB pointer motion and a click");
 }
 

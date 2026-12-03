@@ -301,10 +301,20 @@ Measured on helios on 2026-12-03, release `vmlab-hv` and the
   last `console=` is `tty1`, so systemd's shutdown showed only on the
   framebuffer.
 
-## Left for later cards
+## Raspberry Pi Desktop on the firmware framebuffer (card #1572)
 
-The desktop on the firmware framebuffer (an X11 session on `fbdev`, or the
-KMS phase of RQ3).
+On helios the pinned Raspberry Pi OS desktop image from RC13b booted on
+the Pi 3B. Xorg's fbdev driver opened `/dev/fb0` (BCM2708 FB) at
+1024×768 and ran the image's Raspberry Pi Desktop on X session. The
+test starts that session with `xinit` because the firmware framebuffer
+alone does not make the seat graphical to logind.
+
+`vmlab vm screenshot` captured the desktop and a blue target with the
+pointer over it after `vmlab vm mouse-move`. A `vmlab vm click` then turned
+the target green in the next capture. The desktop-image case of
+`s1_raspi_b1_acceptance` checks the same framebuffer and USB tablet path
+in `just ci::hv-gate`, including the visible cursor movement and the color
+change on a click. The KMS work remains in RQ3.
 
 ## Card #1562: the DWC2 of group B2, and Ubuntu on the CM4 with USB
 

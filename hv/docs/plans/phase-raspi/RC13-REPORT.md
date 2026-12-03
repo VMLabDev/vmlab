@@ -256,9 +256,9 @@ What the test checks on every board, by item of RO7:
 9. The agent answers and runs every command above.
 10. `nproc` is 4.
 
-Not automated: `apt update` (item 4) needs a lab with a way out, and the
-pointer on the desktop (item 5) needs the desktop image (RC13b). The run
-by a person is before the group is called done, not part of this card.
+`apt update` (item 4) still needs a lab with a way out. The desktop-image
+case on the Pi 3B also automates the framebuffer and pointer checks
+(items 3 and 5, card #1572).
 
 Two runs before this one failed, and neither failure is in the models:
 
@@ -412,9 +412,12 @@ the shared disk of helios was full (exit 101, the same minute as the
 
 The items of RO7 that a machine can check run in `ci::hv-gate` on all six
 boards (the RO4 test above): 1, 2, 3, 4 (the lease), 5 (the keys), 6
-(`/proc/cpuinfo`; `vcgencmd` with RC9's tag), 7, 8, 9 and 10. What is left
-for the person before group B1 is called done: `apt update` through a lab's
-NAT, the pointer on a desktop, and a look at the framebuffer.
+(`/proc/cpuinfo`; `vcgencmd` with RC9's tag), 7, 8, 9 and 10. The Pi 3B
+desktop-image case captures Raspberry Pi Desktop on X through the firmware
+framebuffer (item 3). It moves the USB pointer onto a blue target and checks
+that the captured pointer appears over it and that a click turns it green
+(item 5). See the card #1572 results in `RC9-REPORT.md`. The remaining
+manual check is `apt update` through a lab's NAT.
 
 ### RO2 in windows: Raspberry Pi OS Lite on `raspi3b` and `raspi4b` (card #1526)
 

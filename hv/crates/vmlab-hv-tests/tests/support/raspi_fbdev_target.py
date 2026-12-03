@@ -2,19 +2,20 @@
 
 import gi
 
+gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, Gtk
 
 window = Gtk.Window(type=Gtk.WindowType.POPUP)
 window.set_default_size(160, 120)
 window.set_position(Gtk.WindowPosition.CENTER_ALWAYS)
-window.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.BUTTON_PRESS_MASK)
-clicked = False
-
-
-def draw(_window, context):
-    context.set_source_rgb(0, int(clicked), int(not clicked))
-    context.paint()
+window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+style = Gtk.CssProvider()
+style.load_from_data(
+    b"window { background-color: #0000ff; } "
+    b"window.clicked { background-color: #00ff00; }"
+)
+window.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
 
 def mapped(widget, _event):
@@ -22,21 +23,12 @@ def mapped(widget, _event):
     print(f"target {x + 80} {y + 60}", flush=True)
 
 
-def motion(_widget, event):
-    if abs(event.x - 80) <= 3 and abs(event.y - 60) <= 3:
-        print("motion", flush=True)
-
-
 def click(widget, event):
-    global clicked
     if event.button == 1 and abs(event.x - 80) <= 3 and abs(event.y - 60) <= 3:
-        clicked = True
-        widget.queue_draw()
+        widget.get_style_context().add_class("clicked")
 
 
-window.connect("draw", draw)
 window.connect("map-event", mapped)
-window.connect("motion-notify-event", motion)
 window.connect("button-press-event", click)
 window.show_all()
 Gtk.main()
