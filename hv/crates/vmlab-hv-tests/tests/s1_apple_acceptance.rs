@@ -339,7 +339,9 @@ fn input_proof(agent: &mut AgentClient, control_dir: &Path) {
             .find(|block| block.contains(&format!("QEMU USB {name}")))
             .unwrap_or_else(|| panic!("RO7 5: no USB {name}\n{devices}"));
         assert!(
-            block.lines().any(|l| l.starts_with("P: Phys=") && l.trim().ends_with(port)),
+            block
+                .lines()
+                .any(|l| l.starts_with("P: Phys=") && l.trim().ends_with(port)),
             "RO7 5: the {name} is not on port {port} of the hub\n{block}"
         );
     }

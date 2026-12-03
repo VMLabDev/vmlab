@@ -949,19 +949,13 @@ impl XhciController {
             if self.get(PORT + (port - 1) * 16) & 2 == 0 {
                 return Ok(4);
             }
-            if self
-                .state
-                .slots
-                .iter()
-                .enumerate()
-                .any(|(i, s)| {
-                    i != slot
-                        && s.enabled
-                        && s.context[3] >> 27 >= 1
-                        && s.port == port
-                        && s.context[0] & ROUTE == route
-                })
-            {
+            if self.state.slots.iter().enumerate().any(|(i, s)| {
+                i != slot
+                    && s.enabled
+                    && s.context[3] >> 27 >= 1
+                    && s.port == port
+                    && s.context[0] & ROUTE == route
+            }) {
                 return Ok(CONTEXT_ERROR);
             }
             self.state.slots[slot].context = context;

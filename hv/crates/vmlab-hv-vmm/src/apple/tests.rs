@@ -1901,7 +1901,10 @@ fn the_scan_out_reads_the_video_record_and_the_input_is_in_type_c_port_0() {
     for root in [TABLET_PORT, INPUT_HUB_ROOT_PORT] {
         assert!(connected(0, root), "root port {root}");
     }
-    assert!(!connected(0, INPUT_HUB_ROOT_PORT + 1), "one root port for both");
+    assert!(
+        !connected(0, INPUT_HUB_ROOT_PORT + 1),
+        "one root port for both"
+    );
     for root in [INPUT_HUB_ROOT_PORT, INPUT_HUB_ROOT_PORT + 1] {
         assert!(!connected(1, root), "root port {root} of port 1");
     }
