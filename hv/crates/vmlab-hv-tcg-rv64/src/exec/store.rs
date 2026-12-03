@@ -27,7 +27,8 @@ use std::hash::BuildHasherDefault;
 pub const DEFAULT_BUDGET: usize = 256 << 20;
 
 /// One generation of the store.
-pub(super) type Generation = HashMap<BlockKey, Box<Translated>, BuildHasherDefault<super::KeyHasher>>;
+pub(super) type Generation =
+    HashMap<BlockKey, Box<Translated>, BuildHasherDefault<super::KeyHasher>>;
 
 /// The budget of the store from `VMLAB_HV_JIT_STORE_MIB` (MiB, at least 1),
 /// else `DEFAULT_BUDGET`.
