@@ -2771,6 +2771,29 @@ memory), so it covers the jump cache's 503,644 page drops, its 12,594
 emptyings and the served misses of H2d (36.7 M), not the inline fast TLB,
 which `tests/fast_tlb.rs` and the block differential cover.
 
+## After the merge with C2 (#1534) and C4 (#1536)
+
+Both cards merged into `next` before this one. The merge `b0f8a24e` keeps
+C2's `atomic` and this card's `checked` on a block, and serves a jump-cache
+miss by the key of C4 (the physical PC) under this card's code mark. C2's
+AMO, `lr` and `sc` calls translate through `Mmu`, fill no fast TLB entry
+and record no fence, so the write table they put back into the context of
+a run is that of the active set. C4's links stay inside one page and are
+position-independent, and the jump cache keeps the virtual PC, so the page
+drops by virtual page still hold. Run again on helios at `b0f8a24e`:
+
+- `just tcg-rv64-lockstep privileged 100000 1`, JIT on: 126,472 streams,
+  115,207,377 instructions, no difference, 3,415.7 s, the same counts as
+  above.
+- The replay check on a Debian boot (`VMLAB_HV_JIT_CHECK=1`, one vCPU):
+  agent ready after 205.3 s, no difference, 503,771 page drops of the jump
+  cache and 39.7 M served misses. `next` at `67638585` alone, the same
+  way, just before it: 200.4 s. Two earlier check boots of the merge fell
+  into emergency mode (systemd timed out waiting for the `/boot/efi`
+  device) with no difference in the replay up to that point. That is the
+  slow-boot failure of the "before" boot below, not a fault of the core.
+  A plain boot of the merge reached agent ready in 50.5 s.
+
 ## Counts before and after
 
 Release builds of `next` at `c9023ee0` (before) and of this card at
