@@ -68,11 +68,11 @@ fn the_block_differential_holds_for_every_group() {
 }
 
 #[test]
-fn a_fence_of_stores_before_loads_is_a_step_of_the_loop_and_the_others_are_not() {
-    // `fence rw,rw` (0x0330000f) orders a store before a load: the block
-    // ends, and the loop runs it as a full fence of the host (C10).
-    // `fence rw,w` (0x0310000f) and `fence.tso` (0x8330000f) do not, and
-    // stay inside the block.
+fn a_fence_of_stores_before_loads_is_a_host_fence_inside_its_block() {
+    // `fence rw,rw` (0x0330000f) orders a store before a load: a full fence
+    // of the host (C10), inside the block since phase 3c C2 (H1b), an
+    // `mfence` of compiled code. `fence rw,w` (0x0310000f) and `fence.tso`
+    // (0x8330000f) do not order that pair, and are nothing.
     const FENCE_RW_RW: u32 = 0x0330_000f;
     const FENCE_RW_W: u32 = 0x0310_000f;
     const FENCE_TSO: u32 = 0x8330_000f;
@@ -106,6 +106,14 @@ fn a_fence_of_stores_before_loads_is_a_step_of_the_loop_and_the_others_are_not()
     assert_eq!(interpreted.state.instret, 7);
     assert_eq!(compiled.state, interpreted.state);
     assert_eq!((interpreted.executed, compiled.executed), (7, 7));
+    // No stop: the interpreter ran all but the `ecall`, and the fence
+    // block was compiled.
+    for cpu in [&interpreted, &compiled] {
+        let stops: u64 = cpu.stats.stops_head.iter().chain(&cpu.stats.stops_end).sum();
+        assert_eq!(stops, 1, "the ecall alone");
+    }
+    assert_eq!(interpreted.stats.interpreted_instructions, 7);
+    assert_eq!(compiled.stats.interpreted_blocks, 0);
 }
 
 #[test]
@@ -457,4 +465,136 @@ fn the_replay_check_holds_on_a_clock_that_runs() {
     assert!(cpu.state.x[13] > 1000);
     let before = cpu.lines.time();
     assert_ne!(cpu.lines.time(), before);
+}
+
+/// Phase 3c C2 (H1a, H1d): an AMO, and an `lr` at the head of the block
+/// that its retry branch goes to, are calls of compiled code. Nothing of
+/// the loop below is a stop, and no block runs in the interpreter.
+#[test]
+fn the_instructions_of_a_run_inside_compiled_blocks() {
+    const DATA: u64 = BASE + 0x2000;
+    let words = [
+        insn(AmoaddD, 0, 10, 5, 0),
+        insn(LrD, 6, 11, 0, 0),
+        insn(Addi, 6, 6, 0, 1),
+        insn(ScD, 7, 11, 6, 0),
+        insn(Bne, 0, 7, 0, -12),
+        insn(Addi, 8, 8, 0, -1),
+        insn(Bne, 0, 8, 0, -24),
+        ECALL,
+    ];
+    let code = |jit: bool| {
+        let mut cpu = hart(&words, jit);
+        cpu.state.x[5] = 1;
+        cpu.state.x[8] = 100;
+        cpu.state.x[10] = DATA;
+        cpu.state.x[11] = DATA + 8;
+        assert_eq!(
+            cpu.run(1_000_000),
+            Exit::Trap(Trap::new(Exception::MachineCall, 0)),
+            "jit {jit}"
+        );
+        cpu
+    };
+    let (mut interpreted, mut compiled) = (code(false), code(true));
+    for cpu in [&mut interpreted, &mut compiled] {
+        let mut bytes = [0u8; 16];
+        cpu.memory.read(DATA, &mut bytes).expect("the data");
+        assert_eq!(u64::from_le_bytes(bytes[..8].try_into().unwrap()), 100);
+        assert_eq!(u64::from_le_bytes(bytes[8..].try_into().unwrap()), 100);
+        let stops: u64 = cpu.stats.stops_head.iter().chain(&cpu.stats.stops_end).sum();
+        assert_eq!(stops, 1, "the ecall alone: {}", cpu.jit_line(false));
+        assert_eq!(cpu.reservation, None);
+    }
+    assert_eq!(compiled.state, interpreted.state);
+    assert_eq!(compiled.stats.interpreted_blocks, 0, "{}", compiled.jit_line(false));
+    assert!(compiled.jit_counts().runs > 0);
+}
+
+/// A store of the hart between its `lr` and its `sc`, to the reserved
+/// address itself, keeps the reservation (`invalidate_on_same_hart_store`
+/// false): the `sc` succeeds. In compiled code the `lr` sends the stores
+/// after it through the thunk (phase 3c C2), as the memory keeps the
+/// reservation there.
+#[test]
+fn a_store_between_lr_and_sc_keeps_the_reservation() {
+    const DATA: u64 = BASE + 0x2000;
+    let words = [
+        insn(LrD, 6, 11, 0, 0),
+        insn(Addi, 6, 6, 0, 5),
+        insn(Sd, 0, 11, 6, 0),
+        insn(ScD, 7, 11, 6, 0),
+        insn(Or, 9, 9, 7, 0),
+        insn(Addi, 8, 8, 0, -1),
+        insn(Bne, 0, 8, 0, -24),
+        ECALL,
+    ];
+    for jit in [false, true] {
+        let mut cpu = hart(&words, jit);
+        cpu.state.x[8] = 3;
+        cpu.state.x[11] = DATA;
+        assert_eq!(
+            cpu.run(1000),
+            Exit::Trap(Trap::new(Exception::MachineCall, 0)),
+            "jit {jit}"
+        );
+        assert_eq!(cpu.state.x[9], 0, "every sc succeeded, jit {jit}");
+        let mut bytes = [0u8; 8];
+        cpu.memory.read(DATA, &mut bytes).expect("the data");
+        assert_eq!(u64::from_le_bytes(bytes), 15, "jit {jit}");
+    }
+}
+
+/// Phase 3c C2 (H1c): the reads of `mscratch`, `mepc`, `mstatus`,
+/// `sstatus` and `sscratch` stay inside their block. `mstatus` and
+/// `sstatus` come from the block's own `mstatus`, which the FP move before
+/// them made dirty (FS and SD).
+#[test]
+fn the_reads_of_the_hot_csrs_stay_inside_their_block() {
+    let words = [
+        csr_read(10, 0x340),
+        csr_read(11, 0x341),
+        insn(FmvDX, 1, 5, 0, 0),
+        csr_read(12, 0x300),
+        csr_read(13, 0x100),
+        csr_read(14, 0x140),
+        ECALL,
+    ];
+    let code = |jit: bool| {
+        let mut cpu = hart(&words, jit);
+        cpu.state.x[5] = 7;
+        cpu.state.csr.mscratch = 0x1234;
+        cpu.state.csr.mepc = 0x5679;
+        cpu.state.csr.sscratch = 0xabcd;
+        // FS Initial: the FP move may run and makes it Dirty.
+        cpu.state.mstatus |= 1 << 13;
+        assert_eq!(
+            cpu.run(100),
+            Exit::Trap(Trap::new(Exception::MachineCall, 0)),
+            "jit {jit}"
+        );
+        cpu
+    };
+    let (interpreted, compiled) = (code(false), code(true));
+    for cpu in [&interpreted, &compiled] {
+        let status = cpu.state.mstatus;
+        assert_eq!(status >> 13 & 3, 3, "FS Dirty");
+        assert_eq!(status >> 63, 1, "SD");
+        assert_eq!(
+            &cpu.state.x[10..15],
+            &[
+                0x1234,
+                0x5678,
+                status,
+                status & vmlab_hv_tcg_rv64::csr::mstatus::SSTATUS,
+                0xabcd
+            ]
+        );
+        assert_eq!(cpu.state.instret, 6);
+        let stops: u64 = cpu.stats.stops_head.iter().chain(&cpu.stats.stops_end).sum();
+        assert_eq!(stops, 1, "the ecall alone");
+        // One block to the `ecall`.
+        assert_eq!(cpu.translations, 1);
+    }
+    assert_eq!(compiled.state, interpreted.state);
 }

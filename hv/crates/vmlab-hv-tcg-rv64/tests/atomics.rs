@@ -140,11 +140,15 @@ fn a_write_of_another_hart_ends_the_reservation() {
 #[test]
 fn a_misaligned_atomic_is_an_access_fault_at_its_instruction() {
     use Line::*;
-    for (m, store) in [(LrW, false), (ScD, true), (AmoaddW, true), (AmoswapD, true)] {
+    // The instruction of A is inside the block of the `addi` (phase 3c C2):
+    // its fault leaves that block, on the interpreter and in compiled code.
+    let cases = [(LrW, false), (ScD, true), (AmoaddW, true), (AmoswapD, true)];
+    for ((m, store), jit) in cases.into_iter().flat_map(|case| [(case, false), (case, true)]) {
         // An lr has no rs2 field.
         let rs2 = if m == LrW { 0 } else { 5 };
         let program = assemble(&[Op(Addi, 1, 1, 0, 1), Op(m, 6, 10, rs2, 0), Ecall]);
         let mut cpu = Cpu::new(memory(&program));
+        cpu.set_jit(jit);
         cpu.state.pc = BASE;
         cpu.state.x[10] = DATA + 2;
         cpu.trap_exits = true;
@@ -156,21 +160,22 @@ fn a_misaligned_atomic_is_an_access_fault_at_its_instruction() {
         assert_eq!(
             cpu.run(u64::MAX),
             Exit::Trap(Trap::new(cause, DATA + 2)),
-            "{m:?}"
+            "{m:?}, jit {jit}"
         );
-        assert_eq!(cpu.state.pc, BASE + 4, "{m:?}");
-        assert_eq!(cpu.state.x[1], 1);
-        assert_eq!(cpu.state.instret, 1);
+        assert_eq!(cpu.state.pc, BASE + 4, "{m:?}, jit {jit}");
+        assert_eq!(cpu.state.x[1], 1, "{m:?}, jit {jit}");
+        assert_eq!(cpu.state.instret, 1, "{m:?}, jit {jit}");
     }
 }
 
-/// The stress test of row C2: two harts on two threads over one
-/// `SharedMemory`, each `ITERATIONS` times: an `amoadd.d` on one counter,
-/// an `lr.d`/`sc.d` loop on a second, a spinlock of `amoswap.w` around a
-/// plain load and store of a third, and an `amoor.w` of its own bit. A lost
-/// update on any of them shows in the totals.
+/// The stress test of row C2: two and four harts on as many threads over
+/// one `SharedMemory`, each `ITERATIONS` times: an `amoadd.d` on one
+/// counter, an `lr.d`/`sc.d` loop on a second, a spinlock of `amoswap.w`
+/// around a plain load and store of a third, and an `amoor.w` of its own
+/// bit. A lost update on any of them shows in the totals. With the JIT on
+/// the instructions of A are calls of compiled code (phase 3c C2, R4).
 #[test]
-fn two_harts_lose_no_update_through_lr_sc_and_the_amos() {
+fn two_and_four_harts_lose_no_update_through_lr_sc_and_the_amos() {
     use Line::*;
     const ITERATIONS: u64 = 20_000;
     let (amo, lrsc, lock, plain, flags) =
@@ -195,10 +200,10 @@ fn two_harts_lose_no_update_through_lr_sc_and_the_amos() {
         /* 14 */ Ecall,
     ]);
     // On the interpreter of the block form, and with the JIT forms on (C8).
-    for jit in [false, true] {
+    for (harts, jit) in [(2u64, false), (2, true), (4, false), (4, true)] {
         let shared = SharedMemory::new(memory(&program));
         std::thread::scope(|scope| {
-            for hart in 0..2u64 {
+            for hart in 0..harts {
                 let memory = shared.clone();
                 scope.spawn(move || {
                     let mut cpu = Cpu::new(memory);
@@ -219,24 +224,28 @@ fn two_harts_lose_no_update_through_lr_sc_and_the_amos() {
         let mut memory = shared;
         assert_eq!(
             read_u64(&mut memory, amo),
-            2 * ITERATIONS,
-            "amoadd.d, jit {jit}"
+            harts * ITERATIONS,
+            "amoadd.d, {harts} harts, jit {jit}"
         );
         assert_eq!(
             read_u64(&mut memory, lrsc),
-            2 * ITERATIONS,
-            "lr.d and sc.d, jit {jit}"
+            harts * ITERATIONS,
+            "lr.d and sc.d, {harts} harts, jit {jit}"
         );
         assert_eq!(
             read_u64(&mut memory, plain),
-            2 * ITERATIONS,
-            "the spinlock, jit {jit}"
+            harts * ITERATIONS,
+            "the spinlock, {harts} harts, jit {jit}"
         );
         assert_eq!(
             read_u64(&mut memory, lock),
             0,
-            "the lock is free, jit {jit}"
+            "the lock is free, {harts} harts, jit {jit}"
         );
-        assert_eq!(read_u64(&mut memory, flags), 3, "amoor.w, jit {jit}");
+        assert_eq!(
+            read_u64(&mut memory, flags),
+            (1 << harts) - 1,
+            "amoor.w, {harts} harts, jit {jit}"
+        );
     }
 }
