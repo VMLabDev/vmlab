@@ -122,6 +122,7 @@ type Section = (String, Vec<u8>);
 /// One disk of the machine, with the shared image handle. The block device
 /// runs on the same handle (through [`crate::factory::SharedDisk`]), so
 /// guest I/O and snapshot operations serialise on one open image.
+#[cfg_attr(test, derive(Clone))]
 pub struct DiskNode {
     pub id: String,
     pub writable: bool,
@@ -131,9 +132,12 @@ pub struct DiskNode {
 }
 
 /// One snapshottable device, registered at build time.
+#[cfg_attr(test, derive(Clone))]
 pub enum DeviceNode {
     /// A single-section device: the UART.
     Plain(Arc<Mutex<dyn Snapshot>>),
+    /// Storage that survives a reset and was absent from older snapshots.
+    PersistentStorage(Arc<Mutex<dyn Snapshot>>),
     /// A device whose reset differs from restoring its initial snapshot.
     Resettable(Arc<Mutex<dyn ResetSnapshot>>),
     /// A device added after older snapshots were written.
@@ -157,7 +161,7 @@ impl DeviceNode {
                     dev.save_state().map_err(|e| e.to_string())?,
                 )])
             }
-            DeviceNode::Plain(dev) => {
+            DeviceNode::Plain(dev) | DeviceNode::PersistentStorage(dev) => {
                 let dev = dev.lock();
                 let state = dev
                     .save_state()
@@ -202,14 +206,19 @@ impl DeviceNode {
                     .ok_or_else(|| format!("snapshot lacks section {key:?}"))?;
                 dev.restore_state(state).map_err(|e| format!("{key}: {e}"))
             }
-            DeviceNode::Plain(dev) => {
+            DeviceNode::Plain(dev) | DeviceNode::PersistentStorage(dev) => {
                 let mut dev = dev.lock();
                 let key = dev.state_id();
-                let state = sections
-                    .get(&key)
-                    .ok_or_else(|| format!("snapshot lacks section {key:?}"))?;
-                dev.restore_state(state)
-                    .map_err(|e| format!("{}: {e}", key))
+                match sections.get(&key) {
+                    Some(state) => dev.restore_state(state).map_err(|e| format!("{key}: {e}")),
+                    None if matches!(self, DeviceNode::PersistentStorage(_)) => {
+                        log::info!(
+                            "snapshot lacks storage section {key}; keeping current contents"
+                        );
+                        Ok(())
+                    }
+                    None => Err(format!("snapshot lacks section {key:?}")),
+                }
             }
             DeviceNode::Virtio(dev) => {
                 let mut dev = dev.lock();
@@ -264,7 +273,9 @@ impl<'a> QuiescedDevices<'a> {
     fn new(registry: &'a SnapshotRegistry) -> Self {
         for node in &registry.nodes {
             match node {
-                DeviceNode::Plain(device) => device.lock().quiesce(),
+                DeviceNode::Plain(device) | DeviceNode::PersistentStorage(device) => {
+                    device.lock().quiesce()
+                }
                 DeviceNode::Resettable(device) | DeviceNode::NewResettable(device) => {
                     device.lock().quiesce()
                 }
@@ -279,7 +290,9 @@ impl Drop for QuiescedDevices<'_> {
     fn drop(&mut self) {
         for node in &self.0.nodes {
             match node {
-                DeviceNode::Plain(device) => device.lock().resume_snapshot(),
+                DeviceNode::Plain(device) | DeviceNode::PersistentStorage(device) => {
+                    device.lock().resume_snapshot()
+                }
                 DeviceNode::Resettable(device) | DeviceNode::NewResettable(device) => {
                     device.lock().resume_snapshot()
                 }

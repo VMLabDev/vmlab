@@ -5,6 +5,43 @@
 
 use std::collections::VecDeque;
 
+use super::lines::FromHelper;
+
+/// Requests sent to the helper, retained by the agent until it answers.
+/// The helper runs drops in order, including repeated drops on one window.
+#[derive(Default)]
+pub struct PendingDrops(VecDeque<(u64, Vec<String>)>);
+
+impl PendingDrops {
+    pub fn push(&mut self, id: u64, paths: Vec<String>) {
+        self.0.push_back((id, paths));
+    }
+
+    pub fn answered(&mut self, id: u64) -> bool {
+        if self.0.front().is_some_and(|(window, _)| *window == id) {
+            self.0.pop_front();
+            return true;
+        }
+        false
+    }
+
+    pub fn cancel<'a>(
+        &'a mut self,
+        reason: &str,
+        mut remove_files: impl FnMut(Vec<String>) + 'a,
+    ) -> impl Iterator<Item = FromHelper> + 'a {
+        let reason = reason.to_owned();
+        self.0.drain(..).map(move |(id, paths)| {
+            remove_files(paths);
+            FromHelper::Dropped {
+                id,
+                ok: false,
+                detail: reason.clone(),
+            }
+        })
+    }
+}
+
 /// Drops run one at a time, as there is one cursor, and in the order they
 /// came. A drop that comes while another runs waits for it: a person drops
 /// two files one after the other faster than a drag ends (C13).
@@ -124,6 +161,32 @@ pub fn mouse_lparam(x: i32, y: i32) -> isize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helper_exit_replies_to_three_unanswered_drops_and_cleans_their_files() {
+        let mut pending = PendingDrops::default();
+        pending.push(1, vec!["already-dropped".into()]);
+        pending.push(1, vec!["running".into()]);
+        pending.push(1, vec!["waiting-first".into()]);
+        pending.push(2, vec!["waiting-second".into()]);
+        assert!(pending.answered(1));
+
+        let reason = "the capture helper ended";
+        let mut removed = Vec::new();
+        let replies: Vec<_> = pending
+            .cancel(reason, |paths| removed.extend(paths))
+            .collect();
+        assert_eq!(removed, ["running", "waiting-first", "waiting-second"]);
+        assert_eq!(
+            replies,
+            [1, 1, 2].map(|id| FromHelper::Dropped {
+                id,
+                ok: false,
+                detail: reason.into(),
+            })
+        );
+        assert!(pending.cancel(reason, |_| unreachable!()).next().is_none());
+    }
 
     #[test]
     fn a_drop_that_comes_while_another_runs_waits_and_starts_after_it() {
