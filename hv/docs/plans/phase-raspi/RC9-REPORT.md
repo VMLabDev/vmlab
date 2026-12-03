@@ -164,8 +164,7 @@ What RO7 asks of a person and the RC9 test does not do:
   the CM4 (commit `e9b51e10`), the agent acknowledged the power-off and the
   machine was still running 8 minutes later, with nothing more on the
   serial console. The four other runs ended 15 to 19 s after the request.
-  The test now turns the kernel's and systemd's messages to the console
-  before it asks for the power-off, so that a repeat says where it stops.
+  Card #1561 found where it stops and fixed it (the section on it below).
 
 ### RO3 without the QEMU side, and against the real Pi 4B
 
@@ -246,11 +245,66 @@ Pi OS Lite on the Pi 4B) against the real board's:
 | RO7 per board | The table above: items 1, 2, 6, 7, 8, 9, 10 hold on every image and board; item 4 holds without `apt update`; items 3 and 5 hold on Lite everywhere and on Ubuntu on the 4B and the 400, and not on the desktop or on Ubuntu on the CM4. |
 | `just ci::check` | See the card's result. |
 
+## The power-off of Ubuntu on the CM4 that did not end (card #1561)
+
+Measured on helios on 2026-12-03, release `vmlab-hv` and the
+`linux-aarch64` agent of the card's branch.
+
+- **Reproduced.** The RO4 test of Ubuntu Server on the CM4
+  (`ubuntu_server_reaches_agent_ready_on_the_cm4`), four at a time, four
+  rounds: 15 of 16 power-offs ended, 17 to 33 s after the request. One
+  (round 3) did not end: the guest went on running, at a few million
+  instructions a second per vCPU, until the run's limit killed it 17
+  minutes later.
+- **Where it stopped: in the guest, before the kernel's power-off.** The
+  serial log (systemd logging to the kernel's log, below) and the guest's
+  journal, read from the SD card's overlay with `debugfs`, show it.
+  logind took the power-off at 133.3 s. Ubuntu's
+  `unattended-upgrade-shutdown` (the main process of
+  `unattended-upgrades.service`, which has `TimeoutStopSec=1800`) had been
+  started at 117.9 s and was still starting. It reached
+  `GLib.unix_signal_add` at 135.3 s, systemd sent it SIGTERM about 0.3 s
+  later, and it never handled it: it logged nothing more, and of the units
+  that began to stop it alone never stopped. systemd waits 30 minutes for
+  it. The vmlab-hv log has no access to the power manager's watchdog after
+  the request, so the kernel never reached its power-off. The PSCI path
+  (the CM4 has none), the mailbox's power tags and the watchdog were not
+  involved, and no device blocked the kernel's shutdown.
+- **What does not reproduce it.** A power-off from a snapshot of the guest
+  at agent ready after the reboot, each in a new vmlab-hv: 30 of 30 ended.
+  The same after a restart of `unattended-upgrades.service` and a wait of
+  0 to 17 s in steps of 1 s (44 power-offs), and of 0 to 4.9 s in steps of
+  0.1 s (10): all ended. 150 restarts each followed by a plain stop after a
+  random wait of 0 to 6 s: every stop ended. The hang needs the slow boot,
+  where the helper takes 17 s to start, and the power-off within it. On
+  the emulator that window is wide; on a real board it is narrow.
+- **The fix is in the agent** (`guest/agent/src/unix/linux.rs`). Before it
+  asks systemd for a power-off, a reboot or a halt, the agent starts a
+  shutdown guard as a transient unit with no default dependencies, which
+  the shutdown therefore does not stop. From 60 s after the request it
+  looks at systemd's jobs every 15 s, and kills with SIGKILL the unit of a
+  stop job that is running in two looks in a row. The rest of the shutdown
+  then goes on as systemd plans it, with its unmounts. A unit that never
+  stops is killed at most 90 s after the request, within the 120 s that
+  the host's agent rung gives a guest with no ACPI power button (the
+  `raspios` and `ubuntu-raspi` profiles) before it cuts the power. A guard
+  that cannot start does not stop the shutdown.
+- **Its tests.** The agent's unit test
+  `the_shutdown_guard_kills_only_a_stop_job_that_stays_running` runs the
+  guard against a `systemctl` that plays back systemd's jobs: only the stop
+  jobs that run in two looks in a row are killed, and the guard ends when
+  systemd stops answering. RO7 7 of the three Ubuntu tests now starts a
+  unit that ignores SIGTERM with `TimeoutStopSec=1800`, which is the
+  failing path every time, before the power-off, and requires the
+  power-off to end. Before it asks for the power-off the test sets
+  systemd's log target to the kernel's log, not to `/dev/console`: Ubuntu's
+  last `console=` is `tty1`, so systemd's shutdown showed only on the
+  framebuffer.
+
 ## Left for later cards
 
 The desktop on the firmware framebuffer (an X11 session on `fbdev`, or the
-KMS phase of RQ3). The DWC2 on group B2 for Ubuntu on the CM4 (done by card
-#1562, below). The one power-off of Ubuntu on the CM4 that did not end.
+KMS phase of RQ3).
 
 ## Card #1562: the DWC2 of group B2, and Ubuntu on the CM4 with USB
 
