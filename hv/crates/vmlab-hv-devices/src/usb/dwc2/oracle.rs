@@ -7,7 +7,7 @@
 //! memory read and clock step. A write's level is not compared: QEMU
 //! spreads the packets of a transfer over its frames and ours runs at the
 //! enable, and the recording reads a channel only after ten milliseconds.
-//! Nothing may differ.
+//! Two mask writes have documented differences from the recording.
 //!
 //! QEMU puts a `usb-hub` of its own between the DWC2 and the recorded
 //! `usb-tablet`, so the device on the root port of the recording is QEMU's
@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use vm_memory::{Bytes, GuestAddress};
 
-use super::Dwc2;
+use super::{Dwc2, GINTSTS, HAINTMSK, HCHINT};
 use crate::bcm2835::mphi::Mphi;
 use crate::pl031::Clock;
 use crate::qtest_oracle::{Comparison, Line};
@@ -140,7 +140,12 @@ fn replay(configuration: &str) -> usize {
     let mut compare = Comparison::new(configuration);
     let mut section = String::new();
     let mut allowed = 0;
+    let mut unmasked_pending_channel = false;
     for step in run["steps"].as_array().unwrap() {
+        // QEMU leaves the aggregate status and line unchanged when HAINTMSK
+        // unmasks the already halted channel. The guest sees both update
+        // immediately on our model, in either direction.
+        let unmask_read = std::mem::take(&mut unmasked_pending_channel);
         let number = |key: &str| step[key].as_u64().unwrap();
         let bytes = |key: &str| -> Vec<u8> {
             let text = step[key].as_str().unwrap();
@@ -156,19 +161,26 @@ fn replay(configuration: &str) -> usize {
             }
             "read" => {
                 let address = number("address");
+                let mut expected = number("value");
+                if unmask_read {
+                    assert_eq!(address, DWC2 + GINTSTS as u64);
+                    expected |= u64::from(HCHINT);
+                }
                 let width = number("width") as usize;
                 let mut data = [0u8; 8];
                 bus(&mut dwc2, &mut mphi).read(address - base, &mut data[..width]);
                 compare.check(
                     &format!("read {address:#x}"),
                     u64::from_le_bytes(data),
-                    number("value"),
+                    expected,
                 );
             }
             "write" => {
                 let address = number("address");
                 let width = number("width") as usize;
                 let value = number("value").to_le_bytes();
+                unmasked_pending_channel =
+                    section == "a halt of an idle channel" && address == DWC2 + HAINTMSK as u64;
                 bus(&mut dwc2, &mut mphi).write(address - base, &value[..width]);
                 continue;
             }
@@ -211,13 +223,13 @@ fn replay(configuration: &str) -> usize {
             allowed += 1;
             continue;
         }
-        compare.check("irq", high, expected);
+        compare.check("irq", high, if unmask_read { vec![0] } else { expected });
     }
     assert!(allowed <= 1, "{allowed} allowed differences");
     compare.finish()
 }
 
-/// The one allowed difference: QEMU's line stays high when the driver
+/// QEMU's line stays high when the driver
 /// clears the global interrupt mask of GAHBCFG, until the next change of
 /// the interrupt status; ours drops at once, as the mask is defined. Ours
 /// must be low there.
