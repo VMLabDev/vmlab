@@ -118,6 +118,15 @@
 //! machine lacks: its answer is taken from the leader as every device read
 //! is, each such page is named once, and the run ends at `--until`.
 //!
+//! `--tlb-trace <text>` (card #1570) keeps, from the moment our serial log
+//! holds the text, every `TLBI`, every write of TTBR0_EL1, TTBR1_EL1,
+//! TCR_EL1 and CONTEXTIDR_EL1, every `ERET` and every exception of our CPU,
+//! and the last 8 Mi stores of eight bytes. At each CPU difference while it
+//! keeps them, the follower writes to `--tlb-trace-out` (default
+//! `tlb-trace.txt` in the scratch directory) the walk of our PC in our RAM,
+//! the entry of our TLB for it, every kept store to a descriptor of that
+//! walk, and the kept events.
+//!
 //! QEMU is the test oracle only (S6). Nothing here is a product path.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -338,6 +347,11 @@ struct Arguments {
     /// leader's answer as for every device, and list each such page
     /// (`--past-missing 1`, card RC11).
     past_missing: bool,
+    /// Keep the trace of the translation from the moment our serial log
+    /// holds this text (`--tlb-trace`, card #1570), and write it here
+    /// (`--tlb-trace-out`).
+    tlb_trace: Option<String>,
+    tlb_trace_out: Option<PathBuf>,
 }
 
 /// Why the stream of the leader ended: its QEMU exited, or it still runs
@@ -381,6 +395,8 @@ fn arguments() -> Result<Arguments, Error> {
         raspi_board: RaspiBoard::Pi4b,
         counter_hz: 62_500_000,
         gicv3: false,
+        tlb_trace: None,
+        tlb_trace_out: None,
     };
     let (mut raspi_kernel, mut raspi_dtb, mut append) = (None, None, String::new());
     let mut raspi_sd = None;
@@ -406,6 +422,8 @@ fn arguments() -> Result<Arguments, Error> {
             "--raspi-dtb" => raspi_dtb = Some(PathBuf::from(value)),
             "--raspi-sd" => raspi_sd = Some(PathBuf::from(value)),
             "--past-missing" => parsed.past_missing = value == "1",
+            "--tlb-trace" => parsed.tlb_trace = Some(value),
+            "--tlb-trace-out" => parsed.tlb_trace_out = Some(value.into()),
             "--append" => append = value,
             "--raspi-board" => raspi_board = value,
             "--counter-hz" => parsed.counter_hz = value.parse()?,
@@ -607,6 +625,189 @@ fn adopt_fetch<M: Memory>(
     {
         adopted.fetches += 1;
         *adopted.pages.entry(physical >> 12).or_default() += 1;
+    }
+}
+
+/// The stores of eight bytes that `TlbTrace` keeps, the last ones.
+const STORES_KEPT: usize = 1 << 23;
+
+/// The trace of the translation of our CPU (`--tlb-trace`, card #1570):
+/// what changes a translation or the address space, and the stores that
+/// can be a descriptor, from a point of the boot on.
+struct TlbTrace {
+    /// Kept from now on.
+    on: bool,
+    /// Events: the instruction count, the PC and what happened.
+    events: Vec<(u64, u64, String)>,
+    /// Stores of eight bytes: the instruction count, the PC, the physical
+    /// address and the value.
+    stores: VecDeque<(u64, u64, u64, u64)>,
+    /// The dumps written so far.
+    dumps: u32,
+}
+
+impl TlbTrace {
+    fn new() -> Self {
+        Self {
+            on: false,
+            events: Vec::new(),
+            stores: VecDeque::new(),
+            dumps: 0,
+        }
+    }
+
+    /// Note what the instruction `encoding` at `pc` did, with the registers
+    /// `x` before it, as our CPU `cpu` left it after it.
+    fn note<M: Memory>(
+        &mut self,
+        count: u64,
+        pc: u64,
+        encoding: u32,
+        x: &[u64; 31],
+        cpu: &Cpu<M>,
+        accesses: &[Access],
+    ) {
+        if !self.on {
+            return;
+        }
+        let rt = (encoding & 31) as usize;
+        let value = if rt == 31 { 0 } else { x[rt] };
+        let regs = &cpu.state.system.regs;
+        if is_tlbi(encoding) {
+            self.events.push((
+                count,
+                pc,
+                format!("{} {value:#x}", name_of(encoding)),
+            ));
+        } else if let Some(name) = match encoding & !31 {
+            0xd518_2000 => Some("TTBR0_EL1"),
+            0xd518_2020 => Some("TTBR1_EL1"),
+            0xd518_2040 => Some("TCR_EL1"),
+            0xd518_d020 => Some("CONTEXTIDR_EL1"),
+            _ => None,
+        } {
+            self.events
+                .push((count, pc, format!("MSR {name}, {value:#x}")));
+        } else if encoding == 0xd69f_03e0 {
+            self.events.push((
+                count,
+                pc,
+                format!(
+                    "ERET to {:#x}, PSTATE {:#x}",
+                    cpu.state.pc(),
+                    cpu.state.cpsr()
+                ),
+            ));
+        }
+        if let Some(taken) = cpu.taken {
+            self.events.push((count, pc, Self::exception(&taken, regs)));
+        }
+        for access in accesses.iter().filter(|access| access.write) {
+            let halves = match access.bytes {
+                8 => 1,
+                16 => 2,
+                _ => 0,
+            };
+            for half in 0..halves {
+                if self.stores.len() == STORES_KEPT {
+                    self.stores.pop_front();
+                }
+                self.stores.push_back((
+                    count,
+                    pc,
+                    access.address + half * 8,
+                    (access.value >> (half * 64)) as u64,
+                ));
+            }
+        }
+    }
+
+    /// An exception of our CPU, as an event.
+    fn exception(taken: &vmlab_hv_tcg_aarch64::exec::Taken, regs: &[u64]) -> String {
+        format!(
+            "exception from {:#x} to {:#x}: {:?}, ESR_EL1 {:#x}, FAR_EL1 {:#x}",
+            taken.from,
+            taken.to,
+            taken.cause,
+            regs[sysreg::reg::ESR_EL1],
+            regs[sysreg::reg::FAR_EL1]
+        )
+    }
+
+    /// Note an interrupt that our CPU took where the leader took one.
+    fn note_interrupt<M: Memory>(&mut self, count: u64, cpu: &Cpu<M>) {
+        if let (true, Some(taken)) = (self.on, cpu.taken) {
+            self.events.push((
+                count,
+                taken.from,
+                Self::exception(&taken, &cpu.state.system.regs),
+            ));
+        }
+    }
+
+    /// The dump at a CPU difference: the walk of our PC in our RAM, our
+    /// TLB entry for it, the kept stores to the descriptors of that walk,
+    /// and every kept event. What is short goes to standard output too.
+    fn dump<M: Memory>(&mut self, cpu: &mut Cpu<M>, count: u64, found: &[String]) -> String {
+        self.dumps += 1;
+        let pc = cpu.state.pc();
+        let regs = &cpu.state.system.regs;
+        let mut text = format!(
+            "== dump {} at the CPU difference after {count} instructions\n\
+             our PC {pc:#x}, PSTATE {:#x}, TTBR0_EL1 {:#x}, TTBR1_EL1 {:#x}, TCR_EL1 {:#x}\n",
+            self.dumps,
+            cpu.state.cpsr(),
+            regs[sysreg::reg::TTBR0_EL1],
+            regs[sysreg::reg::TTBR1_EL1],
+            regs[sysreg::reg::TCR_EL1],
+        );
+        for line in found {
+            text.push_str(&format!("  ours / leader: {line}\n"));
+        }
+        let (asid, entry) = cpu.tlb_entry(pc);
+        text.push_str(&format!(
+            "our TLB looks up with ASID {asid:#x}; its entry for the PC: {entry:x?}\n"
+        ));
+        if let Some(fast) = cpu.fast_tlb() {
+            for level in [0, 1] {
+                text.push_str(&format!(
+                    "  fast TLB, level {level}, read: {:x?}\n",
+                    fast.lookup(level, false, pc, 4)
+                ));
+            }
+        }
+        let (descriptors, physical) = cpu.walk_trace(pc);
+        text.push_str(&format!(
+            "the walk of the PC in our RAM now: {physical:x?}\n"
+        ));
+        for (level, (address, value)) in descriptors.iter().enumerate() {
+            text.push_str(&format!(
+                "  descriptor {level} at {address:#x}: {value:#x}\n"
+            ));
+        }
+        for (address, _) in &descriptors {
+            let kept: Vec<_> = self
+                .stores
+                .iter()
+                .filter(|store| store.2 == *address)
+                .collect();
+            text.push_str(&format!(
+                "kept stores to {address:#x} (of {} kept, the first after {} instructions): {}\n",
+                self.stores.len(),
+                self.stores.front().map_or(0, |store| store.0),
+                kept.len()
+            ));
+            for (at, pc, _, value) in kept {
+                text.push_str(&format!("  after {at} at {pc:#x}: {value:#x}\n"));
+            }
+        }
+        let short = text.clone();
+        text.push_str(&format!("events ({}):\n", self.events.len()));
+        for (at, pc, what) in &self.events {
+            text.push_str(&format!("{at} {pc:#x} {what}\n"));
+        }
+        print!("{short}");
+        text
     }
 }
 
@@ -930,6 +1131,12 @@ fn run_with(
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut adopted = RamAdoptions::default();
     let mut fetch_page = FetchPage::default();
+    let mut tlb_trace = TlbTrace::new();
+    let tlb_trace_out = arguments
+        .tlb_trace_out
+        .clone()
+        .unwrap_or_else(|| directory.join("tlb-trace.txt"));
+    let mut tlb_dumps = String::new();
     // The agent port of the leader (`--disk`): the hello goes out at once
     // and waits in the socket until the agent opens its port.
     let mut agent = match &guest {
@@ -1091,6 +1298,11 @@ fn run_with(
                 text.push_str(&format!("{pc:#x} {encoding:08x} {}\n", name_of(*encoding)));
             }
             std::fs::write(directory.join("last-instructions.txt"), text)?;
+            if tlb_trace.on {
+                tlb_dumps.push_str(&tlb_trace.dump(vcpu.cpu(), instructions, &found));
+                std::fs::write(&tlb_trace_out, &tlb_dumps)?;
+                println!("the trace of the translation is in {}", tlb_trace_out.display());
+            }
             if differences > arguments.resync {
                 ended = "a CPU difference";
                 break 'run;
@@ -1226,6 +1438,14 @@ fn run_with(
         // write (`DC ZVA`), so only an instruction that it reports is
         // compared.
         let accesses: Vec<Access> = cpu.take_accesses();
+        tlb_trace.note(
+            instructions,
+            current.core.pc,
+            current.encoding,
+            &current.core.x,
+            cpu,
+            &accesses,
+        );
         let same = accesses
             .iter()
             .filter(|access| access.write)
@@ -1285,6 +1505,7 @@ fn run_with(
             cpu.irq = false;
             cpu.fiq = false;
             let _ = cpu.take_accesses();
+            tlb_trace.note_interrupt(instructions, cpu);
             if stepped.is_err() || cpu.taken.is_none_or(|taken| taken.to != to) {
                 println!(
                     "the leader took an interrupt from {from:#x} to {to:#x}, and our CPU did not: {:?}, PSTATE {:#x}",
@@ -1405,6 +1626,15 @@ fn run_with(
                 }
             }
             let log = std::fs::read(&description.serial_log).unwrap_or_default();
+            if let Some(text) = &arguments.tlb_trace
+                && !tlb_trace.on
+                && String::from_utf8_lossy(&log).contains(text.as_str())
+            {
+                tlb_trace.on = true;
+                println!(
+                    "the trace of the translation starts after {instructions} instructions"
+                );
+            }
             if !arguments.until.is_empty()
                 && String::from_utf8_lossy(&log).contains(&arguments.until)
             {
