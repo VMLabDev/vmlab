@@ -1293,6 +1293,19 @@ fn run_with(
             for line in &found {
                 println!("  {line}");
             }
+            // The RAM loads of the leader in that instruction, and what our
+            // RAM holds there now (card #1570).
+            for load in &loads {
+                let size = (load.size as usize).min(16);
+                let mut ours = [0u8; 16];
+                let read = vcpu.cpu().memory.read(load.address, &mut ours[..size]).is_ok();
+                println!(
+                    "  the leader loaded {:#x} from {:#x} ({size} bytes); our RAM there now: {}",
+                    load.value,
+                    load.address,
+                    if read { format!("{:x?}", &ours[..size]) } else { "not RAM".into() }
+                );
+            }
             let mut text = String::new();
             for (pc, encoding) in &kept {
                 text.push_str(&format!("{pc:#x} {encoding:08x} {}\n", name_of(*encoding)));
