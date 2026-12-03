@@ -160,9 +160,9 @@ plugs pass as before.
 
 ## Open
 
-- vmlab's side: no verb sends `typec-adapter` yet. Z15 builds the
-  declaration; a verb that unplugs a dev machine's adapter belongs with
-  it.
+- vmlab's side (#1576): `vmlab usb detach <vm> typec0` unplugs the
+  configured USB network adapter of the J274 VM. `vmlab usb attach <vm>
+  typec0` plugs it back with its original MAC address.
 - The partner identity and power delivery of the port controller: D, no
   guest of this card uses them (Z13).
 

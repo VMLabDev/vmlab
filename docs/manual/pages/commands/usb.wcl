@@ -135,6 +135,29 @@ page cmd_usb {
     are refused while a VM holds any device; see [Snapshots](guide_snapshots).
   DOC
 
+  h2 "Apple M1 Type C network adapters"
+
+  p <<DOC
+    On a running Apple M1 VM (`board = "j274"`) using vmlab-hv, use
+    `typec0` or `typec1` as the selector for the adapter of that port.
+    The J274 declaration places its NIC on port 0 when the VM has a NIC.
+    Reattaching the adapter preserves its MAC address. The guest can renew
+    its DHCP lease after the interface returns.
+  DOC
+
+  code sh {
+    source = <<SH
+      vmlab usb detach mac typec0
+      vmlab usb attach mac typec0
+    SH
+  }
+
+  p <<DOC
+    The port must have a configured adapter. These commands work without
+    `usb = true`. `usb list`, `detach --all` and `attach --force` apply to
+    host USB passthrough.
+  DOC
+
   h2 "Examples"
 
   p "Find a device and hand it to a VM, then take it back:"
