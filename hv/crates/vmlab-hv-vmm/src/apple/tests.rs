@@ -1998,7 +1998,7 @@ fn the_control_socket_unplugs_and_plugs_the_adapter_and_the_port_controller_inte
     while read32(map::AIC + aic::EVENT) != 0 {}
     assert_eq!(status(), 1);
 
-    let handler = crate::control::ControlHandler::new(VmHandle::from_shared(shared.clone()));
+    let handler = crate::control::ControlHandler::new(crate::VmHandle::from_shared(shared.clone()));
     let xhci = assembled_xhci(&assembled, 0);
     assert!(!xhci.lock().port_free(TABLET_PORT));
     assert_eq!(
