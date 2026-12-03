@@ -1,7 +1,7 @@
 //! The apps console's capture helper, its portable half (DESIGN.md H1 to H6):
 //! the slot writer and the heap of the window device (`region`), the lines of
-//! the pipes between the agent and the helper (`lines`), and which windows the
-//! helper serves (`tracker`). The Windows half is `windows/appwin`.
+//! the pipes between the agent and the helper (`lines`), which windows the
+//! helper serves (`tracker`), and files dropped on them (`drops`). The Windows half is `windows/appwin`.
 
 // Parts of the writer's API serve the tests here and vmlab-hv's test of the
 // same file (`window_writer.rs`), not the helper.
@@ -9,6 +9,7 @@
 
 use std::time::{Duration, Instant};
 
+pub mod drops;
 pub mod lines;
 pub mod region;
 pub mod tracker;
