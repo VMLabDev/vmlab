@@ -959,7 +959,22 @@ impl Handler<LabRequest> for LabdHandler {
                 password,
             } => {
                 let m = machine_of(lab, &machine)?;
-                let agent = m.agent().await?;
+                let agent = if mode == "console" && m.window_device() {
+                    match m.wait_agent(std::time::Duration::from_secs(60)).await {
+                        Err(e)
+                            if machine::AgentUnavailable::of(&e)
+                                .is_some_and(machine::AgentUnavailable::is_transient) =>
+                        {
+                            return Err(CommandError::failed(format!(
+                                "{e:#}. If the agent is coming back after a restore or restart, \
+                                 wait a moment and run the app again"
+                            )));
+                        }
+                        result => result?,
+                    }
+                } else {
+                    m.agent().await?
+                };
                 let target = app_share::Target {
                     name: machine.clone(),
                     guest_os: m.guest_os(),
