@@ -265,7 +265,10 @@ mod tests {
         while received.len() < expected.len() {
             console.read(&mut []);
             let count = client.read(&mut chunk).unwrap();
-            assert!(count > 0, "console disconnected before delivering the burst");
+            assert!(
+                count > 0,
+                "console disconnected before delivering the burst"
+            );
             received.extend_from_slice(&chunk[..count]);
         }
         assert_eq!(received, expected);
