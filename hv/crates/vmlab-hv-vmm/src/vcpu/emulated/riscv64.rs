@@ -129,6 +129,9 @@ impl Rv64Vcpu {
         let waker = Arc::new(Waker::default());
         let mut cpu = Cpu::new(memory);
         cpu.state = state;
+        // A block runs in the interpreter until its run `compile_at` (phase
+        // 3c H6).
+        cpu.set_compile_at(vmlab_hv_tcg_rv64::exec::vm_compile_at());
         let line = |mask| -> Arc<dyn IrqLine> {
             Arc::new(HartLine {
                 lines: cpu.lines.clone(),
@@ -145,9 +148,9 @@ impl Rv64Vcpu {
         log::info!(
             "vcpu {id}: a riscv64 hart on {}",
             if cpu.jit() {
-                "the JIT forms"
+                format!("the JIT forms, a block compiled at its run {}", cpu.compile_at())
             } else {
-                "the interpreter of the block form"
+                "the interpreter of the block form".to_string()
             }
         );
         Self {
