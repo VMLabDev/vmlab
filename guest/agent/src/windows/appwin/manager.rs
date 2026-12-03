@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
@@ -165,7 +165,8 @@ fn end_failed_start(process: Owned, pid: u32, step: String) -> String {
     };
     log(&format!("PID {pid} did not start: {how}"));
     if !ended {
-        *LINGERING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Lingering { process, pid, step });
+        *LINGERING.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Lingering { process, pid, step });
     }
     how
 }
