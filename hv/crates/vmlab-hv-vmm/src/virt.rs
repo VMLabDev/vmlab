@@ -1608,7 +1608,7 @@ impl Virt {
             raspi.reset()?;
             // The firmware stage runs again: a guest update may have
             // written a new kernel to its boot partition (RF9).
-            if let Some(images) = raspi.restage()? {
+            if let Some(images) = raspi.restage(shared)? {
                 *self.images.lock() = images;
             }
         }
