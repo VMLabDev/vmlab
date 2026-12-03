@@ -850,7 +850,11 @@ fn acceptance(which: &Image, board: &Board) {
         let deferred: Vec<_> = dmesg
             .lines()
             .filter(|line| line.contains("deferred probe pending"))
-            .filter(|line| line.contains("led-act") || line.contains("power domain"))
+            .filter(|line| {
+                ["led-act", "virtgpio", "power domain", "3f980000.usb"]
+                    .iter()
+                    .any(|device| line.contains(device))
+            })
             .collect();
         assert!(deferred.is_empty(), "deferred BCM2837 probes: {deferred:?}");
         let led = ok(
