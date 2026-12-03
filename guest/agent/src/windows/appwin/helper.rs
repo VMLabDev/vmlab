@@ -34,6 +34,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, DispatchMessageW, EVENT_MAX, EVENT_MIN, EnumWindows, GW_OWNER, GWL_EXSTYLE,
     GWL_STYLE, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
@@ -1145,10 +1146,18 @@ fn input_desktop() -> Option<String> {
 /// a background process take the foreground only in some states, so the ways
 /// are tried in order, each checked with `GetForegroundWindow`: a plain
 /// `SetForegroundWindow`; the same with the foreground thread's input
-/// attached; and `SwitchToThisWindow`, the call of the task switcher. On the
-/// AC5 guest, with real input a moment before, the first or the second
-/// worked every time (DESIGN.md, the AC5 result). No way injects input: on the AC5 guest a key the helper sent
-/// left the Start menu open, and while it was open no way worked.
+/// attached; the same after an empty input (below); and
+/// `SwitchToThisWindow`, the call of the task switcher. On the AC5 guest,
+/// with real input a moment before, the first or the second worked every
+/// time (DESIGN.md, the AC5 result).
+///
+/// With no real input since the first logon of a fresh profile, Windows'
+/// foreground lock refuses the first two (F6: the shell's Start menu or its
+/// `Search` window holds the foreground). A process that sent the last input
+/// may set the foreground, so the third way sends one mouse input that moves
+/// nothing and presses nothing (`SendInput`), then asks again. It types no
+/// key: on the AC5 guest a key the helper sent left the Start menu open. The
+/// lock stays on for the rest of the system.
 /// Returns whether the window has the foreground and the way that got it
 /// there, or every way tried.
 fn focus(hwnd: HWND) -> (bool, String) {
@@ -1169,7 +1178,7 @@ fn focus(hwnd: HWND) -> (bool, String) {
         }
     }
     let error = || std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-    let ways: [(&str, &dyn Fn() -> String); 3] = [
+    let ways: [(&str, &dyn Fn() -> String); 4] = [
         ("direct", &|| {
             // SAFETY: as above.
             let ok = unsafe { SetForegroundWindow(hwnd) };
@@ -1190,6 +1199,21 @@ fn focus(hwnd: HWND) -> (bool, String) {
                 let ok = SetForegroundWindow(hwnd);
                 AttachThreadInput(ours, theirs, FALSE);
                 format!("SetForegroundWindow {ok}")
+            }
+        }),
+        ("input", &|| {
+            // SAFETY: one input record of the size given, all zero: a
+            // relative mouse move of 0,0 with no button.
+            unsafe {
+                let mut input: INPUT = std::mem::zeroed();
+                input.r#type = INPUT_MOUSE;
+                let sent = SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
+                if sent != 1 {
+                    return format!("SendInput error {}", error());
+                }
+                BringWindowToTop(hwnd);
+                let ok = SetForegroundWindow(hwnd);
+                format!("SetForegroundWindow {ok} error {}", error())
             }
         }),
         ("switch", &|| {
