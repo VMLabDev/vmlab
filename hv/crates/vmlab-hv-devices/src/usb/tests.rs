@@ -1927,7 +1927,7 @@ fn a_keyboard_and_a_tablet_behind_a_hub_are_reached_by_their_route_strings() {
     // The keyboard on hub port 1: configured, and a key reaches its
     // interrupt endpoint.
     assert_eq!(address_behind(&mut d, 6, 1, 0x5400, 0xb000), 1);
-    d.control([0x80, 2, 0, 0, 0, 0, 18, 0], 18);
+    d.control([0x80, 6, 0, 2, 0, 0, 18, 0], 18);
     d.mem
         .read_slice(&mut descriptor, GuestAddress(0x9000))
         .unwrap();
