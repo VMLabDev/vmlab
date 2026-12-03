@@ -1267,10 +1267,7 @@ fn the_cm4s_usb_port_is_on_the_host_that_its_tree_turns_on() {
         )
     };
     card("dtoverlay=dwc2,dr_mode=host\n");
-    let desc = on_board(
-        firmware_description(dir.path(), 1, &image),
-        RaspiBoard::Cm4,
-    );
+    let desc = on_board(firmware_description(dir.path(), 1, &image), RaspiBoard::Cm4);
     let assembled = super::assemble(&desc, super::Options::default()).unwrap();
     assert_eq!(hosts(&assembled), (false, true), "dtoverlay=dwc2: the DWC2");
     card("otg_mode=1\n");

@@ -1550,13 +1550,14 @@ fn gic_interrupts(
             virtual_: Gic::ppi_line(&gic, id, map::TIMER_VIRTUAL_INTID),
         })
         .collect();
+    let dwc2 = spi(map::DWC2_SPI);
     Ok(Interrupts {
         controller: crate::virt::Controller::V2(gic.clone()),
         lines,
         timers,
         gic: Some((gic, sd[0].clone())),
         local: None,
-        usb: Some((spi(map::DWC2_SPI), None)),
+        usb: Some((dwc2, None)),
     })
 }
 
@@ -2371,10 +2372,7 @@ fn cm4_port_on_dwc2(board: RaspiBoard, tree: &stage::tree::Tree) -> bool {
 }
 
 /// The hosts that the display's keys and pointer reach: an xHCI or a DWC2.
-type InputHosts = (
-    Option<Arc<Mutex<XhciController>>>,
-    Option<Arc<Mutex<Dwc2>>>,
-);
+type InputHosts = (Option<Arc<Mutex<XhciController>>>, Option<Arc<Mutex<Dwc2>>>);
 
 /// The host that the display's keys and pointer reach on a CM4: the DWC2
 /// when its USB port is on it, else the SoC's xHCI.
