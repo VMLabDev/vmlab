@@ -602,14 +602,18 @@ done"
         (y - 3..y + 16).any(|row| (x - 3..x + 16).any(|col| pixel(pixels, col, row) != blue))
     };
     let see = |description, matches: &dyn Fn(&[u8]) -> bool| {
+        let mut last = ([0; 3], [0; 3]);
         for _ in 0..SCREENS {
             let (w, h, pixels) = frame(display);
             assert_eq!((w, h), (width, height), "X11 display mode changed");
             if matches(&pixels) {
                 return;
             }
+            last = (target_colour(&pixels), pixel(&pixels, x, y));
+            // Let the USB report and X11 repaint reach the next capture.
+            std::thread::sleep(Duration::from_millis(200));
         }
-        panic!("RO7: screenshot did not show {description}");
+        panic!("RO7: screenshot did not show {description} (target and center BGR: {last:?})");
     };
 
     assert_ne!(
