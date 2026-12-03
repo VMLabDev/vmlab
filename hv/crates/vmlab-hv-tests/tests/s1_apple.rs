@@ -543,7 +543,7 @@ fn apple_m1_starts_at_el2_restores_a_snapshot_and_resets_through_the_watchdog() 
         Some("apple-m1"),
     );
     machine.wait_for(BANNER);
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     // One byte, and the count that it brings back.
     fn send(machine: &mut Running, serial: &mut UnixStream, expected: &str) {
         let before = machine.serial();
@@ -809,6 +809,21 @@ fn m1n1_starts_gxf_at_boot_on_apple_m1_and_makes_guarded_calls_through_its_proxy
     machine.quit();
 }
 
+/// A client of the console that types into it while a thread reads and
+/// drops what the guest prints: the tests read the serial log. The console
+/// keeps a byte its socket refuses (card #1519), and the log gets a byte
+/// when the socket takes it, so a client that never reads stops the
+/// guest's output, and the log's, once the socket is full.
+fn console_client(console: &Path) -> UnixStream {
+    let serial = UnixStream::connect(console).unwrap();
+    let mut drain = serial.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut bytes = [0u8; 4096];
+        while matches!(drain.read(&mut bytes), Ok(count) if count > 0) {}
+    });
+    serial
+}
+
 /// One command typed into the shell of the initramfs, and its output: the
 /// text between two markers that the shell prints and its echo of the
 /// command does not hold (`$((...))` is expanded only in the output).
@@ -894,7 +909,7 @@ fn linux_reaches_the_initramfs_shell_at_1_2_and_8_vcpus_and_a_watchdog_reboot_co
             "{vcpus} vCPUs: {} instructions to the shell ({counts:?})",
             counts.iter().sum::<u64>()
         );
-        let mut serial = UnixStream::connect(&console).unwrap();
+        let mut serial = console_client(&console);
         let mut n = 0;
         let first = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
         let second = shell(
@@ -1029,7 +1044,7 @@ fn m1n1_names_both_core_types_and_linux_prints_the_feature_line_of_apple_m1() {
         "apple-m1: {} instructions to the shell ({counts:?})",
         counts.iter().sum::<u64>()
     );
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     let cpuinfo = shell(&mut machine, &mut serial, &mut n, "cat /proc/cpuinfo");
     eprintln!("== /proc/cpuinfo ==\n{cpuinfo}");
@@ -1154,7 +1169,7 @@ fn linux_mounts_its_root_from_virtio_blk_and_gets_a_lease_on_virtio_net() {
         "no virtio-blk disk vda\n{}",
         machine.diagnostics()
     );
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     let lease = shell(
         &mut machine,
@@ -1247,7 +1262,7 @@ fn linux_does_dma_through_the_test_dart_from_a_virtio_blk_device_behind_it() {
             machine.diagnostics()
         );
     }
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     let group = shell(
         &mut machine,
@@ -1366,7 +1381,7 @@ fn linux_with_16k_pages_reaches_the_shell_at_el2_on_8_vcpus_and_restores_a_snaps
         "apple-m1 at EL2: {} instructions to the shell ({counts:?})",
         counts.iter().sum::<u64>()
     );
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     let page = shell(
         &mut machine,
@@ -1550,7 +1565,7 @@ fn linux_perf_counts_instructions_and_takes_the_overflow_fiq_of_the_apple_pmu() 
             machine.diagnostics()
         );
     }
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     let stat = |machine: &mut Running, serial: &mut UnixStream, n: &mut u32, loops: u32| {
         let output = shell(
@@ -1678,7 +1693,7 @@ fn linux_reports_a_device_on_each_type_c_port() {
             machine.diagnostics()
         );
     }
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     // The partner comes from the driver's debounce work, half a second
     // after its probe: the shell waits for both, at most 100 rounds.
@@ -1786,7 +1801,7 @@ fn linux_kvm_runs_a_small_guest_under_stage_2_of_apple_m1() {
     for line in log.lines().filter(|line| line.contains("kvm [")) {
         eprintln!("{line}");
     }
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     for round in 0..2 {
         let output = shell(&mut machine, &mut serial, &mut n, "/bin/kvm-guest 2>&1");
@@ -1840,7 +1855,7 @@ fn m1n1_starts_u_boot_which_reaches_its_prompt_at_el2() {
     let started = Instant::now();
     let mut machine = Running::start_with_model(dir.path(), &boot, &console, 8, "apple-m1");
     machine.wait_for("U-Boot 20");
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     // A key at the autoboot countdown, then until the prompt comes.
     loop {
         serial.write_all(b" ").unwrap();
@@ -1906,7 +1921,7 @@ fn linux_rtkit_boots_the_test_coprocessor_which_comes_back_from_shutdown_and_res
         "apple Z8: the shell after {:.1} s",
         started.elapsed().as_secs_f64()
     );
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     let log = shell(
         &mut machine,
@@ -2042,7 +2057,7 @@ fn linux_gets_a_lease_and_moves_100_mib_each_way_through_a_usb_network_function_
         .filter(|line| line.contains("Disabling") && line.contains("usb@"))
         .collect();
     assert!(disabled.is_empty(), "m1n1 says {disabled:#?}");
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     let bound = shell(
         &mut machine,
@@ -2334,7 +2349,7 @@ fn u_boot_lists_the_nvme_disk_of_the_ans2_and_its_partition() {
         Some("apple-m1"),
     );
     machine.wait_for("U-Boot 20");
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     loop {
         serial.write_all(b" ").unwrap();
         let log = machine.serial();
@@ -2446,10 +2461,7 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
             machine.diagnostics()
         );
     }
-    let mut serial = UnixStream::connect(&console).unwrap();
-    // The UART waits for the socket to accept output before it reaches the log.
-    let mut output = serial.try_clone().unwrap();
-    let drain = std::thread::spawn(move || std::io::copy(&mut output, &mut std::io::sink()));
+    let mut serial = console_client(&console);
     let mut n = 0;
     let model = shell(
         &mut machine,
@@ -2562,7 +2574,6 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
     assert!(complaints.is_empty(), "{complaints:#?}");
     eprintln!("== serial ==\n{}", machine.serial());
     machine.quit();
-    drain.join().unwrap().unwrap();
 }
 
 /// The host's time in seconds since 1970.
@@ -2620,7 +2631,7 @@ fn linux_reboots_and_powers_off_through_the_smc_and_its_clock_is_the_host_clock(
         "apple Z12: the shell after {:.1} s",
         started.elapsed().as_secs_f64()
     );
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     let log = shell(
         &mut machine,
@@ -2944,7 +2955,7 @@ fn the_text_console_shows_on_the_boot_framebuffer_and_keys_typed_on_the_usb_keyb
             machine.diagnostics()
         );
     }
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     // The keyboard and the tablet on the first DWC3, as the USB HID
     // driver names them, each with its event device.
