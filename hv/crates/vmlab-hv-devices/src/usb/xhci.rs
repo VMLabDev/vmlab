@@ -559,6 +559,14 @@ impl XhciController {
             event.control = (event.control & !1)
                 | u32::from(self.state.interrupters[self.interrupter].event_cycle);
             event.write(&self.mem, addr)?;
+            if event.kind() == 33 {
+                log::trace!(
+                    "{}: command event at {addr:#x}: {event:?}, used {}/{}",
+                    self.id,
+                    self.state.interrupters[self.interrupter].event_used + 1,
+                    capacity
+                );
+            }
             self.state.interrupters[self.interrupter].event_used += 1;
             self.state.interrupters[self.interrupter].event_index += 1;
             if self.state.interrupters[self.interrupter].event_index == size {
@@ -768,6 +776,7 @@ impl XhciController {
                 break;
             };
             let (cc, slot) = self.command(t)?;
+            log::trace!("{}: command at {addr:#x}: {t:?}, completion {cc}", self.id);
             self.event(Trb {
                 parameter: addr,
                 status: cc << 24,
@@ -1432,6 +1441,11 @@ impl XhciController {
             }
             CRCR => {
                 if v & 6 != 0 && self.state.command_running {
+                    log::trace!(
+                        "{}: command ring stop/abort {v:#x} at {:#x}",
+                        self.id,
+                        self.state.command.pointer
+                    );
                     self.state.command_running = false;
                     self.event(Trb {
                         parameter: self.state.command.pointer,
@@ -1502,6 +1516,11 @@ impl XhciController {
                 }
                 let slot = (off - 0x2000) / 4;
                 if slot == 0 {
+                    log::trace!(
+                        "{}: command doorbell at {:#x}",
+                        self.id,
+                        self.state.command.pointer
+                    );
                     self.state.command_running = true;
                 } else {
                     let ep = (v & 255) as usize;
