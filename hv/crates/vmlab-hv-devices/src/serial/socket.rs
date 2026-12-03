@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -12,6 +13,8 @@ pub(super) struct SocketBackend {
     client: Option<UnixStream>,
     path: PathBuf,
     identity: (u64, u64),
+    pub(super) tx_limit: Option<usize>,
+    pending: VecDeque<u8>,
 }
 
 impl SocketBackend {
@@ -24,6 +27,8 @@ impl SocketBackend {
             client: None,
             path: path.to_path_buf(),
             identity: (metadata.dev(), metadata.ino()),
+            tx_limit: None,
+            pending: VecDeque::new(),
         })
     }
 
@@ -38,6 +43,7 @@ impl SocketBackend {
 
     pub fn read_input(&mut self, bytes: &mut [u8]) -> usize {
         self.accept();
+        self.drain_output();
         if bytes.is_empty() {
             return 0;
         }
@@ -51,14 +57,14 @@ impl SocketBackend {
                 // what the guest has not read yet. The legacy agent relies
                 // on it: a hello left by a host that gave up must not reach
                 // COM1 later.
-                self.client = None;
+                self.disconnect();
                 return 0;
             }
             Readiness::Input => {}
         }
         match client.read(bytes) {
             Ok(0) => {
-                self.client = None;
+                self.disconnect();
                 0
             }
             Ok(count) => count,
@@ -71,13 +77,38 @@ impl SocketBackend {
                 0
             }
             Err(_) => {
-                self.client = None;
+                self.disconnect();
                 0
             }
         }
     }
 
     fn write_output(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if let Some(limit) = self.tx_limit {
+            self.accept();
+            self.drain_output();
+            if self.client.is_some() {
+                let accepted = if self.pending.is_empty() {
+                    self.send_buffered(bytes)
+                } else {
+                    0
+                };
+                let unsent = &bytes[accepted..];
+                if self.client.is_some() {
+                    let pending = self.pending.len() + unsent.len();
+                    if pending > limit {
+                        log::warn!(
+                            "serial socket {}: disconnecting slow client, dropping {pending} bytes",
+                            self.path.display()
+                        );
+                        self.disconnect();
+                    } else {
+                        self.pending.extend(unsent);
+                    }
+                }
+            }
+            return Ok(bytes.len());
+        }
         self.accept();
         let Some(client) = self.client.as_mut() else {
             // An unattached serial cable discards output without stopping TX.
@@ -92,10 +123,50 @@ impl SocketBackend {
                         | io::ErrorKind::NotConnected
                 ) =>
             {
-                self.client = None;
+                self.disconnect();
                 Ok(bytes.len())
             }
             result => result,
+        }
+    }
+
+    fn disconnect(&mut self) {
+        self.client = None;
+        self.pending.clear();
+    }
+
+    fn drain_output(&mut self) {
+        while !self.pending.is_empty() {
+            let (bytes, _) = self.pending.as_slices();
+            let count = match self.client.as_mut().unwrap().write(bytes) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    self.disconnect();
+                    break;
+                }
+            };
+            self.pending.drain(..count);
+        }
+    }
+
+    fn send_buffered(&mut self, bytes: &[u8]) -> usize {
+        match self.client.as_mut().unwrap().write(bytes) {
+            Ok(count) => count,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                0
+            }
+            Err(_) => {
+                self.disconnect();
+                0
+            }
         }
     }
 }

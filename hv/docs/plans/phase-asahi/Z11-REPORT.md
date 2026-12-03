@@ -237,8 +237,21 @@ helios.
 - ANS2 without linear queues (the T8015's ring submission) is not built.
 - Apple's vendor commands (admin opcode 0xd8), whose buffers the SART
   allows: no open guest sends one.
-- The pmgr reset of `ps_ans2` does not reset the coprocessor; a stop of
-  its CPU does.
+- Resolved in #1584. The Asahi NVMe driver asserts reset while it
+  reinitializes RTKit, then releases reset before starting the CPU. The
+  T8103 PMGR asserts it with bit 31 of `ps_ans2` at offset `0x3f0`.
+  That assertion now synchronously resets the ANS2 and its SART. The
+  Apple machine device test arms NVMe admin queues and leaves a mailbox
+  reply pending, then checks that a PMGR reset clears the queues, mailbox
+  and SART and that the ASC can send a fresh RTKit hello. This test
+  (`the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections`)
+  exited 0 on helios (1 passed).
+  On helios at `eef3dc0ad`, the release `s1_apple` test
+  `linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_and_a_snapshot`
+  exited 0 (1 passed). The pinned Z11 guest mounted ext4 from
+  `nvme0n1p1` on both boots, preserved its checksum and resumed writes
+  after restoring the snapshot. The test drains the console socket so
+  the UART can continue delivering output to the serial log.
 
 ## Sources read
 

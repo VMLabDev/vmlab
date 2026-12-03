@@ -15,6 +15,7 @@ and screenshots, wl-copy and wl-paste for the clipboard.
 import json
 import os
 import pathlib
+import re
 import signal
 import subprocess
 import sys
@@ -318,10 +319,28 @@ def region(rx, ry, rw, rh):
                        capture_output=True, timeout=30)
     if r.returncode != 0:
         raise SystemExit(f"FAILED: grim of {rx},{ry} {rw}x{rh}: {r.stderr.decode(errors='replace')}")
-    # P6 <w> <h> <max>: four whitespace-separated fields, then the bytes.
-    fields, rest = r.stdout.split(maxsplit=4)[:4], r.stdout.split(maxsplit=4)[4]
-    w, h = int(fields[1]), int(fields[2])
-    return [[tuple(rest[(y * w + x) * 3:(y * w + x) * 3 + 3]) for x in range(w)] for y in range(h)]
+    return ppm_rows(r.stdout)
+
+
+def ppm_rows(data):
+    """Decode the 8-bit P6 format produced by grim."""
+    comment = rb"#[^\r\n]*[\r\n]"
+    separator = rb"(?:\s|" + comment + rb")+"
+    header = re.match(
+        rb"P6" + separator + rb"([0-9]+)" + separator + rb"([0-9]+)"
+        + separator + rb"([0-9]+)(?:\s|" + comment + rb")",
+        data,
+    )
+    if header is None:
+        raise ValueError("Invalid P6 header from grim")
+    width, height, maxval = map(int, header.groups())
+    # The last header byte is a single whitespace delimiter. Every byte after
+    # it belongs to the raster, even whitespace or a comment marker.
+    raster = data[header.end():]
+    if width < 1 or height < 1 or maxval != 255 or len(raster) != width * height * 3:
+        raise ValueError("Expected an 8-bit RGB raster from grim")
+    pixels = list(zip(raster[::3], raster[1::3], raster[2::3]))
+    return [pixels[start:start + width] for start in range(0, len(pixels), width)]
 
 
 def near(got, want, tol=24):

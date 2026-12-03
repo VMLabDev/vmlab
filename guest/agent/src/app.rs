@@ -221,6 +221,8 @@ pub enum ConsoleEvent {
     Record(AppRecord),
     /// The session cannot go on (the capture helper ended or failed).
     Failed(String),
+    /// The app job ended and its last replies have been queued.
+    Exited(i32),
 }
 
 /// How a platform starts a console app session (apps console B1): `argv` in
@@ -299,13 +301,13 @@ fn open_console(mux: &Mux, platform: &dyn Platform, id: u32, spec: AppSpec, logo
     let mux = mux.clone();
     thread::spawn(move || {
         let (events_tx, events) = std::sync::mpsc::channel();
-        match start(&spec.argv, spec.cwd.as_deref(), events_tx) {
+        match start(&spec.argv, spec.cwd.as_deref(), events_tx.clone()) {
             Ok(console) => {
                 if mux
                     .apps()
                     .settle(id, ticket, AppSession::Console(Arc::clone(&console)))
                 {
-                    serve_console(&mux, id, console, events, input, credit);
+                    serve_console(&mux, id, console, (events_tx, events), input, credit);
                 } else {
                     // Nobody waits on it any more: end what was started.
                     console.close();
@@ -349,17 +351,23 @@ fn serve_console(
     mux: &Mux,
     id: u32,
     console: Arc<dyn ConsoleApp>,
-    events: std::sync::mpsc::Receiver<ConsoleEvent>,
+    (events_tx, events): (
+        std::sync::mpsc::Sender<ConsoleEvent>,
+        std::sync::mpsc::Receiver<ConsoleEvent>,
+    ),
     input: InputRx,
     credit: Arc<Credit>,
 ) {
     mux.send_ctrl(&AgentMsg::Opened { id });
     let records = Records::new(mux, id, credit);
     records.send(&AppRecord::Ready { display: None });
+    let ending = Arc::new(Mutex::new(()));
 
     // The host's requests: decoded, checked and handed to the helper.
     {
         let (mux, console) = (mux.clone(), Arc::clone(&console));
+        let events_tx = events_tx.clone();
+        let ending = Arc::clone(&ending);
         thread::spawn(move || {
             let mut window = RecvWindow::default();
             let mut decoder = app::RecordDecoder::new();
@@ -375,15 +383,17 @@ fn serve_console(
                         Ok(Some(record)) if record.is_host_request() => {
                             match console.request(&record) {
                                 Ok(()) => continue,
-                                Err(e) => format!("app: {e}"),
+                                Err(e) => e,
                             }
                         }
                         Ok(Some(_)) => {
-                            "app: the host sent a record that is not a request of B5".to_string()
+                            "the host sent a record that is not a request of B5".to_string()
                         }
-                        Err(e) => format!("app: {e}"),
+                        Err(e) => e.to_string(),
                     };
-                    fail_console(&mux, id, refusal);
+                    let _ending = ending.lock().unwrap();
+                    console.close();
+                    let _ = events_tx.send(ConsoleEvent::Failed(refusal));
                     return;
                 }
             }
@@ -404,20 +414,25 @@ fn serve_console(
                         fail_console(&mux, id, format!("app: {why}"));
                         return;
                     }
+                    ConsoleEvent::Exited(code) => {
+                        if mux.apps().get(id).is_some() {
+                            mux.apps().end(id);
+                            mux.send_ctrl(&AgentMsg::Exited { id, code });
+                            mux.remove_finished(id);
+                        }
+                        return;
+                    }
                 }
             }
         });
     }
     // Reaper: an empty job is the session's end. A session the host closed,
     // or one that failed, is gone from the table already and says nothing.
-    let mux = mux.clone();
     thread::spawn(move || {
         let code = console.wait();
-        if mux.apps().get(id).is_some() {
-            mux.apps().end(id);
-            mux.send_ctrl(&AgentMsg::Exited { id, code });
-            mux.remove_finished(id);
-        }
+        let _ending = ending.lock().unwrap();
+        console.close();
+        let _ = events_tx.send(ConsoleEvent::Exited(code));
     });
 }
 
