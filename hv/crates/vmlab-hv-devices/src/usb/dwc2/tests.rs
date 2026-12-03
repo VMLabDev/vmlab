@@ -14,7 +14,7 @@ use crate::qtest_oracle::Line;
 use crate::usb::net::Connection;
 use crate::usb::net::smsc95xx::Smsc95xx;
 use crate::usb::{Hub, Keyboard, LAN9514_HUB};
-use crate::{BusDevice, GuestMemory, Resettable};
+use crate::{BusDevice, GuestMemory, Resettable, Snapshot};
 
 #[derive(Default)]
 struct TestClock(AtomicU64);
@@ -152,6 +152,13 @@ fn masking_a_pending_host_channel_drops_the_interrupt_until_unmasked() {
     assert!(!host.line.high());
     assert_eq!(host.read(0x414), 1);
     assert_eq!(host.read(Host::channel(0, 0x08)), 1 << 1);
+
+    // An older snapshot could retain HCHINT after masking the channel.
+    host.dwc2.gintsts |= 1 << 25;
+    let saved = host.dwc2.save_state().unwrap();
+    host.dwc2.restore_state(&saved).unwrap();
+    assert_eq!(host.read(0x014) & (1 << 25), 0);
+    assert!(!host.line.high());
 
     host.write(0x418, 1);
     assert_ne!(host.read(0x014) & (1 << 25), 0);
@@ -368,7 +375,6 @@ fn a_nakd_bulk_in_waits_on_its_channel_until_a_frame_arrives() {
 /// other devices refuses the section.
 #[test]
 fn a_snapshot_brings_the_dwc2_its_hub_and_their_devices_back() {
-    use crate::Snapshot;
     let mut host = Host::new();
     host.write(0x008, 0x21);
     host.write(0x018, 1 << 25);

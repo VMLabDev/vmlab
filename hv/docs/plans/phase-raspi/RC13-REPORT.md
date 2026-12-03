@@ -461,9 +461,11 @@ after the mask write, even though no unmasked channel remained pending.
 On one core the FIQ could keep preempting the work it had just deferred.
 Recomputing HCHINT on each HAINTMSK write lets the line drop immediately
 and lets unmasking a still-pending channel raise it again. The original
-channel status is retained until the guest acknowledges it. The device
-test covers both mask transitions, and S1 checks the serial login with
-one vCPU and the default command line on the Pi 3B.
+channel status is retained until the guest acknowledges it. Snapshot
+restore recomputes HCHINT from the saved channel state and masks. The
+device test covers both mask transitions and a stale saved HCHINT. S1
+checks the serial login with one vCPU and the default command line on
+the Pi 3B.
 
 The one-vCPU Pi 4B boot enumerated its VL805 USB devices and mounted the
 root filesystem before stalling in the BCM2711 RNG200 driver's warm-up

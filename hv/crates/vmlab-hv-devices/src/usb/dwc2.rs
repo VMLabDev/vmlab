@@ -679,6 +679,8 @@ impl Snapshot for Dwc2 {
         self.channels = channels;
         self.frame_start = frame_start;
         self.last_frame = last_frame;
+        // Older snapshots can contain HCHINT from before a mask write.
+        self.update_channels();
         self.update_irq();
         Ok(())
     }
