@@ -162,6 +162,14 @@ impl HostSocket {
         Ok(Self(Arc::new(Mutex::new(SocketBackend::bind(path)?))))
     }
 
+    /// Bind a console socket with a per-client transmit backlog. A client
+    /// that exceeds the limit is disconnected so the UART can keep sending.
+    pub fn bind_buffered(path: &Path, limit: usize) -> io::Result<Self> {
+        let mut backend = SocketBackend::bind(path)?;
+        backend.tx_limit = Some(limit);
+        Ok(Self(Arc::new(Mutex::new(backend))))
+    }
+
     /// Where the UART writes.
     pub fn output(&self) -> SerialOut {
         SerialOut::new(Box::new(socket::SocketOut(self.0.clone())))

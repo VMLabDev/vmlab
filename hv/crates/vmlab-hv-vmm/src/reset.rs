@@ -63,6 +63,7 @@ impl ResetState {
                         state: device.lock().save_state().map_err(|e| e.to_string())?,
                         device: device.clone(),
                     }),
+                    DeviceNode::PersistentStorage(_) => continue,
                     DeviceNode::Resettable(device) | DeviceNode::NewResettable(device) => {
                         ResetNode::Native(device.clone())
                     }
