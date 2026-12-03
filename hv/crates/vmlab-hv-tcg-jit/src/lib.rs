@@ -242,6 +242,10 @@ const JUMP_GENERATION_LAST: u64 = (1 << 62) - JUMP_GENERATION_STEP;
 
 /// The entries of the jump cache, a power of two.
 pub const JUMP_ENTRIES: usize = 4096;
+/// The places of the jump cache that the PCs of one 4 KiB page take
+/// (`jump_index` drops the low two bits).
+const PAGE_JUMPS: usize = (1 << 12) >> 2;
+const _: () = assert!(PAGE_JUMPS <= JUMP_ENTRIES);
 /// log2 of the size of a `JumpEntry`.
 pub(crate) const JUMP_SHIFT: u8 = 5;
 
@@ -309,6 +313,10 @@ pub struct Stats {
     pub clears: u64,
     /// Changes of the address space of the jump cache (`set_jump_space`).
     pub spaces: u64,
+    /// Drops of the entries of one page of the jump cache
+    /// (`drop_jump_page`), and the entries that they dropped.
+    pub page_drops: u64,
+    pub page_dropped: u64,
     /// Comparisons compiled as host flags that the next operation reads
     /// (H8a), and lazy conditions compiled inline (H8c).
     pub fused: u64,
@@ -608,6 +616,27 @@ impl Jit {
         } else {
             self.jump_generation.set(generation + JUMP_GENERATION_STEP);
         }
+    }
+
+    /// Drop the entries of the jump cache whose virtual PC is in the 4 KiB
+    /// page of `va`, of every address space and context: an invalidation
+    /// of the owner named that page, and only that page (riscv64 3c card
+    /// C3). The entries of a page sit at `JUMP_ENTRIES / 4` places next to
+    /// each other, so this looks at those places and at no other.
+    pub fn drop_jump_page(&mut self, va: u64) {
+        let page = va & !0xfff;
+        let first = jump_index(page);
+        let mut dropped = 0;
+        for at in 0..PAGE_JUMPS {
+            let entry = &self.jump[(first + at) & (JUMP_ENTRIES - 1)];
+            let pc = entry.get().pc;
+            if pc != JumpEntry::EMPTY.pc && pc & !0xfff == page {
+                entry.set(JumpEntry::EMPTY);
+                dropped += 1;
+            }
+        }
+        self.stats.page_drops += 1;
+        self.stats.page_dropped += dropped;
     }
 
     /// Count the clears and the changes of the address space that a run

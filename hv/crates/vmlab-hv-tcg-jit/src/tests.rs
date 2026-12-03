@@ -1859,6 +1859,30 @@ fn an_entry_of_the_jump_cache_hits_only_in_its_address_space() {
 }
 
 #[test]
+fn a_page_drop_of_the_jump_cache_drops_that_page_in_every_space_and_no_other() {
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    let mut block = Looping::new();
+    let entry = block.compile(&mut jit, NextPc::Absolute(word(5)), 9);
+    // Two PCs of the page, one of each space; the page after it; and a
+    // page 16 KiB away, whose PCs share the places of the first page.
+    let (first, last) = (0x4000_0000u64, 0x4000_0ffeu64);
+    let (next, alias) = (0x4000_1000u64, 0x4000_4000u64);
+    jit.set_jump_space(1);
+    jit.fill(first, 9, &entry);
+    jit.fill(next, 9, &entry);
+    jit.set_jump_space(2);
+    jit.fill(last, 9, &entry);
+    jit.fill(alias + 8, 9, &entry);
+    jit.drop_jump_page(0x4000_0abc);
+    assert_eq!(jit.jump_target(last, 9), None);
+    assert_eq!(jit.jump_target(alias + 8, 9), Some(entry.address));
+    jit.set_jump_space(1);
+    assert_eq!(jit.jump_target(first, 9), None);
+    assert_eq!(jit.jump_target(next, 9), Some(entry.address));
+    assert_eq!((jit.stats.page_drops, jit.stats.page_dropped), (1, 2));
+}
+
+#[test]
 fn a_linked_jump_chains_until_the_budget_and_unlinks_to_its_stub() {
     let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
     let mut block = Looping::new();
