@@ -112,7 +112,38 @@ items run.
 
 ### The seam S1 on Fedora Asahi Remix
 
-FEDORA_RESULT
+`s1_apple_acceptance.rs`, RO7 4, now unplugs and plugs the adapter after
+agent ready and the first lease. The run: `cargo test -p vmlab-hv-tests
+--test s1_apple_acceptance -- --nocapture --test-threads 1 fedora` with
+the gate's terms (debug test binary, release `vmlab-hv`) and the gate's
+cached disk and Mach-O of `asahi-g1/fedora` (kernel
+`7.3.4-401.asahi.fc44.aarch64+16k`), at commit `4e808ace`. Exit 0,
+`1 passed`, 269.96 s, every item of Z16 and RO7 still there:
+
+```
+RO7 4: both PHYs and both DWC3s bound with no error line, the adapter on lan78xx behind 382280000.usb, the lease acknowledged at 93.6 s
+RO7 4: the adapter unplugged, its interface gone at 94.1 s
+RO7 4: the adapter plugged back and leased again at 99.5 s: lan78xx, /sys/devices/platform/soc/382280000.usb/xhci-hcd.0.auto/usb1/1-1/1-1:1.0
+the port controllers' interrupts before: 84:          0          0 ...  Apple-GPIO    106 Level     0-0038, 0-003f
+after: 84:          2          0 ...  Apple-GPIO    106 Level     0-0038, 0-003f
+RO7 8: the copy ended with the right sum after the save and after the load
+RO7 7, P6: the reboot came back to the agent at 262.7 s, and the file kept its sum
+RO7 7: the power-off ended the machine at 269.8 s
+```
+
+The kernel names the interrupt `Apple-GPIO 106 Level`, shared by
+`0-0038` and `0-003f`: the pin controller's interrupt of this card. The
+test asserts that the interface with the adapter's MAC leaves after
+`device_del`, comes back on `lan78xx` behind `382280000.usb` after
+`device_add`, that NetworkManager logs one more `new lease` for it, that
+the row counted at least two interrupts, and that no driver of the type C
+ports prints an error line after the plugs. The lines of `lan78xx` with
+-ENODEV (-19) are allowed: as on a real unplug, the driver reads its
+registers and sends once more while the device is gone. The first two
+runs failed on exactly those lines (`Failed to read register index
+0x00000120. ret = -ENODEV`, then `failed to tx urb -19`), with the plug
+itself working. The snapshot, the reboot and the power-off after the
+plugs pass as before.
 
 ## Findings
 
