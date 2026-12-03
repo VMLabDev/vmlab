@@ -219,10 +219,6 @@ fn dwc2_on(which: &Image, board: &Board) -> bool {
 /// its reason (RO3's allow-list).
 const ALLOWED: &[(&str, &str)] = &[
     (
-        "rp1-pio",
-        "RP1's PIO is tier T3 (RD4): its driver asks RP1's firmware through RP1's mailbox, which is T3, and gives up (RC15)",
-    ),
-    (
         "supply vpcie",
         "the tree gives the PCIe host no regulators: a real board logs the same",
     ),
@@ -982,6 +978,7 @@ fn a_t1_probe_error_of_group_b3_is_refused() {
         probe_errors(log),
         vec![
             "[    2.0] mmc0: error -110 whilst initialising SD card",
+            "[    3.0] rp1-pio 1f00178000.pio: failed to contact RP1 firmware",
             "[    5.0] dwc2 1000480000.usb: Bad value for GSNPSID: 0x00000000",
         ]
     );
