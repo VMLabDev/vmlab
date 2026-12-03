@@ -136,12 +136,12 @@ The container setup:
   `scripts/release-local.sh` therefore gives each release new volumes
   (`vmlab-release-<random>-*`) and removes them when it ends.
 
-The Alpine APK cache defaults to `$VMLAB_TARGET_ROOT/alpine-apk` when
-`VMLAB_TARGET_ROOT` is set, or `guest/.cache/apk` inside the checkout.
-Set `VMLAB_APK_CACHE_DIR` to share it across checkouts. The build container
-mounts the same cache, and the e2e image recipe seeds it on the host before
-passing it to Docker. Every read checks the pinned SHA-256. Seed both
-architectures with `guest/build-asset.sh --cache-packages`.
+All of a user's checkouts share the Alpine APK cache at
+`${XDG_CACHE_HOME:-$HOME/.cache}/vmlab/alpine-apk` by default. Set
+`VMLAB_APK_CACHE_DIR` to override it. The build container mounts the same
+cache, and the e2e image recipe seeds it on the host before passing it to
+Docker. Every read checks the pinned SHA-256. Seed both architectures with
+`guest/build-asset.sh --cache-packages`.
 
 Cached APKs can be used offline. Native builds and the e2e image recipe
 check the mirror listing separately for superseded pins. Set

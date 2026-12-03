@@ -85,6 +85,25 @@ class GuestApkTest(unittest.TestCase):
         self.assertIn("sha256 mismatch", result.stderr)
         self.assertEqual(self.requests, [])
 
+    def test_default_cache_is_shared_across_branch_target_roots(self):
+        del self.env["VMLAB_APK_CACHE_DIR"]
+        self.env["XDG_CACHE_HOME"] = str(self.cache)
+        self.env["VMLAB_TARGET_ROOT"] = str(self.root / "first-branch")
+        self.responses[f"/v3.22/main/x86_64/{PACKAGE}"] = DATA
+        expected = self.cache / "vmlab" / "alpine-apk" / self.apk.name
+        first = self.fetch()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(first.stdout.strip(), str(expected))
+        self.assertEqual(expected.read_bytes(), DATA)
+
+        self.env["VMLAB_TARGET_ROOT"] = str(self.root / "second-branch")
+        self.responses.clear()
+        self.requests.clear()
+        second = self.fetch()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(second.stdout.strip(), str(expected))
+        self.assertEqual(self.requests, [])
+
     def test_download_is_verified_before_publication(self):
         url = f"/v3.22/main/x86_64/{PACKAGE}"
         self.responses[url] = b"corrupt"
