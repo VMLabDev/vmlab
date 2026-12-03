@@ -1,0 +1,27 @@
+[
+ [
+  "the root's host window, magenta",
+  "pass",
+  "(639, 284, 642, 512, 'dev.vmlab.viewer')"
+ ],
+ [
+  "the menu shows in the root at the click, no host window of its own",
+  "pass",
+  "item 70x50 at 660,489, click at 659,488, delta 1,1, host windows [('vmlab-e2e-console - win', 'dev.vmlab.viewer')]"
+ ],
+ [
+  "the click on the item reaches it",
+  "pass",
+  "click at 721,513, picked.txt=picked"
+ ],
+ [
+  "the menu closes and the root is drawn again",
+  "pass",
+  "no yellow in the root, 97.3% of the menu's place magenta, host windows [('vmlab-e2e-console - win', 'dev.vmlab.viewer')]"
+ ],
+ [
+  "exit code 7 and the window closes",
+  "pass",
+  "exit 7"
+ ]
+]
