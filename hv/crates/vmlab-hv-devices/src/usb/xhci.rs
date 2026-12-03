@@ -1467,7 +1467,12 @@ impl XhciController {
             x if x == CRCR + 4 => {
                 if !self.state.command_running {
                     self.set(off, merged);
-                    self.state.command = Ring::new(self.get64(CRCR));
+                    // A split CRCR write can stop the ring with its low
+                    // dword before its high dword arrives. Update only
+                    // the upper address bits so that restart retains the
+                    // current dequeue position and consumer cycle.
+                    let low = self.state.command.pointer & u64::from(u32::MAX);
+                    self.state.command.pointer = low | (u64::from(merged) << 32);
                 }
             }
             DCBAAP => self.set(off, merged & !63),
