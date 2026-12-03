@@ -1564,11 +1564,28 @@ impl AgentSlot {
         *self.failed_at.lock().await = None;
     }
 
+    /// Keep callers off the agent socket while the VM is paused and rewound.
+    /// Close the old connection before resuming a successfully rewound VM.
+    pub async fn rewind(
+        &self,
+        load: impl std::future::Future<Output = Result<()>>,
+        resume: impl std::future::Future<Output = Result<()>>,
+    ) -> Result<()> {
+        let mut handle = self.handle.lock().await;
+        load.await?;
+        self.disconnect(&mut handle).await;
+        resume.await
+    }
+
     /// Drop the cached connection with an explicit shutdown: live sessions
     /// hold handle clones, and a half-dead connection blocks the one-client
     /// chardev slot.
     pub async fn drop(&self) {
-        if let Some(handle) = self.handle.lock().await.take() {
+        self.disconnect(&mut *self.handle.lock().await).await;
+    }
+
+    async fn disconnect(&self, handle: &mut Option<AgentHandle>) {
+        if let Some(handle) = handle.take() {
             handle.shutdown().await;
         }
         *self.failed_at.lock().await = None;
@@ -1888,6 +1905,41 @@ mod tests {
         assert!(!budget.take_try(now + Duration::from_secs(3600)));
         budget.answered();
         assert!(budget.take_try(now + Duration::from_secs(3600)));
+    }
+
+    #[tokio::test]
+    async fn an_agent_open_waits_for_the_rewind_and_gets_a_fresh_connection() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let restored = Arc::new(AtomicBool::new(false));
+        let (_dir, sock, accepted) = slow_agent(0, Duration::ZERO, restored.clone()).await;
+        let slot = AgentSlot::default();
+        let old = slot.connect("win", &sock, "hint").await.unwrap();
+        let (paused, pause_seen) = tokio::sync::oneshot::channel();
+        let (finish_load, loaded) = tokio::sync::oneshot::channel();
+        let rewind = slot.rewind(
+            async {
+                paused.send(()).unwrap();
+                loaded.await.unwrap();
+                restored.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+            async {
+                assert!(!old.is_open());
+                Ok(())
+            },
+        );
+        let open = async {
+            pause_seen.await.unwrap();
+            let mut connect = std::pin::pin!(slot.connect("win", &sock, "hint"));
+            assert!(futures::poll!(&mut connect).is_pending());
+            finish_load.send(()).unwrap();
+            connect.await.unwrap()
+        };
+        let (rewound, fresh) = tokio::join!(rewind, open);
+        rewound.unwrap();
+        assert!(!old.same_connection(&fresh));
+        assert_eq!(fresh.info().instance.as_deref(), Some("i2"));
+        assert_eq!(accepted.load(Ordering::SeqCst), 2);
     }
 
     /// **A slow agent keeps its connection** (VML-106). A connect whose

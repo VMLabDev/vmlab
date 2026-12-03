@@ -2233,23 +2233,26 @@ impl VmInstance {
             self.wake(WakeCause::Restore).await?;
             let snapshots = self.capability(|c| c.snapshots()).await?;
             let control = self.running_control().await?;
-            control.pause().await?;
             let nodes = disk_nodes(self.all_disk_paths().len());
             let refs: Vec<&str> = nodes.iter().map(String::as_str).collect();
-            if let Err(error) = snapshots.load(name, "disk0", &refs).await {
-                // A failed load must not strand a previously running VM.
-                let resume = control.resume().await;
-                return Err(error.context(format!("snapshot load failed, resume: {resume:?}")));
-            }
-            // Drop the agent connection BEFORE resuming: the rewound guest
-            // replays virtio-serial response bytes the host already
-            // consumed. With no client attached QEMU discards the replayed
-            // bytes; the lazy reconnect on next use re-handshakes with a
-            // fresh token, and the frame magic resyncs any mid-frame
-            // garbage — see guest/agent-proto.
-            self.drop_agent().await;
-            control.resume().await?;
-            Ok(())
+            // Connecting during the pause can reuse the pre-restore agent
+            // or start a handshake on a guest that cannot answer yet.
+            self.agent
+                .rewind(
+                    async {
+                        control.pause().await?;
+                        if let Err(error) = snapshots.load(name, "disk0", &refs).await {
+                            // A failed load must not strand a running VM.
+                            let resume = control.resume().await;
+                            return Err(
+                                error.context(format!("snapshot load failed, resume: {resume:?}"))
+                            );
+                        }
+                        Ok(())
+                    },
+                    control.resume(),
+                )
+                .await
         } else {
             let guard = super::machine::snapshot_guard(&self.snapshot_gate, &self.cfg.name)?;
             let vm = Arc::clone(self);
