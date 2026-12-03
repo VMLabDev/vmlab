@@ -59,3 +59,22 @@ helios on 2026-12-03 in the container `b1575` (the e2e image of card 1573
 with grim added, not given a render node), on the lab of
 `e2e/labs/apps-windows` (standard variant) prepared with `drive.py prepare`.
 The output is `results/c18-proof.log` and `results/c18-steps.json`.
+
+### Bottom-right edge (card 1590)
+
+`drive.py popup <lab> <label> --edge` moves the test form's button clear of
+the bottom-right corner and right-clicks 24 pixels inside both host window
+edges. It checks that the yellow item starts at the click, reaches both
+edges, and appears in the same sway window. It clicks the visible portion
+and checks `picked.txt`, then checks that the yellow disappears and the
+form's background returns. The pointer moves away after the menu closes so
+the drawn cursor leaves the small area being measured.
+
+Run on helios on 2026-12-03 in `b1590` using the C18 image
+`vmlab-e2e:b1573` with grim added and the standard Windows 11 variant.
+The yellow pixels in the guest screenshot ran from (706, 569) to (775, 618)
+inclusive. The viewer showed (1258, 773) to (1280, 795), through the root's
+last column and row. Both the original placement and the corner case
+passed all five steps. The corner proof is in
+`results/c18-edge-proof.log`. The screenshots are in
+`/home/vmlab/src/stc/b1590/out/c18-edge-final` on helios.
