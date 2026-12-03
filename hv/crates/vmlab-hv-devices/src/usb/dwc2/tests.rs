@@ -138,6 +138,29 @@ impl Host {
 }
 
 #[test]
+fn masking_a_pending_host_channel_drops_the_interrupt_until_unmasked() {
+    let mut host = Host::new();
+    host.write(0x008, 1); // GAHBCFG global interrupt enable
+    host.write(0x018, 1 << 25); // GINTMSK host channel interrupt
+    host.write(0x418, 1); // HAINTMSK channel 0
+    host.write(Host::channel(0, 0x0c), 1 << 1); // HCINTMSK channel halted
+    host.write(Host::channel(0, 0x00), 3 << 30); // halt channel 0
+    assert!(host.line.high());
+
+    host.write(0x418, 0);
+    assert_eq!(host.read(0x014) & (1 << 25), 0);
+    assert!(!host.line.high());
+    assert_eq!(host.read(0x414), 1);
+    assert_eq!(host.read(Host::channel(0, 0x08)), 1 << 1);
+
+    host.write(0x418, 1);
+    assert_ne!(host.read(0x014) & (1 << 25), 0);
+    assert!(host.line.high());
+    host.clear(0);
+    assert!(!host.line.high());
+}
+
+#[test]
 fn a_keyboard_behind_the_hub_is_enumerated_and_types() {
     let mut host = Host::new();
     host.write(0x008, 0x21);
