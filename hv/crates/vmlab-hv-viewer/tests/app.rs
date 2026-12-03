@@ -886,11 +886,11 @@ fn a_drop_is_planned_into_the_drop_folder_and_lands_under_the_point() {
         core.event(AppEvent::Dropped {
             id: 1,
             ok: false,
-            detail: "the window under the drop point took no files".into(),
+            detail: "the capture helper ended".into(),
         })
         .unwrap(),
         vec![Change::Log(
-            "the drop on \"Notepad\" failed: the window under the drop point took no files".into()
+            "the drop on \"Notepad\" failed: the capture helper ended".into()
         )]
     );
     fixture.stop();
