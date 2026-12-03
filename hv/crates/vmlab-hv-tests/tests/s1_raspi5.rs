@@ -197,13 +197,19 @@ fn assert_common(run: &Run) {
                 .contains("raspi firmware stage: device tree: current/bcm2712-rpi-5-b.dtb"),
         "the stage takes the Pi 5's tree"
     );
+    assert!(
+        !log.contains("rp1-pio"),
+        "the firmware stage disables RP1 PIO before Linux probes it\n{log}"
+    );
+    assert!(
+        !log.contains("rp1-firmware"),
+        "Linux skips the RP1 firmware probe\n{log}"
+    );
 }
 
 /// What the drivers of the host, RP1, its clocks and its GPIO (RC15), and
 /// of RP1's network, USB and `uart0` (RC16), print when one fails: a line
-/// of theirs that says error, fail, timeout or can't. RP1's PIO
-/// (`rp1-pio`) is not among them: it is tier T3 and asks RP1's firmware,
-/// which is not there.
+/// of theirs that says error, fail, timeout or can't.
 fn rp1_failures(log: &str) -> Vec<&str> {
     const SUBJECTS: [&str; 13] = [
         "macb",
@@ -268,13 +274,10 @@ fn ubuntu_server_reaches_the_login_on_the_pi_5() {
         "{}",
         run.hv
     );
-    // RP1's peripherals probe, which only the bound `rp1` driver makes
-    // them do (its PIO, tier T3, says so on the console; since RC16 the
-    // DWC3 hosts probe without a line there), and no driver of the host,
-    // RP1, its clocks, its GPIO, its network or its USB fails.
+    // RP1's UART can only probe once RP1 has bound on Ubuntu's modular kernel.
     assert!(
-        run.log.contains("rp1-pio 1f00178000.pio"),
-        "RP1's peripherals probe\n{}",
+        run.log.contains("1f00030000.serial: ttyAMA1"),
+        "RP1's UART probes\n{}",
         run.log
     );
     let failures = rp1_failures(&run.log);

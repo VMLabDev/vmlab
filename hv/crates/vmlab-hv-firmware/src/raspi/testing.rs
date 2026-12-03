@@ -649,6 +649,11 @@ pub fn pi5_tree() -> Vec<u8> {
                 vec![],
             ),
             node(
+                "rp1_firmware",
+                &[("compatible", b"raspberrypi,rp1-firmware\0simple-mfd\0")],
+                vec![],
+            ),
+            node(
                 "cpus",
                 &[("#address-cells", &be(&[1])), ("#size-cells", &be(&[0]))],
                 (0..4).map(cpu).collect(),
@@ -724,14 +729,24 @@ pub fn pi5_tree() -> Vec<u8> {
                         vec![node(
                             "rp1",
                             &[("compatible", &s("simple-bus"))],
-                            vec![node(
-                                "serial@30000",
-                                &[
-                                    ("compatible", b"arm,pl011-axi\0arm,pl011\0arm,primecell\0"),
-                                    ("status", &s("disabled")),
-                                ],
-                                vec![],
-                            )],
+                            vec![
+                                node(
+                                    "serial@30000",
+                                    &[
+                                        ("compatible", b"arm,pl011-axi\0arm,pl011\0arm,primecell\0"),
+                                        ("status", &s("disabled")),
+                                    ],
+                                    vec![],
+                                ),
+                                node(
+                                    "pio@178000",
+                                    &[
+                                        ("compatible", &s("raspberrypi,rp1-pio")),
+                                        ("status", &s("okay")),
+                                    ],
+                                    vec![],
+                                ),
+                            ],
                         )],
                     ),
                 ],
