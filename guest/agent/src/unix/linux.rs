@@ -672,9 +672,14 @@ esac
             .args(["-c", super::SHUTDOWN_GUARD, "guard", "0", "0"])
             .status()
             .unwrap();
-        assert!(status.success(), "the guard ends when systemd stops answering");
+        assert!(
+            status.success(),
+            "the guard ends when systemd stops answering"
+        );
         assert_eq!(
-            std::fs::read_to_string(dir.path().join("count")).unwrap().trim(),
+            std::fs::read_to_string(dir.path().join("count"))
+                .unwrap()
+                .trim(),
             "5",
             "four looks, then the one that is not answered"
         );
@@ -693,7 +698,10 @@ esac
         assert!(argv.contains(&"--property=DefaultDependencies=no"));
         assert!(argv.contains(&"--unit=vmlab-shutdown-guard"));
         assert_eq!(&argv[argv.len() - 2..], ["60", "15"]);
-        let script = argv.iter().position(|a| *a == super::SHUTDOWN_GUARD).unwrap();
+        let script = argv
+            .iter()
+            .position(|a| *a == super::SHUTDOWN_GUARD)
+            .unwrap();
         assert_eq!(argv[script - 1], "-c");
         assert_eq!(argv[script + 1], "vmlab-shutdown-guard", "the script's $0");
     }
