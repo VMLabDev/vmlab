@@ -245,8 +245,11 @@ Measured on helios on 2026-12-03 at the commits of the branch
   new item, RO7 5: both devices on ports 1 and 2 of a hub (class 09,
   device path 2) behind `382280000.usb`, eight key events sent on the
   display socket read from the keyboard's event device, a movement and a
-  click from the tablet's. With the Fedora disk of the gate's cache:
-  exit 0, 4 passed, 303.5 s, and the line
+  click from the tablet's. The input is sent once a `cat` holds each event
+  device open, and the bytes are waited for with no limit (review F1).
+  With the Fedora disk of the gate's cache: exit 0, 4 passed, 303.5 s,
+  and again at `091feed5` with the wait on the open, 277.8 s, each with
+  the line
 
   ```
   RO7 5: the keyboard and the tablet on ports 1 and 2 of the hub in root port 2 of 382280000.usb; the keyboard's event device read 576 bytes, the tablet's 288
