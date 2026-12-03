@@ -346,7 +346,7 @@ fn input_proof(agent: &mut AgentClient, control_dir: &Path) {
     let hub = ok(
         agent,
         "for d in /sys/bus/usb/devices/*; do [ \"$(cat $d/bDeviceClass 2>/dev/null)\" = 09 ] \
-         && [ \"$(cat $d/devpath)\" = 2 ] && readlink -f $d; done",
+         && [ \"$(cat $d/devpath)\" = 2 ] && readlink -f $d; done; true",
     );
     assert!(
         hub.contains("382280000.usb"),
