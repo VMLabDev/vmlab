@@ -976,7 +976,12 @@ fn run(arguments: &Arguments) -> Result<bool, Error> {
     } else {
         virt::map::RAM_BASE
     };
-    let ram_bytes = (ram_base, u64::from(arguments.ram_mib) << 20);
+    let mut ram_bytes = (ram_base, u64::from(arguments.ram_mib) << 20);
+    // The Pi 3B's peripherals are inside its 1 GiB, from 0x3f00_0000: a
+    // load of the leader there is no RAM to adopt (card #1570).
+    if arguments.raspi.is_some() && arguments.raspi_board == RaspiBoard::Pi3b {
+        ram_bytes.1 = ram_bytes.1.min(raspi::b1::PERIPHERAL_BASE);
+    }
 
     let compared: Vec<_> = compared()
         .into_iter()
@@ -1429,8 +1434,25 @@ fn run_with(
             &mut writes,
             &mut discontinuities,
         )?;
-        if !reads.is_empty() {
-            *host.reads.lock() = reads.iter().copied().collect();
+        // A load of the leader from a device of our raspi machine is a read
+        // of that device, whose answer is led as the leader's device reads
+        // are: QEMU's raspi3b has no ASB at 0x3f00_a000 and reads 0 there
+        // as memory, where our power manager's ASB answers its ID (card
+        // #1565; the first difference of RO2's run 1 of card #1570).
+        let led: Vec<DeviceRead> = if arguments.raspi.is_some() {
+            loads
+                .iter()
+                .filter(|load| {
+                    !in_ram(load.address, u64::from(load.size), ram_bytes)
+                        && raspi::models_on(arguments.raspi_board, load.address)
+                })
+                .copied()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !reads.is_empty() || !led.is_empty() {
+            *host.reads.lock() = reads.iter().chain(&led).copied().collect();
         }
         // RO2 of phase raspi ends at the first device that this machine
         // does not have.
@@ -1522,7 +1544,7 @@ fn run_with(
             fetch_page.entry = None;
         }
         instructions += 1;
-        let left = if reads.is_empty() {
+        let left = if reads.is_empty() && led.is_empty() {
             VecDeque::new()
         } else {
             std::mem::take(&mut *host.reads.lock())
