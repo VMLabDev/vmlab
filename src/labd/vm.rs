@@ -2105,8 +2105,12 @@ impl VmInstance {
     }
 
     /// The agent the stop ladder's first rung asks, dialled until it answers
-    /// or `within` runs out — one attempt when `within` is zero. `None` once
-    /// the time is up, or as soon as the guest has powered off by itself.
+    /// or `within` runs out — one attempt when `within` is zero. When the
+    /// time is up, the connection of an agent that is only slow to answer:
+    /// its ping went unanswered but its channel is open, as on an emulated
+    /// guest busy with its first boot on a loaded host (card #1577), and it
+    /// reads the shutdown when it catches up. `None` when there is no such
+    /// connection, or as soon as the guest has powered off by itself.
     async fn agent_for_stop(
         &self,
         proc: &dyn Process,
@@ -2121,7 +2125,18 @@ impl VmInstance {
                 return Some(agent);
             }
             if tokio::time::Instant::now() >= deadline {
-                return None;
+                if self.agent.replacing() {
+                    return None;
+                }
+                let slow = self.agent.cached().await.filter(|agent| agent.is_open());
+                if slow.is_some() {
+                    tracing::info!(
+                        "{}: the agent did not answer its ping; asking it to shut down on its \
+                         open connection",
+                        self.cfg.name
+                    );
+                }
+                return slow;
             }
             // Doubles as the pause between attempts.
             if proc.wait_exit(Duration::from_secs(1)).await.is_ok() {
