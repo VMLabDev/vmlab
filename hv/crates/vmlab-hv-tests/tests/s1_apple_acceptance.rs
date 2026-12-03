@@ -313,9 +313,7 @@ fn event_device(agent: &mut AgentClient, name: &str) -> String {
 fn events_read(agent: &mut AgentClient, file: &str, least: u64) -> u64 {
     ok(
         agent,
-        &format!(
-            "until [ $(wc -c < {file}) -ge {least} ]; do sleep 0.1; done; wc -c < {file}"
-        ),
+        &format!("until [ $(wc -c < {file}) -ge {least} ]; do sleep 0.1; done; wc -c < {file}"),
     )
     .trim()
     .parse()
