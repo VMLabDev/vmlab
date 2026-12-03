@@ -185,9 +185,14 @@ impl Model {
     /// The units that the stage turns off because nothing answers behind
     /// them and their driver waits (RF6, RD4): the Pi 5's SPI to the
     /// bootloader's flash (`spi10`), whose `spidev` child times out on each
-    /// transfer, as the overlay `nospi10` of Raspberry Pi OS turns it off.
+    /// transfer, and RP1's PIO and firmware driver. The latter queries
+    /// the firmware version through RP1's mailbox during probe.
     fn idle_units(self) -> &'static [&'static str] {
-        if self.is_b3() { &["spi@7d004000"] } else { &[] }
+        if self.is_b3() {
+            &["spi@7d004000", "pio@178000", "rp1_firmware"]
+        } else {
+            &[]
+        }
     }
 
     /// The number of the CPU whose `reg` (its MPIDR) is `reg`: the Pi 5

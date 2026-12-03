@@ -206,7 +206,7 @@ These lines of RP1's peripherals are in both logs. Each one is expected:
 |---|---|
 | `macb 1f00100000.ethernet: probe with driver macb failed with error -5` | The Cadence GEM is RC16's. Its block is T3 here. |
 | `dwc3 1f00200000.usb: this is not a DesignWare USB3 DRD Core` (and `300000`) | The DWC3 front end is RC16's. |
-| `rp1-pio 1f00178000.pio: failed to contact RP1 firmware` (Raspberry Pi OS), then `probe ... failed with error -2` | The PIO is T3 (RD4). It asks RP1's firmware through RP1's mailbox, which is T3. It waits about 2.5 s for it. |
+| `rp1-pio 1f00178000.pio: failed to contact RP1 firmware` (Raspberry Pi OS), then `probe ... failed with error -2` | The PIO is T3 (RD4). It depends on RP1's firmware, which waits on the T3 mailbox. Card #1566 removed the probe from later boots. |
 | `pci 0002:01:00.0: BAR 0 [mem 0x1f00000000-0x1f00003fff]` before the assignment | RP1's BARs read 0 until Linux assigns them. A real Pi 5's firmware leaves its own assignment. |
 
 ## Measurements
@@ -248,5 +248,31 @@ These lines of RP1's peripherals are in both logs. Each one is expected:
   `0x10_0000_0000`, and `pcie::Inbound::translate` gives the CPU address.
 - **RC17.** Snapshots of the host, the MIPs and RP1. B3 still refuses
   snapshots.
-- **Boot time.** The 2.5 s wait of `rp1-pio` stays until RP1's mailbox or
-  RF6 handles it. The row does not ask for that.
+
+## RP1 PIO boot follow-up (card #1566)
+
+RF6 sets `status = "disabled"` on B3's RP1 PIO and RP1 firmware nodes.
+The firmware driver sends its own version request during probe, so the
+firmware node must also be disabled to skip the mailbox wait. The change
+follows the disabled PIO status in the base RP1 tree.
+[RP1 device tree](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/arch/arm64/boot/dts/broadcom/rp1.dtsi),
+[RP1 firmware driver](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/firmware/rp1-fw.c).
+
+On helios, the Raspberry Pi OS Lite S1 test ran a release build on a Pi 5
+with four vCPUs, 4 GiB RAM and a fresh SD overlay on the same pinned image
+for each run. The logs are in `b1566/before.log` and `b1566/after.log`.
+
+| Pi OS Lite log | Before (`a13a04959`) | After (`64a3d8238`) |
+|---|---:|---:|
+| Guest timestamp of `Run /init` | 2.044312 s | 2.028310 s |
+| Guest timestamp of `rp1-pio ... failed to contact RP1 firmware` | 4.468889 s | No PIO probe |
+| Host elapsed time to serial login | 66.2 s | 48.1 s |
+
+The baseline printed the PIO failure 2.425 s after starting `/init`.
+With RF6, the firmware log records both nodes disabled and the guest log
+has no PIO or RP1 firmware probe. The host times are single observations
+on a shared host and include work beyond the mailbox wait.
+
+The firmware regression test checks both nodes in the tree handed to the
+kernel. The Pi 5 S1 login tests check for the absence of both probes and
+still check that RP1 binds.
