@@ -2218,7 +2218,7 @@ fn linux_gets_a_lease_and_moves_100_mib_each_way_through_a_usb_network_function_
         &mut machine,
         &mut serial,
         &mut n,
-        "dmesg | grep -i -e 'usb 1-1' -e typec -e tps6598x -e cd321x",
+        "dmesg | grep -i -e 'USB disconnect' -e 'new high-speed' -e typec -e tps6598x -e cd321x",
     );
     eprintln!("== the kernel log of the plugs ==\n{hotplug}");
     assert!(hotplug.contains("USB disconnect"), "{hotplug}");
