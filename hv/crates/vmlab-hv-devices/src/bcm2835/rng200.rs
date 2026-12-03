@@ -226,7 +226,10 @@ mod tests {
         write(&mut rng, BIT_COUNT_THRESHOLD, 0x40000);
         write(&mut rng, FIFO_COUNT, 2 << 8);
         write(&mut rng, CTRL, 3 << 13 | RBGEN_MASK);
-        assert!(read(&mut rng, TOTAL_BIT_COUNT) > 16, "the warm-up loop ends");
+        assert!(
+            read(&mut rng, TOTAL_BIT_COUNT) > 16,
+            "the warm-up loop ends"
+        );
         assert_eq!(read(&mut rng, FIFO_COUNT) & 0xff, FIFO_WORDS);
         read(&mut rng, FIFO_DATA);
         let ctrl = read(&mut rng, CTRL) & !RBGEN_MASK;
