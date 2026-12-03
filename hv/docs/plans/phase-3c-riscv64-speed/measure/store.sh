@@ -3,17 +3,17 @@
 # boot suite (the pin of #1205: no --cpus), with the peak resident size of
 # vmlab-hv (VmHWM, sampled every two seconds until it exits) and the last
 # JIT line of its stderr.
-# usage: store.sh <checkout of hv> <vmlab-hv binary> <out dir> <name> <guest> <store MiB, or - for the default>
+# usage: store.sh <checkout of hv> <vmlab-hv binary> <out dir> <name> <guest> <store MiB, or - for the default> [vcpus]
 # check-shell-paths: no-errexit the bench ends with its own code, which is recorded
 set -u
-HV=$1 BIN=$2 OUT=$3 NAME=$4 GUEST=$5 MIB=$6
+HV=$1 BIN=$2 OUT=$3 NAME=$4 GUEST=$5 MIB=$6 VCPUS=${7:-1}
 mkdir -p "$OUT"
 PROBE='date +%s; i=0; while [ $i -lt 400 ]; do /bin/true; i=$((i+1)); done; date +%s; i=0; while [ $i -lt 200 ]; do ls / >/dev/null; i=$((i+1)); done; date +%s'
 cd "$HV"
 if [ "$MIB" != - ]; then
   export VMLAB_HV_JIT_STORE_MIB=$MIB
 fi
-python3 bench/run.py --backend vmlab-hv --arch riscv64 --vcpus 1 --repeats 1 \
+python3 bench/run.py --backend vmlab-hv --arch riscv64 --vcpus "$VCPUS" --repeats 1 \
   --guest "$GUEST" --suite boot --keep --timeout-scale 3 --hv-bin "$BIN" \
   --probe "$PROBE" > "$OUT/$NAME.log" 2>&1 &
 bench=$!
@@ -33,9 +33,9 @@ while [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; do
   sleep 2
 done
 wait $bench
-echo "name=$NAME guest=$GUEST store_mib=$MIB bench_exit=$? peak_kib=$peak" >> "$OUT/summary"
+echo "name=$NAME guest=$GUEST vcpus=$VCPUS store_mib=$MIB bench_exit=$? peak_kib=$peak" >> "$OUT/summary"
 [ -n "$OUT" ] && [ -d "$OUT" ] || exit 1
-run=$(ls -td bench/run/*-riscv64-smp1-r1 2>/dev/null | head -1)
+run=$(ls -td bench/run/*-riscv64-smp"$VCPUS"-r1 2>/dev/null | head -1)
 [ -n "$run" ] && [ -d "$run" ] || exit 1
 cp "$run/stderr.log" "$OUT/$NAME.stderr" 2>/dev/null
 cp "$run/result.json" "$OUT/$NAME.result.json" 2>/dev/null

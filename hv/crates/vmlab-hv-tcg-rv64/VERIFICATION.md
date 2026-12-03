@@ -2656,3 +2656,116 @@ region. Fedora was not run: its boots go to emergency mode at these loads
 
 None beyond the design and the documentation of `vmlab-hv-tcg-jit`. No
 QEMU source was read (X1), no GPL emulator was used (X2).
+
+# Phase 3c card C5 (#1547): a bounded block store, one copy of the operations and the frame of a compiled block
+
+Row C5 of `../../docs/plans/phase-3c-riscv64-speed/DESIGN.md` (H4, K5).
+All numbers come from helios (Ryzen 9 9950X) on 2026-12-03 between 17:12
+and 18:30, under the load of other cards (load average 11 to 27 of 32
+threads), with the bench pin of #1205 and one VM at a time. Base: `next` at
+`bd46e351`. Card: `ef1d75b7`, the code of the card but for the change of
+the type that a turn hands back (`Vec` to the generation itself, for
+clippy's `vec_box`), which changes no behaviour. Work folder
+`/home/vmlab/src/stc/b1547`, script `measure/store.sh`.
+
+## What the card holds
+
+- H4a. The block store of a hart (`exec/store.rs`) has two generations
+  and a budget in bytes for the young one. A new block goes into the young
+  generation. When it would pass the budget, the store turns: the young
+  generation becomes the old one, and the old one leaves the store, but for
+  its blocks that ran since the last turn, which go back into the young one
+  up to half the budget. A lookup (`run_block`, and a miss of the jump
+  cache served from the store) finds a block in either generation and marks
+  it with the window that it ran in. So the store holds at most twice the
+  budget and one block, and the blocks of the running programs stay.
+- The bytes of a block (`Translated::measure`) are the block, its entry in
+  the store, every list it owns and its compiled form, taken once when it
+  is translated. The code in the region of the JIT is not counted: the
+  region has its own bound (3e:H13c).
+- A turn unlinks every link of compiled code and empties the jump cache
+  once (`Forms::forget_blocks`), then drops the blocks that left. One
+  unlink of everything costs less than `Forms::drop_compiled` for each
+  block, which walks the whole jump cache. The fast TLB keeps its entries.
+- The budget is 256 MiB (`DEFAULT_STORE_BUDGET`, the young generation of
+  the aarch64 store), at most 512 MiB a hart. `VMLAB_HV_JIT_STORE_MIB` sets
+  it for the measurements, and `Cpu::set_store_budget` for the tests. The
+  JIT line names the store as `store: <blocks> blocks, <MB> MB, <turns>
+  turns`.
+- H4b. A compiled form (`jit::Compiled`) holds no frame and no list of
+  operations of its own: its code works in the frame of its block, and the
+  thunk reads the operations of its block. Since C4 `compile` rewrites
+  neither (the next PC is relative, `NextPc::Relative`), so the copies were
+  only memory. The interpreter still runs on a copy of the frame
+  (`interpret`): every word that an operation reads is a constant, which
+  nothing writes, an input, or a word that an earlier operation of the same
+  run wrote.
+
+## Tests in `ci::check`
+
+`tests/store.rs`: a program of 1,000 cold blocks (500 calls of one hot
+block, each call and its return a block) run three times.
+
+- `a_bounded_store_runs_to_the_same_state_and_stays_under_its_bound`: with
+  a budget of about 40 blocks, on the interpreter, with the JIT and with
+  the JIT and the replay check (O2): the same state as a store without a
+  bound, at least 20 turns, the store under twice the budget and four
+  blocks, and the translations at most the 3,000 cold ones and 8: the hot
+  block, which runs in every window, is translated once. Without the
+  blocks that ran since the last turn kept (`keep = 0` in `turn`), the
+  interpreter run makes 3,043 translations and the test fails.
+- `a_store_without_a_turn_translates_each_block_once`: a budget that holds
+  the program makes no turn, and a second run translates nothing.
+- `the_default_budget_bounds_a_store_of_hundreds_of_megabytes`.
+
+`tests/jit.rs` (18 of 18) and `tests/stats.rs` pass with the shared frame.
+
+## The resident size and the bound (the proof of the row)
+
+One boot each with the W2 probe (`/bin/true` x400, `ls /` x200),
+`measure/store.sh`: the peak resident size of vmlab-hv (VmHWM) and the
+last JIT line, which comes at most 10^9 instructions before the end.
+
+| Run | Budget | Boot (s) | Probe (s) | Peak RSS (MB) | Store at the end | Translations | Compiles |
+|---|---|---|---|---|---|---|---|
+| Debian, 1 vCPU, base | none | 53.6 | 12.4 | 1,768 | 768 k blocks | 3.91 M | 0.82 M |
+| Debian, 1 vCPU, card | 256 MiB | 52.6 | 13.8 | 1,626 | 548 k blocks, 375 MB, 2 turns | 3.91 M | 0.82 M |
+| Debian, 1 vCPU, card | 64 MiB | 60.2 | 16.9 | 1,153 | 168 k blocks, 116 MB, 30 turns | 4.72 M | 1.67 M |
+| Debian, 1 vCPU, card | 16 MiB | 122.3 | 74.3 | 1,086 | 38 k blocks, 26 MB, 1,715 turns | 24.0 M | 20.9 M |
+| Fedora, 2 vCPUs, base | none | 96.2 | 23.3 | 3,216 | 899 k and 731 k blocks | 3.24 M and 2.52 M | 0.99 M and 0.80 M |
+| Fedora, 2 vCPUs, card | 256 MiB | 104.3 | 23.3 | 2,867 | 676 k and 554 k blocks, 464 and 381 MB, 2 turns each | 2.91 M and 2.86 M | 0.96 M and 0.83 M |
+
+- The default bound costs no time on these runs (52.6 against 53.6 s, and
+  the same translations and compiles), and takes 140 MB (Debian) and 350
+  MB (Fedora, two harts) off the peak. Without a bound the store grows with
+  every process that runs new code; with it a hart holds at most 512 MiB.
+- The curve: 64 MiB adds 12 % to the boot and 36 % to the probe, 16 MiB
+  doubles the boot and makes the probe six times longer, its translations
+  six times as many. Below about 64 MiB the hot code of a boot no longer
+  fits in half the budget and is translated again after turns.
+- The resident size has a floor of about 1.1 GB for a Debian boot (the
+  guest memory that it touched and the code region of the JIT, 256 MiB),
+  so the store's share is what the bound acts on.
+- Fedora ran at two vCPUs: a Fedora boot of the base at one vCPU went to
+  emergency mode at a load of 20 (R6, C1's F1), and so did a 4 MiB Debian
+  boot and a second Debian boot of the base later the same hour, at loads
+  of 17 to 27. The 4 MiB point is not in the curve for that reason.
+
+## Rows
+
+`bench/run.py --backend vmlab-hv --arch riscv64 --suite boot
+--timeout-scale 3 --vcpus 1 --repeats 3 --guest debian-13`, card then base
+in turn, recorded in `bench/history/riscv64.jsonl`: card `ef1d75b7` 73.16,
+78.22, 93.51 s (median 78.22 s), boot_mips median 276; base `bd46e351`
+89.37, 74.07, 58.14 s (median 74.07 s), boot_mips median 281, load average
+12 to 16. The spread of each (20 and 31 s) is larger than the difference,
+so the rows show no change of speed, as section 7 of the design expects
+(0 %). The rows are marked dirty: the probe runs before them had appended
+their own rows to the history file of the same checkouts, which is the
+only change in either.
+
+## Sources
+
+None beyond the design and the store of `vmlab-hv-tcg-aarch64` (card
+C13's two generations, 3e:H13c). No QEMU source was read (X1), no GPL
+emulator was used (X2).
