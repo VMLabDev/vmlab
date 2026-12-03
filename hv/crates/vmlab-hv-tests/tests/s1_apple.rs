@@ -514,7 +514,9 @@ fn com1_burst(blocks: u8, expect_disconnect: bool) {
     let hv = std::fs::read_to_string(&machine.hv_log).unwrap();
     if expect_disconnect {
         let dropped = hv.lines().find_map(|line| {
-            let (_, count) = line.split_once("disconnecting slow client, dropping ")?;
+            let record: serde_json::Value = serde_json::from_str(line).ok()?;
+            let message = record.get("message")?.as_str()?;
+            let (_, count) = message.split_once("disconnecting slow client, dropping ")?;
             count.strip_suffix(" bytes")?.parse::<usize>().ok()
         });
         assert!(
