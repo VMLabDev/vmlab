@@ -17,6 +17,8 @@
 //!   state into bits 3:0 and waits until the actual state in bits 7:4
 //!   equals it. The model makes them equal at once. The two "was gated"
 //!   flags (bits 8 and 9) read 0. Every other bit is stored.
+//! - Asserting RESET on the ANS2 power state register synchronously resets
+//!   the attached coprocessor.
 //! - Every word of the state range reads `0xff` at power-on: active, as
 //!   the boot hands the machine over with its devices on. A driver that
 //!   finds a domain off at boot that must stay on warns (Linux's
@@ -126,11 +128,12 @@ impl PowerManager {
     pub fn write_register(&mut self, offset: u64, value: u32) {
         if offset < self.states {
             let target = value & PS_TARGET;
-            let asserting_reset = value & PS_RESET != 0 && self.read_register(offset) & PS_RESET == 0;
+            let asserting_ans2_reset = offset == PS_ANS2
+                && value & PS_RESET != 0
+                && self.read_register(offset) & PS_RESET == 0;
             self.words
                 .insert(offset, (value & !(PS_ACTUAL | PS_WAS_GATED)) | target << 4);
-            if offset == PS_ANS2
-                && asserting_reset
+            if asserting_ans2_reset
                 && let Some(reset) = &mut self.ans2_reset
                 && let Err(err) = reset()
             {
