@@ -133,7 +133,14 @@ fn run(request_path: &str) -> Result<(), String> {
         .ok_or("a request pipe path ends in -requests")?;
     let mut replies = open_pipe(&format!("{reply_path}-replies"), PIPE_WRITE)
         .map_err(|e| format!("{reply_path}-replies: {e}"))?;
-    match Helper::new() {
+    // Each step of the start is said before it begins, so a helper that
+    // never says `ready` names the step it hangs in (the agent's timeout
+    // error carries the last one).
+    let mut step = |text: &str| {
+        let _ = send(&mut replies, &FromHelper::Step(text.to_string()));
+    };
+    let started = Helper::new(&mut step);
+    match started {
         Ok(helper) => helper.serve(requests, replies),
         Err(e) => {
             let _ = send(&mut replies, &FromHelper::Failed(e.clone()));
@@ -184,28 +191,32 @@ fn windows_build() -> u32 {
 }
 
 impl Helper {
-    fn new() -> Result<Self, String> {
+    fn new(step: &mut dyn FnMut(&str)) -> Result<Self, String> {
         // Window bounds in physical pixels, as the capture's frames are.
+        step("DPI awareness");
         super::late::per_monitor_dpi_awareness();
         // The frame pools are polled every few milliseconds, which the
         // default timer resolution of 15.6 ms would stretch. The helper runs
         // only while app windows are open.
         // SAFETY: plain call; the period ends with the process.
         unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) };
+        step("Windows build");
         let build = windows_build();
         if build < OLDEST_BUILD {
             return Err(format!(
                 "Windows build {build}: the apps console needs Windows 11 or Windows Server 2022"
             ));
         }
-        let device = device::open()?;
+        let device = device::open(step)?;
+        step(&format!("slot writer on {}", device.path));
         let writer = Writer::start(device.memory())?;
         // SAFETY: an unnamed auto-reset event.
         let wake = unsafe { CreateEventW(std::ptr::null(), FALSE, FALSE, std::ptr::null()) };
         if wake.is_null() {
             return Err(format!("CreateEventW: {}", std::io::Error::last_os_error()));
         }
-        let capturer = Capturer::new()?;
+        let capturer = Capturer::new(step)?;
+        step("ready");
         let (drops_tx, drops) = mpsc::channel();
         Ok(Self {
             device,
