@@ -1575,9 +1575,7 @@ fn lower(
         writes,
         ..
     } = translator;
-    lowering
-        .reset(graph)
-        .expect("a block of C1 fits the frame");
+    lowering.reset(graph).expect("a block of C1 fits the frame");
     seen.clear();
     seen.resize(graph.scalars.len(), false);
     inputs.clear();

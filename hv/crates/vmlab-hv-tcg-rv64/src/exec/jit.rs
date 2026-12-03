@@ -516,8 +516,12 @@ fn compile<M: Memory>(
                 continue;
             }
         };
-        effect.reads.extend(call.args().iter().copied().flat_map(words));
-        effect.writes.extend(call.result.into_iter().flat_map(words));
+        effect
+            .reads
+            .extend(call.args().iter().copied().flat_map(words));
+        effect
+            .writes
+            .extend(call.result.into_iter().flat_map(words));
         effect.leave = leave;
         effect.direct = Some((function as usize as u64, index as u64));
     }
