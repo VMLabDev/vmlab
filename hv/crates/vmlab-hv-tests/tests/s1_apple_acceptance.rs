@@ -33,6 +33,10 @@
 //!   through the pin controller, the interface leaves and comes back on
 //!   `lan78xx` behind the first DWC3, NetworkManager takes a new lease, and
 //!   no driver of the type C ports prints an error.
+//! - RO7 5 (card #1554, Z17's F2): the USB keyboard and the tablet are
+//!   behind one hub in the first type C port, on ports 1 and 2 of the hub
+//!   in the second USB 2 root port; keys sent on the display socket reach
+//!   the keyboard's event device and a movement and a click the tablet's.
 //! - RO7 7: a reboot through the agent comes back to the agent, and a
 //!   power-off ends the machine with exit 0 (the SMC of Z12).
 //! - RO7 8 and P6: a file copy runs while an online snapshot is saved; the
@@ -46,8 +50,9 @@
 //!   line of `/proc/cpuinfo` is the public line (C3, with C4 since Z22).
 //!
 //! What the machine cannot show yet, Z16-REPORT.md records with its reason:
-//! `perf` from the package archive, and the framebuffer and keyboard of
-//! RO7 3 and 5, which the test prints but does not require.
+//! `perf` from the package archive, and the framebuffer of RO7 3, which a
+//! distribution kernel's DRM driver shows only with the display
+//! coprocessor (Z19).
 //!
 //! The package is not committed. `asahi-fedora.sh` pins it by URL and
 //! sha256; the installer data lists it only for a few days, so the copy is
@@ -223,6 +228,8 @@ struct Run {
     serial_log: PathBuf,
     hv_log: PathBuf,
     agent_sock: PathBuf,
+    /// Where the control socket is, and the display sockets beside it.
+    control_dir: PathBuf,
     started: Instant,
 }
 
@@ -289,6 +296,138 @@ fn ok(agent: &mut AgentClient, script: &str) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The event device of the input device whose name has `name`.
+fn event_device(agent: &mut AgentClient, name: &str) -> String {
+    let events = ok(
+        agent,
+        "for e in /sys/class/input/event*; do echo $(basename $e) $(cat $e/device/name); done",
+    );
+    events
+        .lines()
+        .find(|line| line.contains(name))
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap_or_else(|| panic!("RO7 5: the {name} has no event device\n{events}"))
+        .to_string()
+}
+
+/// The bytes that a reader of an event device has written to `file` once
+/// it holds `least`, waiting for them in the guest with no limit: the test
+/// ends when they arrive, or when the machine ends.
+fn events_read(agent: &mut AgentClient, file: &str, least: u64) -> u64 {
+    ok(
+        agent,
+        &format!("until [ $(wc -c < {file}) -ge {least} ]; do sleep 0.1; done; wc -c < {file}"),
+    )
+    .trim()
+    .parse()
+    .unwrap_or(0)
+}
+
+/// RO7 5 (card #1554): the keyboard and the tablet enumerate behind one
+/// hub on the first DWC3, keys sent on the display socket reach the
+/// keyboard's event device, and a movement and a click the tablet's. Each
+/// event is 24 bytes on arm64. The keys are letters with no Enter: they
+/// reach the console's prompt and run nothing.
+fn input_proof(agent: &mut AgentClient, control_dir: &Path) {
+    use vmlab_hv_display::{Capabilities, Client as Display, Message};
+    let devices = ok(
+        agent,
+        "until [ $(grep -c 'QEMU USB' /proc/bus/input/devices) -ge 2 ]; do sleep 0.5; done; \
+         cat /proc/bus/input/devices",
+    );
+    for (name, port) in [("Keyboard", "-2.1/input0"), ("Tablet", "-2.2/input0")] {
+        let block = devices
+            .split("\n\n")
+            .find(|block| block.contains(&format!("QEMU USB {name}")))
+            .unwrap_or_else(|| panic!("RO7 5: no USB {name}\n{devices}"));
+        assert!(
+            block
+                .lines()
+                .any(|l| l.starts_with("P: Phys=") && l.trim().ends_with(port)),
+            "RO7 5: the {name} is not on port {port} of the hub\n{block}"
+        );
+    }
+    let hub = ok(
+        agent,
+        "for d in /sys/bus/usb/devices/*; do [ \"$(cat $d/bDeviceClass 2>/dev/null)\" = 09 ] \
+         && [ \"$(cat $d/devpath)\" = 2 ] && readlink -f $d; done; true",
+    );
+    assert!(
+        hub.contains("382280000.usb"),
+        "RO7 5: a hub in root port 2 of the first DWC3: {hub:?}"
+    );
+    let keyboard = event_device(agent, "Keyboard");
+    let tablet = event_device(agent, "Tablet");
+    ok(
+        agent,
+        &format!(
+            "rm -f /tmp/ro7-kbd /tmp/ro7-tablet; \
+             setsid sh -c 'cat /dev/input/{keyboard} > /tmp/ro7-kbd' </dev/null >/dev/null 2>&1 & \
+             setsid sh -c 'cat /dev/input/{tablet} > /tmp/ro7-tablet' </dev/null >/dev/null 2>&1 & true"
+        ),
+    );
+    // The input is sent only once each reader (a `cat`, so that another
+    // holder such as logind does not count) holds its event device open:
+    // an event before the open is not read. No limit: the guest opens
+    // them, or the machine ends.
+    for event in [&keyboard, &tablet] {
+        ok(
+            agent,
+            &format!(
+                "until for p in /proc/[0-9]*; do c=; read -r c < $p/comm 2>/dev/null; \
+                 [ \"$c\" = cat ] && readlink $p/fd/* 2>/dev/null; done \
+                 | grep -qx /dev/input/{event}; do sleep 0.1; done"
+            ),
+        );
+    }
+    let display = control_dir.join("display.sock");
+    let input =
+        Display::connect(&display, Capabilities(Capabilities::INPUT)).expect("the display socket");
+    for qcode in ["z", "q", "x", "j"] {
+        for down in [true, false] {
+            input
+                .send(&Message::Key {
+                    qcode: qcode.into(),
+                    down,
+                })
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    // Eight key events, each with its report (EV_SYN) at least.
+    let keys = events_read(agent, "/tmp/ro7-kbd", 8 * 2 * 24);
+    assert!(
+        keys >= 8 * 2 * 24 && keys.is_multiple_of(24),
+        "RO7 5: the keyboard's events: {keys} bytes"
+    );
+    for (x, y) in [(100, 200), (512, 384)] {
+        input
+            .send(&Message::PointerAbs {
+                x,
+                y,
+                width: 1024,
+                height: 768,
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for mask in [1, 0] {
+        input.send(&Message::Buttons { mask }).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let moved = events_read(agent, "/tmp/ro7-tablet", 120);
+    assert!(
+        moved >= 120 && moved.is_multiple_of(24),
+        "RO7 5: the tablet's events: {moved} bytes"
+    );
+    // By name: `pkill -f` would match the shell that runs it.
+    ok(agent, "pkill -x cat; true");
+    eprintln!(
+        "RO7 5: the keyboard and the tablet on ports 1 and 2 of the hub in root port 2 of 382280000.usb; \
+         the keyboard's event device read {keys} bytes, the tablet's {moved}"
+    );
 }
 
 fn call(control: &mut Client, command: Ctrl) {
@@ -408,6 +547,7 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         serial_log,
         hv_log,
         agent_sock,
+        control_dir: dir.path().to_path_buf(),
         started,
     };
 
@@ -612,6 +752,9 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         "RO7 4: error lines of the type C ports' drivers after the plugs:\n{}",
         errors.join("\n")
     );
+
+    // RO7 5: the keyboard and the tablet behind one hub.
+    input_proof(&mut agent, &run.control_dir);
 
     // RO7 2.
     let root = ok(&mut agent, "findmnt -n -o SOURCE /");

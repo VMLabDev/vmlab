@@ -2832,6 +2832,20 @@ fn screen_words(width: u32, height: u32, pixels: &[u8]) -> String {
     words(&String::from_utf8_lossy(&result.stdout))
 }
 
+/// The `Phys` of the input device whose name has `name` in
+/// `/proc/bus/input/devices`.
+/// The serial shell's lines end in "\r\n", so the device's block is found
+/// by its lines and not by the blank line between blocks.
+fn input_phys<'a>(devices: &'a str, name: &str) -> Option<&'a str> {
+    devices
+        .lines()
+        .skip_while(|l| !(l.starts_with("N: ") && l.contains(name)))
+        .skip(1)
+        .take_while(|l| !l.starts_with("N: "))
+        .find_map(|l| l.strip_prefix("P: Phys="))
+        .map(str::trim)
+}
+
 /// Lower case, with every run of other characters one space.
 fn words(text: &str) -> String {
     text.to_lowercase()
@@ -2853,7 +2867,7 @@ const Z17_TEXT: [&str; 2] = [
 /// arrive"): m1n1 v1.9.9 and the 16K Linux of the stage z17 (`just
 /// asahi-z17` builds them and sets `VMLAB_HV_TEST_APPLE_Z17_LINUX`), on
 /// `apple-m1` at EL2 with 2 vCPUs, the boot framebuffer as the display, and
-/// a USB keyboard and a tablet in the first type C port. m1n1 makes the
+/// a USB keyboard and a tablet behind one hub in the first type C port. m1n1 makes the
 /// framebuffer of the video record a `simple-framebuffer`, Linux puts its
 /// text console on it, and a screenshot read with `tesseract` holds the
 /// lines that the serial shell writes to the console. The control socket
@@ -2941,6 +2955,14 @@ fn the_text_console_shows_on_the_boot_framebuffer_and_keys_typed_on_the_usb_keyb
         assert!(
             devices.contains(name),
             "no {name} in /proc/bus/input/devices\n{devices}"
+        );
+    }
+    // Both behind one hub in the second USB 2 root port (F2 of the Z17
+    // report): ports 1 and 2 of that hub.
+    for (name, path) in [("Keyboard", "-2.1/input0"), ("Tablet", "-2.2/input0")] {
+        assert!(
+            input_phys(&devices, name).is_some_and(|phys| phys.ends_with(path)),
+            "the {name} is not on {path}\n{devices}"
         );
     }
     // The tablet's event device, by its name in sysfs.

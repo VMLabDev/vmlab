@@ -159,7 +159,7 @@ use vmlab_hv_devices::apple::wdt::{self, Watchdog};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
 use vmlab_hv_devices::usb::dwc3::Dwc3;
 use vmlab_hv_devices::usb::net::{Connection, lan78xx::Lan78xx, smsc95xx::Smsc95xx};
-use vmlab_hv_devices::usb::{Keyboard, TABLET_PORT, Tablet, UsbDevice, XhciController};
+use vmlab_hv_devices::usb::{Hub, Keyboard, TABLET_PORT, Tablet, UsbDevice, XhciController};
 use vmlab_hv_devices::virtio::block::Block;
 use vmlab_hv_devices::virtio::mmio::{self, VirtioMmio};
 use vmlab_hv_devices::virtio::net::{Net, NetConfig};
@@ -510,11 +510,15 @@ pub fn framebuffer_base(ram: u64) -> Option<u64> {
     (map::RAM + ram).checked_sub(FB_SIZE)
 }
 
-/// The root ports of the xHCI core of type C port 0 that the USB keyboard
-/// and the tablet of the description are in (card Z17, N19): the two USB 2
-/// root ports after the first, which the port's network adapter takes.
-pub const KEYBOARD_ROOT_PORT: u8 = TABLET_PORT + 1;
-pub const TABLET_ROOT_PORT: u8 = TABLET_PORT + 2;
+/// The root port of the xHCI core of type C port 0 that the hub of the USB
+/// keyboard and the tablet of the description is in (card Z17, N19; F2 of
+/// its report): the USB 2 root port after the first, which the port's
+/// network adapter takes. The keyboard and the mouse of a real machine
+/// share one port through a hub, and so do these: the keyboard on the
+/// hub's port [`KEYBOARD_HUB_PORT`], the tablet on [`TABLET_HUB_PORT`].
+pub const INPUT_HUB_ROOT_PORT: u8 = TABLET_PORT + 1;
+pub const KEYBOARD_HUB_PORT: u8 = 1;
+pub const TABLET_HUB_PORT: u8 = 2;
 
 /// The largest Mach-O file that the boot stage reads: m1n1 and its
 /// payloads.
@@ -1512,7 +1516,8 @@ impl IrqLine for SharedInput {
 /// function on the switch (N20), in the first USB 2 root port, where the
 /// xHCI core had its tablet: the port that a high-speed device plugged
 /// into the type C port is on. `input` is the USB keyboard and the tablet
-/// of the description, in the next two USB 2 root ports (card Z17, N19).
+/// of the description, behind a hub in the next USB 2 root port (card
+/// Z17, N19, and its F2).
 fn usb_port(
     ram: &GuestRam,
     aic: &Arc<Mutex<Aic>>,
@@ -1573,21 +1578,28 @@ fn usb_port(
             nic.mac
         );
     }
-    if input.keyboard {
-        xhci.attach(
-            KEYBOARD_ROOT_PORT,
-            Box::new(Keyboard::new(input_serial(port, 68284, KEYBOARD_ROOT_PORT))),
-        )
-        .map_err(unavailable("xhci"))?;
-        log::info!("apple: the USB keyboard in type C port {port}");
-    }
-    if input.tablet {
-        xhci.attach(
-            TABLET_ROOT_PORT,
-            Box::new(Tablet::new(input_serial(port, 28754, TABLET_ROOT_PORT))),
-        )
-        .map_err(unavailable("xhci"))?;
-        log::info!("apple: the USB tablet in type C port {port}");
+    if input.keyboard || input.tablet {
+        // A generic USB 2.0 hub, the one that phase raspi plugs into the
+        // boards without a hub of their own (Q4 of that phase).
+        let mut hub = Hub::new(crate::raspi::USB2514_HUB);
+        if input.keyboard {
+            hub.attach(
+                KEYBOARD_HUB_PORT,
+                Box::new(Keyboard::new(input_serial(port, 68284, KEYBOARD_HUB_PORT))),
+            )
+            .map_err(unavailable("xhci"))?;
+            log::info!("apple: the USB keyboard behind the hub in type C port {port}");
+        }
+        if input.tablet {
+            hub.attach(
+                TABLET_HUB_PORT,
+                Box::new(Tablet::new(input_serial(port, 28754, TABLET_HUB_PORT))),
+            )
+            .map_err(unavailable("xhci"))?;
+            log::info!("apple: the USB tablet behind the hub in type C port {port}");
+        }
+        xhci.attach(INPUT_HUB_ROOT_PORT, Box::new(hub))
+            .map_err(unavailable("xhci"))?;
     }
     let xhci = Arc::new(Mutex::new(xhci));
     let dwc3 = Arc::new(Mutex::new(Dwc3::named(xhci.clone(), "apple")));
@@ -1607,9 +1619,9 @@ struct UsbInput {
 
 /// The serial number of a USB input device, in the form of the input
 /// devices of the other machines (`builder::hid_serial`): their prefix, the
-/// type C port and the root port.
-fn input_serial(port: usize, prefix: u32, root: u8) -> String {
-    format!("{prefix}-apple-typec{port}-{root}")
+/// type C port, the hub's root port and the device's port on the hub.
+fn input_serial(port: usize, prefix: u32, hub_port: u8) -> String {
+    format!("{prefix}-apple-typec{port}-{INPUT_HUB_ROOT_PORT}.{hub_port}")
 }
 
 /// Build the machine without its vCPU threads.

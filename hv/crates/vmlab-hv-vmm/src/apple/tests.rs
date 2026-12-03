@@ -1886,8 +1886,9 @@ fn the_scan_out_reads_the_video_record_and_the_input_is_in_type_c_port_0() {
     let i = (50 * FB_WIDTH as usize + 100) * 4;
     assert_eq!(&frame.pixels[i..i + 4], &[0x10, 0x20, 0x30, 0]);
 
-    // PORTSC of the USB 2 root ports of port 0: the adapter, the keyboard
-    // and the tablet are connected; nothing is in port 1 but its own.
+    // PORTSC of the USB 2 root ports of port 0: the adapter and the hub of
+    // the keyboard and the tablet are connected, and the root port after
+    // them is free (Z17's F2); nothing is in port 1 but its own.
     let bus = shared.mmio_bus();
     let connected = |port: usize, root: u8| {
         let mut word = [0u8; 4];
@@ -1897,10 +1898,14 @@ fn the_scan_out_reads_the_video_record_and_the_input_is_in_type_c_port_0() {
         );
         u32::from_le_bytes(word) & 1 == 1
     };
-    for root in [TABLET_PORT, KEYBOARD_ROOT_PORT, TABLET_ROOT_PORT] {
+    for root in [TABLET_PORT, INPUT_HUB_ROOT_PORT] {
         assert!(connected(0, root), "root port {root}");
     }
-    for root in [KEYBOARD_ROOT_PORT, TABLET_ROOT_PORT] {
+    assert!(
+        !connected(0, INPUT_HUB_ROOT_PORT + 1),
+        "one root port for both"
+    );
+    for root in [INPUT_HUB_ROOT_PORT, INPUT_HUB_ROOT_PORT + 1] {
         assert!(!connected(1, root), "root port {root} of port 1");
     }
     // The display's input reaches that xHCI.
@@ -1930,7 +1935,9 @@ fn the_control_socket_unplugs_and_plugs_the_adapter_and_the_port_controller_inte
     };
     use vmlab_hv_proto::control::{Command, Event, Outcome};
     let dir = tempfile::tempdir().unwrap();
-    let mut desc = description(dir.path());
+    // With the hub of the keyboard and the tablet (card #1554): the adapter
+    // comes and goes beside it, in a root port of its own.
+    let mut desc = with_display(dir.path());
     desc.nics = serde_json::from_value(serde_json::json!([
         {"model": "lan7800", "mac": "52:54:00:12:34:57",
          "attachment": {"kind": "stream", "socket": dir.path().join("switch.sock")}}
@@ -2014,6 +2021,14 @@ fn the_control_socket_unplugs_and_plugs_the_adapter_and_the_port_controller_inte
         Outcome::Ok { status: None }
     );
     assert!(xhci.lock().port_free(TABLET_PORT), "the adapter left");
+    assert!(
+        !xhci.lock().port_free(INPUT_HUB_ROOT_PORT),
+        "the hub stays in its root port"
+    );
+    assert!(
+        xhci.lock().has_keyboard(),
+        "the keyboard stays behind the hub"
+    );
     assert!(events.lock().contains(&Event::DeviceDeleted {
         id: "typec0".into()
     }));
@@ -2060,6 +2075,7 @@ fn the_control_socket_unplugs_and_plugs_the_adapter_and_the_port_controller_inte
     .unwrap();
     assert_eq!(handler.handle(command), Outcome::Ok { status: None });
     assert!(!xhci.lock().port_free(TABLET_PORT), "the adapter is back");
+    assert!(!xhci.lock().port_free(INPUT_HUB_ROOT_PORT), "the hub too");
     assert_eq!(read32(pending) & bit, bit, "the plug");
     assert_eq!(status(), 1);
     refused(add("typec0"), ErrorCode::InvalidState);

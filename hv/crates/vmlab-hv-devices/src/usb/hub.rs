@@ -307,6 +307,10 @@ impl UsbDevice for Hub {
                 7 => self.configuration_descriptor(7),
                 _ => return UsbTransfer::Stall,
             },
+            // SET_ADDRESS from an xHCI, which addresses a device by its
+            // slot (asahi Z17's F2); [`Attached`] keeps the address on a
+            // controller that addresses its devices itself.
+            (0x00, 5) => vec![],
             (0x80, 8) => vec![self.configuration],
             (0x00, 9) => {
                 if s.value > 1 {
@@ -375,6 +379,23 @@ impl UsbDevice for Hub {
             .filter(|port| port.enabled && port.connected())
             .filter_map(|port| port.device.as_mut())
             .collect()
+    }
+
+    fn port_device(&mut self, port: u8) -> Option<&mut (dyn UsbDevice + 'static)> {
+        let slot = self.port_mut(port).ok()?;
+        if !(slot.enabled && slot.connected()) {
+            return None;
+        }
+        slot.device.as_mut().map(|d| d.device.as_mut())
+    }
+
+    fn holds(&self, state_id: &str) -> bool {
+        self.state_id() == state_id
+            || self
+                .ports
+                .iter()
+                .filter_map(|port| port.device.as_ref())
+                .any(|d| d.device.holds(state_id))
     }
 
     fn inject_key(&mut self, qcode: &str, down: bool) -> Result<(), DeviceError> {
