@@ -5,9 +5,9 @@
 //!
 //! - 0x00 control: any value but 0 in bits 0 to 12 runs the generator.
 //!   Mainline Linux writes 1 there; the Raspberry Pi kernel's
-//!   `bcm2711_rng200_init` writes the whole field, 0x1fff, and then polls
-//!   the bit count with no limit, so a model that ran only on 1 hung its
-//!   first boot (card #1577).
+//!   `bcm2711_rng200_init` writes 0x7fff (the whole field and divider 3).
+//!   The driver then polls the bit count with no limit, so a model that
+//!   ran only on 1 hung its first boot (cards #1577 and #1579).
 //! - 0x04 and 0x08: the soft resets of the RNG and of the bit generator.
 //! - 0x0c the count of bits made since the generator ran, 0x10 the count
 //!   that a driver waits for before it trusts the output.
@@ -226,7 +226,8 @@ mod tests {
         assert_eq!(read(&mut rng, CTRL) & RBGEN_MASK, 0, "its init runs");
         write(&mut rng, BIT_COUNT_THRESHOLD, 0x40000);
         write(&mut rng, FIFO_COUNT, 2 << 8);
-        write(&mut rng, CTRL, 3 << 13 | RBGEN_MASK);
+        assert_eq!(read(&mut rng, TOTAL_BIT_COUNT), 0);
+        write(&mut rng, CTRL, 0x7fff);
         assert!(
             read(&mut rng, TOTAL_BIT_COUNT) > 16,
             "the warm-up loop ends"

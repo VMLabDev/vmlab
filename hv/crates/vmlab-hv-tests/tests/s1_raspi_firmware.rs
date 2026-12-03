@@ -554,6 +554,25 @@ fn raspberry_pi_os_lite_reaches_login_on_the_pi_3b_with_one_vcpu() {
     assert!(run.first.contains("hub 1-1:1.0: 5 ports detected"));
 }
 
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Raspberry Pi OS Lite image (just raspi-s1-firmware)"
+)]
+fn raspberry_pi_os_lite_reaches_login_on_the_pi_4b_with_one_vcpu() {
+    let Some(image) = input("VMLAB_HV_TEST_RASPIOS_IMAGE") else {
+        eprintln!("skipping: set VMLAB_HV_TEST_RASPIOS_IMAGE (just raspi-s1-firmware)");
+        return;
+    };
+    let run = boot(&image, &PI4B, BootTest::SingleCpuLogin);
+    assert_common(&run.first, &PI4B);
+    assert!(run.first.contains("SMP: Total of 1 processors activated."));
+    assert!(
+        run.first
+            .contains("iproc-rng200 fe104000.rng: hwrng registered")
+    );
+}
+
 /// The Raspberry Pi OS Lite boot of `board`, or `None` when the test
 /// skips for want of the image.
 fn raspberry_pi_os_lite_on(board: &Board) -> Option<Run> {
