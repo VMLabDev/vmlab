@@ -35,15 +35,14 @@ a part known from documentation only.
 - **N19, a USB keyboard and a tablet on the DWC3 host**
   (`vmlab-hv-vmm/src/apple.rs`, `usb_port`): with `usb_keyboard` and
   `tablet` (at pci 00:00.0, unused) the keyboard and the tablet of
-  `usb/keyboard.rs` and `usb/tablet.rs` are in type C port 0, in the USB 2
-  root ports 6 and 7 of its xHCI core (`KEYBOARD_ROOT_PORT`,
-  `TABLET_ROOT_PORT`), after root port 5, which the port's network
-  adapter of Z14 takes. The display's input reaches that xHCI. Both need
-  the display, because their input arrives over the display socket.
-  E: Linux's `usbhid` and `hid-generic` behind the DART of Z14, with
-  `evdev`. D: a real DWC3 of the M1 has one USB 2 root port, so a keyboard
-  and a mouse beside an adapter would be behind a hub; the xHCI core has
-  no route strings for a hub (F2).
+  `usb/keyboard.rs` and `usb/tablet.rs` are in type C port 0, on ports 1
+  and 2 of a hub in the USB 2 root port 6 of its xHCI core since card
+  #1554 (`INPUT_HUB_ROOT_PORT`, `KEYBOARD_HUB_PORT`, `TABLET_HUB_PORT`;
+  F2 below), after root port 5, which the port's network adapter of Z14
+  takes. The display's input reaches that xHCI. Both need the display,
+  because their input arrives over the display socket. E: Linux's
+  `usbhid` and `hid-generic` behind the DART of Z14, with `evdev`, and
+  Linux's `hub` driver.
 - **The xHCI core finds its keyboard in any root port**
   (`usb/xhci.rs`, `has_keyboard`, `inject_key`), as it found its tablet
   already. The machines that put the keyboard in root port 5 see no
@@ -136,13 +135,12 @@ Exit 0, 2 passed, 26.9 s.
   The first run of the seam saw "umlab hu" for "vmlab hv". The text of
   the seam has no "v", as the raspi seam of RD7 compares the words after
   a misread one.
-- **F2. The keyboard and the tablet are not behind a hub.** A real DWC3
+- **F2. The keyboard and the tablet were not behind a hub.** A real DWC3
   of the M1 has one USB 2 root port, so a keyboard and a mouse beside a
-  network adapter in one type C port would be behind a hub. The xHCI core
-  of phase raspi has eight root ports and no route strings, so a hub
-  behind it is not reachable; the machine uses two of its other USB 2
-  root ports, as phase raspi's RP1 does for the Pi 5. A hub on the xHCI
-  is a card of its own.
+  network adapter in one type C port are behind a hub. The xHCI core of
+  phase raspi had eight root ports and no route strings, so a hub behind
+  it was not reachable, and the card put the two devices in root ports 6
+  and 7. Card #1554 closed it (below, "F2: the hub").
 - **F3. The real machine's input is not on the type C ports.** The two
   USB A ports of the J274 are on an xHCI behind the PCIe host (B1), which
   is N24 and not built (Q6). The row names the DWC3 host of N18, which is
@@ -180,17 +178,88 @@ nothing of `virt`.
 - `vmlab-hv-proto`: `DisplayDevice::AppleBootFb` (`apple-boot-fb`). The
   machines other than the Apple M1 refuse it.
 - `vmlab-hv-devices`: `apple::bootfb`; `usb::XhciController::has_keyboard`
-  and `inject_key` find the keyboard in any root port.
-- `vmlab-hv-vmm`: `display::Video::Apple`; `apple::framebuffer_base`,
-  `apple::KEYBOARD_ROOT_PORT`, `apple::TABLET_ROOT_PORT`. An Apple machine
-  takes `display`, `usb_keyboard` and `tablet`.
+  and `inject_key` find the keyboard in any root port, and behind a hub
+  since card #1554. That card adds `UsbDevice::port_device` and
+  `UsbDevice::holds` (defaults: no ports, the device itself), which `Hub`
+  implements.
+- `vmlab-hv-vmm`: `display::Video::Apple`; `apple::framebuffer_base`;
+  `apple::INPUT_HUB_ROOT_PORT`, `apple::KEYBOARD_HUB_PORT` and
+  `apple::TABLET_HUB_PORT` (card #1554, in place of Z17's
+  `KEYBOARD_ROOT_PORT` and `TABLET_ROOT_PORT`). An Apple machine takes
+  `display`, `usb_keyboard` and `tablet`.
 - `scripts/asahi-linux.sh` takes the stage `z17`; `asahi-g1.sh` builds it
   and `ci::hv-gate` passes `VMLAB_HV_TEST_APPLE_Z17_LINUX`.
 
+## F2: the hub (card #1554)
+
+Measured on helios on 2026-12-03 at the commits of the branch
+`card-1554`.
+
+- **Route strings in the xHCI core** (`usb/xhci.rs`, `routed`). A slot
+  reaches its device through its root port and the route string of its
+  Slot Context (xHCI 4.3.3, 8.9): each nibble is a port of the hub one
+  tier down, which must have that port enabled (`UsbDevice::port_device`).
+  Address Device refuses a route to an empty or disabled hub port with a
+  USB transaction error, and a second slot on the same port and route
+  with a context error. Configure Endpoint keeps the route string of
+  Address Device. Endpoint teardown, Reset Device, transfers and Stop
+  Endpoint go to the routed device; a root port reset, HCRST and a
+  machine reset drop the endpoints of every slot behind a hub in that
+  port before the hub resets. A hub in a root port resumes its own ports
+  at each poll, so a key on a suspended keyboard wakes it (USB 2.0 11.9).
+  The display's input finds the keyboard and the tablet behind a hub
+  (`UsbDevice::holds`). The hub model of phase raspi acknowledges
+  SET_ADDRESS, which an xHCI sends to the device itself.
+- **The machine** (`apple.rs`, `usb_port`): with `usb_keyboard` or
+  `tablet`, a hub (phase raspi's `USB2514_HUB`, `usb424,2514`) is in USB
+  2 root port 6 of type C port 0, the keyboard on its port 1 and the
+  tablet on its port 2. Root port 5 keeps the network adapter of Z14 and
+  root port 7 is free. The serial numbers end in the hub's root port and
+  the device's port (`68284-apple-typec0-6.1`). A snapshot of an Apple
+  machine with the display taken before this card does not restore: its
+  xHCI has devices in root ports 6 and 7, and the machine refuses it as a
+  different topology.
+- **P3.** `usb/tests.rs`:
+  `a_keyboard_and_a_tablet_behind_a_hub_are_reached_by_their_route_strings`
+  (the hub addressed, its ports powered and reset; a route to a port that
+  is not reset and to an empty port fails, a second slot on a route is a
+  context error, the tablet's descriptor and the keyboard's report arrive
+  by their routes, the display's pointer reaches the tablet).
+  `apple/tests.rs`:
+  `the_scan_out_reads_the_video_record_and_the_input_is_in_type_c_port_0`
+  now asserts root ports 5 and 6 connected and root port 7 free.
+- **The seam on the test kernel.** `the_text_console_shows_...` of
+  `s1_apple.rs` with the z17 kernel of the gate's cache, which now also
+  asserts the `Phys` of both devices: exit 0, 1 passed, 7.3 s. Linux:
+
+  ```
+  usb 3-2.1: new high-speed USB device number 3 using xhci-hcd
+  hid-generic 0003:0627:0001.0001: input: USB HID v1.11 Keyboard [QEMU QEMU USB Keyboard] on usb-xhci-hcd.1.auto-2.1/input0
+  usb 3-2.2: new high-speed USB device number 4 using xhci-hcd
+  hid-generic 0003:0627:0001.0002: input: USB HID v0.01 Mouse [QEMU QEMU USB Tablet] on usb-xhci-hcd.1.auto-2.2/input0
+  ```
+
+  The screenshot holds the text, the keys of `touch /tmp/z17keys` make
+  the file, and the tablet's event device reads 288 bytes.
+- **The seam on the Fedora boot of Z16.** `s1_apple_acceptance.rs` has a
+  new item, RO7 5: both devices on ports 1 and 2 of a hub (class 09,
+  device path 2) behind `382280000.usb`, eight key events sent on the
+  display socket read from the keyboard's event device, a movement and a
+  click from the tablet's. With the Fedora disk of the gate's cache:
+  exit 0, 4 passed, 303.5 s, and the line
+
+  ```
+  RO7 5: the keyboard and the tablet on ports 1 and 2 of the hub in root port 2 of 382280000.usb; the keyboard's event device read 576 bytes, the tablet's 288
+  ```
+
+  Fedora's kernel names the hub `usb 1-2: New USB device found,
+  idVendor=0424, idProduct=2514` and `hub 1-2:1.0: 4 ports detected`.
+  The items after it held with the hub in the machine: the online
+  snapshot saved and loaded during the copy (RO7 8), the reboot came
+  back to the agent and the power-off ended the machine (RO7 7).
+
 ## Open
 
-- A hub on the xHCI core, for the keyboard and the mouse behind one port
-  as on the real machine (F2).
 - The display coprocessor (N25, Z19), which a distribution kernel's DRM
   driver needs beyond the boot framebuffer.
 - The vmlab side of the display and the input (declare, describe, a
