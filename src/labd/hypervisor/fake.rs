@@ -73,6 +73,10 @@ pub struct Run {
     pub ignores_powerdown: bool,
     /// The agent acknowledges shutdown but the guest keeps running.
     pub ignores_agent_shutdown: bool,
+    /// The agent answers no ping, and everything else: a guest too busy to
+    /// answer within a ping's wait, as an emulated board in its first boot
+    /// on a loaded host is, whose agent still reads what it is sent.
+    pub agent_ignores_pings: bool,
     /// The emulator itself is wedged and ignores a QMP `quit`, which is what
     /// leaves the stop ladder nothing but the kill.
     pub ignores_quit: bool,
@@ -103,8 +107,9 @@ pub struct Run {
     /// The guest resets in place this long after coming up, its agent gone
     /// for the second duration ([`Run::guest_resets`]).
     pub resets: Option<(Duration, Duration)>,
-    /// The agent writes each exec (`agent exec <argv>`) and each file
-    /// session it is asked for (`agent fileops`) into the journal.
+    /// The agent writes each exec (`agent exec <argv>`), each file session
+    /// it is asked for (`agent fileops`) and a shutdown it acts on (`agent
+    /// shutdown`) into the journal.
     pub agent_journal: bool,
     /// An exec whose argv contains this exits 1 instead of 0.
     pub agent_exec_fails: Option<String>,
@@ -460,6 +465,7 @@ impl Hypervisor for FakeHypervisor {
             ignores_detach: run.ignores_detach,
             detach_fails: run.detach_fails.clone(),
             ignores_agent_shutdown: run.ignores_agent_shutdown,
+            agent_ignores_pings: run.agent_ignores_pings,
             agent_journal: run.agent_journal,
             agent_exec_fails: run.agent_exec_fails.clone(),
             ..FakeProc::new(spec.label.clone())
@@ -578,6 +584,7 @@ pub(crate) struct FakeProc {
     /// stays plugged.
     detach_fails: Option<String>,
     ignores_agent_shutdown: bool,
+    agent_ignores_pings: bool,
     agent_journal: bool,
     agent_exec_fails: Option<String>,
 }
@@ -609,6 +616,7 @@ impl FakeProc {
             ignores_detach: false,
             detach_fails: None,
             ignores_agent_shutdown: false,
+            agent_ignores_pings: false,
             agent_journal: false,
             agent_exec_fails: None,
         }
@@ -1214,6 +1222,7 @@ async fn agent_session(stream: UnixStream, machine: Arc<FakeProc>) {
                     token,
                     instance: Some(instance),
                 },
+                HostMsg::Ping if machine.agent_ignores_pings => continue,
                 HostMsg::Ping => AgentMsg::Pong {
                     instance: Some(instance),
                 },
@@ -1253,6 +1262,8 @@ async fn agent_session(stream: UnixStream, machine: Arc<FakeProc>) {
                 HostMsg::Shutdown { mode } => {
                     if machine.ignores_agent_shutdown {
                         machine.note("agent shutdown ignored".into());
+                    } else if machine.agent_journal {
+                        machine.note("agent shutdown".into());
                     }
                     AgentMsg::ShuttingDown { mode }
                 }

@@ -3,7 +3,11 @@
 //! driver uses the control, reset, interrupt status and FIFO registers.
 //! The BCM2711 device tree describes the 0x28-byte window with no IRQ.
 //!
-//! - 0x00 control: value 1 in bits 0 to 12 runs the generator.
+//! - 0x00 control: any value but 0 in bits 0 to 12 runs the generator.
+//!   Mainline Linux writes 1 there; the Raspberry Pi kernel's
+//!   `bcm2711_rng200_init` writes the whole field, 0x1fff, and then polls
+//!   the bit count with no limit, so a model that ran only on 1 hung its
+//!   first boot (card #1577).
 //! - 0x04 and 0x08: the soft resets of the RNG and of the bit generator.
 //! - 0x0c the count of bits made since the generator ran, 0x10 the count
 //!   that a driver waits for before it trusts the output.
@@ -31,7 +35,6 @@ const INT_ENABLE: u64 = 0x1c;
 const FIFO_DATA: u64 = 0x20;
 const FIFO_COUNT: u64 = 0x24;
 
-const RUN: u32 = 1;
 const RBGEN_MASK: u32 = 0x1fff;
 const STARTUP_MET: u32 = 1 << 17;
 const COUNT_MET: u32 = 1;
@@ -61,7 +64,7 @@ impl Rng200 {
     }
 
     fn running(&self) -> bool {
-        self.ctrl & RBGEN_MASK == RUN && !self.soft_reset && !self.rbg_soft_reset
+        self.ctrl & RBGEN_MASK != 0 && !self.soft_reset && !self.rbg_soft_reset
     }
 
     fn bit_count(&self) -> u32 {
@@ -184,8 +187,9 @@ mod tests {
         for offset in (0..0x28).step_by(4) {
             assert_eq!(read(&mut rng, offset), 0, "reset value at {offset:#x}");
         }
-        // Keep the divider while changing the low 13-bit field.
-        write(&mut rng, 0x00, 3 << 13 | 3);
+        // Keep the divider while changing the low 13-bit field. A field of
+        // 0 stops the generator; any other value runs it (card #1577).
+        write(&mut rng, 0x00, 3 << 13);
         assert_eq!(read(&mut rng, 0x24) & 0xff, 0);
         let ctrl = read(&mut rng, 0x00) & !0x1fff;
         write(&mut rng, 0x00, ctrl | 1);
@@ -210,6 +214,31 @@ mod tests {
         assert_eq!(read(&mut rng, 0x24) & 0xff, 16);
     }
 
+    /// Card #1577: the Raspberry Pi kernel's `bcm2711_rng200_init` sets
+    /// the threshold and the FIFO threshold, then writes the divider with
+    /// the whole enable field, and its read polls the bit count until it is
+    /// past 16 with no limit and no wait flag. The generator runs on that
+    /// write, and the read finds words; disabled as `iproc_rng200_cleanup`
+    /// does it, it stops again.
+    #[test]
+    fn the_raspberry_pi_kernel_enables_the_generator_with_the_whole_field() {
+        let mut rng = Rng200::new();
+        assert_eq!(read(&mut rng, CTRL) & RBGEN_MASK, 0, "its init runs");
+        write(&mut rng, BIT_COUNT_THRESHOLD, 0x40000);
+        write(&mut rng, FIFO_COUNT, 2 << 8);
+        write(&mut rng, CTRL, 3 << 13 | RBGEN_MASK);
+        assert!(
+            read(&mut rng, TOTAL_BIT_COUNT) > 16,
+            "the warm-up loop ends"
+        );
+        assert_eq!(read(&mut rng, FIFO_COUNT) & 0xff, FIFO_WORDS);
+        read(&mut rng, FIFO_DATA);
+        let ctrl = read(&mut rng, CTRL) & !RBGEN_MASK;
+        write(&mut rng, CTRL, ctrl);
+        assert_eq!(read(&mut rng, TOTAL_BIT_COUNT), 0);
+        assert_eq!(read(&mut rng, FIFO_COUNT) & 0xff, 0);
+    }
+
     #[test]
     fn a_running_generator_has_a_full_fifo_of_words_that_differ() {
         let mut rng = Rng200::new();
@@ -217,7 +246,7 @@ mod tests {
         assert_eq!(read(&mut rng, FIFO_DATA), 0);
         rng.write(BIT_COUNT_THRESHOLD, &0x4_0000u32.to_le_bytes());
         rng.write(FIFO_COUNT, &(2u32 << 8).to_le_bytes());
-        rng.write(CTRL, &(3u32 << 13 | RUN).to_le_bytes());
+        rng.write(CTRL, &(3u32 << 13 | 1).to_le_bytes());
         assert!(read(&mut rng, TOTAL_BIT_COUNT) > read(&mut rng, BIT_COUNT_THRESHOLD));
         assert_eq!(read(&mut rng, FIFO_COUNT), 2 << 8 | 16);
         let words: Vec<u32> = (0..8).map(|_| read(&mut rng, FIFO_DATA)).collect();
