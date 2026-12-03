@@ -633,8 +633,8 @@ impl<M: Memory> Cpu<M> {
     /// unlinked, and the jump cache emptied, before they are dropped. One
     /// unlink of everything costs less than one walk of the jump cache for
     /// each block (`Forms::drop_compiled`).
-    fn turned(&mut self, left: Vec<Box<Translated>>) {
-        for block in &left {
+    fn turned(&mut self, left: store::Generation) {
+        for block in left.values() {
             self.stats.dropped(block.runs.get());
         }
         if let Some(forms) = &mut self.forms {

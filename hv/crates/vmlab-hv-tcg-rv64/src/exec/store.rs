@@ -27,7 +27,7 @@ use std::hash::BuildHasherDefault;
 pub const DEFAULT_BUDGET: usize = 256 << 20;
 
 /// One generation of the store.
-type Generation = HashMap<BlockKey, Box<Translated>, BuildHasherDefault<super::KeyHasher>>;
+pub(super) type Generation = HashMap<BlockKey, Box<Translated>, BuildHasherDefault<super::KeyHasher>>;
 
 /// The budget of the store from `VMLAB_HV_JIT_STORE_MIB` (MiB, at least 1),
 /// else `DEFAULT_BUDGET`.
@@ -155,24 +155,25 @@ impl Store {
     /// blocks of the old one leave the store, but those used in the window
     /// that ends, which go into the new young one while they fill at most
     /// half the budget.
-    fn turn(&mut self) -> Vec<Box<Translated>> {
+    fn turn(&mut self) -> Generation {
         let ended = self.window;
         self.window = self.window.wrapping_add(1);
         self.turns += 1;
-        let leaving = std::mem::replace(&mut self.old, std::mem::take(&mut self.young));
+        let mut leaving = std::mem::replace(&mut self.old, std::mem::take(&mut self.young));
         self.old_bytes = std::mem::replace(&mut self.young_bytes, 0);
         let keep = self.budget / 2;
-        let mut left = Vec::with_capacity(leaving.len());
-        for (key, block) in leaving {
+        let mut kept = 0;
+        let rescued = leaving.extract_if(|_, block| {
             let bytes = block.bytes();
-            if block.seen.get() == ended && self.young_bytes + bytes <= keep {
-                self.young_bytes += bytes;
-                self.young.insert(key, block);
-            } else {
-                left.push(block);
+            let rescue = block.seen.get() == ended && kept + bytes <= keep;
+            if rescue {
+                kept += bytes;
             }
-        }
-        left
+            rescue
+        });
+        self.young.extend(rescued);
+        self.young_bytes = kept;
+        leaving
     }
 }
 
@@ -180,5 +181,5 @@ impl Store {
 #[derive(Default)]
 pub(super) struct Inserted {
     pub replaced: Option<Box<Translated>>,
-    pub left: Vec<Box<Translated>>,
+    pub left: Generation,
 }
