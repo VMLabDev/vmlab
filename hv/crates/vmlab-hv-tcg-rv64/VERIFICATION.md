@@ -2438,6 +2438,16 @@ and per-form counts as C10's run of the same seed (`wfi` 100,000,
 `sfence.vma` 2,219,403, `csrrw` 21,379,333): the generator did not
 change, and the core gave the model's result at every step.
 
+## The replay check on a Debian boot
+
+One Debian boot of the bench's boot suite with `VMLAB_HV_JIT_CHECK=1`
+(3b:O2), release build of `9babdf3f`, one vCPU: agent ready after 185.3 s,
+no difference (a run that differs panics). Under the check every access
+goes through the thunk (0 inline accesses, the one drop for the kind of
+memory), so it covers the jump cache's 503,644 page drops, its 12,594
+emptyings and the served misses of H2d (36.7 M), not the inline fast TLB,
+which `tests/fast_tlb.rs` and the block differential cover.
+
 ## Counts before and after
 
 Release builds of `next` at `c9023ee0` (before) and of this card at
