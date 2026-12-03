@@ -31,7 +31,7 @@ or **not run** with the reason.
 | C5. A machine reset under open windows | `vmlab vm restart win` with `e2eapp.ps1` open. | `app run` ended with `app session failed: app: the capture helper: the capture helper (PID 6068) ended (the user may have logged off)`, exit 1, and the host window closed. After the restart and the autologon, a new session worked. | as designed |
 | C6. An online restore under open windows | `vmlab snapshot create chk --vm win` before the session, then `vmlab snapshot restore chk --vm win` with `e2eapp.ps1` open. | The restore succeeded. `app run` ended with `app session failed: the agent channel closed`, exit 1, and the host window closed. A session asked for at once after the restore failed the same way; one asked for a minute later showed its window and exited 7. | finding F2 |
 | C7. X11 host | The e2e feature `app.console` and every item above. | See above. | pass |
-| C8. Wayland host (card 1441) | On helios, 2026-12-01: the steps of `app.console` on sway headless (`WLR_BACKENDS=headless`, pixman, no GPU), `vmlab app run --via console --clipboard win -- powershell.exe ... e2eapp.ps1` with `WAYLAND_DISPLAY` set and no `DISPLAY`, the standard variant with no `gpu {}`. Keys and clicks from a virtual keyboard (pc+us keymap) and pointer, the clipboard through wl-copy and wl-paste, pixels and screenshots through grim and `vmlab vm screenshot` (`measure/c8-c11`, `drive.py proof /labs/std c8`). | A floating host window `vmlab-e2e-console - win` (app_id `dev.vmlab.viewer`) 2 s after the start, magenta; `hello42` in `typed.txt`; the click on the button opened `vmlab-e2e-second - win`, cyan; `host-clip-71` in the guest and `guest-clip-93` on the host; `app run` exited 7 and both windows closed. 9 of 9 steps (`results/c8-proof.log`). With a seat that has a keyboard and no pointer, the keys reach the viewer but not the program (F6). | pass |
+| C8. Wayland host (card 1441) | On helios, 2026-12-01: the steps of `app.console` on sway headless (`WLR_BACKENDS=headless`, pixman, no GPU), `vmlab app run --via console --clipboard win -- powershell.exe ... e2eapp.ps1` with `WAYLAND_DISPLAY` set and no `DISPLAY`, the standard variant with no `gpu {}`. Keys and clicks from a virtual keyboard (pc+us keymap) and pointer, the clipboard through wl-copy and wl-paste, pixels and screenshots through grim and `vmlab vm screenshot` (`measure/c8-c11`, `drive.py proof /labs/std c8`). | A floating host window `vmlab-e2e-console - win` (app_id `dev.vmlab.viewer`) 2 s after the start, magenta; `hello42` in `typed.txt`; the click on the button opened `vmlab-e2e-second - win`, cyan; `host-clip-71` in the guest and `guest-clip-93` on the host; `app run` exited 7 and both windows closed. 9 of 9 steps (`results/c8-proof.log`). With a seat that has a keyboard and no pointer, the keys reach the viewer but not the program (F6); since card 1552 they reach the program on a fresh profile too. | pass |
 | C9. 2D guest | Every item above: no `gpu {}`, the capture on WARP. | See above. | pass |
 | C10. Venus guest (card 1441) | The lab of C8 with `gpu { mode = "vulkan" host_gpu = "AMD1" }`: Venus on renderD129 (vmlab-hv log: `using provided GPU path "/dev/dri/renderD129"`, readback renderer radeonsi), the guest's adapter `Red Hat VirtIO GPU DOD controller`. The proof of C8 on the same Wayland host, under the flock of `win3d-gpu-AMD1.lock` (held 39 s; `lockrun.sh std c10`). | The same nine steps passed (`results/c10-proof.log`). `up` warned that `/usr/local/bin/vmlab-hv` is not a bundle launcher, so the build-time Venus render server ran. | pass |
 | C11. win3d guest (card 1441) | The `win3d` variant with the window device, the same `gpu {}` on AMD1, the guest's adapter `Yttrium VirtIO GPU 3D controller` (the capture's D3D11 device on the guest's GPU driver). The proof of C8 on the Wayland host, under the same lock (held 34 s; `lockrun.sh w3d c11`). | The same nine steps passed (`results/c11-proof.log`). No amdgpu or Xid line in the kernel log during either GPU phase. | pass |
@@ -119,6 +119,27 @@ or **not run** with the reason.
   fresh profile the keys still go to Windows' shell until a click, so a
   keyboard-only seat can not take the focus there; that part is Windows'
   foreground rule, outside vmlab.
+  Card 1552 closed that part in the helper (on helios, 2026-12-03, the
+  scripts of `measure/f6` on the image of the branch, a new lab and so a
+  new profile each round, the Start menu open at idle each time). A process
+  of the console session that the probe started tried `SetForegroundWindow`
+  after an injected empty mouse input, a Shift, an Alt and an Escape: all
+  refused while `Search` held the foreground. After an injected left click
+  on the window the window had the foreground. So the helper's last way is
+  now `click`: a left click on the window's own caption and the pointer put
+  back, in one `SendInput`, on the first point along the caption that no
+  other window covers and that answers `HTCAPTION`, and never twice within
+  twice the double-click time. The foreground lock stays on for the rest of
+  the system. Round 2 met two more things. The Start menu covered the middle
+  of the caption, so the helper now tries points along it. And a refused
+  request answers only after every way, 240 to 320 ms for the three before
+  the click, while the viewer held keys for 100 ms: `h` went out before the
+  answer and was lost (`ello42`). The hold is now 1 s, ended by the answer.
+  Round 3 (commit `e22ffbcf`): the keyboard-only seat (`seats: [('seat0', 2,
+  ['keyboard'])]`) typed `hello42` with no click and no Escape, and
+  `typed.txt` held `hello42`; the run with Escape first passed too, and `app
+  run` exited 7 both times (`KEYS PASSED`, `keys-plain-exit=0`,
+  `keys-esc-exit=0`).
 
 ## P2 lines of AC10 (DPI, file drop and several monitors)
 
