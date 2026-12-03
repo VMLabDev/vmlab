@@ -213,12 +213,72 @@ pub(super) fn os_info() -> OsInfo {
     }
 }
 
+/// The shutdown guard (card #1561): a power-off, reboot or halt asked of
+/// systemd ends even when a unit never finishes its stop. A unit's own
+/// `TimeoutStopSec` can be long, and Ubuntu's `unattended-upgrades.service`
+/// has 1800 s: its helper, asked to stop while it is still starting (a
+/// power-off asked during the boot), can miss the SIGTERM and hold the
+/// shutdown for those 30 minutes, past every rung of the host's stop
+/// ladder, whose last one cuts the power (§7.2). After `$1` seconds the
+/// guard looks at systemd's jobs every `$2` seconds and kills, with
+/// SIGKILL, the unit of a stop job that is running in two looks in a row;
+/// the rest of the shutdown then goes on as systemd plans it, with its
+/// unmounts. It ends when systemd no longer answers, and the final stage
+/// of the shutdown kills it otherwise.
+pub(super) const SHUTDOWN_GUARD: &str = r#"sleep "$1"
+seen=
+while :; do
+    jobs=$(systemctl list-jobs --no-legend) || exit 0
+    now=$(printf '%s\n' "$jobs" | awk '$3 == "stop" && $4 == "running" { print $1 ":" $2 }')
+    for job in $now; do
+        case " $seen " in
+        *" $job "*) systemctl kill --signal=SIGKILL -- "${job#*:}" ;;
+        esac
+    done
+    seen=$(echo $now)
+    sleep "$2"
+done
+"#;
+
+/// The guard's first look, and the time between looks, in seconds: a stop
+/// job is killed once the shutdown is 60 s old and the job has run for 15 s
+/// more, at most 90 s after the request, within the two minutes the host's
+/// agent rung gives a guest with no ACPI power button.
+const SHUTDOWN_GUARD_TIMES: [&str; 2] = ["60", "15"];
+
+/// The command that starts the guard as a transient unit of its own. With
+/// no default dependencies it does not conflict with `shutdown.target`, so
+/// the shutdown it watches does not stop it.
+fn shutdown_guard_argv() -> Vec<&'static str> {
+    let mut argv = vec![
+        "systemd-run",
+        "--quiet",
+        "--collect",
+        "--unit=vmlab-shutdown-guard",
+        "--property=DefaultDependencies=no",
+        "--",
+        "/bin/sh",
+        "-c",
+        SHUTDOWN_GUARD,
+        "vmlab-shutdown-guard",
+    ];
+    argv.extend(SHUTDOWN_GUARD_TIMES);
+    argv
+}
+
 /// Bring the guest down: ask the init system so services stop cleanly, and
 /// fall back to the raw reboot(2) syscall — which is the *only* path in a
 /// container micro-VM's initramfs (no init system; the agent is cinit's
-/// child and runs with CAP_SYS_BOOT).
+/// child and runs with CAP_SYS_BOOT). Through systemd the shutdown guard
+/// starts first; a guard that cannot start does not stop the shutdown.
 pub(super) fn shutdown(mode: ShutdownMode) -> Result<(), String> {
     let argv: &[&str] = if Path::new("/run/systemd/system").exists() {
+        let guard = shutdown_guard_argv();
+        match Command::new(guard[0]).args(&guard[1..]).status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => eprintln!("vmlab-agent: the shutdown guard did not start: {status}"),
+            Err(e) => eprintln!("vmlab-agent: the shutdown guard did not start: {e}"),
+        }
         match mode {
             ShutdownMode::Powerdown => &["systemctl", "poweroff"],
             ShutdownMode::Reboot => &["systemctl", "reboot"],
@@ -566,6 +626,77 @@ fn set_fs_ids(uid: u32, gid: u32) -> (u32, u32) {
 mod tests {
     use super::{ThreadIds, set_thread_groups, thread_groups};
     use std::os::unix::fs::PermissionsExt;
+
+    /// Card #1561: the shutdown guard kills the unit of a stop job that is
+    /// running in two looks in a row, and nothing else: not a start job,
+    /// not a stop job still waiting, not a stop job that was only running
+    /// in one look, nor one whose unit has a new job. It runs here against
+    /// a `systemctl` that plays back four looks and then stops answering,
+    /// as systemd does at the end of a shutdown, which ends the guard.
+    #[test]
+    fn the_shutdown_guard_kills_only_a_stop_job_that_stays_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let looks = [
+            "  1 a.service stop running\n  2 b.service start running\n  3 c.service stop waiting\n  7 e.service stop running\n",
+            "  1 a.service stop running\n  4 d.service stop running\n  3 c.service stop running\n  8 e.service stop running\n",
+            "  4 d.service stop running\n",
+            "",
+        ];
+        for (n, look) in looks.iter().enumerate() {
+            std::fs::write(dir.path().join(format!("look{}", n + 1)), look).unwrap();
+        }
+        let fake = dir.path().join("systemctl");
+        std::fs::write(
+            &fake,
+            r#"#!/bin/sh
+d=$(dirname "$0")
+case "$1" in
+list-jobs)
+    n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$d/count"
+    [ -f "$d/look$n" ] || exit 1
+    cat "$d/look$n" ;;
+kill) echo "$*" >> "$d/killed" ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            dir.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let status = std::process::Command::new("/bin/sh")
+            .env("PATH", path)
+            .args(["-c", super::SHUTDOWN_GUARD, "guard", "0", "0"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "the guard ends when systemd stops answering");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("count")).unwrap().trim(),
+            "5",
+            "four looks, then the one that is not answered"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("killed")).unwrap(),
+            "kill --signal=SIGKILL -- a.service\nkill --signal=SIGKILL -- d.service\n"
+        );
+    }
+
+    /// The guard is its own transient unit with no default dependencies, so
+    /// the shutdown does not stop it, and it gets its two times.
+    #[test]
+    fn the_shutdown_guard_runs_outside_the_shutdown_it_watches() {
+        let argv = super::shutdown_guard_argv();
+        assert_eq!(argv[0], "systemd-run");
+        assert!(argv.contains(&"--property=DefaultDependencies=no"));
+        assert!(argv.contains(&"--unit=vmlab-shutdown-guard"));
+        assert_eq!(&argv[argv.len() - 2..], ["60", "15"]);
+        let script = argv.iter().position(|a| *a == super::SHUTDOWN_GUARD).unwrap();
+        assert_eq!(argv[script - 1], "-c");
+        assert_eq!(argv[script + 1], "vmlab-shutdown-guard", "the script's $0");
+    }
 
     /// Phase raspi RV3: the tty of the node the board's tree names is the
     /// one whose `device/of_node` resolves to it, found in a sysfs laid out

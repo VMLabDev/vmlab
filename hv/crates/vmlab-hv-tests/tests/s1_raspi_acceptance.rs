@@ -36,7 +36,9 @@
 //! 9. The agent answers and runs commands.
 //! 10. All four cores are online.
 //! 7. A reboot through the agent comes back to the login and to the agent,
-//!    and a power-off ends the machine with exit 0.
+//!    and a power-off ends the machine with exit 0; on Ubuntu with a unit
+//!    that ignores SIGTERM still to stop, which the agent's shutdown guard
+//!    kills (card #1561).
 //!
 //! RO3 without the QEMU side: the kernel log, read whole through the agent
 //! (`dmesg`, so the console's log level does not hide a line), has the
@@ -817,6 +819,18 @@ fn acceptance(image: &Image, board: &Board) {
         "echo 8 > /proc/sys/kernel/printk; systemd-analyze set-log-target kmsg >/dev/null 2>&1; \
          systemd-analyze set-log-level info >/dev/null 2>&1; true",
     );
+    // Card #1561: one power-off of Ubuntu in 16 waited on the stop of
+    // `unattended-upgrades.service` (TimeoutStopSec=1800), whose helper,
+    // still starting when the power-off came, missed its SIGTERM. A unit
+    // that ignores SIGTERM with the same timeout is that path every time:
+    // the agent's shutdown guard kills it, and the power-off ends.
+    if image.ubuntu {
+        ok(
+            &mut agent,
+            "systemd-run --quiet --unit=ro7-stuck --property=TimeoutStopSec=1800 \
+             /bin/sh -c 'trap \"\" TERM; while :; do sleep 1; done'",
+        );
+    }
     agent
         .shutdown("powerdown", NO_LIMIT)
         .expect("the agent powers off");
