@@ -867,6 +867,63 @@ async fn usb_attaches_only_to_a_running_vm_with_the_controller() {
     usb.stop(true).await.expect("stop");
 }
 
+#[tokio::test]
+async fn typec_plug_refuses_a_non_j274_vm() {
+    let dirs = Dirs::new();
+    let (vm, _hv) = vm(&dirs, LINUX_VM, Script::healthy());
+    let (cbs, _observed) = callbacks();
+    start_vm(&vm, cbs).await.expect("start");
+    let result = vm.typec_plug(0, true).await;
+    vm.stop(true).await.expect("stop");
+
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "dc01: Type C USB network adapters require an Apple M1 VM"
+    );
+}
+
+#[tokio::test]
+async fn typec_plug_refuses_a_stopped_j274_vm() {
+    let dirs = Dirs::new();
+    let (vm, _hv) = vm(
+        &dirs,
+        r#"vm "mac" { template = "scratch" arch = "aarch64" profile = "asahi" board = "j274" m1n1 = "m1n1.macho" disk = 10GiB }"#,
+        Script::healthy(),
+    );
+
+    assert_eq!(
+        vm.typec_plug(0, true).await.unwrap_err().to_string(),
+        "mac: Type C adapters can only be hot-plugged on a running VM"
+    );
+}
+
+#[tokio::test]
+async fn typec_plug_handler_rejects_port_two() {
+    use crate::proto::server::{Handler, Streamer};
+    use crate::proto::{CommandError, LabRequest};
+
+    let dirs = Dirs::new();
+    let (vm, _hv) = vm(&dirs, LINUX_VM, Script::healthy());
+    let handler = super::LabdHandler {
+        lab: lab_of_the_vm(&dirs, &vm),
+        tasks: Arc::new(crate::lifecycle::TaskGroup::new()),
+    };
+    let (stream, _chunks) = Streamer::test_channel();
+    let error = handler
+        .handle(
+            LabRequest::MachineTypecPlug {
+                machine: "dc01".into(),
+                port: 2,
+                plugged: true,
+            },
+            &stream,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error, CommandError::invalid("Type C port must be 0 or 1"));
+}
+
 // ---- the VM start ladder ----------------------------------------------------
 
 #[tokio::test]
