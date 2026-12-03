@@ -24,6 +24,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
+use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, OPEN_EXISTING};
 use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 use windows_sys::Win32::System::StationsAndDesktops::{
@@ -40,21 +41,22 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, DispatchMessageW, EVENT_MAX, EVENT_MIN, EnumWindows, GA_ROOT, GW_OWNER,
-    GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
-    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, HTCAPTION, HWND_TOP, IsIconic, IsWindow, IsWindowVisible, MSG,
-    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT,
-    SM_CXPADDEDBORDER, SM_CXVIRTUALSCREEN, SM_CYCAPTION, SM_CYFRAME, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    SwitchToThisWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
-    WM_NCHITTEST, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME,
-    WindowFromPoint,
+    GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow,
+    GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, HTCAPTION, HWND_TOP, IsIconic, IsWindow,
+    IsWindowVisible, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW,
+    QS_ALLINPUT, SM_CXPADDEDBORDER, SM_CXVIRTUALSCREEN, SM_CYCAPTION, SM_CYFRAME,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SW_RESTORE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos,
+    ShowWindow, SwitchToThisWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_NCHITTEST, WS_CAPTION, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME, WindowFromPoint,
 };
 
 use super::capture::{Capture, Capturer, StartError};
 use super::device::{self, Device};
 use crate::appwin::capture_retry_deadline;
+use crate::appwin::drops::{DropQueue, drop_points};
 use crate::appwin::lines::{Changed, FromHelper, Opened, ToHelper};
 use crate::appwin::region::{
     Desktop, FOCUSED, Geometry, MINIMIZED, POPUP, Published, Refusal, SUSPENDED, VISIBLE, Window,
@@ -149,6 +151,9 @@ fn run(request_path: &str) -> Result<(), String> {
     }
 }
 
+/// A drop the host asked for: the point of the window's frame and the files.
+type DropAsk = (u32, u32, Vec<String>);
+
 /// One served window.
 struct Served {
     hwnd: u64,
@@ -178,8 +183,9 @@ struct Helper {
     build: u32,
     /// The drop folder of each app session (AC10).
     drop_folders: BTreeMap<u32, String>,
-    /// The drop that runs, if any: one at a time, as there is one cursor.
-    dropping: Option<u64>,
+    /// The drop that runs and the drops that wait for it: one at a time, as
+    /// there is one cursor (C13).
+    drop_queue: DropQueue<DropAsk>,
     drops_tx: mpsc::Sender<(u64, super::drop_files::Outcome)>,
     drops: mpsc::Receiver<(u64, super::drop_files::Outcome)>,
 }
@@ -232,7 +238,7 @@ impl Helper {
             suspended: false,
             build,
             drop_folders: BTreeMap::new(),
-            dropping: None,
+            drop_queue: DropQueue::default(),
             drops_tx,
             drops,
         })
@@ -331,8 +337,9 @@ impl Helper {
                 }
             }
             while let Ok((id, (ok, detail))) = self.drops.try_recv() {
-                self.dropping = None;
                 send(replies, &FromHelper::Dropped { id, ok, detail })?;
+                let next = self.drop_queue.finished();
+                self.start_drops(next, replies)?;
             }
             self.writer.tick();
             if self.writer.host_epoch_moved() {
@@ -412,16 +419,13 @@ impl Helper {
                     remove_drop_folder(&folder);
                 }
             }
-            ToHelper::Drop { id, x, y, paths } => match self.drop_files(id, x, y, paths) {
-                Ok(None) => {}
-                Ok(Some(note)) => send(replies, &FromHelper::Log(note))?,
-                Err(detail) => send(
+            ToHelper::Drop { id, x, y, paths } => match self.drop_queue.arrive(id, (x, y, paths)) {
+                Ok(first) => self.start_drops(Some(first), replies)?,
+                Err(running) => send(
                     replies,
-                    &FromHelper::Dropped {
-                        id,
-                        ok: false,
-                        detail,
-                    },
+                    &FromHelper::Log(format!(
+                        "drop on window {id:#x} waits for the drop on window {running:#x}"
+                    )),
                 )?,
             },
             ToHelper::Raise { id } => {
@@ -470,20 +474,49 @@ impl Helper {
         Ok(())
     }
 
+    /// Starts `next`, the drop the queue gave to run. One that can not start
+    /// is answered at once and the one after it starts instead.
+    fn start_drops(
+        &mut self,
+        mut next: Option<(u64, DropAsk)>,
+        replies: &mut File,
+    ) -> Result<(), String> {
+        while let Some((id, (x, y, paths))) = next.take() {
+            match self.drop_files(id, x, y, paths) {
+                Ok(notes) => {
+                    for note in notes {
+                        send(replies, &FromHelper::Log(note))?;
+                    }
+                }
+                Err(detail) => {
+                    send(
+                        replies,
+                        &FromHelper::Dropped {
+                            id,
+                            ok: false,
+                            detail,
+                        },
+                    )?;
+                    next = self.drop_queue.finished();
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// AC10, U9: drops files of the window's session folder on the window at
     /// pixel `x`, `y` of its frame. The window comes to the front first, so
-    /// that it is the window under the point. The answer comes when the drag
-    /// thread ends; what `Ok` holds is a line to log.
+    /// that it is the window under the point; where a popup covers that
+    /// point (Notepad's first-run tip), the drop lands on the nearest point
+    /// of the window's client area that is the window's own. The answer
+    /// comes when the drag thread ends; what `Ok` holds are lines to log.
     fn drop_files(
         &mut self,
         id: u64,
         x: u32,
         y: u32,
         paths: Vec<String>,
-    ) -> Result<Option<String>, String> {
-        if let Some(other) = self.dropping {
-            return Err(format!("a drop on window {other:#x} still runs"));
-        }
+    ) -> Result<Vec<String>, String> {
         let (hwnd, session) = self
             .served
             .iter()
@@ -502,11 +535,21 @@ impl Helper {
             seen.y + y.min(height.saturating_sub(1)) as i32,
         );
         let (focused, how) = focus(hwnd as HWND);
-        self.dropping = Some(id);
+        let mut notes = Vec::new();
+        if !focused {
+            notes.push(format!(
+                "drop on window {id:#x}: it did not come to the front ({how}); dropping anyway"
+            ));
+        }
+        let asked = point;
+        let point = own_point(hwnd as HWND, point);
+        if point != asked {
+            notes.push(format!(
+                "drop on window {id:#x}: another window covers {asked:?}; dropping at {point:?}"
+            ));
+        }
         super::drop_files::start(id, point, paths, self.drops_tx.clone());
-        Ok((!focused).then(|| {
-            format!("drop on window {id:#x}: it did not come to the front ({how}); dropping anyway")
-        }))
+        Ok(notes)
     }
 
     fn hwnd_of(&self, id: u64) -> Option<HWND> {
@@ -1289,6 +1332,39 @@ fn focus(hwnd: HWND) -> (bool, String) {
 /// comes within the double-click time of the first: a double click on a
 /// caption maximizes the window.
 static LAST_CLICK: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// The first point of [`drop_points`] where the window under the cursor
+/// would be `hwnd` itself, or `asked` when there is none (the drop then says
+/// that no window took the files).
+fn own_point(hwnd: HWND, asked: (i32, i32)) -> (i32, i32) {
+    let mut client = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut origin = POINT { x: 0, y: 0 };
+    // SAFETY: queries on a window of this desktop into locals.
+    if unsafe { GetClientRect(hwnd, &mut client) == 0 || ClientToScreen(hwnd, &mut origin) == 0 } {
+        return asked;
+    }
+    let area = (
+        origin.x,
+        origin.y,
+        origin.x + client.right,
+        origin.y + client.bottom,
+    );
+    drop_points(asked, area)
+        .into_iter()
+        .find(|&(x, y)| {
+            // SAFETY: plain queries on windows of this desktop.
+            unsafe {
+                let on = WindowFromPoint(POINT { x, y });
+                !on.is_null() && GetAncestor(on, GA_ROOT) == hwnd
+            }
+        })
+        .unwrap_or(asked)
+}
 
 /// The points along a caption that [`click_caption`] tries, besides its
 /// middle.
