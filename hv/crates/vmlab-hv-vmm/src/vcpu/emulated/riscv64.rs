@@ -148,7 +148,10 @@ impl Rv64Vcpu {
         log::info!(
             "vcpu {id}: a riscv64 hart on {}",
             if cpu.jit() {
-                format!("the JIT forms, a block compiled at its run {}", cpu.compile_at())
+                format!(
+                    "the JIT forms, a block compiled at its run {}",
+                    cpu.compile_at()
+                )
             } else {
                 "the interpreter of the block form".to_string()
             }

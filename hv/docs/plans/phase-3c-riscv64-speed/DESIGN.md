@@ -420,6 +420,35 @@ compiled again, so the blocks that run once are fewer. C1 counts the runs
 of each block before a decision; without that count this is not designed
 further.
 
+- **H6a. The count (card C7, `next` at `4a5f5dd0`, after C4 and C6).**
+  C1's histogram counts the runs that pass the loop, not the chained runs
+  inside compiled code (4.96 G of them in a Debian boot against 26.7 M
+  entries from the loop), so it is an upper bound: 72 to 75 % of the
+  blocks of a boot below 8 runs, 81 to 83 % below 16 (Debian, Fedora,
+  Ubuntu). The exact count comes from a probe build that counts only the
+  blocks the JIT would compile, run with `VMLAB_HV_JIT=0` so that every
+  run passes the loop: of the 810 k such blocks of a Debian boot, 26.2 %
+  run once, 40.5 % fewer than 4 times, 51.4 % fewer than 8, 59.7 % fewer
+  than 16. So 51 to 60 % of the compiles are of blocks that run fewer than
+  ten times: row C7's condition holds, by a small margin.
+- **H6b. The threshold.** A block runs in the interpreter until its run N
+  (`Cpu::set_compile_at`), and the JIT compiles it at that run. Every run
+  of a block without code passes the loop, because a miss of the jump
+  cache serves only a compiled block, so the loop's count is the exact
+  count. The vCPU of a VM takes N = 8 (`exec::VM_COMPILE_AT`, or
+  `VMLAB_HV_RV64_COMPILE_AT`); a `Cpu` keeps N = 1, so the unit tests, the
+  Sail lockstep and the oracles still compile every block at its first
+  run.
+- **H6c. What it gives (C7's measurements).** At N = 8 a Debian boot
+  makes 48 % fewer compiles (676 k to 352 k), compiles for 0.6 s instead
+  of 1.0 s, writes 136 MB of code instead of 257 MB, and runs 0.06 % of
+  its instructions in the interpreter (12.4 M of 21 G, against 2.8 M at
+  N = 1). N = 4 is between (419 k compiles, 0.04 %). The boot time and
+  the CPU time of the process do not change outside the noise of the host
+  (section Rows of card C7 in `VERIFICATION.md`): the saving is about
+  0.4 s of compiling against the interpreter's extra runs, and the code
+  region holds half the bytes.
+
 ### H7. Sstc (K7, only if Q3 says yes)
 
 `stimecmp` in S-mode, so that a timer is set without an SBI call. It is

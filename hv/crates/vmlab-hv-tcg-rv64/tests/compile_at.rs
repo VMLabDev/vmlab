@@ -46,7 +46,11 @@ fn a_block_runs_in_the_interpreter_until_its_run_compile_at() {
         let cpu = run(true, compile_at, loops);
         let what = format!("compile at {compile_at}, loops {loops}");
         assert_eq!(cpu.stats.interpreted_blocks, interpreted, "{what}");
-        assert_eq!(cpu.stats.interpreted_instructions, 3 * interpreted, "{what}");
+        assert_eq!(
+            cpu.stats.interpreted_instructions,
+            3 * interpreted,
+            "{what}"
+        );
         assert_eq!(cpu.stats.compiles, compiles, "{what}");
         assert_eq!(cpu.jit_counts().compiled, compiles, "{what}");
     }
