@@ -543,7 +543,9 @@ fn check_desktop(agent: &mut AgentClient, display: &Path) {
     let (width, height, desktop) = frame(display);
     assert!(
         desktop
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|pixel| pixel[..3] != desktop[..3]),
         "the desktop framebuffer is blank"
     );
