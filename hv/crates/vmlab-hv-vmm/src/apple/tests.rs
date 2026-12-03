@@ -659,6 +659,14 @@ fn test_disk_rewinds_through_the_control_socket_and_survives_legacy_restore() {
         map::TEST_DART + dart::reg::STREAMS_ENABLE,
         &1u32.to_le_bytes(),
     );
+    bus.write(
+        map::TEST_DART + dart::reg::STREAM_SELECT,
+        &1u32.to_le_bytes(),
+    );
+    bus.write(
+        map::TEST_DART + dart::reg::STREAM_COMMAND,
+        &dart::COMMAND_INVALIDATE.to_le_bytes(),
+    );
     let write_reg = |offset, value: u32| {
         bus.write(map::TEST_VIRTIO + offset, &value.to_le_bytes());
     };
