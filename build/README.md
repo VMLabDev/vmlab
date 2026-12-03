@@ -136,8 +136,17 @@ The container setup:
   `scripts/release-local.sh` therefore gives each release new volumes
   (`vmlab-release-<random>-*`) and removes them when it ends.
 
-The Alpine packages `guest/build-asset.sh` downloads are cached in
-`guest/.cache/` inside the checkout, so they are only fetched once.
+The Alpine APK cache defaults to `$VMLAB_TARGET_ROOT/alpine-apk` when
+`VMLAB_TARGET_ROOT` is set, or `guest/.cache/apk` inside the checkout.
+Set `VMLAB_APK_CACHE_DIR` to share it across checkouts. The build container
+mounts the same cache, and the e2e image recipe seeds it on the host before
+passing it to Docker. Every read checks the pinned SHA-256. Seed both
+architectures with `guest/build-asset.sh --cache-packages`.
+
+Cached APKs can be used offline. The e2e image recipe checks the mirror
+listing separately for superseded pins. For a native build, set
+`VMLAB_APK_CHECK_UPSTREAM=1` to enable that check. Run `just assets-repin`
+to deliberately update the kernel pin, or pass another pinned package name.
 
 This image is not `e2e/Dockerfile`. That image is the end-to-end runtime: it
 runs vmlab against KVM, and you start it with `just e2e::run`.
