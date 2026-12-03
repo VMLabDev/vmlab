@@ -594,8 +594,14 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         interrupts(&irqs_after, "0-0038") >= interrupts(&irqs_before, "0-0038") + 2,
         "RO7 4: the port controller interrupted on the unplug and on the plug\n{irqs_before}\n{irqs_after}"
     );
+    // `lan78xx` reads its registers once more as the adapter goes: those
+    // reads fail with -ENODEV, as on a real unplug. Every other line must
+    // be clean.
     let dmesg = ok(&mut agent, "dmesg");
-    let errors = device_errors(&dmesg, USB_DEVICES);
+    let errors: Vec<&str> = device_errors(&dmesg, USB_DEVICES)
+        .into_iter()
+        .filter(|line| !(line.contains("lan78xx") && line.contains("ENODEV")))
+        .collect();
     assert!(
         errors.is_empty(),
         "RO7 4: error lines of the type C ports' drivers after the plugs:\n{}",

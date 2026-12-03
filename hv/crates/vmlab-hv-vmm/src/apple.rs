@@ -58,6 +58,12 @@
 //! lock handshake, the `dwc3-apple` block of each DWC3 as a register file,
 //! the eFuse words m1n1 reads, and in each ADT `atc-phy` the tunables m1n1
 //! copies into the Linux tree, each one entry that changes nothing.
+//! Card #1555 (Z13's F3) gives `pinctrl_ap` the interrupts of its pins
+//! (`apple::pinctrl`), so that the port controllers' interrupt on its pin
+//! 106 reaches the AIC, and lets the control socket unplug the USB network
+//! adapter of a type C port and plug it back (`device_del` and
+//! `device_add` of `typec0` or `typec1`): the xHCI core sees it leave or
+//! arrive and the port controller raises its interrupt.
 //! Card Z17 gives the boot framebuffer of the video record a scan-out
 //! (N23): a description's `display` of the device `apple-boot-fb` is a
 //! frame source of the native frame protocol that reads it from RAM. With
