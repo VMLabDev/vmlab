@@ -164,7 +164,7 @@ use vmlab_hv_devices::virtio::block::Block;
 use vmlab_hv_devices::virtio::mmio::{self, VirtioMmio};
 use vmlab_hv_devices::virtio::net::{Net, NetConfig};
 use vmlab_hv_devices::virtio::worker::QueueWorker;
-use vmlab_hv_devices::{BusDevice, IrqLine, Resettable, VirtioDevice};
+use vmlab_hv_devices::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot, VirtioDevice};
 use vmlab_hv_firmware::apple::adt::{self, Node, cells64};
 use vmlab_hv_firmware::apple::boot_args::{self, BootArgs};
 use vmlab_hv_firmware::apple::macho;
@@ -392,15 +392,15 @@ pub const DWC3_STREAM: usize = 0;
 /// The size of the test device's disk.
 pub const TEST_DISK_SIZE: usize = 1 << 20;
 
-/// The disk of the test device: zeros in memory, kept for the life of the
-/// process and in no snapshot.
-struct TestDisk(Vec<u8>);
+/// The test device and the snapshot registry share this disk's contents.
+#[derive(Clone)]
+struct TestDisk(Arc<Mutex<Vec<u8>>>);
 
 impl TestDisk {
-    fn range(&self, offset: u64, len: usize) -> vmlab_disk::Result<std::ops::Range<usize>> {
+    fn range(offset: u64, len: usize) -> vmlab_disk::Result<std::ops::Range<usize>> {
         let start = usize::try_from(offset).unwrap_or(usize::MAX);
         match start.checked_add(len) {
-            Some(end) if end <= self.0.len() => Ok(start..end),
+            Some(end) if end <= TEST_DISK_SIZE => Ok(start..end),
             _ => Err(vmlab_disk::Error::Unsupported(
                 "an access past the end of the test disk".into(),
             )),
@@ -410,7 +410,7 @@ impl TestDisk {
 
 impl vmlab_disk::DiskImage for TestDisk {
     fn size(&self) -> u64 {
-        self.0.len() as u64
+        TEST_DISK_SIZE as u64
     }
 
     fn read_only(&self) -> bool {
@@ -418,14 +418,14 @@ impl vmlab_disk::DiskImage for TestDisk {
     }
 
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> vmlab_disk::Result<()> {
-        let range = self.range(offset, buf.len())?;
-        buf.copy_from_slice(&self.0[range]);
+        let range = Self::range(offset, buf.len())?;
+        buf.copy_from_slice(&self.0.lock()[range]);
         Ok(())
     }
 
     fn write_at(&mut self, offset: u64, buf: &[u8]) -> vmlab_disk::Result<()> {
-        let range = self.range(offset, buf.len())?;
-        self.0[range].copy_from_slice(buf);
+        let range = Self::range(offset, buf.len())?;
+        self.0.lock()[range].copy_from_slice(buf);
         Ok(())
     }
 
@@ -435,8 +435,8 @@ impl vmlab_disk::DiskImage for TestDisk {
 
     fn discard(&mut self, offset: u64, len: u64) -> vmlab_disk::Result<()> {
         let len = usize::try_from(len).unwrap_or(usize::MAX);
-        let range = self.range(offset, len)?;
-        self.0[range].fill(0);
+        let range = Self::range(offset, len)?;
+        self.0.lock()[range].fill(0);
         Ok(())
     }
 
@@ -472,6 +472,27 @@ impl vmlab_disk::DiskImage for TestDisk {
         Err(vmlab_disk::Error::Unsupported(
             "the test disk has no snapshots".into(),
         ))
+    }
+}
+
+impl Snapshot for TestDisk {
+    fn state_id(&self) -> String {
+        "apple/dart-test-disk".into()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        Ok(self.0.lock().clone())
+    }
+
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        if state.len() != TEST_DISK_SIZE {
+            return Err(DeviceError::State(format!(
+                "expected {TEST_DISK_SIZE} bytes, got {}",
+                state.len()
+            )));
+        }
+        self.0.lock().copy_from_slice(state);
+        Ok(())
     }
 }
 
@@ -1917,8 +1938,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let test_dart = Arc::new(Mutex::new(test_dart));
     place(map::TEST_DART, dart::SIZE, test_dart.clone())?;
     files.push(test_dart);
-    let block = Block::new("dart-test", Box::new(TestDisk(vec![0; TEST_DISK_SIZE])))
-        .with_serial("dart-test");
+    let test_disk = TestDisk(Arc::new(Mutex::new(vec![0; TEST_DISK_SIZE])));
+    let block = Block::new("dart-test", Box::new(test_disk.clone())).with_serial("dart-test");
     let transport = Arc::new(Mutex::new(
         VirtioMmio::new(
             "virtio-dart-test",
@@ -2161,6 +2182,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             .iter()
             .map(|block| DeviceNode::Resettable(block.clone())),
     );
+    nodes.push(DeviceNode::PersistentStorage(Arc::new(Mutex::new(
+        test_disk,
+    ))));
     nodes.extend(
         files
             .iter()
