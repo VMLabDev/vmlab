@@ -217,7 +217,7 @@ FEATURES: dict[str, str] = {
     "vm.legacy.templeos": "TempleOS: HolyC agent, exec, disk roundtrip, display and stop",
     "vm.legacy.server2016": "Windows Server 2016: exec after agent readiness and online restore",
     "vm.macos": "macOS Tahoe on the `macos` profile: the selected hypervisor, agent, exec, display and stop",
-    "vm.raspi": "a Raspberry Pi 4B built from Raspberry Pi OS Lite reaches agent ready and `vmlab exec` runs",
+    "vm.raspi": "a Raspberry Pi 4B built from Raspberry Pi OS Lite reaches agent ready and runs `apt update` through NAT",
     "vm.asahi": "an Apple M1 machine (`board = \"j274\"`) boots its m1n1 Mach-O, reaches agent ready on the second serial port and `vmlab exec` runs",
 }
 
