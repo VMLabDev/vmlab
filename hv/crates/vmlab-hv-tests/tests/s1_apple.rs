@@ -903,10 +903,8 @@ fn m1n1_starts_gxf_at_boot_on_apple_m1_and_makes_guarded_calls_through_its_proxy
 }
 
 /// A client of the console that types into it while a thread reads and
-/// drops what the guest prints: the tests read the serial log. The console
-/// keeps a byte its socket refuses (card #1519), and the log gets a byte
-/// when the socket takes it, so a client that never reads stops the
-/// guest's output, and the log's, once the socket is full.
+/// drops what the guest prints. The tests read the serial log, and draining
+/// the socket keeps the connection open for input even during large bursts.
 fn console_client(console: &Path) -> UnixStream {
     let serial = UnixStream::connect(console).unwrap();
     let mut drain = serial.try_clone().unwrap();

@@ -156,7 +156,10 @@ impl SocketBackend {
         match self.client.as_mut().unwrap().write(bytes) {
             Ok(count) => count,
             Err(error)
-                if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) =>
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
             {
                 0
             }
