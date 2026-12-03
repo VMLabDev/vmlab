@@ -629,6 +629,13 @@ impl XhciController {
             && ready
             && !self.state.interrupters[self.interrupter].ehb
         {
+            log::trace!(
+                target: "vmlab_hv_devices::usb::xhci::irq",
+                "{}: assert INTx, ERDP {:#x}, used {}",
+                self.id,
+                self.get64(ERDP),
+                self.state.interrupters[self.interrupter].event_used
+            );
             self.state.interrupters[self.interrupter].interrupt_sent = true;
             self.state.interrupters[self.interrupter].ehb = true;
             self.start_moderation();
@@ -775,8 +782,8 @@ impl XhciController {
             else {
                 break;
             };
+            log::trace!("{}: command at {addr:#x}: {t:?}", self.id);
             let (cc, slot) = self.command(t)?;
-            log::trace!("{}: command at {addr:#x}: {t:?}, completion {cc}", self.id);
             self.event(Trb {
                 parameter: addr,
                 status: cc << 24,
@@ -1500,6 +1507,14 @@ impl XhciController {
                 if self.acknowledge_events(old, self.get64(ERDP)).is_err() {
                     self.dma_error();
                 }
+                log::trace!(
+                    target: "vmlab_hv_devices::usb::xhci::irq",
+                    "{}: ERDP {old:#x} -> {:#x}, EHB clear {}, used {}",
+                    self.id,
+                    self.get64(ERDP),
+                    v & 8 != 0,
+                    self.state.interrupters[self.interrupter].event_used
+                );
                 self.update_interrupt();
             }
             x if x == ERDP + 4 => {

@@ -675,7 +675,8 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
     let up = ok(
         &mut agent,
         &format!(
-            "set -e; file=$(mktemp); trap 'rm -f -- \"$file\"' EXIT; \
+            "set -eu; file=$(mktemp); test -n \"$file\"; test \"$file\" != /; \
+             trap 'rm -f -- \"$file\"' EXIT; \
              head -c {TRANSFER} /dev/urandom > \"$file\"; \
              bash -c 'cat \"$1\" > /dev/tcp/{SERVER_IP}/{SINK_PORT}' bash \"$file\"; \
              sha256sum \"$file\""
@@ -684,9 +685,12 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
     let up_sum = up.split_whitespace().next().expect("the upload checksum");
     let down = ok(
         &mut agent,
-        &format!("bash -o pipefail -c 'sha256sum < /dev/tcp/{SERVER_IP}/{SOURCE_PORT}'"),
+        &format!("bash -c 'sha256sum < /dev/tcp/{SERVER_IP}/{SOURCE_PORT}'"),
     );
-    let down_sum = down.split_whitespace().next().expect("the download checksum");
+    let down_sum = down
+        .split_whitespace()
+        .next()
+        .expect("the download checksum");
     let report = peer.report();
     assert_eq!(report.sunk, [(TRANSFER as u64, up_sum.to_owned())]);
     assert_eq!(down_sum, peer.source_sha256());
@@ -776,7 +780,11 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
                 || line.contains("mismatched command completion event")
         })
         .collect();
-    assert!(xhci_failures.is_empty(), "xHCI: {xhci_failures:#?}");
+    assert!(
+        xhci_failures.is_empty(),
+        "xHCI: {xhci_failures:#?}\n{}",
+        run.diagnostics()
+    );
     let errors: Vec<&str> = device_errors(&dmesg, USB_DEVICES)
         .into_iter()
         .filter(|line| {
