@@ -64,14 +64,21 @@ pub enum Command {
     /// Hot-plug a device. The fields carry what vmlab passes QEMU's
     /// `usb-host` today: `driver` selects the device model, `bus` names the
     /// controller root hub (`usbx.0`), and `hostbus`/`hostaddr`/`hostport`
-    /// pin the host device (address plus physical port path).
+    /// pin the host device (address plus physical port path). On the apple
+    /// machine the driver `typec-adapter` with the id `typec0` or `typec1`
+    /// plugs the USB network adapter of that type C port back after a
+    /// `device_del` of the same id, which unplugged it; the host fields are
+    /// then unused.
     DeviceAdd {
         id: String,
         driver: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bus: Option<String>,
+        #[serde(default)]
         hostbus: u32,
+        #[serde(default)]
         hostaddr: u32,
+        #[serde(default)]
         hostport: String,
     },
     /// Unplug the device with id `id`; the server confirms with a

@@ -1915,6 +1915,160 @@ fn assembled_xhci(assembled: &crate::virt::Assembled, port: usize) -> Arc<Mutex<
     virt.apple.as_ref().unwrap().xhci[port].clone()
 }
 
+/// Card #1555 (Z13's F3): the control socket unplugs the USB network
+/// adapter of type C port 0 and plugs it back. The xHCI core's root port
+/// follows, the port controller's status follows, and its interrupt
+/// reaches the AIC through pin 106 of `pinctrl_ap` on IRQ 190, as Linux
+/// sets the pin up (level low, group 0) and the mask of the cd321x. A port
+/// with no adapter, or an adapter that is where it is asked to go, is
+/// refused.
+#[test]
+fn the_control_socket_unplugs_and_plugs_the_adapter_and_the_port_controller_interrupts() {
+    use vmlab_hv_devices::apple::cd321x;
+    use vmlab_hv_devices::apple::i2c::{
+        MRXFIFO, MTXFIFO, MTXFIFO_READ, MTXFIFO_START, MTXFIFO_STOP, SMSTA,
+    };
+    use vmlab_hv_proto::control::{Command, Event, Outcome};
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.nics = serde_json::from_value(serde_json::json!([
+        {"model": "lan7800", "mac": "52:54:00:12:34:57",
+         "attachment": {"kind": "stream", "socket": dir.path().join("switch.sock")}}
+    ]))
+    .unwrap();
+    let assembled = assemble(&desc).unwrap();
+    let shared = assembled.shared.clone();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    {
+        let events = events.clone();
+        shared.set_event_sink(Arc::new(move |event: Event| events.lock().push(event)));
+    }
+    let bus = shared.mmio_bus();
+    let write32 = |address: u64, value: u32| bus.write(address, &value.to_le_bytes());
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let address = u32::from(map::HPM[0]);
+    let smbus_read = |register: u8, len: u32| -> Vec<u8> {
+        write32(map::I2C + SMSTA, 0xffff_ffff);
+        write32(map::I2C + MTXFIFO, MTXFIFO_START | address << 1);
+        write32(map::I2C + MTXFIFO, u32::from(register));
+        write32(map::I2C + MTXFIFO, MTXFIFO_START | address << 1 | 1);
+        write32(map::I2C + MTXFIFO, MTXFIFO_READ | MTXFIFO_STOP | (len + 1));
+        (0..=len)
+            .map(|_| read32(map::I2C + MRXFIFO) as u8)
+            .collect()
+    };
+    let smbus_write = |register: u8, bytes: &[u8]| {
+        write32(map::I2C + SMSTA, 0xffff_ffff);
+        write32(map::I2C + MTXFIFO, MTXFIFO_START | address << 1);
+        write32(map::I2C + MTXFIFO, u32::from(register));
+        write32(map::I2C + MTXFIFO, bytes.len() as u32);
+        for (at, byte) in bytes.iter().enumerate() {
+            let stop = if at + 1 == bytes.len() {
+                MTXFIFO_STOP
+            } else {
+                0
+            };
+            write32(map::I2C + MTXFIFO, u32::from(*byte) | stop);
+        }
+    };
+    let status = || smbus_read(cd321x::STATUS, 4)[1] & 1;
+    let pin = map::PINCTRL[0].0 + pinctrl::pin_register(map::HPM_PIN);
+    let pending = map::PINCTRL[0].0 + pinctrl::pending_register(0, map::HPM_PIN);
+    let bit = 1u32 << (map::HPM_PIN % 32);
+    // Linux: the pin an input of group 0, level low; IRQ 190 to CPU 0.
+    write32(
+        pin,
+        pinctrl::MODE_IRQ_LOW << pinctrl::MODE_SHIFT | pinctrl::INPUT_ENABLE,
+    );
+    let irq = map::PINCTRL_AP_IRQ as u64;
+    write32(map::AIC + aic::TARGET_CPU + irq * 4, 1);
+    write32(map::AIC + aic::MASK_CLR + irq / 32 * 4, 1 << (irq % 32));
+    // The probe: the mask, and the events of power-on cleared.
+    let mut mask = [0u8; cd321x::IRQ_WIDTH];
+    mask[..8].copy_from_slice(&cd321x::EVENTS_OF_PLUG.to_le_bytes());
+    smbus_write(cd321x::INT_MASK1, &mask);
+    assert_eq!(read32(pending) & bit, bit, "the events of power-on");
+    smbus_write(cd321x::INT_CLEAR1, &[0xff; cd321x::IRQ_WIDTH]);
+    write32(pending, bit);
+    assert_eq!(read32(pending) & bit, 0);
+    assert_eq!(
+        read32(pin) & pinctrl::DATA,
+        pinctrl::DATA,
+        "the pin is high"
+    );
+    // Swallow what the AIC took meanwhile.
+    while read32(map::AIC + aic::EVENT) != 0 {}
+    assert_eq!(status(), 1);
+
+    let handler = crate::control::ControlHandler::new(crate::VmHandle::from_shared(shared.clone()));
+    let xhci = assembled_xhci(&assembled, 0);
+    assert!(!xhci.lock().port_free(TABLET_PORT));
+    assert_eq!(
+        handler.handle(Command::DeviceDel {
+            id: "typec0".into()
+        }),
+        Outcome::Ok { status: None }
+    );
+    assert!(xhci.lock().port_free(TABLET_PORT), "the adapter left");
+    assert!(events.lock().contains(&Event::DeviceDeleted {
+        id: "typec0".into()
+    }));
+    assert_eq!(read32(pin) & pinctrl::DATA, 0, "the cd321x pulls the pin");
+    assert_eq!(read32(pending) & bit, bit);
+    assert_eq!(read32(map::AIC + aic::EVENT), aic::EVENT_IRQ | 190);
+    assert_eq!(status(), 0, "no plug");
+    smbus_write(cd321x::INT_CLEAR1, &[0xff; cd321x::IRQ_WIDTH]);
+    write32(pending, bit);
+    assert_eq!(read32(pending) & bit, 0, "the pin let go");
+
+    let refused = |command: Command, code: vmlab_hv_proto::control::ErrorCode| match handler
+        .handle(command)
+    {
+        Outcome::Error { code: got, .. } => assert_eq!(got, code),
+        other => panic!("{other:?}"),
+    };
+    use vmlab_hv_proto::control::ErrorCode;
+    refused(
+        Command::DeviceDel {
+            id: "typec0".into(),
+        },
+        ErrorCode::InvalidState,
+    );
+    refused(
+        Command::DeviceDel {
+            id: "typec1".into(),
+        },
+        ErrorCode::DeviceNotFound,
+    );
+    let add = |id: &str| Command::DeviceAdd {
+        id: id.into(),
+        driver: TYPEC_DRIVER.into(),
+        bus: None,
+        hostbus: 0,
+        hostaddr: 0,
+        hostport: String::new(),
+    };
+    refused(add("typec1"), ErrorCode::DeviceNotFound);
+    // Without the host fields, as a client sends it.
+    let command: Command = serde_json::from_value(serde_json::json!({
+        "command": "device_add", "id": "typec0", "driver": "typec-adapter"
+    }))
+    .unwrap();
+    assert_eq!(handler.handle(command), Outcome::Ok { status: None });
+    assert!(!xhci.lock().port_free(TABLET_PORT), "the adapter is back");
+    assert_eq!(read32(pending) & bit, bit, "the plug");
+    assert_eq!(status(), 1);
+    refused(add("typec0"), ErrorCode::InvalidState);
+    // A reset keeps the adapter in its port.
+    assembled.reset().unwrap();
+    assert!(!xhci.lock().port_free(TABLET_PORT));
+    assert_eq!(status(), 1);
+}
+
 /// Card Z15: the agent's port. `com2` of a description is the second
 /// serial port at `serial@235208000` on AIC IRQ 607, a socket with no log,
 /// in its own snapshot section; the ports are com1 and com2, each at most
