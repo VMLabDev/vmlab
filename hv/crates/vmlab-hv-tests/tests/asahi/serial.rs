@@ -12,7 +12,10 @@ pub fn assert_no_call_traces(serial: &str) {
                     stamp.trim().split_once('.').is_some_and(|(secs, micros)| {
                         !secs.is_empty()
                             && !micros.is_empty()
-                            && secs.bytes().chain(micros.bytes()).all(|b| b.is_ascii_digit())
+                            && secs
+                                .bytes()
+                                .chain(micros.bytes())
+                                .all(|b| b.is_ascii_digit())
                     })
                 })
                 .map_or(line, |(_, message)| message.trim_start());
