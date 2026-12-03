@@ -31,6 +31,7 @@ const SIGNALED: u32 = 0;
 struct Held {
     watch: Watch,
     job: Owned,
+    relay: thread::JoinHandle<()>,
 }
 
 pub struct Console {
@@ -50,7 +51,7 @@ pub fn open(
     // The watch goes first, so a window the program shows at once is served.
     let watch = manager::watch(&job, lines_tx)?;
     let (process, _pid) = manager::launch_in_console(argv, cwd, &job)?;
-    thread::spawn(move || {
+    let relay = thread::spawn(move || {
         for line in lines {
             let event = match line.record() {
                 None => continue,
@@ -64,7 +65,7 @@ pub fn open(
         }
     });
     Ok(Arc::new(Console {
-        held: Mutex::new(Some(Held { watch, job })),
+        held: Mutex::new(Some(Held { watch, job, relay })),
         process,
         closed: AtomicBool::new(false),
     }))
@@ -131,10 +132,12 @@ impl ConsoleApp for Console {
         self.closed.store(true, Ordering::SeqCst);
         // The watch goes before the job: the helper stops serving the
         // windows, then closing the job ends the programs.
-        let held = self.held.lock().unwrap().take();
-        if let Some(Held { watch, job }) = held {
+        let mut held = self.held.lock().unwrap();
+        if let Some(Held { watch, job, relay }) = held.take() {
             drop(watch);
             drop(job);
+            // Queue the watch's final drop replies before close returns.
+            let _ = relay.join();
         }
     }
 }
