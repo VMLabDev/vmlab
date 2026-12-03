@@ -9,6 +9,8 @@
 //! run met. A popup is on top of every other window by its nature, so its
 //! picture is the screen at its bounds, which [`Capture::screen`] copies with
 //! GDI (P2).
+//! A newly shown top-level window can also return `E_INVALIDARG` until it
+//! becomes capturable.
 
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
@@ -41,6 +43,17 @@ use super::late;
 use crate::appwin::region::Shadow;
 
 type Result<T> = std::result::Result<T, String>;
+
+pub enum StartError {
+    WindowNotCapturable(String),
+    Other(String),
+}
+
+impl From<String> for StartError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
 
 fn err(what: &'static str) -> impl Fn(winrt::core::Error) -> String {
     move |e| format!("{what}: {e}")
@@ -101,10 +114,18 @@ impl Capturer {
 
     /// Starts the capture of one window, with the cursor and the yellow
     /// border left out (W5).
-    pub fn start(&self, hwnd: *mut c_void) -> Result<Capture> {
+    pub fn start(&self, hwnd: *mut c_void) -> std::result::Result<Capture, StartError> {
         // SAFETY: a window handle of this desktop; a closed one fails here.
-        let item: GraphicsCaptureItem =
-            unsafe { self.interop.CreateForWindow(HWND(hwnd)) }.map_err(err("CreateForWindow"))?;
+        let item: GraphicsCaptureItem = unsafe { self.interop.CreateForWindow(HWND(hwnd)) }
+            .map_err(|e| {
+                let invalid_arg = e.code().0 == windows_sys::Win32::Foundation::E_INVALIDARG;
+                let message = format!("CreateForWindow: {e}");
+                if invalid_arg {
+                    StartError::WindowNotCapturable(message)
+                } else {
+                    StartError::Other(message)
+                }
+            })?;
         let size = item.Size().map_err(err("Size"))?;
         let mut raw = std::ptr::null_mut();
         // SAFETY: the statics' own CreateFreeThreaded through its vtable,
