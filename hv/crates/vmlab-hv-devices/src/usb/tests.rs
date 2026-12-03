@@ -1494,6 +1494,39 @@ fn stop_endpoint_delivers_a_finished_backend_transfer() {
 /// F15: a transfer that finished with a stall halts the endpoint, and Stop
 /// Endpoint on a halted endpoint is a Context State Error (xHCI 4.6.9).
 #[test]
+fn command_ring_abort_does_not_replay_a_completed_command() {
+    let mut d = Driver::new();
+    let (_ready, _started) = bulk_in_in_flight(&mut d);
+    let retired = d.command;
+    let stop = retired + 16;
+    assert_eq!(d.command(23, 0, 0).parameter, retired);
+
+    // The guest's low dword stops the command ring before the high dword
+    // of the same abort request reaches the controller.
+    d.write(0x58, stop as u32 | 4);
+    assert_eq!(d.read(0x58) & 8, 0);
+    let stopped_ring = d.event(33);
+    assert_eq!(stopped_ring.status >> 24, 24);
+    assert_eq!(stopped_ring.parameter, stop);
+    d.write(0x5c, 0);
+
+    d.trb(stop, 0, 0, (15 << 10) | (d.slot << 24) | (3 << 16));
+    d.write(0x2000, 0);
+    let completion = Trb::read(&d.mem, d.event).unwrap();
+    assert_eq!(
+        completion.kind(),
+        32,
+        "Stop Endpoint must run before any further command completion"
+    );
+    let stopped_transfer = d.event(32);
+    assert_eq!(stopped_transfer.status >> 24, 26);
+    let completion = d.event(33);
+    assert_eq!(completion.parameter, stop);
+    assert_eq!(completion.status >> 24, 1);
+    assert_eq!(bulk_in_state(&d), 3);
+}
+
+#[test]
 fn stop_endpoint_reports_a_finished_stall() {
     let mut d = Driver::new();
     let (ready, _started) = bulk_in_in_flight(&mut d);
