@@ -127,6 +127,9 @@ pub enum FromHelper {
         ok: bool,
         detail: String,
     },
+    /// The step of its start the helper begins, before `ready`: the step
+    /// a helper that never says `ready` hangs in.
+    Step(String),
     Log(String),
     Failed(String),
 }
@@ -244,6 +247,7 @@ impl FromHelper {
             FromHelper::Dropped { id, ok, detail } => {
                 json!({"dropped": {"id": id, "ok": ok, "detail": detail}})
             }
+            FromHelper::Step(text) => json!({ "step": text }),
             FromHelper::Log(text) => json!({ "log": text }),
             FromHelper::Failed(text) => json!({ "failed": text }),
         }
@@ -318,6 +322,7 @@ impl FromHelper {
                 ok: f("ok")?,
                 detail: s("detail")?,
             },
+            "step" => FromHelper::Step(b.as_str()?.to_string()),
             "log" => FromHelper::Log(b.as_str()?.to_string()),
             "failed" => FromHelper::Failed(b.as_str()?.to_string()),
             _ => return None,
@@ -326,10 +331,11 @@ impl FromHelper {
 
     /// What a line means on the app channel of its session (B3, B4, B5):
     /// `Some(Ok(record))` to relay, `Some(Err(why))` when the helper cannot
-    /// serve at all, `None` for a line the channel does not carry (`ready`).
+    /// serve at all, `None` for a line the channel does not carry (`ready`,
+    /// `step`).
     pub fn record(&self) -> Option<Result<AppRecord, String>> {
         Some(Ok(match self {
-            FromHelper::Ready { .. } => return None,
+            FromHelper::Ready { .. } | FromHelper::Step(_) => return None,
             FromHelper::Opened(o) => AppRecord::WindowOpened {
                 id: o.id,
                 pid: o.pid,
