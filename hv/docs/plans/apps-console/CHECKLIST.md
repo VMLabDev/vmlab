@@ -59,11 +59,13 @@ or **not run** with the reason.
   with `the agent channel closed`, while the restored agent comes back. A
   user who runs it again a moment later gets the session. The words do not
   say to wait.
-  Fix (#1573): the VM now holds its agent slot from before the pause until
-  after resume. A caller racing the rewind could otherwise reach the
-  pre-restore connection just before it was shut down, or try to handshake
-  before the guest could answer. The first console open waits for an agent
-  handshake. If the wait expires, it asks the user to wait and try again.
+  Cause (#1573): vmlab-hv's snapshot load can return the guest to its saved
+  running state before the daemon receives the load reply. The daemon
+  closed its pre-restore agent connection after that reply, so the restored
+  guest could run against the old socket. The daemon now closes the socket
+  before loading the snapshot and holds the agent slot until the VM resumes.
+  A console open waits for an agent handshake and advises trying again if
+  the handshake wait expires.
 - **F3** (from the e2e runs, not a checklist item). The first sign-in
   animation of a new account (`FirstLogonAnim.exe`) covers the autologon
   desktop until it ends, and on this image it did not end by itself; the

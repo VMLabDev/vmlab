@@ -2239,8 +2239,8 @@ impl VmInstance {
             // or start a handshake on a guest that cannot answer yet.
             self.agent
                 .rewind(
+                    control.pause(),
                     async {
-                        control.pause().await?;
                         if let Err(error) = snapshots.load(name, "disk0", &refs).await {
                             // A failed load must not strand a running VM.
                             let resume = control.resume().await;
@@ -2248,9 +2248,8 @@ impl VmInstance {
                                 error.context(format!("snapshot load failed, resume: {resume:?}"))
                             );
                         }
-                        Ok(())
+                        control.resume().await
                     },
-                    control.resume(),
                 )
                 .await
         } else {

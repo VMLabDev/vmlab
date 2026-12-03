@@ -1564,17 +1564,17 @@ impl AgentSlot {
         *self.failed_at.lock().await = None;
     }
 
-    /// Keep callers off the agent socket while the VM is paused and rewound.
-    /// Close the old connection before resuming a successfully rewound VM.
+    /// Keep callers off the agent socket during the rewind. Close the old
+    /// connection while paused, before the load can resume the restored guest.
     pub async fn rewind(
         &self,
+        pause: impl std::future::Future<Output = Result<()>>,
         load: impl std::future::Future<Output = Result<()>>,
-        resume: impl std::future::Future<Output = Result<()>>,
     ) -> Result<()> {
         let mut handle = self.handle.lock().await;
-        load.await?;
+        pause.await?;
         self.disconnect(&mut handle).await;
-        resume.await
+        load.await
     }
 
     /// Drop the cached connection with an explicit shutdown: live sessions
@@ -1920,11 +1920,11 @@ mod tests {
             async {
                 paused.send(()).unwrap();
                 loaded.await.unwrap();
-                restored.store(true, Ordering::SeqCst);
                 Ok(())
             },
             async {
                 assert!(!old.is_open());
+                restored.store(true, Ordering::SeqCst);
                 Ok(())
             },
         );
