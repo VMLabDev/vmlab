@@ -17,6 +17,8 @@
 //!   state into bits 3:0 and waits until the actual state in bits 7:4
 //!   equals it. The model makes them equal at once. The two "was gated"
 //!   flags (bits 8 and 9) read 0. Every other bit is stored.
+//! - Asserting RESET on the ANS2 power state register synchronously resets
+//!   the attached coprocessor.
 //! - Every word of the state range reads `0xff` at power-on: active, as
 //!   the boot hands the machine over with its devices on. A driver that
 //!   finds a domain off at boot that must stay on warns (Linux's
@@ -46,6 +48,9 @@ pub const PS_TARGET: u32 = 0xf;
 pub const PS_ACTUAL: u32 = 0xf0;
 pub const PS_WAS_GATED: u32 = 0x300;
 pub const PS_ACTIVE: u32 = 0xf;
+pub const PS_RESET: u32 = 1 << 31;
+/// The ANS2 power state register in the T8103 main PMGR.
+pub const PS_ANS2: u64 = 0x3f0;
 
 /// The offsets in the CPU start block.
 pub const START_STOP: u64 = 0x0;
@@ -66,6 +71,7 @@ pub struct PowerManager {
     /// The cores that a start word named and the machine did not start
     /// yet, by `cluster * 4 + core`.
     starts: u32,
+    ans2_reset: Option<Box<dyn FnMut() -> Result<(), DeviceError> + Send>>,
 }
 
 impl PowerManager {
@@ -85,7 +91,16 @@ impl PowerManager {
             cpu_start,
             words: HashMap::new(),
             starts: 0,
+            ans2_reset: None,
         }
+    }
+
+    /// Wire the ANS2 reset on the main PMGR.
+    pub fn set_ans2_reset(
+        &mut self,
+        reset: impl FnMut() -> Result<(), DeviceError> + Send + 'static,
+    ) {
+        self.ans2_reset = Some(Box::new(reset));
     }
 
     /// The size of the block on the bus.
@@ -113,8 +128,17 @@ impl PowerManager {
     pub fn write_register(&mut self, offset: u64, value: u32) {
         if offset < self.states {
             let target = value & PS_TARGET;
+            let asserting_ans2_reset = offset == PS_ANS2
+                && value & PS_RESET != 0
+                && self.read_register(offset) & PS_RESET == 0;
             self.words
                 .insert(offset, (value & !(PS_ACTUAL | PS_WAS_GATED)) | target << 4);
+            if asserting_ans2_reset
+                && let Some(reset) = &mut self.ans2_reset
+                && let Err(err) = reset()
+            {
+                log::error!("apple/pmgr: ANS2 reset failed: {err}");
+            }
             return;
         }
         if self.cpu_start && offset >= CPU_START {

@@ -237,8 +237,21 @@ helios.
 - ANS2 without linear queues (the T8015's ring submission) is not built.
 - Apple's vendor commands (admin opcode 0xd8), whose buffers the SART
   allows: no open guest sends one.
-- The pmgr reset of `ps_ans2` does not reset the coprocessor; a stop of
-  its CPU does.
+- Resolved in #1584. The Asahi NVMe driver asserts reset while it
+  reinitializes RTKit, then releases reset before starting the CPU. The
+  T8103 PMGR asserts it with bit 31 of `ps_ans2` at offset `0x3f0`.
+  That assertion now synchronously resets the ANS2 and its SART. The
+  Apple machine device test arms NVMe admin queues and leaves a mailbox
+  reply pending, then checks that a PMGR reset clears the queues, mailbox
+  and SART and that the ASC can send a fresh RTKit hello. This test
+  (`the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections`)
+  exited 0 on helios (1 passed).
+  On helios at `eef3dc0ad`, the release `s1_apple` test
+  `linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_and_a_snapshot`
+  exited 0 (1 passed). The pinned Z11 guest mounted ext4 from
+  `nvme0n1p1` on both boots, preserved its checksum and resumed writes
+  after restoring the snapshot. The test drains the console socket so
+  the UART can continue delivering output to the serial log.
 
 ## Sources read
 
@@ -256,3 +269,86 @@ helios.
 - W2, m1n1 v1.9.9 (MIT): `src/nvme.c`, `src/main.c`, `src/kboot.c`
   (that it touches the ANS2 only from its proxy and disables no NVMe node).
 - No Apple file, no Apple device tree, no macOS boot chain (D1, D2, O32).
+
+## Guest call traces (#1588)
+
+The first Z11 run of #1584 at `4c11f6ce75` reported two `Call trace`
+headers while CI was running. Z11's assertion already rejected those
+headers, but its failure output listed only the matching lines. The
+available worklog and gate log do not carry the corresponding stacks.
+The supplied `next` at `fd44cdde5` did not yet include #1584, so the
+investigation also rebuilt the original merge and ran its Z11 test on
+helios. Four of six replays passed. The other two stopped earlier at
+the write loop's one-second progress sample after snapshot restore.
+None printed a call trace, so the original stacks could not be
+attributed to ANS2 reset or PMGR.
+
+Fedora Asahi's USB test captured a distinct warning and call trace on
+`7.3.4-401.asahi.fc44.aarch64+16k`. The test plugged in the LAN7800
+as soon as its network interface disappeared. The old xHCI host was
+still up, so enumeration began before the DWC3 driver's USB role
+change removed that host. A read of LAN7800's MII access register
+(`MII_ACC`, `0x120`) over USB returned `-ENODEV` during PHY probe.
+The old adapter's shutdown also received `-ENODEV` on reads of
+`MII_ACC`, `MAC_CR` (`0x100`), and `FCT_TX_CTL` (`0x0c4`).
+The failed probe in `lan78xx_phy_init` called
+`phylink_disconnect_phy` without RTNL, triggering its assertion in
+`drivers/net/phy/phylink.c:2362`. The acceptance test waits for the
+first DWC3's xHCI platform device to disappear before replugging.
+
+The overlapping Fedora runs also logged an xHCI Stop Endpoint timeout
+and command completion mismatches. After the host timed out a Stop
+Endpoint command, a LAN7800 `MII_ACC` read returned `-ETIMEDOUT`.
+`phy_check_link_status` passed that error to the generic PHY state
+machine, which emitted a warning at `drivers/net/phy/phy.c:1352`.
+The guest log identifies the timed-out command and the failed USB
+register read. It gives no cause for the missed completion.
+
+The watchdog also reported soft lockups in `apple_nvme_queue_rq`
+and in an expedited RCU grace period waiting in
+`__smp_call_function_single`. The NVMe submission path writes the
+ANS2 I/O doorbell at offset `0x24910` with local interrupts disabled.
+The model serviced that write synchronously, including backing
+disk I/O. During an isolated rerun, host thread samples placed
+vCPU 3 in Btrfs log commit waits for 27.4 consecutive seconds while
+other vCPUs waited on futexes. Fedora printed a soft lockup on CPU 3
+in the NVMe path. The RCU stack shows a cross-CPU call wait with no
+device access in the captured frames.
+
+The ANS2 posts submission doorbells and TCB invalidations to a worker.
+Completion doorbells update the queue head and recompute the interrupt
+line immediately. The worker resumes submissions that were waiting for
+room in a completion queue. A device test blocks backing I/O, acknowledges
+both completion queues and checks the line drops before I/O resumes.
+Reading the fixed-zero TCB status does not wait for a disk operation.
+Other register accesses and snapshot capture drain the posted writes,
+and a coprocessor reset invalidates any writes still queued for the
+old controller state. A device test holds the backing disk lock while
+posting a read and checking TCB status, then verifies completion and
+the DMA data after releasing the disk.
+
+Fedora's `dracut-pre-udev` also prints a userspace warning that vendor
+firmware is missing from the EFI partition. The fixture deliberately
+omits Apple firmware. This message has no kernel stack or register
+access.
+
+The shared serial check runs after VM exit in the Z tests and in the
+Fedora Asahi acceptance test. It rejects Linux's `Call trace:` header,
+including timestamped and colorized serial output, and prints the
+complete guest transcript on failure. The allow list is empty.
+
+On helios at `3522998c2`, the Fedora acceptance suite passed all four
+tests, including USB replug, snapshot restore, reboot and power-off.
+Host samples caught Btrfs log commit waits on the ANS2 worker only.
+The Z suite passed all 21 tests with every guest input, including Z7
+and Z9. The 22 serial transcripts had no `Call trace`, `WARNING:`,
+`BUG:` or `Oops` markers. The blocked-disk device test passed.
+
+#1584 has since merged as `bd9249e2e5`. With that merge and the
+completion acknowledgement fix in the branch, the focused Z11 U-Boot
+test passed. The Linux test completed snapshot restore and reboot but
+logged one NVMe completion-polled timeout while the merge gate was
+running concurrently. The same Linux test passed in isolation. The
+cause of that timeout remains open. The two original headers remain
+unattributed because their stacks are missing from the retained logs
+and the replays did not reproduce them.

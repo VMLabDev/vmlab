@@ -78,6 +78,9 @@ use vmlab_hv_proto::control::{Command as Ctrl, Outcome};
 use vmlab_hv_tests::agent::{AgentClient, ExecOutput};
 use vmlab_hv_tests::hv_binary;
 
+#[path = "asahi/serial.rs"]
+mod guest_serial;
+
 /// What a call to the agent may take: not a limit of the test, only what
 /// the client's calls are given so that they return at all.
 const NO_LIMIT: Duration = Duration::from_secs(24 * 3600);
@@ -686,18 +689,24 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
     let hpm_irqs = "grep -e 0-0038 /proc/interrupts || true";
     let irqs_before = ok(&mut agent, hpm_irqs);
     let leases_before = number(&ok(&mut agent, &leases));
+    // The platform bus symlink disappears before the driver is removed.
+    let host = "ls -d /sys/devices/platform/soc/382280000.usb/xhci-hcd.*.auto";
+    ok(&mut agent, host);
     call(
         &mut run.control,
         Ctrl::DeviceDel {
             id: "typec0".into(),
         },
     );
+    // tipd and DWC3 can still be processing the disconnect after lan78xx
+    // removes the interface. Wait for the old xHCI host to go away before
+    // asking the guest to enumerate the adapter again.
     ok(
         &mut agent,
-        &format!("while [ $({has_nic}) != 0 ]; do sleep 0.2; done"),
+        &format!("while [ $({has_nic}) != 0 ] || {host} >/dev/null 2>&1; do sleep 0.2; done"),
     );
     eprintln!(
-        "RO7 4: the adapter unplugged, its interface gone at {:.1} s",
+        "RO7 4: the adapter unplugged, its interface and xHCI host gone at {:.1} s",
         run.secs()
     );
     call(
@@ -918,6 +927,7 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         "RO7 7: a power-off ends the machine with exit 0: {status}\n{}",
         run.diagnostics()
     );
+    guest_serial::assert_no_call_traces(&run.serial());
     eprintln!(
         "RO7 7: the power-off ended the machine at {:.1} s",
         run.secs()
