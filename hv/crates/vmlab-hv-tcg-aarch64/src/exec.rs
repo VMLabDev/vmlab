@@ -5883,6 +5883,13 @@ impl<M: Memory> Cpu<M> {
         std::mem::take(&mut self.side.crossed_stage2_device)
     }
 
+    /// The ASID that the TLB of the CPU looks entries up with now, and its
+    /// entry for the page of `va` under that ASID, as the TLB holds it
+    /// (the trace of the lockstep, card #1570). Nothing is changed.
+    pub fn tlb_entry(&self, va: u64) -> (u16, Option<vmlab_hv_tcg::tlb::Entry>) {
+        (self.side.mmu.asid(), self.side.mmu.entry(va))
+    }
+
     /// The count of translations that the TLB of the CPU holds.
     pub fn tlb_entries(&self) -> usize {
         self.side.mmu.entries()
