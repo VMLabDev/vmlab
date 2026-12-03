@@ -39,6 +39,11 @@ def exercise(h, lab) -> bool:
         if cores != "4":
             raise ScenarioFailed(f"nproc gave {cores!r}")
         h.log.write(f"[raspi] {model.strip(chr(0)).strip()}, {cores} cores, on vmlab-hv\n")
+        # The UART agent can answer before the guest installs its DHCP route.
+        h.wait_until(
+            lambda: h.vmlab("exec", "pi", "--", "ip", "-4", "route", "show", "default", cwd=lab).out.strip(),
+            what="the Pi's IPv4 default route from DHCP",
+        )
         # The Lite image has limited disk space. Fetch package indexes without
         # translation indexes, and fail even on transient fetch errors.
         h.vmlab("exec", "pi", "--", "apt", "-o", "Acquire::Languages=none",
