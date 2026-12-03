@@ -816,7 +816,11 @@ fn shell(machine: &mut Running, serial: &mut UnixStream, n: &mut u32, command: &
     *n += 1;
     let (begin, end) = (format!("@@B{}@@", *n), format!("@@E{}@@", *n));
     let line = format!("echo @@B$(({}))@@; {command}; echo @@E$(({}))@@\n", *n, *n);
-    serial.write_all(line.as_bytes()).unwrap();
+    // Give the guest time to drain the UART's 16-byte receive FIFO.
+    for piece in line.as_bytes().chunks(8) {
+        serial.write_all(piece).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let log = machine.wait_for(&end);
     let from = log.rfind(&begin).expect("the begin marker") + begin.len();
     let to = log.rfind(&end).unwrap();
