@@ -1167,6 +1167,9 @@ fn a_pi_5_boots_kernel_2712_on_its_own_tree_with_the_debug_uart_as_console() {
         "/axi/mmc@1100000/wifi@1",
         // The SPI of `spi10`, whose `spidev` waits on each transfer.
         "/soc@107c000000/spi@7d004000",
+        // RP1's PIO waits for firmware behind its mailbox.
+        "/axi/pcie@1000120000/rp1/pio@178000",
+        "/rp1_firmware",
     ] {
         assert_eq!(status_of(tree, path).as_deref(), Some("disabled"), "{path}");
     }
