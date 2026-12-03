@@ -4,8 +4,11 @@
 //! - G8a. A block is lowered into the block form once (`lower`), and its
 //!   shape here: the inputs and the outputs of its last exit, the words of
 //!   every other exit (a leave of the emitter), and its next PC. A block
-//!   that ends at an instruction that the loop runs (`Stop`) ends at a fixed
-//!   PC and leaves. A guard that fails and an access that faults leave
+//!   that ends at an instruction that the loop runs (`Stop`) moves the PC
+//!   by a fixed distance and leaves. The PC at the entry is an input of
+//!   the block (phase 3c H3a), so its code serves every virtual address of
+//!   its physical code, and a leave finds the PC of its exit from the
+//!   slot of the PC, which holds the entry of the block that left. A guard that fails and an access that faults leave
 //!   through the thunk, and the loop writes the registers of that exit
 //!   back from the frame of the block, as the interpreter does. The key of
 //!   the context of a block (`context_key`) holds the mode, the translation

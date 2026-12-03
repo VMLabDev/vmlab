@@ -17,8 +17,10 @@
 //! crosses a page under translation is two accesses, the traps are taken
 //! (`trap`), the CSR accesses other than the FP ones, `mret`, `sret`, `wfi`
 //! and `sfence.vma` end their block and run here (G3d), the interrupt lines
-//! are looked at between two blocks, and a block is found by its virtual
-//! and its physical PC. One call of `step` is one step of the model: an
+//! are looked at between two blocks. Phase 3c card C4 finds a block by
+//! its physical PC alone (DESIGN.md H3): a block computes every PC from
+//! the PC at its entry, so it serves its code at every virtual address
+//! that maps it, after the fetch at that address was checked. One call of `step` is one step of the model: an
 //! instruction, a trap, an interrupt taken, or a wait in `wfi`, and
 //! `mcycle` counts each, as the model's clock does.
 //!

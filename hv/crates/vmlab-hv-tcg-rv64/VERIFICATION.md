@@ -2333,3 +2333,157 @@ None beyond the design and the documents of the riscv64 SBI (the `TIME`
 extension's ID and `sbi_set_timer`, and the legacy `set_timer` of
 extension 0). No QEMU source was read (X1), no GPL emulator was used
 (X2).
+
+# Phase 3c card C4 (#1536): position-independent blocks, the store keyed by physical PC
+
+Row C4 of `../../docs/plans/phase-3c-riscv64-speed/DESIGN.md` (H3, R1,
+R2), as the operator answered Q2 (O1, C4 as designed). All numbers come
+from helios (Ryzen 9 9950X) on 2026-12-03 between 11:45 and 14:10, under
+the load of other cards (load average 6 to 25 of 32 threads), with the
+bench pin of #1205 and one VM at a time. Base: `next` at `c9023ee0`. Card:
+`0f2178b0`. Work folder `/home/vmlab/src/stc/b1536`.
+
+## What the card holds
+
+- H3a. The PC at the entry of a block is an input of the block: slot
+  `state::PC_SLOT` of `REGISTER_FILE`, after the slots that an exit
+  writes back. The lifter writes every use of the PC as that input plus a
+  constant (`Builder::code_address`): `auipc` and the link of `jal` and
+  `jalr`. Every next PC that the block knows is a distance from the entry:
+  `lift::Next::Relative` for a fall-through, a `jal`, a branch (a select
+  of two distances) and a leave, `Next::Stop { distance }` for a stop and
+  a fault. Only `jalr` keeps an absolute next PC (`Next::Pc`). The read of
+  `time` keys its helper call by the distance, not the PC.
+- The loop finds the PC of an exit from the PC of the entry
+  (`LoweredExit::next_pc`): the interpreter from the PC it entered at, a
+  leave of compiled code from the PC slot, which holds the entry of the
+  block that left, and the replay check from the state it replays.
+- Compiled code takes the distances as they are (`NextPc::Relative`,
+  `NextPc::Fixed`): `jit::relative`, which made distances of the constant
+  PCs, is gone. The chain's page offset is that of the physical entry.
+- H3b. The block store is keyed by `(physical PC, limit, context)`
+  (`jit::BlockKey`), and a miss of the jump cache is served from the store
+  by the physical PC of its fetch. The jump cache keeps the virtual PC in
+  the address space of the ASID, and maps it to the shared code.
+- H3c and H3d need no change: a linked jump stays in the page of its block
+  (3b:G8c), and a block is entered only after the fetch of its virtual PC
+  was translated and checked (`run_block`, `serve`). H3e: the context key
+  is unchanged.
+- R2 needs no change: the stamps already name the physical range of a
+  block, and the code mark unlinks every block and empties the whole jump
+  cache, so the entries of every virtual address go.
+
+## Tests in `ci::check`
+
+`tests/jit.rs`, S-mode under Sv39 with one physical page of code mapped
+at two virtual pages; the code reads its PC (`auipc`), links (`jal`), takes
+a branch that falls through and faults on a load of an unmapped address:
+
+- `one_physical_page_at_two_addresses_is_translated_once_and_traps_at_each`
+  (R1, H3b): run at the first address, then three times at the second and
+  the first in turn, on the interpreter, with the JIT, and with the JIT
+  and the replay check (O2). Each run reports the fault at the PC of its
+  own address, `auipc` gives that address and the link of `jal` is in it.
+  No translation after the first run, three blocks in the store, no
+  alias, three compiled blocks, and at least six replay checks (the second
+  run of each block is at the other address).
+- `a_write_into_shared_code_drops_its_block_under_every_address` (R2): a
+  guest store through the identity mapping and `fence.i` change the code;
+  the new code runs at both addresses, the second without a translation,
+  and the interpreter and the JIT end in the same state.
+
+`cargo test -p vmlab-hv-tcg-rv64` on helios: every test passes (jit.rs
+15 of 15).
+
+## The aliases (the proof of the row)
+
+The JIT line at agent ready (one vCPU, 2 GiB), base and card in turn:
+
+| | base | card |
+|---|---|---|
+| Debian boots (three each) | 85.8, 134.8, 94.4 s | 120.3, 66.5, 66.3 s |
+| Translations | 5.18 M (each) | 3.47 to 3.50 M |
+| of them aliases | 1.68 to 1.71 M | 5,252 to 5,276 |
+| Translation time | 7.8 to 8.5 s | 4.2 to 4.4 s |
+| Compiles, and their time | 2.76 to 2.80 M, 4.0 to 4.6 s | 0.68 M, 1.1 to 1.4 s |
+| Bytes of code, resets of the region | 1.05 GB, 12 to 13 | 258 MB, 0 |
+| Blocks in the store | 2.34 M | 0.66 M |
+| Ubuntu boot | 289.2 s, 2.78 M aliases | 100.3 s, 8,803 aliases |
+| Debian at two vCPUs (vCPU 0) | 52.7 s, 834 k aliases | 52.5 s, 3,186 aliases |
+| Debian with the W2 probe, whole run | 9.00 M translations, 5.07 M aliases | 3.92 M, 8,714 aliases |
+| W2 probe: `/bin/true` x400, `ls /` x200 (guest clock) | 37.8 s: 24, 13 | 14.3 s: 10, 4 |
+
+The aliases that remain are not caused by the virtual address. A probe
+build (`probe.py` in the work folder, not in the tree) sorted each alias
+of one Debian boot with the W2 probe (8,455 in all) by why the key was
+not in the store: 34 had a block whose stamp failed (the code changed),
+2,743 were translated with the limit of one instruction (the end of a
+budget, `Cpu::run`), 4,469 were blocks that are not kept (an instruction
+that crosses a page, or a page that PMP does not give one answer), 1,209
+followed a block of the limit of one at the same physical PC, and 0 had
+none of these causes. The alias count of C1 keys by `(physical PC,
+context)` without the limit, so these count.
+
+## R1 with a JIT on
+
+- The Sail lockstep (3b:O1) with the JIT on (the default),
+  `just tcg-rv64-lockstep <group> 100000`: memory, 9,966 streams,
+  15,109,544 instructions, no difference; privileged, 126,472 streams,
+  115,207,377 instructions, no difference.
+- The replay check (3b:O2) on a Debian boot of the card
+  (`VMLAB_HV_JIT_CHECK=1`): agent ready after 177.4 s, 19.2 G
+  instructions, 695,602 blocks compiled, the first two runs of each
+  replayed on the interpreter (`CHECK_RUNS`), no difference.
+
+## O3: the window lockstep on a Debian boot
+
+A Debian boot of the card wrote 21 windows to agent ready
+(`VMLAB_HV_RV64_WINDOWS`, every 1,000,000,000 instructions from
+300,000,000), and `just tcg-rv64-window-lockstep` followed them against
+QEMU 11.1.3 with the CPU of M2, at most 20,000,000 instructions a window:
+three times on the same windows, with the follower of the card (JIT on,
+306,226,624 instructions compared), of the base (JIT on, 306,216,224) and
+of the card with the JIT off (306,227,406). The three ended every window
+at the same kind of end. The counts of windows 8, 11 and 15 (a `wfi`, a
+difference, a device) differ by 6 to 11,182 instructions between any two
+runs, the JIT-off run included, with the `time` reads adopted from the
+leader. The three differences are in the follower of the base too, so none
+comes from this card:
+
+- Window 4 (18,270,957 compared): `x15 ours 0x0 theirs 0x2a` in OpenSBI,
+  the read of `marchid` (0x2a on QEMU, 0 here), the approved difference of
+  3b:Q2 (O4's hwref diff).
+- Windows 11 (10,675,918 compared) and 19 (1,847,475 compared): ours takes
+  a load page fault at `0xffffffff80211634`, a kernel access of a user
+  address (`stval` `0x7fff979c8a28` and `0x7fffbd0943a8`), where QEMU
+  loads. Not found before: C10's windows of another boot ended without it.
+  It needs its own card (F1).
+
+The other windows ended at the budget, a device, `wfi` or the start in
+the flash. A first windowed boot of the card (11 windows, every
+2,000,000,000) showed the same kind of difference in window 10 (a load page
+fault in U-mode at `0x55557b820000` that QEMU did not take); its windows
+were removed before the base follower ran on them.
+
+## Rows
+
+`bench/run.py --backend vmlab-hv --arch riscv64 --suite boot
+--timeout-scale 3 --vcpus 1 --repeats 3 --guest debian-13` on the card's
+build at `0f2178b0`, recorded in `bench/history/riscv64.jsonl` (clean
+checkout): 62.01, 62.27, 57.86 s (median 62.01 s), boot_mips 337, 336,
+365 (median 337), load average 6 to 12. C1's row on the same workload was
+62.6 s, boot_mips 337. The boots in turn above were one repeat each at
+loads of 12 to 25 and spread from 66 to 135 s, so they do not measure the
+boot time. The W2 probe and the store do: 2.6 times faster on the
+fork-and-exec loop, a quarter of the compiles, and no reset of the code
+region. Fedora was not run: its boots go to emergency mode at these loads
+(C1's F1).
+
+- **F1.** The load page fault of windows 11 and 19 (above), at `next`
+  too. A later card can follow window 11 again with `--only 11` and the
+  leaf that the page table holds for the address.
+
+## Sources
+
+None beyond the design and the documentation of `vmlab-hv-tcg-jit`. No
+QEMU source was read (X1), no GPL emulator was used (X2).
