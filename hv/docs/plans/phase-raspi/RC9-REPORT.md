@@ -138,11 +138,13 @@ checks, for each image on each board:
 | 9. The agent answers, `vmlab exec` runs | The agent's handshake and every exec above, over the same wire as `vmlab exec` (RC8's e2e run is `vmlab exec` itself on the Pi 4B) | Holds on all three | Holds on all three | Holds on all three |
 | 10. Four cores online | `nproc` is 4 | Holds on all three | Holds on all three | Holds on all three |
 
-What RO7 asks of a person and the test does not do:
+Card #1563 adds the APT part of item 4 to `vm.raspi`. The e2e scenario
+waits for the agent on Raspberry Pi OS Lite on the Pi 4B, then requires
+`apt update` to exit zero through the lab's NAT. It uses the image's
+configured repositories and fails on any fetch error.
 
-- **`apt update`** (item 4) needs a way out of the lab, which an S1 test has
-  not. RC8's e2e scenario has the lab's NAT; this card did not run
-  `apt update` through it.
+What RO7 asks of a person and the RC9 test does not do:
+
 - **The desktop** (items 3 and 5) does not come up. The framebuffer of
   every desktop run shows the text console of tty1 (grey, green and blue
   on black). The Raspberry Pi OS kernel has no `simpledrm` (RU1,
@@ -246,5 +248,4 @@ Pi OS Lite on the Pi 4B) against the real board's:
 
 The desktop on the firmware framebuffer (an X11 session on `fbdev`, or the
 KMS phase of RQ3). The DWC2 on group B2 for Ubuntu on the CM4. The one
-power-off of Ubuntu on the CM4 that did not end. `apt update` through a
-lab's NAT, as an e2e step.
+power-off of Ubuntu on the CM4 that did not end.
