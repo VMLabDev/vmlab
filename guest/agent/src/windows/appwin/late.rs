@@ -79,6 +79,7 @@ static OLE_UNINITIALIZE: Late = Late::new("ole32.dll", c"OleUninitialize");
 static DO_DRAG_DROP: Late = Late::new("ole32.dll", c"DoDragDrop");
 static IL_CREATE_FROM_PATH: Late = Late::new("shell32.dll", c"ILCreateFromPathW");
 static IL_FREE: Late = Late::new("shell32.dll", c"ILFree");
+static IL_FIND_LAST_ID: Late = Late::new("shell32.dll", c"ILFindLastID");
 static SH_CREATE_DATA_OBJECT: Late = Late::new("shell32.dll", c"SHCreateDataObject");
 
 fn hresult(what: &str, hr: HRESULT) -> Result<(), String> {
@@ -249,9 +250,30 @@ pub fn il_free(id: *mut c_void) {
     }
 }
 
-/// `SHCreateDataObject` with no folder: `ids` are absolute item ids. Returns
-/// the interface `iid` as an owned raw pointer.
-pub fn sh_create_data_object(ids: &[*mut c_void], iid: &GUID) -> Result<*mut c_void, String> {
+/// `ILFindLastID`: the last, single-level id inside `id`, which it points
+/// into (not to be freed apart from `id`).
+pub fn il_find_last_id(id: *mut c_void) -> Result<*mut c_void, String> {
+    let f = IL_FIND_LAST_ID.get()?;
+    // SAFETY: the documented signature.
+    let f: unsafe extern "system" fn(*mut c_void) -> *mut c_void =
+        unsafe { std::mem::transmute(f) };
+    // SAFETY: an id from `il_create_from_path`.
+    let last = unsafe { f(id) };
+    if last.is_null() {
+        return Err("ILFindLastID found no id".into());
+    }
+    Ok(last)
+}
+
+/// `SHCreateDataObject` of the items `children` (single-level ids) in the
+/// folder `folder` (an absolute id). Absolute ids with no folder give an
+/// object with no format at all (C13). Returns the interface `iid` as an
+/// owned raw pointer.
+pub fn sh_create_data_object(
+    folder: *mut c_void,
+    children: &[*mut c_void],
+    iid: &GUID,
+) -> Result<*mut c_void, String> {
     let f = SH_CREATE_DATA_OBJECT.get()?;
     type Create = unsafe extern "system" fn(
         *const c_void,
@@ -264,12 +286,12 @@ pub fn sh_create_data_object(ids: &[*mut c_void], iid: &GUID) -> Result<*mut c_v
     // SAFETY: the documented signature.
     let f: Create = unsafe { std::mem::transmute(f) };
     let mut out = std::ptr::null_mut();
-    // SAFETY: `ids` live for the call; a valid IID and out pointer.
+    // SAFETY: the ids live for the call; a valid IID and out pointer.
     hresult("SHCreateDataObject", unsafe {
         f(
-            std::ptr::null(),
-            ids.len() as u32,
-            ids.as_ptr(),
+            folder,
+            children.len() as u32,
+            children.as_ptr(),
             std::ptr::null_mut(),
             iid,
             &mut out,
