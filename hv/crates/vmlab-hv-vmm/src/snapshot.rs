@@ -212,7 +212,9 @@ impl DeviceNode {
                 match sections.get(&key) {
                     Some(state) => dev.restore_state(state).map_err(|e| format!("{key}: {e}")),
                     None if matches!(self, DeviceNode::PersistentStorage(_)) => {
-                        log::info!("snapshot lacks storage section {key}; keeping current contents");
+                        log::info!(
+                            "snapshot lacks storage section {key}; keeping current contents"
+                        );
                         Ok(())
                     }
                     None => Err(format!("snapshot lacks section {key:?}")),

@@ -2228,7 +2228,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             .iter()
             .map(|block| DeviceNode::Resettable(block.clone())),
     );
-    nodes.push(DeviceNode::PersistentStorage(Arc::new(Mutex::new(test_disk))));
+    nodes.push(DeviceNode::PersistentStorage(Arc::new(Mutex::new(
+        test_disk,
+    ))));
     nodes.extend(
         files
             .iter()
