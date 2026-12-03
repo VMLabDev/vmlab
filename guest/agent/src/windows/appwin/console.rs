@@ -31,6 +31,7 @@ const SIGNALED: u32 = 0;
 struct Held {
     watch: Watch,
     job: Owned,
+    relay: thread::JoinHandle<()>,
 }
 
 pub struct Console {
@@ -46,11 +47,25 @@ pub fn open(
     events: mpsc::Sender<ConsoleEvent>,
 ) -> Result<Arc<dyn ConsoleApp>, String> {
     let job = manager::new_job()?;
+    let (lines_tx, lines) = mpsc::channel();
     // The watch goes first, so a window the program shows at once is served.
-    let watch = manager::watch(&job, events)?;
+    let watch = manager::watch(&job, lines_tx)?;
     let (process, _pid) = manager::launch_in_console(argv, cwd, &job)?;
+    let relay = thread::spawn(move || {
+        for line in lines {
+            let event = match line.record() {
+                None => continue,
+                Some(Ok(record)) => ConsoleEvent::Record(record),
+                Some(Err(why)) => ConsoleEvent::Failed(format!("the capture helper: {why}")),
+            };
+            let failed = matches!(event, ConsoleEvent::Failed(_));
+            if events.send(event).is_err() || failed {
+                return;
+            }
+        }
+    });
     Ok(Arc::new(Console {
-        held: Mutex::new(Some(Held { watch, job })),
+        held: Mutex::new(Some(Held { watch, job, relay })),
         process,
         closed: AtomicBool::new(false),
     }))
@@ -118,9 +133,11 @@ impl ConsoleApp for Console {
         // The watch goes before the job: the helper stops serving the
         // windows, then closing the job ends the programs.
         let mut held = self.held.lock().unwrap();
-        if let Some(Held { watch, job }) = held.take() {
+        if let Some(Held { watch, job, relay }) = held.take() {
             drop(watch);
             drop(job);
+            // Queue the watch's final drop replies before close returns.
+            let _ = relay.join();
         }
     }
 }

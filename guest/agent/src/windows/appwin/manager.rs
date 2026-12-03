@@ -43,7 +43,6 @@ use windows_sys::Win32::System::Threading::{
     TerminateProcess, WaitForSingleObject,
 };
 
-use crate::app::ConsoleEvent;
 use crate::appwin::drops::PendingDrops;
 use crate::appwin::lines::{FromHelper, ToHelper};
 use crate::clipboard::{NO_DESKTOP_LOGON, helper::PIPE_SECURITY, token_failure};
@@ -126,7 +125,7 @@ impl Drop for Running {
 
 struct Session {
     pid: u32,
-    events: mpsc::Sender<ConsoleEvent>,
+    events: mpsc::Sender<FromHelper>,
     token: Arc<Owned>,
     folder: Option<String>,
     pending: PendingDrops,
@@ -134,13 +133,7 @@ struct Session {
 
 impl Session {
     fn reply(&self, msg: &FromHelper) {
-        if let Some(record) = msg.record() {
-            let event = match record {
-                Ok(record) => ConsoleEvent::Record(record),
-                Err(why) => ConsoleEvent::Failed(format!("the capture helper: {why}")),
-            };
-            let _ = self.events.send(event);
-        }
+        let _ = self.events.send(msg.clone());
     }
 
     fn cancel_drops(&mut self, reason: &str) {
@@ -150,9 +143,7 @@ impl Session {
                 as_console_user(&self.token, || remove_staged_files(folder, &paths));
             }
         }) {
-            if let Some(Ok(record)) = msg.record() {
-                let _ = self.events.send(ConsoleEvent::Record(record));
-            }
+            let _ = self.events.send(msg);
         }
         if let Some(folder) = folder {
             as_console_user(&self.token, || super::helper::remove_drop_folder(&folder));
@@ -491,7 +482,7 @@ pub fn launch_in_console(
 /// Serves the windows of `job`'s processes, starting the helper when none
 /// runs in the current console session. The helper's lines for the session
 /// arrive on `events`.
-pub fn watch(job: &Owned, events: mpsc::Sender<ConsoleEvent>) -> Result<Watch, String> {
+pub fn watch(job: &Owned, events: mpsc::Sender<FromHelper>) -> Result<Watch, String> {
     let (helper_process, pid) = ensure_helper()?;
     let mut inner = state().lock().unwrap();
     let token = inner
