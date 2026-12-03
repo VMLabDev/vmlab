@@ -2025,7 +2025,10 @@ fn the_control_socket_unplugs_and_plugs_the_adapter_and_the_port_controller_inte
         !xhci.lock().port_free(INPUT_HUB_ROOT_PORT),
         "the hub stays in its root port"
     );
-    assert!(xhci.lock().has_keyboard(), "the keyboard stays behind the hub");
+    assert!(
+        xhci.lock().has_keyboard(),
+        "the keyboard stays behind the hub"
+    );
     assert!(events.lock().contains(&Event::DeviceDeleted {
         id: "typec0".into()
     }));
