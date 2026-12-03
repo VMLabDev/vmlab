@@ -7802,14 +7802,6 @@ mod tests {
     // add x0, x0, #1 ; subs x1, x1, #1 ; b.ne -8
     const LOOP: [u32; 3] = [0x9100_0400, 0xf100_0421, 0x54ff_ffc1];
 
-    /// 3e card J7: a store of compiled code into a page that another CPU
-    /// holds code of waits for that CPU (J7c). An invalidation of the TLB
-    /// that the waiting CPU takes then ends its chained run, so that the
-    /// next run empties the jump cache; without one the run goes on. The
-    /// other CPU is a thread that answers the mailbox: it posts
-    /// `TLBI VMALLE1IS` while the store waits, with the kick of the post
-    /// sent to another seat, waits until it was taken, and then takes the
-    /// code mail.
     /// E9 of phase asahi: the syndrome of the access of a fault of stage 2,
     /// for the plain loads and stores of one register only.
     #[test]
@@ -7844,6 +7836,21 @@ mod tests {
         }
     }
 
+    /// 3e card J7: a store of compiled code into a page that another CPU
+    /// holds code of waits for that CPU (J7c). An invalidation of the TLB
+    /// that the waiting CPU takes then ends its chained run, so that the
+    /// next run empties the jump cache; without one the run goes on. The
+    /// other CPU is a thread that answers the mailbox: it posts
+    /// `TLBI VMALLE1IS` while the store waits, with the kick of the post
+    /// sent to another seat, waits until it was taken, and then takes the
+    /// code mail.
+    ///
+    /// Card #1580: the translations of the first run post `CodePage` mail
+    /// to CPU 1, which does not run then and so is not waited for. That
+    /// mail is taken before the thread starts: else the thread can take it
+    /// before the store posts the code mail. The thread hands its mail back
+    /// and leaves its loop, so that a wrong mail fails the test and does
+    /// not leave CPU 0 waiting for a CPU that is gone.
     #[test]
     fn a_tlbi_taken_while_a_store_waits_ends_the_chained_run() {
         use crate::shootdown::{Invalidation, Shootdown};
@@ -7860,6 +7867,8 @@ mod tests {
             // Compiled and linked, with the page of the store unwatched.
             assert_eq!(cpu.run(200), Stop::Budget);
             let before = cpu.jit_counts().compiled_runs;
+            // The CodePage mail of those translations.
+            assert!(shootdown.take(1).is_some_and(|mail| !mail.code));
             // The other CPU translated code in the page and runs.
             assert!(cpu.memory.watch_code(PAGE).is_some());
             shootdown.set_running(1, true);
@@ -7880,11 +7889,14 @@ mod tests {
                             std::hint::spin_loop();
                         }
                     }
-                    assert!(shootdown.take(1).is_some_and(|mail| mail.code));
+                    let mail = shootdown.take(1);
+                    shootdown.set_running(1, false);
+                    mail
                 }
             });
             assert_eq!(cpu.run(2000), Stop::Budget);
-            other.join().unwrap();
+            let mail = other.join().unwrap();
+            assert!(mail.is_some_and(|mail| mail.code), "the code mail");
             assert_eq!(cpu.jit_counts().machine.code_mails, 1);
             cpu.jit_counts().compiled_runs - before
         };

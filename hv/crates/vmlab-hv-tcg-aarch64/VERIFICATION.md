@@ -4660,3 +4660,32 @@ exceptions agreed, the same with `VMLAB_HV_JIT=1`. Logs on helios under
   2,498 and 2,713. The images have no barrier, and the rows do not move
   beyond their spread. The rows of a Debian boot, which runs barriers,
   are in the report of the card.
+
+## Card #1580 (2026-12-03): the TLBI-while-store test hung once under load
+
+- **The finding.** `exec::tests::a_tlbi_taken_while_a_store_waits_ends_the_chained_run`
+  hung once in a full `just ci::check` under load (review of card #1577,
+  N3), and passed alone and in the rerun.
+- **The cause.** The test, not the core. The first run of the test,
+  `cpu.run(200)`, translates its block and so posts
+  `Invalidation::CodePage` to CPU 1 (H11c). CPU 1 does not run then, so
+  CPU 0 does not wait, and that mail stays in the mailbox of CPU 1. The
+  helper thread that plays CPU 1 waits for `has_mail(1)` as its sign that
+  the store waits, finds it true at once, and takes the mail. When it
+  takes it before the store of `cpu.run(2000)` posts the code mail, as a
+  descheduled main thread allows, the mail has no `code` flag: the
+  assertion in the thread panics, CPU 1 stays running with the code mail
+  pending, and CPU 0 waits for it in `broadcast` for ever. The ordering of
+  the core is right: a wait of CPU 0 takes the mail of CPU 0
+  (`take_mail` in the loop of `broadcast`), so a TLBI of another CPU is
+  not lost.
+- **The proof of the cause.** On helios, the test with a 100 ms sleep
+  after the spawn of the thread (not committed): on `next` (e09b290b8) the
+  thread panicked at `take(1).is_some_and(|mail| mail.code)` and the test
+  hung until it was killed after 20 s. With the fix it passes in 0.2 s.
+- **The fix.** The test takes the `CodePage` mail of the first run before
+  the thread starts, and asserts that it is there and is not code mail.
+  The thread hands back the mail it takes and leaves its loop
+  (`set_running(1, false)`), and the main thread asserts on that mail
+  after the join: a wrong mail now fails the test and does not hang it.
+  The core is unchanged.
