@@ -1,6 +1,6 @@
 """A Raspberry Pi 4B machine (phase raspi RC8): a template built from the
 published Raspberry Pi OS Lite image, a lab VM on it that reaches agent
-readiness through the board's UART, and `vmlab exec` on it.
+readiness through the board's UART, and `apt update` through the lab's NAT.
 
 The template build fetches the image (about 500 MiB), writes the agent's
 first-boot files to its boot partition and boots it on vmlab-hv's emulator
@@ -39,6 +39,15 @@ def exercise(h, lab) -> bool:
         if cores != "4":
             raise ScenarioFailed(f"nproc gave {cores!r}")
         h.log.write(f"[raspi] {model.strip(chr(0)).strip()}, {cores} cores, on vmlab-hv\n")
+        # The UART agent can answer before the guest installs its DHCP route.
+        h.wait_until(
+            lambda: h.vmlab("exec", "pi", "--", "ip", "-4", "route", "show", "default", cwd=lab).out.strip(),
+            what="the Pi's IPv4 default route from DHCP",
+        )
+        # The Lite image has limited disk space. Fetch package indexes without
+        # translation indexes, and fail even on transient fetch errors.
+        h.vmlab("exec", "pi", "--", "apt", "-o", "Acquire::Languages=none",
+                "-o", "APT::Update::Error-Mode=any", "update", cwd=lab)
         return True
     finally:
         h.vmlab("down", cwd=lab, check=False, timeout=300)
@@ -50,4 +59,4 @@ def run(h):
         return
     with h.lab("raspi") as lab:
         h.check(FEATURE, lambda: exercise(h, lab),
-                "template from the published image, agent readiness on the board's UART, exec")
+                "template from the published image, agent readiness on the board's UART, apt update through NAT")

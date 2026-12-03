@@ -297,6 +297,7 @@ pub mod b1 {
     /// The MPHI, the second register range of the USB node (RC12).
     pub const MPHI: u64 = 0x3f00_6000;
     pub const DMA: u64 = 0x3f00_7000;
+    pub const ASB: u64 = 0x3f00_a000;
     pub const ARMCTRL: u64 = 0x3f00_b200;
     pub const MAILBOX: u64 = 0x3f00_b880;
     pub const PM: u64 = 0x3f10_0000;
@@ -339,6 +340,7 @@ pub mod b1 {
 pub const B1_DEVICES: &[(u64, u64)] = &[
     (b1::SYSTEM_TIMER, systimer::SIZE),
     (b1::DMA, dma::SIZE),
+    (b1::ASB, 0x100),
     (b1::ARMCTRL, armctrl::SIZE),
     (b1::MAILBOX, mailbox::SIZE),
     (b1::PM, pm::SIZE),
@@ -1938,6 +1940,14 @@ pub fn assemble(
         on_bus(base, size, file.clone())?;
         files.push(file);
     }
+    // Older B1 snapshots predate the ASB block and restore its reset state.
+    let b1_asb = if !is_b2(board) && !is_b3(board) {
+        let asb = Arc::new(Mutex::new(RegisterFile::new(Kind::Asb, 0x100, &[])));
+        on_bus(b1::ASB, 0x100, asb.clone())?;
+        Some(asb)
+    } else {
+        None
+    };
 
     // The RNG of group B1, which `/dev/hwrng` reads: the first boot of
     // Raspberry Pi OS takes its new disk ID from it (RC13).
@@ -2073,6 +2083,10 @@ pub fn assemble(
             DeviceNode::Plain(mmcnr.clone()),
         ]);
         nodes.extend(files.iter().map(|file| DeviceNode::Plain(file.clone())));
+        if let Some(asb) = b1_asb {
+            nodes.push(DeviceNode::NewResettable(asb.clone()));
+            files.push(asb);
+        }
         if let Some(sdhost) = &sdhost {
             nodes.push(DeviceNode::Plain(sdhost.clone()));
         }

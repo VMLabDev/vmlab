@@ -3284,3 +3284,217 @@ is 0.01 to 0.02 % against 0.08 to 0.16 %.
 
 None beyond the design. No QEMU source was read (X1), no GPL emulator was
 used (X2).
+
+# Phase 3c card C8 (#1550): measure again
+
+Row C8 of `../../docs/plans/phase-3c-riscv64-speed/DESIGN.md`: the
+profile of W1 and W2 again, the full bench suite at 1 and 4 vCPUs against
+QEMU, and the design's update (its section 9 and Q4). All numbers come
+from helios (Ryzen 9 9950X, QEMU 11.1.3) on 2026-12-03 between 21:50 and
+22:44, with the bench pin of #1205 (no `--cpus`) and one VM at a time,
+at a load average of 7 to 17 of 32 threads (the quietest window of the
+3c cards). Build: `next` at `8c083f96`, which holds C2 to C6. C7 (#1549)
+was not merged when this card measured, so **every row here is without
+C7**. Work folder `/home/vmlab/src/stc/b1550`, script `run.sh` there
+(the steps below).
+
+## What the card holds
+
+No code of the core changed. The tools of the design's `measure/`:
+
+- `jitwin.py` (new): the counts of C1's JIT line over a window of a run,
+  the difference of two periodic lines of a vCPU. It replaces
+  `probe.patch` and `probesum.py`, whose counters C1 made product code.
+- `rvclass.py`: the store (`exec/store.rs`, C5), the counts
+  (`exec/stats.rs`, C1) and the translator (`Translator`, C6) are classed
+  with the loop, `run_compiled` and translation, as the code they came out
+  of was.
+
+## W1 again: the three boots (the proof of the row)
+
+`measure/drive.sh` with the release build of `8c083f96` built with line
+tables and frame pointers, `ipraw` on the vCPU thread, one vCPU, 2 GiB,
+the boot suite with the W2 probe after it, one run per template. The
+counts are those of `jitwin.py` from the launch to vCPU 0's last line
+before agent ready (at most 10^9 instructions short of it). Before:
+C1's counts and W1 of the design (the same counts on the code before C2).
+
+| | debian-13 | fedora-42 | ubuntu-24.04 |
+|---|---|---|---|
+| Boot to agent ready, this build (s) | 46.5 | 100.3 | 86.9 |
+| before (C1, W1) | 62.6, 79.0 | 136.4, 154.0 | 132.9, 113.0 |
+| Instructions in the window | 20.00 G | 34.00 G | 34.00 G |
+| Translations | 3.21 M (5.15 M) | 4.16 M (7.52 M) | 4.14 M (7.36 M) |
+| of them aliases | 0.14 % (32.6 %) | 0.33 % (42.3 %) | 0.21 % (41.3 %) |
+| Translation time | 3.33 s (7.18 s) | 5.20 s (12.35 s) | 5.21 s (12.04 s) |
+| Compiles, and their time | 623 k, 0.85 s (2.74 M, 3.73 s) | 962 k, 1.41 s (5.02 M, 7.38 s) | 862 k, 1.24 s (4.79 M, 7.03 s) |
+| Blocks run by the interpreter (instructions) | 2.58 M (20.4 M) | 3.26 M (37.0 M) | 3.30 M (28.0 M) |
+| Resets of the code region | 0 | 2 | 2 |
+| Store at the end of the window | 597 k blocks, 390 MB, 1 turn | 660 k, 428 MB, 2 turns | 580 k, 377 MB, 2 turns |
+| Runs of compiled code | 23.4 M (42.6 M) | 46.6 M (84.8 M) | 32.9 M (62.4 M) |
+| Jump-cache hits, misses served | 531 M, 21.8 M | 1,026 M, 75.0 M | 870 M, 41.1 M |
+| Fast TLB misses / inline accesses | 1.09 % (1.6 %) | 1.33 % (2.1 %) | 0.89 % (1.5 %) |
+| Fast TLB drops: level, all, page, SUM | 56 k, 11 k, 431 k, 639 k | 475 k, 3.2 k, 887 k, 701 k | 120 k, 1.8 k, 566 k, 525 k |
+| Stops at a block head: CSR, `sfence.vma`, other | 8.00 M, 0.41 M, 0.03 M | 17.46 M, 0.31 M, 0.08 M | 11.85 M, 0.07 M, 0.04 M |
+| Stops at a block end: CSR, `mret`/`sret`, `ecall` | 7.54 M, 0.39 M, 0.29 M | 16.48 M, 1.06 M, 0.72 M | 10.82 M, 0.76 M, 0.59 M |
+| SBI timer calls | 18.2 k | 158 k | 39.2 k |
+
+The share of the samples, in the classes of the design's W1 (the boot
+window, from the launch to agent ready):
+
+| Class | debian-13 | fedora-42 | ubuntu-24.04 | before (W1) |
+|---|---|---|---|---|
+| Compiled code | 51.4 % | 50.5 % | 58.1 % | 40 to 46 % |
+| Translation and compile | 14.5 % | 12.0 % | 11.5 % | 15 % |
+| Round trips to the Rust loop | 15.1 % | 16.0 % | 13.3 % | 12 to 13 % |
+| Fast TLB misses | 11.3 % | 13.3 % | 10.7 % | 12 to 15 % |
+| Jump-cache misses served from the store | 1.4 % | 1.8 % | 1.6 % | 4 to 6 % |
+| Other | 6.2 % | 6.4 % | 4.9 % | 10 % |
+| Samples | 41,793 | 96,727 | 82,196 | |
+
+- The leaf functions above 2 % of a boot: `run_compiled` (3.6 to 4.8 %),
+  `thunk` (2.7 to 3.6 %), `Mmu::translate` (2.4 to 2.8 %) and
+  `Store::get` with its hash probe and its closure (4.3 to 5.4 %, three
+  lines of the profile). Inside translation and compile, the compile is
+  the larger part: 8.0 to 9.6 % of a boot against 3.0 to 4.3 % for
+  decode, lift and lowering.
+- The aliases are gone (C4), the fast TLB drops by level are an eighth to
+  a fortieth of what they were and the drops of everything a fortieth
+  or less (C3), the zero-instruction blocks of the interpreter are gone (C2).
+- What the interpreter still runs: 2.58 to 3.30 M blocks of **one**
+  instruction a boot, and they are almost all the translations of a boot
+  that are not compiles (Debian: 3.21 M translations less 0.62 M compiles
+  is 2.58 M). A block is not kept when its page is not uniform for PMP or
+  its instruction crosses a page (`run_block`, `Translated::keep`), and a
+  block that is not kept is translated again at every run. The line does
+  not count the two causes apart. They are 80 % of the translations of a
+  boot.
+- The code region of the JIT (256 MiB) resets twice in a Fedora and an
+  Ubuntu boot, while the store (a budget of 256 MiB of blocks a
+  generation, C5) keeps its blocks: after a reset each block of the store
+  is compiled again at its next run.
+
+## W2 again: the fork-and-exec loop
+
+The probe of the same three runs. The window is vCPU 0's last line at or
+before the probe's first mark and its first line at or after the last
+mark, so it is wider than the probe by a few seconds.
+
+| | debian-13 | fedora-42 | ubuntu-24.04 |
+|---|---|---|---|
+| `/bin/true` x400, `ls /` x200 (s, guest clock) | 9, 4 | 20, 8 | 34, 9 |
+| before (C1, W2) | 25, 14; 22, 15 | 34, 19; 35, 20 | 34, 13; 51, 13 |
+| Window (s), probe (s) | 18.6, 13.0 | 37.1, 28.6 | 53.0, 43.4 |
+| Instructions | 3.00 G | 5.00 G | 7.00 G |
+| Translations | 612 k (3.97 M) | 733 k (4.27 M) | 1.31 M (4.25 M) |
+| of them aliases | 0.5 % (85.5 %) | 0.9 % (83.8 %) | 2.5 % (81.9 %) |
+| Translation, compile time (s) | 0.84, 0.25 (8.29, 6.18) | 1.20, 0.37 (9.12, 7.19) | 2.09, 1.00 (8.47, 6.63) |
+| Compiles | 174 k (4.16 M) | 233 k (4.78 M) | 722 k (4.56 M) |
+| Resets of the code region | 1 | 1 | 4 |
+| Fast TLB misses / inline accesses | 1.6 % (3.2 %) | 2.8 % (4.5 %) | 3.9 % (5.2 %) |
+
+| Class | `/bin/true` debian | fedora | ubuntu | `ls /` debian | fedora | ubuntu |
+|---|---|---|---|---|---|---|
+| Compiled code | 48.6 % | 39.4 % | 43.8 % | 49.9 % | 46.5 % | 45.7 % |
+| Translation and compile | 10.8 % | 12.2 % | 10.6 % | 10.6 % | 9.1 % | 9.6 % |
+| Round trips to the Rust loop | 15.8 % | 22.0 % | 19.9 % | 16.1 % | 17.8 % | 17.4 % |
+| Fast TLB misses | 14.4 % | 15.7 % | 15.8 % | 12.9 % | 16.0 % | 17.4 % |
+| Jump-cache misses served | 3.3 % | 3.5 % | 3.9 % | 3.5 % | 3.4 % | 4.0 % |
+| Other | 7.2 % | 7.2 % | 6.0 % | 7.1 % | 7.2 % | 5.9 % |
+
+- Translation with compile was 18 to 29 % of the loop's samples (W2) and
+  is 9 to 12 %. The loop's largest machinery classes are now the round
+  trips (`Store::get` with its hash probe is 7.2 to 7.7 % of `/bin/true`) and the fast
+  TLB misses.
+- Ubuntu's `/bin/true` loop is the slowest and the only one that did not
+  get shorter in step with the others: its window compiles 722 k blocks
+  for 1.31 M translations and resets the code region four times, so most
+  of its compiles are of blocks that the store kept and the region
+  dropped. The fast TLB filled 34 M entries for its 88 M misses.
+
+## The rows against QEMU (full suite)
+
+`bench/run.py --arch riscv64 --guest debian-13 --suite full --vcpus 1,4
+--repeats 3`, vmlab-hv (`--hv-bin`, the plain release build of
+`8c083f96`, JIT on) and QEMU (`--qemu-cpu` with the CPU of 3b:M2), one
+after the other, recorded in `bench/history/riscv64.jsonl`. Seconds,
+median of three, with the repeats:
+
+| Workload | vCPUs | vmlab-hv | QEMU | Ratio | C10's ratio |
+|---|---|---|---|---|---|
+| boot_to_agent_ready | 1 | 46.31 (51.02, 46.26, 46.31) | 26.75 (27.00, 26.32, 26.75) | 1.73 | 2.1 (66.0, 31.0) |
+| sha256_256M | 1 | 5.66 (5.66, 5.34, 5.79) | 3.03 (3.31, 3.03, 3.03) | 1.87 | 1.8 |
+| xz_9_32M | 1 | 12.05 (10.78, 14.06, 12.05) | 7.21 (6.92, 7.21, 7.34) | 1.67 | 1.4 |
+| boot_to_agent_ready | 4 | 33.82 (76.18, 32.45, 33.82) | 16.87 (16.85, 18.49, 16.87) | 2.00 | 2.1 (36.3, 16.9) |
+| sha256_256M | 4 | 5.32 (5.32, 5.10, 6.15) | 2.99 (3.04, 2.99, 2.89) | 1.78 | 2.0 |
+| xz_9_32M | 4 | 10.14 (9.69, 11.16, 10.14) | 7.13 (7.13, 7.20, 7.09) | 1.42 | 1.4 |
+
+- The boot at one vCPU went from 66.0 s (C10) to 46.3 s, 30 % shorter;
+  QEMU's from 31.0 to 26.8 s at this quieter hour, so the ratio went from
+  2.1 to 1.73. At four vCPUs the boot went from 36.3 to 33.8 s, 7 %, and
+  the ratio from 2.1 to 2.0.
+- sha256 and xz did not change beyond their spread (sha256 5.63 to 5.66
+  s, xz 10.27 to 12.05 s with a spread of 3.3 s): they run in compiled
+  code, which no 3c card changed (the design's K6).
+- The first four-vCPU repeat (76.18 s) is 2.3 times the other two. The
+  host's load rose from 11 to 13 during it; the guest's serial log shows
+  no error. It is in the median's row as run.
+
+## The boot rows and the probe against QEMU
+
+`bench/run.py --backend vmlab-hv --suite boot --timeout-scale 3 --repeats
+3`, the plain release build, recorded in `bench/history/riscv64.jsonl`
+(the rows that C1 asked for at one vCPU and Debian at two, and the Fedora
+and two-vCPU rows that C3 left out):
+
+| Template | vCPUs | Boot to agent ready (s) | Median | boot_mips (median) | Before |
+|---|---|---|---|---|---|
+| debian-13 | 1 | the full suite above | 46.31 | | 62.6 (C1) |
+| fedora-42 | 1 | 105.88, 133.69, 120.20 | 120.20 | 291 | 136.4, 138.7 and one emergency mode, no row (C1) |
+| ubuntu-24.04 | 1 | 92.25, 121.47, 85.51 | 92.25 | 379 | 132.9 (C1) |
+| debian-13 | 2 | 37.60, 36.20, 36.35 | 36.35 | 575 | 48.8 (C1) |
+
+The probe of W2 after a boot, one run of each template on vmlab-hv (the
+plain release build) and on QEMU (the CPU of 3b:M2), not recorded in the
+history (C1's reason: `check.py` would take a probe run as the baseline
+of a boot). The loop times are the guest's clock, ±1 s each.
+
+| Template | vmlab-hv: boot (s), `/bin/true` x400, `ls /` x200 | QEMU: boot, `/bin/true`, `ls /` | Ratio of the loops | M2's ratio of the loops |
+|---|---|---|---|---|
+| debian-13 | 48.26, 7, 3 | 28.18, 5, 3 | 1.4, 1.0 | 7 to 9, 7.5 to 8 |
+| fedora-42 | 101.70, 17, 7 | 56.23, 10, 4 | 1.7, 1.8 | 3.5 to 8.3, 2.9 to 3.4 |
+| ubuntu-24.04 | 137.32, 13, 15 | 54.33, 15, 4 | 0.9, 3.8 | 4.3 to 5.3, 2.6 to 3 |
+
+- The loops were 7 to 9 times QEMU's time on Debian (M2b) and are 1.0 to
+  1.4 times now; on Fedora 1.7 to 1.8 times. QEMU's own Debian loops took
+  5 and 3 s here against 3 and 2 s in M2: the clock of one-second steps
+  and the host move them by that much.
+- Ubuntu's two vmlab-hv runs disagree: 34 and 9 s in the sampled run
+  (W2 above) and 13 and 15 s in this one, which ran on a pin that
+  `reserve_cores` called `loaded` (9-10,25-26) and booted in 137 s
+  against 86.9 to 121.5 s in the other runs. One run each is no
+  measurement of Ubuntu's loop; K9 of the design (the resets of the code
+  region in its window) is what the counts show.
+- **F1.** The first vmlab-hv Ubuntu probe run went to emergency mode at
+  22:34 (`Timed out waiting for device /dev/disk/by-label/BOOT`, then
+  `boot.mount`, `boot-efi.mount` and `local-fs.target`) at a load average
+  of 10 to 16, the design's R6 and C1's F1. The script stopped it after
+  180 s (it watches the serial log for the emergency target, so C1's F2
+  did not hold the bench for the deadline) and the run above is the
+  second. R6's count for this card, of the vmlab-hv boots that ran to
+  agent ready or to emergency mode: 1 of 17 at one vCPU, 0 of 3 at two,
+  0 of 3 at four.
+- **F2.** All 18 rows say `"dirty": true`: the sampled runs before them
+  appended their own rows to the history file of the same checkout (the
+  only change in it; C5's case). Those 3 rows and the 7 rows of the probe
+  runs are not in the committed history. The code built and run is that
+  of `8c083f96`.
+- **F3.** The first attempt of the vmlab-hv full suite stopped in its
+  second repeat and the script ran the configuration again from the
+  start: the script does so only when the bench reports that it lost its
+  VM slot to another card. The rows above are the second attempt's.
+
+## Sources
+
+None beyond the design and the documents of the bench. No QEMU source was
+read (X1), no GPL emulator was used (X2).

@@ -49,7 +49,18 @@ class ScenarioScopeTests(unittest.TestCase):
     def test_default_vmlab_scope_reports_phase_4_results(self):
         h = self.new_harness("vmlab")
         phase_4 = {feature for feature, phase in PHASES.items() if phase == "4"}
-        self.assertEqual(len(phase_4), 9)
+        self.assertEqual(phase_4, {
+            "vm.hw.floppy",
+            "vm.media.floppy",
+            "share.smb1",
+            "vm.legacy.freedos",
+            "vm.legacy.windows98",
+            "vm.legacy.windows7",
+            "vm.legacy.templeos",
+            "vm.legacy.server2016",
+            "vm.raspi",
+            "vm.asahi",
+        })
         for feature in phase_4:
             with self.subTest(feature=feature):
                 h.vms_here = h.vms_follow({feature})

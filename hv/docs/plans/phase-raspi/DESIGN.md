@@ -503,7 +503,8 @@ x86_64 host.
   2. The root file system mounts from the SD card and first boot resizes it.
   3. A login prompt comes on the serial console and on the framebuffer.
   4. The network interface gets an address from the lab's DHCP and `apt
-     update` runs.
+     update` runs. The `raspi` e2e scenario covers the APT step on Raspberry
+     Pi OS Lite on the Pi 4B through the lab's NAT.
   5. The keyboard types at the framebuffer console and the pointer moves on
      the desktop.
   6. `vcgencmd get_throttled` and `cat /proc/cpuinfo` answer, with the board
