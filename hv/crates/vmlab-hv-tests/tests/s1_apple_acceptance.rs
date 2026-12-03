@@ -689,7 +689,8 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
     let hpm_irqs = "grep -e 0-0038 /proc/interrupts || true";
     let irqs_before = ok(&mut agent, hpm_irqs);
     let leases_before = number(&ok(&mut agent, &leases));
-    let host = "ls -d /sys/bus/platform/devices/382280000.usb/xhci-hcd.*.auto";
+    // The platform bus symlink disappears before the driver is removed.
+    let host = "ls -d /sys/devices/platform/soc/382280000.usb/xhci-hcd.*.auto";
     ok(&mut agent, host);
     call(
         &mut run.control,
