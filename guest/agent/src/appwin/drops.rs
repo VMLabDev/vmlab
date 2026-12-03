@@ -25,7 +25,7 @@ impl<T> Default for DropQueue<T> {
 
 impl<T> DropQueue<T> {
     /// A new drop on window `id`: given back to start now when none runs,
-    /// else kept, and `None` with the window whose drop runs.
+    /// else kept, and `Err` with the window whose drop runs.
     pub fn arrive(&mut self, id: u64, drop: T) -> Result<(u64, T), u64> {
         match self.running {
             None => {
