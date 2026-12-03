@@ -30,7 +30,7 @@ pub mod pmp;
 pub mod state;
 pub mod trap;
 
-pub use exec::{Cpu, Exit, JitCounts, JitDefect, Unknown};
+pub use exec::{Cpu, DEFAULT_STORE_BUDGET, Exit, JitCounts, JitDefect, Unknown};
 pub use lift::Stop;
 pub use state::{Privilege, State};
 pub use trap::{Exception, Lines, Trap};

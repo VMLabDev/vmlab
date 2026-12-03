@@ -177,8 +177,8 @@ fn the_kernel_starts_at_el1_on_a_cortex_a72_with_the_tree_in_x0() {
     program.push([asm::mrs(5, CNTFRQ_EL0)]);
     program.expect(5, super::COUNTER_FREQUENCY);
     // A peripheral that the machine does not model reads 0 (T3): the
-    // DWC2 of the USB-C port.
-    program.load(5, 0xfe98_0040);
+    // HEVC decoder (RQ1).
+    program.load(5, 0xfeb0_0000);
     program.expect(5, 0);
     program.print("pi4b\n");
     let desc = description(dir.path(), 1, 1024, &program.finish());
@@ -363,16 +363,17 @@ fn the_map_says_which_devices_the_machine_has() {
     assert!(super::models(map::UART0 + 0x18));
     assert!(super::models(map::MAILBOX + 0x38));
     assert!(super::models(map::GICC + 0x1000));
-    // The EMMC2 is there (RC2); the DWC2 comes with a later card; RAM is
-    // no device.
+    // The EMMC2 is there (RC2), and the DWC2 (card #1562); RAM is no
+    // device, nor the HEVC decoder (RQ1).
     assert!(super::models(map::EMMC2 + 0x24));
+    assert!(super::models(map::DWC2 + 0x440));
     // GENET (RC6), its MDIO controller at 0xe14 and its DMA rings too.
     assert!(super::models(map::GENET + 0xe14));
     assert!(super::models(map::GENET + 0x4c00));
     // The PCIe host and its window are there (RC5).
     assert!(super::models(map::PCIE + 0x4068));
     assert!(super::models(map::PCIE_WINDOW + 0x1000));
-    assert!(!super::models(0xfe98_0000));
+    assert!(!super::models(0xfeb0_0000));
     assert!(!super::models(0x1000));
 }
 
@@ -1192,6 +1193,95 @@ fn the_cm4_has_the_socs_xhci_where_its_tree_says_and_the_pi_4b_has_not() {
     program.load(5, map::SOC_XHCI).expect(5, 0).print("t3\n");
     let (reason, log) = run(&description(dir.path(), 1, 2048, &program.finish()));
     assert_eq!(log, "t3\n");
+    assert_eq!(reason, OFF);
+}
+
+/// Card #1562: the SoC's DWC2 of group B2, at `usb@7e980000` of the tree,
+/// answers the identity of the model of RC12, has its root port powered and
+/// empty on a Pi 4B, and drives SPI 73 of the GIC (interrupt ID 105) while
+/// the connection change it has from reset is unmasked and its global
+/// interrupt is enabled.
+#[test]
+fn the_dwc2_of_the_pi_4b_answers_and_raises_spi_73() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = 32 + u64::from(map::DWC2_SPI);
+    let pending = map::GICD + 0x200 + id / 32 * 4;
+    let mut program = Program::new();
+    program
+        .load(5, map::DWC2 + 0x40)
+        .expect(5, 0x4f54_294a)
+        .load(5, map::DWC2 + 0x440)
+        .expect(5, 0x1000)
+        .load(5, pending)
+        .expect(5, 0)
+        .store(map::DWC2 + 0x18, 1 << 28)
+        .store(map::DWC2 + 0x08, 1)
+        .load(5, pending)
+        .expect(5, 1 << (id % 32))
+        .store(map::DWC2 + 0x08, 0)
+        .load(5, pending)
+        .expect(5, 0)
+        .print("dwc2\n");
+    let desc = description(dir.path(), 1, 2048, &program.finish());
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "dwc2\n");
+    assert_eq!(reason, OFF);
+}
+
+/// Card #1562: the CM4's one USB port, with the IO board's hub and the
+/// keyboard and the tablet behind it, is on the host that the tree of the
+/// boot turns on. Ubuntu's `dtoverlay=dwc2,dr_mode=host` puts it on the
+/// DWC2, whose root port then has a device; Raspberry Pi OS's `otg_mode=1`
+/// on the SoC's xHCI; a tree with neither keeps it on the xHCI. A reset
+/// runs the stage again and moves it with the new tree.
+#[test]
+fn the_cm4s_usb_port_is_on_the_host_that_its_tree_turns_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("sd.img");
+    let mut program = Program::new();
+    // The root port of the DWC2: powered, a device connected.
+    program.load(5, map::DWC2 + 0x440);
+    program.push(asm::load(6, 0x1001));
+    program.push([asm::and(5, 5, 6)]);
+    program.expect(5, 0x1001).print("port\n");
+    let kernel = asm::bytes(&program.finish());
+    let tree = pi4_tree();
+    let overlay = vmlab_hv_firmware::raspi::testing::dwc2_overlay();
+    let card = |config: &str| {
+        let bytes = build(
+            &[
+                ("kernel8.img", &kernel),
+                ("bcm2711-rpi-cm4.dtb", &tree),
+                ("overlays/dwc2.dtbo", &overlay),
+                ("config.txt", config.as_bytes()),
+            ],
+            FatKind::Fat32,
+            Table::Mbr,
+        );
+        std::fs::write(&image, bytes).unwrap();
+    };
+    let hosts = |assembled: &crate::virt::Assembled| {
+        (
+            assembled.shared.xhci.lock().is_some(),
+            assembled.shared.dwc2.lock().is_some(),
+        )
+    };
+    card("dtoverlay=dwc2,dr_mode=host\n");
+    let desc = on_board(firmware_description(dir.path(), 1, &image), RaspiBoard::Cm4);
+    let assembled = super::assemble(&desc, super::Options::default()).unwrap();
+    assert_eq!(hosts(&assembled), (false, true), "dtoverlay=dwc2: the DWC2");
+    card("otg_mode=1\n");
+    assembled.reset().unwrap();
+    assert_eq!(hosts(&assembled), (true, false), "otg_mode=1: the xHCI");
+    card("");
+    assembled.reset().unwrap();
+    assert_eq!(hosts(&assembled), (true, false), "neither: the xHCI");
+    drop(assembled);
+
+    // The guest of Ubuntu's tree finds the hub on the DWC2's root port.
+    card("dtoverlay=dwc2,dr_mode=host\n");
+    let (reason, log) = run(&desc);
+    assert_eq!(log, "port\n");
     assert_eq!(reason, OFF);
 }
 
