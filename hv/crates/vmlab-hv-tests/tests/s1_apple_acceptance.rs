@@ -509,10 +509,7 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
 }
 
 #[test]
-#[cfg_attr(
-    vmlab_ci_no_host_assets,
-    ignore = "requires the Fedora Asahi Remix disk of hv/scripts/asahi-fedora.sh (just asahi-z16)"
-)]
+#[ignore = "focused repeat of the USB phase of Fedora acceptance"]
 fn fedora_asahi_usb_transfers_at_the_dwc3() {
     fedora_asahi_run(true);
 }
@@ -537,7 +534,7 @@ fn fedora_asahi_run(usb_only: bool) {
         .unwrap();
     // The peer of the USB adapter: the switch socket's DHCP server (RO7 4).
     let switch = dir.path().join("switch.sock");
-    let peer = TcpPeer::bind(&switch, if usb_only { TRANSFER } else { 0 }).expect("the test peer");
+    let peer = TcpPeer::bind(&switch, TRANSFER).expect("the test peer");
     let (machine, serial_log, agent_sock) = write_description(dir.path(), &fedora, &switch);
     let control_path = dir.path().join("control.sock");
     let hv_log = dir.path().join("hv.log");
@@ -695,32 +692,30 @@ fn fedora_asahi_run(usb_only: bool) {
         run.secs()
     );
 
-    if usb_only {
-        let up = ok(
-            &mut agent,
-            &format!(
-                "set -eu; file=$(mktemp); test -n \"$file\"; test \"$file\" != /; \
-                 trap 'rm -f -- \"$file\"' EXIT; \
-                 head -c {TRANSFER} /dev/urandom > \"$file\"; \
-                 bash -c 'cat \"$1\" > /dev/tcp/{SERVER_IP}/{SINK_PORT}' bash \"$file\"; \
-                 sha256sum \"$file\""
-            ),
-        );
-        let up_sum = up.split_whitespace().next().expect("the upload checksum");
-        let down = ok(
-            &mut agent,
-            &format!("bash -c 'sha256sum < /dev/tcp/{SERVER_IP}/{SOURCE_PORT}'"),
-        );
-        let down_sum = down
-            .split_whitespace()
-            .next()
-            .expect("the download checksum");
-        let report = peer.report();
-        assert_eq!(report.sunk, [(TRANSFER as u64, up_sum.to_owned())]);
-        assert_eq!(down_sum, peer.source_sha256());
-        assert_eq!(report.bad_checksums, 0, "{report:?}");
-        eprintln!("RO7 4: verified 100 MiB each way over the LAN7800");
-    }
+    let up = ok(
+        &mut agent,
+        &format!(
+            "set -eu; file=$(mktemp); test -n \"$file\"; test \"$file\" != /; \
+             trap 'rm -f -- \"$file\"' EXIT; \
+             head -c {TRANSFER} /dev/urandom > \"$file\"; \
+             bash -c 'cat \"$1\" > /dev/tcp/{SERVER_IP}/{SINK_PORT}' bash \"$file\"; \
+             sha256sum \"$file\""
+        ),
+    );
+    let up_sum = up.split_whitespace().next().expect("the upload checksum");
+    let down = ok(
+        &mut agent,
+        &format!("bash -c 'sha256sum < /dev/tcp/{SERVER_IP}/{SOURCE_PORT}'"),
+    );
+    let down_sum = down
+        .split_whitespace()
+        .next()
+        .expect("the download checksum");
+    let report = peer.report();
+    assert_eq!(report.sunk, [(TRANSFER as u64, up_sum.to_owned())]);
+    assert_eq!(down_sum, peer.source_sha256());
+    assert_eq!(report.bad_checksums, 0, "{report:?}");
+    eprintln!("RO7 4: verified 100 MiB each way over the LAN7800");
 
     // RO7 4, card #1555 (Z13's F3): after agent ready the control socket
     // unplugs the adapter and plugs it back. The port controller's
