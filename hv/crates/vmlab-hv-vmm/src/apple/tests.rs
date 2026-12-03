@@ -1568,6 +1568,50 @@ fn the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections
     );
     assert_eq!(read32(map::ANS_NVME + ans::LINEAR_SQ_CTRL), 1);
     assert_eq!(read32(map::SART + sart::CONFIG + 4), 0xff00_0001);
+
+    // Program live admin queues, and leave a reply pending in the mailbox.
+    let nvme = map::ANS_NVME;
+    let write32 = |address, word: u32| bus.write(address, &word.to_le_bytes());
+    write32(nvme + 0x24, 0x0001_0001); // AQA: two entries per queue.
+    bus.write(nvme + 0x28, &(map::RAM + 0x20_0000).to_le_bytes());
+    bus.write(nvme + 0x30, &(map::RAM + 0x20_1000).to_le_bytes());
+    write32(nvme + 0x14, 0x0046_0001); // CC.EN.
+    assert_eq!(read32(nvme + 0x1c), 1); // CSTS.RDY.
+    send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
+    assert_eq!(
+        read32(mbox + mailbox::I2A_CONTROL) & mailbox::CONTROL_EMPTY,
+        0
+    );
+
+    let domain = map::PMGR + pmgr::PS_ANS2;
+    let disabled = (1 << 30) | pmgr::PS_ACTIVE;
+    write32(domain, disabled);
+    write32(
+        map::PMGR_MINI + pmgr::PS_ANS2,
+        pmgr::PS_RESET | pmgr::PS_ACTIVE,
+    );
+    assert_eq!(read32(nvme + 0x1c), 1);
+    write32(domain, pmgr::PS_RESET | disabled);
+    assert_eq!(read32(domain) & pmgr::PS_RESET, pmgr::PS_RESET);
+    for offset in [0x14, 0x1c, 0x24, ans::BOOT_STATUS, ans::LINEAR_SQ_CTRL] {
+        assert_eq!(read32(nvme + offset), 0, "ANS2 register {offset:#x}");
+    }
+    assert_eq!(bus_read64(bus, nvme + 0x28), 0);
+    assert_eq!(bus_read64(bus, nvme + 0x30), 0);
+    assert_eq!(read32(map::ANS_ASC + asc::CPU_CTRL), 0);
+    assert_eq!(levels(), [1, 0, 1, 0]);
+    assert!(poll().is_empty());
+    for n in 0..3 {
+        assert_eq!(read32(map::SART + sart::CONFIG + 4 * n), 0);
+        assert_eq!(read32(map::SART + sart::PADDR + 4 * n), 0);
+    }
+    write32(domain, disabled);
+    write32(domain, pmgr::PS_ACTIVE);
+    write32(map::ANS_ASC + asc::CPU_CTRL, asc::CPU_CTRL_START);
+    assert_eq!(
+        poll(),
+        vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]
+    );
 }
 
 /// Card Z12: the PMIC on the SPMI bus and the SMC behind its mailbox, where
