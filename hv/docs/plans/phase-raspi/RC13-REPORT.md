@@ -256,9 +256,9 @@ What the test checks on every board, by item of RO7:
 9. The agent answers and runs every command above.
 10. `nproc` is 4.
 
-Not automated: `apt update` (item 4) needs a lab with a way out, and the
-pointer on the desktop (item 5) needs the desktop image (RC13b). The run
-by a person is before the group is called done, not part of this card.
+`apt update` (item 4) still needs a lab with a way out. The desktop-image
+case on the Pi 3B also automates the framebuffer and pointer checks
+(items 3 and 5, card #1572).
 
 Two runs before this one failed, and neither failure is in the models:
 
@@ -525,9 +525,12 @@ devices and their DMA.
 
 The items of RO7 that a machine can check run in `ci::hv-gate` on all six
 boards (the RO4 test above): 1, 2, 3, 4 (the lease), 5 (the keys), 6
-(`/proc/cpuinfo`; `vcgencmd` with RC9's tag), 7, 8, 9 and 10. What is left
-for the person before group B1 is called done: `apt update` through a lab's
-NAT, the pointer on a desktop, and a look at the framebuffer.
+(`/proc/cpuinfo`; `vcgencmd` with RC9's tag), 7, 8, 9 and 10. The Pi 3B
+desktop-image case captures Raspberry Pi Desktop on X through the firmware
+framebuffer (item 3). It moves the USB pointer onto a blue target and checks
+that the captured pointer appears over it and that a click turns it green
+(item 5). See the card #1572 results in `RC9-REPORT.md`. The remaining
+manual check is `apt update` through a lab's NAT.
 
 ### RO2 in windows: Raspberry Pi OS Lite on `raspi3b` and `raspi4b` (card #1526)
 
@@ -562,7 +565,31 @@ written too. At four vCPUs the same image reaches the login in 64 s.
 So the window boots ran a copy of the image with `dwc_otg.fiq_enable=0
 dwc_otg.fiq_fsm_enable=0` added to `cmdline.txt`, with which the one-vCPU
 boot goes on. This is a separate fault of our machine: the
-`dwc_otg` FIQ on one CPU. It is not looked into here.
+`dwc_otg` FIQ on one CPU. Card #1571 reproduced it with the pinned image
+and its default command line. The serial log stopped at the first hub
+control transfer and reported an RCU stall in the USB hub worker.
+
+The DWC2 raises GPU interrupt 9, which the legacy controller sends
+through the ARM-local controller as the USB FIQ. When the fast handler
+defers a channel, it masks the channel in HAINTMSK and wakes the normal
+IRQ handler through MPHI. The DWC2 model left GINTSTS.HCHINT asserted
+after the mask write, even though no unmasked channel remained pending.
+On one core the FIQ could keep preempting the work it had just deferred.
+Recomputing HCHINT on each HAINTMSK write lets the line drop immediately
+and lets unmasking a still-pending channel raise it again. The original
+channel status is retained until the guest acknowledges it. Snapshot
+restore recomputes HCHINT from the saved channel state and masks. The
+device test covers both mask transitions and a stale saved HCHINT. S1
+checks the serial login with one vCPU and the default command line on
+the Pi 3B.
+
+The one-vCPU Pi 4B boot enumerated its VL805 USB devices and mounted the
+root filesystem before stalling in the BCM2711 RNG200 driver's warm-up
+poll. That driver writes 0x7fff to RNG_CTRL and polls the total bit count
+at offset 0x0c until it exceeds 16. The model only starts the generator
+when the low 13 bits equal 1, so the bit count remains zero with that
+configuration. The Pi 4B reached the same point before and after the
+DWC2 change.
 
 The lockstep: `just tcg-a64-window-lockstep <dir> 0 20000000 cortex-a53
 raspi3b` (and `raspi4b`), 20 million instructions a window at most, JIT on,
@@ -669,7 +696,5 @@ tag of the activity LED and the ASB ID of the BCM2837 power manager are
 done in card #1565, above. `vcgencmd`'s tag 0x30080, which RC9 brings.
 The RO7 checklist by a person. RO2 past its stretch: a window method for
 the Raspberry Pi machines, whose RAM starts at 0 where the windows of C13b
-put it at 0x4000_0000 (done by card #1526, above). The reason of D1 (done by card #1570, above). The
-stop of our `pi3b` at one vCPU in the initramfs with the `dwc_otg` FIQ on
-(card #1526; the `pi4b` was not tried without the change of the command
-line).
+put it at 0x4000_0000 (done by card #1526, above). The reason of D1 (done
+by card #1570, above).

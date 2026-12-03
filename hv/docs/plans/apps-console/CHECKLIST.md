@@ -9,7 +9,7 @@ card: 1316
 
 The checklist that P1 of `DESIGN.md` asks for, filled in by AC8 on
 2026-11-30 on helios. C15 to C18 are the lines of AC9 (P2: host resize and
-popups), run the same day in the same lab with the program's context menu. Every item ran in the e2e image of the card
+popups). C15 to C17 ran the same day in the same lab with the program's context menu, and C18 on the Wayland host of C8 (card 1575). Every item ran in the e2e image of the card
 (`e2e/Dockerfile`, commit `10481a6f`) with the lab of the scenario
 `apps_windows` (`e2e/labs/apps-windows`): Windows 11 Enterprise Evaluation
 26100.1742 (`x86_64/windows-11@26100.1742.11#standard`), Secure Boot off, the
@@ -38,7 +38,7 @@ or **not run** with the reason.
 | C15. A host resize (AC9, W9) | `xdotool windowsize` of the host window of `vmlab-e2e-console` from 642x512 to 742x552 (the feature `app.console.p2`, run 7). | The guest window took the size: the program's client area went from 640x480 to 740x520, and the host window kept 742x552. | pass |
 | C16. A host resize past the guest desktop (AC9, U7) | The same host window resized to 3000x2000. | The guest clamped its window to its work area, 1024x720 (client 1022x688), and the host window went back to 1024x720 half a second later. The guest desktop did not grow. | as designed |
 | C17. A popup on an X11 host (AC9) | A right click on the form's background at 20,204 of its host window opens a yellow `ContextMenuStrip`; a click on its item. | A host window of 72x52 at 20,204, override-redirect and untitled, showed the yellow item; the click reached the item (`picked.txt`), and the host window closed with the menu. Windows.Graphics.Capture refuses the menu (K1 of the AC9 result), so the helper copies it from the screen. | pass |
-| C18. A popup on a Wayland host (AC9, U8) | | | not run: card 1441 ran C8, C10 and C11 only. The drawing into the root is covered by the viewer core test `popups_are_placed_against_their_root_and_drawn_into_it`. |
+| C18. A popup on a Wayland host (AC9, U8) | On helios, 2026-12-03 (card 1575): the steps of C17 on the Wayland host of C8 (sway headless, pixman, the virtual pointer of `vkbd.py`, grim), the lab of `e2e/labs/apps-windows` on the standard variant, `vmlab app run --via console win -- powershell.exe ... e2eapp.ps1` with `WAYLAND_DISPLAY` set and no `DISPLAY`. A right click on the form's background at 20,204 of its host window, then a left click on the yellow item (`measure/c8-c11`, `drive.py popup /lab c18`). | The menu got no host window: sway listed only `vmlab-e2e-console - win` (app_id `dev.vmlab.viewer`) before, during and after it. Its yellow item, 70x50, showed inside that window at 660,489 for the click at 659,488 (1 px off, as on X11). The click on the item reached it (`picked.txt`), the yellow left the window, and 97.3 % of the item's place showed the form's magenta again (the rest is the pointer). `app run` exited 7. 5 of 5 steps (`results/c18-proof.log`). | pass |
 
 ## Findings
 
@@ -59,6 +59,13 @@ or **not run** with the reason.
   with `the agent channel closed`, while the restored agent comes back. A
   user who runs it again a moment later gets the session. The words do not
   say to wait.
+  Cause (#1573): vmlab-hv's snapshot load can return the guest to its saved
+  running state before the daemon receives the load reply. The daemon
+  closed its pre-restore agent connection after that reply, so the restored
+  guest could run against the old socket. The daemon now closes the socket
+  before loading the snapshot and holds the agent slot until the VM resumes.
+  A console open waits for an agent handshake and advises trying again if
+  the handshake wait expires.
 - **F3** (from the e2e runs, not a checklist item). The first sign-in
   animation of a new account (`FirstLogonAnim.exe`) covers the autologon
   desktop until it ends, and on this image it did not end by itself; the

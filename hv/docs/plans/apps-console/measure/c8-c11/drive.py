@@ -9,6 +9,7 @@ and screenshots, wl-copy and wl-paste for the clipboard.
   drive.py proof <lab dir> <label>    the console proof on WAYLAND_DISPLAY, evidence in /out/<label>
   drive.py keys <lab dir> <label> [esc]  F6 (card 1449): keys on a seat with a keyboard and no
                                       pointer, after an Escape with `esc`
+  drive.py popup <lab dir> <label>    C18 (card 1575): the steps of C17, a context menu, on Wayland
 """
 
 import json
@@ -27,6 +28,7 @@ TITLE = "vmlab-e2e-console"
 SECOND = "vmlab-e2e-second"
 MAGENTA = (255, 0, 255)
 CYAN = (0, 255, 255)
+YELLOW = (255, 255, 0)
 LOG = sys.stdout
 
 
@@ -310,6 +312,151 @@ def keys(lab, label, esc=False):
     return ok
 
 
+def region(rx, ry, rw, rh):
+    """The pixels of a screen region from grim, as rows of (r, g, b)."""
+    r = subprocess.run(["grim", "-g", f"{rx},{ry} {rw}x{rh}", "-t", "ppm", "-"], env=wl_env(),
+                       capture_output=True, timeout=30)
+    if r.returncode != 0:
+        raise SystemExit(f"FAILED: grim of {rx},{ry} {rw}x{rh}: {r.stderr.decode(errors='replace')}")
+    # P6 <w> <h> <max>: four whitespace-separated fields, then the bytes.
+    fields, rest = r.stdout.split(maxsplit=4)[:4], r.stdout.split(maxsplit=4)[4]
+    w, h = int(fields[1]), int(fields[2])
+    return [[tuple(rest[(y * w + x) * 3:(y * w + x) * 3 + 3]) for x in range(w)] for y in range(h)]
+
+
+def near(got, want, tol=24):
+    return all(abs(a - b) <= tol for a, b in zip(got, want))
+
+
+def bounds(rows, colour, ox, oy):
+    """The screen bounds (x0, y0, x1, y1) of the pixels of a colour, or None."""
+    pts = [(x, y) for y, row in enumerate(rows) for x, p in enumerate(row) if near(p, colour)]
+    if not pts:
+        return None
+    return (ox + min(p[0] for p in pts), oy + min(p[1] for p in pts),
+            ox + max(p[0] for p in pts), oy + max(p[1] for p in pts))
+
+
+def viewer_windows():
+    r = subprocess.run(["swaymsg", "-t", "get_tree"], env=wl_env(), capture_output=True, text=True, timeout=30)
+    return [(n.get("name"), n.get("app_id")) for n in nodes(json.loads(r.stdout))
+            if n.get("type") in ("con", "floating_con") and n.get("pid")]
+
+
+def popup(lab, label):
+    """C18: the steps of C17 (the feature app.console.p2's popup) on the
+    Wayland host. A right click on the form's background at 20, 2/5 of its
+    host window opens the yellow ContextMenuStrip. On Wayland a popup gets no
+    host window (U8): the menu must show inside the root's host window at the
+    click, the click on its item must reach it (picked.txt), and the root
+    must show its background again once the menu closes."""
+    out = pathlib.Path("/out") / label
+    out.mkdir(parents=True, exist_ok=True)
+    for name in ("picked.txt", "quit.txt"):
+        vmlab(lab, "exec", "--user", "SYSTEM", M, "--", "cmd.exe", "/c", "del", "/f", "/q",
+              f"{GUEST_DIR}\\{name}", check=False)
+    argv = ["vmlab", "app", "run", "--via", "console", M, "--", *PROGRAM]
+    log("$ " + " ".join(argv) + " &")
+    applog = open(out / "app-run.log", "w")
+    app = subprocess.Popen(argv, cwd=lab, env=wl_env(viewer=True), stdout=applog, stderr=subprocess.STDOUT)
+    results = []
+
+    def step(name, fn):
+        try:
+            v = fn()
+            results.append((name, "pass", str(v)))
+            log(f"STEP {name}: pass ({v})")
+            return v
+        except SystemExit as e:
+            results.append((name, "FAIL", str(e)))
+            log(f"STEP {name}: FAIL {e}")
+            raise
+    try:
+        def root():
+            w = wait_until(lambda: window(TITLE) or (app.poll() is not None and "exited"), 300,
+                           f"the host window of `{TITLE}`")
+            if w == "exited":
+                raise SystemExit(f"app run exited {app.returncode} before the window showed")
+            wait_until(lambda: shows(TITLE, MAGENTA, 0.4), 120, "the window's picture")
+            return w
+        x, y, ww, wh, app_id = step("the root's host window, magenta", root)
+        focus(TITLE)
+        time.sleep(1)
+        before = viewer_windows()
+        log(f"host windows before: {before}")
+        run(["grim", str(out / "host-before.png")], env=wl_env(), check=False)
+        cx, cy = x + 20, y + wh * 2 // 5
+        seen = {}
+
+        def opened():
+            click(cx, cy, "rclick")
+            item = wait_until(lambda: bounds(region(x, y, ww, wh), YELLOW, x, y), 60, "the menu's yellow item")
+            run(["grim", str(out / "host-open.png")], env=wl_env(), check=False)
+            vmlab(lab, "vm", "screenshot", M, str(out / "guest-open.png"), check=False)
+            seen["item"] = item
+            dx, dy = item[0] - cx, item[1] - cy
+            log(f"root {ww}x{wh} at {x},{y} ({app_id}); right click at {cx},{cy}; yellow item "
+                f"{item[0]},{item[1]} to {item[2]},{item[3]}; delta {dx},{dy}")
+            if abs(dx) > 4 or abs(dy) > 4:
+                raise SystemExit(f"the menu is at {item[0]},{item[1]}, not at the click {cx},{cy}")
+            now = viewer_windows()
+            if now != before:
+                raise SystemExit(f"the popup changed the host windows: {before} -> {now}")
+            return f"item {item[2] - item[0] + 1}x{item[3] - item[1] + 1} at {item[0]},{item[1]}, " \
+                   f"click at {cx},{cy}, delta {dx},{dy}, host windows {now}"
+        step("the menu shows in the root at the click, no host window of its own", opened)
+
+        def picked():
+            item = seen["item"]
+            px, py = item[2] - 8, (item[1] + item[3]) // 2
+            click(px, py)
+            wait_until(lambda: guest_file(lab, "picked.txt") == "picked", 60, "the click on the menu item")
+            return f"click at {px},{py}, picked.txt=picked"
+        step("the click on the item reaches it", picked)
+
+        def closed():
+            wait_until(lambda: not bounds(region(x, y, ww, wh), YELLOW, x, y), 60, "the menu to close")
+            run(["grim", str(out / "host-closed.png")], env=wl_env(), check=False)
+            # The menu's place shows the form's background again; the pointer
+            # (in the viewer's picture) may cover a few pixels of it.
+            ix0, iy0, ix1, iy1 = seen["item"]
+            rows = region(ix0, iy0, ix1 - ix0 + 1, iy1 - iy0 + 1)
+            px = [p for row in rows for p in row]
+            share = sum(near(p, MAGENTA) for p in px) / len(px)
+            if share < 0.9:
+                raise SystemExit(f"{share:.0%} of the menu's place is magenta again")
+            now = viewer_windows()
+            if now != before:
+                raise SystemExit(f"host windows after the menu: {now}")
+            return f"no yellow in the root, {share:.1%} of the menu's place magenta, host windows {now}"
+        step("the menu closes and the root is drawn again", closed)
+
+        def exit_code():
+            vmlab(lab, "exec", "--user", "SYSTEM", M, "--", "cmd.exe", "/c", f"echo quit> {GUEST_DIR}\\quit.txt")
+            code = app.wait(timeout=300)
+            if code != 7:
+                raise SystemExit(f"app run exited {code}, the program 7")
+            wait_until(lambda: not window(TITLE), 30, "the host window to close")
+            return "exit 7"
+        step("exit code 7 and the window closes", exit_code)
+    except SystemExit:
+        run(["grim", str(out / "host-failure.png")], env=wl_env(), check=False)
+        vmlab(lab, "vm", "screenshot", M, str(out / "guest-failure.png"), check=False)
+    finally:
+        if app.poll() is None:
+            app.send_signal(signal.SIGINT)
+            try:
+                app.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                app.kill()
+        subprocess.run(["pkill", "-f", "vmlab-hv-viewer"])
+        applog.close()
+    (out / "steps.json").write_text(json.dumps(results, indent=1))
+    for r in results:
+        log("RESULT " + " | ".join(r))
+    return all(r[1] == "pass" for r in results) and len(results) == 5
+
+
 def main():
     cmd, lab = sys.argv[1], sys.argv[2]
     if cmd == "prepare":
@@ -321,6 +468,10 @@ def main():
     elif cmd == "keys":
         ok = keys(lab, sys.argv[3], esc=sys.argv[4:] == ["esc"])
         log("KEYS " + ("PASSED" if ok else "FAILED"))
+        sys.exit(0 if ok else 1)
+    elif cmd == "popup":
+        ok = popup(lab, sys.argv[3])
+        log("POPUP " + ("PASSED" if ok else "FAILED"))
         sys.exit(0 if ok else 1)
 
 

@@ -5,8 +5,8 @@ m1n1 without a payload waits on its serial port for a host program. This
 script drives it with m1n1's own client library (proxyclient/, MIT at
 v1.9.9), which is fetched with the m1n1 source and never committed
 (scripts/asahi-m1n1.sh). The library opens a serial device by path; here it
-gets a unix socket in its place, whose reads wait for the bytes they ask for
-with no time limit: the machine runs on the emulator.
+gets a Unix socket in its place. Each request has a CPU budget for the
+emulator and a backstop for a peer that stops using CPU.
 
 Usage: python3 -I asahi-proxy-p4.py <proxyclient directory> <serial socket> [cpus]
 Run it with pyserial and construct (uv run --with pyserial --with
@@ -22,8 +22,24 @@ whose AIDR_EL1 has the GXF bit: m1n1 set up GXF at boot, and the script
 makes guarded calls through the proxy, at GL2 and at GL1.
 """
 
+import os
+from pathlib import Path
 import socket
+import struct
 import sys
+import time
+
+
+class ProxyTransportError(RuntimeError):
+    pass
+
+
+# P4 requests are short register operations, calls, or small transfers.
+# Use the emulator's CPU time to catch a spinning guest. A parked or
+# deadlocked emulator may use no CPU, so cap elapsed time too.
+CPU_BUDGET = 120
+WALL_BACKSTOP = 600
+POLL_INTERVAL = 1
 
 
 class SocketDevice:
@@ -31,20 +47,71 @@ class SocketDevice:
 
     def __init__(self, path):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(POLL_INTERVAL)
         self.sock.connect(path)
-        self.timeout = None
+        credentials = self.sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        pid, _, _ = struct.unpack("iII", credentials)
+        self.stat = Path(f"/proc/{pid}/stat")
+        self.ticks_per_second = os.sysconf("SC_CLK_TCK")
+
+    def begin_request(self, request):
+        self.request = request
+        now = time.monotonic()
+        self.deadline = now + WALL_BACKSTOP
+        self.next_cpu_check = now + POLL_INTERVAL
+        self.cpu_start = self.cpu_seconds()
+
+    def cpu_seconds(self):
+        try:
+            stat = self.stat.read_text()
+        except FileNotFoundError:
+            raise self.error("vmlab-hv exited") from None
+        # The process name is parenthesized and can contain spaces and ')'.
+        fields = stat.rsplit(")", 1)[1].split()
+        if fields[0] in ("Z", "X"):
+            raise self.error("vmlab-hv exited")
+        return (int(fields[11]) + int(fields[12])) / self.ticks_per_second
+
+    def error(self, reason):
+        return ProxyTransportError(f"{self.request}: {reason}")
+
+    def check_budget(self):
+        now = time.monotonic()
+        if now >= self.next_cpu_check:
+            self.next_cpu_check = now + POLL_INTERVAL
+            if self.cpu_seconds() - self.cpu_start >= CPU_BUDGET:
+                raise self.error(f"no complete reply after {CPU_BUDGET} s of vmlab-hv CPU time")
+        if now >= self.deadline:
+            raise self.error(f"no complete reply after {WALL_BACKSTOP} s elapsed")
 
     def read(self, size=1):
         data = b""
         while len(data) < size:
-            block = self.sock.recv(size - len(data))
+            self.check_budget()
+            try:
+                block = self.sock.recv(size - len(data))
+            except TimeoutError:
+                continue
+            except OSError as error:
+                raise self.error(f"serial read failed: {error}") from error
             if not block:
-                break
+                raise self.error(f"serial peer closed while reading ({len(data)}/{size} bytes)")
             data += block
         return data
 
     def write(self, data):
-        self.sock.sendall(data)
+        pending = memoryview(data)
+        while pending:
+            self.check_budget()
+            try:
+                sent = self.sock.send(pending)
+            except TimeoutError:
+                continue
+            except OSError as error:
+                raise self.error(f"serial write failed: {error}") from error
+            if not sent:
+                raise self.error("serial peer closed while writing")
+            pending = pending[sent:]
         return len(data)
 
     def flushInput(self):
@@ -68,7 +135,21 @@ def main():
     sys.path.insert(0, proxyclient)
     from m1n1.proxy import M1N1Proxy, UartInterface
 
-    iface = UartInterface(SocketDevice(path))
+    class TrackedUart(UartInterface):
+        def cmd(self, cmd, payload=b""):
+            names = {
+                self.REQ_NOP: "UART NOP",
+                self.REQ_MEMREAD: "memory read",
+                self.REQ_MEMWRITE: "memory write",
+            }
+            request = names.get(cmd, f"UART request {cmd:#010x}")
+            if cmd == self.REQ_PROXY:
+                opcode = int.from_bytes(payload[:8], "little")
+                request = f"proxy opcode {opcode:#x}"
+            self.dev.begin_request(request)
+            return super().cmd(cmd, payload)
+
+    iface = TrackedUart(SocketDevice(path))
     proxy = M1N1Proxy(iface)
     iface.nop()
     proxy.nop()
@@ -188,4 +269,7 @@ def z18(proxy):
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ProxyTransportError as error:
+        sys.exit(f"P4 failed: {error}")

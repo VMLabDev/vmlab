@@ -72,6 +72,7 @@ pub fn serves(req: &LabRequest) -> bool {
         | LabRequest::WorktreeThaw { .. }
         | LabRequest::MachineUsbAttach { .. }
         | LabRequest::MachineUsbDetach { .. }
+        | LabRequest::MachineTypecPlug { .. }
         | LabRequest::MachineHeldUsb { .. }
         | LabRequest::MachineRepairAgent { .. }
         | LabRequest::MachineRecordStart { .. }

@@ -47,3 +47,15 @@ exit code 7 with the windows closed.
 `gpuphase.sh` and `lockrun.sh` ran with `set -u`; they were changed to
 `set -eu` (with `|| rc=$?`) for the merge bar's shell check after the run, and
 `mklab.sh` got a path guard for the same check.
+
+## C18 (card 1575)
+
+`drive.py popup <lab> <label>`: the steps of C17 (the popup of the e2e
+feature `app.console.p2`) on the same Wayland host. Five steps: the root's
+host window, the menu shown inside it at the right click with no host window
+of its own (U8), the click on its item (`picked.txt`), the menu closed with
+its place showing the form's background again, and exit code 7. Run on
+helios on 2026-12-03 in the container `b1575` (the e2e image of card 1573
+with grim added, not given a render node), on the lab of
+`e2e/labs/apps-windows` (standard variant) prepared with `drive.py prepare`.
+The output is `results/c18-proof.log` and `results/c18-steps.json`.
