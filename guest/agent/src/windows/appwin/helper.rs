@@ -1247,12 +1247,17 @@ fn focus(hwnd: HWND) -> (bool, String) {
 /// caption maximizes the window.
 static LAST_CLICK: Mutex<Option<Instant>> = Mutex::new(None);
 
+/// The points along a caption that [`click_caption`] tries, besides its
+/// middle.
+const CAPTION_SAMPLES: i32 = 16;
+
 /// Clicks the middle of the window's caption with the left button and puts
 /// the pointer back where it was, in one `SendInput`, which gives the window
-/// the foreground as a real click does (F6). Only when the point is the
+/// the foreground as a real click does (F6). Where another window covers the
+/// middle, another point along the caption. Only on a point that is the
 /// window's own caption: not covered by another window (`WindowFromPoint`)
 /// and answered with `HTCAPTION` (`WM_NCHITTEST`), so the click presses no
-/// control and opens no menu. Returns what was done, for the caller's words.
+/// control, button or system menu. Returns what was done, for the caller's words.
 fn click_caption(hwnd: HWND) -> String {
     let mut last = LAST_CLICK.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: plain query.
@@ -1267,9 +1272,8 @@ fn click_caption(hwnd: HWND) -> String {
         bottom: 0,
     };
     let mut back = POINT { x: 0, y: 0 };
-    // SAFETY: queries on a window of this desktop into locals; the message
-    // is sent with a timeout and is not sent to a hung window.
-    let (point, hit) = unsafe {
+    // SAFETY: queries on a window of this desktop into locals.
+    let y = unsafe {
         if GetWindowRect(hwnd, &mut rect) == 0 || GetCursorPos(&mut back) == 0 {
             return format!(
                 "no window rectangle or pointer: error {}",
@@ -1279,39 +1283,46 @@ fn click_caption(hwnd: HWND) -> String {
         let caption = GetSystemMetrics(SM_CYFRAME)
             + GetSystemMetrics(SM_CXPADDEDBORDER)
             + GetSystemMetrics(SM_CYCAPTION) / 2;
-        let point = POINT {
-            x: rect.left + (rect.right - rect.left) / 2,
-            y: rect.top + caption.min((rect.bottom - rect.top) / 2),
-        };
-        let on = WindowFromPoint(point);
-        if on.is_null() || GetAncestor(on, GA_ROOT) != hwnd {
-            return format!(
-                "the caption point {},{} is under another window",
-                point.x, point.y
-            );
-        }
-        let lparam = ((point.y as u16 as u32) << 16 | point.x as u16 as u32) as isize;
-        let mut hit = 0usize;
-        if SendMessageTimeoutW(
-            hwnd,
-            WM_NCHITTEST,
-            0,
-            lparam,
-            SMTO_ABORTIFHUNG,
-            200,
-            &mut hit,
-        ) == 0
-        {
-            return "the window did not answer WM_NCHITTEST".into();
-        }
-        (point, hit)
+        rect.top + caption.min((rect.bottom - rect.top) / 2)
     };
-    if hit != HTCAPTION as usize {
+    // The middle of the caption first, then points along it: the Start
+    // menu of a fresh profile covers the middle of a window behind it (F6).
+    let width = (rect.right - rect.left).max(1);
+    let mut xs = vec![rect.left + width / 2];
+    xs.extend((1..CAPTION_SAMPLES).map(|i| rect.left + width * i / CAPTION_SAMPLES));
+    let mut refused = Vec::new();
+    let Some(point) = xs.into_iter().map(|x| POINT { x, y }).find(|&point| {
+        // SAFETY: queries on a window of this desktop; the message is sent
+        // with a timeout and is not sent to a hung window.
+        unsafe {
+            let on = WindowFromPoint(point);
+            if on.is_null() || GetAncestor(on, GA_ROOT) != hwnd {
+                refused.push(format!("{} covered", point.x));
+                return false;
+            }
+            let lparam = ((point.y as u16 as u32) << 16 | point.x as u16 as u32) as isize;
+            let mut hit = 0usize;
+            let answered = SendMessageTimeoutW(
+                hwnd,
+                WM_NCHITTEST,
+                0,
+                lparam,
+                SMTO_ABORTIFHUNG,
+                200,
+                &mut hit,
+            ) != 0;
+            if !answered || hit != HTCAPTION as usize {
+                refused.push(format!("{} hit {hit}", point.x));
+                return false;
+            }
+            true
+        }
+    }) else {
         return format!(
-            "the point {},{} is not the caption (hit test {hit})",
-            point.x, point.y
+            "no point of the caption at y {y} is the window's own: {}",
+            refused.join(", ")
         );
-    }
+    };
     // SAFETY: plain queries.
     let (vx, vy, vw, vh) = unsafe {
         (

@@ -37,8 +37,12 @@ use std::time::{Duration, Instant};
 use vmlab_hv_display::{Capabilities, Client, Message, Packet};
 
 /// How long a window that took the host's focus holds its buttons and keys
-/// for the guest's `focused` answer (B6).
-pub const HOLD: Duration = Duration::from_millis(100);
+/// for the guest's `focused` answer (B6). The answer ends the hold, so this
+/// is paid only when none comes. A refused request takes every way of the
+/// helper first (the three before the caption click took 240 to 320 ms
+/// from the probe on the F6 guest), and a key sent before the answer went
+/// to the window that held the foreground.
+pub const HOLD: Duration = Duration::from_secs(1);
 /// Messages one hold keeps at most. Pointer moves in a row coalesce, so
 /// only a flood of clicks and keys reaches it; then the hold ends early.
 pub const HOLD_LIMIT: usize = 256;
