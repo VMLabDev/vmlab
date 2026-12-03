@@ -13,13 +13,13 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::FromRawHandle;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, FALSE, HANDLE, HWND, INVALID_HANDLE_VALUE,
-    LPARAM, RECT, TRUE,
+    LPARAM, POINT, RECT, TRUE,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
@@ -34,16 +34,22 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetDoubleClickTime, INPUT, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, SendInput,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, DispatchMessageW, EVENT_MAX, EVENT_MIN, EnumWindows, GW_OWNER, GWL_EXSTYLE,
-    GWL_STYLE, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow,
-    IsWindowVisible, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW,
-    QS_ALLINPUT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos,
-    ShowWindow, SwitchToThisWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
-    WS_THICKFRAME,
+    BringWindowToTop, DispatchMessageW, EVENT_MAX, EVENT_MIN, EnumWindows, GA_ROOT, GW_OWNER,
+    GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, HTCAPTION, HWND_TOP, IsIconic, IsWindow, IsWindowVisible, MSG,
+    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT,
+    SM_CXPADDEDBORDER, SM_CXVIRTUALSCREEN, SM_CYCAPTION, SM_CYFRAME, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    SwitchToThisWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
+    WM_NCHITTEST, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME,
+    WindowFromPoint,
 };
 
 use super::capture::{Capture, Capturer, StartError};
@@ -127,7 +133,14 @@ fn run(request_path: &str) -> Result<(), String> {
         .ok_or("a request pipe path ends in -requests")?;
     let mut replies = open_pipe(&format!("{reply_path}-replies"), PIPE_WRITE)
         .map_err(|e| format!("{reply_path}-replies: {e}"))?;
-    match Helper::new() {
+    // Each step of the start is said before it begins, so a helper that
+    // never says `ready` names the step it hangs in (the agent's timeout
+    // error carries the last one).
+    let mut step = |text: &str| {
+        let _ = send(&mut replies, &FromHelper::Step(text.to_string()));
+    };
+    let started = Helper::new(&mut step);
+    match started {
         Ok(helper) => helper.serve(requests, replies),
         Err(e) => {
             let _ = send(&mut replies, &FromHelper::Failed(e.clone()));
@@ -178,28 +191,32 @@ fn windows_build() -> u32 {
 }
 
 impl Helper {
-    fn new() -> Result<Self, String> {
+    fn new(step: &mut dyn FnMut(&str)) -> Result<Self, String> {
         // Window bounds in physical pixels, as the capture's frames are.
+        step("DPI awareness");
         super::late::per_monitor_dpi_awareness();
         // The frame pools are polled every few milliseconds, which the
         // default timer resolution of 15.6 ms would stretch. The helper runs
         // only while app windows are open.
         // SAFETY: plain call; the period ends with the process.
         unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) };
+        step("Windows build");
         let build = windows_build();
         if build < OLDEST_BUILD {
             return Err(format!(
                 "Windows build {build}: the apps console needs Windows 11 or Windows Server 2022"
             ));
         }
-        let device = device::open()?;
+        let device = device::open(step)?;
+        step(&format!("slot writer on {}", device.path));
         let writer = Writer::start(device.memory())?;
         // SAFETY: an unnamed auto-reset event.
         let wake = unsafe { CreateEventW(std::ptr::null(), FALSE, FALSE, std::ptr::null()) };
         if wake.is_null() {
             return Err(format!("CreateEventW: {}", std::io::Error::last_os_error()));
         }
-        let capturer = Capturer::new()?;
+        let capturer = Capturer::new(step)?;
+        step("ready");
         let (drops_tx, drops) = mpsc::channel();
         Ok(Self {
             device,
@@ -1177,10 +1194,19 @@ fn input_desktop() -> Option<String> {
 /// a background process take the foreground only in some states, so the ways
 /// are tried in order, each checked with `GetForegroundWindow`: a plain
 /// `SetForegroundWindow`; the same with the foreground thread's input
-/// attached; and `SwitchToThisWindow`, the call of the task switcher. On the
-/// AC5 guest, with real input a moment before, the first or the second
-/// worked every time (DESIGN.md, the AC5 result). No way injects input: on the AC5 guest a key the helper sent
-/// left the Start menu open, and while it was open no way worked.
+/// attached; `SwitchToThisWindow`, the call of the task switcher; and a
+/// click on the window's caption. On the AC5 guest, with real input a moment
+/// before, the first or the second worked every time (DESIGN.md, the AC5
+/// result).
+///
+/// With no real input since the first logon of a fresh profile, Windows
+/// refuses the first three (F6: the shell's `Search` window of SearchHost
+/// holds the foreground). An injected empty mouse input, Shift, Alt or Escape
+/// before `SetForegroundWindow` did not change that on the F6 guest; an
+/// injected left click on the window did, as a real click does. So the last
+/// way is that click (`click_caption`), where only the caption can take it.
+/// It types no key: on the AC5 guest a key the helper sent left the Start
+/// menu open. The foreground lock stays on for the rest of the system.
 /// Returns whether the window has the foreground and the way that got it
 /// there, or every way tried.
 fn focus(hwnd: HWND) -> (bool, String) {
@@ -1201,7 +1227,7 @@ fn focus(hwnd: HWND) -> (bool, String) {
         }
     }
     let error = || std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-    let ways: [(&str, &dyn Fn() -> String); 3] = [
+    let ways: [(&str, &dyn Fn() -> String); 4] = [
         ("direct", &|| {
             // SAFETY: as above.
             let ok = unsafe { SetForegroundWindow(hwnd) };
@@ -1229,6 +1255,7 @@ fn focus(hwnd: HWND) -> (bool, String) {
             unsafe { SwitchToThisWindow(hwnd, TRUE) };
             "SwitchToThisWindow".into()
         }),
+        ("click", &|| click_caption(hwnd)),
     ];
     // SAFETY: plain query.
     let before = describe_foreground(unsafe { GetForegroundWindow() });
@@ -1256,6 +1283,131 @@ fn focus(hwnd: HWND) -> (bool, String) {
         false,
         format!("none of: {}; the foreground was {before}", tried.join("; ")),
     )
+}
+
+/// When the helper last clicked a caption, so that a second click never
+/// comes within the double-click time of the first: a double click on a
+/// caption maximizes the window.
+static LAST_CLICK: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// The points along a caption that [`click_caption`] tries, besides its
+/// middle.
+const CAPTION_SAMPLES: i32 = 16;
+
+/// Clicks the middle of the window's caption with the left button and puts
+/// the pointer back where it was, in one `SendInput`, which gives the window
+/// the foreground as a real click does (F6). Where another window covers the
+/// middle, another point along the caption. Only on a point that is the
+/// window's own caption: not covered by another window (`WindowFromPoint`)
+/// and answered with `HTCAPTION` (`WM_NCHITTEST`), so the click presses no
+/// control, button or system menu. Returns what was done, for the caller's words.
+fn click_caption(hwnd: HWND) -> String {
+    let mut last = LAST_CLICK.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: plain query.
+    let gap = Duration::from_millis(2 * u64::from(unsafe { GetDoubleClickTime() }));
+    if last.is_some_and(|at| at.elapsed() < gap) {
+        return "a click came less than twice the double-click time ago".into();
+    }
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut back = POINT { x: 0, y: 0 };
+    // SAFETY: queries on a window of this desktop into locals.
+    let y = unsafe {
+        if GetWindowRect(hwnd, &mut rect) == 0 || GetCursorPos(&mut back) == 0 {
+            return format!(
+                "no window rectangle or pointer: error {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        let caption = GetSystemMetrics(SM_CYFRAME)
+            + GetSystemMetrics(SM_CXPADDEDBORDER)
+            + GetSystemMetrics(SM_CYCAPTION) / 2;
+        rect.top + caption.min((rect.bottom - rect.top) / 2)
+    };
+    // The middle of the caption first, then points along it: the Start
+    // menu of a fresh profile covers the middle of a window behind it (F6).
+    let width = (rect.right - rect.left).max(1);
+    let mut xs = vec![rect.left + width / 2];
+    xs.extend((1..CAPTION_SAMPLES).map(|i| rect.left + width * i / CAPTION_SAMPLES));
+    let mut refused = Vec::new();
+    let Some(point) = xs.into_iter().map(|x| POINT { x, y }).find(|&point| {
+        // SAFETY: queries on a window of this desktop; the message is sent
+        // with a timeout and is not sent to a hung window.
+        unsafe {
+            let on = WindowFromPoint(point);
+            if on.is_null() || GetAncestor(on, GA_ROOT) != hwnd {
+                refused.push(format!("{} covered", point.x));
+                return false;
+            }
+            let lparam = ((point.y as u16 as u32) << 16 | point.x as u16 as u32) as isize;
+            let mut hit = 0usize;
+            let answered = SendMessageTimeoutW(
+                hwnd,
+                WM_NCHITTEST,
+                0,
+                lparam,
+                SMTO_ABORTIFHUNG,
+                200,
+                &mut hit,
+            ) != 0;
+            if !answered || hit != HTCAPTION as usize {
+                refused.push(format!("{} hit {hit}", point.x));
+                return false;
+            }
+            true
+        }
+    }) else {
+        return format!(
+            "no point of the caption at y {y} is the window's own: {}",
+            refused.join(", ")
+        );
+    };
+    // SAFETY: plain queries.
+    let (vx, vy, vw, vh) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2),
+        )
+    };
+    let input = |p: POINT, flags| {
+        // SAFETY: an all-zero INPUT is a valid mouse record.
+        let mut input: INPUT = unsafe { std::mem::zeroed() };
+        input.r#type = INPUT_MOUSE;
+        input.Anonymous.mi.dx = ((i64::from(p.x - vx) * 65535) / i64::from(vw - 1)) as i32;
+        input.Anonymous.mi.dy = ((i64::from(p.y - vy) * 65535) / i64::from(vh - 1)) as i32;
+        input.Anonymous.mi.dwFlags =
+            flags | MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        input
+    };
+    let inputs = [
+        input(point, 0),
+        input(point, MOUSEEVENTF_LEFTDOWN),
+        input(point, MOUSEEVENTF_LEFTUP),
+        input(back, 0),
+    ];
+    *last = Some(Instant::now());
+    // SAFETY: the records above, with their count and size.
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    if sent as usize != inputs.len() {
+        return format!(
+            "SendInput sent {sent} of {}: error {}",
+            inputs.len(),
+            std::io::Error::last_os_error()
+        );
+    }
+    format!("clicked the caption at {},{}", point.x, point.y)
 }
 
 /// The foreground window in words, for a focus that failed.

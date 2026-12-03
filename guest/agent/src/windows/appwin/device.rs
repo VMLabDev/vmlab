@@ -123,10 +123,11 @@ fn interfaces() -> Result<Vec<Vec<u16>>, String> {
 }
 
 /// Opens and maps one interface; the error names the step that refused.
-fn map(path: &[u16]) -> Result<Device, String> {
+fn map(path: &[u16], step: &mut dyn FnMut(&str)) -> Result<Device, String> {
     let text = String::from_utf16_lossy(&path[..path.len() - 1]);
     // SAFETY: a NUL-terminated path; the out buffers have the sizes given.
     unsafe {
+        step(&format!("device: open {text}"));
         let raw = CreateFileW(
             path.as_ptr(),
             GENERIC_READ | GENERIC_WRITE,
@@ -142,6 +143,7 @@ fn map(path: &[u16]) -> Result<Device, String> {
         let handle = Owned(raw);
         let mut size = 0u64;
         let mut returned = 0u32;
+        step(&format!("device: IOCTL_SIZE of {text}"));
         if DeviceIoControl(
             handle.0,
             IOCTL_SIZE,
@@ -156,6 +158,7 @@ fn map(path: &[u16]) -> Result<Device, String> {
             return Err(format!("size of {text}: {}", os_error()));
         }
         let mut mapping = Mapping::default();
+        step(&format!("device: IOCTL_MAP of {text}"));
         if DeviceIoControl(
             handle.0,
             IOCTL_MAP,
@@ -182,19 +185,24 @@ fn map(path: &[u16]) -> Result<Device, String> {
 }
 
 /// The window device: the first IVSHMEM interface whose header the slot
-/// writer accepts. The error lists why each one was not taken.
-pub fn open() -> Result<Device, String> {
+/// writer accepts. The error lists why each one was not taken. `step` hears
+/// each driver call before it is made.
+pub fn open(step: &mut dyn FnMut(&str)) -> Result<Device, String> {
+    step("device: list the IVSHMEM interfaces");
     let paths = interfaces()?;
     if paths.is_empty() {
         return Err("no IVSHMEM device: the machine has no window device, or the IVSHMEM driver is not installed or did not load (it loads only with Secure Boot off)".into());
     }
     let mut refused = Vec::new();
     for path in paths {
-        match map(&path) {
+        match map(&path, step) {
             Ok(device) => match region::validate(&device.memory()) {
                 Ok(_) => return Ok(device),
                 // Dropping the device closes the handle and the mapping.
-                Err(why) => refused.push(format!("{}: {why}", device.path)),
+                Err(why) => {
+                    step(&format!("device: close {}", device.path));
+                    refused.push(format!("{}: {why}", device.path))
+                }
             },
             Err(why) => refused.push(why),
         }

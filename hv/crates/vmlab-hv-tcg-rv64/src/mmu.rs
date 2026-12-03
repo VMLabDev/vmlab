@@ -51,7 +51,7 @@ const BARE: u16 = 1 << 12;
 
 /// The bits of a TLB entry's page number that `sfence.vma` compares: the
 /// model compares virtual address bits 58 to 12.
-const SFENCE_PAGE_BITS: u64 = (1 << 47) - 1;
+pub const SFENCE_PAGE_BITS: u64 = (1 << 47) - 1;
 
 /// The fault of an access of `kind` that the page tables refuse.
 pub fn page_fault(kind: Kind, address: u64) -> Trap {
@@ -241,6 +241,75 @@ struct Last {
     satp: u64,
     status: u64,
     phys: u64,
+    span: u8,
+    global: bool,
+    user: bool,
+}
+
+/// The most invalidations by address or by address space that `Fences`
+/// lists one by one. Past that it says that everything went.
+const FENCES: usize = 32;
+
+/// The most mappings larger than a page that `Mmu::code_mappings` names.
+const CODE_MAPPINGS: usize = 16;
+
+/// What the flushes and the `sfence.vma`s since the last
+/// `Mmu::take_fences` dropped, for the copies of these entries that the
+/// JIT forms keep: the fast TLB and the jump cache (phase 3c card C3,
+/// DESIGN.md H2c). A copy that drops what this names drops at least what
+/// the TLBs dropped.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fences {
+    /// Every entry went: a flush, a PMP write, `sfence.vma` without
+    /// operands, or more than `FENCES` of the others.
+    pub all: bool,
+    /// The pages of the addresses of `sfence.vma` with an address: each
+    /// names the whole mapping that holds it, in every address space. The
+    /// address sign-extended from bit 58, as `sfence.vma` compares bits 58
+    /// to 12, with its low 12 bits clear.
+    pub pages: Vec<u64>,
+    /// The ASIDs of `sfence.vma` with an ASID and without an address: the
+    /// entries of that space that are not global.
+    pub spaces: Vec<u16>,
+}
+
+impl Fences {
+    pub fn is_empty(&self) -> bool {
+        !self.all && self.pages.is_empty() && self.spaces.is_empty()
+    }
+
+    fn everything(&mut self) {
+        self.all = true;
+        self.pages.clear();
+        self.spaces.clear();
+    }
+
+    fn page(&mut self, vaddr: u64) {
+        if self.all {
+            return;
+        }
+        if self.pages.len() + self.spaces.len() >= FENCES {
+            self.everything();
+            return;
+        }
+        let page = ((vaddr << 5) as i64 >> 5) as u64 & !0xfff;
+        if !self.pages.contains(&page) {
+            self.pages.push(page);
+        }
+    }
+
+    fn space(&mut self, asid: u16) {
+        if self.all {
+            return;
+        }
+        if self.pages.len() + self.spaces.len() >= FENCES {
+            self.everything();
+            return;
+        }
+        if !self.spaces.contains(&asid) {
+            self.spaces.push(asid);
+        }
+    }
 }
 
 /// The two TLBs of a hart and the walk count.
@@ -253,6 +322,13 @@ pub struct Mmu {
     last: [Last; 4],
     /// Moves at every flush and `sfence.vma`, which drops `last`.
     epoch: u64,
+    /// What went since the last `take_fences`.
+    fences: Fences,
+    /// The mappings larger than a page that a fetch was translated through
+    /// since the last `forget_code_mappings`, each as the page number of
+    /// its first page and the bits of a page number inside it. `None`:
+    /// more than `CODE_MAPPINGS`.
+    code_mappings: Option<Vec<(u64, u32)>>,
     /// Page-table walks made since the hart was made.
     pub walks: u64,
 }
@@ -265,11 +341,16 @@ impl Default for Mmu {
 
 /// A successful translation: the physical address, and whether PMP was
 /// checked for the page as a whole (`false`: the caller checked the access
-/// with its width, which `translate` did).
+/// with its width, which `translate` did); the size of the mapping as the
+/// bits of an offset in it, whether it holds for every address space, and
+/// whether its page is a page of U-mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Translated {
     pub address: u64,
     pub page_uniform: bool,
+    pub span: u8,
+    pub global: bool,
+    pub user: bool,
 }
 
 impl Mmu {
@@ -279,6 +360,8 @@ impl Mmu {
             lower: Tlb::new(10),
             last: [Last::default(); 4],
             epoch: 1,
+            fences: Fences::default(),
+            code_mappings: Some(Vec::new()),
             walks: 0,
         }
     }
@@ -288,6 +371,54 @@ impl Mmu {
         self.machine.flush();
         self.lower.flush();
         self.epoch += 1;
+        self.fences.everything();
+    }
+
+    /// What the flushes and `sfence.vma`s dropped since the last call, and
+    /// start again.
+    pub fn take_fences(&mut self) -> Fences {
+        std::mem::take(&mut self.fences)
+    }
+
+    /// Whether a fetch since the last `forget_code_mappings` was
+    /// translated through a mapping larger than a page that holds the
+    /// page of `vaddr` (sign-extended from bit 58, as `Fences::pages`), or
+    /// may have been: the jump cache, whose entries are filled after a
+    /// fetch is translated, then has entries that an invalidation of that
+    /// page names outside the page.
+    pub fn code_mapping_holds(&self, vaddr: u64) -> bool {
+        let page = vaddr >> PAGE_BITS & SFENCE_PAGE_BITS;
+        self.code_mappings.as_ref().is_none_or(|mappings| {
+            mappings
+                .iter()
+                .any(|&(first, within)| ((first ^ page) & SFENCE_PAGE_BITS) >> within == 0)
+        })
+    }
+
+    /// The jump cache was emptied: no fetch was translated since.
+    pub fn forget_code_mappings(&mut self) {
+        self.code_mappings = Some(Vec::new());
+        // The next fetch of the last page is translated again, and names
+        // its mapping.
+        self.last[Kind::Fetch as usize].epoch = 0;
+    }
+
+    /// Keep the mapping of a fetch of `page` of `1 << span` bytes.
+    fn note_code(&mut self, page: u64, span: u8) {
+        let within = u32::from(span).saturating_sub(PAGE_BITS);
+        if within == 0 {
+            return;
+        }
+        let first = page & SFENCE_PAGE_BITS & !((1 << within) - 1);
+        if let Some(mappings) = &mut self.code_mappings
+            && !mappings.contains(&(first, within))
+        {
+            if mappings.len() < CODE_MAPPINGS {
+                mappings.push((first, within));
+            } else {
+                self.code_mappings = None;
+            }
+        }
     }
 
     /// A value that moves at every flush and `sfence.vma`: the fast TLB of
@@ -306,14 +437,25 @@ impl Mmu {
     /// the whole mapping that holds it. With an address and an ASID the
     /// global entries of that address go too, which asks the model for
     /// nothing that it keeps.
+    ///
+    /// `take_fences` reports what went: everything, the address space, or
+    /// the page of the address in every address space (more than the TLB
+    /// dropped when an ASID is named too).
     pub fn sfence(&mut self, vaddr: Option<u64>, asid: Option<u16>) {
         self.epoch += 1;
         match (vaddr, asid) {
-            (None, None) => self.lower.flush(),
-            (None, Some(asid)) => self.lower.flush_asid(asid),
+            (None, None) => {
+                self.lower.flush();
+                self.fences.everything();
+            }
+            (None, Some(asid)) => {
+                self.lower.flush_asid(asid);
+                self.fences.space(asid);
+            }
             (Some(vaddr), asid) => {
                 self.lower
-                    .flush_page(vaddr >> PAGE_BITS, SFENCE_PAGE_BITS, asid)
+                    .flush_page(vaddr >> PAGE_BITS, SFENCE_PAGE_BITS, asid);
+                self.fences.page(vaddr);
             }
         }
     }
@@ -350,6 +492,9 @@ impl Mmu {
             return Ok(Translated {
                 address: last.phys | offset,
                 page_uniform: true,
+                span: last.span,
+                global: last.global,
+                user: last.user,
             });
         }
         let machine = privilege == Privilege::Machine;
@@ -415,6 +560,10 @@ impl Mmu {
         {
             return Err(page_fault(kind, vaddr));
         }
+        if kind == Kind::Fetch {
+            self.note_code(page, entry.span);
+        }
+        let user = entry.flags & BARE == 0 && u64::from(entry.flags) & pte::U != 0;
         let address = entry.phys | (vaddr & ((1 << PAGE_BITS) - 1));
         let uniform = entry.flags & PMP_UNIFORM != 0;
         let within = (vaddr & ((1 << PAGE_BITS) - 1)) + width <= 1 << PAGE_BITS;
@@ -434,11 +583,17 @@ impl Mmu {
                 satp: state.csr.satp,
                 status,
                 phys: entry.phys,
+                span: entry.span,
+                global: entry.global,
+                user,
             };
         }
         Ok(Translated {
             address,
             page_uniform: uniform,
+            span: entry.span,
+            global: entry.global,
+            user,
         })
     }
 }

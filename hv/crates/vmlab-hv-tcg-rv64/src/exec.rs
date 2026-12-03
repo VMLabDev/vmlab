@@ -218,6 +218,11 @@ struct Translated {
     watched: bool,
     /// Its compiled form (G8), once the JIT ran it.
     compiled: Option<Box<jit::Compiled>>,
+    /// The code mark (and whether the memory was watched) under which a
+    /// served miss of the jump cache last saw its stamp hold (phase 3c
+    /// card C3, DESIGN.md H2d): under the same mark no write ended code
+    /// since, so the stamp still holds.
+    checked: std::cell::Cell<Option<(u64, bool)>>,
     /// It holds an instruction of A: the replay check (O2) does not run it,
     /// its memory of a replay having no reservation to replay.
     atomic: bool,
@@ -499,7 +504,8 @@ impl<M: Memory> Cpu<M> {
              store: {} blocks; runs: {} of compiled code, {} chained, {} jump cache hits, \
              {} misses served, {} links, {} leaves, {} kicks, {} code marks; \
              fast TLB: {} inline accesses, {} misses, {} fills; \
-             fast TLB drops: {} level, {} epoch, {} satp, {} memory; \
+             fast TLB drops: {} level, {} all, {} satp, {} memory, {} page, {} ASID, {} SUM; \
+             fast TLB sets: {} switches; jump cache: {} clears, {} page drops; \
              sfence.vma: {} all, {} ASID, {} page, {} page and ASID; SBI timer: {} calls; \
              stops at a block head: {}; stops at a block end: {}; \
              CSR reads: {}; CSR writes: {}",
@@ -532,6 +538,12 @@ impl<M: Memory> Cpu<M> {
             jit.drops_epoch,
             jit.drops_satp,
             jit.drops_memory,
+            jit.drops_page,
+            jit.drops_space,
+            jit.drops_sum,
+            jit.switches,
+            jit.jump_clears,
+            jit.jump_pages,
             stats.sfence_all,
             stats.sfence_asid,
             stats.sfence_page,
@@ -1658,6 +1670,7 @@ fn lower(
         fence: false,
         watched: false,
         compiled: None,
+        checked: std::cell::Cell::new(None),
         atomic,
         runs: std::cell::Cell::new(0),
     }
