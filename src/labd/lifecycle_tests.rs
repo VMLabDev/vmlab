@@ -2063,6 +2063,40 @@ async fn a_seal_fails_when_the_guest_does_not_power_off_by_itself() {
     assert!(error.to_string().contains("quit rung"), "{error}");
 }
 
+/// Card #1577: an agent that answered at boot and is then too busy to
+/// answer a ping within its wait (an emulated board in its first boot on a
+/// loaded host) is still asked to shut down on its open connection, and the
+/// seal ends at the agent rung. Before, the stop took one unanswered ping
+/// for no agent, skipped to the next rung and refused to seal at the quit.
+#[tokio::test(start_paused = true)]
+async fn a_seal_asks_an_agent_that_is_slow_to_answer_its_ping() {
+    let dirs = Dirs::new();
+    let (vm, hv) = vm(
+        &dirs,
+        LINUX_VM,
+        Script {
+            runs: vec![Run {
+                agent_ignores_pings: true,
+                agent_journal: true,
+                ignores_powerdown: true,
+                ..Run::forever()
+            }],
+            ..Script::healthy()
+        },
+    );
+    let (cbs, mut observed) = callbacks();
+    start_vm(&vm, cbs).await.expect("start");
+    // The agent has answered once (its handshake), so the stop's first
+    // rung gives it no time to answer again: one ping, which it misses.
+    vm.wait_ready(SETTLE).await.expect("ready");
+    let result = crate::template::build::shutdown_for_seal(&vm).await;
+
+    result.expect("the seal ends at the agent rung");
+    assert_eq!(hv.journal(), ["agent shutdown"]);
+    let exit = observed.exit().await;
+    assert_eq!(exit.status, "exit status: 0");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_legacy_seal_allows_quit_but_rejects_kill() {
     for ignores_quit in [false, true] {
