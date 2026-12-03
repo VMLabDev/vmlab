@@ -111,12 +111,43 @@ pub struct Builder {
     /// inside it are checked against (phase 3c C2, H1c).
     pub privilege: Privilege,
     effects: usize,
+    /// The lists of the writes of the exits of earlier blocks, empty, for
+    /// the exits of this one (phase 3c C6, DESIGN.md H5a).
+    spare: Spare,
+}
+
+/// The lists of the writes of the exits of a block, kept by the hart for
+/// the exits of the next one (phase 3c C6, DESIGN.md H5a, as 3e DESIGN.md
+/// J11 for aarch64): once they have grown, an exit takes no heap call.
+#[derive(Default)]
+pub struct Spare {
+    writes: Vec<Vec<(usize, ScalarId)>>,
+}
+
+impl Spare {
+    /// Take the lists of the exits of `block`, which leaves it without
+    /// exits.
+    pub fn keep(&mut self, block: &mut BlockOf<RvExit>) {
+        for exit in block.exits.drain(..) {
+            let mut writes = exit.writeback.writes;
+            writes.clear();
+            self.writes.push(writes);
+        }
+    }
 }
 
 impl Builder {
     pub fn new(entry: u64) -> Self {
+        Self::with_block(BlockOf::default(), Spare::default(), entry)
+    }
+
+    /// A builder that fills `block`, which is empty: the block of an earlier
+    /// translation, cleared, whose lists keep their memory, and that takes
+    /// the lists of the writes of its exits from `spare` (phase 3c C6).
+    pub fn with_block(block: BlockOf<RvExit>, spare: Spare, entry: u64) -> Self {
+        debug_assert!(block.events.is_empty() && block.graph.scalars.is_empty());
         Self {
-            block: BlockOf::default(),
+            block,
             current: [None; SLOTS],
             written: [false; SLOTS],
             pc: entry,
@@ -129,7 +160,13 @@ impl Builder {
             time: None,
             privilege: Privilege::Machine,
             effects: 0,
+            spare,
         }
+    }
+
+    /// The block that was built, and the spare lists for the next one.
+    pub fn finish(self) -> (BlockOf<RvExit>, Spare) {
+        (self.block, self.spare)
     }
 
     /// The value of the register slot `slot`.
@@ -323,13 +360,14 @@ impl Builder {
     }
 
     /// The registers that the block has written so far, for an exit.
-    pub fn writeback(&self) -> Writeback {
-        Writeback {
-            writes: (1..SLOTS)
+    pub fn writeback(&mut self) -> Writeback {
+        let mut writes = self.spare.writes.pop().unwrap_or_default();
+        writes.extend(
+            (1..SLOTS)
                 .filter(|n| self.written[*n])
-                .map(|n| (n, self.current[n].expect("written register")))
-                .collect(),
-        }
+                .map(|n| (n, self.current[n].expect("written register"))),
+        );
+        Writeback { writes }
     }
 
     /// An exit that stops at the instruction that is being lifted, with the

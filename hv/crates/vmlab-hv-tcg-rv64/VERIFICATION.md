@@ -2875,3 +2875,147 @@ did not drop below 7 in the window of this card.
 None beyond the design and the documents of `vmlab-hv-tcg-jit` and the
 RISC-V privileged specification (L2: `sfence.vma`, SUM, MXR, the ASID of
 `satp`). No QEMU source was read (X1), no GPL emulator was used (X2).
+
+# Phase 3c card C6 (#1548): no heap calls per block
+
+Row C6 of `../../docs/plans/phase-3c-riscv64-speed/DESIGN.md` (H5). All
+numbers come from helios (Ryzen 9 9950X) on 2026-12-03 between 17:00 and
+17:47, under the load of other cards (load average 10 to 67 of 32
+threads), with the bench pin of #1205 and one VM at a time. Base: `next`
+at `9f1dd24e`. Card: `7b8f622a`. Work folder `/home/vmlab/src/stc/b1548`.
+
+## What the card holds
+
+- H5a, translation. The hart keeps the buffers of a translation from one
+  block to the next (`exec::Translator`, as 3e:J11 and card #1282 did for
+  aarch64): the block that the lifter fills (`BlockOf::clear` keeps the
+  memory of its graph, its interning table and its lists), the lists of
+  the writes of the exits of the lifter (`lift::builder::Spare`), the
+  buffers of the pruning (`dce::prune_scalars_with`), the lowering
+  (`Lowering::reset`), the scheduling (`schedule::scalars_into`, one list
+  for every event, where `schedule::scalars` made one per event), and the
+  lists that `lower` gathers. The block of the store takes lists of its
+  own size, each made once.
+- The writes of the exits of a block are one list of the block, each exit
+  holding its range (`LoweredExit::writes`, `Translated::writes`): one
+  heap call for all of them, where each exit made its own. A helper call
+  holds its arguments in place (`Call::places`), not in a list.
+- H5a, compile. The lists that a compile hands to the emitter (the
+  inputs, the outputs, the words of each leave, the effects of the calls)
+  are buffers of the hart's JIT (`exec::jit::ShapeBuffers`). What a
+  compile still makes is its form: the box, the frame and the operations
+  (C5's H4b makes the last two one copy).
+- H5b. The two functions that the design names, `Graph::insert` and
+  `Graph::retain_into`, are the graph's interning and the pruning. Their
+  heap part was the interning table and the lists that each block grew
+  from empty; both now keep their memory (H5a). Their hashing and their
+  moves are the shared IR's, as for aarch64, and stay. No other
+  riscv64-only per-block cost was found: the compile time per block is
+  the shared emitter's (below).
+
+## Tests in `ci::check`
+
+`tests/alloc.rs`,
+`a_translation_and_a_compile_make_heap_calls_only_for_what_they_keep`
+(3e:J11's method): 300 pieces of ten instructions (loads, stores,
+arithmetic, a branch, a jump) run twice on one hart, the second time from
+a copy at another physical address, so that each of the 1,201 blocks of
+the second run is translated, and compiled, with the buffers that the
+first run grew. The heap calls of the second run are counted on the
+thread, with the JIT off and on. The test holds a translation to the six
+lists of its block (it makes five) and a compile to the three of its form
+and the lists of the jumps linked to it (`Jit::link`).
+
+| | base `9f1dd24e` | card |
+|---|---|---|
+| Heap calls a translation | 27.48 | 5.00 |
+| Heap calls a compile (with the links of the run) | 8.00 | 3.75 |
+
+## Translation and compile time per block (the proof of the row)
+
+C1's JIT line at agent ready of a Debian boot (the bench's boot suite,
+one vCPU, 2 GiB), base and card in turn, release builds:
+
+| Run | Boot (s) | Load at the start | Translations | Translation time | per block | Compiles | Compile time | per block |
+|---|---|---|---|---|---|---|---|---|
+| base 1 | 168.3 | 67 | 3.486 M | 4.90 s | 1.41 µs | 683 k | 1.05 s | 1.54 µs |
+| card 1 | 80.9 | 33 | 3.482 M | 3.99 s | 1.15 µs | 683 k | 1.15 s | 1.68 µs |
+| base 2 | 106.7 | 20 | 3.487 M | 5.27 s | 1.51 µs | 683 k | 1.24 s | 1.82 µs |
+| card 2 | 164.4 | 19 | 3.488 M | 3.96 s | 1.14 µs | 681 k | 1.09 s | 1.60 µs |
+| base 3 | 70.0 | 18 | 3.470 M | 4.98 s | 1.44 µs | 678 k | 1.07 s | 1.59 µs |
+| card 3 | 84.3 | 16 | 3.524 M | 3.95 s | 1.12 µs | 678 k | 1.10 s | 1.63 µs |
+| card row 1 | 50.8 | 10 | 3.465 M | 3.78 s | 1.09 µs | 677 k | 1.03 s | 1.53 µs |
+| card row 2 | 52.3 | | 3.468 M | 3.84 s | 1.11 µs | 678 k | 1.05 s | 1.56 µs |
+| card row 3 | 57.1 | | 3.466 M | 3.82 s | 1.10 µs | 676 k | 1.06 s | 1.58 µs |
+| base row 1 | 81.3 | 12 | 3.477 M | 5.03 s | 1.45 µs | 677 k | 1.25 s | 1.84 µs |
+| base row 2 | 78.4 | | 3.480 M | 5.24 s | 1.51 µs | 679 k | 1.25 s | 1.84 µs |
+| base row 3 | 88.6 | | 3.477 M | 5.20 s | 1.50 µs | 677 k | 1.33 s | 1.96 µs |
+
+The card and base rows are the `--repeats 3` runs of the section Rows;
+the base row ran while the Sail lockstep of this card built and ran on
+the same host.
+
+- A translation costs 1.09 to 1.15 µs a block against 1.41 to 1.51 µs:
+  a fifth to a quarter less, in every run, while the boot times moved
+  with the load (70 to 168 s for one build). That is 1.0 to 1.4 s of a
+  Debian boot.
+- A compile costs the same (1.54 to 1.82 µs before, 1.60 to 1.68 µs
+  after): its heap calls were four of about 8 a block, and the time is the
+  emitter's (`vmlab_hv_tcg_jit::Jit::compile`, shared with aarch64) and
+  the copy of the frame and the operations. The design's estimate of
+  section 7 (4 to 6 % of a boot for C6) assumed that both would halve.
+  After C4 a translation and a compile together take about 6 s of a
+  Debian boot (by the timers), and C6 takes 1.0 to 1.4 s of that: 2 % of
+  the quickest boot here (50.8 s). The rest of the per-block cost is the
+  shared emitter, for C8 to weigh (Q4).
+- The fork-and-exec probe of W2 after agent ready, one run of each: 17.65
+  s base and 12.37 s card (`probe_secs`, the 400 `/bin/true` and 200
+  `ls /`), at loads of 16 and 16 to 20. One run each under load: no speed
+  claim rests on it.
+
+## Rows
+
+`bench/run.py --backend vmlab-hv --arch riscv64 --suite boot
+--timeout-scale 3 --vcpus 1 --repeats 3 --guest debian-13 --hv-bin
+<build>`, the bench pin of #1205 (no `--cpus`).
+
+| Build | Boot to agent ready (s) | Median | boot_mips (median) | Load at the start |
+|---|---|---|---|---|
+| card `7b8f622a` | 50.76, 52.30, 57.07 | 52.30 | 421, 402, 375 (402) | 10 |
+| base `9f1dd24e` | 81.28, 78.38, 88.57 | 81.28 | 260, 269, 235 (260) | 12, with the lockstep running |
+| C4 `0f2178b0` (its row) | 62.01, 62.27, 57.86 | 62.01 | 337 | 6 to 12 |
+
+The card row is in `bench/history/riscv64.jsonl` (two lines,
+`"dirty": false`). The base row is not: it is a comparison, and it ran
+beside the lockstep's build, so it does not measure `next`. The card's
+row is faster than C4's and the base's, but the load differed in each,
+and the timers above put C6's share at 1.0 to 1.4 s: most of the
+difference is the host (R5). No Fedora, Ubuntu or two-vCPU row was run.
+
+- **F1.** The first try at the card row went to emergency mode in its
+  second repeat (`Timed out waiting for device`, `boot-efi.mount`,
+  `local-fs.target`) at a load of 15 to 20, as C1's F1 and the design's
+  R6. Its VM and its bench process were stopped by hand (C1's F2), and the
+  row was run again; the boots in turn above all reached agent ready.
+- **F2.** The JIT line at the end of the card's W2 probe run was lost to
+  a cleanup of the run directories by this card's script; its probe time
+  is kept.
+
+## The replay check and the lockstep
+
+- The replay check (3b:O2): one Debian boot of the card's build with
+  `VMLAB_HV_JIT_CHECK=1`, agent ready after 184.6 s, no difference (a run
+  that differs panics). It compares the first runs of every compiled
+  block, so it covers the lowering of this card on 688 k compiles.
+- The Sail lockstep with the JIT on, `just tcg-rv64-lockstep <group>
+  10000 1` from `hv/` of the card: integer 2,968 streams, 1,372,067
+  instructions; memory 1,014 streams, 1,538,432 instructions; fp 2,324
+  streams, 1,206,420 instructions; no difference in any. 10,000 per form,
+  not the 100,000 of C2 and C3, to fit the window of the card: the card
+  changes how every block is lowered, not the forms of one group.
+
+## Sources
+
+None beyond the design and the documents of `vmlab-hv-tcg-ir` and
+`vmlab-hv-tcg-jit` (3e:J11 and the aarch64 core's translator, for the
+method). No QEMU source was read (X1), no GPL emulator was used (X2).
