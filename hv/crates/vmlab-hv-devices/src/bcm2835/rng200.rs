@@ -187,8 +187,9 @@ mod tests {
         for offset in (0..0x28).step_by(4) {
             assert_eq!(read(&mut rng, offset), 0, "reset value at {offset:#x}");
         }
-        // Keep the divider while changing the low 13-bit field.
-        write(&mut rng, 0x00, 3 << 13 | 3);
+        // Keep the divider while changing the low 13-bit field. A field of
+        // 0 stops the generator; any other value runs it (card #1577).
+        write(&mut rng, 0x00, 3 << 13);
         assert_eq!(read(&mut rng, 0x24) & 0xff, 0);
         let ctrl = read(&mut rng, 0x00) & !0x1fff;
         write(&mut rng, 0x00, ctrl | 1);
