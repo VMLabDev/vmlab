@@ -2778,7 +2778,11 @@ fn linux_reboots_and_powers_off_through_the_smc_and_its_clock_is_the_host_clock(
 #[test]
 fn a_guest_call_trace_fails_the_serial_check() {
     guest_serial::assert_no_call_traces("[    1.000000] booted\r\n# echo Call trace:\r\n");
-    for header in ["Call trace:", "[    2.000000] Call trace (EL1):"] {
+    for header in [
+        "Call trace:",
+        "[    2.000000] Call trace (EL1):",
+        "\x1b[0;21;33mCall trace:\x1b[0m",
+    ] {
         let serial = format!("{header}\r\n[    2.000001]  dump_backtrace+0x0/0x100\r\n");
         assert!(std::panic::catch_unwind(|| guest_serial::assert_no_call_traces(&serial)).is_err());
     }

@@ -4,7 +4,13 @@ pub fn assert_no_call_traces(serial: &str) {
     let traces: Vec<_> = serial
         .lines()
         .filter(|line| {
-            let line = line.trim_start();
+            let line = line.trim();
+            let line = line.strip_suffix("\x1b[0m").unwrap_or(line);
+            let line = line
+                .strip_prefix("\x1b[")
+                .and_then(|line| line.split_once('m'))
+                .filter(|(style, _)| style.bytes().all(|b| b.is_ascii_digit() || b == b';'))
+                .map_or(line, |(_, message)| message);
             let message = line
                 .strip_prefix('[')
                 .and_then(|line| line.split_once(']'))

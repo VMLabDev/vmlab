@@ -702,9 +702,7 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
     // asking the guest to enumerate the adapter again.
     ok(
         &mut agent,
-        &format!(
-            "while [ $({has_nic}) != 0 ] || {host} >/dev/null 2>&1; do sleep 0.2; done"
-        ),
+        &format!("while [ $({has_nic}) != 0 ] || {host} >/dev/null 2>&1; do sleep 0.2; done"),
     );
     eprintln!(
         "RO7 4: the adapter unplugged, its interface and xHCI host gone at {:.1} s",
