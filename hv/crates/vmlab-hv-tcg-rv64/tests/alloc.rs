@@ -142,11 +142,16 @@ fn run_to_ecall(cpu: &mut Cpu<FlatMemory>) {
 }
 
 /// The heap calls of a run of the copy at `COPY`, after a run of the copy
-/// at 0, the blocks that it translated and those that it compiled.
-fn second_run(jit: bool) -> (u64, u64, u64) {
+/// at 0, the blocks that it translated, those that it compiled and the
+/// jumps that it linked.
+fn second_run(jit: bool) -> (u64, u64, u64, u64) {
     let mut cpu = program_cpu(jit);
     run_to_ecall(&mut cpu);
-    let (translations, compiled) = (cpu.translations, cpu.jit_counts().compiled);
+    let (translations, compiled, links) = (
+        cpu.translations,
+        cpu.jit_counts().compiled,
+        cpu.jit_counts().links,
+    );
     cpu.state.pc = BASE + COPY;
     CALLS.with(|calls| calls.set(0));
     ON.with(|on| on.set(true));
@@ -156,6 +161,7 @@ fn second_run(jit: bool) -> (u64, u64, u64) {
         CALLS.with(Cell::get),
         cpu.translations - translations,
         cpu.jit_counts().compiled - compiled,
+        cpu.jit_counts().links - links,
     )
 }
 
@@ -169,15 +175,15 @@ const KEPT_BY_A_COMPILE: u64 = 3;
 
 #[test]
 fn a_translation_and_a_compile_make_heap_calls_only_for_what_they_keep() {
-    let (interpreted, translations, none) = second_run(false);
-    let (with_jit, again, blocks) = second_run(true);
+    let (interpreted, translations, none, _) = second_run(false);
+    let (with_jit, again, blocks, links) = second_run(true);
     assert_eq!(none, 0);
     assert_eq!(translations, again);
     assert!(translations >= PIECES as u64 * 2, "{translations}");
     let compiles = with_jit.saturating_sub(interpreted);
     eprintln!(
         "{translations} blocks: {interpreted} heap calls without the JIT ({:.2} a block), \
-         {with_jit} with it: {compiles} of the compiles ({:.2} a block)",
+         {with_jit} with it: {compiles} of the compiles and {links} links ({:.2} a block)",
         interpreted as f64 / translations as f64,
         compiles as f64 / blocks as f64,
     );
@@ -194,9 +200,11 @@ fn a_translation_and_a_compile_make_heap_calls_only_for_what_they_keep() {
         interpreted <= translations * KEPT_BY_A_TRANSLATION + growth,
         "a translation makes heap calls beside the lists of its block"
     );
-    // The lists of the links that the run makes grow by doubling too.
+    // A block that a jump is linked to keeps the list of the jumps linked
+    // to it (`vmlab_hv_tcg_jit::Jit::link`): at most one list a link, and
+    // that table grows by doubling too.
     assert!(
-        compiles <= blocks * KEPT_BY_A_COMPILE + growth,
+        compiles <= blocks * KEPT_BY_A_COMPILE + links + growth,
         "a compile makes heap calls beside its form"
     );
 }
