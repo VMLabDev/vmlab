@@ -43,6 +43,7 @@ const ON_THE_WAY: &[&str] = &[
     "smp: Brought up 1 node, 4 CPUs",
     "CPU: All CPU(s) started at EL1",
     "raspberrypi-firmware soc:firmware: Attached to firmware",
+    "iproc-rng200 fe104000.rng: hwrng registered",
 ];
 
 /// The process of the machine, killed when the test ends early.

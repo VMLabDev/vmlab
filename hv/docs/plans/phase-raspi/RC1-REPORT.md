@@ -69,9 +69,34 @@ RS3 (the device tree `bcm2711-rpi-4-b.dtb` of `raspberrypi/firmware` at
 `46c2fa49`, as data), RS6 (QEMU's `raspi4b` over qtest, its guest log, its
 mailbox trace and its monitor), RS7 (QEMU's `hw/char/bcm2835_aux.c`,
 `hw/misc/bcm2835_mbox.c`, `hw/misc/bcm2835_powermgt.c` and
-`hw/timer/bcm2835_systmr.c`, v10.1.0, read and not copied). RS1 and the
-RNG200 layout of RS5 are *from memory*, as each file header says; the RNG200
-file of FreeBSD was not read. No file under `target/arm` was read (X1).
+`hw/timer/bcm2835_systmr.c`, v10.1.0, read and not copied). RS1 was used
+from memory in RC1. No file under `target/arm` was read (X1).
+
+### RNG200 register audit (#1564)
+
+The [BCM2711 device tree](https://github.com/torvalds/linux/blob/master/arch/arm/boot/dts/broadcom/bcm2711.dtsi)
+maps the 0x28-byte RNG200 window at bus address `0x7e104000`, translated to
+`0xfe104000`, and declares no IRQ. The
+[Linux iproc-rng200 driver](https://github.com/torvalds/linux/blob/master/drivers/char/hw_random/iproc-rng200.c)
+confirms the following register interface.
+
+| Offset | Register | Source and model behavior |
+|---|---|---|
+| `0x00` | Control | Linux updates bits 12:0, setting the field to 1 to enable and 0 to disable. The model preserves the upper control field across this update. |
+| `0x04`, `0x08` | RNG and RBG resets | Linux sets and clears bit 0 with read-modify-write accesses. The model holds the asserted bits and suppresses output while either is set. |
+| `0x0c`, `0x10` | Bit count and threshold | Model fields retained from RC1. Linux does not access them. |
+| `0x14` | Unassigned | Linux does not access this offset. The model reads zero and ignores writes. |
+| `0x18` | Interrupt status | Write one to clear. Linux names bits 31 (lockout), 17 (startup), 5 (NIST failure) and 0 (total-bit threshold). The model latches startup and threshold events and supplies host random words without emulating hardware health failures. |
+| `0x1c` | Interrupt enable | Linux does not access this offset. The model keeps enables for the four named status bits, with no IRQ output. |
+| `0x20`, `0x24` | FIFO data and count | Linux reads a word at 0x20 when the low byte at 0x24 is positive. The model retains its FIFO threshold field in bits 15:8. |
+
+The two Linux sources do not specify silicon reset values, FIFO depth,
+or warm-up timing. The model uses zero reset values and a host-backed
+16-word FIFO that is immediately ready once enabled.
+`linux_probe_reads_host_words_and_can_restart_the_generator` checks the
+reset reads, probe enable, first FIFO read and Linux's restart sequence
+through MMIO. The Pi 4B S1 boot requires
+`iproc-rng200 fe104000.rng: hwrng registered` in the serial log.
 
 ## The proofs of the row
 
@@ -265,5 +290,4 @@ kernel reads and does not act on at EL1.
 
 RC2 (the SD card and EMMC2), RC3 (the firmware stage, RF6, the agent's
 UART with a clock), RC4 (the framebuffer tags), RC5 (PCIe and the VL805),
-RC6 (GENET), RC7 (snapshots, RG7). The RNG200 model is unit-tested only; its
-layout is from memory.
+RC6 (GENET), RC7 (snapshots, RG7).
