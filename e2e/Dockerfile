@@ -52,7 +52,7 @@ RUN --mount=type=cache,target=/var/cache/vmlab-build/cargo \
     cargo build --release --locked --bin vmlab --bin vmlab-fastpath; \
     install -D target/release/vmlab /out/vmlab; \
     install -D target/release/vmlab-fastpath /out/vmlab-fastpath; \
-    VMLAB_APK_CACHE_DIR=/var/cache/vmlab-apk VMLAB_SKIP_FIRMWARE=1 ./guest/build-asset.sh x86_64; \
+    VMLAB_APK_CACHE_DIR=/var/cache/vmlab-apk VMLAB_APK_CHECK_UPSTREAM=0 VMLAB_SKIP_FIRMWARE=1 ./guest/build-asset.sh x86_64; \
     test ! -e guest/dist/firmware; \
     # linux-aarch64 for the Raspberry Pi template's boot partition (raspi).
     ./guest/build-agent.sh linux-x86_64 linux-aarch64; \

@@ -143,10 +143,11 @@ mounts the same cache, and the e2e image recipe seeds it on the host before
 passing it to Docker. Every read checks the pinned SHA-256. Seed both
 architectures with `guest/build-asset.sh --cache-packages`.
 
-Cached APKs can be used offline. The e2e image recipe checks the mirror
-listing separately for superseded pins. For a native build, set
-`VMLAB_APK_CHECK_UPSTREAM=1` to enable that check. Run `just assets-repin`
-to deliberately update the kernel pin, or pass another pinned package name.
+Cached APKs can be used offline. Native builds and the e2e image recipe
+check the mirror listing separately for superseded pins. Set
+`VMLAB_APK_CHECK_UPSTREAM=0` to skip the check for a native build. Run
+`just assets-repin` to deliberately update the kernel pin, or pass another
+pinned package name.
 
 This image is not `e2e/Dockerfile`. That image is the end-to-end runtime: it
 runs vmlab against KVM, and you start it with `just e2e::run`.

@@ -448,15 +448,14 @@ main() {
   esac
   need curl tar gzip cpio sha256sum awk cargo rustup git install find
   mkdir -p "$DIST_DIR"
-  if [[ "${VMLAB_APK_CHECK_UPSTREAM:-}" == 1 ]]; then
-    cache_packages "${arches[@]}"
-    check_upstream "${arches[@]}"
-  fi
   local arch
   for arch in "${arches[@]}"; do
     log "building guest asset for $arch"
     build_arch "$arch"
   done
+  if [[ "${VMLAB_APK_CHECK_UPSTREAM:-1}" == 1 ]]; then
+    check_upstream "${arches[@]}"
+  fi
   if [[ "${VMLAB_SKIP_FIRMWARE:-}" == 1 ]]; then
     log "skipping firmware build (VMLAB_SKIP_FIRMWARE=1)"
   else
