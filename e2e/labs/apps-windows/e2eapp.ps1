@@ -7,7 +7,7 @@
 # `<client width>x<client height>` (apps console P2: popups and host
 # resize). All the files are in the directory given, which the scenario
 # reads through the agent.
-param([string]$Dir = 'C:\Users\Public\e2e')
+param([string]$Dir = 'C:\Users\Public\e2e', [switch]$PopupEdge)
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
@@ -36,6 +36,11 @@ $button.Text = 'Open'
 $button.Dock = 'Bottom'
 $button.Height = 200
 $button.TabIndex = 1
+if ($PopupEdge) {
+    # Leave the bottom-right corner of the form available for its context menu.
+    $button.Dock = 'None'
+    $button.Location = New-Object System.Drawing.Point(20, 80)
+}
 $button.Add_Click({
     [IO.File]::WriteAllText("$Dir\clicked.txt", 'clicked')
     $second.Show()
