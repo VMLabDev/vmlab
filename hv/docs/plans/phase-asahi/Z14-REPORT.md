@@ -144,6 +144,40 @@ passed, 12.5 s.
   went through the tables.
 - The log of vmlab-hv has no undefined register or instruction.
 
+### Split command-ring abort under load (#1592)
+
+The xHCI core used to reload the command dequeue and cycle from the
+programmed CRCR base when the upper dword of an abort reached it. The low
+dword had already stopped the command ring. A doorbell could then replay
+completed commands from the base. After a wrap, the stale cycle could
+instead leave the controller waiting at the base with a Stop Endpoint
+command pending. The upper dword now updates only the upper dequeue
+address bits, preserving the live lower address and consumer cycle.
+
+The device tests hold the stopped ring between the two register writes and
+exercise both paths. The first blocks a bulk transfer in the backend and
+checks that restarting the command ring produces the Stopped Transfer
+Event and the Stop Endpoint completion in order. The second wraps the
+command ring before the abort and checks that it still consumes the new
+Stop Endpoint command with cycle 0.
+
+The earlier Fedora serial logs from #1588 captured the timeout and the
+mismatched completions on separate boots. The mismatch followed an
+ANS2-path soft lockup by 0.38 guest seconds. Those logs contain no CRCR
+trace, so they do not establish whether abort recovery preceded either
+failure. The optional `vmlab_hv_devices::usb::xhci=trace` filter now logs
+command fetch and completion addresses, aborts, event dequeue updates and
+platform interrupt assertions.
+
+On helios the Z14 initramfs test passed on CPUs 24–27, with 100 MiB
+verified in each direction and no bad checksums. Fedora on the same four
+CPUs repeatedly reset at the boot watchdog before Linux. On CPUs 0–11 it
+verified both 100 MiB transfers and the USB replug without either xHCI
+message, then the full acceptance case failed after snapshot restore
+when the agent port closed. The focused
+`fedora_asahi_usb_transfers_at_the_dwc3` case exercises the transfer and
+replug without the snapshot and reboot steps.
+
 ### The seams of the stages before
 
 The machine now decodes the DWC3s and their DARTs on every boot, and its
