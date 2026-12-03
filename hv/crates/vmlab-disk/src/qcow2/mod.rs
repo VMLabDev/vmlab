@@ -1033,12 +1033,14 @@ impl Qcow2Image {
         self.file.sync_all()?;
         #[cfg(test)]
         self.crash_checkpoint("refcounts");
+        let dirty_l2 = self.l2_cache.dirty();
+        let mappings_changed = self.l1_dirty || !dirty_l2.is_empty() || self.header_dirty;
         if self.l1_dirty {
             let bytes: Vec<u8> = self.l1.iter().flat_map(|e| e.to_be_bytes()).collect();
             self.write_file(self.l1_table_offset, &bytes)?;
             self.l1_dirty = false;
         }
-        for (host, table) in self.l2_cache.dirty() {
+        for (host, table) in dirty_l2 {
             self.write_file(host, &table)?;
             self.l2_cache.mark_clean(host);
         }
@@ -1048,7 +1050,11 @@ impl Qcow2Image {
             self.write_file(0, &cluster)?;
             self.header_dirty = false;
         }
-        self.file.sync_all()?;
+        // The first sync already persisted data and refcounts. Only a
+        // write in the mapping phase needs another sync.
+        if mappings_changed {
+            self.file.sync_all()?;
+        }
         #[cfg(test)]
         self.crash_checkpoint("mappings");
         self.retired.clear();
@@ -1590,9 +1596,7 @@ impl DiskImage for Qcow2Image {
 
     fn flush(&mut self) -> Result<()> {
         if !self.read_only {
-            self.check_writable()?;
             self.flush_metadata()?;
-            self.file.sync_all()?;
         }
         Ok(())
     }

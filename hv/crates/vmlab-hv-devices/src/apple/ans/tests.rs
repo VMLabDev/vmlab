@@ -51,6 +51,7 @@ impl DiskImage for MemoryDisk {
         Ok(())
     }
     fn flush(&mut self) -> vmlab_disk::Result<()> {
+        drop(self.0.lock().unwrap());
         Ok(())
     }
     fn discard(&mut self, _: u64, _: u64) -> vmlab_disk::Result<()> {
@@ -398,6 +399,40 @@ fn nvme_doorbells_and_tcb_status_do_not_wait_for_backing_io() {
         .read_slice(&mut data, GuestAddress(DATA))
         .unwrap();
     assert_eq!(data, expected);
+}
+
+#[test]
+fn flush_posts_its_completion_and_interrupt_after_backing_io_returns() {
+    let mut rig = Rig::new();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    rig.submit(1, 3, 0x00, 1, (0, 0), [0; 6]);
+    assert_eq!(rig.complete(1, 64), Some((3, 0)));
+
+    let ans = Arc::new(Mutex::new(rig.ans));
+    let mut nvme = AnsNvme::new(ans.clone()).unwrap();
+    let disk = rig.disk.0.lock().unwrap();
+    nvme.write(LINEAR_IOSQ_DB, &3u32.to_le_bytes());
+    while ans.try_lock().is_some() {
+        std::thread::yield_now();
+    }
+    let mut completion = [0; 16];
+    rig.memory
+        .read_slice(&mut completion, GuestAddress(IOCQ + 16))
+        .unwrap();
+    assert_eq!(completion, [0; 16]);
+    assert!(!rig.line.0.load(Ordering::SeqCst));
+    drop(disk);
+
+    nvme.quiesce();
+    rig.memory
+        .read_slice(&mut completion, GuestAddress(IOCQ + 16))
+        .unwrap();
+    assert_eq!(&completion[12..16], &[3, 0, 1, 0]);
+    assert!(rig.line.0.load(Ordering::SeqCst));
+    nvme.write(IO_CQ_HEAD, &2u32.to_le_bytes());
+    assert!(!rig.line.0.load(Ordering::SeqCst));
 }
 
 #[test]
