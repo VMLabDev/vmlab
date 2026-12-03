@@ -776,7 +776,10 @@ fn the_helper_lines_become_app_records() {
         build: 26100,
     };
     assert_eq!(ready.record(), None);
-    assert_eq!(FromHelper::Step("capture: WARP device".into()).record(), None);
+    assert_eq!(
+        FromHelper::Step("capture: WARP device".into()).record(),
+        None
+    );
 
     assert_eq!(
         ToHelper::of_record(&AppRecord::Focus { id: 9, seq: 4 }),
