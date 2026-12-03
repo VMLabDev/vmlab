@@ -19,11 +19,13 @@ pub enum UsbCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Hot-plug a host USB device into a running VM that has `usb = true`
+    /// Attach a USB device to a running VM
     ///
     /// SELECTOR is `<vid>:<pid>`, `<vid>:<pid>@<serial>` or
     /// `port:<bus>-<port>` — `vmlab usb list` shows each. The device leaves
-    /// the host while attached.
+    /// the host while attached and the VM needs `usb = true`.
+    /// Use `typec0` or `typec1` to plug back a configured Apple M1 USB
+    /// network adapter with its original MAC address.
     Attach {
         /// The VM, as `[lab/]vm`
         vm: String,
@@ -36,7 +38,9 @@ pub enum UsbCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Unplug a host USB device from a VM and give it back to the host
+    /// Unplug a USB device from a VM
+    ///
+    /// Use `typec0` or `typec1` to unplug an Apple M1 USB network adapter.
     Detach {
         /// The VM, as `[lab/]vm`
         vm: String,
@@ -145,6 +149,12 @@ pub(crate) fn render_list(listed: &Value) -> String {
 }
 
 fn cmd_attach(vm_ref: &str, selector: String, force: bool, json: bool) -> Result<()> {
+    if let Some(port) = typec_port(&selector) {
+        if force {
+            bail!("--force is only for host USB devices");
+        }
+        return cmd_typec(vm_ref, port, true, json);
+    }
     rt()?.block_on(async {
         let (lab, machine) = split_vm_ref(vm_ref)?;
         let (lab, client) = lab_client_for(lab).await?;
@@ -168,6 +178,9 @@ fn cmd_attach(vm_ref: &str, selector: String, force: bool, json: bool) -> Result
 fn cmd_detach(vm_ref: &str, selector: Option<String>, all: bool, json: bool) -> Result<()> {
     if selector.is_none() && !all {
         bail!("name the device to detach, or pass --all");
+    }
+    if let Some(port) = selector.as_deref().and_then(typec_port) {
+        return cmd_typec(vm_ref, port, false, json);
     }
     rt()?.block_on(async {
         let (lab, machine) = split_vm_ref(vm_ref)?;
@@ -198,9 +211,74 @@ fn cmd_detach(vm_ref: &str, selector: Option<String>, all: bool, json: bool) -> 
     })
 }
 
+fn typec_port(selector: &str) -> Option<u8> {
+    match selector {
+        "typec0" => Some(0),
+        "typec1" => Some(1),
+        _ => None,
+    }
+}
+
+fn typec_request(machine: String, port: u8, plugged: bool) -> LabRequest {
+    LabRequest::MachineTypecPlug {
+        machine,
+        port,
+        plugged,
+    }
+}
+
+fn cmd_typec(vm_ref: &str, port: u8, plugged: bool, json: bool) -> Result<()> {
+    let (lab, machine) = split_vm_ref(vm_ref)?;
+    rt()?.block_on(async {
+        let (lab, client) = lab_client_for(lab).await?;
+        let reply = client
+            .send(typec_request(machine.clone(), port, plugged))
+            .await
+            .map_err(remote)?;
+        let action = if plugged { "plugged in" } else { "unplugged" };
+        emit(json, &reply, |_| {
+            format!("{action} adapter typec{port} on {lab}/{machine}\n")
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn apple_adapter_selectors_route_usb_attach_and_detach() {
+        for (verb, selector, expected_port, plugged) in
+            [("attach", "typec0", 0, true), ("detach", "typec1", 1, false)]
+        {
+            let cli = crate::cli::Cli::try_parse_from(["vmlab", "usb", verb, "lab/mac", selector])
+                .unwrap();
+            let crate::cli::Command::Usb { cmd } = cli.command else {
+                panic!("expected a USB command");
+            };
+            let (vm, selector) = match cmd {
+                UsbCmd::Attach { vm, selector, .. } if plugged => (vm, selector),
+                UsbCmd::Detach {
+                    vm,
+                    selector: Some(selector),
+                    ..
+                } if !plugged => (vm, selector),
+                _ => panic!("expected USB {verb}"),
+            };
+            let (lab, machine) = split_vm_ref(&vm).unwrap();
+            assert_eq!(lab.as_deref(), Some("lab"));
+            let request = typec_request(machine, typec_port(&selector).unwrap(), plugged);
+            assert_eq!(
+                serde_json::to_value(request).unwrap(),
+                serde_json::json!({
+                    "cmd": "machine.typec_plug",
+                    "args": {"machine": "mac", "port": expected_port, "plugged": plugged},
+                })
+            );
+        }
+        assert_eq!(typec_port("port:1-2"), None);
+    }
 
     #[test]
     fn the_listing_table_names_the_holder() {

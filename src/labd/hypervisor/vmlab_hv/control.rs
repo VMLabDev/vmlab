@@ -339,6 +339,24 @@ impl Control for HvControl {
         })
     }
 
+    async fn typec_plug(&self, port: u8, plugged: bool) -> Result<()> {
+        let id = format!("typec{port}");
+        let command = if plugged {
+            Command::DeviceAdd {
+                id,
+                driver: "typec-adapter".into(),
+                bus: None,
+                hostbus: 0,
+                hostaddr: 0,
+                hostport: String::new(),
+            }
+        } else {
+            Command::DeviceDel { id }
+        };
+        // The VMM changes the port synchronously before replying.
+        call(&self.commands, command).await.map(drop)
+    }
+
     /// Removable media, on a machine launched with a CD-ROM.
     fn media(&self) -> Option<Arc<dyn Media>> {
         self.capabilities
@@ -1136,6 +1154,40 @@ mod tests {
             .await
             .unwrap_err();
         assert!(format!("{err:#}").contains("did not report"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn typec_adapter_commands_work_without_host_usb_hotplug() {
+        let hv = fake_hv(vec![], |command| match command {
+            Command::DeviceDel { id } if id == "typec1" => Outcome::Error {
+                code: ErrorCode::DeviceNotFound,
+                message: "no USB network adapter on typec1".into(),
+            },
+            _ => Outcome::Ok { status: None },
+        });
+        let control = HvControl::connect(&hv.socket).await.unwrap();
+        assert!(control.hotplug().is_none());
+        control.typec_plug(0, false).await.unwrap();
+        assert_eq!(
+            hv.seen.try_recv().unwrap(),
+            Command::DeviceDel {
+                id: "typec0".into()
+            }
+        );
+        control.typec_plug(0, true).await.unwrap();
+        assert_eq!(
+            hv.seen.try_recv().unwrap(),
+            Command::DeviceAdd {
+                id: "typec0".into(),
+                driver: "typec-adapter".into(),
+                bus: None,
+                hostbus: 0,
+                hostaddr: 0,
+                hostport: String::new(),
+            }
+        );
+        let err = control.typec_plug(1, false).await.unwrap_err();
+        assert!(err.to_string().contains("no USB network adapter on typec1"));
     }
 
     /// Each in-place `reset` grows the reset count by one, and neither ends

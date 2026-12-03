@@ -2886,6 +2886,25 @@ impl super::machine::Machine for VmInstance {
         Ok(())
     }
 
+    async fn typec_plug(&self, port: u8, plugged: bool) -> Result<()> {
+        if self.template().resolved.board != Some(model::Board::J274) {
+            bail!(
+                "{}: Type C USB network adapters require an Apple M1 VM",
+                self.cfg.name
+            );
+        }
+        if self.power_state().await != PowerState::Running {
+            bail!(
+                "{}: Type C adapters can only be hot-plugged on a running VM",
+                self.cfg.name
+            );
+        }
+        self.running_control()
+            .await?
+            .typec_plug(port, plugged)
+            .await
+    }
+
     async fn usb_attach(&self, plan: &crate::usb::AttachPlan) -> Result<crate::usb::Attachment> {
         self.usb_ready().await?;
         let mut attached = self.usb.lock().await;

@@ -757,6 +757,10 @@ pub trait Machine: Send + Sync + 'static {
     }
 
     /// Hot-plug the device `plan` decided on, and track it.
+    async fn typec_plug(&self, _port: u8, _plugged: bool) -> Result<()> {
+        anyhow::bail!("Type C USB network adapters require an Apple M1 VM")
+    }
+
     async fn usb_attach(&self, plan: &crate::usb::AttachPlan) -> Result<crate::usb::Attachment> {
         let _ = plan;
         bail!(crate::usb::container_refusal(self.name()))
