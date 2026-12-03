@@ -31,7 +31,7 @@ main:
 
 # Everything a change must pass before it can merge
 [group('ci')]
-check: path-check shell-paths release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test lint fmt-check test tap-test wscript-test guest-check guest-windows-check guest-macos-check ebpf-verify agent-conformance hv-desktop-test hv-fmt-check hv-lint hv-test win3d-check
+check: path-check shell-paths release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test lint fmt-check test tap-test wscript-test guest-check guest-windows-check guest-macos-check ebpf-verify agent-conformance hv-desktop-test hv-fmt-check hv-lint hv-test win3d-check
 	@python3 -c 'import pathlib, sys; root = pathlib.Path(sys.argv[1]); [print("Test results:", root / "test-results" / (name + ".json")) for name in sys.argv[2:]]' {{quote(test_result_root)}} main hv tap wscript guest-cinit-proto guest-cinit guest-agent-proto guest-agent agent-conformance
 
 # Prove absent-device skip and required-device failure without booting a guest
@@ -43,6 +43,11 @@ kvm-policy-test: require-cargo require-bwrap
 [group('ci')]
 e2e-unit-test:
 	python3 -m unittest discover -s e2e -p 'test_*.py'
+
+# Test the Asahi proxy transport with fake peers
+[group('ci')]
+asahi-proxy-test:
+	python3 -m unittest discover -s hv/scripts -p 'test_asahi_proxy_p4.py'
 
 # The excluded TAP helper and patched wscript dependencies are not swept by host tests
 [group('ci')]
