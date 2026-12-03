@@ -326,6 +326,36 @@ def evidence(h, lab) -> None:
         h.vmlab("exec", "--user", "SYSTEM", M, "--", *argv, cwd=lab, check=False, timeout=120)
 
 
+def console_restore(h, lab) -> bool:
+    """C6: the first console app after an online restore shows its window."""
+    clean_guest_files(h, lab)
+    h.vmlab("snapshot", "create", "chk", "--vm", M, cwd=lab)
+    app = start_app(h, lab, "--via", "console")
+    try:
+        h.wait_until(lambda: window(h, TITLE), timeout=300, what="the window before restore")
+        h.vmlab("snapshot", "restore", "chk", "--vm", M, cwd=lab)
+        first = start_app(h, lab, "--via", "console")
+        try:
+            if app.wait(timeout=60) != 1:
+                raise ScenarioFailed(f"the pre-restore app exited {app.returncode}, expected 1")
+
+            def restored_window():
+                if first.poll() is not None:
+                    raise ScenarioFailed(f"the first app after restore exited {first.returncode}")
+                return window(h, TITLE)
+
+            new = h.wait_until(restored_window, timeout=300, what="the first window after restore")
+            h.wait_until(lambda: shows(h, new, MAGENTA, 0.4), timeout=120, what="the restored app picture")
+            code = quit_app(h, lab, first)
+            if code != 7:
+                raise ScenarioFailed(f"the first app after restore exited {code}, expected 7")
+            return True
+        finally:
+            end_app(h, first)
+    finally:
+        end_app(h, app)
+
+
 def with_evidence(h, lab, feature):
     """`feature` that, when it fails, leaves the guest's evidence in the log."""
     def step():
@@ -341,7 +371,7 @@ def run(h):
     try:
         stage_template(h)
     except ScenarioFailed as error:
-        for feature in ("app.console", "app.console.p2"):
+        for feature in ("app.console", "app.console.p2", "app.console.restore"):
             h.ok(feature, False, str(error))
         return
     xvfb = start_x(h, DISPLAY)
@@ -352,5 +382,7 @@ def run(h):
                     "title and picture, typed text, a click, a second surface, clipboard both ways, exit code")
             h.check("app.console.p2", with_evidence(h, lab, console_p2),
                     "a context menu as a popup with a click, a host resize, a resize past the guest desktop")
+            h.check("app.console.restore", with_evidence(h, lab, console_restore),
+                    "the first console app launched immediately after an online restore shows its window")
     finally:
         stop(xvfb)
