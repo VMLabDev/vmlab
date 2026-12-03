@@ -3133,6 +3133,158 @@ None beyond the design and the store of `vmlab-hv-tcg-aarch64` (card
 C13's two generations, 3e:H13c). No QEMU source was read (X1), no GPL
 emulator was used (X2).
 
+# Phase 3c card C7 (#1549): a compile threshold
+
+Row C7 of `../../docs/plans/phase-3c-riscv64-speed/DESIGN.md` (H6): a
+compile threshold, only if C1's histogram shows that most compiles are of
+blocks that run fewer than ten times after C4. All numbers come from
+helios on 2026-12-03 between 21:29 and 23:20, with the bench pin of #1205
+(no `--cpus`), one VM at a time, under the load of other cards (load
+average 7 to 30 of 32 threads). Work folder `/home/vmlab/src/stc/b1549`.
+
+## The count (the condition of the row)
+
+C1's histogram at the end of a run, release build of `next` at
+`4a5f5dd0` (C4 and C6 merged), one vCPU, 2 GiB, one run each. It counts
+the runs that pass the loop only: a chained run inside compiled code is
+not counted per block (4.96 G chained runs of a Debian boot against
+26.7 M entries of compiled code from the loop), so each share is an upper
+bound of the blocks that run that few times.
+
+| | debian-13 boot | fedora-42 boot (F1) | ubuntu-24.04 boot | debian-13 W2 | fedora-42 W2 | ubuntu-24.04 W2 |
+|---|---|---|---|---|---|---|
+| Blocks | 682 k | 888 k | 883 k | 800 k | 1.12 M | 1.31 M |
+| Compiles, and their time | 680 k, 0.97 s | 946 k, 1.53 s | 945 k, 1.33 s | 819 k, 1.17 s | 1.26 M, 1.92 s | 1.69 M, 2.35 s |
+| One run from the loop | 43.2 % | 40.3 % | 44.3 % | 46.7 % | 41.1 % | 42.8 % |
+| Fewer than 8 | 72.6 % | 71.8 % | 74.5 % | 75.6 % | 72.3 % | 72.0 % |
+| Fewer than 16 | 82.4 % | 80.9 % | 83.0 % | 83.9 % | 80.5 % | 80.4 % |
+
+The W2 columns are whole runs (the boot, the fork-and-exec probe of W2
+and the shutdown): the histogram is printed only at the end of a run.
+Boot to agent ready 104.4 s (Debian) and 88.4 s (Ubuntu) at loads of 19
+to 30; the W2 probes took 11.2, 28.1 and 34.7 s.
+
+The exact count: a probe build (not in the tree) whose histogram counts
+only the blocks that the JIT would compile (watched, and not a stop at
+the first instruction), run with `VMLAB_HV_JIT=0` so that every run of
+every block passes the loop. One Debian boot, 350.9 s, 19.57 G
+instructions, 810 k such blocks:
+
+| Runs | 1 | 2-3 | 4-7 | 8-15 | 16-31 | 32-63 | 64 and more |
+|---|---|---|---|---|---|---|---|
+| Blocks | 212 k | 116 k | 88 k | 67 k | 56 k | 58 k | 213 k |
+| Share below the next bucket | 26.2 % | 40.5 % | 51.4 % | 59.7 % | 66.6 % | 73.7 % | 100 % |
+
+So 51 to 60 % of the compiles are of blocks that run fewer than ten
+times: the condition holds, by a small margin, and the card builds H6.
+
+## What the card holds
+
+- `Cpu::set_compile_at` / `Cpu::compile_at` (`src/exec.rs`): a block runs
+  in the interpreter until its run N, and the loop compiles it at that
+  run (`run_block`, after the run count). Every run of a block without
+  code passes the loop, because a miss of the jump cache serves only a
+  compiled block (`Current::current`), so the loop's count is the exact
+  count. A link from a compiled block to one not yet compiled is made
+  when the target is compiled and entered from it, as before.
+- A `Cpu` compiles at its first run (N = 1), as before, so the unit tests,
+  the Sail lockstep, the window lockstep and the oracles compile every
+  block. The vCPU of a VM (`vmlab-hv-vmm`, `vcpu/emulated/riscv64.rs`)
+  takes `exec::vm_compile_at()`: `VMLAB_HV_RV64_COMPILE_AT` when it is a
+  number above 0, else `VM_COMPILE_AT` = 8, and its start line names it
+  (`a riscv64 hart on the JIT forms, a block compiled at its run 8`).
+
+## Tests in `ci::check`
+
+- `tests/compile_at.rs`: a loop of one block run 20, 8 or 5 times with
+  N = 1, 2 and 8 counts the interpreter's blocks and instructions (N - 1
+  runs, or every run when there are fewer than N) and one compile or
+  none; with the JIT off N changes nothing; a `Cpu` starts at N = 1 and
+  `vm_compile_at` is `VM_COMPILE_AT` without the variable; 0 counts as 1.
+
+## Which N
+
+The card's build with `VMLAB_HV_RV64_COMPILE_AT`, Debian boots in turn,
+load 8 to 15. The CPU time is the user time of the `vmlab-hv` process
+(all its threads), from a wrapper around it.
+
+| N | Boots | Compiles | Compile time | Code | Interpreter: blocks, instructions | Boot (s) | CPU time (s) |
+|---|---|---|---|---|---|---|---|
+| 1 | 5 | 673 to 679 k | 0.92 to 1.07 s | 257 MB | 2.8 M, 2.8 M (0.01 %) | 48.7, 49.6, 66.9, 53.4, 48.3 | 64.3, 52.6, 46.3 |
+| 4 | 2 | 419 to 420 k | 0.65 to 0.68 s | | 4.4 M, 7.7 M (0.04 %) | 46.8, 62.5 | |
+| 8 | 5 | 352 to 353 k | 0.55 to 0.62 s | 136 MB | 6.0 M, 12.4 M (0.06 %) | 46.6, 51.1, 56.4, 53.8, 67.2 | 55.9, 49.8, 56.9 |
+
+With the W2 probe (two runs each): N = 1 probe 14.9 and 15.7 s, CPU time
+71.8 and 67.2 s, 794 to 819 k compiles; N = 8 probe 14.1 and 15.5 s, CPU
+time 69.6 and 68.9 s, 422 k compiles.
+
+At N = 8 a boot makes 48 % fewer compiles, compiles for 0.4 s less and
+writes half the code; the interpreter runs 9.6 M more instructions and
+3.2 M more blocks. Neither the boot time nor the CPU time moves outside
+the noise of the host: the saving and the interpreter's cost are both
+below 1 % of a boot. N = 8 is the bucket boundary nearest to the row's
+ten and takes the larger saving; the code region holding half the bytes
+is the change that does not depend on the load.
+
+## Rows
+
+`bench/run.py --backend vmlab-hv --arch riscv64 --suite boot
+--timeout-scale 3 --vcpus V --repeats 3 --guest debian-13 --hv-bin
+<build>`, base (`next` at `4a5f5dd0`) and card (`84074da2`, N = 8) in turn,
+each from its own checkout.
+
+| Build | vCPUs | Boot to agent ready (s) | Median | boot_mips (median) | Load at the start |
+|---|---|---|---|---|---|
+| base | 1 | 48.25, 49.17, 49.44 | 49.17 | 427 | 10 |
+| card | 1 | 61.30, 68.20, 135.04 | 68.20 | 305 | 22 |
+| base | 1 | 52.30, 52.69, 50.48 | 52.30 | 397 | 11 |
+| card | 1 | 49.61, 57.53, 53.77 | 53.77 | 381 | 12 |
+| base | 2 | 41.31, 38.63, 38.50 | 38.63 | 546 | 20 |
+| card | 2 | 36.97, 42.53, 39.01 | 39.01 | 548 | 14 |
+
+The card's second one-vCPU row and its two-vCPU row are in
+`bench/history/riscv64.jsonl` (the base rows are not: they measure
+`next`) (marked dirty: the rows before them had
+appended to the history file of the same checkout, the only change). The
+first card row ran at a load of 20 to 22 while other cards' gates ran, and
+was run again. In each pair the medians differ by less than the spread of
+one row: the rows show no change of speed, as H6c expects. The share of
+instructions in the interpreter (the second proof of the row): 0.01 % in
+each base boot (2.8 M of 21 G, the blocks of one instruction), 0.05 to
+0.06 % in each card boot (12.4 to 12.5 M); at two vCPUs vCPU 0's share
+is 0.01 to 0.02 % against 0.08 to 0.16 %.
+
+- **F1.** The first boot of a first try at the card row (one vCPU, load
+  10 to 12) went to emergency mode
+  (`Timed out waiting for device` of `/boot/efi`, then `boot-efi.mount`
+  and `local-fs.target`), as C1's F1 and C6's F1. Its JIT lines show the
+  guest idle for about 95 s before it (a gap of 95 s between two lines of
+  10^9 instructions), not starved of CPU. The same idle wait came before
+  the emergency mode of the Fedora boot of the base build above (a gap of
+  71 s), so it is not new with the threshold; its cause is not known (F2).
+  The VM and its bench process were stopped by hand, and the row
+  was run again: every other boot of this card's code (17 at N = 8, 2 at
+  N = 4) reached agent ready.
+- **F2.** The idle wait of F1 on both builds: a guest that waits 90 s of
+  its clock for udev while the vCPU is idle points at a lost event (an
+  interrupt or a completion of the disk) more than at the load. Not
+  pursued here.
+
+## The replay check and the lockstep
+
+- The replay check (3b:O2): one Debian boot of the card's build at N = 8
+  with `VMLAB_HV_JIT_CHECK=1`, agent ready after 177.0 s, no difference
+  (a run that differs panics). It compares the first runs of each of the
+  358 k blocks compiled at their eighth run.
+- The Sail lockstep was not run: it drives a `Cpu`, which compiles at the
+  first run as before (N = 1), and the card changes no form and no
+  lowering.
+
+## Sources
+
+None beyond the design. No QEMU source was read (X1), no GPL emulator was
+used (X2).
+
 # Phase 3c card C8 (#1550): measure again
 
 Row C8 of `../../docs/plans/phase-3c-riscv64-speed/DESIGN.md`: the

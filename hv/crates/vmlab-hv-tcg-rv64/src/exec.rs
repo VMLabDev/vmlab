@@ -463,6 +463,9 @@ pub struct Cpu<M> {
     pub unknown: std::collections::BTreeSet<Unknown>,
     /// The JIT forms are on (G8, `set_jit`).
     jit_on: bool,
+    /// The run of a block at which the JIT compiles it (phase 3c H6,
+    /// `set_compile_at`): its runs before it go to the interpreter.
+    compile_at: u32,
     /// The replay check of the compiled blocks is on (O2, `set_jit_check`).
     jit_check: bool,
     /// The defect of the JIT of the tests of O2 (`seed_jit_defect`).
@@ -476,6 +479,24 @@ pub struct Cpu<M> {
     clock: u64,
     /// The counts of the JIT line (phase 3c C1).
     pub stats: Stats,
+}
+
+/// The run of a block at which the vCPU of a VM compiles it (phase 3c H6,
+/// card C7). The exact runs per block of a Debian boot (the interpreter
+/// alone) put 51 % of the blocks that the JIT compiles below 8 runs; at 8
+/// a boot makes 48 % fewer compiles and half the code, and runs 0.06 % of
+/// its instructions in the interpreter (VERIFICATION.md, card C7).
+pub const VM_COMPILE_AT: u32 = 8;
+
+/// The run of a block at which the vCPU of a VM compiles it:
+/// `VMLAB_HV_RV64_COMPILE_AT` when it is a number above 0 (1 compiles
+/// every block at its first run, as before card C7), else `VM_COMPILE_AT`.
+pub fn vm_compile_at() -> u32 {
+    std::env::var("VMLAB_HV_RV64_COMPILE_AT")
+        .ok()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|&runs| runs > 0)
+        .unwrap_or(VM_COMPILE_AT)
 }
 
 impl<M: Memory> Cpu<M> {
@@ -497,6 +518,7 @@ impl<M: Memory> Cpu<M> {
             fetched: None,
             unknown: std::collections::BTreeSet::new(),
             jit_on: jit::on_from_environment(),
+            compile_at: 1,
             jit_check: check::on_from_environment(),
             jit_defect: JitDefect::None,
             forms: None,
@@ -524,6 +546,19 @@ impl<M: Memory> Cpu<M> {
     /// the interpreter of the block form.
     pub fn set_jit(&mut self, on: bool) {
         self.jit_on = on;
+    }
+
+    /// Compile a block at its run `runs` (phase 3c H6), from the next run
+    /// on: the interpreter runs it before. 1, a compile at the first run,
+    /// is the default of a `Cpu` (the tests and the lockstep compile every
+    /// block); the vCPU of a VM takes `vm_compile_at`. 0 counts as 1.
+    pub fn set_compile_at(&mut self, runs: u32) {
+        self.compile_at = runs.max(1);
+    }
+
+    /// The run of a block at which the JIT compiles it (`set_compile_at`).
+    pub fn compile_at(&self) -> u32 {
+        self.compile_at
     }
 
     /// Turn the replay check of the compiled blocks on or off (O2): the
@@ -903,7 +938,14 @@ impl<M: Memory> Cpu<M> {
             self.state.pc = pc.wrapping_add(distance);
             return self.stop(self.state.pc, stop, 0, budget, true);
         }
-        if self.jit_on && block_ref.keep && fetched.page_uniform {
+        // A block runs in the interpreter until its run `compile_at` (H6);
+        // the runs that reach it while it has no code all come here, a
+        // miss of the jump cache serving only a compiled block.
+        if self.jit_on
+            && block_ref.keep
+            && fetched.page_uniform
+            && block_ref.runs.get() >= self.compile_at
+        {
             let key_block = key;
             if let Some(outcome) = self.run_compiled(key_block, budget) {
                 return outcome;
