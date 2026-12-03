@@ -58,6 +58,12 @@
 //! lock handshake, the `dwc3-apple` block of each DWC3 as a register file,
 //! the eFuse words m1n1 reads, and in each ADT `atc-phy` the tunables m1n1
 //! copies into the Linux tree, each one entry that changes nothing.
+//! Card #1555 (Z13's F3) gives `pinctrl_ap` the interrupts of its pins
+//! (`apple::pinctrl`), so that the port controllers' interrupt on its pin
+//! 106 reaches the AIC, and lets the control socket unplug the USB network
+//! adapter of a type C port and plug it back (`device_del` and
+//! `device_add` of `typec0` or `typec1`): the xHCI core sees it leave or
+//! arrive and the port controller raises its interrupt.
 //! Card Z17 gives the boot framebuffer of the video record a scan-out
 //! (N23): a description's `display` of the device `apple-boot-fb` is a
 //! frame source of the native frame protocol that reads it from RAM. With
@@ -141,6 +147,7 @@ use vmlab_hv_devices::apple::bootfb::{self, BootFramebuffer};
 use vmlab_hv_devices::apple::cd321x::Cd321x;
 use vmlab_hv_devices::apple::dart::{self, Dart};
 use vmlab_hv_devices::apple::i2c::{self, I2cController};
+use vmlab_hv_devices::apple::pinctrl::{self, Pinctrl};
 use vmlab_hv_devices::apple::pmgr::{self, PowerManager};
 use vmlab_hv_devices::apple::pmic::{self, Pmic};
 use vmlab_hv_devices::apple::regfile::{self, Cpufreq, RegisterFile};
@@ -152,7 +159,7 @@ use vmlab_hv_devices::apple::wdt::{self, Watchdog};
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
 use vmlab_hv_devices::usb::dwc3::Dwc3;
 use vmlab_hv_devices::usb::net::{Connection, lan78xx::Lan78xx, smsc95xx::Smsc95xx};
-use vmlab_hv_devices::usb::{Keyboard, TABLET_PORT, Tablet, UsbDevice, XhciController};
+use vmlab_hv_devices::usb::{Hub, Keyboard, TABLET_PORT, Tablet, UsbDevice, XhciController};
 use vmlab_hv_devices::virtio::block::Block;
 use vmlab_hv_devices::virtio::mmio::{self, VirtioMmio};
 use vmlab_hv_devices::virtio::net::{Net, NetConfig};
@@ -161,6 +168,7 @@ use vmlab_hv_devices::{BusDevice, IrqLine, Resettable, VirtioDevice};
 use vmlab_hv_firmware::apple::adt::{self, Node, cells64};
 use vmlab_hv_firmware::apple::boot_args::{self, BootArgs};
 use vmlab_hv_firmware::apple::macho;
+use vmlab_hv_proto::control::ErrorCode;
 use vmlab_hv_proto::machine::{
     Accel, AppleBoard, Arch, Boot, ComPort, DiskBus, DisplayDevice, Machine, MachineDescription,
     Nic, NicAttachment, NicModel, PciAddress,
@@ -210,7 +218,15 @@ pub mod map {
     /// The clock generator, `clock-controller@23b044000`.
     pub const NCO: u64 = 0x2_3b04_4000;
     pub const NCO_SIZE: u64 = 0x1_4000;
-    /// The four pin controllers, with their sizes.
+    /// The interrupts of the groups of `pinctrl_ap`, the first pin
+    /// controller (card #1555): one per group, from this one.
+    pub const PINCTRL_AP_IRQ: usize = 190;
+    /// The pin of `pinctrl_ap` that both port controllers drive, level low
+    /// (`t8103-jxxx.dtsi`).
+    pub const HPM_PIN: u32 = 106;
+    /// The four pin controllers, with their sizes. The first, `pinctrl_ap`,
+    /// has the interrupts of its pins (card #1555); the others are register
+    /// files.
     pub const PINCTRL: [(u64, u64); 4] = [
         (0x2_3c10_0000, 0x10_0000),
         (0x2_3d1f_0000, 0x4000),
@@ -494,11 +510,15 @@ pub fn framebuffer_base(ram: u64) -> Option<u64> {
     (map::RAM + ram).checked_sub(FB_SIZE)
 }
 
-/// The root ports of the xHCI core of type C port 0 that the USB keyboard
-/// and the tablet of the description are in (card Z17, N19): the two USB 2
-/// root ports after the first, which the port's network adapter takes.
-pub const KEYBOARD_ROOT_PORT: u8 = TABLET_PORT + 1;
-pub const TABLET_ROOT_PORT: u8 = TABLET_PORT + 2;
+/// The root port of the xHCI core of type C port 0 that the hub of the USB
+/// keyboard and the tablet of the description is in (card Z17, N19; F2 of
+/// its report): the USB 2 root port after the first, which the port's
+/// network adapter takes. The keyboard and the mouse of a real machine
+/// share one port through a hub, and so do these: the keyboard on the
+/// hub's port [`KEYBOARD_HUB_PORT`], the tablet on [`TABLET_HUB_PORT`].
+pub const INPUT_HUB_ROOT_PORT: u8 = TABLET_PORT + 1;
+pub const KEYBOARD_HUB_PORT: u8 = 1;
+pub const TABLET_HUB_PORT: u8 = 2;
 
 /// The largest Mach-O file that the boot stage reads: m1n1 and its
 /// payloads.
@@ -567,6 +587,9 @@ pub struct Peripherals {
     smc: Arc<Mutex<Asc>>,
     /// The xHCI core of each DWC3 (card Z14), which the poll drives.
     xhci: Vec<Arc<Mutex<XhciController>>>,
+    /// Each type C port, with its port controller and its adapter, which
+    /// the control socket unplugs and plugs (card #1555).
+    typec: Vec<TypecPort>,
     pub(crate) cores: Arc<Cores>,
     /// The reset address of the first CPU, locked (B5).
     boot_rvbar: u64,
@@ -574,6 +597,28 @@ pub struct Peripherals {
     /// and outside that range nothing (card Z22, N29).
     ram_end: u64,
 }
+
+/// A type C port as the control socket sees it (card #1555): the USB
+/// network adapter of the description (Z14's N20) in the first USB 2 root
+/// port of the port's xHCI core, and the port controller that says whether
+/// a device is in the port.
+pub(crate) struct TypecPort {
+    hpm: Arc<Mutex<Cd321x>>,
+    xhci: Arc<Mutex<XhciController>>,
+    /// Whether the description put an adapter into this port.
+    adapter: bool,
+    /// The adapter while it is out of the port.
+    parked: Mutex<Option<Box<dyn UsbDevice>>>,
+}
+
+/// The id by which the control socket names the adapter of type C port
+/// `port` (card #1555): `typec0` and `typec1`.
+pub const fn typec_id(port: usize) -> &'static str {
+    ["typec0", "typec1"][port]
+}
+
+/// The driver of `device_add` that plugs a type C port's adapter back.
+pub const TYPEC_DRIVER: &str = "typec-adapter";
 
 /// What the machine does after a poll of the peripherals.
 #[derive(Debug, Default)]
@@ -587,6 +632,65 @@ pub(crate) struct Events {
 }
 
 impl Peripherals {
+    /// Unplug the USB network adapter of the type C port that `id` names,
+    /// or plug it back (card #1555): the xHCI core sees the device leave or
+    /// arrive at its root port, and the port controller sees the plug and
+    /// raises its interrupt, so that the guest's type C driver follows. A
+    /// reset of the machine keeps the adapter where it is.
+    pub(crate) fn typec_plug(&self, id: &str, plugged: bool) -> Result<(), (ErrorCode, String)> {
+        let Some((index, port)) = self
+            .typec
+            .iter()
+            .enumerate()
+            .find(|(index, port)| port.adapter && typec_id(*index) == id)
+        else {
+            return Err((
+                ErrorCode::DeviceNotFound,
+                format!(
+                    "no USB network adapter with id {id:?}: the adapters of this machine are typec0 and typec1, one for each lan7800 or lan9514 NIC"
+                ),
+            ));
+        };
+        let mut parked = port.parked.lock();
+        if parked.is_some() != plugged {
+            return Err((
+                ErrorCode::InvalidState,
+                format!(
+                    "the adapter {id:?} is {} already",
+                    if plugged {
+                        "in its port"
+                    } else {
+                        "out of its port"
+                    }
+                ),
+            ));
+        }
+        {
+            let mut xhci = port.xhci.lock();
+            if plugged {
+                let device = parked.take().expect("a parked adapter");
+                if let Err(e) = xhci.attach(TABLET_PORT, device) {
+                    return Err((ErrorCode::Internal, format!("type C port {index}: {e}")));
+                }
+            } else {
+                let device = xhci
+                    .detach(TABLET_PORT)
+                    .map_err(|e| (ErrorCode::Internal, format!("type C port {index}: {e}")))?;
+                *parked = Some(device);
+            }
+        }
+        port.hpm.lock().set_attached(plugged);
+        log::info!(
+            "apple: the USB network adapter {} type C port {index}",
+            if plugged {
+                "is plugged into"
+            } else {
+                "is unplugged from"
+            }
+        );
+        Ok(())
+    }
+
     pub(crate) fn reset(&self) -> Result<(), String> {
         let device = |e: vmlab_hv_devices::DeviceError| e.to_string();
         self.uart.lock().reset().map_err(device)?;
@@ -1412,7 +1516,8 @@ impl IrqLine for SharedInput {
 /// function on the switch (N20), in the first USB 2 root port, where the
 /// xHCI core had its tablet: the port that a high-speed device plugged
 /// into the type C port is on. `input` is the USB keyboard and the tablet
-/// of the description, in the next two USB 2 root ports (card Z17, N19).
+/// of the description, behind a hub in the next USB 2 root port (card
+/// Z17, N19, and its F2).
 fn usb_port(
     ram: &GuestRam,
     aic: &Arc<Mutex<Aic>>,
@@ -1473,21 +1578,28 @@ fn usb_port(
             nic.mac
         );
     }
-    if input.keyboard {
-        xhci.attach(
-            KEYBOARD_ROOT_PORT,
-            Box::new(Keyboard::new(input_serial(port, 68284, KEYBOARD_ROOT_PORT))),
-        )
-        .map_err(unavailable("xhci"))?;
-        log::info!("apple: the USB keyboard in type C port {port}");
-    }
-    if input.tablet {
-        xhci.attach(
-            TABLET_ROOT_PORT,
-            Box::new(Tablet::new(input_serial(port, 28754, TABLET_ROOT_PORT))),
-        )
-        .map_err(unavailable("xhci"))?;
-        log::info!("apple: the USB tablet in type C port {port}");
+    if input.keyboard || input.tablet {
+        // A generic USB 2.0 hub, the one that phase raspi plugs into the
+        // boards without a hub of their own (Q4 of that phase).
+        let mut hub = Hub::new(crate::raspi::USB2514_HUB);
+        if input.keyboard {
+            hub.attach(
+                KEYBOARD_HUB_PORT,
+                Box::new(Keyboard::new(input_serial(port, 68284, KEYBOARD_HUB_PORT))),
+            )
+            .map_err(unavailable("xhci"))?;
+            log::info!("apple: the USB keyboard behind the hub in type C port {port}");
+        }
+        if input.tablet {
+            hub.attach(
+                TABLET_HUB_PORT,
+                Box::new(Tablet::new(input_serial(port, 28754, TABLET_HUB_PORT))),
+            )
+            .map_err(unavailable("xhci"))?;
+            log::info!("apple: the USB tablet behind the hub in type C port {port}");
+        }
+        xhci.attach(INPUT_HUB_ROOT_PORT, Box::new(hub))
+            .map_err(unavailable("xhci"))?;
     }
     let xhci = Arc::new(Mutex::new(xhci));
     let dwc3 = Arc::new(Mutex::new(Dwc3::named(xhci.clone(), "apple")));
@@ -1507,9 +1619,9 @@ struct UsbInput {
 
 /// The serial number of a USB input device, in the form of the input
 /// devices of the other machines (`builder::hid_serial`): their prefix, the
-/// type C port and the root port.
-fn input_serial(port: usize, prefix: u32, root: u8) -> String {
-    format!("{prefix}-apple-typec{port}-{root}")
+/// type C port, the hub's root port and the device's port on the hub.
+fn input_serial(port: usize, prefix: u32, hub_port: u8) -> String {
+    format!("{prefix}-apple-typec{port}-{INPUT_HUB_ROOT_PORT}.{hub_port}")
 }
 
 /// Build the machine without its vCPU threads.
@@ -1629,7 +1741,24 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         place(base, regfile::CPUFREQ_SIZE, cpufreq.clone())?;
         files.push(cpufreq);
     }
-    for (base, size) in map::PINCTRL.into_iter().chain([(map::NCO, map::NCO_SIZE)]) {
+    // The first pin controller with the interrupts of its pins (card
+    // #1555), before the port controllers that drive its pin 106: a restore
+    // has its registers when they drive the pin again.
+    let (ap, ap_size) = map::PINCTRL[0];
+    let pinctrl_ap = Arc::new(Mutex::new(Pinctrl::new(
+        ap_size,
+        (0..pinctrl::GROUPS)
+            .map(|group| Aic::irq_line(&aic, map::PINCTRL_AP_IRQ + group))
+            .collect(),
+        format!("apple/pinctrl@{ap:x}"),
+    )));
+    place(ap, ap_size, pinctrl_ap.clone())?;
+    files.push(pinctrl_ap.clone());
+    for (base, size) in map::PINCTRL[1..]
+        .iter()
+        .copied()
+        .chain([(map::NCO, map::NCO_SIZE)])
+    {
         let file = Arc::new(Mutex::new(RegisterFile::named(
             size,
             format!("apple/regs@{base:x}"),
@@ -1639,16 +1768,21 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     }
 
     // The I2C controllers, and the port controllers of the two type C
-    // ports on the first (card Z13, N16).
+    // ports on the first (card Z13, N16), whose interrupts pull pin 106 of
+    // `pinctrl_ap` low (card #1555).
+    let mut hpms = Vec::with_capacity(map::HPM.len());
     for index in 0..map::I2C_COUNT {
         let base = map::I2C + index as u64 * map::I2C_STRIDE;
         let mut controller = I2cController::new(format!("apple/i2c{index}"));
         controller.set_irq(Aic::irq_line(&aic, map::I2C_IRQ + index));
         if index == 0 {
             for (hpm, address) in map::HPM.iter().enumerate() {
-                let port = Arc::new(Mutex::new(Cd321x::new(format!("apple/hpm{hpm}"))));
+                let mut device = Cd321x::new(format!("apple/hpm{hpm}"));
+                device.set_irq(Pinctrl::open_drain(&pinctrl_ap, map::HPM_PIN, hpm as u32));
+                let port = Arc::new(Mutex::new(device));
                 controller.attach(*address, port.clone());
-                files.push(port);
+                files.push(port.clone());
+                hpms.push(port);
             }
         }
         let controller = Arc::new(Mutex::new(controller));
@@ -1707,7 +1841,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // restore has the tables when the controller reads its rings again.
     let mut adapters = usb_nics(desc);
     let mut usb = Vec::with_capacity(map::DWC3.len());
-    for port in 0..map::DWC3.len() {
+    let mut typec = Vec::with_capacity(map::DWC3.len());
+    // One port controller for each type C port (`map::HPM`, `map::DWC3`).
+    for (port, hpm) in hpms.iter().enumerate() {
         let input = if port == 0 {
             UsbInput {
                 keyboard: desc.usb_keyboard,
@@ -1716,7 +1852,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         } else {
             UsbInput::default()
         };
-        let parts = usb_port(&ram, &aic, port, adapters.next(), input)?;
+        let adapter = adapters.next();
+        let parts = usb_port(&ram, &aic, port, adapter, input)?;
         place(map::DWC3_DART[port], dart::SIZE, parts.darts[0].clone())?;
         place(map::DWC3_DART_1[port], dart::SIZE, parts.darts[1].clone())?;
         place(map::DWC3[port], map::DWC3_SIZE, parts.dwc3.clone())?;
@@ -1724,6 +1861,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         files.push(parts.darts[1].clone());
         files.push(parts.xhci.clone());
         files.push(parts.dwc3.clone());
+        typec.push(TypecPort {
+            hpm: hpm.clone(),
+            xhci: parts.xhci.clone(),
+            adapter: adapter.is_some(),
+            parked: Mutex::new(None),
+        });
         usb.push(parts);
     }
 
@@ -2057,6 +2200,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             files,
             smc,
             xhci: usb.into_iter().map(|port| port.xhci).collect(),
+            typec,
             cores: cores.clone(),
             boot_rvbar,
             ram_end: map::RAM + (desc.memory_mib << 20),

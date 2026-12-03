@@ -60,7 +60,11 @@
 //! USB network adapter in the first type C port, Linux brings up the DWC3
 //! hosts behind their DARTs, gets a lease from the DHCP server of the test
 //! peer on the switch socket, and moves 100 MiB to the peer and 100 MiB
-//! back over TCP, each with the same SHA-256 on both ends.
+//! back over TCP, each with the same SHA-256 on both ends. Card #1555
+//! adds the hot-plug to it: the control socket unplugs the adapter and
+//! plugs it back, the port controller's interrupt reaches Linux through
+//! the pin controller, the adapter and the type C partner leave and come
+//! back, and the adapter gets a lease again.
 //!
 //! Card Z17 adds the proof of its row, skipped with a printed reason
 //! without its input (`just asahi-z17` builds it): with the boot
@@ -2135,6 +2139,90 @@ fn linux_gets_a_lease_and_moves_100_mib_each_way_through_a_usb_network_function_
     eprintln!("== the peer ==\n{report:?}");
     assert_eq!(report.bad_checksums, 0, "{report:?}");
 
+    // Card #1555 (Z13's F3): the control socket unplugs the adapter and
+    // plugs it back. The port controller's interrupt reaches the AIC
+    // through pin 106 of the pin controller, so tipd drops the type C
+    // partner of port 0 and registers it again, while the xHCI core drops
+    // the adapter and enumerates it again; the adapter gets a lease again.
+    let partners = "ls -d /sys/class/typec/*-partner 2>/dev/null | wc -l";
+    let count = |text: &str| -> u64 {
+        text.split_whitespace()
+            .last()
+            .and_then(|word| word.parse().ok())
+            .unwrap_or(u64::MAX)
+    };
+    let before = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
+    let (hpm_before, _) = interrupts(&before, "0-0038");
+    let both = shell(&mut machine, &mut serial, &mut n, partners);
+    assert_eq!(count(&both), 2, "a partner in each port at boot\n{both}");
+    let outcome = machine
+        .control
+        .call(Ctrl::DeviceDel {
+            id: "typec0".into(),
+        })
+        .expect("device_del");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    let gone = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!(
+            "while [ -e /sys/class/net/eth0 ]; do sleep 0.1; done; \
+             while [ $({partners}) != 1 ]; do sleep 0.1; done; echo UNPLUGGED"
+        ),
+    );
+    assert!(gone.contains("UNPLUGGED"), "{gone}");
+    eprintln!(
+        "unplugged: eth0 and the partner of port 0 gone after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    let outcome = machine
+        .control
+        .call(Ctrl::DeviceAdd {
+            id: "typec0".into(),
+            driver: "typec-adapter".into(),
+            bus: None,
+            hostbus: 0,
+            hostaddr: 0,
+            hostport: String::new(),
+        })
+        .expect("device_add");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    let back = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!(
+            "while ! [ -e /sys/class/net/eth0 ]; do sleep 0.1; done; \
+             while [ $({partners}) != 2 ]; do sleep 0.1; done; \
+             cat /sys/class/net/eth0/address; until udhcpc -i eth0 -n -q; do :; done"
+        ),
+    );
+    eprintln!(
+        "== the adapter plugged back ==\n{back}\nthe lease after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    assert!(back.contains(mac.as_str()), "the adapter came back\n{back}");
+    assert!(
+        back.contains(&format!("eth0 has {LEASE_IP} from {SERVER_IP}")),
+        "no lease after the plug\n{back}"
+    );
+    let after = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
+    let (hpm_after, _) = interrupts(&after, "0-0038");
+    eprintln!("== the port controller's interrupt ==\n{hpm_before} before, {hpm_after} after");
+    assert!(
+        hpm_after >= hpm_before + 2,
+        "the port controller interrupted on the unplug and on the plug\n{after}"
+    );
+    let hotplug = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "dmesg | grep -i -e 'USB disconnect' -e 'new high-speed' -e typec -e tps6598x -e cd321x",
+    );
+    eprintln!("== the kernel log of the plugs ==\n{hotplug}");
+    assert!(hotplug.contains("USB disconnect"), "{hotplug}");
+
     // What the kernel says of the path, and its interrupts.
     let table = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
     eprintln!("== /proc/interrupts ==\n{table}");
@@ -2744,6 +2832,20 @@ fn screen_words(width: u32, height: u32, pixels: &[u8]) -> String {
     words(&String::from_utf8_lossy(&result.stdout))
 }
 
+/// The `Phys` of the input device whose name has `name` in
+/// `/proc/bus/input/devices`.
+/// The serial shell's lines end in "\r\n", so the device's block is found
+/// by its lines and not by the blank line between blocks.
+fn input_phys<'a>(devices: &'a str, name: &str) -> Option<&'a str> {
+    devices
+        .lines()
+        .skip_while(|l| !(l.starts_with("N: ") && l.contains(name)))
+        .skip(1)
+        .take_while(|l| !l.starts_with("N: "))
+        .find_map(|l| l.strip_prefix("P: Phys="))
+        .map(str::trim)
+}
+
 /// Lower case, with every run of other characters one space.
 fn words(text: &str) -> String {
     text.to_lowercase()
@@ -2765,7 +2867,7 @@ const Z17_TEXT: [&str; 2] = [
 /// arrive"): m1n1 v1.9.9 and the 16K Linux of the stage z17 (`just
 /// asahi-z17` builds them and sets `VMLAB_HV_TEST_APPLE_Z17_LINUX`), on
 /// `apple-m1` at EL2 with 2 vCPUs, the boot framebuffer as the display, and
-/// a USB keyboard and a tablet in the first type C port. m1n1 makes the
+/// a USB keyboard and a tablet behind one hub in the first type C port. m1n1 makes the
 /// framebuffer of the video record a `simple-framebuffer`, Linux puts its
 /// text console on it, and a screenshot read with `tesseract` holds the
 /// lines that the serial shell writes to the console. The control socket
@@ -2853,6 +2955,14 @@ fn the_text_console_shows_on_the_boot_framebuffer_and_keys_typed_on_the_usb_keyb
         assert!(
             devices.contains(name),
             "no {name} in /proc/bus/input/devices\n{devices}"
+        );
+    }
+    // Both behind one hub in the second USB 2 root port (F2 of the Z17
+    // report): ports 1 and 2 of that hub.
+    for (name, path) in [("Keyboard", "-2.1/input0"), ("Tablet", "-2.2/input0")] {
+        assert!(
+            input_phys(&devices, name).is_some_and(|phys| phys.ends_with(path)),
+            "the {name} is not on {path}\n{devices}"
         );
     }
     // The tablet's event device, by its name in sysfs.

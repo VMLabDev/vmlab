@@ -14,6 +14,8 @@
 //! the SMC behind its ASC (N15).
 //! Card Z17 brings the scan-out of the boot framebuffer (N23).
 //! Card #1529 (Z14 F3) brings the type C PHY blocks of mainline's driver.
+//! Card #1555 (Z13 F3) brings the interrupts of the GPIO pin controller,
+//! and the plug and unplug of the type C port controller.
 //!
 //! Sources (DESIGN.md "Sources"): W2, m1n1 up to v1.9.9 (MIT), read for
 //! what the stage after our boot stage reads and writes; W4, the Linux
@@ -29,6 +31,7 @@ pub mod cd321x;
 pub mod dart;
 pub mod i2c;
 pub mod mailbox;
+pub mod pinctrl;
 pub mod pmgr;
 pub mod pmic;
 pub mod regfile;

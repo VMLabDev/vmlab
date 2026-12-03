@@ -17,15 +17,27 @@
 //! - G8b. The loads and stores of 1 to 8 bytes are inline over the fast TLB
 //!   of the JIT where the memory hands out host pages. An entry is filled
 //!   after the thunk made the access through the TLB of `mmu` with PMP, for
-//!   a page that PMP gives one answer, and the whole fast TLB is dropped
-//!   when the epoch of `mmu` moves (a flush, `sfence.vma`, a PMP write),
-//!   when `satp` changes, and when the privilege of the data accesses, SUM
-//!   or MXR of a level change.
+//!   a page that PMP gives one answer, with the size of its mapping and
+//!   whether it is global. What goes when (phase 3c card C3, DESIGN.md
+//!   H2): the fast TLB keeps both levels (U, and S or M) and a set of
+//!   tables for each of the last ASIDs (`FastTlb::switch`). A change of
+//!   level drops nothing; a level is dropped when its own key changes (S
+//!   and M, MXR); clearing SUM drops the pages of U-mode that S-mode filled
+//!   under it. `sfence.vma` drops what `Mmu::take_fences` names: a page in
+//!   every set, the entries of one ASID that are not global, or everything,
+//!   as do a flush and a PMP write. A new ASID switches the set, a new root
+//!   under the same ASID drops the entries of the set that are not global,
+//!   and a change between Bare and a translation drops everything.
 //! - G8c. A branch to a constant target in its page is a jump that the
 //!   loop links (`run::Links`), and every other exit looks its target up in
 //!   the jump cache, whose miss the thunk serves from the block store
 //!   (`serve`, `run::serve`). A block that ends at `fence.i` goes to no
-//!   block itself.
+//!   block itself. `sfence.vma` of a page drops the entries of the jump
+//!   cache of that page (`Jit::drop_jump_page`), unless a fetch went
+//!   through a larger mapping that holds it (`Mmu::code_mapping_holds`):
+//!   then, and for one of an ASID or of everything, the jump cache is
+//!   emptied. A served miss takes a block whose stamp it saw hold under the
+//!   same code mark without looking at the stamp again (H2d).
 //! - G8d. The helpers of a block (the FP operations and `time`) are direct
 //!   calls of compiled code (`pure_call`). Since phase 3c C2 (H1) so are
 //!   the AMOs, `lr` and `sc` and the CSR reads of `lift::csr_in_block`
@@ -144,27 +156,49 @@ pub struct JitCounts {
     pub epochs: u64,
     /// Runs that the replay check compared with the interpreter (O2).
     pub checked: u64,
-    /// Drops of the whole fast TLB by cause (phase 3c C1, DESIGN.md K3): a
-    /// change of the data level or of the key of a level (privilege, SUM,
-    /// MXR), a move of `Mmu::epoch`, a change of `satp`, and a change of
-    /// the host mapping or of the kind of memory access.
+    /// Drops of the fast TLB by cause (phase 3c C1 and C3, DESIGN.md K3,
+    /// H2): of one level, for a change of its key (S and M, MXR); of
+    /// everything for a flush, a PMP write or `sfence.vma` of everything;
+    /// for a change of `satp` (everything between Bare and a translation,
+    /// the entries that are not global for a new root under the same ASID);
+    /// of everything for a change of the host mapping or of the kind of
+    /// memory access; of one page for `sfence.vma` of an address; of one
+    /// ASID for `sfence.vma` of an ASID; and of the pages of U-mode that
+    /// S-mode filled under SUM, when SUM is cleared.
     pub drops_level: u64,
     pub drops_epoch: u64,
     pub drops_satp: u64,
     pub drops_memory: u64,
+    pub drops_page: u64,
+    pub drops_space: u64,
+    pub drops_sum: u64,
+    /// Changes of the set of the fast TLB for a new ASID.
+    pub switches: u64,
+    /// The jump cache emptied for `sfence.vma`, a flush or `satp`, and the
+    /// drops of its entries of one page.
+    pub jump_clears: u64,
+    pub jump_pages: u64,
     /// The bytes of code in the region, and the drops of its oldest part.
     pub bytes: u64,
     pub resets: u64,
 }
 
 /// The fast TLB entries of a level are valid for the data accesses of one
-/// privilege, `satp`, SUM and MXR (G8b).
+/// privilege under one MXR (G8b). `satp` is the set of tables, and SUM is
+/// followed apart (`Forms::sum_pages`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FastKey {
     privilege: u8,
-    satp: u64,
-    status: u64,
+    mxr: bool,
 }
+
+/// The most pages of U-mode filled at the upper level under SUM that
+/// `Forms::sum_pages` names. Past that, clearing SUM drops the level.
+const SUM_PAGES: usize = 64;
+
+/// `satp` before the first run: no mode, so the first run takes the set of
+/// its ASID.
+const NO_SATP: u64 = u64::MAX;
 
 /// The JIT of one hart and what its runs keep.
 pub(super) struct Forms {
@@ -172,6 +206,10 @@ pub(super) struct Forms {
     slots: Box<[u128; JIT_SLOTS]>,
     fast: Box<jit::tlb::FastTlb>,
     fast_keys: [Option<FastKey>; 2],
+    /// The pages of U-mode that S-mode filled into the upper level while
+    /// SUM was set, since SUM was last clear: they go when it is cleared.
+    /// `None`: more than `SUM_PAGES`, and the whole level goes.
+    sum_pages: Option<Vec<u64>>,
     /// `Mmu::epoch`, `satp`, the host mapping and the code mark at the
     /// last run.
     mmu_epoch: u64,
@@ -185,6 +223,53 @@ pub(super) struct Forms {
     /// mark and `Mmu::epoch` of its exit.
     links: run::Links,
     counts: JitCounts,
+    /// The lists that a compile hands to the emitter (phase 3c C6).
+    shape: ShapeBuffers,
+}
+
+/// The lists of a block that the emitter reads (`jit::Shape`), kept by the
+/// hart from one compile to the next (phase 3c C6, DESIGN.md H5a, as 3e
+/// DESIGN.md J11 for aarch64): once they have grown to the size of the
+/// blocks, a compile makes no heap call for them.
+#[derive(Default)]
+struct ShapeBuffers {
+    inputs: Vec<(Place, u32)>,
+    outputs: Vec<(u32, Place)>,
+    leaves: Vec<Vec<Slot>>,
+    calls: Vec<jit::Effect>,
+}
+
+/// The first `len` lists of `lists`, empty, with the memory that they had.
+fn refill<T>(lists: &mut Vec<Vec<T>>, len: usize) -> &mut [Vec<T>] {
+    if lists.len() < len {
+        lists.resize_with(len, Vec::new);
+    }
+    let lists = &mut lists[..len];
+    for list in lists.iter_mut() {
+        list.clear();
+    }
+    lists
+}
+
+/// The first `len` effects of `effects`, empty, with the memory that their
+/// lists had.
+fn refill_effects(effects: &mut Vec<jit::Effect>, len: usize) -> &mut [jit::Effect] {
+    if effects.len() < len {
+        effects.resize_with(len, jit::Effect::default);
+    }
+    let effects = &mut effects[..len];
+    for effect in effects.iter_mut() {
+        let mut reads = std::mem::take(&mut effect.reads);
+        let mut writes = std::mem::take(&mut effect.writes);
+        reads.clear();
+        writes.clear();
+        *effect = jit::Effect {
+            reads,
+            writes,
+            ..jit::Effect::default()
+        };
+    }
+    effects
 }
 
 /// The bytes of a compiled form, which the store counts with its block.
@@ -263,9 +348,11 @@ impl run::Block for Compiled {
 
 /// The block store as a miss of the jump cache looks in it: the block of
 /// the key whose stamp holds for the memory now, with its compiled form.
+/// `mark` is the code mark of the run, and the memory's now (`serve`).
 struct Current<'a, M> {
     blocks: &'a super::Blocks,
     memory: &'a M,
+    mark: (u64, bool),
 }
 
 impl<M: Memory> run::Store for Current<'_, M> {
@@ -274,10 +361,16 @@ impl<M: Memory> run::Store for Current<'_, M> {
 
     fn current(&self, key: &BlockKey) -> Option<&Compiled> {
         let block = self.blocks.get(key)?;
-        if block.stamp.is_none()
-            || block.stamp != self.memory.code_stamp(block.start, block.len as usize)
-        {
-            return None;
+        // Under the code mark at which its stamp last held, no write ended
+        // code since (H2d): only a block that is watched is compiled, and a
+        // write into its page moves the mark.
+        if block.checked.get() != Some(self.mark) {
+            if block.stamp.is_none()
+                || block.stamp != self.memory.code_stamp(block.start, block.len as usize)
+            {
+                return None;
+            }
+            block.checked.set(Some(self.mark));
         }
         let compiled = block.compiled.as_deref()?;
         if compiled.entry.is_some() {
@@ -302,13 +395,15 @@ impl Forms {
             slots: Box::new([0; JIT_SLOTS]),
             fast: jit::tlb::FastTlb::new(),
             fast_keys: [None; 2],
+            sum_pages: Some(Vec::new()),
             mmu_epoch: 0,
-            satp: 0,
+            satp: NO_SATP,
             mapping: memory.host_mapping(),
             mark: 0,
             watched: false,
             links: run::Links::default(),
             counts: JitCounts::default(),
+            shape: ShapeBuffers::default(),
         })
     }
 
@@ -396,9 +491,11 @@ fn words(place: Place) -> impl Iterator<Item = Slot> {
 /// entry, which the emitter links to a target in the page (H5, phase 3c
 /// H3c). `None`: a block that the JIT does not take (one that ends at its
 /// first instruction). The compiled form shares the frame and the
-/// operations of the block (H4b).
+/// operations of the block (H4b), and the lists that the emitter reads go
+/// into `buffers` (phase 3c C6).
 fn compile<M: Memory>(
     jit: &mut jit::Jit,
+    buffers: &mut ShapeBuffers,
     owner: &mut Translated,
     key: u32,
 ) -> Option<Box<Compiled>> {
@@ -423,56 +520,58 @@ fn compile<M: Memory>(
         instructions: last.completed,
         checks: 0,
     });
-    let inputs: Vec<(Place, u32)> = owner
-        .inputs
-        .iter()
-        .map(|(place, register)| (*place, u32::from(*register)))
-        .collect();
-    let outputs: Vec<(u32, Place)> = last
-        .writes
-        .iter()
-        .map(|(register, place)| (u32::from(*register), *place))
-        .collect();
-    let leaves: Vec<Vec<Slot>> = owner
-        .exits
-        .iter()
-        .map(|exit| {
-            let mut list: Vec<Slot> = exit
-                .writes
+    let ShapeBuffers {
+        inputs,
+        outputs,
+        leaves,
+        calls,
+    } = buffers;
+    inputs.clear();
+    inputs.extend(
+        owner
+            .inputs
+            .iter()
+            .map(|(place, register)| (*place, u32::from(*register))),
+    );
+    outputs.clear();
+    outputs.extend(
+        owner
+            .writes(last)
+            .iter()
+            .map(|(register, place)| (u32::from(*register), *place)),
+    );
+    let leaves = refill(leaves, owner.exits.len());
+    for (exit, list) in owner.exits.iter().zip(leaves.iter_mut()) {
+        list.extend(
+            owner
+                .writes(exit)
                 .iter()
-                .flat_map(|(_, place)| words(*place))
-                .collect();
-            if let LoweredNext::Pc(place) | LoweredNext::Relative(place) = &exit.next {
-                list.extend(words(*place));
+                .flat_map(|(_, place)| words(*place)),
+        );
+        if let LoweredNext::Pc(place) | LoweredNext::Relative(place) = &exit.next {
+            list.extend(words(*place));
+        }
+    }
+    let calls = refill_effects(calls, owner.calls.len());
+    for (index, (call, effect)) in owner.calls.iter().zip(calls.iter_mut()).enumerate() {
+        let (function, leave) = match call.callee {
+            Callee::Pure(_) => (pure_call as jit::Thunk, None),
+            Callee::Atomic { exit, .. } => (effect_call::<M> as jit::Thunk, Some(exit as u32)),
+            Callee::Csr(_) => (effect_call::<M> as jit::Thunk, None),
+            Callee::Fence => {
+                effect.fence = true;
+                continue;
             }
-            list
-        })
-        .collect();
-    let calls: Vec<jit::Effect> = owner
-        .calls
-        .iter()
-        .enumerate()
-        .map(|(index, call)| {
-            let (function, leave) = match call.callee {
-                Callee::Pure(_) => (pure_call as jit::Thunk, None),
-                Callee::Atomic { exit, .. } => (effect_call::<M> as jit::Thunk, Some(exit as u32)),
-                Callee::Csr(_) => (effect_call::<M> as jit::Thunk, None),
-                Callee::Fence => {
-                    return jit::Effect {
-                        fence: true,
-                        ..jit::Effect::default()
-                    };
-                }
-            };
-            jit::Effect {
-                reads: call.args.iter().copied().flat_map(words).collect(),
-                writes: call.result.into_iter().flat_map(words).collect(),
-                leave,
-                direct: Some((function as usize as u64, index as u64)),
-                ..jit::Effect::default()
-            }
-        })
-        .collect();
+        };
+        effect
+            .reads
+            .extend(call.args().iter().copied().flat_map(words));
+        effect
+            .writes
+            .extend(call.result.into_iter().flat_map(words));
+        effect.leave = leave;
+        effect.direct = Some((function as usize as u64, index as u64));
+    }
     let tag: *mut Compiled = &mut *compiled;
     let chain = jit::Chain {
         frame: frame as u64,
@@ -492,10 +591,10 @@ fn compile<M: Memory>(
         generics: &owner.generics,
         frame: &owner.frame,
         accesses: &[],
-        calls: &calls,
-        leaves: &leaves,
-        inputs: &inputs,
-        outputs: &outputs,
+        calls,
+        leaves,
+        inputs,
+        outputs,
         instructions: compiled.instructions,
         chain: Some(chain),
         next: Some(jit::Next {
@@ -520,6 +619,7 @@ struct Env<M> {
     blocks: *const super::Blocks,
     jit: *const jit::Jit,
     fast: *mut jit::tlb::FastTlb,
+    sum_pages: *mut Option<Vec<u64>>,
     slots: *const u128,
     lines: *const crate::trap::Lines,
     context: *mut jit::Context,
@@ -560,13 +660,14 @@ impl<M: Memory> Env<M> {
         let bytes = access_bytes(op.code) as u64;
         let load = is_load(op.code);
         // SAFETY: as in `look`.
-        let (memory, mmu, state, reservation, fast) = unsafe {
+        let (memory, mmu, state, reservation, fast, sum_pages) = unsafe {
             (
                 &mut *self.memory,
                 &mut *self.mmu,
                 &*self.state,
                 &*self.reservation,
                 &mut *self.fast,
+                &mut *self.sum_pages,
             )
         };
         // A store of the hart keeps its reservation through the memory
@@ -589,6 +690,18 @@ impl<M: Memory> Env<M> {
             return;
         }
         let watch = if load { 0 } else { page.watch };
+        // S-mode reaches a page of U-mode only under SUM: the entry goes
+        // when SUM is cleared.
+        if privilege == Privilege::Supervisor
+            && translated.user
+            && let Some(pages) = sum_pages
+        {
+            if pages.len() < SUM_PAGES {
+                pages.push(address & !0xfff);
+            } else {
+                *sum_pages = None;
+            }
+        }
         fast.fill(
             self.level,
             !load,
@@ -596,8 +709,8 @@ impl<M: Memory> Env<M> {
             page.base,
             watch,
             translated.address,
-            12,
-            false,
+            translated.span,
+            translated.global,
         );
     }
 }
@@ -814,7 +927,11 @@ unsafe fn serve<M: Memory>(env: &mut Env<M>) -> u64 {
     if !fetched.page_uniform {
         return 0;
     }
-    let current = Current { blocks, memory };
+    let current = Current {
+        blocks,
+        memory,
+        mark: (env.mark, env.watched),
+    };
     let key = (fetched.address, BLOCK_LIMIT, env.key);
     let code = run::serve(&current, jit, &key, pc, u64::from(env.key));
     env.served += u64::from(code != 0);
@@ -841,6 +958,7 @@ impl<M: Memory> Cpu<M> {
             forms.mapping = mapping;
             forms.fast.flush();
             forms.fast_keys = [None; 2];
+            forms.sum_pages = Some(Vec::new());
             forms.jit.set_memory(kind);
         }
         let mark = code_mark(&self.memory, forms.watched);
@@ -850,38 +968,112 @@ impl<M: Memory> Cpu<M> {
             forms.links.forget();
             forms.counts.epochs += 1;
         }
-        let satp = self.state.csr.satp;
         let epoch = self.mmu.epoch();
-        if epoch != forms.mmu_epoch || satp != forms.satp {
-            if epoch != forms.mmu_epoch {
-                forms.counts.drops_epoch += 1;
-            } else {
-                forms.counts.drops_satp += 1;
+        // The link that the last run left holds under the epoch of its exit
+        // only (`run::Links`): the epoch moves at every `sfence.vma`.
+        forms.mmu_epoch = epoch;
+        let fences = self.mmu.take_fences();
+        let mut jumps_cleared = false;
+        let clear_jumps = |forms: &mut Forms, mmu: &mut mmu::Mmu| {
+            forms.jit.clear_jumps();
+            forms.counts.jump_clears += 1;
+            mmu.forget_code_mappings();
+        };
+        if fences.all {
+            forms.counts.drops_epoch += 1;
+            forms.fast.flush();
+            clear_jumps(forms, &mut self.mmu);
+            jumps_cleared = true;
+        } else if !fences.is_empty() {
+            for &space in &fences.spaces {
+                forms.counts.drops_space += 1;
+                forms.fast.drop_space(space);
             }
+            if !fences.spaces.is_empty() {
+                clear_jumps(forms, &mut self.mmu);
+                jumps_cleared = true;
+            }
+            for &page in &fences.pages {
+                forms.counts.drops_page += 1;
+                let number = page >> 12 & mmu::SFENCE_PAGE_BITS;
+                forms.fast.flush_page(number, mmu::SFENCE_PAGE_BITS);
+                if jumps_cleared {
+                    continue;
+                }
+                if self.mmu.code_mapping_holds(page) {
+                    clear_jumps(forms, &mut self.mmu);
+                    jumps_cleared = true;
+                } else {
+                    forms.jit.drop_jump_page(page);
+                    forms.counts.jump_pages += 1;
+                }
+            }
+        }
+        let satp = self.state.csr.satp;
+        if satp != forms.satp {
             let asid = (satp >> 44) as u16;
-            if epoch != forms.mmu_epoch || asid == (forms.satp >> 44) as u16 {
-                forms.jit.clear_jumps();
+            let (mode, old_mode) = (satp >> 60, forms.satp >> 60);
+            if mode != old_mode {
+                // Entries made in Bare serve only in Bare, and the others
+                // only under a translation, in every space.
+                if forms.satp != NO_SATP {
+                    forms.counts.drops_satp += 1;
+                }
+                forms.fast.flush();
+                forms.fast.switch(asid);
+                if !jumps_cleared {
+                    clear_jumps(forms, &mut self.mmu);
+                }
+            } else if asid != (forms.satp >> 44) as u16 {
+                // Each set keeps the entries of its space (H2b).
+                forms.counts.switches += 1;
+                forms.fast.switch(asid);
+            } else {
+                // A new root under the same ASID: its entries that are not
+                // global are those of another space now.
+                forms.counts.drops_satp += 1;
+                forms.fast.drop_local();
+                if !jumps_cleared {
+                    clear_jumps(forms, &mut self.mmu);
+                }
             }
             forms.jit.set_jump_space(asid);
-            forms.fast.flush();
-            forms.fast_keys = [None; 2];
-            forms.mmu_epoch = epoch;
             forms.satp = satp;
         }
+        // Each level keeps its entries across a change of level (H2a).
         let privilege = mmu::data_privilege(&self.state);
         let level = usize::from(privilege != Privilege::User);
         let key = FastKey {
             privilege: privilege as u8,
-            satp,
-            status: self.state.mstatus & (mstatus::SUM | mstatus::MXR),
+            mxr: self.state.mstatus & mstatus::MXR != 0,
         };
         if forms.fast_keys[level] != Some(key) {
-            if forms.fast_keys[level].is_some() || forms.fast_keys[1 - level].is_some() {
+            if forms.fast_keys[level].is_some() {
                 forms.counts.drops_level += 1;
-                forms.fast.flush();
+                forms.fast.flush_level(level);
+                if level == 1 {
+                    forms.sum_pages = Some(Vec::new());
+                }
             }
-            forms.fast_keys = [None; 2];
             forms.fast_keys[level] = Some(key);
+        }
+        // The pages of U-mode that S-mode reached under SUM go with it.
+        if self.state.mstatus & mstatus::SUM == 0
+            && forms
+                .sum_pages
+                .as_ref()
+                .is_none_or(|pages| !pages.is_empty())
+        {
+            forms.counts.drops_sum += 1;
+            match forms.sum_pages.take() {
+                Some(pages) => {
+                    for page in pages {
+                        forms.fast.flush_page(page >> 12, u64::MAX);
+                    }
+                }
+                None => forms.fast.flush_level(1),
+            }
+            forms.sum_pages = Some(Vec::new());
         }
     }
 
@@ -917,7 +1109,7 @@ impl<M: Memory> Cpu<M> {
             // so that it is not tried again.
             let owner: *const Translated = &*block;
             let started = std::time::Instant::now();
-            let made = compile::<M>(&mut forms.jit, block, key.2);
+            let made = compile::<M>(&mut forms.jit, &mut forms.shape, block, key.2);
             self.stats.compile_ns += started.elapsed().as_nanos() as u64;
             self.stats.compiles += 1;
             block.compiled = Some(made.unwrap_or_else(|| Box::new(Compiled::none(owner))));
@@ -967,6 +1159,7 @@ impl<M: Memory> Cpu<M> {
             blocks: &self.blocks,
             jit: &forms.jit,
             fast: &mut *forms.fast,
+            sum_pages: &mut forms.sum_pages,
             slots: forms.slots.as_ptr(),
             lines: &*self.lines,
             context: std::ptr::null_mut(),
@@ -1045,7 +1238,7 @@ impl<M: Memory> Cpu<M> {
             Exit::Left(code) if code >= LEAVE => {
                 forms.counts.leaves += 1;
                 let exit = &owner.exits[(code - LEAVE) as usize];
-                for (register, place) in &exit.writes {
+                for (register, place) in owner.writes(exit) {
                     self.state
                         .set_slot(usize::from(*register), place.read(&owner.frame) as u64);
                 }

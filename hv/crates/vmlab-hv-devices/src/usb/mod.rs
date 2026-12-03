@@ -139,6 +139,20 @@ pub trait UsbDevice: Snapshot {
     fn downstream(&mut self) -> Vec<&mut Attached> {
         Vec::new()
     }
+    /// A hub's device on its downstream port `port` (one-based) while that
+    /// port is enabled: the next tier of an xHCI route string, by which the
+    /// xHCI reaches a device behind a hub (xHCI 4.3.3, 6.2.2; asahi Z17's
+    /// F2). Other devices have no ports.
+    fn port_device(&mut self, port: u8) -> Option<&mut (dyn UsbDevice + 'static)> {
+        let _ = port;
+        None
+    }
+    /// Whether this device is, or has on a port of its own or further
+    /// down, a device of snapshot section `state_id`. A hub holds its
+    /// keyboard and its tablet so.
+    fn holds(&self, state_id: &str) -> bool {
+        self.state_id() == state_id
+    }
     /// A hub resumes each suspended port whose device signals a remote
     /// wakeup, as a hub does (USB 2.0 11.4.4, 11.9): the port is enabled
     /// again and its suspend change is set, which the hub's

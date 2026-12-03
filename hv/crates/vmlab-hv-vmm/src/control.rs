@@ -169,6 +169,17 @@ impl ControlHandler {
                 hostaddr,
                 hostport,
             } => {
+                // The adapter of an Apple machine's type C port (card #1555).
+                if driver == crate::apple::TYPEC_DRIVER {
+                    return match self.vm.typec_plug(&id, true) {
+                        Some(Ok(())) => Outcome::Ok { status: None },
+                        Some(Err((code, message))) => Outcome::Error { code, message },
+                        None => Outcome::Error {
+                            code: ErrorCode::Unsupported,
+                            message: format!("{driver:?} is a device of the apple machine"),
+                        },
+                    };
+                }
                 if driver != "usb-host" {
                     return Outcome::Error {
                         code: ErrorCode::Unsupported,
@@ -202,11 +213,16 @@ impl ControlHandler {
                     Err((code, message)) => Outcome::Error { code, message },
                 }
             }
-            Command::DeviceDel { id } => match self.vm.detach_usb(&id) {
-                Ok(_port) => Outcome::Ok { status: None },
-                Err(code) => Outcome::Error {
-                    code,
-                    message: format!("no attached USB device with id {id:?}"),
+            Command::DeviceDel { id } => match self.vm.typec_plug(&id, false) {
+                // The adapter of an Apple machine's type C port (card #1555).
+                Some(Ok(())) => Outcome::Ok { status: None },
+                Some(Err((code, message))) => Outcome::Error { code, message },
+                None => match self.vm.detach_usb(&id) {
+                    Ok(_port) => Outcome::Ok { status: None },
+                    Err(code) => Outcome::Error {
+                        code,
+                        message: format!("no attached USB device with id {id:?}"),
+                    },
                 },
             },
             Command::EjectMedia { id } => match self.vm.eject_media(&id) {
