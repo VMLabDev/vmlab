@@ -618,3 +618,147 @@ fn the_reads_of_the_hot_csrs_stay_inside_their_block() {
     }
     assert_eq!(compiled.state, interpreted.state);
 }
+
+/// Phase 3c C4 (DESIGN.md H3, R1, R2): S-mode under Sv39, the code in an
+/// identity gigapage at `BASE`, and the physical page `CODE` mapped at the
+/// two virtual pages `VA1` and `VA2`. Its code reads its own PC (`auipc`),
+/// links (`jal`), takes a branch that falls through, and faults on a load
+/// of an address that no table maps.
+mod shared_page {
+    use super::*;
+
+    const ROOT: u64 = BASE + 0x1_0000;
+    const L1: u64 = BASE + 0x1_1000;
+    const L0: u64 = BASE + 0x1_2000;
+    pub const CODE: u64 = BASE + 0x2_0000;
+    pub const VA1: u64 = 0x4000_0000;
+    pub const VA2: u64 = 0x4000_7000;
+    /// No table maps it: a load page fault.
+    pub const UNMAPPED: u64 = 0x6000_0000;
+    /// The offset in `CODE` of the instruction that faults.
+    pub const FAULT: u64 = 20;
+    /// The offset of `addi x12, x12, 1`, which the store of R2 replaces.
+    pub const INCREMENT: u64 = 12;
+
+    pub fn hart(jit: bool, check: bool) -> Cpu<FlatMemory> {
+        const LEAF_RWX: u64 = 0xcf; // V R W X A D
+        const LEAF_RX: u64 = 0x4b; // V R X A
+        let code = [
+            insn(Auipc, 10, 0, 0, 0),
+            insn(Jal, 1, 0, 0, 8),
+            insn(Addi, 0, 0, 0, 0),
+            insn(Addi, 12, 12, 0, 1),
+            insn(Bne, 0, 0, 0, 8),
+            insn(Ld, 11, 13, 0, 0),
+        ];
+        let mut data = vec![0u8; 0x40_0000];
+        for (at, word) in code.iter().enumerate() {
+            let at = (CODE - BASE) as usize + at * 4;
+            data[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        let mut put = |address: u64, value: u64| {
+            let at = (address - BASE) as usize;
+            data[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        };
+        put(ROOT + 2 * 8, (BASE >> 12) << 10 | LEAF_RWX);
+        put(ROOT + 8, (L1 >> 12) << 10 | 1);
+        put(L1, (L0 >> 12) << 10 | 1);
+        put(L0, (CODE >> 12) << 10 | LEAF_RX);
+        put(L0 + 7 * 8, (CODE >> 12) << 10 | LEAF_RX);
+        let mut cpu = Cpu::new(FlatMemory::new(BASE, data));
+        cpu.set_jit(jit);
+        cpu.set_jit_check(check);
+        cpu.trap_exits = true;
+        cpu.state.privilege = Privilege::Supervisor;
+        cpu.state.csr.pmpcfg[0] = 3 << 3 | 7;
+        cpu.state.csr.pmpaddr[0] = u64::MAX >> 10;
+        cpu.state.csr.satp = 8 << 60 | ROOT >> 12;
+        cpu
+    }
+
+    /// Run the shared code at the virtual page `va` to its fault: the
+    /// fault, the PC and the registers report `va`, not the address that
+    /// the code was translated at first.
+    pub fn run_at(cpu: &mut Cpu<FlatMemory>, va: u64) {
+        cpu.state.pc = va;
+        cpu.state.x[13] = UNMAPPED;
+        assert_eq!(
+            cpu.run(1000),
+            Exit::Trap(Trap::new(Exception::LoadPage, UNMAPPED)),
+            "at {va:#x}"
+        );
+        assert_eq!(cpu.state.pc, va + FAULT, "the PC of the fault at {va:#x}");
+        assert_eq!(cpu.state.x[10], va, "auipc at {va:#x}");
+        assert_eq!(cpu.state.x[1], va + 8, "the link of jal at {va:#x}");
+    }
+
+    /// Store `word` at `CODE + offset` through the identity mapping, then
+    /// `fence.i`, from code at `BASE`.
+    pub fn patch(cpu: &mut Cpu<FlatMemory>, offset: u64, word: u32) {
+        let stub = [insn(Sw, 0, 5, 6, 0), FENCE_I, ECALL];
+        for (at, insn) in stub.iter().enumerate() {
+            cpu.memory
+                .write(BASE + at as u64 * 4, &insn.to_le_bytes())
+                .expect("RAM");
+        }
+        cpu.state.pc = BASE;
+        cpu.state.x[5] = CODE + offset;
+        cpu.state.x[6] = u64::from(word);
+        assert_eq!(
+            cpu.run(100),
+            Exit::Trap(Trap::new(Exception::SupervisorCall, 0))
+        );
+    }
+}
+
+#[test]
+fn one_physical_page_at_two_addresses_is_translated_once_and_traps_at_each() {
+    use shared_page::*;
+    // R1: the replay check (O2) compares every compiled block's first runs
+    // with the interpreter, the second of them at the other address.
+    for (jit, check) in [(false, false), (true, false), (true, true)] {
+        let mut cpu = hart(jit, check);
+        run_at(&mut cpu, VA1);
+        let translations = cpu.translations;
+        assert_eq!(cpu.stored_blocks(), 3, "jit {jit}");
+        for round in 1..=3 {
+            run_at(&mut cpu, VA2);
+            run_at(&mut cpu, VA1);
+            assert_eq!(cpu.state.x[12], 1 + 2 * round, "jit {jit}");
+        }
+        // H3b: the blocks of the second address are those of the first.
+        assert_eq!(cpu.translations, translations, "jit {jit}");
+        assert_eq!(cpu.stored_blocks(), 3, "jit {jit}");
+        assert_eq!(cpu.stats.aliases, 0, "jit {jit}");
+        if jit {
+            let counts = cpu.jit_counts();
+            assert_eq!(counts.compiled + counts.refused, 3, "{counts:?}");
+            assert!(counts.runs > 0, "{counts:?}");
+            if check {
+                assert!(counts.checked >= 6, "{counts:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_write_into_shared_code_drops_its_block_under_every_address() {
+    use shared_page::*;
+    // R2: the new code runs at both addresses, translated once more.
+    let run = |jit: bool| {
+        let mut cpu = hart(jit, false);
+        run_at(&mut cpu, VA1);
+        run_at(&mut cpu, VA2);
+        assert_eq!(cpu.state.x[12], 2);
+        patch(&mut cpu, INCREMENT, insn(Addi, 12, 12, 0, 16));
+        run_at(&mut cpu, VA2);
+        assert_eq!(cpu.state.x[12], 18, "jit {jit}: the new code at VA2");
+        let translations = cpu.translations;
+        run_at(&mut cpu, VA1);
+        assert_eq!(cpu.state.x[12], 34, "jit {jit}: the new code at VA1");
+        assert_eq!(cpu.translations, translations, "jit {jit}");
+        cpu
+    };
+    let (interpreted, compiled) = (run(false), run(true));
+    assert_eq!(compiled.state, interpreted.state);
+}
