@@ -640,7 +640,7 @@ impl Peripherals {
             ));
         };
         let mut parked = port.parked.lock();
-        if parked.is_none() != plugged {
+        if parked.is_some() != plugged {
             return Err((
                 ErrorCode::InvalidState,
                 format!(
