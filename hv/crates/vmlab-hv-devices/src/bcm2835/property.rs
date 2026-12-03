@@ -210,6 +210,8 @@ pub struct Property {
     turbo: BTreeMap<u32, u32>,
     power: BTreeMap<u32, u32>,
     domains: BTreeMap<u32, u32>,
+    /// Bus address of the guest-owned virtual GPIO counters.
+    virtual_gpio_buffer: u32,
     expander: Vec<ExpanderPin>,
     /// The framebuffer of the display, when the machine has one.
     framebuffer: Option<Arc<Mutex<Framebuffer>>>,
@@ -243,6 +245,8 @@ pub struct SavedProperty {
     /// machine has none.
     #[serde(default)]
     rtc: Rtc,
+    #[serde(default)]
+    virtual_gpio_buffer: u32,
 }
 
 /// The words of a value buffer as little-endian bytes.
@@ -259,6 +263,7 @@ impl Property {
             turbo: BTreeMap::new(),
             power: BTreeMap::new(),
             domains: BTreeMap::new(),
+            virtual_gpio_buffer: 0,
             expander: Vec::new(),
             framebuffer: None,
             seen: BTreeSet::new(),
@@ -300,6 +305,7 @@ impl Property {
         self.turbo.clear();
         self.power.clear();
         self.domains.clear();
+        self.virtual_gpio_buffer = 0;
         self.expander = self
             .board
             .expander_outputs
@@ -345,6 +351,7 @@ impl Property {
             power_off: self.power_off,
             framebuffer: self.framebuffer.as_ref().map(|fb| fb.lock().save()),
             rtc: self.rtc,
+            virtual_gpio_buffer: self.virtual_gpio_buffer,
         }
     }
 
@@ -379,6 +386,7 @@ impl Property {
         self.board.vc_memory = saved.vc_memory;
         self.power_off = saved.power_off;
         self.rtc = saved.rtc;
+        self.virtual_gpio_buffer = saved.virtual_gpio_buffer;
         Ok(())
     }
 
@@ -419,8 +427,22 @@ impl Property {
                 .map_or(0, |bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
         };
         let (id, value) = (word(0), word(1));
-        // The framebuffer tags, all but VCHIQ_INIT in the same group.
-        if tag >> 16 == 4 && tag != 0x0004_8010 {
+        // The display-independent tags in the framebuffer group.
+        match tag {
+            // Linux's brcmvirt-gpio allocates the buffer itself and writes
+            // the LED counters directly to guest RAM. Zero signals success.
+            0x0004_8020 if request.len() >= 4 => {
+                self.virtual_gpio_buffer = id;
+                return Some(words(&[0]));
+            }
+            0x0004_0010 if request.len() >= 4 => {
+                return Some(words(&[self.virtual_gpio_buffer]));
+            }
+            // VCHIQ_INIT returns the slot address, which signals failure.
+            0x0004_8010 => return Some(request.get(..4).unwrap_or_default().to_vec()),
+            _ => {}
+        }
+        if tag >> 16 == 4 {
             return match &self.framebuffer {
                 Some(framebuffer) => framebuffer.lock().answer(tag, request),
                 // No display: unanswered, `bcm2708_fb` would take what its
@@ -623,9 +645,6 @@ impl Property {
                 bytes.push(0);
                 bytes
             }
-            // VCHIQ_INIT: the slot address stays in the answer, which the
-            // driver reads as a failure.
-            0x0004_8010 => request.get(..4).unwrap_or_default().to_vec(),
             _ => return None,
         })
     }
@@ -742,6 +761,27 @@ mod tests {
 
     fn read(bytes: &[u8], word: usize) -> u32 {
         u32::from_le_bytes(bytes[word * 4..word * 4 + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn virtual_gpio_registers_a_guest_buffer_without_a_display() {
+        let mut property = Property::new(board());
+        let mut message = buffer(0x0004_8020, 4, &[0xc123_4000]);
+        assert!(property.process(&mut message));
+        assert_eq!(read(&message, 4), PROCESSED | 4);
+        assert_eq!(read(&message, 5), 0);
+
+        let saved = property.save();
+        property.reset();
+        let get_buffer = |property: &mut Property| {
+            let mut message = buffer(0x0004_0010, 4, &[]);
+            assert!(property.process(&mut message));
+            assert_eq!(read(&message, 4), PROCESSED | 4);
+            read(&message, 5)
+        };
+        assert_eq!(get_buffer(&mut property), 0);
+        property.restore(saved).unwrap();
+        assert_eq!(get_buffer(&mut property), 0xc123_4000);
     }
 
     #[test]

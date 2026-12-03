@@ -328,6 +328,30 @@ The allow-list (`ALLOWED` in the script), each line with its reason:
 driver does not register. RC9 (#1386) names the ASB's bridge for B2; B1
 has the same register block at 0x3f00a000 and is not changed here.
 
+#### BCM2837 power domains and activity LED (card #1565)
+
+The B1 board now maps the ASB at `0x3f00a000`. Linux reads the bridge ID
+`0x62726467` at offset `0x20`. The power manager acknowledges domain
+power-up and memory repair as soon as the guest requests them. The
+mailbox accepts `SET_GPIOVIRTBUF` (`0x00048020`) and returns zero to
+acknowledge the guest-owned virtual GPIO buffer.
+
+On helios at `adad36f2b`, the
+`raspberry_pi_os_lite_reaches_agent_ready_on_the_pi_3b` S1 test read these
+lines from the Raspberry Pi OS Lite guest's `dmesg`:
+
+```text
+[    2.490491] dwc_otg 3f980000.usb: DWC OTG Controller
+[    2.777476] bcm2835-power bcm2835-power: Broadcom BCM2835 power domains driver
+```
+
+The log had no ASB ID error or deferred probe for the power domains,
+USB controller, virtual GPIO or activity LED. The guest also exposed
+`/sys/class/leds/ACT/brightness`. The test checks that this attribute is
+readable because a successful GPIO LED probe is silent in the kernel log.
+The test passed, including snapshot save and restore, reboot and clean
+power-off. Cargo reported 1 passed and 0 failed in 228.15 s.
+
 ### RO2: the lockstep of Raspberry Pi OS Lite on `raspi3b`
 
 The window method of C13b (`VMLAB_HV_A64_WINDOWS`, `a64_window_lockstep`)
@@ -527,9 +551,9 @@ and from reads of the SD host.
 Card RC13b (#1394): Ubuntu on group B1 (the upstream `dwc2` driver that its
 `dtoverlay=dwc2` selects, in OTG mode, on our DWC2) and Raspberry Pi OS
 with desktop (done: `RC13b-REPORT.md`; the model needed no change, the
-`dwc2` lines were only missing from the serial console). The virtual GPIO tag of the activity LED. The ASB's ID of
-the BCM2837's power manager (`bcm2835-power` does not register its
-domains, on QEMU as on ours). `vcgencmd`'s tag 0x30080, which RC9 brings.
+`dwc2` lines were only missing from the serial console). The virtual GPIO
+tag of the activity LED and the ASB ID of the BCM2837 power manager are
+done in card #1565, above. `vcgencmd`'s tag 0x30080, which RC9 brings.
 The RO7 checklist by a person. RO2 past its stretch: a window method for
 the Raspberry Pi machines, whose RAM starts at 0 where the windows of C13b
 put it at 0x4000_0000 (done by card #1526, above). The reason of D1. The

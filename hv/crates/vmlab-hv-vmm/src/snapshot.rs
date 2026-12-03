@@ -136,6 +136,8 @@ pub enum DeviceNode {
     Plain(Arc<Mutex<dyn Snapshot>>),
     /// A device whose reset differs from restoring its initial snapshot.
     Resettable(Arc<Mutex<dyn ResetSnapshot>>),
+    /// A device added after older snapshots were written.
+    NewResettable(Arc<Mutex<dyn ResetSnapshot>>),
     /// A PCI function with layered state: the function (a virtio transport)
     /// is saved and restored before the device it wraps.
     Virtio(Arc<Mutex<dyn PciSnapshot>>),
@@ -148,7 +150,7 @@ impl DeviceNode {
     /// The sections this node contributes, in save order: `(key, bytes)`.
     pub fn save(&self) -> Result<Vec<Section>, String> {
         match self {
-            DeviceNode::Resettable(dev) => {
+            DeviceNode::Resettable(dev) | DeviceNode::NewResettable(dev) => {
                 let dev = dev.lock();
                 Ok(vec![(
                     dev.state_id(),
@@ -180,9 +182,18 @@ impl DeviceNode {
     }
 
     /// Restore this node's sections from a saved map. Missing keys are an
-    /// error: a machine whose digest matched must find every section.
+    /// error for devices that were present when the snapshot was taken.
     pub fn restore(&self, sections: &SavedSections) -> Result<(), String> {
         match self {
+            DeviceNode::NewResettable(dev) => {
+                let mut dev = dev.lock();
+                let key = dev.state_id();
+                match sections.get(&key) {
+                    Some(state) => dev.restore_state(state),
+                    None => dev.reset(),
+                }
+                .map_err(|e| format!("{key}: {e}"))
+            }
             DeviceNode::Resettable(dev) => {
                 let mut dev = dev.lock();
                 let key = dev.state_id();
@@ -254,7 +265,9 @@ impl<'a> QuiescedDevices<'a> {
         for node in &registry.nodes {
             match node {
                 DeviceNode::Plain(device) => device.lock().quiesce(),
-                DeviceNode::Resettable(device) => device.lock().quiesce(),
+                DeviceNode::Resettable(device) | DeviceNode::NewResettable(device) => {
+                    device.lock().quiesce()
+                }
                 DeviceNode::Virtio(device) => device.lock().quiesce(),
             }
         }
@@ -267,7 +280,9 @@ impl Drop for QuiescedDevices<'_> {
         for node in &self.0.nodes {
             match node {
                 DeviceNode::Plain(device) => device.lock().resume_snapshot(),
-                DeviceNode::Resettable(device) => device.lock().resume_snapshot(),
+                DeviceNode::Resettable(device) | DeviceNode::NewResettable(device) => {
+                    device.lock().resume_snapshot()
+                }
                 DeviceNode::Virtio(device) => device.lock().resume_snapshot(),
             }
         }

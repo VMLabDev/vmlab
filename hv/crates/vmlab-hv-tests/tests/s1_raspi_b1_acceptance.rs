@@ -841,6 +841,32 @@ fn acceptance(which: &Image, board: &Board) {
         "RO3: probe errors of T1 devices:\n{}",
         errors.join("\n")
     );
+    if board.name == PI3B.name && which.name == LITE.name {
+        let domains = "Broadcom BCM2835 power domains driver";
+        assert!(
+            dmesg.contains(domains),
+            "BCM2837 power domains did not register"
+        );
+        let deferred: Vec<_> = dmesg
+            .lines()
+            .filter(|line| line.contains("deferred probe pending"))
+            .filter(|line| {
+                ["led-act", "virtgpio", "power domain", "3f980000.usb"]
+                    .iter()
+                    .any(|device| line.contains(device))
+            })
+            .collect();
+        assert!(deferred.is_empty(), "deferred BCM2837 probes: {deferred:?}");
+        let led = ok(
+            &mut agent,
+            "test -r /sys/class/leds/ACT/brightness && ls /sys/class/leds",
+        );
+        assert!(
+            led.lines().any(|line| line == "ACT"),
+            "activity LED missing: {led}"
+        );
+        eprintln!("RO3 {tag}: {domains}; leds-gpio registered ACT");
+    }
     eprintln!(
         "RO3 {tag}: each T1 device bound ({} lines), no probe error",
         PROBED.len()
