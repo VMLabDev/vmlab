@@ -276,6 +276,7 @@ changes nothing of `virt`.
   Done by card #1529, `Z14-F3-REPORT.md`.
 - Dual role (device mode) of the DWC3, and the second DART's master.
 - A hot-plugged adapter needs the port controllers' interrupt (Z13's F3).
+  Done by card #1555, `Z13-F3-REPORT.md`.
 - The vmlab side (declare, describe, a profile) is Z15.
 
 ## Sources read
