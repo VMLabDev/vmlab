@@ -403,7 +403,7 @@ fn compile<M: Memory>(
     key: u32,
 ) -> Option<Box<Compiled>> {
     let frame = owner.frame.as_mut_ptr();
-    let words = owner.frame.len();
+    let frame_words = owner.frame.len();
     let owner: &Translated = owner;
     let last = &owner.exits[owner.last];
     if last.completed == 0 {
@@ -414,11 +414,11 @@ fn compile<M: Memory>(
         LoweredNext::Relative(place) => jit::NextPc::Relative(*place),
         LoweredNext::Pc(place) => jit::NextPc::Absolute(*place),
     };
-    Slot::try_from(words).ok()?;
+    Slot::try_from(frame_words).ok()?;
     let mut compiled = Box::new(Compiled {
         owner,
         frame,
-        words,
+        words: frame_words,
         entry: None,
         instructions: last.completed,
         checks: 0,
