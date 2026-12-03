@@ -941,7 +941,10 @@ impl<M: Memory> Cpu<M> {
         }
         // The pages of U-mode that S-mode reached under SUM go with it.
         if self.state.mstatus & mstatus::SUM == 0
-            && forms.sum_pages.as_ref().is_none_or(|pages| !pages.is_empty())
+            && forms
+                .sum_pages
+                .as_ref()
+                .is_none_or(|pages| !pages.is_empty())
         {
             forms.counts.drops_sum += 1;
             match forms.sum_pages.take() {

@@ -221,7 +221,11 @@ fn an_sfence_of_a_page_drops_that_page_and_keeps_the_others() {
     );
     // The page is not in the gigapage of the code: only its entries of the
     // jump cache went, and the cache was emptied once, at the first run.
-    assert_eq!((counts.jump_pages, counts.jump_clears), (1, 1), "{counts:?}");
+    assert_eq!(
+        (counts.jump_pages, counts.jump_clears),
+        (1, 1),
+        "{counts:?}"
+    );
 }
 
 #[test]
@@ -297,7 +301,11 @@ fn a_new_root_under_the_same_asid_drops_the_entries_that_are_not_global() {
         assert_eq!(steps.load(VA), value(0x2222));
     });
     let counts = steps.counts();
-    assert_eq!((counts.drops_satp, counts.drops_epoch), (1, 1), "{counts:?}");
+    assert_eq!(
+        (counts.drops_satp, counts.drops_epoch),
+        (1, 1),
+        "{counts:?}"
+    );
 }
 
 #[test]
