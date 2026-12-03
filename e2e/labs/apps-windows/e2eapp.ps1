@@ -39,7 +39,7 @@ $button.TabIndex = 1
 if ($PopupEdge) {
     # Leave the bottom-right corner of the form available for its context menu.
     $button.Dock = 'None'
-    $button.Location = New-Object System.Drawing.Point(20, 80)
+    $button.Location = New-Object System.Drawing.Point(80, 80)
 }
 $button.Add_Click({
     [IO.File]::WriteAllText("$Dir\clicked.txt", 'clicked')
