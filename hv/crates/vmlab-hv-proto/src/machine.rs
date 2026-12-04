@@ -738,6 +738,10 @@ pub enum NicModel {
     /// The Cadence GEM of RP1, the wired NIC of the Raspberry Pi 5 (phase
     /// raspi, RC16): no PCI address, the stream attachment.
     CadenceGem,
+    /// The Broadcom BCM57762 behind port 2 of the Apple PCIe host, the
+    /// wired NIC of the Mac mini (phase asahi, Z21): no PCI address of the
+    /// description's, the stream attachment.
+    Bcm57762,
 }
 
 impl NicModel {
