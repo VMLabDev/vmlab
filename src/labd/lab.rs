@@ -2411,7 +2411,10 @@ impl LabRuntime {
     async fn install_leased_forwards(&self, segment: &str) {
         let mut ready = Vec::new();
         for machine in self.machines() {
-            if machine.nics().iter().any(|n| nic_segment_name(n) == segment)
+            if machine
+                .nics()
+                .iter()
+                .any(|n| nic_segment_name(n) == segment)
                 && machine.is_ready().await
                 && machine.state().await == PowerState::Running
             {
@@ -3066,9 +3069,9 @@ impl LabRuntime {
             // Drop this machine's forwards from a previous run/lease. Their
             // listeners are closed by the time `remove_forward` returns, so
             // an automatic rule can ask for its old port straight back.
-            let (previous, kept) = std::mem::take(installed).into_iter().partition(|old| {
-                !lease_update || rules.iter().any(|rule| old.key == rule.key())
-            });
+            let (previous, kept) = std::mem::take(installed)
+                .into_iter()
+                .partition(|old| !lease_update || rules.iter().any(|rule| old.key == rule.key()));
             *installed = kept;
             let previous: Vec<InstalledForward> = previous;
             for old in &previous {
