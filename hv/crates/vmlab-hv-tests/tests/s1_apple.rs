@@ -730,7 +730,13 @@ fn apple_m1_resumes_a_snapshot_from_before_the_pcie_host() {
     machine.quit();
 
     let omissions = write_pre_pcie_snapshot(&disk);
-    std::fs::remove_file(dir.path().join("serial.log")).unwrap();
+    for name in ["serial.log", "control.sock", "console.sock"] {
+        match std::fs::remove_file(dir.path().join(name)) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => panic!("remove {name}: {err}"),
+        }
+    }
     let mut machine = start();
     machine.wait_for("apple z5: el=2 e2h=1\n");
     let mut uart = console_client(&console);
