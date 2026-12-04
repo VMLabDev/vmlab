@@ -41,6 +41,7 @@ use crate::vm::VmHandle;
 
 /// How long a snapshot waits for every vCPU to leave KVM_RUN.
 const QUIESCE_TIMEOUT: Duration = Duration::from_secs(10);
+const IRQ_WIRING: &str = "irq-wiring";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct TscState {
@@ -659,6 +660,9 @@ pub(crate) fn save_kernel_state(
         "ignored-msrs".into(),
         to_json(&*shared.ignored_msrs.lock())?,
     ));
+    if let Some(wiring) = shared.irq_wiring.get() {
+        sections.push((IRQ_WIRING.into(), to_json(&wiring.save())?));
+    }
 
     for (id, chip) in [
         ("pic-master", KVM_IRQCHIP_PIC_MASTER),
@@ -1049,6 +1053,11 @@ fn restore(
     crate::memory::register_memslots(&shared.kvm.vm, &ram)
         .map_err(|e| SnapshotError::Internal(format!("registering restored RAM: {e}")))?;
     audit::write(shared, "ram-restored");
+    if sections.get(IRQ_WIRING).is_none() {
+        // Older images can only reconstruct assertions from device restore.
+        // Drop inputs from the machine being replaced before devices drive them.
+        restore_irq_wiring(shared, &sections)?;
+    }
     restore_kernel_state(shared, &sections)?;
     for node in &reg.nodes {
         node.restore(&sections).map_err(SnapshotError::Internal)?;
@@ -1067,6 +1076,9 @@ fn restore(
     // Keep the initial kernel restore for devices that depend on its clock,
     // then refresh it at the resume boundary so restore work is not charged
     // to the guest. This also clears timer interrupts raised while stopped.
+    if sections.get(IRQ_WIRING).is_some() {
+        restore_irq_wiring(shared, &sections)?;
+    }
     restore_kernel_state(shared, &sections)?;
     // The loaded machine replaces the running one, and with it any reset the
     // running guest had asked for. A snapshot from before this section
@@ -1086,6 +1098,23 @@ fn restore(
             .map_err(SnapshotError::Internal)?;
     }
     Ok(header.run_state)
+}
+
+/// Rebuild the cached and physical input levels before installing the final
+/// KVM irqchip image, so re-driving a line cannot change its saved pending bits.
+pub(crate) fn restore_irq_wiring(
+    shared: &crate::vm::VmShared,
+    sections: &SavedSections,
+) -> Result<(), SnapshotError> {
+    if let Some(wiring) = shared.irq_wiring.get() {
+        let state = sections
+            .get(IRQ_WIRING)
+            .map(|bytes| from_json(bytes, IRQ_WIRING))
+            .transpose()?
+            .unwrap_or_default();
+        wiring.restore(state).map_err(SnapshotError::Internal)?;
+    }
+    Ok(())
 }
 
 /// The rest of a load on an emulated machine, after RAM and the machine
