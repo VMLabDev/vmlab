@@ -194,11 +194,15 @@ fault, and the state of the first-pass findings.
   of every function under the root lock (`vm.rs:911-913`). On a
   direct-kernel machine, which has no chipset, Linux's `outb_p` delay writes
   to port 0x80 take that path. This is cost, not a wrong result.
+  Fixed by card #1622. The legacy delay ports 0x80 and 0x84 bypass PCI
+  decode after chipset handling. Other low ports can still reach a PCI BAR.
 - N-IOBUS. `IoBus::read` and `write` hold the bus lock across the device
   call, and the IDE data ports, the floppy ports and fw_cfg (a DMA transfer
   of a whole kernel image) are on `io_bus`. So a vCPU's legacy port access
   waits behind another vCPU's disk read or fw_cfg DMA. This was so before the
   fixes and is the port-I/O side of F2 and of the first review's F18.
+  Fixed by card #1622. The port bus clones the device handle under its lock
+  and releases the lock before taking the device mutex.
 - N-SMBBA. On pc a guest can set the PIIX4 SMBus base to 0 (or over another
   fixed port) and enable the host (`devices/chipset/lpc.rs:102-105`). The
   chipset then takes ports 0x00-0x0f, the ISA DMA controller

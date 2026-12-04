@@ -161,7 +161,7 @@ pub struct VmShared {
     pub(crate) virt: std::sync::OnceLock<Arc<crate::virt::Virt>>,
     /// The riscv64 `virt` machine, when this is one (phase 3b).
     pub(crate) riscv: std::sync::OnceLock<Arc<crate::riscv_virt::RiscvVirt>>,
-    io_bus: Mutex<IoBus>,
+    io_bus: IoBus,
     /// The chipset's fixed MMIO. Its regions do not change after the build,
     /// so the dispatch takes no bus lock: a device call that waits (a TPM
     /// command) holds only its own device.
@@ -317,7 +317,7 @@ impl VmShared {
             kvm: KvmHandle(kvm.map(Arc::new)),
             virt: std::sync::OnceLock::new(),
             riscv: std::sync::OnceLock::new(),
-            io_bus: Mutex::new(io_bus),
+            io_bus,
             mmio_bus,
             pci_root,
             pm,
@@ -1156,12 +1156,14 @@ impl VmShared {
     /// allocator's base. There a fixed device on the port bus keeps its
     /// ports, so a BAR moved over one does not take them.
     fn pci_decodes_port(&self, port: u16) -> bool {
-        port >= IO_ALLOC_BASE || !self.io_bus.lock().covers(port)
+        // The legacy POST and alternate I/O delay ports stay on the ISA side
+        // even on a machine without an ISA bridge.
+        port >= IO_ALLOC_BASE || (!matches!(port, 0x80 | 0x84) && !self.io_bus.covers(port))
     }
 
     fn dispatch_io_read(&self, port: u16, data: &mut [u8]) {
         if matches!(port, 0x1f0 | 0x170) {
-            self.io_bus.lock().read(port, data);
+            self.io_bus.read(port, data);
             return;
         }
         if self.chipset.lock().is_none() && data.len() == 1 && matches!(port, 0xcf9 | 0x64) {
@@ -1186,7 +1188,7 @@ impl VmShared {
         if self.pci_decodes_port(port) && PciRoot::read_io(&self.pci_root, port, data) {
             return;
         }
-        self.io_bus.lock().read(port, data);
+        self.io_bus.read(port, data);
     }
 
     pub(crate) fn io_write(&self, port: u16, data: &[u8]) {
@@ -1194,7 +1196,7 @@ impl VmShared {
             self.advance_serials(None);
         }
         if matches!(port, 0x1f0 | 0x170) {
-            self.io_bus.lock().write(port, data);
+            self.io_bus.write(port, data);
             return;
         }
         if self.chipset.lock().is_none() && data.len() == 1 {
@@ -1258,7 +1260,7 @@ impl VmShared {
             self.take_guest_sleep();
             return;
         }
-        self.io_bus.lock().write(port, data);
+        self.io_bus.write(port, data);
         if self.mapped_bars()
             && let Some(error) = self.pci_root.lock().take_error()
         {
@@ -2709,6 +2711,25 @@ mod tests {
         place(0xbf00_0000 + (8 << 20));
         assert!(shared.exit.lock().is_none());
         assert_eq!(*shared.vga_mapping.lock(), None);
+    }
+
+    #[test]
+    fn legacy_delay_ports_bypass_the_pci_root() {
+        let root = Arc::new(Mutex::new(PciRoot::new(1 << 32)));
+        let shared =
+            VmShared::emulated(IoBus::new(), MmioBus::new(), root.clone(), ((0, 0), (0, 0)));
+        // Check the decode decision before holding the lock so an incorrect
+        // port range fails without blocking the dispatch below.
+        for port in [0x80, 0x84] {
+            assert!(!shared.pci_decodes_port(port));
+        }
+        let _root = root.lock();
+        for port in [0x80, 0x84] {
+            shared.io_write(port, &[0]);
+            let mut data = [0];
+            shared.io_read(port, &mut data);
+            assert_eq!(data, [0xff]);
+        }
     }
 
     #[test]
