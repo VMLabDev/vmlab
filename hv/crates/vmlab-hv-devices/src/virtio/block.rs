@@ -649,7 +649,7 @@ impl Block {
             return None;
         }
         if kind == Some(T_FLUSH) {
-            let (_, chain, status) = self.start_flush(index, chain)?;
+            let status = self.start_flush(vec![(index, chain.clone())])?;
             let head = chain.head_index();
             return Some((head, finish_request(mem, chain, status)));
         }
@@ -659,21 +659,24 @@ impl Block {
         Some((head, self.handle_chain(mem, chain, table, size)))
     }
 
-    /// Start the flush of `chain`: `None` when its sync went to a thread of
-    /// its own, else the request with its status, done now.
-    fn start_flush(&mut self, queue: usize, chain: Chain) -> Option<(usize, Chain, u8)> {
+    /// Start one flush for the flush requests of `chains`: `None` when its
+    /// sync went to a thread of its own, else the status that they all get
+    /// now. The caller still holds every request: on `None` they are the
+    /// flush's, and the caller drops its copies.
+    fn start_flush(&mut self, chains: Vec<(usize, Chain)>) -> Option<u8> {
+        let queue = chains.first().map_or(0, |(queue, _)| *queue);
         match self.disk.flush_start() {
             Ok(vmlab_disk::FlushStep::Sync(job)) => {
                 self.flushing = Some(Flushing {
-                    chains: vec![(queue, chain)],
+                    chains,
                     result: Arc::default(),
                     thread: None,
                 });
                 self.run_sync(job, queue);
                 None
             }
-            Ok(vmlab_disk::FlushStep::Done) => Some((queue, chain, S_OK)),
-            Err(_) => Some((queue, chain, S_IOERR)),
+            Ok(vmlab_disk::FlushStep::Done) => Some(S_OK),
+            Err(_) => Some(S_IOERR),
         }
     }
 
@@ -743,17 +746,14 @@ impl Block {
                 let written = finish_request(mem, chain, status);
                 self.complete(mem, queue, head, written, &mut completed);
             }
+            // What waited, in ring order, except the flushes: they wait
+            // for one flush after the rest, which covers every write that
+            // completed before any of them was given (card #1625).
+            let mut flushes = Vec::new();
             while let Some((queue, chain)) = self.held.pop_front() {
                 if request_kind(mem, &chain) == Some(T_FLUSH) {
-                    match self.start_flush(queue, chain) {
-                        Some((queue, chain, status)) => {
-                            let head = chain.head_index();
-                            let written = finish_request(mem, chain, status);
-                            self.complete(mem, queue, head, written, &mut completed);
-                            continue;
-                        }
-                        None => break,
-                    }
+                    flushes.push((queue, chain));
+                    continue;
                 }
                 let Some(q) = self.queues.get(queue) else {
                     continue;
@@ -762,6 +762,16 @@ impl Block {
                 let head = chain.head_index();
                 let written = self.handle_chain(mem, chain, table, size);
                 self.complete(mem, queue, head, written, &mut completed);
+            }
+            if flushes.is_empty() {
+                continue;
+            }
+            if let Some(status) = self.start_flush(flushes.clone()) {
+                for (queue, chain) in flushes {
+                    let head = chain.head_index();
+                    let written = finish_request(mem, chain, status);
+                    self.complete(mem, queue, head, written, &mut completed);
+                }
             }
         }
         for queue in completed {
@@ -2327,7 +2337,13 @@ mod tests {
             f.write_desc(8, desc(0x5030, 16, NEXT, 9));
             f.write_desc(9, desc(0x7400, 512, NEXT | WRITE, 10));
             f.write_desc(10, desc(0x6003, 1, WRITE, 0));
-            for status in 0..4 {
+            // Two more flushes, at heads 11 and 13.
+            header(0x5040, T_FLUSH, 0);
+            f.write_desc(11, desc(0x5040, 16, NEXT, 12));
+            f.write_desc(12, desc(0x6004, 1, WRITE, 0));
+            f.write_desc(13, desc(0x5040, 16, NEXT, 14));
+            f.write_desc(14, desc(0x6005, 1, WRITE, 0));
+            for status in 0..6 {
                 f.mem
                     .write_obj(0xffu8, GuestAddress(0x6000 + status))
                     .unwrap();
@@ -2343,15 +2359,17 @@ mod tests {
 
         /// Offer the four requests and kick the queue once.
         fn submit_all(&mut self) {
-            for (slot, head) in [
+            self.submit(&[
                 Self::FLUSH_HEAD,
                 Self::READ_HEAD,
                 Self::WRITE_HEAD,
                 Self::READ_AFTER_HEAD,
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            ]);
+        }
+
+        /// Offer the requests at `heads` and kick the queue once.
+        fn submit(&mut self, heads: &[u16]) {
+            for (slot, head) in heads.iter().copied().enumerate() {
                 self.f
                     .mem
                     .write_obj(
@@ -2362,7 +2380,10 @@ mod tests {
             }
             self.f
                 .mem
-                .write_obj(Le16::from(4u16), GuestAddress(self.f.avail + 2))
+                .write_obj(
+                    Le16::from(heads.len() as u16),
+                    GuestAddress(self.f.avail + 2),
+                )
                 .unwrap();
             self.f.block.queue_notify(0);
         }
@@ -2427,6 +2448,27 @@ mod tests {
             ["flush start", "read", "read", "flush end", "write"]
         );
         assert_eq!(h.f.interrupt.notifies.lock().len(), interrupts + 1);
+    }
+
+    /// The flushes that waited behind a flush in flight end with one flush,
+    /// after the write that waited between them.
+    #[test]
+    fn the_flushes_behind_a_flush_in_flight_share_one_flush() {
+        let mut h = HeldFlush::new(true);
+        h.submit(&[0, 11, HeldFlush::WRITE_HEAD, 13]);
+        assert!(h.used().is_empty());
+        h.release.send(Ok(())).unwrap();
+        h.f.block.queue_notify(h.wakes.recv().unwrap());
+        assert_eq!(h.used(), [0, HeldFlush::WRITE_HEAD]);
+        assert_eq!(
+            *h.log.lock(),
+            ["flush start", "flush end", "write", "flush start"]
+        );
+        h.release.send(Ok(())).unwrap();
+        h.f.block.queue_notify(h.wakes.recv().unwrap());
+        assert_eq!(h.used(), [0, HeldFlush::WRITE_HEAD, 11, 13]);
+        assert_eq!(h.log.lock().len(), 5);
+        assert_eq!((h.status(4), h.status(5)), (S_OK, S_OK));
     }
 
     /// A sync that fails fails its flush, and the requests held behind it
