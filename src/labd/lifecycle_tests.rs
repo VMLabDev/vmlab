@@ -4245,6 +4245,67 @@ async fn a_windows_push_prepares_the_directory_before_it_writes_and_stops_when_i
     win.stop(true).await.expect("stop");
 }
 
+#[tokio::test]
+async fn windows_agent_preparation_retries_a_late_exec_before_staging() {
+    const WINDOWS_VM: &str =
+        r#"vm "dc01" { template = "scratch" arch = "x86_64" profile = "windows-11" disk = 10GiB }"#;
+    let dirs = Dirs::new();
+    let (win, hv) = vm(
+        &dirs,
+        WINDOWS_VM,
+        Script {
+            runs: vec![Run {
+                agent_journal: true,
+                agent_first_exec_late: true,
+                ..Run::forever()
+            }],
+            ..Script::healthy()
+        },
+    );
+    let (cbs, _observed) = callbacks();
+    start_vm(&win, cbs).await.expect("start");
+    let path = dirs.root.join("vmlab-agent.exe");
+    std::fs::write(&path, b"a newer agent").expect("asset");
+    let asset = crate::agent_asset::AgentAsset {
+        path,
+        version: "agent=new".into(),
+    };
+    let m: Arc<dyn Machine> = win.clone();
+    let mut push = std::pin::pin!(super::agent_repair::push(&m, &asset));
+    tokio::select! {
+        result = &mut push => panic!("push ended before exec began: {result:?}"),
+        () = async {
+            while !hv.journal().iter().any(|entry| entry == "agent late exec stdin closed") {
+                tokio::task::yield_now().await;
+            }
+        } => {}
+    }
+    // Advance the exec timer only once the fake has received its stdin EOF.
+    // Let socket I/O run on the normal clock so it cannot race auto-advance.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    let err = push
+        .await
+        .expect_err("the fake agent serves no file session");
+    assert!(format!("{err:#}").contains("file session"), "{err:#}");
+    let prepare = super::agent_repair::plan(super::guest_os::GuestOs::Windows)
+        .prepare
+        .expect("Windows preparation")
+        .join(" ");
+    assert_eq!(
+        hv.journal(),
+        [
+            format!("agent exec {prepare}"),
+            "agent late exec stdin closed".into(),
+            "agent late exec reply".into(),
+            format!("agent exec {prepare}"),
+            "agent fileops".into(),
+        ]
+    );
+    win.stop(true).await.expect("stop");
+}
+
 /// **A refresh cut short by a stop is said quietly and accurately.** The
 /// refresh waits for the agent; the machine is stopped before it answers.
 /// Nothing was pushed and nothing went wrong, so `up`'s output carries no

@@ -849,7 +849,7 @@ impl AgentHandle {
         // long as that lasts. And never past the connection's end.
         let answered = tokio::select! {
             answered = async {
-                self.send_ping_by(deadline).await
+                self.send_ctrl_by(&HostMsg::Ping, deadline).await
                     && matches!(tokio::time::timeout_at(deadline, rx.changed()).await, Ok(Ok(())))
             } => answered,
             _ = closed.wait_for(|over| *over) => false,
@@ -876,15 +876,15 @@ impl AgentHandle {
         Pong::Same
     }
 
-    /// Write one ping by `deadline`. The wait for the writer lock is bounded
+    /// Write one control frame by `deadline`. The wait for the writer lock is bounded
     /// on its own and leaves the stream as it was. A write still unfinished
     /// at the deadline may have put part of the frame on the stream, and
     /// nothing written after it would parse where the agent expects, so the
     /// connection then counts as over: it is replaced, never kept as merely
     /// slow. (A frame this small rarely splits on a unix socket, but a full
     /// socket is exactly when it can.)
-    async fn send_ping_by(&self, deadline: tokio::time::Instant) -> bool {
-        let Ok(frame) = encode_ctrl(&HostMsg::Ping) else {
+    async fn send_ctrl_by(&self, msg: &HostMsg, deadline: tokio::time::Instant) -> bool {
+        let Ok(frame) = encode_ctrl(msg) else {
             return false;
         };
         let Ok(mut w) = tokio::time::timeout_at(deadline, self.inner.writer.lock()).await else {
@@ -991,14 +991,12 @@ impl AgentHandle {
             // replaced, before the agent answered.
             Ok(Err(_)) => {
                 session.forget().await;
-                Err(anyhow!(
-                    "the agent connection closed before the channel opened"
-                ))
+                Err(AgentChannelInterrupted::ClosedBeforeOpen.into())
             }
             Err(_) => {
                 session.forget().await;
                 let _ = self.send_msg(&HostMsg::Close { id }).await;
-                Err(anyhow!("agent did not open the channel in time"))
+                Err(AgentChannelInterrupted::OpenTimedOut.into())
             }
         }
     }
@@ -1210,7 +1208,7 @@ impl AgentHandle {
                 result
             }
         });
-        let mut collect_output = std::pin::pin!(async {
+        let collect_output = async {
             let mut out = Vec::new();
             let mut err = Vec::new();
             loop {
@@ -1239,11 +1237,14 @@ impl AgentHandle {
                     Some(SessionEvent::Error(msg)) => bail!("exec `{display}`: {msg}"),
                     // The output EOF precedes the exit code.
                     Some(SessionEvent::Eof) => {}
-                    None => bail!("agent channel closed during exec `{display}`"),
+                    None => {
+                        return Err(AgentChannelInterrupted::ExecClosed(display.clone()).into());
+                    }
                 }
             }
-        });
-        tokio::time::timeout(timeout, async {
+        };
+        let result = tokio::time::timeout(timeout, async {
+            let mut collect_output = std::pin::pin!(collect_output);
             tokio::select! {
                 result = &mut collect_output => result,
                 sent = send_input => {
@@ -1252,8 +1253,24 @@ impl AgentHandle {
                 }
             }
         })
-        .await
-        .map_err(|_| anyhow!("exec `{display}` timed out after {timeout:?}"))?
+        .await;
+        match result {
+            Ok(result) => result,
+            Err(_) => {
+                // Queue Close before a caller can open another attempt.
+                session.forget().await;
+                if !self
+                    .send_ctrl_by(
+                        &HostMsg::Close { id: session.id },
+                        tokio::time::Instant::now() + Duration::from_secs(2),
+                    )
+                    .await
+                {
+                    self.shutdown().await;
+                }
+                Err(AgentChannelInterrupted::ExecTimedOut { display, timeout }.into())
+            }
+        }
     }
 
     /// Open a file **RPC session** on the guest (PRD §19.5): handle-based,
@@ -2942,6 +2959,20 @@ impl WatchSession {
     pub async fn close(self) {
         self.session.close().await;
     }
+}
+
+/// A channel interrupted while opening or running, apart from an explicit
+/// refusal from the guest.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum AgentChannelInterrupted {
+    #[error("the agent connection closed before the channel opened")]
+    ClosedBeforeOpen,
+    #[error("agent did not open the channel in time")]
+    OpenTimedOut,
+    #[error("agent channel closed during exec `{0}`")]
+    ExecClosed(String),
+    #[error("exec `{display}` timed out after {timeout:?}")]
+    ExecTimedOut { display: String, timeout: Duration },
 }
 
 /// Collected output of [`AgentHandle::exec`].

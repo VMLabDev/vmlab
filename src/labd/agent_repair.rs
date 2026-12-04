@@ -41,6 +41,7 @@ use serde::Serialize;
 
 use super::guest_os::GuestOs;
 use super::machine::{AgentOrigin, AgentReplacement, Machine};
+use super::vm_agent::{AgentChannelInterrupted, AgentHandle};
 use crate::agent_asset::{AgentAsset, AgentOs, ensure_agent_asset};
 
 /// How long the new agent has to answer its handshake after the swap. A
@@ -51,6 +52,10 @@ const RECONNECT_WAIT: Duration = Duration::from_secs(120);
 /// Long enough for the swap to run, short enough that a wedged guest reports
 /// a timeout rather than hanging the caller.
 const SWAP_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Allow a Windows guest that answered its handshake during first logon
+/// to finish warming up. This budget starts after the agent has answered.
+const PREPARE_WAIT: Duration = Duration::from_secs(180);
 
 /// How long the push waits for sessions already open on the channel — an
 /// exec handed the connection in the moment before the gate closed — to end
@@ -399,7 +404,7 @@ pub async fn push_under(
     let name = m.name().to_string();
     let plan = plan(m.guest_os());
 
-    let agent = m.agent_during_replacement().await.with_context(|| {
+    let mut agent = m.agent_during_replacement().await.with_context(|| {
         format!(
             "\"{name}\" must be running with its agent answering before a new one can be \
              pushed into it over that channel"
@@ -418,19 +423,9 @@ pub async fn push_under(
     // Before a byte is written: the directory must be one only the guest's
     // administrators create names in, and the staging name must be free.
     if let Some(prepare) = &plan.prepare {
-        let prepared = agent
-            .exec(prepare.clone(), vec![], None, None, SWAP_TIMEOUT, None)
+        agent = prepare_windows_push(m.as_ref(), agent, prepare, &plan.staging)
             .await
             .context("securing the agent's directory before the push")?;
-        if prepared.exit_code != 0 {
-            bail!(
-                "\"{name}\": the agent's directory could not be secured for {} ({}), so \
-                 nothing was pushed: {}",
-                plan.staging,
-                prepared.exit_code,
-                String::from_utf8_lossy(&prepared.stderr).trim(),
-            );
-        }
     }
 
     agent
@@ -521,6 +516,52 @@ pub async fn push_under(
         agent_version: info.agent_version,
         features: info.features,
     })
+}
+
+/// Only the preparation can be retried: its changes are repeatable and
+/// there is no staged replacement yet. Wait for an answering connection
+/// between attempts, since the guest can stall or restart during first logon.
+async fn prepare_windows_push(
+    m: &dyn Machine,
+    mut agent: AgentHandle,
+    prepare: &[String],
+    staging: &str,
+) -> Result<AgentHandle> {
+    let deadline = tokio::time::Instant::now() + PREPARE_WAIT;
+    tokio::time::timeout_at(deadline, async {
+        loop {
+            let error = match agent
+                .exec(prepare.to_vec(), vec![], None, None, SWAP_TIMEOUT, None)
+                .await
+            {
+                Ok(prepared) if prepared.exit_code == 0 => return Ok(agent),
+                Ok(prepared) => bail!(
+                    "\"{}\": the agent's directory could not be secured for {staging} ({}), so \
+                     nothing was pushed: {}",
+                    m.name(),
+                    prepared.exit_code,
+                    String::from_utf8_lossy(&prepared.stderr).trim(),
+                ),
+                Err(e) if e.is::<AgentChannelInterrupted>() || !agent.is_open() => e,
+                Err(e) => return Err(e),
+            };
+            tracing::debug!(machine = m.name(), %error, "agent preparation interrupted; waiting for the guest");
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            agent = m
+                .wait_agent_during_replacement(remaining)
+                .await
+                .context("waiting for the agent to answer again after the preparation was interrupted")?;
+        }
+    })
+    .await
+    .with_context(|| {
+        format!(
+            "\"{}\": the agent did not complete preparation within {}s; nothing was pushed",
+            m.name(),
+            PREPARE_WAIT.as_secs()
+        )
+    })?
 }
 
 /// Whether a push into a machine sets its clock to the host's once the new
