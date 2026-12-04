@@ -57,25 +57,59 @@ impl IoBus {
             .any(|r| r.base <= port && port < r.base + r.len)
     }
 
-    fn target(&self, port: u16) -> Option<IoTarget> {
-        let port = port as u64;
+    /// The device and offset that decode all of `[port, port+len)`, looked
+    /// up under the region lock and dispatched outside it.
+    fn target(&self, port: u64, len: usize) -> Option<IoTarget> {
+        let end = port + len as u64;
         self.regions
             .lock()
             .iter()
-            .find(|r| r.base <= port && port < r.base + r.len)
+            .find(|r| {
+                r.base <= port && port < r.base + r.len && end <= (r.base + r.len).min(0x10000)
+            })
             .map(|r| (r.dev.clone(), port - r.base))
     }
 
+    /// A multi-byte access that one region does not decode whole is split
+    /// into byte lanes, each to the device that decodes it (or open bus).
     pub fn read(&self, port: u16, data: &mut [u8]) {
-        let Some((dev, offset)) = self.target(port) else {
-            data.fill(0xFF);
+        let port = port as u64;
+        if let Some((dev, offset)) = self.target(port, data.len()) {
+            dev.lock().read(offset, data);
             return;
-        };
-        dev.lock().read(offset, data);
+        }
+        for (i, byte) in data.iter_mut().enumerate() {
+            *byte = 0xff;
+            if let Some((dev, offset)) = self.target(port + i as u64, 1) {
+                dev.lock().read(offset, std::slice::from_mut(byte));
+            }
+        }
     }
 
     pub fn write(&self, port: u16, data: &[u8]) {
-        if let Some((dev, offset)) = self.target(port) {
+        let port = port as u64;
+        if let Some((dev, offset)) = self.target(port, data.len()) {
+            dev.lock().write(offset, data);
+            return;
+        }
+        for (i, byte) in data.iter().enumerate() {
+            if let Some((dev, offset)) = self.target(port + i as u64, 1) {
+                dev.lock().write(offset, std::slice::from_ref(byte));
+            }
+        }
+    }
+
+    /// Read a batch of accesses to a single FIFO port (e.g. REP INSW).
+    pub fn read_fifo(&self, port: u16, data: &mut [u8]) {
+        match self.target(u64::from(port), 1) {
+            Some((dev, offset)) => dev.lock().read(offset, data),
+            None => data.fill(0xff),
+        }
+    }
+
+    /// Write a batch of accesses to a single FIFO port (e.g. REP OUTSW).
+    pub fn write_fifo(&self, port: u16, data: &[u8]) {
+        if let Some((dev, offset)) = self.target(u64::from(port), 1) {
             dev.lock().write(offset, data);
         }
     }
@@ -216,6 +250,32 @@ mod tests {
         assert!(bus.register(0x108, 4, scratch()).is_ok());
         // Wrapping a device is also an overlap.
         assert!(bus.register(0xF8, 0x20, scratch()).is_err());
+    }
+
+    #[test]
+    fn io_splits_access_across_regions_and_holes() {
+        let mut bus = IoBus::new();
+        let first = scratch();
+        let second = scratch();
+        bus.register(0x70, 8, first.clone()).unwrap();
+        bus.register(0x79, 2, second.clone()).unwrap();
+        bus.write(0x77, &[1, 2, 3, 4]);
+        assert_eq!(first.lock().bytes[7..9], [1, 0]);
+        assert_eq!(second.lock().bytes[..2], [3, 4]);
+        let mut data = [0; 4];
+        bus.read(0x77, &mut data);
+        assert_eq!(data, [1, 0xff, 3, 4]);
+    }
+
+    #[test]
+    fn io_fifo_batch_stays_on_one_device() {
+        let mut bus = IoBus::new();
+        bus.register(0x1f0, 8, scratch()).unwrap();
+        let written = [0x5a; 16];
+        bus.write_fifo(0x1f0, &written);
+        let mut read = [0; 16];
+        bus.read_fifo(0x1f0, &mut read);
+        assert_eq!(read, written);
     }
 
     #[test]
