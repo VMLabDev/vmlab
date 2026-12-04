@@ -100,6 +100,9 @@ use vmlab_hv_proto::client::Client;
 use vmlab_hv_proto::control::{Command as Ctrl, Outcome};
 use vmlab_hv_tests::hv_binary;
 
+#[path = "asahi/serial.rs"]
+mod guest_serial;
+
 /// The process of the machine, killed when the test ends early.
 struct Machine(std::process::Child);
 
@@ -411,6 +414,7 @@ impl Running {
             "quit must exit 0: {status}\n{}",
             self.diagnostics()
         );
+        guest_serial::assert_no_call_traces(&self.serial());
     }
 }
 
@@ -513,8 +517,14 @@ fn com1_burst(blocks: u8, expect_disconnect: bool) {
 
     let hv = std::fs::read_to_string(&machine.hv_log).unwrap();
     if expect_disconnect {
+        let dropped = hv.lines().find_map(|line| {
+            let record: serde_json::Value = serde_json::from_str(line).ok()?;
+            let message = record.get("message")?.as_str()?;
+            let (_, count) = message.split_once("disconnecting slow client, dropping ")?;
+            count.strip_suffix(" bytes")?.parse::<usize>().ok()
+        });
         assert!(
-            hv.contains("disconnecting slow client, dropping 65537 bytes"),
+            dropped.is_some_and(|count| (64 * 1024 + 1..=expected.len()).contains(&count)),
             "{hv}"
         );
     } else {
@@ -2652,7 +2662,6 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
         .lines()
         .filter(|line| {
             line.contains("Internal error")
-                || line.contains("Call trace")
                 || ((line.contains("nvme") || line.contains("RTKit") || line.contains("sart"))
                     && (line.contains("fail")
                         || line.contains("error")
@@ -2860,6 +2869,20 @@ fn linux_reboots_and_powers_off_through_the_smc_and_its_clock_is_the_host_clock(
         !hv.contains("smc: message"),
         "the SMC refused a message\n{hv}"
     );
+    guest_serial::assert_no_call_traces(&machine.serial());
+}
+
+#[test]
+fn a_guest_call_trace_fails_the_serial_check() {
+    guest_serial::assert_no_call_traces("[    1.000000] booted\r\n# echo Call trace:\r\n");
+    for header in [
+        "Call trace:",
+        "[    2.000000] Call trace (EL1):",
+        "\x1b[0;21;33mCall trace:\x1b[0m",
+    ] {
+        let serial = format!("{header}\r\n[    2.000001]  dump_backtrace+0x0/0x100\r\n");
+        assert!(std::panic::catch_unwind(|| guest_serial::assert_no_call_traces(&serial)).is_err());
+    }
 }
 
 /// One frame of the native frame protocol on a new connection, which

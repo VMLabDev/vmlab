@@ -559,6 +559,14 @@ impl XhciController {
             event.control = (event.control & !1)
                 | u32::from(self.state.interrupters[self.interrupter].event_cycle);
             event.write(&self.mem, addr)?;
+            if event.kind() == 33 {
+                log::trace!(
+                    "{}: command event at {addr:#x}: {event:?}, used {}/{}",
+                    self.id,
+                    self.state.interrupters[self.interrupter].event_used + 1,
+                    capacity
+                );
+            }
             self.state.interrupters[self.interrupter].event_used += 1;
             self.state.interrupters[self.interrupter].event_index += 1;
             if self.state.interrupters[self.interrupter].event_index == size {
@@ -621,6 +629,13 @@ impl XhciController {
             && ready
             && !self.state.interrupters[self.interrupter].ehb
         {
+            log::trace!(
+                target: "vmlab_hv_devices::usb::xhci::irq",
+                "{}: assert INTx, ERDP {:#x}, used {}",
+                self.id,
+                self.get64(ERDP),
+                self.state.interrupters[self.interrupter].event_used
+            );
             self.state.interrupters[self.interrupter].interrupt_sent = true;
             self.state.interrupters[self.interrupter].ehb = true;
             self.start_moderation();
@@ -767,6 +782,7 @@ impl XhciController {
             else {
                 break;
             };
+            log::trace!("{}: command at {addr:#x}: {t:?}", self.id);
             let (cc, slot) = self.command(t)?;
             self.event(Trb {
                 parameter: addr,
@@ -1432,6 +1448,11 @@ impl XhciController {
             }
             CRCR => {
                 if v & 6 != 0 && self.state.command_running {
+                    log::trace!(
+                        "{}: command ring stop/abort {v:#x} at {:#x}",
+                        self.id,
+                        self.state.command.pointer
+                    );
                     self.state.command_running = false;
                     self.event(Trb {
                         parameter: self.state.command.pointer,
@@ -1446,7 +1467,12 @@ impl XhciController {
             x if x == CRCR + 4 => {
                 if !self.state.command_running {
                     self.set(off, merged);
-                    self.state.command = Ring::new(self.get64(CRCR));
+                    // A split CRCR write can stop the ring with its low
+                    // dword before its high dword arrives. Update only
+                    // the upper address bits so that restart retains the
+                    // current dequeue position and consumer cycle.
+                    let low = self.state.command.pointer & u64::from(u32::MAX);
+                    self.state.command.pointer = low | (u64::from(merged) << 32);
                 }
             }
             DCBAAP => self.set(off, merged & !63),
@@ -1486,6 +1512,14 @@ impl XhciController {
                 if self.acknowledge_events(old, self.get64(ERDP)).is_err() {
                     self.dma_error();
                 }
+                log::trace!(
+                    target: "vmlab_hv_devices::usb::xhci::irq",
+                    "{}: ERDP {old:#x} -> {:#x}, EHB clear {}, used {}",
+                    self.id,
+                    self.get64(ERDP),
+                    v & 8 != 0,
+                    self.state.interrupters[self.interrupter].event_used
+                );
                 self.update_interrupt();
             }
             x if x == ERDP + 4 => {
@@ -1502,6 +1536,11 @@ impl XhciController {
                 }
                 let slot = (off - 0x2000) / 4;
                 if slot == 0 {
+                    log::trace!(
+                        "{}: command doorbell at {:#x}",
+                        self.id,
+                        self.state.command.pointer
+                    );
                     self.state.command_running = true;
                 } else {
                     let ep = (v & 255) as usize;

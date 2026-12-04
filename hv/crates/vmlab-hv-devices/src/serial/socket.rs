@@ -219,3 +219,85 @@ impl Write for SocketOut {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::serial::HostSocket;
+
+    const LIMIT: usize = 4096;
+
+    // Fill the kernel send queue before exercising the userspace backlog.
+    fn blocked_console(path: &Path) -> (HostSocket, UnixStream, Vec<u8>) {
+        let console = HostSocket::bind_buffered(path, LIMIT).unwrap();
+        let client = UnixStream::connect(path).unwrap();
+        client.set_nonblocking(true).unwrap();
+        let mut backend = console.0.lock();
+        backend.accept();
+        let socket = backend.client.as_mut().unwrap();
+        let mut prefix = Vec::new();
+        loop {
+            match socket.write(b"p") {
+                Ok(1) => prefix.push(b'p'),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                result => panic!("filling the console socket: {result:?}"),
+            }
+        }
+        drop(backend);
+        (console, client, prefix)
+    }
+
+    #[test]
+    fn buffered_console_delivers_every_byte_to_a_slow_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let (console, mut client, prefix) = blocked_console(&dir.path().join("console.sock"));
+        let burst: Vec<u8> = (0..LIMIT).map(|index| (index % 251) as u8).collect();
+        let mut output = console.output();
+        output.write_all(&burst[..LIMIT / 2]).unwrap();
+        output.write_all(&burst[LIMIT / 2..]).unwrap();
+        assert_eq!(console.0.lock().pending.len(), LIMIT);
+
+        // Advance the backend as the client makes room, in small reads.
+        let mut received = Vec::new();
+        let mut chunk = [0; 127];
+        let mut expected = prefix;
+        expected.extend(burst);
+        while received.len() < expected.len() {
+            console.read(&mut []);
+            let count = client.read(&mut chunk).unwrap();
+            assert!(
+                count > 0,
+                "console disconnected before delivering the burst"
+            );
+            received.extend_from_slice(&chunk[..count]);
+        }
+        assert_eq!(received, expected);
+        assert!(console.0.lock().pending.is_empty());
+        assert_eq!(
+            client.read(&mut chunk).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn buffered_console_drops_the_backlog_and_overflowing_write_for_an_unread_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let (console, mut client, prefix) = blocked_console(&dir.path().join("console.sock"));
+        let mut output = console.output();
+        output.write_all(&[b'q'; LIMIT]).unwrap();
+        assert_eq!(console.0.lock().pending.len(), LIMIT);
+        assert!(console.0.lock().client.is_some());
+
+        let overflow = b"overflow";
+        output.write_all(overflow).unwrap();
+        assert!(console.0.lock().client.is_none());
+        assert!(console.0.lock().pending.is_empty());
+        let mut received = Vec::new();
+        client.read_to_end(&mut received).unwrap();
+        assert!(prefix.starts_with(&received));
+        assert_eq!(
+            prefix.len() + LIMIT + overflow.len() - received.len(),
+            LIMIT + overflow.len()
+        );
+    }
+}

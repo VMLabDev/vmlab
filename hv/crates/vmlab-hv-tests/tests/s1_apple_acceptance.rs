@@ -78,6 +78,9 @@ use vmlab_hv_proto::control::{Command as Ctrl, Outcome};
 use vmlab_hv_tests::agent::{AgentClient, ExecOutput};
 use vmlab_hv_tests::hv_binary;
 
+#[path = "asahi/serial.rs"]
+mod guest_serial;
+
 /// What a call to the agent may take: not a limit of the test, only what
 /// the client's calls are given so that they return at all.
 const NO_LIMIT: Duration = Duration::from_secs(24 * 3600);
@@ -236,6 +239,16 @@ struct Run {
 impl Run {
     fn serial(&self) -> String {
         String::from_utf8_lossy(&std::fs::read(&self.serial_log).unwrap_or_default()).into_owned()
+    }
+
+    fn save_logs(&self, dmesg: &str) {
+        if let Some(out) = std::env::var_os("VMLAB_HV_TEST_APPLE_Z16_OUT") {
+            let out = PathBuf::from(out);
+            std::fs::create_dir_all(&out).unwrap();
+            std::fs::write(out.join("fedora.dmesg"), dmesg).unwrap();
+            std::fs::write(out.join("fedora.serial"), self.serial()).unwrap();
+            std::fs::copy(&self.hv_log, out.join("fedora.hv.log")).unwrap();
+        }
     }
 
     fn diagnostics(&self) -> String {
@@ -495,6 +508,19 @@ fn mac() -> String {
     ignore = "requires the Fedora Asahi Remix disk of hv/scripts/asahi-fedora.sh (just asahi-z16)"
 )]
 fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
+    fedora_asahi_run(false);
+}
+
+#[test]
+#[ignore = "focused repeat of the USB phase of Fedora acceptance"]
+fn fedora_asahi_usb_transfers_at_the_dwc3() {
+    fedora_asahi_run(true);
+}
+
+fn fedora_asahi_run(usb_only: bool) {
+    use vmlab_hv_tests::switch::SERVER_IP;
+    use vmlab_hv_tests::tcp_peer::{SINK_PORT, SOURCE_PORT, TcpPeer};
+    const TRANSFER: usize = 100 << 20;
     let Some(fedora) = std::env::var_os("VMLAB_HV_TEST_APPLE_FEDORA")
         .map(PathBuf::from)
         .filter(|dir| dir.join("disk.img").is_file() && dir.join("fedora.macho").is_file())
@@ -511,7 +537,7 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         .unwrap();
     // The peer of the USB adapter: the switch socket's DHCP server (RO7 4).
     let switch = dir.path().join("switch.sock");
-    let peer = vmlab_hv_tests::tcp_peer::TcpPeer::bind(&switch, 0).expect("the test peer");
+    let peer = TcpPeer::bind(&switch, TRANSFER).expect("the test peer");
     let (machine, serial_log, agent_sock) = write_description(dir.path(), &fedora, &switch);
     let control_path = dir.path().join("control.sock");
     let hv_log = dir.path().join("hv.log");
@@ -519,7 +545,11 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
     let started = Instant::now();
     let mut child = Machine(
         Command::new(release_binary())
-            .env("VMLAB_HV_LOG", "warn,vmlab_hv_vmm::apple=info")
+            .env(
+                "VMLAB_HV_LOG",
+                std::env::var("VMLAB_HV_LOG")
+                    .unwrap_or_else(|_| "warn,vmlab_hv_vmm::apple=info".into()),
+            )
             .arg("--machine")
             .arg(&machine)
             .arg("--control")
@@ -665,6 +695,31 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         run.secs()
     );
 
+    let up = ok(
+        &mut agent,
+        &format!(
+            "set -eu; file=$(mktemp); test -n \"$file\"; test \"$file\" != /; \
+             trap 'rm -f -- \"$file\"' EXIT; \
+             head -c {TRANSFER} /dev/urandom > \"$file\"; \
+             bash -c 'cat \"$1\" > /dev/tcp/{SERVER_IP}/{SINK_PORT}' bash \"$file\"; \
+             sha256sum \"$file\""
+        ),
+    );
+    let up_sum = up.split_whitespace().next().expect("the upload checksum");
+    let down = ok(
+        &mut agent,
+        &format!("bash -c 'sha256sum < /dev/tcp/{SERVER_IP}/{SOURCE_PORT}'"),
+    );
+    let down_sum = down
+        .split_whitespace()
+        .next()
+        .expect("the download checksum");
+    let report = peer.report();
+    assert_eq!(report.sunk, [(TRANSFER as u64, up_sum.to_owned())]);
+    assert_eq!(down_sum, peer.source_sha256());
+    assert_eq!(report.bad_checksums, 0, "{report:?}");
+    eprintln!("RO7 4: verified 100 MiB each way over the LAN7800");
+
     // RO7 4, card #1555 (Z13's F3): after agent ready the control socket
     // unplugs the adapter and plugs it back. The port controller's
     // interrupt reaches the kernel through pin 106 of the pin controller:
@@ -686,18 +741,24 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
     let hpm_irqs = "grep -e 0-0038 /proc/interrupts || true";
     let irqs_before = ok(&mut agent, hpm_irqs);
     let leases_before = number(&ok(&mut agent, &leases));
+    // The platform bus symlink disappears before the driver is removed.
+    let host = "ls -d /sys/devices/platform/soc/382280000.usb/xhci-hcd.*.auto";
+    ok(&mut agent, host);
     call(
         &mut run.control,
         Ctrl::DeviceDel {
             id: "typec0".into(),
         },
     );
+    // tipd and DWC3 can still be processing the disconnect after lan78xx
+    // removes the interface. Wait for the old xHCI host to go away before
+    // asking the guest to enumerate the adapter again.
     ok(
         &mut agent,
-        &format!("while [ $({has_nic}) != 0 ]; do sleep 0.2; done"),
+        &format!("while [ $({has_nic}) != 0 ] || {host} >/dev/null 2>&1; do sleep 0.2; done"),
     );
     eprintln!(
-        "RO7 4: the adapter unplugged, its interface gone at {:.1} s",
+        "RO7 4: the adapter unplugged, its interface and xHCI host gone at {:.1} s",
         run.secs()
     );
     call(
@@ -741,6 +802,21 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
     // goes: those fail with -ENODEV (-19), as on a real unplug. Every other line must
     // be clean.
     let dmesg = ok(&mut agent, "dmesg");
+    if usb_only {
+        run.save_logs(&dmesg);
+    }
+    let xhci_failures: Vec<_> = dmesg
+        .lines()
+        .filter(|line| {
+            line.contains("not responding to stop endpoint command")
+                || line.contains("mismatched command completion event")
+        })
+        .collect();
+    assert!(
+        xhci_failures.is_empty(),
+        "xHCI: {xhci_failures:#?}\n{}",
+        run.diagnostics()
+    );
     let errors: Vec<&str> = device_errors(&dmesg, USB_DEVICES)
         .into_iter()
         .filter(|line| {
@@ -752,6 +828,11 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         "RO7 4: error lines of the type C ports' drivers after the plugs:\n{}",
         errors.join("\n")
     );
+    if usb_only {
+        call(&mut run.control, Ctrl::Quit);
+        assert!(run.child.0.wait().unwrap().success());
+        return;
+    }
 
     // RO7 5: the keyboard and the tablet behind one hub.
     input_proof(&mut agent, &run.control_dir);
@@ -788,13 +869,7 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
 
     // P6: the kernel log.
     let dmesg = ok(&mut agent, "dmesg");
-    if let Some(out) = std::env::var_os("VMLAB_HV_TEST_APPLE_Z16_OUT") {
-        let out = PathBuf::from(out);
-        std::fs::create_dir_all(&out).unwrap();
-        std::fs::write(out.join("fedora.dmesg"), &dmesg).unwrap();
-        std::fs::write(out.join("fedora.serial"), run.serial()).unwrap();
-        let _ = std::fs::copy(&run.hv_log, out.join("fedora.hv.log"));
-    }
+    run.save_logs(&dmesg);
     for line in PROBED {
         assert!(
             dmesg.contains(line),
@@ -918,6 +993,7 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         "RO7 7: a power-off ends the machine with exit 0: {status}\n{}",
         run.diagnostics()
     );
+    guest_serial::assert_no_call_traces(&run.serial());
     eprintln!(
         "RO7 7: the power-off ended the machine at {:.1} s",
         run.secs()

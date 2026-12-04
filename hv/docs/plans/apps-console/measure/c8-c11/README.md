@@ -65,8 +65,8 @@ The output is `results/c18-proof.log` and `results/c18-steps.json`.
 `drive.py popup <lab> <label> --edge` moves the test form's button clear of
 the bottom-right corner and right-clicks 24 pixels inside both host window
 edges. It checks that the yellow item starts at the click, reaches both
-edges within 4 pixels, and appears in the same sway window. It clicks the visible portion
-and checks `picked.txt`, then checks that the yellow disappears and the
+edges within 4 pixels, and appears in the same sway window. It clicks the
+visible portion and checks `picked.txt`, then checks that the yellow disappears and the
 form's background returns. The pointer moves away after the menu closes so
 the drawn cursor leaves the small area being measured.
 
