@@ -28,5 +28,9 @@ vmlab-agent-proto = { workspace = true }
 parking_lot = { workspace = true }
 sha2 = { workspace = true }
 tempfile = "3"
+
+[dev-dependencies]
+vmlab-hv-vmm = { workspace = true }
+
 [lints]
 workspace = true

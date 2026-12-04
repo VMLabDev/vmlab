@@ -4388,6 +4388,7 @@ dependencies = [
  "vmlab-hv-display",
  "vmlab-hv-firmware",
  "vmlab-hv-proto",
+ "vmlab-hv-vmm",
  "wcl_lang",
 ]
 
