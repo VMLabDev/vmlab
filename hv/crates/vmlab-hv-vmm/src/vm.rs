@@ -204,6 +204,7 @@ pub struct VmShared {
     pub(crate) serials: Mutex<Vec<Arc<Mutex<vmlab_hv_devices::serial::Serial>>>>,
     serial_clock: Mutex<(std::time::Instant, bool)>,
     pub(crate) chipset: Mutex<Option<Arc<crate::chipset::Chipset>>>,
+    pub(crate) irq_wiring: std::sync::OnceLock<crate::chipset::IrqWiring>,
     pub(crate) vga: Mutex<Option<crate::display::Video>>,
     pub(crate) virtual_display: Mutex<Option<Arc<Mutex<vmlab_hv_devices::vdisplay::Device>>>>,
     /// The window device of the apps console (version 2 of the layout).
@@ -341,6 +342,7 @@ impl VmShared {
             serials: Mutex::new(Vec::new()),
             serial_clock: Mutex::new((std::time::Instant::now(), false)),
             chipset: Mutex::new(None),
+            irq_wiring: std::sync::OnceLock::new(),
             vga: Mutex::new(None),
             virtual_display: Mutex::new(None),
             window_display: Mutex::new(None),
@@ -1132,10 +1134,23 @@ impl VmShared {
     // ---- dispatch (called from vCPU threads) ---------------------------
 
     pub(crate) fn io_read(&self, port: u16, data: &mut [u8]) {
+        if Self::crosses_rtc_boundary(port, data.len()) {
+            for (i, byte) in data.iter_mut().enumerate() {
+                self.dispatch_io_read(port + i as u16, std::slice::from_mut(byte));
+            }
+            return;
+        }
         if matches!(port, 0x2f8..=0x2ff | 0x3f8..=0x3ff) {
             self.advance_serials(None);
         }
         self.dispatch_io_read(port, data);
+    }
+
+    // Firmware RTC decode sits ahead of IoBus. Route each lane of a
+    // crossing access independently so the RTC never sees an out-of-range offset.
+    fn crosses_rtc_boundary(port: u16, len: usize) -> bool {
+        let end = usize::from(port) + len;
+        (port < 0x70 && end > 0x70) || ((0x70..0x78).contains(&port) && end > 0x78)
     }
 
     /// Whether an I/O BAR may answer `port`. The guest can place one
@@ -1177,6 +1192,16 @@ impl VmShared {
     }
 
     pub(crate) fn io_write(&self, port: u16, data: &[u8]) {
+        if Self::crosses_rtc_boundary(port, data.len()) {
+            for (i, byte) in data.iter().enumerate() {
+                self.dispatch_io_write(port + i as u16, std::slice::from_ref(byte));
+            }
+            return;
+        }
+        self.dispatch_io_write(port, data);
+    }
+
+    fn dispatch_io_write(&self, port: u16, data: &[u8]) {
         if matches!(port, 0x2f8..=0x2ff | 0x3f8..=0x3ff) {
             self.advance_serials(None);
         }
@@ -1200,14 +1225,17 @@ impl VmShared {
                 return;
             }
         }
-        let _memory_update = if ((0xcfc..=0xcff).contains(&port)
+        // KVM services guest PIT programming inside KVM_RUN. Drain those
+        // runs before the chipset reads and replaces the PIT state.
+        let pit_update = port == 0x61 && self.chipset.lock().is_some();
+        let _memory_update = if pit_update || (((0xcfc..=0xcff).contains(&port)
             || (matches!(port, 0x60 | 0x64 | 0x92)
                 && self
                     .ram
                     .lock()
                     .as_ref()
                     .is_some_and(|ram| ram.a20.is_some())))
-            && self.mch.lock().is_some()
+            && self.mch.lock().is_some())
         {
             Some(self.memory_update())
         } else {
@@ -1225,7 +1253,7 @@ impl VmShared {
             .as_ref()
             .is_some_and(|chipset| chipset.io_write(port, data));
         if handled {
-            if _memory_update.is_some()
+            if _memory_update.is_some() && !pit_update
                 && let Err(error) = self.sync_vga_mapping()
             {
                 self.request_exit(ExitReason::Error(error.to_string()));
@@ -1332,6 +1360,11 @@ impl VmShared {
             }
             return;
         }
+        // An HPET general-configuration write can replace KVM's PIT state.
+        let _pit_update = (addr < 0xfed00018
+            && addr.saturating_add(data.len() as u64) > 0xfed00010
+            && self.chipset.lock().is_some())
+            .then(|| self.memory_update());
         self.mmio_bus.write(addr, data);
     }
 
@@ -1715,8 +1748,8 @@ impl VmShared {
         Ok(())
     }
 
-    /// No CPU may execute through a temporarily removed PAM memslot. Exit
-    /// KVM_RUN on every CPU before changing readonly permissions.
+    /// Drain KVM_RUN and exclude new runs while updating state shared with
+    /// KVM, such as PAM memslots or the kernel PIT.
     fn memory_update(&self) -> MemoryUpdateGuard<'_> {
         let writer = self.memory_writer.lock();
         let mut gate = self.memory_gate.lock();
@@ -2271,6 +2304,89 @@ mod tests {
     use super::*;
     use std::time::Duration;
     use vm_memory::{Bytes, GuestAddress};
+
+    fn chipset_io_machine() -> Arc<VmShared> {
+        let kvm = KvmVm::new().unwrap();
+        let chipset = crate::chipset::Chipset::new(
+            kvm.vm.clone(),
+            &crate::layout::MemLayout::q35(64).unwrap(),
+            0,
+            false,
+        )
+        .unwrap();
+        let mut mmio = MmioBus::new();
+        mmio.register(0xfed00000, 0x400, chipset.hpet.clone())
+            .unwrap();
+        let sleep = Arc::new(SleepSignal::default());
+        let shared = VmShared::new(
+            kvm,
+            IoBus::new(),
+            mmio,
+            Arc::new(Mutex::new(PciRoot::q35(1 << 32))),
+            Arc::new(Mutex::new(PmDevice::new(Arc::new(NullIrq), sleep.sink()))),
+            sleep,
+            1 << 32,
+        );
+        *shared.chipset.lock() = Some(chipset);
+        shared
+    }
+
+    #[test]
+    #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+    fn rtc_port_crossing_does_not_wrap_the_index() {
+        if !std::path::Path::new("/dev/kvm").exists() {
+            return;
+        }
+        let shared = chipset_io_machine();
+        shared.io_write(0x70, &[0x38, 0x55]);
+        shared.io_write(0x70, &[0x39, 0xaa]);
+        shared.io_write(0x70, &[0x38]);
+        shared.io_write(0x77, &[0, 0x39]);
+        let mut data = [0];
+        shared.io_read(0x71, &mut data);
+        assert_eq!(data, [0x55]);
+        let mut data = [0; 2];
+        shared.io_read(0x77, &mut data);
+        assert_eq!(data[1], 0xff);
+    }
+
+    #[test]
+    #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+    fn pit_updates_wait_for_guest_programming() {
+        if !std::path::Path::new("/dev/kvm").exists() {
+            return;
+        }
+        let shared = chipset_io_machine();
+        for write_hpet in [false, true] {
+            let cpu = shared.enter_kvm();
+            let dispatch = shared.clone();
+            let writer = std::thread::spawn(move || {
+                if write_hpet {
+                    dispatch.mmio_write(0xfed00010, &[3]);
+                } else {
+                    dispatch.io_write(0x61, &[1]);
+                }
+            });
+            // Model a vCPU that programs the counter just before leaving
+            // KVM_RUN. Observe the barrier itself, without waiting on a clock.
+            while !shared.memory_gate.lock().blocked && !writer.is_finished() {
+                std::thread::yield_now();
+            }
+            let blocked = shared.memory_gate.lock().blocked;
+            let mut pit = shared.kvm.vm.get_pit2().unwrap();
+            pit.channels[2].count = if write_hpet { 456 } else { 123 };
+            shared.kvm.vm.set_pit2(&pit).unwrap();
+            drop(cpu);
+            writer.join().unwrap();
+            assert!(blocked);
+            let updated = shared.kvm.vm.get_pit2().unwrap();
+            assert_eq!(updated.channels[2].count, pit.channels[2].count);
+            assert_eq!(updated.channels[2].gate, 1);
+            if write_hpet {
+                assert_ne!(updated.flags & kvm_bindings::KVM_PIT_FLAGS_HPET_LEGACY, 0);
+            }
+        }
+    }
 
     #[test]
     fn runtime_error_chain_survives_cleanup_failures() {

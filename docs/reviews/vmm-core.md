@@ -560,23 +560,22 @@ and the IDE, AHCI and USB devices on the same buses.
 Suspicions without a proving test, and behaviour that was checked and is
 not a fault.
 
-- N-PM. `vmlab-hv-vmm/src/pm.rs:99-127`: a one-byte write to a PM1
-  register is widened to 16 bits with the other byte zero
-  (`read_u16`). A byte write to the high byte of PM1_CNT (offset 5) clears
-  SCI_EN, and a byte write to offset 2 clears `EN_PWRBTN`. The device is used
-  only on direct-kernel machines (`builder.rs:1396-1404`), whose Linux
-  guests use word accesses from the FADT, so no guest is known to be hit.
-  Test: `pm_byte_write_keeps_the_other_byte`.
+- N-PM. Confirmed and fixed. PM1_EN and PM1_CNT byte writes update only
+  the addressed lane. PM1_STS clears only written ones, and SLP_EN still
+  acts as a write strobe. `pm_byte_write_keeps_the_other_byte` checks that
+  an enabled power-button interrupt and SCI_EN survive writes to the
+  other byte.
 - N-PMBASE. A guest can move the ICH9 PM base over the PCI configuration
   ports (PMBASE 0x0c80 covers 0xcf8-0xcff) or over the RTC, because
   `chipset.io_read`/`io_write` (`vm.rs:863-866`) ask the LPC before the I/O
   bus. That breaks only the guest itself, as a decode conflict does on real
   hardware.
-- N-WRAP. `bus.rs`: a multi-byte port access that runs past the end of a
-  region is given to the first device whole, with offsets beyond its length.
-  The RTC masks with `& 7`, so `outw 0x77` writes its second byte to the
-  index register 0x70. QEMU splits such accesses. Wrong result only, no guest
-  is known to do this.
+- N-WRAP. Confirmed and fixed. `IoBus` dispatches each byte separately
+  when an access crosses a region boundary. Firmware RTC ports are decoded
+  before that bus, so VM dispatch splits accesses crossing that range too.
+  `io_splits_access_across_regions_and_holes` checks routing through a hole
+  to a second device. `rtc_port_crossing_does_not_wrap_the_index` checks
+  that `outw 0x77` leaves the index at 0x70 alone.
 - N-DMA. ISA DMA does not wrap at the 64 KiB page and its decrement mode
   covers the block just below the address. Both are deliberate, to match QEMU
   11.1.2 (`isa.rs:283-288`, tests at `639` and `658`), and are not faults.
@@ -592,14 +591,14 @@ not a fault.
   near the top of plane memory reads zeros. Changing the DISPI depth while
   enabled can describe a frame larger than VRAM, which renders as black.
 
-- N-IRQ. The wired-OR state of shared lines, `IrqHub.sources` and
-  `Source.level` (`vmlab-hv-vmm/src/chipset.rs:24-61`) and
-  `PirqRouter.sources`/`levels` (`q35.rs:585-657`), is neither saved nor
-  reset. It stays right only if every INTx device drives its line again on
-  restore and reset. The serial port does (`last_irq_level = None`). The
-  other devices were not checked. A stale high level would hide the next
-  assertion. Test: snapshot with a level-triggered line high, restore into
-  a fresh process, lower it from the device, and assert KVM sees it low.
+- N-IRQ. Confirmed and fixed. The aggregate PIC/IOAPIC state cannot
+  identify the sources that still hold an input high. Snapshots and
+  power-on state now record active inputs to the PIRQ router and IRQ hub.
+  Restore re-drives the changed lines and refreshes source caches before
+  installing the final kernel irqchip state. Older images can reconstruct
+  levels only from devices that report them during restore.
+  `shared_irq_state_restores_and_resets_kvm_line` loads a shared level into
+  a fresh KVM VM and checks the PIC after each source drops and after reset.
 - N-SLOTS. VFIO direct maps (`vfio.rs:381`) and the virtio-vga blob
   aperture (`vm.rs:1087-1094`, only `base >= 4 GiB`) take the guest's BAR
   address without checking it against RAM above 4 GiB. KVM refuses the
@@ -615,9 +614,12 @@ not a fault.
   repairs it.
 - N-PC-RESTORE. `ChipsetRegisters::restore_state` on pc writes `fast_a20`
   before it validates the SMI bytes, so a refused restore is partial.
-- N-PIT. Port 0x61 and the HPET legacy callback do `get_pit2`, change,
-  `set_pit2` (`chipset.rs:516-519`, `256-262`), which can undo another
-  vCPU's PIT programming made in between.
+- N-PIT. Confirmed and fixed. KVM services PIT programming inside
+  `KVM_RUN`. Port 0x61 and HPET configuration writes drain and exclude
+  KVM runs around the read-modify-write sequence.
+  `pit_updates_wait_for_guest_programming` holds a simulated in-flight
+  KVM run for each write path and checks that the concurrent count update
+  survives.
 - N-FLOPPY-N. The floppy always moves 512-byte sectors and ignores the size
   code N and DTL. QEMU sizes the transfer from `128 << min(N, 7)`. The DMA
   count bounds it, no crash.

@@ -61,31 +61,38 @@ impl IoBus {
 
     pub fn read(&self, port: u16, data: &mut [u8]) {
         let port = port as u64;
-        let Some(region) = self
-            .regions
-            .iter()
-            .find(|r| r.base <= port && port < r.base + r.len)
-        else {
-            data.fill(0xFF);
+        if let Some(region) = self.region(port, data.len()) {
+            region.dev.lock().read(port - region.base, data);
             return;
-        };
-        let offset = port - region.base;
-        let mut dev = region.dev.lock();
-        dev.read(offset, data);
+        }
+        for (i, byte) in data.iter_mut().enumerate() {
+            let lane = port + i as u64;
+            *byte = 0xff;
+            if let Some(region) = self.region(lane, 1) {
+                region.dev.lock().read(lane - region.base, std::slice::from_mut(byte));
+            }
+        }
     }
 
     pub fn write(&self, port: u16, data: &[u8]) {
         let port = port as u64;
-        let Some(region) = self
-            .regions
-            .iter()
-            .find(|r| r.base <= port && port < r.base + r.len)
-        else {
+        if let Some(region) = self.region(port, data.len()) {
+            region.dev.lock().write(port - region.base, data);
             return;
-        };
-        let offset = port - region.base;
-        let mut dev = region.dev.lock();
-        dev.write(offset, data);
+        }
+        for (i, byte) in data.iter().enumerate() {
+            let lane = port + i as u64;
+            if let Some(region) = self.region(lane, 1) {
+                region.dev.lock().write(lane - region.base, std::slice::from_ref(byte));
+            }
+        }
+    }
+
+    fn region(&self, port: u64, len: usize) -> Option<&Region> {
+        let end = port + len as u64;
+        self.regions.iter().find(|r| {
+            r.base <= port && port < r.base + r.len && end <= (r.base + r.len).min(0x10000)
+        })
     }
 }
 
@@ -224,6 +231,21 @@ mod tests {
         assert!(bus.register(0x108, 4, scratch()).is_ok());
         // Wrapping a device is also an overlap.
         assert!(bus.register(0xF8, 0x20, scratch()).is_err());
+    }
+
+    #[test]
+    fn io_splits_access_across_regions_and_holes() {
+        let mut bus = IoBus::new();
+        let first = scratch();
+        let second = scratch();
+        bus.register(0x70, 8, first.clone()).unwrap();
+        bus.register(0x79, 2, second.clone()).unwrap();
+        bus.write(0x77, &[1, 2, 3, 4]);
+        assert_eq!(first.lock().bytes[7..9], [1, 0]);
+        assert_eq!(second.lock().bytes[..2], [3, 4]);
+        let mut data = [0; 4];
+        bus.read(0x77, &mut data);
+        assert_eq!(data, [1, 0xff, 3, 4]);
     }
 
     #[test]

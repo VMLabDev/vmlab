@@ -800,6 +800,18 @@ impl PirqRouter {
         }))
     }
 
+    pub(crate) fn active_sources(&self) -> Vec<(u8, u8, u8)> {
+        self.sources
+            .iter()
+            .filter_map(|(&source, &active)| active.then_some(source))
+            .collect()
+    }
+
+    pub(crate) fn restore_sources(&mut self, sources: Vec<(u8, u8, u8)>) {
+        self.sources = sources.into_iter().map(|source| (source, true)).collect();
+        self.update();
+    }
+
     fn update(&mut self) {
         let mut levels = [false; 24];
         for (&(slot, _, pin), &active) in &self.sources {
