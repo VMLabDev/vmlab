@@ -13,10 +13,10 @@
 //! root, never forwarded to the device; everything else is forwarded.
 //!
 //! PCI BAR traffic does not go through [`crate::bus`]; the VMM dispatches
-//! accesses inside the BAR windows directly. MMIO resolution holds the root
+//! accesses inside the BAR windows directly. BAR resolution holds the root
 //! lock, but device service holds only the selected function's lock.
 
-use parking_lot::{Mutex, MutexGuard};
+use parking_lot::Mutex;
 use std::sync::Arc;
 
 use vmlab_hv_devices::{BarInfo, BarKind, BusDevice, PciDevice};
@@ -200,7 +200,7 @@ struct CachedMmioBar {
     offset: u64,
 }
 
-enum MmioTarget {
+enum PciTarget {
     Bar {
         dev: Arc<Mutex<dyn PciDevice>>,
         slot: usize,
@@ -213,7 +213,7 @@ enum MmioTarget {
     },
 }
 
-impl MmioTarget {
+impl PciTarget {
     fn location(&self) -> Option<(usize, u8, u64)> {
         if let Self::Bar {
             slot, bar, offset, ..
@@ -658,7 +658,7 @@ impl PciRoot {
             bar.sizing = true;
         } else {
             bar.sizing = false;
-            bar.addr = (bar.addr & 0xFFFF_FFFF) | (u64::from(value) << 32);
+            bar.addr = ((bar.addr & 0xFFFF_FFFF) | (u64::from(value) << 32)) & !(bar.info.size - 1);
         }
     }
 
@@ -683,11 +683,11 @@ impl PciRoot {
         }
     }
 
-    fn decode_mmio(&mut self, addr: u64) -> Option<MmioTarget> {
+    fn decode_mmio(&mut self, addr: u64) -> Option<PciTarget> {
         let cache_index = (addr >> 2) as usize & 3;
         if let Some(cached) = self.mmio_cache[cache_index].filter(|cached| cached.address == addr) {
             let function = self.slots[cached.slot].as_ref()?;
-            return Some(MmioTarget::Bar {
+            return Some(PciTarget::Bar {
                 dev: function.dev.clone(),
                 slot: cached.slot,
                 bar: cached.bar,
@@ -704,7 +704,7 @@ impl PciRoot {
                 && addr >= base
                 && addr - base < rom.image.size as u64
             {
-                return Some(MmioTarget::Rom {
+                return Some(PciTarget::Rom {
                     image: rom.image.clone(),
                     offset: (addr - base) as usize,
                 });
@@ -731,7 +731,7 @@ impl PciRoot {
                     bar: bar.info.index,
                     offset,
                 });
-                return Some(MmioTarget::Bar {
+                return Some(PciTarget::Bar {
                     dev: func.dev.clone(),
                     slot,
                     bar: bar.info.index,
@@ -743,42 +743,39 @@ impl PciRoot {
     }
 
     /// Dispatch a port-I/O read inside a BAR window.
-    pub fn dispatch_io_read(&mut self, port: u16, data: &mut [u8]) -> bool {
-        self.find_bar(u64::from(port), true)
-            .map(|(mut dev, bar, offset, _)| dev.bar_read(bar, offset, data))
-            .is_some()
+    pub(crate) fn read_io(root: &Mutex<Self>, port: u16, data: &mut [u8]) -> bool {
+        let target = root.lock().decode_io(port);
+        target.map(|target| target.read(data)).is_some()
     }
 
     /// Dispatch a port-I/O write inside a BAR window.
-    pub fn dispatch_io_write(&mut self, port: u16, data: &[u8]) -> bool {
-        self.find_bar(u64::from(port), true)
-            .map(|(mut dev, bar, offset, _)| dev.bar_write(bar, offset, data))
-            .is_some()
+    pub(crate) fn write_io(root: &Mutex<Self>, port: u16, data: &[u8]) -> bool {
+        let target = root.lock().decode_io(port);
+        target.map(|target| target.write(data)).is_some()
     }
 
-    /// Find the function and BAR covering `addr`, locking its device.
-    fn find_bar(
-        &mut self,
-        addr: u64,
-        io: bool,
-    ) -> Option<(MutexGuard<'_, dyn PciDevice>, u8, u64, usize)> {
-        for (slot, function) in self.slots.iter_mut().enumerate() {
-            let Some(func) = function.as_mut() else {
+    fn decode_io(&self, port: u16) -> Option<PciTarget> {
+        let addr = u64::from(port);
+        for (slot, function) in self.slots.iter().enumerate() {
+            let Some(func) = function.as_ref() else {
                 continue;
             };
-            if self.firmware && func.command & if io { 1 } else { 2 } == 0 {
+            if self.firmware && func.command & 1 == 0 {
                 continue;
             }
             for bar in &func.bars {
-                if matches!(bar.info.kind, BarKind::Io) == io
+                if matches!(bar.info.kind, BarKind::Io)
                     && !bar.sizing
-                    && (bar.addr != 0 || io && self.io_at_zero || !io && self.mmio_at_zero)
+                    && (bar.addr != 0 || self.io_at_zero)
                     && bar.addr <= addr
                     && addr - bar.addr < bar.info.size
                 {
-                    let offset = addr - bar.addr;
-                    let dev = func.dev.lock();
-                    return Some((dev, bar.info.index, offset, slot));
+                    return Some(PciTarget::Bar {
+                        dev: func.dev.clone(),
+                        slot,
+                        bar: bar.info.index,
+                        offset: addr - bar.addr,
+                    });
                 }
             }
         }
@@ -865,7 +862,7 @@ impl PciRoot {
 /// does not decode it: unprogrammed, mid-sizing, or, on a root that firmware
 /// programs, with the BAR's decode bit of the command register clear. A
 /// function registers kernel-side decoding from this (queue doorbells, direct
-/// mappings), so it must not outlive what `decode_mmio` and `find_bar` decode.
+/// mappings), so it must not outlive what `decode_mmio` and `decode_io` decode.
 /// Port 0 is an address only where `io_at_zero` says so, and memory address
 /// 0 only where `mmio_at_zero` does.
 fn bar_placement(
@@ -1187,6 +1184,60 @@ mod tests {
     }
 
     #[test]
+    fn blocked_io_bar_does_not_delay_another_pci_function() {
+        let io = FakePci::new(vec![BarInfo {
+            index: 0,
+            size: 0x100,
+            kind: BarKind::Io,
+        }]);
+        let mut root = PciRoot::new(1 << 32);
+        root.add_device(io.clone()).unwrap();
+        root.add_device(FakePci::new(test_bars())).unwrap();
+        let root = Arc::new(Mutex::new(root));
+        let (started, entered) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        io.lock().bar_gate = Some((started, released));
+        let writer = {
+            let root = root.clone();
+            std::thread::spawn(move || assert!(PciRoot::write_io(&root, IO_ALLOC_BASE, &[1])))
+        };
+        entered.recv().unwrap();
+
+        let mut bytes = [0; 4];
+        // Check before attempting MMIO so a regression fails without hanging.
+        let root_available = root.try_lock().is_some();
+        let read = root_available && PciRoot::read_mmio(&root, MMIO32_BASE, &mut bytes);
+        release.send(()).unwrap();
+        writer.join().unwrap();
+        assert!(root_available, "I/O BAR service holds the PCI root lock");
+        assert!(read);
+        assert_eq!(bytes, [0xaa; 4]);
+    }
+
+    #[test]
+    fn high_dword_of_a_large_bar_is_size_aligned() {
+        let device = FakePci::new(vec![BarInfo {
+            index: 0,
+            size: 0x4_0000_0000,
+            kind: BarKind::Mmio64 { prefetchable: true },
+        }]);
+        let mut root = PciRoot::q35(1 << 32);
+        root.add_device_at(1, 0, device.clone()).unwrap();
+        root.config_write(0, 1, 0, 4, &[2]);
+        root.config_write(0, 1, 0, 16, &0x0cu32.to_le_bytes());
+        root.config_write(0, 1, 0, 20, &3u32.to_le_bytes());
+        assert_eq!(root.config_read(0, 1, 0, 5), 0);
+        assert_eq!(device.lock().placements.last(), Some(&(0, None)));
+
+        root.config_write(0, 1, 0, 20, &7u32.to_le_bytes());
+        assert_eq!(root.config_read(0, 1, 0, 5), 4);
+        assert_eq!(
+            device.lock().placements.last(),
+            Some(&(0, Some(0x4_0000_0000)))
+        );
+    }
+
+    #[test]
     fn bar_assignment_is_reported_with_flags() {
         let (root, dev) = root_with_fake();
         let mut root = root.lock();
@@ -1343,8 +1394,9 @@ mod tests {
             // AAVMF writes 0 to the BAR and enables I/O decode.
             root.config_write(0, 1, 0, 16, &1u32.to_le_bytes());
             root.config_write(0, 1, 0, 4, &1u16.to_le_bytes());
+            let root = Mutex::new(root);
             let mut bytes = [0; 2];
-            assert_eq!(root.dispatch_io_read(0x10, &mut bytes), decodes);
+            assert_eq!(PciRoot::read_io(&root, 0x10, &mut bytes), decodes);
             let placed = device
                 .lock()
                 .placements
@@ -1355,8 +1407,8 @@ mod tests {
                 .1;
             assert_eq!(placed, decodes.then_some(0));
             // With I/O decode off, port 0 is nothing on either root.
-            root.config_write(0, 1, 0, 4, &0u16.to_le_bytes());
-            assert!(!root.dispatch_io_read(0x10, &mut bytes));
+            root.lock().config_write(0, 1, 0, 4, &0u16.to_le_bytes());
+            assert!(!PciRoot::read_io(&root, 0x10, &mut bytes));
         }
     }
 
@@ -1482,12 +1534,11 @@ mod tests {
         }]);
         let mut root = PciRoot::new(0x1_0000_0000);
         root.add_device(dev.clone()).unwrap();
-        let root_cell = Mutex::new(root);
-        let mut root = root_cell.lock();
         assert_eq!(root.config_read(0, 1, 0, 7), u32::from(IO_ALLOC_BASE) | 0x1);
+        let root = Mutex::new(root);
         let data = [0u8; 1];
-        assert!(root.dispatch_io_write(IO_ALLOC_BASE + 3, &data));
-        assert!(!root.dispatch_io_write(0x3F8, &data));
+        assert!(PciRoot::write_io(&root, IO_ALLOC_BASE + 3, &data));
+        assert!(!PciRoot::write_io(&root, 0x3F8, &data));
     }
 
     #[test]
