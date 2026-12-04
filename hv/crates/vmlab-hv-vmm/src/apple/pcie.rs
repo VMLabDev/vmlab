@@ -69,6 +69,10 @@ use crate::pci::PciRoot;
 
 /// The root ports.
 pub const PORTS: usize = 3;
+
+/// The BAR states of one root's functions: each slot with its BARs'
+/// addresses and whether each decodes.
+type RootBars = Vec<(u8, Vec<(u64, bool)>)>;
 /// The size of the ECAM: buses 0 to 15 (the tree's `bus-range` is 0 to 3).
 pub const ECAM_SIZE: u64 = 0x100_0000;
 /// The size of the core block.
@@ -390,7 +394,7 @@ pub struct ApplePcie {
     roots: Vec<Arc<Mutex<PciRoot>>>,
     irqs: Vec<Arc<PortIrq>>,
     /// Each root's BARs at assembly, which a reset puts back.
-    initial_bars: Vec<Vec<(u8, Vec<(u64, bool)>)>>,
+    initial_bars: Vec<RootBars>,
 }
 
 impl ApplePcie {
@@ -699,7 +703,7 @@ struct SavedPort {
     link: bool,
     rid2sid: Vec<u32>,
     irq: SavedIrq,
-    bars: Vec<(u8, Vec<(u64, bool)>)>,
+    bars: RootBars,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
