@@ -180,3 +180,23 @@ fn a_reset_masks_everything_and_keeps_the_device_levels() {
         1 << (338 % 32)
     );
 }
+
+#[test]
+fn a_pulse_is_pending_until_the_event_read_takes_it_and_waits_out_a_mask() {
+    let (aic, lines) = aic(1);
+    let mut guard = aic.lock();
+    linux_init(&mut guard);
+    guard.write_register(0, TARGET_CPU + 704 * 4, 1);
+    guard.pulse_irq(704);
+    assert!(!high(&lines[0]), "a masked pulse is latched, not delivered");
+    guard.write_register(0, MASK_CLR + (704 / 32) * 4, 1 << (704 % 32));
+    assert!(
+        high(&lines[0]),
+        "the latched pulse is delivered at the unmask"
+    );
+    assert_eq!(guard.read_register(0, EVENT), EVENT_IRQ | 704);
+    assert!(!high(&lines[0]));
+    guard.write_register(0, MASK_CLR + (704 / 32) * 4, 1 << (704 % 32));
+    assert!(!high(&lines[0]), "the event read cleared the edge");
+    assert_eq!(guard.read_register(0, EVENT), 0);
+}

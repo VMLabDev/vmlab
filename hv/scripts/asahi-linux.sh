@@ -95,7 +95,14 @@
 # EL2 with KVM, and the initramfs of g1 with the static kvm-guest given as
 # the fourth argument (scripts/asahi-kvm-guest.sh) in /bin.
 #
-# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z11|z12|z13|z14|z15|z17|z20] [perf|kvm-guest|agent]
+# The stage `z21` (card Z21, N24 of the design) merges linux-z5.config and
+# linux-z21.config over the configuration of the tests: the 16K kernel at
+# EL2 with the PCIe host, the DART and the tg3 driver, the initramfs of g1
+# with the udhcpc script of z7, and the tree of the J274 as 6.18 has it,
+# whose `pcie@690000000` names the three ports, their DARTs and the
+# Ethernet function behind port 2.
+#
+# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z11|z12|z13|z14|z15|z17|z20|z21] [perf|kvm-guest|agent]
 # Prints the path of the Mach-O with its payloads.
 set -euo pipefail
 
@@ -120,7 +127,8 @@ z14) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z1
 z17) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z14.config" "$tests/linux-z17.config") ;;
 z15) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z15.config") ;;
 z20) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z20.config") ;;
-*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z11, z12, z13, z14, z15, z17 or z20" >&2; exit 1 ;;
+z21) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z21.config") ;;
+*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z11, z12, z13, z14, z15, z17, z20 or z21" >&2; exit 1 ;;
 esac
 perf=${4:-}
 case "$stage" in
@@ -147,7 +155,7 @@ busybox=busybox-static-1.37.0-r20
 busybox_x86_64=488ad6efd04b5a722719e79f8e0dcc2c24afd6758867af3ce41b04839e60c74b
 busybox_aarch64=ee469aee2958feffd7f64dd96655704025ff60af614f77a1d7323dc237c34da2
 case "$stage" in
-g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z20) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
+g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z20 | z21) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
 z17) bootargs="earlycon console=tty0 console=ttySAC0,115200 rdinit=/init" ;;
 z7) bootargs="earlycon console=ttySAC0,115200 root=/dev/vda rootfstype=ext4 rw rootwait init=/init" ;;
 z11) bootargs="earlycon console=ttySAC0,115200 root=/dev/nvme0n1p1 rootfstype=ext4 rw rootwait init=/init" ;;
@@ -227,7 +235,7 @@ install -m 0755 "$dir/busybox-aarch64/bin/busybox.static" "$root/bin/busybox"
 ln -s busybox "$root/bin/sh"
 payloads=()
 case "$stage" in
-g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z17 | z20)
+g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z17 | z20 | z21)
 	if [ "$stage" = z15 ]; then
 		install -m 0755 "$tests/init-z15" "$root/init"
 		mkdir -p "$root/usr/sbin" "$root/etc" "$root/root" "$root/tmp" "$root/run"
@@ -243,7 +251,7 @@ g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z17 | z20)
 	if [ "$stage" = z17 ]; then
 		mkdir -p "$root/tmp"
 	fi
-	if [ "$stage" = z14 ]; then
+	if [ "$stage" = z14 ] || [ "$stage" = z21 ]; then
 		mkdir -p "$root/usr/share/udhcpc" "$root/tmp"
 		install -m 0755 "$tests/udhcpc.script" "$root/usr/share/udhcpc/default.script"
 	fi
