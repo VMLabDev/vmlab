@@ -39,7 +39,10 @@
 //!   writing them; and the mailboxes.
 //! - The boot code is emulated: a core reset puts the inverted magic in the
 //!   firmware mailbox of the SRAM (0x0b50) at once, which ends the driver's
-//!   wait, and loads the device's address into `MAC_ADDR_0`. No firmware
+//!   wait, and loads the device's address into `MAC_ADDR_0`; the RX CPU's
+//!   breakpoint register says the boot code waits in its service loop. A
+//!   core reset keeps `MSGINT_MODE`, which the driver sets once before the
+//!   reset of a bring-up (finding F3 of the card's report). No firmware
 //!   patch is loaded or needed: the driver asks for `tg357766` at open and
 //!   goes on without EEE when it is missing (mark D).
 //! - The PHY at address 1 is the BCM57765's (identifier 0x5c0d8a40): clause
