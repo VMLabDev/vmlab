@@ -358,6 +358,11 @@ automatically for this fixture. The 32-bit compare at 24 MHz can represent
 at most 178.956970 s, so even the tested 170 s setting left little room for
 more contention.
 
+With that property set, U-Boot reported that it skipped starting the
+watchdog. The hardware trace showed m1n1 clearing its reset enable, and the
+eight-vCPU Fedora guest on host CPUs 24–27 reached agent ready in 602.2 s
+using the same vmlab-hv build and Fedora package.
+
 ## The gate
 
 `ci::hv-gate` builds the Fedora disk in its cache (`asahi-g1.sh` with the
