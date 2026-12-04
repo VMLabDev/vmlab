@@ -1989,3 +1989,63 @@ fn s2_drop_without_flush_keeps_new_clusters_mapped() {
     };
     assert_eq!(content, writes[1].1);
 }
+
+/// A flush in steps (card #1625: the virtio-blk queue runs its syncs on a
+/// helper thread and serves reads between them) leaves on disk, once it
+/// reports done and before the image is closed, an image that passes
+/// `qemu-img check` and holds every write: the state a host crash right
+/// after the guest's flush completes would leave.
+#[test]
+fn s2_a_flush_in_steps_leaves_a_checkable_image_before_close() {
+    require_qemu_img!();
+    let temp = tmpdir("flush-steps");
+    let dir = temp.path();
+    let path = dir.join("disk.qcow2");
+    // 4 KiB clusters: one L2 table maps 2 MiB.
+    let mut made = Qcow2Image::create(&path, 64 << 20, 12, None).unwrap();
+    made.flush().unwrap();
+    drop(made);
+
+    let mut image = Qcow2Image::open(&path, false).unwrap();
+    // Two writes 40 MiB apart need two L2 tables and new refcounts.
+    let a = pattern(200_000, 3);
+    let b = pattern(70_001, 4);
+    image.write_at(4096, &a).unwrap();
+    image.write_at(40 << 20, &b).unwrap();
+
+    let mut syncs = 0;
+    let mut step = image.flush_start().unwrap();
+    while let vmlab_disk::FlushStep::Sync(job) = step {
+        job.run().unwrap();
+        syncs += 1;
+        // Reads may pass a flush between its steps.
+        let mut back = vec![0u8; a.len()];
+        image.read_at(4096, &mut back).unwrap();
+        assert_eq!(back, a);
+        step = image.flush_continue().unwrap();
+    }
+    assert!(syncs >= 1, "a flush after writes syncs at least once");
+
+    let copy = dir.join("after-flush.qcow2");
+    std::fs::copy(&path, &copy).unwrap();
+    qemu_check(&copy);
+    let expected_path = dir.join("expected.raw");
+    {
+        use std::os::unix::fs::FileExt as _;
+        let raw = std::fs::File::create(&expected_path).unwrap();
+        raw.set_len(64 << 20).unwrap();
+        raw.write_all_at(&a, 4096).unwrap();
+        raw.write_all_at(&b, 40 << 20).unwrap();
+    }
+    qemu_img(&[
+        "compare",
+        "-f",
+        "qcow2",
+        "-F",
+        "raw",
+        &copy.to_string_lossy(),
+        &expected_path.to_string_lossy(),
+    ]);
+    drop(image);
+    qemu_check(&path);
+}

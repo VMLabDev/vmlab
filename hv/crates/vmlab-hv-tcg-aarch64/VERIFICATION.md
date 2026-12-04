@@ -4826,3 +4826,114 @@ exceptions agreed, the same with `VMLAB_HV_JIT=1`. Logs on helios under
   (X1), no Arm ASL, XML or pseudocode (X2), no Unicorn (X3).
 
 The logs and the scripts are on helios under `/home/vmlab/src/stc/b1607/`.
+
+## Card #1625 (2026-12-04): a virtio-blk flush stalled the guest's reads
+
+- **The finding.** The stall of #1607 (a Debian `virt` boot of the bench
+  of #1205 where systemd's jobs hang until the 90 s job timeout, the
+  vCPUs idle in `WFI` and `random: crng init done` late) is the disk, not
+  the CPU core and not entropy. The guest has no entropy source on this
+  machine (`EFI_RNG_PROTOCOL unavailable`, `KASLR disabled due to lack of
+  seed`, no `RNDR`, no `rng-seed`), but the crng is late only because a
+  stalled guest takes few interrupts: in a boot without a stall it is
+  ready at 13 to 18 s. With a probe build (the GIC's and every virtqueue's
+  state dumped while the guest was idle, and the time of each request on
+  the queue thread), every stall was a `VIRTIO_BLK_T_FLUSH`. The device
+  ran the flush on its one queue thread: the qcow2 metadata writes and
+  `fsync` of the overlay. On helios (btrfs on LUKS, 93 % full, load
+  average 20 to 30) one such sync took 0.2 to 26 s. Every request behind
+  it waited, the reads of the boot included, so the vCPUs had nothing to
+  do. One 1-vCPU boot made 13 flushes, 72 s in all, the longest 25.8 s;
+  one 4-vCPU boot 7 flushes, 14.3 s in all, the longest 4.9 s. The GIC and
+  the rings were consistent during a stall (`avail.idx` 4 ahead of the
+  device, no interrupt lost). A second flush with nothing new to sync
+  still took up to 4 s, so a sync ahead of the flush does not help.
+- **The change.**
+  - `DiskImage` has a flush in steps (`flush_start`, `flush_continue`,
+    `FlushStep`, `SyncJob`, in `vmlab-disk`): the image does its metadata
+    writes in a step and hands out each sync as a job that runs without
+    the image. qcow2 keeps its order (refcounts, a sync, the L1 and L2
+    tables and the header, a second sync only when a mapping changed or a
+    table was evicted). An image that nothing wrote since it was opened,
+    and that has no dirty metadata, needs no sync (the open's dirty-bit
+    sync was 8 s of one boot). The default of the trait is the old
+    `flush`. Syncs are `fdatasync` (`File::sync_data`), as a host flush
+    of QEMU is: the data and the length, not the times.
+  - The virtio-blk device runs each sync on a helper thread
+    (`<id>-flush`), which wakes the queue (`VirtioDevice::set_queue_wake`,
+    `QueueWake`, given by `QueueWorker`) when it is done. While a flush is
+    in flight, reads (`T_IN`, `T_GET_ID`) are served, and every other
+    request is held in ring order and served when the flush ends. The
+    flushes held behind a flush end with one flush. A quiesce for a
+    snapshot ends the flush in flight and serves what it held; a reset
+    or a restore drops it. A device with no wake runs the flush in line,
+    as before.
+  - The guest still waits for each flush to be durable on the host, as
+    under QEMU's default `cache=writeback`; a flush is never answered
+    before its sync.
+- **Tests.** In `vmlab-hv-devices`: reads pass a flush while writes wait;
+  the flushes behind a flush in flight share one flush; a failed sync
+  fails the flush and releases what waited; a quiesce ends a flush in
+  flight with the requests behind it; a reset drops it; without a wake a
+  flush runs in line; the wake of a device kicks its queue on the worker.
+  The durability contract of the flush path, each with its test in
+  `virtio/block.rs` (the syncs held on a channel the test releases):
+  a flush completes only after its last sync, the qcow2 mappings' too
+  (`a_flush_completes_only_after_its_last_sync`); a write completed
+  before a flush reaches the disk before the flush starts, and a read
+  during the flush returns it
+  (`a_read_during_a_flush_returns_the_write_completed_before_it`); a
+  write given during a flush reaches the disk only after the flush
+  completes, and the flushes given after it cover it
+  (`a_flush_syncs_off_the_queue_and_reads_pass_it_while_writes_wait`,
+  `the_flushes_behind_a_flush_in_flight_share_one_flush`); a quiesce runs
+  every sync before it completes the flush
+  (`quiesce_ends_a_flush_in_flight_with_the_requests_behind_it`,
+  `quiesce_runs_every_sync_of_a_flush_in_flight`); a reset or a restore
+  never reports the flush done (`reset_drops_a_flush_in_flight`,
+  `restore_drops_a_flush_in_flight`).
+  In `vmlab-disk`: a raw flush in steps is one sync; a qcow2 flush in
+  steps hands out its syncs and ends synced; and at the S2 seam, an image
+  copied after a flush in steps and before it is closed passes
+  `qemu-img check` and holds every write
+  (`s2_a_flush_in_steps_leaves_a_checkable_image_before_close`). No test
+  has a wall-clock limit: the held syncs are released by the test.
+- **The boots.** The Debian 13 `virt` bench of #1205 on helios, the
+  1-vCPU and 4-vCPU sets side by side on separate host CPUs (24-27 and
+  16-23), seconds to agent ready. A stall is a systemd job that ran into
+  the 90 s timeout, emergency mode, or no agent.
+
+  | build | vCPUs | seconds to agent ready | stalls |
+  |---|---|---|---|
+  | before, 8d3e528e | 1 | 40.87, 72.40, 50.95, 52.94, 81.04, 49.37, 42.72, 76.34, 86.63, 46.90 | |
+  | before, 8d3e528e | 4 | 30.87, 68.38, 26.07, 32.19, 41.53, 33.19, 76.77, 37.94, 28.70 | |
+  | after, 243ea357 | 1 | 69.36, 37.39, 48.45, 117.18, 36.31, 40.22, 37.90, 36.17, 33.01, 33.99 | 1 (`systemd-journal-flush`, 90 s) |
+  | after, 243ea357 | 4 | 30.19, 61.17, 136.40, 26.20, 28.91, 53.70, 36.44, 29.59, 29.01, 26.58 | 1 (`systemd-journal-flush`, 90 s) |
+
+  The 4-vCPU set before the change has 9 boots: the tenth did not run.
+  The median falls from 51.9 s to 37.6 s at 1 vCPU and from 33.2 s to
+  29.9 s at 4 vCPUs. In boots of a probe build of the change, the probe saw
+  no request on the queue thread wait longer than 236 ms (a write), and
+  the vCPUs no longer sit idle behind a flush while the guest has reads to
+  do. The crng is ready at 13 to 20 s in every boot without a stall. The
+  stall that remains is one job: `systemd-journal-flush` copies the
+  journal to `/var/log/journal` with a chain of `fsync`s, and each one
+  waits for a host sync of the overlay, which on helios under load takes
+  up to 22 s. That wait is the guest asking for durability. A flush that
+  is answered before its sync would end it, but it would lose the guest's
+  data on a host crash. The 4-vCPU stall ran while a test of mine wrote and
+  compared a 1 GiB file on the same file system. So the card's bar, 10
+  boots at each vCPU count with no stall, is not met on helios as it is
+  loaded now (load average 22 to 29, the file system 93 % full). The board
+  lead dropped that bar for this reason: the card is done with the
+  flush path's correctness held by tests and these numbers recorded.
+- **What this card does not do.** It does not give the guest an entropy
+  source: entropy is not the cause. The machine has no virtio-rng and the
+  firmware no `EFI_RNG_PROTOCOL`, which other work may add. The flush
+  latency of the host is not vmlab-hv's.
+- **Sources.** The VIRTIO 1.2 specification (the block device's
+  `VIRTIO_BLK_T_FLUSH`, the order of requests), the qcow2 specification,
+  and `fdatasync(2)`. No QEMU source, no Arm ASL, XML or pseudocode, no
+  Unicorn. The CPU core is not changed.
+
+The logs and the scripts are on helios under `/home/vmlab/src/stc/b1625/`.
