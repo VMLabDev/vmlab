@@ -533,6 +533,62 @@ fn snapshot_preserves_pm1_enable() {
 
 #[test]
 #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+fn snapshot_restores_legacy_reset_control_and_defaults_for_old_state() {
+    use snapshot::format;
+    use vmlab_hv_proto::control::{Command, Outcome};
+
+    let Some(m) = machine(&counter_payload(), 16) else {
+        return;
+    };
+    m.handle.pause().unwrap();
+    let shared = m.handle.shared();
+    let socket = m._dir.path().join("control.sock");
+    crate::control::serve(&socket, &m.handle).unwrap();
+    let mut client = vmlab_hv_proto::client::Client::connect(&socket).unwrap();
+    let mut call = |command| {
+        let outcome = client.call(command).unwrap();
+        assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    };
+    let read_latch = || {
+        let mut byte = [0];
+        shared.io_read(0xcf9, &mut byte);
+        byte[0]
+    };
+    shared.io_write(0xcf9, &[0x0a]);
+    call(Command::SnapshotSave { name: "cf9".into() });
+    shared.io_write(0xcf9, &[0]);
+    call(Command::SnapshotLoad { name: "cf9".into() });
+    assert_eq!(read_latch(), 0x0a);
+
+    // Re-encode the saved stream with the section list of an older writer.
+    let reg = shared.snapshot_registry().unwrap();
+    let mut image = reg.disks[0].image.lock();
+    let info = image.snapshot_apply("cf9").unwrap();
+    let mut bytes = vec![0; info.vm_state_size as usize];
+    image.read_vmstate(0, &mut bytes).unwrap();
+    let (header, mut reader) = format::decode_header(&bytes).unwrap();
+    let sections: Vec<_> = (0..header.section_count)
+        .map(|_| format::read_section(&mut reader).unwrap())
+        .filter(|(id, _)| id != snapshot::LEGACY_RESET_CONTROL)
+        .collect();
+    let mut old = format::encode_header_sections(
+        header.run_state,
+        env!("CARGO_PKG_VERSION"),
+        &reg.digest,
+        &sections,
+    );
+    old.extend_from_slice(reader.remaining());
+    image.write_vmstate(0, &old).unwrap();
+    image.snapshot_create("old", old.len() as u64, 0).unwrap();
+    drop(image);
+
+    assert_eq!(read_latch(), 0x0a);
+    call(Command::SnapshotLoad { name: "old".into() });
+    assert_eq!(read_latch(), 0);
+}
+
+#[test]
+#[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
 fn load_clears_pages_that_were_zero_at_save() {
     let Some(m) = machine(&counter_payload(), 16) else {
         return;
