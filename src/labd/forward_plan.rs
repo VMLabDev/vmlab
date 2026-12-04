@@ -123,14 +123,39 @@ pub struct ForwardPlan {
 }
 
 /// What the running network knows about the lab's machines: which address
-/// each one's lease holds, and the hardware address that lease sits behind.
+/// each one's NIC on a segment holds, and that NIC's hardware address.
 /// Gathering it is the caller's job — the plan itself touches no network.
+///
+/// Both maps are keyed by `(machine, segment)`: a forward goes to the NIC on
+/// the segment it belongs to, never to whichever NIC of the machine answered
+/// first (docs/reviews/containers.md F1).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Observed {
-    /// Absent = no lease yet.
-    pub leases: HashMap<String, Ipv4Addr>,
+    /// Absent = no lease on that segment yet.
+    pub leases: HashMap<(String, String), Ipv4Addr>,
     /// The hardware address of the NIC holding the lease, for NAT priming.
-    pub macs: HashMap<String, MacAddr>,
+    pub macs: HashMap<(String, String), MacAddr>,
+}
+
+impl Observed {
+    /// The address `machine`'s NIC on `segment` holds.
+    pub fn lease(&self, machine: &str, segment: &str) -> Option<Ipv4Addr> {
+        self.leases
+            .get(&(machine.to_string(), segment.to_string()))
+            .copied()
+    }
+
+    /// The hardware address of `machine`'s NIC on `segment`.
+    pub fn mac(&self, machine: &str, segment: &str) -> Option<MacAddr> {
+        self.macs
+            .get(&(machine.to_string(), segment.to_string()))
+            .copied()
+    }
+
+    /// Whether any NIC of `machine` holds a lease.
+    pub fn has_lease(&self, machine: &str) -> bool {
+        self.leases.keys().any(|(m, _)| m == machine)
+    }
 }
 
 /// What the plan needs to know that is not in the lab file.
@@ -309,15 +334,34 @@ fn segment_or_skip(
 }
 
 /// Add one rule, or record why it cannot be planned.
+///
+/// The address is the lease of the machine's NIC on the forward's own
+/// segment. A machine with no NIC there is skipped: its NICs on other
+/// segments are not what the forward names.
 fn push(plan: &mut ForwardPlan, inputs: &ForwardInputs, draft: Draft) {
-    let Some(guest_ip) = inputs.observed.leases.get(&draft.machine).copied() else {
+    let on_segment = inputs.lab.machine(&draft.machine).is_some_and(|m| {
+        m.nics()
+            .iter()
+            .any(|n| nic_segment_name(n) == draft.segment)
+    });
+    if !on_segment {
         plan.skipped.push(Skip {
             what: format!("\"{}\": {}", draft.machine, draft.source.describe()),
-            why: "no lease — is it running and ready?".into(),
+            why: format!("it has no nic on segment \"{}\"", draft.segment),
+        });
+        return;
+    }
+    let Some(guest_ip) = inputs.observed.lease(&draft.machine, &draft.segment) else {
+        plan.skipped.push(Skip {
+            what: format!("\"{}\": {}", draft.machine, draft.source.describe()),
+            why: format!(
+                "no lease on segment \"{}\" — is it running and ready?",
+                draft.segment
+            ),
         });
         return;
     };
-    let prime_mac = inputs.observed.macs.get(&draft.machine).copied();
+    let prime_mac = inputs.observed.mac(&draft.machine, &draft.segment);
     plan.rules.push(ForwardRule {
         machine: draft.machine,
         segment: draft.segment,
@@ -576,13 +620,12 @@ lab "l" {
         )
     }
 
+    /// Each machine leased `10.0.0.<l>` on its NIC on `lan`.
     fn leased(pairs: &[(&str, u8)]) -> Observed {
+        let on_lan = |n: &str| (n.to_string(), "lan".to_string());
         Observed {
-            leases: pairs.iter().map(|(n, l)| (n.to_string(), ip(*l))).collect(),
-            macs: pairs
-                .iter()
-                .map(|(n, l)| (n.to_string(), mac(*l)))
-                .collect(),
+            leases: pairs.iter().map(|(n, l)| (on_lan(n), ip(*l))).collect(),
+            macs: pairs.iter().map(|(n, l)| (on_lan(n), mac(*l))).collect(),
         }
     }
 
@@ -735,12 +778,88 @@ lab "l" {
     fn a_rule_without_a_mac_is_still_planned() {
         let lab = every_source();
         let obs = Observed {
-            leases: HashMap::from([("cache".to_string(), ip(11))]),
+            leases: HashMap::from([(("cache".to_string(), "lan".to_string()), ip(11))]),
             macs: HashMap::new(),
         };
         let p = plan(&inputs(&lab, &obs), &["cache".to_string()]);
         assert_eq!(p.rules.len(), 1);
         assert_eq!(p.rules[0].prime_mac, None);
+    }
+
+    /// A machine with a NIC on a lab segment and one on a global segment,
+    /// each NIC holding its own lease: a forward goes to the lease of the
+    /// NIC on its own segment, whichever segment that is, and to that NIC's
+    /// hardware address (docs/reviews/containers.md F1).
+    #[test]
+    fn a_forward_goes_to_the_nic_on_its_own_segment() {
+        let lab = lab_of(
+            r#"import <vmlab.wcl>
+lab "l" {
+  segment "corp" { global = true
+    forward { host_port = 9090 to = "web:90" }
+  }
+  segment "lan" { subnet = "10.0.0.0/24" nat = true
+    forward { host_port = 8080 to = "web:80" }
+  }
+  vm "web" { template = "x86_64/t"
+    nic { segment = "corp" }
+    nic { segment = "lan" }
+  }
+}"#,
+        );
+        let corp_ip = Ipv4Addr::new(10, 214, 0, 7);
+        let key = |s: &str| ("web".to_string(), s.to_string());
+        let obs = Observed {
+            leases: HashMap::from([(key("corp"), corp_ip), (key("lan"), ip(10))]),
+            macs: HashMap::from([(key("corp"), mac(7)), (key("lan"), mac(10))]),
+        };
+        let p = plan(&inputs(&lab, &obs), &[]);
+        assert!(p.skipped.is_empty(), "{:#?}", p.skipped);
+        let on = |segment: &str| {
+            let r = p.rules.iter().find(|r| r.segment == segment);
+            r.unwrap_or_else(|| panic!("no rule on {segment}: {p:#?}"))
+        };
+        assert_eq!(
+            on("lan").guest_ip,
+            ip(10),
+            "the lan forward left the lan NIC"
+        );
+        assert_eq!(on("lan").prime_mac, Some(mac(10)));
+        assert_eq!(
+            on("corp").guest_ip,
+            corp_ip,
+            "the corp forward left the corp NIC"
+        );
+        assert_eq!(on("corp").prime_mac, Some(mac(7)));
+    }
+
+    /// A forward of a segment the machine has no NIC on is skipped with a
+    /// reason naming the segment, even when another NIC holds a lease.
+    #[test]
+    fn a_forward_to_a_machine_off_its_segment_is_skipped() {
+        let lab = lab_of(
+            r#"import <vmlab.wcl>
+lab "l" {
+  segment "corp" { global = true }
+  segment "lan" { subnet = "10.0.0.0/24" nat = true
+    forward { host_port = 8080 to = "web:80" }
+  }
+  vm "web" { template = "x86_64/t" nic { segment = "corp" } }
+}"#,
+        );
+        let key = ("web".to_string(), "corp".to_string());
+        let obs = Observed {
+            leases: HashMap::from([(key.clone(), Ipv4Addr::new(10, 214, 0, 7))]),
+            macs: HashMap::from([(key, mac(7))]),
+        };
+        let p = plan(&inputs(&lab, &obs), &[]);
+        assert!(p.rules.is_empty(), "{p:#?}");
+        assert_eq!(p.skipped.len(), 1, "{p:#?}");
+        assert!(
+            p.skipped[0].why.contains("no nic on segment \"lan\""),
+            "{:#?}",
+            p.skipped
+        );
     }
 
     /// Every rule primes, whatever kind of machine it targets. A VM that

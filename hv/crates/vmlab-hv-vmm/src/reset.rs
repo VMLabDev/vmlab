@@ -188,6 +188,10 @@ impl ResetState {
                 ));
             }
         }
+        if let Some(chipset) = shared.chipset.lock().as_ref() {
+            chipset.sync_pirqs();
+        }
+        crate::snapshot::restore_irq_wiring(shared, &self.kernel).map_err(|e| e.to_string())?;
         crate::snapshot::restore_kernel_state(shared, &self.kernel).map_err(|e| e.to_string())?;
         shared.restore_pci_bars(self.kernel.get("pci-root").ok_or("reset lacks PCI state")?)?;
         for (id, debug, xcrs) in &self.extra {

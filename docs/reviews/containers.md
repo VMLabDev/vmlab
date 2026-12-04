@@ -79,7 +79,7 @@ Not read:
 
 | # | Severity | Finding |
 |---|----------|---------|
-| F1 | security (peer) | A port forward and the NAT engine's MAC binding follow the address the guest claims, so a container takes over another machine's forwards (fixed, card #614, `aa2f580b`; global segments card #1617) |
+| F1 | security (peer) | A port forward and the NAT engine's MAC binding follow the address the guest claims, so a container takes over another machine's forwards (fixed, card #614, `aa2f580b`; global segments card #1617; the NIC on the forward's segment card #1627) |
 | F2 | crash (hang) | A ctl write has no timeout, so a micro-VM that stops reading its ctl port hangs the stop of that machine (fixed, card #642, `c0eb1652`) |
 | F3 | wrong result | Changing `image =` keeps the old image's writable layer over the new image (fixed, card #777, `1934f22f`) |
 | F4 | wrong result, security | The console log grows without bound and `logs` reads all of it, and fails on one byte that is not UTF-8 (fixed, card #643, `2aa410e5`) |
@@ -161,6 +161,19 @@ Not read:
   `a_global_forward_targets_the_supervisors_lease_not_the_guest_claim` in
   `src/labd/lab.rs` and `a_global_claim_never_outranks_the_supervisors_lease`
   in `src/supervisor/global.rs`.
+- The choice of NIC fixed in card #1627 (review of card #1617).
+  `forward_observations` took the first NIC that reported an address,
+  whatever segment the forward was on, so a forward of a lab segment could go
+  to the leased address of the machine's NIC on a global segment. It now
+  records each NIC under its segment, and the forward plan
+  (`src/labd/forward_plan.rs`, `push`) takes the lease and the hardware
+  address of the machine's NIC on the forward's own segment. A machine with
+  no NIC on that segment gets no forward, and the skip is announced with a
+  warning that names the segment. Proof:
+  `a_forward_follows_the_nic_on_its_own_segment` in `src/labd/lab.rs`, and
+  `a_forward_goes_to_the_nic_on_its_own_segment` and
+  `a_forward_to_a_machine_off_its_segment_is_skipped` in
+  `src/labd/forward_plan.rs`.
 
 ### F2. A ctl write has no timeout, so a silent micro-VM hangs its stop (crash)
 

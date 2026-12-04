@@ -2269,10 +2269,12 @@ impl LabRuntime {
     /// runtime state the [`forward_plan`] needs, gathered once so the plan
     /// itself touches no network. `scope` empty means the whole lab.
     ///
-    /// The hardware address recorded is the one on the NIC actually holding
-    /// the lease, not simply the first: priming the NAT engine with a
-    /// multi-NIC machine's NIC-0 address for an address leased on NIC 1 would
-    /// point the engine at the wrong port.
+    /// Each NIC is recorded under the segment it is on: a forward goes to the
+    /// machine's NIC on the forward's own segment, with that NIC's lease and
+    /// hardware address ([`forward_plan::Observed`]). The first NIC with an
+    /// address the segment vouches for stands for the segment, so a forward
+    /// of a lab segment never goes to the address of a NIC on a global one,
+    /// and the NAT engine is never primed with another NIC's port.
     ///
     /// Which NIC is asked of the guest; which address that NIC holds is not.
     /// The guest writes its agent's report, so on a segment with a DHCP
@@ -2302,43 +2304,44 @@ impl LabRuntime {
             let Ok(ips) = m.guest_ips().await else {
                 continue;
             };
-            let leased = ips
-                .iter()
-                .enumerate()
-                .find_map(|(i, ip)| ip.as_ref().map(|ip| (i, ip)));
-            let Some((nic, ip)) = leased else { continue };
-            let Ok(ip) = ip.parse::<std::net::Ipv4Addr>() else {
-                continue;
-            };
-            let mac = m.macs().get(nic).copied();
-            let authority = m
-                .nics()
-                .get(nic)
-                .and_then(|n| authorities.get(nic_segment_name(n)));
-            let ip = match (mac, authority) {
-                (Some(mac), Some(authority)) => match authority.vouched(mac, ip).await {
-                    Ok(Some(held)) => held,
-                    Ok(None) => {
-                        tracing::warn!(
-                            "\"{name}\": its guest reports {ip} on {mac}, an address that NIC \
-                             does not hold; no forward follows it"
-                        );
-                        continue;
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            "\"{name}\": its guest reports {ip} on {mac}, and no DHCP server \
-                             vouches for it ({e:#}); no forward follows it"
-                        );
-                        continue;
-                    }
-                },
-                _ => ip,
-            };
-            if let Some(mac) = mac {
-                observed.macs.insert(name.clone(), mac);
+            let macs = m.macs();
+            for (nic, n) in m.nics().iter().enumerate() {
+                let key = (name.clone(), nic_segment_name(n).to_string());
+                if observed.leases.contains_key(&key) {
+                    continue;
+                }
+                let Some(ip) = ips.get(nic).and_then(Option::as_deref) else {
+                    continue;
+                };
+                let Ok(ip) = ip.parse::<std::net::Ipv4Addr>() else {
+                    continue;
+                };
+                let mac = macs.get(nic).copied();
+                let ip = match (mac, authorities.get(&key.1)) {
+                    (Some(mac), Some(authority)) => match authority.vouched(mac, ip).await {
+                        Ok(Some(held)) => held,
+                        Ok(None) => {
+                            tracing::warn!(
+                                "\"{name}\": its guest reports {ip} on {mac}, an address that \
+                                 NIC does not hold; no forward follows it"
+                            );
+                            continue;
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                "\"{name}\": its guest reports {ip} on {mac}, and no DHCP \
+                                 server vouches for it ({e:#}); no forward follows it"
+                            );
+                            continue;
+                        }
+                    },
+                    _ => ip,
+                };
+                if let Some(mac) = mac {
+                    observed.macs.insert(key.clone(), mac);
+                }
+                observed.leases.insert(key, ip);
             }
-            observed.leases.insert(name, ip);
         }
         observed
     }
@@ -4826,11 +4829,7 @@ impl crate::labd::machine::LabServices for LabRuntime {
         // for one rather than having every forward skipped for want of it.
         if self.has_forwards(machine) {
             let deadline = tokio::time::Instant::now() + LEASE_WAIT;
-            while !self
-                .forward_observations(&scope)
-                .await
-                .leases
-                .contains_key(machine)
+            while !self.forward_observations(&scope).await.has_lease(machine)
                 && tokio::time::Instant::now() < deadline
             {
                 tokio::time::sleep(Duration::from_secs(1)).await;
@@ -5387,6 +5386,23 @@ mod tests {
             m.nics = nics.to_vec();
             m.macs = vec![mac];
             m.claims = vec![Some(claim.to_string())];
+            Arc::new(m)
+        }
+
+        /// [`Self::networked`] with a hardware address and a claimed address
+        /// for each NIC, in NIC order.
+        fn multi_networked(
+            name: &str,
+            shared: &Shared,
+            nics: &[crate::config::model::Nic],
+            macs: &[crate::config::model::MacAddr],
+            claims: &[&str],
+        ) -> Arc<Self> {
+            let mut m = Arc::into_inner(Self::new(name, MachineKind::Container, shared))
+                .expect("sole owner");
+            m.nics = nics.to_vec();
+            m.macs = macs.to_vec();
+            m.claims = claims.iter().map(|c| Some(c.to_string())).collect();
             Arc::new(m)
         }
 
@@ -10405,10 +10421,10 @@ lab "t" {
         // The smaller form: the address `rogue` claims is another NIC's
         // lease, so it is not what the network is said to know of `rogue`.
         let observed = lab.forward_observations(&[]).await;
-        assert_eq!(observed.leases.get("victim"), Some(&victim_ip));
+        assert_eq!(observed.lease("victim", "lan"), Some(victim_ip));
         assert_ne!(
-            observed.leases.get("rogue"),
-            Some(&victim_ip),
+            observed.lease("rogue", "lan"),
+            Some(victim_ip),
             "rogue's claim of victim's leased address was recorded"
         );
 
@@ -10441,9 +10457,8 @@ lab "t" {
     /// is the supervisor's DHCP lease, asked through `global.lease`, and not
     /// what the guest says (docs/reviews/containers.md F1, the global part).
     /// `victim` and `rogue` sit on the global segment `corp`, and each is the
-    /// target of a forward on the lab's `lan`. `rogue` claims `victim`'s
-    /// lease on `corp`: its forward targets its own lease, and the engine
-    /// still sends what it originates toward `victim`'s address to `victim`.
+    /// target of a forward on `corp`. `rogue` claims `victim`'s lease on
+    /// `corp`: its forward is planned on its own lease.
     #[tokio::test]
     async fn a_global_forward_targets_the_supervisors_lease_not_the_guest_claim() {
         use crate::supervisor::global::GlobalSegments;
@@ -10466,8 +10481,7 @@ lab "t" {
         let config = crate::config::load_lab_source(
             r#"import <vmlab.wcl>
 lab "t" {
-  segment "corp" { global = true }
-  segment "lan" { subnet = "10.0.0.0/24" nat = true
+  segment "corp" { global = true
     forward { to = "victim:80" }
     forward { to = "rogue:80" }
   }
@@ -10493,6 +10507,112 @@ lab "t" {
             ("victim".to_string(), vec![VICTIM_MAC]),
             ("rogue".to_string(), vec![ROGUE_MAC]),
         ]);
+        {
+            let mut net = lab.network.lock().await;
+            net.wire_gateways(&lab_cfg, &macs, &lab.host_cfg);
+            net.attach_globals_via(&sup_sock, "t").await;
+            assert!(
+                net.global_warnings().is_empty(),
+                "{:?}",
+                net.global_warnings()
+            );
+        }
+        {
+            let dhcp = globals.dhcp_server("corp").await.expect("served here");
+            let mut dhcp = dhcp.lock_recover();
+            dhcp.grant(VICTIM_MAC, victim_ip);
+            dhcp.grant(ROGUE_MAC, rogue_ip);
+        }
+
+        let observed = lab.forward_observations(&[]).await;
+        assert_eq!(observed.lease("victim", "corp"), Some(victim_ip));
+        assert_eq!(
+            observed.lease("rogue", "corp"),
+            Some(rogue_ip),
+            "rogue is recorded with something other than its own lease"
+        );
+        let plan = forward_plan::plan(
+            &forward_plan::ForwardInputs {
+                lab: &lab.config().lab,
+                observed: &observed,
+                isolated: false,
+            },
+            &[],
+        );
+        assert!(plan.skipped.is_empty(), "{:#?}", plan.skipped);
+        let target = |m: &str| {
+            let r = plan.rules.iter().find(|r| r.machine == m);
+            r.unwrap_or_else(|| panic!("no rule for {m}: {plan:#?}"))
+        };
+        assert_eq!(target("victim").guest_ip, victim_ip);
+        assert_eq!(target("victim").prime_mac, Some(VICTIM_MAC));
+        assert_eq!(
+            target("rogue").guest_ip,
+            rogue_ip,
+            "rogue's forward targets an address it does not hold"
+        );
+
+        // A supervisor that cannot be asked vouches for nothing.
+        lab.network.lock().await.supervisor = Some(dir.path().join("gone.sock"));
+        let observed = lab.forward_observations(&[]).await;
+        assert!(observed.leases.is_empty(), "{observed:?}");
+    }
+
+    /// A machine with a NIC on the global segment `corp` (its first) and one
+    /// on the lab segment `lan`, each NIC holding a lease from its own
+    /// segment's DHCP server. A forward of `lan` goes to the `lan` NIC's
+    /// lease and primes the `lan` engine with that NIC's hardware address,
+    /// not the first NIC's; a forward of `corp` goes to the `corp` NIC's
+    /// lease (docs/reviews/containers.md F1, review of card #1617).
+    #[tokio::test]
+    async fn a_forward_follows_the_nic_on_its_own_segment() {
+        use crate::supervisor::global::GlobalSegments;
+        let dir = tempfile::tempdir().unwrap();
+        let sh = shared(dir.path());
+        let sup_sock = dir.path().join("vmlabd.sock");
+        let (events, _) = tokio::sync::broadcast::channel(64);
+        let globals = GlobalSegments::new_at(
+            dir.path().join("global"),
+            "test.internal".into(),
+            None,
+            None,
+            events,
+        );
+        let _supervisor = crate::supervisor::serve_for_test(&sup_sock, globals.clone()).await;
+        let corp_ip = std::net::Ipv4Addr::new(10, 214, 0, 20);
+        let lan_ip = std::net::Ipv4Addr::new(10, 0, 0, 20);
+        let (corp_mac, lan_mac) = (VICTIM_MAC, ROGUE_MAC);
+
+        let config = crate::config::load_lab_source(
+            r#"import <vmlab.wcl>
+lab "t" {
+  segment "corp" { global = true
+    forward { to = "web:90" }
+  }
+  segment "lan" { subnet = "10.0.0.0/24" nat = true
+    forward { to = "web:80" }
+  }
+  container "web" { image = "nginx"
+    nic { segment = "corp" }
+    nic { segment = "lan" }
+  }
+}"#,
+            "<test>",
+            dir.path(),
+        )
+        .expect("lab source");
+        let nics = config.lab.containers[0].nics.clone();
+        let (corp_claim, lan_claim) = (corp_ip.to_string(), lan_ip.to_string());
+        let machines: Vec<Arc<dyn Machine>> = vec![FakeMachine::multi_networked(
+            "web",
+            &sh,
+            &nics,
+            &[corp_mac, lan_mac],
+            &[&corp_claim, &lan_claim],
+        )];
+        let lab_cfg = config.lab.clone();
+        let lab = LabRuntime::with_machines(config, machines).expect("runtime");
+        let macs = HashMap::from([("web".to_string(), vec![corp_mac, lan_mac])]);
         let engine = {
             let mut net = lab.network.lock().await;
             net.wire_gateways(&lab_cfg, &macs, &lab.host_cfg);
@@ -10503,49 +10623,60 @@ lab "t" {
                 net.global_warnings()
             );
             let lan = &net.segments["lan"];
+            let dhcp = lan.gateway.as_ref().unwrap().dhcp_server().unwrap();
+            dhcp.lock_recover().grant(lan_mac, lan_ip);
             lan.services.as_ref().unwrap().nat.clone().expect("nat")
         };
-        {
-            let dhcp = globals.dhcp_server("corp").await.expect("served here");
-            let mut dhcp = dhcp.lock_recover();
-            dhcp.grant(VICTIM_MAC, victim_ip);
-            dhcp.grant(ROGUE_MAC, rogue_ip);
-        }
+        globals
+            .dhcp_server("corp")
+            .await
+            .expect("served here")
+            .lock_recover()
+            .grant(corp_mac, corp_ip);
 
         let observed = lab.forward_observations(&[]).await;
-        assert_eq!(observed.leases.get("victim"), Some(&victim_ip));
-        assert_eq!(
-            observed.leases.get("rogue"),
-            Some(&rogue_ip),
-            "rogue is recorded with something other than its own lease"
+        assert_eq!(observed.lease("web", "lan"), Some(lan_ip));
+        assert_eq!(observed.mac("web", "lan"), Some(lan_mac));
+        assert_eq!(observed.lease("web", "corp"), Some(corp_ip));
+        assert_eq!(observed.mac("web", "corp"), Some(corp_mac));
+
+        let plan = forward_plan::plan(
+            &forward_plan::ForwardInputs {
+                lab: &lab.config().lab,
+                observed: &observed,
+                isolated: false,
+            },
+            &[],
         );
+        assert!(plan.skipped.is_empty(), "{:#?}", plan.skipped);
+        let on = |segment: &str| {
+            let r = plan.rules.iter().find(|r| r.segment == segment);
+            r.unwrap_or_else(|| panic!("no rule on {segment}: {plan:#?}"))
+        };
+        assert_eq!(
+            on("lan").guest_ip,
+            lan_ip,
+            "the lan forward went to another NIC"
+        );
+        assert_eq!(on("lan").prime_mac, Some(lan_mac));
+        assert_eq!(
+            on("corp").guest_ip,
+            corp_ip,
+            "the corp forward went to another NIC"
+        );
+        assert_eq!(on("corp").prime_mac, Some(corp_mac));
 
-        lab.install_forwards(&["victim".to_string()]).await;
-        lab.install_forwards(&["rogue".to_string()]).await;
-
+        // Installed, the lan forward targets the lan lease, and the lan
+        // engine frames that address to the lan NIC. The lab daemon serves
+        // no NAT on `corp`, so its forward is announced and not installed.
+        lab.install_forwards(&["web".to_string()]).await;
         let tracked = lab.machine_forwards.lock().await;
-        assert_eq!(tracked["victim"].len(), 1);
-        assert_eq!(tracked["victim"][0].guest_ip, victim_ip);
-        assert!(
-            tracked
-                .get("rogue")
-                .into_iter()
-                .flatten()
-                .all(|f| f.guest_ip == rogue_ip),
-            "rogue's forward targets an address it does not hold: {:?}",
-            tracked.get("rogue")
-        );
-        assert_eq!(
-            engine.guest_mac(victim_ip),
-            VICTIM_MAC,
-            "the engine sends victim's address to another NIC"
-        );
-        drop(tracked);
-
-        // A supervisor that cannot be asked vouches for nothing.
-        lab.network.lock().await.supervisor = Some(dir.path().join("gone.sock"));
-        let observed = lab.forward_observations(&[]).await;
-        assert!(observed.leases.is_empty(), "{observed:?}");
+        let installed: Vec<_> = tracked["web"]
+            .iter()
+            .map(|f| (f.key.segment.as_str(), f.guest_ip))
+            .collect();
+        assert_eq!(installed, vec![("lan", lan_ip)]);
+        assert_eq!(engine.guest_mac(lan_ip), lan_mac);
     }
 
     /// A script's `seg.forward()` goes to the address the segment's DHCP
