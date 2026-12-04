@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import configparser
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -60,7 +61,7 @@ SELECTED = re.compile(r"^(selftest-.*|gicv2-.*|timer|psci)$")
 # The tests of V12 on a GICv3 without an ITS.
 SELECTED_GICV3 = re.compile(r"^(gicv3-.*|timer|psci)$")
 # The tests of V12 on a GICv3 with its ITS.
-SELECTED_ITS = re.compile(r"^(gicv3-.*|timer|psci|its-.*)$")
+SELECTED_ITS = re.compile(r"^(gicv3-.*|timer|psci|its-introspection|its-trigger)$")
 ITS_MIGRATION = {"its-migration", "its-pending-migration", "its-migrate-unmapped-collection"}
 MIGRATION_PROMPT = b"Now migrate the VM, then press a key to continue..."
 MAX_SMP = 4
@@ -197,7 +198,7 @@ def tests(source: Path, only: list[str], gicv3: bool, its: bool) -> list[Test]:
         if section.get("arch", "arm64") != "arm64":
             continue
         selected = SELECTED_ITS if its else SELECTED_GICV3 if gicv3 else SELECTED
-        if (name in only) if only else selected.match(name):
+        if (name in only) if only else (selected.match(name) or (its and name in ITS_MIGRATION)):
             found.append(Test(name, section))
     return found
 
@@ -323,7 +324,8 @@ def on_vmlab_hv(
     return output
 
 
-def connect(path: Path, process: subprocess.Popen, deadline: float) -> socket.socket:
+@contextmanager
+def connect(path: Path, process: subprocess.Popen, deadline: float):
     with socket.socket(socket.AF_UNIX) as connection:
         while process.poll() is None and time.monotonic() < deadline:
             connection.settimeout(max(0.001, deadline - time.monotonic()))
@@ -332,10 +334,9 @@ def connect(path: Path, process: subprocess.Popen, deadline: float) -> socket.so
             except (FileNotFoundError, ConnectionRefusedError):
                 time.sleep(0.02)
             else:
-                connected = connection.dup()
-                connected.settimeout(connection.gettimeout())
-                return connected
-    raise RuntimeError(f"vmlab-hv did not serve {path.name}")
+                yield connection
+                return
+        raise RuntimeError(f"vmlab-hv did not serve {path.name}")
 
 
 def control_call(stream, command: str, **fields):
