@@ -71,13 +71,17 @@ pub fn special_return(b: &mut Builder, record: Record) -> Lifted {
     }
 }
 
-/// The hint space. On this CPU every hint is a NOP but `WFI`, and `WFE` at
-/// EL0, which SCTLR_EL1 can trap, and in a guest, which HCR_EL2.TWE can
-/// trap (E9 of phase asahi).
+/// The hint space. On this CPU every hint is a NOP but `WFI`, `WFE`, `SEV`
+/// and `SEVL`, which the loop runs: `WFE` waits for an event of the event
+/// register (card #1607), which `SEV` sets on every CPU and `SEVL` on its
+/// own. SCTLR_EL1 traps `WFE` at EL0, and HCR_EL2.TWE in a guest (E9 of
+/// phase asahi).
 pub fn hint(b: &mut Builder, _record: Record, f: &HintI) -> Lifted {
     match f.imm & 0x7f {
-        2 if b.context().el == 0 || b.context().guest => trap(b, Trap::Wfe),
+        2 => trap(b, Trap::Wfe),
         3 => trap(b, Trap::Wfi),
+        4 => trap(b, Trap::Sev { local: false }),
+        5 => trap(b, Trap::Sev { local: true }),
         _ => Lifted::Next,
     }
 }

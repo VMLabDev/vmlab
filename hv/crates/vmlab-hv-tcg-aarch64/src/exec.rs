@@ -159,6 +159,12 @@ pub enum Stop {
     /// `WFI` with no interrupt line high. The PC of the state is the
     /// instruction after it. The machine waits for a line and runs on.
     Halt,
+    /// `WFE` with the event register clear and no interrupt line high
+    /// (card #1607). The PC of the state is the instruction after it. The
+    /// machine waits, outside the run loop, for a line, an event of
+    /// another CPU (`Shootdown::has_event`), or what `Cpu::take_event`
+    /// finds, and runs on.
+    WaitEvent,
     /// An error of the host, not of the guest.
     Host(String),
 }
@@ -395,6 +401,13 @@ struct Side {
     /// of those as of stage 1 and some as of stage 2, and the lockstep
     /// `el2-s2` does not follow them (card Z20 of phase asahi).
     crossed_stage2_device: bool,
+    /// The event register of `WFE` as this CPU sets it: `SEVL`, its own
+    /// `SEV`, and a wake of its exclusive mark (card #1607). Another
+    /// CPU's `SEV` sets the one of the mailbox.
+    event: bool,
+    /// The count of the system counter when the event register was last
+    /// cleared: an event of the stream of the timer after it is pending.
+    stream_seen: u64,
 }
 
 /// What a CPU of a machine of more than one did that the others see (3e
@@ -486,6 +499,17 @@ impl Side {
             ended_code: 0,
             machine: MachineCounts::default(),
             crossed_stage2_device: false,
+            event: false,
+            stream_seen: 0,
+        }
+    }
+
+    /// This CPU stored where another CPU can hold an exclusive mark: a CPU
+    /// that waits in `WFE` with one looks at it again (card #1607).
+    #[inline]
+    fn nudge(&self) {
+        if let Some((shootdown, id)) = &self.shootdown {
+            shootdown.nudge(*id);
         }
     }
 
@@ -1115,6 +1139,7 @@ impl Side {
                 });
             }
             self.wrote(address, spot, bytes, new, code);
+            self.nudge();
         }
         self.tell_code(memory);
         Ok(old)
@@ -1251,6 +1276,7 @@ impl Side {
         self.exclusive = None;
         if wrote {
             self.wrote(address, spot, bytes, value, code);
+            self.nudge();
         }
         Ok((wrote, wrote && whole))
     }
@@ -3136,7 +3162,7 @@ pub const TERMINAL_KIND_NAMES: [&str; TERMINAL_KINDS] = [
     "TLBI",
     "other SYS",
     "WFI",
-    "WFE",
+    "WFE SEV",
     "CLREX",
     "HVC SMC unknown",
     "BR BLR with BTI",
@@ -3161,7 +3187,7 @@ fn terminal_kind(trap: &Trap) -> usize {
             _ => 10,
         },
         Trap::Wfi => 11,
-        Trap::Wfe => 12,
+        Trap::Wfe | Trap::Sev { .. } => 12,
         Trap::ClearExclusive => 13,
         Trap::Hvc(_) | Trap::Smc(_) | Trap::Unknown(_) => 14,
         Trap::BranchRegister { .. } => 15,
@@ -3298,7 +3324,8 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
         }
         Trap::Wfe if el0 && sctlr & sctlr::NTWE == 0 => Err(Exception::WaitTrap(true)),
         Trap::Wfe if hyp_traps_wait(state, true) => Err(Exception::WaitTrapEl2(true)),
-        Trap::Wfe => Ok(Some(next)),
+        // The event register and the wait are the loop's (card #1607).
+        Trap::Wfe | Trap::Sev { .. } => return 0,
         Trap::Mrs { encoding, rt } | Trap::Msr { encoding, rt } => {
             let write = matches!(trap, Trap::Msr { .. });
             let Some(row) = sysreg::find(encoding) else {
@@ -5917,6 +5944,100 @@ impl<M: Memory> Cpu<M> {
 
     /// End the exclusive reservation of the CPU, as `CLREX` and an exception
     /// return do.
+    /// Take the event of `WFE` when one is pending, and clear the event
+    /// register (card #1607): `SEV` or `SEVL` of this CPU, `SEV` of
+    /// another, the exclusive mark of this CPU gone, which the store of
+    /// another CPU does, and the event stream of the generic timer since
+    /// the register was last cleared. The machine asks this while a CPU
+    /// waits after `Stop::WaitEvent`.
+    pub fn take_event(&mut self) -> bool {
+        let now = self.clock.count();
+        let mut event = std::mem::take(&mut self.side.event);
+        if let Some((shootdown, id)) = &self.shootdown {
+            event |= shootdown.take_event(*id);
+        }
+        event |= self.mark_gone();
+        event |= self.stream_sent(now);
+        if event {
+            self.side.stream_seen = now;
+        }
+        event
+    }
+
+    /// Whether the exclusive mark of the CPU is gone since its load: a
+    /// stamped write moved the generation of its granules, or the memory
+    /// no longer holds the value of the load. The mark ends then, as the
+    /// global monitor of the architecture clears and sends the CPU its
+    /// event, so that the next `WFE` waits again.
+    fn mark_gone(&mut self) -> bool {
+        let Some(mark) = self.side.exclusive else {
+            return false;
+        };
+        let len = usize::from(mark.bytes);
+        let mut now = [0u8; 16];
+        // Only RAM is read again: a read of a device can change it.
+        let ram = self
+            .memory
+            .ram_bounds(mark.phys)
+            .is_some_and(|(_, last)| mark.phys + len as u64 - 1 <= last);
+        let gone = self.memory.reservation_generation(mark.phys, len) != mark.generation
+            || ram && self.memory.read(mark.phys, &mut now[..len]).is_err()
+            || ram && {
+                let held =
+                    u128::from(self.side.exclusive_value) | u128::from(self.side.exclusive_high) << 64;
+                u128::from_le_bytes(now) != held & bits_mask(mark.bytes)
+            };
+        if gone {
+            self.side.exclusive = None;
+        }
+        gone
+    }
+
+    /// The event stream: the timer sent an event after `stream_seen` up to
+    /// `now`. The stream of EL1 watches the virtual counter, that of EL2
+    /// the physical one.
+    fn stream_sent(&self, now: u64) -> bool {
+        let seen = self.side.stream_seen;
+        let regs = &self.state.system.regs;
+        let offset = self.state.virtual_offset();
+        timer::stream_sent(
+            regs[reg::CNTKCTL_EL1],
+            seen.wrapping_sub(offset),
+            now.wrapping_sub(offset),
+        ) || (self.state.has_el2() && timer::stream_sent(regs[reg::CNTHCTL_EL2], seen, now))
+    }
+
+    /// The count of the system counter at which the event stream sends the
+    /// next event, when it is on (card #1607).
+    pub fn event_stream_deadline(&self) -> Option<u64> {
+        let now = self.clock.count();
+        let regs = &self.state.system.regs;
+        let offset = self.state.virtual_offset();
+        let el1 = timer::stream_next(regs[reg::CNTKCTL_EL1], now.wrapping_sub(offset))
+            .map(|next| next.wrapping_add(offset));
+        let el2 = if self.state.has_el2() {
+            timer::stream_next(regs[reg::CNTHCTL_EL2], now)
+        } else {
+            None
+        };
+        el1.into_iter().chain(el2).min()
+    }
+
+    /// Whether the CPU holds an exclusive mark, which a store of another
+    /// CPU can end while it waits in `WFE`.
+    pub fn holds_mark(&self) -> bool {
+        self.side.exclusive.is_some()
+    }
+
+    /// The CPU starts (`on`) or ends a wait in `WFE` with an exclusive
+    /// mark: an exclusive store or an atomic of another CPU then wakes the
+    /// machine's wait through the mailbox (`Shootdown::set_wake`).
+    pub fn watch_mark(&self, on: bool) {
+        if let Some((shootdown, id)) = &self.shootdown {
+            shootdown.watch(*id, on);
+        }
+    }
+
     pub fn clear_exclusive(&mut self) {
         self.side.exclusive = None;
     }
@@ -5934,6 +6055,10 @@ impl<M: Memory> Cpu<M> {
         let log = self.side.log.take();
         self.side = Side::new(&self.state);
         self.side.log = log;
+        // The event register is not in the state: a new state finds it
+        // set, so that a `WFE` it waits in wakes once rather than an
+        // event is lost (card #1607).
+        self.side.event = true;
         self.side.mmu.set_fast(self.jit.is_some());
         // Compiled code chains to the blocks that go now (3e DESIGN.md K7).
         self.unlink_all();
@@ -6355,7 +6480,28 @@ impl<M: Memory> Cpu<M> {
             }
             Trap::Wfe if el0 && sctlr & sctlr::NTWE == 0 => Err(Exception::WaitTrap(true)),
             Trap::Wfe if hyp_traps_wait(&self.state, true) => Err(Exception::WaitTrapEl2(true)),
-            Trap::Wfe => Ok(()),
+            Trap::Wfe => {
+                self.state.set_pc(next);
+                // An event clears the register and the CPU goes on. So
+                // does a line that is high, as for `WFI`: a wake that the
+                // architecture allows `WFE` at any time.
+                return if self.take_event()
+                    || self.irq
+                    || self.fiq
+                    || exception::virtual_pending(&self.state)
+                {
+                    Ok(())
+                } else {
+                    Err(Stop::WaitEvent)
+                };
+            }
+            Trap::Sev { local } => {
+                self.side.event = true;
+                if !local && let Some((shootdown, id)) = &self.shootdown {
+                    shootdown.send_event(*id);
+                }
+                Ok(())
+            }
             Trap::Mrs { encoding, rt } => self.register(encoding, rt, false),
             Trap::Msr { encoding, rt } => self.register(encoding, rt, true),
             Trap::MsrPstate { field, immediate } => self.pstate(field, immediate),

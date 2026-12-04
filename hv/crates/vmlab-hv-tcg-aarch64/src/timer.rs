@@ -123,6 +123,38 @@ pub fn count_of(which: u8, count: u64, offset: u64) -> u64 {
     }
 }
 
+/// The event stream of the generic timer (card #1607): with EVNTEN (bit 2)
+/// of CNTKCTL_EL1 or CNTHCTL_EL2 set, the timer sends the CPU an event each
+/// time the bit EVNTI (bits 7 to 4) of its counter goes from 0 to 1, or
+/// from 1 to 0 with EVNTDIR (bit 3) set. The first count after `count` at
+/// which `control` sends one, or `None` with EVNTEN clear. Every value of
+/// the counter is a step of it, so the transition comes at the count whose
+/// low EVNTI + 1 bits are `1 << EVNTI` (0 to 1) or 0 (1 to 0).
+///
+/// Sources: general knowledge of the public layout of the two registers.
+/// No file of S2 to S5, no QEMU source (X1), no Arm pseudocode (X2).
+pub fn stream_next(control: u64, count: u64) -> Option<u64> {
+    if control & 1 << 2 == 0 {
+        return None;
+    }
+    let bit = (control >> 4) & 15;
+    let period = 2u64 << bit;
+    let at = if control & 1 << 3 == 0 { 1u64 << bit } else { 0 };
+    let base = count - count % period;
+    let next = base.wrapping_add(at);
+    Some(if next > count {
+        next
+    } else {
+        next.wrapping_add(period)
+    })
+}
+
+/// Whether the stream of `control` sent an event in the counts after `from`
+/// up to `to`, both of the counter that the stream watches.
+pub fn stream_sent(control: u64, from: u64, to: u64) -> bool {
+    to > from && stream_next(control, from).is_some_and(|next| next <= to)
+}
+
 /// Where the count of the system counter comes from (DESIGN.md V4).
 #[derive(Clone, Copy, Debug)]
 pub enum Clock {
@@ -275,5 +307,31 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(2));
         let second = clock.count();
         assert!(second >= first + 1_000_000, "{first} {second}");
+    }
+
+    #[test]
+    fn the_event_stream_sends_at_each_transition_of_its_bit() {
+        // Off: never.
+        assert_eq!(stream_next(0xf0, 5), None);
+        assert!(!stream_sent(0xf0, 0, u64::MAX));
+        // EVNTEN, bit 0, 0 to 1: the odd counts.
+        assert_eq!(stream_next(0x04, 0), Some(1));
+        assert_eq!(stream_next(0x04, 1), Some(3));
+        assert_eq!(stream_next(0x04, 2), Some(3));
+        // Bit 3 (EVNTI 3), 0 to 1: every 16 counts, at 8 of each.
+        assert_eq!(stream_next(0x34, 0), Some(8));
+        assert_eq!(stream_next(0x34, 8), Some(24));
+        assert_eq!(stream_next(0x34, 23), Some(24));
+        // EVNTDIR: 1 to 0, at the multiples of 16.
+        assert_eq!(stream_next(0x3c, 8), Some(16));
+        assert_eq!(stream_next(0x3c, 16), Some(32));
+        // Sent between two counts only when a transition lies after the
+        // first and up to the second.
+        assert!(stream_sent(0x34, 7, 8));
+        assert!(!stream_sent(0x34, 8, 23));
+        assert!(stream_sent(0x34, 8, 24));
+        assert!(!stream_sent(0x34, 9, 9));
+        // At the top of the counter the next transition wraps.
+        assert_eq!(stream_next(0xf4, u64::MAX - 1), Some(1 << 15));
     }
 }
