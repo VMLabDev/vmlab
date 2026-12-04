@@ -206,6 +206,10 @@ pub struct Qcow2Image {
     // A zero refcount is not reusable until the old mapping is durable.
     retired: std::collections::HashSet<u64>,
     write_started: bool,
+    /// Writes to `file` since its last `sync_file`. A completed flush
+    /// must leave this at zero.
+    #[cfg(test)]
+    unsynced_writes: u64,
 }
 
 /// Backing files in read order, with a raw image only at the end.
@@ -572,6 +576,8 @@ impl Qcow2Image {
             free: FreeClusters::default(),
             retired: Default::default(),
             write_started: false,
+            #[cfg(test)]
+            unsynced_writes: 0,
         };
         Ok(img)
     }
@@ -667,6 +673,20 @@ impl Qcow2Image {
         }
         self.begin_write()?;
         self.file.write_all_at(buf, offset)?;
+        #[cfg(test)]
+        {
+            self.unsynced_writes += 1;
+        }
+        Ok(())
+    }
+
+    /// Make every write to the image file durable.
+    fn sync_file(&mut self) -> Result<()> {
+        self.file.sync_all()?;
+        #[cfg(test)]
+        {
+            self.unsynced_writes = 0;
+        }
         Ok(())
     }
 
@@ -1030,7 +1050,7 @@ impl Qcow2Image {
             self.write_file(self.refcount_table_offset, &bytes)?;
             self.refcount_table_dirty = false;
         }
-        self.file.sync_all()?;
+        self.sync_file()?;
         #[cfg(test)]
         self.crash_checkpoint("refcounts");
         let dirty_l2 = self.l2_cache.dirty();
@@ -1053,7 +1073,7 @@ impl Qcow2Image {
         // The first sync already persisted data and refcounts. Only a
         // write in the mapping phase needs another sync.
         if mappings_changed {
-            self.file.sync_all()?;
+            self.sync_file()?;
         }
         #[cfg(test)]
         self.crash_checkpoint("mappings");
@@ -1078,7 +1098,7 @@ impl Qcow2Image {
             let features = u64::from_be_bytes(self.header_cluster[72..80].try_into().unwrap())
                 | INCOMPAT_DIRTY;
             self.file.write_all_at(&features.to_be_bytes(), 72)?;
-            self.file.sync_all()?;
+            self.sync_file()?;
             self.header_cluster[72..80].copy_from_slice(&features.to_be_bytes());
         }
         self.write_started = true;
@@ -1091,7 +1111,7 @@ impl Qcow2Image {
             let features = u64::from_be_bytes(self.header_cluster[72..80].try_into().unwrap())
                 & !INCOMPAT_DIRTY;
             self.file.write_all_at(&features.to_be_bytes(), 72)?;
-            self.file.sync_all()?;
+            self.sync_file()?;
             self.header_cluster[72..80].copy_from_slice(&features.to_be_bytes());
         }
         Ok(())
@@ -1304,6 +1324,8 @@ impl Qcow2Image {
             free: FreeClusters::default(),
             retired: Default::default(),
             write_started: false,
+            #[cfg(test)]
+            unsynced_writes: 0,
         };
         // Install the initial header before begin_write updates its marker.
         img.file.write_all_at(&hc, 0)?;
@@ -1782,6 +1804,55 @@ pub(crate) fn probe_format(path: &Path) -> Result<Format> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A flush that returns has synced every write before it, on each
+    /// path the flush takes: a new mapping, an overwrite that changes no
+    /// mapping (only the first sync covers it), and both over a backing
+    /// file.
+    #[test]
+    fn flush_returns_only_after_every_write_is_synced() {
+        fn exercise(img: &mut Qcow2Image) {
+            let cluster = img.cluster_size;
+            img.write_at(cluster, &[0x51; 512]).unwrap();
+            assert!(img.l1_dirty || !img.l2_cache.dirty().is_empty());
+            assert_ne!(img.unsynced_writes, 0);
+            img.flush().unwrap();
+            assert_eq!(img.unsynced_writes, 0, "flush after a new mapping");
+
+            img.write_at(cluster, &[0x52; 512]).unwrap();
+            assert!(!img.l1_dirty && img.l2_cache.dirty().is_empty());
+            assert!(!img.header_dirty);
+            assert_ne!(img.unsynced_writes, 0);
+            img.flush().unwrap();
+            assert_eq!(img.unsynced_writes, 0, "flush after an overwrite");
+
+            img.flush().unwrap();
+            assert_eq!(img.unsynced_writes, 0, "flush with nothing written");
+        }
+
+        let (_dir, mut img) = testsupport::blank(8 << 20);
+        exercise(&mut img);
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.qcow2");
+        let mut base_img = Qcow2Image::create(&base, 8 << 20, 16, None).unwrap();
+        base_img.write_at(0, &vec![0x40; 2 << 16]).unwrap();
+        base_img.flush().unwrap();
+        drop(base_img);
+        let mut overlay = Qcow2Image::create(
+            &dir.path().join("overlay.qcow2"),
+            8 << 20,
+            16,
+            Some((&base, Some("qcow2"))),
+        )
+        .unwrap();
+        overlay.flush().unwrap();
+        exercise(&mut overlay);
+        let mut back = vec![0; 1024];
+        overlay.read_at(overlay.cluster_size - 512, &mut back).unwrap();
+        assert_eq!(&back[..512], &[0x40; 512]);
+        assert_eq!(&back[512..], &[0x52; 512]);
+    }
 
     #[test]
     fn snapshot_delete_repairs_data_in_a_cowed_active_l2() {
