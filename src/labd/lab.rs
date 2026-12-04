@@ -10964,12 +10964,13 @@ lab "t" {
         })
         .await;
         let host = bind_first_forward(&lab).await;
-        let stop = lab.stop_machine("web", false);
-        tokio::pin!(stop);
-        assert!(futures::poll!(&mut stop).is_pending());
+        let stop = tokio::spawn({
+            let lab = lab.clone();
+            async move { lab.stop_machine("web", false).await }
+        });
         stop_hold.reached().await;
         stop_hold.release();
-        let error = stop.await.unwrap_err();
+        let error = stop.await.unwrap().unwrap_err();
         assert_eq!(error.to_string(), "injected stop failure");
         assert_eq!(
             lab.machine("web").unwrap().state().await,
