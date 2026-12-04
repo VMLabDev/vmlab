@@ -1170,11 +1170,8 @@ impl VmShared {
         {
             return;
         }
-        if self.pci_decodes_port(port) {
-            let mut root = self.pci_root.lock();
-            if root.dispatch_io_read(port, data) {
-                return;
-            }
+        if self.pci_decodes_port(port) && PciRoot::read_io(&self.pci_root, port, data) {
+            return;
         }
         self.io_bus.lock().read(port, data);
     }
@@ -1236,21 +1233,17 @@ impl VmShared {
             self.poll_chipset();
             return;
         }
-        if self.pci_decodes_port(port) {
-            let mut root = self.pci_root.lock();
-            if root.dispatch_io_write(port, data) {
-                let error = if self.mapped_bars() {
-                    root.take_error()
-                } else {
-                    None
-                };
-                drop(root);
-                if let Some(error) = error {
-                    self.request_exit(ExitReason::Error(error));
-                }
-                self.take_guest_sleep();
-                return;
+        if self.pci_decodes_port(port) && PciRoot::write_io(&self.pci_root, port, data) {
+            let error = if self.mapped_bars() {
+                self.pci_root.lock().take_error()
+            } else {
+                None
+            };
+            if let Some(error) = error {
+                self.request_exit(ExitReason::Error(error));
             }
+            self.take_guest_sleep();
+            return;
         }
         self.io_bus.lock().write(port, data);
         if self.mapped_bars()
