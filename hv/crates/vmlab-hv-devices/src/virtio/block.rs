@@ -2216,6 +2216,18 @@ mod tests {
         inner: MemDisk,
         release: Arc<Mutex<std::sync::mpsc::Receiver<std::io::Result<()>>>>,
         log: Arc<Mutex<Vec<&'static str>>>,
+        /// Syncs handed out after a flush's first, until none are left, as
+        /// qcow2's mappings take one.
+        more_syncs: u32,
+    }
+
+    impl HeldSyncDisk {
+        fn held_sync(&self) -> vmlab_disk::FlushStep {
+            let release = self.release.clone();
+            vmlab_disk::FlushStep::Sync(vmlab_disk::SyncJob::new(move || {
+                release.lock().recv().expect("the test releases the sync")
+            }))
+        }
     }
 
     impl vmlab_disk::DiskImage for HeldSyncDisk {
@@ -2239,12 +2251,14 @@ mod tests {
         }
         fn flush_start(&mut self) -> vmlab_disk::Result<vmlab_disk::FlushStep> {
             self.log.lock().push("flush start");
-            let release = self.release.clone();
-            Ok(vmlab_disk::FlushStep::Sync(vmlab_disk::SyncJob::new(
-                move || release.lock().recv().expect("the test releases the sync"),
-            )))
+            Ok(self.held_sync())
         }
         fn flush_continue(&mut self) -> vmlab_disk::Result<vmlab_disk::FlushStep> {
+            if self.more_syncs > 0 {
+                self.more_syncs -= 1;
+                self.log.lock().push("flush step");
+                return Ok(self.held_sync());
+            }
             self.log.lock().push("flush end");
             Ok(vmlab_disk::FlushStep::Done)
         }
@@ -2290,6 +2304,11 @@ mod tests {
 
         /// `wake`: whether the device gets the kick of a worker.
         fn new(wake: bool) -> Self {
+            Self::with_syncs(wake, 0)
+        }
+
+        /// `more_syncs`: the syncs the disk hands out after a flush's first.
+        fn with_syncs(wake: bool, more_syncs: u32) -> Self {
             let inner = MemDisk::new(64 * 1024);
             let content = inner.content();
             let (release, held) = std::sync::mpsc::channel();
@@ -2298,6 +2317,7 @@ mod tests {
                 inner,
                 release: Arc::new(Mutex::new(held)),
                 log: log.clone(),
+                more_syncs,
             };
             let mut block = Block::new("virtio-blk@test", Box::new(disk));
             let (kick, wakes) = std::sync::mpsc::channel();
@@ -2514,6 +2534,107 @@ mod tests {
         h.release.send(Ok(())).unwrap();
         h.f.block.queue_notify(h.wakes.recv().unwrap());
         assert_eq!(h.used().len(), 2);
+        assert!(!h.log.lock().contains(&"write"));
+    }
+
+    /// A flush with two syncs (qcow2's refcounts, then its mappings)
+    /// completes only after the second returned: after the first, the
+    /// flush is still in flight, its status unwritten, and the write
+    /// behind it has not reached the disk (card #1625).
+    #[test]
+    fn a_flush_completes_only_after_its_last_sync() {
+        let mut h = HeldFlush::with_syncs(true, 1);
+        h.submit_all();
+        h.release.send(Ok(())).unwrap();
+        h.f.block.queue_notify(h.wakes.recv().unwrap());
+        assert_eq!(h.used(), [HeldFlush::READ_HEAD, HeldFlush::READ_AFTER_HEAD]);
+        assert_eq!((h.status(0), h.status(2)), (0xff, 0xff));
+        assert_eq!(&h.content.lock()[512..1024], &sector_content(1)[..]);
+        assert_eq!(
+            *h.log.lock(),
+            ["flush start", "read", "read", "flush step"]
+        );
+
+        h.release.send(Ok(())).unwrap();
+        h.f.block.queue_notify(h.wakes.recv().unwrap());
+        assert_eq!(
+            h.used(),
+            [
+                HeldFlush::READ_HEAD,
+                HeldFlush::READ_AFTER_HEAD,
+                HeldFlush::FLUSH_HEAD,
+                HeldFlush::WRITE_HEAD
+            ]
+        );
+        assert_eq!((h.status(0), h.status(2)), (S_OK, S_OK));
+        assert_eq!(
+            *h.log.lock(),
+            ["flush start", "read", "read", "flush step", "flush end", "write"]
+        );
+    }
+
+    /// A write completed before a flush reaches the disk before the flush
+    /// starts, and a read served while the flush is in flight returns it.
+    #[test]
+    fn a_read_during_a_flush_returns_the_write_completed_before_it() {
+        let mut h = HeldFlush::new(true);
+        h.submit(&[
+            HeldFlush::WRITE_HEAD,
+            HeldFlush::FLUSH_HEAD,
+            HeldFlush::READ_AFTER_HEAD,
+        ]);
+        assert_eq!(h.used(), [HeldFlush::WRITE_HEAD, HeldFlush::READ_AFTER_HEAD]);
+        assert_eq!((h.status(2), h.status(3), h.status(0)), (S_OK, S_OK, 0xff));
+        let mut sector1 = vec![0; 512];
+        h.f.mem
+            .read_slice(&mut sector1, GuestAddress(0x7400))
+            .unwrap();
+        assert_eq!(sector1, [0xab; 512]);
+        assert_eq!(*h.log.lock(), ["write", "flush start", "read"]);
+
+        h.release.send(Ok(())).unwrap();
+        h.f.block.queue_notify(h.wakes.recv().unwrap());
+        assert_eq!(
+            h.used(),
+            [
+                HeldFlush::WRITE_HEAD,
+                HeldFlush::READ_AFTER_HEAD,
+                HeldFlush::FLUSH_HEAD
+            ]
+        );
+        assert_eq!(h.status(0), S_OK);
+    }
+
+    /// A quiesce takes a flush with two syncs through both before it
+    /// completes it and the write behind it.
+    #[test]
+    fn quiesce_runs_every_sync_of_a_flush_in_flight() {
+        let mut h = HeldFlush::with_syncs(true, 1);
+        h.submit_all();
+        h.release.send(Ok(())).unwrap();
+        h.release.send(Ok(())).unwrap();
+        h.f.block.quiesce();
+        assert_eq!(h.used().len(), 4);
+        assert_eq!((h.status(0), h.status(2)), (S_OK, S_OK));
+        assert_eq!(
+            *h.log.lock(),
+            ["flush start", "read", "read", "flush step", "flush end", "write"]
+        );
+    }
+
+    /// A restore drops the flush in flight and what waited behind it: the
+    /// flush is never reported done, and the held write never runs.
+    #[test]
+    fn restore_drops_a_flush_in_flight() {
+        let mut h = HeldFlush::new(true);
+        h.submit_all();
+        let saved = h.f.block.save_state().unwrap();
+        h.f.block.restore_state(&saved).unwrap();
+        h.release.send(Ok(())).unwrap();
+        h.f.block.queue_notify(h.wakes.recv().unwrap());
+        assert_eq!(h.used(), [HeldFlush::READ_HEAD, HeldFlush::READ_AFTER_HEAD]);
+        assert_eq!((h.status(0), h.status(2)), (0xff, 0xff));
+        assert!(!h.log.lock().contains(&"flush end"));
         assert!(!h.log.lock().contains(&"write"));
     }
 
