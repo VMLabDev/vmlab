@@ -65,10 +65,15 @@ The output is `results/c18-proof.log` and `results/c18-steps.json`.
 `drive.py popup <lab> <label> --edge` moves the test form's button clear of
 the bottom-right corner and right-clicks 24 pixels inside both host window
 edges. It checks that the yellow item starts at the click, reaches both
-edges, and appears in the same sway window. It clicks the visible portion
-and checks `picked.txt`, then checks that the yellow disappears and the
+edges within 4 pixels, and appears in the same sway window. It clicks the
+visible portion and checks `picked.txt`, then checks that the yellow disappears and the
 form's background returns. The pointer moves away after the menu closes so
 the drawn cursor leaves the small area being measured.
+
+The 90% magenta threshold allows for the window frame in the sampled
+rectangle. In this run the yellow footprint was 23×23 pixels. After
+closure the frame occupied the last row and column, or 45 of 529 pixels,
+leaving 91.5% magenta. The proof also checks that the yellow disappears.
 
 Run on helios on 2026-12-03 in `b1590` using the C18 image
 `vmlab-e2e:b1573` with grim added and the standard Windows 11 variant.

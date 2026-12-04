@@ -37,6 +37,7 @@ SECOND = "vmlab-e2e-second"
 MAGENTA = (255, 0, 255)
 CYAN = (0, 255, 255)
 YELLOW = (255, 255, 0)
+POPUP_TOLERANCE = 4
 
 
 def host_env(display: str = DISPLAY) -> dict[str, str]:
@@ -166,8 +167,8 @@ def end_app(h, app: subprocess.Popen) -> None:
     h.run(["pkill", "-f", "vmlab-hv-viewer"], check=False)
 
 
-def start_app(h, lab, *flags: str, display: str = DISPLAY) -> subprocess.Popen:
-    argv = ["vmlab", "app", "run", *flags, M, "--", *PROGRAM]
+def start_app(h, lab, *flags: str, display: str = DISPLAY, program_args=()) -> subprocess.Popen:
+    argv = ["vmlab", "app", "run", *flags, M, "--", *PROGRAM, *program_args]
     h.log.write(f"\n[{h.scenario}] $ {' '.join(argv)} &  (DISPLAY={display})\n")
     return subprocess.Popen(argv, cwd=lab, env=host_env(display), stdout=h.log, stderr=subprocess.STDOUT,
                             text=True)
@@ -247,13 +248,41 @@ def client_size(h, lab) -> tuple[int, int] | None:
     return (int(width), int(height)) if width.isdigit() and height.isdigit() else None
 
 
+def pick_popup(h, lab, wid: str, *, edge: bool) -> None:
+    h.vmlab("exec", "--user", "SYSTEM", M, "--", "cmd.exe", "/c", "del", "/f", "/q",
+            f"{GUEST_DIR}\\picked.txt", cwd=lab, check=False)
+    if guest_file(h, lab, "picked.txt"):
+        raise ScenarioFailed("could not clear the previous menu selection")
+
+    wx, wy, ww, wh = geometry(h, wid)
+    cx, cy = (ww - 24, wh - 24) if edge else (20, wh * 2 // 5)
+    x(h, "xdotool", "mousemove", "--window", wid, "--sync", str(cx), str(cy))
+    x(h, "xdotool", "click", "3")
+    menu = h.wait_until(lambda: window(h, "untitled"), timeout=60, what="the context menu's host window")
+    mx, my, mw, mh = geometry(h, menu)
+    h.log.write(f"[{h.scenario}] menu host window {mw}x{mh} at {mx},{my}; clicked at {wx + cx},{wy + cy}\n")
+    if abs(mx - (wx + cx)) > POPUP_TOLERANCE or abs(my - (wy + cy)) > POPUP_TOLERANCE:
+        raise ScenarioFailed(f"the menu's host window is at {mx},{my}, not at the click {wx + cx},{wy + cy}")
+    if edge and (mx + mw <= wx + ww or my + mh <= wy + wh):
+        raise ScenarioFailed("the X11 popup does not extend past both edges of the parent window")
+
+    px, py = mx + mw - 8, my + mh // 2
+    h.wait_until(lambda: near(pixel(h, px, py), YELLOW), timeout=60, what="the menu's yellow item")
+    x(h, "xdotool", "mousemove", "--sync", str(px), str(py))
+    x(h, "xdotool", "click", "1")
+    h.wait_until(lambda: guest_file(h, lab, "picked.txt") == "picked", timeout=60,
+                 what="the click on the menu item")
+    h.wait_until(lambda: not window(h, "untitled"), timeout=60,
+                 what="the menu's host window to close with the menu")
+
+
 def console_p2(h, lab) -> bool:
     """P2 of the console path (AC9): a context menu as a popup with a
-    parent, placed against its window on the host and taking a click; a host
+    parent, placed at the click in the interior and at the corner; a host
     resize that the guest window takes; and one past the guest desktop,
     which the guest clamps and the host window takes back (U7)."""
     clean_guest_files(h, lab)
-    app = start_app(h, lab, "--via", "console")
+    app = start_app(h, lab, "--via", "console", program_args=("-PopupEdge",))
     try:
         wid = h.wait_until(lambda: window(h, TITLE) or (app.poll() is not None and "exited"),
                            timeout=300, what=f"the host window of `{TITLE}`")
@@ -262,31 +291,13 @@ def console_p2(h, lab) -> bool:
         h.wait_until(lambda: shows(h, wid, MAGENTA, 0.4), timeout=120, what="the window's picture")
         x(h, "xdotool", "windowfocus", "--sync", wid)
 
-        # The popup: a right click on the form's background opens the menu at
-        # the guest pointer. Its host window (untitled: the menu has no title)
-        # lies at the same place against the form's host window and shows
-        # the yellow item, and a click on it picks the item.
-        wx, wy, ww, wh = geometry(h, wid)
-        cx, cy = 20, wh * 2 // 5
-        x(h, "xdotool", "mousemove", "--window", wid, "--sync", str(cx), str(cy))
-        x(h, "xdotool", "click", "3")
-        menu = h.wait_until(lambda: window(h, "untitled"), timeout=60, what="the context menu's host window")
-        mx, my, mw, mh = geometry(h, menu)
-        h.log.write(f"[{h.scenario}] menu host window {mw}x{mh} at {mx},{my}; clicked at {wx + cx},{wy + cy}\n")
-        if abs(mx - (wx + cx)) > 4 or abs(my - (wy + cy)) > 4:
-            raise ScenarioFailed(f"the menu's host window is at {mx},{my}, not at the click {wx + cx},{wy + cy}")
-        px, py = mx + mw - 8, my + mh // 2
-        h.wait_until(lambda: near(pixel(h, px, py), YELLOW), timeout=60, what="the menu's yellow item")
-        x(h, "xdotool", "mousemove", "--sync", str(px), str(py))
-        x(h, "xdotool", "click", "1")
-        h.wait_until(lambda: guest_file(h, lab, "picked.txt") == "picked", timeout=60,
-                     what="the click on the menu item")
-        h.wait_until(lambda: not window(h, "untitled"), timeout=60,
-                     what="the menu's host window to close with the menu")
+        pick_popup(h, lab, wid, edge=False)
+        pick_popup(h, lab, wid, edge=True)
 
         # A host resize: the guest window takes the size, and the host window
         # keeps it once the guest's frames have it.
         before = h.wait_until(lambda: client_size(h, lab), timeout=60, what="the program's first size")
+        _, _, ww, wh = geometry(h, wid)
         want = (ww + 100, wh + 40)
         x(h, "xdotool", "windowsize", "--sync", wid, *map(str, want))
         h.wait_until(lambda: (client_size(h, lab) or (0, 0))[0] >= before[0] + 90, timeout=60,
@@ -381,7 +392,7 @@ def run(h):
             h.check("app.console", with_evidence(h, lab, console),
                     "title and picture, typed text, a click, a second surface, clipboard both ways, exit code")
             h.check("app.console.p2", with_evidence(h, lab, console_p2),
-                    "a context menu as a popup with a click, a host resize, a resize past the guest desktop")
+                    "popup selection at the interior and corner, a host resize, a resize past the guest desktop")
             h.check("app.console.restore", with_evidence(h, lab, console_restore),
                     "the first console app launched immediately after an online restore shows its window")
     finally:
