@@ -10497,7 +10497,11 @@ lab "t" {
             let mut net = lab.network.lock().await;
             net.wire_gateways(&lab_cfg, &macs, &lab.host_cfg);
             net.attach_globals_via(&sup_sock, "t").await;
-            assert!(net.global_warnings().is_empty(), "{:?}", net.global_warnings());
+            assert!(
+                net.global_warnings().is_empty(),
+                "{:?}",
+                net.global_warnings()
+            );
             let lan = &net.segments["lan"];
             lan.services.as_ref().unwrap().nat.clone().expect("nat")
         };

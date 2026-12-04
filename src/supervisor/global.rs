@@ -1359,7 +1359,12 @@ mod tests {
         assert_eq!(vouched(stranger, host(10)).await.unwrap(), None);
         assert_eq!(vouched(stranger, host(1)).await.unwrap(), None);
         // A segment this host does not hold vouches for nothing.
-        assert!(globals.vouched("elsewhere", victim, host(10)).await.is_err());
+        assert!(
+            globals
+                .vouched("elsewhere", victim, host(10))
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
