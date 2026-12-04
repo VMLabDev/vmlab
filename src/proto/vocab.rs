@@ -1148,6 +1148,22 @@ vocabulary! {
              see it."
         )]
         GlobalList = "global.list" {},
+        /// The address the NIC `mac` holds on the global segment `name`,
+        /// when its guest says it carries `claimed` (docs/reviews/containers.md
+        /// F1): the segment DHCP server's lease, else the claim unless it is
+        /// another NIC's or the gateway's. Answers `ip`, `null` for a claim
+        /// to refuse; an error where this supervisor does not serve the segment.
+        #[one_way(
+            "daemon",
+            "Daemon-internal: a lab daemon asks before it aims a forward or a \
+             NAT binding at a guest's address on a global segment, whose DHCP \
+             server is the supervisor's. Nothing for a person to ask for."
+        )]
+        GlobalLease = "global.lease" {
+            name: String,
+            #[serde(with = "mac_str")] mac: crate::config::model::MacAddr,
+            claimed: std::net::Ipv4Addr,
+        },
 
         /// Every USB device plugged into this host (PRD §5.2.1), hubs
         /// hidden, each with the `lab/vm` holding it, if one does.
