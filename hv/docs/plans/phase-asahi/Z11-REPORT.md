@@ -352,3 +352,69 @@ running concurrently. The same Linux test passed in isolation. The
 cause of that timeout remains open. The two original headers remain
 unattributed because their stacks are missing from the retained logs
 and the replays did not reproduce them.
+
+## Restore progress and NVMe timeout under load (#1593)
+
+The restore check samples a cumulative byte count that the guest updates
+after each successful, flushed 256 KiB write. It waits for the count to
+increase and fails if the writer exits before it observes an increase.
+The former one-second sample could fail while a write was still in flight.
+
+On helios, with four CPU burners and two concurrent file writers calling
+`fsync`, consecutive samples over an 8.88-second interval placed the
+ANS2 worker in Btrfs's `wait_log_commit`. Linux 6.18.36 reads CSTS in
+`apple_nvme_timeout` before it polls the completion queue. In this model
+the register read drains posted writes, so a completion that arrives
+while the timeout handler waits on the worker can produce the same
+message as a missed interrupt.
+
+Eight loaded Linux runs with the revised restore check and the old
+flush path passed at `ee1835891`. Their elapsed times ranged from 20.39
+to 157.51 seconds. None of them reproduced the timeout.
+
+**The completion is late, not lost.** A diagnostic build held one fsync
+of the ANS2 worker for 35 seconds through an `LD_PRELOAD` shim
+(`b1593/delay-sync.so` on helios). The run logged exactly the message
+of the original failure, `I/O 30(aq:0) timeout: completion polled`.
+`aq:0` is the I/O queue, whose timeout in Linux is `NVME_IO_TIMEOUT`,
+30 seconds. The handler's CSTS read waited for the worker, the worker
+posted the completion and raised INTx when the fsync returned, and the
+handler's poll then found the entry. No completion or interrupt was
+dropped. The source of the delay is the host: an NVMe Flush ends in
+host fsyncs, and on a loaded Btrfs a single fsync waited 8.88 seconds in
+`wait_log_commit`. The fix is to issue fewer host syncs per Flush.
+
+**Fewer syncs per Flush, with the same durability.** Before, a qcow2
+Flush synced the image file up to three times: after the refcounts,
+after the mappings, and once more in `flush`. Now:
+
+- qcow2, with or without a backing file: `flush_metadata` always syncs
+  after the refblocks and the refcount table are written. That sync
+  covers every guest data write before the Flush, the dirty marker, and
+  the refcounts. It then writes the L1, the dirty L2s and the header,
+  and syncs again when it wrote any of them. Nothing is written after
+  the last sync, so a Flush completes only after every write before it
+  is durable. The third sync in `flush` covered nothing new and is gone.
+  A backing file is opened read-only and is never written.
+- raw: unchanged, `flush` calls `sync_all`.
+
+`qcow2::tests::flush_returns_only_after_every_write_is_synced` counts
+writes to the image file since its last sync and asserts the count is
+zero after each Flush: after a write that maps a new cluster, after an
+overwrite that changes no mapping (only the first sync covers it), after
+a Flush with nothing written, and the same three over a backing file.
+With the first sync removed, the test fails on the overwrite. A device
+test,
+`flush_posts_its_completion_and_interrupt_after_backing_io_returns`,
+holds a backing flush and observes an empty completion slot and low
+INTx, then releases it and observes the completion, the asserted INTx,
+and the line lowered when the entry is acknowledged.
+
+**Twenty loaded runs pass.** On helios at `d647e7457`, the Z11 Linux
+test (`cargo test --release -p vmlab-hv-tests --test s1_apple --
+linux_mounts_its_root_from_the_nvme`) ran 20 times in a row beside four
+CPU burners and two writers of 64 MiB files with `conv=fsync` on the
+same Btrfs, with the host load average between 20 and 41. 20 of 20
+passed, each in 25.14 to 127.36 seconds. No log has an NVMe timeout or
+a `Call trace`, and every run printed `the loop runs on` after the
+restore. The script and the logs are in `b1593/trials` on helios.

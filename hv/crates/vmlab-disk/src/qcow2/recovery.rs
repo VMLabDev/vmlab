@@ -93,7 +93,7 @@ impl Qcow2Image {
             self.file.write_all_at(&block, host)?;
         }
         self.file.write_all_at(&table, table_offset)?;
-        self.file.sync_all()?;
+        self.sync_file()?;
         // Offset and size are adjacent in the header. Leave DIRTY set until
         // clean close, including if recovery is interrupted after this write.
         let mut pointer = [0u8; 12];
@@ -102,7 +102,7 @@ impl Qcow2Image {
             .map_err(|_| Error::Unsupported("refcount table too large".into()))?;
         pointer[8..].copy_from_slice(&table_clusters.to_be_bytes());
         self.file.write_all_at(&pointer, 48)?;
-        self.file.sync_all()?;
+        self.sync_file()?;
         self.refcount_table_offset = table_offset;
         self.refcount_table_clusters = table_clusters;
         self.refcount_table = table
