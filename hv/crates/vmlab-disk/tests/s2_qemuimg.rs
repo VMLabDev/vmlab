@@ -2001,14 +2001,17 @@ fn s2_a_flush_in_steps_leaves_a_checkable_image_before_close() {
     let temp = tmpdir("flush-steps");
     let dir = temp.path();
     let path = dir.join("disk.qcow2");
-    ops::create_qcow2(&path, 1 << 30, None, None).unwrap();
+    // 4 KiB clusters: one L2 table maps 2 MiB.
+    let mut made = Qcow2Image::create(&path, 64 << 20, 12, None).unwrap();
+    made.flush().unwrap();
+    drop(made);
 
     let mut image = Qcow2Image::open(&path, false).unwrap();
-    // Two writes 512 MiB apart need two L2 tables and new refcounts.
+    // Two writes 40 MiB apart need two L2 tables and new refcounts.
     let a = pattern(200_000, 3);
     let b = pattern(70_001, 4);
     image.write_at(4096, &a).unwrap();
-    image.write_at(512 << 20, &b).unwrap();
+    image.write_at(40 << 20, &b).unwrap();
 
     let mut syncs = 0;
     let mut step = image.flush_start().unwrap();
@@ -2030,9 +2033,9 @@ fn s2_a_flush_in_steps_leaves_a_checkable_image_before_close() {
     {
         use std::os::unix::fs::FileExt as _;
         let raw = std::fs::File::create(&expected_path).unwrap();
-        raw.set_len(1 << 30).unwrap();
+        raw.set_len(64 << 20).unwrap();
         raw.write_all_at(&a, 4096).unwrap();
-        raw.write_all_at(&b, 512 << 20).unwrap();
+        raw.write_all_at(&b, 40 << 20).unwrap();
     }
     qemu_img(&[
         "compare",
