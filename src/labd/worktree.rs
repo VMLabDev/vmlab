@@ -281,7 +281,7 @@ impl LabRuntime {
         if m.state().await != PowerState::Stopped {
             self.plan_freeze_point_restore(m.as_ref(), snap, generation)
                 .await?;
-            m.stop(false).await?;
+            self.stop_with_forwards(m.as_ref(), false).await?;
             m.wait_state(PowerState::Stopped, STOP_WAIT).await?;
         }
         // Planned from the disks as the stop left them.
