@@ -504,7 +504,9 @@ fn run_window(
         let next = next_instruction(&mut leader, &mut reads, &mut writes, &mut discontinuities)?;
 
         match cpu.step() {
-            Ok(()) => {}
+            // QEMU's `WFE` goes on: ours, which waits for an event (card
+            // #1607), has moved past the instruction too.
+            Ok(()) | Err(Stop::WaitEvent) => {}
             Err(Stop::Halt) => {
                 outcome.ended = "WFI".into();
                 return Ok(outcome);
