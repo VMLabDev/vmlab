@@ -77,7 +77,7 @@ use std::io::Read;
 
 use vmlab_agent_proto::FrameDecoder;
 
-use crate::mux::{Mux, Platform};
+use crate::mux::{Mux, Platform, Work};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -201,27 +201,41 @@ fn run_with(platform: PlatformImpl) -> ! {
         platform.features().join(",")
     );
 
-    let mut decoder = FrameDecoder::new();
-    let mut buf = [0u8; 32 * 1024];
-    loop {
-        match port_r.read(&mut buf) {
-            // EOF: host side detached; it may reconnect.
-            Ok(0) => std::thread::sleep(std::time::Duration::from_millis(200)),
-            Ok(n) => {
-                decoder.push(&buf[..n]);
-                while let Some(frame) = decoder.next_frame() {
-                    mux.handle_frame(frame, &platform);
+    // This thread reads the port and answers pings and hellos itself; the
+    // dispatcher thread does the rest, in order (see `mux`): a slow open or
+    // close must not leave the host's ping unanswered (#1614).
+    let (work, queued) = std::sync::mpsc::channel::<Work>();
+    std::thread::scope(|scope| {
+        let (mux, platform) = (&mux, &platform);
+        scope.spawn(move || {
+            for item in queued {
+                mux.dispatch(item, platform);
+            }
+        });
+        let mut decoder = FrameDecoder::new();
+        let mut buf = [0u8; 32 * 1024];
+        loop {
+            match port_r.read(&mut buf) {
+                // EOF: host side detached; it may reconnect.
+                Ok(0) => std::thread::sleep(std::time::Duration::from_millis(200)),
+                Ok(n) => {
+                    decoder.push(&buf[..n]);
+                    while let Some(frame) = decoder.next_frame() {
+                        if let Some(item) = mux.triage(frame, platform) {
+                            let _ = work.send(item);
+                        }
+                    }
+                }
+                // A read that fails is a port connection being reset (the
+                // Windows adapter poisons one whose write stalled; the reader
+                // reopens it on its next pass). Bytes were lost on it, so every
+                // session dies with it, and the host is told on each.
+                Err(e) => {
+                    eprintln!("vmlab-agent: port read failed: {e}");
+                    let _ = work.send(mux.reset_work(format!("port connection reset ({e})")));
+                    std::thread::sleep(std::time::Duration::from_millis(200));
                 }
             }
-            // A read that fails is a port connection being reset (the
-            // Windows adapter poisons one whose write stalled; the reader
-            // reopens it on its next pass). Bytes were lost on it, so every
-            // session dies with it, and the host is told on each.
-            Err(e) => {
-                eprintln!("vmlab-agent: port read failed: {e}");
-                mux.reset(&format!("port connection reset ({e})"));
-                std::thread::sleep(std::time::Duration::from_millis(200));
-            }
         }
-    }
+    })
 }

@@ -881,7 +881,7 @@ impl RiscvVirt {
             return true;
         }
         if let Some(port) = Self::pio(address) {
-            if !shared.pci_root.lock().dispatch_io_read(port, data) {
+            if !PciRoot::read_io(&shared.pci_root, port, data) {
                 data.fill(0xff);
             }
             return true;
@@ -900,7 +900,7 @@ impl RiscvVirt {
             return true;
         }
         if let Some(port) = Self::pio(address) {
-            shared.pci_root.lock().dispatch_io_write(port, data);
+            PciRoot::write_io(&shared.pci_root, port, data);
             return true;
         }
         if !shared.mmio_bus().covers(address) {
