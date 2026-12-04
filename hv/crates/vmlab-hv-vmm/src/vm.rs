@@ -517,6 +517,19 @@ impl VmShared {
         }
     }
 
+    pub(crate) fn legacy_reset_control(&self) -> Option<u8> {
+        self.chipset
+            .lock()
+            .is_none()
+            .then(|| *self.legacy_reset_control.lock())
+    }
+
+    pub(crate) fn restore_legacy_reset_control(&self, value: u8) {
+        if self.chipset.lock().is_none() {
+            *self.legacy_reset_control.lock() = value;
+        }
+    }
+
     // ---- host USB passthrough ------------------------------------------
 
     /// Whether the machine is a Raspberry Pi (phase raspi).

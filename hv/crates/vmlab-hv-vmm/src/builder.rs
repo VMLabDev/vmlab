@@ -922,7 +922,8 @@ pub fn build(
             .map_err(VmmError::Other)?;
         snap_nodes.push(DeviceNode::Plain(inventory));
     }
-    let mut passthrough_mem = None;
+    // Capture ordinary RAM before the firmware views add PAM and SMRAM.
+    let vfio_mem = ram.mem.clone();
     let mch = if let Boot::Firmware {
         firmware,
         code,
@@ -969,11 +970,7 @@ pub fn build(
         } else {
             crate::q35::Pam::new(&image, Some(kvm.vm.clone()), first_slot + 1)?
         }));
-        passthrough_mem = Some(crate::q35::attach_firmware_memory(
-            &mut ram,
-            &pam.lock(),
-            secure_smm,
-        )?);
+        crate::q35::attach_firmware_memory(&mut ram, &pam.lock(), secure_smm)?;
         mmio_bus
             .register(0xc0000, 0x40000, pam.clone())
             .map_err(VmmError::Other)?;
@@ -1012,13 +1009,8 @@ pub fn build(
     } else {
         None
     };
-    // Firmware construction adds PAM RAM to GuestMemory. Assign devices only
-    // after those regions exist, so their IOMMU domain sees the complete RAM map.
-    // A passed-through device's DMA goes through an IOMMU mapping made once,
-    // which cannot follow PAM. It gets the shadow as plain RAM and never
-    // the legacy SMRAM backing.
-    let vfio_mem = passthrough_mem.unwrap_or_else(|| ram.mem.clone());
-    let vfio = crate::vfio::build(desc, &kvm, &vfio_mem).map_err(VmmError::Other)?;
+    let vfio_pam = mch.as_ref().map(|mch| mch.lock().pam.clone());
+    let vfio = crate::vfio::build(desc, &kvm, &vfio_mem, vfio_pam).map_err(VmmError::Other)?;
     for (device, config) in vfio.iter().zip(&desc.vfio) {
         place(device.clone(), Some(config.pci))?;
     }

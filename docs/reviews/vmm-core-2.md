@@ -169,8 +169,11 @@ fault, and the state of the first-pass findings.
 - N-FIXES. The fixes of F1 to F14 were checked against their findings. No
   fix is incomplete for the fault its finding describes, apart from the
   parts the first review already names as open: the VFIO IOMMU mapping of
-  the shadow (F4) and the unsaved `legacy_reset_control` (F10). F15, F16,
-  F17 and F18 have no fix and are unchanged on `next`.
+  the shadow (F4) and the unsaved `legacy_reset_control` (F10). Card #1620
+  closed both: VFIO follows the PAM bank's read backing and maps only
+  read/write shadow banks writable, and the direct-kernel reset latch now
+  has a versioned section with a zero default for older snapshots.
+  F15, F16, F17 and F18 had no fix at the time of this review.
 - N-F1-ALLOWANCE. The bound of the F1 fix allows 1 GiB of sections beside
   RAM (`snapshot.rs:817`). The largest sections found are the Cirrus VRAM
   (4 MiB), the standard VGA VRAM and the virtio-gpu 2D resources (256 MiB of

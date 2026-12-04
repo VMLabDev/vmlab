@@ -12,7 +12,7 @@ use vmlab_hv_devices::{BarInfo, BusDevice, DeviceError, PciDevice, Snapshot};
 use crate::error::VmmError;
 
 const ALIAS: u64 = 0xc0000;
-const ALIAS_SIZE: usize = 0x40000;
+pub(crate) const ALIAS_SIZE: usize = 0x40000;
 
 /// The firmware debug port (0x402): each byte the guest writes is appended to
 /// the serial log, under that log's size cap.
@@ -65,6 +65,8 @@ pub fn pam_bank(index: usize) -> (u64, usize, usize, u8) {
 /// chipset stores such a write nowhere, so the next device read returns what
 /// the CPU reads.
 pub struct Pam {
+    // Unmap IOMMU banks before releasing their host mappings.
+    dma: Option<crate::vfio::PamDma>,
     shadow: GuestMemory,
     rom: GuestMemory,
     /// The memfd behind `shadow` (offset 0) and `rom` (offset `ALIAS_SIZE`),
@@ -166,6 +168,7 @@ impl Pam {
         crate::memory::dont_dump(&shadow)?;
         crate::memory::dont_dump(&smram)?;
         let pam = Self {
+            dma: None,
             shadow,
             rom,
             backing,
@@ -259,18 +262,39 @@ impl Pam {
         (0..13).try_for_each(|bank| self.map_device_bank(bank))
     }
 
+    fn read_backing(&self, attr: u8) -> &GuestMemory {
+        if attr & 1 != 0 {
+            &self.shadow
+        } else {
+            &self.rom
+        }
+    }
+
+    fn bank_host_address(&self, base: u64, attr: u8) -> Result<*mut u8, VmmError> {
+        self.read_backing(attr)
+            .get_host_address(GuestAddress(base))
+            .map_err(|e| VmmError::Memory(e.to_string()))
+    }
+
+    pub(crate) fn attach_dma(&mut self, mut dma: crate::vfio::PamDma) -> Result<(), VmmError> {
+        for (index, attr) in self.attributes.iter().copied().enumerate() {
+            let (base, _, _, _) = pam_bank(index);
+            dma.map_bank(index, self.bank_host_address(base, attr)? as u64, attr == 3)
+                .map_err(VmmError::Other)?;
+        }
+        self.dma = Some(dma);
+        Ok(())
+    }
+
+    pub(crate) fn detach_dma(&mut self) {
+        self.dma = None;
+    }
+
     fn map_bank(&self, index: usize, replace: bool) -> Result<(), VmmError> {
         let Some(vm) = &self.vm else { return Ok(()) };
         let (base, size, _, _) = pam_bank(index);
         let attr = self.attributes[index];
-        let backing = if attr & 1 != 0 {
-            &self.shadow
-        } else {
-            &self.rom
-        };
-        let ptr = backing
-            .get_host_address(GuestAddress(base))
-            .map_err(|e| VmmError::Memory(e.to_string()))?;
+        let ptr = self.bank_host_address(base, attr)?;
         let region = kvm_userspace_memory_region {
             slot: self.first_slot + index as u32,
             guest_phys_addr: base,
@@ -377,9 +401,19 @@ impl Pam {
             self.smram_open = open;
         }
         for i in 0..13 {
-            let (_, _, reg, shift) = pam_bank(i);
+            let (base, _, reg, shift) = pam_bank(i);
             let attr = (config[reg] >> shift) & 3;
             if attr != self.attributes[i] {
+                if self.dma.is_some() {
+                    let host = self.bank_host_address(base, attr)? as u64;
+                    // VFIO cannot split a bank between ROM reads and shadow
+                    // writes. Write-only shadow uses the ROM, read-only.
+                    self.dma
+                        .as_mut()
+                        .unwrap()
+                        .map_bank(i, host, attr == 3)
+                        .map_err(VmmError::Other)?;
+                }
                 self.attributes[i] = attr;
                 self.map_bank(i, true)?;
                 self.map_device_bank(i)?;
@@ -402,11 +436,7 @@ impl BusDevice for Pam {
             if addr >= 0x100000 {
                 continue;
             }
-            let memory = if self.attributes[bank] & 1 != 0 {
-                &self.shadow
-            } else {
-                &self.rom
-            };
+            let memory = self.read_backing(self.attributes[bank]);
             let _ = memory.read_slice(std::slice::from_mut(byte), GuestAddress(addr));
         }
     }
@@ -436,13 +466,11 @@ impl BusDevice for Pam {
 /// gets `Pam`'s device mapping of the shadow and no SMRAM at all: outside SMM
 /// 0xa0000-0xbffff is the VGA window, which is not memory a device can reach,
 /// so a device access there fails as one to an unmapped address does.
-///
-/// Returns the complete view without SMRAM, for a passed-through device.
 pub(crate) fn attach_firmware_memory(
     ram: &mut crate::memory::GuestRam,
     pam: &Pam,
     secure_smm: bool,
-) -> Result<GuestMemory, VmmError> {
+) -> Result<(), VmmError> {
     ram.device_mem = ram
         .device_mem
         .insert_region(pam.device_region())
@@ -451,14 +479,13 @@ pub(crate) fn attach_firmware_memory(
         .mem
         .insert_region(pam.shadow_region())
         .map_err(|e| VmmError::Memory(e.to_string()))?;
-    let without_smram = ram.mem.clone();
     if !secure_smm {
         ram.mem = ram
             .mem
             .insert_region(pam.smram_region())
             .map_err(|e| VmmError::Memory(e.to_string()))?;
     }
-    Ok(without_smram)
+    Ok(())
 }
 
 struct SmmWiring {
@@ -957,6 +984,65 @@ mod tests {
         assert_eq!(backing(&device, 0xf0000), [0x33; 512]);
         mch.restore_state(&state).unwrap();
         assert_eq!(backing(&device, 0xf0000), [0x22; 512]);
+    }
+
+    #[test]
+    fn vfio_dma_follows_pam_bank_backing_and_permissions() {
+        use crate::vfio::{PamDma, PamDmaContainer};
+        use std::collections::BTreeMap;
+        use vfio_bindings::bindings::vfio::{
+            VFIO_DMA_MAP_FLAG_READ, VFIO_DMA_MAP_FLAG_WRITE, vfio_iommu_type1_dma_map,
+        };
+
+        #[derive(Default)]
+        struct FakeContainer(Mutex<BTreeMap<u64, (u64, u64, u32)>>);
+
+        impl PamDmaContainer for FakeContainer {
+            fn map(&self, request: &vfio_iommu_type1_dma_map) -> Result<(), String> {
+                assert!(
+                    self.0
+                        .lock()
+                        .insert(request.iova, (request.size, request.vaddr, request.flags))
+                        .is_none()
+                );
+                Ok(())
+            }
+
+            fn unmap(&self, base: u64, size: usize) -> Result<(), String> {
+                assert_eq!(self.0.lock().remove(&base).unwrap().0, size as u64);
+                Ok(())
+            }
+        }
+
+        let (_, mut mch, _) = pc_with_isa_dma();
+        let fake = Arc::new(FakeContainer::default());
+        mch.pam
+            .lock()
+            .attach_dma(PamDma::new(fake.clone()))
+            .unwrap();
+        let host =
+            |memory: &GuestMemory| memory.get_host_address(GuestAddress(0xf0000)).unwrap() as u64;
+        let (rom, shadow) = {
+            let pam = mch.pam.lock();
+            (host(&pam.rom), host(&pam.shadow))
+        };
+        let read = VFIO_DMA_MAP_FLAG_READ;
+        let read_write = read | VFIO_DMA_MAP_FLAG_WRITE;
+        assert_eq!(fake.0.lock().len(), 13);
+        assert!(!fake.0.lock().contains_key(&0xa0000));
+        assert_eq!(fake.0.lock()[&0xf0000], (0x10000, rom, read));
+        for (attr, expected_host, flags) in [
+            (3, shadow, read_write),
+            (1, shadow, read),
+            (2, rom, read),
+            (0, rom, read),
+        ] {
+            mch.config_write(0x58 / 4, 1, &[attr << 4]);
+            assert!(mch.error.is_none());
+            assert_eq!(fake.0.lock()[&0xf0000], (0x10000, expected_host, flags));
+        }
+        drop(mch);
+        assert!(fake.0.lock().is_empty());
     }
 
     /// Review vmm-core-2 F3: the chipset stores a device write to a

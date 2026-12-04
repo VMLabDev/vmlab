@@ -186,6 +186,93 @@ struct Domain {
     container: Arc<VfioContainer>,
     memory: GuestMemory,
     mapped: Mutex<bool>,
+    pam: Option<Arc<Mutex<crate::q35::Pam>>>,
+}
+
+pub(crate) trait PamDmaContainer: Send + Sync {
+    fn map(&self, request: &vfio_iommu_type1_dma_map) -> Result<(), String>;
+    fn unmap(&self, base: u64, size: usize) -> Result<(), String>;
+}
+
+impl PamDmaContainer for VfioContainer {
+    fn map(&self, request: &vfio_iommu_type1_dma_map) -> Result<(), String> {
+        // VFIO_IOMMU_MAP_DMA is _IO(';', 100 + 13). The crate's map
+        // helper always requests write access, so supply the flags here.
+        // SAFETY: Pam retains the page-aligned ROM and shadow mmaps
+        // through unmap, and the kernel copies this request on entry.
+        let result = unsafe {
+            libc::ioctl(
+                self.as_raw_fd(),
+                (u64::from(VFIO_TYPE) << 8 | u64::from(VFIO_BASE + 13)) as libc::c_ulong,
+                request,
+            )
+        };
+        if result < 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(())
+    }
+
+    fn unmap(&self, base: u64, size: usize) -> Result<(), String> {
+        self.vfio_dma_unmap(base, size).map_err(|e| e.to_string())
+    }
+}
+
+pub(crate) struct PamDma {
+    container: Arc<dyn PamDmaContainer>,
+    banks: [Option<(u64, bool)>; 13],
+}
+
+impl PamDma {
+    pub(crate) fn new(container: Arc<dyn PamDmaContainer>) -> Self {
+        Self {
+            container,
+            banks: [None; 13],
+        }
+    }
+
+    pub(crate) fn map_bank(
+        &mut self,
+        index: usize,
+        host: u64,
+        writable: bool,
+    ) -> Result<(), String> {
+        let (base, size, _, _) = crate::q35::pam_bank(index);
+        let current = &mut self.banks[index];
+        if *current == Some((host, writable)) {
+            return Ok(());
+        }
+        if current.is_some() {
+            self.container
+                .unmap(base, size)
+                .map_err(|e| format!("unmapping VFIO PAM bank {base:#x}: {e}"))?;
+            *current = None;
+        }
+        self.container
+            .map(&vfio_iommu_type1_dma_map {
+                argsz: std::mem::size_of::<vfio_iommu_type1_dma_map>() as u32,
+                flags: VFIO_DMA_MAP_FLAG_READ | if writable { VFIO_DMA_MAP_FLAG_WRITE } else { 0 },
+                vaddr: host,
+                iova: base,
+                size: size as u64,
+            })
+            .map_err(|e| format!("mapping VFIO PAM bank {base:#x}: {e}"))?;
+        *current = Some((host, writable));
+        Ok(())
+    }
+}
+
+impl Drop for PamDma {
+    fn drop(&mut self) {
+        for (index, bank) in self.banks.iter().enumerate() {
+            let (base, size, _, _) = crate::q35::pam_bank(index);
+            if bank.is_some()
+                && let Err(error) = self.container.unmap(base, size)
+            {
+                log::error!("unmapping VFIO PAM bank {base:#x}: {error}");
+            }
+        }
+    }
 }
 
 /// What the locked-memory limit allows for a guest that needs `need` bytes
@@ -243,11 +330,11 @@ fn ensure_memlock(need: u64) -> Result<(), String> {
 }
 
 impl Domain {
-    fn map(&self) -> Result<(), String> {
+    fn map(&self, pam_bytes: u64) -> Result<(), String> {
         let mut mapped = self.mapped.lock();
         if !*mapped {
             use vm_memory::{GuestMemoryBackend, GuestMemoryRegion};
-            ensure_memlock(self.memory.iter().map(|region| region.len()).sum())?;
+            ensure_memlock(self.memory.iter().map(|region| region.len()).sum::<u64>() + pam_bytes)?;
             // SAFETY: Domain retains RAM through DMA unmap in Drop.
             unsafe { self.container.vfio_map_guest_memory(&self.memory) }
                 .map_err(|e| format!("VFIO guest DMA map: {e}"))?;
@@ -259,6 +346,9 @@ impl Domain {
 
 impl Drop for Domain {
     fn drop(&mut self) {
+        if let Some(pam) = &self.pam {
+            pam.lock().detach_dma();
+        }
         if *self.mapped.get_mut()
             && let Err(error) = self.container.vfio_unmap_guest_memory(&self.memory)
         {
@@ -648,6 +738,7 @@ pub(crate) fn build(
     desc: &MachineDescription,
     kvm: &crate::kvm::KvmVm,
     memory: &GuestMemory,
+    pam: Option<Arc<Mutex<crate::q35::Pam>>>,
 ) -> Result<Vec<Arc<Mutex<AssignedDevice>>>, String> {
     if desc.vfio.is_empty() {
         return Ok(Vec::new());
@@ -675,6 +766,7 @@ pub(crate) fn build(
         container: Arc::new(VfioContainer::new(Some(handle)).map_err(|e| e.to_string())?),
         memory: memory.clone(),
         mapped: Mutex::new(false),
+        pam,
     });
     let mut devices = Vec::new();
     for (description, path) in desc.vfio.iter().zip(paths) {
@@ -756,7 +848,16 @@ pub(crate) fn build(
     }
     // Every assigned function is reset with bus mastering disabled before
     // publishing any guest RAM in their shared IOMMU domain.
-    domain.map()?;
+    domain.map(if domain.pam.is_some() {
+        crate::q35::ALIAS_SIZE as u64
+    } else {
+        0
+    })?;
+    if let Some(pam) = &domain.pam {
+        pam.lock()
+            .attach_dma(PamDma::new(domain.container.clone()))
+            .map_err(|e| e.to_string())?;
+    }
     Ok(devices)
 }
 
