@@ -124,12 +124,22 @@ impl Watchdog {
     fn update(&mut self, reset: bool) -> bool {
         let now = (self.counter)();
         let mut bite = false;
-        for set in &mut self.sets {
+        for (index, set) in self.sets.iter_mut().enumerate() {
             if set.expired(now) {
                 if set.ctrl & CTRL_IRQ_EN != 0 {
                     set.ctrl |= CTRL_IRQ_STATUS;
                 }
-                bite |= set.ctrl & CTRL_RESET_EN != 0;
+                if set.ctrl & CTRL_RESET_EN != 0 {
+                    if reset {
+                        log::debug!(
+                            "watchdog set {index} expired at tick {now}: count {}, alarm {}, last count write at {}",
+                            set.count(now),
+                            set.alarm,
+                            set.since
+                        );
+                    }
+                    bite = true;
+                }
             }
         }
         let level = self
@@ -177,6 +187,7 @@ impl Watchdog {
             }
             _ => return,
         }
+        log::trace!("watchdog write at tick {now}: {offset:#x} = {value:#x}");
         self.update(false);
     }
 }

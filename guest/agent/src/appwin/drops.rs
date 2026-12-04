@@ -163,6 +163,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_out_of_order_answer_leaves_pending_drops_in_order() {
+        let mut pending = PendingDrops::default();
+        pending.push(1, vec!["first".into()]);
+        pending.push(2, vec!["second".into()]);
+
+        assert!(!pending.answered(2));
+        assert!(pending.answered(1));
+        assert!(pending.answered(2));
+        assert!(!pending.answered(2));
+    }
+
+    #[test]
     fn helper_exit_replies_to_three_unanswered_drops_and_cleans_their_files() {
         let mut pending = PendingDrops::default();
         pending.push(1, vec!["already-dropped".into()]);

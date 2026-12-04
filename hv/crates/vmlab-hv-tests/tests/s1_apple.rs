@@ -2595,8 +2595,8 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
         &mut machine,
         &mut serial,
         &mut n,
-        "(i=0; while true; do i=$((i+1)); echo $i > /next; mv /next /count; \
-         dd if=/dev/urandom of=/load.bin bs=64k count=4 conv=fsync 2>/dev/null; done) & \
+        "(bytes=0; while dd if=/dev/urandom of=/load.bin bs=64k count=4 conv=fsync 2>/dev/null; \
+         do bytes=$((bytes+262144)); echo $bytes > /next && mv /next /count || exit 1; done) & \
          echo $! > /tmp/loop; echo before > /mark; sync",
     );
     let outcome = machine
@@ -2624,7 +2624,10 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
         &mut machine,
         &mut serial,
         &mut n,
-        "cat /mark; a=$(cat /count); sleep 1; b=$(cat /count); [ \"$b\" -gt \"$a\" ] && echo the loop runs on",
+        "cat /mark; a=$(cat /count 2>/dev/null || echo 0); pid=$(cat /tmp/loop); \
+         while kill -0 \"$pid\" 2>/dev/null; do \
+         b=$(cat /count 2>/dev/null || echo 0); \
+         if [ \"$b\" -gt \"$a\" ]; then echo the loop runs on; break; fi; sleep 0.1; done",
     );
     eprintln!("== after the load ==\n{back}");
     assert!(
@@ -2669,7 +2672,7 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
         })
         .map(String::from)
         .collect();
-    assert!(failed.is_empty(), "{failed:#?}");
+    assert!(failed.is_empty(), "{failed:#?}\n{}", machine.diagnostics());
     let complaints = hv_complaints(&machine);
     assert!(complaints.is_empty(), "{complaints:#?}");
     eprintln!("== serial ==\n{}", machine.serial());

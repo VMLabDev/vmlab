@@ -280,6 +280,49 @@ cannot show are named with their reason.
     polled while a snapshot operation holds the machine. Test:
     `apple::tests::the_watchdog_does_not_bite_while_a_snapshot_operation_has_the_machine`.
 
+## Four host CPUs (#1598)
+
+On helios, `taskset -c 24-27` pinned the Z16 acceptance process and its
+8-vCPU Apple M1 guest to four host CPUs. Both the #1592 baseline binary
+and a release build of `772298ea8` reproduced the reset on the cached
+Fedora disk from #1517. GRUB selected Fedora, then m1n1 started again
+before Linux printed its first line. The first reset was 78.83 s after
+the baseline's boot-stage log and 82.16 s after the traced build's.
+The traced run started at a host one-minute load average of 35.46.
+
+The T8103 system watchdog is the second register set at
+`0x2_3d2b_0000`. On the traced boot, CPU 0 wrote the following:
+
+| Event | Machine tick | Register offset | Value |
+|---|---:|---:|---:|
+| m1n1 disabled the boot watchdog | 891,614 | `0x1c` | 0 |
+| U-Boot reset the count | 21,502,443 | `0x10` | 0 |
+| U-Boot set a 60 s compare | 21,503,056 | `0x14` | 1,440,000,000 |
+| U-Boot enabled reset | 21,503,181 | `0x1c` | 4 |
+| U-Boot's last feed before the reset | 531,014,115 | `0x10` | 0 |
+
+The device received 18 feeds after U-Boot armed it. Its next reset was
+at tick 1,971,042,070, with the count at 1,440,027,955, 27,955 ticks
+(1.165 ms) past the programmed alarm. The last feed and the bite were
+60.001 s apart in both machine ticks and the host log timestamps.
+
+m1n1 v1.9.9 calls `wdt_disable` during initialization and leaves the
+watchdog disabled for the handoff. U-Boot 2025.10 enables the hardware
+watchdog and services it through the cyclic scheduler, with a nominal
+1 s interval. The EFI loader checks timers and calls that scheduler
+cooperatively, for example after a disk operation returns. GRUB's
+pre-Linux boot path went a full machine minute without another feed.
+The register trace does not identify the exact operation that kept
+the firmware from servicing it.
+
+The watchdog and the ARM physical counter both read the same 24 MHz
+`MachineClock`. It follows monotonic host time while the VM is running
+and stops when paused. The watchdog received the feeds and expired at
+the programmed guest-clock deadline. The device's timing and reset
+behavior stay as specified. To reproduce the register trace, set
+`VMLAB_HV_LOG=warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::wdt=trace`
+when running the pinned Z16 acceptance test.
+
 ## The gate
 
 `ci::hv-gate` builds the Fedora disk in its cache (`asahi-g1.sh` with the
