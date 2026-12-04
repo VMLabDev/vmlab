@@ -724,7 +724,7 @@ pub(crate) async fn global_lease(
     supervisor: &Path,
     name: &str,
     mac: MacAddr,
-    claimed: Ipv4Addr,
+    claimed: Option<Ipv4Addr>,
 ) -> Result<Option<Ipv4Addr>> {
     let client = crate::proto::client::SupClient::connect(supervisor)
         .await

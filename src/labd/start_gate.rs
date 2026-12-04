@@ -141,7 +141,7 @@ impl StartGate {
     }
 
     /// `name`'s lock, waiting for a start of it that is under way. A stop
-    /// takes and drops it before it stops the machine; a destroy keeps it
+    /// holds it through the machine stop; a destroy keeps it
     /// until the disks are removed.
     pub(super) async fn hold(&self, name: &str) -> OwnedMutexGuard<()> {
         self.lock_of(name).lock_owned().await
