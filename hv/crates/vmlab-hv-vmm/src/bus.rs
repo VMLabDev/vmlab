@@ -94,6 +94,24 @@ impl IoBus {
         }
     }
 
+    /// Read a batch of accesses to a single FIFO port (e.g. REP INSW).
+    pub fn read_fifo(&self, port: u16, data: &mut [u8]) {
+        let port = u64::from(port);
+        if let Some(region) = self.region(port, 1) {
+            region.dev.lock().read(port - region.base, data);
+        } else {
+            data.fill(0xff);
+        }
+    }
+
+    /// Write a batch of accesses to a single FIFO port (e.g. REP OUTSW).
+    pub fn write_fifo(&self, port: u16, data: &[u8]) {
+        let port = u64::from(port);
+        if let Some(region) = self.region(port, 1) {
+            region.dev.lock().write(port - region.base, data);
+        }
+    }
+
     fn region(&self, port: u64, len: usize) -> Option<&Region> {
         let end = port + len as u64;
         self.regions.iter().find(|r| {
@@ -252,6 +270,17 @@ mod tests {
         let mut data = [0; 4];
         bus.read(0x77, &mut data);
         assert_eq!(data, [1, 0xff, 3, 4]);
+    }
+
+    #[test]
+    fn io_fifo_batch_stays_on_one_device() {
+        let mut bus = IoBus::new();
+        bus.register(0x1f0, 8, scratch()).unwrap();
+        let written = [0x5a; 16];
+        bus.write_fifo(0x1f0, &written);
+        let mut read = [0; 16];
+        bus.read_fifo(0x1f0, &mut read);
+        assert_eq!(read, written);
     }
 
     #[test]

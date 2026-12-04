@@ -1163,7 +1163,7 @@ impl VmShared {
 
     fn dispatch_io_read(&self, port: u16, data: &mut [u8]) {
         if matches!(port, 0x1f0 | 0x170) {
-            self.io_bus.lock().read(port, data);
+            self.io_bus.lock().read_fifo(port, data);
             return;
         }
         if self.chipset.lock().is_none() && data.len() == 1 && matches!(port, 0xcf9 | 0x64) {
@@ -1206,7 +1206,7 @@ impl VmShared {
             self.advance_serials(None);
         }
         if matches!(port, 0x1f0 | 0x170) {
-            self.io_bus.lock().write(port, data);
+            self.io_bus.lock().write_fifo(port, data);
             return;
         }
         if self.chipset.lock().is_none() && data.len() == 1 {
