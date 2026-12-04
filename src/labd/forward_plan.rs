@@ -23,7 +23,7 @@
 //! block declares as `bind`, else loopback, and `127.0.0.1` under
 //! worktree isolation whatever it declares (§21.4).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::Ipv4Addr;
 
 use crate::config::model::{Lab, MacAddr, Proto, forward_binds_overlap};
@@ -120,6 +120,8 @@ pub struct ForwardPlan {
     pub rules: Vec<ForwardRule>,
     pub skipped: Vec<Skip>,
     pub conflicts: Vec<HostPortConflict>,
+    /// Forward targets that have a NIC on the segment and need its lease.
+    pub missing_leases: BTreeSet<(String, String)>,
 }
 
 /// What the running network knows about the lab's machines: which address
@@ -150,11 +152,6 @@ impl Observed {
         self.macs
             .get(&(machine.to_string(), segment.to_string()))
             .copied()
-    }
-
-    /// Whether any NIC of `machine` holds a lease.
-    pub fn has_lease(&self, machine: &str) -> bool {
-        self.leases.keys().any(|(m, _)| m == machine)
     }
 }
 
@@ -352,6 +349,8 @@ fn push(plan: &mut ForwardPlan, inputs: &ForwardInputs, draft: Draft) {
         return;
     }
     let Some(guest_ip) = inputs.observed.lease(&draft.machine, &draft.segment) else {
+        plan.missing_leases
+            .insert((draft.machine.clone(), draft.segment.clone()));
         plan.skipped.push(Skip {
             what: format!("\"{}\": {}", draft.machine, draft.source.describe()),
             why: format!(
