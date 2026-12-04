@@ -249,7 +249,8 @@ fn the_functions_bar_and_its_message_interrupt_reach_the_cpu() {
     write(&mut h.ecam, function(0x5c), DOORBELL);
     write(&mut h.ecam, function(0x60), 0);
     write(&mut h.ecam, function(0x64), 5);
-    write(&mut h.ecam, function(0x58), 0x0001_0000 | read(&mut h.ecam, function(0x58)));
+    let control = read(&mut h.ecam, function(0x58));
+    write(&mut h.ecam, function(0x58), 0x0001_0000 | control);
     write(&mut h.window, offset + tg3::MSGINT_MODE as u64, tg3::MSGINT_MODE_ENABLE);
     write(&mut h.window, offset + tg3::HOSTCC_STATUS_BLK_HOST_ADDR as u64 + 4, 0x1000);
     write(&mut h.window, offset + tg3::MISC_HOST_CTRL as u64, 0x200);
