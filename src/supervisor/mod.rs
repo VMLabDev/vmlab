@@ -1209,6 +1209,10 @@ impl Handler<SupRequest> for SupervisorHandler {
                 Ok(json!(true))
             }
             SupRequest::GlobalList {} => Ok(json!(sup.globals.list().await)),
+            SupRequest::GlobalLease { name, mac, claimed } => {
+                let held = sup.globals.vouched(&name, mac, claimed).await?;
+                Ok(json!({"ip": held}))
+            }
             SupRequest::UsbList {} => Ok(json!(sup.usb_list().await?)),
             SupRequest::GpuKeepAwake { gpu, address } => {
                 let pid = sup.keepers.ensure(&gpu, &address).await?;
@@ -1327,6 +1331,34 @@ impl Handler<SupRequest> for SupervisorHandler {
             }
         }
     }
+}
+
+/// A supervisor serving `globals` on `sock`, with the production dispatch,
+/// for tests outside this module that need one answering a lab daemon.
+#[cfg(test)]
+pub(crate) async fn serve_for_test(
+    sock: &std::path::Path,
+    globals: Arc<GlobalSegments>,
+) -> crate::proto::server::Server<SupRequest> {
+    let (events, _) = tokio::sync::broadcast::channel(64);
+    let sup = Arc::new(Supervisor {
+        registry: Mutex::new(Registry::default()),
+        events,
+        globals,
+        ensure_locks: Mutex::new(std::collections::HashMap::new()),
+        template_ops: templates::TemplateOps::default(),
+        shutting_down: std::sync::atomic::AtomicBool::new(false),
+        keepers: keepawake::Keepers::default(),
+    });
+    crate::proto::server::Server::<SupRequest>::bind(
+        sock,
+        Arc::new(SupervisorHandler {
+            sup,
+            tasks: Arc::new(crate::lifecycle::TaskGroup::new()),
+        }),
+    )
+    .await
+    .expect("bind the test supervisor")
 }
 
 #[cfg(test)]
