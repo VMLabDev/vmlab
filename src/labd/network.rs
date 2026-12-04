@@ -736,7 +736,7 @@ pub(crate) async fn global_lease(
             claimed,
         })
         .await
-        .map_err(|e| anyhow::anyhow!("global.lease: {e}"))?;
+        .context("global.lease")?;
     match &resp["ip"] {
         serde_json::Value::Null => Ok(None),
         ip => ip
