@@ -1,8 +1,18 @@
 //! The portable heart of the agent: one reader loop decodes frames off the
-//! virtio port and dispatches them; a session table maps channel ids to live
+//! virtio port, answers the host's pings and hellos itself ([`Mux::triage`]),
+//! and hands everything else, in order, to one dispatcher thread
+//! ([`Mux::dispatch`]); a session table maps channel ids to live
 //! terminals / execs / transfers; a single writer thread owns port writes
 //! (virtio-serial writes block while no host client is attached — see
 //! `guest/cinit/src/ctl.rs` for the original discussion of that quirk).
+//!
+//! The split keeps the agent answering while a request is slow (#1614). An
+//! open spawns a process and may log a user on, a close may wait for what it
+//! ends, and on a starved guest (a Windows clone in OOBE, a loaded host) one
+//! of those takes longer than the host waits for a pong. When the reader did
+//! that work itself, the agent missed the pings and the next hello: the host
+//! took it for gone, dropped the connection with every session on it, and
+//! held off reconnecting, so a stall of seconds read as minutes of silence.
 //!
 //! Flow control: guest→host payloads consume per-channel [`Credit`] granted
 //! by host `window_adjust` messages; host→guest payloads are drained through
@@ -11,7 +21,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -231,6 +241,12 @@ struct Session {
 pub struct Mux {
     inner: Arc<MuxInner>,
     channel: Option<Channel>,
+    /// The host connection this handle speaks for ([`MuxInner::generation`]),
+    /// or `None` for the agent itself (pongs, hellos, clipboard pushes),
+    /// which speaks to whichever host is there. A pinned handle sends nothing
+    /// once a newer hello has been answered: its replies were for a host that
+    /// is gone, and channel ids start again at 1 on the new connection.
+    generation: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -273,6 +289,23 @@ struct MuxInner {
     instance: String,
     /// Live shared-app sessions (PRD §20), which `open_app_conn` looks up.
     apps: Apps,
+    /// Counts the hellos the reader has answered: which host connection the
+    /// agent serves now. Work queued for an earlier one is dropped.
+    generation: AtomicU64,
+}
+
+/// What the port reader leaves to the dispatcher thread, in the order it read
+/// it, each item tagged with the host connection it came on.
+pub enum Work {
+    /// A control message other than a ping or a hello.
+    Msg(u64, HostMsg),
+    /// A data frame for a session.
+    Data(u64, Frame),
+    /// What a hello does besides its reply: end everything the earlier host
+    /// connection had open.
+    Rehandshake,
+    /// The port connection was reset under the reader and bytes were lost.
+    Reset(u64, String),
 }
 
 /// What the handshake says this agent is: the build stamp
@@ -379,11 +412,13 @@ impl Mux {
         });
         Mux {
             channel: None,
+            generation: None,
             inner: Arc::new(MuxInner {
                 out,
                 sessions: Mutex::new(HashMap::new()),
                 instance: new_instance(),
                 apps: Apps::default(),
+                generation: AtomicU64::new(0),
             }),
         }
     }
@@ -399,10 +434,34 @@ impl Mux {
         Self {
             inner: self.inner.clone(),
             channel: Some(Channel::new(id)),
+            generation: Some(self.generation.unwrap_or_else(|| self.current_generation())),
         }
     }
 
+    fn current_generation(&self) -> u64 {
+        self.inner.generation.load(Ordering::SeqCst)
+    }
+
+    /// This handle, speaking for host connection `generation` only.
+    fn pinned(&self, generation: u64) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            channel: self.channel.clone(),
+            generation: Some(generation),
+        }
+    }
+
+    /// Whether this handle speaks for a host connection that a newer hello
+    /// has replaced.
+    fn stale(&self) -> bool {
+        self.generation
+            .is_some_and(|generation| generation != self.current_generation())
+    }
+
     fn send(&self, bytes: Vec<u8>) {
+        if self.stale() {
+            return;
+        }
         let frame = Outbound {
             bytes,
             cancelled: self.channel.as_ref().map(|c| c.cancelled.clone()),
@@ -659,27 +718,8 @@ impl Mux {
                 proto_version,
                 token,
             } => {
-                // Fresh host handshake: whatever the previous host connection
-                // had open is gone, its metrics subscription included — a
-                // new host that never subscribed must not receive samples.
-                self.remove_all();
-                crate::metrics::release(self);
-                if proto_version != PROTO_VERSION {
-                    self.send_error(
-                        None,
-                        format!(
-                            "protocol mismatch: host speaks v{proto_version}, agent v{PROTO_VERSION}"
-                        ),
-                    );
-                }
-                self.send_ctrl(&AgentMsg::Hello {
-                    proto_version: PROTO_VERSION,
-                    agent_version: AGENT_VERSION.to_string(),
-                    os: platform.os().to_string(),
-                    features: platform.features(),
-                    token,
-                    instance: Some(self.inner.instance.clone()),
-                });
+                self.rehandshake();
+                self.answer_hello(proto_version, token, platform);
             }
             // Everything a person invokes carries the machine's declared
             // login (PRD §19.2); an open with no `logon` is vmlab's own
@@ -835,9 +875,97 @@ impl Mux {
             HostMsg::OpenAppConn { id, app } => crate::app::open_conn(self, id, app),
             HostMsg::WindowAdjust { id, bytes } => self.grant(id, bytes),
             HostMsg::Close { id } => self.remove(id),
-            HostMsg::Ping => self.send_ctrl(&AgentMsg::Pong {
-                instance: Some(self.inner.instance.clone()),
-            }),
+            HostMsg::Ping => self.pong(),
+        }
+    }
+
+    fn pong(&self) {
+        self.send_ctrl(&AgentMsg::Pong {
+            instance: Some(self.inner.instance.clone()),
+        });
+    }
+
+    /// Fresh host handshake: whatever the previous host connection had open
+    /// is gone, its metrics subscription included — a new host that never
+    /// subscribed must not receive samples.
+    fn rehandshake(&self) {
+        self.remove_all();
+        crate::metrics::release(self);
+    }
+
+    fn answer_hello(&self, proto_version: u32, token: String, platform: &dyn Platform) {
+        if proto_version != PROTO_VERSION {
+            self.send_error(
+                None,
+                format!("protocol mismatch: host speaks v{proto_version}, agent v{PROTO_VERSION}"),
+            );
+        }
+        self.send_ctrl(&AgentMsg::Hello {
+            proto_version: PROTO_VERSION,
+            agent_version: AGENT_VERSION.to_string(),
+            os: platform.os().to_string(),
+            features: platform.features(),
+            token,
+            instance: Some(self.inner.instance.clone()),
+        });
+    }
+
+    /// The port reader's look at one frame. A ping is answered here, and a
+    /// hello's reply goes out here, so neither waits behind a slow request
+    /// on the dispatcher: the host keeps a connection the agent still
+    /// serves, and a new connection handshakes. A hello also starts a new
+    /// host connection, so the replies still owed to the old one are
+    /// dropped. Everything else is returned for [`dispatch`](Self::dispatch),
+    /// which takes the items in the order this returns them.
+    pub fn triage(&self, frame: Frame, platform: &dyn Platform) -> Option<Work> {
+        let generation = self.current_generation();
+        if frame.kind != FrameKind::Ctrl {
+            return Some(Work::Data(generation, frame));
+        }
+        match serde_json::from_slice::<HostMsg>(&frame.payload) {
+            Ok(HostMsg::Ping) => {
+                self.pong();
+                None
+            }
+            Ok(HostMsg::Hello {
+                proto_version,
+                token,
+            }) => {
+                self.inner.generation.fetch_add(1, Ordering::SeqCst);
+                self.answer_hello(proto_version, token, platform);
+                Some(Work::Rehandshake)
+            }
+            Ok(msg) => Some(Work::Msg(generation, msg)),
+            Err(e) => {
+                self.send_error(None, format!("bad ctl message: {e}"));
+                None
+            }
+        }
+    }
+
+    /// The port connection was reset under the reader: the work that fails
+    /// the sessions open on it, in order with the frames read before.
+    pub fn reset_work(&self, reason: String) -> Work {
+        Work::Reset(self.current_generation(), reason)
+    }
+
+    /// The dispatcher's half of [`triage`](Self::triage). Work for a host
+    /// connection that a newer hello replaced is dropped, ending every
+    /// session it would have opened: the rehandshake queued with that hello
+    /// ends the ones already open.
+    pub fn dispatch(&self, work: Work, platform: &dyn Platform) {
+        match work {
+            Work::Rehandshake => self.rehandshake(),
+            Work::Msg(generation, msg) if generation == self.current_generation() => {
+                self.pinned(generation).handle_msg(msg, platform);
+            }
+            Work::Data(generation, frame) if generation == self.current_generation() => {
+                self.pinned(generation).handle_frame(frame, platform);
+            }
+            Work::Reset(generation, reason) if generation == self.current_generation() => {
+                self.pinned(generation).reset(&reason);
+            }
+            Work::Msg(..) | Work::Data(..) | Work::Reset(..) => {}
         }
     }
 }
@@ -1013,6 +1141,87 @@ mod tests {
                 instance: Some(handshook)
             }
         );
+    }
+
+    fn ctrl_frame(msg: &HostMsg) -> Frame {
+        Frame {
+            kind: FrameKind::Ctrl,
+            channel: 0,
+            payload: serde_json::to_vec(msg).unwrap(),
+        }
+    }
+
+    fn hello(token: &str) -> Frame {
+        ctrl_frame(&HostMsg::Hello {
+            proto_version: PROTO_VERSION,
+            token: token.into(),
+        })
+    }
+
+    fn hello_token(msg: AgentMsg) -> String {
+        match msg {
+            AgentMsg::Hello { token, .. } => token,
+            other => panic!("expected hello, got {other:?}"),
+        }
+    }
+
+    /// **A ping is answered while the dispatcher is busy** (#1614). The
+    /// request before it is never dispatched here, as if its open were still
+    /// spawning a process on a starved guest; the pong goes out regardless,
+    /// so the host keeps the connection and its sessions.
+    #[test]
+    fn a_ping_is_answered_while_the_dispatcher_is_busy() {
+        let (mux, mut cap) = capture_mux();
+        let platform = TestPlatform::new();
+        let held = mux.triage(ctrl_frame(&HostMsg::OsInfo), &platform);
+        assert!(matches!(held, Some(Work::Msg(_, HostMsg::OsInfo))));
+        assert!(mux.triage(ctrl_frame(&HostMsg::Ping), &platform).is_none());
+        assert!(matches!(cap.ctrl(), AgentMsg::Pong { instance: Some(_) }));
+        // The held request is answered once the dispatcher gets to it.
+        mux.dispatch(held.unwrap(), &platform);
+        assert!(matches!(cap.ctrl(), AgentMsg::OsInfo { .. }));
+    }
+
+    /// **A hello is answered at once, and what the old host was owed is
+    /// dropped** (#1614). A host that gave up on a stuck agent connects
+    /// again; its hello must not wait behind the old connection's work, and
+    /// nothing of that work may reach the new host, whose channel ids start
+    /// again at 1.
+    #[test]
+    fn a_hello_is_answered_at_once_and_drops_what_the_old_host_was_owed() {
+        let (mux, mut cap) = capture_mux();
+        let platform = TestPlatform::new();
+        let first = mux.triage(hello("tok-1"), &platform).unwrap();
+        mux.dispatch(first, &platform);
+        assert_eq!(hello_token(cap.ctrl()), "tok-1");
+
+        // The old connection: an open session, and a request still queued.
+        let ended = Arc::new(AtomicBool::new(false));
+        let old = mux.for_channel(1);
+        let flag = ended.clone();
+        old.register(
+            1,
+            None,
+            Some(Box::new(move || flag.store(true, Ordering::SeqCst))),
+        )
+        .unwrap();
+        let queued = mux.triage(ctrl_frame(&HostMsg::OsInfo), &platform).unwrap();
+
+        let rehandshake = mux.triage(hello("tok-2"), &platform).unwrap();
+        assert_eq!(hello_token(cap.ctrl()), "tok-2");
+        // The old session's late output, and the old request, go nowhere.
+        old.send_ctrl(&AgentMsg::Opened { id: 1 });
+        mux.dispatch(queued, &platform);
+        cap.assert_silent();
+        // The rehandshake ends what the old host had open.
+        assert!(!ended.load(Ordering::SeqCst));
+        mux.dispatch(rehandshake, &platform);
+        assert!(ended.load(Ordering::SeqCst));
+
+        // The new host is served.
+        let asked = mux.triage(ctrl_frame(&HostMsg::OsInfo), &platform).unwrap();
+        mux.dispatch(asked, &platform);
+        assert!(matches!(cap.ctrl(), AgentMsg::OsInfo { .. }));
     }
 
     #[test]
