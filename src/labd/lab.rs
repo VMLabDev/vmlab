@@ -10860,15 +10860,12 @@ lab "t" {
         let tracked = lab.machine_forwards.lock().await;
         assert_eq!(tracked["victim"].len(), 1);
         assert_eq!(tracked["victim"][0].guest_ip, victim_ip);
-        assert!(
-            tracked
-                .get("rogue")
-                .into_iter()
-                .flatten()
-                .all(|f| f.guest_ip == rogue_ip),
-            "rogue's forward targets an address it does not hold: {:?}",
-            tracked.get("rogue")
-        );
+        for forward in tracked.get("rogue").into_iter().flatten() {
+            assert_eq!(
+                forward.guest_ip, rogue_ip,
+                "rogue's forward targets an address it does not hold"
+            );
+        }
         // What a connection through `victim`'s forward is framed to.
         assert_eq!(
             engine.guest_mac(victim_ip),
