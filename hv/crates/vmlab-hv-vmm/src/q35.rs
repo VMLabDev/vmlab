@@ -404,15 +404,11 @@ impl Pam {
             let (base, _, reg, shift) = pam_bank(i);
             let attr = (config[reg] >> shift) & 3;
             if attr != self.attributes[i] {
-                if self.dma.is_some() {
-                    let host = self.bank_host_address(base, attr)? as u64;
+                let host = self.bank_host_address(base, attr)? as u64;
+                if let Some(dma) = &mut self.dma {
                     // VFIO cannot split a bank between ROM reads and shadow
                     // writes. Write-only shadow uses the ROM, read-only.
-                    self.dma
-                        .as_mut()
-                        .unwrap()
-                        .map_bank(i, host, attr == 3)
-                        .map_err(VmmError::Other)?;
+                    dma.map_bank(i, host, attr == 3).map_err(VmmError::Other)?;
                 }
                 self.attributes[i] = attr;
                 self.map_bank(i, true)?;
