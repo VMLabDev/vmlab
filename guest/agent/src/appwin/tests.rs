@@ -8,20 +8,29 @@ use super::region::*;
 use super::tracker::{Change, NO_WINDOW_AFTER, Seen, Tracker};
 
 #[test]
-fn capture_retry_expires_two_seconds_after_the_first_failure() {
+fn capture_retry_needs_both_the_time_and_the_tries() {
+    use super::{CAPTURE_RETRY_FOR, CAPTURE_RETRY_TRIES, CaptureRetry, capture_retry};
     let first = Instant::now();
-    let deadline = first + Duration::from_secs(2);
-    assert_eq!(super::capture_retry_deadline(None, first), Some(deadline));
-    let pending = Some(deadline);
-    assert_eq!(
-        super::capture_retry_deadline(pending, deadline - Duration::from_millis(1)),
-        pending
+    let mut retry = capture_retry(None, first);
+    assert_eq!(retry, Some(CaptureRetry { first, tries: 1 }));
+    // Many tries in a short time: still retried.
+    for _ in 1..CAPTURE_RETRY_TRIES * 2 {
+        retry = capture_retry(retry, first + Duration::from_millis(500));
+        assert!(retry.is_some());
+    }
+    // A guest that stalled past the time with few tries: still retried.
+    let stalled = capture_retry(
+        Some(CaptureRetry { first, tries: 2 }),
+        first + CAPTURE_RETRY_FOR * 4,
     );
-    assert_eq!(super::capture_retry_deadline(pending, deadline), None);
-    assert_eq!(
-        super::capture_retry_deadline(pending, deadline + Duration::from_millis(250)),
-        None
-    );
+    assert_eq!(stalled, Some(CaptureRetry { first, tries: 3 }));
+    // Both the time and the tries: refused for good.
+    let last = Some(CaptureRetry {
+        first,
+        tries: CAPTURE_RETRY_TRIES - 1,
+    });
+    assert_eq!(capture_retry(last, first + CAPTURE_RETRY_FOR), None);
+    assert!(capture_retry(last, first + CAPTURE_RETRY_FOR - Duration::from_millis(1)).is_some());
 }
 
 const TABLE: u64 = 0x41000;
