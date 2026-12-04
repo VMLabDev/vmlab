@@ -499,11 +499,12 @@ pub fn sticky_bind(host: HostBinding, previous: Option<u16>) -> Vec<u16> {
 /// A forward the lab daemon installed, as it tracks it per machine: enough
 /// to tear it down, to report it in `vmlab status`, and to recognise its
 /// rule the next time the machine's forwards are installed.
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledForward {
     pub key: ForwardKey,
     /// The segment services' forward id while the listener is open.
     pub id: Option<u64>,
+    /// The supervisor owns this listener for the life of its control connection.
+    pub supervisor: Option<crate::proto::client::SupClient>,
     /// The host address it listens on.
     pub bind: Ipv4Addr,
     /// The host port actually bound.
@@ -986,6 +987,7 @@ lab "l" {
         InstalledForward {
             key: rule.key(),
             id: Some(1),
+            supervisor: None,
             bind: rule.bind,
             host_port,
             auto: rule.host.is_auto(),

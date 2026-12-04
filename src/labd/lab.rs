@@ -2587,7 +2587,7 @@ impl LabRuntime {
         net: &LabNetwork,
         rule: &ForwardRule,
         ports: &[u16],
-    ) -> Result<(u64, u16), String> {
+    ) -> Result<InstalledForward, String> {
         let segment = net.segments.get(&rule.segment).ok_or_else(|| {
             format!(
                 "segment \"{}\" has no services — is the lab up?",
@@ -2598,13 +2598,22 @@ impl LabRuntime {
         if let (Some(services), Some(mac)) = (services, rule.prime_mac) {
             services.learn_mac(rule.guest_ip, mac);
         }
+        let supervisor = if segment.global {
+            Some(
+                crate::proto::client::SupClient::connect(&net.supervisor_socket())
+                    .await
+                    .map_err(|e| format!("connecting to supervisor: {e}"))?,
+            )
+        } else {
+            None
+        };
         let mut last = String::from("no host port to bind");
         for &port in ports {
             let host = std::net::SocketAddrV4::new(rule.bind, port);
-            let result = if segment.global {
+            let result = if let Some(client) = &supervisor {
                 let mac = rule.prime_mac.ok_or("global forward has no target NIC")?;
-                let reply = net
-                    .global_forward_request(crate::proto::SupRequest::GlobalForwardAdd {
+                let reply = client
+                    .send(crate::proto::SupRequest::GlobalForwardAdd {
                         name: segment.global_name.clone(),
                         lab: self.config().lab.name.clone(),
                         mac,
@@ -2612,7 +2621,8 @@ impl LabRuntime {
                         guest: std::net::SocketAddrV4::new(rule.guest_ip, rule.guest_port),
                         proto: rule.proto,
                     })
-                    .await;
+                    .await
+                    .map_err(|e| e.to_string());
                 reply.and_then(|reply| serde_json::from_value(reply).map_err(|e| e.to_string()))
             } else {
                 let services = services.ok_or_else(|| {
@@ -2624,7 +2634,18 @@ impl LabRuntime {
                 services.add_forward(host.into(), rule.guest_ip, rule.guest_port, rule.proto)
             };
             match result {
-                Ok(installed) => return Ok(installed),
+                Ok((id, host_port)) => {
+                    return Ok(InstalledForward {
+                        key: rule.key(),
+                        id: Some(id),
+                        supervisor,
+                        bind: rule.bind,
+                        host_port,
+                        auto: rule.host.is_auto(),
+                        declared: rule.declared_port(),
+                        guest_ip: rule.guest_ip,
+                    });
+                }
                 Err(e) => {
                     tracing::debug!("{}: {e}; trying the next candidate", rule.machine);
                     last = e;
@@ -2637,9 +2658,9 @@ impl LabRuntime {
     async fn close_forward(&self, net: &LabNetwork, forward: &mut InstalledForward) {
         let Some(id) = forward.id else { return };
         if let Some(segment) = net.segments.get(&forward.key.segment) {
-            if segment.global {
-                let result = net
-                    .global_forward_request(crate::proto::SupRequest::GlobalForwardRemove {
+            if let Some(client) = forward.supervisor.take() {
+                let result = client
+                    .send(crate::proto::SupRequest::GlobalForwardRemove {
                         name: segment.global_name.clone(),
                         lab: self.config().lab.name.clone(),
                         id,
@@ -2647,7 +2668,6 @@ impl LabRuntime {
                     .await;
                 if let Err(e) = result {
                     tracing::warn!("closing global forward {}: {e}", forward.host_port);
-                    return;
                 }
             } else if let Some(services) = &segment.services {
                 services.remove_forward(id).await;
@@ -3223,16 +3243,8 @@ impl LabRuntime {
                     Err(e) => Err(e),
                 };
                 match bound {
-                    Ok((id, host_port)) => {
-                        let forward = InstalledForward {
-                            key: rule.key(),
-                            id: Some(id),
-                            bind: rule.bind,
-                            host_port,
-                            auto: rule.host.is_auto(),
-                            declared: rule.declared_port(),
-                            guest_ip: rule.guest_ip,
-                        };
+                    Ok(forward) => {
+                        let host_port = forward.host_port;
                         if let Some(declared) = forward.shifted_from() {
                             shifted.push(format!(
                                 "{what} declared on host port {declared} is bound on {host_port} \

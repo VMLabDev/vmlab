@@ -28,6 +28,7 @@ use anyhow::{Context, Result, bail};
 use ipnet::Ipv4Net;
 use serde_json::json;
 use tokio::sync::Mutex;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::config::model::MacAddr;
 use crate::net::dhcp::DhcpConfig;
@@ -478,7 +479,7 @@ struct GlobalSeg {
 struct GlobalServices {
     gateway: GatewayHandle,
     forwards: Arc<crate::labd::netservices::SegmentServices>,
-    forward_owners: HashMap<u64, String>,
+    forward_owners: HashMap<u64, (String, DropGuard)>,
     directory: Arc<std::sync::Mutex<Directory>>,
     /// Keeps the zone following the leases.
     dns_sync: tokio::task::JoinHandle<()>,
@@ -853,7 +854,7 @@ impl GlobalSegments {
                     let ids: Vec<_> = services
                         .forward_owners
                         .iter()
-                        .filter_map(|(&id, owner)| (Some(owner.as_str()) == lab).then_some(id))
+                        .filter_map(|(&id, (owner, _))| (Some(owner.as_str()) == lab).then_some(id))
                         .collect();
                     for id in ids {
                         services.forward_owners.remove(&id);
@@ -943,7 +944,7 @@ impl GlobalSegments {
         host: std::net::SocketAddrV4,
         guest: std::net::SocketAddrV4,
         proto: crate::config::model::Proto,
-    ) -> Result<(u64, u16)> {
+    ) -> Result<(u64, u16, CancellationToken)> {
         use crate::sync::LockRecover;
         let mut segs = self.segs.lock().await;
         let seg = segs.get_mut(name).context("no such global segment")?;
@@ -969,8 +970,11 @@ impl GlobalSegments {
             .forwards
             .add_forward(host.into(), *guest.ip(), guest.port(), proto)
             .map_err(anyhow::Error::msg)?;
-        services.forward_owners.insert(id, lab.to_string());
-        Ok((id, port))
+        let removed = CancellationToken::new();
+        services
+            .forward_owners
+            .insert(id, (lab.to_string(), removed.clone().drop_guard()));
+        Ok((id, port, removed))
     }
 
     pub async fn remove_forward(&self, name: &str, lab: &str, id: u64) -> bool {
@@ -981,7 +985,7 @@ impl GlobalSegments {
         if services
             .forward_owners
             .get(&id)
-            .is_none_or(|owner| owner != lab)
+            .is_none_or(|(owner, _)| owner != lab)
         {
             return false;
         }

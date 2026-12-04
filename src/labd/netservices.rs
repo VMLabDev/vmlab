@@ -39,7 +39,6 @@ pub struct SegmentServices {
     host_services: Arc<Mutex<Vec<u16>>>,
     /// Active runtime port forwards: rule id → task handle.
     pub forwards: Mutex<Vec<(u64, tokio::task::JoinHandle<()>)>>,
-    pub next_forward_id: std::sync::atomic::AtomicU64,
 }
 
 impl Drop for SegmentServices {
@@ -83,7 +82,6 @@ impl SegmentServices {
             nat: Some(engine),
             host_services: Arc::default(),
             forwards: Mutex::new(Vec::new()),
-            next_forward_id: std::sync::atomic::AtomicU64::new(1),
         })
     }
 
@@ -182,7 +180,6 @@ impl SegmentServices {
             nat,
             host_services,
             forwards: Mutex::new(Vec::new()),
-            next_forward_id: std::sync::atomic::AtomicU64::new(1),
         })
     }
 }
@@ -355,9 +352,8 @@ impl SegmentServices {
             _ => PortForwarder::spawn_tcp_forward(host_addr, engine, guest_ip, guest_port),
         }
         .map_err(|e| listen_error(host_addr, &e))?;
-        let id = self
-            .next_forward_id
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        static NEXT_FORWARD_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT_FORWARD_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.forwards.lock_recover().push((id, handle));
         Ok((id, bound.port()))
     }

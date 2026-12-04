@@ -1221,10 +1221,22 @@ impl Handler<SupRequest> for SupervisorHandler {
                 guest,
                 proto,
             } => {
-                let (id, port) = sup
+                let (id, port, removed) = sup
                     .globals
                     .add_forward(&name, &lab, mac, host, guest, proto)
                     .await?;
+                let disconnected = stream.disconnect_token();
+                let globals = Arc::downgrade(&sup.globals);
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _ = removed.cancelled() => {}
+                        _ = disconnected.cancelled() => {
+                            if let Some(globals) = globals.upgrade() {
+                                globals.remove_forward(&name, &lab, id).await;
+                            }
+                        }
+                    }
+                });
                 Ok(json!([id, port]))
             }
             SupRequest::GlobalForwardRemove { name, lab, id } => {
