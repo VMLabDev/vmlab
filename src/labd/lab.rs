@@ -4829,10 +4829,7 @@ impl crate::labd::machine::LabServices for LabRuntime {
         // for one rather than having every forward skipped for want of it.
         if self.has_forwards(machine) {
             let deadline = tokio::time::Instant::now() + LEASE_WAIT;
-            while !self
-                .forward_observations(&scope)
-                .await
-                .has_lease(machine)
+            while !self.forward_observations(&scope).await.has_lease(machine)
                 && tokio::time::Instant::now() < deadline
             {
                 tokio::time::sleep(Duration::from_secs(1)).await;

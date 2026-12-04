@@ -819,9 +819,17 @@ lab "l" {
             let r = p.rules.iter().find(|r| r.segment == segment);
             r.unwrap_or_else(|| panic!("no rule on {segment}: {p:#?}"))
         };
-        assert_eq!(on("lan").guest_ip, ip(10), "the lan forward left the lan NIC");
+        assert_eq!(
+            on("lan").guest_ip,
+            ip(10),
+            "the lan forward left the lan NIC"
+        );
         assert_eq!(on("lan").prime_mac, Some(mac(10)));
-        assert_eq!(on("corp").guest_ip, corp_ip, "the corp forward left the corp NIC");
+        assert_eq!(
+            on("corp").guest_ip,
+            corp_ip,
+            "the corp forward left the corp NIC"
+        );
         assert_eq!(on("corp").prime_mac, Some(mac(7)));
     }
 
