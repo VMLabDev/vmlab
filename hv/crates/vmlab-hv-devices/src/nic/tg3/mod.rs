@@ -514,6 +514,8 @@ impl Tg3 {
     /// Give the interrupt its level or send its message.
     fn drive(&mut self) {
         let due = self.interrupt_due();
+        static DBG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if DBG.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 300 { log::info!("DBG apple/pcie tg3 drive due {due} msi {} oneshot {} self.due {} bm {} mbox {:#x} misc {:#x} tag {} msgint {:#x} cap {:#x}", self.msi_enabled(), self.oneshot, self.due, self.bus_master(), self.reg(INT_MBOX_0), self.cfg(MISC_HOST_CTRL), self.status_tag, self.reg(MSGINT_MODE), self.cfg(MSI_CAP)); }
         if self.msi_enabled() {
             let due = due && !self.oneshot;
             if due && !self.due && self.bus_master() {
