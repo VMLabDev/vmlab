@@ -1223,7 +1223,10 @@ impl Qcow2Image {
                 | INCOMPAT_DIRTY;
             self.file.write_all_at(&features.to_be_bytes(), 72)?;
             #[cfg(test)]
-            self.record(testsupport::IoEvent::Write(72, features.to_be_bytes().to_vec()));
+            self.record(testsupport::IoEvent::Write(
+                72,
+                features.to_be_bytes().to_vec(),
+            ));
             self.sync_file()?;
             self.header_cluster[72..80].copy_from_slice(&features.to_be_bytes());
         }
